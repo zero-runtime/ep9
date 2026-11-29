@@ -265,7 +265,7 @@ The 15.9 box-h cap came from a Cloudflare cost rule (DL M10-PLAN-D50: "Month-10 
   - the guard: fix the release abort at `l1.rs:667` first (the D5 regex case, n 83360; M, DL M14-P2-SCOUT-READ). H01 allows 2 more source patches (D);
   - the tests: T-HOLES, l1 and depth in release, on the 4 targets. Drop 0002 only when upstream has the check.
 - The CHARCODE stack limit (owner item 1 of DL M15-P1-SET-CUT): the arm skips the host stack check, so an arm hit makes no stack test (M: base 8 throws, head 0). It needs an owner word in the merge row and a test "RangeError at some depth". A check on the arm costs about 0.26 pt (G).
-- HB-4 (an identifier-hash denial-of-service in the parser dependency, reported privately by the owner): ep9 keeps exact pins; each bump gets a check in scratch only; an ep9-side guard design exists (est. 6-8 agent-h, G) and does not close the item alone (LL, from OL M6-ORCH-1857); no public text holds its mechanism, inputs or numbers; ep9 sends nothing (the owner acts).
+- The report on "an identifier-hash denial-of-service in the parser dependency, reported privately by the owner": ep9 keeps exact pins; each bump gets a check in scratch only; an ep9-side guard design exists (est. 6-8 agent-h, G) and does not close the item alone (LL, from OL M6-ORCH-1857); no public text holds its mechanism, inputs or numbers; ep9 sends nothing (the owner acts).
 
 ---
 
@@ -358,7 +358,7 @@ DL M15-PRE-MONTH16 line (5c) reads: "SET-15 NOT RUN, or all of (1)-(4) below ─
 | R | adopt the option-R text (DL M11-PRE-OPTION-R): item 10 reads t(jit) / t(jitless) <= 1.03 on both boxes, after the jitless cell passes item 3 | the owner says "adopt R"; one DL row | the m13-p1 pair t(jit) / t(jitless) is 1.016 / 1.009 (D, R28 §6.3); after a K-0 merge it is est. 1.009 / 1.002 (D on G: 1 / §4.2 pair) |
 | k | 8 guard cells in place of 14 | the owner | SET-15 read 0 STRONG and 0 WEAK cells at k 14 (M), so k did not bind in month 15 |
 | CHARCODE stack limit | the owner word on the arm with no stack check (§4.4) | the owner, in the merge row | base 8 throws, head 0 (M); a check costs about 0.26 pt (G) |
-| the 2 parser texts | the stack-limit note on oxc#21953 and the HB-4 report | the owner sends them, or not | no agent sends anything outward (P20 §9) |
+| the 2 parser texts | the stack-limit note on oxc#21953 and the report on "an identifier-hash denial-of-service in the parser dependency, reported privately by the owner" | the owner sends them, or not | no agent sends anything outward (P20 §9) |
 
 ---
 
