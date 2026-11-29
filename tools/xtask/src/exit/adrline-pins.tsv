@@ -562,3 +562,9 @@ history	H15-interpreter-dispatch.md	tools/xtask/src/m2_exit.rs:203	| 1b Second r
 history	10-quality.md	.github/workflows/fuzz.yml:19-21	the `fuzz.yml` default is 5 targets	ac54ea12	^# \(`git status --porcelain --untracked-files=no`\); cpu_hours = the MEASURED run seconds x jobs /$
 pin	H14-frames-and-dispatch.md	.github/workflows/ci.yml:709	.github/workflows/ci.yml	^        run\: cargo xtask disasm\-check \-\-manifest\-path crates/ep9_vm/Cargo\.toml \-p ep9_vm \-\-expect	0
 pin	H15-interpreter-dispatch.md	.github/workflows/ci.yml:709	.github/workflows/ci.yml	^        run\: cargo xtask disasm\-check \-\-manifest\-path crates/ep9_vm/Cargo\.toml \-p ep9_vm \-\-expect	0
+# MH16 records fixer (plan v18 rule 21, V18-D13: an approved Change-log row is byte-frozen; a line move uses a history pin):
+# 1993ee22 and 3299c7cb moved lib.rs 193 -> 195 in the approved 2026-11-23 rows of H14 and H15 and shape.rs 1461 -> 1495
+# in the approved 2026-11-04 row of H31. The 3 rows have their 7e29f284 text again and keep the number of their commit.
+history	H14-frames-and-dispatch.md	crates/ep9_vm/src/lib.rs:193	| 2026-11-23 | clarify (proposed; Frozen part "frames core"	f30efae5	pub const THREADED_HANDLERS: usize = ep9_bytecode::OPCODE_COUNT \+ COLD_OPCODES \+ 3;
+history	H15-interpreter-dispatch.md	crates/ep9_vm/src/lib.rs:193	| 2026-11-23 | rewrite (proposed; Frozen part dispatch core, G8 +1	565a740a	pub const THREADED_HANDLERS: usize = ep9_bytecode::OPCODE_COUNT \+ COLD_OPCODES \+ 3;
+history	H31-fuse-registry.md	crates/ep9_vm/src/shape.rs:1461	| 2026-11-04 | rewrite (H31 is Draft; pre-freeze churn	690f5e31	^pub\(crate\) fn proto_index_keys\(rt: &Runtime\) -> bool \{
