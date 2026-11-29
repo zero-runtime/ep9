@@ -143,7 +143,7 @@ Short forms:
 ### 2.5 The risks (LM)
 
 1. 17 rows x 2 builds have no P-sig or twin data (M: the K / U table). A probe that moves one GC decision on such a row fails (1b).
-2. The other CSS bytes are equal now (GC 1 880 B, GC 5 352 B; M by LM). A new MH binary that moves one makes a new class, and (1c) fails. The TS sig was fixed in 32 of 32 groups; 2 builds gave 4839ddf5 (M).
+2. The other CSS bytes are equal now (GC 1 880 B, GC 5 352 B; LM, not checked). A new MH binary that moves one makes a new class, and (1c) fails. The TS groups are 16 of 16 FIXED (C1X:8-23); 2 builds gave 4839ddf5 (M).
 3. arm64: the class is not seen, and 1 of 33 jit MH count runs has a second allocation stream form (M, C1A:14). No PREREG line reads it (it is information only).
 4. The words of condition (i) (§2.3): a strict reader can call the condition broken (G). Plan v21 must say which reading holds, before data.
 - A cut (G; LM): a base-only null job on 7e29f284 (not a SET-15 head, so no stop condition; D): 10 runs; the twin and (1d) rates; 42 row-builds; to the null ledger before AB96. It gives the rule-104 false-word rates on real runs.
@@ -211,7 +211,7 @@ The 15.9 box-h cap came from a Cloudflare cost rule (DL M10-PLAN-D50: "Month-10 
 - Must not run:
   - any azbox call to x64 (sync, put, exec, bg): `vm_busy` fails closed and stops the box after the start (M: the kit self-test), so the box is lost;
   - a Mac process with the box script name and a box number: `box_count` (`run.sh:363-365`) counts it and refuses the start (D);
-  - a timed job beside the box on x64. A timed arm64 job has no registered use.
+  - a timed job beside the box on x64. A timed arm64 job has no registered use. Limit of OL 1842 (3): uncounted fuzz runs "never beside a timed A/B box or a clause job".
 - A proof first (0 box-h; G form): an x64 TS A/A in the P3 1-lane form (31 pairs, about 6 min), with arm64 idle, then with its 16 cores busy. Pass: abs(shift) <= 0.005 and both intervals hold 1.000.
 
 ---
@@ -224,8 +224,8 @@ The 15.9 box-h cap came from a Cloudflare cost rule (DL M10-PLAN-D50: "Month-10 
 |---|---|---|---|---|---|
 | 0 | SET-15 carry | read 2 S / 0 0.9390 (M, RD2:43) | x1.0650 as read | ~8 | 0.81 |
 | 1 | MEGA-LEAN (load + store) | store probe 0.82 D1 misses per probe (M, R28 §4.3) | x1.004 / 1.008 / 1.012 (G) | 15 | 0.053 |
-| 2 | NL-1 stage 1 (named load) | gap to node --jitless +0.380 G cycles (M, R27 §1.4); the line est. 0.37 G (G) | x1.000 / 1.005 / 1.012 (G) | 10 | 0.050 |
-| 3 | LEVER-22 = 1 + 2 + 4 | 1.008 x 1.005 x 1.0015 = x1.0146 < floor x1.015 (D on G) | NOT RUN by the floor | 35 | 0.042 |
+| 2 | NL-1 stage 1 (named load) | gap to node --jitless +0.380 G cycles (D, R27:107); the line est. 0.37 G (G) | x1.000 / 1.005 / 1.012 (G) | 10 | 0.050 |
+| 3 | LEVER-22 = 1 + 2 + 4 | 1.008 x 1.005 x 1.0015 = x1.0146 < floor x1.015 (D on G) | NOT RUN by the floor | 29 | 0.050 |
 | 4 | LIST-FIT (a) | 538,940 `new Array()` calls x 92 Ir and more (M, R28 §4.2) | x1.0015 (G) | 4 | 0.038 |
 | 5 | JIT-LEAN-V2 | 57.1 M against the 100 M line; a variant about 82 M (G) | jit x1.0018 (G) | 8 | 0.02 (jit) |
 | - | A1H-JOIN 7d8df702 | SIDECI 68 of 68 (M; DL M14-P2-A1H-READY) | 0 | 3 | must; the month-16 base |
@@ -233,7 +233,7 @@ The 15.9 box-h cap came from a Cloudflare cost rule (DL M10-PLAN-D50: "Month-10 
 | - | CTOR-X64-COUNT | - | 0 | 2-3 | information; it anchors rule 118 |
 
 - D: the price was low (§2.1: ratios 1.96, 2.59, 1.48). So the G gains above can be low too (G).
-- D (OL M6-ORCH-1729): the CHARCODE and TO-BOOL builds took 4 x 2.55 = 10.2 agent-h, against the R28 guess 11-16.
+- D (OL M6-ORCH-1729): the CHARCODE and TO-BOOL builds took at most 4 x 2.55 = 10.2 agent-h (upper bound; 2.55 h is the workflow wall time), against the R28 guess 11-16.
 - MEGA-LEAN opens only by a TD-5 cycle line (line (3) of M15-PRE-MONTH16). ep9-x64 has no vPMU (M, RD2:47: the cycles cells read n 0). So plan v21 must name a cache-sim form or a PMU host for that line.
 
 ### 4.2 What a merge does to the need (D on G)
@@ -252,7 +252,7 @@ The 15.9 box-h cap came from a Cloudflare cost rule (DL M10-PLAN-D50: "Month-10 
 | # | Cost | TD4 share (cycles) | After S (est.) | What other engines do (E) |
 |---|---|---|---|---|
 | 1 | named load (`GetNamedPropertyStar` + `GetNamedProperty`) | 34.32% (7.202 G) | ~36.5% | V8 reads the feedback vector from a fixed frame register, 1 load (`v8/v8@932ddd7ca4` `src/interpreter/interpreter-assembler.cc:822-824`); ep9 uses 4 loads (R27 §1.4) |
-| 2 | calls (`CallProperty0/1/2` + `CallAnyReceiver`) | 11.51% (2.416 G) | ~12.3% | JSC LLInt keeps the callee, CodeBlock and target in the call metadata: 1 compare, 1 direct jump; it builds the callee frame in place (`WebKit/WebKit@f30433b25d` `Source/JavaScriptCore/llint/LowLevelInterpreter64.asm:2520-2550`) |
+| 2 | calls (`CallProperty0/1/2` + `CallAnyReceiver`) | 11.51% (2.416 G) | ~12.3% | JSC LLInt keeps the callee, CodeBlock and target in the call metadata: 1 compare, 1 jump through a register (`m_monomorphicCallDestination`, `invokeCall` via `t5`); it builds the callee frame in place (`WebKit/WebKit@f30433b25d` `Source/JavaScriptCore/llint/LowLevelInterpreter64.asm:2520-2550`) |
 | 3 | `SetNamedProperty` | 7.67% (1.610 G) | ~8.2% | SpiderMonkey has a separate `MegamorphicSetPropCache` of 1,024 entries with the old and new shape and the slot capacity (`mozilla/firefox@ec287ddb04` `js/src/vm/Caches.h:269-289`, `:337-343`) |
 
 - M (RD2): allocated bytes per run S 375.9 M against arm 0 427.3 M (-12.0%), 6 GCs each. The GC share is 2.59% (TD4), under the 4% line, so GC-2 stays closed.
