@@ -21,6 +21,8 @@
 # mixes with the normal one).
 # Environment: CARGO_BUILD_CMD (default "build"; "zigbuild" for a cross build with
 # cargo-zigbuild, as the x86-sandbox README does). Prints the binary path on the last line.
+# Linker: a native aarch64 Linux build links with the rust-lld of the toolchain (the block after
+# the RUSTFLAGS line); exit 2 if the toolchain has no rust-lld. No other build changes.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
@@ -34,6 +36,26 @@ case "${1:-}" in -*) echo "usage: infra/fuzz/build-ep9.sh [--jitless] [<target t
 triple="${1:-$(rustc -vV | sed -n 's/^host: //p')}"
 [ -n "$triple" ] || { echo "build-ep9: cannot read the host triple from rustc -vV" >&2; exit 2; }
 export RUSTFLAGS="${RUSTFLAGS:-} -Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=3 -Cllvm-args=-sanitizer-coverage-trace-pc-guard"
+# aarch64 Linux links with rust-lld (route FUZZ-AARCH64-LINK, DL M15-FUZZ-H-READ; the fzdiag
+# forms F0 and F6). With the sancov pass and thin local LTO (16 codegen units), some objects keep
+# hidden references to dead local copies (for example std's `<Stderr as Write>::write_all` in
+# textwrap), but only in sections that --gc-sections drops. GNU ld (the cc default on aarch64
+# Linux) checks every hidden symbol, also in a dropped section, and stops ("hidden symbol ...
+# isn't defined"). lld checks only the live sections, so the same objects link. x86_64 Linux
+# already links with rust-lld (the rustc default since 1.90), so aarch64 Linux uses the same
+# rust-lld of the toolchain (gcc-ld/ld.lld through -fuse-ld=lld -B). Only a native aarch64 Linux
+# build gets the 2 link args; every other host and target (x86_64 too) keeps RUSTFLAGS as above.
+if [ "$triple" = aarch64-unknown-linux-gnu ] && [ "$(rustc -vV | sed -n 's/^host: //p')" = "$triple" ]; then
+  sysroot="$(rustc --print sysroot)" || { echo "build-ep9: rustc --print sysroot failed" >&2; exit 2; }
+  gccld="$sysroot/lib/rustlib/$triple/bin/gcc-ld"
+  if [ ! -x "$gccld/ld.lld" ] || [ ! -x "$sysroot/lib/rustlib/$triple/bin/rust-lld" ]; then
+    echo "build-ep9: no rust-lld in the toolchain ($gccld/ld.lld or ../rust-lld is missing):" \
+      "the aarch64 Linux sancov build links only with lld (GNU ld fails; FUZZ-AARCH64-LINK)" >&2
+    exit 2
+  fi
+  case "$gccld" in *[[:space:]]*) echo "build-ep9: the gcc-ld dir has a space ($gccld): RUSTFLAGS cannot hold it" >&2; exit 2 ;; esac
+  export RUSTFLAGS="$RUSTFLAGS -Clink-arg=-fuse-ld=lld -Clink-arg=-B$gccld/"
+fi
 export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
 export CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true
 export CARGO_PROFILE_RELEASE_LTO=false

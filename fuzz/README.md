@@ -171,6 +171,15 @@ target from line 2 of `ep9 --version`. The child's host functions are `print`, `
 young cells), `gc()` and `gc('major')` a full GC, and any other argument a full GC too (ep9 does
 not convert it). The ep9 profile calls all three forms.
 
+The aarch64 Linux build (route FUZZ-AARCH64-LINK): GNU ld, the cc default there, does not link
+the sancov ep9 ("hidden symbol ... isn't defined": with the sancov pass and thin local LTO, some
+hidden references to dead local copies stay in sections that `--gc-sections` drops, and GNU ld
+checks them too). So on an aarch64 Linux host `build-ep9.sh` adds
+`-Clink-arg=-fuse-ld=lld -Clink-arg=-B<sysroot>/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld/`
+to RUSTFLAGS (`<sysroot>` = `rustc --print sysroot`): the same rust-lld that x86_64 Linux uses
+by default. It stops with exit 2 when the toolchain has no `gcc-ld/ld.lld`. The x86_64 build
+and a cross build keep their flags as they are.
+
 ```sh
 # Mac: build and check only (no fuzz run, plan v9 rule 23)
 bash scripts/sync-fuzzilli.sh                # prints the FuzzilliCli and REPRLRun paths
