@@ -333,7 +333,7 @@ Rules:
 | T4 | AotOpt speculation exits pass budget (O2: environment exits do not count) | n/a | PIN + start re-tier (H33-Q4 default, H33:83); PIN holds until the re-tier policy lifts it | PIN, final (H32:40-43; H32-Q4) | yes | C-07, C-08 |
 | T5 | eager deopt | frame -> T0; code stays (SCP:128); exit counter | frame -> T0; code stays until T4 | SLOWPATH or DEOPT in budget (H32:37-47) | no | H29, H32 |
 | T6 | fuse pop | dependents Invalidated; lazy deopt; select() | same | GuardFuse code takes the slow path; InvalidatingFuse as JIT (H31:28-29) | yes | H31, H29 |
-| T7 | OSR into optimized code | T0 -> Opt at a loop header | same | n/a | yes + frame copy | H29-Q6 |
+| T7 | OSR into optimized code | T0 -> Opt at a loop header | same | n/a | yes + frame copy | H29-Q6 [2026-12-01, records lane (H38 D5; re-check fix T1-R2), a row in this cell so that no line of this file moves: **T12 "OSR into Baseline".** Event: T0 to Baseline at a `JumpLoop` budget poll. JIT: yes; hybrid: the same; jitless: n/a (no T1 producer). Slot write: no; no frame copy. Contract: note (10) of the §11A notes line (route T1-LOOP-ENTRY) and H38 D5. T12 adds no rule.] |
 | T8 | OSR out of AOT code | n/a | lazy deopt at the `JumpLoop` poll, then T7 | n/a | no | C-04 |
 | T9 | OSR into AOT code | n/a | n/a | reserved: osr-entry record | no | C-04 (reserved) |
 | T10 | debugger attach | JIT code: InspectorSession is an InvalidatingFuse -> Invalidated; lazy deopt; re-tier later builds session-aware code | JIT code as JIT mode; AOT code as jitless | AOT code reads InspectorSession as a GuardFuse at polls ("treat every interrupt poll as a heap effect point", H24:22): objects stay Active; frames on the stack at attach deopt lazily ("AOT frames lazily", H24:22) | yes | H24, H31; C-22 |
@@ -699,7 +699,7 @@ Cost (est.): C-01 to C-14, C-22 and C-24 to C-27 are text, about 0.25-1 agent-da
 
 ### 7.3 New ADR or not: no H38
 
-Decision: **no new H row.** Every part of this design fits an existing row. `docs/plan/13-execution-modes.md` is the plan home, as 04 is for tiers.
+Decision: **no new H row.** Every part of this design fits an existing row. `docs/plan/13-execution-modes.md` is the plan home, as 04 is for tiers. [2026-12-01, records lane (H38 S0 list rows 1 and 2), a note on this line so that no line of this file moves: **the T1 ADR is a new H row: H38 "Baseline tier T1"** (Draft; its accept, due 2026-12-03, is the plan change). This decision stays for the modes design. The 4 reasons, read for H38: (1) and (2) H38 restates no value of another row (its Crates row); (3) H38 has no embedder surface; (4) the H38 S0 list is the plan change. The label "H38" of the reopen text below and of the rows of §9 and §11 that point to it now reads "the next free H number": H38 is T1, H39 is the root cause of the x86 TS gap, H40 is the runtime host contract (DL M16-ADR-FILE).]
 
 Reasons:
 
