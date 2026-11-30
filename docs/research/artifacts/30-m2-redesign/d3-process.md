@@ -399,7 +399,7 @@ Basis: P merges at about 90% (fact 7, and C1). S' or one of its fallback arms me
 | R6 | The orchestrator is the limit (the one azbox user, the one row writer) | the runner; the standing tables; the records role; no "MY CALL" for a step that a table holds |
 | R7 | T1-prep work is lost if no door opens | the infra is tier-agnostic and PLAN wants it before M5 (09:37, 09:296) |
 | R8 | The gate read moves by session (fact 9) | door R reads a same-round pair, where the session move cancels; doors A and W need both sessions; the floors of W are 2-4 pt from the expected cells |
-| R9 | Public text holds a private fact (scratch paths, host facts, the HB-4 item) | the push scan and the public rules do not change; evidence files go through the clean step before a commit |
+| R9 | Public text holds a private fact (scratch paths, host facts, a privately reported item) | the push scan and the public rules do not change; evidence files go through the clean step before a commit |
 | R10 | The Mac gets heavy work again | lanes build on the VMs; briefs carry the light rule; the Mac units of the exit are item 3 of §5.4 |
 | R11 | Codex stops on JIT-memory code (lane L3) | 2 Claude reviewers and a verifier from the start, logged (M: MEM) |
 | R12 | The merge head is not the read code (clause as a CI job) | 2 readers as code, with mutants; C4; the gate read after the merge |
