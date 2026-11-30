@@ -2217,6 +2217,15 @@ fn every_fast_path_has_a_case_and_every_case_a_fast_path() {
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), INVENTORY.len(), "an id twice");
+    for (name, _) in STRESS_FORMS {
+        let mut named = CASES.iter().filter(|c| c.name == *name);
+        let (Some(c), None) = (named.next(), named.next()) else {
+            panic!("stress form {name:?}: not exactly 1 case with this name");
+        };
+        let p = INVENTORY.iter().find(|p| p.id == c.path).expect("a row");
+        assert!(has_stress_run(p, c), "stress form {name:?}: no stress run");
+        assert!(stress_form(c).is_some());
+    }
 }
 
 /// The hits of the row `id` in `h` (0 if it is not a counted row).
@@ -2224,8 +2233,59 @@ fn hits_of(h: &Hits, id: &str) -> u64 {
     h.iter().find(|(n, _)| *n == id).map_or(0, |(_, n)| *n)
 }
 
+/// The GC stress forms (TEST-SPLIT): for a case whose stress run is long, its name and the
+/// changes to its text that make its stress form. Each `from` must occur exactly once in the
+/// text. [`check_case`] runs the stress form under GC stress and compares it with the run of
+/// the stress form without stress, and that run with the run of the stress form with the fast
+/// paths off (the spec steps). The case runs on and off do not change.
+///
+/// "the T0 forward: packed Arrays in a loop": a collection at each allocation takes time in
+/// proportion to the live heap, and `r` grows in each loop. So the stress run of its 300
+/// loops took about 99% of the time of this test (595 of 602 s, macOS debug). The stress
+/// form has 60 loops, and the 2 list changes are at 30 and 40 (300, 150 and 200 divided by
+/// 5). The 3 parts of the loop have 31, 10 and 19 loops. Each part has more loops than the
+/// feedback threshold (8 calls; `st` has 1 call in each loop). So in each part, each call of
+/// the loop takes the same path as in the case: the T0 forward before and after the callee
+/// has a vector, the cold forward (the call that makes the vector, and `big` after its
+/// change: a double list), the host apply and its spec steps (a primitive `this`, and a hole
+/// that reads `Array.prototype` after the second change), and the forward of 40 arguments.
+const STRESS_FORMS: &[(&str, &[(&str, &str)])] = &[(
+    "the T0 forward: packed Arrays in a loop",
+    &[
+        ("i < 300", "i < 60"),
+        ("i == 150", "i == 30"),
+        ("i == 200", "i == 40"),
+    ],
+)];
+
+/// Whether case `c` of row `p` has a GC stress run: a Switch row's case, except a stack
+/// overflow case (it fills the VM stack, and each collection would scan it).
+fn has_stress_run(p: &FastPath, c: &Case) -> bool {
+    p.off == Off::Switch && !c.name.contains("stack overflow")
+}
+
+/// The GC stress form of case `c` ([`STRESS_FORMS`]), or `None` if it has none. Panics if a
+/// change does not occur exactly once in the text.
+fn stress_form(c: &Case) -> Option<&'static str> {
+    let (_, changes) = STRESS_FORMS.iter().find(|(name, _)| *name == c.name)?;
+    let mut s = c.src.to_string();
+    for (from, to) in *changes {
+        let n = s.matches(from).count();
+        assert_eq!(n, 1, "case {:?}: {from:?} {n} times, not once", c.name);
+        s = s.replacen(from, to, 1);
+    }
+    // `run` moves the text into its thread, so the text must be `'static`: a small leak.
+    Some(Box::leak(s.into_boxed_str()))
+}
+
+/// The names of the fast paths with at least 1 hit in `h`.
+fn took(h: &Hits) -> Vec<&'static str> {
+    h.iter().filter(|h| h.1 > 0).map(|h| h.0).collect()
+}
+
 /// Runs case `c` on and off (and its spec form, and for a Switch row under GC stress with the
-/// fast paths on): the mismatches, the number of runs and the hits of its row (on, off).
+/// fast paths on, as the case or as its stress form; a stress form also runs without stress,
+/// on and off): the mismatches, the number of runs and the hits of its row (on, off).
 fn check_case(c: &Case) -> (Vec<String>, usize, (u64, u64)) {
     let started = std::time::Instant::now();
     let p = INVENTORY.iter().find(|p| p.id == c.path).expect("a row");
@@ -2254,11 +2314,40 @@ fn check_case(c: &Case) -> (Vec<String>, usize, (u64, u64)) {
     }
     // A Switch row's fast path under GC stress (a collection at each allocation). The stack
     // overflow cases fill the VM stack, and each collection would scan it: no stress there.
-    if p.off == Off::Switch && !c.name.contains("stack overflow") {
-        let st = run(c.src, true, true);
-        runs += 1;
-        if st != on {
-            mismatches.push(format!("{label}: GC stress: {st:?}\n  want {on:?}"));
+    // A case with a stress form runs that form, and its run without stress is the reference.
+    // The reference must be the run of the form with the fast paths off (the spec steps), as
+    // `on == off` is for the case. The stress run of the form must also take the fast paths
+    // that the case run takes.
+    if has_stress_run(p, c) {
+        if let Some(form) = stress_form(c) {
+            let (want, _) = run_hits(form, true, false);
+            let want_off = run(form, false, false);
+            let (st, st_hits) = run_hits(form, true, true);
+            runs += 3;
+            if want.1.is_some() {
+                mismatches.push(format!("{label}: GC stress form: uncaught {:?}", want.1));
+            }
+            if want != want_off {
+                mismatches.push(format!(
+                    "{label}: GC stress form: on {want:?}\n  off {want_off:?}"
+                ));
+            }
+            if st != want {
+                mismatches.push(format!("{label}: GC stress: {st:?}\n  want {want:?}"));
+            }
+            if took(&st_hits) != took(&hits_on) {
+                mismatches.push(format!(
+                    "{label}: GC stress form: fast paths {:?}\n  want {:?}",
+                    took(&st_hits),
+                    took(&hits_on)
+                ));
+            }
+        } else {
+            let st = run(c.src, true, true);
+            runs += 1;
+            if st != on {
+                mismatches.push(format!("{label}: GC stress: {st:?}\n  want {on:?}"));
+            }
         }
     }
     eprintln!("{label}: {:.1} s", started.elapsed().as_secs_f64());
