@@ -564,3 +564,10 @@ history	H02-bytecode-abi.md	crates/ep9_frontend/src/lib.rs:20	Route ABI-DOC-LIB1
 history	H15-interpreter-dispatch.md	tools/xtask/src/m1_exit.rs:394	| 4 Data (M11-P1 amendment: the 2026-11-22 rewrite row, H15:39 x64 function alignment, X86-ALIGN-RULE)	0b71026	^/// a linker\) changes the spike-c build\. The root one holds aliases
 history	H15-interpreter-dispatch.md	tools/xtask/src/m1_exit.rs:394	| 1 Reviewer (M11-P1 amendment: the 2026-11-22 rewrite row, H15:39 x64 function alignment, X86-ALIGN-RULE)	0b71026	^/// a linker\) changes the spike-c build\. The root one holds aliases
 history	H15-interpreter-dispatch.md	tools/xtask/src/m1_exit.rs:423	| 1b Second reviewer (M11-P1 amendment: the 2026-11-22 rewrite row, H15:39 x64 function alignment, X86-ALIGN-RULE	0b71026	^    "\.cargo/config\.toml",$
+# The H16 row 1b of the M6-P5 set (checked at f0d3010b) and the H18 row 4 of the M11-P3 set (checked at 4302c4b8) name
+# records.rs lines; ce279001 moved them (the module doc +1 line at 53, the MAX_ADR removal -3 lines), so the rows keep the numbers of their commits.
+history	H16-ics-and-feedback.md	tools/xtask/src/exit/records.rs:63	| 1b Second reviewer (M6-P5 amendment	f0d3010b	^const PARTS\: \[&str; 5\] = \[
+history	H16-ics-and-feedback.md	`:606`	| 1b Second reviewer (M6-P5 amendment	f0d3010b	\.is_some_and\(\|rest\| rest\.starts_with\(' '\)
+history	H18-elements-kinds.md	tools/xtask/src/exit/records.rs:230-232	| 4 Data (M11-P3 amendment	4302c4b8	^fn adrline_row\(
+history	H18-elements-kinds.md	tools/xtask/src/exit/records.rs:444-487	| 4 Data (M11-P3 amendment	4302c4b8	^fn lint_proven\(
+history	H18-elements-kinds.md	tools/xtask/src/exit/records.rs:567-575	| 4 Data (M11-P3 amendment	4302c4b8	Err\(why\) => \{$

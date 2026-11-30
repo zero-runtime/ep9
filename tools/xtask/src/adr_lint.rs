@@ -13,21 +13,26 @@
 //! |---|---|---|
 //! | 1 trailers | every commit that touches an H-row crate has an `ADR:` trailer, or a line in `expectations/adr-trailer-exceptions.txt` (below) | this file |
 //! | 2 review records | every amendment row of an Accepted or Frozen ADR since `<rev>` has review rows 1-4 and an approval by an agent that wrote none of them (V9-A15; README sections 3.1, 3.2), and such an ADR whose text outside its Change log and Review record changed has a new amendment row; a lint-proven ADRLINE row needs no record (plan v11 V11-D23 (c), X15) | `exit::records` |
-//! | 3 Counts | the README Counts line and index column equal the Status lines, and the README index parses as m0-exit reads it: one row per ADR H1-H37, in order (plan v11 X16; the 825702d6 class) | `exit::records`, `exit::adr` |
+//! | 3 Counts | the README Counts line and index column equal the Status lines, and the README index parses as m0-exit reads it: one row per ADR H1 to the highest ADR id (H37, or the newest `docs/adr/H<nn>-*.md`), in order (plan v11 X16; the 825702d6 class); each file `docs/adr/H*.md` is named `H<nn>-<slug>.md`, one per id, and only H1-H37 can be Not started with no file (`exit::adr::adr_files`) | `exit::records`, `exit::adr` |
 //! | 4 path:line drift | every `path:line` reference of `docs/adr` and `docs/plan` names the same line at HEAD as when it was written (no FIX and no UNFIXABLE line of the ADRLINE dry run); the summary counts the unused pins of the pin table (listed, no effect) | `exit::drift` |
 //! | 5 short cites | every short cite of `docs/plan/13-execution-modes.md` (`H31:66`, `AR:37`, ...) names the same line at HEAD as at the commit its header names (MC-w16-8). It gates from M4-P5 (`exit::cites::GATE` true); with `GATE` false it is report only: `note:` lines, no effect on the result | `exit::cites` |
 //!
 //! **Part 1.** Every commit in `<rev>..HEAD` that touches an H-row crate must carry a git trailer
-//! `ADR: Hnn[, Hmm]` (ids H1-H37, written `H2` or `H02`) or `ADR: none (<reason>)`, or have a
-//! line in `expectations/adr-trailer-exceptions.txt` (`<sha> <ADR ids> <decisions-log row>`,
-//! append only, written by the orchestrator; a missing file has no lines).
+//! `ADR: Hnn[, Hmm]` (written `H2` or `H02`) or `ADR: none (<reason>)`, or have a line in
+//! `expectations/adr-trailer-exceptions.txt` (`<sha> <ADR ids> <decisions-log row>`, append
+//! only, written by the orchestrator; a missing file has no lines). Each id is an ADR id of the
+//! tree (`exit::adr::adr_ids`): H1-H37 of the plan, or the id of a `docs/adr/H<nn>-*.md` file
+//! in the work tree. So `ADR: H38` passes once `docs/adr/H38-*.md` is there (no code edit), and
+//! an id with no ADR, such as `H40` with no file, still fails.
 //!
 //! An H-row crate is a crate that the "Crates" row of an ADR names (docs/adr/README.md section 1:
-//! "The ADR lint ... uses this line"): each `ep9_<name>` in backticks is `crates/ep9_<name>/`,
-//! and a backticked path such as `tools/xtask` or `spikes/spike-b` counts when it holds a
-//! `Cargo.toml` in the work tree or at `<rev>`, or a commit of the range adds, changes or deletes
-//! its `Cargo.toml` (so a tool crate deleted in the range still counts). A commit touches one
-//! when a path it adds, changes or deletes is inside it (a rename counts on both sides; paths
+//! "The ADR lint ... uses this line"). Only the ADR files of `exit::adr::adr_files` are read: a
+//! file `docs/adr/H*.md` with a bad name is a part 3 finding, and its Crates row names no crate.
+//! Each `ep9_<name>` in backticks is `crates/ep9_<name>/`, and a backticked path such as
+//! `tools/xtask` or `spikes/spike-b` counts when it holds a `Cargo.toml` in the work tree or at
+//! `<rev>`, or a commit of the range adds, changes or deletes its `Cargo.toml` (so a tool crate
+//! deleted in the range still counts). A commit touches one when a path it adds, changes or
+//! deletes is inside it (a rename counts on both sides; paths
 //! are read NUL-split from git, never in git's quoted form, by git calls on one commit at a
 //! time, so no byte of a path or a message can move a path or a trailer to another commit). A
 //! merge commit of 2 parents touches only the paths where its tree differs from `git merge-tree
@@ -39,10 +44,10 @@
 //! is the git tree to check; the ADR files, the docs and the exceptions file are read from its
 //! work tree. Exit 0: every part passes. Exit 1: the findings.
 //! Exit 2: a usage error, an unknown `<rev>`, an exceptions line in another form, no Crates row
-//! in `docs/adr/H*.md`, or a pin table line in another form.
+//! in `docs/adr/H<nn>-<slug>.md`, or a pin table line in another form.
 
 use crate::exit::{adr, cites, drift, read, records};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -50,9 +55,6 @@ const USAGE: &str = "usage: cargo xtask adr-lint [--trailers-only] --base <rev> 
 
 /// The exceptions file of rule 26 (orchestrator only, append only).
 const EXCEPTIONS: &str = "expectations/adr-trailer-exceptions.txt";
-
-/// The highest ADR id (H1-H37, docs/adr/README.md section 5).
-const MAX_ADR: u32 = 37;
 
 /// Entry point.
 pub fn main(args: &[String]) -> Result<bool, String> {
@@ -106,9 +108,10 @@ pub(crate) fn full(root: &Path, base: &str) -> Result<Lint, String> {
     let rec = records::records(root, &base_sha)?;
     let (counts_line, from_files, mut count_findings) = records::counts(root)?;
     // X16: the README index as m0-exit parses it (`exit::adr::adr_index`).
-    count_findings.extend(adr::index_findings(&read(
-        &root.join("docs/adr/README.md"),
-    )?));
+    count_findings.extend(adr::index_findings(
+        &read(&root.join("docs/adr/README.md"))?,
+        adr::top_id(root)?,
+    ));
     let d = drift::drift(root)?;
     let sc = cites::part(root)?;
     let mut text = String::new();
@@ -208,34 +211,24 @@ struct Trailers {
     text: String,
 }
 
-/// The H-row crate dirs (each ending in `/`) and the ADRs that name each one. A backticked path
-/// counts when `<path>/Cargo.toml` is a file in the work tree, or `held(<path>/Cargo.toml)`
-/// (the file is in the base tree or a commit of the range touches it).
+/// The H-row crate dirs (each ending in `/`) and the ADRs that name each one, from the Crates
+/// rows of the ADR files `files` (`exit::adr::adr_files`; a file `docs/adr/H*.md` with a bad
+/// name is a part 3 finding, and its Crates row is not read). A backticked path counts when
+/// `<path>/Cargo.toml` is a file in the work tree, or `held(<path>/Cargo.toml)` (the file is in
+/// the base tree or a commit of the range touches it).
 fn hrow_crates(
     root: &Path,
+    files: &adr::AdrFiles,
     held: impl Fn(&str) -> bool,
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
-    let dir = root.join("docs/adr");
-    let rd = std::fs::read_dir(&dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
-    let mut files: Vec<PathBuf> = rd
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with('H') && n.ends_with(".md"))
-        })
-        .collect();
-    files.sort();
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut rows = 0;
-    for f in &files {
-        let adr = f
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.split('-').next())
-            .unwrap_or("")
-            .to_string();
-        for line in read(f)?.lines().filter(|l| l.starts_with("| Crates |")) {
+    for (n, rel) in &files.all {
+        let adr = format!("H{n:02}");
+        for line in read(&root.join(rel))?
+            .lines()
+            .filter(|l| l.starts_with("| Crates |"))
+        {
             rows += 1;
             // The backticked names: every other piece of a split on '`'.
             for name in line.split('`').skip(1).step_by(2) {
@@ -263,16 +256,16 @@ fn hrow_crates(
     }
     if rows == 0 {
         return Err(format!(
-            "no \"| Crates |\" row in {}/H*.md, so no H-row crate is known",
-            dir.display()
+            "no \"| Crates |\" row in {}/H<nn>-<slug>.md, so no H-row crate is known",
+            root.join("docs/adr").display()
         ));
     }
     Ok(out)
 }
 
-/// Is `v` a good value of an `ADR:` trailer: `none (<reason>)`, or ADR ids `Hnn` (1-37) split
-/// by commas?
-fn good_value(v: &str) -> bool {
+/// Is `v` a good value of an `ADR:` trailer: `none (<reason>)`, or ADR ids `Hnn` split by
+/// commas, each one of `ids` (`exit::adr::adr_ids`: H1-H37 and each ADR file of the tree)?
+fn good_value(v: &str, ids: &BTreeSet<u32>) -> bool {
     let v = v.trim();
     if let Some(reason) = v.strip_prefix("none (").and_then(|r| r.strip_suffix(')')) {
         return !reason.trim().is_empty();
@@ -283,7 +276,7 @@ fn good_value(v: &str) -> bool {
             id.strip_prefix('H').is_some_and(|n| {
                 (1..=2).contains(&n.len())
                     && n.bytes().all(|b| b.is_ascii_digit())
-                    && n.parse::<u32>().is_ok_and(|n| (1..=MAX_ADR).contains(&n))
+                    && n.parse::<u32>().is_ok_and(|n| ids.contains(&n))
             })
         })
 }
@@ -516,11 +509,12 @@ fn trailers(root: &Path, base: &str) -> Result<Trailers, String> {
         .iter()
         .flat_map(|c| c.paths.iter().map(String::as_str))
         .collect();
-    let crates = hrow_crates(root, |manifest| {
+    let crates = hrow_crates(root, &adr::adr_files(root)?, |manifest| {
         touched.contains(manifest)
             || git_out(root, &["cat-file", "-e", &format!("{base_sha}:{manifest}")]).is_ok()
     })?;
     let exc = exceptions(root)?;
+    let ids = adr::adr_ids(root)?;
     let mut r = Trailers {
         commits: list.len(),
         touching: 0,
@@ -547,7 +541,7 @@ fn trailers(root: &Path, base: &str) -> Result<Trailers, String> {
             continue;
         };
         r.touching += 1;
-        let bad: Vec<&String> = c.adr.iter().filter(|v| !good_value(v)).collect();
+        let bad: Vec<&String> = c.adr.iter().filter(|v| !good_value(v, &ids)).collect();
         if !c.adr.is_empty() && bad.is_empty() {
             r.trailed += 1;
             continue;
@@ -561,7 +555,7 @@ fn trailers(root: &Path, base: &str) -> Result<Trailers, String> {
             "no `ADR:` trailer".to_string()
         } else {
             format!(
-                "a bad `ADR:` trailer {:?} (want `ADR: Hnn[, Hmm]` or `ADR: none (<reason>)`)",
+                "a bad `ADR:` trailer {:?} (want `ADR: Hnn[, Hmm]`, each id H1-H37 or a docs/adr/Hnn-*.md file, or `ADR: none (<reason>)`)",
                 bad[0]
             )
         };
@@ -729,7 +723,7 @@ mod tests {
     #[test]
     fn crates_rows_name_the_hrow_dirs() {
         let (root, _) = repo("crates");
-        let c = hrow_crates(&root, |_| false).unwrap();
+        let c = hrow_crates(&root, &adr::adr_files(&root).unwrap(), |_| false).unwrap();
         // `crates/` and `tools/none` hold no Cargo.toml; `ep9_unit` is named but not built yet.
         assert_eq!(
             c.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -741,8 +735,9 @@ mod tests {
 
     #[test]
     fn trailer_values() {
+        let plan: BTreeSet<u32> = (1..=adr::PLAN_ADRS).collect();
         for ok in ["H16", "H02, H20", "H2,H37", "none (tooling only)", " H1 "] {
-            assert!(good_value(ok), "{ok}");
+            assert!(good_value(ok, &plan), "{ok}");
         }
         for bad in [
             "",
@@ -759,8 +754,82 @@ mod tests {
             "H16;H20",
             "maybe",
         ] {
-            assert!(!good_value(bad), "{bad}");
+            assert!(!good_value(bad, &plan), "{bad}");
         }
+        // A tree with the H38 file: H38 is an id, H39 and H40 are not.
+        let with_h38: BTreeSet<u32> = (1..=38).collect();
+        for ok in ["H38", "H37, H38", "H16,H38"] {
+            assert!(good_value(ok, &with_h38), "{ok}");
+        }
+        for bad in ["H39", "H40", "H38, H40", "H038"] {
+            assert!(!good_value(bad, &with_h38), "{bad}");
+        }
+    }
+
+    /// A new ADR needs no code edit: `ADR: H38` fails while the tree has no `docs/adr/H38-*.md`
+    /// and passes once it has one; `ADR: H40` with no H40 file still fails (the lint stays
+    /// strict: no trailer names an ADR that is not there).
+    #[test]
+    fn a_new_adr_file_is_a_trailer_id() {
+        const H38: &str = "docs/adr/H38-t1-tier.md";
+        let (early_root, early_base) = repo("new-adr");
+        assert_eq!(adr::top_id(&early_root).unwrap(), adr::PLAN_ADRS);
+        // No H38 file yet: H38 is no ADR id.
+        let early = commit(
+            &early_root,
+            &[("crates/ep9_vm/src/t1.rs", "// t1\n")],
+            "vm: before the H38 file\n\nADR: H38",
+        );
+        let r = trailers(&early_root, &early_base).unwrap();
+        assert_eq!((r.touching, r.missing), (1, 1), "{}", r.text);
+        assert!(r.text.contains(&early[..12]), "{}", r.text);
+        assert!(
+            r.text.contains("a bad `ADR:` trailer \"H38\""),
+            "{}",
+            r.text
+        );
+        // The H38 file comes in a new range: H38 is an ADR id, the newest one.
+        let (root, base) = repo("new-adr-file");
+        commit(
+            &root,
+            &[(
+                H38,
+                "# H38\n\n| Field | Value |\n|---|---|\n| Status | Draft (fixture) |\n",
+            )],
+            "docs/adr: H38 Draft",
+        );
+        let ids = adr::adr_ids(&root).unwrap();
+        assert!(ids.contains(&38) && !ids.contains(&39) && !ids.contains(&40));
+        assert_eq!(adr::top_id(&root).unwrap(), 38);
+        commit(
+            &root,
+            &[("crates/ep9_vm/src/t1.rs", "// t1\n")],
+            "vm: the T1 tier\n\nADR: H38",
+        );
+        commit(
+            &root,
+            &[("crates/ep9_vm/src/t1.rs", "// t1 2\n")],
+            "vm: two ids\n\nADR: H16, H38",
+        );
+        let r = trailers(&root, &base).unwrap();
+        assert_eq!((r.touching, r.trailed, r.missing), (2, 2, 0), "{}", r.text);
+        assert!(r.text.ends_with(": PASS\n"), "{}", r.text);
+        // H40 has no file: still a bad trailer.
+        let bad = commit(
+            &root,
+            &[("crates/ep9_vm/src/t1.rs", "// t1 3\n")],
+            "vm: no such ADR\n\nADR: H40",
+        );
+        let r = trailers(&root, &base).unwrap();
+        assert_eq!((r.touching, r.missing), (3, 1), "{}", r.text);
+        assert!(r.text.contains(&bad[..12]), "{}", r.text);
+        assert!(
+            r.text.contains("a bad `ADR:` trailer \"H40\""),
+            "{}",
+            r.text
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&early_root).unwrap();
     }
 
     /// V9-A16 acceptance: a fixture commit without a trailer fails; with one, or with an
@@ -2010,6 +2079,257 @@ mod tests {
         );
         let lint = full(&root, &base).unwrap();
         assert!(lint.text.contains("; missing H18)"), "{}", lint.text);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A new ADR file runs the README index and the Counts line to its id, with no code edit:
+    /// H38 with no index row fails part 3 ("missing H38"); with its row and the Counts line it
+    /// passes, and so does an `ADR: H38` trailer; an index row after the newest file fails.
+    #[test]
+    fn a_new_adr_file_runs_the_index_and_counts_to_it() {
+        const H38: &str = "docs/adr/H38-t1-tier.md";
+        let (root, base, _) = full_repo("h38");
+        let lint = full(&root, &base).unwrap();
+        assert!(lint.pass, "{}", lint.text);
+        commit(
+            &root,
+            &[(
+                H38,
+                "# H38\n\n| Field | Value |\n|---|---|\n| Status | Draft (fixture) |\n",
+            )],
+            "docs/adr: H38 Draft",
+        );
+        // The file, no index row and the old Counts line: Counts FAIL.
+        let lint = full(&root, &base).unwrap();
+        assert!(!lint.pass, "{}", lint.text);
+        assert!(lint.summary.contains("Counts FAIL"), "{}", lint.summary);
+        assert!(
+            lint.text
+                .contains("the index rows are not H1-H38, each once, in order (read 37 rows: H1")
+                && lint.text.contains("; missing H38)"),
+            "{}",
+            lint.text
+        );
+        assert!(
+            lint.text
+                .contains("README Counts line says 1 Draft, the Status lines give 2"),
+            "{}",
+            lint.text
+        );
+        // The index row and the Counts line: PASS, with an `ADR: H38` trailer.
+        let readme = read(&root.join(README)).unwrap();
+        let h37 = readme.lines().find(|l| l.starts_with("| H37 |")).unwrap();
+        let h38 = "| H38 | T1 tier | M16 | N | Draft (fixture) | `H38-t1-tier.md` |";
+        let readme = readme.replace(h37, &format!("{h37}\n{h38}")).replace(
+            "1 Draft, 35 Not started, 1 Accepted, 0 Frozen",
+            "2 Draft, 35 Not started, 1 Accepted, 0 Frozen",
+        );
+        commit(
+            &root,
+            &[(README, &readme), ("crates/ep9_vm/src/t1.rs", "// t1\n")],
+            "vm: the T1 tier, and its index row\n\nADR: H38",
+        );
+        let lint = full(&root, &base).unwrap();
+        assert!(lint.pass, "{}", lint.text);
+        assert!(lint.summary.contains("trailers PASS"), "{}", lint.summary);
+        assert!(lint.summary.contains("Counts PASS"), "{}", lint.summary);
+        // An index row for H40, which has no file: Counts FAIL.
+        let row40 = "| H40 | No file | M16 | N | Not started | `H40-none.md` |";
+        write(
+            &root,
+            README,
+            &readme.replace(h38, &format!("{h38}\n{row40}")),
+        );
+        let lint = full(&root, &base).unwrap();
+        assert!(lint.summary.contains("Counts FAIL"), "{}", lint.summary);
+        assert!(
+            lint.text
+                .contains("the index rows are not H1-H38, each once, in order (read 39 rows: H1")
+                && lint.text.contains("; no docs/adr/H<nn>-*.md file for H40)"),
+            "{}",
+            lint.text
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A fixture ADR file with the Status `status`.
+    fn adr_text(id: &str, status: &str) -> String {
+        format!("# {id}\n\n| Field | Value |\n|---|---|\n| Status | {status} |\n")
+    }
+
+    /// Codex F1 (adrmax review of 7f6b3f7f): only H1-H37 can be Not started with no file. An
+    /// ADR after H37 needs its file: with H38 Frozen and H39 Draft, delete the H38 file and mark
+    /// its row Not started (and the Counts line), and part 3 fails.
+    #[test]
+    fn a_fileless_adr_after_h37_fails() {
+        const H38: &str = "docs/adr/H38-t1-tier.md";
+        const H39: &str = "docs/adr/H39-x86-ts-gap.md";
+        let (root, _, _) = full_repo("fileless-h38");
+        let readme = read(&root.join(README)).unwrap();
+        let h37 = readme.lines().find(|l| l.starts_with("| H37 |")).unwrap();
+        let h38 = "| H38 | T1 tier | M16 | N | Frozen (fixture) | `H38-t1-tier.md` |";
+        let h39 = "| H39 | x86 TS gap | M16 | N | Draft (fixture) | `H39-x86-ts-gap.md` |";
+        let both = readme
+            .replace(h37, &format!("{h37}\n{h38}\n{h39}"))
+            .replace(
+                "1 Draft, 35 Not started, 1 Accepted, 0 Frozen",
+                "2 Draft, 35 Not started, 1 Accepted, 1 Frozen",
+            );
+        // The base has both files, their rows and their Counts.
+        let base = commit(
+            &root,
+            &[
+                (README, &both),
+                (H38, &adr_text("H38", "Frozen (fixture)")),
+                (H39, &adr_text("H39", "Draft (fixture)")),
+            ],
+            "docs/adr: H38 Frozen, H39 Draft",
+        );
+        let lint = full(&root, &base).unwrap();
+        assert!(lint.pass, "{}", lint.text);
+        // The H38 file deleted, its row Not started: FAIL.
+        std::fs::remove_file(root.join(H38)).unwrap();
+        let gone = both
+            .replace(
+                h38,
+                "| H38 | T1 tier | M16 | N | Not started | `H38-t1-tier.md` |",
+            )
+            .replace(
+                "2 Draft, 35 Not started, 1 Accepted, 1 Frozen",
+                "2 Draft, 36 Not started, 1 Accepted, 0 Frozen",
+            );
+        commit(&root, &[(README, &gone)], "docs/adr: H38 file deleted");
+        let lint = full(&root, &base).unwrap();
+        assert!(!lint.pass, "{}", lint.text);
+        assert!(lint.summary.contains("Counts FAIL"), "{}", lint.summary);
+        assert!(
+            lint.text
+                .contains("docs/adr/README.md: H38 has no docs/adr/H38-<slug>.md file"),
+            "{}",
+            lint.text
+        );
+        // H29 (of H1-H37) deleted, its row Not started: PASS, as before.
+        std::fs::remove_file(root.join(H29)).unwrap();
+        write(&root, H38, &adr_text("H38", "Frozen (fixture)"));
+        let h29 = both.lines().find(|l| l.starts_with("| H29 |")).unwrap();
+        commit(
+            &root,
+            &[(
+                README,
+                &both
+                    .replace(
+                        h29,
+                        "| H29 | Deopt contract | M1 | E | Not started | `H29-deopt.md` |",
+                    )
+                    .replace(
+                        "2 Draft, 35 Not started, 1 Accepted, 1 Frozen",
+                        "1 Draft, 36 Not started, 1 Accepted, 1 Frozen",
+                    ),
+            )],
+            "docs/adr: H29 file deleted",
+        );
+        let lint = full(&root, &base).unwrap();
+        assert!(lint.pass, "{}", lint.text);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Codex F2 (adrmax review of 7f6b3f7f): one ADR file per id, named `H<nn>-<slug>.md`. Two
+    /// H38 files fail part 3 with both names, and so does `H38-.md` (no slug).
+    #[test]
+    fn two_files_of_one_id_or_no_slug_fail() {
+        let (root, base, _) = full_repo("adr-names");
+        let readme = read(&root.join(README)).unwrap();
+        let h37 = readme.lines().find(|l| l.starts_with("| H37 |")).unwrap();
+        let readme = readme
+            .replace(
+                h37,
+                &format!("{h37}\n| H38 | T1 tier | M16 | N | Draft (fixture) | `H38-a.md` |"),
+            )
+            .replace(
+                "1 Draft, 35 Not started, 1 Accepted, 0 Frozen",
+                "2 Draft, 35 Not started, 1 Accepted, 0 Frozen",
+            );
+        let draft = adr_text("H38", "Draft (fixture)");
+        commit(
+            &root,
+            &[
+                (README, &readme),
+                ("docs/adr/H38-a.md", &draft),
+                ("docs/adr/H38-b.md", &draft),
+            ],
+            "docs/adr: two H38 files",
+        );
+        let lint = full(&root, &base).unwrap();
+        assert!(!lint.pass, "{}", lint.text);
+        assert!(lint.summary.contains("Counts FAIL"), "{}", lint.summary);
+        assert!(
+            lint.text
+                .contains("docs/adr/H38-a.md and docs/adr/H38-b.md: two ADR files for H38"),
+            "{}",
+            lint.text
+        );
+        // One file, with no slug: FAIL.
+        std::fs::remove_file(root.join("docs/adr/H38-a.md")).unwrap();
+        std::fs::remove_file(root.join("docs/adr/H38-b.md")).unwrap();
+        commit(
+            &root,
+            &[("docs/adr/H38-.md", &draft)],
+            "docs/adr: H38 with no slug",
+        );
+        let lint = full(&root, &base).unwrap();
+        assert!(!lint.pass, "{}", lint.text);
+        assert!(lint.summary.contains("Counts FAIL"), "{}", lint.summary);
+        assert!(
+            lint.text
+                .contains("docs/adr/H38-.md: an ADR file name is H<nn>-<slug>.md"),
+            "{}",
+            lint.text
+        );
+        // The one good name: PASS.
+        std::fs::remove_file(root.join("docs/adr/H38-.md")).unwrap();
+        commit(
+            &root,
+            &[("docs/adr/H38-a.md", &draft)],
+            "docs/adr: H38 named well",
+        );
+        let lint = full(&root, &base).unwrap();
+        assert!(lint.pass, "{}", lint.text);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Codex round 2 (adrmax review of 58929dbe): each file `docs/adr/H*.md` is an ADR file name
+    /// to check. `H-38-fixture.md` (no digit after `H`) is a part 3 finding and gives no ADR id,
+    /// and part 1 does not read its Crates row (part 1 reads only the files of
+    /// `exit::adr::adr_files`).
+    #[test]
+    fn any_h_md_file_with_a_bad_name_fails() {
+        let (root, base, _) = full_repo("adr-hyphen-name");
+        let lint = full(&root, &base).unwrap();
+        assert!(lint.pass, "{}", lint.text);
+        assert!(lint.text.contains("(1 crate dirs)"), "{}", lint.text);
+        commit(
+            &root,
+            &[(
+                "docs/adr/H-38-fixture.md",
+                &format!(
+                    "{}| Crates | `ep9_fixture` |\n",
+                    adr_text("H38", "Frozen (fixture)")
+                ),
+            )],
+            "docs/adr: H-38-fixture.md",
+        );
+        let lint = full(&root, &base).unwrap();
+        assert!(!lint.pass, "{}", lint.text);
+        assert!(lint.summary.contains("Counts FAIL"), "{}", lint.summary);
+        assert!(
+            lint.text.contains(
+                "docs/adr/H-38-fixture.md: an ADR file name is H<nn>-<slug>.md (two digits, H01-H99, and a slug); this file gives no ADR id"
+            ),
+            "{}",
+            lint.text
+        );
+        // Part 1: no Crates row of a file with a bad name.
+        assert!(lint.text.contains("(1 crate dirs)"), "{}", lint.text);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
