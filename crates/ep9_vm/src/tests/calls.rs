@@ -3178,7 +3178,7 @@ fn host_frame_fits_is_the_frame_test_of_push_frame() {
             for argc in 0..=4u32 {
                 let size = argc.max(params) as usize + 1 + HEADER + regs as usize;
                 for room in [0, 1, size - 1, size, size + 1, size + 5] {
-                    let mut buf = vec![0u64; 96];
+                    let mut buf = [0u64; 96];
                     // SAFETY: every slot written lies in the 96-slot buffer: the caller fp is
                     // at 12 and its top at most at 15; push_frame writes only a frame that
                     // fits, which ends at the limit or below it, at most 15 + 26 slots.
@@ -3267,7 +3267,7 @@ struct StackSweep {
 impl StackSweep {
     /// Checks one point of the sweep: the run in arm S' (`s`) has the result of the run in arm
     /// 0 (`z`); then counts it.
-    fn add(
+    fn count(
         &mut self,
         s: &(Result<String, String>, u64, u64),
         z: &(Result<String, String>, u64, u64),
@@ -3320,7 +3320,7 @@ fn the_char_code_arm_keeps_the_vm_stack_test_of_the_host_call() {
                 let s = char_code_once(&mut iso, char_code_rs, ARM_S);
                 let z = char_code_once(&mut iso, char_code_rs, ARM_0);
                 iso.cx.stack_limit = saved;
-                sweep.add(&s, &z, &label);
+                sweep.count(&s, &z, &label);
             }
             iso.collect_garbage();
             iso.verify_heap().unwrap();
@@ -3383,12 +3383,14 @@ fn run_below(n: usize, f: &mut dyn FnMut()) {
     }
 }
 
+#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 std::thread_local! {
     /// The native stack pointer in the last run of [`stack_at`].
     static STACK_AT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// `stackAt(i)`: keeps the native stack pointer of its host call in [`STACK_AT`]; gives 0.
+#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 fn stack_at<'s>(
     _cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -3447,7 +3449,7 @@ fn the_char_code_arm_keeps_the_native_stack_test_of_the_host_call() {
                     runs = Some((s, z));
                 });
                 let (s, z) = runs.expect("the run");
-                sweep.add(&s, &z, &format!("{} n0 {n0} n {n}", d.name()));
+                sweep.count(&s, &z, &format!("{} n0 {n0} n {n}", d.name()));
                 n += 16;
             }
             iso.collect_garbage();
