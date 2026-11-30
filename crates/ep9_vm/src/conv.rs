@@ -572,31 +572,3 @@ pub(crate) fn describe(b: u64) -> String {
         _ => "object".into(),
     }
 }
-
-// ---- TO-BOOL' (SET-16 car 2, T'): the ToBoolean class of a cell kind -------------------------
-// At the file end: no line above moves (the `path:line` cites of docs/adr and docs/plan).
-
-/// How ToBoolean (§7.1.2) reads a cell, by its kind byte.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum CellTruth {
-    /// A string (kinds 1-7, the `kinds::is_string` range): true if its length is not 0.
-    ByLength,
-    /// A BigInt (kind 9, `kinds::is_bigint`): true if it is not 0n.
-    ByValue,
-    /// Every other kind: symbols and objects are true (v0: no `[[IsHTMLDDA]]` object). Kind 0
-    /// (not a cell: the hole) reads this class too.
-    Always,
-}
-
-/// The ToBoolean class of a kind byte: the rule of [`to_boolean`] for a cell, as a table. The T'
-/// cell test (`interp::ops::to_bool_cold`) reads it; `to_boolean` keeps its own tests, so its
-/// bytes and its callers do not change. Test `tests/to_bool.rs` A1 holds the 2 forms equal for
-/// every kind byte; A4 fails for a registered kind with no sweep value.
-#[inline(always)]
-pub(crate) const fn cell_truth(kind: u8) -> CellTruth {
-    match kind {
-        1..=7 => CellTruth::ByLength,
-        k if k == crate::kinds::BIGINT.get() => CellTruth::ByValue,
-        _ => CellTruth::Always,
-    }
-}

@@ -2966,31 +2966,31 @@ fn the_overflow_depth_steps_once_per_frame_size_of_stack() {
 //
 // `slow::call_property::<1>` answers `s.charCodeAt(i)` with no host call when the callee runs
 // the host function `abi::strings::char_code_at` (the builtin's pointer, not its name), the
-// arm switch has the C' bit (`set_arm_init::arm_charcode`: arms S' and C'), the fast paths are
-// on, the receiver is a flat string, `i` an int32 in range, and the 2 stack tests of the host
-// call hold. This module has no builtin table: the test registers the function itself under
-// another name. A test thread starts in arm S' (`set_arm_init`); `set_arm_for_test` picks
-// another arm on the thread of the isolate.
+// fast paths are on, the receiver is a flat string, `i` an int32 in range, and the 2 stack
+// tests of the host call hold. This module has no builtin table: the test registers the
+// function itself under another name. The arm is on; `call::CHAR_CODE_ARM_OFF` turns it off
+// on the thread of the isolate, so a test can compare the arm with the base steps in one
+// process.
 
 /// Runs `make` with `abi::strings::char_code_at` registered as `cc` and [`echo`] as
 /// `charCodeAt`, the budget `budget` at the start (`None`: below the call record window,
-/// [`start_below_the_call_window`]), the human fast paths `on` and the arm bits `arm`
-/// (`ep9_platform::set_arm`): (result, output, the calls the arm answered, the host calls of
+/// [`start_below_the_call_window`]), the human fast paths `on` and the arm `arm` (on or off:
+/// `call::CHAR_CODE_ARM_OFF`): (result, output, the calls the arm answered, the host calls of
 /// `call_property`'s base steps, the budget at the end). Holds [`RUN_HOST`] until it returns.
 fn run_char_code(
     make: fn() -> VerifiedUnit,
     d: Dispatch,
     stress: bool,
     on: bool,
-    arm: u8,
+    arm: bool,
     budget: Option<i64>,
 ) -> (Result<String, String>, Vec<String>, u64, u64, i64) {
-    use crate::call::{CHAR_CODE_ARM_HITS, HOST_PROPERTY_HITS};
+    use crate::call::{CHAR_CODE_ARM_HITS, CHAR_CODE_ARM_OFF, HOST_PROPERTY_HITS};
     let _one = RUN_HOST
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     super::on_big_stack(move || {
-        crate::set_arm_init::set_arm_for_test(arm);
+        CHAR_CODE_ARM_OFF.set(!arm);
         let mut iso = isolate(super::config(d, stress));
         iso.register_host_function("cc", 1, crate::abi::strings::char_code_at);
         iso.register_host_function("charCodeAt", 1, echo);
@@ -3031,11 +3031,10 @@ fn run_char_code(
 /// index in range, and gives the builtin's result. A rope that is not flattened yet, an index
 /// out of range, a negative index, a double index, a receiver that is not a string, a `Wide`
 /// call and another host function named `charCodeAt` take the base steps with the builtin's
-/// result. In the arms without the C' bit (0 and T') and with the fast paths off, no call takes
-/// the arm, and the output is the same.
+/// result. With the arm off (`call::CHAR_CODE_ARM_OFF`) and with the fast paths off, no call
+/// takes the arm, and the output is the same.
 #[test]
 fn the_char_code_arm_tests_the_builtin_not_its_name() {
-    use ep9_platform::set_arm::{ARM_0, ARM_C, ARM_S, ARM_T};
     fn make() -> VerifiedUnit {
         let mut s = Asm::script(0);
         let l = s.b.new_register_list(2);
@@ -3099,21 +3098,19 @@ fn the_char_code_arm_tests_the_builtin_not_its_name() {
     for &d in Dispatch::ALL {
         for stress in [false, true] {
             let label = format!("{} stress={stress}", d.name());
-            let s = run_char_code(make, d, stress, true, ARM_S, None);
+            let s = run_char_code(make, d, stress, true, true, None);
             assert!(s.0.is_ok(), "{label}: {:?}", s.0);
             assert_eq!(s.1, want, "{label}");
             // The arm: calls 1, 2 and 10. The base steps' host calls: 3-7 and 9 (8, the Wide
-            // call, takes `slow::call`); in the arms without the C' bit also 1, 2 and 10; with
-            // the fast paths off none.
+            // call, takes `slow::call`); with the arm off also 1, 2 and 10; with the fast paths
+            // off none.
             for (arm, on, hits) in [
-                (ARM_S, true, (3, 6)),
-                (ARM_C, true, (3, 6)),
-                (ARM_0, true, (0, 9)),
-                (ARM_T, true, (0, 9)),
-                (ARM_S, false, (0, 0)),
+                (true, true, (3, 6)),
+                (false, true, (0, 9)),
+                (true, false, (0, 0)),
             ] {
                 let r = run_char_code(make, d, stress, on, arm, None);
-                let label = format!("{label} arm {arm:#x} on={on}");
+                let label = format!("{label} arm={arm} on={on}");
                 assert_eq!((&r.0, &r.1), (&s.0, &s.1), "{label}");
                 assert_eq!((r.2, r.3), hits, "{label}");
             }
@@ -3126,7 +3123,6 @@ fn the_char_code_arm_tests_the_builtin_not_its_name() {
 /// then runs the builtin, with the same result.
 #[test]
 fn the_char_code_arm_leaves_a_due_poll_to_the_base() {
-    use ep9_platform::set_arm::ARM_S;
     fn make() -> VerifiedUnit {
         let mut s = Asm::script(0);
         let l = s.b.new_register_list(2);
@@ -3142,12 +3138,12 @@ fn the_char_code_arm_leaves_a_due_poll_to_the_base() {
     for &d in Dispatch::ALL {
         for stress in [false, true] {
             let label = format!("{} stress={stress}", d.name());
-            let r = run_char_code(make, d, stress, true, ARM_S, Some(1));
+            let r = run_char_code(make, d, stress, true, true, Some(1));
             assert!(r.0.is_ok(), "{label}: {:?}", r.0);
             assert_eq!(r.1, ["83"], "{label}");
             assert_eq!(r.2, 0, "{label}: the arm took a call with a poll due");
             assert!(r.4 > 1, "{label}: no poll ran (budget {})", r.4);
-            let below = run_char_code(make, d, stress, true, ARM_S, None);
+            let below = run_char_code(make, d, stress, true, true, None);
             assert_eq!((&below.0, &below.1, below.2), (&r.0, &r.1, 1), "{label}");
         }
     }
@@ -3233,15 +3229,15 @@ fn char_code_rs_of(callee: &str) -> VerifiedUnit {
     unit("", vec![s.finish()])
 }
 
-/// One run of `make` on `iso` in the arm `arm`, the budget below the call record window:
-/// (result, the calls the arm answered, the host calls of `call_property`'s base steps).
+/// One run of `make` on `iso` with the arm on or off (`arm`), the budget below the call record
+/// window: (result, the calls the arm answered, the host calls of `call_property`'s base steps).
 fn char_code_once(
     iso: &mut crate::Isolate,
     make: fn() -> VerifiedUnit,
-    arm: u8,
+    arm: bool,
 ) -> (Result<String, String>, u64, u64) {
-    use crate::call::{CHAR_CODE_ARM_HITS, HOST_PROPERTY_HITS};
-    crate::set_arm_init::set_arm_for_test(arm);
+    use crate::call::{CHAR_CODE_ARM_HITS, CHAR_CODE_ARM_OFF, HOST_PROPERTY_HITS};
+    CHAR_CODE_ARM_OFF.set(!arm);
     CHAR_CODE_ARM_HITS.with(|h| h.set(0));
     HOST_PROPERTY_HITS.with(|h| h.set(0));
     start_below_the_call_window(iso);
@@ -3265,16 +3261,16 @@ struct StackSweep {
 }
 
 impl StackSweep {
-    /// Checks one point of the sweep: the run in arm S' (`s`) has the result of the run in arm
-    /// 0 (`z`); then counts it.
+    /// Checks one point of the sweep: the run with the arm on (`s`) has the result of the run
+    /// with the arm off (`z`, the base); then counts it.
     fn count(
         &mut self,
         s: &(Result<String, String>, u64, u64),
         z: &(Result<String, String>, u64, u64),
         label: &str,
     ) {
-        assert_eq!(s.0, z.0, "{label}: arm S' {s:?}, arm 0 {z:?}");
-        assert_eq!(z.1, 0, "{label}: the arm ran in arm 0");
+        assert_eq!(s.0, z.0, "{label}: arm on {s:?}, arm off {z:?}");
+        assert_eq!(z.1, 0, "{label}: the arm ran with the arm off");
         match (&z.0, z.2) {
             (Ok(v), 1) => {
                 assert_eq!(v, "83", "{label}");
@@ -3282,7 +3278,7 @@ impl StackSweep {
                 match (s.1, s.2) {
                     (1, 0) => self.arm_answered += 1,
                     (0, 1) => self.arm_declined += 1,
-                    other => panic!("{label}: arm S' hits {other:?}"),
+                    other => panic!("{label}: arm on hits {other:?}"),
                 }
             }
             (Err(_), 1) => {
@@ -3292,18 +3288,17 @@ impl StackSweep {
             }
             // The entry of the script threw: no call ran.
             (Err(_), 0) => assert_eq!((s.1, s.2), (0, 0), "{label}"),
-            other => panic!("{label}: arm 0 {other:?}"),
+            other => panic!("{label}: arm off {other:?}"),
         }
     }
 }
 
 /// D-11, the VM stack: with the VM stack limit at each slot from the stack base up, the call
-/// `"RS".cc(1)` gives the same result in arm S' (the arm) and in arm 0 (the base): "83", or the
+/// `"RS".cc(1)` gives the same result with the arm on and off (the base): "83", or the
 /// RangeError of the base where the host frame does not fit. Both kinds occur, and the arm
 /// answers where the frame fits. Every dispatch expansion.
 #[test]
 fn the_char_code_arm_keeps_the_vm_stack_test_of_the_host_call() {
-    use ep9_platform::set_arm::{ARM_0, ARM_S};
     let _one = RUN_HOST
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3317,8 +3312,8 @@ fn the_char_code_arm_keeps_the_vm_stack_test_of_the_host_call() {
             for k in 0..=96 {
                 let label = format!("{} limit base + {k}", d.name());
                 iso.cx.stack_limit = base.wrapping_add(k);
-                let s = char_code_once(&mut iso, char_code_rs, ARM_S);
-                let z = char_code_once(&mut iso, char_code_rs, ARM_0);
+                let s = char_code_once(&mut iso, char_code_rs, true);
+                let z = char_code_once(&mut iso, char_code_rs, false);
                 iso.cx.stack_limit = saved;
                 sweep.count(&s, &z, &label);
             }
@@ -3402,8 +3397,8 @@ fn stack_at<'s>(
 }
 
 /// D-11, the native stack: the call `"RS".cc(1)` runs with the native stack pointer at each
-/// 16 bytes of a window around the native limit (`run_below`), and gives the same result in
-/// arm S' (the arm) and in arm 0 (the base): "83", or the RangeError of the base's native
+/// 16 bytes of a window around the native limit (`run_below`), and gives the same result with
+/// the arm on and off (the base): "83", or the RangeError of the base's native
 /// stack test. Both kinds occur; the arm answers far from the limit and declines near it
 /// (`call::HOST_ARM_NATIVE_SLACK`), where the base answers. The window: the stack pointer of a
 /// host call at the same place (`"RS".stackAt(1)`) from `HOST_ARM_NATIVE_SLACK` + 4 KiB above
@@ -3412,7 +3407,6 @@ fn stack_at<'s>(
 #[test]
 fn the_char_code_arm_keeps_the_native_stack_test_of_the_host_call() {
     use crate::call::HOST_ARM_NATIVE_SLACK;
-    use ep9_platform::set_arm::{ARM_0, ARM_S};
     fn stack_at_rs() -> VerifiedUnit {
         char_code_rs_of("stackAt")
     }
@@ -3429,7 +3423,7 @@ fn the_char_code_arm_keeps_the_native_stack_test_of_the_host_call() {
             // bytes down (the same frames above it in each run).
             let mut probe = None;
             run_below(0, &mut || {
-                probe = Some(char_code_once(&mut iso, stack_at_rs, ARM_0).0);
+                probe = Some(char_code_once(&mut iso, stack_at_rs, false).0);
             });
             assert_eq!(probe, Some(Ok("0".to_string())), "{}", d.name());
             let at = STACK_AT.get();
@@ -3444,8 +3438,8 @@ fn the_char_code_arm_keeps_the_native_stack_test_of_the_host_call() {
             while n <= n0 + (4 << 10) {
                 let mut runs = None;
                 run_below(n, &mut || {
-                    let s = char_code_once(&mut iso, char_code_rs, ARM_S);
-                    let z = char_code_once(&mut iso, char_code_rs, ARM_0);
+                    let s = char_code_once(&mut iso, char_code_rs, true);
+                    let z = char_code_once(&mut iso, char_code_rs, false);
                     runs = Some((s, z));
                 });
                 let (s, z) = runs.expect("the run");

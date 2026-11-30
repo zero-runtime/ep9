@@ -193,12 +193,12 @@ pub(crate) fn char_code_at<'s>(
 /// of [`char_code_at`] entered from `call::call_host_from_bytecode`. a to e and g: the calls
 /// whose callee is this builtin that the arm sent to the old body, by the test that failed: the
 /// receiver is not a string (a); a rope (b); the index is not an int32 in range (c); a poll
-/// due (d, counted where the budget test fails); the fast paths or the seam off (e); a stack
-/// test (g: `call::host_call_fits`, redesign D-11). So a + b + c + d + e + g <= B; the rest of
-/// B are the runs from another call path (on x86-64 the calls in the call record window, which
-/// take `slow::call`; a `Wide` call). f: the host calls of `call_property::<1>` whose callee is
-/// another host function (`Math.sqrt`, `a.push`): they pass the host test and fail the
-/// `charCodeAt` test of the seam (SET-16 car 2, C'), so they read no seam bit.
+/// due (d, counted where the budget test fails); the fast paths off, or the arm off in a test
+/// (e); a stack test (g: `call::host_call_fits`, redesign D-11). So a + b + c + d + e + g <= B;
+/// the rest of B are the runs from another call path (on x86-64 the calls in the call record
+/// window, which take `slow::call`; a `Wide` call). f: the host calls of `call_property::<1>`
+/// whose callee is another host function (`Math.sqrt`, `a.push`): they pass the host test and
+/// fail the `charCodeAt` test of the seam (SET-16 car 2, C'), so they never reach the arm.
 #[cfg(feature = "ic-stats")]
 pub(crate) mod char_code_stats {
     use core::cell::Cell;
@@ -218,7 +218,7 @@ pub(crate) mod char_code_stats {
         Index = 4,
         /// Declined: a poll is due.
         Poll = 5,
-        /// Declined: the human fast paths or the seam are off.
+        /// Declined: the human fast paths are off, or a test turned the arm off.
         Off = 6,
         /// Not this builtin: a host call of `call_property::<1>` with another host function.
         Other = 7,
