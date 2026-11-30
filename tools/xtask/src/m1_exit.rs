@@ -109,7 +109,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::adr_lint;
-use crate::exit::adr::{counts_line, index_findings};
+use crate::exit::adr::{counts_line, index_findings, top_id};
 use crate::exit::ci::{CI_MATRIX, CI_TRIPLE, Ci, gh_run};
 use crate::exit::cross::fresh_since;
 use crate::exit::forks;
@@ -2957,8 +2957,10 @@ fn counts_cell(root: &Path) -> Cell {
         Ok((_, files, f)) => (files, f),
         Err(e) => (String::from("not read"), vec![e]),
     };
-    match read(&root.join("docs/adr/README.md")) {
-        Ok(readme) => findings.extend(index_findings(&readme)),
+    match read(&root.join("docs/adr/README.md"))
+        .and_then(|readme| top_id(root).map(|top| index_findings(&readme, top)))
+    {
+        Ok(f) => findings.extend(f),
         Err(e) => findings.push(e),
     }
     if findings.is_empty() {

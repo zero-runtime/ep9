@@ -49,9 +49,10 @@
 //! **Counts.** The README line `Counts on <date> (...): <n> Draft, <n> Not started, <n> Accepted,
 //! <n> Frozen.` equals the Status lines: the first word of each `H<nn>-*.md` Status line (an ADR
 //! with no file is Not started), and the index column (README section 5) of each row names the
-//! same first word as its file.
+//! same first word as its file. The ADRs are H1 to the highest id of the tree
+//! ([`super::adr::top_id`]: H37, or the newest ADR file), so a new ADR file needs no code edit.
 
-use super::read;
+use super::{adr, read};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
@@ -61,9 +62,6 @@ const KINDS: [&str; 4] = ["clarify", "fill", "rewrite", "reopen"];
 
 /// The record parts (README section 3.1) and the approval.
 const PARTS: [&str; 5] = ["1", "2", "3", "4", "Approval"];
-
-/// The highest ADR id.
-const MAX_ADR: u32 = 37;
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
@@ -183,7 +181,7 @@ fn writer(who: &str) -> String {
 }
 
 /// The ADR files `docs/adr/H<nn>-*.md`, sorted, with their ids (`H16`).
-fn adr_files(root: &Path) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn adr_files(root: &Path) -> Result<Vec<(String, String)>, String> {
     let dir = root.join("docs/adr");
     let rd = std::fs::read_dir(&dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
     let mut out: Vec<(String, String)> = rd
@@ -697,10 +695,11 @@ pub(crate) fn counts(root: &Path) -> Result<(String, String, Vec<String>), Strin
         }
     }
     let files = adr_files(root)?;
+    let top = adr::top_id(root)?;
     let mut found: BTreeMap<&str, u64> = names.iter().map(|n| (*n, 0)).collect();
     let mut first_words: BTreeMap<String, String> = BTreeMap::new();
     let mut findings = Vec::new();
-    for id in 1..=MAX_ADR {
+    for id in 1..=top {
         let hid = format!("H{id}");
         let word = match files.iter().find(|(i, _)| *i == hid) {
             None => "Not started".to_string(),
