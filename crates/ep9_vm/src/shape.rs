@@ -786,8 +786,11 @@ pub(crate) fn field_owner(shape: u64, i: usize) -> u64 {
 /// `f` only widens the field bits, and a join, so a cell that several shapes share (the
 /// prefix rule) is read again but written once. A unique shape's cell is its own copy
 /// ([`own_descriptors`]) or one only older unique shapes of its object share: the walk stops.
-/// Returns true if any cell changed. Not a GC point: the walk's stack is Rust memory only.
+/// Returns true if any cell changed; then empties the shape lookup cache of `rt` once, after
+/// the walk (site A1 of DL M14-P1-ALLOC-GATE). Not a GC point: the walk's stack is Rust memory
+/// only.
 pub(crate) fn set_field_bits_in_family(
+    rt: &Runtime,
     owner: u64,
     i: usize,
     f: impl Fn(Details) -> Details,
@@ -826,19 +829,39 @@ pub(crate) fn set_field_bits_in_family(
             }
         }
     }
+    if changed {
+        // A details word changed in place: no cached answer names it (a hit reads the details
+        // from the cell), but the cache is emptied as a second layer (O2).
+        crate::shape_cache::flush(rt, crate::shape_cache::Cause::FieldFamily);
+    }
     changed
 }
 
 // ---- lookup ---------------------------------------------------------------------------------
 
 /// The own property `key` of objects with `shape`: its descriptor index and details. Not a GC
-/// point. A dictionary shape has no descriptors (the object's PROPS table holds them).
+/// point. A dictionary shape has no descriptors (the object's PROPS table holds them). SET-15:
+/// the body is [`lookup_in`] (file end): the SHAPE-CACHE seam first; on, a call of the lookup
+/// of the merge head (`lookup_mh`, out of line); off, the base body (`lookup_base`), with its
+/// inlining, frame and registers (LLVM drops the unused runtime argument of the base form:
+/// `lookup_in` takes it last). The merge head deletes the seam: the count test, then the cache.
+#[inline(always)]
 pub(crate) fn lookup(rt: &Runtime, shape: u64, key: u64) -> Option<Found> {
-    debug_assert!(is_shape(shape));
-    if count_of(cell(shape)) == 0 {
-        return None;
+    lookup_in(shape, key, rt)
+}
+
+/// The answer of a shape lookup cache hit (`shape_cache.rs`): descriptor `i` of the fast shape
+/// `shape` (`i < count(shape)`), with its details read now from the DESCRIPTORS cell (they
+/// can change in place: [`set_field_bits_in_family`]). Not a GC point; always inlined, no
+/// checked `cell` (the [`raw_cell`] form).
+#[inline(always)]
+pub(crate) fn found_at(shape: u64, i: usize) -> Found {
+    debug_assert!(is_shape(shape) && i < count(shape));
+    let d = raw_cell(rd(raw_cell(shape), shf::DESCRIPTORS));
+    Found {
+        index: i,
+        details: d_details(d, i),
     }
-    lookup_with(shape, key, classify(rt, key))
 }
 
 #[cfg(test)]
@@ -848,7 +871,7 @@ thread_local! {
 }
 
 /// [`lookup`] with a probe the caller classified once ([`key::probe`]) for a walk over
-/// several shapes. Not a GC point.
+/// several shapes: the scan, with no cache. Not a GC point.
 pub(crate) fn lookup_with(shape: u64, key: u64, how: Probe) -> Option<Found> {
     debug_assert!(is_shape(shape));
     #[cfg(test)]
@@ -858,6 +881,8 @@ pub(crate) fn lookup_with(shape: u64, key: u64, how: Probe) -> Option<Found> {
             c.set((watched, n + 1));
         }
     });
+    #[cfg(any(test, debug_assertions, feature = "ic-stats"))]
+    crate::shape_cache::stats::bump(crate::shape_cache::stats::SCAN);
     let s = cell(shape);
     let n = count_of(s);
     if n == 0 {
@@ -899,6 +924,13 @@ pub(crate) fn lookup_with(shape: u64, key: u64, how: Probe) -> Option<Found> {
         b = (b + 1) & mask;
     }
 }
+
+// SET-15 (M15-P1): the scan text is the body of `lookup_with` again, as in the base form: at the
+// role head it was a call of an inlined `scan`, and LLVM gave that form other registers (x86-64:
+// 2 more moves at each `string::hash` call), which arm 0 paid on every scan. The shadow test of
+// the shape lookup cache (debug builds) reads the copy `scan` at the file end (SET-15 part): it
+// compares each cache hit with it. No line below moves: the `path:line` cites of docs/adr and
+// docs/plan.
 
 // ---- add and remove -------------------------------------------------------------------------
 
@@ -1108,6 +1140,8 @@ fn descriptors_for_child(rt: &Runtime, shape: u64, key: u64, details: Details, h
         if b != shared.field_bits() {
             // E1: an int32 store needs no barrier.
             object::init(od, key_off(n) + 8, shared.with_field_bits(b).bits());
+            // Site A2 of DL M14-P1-ALLOC-GATE: details in place, the cache is emptied (O2).
+            crate::shape_cache::flush(rt, crate::shape_cache::Cause::Reshare);
             crate::field_rep::note_widened(rt, n);
         }
         return old;
@@ -2252,4 +2286,94 @@ pub(crate) fn install_keep(rt: &Runtime, o: u64, shape: u64) {
     let id = rt.heap.shape_id_of(cell(shape));
     // SAFETY: `o` is live (crate invariant).
     crate::interp::keepcall::set_shape(unsafe { cell(o).header() }, id, rt.heap.barrier());
+}
+
+// ---- SET-15 (M15-P1): the SHAPE-CACHE seam of `lookup` -------------------------------------
+// At the file end: no line above moves (the `path:line` cites of docs/adr and docs/plan).
+
+/// [`lookup`] (the arguments in the order of the base form): the SHAPE-CACHE seam
+/// (`shape_cache::on`) is test 0 (phase 2f). On: a call of [`lookup_mh`], the lookup of the
+/// merge head out of line (the merge head calls `lookup` out of line at each of its 12 sites).
+/// Off: [`lookup_base`], the base body, which LLVM inlines or calls as at the base (it called
+/// `lookup` out of line at 2 of its 11 sites, `construct_ic::miss` and `set_named_miss`). So
+/// each arm pays the bit test and one branch at a site. Always inlined. Not a GC point.
+#[inline(always)]
+fn lookup_in(shape: u64, key: u64, rt: &Runtime) -> Option<Found> {
+    if crate::shape_cache::on(rt) {
+        core::hint::cold_path();
+        return lookup_mh(rt, shape, key);
+    }
+    lookup_base(rt, shape, key)
+}
+
+/// [`lookup`] in arm 0: the body of the base form (the count test, the probe, the scan). Not a
+/// GC point.
+fn lookup_base(rt: &Runtime, shape: u64, key: u64) -> Option<Found> {
+    debug_assert!(is_shape(shape));
+    if count_of(cell(shape)) == 0 {
+        return None;
+    }
+    #[cfg(any(test, debug_assertions, feature = "ic-stats"))]
+    crate::shape_cache::stats::bump(crate::shape_cache::stats::OFF);
+    lookup_with(shape, key, classify(rt, key))
+}
+
+/// [`lookup`] in arm P: the body of the merge head (the count test, the probe, the shape
+/// lookup cache inline: `shape_cache::lookup_c`), out of line as the merge head has it. Not a
+/// GC point.
+#[inline(never)]
+fn lookup_mh(rt: &Runtime, shape: u64, key: u64) -> Option<Found> {
+    debug_assert!(is_shape(shape));
+    if count_of(cell(shape)) == 0 {
+        return None;
+    }
+    crate::shape_cache::lookup_c::<true>(rt, shape, key, classify(rt, key))
+}
+
+/// The descriptor scan of [`lookup_with`] with no counter, for the shadow test of the shape
+/// lookup cache (`shape_cache.rs`, debug builds), which compares each hit with it: a copy of
+/// the scan text of `lookup_with` (SET-15: that text is in its body again, the base form). Not
+/// a GC point.
+#[cfg(debug_assertions)]
+pub(crate) fn scan(shape: u64, key: u64, how: Probe) -> Option<Found> {
+    let s = cell(shape);
+    let n = count_of(s);
+    if n == 0 {
+        return None;
+    }
+    let d = cell(rd(s, shf::DESCRIPTORS));
+    // The index exists only past LINEAR_MAX keys, so short shapes do not load it.
+    let ix = if n <= LINEAR_MAX {
+        UNDEFINED
+    } else {
+        rd(d, dsc::INDEX)
+    };
+    if ix == UNDEFINED {
+        debug_assert!(n <= LINEAR_MAX, "{n} descriptors and no index");
+        return (0..n)
+            .find(|&i| same_key(d_key(d, i), key, how))
+            .map(|i| Found {
+                index: i,
+                details: d_details(d, i),
+            });
+    }
+    let ix = cell(ix);
+    let mask = rd_i32(ix, dix::BUCKETS) as usize - 1;
+    let mut b = hash_of(key) as usize & mask;
+    loop {
+        let e = rd(ix, dix::DATA + 8 * b);
+        if e == UNDEFINED {
+            return None;
+        }
+        // An entry past this shape's count belongs to a longer shape (the prefix rule): it is
+        // not a key of `shape`, so the probe goes on. Keys are distinct in one array.
+        let i = int32_of(e) as usize;
+        if i < n && same_key(d_key(d, i), key, how) {
+            return Some(Found {
+                index: i,
+                details: d_details(d, i),
+            });
+        }
+        b = (b + 1) & mask;
+    }
 }
