@@ -77,14 +77,10 @@ pub(crate) fn arm_charcode() -> bool {
     bits() & CHARCODE != 0
 }
 
-/// The T' seam (TO-BOOL): true in the arms with its bit (S' and T'). The T' commit reads it in
-/// the cold body of the 4 ToBoolean opcodes only, after the cell test (seam rule R-A), so the
+/// The T' seam (TO-BOOL): true in the arms with its bit (S' and T'). `interp::ops::to_bool_cold`
+/// reads it in the cold body of the 4 ToBoolean opcodes only, after the cell test (R-A), so the
 /// fast bodies (the hot handler bytes) stay the bytes of the base (rule R-B). It reads no
 /// execution policy (rule 40, M-R9).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "SET-16 car 2: the T' commit reads the seam")
-)]
 #[inline(always)]
 pub(crate) fn arm_to_bool() -> bool {
     bits() & TO_BOOL != 0
