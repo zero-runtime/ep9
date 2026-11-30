@@ -43,7 +43,7 @@ lazy:  fuse pops -> mark dependent code -> swap return addresses on the stack ->
 |---|---|
 | Every runtime-table call from JIT code passes `(cx, fp, bytecode offset, values..)` | `crates/ep9_vm/src/native.rs:10-11`; the table fn types `RtFn0`-`RtFn3` `crates/ep9_vm/src/layout.rs:57-69` (ungated since M5-P0, C-18) |
 | Rules "records the state first" and "a bytecode offset, not a pc" (the same code works for JIT code and unit text) | `crates/ep9_vm/src/native.rs:21-22` |
-| `native::enter` publishes fp and saves the offset through `Runtime::enter` before the table fn body runs | `crates/ep9_vm/src/native.rs:308-325`; `crates/ep9_vm/src/runtime.rs:435-449` (offset slot fp-1, `crates/ep9_vm/src/frame.rs:68`) |
+| `native::enter` publishes fp and saves the offset through `Runtime::enter` before the table fn body runs | `crates/ep9_vm/src/native.rs:308-325`; `crates/ep9_vm/src/runtime.rs:424-438` (offset slot fp-1, `crates/ep9_vm/src/frame.rs:68`) |
 | The a64 emitter loads the offset as an immediate (w2) for each table call | (a): `spikes/spike-b/src/jit/a64.rs:90-92`; (b): `spikes/spike-b/src/jit_b/a64.rs:107-113` |
 | (b) only: a table result of 0 runs `RuntimeTable::unwind(cx, fp, off)`, which unwinds from that bytecode offset (`error::unwind`), sets `Cx::out_fp`/`out_pc`, and the (b) code tail-jumps there | `spikes/spike-b/src/jit_b/a64.rs:16-18`; `crates/ep9_vm/src/layout.rs:103-109` |
 | Spike B code has no absolute address and no relocation; each emitted bytecode op records its native offset from the code start | `spikes/spike-b/src/emit.rs:139-146` (`FunctionCode.code`, `native_offsets`) |
