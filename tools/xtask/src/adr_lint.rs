@@ -13,7 +13,7 @@
 //! |---|---|---|
 //! | 1 trailers | every commit that touches an H-row crate has an `ADR:` trailer, or a line in `expectations/adr-trailer-exceptions.txt` (below) | this file |
 //! | 2 review records | every amendment row of an Accepted or Frozen ADR since `<rev>` has review rows 1-4 and an approval by an agent that wrote none of them (V9-A15; README sections 3.1, 3.2), and such an ADR whose text outside its Change log and Review record changed has a new amendment row; a lint-proven ADRLINE row needs no record (plan v11 V11-D23 (c), X15) | `exit::records` |
-//! | 3 Counts | the README Counts line and index column equal the Status lines, and the README index parses as m0-exit reads it: one row per ADR H1 to the highest ADR id (H37, or the newest `docs/adr/H<nn>-*.md`), in order (plan v11 X16; the 825702d6 class) | `exit::records`, `exit::adr` |
+//! | 3 Counts | the README Counts line and index column equal the Status lines, and the README index parses as m0-exit reads it: one row per ADR H1 to the highest ADR id (H37, or the newest `docs/adr/H<nn>-*.md`), in order (plan v11 X16; the 825702d6 class); each ADR file is named `H<nn>-<slug>.md`, one per id, and only H1-H37 can be Not started with no file (`exit::adr::adr_files`) | `exit::records`, `exit::adr` |
 //! | 4 path:line drift | every `path:line` reference of `docs/adr` and `docs/plan` names the same line at HEAD as when it was written (no FIX and no UNFIXABLE line of the ADRLINE dry run); the summary counts the unused pins of the pin table (listed, no effect) | `exit::drift` |
 //! | 5 short cites | every short cite of `docs/plan/13-execution-modes.md` (`H31:66`, `AR:37`, ...) names the same line at HEAD as at the commit its header names (MC-w16-8). It gates from M4-P5 (`exit::cites::GATE` true); with `GATE` false it is report only: `note:` lines, no effect on the result | `exit::cites` |
 //!
@@ -2157,6 +2157,151 @@ mod tests {
             "{}",
             lint.text
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A fixture ADR file with the Status `status`.
+    fn adr_text(id: &str, status: &str) -> String {
+        format!("# {id}\n\n| Field | Value |\n|---|---|\n| Status | {status} |\n")
+    }
+
+    /// Codex F1 (adrmax review of 7f6b3f7f): only H1-H37 can be Not started with no file. An
+    /// ADR after H37 needs its file: with H38 Frozen and H39 Draft, delete the H38 file and mark
+    /// its row Not started (and the Counts line), and part 3 fails.
+    #[test]
+    fn a_fileless_adr_after_h37_fails() {
+        const H38: &str = "docs/adr/H38-t1-tier.md";
+        const H39: &str = "docs/adr/H39-x86-ts-gap.md";
+        let (root, _, _) = full_repo("fileless-h38");
+        let readme = read(&root.join(README)).unwrap();
+        let h37 = readme.lines().find(|l| l.starts_with("| H37 |")).unwrap();
+        let h38 = "| H38 | T1 tier | M16 | N | Frozen (fixture) | `H38-t1-tier.md` |";
+        let h39 = "| H39 | x86 TS gap | M16 | N | Draft (fixture) | `H39-x86-ts-gap.md` |";
+        let both = readme
+            .replace(h37, &format!("{h37}\n{h38}\n{h39}"))
+            .replace(
+                "1 Draft, 35 Not started, 1 Accepted, 0 Frozen",
+                "2 Draft, 35 Not started, 1 Accepted, 1 Frozen",
+            );
+        // The base has both files, their rows and their Counts.
+        let base = commit(
+            &root,
+            &[
+                (README, &both),
+                (H38, &adr_text("H38", "Frozen (fixture)")),
+                (H39, &adr_text("H39", "Draft (fixture)")),
+            ],
+            "docs/adr: H38 Frozen, H39 Draft",
+        );
+        let lint = full(&root, &base).unwrap();
+        assert!(lint.pass, "{}", lint.text);
+        // The H38 file deleted, its row Not started: FAIL.
+        std::fs::remove_file(root.join(H38)).unwrap();
+        let gone = both
+            .replace(
+                h38,
+                "| H38 | T1 tier | M16 | N | Not started | `H38-t1-tier.md` |",
+            )
+            .replace(
+                "2 Draft, 35 Not started, 1 Accepted, 1 Frozen",
+                "2 Draft, 36 Not started, 1 Accepted, 0 Frozen",
+            );
+        commit(&root, &[(README, &gone)], "docs/adr: H38 file deleted");
+        let lint = full(&root, &base).unwrap();
+        assert!(!lint.pass, "{}", lint.text);
+        assert!(lint.summary.contains("Counts FAIL"), "{}", lint.summary);
+        assert!(
+            lint.text
+                .contains("docs/adr/README.md: H38 has no docs/adr/H38-<slug>.md file"),
+            "{}",
+            lint.text
+        );
+        // H29 (of H1-H37) deleted, its row Not started: PASS, as before.
+        std::fs::remove_file(root.join(H29)).unwrap();
+        write(&root, H38, &adr_text("H38", "Frozen (fixture)"));
+        let h29 = both.lines().find(|l| l.starts_with("| H29 |")).unwrap();
+        commit(
+            &root,
+            &[(
+                README,
+                &both
+                    .replace(
+                        h29,
+                        "| H29 | Deopt contract | M1 | E | Not started | `H29-deopt.md` |",
+                    )
+                    .replace(
+                        "2 Draft, 35 Not started, 1 Accepted, 1 Frozen",
+                        "1 Draft, 36 Not started, 1 Accepted, 1 Frozen",
+                    ),
+            )],
+            "docs/adr: H29 file deleted",
+        );
+        let lint = full(&root, &base).unwrap();
+        assert!(lint.pass, "{}", lint.text);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Codex F2 (adrmax review of 7f6b3f7f): one ADR file per id, named `H<nn>-<slug>.md`. Two
+    /// H38 files fail part 3 with both names, and so does `H38-.md` (no slug).
+    #[test]
+    fn two_files_of_one_id_or_no_slug_fail() {
+        let (root, base, _) = full_repo("adr-names");
+        let readme = read(&root.join(README)).unwrap();
+        let h37 = readme.lines().find(|l| l.starts_with("| H37 |")).unwrap();
+        let readme = readme
+            .replace(
+                h37,
+                &format!("{h37}\n| H38 | T1 tier | M16 | N | Draft (fixture) | `H38-a.md` |"),
+            )
+            .replace(
+                "1 Draft, 35 Not started, 1 Accepted, 0 Frozen",
+                "2 Draft, 35 Not started, 1 Accepted, 0 Frozen",
+            );
+        let draft = adr_text("H38", "Draft (fixture)");
+        commit(
+            &root,
+            &[
+                (README, &readme),
+                ("docs/adr/H38-a.md", &draft),
+                ("docs/adr/H38-b.md", &draft),
+            ],
+            "docs/adr: two H38 files",
+        );
+        let lint = full(&root, &base).unwrap();
+        assert!(!lint.pass, "{}", lint.text);
+        assert!(lint.summary.contains("Counts FAIL"), "{}", lint.summary);
+        assert!(
+            lint.text
+                .contains("docs/adr/H38-a.md and docs/adr/H38-b.md: two ADR files for H38"),
+            "{}",
+            lint.text
+        );
+        // One file, with no slug: FAIL.
+        std::fs::remove_file(root.join("docs/adr/H38-a.md")).unwrap();
+        std::fs::remove_file(root.join("docs/adr/H38-b.md")).unwrap();
+        commit(
+            &root,
+            &[("docs/adr/H38-.md", &draft)],
+            "docs/adr: H38 with no slug",
+        );
+        let lint = full(&root, &base).unwrap();
+        assert!(!lint.pass, "{}", lint.text);
+        assert!(lint.summary.contains("Counts FAIL"), "{}", lint.summary);
+        assert!(
+            lint.text
+                .contains("docs/adr/H38-.md: an ADR file name is H<nn>-<slug>.md"),
+            "{}",
+            lint.text
+        );
+        // The one good name: PASS.
+        std::fs::remove_file(root.join("docs/adr/H38-.md")).unwrap();
+        commit(
+            &root,
+            &[("docs/adr/H38-a.md", &draft)],
+            "docs/adr: H38 named well",
+        );
+        let lint = full(&root, &base).unwrap();
+        assert!(lint.pass, "{}", lint.text);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

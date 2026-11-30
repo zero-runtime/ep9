@@ -3,35 +3,124 @@
 //! needs no code edit.
 
 use super::read;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The ADR ids of the plan: H1-H37, one per hard decision of docs/plan/02-architecture.md
 /// section 6. The README index has a row for each, with its file or Not started (README
 /// sections 1 and 5). This number does not change when an ADR is added: see [`adr_ids`].
+/// Only these ids can be Not started with no file; an ADR after H37 has its file.
 pub(crate) const PLAN_ADRS: u32 = 37;
 
-/// The ADR ids of the tree at `root`: H1-H37 of the plan ([`PLAN_ADRS`]) and the id of each
-/// ADR file `docs/adr/H<nn>-*.md` (two digits, as `records::adr_files` reads them).
-///
-/// So H38 is an ADR id when `docs/adr/H38-*.md` is in the tree, and no code changes for it. An
-/// id after H37 with no file is not an ADR id: an `ADR: H40` trailer with no `docs/adr/H40-*.md`
-/// fails adr-lint part 1, as `ADR: H38` failed before the H38 file.
-pub(crate) fn adr_ids(root: &Path) -> Result<BTreeSet<u32>, String> {
-    let mut ids: BTreeSet<u32> = (1..=PLAN_ADRS).collect();
-    for (id, _) in super::records::adr_files(root)? {
-        // `H00-x.md` gives the id `H`: no number, not an ADR id.
-        if let Ok(n) = id[1..].parse::<u32>() {
-            ids.insert(n);
+/// The ADR files of a tree ([`adr_files`]): the one list that adr-lint parts 1 (trailers), 2
+/// (review records) and 3 (Counts and the index) read.
+#[derive(Debug, Default)]
+pub(crate) struct AdrFiles {
+    /// Each file named `docs/adr/H<nn>-<slug>.md` (two digits, H01-H99, and a slug that is not
+    /// empty), sorted by name, with its id. Two files can have one id: [`Self::findings`] names
+    /// them.
+    pub(crate) all: Vec<(u32, String)>,
+    /// One file per id: the first of its files.
+    pub(crate) by_id: BTreeMap<u32, String>,
+    /// The bad names: a file `docs/adr/H<digit>*.md` with another name (it gives no ADR id),
+    /// and an id with two or more files (all their names). adr-lint part 3 prints them.
+    pub(crate) findings: Vec<String>,
+}
+
+impl AdrFiles {
+    /// The ADR ids: H1-H37 of the plan ([`PLAN_ADRS`]) and the id of each file.
+    pub(crate) fn ids(&self) -> BTreeSet<u32> {
+        (1..=PLAN_ADRS).chain(self.by_id.keys().copied()).collect()
+    }
+
+    /// The highest ADR id: H37, or the highest id of a file.
+    pub(crate) fn top(&self) -> u32 {
+        self.by_id
+            .keys()
+            .next_back()
+            .map_or(PLAN_ADRS, |n| (*n).max(PLAN_ADRS))
+    }
+}
+
+/// The ADR id of the file name `H<nn>-<slug>.md`: two digits (01-99) and a slug that is not
+/// empty. `None` for another name, such as `H38-.md`, `H38.md`, `H038-x.md` or `H00-x.md`.
+fn file_id(name: &str) -> Option<u32> {
+    let (num, slug) = name
+        .strip_prefix('H')?
+        .strip_suffix(".md")?
+        .split_once('-')?;
+    if num.len() != 2 || !num.bytes().all(|b| b.is_ascii_digit()) || slug.is_empty() {
+        return None;
+    }
+    num.parse().ok().filter(|n| *n >= 1)
+}
+
+/// The ADR files of the tree at `root` ([`AdrFiles`]). Each file of `docs/adr` whose name
+/// starts with `H` and a digit and ends with `.md` is an ADR file: it must be named
+/// `H<nn>-<slug>.md`, and no two files have one id. A bad name is a finding, not an error.
+pub(crate) fn adr_files(root: &Path) -> Result<AdrFiles, String> {
+    let dir = root.join("docs/adr");
+    let rd = std::fs::read_dir(&dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| {
+            n.ends_with(".md")
+                && n.strip_prefix('H')
+                    .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
+        })
+        .collect();
+    names.sort();
+    let mut f = AdrFiles::default();
+    for name in names {
+        let rel = format!("docs/adr/{name}");
+        match file_id(&name) {
+            Some(n) => {
+                f.by_id.entry(n).or_insert_with(|| rel.clone());
+                f.all.push((n, rel));
+            }
+            None => f.findings.push(format!(
+                "{rel}: an ADR file name is H<nn>-<slug>.md (two digits, H01-H99, and a slug); this file gives no ADR id"
+            )),
         }
     }
-    Ok(ids)
+    for n in f.by_id.keys() {
+        let same: Vec<&str> = f
+            .all
+            .iter()
+            .filter(|(i, _)| i == n)
+            .map(|(_, rel)| rel.as_str())
+            .collect();
+        if same.len() > 1 {
+            let count = if same.len() == 2 {
+                "two".to_string()
+            } else {
+                same.len().to_string()
+            };
+            f.findings.push(format!(
+                "{}: {count} ADR files for H{n} (one file per ADR id)",
+                same.join(" and ")
+            ));
+        }
+    }
+    Ok(f)
+}
+
+/// The ADR ids of the tree at `root`: H1-H37 of the plan ([`PLAN_ADRS`]) and the id of each
+/// ADR file `docs/adr/H<nn>-<slug>.md` ([`adr_files`]).
+///
+/// So H38 is an ADR id when `docs/adr/H38-<slug>.md` is in the tree, and no code changes for
+/// it. An id after H37 with no file is not an ADR id: an `ADR: H40` trailer with no
+/// `docs/adr/H40-<slug>.md` fails adr-lint part 1, as `ADR: H38` failed before the H38 file.
+pub(crate) fn adr_ids(root: &Path) -> Result<BTreeSet<u32>, String> {
+    Ok(adr_files(root)?.ids())
 }
 
 /// The highest ADR id of the tree at `root`: the last of [`adr_ids`]. The README index and the
 /// Counts line run from H1 to it.
 pub(crate) fn top_id(root: &Path) -> Result<u32, String> {
-    Ok(adr_ids(root)?.last().copied().unwrap_or(PLAN_ADRS))
+    Ok(adr_files(root)?.top())
 }
 
 /// One row of the ADR index (docs/adr/README.md section 5).
@@ -128,4 +217,36 @@ pub(crate) fn counts_line(root: &Path) -> String {
                 .map(|l| l.split(". ").next().unwrap_or(l).to_string())
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Codex F2 (adrmax review of 7f6b3f7f): an ADR file is named `H<nn>-<slug>.md`, two digits
+    /// (H01-H99) and a slug that is not empty.
+    #[test]
+    fn adr_file_names() {
+        for (name, id) in [
+            ("H01-front-end-boundary.md", 1),
+            ("H38-t1-tier.md", 38),
+            ("H99-x.md", 99),
+            ("H38--x.md", 38),
+        ] {
+            assert_eq!(file_id(name), Some(id), "{name}");
+        }
+        for bad in [
+            "H38-.md",
+            "H38.md",
+            "H038-x.md",
+            "H3-x.md",
+            "H00-x.md",
+            "H3x-y.md",
+            "H38-x.txt",
+            "h38-x.md",
+            "README.md",
+        ] {
+            assert_eq!(file_id(bad), None, "{bad}");
+        }
+    }
 }

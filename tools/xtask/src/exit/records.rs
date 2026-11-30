@@ -51,6 +51,8 @@
 //! with no file is Not started), and the index column (README section 5) of each row names the
 //! same first word as its file. The ADRs are H1 to the highest id of the tree
 //! ([`super::adr::top_id`]: H37, or the newest ADR file), so a new ADR file needs no code edit.
+//! Only H1-H37 can be Not started with no file: an id after H37 and before the highest has its
+//! file. The ADR files ([`super::adr::adr_files`]) are named `H<nn>-<slug>.md`, one per id.
 
 use super::{adr, read};
 use std::collections::{BTreeMap, BTreeSet};
@@ -178,31 +180,6 @@ fn writer(who: &str) -> String {
         .min()
         .unwrap_or(w.len());
     w[..end].trim().to_lowercase()
-}
-
-/// The ADR files `docs/adr/H<nn>-*.md`, sorted, with their ids (`H16`).
-pub(crate) fn adr_files(root: &Path) -> Result<Vec<(String, String)>, String> {
-    let dir = root.join("docs/adr");
-    let rd = std::fs::read_dir(&dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
-    let mut out: Vec<(String, String)> = rd
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let num = name.strip_prefix('H')?.split('-').next()?.to_string();
-            (name.ends_with(".md")
-                && num.len() == 2
-                && num.bytes().all(|b| b.is_ascii_digit())
-                && e.path().is_file())
-            .then(|| {
-                (
-                    format!("H{}", num.trim_start_matches('0')),
-                    format!("docs/adr/{name}"),
-                )
-            })
-        })
-        .collect();
-    out.sort_by(|a, b| a.1.cmp(&b.1));
-    Ok(out)
 }
 
 /// The review-record check.
@@ -490,7 +467,7 @@ pub(crate) fn records(root: &Path, base_sha: &str) -> Result<Records, String> {
         .filter(|s| first_date(s).is_some())
         .ok_or_else(|| format!("cannot read the date of {base_sha}"))?;
     let mut r = Records::default();
-    for (_, rel) in adr_files(root)? {
+    for (_, rel) in adr::adr_files(root)?.all {
         let text = read(&root.join(&rel))?;
         let status = status_of(&text).unwrap_or_default();
         if !(status.starts_with("Accepted") || status.starts_with("Frozen")) {
@@ -694,16 +671,25 @@ pub(crate) fn counts(root: &Path) -> Result<(String, String, Vec<String>), Strin
             stated.insert(name, n.parse().ok());
         }
     }
-    let files = adr_files(root)?;
-    let top = adr::top_id(root)?;
+    // One file per id, each named H<nn>-<slug>.md: else a finding.
+    let files = adr::adr_files(root)?;
+    let top = files.top();
     let mut found: BTreeMap<&str, u64> = names.iter().map(|n| (*n, 0)).collect();
     let mut first_words: BTreeMap<String, String> = BTreeMap::new();
-    let mut findings = Vec::new();
+    let mut findings = files.findings.clone();
     for id in 1..=top {
         let hid = format!("H{id}");
-        let word = match files.iter().find(|(i, _)| *i == hid) {
+        let word = match files.by_id.get(&id) {
+            // Only H1-H37 are Not started with no file: an ADR after H37 has its file.
+            None if id > adr::PLAN_ADRS => {
+                findings.push(format!(
+                    "docs/adr/README.md: H{id} has no docs/adr/H{id:02}-<slug>.md file (an ADR after H{p} has its file; only H1-H{p} can be Not started with no file)",
+                    p = adr::PLAN_ADRS
+                ));
+                continue;
+            }
             None => "Not started".to_string(),
-            Some((_, rel)) => {
+            Some(rel) => {
                 let s = status_of(&read(&root.join(rel))?).unwrap_or_default();
                 let w = s.split(|c: char| !c.is_alphabetic()).next().unwrap_or("");
                 match names.iter().find(|n| **n == w) {
