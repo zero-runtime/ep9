@@ -1297,8 +1297,8 @@ pub(crate) unsafe fn call_property<const N: u32>(
     };
     // The `charCodeAt` arm (M15-P1 CHARCODE; SET-16 car 2 C', the block comment at the file
     // end): after the host test (seam rule R-A). Another host callee pays one compare of `h`;
-    // only a call of the builtin reads the seam bit. A decline changes no state.
-    if N == 1 && is_char_code_at(h) && crate::set_arm_init::arm_charcode() {
+    // only a call of the builtin runs the arm. A decline changes no state.
+    if N == 1 && is_char_code_at(h) && char_code_arm_on() {
         // SAFETY: caller contract with `N` = 1, and the tests above held: `pc` is an unprefixed
         // `CallProperty1` with no poll due, and `fi` is the FunctionInfo of its callee.
         let arm = unsafe { char_code_arm(cx, fp, pc, this, fi) };
@@ -1384,8 +1384,8 @@ const _: () = {
 //   1 unprefixed CallProperty1, budget > 0                     else --> call (base)
 //   2 the callee is a FUNCTION with a host function h            else --> call (base)
 //   ── the seam: h is abi::strings::char_code_at (the builtin itself, under any name; not its
-//      name), and the C' bit of the arm switch (set_arm_init::arm_charcode)
-//        another h: one compare, no read of the bit --> the base steps below the seam
+//      name); a test can turn the arm off on its thread (char_code_arm_on)
+//        another h: one compare --> the base steps below the seam
 //   3 the human fast paths of the isolate are on
 //   4 the argument is an int32
 //   5 the receiver is a SEQ string or a flattened CONS of a SEQ part (inline), or SLICED, THIN
@@ -1512,17 +1512,32 @@ fn is_char_code_at(h: crate::host::HostFn) -> bool {
 
 /// The `other=` and `off=` counts of the `ic-stats` line (`abi::strings` `char_code_stats`) at
 /// the seam of `call_property::<1>`: a host callee that is not the builtin (`other=`), or the
-/// builtin with the seam bit off (`off=`). Only the count build has this code; it changes no
-/// state.
+/// builtin with the arm off by a test (`off=`). Only the count build has this code; it changes
+/// no state.
 #[cfg(feature = "ic-stats")]
 #[cold]
 #[inline(never)]
 fn char_code_seam_count(h: crate::host::HostFn) {
     if !is_char_code_at(h) {
         crate::abi::strings::char_code_count!(Other);
-    } else if !crate::set_arm_init::arm_charcode() {
+    } else if !char_code_arm_on() {
         crate::abi::strings::char_code_count!(Off);
     }
+}
+
+/// The arm is on in every build that is not a test.
+#[cfg(not(test))]
+#[inline(always)]
+const fn char_code_arm_on() -> bool {
+    true
+}
+
+/// A test can turn the arm off on its thread (`call::CHAR_CODE_ARM_OFF`), to compare the arm
+/// with the base steps in one process.
+#[cfg(test)]
+#[inline(always)]
+fn char_code_arm_on() -> bool {
+    !call::CHAR_CODE_ARM_OFF.get()
 }
 
 /// The `poll=` count of the `ic-stats` line (`abi::strings` `char_code_stats`): a call of the

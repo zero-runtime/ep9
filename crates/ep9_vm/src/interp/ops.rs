@@ -3410,10 +3410,10 @@ mod star_dst_branch_form {
 /// handler bytes are the bytes of the base (seam rule R-B).
 ///
 /// T' (redesign r3 section 2.5): a cell whose kind is always true (a symbol or an object:
-/// `conv::cell_truth`) gives true with no call: one byte load (the kind byte), no write. The arm
-/// bit (`set_arm_init::arm_to_bool`) is read after the cell test only (seam rule R-A), so a
-/// double, a string, a BigInt and the hole never read it. Every other value (and every value
-/// when the arm is off) takes the `#[inline(never)]` call `slow::to_boolean`, as in the base.
+/// `conv::cell_truth`) gives true with no call: one byte load (the kind byte), no write. Every
+/// other value (a double, a string, a BigInt, the hole) takes the `#[inline(never)]` call
+/// `slow::to_boolean`, as in the base; so does every value when a test turns the cell test
+/// off on its thread (`TO_BOOL_ARM_OFF`).
 /// The same function runs in each cold body: the cold handlers, the match loop and
 /// `step_cold::<S>` (`Wide` and `ExtraWide`).
 #[inline(always)]
@@ -3423,7 +3423,7 @@ pub(crate) fn to_bool_cold(v: u64) -> bool {
     // class 0 is `Always`.
     if kinds::is_cell_bits(v)
         && cell_truth(kinds::cell_kind(v)) == CellTruth::Always
-        && crate::set_arm_init::arm_to_bool()
+        && to_bool_arm_on()
     {
         #[cfg(test)]
         TO_BOOL_ARM_HITS.with(|n| n.set(n.get() + 1));
@@ -3434,18 +3434,36 @@ pub(crate) fn to_bool_cold(v: u64) -> bool {
     }
 }
 
+/// The T' cell test is on in every build that is not a test.
+#[cfg(not(test))]
+#[inline(always)]
+const fn to_bool_arm_on() -> bool {
+    true
+}
+
+/// A test can turn the T' cell test off on its thread (`TO_BOOL_ARM_OFF`), to compare it with
+/// the base call in one process.
+#[cfg(test)]
+#[inline(always)]
+fn to_bool_arm_on() -> bool {
+    !TO_BOOL_ARM_OFF.get()
+}
+
 #[cfg(test)]
 thread_local! {
     /// Tests: the hits of the T' cell test of [`to_bool_cold`] on this thread (the
     /// `tails::WIDE_RUNS` form).
     pub(crate) static TO_BOOL_ARM_HITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// Tests: true turns the T' cell test of [`to_bool_cold`] off on this thread (every value
+    /// takes `slow::to_boolean`).
+    pub(crate) static TO_BOOL_ARM_OFF: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
 /// The TO-BOOL counts of the route line (feature `ic-stats`; without it the functions are
 /// empty). Per thread; one line to stderr when the thread ends:
 /// `ep9 ic-stats: to-boolean slow=N arm=N` (`slow` = the calls of `slow::to_boolean`; `arm` =
-/// the hits of the T' cell test). The line of the route TO-BOOL: `slow` of arm 0 minus `slow` of
-/// arm T' is the number of calls that T' removes.
+/// the hits of the T' cell test). The line of the route TO-BOOL: `arm` is the number of calls
+/// of `slow::to_boolean` that T' removes.
 pub(crate) mod to_bool_stats {
     /// Counts one call of `slow::ops_misc::to_boolean`; gives `v` back.
     #[inline(always)]

@@ -2096,6 +2096,9 @@ thread_local! {
     /// The calls that the `charCodeAt` arm of `interp/slow/call.rs` `call_property` answered on
     /// this thread, with no host call (M15-P1 CHARCODE).
     pub(crate) static CHAR_CODE_ARM_HITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// True turns the `charCodeAt` arm of `interp/slow/call.rs` `call_property` off on this
+    /// thread (the base steps take the call).
+    pub(crate) static CHAR_CODE_ARM_OFF: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
 /// The non-bytecode arm of [`call_bytecode`] (M7-P5 A2-RW, route MC-w30-2): a call from Rust

@@ -2,10 +2,10 @@
 //! SET-16 car 2, C').
 //!
 //! `slow::call::call_property::<1>` answers `s.charCodeAt(i)` with no host call when the
-//! callee runs the builtin's host function (`ep9_vm::internals::STRING_CHAR_CODE_AT`), the arm
-//! switch of the process has the C' bit, the human fast paths are on, the receiver is a flat
-//! string, `i` is an int32 below its length, and the 2 stack tests of the host call hold
-//! (redesign D-11); every other call takes the builtin. The arm is a part of the FASTDIFF row
+//! callee runs the builtin's host function (`ep9_vm::internals::STRING_CHAR_CODE_AT`), the
+//! human fast paths are on, the receiver is a flat string, `i` is an int32 below its length,
+//! and the 2 stack tests of the host call hold (redesign D-11); every other call takes the
+//! builtin. The arm is a part of the FASTDIFF row
 //! `host-call-property` (the same function, the same switch), so `Cx::set_human_fast_paths`
 //! turns it off.
 //!
@@ -19,14 +19,11 @@
 //!      0.9 x N <= hits <= N for the cases that call the builtin on flat strings, where N is
 //!      the number of calls with an int32 index in range; 0 with them off; exactly 0 for the
 //!      cases whose calls must never take the arm (a new rope at each call, the index forms,
-//!      the other receivers, a changed method). The bound follows the SET-16 car 2 arm of the
-//!      process (`EP9_SET_ARM`, read here, never set): with the C' bit (arms S' and C': the
-//!      values S and C) as above; without it (arm 0, the variable not set, arm T') exactly 0
-//!      in every case
+//!      the other receivers, a changed method)
 //! T1s  the VM stack probe (case (g)): calls at the VM stack limit give the same RangeErrors
 //!      with the arm and with the builtin, and at least one call throws (else the probe did
 //!      not reach the limit). The native stack is in the ep9_vm unit tests (`tests/calls.rs`,
-//!      arm S' and arm 0 in one process)
+//!      the arm on and off in one process)
 //! ```
 //!
 //! Each case first runs 300 empty loop iterations, so its calls are outside the call record
@@ -41,19 +38,6 @@ use ep9_vm::{Args, Cx, Isolate, IsolateConfig, JsResult, Local};
 
 /// The FASTDIFF hit counter of the arm (`fast_hits::NAMES` in `ep9_vm/src/call.rs`).
 const HIT: &str = "charcode-arm";
-
-/// Does the SET-16 car 2 arm of this process have the C' bit? The value of `EP9_SET_ARM` is
-/// `S` (arm S') or `C` (arm C') (`ep9_platform::set_arm::bits_of`; every other value, or none,
-/// is an arm without it). The test reads the variable and never sets it; `ep9_vm` reads it
-/// once per process.
-fn arm_has_charcode() -> bool {
-    matches!(
-        std::env::var_os("EP9_SET_ARM")
-            .as_deref()
-            .map(std::ffi::OsStr::as_encoded_bytes),
-        Some(b"S" | b"C")
-    )
-}
 
 /// The prelude of each case: the warm-up loop (see the module doc).
 const WARM: &str = "for (var warm_ = 0; warm_ < 300; warm_++) {}\n";
@@ -404,15 +388,6 @@ fn check(c: &Case) -> Vec<String> {
         }
     }
     match c.hits {
-        // An arm without the CHARCODE bit: the seam sends every call to the old body.
-        _ if !arm_has_charcode() => {
-            if hits_on != 0 {
-                bad.push(format!(
-                    "{}: {hits_on} hits, want 0 (an arm without CHARCODE)",
-                    c.name
-                ));
-            }
-        }
         Hits::InRange => {
             let n = in_range_calls(&on);
             if !(hits_on * 10 >= n * 9 && hits_on <= n) {
@@ -424,11 +399,7 @@ fn check(c: &Case) -> Vec<String> {
         }
         Hits::Never | Hits::Any => {}
     }
-    eprintln!(
-        "{}: hits on {hits_on}, off {hits_off} (CHARCODE bit {})",
-        c.name,
-        arm_has_charcode()
-    );
+    eprintln!("{}: hits on {hits_on}, off {hits_off}", c.name);
     bad
 }
 

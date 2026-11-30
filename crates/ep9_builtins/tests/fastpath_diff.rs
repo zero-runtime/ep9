@@ -1666,7 +1666,7 @@ const CASES: &[Case] = &[
     // SET-16 car 2 TO-BOOL' (T'): the cell test of `interp/ops.rs` `to_bool_cold`, the cold body
     // of the 4 ToBoolean opcodes (a symbol or an object is true with no call), on every value kind,
     // in `?:`, `!`, `&&`, `||` and an `if` whose jump is `Wide` (over 64 `i |= 0`). The spec form
-    // tests `Boolean(v)` (the builtin: `to_boolean`). The arm is the process value (`EP9_SET_ARM`).
+    // tests `Boolean(v)` (the builtin: `to_boolean`).
     Case {
         path: "t0-operators",
         name: "ToBoolean of every value kind: the cell test and the Wide jump",

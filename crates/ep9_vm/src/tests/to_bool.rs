@@ -6,10 +6,10 @@
 //! | Test | It proves |
 //! |---|---|
 //! | A1 | `conv::cell_truth(k)` for every kind byte is the rule of `to_boolean` (strings 1-7, BigInt 9, else true) |
-//! | A2 | on one value of each row: `to_boolean` equals its old body and the row; `fast_truthy` answers rows 1-5 only, in every arm; `to_bool_cold` gives the row answer in every arm, and its cell test hits for rows 13 and 14 only, and only in the arms S' and T' |
-//! | A3 | the 4 ToBoolean opcodes at scale 1 and the 2 jumps at `Wide` and `ExtraWide` scale, every dispatch and preset, the arms S', T', C' and 0: the same answers; the cell test runs for the symbols and objects only, and only in S' and T' |
+//! | A2 | on one value of each row: `to_boolean` equals its old body and the row; `fast_truthy` answers rows 1-5 only; `to_bool_cold` gives the row answer with the cell test on and off, and its cell test hits for rows 13 and 14 only, and only when it is on |
+//! | A3 | the 4 ToBoolean opcodes at scale 1 and the 2 jumps at `Wide` and `ExtraWide` scale, every dispatch and preset, the cell test on and off: the same answers; the cell test runs for the symbols and objects only, and only when it is on |
 //! | A4 | every registered kind id under 64 has a value in the sweep |
-//! | A5 | T' has no handler side: in every arm the table of an isolate is the base table of its dispatch and feedback mode |
+//! | A5 | T' has no handler side: with the cell test on and off the table of an isolate is the base table of its dispatch and feedback mode |
 //!
 //! The rows (the TO-BOOL design table): 1 undefined, 2 null, 3 the booleans, 4 int32 0,
 //! 5 other int32, 6 +0 and -0 as doubles, 7 NaN, 8 other doubles, 9 the empty string,
@@ -17,23 +17,21 @@
 //! object kind), 16 the hole. Row 15 (an object that emulates undefined, `[[IsHTMLDDA]]`) has no
 //! value: ep9 has no such object.
 //!
-//! The arm of a test thread is `set_arm_init::set_arm_for_test` (the process variable
-//! `EP9_SET_ARM` is never set by a test). Arm on: S' (C' and T') and T'; arm off: C' and 0.
+//! The cell test is on; `interp::ops::TO_BOOL_ARM_OFF` turns it off on the thread of a test
+//! (every value then takes `slow::to_boolean`, the base call).
 
 use std::cell::Cell;
 use std::sync::OnceLock;
 
 use ep9_bytecode::{Instructions, Opcode as O, OperandScale as S, VerifiedUnit};
 use ep9_heap::{CellKind, CellSize, KindError, KindId};
-use ep9_platform::set_arm::{ARM_0, ARM_C, ARM_S, ARM_T};
 use ep9_value::Value;
 
 use super::{Asm, config, isolate, on_big_stack, print, take_output, unit};
 use crate::conv::{self, CellTruth, cell_truth};
 use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED};
-use crate::interp::ops::{TO_BOOL_ARM_HITS, fast_truthy, to_bool_cold};
+use crate::interp::ops::{TO_BOOL_ARM_HITS, TO_BOOL_ARM_OFF, fast_truthy, to_bool_cold};
 use crate::runtime::{Root, val};
-use crate::set_arm_init::set_arm_for_test;
 use crate::symbol::{self, WellKnownSymbol};
 use crate::{
     Args, Cx, Dispatch, ExecOptions, Feedback, Isolate, JsResult, Local, atoms, bigint, kinds,
@@ -47,8 +45,8 @@ const _: () = assert!(
         && kinds::BIGINT.get() == 9
 );
 
-/// The arms of the tests: (the arm bits of the thread, the T' cell test is on).
-const ARMS: [(u8, bool); 4] = [(ARM_S, true), (ARM_T, true), (ARM_C, false), (ARM_0, false)];
+/// The arms of the tests: the T' cell test on (the merge-head code) and off (the base call).
+const ARMS: [bool; 2] = [true, false];
 
 /// The values of the sweep: (row of the table, name, ToBoolean of the value).
 const SWEEP: &[(u8, &str, bool)] = &[
@@ -277,7 +275,7 @@ fn with_cx<R: Send + 'static>(f: impl FnOnce(&mut crate::interp::Cx) -> R + Send
 /// A2: on one value of each row, `to_boolean` equals its old body and the row. The fast bodies
 /// (`fast_truthy`, no arm: the base bytes) give an answer for rows 1-5 only, and it is the row's
 /// answer. The cold body (`to_bool_cold`) gives the row's answer in each arm; its cell test hits
-/// once for a row 13 or 14 value in the arms S' and T', and never for another value or arm.
+/// once for a row 13 or 14 value when it is on, and never for another value or when it is off.
 #[test]
 fn a2_the_fast_and_the_cold_body_agree_with_to_boolean_on_every_row() {
     with_cx(|cx| {
@@ -295,15 +293,15 @@ fn a2_the_fast_and_the_cold_body_agree_with_to_boolean_on_every_row() {
                 matches!(row, 1..=5),
                 "{name} (row {row}): fast_truthy"
             );
-            for (bits, on) in ARMS {
-                set_arm_for_test(bits);
+            for on in ARMS {
+                TO_BOOL_ARM_OFF.set(!on);
                 TO_BOOL_ARM_HITS.set(0);
-                assert_eq!(to_bool_cold(v), want, "{name}: to_bool_cold, arm {bits:#x}");
+                assert_eq!(to_bool_cold(v), want, "{name}: to_bool_cold, on={on}");
                 let hit = on && matches!(row, 13 | 14);
                 assert_eq!(
                     TO_BOOL_ARM_HITS.get(),
                     u64::from(hit),
-                    "{name} (row {row}): the cell test hits, arm {bits:#x}"
+                    "{name} (row {row}): the cell test hits, on={on}"
                 );
             }
             if row == 14 {
@@ -489,12 +487,12 @@ fn presets() -> Vec<ExecOptions> {
     v
 }
 
-/// Runs the A3 unit for sweep entry `i` in the arm `bits` (set on the thread of the isolate):
+/// Runs the A3 unit for sweep entry `i` with the cell test `on` (set on the thread of the isolate):
 /// the printed answers, and the hits of the cell test after the scale-1 part, the `Wide` part
 /// and the `ExtraWide` part.
-fn a3_run(i: usize, d: Dispatch, exec: ExecOptions, bits: u8) -> (Vec<String>, [i64; 3]) {
+fn a3_run(i: usize, d: Dispatch, exec: ExecOptions, on: bool) -> (Vec<String>, [i64; 3]) {
     on_big_stack(move || {
-        set_arm_for_test(bits);
+        TO_BOOL_ARM_OFF.set(!on);
         ENTRY.with(|e| e.set(i));
         TO_BOOL_ARM_HITS.set(0);
         let mut iso = Isolate::new_with(config(d, false), exec).unwrap();
@@ -524,10 +522,10 @@ fn a3_run(i: usize, d: Dispatch, exec: ExecOptions, bits: u8) -> (Vec<String>, [
 }
 
 /// A3: each of the 4 opcodes on each sweep value gives the row's answer at scale 1, and the 2
-/// jumps at `Wide` and `ExtraWide` scale too, in every dispatch and preset, in the arms S', T',
-/// C' and 0. The cell test runs once per opcode run for a symbol or an object in S' and T' (4 at
-/// scale 1, 2 at `Wide` and 2 at `ExtraWide` scale: the prefixed jumps take the same cold body),
-/// and never for another value or in C' and 0.
+/// jumps at `Wide` and `ExtraWide` scale too, in every dispatch and preset, with the cell test
+/// on and off. The cell test runs once per opcode run for a symbol or an object when it is on (4
+/// at scale 1, 2 at `Wide` and 2 at `ExtraWide` scale: the prefixed jumps take the same cold
+/// body), and never for another value or when it is off.
 #[test]
 fn a3_the_handlers_give_the_row_answer_in_every_arm() {
     // The jumps of the second part are `Wide`, of the third part `ExtraWide`, the others not.
@@ -564,9 +562,9 @@ fn a3_the_handlers_give_the_row_answer_in_every_arm() {
         let cell_rows = matches!(row, 13 | 14);
         for &d in Dispatch::ALL {
             for exec in presets() {
-                for (bits, on) in ARMS {
-                    let label = format!("{name}: {} {exec:?} arm {bits:#x}", d.name());
-                    let (got, hits) = a3_run(i, d, exec, bits);
+                for on in ARMS {
+                    let label = format!("{name}: {} {exec:?} on={on}", d.name());
+                    let (got, hits) = a3_run(i, d, exec, on);
                     assert_eq!(got, answers, "{label}");
                     let want_hits = if on && cell_rows {
                         [4, 6, 8]
@@ -581,8 +579,8 @@ fn a3_the_handlers_give_the_row_answer_in_every_arm() {
 }
 
 /// A5: T' adds no handler side (seam rule R-B; the SET-15 side table of the TO-BOOL bit is
-/// gone): in each arm the table of a new isolate is the base table of its dispatch and feedback
-/// mode (`Dispatch::table`), entry for entry. Every dispatch and preset.
+/// gone): with the cell test on and off the table of a new isolate is the base table of its
+/// dispatch and feedback mode (`Dispatch::table`), entry for entry. Every dispatch and preset.
 #[test]
 fn a5_every_arm_runs_the_base_handler_table() {
     let words = |t: &[crate::interp::Handler; 256]| -> Vec<usize> {
@@ -590,14 +588,14 @@ fn a5_every_arm_runs_the_base_handler_table() {
     };
     for &d in Dispatch::ALL {
         for exec in presets() {
-            for (bits, _) in ARMS {
+            for on in ARMS {
                 let (cx, base) = on_big_stack(move || {
-                    set_arm_for_test(bits);
+                    TO_BOOL_ARM_OFF.set(!on);
                     let iso = Isolate::new_with(config(d, false), exec).unwrap();
                     let f = crate::exec::feedback_mode(&iso.rt);
                     (words(&iso.cx.table), words(d.table(f)))
                 });
-                assert_eq!(cx, base, "{} {exec:?} arm {bits:#x}", d.name());
+                assert_eq!(cx, base, "{} {exec:?} on={on}", d.name());
             }
         }
     }
