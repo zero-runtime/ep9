@@ -331,6 +331,13 @@ jobs:
       # they took 19.3 of the 80 min of windows-x64 (run 41350992446), after the debug tests.
       # There they run next to them, on the release cache of their target. The two steps above keep their names: m0-exit and m1-exit read them.
       - { name: regress unicode_escape_hex (utf16), if: "${{ !cancelled() }}", env: { CARGO_TARGET_DIR: "${{ runner.temp }}/regress" }, run: cargo test --manifest-path third_party/regress/Cargo.toml --features utf16 --test unicode_escape_hex } # regress fork patch 0008 (FUZZ-RX-M9P2, Codex r1): the vendored parser test with no Rx0 prepass; third_party/regress is its own workspace with its own target dir; no --locked: upstream regress git-ignores its Cargo.lock, so a fresh sync has none
+      # SIMD steps (SIMD-DISPATCH; ALLOC-SET design 5.3, 6.3, 6.4; they stay at the merge head): the unit tests of the SEARCH, JSON and SHA256 tables once per forced EP9_SIMD body of the runner's arch (all scalar, json=swar, each SIMD body). A body that the CPU lacks falls back to the best one, so each run prints the SIMD-REPORT line of the bodies that ran.
+      - name: SIMD tests (each body forced; debug)
+        if: ${{ !cancelled() && (matrix.name == 'linux-x64' || matrix.name == 'macos-arm64') }}
+        run: |
+          case "${{ matrix.name }}" in linux-x64) forces="search=sse2 search=avx2 json=sse2 json=avx2 sha256=sha-ni" ;; *) forces="search=neon json=neon sha256=armv8-sha2" ;; esac
+          for f in search=scalar,json=scalar,sha256=scalar json=swar $forces; do echo "::group::EP9_SIMD=$f"; export EP9_SIMD="$f"; cargo test --locked -p ep9_platform --test simd -- --exact simd_report --nocapture; cargo test --locked -p ep9_platform --test simd; cargo test --locked -p ep9_bytecode --lib sha256; cargo test --locked -p ep9_vm --features fastdiff-hits --lib -- json_quote string_search; echo "::endgroup::"; done
+      - { name: "SIMD dispatch file, wasm32 compile (simd128 off and on)", if: "${{ !cancelled() && matrix.name == 'linux-x64' }}", run: rustup target add wasm32-unknown-unknown && for tf in -simd128 +simd128; do rustc --edition 2024 --crate-type lib --target wasm32-unknown-unknown -C target-feature="$tf" -o "$RUNNER_TEMP/simd$tf.rlib" crates/ep9_platform/src/simd.rs; done } # design 6.3: the dispatch file uses only core and std, so it builds alone (ep9_platform does not build for wasm32)
       # 10-quality section 5: clippy -D warnings on all 4 targets (the lint job covers Linux x64).
       - if: ${{ matrix.name != 'linux-x64' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
