@@ -22,8 +22,9 @@ pub(crate) struct AdrFiles {
     pub(crate) all: Vec<(u32, String)>,
     /// One file per id: the first of its files.
     pub(crate) by_id: BTreeMap<u32, String>,
-    /// The bad names: a file `docs/adr/H<digit>*.md` with another name (it gives no ADR id),
-    /// and an id with two or more files (all their names). adr-lint part 3 prints them.
+    /// The bad names: a file `docs/adr/H*.md` with another name (it gives no ADR id, and
+    /// adr-lint part 1 does not read its Crates row), and an id with two or more files (all
+    /// their names). adr-lint part 3 prints them.
     pub(crate) findings: Vec<String>,
 }
 
@@ -56,8 +57,8 @@ fn file_id(name: &str) -> Option<u32> {
 }
 
 /// The ADR files of the tree at `root` ([`AdrFiles`]). Each file of `docs/adr` whose name
-/// starts with `H` and a digit and ends with `.md` is an ADR file: it must be named
-/// `H<nn>-<slug>.md`, and no two files have one id. A bad name is a finding, not an error.
+/// starts with `H` and ends with `.md` is an ADR file: it must be named `H<nn>-<slug>.md`, and
+/// no two files have one id. A bad name is a finding, not an error.
 pub(crate) fn adr_files(root: &Path) -> Result<AdrFiles, String> {
     let dir = root.join("docs/adr");
     let rd = std::fs::read_dir(&dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
@@ -65,11 +66,7 @@ pub(crate) fn adr_files(root: &Path) -> Result<AdrFiles, String> {
         .flatten()
         .filter(|e| e.path().is_file())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| {
-            n.ends_with(".md")
-                && n.strip_prefix('H')
-                    .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
-        })
+        .filter(|n| n.starts_with('H') && n.ends_with(".md"))
         .collect();
     names.sort();
     let mut f = AdrFiles::default();
