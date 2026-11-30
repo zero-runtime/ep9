@@ -68,14 +68,10 @@ fn bits() -> u8 {
     test_arm::BITS.get()
 }
 
-/// The C' seam (CHARCODE): true in the arms with its bit (S' and C'). The C' commit reads it on
-/// the `charCodeAt` path of `slow::call::call_property::<1>` only, after the host test and the
-/// `charCodeAt` test (seam rule R-A), so a call of another host function never reads it. It
-/// reads no execution policy (no preset, no feedback mode, no unit: rule 40, M-R9).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "SET-16 car 2: the C' commit reads the seam")
-)]
+/// The C' seam (CHARCODE): true in the arms with its bit (S' and C'). Read on the `charCodeAt`
+/// path of `slow::call::call_property::<1>` only, after the host test and the `charCodeAt`
+/// test (seam rule R-A), so a call of another host function never reads it. It reads no
+/// execution policy (no preset, no feedback mode, no unit: rule 40, M-R9).
 #[inline(always)]
 pub(crate) fn arm_charcode() -> bool {
     bits() & CHARCODE != 0
