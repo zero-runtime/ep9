@@ -73,7 +73,7 @@ A cite with no mark is M (read in the file).
 | 7. A hook PR adds entry points only; `crates/ep9_vm/tests/golden/h20-core.txt` gets added lines only | `tests/h20_core.rs` | each HH PR |
 | 8. A hook PR changes 0 of the `ep9h__` handlers and merges only in a window after a gate read | the R-C job (redesign §3.1) | each HH PR |
 | 9. Every Rust read of the keep table tests the value before use. A wrong type or a missing entry throws a `TypeError`; it never panics (a release build aborts on a panic) | `ep9_rt` test T1.2 (g): programs that overwrite `K.ticks` and `K.cb` end with status 1, never 70 and never a signal | stage 1, until HH-1 |
-| 10. Every turn sets the 3-hook module host. `ep9_rt` never calls the 2-hook `Isolate::with_module_host`, which sets no text hook (`crates/ep9_vm/src/isolate.rs:507`) | grep in the `rt` job (0 hits); test T1.3 (e): a JSON and a text `import()` in a timer callback and in a later job | stage 1 |
+| 10. Every turn sets the 3-hook module host. `ep9_rt` never calls the 2-hook `Isolate::with_module_host`, which sets no text hook (`crates/ep9_vm/src/isolate.rs:508`) | grep in the `rt` job (0 hits); test T1.3 (e): a JSON and a text `import()` in a timer callback and in a later job | stage 1 |
 
 ## Consequences
 
@@ -90,9 +90,9 @@ A cite with no mark is M (read in the file).
 | [H20] | `Local` is stack-only (R2); part 2 takes appends as a fill; `IsolateConfig` and its pub fields are in the core | `docs/adr/H20-builtin-abi.md:128`, `:89`, `:88` |
 | [H10] | `Global<T>` is the precise root of the embedder and the runtime | `docs/adr/H10-rooting.md:23`, `:32` |
 | [code] | The checkpoint runs promise jobs, ClearKeptObjects and FinalizationRegistry cleanup; a throwing job leaves the rest queued | `crates/ep9_vm/src/abi/jobs.rs:200`, `:210-211` |
-| [code] | `ep9_vm` exports no `Global` type; `ep9_heap` has the handle table | `crates/ep9_vm/src/lib.rs:145-171`; `crates/ep9_heap/src/heap.rs:1294` |
+| [code] | `ep9_vm` exports no `Global` type; `ep9_heap` has the handle table | `crates/ep9_vm/src/lib.rs:147-173`; `crates/ep9_heap/src/heap.rs:1294` |
 | [code] | `import.meta` has no host hook | `crates/ep9_vm/src/module.rs:322-333` |
-| [code] | The 2-hook module host sets `text: None`; then a JSON import throws the not-implemented `Error` and a text import a `TypeError`. The 3-hook form exists, and the CLI uses it | `crates/ep9_vm/src/isolate.rs:507`, `:1011-1012`, `:1039-1053`; `crates/ep9_cli/src/run.rs:272-275` |
+| [code] | The 2-hook module host sets `text: None`; then a JSON import throws the not-implemented `Error` and a text import a `TypeError`. The 3-hook form exists, and the CLI uses it | `crates/ep9_vm/src/isolate.rs:508`, `:1012-1013`, `:1040-1054`; `crates/ep9_cli/src/run.rs:272-275` |
 | [V8] | The embedder picks the checkpoint policy; `Global`, synthetic modules and `CompileFunction` are embedder API | `E:v8/include/v8-microtask.h:28`; `E:v8/include/v8-persistent-handle.h:353`; `E:v8/include/v8-script.h:371`, `:983` |
 | [QJS] | The shell loop: run all jobs, check rejections, poll | `E:quickjs/quickjs-libc.c:4395-4416` |
 | [JSC] | The shell gives resolve, fetch and import-meta hooks | `E:webkit/Source/JavaScriptCore/jsc.cpp:1040-1042` |
@@ -127,3 +127,4 @@ A cite with no mark is M (read in the file).
 | 2026-11-30 | draft | First text from the lane L5 design; not filed in `docs/adr/` | RT architect |
 | 2026-11-30 | draft | Fix round (`lanes/check-rt-kset.md`): the number H40 and the status Draft (M6-ORCH-1972); Decision row 2 marks the tokio timing as a lane reading (RT-4; H40-Q5); the 3-hook module host in row 3, rule 10 and its evidence row (RT-2); untrusted keep-table reads in row 4 and rule 9 (RT-6); H40-Q2 closed with H20:88, H40-Q6 names the 02 §6 row (RT-5); the Crates row drops the code marks of the plan name ep9_runtime (the lint reads them) | RT architect |
 | 2026-12-01 | draft | Filed in `docs/adr` by the records lane (DL M16-ADR-FILE), with the re-check fixes of 2026-11-30: RT-R1 (the headings with "H1-H37" and their anchors stay; the new rows go in body text and below the Counts line), RT-R2 (MAX_ADR is gone after ADR-MAX: the ids come from the files). The tools/xtask cites name their lines at ab1ea817; H40-Q6 is filled by the filing; the header names S/ and E: without host paths. No Decision or Rules row changed | records lane |
+| 2026-12-01 | clarify | ADRLINE: the car 1 merge (AB1-CAR1, arm P) adds 1 line above the cited lines of `isolate.rs` and 2 lines above those of `lib.rs`, so the cites of rule 10 and of 2 [code] Evidence rows move with their lines: `isolate.rs` 507 -> 508, 1011-1012 -> 1012-1013, 1039-1053 -> 1040-1054; `lib.rs` 145-171 -> 147-173. Each cite names the same line text as before. No Decision or Rules text changed | car 1 merger |
