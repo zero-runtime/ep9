@@ -1733,7 +1733,7 @@ fn item8(c: &Ctx) -> Cell {
                 Some(k) if campaigns.contains(k) => {
                     Some(format!("campaign {k} again, its hours counted once"))
                 }
-                Some(_) => fresh(&c.o.root, commit, j.get("dirty"), &FUZZ_PATHS).err(),
+                Some(_) => k6_fresh(c, j, h, commit),
             };
             if let Some(r) = reason {
                 counted = false;
@@ -3063,6 +3063,19 @@ fn leg_count(
     format!("{} (V16-D27)", text.join("; "))
 }
 
+/// Item 8: why a counted Fuzzilli record with a new campaign id is not counted (None: it counts).
+/// Only a K6 record counts: it gives `child_seconds`, and `cpu_hours` * 3600 is less than 0.5 s
+/// from it (record.sh writes `cpu_hours` with 4 decimals, so a K6 record is at most 0.18 s off;
+/// the fuzz kit uses the same 0.5 s bound). A record of the old run.sh (`cpu_hours` = seconds x
+/// JOBS / 3600, no `child_seconds`) is not counted, even at a commit that is fresh for
+/// [`FUZZ_PATHS`] (it names no fuzz script). A K6 record must also be fresh.
+fn k6_fresh(c: &Ctx, j: &Json, h: f64, commit: Option<&str>) -> Option<String> {
+    if !num(j, "child_seconds").is_some_and(|cs| (h * 3600.0 - cs).abs() < 0.5) {
+        return Some("no K6 child_seconds (cpu_hours must be child_seconds / 3600)".to_string());
+    }
+    fresh(&c.o.root, commit, j.get("dirty"), &FUZZ_PATHS).err()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4130,6 +4143,7 @@ mod tests {
         let crash = fixture("fuzz-fuzzilli.json")
             .replace(SHA, &r.head)
             .replace("\"cpu_hours\": 260.5", "\"cpu_hours\": 520")
+            .replace("\"child_seconds\": 937800", "\"child_seconds\": 1872000")
             .replace(
                 "\"crashes\": []",
                 "\"crashes\": [{\"id\": \"abc\", \"state\": \"open\"}]",
@@ -4178,6 +4192,54 @@ mod tests {
             ..opts(&r, HOST)
         };
         assert_eq!(run(&o).unwrap().cells[7].status, Status::Open);
+    }
+
+    /// Item 8 with all inputs and the Fuzzilli record changed by `edit` (from 520 h in the K6
+    /// form, which passes): its status and evidence.
+    fn item8_with(name: &str, edit: impl Fn(String) -> String) -> (Status, String) {
+        let r = repo(name);
+        let o = all(&r, "gate-pass.json");
+        let k6 = fixture("fuzz-fuzzilli.json")
+            .replace(SHA, &r.head)
+            .replace("\"cpu_hours\": 260.5", "\"cpu_hours\": 520")
+            .replace("\"child_seconds\": 937800", "\"child_seconds\": 1872000");
+        write(&r.root, "inputs/fuzz-fuzzilli.json", &k6);
+        assert_eq!(run(&o).unwrap().cells[7].status, Status::Pass);
+        let changed = edit(k6.clone());
+        assert_ne!(changed, k6, "the edit must change the record");
+        write(&r.root, "inputs/fuzz-fuzzilli.json", &changed);
+        let c = run(&o).unwrap().cells[7].clone();
+        (c.status, c.evidence)
+    }
+
+    const NO_K6: &str = "not counted: no K6 child_seconds (cpu_hours must be child_seconds / 3600)";
+
+    #[test]
+    fn item8_rejects_a_record_with_no_child_seconds() {
+        let (status, ev) = item8_with("k6-none", |t| t.replace(", \"child_seconds\": 1872000", ""));
+        assert_eq!(status, Status::Open, "{ev}");
+        assert!(ev.contains(NO_K6), "{ev}");
+        assert!(ev.contains("fuzzilli: 0.0 counted CPU-h of 500"), "{ev}");
+    }
+
+    #[test]
+    fn item8_rejects_cpu_hours_not_child_seconds_over_3600() {
+        // 520 h x 3600 = 1872000 s; 0.5 s off is a reject, 0.4 s off still counts.
+        let (status, ev) = item8_with("k6-off", |t| {
+            t.replace("\"child_seconds\": 1872000", "\"child_seconds\": 1871999.5")
+        });
+        assert_eq!(status, Status::Open, "{ev}");
+        assert!(ev.contains(NO_K6), "{ev}");
+        assert!(ev.contains("fuzzilli: 0.0 counted CPU-h of 500"), "{ev}");
+        let (status, ev) = item8_with("k6-near", |t| {
+            t.replace("\"child_seconds\": 1872000", "\"child_seconds\": 1872000.4")
+        });
+        assert_eq!(status, Status::Pass, "{ev}");
+        let (status, ev) = item8_with("k6-far", |t| {
+            t.replace("\"child_seconds\": 1872000", "\"child_seconds\": 900000")
+        });
+        assert_eq!(status, Status::Open, "{ev}");
+        assert!(ev.contains(NO_K6), "{ev}");
     }
 
     #[test]
