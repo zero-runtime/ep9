@@ -5826,6 +5826,7 @@ mod tests {
             &fixture("line-r.json").replace("[1.008, 1.049]", "[0.998, 1.049]"),
         );
         let rep = run(&linux_r(&r, pb, Some(lr))).unwrap();
+        // Cells 3, 10 and D11.
         for i in [2, 9, 10] {
             assert_eq!(
                 rep.forms[i],
