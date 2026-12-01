@@ -8,7 +8,9 @@
 # Run first: bash scripts/sync-tsrs.sh (it builds ep9-typecheck) and, for the HINT-SET groups,
 # bash scripts/sync-hint-set.sh. Work dir: target/hint-set (target/hint-set-fixture).
 # - A HINT-SET run checks that each roots.txt (and the vscode tsconfig.json) equals what
-#   tools/hint-set/roots.mjs makes from the checkout (needs node), before any count.
+#   tools/hint-set/roots.mjs makes from the checkout (needs node), before any count. Before that
+#   it checks that each checkout is its pin (fork_attest, scripts/sync-lib.sh) and that the type
+#   packages are the ones the last sync extracted (types_stamp, scripts/hint-set-lib.sh).
 # - `fixture` runs tools/hint-set/fixture (an end-to-end test of the tool and of the key map,
 #   lane plan fix F1): it fails unless the drops are exactly the planned ones (src/b.ts has a
 #   type error; src/c.ts is not in the table) and every core value node of src/a.ts and
@@ -18,6 +20,8 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
+. scripts/sync-lib.sh
+. scripts/hint-set-lib.sh
 tc=tools/ep9-typecheck/target/release/ep9-typecheck
 [ -x "$tc" ] || { echo "hint-set-run: no $tc (run bash scripts/sync-tsrs.sh first)" >&2; exit 1; }
 mode=run table=tools/hint-set/groups.txt work=target/hint-set
@@ -38,6 +42,20 @@ for g in "${groups[@]}"; do
   pin="$(awk -v g="$g" '!/^#/ && $1 == g {print $2}' "$table")"
   [ -n "$pin" ] || { echo "hint-set-run: no group $g in $table" >&2; exit 2; }
   if [ "$pin" != - ]; then
+    attest="$(fork_attest "$pin")" || {
+      echo "hint-set-run: third_party/$pin is not its pin ($attest; run bash scripts/sync-hint-set.sh)" >&2
+      exit 1
+    }
+    types="no type packages"
+    if [ -f "$dir/types.txt" ]; then
+      have="$(types_stamp "$dir/types.txt" "third_party/hint-types/$g" || true)"
+      if [ -z "$have" ] || [ "$have" != "$(cat "third_party/hint-types/$g/.ep9-stamp" 2>/dev/null || true)" ]; then
+        echo "hint-set-run: third_party/hint-types/$g is not what types.txt pins (run bash scripts/sync-hint-set.sh)" >&2
+        exit 1
+      fi
+      types="type packages match their stamp"
+    fi
+    echo "== $g: $attest; $types"
     files="$(git -C "third_party/$pin" ls-files)"
     if [ "$(node tools/hint-set/roots.mjs roots "$g" <<< "$files")" != "$(cat "$dir/roots.txt")" ]; then
       echo "hint-set-run: $dir/roots.txt is not the roots of third_party/$pin (tools/hint-set/README.md)" >&2

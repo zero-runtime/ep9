@@ -10,16 +10,18 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$root/scripts/sync-lib.sh"
+. "$root/scripts/hint-set-lib.sh"
 sync_dep hint-typescript https://github.com/microsoft/TypeScript.git
 sync_dep hint-vscode https://github.com/microsoft/vscode.git
 sync_dep hint-hono https://github.com/honojs/hono.git
 
-# The type packages. The stamp of a group is the hash of its types.txt: a changed pin syncs again.
+# The type packages. The stamp of a group is the hash of its types.txt and of the extracted files
+# (types_stamp, scripts/hint-set-lib.sh): a changed pin or a changed file syncs again.
 for types in "$root"/tools/hint-set/groups/*/types.txt; do
   group="$(basename "$(dirname "$types")")"
   dest="$root/third_party/hint-types/$group"
-  want="$(git hash-object "$types")"
-  [ "$(cat "$dest/.ep9-stamp" 2>/dev/null || true)" = "$want" ] && continue
+  have="$(types_stamp "$types" "$dest" || true)"
+  [ -n "$have" ] && [ "$(cat "$dest/.ep9-stamp" 2>/dev/null || true)" = "$have" ] && continue
   rm -rf "$dest"
   mkdir -p "$dest/node_modules"
   while read -r name version integrity; do
@@ -37,7 +39,7 @@ for types in "$root"/tools/hint-set/groups/*/types.txt; do
     tar -xzf "$tgz" -C "$dest/node_modules/$name" --strip-components=1
     rm -f "$tgz"
   done < "$types"
-  echo "$want" > "$dest/.ep9-stamp"
+  types_stamp "$types" "$dest" > "$dest/.ep9-stamp"
 done
 
 for n in hint-typescript hint-vscode hint-hono; do
