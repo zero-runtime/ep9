@@ -15,7 +15,10 @@
 #![forbid(unsafe_code)]
 
 mod error;
+#[allow(dead_code)] // C4 removes this
+mod loop_;
 mod options;
 
 pub use error::RtError;
+pub use loop_::{LoopState, RunMode, Waker};
 pub use options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};

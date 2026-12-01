@@ -1,0 +1,340 @@
+//! The event loop (lane L5 design 5.1, 5.2; plan 07:18): own Rust code with the Node phases.
+//! This module tree names no `ep9_vm` type (rt-guards.mjs LOOP): a [`TurnHost`] runs each task,
+//! so the tests drive the loop with a host that only records the order.
+//!
+//! ```text
+//!  run: while alive():
+//!    now = clock                                   (one read per iteration, one more after POLL)
+//!    1 TIMERS   every timer with due <= now, in (due, seq) order ─► one turn each
+//!    2 PENDING  completions left from the last poll                    (stage 4; none yet)
+//!    3 POLL     timeout 0 if immediates wait; else the next due time; else no limit
+//!               reactor.wait ─► completions ─► one turn each
+//!    4 CHECK    the immediates queued when the phase began ─► one turn each
+//!    5 CLOSE    close callbacks                                       (stage 4; none yet)
+//!  alive() = ref'd timers + immediates + pending ops + Atomics.waitAsync waiters > 0
+//! ```
+
+mod clock;
+mod reactor;
+#[cfg(test)]
+mod tests;
+mod timers;
+
+use std::cell::RefCell;
+use std::collections::{HashSet, VecDeque};
+use std::time::Duration;
+
+pub(crate) use clock::Clock;
+pub(crate) use reactor::Reactor;
+pub use reactor::Waker;
+use timers::Timers;
+
+/// How long [`Runtime::run_loop`](crate::Runtime::run_loop) runs (the libuv run modes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunMode {
+    /// Until the loop is not alive, or a turn ends the run.
+    Default,
+    /// One iteration; POLL waits for the next due time or a completion if nothing is ready.
+    Once,
+    /// One iteration; POLL does not wait.
+    NoWait,
+}
+
+/// The loop after [`Runtime::run_loop`](crate::Runtime::run_loop).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopState {
+    /// Nothing keeps the loop alive, or the run ended (an uncaught error).
+    Done,
+    /// A timer, an immediate, an op or a waiter is left.
+    Alive,
+}
+
+/// The result of an async op (stage 4).
+pub(crate) type OpResult = Result<i64, String>;
+
+/// One unit of work of the loop: the host runs one callback for it, then the drain.
+#[derive(Debug)]
+pub(crate) enum Task {
+    Timer(u32),
+    Immediate(u32),
+    /// An op ended on another thread ([`Waker::post`]).
+    Completion {
+        op: u32,
+        result: OpResult,
+    },
+    Close(u32),
+    /// No callback: only the drain (the `Atomics.waitAsync` waiters that ended; a checkpoint
+    /// resolves their promises).
+    Drain,
+}
+
+/// What a turn tells the loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Turn {
+    Continue,
+    /// End the run with this exit status: no more turns.
+    Exit(u8),
+}
+
+/// Runs the tasks of the loop: the product host calls JS (turn.rs); the test host records.
+pub(crate) trait TurnHost {
+    /// One callback and the drain after it.
+    fn run_task(&mut self, task: Task) -> Turn;
+    /// The `Atomics.waitAsync` waiters of the isolate: they keep the loop alive, and POLL then
+    /// waits at most [`WAITER_SLICE`] (no wake hook yet: HH-6).
+    fn waiters(&mut self) -> usize {
+        0
+    }
+}
+
+/// The longest POLL wait while an `Atomics.waitAsync` waiter is pending.
+pub(crate) const WAITER_SLICE: Duration = Duration::from_millis(5);
+
+/// How [`Loop::run`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stop {
+    Done,
+    Alive,
+    Exit(u8),
+}
+
+struct Core {
+    /// The cached time of the iteration (ms).
+    now: u64,
+    /// The last id given out (timers and immediates share the ids: the keep table key).
+    last_id: u32,
+    timers: Timers,
+    immediates: VecDeque<u32>,
+    live_immediates: HashSet<u32>,
+    /// Ops that will post a completion (stage 4).
+    pending_ops: usize,
+}
+
+/// The loop of one runtime. Its methods take `&self` and borrow the state only inside the
+/// call, never across a turn: a callback that runs JS sets and clears timers through them.
+pub(crate) struct Loop {
+    core: RefCell<Core>,
+    clock: Box<dyn Clock>,
+    reactor: RefCell<Box<dyn Reactor>>,
+}
+
+impl Loop {
+    pub(crate) fn new(clock: Box<dyn Clock>, reactor: Box<dyn Reactor>) -> Loop {
+        let now = clock.now_ms();
+        Loop {
+            core: RefCell::new(Core {
+                now,
+                last_id: 0,
+                timers: Timers::default(),
+                immediates: VecDeque::new(),
+                live_immediates: HashSet::new(),
+                pending_ops: 0,
+            }),
+            clock,
+            reactor: RefCell::new(reactor),
+        }
+    }
+
+    /// A new id for a timer or an immediate: 1 to `i32::MAX` (a JS int32), never the id of a
+    /// live one.
+    pub(crate) fn next_id(&self) -> u32 {
+        let mut c = self.core.borrow_mut();
+        loop {
+            c.last_id = if c.last_id >= i32::MAX as u32 {
+                1
+            } else {
+                c.last_id + 1
+            };
+            let id = c.last_id;
+            if !c.timers.contains(id) && !c.live_immediates.contains(&id) {
+                return id;
+            }
+        }
+    }
+
+    /// Sets the timer `id` to run `delay` ms after the cached time; again every `delay` ms if
+    /// `repeat`.
+    pub(crate) fn add_timer(&self, id: u32, delay: u64, repeat: bool) {
+        let mut c = self.core.borrow_mut();
+        let due = c.now.saturating_add(delay);
+        c.timers.insert(id, due, repeat.then_some(delay));
+    }
+
+    /// Clears the timer `id`; false if it is not live.
+    pub(crate) fn clear_timer(&self, id: u32) -> bool {
+        self.core.borrow_mut().timers.remove(id)
+    }
+
+    /// True while the timer `id` can run again: set and not run yet, or an interval.
+    pub(crate) fn timer_live(&self, id: u32) -> bool {
+        self.core.borrow().timers.contains(id)
+    }
+
+    /// `Timeout.ref()` and `unref()` (stage 3); false if the timer is not live.
+    pub(crate) fn set_timer_ref(&self, id: u32, refed: bool) -> bool {
+        self.core.borrow_mut().timers.set_ref(id, refed)
+    }
+
+    /// Queues the immediate `id` for the CHECK phase.
+    pub(crate) fn add_immediate(&self, id: u32) {
+        let mut c = self.core.borrow_mut();
+        c.immediates.push_back(id);
+        c.live_immediates.insert(id);
+    }
+
+    /// Clears the immediate `id`; false if it is not queued.
+    pub(crate) fn clear_immediate(&self, id: u32) -> bool {
+        self.core.borrow_mut().live_immediates.remove(&id)
+    }
+
+    /// An op starts that will post one [`Task::Completion`] (stage 4).
+    pub(crate) fn begin_op(&self) {
+        self.core.borrow_mut().pending_ops += 1;
+    }
+
+    pub(crate) fn waker(&self) -> Waker {
+        self.reactor.borrow().waker()
+    }
+
+    /// Ref'd timers, immediates, pending ops or waiters.
+    pub(crate) fn alive(&self, host: &mut dyn TurnHost) -> bool {
+        let own = {
+            let c = self.core.borrow();
+            c.timers.refed() > 0 || !c.live_immediates.is_empty() || c.pending_ops > 0
+        };
+        own || host.waiters() > 0
+    }
+
+    fn update_now(&self) -> u64 {
+        let t = self.clock.now_ms();
+        let mut c = self.core.borrow_mut();
+        c.now = c.now.max(t);
+        c.now
+    }
+
+    /// Runs the loop in `mode` (the phases in the module doc).
+    pub(crate) fn run(&self, host: &mut dyn TurnHost, mode: RunMode) -> Stop {
+        loop {
+            if !self.alive(host) {
+                return Stop::Done;
+            }
+            self.update_now();
+            if let Some(s) = self.run_timers(host) {
+                return s;
+            }
+            if let Some(s) = self.poll(host, mode) {
+                return s;
+            }
+            if let Some(s) = self.run_immediates(host) {
+                return s;
+            }
+            if mode == RunMode::Default {
+                continue;
+            }
+            if mode == RunMode::Once {
+                // libuv UV_RUN_ONCE: the timers that POLL waited for run in this call.
+                self.update_now();
+                if let Some(s) = self.run_timers(host) {
+                    return s;
+                }
+            }
+            return if self.alive(host) {
+                Stop::Alive
+            } else {
+                Stop::Done
+            };
+        }
+    }
+
+    /// TIMERS: every live timer due at the cached time, in `(due, seq)` order. A timer that a
+    /// callback sets with a delay of 1 ms or more (the globals never set less) is due after
+    /// the cached time, so it runs in a later iteration.
+    fn run_timers(&self, host: &mut dyn TurnHost) -> Option<Stop> {
+        let now = self.core.borrow().now;
+        loop {
+            let id = self.core.borrow_mut().timers.pop_due(now)?;
+            if let Turn::Exit(s) = host.run_task(Task::Timer(id)) {
+                return Some(Stop::Exit(s));
+            }
+            self.core.borrow_mut().timers.rearm(id, now);
+        }
+    }
+
+    /// POLL: waits for the next due time (0 if immediates wait or `mode` is NoWait; no limit if
+    /// only ops keep the loop alive), then runs the completions, then a drain turn if
+    /// waiters are pending.
+    fn poll(&self, host: &mut dyn TurnHost, mode: RunMode) -> Option<Stop> {
+        let waiters = host.waiters();
+        let timeout = {
+            let mut c = self.core.borrow_mut();
+            if mode == RunMode::NoWait || !c.live_immediates.is_empty() {
+                Some(Duration::ZERO)
+            } else if let Some(due) = c.timers.next_due() {
+                Some(Duration::from_millis(due.saturating_sub(c.now)))
+            } else if c.pending_ops > 0 || waiters > 0 {
+                None
+            } else {
+                Some(Duration::ZERO)
+            }
+        };
+        let timeout = if waiters > 0 {
+            Some(timeout.map_or(WAITER_SLICE, |t| t.min(WAITER_SLICE)))
+        } else {
+            timeout
+        };
+        let mut out = Vec::new();
+        {
+            let mut r = self.reactor.borrow_mut();
+            match timeout {
+                Some(t)
+                    if !t.is_zero()
+                        && self
+                            .clock
+                            .advance(u64::try_from(t.as_millis()).unwrap_or(u64::MAX)) =>
+                {
+                    r.wait(Some(Duration::ZERO), &mut out);
+                }
+                _ => r.wait(timeout, &mut out),
+            }
+        }
+        self.update_now();
+        for task in out {
+            if matches!(task, Task::Completion { .. }) {
+                let mut c = self.core.borrow_mut();
+                c.pending_ops = c.pending_ops.saturating_sub(1);
+            }
+            if let Turn::Exit(s) = host.run_task(task) {
+                return Some(Stop::Exit(s));
+            }
+        }
+        if waiters > 0
+            && let Turn::Exit(s) = host.run_task(Task::Drain)
+        {
+            return Some(Stop::Exit(s));
+        }
+        None
+    }
+
+    /// CHECK: the immediates that were queued when the phase began, in order. One that a
+    /// callback queues runs in the next iteration.
+    fn run_immediates(&self, host: &mut dyn TurnHost) -> Option<Stop> {
+        let n = self.core.borrow().immediates.len();
+        for _ in 0..n {
+            let id = {
+                let mut c = self.core.borrow_mut();
+                let Some(id) = c.immediates.pop_front() else {
+                    break;
+                };
+                // A cleared immediate is skipped.
+                if !c.live_immediates.remove(&id) {
+                    continue;
+                }
+                id
+            };
+            if let Turn::Exit(s) = host.run_task(Task::Immediate(id)) {
+                return Some(Stop::Exit(s));
+            }
+        }
+        None
+    }
+}
