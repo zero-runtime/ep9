@@ -95,9 +95,13 @@ impl UnwindSpec {
     /// at a 4-byte boundary.
     fn object_len(&self, text_len: usize) -> Option<usize> {
         #[cfg(windows)]
-        return text_len.next_multiple_of(4).checked_add(self.info.len());
+        {
+            text_len.next_multiple_of(4).checked_add(self.info.len())
+        }
         #[cfg(not(windows))]
-        return Some(text_len);
+        {
+            Some(text_len)
+        }
     }
 }
 
