@@ -14,7 +14,7 @@
 //! | [`b`], [`bl`] | B, BL | [`crate::Form::A64Branch26`] |
 //! | [`b_cond`], [`cbz`], [`cbnz`] | B.cond, CBZ, CBNZ | [`crate::Form::A64Branch19`] |
 //! | [`tbz`], [`tbnz`] | TBZ, TBNZ | [`crate::Form::A64Branch14`] |
-//! | [`ldr`], [`str`] | LDR, STR (X register, unsigned scaled offset) | [`crate::Form::A64Ldst64Imm12`] |
+//! | [`ldr`], [`str()`] | LDR, STR (X register, unsigned scaled offset) | [`crate::Form::A64Ldst64Imm12`] |
 //!
 //! The other functions have no field form. The words equal the `llvm-mc` words of
 //! `tests/golden/a64-enc.txt` (H38 R8).
