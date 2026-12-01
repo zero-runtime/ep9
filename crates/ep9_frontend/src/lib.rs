@@ -21,9 +21,7 @@
 //! ```
 //!
 //! - No oxc type leaves this crate (H1). Errors are plain [`SyntaxError`] / [`RangeError`] values.
-//! - The source type is always set explicitly: Script or Module goal, JavaScript, no JSX. The one
-//!   exception is the hint join (hints.rs), which parses a TS path as TS for its node keys; no
-//!   public entry can ask for a TS parse (`Lang` is crate-private), so no codegen sees TS.
+//! - The source type is always set explicitly: Script or Module goal, no JSX; JS (TS: hint join).
 //! - Positions are byte offsets; [`LineMap`] turns them into line and UTF-16 column.
 
 use std::fmt;
@@ -80,6 +78,11 @@ pub enum Strictness {
 /// How to parse a source text: goal and strictness.
 ///
 /// The fields are private, so a sloppy module cannot exist. Later stages add TS flags (H3).
+///
+/// The language is crate-private ([`Lang`]): every public constructor gives JS, so no public
+/// entry parses TS and no codegen sees a TS program (H37 S9). Only the hint join (hints.rs)
+/// asks for a TS parse, for its node keys; the TS lowering and the per-module TS flags of H3
+/// come with M4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SourceOpts {
     goal: Goal,
@@ -87,37 +90,17 @@ pub struct SourceOpts {
     lang: Lang,
 }
 
-/// The language of a parse. Crate-private: every public constructor of [`SourceOpts`] gives
-/// [`Lang::Js`], so no public entry parses TS and no codegen sees a TS program (H37 S9). Only
-/// the hint join (hints.rs) parses a `.ts`, `.mts` or `.cts` text as TS, for its node keys (H37
-/// A1h; the TS lowering and the per-module TS flags of H3 come with M4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Lang {
-    /// JavaScript, no JSX.
-    Js,
-    /// TypeScript, no JSX (not a `.d.ts` file).
-    Ts,
-}
-
 impl SourceOpts {
     /// Script goal with the given strictness.
     #[must_use]
     pub const fn script(strictness: Strictness) -> Self {
-        Self {
-            goal: Goal::Script,
-            strictness,
-            lang: Lang::Js,
-        }
+        Self::js(Goal::Script, strictness)
     }
 
     /// Module goal. Module code is always strict.
     #[must_use]
     pub const fn module() -> Self {
-        Self {
-            goal: Goal::Module,
-            strictness: Strictness::Strict,
-            lang: Lang::Js,
-        }
+        Self::js(Goal::Module, Strictness::Strict)
     }
 
     /// The goal symbol.
@@ -130,12 +113,6 @@ impl SourceOpts {
     #[must_use]
     pub const fn strictness(self) -> Strictness {
         self.strictness
-    }
-
-    /// These options with the language `lang` (the hint join only; [`Lang`]).
-    #[must_use]
-    pub(crate) const fn with_lang(self, lang: Lang) -> Self {
-        Self { lang, ..self }
     }
 }
 
@@ -430,6 +407,36 @@ where
             span: None,
             position: None,
         })),
+    }
+}
+
+/// The language of a parse. Crate-private: every public constructor of [`SourceOpts`] gives
+/// [`Lang::Js`], so no public entry parses TS and no codegen sees a TS program (H37 S9). Only
+/// the hint join (hints.rs) parses a `.ts`, `.mts` or `.cts` text as TS, for its node keys (H37
+/// A1h; the TS lowering and the per-module TS flags of H3 come with M4). Its items stand below
+/// the line that H01 cites last (`with_front_end_at`), so no cited line moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Lang {
+    /// JavaScript, no JSX.
+    Js,
+    /// TypeScript, no JSX (not a `.d.ts` file).
+    Ts,
+}
+
+impl SourceOpts {
+    /// JS with this goal and strictness: the form of every public constructor.
+    const fn js(goal: Goal, strictness: Strictness) -> Self {
+        Self {
+            goal,
+            strictness,
+            lang: Lang::Js,
+        }
+    }
+
+    /// These options with the language `lang` (the hint join only; [`Lang`]).
+    #[must_use]
+    pub(crate) const fn with_lang(self, lang: Lang) -> Self {
+        Self { lang, ..self }
     }
 }
 
