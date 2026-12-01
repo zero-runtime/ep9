@@ -180,6 +180,51 @@ fn e_an_interval_runs_again_from_the_start_of_its_run_until_cleared() {
     assert!(!r.lp.timer_live(i));
 }
 
+/// JS work before an add (here the virtual clock moves by hand) does not make the timer due
+/// early: the delay starts at the add, not at the start of the iteration. The 2 programs are
+/// the e2e twins `timers/delay_starts_at_the_call.js` and `timers/work_between_two_timers.js`.
+#[test]
+fn the_delay_starts_at_the_add_not_at_the_iteration() {
+    // Node: `spin(30); setTimeout(t, 10); setImmediate(i)` runs i, then t.
+    let mut r = Rec::new();
+    r.clock.advance(30);
+    r.timer("t10", 10);
+    r.immediate("i");
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "i@30 t10@40");
+    // Node: `setTimeout(a, 10); spin(30); setTimeout(b, 1)` runs a, then b.
+    let mut r = Rec::new();
+    r.timer("a", 10);
+    r.clock.advance(30);
+    r.timer("b", 1);
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "a@30 b@31");
+}
+
+/// `work` runs first in the phase at 5 and takes 3 ms, so the interval `i` of the same phase
+/// starts at 8 and is due again at 13, after `t11` (node reads the clock just before an
+/// interval's callback). A rearm from the phase time (5) would give `i@13 t11@13`.
+#[test]
+fn an_interval_runs_again_from_the_clock_read_before_its_callback() {
+    let mut r = Rec::new();
+    let work = r.timer("work", 5);
+    let i = r.interval("i", 5);
+    r.timer("t11", 11);
+    let clock = r.clock.clone();
+    r.on(work, move |_| {
+        clock.advance(3);
+    });
+    let mut n = 0;
+    r.on(i, move |lp| {
+        n += 1;
+        if n == 2 {
+            assert!(lp.clear_timer(i));
+        }
+    });
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "work@5 i@8 t11@11 i@13");
+}
+
 #[test]
 fn f_an_unrefd_timer_does_not_keep_the_loop_alive() {
     let mut r = Rec::new();

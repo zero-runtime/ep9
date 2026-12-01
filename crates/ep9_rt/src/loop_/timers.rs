@@ -114,10 +114,15 @@ impl Timers {
         Some(id)
     }
 
+    /// True if the timer `id` is a live interval (after [`Timers::pop_due`]: it runs again).
+    pub(crate) fn repeats(&self, id: u32) -> bool {
+        self.live.get(&id).is_some_and(|t| t.repeat.is_some())
+    }
+
     /// After the callback of the interval `id`: if it is still live (no clear in the callback),
-    /// its next run is `repeat` ms after `now` (the time its run started), after the timers
-    /// that the callback set for the same time.
-    pub(crate) fn rearm(&mut self, id: u32, now: u64) {
+    /// its next run is `repeat` ms after `start` (the clock read just before its callback),
+    /// after the timers that the callback set for the same time.
+    pub(crate) fn rearm(&mut self, id: u32, start: u64) {
         let Some(t) = self.live.get_mut(&id) else {
             return;
         };
@@ -127,6 +132,6 @@ impl Timers {
         self.seq += 1;
         t.seq = self.seq;
         self.heap
-            .push(Reverse((now.saturating_add(repeat), self.seq, id)));
+            .push(Reverse((start.saturating_add(repeat), self.seq, id)));
     }
 }

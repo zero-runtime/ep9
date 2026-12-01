@@ -1,4 +1,6 @@
-//! The clocks of the loop (lane L5 design 5.1): one read per iteration, one more after POLL.
+//! The clocks of the loop (lane L5 design 5.1): one read per iteration, one more after POLL,
+//! one in each `add_timer` and one before each interval callback (node reads the clock at
+//! the same points).
 
 use std::cell::Cell;
 use std::rc::Rc;

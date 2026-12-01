@@ -6,12 +6,16 @@
 //!  run: while alive():
 //!    now = clock                                   (one read per iteration, one more after POLL)
 //!    1 TIMERS   every timer with due <= now, in (due, seq) order ─► one turn each
+//!               (an interval reads the clock again just before its callback)
 //!    2 PENDING  completions left from the last poll                    (stage 4; none yet)
 //!    3 POLL     timeout 0 if immediates wait; else the next due time; else no limit
 //!               reactor.wait ─► completions ─► one turn each
 //!    4 CHECK    the immediates queued when the phase began ─► one turn each
 //!    5 CLOSE    close callbacks                                       (stage 4; none yet)
 //!  alive() = ref'd timers + immediates + pending ops + Atomics.waitAsync waiters > 0
+//!
+//!  add_timer: due = clock + delay      (a fresh read, as node's setTimeout: GetNow calls
+//!                                       uv_update_time; so the delay starts at the call)
 //! ```
 
 mod clock;
@@ -161,12 +165,17 @@ impl Loop {
         }
     }
 
-    /// Sets the timer `id` to run `delay` ms after the cached time; again every `delay` ms if
-    /// `repeat`.
+    /// Sets the timer `id` to run `delay` ms after now; again every `delay` ms if `repeat`.
+    /// "Now" is a fresh clock read, not the time of the iteration: JS work before the call
+    /// (a long entry, a slow callback) does not make the timer due early. Node reads the clock
+    /// here too (`insert` calls `getLibuvNow`).
     pub(crate) fn add_timer(&self, id: u32, delay: u64, repeat: bool) {
-        let mut c = self.core.borrow_mut();
-        let due = c.now.saturating_add(delay);
-        c.timers.insert(id, due, repeat.then_some(delay));
+        let now = self.update_now();
+        let due = now.saturating_add(delay);
+        self.core
+            .borrow_mut()
+            .timers
+            .insert(id, due, repeat.then_some(delay));
     }
 
     /// Clears the timer `id`; false if it is not live.
@@ -225,6 +234,8 @@ impl Loop {
         own || host.waiters() > 0
     }
 
+    /// Reads the clock into the cached time (it never goes back) and gives it. Node's `GetNow`
+    /// does the same (it calls `uv_update_time`), so the POLL timeout counts from the last read.
     fn update_now(&self) -> u64 {
         let t = self.clock.now_ms();
         let mut c = self.core.borrow_mut();
@@ -266,17 +277,24 @@ impl Loop {
         }
     }
 
-    /// TIMERS: every live timer due at the cached time, in `(due, seq)` order. A timer that a
-    /// callback sets with a delay of 1 ms or more (the globals never set less) is due after
-    /// the cached time, so it runs in a later iteration.
+    /// TIMERS: every live timer due at the time the phase began (`now`, kept for the whole
+    /// phase), in `(due, seq)` order. A timer that a callback sets with a delay of 1 ms or more
+    /// (the globals never set less) is due after `now` (its base is a fresh read, never less
+    /// than `now`), so it runs in a later iteration. An interval reads the clock just before
+    /// its callback and runs again `repeat` ms after that time (node's `listOnTimeout`).
     fn run_timers(&self, host: &mut dyn TurnHost) -> Option<Stop> {
         let now = self.core.borrow().now;
         loop {
-            let id = self.core.borrow_mut().timers.pop_due(now)?;
+            let (id, interval) = {
+                let mut c = self.core.borrow_mut();
+                let id = c.timers.pop_due(now)?;
+                (id, c.timers.repeats(id))
+            };
+            let start = if interval { self.update_now() } else { now };
             if let Turn::Exit(s) = host.run_task(Task::Timer(id)) {
                 return Some(Stop::Exit(s));
             }
-            self.core.borrow_mut().timers.rearm(id, now);
+            self.core.borrow_mut().timers.rearm(id, start);
         }
     }
 

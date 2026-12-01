@@ -4,7 +4,8 @@ setTimeout(async () => {
   print('a1');
   await null;
   print('a2');
-  await new Promise((r) => setTimeout(r, 1));
+  // The delay of b: b, set before it, runs first at any speed (each delay starts at its call).
+  await new Promise((r) => setTimeout(r, 2));
   print('a3');
   queueMicrotask(() => print('a3 microtask'));
 }, 2);
