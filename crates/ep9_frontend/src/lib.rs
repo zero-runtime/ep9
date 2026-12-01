@@ -412,7 +412,7 @@ where
 
 /// The language of a parse. Crate-private: every public constructor of [`SourceOpts`] gives
 /// [`Lang::Js`], so no public entry parses TS and no codegen sees a TS program (H37 S9). Only
-/// the hint join (hints.rs) parses a `.ts`, `.mts` or `.cts` text as TS, for its node keys (H37
+/// the hint join (hints.rs) parses a `.ts` text (not `.mts` or `.cts`) as TS, for its keys (H37
 /// A1h; the TS lowering and the per-module TS flags of H3 come with M4). Its items stand below
 /// the line that H01 cites last (`with_front_end_at`), so no cited line moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

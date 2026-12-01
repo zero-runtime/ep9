@@ -8,11 +8,11 @@
 //!  Hints::file_hints(path, hash): not in the table, type errors, another hash (S3)
 //!    | Err ------------------------------------------------> JoinError::Hints      (counted)
 //!    v Ok(records of the file)
-//!  the path is not a plain .js, .mjs, .cjs, .ts, .mts or .cts path (a .d.ts path is not
+//!  the path is not a plain .js, .mjs, .cjs or .ts path (a .mts, .cts or .d.ts path is not
 //!  either) ------------------------------------------------> JoinError::TsSource   (counted)
 //!    v   (plain: no ':', '?' or '#', so no scheme, drive, query or fragment)
 //!  the goal of `opts` is not the goal of the path
-//!  (.mjs/.mts: Module, .cjs/.cts: Script; .js/.ts: none) --> JoinError::GoalMismatch (counted)
+//!  (.mjs: Module, .cjs: Script; .js/.ts: none) ----------> JoinError::GoalMismatch (counted)
 //!    v
 //!  the front end on its worker (lib.rs with_front_end): layer 0, the parse (JS, or TS for a
 //!  TS path) with layer 1, layer 2 and the budget check of layer 1, oxc_semantic
@@ -31,18 +31,20 @@
 //!
 //! Rules:
 //! - The language of the path: the join parses a `.js`, `.mjs` or `.cjs` path with the JS goals
-//!   of the front end and a `.ts`, `.mts` or `.cts` path as TS (the crate-private `Lang` of
-//!   `SourceOpts`; no public entry parses TS, so no codegen sees TS, S9). The two languages can
+//!   of the front end and a `.ts` path as TS (the crate-private `Lang` of `SourceOpts`; no
+//!   public entry parses TS, so no codegen sees TS, S9). The two languages can
 //!   parse one text as other nodes on the same spans: in TS `f<number>(1) + 2` is an addition of
 //!   a call, in JS the comparison `(f < number) > ((1) + 2)`, with the same root span and kind.
 //!   So the path picks the language, and any other path (`.tsx`, `.jsx`, a `.d.ts` file, which
-//!   has no code) gives [`JoinError::TsSource`], before the parse. A path with ':', '?' or '#'
+//!   has no code; `.mts` and `.cts`, whose oxc parse rules need the file extension in the
+//!   source type, which the TS parse here does not carry) gives [`JoinError::TsSource`], before
+//!   the parse. A path with ':', '?' or '#'
 //!   (a scheme, a drive, a query or a fragment) is not a plain path either: `src/a.ts?x.js` can
 //!   name a TS resource.
 //! - Goal: the two goals can also parse as other nodes on the same spans: in a module
 //!   `await(1)+2` is `(await 1) + 2`, in a script the call `await(1)` plus 2, with the same
-//!   root span and kind. So a `.mjs` or `.mts` path needs the module goal and a `.cjs` or `.cts`
-//!   path the script goal, else [`JoinError::GoalMismatch`], before the parse. Limit: a `.js` or
+//!   root span and kind. So a `.mjs` path needs the module goal and a `.cjs` path the script
+//!   goal, else [`JoinError::GoalMismatch`], before the parse. Limit: a `.js` or
 //!   `.ts` path fixes no goal (package.json `type`), so the join takes the goal of `opts`, and a
 //!   wrong goal there can join. A check needs the goal of the producer in the `.ep9h` file
 //!   entry (a schema change; H37 item 3).
@@ -132,13 +134,13 @@ pub enum JoinError {
     /// `ep9_hints` dropped the file's hints: its path is not in the table, it has type errors,
     /// or its text hash is not the hash of this text (S3).
     Hints(DropReason),
-    /// The path is not a plain `.js`, `.mjs`, `.cjs`, `.ts`, `.mts` or `.cts` path (it has
-    /// another suffix, such as `.tsx`, `.jsx` or `.d.ts`, or a ':', '?' or '#'), so the join
+    /// The path is not a plain `.js`, `.mjs`, `.cjs` or `.ts` path (it has another suffix,
+    /// such as `.tsx`, `.jsx`, `.mts`, `.cts` or `.d.ts`, or a ':', '?' or '#'), so the join
     /// does not know the language of its text: a parse in another language can put other nodes
     /// on the record spans (module doc). Every hint of the file is dropped; no parse runs.
     TsSource,
-    /// The goal of the `SourceOpts` is not the goal that the path fixes (`.mjs` and `.mts`:
-    /// Module, `.cjs` and `.cts`: Script; a `.js` or `.ts` path fixes none): the other goal can
+    /// The goal of the `SourceOpts` is not the goal that the path fixes (`.mjs`: Module,
+    /// `.cjs`: Script; a `.js` or `.ts` path fixes none): the other goal can
     /// put other nodes on the record spans (module doc). Every hint of the file is dropped; no
     /// parse runs.
     GoalMismatch,
@@ -162,7 +164,7 @@ impl std::fmt::Display for JoinError {
             JoinError::Hints(reason) => write!(f, "hints dropped: {reason}"),
             JoinError::TsSource => write!(
                 f,
-                "hints dropped: ts-source (the join parses .js, .mjs, .cjs, .ts, .mts and .cts paths)"
+                "hints dropped: ts-source (the join parses .js, .mjs, .cjs and .ts paths)"
             ),
             JoinError::GoalMismatch => write!(
                 f,
@@ -240,9 +242,10 @@ impl HintJoin {
 /// # Errors
 ///
 /// [`JoinError::Hints`] when `ep9_hints` drops the file (S3), [`JoinError::TsSource`] when
-/// `path` is not a plain `.js`, `.mjs`, `.cjs`, `.ts`, `.mts` or `.cts` path,
-/// [`JoinError::GoalMismatch`] when the goal of `opts` is not the goal of a `.mjs`, `.mts`,
-/// `.cjs` or `.cts` path, [`JoinError::Compile`] when the front end rejects the source, and
+/// `path` is not a plain `.js`, `.mjs`, `.cjs` or `.ts` path (a `.mts` or `.cts` path is not:
+/// the TS parse here has no file extension), [`JoinError::GoalMismatch`] when the goal of
+/// `opts` is not the goal of a `.mjs` or `.cjs` path, [`JoinError::Compile`] when the front
+/// end rejects the source, and
 /// [`JoinError::KindMismatch`] when a record's span is a node of another kind (S3).
 pub fn join_hints(
     source: &str,
@@ -267,11 +270,13 @@ pub fn join_hints(
 }
 
 /// The language of a plain path whose text the join can parse as its author wrote it: JS for
-/// `.js`, `.mjs` and `.cjs`, TS for `.ts`, `.mts` and `.cts` (case as written; the file table
-/// keeps the path of the file); `None` for any other path. A `.d.ts`, `.d.mts` or `.d.cts`
-/// path is a declaration file (no code): `None`. Plain: no ':' (a scheme or a drive), no '?'
-/// (a query) and no '#' (a fragment), as such a key can name another resource
-/// (`src/a.ts?x.js`).
+/// `.js`, `.mjs` and `.cjs`, TS for `.ts` (case as written; the file table keeps the path of
+/// the file); `None` for any other path. `.mts` and `.cts` are `None`: oxc applies their rules
+/// (no `<T>` cast or `<T>` arrow; `.cts` is CommonJS) only from the file extension in the
+/// source type, and the TS parse of the join has none (Codex r1 finding 5). A `.d.ts`,
+/// `.d.mts` or `.d.cts` path is a declaration file (no code): `None`. Plain: no ':' (a scheme
+/// or a drive), no '?' (a query) and no '#' (a fragment), as such a key can name another
+/// resource (`src/a.ts?x.js`).
 fn path_lang(path: &str) -> Option<Lang> {
     if path.contains([':', '?', '#'])
         || [".d.ts", ".d.mts", ".d.cts"]
@@ -280,10 +285,12 @@ fn path_lang(path: &str) -> Option<Lang> {
     {
         return None;
     }
-    let ends = |exts: [&str; 3]| exts.iter().any(|ext| path.ends_with(ext));
-    if ends([".js", ".mjs", ".cjs"]) {
+    if [".js", ".mjs", ".cjs"]
+        .iter()
+        .any(|ext| path.ends_with(ext))
+    {
         Some(Lang::Js)
-    } else if ends([".ts", ".mts", ".cts"]) {
+    } else if path.ends_with(".ts") {
         Some(Lang::Ts)
     } else {
         None
@@ -887,9 +894,10 @@ mod tests {
 
     /// Codex A1H-JOIN r1 F1, as fixed by A1h (plan F2): in TS `f<number>(1)+2` is the
     /// addition of the call `f<number>(1)`; in JS it is the comparison `(f<number) > ((1)+2)` on
-    /// the same root span, with the same kind. So the path picks the language: a `.ts` or `.mts`
-    /// path joins the TS reading by its exact keys, a `.js` path the JS reading, and a path of
-    /// no known language (`.tsx`, `.jsx`, `.d.ts`) gives `TsSource` and no parse.
+    /// the same root span, with the same kind. So the path picks the language: a `.ts` path
+    /// joins the TS reading by its exact keys, a `.js` path the JS reading, and a path of no
+    /// known language (`.tsx`, `.jsx`, `.d.ts`; `.mts`, `.cts`: Codex r1 finding 5) gives
+    /// `TsSource` and no parse.
     #[test]
     fn a_ts_path_is_joined_with_the_ts_parse() {
         let src = "import{f}from\"./g\";f<number>(1)+2";
@@ -901,14 +909,13 @@ mod tests {
             rec(19, 33, NodeKind::BinaryExpression),
         ];
         let module = SourceOpts::module();
-        for path in ["src/a.ts", "src/a.mts"] {
-            let join = join_hints(src, module, path, &table_at(path, src, &records)).unwrap();
-            assert_eq!(
-                (join.records(), join.no_node()),
-                (&records[..], 0),
-                "{path}"
-            );
-        }
+        let path = "src/a.ts";
+        let join = join_hints(src, module, path, &table_at(path, src, &records)).unwrap();
+        assert_eq!(
+            (join.records(), join.no_node()),
+            (&records[..], 0),
+            "{path}"
+        );
         // The hazard, at a .js path (where the JS parse is the right one): the addition record
         // joins the comparison `>` on 19..33, and no node has the call span 19..31.
         let js = join_hints(src, module, PATH, &table(src, &records)).unwrap();
@@ -922,27 +929,35 @@ mod tests {
             "src/a.d.mts",
             "src/a.d.cts",
             "src/a.jsx",
+            "src/a.mts",
         ] {
             let got = join_hints(src, module, path, &table_at(path, src, &records));
             assert_eq!(got, Err(JoinError::TsSource), "{path}");
             counts.add(&got);
         }
-        assert_eq!(nonzero(&counts), [("ts-source", 5)]);
+        // A .cts path with its own (script) goal: TsSource too, before the goal check.
+        let got = join_hints(
+            src,
+            script(),
+            "src/a.cts",
+            &table_at("src/a.cts", src, &records),
+        );
+        assert_eq!(got, Err(JoinError::TsSource), "src/a.cts");
+        counts.add(&got);
+        assert_eq!(nonzero(&counts), [("ts-source", 7)]);
         assert_eq!((counts.files(), counts.records()), (0, 0));
         // The text has an import, so it needs the module goal: a .mjs path joins as at the .js
-        // path; a .cjs or .cts path needs the script goal, so the module goal there is a goal
-        // mismatch, and so is the script goal at a .mts path.
+        // path; a .cjs path needs the script goal, so the module goal there is a goal mismatch.
         let path = "src/a.mjs";
         let mjs = join_hints(src, module, path, &table_at(path, src, &records)).unwrap();
         assert_eq!((mjs.records(), mjs.no_node()), (&records[1..], 1));
-        for (path, opts) in [
-            ("src/a.cjs", module),
-            ("src/a.cts", module),
-            ("src/a.mts", script()),
-        ] {
-            let got = join_hints(src, opts, path, &table_at(path, src, &records));
-            assert_eq!(got, Err(JoinError::GoalMismatch), "{path}");
-        }
+        let got = join_hints(
+            src,
+            module,
+            "src/a.cjs",
+            &table_at("src/a.cjs", src, &records),
+        );
+        assert_eq!(got, Err(JoinError::GoalMismatch), "src/a.cjs");
         let got = join_hints(
             src,
             module,
