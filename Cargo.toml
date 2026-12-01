@@ -12,7 +12,9 @@ members = ["crates/*", "tools/*"]
 # - spikes: throwaway code, each spike has its own empty [workspace].
 # - tools/calprobe (a copy of this lock; the icu_calendar runtime probe, INTL-I1-D2, run at each
 #   icu_calendar bump) and tools/cldr-tables (the CLDR side tables, INTL-V2-D5): own [workspace].
-exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables"]
+# - tools/hint-set: no crate; the HINT-SET groups and scripts (H37 A1h items 4-6; the gate tool is
+#   the ep9_frontend example hint_set).
+exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables", "tools/hint-set"]
 
 [workspace.package]
 version = "0.0.0"

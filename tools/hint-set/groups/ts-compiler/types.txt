@@ -1,0 +1,7 @@
+# The type packages of the group (H37 A1h; plan fix F9): src/compiler/tsconfig.json names
+# "types": ["node"]. Versions and integrity from the package-lock.json of microsoft/TypeScript at
+# the pin (third_party/hint-typescript.commit). scripts/sync-hint-set.sh fetches each tarball,
+# checks its sha512 and unpacks it to third_party/hint-types/ts-compiler/node_modules/<name>.
+# Columns: <npm name> <version> <sha512 integrity>
+@types/node   25.3.3  sha512-DpzbrH7wIcBaJibpKo9nnSQL0MTRdnWttGyE5haGwK86xgMOkFLp7vEyfQPGLOJh5wNYiJ3V9PmUMDhV9u8kkQ==
+undici-types  7.18.2  sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w==
