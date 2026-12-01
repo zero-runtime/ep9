@@ -251,14 +251,14 @@ fn hints_of_member_call_and_new_records() {
         let i = h.find_file(&format!("src/{name}")).unwrap();
         assert!(!h.files[i].has_type_errors, "{name} has type errors");
     }
-    // One class, Point; its fields x and y have slots 0 and 1.
+    // One class, Point; its fields x, y and #tag have slots 0, 1 and 2.
     assert_eq!(h.classes.len(), 1, "{:?}", h.classes);
     let point = h.classes[0];
     assert_eq!(point.decl, at("export class Point"));
-    assert!(point.slot_count >= 2 && point.field_count >= 2, "{point:?}");
+    assert!(point.slot_count >= 3 && point.field_count >= 3, "{point:?}");
     assert_eq!(
-        h.class_fields(&point)[..2],
-        [at("x: number;"), at("y: number;")]
+        h.class_fields(&point)[..3],
+        [at("x: number;"), at("y: number;"), at("#tag = 0;")]
     );
     // Member kinds: the receiver class, and the slot of a field.
     let this_x = f.rec("this.x", 0, K::StaticMemberExpression);
@@ -271,8 +271,9 @@ fn hints_of_member_call_and_new_records() {
     assert!(this_x.non_null, "{this_x:?}");
     let p_y = f.rec("p.y", 0, K::StaticMemberExpression);
     assert_eq!((p_y.class, p_y.slot), (Some(0), Some(1)), "{p_y:?}");
+    // A private field has a slot too: the layout holds the tsrs symbol name of `#tag`.
     let tag = f.rec("this.#tag", 0, K::PrivateFieldExpression);
-    assert_eq!(tag.class, Some(0), "{tag:?}");
+    assert_eq!((tag.class, tag.slot), (Some(0), Some(2)), "{tag:?}");
     let nn = f.rec("pt!.x", 0, K::StaticMemberExpression);
     assert_eq!((nn.class, nn.slot), (Some(0), Some(0)), "{nn:?}");
     // New and call: the call target declaration; a lib target has the dts/lib bit only.
@@ -316,14 +317,52 @@ fn hints_of_member_call_and_new_records() {
 fn stats_json_names_every_file() {
     let s = &run().stats;
     assert!(s.starts_with("{\"tsrs\":\""), "{s}");
-    for name in ["src/kinds.ts", "src/traps.ts"] {
+    for (name, errors) in [
+        ("src/kinds.ts", false),
+        ("src/stats.ts", true),
+        ("src/traps.ts", false),
+    ] {
         assert!(
             s.contains(&format!(
-                "{{\"path\":\"{name}\",\"has_type_errors\":false,\"value_nodes\":"
+                "{{\"path\":\"{name}\",\"has_type_errors\":{errors},\"value_nodes\":"
             )),
             "{s}"
         );
     }
-    assert_eq!(s.matches("\"panics\":0}").count(), 2, "{s}");
-    assert_eq!(s.matches("\"merged\":0,").count(), 2, "{s}");
+    assert_eq!(s.matches("\"panics\":0}").count(), 3, "{s}");
+    assert_eq!(s.matches("\"merged\":0,").count(), 3, "{s}");
+}
+
+/// The count `key` on the stats JSON line of `path`.
+fn stat(path: &str, key: &str) -> u64 {
+    let s = &run().stats;
+    let head = format!("{{\"path\":\"{path}\",");
+    let line = s
+        .lines()
+        .find(|l| l.starts_with(&head))
+        .unwrap_or_else(|| panic!("no stats line of {path}: {s}"));
+    let (_, rest) = line
+        .split_once(&format!("\"{key}\":"))
+        .unwrap_or_else(|| panic!("no {key} in {line}"));
+    rest.chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .unwrap_or_else(|_| panic!("{key} is not a number in {line}"))
+}
+
+/// The any share of SP-HintPrecision (H37 A1h item 5) counts each top type: src/stats.ts has
+/// one value typed any, one typed unknown and one unresolved name (the error type).
+#[test]
+fn stats_count_any_unknown_and_error() {
+    let h = &run().hints;
+    let i = h.find_file("src/stats.ts").unwrap();
+    assert!(
+        h.files[i].has_type_errors,
+        "src/stats.ts has an unresolved name"
+    );
+    for key in ["any", "unknown", "error"] {
+        assert_eq!(stat("src/stats.ts", key), 1, "{key}: {}", run().stats);
+    }
+    assert!(stat("src/stats.ts", "value_nodes") >= 3, "{}", run().stats);
 }

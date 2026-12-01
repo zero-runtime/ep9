@@ -475,7 +475,7 @@ pub struct Tables {
     pub classes: Vec<ClassEntry>,
     /// The field decls of every class, class after class.
     pub fields: Vec<DeclRef>,
-    /// The field names of each class, in slot order (for the slot of a member access).
+    /// The field symbol names of each class, in slot order (for the slot of a member access).
     layouts: Vec<Vec<&'static str>>,
     /// (decl file, decl offset) of a class -> class id.
     ids: HashMap<(u32, u32), u32>,
@@ -659,7 +659,9 @@ impl Tables {
                         && !synthetic
                         && let Some(id) = rec.class
                     {
-                        let text = name.text();
+                        // The symbol name, not the text: the layout holds symbol names, and
+                        // tsrs names a private field `#v` "<prefix>#<class symbol id>@#v".
+                        let text = sym.name();
                         rec.slot = self.layouts[id as usize]
                             .iter()
                             .position(|f| *f == text)
