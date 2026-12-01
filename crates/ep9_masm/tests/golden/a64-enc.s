@@ -1,0 +1,124 @@
+// The llvm-mc input of the ep9_masm AArch64 encoder golden (H38 R8). One instruction per
+// line, in the order of the cases of tests/enc_a64.rs. scripts/masm-golden.sh makes
+// a64-enc.txt from this file. A branch to ".+N" or ".-N" is a distance; "." is the 0 field
+// of a relocated branch.
+movz x0, #0x1234
+movz x0, #0xffff, lsl #48
+movz xzr, #1, lsl #16
+movk x16, #0xbeef, lsl #16
+movk x17, #0x1, lsl #32
+movn x0, #0
+movn x9, #0x8000, lsl #48
+mov x0, x1
+mov x0, xzr
+mov x29, sp
+mov sp, x29
+mov x28, x0
+add x0, x1, #1
+add sp, sp, #16
+add x0, sp, #4095, lsl #12
+sub sp, sp, #4095
+sub x26, x29, #72
+adds x0, x1, #0
+adds xzr, sp, #8
+subs x3, x4, #4095
+cmp x0, #1
+cmp sp, #0x10, lsl #12
+add x0, x1, x2
+add x0, x1, x2, lsl #3
+add x30, xzr, x29, lsr #63
+sub x0, x1, x2, asr #1
+sub x16, x16, x17
+adds x0, x0, x1
+subs x5, x6, x7, lsl #63
+cmp x0, x1
+cmp x0, x1, lsl #2
+and x0, x1, x2
+and x0, x1, x2, lsr #4
+orr x3, x4, x5
+orr x0, xzr, x1, asr #3
+eor x10, x11, x12
+eor x0, x0, x0, lsl #1
+ands x0, x1, x2
+ands xzr, x1, x2, asr #7
+tst x0, x1
+tst x28, x27, lsl #32
+lsl x0, x1, #3
+lsl x0, x1, #63
+lsl x0, x1, #0
+lsr x0, x1, #1
+lsr x0, x1, #63
+lsr xzr, x30, #32
+asr x0, x1, #1
+asr x0, x1, #63
+asr x9, x9, #48
+ldr x16, [x28]
+ldr x16, [x28, #8]
+ldr x16, [x28, #32760]
+ldr x0, [sp, #16]
+ldr xzr, [x1, #24]
+str x0, [x29, #8]
+str xzr, [sp]
+str x30, [x27, #32760]
+ldur x0, [x29, #-72]
+ldur x1, [x29, #-256]
+ldur x2, [sp, #255]
+ldur x3, [x4, #-8]
+stur x0, [x29, #-72]
+stur xzr, [x26, #-16]
+stur x5, [sp, #1]
+ldp x29, x30, [sp]
+ldp x29, x30, [sp], #16
+ldp x29, x30, [sp, #-512]!
+ldp x0, x1, [x2, #504]
+ldp x0, xzr, [sp, #-8]
+stp x29, x30, [sp, #-16]!
+stp x28, xzr, [sp, #504]
+stp x26, x27, [sp], #-512
+stp x0, x0, [x1, #8]
+stp xzr, xzr, [sp, #-512]
+b .
+b .+8
+b .-4
+b .+134217724
+b .-134217728
+bl .
+bl .+0x1000
+bl .-134217728
+b.eq .
+b.ne .+1048572
+b.hs .-1048576
+b.lo .+8
+b.mi .+12
+b.pl .-16
+b.vs .+20
+b.vc .-24
+b.hi .+28
+b.ls .-32
+b.ge .+36
+b.lt .-40
+b.gt .+44
+b.le .-48
+b.al .+52
+cbz x0, .
+cbz x3, .-1048576
+cbz xzr, .+1048572
+cbnz x0, .
+cbnz x28, .+64
+tbz x0, #0, .
+tbz x0, #3, .+32764
+tbz x30, #31, .-4
+tbz x1, #32, .+8
+tbnz x0, #0, .
+tbnz x5, #63, .-32768
+tbnz x7, #48, .+32764
+br x16
+br x17
+blr x16
+blr x30
+ret
+bti c
+nop
+brk #0
+brk #0xf000
+brk #0xffff
