@@ -78,10 +78,8 @@ fn entry<'s>(
 ) -> JsResult<Local<'s, JsArray>> {
     let a = cx.new_array();
     cx.create_data_property_index_or_throw(a, 0, f)?;
-    let mut at = 1;
-    for i in from..args.len() {
+    for (at, i) in (1..).zip(from..args.len()) {
         cx.create_data_property_index_or_throw(a, at, args.get(i))?;
-        at += 1;
     }
     Ok(a)
 }

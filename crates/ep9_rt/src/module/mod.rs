@@ -129,7 +129,7 @@ impl Loader {
         if self.entry.as_deref() == Some(name)
             && let Some(unit) = self.entry_unit.take()
         {
-            return LoadPlan::Unit(unit);
+            return LoadPlan::Unit(Box::new(unit));
         }
         let node = self.graph.id_of(name).and_then(|id| self.graph.node(id));
         match node.map(|n| (n.format, n.path.clone())) {
@@ -160,8 +160,10 @@ impl Loader {
     }
 }
 
+/// What `load` does with a module name. The entry's unit is boxed (it is 10 times the size of
+/// the other variants: clippy large_enum_variant).
 enum LoadPlan {
-    Unit(VerifiedUnit),
+    Unit(Box<VerifiedUnit>),
     Read(PathBuf),
     Fail(CompileFailure),
 }
@@ -185,7 +187,7 @@ impl Hooks {
     pub(crate) fn load(&self, name: &str) -> CompileResult {
         let plan = self.loader.borrow_mut().load_plan(name);
         let path = match plan {
-            LoadPlan::Unit(unit) => return Ok(unit),
+            LoadPlan::Unit(unit) => return Ok(*unit),
             LoadPlan::Fail(f) => return Err(f),
             LoadPlan::Read(path) => path,
         };

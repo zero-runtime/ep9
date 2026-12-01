@@ -79,8 +79,8 @@ fn f_timers_with_closures_survive_gc_stress() {
         (10_000, "--gc-stress=25")
     };
     let (src, want) = many_timers(n);
-    for args in [vec!["-e", src.as_str()], vec![stress, "-e", src.as_str()]] {
-        let out = ep9rt(&args, &[]);
+    for args in [&["-e", src.as_str()][..], &[stress, "-e", src.as_str()]] {
+        let out = ep9rt(args, &[]);
         assert_eq!(
             (out.code, out.stdout.as_str()),
             (Some(0), want.as_str()),
@@ -106,10 +106,10 @@ fn g_a_bad_keep_table_is_a_type_error_not_a_crash() {
     for p in programs {
         let src = format!("{K}{p}");
         for args in [
-            vec!["-e", src.as_str()],
-            vec!["--gc-stress", "-e", src.as_str()],
+            &["-e", src.as_str()][..],
+            &["--gc-stress", "-e", src.as_str()],
         ] {
-            let out = ep9rt(&args, &[]);
+            let out = ep9rt(args, &[]);
             // 70 is a panic (the hook), None a signal: both fail.
             assert_eq!(out.code, Some(1), "{p}\nstderr:\n{}", out.stderr);
             // The frozen list gives the TypeError of the `length` write; the rest give the
