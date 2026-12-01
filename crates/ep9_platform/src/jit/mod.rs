@@ -74,10 +74,18 @@ impl WxMode {
     #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
     pub const DEFAULT: WxMode = WxMode::Protect;
 
-    /// The modes built for this target. The first one is [`WxMode::DEFAULT`].
-    pub const fn available() -> &'static [WxMode] {
+    /// The modes this host can use. The first one is the mode of the process code range:
+    /// [`WxMode::DEFAULT`], except on a macOS arm64 host without per-thread `MAP_JIT` W^X
+    /// (`pthread_jit_write_protect_supported_np()` is 0, as in a macOS VM). There `MAP_JIT`
+    /// pages would be RWX for every thread, so the code range is a plain range, `MapJit` is
+    /// not available, and [`CodeChunk::commit`] turns `MapJit` into `Protect`.
+    pub fn available() -> &'static [WxMode] {
         #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
-        return &[WxMode::MapJit, WxMode::Protect];
+        return if crate::sys::map_jit_wx_supported() {
+            &[WxMode::MapJit, WxMode::Protect]
+        } else {
+            &[WxMode::Protect]
+        };
         #[cfg(any(target_os = "linux", target_os = "android"))]
         return &[WxMode::Protect, WxMode::DualMap];
         #[cfg(not(any(
@@ -153,7 +161,7 @@ impl<'r> CodeMemory<'r> {
         if !WxMode::available().contains(&mode) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "this W^X mode is not built for this target",
+                "this W^X mode is not built for this target, or not available on this host",
             ));
         }
         if mode.needs_map_jit() != range.is_map_jit() {
@@ -299,10 +307,24 @@ impl Drop for WriteWindow<'_, '_> {
 impl CodeChunk<'_> {
     /// Commits the whole chunk as code memory ([`CodeMemory::commit`] at the chunk's offset).
     /// The result borrows the chunk, so the chunk outlives it, and only one code memory uses
-    /// the chunk at a time. Errors as `CodeMemory::commit` (on macOS arm64 the process code
+    /// the chunk at a time. Errors as `CodeMemory::commit` (on macOS arm64 a `MAP_JIT` code
     /// range takes [`WxMode::MapJit`] only).
+    ///
+    /// On macOS arm64, `MapJit` on a plain code range (a host without per-thread `MAP_JIT`
+    /// W^X, see [`WxMode::available`]) commits as [`WxMode::Protect`], so that
+    /// [`WxMode::DEFAULT`] works on every host; [`CodeMemory::mode`] tells the mode. Protect
+    /// needs a binary without the hardened runtime, and its window makes the window's pages,
+    /// with any other code on them, RW and not executable for all threads.
     pub fn commit(&mut self, mode: WxMode) -> io::Result<CodeMemory<'_>> {
         let range = self.code_range().reservation();
+        let mode = if cfg!(all(target_vendor = "apple", target_arch = "aarch64"))
+            && mode == WxMode::MapJit
+            && !range.is_map_jit()
+        {
+            WxMode::Protect
+        } else {
+            mode
+        };
         // SAFETY: the chunk's pages belong to this chunk alone (`CodeRange::alloc` hands out
         // disjoint runs, and nothing outside this crate can reach the reservation). `&mut
         // self` is held for the result's lifetime, so no second code memory uses them, and the

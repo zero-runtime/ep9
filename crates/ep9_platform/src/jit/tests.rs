@@ -18,11 +18,23 @@ enum Space {
     Plain(Reservation),
 }
 
+/// True if the process code range is `MAP_JIT`: macOS arm64 with per-thread `MAP_JIT` W^X.
+fn map_jit_host() -> bool {
+    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+    {
+        crate::sys::map_jit_wx_supported()
+    }
+    #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
+    {
+        false
+    }
+}
+
 impl Space {
-    /// A chunk of the process code range for MapJit and for every mode off macOS arm64; a
-    /// plain reservation for Protect on macOS arm64 (MAP_JIT pages cannot be mprotected).
+    /// A chunk of the process code range for MapJit and wherever that range is plain; a plain
+    /// reservation for Protect on a `MAP_JIT` host (MAP_JIT pages cannot be mprotected).
     fn for_mode(mode: WxMode) -> Space {
-        if mode.needs_map_jit() || !cfg!(all(target_vendor = "apple", target_arch = "aarch64")) {
+        if mode.needs_map_jit() || !map_jit_host() {
             let range = CodeRange::process().expect("reserve the process code range");
             Space::Chunk(range.alloc(page_size()).expect("a chunk of the code range"))
         } else {
@@ -103,9 +115,15 @@ unsafe fn call0(addr: usize) -> u64 {
 #[test]
 fn modes_of_this_target() {
     let modes = WxMode::available();
-    assert_eq!(modes[0], WxMode::DEFAULT);
     #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
-    assert_eq!(modes, [WxMode::MapJit, WxMode::Protect]);
+    if map_jit_host() {
+        assert_eq!(modes, [WxMode::MapJit, WxMode::Protect]);
+    } else {
+        // No per-thread MAP_JIT W^X: `CodeChunk::commit` turns DEFAULT into Protect.
+        assert_eq!(modes, [WxMode::Protect]);
+        return;
+    }
+    assert_eq!(modes[0], WxMode::DEFAULT);
     #[cfg(target_os = "linux")]
     assert_eq!(modes, [WxMode::Protect, WxMode::DualMap]);
     #[cfg(windows)]
@@ -178,7 +196,7 @@ fn nested_map_jit_windows() {
 
 #[test]
 fn rejects_bad_requests() {
-    let mode = WxMode::DEFAULT;
+    let mode = WxMode::available()[0];
     let space = Space::for_mode(mode);
     let ps = page_size();
     let r = space.range();
@@ -198,9 +216,8 @@ fn rejects_bad_requests() {
     assert!(mem.open_write(0, 0).is_err());
     assert!(mem.open_write(ps - 4, 8).is_err());
     assert!(mem.open_write(ps, 1).is_err());
-    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
-    {
-        assert!(r.is_map_jit());
+    assert_eq!(r.is_map_jit(), map_jit_host());
+    if r.is_map_jit() {
         // MAP_JIT pages are RWX already; plain commit and decommit must refuse them.
         assert_eq!(
             r.commit(0, ps).unwrap_err().kind(),
@@ -215,10 +232,9 @@ fn rejects_bad_requests() {
             let plain = Reservation::reserve(1 << 20).unwrap();
             assert!(CodeMemory::commit(&plain, 0, ps, WxMode::MapJit).is_err());
         }
-    }
-    #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
-    {
-        assert!(!r.is_map_jit());
+    } else {
+        // Linux, Windows, and a macOS arm64 host without per-thread MAP_JIT W^X.
+        assert!(!WxMode::available().contains(&WxMode::MapJit));
         // SAFETY: refused before it touches memory.
         let e = unsafe { CodeMemory::commit(r, ps, ps, WxMode::MapJit) }.unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::Unsupported);
@@ -554,11 +570,9 @@ fn process_code_range_is_one_per_process() {
         k.end <= TSRS_RESERVATION.start || k.start >= TSRS_RESERVATION.end,
         "{k:x?} overlaps the tsrs range"
     );
-    // Unit tests build `jit`: on macOS arm64 the range is one MAP_JIT mapping.
-    assert_eq!(
-        r.is_map_jit(),
-        cfg!(all(target_vendor = "apple", target_arch = "aarch64"))
-    );
+    // Unit tests build `jit`: on macOS arm64 with per-thread MAP_JIT W^X the range is one
+    // MAP_JIT mapping; elsewhere it is plain.
+    assert_eq!(r.is_map_jit(), map_jit_host());
 }
 
 /// Two cages without a code range, reserved on two threads, each run code in their own chunk
@@ -613,10 +627,10 @@ fn process_chunk_code_is_callable_and_unwinds() {
     let range = CodeRange::process().unwrap();
     let mut chunk = range.alloc(page_size()).unwrap();
     let mut mem = chunk.commit(WxMode::DEFAULT).unwrap();
+    assert_eq!(mem.mode(), WxMode::available()[0]);
     assert!(range.contains(mem.exec_base()));
     check_unwind(&mut mem, WxMode::DEFAULT);
-    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
-    {
+    if range.is_map_jit() {
         drop(mem);
         let e = chunk.commit(WxMode::Protect).unwrap_err();
         assert_eq!(
@@ -625,4 +639,78 @@ fn process_chunk_code_is_callable_and_unwinds() {
             "MAP_JIT takes MapJit only"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A macOS arm64 host without per-thread MAP_JIT W^X (a macOS VM, such as the GitHub macos-15
+// arm64 runner): `pthread_jit_write_protect_supported_np()` is 0 there, MAP_JIT pages are RWX
+// for every thread, and the toggle does nothing. A child process acts as such a host
+// (`sys::SIM_NO_MAP_JIT_WX`), because the process code range is reserved once per process.
+
+/// The child of [`a_host_without_map_jit_wx_keeps_w_xor_x`]: the process code range, the modes
+/// and the default commit on such a host; then code runs, and a write into it must fault.
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+#[test]
+fn no_map_jit_wx_child() {
+    if std::env::var_os(crate::sys::SIM_NO_MAP_JIT_WX).is_none() {
+        return;
+    }
+    assert!(!crate::sys::map_jit_wx_supported());
+    let range = CodeRange::process().unwrap();
+    eprintln!("child: code range map_jit = {}", range.is_map_jit());
+    assert!(!range.is_map_jit(), "a plain code range, not RWX MAP_JIT");
+    assert_eq!(WxMode::available(), [WxMode::Protect]);
+    let mut chunk = range.alloc(page_size()).unwrap();
+    let mut mem = chunk
+        .commit(WxMode::DEFAULT)
+        .expect("DEFAULT commits on every host");
+    assert_eq!(mem.mode(), WxMode::Protect);
+    write(&mut mem, 0, &ret_const(9));
+    // SAFETY: offset 0 holds a ret_const function, written just now.
+    let v = unsafe { call0(mem.exec_addr(0)) };
+    eprintln!("child: the code returned {v}");
+    eprintln!("child: before the write");
+    // SAFETY: not safe on purpose. The window is closed, so the page is RX and the write
+    // faults; the parent checks that the child dies.
+    unsafe { (mem.exec_addr(0) as *mut u8).write_volatile(0xcc) };
+    eprintln!("child: wrote into closed code");
+}
+
+/// W^X holds on a host without per-thread MAP_JIT W^X: the code range is plain, the default
+/// commit is Protect, the code runs, and a write after the window closes faults.
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+#[test]
+fn a_host_without_map_jit_wx_keeps_w_xor_x() {
+    use std::os::unix::process::ExitStatusExt;
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args([
+            "jit::tests::no_map_jit_wx_child",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(crate::sys::SIM_NO_MAP_JIT_WX, "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    println!("child status: {:?}\n{stderr}", out.status);
+    assert!(
+        stderr.contains("child: the code returned 9"),
+        "the child did not run the code: {stderr}"
+    );
+    assert!(
+        stderr.contains("child: before the write"),
+        "the child did not reach the write: {stderr}"
+    );
+    assert!(
+        !stderr.contains("wrote into closed code"),
+        "the write did not fault: {stderr}"
+    );
+    let sig = out.status.signal();
+    assert!(
+        sig == Some(libc::SIGSEGV) || sig == Some(libc::SIGBUS),
+        "the child must die from SIGSEGV or SIGBUS, got {:?}",
+        out.status
+    );
 }
