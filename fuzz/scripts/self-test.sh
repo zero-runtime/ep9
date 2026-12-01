@@ -96,6 +96,13 @@ rec --dirty false --counted true --run "$work/abnormal.json" --out "$work/r5.jso
   fail "record.sh (abnormal run) exit $?"
 jq -e '.counted == false and .cpu_hours == 0.0667 and .run.executed_units == 9' "$work/r5.json" >/dev/null ||
   fail "record.sh: a libFuzzer exit 1 with no crash file is counted, or the summary numbers are lost"
+# The child-seconds (Fuzzilli, plan v21 §8.3): cpu_hours = the child-seconds / 3600, not seconds x
+# workers. 270 child-seconds in 100 s at 4 workers: 0.075 CPU-h (the JOBS form: 0.1111).
+rec --dirty false --counted true --seconds 100 --workers 4 --child-seconds 270 --children-max 4 \
+  --children-mean 2.70 --binary "$work/in/fixture" --out "$work/r6.json" || fail "record.sh (child-seconds) exit $?"
+jq -e '.cpu_hours == 0.075 and .seconds == 100 and .workers == 4 and .child_seconds == 270
+  and .children_max == 4 and .children_mean == 2.7 and .counted == true' "$work/r6.json" >/dev/null ||
+  fail "record.sh: cpu_hours is not the child-seconds / 3600, or a child field is lost: $(cat "$work/r6.json")"
 # Refusals (exit 2, nothing written): values that could carry input text.
 refused() { # <what> <record.sh args>...
   local what="$1" rc
@@ -115,7 +122,11 @@ refused "a runner with a slash" --campaign c --runner a/b "${one[@]}"
 refused "input text in the reason" --campaign c --uncounted "$secret\"" "${one[@]}"
 jq -c --arg s "$secret \"x" '.mode = $s' "$work/abnormal.json" >"$work/leaky.json"
 refused "input text in the run summary" --campaign c --run "$work/leaky.json"
-echo "fuzz self-test: record.sh ok (every field, measured CPU-h, no dirty field when unknown, refusals)"
+refused "child-seconds over seconds x workers" --campaign c "${one[@]}" --child-seconds 2 \
+  --children-max 1 --children-mean 1
+refused "a children max over workers" --campaign c "${one[@]}" --child-seconds 1 --children-max 2 \
+  --children-mean 1
+echo "fuzz self-test: record.sh ok (every field, measured CPU-h, child-seconds, no dirty field when unknown, refusals)"
 
 # 2. The Fuzzilli path: triage ids and infra/fuzz/run.sh's record, with a stub FuzzilliCli.
 #    Two crash files with different program text and the same bug (only numbers differ in the
@@ -232,6 +243,54 @@ done
 rec --dirty false --counted false --seconds 1 --workers 1 --preset 'jit less' >/dev/null 2>&1 &&
   fail "record.sh took a preset that is not a name"
 echo "fuzz self-test: the record names the effective preset (EP9_REPRL_PRESET, else the build's own)"
+# The CPU-h are the child-seconds of the REPRL children seen, never seconds x JOBS alone (plan
+# v21 §8.3). A stub FuzzilliCli starts STUB_KIDS fake children (argv[0] "<ep9> --reprl") for 6 s;
+# the sampler runs every 1 s. `workers` stays JOBS.
+cat >"$work/fz/FuzzilliCli-kids" <<'STUB'
+#!/usr/bin/env bash
+# A stub: STUB_KIDS fake REPRL children for 6 s and two stats blocks; no fuzzer runs.
+for a in "$@"; do case "$a" in --storagePath=*) st="${a#--storagePath=}" ;; esac; done
+ep9="${!#}"
+mkdir -p "$st"
+for _ in $(seq "$STUB_KIDS"); do (exec -a "$ep9 --reprl" sleep 6) & done
+for c in 1.00 2.50; do
+  printf 'Uptime: 0d 0h 1m 0s\nCoverage: %s%%\nCrashes Found: 0\nTotal Execs: 100\n' "$c"
+done
+wait
+STUB
+chmod +x "$work/fz/FuzzilliCli-kids"
+kids_run() { # <STUB_KIDS> <COUNTED> <out dir>
+  STUB_KIDS="$1" EP9="$work/fz/ep9" FUZZILLI="$work/fz/FuzzilliCli-kids" JOBS=4 COUNTED="$2" \
+    FUZZ_CHILD_SAMPLE_S=1 FUZZ_BOX=box1 FUZZ_SESSION=k$1 EP9_SOURCE="$work/fz/SOURCE" \
+    bash "$infra/run.sh" 1 "$3" >"$3.txt" 2>&1
+}
+kids_run 2 true "$work/fz/kids-2"
+rc=$?
+[ "$rc" -eq 0 ] || { cat "$work/fz/kids-2.txt"; fail "infra/fuzz/run.sh (2 children, JOBS=4) exit $rc, expected 0"; }
+grep -q '^run\.sh: REPRL children: max 2 of JOBS 4, never all 4,' "$work/fz/kids-2.txt" ||
+  fail "infra/fuzz/run.sh (2 children, JOBS=4): no 'REPRL children: max 2 of JOBS 4' line"
+jq -e '.workers == 4 and .children_max == 2 and .counted == true' "$work/fz/kids-2/record.json" >/dev/null ||
+  fail "infra/fuzz/run.sh (2 children, JOBS=4): want workers 4, children_max 2, counted true: $(cat "$work/fz/kids-2/record.json")"
+# The child-seconds of 2 children: at least 2 (one sample interval), at most seconds x 2, so under
+# the JOBS form (seconds x 4); cpu_hours = the child-seconds / 3600 (4 decimals).
+jq -e '.child_seconds >= 2 and .child_seconds <= .seconds * 2
+  and (.cpu_hours * 3600 - .child_seconds | fabs) < 0.2 and .cpu_hours < .seconds * .workers / 3600
+  and .children_mean > 0 and .children_mean <= 2' "$work/fz/kids-2/record.json" >/dev/null ||
+  fail "infra/fuzz/run.sh (2 children, JOBS=4): the CPU-h are not the child-seconds: $(cat "$work/fz/kids-2/record.json")"
+kids_run 4 true "$work/fz/kids-4"
+rc=$?
+[ "$rc" -eq 0 ] || { cat "$work/fz/kids-4.txt"; fail "infra/fuzz/run.sh (4 children, JOBS=4) exit $rc, expected 0"; }
+jq -e '.workers == 4 and .children_max == 4 and .child_seconds <= .seconds * 4 and .counted == true' \
+  "$work/fz/kids-4/record.json" >/dev/null ||
+  fail "infra/fuzz/run.sh (4 children, JOBS=4): want workers 4, children_max 4, counted true: $(cat "$work/fz/kids-4/record.json")"
+STUB_CRASHES="$work/crashes" EP9="$work/fz/ep9" FUZZILLI="$work/fz/FuzzilliCli" JOBS=4 COUNTED=true \
+  FUZZ_CHILD_SAMPLE_S=1 EP9_SOURCE="$work/fz/SOURCE" bash "$infra/run.sh" 1 "$work/fz/kids-0" >/dev/null 2>&1 ||
+  fail "infra/fuzz/run.sh (no child, COUNTED=true) exit $?"
+jq -e '.workers == 4 and .child_seconds == 0 and .cpu_hours == 0 and .children_max == 0
+  and .counted == false and .uncounted_reason == "no REPRL child seen by the sampler"' \
+  "$work/fz/kids-0/record.json" >/dev/null ||
+  fail "infra/fuzz/run.sh (no child, COUNTED=true): a run with no child seen is counted: $(cat "$work/fz/kids-0/record.json")"
+echo "fuzz self-test: the Fuzzilli CPU-h are the child-seconds of the REPRL children seen (at most JOBS each; none seen: counted false)"
 echo "fuzz self-test: Fuzzilli record ok (triage group ids, campaign id, no program text)"
 
 # 3. A slow unit is listed but is not a crash. A stub `cargo`, first on PATH, writes a

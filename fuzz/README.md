@@ -132,18 +132,19 @@ line, written by `scripts/record.sh`:
 | `target` | the cargo-fuzz target | `reprl`, or `reprl-jitless` for the jitless ep9 |
 | `commit` | the checked-out HEAD | `/opt/ep9/SOURCE` (the image build arg `EP9_SOURCE_COMMIT`), else `unknown` |
 | `dirty` | `git status --porcelain --untracked-files=no` before the build or after the run is not empty | the build arg `EP9_SOURCE_DIRTY`; **no field** when unknown |
-| `cpu_hours` | the measured run seconds x `-fork` workers / 3600 | the measured FuzzilliCli seconds x `JOBS` / 3600 |
+| `cpu_hours` | the measured run seconds x `-fork` workers / 3600 | the child-seconds / 3600: the sum over the samples (every `FUZZ_CHILD_SAMPLE_S` s, default 5) of the REPRL children seen (at most `JOBS`) x the sample interval |
 | `counted` | the dispatch input `counted` (default false) | `COUNTED` (default false) |
 | `crashes` | `[{id, state: "open"}]`, id = the crash file SHA-256 | id = the SHA-256 of the triage key (`infra/fuzz/triage.sh --ids`) |
 | `binary_sha256` | the target binary | the ep9 that ran (`/opt/ep9/bin/ep9` or `ep9-jitless`) |
 
-Extra fields: `seconds`, `workers`, `runner`, `run` (run.sh's summary) and, when a run that
+Extra fields: `seconds`, `workers`, `runner`, `run` (run.sh's summary), for Fuzzilli
+`child_seconds`, `children_max` and `children_mean` (`workers` is `JOBS`), and, when a run that
 was asked to count ended abnormally (libFuzzer exit not 0 with no crash file, FuzzilliCli exit
-not 0, no binary hash), `counted: false` with `uncounted_reason`. m1-exit counts a record only
-when it is `counted`, has a campaign id, says `"dirty": false` and is fresh at HEAD; a counted
-run is pre-registered by a decisions-log row before it starts (plan v10 rule 41), and a
-bug-finding run keeps `counted: false`. record.sh refuses (exit 2) any string that is not a
-name, a hash or a fixed text, so no input text can reach a record.
+not 0, no binary hash, no REPRL child seen), `counted: false` with `uncounted_reason`. m1-exit
+counts a record only when it is `counted`, has a campaign id, says `"dirty": false` and is fresh
+at HEAD; a counted run is pre-registered by a decisions-log row before it starts (plan v10 rule
+41), and a bug-finding run keeps `counted: false`. record.sh refuses (exit 2) any string that is
+not a name, a hash or a fixed text, so no input text can reach a record.
 
 ## Fuzzilli (REPRL)
 
