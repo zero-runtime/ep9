@@ -1774,3 +1774,8 @@ jobs:
       - name: gc-lint of crates/ep9_rt/src
         if: ${{ !cancelled() && matrix.name == 'linux-x64' }}
         run: cargo xtask gc-lint crates/ep9_rt/src
+      # The cold-start report tool of lane L5 (design section 9) with fake engines; the real
+      # report (VC-RT-4) is a VM job.
+      - name: cold.mjs tests (fake engines)
+        if: ${{ !cancelled() }}
+        run: node --test tools/bench/startup/cold.test.mjs
