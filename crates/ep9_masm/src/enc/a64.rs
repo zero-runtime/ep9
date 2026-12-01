@@ -167,19 +167,19 @@ const fn xn(r: Reg) -> Result<u32, EncError> {
 }
 
 /// `value / scale` as a signed field of `bits` bits.
-const fn signed(value: i64, scale: i64, bits: u32) -> Result<u32, EncError> {
+fn signed(value: i64, scale: i64, bits: u32) -> Result<u32, EncError> {
     if value % scale != 0 {
         return Err(EncError::Alignment);
     }
     let v = value / scale;
-    if v < -(1i64 << (bits - 1)) || v >= 1i64 << (bits - 1) {
+    if !(-(1i64 << (bits - 1))..1i64 << (bits - 1)).contains(&v) {
         return Err(EncError::Range);
     }
     Ok((v as u32) & ((1u32 << bits) - 1))
 }
 
 fn move_wide(op: u32, rd: Reg, imm: u16, shift: u32) -> Result<u32, EncError> {
-    if shift % 16 != 0 || shift > 48 {
+    if !shift.is_multiple_of(16) || shift > 48 {
         return Err(EncError::Range);
     }
     Ok(op | (shift / 16) << 21 | u32::from(imm) << 5 | zr(rd)?)
