@@ -3064,14 +3064,26 @@ fn leg_count(
 }
 
 /// Item 8: why a counted Fuzzilli record with a new campaign id is not counted (None: it counts).
-/// Only a K6 record counts: it gives `child_seconds`, and `cpu_hours` * 3600 is less than 0.5 s
-/// from it (record.sh writes `cpu_hours` with 4 decimals, so a K6 record is at most 0.18 s off;
-/// the fuzz kit uses the same 0.5 s bound). A record of the old run.sh (`cpu_hours` = seconds x
-/// JOBS / 3600, no `child_seconds`) is not counted, even at a commit that is fresh for
-/// [`FUZZ_PATHS`] (it names no fuzz script). A K6 record must also be fresh.
+/// Only a K6 record counts: `cpu_hours` is a number, `child_seconds` is a whole number >= 0, and
+/// `cpu_hours` * 3600 is less than 0.5 s from it (record.sh writes `cpu_hours` with 4 decimals,
+/// so a K6 record is at most 0.18 s off; the fuzz kit uses the same 0.5 s bound). Its
+/// `child_seconds` is also at most `seconds` x `workers` (whole numbers, workers >= 1): the bound
+/// record.sh checks, so a record cannot claim more worker time than the run had. A record of the
+/// old run.sh (`cpu_hours` = seconds x JOBS / 3600, no `child_seconds`) is not counted, even at a
+/// commit that is fresh for [`FUZZ_PATHS`] (it names no fuzz script). A K6 record must also be
+/// fresh.
 fn k6_fresh(c: &Ctx, j: &Json, h: f64, commit: Option<&str>) -> Option<String> {
-    if !num(j, "child_seconds").is_some_and(|cs| (h * 3600.0 - cs).abs() < 0.5) {
-        return Some("no K6 child_seconds (cpu_hours must be child_seconds / 3600)".to_string());
+    let whole = |key: &str| num(j, key).filter(|v| *v >= 0.0 && v.fract() == 0.0);
+    let cs = whole("child_seconds");
+    if num(j, "cpu_hours").is_none() || !cs.is_some_and(|cs| (h * 3600.0 - cs).abs() < 0.5) {
+        return Some(
+            "no K6 child_seconds (a whole number; cpu_hours must be child_seconds / 3600)"
+                .to_string(),
+        );
+    }
+    let budget = whole("seconds").zip(whole("workers").filter(|w| *w >= 1.0));
+    if !cs.zip(budget).is_some_and(|(cs, (s, w))| cs <= s * w) {
+        return Some("K6 child_seconds is more than seconds x workers".to_string());
     }
     fresh(&c.o.root, commit, j.get("dirty"), &FUZZ_PATHS).err()
 }
@@ -4212,7 +4224,8 @@ mod tests {
         (c.status, c.evidence)
     }
 
-    const NO_K6: &str = "not counted: no K6 child_seconds (cpu_hours must be child_seconds / 3600)";
+    const NO_K6: &str = "not counted: no K6 child_seconds (a whole number; cpu_hours must be \
+                         child_seconds / 3600)";
 
     #[test]
     fn item8_rejects_a_record_with_no_child_seconds() {
@@ -4224,15 +4237,17 @@ mod tests {
 
     #[test]
     fn item8_rejects_cpu_hours_not_child_seconds_over_3600() {
-        // 520 h x 3600 = 1872000 s; 0.5 s off is a reject, 0.4 s off still counts.
+        // 520.03125 h x 3600 = 1872112.5 s exactly, so 1872112 s is 0.5 s off: a reject.
         let (status, ev) = item8_with("k6-off", |t| {
-            t.replace("\"child_seconds\": 1872000", "\"child_seconds\": 1871999.5")
+            t.replace("\"cpu_hours\": 520,", "\"cpu_hours\": 520.03125,")
+                .replace("\"child_seconds\": 1872000", "\"child_seconds\": 1872112")
         });
         assert_eq!(status, Status::Open, "{ev}");
         assert!(ev.contains(NO_K6), "{ev}");
         assert!(ev.contains("fuzzilli: 0.0 counted CPU-h of 500"), "{ev}");
+        // 520.000125 h x 3600 = 1872000.45 s: 0.45 s off from a whole child_seconds still counts.
         let (status, ev) = item8_with("k6-near", |t| {
-            t.replace("\"child_seconds\": 1872000", "\"child_seconds\": 1872000.4")
+            t.replace("\"cpu_hours\": 520,", "\"cpu_hours\": 520.000125,")
         });
         assert_eq!(status, Status::Pass, "{ev}");
         let (status, ev) = item8_with("k6-far", |t| {
@@ -4240,6 +4255,51 @@ mod tests {
         });
         assert_eq!(status, Status::Open, "{ev}");
         assert!(ev.contains(NO_K6), "{ev}");
+        // child_seconds that is not a whole number (record.sh refuses it), though 0.1 s off.
+        let (status, ev) = item8_with("k6-frac", |t| {
+            t.replace("\"child_seconds\": 1872000", "\"child_seconds\": 1871999.9")
+        });
+        assert_eq!(status, Status::Open, "{ev}");
+        assert!(ev.contains(NO_K6), "{ev}");
+        // No cpu_hours number: not counted.
+        let (status, ev) = item8_with("k6-nocpu", |t| {
+            t.replace("\"cpu_hours\": 520,", "\"cpu_hours\": \"520\",")
+        });
+        assert_eq!(status, Status::Open, "{ev}");
+        assert!(ev.contains(NO_K6), "{ev}");
+    }
+
+    #[test]
+    fn item8_rejects_more_child_seconds_than_seconds_x_workers() {
+        // 3600 s x 24 workers = 86400 worker-seconds (24 h); the record claims 1872000 (520 h).
+        let (status, ev) = item8_with("k6-budget", |t| {
+            t.replace("\"seconds\": 86400", "\"seconds\": 3600")
+        });
+        assert_eq!(status, Status::Open, "{ev}");
+        assert!(
+            ev.contains("not counted: K6 child_seconds is more than seconds x workers"),
+            "{ev}"
+        );
+        assert!(ev.contains("fuzzilli: 0.0 counted CPU-h of 500"), "{ev}");
+        // No workers field: no bound to check, not counted.
+        let (status, ev) = item8_with("k6-noworkers", |t| t.replace(", \"workers\": 24", ""));
+        assert_eq!(status, Status::Open, "{ev}");
+        assert!(
+            ev.contains("K6 child_seconds is more than seconds x workers"),
+            "{ev}"
+        );
+    }
+
+    #[test]
+    fn item8_counts_a_k6_record_with_real_rounding() {
+        // The record.sh form: child_seconds 1868437, cpu_hours = round(1868437 / 3600, 4)
+        // = 519.0103 (519.0103 x 3600 = 1868437.08, 0.08 s off).
+        let (status, ev) = item8_with("k6-real", |t| {
+            t.replace("\"cpu_hours\": 520,", "\"cpu_hours\": 519.0103,")
+                .replace("\"child_seconds\": 1872000", "\"child_seconds\": 1868437")
+        });
+        assert_eq!(status, Status::Pass, "{ev}");
+        assert!(ev.contains("519.0 CPU-h"), "{ev}");
     }
 
     #[test]
