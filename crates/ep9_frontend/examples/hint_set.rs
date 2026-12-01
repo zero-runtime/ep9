@@ -32,8 +32,10 @@
 //!   count, with 0 joined. A root that does not compile, cannot be read, or is not a JS or TS
 //!   path gives no node count: the group gate is FAIL, with the list.
 //! - The gate is PASS when each group is at 99.5% or more (F3). The pooled share prints, but it
-//!   is not the gate. The all-node form (every key, also type subtrees and method holders)
-//!   prints beside the value form.
+//!   is not the gate. A run of only some rows of the table (`--group`) prints PARTIAL, never
+//!   PASS, and does not read the off-ramp; a group id given twice is a usage error. The
+//!   all-node form (every key, also type subtrees and method holders) prints beside the value
+//!   form.
 //! - Precision (the product view: the roots that join as the engine joins them, so a file with
 //!   type errors drops): class-receiver = member records (kinds 3-5) with a class id;
 //!   slot-found = member records with a slot; call-target = call and new records with a
@@ -53,8 +55,8 @@
 //!   and `a[k]`, which have no class id, so it reads lower: with it the off-ramp trips more
 //!   easily. A product-joined root with no stats row gives no R12 share.
 //! - A group's precision counts for the D18 off-ramp only when its product-joined roots hold at
-//!   least `--min-product-share` percent of its core value nodes (F11c); else it is VOID. With
-//!   no `--min-product-share` the off-ramp is not read.
+//!   least `--min-product-share` percent of its core value nodes (F11c) and every root has a
+//!   node count; else it is VOID. With no `--min-product-share` the off-ramp is not read.
 //! - D18 off-ramp: class-receiver < 5% and slot-found < 5% on at least 2 of the 3 real-app
 //!   groups -> D18 = (c). It prints once per class-receiver form (R12 and record); the
 //!   pre-registration row of the counted run names the form that is read.
@@ -717,10 +719,12 @@ impl GroupRun {
         pct(m.precision.core_value_nodes, m.kinds.value_core().1)
     }
 
-    /// Whether the precision counts for the off-ramp: `None` with no line given (F11c).
+    /// Whether the precision counts for the off-ramp: `None` with no line given (F11c). A root
+    /// with no node count is in neither side of the product share, so a group with one is VOID.
     fn counts(&self, min: Option<f64>) -> Option<bool> {
         let min = min?;
-        Some(self.product_share().is_some_and(|s| s >= min))
+        let whole = self.measure().is_some_and(|m| m.no_count.is_empty());
+        Some(whole && self.product_share().is_some_and(|s| s >= min))
     }
 }
 
@@ -753,6 +757,29 @@ fn off_ramp(groups: &[GroupRun], min: Option<f64>, real_total: usize, form: Form
         )
     } else {
         format!("not tripped: {trips} of {real_total} real-app groups trip (2 needed)")
+    }
+}
+
+/// The off-ramp line of a run: not read when the run holds only some rows of the table.
+fn off_ramp_of(set: &Settings, groups: &[GroupRun], real_total: usize, form: Form) -> String {
+    if set.partial {
+        return format!(
+            "not read (partial run: {} of {} groups)",
+            groups.len(),
+            set.table_groups
+        );
+    }
+    off_ramp(groups, set.min, real_total, form)
+}
+
+/// The join gate of a run: PARTIAL when the run holds only some rows of the table.
+fn gate_of(set: &Settings, groups: &[GroupRun]) -> &'static str {
+    if set.partial {
+        "PARTIAL"
+    } else if !groups.is_empty() && groups.iter().all(GroupRun::gate) {
+        "PASS"
+    } else {
+        "FAIL"
     }
 }
 
@@ -863,6 +890,10 @@ struct Settings {
     oxc: String,
     drops_only: bool,
     min: Option<f64>,
+    /// The run holds only some rows of the table (`--group`).
+    partial: bool,
+    /// The rows of the table.
+    table_groups: usize,
 }
 
 /// The JSON of a run.
@@ -1013,15 +1044,14 @@ fn to_json(set: &Settings, groups: &[GroupRun], real_total: usize) -> String {
     out.push_str("\n]");
     if !set.drops_only {
         let (vj, vn) = pooled.value_core();
-        let pass = !groups.is_empty() && groups.iter().all(GroupRun::gate);
         let _ = write!(
             out,
             ",\"pooled\":{{\"value_joined\":{vj},\"value_nodes\":{vn},\"share\":{}}},\"gate\":\"{}\",\"off_ramp_r12_form\":",
             pct_json(pct(vj, vn)),
-            if pass { "PASS" } else { "FAIL" }
+            gate_of(set, groups)
         );
-        let r12 = off_ramp(groups, set.min, real_total, Form::R12);
-        let record = off_ramp(groups, set.min, real_total, Form::Record);
+        let r12 = off_ramp_of(set, groups, real_total, Form::R12);
+        let record = off_ramp_of(set, groups, real_total, Form::Record);
         js(&mut out, &r12);
         out.push_str(",\"off_ramp_record_form\":");
         js(&mut out, &record);
@@ -1124,9 +1154,12 @@ fn to_markdown(set: &Settings, groups: &[GroupRun], real_total: usize) -> String
         );
         let p = &m.precision;
         let counts = match g.counts(set.min) {
-            None => "not read",
-            Some(true) => "counts",
-            Some(false) => "VOID",
+            None => "not read".to_string(),
+            Some(true) => "counts".to_string(),
+            Some(false) if !m.no_count.is_empty() => {
+                format!("VOID (roots with no node count: {})", m.no_count.len())
+            }
+            Some(false) => "VOID".to_string(),
         };
         let _ = writeln!(
             out,
@@ -1171,7 +1204,6 @@ fn to_markdown(set: &Settings, groups: &[GroupRun], real_total: usize) -> String
     }
     if !set.drops_only {
         let (vj, vn) = pooled.value_core();
-        let pass = !groups.is_empty() && groups.iter().all(GroupRun::gate);
         let _ = writeln!(out, "## Result\n");
         for g in groups {
             let _ = writeln!(
@@ -1186,20 +1218,26 @@ fn to_markdown(set: &Settings, groups: &[GroupRun], real_total: usize) -> String
             "- pooled (a print, not the gate): {vj} / {vn} = {}",
             pct_text(pct(vj, vn))
         );
-        let _ = writeln!(
-            out,
-            "- **join gate: {}**",
-            if pass { "PASS" } else { "FAIL" }
-        );
+        let gate = gate_of(set, groups);
+        if set.partial {
+            let _ = writeln!(
+                out,
+                "- **join gate: {gate}** ({} of {} groups; not the gate)",
+                groups.len(),
+                set.table_groups
+            );
+        } else {
+            let _ = writeln!(out, "- **join gate: {gate}**");
+        }
         let _ = writeln!(
             out,
             "- D18 off-ramp, R12 form of class-receiver: {}",
-            off_ramp(groups, set.min, real_total, Form::R12)
+            off_ramp_of(set, groups, real_total, Form::R12)
         );
         let _ = writeln!(
             out,
             "- D18 off-ramp, record form of class-receiver: {}",
-            off_ramp(groups, set.min, real_total, Form::Record)
+            off_ramp_of(set, groups, real_total, Form::Record)
         );
     }
     out
@@ -1321,7 +1359,13 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         match arg.as_str() {
             "--work" => out.work = value()?,
             "--table" => out.table = value()?,
-            "--group" => out.groups.push(value()?),
+            "--group" => {
+                let id = value()?;
+                if out.groups.contains(&id) {
+                    return Err(format!("--group {id} is given twice"));
+                }
+                out.groups.push(id);
+            }
             "--head" => out.head = value()?,
             "--min-product-share" => {
                 let v = value()?;
@@ -1363,6 +1407,7 @@ fn run(args: &Args) -> Result<(String, String), String> {
             })
             .collect::<Result<_, _>>()?
     };
+    let partial = chosen.len() != rows.len();
     let mut groups = Vec::new();
     for row in chosen {
         groups.push(run_group(row, &table_dir, &args.work)?);
@@ -1373,6 +1418,8 @@ fn run(args: &Args) -> Result<(String, String), String> {
         oxc: oxc_version(),
         drops_only: args.drops_only,
         min: args.min,
+        partial,
+        table_groups: rows.len(),
     };
     let real_total = rows.iter().filter(|r| r.real_app).count();
     Ok((
@@ -1822,6 +1869,118 @@ mod tests {
         let groups = [mixed("a"), mixed("b"), high("c")];
         assert!(read(&groups, Some(80.0), record).starts_with("D18 = (c)"));
         assert!(read(&groups, Some(80.0), r12).starts_with("not tripped"));
+    }
+
+    /// A group run of `measure` (a real-app row).
+    fn group_run(id: &str, measure: Measure) -> GroupRun {
+        GroupRun {
+            row: row(id, true),
+            group_dir: String::new(),
+            checkout: String::new(),
+            pins: Pins::default(),
+            read: Ok(TableInfo {
+                tsrs: String::new(),
+                code_files: 0,
+                decl_files: 0,
+                not_in_table: Vec::new(),
+                not_roots: Vec::new(),
+                measure,
+            }),
+            stats_tsrs: String::new(),
+            stats: RootStats::default(),
+        }
+    }
+
+    fn settings(min: Option<f64>, partial: bool) -> Settings {
+        Settings {
+            head: "h".to_string(),
+            tsrs_pin: "t".to_string(),
+            oxc: "oxc".to_string(),
+            drops_only: false,
+            min,
+            partial,
+            table_groups: 3,
+        }
+    }
+
+    /// Codex r1 finding 2: a root with no node count is in neither side of the product share,
+    /// so 2 joined roots of 3 would read 100%. Such a group is VOID: no D18 vote.
+    #[test]
+    fn a_root_with_no_node_count_makes_the_group_void() {
+        let a = "let a = 1 + 2;";
+        let records = vec![
+            rec(8, 13, NodeKind::BinaryExpression),
+            rec(8, 9, NodeKind::NumericLiteral),
+            rec(12, 13, NodeKind::NumericLiteral),
+        ];
+        let hints = table(&[("a.ts", a, false, records)], &[]);
+        let none = BTreeMap::new();
+        let m = measure_group(&hints, &[root("a.ts", a), root("y.ts", "let = ;")], &none);
+        assert_eq!(m.no_count.len(), 1, "{:?}", m.no_count);
+        assert_eq!(
+            (m.precision.core_value_nodes, m.kinds.value_core().1),
+            (3, 3)
+        );
+        let g = group_run("g", m);
+        assert_eq!(g.product_share(), Some(100.0));
+        assert_eq!(g.counts(Some(80.0)), Some(false));
+        assert_eq!(g.counts(None), None);
+        let md = to_markdown(&settings(Some(80.0), false), &[g], 3);
+        assert!(md.contains("VOID (roots with no node count: 1)"), "{md}");
+        // Without the root that does not compile the group counts.
+        let whole = measure_group(&hints, &[root("a.ts", a)], &none);
+        assert_eq!(group_run("g", whole).counts(Some(80.0)), Some(true));
+    }
+
+    /// Codex r1 finding 1: a group id given twice is a usage error (it would give one group 2
+    /// D18 votes), and a run of some rows of the table prints PARTIAL, not PASS, and does not
+    /// read the off-ramp.
+    #[test]
+    fn a_partial_run_is_not_the_gate() {
+        let argv = |a: &[&str]| -> Vec<String> { a.iter().map(|s| (*s).to_string()).collect() };
+        let twice = parse_args(&argv(&[
+            "--work", "w", "--group", "hono", "--group", "hono",
+        ]));
+        assert_eq!(twice.err().as_deref(), Some("--group hono is given twice"));
+        let two = parse_args(&argv(&["--work", "w", "--group", "hono", "--group", "ts"])).unwrap();
+        assert_eq!(two.groups, ["hono", "ts"]);
+        let a = "let a = 1 + 2;";
+        let records = vec![
+            rec(8, 13, NodeKind::BinaryExpression),
+            rec(8, 9, NodeKind::NumericLiteral),
+            rec(12, 13, NodeKind::NumericLiteral),
+        ];
+        let hints = table(&[("a.ts", a, false, records)], &[]);
+        let none = BTreeMap::new();
+        let one = || {
+            vec![group_run(
+                "hono",
+                measure_group(&hints, &[root("a.ts", a)], &none),
+            )]
+        };
+        assert!(one()[0].gate());
+        let full = settings(Some(80.0), false);
+        assert_eq!(gate_of(&full, &one()), "PASS");
+        let part = settings(Some(80.0), true);
+        assert_eq!(gate_of(&part, &one()), "PARTIAL");
+        let md = to_markdown(&part, &one(), 3);
+        assert!(
+            md.contains("- **join gate: PARTIAL** (1 of 3 groups; not the gate)"),
+            "{md}"
+        );
+        assert!(!md.contains("join gate: PASS"), "{md}");
+        assert!(
+            md.contains(
+                "- D18 off-ramp, R12 form of class-receiver: not read (partial run: 1 of 3 groups)"
+            ),
+            "{md}"
+        );
+        let json = to_json(&part, &one(), 3);
+        assert!(
+            json.contains(",\"gate\":\"PARTIAL\",\"off_ramp_r12_form\":\"not read (partial run: 1 of 3 groups)\",\"off_ramp_record_form\":\"not read (partial run"),
+            "{json}"
+        );
+        assert!(to_json(&full, &one(), 3).contains(",\"gate\":\"PASS\",\"off_ramp_r12_form\":"));
     }
 
     /// The stats JSON form of ep9-typecheck (`records::stats_json`).
