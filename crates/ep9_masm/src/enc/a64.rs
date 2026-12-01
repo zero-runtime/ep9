@@ -16,6 +16,12 @@
 //! | [`tbz`], [`tbnz`] | TBZ, TBNZ | [`crate::Form::A64Branch14`] |
 //! | [`ldr`], [`str()`] | LDR, STR (X register, unsigned scaled offset) | [`crate::Form::A64Ldst64Imm12`] |
 //!
+//! In unit text, a relocated [`crate::Form::A64Ldst64Imm12`] field must be in an [`ldr`] through
+//! x27 (a RW word) or x28 (an isolate row): `finalize_unit` runs `check_register_loads`, which
+//! refuses each other word. A [`str()`] with a relocated field is for JIT code only, because
+//! `finalize_jit` does not run that check. T1 code must not use it: the T1 body is also the A3
+//! body (H38 D13).
+//!
 //! The other functions have no field form. The words equal the `llvm-mc` words of
 //! `tests/golden/a64-enc.txt` (H38 R8).
 
@@ -350,6 +356,9 @@ pub fn ldr(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
 }
 
 /// `str rt, [rn, #offset]`: offset 0 to 32,760, a multiple of 8 ([`crate::Form::A64Ldst64Imm12`]).
+///
+/// A relocated offset field is for JIT code only: unit text takes a relocated field only in an
+/// [`ldr`] (`check_register_loads` in `finalize_unit`), and `finalize_jit` does not check it.
 pub fn str(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
     ldst_uimm(0xf900_0000, rt, rn, offset)
 }
