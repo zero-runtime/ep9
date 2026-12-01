@@ -5810,11 +5810,16 @@ mod tests {
     #[test]
     fn option_r_is_read_only_after_the_jitless_item_3_passes() {
         let r = repo("optr-gate");
-        let pb = text_input(
-            &r,
-            "pathb-jitless-off.json",
-            &fixture("pathb-optr.json").replace("     1.008,\n", "     0.998,\n"),
+        // The jitless item 3 box 2 straddles, and the compare says the same (NO AGREEMENT), so
+        // the cell fails for one reason only.
+        let base = fixture("pathb-optr.json");
+        let (head, tail) = base.split_at(base.find("     1.008,\n").unwrap());
+        let tail = tail.replacen("     1.008,\n", "     0.998,\n", 1).replacen(
+            "    \"above\"\n   ],\n   \"result\": \"AGREE above\"",
+            "    \"straddles\"\n   ],\n   \"result\": \"NO AGREEMENT\"",
+            1,
         );
+        let pb = text_input(&r, "pathb-jitless-off.json", &format!("{head}{tail}"));
         let lr = text_input(
             &r,
             "line-r-jitless-off.json",
@@ -5828,6 +5833,7 @@ mod tests {
                 "{i}: {}",
                 rep.cells[i].evidence
             );
+            assert!(!rep.cells[i].evidence.contains("the compare says"), "{i}");
         }
         for i in JIT_TS {
             assert!(
