@@ -112,7 +112,8 @@ pub(crate) enum Stop {
 }
 
 struct Core {
-    /// The cached time of the iteration (ms).
+    /// The cached time (ms): the last clock read (the start of the iteration, after POLL, in
+    /// `add_timer`, before an interval callback). It never goes back.
     now: u64,
     /// The last id given out (timers and immediates share the ids: the keep table key).
     last_id: u32,
