@@ -59,7 +59,7 @@ fn many_timers(n: u32) -> (String, String) {
             runs += 1;
             sum += i;
         }
-        if i % 10 == 0 {
+        if i.is_multiple_of(10) {
             runs += 1;
             sum += 2 * i;
         }

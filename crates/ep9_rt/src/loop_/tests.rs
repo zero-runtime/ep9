@@ -345,7 +345,7 @@ fn j_ten_thousand_random_timers_run_as_a_sorted_model() {
     let ids: Vec<u32> = r.names.keys().copied().collect();
     let mut cleared = std::collections::HashSet::new();
     for id in ids {
-        if id % 7 == 0 {
+        if id.is_multiple_of(7) {
             assert!(r.lp.clear_timer(id));
             cleared.insert(format!("t{}", id - 1));
         }
