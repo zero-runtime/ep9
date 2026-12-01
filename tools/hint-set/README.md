@@ -12,6 +12,7 @@ SP-RegionCoverage run. No crate: the root `Cargo.toml` lists this directory in `
 | `groups/<id>/types.txt` | The npm type packages of the group, with version and sha512 (`scripts/sync-hint-set.sh` fetches and checks them) |
 | `roots.mjs` | Makes `roots.txt` (and the vscode `tsconfig.json`) from the file list of a checkout |
 | `fixture/` | A fixture table and group for `scripts/hint-set-run.sh fixture` (an end-to-end test) |
+| `region/` | SP-RegionCoverage (item 6): the work-tree script and the steps for the orchestrator run |
 
 The tool is `crates/ep9_frontend/examples/hint_set.rs` (an example binary, so Cargo.lock does
 not change); its module doc has the gate and precision definitions. `scripts/hint-set-run.sh`
