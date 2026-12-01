@@ -29,6 +29,13 @@ const KEY: &str = "ep9.rt";
 /// length cannot make Rust read 2^32 items).
 const MAX_ENTRY: u64 = 1 << 16;
 
+/// The most entries of one nextTick batch. A longer `K.ticks` is a `TypeError` (rule G-9): user
+/// code can set `K.ticks.length = 2 ** 32 - 1` at low cost (a sparse array), and a copy of that
+/// many entries into the scratch list would end the process with no JS error. A holey list is
+/// not enough to stop it: a Proxy in the prototype chain can give an entry for each hole.
+/// Stage 3 (`process.nextTick`) checks this bound against real programs.
+const MAX_TICKS: u64 = 1 << 20;
+
 /// Makes `K` and defines it on the global object (bootstrap; no user code ran yet).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     let k = cx.new_object();
@@ -164,11 +171,15 @@ fn call_entry<'s>(cx: &mut Cx<'s>, entry: Local<'s>, what: &str) -> JsResult<()>
 /// Runs one batch of the nextTick list: takes its entries, empties `K.ticks` in place (a
 /// frozen list throws the `TypeError` of the length write), then calls each in order. False if
 /// the list was empty. A tick that a tick pushes runs in the next batch, before any promise job.
+/// A list longer than `MAX_TICKS` is a `TypeError` before any entry is read.
 pub(crate) fn run_ticks<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<bool> {
     let list = ticks(cx, k)?;
     let n = length(cx, list)?;
     if n == 0 {
         return Ok(false);
+    }
+    if n > MAX_TICKS {
+        return type_error(cx, &format!("K.ticks has more than {MAX_TICKS} entries"));
     }
     let batch = cx.scratch_list();
     for i in 0..n {

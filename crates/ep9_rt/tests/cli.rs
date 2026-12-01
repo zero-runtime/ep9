@@ -102,6 +102,8 @@ fn g_a_bad_keep_table_is_a_type_error_not_a_crash() {
         "const id = setTimeout(() => print('never'), 1);\nK.cb[id] = 'x';",
         "const id = setTimeout(() => print('never'), 1);\ndelete K.cb[id];",
         "K.ticks.push([print, 'never']);\nObject.freeze(K.ticks);",
+        // A cheap sparse list: a copy of 2^32 - 1 entries would end in an abort or an OOM kill.
+        "K.ticks.push([print, 'never']);\nK.ticks.length = 2 ** 32 - 1;",
     ];
     for p in programs {
         let src = format!("{K}{p}");
