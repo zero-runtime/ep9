@@ -1,0 +1,198 @@
+#![forbid(unsafe_code)]
+//! `ep9rt`: the dev binary of `ep9_rt` (lane L5, stages 1-5). The `ep9` binary does not link the
+//! runtime before the join (stage 6, `ep9 run`).
+//!
+//! ```text
+//!  main: args ─► panic hook ─► thread "ep9rt-isolate" (--stack-size MiB)
+//!          Runtime::new ─► run_main ─► flush ─► std::process::exit(status)
+//! ```
+//!
+//! The isolate thread ends the process with the run's status, so the isolate is not dropped
+//! (its drop costs time at exit, and the process ends anyway). `EP9_RT_TRACE=startup` prints
+//! the phases args, thread start (here), isolate, bootstrap, compile, run, loop (the runtime)
+//! and exit (here) to stderr.
+
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use ep9_rt::{Entry, EntryKind, Runtime, RuntimeOptions};
+
+const USAGE: &str = "\
+usage: ep9rt [options] <file> [args...]
+       ep9rt [options] -e <code> [args...]
+
+options:
+  -e, --eval <code>    run <code>, named [eval]
+  --module             run the source as an ES module (a .mjs file always is one)
+  --gc-stress[=<n>]    collect garbage before every n-th allocation (default 1) and run the
+                       heap verifier after every collection
+  --stack-size <MiB>   native stack of the isolate thread (default 64)
+  -h, --help           print this text
+
+exit status: 0 = ok, 1 = uncaught error, unhandled rejection or compile error, 2 = usage or
+I/O error, 70 = an ep9 bug.
+globals (stage 1): setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
+clearImmediate, queueMicrotask, print(...args), gc().
+";
+
+const EXIT_USAGE: i32 = 2;
+const EXIT_INTERNAL: u8 = 70;
+
+/// The phase trace (`EP9_RT_TRACE=startup`), the form of the runtime's lines.
+struct Trace(Option<Instant>);
+
+impl Trace {
+    fn new() -> Trace {
+        let on = std::env::var_os("EP9_RT_TRACE").is_some_and(|v| v == "startup");
+        Trace(on.then(Instant::now))
+    }
+
+    fn mark(&mut self, phase: &str) {
+        if let Some(last) = self.0 {
+            let now = Instant::now();
+            eprintln!(
+                "ep9rt-trace: {phase} {} ns",
+                now.duration_since(last).as_nanos()
+            );
+            self.0 = Some(now);
+        }
+    }
+}
+
+/// The command line as runtime options; `None` for `--help`.
+fn parse(argv: &[String]) -> Result<Option<RuntimeOptions>, String> {
+    let mut opts = RuntimeOptions::default();
+    let mut module = false;
+    let mut entry: Option<Entry> = None;
+    let mut it = argv.iter();
+    while let Some(arg) = it.next() {
+        if entry.is_some() {
+            // After the source, every argument is the program's (process.argv, stage 3).
+            opts.argv.push(arg.clone());
+            continue;
+        }
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "-e" | "--eval" => {
+                let code = it.next().ok_or("-e needs a value")?;
+                entry = Some(Entry::Eval {
+                    code: code.clone(),
+                    kind: EntryKind::Script,
+                });
+            }
+            "--module" => module = true,
+            "--gc-stress" => opts.heap.gc_stress = 1,
+            "--stack-size" => {
+                let v = it.next().ok_or("--stack-size needs a value")?;
+                opts.stack_mib = v
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=4096).contains(n))
+                    .ok_or_else(|| format!("bad --stack-size value {v:?} (1..=4096)"))?;
+            }
+            a if a.starts_with("--gc-stress=") => {
+                let v = &a["--gc-stress=".len()..];
+                opts.heap.gc_stress = v
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("bad --gc-stress value {v:?}"))?;
+            }
+            a if a.starts_with('-') && a != "-" => return Err(format!("unknown flag {a:?}")),
+            file => entry = Some(Entry::File(PathBuf::from(file))),
+        }
+    }
+    opts.entry = match (entry.ok_or("no file and no -e")?, module) {
+        (Entry::Eval { code, .. }, true) => Entry::Eval {
+            code,
+            kind: EntryKind::Module,
+        },
+        (Entry::File(p), true) => Entry::Module(p),
+        (e, _) => e,
+    };
+    if opts.heap.gc_stress > 0 {
+        opts.heap.verify_after_gc = true;
+    }
+    Ok(Some(opts))
+}
+
+/// The panic hook: a panic on any thread is an ep9 bug. One line, then exit 70 at once, so the
+/// status is 70 whether the build unwinds or aborts (release: `panic = "abort"`). The form of
+/// the ep9 CLI (`crates/ep9_cli/src/run.rs`).
+fn internal_error(info: &std::panic::PanicHookInfo<'_>) {
+    let msg = info
+        .payload()
+        .downcast_ref::<&str>()
+        .map(ToString::to_string)
+        .or_else(|| info.payload().downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic without a message".into());
+    // Write errors are ignored: a panic inside the hook would abort.
+    let mut err = std::io::stderr().lock();
+    let _ = writeln!(err, "ep9rt: internal error: {msg} (this is an ep9 bug)");
+    if let Some(at) = info.location() {
+        let thread = std::thread::current();
+        let _ = writeln!(
+            err,
+            "ep9rt: panicked at {at} on thread '{}'",
+            thread.name().unwrap_or("?")
+        );
+    }
+    let trace = std::backtrace::Backtrace::capture();
+    if trace.status() == std::backtrace::BacktraceStatus::Captured {
+        let _ = writeln!(err, "{trace}");
+    }
+    drop(err);
+    // Flushes stdout (what the program printed so far), then ends every thread.
+    std::process::exit(i32::from(EXIT_INTERNAL));
+}
+
+fn main() {
+    let mut trace = Trace::new();
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let opts = match parse(&argv) {
+        Ok(Some(o)) => o,
+        Ok(None) => {
+            print!("{USAGE}");
+            return;
+        }
+        Err(m) => {
+            eprintln!("ep9rt: {m}\n{USAGE}");
+            std::process::exit(EXIT_USAGE);
+        }
+    };
+    trace.mark("args");
+    std::panic::set_hook(Box::new(internal_error));
+    let stack = opts.stack_mib << 20;
+    let worker = std::thread::Builder::new()
+        .name("ep9rt-isolate".into())
+        .stack_size(stack)
+        .spawn(move || {
+            trace.mark("thread start");
+            // Test hook (tests/cli.rs): a panic on the isolate thread.
+            if std::env::var_os("EP9_RT_FAULT").is_some_and(|v| v == "panic") {
+                panic!("injected panic (EP9_RT_FAULT=panic)");
+            }
+            let status = match Runtime::new(opts) {
+                Ok(mut rt) => rt.run_main(),
+                Err(e) => {
+                    eprintln!("ep9rt: {e}");
+                    e.exit_status()
+                }
+            };
+            let _ = std::io::stdout().flush();
+            trace.mark("exit");
+            std::process::exit(i32::from(status))
+        });
+    match worker.map(std::thread::JoinHandle::join) {
+        // The thread exits the process; a join returns only after a panic that skipped the hook.
+        Ok(_) => {
+            eprintln!("ep9rt: internal error: the isolate thread ended with no status");
+            std::process::exit(i32::from(EXIT_INTERNAL));
+        }
+        Err(e) => {
+            eprintln!("ep9rt: cannot start the isolate thread: {e}");
+            std::process::exit(i32::from(EXIT_INTERNAL));
+        }
+    }
+}

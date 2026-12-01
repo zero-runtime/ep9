@@ -16,6 +16,11 @@ description = "The ep9 runtime (lane L5, H40): the event loop, the turn and the 
 # equal to the root ones.
 [workspace]
 
+# The dev binary (stages 1-5). The ep9 binary runs the runtime from stage 6 (`ep9 run`).
+[[bin]]
+name = "ep9rt"
+path = "src/bin/ep9rt.rs"
+
 # The 5 engine crates of ep9_cli, public items only (H40 rule A-2). No feature list on any of them,
 # no build- or dev-dependencies (rt-guards.mjs DEPS).
 [dependencies]
