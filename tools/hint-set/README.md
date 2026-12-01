@@ -11,6 +11,22 @@ SP-RegionCoverage run. No crate: the root `Cargo.toml` lists this directory in `
 | `groups/<id>/roots.txt` | The counted files of the group (the R12/R18 roots), paths relative to the checkout, sorted |
 | `groups/<id>/types.txt` | The npm type packages of the group, with version and sha512 (`scripts/sync-hint-set.sh` fetches and checks them) |
 | `roots.mjs` | Makes `roots.txt` (and the vscode `tsconfig.json`) from the file list of a checkout |
+| `fixture/` | A fixture table and group for `scripts/hint-set-run.sh fixture` (an end-to-end test) |
+
+The tool is `crates/ep9_frontend/examples/hint_set.rs` (an example binary, so Cargo.lock does
+not change); its module doc has the gate and precision definitions. `scripts/hint-set-run.sh`
+runs ep9-typecheck on each group (the `.ep9h` table and `--stats`), then the tool:
+
+```text
+bash scripts/sync-tsrs.sh && bash scripts/sync-hint-set.sh
+bash scripts/hint-set-run.sh --drops-only          # the shakedown: drops and root counts, no share
+bash scripts/hint-set-run.sh --min-product-share <percent>   # the counted run
+bash scripts/hint-set-run.sh fixture               # the end-to-end test (sync-tsrs.sh only)
+```
+
+The output is `target/hint-set/hint-set.md` and `hint-set.json`, also on stdout. A HINT-SET run
+first checks that each `roots.txt` (and the vscode `tsconfig.json`) is what `roots.mjs` makes
+from the checkout.
 
 The source pins are `third_party/hint-typescript.commit`, `hint-vscode.commit` and
 `hint-hono.commit`; `scripts/sync-hint-set.sh` syncs them (with `sync_dep`, depth 1) and the type
