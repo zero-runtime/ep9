@@ -8,16 +8,20 @@
 //!  Hints::file_hints(path, hash): not in the table, type errors, another hash (S3)
 //!    | Err ------------------------------------------------> JoinError::Hints      (counted)
 //!    v Ok(records of the file)
-//!  the path is not a plain .js, .mjs or .cjs path -------> JoinError::TsSource   (counted)
+//!  the path is not a plain .js, .mjs, .cjs, .ts, .mts or .cts path (a .d.ts path is not
+//!  either) ------------------------------------------------> JoinError::TsSource   (counted)
 //!    v   (plain: no ':', '?' or '#', so no scheme, drive, query or fragment)
 //!  the goal of `opts` is not the goal of the path
-//!  (.mjs: Module, .cjs: Script; .js: none) --------------> JoinError::GoalMismatch (counted)
+//!  (.mjs/.mts: Module, .cjs/.cts: Script; .js/.ts: none) --> JoinError::GoalMismatch (counted)
 //!    v
-//!  the front end on its worker (lib.rs with_front_end): layer 0, the parse with layer 1,
-//!  layer 2 and the budget check of layer 1, oxc_semantic --> JoinError::Compile    (counted)
+//!  the front end on its worker (lib.rs with_front_end): layer 0, the parse (JS, or TS for a
+//!  TS path) with layer 1, layer 2 and the budget check of layer 1, oxc_semantic
+//!                                                       ----> JoinError::Compile    (counted)
 //!    v
 //!  the join walk (oxc Visit; l1::backstop at its depth step) --> node keys (start, end, kind)
 //!    v                                      and one (start, end, ANY_NODE) key per AST node
+//!    v                    the value keys: no TS type subtree, no method body holder, no
+//!    v                    function declaration (the R13 rules; the A1h join gate)
 //!    v                                              a stop --> Compile(Range(StackLimit))
 //!  each record: its key is a node key -------------> joined
 //!               its span is a node of another kind -> JoinError::KindMismatch (S3, counted)
@@ -26,21 +30,26 @@
 //! ```
 //!
 //! Rules:
-//! - JS only: the front end parses the JS goals (lib.rs `parse`: `SourceType::script()` or
-//!   `mjs()`). A TS text can parse there as other nodes on the same spans: in TS
-//!   `f<number>(1) + 2` is an addition of a call, in JS the comparison
-//!   `(f < number) > ((1) + 2)`, with the same root span and kind. So a path that is not a
-//!   `.js`, `.mjs` or `.cjs` path (a `.ts`, `.tsx`, `.mts`, `.cts` or `.jsx` path) gives
-//!   [`JoinError::TsSource`], before the parse. The TS parse needs a language in `SourceOpts`
-//!   (H3). A path with ':', '?' or '#' (a scheme, a drive, a query or a fragment) is not a JS
-//!   path either: `src/a.ts?x.js` can name a TS resource.
-//! - Goal: the two JS goals can also parse as other nodes on the same spans: in a module
+//! - The language of the path: the join parses a `.js`, `.mjs` or `.cjs` path with the JS goals
+//!   of the front end and a `.ts`, `.mts` or `.cts` path as TS (the crate-private `Lang` of
+//!   `SourceOpts`; no public entry parses TS, so no codegen sees TS, S9). The two languages can
+//!   parse one text as other nodes on the same spans: in TS `f<number>(1) + 2` is an addition of
+//!   a call, in JS the comparison `(f < number) > ((1) + 2)`, with the same root span and kind.
+//!   So the path picks the language, and any other path (`.tsx`, `.jsx`, a `.d.ts` file, which
+//!   has no code) gives [`JoinError::TsSource`], before the parse. A path with ':', '?' or '#'
+//!   (a scheme, a drive, a query or a fragment) is not a plain path either: `src/a.ts?x.js` can
+//!   name a TS resource.
+//! - Goal: the two goals can also parse as other nodes on the same spans: in a module
 //!   `await(1)+2` is `(await 1) + 2`, in a script the call `await(1)` plus 2, with the same
-//!   root span and kind. So a `.mjs` path needs the module goal and a `.cjs` path the script
-//!   goal, else [`JoinError::GoalMismatch`], before the parse. Limit: a `.js` path fixes no
-//!   goal (package.json `type`), so the join takes the goal of `opts`, and a wrong goal there
-//!   can join. A check needs the goal of the producer in the `.ep9h` file entry (a schema
-//!   change; H37 item 3).
+//!   root span and kind. So a `.mjs` or `.mts` path needs the module goal and a `.cjs` or `.cts`
+//!   path the script goal, else [`JoinError::GoalMismatch`], before the parse. Limit: a `.js` or
+//!   `.ts` path fixes no goal (package.json `type`), so the join takes the goal of `opts`, and a
+//!   wrong goal there can join. A check needs the goal of the producer in the `.ep9h` file
+//!   entry (a schema change; H37 item 3).
+//! - Value keys (the A1h join gate, plan fixes F2): [`HintJoin::value_nodes`] counts the nodes
+//!   that R13 counted: none inside a TS type subtree (the R13 joiner rule: a `TS*Type` kind and
+//!   the listed TS kinds, `TYPE_KINDS`), no function that holds a method, getter or setter body,
+//!   no function declaration. [`HintJoin::nodes`] counts every key.
 //! - Offsets: oxc spans of the text after the BOM strip are UTF-8 byte offsets of the decoded
 //!   text, as the records are (S2, H37-Q4). Both sides hash the UTF-8 bytes of that text, never
 //!   an engine string form (MC-w49-6).
@@ -67,20 +76,20 @@ use oxc_ast::ast::{
     AwaitExpression, BinaryExpression, BindingIdentifier, BindingPattern, CallExpression, Class,
     ComputedMemberExpression, ConditionalExpression, Expression, FormalParameter, Function,
     IdentifierReference, JSXAttributeValue, JSXChild, JSXMemberExpressionObject, LogicalExpression,
-    MethodDefinition, NewExpression, NumericLiteral, ObjectExpression, ParenthesizedExpression,
-    PrivateFieldExpression, Program, PropertyDefinition, PropertyKey, Statement,
-    StaticMemberExpression, StringLiteral, TSAsExpression, TSImportTypeQualifier,
-    TSNamespaceDeclarationBody, TSNonNullExpression, TSType, TSTypeName, TemplateLiteral,
-    ThisExpression, UnaryExpression, UpdateExpression, VariableDeclarator,
+    MethodDefinition, NewExpression, NumericLiteral, ObjectExpression, ObjectProperty,
+    ParenthesizedExpression, PrivateFieldExpression, Program, PropertyDefinition, PropertyKey,
+    PropertyKind, Statement, StaticMemberExpression, StringLiteral, TSAsExpression,
+    TSImportTypeQualifier, TSNamespaceDeclarationBody, TSNonNullExpression, TSType, TSTypeName,
+    TemplateLiteral, ThisExpression, UnaryExpression, UpdateExpression, VariableDeclarator,
 };
-use oxc_ast::{AstKind, match_expression};
+use oxc_ast::{AstKind, AstType, match_expression};
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::ScopeFlags;
 use oxc_span::{GetSpan, Span};
 
 use ep9_hints::{DropCounts, DropReason, Hints, NodeKind, Record, TextHash};
 
-use crate::{CompileError, Goal, RangeError, SourceOpts};
+use crate::{CompileError, Goal, Lang, RangeError, SourceOpts};
 
 /// One slot per `NodeKind` code (codes 1 to `NodeKind::ALL.len()`). Slot 0 counts the
 /// [`ANY_NODE`] keys; no accessor reads it.
@@ -123,14 +132,15 @@ pub enum JoinError {
     /// `ep9_hints` dropped the file's hints: its path is not in the table, it has type errors,
     /// or its text hash is not the hash of this text (S3).
     Hints(DropReason),
-    /// The path is not a plain `.js`, `.mjs` or `.cjs` path (it has another suffix, or a ':',
-    /// '?' or '#'), so its text may be TS (or JSX): the front end parses the JS goals only,
-    /// and the JS parse of a TS text can put other nodes on the record spans (module doc).
-    /// Every hint of the file is dropped; no parse runs.
+    /// The path is not a plain `.js`, `.mjs`, `.cjs`, `.ts`, `.mts` or `.cts` path (it has
+    /// another suffix, such as `.tsx`, `.jsx` or `.d.ts`, or a ':', '?' or '#'), so the join
+    /// does not know the language of its text: a parse in another language can put other nodes
+    /// on the record spans (module doc). Every hint of the file is dropped; no parse runs.
     TsSource,
-    /// The goal of the `SourceOpts` is not the goal that the path fixes (`.mjs`: Module,
-    /// `.cjs`: Script; a `.js` path fixes none): the other goal can put other nodes on the
-    /// record spans (module doc). Every hint of the file is dropped; no parse runs.
+    /// The goal of the `SourceOpts` is not the goal that the path fixes (`.mjs` and `.mts`:
+    /// Module, `.cjs` and `.cts`: Script; a `.js` or `.ts` path fixes none): the other goal can
+    /// put other nodes on the record spans (module doc). Every hint of the file is dropped; no
+    /// parse runs.
     GoalMismatch,
     /// S3: the span of this record is a node of another kind (any AST node, also one with no
     /// `NodeKind`), so the two parses do not agree: every hint of the file is dropped.
@@ -150,7 +160,10 @@ impl std::fmt::Display for JoinError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             JoinError::Hints(reason) => write!(f, "hints dropped: {reason}"),
-            JoinError::TsSource => write!(f, "hints dropped: ts-source (the join parses JS only)"),
+            JoinError::TsSource => write!(
+                f,
+                "hints dropped: ts-source (the join parses .js, .mjs, .cjs, .ts, .mts and .cts paths)"
+            ),
             JoinError::GoalMismatch => write!(
                 f,
                 "hints dropped: goal-mismatch (the goal is not the goal of the path)"
@@ -174,6 +187,8 @@ pub struct HintJoin {
     no_node: u32,
     nodes: [u32; KIND_SLOTS],
     joined: [u32; KIND_SLOTS],
+    value_nodes: [u32; KIND_SLOTS],
+    value_joined: [u32; KIND_SLOTS],
     /// The deepest level of the walk (the depth unit of layer 2: Program is 1).
     pub(crate) depth: u32,
 }
@@ -197,10 +212,23 @@ impl HintJoin {
         self.nodes[usize::from(kind.code())]
     }
 
-    /// The nodes of `kind` that a record joined (the A1h join gate reads it per core kind).
+    /// The nodes of `kind` that a record joined.
     #[must_use]
     pub fn joined(&self, kind: NodeKind) -> u32 {
         self.joined[usize::from(kind.code())]
+    }
+
+    /// The nodes of `kind` at a value position, as R13 counted them (module doc): the A1h join
+    /// gate reads it per core kind.
+    #[must_use]
+    pub fn value_nodes(&self, kind: NodeKind) -> u32 {
+        self.value_nodes[usize::from(kind.code())]
+    }
+
+    /// The nodes of [`HintJoin::value_nodes`] that a record joined.
+    #[must_use]
+    pub fn value_joined(&self, kind: NodeKind) -> u32 {
+        self.value_joined[usize::from(kind.code())]
     }
 }
 
@@ -212,10 +240,10 @@ impl HintJoin {
 /// # Errors
 ///
 /// [`JoinError::Hints`] when `ep9_hints` drops the file (S3), [`JoinError::TsSource`] when
-/// `path` is not a plain `.js`, `.mjs` or `.cjs` path, [`JoinError::GoalMismatch`] when the
-/// goal of `opts` is not the goal of a `.mjs` or `.cjs` path, [`JoinError::Compile`] when the
-/// front end rejects the source, and [`JoinError::KindMismatch`] when a record's span is a
-/// node of another kind (S3).
+/// `path` is not a plain `.js`, `.mjs`, `.cjs`, `.ts`, `.mts` or `.cts` path,
+/// [`JoinError::GoalMismatch`] when the goal of `opts` is not the goal of a `.mjs`, `.mts`,
+/// `.cjs` or `.cts` path, [`JoinError::Compile`] when the front end rejects the source, and
+/// [`JoinError::KindMismatch`] when a record's span is a node of another kind (S3).
 pub fn join_hints(
     source: &str,
     opts: SourceOpts,
@@ -225,12 +253,11 @@ pub fn join_hints(
     let text = decoded_text(source);
     let hash = ep9_bytecode::sha256::sha256(text.as_bytes());
     let records = hints.file_hints(path, &hash).map_err(JoinError::Hints)?;
-    if !is_js_path(path) {
-        return Err(JoinError::TsSource);
-    }
+    let lang = path_lang(path).ok_or(JoinError::TsSource)?;
     if path_goal(path).is_some_and(|goal| goal != opts.goal()) {
         return Err(JoinError::GoalMismatch);
     }
+    let opts = opts.with_lang(lang);
     let walked = crate::with_front_end(text, opts, |fe| {
         walk(fe.program)
             .map_err(|at| CompileError::Range(RangeError::stack_limit(fe.source, Some(at))))
@@ -239,33 +266,94 @@ pub fn join_hints(
     join_records(records, walked)
 }
 
-/// True for a path whose text the JS parse of the front end reads as its author wrote it: a
-/// plain `.js`, `.mjs` or `.cjs` path (case as written; the file table keeps the path of the
-/// file). Plain: no ':' (a scheme or a drive), no '?' (a query) and no '#' (a fragment), as
-/// such a key can name another resource (`src/a.ts?x.js`).
-fn is_js_path(path: &str) -> bool {
-    !path.contains([':', '?', '#'])
-        && [".js", ".mjs", ".cjs"]
+/// The language of a plain path whose text the join can parse as its author wrote it: JS for
+/// `.js`, `.mjs` and `.cjs`, TS for `.ts`, `.mts` and `.cts` (case as written; the file table
+/// keeps the path of the file); `None` for any other path. A `.d.ts`, `.d.mts` or `.d.cts`
+/// path is a declaration file (no code): `None`. Plain: no ':' (a scheme or a drive), no '?'
+/// (a query) and no '#' (a fragment), as such a key can name another resource
+/// (`src/a.ts?x.js`).
+fn path_lang(path: &str) -> Option<Lang> {
+    if path.contains([':', '?', '#'])
+        || [".d.ts", ".d.mts", ".d.cts"]
             .iter()
-            .any(|ext| path.ends_with(ext))
+            .any(|e| path.ends_with(e))
+    {
+        return None;
+    }
+    let ends = |exts: [&str; 3]| exts.iter().any(|ext| path.ends_with(ext));
+    if ends([".js", ".mjs", ".cjs"]) {
+        Some(Lang::Js)
+    } else if ends([".ts", ".mts", ".cts"]) {
+        Some(Lang::Ts)
+    } else {
+        None
+    }
 }
 
-/// The goal that the suffix of a JS path fixes: `.mjs` Module, `.cjs` Script. A `.js` path
-/// fixes none (package.json `type` decides; the join does not read it).
+/// The goal that the suffix of a path fixes: `.mjs` and `.mts` Module, `.cjs` and `.cts`
+/// Script. A `.js` or `.ts` path fixes none (package.json `type` decides; the join does not
+/// read it).
 fn path_goal(path: &str) -> Option<Goal> {
-    if path.ends_with(".mjs") {
+    if path.ends_with(".mjs") || path.ends_with(".mts") {
         Some(Goal::Module)
-    } else if path.ends_with(".cjs") {
+    } else if path.ends_with(".cjs") || path.ends_with(".cts") {
         Some(Goal::Script)
     } else {
         None
     }
 }
 
-/// The node keys of a walk (a `NodeKind` key and an [`ANY_NODE`] key per node) and its
-/// deepest level.
+/// The TS kinds whose subtree the R13 joiner counted as a type (`is_type_kind` of
+/// `docs/research/artifacts/tsrs-type-oracle/joiner/src/main.rs`), besides every `TS*Type`
+/// kind: no node in such a subtree is a value key. The list is the R13 list as written:
+/// `TSTupleElement` is no `AstType` of oxc 0.158, so that name matches no node.
+const TYPE_KINDS: [&str; 23] = [
+    "TSTypeAnnotation",
+    "TSTypeReference",
+    "TSQualifiedName",
+    "TSTypeAliasDeclaration",
+    "TSInterfaceDeclaration",
+    "TSInterfaceBody",
+    "TSInterfaceHeritage",
+    "TSClassImplements",
+    "TSTypeParameter",
+    "TSTypeParameterDeclaration",
+    "TSTypeParameterInstantiation",
+    "TSPropertySignature",
+    "TSMethodSignature",
+    "TSIndexSignature",
+    "TSCallSignatureDeclaration",
+    "TSConstructSignatureDeclaration",
+    "TSTypeQuery",
+    "TSTypePredicate",
+    "TSImportType",
+    "TSTupleElement",
+    "TSNamedTupleMember",
+    "TSTemplateLiteralType",
+    "TSLiteralType",
+];
+
+/// The R13 type rule on the name of an oxc AST kind (module doc).
+fn is_type_name(name: &str) -> bool {
+    name.starts_with("TS") && (name.ends_with("Type") || TYPE_KINDS.contains(&name))
+}
+
+/// [`is_type_name`] of `ty` (out of line: the walk calls it once per AST type).
+#[inline(never)]
+fn type_kind_code(ty: AstType) -> u8 {
+    if is_type_name(&format!("{ty:?}")) {
+        2
+    } else {
+        1
+    }
+}
+
+/// The node keys of a walk (a `NodeKind` key and an [`ANY_NODE`] key per node), the value
+/// keys, the spans of the method body holders, and the deepest level.
 pub(crate) struct Walked {
     pub(crate) nodes: Vec<Key>,
+    values: Vec<Key>,
+    holders: Vec<(u32, u32)>,
     pub(crate) depth: u32,
 }
 
@@ -277,11 +365,17 @@ pub(crate) fn walk(program: &Program<'_>) -> Result<Walked, u32> {
         max: 0,
         stopped: None,
         nodes: Vec::new(),
+        type_depth: 0,
+        type_kinds: [0; 256],
+        values: Vec::new(),
+        holders: Vec::new(),
     };
     walk.visit_program(program);
     match walk.stopped {
         None => Ok(Walked {
             nodes: walk.nodes,
+            values: walk.values,
+            holders: walk.holders,
             depth: walk.max,
         }),
         Some(at) => Err(at),
@@ -289,23 +383,42 @@ pub(crate) fn walk(program: &Program<'_>) -> Result<Walked, u32> {
 }
 
 fn join_records(records: &[Record], walked: Walked) -> Result<HintJoin, JoinError> {
-    let Walked { mut nodes, depth } = walked;
+    let Walked {
+        mut nodes,
+        mut values,
+        mut holders,
+        depth,
+    } = walked;
     nodes.sort_unstable();
     nodes.dedup();
+    holders.sort_unstable();
+    values.sort_unstable();
+    values.dedup();
+    // R13: the function that holds a method, getter or setter body is no value key.
+    let function = NodeKind::Function.code();
+    values.retain(|k| k.2 != function || holders.binary_search(&(k.0, k.1)).is_err());
     let mut out = HintJoin {
         records: Vec::new(),
         no_node: 0,
         nodes: [0; KIND_SLOTS],
         joined: [0; KIND_SLOTS],
+        value_nodes: [0; KIND_SLOTS],
+        value_joined: [0; KIND_SLOTS],
         depth,
     };
     for &(_, _, kind) in &nodes {
         out.nodes[usize::from(kind)] += 1;
     }
+    for &(_, _, kind) in &values {
+        out.value_nodes[usize::from(kind)] += 1;
+    }
     for record in records {
         let key = record.key();
         if nodes.binary_search(&key).is_ok() {
             out.joined[usize::from(key.2)] += 1;
+            if values.binary_search(&key).is_ok() {
+                out.value_joined[usize::from(key.2)] += 1;
+            }
             out.records.push(*record);
             continue;
         }
@@ -390,13 +503,21 @@ impl JoinCounts {
 }
 
 /// The join walk: the key of every node of a `NodeKind`, the [`ANY_NODE`] key of every AST
-/// node, the depth, and the layer-1 backstop.
+/// node, the value keys, the depth, and the layer-1 backstop.
 struct JoinWalk {
     depth: u32,
     max: u32,
     /// The offset of the node where the backstop stopped the walk.
     stopped: Option<u32>,
     nodes: Vec<Key>,
+    /// The open TS type subtrees on the path to the node (R13 rule; module doc).
+    type_depth: u32,
+    /// Per `AstType` code: 0 not seen yet, 1 not a type kind, 2 a type kind.
+    type_kinds: [u8; 256],
+    /// The keys at a value position (module doc).
+    values: Vec<Key>,
+    /// The spans of the functions that hold a method, getter or setter body.
+    holders: Vec<(u32, u32)>,
 }
 
 impl JoinWalk {
@@ -408,9 +529,29 @@ impl JoinWalk {
 
     #[inline]
     fn node(&mut self, span: Span, kind: NodeKind) {
+        self.node_in(span, kind, true);
+    }
+
+    /// The key of a node; also a value key when `value` holds and no type subtree is open.
+    #[inline]
+    fn node_in(&mut self, span: Span, kind: NodeKind, value: bool) {
         if !span.is_empty() {
-            self.nodes.push((span.start, span.end, kind.code()));
+            let key = (span.start, span.end, kind.code());
+            self.nodes.push(key);
+            if value && self.type_depth == 0 {
+                self.values.push(key);
+            }
         }
+    }
+
+    /// `ty` is a TS type kind (R13 rule; module doc).
+    #[inline]
+    fn is_type_kind(&mut self, ty: AstType) -> bool {
+        let slot = &mut self.type_kinds[ty as usize];
+        if *slot == 0 {
+            *slot = type_kind_code(ty);
+        }
+        *slot == 2
     }
 }
 
@@ -433,6 +574,9 @@ impl<'a> Visit<'a> for JoinWalk {
         if self.depth > self.max {
             self.max = self.depth;
         }
+        if self.is_type_kind(kind.ty()) {
+            self.type_depth += 1;
+        }
         let span = kind.span();
         // S3: a record on the span of a node with no `NodeKind` is a kind mismatch too.
         if !span.is_empty() {
@@ -445,8 +589,11 @@ impl<'a> Visit<'a> for JoinWalk {
     }
 
     #[inline]
-    fn leave_node(&mut self, _kind: AstKind<'a>) {
+    fn leave_node(&mut self, kind: AstKind<'a>) {
         self.depth -= 1;
+        if self.is_type_kind(kind.ty()) {
+            self.type_depth -= 1;
+        }
     }
 
     node_kinds! {
@@ -461,7 +608,6 @@ impl<'a> Visit<'a> for JoinWalk {
         visit_arrow_function_expression(ArrowFunctionExpression) walk_arrow_function_expression => ArrowFunctionExpression,
         visit_class(Class) walk_class => Class,
         visit_property_definition(PropertyDefinition) walk_property_definition => PropertyDefinition,
-        visit_method_definition(MethodDefinition) walk_method_definition => MethodDefinition,
         visit_formal_parameter(FormalParameter) walk_formal_parameter => FormalParameter,
         visit_object_expression(ObjectExpression) walk_object_expression => ObjectExpression,
         visit_array_expression(ArrayExpression) walk_array_expression => ArrayExpression,
@@ -480,9 +626,27 @@ impl<'a> Visit<'a> for JoinWalk {
         visit_ts_non_null_expression(TSNonNullExpression) walk_ts_non_null_expression => TSNonNullExpression,
     }
 
+    // R13 counted function expressions only: a declaration is no value key.
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
-        self.node(it.span, NodeKind::Function);
+        self.node_in(it.span, NodeKind::Function, it.is_expression());
         walk::walk_function(self, it, flags);
+    }
+
+    // The function of a method is its body holder (R13: no value key).
+    fn visit_method_definition(&mut self, it: &MethodDefinition<'a>) {
+        self.node(it.span, NodeKind::MethodDefinition);
+        self.holders.push((it.value.span.start, it.value.span.end));
+        walk::walk_method_definition(self, it);
+    }
+
+    // The function of an object method, getter or setter is its body holder (R13).
+    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
+        if (it.method || it.kind != PropertyKind::Init)
+            && let Expression::FunctionExpression(f) = &it.value
+        {
+            self.holders.push((f.span.start, f.span.end));
+        }
+        walk::walk_object_property(self, it);
     }
 
     fn visit_this_expression(&mut self, it: &ThisExpression) {
@@ -589,7 +753,7 @@ mod tests {
     use crate::forms::{FORMS, Form};
     use crate::{AST_CAP, DepthLayer, PRESCAN_CAP, RangeErrorKind, Strictness};
 
-    /// A JS path: the join parses the JS goals only (`JoinError::TsSource`).
+    /// A JS path: the join parses it with the JS goals.
     const PATH: &str = "src/a.js";
 
     fn rec(start: u32, end: u32, kind: NodeKind) -> Record {
@@ -721,12 +885,13 @@ mod tests {
         rows
     }
 
-    /// Codex A1H-JOIN r1 F1: the front end parses the JS goals only. In TS,
-    /// `f<number>(1)+2` is the addition of the call `f<number>(1)`; in JS it is the comparison
-    /// `(f<number) > ((1)+2)` on the same root span, with the same kind. So a TS path gives
-    /// `TsSource` and no parse, and is counted once as `ts-source`.
+    /// Codex A1H-JOIN r1 F1, as fixed by A1h (plan F2): in TS `f<number>(1)+2` is the
+    /// addition of the call `f<number>(1)`; in JS it is the comparison `(f<number) > ((1)+2)` on
+    /// the same root span, with the same kind. So the path picks the language: a `.ts` or `.mts`
+    /// path joins the TS reading by its exact keys, a `.js` path the JS reading, and a path of
+    /// no known language (`.tsx`, `.jsx`, `.d.ts`) gives `TsSource` and no parse.
     #[test]
-    fn a_ts_path_is_not_joined_with_the_js_parse() {
+    fn a_ts_path_is_joined_with_the_ts_parse() {
         let src = "import{f}from\"./g\";f<number>(1)+2";
         // The TS reading, keys by hand: the call is 19..31, the addition 19..33.
         assert_eq!(&src[19..31], "f<number>(1)");
@@ -736,41 +901,48 @@ mod tests {
             rec(19, 33, NodeKind::BinaryExpression),
         ];
         let module = SourceOpts::module();
-        let got = join_hints(
-            src,
-            module,
-            "src/a.ts",
-            &table_at("src/a.ts", src, &records),
-        );
-        assert_eq!(got, Err(JoinError::TsSource));
-        let mut counts = JoinCounts::default();
-        counts.add(&got);
-        assert_eq!(nonzero(&counts), [("ts-source", 1)]);
-        assert_eq!((counts.files(), counts.records()), (0, 0));
+        for path in ["src/a.ts", "src/a.mts"] {
+            let join = join_hints(src, module, path, &table_at(path, src, &records)).unwrap();
+            assert_eq!(
+                (join.records(), join.no_node()),
+                (&records[..], 0),
+                "{path}"
+            );
+        }
         // The hazard, at a .js path (where the JS parse is the right one): the addition record
         // joins the comparison `>` on 19..33, and no node has the call span 19..31.
         let js = join_hints(src, module, PATH, &table(src, &records)).unwrap();
         assert_eq!(js.records(), &[records[1]]);
         assert_eq!(js.no_node(), 1);
-        // Each path that is not .js, .mjs or .cjs; the file drops of ep9_hints come first.
+        // Each path of no known language; the file drops of ep9_hints come first.
+        let mut counts = JoinCounts::default();
         for path in [
             "src/a.tsx",
-            "src/a.mts",
-            "src/a.cts",
             "src/a.d.ts",
+            "src/a.d.mts",
+            "src/a.d.cts",
             "src/a.jsx",
         ] {
             let got = join_hints(src, module, path, &table_at(path, src, &records));
             assert_eq!(got, Err(JoinError::TsSource), "{path}");
+            counts.add(&got);
         }
+        assert_eq!(nonzero(&counts), [("ts-source", 5)]);
+        assert_eq!((counts.files(), counts.records()), (0, 0));
         // The text has an import, so it needs the module goal: a .mjs path joins as at the .js
-        // path; a .cjs path needs the script goal, so the module goal there is a goal mismatch.
+        // path; a .cjs or .cts path needs the script goal, so the module goal there is a goal
+        // mismatch, and so is the script goal at a .mts path.
         let path = "src/a.mjs";
         let mjs = join_hints(src, module, path, &table_at(path, src, &records)).unwrap();
         assert_eq!((mjs.records(), mjs.no_node()), (&records[1..], 1));
-        let path = "src/a.cjs";
-        let got = join_hints(src, module, path, &table_at(path, src, &records));
-        assert_eq!(got, Err(JoinError::GoalMismatch));
+        for (path, opts) in [
+            ("src/a.cjs", module),
+            ("src/a.cts", module),
+            ("src/a.mts", script()),
+        ] {
+            let got = join_hints(src, opts, path, &table_at(path, src, &records));
+            assert_eq!(got, Err(JoinError::GoalMismatch), "{path}");
+        }
         let got = join_hints(
             src,
             module,
@@ -778,10 +950,104 @@ mod tests {
             &table_at("src/a.ts", src, &records),
         );
         assert_eq!(got, Err(JoinError::Hints(DropReason::NotInTable)));
-        // A TS text that the JS goal does not parse: TsSource too, not `not-compiled`.
+        // A TS text that the JS goal does not parse: it joins at a .ts path (`1` is 16..17),
+        // and does not compile at a .js path.
         let typed = "let a: number = 1;";
-        let got = join_hints(typed, module, "src/a.ts", &table_at("src/a.ts", typed, &[]));
-        assert_eq!(got, Err(JoinError::TsSource));
+        let one = [rec(16, 17, NodeKind::NumericLiteral)];
+        let join = join_hints(
+            typed,
+            module,
+            "src/a.ts",
+            &table_at("src/a.ts", typed, &one),
+        )
+        .unwrap();
+        assert_eq!(join.records(), &one);
+        let got = join_hints(typed, module, PATH, &table(typed, &one));
+        assert!(matches!(got, Err(JoinError::Compile(_))), "{got:?}");
+    }
+
+    /// Plan F2 (A1h join gate): the value keys are the nodes that R13 counted. No node in a TS
+    /// type subtree (`typeof x`, `Foo`, `Bar`), no function that holds a method, getter or
+    /// setter body (of a class or of an object literal, also an abstract method), no function
+    /// declaration. Every node keeps its key: a record on a type name joins, but is no value
+    /// join.
+    #[test]
+    fn the_value_keys_leave_out_types_method_holders_and_declarations() {
+        let src = "type T = typeof x;\n\
+                   let v: Foo = x as Bar;\n\
+                   function d() {}\n\
+                   const e = function () {};\n\
+                   const o = { m() {}, get p() { return 1; }, f: function () {} };\n\
+                   abstract class C { m() {} set s(a: number) {} abstract n(): void; }\n";
+        let module = SourceOpts::module();
+        let at = |needle: &str| {
+            let start = u32::try_from(src.find(needle).unwrap()).unwrap();
+            (start, start + u32::try_from(needle.len()).unwrap())
+        };
+        let (fun, _) = at("function () {}");
+        let (fun2, _) = at("function () {} }");
+        let fun_len = u32::try_from("function () {}".len()).unwrap();
+        let (cast, cast_end) = at("x as Bar");
+        let (foo, foo_end) = at("Foo");
+        let records = [
+            rec(foo, foo_end, NodeKind::IdentifierReference),
+            rec(cast, cast + 1, NodeKind::IdentifierReference),
+            rec(cast, cast_end, NodeKind::TSAsExpression),
+            rec(fun, fun + fun_len, NodeKind::Function),
+            rec(fun2, fun2 + fun_len, NodeKind::Function),
+        ];
+        let path = "src/a.ts";
+        let join = join_hints(src, module, path, &table_at(path, src, &records)).unwrap();
+        assert_eq!((join.records().len(), join.no_node()), (5, 0));
+        let count = |kind| {
+            (
+                join.nodes(kind),
+                join.value_nodes(kind),
+                join.joined(kind),
+                join.value_joined(kind),
+            )
+        };
+        // `x`, `Foo`, `x` and `Bar`: only the `x` of the cast is at a value position.
+        assert_eq!(count(NodeKind::IdentifierReference), (4, 1, 2, 1));
+        assert_eq!(count(NodeKind::TSAsExpression), (1, 1, 1, 1));
+        // d, e, o.m, o.p, o.f, C.m, C.s, C.n: the values are e and o.f.
+        assert_eq!(count(NodeKind::Function), (8, 2, 2, 2));
+        assert_eq!(count(NodeKind::MethodDefinition).0, 3);
+        // A JS text has no type subtree: its function expressions are value keys, its
+        // declarations are not.
+        let js = "function d() {} (function () {}); ({ m() {} });";
+        let join = join_hints(js, script(), PATH, &table(js, &[])).unwrap();
+        assert_eq!(
+            (
+                join.nodes(NodeKind::Function),
+                join.value_nodes(NodeKind::Function)
+            ),
+            (3, 1)
+        );
+    }
+
+    #[test]
+    fn the_type_kinds_are_the_r13_kinds() {
+        for name in [
+            "TSUnionType",
+            "TSTypeAnnotation",
+            "TSTypeReference",
+            "TSTypeQuery",
+        ] {
+            assert!(is_type_name(name), "{name}");
+        }
+        for name in [
+            "TSAsExpression",
+            "TSNonNullExpression",
+            "TSEnumDeclaration",
+            "TSModuleDeclaration",
+            "Function",
+        ] {
+            assert!(!is_type_name(name), "{name}");
+        }
+        assert_eq!(type_kind_code(AstType::TSTypeLiteral), 1);
+        assert_eq!(type_kind_code(AstType::TSArrayType), 2);
+        assert_eq!(type_kind_code(AstType::TSInterfaceBody), 2);
     }
 
     /// Codex A1H-JOIN r2: the two JS goals can parse as other nodes on the same spans. In a

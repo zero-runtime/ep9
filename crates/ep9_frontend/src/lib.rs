@@ -21,7 +21,9 @@
 //! ```
 //!
 //! - No oxc type leaves this crate (H1). Errors are plain [`SyntaxError`] / [`RangeError`] values.
-//! - The source type is always set explicitly: Script or Module goal, JavaScript, no JSX.
+//! - The source type is always set explicitly: Script or Module goal, JavaScript, no JSX. The one
+//!   exception is the hint join (hints.rs), which parses a TS path as TS for its node keys; no
+//!   public entry can ask for a TS parse (`Lang` is crate-private), so no codegen sees TS.
 //! - Positions are byte offsets; [`LineMap`] turns them into line and UTF-16 column.
 
 use std::fmt;
@@ -82,6 +84,19 @@ pub enum Strictness {
 pub struct SourceOpts {
     goal: Goal,
     strictness: Strictness,
+    lang: Lang,
+}
+
+/// The language of a parse. Crate-private: every public constructor of [`SourceOpts`] gives
+/// [`Lang::Js`], so no public entry parses TS and no codegen sees a TS program (H37 S9). Only
+/// the hint join (hints.rs) parses a `.ts`, `.mts` or `.cts` text as TS, for its node keys (H37
+/// A1h; the TS lowering and the per-module TS flags of H3 come with M4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Lang {
+    /// JavaScript, no JSX.
+    Js,
+    /// TypeScript, no JSX (not a `.d.ts` file).
+    Ts,
 }
 
 impl SourceOpts {
@@ -91,6 +106,7 @@ impl SourceOpts {
         Self {
             goal: Goal::Script,
             strictness,
+            lang: Lang::Js,
         }
     }
 
@@ -100,6 +116,7 @@ impl SourceOpts {
         Self {
             goal: Goal::Module,
             strictness: Strictness::Strict,
+            lang: Lang::Js,
         }
     }
 
@@ -113,6 +130,12 @@ impl SourceOpts {
     #[must_use]
     pub const fn strictness(self) -> Strictness {
         self.strictness
+    }
+
+    /// These options with the language `lang` (the hint join only; [`Lang`]).
+    #[must_use]
+    pub(crate) const fn with_lang(self, lang: Lang) -> Self {
+        Self { lang, ..self }
     }
 }
 
@@ -457,9 +480,12 @@ pub(crate) fn parse<'a>(
     source: &'a str,
     opts: SourceOpts,
 ) -> Result<Program<'a>, CompileError> {
-    let source_type = match opts.goal {
-        Goal::Script => SourceType::script(),
-        Goal::Module => SourceType::mjs(),
+    let source_type = match (opts.lang, opts.goal) {
+        (Lang::Js, Goal::Script) => SourceType::script(),
+        (Lang::Js, Goal::Module) => SourceType::mjs(),
+        // The hint join only (Lang): a TS text, with the goal that its path or caller gives.
+        (Lang::Ts, Goal::Script) => SourceType::ts().with_script(true),
+        (Lang::Ts, Goal::Module) => SourceType::ts().with_module(true),
     };
     // oxc_parser, then the regex literal check (regex_check::parse). A layer-1 stop is read
     // before the diagnostics.
