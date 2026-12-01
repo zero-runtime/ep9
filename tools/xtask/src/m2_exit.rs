@@ -111,7 +111,7 @@
 //! R: profiling cost within 3% of the jitless build`, which counts for the exit as AGREE above;
 //! the jit cell against node --jitless is printed in the evidence, not read, and is never called
 //! parity. With `--line-r` the jit TS part passes only by option R; a jit cell against node that
-//! agrees below still gives FAIL-SIDE. No other part and no other host reads the record.
+//! agrees below gives FAIL-SIDE only when R does not hold. No other part or host reads the record.
 //!
 //! **Fresh inputs.** A speed, MEMREAD, FASTDIFF or JetStream input names a full commit id that is
 //! HEAD, or an ancestor with no change in the paths it measures since, and says that its tree
@@ -2247,8 +2247,8 @@ fn pathb_form(c: &Ctx, p: &Path, j: &Json, ids: &[&str], builds: &[&str]) -> (Ho
                     format!(" (the compare says {})", stated.unwrap_or("nothing"))
                 }
             );
-            // Option R (DL RD-4): the jit TS part reads t(jit)/t(jitless) of the record, and the
-            // jit cell against node --jitless is printed only; a cell below node still blocks.
+            // Option R (DL RD-4): the jit TS part reads t(jit)/t(jitless) of the record; the jit
+            // cell against node is printed only; below node it blocks only when R does not hold.
             let r = if b == "jit" && id == TS {
                 option_r(c, p, j)
             } else {
