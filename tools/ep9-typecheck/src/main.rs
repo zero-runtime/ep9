@@ -1,9 +1,14 @@
-//! `ep9-typecheck`: the tsrs type oracle, v0 (crate docs in `lib.rs`).
+//! `ep9-typecheck`: the tsrs type oracle (crate docs in `lib.rs`).
 //!
 //! ```text
-//!  ep9-typecheck <tsconfig.json | dir> --out <file.ep9h>   check the project, write the file
-//!  ep9-typecheck --verify <file.ep9h>                      read the file back, print a summary
+//!  ep9-typecheck <tsconfig.json | dir> --out <file.ep9h> [--stats <file.json>]
+//!                                       check the project, write the file (and the stats JSON)
+//!  ep9-typecheck --verify <file.ep9h>   read the file back, print a summary
 //! ```
+//!
+//! `--stats` writes the per-file counts of `records::stats_json` (the any share of
+//! SP-HintPrecision). It is refused when it names an input of the project or an entry that is
+//! not a regular file; an earlier stats file is replaced.
 //!
 //! Exit status: 0 done (a file with type errors is data, not a failure); 1 tsrs made no program,
 //! a file could not be read, written or verified, or `--out` is refused (the file does not
@@ -25,33 +30,69 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: ep9-typecheck <tsconfig.json | dir> --out <file.ep9h>\n       \
+const USAGE: &str = "usage: ep9-typecheck <tsconfig.json | dir> --out <file.ep9h> [--stats <file.json>]\n       \
                      ep9-typecheck --verify <file.ep9h>";
 
 /// The most error lines that a run prints.
 const MAX_ERROR_LINES: usize = 20;
 
 enum Mode {
-    Check { project: String, out: String },
-    Verify { file: String },
+    Check {
+        project: String,
+        out: String,
+        stats: Option<String>,
+    },
+    Verify {
+        file: String,
+    },
 }
 
 fn parse(args: &[String]) -> Result<Mode, String> {
-    match args {
-        [flag, file] if flag == "--verify" => Ok(Mode::Verify { file: file.clone() }),
-        [project, flag, out] | [flag, out, project]
-            if flag == "--out" && !project.starts_with('-') =>
-        {
-            Ok(Mode::Check {
-                project: project.clone(),
-                out: out.clone(),
-            })
+    if let [flag, file] = args
+        && flag == "--verify"
+    {
+        return Ok(Mode::Verify { file: file.clone() });
+    }
+    let (mut project, mut out, mut stats) = (None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--out" if out.is_none() => out = Some(it.next().ok_or(USAGE)?.clone()),
+            "--stats" if stats.is_none() => stats = Some(it.next().ok_or(USAGE)?.clone()),
+            p if !p.starts_with('-') && project.is_none() => project = Some(p.to_owned()),
+            _ => return Err(USAGE.to_owned()),
         }
+    }
+    match (project, out) {
+        (Some(project), Some(out)) => Ok(Mode::Check {
+            project,
+            out,
+            stats,
+        }),
         _ => Err(USAGE.to_owned()),
     }
 }
 
-fn run_check(project: &str, out: &str) -> Result<String, String> {
+/// Writes the stats JSON: refused when `path` is one of `inputs` or exists and is not a
+/// regular file (a link, a directory); an earlier regular file is replaced.
+fn write_stats(path: &str, text: &str, inputs: &[String]) -> Result<(), String> {
+    let p = Path::new(path);
+    if inputs.iter().any(|i| same_file(p, Path::new(i))) {
+        return Err(format!(
+            "--stats {path} is an input of the project; it is not written"
+        ));
+    }
+    if let Ok(m) = std::fs::symlink_metadata(p)
+        && !m.file_type().is_file()
+    {
+        return Err(format!(
+            "--stats {path} exists and is not a regular file; it is not written"
+        ));
+    }
+    std::fs::write(p, text).map_err(|e| format!("cannot write {path}: {e}"))
+}
+
+fn run_check(project: &str, out: &str, stats: Option<&str>) -> Result<String, String> {
     let checked = ep9_typecheck::oracle::check(project)?;
     for line in checked.errors.iter().take(MAX_ERROR_LINES) {
         eprintln!("ep9-typecheck: {line}");
@@ -64,10 +105,28 @@ fn run_check(project: &str, out: &str) -> Result<String, String> {
     }
     let total = checked.files.len();
     let with_errors = checked.files.iter().filter(|f| f.has_type_errors).count();
-    let bytes = ep9_typecheck::write_v0(checked.files, checked.ts_flags)?;
-    write_out(out, &bytes, &checked.inputs)?;
+    let records: usize = checked.records.iter().map(Vec::len).sum();
+    let merged: u32 = checked.stats.iter().map(|s| s.merged).sum();
+    let panics: u32 = checked.stats.iter().map(|s| s.panics).sum();
+    let classes = checked.classes.len();
+    let stats_text = stats.map(|_| {
+        let rows: Vec<_> = checked
+            .files
+            .iter()
+            .zip(&checked.stats)
+            .map(|(f, s)| (f.path.clone(), f.has_type_errors, *s))
+            .collect();
+        ep9_typecheck::records::stats_json(ep9_typecheck::tsrs_commit_text(), &rows)
+    });
+    let inputs = checked.inputs.clone();
+    let bytes = ep9_typecheck::write_hints(checked)?;
+    write_out(out, &bytes, &inputs)?;
+    if let (Some(path), Some(text)) = (stats, stats_text) {
+        write_stats(path, &text, &inputs)?;
+    }
     Ok(format!(
-        "ep9-typecheck: {total} files ({with_errors} with type errors), 0 records, {} bytes -> {out}\n",
+        "ep9-typecheck: {total} files ({with_errors} with type errors), {records} records \
+         ({merged} merged, {panics} panics), {classes} classes, {} bytes -> {out}\n",
         bytes.len()
     ))
 }
@@ -190,7 +249,11 @@ fn run_verify(file: &str) -> Result<String, String> {
 
 fn run(args: &[String]) -> u8 {
     let result = match parse(args) {
-        Ok(Mode::Check { project, out }) => run_check(&project, &out),
+        Ok(Mode::Check {
+            project,
+            out,
+            stats,
+        }) => run_check(&project, &out, stats.as_deref()),
         Ok(Mode::Verify { file }) => run_verify(&file),
         Err(usage) => {
             eprintln!("{usage}");

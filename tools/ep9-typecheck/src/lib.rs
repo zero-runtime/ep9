@@ -1,5 +1,5 @@
-//! ep9-typecheck v0: the tsrs type oracle (H37 A1h items 1 and 7; `docs/plan/05-aot.md`
-//! section 6, steps 1-4 and 6).
+//! ep9-typecheck: the tsrs type oracle (H37 A1h items 1, 4, 5 and 7; `docs/plan/05-aot.md`
+//! section 6, steps 1-6).
 //!
 //! ```text
 //!  tsconfig.json (or its dir)
@@ -8,11 +8,12 @@
 //!   3 program  new_program (one checker)
 //!   4 check    syntactic, program, bind, global and semantic diagnostics of every file
 //!      ──► per file: path, SHA-256 of the decoded UTF-8 text, has_type_errors   (oracle)
-//!   6 write    ep9_hints::write: header + file table, no records in v0          (this module)
+//!   5 records  per source file (not .d.ts): one record per node of a core kind at a value
+//!              position, filled by the type queries; the classes table           (records)
+//!   6 write    ep9_hints::write: header, file table, classes, fields, records   (this module)
 //!  --verify    ep9_hints::read of the file, with the header's own TS flags      (this module)
+//!  --stats     per file: the value nodes typed any, unknown or error (JSON)      (records)
 //! ```
-//!
-//! Step 5 (the type queries that make the records) is not in v0: route A1H-TYPECHECK-QUERIES.
 //!
 //! Rules:
 //! - The text hash is the SHA-256 of the UTF-8 bytes of the text that tsrs parsed: tsrs decodes
@@ -25,6 +26,7 @@
 //!   depends on the time, the host or the run.
 
 pub mod oracle;
+pub mod records;
 
 use ep9_hints::{
     Expect, FileEntry, Header, Hints, TextHash, TsFlags, TsrsCommit, offsets, parse_commit_hex,
@@ -119,7 +121,76 @@ pub fn hints_v0(
     })
 }
 
-/// The bytes of the v0 `.ep9h` file.
+/// The hints of a check: the file table (sorted by path, as [`oracle::check`] gives it), the
+/// records of each file (sorted by key), the classes and their fields. Two files with one path
+/// or a table that is not sorted give an error.
+pub fn build_hints(
+    files: Vec<FileFacts>,
+    records: Vec<Vec<ep9_hints::Record>>,
+    classes: Vec<ep9_hints::ClassEntry>,
+    fields: Vec<ep9_hints::DeclRef>,
+    ts_flags: TsFlags,
+    tsrs_commit: TsrsCommit,
+) -> Result<Hints, String> {
+    if files.len() != records.len() {
+        return Err("one record list per file".to_owned());
+    }
+    if let Some(w) = files
+        .windows(2)
+        .find(|w| w[0].path.as_bytes() >= w[1].path.as_bytes())
+    {
+        return Err(format!(
+            "the file table is not sorted, or two source files have one path: {} and {}",
+            w[0].path, w[1].path
+        ));
+    }
+    let mut entries = Vec::with_capacity(files.len());
+    let mut all = Vec::new();
+    for (f, r) in files.into_iter().zip(records) {
+        let first_record = u32::try_from(all.len()).map_err(|_| "too many records")?;
+        let record_count = u32::try_from(r.len()).map_err(|_| "too many records")?;
+        all.extend(r);
+        entries.push(FileEntry {
+            path: f.path,
+            text_hash: f.text_hash,
+            has_type_errors: f.has_type_errors,
+            first_record,
+            record_count,
+        });
+    }
+    Ok(Hints {
+        header: Header {
+            tsrs_commit,
+            fact_schema_version: FACT_SCHEMA_VERSION,
+            ts_flags,
+        },
+        files: entries,
+        classes,
+        fields,
+        records: all,
+    })
+}
+
+/// The bytes of the `.ep9h` file of a check ([`build_hints`] with the pin of this binary).
+pub fn write_hints(checked: oracle::Checked) -> Result<Vec<u8>, String> {
+    let commit = tsrs_commit().ok_or("third_party/tsrs.commit is not 40 hex digits")?;
+    let hints = build_hints(
+        checked.files,
+        checked.records,
+        checked.classes,
+        checked.fields,
+        checked.ts_flags,
+        commit,
+    )?;
+    ep9_hints::write(&hints).map_err(|e| format!("ep9_hints::write: {e}"))
+}
+
+/// The `tsrs.commit` pin as text (40 hex digits).
+pub fn tsrs_commit_text() -> &'static str {
+    TSRS_COMMIT_TEXT.trim()
+}
+
+/// The bytes of a `.ep9h` file with no records (the v0 form; tests).
 pub fn write_v0(files: Vec<FileFacts>, ts_flags: TsFlags) -> Result<Vec<u8>, String> {
     let commit = tsrs_commit().ok_or("third_party/tsrs.commit is not 40 hex digits")?;
     let hints = hints_v0(files, ts_flags, commit)?;
