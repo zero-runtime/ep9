@@ -165,13 +165,26 @@ fn reserve_aligns_and_refuses() {
 const CHILD_ENV: &str = "EP9_BASELINE_R4_CHILD";
 
 /// The child of [`a_write_into_published_code_faults`]: publishes a stub, runs it, then
-/// writes 1 byte into it. Does nothing unless the parent started it.
+/// writes 1 byte into it. Does nothing unless the parent started it. It prints the W^X state
+/// of the host first, so a CI log shows it (a macOS VM can lack per-thread MAP_JIT W^X).
 #[test]
 fn r4_child_writes_published_code() {
     if std::env::var_os(CHILD_ENV).is_none() {
         return;
     }
+    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+    {
+        // SAFETY: the call takes no arguments and only reads a capability of the host.
+        let wx = unsafe { libc::pthread_jit_write_protect_supported_np() };
+        eprintln!("child: jit write protect supported = {wx}");
+    }
     let mut c = chunk();
+    let range = ep9_platform::CodeRange::process().expect("the process code range");
+    eprintln!(
+        "child: code range map_jit = {}, modes = {:?}",
+        range.is_map_jit(),
+        ep9_platform::jit::WxMode::available()
+    );
     let mut space = CodeSpace::new(&mut c).expect("a code space");
     let (p, _) = install(&mut space, &const_stub(9), 0, &mut NullSink, "c");
     // SAFETY: `p` is the published constant stub; the space lives.
@@ -200,7 +213,17 @@ fn a_write_into_published_code_faults() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    println!("child status: {:?}", out.status);
+    println!("child status: {:?}\n{stderr}", out.status);
+    // macOS arm64: the code range is MAP_JIT exactly when the host has per-thread MAP_JIT
+    // W^X; without it, MAP_JIT pages would be RWX for every thread.
+    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+    {
+        let wx = stderr.contains("child: jit write protect supported = 1");
+        let no_wx = stderr.contains("child: jit write protect supported = 0");
+        assert!(wx != no_wx, "the child printed no W^X state: {stderr}");
+        let want = format!("child: code range map_jit = {wx},");
+        assert!(stderr.contains(&want), "want {want:?}: {stderr}");
+    }
     assert!(
         stderr.contains("child: the stub returned 9"),
         "the child did not run the published stub: {stderr}"

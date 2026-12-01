@@ -3,7 +3,7 @@
 //!
 //! ```text
 //!   CodeRange::process().alloc(len) ──> CodeChunk                the caller owns the chunk
-//!     CodeSpace::new(&mut chunk)         commit, WxMode::DEFAULT  (MapJit on macOS arm64, else Protect)
+//!     CodeSpace::new(&mut chunk)         commit, WxMode::DEFAULT  (MapJit on macOS arm64 with per-thread MAP_JIT W^X, else Protect)
 //!       reserve(text_len, unwind) ──> Reserved                   16-byte aligned; addr() = where text byte 0 runs
 //!         write(text) ──> Closed                                 one write window, then close: RX + icache flush
 //!           register_unwind() ──> Unwound                        .eh_frame FDE (unix) or function table (Windows)
@@ -18,6 +18,15 @@
 //!   slot last. The type of each step has only the next step, so no order but this one
 //!   builds. With `MapJit`, no window of this thread is open when `Published` exists, so the
 //!   code can run (the `ep9_platform::jit` module doc).
+//! - **W^X per host.** `MapJit` only where the host has per-thread `MAP_JIT` W^X. A macOS VM
+//!   (the GitHub macos-15 arm64 runner) can lack it: there `MAP_JIT` pages are RWX for every
+//!   thread, so `ep9_platform` gives a plain code range and `Protect` (`CodeChunk::commit`).
+//! - **Shared pages under `Protect` (MC-w63-6).** Objects are packed at 16 bytes, so a page
+//!   holds several. A window opens whole pages: while it is open, the objects published
+//!   earlier on its pages are RW and not executable for all threads. v1 writes and runs code
+//!   on the isolate's own thread only (H38 D6), and a chunk belongs to one isolate, so no other
+//!   thread runs those objects then. A second thread that runs code of this space needs
+//!   `MapJit` or a page per object.
 //! - **Drop order.** The space owns every unwind registration, in a field declared before the
 //!   code memory, so each registration drops before the memory (`ep9_platform` contract of
 //!   `EhFrameRegistration::register` and `FunctionTableRegistration::register`). Drop the space
