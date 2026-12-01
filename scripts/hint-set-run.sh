@@ -13,7 +13,8 @@
 #   lane plan fix F1): it fails unless the drops are exactly the planned ones (src/b.ts has a
 #   type error; src/c.ts is not in the table) and every core value node of src/a.ts and
 #   src/b.ts joins (src/c.ts holds 3). The 3 `this.#v` accesses of src/a.ts have a slot
-#   (slot-found 3: a private field has a slot).
+#   (slot-found 3: a private field has a slot). The R12 form of class-receiver is 5 of 14: the
+#   17 member accesses of src/a.ts less `Box.count`, `NS.k` and `Color.Green`.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
@@ -61,7 +62,8 @@ json="$work/hint-set.json"
 bad=0
 for want in '"product_drops":{"reasons":{"not-in-table":1,"type-errors":1},' \
   '"measure_drops":{"reasons":{"not-in-table":1},' \
-  '"roots_not_in_table":["src/c.ts"]' '"no_node_count":[]' '"slot_found":3,'; do
+  '"roots_not_in_table":["src/c.ts"]' '"no_node_count":[]' '"slot_found":3,' \
+  '"r12_dynamic_access":14,"r12_own_class_receiver":5,'; do
   grep -qF "$want" "$json" || { echo "hint-set-run fixture: FAIL: $json has no $want" >&2; bad=1; }
 done
 vj=0 vn=0

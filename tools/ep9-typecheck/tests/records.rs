@@ -352,17 +352,25 @@ fn stat(path: &str, key: &str) -> u64 {
 }
 
 /// The any share of SP-HintPrecision (H37 A1h item 5) counts each top type: src/stats.ts has
-/// one value typed any, one typed unknown and one unresolved name (the error type).
+/// one value typed any, one typed unknown and one unresolved name (the error type). The R12
+/// class-receiver base counts `pt.x` (an own class) and `plain.n`, not `Point.prototype` (a
+/// static access), `Space.k` (a namespace) or `Tint.Red` (an enum).
 #[test]
-fn stats_count_any_unknown_and_error() {
+fn stats_count_the_any_share_and_the_r12_base() {
     let h = &run().hints;
     let i = h.find_file("src/stats.ts").unwrap();
     assert!(
         h.files[i].has_type_errors,
         "src/stats.ts has an unresolved name"
     );
-    for key in ["any", "unknown", "error"] {
-        assert_eq!(stat("src/stats.ts", key), 1, "{key}: {}", run().stats);
+    for (key, want) in [
+        ("any", 1),
+        ("unknown", 1),
+        ("error", 1),
+        ("dynamic_access", 2),
+        ("own_class_receiver", 1),
+    ] {
+        assert_eq!(stat("src/stats.ts", key), want, "{key}: {}", run().stats);
     }
     assert!(stat("src/stats.ts", "value_nodes") >= 3, "{}", run().stats);
 }

@@ -6,9 +6,9 @@
 //!  ep9-typecheck --verify <file.ep9h>   read the file back, print a summary
 //! ```
 //!
-//! `--stats` writes the per-file counts of `records::stats_json` (the any share of
-//! SP-HintPrecision). It is refused when it names an input of the project or an entry that is
-//! not a regular file; an earlier stats file is replaced.
+//! `--stats` writes the per-file counts of `records::stats_json` (the any share and the R12
+//! class-receiver base of SP-HintPrecision). It is refused when it names an input of the project
+//! or an entry that is not a regular file; an earlier stats file is replaced.
 //!
 //! Exit status: 0 done (a file with type errors is data, not a failure); 1 tsrs made no program,
 //! a file could not be read, written or verified, or `--out` is refused (the file does not

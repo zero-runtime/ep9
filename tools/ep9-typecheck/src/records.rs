@@ -33,6 +33,12 @@
 //!   table (a lib class) has no id.
 //! - A call target in a file that is not in the table (a lib file) has no `call_target`; its
 //!   record has the dts/lib bit (plan fix F11b).
+//! - `--stats` also counts the R12 base of the class-receiver share
+//!   (`docs/research/12-ts-type-soundness.md:102`: "dynamic (non-namespace/static) property
+//!   accesses whose receiver is an own class instance (incl. this)"): every `a.b` and `a.#b`
+//!   record whose receiver is not a namespace, an enum, a module object or a class constructor
+//!   (`is_static_or_namespace`), and of those the ones with a class id. R12's own script is not
+//!   in the repo; this is its rule as the R12 text gives it.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -63,6 +69,11 @@ pub struct FileStats {
     pub unknown: u32,
     /// Of those, the type is the error type.
     pub error: u32,
+    /// `a.b` and `a.#b` records whose receiver is not a namespace, an enum, a module object or a
+    /// class constructor: the R12 base of the class-receiver share (module doc).
+    pub dynamic_access: u32,
+    /// Of those, the receiver has a class id (an instance of a class of the table; `this` too).
+    pub own_class_receiver: u32,
     /// The records of the file.
     pub records: u32,
     /// Nodes whose key was the key of an earlier node (one record kept).
@@ -358,6 +369,17 @@ fn is_class_instance(t: P<Type>) -> bool {
             && object_target(t).is_some_and(|x| x.object_flags().intersects(ObjectFlags::Class)))
 }
 
+/// A receiver that R12 left out of the class-receiver base: a namespace, an enum, a module
+/// object (`import * as m`) or a class constructor (`typeof C`: a static access). The type of
+/// each is an anonymous object type whose symbol is that namespace, enum, module or class. An
+/// object literal type is anonymous too, but its symbol is a type literal: it stays in the base.
+fn is_static_or_namespace(t: P<Type>) -> bool {
+    let left_out = SymbolFlags::Class | SymbolFlags::Namespace;
+    t.flags().intersects(TypeFlags::Object)
+        && t.object_flags().intersects(ObjectFlags::Anonymous)
+        && t.symbol().is_some_and(|s| s.flags().intersects(left_out))
+}
+
 /// The repr of one type that is not a union (the R13 `classify` categories).
 fn classify(c: &mut Checker, t: P<Type>, depth: u32) -> Class {
     let f = t.flags();
@@ -590,7 +612,7 @@ impl Tables {
             let value_kind = is_value_kind(k.node.kind());
             let filled = catch_unwind(AssertUnwindSafe(|| self.fill(c, k.node, &mut rec)));
             match filled {
-                Ok(t) => {
+                Ok((t, access)) => {
                     if value_kind {
                         stats.value_nodes += 1;
                         match t {
@@ -599,6 +621,10 @@ impl Tables {
                             Top::Error => stats.error += 1,
                             Top::Other => {}
                         }
+                    }
+                    if let Some(own) = access {
+                        stats.dynamic_access += 1;
+                        stats.own_class_receiver += u32::from(own);
                     }
                 }
                 Err(_) => {
@@ -630,10 +656,12 @@ impl Tables {
         (records, stats)
     }
 
-    /// Fills `rec` for node `n`; returns the stats category of its type.
-    fn fill(&mut self, c: &mut Checker, n: P<Node>, rec: &mut Record) -> Top {
+    /// Fills `rec` for node `n`; returns the stats category of its type and, for an `a.b` or
+    /// `a.#b` in the R12 class-receiver base, whether its receiver has a class id.
+    fn fill(&mut self, c: &mut Checker, n: P<Node>, rec: &mut Record) -> (Top, Option<bool>) {
         let t = c.get_type_at_location(n);
         let category = top(c, t);
+        let mut access = None;
         let class = classify(c, t, 2);
         rec.repr = class.repr;
         rec.element = class.element;
@@ -649,6 +677,9 @@ impl Tables {
                 rec.class = self.class_id(c, at);
             }
             if n.kind() == Kind::PropertyAccessExpression {
+                if !is_static_or_namespace(at) {
+                    access = Some(rec.class.is_some());
+                }
                 let name = n.as_property_access_expression().name;
                 if let Some(sym) = c.get_symbol_at_location_exported(name) {
                     if let Some(d) = decl_of(sym) {
@@ -687,7 +718,7 @@ impl Tables {
                 rec.dts_lib = class.repr != Repr::None && self.decl_ref(d).1;
             }
         }
-        category
+        (category, access)
     }
 }
 
@@ -757,8 +788,17 @@ pub fn stats_json(tsrs: &str, rows: &[(String, bool, FileStats)]) -> String {
         out.push_str("\n{\"path\":");
         json_string(&mut out, path);
         out.push_str(&format!(
-            ",\"has_type_errors\":{},\"value_nodes\":{},\"any\":{},\"unknown\":{},\"error\":{},\"records\":{},\"merged\":{},\"panics\":{}}}",
-            errors, s.value_nodes, s.any, s.unknown, s.error, s.records, s.merged, s.panics
+            ",\"has_type_errors\":{},\"value_nodes\":{},\"any\":{},\"unknown\":{},\"error\":{},\"dynamic_access\":{},\"own_class_receiver\":{},\"records\":{},\"merged\":{},\"panics\":{}}}",
+            errors,
+            s.value_nodes,
+            s.any,
+            s.unknown,
+            s.error,
+            s.dynamic_access,
+            s.own_class_receiver,
+            s.records,
+            s.merged,
+            s.panics
         ));
     }
     out.push_str("\n]}\n");
@@ -786,6 +826,8 @@ mod tests {
                 any: 1,
                 unknown: 0,
                 error: 0,
+                dynamic_access: 2,
+                own_class_receiver: 1,
                 records: 4,
                 merged: 0,
                 panics: 0,
@@ -793,7 +835,7 @@ mod tests {
         )];
         assert_eq!(
             stats_json("abc", &rows),
-            "{\"tsrs\":\"abc\",\"files\":[\n{\"path\":\"src/a.ts\",\"has_type_errors\":false,\"value_nodes\":3,\"any\":1,\"unknown\":0,\"error\":0,\"records\":4,\"merged\":0,\"panics\":0}\n]}\n"
+            "{\"tsrs\":\"abc\",\"files\":[\n{\"path\":\"src/a.ts\",\"has_type_errors\":false,\"value_nodes\":3,\"any\":1,\"unknown\":0,\"error\":0,\"dynamic_access\":2,\"own_class_receiver\":1,\"records\":4,\"merged\":0,\"panics\":0}\n]}\n"
         );
     }
 }

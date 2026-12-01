@@ -12,7 +12,7 @@
 //!              position, filled by the type queries; the classes table           (records)
 //!   6 write    ep9_hints::write: header, file table, classes, fields, records   (this module)
 //!  --verify    ep9_hints::read of the file, with the header's own TS flags      (this module)
-//!  --stats     per file: the value nodes typed any, unknown or error (JSON)      (records)
+//!  --stats     per file: values typed any, unknown or error; the R12 receiver base (records)
 //! ```
 //!
 //! Rules:

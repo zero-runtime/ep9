@@ -43,11 +43,21 @@
 //!   in a type subtree or on a method holder. The any share: the value nodes typed any, unknown
 //!   or error over the value nodes of the roots, from the stats JSON (R13 precision.py
 //!   VALUE_KINDS).
+//! - Class-receiver prints in 2 forms. The record form is the one above. The R12 form is the
+//!   base of the off-ramp line and of its expected shares (05-aot.md section 5; R12,
+//!   docs/research/12-ts-type-soundness.md:102): `a.b` and `a.#b` with no namespace, enum,
+//!   module or static (class constructor) receiver, and of those the ones whose receiver is an
+//!   own class instance; ep9-typecheck counts both per file in the stats JSON
+//!   (`dynamic_access`, `own_class_receiver`), and the tool sums them over the same
+//!   product-joined roots. The record form also counts the static, namespace and enum accesses
+//!   and `a[k]`, which have no class id, so it reads lower: with it the off-ramp trips more
+//!   easily. A product-joined root with no stats row gives no R12 share.
 //! - A group's precision counts for the D18 off-ramp only when its product-joined roots hold at
 //!   least `--min-product-share` percent of its core value nodes (F11c); else it is VOID. With
 //!   no `--min-product-share` the off-ramp is not read.
 //! - D18 off-ramp: class-receiver < 5% and slot-found < 5% on at least 2 of the 3 real-app
-//!   groups -> D18 = (c).
+//!   groups -> D18 = (c). It prints once per class-receiver form (R12 and record); the
+//!   pre-registration row of the counted run names the form that is read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -348,6 +358,21 @@ struct Precision {
     call_nodes: u64,
     call_target: u64,
     call_target_in_table: u64,
+    /// The R12 base of class-receiver (stats `dynamic_access` of these roots).
+    r12_access: u64,
+    /// Of those, an own class receiver (stats `own_class_receiver`).
+    r12_own_class: u64,
+    /// These roots with no stats row (then the R12 form has no share).
+    r12_no_stats: u64,
+}
+
+/// The class-receiver form of an off-ramp read (module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    /// `a.b` and `a.#b` with no namespace, enum, module or static receiver (the stats JSON).
+    R12,
+    /// Every member value node (kinds 3-5) of the join.
+    Record,
 }
 
 impl Precision {
@@ -366,8 +391,34 @@ impl Precision {
         }
     }
 
+    /// The R12 counts of one product-joined root, from its stats row.
+    fn add_r12(&mut self, row: Option<&FileStats>) {
+        match row {
+            Some(st) => {
+                self.r12_access += st.dynamic_access;
+                self.r12_own_class += st.own_class_receiver;
+            }
+            None => self.r12_no_stats += 1,
+        }
+    }
+
     fn class_receiver_pct(&self) -> Option<f64> {
         pct(self.class_receiver, self.member_nodes)
+    }
+
+    fn r12_class_receiver_pct(&self) -> Option<f64> {
+        if self.r12_no_stats > 0 {
+            return None;
+        }
+        pct(self.r12_own_class, self.r12_access)
+    }
+
+    /// The class-receiver share of one form.
+    fn class_receiver_of(&self, form: Form) -> Option<f64> {
+        match form {
+            Form::R12 => self.r12_class_receiver_pct(),
+            Form::Record => self.class_receiver_pct(),
+        }
     }
 
     fn slot_found_pct(&self) -> Option<f64> {
@@ -399,8 +450,9 @@ struct Measure {
     no_count: Vec<(String, String)>,
 }
 
-/// The product join and the measure join of each root (module doc).
-fn measure_group(hints: &Hints, roots: &[Root]) -> Measure {
+/// The product join and the measure join of each root (module doc). `stats` is the stats JSON
+/// of the group by path (the R12 form of class-receiver).
+fn measure_group(hints: &Hints, roots: &[Root], stats: &BTreeMap<String, FileStats>) -> Measure {
     let mut copy = hints.clone();
     for file in &mut copy.files {
         file.has_type_errors = false;
@@ -428,6 +480,7 @@ fn measure_group(hints: &Hints, roots: &[Root]) -> Measure {
         let measured = match product {
             Ok(join) => {
                 m.precision.add(&join);
+                m.precision.add_r12(stats.get(&root.path));
                 Ok(join)
             }
             Err(JoinError::Hints(DropReason::TypeErrors)) => {
@@ -466,6 +519,8 @@ struct FileStats {
     any: u64,
     unknown: u64,
     error: u64,
+    dynamic_access: u64,
+    own_class_receiver: u64,
     records: u64,
     merged: u64,
     panics: u64,
@@ -477,6 +532,8 @@ impl FileStats {
         self.any += o.any;
         self.unknown += o.unknown;
         self.error += o.error;
+        self.dynamic_access += o.dynamic_access;
+        self.own_class_receiver += o.own_class_receiver;
         self.records += o.records;
         self.merged += o.merged;
         self.panics += o.panics;
@@ -538,6 +595,8 @@ fn parse_stats(text: &str) -> Result<(String, BTreeMap<String, FileStats>), Stri
                 "any" => st.any = number()?,
                 "unknown" => st.unknown = number()?,
                 "error" => st.error = number()?,
+                "dynamic_access" => st.dynamic_access = number()?,
+                "own_class_receiver" => st.own_class_receiver = number()?,
                 "records" => st.records = number()?,
                 "merged" => st.merged = number()?,
                 "panics" => st.panics = number()?,
@@ -665,9 +724,9 @@ impl GroupRun {
     }
 }
 
-/// The D18 off-ramp read over the real-app groups (module doc). `real_total` is the number of
-/// real-app rows in the table.
-fn off_ramp(groups: &[GroupRun], min: Option<f64>, real_total: usize) -> String {
+/// The D18 off-ramp read over the real-app groups (module doc), with the class-receiver share of
+/// `form`. `real_total` is the number of real-app rows in the table.
+fn off_ramp(groups: &[GroupRun], min: Option<f64>, real_total: usize, form: Form) -> String {
     if min.is_none() {
         return "not read (no --min-product-share)".to_string();
     }
@@ -677,7 +736,7 @@ fn off_ramp(groups: &[GroupRun], min: Option<f64>, real_total: usize) -> String 
             continue;
         };
         let p = &m.precision;
-        let shares = p.class_receiver_pct().zip(p.slot_found_pct());
+        let shares = p.class_receiver_of(form).zip(p.slot_found_pct());
         if g.counts(min) != Some(true) || shares.is_none() {
             continue;
         }
@@ -930,12 +989,16 @@ fn to_json(set: &Settings, groups: &[GroupRun], real_total: usize) -> String {
             };
             let _ = write!(
                 out,
-                ",\"precision\":{{\"product_core_value_nodes\":{},\"product_share\":{},\"counts\":{counts},\"member_nodes\":{},\"class_receiver\":{},\"class_receiver_share\":{},\"slot_found\":{},\"slot_found_share\":{},\"call_nodes\":{},\"call_target\":{},\"call_target_share\":{},\"call_target_in_table\":{},\"call_target_in_table_share\":{}}}",
+                ",\"precision\":{{\"product_core_value_nodes\":{},\"product_share\":{},\"counts\":{counts},\"member_nodes\":{},\"class_receiver\":{},\"class_receiver_share\":{},\"r12_dynamic_access\":{},\"r12_own_class_receiver\":{},\"r12_class_receiver_share\":{},\"r12_roots_with_no_stats\":{},\"slot_found\":{},\"slot_found_share\":{},\"call_nodes\":{},\"call_target\":{},\"call_target_share\":{},\"call_target_in_table\":{},\"call_target_in_table_share\":{}}}",
                 p.core_value_nodes,
                 pct_json(g.product_share()),
                 p.member_nodes,
                 p.class_receiver,
                 pct_json(p.class_receiver_pct()),
+                p.r12_access,
+                p.r12_own_class,
+                pct_json(p.r12_class_receiver_pct()),
+                p.r12_no_stats,
                 p.slot_found,
                 pct_json(p.slot_found_pct()),
                 p.call_nodes,
@@ -953,11 +1016,15 @@ fn to_json(set: &Settings, groups: &[GroupRun], real_total: usize) -> String {
         let pass = !groups.is_empty() && groups.iter().all(GroupRun::gate);
         let _ = write!(
             out,
-            ",\"pooled\":{{\"value_joined\":{vj},\"value_nodes\":{vn},\"share\":{}}},\"gate\":\"{}\",\"off_ramp\":",
+            ",\"pooled\":{{\"value_joined\":{vj},\"value_nodes\":{vn},\"share\":{}}},\"gate\":\"{}\",\"off_ramp_r12_form\":",
             pct_json(pct(vj, vn)),
             if pass { "PASS" } else { "FAIL" }
         );
-        js(&mut out, &off_ramp(groups, set.min, real_total));
+        let r12 = off_ramp(groups, set.min, real_total, Form::R12);
+        let record = off_ramp(groups, set.min, real_total, Form::Record);
+        js(&mut out, &r12);
+        out.push_str(",\"off_ramp_record_form\":");
+        js(&mut out, &record);
     }
     out.push_str("}\n");
     out
@@ -1063,11 +1130,15 @@ fn to_markdown(set: &Settings, groups: &[GroupRun], real_total: usize) -> String
         };
         let _ = writeln!(
             out,
-            "- precision (product view; {} of the core value nodes, {counts}): class-receiver {} / {} = {}; slot-found {} = {}; call-target {} / {} = {} (in the table {} = {}); any share {} (any {}, unknown {}, error {} of {} value nodes)\n",
+            "- precision (product view; {} of the core value nodes, {counts}): class-receiver, record form {} / {} = {}; class-receiver, R12 form {} / {} = {} (roots with no stats row {}); slot-found {} = {}; call-target {} / {} = {} (in the table {} = {}); any share {} (any {}, unknown {}, error {} of {} value nodes)\n",
             pct_text(g.product_share()),
             p.class_receiver,
             p.member_nodes,
             pct_text(p.class_receiver_pct()),
+            p.r12_own_class,
+            p.r12_access,
+            pct_text(p.r12_class_receiver_pct()),
+            p.r12_no_stats,
             p.slot_found,
             pct_text(p.slot_found_pct()),
             p.call_target,
@@ -1122,8 +1193,13 @@ fn to_markdown(set: &Settings, groups: &[GroupRun], real_total: usize) -> String
         );
         let _ = writeln!(
             out,
-            "- D18 off-ramp: {}",
-            off_ramp(groups, set.min, real_total)
+            "- D18 off-ramp, R12 form of class-receiver: {}",
+            off_ramp(groups, set.min, real_total, Form::R12)
+        );
+        let _ = writeln!(
+            out,
+            "- D18 off-ramp, record form of class-receiver: {}",
+            off_ramp(groups, set.min, real_total, Form::Record)
         );
     }
     out
@@ -1186,8 +1262,8 @@ fn run_group(row: &Row, table_dir: &str, work: &str) -> Result<GroupRun, String>
     let stats_path = format!("{work}/{}.stats.json", row.id);
     let stats_text = std::fs::read_to_string(&stats_path)
         .map_err(|e| format!("cannot read {stats_path}: {e}"))?;
-    let (stats_tsrs, stats) = parse_stats(&stats_text).map_err(|e| format!("{stats_path}: {e}"))?;
-    let stats = stats_of_roots(&stats, &roots);
+    let (stats_tsrs, files) = parse_stats(&stats_text).map_err(|e| format!("{stats_path}: {e}"))?;
+    let stats = stats_of_roots(&files, &roots);
     let ep9h_path = format!("{work}/{}.ep9h", row.id);
     let bytes = std::fs::read(&ep9h_path).map_err(|e| format!("cannot read {ep9h_path}: {e}"))?;
     let read = read_table(&bytes, row).map(|hints| {
@@ -1202,7 +1278,7 @@ fn run_group(row: &Row, table_dir: &str, work: &str) -> Result<GroupRun, String>
             decl_files,
             not_in_table,
             not_roots,
-            measure: measure_group(&hints, &roots),
+            measure: measure_group(&hints, &roots, &files),
         }
     });
     Ok(GroupRun {
@@ -1552,7 +1628,8 @@ mod tests {
             root("c.ts", c),
             root("z.ts", z),
         ];
-        let m = measure_group(&hints, &roots);
+        let none = BTreeMap::new();
+        let m = measure_group(&hints, &roots, &none);
         // a: 3 of 3; b: 0 of 3 (f, x, the call); c: 3 of 3; z: 0 of 1.
         assert_eq!(m.kinds.value_core(), (6, 10));
         assert!(m.no_count.is_empty(), "{:?}", m.no_count);
@@ -1578,8 +1655,11 @@ mod tests {
             nonzero(&m.measure_counts),
             [("not-in-table", 1), ("kind-mismatch", 1)]
         );
-        // The product view holds a.ts only: 3 of the 10 core value nodes.
+        // The product view holds a.ts only: 3 of the 10 core value nodes. a.ts has no stats
+        // row, so the R12 form has no share.
         assert_eq!(m.precision.core_value_nodes, 3);
+        assert_eq!(m.precision.r12_no_stats, 1);
+        assert_eq!(m.precision.r12_class_receiver_pct(), None);
         let table_side = table_side(&hints, &roots);
         assert_eq!(table_side, (3, 0, vec!["z.ts".to_string()], Vec::new()));
         // 60% is below the line: FAIL. A root with no node count: FAIL also at 100%.
@@ -1600,10 +1680,10 @@ mod tests {
             stats: RootStats::default(),
         };
         assert!(!run(m).gate());
-        let full = measure_group(&hints, &[root("a.ts", a)]);
+        let full = measure_group(&hints, &[root("a.ts", a)], &none);
         assert_eq!(full.kinds.value_core(), (3, 3));
         assert!(run(full).gate());
-        let with_tsx = measure_group(&hints, &[root("a.ts", a), root("e.tsx", z)]);
+        let with_tsx = measure_group(&hints, &[root("a.ts", a), root("e.tsx", z)], &none);
         assert_eq!(with_tsx.kinds.value_core(), (3, 3));
         assert_eq!(with_tsx.no_count.len(), 1);
         assert!(
@@ -1613,7 +1693,7 @@ mod tests {
         );
         assert!(!run(with_tsx).gate());
         // A root that does not compile: no node count either.
-        let bad = measure_group(&hints, &[root("a.ts", a), root("y.ts", "let = ;")]);
+        let bad = measure_group(&hints, &[root("a.ts", a), root("y.ts", "let = ;")], &none);
         assert_eq!(bad.no_count.len(), 1);
         assert!(
             bad.no_count[0].1.starts_with("hints dropped: not-in-table"),
@@ -1633,7 +1713,8 @@ mod tests {
     }
 
     /// The precision counts of the product view (F11a, F11b): class-receiver and slot-found
-    /// over the member value nodes, call-target with the dts/lib bit.
+    /// over the member value nodes, call-target with the dts/lib bit; the R12 form of
+    /// class-receiver from the stats row of the root.
     #[test]
     fn precision_counts_member_and_call_records() {
         let src = "o.a; o.b; f(1); g();";
@@ -1651,7 +1732,13 @@ mod tests {
         let mut g = rec(16, 19, NodeKind::CallExpression);
         g.dts_lib = true;
         let hints = table(&[("a.ts", src, false, vec![a, b, f, g])], &[1]);
-        let m = measure_group(&hints, &[root("a.ts", src)]);
+        let row = FileStats {
+            dynamic_access: 4,
+            own_class_receiver: 1,
+            ..FileStats::default()
+        };
+        let stats = BTreeMap::from([("a.ts".to_string(), row)]);
+        let m = measure_group(&hints, &[root("a.ts", src)], &stats);
         let p = m.precision;
         assert_eq!((p.member_nodes, p.class_receiver, p.slot_found), (2, 2, 1));
         assert_eq!(
@@ -1660,12 +1747,21 @@ mod tests {
         );
         assert_eq!(p.class_receiver_pct(), Some(100.0));
         assert_eq!(p.slot_found_pct(), Some(50.0));
+        assert_eq!((p.r12_access, p.r12_own_class, p.r12_no_stats), (4, 1, 0));
+        assert_eq!(p.class_receiver_of(Form::R12), Some(25.0));
+        assert_eq!(p.class_receiver_of(Form::Record), Some(100.0));
     }
 
-    /// F11c and the off-ramp: a VOID group does not count; 2 of 3 real-app groups trip.
+    /// F11c and the off-ramp: a VOID group does not count; 2 of 3 real-app groups trip. Each
+    /// form reads its own class-receiver share.
     #[test]
     fn the_off_ramp_needs_two_counted_real_app_groups() {
-        let group = |id: &str, member: u64, class: u64, slot: u64, product: u64| {
+        /// The off-ramp of a table with 3 real-app rows.
+        fn read(groups: &[GroupRun], min: Option<f64>, form: Form) -> String {
+            off_ramp(groups, min, 3, form)
+        }
+        // class: of 100 member nodes (record form); r12: of 50 R12 accesses.
+        let group = |id: &str, class: u64, r12_class: u64, slot: u64, product: u64| {
             let mut kinds = Kinds::new();
             kinds.value_nodes[usize::from(NodeKind::IdentifierReference.code())] = 100;
             let measure = Measure {
@@ -1675,9 +1771,11 @@ mod tests {
                 product: JoinCounts::default(),
                 precision: Precision {
                     core_value_nodes: product,
-                    member_nodes: member,
+                    member_nodes: 100,
                     class_receiver: class,
                     slot_found: slot,
+                    r12_access: 50,
+                    r12_own_class: r12_class,
                     ..Precision::default()
                 },
                 rejoined: Vec::new(),
@@ -1700,32 +1798,37 @@ mod tests {
                 stats: RootStats::default(),
             }
         };
-        let low = |id: &str, product: u64| group(id, 100, 4, 1, product);
-        let high = |id: &str| group(id, 100, 40, 10, 100);
+        let (r12, record) = (Form::R12, Form::Record);
+        // Both forms 4%; both forms 40%.
+        let low = |id: &str, product: u64| group(id, 4, 2, 1, product);
+        let high = |id: &str| group(id, 40, 20, 10, 100);
         assert_eq!(
-            off_ramp(&[low("a", 100), low("b", 100), high("c")], None, 3),
+            read(&[low("a", 100), low("b", 100), high("c")], None, r12),
             "not read (no --min-product-share)"
         );
-        assert!(
-            off_ramp(&[low("a", 100), low("b", 100), high("c")], Some(80.0), 3)
-                .starts_with("D18 = (c)")
-        );
+        for form in [r12, record] {
+            let trips = read(&[low("a", 100), low("b", 100), high("c")], Some(80.0), form);
+            assert!(trips.starts_with("D18 = (c)"), "{form:?}: {trips}");
+        }
         // b holds 50% of its core value nodes in the product view: VOID at 80%.
         assert_eq!(low("b", 50).counts(Some(80.0)), Some(false));
-        assert!(
-            off_ramp(&[low("a", 100), low("b", 50), high("c")], Some(80.0), 3).starts_with("open:")
-        );
-        assert!(
-            off_ramp(&[low("a", 100), high("b"), high("c")], Some(80.0), 3)
-                .starts_with("not tripped")
-        );
+        let open = read(&[low("a", 100), low("b", 50), high("c")], Some(80.0), r12);
+        assert!(open.starts_with("open:"), "{open}");
+        let quiet = read(&[low("a", 100), high("b"), high("c")], Some(80.0), r12);
+        assert!(quiet.starts_with("not tripped"), "{quiet}");
+        // The record form base also holds static, namespace and enum accesses: at 4% there and
+        // 20% in the R12 form, only the record form trips.
+        let mixed = |id: &str| group(id, 4, 10, 1, 100);
+        let groups = [mixed("a"), mixed("b"), high("c")];
+        assert!(read(&groups, Some(80.0), record).starts_with("D18 = (c)"));
+        assert!(read(&groups, Some(80.0), r12).starts_with("not tripped"));
     }
 
     /// The stats JSON form of ep9-typecheck (`records::stats_json`).
     #[test]
     fn the_stats_json_reads() {
         let text = "{\"tsrs\":\"745eb10a\",\"files\":[\n\
-            {\"path\":\"a \\\"q\\\".ts\",\"has_type_errors\":false,\"value_nodes\":3,\"any\":1,\"unknown\":0,\"error\":0,\"records\":4,\"merged\":0,\"panics\":0},\n\
+            {\"path\":\"a \\\"q\\\".ts\",\"has_type_errors\":false,\"value_nodes\":3,\"any\":1,\"unknown\":0,\"error\":0,\"dynamic_access\":7,\"own_class_receiver\":2,\"records\":4,\"merged\":0,\"panics\":0},\n\
             {\"path\":\"b\\u000a.ts\",\"has_type_errors\":true,\"value_nodes\":5,\"any\":0,\"unknown\":1,\"error\":2,\"records\":5,\"merged\":1,\"panics\":0}\n\
             ]}\n";
         let (tsrs, files) = parse_stats(text).unwrap();
@@ -1733,6 +1836,7 @@ mod tests {
         assert_eq!(files.len(), 2);
         let a = files["a \"q\".ts"];
         assert_eq!((a.value_nodes, a.any, a.records), (3, 1, 4));
+        assert_eq!((a.dynamic_access, a.own_class_receiver), (7, 2));
         let b = files["b\n.ts"];
         assert!(b.has_type_errors);
         assert_eq!((b.unknown, b.error, b.merged), (1, 2, 1));
