@@ -37,8 +37,10 @@
 //!   (`docs/research/12-ts-type-soundness.md:102`: "dynamic (non-namespace/static) property
 //!   accesses whose receiver is an own class instance (incl. this)"): every `a.b` and `a.#b`
 //!   record whose receiver is not a namespace, an enum, a module object or a class constructor
-//!   (`is_static_or_namespace`), and of those the ones with a class id. R12's own script is not
-//!   in the repo; this is its rule as the R12 text gives it.
+//!   (`is_static_or_namespace`), and of those the ones with a class id, less the R12 "generic"
+//!   (a receiver typed `T` or `T[K]`, not `this`) and "lib" (a class declared in a `.d.ts`
+//!   file) receivers (R12 :84, :176). R12's own script is not in the repo; this is its rule as
+//!   the R12 text gives it.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -380,6 +382,31 @@ fn is_static_or_namespace(t: P<Type>) -> bool {
         && t.symbol().is_some_and(|s| s.flags().intersects(left_out))
 }
 
+/// A type parameter or an indexed access type (`T`, `T[K]`): the R12 "generic" bucket.
+fn is_type_variable(t: P<Type>) -> bool {
+    t.flags().intersects(TypeFlags::TypeVariable)
+}
+
+/// The polymorphic `this` type of a class (a type parameter that tsrs marks as the this type).
+fn is_this_type(t: P<Type>) -> bool {
+    t.flags().intersects(TypeFlags::TypeParameter) && t.as_type_parameter().is_this_type()
+}
+
+/// The class declaration of a class instance type (as [`Tables::class_id`] finds it).
+fn class_decl(t: P<Type>) -> Option<P<Node>> {
+    let target = if t.object_flags().intersects(ObjectFlags::Class) {
+        t
+    } else {
+        object_target(t)?
+    };
+    target
+        .symbol()?
+        .declarations()
+        .iter()
+        .copied()
+        .find(|d| matches!(d.kind(), Kind::ClassDeclaration | Kind::ClassExpression))
+}
+
 /// The repr of one type that is not a union (the R13 `classify` categories).
 fn classify(c: &mut Checker, t: P<Type>, depth: u32) -> Class {
     let f = t.flags();
@@ -657,7 +684,7 @@ impl Tables {
     }
 
     /// Fills `rec` for node `n`; returns the stats category of its type and, for an `a.b` or
-    /// `a.#b` in the R12 class-receiver base, whether its receiver has a class id.
+    /// `a.#b` in the R12 class-receiver base, whether its receiver is an own class instance.
     fn fill(&mut self, c: &mut Checker, n: P<Node>, rec: &mut Record) -> (Top, Option<bool>) {
         let t = c.get_type_at_location(n);
         let category = top(c, t);
@@ -678,7 +705,13 @@ impl Tables {
             }
             if n.kind() == Kind::PropertyAccessExpression {
                 if !is_static_or_namespace(at) {
-                    access = Some(rec.class.is_some());
+                    // R12 buckets (12-ts-type-soundness.md:84, :176): a receiver typed by a
+                    // type variable (`T extends C`, `T[K]`) is "generic", and a class declared
+                    // in a .d.ts file is a "lib" object; neither is an own class. The `this`
+                    // type stays: R12 resolves polymorphic `this` to its class.
+                    let generic = is_type_variable(nn) && !is_this_type(nn);
+                    let dts_class = class_decl(at).is_some_and(|d| self.decl_ref(d).1);
+                    access = Some(rec.class.is_some() && !generic && !dts_class);
                 }
                 let name = n.as_property_access_expression().name;
                 if let Some(sym) = c.get_symbol_at_location_exported(name) {
