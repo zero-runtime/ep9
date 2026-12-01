@@ -83,7 +83,7 @@ pub enum Strictness {
 /// entry parses TS and no codegen sees a TS program (H37 S9). Only the hint join (hints.rs)
 /// asks for a TS parse, for its node keys; the TS lowering and the per-module TS flags of H3
 /// come with M4.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SourceOpts {
     goal: Goal,
     strictness: Strictness,
@@ -437,6 +437,21 @@ impl SourceOpts {
     #[must_use]
     pub(crate) const fn with_lang(self, lang: Lang) -> Self {
         Self { lang, ..self }
+    }
+}
+
+/// The derived form for JS options (`SourceOpts { goal: .., strictness: .. }`), so the Debug text
+/// of every public `SourceOpts` stays as it was: the bytecode corpus digest keys each unit by
+/// it (`bytecodegen/corpus.rs`, `format!("{opts:?}")`). A TS parse (the hint join) adds `lang`.
+impl fmt::Debug for SourceOpts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = f.debug_struct("SourceOpts");
+        out.field("goal", &self.goal)
+            .field("strictness", &self.strictness);
+        if self.lang != Lang::Js {
+            out.field("lang", &self.lang);
+        }
+        out.finish()
     }
 }
 
