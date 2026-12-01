@@ -31,6 +31,17 @@ grep -rlF '$SR' "$sr" --include='*.py' --include='*.sh' --include='*.cjs' --incl
   while read -r f; do sed -i.bak "s|\$SR|$sr|g" "$f" && rm -f "$f.bak"; done
 grep -rlF '$EP9_RESEARCH_REPOS' "$sr" --include='*.ts' --include='*.js' --include='*.cjs' --include='*.py' |
   while read -r f; do sed -i.bak "s|\$EP9_RESEARCH_REPOS|$sr/repos|g" "$f" && rm -f "$f.bak"; done
+# The vscode driver reads the TypeScript parser as repos/TypeScript; the link above is
+# repos/typescript (the R18 name), and the VM file system is case-sensitive. Fix the copy only.
+f="$sr/hot/drivers/vscode/diff.ts"
+sed -i.bak "s|$sr/repos/TypeScript/|$sr/repos/typescript/|g" "$f" && rm -f "$f.bak"
+# Every repo path that the hono and vscode drivers name must exist, else a driver stops before
+# its profile and K-A5v-cov has no share of that group.
+missing=0
+while read -r p; do
+  [ -e "$p" ] || { echo "setup: driver input $p is missing" >&2; missing=1; }
+done < <(grep -ohE "$sr/repos/[^'\"]+" "$sr"/hot/drivers/hono/*.ts "$sr"/hot/drivers/vscode/*.ts | sort -u)
+[ "$missing" = 0 ] || exit 1
 # region-facts: the tsrs path dependencies point at the repo checkout from the copy.
 sed -i.bak "s|path = \"\(\.\./\)*third_party/tsrs/|path = \"$root/third_party/tsrs/|" "$sr/region-facts/Cargo.toml"
 rm -f "$sr/region-facts/Cargo.toml.bak"
