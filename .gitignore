@@ -14,3 +14,7 @@
 # Research harness output
 /docs/research/artifacts/**/target/
 /docs/research/artifacts/**/out/
+
+# crates/ep9_rt: its own workspace (lane L5 stage 1); CI and the VM queue build it with
+# --target-dir target, so this dir stays empty there.
+/crates/ep9_rt/target/
