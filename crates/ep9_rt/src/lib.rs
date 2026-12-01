@@ -16,7 +16,11 @@
 
 mod error;
 #[allow(dead_code)] // C4 removes this
+mod hooks;
+#[allow(dead_code)] // C4 removes this
 mod loop_;
+#[allow(dead_code)] // C4 removes this
+mod module;
 mod options;
 
 pub use error::RtError;
