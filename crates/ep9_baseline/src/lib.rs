@@ -6,7 +6,7 @@
 //! | H38 item | Here | Runs JS? |
 //! |---|---|---|
 //! | I2 code space: chunk, write window, the D6 publish order, unwind registration | [`space`]: [`CodeSpace`] -> [`Reserved`] -> [`Closed`] -> [`Unwound`] -> [`Published`], [`PublishSink`] | no |
-//! | I3 site tables (D4) | not yet | no |
+//! | I3 site tables (D4): builder and reader in the one note (11) form; the empty stack-map check | [`sites`]: v0 bytes, not the format (the format is an H24 and H35 fill at S3) | no |
 //! | I4 stub runner: hand-written stubs through the encoder, `finalize_jit`, code memory, registry | not yet | no |
 //!
 //! Rules (H38): no feature gate in this crate (R5; the finalizer call of A3 is the one
@@ -16,6 +16,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod sites;
 // The one module with unsafe code: the unwind registration calls of `ep9_platform` and the
 // `unsafe` constructors of `UnwindSpec` that carry their contract.
 #[allow(unsafe_code)]
