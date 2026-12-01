@@ -2,7 +2,7 @@
 //! the `Assembler`, finalized by `finalize_jit` at the address that the code space reserved,
 //! published in the D6 order, and called through a fn pointer of the `NativeEntry` ABI form.
 //!
-//! | Test | S2 check (H38:131) |
+//! | Test | S2 check (H38:155) |
 //! |---|---|
 //! | `a_stub_returns_a_constant` | a stub returns a value |
 //! | `a_stub_calls_rust_through_the_isolate_register` | a stub calls Rust through the table register |

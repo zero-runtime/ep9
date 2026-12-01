@@ -3,7 +3,7 @@
 //! and each handler entry (note (10)); pc -> offset serves a sampler and the jitdump lines.
 //!
 //! **These are v0 bytes, not the format.** The table format lands as a fill row of H24 "AOT
-//! parts" and of H35 at S3 (H38:132, D4, the Freeze table); until then the bytes may change
+//! parts" and of H35 at S3 (H38:156, D4, the Freeze table); until then the bytes may change
 //! with no record, and the version byte stays 0. No other crate reads them.
 //!
 //! ```text
