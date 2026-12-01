@@ -31,7 +31,12 @@ from the checkout.
 
 The source pins are `third_party/hint-typescript.commit`, `hint-vscode.commit` and
 `hint-hono.commit`; `scripts/sync-hint-set.sh` syncs them (with `sync_dep`, depth 1) and the type
-packages to `third_party/hint-types/<id>/node_modules/` (git-ignored).
+packages to `third_party/hint-types/<id>/node_modules/` (git-ignored). In hint-typescript it
+then makes the build-made `src/compiler/diagnosticInformationMap.generated.ts` with TS's own
+`scripts/processDiagnosticMessages.mjs` (node, no package; the Herebyfile task
+`generate-diagnostics`) and checks its sha256 against `HINT_TS_GEN_SHA256` in
+`scripts/hint-set-lib.sh`; `hint-set-run.sh` checks it again before it counts. Without it
+`ts.Diagnostics` has no export (16 TS2724 roots in the a1h-4 shakedown).
 
 ## The group file sets
 
@@ -41,7 +46,7 @@ summaries give):
 
 | Group | Program | Roots |
 |---|---|---|
-| ts-compiler | `src/compiler/tsconfig.json` of the checkout, with the R12 overrides (typeRoots, no composite, no emit, no declarations) | the `isSrcTs` files under `src/compiler/`, no `.generated.ts` |
+| ts-compiler | `src/compiler/tsconfig.json` of the checkout, with the R12 overrides (typeRoots, no composite, no emit, no declarations); its `**/*` also takes the generated `diagnosticInformationMap.generated.ts` (a program input) | the `isSrcTs` files under `src/compiler/`, no `.generated.ts` |
 | vscode-base-editor | the R12/R18 options; files: the roots, then the `.d.ts` files of `src/typings` and `src/vs/base/common` | `walkFiles` of `src/vs/base/common` and `src/vs/editor/common` with `isSrcTs` |
 | hono | `tsconfig.build.json` of the checkout, with the R12 overrides | the `isSrcTs` files of `src/**/*.ts` and `src/**/*.mts`, no `.test.ts`, no `.tsx` |
 

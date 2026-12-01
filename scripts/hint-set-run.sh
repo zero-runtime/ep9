@@ -10,7 +10,8 @@
 # - A HINT-SET run checks that each roots.txt (and the vscode tsconfig.json) equals what
 #   tools/hint-set/roots.mjs makes from the checkout (needs node), before any count. Before that
 #   it checks that each checkout is its pin (fork_attest, scripts/sync-lib.sh) and that the type
-#   packages are the ones the last sync extracted (types_stamp, scripts/hint-set-lib.sh).
+#   packages are the ones the last sync extracted (types_stamp, scripts/hint-set-lib.sh), and
+#   for hint-typescript that the generated input has its pinned sha256 (hint_ts_gen_check).
 # - `fixture` runs tools/hint-set/fixture (an end-to-end test of the tool and of the key map,
 #   lane plan fix F1): it fails unless the drops are exactly the planned ones (src/b.ts has a
 #   type error; src/c.ts is not in the table) and every core value node of src/a.ts and
@@ -56,6 +57,10 @@ for g in "${groups[@]}"; do
       types="type packages match their stamp"
     fi
     echo "== $g: $attest; $types"
+    if [ "$pin" = hint-typescript ]; then
+      gen_sha="$(hint_ts_gen_check "third_party/$pin")" || exit 1
+      echo "== $g: third_party/$pin/$HINT_TS_GEN sha256 $gen_sha (a program input, not a root)"
+    fi
     files="$(git -C "third_party/$pin" ls-files)"
     if [ "$(node tools/hint-set/roots.mjs roots "$g" <<< "$files")" != "$(cat "$dir/roots.txt")" ]; then
       echo "hint-set-run: $dir/roots.txt is not the roots of third_party/$pin (tools/hint-set/README.md)" >&2
