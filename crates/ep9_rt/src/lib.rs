@@ -15,14 +15,17 @@
 #![forbid(unsafe_code)]
 
 mod error;
-#[allow(dead_code)] // C4 removes this
+mod globals;
 mod hooks;
-#[allow(dead_code)] // C4 removes this
+mod keep;
 mod loop_;
-#[allow(dead_code)] // C4 removes this
 mod module;
 mod options;
+mod runtime;
+mod state;
+mod turn;
 
 pub use error::RtError;
 pub use loop_::{LoopState, RunMode, Waker};
 pub use options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
+pub use runtime::{Runtime, run};

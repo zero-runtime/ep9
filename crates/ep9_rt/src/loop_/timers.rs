@@ -56,6 +56,13 @@ impl Timers {
     }
 
     /// Sets whether the timer `id` keeps the loop alive; false if it is not live.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "stage 3: the Timeout object; test T1.1 (f) uses it now"
+        )
+    )]
     pub(crate) fn set_ref(&mut self, id: u32, refed: bool) -> bool {
         let Some(t) = self.live.get_mut(&id) else {
             return false;

@@ -46,6 +46,10 @@ pub(crate) enum Kind {
     /// `import` and `import()`.
     Import,
     /// `require()` (stage 2).
+    #[expect(
+        dead_code,
+        reason = "stage 2: require() resolves with the require conditions"
+    )]
     Require,
 }
 

@@ -1,5 +1,9 @@
 //! The error type of the runtime and the exit statuses (H40 rule A-4: the statuses of the ep9 CLI).
 
+/// The run ended with no error.
+pub(crate) const EXIT_OK: u8 = 0;
+/// An uncaught error, an unhandled rejection or a compile error of the entry.
+pub(crate) const EXIT_JS_ERROR: u8 = 1;
 /// A usage or I/O error.
 pub(crate) const EXIT_USAGE: u8 = 2;
 /// An ep9 bug (a panic, an internal compile error, an isolate that cannot be made).

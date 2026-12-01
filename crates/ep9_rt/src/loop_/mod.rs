@@ -24,9 +24,9 @@ use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
 
-pub(crate) use clock::Clock;
-pub(crate) use reactor::Reactor;
+pub(crate) use clock::{Clock, MonotonicClock, TestClock};
 pub use reactor::Waker;
+pub(crate) use reactor::{ParkReactor, Reactor};
 use timers::Timers;
 
 /// How long [`Runtime::run_loop`](crate::Runtime::run_loop) runs (the libuv run modes).
@@ -58,10 +58,19 @@ pub(crate) enum Task {
     Timer(u32),
     Immediate(u32),
     /// An op ended on another thread ([`Waker::post`]).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "stage 4: an async op posts it; test T1.1 (i) posts one now"
+        )
+    )]
     Completion {
         op: u32,
         result: OpResult,
     },
+    /// A handle closed: its close callback.
+    #[expect(dead_code, reason = "stage 4: the first handle that closes")]
     Close(u32),
     /// No callback: only the drain (the `Atomics.waitAsync` waiters that ended; a checkpoint
     /// resolves their promises).
@@ -171,6 +180,13 @@ impl Loop {
     }
 
     /// `Timeout.ref()` and `unref()` (stage 3); false if the timer is not live.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "stage 3: the Timeout object; test T1.1 (f) uses it now"
+        )
+    )]
     pub(crate) fn set_timer_ref(&self, id: u32, refed: bool) -> bool {
         self.core.borrow_mut().timers.set_ref(id, refed)
     }
@@ -188,6 +204,10 @@ impl Loop {
     }
 
     /// An op starts that will post one [`Task::Completion`] (stage 4).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "stage 4: an async op; test T1.1 (i) uses it now")
+    )]
     pub(crate) fn begin_op(&self) {
         self.core.borrow_mut().pending_ops += 1;
     }

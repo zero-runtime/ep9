@@ -6,8 +6,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::clock::TestClock;
-use super::reactor::ParkReactor;
 use super::*;
 
 type Action = Box<dyn FnMut(&Loop)>;
@@ -283,8 +281,11 @@ fn i_a_completion_posted_from_another_thread_wakes_poll() {
 
 #[test]
 fn the_waker_is_send_and_sync() {
-    fn check<T: Send + Sync + Clone>() {}
-    check::<Waker>();
+    fn check(w: &(impl Send + Sync + Clone)) -> bool {
+        let _ = w.clone();
+        true
+    }
+    assert!(check(&Rec::new().lp.waker()));
 }
 
 #[test]
