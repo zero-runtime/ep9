@@ -290,7 +290,47 @@ jq -e '.workers == 4 and .child_seconds == 0 and .cpu_hours == 0 and .children_m
   and .counted == false and .uncounted_reason == "no REPRL child seen by the sampler"' \
   "$work/fz/kids-0/record.json" >/dev/null ||
   fail "infra/fuzz/run.sh (no child, COUNTED=true): a run with no child seen is counted: $(cat "$work/fz/kids-0/record.json")"
-echo "fuzz self-test: the Fuzzilli CPU-h are the child-seconds of the REPRL children seen (at most JOBS each; none seen: counted false)"
+# A gap in the samples (Codex fzwl #2): a stub FuzzilliCli starts 4 children for 3.5 s, stops the
+# sampler (the stop file) at 2.5 s, and ends 12 s after its children. The last count (4) may be
+# credited 2 intervals (2 s) only, never the 12+ s to the end: child-seconds at most 3 samples x
+# 4 x 2 = 24 (the held count would give about 52), and a WARN line names the cut gap.
+cat >"$work/fz/FuzzilliCli-gap" <<'STUB'
+#!/usr/bin/env bash
+# A stub: 4 fake REPRL children for 3.5 s, the sampler stopped at 2.5 s, the end 12 s later.
+for a in "$@"; do case "$a" in --storagePath=*) st="${a#--storagePath=}" ;; esac; done
+ep9="${!#}"
+mkdir -p "$st"
+for _ in 1 2 3 4; do (exec -a "$ep9 --reprl" sleep 3.5) & done
+sleep 2.5
+touch "$(dirname "$st")/.children.stop"
+wait
+sleep 12
+for c in 1.00 2.50; do
+  printf 'Uptime: 0d 0h 1m 0s\nCoverage: %s%%\nCrashes Found: 0\nTotal Execs: 100\n' "$c"
+done
+STUB
+chmod +x "$work/fz/FuzzilliCli-gap"
+EP9="$work/fz/ep9" FUZZILLI="$work/fz/FuzzilliCli-gap" JOBS=4 COUNTED=true FUZZ_CHILD_SAMPLE_S=1 \
+  FUZZ_BOX=box1 FUZZ_SESSION=gap EP9_SOURCE="$work/fz/SOURCE" \
+  bash "$infra/run.sh" 1 "$work/fz/gap" >"$work/fz/gap.txt" 2>&1
+rc=$?
+[ "$rc" -eq 0 ] || { cat "$work/fz/gap.txt"; fail "infra/fuzz/run.sh (sample gap) exit $rc, expected 0"; }
+jq -e '.children_max >= 1 and .child_seconds <= 24 and .seconds >= 14' "$work/fz/gap/record.json" >/dev/null ||
+  { cat "$work/fz/gap.txt"; fail "infra/fuzz/run.sh (sample gap): the last count was held over the gap: $(cat "$work/fz/gap/record.json")"; }
+grep -q '^run\.sh: WARN: 1 sample gap(s) over 2 s' "$work/fz/gap.txt" ||
+  { cat "$work/fz/gap.txt"; fail "infra/fuzz/run.sh (sample gap): no 'WARN: 1 sample gap(s) over 2 s' line"; }
+# The sample interval (Codex fzwl #4): a whole number 1..60 with no leading 0 ("00" would make
+# `sleep 00`, a sampler with no pause); any other value is exit 2 and no record.
+for v in 00 05 61 1x; do
+  rm -rf "$work/fz/si-$v"
+  STUB_CRASHES="$work/crashes" EP9="$work/fz/ep9" FUZZILLI="$work/fz/FuzzilliCli" JOBS=4 \
+    FUZZ_CHILD_SAMPLE_S="$v" EP9_SOURCE="$work/fz/SOURCE" \
+    bash "$infra/run.sh" 1 "$work/fz/si-$v" >"$work/fz/si-$v.txt" 2>&1
+  rc=$?
+  [ "$rc" -eq 2 ] || { cat "$work/fz/si-$v.txt"; fail "infra/fuzz/run.sh (FUZZ_CHILD_SAMPLE_S=$v) exit $rc, expected 2"; }
+  [ ! -e "$work/fz/si-$v/record.json" ] || fail "infra/fuzz/run.sh (FUZZ_CHILD_SAMPLE_S=$v) wrote a record"
+done
+echo "fuzz self-test: the Fuzzilli CPU-h are the child-seconds of the REPRL children seen (at most JOBS each; none seen: counted false; a sample gap credits 2 intervals only; interval 1..60)"
 echo "fuzz self-test: Fuzzilli record ok (triage group ids, campaign id, no program text)"
 
 # 3. A slow unit is listed but is not a crash. A stub `cargo`, first on PATH, writes a

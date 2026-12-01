@@ -20,23 +20,25 @@
 #   COUNTED       true | false (default false); true only for a run pre-registered by a
 #                 decisions-log row (plan rule 41)
 #   EP9_SOURCE    the source file of the image (default /opt/ep9/SOURCE: commit=, dirty=)
-#   FUZZ_CHILD_SAMPLE_S  seconds between two counts of the REPRL children (default 5)
+#   FUZZ_CHILD_SAMPLE_S  seconds between two counts of the REPRL children (1..60, default 5)
 # Target: `reprl-jitless` when line 2 of `$EP9 --version` says "preset jitless" (the jitless
 # build), else `reprl`.
 # Campaign id: fz-<UTC date YYYYMMDD>-<box>-<session>, one per box session (m1-exit counts each
 # id once). cpu_hours = the child-seconds / 3600 (plan v21 §8.3: CPU-h from the REPRL children
-# seen). While FuzzilliCli runs, a sampler counts the `$EP9 --reprl` processes (the REPRL
-# children) every FUZZ_CHILD_SAMPLE_S s. The child-seconds = the sum over the samples of the
-# count (at most JOBS) x the sample interval (the measured time to the next sample; for the last
-# sample, the time to the FuzzilliCli end). Fuzzilli starts its workers in steps, so the first
+# seen). While FuzzilliCli runs, a sampler counts the `$EP9 --reprl` processes (the REPRL children)
+# every FUZZ_CHILD_SAMPLE_S s. The child-seconds = the sum over the samples of the count (at most
+# JOBS) x the sample interval (the measured time to the next sample; for the last sample, the time
+# to the FuzzilliCli end), at most 2 x FUZZ_CHILD_SAMPLE_S per sample: a longer gap (the sampler
+# stopped, a VM pause, a clock step) is credited 2 intervals only and prints a WARN line, so a gap
+# can lose child-seconds but never add them. Fuzzilli starts its workers in steps, so the first
 # minutes show fewer children than JOBS (M15-FUZZ-H x64: 12 of 24 at 300 s, 24 later): the
 # child-seconds count this ramp as it ran, and seconds x JOBS does not. The record also writes the
-# max and the mean of the count (`children_max`, `children_mean`); `workers` stays JOBS. A max
-# under JOBS prints a WARN line. No child seen at all (a stub FuzzilliCli, or no pgrep) writes 0
-# child-seconds, and a COUNTED=true run is then written counted false. Crash ids: the triage
-# group ids (infra/fuzz/triage.sh --ids). A FuzzilliCli exit other than 0, or no coverage line,
-# writes counted false. An image with no source commit writes commit "unknown" and no `dirty`
-# field: m1-exit does not count it.
+# max and the mean of the count (`children_max`, `children_mean`); `workers` stays JOBS. A max under
+# JOBS prints a WARN line. No child seen at all (a stub FuzzilliCli, or no pgrep) writes 0
+# child-seconds, and a COUNTED=true run is then written counted false. Crash ids: the triage group
+# ids (infra/fuzz/triage.sh --ids). A FuzzilliCli exit other than 0, or no coverage line, writes
+# counted false. An image with no source commit writes commit "unknown" and no `dirty` field:
+# m1-exit does not count it.
 #
 # <out dir>/fuzzilli.log   everything Fuzzilli prints (it holds program text: keep it on the box)
 # <out dir>/storage/       Fuzzilli's storage: crashes/, corpus/, settings.json
@@ -74,7 +76,12 @@ done
 [ -f "$record_sh" ] || { echo "run.sh: $record_sh is missing" >&2; exit 2; }
 case "$jobs" in '' | *[!0-9]* | 0) echo "run.sh: JOBS must be a whole number >= 1" >&2; exit 2 ;; esac
 sample_s="${FUZZ_CHILD_SAMPLE_S:-5}"
-case "$sample_s" in '' | *[!0-9]* | 0) echo "run.sh: FUZZ_CHILD_SAMPLE_S must be a whole number >= 1" >&2; exit 2 ;; esac
+# No leading 0 ("00" would make `sleep 00`, no pause), and at most 60 (the gap cap below is 2 x it).
+case "$sample_s" in
+  '' | *[!0-9]* | 0*) echo "run.sh: FUZZ_CHILD_SAMPLE_S must be a whole number 1..60" >&2; exit 2 ;;
+esac
+[ "${#sample_s}" -le 2 ] && [ "$sample_s" -le 60 ] ||
+  { echo "run.sh: FUZZ_CHILD_SAMPLE_S must be a whole number 1..60" >&2; exit 2; }
 command -v pgrep > /dev/null 2>&1 || echo "run.sh: WARN: no pgrep: no REPRL child can be counted"
 counted="${COUNTED:-false}"
 case "$counted" in true | false) ;; *) echo "run.sh: COUNTED must be true or false" >&2; exit 2 ;; esac
@@ -162,24 +169,30 @@ awk '/^Uptime:/ { u = $2 " " $3 " " $4 " " $5 }
 cat "$out/coverage.log"
 
 # The child-seconds of the record: each sample before the FuzzilliCli end holds its count (cut to
-# JOBS) until the next sample, the last one until that end. Also: the max count, the mean count
-# over the sampled time, the first sample with all JOBS (seconds after the start), the number of
-# samples and the highest count before the cut.
-read -r kmax kfull kmean kcs ksamples kraw < <(awk -v s0="$start" -v e="$((start + secs))" -v j="$jobs" '
+# JOBS) until the next sample, the last one until that end, but never more than 2 sample
+# intervals (a longer gap is cut to that and counted). Also: the max count, the mean count over
+# the sampled time, the first sample with all JOBS (seconds after the start), the number of
+# samples, the highest count before the cut and the number of cut gaps.
+gap_s=$((2 * sample_s))
+read -r kmax kfull kmean kcs ksamples kraw kgaps < <(awk -v s0="$start" -v e="$((start + secs))" \
+  -v j="$jobs" -v g="$gap_s" '
   BEGIN { n = 0 }
   $1 + 0 < e { t[n] = $1 + 0; v = $2 + 0; if (v > raw) raw = v; if (v > j) v = j; k[n] = v
                if (v > mx) mx = v; if (full == "" && v >= j) full = $1 - s0; n++ }
   END { for (i = 0; i < n; i++) {
           d = (i + 1 < n ? t[i + 1] : e) - t[i]
+          if (d > g) { d = g; gaps++ }
           if (d > 0) { cs += k[i] * d; span += d }
         }
         if (full == "") full = "never"
-        printf "%d %s %.2f %.0f %d %d\n", mx, full, (span > 0 ? cs / span : 0), cs, n, raw }' \
+        printf "%d %s %.2f %.0f %d %d %d\n", mx, full, (span > 0 ? cs / span : 0), cs, n, raw,
+          gaps }' \
   "$out/children.tsv")
 case "$kmax" in '' | *[!0-9]*) kmax=0 ;; esac
 case "$kcs" in '' | *[!0-9]*) kcs=0 ;; esac
 case "$kraw" in '' | *[!0-9]*) kraw=0 ;; esac
 case "$kmean" in '' | *[!0-9.]*) kmean=0.00 ;; esac
+case "$kgaps" in '' | *[!0-9]*) kgaps=0 ;; esac
 kcpu="$(awk -v c="$kcs" 'BEGIN { printf "%.4f", c / 3600 }')"
 if [ "$kfull" = never ]; then full_txt="never all $jobs"; else full_txt="all $jobs from $kfull s"; fi
 echo "run.sh: REPRL children: max $kmax of JOBS $jobs, $full_txt, mean $kmean," \
@@ -187,6 +200,9 @@ echo "run.sh: REPRL children: max $kmax of JOBS $jobs, $full_txt, mean $kmean," 
 [ "$kraw" -le "$jobs" ] ||
   echo "run.sh: WARN: a count of $kraw REPRL children is over JOBS=$jobs (another ep9 --reprl" \
     "on this box?): each count is cut to JOBS"
+[ "$kgaps" -eq 0 ] ||
+  echo "run.sh: WARN: $kgaps sample gap(s) over $gap_s s (sampler stopped, VM pause or" \
+    "clock step): each credited $gap_s s only"
 unc=""
 if [ "$kmax" -ge 1 ] && [ "$kmax" -lt "$jobs" ]; then
   echo "run.sh: WARN: at most $kmax REPRL children ran, under JOBS=$jobs (the CPU-h counts the child-seconds)"
