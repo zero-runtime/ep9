@@ -124,7 +124,7 @@ fn a_native_walk_passes_the_stub() {
         "the walk after the stub frame does not reach the caller's frames: walk {walk:x?}, \
          baseline {baseline:x?}"
     );
-    let run_addr = run as fn(usize, *const u64) -> (Vec<usize>, Option<Vec<usize>>, u64) as usize;
+    let run_addr = run as *const () as usize;
     let next = walk[at + 1];
     assert!(
         next > run_addr && next - run_addr < 4096,
