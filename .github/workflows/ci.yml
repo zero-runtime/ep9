@@ -54,7 +54,7 @@
 # fuzz-smoke 1.
 # M6-P0 (plan v11 section 2.9) adds release-tests 4 and no-jit-units 1: 62 jobs.
 # M8-P0 (plan v13 section 3.2) adds bench-set 1 (its "off" leg on push and pull_request): 63 jobs.
-# M9-P1 (plan v14 4.1) adds exit-inputs 1 ("off" leg on push and PR): 64 jobs; M9-P2 builtins 4: 68.
+# M9-P1 (plan v14 4.1) adds exit-inputs 1 ("off" leg on push and PR): 64 jobs; M9-P2 builtins 4: 68; L5 rt 4: 72.
 #
 # The dispatch input `only` (plan v10 rule 27, a CI probe of a merge head): windows-x64,linux-x64
 # keeps those two in every 4-target matrix (36 jobs); the one-runner jobs all run. Default `all`.
@@ -84,7 +84,7 @@
 # docs/measurements/ (code reads both); anything else fails closed to docs_only=false. A
 # docs-only change runs scope, lint, bench-set ("off") and exit-inputs ("off") only (lint stays: its adr-lint step, from M4-P3, must see
 # ADR commits). If scope fails, the other jobs still run (`!cancelled()`). GitHub counts a skipped job as green,
-# so on a code change CI is done only when every one of the 68 jobs ran and none is pending or
+# so on a code change CI is done only when every one of the 72 jobs ran and none is pending or
 # skipped. Timeouts follow the plan v10 section 9.2 budget table (rule 25: >= 1.5x the last
 # measured time).
 #
@@ -1730,3 +1730,47 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: ep9_builtins tests (debug)
         run: cargo test -p ep9_builtins --features ep9_vm/jit --locked
+
+  # Lane L5 stage 1 (H40; RT-SKEL): crates/ep9_rt is its own workspace (the root Cargo.toml lists
+  # it in `exclude`, so build-test does not build it) with its own Cargo.lock. Its fmt, clippy
+  # (jit and jitless), rustdoc and tests (debug, release, jitless; the e2e programs against node
+  # and the ep9_cli e2e programs through ep9rt) on the 4 targets. On linux-x64 also rt-guards.mjs
+  # (the lock, profiles and patch table equal to the root ones; the H40 code rules) and gc-lint.
+  rt:
+    name: rt (${{ matrix.name }})
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The 4 targets, or the 2 of the dispatch input `only` (header).
+        include: ${{ fromJSON(inputs.only == 'windows-x64,linux-x64'
+          && '[{"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"windows-x64","os":"windows-2025"}]'
+          || '[{"name":"macos-arm64","os":"macos-15"}, {"name":"linux-x64","os":"ubuntu-24.04"},
+               {"name":"linux-arm64","os":"ubuntu-24.04-arm"}, {"name":"windows-x64","os":"windows-2025"}]') }}
+    runs-on: ${{ matrix.os }}
+    # A first value (G): rule 25 sets it after the first run (3 builds: debug, jitless, release).
+    timeout-minutes: 150
+    steps:
+      # Windows: keep LF in our files (the .out compare of the e2e tests), allow long paths.
+      - run: git config --global core.autocrlf false && git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      # The e2e test checks every expected output against node, the comparator of build-test.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.1'
+      - run: cargo fmt --manifest-path crates/ep9_rt/Cargo.toml --check
+      - run: cargo clippy --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --all-targets -- -D warnings
+      - run: cargo clippy --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --all-targets --no-default-features -- -D warnings
+      - run: cargo rustdoc --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
+      - run: cargo test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target
+      - run: cargo test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --release
+      - run: cargo test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --no-default-features
+      - name: rt-guards.mjs (self-test, then the checks)
+        if: ${{ !cancelled() && matrix.name == 'linux-x64' }}
+        run: node .github/scripts/rt-guards.mjs --self-test && node .github/scripts/rt-guards.mjs
+      - name: gc-lint of crates/ep9_rt/src
+        if: ${{ !cancelled() && matrix.name == 'linux-x64' }}
+        run: cargo xtask gc-lint crates/ep9_rt/src
