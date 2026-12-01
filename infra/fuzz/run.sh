@@ -20,7 +20,9 @@
 #   COUNTED       true | false (default false); true only for a run pre-registered by a
 #                 decisions-log row (plan rule 41)
 #   EP9_SOURCE    the source file of the image (default /opt/ep9/SOURCE: commit=, dirty=)
-#   FUZZ_CHILD_SAMPLE_S  seconds between two counts of the REPRL children (1..60, default 5)
+#   FUZZ_CHILD_SAMPLE_S  seconds between two counts of the REPRL children (1..60, default 5;
+#                 set but empty is exit 2)
+#   FUZZ_CLOCK_FILE  tests only: a file in the /proc/uptime form, read in place of /proc/uptime
 # Target: `reprl-jitless` when line 2 of `$EP9 --version` says "preset jitless" (the jitless
 # build), else `reprl`.
 # Campaign id: fz-<UTC date YYYYMMDD>-<box>-<session>, one per box session (m1-exit counts each
@@ -29,22 +31,25 @@
 # every FUZZ_CHILD_SAMPLE_S s. The child-seconds = the sum over the samples of the count (at most
 # JOBS) x the sample interval (the measured time to the next sample; for the last sample, the time
 # to the FuzzilliCli end), at most 2 x FUZZ_CHILD_SAMPLE_S per sample: a longer gap (the sampler
-# stopped, a VM pause, a clock step) is credited 2 intervals only and prints a WARN line, so a gap
-# can lose child-seconds but never add them. Fuzzilli starts its workers in steps, so the first
-# minutes show fewer children than JOBS (M15-FUZZ-H x64: 12 of 24 at 300 s, 24 later): the
-# child-seconds count this ramp as it ran, and seconds x JOBS does not. The record also writes the
-# max and the mean of the count (`children_max`, `children_mean`); `workers` stays JOBS. A max under
-# JOBS prints a WARN line. No child seen at all (a stub FuzzilliCli, or no pgrep) writes 0
-# child-seconds, and a COUNTED=true run is then written counted false. Crash ids: the triage group
-# ids (infra/fuzz/triage.sh --ids). A FuzzilliCli exit other than 0, or no coverage line, writes
-# counted false. An image with no source commit writes commit "unknown" and no `dirty` field:
-# m1-exit does not count it.
+# stopped, a VM pause) is credited 2 intervals only and prints a WARN line, so a gap can lose
+# child-seconds but never add them. The run start, each sample and the run end read one clock:
+# the whole seconds since boot (/proc/uptime, which NTP does not step), or `date +%s` where there
+# is no /proc/uptime (macOS). `seconds` in the record is end - start on that clock, so the
+# child-seconds are at most seconds x JOBS (record.sh's bound) by construction. Fuzzilli starts
+# its workers in steps, so the first minutes show fewer children than JOBS (M15-FUZZ-H x64: 12
+# of 24 at 300 s, 24 later): the child-seconds count this ramp as it ran, and seconds x JOBS does
+# not. The record also writes the max and the mean of the count (`children_max`,
+# `children_mean`); `workers` stays JOBS. A max under JOBS prints a WARN line. No child seen at
+# all (a stub FuzzilliCli, or no pgrep) writes 0 child-seconds, and a COUNTED=true run is then
+# written counted false. Crash ids: the triage group ids (infra/fuzz/triage.sh --ids). A
+# FuzzilliCli exit other than 0, or no coverage line, writes counted false. An image with no
+# source commit writes commit "unknown" and no `dirty` field: m1-exit does not count it.
 #
 # <out dir>/fuzzilli.log   everything Fuzzilli prints (it holds program text: keep it on the box)
 # <out dir>/storage/       Fuzzilli's storage: crashes/, corpus/, settings.json
 # <out dir>/coverage.log   one line per stats print (every 60 s):
 #                          <uptime>  coverage <c>%  crashes <n>  execs <n>
-# <out dir>/children.tsv   one line per child count: <epoch seconds> <REPRL children> (numbers)
+# <out dir>/children.tsv   one line per child count: <clock seconds> <REPRL children> (numbers)
 # <out dir>/record.json    the ep9-fuzz/v1 record of this session (names, numbers, hashes)
 # Prints the coverage lines, the REPRL children line, then the crash count and the SHA-256 of
 # each crash file, then the record (no program text, plan v9 rule 14).
@@ -75,7 +80,7 @@ for f in "$ep9" "$fuzzilli"; do
 done
 [ -f "$record_sh" ] || { echo "run.sh: $record_sh is missing" >&2; exit 2; }
 case "$jobs" in '' | *[!0-9]* | 0) echo "run.sh: JOBS must be a whole number >= 1" >&2; exit 2 ;; esac
-sample_s="${FUZZ_CHILD_SAMPLE_S:-5}"
+sample_s="${FUZZ_CHILD_SAMPLE_S-5}"
 # No leading 0 ("00" would make `sleep 00`, no pause), and at most 60 (the gap cap below is 2 x it).
 case "$sample_s" in
   '' | *[!0-9]* | 0*) echo "run.sh: FUZZ_CHILD_SAMPLE_S must be a whole number 1..60" >&2; exit 2 ;;
@@ -128,7 +133,19 @@ mkdir -p "$out"
 echo "run.sh: $minutes min, $jobs jobs, tag $tag, ep9 $(sha256sum "$ep9" | cut -c1-16)"
 echo "run.sh: target $target, build ${build:-unknown}, preset ${preset:-unknown} (setting ${EP9_REPRL_PRESET-default})"
 echo "run.sh: campaign $campaign, commit $src_commit, dirty $src_dirty, counted $counted"
-start=$(date +%s)
+# The run clock: whole seconds since boot (not stepped by NTP), else the epoch seconds (macOS).
+# The source is chosen once; a bad read gives no time (no sample; at the end, no elapsed time).
+clock_file="${FUZZ_CLOCK_FILE:-/proc/uptime}"
+[ -r "$clock_file" ] || clock_file=""
+clock() {
+  [ -n "$clock_file" ] || { date +%s; return; }
+  local u=""
+  read -r u _ < "$clock_file"
+  u="${u%%.*}"
+  case "$u" in '' | *[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$u"
+}
+start=$(clock) || { echo "run.sh: cannot read the clock $clock_file" >&2; exit 2; }
 # The REPRL children seen: Fuzzilli spawns one `$ep9 --reprl` child per job. A sampler counts
 # them every $sample_s s while FuzzilliCli runs (numbers only). It stops at the stop file, or
 # when this shell is gone.
@@ -137,7 +154,7 @@ kids_pat="^$(printf '%s' "$ep9" | sed 's/[][\\.*^$+?(){}|]/\\&/g') --reprl"
 (
   while [ ! -e "$out/.children.stop" ] && kill -0 "$$" 2> /dev/null; do
     k="$(pgrep -c -f "$kids_pat" 2> /dev/null)"
-    printf '%s %s\n' "$(date +%s)" "${k:-0}" >> "$out/children.tsv"
+    t="$(clock)" && printf '%s %s\n' "$t" "${k:-0}" >> "$out/children.tsv"
     sleep "$sample_s"
   done
 ) > /dev/null 2>&1 &
@@ -147,7 +164,8 @@ timeout --signal=INT --kill-after=60 "$((minutes * 60 + 300))" \
   "$fuzzilli" --profile=ep9 --jobs="$jobs" --maxRuntime="${minutes}m" --tag="$tag" \
   --storagePath="$out/storage" "$ep9" > "$out/fuzzilli.log" 2>&1
 rc=$?
-secs=$(($(date +%s) - start))
+end=$(clock) || end=$start
+secs=$((end - start))
 touch "$out/.children.stop"
 kill "$sampler" 2> /dev/null
 wait "$sampler" 2> /dev/null

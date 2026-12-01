@@ -132,7 +132,7 @@ line, written by `scripts/record.sh`:
 | `target` | the cargo-fuzz target | `reprl`, or `reprl-jitless` for the jitless ep9 |
 | `commit` | the checked-out HEAD | `/opt/ep9/SOURCE` (the image build arg `EP9_SOURCE_COMMIT`), else `unknown` |
 | `dirty` | `git status --porcelain --untracked-files=no` before the build or after the run is not empty | the build arg `EP9_SOURCE_DIRTY`; **no field** when unknown |
-| `cpu_hours` | the measured run seconds x `-fork` workers / 3600 | the child-seconds / 3600: the sum over the samples (every `FUZZ_CHILD_SAMPLE_S` s, 1..60, default 5) of the REPRL children seen (at most `JOBS`) x the sample interval (at most 2 intervals: a longer gap is cut and prints a WARN line) |
+| `cpu_hours` | the measured run seconds x `-fork` workers / 3600 | the child-seconds / 3600: the sum over the samples (every `FUZZ_CHILD_SAMPLE_S` s, 1..60, default 5) of the REPRL children seen (at most `JOBS`) x the sample interval (at most 2 intervals: a longer gap is cut and prints a WARN line); the start, the samples and the end read one clock (`/proc/uptime` on Linux, not stepped by NTP), so the child-seconds stay at most `seconds` x `JOBS` |
 | `counted` | the dispatch input `counted` (default false) | `COUNTED` (default false) |
 | `crashes` | `[{id, state: "open"}]`, id = the crash file SHA-256 | id = the SHA-256 of the triage key (`infra/fuzz/triage.sh --ids`) |
 | `binary_sha256` | the target binary | the ep9 that ran (`/opt/ep9/bin/ep9` or `ep9-jitless`) |
