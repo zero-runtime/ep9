@@ -252,6 +252,31 @@ fn bad_arguments_and_a_missing_config() {
     assert_eq!(o.status.code(), Some(1));
 }
 
+/// Codex r1 finding 7: `--stats` that names the `--out` file is refused before any write (exit
+/// 1, no file); before the fix the stats JSON replaced the `.ep9h` file and the run exited 0.
+#[test]
+fn stats_and_out_on_one_file_write_nothing() {
+    let dir = scratch("stats-out");
+    let p = fixture_copy(&dir);
+    let pp = p.to_str().unwrap();
+    for (out, stats) in [("x.ep9h", "x.ep9h"), ("x.ep9h", "./x.ep9h")] {
+        let o = run(&dir, &[pp, "--out", out, "--stats", stats]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(1), "{out} {stats}: {err}");
+        assert!(err.contains("name one file; nothing is written"), "{err}");
+        assert!(!dir.join("x.ep9h").exists(), "{out} {stats}");
+    }
+    // Two files: both are written.
+    let o = run(&dir, &[pp, "--out", "x.ep9h", "--stats", "x.json"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    hints(&std::fs::read(dir.join("x.ep9h")).unwrap());
+    assert!(
+        std::fs::read_to_string(dir.join("x.json"))
+            .unwrap()
+            .starts_with("{\"tsrs\":")
+    );
+}
+
 #[test]
 fn out_never_replaces_an_input() {
     let dir = scratch("out-input");
