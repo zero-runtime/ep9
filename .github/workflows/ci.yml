@@ -725,13 +725,9 @@ jobs:
       # H15: tail handlers end in tail jumps, handler args <= 4, and every expansion has 290 handlers =
       # ep9_vm::internals::THREADED_HANDLERS (opcodes + cold blocks + 3). Change the number when an opcode or a cold block is
       # added. No --match-loop gate for ep9_vm: its match loop is the debug expansion, and its release shape is a report (H15 ADR, Rules).
-      # Car 3 read head (M17-P2 CI3; car 3 design 2.3): the 6 K side expansions sibM, icsM (4 fast + 2 _cold each), sibN, icsN, sibMN, icsMN (4 fast each) are not THREADED_HANDLERS tables, and --expect is one count for every expansion. So this step reads the expansion lines of the check: 290 in sib and ics, the side counts, and no other expansion. A merge head has no side set and runs --expect 290 again.
+      # Car 3 read head (M17-P2 CI3; car 3 design 2.3): the 6 K side expansions sibM, icsM (4 fast + 2 _cold each), sibN, icsN, sibMN, icsMN (4 fast each) are not THREADED_HANDLERS tables, and --expect is one count for every expansion, so their 6 count lines fail it. k-side-expect.sh reads the output: it passes only when sib and ics have 290, the 6 side expansions have their counts, and every FAIL line is one of those 6 count lines. A merge head has no side set: --expect 290 passes alone.
       - name: ep9_vm handlers
-        run: |
-          cargo xtask disasm-check --manifest-path crates/ep9_vm/Cargo.toml -p ep9_vm | tee "$RUNNER_TEMP/ep9-vm-handlers.txt"
-          want="ics=290 icsM=6 icsMN=4 icsN=4 sib=290 sibM=6 sibMN=4 sibN=4"
-          got=$(sed -n 's/^   expansion \([A-Za-z0-9]*\): \([0-9]*\) handlers .*/\1=\2/p' "$RUNNER_TEMP/ep9-vm-handlers.txt" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
-          [ "$got" = "$want" ] || { echo "FAIL the handler count per expansion: want '$want', got '$got'"; exit 1; }
+        run: cargo xtask disasm-check --manifest-path crates/ep9_vm/Cargo.toml -p ep9_vm --expect 290 > "$RUNNER_TEMP/ep9-vm-handlers.txt" 2>&1 || rc=$?; cat "$RUNNER_TEMP/ep9-vm-handlers.txt"; bash .github/scripts/k-side-expect.sh "$RUNNER_TEMP/ep9-vm-handlers.txt" "${rc:-0}"
       - name: ep9_vm handler frames # plan rule 81, docs/plan/10-quality.md 2026-11-16 note: its own check; a change that is meant updates the golden (--bless) in the same PR
         if: ${{ !cancelled() }}
         run: cargo xtask disasm-check --manifest-path crates/ep9_vm/Cargo.toml -p ep9_vm --frames crates/ep9_vm/tests/golden/handler-frames.${{ matrix.name }}.txt
