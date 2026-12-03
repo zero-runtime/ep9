@@ -49,22 +49,28 @@ hint_ts_gen_check() {
 # fails on:
 #   - a file or symlink in a node_modules of the checkout that git does not track (untracked or
 #     ignored: fork_attest stages with `git add -A`, which skips ignored files);
-#   - a node_modules (also a symlink) in ROOT/third_party or any dir above it, up to /, and in
-#     ROOT/third_party/hint-types: both on the path as given and on the physical path of the
-#     checkout and of hint-types/GROUP (pwd -P; a third_party dir can be a symlink).
+#   - a node_modules (also a symlink) in ROOT/third_party or any dir above it, up to /, in
+#     ROOT/third_party/hint-types, and in the group dir ROOT/tools/hint-set/groups/GROUP (its
+#     tsconfig.json dir) or any dir above it: both on the path as given and on the physical path
+#     of the checkout, of hint-types/GROUP and of the group dir (pwd -P; a dir can be a symlink).
+#     A tsconfig without typeRoots (vscode-base-editor) reads node_modules/@types in its own dir
+#     and in every dir above it (tsrs compileroptions.rs:313-334).
 # Prints one line and returns 0 when none is found; else returns 1 and names each on stderr.
 # It reads only; it adds a refusal before any count and changes no count.
 hint_nm_check() {
   local root=$1 pin=$2 g=$3 co=$1/third_party/$2 ty=$1/third_party/hint-types/$3 bad=0 f d s hits=
+  local gd=$1/tools/hint-set/groups/$3
   [ -d "$co" ] || { echo "hint-set: no $co" >&2; return 1; }
   f="$(git -C "$co" ls-files -o -- ':(glob)**/node_modules' ':(glob)**/node_modules/**')" || return 1
   if [ -n "$f" ]; then
     printf 'hint-set: third_party/%s: not in the pin, in a node_modules: %s\n' "$pin" "$f" >&2
     bad=1
   fi
-  # the parent dir of each start: the lexical one and the physical one
+  # the parent dir of the checkout and of hint-types/GROUP, and the group dir itself: the lexical
+  # one and the physical one
   for s in "$root/third_party" "$(dirname "$(cd "$co" && pwd -P)")" "$root/third_party/hint-types" \
-    "$([ -d "$ty" ] && dirname "$(cd "$ty" && pwd -P)")"; do
+    "$([ -d "$ty" ] && dirname "$(cd "$ty" && pwd -P)")" \
+    "$gd" "$([ -d "$gd" ] && cd "$gd" && pwd -P)"; do
     d=$s
     while [ -n "$d" ]; do
       if [ -e "$d/node_modules" ] || [ -L "$d/node_modules" ]; then
@@ -76,7 +82,7 @@ hint_nm_check() {
   done
   if [ -n "$hits" ]; then
     printf '%s' "$hits" | LC_ALL=C sort -u | while IFS= read -r f; do
-      echo "hint-set: $f is on the module path of third_party/$pin and not pinned" >&2
+      echo "hint-set: $f is on a module path of $g (third_party/$pin) and not pinned" >&2
     done
     bad=1
   fi

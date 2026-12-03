@@ -13,7 +13,8 @@
 #   packages are the ones the last sync extracted (types_stamp, scripts/hint-set-lib.sh), and
 #   for hint-typescript that the generated input has its pinned sha256 (hint_ts_gen_check).
 #   Then that no node_modules outside the pinned trees is on a module path (hint_nm_check:
-#   none untracked in the checkout, none in third_party or above; Codex r2 finding 1).
+#   none untracked in the checkout, none in third_party, the group dir or above; Codex r2
+#   finding 1).
 # - `fixture` runs tools/hint-set/fixture (an end-to-end test of the tool and of the key map,
 #   DL A1H-D4-DEFS fix F1): it fails unless the drops are exactly the planned ones (src/b.ts has a
 #   type error; src/c.ts is not in the table) and every core value node of src/a.ts and
