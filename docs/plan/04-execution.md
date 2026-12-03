@@ -143,7 +143,7 @@ call f --> dispatch slot[f] = { kind, entry }        kind: interp | baseline | o
 
 - **Encoder.** `ep9_masm` on dynasmrt 5.1.0 for x64 and arm64. Own encoders come later: dynasm-rs has one maintainer and covers arm64 only up to ARMv8.4 [R06].
 - **Executable memory** [R06][R09]:
-  - macOS: `MAP_JIT`, `pthread_jit_write_protect_np`, `sys_icache_invalidate` (verified; a toggle pair costs about 23 ns). [2026-12-03, T1-INFRA lane (L3), the H28 and H07 rewrite rows of 2026-12-03 (route T1-MACOS-WX-AMEND), in the line so no line moves: `MAP_JIT` only on a host with per-thread `MAP_JIT` W^X (`pthread_jit_write_protect_supported_np()`); on a host without it (D: the GitHub macos-15 arm64 runner, a macOS VM) a plain code range and `mprotect` RW <-> RX, as on Linux]
+  - macOS: `MAP_JIT`, `pthread_jit_write_protect_np`, `sys_icache_invalidate` (verified; a toggle pair costs about 23 ns). [2026-12-03, T1-INFRA lane (L3), the H28 and H07 rewrite rows of 2026-12-03 (route T1-MACOS-WX-AMEND), in the line so no line moves: `MAP_JIT` only on a host with per-thread `MAP_JIT` W^X (`pthread_jit_write_protect_supported_np()`); on a host without it (D: the GitHub macos-15 arm64 worker of CI run 46679086616, a macOS VM; G: other workers of that image) a plain code range and `mprotect` RW <-> RX, as on Linux]
   - Linux: dual mapping or mprotect.
   - Windows: VirtualAlloc plus `RtlAddGrowableFunctionTable` for unwind info.
 - **Code range (H7).** One reservation holds JIT code and mmapped units. arm64 direct calls reach 128 MiB, and Apple M1 never predicts targets beyond 4 GiB [R11].
