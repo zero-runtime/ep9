@@ -252,8 +252,11 @@ fn count_probe() {
 //  +------------------------------------+------------------------------------+  these (out of line)
 //
 //  index  = h & 2047, h = (a ^ a >> 11) + (b ^ b >> 11), a = ShapeId >> 3, b = (name as u32) >> 3
-//  victim = (g ^ g >> 10) & 1023, g = h >> 11
-//  (no multiply; the census picks A1 = `as`, A2 = class P3 of car 3 step A, census2.py form)
+//  victim = (x ^ x >> 10 ^ x >> 20) & 1023, x = a ^ rotl(b, 11)
+//  (no multiply; the census picks A1 = `as`, A2 = class P3 of car 3 step A. The victim index is
+//  not from h: two cases in one primary entry have the same low 11 bits of h, and on the built
+//  code the bits of h above them take few values, so most cases that an insert moved to the
+//  victim table lost their slot there at once: ep9-arm64 octane-typescript, ic-stats)
 //
 // The op picks the region (a constant in each handler) and stays in the key, so a Store entry
 // never answers a Define. Every entry of both regions is emptied at every GC (H16 safety rule).
@@ -432,12 +435,14 @@ pub(crate) fn index_lean(id: u32, name: u64) -> usize {
     (lean_hash(id, name) & (LEAN_ENTRIES as u32 - 1)) as usize
 }
 
-/// The victim index of (ShapeId `id`, `name`) in its region (below [`VICTIM_ENTRIES`]): the
-/// bits of the hash above the primary index, folded once.
+/// The victim index of (ShapeId `id`, `name`) in its region (below [`VICTIM_ENTRIES`]): another
+/// mix of the 2 inputs than [`lean_hash`] (a xor of the ShapeId and the rotated name, folded
+/// twice), so the cases of one primary entry spread over the victim table. Only the runtime
+/// probe and the insert compute it (out of line).
 #[inline(always)]
 fn victim_index(id: u32, name: u64) -> usize {
-    let g = lean_hash(id, name) >> LEAN_BITS;
-    ((g ^ (g >> VICTIM_BITS)) & (VICTIM_ENTRIES as u32 - 1)) as usize
+    let x = (id >> 3) ^ ((name as u32) >> 3).rotate_left(11);
+    ((x ^ (x >> VICTIM_BITS) ^ (x >> (2 * VICTIM_BITS))) & (VICTIM_ENTRIES as u32 - 1)) as usize
 }
 
 /// The lean form of [`probe_at`] (the V forms with bit 0 of `ic::mega_fast_k` and
