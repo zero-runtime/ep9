@@ -385,9 +385,21 @@ export const CHECKS = {
   DEPS(input) {
     const tables = parseToml(input.rtToml);
     const errs = [];
+    // A dependency table by its header (quotes removed: ["dev-dependencies"]) or by the full
+    // dotted path of an entry: a top-level `dev-dependencies = { .. }` or
+    // `dev-dependencies.x = ".."`, or `dependencies = { .. }` under [target.'cfg(..)'].
+    const depPath = /(^|\.)((dev|build)[-_])?dependencies(\.|$)/;
+    const unquote = (s) => s.replace(/["']/g, '');
     for (const t of tables) {
-      if (/(^|\.)((dev|build)-)?dependencies(\.|$)/.test(t.name) && t.name !== 'dependencies') {
+      const name = unquote(t.name);
+      if (depPath.test(name) && name !== 'dependencies') {
         errs.push(`[${t.name}] (only [dependencies] path entries)`);
+        continue;
+      }
+      if (name === 'dependencies') continue;
+      for (const k of t.entries.keys()) {
+        const path = [name, unquote(k)].filter(Boolean).join('.');
+        if (depPath.test(path)) errs.push(`${path} (only [dependencies] path entries)`);
       }
     }
     const deps = table(tables, 'dependencies');
@@ -507,6 +519,7 @@ function mutate(input, field, f) {
 }
 
 const add = (code) => (t) => `${t}\n${code}\n`;
+const pre = (code) => (t) => `${code}\n${t}`;
 const sub = (a, b) => (t) => t.replace(a, b);
 
 /** [check, field, change, what] for each mutant: the check must fail on it. */
@@ -519,6 +532,9 @@ const MUTANTS = [
   ['DEPS', 'rtToml', sub('\n[features]', '\nserde = "1"\n\n[features]'), 'a registry dependency'],
   ['DEPS', 'rtToml', sub('ep9_vm = { path = "../ep9_vm" }', 'ep9_vm = { path = "../ep9_vm", features = ["jit"] }'), 'a feature list'],
   ['DEPS', 'rtToml', add('[dev-dependencies]\ntempfile = "3"'), 'a dev-dependency'],
+  ['DEPS', 'rtToml', pre('dev-dependencies = { tempfile = "3" }'), 'a top-level inline dev-dependency'],
+  ['DEPS', 'rtToml', add("[target.'cfg(unix)']\ndependencies = { tempfile = \"3\" }"), 'an inline target dependency'],
+  ['DEPS', 'rtToml', add('["dev-dependencies"]\ntempfile = "3"'), 'a quoted dev-dependency header'],
   ['EXCLUDE', 'rootToml', sub(/,\s*"crates\/ep9_rt"/, ''), 'no exclude entry'],
   ['FORBID', `${RT}/src/bin/ep9rt.rs`, sub('#![forbid(unsafe_code)]', ''), 'no forbid in the bin'],
   ['FORBID', `${RT}/src/keep.rs`, add('fn f() { unsafe {} }'), 'an unsafe block'],
