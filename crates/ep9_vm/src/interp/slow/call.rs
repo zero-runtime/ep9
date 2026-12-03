@@ -1247,10 +1247,11 @@ fn construct_native_cold(
 
 /// The call at `pc` of an unprefixed `CallProperty0`, `CallProperty1` or `CallProperty2`
 /// (`N` its argument count) from the cold body of its handler: a host callee runs as
-/// [`host_entry`] runs it; every other call takes [`call()`], with `acc` (the accumulator of the
-/// cold body, as before). `this` is the receiver, which the cold body read already (its
-/// register is operand 1). Gives the result and sets `cx.out_fp`/`cx.out_pc` as [`call()`]
-/// does.
+/// [`host_entry`] runs it (for `N` = 1, a call of the builtin `charCodeAt` meets its arm first:
+/// the block comment at the file end); every other call takes [`call()`], with `acc` (the
+/// accumulator of the cold body, as before). `this` is the receiver, which the cold body read
+/// already (its register is operand 1). Gives the result and sets `cx.out_fp`/`cx.out_pc` as
+/// [`call()`] does.
 ///
 /// # Safety
 /// `pc` is the `CallProperty<N>` instruction (or its `Wide`/`ExtraWide` prefix) of verified
@@ -1273,6 +1274,11 @@ pub(crate) unsafe fn call_property<const N: u32>(
     let op = O::CallProperty0 as u8 + N as u8;
     // SAFETY: caller contract: `pc` is a byte of verified code.
     if unsafe { *pc } != op || cx.budget <= 0 {
+        #[cfg(feature = "ic-stats")]
+        if N == 1 {
+            // SAFETY: caller contract.
+            unsafe { char_code_poll_count(fp, pc) };
+        }
         return call(cx, fp, pc, acc);
     }
     // SAFETY: operand `i` of the unprefixed instruction (`i` < 3 + N); the verifier checked
@@ -1289,6 +1295,21 @@ pub(crate) unsafe fn call_property<const N: u32>(
     let Some(h) = fi.host else {
         return call(cx, fp, pc, acc);
     };
+    // The `charCodeAt` arm (M15-P1 CHARCODE; SET-16 car 2 C', the block comment at the file
+    // end): after the host test (seam rule R-A). Another host callee pays one compare of `h`;
+    // only a call of the builtin runs the arm. A decline changes no state.
+    if N == 1 && is_char_code_at(h) && char_code_arm_on() {
+        // SAFETY: caller contract with `N` = 1, and the tests above held: `pc` is an unprefixed
+        // `CallProperty1` with no poll due, and `fi` is the FunctionInfo of its callee.
+        let arm = unsafe { char_code_arm(cx, fp, pc, this, fi) };
+        if let Some(v) = arm {
+            return v;
+        }
+    }
+    #[cfg(feature = "ic-stats")]
+    if N == 1 {
+        char_code_seam_count(h);
+    }
     // A FUNCTION receiver: `forward` may push the frame of `this` (`apply`, `call`). On
     // x86-64 (not spike-native) the cold body sent such a call to `call_receiver_cold`
     // before this call (`interp/ops.rs` `call_property_cold`), so a debug test is enough.
@@ -1351,3 +1372,198 @@ const _: () = {
         n += 1;
     }
 };
+
+// ---- the charCodeAt arm of CallProperty1 (M15-P1 CHARCODE; SET-16 car 2, C') ----------------
+//
+// For `N` = 1, `call_property` answers `s.charCodeAt(i)` with no host call, as V8's
+// `StringPrototypeCharCodeAt` and JSC's `charCodeAtThunkGenerator` do. The arm is inline in
+// `call_property::<1>`, after the host test of the base body (seam rule R-A):
+//
+// ```text
+// call_property::<1>
+//   1 unprefixed CallProperty1, budget > 0                     else --> call (base)
+//   2 the callee is a FUNCTION with a host function h            else --> call (base)
+//   ── the seam: h is abi::strings::char_code_at (the builtin itself, under any name; not its
+//      name); a test can turn the arm off on its thread (char_code_arm_on)
+//        another h: one compare --> the base steps below the seam
+//   3 the human fast paths of the isolate are on
+//   4 the argument is an int32
+//   5 the receiver is a SEQ string or a flattened CONS of a SEQ part (inline), or SLICED, THIN
+//     (char_code_other, out of line)
+//   6 index < length (one unsigned compare: a negative index fails too)
+//   7 the 2 stack tests of the host call (call::host_call_fits; redesign D-11)
+//     --> acc = int32(code unit), out_fp/out_pc   (no enter, no host frame, no realm switch)
+//   a test of 3-7 fails --> the base steps below the seam, with no state changed
+// ```
+//
+// The arm reads registers and string cells and writes the accumulator: no GC point, no throw,
+// no call out, no feedback, no budget unit (a host call takes none, H23). So it needs none of
+// the steps of the host call but its 2 stack tests: `enter` (only a GC point or a throw reads
+// the saved offset), the host frame and the realm switch (the arm makes no object and throws
+// nothing). Test 7 keeps the behaviour of the base at the stack limits (D-11): where the base
+// throws a RangeError at the call (the native stack or the VM stack is full), the arm declines
+// and the base throws it. A rope (a CONS that is not flattened), an index that is not an int32
+// in range, and every other receiver take the builtin, which gives NaN, flattens the rope, or
+// runs the spec steps (ToString, ToIntegerOrInfinity). A changed `String.prototype.charCodeAt`
+// is another callee: the seam test fails. The functions below are at the end of the file, so
+// the cited lines keep their places.
+
+/// The `charCodeAt` arm (the block comment above): tests 3 to 7, then the code unit. `None`
+/// when a test fails: the caller runs the base steps, with no state changed.
+///
+/// # Safety
+/// As `call_property` with `N` = 1, and tests 1 and 2 hold: `pc` is an unprefixed
+/// `CallProperty1` with no poll due (`cx.budget` > 0), and `fi` is the FunctionInfo of its
+/// callee, which holds [`crate::abi::strings::char_code_at`].
+#[inline(always)]
+unsafe fn char_code_arm(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    this: u64,
+    fi: &FunctionInfo,
+) -> Option<u64> {
+    use crate::frame::int32_of;
+    use crate::interp::dsl::R;
+    use crate::string::{self, SeqRead};
+    use ep9_value::encoding::NUMBER_TAG;
+
+    // Test 3: the human fast paths of the isolate (FASTDIFF).
+    if !call::human_fast_paths(cx.rt()) {
+        crate::abi::strings::char_code_count!(Off);
+        return None;
+    }
+    // Test 4: an int32 index. As a u32, a negative index is at or above 2^31, which is above
+    // every length (`MAX_STRING_LENGTH` < 2^29), so test 6 is one unsigned compare.
+    // SAFETY: operand 2 (the argument register) of the unprefixed instruction, a register of
+    // the live frame `fp` (caller contract).
+    let a0 = unsafe { *fp.offset(R::from_operand(i32::from(*pc.add(3) as i8)).0) };
+    if a0 & NUMBER_TAG != NUMBER_TAG {
+        crate::abi::strings::char_code_count!(Index);
+        return None;
+    }
+    let i = int32_of(a0) as u32;
+    // Tests 5 and 6: a flat string receiver (one kind read) and `i` < its length. SEQ and a
+    // flattened CONS of a SEQ part inline; SLICED and THIN out of line; a rope, the reserved
+    // kinds 6-7 and every other value take the base steps.
+    let unit = match string::seq_read(this, i) {
+        SeqRead::Unit(u) => u,
+        SeqRead::Other => match char_code_other(this, i) {
+            Some(u) => u,
+            None => {
+                crate::abi::strings::char_code_count!(Index);
+                return None;
+            }
+        },
+        SeqRead::Rope => {
+            crate::abi::strings::char_code_count!(Rope);
+            return None;
+        }
+        SeqRead::Range => {
+            crate::abi::strings::char_code_count!(Index);
+            return None;
+        }
+        SeqRead::NotString => {
+            crate::abi::strings::char_code_count!(NotString);
+            return None;
+        }
+    };
+    // Test 7 (redesign D-11): the 2 stack tests of the host call, last. Where the base would
+    // throw a RangeError at this call, the base runs and throws it.
+    if !call::host_call_fits(cx, fp, fi, 1) {
+        crate::abi::strings::char_code_count!(Stack);
+        return None;
+    }
+    Some(char_code_taken(cx, fp, pc, unit))
+}
+
+/// The end of a call that the arm took: the counters, then the result and the next pc.
+#[inline(always)]
+fn char_code_taken(cx: &mut Cx, fp: *mut u64, pc: *const u8, unit: u16) -> u64 {
+    use ep9_bytecode::{Opcode as O, OperandScale};
+    #[cfg(test)]
+    call::CHAR_CODE_ARM_HITS.with(|h| h.set(h.get() + 1));
+    call::fast_hit!(9);
+    crate::abi::strings::char_code_count!(Arm);
+    cx.out_fp = fp;
+    cx.out_pc = pc.wrapping_add(O::CallProperty0.info().size(OperandScale::Single) + 1);
+    crate::frame::int32_bits(i32::from(unit))
+}
+
+/// The SLICED and THIN receivers of the arm (and a flattened CONS whose first part is not
+/// SEQ): code unit `i` by `string::flat_unit_at`, or `None` at and above the length. Out of
+/// line: these are rare (0.76% of the TS calls). `this` is a string of one of those kinds
+/// (`string::seq_read` gave `Other`).
+#[inline(never)]
+fn char_code_other(this: u64, i: u32) -> Option<u16> {
+    crate::string::flat_unit_at(this, i as usize)
+}
+
+/// Is the host function `h` the builtin `String.prototype.charCodeAt` (`BuiltinId` 6.2), the
+/// host function `abi::strings::char_code_at`? The seam reads `h` from the callee's
+/// FunctionInfo, so this holds under any name and in any realm (one FunctionInfo per isolate),
+/// and is false for another host function (also one named "charCodeAt"). The function is not
+/// generic and never inlined, so it has one address, and the compare reads equal only for it.
+/// Not a GC point.
+#[inline(always)]
+fn is_char_code_at(h: crate::host::HostFn) -> bool {
+    core::ptr::fn_addr_eq(h, crate::abi::strings::char_code_at as crate::host::HostFn)
+}
+
+/// The `other=` and `off=` counts of the `ic-stats` line (`abi::strings` `char_code_stats`) at
+/// the seam of `call_property::<1>`: a host callee that is not the builtin (`other=`), or the
+/// builtin with the arm off by a test (`off=`). Only the count build has this code; it changes
+/// no state.
+#[cfg(feature = "ic-stats")]
+#[cold]
+#[inline(never)]
+fn char_code_seam_count(h: crate::host::HostFn) {
+    if !is_char_code_at(h) {
+        crate::abi::strings::char_code_count!(Other);
+    } else if !char_code_arm_on() {
+        crate::abi::strings::char_code_count!(Off);
+    }
+}
+
+/// The arm is on in every build that is not a test.
+#[cfg(not(test))]
+#[inline(always)]
+const fn char_code_arm_on() -> bool {
+    true
+}
+
+/// A test can turn the arm off on its thread (`call::CHAR_CODE_ARM_OFF`), to compare the arm
+/// with the base steps in one process.
+#[cfg(test)]
+#[inline(always)]
+fn char_code_arm_on() -> bool {
+    !call::CHAR_CODE_ARM_OFF.get()
+}
+
+/// The `poll=` count of the `ic-stats` line (`abi::strings` `char_code_stats`): a call of the
+/// builtin that test 1 of `call_property::<1>` sent to `call` because a poll is due. Only the
+/// count build has this code: it reads the callee register after test 1 failed, and changes no
+/// state.
+///
+/// # Safety
+/// As `call_property` with `N` = 1.
+#[cfg(feature = "ic-stats")]
+#[cold]
+#[inline(never)]
+unsafe fn char_code_poll_count(fp: *mut u64, pc: *const u8) {
+    use crate::interp::dsl::R;
+    use ep9_bytecode::Opcode as O;
+    // SAFETY: caller contract: `pc` is a byte of verified code.
+    if unsafe { *pc } != O::CallProperty1 as u8 {
+        return;
+    }
+    // SAFETY: operand 0 of the unprefixed instruction, a register of the live frame `fp`.
+    let callee = unsafe { *fp.offset(R::from_operand(i32::from(*pc.add(1) as i8)).0) };
+    if object::is_function(callee)
+        && object::function_info(callee)
+            .host
+            .is_some_and(is_char_code_at)
+    {
+        crate::abi::strings::char_code_count!(Poll);
+    }
+}

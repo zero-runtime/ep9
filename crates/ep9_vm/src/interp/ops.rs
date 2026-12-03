@@ -123,7 +123,7 @@ fn number(b: u64) -> Option<f64> {
 
 /// ToBoolean for the values that need no cell access.
 #[inline(always)]
-fn fast_truthy(v: u64) -> Option<bool> {
+pub(crate) fn fast_truthy(v: u64) -> Option<bool> {
     // Bit `k` of FALSY is set when the immediate `k` is false, undefined or null. A bit test
     // instead of a `match`: LLVM makes no jump table, so the handler has no data in its code.
     const FALSY: u64 = (1 << FALSE) | (1 << UNDEFINED) | (1 << NULL);
@@ -1393,7 +1393,7 @@ op!(ToBooleanLogicalNot(st) {
         None => Flow::Cold,
     }
 } cold {
-    st.acc = boolean(!slow::to_boolean(st.acc));
+    st.acc = boolean(!to_bool_cold(st.acc));
     Done::Next
 });
 // The accumulator is a boolean (BytecodeGen contract, as in V8).
@@ -1616,7 +1616,7 @@ op!(ToBoolean(st) {
         None => Flow::Cold,
     }
 } cold {
-    st.acc = boolean(slow::to_boolean(st.acc));
+    st.acc = boolean(to_bool_cold(st.acc));
     Done::Next
 });
 
@@ -1806,14 +1806,14 @@ op!(JumpIfToBooleanTrue(st, target: Fwd) {
         Some(false) => Flow::Next,
         None => Flow::Cold,
     }
-} cold { jump_if(st, slow::to_boolean(st.acc), target) });
+} cold { jump_if(st, to_bool_cold(st.acc), target) });
 op!(JumpIfToBooleanFalse(st, target: Fwd) {
     match fast_truthy(st.acc) {
         Some(false) => Flow::Jump(st.fwd(target)),
         Some(true) => Flow::Next,
         None => Flow::Cold,
     }
-} cold { jump_if(st, !slow::to_boolean(st.acc), target) });
+} cold { jump_if(st, !to_bool_cold(st.acc), target) });
 op!(JumpIfNull(st, target: Fwd) { jump_if(st, st.acc == NULL, target) });
 op!(JumpIfNotNull(st, target: Fwd) { jump_if(st, st.acc != NULL, target) });
 op!(JumpIfUndefined(st, target: Fwd) { jump_if(st, st.acc == UNDEFINED, target) });
@@ -3397,6 +3397,109 @@ mod star_dst_branch_form {
             assert_eq!(want, R::of_out_operand(i32::from(b as i8)));
             let wide = pc.wrapping_add(LEN + 1);
             assert_eq!(star_dst_branch::<LEN>(pc, wide, decoded), decoded);
+        }
+    }
+}
+
+// ---- TO-BOOL' (SET-16 car 2, T'): the cell test of the ToBoolean cold bodies ----------------
+// At the file end: no line above moves (the `path:line` cites of docs/adr and docs/plan).
+
+/// The cold body of the 4 ToBoolean opcodes (`ToBoolean`, `ToBooleanLogicalNot`,
+/// `JumpIfToBooleanTrue`, `JumpIfToBooleanFalse`): ToBoolean of a value that [`fast_truthy`]
+/// did not answer (a double, a cell or the hole). Their fast bodies do not change, so the hot
+/// handler bytes are the bytes of the base (seam rule R-B).
+///
+/// T' (redesign r3 section 2.5): a cell whose kind is always true (a symbol or an object:
+/// `conv::cell_truth`) gives true with no call: one byte load (the kind byte), no write. Every
+/// other value (a double, a string, a BigInt, the hole) takes the `#[inline(never)]` call
+/// `slow::to_boolean`, as in the base; so does every value when a test turns the cell test
+/// off on its thread (`TO_BOOL_ARM_OFF`).
+/// The same function runs in each cold body: the cold handlers, the match loop and
+/// `step_cold::<S>` (`Wide` and `ExtraWide`).
+#[inline(always)]
+pub(crate) fn to_bool_cold(v: u64) -> bool {
+    use crate::conv::{CellTruth, cell_truth};
+    // The cell test is explicit: `cell_kind` gives 0 for a value that is not a cell, and
+    // class 0 is `Always`.
+    if kinds::is_cell_bits(v)
+        && cell_truth(kinds::cell_kind(v)) == CellTruth::Always
+        && to_bool_arm_on()
+    {
+        #[cfg(test)]
+        TO_BOOL_ARM_HITS.with(|n| n.set(n.get() + 1));
+        to_bool_stats::arm();
+        true
+    } else {
+        slow::to_boolean(v)
+    }
+}
+
+/// The T' cell test is on in every build that is not a test.
+#[cfg(not(test))]
+#[inline(always)]
+const fn to_bool_arm_on() -> bool {
+    true
+}
+
+/// A test can turn the T' cell test off on its thread (`TO_BOOL_ARM_OFF`), to compare it with
+/// the base call in one process.
+#[cfg(test)]
+#[inline(always)]
+fn to_bool_arm_on() -> bool {
+    !TO_BOOL_ARM_OFF.get()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the hits of the T' cell test of [`to_bool_cold`] on this thread (the
+    /// `tails::WIDE_RUNS` form).
+    pub(crate) static TO_BOOL_ARM_HITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// Tests: true turns the T' cell test of [`to_bool_cold`] off on this thread (every value
+    /// takes `slow::to_boolean`).
+    pub(crate) static TO_BOOL_ARM_OFF: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// The TO-BOOL counts of the route line (feature `ic-stats`; without it the functions are
+/// empty). Per thread; one line to stderr when the thread ends:
+/// `ep9 ic-stats: to-boolean slow=N arm=N` (`slow` = the calls of `slow::to_boolean`; `arm` =
+/// the hits of the T' cell test). The line of the route TO-BOOL: `arm` is the number of calls
+/// of `slow::to_boolean` that T' removes.
+pub(crate) mod to_bool_stats {
+    /// Counts one call of `slow::ops_misc::to_boolean`; gives `v` back.
+    #[inline(always)]
+    pub(crate) fn slow(v: u64) -> u64 {
+        #[cfg(feature = "ic-stats")]
+        imp::COUNTS.with(|c| c.slow.set(c.slow.get() + 1));
+        v
+    }
+
+    /// Counts one hit of the T' cell test.
+    #[inline(always)]
+    pub(crate) fn arm() {
+        #[cfg(feature = "ic-stats")]
+        imp::COUNTS.with(|c| c.arm.set(c.arm.get() + 1));
+    }
+
+    #[cfg(feature = "ic-stats")]
+    mod imp {
+        use core::cell::Cell;
+
+        pub(super) struct Counts {
+            pub(super) slow: Cell<u64>,
+            pub(super) arm: Cell<u64>,
+        }
+
+        impl Drop for Counts {
+            fn drop(&mut self) {
+                let (slow, arm) = (self.slow.get(), self.arm.get());
+                eprintln!("ep9 ic-stats: to-boolean slow={slow} arm={arm}");
+            }
+        }
+
+        std::thread_local! {
+            pub(super) static COUNTS: Counts = const {
+                Counts { slow: Cell::new(0), arm: Cell::new(0) }
+            };
         }
     }
 }

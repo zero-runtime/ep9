@@ -2035,7 +2035,7 @@ pub(crate) mod fast_hits {
     use core::cell::Cell;
 
     /// The Switch rows of the FASTDIFF inventory, in counter order.
-    pub const NAMES: [&str; 9] = [
+    pub const NAMES: [&str; 10] = [
         "host-entry",
         "forward-apply",
         "forward-call",
@@ -2045,6 +2045,7 @@ pub(crate) mod fast_hits {
         "host-call-property",
         "unit-search",
         "json-quote",
+        "charcode-arm",
     ];
 
     thread_local! {
@@ -2092,6 +2093,12 @@ thread_local! {
     /// The calls of [`HOST_ENTRY_HITS`] that `interp/slow/call.rs` `call_property` (the host call
     /// of `CallProperty0`-`2`) took on this thread.
     pub(crate) static HOST_PROPERTY_HITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// The calls that the `charCodeAt` arm of `interp/slow/call.rs` `call_property` answered on
+    /// this thread, with no host call (M15-P1 CHARCODE).
+    pub(crate) static CHAR_CODE_ARM_HITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// True turns the `charCodeAt` arm of `interp/slow/call.rs` `call_property` off on this
+    /// thread (the base steps take the call).
+    pub(crate) static CHAR_CODE_ARM_OFF: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
 /// The non-bytecode arm of [`call_bytecode`] (M7-P5 A2-RW, route MC-w30-2): a call from Rust
@@ -2201,6 +2208,8 @@ pub(crate) fn call_host_from_bytecode(
     let args = unsafe { Args::from_fp(fp) };
     // H20 R5: a host function runs in its own realm. Not a GC point.
     let saved_realm = realm::enter_realm_of(cx, f);
+    #[cfg(feature = "ic-stats")]
+    abi::strings::char_code_stats::host_run(h);
     let r = {
         let mut hcx = abi::Cx::new(cx);
         h(
@@ -2294,4 +2303,62 @@ unsafe fn fill_registers(fp: *mut u64, count: u32) {
     unsafe {
         fill_undefined(fp, top);
     }
+}
+
+// ---- the stack tests of a host call that a fast path answers (SET-16 car 2, C') -------------
+//
+// The `charCodeAt` arm of `interp/slow/call.rs` (`call_property::<1>`, M15-P1 CHARCODE) gives
+// the result of the builtin with no host call. Redesign D-11: its behaviour is the behaviour
+// of the base, so it takes a call only when the 2 stack tests of [`call_host_from_bytecode`]
+// hold for that call; else the base runs them and throws the RangeError at the call:
+//
+// ```text
+//  base: call_host_from_bytecode          the arm: host_call_fits (its last test)
+//    rt.native_stack_ok()                   host_native_stack_ok: sp > native_limit + SLACK
+//    push_frame: top <= cx.stack_limit      host_frame_fits: the same expression
+// ```
+//
+// The native test reads the stack pointer at another place in `call_property::<1>`: the
+// compiler can put the frame set-up of that function after the arm (shrink-wrapping), so the
+// stack pointer of the arm can be up to one frame of that function above the one of the base
+// test. With HOST_ARM_NATIVE_SLACK at least that frame, the arm takes a call only when the
+// base test holds too; near the limit the arm declines and the base runs its own test.
+
+/// The bytes that [`host_native_stack_ok`] keeps free above `Runtime::native_limit`: more than
+/// the native frame of `interp/slow/call.rs` `call_property::<1>` in every build (the block
+/// comment above). `isolate.rs` `native_margin` keeps at least 128 KiB below the limit.
+pub(crate) const HOST_ARM_NATIVE_SLACK: usize = 16 << 10;
+
+/// The 2 stack tests of [`call_host_from_bytecode`] for the call of the host function of `fi`
+/// with `argc` arguments from the live top frame `caller_fp` (the block comment above): true
+/// only when both hold there. Reads the stack pointer, the native limit, the VM stack limit
+/// and 2 fields of `fi`; changes no state.
+#[inline(always)]
+pub(crate) fn host_call_fits(cx: &Cx, caller_fp: *mut u64, fi: &FunctionInfo, argc: u32) -> bool {
+    host_native_stack_ok(cx.rt()) && host_frame_fits(cx.stack_limit, caller_fp, fi, argc)
+}
+
+/// The native stack test of [`call_host_from_bytecode`] (`Runtime::native_stack_ok`), with
+/// [`HOST_ARM_NATIVE_SLACK`] bytes more: true implies that test holds at any stack pointer up
+/// to that many bytes below this one.
+#[inline(always)]
+pub(crate) fn host_native_stack_ok(rt: &Runtime) -> bool {
+    ep9_platform::stack_pointer() > rt.native_limit + HOST_ARM_NATIVE_SLACK
+}
+
+/// The frame test of [`push_frame`] for the host frame of `fi` with `argc` arguments above the
+/// live top frame `caller_fp` (`base = frame_top(caller_fp)`, as in
+/// [`call_host_from_bytecode`]): true when that frame ends at or below `limit`. The same
+/// expression as `push_frame`, which does not change.
+#[inline(always)]
+pub(crate) fn host_frame_fits(
+    limit: *mut u64,
+    caller_fp: *mut u64,
+    fi: &FunctionInfo,
+    argc: u32,
+) -> bool {
+    let n = argc.max(fi.parameter_count) as usize;
+    let fp = frame_top(caller_fp).wrapping_add(n + 1 + HEADER);
+    let top = fp.wrapping_add(fi.register_count as usize);
+    top.addr() <= limit.addr()
 }
