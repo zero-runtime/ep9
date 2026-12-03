@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tools/*"]
 # Every directory that the member globs match needs a Cargo.toml, hidden directories included:
 # one without it makes every cargo command fail ("failed to load manifest for workspace member").
-# A tool that is not a Rust crate (a Python oracle, for example) goes into `exclude`.
+# A tool that is not a Rust crate (a Python oracle, tools/hint-set of H37 A1h) goes into `exclude`.
 # .github/scripts/dep-guards.sh check 0 enforces this.
 # Required (docs/plan/08-repo.md section 1):
 # - third_party: path deps under the root would become members, and oxc patch paths point there.
@@ -12,7 +12,7 @@ members = ["crates/*", "tools/*"]
 # - spikes: throwaway code, each spike has its own empty [workspace].
 # - tools/calprobe (a copy of this lock; the icu_calendar runtime probe, INTL-I1-D2, run at each
 #   icu_calendar bump) and tools/cldr-tables (the CLDR side tables, INTL-V2-D5): own [workspace].
-exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables", "crates/ep9_rt"]
+exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables", "crates/ep9_rt", "tools/hint-set"]
 
 [workspace.package]
 version = "0.0.0"

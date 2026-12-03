@@ -114,7 +114,22 @@ fn fixture_gives_the_header_and_the_file_table() {
             ("src/utf16.ts", false),
         ]
     );
-    assert!(h.records.is_empty() && h.classes.is_empty() && h.fields.is_empty());
+    // Records (step 5): bom.ts has no node of a core kind (`true` and a binding name); the
+    // UTF-16 file has one string literal, keyed by its UTF-8 offsets after the decode.
+    assert!(!h.records.is_empty());
+    let recs = |i: usize| {
+        let f = &h.files[i];
+        &h.records[f.first_record as usize..(f.first_record + f.record_count) as usize]
+    };
+    assert!(recs(1).is_empty(), "bom.ts: {:?}", recs(1));
+    let lit = UTF16_TEXT.find('"').unwrap() as u32;
+    let lit_end = UTF16_TEXT.rfind('"').unwrap() as u32 + 1;
+    assert_eq!(recs(3).len(), 1, "utf16.ts: {:?}", recs(3));
+    assert_eq!(
+        (recs(3)[0].start, recs(3)[0].end, recs(3)[0].kind),
+        (lit, lit_end, ep9_hints::NodeKind::StringLiteral)
+    );
+    assert_eq!(recs(3)[0].repr, ep9_hints::Repr::String);
 
     // The hash is of the decoded UTF-8 text after the BOM strip (H37-Q3).
     let raw = |name: &str| std::fs::read(p.join("src").join(name)).unwrap();
@@ -164,8 +179,9 @@ fn verify_reads_the_file_back() {
         text.starts_with("ok: schema 1 fact-schema 2 tsrs "),
         "{text}"
     );
+    // One class (Point of ok.ts): the receiver of `p.x` and `this.x`, the value of `new Point`.
     assert!(
-        text.contains("files 3 (type errors 1), classes 0, records 0"),
+        text.contains("files 3 (type errors 1), classes 1, records "),
         "{text}"
     );
     assert!(
@@ -234,6 +250,31 @@ fn bad_arguments_and_a_missing_config() {
     assert!(!dir.join("x.ep9h").exists());
     let o = run(&dir, &["--verify", "no-such-file.ep9h"]);
     assert_eq!(o.status.code(), Some(1));
+}
+
+/// Codex r1 finding 7: `--stats` that names the `--out` file is refused before any write (exit
+/// 1, no file); before the fix the stats JSON replaced the `.ep9h` file and the run exited 0.
+#[test]
+fn stats_and_out_on_one_file_write_nothing() {
+    let dir = scratch("stats-out");
+    let p = fixture_copy(&dir);
+    let pp = p.to_str().unwrap();
+    for (out, stats) in [("x.ep9h", "x.ep9h"), ("x.ep9h", "./x.ep9h")] {
+        let o = run(&dir, &[pp, "--out", out, "--stats", stats]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(1), "{out} {stats}: {err}");
+        assert!(err.contains("name one file; nothing is written"), "{err}");
+        assert!(!dir.join("x.ep9h").exists(), "{out} {stats}");
+    }
+    // Two files: both are written.
+    let o = run(&dir, &[pp, "--out", "x.ep9h", "--stats", "x.json"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    hints(&std::fs::read(dir.join("x.ep9h")).unwrap());
+    assert!(
+        std::fs::read_to_string(dir.join("x.json"))
+            .unwrap()
+            .starts_with("{\"tsrs\":")
+    );
 }
 
 #[test]

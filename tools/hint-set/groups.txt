@@ -1,0 +1,20 @@
+# The HINT-SET groups that the A1h join gate and the SP-HintPrecision tables read (H37 A1h items
+# 4 and 5; expectations/hint-set.txt; tools/hint-set/README.md).
+#
+# Columns: <id> <pin> <u> <e> <m> <real-app>
+#   pin       third_party/<pin>.commit; scripts/sync-hint-set.sh syncs it to third_party/<pin>
+#   u e m     the TS flags that the group config gives, read from it by hand (plan fix F10):
+#             useDefineForClassFields, experimentalDecorators, emitDecoratorMetadata (0 or 1).
+#             The gate reads the .ep9h file with these flags (Expect, S5), never with the flags
+#             of the file's own header, so a config that the checker reads another way drops the
+#             whole input (ts-flags) and the gate reads FAIL
+#   real-app  1: the group counts for the D18 off-ramp (05-aot.md section 5); typed AWFY does
+#             not (it is not in this table: no source, expectations/hint-set.txt)
+#
+# ts-compiler: src/tsconfig-base.json target es2020 (so no useDefineForClassFields), no decorators.
+# vscode-base-editor: groups/vscode-base-editor/tsconfig.json sets useDefineForClassFields false
+#   and experimentalDecorators true.
+# hono: tsconfig.base.json target ES2022 (so useDefineForClassFields), no decorators.
+ts-compiler          hint-typescript  0 0 0 1
+vscode-base-editor   hint-vscode      0 1 0 1
+hono                 hint-hono        1 0 0 1
