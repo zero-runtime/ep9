@@ -56,10 +56,6 @@ fn sha_body() -> Option<ep9_bytecode::sha256::BlockBody> {
 /// The arm bits: the process byte [`ARM`]. Readers: `interp::ops::cx_table` (once per isolate)
 /// and [`on`].
 #[cfg(not(test))]
-#[expect(
-    dead_code,
-    reason = "car 3: the R_K0 commit reads the bits in ops::cx_table"
-)]
 #[inline(always)]
 pub(crate) fn bits() -> u8 {
     ARM.load(Ordering::Relaxed)

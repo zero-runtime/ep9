@@ -3503,3 +3503,199 @@ pub(crate) mod to_bool_stats {
         }
     }
 }
+
+// ---- car 3 (the K set; its design sections 2.1, 3.5): the read-head handler sets ----------------
+// At the file end: no line above moves (the `path:line` cites of docs/adr and docs/plan).
+
+/// The dispatch table of a new `Cx` (`Isolate::new_with`, once per isolate; car 3 read head):
+/// the table of the expansion `d` for the feedback mode of `rt` (`Dispatch::table`), with the 4
+/// ring opcodes (0x21 `GetNamedProperty`, 0x9e `GetNamedPropertyStar`, 0x24 `SetNamedProperty`,
+/// 0x25 `DefineNamedOwnProperty`) of one [`k_side`] handler set in place of the base ones.
+/// Bits 0 (`MEGA_LEAN`) and 1 (`NL1`) of the arm (`set_arm_init::bits`) pick the set:
+///
+/// ```text
+///  bit 1 (NL1)  bit 0 (MEGA_LEAN)   set     const V of its bodies   _cold of 0x24, 0x25
+///  0            0                   base    -                       base
+///  0            1                   M       1                       lean side (M)
+///  1            0                   N       2                       base
+///  1            1                   MN      3                       lean side (M)
+/// ```
+///
+/// The match has one arm per row and no wildcard arm, so a set that is not built does not
+/// compile. Bits 2, 3 and 4 (LIST_FIT, JIT_LEAN2, THP) pick no set: every value 0x00 to 0x1F
+/// has code. No handler tests a bit (rule S of the design: no run-time arm test in code that is
+/// inlined into an `ep9h__` handler); this function runs once per isolate. The match loop gets
+/// the sibling set of its mode (native code exits through the table). A `become` build (nightly,
+/// never timed) keeps the base table in every arm. The merge heads delete this function (the
+/// copy is `Dispatch::table` again).
+pub(crate) fn cx_table(d: crate::Dispatch, rt: &Runtime) -> [crate::interp::Handler; 256] {
+    use crate::Dispatch;
+    use crate::exec::Feedback;
+    use ep9_platform::set_arm::{MEGA_LEAN, NL1};
+    let f = crate::exec::feedback_mode(rt);
+    let mut t = *d.table(f);
+    let ics = f == Feedback::ICS_ONLY;
+    let bits = crate::set_arm_init::bits();
+    let side: &[(u8, crate::interp::Handler); 4] = match d {
+        Dispatch::Match | Dispatch::Sibling => match (bits & NL1 != 0, bits & MEGA_LEAN != 0) {
+            (false, false) => return t,
+            (false, true) if ics => &k_side::ics_m::ENTRIES,
+            (false, true) => &k_side::sib_m::ENTRIES,
+            (true, false) if ics => &k_side::ics_n::ENTRIES,
+            (true, false) => &k_side::sib_n::ENTRIES,
+            (true, true) if ics => &k_side::ics_mn::ENTRIES,
+            (true, true) => &k_side::sib_mn::ENTRIES,
+        },
+        #[cfg(feature = "become")]
+        Dispatch::Become => return t,
+    };
+    for &(op, h) in side {
+        t[usize::from(op)] = h;
+    }
+    t
+}
+
+/// The K side of the read head (car 3 design 2.1, 2.3): the bodies of the 4 ring opcodes with
+/// the const `V` (bit 0 = the lean stub cache, MEGA-LEAN; bit 1 = the FunctionInfo vector word,
+/// NL-1), one module per opcode as `op!` makes them, and the 6 handler sets that run them
+/// (`dsl::k_side_handlers`), each with its table entries `ENTRIES`:
+///
+/// ```text
+///  set      symbols ep9h__<set>__tail__<Op>   fast (4 opcodes)   _cold
+///  sib_m    sibM                              V = 1              0x24, 0x25: lean (V = 1)
+///  ics_m    icsM                              V = 1              0x24, 0x25: a jump to sibM
+///  sib_n    sibN                              V = 2              -  (the base sib _cold)
+///  ics_n    icsN                              V = 2              -  (the base ics _cold)
+///  sib_mn   sibMN                             V = 3              -  (0x24, 0x25: sibM; else base)
+///  ics_mn   icsMN                             V = 3              -  (0x24, 0x25: icsM; else base)
+/// ```
+///
+/// 28 symbols. The base bodies are the `op!` bodies above (V = 0; their text does not change).
+/// The read-head skeleton (R_K0): every body here is the V = 0 body, so each set runs the base
+/// code; the members (MEGA-LEAN, NL-1) give the bodies their V forms. The merge heads delete
+/// this module: there the `op!` bodies are the V form of the merged members.
+#[allow(non_snake_case)]
+pub(crate) mod k_side {
+    use super::*;
+
+    pub(crate) mod GetNamedProperty {
+        use super::*;
+        /// The 0x21 fast body of side `V` (R_K0: the V = 0 body).
+        #[inline(always)]
+        pub(crate) fn fast<const V: u8>(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Flow {
+            crate::interp::ops::GetNamedProperty::fast(st, object, name, s)
+        }
+    }
+
+    pub(crate) mod GetNamedPropertyStar {
+        use super::*;
+        /// The 0x9e fast body of side `V` (R_K0: the V = 0 body).
+        #[inline(always)]
+        pub(crate) fn fast<const V: u8>(
+            st: &mut St<'_>,
+            object: R,
+            name: K,
+            s: FSlot,
+            dst: R,
+        ) -> Flow {
+            crate::interp::ops::GetNamedPropertyStar::fast(st, object, name, s, dst)
+        }
+    }
+
+    pub(crate) mod SetNamedProperty {
+        use super::*;
+        /// The 0x24 fast body of side `V` (R_K0: the V = 0 body).
+        #[inline(always)]
+        pub(crate) fn fast<const V: u8>(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Flow {
+            crate::interp::ops::SetNamedProperty::fast(st, object, name, s)
+        }
+        /// The 0x24 cold body of side `V` (the lean `_cold` handlers run it with V = 1; R_K0:
+        /// the V = 0 body).
+        #[inline(always)]
+        pub(crate) fn cold<const V: u8>(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
+            crate::interp::ops::SetNamedProperty::cold(st, object, name, s)
+        }
+    }
+
+    pub(crate) mod DefineNamedOwnProperty {
+        use super::*;
+        /// The 0x25 fast body of side `V` (R_K0: the V = 0 body).
+        #[inline(always)]
+        pub(crate) fn fast<const V: u8>(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Flow {
+            crate::interp::ops::DefineNamedOwnProperty::fast(st, object, name, s)
+        }
+        /// The 0x25 cold body of side `V` (the lean `_cold` handlers run it with V = 1; R_K0:
+        /// the V = 0 body).
+        #[inline(always)]
+        pub(crate) fn cold<const V: u8>(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
+            crate::interp::ops::DefineNamedOwnProperty::cold(st, object, name, s)
+        }
+    }
+
+    /// Set M of the sibling expansion (`interp::sibling`): V = 1, the lean `_cold` handlers.
+    pub(crate) mod sib_m {
+        #[allow(unused_imports)]
+        use crate::interp::{Done, Flow, Handler, St};
+        crate::interp::dsl::k_side_handlers!(
+            [return, "sibM", full, 1]
+            crate::interp::sibling::cold, crate::interp::ops::k_side::sib_m::cold
+        );
+        crate::interp::dsl::k_side_handlers!(@lean_cold [return, "sibM", full, 1]);
+    }
+
+    /// Set M of `interp::sib_ics`: V = 1; its `_cold` handlers of 0x24, 0x25 jump to those of
+    /// [`sib_m`], as the base `ics` ones jump to the `sib` ones.
+    pub(crate) mod ics_m {
+        #[allow(unused_imports)]
+        use crate::interp::{Done, Flow, Handler, St};
+        crate::interp::dsl::k_side_handlers!(
+            [return, "icsM", ics_only, 1]
+            crate::interp::sib_ics::cold, crate::interp::ops::k_side::ics_m::cold
+        );
+        crate::interp::dsl::k_side_handlers!(
+            @lean_cold [return, "icsM", ics_only, 1] crate::interp::ops::k_side::sib_m::cold
+        );
+    }
+
+    /// Set N of `interp::sibling`: V = 2, the base `_cold` handlers.
+    pub(crate) mod sib_n {
+        #[allow(unused_imports)]
+        use crate::interp::{Done, Flow, Handler, St};
+        crate::interp::dsl::k_side_handlers!(
+            [return, "sibN", full, 2]
+            crate::interp::sibling::cold, crate::interp::sibling::cold
+        );
+    }
+
+    /// Set N of `interp::sib_ics`: V = 2, the base `_cold` handlers.
+    pub(crate) mod ics_n {
+        #[allow(unused_imports)]
+        use crate::interp::{Done, Flow, Handler, St};
+        crate::interp::dsl::k_side_handlers!(
+            [return, "icsN", ics_only, 2]
+            crate::interp::sib_ics::cold, crate::interp::sib_ics::cold
+        );
+    }
+
+    /// Set MN of `interp::sibling`: V = 3; the lean `_cold` handlers of [`sib_m`] for 0x24 and
+    /// 0x25, the base ones for 0x21 and 0x9e.
+    pub(crate) mod sib_mn {
+        #[allow(unused_imports)]
+        use crate::interp::{Done, Flow, Handler, St};
+        crate::interp::dsl::k_side_handlers!(
+            [return, "sibMN", full, 3]
+            crate::interp::sibling::cold, crate::interp::ops::k_side::sib_m::cold
+        );
+    }
+
+    /// Set MN of `interp::sib_ics`: V = 3; the `_cold` handlers of [`ics_m`] for 0x24 and
+    /// 0x25, the base ones for 0x21 and 0x9e.
+    pub(crate) mod ics_mn {
+        #[allow(unused_imports)]
+        use crate::interp::{Done, Flow, Handler, St};
+        crate::interp::dsl::k_side_handlers!(
+            [return, "icsMN", ics_only, 3]
+            crate::interp::sib_ics::cold, crate::interp::ops::k_side::ics_m::cold
+        );
+    }
+}

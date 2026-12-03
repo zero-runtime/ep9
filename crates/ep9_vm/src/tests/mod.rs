@@ -369,3 +369,7 @@ pub(crate) fn ok(r: &Run) -> &str {
         Err(e) => panic!("uncaught exception: {e}\n{:?}", e.stack),
     }
 }
+
+// The K side of the car 3 read head (`ops::cx_table`): at the file end, so no cited line above
+// moves.
+mod k_side;
