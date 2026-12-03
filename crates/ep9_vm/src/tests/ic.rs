@@ -239,17 +239,21 @@ pub(super) const ADD: i32 = hk::ADD | 0x100;
 const GLOBAL: i32 = hk::GLOBAL | 0x100;
 
 /// Runs `test` under every dispatch expansion, with and without GC stress, with eager
-/// feedback, on a big stack.
+/// feedback, on a big stack; in arm 0 and in the car 3 arm `NL1` (its ring handlers read the
+/// vector word, `ic::entry_fi`; car 3 design 8, T-N3), which must give the same results.
 pub(super) fn each(test: fn(IsolateConfig)) {
-    for &d in Dispatch::ALL {
-        for stress in [false, true] {
-            on_big_stack(move || {
-                let mut c = config(d, stress);
-                c.feedback_threshold = 0;
-                c.heap.verify_after_gc = true;
-                c.heap.record_conservative_roots = true;
-                test(c);
-            });
+    for arm in [ep9_platform::set_arm::ARM_0, ep9_platform::set_arm::NL1] {
+        for &d in Dispatch::ALL {
+            for stress in [false, true] {
+                on_big_stack(move || {
+                    crate::set_arm_init::set_arm_for_test(arm);
+                    let mut c = config(d, stress);
+                    c.feedback_threshold = 0;
+                    c.heap.verify_after_gc = true;
+                    c.heap.record_conservative_roots = true;
+                    test(c);
+                });
+            }
         }
     }
 }

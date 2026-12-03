@@ -3572,8 +3572,10 @@ pub(crate) fn cx_table(d: crate::Dispatch, rt: &Runtime) -> [crate::interp::Hand
 ///
 /// 28 symbols. The base bodies are the `op!` bodies above (V = 0; their text does not change).
 /// MEGA-LEAN gives the bodies their bit 0 (the lean stub cache: `ic::load_or_mega_len_k`,
-/// `ic::store_or_mega_k`, `slow::property::set_named_k`); bit 1 is the NL-1 member. The merge
-/// heads delete this module: there the `op!` bodies are the V form of the merged members.
+/// `ic::store_or_mega_k`, `slow::property::set_named_k`). NL-1 gives them bit 1: the fast
+/// bodies read the vector through `FunctionInfo::vector` at the one-byte scale (`ic::entry_k`,
+/// 3 dependent loads from fp-4 to a key in place of 4). The merge heads delete this module:
+/// there the `op!` bodies are the V form of the merged members.
 #[allow(non_snake_case)]
 pub(crate) mod k_side {
     use super::*;

@@ -373,3 +373,7 @@ pub(crate) fn ok(r: &Run) -> &str {
 // The K side of the car 3 read head (`ops::cx_table`): at the file end, so no cited line above
 // moves.
 mod k_side;
+
+// Car 3 NL-1 stage 1 (the vector word, `ic::entry_fi`): at the file end, so no cited line
+// above moves.
+mod nl1;
