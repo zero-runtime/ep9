@@ -2,6 +2,7 @@
 //! host-side graph. The VM owns the module records, Link and Evaluate.
 //!
 //! ```text
+//!  turn 0 of a module entry: boot script import(WRAP_NAME) ─► wrapper `import "<token>"` ─► entry
 //!  import "x" in module R     VM: load_graph
 //!    resolve(R, "x") ──► Loader: graph[R] ─► builtin table (R1) | Resolve (R2, R3) ─► name N
 //!    load(N) ──────────► Loader: the entry unit, or read + compile (Esm); an error for Cjs,
@@ -37,8 +38,22 @@ pub(crate) use resolve::{PathResolver, Resolve};
 pub(crate) const EVAL_NAME: &str = "[eval]";
 
 /// The file name of the host script that imports a module entry (turn 0). Its `import()` of
-/// the entry's name resolves to that name.
+/// [`WRAP_NAME`] resolves to that name.
 pub(crate) const BOOT_NAME: &str = "[ep9rt boot]";
+
+/// The name of the entry wrapper: a host module that imports the entry and exports nothing.
+/// The boot script imports it, not the entry, so the `import()` promise resolves with an
+/// empty namespace: a `then` export of the entry is not called (node runs the entry directly).
+pub(crate) const WRAP_NAME: &str = "[ep9rt entry wrapper]";
+
+/// The specifier of the entry in the wrapper's source; it resolves to the entry's name, so no
+/// path goes into JS source text.
+pub(crate) const ENTRY_TOKEN: &str = "[ep9rt entry]";
+
+/// The source of the entry wrapper.
+pub(crate) fn wrap_source() -> String {
+    format!("import \"{ENTRY_TOKEN}\";")
+}
 
 /// What asks for a module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +78,8 @@ pub(crate) struct Loader {
     entry: Option<String>,
     /// The compiled entry module until the VM loads it.
     entry_unit: Option<VerifiedUnit>,
+    /// The compiled entry wrapper until the VM loads it.
+    wrap_unit: Option<VerifiedUnit>,
 }
 
 impl Loader {
@@ -73,14 +90,23 @@ impl Loader {
             cwd,
             entry: None,
             entry_unit: None,
+            wrap_unit: None,
         }
     }
 
-    /// The node of the module entry `name`: the VM gets `unit` when it loads `name`.
-    pub(crate) fn set_entry(&mut self, name: &str, path: Option<PathBuf>, unit: VerifiedUnit) {
+    /// The node of the module entry `name`: the VM gets `unit` when it loads `name`, and `wrap`
+    /// (the unit of [`wrap_source`]) when it loads [`WRAP_NAME`].
+    pub(crate) fn set_entry(
+        &mut self,
+        name: &str,
+        path: Option<PathBuf>,
+        unit: VerifiedUnit,
+        wrap: VerifiedUnit,
+    ) {
         self.graph.intern(name, path, Format::Esm);
         self.entry = Some(name.to_string());
         self.entry_unit = Some(unit);
+        self.wrap_unit = Some(wrap);
     }
 
     /// The node of the referrer `name`: a module this loader named, or else a script that
@@ -89,15 +115,21 @@ impl Loader {
         if let Some(id) = self.graph.id_of(name) {
             return id;
         }
-        let path = (name != EVAL_NAME && name != BOOT_NAME).then(|| self.cwd.join(name));
+        let path = (name != EVAL_NAME && name != BOOT_NAME && name != WRAP_NAME)
+            .then(|| self.cwd.join(name));
         self.graph.intern(name, path, Format::Script)
     }
 
     /// The resolve hook: the name of the module that `specifier` names in `referrer`.
     pub(crate) fn resolve(&mut self, referrer: &str, specifier: &str) -> Result<String, String> {
-        // The boot script of a module entry imports the entry by its name.
-        if referrer == BOOT_NAME && self.entry.as_deref() == Some(specifier) {
-            return Ok(specifier.to_string());
+        // The boot script of a module entry imports the wrapper; the wrapper imports the entry.
+        if let Some(entry) = &self.entry {
+            if referrer == BOOT_NAME && specifier == WRAP_NAME {
+                return Ok(WRAP_NAME.to_string());
+            }
+            if referrer == WRAP_NAME && specifier == ENTRY_TOKEN {
+                return Ok(entry.clone());
+            }
         }
         let from = self.referrer(referrer);
         let (name, path, format) = match builtin::lookup(specifier) {
@@ -126,6 +158,11 @@ impl Loader {
 
     /// What the load hook does for `name`, decided under one short borrow.
     fn load_plan(&mut self, name: &str) -> LoadPlan {
+        if name == WRAP_NAME
+            && let Some(unit) = self.wrap_unit.take()
+        {
+            return LoadPlan::Unit(Box::new(unit));
+        }
         if self.entry.as_deref() == Some(name)
             && let Some(unit) = self.entry_unit.take()
         {

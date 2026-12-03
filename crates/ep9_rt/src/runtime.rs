@@ -23,14 +23,15 @@ use crate::hooks::COMPILER;
 use crate::loop_::{
     Clock, LoopState, MonotonicClock, ParkReactor, RunMode, Stop, TestClock, Waker,
 };
-use crate::module::{EVAL_NAME, Format, Loader};
+use crate::module::{EVAL_NAME, Format, Loader, wrap_source};
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions};
 use crate::state::{self, Out, Shared};
 use crate::turn::{EntryJob, VmHost};
 use crate::{globals, keep};
 
 /// The host script of a module entry: its completion value is a function that imports its
-/// argument (the entry's name; the loader resolves it from `module::BOOT_NAME`).
+/// argument (`module::WRAP_NAME`, the entry wrapper; the loader resolves it from
+/// `module::BOOT_NAME`).
 const BOOT_SOURCE: &str = "(function (s) { return import(s); })";
 
 /// The phase trace of `EP9_RT_TRACE=startup`.
@@ -245,10 +246,19 @@ impl Runtime {
         };
         let boot = ep9_frontend::compile_script_with_completion(BOOT_SOURCE, Strictness::Strict)
             .map_err(|e| RtError::Isolate(format!("the boot script does not compile: {e:?}")))?;
+        let wrap = ep9_frontend::compile(
+            &wrap_source(),
+            SourceOpts::module(),
+            CompileOptions::default(),
+        )
+        .map_err(|e| RtError::Isolate(format!("the entry wrapper does not compile: {e:?}")))?;
         let real = path.as_ref().and_then(|p| std::fs::canonicalize(p).ok());
-        self.shared.loader.borrow_mut().set_entry(&name, real, unit);
-        self.main = Some(name.clone());
-        Ok(EntryJob::Module { boot, name })
+        self.shared
+            .loader
+            .borrow_mut()
+            .set_entry(&name, real, unit, wrap);
+        self.main = Some(name);
+        Ok(EntryJob::Module { boot })
     }
 
     /// Runs the loop in `mode`. [`LoopState::Done`] when nothing keeps it alive or the run has

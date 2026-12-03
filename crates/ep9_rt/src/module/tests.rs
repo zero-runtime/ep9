@@ -286,10 +286,23 @@ fn the_boot_script_imports_the_entry_unit_once() {
         CompileOptions::default(),
     )
     .expect("compiles");
+    let wrap = ep9_frontend::compile(
+        &wrap_source(),
+        SourceOpts::module(),
+        CompileOptions::default(),
+    )
+    .expect("the wrapper compiles");
     let mut l = Loader::new(d.path().to_path_buf());
-    l.set_entry(&name(&main), Some(main.clone()), unit.clone());
+    l.set_entry(&name(&main), Some(main.clone()), unit.clone(), wrap.clone());
     let hooks = Hooks::new(Rc::new(RefCell::new(l)));
-    assert_eq!(hooks.resolve(BOOT_NAME, &name(&main)), Ok(name(&main)));
+    // Codex r1 F3: boot -> the wrapper (no export) -> the entry, so the import() promise
+    // resolves with the wrapper's empty namespace.
+    assert_eq!(
+        hooks.resolve(BOOT_NAME, WRAP_NAME),
+        Ok(WRAP_NAME.to_string())
+    );
+    assert_eq!(hooks.load(WRAP_NAME), Ok(wrap.clone()));
+    assert_eq!(hooks.resolve(WRAP_NAME, ENTRY_TOKEN), Ok(name(&main)));
     assert_eq!(hooks.load(&name(&main)), Ok(unit));
     // A second load of the name reads the file (the VM loads a name once per realm).
     assert!(hooks.load(&name(&main)).is_ok());
@@ -299,10 +312,14 @@ fn the_boot_script_imports_the_entry_unit_once() {
     let unit = ep9_frontend::compile("1;", SourceOpts::module(), CompileOptions::default())
         .expect("compiles");
     let mut l = Loader::new(d.path().to_path_buf());
-    l.set_entry(EVAL_NAME, None, unit.clone());
+    l.set_entry(EVAL_NAME, None, unit.clone(), wrap);
     let hooks = Hooks::new(Rc::new(RefCell::new(l)));
     assert_eq!(
-        hooks.resolve(BOOT_NAME, EVAL_NAME),
+        hooks.resolve(BOOT_NAME, WRAP_NAME),
+        Ok(WRAP_NAME.to_string())
+    );
+    assert_eq!(
+        hooks.resolve(WRAP_NAME, ENTRY_TOKEN),
         Ok(EVAL_NAME.to_string())
     );
     assert_eq!(hooks.load(EVAL_NAME), Ok(unit));

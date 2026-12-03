@@ -37,7 +37,7 @@ use ep9_vm::{Cx, Exception, Isolate, JsObject, JsResult, Local};
 use crate::error::EXIT_JS_ERROR;
 use crate::keep;
 use crate::loop_::{Task, Turn, TurnHost};
-use crate::module::{BOOT_NAME, Hooks};
+use crate::module::{BOOT_NAME, Hooks, WRAP_NAME};
 use crate::state::Shared;
 
 /// What turn 0 runs.
@@ -45,10 +45,12 @@ pub(crate) enum EntryJob {
     /// A classic script and its file name.
     Script { unit: VerifiedUnit, file: String },
     /// A module entry: `boot` (the host script `(function (s) { return import(s); })`) imports
-    /// `name`, whose unit the loader holds. The promise goes to `K.main`. Through `import()` a
-    /// top-level `await` can wait for a later turn (a timer); `Cx::run_module_with_text` would
-    /// throw "never settled" at the end of its own checkpoint.
-    Module { boot: VerifiedUnit, name: String },
+    /// the entry wrapper ([`WRAP_NAME`]: `import "<token>"`, no export), which imports the
+    /// entry; the loader holds both units. The promise goes to `K.main`; it resolves with the
+    /// wrapper's empty namespace, so a `then` export of the entry is not called. Through
+    /// `import()` a top-level `await` can wait for a later turn (a timer);
+    /// `Cx::run_module_with_text` would throw "never settled" at the end of its own checkpoint.
+    Module { boot: VerifiedUnit },
 }
 
 /// The product [`TurnHost`]: runs each task in JS.
@@ -165,9 +167,9 @@ impl<'a> VmHost<'a> {
                     }
                 }
             }
-            EntryJob::Module { boot, name } => self.turn(|cx, k| {
+            EntryJob::Module { boot } => self.turn(|cx, k| {
                 let f = cx.run_script(boot, BOOT_NAME)?;
-                let s = cx.new_string(&name)?;
+                let s = cx.new_string(WRAP_NAME)?;
                 let p = cx.call(f, Local::undefined(), &[s.into()])?;
                 keep::set_main(cx, k, p)
             }),

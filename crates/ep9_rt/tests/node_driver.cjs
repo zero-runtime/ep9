@@ -6,8 +6,10 @@
 // - A .js file runs as a classic script (vm.runInThisContext), as crates/ep9_cli/tests/
 //   node_driver.cjs does. This driver is CommonJS (the plan named node_driver.mjs), so after the
 //   script node runs the ticks before the promise jobs, as for a CommonJS main and as ep9rt does.
-// - A .mjs file runs by import(): its body runs in a job, as the ep9rt module entry does, so
-//   its promise jobs run before its ticks.
+// - A .mjs file runs by import() of a data: wrapper module that imports it and exports
+//   nothing, as the ep9rt module entry does: its body runs in a job, so its promise jobs run
+//   before its ticks, and the promise resolves with the wrapper's empty namespace, so a `then`
+//   export of the entry is not called (as node's direct entry; Codex r1 F3).
 // - print(...args) and gc(): as crates/ep9_cli/tests/node_driver.cjs.
 // - The uncaught rule of ep9rt stage 1. A later callback, job or tick that throws, or a
 //   rejection with no handler, ends node at once with exit code 1 (node with no
@@ -72,7 +74,9 @@ function entryThrew(e) {
 
 if (file.endsWith('.mjs')) {
   let settled = false;
-  import(pathToFileURL(path.resolve(file)).href).then(
+  const url = pathToFileURL(path.resolve(file)).href;
+  const wrapper = `import ${JSON.stringify(url)};`;
+  import('data:text/javascript,' + encodeURIComponent(wrapper)).then(
     () => {
       settled = true;
     },
