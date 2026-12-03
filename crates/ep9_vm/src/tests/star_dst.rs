@@ -168,7 +168,29 @@ fn run_form(
     make: fn(Form) -> VerifiedUnit,
     form: Form,
 ) -> RunOut {
+    run_form_in(
+        ep9_platform::set_arm::ARM_0,
+        d,
+        f,
+        stress,
+        setup,
+        make,
+        form,
+    )
+}
+
+/// [`run_form`] in the car 3 arm `arm` (set on the thread of the isolate).
+fn run_form_in(
+    arm: u8,
+    d: Dispatch,
+    f: Feedback,
+    stress: bool,
+    setup: fn(&mut Cx<'_>) -> JsResult<()>,
+    make: fn(Form) -> VerifiedUnit,
+    form: Form,
+) -> RunOut {
     on_big_stack(move || {
+        crate::set_arm_init::set_arm_for_test(arm);
         let mut c = config(d, stress);
         c.feedback_threshold = 0;
         let mut iso = Isolate::new_with(c, ExecOptions::default().feedback(f)).unwrap();
@@ -262,6 +284,26 @@ fn same(
                 assert_eq!(pair_probes[1], fused_probes[1], "{label}: stub cache hits");
                 if one_byte {
                     assert_eq!(pair_probes[0], fused_probes[0], "{label}: fast-body hits");
+                }
+                // Car 3 (design 8, T-N3, T-N7): the fused form in the arms L (MEGA_LEAN) and K
+                // (MEGA_LEAN | NL1; NL-1 reads the vector word) prints what arm 0 printed, and
+                // K probes the stub cache and exports facts as L does (NL-1 changes no answer,
+                // no IC path and no fact).
+                {
+                    use ep9_platform::set_arm::{MEGA_LEAN, NL1};
+                    let arm_l = run_form_in(MEGA_LEAN, d, f, stress, setup, make, Form::Fused);
+                    let arm_k =
+                        run_form_in(MEGA_LEAN | NL1, d, f, stress, setup, make, Form::Fused);
+                    assert_eq!(arm_l.out, fused, "{label}: arm L differs from arm 0");
+                    assert_eq!(arm_k.out, fused, "{label}: arm K differs from arm 0");
+                    assert_eq!(
+                        arm_k.probes, arm_l.probes,
+                        "{label}: stub cache hits, K vs L"
+                    );
+                    if !stress {
+                        assert_eq!([arm_l.collections, arm_k.collections], [0, 0], "{label}");
+                        assert_eq!(arm_k.facts, arm_l.facts, "{label}: facts, K vs L");
+                    }
                 }
                 // The same feedback site: the same records under the same keys (V1, A3 of the
                 // review round 1), in the runs with no GC before the export (see the doc).

@@ -3571,25 +3571,41 @@ pub(crate) fn cx_table(d: crate::Dispatch, rt: &Runtime) -> [crate::interp::Hand
 /// ```
 ///
 /// 28 symbols. The base bodies are the `op!` bodies above (V = 0; their text does not change).
-/// The read-head skeleton (R_K0): every body here is the V = 0 body, so each set runs the base
-/// code; the members (MEGA-LEAN, NL-1) give the bodies their V forms. The merge heads delete
-/// this module: there the `op!` bodies are the V form of the merged members.
+/// The fast bodies here are the base bodies with the IC calls of the const `V`
+/// (`ic::load_or_mega_k`, `ic::load_or_mega_len_k`, `ic::store_or_mega_k`): bit 1 (NL-1)
+/// reads the vector through `FunctionInfo::vector` at the one-byte scale (`ic::entry_fi`, 3
+/// dependent loads from fp-4 to a key in place of 4). Bit 0 (MEGA-LEAN) and the cold bodies
+/// are the V = 0 code until MEGA-LEAN fills them. The merge heads delete this module: there
+/// the `op!` bodies are the V form of the merged members.
 #[allow(non_snake_case)]
 pub(crate) mod k_side {
     use super::*;
 
     pub(crate) mod GetNamedProperty {
         use super::*;
-        /// The 0x21 fast body of side `V` (R_K0: the V = 0 body).
+        /// The 0x21 fast body of side `V`: the base body with `ic::load_or_mega_k::<V>` (NL-1:
+        /// the vector word with bit 1).
         #[inline(always)]
         pub(crate) fn fast<const V: u8>(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Flow {
-            crate::interp::ops::GetNamedProperty::fast(st, object, name, s)
+            let o = st.reg(object);
+            match ic::load_or_mega_k::<V>(st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0) {
+                Some(v) => {
+                    ic::ic_count!(hit, Load);
+                    st.acc = v;
+                    Flow::Next
+                }
+                None => {
+                    ic::ic_count!(miss, Load, st.info(), s.0);
+                    Flow::Cold
+                }
+            }
         }
     }
 
     pub(crate) mod GetNamedPropertyStar {
         use super::*;
-        /// The 0x9e fast body of side `V` (R_K0: the V = 0 body).
+        /// The 0x9e fast body of side `V`: the base body with
+        /// `ic::load_or_mega_len_k::<GET_NAMED_STAR_LEN, V>` (NL-1: the vector word with bit 1).
         #[inline(always)]
         pub(crate) fn fast<const V: u8>(
             st: &mut St<'_>,
@@ -3598,16 +3614,56 @@ pub(crate) mod k_side {
             s: FSlot,
             dst: R,
         ) -> Flow {
-            crate::interp::ops::GetNamedPropertyStar::fast(st, object, name, s, dst)
+            let o = st.reg(object);
+            match ic::load_or_mega_len_k::<GET_NAMED_STAR_LEN, V>(
+                st.cx,
+                st.fp,
+                st.pc,
+                st.next,
+                st.info(),
+                o,
+                s.0,
+                name.0,
+            ) {
+                Some(v) => {
+                    ic::ic_count!(hit, Load);
+                    st.acc = v;
+                    let d = named_star_dst(st.pc, st.next, dst);
+                    st.set_reg(d, v);
+                    Flow::Next
+                }
+                None => {
+                    ic::ic_count!(miss, Load, st.info(), s.0);
+                    Flow::Cold
+                }
+            }
         }
     }
 
     pub(crate) mod SetNamedProperty {
         use super::*;
-        /// The 0x24 fast body of side `V` (R_K0: the V = 0 body).
+        /// The 0x24 fast body of side `V`: the base body with `ic::store_or_mega_k::<true, V>`
+        /// (NL-1: the vector word with bit 1).
         #[inline(always)]
         pub(crate) fn fast<const V: u8>(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Flow {
-            crate::interp::ops::SetNamedProperty::fast(st, object, name, s)
+            let (o, v) = (st.reg(object), st.acc);
+            if ic::store_or_mega_k::<true, V>(
+                st.cx,
+                st.fp,
+                st.pc,
+                st.next,
+                st.info(),
+                o,
+                s.0,
+                name.0,
+                v,
+            ) {
+                ic::ic_count!(hit, Store);
+                Flow::Next
+            } else {
+                ic::ic_count!(miss, Store, st.info(), s.0);
+                Flow::Cold
+            }
         }
         /// The 0x24 cold body of side `V` (the lean `_cold` handlers run it with V = 1; R_K0:
         /// the V = 0 body).
@@ -3619,10 +3675,28 @@ pub(crate) mod k_side {
 
     pub(crate) mod DefineNamedOwnProperty {
         use super::*;
-        /// The 0x25 fast body of side `V` (R_K0: the V = 0 body).
+        /// The 0x25 fast body of side `V`: the base body with `ic::store_or_mega_k::<false, V>`
+        /// (NL-1: the vector word with bit 1).
         #[inline(always)]
         pub(crate) fn fast<const V: u8>(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Flow {
-            crate::interp::ops::DefineNamedOwnProperty::fast(st, object, name, s)
+            let (o, v) = (st.reg(object), st.acc);
+            if ic::store_or_mega_k::<false, V>(
+                st.cx,
+                st.fp,
+                st.pc,
+                st.next,
+                st.info(),
+                o,
+                s.0,
+                name.0,
+                v,
+            ) {
+                ic::ic_count!(hit, Store);
+                Flow::Next
+            } else {
+                ic::ic_count!(miss, Store, st.info(), s.0);
+                Flow::Cold
+            }
         }
         /// The 0x25 cold body of side `V` (the lean `_cold` handlers run it with V = 1; R_K0:
         /// the V = 0 body).

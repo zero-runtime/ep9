@@ -2930,3 +2930,218 @@ unsafe fn mega_store_fast<const CHECK_EPOCH: bool>(
     unsafe { core::arch::asm!("/* {0} */", in(reg) i, options(nostack, preserves_flags)) };
     stub_cache::probe_at(cx.rt(), i, op, id, k)
 }
+
+// ---- car 3 (the K set; its design 4.2): NL-1 stage 1, the FunctionInfo vector word ----------
+// At the file end: no line above moves (the `path:line` cites of docs/adr and docs/plan).
+//
+// ```text
+//  base (V = 0), every handler:      fp-4 -> FunctionInfo -> .feedback -> unit slot -> key   4 loads
+//  NL-1 (bit 1 of V), 4 ring forms:  fp-4 -> FunctionInfo -> .vector              -> key   3 loads
+// ```
+//
+// `FunctionInfo::vector` is a copy of the unit slot value (the FEEDBACK cell bits, or
+// UNDEFINED while the function has none); `feedback::make` writes it in every arm, right after
+// the slot, and nothing else writes it. Only the K side bodies with bit 1 of `V` read it
+// (`interp::ops::k_side`, the sets N and MN of the car 3 read head), and only at the one-byte
+// scale; every other reader keeps [`entry`]. The word is right while cells do not move
+// (`interp::Cx::global_this`: "cells never move"); the unit slot stays the owner and the root.
+
+/// Bit 1 of the const `V` of the K side bodies (`interp::ops::k_side`; the arm bit
+/// `ep9_platform::set_arm::NL1`): the ring forms read the vector through
+/// `FunctionInfo::vector` ([`entry_fi`]). Bit 0 is MEGA-LEAN's (the lean stub cache).
+pub(crate) const V_NL1: u8 = 1 << 1;
+
+/// [`entry`] through the vector word of `fi` (NL-1): the (key, value) entry of slot `i` of
+/// the vector of `fi`, if `fi` has one. One load (the word) and one cell test, in place of
+/// the load of `fi.feedback`, its null test, the load of the slot and the cell test.
+#[inline(always)]
+fn entry_fi(fi: &FunctionInfo, i: u32) -> Option<(u64, u64)> {
+    let v = fi.vector.get();
+    debug_assert_eq!(
+        v,
+        feedback::vector(fi).unwrap_or(UNDEFINED),
+        "the vector word is not the unit slot value (a second writer?)"
+    );
+    #[cfg(test)]
+    FI_WORD_READS.with(|c| c.set(c.get() + 1));
+    if !is_cell_bits(v) {
+        return None;
+    }
+    #[cfg(test)]
+    FI_WORD_CELLS.with(|c| c.set(c.get() + 1));
+    Some((feedback::key(v, i), feedback::value(v, i)))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests (car 3 NL-1): how many times a K side body with bit 1 of `V` read the vector
+    /// word ([`entry_fi`]).
+    pub(crate) static FI_WORD_READS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    /// Tests (car 3 NL-1): how many of those reads found a vector (a FEEDBACK cell).
+    pub(crate) static FI_WORD_CELLS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+/// The entry read of a one-byte-scale K side body: [`entry_fi`] with bit 1 of `V`
+/// ([`V_NL1`]), else [`entry`]. Its callers test the scale first (the test folds: each handler
+/// has one scale), so a prefixed form reads through [`entry`] in every arm and in each merge
+/// head.
+#[inline(always)]
+fn entry_k<const V: u8>(fi: &FunctionInfo, i: u32) -> Option<(u64, u64)> {
+    if V & V_NL1 != 0 {
+        entry_fi(fi, i)
+    } else {
+        entry(fi, i)
+    }
+}
+
+/// [`load_or_mega_len`] of the K side (`interp::ops::k_side`, 0x21 and 0x9e) with the const
+/// `V`: the same body, with the entry read of [`entry_k`] at the one-byte scale (NL-1 with
+/// bit 1). The same attributes (inline in optimized builds, out of line in debug builds), the same counts.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_or_mega_len_k<const LEN: usize, const V: u8>(
+    cx: &Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    name: u32,
+) -> Option<u64> {
+    if !is_cell_bits(o) {
+        return None;
+    }
+    let (key, value) = if next == pc.wrapping_add(LEN) {
+        entry_k::<V>(fi, slot)
+    } else {
+        entry(fi, slot)
+    }?;
+    let id = shape_id(o);
+    #[cfg(any(test, feature = "ic-stats"))]
+    let mut stub = false;
+    // [`handler_for`], with the megamorphic test in the arm of the hole key.
+    let h = if key as u32 == id {
+        value
+    } else if key != HOLE {
+        return None;
+    } else if is_cell_bits(value) {
+        poly_case(value, id)?
+    } else if value == MEGA && next == pc.wrapping_add(LEN) && id != 0 {
+        // SAFETY: a one-byte-scale GetNamedProperty of verified code (the opcode, then the
+        // object, name and slot operands, one byte each) in the live frame `fp`.
+        let h = unsafe { mega_fast(cx, fp, pc, id) }?;
+        #[cfg(any(test, feature = "ic-stats"))]
+        {
+            stub = true;
+        }
+        h
+    } else {
+        return None;
+    };
+    // `move`: as in [`load`].
+    let r = load_hit(cx.rt(), o, id, move || fi.constant(name), h);
+    #[cfg(any(test, feature = "ic-stats"))]
+    if stub && r.is_some() {
+        // SAFETY: as above.
+        debug_assert_eq!(unsafe { *pc.add(GET_NAMED_NAME_AT) } as u32, name);
+        debug_assert!(kind::is_object(o));
+        stub_stats!(Load, true);
+        #[cfg(test)]
+        HANDLER_PROBE_HITS.with(|c| c.set(c.get() + 1));
+        #[cfg(test)]
+        FAST_PROBE_HITS.with(|c| c.set(c.get() + 1));
+    }
+    r
+}
+
+/// [`load_or_mega_len_k`] for `GetNamedProperty` (`LEN` = [`GET_NAMED_LEN`]).
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_or_mega_k<const V: u8>(
+    cx: &Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    name: u32,
+) -> Option<u64> {
+    load_or_mega_len_k::<GET_NAMED_LEN, V>(cx, fp, pc, next, fi, o, slot, name)
+}
+
+/// [`store_or_mega`] of the K side (`interp::ops::k_side`, 0x24 and 0x25) with the const `V`:
+/// the same body, with the entry read of [`entry_k`] after the scale test (NL-1 with bit 1).
+/// The same attributes, the same counts.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn store_or_mega_k<const CHECK_EPOCH: bool, const V: u8>(
+    cx: &Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    name: u32,
+    v: u64,
+) -> bool {
+    if next != pc.wrapping_add(named_store_len::<CHECK_EPOCH>()) {
+        return store::<CHECK_EPOCH>(cx.rt(), fi, o, slot, name, v);
+    }
+    if !is_cell_bits(o) {
+        return false;
+    }
+    let Some((key, value)) = entry_k::<V>(fi, slot) else {
+        return false;
+    };
+    let id = shape_id(o);
+    #[cfg(any(test, feature = "ic-stats"))]
+    let mut stub = false;
+    // [`handler_for`], with the megamorphic test in the arm of the hole key.
+    let h = if key as u32 == id {
+        value
+    } else if key != HOLE {
+        return false;
+    } else if is_cell_bits(value) {
+        let Some(h) = poly_case(value, id) else {
+            return false;
+        };
+        h
+    } else if value == MEGA && id != 0 {
+        // SAFETY: a one-byte-scale 0x24 or 0x25 (the `next` test above) of verified code (the
+        // opcode, then the object, name and slot operands, one byte each) in the live frame
+        // `fp`.
+        let Some(h) = (unsafe { mega_store_fast::<CHECK_EPOCH>(cx, fp, pc, id) }) else {
+            return false;
+        };
+        #[cfg(any(test, feature = "ic-stats"))]
+        {
+            stub = true;
+        }
+        h
+    } else {
+        return false;
+    };
+    // `move`: as in [`store`].
+    let r = store_with::<CHECK_EPOCH>(cx.rt(), o, move || fi.constant(name), v, h);
+    #[cfg(any(test, feature = "ic-stats"))]
+    if stub && r {
+        // SAFETY: as above.
+        let n = unsafe { *pc.add(named_store_name_at::<CHECK_EPOCH>()) };
+        debug_assert_eq!(u32::from(n), name);
+        debug_assert!(kind::is_object(o));
+        stub_stats!(Store, true);
+        #[cfg(test)]
+        HANDLER_STORE_HITS.with(|c| c.set(c.get() + 1));
+        #[cfg(test)]
+        FAST_STORE_HITS.with(|c| c.set(c.get() + 1));
+    }
+    r
+}
