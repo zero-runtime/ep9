@@ -819,7 +819,9 @@ mod tests {
     #[cfg(all(target_os = "linux", not(miri)))]
     const PER_GROUP: usize = crate::thp::GROUP / PAGE_SIZE;
 
-    /// Fills chunk `idx` with `b` and reads it back (a fault ends the test process).
+    /// Fills chunk `idx` with `b`, reads it back and zeroes it again (a fault ends the test
+    /// process). Zero again: the page or large-object header at the chunk start must read as
+    /// an empty one when the chunk is freed.
     #[cfg(all(target_os = "linux", not(miri)))]
     fn touch(m: &Memory, idx: usize, b: u8) {
         let p = m.chunk_base(idx).as_ptr();
@@ -828,6 +830,7 @@ mod tests {
             assert_eq!(p.read(), 0, "a new chunk reads as zero");
             p.write_bytes(b, PAGE_SIZE);
             assert_eq!(p.add(PAGE_SIZE - 1).read(), b);
+            p.write_bytes(0, PAGE_SIZE);
         }
     }
 
