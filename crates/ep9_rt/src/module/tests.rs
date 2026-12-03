@@ -63,6 +63,24 @@ fn r2_relative_and_absolute_paths_name_the_real_file() {
     assert_eq!(l.resolve(&name(&a), "./../app/./a.mjs"), Ok(name(&a)));
 }
 
+/// Codex r1 F4: the VM calls resolve on every `import()`, also of a cached module. A repeated
+/// resolve keeps one edge; a new specifier still adds one.
+#[test]
+fn t14_repeated_resolve_keeps_one_edge() {
+    let d = Dir::new("t14-edges");
+    let main = d.file("main.mjs", "");
+    let a = d.file("a.mjs", "");
+    let b = d.file("b.js", "");
+    let mut l = Loader::new(d.path().to_path_buf());
+    for _ in 0..3 {
+        assert_eq!(l.resolve(&name(&main), "./a.mjs"), Ok(name(&a)));
+    }
+    let id = l.graph.id_of(&name(&main)).expect("main is a node");
+    assert_eq!(l.graph.node(id).expect("node").edges.len(), 1);
+    assert_eq!(l.resolve(&name(&main), "./b.js"), Ok(name(&b)));
+    assert_eq!(l.graph.node(id).expect("node").edges.len(), 2);
+}
+
 #[test]
 fn r2_import_takes_the_exact_file() {
     let d = Dir::new("r2-exact");

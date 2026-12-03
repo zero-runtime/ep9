@@ -21,15 +21,10 @@ pub(crate) struct ModuleNode {
     pub(crate) edges: Vec<Edge>,
 }
 
-/// An import of a node: its specifier, its kind and the node it resolved to.
+/// An import of a node: its specifier, its kind and the node it resolved to. A node has at most
+/// one edge for each `(specifier, kind, target)`. The T1.4 tests read the edges now; the
+/// --trace-modules print and the require cache of stage 2 read them.
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read by the T1.4 tests now; the --trace-modules print and the require cache of stage 2 read it"
-    )
-)]
 pub(crate) struct Edge {
     pub(crate) specifier: String,
     pub(crate) kind: Kind,
@@ -67,8 +62,15 @@ impl ModuleGraph {
         self.nodes.get(id.0 as usize)
     }
 
+    /// Adds the edge if the node does not have it yet: the VM calls the resolve hook on every
+    /// `import()`, also of a module it has cached, so a repeat must not grow the graph.
     pub(crate) fn add_edge(&mut self, from: ModuleId, specifier: &str, kind: Kind, to: ModuleId) {
-        if let Some(n) = self.nodes.get_mut(from.0 as usize) {
+        if let Some(n) = self.nodes.get_mut(from.0 as usize)
+            && !n
+                .edges
+                .iter()
+                .any(|e| e.specifier == specifier && e.kind == kind && e.target == to)
+        {
             n.edges.push(Edge {
                 specifier: specifier.to_string(),
                 kind,
