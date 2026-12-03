@@ -1,6 +1,8 @@
 //! The timer store (lane L5 design 5.2): a binary heap keyed by `(due_ms, seq)` and a map of the
 //! live timers. A cleared timer leaves its heap entry behind; a pop skips an entry whose id is
-//! not live or whose `seq` is not the timer's `seq` any more.
+//! not live or whose `seq` is not the timer's `seq` any more. When the stale entries outgrow
+//! the live timers (more than `2 * live + 64` entries), a clear or a set drops them all at once
+//! (amortized O(1) per clear), so a live timer at the top cannot hold them back.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -36,6 +38,7 @@ impl Timers {
             },
         );
         self.refed += 1;
+        self.compact();
     }
 
     /// Removes the timer `id`; false if it is not live (it ran once, or it was cleared).
@@ -45,10 +48,22 @@ impl Timers {
                 if t.refed {
                     self.refed -= 1;
                 }
+                self.compact();
                 true
             }
             None => false,
         }
+    }
+
+    /// Drops every stale heap entry once they outgrow the live timers. The keys do not change,
+    /// so the `(due, seq)` order stays.
+    fn compact(&mut self) {
+        if self.heap.len() <= 2 * self.live.len() + 64 {
+            return;
+        }
+        let live = &self.live;
+        self.heap
+            .retain(|Reverse((_, seq, id))| live.get(id).is_some_and(|t| t.seq == *seq));
     }
 
     pub(crate) fn contains(&self, id: u32) -> bool {
@@ -133,5 +148,56 @@ impl Timers {
         t.seq = self.seq;
         self.heap
             .push(Reverse((start.saturating_add(repeat), self.seq, id)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Timers;
+
+    /// Codex r1 F5: a live 1 ms interval keeps the top of the heap, and each iteration sets and
+    /// clears a long timer. The cleared entries do not pile up behind the interval.
+    #[test]
+    fn cleared_timers_behind_a_live_one_do_not_grow_the_heap() {
+        let mut t = Timers::default();
+        t.insert(1, 1, Some(1));
+        let mut now = 0;
+        for _ in 0..10_000 {
+            now += 1;
+            assert_eq!(t.pop_due(now), Some(1));
+            t.rearm(1, now);
+            t.insert(2, now + 1_000_000_000, None);
+            assert!(t.remove(2));
+            assert_eq!(t.next_due(), Some(now + 1));
+        }
+        assert!(
+            t.heap.len() <= 2 * t.live.len() + 64,
+            "heap {} entries for {} live timers",
+            t.heap.len(),
+            t.live.len()
+        );
+        assert_eq!(t.pop_due(now + 1), Some(1));
+    }
+
+    /// A compaction keeps the `(due, seq)` order: timers with the same due time run in the
+    /// order they were set.
+    #[test]
+    fn a_compaction_keeps_the_due_and_seq_order() {
+        let mut t = Timers::default();
+        let dues = [30, 10, 20, 10, 30, 10, 20];
+        for (i, due) in (1..).zip(dues) {
+            t.insert(i, due, None);
+        }
+        // Enough clears to force at least one compaction.
+        for id in 100..300 {
+            t.insert(id, 5, None);
+            assert!(t.remove(id));
+        }
+        assert!(t.heap.len() <= 2 * t.live.len() + 64);
+        let mut order = Vec::new();
+        while let Some(id) = t.pop_due(u64::MAX) {
+            order.push(id);
+        }
+        assert_eq!(order, [2, 4, 6, 3, 7, 1, 5]);
     }
 }
