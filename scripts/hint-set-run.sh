@@ -12,6 +12,8 @@
 #   it checks that each checkout is its pin (fork_attest, scripts/sync-lib.sh) and that the type
 #   packages are the ones the last sync extracted (types_stamp, scripts/hint-set-lib.sh), and
 #   for hint-typescript that the generated input has its pinned sha256 (hint_ts_gen_check).
+#   Then that no node_modules outside the pinned trees is on a module path (hint_nm_check:
+#   none untracked in the checkout, none in third_party or above; Codex r2 finding 1).
 # - `fixture` runs tools/hint-set/fixture (an end-to-end test of the tool and of the key map,
 #   DL A1H-D4-DEFS fix F1): it fails unless the drops are exactly the planned ones (src/b.ts has a
 #   type error; src/c.ts is not in the table) and every core value node of src/a.ts and
@@ -57,6 +59,11 @@ for g in "${groups[@]}"; do
       types="type packages match their stamp"
     fi
     echo "== $g: $attest; $types"
+    nm="$(hint_nm_check "$root" "$pin" "$g")" || {
+      echo "hint-set-run: a module path of $g leaves the pinned trees (hint_nm_check, scripts/hint-set-lib.sh)" >&2
+      exit 1
+    }
+    echo "== $g: $nm"
     if [ "$pin" = hint-typescript ]; then
       gen_sha="$(hint_ts_gen_check "third_party/$pin")" || exit 1
       echo "== $g: third_party/$pin/$HINT_TS_GEN sha256 $gen_sha (a program input, not a root)"

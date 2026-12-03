@@ -27,7 +27,13 @@ bash scripts/hint-set-run.sh fixture               # the end-to-end test (sync-t
 
 The output is `target/hint-set/hint-set.md` and `hint-set.json`, also on stdout. A HINT-SET run
 first checks that each `roots.txt` (and the vscode `tsconfig.json`) is what `roots.mjs` makes
-from the checkout.
+from the checkout. Before that it refuses to count when a `node_modules` outside the pinned
+trees is on a module path (`hint_nm_check` in `scripts/hint-set-lib.sh`): a file in a
+`node_modules` of the checkout that git does not track, or a `node_modules` in `third_party` or
+any dir above it (the path as given and the physical path). tsrs resolves a bare import from
+each ancestor `node_modules` before the typeRoots, so such a tree could change which roots have
+type errors with every pin the same. The one allowed tree is
+`third_party/hint-types/<id>/node_modules/` (pinned by its stamp).
 
 The source pins are `third_party/hint-typescript.commit`, `hint-vscode.commit` and
 `hint-hono.commit`; `scripts/sync-hint-set.sh` syncs them (with `sync_dep`, depth 1) and the type
