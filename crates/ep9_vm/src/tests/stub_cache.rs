@@ -2184,41 +2184,44 @@ fn the_lean_regions_never_give_a_wrong_handler() {
     let ops = [Op::Load, Op::Store, Op::Define];
     for seed in 1..=4u64 {
         let mut r = Rng(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+        // 64 ShapeIds and 64 names (8-byte aligned, not 0): 4,096 load cases for 2,048 primary
+        // entries, and as many store and define cases, so primary and victim conflicts are
+        // common.
+        let ids: Vec<u32> = (0..64).map(|_| (r.next() as u32 & !7) | 8).collect();
+        let names: Vec<u64> = (0..64).map(|_| (r.next() & 0xFFFF_FFF8) | 8).collect();
         let l = stub_cache::LeanForTest::new();
         let mut map: std::collections::HashMap<(u8, u32, u64), u64> = Default::default();
         let mut next = 1u64;
         let (mut hits, mut swaps) = (0u32, 0u32);
         for _ in 0..200_000 {
             let op = ops[(r.next() % 3) as usize];
-            // ShapeIds and names 8-byte aligned, from small sets (2 ShapeId bit patterns far
-            // apart, so the 11-bit folds meet).
-            let id = 8 * ((r.next() % 96) as u32 + ((r.next() % 2) as u32) * 0x4_0000);
-            let name = 8 * (r.next() % 64) + 0x8000;
-            let k = (op as u8, id + 8, name);
-            match r.next() % 100 {
+            let id = ids[(r.next() % 64) as usize];
+            let name = names[(r.next() % 64) as usize];
+            let k = (op as u8, id, name);
+            match r.next() % 10_000 {
                 0 => {
                     l.flush();
                     map.clear();
                 }
-                1..=40 => {
-                    l.insert(op, id + 8, name, next);
+                1..=4_000 => {
+                    l.insert(op, id, name, next);
                     map.insert(k, next);
-                    assert_eq!(l.primary(op, id + 8, name), Some(next));
+                    assert_eq!(l.primary(op, id, name), Some(next));
                     next += 1;
                 }
-                41..=70 => {
+                4_001..=7_000 => {
                     let v = victim_hits();
-                    if let Some(h) = l.find(op, id + 8, name) {
+                    if let Some(h) = l.find(op, id, name) {
                         assert_eq!(Some(&h), map.get(&k), "find {k:?}");
                         hits += 1;
                         swaps += victim_hits() - v;
                     }
                 }
                 _ => {
-                    if let Some(h) = l.primary(op, id + 8, name) {
+                    if let Some(h) = l.primary(op, id, name) {
                         assert_eq!(Some(&h), map.get(&k), "primary {k:?}");
                     }
-                    if let Some(h) = l.get(op, id + 8, name) {
+                    if let Some(h) = l.get(op, id, name) {
                         assert_eq!(Some(&h), map.get(&k), "get {k:?}");
                     }
                 }
@@ -2364,8 +2367,10 @@ fn each_arm_fills_only_its_own_table() {
         }
         let (more, kept_m) = shapes(&t, p, "x", 12);
         for (i, &o) in more.iter().enumerate() {
-            for _ in 0..2 {
-                assert_eq!(t.ok(0, o, UNDEFINED), int(100 + i as i32));
+            for round in 0..2 {
+                // The first load reads the value of `shapes`, the second one the stored value.
+                let want = int([100, 200][round] + i as i32);
+                assert_eq!(t.ok(0, o, UNDEFINED), want);
                 t.ok(1, o, int(200 + i as i32));
                 t.ok(2, o, int(300 + i as i32));
                 assert_eq!(own(t.rt(), o, "x"), Some(int(200 + i as i32)));
