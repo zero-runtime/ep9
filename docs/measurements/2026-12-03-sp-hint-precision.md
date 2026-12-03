@@ -47,16 +47,23 @@ The tool's own head lines (verbatim):
 
 ## Per group (M: the log and the JSON)
 
-The product view: the roots that join as the engine does (a root with type errors drops). Each share is over the oxc nodes of the joined roots (A1H-D4-DEFS).
+The product view: the roots that join as the engine does (a root with type errors drops). The metrics do not all count the same population (M: `crates/ep9_frontend/examples/hint_set.rs`, the module doc and the JSON):
 
-| Group | Product share (P = 80) | class-receiver, R12 form | class-receiver, record form | slot-found (of member nodes) | call-target | call-target in the table | any share (any, unknown, error / value nodes) |
+- Class-receiver (record form) and slot-found: the oxc value-position member nodes of the product-joined roots.
+- Call-target: the oxc call and new value nodes of the product-joined roots.
+- Class-receiver (R12 form): the ep9-typecheck (tsrs) `--stats` counts `dynamic_access` and `own_class_receiver`, summed over the product-joined roots. Not oxc nodes.
+- Product share: the core value nodes of the product-joined roots over the core value nodes of every root with a node count (the gate total of the join-gate report).
+- Any share: the tsrs value nodes of the `--stats` JSON of every root with a stats row, the roots with type errors included (1, 7 and 1). It is not a product-view share (A1H-D4-DEFS lists it under the product view; the tool counts all roots; the off-ramp does not read it).
+
+| Group | Product share (P = 80) | class-receiver, R12 form | class-receiver, record form | slot-found (of member nodes) | call-target | call-target in the table | any share, all roots with a stats row (any, unknown, error / tsrs value nodes) |
 |---|---|---|---|---|---|---|---|
-| ts-compiler | 388275 core value nodes, 99.205% | 180 / 44422 = 0.405% | 180 / 67045 = 0.268% | 103 / 67045 = 0.154% | 50472 / 50485 = 99.974% | 46104 = 91.322% | 0.212% (738, 52, 3 / 374265) |
-| vscode-base-editor | 205892, 97.578% | 21185 / 35674 = 59.385% | 21286 / 44182 = 48.178% | 15876 / 44182 = 35.933% | 21102 / 21207 = 99.505% | 15525 = 73.207% | 1.148% (1059, 648, 528 / 194684) |
-| hono | 30383, 98.868% | 883 / 4130 = 21.380% | 889 / 4925 = 18.051% | 513 / 4925 = 10.416% | 3312 / 3373 = 98.192% | 1430 = 42.395% | 3.539% (703, 143, 65 / 25745) |
+| ts-compiler | 388275 / 391388 = 99.205% | 180 / 44422 = 0.405% | 180 / 67045 = 0.268% | 103 / 67045 = 0.154% | 50472 / 50485 = 99.974% | 46104 = 91.322% | 0.212% (738, 52, 3 / 374265) |
+| vscode-base-editor | 205892 / 211003 = 97.578% | 21185 / 35674 = 59.385% | 21286 / 44182 = 48.178% | 15876 / 44182 = 35.933% | 21102 / 21207 = 99.505% | 15525 = 73.207% | 1.148% (1059, 648, 528 / 194684) |
+| hono | 30383 / 30731 = 98.868% | 883 / 4130 = 21.380% | 889 / 4925 = 18.051% | 513 / 4925 = 10.416% | 3312 / 3373 = 98.192% | 1430 = 42.395% | 3.539% (703, 143, 65 / 25745) |
 
 - The slot-found base is the member nodes of the record form (M: JSON `slot_found` / `member_nodes`, for example 103 / 67045 = 0.1536%).
 - Roots with no `--stats` row: 0 in each group (M), so no group is VOID by that rule.
+- The product-share sides (M: JSON `precision.product_core_value_nodes` over the group `value_nodes`): 388275 / 391388 = 99.2046%, 205892 / 211003 = 97.5778%, 30383 / 30731 = 98.8676%.
 
 ## The off-ramp (D: the line of `docs/plan/05-aot.md:179`, read per group)
 
