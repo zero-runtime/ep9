@@ -79,7 +79,7 @@ pub enum Strictness {
 ///
 /// The fields are private, so a sloppy module cannot exist. Later stages add TS flags (H3).
 ///
-/// The language is crate-private ([`Lang`]): every public constructor gives JS, so no public
+/// The language is crate-private (`Lang`): every public constructor gives JS, so no public
 /// entry parses TS and no codegen sees a TS program (H37 S9). Only the hint join (hints.rs)
 /// asks for a TS parse, for its node keys; the TS lowering and the per-module TS flags of H3
 /// come with M4.
