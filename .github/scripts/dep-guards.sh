@@ -328,17 +328,17 @@ else
 fi
 
 # 16) The regress fork is live (V9-D15; third_party/patches/regress/README.md). A [patch] table
-#     applies only at its own workspace root, so the root, spikes/spike-b, spikes/spike-c and fuzz
-#     (RX1-FUZZ-EXEC) each have a `[patch.crates-io] regress` path entry. In each of the 4
+#     applies only at its own workspace root, so the root, spikes/spike-b, spikes/spike-c, fuzz
+#     (RX1-FUZZ-EXEC) and crates/ep9_rt (lane L5, H40) each have a `[patch.crates-io] regress` path entry. In each of the 5
 #     workspaces `cargo metadata --locked` must show regress, and every regress package must have
 #     no source (a path package) and the manifest third_party/regress/Cargo.toml
 #     (scripts/sync-regress.sh makes it). Without the entry regress comes from crates.io (or the
 #     lock no longer matches) and this fails. Controls: a sample graph with a crates.io regress
 #     must fail the rule and a sample with the path package must pass it, so a rule that always
 #     (or never) passes fails. The same for icu_calendar (INTL W1 R2; third_party/patches/icu4x)
-#     in the root and spikes/spike-c (not in spike-b and fuzz): the path package with the manifest
+#     in the root, spikes/spike-c and crates/ep9_rt (not in spike-b and fuzz): the path package with the manifest
 #     third_party/icu4x/components/calendar/Cargo.toml (scripts/sync-icu4x.sh makes it). The same
-#     for oxc_parser (H01 layer 1; third_party/patches/oxc) in all 4 workspaces (each builds
+#     for oxc_parser (H01 layer 1; third_party/patches/oxc) in all 5 workspaces (each builds
 #     ep9_frontend): the path package with the manifest third_party/oxc/crates/oxc_parser/Cargo.toml
 #     (scripts/sync-oxc.sh makes it).
 # fork_live <metadata json> [<package> <manifest path suffix>]: 0 when the graph has the
@@ -365,7 +365,7 @@ if fork_live "$reg" || ! fork_live "$fork" || fork_live '{"packages":[]}' \
   || fork_live "$oxc_reg" oxc_parser "$oxc_par" || ! fork_live "$oxc_fork" oxc_parser "$oxc_par"; then
   bad "(16) control: the fork rule passes a crates.io regress, icu_calendar or oxc_parser or an empty graph, or fails the path package, in a sample graph"
 else
-  for m in Cargo.toml spikes/spike-b/Cargo.toml spikes/spike-c/Cargo.toml fuzz/Cargo.toml; do
+  for m in Cargo.toml spikes/spike-b/Cargo.toml spikes/spike-c/Cargo.toml fuzz/Cargo.toml crates/ep9_rt/Cargo.toml; do
     if ! wmeta="$(cargo metadata --locked --format-version 1 --manifest-path "$m")"; then
       bad "(16) cargo metadata --locked --manifest-path $m failed (run scripts/sync-regress.sh first; is the lock up to date?)"
     elif fork_live "$wmeta"; then

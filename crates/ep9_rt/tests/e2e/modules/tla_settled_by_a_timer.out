@@ -1,0 +1,4 @@
+dep before
+dep after
+main dep value
+main after

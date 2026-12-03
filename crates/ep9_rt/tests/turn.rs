@@ -1,0 +1,375 @@
+//! T1.2 (a)-(e): the turn with the VM (lane L5 design 12.1). Each program runs through
+//! `ep9_rt::run` (the isolate thread with a 64 MiB stack) with the virtual clock and the output
+//! captured; (d) runs a `Runtime` on its own thread to read the keep table after the run.
+//! Stage 1 has no `process.nextTick`: the programs push `[fn, ...args]` on `K.ticks`.
+//! (f) and (g) run the `ep9rt` binary: tests/cli.rs.
+
+use std::sync::{Arc, Mutex};
+
+use ep9_rt::{ClockKind, Entry, EntryKind, Runtime, RuntimeOptions, Stdio};
+
+/// The keep table and a tick helper, as the programs use them.
+const PRELUDE: &str = "const K = globalThis[Symbol.for('ep9.rt')];\n\
+                       const tick = (f, ...a) => K.ticks.push([f, ...a]);\n";
+
+fn opts(code: &str, kind: EntryKind, buf: &Arc<Mutex<Vec<u8>>>) -> RuntimeOptions {
+    RuntimeOptions {
+        entry: Entry::Eval {
+            code: format!("{PRELUDE}{code}"),
+            kind,
+        },
+        stdio: Stdio::Capture(Arc::clone(buf)),
+        clock: ClockKind::Test,
+        ..RuntimeOptions::default()
+    }
+}
+
+/// Runs `code` (after [`PRELUDE`]); gives the exit status and the captured output.
+fn run(code: &str, kind: EntryKind) -> (u8, String) {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let status = ep9_rt::run(opts(code, kind, &buf));
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    (status, out)
+}
+
+fn script(code: &str) -> (u8, String) {
+    run(code, EntryKind::Script)
+}
+
+#[test]
+fn a_ticks_run_before_promise_jobs_after_each_callback() {
+    let (status, out) = script(
+        "tick(print, 'tick 0');\n\
+         Promise.resolve().then(() => print('promise 0'));\n\
+         setTimeout(() => {\n\
+           print('timeout');\n\
+           Promise.resolve().then(() => { print('promise'); tick(print, 'tick from a job'); });\n\
+           queueMicrotask(() => print('microtask'));\n\
+           tick(() => { print('tick'); tick(print, 'tick from a tick'); });\n\
+         }, 1);\n\
+         setTimeout(() => print('timeout 2'), 1);\n\
+         print('main');\n",
+    );
+    assert_eq!(
+        (status, out.as_str()),
+        (
+            0,
+            "main\ntick 0\npromise 0\ntimeout\ntick\ntick from a tick\npromise\nmicrotask\n\
+             tick from a job\ntimeout 2\n"
+        )
+    );
+}
+
+#[test]
+fn a_ticks_and_jobs_run_after_an_immediate_too() {
+    let (status, out) = script(
+        "setImmediate(() => {\n\
+           Promise.resolve().then(() => print('promise'));\n\
+           tick(print, 'tick');\n\
+           print('immediate 1');\n\
+         });\n\
+         setImmediate(() => print('immediate 2'));\n",
+    );
+    assert_eq!(
+        (status, out.as_str()),
+        (0, "immediate 1\ntick\npromise\nimmediate 2\n")
+    );
+}
+
+#[test]
+fn b_a_job_that_throws_ends_the_run() {
+    let (status, out) = script(
+        "setTimeout(() => print('timer'), 1);\n\
+         queueMicrotask(() => { tick(print, 'tick behind'); throw new Error('job threw'); });\n\
+         queueMicrotask(() => print('job behind'));\n\
+         print('main');\n",
+    );
+    assert_eq!(status, 1, "{out}");
+    // The report: `[eval]:line:col: Uncaught Error: job threw`, then the stack.
+    assert!(out.starts_with("main\n[eval]:"), "{out}");
+    assert!(out.contains(": Uncaught Error: job threw\n"), "{out}");
+    for never in ["timer", "tick behind", "job behind"] {
+        assert!(!out.contains(never), "{never} ran: {out}");
+    }
+}
+
+#[test]
+fn b_a_callback_that_throws_ends_the_run_with_no_drain() {
+    let (status, out) = script(
+        "setTimeout(() => {\n\
+           Promise.resolve().then(() => print('job of the callback'));\n\
+           tick(print, 'tick of the callback');\n\
+           throw new TypeError('callback threw');\n\
+         }, 1);\n\
+         setTimeout(() => print('later timer'), 2);\n\
+         setImmediate(() => print('immediate'));\n",
+    );
+    assert_eq!(status, 1, "{out}");
+    assert!(out.starts_with("immediate\n[eval]:"), "{out}");
+    assert!(
+        out.contains(": Uncaught TypeError: callback threw\n"),
+        "{out}"
+    );
+    for never in ["job of the callback", "tick of the callback", "later timer"] {
+        assert!(!out.contains(never), "{never} ran: {out}");
+    }
+}
+
+#[test]
+fn b_an_entry_that_throws_runs_its_jobs_once() {
+    let (status, out) = script(
+        "setTimeout(() => print('timer'), 1);\n\
+         Promise.resolve().then(() => print('job'));\n\
+         tick(print, 'tick');\n\
+         throw new RangeError('entry threw');\n",
+    );
+    assert_eq!(status, 1, "{out}");
+    assert!(
+        out.starts_with("tick\njob\n") && out.contains("Uncaught RangeError: entry threw"),
+        "{out}"
+    );
+    assert!(!out.contains("timer"), "{out}");
+}
+
+#[test]
+fn c_an_unhandled_rejection_gives_status_1() {
+    let (status, out) = script(
+        "setTimeout(() => { Promise.reject(new Error('nobody caught this')); print('t1'); }, 1);\n\
+         setTimeout(() => print('t2'), 2);\n",
+    );
+    assert_eq!(status, 1, "{out}");
+    assert!(out.starts_with("t1\n[eval]:"), "{out}");
+    assert!(
+        out.contains(": Uncaught Error: nobody caught this"),
+        "{out}"
+    );
+    assert!(!out.contains("t2"), "{out}");
+    // A handler that comes in the same drain: no report.
+    let (status, out) = script(
+        "setTimeout(() => {\n\
+           const p = Promise.reject(new Error('late'));\n\
+           Promise.resolve().then(() => p.catch((e) => print('handled', e.message)));\n\
+         }, 1);\n",
+    );
+    assert_eq!((status, out.as_str()), (0, "handled late\n"));
+}
+
+/// The keys of `K.cb` and the length of `K.ticks` after the run.
+fn keep_table_size(rt: &mut Runtime) -> (usize, f64) {
+    rt.isolate()
+        .with_cx(|cx| {
+            let key = cx.new_string("ep9.rt")?;
+            let sym = cx.symbol_for(key)?;
+            let g = cx.global();
+            let k = cx.get(g, sym)?.as_object().expect("K");
+            let cb = cx.get(k, "cb")?.as_object().expect("K.cb");
+            let keys = cx.own_property_keys(cb)?;
+            let n = cx.get(keys, "length")?.as_number().expect("a length");
+            let ticks = cx.get(k, "ticks")?.as_object().expect("K.ticks");
+            let t = cx.get(ticks, "length")?.as_number().expect("a length");
+            Ok((n as usize, t))
+        })
+        .expect("the keep table reads")
+}
+
+#[test]
+fn d_the_keep_table_is_empty_after_the_run() {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let o = opts(
+        "const a = setTimeout((x) => print('a', x), 1, 'arg');\n\
+         const b = setTimeout(() => print('never'), 2);\n\
+         clearTimeout(b);\n\
+         let n = 0;\n\
+         const i = setInterval(() => { n += 1; print('i', n); if (n === 3) clearInterval(i); }, 1);\n\
+         setImmediate((x, y) => print('imm', x, y), 1, 2);\n\
+         clearImmediate(setImmediate(() => print('never')));\n\
+         tick(print, 'tick');\n",
+        EntryKind::Script,
+        &buf,
+    );
+    let (status, sizes) = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let mut rt = Runtime::new(o).expect("a runtime");
+            let status = rt.run_main();
+            (status, keep_table_size(&mut rt))
+        })
+        .expect("a thread")
+        .join()
+        .expect("no panic");
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        (status, out.as_str()),
+        (0, "tick\nimm 1 2\na arg\ni 1\ni 2\ni 3\n")
+    );
+    assert_eq!(sizes, (0, 0.0));
+}
+
+#[test]
+fn e_an_esm_entry_runs_its_promise_jobs_before_the_ticks() {
+    // The module body runs in a job of the boot import (the VM's order: the checkpoint that
+    // evaluates the module runs its promise jobs; the drain runs the ticks after it).
+    let (status, out) = run(
+        "tick(print, 'tick');\n\
+         Promise.resolve().then(() => print('promise'));\n\
+         print('sync');\n",
+        EntryKind::Module,
+    );
+    assert_eq!((status, out.as_str()), (0, "sync\npromise\ntick\n"));
+    // In a timer callback of a module, ticks come first again.
+    let (status, out) = run(
+        "setTimeout(() => {\n\
+           Promise.resolve().then(() => print('promise'));\n\
+           tick(print, 'tick');\n\
+         }, 1);\n",
+        EntryKind::Module,
+    );
+    assert_eq!((status, out.as_str()), (0, "tick\npromise\n"));
+}
+
+#[test]
+fn timers_coerce_the_delay_and_pass_their_arguments() {
+    let (status, out) = script(
+        "setTimeout(() => print('2 as a string'), '2');\n\
+         setTimeout(() => print('-5 is 1'), -5);\n\
+         setTimeout(() => print('NaN is 1'), NaN);\n\
+         setTimeout(() => print('2**31 is 1'), 2 ** 31);\n\
+         setTimeout(() => print('1.9 is 1'), 1.9);\n\
+         setTimeout((a, b, c) => print('args', a, b, c), 3, 'x', 'y');\n\
+         print(typeof setTimeout(() => {}, 1), setTimeout.length, setImmediate.length);\n",
+    );
+    assert_eq!(
+        (status, out.as_str()),
+        (
+            0,
+            "number 5 4\n-5 is 1\nNaN is 1\n2**31 is 1\n1.9 is 1\n2 as a string\nargs x y undefined\n"
+        )
+    );
+}
+
+#[test]
+fn a_callback_that_is_not_a_function_is_a_type_error() {
+    for call in [
+        "setTimeout(1)",
+        "setInterval('x', 1)",
+        "setImmediate({})",
+        "queueMicrotask(null)",
+    ] {
+        let (status, out) = script(&format!(
+            "try {{ {call}; }} catch (e) {{ print(e.name, e.message); }}"
+        ));
+        assert_eq!(status, 0, "{call}: {out}");
+        assert!(
+            out.starts_with(
+                "TypeError The \"callback\" argument must be of type function. Received type "
+            ),
+            "{call}: {out}"
+        );
+    }
+}
+
+#[test]
+fn clear_functions_ignore_values_that_are_no_live_id() {
+    let (status, out) = script(
+        "clearTimeout(); clearTimeout(null); clearTimeout('1'); clearTimeout(1.5); clearTimeout(-1);\n\
+         clearImmediate(12345); clearInterval({});\n\
+         const id = setImmediate(() => print('imm'));\n\
+         clearTimeout(id);\n\
+         print('ok');\n",
+    );
+    assert_eq!((status, out.as_str()), (0, "ok\nimm\n"));
+}
+
+#[test]
+fn queue_microtask_runs_in_fifo_order_with_promise_jobs() {
+    let (status, out) = script(
+        "queueMicrotask(() => print(1));\n\
+         Promise.resolve().then(() => print(2));\n\
+         queueMicrotask(() => print(3));\n",
+    );
+    assert_eq!((status, out.as_str()), (0, "1\n2\n3\n"));
+}
+
+#[test]
+fn a_compile_error_of_the_entry_gives_status_1() {
+    let (status, out) = script("let let = 1;");
+    assert_eq!(status, 1, "{out}");
+    assert!(out.starts_with("[eval]:"), "{out}");
+    assert!(out.contains("SyntaxError"), "{out}");
+}
+
+#[test]
+fn a_missing_entry_file_gives_status_2() {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let status = ep9_rt::run(RuntimeOptions {
+        entry: Entry::File("/nonexistent/ep9-rt-no-such-file.js".into()),
+        stdio: Stdio::Capture(Arc::clone(&buf)),
+        ..RuntimeOptions::default()
+    });
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert_eq!(status, 2, "{out}");
+    assert!(out.starts_with("ep9rt: cannot read "), "{out}");
+}
+
+#[test]
+fn the_real_clock_runs_timers_too() {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let status = ep9_rt::run(RuntimeOptions {
+        clock: ClockKind::Monotonic,
+        ..opts(
+            "setTimeout(() => print('b'), 20); setTimeout(() => print('a'), 1);",
+            EntryKind::Script,
+            &buf,
+        )
+    });
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert_eq!((status, out.as_str()), (0, "a\nb\n"));
+}
+
+/// Codex r1 F1: a termination from another thread (`TerminateHandle::terminate`, then
+/// `Waker::wake`) ends the loop with status 1, whatever keeps it alive: an idle
+/// `Atomics.waitAsync` waiter, an interval, a long timer sleep in POLL, a finite waiter (its
+/// `then` must not run). The real clock; each runtime on its own thread, all at once.
+#[test]
+fn a_termination_from_another_thread_ends_the_loop() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let programs = [
+        "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0);",
+        "setInterval(() => {}, 50);",
+        "setTimeout(() => print('x'), 60000);",
+        "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500)\n\
+         .value.then((v) => print(v));",
+    ];
+    let mut runs = Vec::new();
+    for code in programs {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let o = RuntimeOptions {
+            clock: ClockKind::Monotonic,
+            ..opts(code, EntryKind::Script, &buf)
+        };
+        let (htx, hrx) = mpsc::channel();
+        let (stx, srx) = mpsc::channel();
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut rt = Runtime::new(o).expect("a runtime");
+                htx.send((rt.isolate().terminate_handle(), rt.waker()))
+                    .expect("the test waits");
+                let _ = stx.send(rt.run_main());
+            })
+            .expect("a thread");
+        let (term, waker) = hrx.recv().expect("the handles");
+        runs.push((code, buf, term, waker, srx));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    for (_, _, term, waker, _) in &runs {
+        term.terminate();
+        waker.wake();
+    }
+    for (code, buf, _, _, srx) in runs {
+        let status = srx.recv_timeout(Duration::from_secs(10));
+        let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert_eq!((status, out.as_str()), (Ok(1), ""), "{code}");
+    }
+}
