@@ -1517,14 +1517,21 @@ fn other_leave(a: &mut Asm, l: OtherLeave) {
 #[test]
 fn the_2_other_leaves_stop_the_scan_and_set_escaped() {
     for l in [OtherLeave::Push, OtherLeave::Reg64] {
-        // `this.l0 = a; <leave>`.
-        let c = ctor("L", |a| {
-            stores(a, &["l0"]);
-            other_leave(a, l);
-        });
-        assert_eq!(scan(&c), None, "{l:?}");
-        let (names, escaped) = scan_escape(&c).unwrap();
-        assert_eq!((names.len(), escaped), (1, true), "{l:?}");
+        // `this.l0 = a; <leave>`, and `this.l0 = a; <leave>; this.l1 = a`: the old scan stops
+        // at the leave; the escape mode marks it and goes on, so the store after the leave
+        // counts too.
+        for (after, n) in [(false, 1), (true, 2)] {
+            let c = ctor("L", |a| {
+                stores(a, &["l0"]);
+                other_leave(a, l);
+                if after {
+                    stores(a, &["l1"]);
+                }
+            });
+            assert_eq!(scan(&c), None, "{l:?} {after}");
+            let (names, escaped) = scan_escape(&c).unwrap();
+            assert_eq!((names.len(), escaped), (n, true), "{l:?} {after}");
+        }
     }
     // The register line: `this.l0 = a; t = this; t.l1 = a` with `t` in local 63 is followed
     // (2 names, no leave); in local 64 it is a leave and the store through `t` does not count.
