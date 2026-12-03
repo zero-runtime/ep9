@@ -1711,14 +1711,14 @@ fn push_with_set(cx: &mut Cx, o: u64, mut len: f64, args: Args<'_>) -> JsResult<
 
 /// The names of the LIST-FIT arm of `interp/slow/call.rs` (`list_fit_arm`, after the seam in
 /// `host_construct`): the builtin test of the seam, the test hit count, and the counts of the
-/// route line (feature `ic-stats`; without it [`count`] is empty and [`host0`] is the
-/// identity). Per thread; one line to stderr when the thread ends, if a count is not 0:
-/// `ep9 ic-stats: list-fit arm=N host0=N (off=N realm=N stack=N)`. `arm`: the `new Array()`
-/// constructs that the arm answered; `host0`: the runs of [`super::array_constructor`] with no
-/// argument (from any path: `host_construct`, `do_call`, a call from Rust), each of which the
-/// arm did not answer. The route line (LIST-FIT): `host0` of arm 0 minus `host0` of the arm
-/// with the bit = the host calls that the arm removes; `off`, `realm`, `stack`: the declines of
-/// the arm (`off`: the bit is off).
+/// route line (feature `ic-stats`; without it [`list_fit::count`] is empty and
+/// [`list_fit::host0`] is the identity). Per thread; one line to stderr when the thread ends,
+/// if a count is not 0: `ep9 ic-stats: list-fit arm=N host0=N (off=N realm=N stack=N)`.
+/// `arm`: the `new Array()` constructs that the arm answered; `host0`: the runs of
+/// [`array_constructor`] with no argument (from any path: `host_construct`, `do_call`, a call
+/// from Rust), each of which the arm did not answer. The route line (LIST-FIT): `host0` of arm
+/// 0 minus `host0` of the arm with the bit = the host calls that the arm removes; `off`,
+/// `realm`, `stack`: the declines of the arm (`off`: the bit is off).
 pub(crate) mod list_fit {
     /// Is the host function `h` the builtin `Array` ([`super::array_constructor`], the
     /// `VM_TABLE` row "Array")? The seam reads `h` from the callee's FunctionInfo, so this holds
