@@ -60,7 +60,7 @@ pub struct Runtime {
     shared: Rc<Shared>,
     /// The entry until turn 0 takes it.
     entry: Option<Entry>,
-    /// `RuntimeOptions::cwd`, if set: the base of a relative entry path.
+    /// `RuntimeOptions::cwd`, if set, made absolute: the base of a relative entry path.
     cwd: Option<PathBuf>,
     /// The name of a module entry (the report of a top-level await that never settled).
     main: Option<String>,
@@ -100,7 +100,10 @@ impl Runtime {
             ClockKind::Monotonic => Box::new(MonotonicClock::new()),
             ClockKind::Test => Box::new(TestClock::new()),
         };
-        let base = match &opts.cwd {
+        // A relative cwd is made absolute once, here: the loader joins a script's name (an
+        // entry path under the cwd) with its own base, so a relative cwd would apply again.
+        let cwd = opts.cwd.map(|d| std::path::absolute(&d).unwrap_or(d));
+        let base = match &cwd {
             Some(d) => d.clone(),
             None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         };
@@ -115,7 +118,7 @@ impl Runtime {
             isolate,
             shared,
             entry: Some(opts.entry),
-            cwd: opts.cwd,
+            cwd,
             main: None,
             status: None,
             trace,
@@ -188,7 +191,7 @@ impl Runtime {
     }
 
     /// The entry's file name as the runtime shows it: the path as given, or joined with
-    /// `RuntimeOptions::cwd`.
+    /// `RuntimeOptions::cwd` (absolute).
     fn entry_path(&self, p: &Path) -> PathBuf {
         match &self.cwd {
             Some(d) => d.join(p),

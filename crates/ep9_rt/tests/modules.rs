@@ -281,3 +281,45 @@ fn eval_module_code_imports_from_the_cwd() {
     let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
     assert_eq!((status, out.as_str()), (0, "from m\n"));
 }
+
+/// Codex r1 F6: a relative `cwd` applies once. The script `main.js` in `<cwd>/` imports its
+/// sibling `./dep.mjs`. Before the fix the loader joined the cwd 3 times (`<cwd>/<cwd>/<cwd>/`):
+/// the import failed, or loaded a file there. cargo runs the tests in the package root; the
+/// files are made through the same relative path, so the test does not depend on that.
+#[test]
+fn a_relative_cwd_applies_once() {
+    let root = PathBuf::from(format!("target/ep9-rt-relative-cwd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cwd = root.join("app");
+    let write = |rel: &Path, text: &str| {
+        std::fs::create_dir_all(rel.parent().expect("a parent")).expect("dirs");
+        std::fs::write(rel, text).expect("a test file");
+    };
+    write(
+        &cwd.join("main.js"),
+        "import('./dep.mjs').then((m) => print(m.default), (e) => print(String(e)));\n",
+    );
+    write(&cwd.join("dep.mjs"), "export default 'dep';\n");
+    let run = || {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let status = ep9_rt::run(RuntimeOptions {
+            entry: Entry::File("main.js".into()),
+            cwd: Some(cwd.clone()),
+            stdio: Stdio::Capture(Arc::clone(&buf)),
+            clock: ClockKind::Test,
+            ..RuntimeOptions::default()
+        });
+        let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        (status, out)
+    };
+    let plain = run();
+    // A decoy where the cwd joined 3 times points: the right file still loads.
+    write(
+        &cwd.join("app").join("app").join("dep.mjs"),
+        "export default 'decoy';\n",
+    );
+    let with_decoy = run();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(plain, (0, "dep\n".to_string()));
+    assert_eq!(with_decoy, (0, "dep\n".to_string()));
+}

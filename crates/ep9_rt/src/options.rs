@@ -24,7 +24,8 @@ pub struct RuntimeOptions {
     /// The arguments of the program. Stage 1 keeps them; `process.argv` comes in stage 3.
     pub argv: Vec<String>,
     /// The directory that relative entry paths and the imports of `[eval]` code start from.
-    /// `None`: the current directory of the process.
+    /// `None`: the current directory of the process. A relative path is taken from the current
+    /// directory of the process once, when the runtime starts.
     pub cwd: Option<PathBuf>,
     pub stdio: Stdio,
     pub clock: ClockKind,
