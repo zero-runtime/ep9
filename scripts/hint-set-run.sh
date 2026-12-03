@@ -13,7 +13,7 @@
 #   packages are the ones the last sync extracted (types_stamp, scripts/hint-set-lib.sh), and
 #   for hint-typescript that the generated input has its pinned sha256 (hint_ts_gen_check).
 # - `fixture` runs tools/hint-set/fixture (an end-to-end test of the tool and of the key map,
-#   lane plan fix F1): it fails unless the drops are exactly the planned ones (src/b.ts has a
+#   DL A1H-D4-DEFS fix F1): it fails unless the drops are exactly the planned ones (src/b.ts has a
 #   type error; src/c.ts is not in the table) and every core value node of src/a.ts and
 #   src/b.ts joins (src/c.ts holds 3). The 3 `this.#v` accesses of src/a.ts have a slot
 #   (slot-found 3: a private field has a slot). The R12 form of class-receiver is 5 of 14: the

@@ -1,7 +1,7 @@
 //! The A1h join gate and the SP-HintPrecision tables of HINT-SET (H37 A1h items 4 and 5;
-//! `tools/hint-set/README.md`). An example binary of `ep9_frontend` (lane plan option D6 (b):
-//! no new workspace member, so Cargo.lock does not change). It joins and counts; no codegen
-//! reads a hint (S9).
+//! `tools/hint-set/README.md`). An example binary of `ep9_frontend` (DL A1H-D6-TOOL-HOME,
+//! option (b): no new workspace member, so Cargo.lock does not change). It joins and counts;
+//! no codegen reads a hint (S9).
 //!
 //! ```text
 //! usage (from the repo root; scripts/hint-set-run.sh runs it):
@@ -21,7 +21,7 @@
 //! Exit status: 0 when the tables are written (a FAIL gate is a result); 2 on a usage or input
 //! error.
 //!
-//! The definitions (lane plan section 2 with fixes F1, F2, F3, F10 and F11; DL D4):
+//! The definitions (DL A1H-D4-DEFS with its fixes F1, F2, F3 and F11; fix F10 below):
 //! - The table is read with the TS flags of the group row (S5, F10), never with the flags of
 //!   its own header. A whole-input drop gives no node count: the group gate is FAIL.
 //! - Gate share of a group: the value-position nodes of the 24 R13 core kinds that a record

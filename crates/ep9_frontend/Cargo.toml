@@ -37,8 +37,8 @@ harness = false
 
 # H37 A1h items 4 and 5: the HINT-SET join gate and the SP-HintPrecision tables
 # (examples/hint_set.rs; scripts/hint-set-run.sh runs it). An example, not a new workspace
-# member, so Cargo.lock does not change (lane plan D6, option (b)). `test = true`: `cargo test -p
-# ep9_frontend` runs its unit tests. No engine crate links it.
+# member, so Cargo.lock does not change (DL A1H-D6-TOOL-HOME, option (b)). `test = true`:
+# `cargo test -p ep9_frontend` runs its unit tests. No engine crate links it.
 [[example]]
 name = "hint_set"
 test = true

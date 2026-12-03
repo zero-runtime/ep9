@@ -18,7 +18,7 @@ in the order below. Nothing here is a gate of CI.
   (D17 (d) stays possible for kernels only). R18 measured tsc 7-9%, hono 0.2-6% and vscode-diff
   24-39% (`docs/research/18-sound-regions.md` K-A5v-cov row), so the line is likely to trip.
 
-## Deviation (lane plan D7)
+## Deviation (DL A1H-D7-REGION-FACTS)
 
 The milestone row says "on ep9-typecheck output". The `.ep9h` schema v0 has no region facts, so
 this run uses `region-facts` (the R18 tool on the tsrs public API) with the same group programs
