@@ -714,3 +714,108 @@ fn a_host_without_map_jit_wx_keeps_w_xor_x() {
         out.status
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The other half of W^X on macOS arm64: code does not run while a write window over it is open.
+// Each case runs in a child process, which must die.
+
+/// The child selector of [`running_code_in_an_open_window_faults`]: `host` or `sim`.
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+const RUN_IN_WINDOW_CHILD: &str = "EP9_PLATFORM_RUN_IN_WINDOW_CHILD";
+
+/// The child of [`running_code_in_an_open_window_faults`]: the default commit, one run with the
+/// window closed, then a run while a window over the code is open. The second run must fault:
+/// under `MapJit` this thread sees every `MAP_JIT` page as RW and not executable; under
+/// `Protect` the window's pages are RW and not executable for all threads.
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+#[test]
+fn run_in_open_window_child() {
+    if std::env::var_os(RUN_IN_WINDOW_CHILD).is_none() {
+        return;
+    }
+    let range = CodeRange::process().unwrap();
+    let mut chunk = range.alloc(page_size()).unwrap();
+    let mut mem = chunk
+        .commit(WxMode::DEFAULT)
+        .expect("DEFAULT commits on every host");
+    eprintln!(
+        "child: code range map_jit = {}, mode = {}",
+        range.is_map_jit(),
+        mem.mode()
+    );
+    let code = ret_const(9);
+    write(&mut mem, 0, &code);
+    let entry = mem.exec_addr(0);
+    // SAFETY: offset 0 holds a ret_const function, written just now; the window is closed.
+    let v = unsafe { call0(entry) };
+    eprintln!("child: the code returned {v}");
+    let w = mem.open_write(0, code.len()).expect("open a write window");
+    eprintln!("child: before the call in the open window");
+    // SAFETY: not safe on purpose. The window over the code is open, so the code is not
+    // executable for this thread and the call faults; the parent checks that the child dies.
+    let v = unsafe { call0(entry) };
+    eprintln!("child: ran code in an open window ({v})");
+    w.close().unwrap();
+}
+
+/// W^X, second half (the first half: [`a_host_without_map_jit_wx_keeps_w_xor_x`] and the
+/// `ep9_baseline` R4 test): running code while a write window over it is open faults. Two
+/// children: `host`, the mode of the process code range on this host (`MapJit`), and `sim`, a
+/// child that acts as a host without per-thread `MAP_JIT` W^X (`sys::SIM_NO_MAP_JIT_WX`: a
+/// plain range, `Protect`). Skipped on a host without per-thread `MAP_JIT` W^X (a macOS VM,
+/// such as the GitHub macos-15 arm64 runner), where `MapJit` is not available.
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+#[test]
+fn running_code_in_an_open_window_faults() {
+    use std::os::unix::process::ExitStatusExt;
+    // SAFETY: the call takes no arguments and only reads a capability of the host.
+    let raw = unsafe { libc::pthread_jit_write_protect_supported_np() };
+    let supported = crate::sys::map_jit_wx_supported();
+    println!("host: jit write protect supported = {raw}, map_jit_wx_supported = {supported}");
+    if !supported {
+        println!("skip: no per-thread MAP_JIT W^X on this host, so MapJit is not available");
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    for (case, want) in [("host", WxMode::MapJit), ("sim", WxMode::Protect)] {
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args([
+            "jit::tests::run_in_open_window_child",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(RUN_IN_WINDOW_CHILD, case);
+        if want == WxMode::Protect {
+            cmd.env(crate::sys::SIM_NO_MAP_JIT_WX, "1");
+        } else {
+            cmd.env_remove(crate::sys::SIM_NO_MAP_JIT_WX);
+        }
+        let out = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        println!("{case} child status: {:?}\n{stderr}", out.status);
+        let line = format!(
+            "child: code range map_jit = {}, mode = {want}",
+            want.needs_map_jit()
+        );
+        assert!(stderr.contains(&line), "{case}: want {line:?}: {stderr}");
+        assert!(
+            stderr.contains("child: the code returned 9"),
+            "{case}: the child did not run the code: {stderr}"
+        );
+        assert!(
+            stderr.contains("child: before the call in the open window"),
+            "{case}: the child did not reach the call: {stderr}"
+        );
+        assert!(
+            !stderr.contains("ran code in an open window"),
+            "{case}: the call in the open window did not fault: {stderr}"
+        );
+        let sig = out.status.signal();
+        assert!(
+            sig == Some(libc::SIGSEGV) || sig == Some(libc::SIGBUS),
+            "{case}: the child must die from SIGSEGV or SIGBUS, got {:?}",
+            out.status
+        );
+    }
+}
