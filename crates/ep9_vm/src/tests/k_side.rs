@@ -1,8 +1,9 @@
 //! The K side of the car 3 read head (`interp::ops::cx_table`, `interp::ops::k_side`; car 3
 //! design 1.3, 2.1, 2.3): the arm picks one of 4 handler sets for the 4 ring opcodes by its
 //! bits 0 and 1, the other bits pick nothing, the 28 side handlers are handlers of their own,
-//! and at the read-head skeleton (R_K0: every side body is the V = 0 body) every arm gives the
-//! answers and the stub cache hit counts of arm 0.
+//! and every arm gives the answers of arm 0; an arm without the bit `MEGA_LEAN` gives the stub
+//! cache hit counts of arm 0 too (an arm with it probes the lean regions, whose conflicts are
+//! not those of the table of today: its counts are the tests of `tests::stub_cache`).
 
 use std::collections::HashSet;
 
@@ -165,10 +166,15 @@ fn each_in_arm(bits: u8, test: fn(IsolateConfig) -> Vec<u64>) -> Vec<Vec<u64>> {
     out
 }
 
+std::thread_local! {
+    /// True on a thread of [`ring_values`]: [`counts`] gives zeros.
+    static NO_COUNTS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
 /// The stub cache counts of this thread: the fast-body and cold-body hits of the loads and
 /// the stores (`ic.rs` test counters). Without GC stress only (a collection empties the table).
 fn counts(stress: bool) -> [u64; 4] {
-    if stress {
+    if stress || NO_COUNTS.with(|c| c.get()) {
         return [0; 4];
     }
     [
@@ -233,12 +239,19 @@ fn ring_run(c: IsolateConfig) -> Vec<u64> {
     out
 }
 
-/// R_K0 (every side body is the V = 0 body): each arm with a side set, and an arm with the
-/// other bits too, gives the loads, the stores and the stub cache hit counts of arm 0, in every
-/// dispatch, with and without GC stress.
+/// [`ring_run`] with no counts: the loaded values and the stored values only.
+fn ring_values(c: IsolateConfig) -> Vec<u64> {
+    NO_COUNTS.with(|n| n.set(true));
+    ring_run(c)
+}
+
+/// Each arm with a side set, and an arm with the other bits too, gives the loads and the
+/// stores of arm 0, in every dispatch, with and without GC stress; an arm without the bit
+/// `MEGA_LEAN` gives the stub cache hit counts of arm 0 too.
 #[test]
-fn every_arm_runs_the_ring_opcodes_as_arm_0_at_the_skeleton() {
+fn every_arm_runs_the_ring_opcodes_with_the_values_of_arm_0() {
     let base = each_in_arm(0x00, ring_run);
+    let values = each_in_arm(0x00, ring_values);
     for bits in [
         MEGA_LEAN,
         NL1,
@@ -246,6 +259,10 @@ fn every_arm_runs_the_ring_opcodes_as_arm_0_at_the_skeleton() {
         BUILT,
         BUILT & !(MEGA_LEAN | NL1),
     ] {
-        assert_eq!(each_in_arm(bits, ring_run), base, "arm {bits:02X}");
+        if bits & MEGA_LEAN != 0 {
+            assert_eq!(each_in_arm(bits, ring_values), values, "arm {bits:02X}");
+        } else {
+            assert_eq!(each_in_arm(bits, ring_run), base, "arm {bits:02X}");
+        }
     }
 }

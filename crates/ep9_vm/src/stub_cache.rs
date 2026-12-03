@@ -92,12 +92,17 @@ struct Entry {
 }
 
 /// The isolate's stub cache (`Runtime::stub_cache`). The heap's weak source shares the table
-/// and the flag (both `Rc`).
+/// and the flags (all `Rc`).
 pub(crate) struct StubCache {
     /// A fixed-size array, so the masked index needs no bounds check on the hit path.
     entries: Rc<[Entry; ENTRIES]>,
-    /// True if an entry was inserted since the last flush.
-    used: Rc<Cell<bool>>,
+    /// The flag of `entries` (`Lean::base_used`: true if an entry was inserted since the last
+    /// flush), and (car 3 MEGA-LEAN, the read head only) the lean regions with their own flag.
+    /// The arm 0 code (V = 0) never reads the lean regions; the code of an arm with the bit
+    /// `MEGA_LEAN` never reads `entries` (rule S-5 of the car 3 design: a probe of the unused
+    /// table misses, it never answers wrong). One pointer, as the flag `Rc` of the base was:
+    /// `StubCache`, and so the `Runtime` field offsets that the handlers read, keep their size.
+    lean: Rc<Lean>,
 }
 
 impl StubCache {
@@ -114,16 +119,32 @@ impl StubCache {
         let Ok(entries): Result<Rc<[Entry; ENTRIES]>, _> = all.try_into() else {
             unreachable!("ENTRIES entries")
         };
-        let used = Rc::new(Cell::new(false));
-        let (e, u) = (Rc::clone(&entries), Rc::clone(&used));
-        heap.add_weak_source(move |_| flush(&e[..], &u));
-        StubCache { entries, used }
+        let lean = Lean::new();
+        // One weak source empties both tables (each only if its flag is set; no arm test).
+        let (e, l) = (Rc::clone(&entries), Rc::clone(&lean));
+        heap.add_weak_source(move |_| {
+            flush(&e[..], &l.base_used);
+            l.flush();
+        });
+        StubCache { entries, lean }
     }
 
-    /// The number of entries in use (tests).
+    /// The number of entries in use, in the table of today and in the lean regions (tests).
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
+        self.len_base() + self.lean.len()
+    }
+
+    /// The number of entries in use in the table of today (`entries`; tests).
+    #[cfg(test)]
+    pub(crate) fn len_base(&self) -> usize {
         self.entries.iter().filter(|e| e.key.get() != 0).count()
+    }
+
+    /// The number of entries in use in the lean regions, primary and victim (tests).
+    #[cfg(test)]
+    pub(crate) fn len_lean(&self) -> usize {
+        self.lean.len()
     }
 }
 
@@ -174,7 +195,7 @@ pub(crate) fn insert(rt: &Runtime, op: Op, id: u32, name: u64, handler: u64) {
     e.key.set(entry_key(op, id));
     e.name.set(name);
     e.handler.set(handler);
-    c.used.set(true);
+    c.lean.base_used.set(true);
 }
 
 /// The entry index of (`op`, ShapeId `id`, `name`) for [`probe_at`] (below [`ENTRIES`]).
@@ -216,4 +237,336 @@ thread_local! {
 #[cfg(test)]
 fn count_probe() {
     PROBES.with(|c| c.set(c.get() + 1));
+}
+
+// ---- car 3 MEGA-LEAN (the read head; car 3 design 2.1 rule S, 3.4, 3.5) ----------------------
+// At the file end: no line above moves.
+//
+//  StubCache::lean (one allocation per isolate, zeroed: a new isolate writes no entry)
+//  +------------------------------------+------------------------------------+
+//  | primary, load    2048 x 32 B       | primary, store + define 2048 x 32 B |  the handlers probe here:
+//  +------------------------------------+------------------------------------+  1 entry, 1 cache line
+//  | victim, load     1024 x 32 B       | victim, store + define  1024 x 32 B |  only `probe_full` reads
+//  +------------------------------------+------------------------------------+  these (out of line)
+//
+//  index  = h & 2047, h = (a ^ a >> 11) + (b ^ b >> 11), a = ShapeId >> 3, b = (name as u32) >> 3
+//  victim = (g ^ g >> 10) & 1023, g = h >> 11
+//  (no multiply; the census picks A1 = `as`, A2 = class P3 of car 3 step A, census2.py form)
+//
+// The op picks the region (a constant in each handler) and stays in the key, so a Store entry
+// never answers a Define. Every entry of both regions is emptied at every GC (H16 safety rule).
+
+/// log2 of the primary entries per region (class P3: 2048 load + 2048 store and define).
+const LEAN_BITS: u32 = 11;
+/// The primary entries per region.
+pub(crate) const LEAN_ENTRIES: usize = 1 << LEAN_BITS;
+/// log2 of the victim entries per region.
+const VICTIM_BITS: u32 = 10;
+/// The victim entries per region.
+pub(crate) const VICTIM_ENTRIES: usize = 1 << VICTIM_BITS;
+
+/// One lean entry: the 3 words of [`Entry`] in 32 B at a 32-byte boundary, so a probe reads
+/// one cache line (a 24-byte entry crosses a 64-byte line in 2 of each 8 entries). An empty
+/// entry has key 0.
+#[repr(C, align(32))]
+struct LeanEntry {
+    /// `op << 32 | ShapeId` of the receiver shape ([`entry_key`]).
+    key: Cell<u64>,
+    /// The name (an atom's Value bits).
+    name: Cell<u64>,
+    /// The handler (`ic.rs`).
+    handler: Cell<u64>,
+}
+
+const _: () = assert!(size_of::<LeanEntry>() == 32 && align_of::<LeanEntry>() == 32);
+
+impl LeanEntry {
+    #[inline(always)]
+    fn holds(&self, key: u64, name: u64) -> bool {
+        self.key.get() == key && self.name.get() == name
+    }
+
+    #[inline(always)]
+    fn set(&self, key: u64, name: u64, handler: u64) {
+        self.key.set(key);
+        self.name.set(name);
+        self.handler.set(handler);
+    }
+}
+
+/// The lean tables of an isolate ([`StubCache`] field `lean`): per region (0 = load, 1 = store
+/// and define) a primary table and a victim table, and the flag of the flush; and the flag of
+/// the table of today.
+#[repr(C)]
+struct Lean {
+    primary: [[LeanEntry; LEAN_ENTRIES]; 2],
+    victim: [[LeanEntry; VICTIM_ENTRIES]; 2],
+    /// True if an entry of the lean regions was inserted since the last flush.
+    used: Cell<bool>,
+    /// True if an entry of `StubCache::entries` (the table of today) was inserted since the
+    /// last flush.
+    base_used: Cell<bool>,
+}
+
+impl Lean {
+    /// The empty tables: zeroed memory (every word of an empty entry and the flag are 0).
+    fn new() -> Rc<Lean> {
+        let all: Rc<MaybeUninit<Lean>> = Rc::new_zeroed();
+        // SAFETY: a `Lean` is `Cell<u64>` words and 2 `Cell<bool>`; the all-zero bit pattern is
+        // a valid value of each (0, false), so the zeroed memory is an initialized `Lean`.
+        unsafe { all.assume_init() }
+    }
+
+    /// Empties every entry of both regions (primary and victim) if one was inserted since the
+    /// last flush. A swap ([`Lean::find`]) only moves entries, so it needs no flag.
+    fn flush(&self) {
+        if !self.used.replace(false) {
+            return;
+        }
+        for e in self
+            .primary
+            .iter()
+            .flatten()
+            .chain(self.victim.iter().flatten())
+        {
+            e.key.set(0);
+        }
+    }
+
+    /// The number of entries in use (tests).
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        let p = self.primary.iter().flatten();
+        p.chain(self.victim.iter().flatten())
+            .filter(|e| e.key.get() != 0)
+            .count()
+    }
+
+    /// The handler for (`op`, ShapeId `id`, `name`): the primary entry, then the victim entry.
+    /// A victim hit moves the entry to its primary entry (the next probe in a handler hits)
+    /// and the old primary entry to its own victim slot. Moves entries only: no allocation, no
+    /// call, not a GC point.
+    fn find(&self, op: Op, id: u32, name: u64) -> Option<u64> {
+        let (r, key) = (region(op), entry_key(op, id));
+        let p = &self.primary[r][index_lean(id, name)];
+        if p.holds(key, name) {
+            return Some(p.handler.get());
+        }
+        let v = &self.victim[r][victim_index(id, name)];
+        if !v.holds(key, name) {
+            return None;
+        }
+        let h = v.handler.get();
+        let (ok, on, oh) = (p.key.get(), p.name.get(), p.handler.get());
+        v.key.set(0);
+        p.set(key, name, h);
+        if ok != 0 {
+            self.victim[r][victim_index(ok as u32, on)].set(ok, on, oh);
+        }
+        #[cfg(test)]
+        VICTIM_HITS.with(|c| c.set(c.get() + 1));
+        Some(h)
+    }
+
+    /// Puts `handler` in the primary entry for (`op`, ShapeId `id`, `name`). The old primary
+    /// entry, if it holds another case, goes to its own victim slot (in place of what that
+    /// slot held); a copy of this case in its victim slot is emptied, so a case is in one
+    /// entry at most. Not a GC point.
+    fn insert(&self, op: Op, id: u32, name: u64, handler: u64) {
+        debug_assert!(id != 0);
+        let (r, key) = (region(op), entry_key(op, id));
+        let p = &self.primary[r][index_lean(id, name)];
+        let v = &self.victim[r][victim_index(id, name)];
+        if v.holds(key, name) {
+            v.key.set(0);
+        }
+        let (ok, on, oh) = (p.key.get(), p.name.get(), p.handler.get());
+        if ok != 0 && (ok != key || on != name) {
+            self.victim[r][victim_index(ok as u32, on)].set(ok, on, oh);
+        }
+        p.set(key, name, handler);
+        self.used.set(true);
+    }
+
+    /// The handler of (`op`, `id`, `name`) without a swap (tests: [`peek`]).
+    #[cfg(test)]
+    fn get(&self, op: Op, id: u32, name: u64) -> Option<u64> {
+        let (r, key) = (region(op), entry_key(op, id));
+        let p = &self.primary[r][index_lean(id, name)];
+        let v = &self.victim[r][victim_index(id, name)];
+        [p, v]
+            .into_iter()
+            .find(|e| e.holds(key, name))
+            .map(|e| e.handler.get())
+    }
+}
+
+/// The region of `op`: 0 for loads, 1 for stores and defines (a constant in each handler).
+#[inline(always)]
+fn region(op: Op) -> usize {
+    usize::from(op != Op::Load)
+}
+
+/// The lean hash of (ShapeId `id`, `name`): no multiply (car 3 census pick A1 `as`).
+#[inline(always)]
+fn lean_hash(id: u32, name: u64) -> u32 {
+    let (a, b) = (id >> 3, (name as u32) >> 3);
+    (a ^ (a >> LEAN_BITS)).wrapping_add(b ^ (b >> LEAN_BITS))
+}
+
+/// The primary index of (ShapeId `id`, `name`) in its region (below [`LEAN_ENTRIES`]).
+#[inline(always)]
+pub(crate) fn index_lean(id: u32, name: u64) -> usize {
+    (lean_hash(id, name) & (LEAN_ENTRIES as u32 - 1)) as usize
+}
+
+/// The victim index of (ShapeId `id`, `name`) in its region (below [`VICTIM_ENTRIES`]): the
+/// bits of the hash above the primary index, folded once.
+#[inline(always)]
+fn victim_index(id: u32, name: u64) -> usize {
+    let g = lean_hash(id, name) >> LEAN_BITS;
+    ((g ^ (g >> VICTIM_BITS)) & (VICTIM_ENTRIES as u32 - 1)) as usize
+}
+
+/// The lean form of [`probe_at`] (the V forms with bit 0 of `ic::mega_fast_k` and
+/// `ic::mega_store_fast_k`): the handler of primary entry `i` = [`index_lean`] (`id`, `name`)
+/// of the region of `op`, if it is the entry for them. The same 2 compares and the same empty
+/// `asm!` block as [`probe_at`]; the entry address is the region base + `i << 5`. Never
+/// allocates, never calls.
+#[inline(always)]
+pub(crate) fn probe_at_lean(rt: &Runtime, i: usize, op: Op, id: u32, name: u64) -> Option<u64> {
+    #[cfg(test)]
+    count_probe();
+    let mut e: *const LeanEntry = &rt.stub_cache.lean.primary[region(op)][i];
+    // SAFETY: as in `probe_at`: no instructions, `e` comes back unchanged, no memory access.
+    #[allow(clippy::pointers_in_nomem_asm_block)]
+    unsafe {
+        core::arch::asm!("/* {0} */", inout(reg) e, options(pure, nomem, nostack, preserves_flags))
+    };
+    // SAFETY: `e` is the address of entry `i` of the live region.
+    let e = unsafe { &*e };
+    e.holds(entry_key(op, id), name).then(|| e.handler.get())
+}
+
+/// The lean form of [`probe`] in a handler (the lean `_cold` handlers of 0x24 and 0x25,
+/// through `ic::handler_mega_store_k`): the primary entry only, as the fast bodies. Never
+/// allocates, never calls.
+#[inline(always)]
+pub(crate) fn probe_lean(rt: &Runtime, op: Op, id: u32, name: u64) -> Option<u64> {
+    #[cfg(test)]
+    count_probe();
+    let e = &rt.stub_cache.lean.primary[region(op)][index_lean(id, name)];
+    e.holds(entry_key(op, id), name).then(|| e.handler.get())
+}
+
+/// The probe of the runtime calls (`ic::mega_load`, `ic::mega_store`) and of the prefixed
+/// cold bodies (`ic::prefixed_mega_load`, `ic::prefixed_mega_store`): with the bit
+/// `MEGA_LEAN`, the lean primary entry, then its victim entry, with the swap ([`Lean::find`]);
+/// else [`probe`]. The run-time arm test of car 3 design rule S-3 place 1: out of line, so no
+/// handler holds it, and it runs after the megamorphic test of its callers (seam rule R-A).
+/// Never allocates, never calls JS.
+#[inline(never)]
+pub(crate) fn probe_full(rt: &Runtime, op: Op, id: u32, name: u64) -> Option<u64> {
+    if crate::set_arm_init::on(ep9_platform::set_arm::MEGA_LEAN) {
+        #[cfg(test)]
+        count_probe();
+        rt.stub_cache.lean.find(op, id, name)
+    } else {
+        probe(rt, op, id, name)
+    }
+}
+
+/// The insert of `ic::stub_insert`: with the bit `MEGA_LEAN`, the lean insert (the old primary
+/// entry goes to its victim slot, [`Lean::insert`]); else [`insert`]. The run-time arm test of
+/// car 3 design rule S-3 place 2 (out of line; `ic::record` calls it on a megamorphic entry
+/// only). Not a GC point.
+#[inline(never)]
+pub(crate) fn insert_rt(rt: &Runtime, op: Op, id: u32, name: u64, handler: u64) {
+    if crate::set_arm_init::on(ep9_platform::set_arm::MEGA_LEAN) {
+        rt.stub_cache.lean.insert(op, id, name, handler);
+    } else {
+        insert(rt, op, id, name, handler);
+    }
+}
+
+/// Tests: the entry for (`op`, ShapeId `id`, `name`) that the probe of a handler reads in the
+/// arm of this thread (the lean primary entry with the bit `MEGA_LEAN`; else [`probe`]): a
+/// fast-body probe hits exactly when this is `Some`. Counts one probe, as [`probe`].
+#[cfg(test)]
+pub(crate) fn peek_primary(rt: &Runtime, op: Op, id: u32, name: u64) -> Option<u64> {
+    if crate::set_arm_init::on(ep9_platform::set_arm::MEGA_LEAN) {
+        probe_lean(rt, op, id, name)
+    } else {
+        probe(rt, op, id, name)
+    }
+}
+
+/// Tests: the entry for (`op`, ShapeId `id`, `name`) anywhere in the table of the arm of this
+/// thread (with the bit `MEGA_LEAN`, the primary or the victim entry, with no swap; else
+/// [`probe`]): the runtime call ([`probe_full`]) answers exactly when this is `Some`. Counts
+/// one probe, as [`probe`].
+#[cfg(test)]
+pub(crate) fn peek(rt: &Runtime, op: Op, id: u32, name: u64) -> Option<u64> {
+    if crate::set_arm_init::on(ep9_platform::set_arm::MEGA_LEAN) {
+        count_probe();
+        rt.stub_cache.lean.get(op, id, name)
+    } else {
+        probe(rt, op, id, name)
+    }
+}
+
+/// Tests: the index that a handler probes for (`op`, ShapeId `id`, `name`) in the arm of this
+/// thread ([`index_lean`] with the bit `MEGA_LEAN`, else [`index_of`]): two cases with one
+/// index (and one op) share the entry.
+#[cfg(test)]
+pub(crate) fn index_now(op: Op, id: u32, name: u64) -> usize {
+    if crate::set_arm_init::on(ep9_platform::set_arm::MEGA_LEAN) {
+        index_lean(id, name)
+    } else {
+        index_of(op, id, name)
+    }
+}
+
+/// Tests: the victim index of (ShapeId `id`, `name`).
+#[cfg(test)]
+pub(crate) fn victim_index_of(id: u32, name: u64) -> usize {
+    victim_index(id, name)
+}
+
+/// Tests: a lean table of its own (no isolate, no flush source), for the unit tests of the
+/// lean form: (insert, find, get, flush, len).
+#[cfg(test)]
+pub(crate) struct LeanForTest(Rc<Lean>);
+
+#[cfg(test)]
+impl LeanForTest {
+    pub(crate) fn new() -> LeanForTest {
+        LeanForTest(Lean::new())
+    }
+    pub(crate) fn insert(&self, op: Op, id: u32, name: u64, handler: u64) {
+        self.0.insert(op, id, name, handler);
+    }
+    pub(crate) fn find(&self, op: Op, id: u32, name: u64) -> Option<u64> {
+        self.0.find(op, id, name)
+    }
+    pub(crate) fn get(&self, op: Op, id: u32, name: u64) -> Option<u64> {
+        self.0.get(op, id, name)
+    }
+    /// The primary entry only (the probe of a handler).
+    pub(crate) fn primary(&self, op: Op, id: u32, name: u64) -> Option<u64> {
+        let e = &self.0.primary[region(op)][index_lean(id, name)];
+        e.holds(entry_key(op, id), name).then(|| e.handler.get())
+    }
+    pub(crate) fn flush(&self) {
+        self.0.flush();
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the victim hits of [`Lean::find`] on this thread (each one a swap).
+    pub(crate) static VICTIM_HITS: Cell<u32> = const { Cell::new(0) };
 }

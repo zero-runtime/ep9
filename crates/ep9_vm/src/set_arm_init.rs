@@ -74,13 +74,6 @@ pub(crate) fn bits() -> u8 {
 /// For a run-time test in code that is not inlined into an `ep9h__` handler, after the trigger
 /// test of its member (car 3 design rule S, seam rule R-A). It reads no execution policy (no
 /// preset, no feedback mode, no unit: rule 40, M-R9).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "car 3: the member commits (MEGA-LEAN, THP) read the bits at their seams"
-    )
-)]
 #[inline(always)]
 pub(crate) fn on(bit: u8) -> bool {
     bits() & bit != 0

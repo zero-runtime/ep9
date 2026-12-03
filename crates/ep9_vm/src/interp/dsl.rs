@@ -1149,7 +1149,7 @@ macro_rules! expand_match {
                         // SAFETY: as in the threaded handlers.
                         let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, pc.add(len)) };
                         $crate::interp::ops::if_cold!($name {
-                            let flow = $crate::interp::ops::$name::fast(&mut st, $($oname),*);
+                            let flow = $crate::interp::dsl::match_fast_body!($name, st $(, $oname)*);
                             match $crate::interp::dsl::settle(flow, &st, records) {
                                 Flow::Next => {
                                     pc = st.next;
@@ -1168,7 +1168,7 @@ macro_rules! expand_match {
                                 Flow::Cold => {
                                     let (f, a) = (st.fp, st.acc);
                                     // SAFETY: the cold function takes the same state as this arm.
-                                    acc = unsafe { cold::$name(&mut *cx, pc, f, a) };
+                                    acc = unsafe { $crate::interp::dsl::match_cold_call!($name, cx, pc, f, a) };
                                     fp = cx.out_fp;
                                     pc = cx.out_pc;
                                 }
@@ -1343,7 +1343,7 @@ macro_rules! expand_scaled {
                         };
                         // SAFETY: as in `step::<S>`.
                         let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, pc.add(len)) };
-                        let next = match $crate::interp::ops::$name::cold(&mut st, $($oname),*) {
+                        let next = match $crate::interp::dsl::scaled_cold_body!($name, st $(, $oname)*) {
                             Done::Next => st.next,
                             Done::Jump(t) => t,
                         };
@@ -1866,3 +1866,94 @@ macro_rules! k_side_handlers {
     };
 }
 pub(crate) use k_side_handlers;
+
+// ---- car 3 MEGA-LEAN (the read head; car 3 design 2.1 rule S-3 places 3 and 4) ---------------
+// The 3 call lines above that use these macros changed in place (the match loop fast and cold
+// calls, the `step_cold` cold call); no line above moves. Each macro gives the base call for
+// every opcode but the 4 ring opcodes (0x21 `GetNamedProperty`, 0x9e `GetNamedPropertyStar`,
+// 0x24 `SetNamedProperty`, 0x25 `DefineNamedOwnProperty`). The merge heads delete them (the
+// call lines are the base lines again).
+
+/// The fast body of opcode `$name` in the match loop (`expand_match`). For the 4 ring opcodes:
+/// the body of the K handler set of the arm (`ops::k_side::<Op>::fast::<V>`, V = bits 0 and 1
+/// of the arm; arm 0: the `op!` body), picked at each run by the arm bits. The match loop is
+/// not an `ep9h__` handler: it is the debug expansion, and no timed build runs it (rule S-3
+/// place 4), so the tests of the K sets run in each expansion of `Dispatch::ALL`.
+macro_rules! match_fast_body {
+    (GetNamedProperty, $st:ident $(, $a:ident)*) => {
+        $crate::interp::dsl::match_fast_body!(@k GetNamedProperty, $st $(, $a)*)
+    };
+    (GetNamedPropertyStar, $st:ident $(, $a:ident)*) => {
+        $crate::interp::dsl::match_fast_body!(@k GetNamedPropertyStar, $st $(, $a)*)
+    };
+    (SetNamedProperty, $st:ident $(, $a:ident)*) => {
+        $crate::interp::dsl::match_fast_body!(@k SetNamedProperty, $st $(, $a)*)
+    };
+    (DefineNamedOwnProperty, $st:ident $(, $a:ident)*) => {
+        $crate::interp::dsl::match_fast_body!(@k DefineNamedOwnProperty, $st $(, $a)*)
+    };
+    (@k $name:ident, $st:ident $(, $a:ident)*) => {{
+        let bits = $crate::set_arm_init::bits();
+        match (
+            bits & ep9_platform::set_arm::NL1 != 0,
+            bits & ep9_platform::set_arm::MEGA_LEAN != 0,
+        ) {
+            (false, false) => $crate::interp::ops::$name::fast(&mut $st $(, $a)*),
+            (false, true) => $crate::interp::ops::k_side::$name::fast::<1>(&mut $st $(, $a)*),
+            (true, false) => $crate::interp::ops::k_side::$name::fast::<2>(&mut $st $(, $a)*),
+            (true, true) => $crate::interp::ops::k_side::$name::fast::<3>(&mut $st $(, $a)*),
+        }
+    }};
+    ($name:ident, $st:ident $(, $a:ident)*) => {
+        $crate::interp::ops::$name::fast(&mut $st $(, $a)*)
+    };
+}
+pub(crate) use match_fast_body;
+
+/// The call of the match loop's cold step of opcode `$name` (`expand_match`, its `cold::<Op>`
+/// functions). For 0x24 and 0x25 in an arm with the bit `MEGA_LEAN`: the lean cold body
+/// (`ops::k_side::match_set_cold`, V = 1, as the lean `_cold` handlers), picked at each run.
+/// The `_cold` of 0x21 and 0x9e is the base one in every arm (as in the K handler sets).
+macro_rules! match_cold_call {
+    (SetNamedProperty, $cx:ident, $pc:ident, $f:ident, $a:ident) => {
+        $crate::interp::dsl::match_cold_call!(@k SetNamedProperty, false, $cx, $pc, $f, $a)
+    };
+    (DefineNamedOwnProperty, $cx:ident, $pc:ident, $f:ident, $a:ident) => {
+        $crate::interp::dsl::match_cold_call!(@k DefineNamedOwnProperty, true, $cx, $pc, $f, $a)
+    };
+    (@k $name:ident, $define:literal, $cx:ident, $pc:ident, $f:ident, $a:ident) => {
+        if $crate::set_arm_init::bits() & ep9_platform::set_arm::MEGA_LEAN != 0 {
+            $crate::interp::ops::k_side::match_set_cold::<$define>(&mut *$cx, $pc, $f, $a)
+        } else {
+            cold::$name(&mut *$cx, $pc, $f, $a)
+        }
+    };
+    ($name:ident, $cx:ident, $pc:ident, $f:ident, $a:ident) => {
+        cold::$name(&mut *$cx, $pc, $f, $a)
+    };
+}
+pub(crate) use match_cold_call;
+
+/// The cold body of a prefixed (`Wide`, `ExtraWide`) instruction of opcode `$name` in
+/// `scaled::step_cold` (`expand_scaled`). For the 4 ring opcodes: `ops::k_side::<Op>::
+/// prefixed_cold`, the cold body with its probe through `ic::prefixed_mega_load` or
+/// `ic::prefixed_mega_store` (`stub_cache::probe_full`, which reads the arm), in every arm.
+/// `step_cold` is `#[cold] #[inline(never)]` and not an `ep9h__` handler (rule S-3 place 3).
+macro_rules! scaled_cold_body {
+    (GetNamedProperty, $st:ident $(, $a:ident)*) => {
+        $crate::interp::ops::k_side::GetNamedProperty::prefixed_cold(&mut $st $(, $a)*)
+    };
+    (GetNamedPropertyStar, $st:ident $(, $a:ident)*) => {
+        $crate::interp::ops::k_side::GetNamedPropertyStar::prefixed_cold(&mut $st $(, $a)*)
+    };
+    (SetNamedProperty, $st:ident $(, $a:ident)*) => {
+        $crate::interp::ops::k_side::SetNamedProperty::prefixed_cold(&mut $st $(, $a)*)
+    };
+    (DefineNamedOwnProperty, $st:ident $(, $a:ident)*) => {
+        $crate::interp::ops::k_side::DefineNamedOwnProperty::prefixed_cold(&mut $st $(, $a)*)
+    };
+    ($name:ident, $st:ident $(, $a:ident)*) => {
+        $crate::interp::ops::$name::cold(&mut $st $(, $a)*)
+    };
+}
+pub(crate) use scaled_cold_body;

@@ -652,7 +652,7 @@ pub(crate) fn mega_load(rt: &Runtime, v: u64, slot: u32, o: u64, key: u64) -> Op
         return None;
     }
     let id = shape_id(o);
-    let r = stub_cache::probe(rt, stub_cache::Op::Load, id, key)
+    let r = stub_cache::probe_full(rt, stub_cache::Op::Load, id, key)
         .and_then(|h| load_with(rt, o, id, || key, h));
     stub_stats!(Load, r.is_some());
     r
@@ -675,7 +675,7 @@ pub(crate) fn mega_store(
         return false;
     }
     let id = shape_id(o);
-    let done = match stub_cache::probe(rt, store_op(define), id, key) {
+    let done = match stub_cache::probe_full(rt, store_op(define), id, key) {
         Some(h) if define => store_or_grow::<false>(rt, o, key, val, h),
         Some(h) => store_or_grow::<true>(rt, o, key, val, h),
         None => false,
@@ -1629,7 +1629,7 @@ fn stub_insert(rt: &Runtime, case: &Case, handler: u64) {
         return;
     }
     debug_assert!(shape::is_shape(case.key));
-    stub_cache::insert(rt, op, case.key as u32, name, handler);
+    stub_cache::insert_rt(rt, op, case.key as u32, name, handler);
 }
 
 /// True for an accessor or a dictionary-holder case (M6-P1 ACCIC): a cold-body hit, which
@@ -2929,4 +2929,332 @@ unsafe fn mega_store_fast<const CHECK_EPOCH: bool>(
     // SAFETY: the block has no instructions.
     unsafe { core::arch::asm!("/* {0} */", in(reg) i, options(nostack, preserves_flags)) };
     stub_cache::probe_at(cx.rt(), i, op, id, k)
+}
+
+// ---- car 3 MEGA-LEAN (the read head; car 3 design 2.1 rule S, 3.5) ----------------------------
+// At the file end: no line above moves (the `path:line` cites of docs/adr and docs/plan).
+//
+// The V forms of the named-property hit paths. `V` is a const of each handler set
+// (`interp::ops::k_side`): bit 0 = the lean stub cache (MEGA-LEAN), bit 1 = the FunctionInfo
+// vector word (NL-1). No function here tests the arm at run time (rule S-1): each `if V & ..`
+// is a constant in each instance. The functions above keep their names, attributes and
+// bodies as the V = 0 forms (rule S-2), so the base handlers keep their code.
+//
+//  fast 0x21, 0x9e   load_or_mega_k::<LEN, V>  ── MEGA ──> mega_fast_k::<V>        V & 1: lean primary entry
+//  fast 0x24, 0x25   store_or_mega_k::<E, V>   ── MEGA ──> mega_store_fast_k::<E, V> V & 1: lean primary entry
+//  lean _cold 0x24, 0x25 (slow::set_named_k)   ──────────> handler_mega_store_k::<V> V & 1: lean primary entry
+//  prefixed cold (scaled::step_cold)           ──────────> prefixed_mega_load / _store: stub_cache::probe_full
+//  runtime calls (mega_load, mega_store)       ──────────> stub_cache::probe_full (primary, victim, swap)
+
+/// Bit 0 of `V`: the lean stub cache (MEGA-LEAN).
+const K_LEAN: u8 = 1 << 0;
+
+/// [`load_or_mega_len`] of the K handler sets with the const `V`: the same body; on a
+/// megamorphic entry of a one-byte-scale instruction it probes through [`mega_fast_k`] (with
+/// `V & K_LEAN`, the lean primary entry). The same attributes as [`load_or_mega_len`].
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_or_mega_len_k<const LEN: usize, const V: u8>(
+    cx: &Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    name: u32,
+) -> Option<u64> {
+    if !is_cell_bits(o) {
+        return None;
+    }
+    let (key, value) = entry(fi, slot)?;
+    let id = shape_id(o);
+    #[cfg(any(test, feature = "ic-stats"))]
+    let mut stub = false;
+    // [`handler_for`], with the megamorphic test in the arm of the hole key.
+    let h = if key as u32 == id {
+        value
+    } else if key != HOLE {
+        return None;
+    } else if is_cell_bits(value) {
+        poly_case(value, id)?
+    } else if value == MEGA && next == pc.wrapping_add(LEN) && id != 0 {
+        // SAFETY: as in [`load_or_mega_len`].
+        let h = unsafe { mega_fast_k::<V>(cx, fp, pc, id) }?;
+        #[cfg(any(test, feature = "ic-stats"))]
+        {
+            stub = true;
+        }
+        h
+    } else {
+        return None;
+    };
+    // `move`: as in [`load`].
+    let r = load_hit(cx.rt(), o, id, move || fi.constant(name), h);
+    #[cfg(any(test, feature = "ic-stats"))]
+    if stub && r.is_some() {
+        // SAFETY: as above.
+        debug_assert_eq!(unsafe { *pc.add(GET_NAMED_NAME_AT) } as u32, name);
+        debug_assert!(kind::is_object(o));
+        stub_stats!(Load, true);
+        #[cfg(test)]
+        HANDLER_PROBE_HITS.with(|c| c.set(c.get() + 1));
+        #[cfg(test)]
+        FAST_PROBE_HITS.with(|c| c.set(c.get() + 1));
+    }
+    r
+}
+
+/// [`load_or_mega_len_k`] for `GetNamedProperty` (`LEN` = [`GET_NAMED_LEN`]).
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_or_mega_k<const V: u8>(
+    cx: &Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    name: u32,
+) -> Option<u64> {
+    load_or_mega_len_k::<GET_NAMED_LEN, V>(cx, fp, pc, next, fi, o, slot, name)
+}
+
+/// [`mega_fast`] with the const `V`: with `V & K_LEAN`, the lean primary entry of the load
+/// region (`stub_cache::index_lean`, `stub_cache::probe_at_lean`), with the 2 empty `asm!`
+/// blocks of [`mega_fast`] for the same reasons; else [`mega_fast`]. Not a GC point.
+///
+/// # Safety
+/// As for [`mega_fast`].
+#[inline(always)]
+unsafe fn mega_fast_k<const V: u8>(cx: &Cx, fp: *mut u64, pc: *const u8, id: u32) -> Option<u64> {
+    if V & K_LEAN == 0 {
+        // SAFETY: the caller contract.
+        return unsafe { mega_fast(cx, fp, pc, id) };
+    }
+    // SAFETY: the block has no instructions.
+    unsafe { core::arch::asm!("", options(nostack, preserves_flags)) };
+    #[cfg(test)]
+    FAST_PROBE_TRIES.with(|c| c.set(c.get() + 1));
+    // SAFETY: the name operand is byte `GET_NAMED_NAME_AT` of the instruction (caller contract).
+    let n = unsafe { *pc.add(GET_NAMED_NAME_AT) };
+    let k = FrameRef(fp).info().constant(u32::from(n));
+    let i = stub_cache::index_lean(id, k);
+    // SAFETY: the block has no instructions.
+    unsafe { core::arch::asm!("/* {0} */", in(reg) i, options(nostack, preserves_flags)) };
+    stub_cache::probe_at_lean(cx.rt(), i, stub_cache::Op::Load, id, k)
+}
+
+/// [`store_or_mega`] of the K handler sets with the const `V`: the same body; on a
+/// megamorphic entry of a one-byte-scale instruction it probes through [`mega_store_fast_k`]
+/// (with `V & K_LEAN`, the lean primary entry). The same attributes as [`store_or_mega`].
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn store_or_mega_k<const CHECK_EPOCH: bool, const V: u8>(
+    cx: &Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    name: u32,
+    v: u64,
+) -> bool {
+    if next != pc.wrapping_add(named_store_len::<CHECK_EPOCH>()) {
+        return store::<CHECK_EPOCH>(cx.rt(), fi, o, slot, name, v);
+    }
+    if !is_cell_bits(o) {
+        return false;
+    }
+    let Some((key, value)) = entry(fi, slot) else {
+        return false;
+    };
+    let id = shape_id(o);
+    #[cfg(any(test, feature = "ic-stats"))]
+    let mut stub = false;
+    // [`handler_for`], with the megamorphic test in the arm of the hole key.
+    let h = if key as u32 == id {
+        value
+    } else if key != HOLE {
+        return false;
+    } else if is_cell_bits(value) {
+        let Some(h) = poly_case(value, id) else {
+            return false;
+        };
+        h
+    } else if value == MEGA && id != 0 {
+        // SAFETY: as in [`store_or_mega`].
+        let Some(h) = (unsafe { mega_store_fast_k::<CHECK_EPOCH, V>(cx, fp, pc, id) }) else {
+            return false;
+        };
+        #[cfg(any(test, feature = "ic-stats"))]
+        {
+            stub = true;
+        }
+        h
+    } else {
+        return false;
+    };
+    // `move`: as in [`store`].
+    let r = store_with::<CHECK_EPOCH>(cx.rt(), o, move || fi.constant(name), v, h);
+    #[cfg(any(test, feature = "ic-stats"))]
+    if stub && r {
+        // SAFETY: as above.
+        let n = unsafe { *pc.add(named_store_name_at::<CHECK_EPOCH>()) };
+        debug_assert_eq!(u32::from(n), name);
+        debug_assert!(kind::is_object(o));
+        stub_stats!(Store, true);
+        #[cfg(test)]
+        HANDLER_STORE_HITS.with(|c| c.set(c.get() + 1));
+        #[cfg(test)]
+        FAST_STORE_HITS.with(|c| c.set(c.get() + 1));
+    }
+    r
+}
+
+/// [`mega_store_fast`] with the const `V`: with `V & K_LEAN`, the lean primary entry of the
+/// store region; else [`mega_store_fast`]. Not a GC point.
+///
+/// # Safety
+/// As for [`mega_store_fast`].
+#[inline(always)]
+unsafe fn mega_store_fast_k<const CHECK_EPOCH: bool, const V: u8>(
+    cx: &Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    id: u32,
+) -> Option<u64> {
+    if V & K_LEAN == 0 {
+        // SAFETY: the caller contract.
+        return unsafe { mega_store_fast::<CHECK_EPOCH>(cx, fp, pc, id) };
+    }
+    // SAFETY: the block has no instructions.
+    unsafe { core::arch::asm!("", options(nostack, preserves_flags)) };
+    // SAFETY: the name operand is byte `named_store_name_at` of the instruction (caller
+    // contract).
+    let n = unsafe { *pc.add(named_store_name_at::<CHECK_EPOCH>()) };
+    let k = FrameRef(fp).info().constant(u32::from(n));
+    let op = store_op(!CHECK_EPOCH);
+    let i = stub_cache::index_lean(id, k);
+    // SAFETY: the block has no instructions.
+    unsafe { core::arch::asm!("/* {0} */", in(reg) i, options(nostack, preserves_flags)) };
+    stub_cache::probe_at_lean(cx.rt(), i, op, id, k)
+}
+
+/// [`handler_mega_store`] with the const `V` (the lean `_cold` handlers of 0x24 and 0x25,
+/// through `slow::set_named_k`): the same tests; with `V & K_LEAN` the lean primary entry
+/// (`stub_cache::probe_lean`, the probe of a handler: no victim, no swap), else
+/// `stub_cache::probe`. A miss: the runtime call probes the victim too
+/// (`stub_cache::probe_full`). No allocation, no JS, not a GC point.
+#[inline(always)]
+pub(crate) fn handler_mega_store_k<const V: u8>(
+    rt: &Runtime,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    key: u64,
+    val: u64,
+    define: bool,
+) -> bool {
+    if !kind::is_object(o) {
+        return false;
+    }
+    let Some(v) = feedback::vector(fi) else {
+        return false;
+    };
+    if !is_mega(v, slot) {
+        return false;
+    }
+    let (op, id) = (store_op(define), shape_id(o));
+    let found = if V & K_LEAN != 0 {
+        stub_cache::probe_lean(rt, op, id, key)
+    } else {
+        stub_cache::probe(rt, op, id, key)
+    };
+    let done = match found {
+        Some(h) if define => store_with::<false>(rt, o, || key, val, h),
+        Some(h) => store_with::<true>(rt, o, || key, val, h),
+        None => false,
+    };
+    // `ic-stats`: as in [`handler_mega_store`].
+    if done {
+        stub_stats!(Store, true);
+        #[cfg(test)]
+        HANDLER_STORE_HITS.with(|c| c.set(c.get() + 1));
+    }
+    done
+}
+
+/// The probe of a prefixed (`Wide`, `ExtraWide`) `GetNamedProperty` or `GetNamedPropertyStar`
+/// cold body (`interp::scaled::step_cold`, through `ops::k_side`; car 3 design rule S-3 place
+/// 3): the tests of [`handler_mega_load`], then `stub_cache::probe_full` (the arm test is
+/// inside it). The same result and counts as [`handler_mega_load`] in arm 0. No allocation,
+/// no JS, not a GC point.
+pub(crate) fn prefixed_mega_load(
+    rt: &Runtime,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    key: u64,
+) -> Option<u64> {
+    if !kind::is_object(o) {
+        return None;
+    }
+    let v = feedback::vector(fi)?;
+    if !is_mega(v, slot) {
+        return None;
+    }
+    let id = shape_id(o);
+    let r = stub_cache::probe_full(rt, stub_cache::Op::Load, id, key)
+        .and_then(|h| load_with(rt, o, id, || key, h));
+    // `ic-stats`: as in [`handler_mega_load`].
+    if r.is_some() {
+        stub_stats!(Load, true);
+        #[cfg(test)]
+        HANDLER_PROBE_HITS.with(|c| c.set(c.get() + 1));
+    }
+    r
+}
+
+/// The probe of a prefixed `SetNamedProperty` (0x24) or `DefineNamedOwnProperty` (0x25,
+/// `define`) cold body (`slow::set_named_prefixed`; car 3 design rule S-3 place 3): the tests
+/// of [`handler_mega_store`], then `stub_cache::probe_full`. The same result and counts as
+/// [`handler_mega_store`] in arm 0. No allocation, no JS, not a GC point.
+pub(crate) fn prefixed_mega_store(
+    rt: &Runtime,
+    fi: &FunctionInfo,
+    o: u64,
+    slot: u32,
+    key: u64,
+    val: u64,
+    define: bool,
+) -> bool {
+    if !kind::is_object(o) {
+        return false;
+    }
+    let Some(v) = feedback::vector(fi) else {
+        return false;
+    };
+    if !is_mega(v, slot) {
+        return false;
+    }
+    let done = match stub_cache::probe_full(rt, store_op(define), shape_id(o), key) {
+        Some(h) if define => store_with::<false>(rt, o, || key, val, h),
+        Some(h) => store_with::<true>(rt, o, || key, val, h),
+        None => false,
+    };
+    // `ic-stats`: as in [`handler_mega_store`].
+    if done {
+        stub_stats!(Store, true);
+        #[cfg(test)]
+        HANDLER_STORE_HITS.with(|c| c.set(c.get() + 1));
+    }
+    done
 }

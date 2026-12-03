@@ -497,3 +497,51 @@ pub(super) fn define_checked(cx: &mut Cx, o: u64, k: u64, v: u64, keyed: bool) -
         property::define(cx, o, k, v)
     }
 }
+
+// ---- car 3 MEGA-LEAN (the read head; car 3 design 2.1 rule S, 3.5) ----------------------------
+// At the file end: no line above moves.
+
+/// [`set_named`] with the const `V` of a K handler set (bit 0 = the lean stub cache): the
+/// front of the lean `_cold` handlers of 0x24 and 0x25 (`ops::k_side`, V = 1). The probe is
+/// `ic::handler_mega_store_k::<V>` (no run-time arm test, rule S-1); a miss makes the same
+/// runtime call ([`set_named_miss`], whose probe `ic::mega_store` reads the arm out of line).
+/// GC point (the runtime call); the probe is not one.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn set_named_k<const V: u8>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    o: u64,
+    key: u64,
+    v: u64,
+    slot: u32,
+    define: bool,
+) -> u64 {
+    if ic::handler_mega_store_k::<V>(cx.rt(), info(fp), o, slot, key, v, define) {
+        return v;
+    }
+    set_named_miss(cx, fp, pc, o, key, v, slot, define)
+}
+
+/// [`set_named`] for a prefixed (`Wide`, `ExtraWide`) 0x24 or 0x25 (`interp::scaled::step_cold`
+/// through `ops::k_side`; car 3 design rule S-3 place 3): the probe is
+/// `ic::prefixed_mega_store` (the tests of today, then `stub_cache::probe_full`, which reads the
+/// arm). `step_cold` is not a handler. GC point (the runtime call); the probe is not one.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn set_named_prefixed(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    o: u64,
+    key: u64,
+    v: u64,
+    slot: u32,
+    define: bool,
+) -> u64 {
+    if ic::prefixed_mega_store(cx.rt(), info(fp), o, slot, key, v, define) {
+        return v;
+    }
+    set_named_miss(cx, fp, pc, o, key, v, slot, define)
+}
