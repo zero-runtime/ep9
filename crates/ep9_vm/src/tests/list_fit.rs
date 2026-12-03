@@ -169,8 +169,7 @@ fn the_arm_answers_new_array_with_no_argument_only() {
         for stress in [false, true] {
             for (on, hits) in [(true, 22), (false, 0)] {
                 let label = format!("{} stress={stress} on={on}", d.name());
-                let ([(base, base_hits), (arm, arm_hits)], [p1, po, p2]) =
-                    run_cases(d, stress, on);
+                let ([(base, base_hits), (arm, arm_hits)], [p1, po, p2]) = run_cases(d, stress, on);
                 assert_eq!(base_hits, 0, "{label}: the arm ran with the bit off");
                 assert_eq!(arm_hits, hits, "{label}");
                 assert_eq!(arm, base, "{label}");
