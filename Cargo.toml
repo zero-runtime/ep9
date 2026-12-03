@@ -12,7 +12,7 @@ members = ["crates/*", "tools/*"]
 # - spikes: throwaway code, each spike has its own empty [workspace].
 # - tools/calprobe (a copy of this lock; the icu_calendar runtime probe, INTL-I1-D2, run at each
 #   icu_calendar bump) and tools/cldr-tables (the CLDR side tables, INTL-V2-D5): own [workspace].
-exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables", "tools/hint-set"]
+exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables", "crates/ep9_rt", "tools/hint-set"]
 
 [workspace.package]
 version = "0.0.0"
@@ -120,3 +120,8 @@ icu_calendar = { path = "third_party/icu4x/components/calendar" }
 # `bash scripts/sync-oxc.sh` before the first cargo command in a new tree, as for regress. fuzz,
 # spikes/spike-b and spikes/spike-c have the same entry; dep-guards check 16 checks all 4.
 oxc_parser = { path = "third_party/oxc/crates/oxc_parser" }
+
+# crates/ep9_rt (lane L5 stage 1, H40) is in `exclude` above: it has its own [workspace] and its
+# own Cargo.lock (a subset of this lock) until the join (stage 6), so this lock and the ep9 graph
+# do not change. It copies [profile.release], [profile.dev-opt] and [patch.crates-io] of this
+# file; .github/scripts/rt-guards.mjs keeps the copies and the lock versions equal.

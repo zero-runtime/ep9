@@ -1,0 +1,644 @@
+#!/usr/bin/env node
+// rt-guards.mjs: the rules of crates/ep9_rt (lane L5 stage 1; H40) that cargo, clippy and gc-lint
+// do not check. File reads only: no cargo, no network.
+//
+//   node .github/scripts/rt-guards.mjs [--root <repo>]    the checks; exit 0 if all pass, else 1
+//   node .github/scripts/rt-guards.mjs --self-test        each check against its mutants; exit 0/1
+//
+// crates/ep9_rt is its own Cargo workspace until the join (stage 6): the root Cargo.toml lists it
+// in `exclude`, it has its own Cargo.lock, and a [profile] or [patch] table applies only at its
+// own workspace root. So these checks keep it equal to the root and inside the H40 rules:
+//
+//   LOCK        every [[package]] of crates/ep9_rt/Cargo.lock but ep9_rt is in the root lock with
+//               the same name, version, source and checksum; the same lock `version`
+//   PROFILE     [profile.release] and [profile.dev-opt] equal to the root ones, key by key; no
+//               other [profile.*] table
+//   PATCH       [patch.crates-io] has the root's keys, each a path "../../" + the root path
+//   DEPS        dependencies: only path entries to ep9_builtins, ep9_bytecode, ep9_frontend,
+//               ep9_heap, ep9_vm (H40 rule A-2), no feature list, no build-, dev- or target
+//               dependencies
+//   EXCLUDE     the root [workspace] exclude has "crates/ep9_rt"
+//   FORBID      #![forbid(unsafe_code)] in src/lib.rs and src/bin/ep9rt.rs (a bin is its own
+//               crate root); no `unsafe` in src or tests
+//   CHECKPOINT  perform_microtask_checkpoint once in src, in src/turn.rs; no with_cx_checkpoint
+//               (H40 rule 1)
+//   HOST        no with_module_host and no .run_module( (the text hook stays set; H40 rule 10)
+//   LOOP        no ep9_vm in src/loop_ (the loop core names no VM type)
+//   MODE        no Preset, ExecOptions::jit, ExecOptions::jitless, build_default, from_name
+//               (the runtime reads no mode name; H40 rule 6)
+//   VALUE       no type name Value in src (gc-lint does not see a raw Value; H40 rule 3)
+//   VEC         in turn.rs, keep.rs, globals.rs every Vec names its element type on its line,
+//               not _, Local or Value, and every .collect has a turbofish (the gc-lint gap)
+//   DEAD        no allow(dead_code) in src (an item for a later stage has expect(dead_code))
+//
+// Every Rust check reads code outside comments (strings stay); TOML checks read outside comments.
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const RT = 'crates/ep9_rt';
+const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm'];
+const PROFILES = ['profile.release', 'profile.dev-opt'];
+
+// ---- Rust and TOML text ------------------------------------------------------------------
+
+const isIdent = (c) => c !== undefined && /[A-Za-z0-9_]/.test(c);
+const blank = (t) => t.replace(/[^\n]/g, ' ');
+
+/** Rust source with every comment replaced by spaces (newlines kept, so line numbers hold). */
+export function stripRust(s) {
+  let out = '';
+  let i = 0;
+  const n = s.length;
+  const raw = /(?:b|c)?r(#*)"/y;
+  const chr = /'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^\\'\n])'/uy;
+  while (i < n) {
+    const c = s[i];
+    const d = s[i + 1];
+    if (c === '/' && d === '/') {
+      let j = s.indexOf('\n', i);
+      if (j < 0) j = n;
+      out += blank(s.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (c === '/' && d === '*') {
+      let depth = 1;
+      let j = i + 2;
+      while (j < n && depth > 0) {
+        if (s[j] === '/' && s[j + 1] === '*') {
+          depth++;
+          j += 2;
+        } else if (s[j] === '*' && s[j + 1] === '/') {
+          depth--;
+          j += 2;
+        } else {
+          j++;
+        }
+      }
+      out += blank(s.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (!isIdent(s[i - 1])) {
+      raw.lastIndex = i;
+      const m = raw.exec(s);
+      if (m) {
+        const end = '"' + m[1];
+        let j = s.indexOf(end, i + m[0].length);
+        j = j < 0 ? n : j + end.length;
+        out += s.slice(i, j);
+        i = j;
+        continue;
+      }
+    }
+    if (c === '"') {
+      let j = i + 1;
+      while (j < n && s[j] !== '"') j += s[j] === '\\' ? 2 : 1;
+      j = Math.min(j + 1, n);
+      out += s.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (c === "'") {
+      chr.lastIndex = i;
+      const m = chr.exec(s);
+      if (m) {
+        out += m[0];
+        i += m[0].length;
+        continue;
+      }
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
+/** TOML text with every `#` comment (outside a string) replaced by spaces. */
+export function stripToml(s) {
+  return s
+    .split('\n')
+    .map((line) => {
+      let q = null;
+      for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (q) {
+          if (q === '"' && c === '\\') i++;
+          else if (c === q) q = null;
+        } else if (c === '"' || c === "'") {
+          q = c;
+        } else if (c === '#') {
+          return line.slice(0, i) + blank(line.slice(i));
+        }
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+function balanced(text) {
+  let depth = 0;
+  let q = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (q === '"' && c === '\\') i++;
+      else if (c === q) q = null;
+    } else if (c === '"' || c === "'") q = c;
+    else if (c === '[' || c === '{') depth++;
+    else if (c === ']' || c === '}') depth--;
+  }
+  return depth <= 0 && q === null;
+}
+
+/** One TOML value (the subset of Cargo files: strings, numbers, booleans, arrays, inline tables). */
+function parseValue(text) {
+  let i = 0;
+  const ws = () => {
+    while (i < text.length && /\s/.test(text[i])) i++;
+  };
+  const value = () => {
+    ws();
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      const s = JSON.parse(text.slice(i, j + 1));
+      i = j + 1;
+      return s;
+    }
+    if (c === "'") {
+      const j = text.indexOf("'", i + 1);
+      const s = text.slice(i + 1, j);
+      i = j + 1;
+      return s;
+    }
+    if (c === '[') {
+      i++;
+      const arr = [];
+      for (;;) {
+        ws();
+        if (text[i] === ']') {
+          i++;
+          return arr;
+        }
+        arr.push(value());
+        ws();
+        if (text[i] === ',') i++;
+        else if (text[i] !== ']') throw new Error(`bad array: ${text}`);
+      }
+    }
+    if (c === '{') {
+      i++;
+      const obj = Object.create(null);
+      for (;;) {
+        ws();
+        if (text[i] === '}') {
+          i++;
+          return obj;
+        }
+        const m = /^("[^"]*"|'[^']*'|[A-Za-z0-9_.-]+)\s*=/.exec(text.slice(i));
+        if (!m) throw new Error(`bad inline table: ${text}`);
+        i += m[0].length;
+        obj[m[1].replace(/^["']|["']$/g, '')] = value();
+        ws();
+        if (text[i] === ',') i++;
+        else if (text[i] !== '}') throw new Error(`bad inline table: ${text}`);
+      }
+    }
+    const m = /^[^,\]}\s]+/.exec(text.slice(i));
+    if (!m) throw new Error(`bad value: ${text}`);
+    i += m[0].length;
+    if (m[0] === 'true' || m[0] === 'false') return m[0] === 'true';
+    if (/^[+-]?\d[\d_]*(\.\d+)?$/.test(m[0])) return Number(m[0].replace(/_/g, ''));
+    return m[0];
+  };
+  const v = value();
+  ws();
+  if (i !== text.length) throw new Error(`text after a value: ${text}`);
+  return v;
+}
+
+/** The tables of a TOML file: [{ name, array, line, entries: Map }]; the first has name ''. */
+export function parseToml(text) {
+  let cur = { name: '', array: false, line: 0, entries: new Map() };
+  const tables = [cur];
+  const lines = stripToml(text).split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    let m = /^\[\[\s*(.+?)\s*\]\]$/.exec(line) ?? /^\[\s*([^[\]]+?)\s*\]$/.exec(line);
+    if (m) {
+      cur = { name: m[1], array: line.startsWith('[['), line: i + 1, entries: new Map() };
+      tables.push(cur);
+      continue;
+    }
+    m = /^("[^"]*"|'[^']*'|[A-Za-z0-9_.-]+)\s*=\s*(.*)$/.exec(line);
+    if (!m) throw new Error(`line ${i + 1}: not a table or key = value line: ${line}`);
+    let v = m[2];
+    while (!balanced(v) && i + 1 < lines.length) v += ' ' + lines[++i].trim();
+    cur.entries.set(m[1].replace(/^["']|["']$/g, ''), parseValue(v));
+  }
+  return tables;
+}
+
+const table = (tables, name) => tables.find((t) => t.name === name && !t.array);
+const show = (v) => JSON.stringify(v);
+
+// ---- the inputs ----------------------------------------------------------------------------
+
+function walk(dir, ext, out) {
+  for (const e of readdirSync(dir).sort()) {
+    const p = join(dir, e);
+    if (statSync(p).isDirectory()) walk(p, ext, out);
+    else if (p.endsWith(ext)) out.push(p);
+  }
+  return out;
+}
+
+/** The files the checks read, as text; `rust` maps a repo path (with /) to its text. */
+export function load(root) {
+  const read = (p) => readFileSync(join(root, p), 'utf8').replace(/\r\n/g, '\n');
+  const rust = new Map();
+  for (const sub of ['src', 'tests']) {
+    for (const p of walk(join(root, RT, sub), '.rs', [])) {
+      const rel = relative(root, p).split(sep).join('/');
+      rust.set(rel, read(rel));
+    }
+  }
+  return {
+    rootToml: read('Cargo.toml'),
+    rtToml: read(`${RT}/Cargo.toml`),
+    rootLock: read('Cargo.lock'),
+    rtLock: read(`${RT}/Cargo.lock`),
+    rust,
+  };
+}
+
+// ---- the checks ----------------------------------------------------------------------------
+
+/** Code lines of the Rust files under `prefix`: [{ path, line, text }]. */
+function codeLines(input, prefix) {
+  const out = [];
+  for (const [path, text] of input.rust) {
+    if (!path.startsWith(prefix)) continue;
+    stripRust(text)
+      .split('\n')
+      .forEach((t, i) => out.push({ path, line: i + 1, text: t }));
+  }
+  return out;
+}
+
+/** The code lines under `prefix` that match `re`, as "path:line" texts. */
+function hits(input, prefix, re) {
+  return codeLines(input, prefix)
+    .filter((l) => re.test(l.text))
+    .map((l) => `${l.path}:${l.line}`);
+}
+
+function lockPackages(text) {
+  const tables = parseToml(text);
+  const version = tables[0].entries.get('version');
+  const packages = tables
+    .filter((t) => t.array && t.name === 'package')
+    .map((t) => ({
+      name: t.entries.get('name'),
+      version: t.entries.get('version'),
+      source: t.entries.get('source'),
+      checksum: t.entries.get('checksum'),
+    }));
+  return { version, packages };
+}
+
+export const CHECKS = {
+  LOCK(input) {
+    const root = lockPackages(input.rootLock);
+    const rt = lockPackages(input.rtLock);
+    const errs = [];
+    if (rt.version !== root.version) {
+      errs.push(`lock version ${show(rt.version)}, root ${show(root.version)}`);
+    }
+    if (!rt.packages.some((p) => p.name === 'ep9_rt')) errs.push('no ep9_rt package');
+    const key = (p) => `${p.name} ${p.version}`;
+    const byKey = new Map(root.packages.map((p) => [key(p), p]));
+    let n = 0;
+    for (const p of rt.packages) {
+      if (p.name === 'ep9_rt') continue;
+      n++;
+      const r = byKey.get(key(p));
+      if (!r) errs.push(`${key(p)} is not in the root lock`);
+      else if (r.source !== p.source || r.checksum !== p.checksum) {
+        errs.push(`${key(p)}: source or checksum differs from the root lock`);
+      }
+    }
+    return { errs, note: `${n} packages equal to the root lock` };
+  },
+
+  PROFILE(input) {
+    const root = parseToml(input.rootToml);
+    const rt = parseToml(input.rtToml);
+    const errs = [];
+    for (const t of rt) {
+      if (/^profile(\.|$)/.test(t.name) && !PROFILES.includes(t.name)) {
+        errs.push(`[${t.name}] is not a root copy`);
+      }
+    }
+    for (const name of PROFILES) {
+      const a = table(root, name);
+      const b = table(rt, name);
+      if (!a || !b) {
+        errs.push(`[${name}] is missing (root ${!!a}, ep9_rt ${!!b})`);
+        continue;
+      }
+      const keys = new Set([...a.entries.keys(), ...b.entries.keys()]);
+      for (const k of keys) {
+        if (show(a.entries.get(k)) !== show(b.entries.get(k))) {
+          errs.push(`[${name}] ${k}: ${show(b.entries.get(k))}, root ${show(a.entries.get(k))}`);
+        }
+      }
+    }
+    return { errs, note: PROFILES.join(', ') };
+  },
+
+  PATCH(input) {
+    const root = table(parseToml(input.rootToml), 'patch.crates-io');
+    const rtTables = parseToml(input.rtToml);
+    const rt = table(rtTables, 'patch.crates-io');
+    const errs = [];
+    if (!root || !rt) return { errs: ['[patch.crates-io] is missing'] };
+    for (const t of rtTables) {
+      if (t.name.startsWith('patch.') && t.name !== 'patch.crates-io') errs.push(`[${t.name}]`);
+    }
+    const keys = new Set([...root.entries.keys(), ...rt.entries.keys()]);
+    for (const k of keys) {
+      const a = root.entries.get(k);
+      const b = rt.entries.get(k);
+      const want = a && typeof a.path === 'string' ? `../../${a.path}` : undefined;
+      if (!a || !b || Object.keys(b).join() !== 'path' || b.path !== want) {
+        errs.push(`${k}: ${show(b)}, want { path = ${show(want)} }`);
+      }
+    }
+    return { errs, note: [...root.entries.keys()].join(', ') };
+  },
+
+  DEPS(input) {
+    const tables = parseToml(input.rtToml);
+    const errs = [];
+    // A dependency table by its header (quotes removed: ["dev-dependencies"]) or by the full
+    // dotted path of an entry: a top-level `dev-dependencies = { .. }` or
+    // `dev-dependencies.x = ".."`, or `dependencies = { .. }` under [target.'cfg(..)'].
+    const depPath = /(^|\.)((dev|build)[-_])?dependencies(\.|$)/;
+    const unquote = (s) => s.replace(/["']/g, '');
+    for (const t of tables) {
+      const name = unquote(t.name);
+      if (depPath.test(name) && name !== 'dependencies') {
+        errs.push(`[${t.name}] (only [dependencies] path entries)`);
+        continue;
+      }
+      if (name === 'dependencies') continue;
+      for (const k of t.entries.keys()) {
+        const path = [name, unquote(k)].filter(Boolean).join('.');
+        if (depPath.test(path)) errs.push(`${path} (only [dependencies] path entries)`);
+      }
+    }
+    const deps = table(tables, 'dependencies');
+    if (!deps) return { errs: [...errs, 'no [dependencies]'] };
+    for (const [name, v] of deps.entries) {
+      if (!ALLOWED_DEPS.includes(name)) errs.push(`${name} is not one of ${ALLOWED_DEPS.join(', ')}`);
+      else if (!v || typeof v !== 'object' || Object.keys(v).join() !== 'path' || v.path !== `../${name}`) {
+        errs.push(`${name} = ${show(v)}, want { path = "../${name}" } (no features)`);
+      }
+    }
+    return { errs, note: [...deps.entries.keys()].join(', ') };
+  },
+
+  EXCLUDE(input) {
+    const ws = table(parseToml(input.rootToml), 'workspace');
+    const ex = ws?.entries.get('exclude');
+    const ok = Array.isArray(ex) && ex.includes(RT);
+    return { errs: ok ? [] : [`the root [workspace] exclude ${show(ex)} has no "${RT}"`] };
+  },
+
+  FORBID(input) {
+    const errs = [];
+    for (const p of [`${RT}/src/lib.rs`, `${RT}/src/bin/ep9rt.rs`]) {
+      const text = input.rust.get(p);
+      if (text === undefined) errs.push(`${p} is missing`);
+      else if (!/#!\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]/.test(stripRust(text))) {
+        errs.push(`${p} has no #![forbid(unsafe_code)]`);
+      }
+    }
+    for (const at of hits(input, `${RT}/`, /\bunsafe\b/)) errs.push(`unsafe at ${at}`);
+    return { errs };
+  },
+
+  CHECKPOINT(input) {
+    const errs = [];
+    const calls = hits(input, `${RT}/src/`, /\bperform_microtask_checkpoint\b/);
+    if (calls.length !== 1 || !calls[0].startsWith(`${RT}/src/turn.rs:`)) {
+      errs.push(`perform_microtask_checkpoint ${calls.length} times (want once, in turn.rs): ${calls.join(' ')}`);
+    }
+    for (const at of hits(input, `${RT}/src/`, /\bwith_cx_checkpoint\b/)) errs.push(`with_cx_checkpoint at ${at}`);
+    return { errs };
+  },
+
+  HOST(input) {
+    const errs = [];
+    for (const at of hits(input, `${RT}/src/`, /\bwith_module_host\b/)) errs.push(`with_module_host at ${at}`);
+    for (const at of hits(input, `${RT}/src/`, /\.\s*run_module\s*\(/)) errs.push(`.run_module( at ${at}`);
+    return { errs };
+  },
+
+  LOOP(input) {
+    return { errs: hits(input, `${RT}/src/loop_/`, /\bep9_vm\b/).map((at) => `ep9_vm at ${at}`) };
+  },
+
+  MODE(input) {
+    const errs = [];
+    const res = [
+      /\bPreset\b/,
+      /\bExecOptions\s*::\s*jit\b/,
+      /\bExecOptions\s*::\s*jitless\b/,
+      /\bbuild_default\b/,
+      /\bfrom_name\b/,
+    ];
+    for (const re of res) for (const at of hits(input, `${RT}/src/`, re)) errs.push(`${re.source} at ${at}`);
+    return { errs };
+  },
+
+  VALUE(input) {
+    return { errs: hits(input, `${RT}/src/`, /\bValue\b/).map((at) => `Value at ${at}`) };
+  },
+
+  VEC(input) {
+    const errs = [];
+    const files = ['turn.rs', 'keep.rs', 'globals.rs'].map((f) => `${RT}/src/${f}`);
+    for (const l of codeLines(input, `${RT}/src/`)) {
+      if (!files.includes(l.path)) continue;
+      const at = `${l.path}:${l.line}`;
+      if (/\bVec\b|\bvec!/.test(l.text)) {
+        const named = [...l.text.matchAll(/\bVec\s*<\s*([A-Za-z_][\w:]*)/g)].map((m) => m[1]);
+        const bad = named.filter((t) => t === '_' || /(^|::)(Local|Value)$/.test(t));
+        if (named.length === 0 || bad.length > 0) errs.push(`a Vec with no allowed element type at ${at}`);
+      }
+      if (/\.\s*collect\b(?!\s*::\s*<)/.test(l.text)) errs.push(`.collect with no turbofish at ${at}`);
+    }
+    return { errs };
+  },
+
+  DEAD(input) {
+    return {
+      errs: hits(input, `${RT}/src/`, /allow\s*\(\s*dead_code\b/).map((at) => `allow(dead_code) at ${at}`),
+    };
+  },
+};
+
+export function runChecks(input) {
+  const results = [];
+  for (const [name, check] of Object.entries(CHECKS)) {
+    let r;
+    try {
+      r = check(input);
+    } catch (e) {
+      r = { errs: [`the check failed to read its input: ${e.message}`] };
+    }
+    results.push({ name, errs: r.errs, note: r.note });
+  }
+  return results;
+}
+
+// ---- the self-test -------------------------------------------------------------------------
+
+/** A copy of `input` with `f` applied to one field or one Rust file. */
+function mutate(input, field, f) {
+  const out = { ...input, rust: new Map(input.rust) };
+  if (field.startsWith(`${RT}/`)) out.rust.set(field, f(input.rust.get(field) ?? ''));
+  else out[field] = f(input[field]);
+  return out;
+}
+
+const add = (code) => (t) => `${t}\n${code}\n`;
+const pre = (code) => (t) => `${code}\n${t}`;
+const sub = (a, b) => (t) => t.replace(a, b);
+
+/** [check, field, change, what] for each mutant: the check must fail on it. */
+const MUTANTS = [
+  ['LOCK', 'rtLock', sub(/(\[\[package\]\]\nname = "[^"]+"\nversion = ")([^"]+)"/, '$1$2.9"'), 'a version off the root'],
+  ['LOCK', 'rtLock', sub(/\nversion = (\d+)\n/, '\nversion = 99\n'), 'another lock version'],
+  ['PROFILE', 'rtToml', sub('codegen-units = 1', 'codegen-units = 2'), 'codegen-units 2'],
+  ['PROFILE', 'rtToml', add('[profile.dev]\nopt-level = 1'), 'a [profile.dev] table'],
+  ['PATCH', 'rtToml', sub('path = "../../third_party/regress"', 'path = "../third_party/regress"'), 'a wrong patch path'],
+  ['DEPS', 'rtToml', sub('\n[features]', '\nserde = "1"\n\n[features]'), 'a registry dependency'],
+  ['DEPS', 'rtToml', sub('ep9_vm = { path = "../ep9_vm" }', 'ep9_vm = { path = "../ep9_vm", features = ["jit"] }'), 'a feature list'],
+  ['DEPS', 'rtToml', add('[dev-dependencies]\ntempfile = "3"'), 'a dev-dependency'],
+  ['DEPS', 'rtToml', pre('dev-dependencies = { tempfile = "3" }'), 'a top-level inline dev-dependency'],
+  ['DEPS', 'rtToml', add("[target.'cfg(unix)']\ndependencies = { tempfile = \"3\" }"), 'an inline target dependency'],
+  ['DEPS', 'rtToml', add('["dev-dependencies"]\ntempfile = "3"'), 'a quoted dev-dependency header'],
+  ['EXCLUDE', 'rootToml', sub(/,\s*"crates\/ep9_rt"/, ''), 'no exclude entry'],
+  ['FORBID', `${RT}/src/bin/ep9rt.rs`, sub('#![forbid(unsafe_code)]', ''), 'no forbid in the bin'],
+  ['FORBID', `${RT}/src/keep.rs`, add('fn f() { unsafe {} }'), 'an unsafe block'],
+  ['CHECKPOINT', `${RT}/src/runtime.rs`, add('fn x(cx: &mut Cx) { cx.perform_microtask_checkpoint(); }'), 'a second checkpoint call'],
+  ['CHECKPOINT', `${RT}/src/turn.rs`, add('fn x(i: &mut Isolate) { i.with_cx_checkpoint(|_| ()); }'), 'with_cx_checkpoint'],
+  ['HOST', `${RT}/src/turn.rs`, add('fn y(cx: &mut Cx, u: U) { cx.run_module(u); }'), '.run_module('],
+  ['HOST', `${RT}/src/turn.rs`, add('fn y(cx: &mut Cx) { cx.with_module_host(a, b, f); }'), 'with_module_host'],
+  ['LOOP', `${RT}/src/loop_/mod.rs`, add('use ep9_vm::Cx;'), 'a VM type in the loop'],
+  ['MODE', `${RT}/src/options.rs`, add('fn m() -> ExecOptions { ExecOptions::jitless() }'), 'a mode name'],
+  ['VALUE', `${RT}/src/keep.rs`, add('type V = ep9_vm::Value;'), 'a raw Value'],
+  ['VEC', `${RT}/src/turn.rs`, sub('Vec<Exception>', 'Vec<_>'), 'Vec<_>'],
+  ['VEC', `${RT}/src/globals.rs`, add("fn v<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>>"],
+  ['VEC', `${RT}/src/keep.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect()'],
+  ['DEAD', `${RT}/src/state.rs`, add('#[allow(dead_code)]\nfn z() {}'), 'allow(dead_code)'],
+];
+
+/** Code in a comment is not code: each of these must leave every check passing. */
+const COMMENT_CONTROLS = [
+  [`${RT}/src/keep.rs`, add('// unsafe { } Value allow(dead_code) .collect() Vec<_> perform_microtask_checkpoint')],
+  [`${RT}/src/loop_/mod.rs`, add('/* ep9_vm /* nested */ .run_module( ExecOptions::jit */')],
+  [`${RT}/src/globals.rs`, add('const S: &str = "// not a comment"; // Value .collect()')],
+];
+
+function selfTest(root) {
+  const failures = [];
+  // The stripper itself.
+  const cases = [
+    ['a // b\nc', 'a     \nc'],
+    ['a /* b /* c */ d */ e', 'a                   e'],
+    ['"// x" y', '"// x" y'],
+    [`r#"/* "# z`, `r#"/* "# z`],
+    ["'\"' x // y", "'\"' x     "],
+    ["fn f<'a>(x: &'a str) // c", "fn f<'a>(x: &'a str)     "],
+    ["'/' // c", "'/'     "],
+  ];
+  for (const [src, want] of cases) {
+    const got = stripRust(src);
+    if (got !== want) failures.push(`stripRust(${show(src)}) = ${show(got)}, want ${show(want)}`);
+  }
+  if (stripToml('a = "x # y" # z') !== 'a = "x # y"    ') failures.push('stripToml keeps a # in a string');
+  const input = load(root);
+  const base = runChecks(input);
+  for (const r of base) {
+    if (r.errs.length > 0) failures.push(`${r.name} fails on the tree itself: ${r.errs.join('; ')}`);
+  }
+  for (const [name, field, change, what] of MUTANTS) {
+    const before = field.startsWith(`${RT}/`) ? input.rust.get(field) : input[field];
+    const m = mutate(input, field, change);
+    const after = field.startsWith(`${RT}/`) ? m.rust.get(field) : m[field];
+    if (after === before) {
+      failures.push(`${name} mutant "${what}" does not apply to ${field}`);
+      continue;
+    }
+    const errs = CHECKS[name](m).errs;
+    if (errs.length === 0) failures.push(`${name} passes the mutant "${what}"`);
+  }
+  for (const [field, change] of COMMENT_CONTROLS) {
+    for (const r of runChecks(mutate(input, field, change))) {
+      if (r.errs.length > 0) failures.push(`${r.name} reads a comment or string as code: ${r.errs.join('; ')}`);
+    }
+  }
+  const names = new Set(MUTANTS.map((m) => m[0]));
+  for (const name of Object.keys(CHECKS)) {
+    if (!names.has(name)) failures.push(`${name} has no mutant`);
+  }
+  return failures;
+}
+
+// ---- main ------------------------------------------------------------------------------------
+
+function main(argv) {
+  let root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+  let self = false;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--self-test') self = true;
+    else if (argv[i] === '--root' && i + 1 < argv.length) root = resolve(argv[++i]);
+    else {
+      console.error(`rt-guards: unknown argument ${argv[i]}\nusage: rt-guards.mjs [--self-test] [--root <repo>]`);
+      return 2;
+    }
+  }
+  if (self) {
+    const failures = selfTest(root);
+    for (const f of failures) console.log(`rt-guards self-test: FAIL ${f}`);
+    console.log(
+      `rt-guards self-test: ${failures.length === 0 ? 'ok' : 'FAILED'} (${Object.keys(CHECKS).length} checks, ` +
+        `${MUTANTS.length} mutants, ${COMMENT_CONTROLS.length} comment controls)`,
+    );
+    return failures.length === 0 ? 0 : 1;
+  }
+  const results = runChecks(load(root));
+  let bad = 0;
+  for (const r of results) {
+    if (r.errs.length === 0) {
+      console.log(`rt-guards: ok ${r.name}${r.note ? ` (${r.note})` : ''}`);
+    } else {
+      bad++;
+      for (const e of r.errs) console.log(`rt-guards: FAIL ${r.name}: ${e}`);
+    }
+  }
+  console.log(`rt-guards: ${bad === 0 ? 'all' : results.length - bad} of ${results.length} checks pass`);
+  return bad === 0 ? 0 : 1;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = main(process.argv.slice(2));
+}

@@ -10,6 +10,8 @@
 //!                             (Linux x64 and Windows x64 hosts only; V13-D37)
 //!     [--linux-pathb <json>]  the Path B compare of the Linux x64 GitHub legs       items 1, 2, 3, 6, 10, D11
 //!                             (Windows x64 host only: the same-CPU-model pairs, V15-D16)
+//!     [--line-r <json>]       the exit read of record (xr-read.mjs --out, ep9-xr-read/v1) items 3, 10
+//!                             (Linux x64 host with --pathb only: option R, DL RD-4)
 //!     [--mem <json>]          tools/bench/cross/mem.mjs --out (ep9-mem/v1)          item 4
 //!     [--exec <json>]         ep9-test262 exec --json (the CI artifact)             item 5
 //!     [--fastdiff <json>]     the FASTDIFF JSON (ep9-fastdiff/v1)                    item 5
@@ -30,7 +32,7 @@
 //! | 7 | the JetStream run: every workload of `expectations/jetstream-m2.txt` has all its repetitions on each ep9 config and on node --jitless; the ratio is printed |
 //! | 8 | Fuzzilli >= 500 counted CPU-h, 0 open unique crashes (the m1-exit record rules) |
 //! | 9 | the P-gate file: one row each for P1, P2 and P4 with the result `not tripped` or `tripped` |
-//! | 10 | the jit preset readings of items 1-3 pass (feedback full is the jit preset default, 09:113) |
+//! | 10 | the jit preset readings of items 1-3 pass (feedback full is the jit preset default, 09:113); on Linux x64 with `--line-r`, its TS part (and the jit part of item 3) by option R (DL RD-4, below) |
 //! | D11 | the jitless build readings of items 1-3 pass (11-decisions.md D11) |
 //!
 //! **Hosts.** `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu` hold the speed gates
@@ -94,6 +96,23 @@
 //! (no `legs`), the cell keeps the form above (CPU models; plan v16 V16-D28: the exit does not
 //! wait for a pair).
 //!
+//! **Option R** (DL RD-4; the text of row M11-PRE-OPTION-R, no word changed: "item 10 on
+//! linux-x64 reads the same-round bound t(jit)/t(jitless) ≤ 1.03 on both boxes (TS, the Path B
+//! rounds), and it is read only after the jitless cell passes item 3 as written"). On
+//! `x86_64-unknown-linux-gnu` with `--pathb` and `--line-r` (the record of the exit read of
+//! record), the jit TS part of items 3 and 10 reads the record's cell `R-TS`, not the jit cell
+//! against node --jitless. In order: (R0) the tool's own Path B reading of the jitless TS cell
+//! is AGREE above, else `option R: NOT READ`; (R1) the record names the compare's `commit`, 2
+//! `VALID` sessions, no `no_read`, and line R `HOLDS`; (R2) its `I3-jitless` intervals are the
+//! compare's jitless item 3 box 1 and box 2; (R3) one `R-TS` cell with an interval and an IQR of
+//! at most 5% in both sessions, not marked `not_read` (else `option R: NO READ`); (R4) the high
+//! end <= 1.030 in both sessions, and the record's `pass` says the same (else `option R: NOT
+//! MET`). When it holds, the cell reads `MARGINAL (no gate host): AGREE above; jit TS by option
+//! R: profiling cost within 3% of the jitless build`, which counts for the exit as AGREE above;
+//! the jit cell against node --jitless is printed in the evidence, not read, and is never called
+//! parity. With `--line-r` the jit TS part passes only by option R; a jit cell against node that
+//! agrees below gives FAIL-SIDE only when R does not hold. No other part or host reads the record.
+//!
 //! **Fresh inputs.** A speed, MEMREAD, FASTDIFF or JetStream input names a full commit id that is
 //! HEAD, or an ancestor with no change in the paths it measures since, and says that its tree
 //! had no uncommitted change; else the cell is at least OPEN. An exec JSON may instead name the
@@ -138,6 +157,10 @@
 //!   and `box2` (`median`, `interval`) and `result`; and `legs[]` (V15-D16) with `leg`, `cpu`,
 //!   `platform`, `commit`, `checks[]` (`build`, `commit_ok`, `rounds`, `load`) and `cells[]`
 //!   (`build`, `cell`, `value.{median, interval}`).
+//! - ep9-xr-read/v1 (xr-read.mjs `--out <prefix>`, the `<prefix>.json` of the exit read of
+//!   record): `commit`, `sessions[]` with `word`, `no_read`, `lines.R`, and `cells[]` with `id`
+//!   and `s1`, `s2` (`median`, `interval`, `pass`; for `R-TS` also `iqr_pct` and, when it was
+//!   not read, `not_read`).
 //!
 //! The extra rows (no exit-code effect): the parity debt of item 2 and the tripped P-gates.
 //!
@@ -289,6 +312,14 @@ const PATHB_ITEMS: [(&str, u32, f64); 4] = [
 const PATHB_HOW: &str = "the Path B compare JSON (ep9-pathb-compare/v1) of the 2 box runs of this tree (plan section 13.2)";
 const LINUX_PATHB_HOW: &str = "node .github/scripts/exit-inputs.mjs pathb --platform linux-x64 --leg <dir> (the pathb-l1..l3 artifacts of the exit-inputs dispatch) --out linux.json";
 
+/// Option R (DL RD-4; the text of row M11-PRE-OPTION-R): the record schema of the exit read of
+/// record, the bound on the high end of t(jit)/t(jitless) (the R_MAX of xr-read.mjs), the IQR
+/// limit of a reading (10-quality.md section 3), and the status words of RD-4.
+const LINE_R_SCHEMA: &str = "ep9-xr-read/v1";
+const R_MAX: f64 = 1.03;
+const R_IQR_MAX: f64 = 5.0;
+const R_WORDS: &str = "by option R: profiling cost within 3% of the jitless build";
+
 const GATE_CMD: &str = "node tools/bench/cross/run.mjs --workloads m2 --harness base --host <host file> --ep9 <build> --out run-<build>.json, for the jit preset and the jitless build, then node tools/bench/cross/m2gate.mjs run-jit.json run-jitless.json --out m2gate.json (on a gate host)";
 const MEM_CMD: &str = "node tools/bench/cross/mem.mjs --out mem.json (BENCH10)";
 const EXEC_CMD: &str = "cargo run --release --locked -p ep9_test262 -- exec --json exec.json (or the test262-exec.json artifact of the CI test262 job of this host)";
@@ -310,7 +341,7 @@ const LINUX_A64: &str = "aarch64-unknown-linux-gnu";
 const WINDOWS_X64: &str = "x86_64-pc-windows-msvc";
 
 const USAGE: &str = "usage: cargo xtask m2-exit --host <triple> --out <file.md> [--root <dir>] \
-     [--gate <json>] [--linux-gate <json>] [--pathb <json>] [--linux-pathb <json>] [--mem <json>] [--exec <json>] \
+     [--gate <json>] [--linux-gate <json>] [--pathb <json>] [--linux-pathb <json>] [--line-r <json>] [--mem <json>] [--exec <json>] \
      [--fastdiff <json>] [--jetstream <json>] [--fuzz <json>]... [--p-gates <md>]";
 
 /// The parsed command line.
@@ -323,6 +354,7 @@ struct Options {
     linux_gate: Option<PathBuf>,
     pathb: Option<PathBuf>,
     linux_pathb: Option<PathBuf>,
+    line_r: Option<PathBuf>,
     mem: Option<PathBuf>,
     exec: Option<PathBuf>,
     fastdiff: Option<PathBuf>,
@@ -351,6 +383,7 @@ fn parse_args(args: &[String], root: PathBuf) -> Result<Options, String> {
             "--linux-gate" => o.linux_gate = Some(PathBuf::from(val()?)),
             "--pathb" => o.pathb = Some(PathBuf::from(val()?)),
             "--linux-pathb" => o.linux_pathb = Some(PathBuf::from(val()?)),
+            "--line-r" => o.line_r = Some(PathBuf::from(val()?)),
             "--mem" => o.mem = Some(PathBuf::from(val()?)),
             "--exec" => o.exec = Some(PathBuf::from(val()?)),
             "--fastdiff" => o.fastdiff = Some(PathBuf::from(val()?)),
@@ -387,6 +420,16 @@ fn parse_args(args: &[String], root: PathBuf) -> Result<Options, String> {
     if o.pathb.is_some() && o.host != LINUX_X64 && o.host != WINDOWS_X64 {
         return Err(format!(
             "--pathb is for --host {LINUX_X64} or {WINDOWS_X64} only (V13-D37)\n{USAGE}"
+        ));
+    }
+    if o.line_r.is_some() && o.host != LINUX_X64 {
+        return Err(format!(
+            "--line-r is for --host {LINUX_X64} only (option R, DL RD-4)\n{USAGE}"
+        ));
+    }
+    if o.line_r.is_some() && o.pathb.is_none() {
+        return Err(format!(
+            "--line-r needs --pathb (option R reads the jit TS part of the Path B form, DL RD-4)\n{USAGE}"
         ));
     }
     Ok(o)
@@ -440,6 +483,7 @@ struct Ctx<'a> {
     linux_gate: Option<(PathBuf, Json)>,
     pathb: Option<(PathBuf, Json)>,
     linux_pathb: Option<(PathBuf, Json)>,
+    line_r: Option<(PathBuf, Json)>,
     mem: Option<(PathBuf, Json)>,
     exec: Option<(PathBuf, Json)>,
     fastdiff: Option<(PathBuf, Json)>,
@@ -475,6 +519,7 @@ fn run(o: &Options) -> Result<Report, String> {
         linux_gate: one(&o.linux_gate)?,
         pathb: one(&o.pathb)?,
         linux_pathb: one(&o.linux_pathb)?,
+        line_r: one(&o.line_r)?,
         mem: one(&o.mem)?,
         exec: one(&o.exec)?,
         fastdiff: one(&o.fastdiff)?,
@@ -494,6 +539,7 @@ fn run(o: &Options) -> Result<Report, String> {
     schema("--linux-gate", &c.linux_gate, "ep9-m2gate/v1")?;
     schema("--pathb", &c.pathb, PATHB_SCHEMA)?;
     schema("--linux-pathb", &c.linux_pathb, PATHB_SCHEMA)?;
+    schema("--line-r", &c.line_r, LINE_R_SCHEMA)?;
     schema("--mem", &c.mem, "ep9-mem/v1")?;
     schema("--fastdiff", &c.fastdiff, "ep9-fastdiff/v1")?;
     if let Some((p, j)) = &c.exec {
@@ -1687,7 +1733,7 @@ fn item8(c: &Ctx) -> Cell {
                 Some(k) if campaigns.contains(k) => {
                     Some(format!("campaign {k} again, its hours counted once"))
                 }
-                Some(_) => fresh(&c.o.root, commit, j.get("dirty"), &FUZZ_PATHS).err(),
+                Some(_) => k6_fresh(c, j, h, commit),
             };
             if let Some(r) = reason {
                 counted = false;
@@ -1889,10 +1935,24 @@ fn render(
     let result = if all_pass {
         "every item PASS (N/A cells are by design): the M2 exit holds on this host".to_string()
     } else if holds {
-        format!(
-            "the M2 exit holds on this host by the host-cell rule (V13-D37): every other item PASS or N/A, and {above} {} (a Path B 2-box agreement on the pass side; each is read again on the gate host when one exists, and a fail there reopens M2)",
-            HostForm::AgreeAbove.label()
-        )
+        let mut s = "the M2 exit holds on this host by the host-cell rule (V13-D37): every other item PASS or N/A".to_string();
+        if forms.contains(&Some(HostForm::AgreeAbove)) {
+            let _ = write!(
+                s,
+                ", and {above} {} (a Path B 2-box agreement on the pass side; each is read again on the gate host when one exists, and a fail there reopens M2)",
+                HostForm::AgreeAbove.label()
+            );
+        }
+        // Option R (DL RD-4): only when a cell has its form, so the line is as before without it.
+        if forms.contains(&Some(HostForm::AgreeAboveR)) {
+            let _ = write!(
+                s,
+                "; {} {} (DL RD-4: t(jit)/t(jitless) on the Path B rounds, the whole interval <= 1.030 in both sessions, read after the jitless item 3 passes; the jit cell against node --jitless is printed in the evidence)",
+                items(HostForm::AgreeAboveR),
+                HostForm::AgreeAboveR.label()
+            );
+        }
+        s
     } else if forms.contains(&Some(HostForm::AgreeBelow)) {
         format!(
             "not every cell is PASS; {below} {}: a Path B 2-box agreement below the threshold blocks the M2 exit (V13-D37)",
@@ -1941,12 +2001,11 @@ fn render(
 // ---- the host-cell rule (V13-D37): Linux x64 and Windows x64 with no gate host ------------
 
 /// The M2 exit holds on this host (the verdict line and the exit code; V13-D37): every cell is
-/// PASS or N/A, or reads `MARGINAL (no gate host): AGREE above`.
+/// PASS or N/A, or reads `MARGINAL (no gate host): AGREE above` (with option R too, DL RD-4).
 fn exit_holds(cells: &[Cell], forms: &[Option<HostForm>]) -> bool {
-    cells
-        .iter()
-        .zip(forms)
-        .all(|(h, f)| h.status.ok() || *f == Some(HostForm::AgreeAbove))
+    cells.iter().zip(forms).all(|(h, f)| {
+        h.status.ok() || matches!(f, Some(HostForm::AgreeAbove | HostForm::AgreeAboveR))
+    })
 }
 
 /// The form of a Linux x64 or Windows x64 speed cell that reads the Path B compare.
@@ -1954,6 +2013,8 @@ fn exit_holds(cells: &[Cell], forms: &[Option<HostForm>]) -> bool {
 enum HostForm {
     /// Every part: both box intervals on the pass side. Holds for the exit (V13-D37).
     AgreeAbove,
+    /// As `AgreeAbove`, with the jit TS part by option R (DL RD-4, `--line-r`). Holds for the exit.
+    AgreeAboveR,
     /// A part: both box intervals below the threshold. Blocks the exit.
     AgreeBelow,
     /// Anything else. Blocks the exit.
@@ -1964,6 +2025,9 @@ impl HostForm {
     fn label(self) -> &'static str {
         match self {
             HostForm::AgreeAbove => "MARGINAL (no gate host): AGREE above",
+            HostForm::AgreeAboveR => {
+                "MARGINAL (no gate host): AGREE above; jit TS by option R: profiling cost within 3% of the jitless build"
+            }
             HostForm::AgreeBelow => "FAIL-SIDE (no gate host): AGREE below",
             HostForm::NoAgreement => "MARGINAL: NO AGREEMENT",
         }
@@ -2133,7 +2197,7 @@ fn pathb_form(c: &Ctx, p: &Path, j: &Json, ids: &[&str], builds: &[&str]) -> (Ho
     let valid = why.is_empty();
     let cells = j.get("cells").and_then(Json::arr).unwrap_or(&[]);
     let mut parts = Vec::new();
-    let (mut all_above, mut any_below) = (true, false);
+    let (mut all_above, mut any_below, mut r_used) = (true, false, false);
     for &b in builds {
         for &id in ids {
             let Some(&(_, item, t)) = PATHB_ITEMS.iter().find(|(i, _, _)| *i == id) else {
@@ -2175,22 +2239,48 @@ fn pathb_form(c: &Ctx, p: &Path, j: &Json, ids: &[&str], builds: &[&str]) -> (Ho
             // The producer's own result must say the same (a second reader of one rule).
             let stated = x.get("result").and_then(Json::str);
             let same = stated == Some(agree);
-            all_above &= agree == "AGREE above" && same;
-            any_below |= agree == "AGREE below" && same;
-            parts.push(format!(
+            let node = format!(
                 "{b} item {item} (threshold {t}): box 1 {t1}, box 2 {t2}: {agree}{}",
                 if same {
                     String::new()
                 } else {
                     format!(" (the compare says {})", stated.unwrap_or("nothing"))
                 }
-            ));
+            );
+            // Option R (DL RD-4): the jit TS part reads t(jit)/t(jitless) of the record; the jit
+            // cell against node is printed only; below node it blocks only when R does not hold.
+            let r = if b == "jit" && id == TS {
+                option_r(c, p, j)
+            } else {
+                None
+            };
+            any_below |= agree == "AGREE below" && same && !matches!(r, Some(Ok(_)));
+            match r {
+                None => {
+                    all_above &= agree == "AGREE above" && same;
+                    parts.push(node);
+                }
+                Some(Ok(text)) => {
+                    r_used = true;
+                    parts.push(format!(
+                        "{node} (against node --jitless: printed, not read; RD-4)"
+                    ));
+                    parts.push(format!("{b} item {item}, TS by option R (RD-4): {text}"));
+                }
+                Some(Err(text)) => {
+                    all_above = false;
+                    parts.push(node);
+                    parts.push(format!("{b} item {item}, TS by option R (RD-4): {text}"));
+                }
+            }
         }
     }
     let form = if !valid {
         HostForm::NoAgreement
     } else if any_below {
         HostForm::AgreeBelow
+    } else if all_above && r_used {
+        HostForm::AgreeAboveR
     } else if all_above {
         HostForm::AgreeAbove
     } else {
@@ -2215,6 +2305,189 @@ fn pathb_form(c: &Ctx, p: &Path, j: &Json, ids: &[&str], builds: &[&str]) -> (Ho
             }
         ),
     )
+}
+
+// ---- option R (DL RD-4): the jit TS part on Linux x64 -----------------------------------
+
+/// Option R for the jit TS part of the Path B compare `j` (DL RD-4; the text of row
+/// M11-PRE-OPTION-R): `None` with no `--line-r` or on another host (the part reads as before);
+/// `Some(Ok(text))` when t(jit)/t(jitless) of the record holds the bound in both sessions;
+/// `Some(Err(text))` with the xr-read.mjs words NOT READ, NO READ or NOT MET otherwise.
+fn option_r(c: &Ctx, p: &Path, j: &Json) -> Option<Result<String, String>> {
+    let (rp, r) = c.line_r.as_ref()?;
+    if c.o.host != LINUX_X64 {
+        return None;
+    }
+    // R0: read only after the jitless cell passes item 3 as written (the tool's own reading).
+    if pathb_form(c, p, j, &[TS], &["jitless"]).0 != HostForm::AgreeAbove {
+        return Some(Err(
+            "option R: NOT READ (the jitless TS cell does not pass item 3 as written)".into(),
+        ));
+    }
+    let no = |why: &[String]| {
+        Some(Err(format!(
+            "option R: NO READ ({}; record {})",
+            why.join("; "),
+            rp.display()
+        )))
+    };
+    // R1: the record of the same commit, 2 VALID sessions, read in full, line R held.
+    let mut why = Vec::new();
+    let commit = j.get("commit").and_then(Json::str);
+    let rc = r.get("commit").and_then(Json::str);
+    if rc.is_none() || rc != commit {
+        why.push(format!(
+            "the record commit {} is not the compare commit {}",
+            rc.map_or("none".to_string(), short),
+            commit.map_or("none".to_string(), short)
+        ));
+    }
+    let sessions = r.get("sessions").and_then(Json::arr).unwrap_or(&[]);
+    let valid = sessions
+        .iter()
+        .filter(|s| s.get("word").and_then(Json::str) == Some("VALID"))
+        .count();
+    if sessions.len() != 2 || valid != 2 {
+        why.push(format!(
+            "the record has {} sessions, {valid} VALID (2 VALID needed)",
+            sessions.len()
+        ));
+    }
+    if r.get("no_read")
+        .and_then(Json::arr)
+        .is_none_or(|a| !a.is_empty())
+    {
+        why.push("the record has a no_read list that is not empty".into());
+    }
+    let line = r.path(&["lines", "R"]).and_then(Json::str);
+    if line != Some("HOLDS") {
+        why.push(format!(
+            "the record's line R is {}, not HOLDS",
+            line.unwrap_or("none")
+        ));
+    }
+    // R2: the record is of the compare's 2 sessions (its jitless item 3 = box 1 and box 2).
+    let cells = r.get("cells").and_then(Json::arr).unwrap_or(&[]);
+    let of = |id: &str| {
+        cells
+            .iter()
+            .filter(|x| x.get("id").and_then(Json::str) == Some(id))
+            .collect::<Vec<_>>()
+    };
+    let pair = |v: Option<&Json>| -> Option<(f64, f64)> {
+        match v?.get("interval")?.arr()? {
+            [a, z] => Some((a.num()?, z.num()?)),
+            _ => None,
+        }
+    };
+    let jl = j.get("cells").and_then(Json::arr).and_then(|cs| {
+        cs.iter().find(|x| {
+            x.get("build").and_then(Json::str) == Some("jitless")
+                && x.get("cell")
+                    .and_then(Json::str)
+                    .is_some_and(|l| l.starts_with("item 3:"))
+        })
+    });
+    let i3 = of("I3-jitless");
+    for (bx, s) in [("box1", "s1"), ("box2", "s2")] {
+        let a = pair(jl.and_then(|x| x.get(bx)));
+        let z = match i3.as_slice() {
+            [x] => pair(x.get(s)),
+            _ => None,
+        };
+        let same = matches!((a, z), (Some(a), Some(z)) if (a.0 - z.0).abs() <= 1e-9 && (a.1 - z.1).abs() <= 1e-9);
+        if !same {
+            why.push(format!(
+                "the record cell I3-jitless {s} is not the compare's jitless item 3 {bx}: the record is not of the compare's sessions"
+            ));
+        }
+    }
+    if !why.is_empty() {
+        return no(&why);
+    }
+    // R3: one R-TS cell with a value in both sessions.
+    let rts = of("R-TS");
+    let [x] = rts.as_slice() else {
+        return no(&[format!(
+            "an R value is missing: {} R-TS cells (one needed)",
+            rts.len()
+        )]);
+    };
+    let mut vals = Vec::new();
+    for (n, s) in [(1, "s1"), (2, "s2")] {
+        let v = x.get(s);
+        if v.and_then(|v| v.get("not_read")).and_then(Json::bool) == Some(true) {
+            why.push(format!("session {n}: the R value is marked not_read"));
+            continue;
+        }
+        let Some((lo, hi)) = pair(v).filter(|&(lo, hi)| 0.0 < lo && lo <= hi) else {
+            why.push(format!("session {n}: no R interval"));
+            continue;
+        };
+        match v.and_then(|v| num(v, "iqr_pct")) {
+            Some(q) if q <= R_IQR_MAX => {}
+            Some(q) => {
+                why.push(format!(
+                    "session {n}: IQR {q:.1}% > {R_IQR_MAX}% (void, 10-quality.md section 3)"
+                ));
+                continue;
+            }
+            None => {
+                why.push(format!("session {n}: no IQR"));
+                continue;
+            }
+        }
+        let med = v.and_then(|v| num(v, "median"));
+        let stated = v.and_then(|v| v.get("pass")).and_then(Json::bool);
+        vals.push((n, med, lo, hi, stated));
+    }
+    if !why.is_empty() {
+        return no(&[format!("an R value is missing: {}", why.join("; "))]);
+    }
+    // R4: the whole interval <= 1.030 in both sessions; the record's own pass says the same.
+    let over: Vec<String> = vals
+        .iter()
+        .filter(|v| v.3 > R_MAX)
+        .map(|v| format!("session {} high end {:.4} > {R_MAX:.3}", v.0, v.3))
+        .collect();
+    if !over.is_empty() {
+        return Some(Err(format!("option R: NOT MET ({})", over.join("; "))));
+    }
+    let off: Vec<String> = vals
+        .iter()
+        .filter(|v| v.4 != Some(true))
+        .map(|v| {
+            format!(
+                "session {}: the record's pass is {}",
+                v.0,
+                v.4.map_or("none".to_string(), |b| b.to_string())
+            )
+        })
+        .collect();
+    if !off.is_empty() {
+        return no(&[format!(
+            "{}, but the high end is <= {R_MAX:.3}: the record and the bound disagree",
+            off.join("; ")
+        )]);
+    }
+    let text: Vec<String> = vals
+        .iter()
+        .map(|v| {
+            format!(
+                "session {} {} [{:.4}-{:.4}]",
+                v.0,
+                v.1.map_or("-".to_string(), |m| format!("{m:.4}")),
+                v.2,
+                v.3
+            )
+        })
+        .collect();
+    Some(Ok(format!(
+        "{R_WORDS}: t(jit)/t(jitless) {}; the whole interval <= {R_MAX:.3} in both sessions (DL RD-4); record {} (commit {})",
+        text.join(", "),
+        rp.display(),
+        commit.map_or("none".to_string(), short)
+    )))
 }
 
 // ---- the win-x64 same-CPU-model form (plan v15 V15-D16) -----------------------------------
@@ -2788,6 +3061,31 @@ fn leg_count(
         text.push("a Windows row is void: the part stops (the rule counts Linux legs only)".into());
     }
     format!("{} (V16-D27)", text.join("; "))
+}
+
+/// Item 8: why a counted Fuzzilli record with a new campaign id is not counted (None: it counts).
+/// Only a K6 record counts: `cpu_hours` is a number, `child_seconds` is a whole number >= 0, and
+/// `cpu_hours` * 3600 is less than 0.5 s from it (record.sh writes `cpu_hours` with 4 decimals,
+/// so a K6 record is at most 0.18 s off; the fuzz kit uses the same 0.5 s bound). Its
+/// `child_seconds` is also at most `seconds` x `workers` (whole numbers, workers >= 1): the bound
+/// record.sh checks, so a record cannot claim more worker time than the run had. A record of the
+/// old run.sh (`cpu_hours` = seconds x JOBS / 3600, no `child_seconds`) is not counted, even at a
+/// commit that is fresh for [`FUZZ_PATHS`] (it names no fuzz script). A K6 record must also be
+/// fresh.
+fn k6_fresh(c: &Ctx, j: &Json, h: f64, commit: Option<&str>) -> Option<String> {
+    let whole = |key: &str| num(j, key).filter(|v| *v >= 0.0 && v.fract() == 0.0);
+    let cs = whole("child_seconds");
+    if num(j, "cpu_hours").is_none() || !cs.is_some_and(|cs| (h * 3600.0 - cs).abs() < 0.5) {
+        return Some(
+            "no K6 child_seconds (a whole number; cpu_hours must be child_seconds / 3600)"
+                .to_string(),
+        );
+    }
+    let budget = whole("seconds").zip(whole("workers").filter(|w| *w >= 1.0));
+    if !cs.zip(budget).is_some_and(|(cs, (s, w))| cs <= s * w) {
+        return Some("K6 child_seconds is more than seconds x workers".to_string());
+    }
+    fresh(&c.o.root, commit, j.get("dirty"), &FUZZ_PATHS).err()
 }
 
 #[cfg(test)]
@@ -3857,6 +4155,7 @@ mod tests {
         let crash = fixture("fuzz-fuzzilli.json")
             .replace(SHA, &r.head)
             .replace("\"cpu_hours\": 260.5", "\"cpu_hours\": 520")
+            .replace("\"child_seconds\": 937800", "\"child_seconds\": 1872000")
             .replace(
                 "\"crashes\": []",
                 "\"crashes\": [{\"id\": \"abc\", \"state\": \"open\"}]",
@@ -3905,6 +4204,102 @@ mod tests {
             ..opts(&r, HOST)
         };
         assert_eq!(run(&o).unwrap().cells[7].status, Status::Open);
+    }
+
+    /// Item 8 with all inputs and the Fuzzilli record changed by `edit` (from 520 h in the K6
+    /// form, which passes): its status and evidence.
+    fn item8_with(name: &str, edit: impl Fn(String) -> String) -> (Status, String) {
+        let r = repo(name);
+        let o = all(&r, "gate-pass.json");
+        let k6 = fixture("fuzz-fuzzilli.json")
+            .replace(SHA, &r.head)
+            .replace("\"cpu_hours\": 260.5", "\"cpu_hours\": 520")
+            .replace("\"child_seconds\": 937800", "\"child_seconds\": 1872000");
+        write(&r.root, "inputs/fuzz-fuzzilli.json", &k6);
+        assert_eq!(run(&o).unwrap().cells[7].status, Status::Pass);
+        let changed = edit(k6.clone());
+        assert_ne!(changed, k6, "the edit must change the record");
+        write(&r.root, "inputs/fuzz-fuzzilli.json", &changed);
+        let c = run(&o).unwrap().cells[7].clone();
+        (c.status, c.evidence)
+    }
+
+    const NO_K6: &str = "not counted: no K6 child_seconds (a whole number; cpu_hours must be \
+                         child_seconds / 3600)";
+
+    #[test]
+    fn item8_rejects_a_record_with_no_child_seconds() {
+        let (status, ev) = item8_with("k6-none", |t| t.replace(", \"child_seconds\": 1872000", ""));
+        assert_eq!(status, Status::Open, "{ev}");
+        assert!(ev.contains(NO_K6), "{ev}");
+        assert!(ev.contains("fuzzilli: 0.0 counted CPU-h of 500"), "{ev}");
+    }
+
+    #[test]
+    fn item8_rejects_cpu_hours_not_child_seconds_over_3600() {
+        // 520.03125 h x 3600 = 1872112.5 s exactly, so 1872112 s is 0.5 s off: a reject.
+        let (status, ev) = item8_with("k6-off", |t| {
+            t.replace("\"cpu_hours\": 520,", "\"cpu_hours\": 520.03125,")
+                .replace("\"child_seconds\": 1872000", "\"child_seconds\": 1872112")
+        });
+        assert_eq!(status, Status::Open, "{ev}");
+        assert!(ev.contains(NO_K6), "{ev}");
+        assert!(ev.contains("fuzzilli: 0.0 counted CPU-h of 500"), "{ev}");
+        // 520.000125 h x 3600 = 1872000.45 s: 0.45 s off from a whole child_seconds still counts.
+        let (status, ev) = item8_with("k6-near", |t| {
+            t.replace("\"cpu_hours\": 520,", "\"cpu_hours\": 520.000125,")
+        });
+        assert_eq!(status, Status::Pass, "{ev}");
+        let (status, ev) = item8_with("k6-far", |t| {
+            t.replace("\"child_seconds\": 1872000", "\"child_seconds\": 900000")
+        });
+        assert_eq!(status, Status::Open, "{ev}");
+        assert!(ev.contains(NO_K6), "{ev}");
+        // child_seconds that is not a whole number (record.sh refuses it), though 0.1 s off.
+        let (status, ev) = item8_with("k6-frac", |t| {
+            t.replace("\"child_seconds\": 1872000", "\"child_seconds\": 1871999.9")
+        });
+        assert_eq!(status, Status::Open, "{ev}");
+        assert!(ev.contains(NO_K6), "{ev}");
+        // No cpu_hours number: not counted.
+        let (status, ev) = item8_with("k6-nocpu", |t| {
+            t.replace("\"cpu_hours\": 520,", "\"cpu_hours\": \"520\",")
+        });
+        assert_eq!(status, Status::Open, "{ev}");
+        assert!(ev.contains(NO_K6), "{ev}");
+    }
+
+    #[test]
+    fn item8_rejects_more_child_seconds_than_seconds_x_workers() {
+        // 3600 s x 24 workers = 86400 worker-seconds (24 h); the record claims 1872000 (520 h).
+        let (status, ev) = item8_with("k6-budget", |t| {
+            t.replace("\"seconds\": 86400", "\"seconds\": 3600")
+        });
+        assert_eq!(status, Status::Open, "{ev}");
+        assert!(
+            ev.contains("not counted: K6 child_seconds is more than seconds x workers"),
+            "{ev}"
+        );
+        assert!(ev.contains("fuzzilli: 0.0 counted CPU-h of 500"), "{ev}");
+        // No workers field: no bound to check, not counted.
+        let (status, ev) = item8_with("k6-noworkers", |t| t.replace(", \"workers\": 24", ""));
+        assert_eq!(status, Status::Open, "{ev}");
+        assert!(
+            ev.contains("K6 child_seconds is more than seconds x workers"),
+            "{ev}"
+        );
+    }
+
+    #[test]
+    fn item8_counts_a_k6_record_with_real_rounding() {
+        // The record.sh form: child_seconds 1868437, cpu_hours = round(1868437 / 3600, 4)
+        // = 519.0103 (519.0103 x 3600 = 1868437.08, 0.08 s off).
+        let (status, ev) = item8_with("k6-real", |t| {
+            t.replace("\"cpu_hours\": 520,", "\"cpu_hours\": 519.0103,")
+                .replace("\"child_seconds\": 1872000", "\"child_seconds\": 1868437")
+        });
+        assert_eq!(status, Status::Pass, "{ev}");
+        assert!(ev.contains("519.0 CPU-h"), "{ev}");
     }
 
     #[test]
@@ -4288,6 +4683,7 @@ mod tests {
             linux_gate: None,
             pathb: None,
             linux_pathb: None,
+            line_r: None,
             mem: None,
             exec: None,
             fastdiff: None,
@@ -5311,5 +5707,454 @@ mod tests {
             leg_count(&set(&[(m, "l1"), (m, "l2")]), &[], true),
             "2 independent same-model Linux legs with this row not void (l1, l2); a Windows row is void: the part stops (the rule counts Linux legs only) (V16-D27)"
         );
+    }
+
+    // ---- option R (DL RD-4) ------------------------------------------------------------------
+
+    /// The R-TS session 2 value of `line-r.json` (the tests change it).
+    const R_S2: &str = r#""s2": {"median": 1.0119, "interval": [1.0031, 1.0175], "iqr_pct": 1.7, "note": "net, 31 rounds, IQR 1.7%", "pass": true}"#;
+
+    /// A text input written into the scratch dir, with the commit placeholder set to HEAD.
+    fn text_input(r: &Repo, name: &str, text: &str) -> PathBuf {
+        write(
+            &r.root,
+            &format!("inputs/{name}"),
+            &text.replace(SHA, &r.head),
+        );
+        r.root.join("inputs").join(name)
+    }
+
+    fn linux_r(r: &Repo, pathb: PathBuf, line_r: Option<PathBuf>) -> Options {
+        Options {
+            pathb: Some(pathb),
+            line_r,
+            ..opts(r, LINUX_X64)
+        }
+    }
+
+    /// The item 3 and item 10 cells (the jit TS part).
+    const JIT_TS: [usize; 2] = [2, 9];
+
+    /// The GR-1 shape (the jit cell against node straddles in box 1) with a record whose R cell
+    /// holds: items 3 and 10 read the option R form and count for the exit; the other speed cells
+    /// as before; with no --line-r the same compare reads NO AGREEMENT.
+    #[test]
+    fn linux_x64_reads_the_jit_ts_cell_by_option_r() {
+        let r = repo("optr-pass");
+        let rl = HostForm::AgreeAboveR.label();
+        let rep = run(&linux_r(
+            &r,
+            input(&r, "pathb-optr.json"),
+            Some(input(&r, "line-r.json")),
+        ))
+        .unwrap();
+        for i in JIT_TS {
+            let e = &rep.cells[i].evidence;
+            assert_eq!(rep.forms[i], Some(HostForm::AgreeAboveR), "{i}: {e}");
+            assert_eq!(rep.cells[i].status, Status::Open);
+            assert!(
+                rep.table
+                    .contains(&format!("| {} | {} | {rl} |", LABELS[i], TITLES[i])),
+                "{}",
+                rep.table
+            );
+            assert!(e.starts_with(&format!("{rl}: Path B ")), "{e}");
+            assert!(
+                e.contains("jit item 3 (threshold 1): box 1 1.005 [0.999-1.009] straddles, box 2 1.012 [1.005-1.015] above: NO AGREEMENT (against node --jitless: printed, not read; RD-4)"),
+                "{e}"
+            );
+            assert!(
+                e.contains("jit item 3, TS by option R (RD-4): by option R: profiling cost within 3% of the jitless build: t(jit)/t(jitless) session 1 1.0171 [1.0118-1.0200], session 2 1.0119 [1.0031-1.0175]; the whole interval <= 1.030 in both sessions (DL RD-4); record "),
+                "{e}"
+            );
+            assert!(!e.contains("parity"), "{e}");
+            assert!(
+                rep.markdown
+                    .contains(&format!("- {LINUX_X64} {rl}: Path B "))
+            );
+        }
+        for i in [0, 1, 5, 10] {
+            assert_eq!(rep.forms[i], Some(HostForm::AgreeAbove), "{i}");
+            assert!(!rep.cells[i].evidence.contains("option R"));
+        }
+        assert!(!rep.missing.iter().any(|m| m.contains("--line-r")));
+        // The same compare with no --line-r: the jit cell against node decides, as before.
+        let rep = run(&linux_r(&r, input(&r, "pathb-optr.json"), None)).unwrap();
+        for i in JIT_TS {
+            assert_eq!(rep.forms[i], Some(HostForm::NoAgreement), "{i}");
+            assert!(!rep.cells[i].evidence.contains("option R"));
+        }
+        assert_eq!(rep.forms[10], Some(HostForm::AgreeAbove));
+        // The verdict line: the option R form counts for the exit, and the Result line names it.
+        let o = opts(&r, LINUX_X64);
+        let c = Ctx {
+            o: &o,
+            gate: None,
+            linux_gate: None,
+            pathb: None,
+            linux_pathb: None,
+            line_r: None,
+            mem: None,
+            exec: None,
+            fastdiff: None,
+            jetstream: None,
+            fuzz: Vec::new(),
+            p_gates: None,
+        };
+        let with = |at: &[(usize, HostForm)]| {
+            let mut v: Vec<_> = (0..11).map(|_| (cell(Status::Pass, "x"), None)).collect();
+            for &(i, f) in at {
+                v[i] = (cell(Status::Open, f.label()), Some(f));
+            }
+            render(&c, v, Vec::new(), Vec::new())
+        };
+        let rr = HostForm::AgreeAboveR;
+        let rep = with(&[(0, HostForm::AgreeAbove), (2, rr), (9, rr)]);
+        assert!(exit_holds(&rep.cells, &rep.forms));
+        assert!(
+            rep.markdown.contains("- Result: the M2 exit holds on this host by the host-cell rule (V13-D37): every other item PASS or N/A, and item 1 reads MARGINAL (no gate host): AGREE above (a Path B 2-box agreement on the pass side; each is read again on the gate host when one exists, and a fail there reopens M2); items 3, 10 read MARGINAL (no gate host): AGREE above; jit TS by option R: profiling cost within 3% of the jitless build (DL RD-4: t(jit)/t(jitless) on the Path B rounds, the whole interval <= 1.030 in both sessions, read after the jitless item 3 passes; the jit cell against node --jitless is printed in the evidence)."),
+            "{}",
+            rep.markdown
+        );
+        assert!(
+            rep.table
+                .contains(&format!("| 10 | {} | {rl} |", TITLES[9]))
+        );
+        let rep = with(&[(2, rr), (9, rr)]);
+        assert!(exit_holds(&rep.cells, &rep.forms));
+        assert!(
+            rep.markdown
+                .contains("every other item PASS or N/A; items 3, 10 read MARGINAL (no gate host): AGREE above; jit TS by option R: "),
+            "{}",
+            rep.markdown
+        );
+        // A cell that is not PASS and not a host cell still blocks.
+        let mut v: Vec<_> = (0..11).map(|_| (cell(Status::Pass, "x"), None)).collect();
+        v[2] = (cell(Status::Open, rr.label()), Some(rr));
+        v[7] = (cell(Status::Open, "item 8"), None);
+        let rep = render(&c, v, Vec::new(), Vec::new());
+        assert!(!exit_holds(&rep.cells, &rep.forms));
+    }
+
+    /// The bound is the whole interval <= 1.030 in both sessions: 1.0301 is not met (also when
+    /// the record says pass), 1.030 is met; a record pass that disagrees with the bound is no
+    /// read.
+    #[test]
+    fn option_r_fails_just_above_1_030() {
+        let r = repo("optr-bound");
+        let base = fixture("line-r.json");
+        assert!(base.contains(R_S2));
+        let case = |name: &str, s2: &str| {
+            let f = text_input(&r, name, &base.replace(R_S2, s2));
+            run(&linux_r(&r, input(&r, "pathb-optr.json"), Some(f))).unwrap()
+        };
+        let above = R_S2.replace("1.0175]", "1.0301]");
+        let not_met = "jit item 3, TS by option R (RD-4): option R: NOT MET (session 2 high end 1.0301 > 1.030)";
+        for (name, s2) in [
+            (
+                "r-above.json",
+                above.replace("\"pass\": true", "\"pass\": false"),
+            ),
+            ("r-above-pass.json", above),
+        ] {
+            let rep = case(name, &s2);
+            for i in JIT_TS {
+                let e = &rep.cells[i].evidence;
+                assert_eq!(rep.forms[i], Some(HostForm::NoAgreement), "{name} {i}: {e}");
+                assert!(e.contains(not_met), "{name}: {e}");
+                assert!(!e.contains("by option R: profiling cost"), "{e}");
+            }
+            assert!(!exit_holds(&rep.cells, &rep.forms));
+        }
+        let rep = case("r-at.json", &R_S2.replace("1.0175]", "1.03]"));
+        for i in JIT_TS {
+            let e = &rep.cells[i].evidence;
+            assert_eq!(rep.forms[i], Some(HostForm::AgreeAboveR), "{i}: {e}");
+            assert!(e.contains("session 2 1.0119 [1.0031-1.0300]"), "{e}");
+        }
+        let rep = case(
+            "r-pass-false.json",
+            &R_S2.replace("\"pass\": true", "\"pass\": false"),
+        );
+        for i in JIT_TS {
+            let e = &rep.cells[i].evidence;
+            assert_eq!(rep.forms[i], Some(HostForm::NoAgreement), "{i}: {e}");
+            assert!(
+                e.contains("option R: NO READ (session 2: the record's pass is false, but the high end is <= 1.030: the record and the bound disagree; record "),
+                "{e}"
+            );
+        }
+    }
+
+    /// A missing R value (no cell, 2 cells, no interval, not read, no IQR) is no pass.
+    #[test]
+    fn a_missing_r_value_is_no_pass() {
+        let r = repo("optr-missing");
+        let base = fixture("line-r.json");
+        let cases = [
+            (
+                base.replace("\"id\": \"R-TS\"", "\"id\": \"R-XX\""),
+                "an R value is missing: 0 R-TS cells (one needed)",
+            ),
+            (
+                base.replace(
+                    "\"cells\": [",
+                    "\"cells\": [\n  {\"id\": \"R-TS\", \"s1\": {}, \"s2\": {}},",
+                ),
+                "an R value is missing: 2 R-TS cells (one needed)",
+            ),
+            (
+                base.replace("\"interval\": [1.0031, 1.0175]", "\"interval\": null"),
+                "an R value is missing: session 2: no R interval",
+            ),
+            (
+                base.replace("\"iqr_pct\": 1.5,", "\"iqr_pct\": 1.5, \"not_read\": true,"),
+                "an R value is missing: session 1: the R value is marked not_read",
+            ),
+            (
+                base.replace("\"iqr_pct\": 1.7, ", ""),
+                "an R value is missing: session 2: no IQR",
+            ),
+        ];
+        for (k, (text, why)) in cases.into_iter().enumerate() {
+            assert_ne!(text, base, "{k}");
+            let f = text_input(&r, &format!("r-miss-{k}.json"), &text);
+            let rep = run(&linux_r(&r, input(&r, "pathb-optr.json"), Some(f))).unwrap();
+            for i in JIT_TS {
+                let e = &rep.cells[i].evidence;
+                assert_eq!(rep.forms[i], Some(HostForm::NoAgreement), "{k} {i}: {e}");
+                assert!(e.contains(&format!("option R: NO READ ({why}")), "{k}: {e}");
+            }
+        }
+    }
+
+    /// Option R is read only after the jitless TS cell passes item 3 as written.
+    #[test]
+    fn option_r_is_read_only_after_the_jitless_item_3_passes() {
+        let r = repo("optr-gate");
+        // The jitless item 3 box 2 straddles, and the compare says the same (NO AGREEMENT), so
+        // the cell fails for one reason only.
+        let base = fixture("pathb-optr.json");
+        let (head, tail) = base.split_at(base.find("     1.008,\n").unwrap());
+        let tail = tail.replacen("     1.008,\n", "     0.998,\n", 1).replacen(
+            "    \"above\"\n   ],\n   \"result\": \"AGREE above\"",
+            "    \"straddles\"\n   ],\n   \"result\": \"NO AGREEMENT\"",
+            1,
+        );
+        let pb = text_input(&r, "pathb-jitless-off.json", &format!("{head}{tail}"));
+        let lr = text_input(
+            &r,
+            "line-r-jitless-off.json",
+            &fixture("line-r.json").replace("[1.008, 1.049]", "[0.998, 1.049]"),
+        );
+        let rep = run(&linux_r(&r, pb, Some(lr))).unwrap();
+        // Cells 3, 10 and D11.
+        for i in [2, 9, 10] {
+            assert_eq!(
+                rep.forms[i],
+                Some(HostForm::NoAgreement),
+                "{i}: {}",
+                rep.cells[i].evidence
+            );
+            assert!(!rep.cells[i].evidence.contains("the compare says"), "{i}");
+        }
+        for i in JIT_TS {
+            assert!(
+                rep.cells[i].evidence.contains("jit item 3, TS by option R (RD-4): option R: NOT READ (the jitless TS cell does not pass item 3 as written)"),
+                "{}",
+                rep.cells[i].evidence
+            );
+        }
+        assert!(!rep.forms.contains(&Some(HostForm::AgreeAboveR)));
+    }
+
+    /// A record that is not of the compare's 2 VALID sessions, or that does not hold line R, or
+    /// an R value with an IQR over 5%, or a stale compare: no pass.
+    #[test]
+    fn a_record_of_another_read_is_no_pass() {
+        let r = repo("optr-record");
+        let base = fixture("line-r.json");
+        let cases = [
+            (
+                base.replace(SHA, "fedcba9876543210fedcba9876543210fedcba98"),
+                "the record commit fedcba98",
+            ),
+            (
+                base.replace(
+                    r#"{"n": 2, "word": "VALID", "why": []}"#,
+                    r#"{"n": 2, "word": "VOID", "why": ["x"]}"#,
+                ),
+                "the record has 2 sessions, 1 VALID (2 VALID needed)",
+            ),
+            (
+                base.replace("[1.012, 1.052]", "[1.013, 1.052]"),
+                "the record cell I3-jitless s1 is not the compare's jitless item 3 box1",
+            ),
+            (
+                base.replace("\"R\": \"HOLDS\"", "\"R\": \"NO READ\""),
+                "the record's line R is NO READ, not HOLDS",
+            ),
+            (
+                base.replace("\"no_read\": []", "\"no_read\": [\"session 2 is VOID\"]"),
+                "the record has a no_read list that is not empty",
+            ),
+            (
+                base.replace("\"iqr_pct\": 1.7", "\"iqr_pct\": 5.4"),
+                "session 2: IQR 5.4% > 5% (void, 10-quality.md section 3)",
+            ),
+        ];
+        for (k, (text, why)) in cases.into_iter().enumerate() {
+            assert_ne!(text, base, "{k}");
+            let f = text_input(&r, &format!("r-rec-{k}.json"), &text);
+            let rep = run(&linux_r(&r, input(&r, "pathb-optr.json"), Some(f))).unwrap();
+            for i in JIT_TS {
+                let e = &rep.cells[i].evidence;
+                assert_eq!(rep.forms[i], Some(HostForm::NoAgreement), "{k} {i}: {e}");
+                assert!(e.contains("option R: NO READ ("), "{k}: {e}");
+                assert!(e.contains(why), "{k}: {e}");
+            }
+        }
+        // A stale compare (another commit) with a record of that commit: no pass.
+        write(
+            &r.root,
+            "inputs/pathb-stale.json",
+            &fixture("pathb-optr.json"),
+        );
+        write(&r.root, "inputs/line-r-stale.json", &base);
+        let rep = run(&linux_r(
+            &r,
+            r.root.join("inputs/pathb-stale.json"),
+            Some(r.root.join("inputs/line-r-stale.json")),
+        ))
+        .unwrap();
+        for i in JIT_TS {
+            let e = &rep.cells[i].evidence;
+            assert_eq!(rep.forms[i], Some(HostForm::NoAgreement), "{i}: {e}");
+            assert!(e.contains("the compare is stale: "), "{e}");
+            assert!(e.contains("option R: NOT READ"), "{e}");
+        }
+    }
+
+    /// --line-r changes no cell but the jit TS part: items 1, 2, 4-9 and D11 read the same with
+    /// and without it; it is a usage error off Linux x64, with no --pathb, or with a GR-n
+    /// record; a gate-host reading does not read it.
+    #[test]
+    fn option_r_changes_no_other_cell() {
+        let r = repo("optr-others");
+        for f in [
+            "pathb-above.json",
+            "pathb-below.json",
+            "pathb-none.json",
+            "pathb-optr.json",
+        ] {
+            let a = run(&linux_r(&r, input(&r, f), None)).unwrap();
+            let b = run(&linux_r(&r, input(&r, f), Some(input(&r, "line-r.json")))).unwrap();
+            for i in [0, 1, 3, 4, 5, 6, 7, 8, 10] {
+                assert_eq!(a.forms[i], b.forms[i], "{f} {i}");
+                assert_eq!(a.cells[i].evidence, b.cells[i].evidence, "{f} {i}");
+                assert_eq!(a.cells[i].status, b.cells[i].status, "{f} {i}");
+            }
+            assert_eq!(a.missing, b.missing, "{f}");
+        }
+        // pathb-above: the jit cell against node is above too; with the record, R decides.
+        let b = run(&linux_r(
+            &r,
+            input(&r, "pathb-above.json"),
+            Some(input(&r, "line-r.json")),
+        ))
+        .unwrap();
+        assert_eq!(b.forms[2], Some(HostForm::AgreeAboveR));
+        let a = |v: &[&str]| {
+            parse_args(
+                &v.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                PathBuf::new(),
+            )
+        };
+        for host in [HOST, WINDOWS_X64, LINUX_A64] {
+            let e = a(&["--host", host, "--out", "x", "--line-r", "y"]).unwrap_err();
+            assert!(
+                e.contains("--line-r is for --host x86_64-unknown-linux-gnu only"),
+                "{e}"
+            );
+        }
+        let e = a(&["--host", LINUX_X64, "--out", "x", "--line-r", "y"]).unwrap_err();
+        assert!(e.contains("--line-r needs --pathb"), "{e}");
+        let o = a(&[
+            "--host", LINUX_X64, "--out", "x", "--pathb", "p", "--line-r", "y",
+        ])
+        .unwrap();
+        assert_eq!(o.line_r, Some(PathBuf::from("y")));
+        let gr = text_input(
+            &r,
+            "gr-read.json",
+            &fixture("line-r.json").replace("ep9-xr-read/v1", "ep9-gr-read/v1"),
+        );
+        let e = run(&linux_r(&r, input(&r, "pathb-optr.json"), Some(gr))).unwrap_err();
+        assert!(
+            e.contains("not an ep9-xr-read/v1 file (schema \"ep9-gr-read/v1\")"),
+            "{e}"
+        );
+        // A gate-host reading decides as before: Path B and the record are not read.
+        let lin = fixture("gate-linux.json")
+            .replace(SHA, &r.head)
+            .replace("\"gate_host\": false", "\"gate_host\": true");
+        write(&r.root, "inputs/gate-host.json", &lin);
+        let o = Options {
+            gate: Some(r.root.join("inputs/gate-host.json")),
+            ..linux_r(
+                &r,
+                input(&r, "pathb-optr.json"),
+                Some(input(&r, "line-r.json")),
+            )
+        };
+        let rep = run(&o).unwrap();
+        for i in SPEED {
+            assert_eq!(rep.forms[i], None);
+            assert!(!rep.cells[i].evidence.contains("option R"));
+        }
+    }
+
+    /// A jit cell below node --jitless with R held reads the option R form, prints the node cell
+    /// as below and never says parity; with R not met it is FAIL-SIDE, as with no --line-r.
+    #[test]
+    fn a_jit_cell_below_node_is_never_parity() {
+        let r = repo("optr-below");
+        let below = fixture("pathb-optr.json")
+            .replace("1.0049", "0.9849")
+            .replace("0.9989", "0.9789")
+            .replace("1.0089", "0.9889")
+            .replace("1.0119", "0.9919")
+            .replace("1.0054", "0.9854")
+            .replace("1.0153", "0.9953")
+            .replace("\"NO AGREEMENT\"", "\"AGREE below\"");
+        let pb = text_input(&r, "pathb-jit-below.json", &below);
+        let rep = run(&linux_r(&r, pb.clone(), Some(input(&r, "line-r.json")))).unwrap();
+        for i in JIT_TS {
+            let e = &rep.cells[i].evidence;
+            assert_eq!(rep.forms[i], Some(HostForm::AgreeAboveR), "{i}: {e}");
+            assert!(
+                e.contains("jit item 3 (threshold 1): box 1 0.985 [0.979-0.989] below, box 2 0.992 [0.985-0.995] below: AGREE below (against node --jitless: printed, not read; RD-4)"),
+                "{e}"
+            );
+            assert!(!e.contains("parity"), "{e}");
+        }
+        let lr = text_input(
+            &r,
+            "line-r-not-met.json",
+            &fixture("line-r.json").replace(
+                R_S2,
+                &R_S2
+                    .replace("1.0175]", "1.0301]")
+                    .replace("\"pass\": true", "\"pass\": false"),
+            ),
+        );
+        for line_r in [Some(lr), None] {
+            let rep = run(&linux_r(&r, pb.clone(), line_r)).unwrap();
+            for i in JIT_TS {
+                let e = &rep.cells[i].evidence;
+                assert_eq!(rep.forms[i], Some(HostForm::AgreeBelow), "{i}: {e}");
+                assert!(!e.contains("parity"), "{e}");
+            }
+        }
     }
 }

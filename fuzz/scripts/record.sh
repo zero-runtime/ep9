@@ -7,7 +7,8 @@
 #   fuzz/scripts/record.sh --tool cargo-fuzz|fuzzilli --campaign <id> --target <name>
 #       --commit <40 hex>|unknown --dirty true|false|unknown --counted true|false
 #       ( --run <run.sh summary JSON>
-#       | --seconds <n> --workers <n> [--binary <file>] [--crash-id <sha256>]... [--crash-file <file>]... )
+#       | --seconds <n> --workers <n> [--child-seconds <n> --children-max <n> --children-mean <n>]
+#         [--binary <file>] [--crash-id <sha256>]... [--crash-file <file>]... )
 #       [--preset <name>] [--runner <name>] [--uncounted <reason>] [--out <file>]
 #
 # The record (one JSON line; key order as below):
@@ -17,8 +18,13 @@
 #              the binary, so a jit build run as jitless keeps target reprl and has preset jitless
 #   commit;
 #   dirty      true | false; NO field when unknown, so m1-exit does not count it (CX6-1)
-#   cpu_hours  measured seconds x workers / 3600 (4 decimals), never the requested time
+#   cpu_hours  measured seconds x workers / 3600 (4 decimals), never the requested time; with
+#              --child-seconds (Fuzzilli, infra/fuzz/run.sh): the child-seconds / 3600 (plan v21
+#              §8.3: CPU-h from the REPRL children seen)
 #   seconds, workers
+#   child_seconds, children_max, children_mean  (only with --child-seconds) the sum over the
+#              samples of the REPRL children seen x the sample interval, the max count and the
+#              mean count. The child-seconds are at most seconds x workers, the max at most workers
 #   counted    the pre-registered flag (plan rule 41); written false, with uncounted_reason,
 #              when the run ended abnormally (--uncounted; libFuzzer exit != 0 with no crash
 #              file; no binary hash)
@@ -50,6 +56,7 @@ sha256() {
 
 tool="" campaign="" target="" commit="" dirty="" counted="" run="" seconds="" workers=""
 binary="" binary_given=no runner="" uncounted="" out="" preset=""
+child_seconds="" children_max="" children_mean=""
 ids=()
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || die "$1 needs a value"
@@ -63,6 +70,9 @@ while [ $# -gt 0 ]; do
     --run) run="$2" ;;
     --seconds) seconds="$2" ;;
     --workers) workers="$2" ;;
+    --child-seconds) child_seconds="$2" ;;
+    --children-max) children_max="$2" ;;
+    --children-mean) children_mean="$2" ;;
     --binary) binary="$2" binary_given=yes ;;
     --crash-id) ids+=("$2") ;;
     --crash-file)
@@ -121,6 +131,14 @@ elif [ "$binary_given" = yes ]; then
 fi
 [[ "$seconds" =~ ^[0-9]+$ ]] || die "seconds must be a whole number (--seconds or the summary)"
 [[ "$workers" =~ ^[0-9]+$ ]] && [ "$workers" -ge 1 ] || die "workers must be a whole number >= 1"
+if [ -n "$child_seconds$children_max$children_mean" ]; then
+  [ -z "$run" ] || die "--child-seconds, --children-max and --children-mean are not for --run"
+  [[ "$child_seconds" =~ ^[0-9]+$ ]] && [ "$child_seconds" -le $((10#$seconds * 10#$workers)) ] ||
+    die "--child-seconds must be a whole number, at most seconds x workers"
+  [[ "$children_max" =~ ^[0-9]+$ ]] && [ "$children_max" -le "$workers" ] ||
+    die "--children-max must be a whole number, at most workers"
+  [[ "$children_mean" =~ ^[0-9]+(\.[0-9]{1,4})?$ ]] || die "--children-mean must be a number (at most 4 decimals)"
+fi
 if [ -n "$binary_sha" ]; then
   [[ "$binary_sha" =~ $hex64_re ]] || die "the binary hash is not 64 hex digits"
 elif [ -z "$uncounted" ]; then
@@ -130,8 +148,12 @@ for h in ${ids[@]+"${ids[@]}"}; do
   [[ "$h" =~ $hex64_re ]] || die "a crash id is not 64 lowercase hex digits"
 done
 
-# measured seconds x workers / 3600, 4 decimals
-cpu_hours="$(awk -v s="$seconds" -v w="$workers" 'BEGIN { printf "%.4f", s * w / 3600 }')"
+# measured seconds x workers / 3600, or the child-seconds / 3600 (Fuzzilli); 4 decimals
+if [ -n "$child_seconds" ]; then
+  cpu_hours="$(awk -v c="$child_seconds" 'BEGIN { printf "%.4f", c / 3600 }')"
+else
+  cpu_hours="$(awk -v s="$seconds" -v w="$workers" 'BEGIN { printf "%.4f", s * w / 3600 }')"
+fi
 ids_json="$(printf '%s\n' ${ids[@]+"${ids[@]}"} | jq -R . | jq -cs 'map(select(length > 0)) | unique')"
 
 record="$(
@@ -140,13 +162,17 @@ record="$(
     --arg dirty "$dirty" --arg cpu "$cpu_hours" --argjson seconds "$seconds" \
     --argjson workers "$workers" --arg counted "$counted" --arg uncounted "$uncounted" \
     --argjson ids "$ids_json" --arg binary "$binary_sha" --arg runner "$runner" \
-    --arg preset "$preset" --argjson run "$run_json" '
+    --arg preset "$preset" --argjson run "$run_json" --arg cs "$child_seconds" \
+    --arg cmax "$children_max" --arg cmean "$children_mean" '
     {schema: "ep9-fuzz/v1", tool: $tool, campaign: $campaign, target: $target}
     + (if $preset == "" then {} else {preset: $preset} end)
     + {commit: $commit}
     + (if $dirty == "unknown" then {} else {dirty: ($dirty == "true")} end)
-    + {cpu_hours: ($cpu | tonumber), seconds: $seconds, workers: $workers,
-       counted: ($counted == "true" and $uncounted == "")}
+    + {cpu_hours: ($cpu | tonumber), seconds: $seconds, workers: $workers}
+    + (if $cs == "" then {} else
+         {child_seconds: ($cs | tonumber), children_max: ($cmax | tonumber),
+          children_mean: ($cmean | tonumber)} end)
+    + {counted: ($counted == "true" and $uncounted == "")}
     + (if $counted == "true" and $uncounted != "" then {uncounted_reason: $uncounted} else {} end)
     + {crashes: ($ids | map({id: ., state: "open"})),
        binary_sha256: (if $binary == "" then null else $binary end)}
