@@ -2952,11 +2952,24 @@ unsafe fn mega_store_fast<const CHECK_EPOCH: bool>(
 pub(crate) const V_NL1: u8 = 1 << 1;
 
 /// [`entry`] through the vector word of `fi` (NL-1): the (key, value) entry of slot `i` of
-/// the vector of `fi`, if `fi` has one. One load (the word) and one cell test, in place of
-/// the load of `fi.feedback`, its null test, the load of the slot and the cell test.
+/// the vector of `fi`, if `fi` has one. One load (the word), a zero test and the cell test, in
+/// place of the load of `fi.feedback`, its null test, the load of the slot and the cell test:
+/// one dependent load fewer (aarch64: `ldur` fp-4, `ldr` the word, then the key).
+///
+/// The 2 tests, with an empty `asm!` block between them (no instruction), keep the 2 branches
+/// of [`entry`]: a 0 must not reach the key read (the word is never 0, UNDEFINED or a cell, but
+/// `is_cell_bits(0)` is true), and the block stops LLVM from folding the 2 tests into one
+/// branch. Measured (the N4 read of car 3 design 4.3, aarch64, release): with one branch (the
+/// block or the zero test left out) the side 0x25 handlers have 6 entry saves where the base
+/// row has 2 (the register allocator kept the handler arguments across the cold barrier calls
+/// of the store in callee-saved registers, and every exit went through one shared dispatch
+/// block); with the block, 2 saves in all 8 one-byte side store handlers, as the base rows
+/// (rule 81). The likely cause is the branch weights: one folded branch gets 50%, where 2
+/// branches get the zero heuristic each (as the null and cell tests of [`entry`]), so the hit
+/// path is hotter to LLVM than in the base body.
 #[inline(always)]
 fn entry_fi(fi: &FunctionInfo, i: u32) -> Option<(u64, u64)> {
-    let v = fi.vector.get();
+    let mut v = fi.vector.get();
     debug_assert_eq!(
         v,
         feedback::vector(fi).unwrap_or(UNDEFINED),
@@ -2964,6 +2977,13 @@ fn entry_fi(fi: &FunctionInfo, i: u32) -> Option<(u64, u64)> {
     );
     #[cfg(test)]
     FI_WORD_READS.with(|c| c.set(c.get() + 1));
+    if v == 0 {
+        return None;
+    }
+    // SAFETY: an empty asm block: no instruction, no memory access, no flag change.
+    unsafe {
+        core::arch::asm!("/* {0} */", inout(reg) v, options(nomem, nostack, preserves_flags))
+    };
     if !is_cell_bits(v) {
         return None;
     }

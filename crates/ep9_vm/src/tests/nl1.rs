@@ -6,9 +6,9 @@
 //! |---|---|
 //! | T-N1 the word is the slot value; UNDEFINED exactly when there is no vector | [`vector_of`] (every state check of `tests::feedback`), [`the_word_is_the_unit_slot_value_before_and_after_each_vector`] |
 //! | T-N2 host and stub infos hold UNDEFINED; the word is the last field | [`host_and_stub_infos_hold_undefined_and_the_word_is_the_last_field`] |
-//! | T-N3 the IC tests in arms 0 and K | `tests::ic::each` (arms 0 and NL1: the IC and accessor IC tests), `tests::star_dst::same` (arms L and K) |
+//! | T-N3 the IC tests in arms 0 and K | `tests::ic::each` (arms 0 and NL1: the IC and accessor IC tests), [`the_fused_named_loads_run_in_arm_k_as_in_arm_l`] (the star-dst named unit) |
 //! | T-N4 a vector made while the frame runs is seen by its next named load | [`a_vector_made_in_a_running_frame_is_seen_by_its_next_named_load`] |
-//! | T-N7 the facts export is equal in arms L and K | `tests::star_dst::same` |
+//! | T-N7 the facts export is equal in arms L and K | [`the_fused_named_loads_run_in_arm_k_as_in_arm_l`] |
 //! | which handlers read the word | [`only_the_one_byte_ring_forms_of_the_nl1_arms_read_the_word`] |
 //!
 //! The match loop (`Dispatch::Match`) runs the base bodies of the 4 ring opcodes in every arm
@@ -302,6 +302,81 @@ fn only_the_one_byte_ring_forms_of_the_nl1_arms_read_the_word() {
                 }
                 iso.rt.heap.drop_global(h);
             });
+        }
+    }
+}
+
+/// What [`star_run`] gives: the printed lines, the stub cache hits (`ic::FAST_PROBE_HITS`,
+/// `ic::HANDLER_PROBE_HITS`), the exported facts (one line per record, the unit hash written
+/// as `UNIT`) and the GC count at the export.
+type StarRun = (Vec<String>, [u32; 2], Vec<String>, u64);
+
+/// The fused form of the star-dst named unit (`tests::star_dst::named_unit`: every receiver
+/// kind, the hit, miss, getter, proxy and megamorphic paths, one-byte scale) after its
+/// receivers (`tests::star_dst::receivers`), in a new isolate of dispatch `d`, feedback `f`,
+/// GC stress `stress`, eager feedback, in the arm `arm` (the form of `tests::star_dst`
+/// `run_form`, with the arm set on the thread of the isolate).
+fn star_run(arm: u8, d: Dispatch, f: Feedback, stress: bool) -> StarRun {
+    use super::star_dst::{Form, named_unit, receivers};
+    use super::{print, take_output};
+    on_big_stack(move || {
+        set_arm_for_test(arm);
+        let mut c = config(d, stress);
+        c.feedback_threshold = 0;
+        let mut iso = Isolate::new_with(c, ExecOptions::default().feedback(f)).unwrap();
+        iso.register_host_function("print", 1, print);
+        take_output();
+        ic::FAST_PROBE_HITS.with(|c| c.set(0));
+        ic::HANDLER_PROBE_HITS.with(|c| c.set(0));
+        iso.with_cx_checkpoint(receivers).unwrap();
+        let unit = named_unit(Form::Fused);
+        let hash = unit.content_hash();
+        let r = iso.with_cx_checkpoint(|cx| cx.run_script(unit, "star.js").map(|_| ()));
+        let mut out = take_output();
+        if let Err(e) = r {
+            out.push(format!("uncaught {e} {:?}", e.stack));
+        }
+        let probes = [
+            ic::FAST_PROBE_HITS.with(|c| c.get()),
+            ic::HANDLER_PROBE_HITS.with(|c| c.get()),
+        ];
+        let collections = iso.gc_stats().collections;
+        let snap = crate::abi::export_facts(&iso, &hash).expect("the unit is loaded");
+        let named = format!("{hash:?}");
+        let facts = snap
+            .records_with_meta()
+            .map(|(k, v, m)| format!("{k:?} {v:?} {m:?}").replace(&named, "UNIT"))
+            .collect();
+        iso.collect_garbage();
+        iso.verify_heap().unwrap();
+        (out, probes, facts, collections)
+    })
+}
+
+/// T-N3 and T-N7 on the star-dst named unit (0x21 and the fused 0x9e at every receiver kind):
+/// in every dispatch, feedback mode and GC stress mode, arm L (`MEGA_LEAN`) and arm K
+/// (`MEGA_LEAN | NL1`) print what arm 0 prints; K probes the stub cache as often as L and, in
+/// the runs with no GC before the export, exports the same facts (NL-1 changes no answer, no
+/// IC path and no fact; the facts that the tiers read, M-R9).
+#[test]
+fn the_fused_named_loads_run_in_arm_k_as_in_arm_l() {
+    for &d in Dispatch::ALL {
+        for f in [Feedback::FULL, Feedback::ICS_ONLY] {
+            for stress in [false, true] {
+                let label = format!("{} {} stress={stress}", d.name(), f.name());
+                let base = star_run(ARM_0, d, f, stress);
+                let l = star_run(MEGA_LEAN, d, f, stress);
+                let k = star_run(MEGA_LEAN | NL1, d, f, stress);
+                assert!(!base.0.is_empty(), "{label}: no output");
+                assert_eq!(l.0, base.0, "{label}: arm L differs from arm 0");
+                assert_eq!(k.0, base.0, "{label}: arm K differs from arm 0");
+                assert_eq!(k.1, l.1, "{label}: stub cache hits, K vs L");
+                assert!(!k.2.is_empty(), "{label}: no facts");
+                if !stress {
+                    assert_eq!([l.3, k.3], [0, 0], "{label}: a GC ran before the export");
+                    assert_eq!(k.2, l.2, "{label}: facts, K vs L");
+                }
+            }
         }
     }
 }
