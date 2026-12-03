@@ -16,13 +16,13 @@
 //!
 //! | Mode | Targets | While a window is open | Toggle cost |
 //! |---|---|---|---|
-//! | [`WxMode::MapJit`] | macOS arm64 (default) | this thread sees every `MAP_JIT` page as RW, other threads still RX | per-thread register write, no syscall |
-//! | [`WxMode::Protect`] | all (default except macOS arm64) | the window's pages are RW for all threads | 2 syscalls (`mprotect` / `VirtualProtect`) |
+//! | [`WxMode::MapJit`] | macOS arm64 (default where the host has per-thread `MAP_JIT` W^X) | this thread sees every `MAP_JIT` page as RW, other threads still RX | per-thread register write, no syscall |
+//! | [`WxMode::Protect`] | all (default except a macOS arm64 host with per-thread `MAP_JIT` W^X) | the window's pages are RW for all threads | 2 syscalls (`mprotect` / `VirtualProtect`) |
 //! | [`WxMode::DualMap`] | Linux | nothing changes: one memfd, an RX view in the code range, an RW view elsewhere | none |
 //!
-//! - **MapJit** needs a `MAP_JIT` code range: on macOS arm64 [`crate::CodeRange::process`]
-//!   maps it with `MAP_JIT`, see [`crate::va`]. The other modes need a plain range. `commit`
-//!   checks this. [`WxMode::DEFAULT`] fits the process code range on every target.
+//! - **MapJit** needs a `MAP_JIT` code range: on a macOS arm64 host with per-thread W^X,
+//!   [`crate::CodeRange::process`] maps it with `MAP_JIT` ([`crate::va`]); the other modes need
+//!   a plain range (`commit` checks). `CodeChunk::commit` makes [`WxMode::DEFAULT`] fit any host.
 //! - **DualMap** saves the two syscalls per window, but a binary translator (Rosetta for
 //!   Linux) does not see writes through the RW view and runs stale code. Protect works there.
 //! - **Protect on macOS arm64** works for a binary without the hardened runtime (measured on
@@ -67,7 +67,7 @@ pub enum WxMode {
 }
 
 impl WxMode {
-    /// The mode ep9 uses on this target.
+    /// The mode ep9 asks for on this target (`Protect` on a host without per-thread W^X).
     #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
     pub const DEFAULT: WxMode = WxMode::MapJit;
     /// The mode ep9 uses on this target.
