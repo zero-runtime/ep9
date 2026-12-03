@@ -55,10 +55,17 @@ const ARMS: [u8; 3] = [
 ];
 
 /// `tests::ic::each` in each arm of [`ARMS`]: every dispatch expansion, with and without GC
-/// stress, with the arm set on the test thread before the isolate is made.
+/// stress, with the arm set on the test thread before the isolate is made. A `become` build
+/// keeps the base handler table in every arm (`ops::cx_table`), so its handlers never probe
+/// the lean regions: the arms with the bit `MEGA_LEAN` run in the match and sibling expansions
+/// only.
 fn each(test: fn(crate::IsolateConfig)) {
     for arm in ARMS {
         for &d in crate::Dispatch::ALL {
+            #[cfg(feature = "become")]
+            if d == crate::Dispatch::Become && arm & ep9_platform::set_arm::MEGA_LEAN != 0 {
+                continue;
+            }
             for stress in [false, true] {
                 on_big_stack(move || {
                     crate::set_arm_init::set_arm_for_test(arm);
