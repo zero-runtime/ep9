@@ -29,7 +29,7 @@
 //!   slot address is a hint, and the result is checked) and forbids any `mprotect` of a
 //!   `MAP_JIT` page after it is RWX. Each thread still sees it as RX or RW only
 //!   (`pthread_jit_write_protect_np`). See the `jit` module. Without `jit` the code range is a
-//!   plain reservation.
+//!   plain reservation; so it is on a host without per-thread MAP_JIT W^X (a macOS VM).
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -130,23 +130,23 @@ impl Reservation {
     ///
     /// | Target | Mapping |
     /// |---|---|
-    /// | macOS arm64 | one `MAP_JIT` mapping, RWX; per-thread W^X (`jit::WxMode::MapJit`) |
+    /// | macOS arm64 | one `MAP_JIT` mapping, RWX; per-thread W^X (`jit::WxMode::MapJit`); a host without that W^X: as `reserve_at` |
     /// | other | the same as [`Reservation::reserve_at`] |
     #[cfg(any(feature = "jit", test))]
     pub fn reserve_code_range_at(addr: usize, size: usize) -> io::Result<Option<Self>> {
         check_at(addr, size)?;
         #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
-        {
-            Ok(sys::reserve_map_jit_at(addr, size)?.then(|| Self {
+        if sys::map_jit_wx_supported() {
+            return Ok(sys::reserve_map_jit_at(addr, size)?.then(|| Self {
                 base: addr,
                 size,
                 kind: Kind::MapJit,
-            }))
+            }));
         }
-        #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
-        {
-            Self::reserve_at(addr, size)
-        }
+        // Every other target, and a macOS arm64 host where MAP_JIT pages would be RWX for every
+        // thread (`sys::map_jit_wx_supported` false, a macOS VM): a plain range. Its code
+        // memory keeps W^X with `jit::WxMode::Protect` (`CodeChunk::commit`).
+        Self::reserve_at(addr, size)
     }
 
     /// True for a macOS arm64 code range from `Reservation::reserve_code_range_at` (`jit`).
@@ -600,7 +600,7 @@ impl CodeRangeConfig {
 ///
 /// | Build | Mapping |
 /// |---|---|
-/// | `jit` (or `cfg(test)`) on macOS arm64 | one `MAP_JIT` RWX mapping at a hinted address (`Reservation::reserve_code_range_at`, `jit` or test) |
+/// | `jit` (or `cfg(test)`) on macOS arm64 | one `MAP_JIT` RWX mapping at a hinted address (`Reservation::reserve_code_range_at`, `jit` or test); a plain reservation on a host without per-thread MAP_JIT W^X |
 /// | every other build | a plain reservation, inaccessible until committed |
 ///
 /// The range is never released: [`CodeRange::process`] keeps it for the life of the process.
@@ -1032,8 +1032,8 @@ mod tests {
         assert!(r.base().is_multiple_of(DEFAULT_CAGE_ALIGN) && r.end() <= CAGE_LIMIT);
         #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
         assert!(
-            r.is_map_jit(),
-            "unit tests build as jit: MAP_JIT on macOS arm64"
+            r.is_map_jit() == sys::map_jit_wx_supported(),
+            "unit tests build as jit: MAP_JIT on macOS arm64 with per-thread MAP_JIT W^X"
         );
         let ps = page_size();
         let pages = r.size() / ps;

@@ -559,4 +559,30 @@ if [ "${CI:-}" = true ]; then
 fi
 bash tools/ep9-typecheck/lock-guard.sh || fail=1
 
+# 28) ep9_baseline (H38 R7) has normal and build dependencies within ep9_masm and ep9_platform:
+#     no edge to ep9_bytecode until the unlock row (engine line, DL RD-6; or DEBT-5b, DL RD-5).
+#     ep9_vm is allowed by R7, but the crate uses it as a dev-dependency only.
+deps_within 28 ep9_baseline ep9_masm ep9_platform
+
+# 29) No workspace member depends on ep9_baseline, of any edge kind (H38 R7: no binary links
+#     it until the unlock row). Control: check 14's query on its sample graph (above).
+if ! member_exists ep9_baseline; then
+  ok "(29) ep9_baseline does not exist yet"
+else
+  users="$(dependents_of ep9_baseline "$meta" | paste -sd ' ' -)"
+  if [ -z "$users" ]; then ok "(29) no workspace member depends on ep9_baseline"; else bad "(29) ep9_baseline must have no dependent; it has: $users"; fi
+fi
+
+# 30) The source of ep9_baseline names no ep9_bytecode path (H38 R7) and has no feature gate
+#     (H38 R5: the finalizer call of A3 is the one allowed gate; it is not built yet): no
+#     `feature =` of a cfg, cfg_attr or cfg! in any file of the crate, Cargo.toml included.
+if ! printf '%s\n' '#[cfg(any(test, feature = "x"))]' 'use ep9_bytecode::Op;' | grep -cE 'ep9_bytecode|feature *=' | grep -qx 2; then
+  bad "(30) control: the pattern misses a feature gate or an ep9_bytecode path in a sample"
+elif [ ! -d crates/ep9_baseline ]; then
+  ok "(30) ep9_baseline does not exist yet"
+else
+  hits30="$(grep -rnE 'ep9_bytecode|feature *=' crates/ep9_baseline || true)"
+  if [ -z "$hits30" ]; then ok "(30) crates/ep9_baseline names no ep9_bytecode and has no feature gate"; else bad "(30) crates/ep9_baseline names ep9_bytecode or has a feature gate (H38 R5, R7): $hits30"; fi
+fi
+
 exit "$fail"
