@@ -20,6 +20,12 @@ ics SetKeyedProperty 2
 ics SetNamedProperty 2
 ics StaContextSlot 2
 ics TestInstanceOf 2
+icsM DefineNamedOwnProperty 2
+icsM SetNamedProperty 2
+icsMN DefineNamedOwnProperty 2
+icsMN SetNamedProperty 2
+icsN DefineNamedOwnProperty 2
+icsN SetNamedProperty 2
 sib BadOpcode 2
 sib CallAnyReceiver 1
 sib CallProperty 1
@@ -34,3 +40,9 @@ sib SetKeyedProperty 2
 sib SetNamedProperty 2
 sib StaContextSlot 2
 sib TestInstanceOf 2
+sibM DefineNamedOwnProperty 2
+sibM SetNamedProperty 2
+sibMN DefineNamedOwnProperty 2
+sibMN SetNamedProperty 2
+sibN DefineNamedOwnProperty 2
+sibN SetNamedProperty 2

@@ -135,6 +135,21 @@ on:
       bench_workloads:
         description: "bench mode: bench-set.mjs --workloads, a comma list (empty: the 19 BENCH-SET rows)"
         type: string
+      # Car 3 (M17-P2 CI3; the read head only; car 3 design 1.3): EP9_SET_ARM of the bench-set job, so bench-set.mjs hands it to every run of both sides.
+      # A value is 0 or exactly 2 hex digits, the bits: 01 MEGA-LEAN, 02 NL-1, 10 THP (a value of another form, or with a bit that is not built, ends ep9 at start with exit 2). The options are the hex values of the plan M17-P2 section 3 arm table: K and L of each outcome, N and H. A merge head has no switch and ignores the value.
+      bench_set_arm:
+        description: "bench mode: EP9_SET_ARM of every run (0 or 2 hex digits: 01, 02, 03, 10, 11, 12, 13; car 3 read head only)"
+        default: "0"
+        type: choice
+        options:
+          - "0"
+          - "01"
+          - "02"
+          - "03"
+          - "10"
+          - "11"
+          - "12"
+          - "13"
       # The exit-inputs mode (header; plan v14 section 4.1): set, the run has scope and the
       # exit-inputs legs only. `pathb` alone is the one retry when the 4 windows legs gave no pair.
       exit_inputs:
@@ -157,7 +172,7 @@ permissions:
 # replaces an older pending one; a bench-mode dispatch: one group per bench_base and bench_head;
 # an exit-inputs dispatch: one group per mode and commit.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || (inputs.bench_base != '' && format('bench-{0}-{1}-{2}', inputs.bench_base, inputs.bench_head || github.sha, inputs.bench_workloads)) || (github.event_name == 'workflow_dispatch' && inputs.exit_inputs != 'off' && format('exit-{0}-{1}', inputs.exit_inputs, github.sha)) || github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || (inputs.bench_base != '' && format('bench-{0}-{1}-{2}-{3}', inputs.bench_base, inputs.bench_head || github.sha, inputs.bench_workloads, inputs.bench_set_arm)) || (github.event_name == 'workflow_dispatch' && inputs.exit_inputs != 'off' && format('exit-{0}-{1}', inputs.exit_inputs, github.sha)) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -331,6 +346,11 @@ jobs:
       # they took 19.3 of the 80 min of windows-x64 (run 41350992446), after the debug tests.
       # There they run next to them, on the release cache of their target. The two steps above keep their names: m0-exit and m1-exit read them.
       - { name: regress unicode_escape_hex (utf16), if: "${{ !cancelled() }}", env: { CARGO_TARGET_DIR: "${{ runner.temp }}/regress" }, run: cargo test --manifest-path third_party/regress/Cargo.toml --features utf16 --test unicode_escape_hex } # regress fork patch 0008 (FUZZ-RX-M9P2, Codex r1): the vendored parser test with no Rx0 prepass; third_party/regress is its own workspace with its own target dir; no --locked: upstream regress git-ignores its Cargo.lock, so a fresh sync has none
+      # Car 3 arm steps (M17-P2 CI3; the read head only; car 3 design 8, T-M5, T-N3, T-H2): the light list of ep9_vm and ep9_builtins integration tests (the object model ones: their megamorphic named loads and stores run the K handler sets) under EP9_SET_ARM = 0, 01, 02, 03 and 13 (base; MEGA-LEAN; NL-1; K of outcome A; K with THP, which acts on Linux only). They link the non-test ep9_vm, so each isolate takes the handler set of the process arm (ops::cx_table).
+      - name: car 3 arm tests (EP9_SET_ARM 0, 01, 02, 03, 13; debug)
+        if: ${{ !cancelled() && (matrix.name == 'linux-x64' || matrix.name == 'macos-arm64') }}
+        run: |
+          for arm in 0 01 02 03 13; do echo "::group::EP9_SET_ARM=$arm"; EP9_SET_ARM="$arm" cargo test --locked -p ep9_vm -p ep9_builtins --features ep9_vm/fastdiff-hits --test h20_core --test builtin_ids --test ta1_brand --test presets_object_model --test object --test class_fields --test vm_small --test proxy --test reflect --test facts_export --test function --test array --test json --test collections --test bound; echo "::endgroup::"; done
       # SIMD steps (SIMD-DISPATCH; ALLOC-SET design 5.3, 6.3, 6.4; they stay at the merge head): the unit tests of the SEARCH, JSON and SHA256 tables once per forced EP9_SIMD body of the runner's arch (all scalar, json=swar, each SIMD body). A body that the CPU lacks falls back to the best one, so each run prints the SIMD-REPORT line of the bodies that ran.
       - name: SIMD tests (each body forced; debug)
         if: ${{ !cancelled() && (matrix.name == 'linux-x64' || matrix.name == 'macos-arm64') }}
@@ -705,8 +725,13 @@ jobs:
       # H15: tail handlers end in tail jumps, handler args <= 4, and every expansion has 290 handlers =
       # ep9_vm::internals::THREADED_HANDLERS (opcodes + cold blocks + 3). Change the number when an opcode or a cold block is
       # added. No --match-loop gate for ep9_vm: its match loop is the debug expansion, and its release shape is a report (H15 ADR, Rules).
+      # Car 3 read head (M17-P2 CI3; car 3 design 2.3): the 6 K side expansions sibM, icsM (4 fast + 2 _cold each), sibN, icsN, sibMN, icsMN (4 fast each) are not THREADED_HANDLERS tables, and --expect is one count for every expansion. So this step reads the expansion lines of the check: 290 in sib and ics, the side counts, and no other expansion. A merge head has no side set and runs --expect 290 again.
       - name: ep9_vm handlers
-        run: cargo xtask disasm-check --manifest-path crates/ep9_vm/Cargo.toml -p ep9_vm --expect 290
+        run: |
+          cargo xtask disasm-check --manifest-path crates/ep9_vm/Cargo.toml -p ep9_vm | tee "$RUNNER_TEMP/ep9-vm-handlers.txt"
+          want="ics=290 icsM=6 icsMN=4 icsN=4 sib=290 sibM=6 sibMN=4 sibN=4"
+          got=$(sed -n 's/^   expansion \([A-Za-z0-9]*\): \([0-9]*\) handlers .*/\1=\2/p' "$RUNNER_TEMP/ep9-vm-handlers.txt" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
+          [ "$got" = "$want" ] || { echo "FAIL the handler count per expansion: want '$want', got '$got'"; exit 1; }
       - name: ep9_vm handler frames # plan rule 81, docs/plan/10-quality.md 2026-11-16 note: its own check; a change that is meant updates the golden (--bless) in the same PR
         if: ${{ !cancelled() }}
         run: cargo xtask disasm-check --manifest-path crates/ep9_vm/Cargo.toml -p ep9_vm --frames crates/ep9_vm/tests/golden/handler-frames.${{ matrix.name }}.txt
@@ -1332,6 +1357,9 @@ jobs:
           && '[{"name":"linux-x64","os":"ubuntu-24.04","branch_sim":true}, {"name":"linux-arm64","os":"ubuntu-24.04-arm","branch_sim":false}]'
           || '[{"name":"off","os":"ubuntu-24.04","branch_sim":false}]') }}
     runs-on: ${{ matrix.os }}
+    # Car 3 (the read head only): the arm of every run (bench-set.mjs copies the environment).
+    env:
+      EP9_SET_ARM: ${{ inputs.bench_set_arm || '0' }}
     # Rule 25: no measured time yet (est. 30-50 min: 2 release builds, 38 cachegrind runs, 4 at a
     # time; the jitless leg adds 2 release builds in their own target dir and 24 runs, est. +20-35
     # min); the orchestrator sets 1.5x the first measured time.
@@ -1368,6 +1396,7 @@ jobs:
           done
           { echo "on=true"; echo "base=$BASE"; echo "head=$head"; echo "workloads=$WORKLOADS"; } >> "$GITHUB_OUTPUT"
           echo "bench mode on ($LEG): base $BASE, head $head, tools $SHA, workloads ${WORKLOADS:-the BENCH-SET}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "bench arm: EP9_SET_ARM=$EP9_SET_ARM" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
