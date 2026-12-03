@@ -123,6 +123,8 @@ impl StubCache {
         // One weak source empties both tables (each only if its flag is set; no arm test).
         let (e, l) = (Rc::clone(&entries), Rc::clone(&lean));
         heap.add_weak_source(move |_| {
+            #[cfg(feature = "ic-stats")]
+            lean_stats::gc();
             flush(&e[..], &l.base_used);
             l.flush();
         });
@@ -361,10 +363,17 @@ impl Lean {
         v.key.set(0);
         p.set(key, name, h);
         if ok != 0 {
-            self.victim[r][victim_index(ok as u32, on)].set(ok, on, oh);
+            let w = &self.victim[r][victim_index(ok as u32, on)];
+            #[cfg(feature = "ic-stats")]
+            if w.key.get() != 0 {
+                lean_stats::lost(r);
+            }
+            w.set(ok, on, oh);
         }
         #[cfg(test)]
         VICTIM_HITS.with(|c| c.set(c.get() + 1));
+        #[cfg(feature = "ic-stats")]
+        lean_stats::victim_hit(r);
         Some(h)
     }
 
@@ -382,7 +391,10 @@ impl Lean {
         }
         let (ok, on, oh) = (p.key.get(), p.name.get(), p.handler.get());
         if ok != 0 && (ok != key || on != name) {
-            self.victim[r][victim_index(ok as u32, on)].set(ok, on, oh);
+            let w = &self.victim[r][victim_index(ok as u32, on)];
+            #[cfg(feature = "ic-stats")]
+            lean_stats::displaced(r, w.key.get() != 0);
+            w.set(ok, on, oh);
         }
         p.set(key, name, handler);
         self.used.set(true);
@@ -482,6 +494,8 @@ pub(crate) fn probe_full(rt: &Runtime, op: Op, id: u32, name: u64) -> Option<u64
 /// only). Not a GC point.
 #[inline(never)]
 pub(crate) fn insert_rt(rt: &Runtime, op: Op, id: u32, name: u64, handler: u64) {
+    #[cfg(feature = "ic-stats")]
+    lean_stats::insert(region(op));
     if crate::set_arm_init::on(ep9_platform::set_arm::MEGA_LEAN) {
         rt.stub_cache.lean.insert(op, id, name, handler);
     } else {
@@ -569,4 +583,86 @@ impl LeanForTest {
 thread_local! {
     /// Tests: the victim hits of [`Lean::find`] on this thread (each one a swap).
     pub(crate) static VICTIM_HITS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The counts of the lean regions with feature `ic-stats` (car 3 MEGA-LEAN; the information
+/// lines of the B2 count line, car 3 design 6.4): the collections (each one flushes), the
+/// inserts per region (both arms), and in the arms with the bit `MEGA_LEAN` the victim hits
+/// (each one a swap in the runtime call) and the inserts that moved an old primary entry to its
+/// victim slot, and the cases lost from a victim slot (an insert or a swap put another case
+/// there). One line `ep9 ic-stats: stub-cache gc=..` at the end of the thread.
+#[cfg(feature = "ic-stats")]
+mod lean_stats {
+    use core::cell::Cell;
+
+    struct Counters {
+        gc: Cell<u64>,
+        insert: [Cell<u64>; 2],
+        victim_hit: [Cell<u64>; 2],
+        displaced: [Cell<u64>; 2],
+        overwrote: [Cell<u64>; 2],
+    }
+
+    impl Drop for Counters {
+        fn drop(&mut self) {
+            let g = |c: &[Cell<u64>; 2]| (c[0].get(), c[1].get());
+            let (il, is) = g(&self.insert);
+            let (vl, vs) = g(&self.victim_hit);
+            let (dl, ds) = g(&self.displaced);
+            let (ol, os) = g(&self.overwrote);
+            eprintln!(
+                "ep9 ic-stats: stub-cache gc={} insert load={il} store={is} lean victim-hit load={vl} store={vs} displaced load={dl} store={ds} victim-overwritten load={ol} store={os}",
+                self.gc.get()
+            );
+        }
+    }
+
+    std::thread_local! {
+        static C: Counters = const {
+            Counters {
+                gc: Cell::new(0),
+                insert: [Cell::new(0), Cell::new(0)],
+                victim_hit: [Cell::new(0), Cell::new(0)],
+                displaced: [Cell::new(0), Cell::new(0)],
+                overwrote: [Cell::new(0), Cell::new(0)],
+            }
+        };
+    }
+
+    fn add(f: impl FnOnce(&Counters) -> &Cell<u64>) {
+        C.with(|c| {
+            let x = f(c);
+            x.set(x.get() + 1);
+        });
+    }
+
+    /// One collection (the weak source of the stub cache ran).
+    pub(super) fn gc() {
+        add(|c| &c.gc);
+    }
+
+    /// One insert of region `r` (`insert_rt`, both arms).
+    pub(super) fn insert(r: usize) {
+        add(|c| &c.insert[r]);
+    }
+
+    /// One victim hit of region `r` (the runtime probe, then a swap).
+    pub(super) fn victim_hit(r: usize) {
+        add(|c| &c.victim_hit[r]);
+    }
+
+    /// One lean insert of region `r` that moved the old primary entry to its victim slot;
+    /// `lost`: that slot held another case.
+    pub(super) fn displaced(r: usize, lost: bool) {
+        add(|c| &c.displaced[r]);
+        if lost {
+            self::lost(r);
+        }
+    }
+
+    /// One case of region `r` lost from its victim slot (an insert or a swap put another case
+    /// there).
+    pub(super) fn lost(r: usize) {
+        add(|c| &c.overwrote[r]);
+    }
 }
