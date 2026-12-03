@@ -647,12 +647,18 @@ fn process_chunk_code_is_callable_and_unwinds() {
 // for every thread, and the toggle does nothing. A child process acts as such a host
 // (`sys::SIM_NO_MAP_JIT_WX`), because the process code range is reserved once per process.
 
+/// The child selector of [`a_host_without_map_jit_wx_keeps_w_xor_x`]. It is not
+/// `SIM_NO_MAP_JIT_WX`, so a whole test run with that variable set does not start the child,
+/// which dies on purpose, inside the test harness.
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+const NO_MAP_JIT_WX_CHILD: &str = "EP9_PLATFORM_NO_MAP_JIT_WX_CHILD";
+
 /// The child of [`a_host_without_map_jit_wx_keeps_w_xor_x`]: the process code range, the modes
 /// and the default commit on such a host; then code runs, and a write into it must fault.
 #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
 #[test]
 fn no_map_jit_wx_child() {
-    if std::env::var_os(crate::sys::SIM_NO_MAP_JIT_WX).is_none() {
+    if std::env::var_os(NO_MAP_JIT_WX_CHILD).is_none() {
         return;
     }
     assert!(!crate::sys::map_jit_wx_supported());
@@ -691,6 +697,7 @@ fn a_host_without_map_jit_wx_keeps_w_xor_x() {
             "--test-threads=1",
         ])
         .env(crate::sys::SIM_NO_MAP_JIT_WX, "1")
+        .env(NO_MAP_JIT_WX_CHILD, "1")
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -760,10 +767,10 @@ fn run_in_open_window_child() {
 
 /// W^X, second half (the first half: [`a_host_without_map_jit_wx_keeps_w_xor_x`] and the
 /// `ep9_baseline` R4 test): running code while a write window over it is open faults. Two
-/// children: `host`, the mode of the process code range on this host (`MapJit`), and `sim`, a
-/// child that acts as a host without per-thread `MAP_JIT` W^X (`sys::SIM_NO_MAP_JIT_WX`: a
-/// plain range, `Protect`). Skipped on a host without per-thread `MAP_JIT` W^X (a macOS VM,
-/// such as the GitHub macos-15 arm64 runner), where `MapJit` is not available.
+/// children: `host`, the default commit on this host's process code range (`MapJit` on a host
+/// with per-thread `MAP_JIT` W^X; `Protect` on the plain range of a host without it, such as a
+/// macOS VM), and `sim`, a child that acts as a host without per-thread `MAP_JIT` W^X
+/// (`sys::SIM_NO_MAP_JIT_WX`: a plain range, `Protect`). No case is skipped on any host.
 #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
 #[test]
 fn running_code_in_an_open_window_faults() {
@@ -772,12 +779,12 @@ fn running_code_in_an_open_window_faults() {
     let raw = unsafe { libc::pthread_jit_write_protect_supported_np() };
     let supported = crate::sys::map_jit_wx_supported();
     println!("host: jit write protect supported = {raw}, map_jit_wx_supported = {supported}");
-    if !supported {
-        println!("skip: no per-thread MAP_JIT W^X on this host, so MapJit is not available");
-        return;
-    }
+    // The mode of the process code range on this host (`WxMode::available`), which the
+    // default commit gives: `MapJit` or, on a host without per-thread MAP_JIT W^X, `Protect`.
+    let host = WxMode::available()[0];
+    assert_eq!(host.needs_map_jit(), supported);
     let exe = std::env::current_exe().unwrap();
-    for (case, want) in [("host", WxMode::MapJit), ("sim", WxMode::Protect)] {
+    for (case, want) in [("host", host), ("sim", WxMode::Protect)] {
         let mut cmd = std::process::Command::new(&exe);
         cmd.args([
             "jit::tests::run_in_open_window_child",
@@ -786,10 +793,10 @@ fn running_code_in_an_open_window_faults() {
             "--test-threads=1",
         ])
         .env(RUN_IN_WINDOW_CHILD, case);
-        if want == WxMode::Protect {
+        // The host child keeps this process's environment, so it sees the host as this
+        // process does (also when this process runs with SIM_NO_MAP_JIT_WX set).
+        if case == "sim" {
             cmd.env(crate::sys::SIM_NO_MAP_JIT_WX, "1");
-        } else {
-            cmd.env_remove(crate::sys::SIM_NO_MAP_JIT_WX);
         }
         let out = cmd.output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
