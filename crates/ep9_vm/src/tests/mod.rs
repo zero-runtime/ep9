@@ -373,3 +373,6 @@ pub(crate) fn ok(r: &Run) -> &str {
 // The K side of the car 3 read head (`ops::cx_table`): at the file end, so no cited line above
 // moves.
 mod k_side;
+
+// LIST-FIT of the car 3 read head (`interp/slow/call.rs` `list_fit_arm`): at the file end.
+mod list_fit;
