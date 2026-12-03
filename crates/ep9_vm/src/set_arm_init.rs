@@ -8,7 +8,8 @@
 //!                    │                   │    (a bad value ends the process here: exit 2)
 //!                    │                   ── the SHA-256 slot of ep9_bytecode   (every arm)
 //!                    │                        = the SHA256 pick of ep9_platform::simd
-//!                    ── Heap::new
+//!                    │                   ── ep9_heap::set_huge_pages(bit THP)  (the THP probe)
+//!                    ── Heap::new             (THP: madvise of the heap part, 2 MiB commits)
 //!                    ── ops::cx_table: bits() & (MEGA_LEAN | NL1) picks the handler set
 //! ```
 //!
@@ -39,7 +40,13 @@ static ARM: AtomicU8 = AtomicU8::new(ARM_0);
 pub(crate) fn set_arm_init() {
     static FIRST: Once = Once::new();
     FIRST.call_once(|| {
-        ARM.store(ep9_platform::set_arm::bits(), Ordering::Relaxed);
+        let bits = ep9_platform::set_arm::bits();
+        ARM.store(bits, Ordering::Relaxed);
+        // The THP probe (car 3 design 7.2): the heaps of this process (the first one is made
+        // right after this call) take the huge page mode of the process arm. A test build reads
+        // the process value too (not the arm of a test thread): a test run with
+        // `EP9_SET_ARM=10` runs every heap of the test binary in THP mode.
+        ep9_heap::set_huge_pages(bits & ep9_platform::set_arm::THP != 0);
         if let Some(body) = sha_body() {
             let _ = ep9_bytecode::sha256::set_body(body);
         }
@@ -180,6 +187,18 @@ mod tests {
         assert_eq!(
             ep9_bytecode::sha256::body_is_set(),
             super::sha_body().is_some()
+        );
+    }
+
+    /// The THP probe (car 3 design 7.2): after the first isolate, the heap's huge page mode is
+    /// the THP bit of the process arm (`EP9_SET_ARM`; off when it is not set). The test reads it
+    /// and sets nothing.
+    #[test]
+    fn the_heap_huge_page_mode_is_the_thp_bit_of_the_process_arm() {
+        on_big_stack(|| drop(isolate(config(Dispatch::DEFAULT, false))));
+        assert_eq!(
+            ep9_heap::huge_pages(),
+            ep9_platform::set_arm::bits() & THP != 0
         );
     }
 }
