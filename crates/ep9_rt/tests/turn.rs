@@ -325,3 +325,51 @@ fn the_real_clock_runs_timers_too() {
     let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
     assert_eq!((status, out.as_str()), (0, "a\nb\n"));
 }
+
+/// Codex r1 F1: a termination from another thread (`TerminateHandle::terminate`, then
+/// `Waker::wake`) ends the loop with status 1, whatever keeps it alive: an idle
+/// `Atomics.waitAsync` waiter, an interval, a long timer sleep in POLL, a finite waiter (its
+/// `then` must not run). The real clock; each runtime on its own thread, all at once.
+#[test]
+fn a_termination_from_another_thread_ends_the_loop() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let programs = [
+        "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0);",
+        "setInterval(() => {}, 50);",
+        "setTimeout(() => print('x'), 60000);",
+        "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500)\n\
+         .value.then((v) => print(v));",
+    ];
+    let mut runs = Vec::new();
+    for code in programs {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let o = RuntimeOptions {
+            clock: ClockKind::Monotonic,
+            ..opts(code, EntryKind::Script, &buf)
+        };
+        let (htx, hrx) = mpsc::channel();
+        let (stx, srx) = mpsc::channel();
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut rt = Runtime::new(o).expect("a runtime");
+                htx.send((rt.isolate().terminate_handle(), rt.waker()))
+                    .expect("the test waits");
+                let _ = stx.send(rt.run_main());
+            })
+            .expect("a thread");
+        let (term, waker) = hrx.recv().expect("the handles");
+        runs.push((code, buf, term, waker, srx));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    for (_, _, term, waker, _) in &runs {
+        term.terminate();
+        waker.wake();
+    }
+    for (code, buf, _, _, srx) in runs {
+        let status = srx.recv_timeout(Duration::from_secs(10));
+        let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert_eq!((status, out.as_str()), (Ok(1), ""), "{code}");
+    }
+}

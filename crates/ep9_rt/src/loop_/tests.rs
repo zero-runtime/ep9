@@ -371,6 +371,54 @@ fn waiters_keep_the_loop_alive_with_a_drain_turn_per_slice() {
     assert_eq!(log(&r), "drain@5 drain@10 drain@15");
 }
 
+/// Codex r1 F1: a termination stops the loop before its next task (design 5.3: no more
+/// turns), also while a waiter keeps it alive. The host terminates after the first task (the
+/// drain of the first POLL); the waiter ends after 5 tasks, so a loop with no check runs `a`,
+/// `b` and more drains, then ends Done.
+#[test]
+fn a_termination_stops_the_loop_before_the_next_task() {
+    let mut r = Rec::new();
+    r.timer("a", 1);
+    r.timer("b", 2);
+    let lp = Rc::clone(&r.lp);
+    struct Term<'a> {
+        rec: &'a mut Rec,
+        tasks: usize,
+    }
+    impl TurnHost for Term<'_> {
+        fn run_task(&mut self, task: Task) -> Turn {
+            self.tasks += 1;
+            self.rec.run_task(task)
+        }
+        fn waiters(&mut self) -> usize {
+            usize::from(self.tasks < 5)
+        }
+        fn terminated(&mut self) -> bool {
+            self.tasks >= 1
+        }
+    }
+    let mut h = Term {
+        rec: &mut r,
+        tasks: 0,
+    };
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Terminated);
+    assert_eq!(h.tasks, 1);
+    assert_eq!(log(&r), "drain@1");
+    // A termination before the run: no task at all, in every mode.
+    for mode in [RunMode::Default, RunMode::Once, RunMode::NoWait] {
+        let mut r = Rec::new();
+        r.timer("a", 0);
+        r.immediate("i");
+        let lp = Rc::clone(&r.lp);
+        let mut h = Term {
+            rec: &mut r,
+            tasks: 1,
+        };
+        assert_eq!(lp.run(&mut h, mode), Stop::Terminated);
+        assert_eq!(log(&r), "");
+    }
+}
+
 #[test]
 fn ids_are_positive_int32_values_and_skip_live_ones() {
     let r = Rec::new();

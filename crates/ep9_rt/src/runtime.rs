@@ -266,10 +266,20 @@ impl Runtime {
                 self.status = Some(s);
                 LoopState::Done
             }
+            // As a termination that JS sees in turn 0 (turn.rs): status 1. No report: no JS
+            // was running.
+            Stop::Terminated => {
+                self.status = Some(EXIT_JS_ERROR);
+                LoopState::Done
+            }
         }
     }
 
-    /// A handle that other threads use to wake the loop.
+    /// A handle that other threads use to wake the loop. To stop the runtime from another
+    /// thread, call `terminate()` on [`Isolate::terminate_handle`](ep9_vm::Isolate::terminate_handle)
+    /// (from [`Runtime::isolate`]) and then [`Waker::wake`]: the loop checks for a termination
+    /// before each task and after the POLL wait, so a long timer sleep ends at once. The run
+    /// ends with status 1.
     pub fn waker(&self) -> Waker {
         self.shared.lp.waker()
     }

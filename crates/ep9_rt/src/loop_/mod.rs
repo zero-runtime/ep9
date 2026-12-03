@@ -3,7 +3,8 @@
 //! so the tests drive the loop with a host that only records the order.
 //!
 //! ```text
-//!  run: while alive():
+//!  run: while alive():                            (a termination ─► stop: before each task,
+//!                                                   each iteration and after the POLL wait)
 //!    now = clock                                   (one read per iteration, one before POLL,
 //!                                                   one after POLL)
 //!    1 TIMERS   every timer with due <= now, in (due, seq) order ─► one turn each
@@ -99,6 +100,12 @@ pub(crate) trait TurnHost {
     fn waiters(&mut self) -> usize {
         0
     }
+    /// True when the isolate is terminated (`TerminateHandle`): the loop stops, no more turns
+    /// (design 5.3). The loop asks before each task, so an idle loop (a waiter, an interval, a
+    /// long sleep) stops too: no JS runs that would see the termination.
+    fn terminated(&mut self) -> bool {
+        false
+    }
 }
 
 /// The longest POLL wait while an `Atomics.waitAsync` waiter is pending.
@@ -110,6 +117,8 @@ pub(crate) enum Stop {
     Done,
     Alive,
     Exit(u8),
+    /// The host was terminated ([`TurnHost::terminated`]).
+    Terminated,
 }
 
 struct Core {
@@ -246,9 +255,23 @@ impl Loop {
         c.now
     }
 
+    /// Runs `task` unless the host is terminated; `Some` ends the run.
+    fn task(&self, host: &mut dyn TurnHost, task: Task) -> Option<Stop> {
+        if host.terminated() {
+            return Some(Stop::Terminated);
+        }
+        match host.run_task(task) {
+            Turn::Exit(s) => Some(Stop::Exit(s)),
+            Turn::Continue => None,
+        }
+    }
+
     /// Runs the loop in `mode` (the phases in the module doc).
     pub(crate) fn run(&self, host: &mut dyn TurnHost, mode: RunMode) -> Stop {
         loop {
+            if host.terminated() {
+                return Stop::Terminated;
+            }
             if !self.alive(host) {
                 return Stop::Done;
             }
@@ -294,8 +317,8 @@ impl Loop {
                 (id, c.timers.repeats(id))
             };
             let start = if interval { self.update_now() } else { now };
-            if let Turn::Exit(s) = host.run_task(Task::Timer(id)) {
-                return Some(Stop::Exit(s));
+            if let Some(s) = self.task(host, Task::Timer(id)) {
+                return Some(s);
             }
             self.core.borrow_mut().timers.rearm(id, start);
         }
@@ -340,19 +363,21 @@ impl Loop {
             }
         }
         self.update_now();
+        // A termination wakes the wait (`Waker::wake`): stop before anything else runs.
+        if host.terminated() {
+            return Some(Stop::Terminated);
+        }
         for task in out {
             if matches!(task, Task::Completion { .. }) {
                 let mut c = self.core.borrow_mut();
                 c.pending_ops = c.pending_ops.saturating_sub(1);
             }
-            if let Turn::Exit(s) = host.run_task(task) {
-                return Some(Stop::Exit(s));
+            if let Some(s) = self.task(host, task) {
+                return Some(s);
             }
         }
-        if waiters > 0
-            && let Turn::Exit(s) = host.run_task(Task::Drain)
-        {
-            return Some(Stop::Exit(s));
+        if waiters > 0 {
+            return self.task(host, Task::Drain);
         }
         None
     }
@@ -373,8 +398,8 @@ impl Loop {
                 }
                 id
             };
-            if let Turn::Exit(s) = host.run_task(Task::Immediate(id)) {
-                return Some(Stop::Exit(s));
+            if let Some(s) = self.task(host, Task::Immediate(id)) {
+                return Some(s);
             }
         }
         None

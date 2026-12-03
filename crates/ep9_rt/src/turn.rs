@@ -193,4 +193,10 @@ impl TurnHost for VmHost<'_> {
     fn waiters(&mut self) -> usize {
         self.iso.async_waiter_count()
     }
+
+    /// The VM's own test: with `max` 0 it does not sleep, and it reads the terminate word
+    /// without clearing it (the host recipe of `Isolate::block_for_async_waiters`).
+    fn terminated(&mut self) -> bool {
+        self.iso.block_for_async_waiters(std::time::Duration::ZERO)
+    }
 }
