@@ -225,6 +225,22 @@ fn an_interval_runs_again_from_the_clock_read_before_its_callback() {
     assert_eq!(log(&r), "work@5 i@8 t11@11 i@13");
 }
 
+/// A one-shot callback that runs 15 s and sets no timer (codex r1 F2): `b` (due at 10 s) is
+/// late when POLL begins, so POLL does not wait and `b` runs at 15 s. A POLL timeout from the
+/// phase time (0) would wait 10 s more: `b@25000`. Node does not wait either.
+#[test]
+fn poll_counts_its_timeout_from_a_fresh_clock_read() {
+    let mut r = Rec::new();
+    let a = r.timer("a", 0);
+    r.timer("b", 10_000);
+    let clock = r.clock.clone();
+    r.on(a, move |_| {
+        clock.advance(15_000);
+    });
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "a@0 b@15000");
+}
+
 #[test]
 fn f_an_unrefd_timer_does_not_keep_the_loop_alive() {
     let mut r = Rec::new();

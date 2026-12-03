@@ -4,7 +4,8 @@
 //!
 //! ```text
 //!  run: while alive():
-//!    now = clock                                   (one read per iteration, one more after POLL)
+//!    now = clock                                   (one read per iteration, one before POLL,
+//!                                                   one after POLL)
 //!    1 TIMERS   every timer with due <= now, in (due, seq) order ─► one turn each
 //!               (an interval reads the clock again just before its callback)
 //!    2 PENDING  completions left from the last poll                    (stage 4; none yet)
@@ -112,8 +113,8 @@ pub(crate) enum Stop {
 }
 
 struct Core {
-    /// The cached time (ms): the last clock read (the start of the iteration, after POLL, in
-    /// `add_timer`, before an interval callback). It never goes back.
+    /// The cached time (ms): the last clock read (the start of the iteration, before and after
+    /// POLL, in `add_timer`, before an interval callback). It never goes back.
     now: u64,
     /// The last id given out (timers and immediates share the ids: the keep table key).
     last_id: u32,
@@ -236,7 +237,8 @@ impl Loop {
     }
 
     /// Reads the clock into the cached time (it never goes back) and gives it. Node's `GetNow`
-    /// does the same (it calls `uv_update_time`), so the POLL timeout counts from the last read.
+    /// does the same (it calls `uv_update_time`). POLL reads the clock first, so its timeout
+    /// counts from a fresh read: a long callback in TIMERS does not make POLL oversleep.
     fn update_now(&self) -> u64 {
         let t = self.clock.now_ms();
         let mut c = self.core.borrow_mut();
@@ -304,6 +306,7 @@ impl Loop {
     /// waiters are pending.
     fn poll(&self, host: &mut dyn TurnHost, mode: RunMode) -> Option<Stop> {
         let waiters = host.waiters();
+        self.update_now();
         let timeout = {
             let mut c = self.core.borrow_mut();
             if mode == RunMode::NoWait || !c.live_immediates.is_empty() {
