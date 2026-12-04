@@ -24,7 +24,7 @@
 //!
 //! | # | Decision | Why |
 //! |---|---|---|
-//! | Z1 | The target is the SFI view of one function: the function id, its source range and its outer scope ([`LazyTarget`]) | H04 "As built": a `FunctionInfo` reaches its compile inputs through its unit and function id. The id is the key (H2: stable preorder index); the range and the scope are checked, so a stale or wrong target fails ([`LazyError::Target`]) and never returns another function's code |
+//! | Z1 | The target is the SFI view of one function: its script id, the function id, its source range and its outer scope ([`LazyTarget`]) | H04 "As built": a `FunctionInfo` reaches its compile inputs through its unit and function id. The id is the key (H2: stable preorder index); the script id, the range and the scope are checked, so a stale or wrong target, or a target of another script, fails ([`LazyError::Target`]) and never returns another function's code |
 //! | Z2 | Function 0 is never a lazy target ([`LazyError::TopLevel`]) | L1 compiles the top level eagerly (01 §8); only inner functions get the "not compiled" state |
 //! | Z3 | Same bytes = equal [`Function`] values: bytecode, constants, feedback slot kinds, handlers, positions, counts, flags, range, scope | H04-Q2: profiles, hints and deopt data key by function id and bytecode offset or feedback slot (H2, H37), so every field the VM reads must match. String and scope ids are unit ids: a lazy compile writes into the same unit, so the ids must match too |
 //! | Z4 | No `ep9_vm`, `ep9_bytecode` or `bytecodegen/` change; the frame calls the public eager entry [`crate::compile`] | Keep C3-a off the switch list (RD-7). The real one-function compile needs a `bytecodegen/func.rs` entry (on the list, C3-b) |
@@ -101,6 +101,8 @@ impl LazyScript {
 /// One function to compile lazily: what its SFI holds (H04 "As built", decision Z1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LazyTarget {
+    /// The script of the function ([`LazyScript::id`]).
+    pub script: ScriptId,
     /// The stable function id (H2: preorder index in the unit).
     pub function_id: FunctionId,
     /// The source range, UTF-8 byte offsets in the decoded source.
@@ -110,11 +112,13 @@ pub struct LazyTarget {
 }
 
 impl LazyTarget {
-    /// The target of function `id` of `unit`. `None` if the unit has no such function.
+    /// The target of function `id` of `unit`, the unit of the script `script`. `None` if the
+    /// unit has no such function.
     #[must_use]
-    pub fn of(unit: &CompiledUnit, id: FunctionId) -> Option<Self> {
+    pub fn of(script: ScriptId, unit: &CompiledUnit, id: FunctionId) -> Option<Self> {
         let f = unit.functions.get(id.index())?;
         Some(Self {
+            script,
             function_id: id,
             range: ByteSpan {
                 start: f.source_start,
@@ -141,9 +145,9 @@ pub enum LazyError {
     Compile(CodegenError),
     /// The target is function 0: the top level always compiles eagerly (decision Z2).
     TopLevel,
-    /// The script has no function with the target id, or that function has another source
-    /// range or outer scope (decision Z1). `found` is the target of the function with that id,
-    /// if there is one.
+    /// The target is of another script, or the script has no function with the target id, or
+    /// that function has another source range or outer scope (decision Z1). `found` is the
+    /// target of the function with that id in this script, if there is one.
     Target {
         /// The asked target.
         wanted: LazyTarget,
@@ -159,8 +163,12 @@ impl fmt::Display for LazyError {
             Self::TopLevel => write!(f, "function 0 (the top level) is never compiled lazily"),
             Self::Target { wanted, found } => write!(
                 f,
-                "no function {} with range {}..{} and outer scope {:?}; found {found:?}",
-                wanted.function_id, wanted.range.start, wanted.range.end, wanted.outer_scope
+                "no function {} with range {}..{} and outer scope {:?} in script {}; found {found:?}",
+                wanted.function_id,
+                wanted.range.start,
+                wanted.range.end,
+                wanted.outer_scope,
+                wanted.script.0
             ),
         }
     }
@@ -177,13 +185,14 @@ impl From<CodegenError> for LazyError {
 /// Compile one function of `script` (01 §5 `compile_lazy(script_id, fn_range, ScopeInfo)`).
 ///
 /// C3-a frame: it compiles the whole script eagerly and takes the target function, after it
-/// checks the target's range and outer scope against the unit (decision Z1). C3-b replaces the
+/// checks the target's script id, range and outer scope against the script and its unit
+/// (decision Z1). C3-b replaces the
 /// body with a compile of the one function; the signature and the checks stay.
 ///
 /// # Errors
 ///
 /// [`LazyError::TopLevel`] for function 0, [`LazyError::Compile`] when the script does not
-/// compile, [`LazyError::Target`] when the target does not name a function of the script.
+/// compile, [`LazyError::Target`] when the target does not name a function of this script.
 pub fn compile_lazy(
     script: &LazyScript,
     target: LazyTarget,
@@ -193,7 +202,7 @@ pub fn compile_lazy(
     }
     let verified = script.compile_eager()?;
     let unit = verified.unit();
-    let found = LazyTarget::of(unit, target.function_id);
+    let found = LazyTarget::of(script.id(), unit, target.function_id);
     if found != Some(target) {
         return Err(LazyError::Target {
             wanted: target,
@@ -250,7 +259,7 @@ pub fn check_same_bytes(
         if id.0 == 0 || id.index() >= unit.functions.len() {
             continue;
         }
-        let Some(target) = LazyTarget::of(unit, id) else {
+        let Some(target) = LazyTarget::of(script.id(), unit, id) else {
             continue;
         };
         out.compared += 1;
@@ -354,7 +363,7 @@ mod tests {
     fn top_level_is_refused() {
         let s = script();
         let eager = s.compile_eager().expect("compiles");
-        let t = LazyTarget::of(eager.unit(), FunctionId(0)).expect("function 0");
+        let t = LazyTarget::of(s.id(), eager.unit(), FunctionId(0)).expect("function 0");
         assert_eq!(compile_lazy(&s, t), Err(LazyError::TopLevel));
     }
 
@@ -362,7 +371,7 @@ mod tests {
     fn a_wrong_target_is_refused() {
         let s = script();
         let eager = s.compile_eager().expect("compiles");
-        let good = LazyTarget::of(eager.unit(), FunctionId(2)).expect("function 2");
+        let good = LazyTarget::of(s.id(), eager.unit(), FunctionId(2)).expect("function 2");
         assert!(compile_lazy(&s, good).is_ok());
         // Another range: refused, never another function's code.
         let moved = LazyTarget {
@@ -398,6 +407,45 @@ mod tests {
     }
 
     #[test]
+    fn a_target_of_another_script_is_refused() {
+        let opts = SourceOpts::script(Strictness::Sloppy);
+        let a = LazyScript::new(
+            ScriptId(1),
+            "function f() { return 1; }",
+            opts,
+            CompileOptions::default(),
+        );
+        let b = LazyScript::new(
+            ScriptId(2),
+            "function f() { return 2; }",
+            opts,
+            CompileOptions::default(),
+        );
+        let ea = a.compile_eager().expect("A compiles");
+        let eb = b.compile_eager().expect("B compiles");
+        let ta = LazyTarget::of(a.id(), ea.unit(), FunctionId(1)).expect("A function 1");
+        let tb = LazyTarget::of(b.id(), eb.unit(), FunctionId(1)).expect("B function 1");
+        // Same id, range and outer scope: only the script id tells them apart.
+        assert_eq!(
+            (ta.function_id, ta.range, ta.outer_scope),
+            (tb.function_id, tb.range, tb.outer_scope)
+        );
+        assert_ne!(
+            ea.unit().function(FunctionId(1)),
+            eb.unit().function(FunctionId(1))
+        );
+        // With its own script: A's code.
+        let ok = compile_lazy(&a, ta).expect("A's target with A");
+        assert_eq!(&ok.function, ea.unit().function(FunctionId(1)));
+        // With script B: refused, never B's code.
+        assert!(matches!(
+            compile_lazy(&b, ta),
+            Err(LazyError::Target { wanted, found: Some(f) })
+                if wanted == ta && f == tb && f.script == ScriptId(2)
+        ));
+    }
+
+    #[test]
     fn a_compile_error_is_the_eager_error() {
         let s = LazyScript::new(
             ScriptId(1),
@@ -407,6 +455,7 @@ mod tests {
         );
         let eager = s.compile_eager().expect_err("a syntax error");
         let t = LazyTarget {
+            script: ScriptId(1),
             function_id: FunctionId(1),
             range: ByteSpan { start: 0, end: 28 },
             outer_scope: None,
