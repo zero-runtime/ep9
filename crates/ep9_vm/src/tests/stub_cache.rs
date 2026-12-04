@@ -2489,3 +2489,34 @@ fn a_wide_fused_load_and_a_wide_define_probe_in_their_cold_bodies() {
         t.release_all(kept);
     });
 }
+
+/// Car 3 flag F1 (rule 81): the lean index that the handlers compute (`stub_cache::index_lean`,
+/// its xor terms behind an empty `asm!` block) is the census pick A1 `as` at class P3:
+/// `((a ^ a >> 11) + (b ^ b >> 11)) & 2047` with `a = ShapeId >> 3`, `b = (name as u32) >> 3`.
+#[test]
+fn the_lean_index_is_the_census_form() {
+    let census = |id: u32, name: u64| {
+        let (a, b) = (id >> 3, (name as u32) >> 3);
+        ((a ^ (a >> 11)).wrapping_add(b ^ (b >> 11)) & 2047) as usize
+    };
+    let edges = [0, 8, 0x7ff8, 0x4_0008, u32::MAX - 7, u32::MAX];
+    for &id in &edges {
+        for &n in &edges {
+            let name = u64::from(n) | 0xFFFF_0000_0000_0000;
+            assert_eq!(
+                stub_cache::index_lean(id, name),
+                census(id, name),
+                "{id:#x} {name:#x}"
+            );
+        }
+    }
+    let mut r = Rng(0xD1B5_4A32_D192_ED03);
+    for _ in 0..200_000 {
+        let (id, name) = (r.next() as u32, r.next());
+        assert_eq!(
+            stub_cache::index_lean(id, name),
+            census(id, name),
+            "{id:#x} {name:#x}"
+        );
+    }
+}
