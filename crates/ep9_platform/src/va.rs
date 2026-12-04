@@ -853,25 +853,6 @@ fn default_seed() -> u64 {
     z ^ (z >> 31)
 }
 
-// ---- car 3 (the K set; its design 7.2): the THP probe ---------------------------------------
-// Before the tests, so no cited line above moves.
-
-#[cfg(target_os = "linux")]
-impl Reservation {
-    /// Linux: asks for transparent huge pages on `[base + offset, base + offset + len)`
-    /// (`madvise(MADV_HUGEPAGE)`; page multiples, inside). A hint only: the kernel may map 4 KiB
-    /// pages all the same, so a caller may ignore an error. A later [`Reservation::decommit`]
-    /// (a fresh mapping) drops the hint for its range. The THP probe of car 3 calls it
-    /// (`ep9_heap` `thp`); nothing else does.
-    pub fn advise_huge(&self, offset: usize, len: usize) -> io::Result<()> {
-        let addr = self.subrange(offset, len)?;
-        self.check_plain()?;
-        // SAFETY: `subrange` checked that the page-aligned range lies inside this reservation;
-        // the call only sets a hint on it.
-        unsafe { sys::advise_huge(addr, len) }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1130,25 +1111,5 @@ mod tests {
         assert_eq!(r.free_bytes(), r.size() - used);
         drop(chunks);
         assert_eq!(r.free_bytes(), r.size());
-    }
-
-    /// The THP hint of car 3 (`Reservation::advise_huge`, Linux): a range inside the
-    /// reservation takes it (PROT_NONE or committed), a range outside or not on a page line is
-    /// an error, and a committed range keeps its contents.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn advise_huge_takes_ranges_inside_the_reservation_only() {
-        let ps = page_size();
-        let r = Reservation::reserve(4 << 20).unwrap();
-        r.advise_huge(0, r.size()).unwrap();
-        r.commit(0, 2 * ps).unwrap();
-        // SAFETY: the first 2 pages are committed and nothing else uses them.
-        unsafe { (r.base() as *mut u8).write(7) };
-        r.advise_huge(0, 2 * ps).unwrap();
-        // SAFETY: as above.
-        assert_eq!(unsafe { (r.base() as *const u8).read() }, 7);
-        assert!(r.advise_huge(r.size(), ps).is_err());
-        assert!(r.advise_huge(1, ps).is_err());
-        assert!(r.advise_huge(0, 0).is_err());
     }
 }

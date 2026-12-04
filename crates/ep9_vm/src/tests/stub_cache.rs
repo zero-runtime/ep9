@@ -46,43 +46,26 @@ fn entry_any(t: &T, op: Op, o: u64, name: &str) -> Option<u64> {
     stub_cache::peek(t.rt(), op, id(o), key(t.rt(), name))
 }
 
-/// The arms of each test of this file (car 3 design 8, T-M5): arm 0, M (`MEGA_LEAN`) and MN
-/// (`MEGA_LEAN | NL1`: the K handler sets).
-const ARMS: [u8; 3] = [
-    ep9_platform::set_arm::ARM_0,
-    ep9_platform::set_arm::MEGA_LEAN,
-    ep9_platform::set_arm::MEGA_LEAN | ep9_platform::set_arm::NL1,
-];
-
-/// `tests::ic::each` in each arm of [`ARMS`]: every dispatch expansion, with and without GC
-/// stress, with the arm set on the test thread before the isolate is made. A `become` build
-/// keeps the base handler table in every arm (`ops::cx_table`), so its handlers never probe
-/// the lean regions: the arms with the bit `MEGA_LEAN` run in the match and sibling expansions
-/// only.
+/// `tests::ic::each`: every dispatch expansion, with and without GC stress, eager feedback (car
+/// 3 merge head: the lean stub cache in every expansion; the read head ran these tests in arms
+/// 0, M and MN, car 3 design 8, T-M5).
 fn each(test: fn(crate::IsolateConfig)) {
-    for arm in ARMS {
-        for &d in crate::Dispatch::ALL {
-            #[cfg(feature = "become")]
-            if d == crate::Dispatch::Become && arm & ep9_platform::set_arm::MEGA_LEAN != 0 {
-                continue;
-            }
-            for stress in [false, true] {
-                on_big_stack(move || {
-                    crate::set_arm_init::set_arm_for_test(arm);
-                    let mut c = config(d, stress);
-                    c.feedback_threshold = 0;
-                    c.heap.verify_after_gc = true;
-                    c.heap.record_conservative_roots = true;
-                    test(c);
-                });
-            }
+    for &d in crate::Dispatch::ALL {
+        for stress in [false, true] {
+            on_big_stack(move || {
+                let mut c = config(d, stress);
+                c.feedback_threshold = 0;
+                c.heap.verify_after_gc = true;
+                c.heap.record_conservative_roots = true;
+                test(c);
+            });
         }
     }
 }
 
-/// True in an arm with the bit `MEGA_LEAN` (the lean regions, car 3).
+/// True: the lean regions (car 3 MEGA-LEAN, always on in this merge head).
 fn lean() -> bool {
-    crate::set_arm_init::on(ep9_platform::set_arm::MEGA_LEAN)
+    true
 }
 
 /// Five objects with `x` (= 10..14) in five shapes, under `p`. The caller roots them

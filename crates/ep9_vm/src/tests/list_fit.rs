@@ -1,24 +1,22 @@
-//! LIST-FIT (car 3, bit 1<<2; the read head only): the `new Array()` arm of
-//! `interp/slow/call.rs` `host_construct` (`list_fit_arm`). With the bit on, an unprefixed
+//! LIST-FIT (car 3; the merge head: always on): the `new Array()` arm of
+//! `interp/slow/call.rs` `host_construct` (`list_fit_arm`). With the arm on, an unprefixed
 //! `Construct` of the builtin `Array` (under any name) with no argument and new.target = the
 //! callee, in the current realm, gives a new empty Array with no host call; every other
-//! construct, and every construct with the bit off or the human fast paths off, takes the base
+//! construct, and every construct with the arm off or the human fast paths off, takes the base
 //! steps. The arm's arrays are the base's arrays (the same shape, length, elements and
 //! prototype), and at the VM and native stack limits the arm gives the base's result
-//! (redesign D-11).
-
-use ep9_bytecode::{RegisterList, VerifiedUnit};
-use ep9_platform::set_arm::{ARM_0, LIST_FIT};
+//! (redesign D-11). A test turns the arm off on its thread with `natives::list_fit::ARM_OFF`
+//! (the base steps), so it compares the arm with the base in one process.
 
 use super::calls::RUN_HOST;
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 use super::calls::{STACK_AT, run_below, stack_at};
 use super::{Asm, config, isolate, on_big_stack, take_output, unit};
 use crate::call::HOST_ENTRY_HITS;
-use crate::natives::list_fit::ARM_HITS;
+use crate::natives::list_fit::{ARM_HITS, ARM_OFF};
 use crate::object::{self, obj};
-use crate::set_arm_init::set_arm_for_test;
 use crate::{Args, Cx, Dispatch, JsResult, Local, kinds, shape};
+use ep9_bytecode::{RegisterList, VerifiedUnit};
 
 /// The results `r0` .. `r9` of [`cases`].
 const CASES: usize = 10;
@@ -105,8 +103,8 @@ fn facts(v: u64) -> Facts {
 /// %Array.prototype%).
 type Runs = ([(Vec<Facts>, u64); 2], [u64; 3]);
 
-/// One run of [`cases`] in one isolate of `d` (GC stress or not): the base run (bit off), then
-/// the run with the bit on and the fast paths `on`, in the same isolate.
+/// One run of [`cases`] in one isolate of `d` (GC stress or not): the base run (arm off), then
+/// the run with the arm on and the fast paths `on`, in the same isolate.
 fn run_cases(d: Dispatch, stress: bool, on: bool) -> Runs {
     let _one = RUN_HOST
         .lock()
@@ -120,14 +118,14 @@ fn run_cases(d: Dispatch, stress: bool, on: bool) -> Runs {
             let a2 = cx.get(g2, "Array")?;
             cx.set(g1, "A2", a2, true)?;
             let mut runs = Vec::new();
-            for (bits, fast) in [(ARM_0, true), (LIST_FIT, on)] {
+            for (arm, fast) in [(false, true), (true, on)] {
                 // A sentinel in each result slot: a run that skips the store of a result
                 // fails below, and no slot keeps the value of the run before.
                 let g = cx.global();
                 for k in 0..CASES {
                     cx.set(g, format!("r{k}").as_str(), Local::int32(-1), true)?;
                 }
-                set_arm_for_test(bits);
+                ARM_OFF.set(!arm);
                 cx.set_human_fast_paths(fast);
                 ARM_HITS.with(|h| h.set(0));
                 let r = cx.run_script(cases(), "list-fit.js");
@@ -140,16 +138,16 @@ fn run_cases(d: Dispatch, stress: bool, on: bool) -> Runs {
                     assert_ne!(
                         x.bits(),
                         Local::int32(-1).bits(),
-                        "{} stress={stress} on={on} bits {bits:#x}: r{k} was not stored",
+                        "{} stress={stress} on={on} arm={arm}: r{k} was not stored",
                         d.name()
                     );
                     // Keep the base run's results alive and apart from the next run's.
-                    cx.set(g1, format!("z{bits}r{k}").as_str(), x, true)?;
+                    cx.set(g1, format!("z{arm}r{k}").as_str(), x, true)?;
                     v.push(facts(x.bits()));
                 }
                 runs.push((v, ARM_HITS.with(|h| h.get())));
             }
-            set_arm_for_test(ARM_0);
+            ARM_OFF.set(false);
             let a1 = cx.get(g1, "Array")?;
             let p1 = cx.get_v(a1, "prototype")?;
             let o1 = cx.get(g1, "Object")?;
@@ -170,8 +168,8 @@ fn run_cases(d: Dispatch, stress: bool, on: bool) -> Runs {
     })
 }
 
-/// The arm answers cases 0, 1 and 9 (22 constructs) with the bit on and the fast paths on, and
-/// none with the fast paths off; the bit off answers none. Each result has the facts of the
+/// The arm answers cases 0, 1 and 9 (22 constructs) with the arm on and the fast paths on, and
+/// none with the fast paths off; the arm off answers none. Each result has the facts of the
 /// base's result in the same isolate: the same shape, length, elements and prototype. The base
 /// results are the spec results (the prototypes per case). Every dispatch expansion, with and
 /// without GC stress.
@@ -182,7 +180,7 @@ fn the_arm_answers_new_array_with_no_argument_only() {
             for (on, hits) in [(true, 22), (false, 0)] {
                 let label = format!("{} stress={stress} on={on}", d.name());
                 let ([(base, base_hits), (arm, arm_hits)], [p1, po, p2]) = run_cases(d, stress, on);
-                assert_eq!(base_hits, 0, "{label}: the arm ran with the bit off");
+                assert_eq!(base_hits, 0, "{label}: the arm ran with the arm off");
                 assert_eq!(arm_hits, hits, "{label}");
                 assert_eq!(arm, base, "{label}");
                 for (k, x) in base.iter().enumerate() {
@@ -221,18 +219,18 @@ fn stack_at_call() -> VerifiedUnit {
     unit("", vec![s.finish()])
 }
 
-/// One run of `make` on `iso` with the bit on or off (`bit`): (result, the constructs the arm
+/// One run of `make` on `iso` with the arm on or off (`arm`): (result, the constructs the arm
 /// answered, the host constructs that reached `host_construct`).
 fn once(
     iso: &mut crate::Isolate,
     make: fn() -> VerifiedUnit,
-    bit: bool,
+    arm: bool,
 ) -> (Result<String, String>, u64, u64) {
-    set_arm_for_test(if bit { LIST_FIT } else { ARM_0 });
+    ARM_OFF.set(!arm);
     ARM_HITS.with(|h| h.set(0));
     HOST_ENTRY_HITS.with(|h| h.set(0));
     let r = iso.with_cx_checkpoint(|cx| cx.run_script(make(), "a.js").map(|v| cx.display(v)));
-    set_arm_for_test(ARM_0);
+    ARM_OFF.set(false);
     (
         r.map_err(|e| e.message),
         ARM_HITS.with(|h| h.get()),
@@ -252,7 +250,7 @@ struct Sweep {
 }
 
 impl Sweep {
-    /// Checks one point: the run with the bit on (`s`) has the result of the run with the bit
+    /// Checks one point: the run with the arm on (`s`) has the result of the run with the arm
     /// off (`z`, the base); then counts it.
     fn count(
         &mut self,
@@ -260,15 +258,15 @@ impl Sweep {
         z: &(Result<String, String>, u64, u64),
         label: &str,
     ) {
-        assert_eq!(s.0, z.0, "{label}: bit on {s:?}, bit off {z:?}");
-        assert_eq!(z.1, 0, "{label}: the arm ran with the bit off");
+        assert_eq!(s.0, z.0, "{label}: arm on {s:?}, arm off {z:?}");
+        assert_eq!(z.1, 0, "{label}: the arm ran with the arm off");
         match (&z.0, z.2) {
             (Ok(_), 1) => {
                 self.base_answered += 1;
                 match (s.1, s.2) {
                     (1, 1) => self.arm_answered += 1,
                     (0, 1) => self.arm_declined += 1,
-                    other => panic!("{label}: bit on {other:?}"),
+                    other => panic!("{label}: arm on {other:?}"),
                 }
             }
             (Err(_), 1) => {
@@ -277,13 +275,13 @@ impl Sweep {
             }
             // The entry of the script threw: no construct ran.
             (Err(_), 0) => assert_eq!((s.1, s.2), (0, 0), "{label}"),
-            other => panic!("{label}: bit off {other:?}"),
+            other => panic!("{label}: arm off {other:?}"),
         }
     }
 }
 
 /// D-11, the VM stack: with the VM stack limit at each slot from the stack base up,
-/// `new Array()` gives the same result with the bit on and off: an empty Array, or the
+/// `new Array()` gives the same result with the arm on and off: an empty Array, or the
 /// RangeError of the base where the host frame does not fit. Both kinds occur, and the arm
 /// answers wherever the base answers. Every dispatch expansion.
 #[test]
@@ -315,7 +313,7 @@ fn the_arm_keeps_the_vm_stack_test_of_the_host_call() {
 }
 
 /// D-11, the native stack: `new Array()` runs with the native stack pointer at each 16 bytes
-/// of a window around the native limit (`run_below`), and gives the same result with the bit
+/// of a window around the native limit (`run_below`), and gives the same result with the arm
 /// on and off: an empty Array, or the RangeError of the base's native stack test. Both kinds
 /// occur; the arm answers far from the limit and declines near it
 /// (`call::HOST_ARM_NATIVE_SLACK`), where the base answers. The window: the stack pointer of a

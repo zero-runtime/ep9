@@ -1592,7 +1592,7 @@ unsafe fn char_code_poll_count(fp: *mut u64, pc: *const u8) {
 //      new.target = the callee (`new Array()`)
 //        another h: one compare --> the base steps below the seam
 //   list_fit_arm
-//   2 the arm bit LIST_FIT is on (set_arm_init::on; the read head only)
+//   2 (tests only) a test has not turned the arm off on its thread (natives::list_fit::ARM_OFF)
 //   3 the callee is of the current realm (no realm switch: the roots are its roots)
 //   4 the 2 stack tests of the host call (call::host_call_fits; redesign D-11)
 //     --> acc = object::new_array(rt, 0), out_fp/out_pc   (no host frame, no realm switch,
@@ -1613,7 +1613,8 @@ unsafe fn char_code_poll_count(fp: *mut u64, pc: *const u8) {
 // covers a frame of `slow::call` that the compiler sets up after the arm (the C' form), so "the
 // arm takes the call" implies "the base test holds". A function compare that fails for the
 // builtin (two copies of it) only sends the call to the base steps; one that holds for another
-// function would need a function with the same code. The merge head form: no test 2.
+// function would need a function with the same code. This merge head has no arm bit: the arm
+// is on in every build that is not a test (the car 3 read head tested the bit LIST_FIT here).
 
 /// The `new Array()` arm (the block comment above): tests 2 to 4, then the new empty Array.
 /// `None` when a test fails: the caller runs the base steps, with no state changed. GC point
@@ -1623,8 +1624,8 @@ unsafe fn char_code_poll_count(fp: *mut u64, pc: *const u8) {
 #[inline]
 fn list_fit_arm(cx: &mut Cx, fp: *mut u64, fi: &FunctionInfo, callee: u64) -> Option<u64> {
     use crate::natives::list_fit::{self, Col};
-    if !crate::set_arm_init::on(ep9_platform::set_arm::LIST_FIT) {
-        list_fit::count(Col::Off);
+    #[cfg(test)]
+    if list_fit::ARM_OFF.get() {
         return None;
     }
     if object::function_realm(callee) != cx.realm {

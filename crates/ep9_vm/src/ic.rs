@@ -2506,6 +2506,7 @@ const _: () = {
 #[cfg_attr(not(debug_assertions), inline(always))]
 #[cfg_attr(not(debug_assertions), allow(unused_variables))]
 #[allow(clippy::too_many_arguments)]
+#[expect(dead_code, reason = "car 3 merge head: the op! bodies call the V form")]
 pub(crate) fn load_or_mega_len<const LEN: usize>(
     cx: &Cx,
     fp: *mut u64,
@@ -2648,6 +2649,7 @@ pub(crate) fn get_named_cold_len<const LEN: usize>(
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 #[allow(clippy::too_many_arguments)]
+#[expect(dead_code, reason = "car 3 merge head: the op! bodies call the V form")]
 pub(crate) fn load_or_mega(
     cx: &Cx,
     fp: *mut u64,
@@ -2829,6 +2831,7 @@ const _: () = {
 #[cfg_attr(not(debug_assertions), inline(always))]
 #[cfg_attr(not(debug_assertions), allow(unused_variables))]
 #[allow(clippy::too_many_arguments)]
+#[expect(dead_code, reason = "car 3 merge head: the op! bodies call the V form")]
 pub(crate) fn store_or_mega<const CHECK_EPOCH: bool>(
     cx: &Cx,
     fp: *mut u64,
@@ -2934,9 +2937,9 @@ unsafe fn mega_store_fast<const CHECK_EPOCH: bool>(
 // ---- car 3 MEGA-LEAN (the read head; car 3 design 2.1 rule S, 3.5) ----------------------------
 // At the file end: no line above moves (the `path:line` cites of docs/adr and docs/plan).
 //
-// The V forms of the named-property hit paths. `V` is a const of each handler set
-// (`interp::ops::k_side`): bit 0 = the lean stub cache (MEGA-LEAN), bit 1 = the FunctionInfo
-// vector word (NL-1). No function here tests the arm at run time (rule S-1): each `if V & ..`
+// The V forms of the named-property hit paths. `V` is the const `MH_V` of the `op!` bodies of
+// the 4 ring opcodes (`interp::ops`): bit 0 = the lean stub cache (MEGA-LEAN); this merge head
+// (MH_L) has no NL-1 (bit 1). No function here tests the arm at run time (rule S-1): each `if V & ..`
 // is a constant in each instance. The functions above keep their names, attributes and
 // bodies as the V = 0 forms (rule S-2), so the base handlers keep their code.
 //
@@ -2949,90 +2952,7 @@ unsafe fn mega_store_fast<const CHECK_EPOCH: bool>(
 /// Bit 0 of `V`: the lean stub cache (MEGA-LEAN).
 const K_LEAN: u8 = 1 << 0;
 
-// ---- car 3 (the K set; its design 4.2): NL-1 stage 1, the FunctionInfo vector word ----------
-//
-// ```text
-//  base (V = 0), every handler:      fp-4 -> FunctionInfo -> .feedback -> unit slot -> key   4 loads
-//  NL-1 (bit 1 of V), 4 ring forms:  fp-4 -> FunctionInfo -> .vector              -> key   3 loads
-// ```
-//
-// `FunctionInfo::vector` is a copy of the unit slot value (the FEEDBACK cell bits, or
-// UNDEFINED while the function has none); `feedback::make` writes it in every arm, right after
-// the slot, and nothing else writes it. Only the K side bodies with bit 1 of `V` read it
-// (`interp::ops::k_side`, the sets N and MN of the car 3 read head), and only at the one-byte
-// scale; every other reader keeps [`entry`]. The word is right while cells do not move
-// (`interp::Cx::global_this`: "cells never move"); the unit slot stays the owner and the root.
-
-/// Bit 1 of the const `V` of the K side bodies (`interp::ops::k_side`; the arm bit
-/// `ep9_platform::set_arm::NL1`): the ring forms read the vector through
-/// `FunctionInfo::vector` ([`entry_fi`]). Bit 0 is MEGA-LEAN's (the lean stub cache).
-pub(crate) const V_NL1: u8 = 1 << 1;
-
-/// [`entry`] through the vector word of `fi` (NL-1): the (key, value) entry of slot `i` of
-/// the vector of `fi`, if `fi` has one. One load (the word), a zero test and the cell test, in
-/// place of the load of `fi.feedback`, its null test, the load of the slot and the cell test:
-/// one dependent load fewer (aarch64: `ldur` fp-4, `ldr` the word, then the key).
-///
-/// The 2 tests, with an empty `asm!` block between them (no instruction), keep the 2 branches
-/// of [`entry`]: a 0 must not reach the key read (the word is never 0, UNDEFINED or a cell, but
-/// `is_cell_bits(0)` is true), and the block stops LLVM from folding the 2 tests into one
-/// branch. Measured (the N4 read of car 3 design 4.3, aarch64, release): with one branch (the
-/// block or the zero test left out) the side 0x25 handlers have 6 entry saves where the base
-/// row has 2 (the register allocator kept the handler arguments across the cold barrier calls
-/// of the store in callee-saved registers, and every exit went through one shared dispatch
-/// block); with the block, 2 saves in all 8 one-byte side store handlers, as the base rows
-/// (rule 81). The likely cause is the branch weights: one folded branch gets 50%, where 2
-/// branches get the zero heuristic each (as the null and cell tests of [`entry`]), so the hit
-/// path is hotter to LLVM than in the base body.
-#[inline(always)]
-fn entry_fi(fi: &FunctionInfo, i: u32) -> Option<(u64, u64)> {
-    let mut v = fi.vector.get();
-    debug_assert_eq!(
-        v,
-        feedback::vector(fi).unwrap_or(UNDEFINED),
-        "the vector word is not the unit slot value (a second writer?)"
-    );
-    #[cfg(test)]
-    FI_WORD_READS.with(|c| c.set(c.get() + 1));
-    if v == 0 {
-        return None;
-    }
-    // SAFETY: an empty asm block: no instruction, no memory access, no flag change.
-    unsafe {
-        core::arch::asm!("/* {0} */", inout(reg) v, options(nomem, nostack, preserves_flags))
-    };
-    if !is_cell_bits(v) {
-        return None;
-    }
-    #[cfg(test)]
-    FI_WORD_CELLS.with(|c| c.set(c.get() + 1));
-    Some((feedback::key(v, i), feedback::value(v, i)))
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Tests (car 3 NL-1): how many times a K side body with bit 1 of `V` read the vector
-    /// word ([`entry_fi`]).
-    pub(crate) static FI_WORD_READS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
-    /// Tests (car 3 NL-1): how many of those reads found a vector (a FEEDBACK cell).
-    pub(crate) static FI_WORD_CELLS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
-}
-
-/// The entry read of a one-byte-scale K side body: [`entry_fi`] with bit 1 of `V`
-/// ([`V_NL1`]), else [`entry`]. Its callers test the scale first (the test folds: each handler
-/// has one scale), so a prefixed form reads through [`entry`] in every arm and in each merge
-/// head.
-#[inline(always)]
-fn entry_k<const V: u8>(fi: &FunctionInfo, i: u32) -> Option<(u64, u64)> {
-    if V & V_NL1 != 0 {
-        entry_fi(fi, i)
-    } else {
-        entry(fi, i)
-    }
-}
-
-/// [`load_or_mega_len`] of the K handler sets with the const `V`: the same body, with the
-/// entry read of [`entry_k`] at the one-byte scale (with `V & V_NL1`, the vector word); on a
+/// [`load_or_mega_len`] of the K handler sets with the const `V`: the same body; on a
 /// megamorphic entry of a one-byte-scale instruction it probes through [`mega_fast_k`] (with
 /// `V & K_LEAN`, the lean primary entry). The same attributes as [`load_or_mega_len`].
 #[cfg_attr(debug_assertions, inline(never))]
@@ -3052,11 +2972,7 @@ pub(crate) fn load_or_mega_len_k<const LEN: usize, const V: u8>(
     if !is_cell_bits(o) {
         return None;
     }
-    let (key, value) = if next == pc.wrapping_add(LEN) {
-        entry_k::<V>(fi, slot)
-    } else {
-        entry(fi, slot)
-    }?;
+    let (key, value) = entry(fi, slot)?;
     let id = shape_id(o);
     #[cfg(any(test, feature = "ic-stats"))]
     let mut stub = false;
@@ -3136,8 +3052,7 @@ unsafe fn mega_fast_k<const V: u8>(cx: &Cx, fp: *mut u64, pc: *const u8, id: u32
     stub_cache::probe_at_lean(cx.rt(), i, stub_cache::Op::Load, id, k)
 }
 
-/// [`store_or_mega`] of the K handler sets with the const `V`: the same body, with the entry
-/// read of [`entry_k`] after the scale test (with `V & V_NL1`, the vector word); on a
+/// [`store_or_mega`] of the K handler sets with the const `V`: the same body; on a
 /// megamorphic entry of a one-byte-scale instruction it probes through [`mega_store_fast_k`]
 /// (with `V & K_LEAN`, the lean primary entry). The same attributes as [`store_or_mega`].
 #[cfg_attr(debug_assertions, inline(never))]
@@ -3161,7 +3076,7 @@ pub(crate) fn store_or_mega_k<const CHECK_EPOCH: bool, const V: u8>(
     if !is_cell_bits(o) {
         return false;
     }
-    let Some((key, value)) = entry_k::<V>(fi, slot) else {
+    let Some((key, value)) = entry(fi, slot) else {
         return false;
     };
     let id = shape_id(o);

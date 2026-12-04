@@ -97,10 +97,10 @@ pub(crate) struct StubCache {
     /// A fixed-size array, so the masked index needs no bounds check on the hit path.
     entries: Rc<[Entry; ENTRIES]>,
     /// The flag of `entries` (`Lean::base_used`: true if an entry was inserted since the last
-    /// flush), and (car 3 MEGA-LEAN, the read head only) the lean regions with their own flag.
-    /// The arm 0 code (V = 0) never reads the lean regions; the code of an arm with the bit
-    /// `MEGA_LEAN` never reads `entries` (rule S-5 of the car 3 design: a probe of the unused
-    /// table misses, it never answers wrong). One pointer, as the flag `Rc` of the base was:
+    /// flush), and (car 3 MEGA-LEAN) the lean regions with their own flag. In this merge head
+    /// every insert goes to the lean regions ([`LEAN`]), so `entries` stays empty and a probe
+    /// of it misses; it never answers wrong (rule S-5 of the car 3 design). One pointer, as the
+    /// flag `Rc` of the base was:
     /// `StubCache`, and so the `Runtime` field offsets that the handlers read, keep their size.
     lean: Rc<Lean>,
 }
@@ -260,6 +260,11 @@ fn count_probe() {
 //
 // The op picks the region (a constant in each handler) and stays in the key, so a Store entry
 // never answers a Define. Every entry of both regions is emptied at every GC (H16 safety rule).
+
+/// The merge head: the lean stub cache is always on (the car 3 read head read the bit
+/// `MEGA_LEAN` of the arm here). The table of today (`StubCache::entries`) stays, empty: no
+/// insert writes it, so a probe of it misses (rule S-5 of the car 3 design).
+const LEAN: bool = true;
 
 /// log2 of the primary entries per region (class P3: 2048 load + 2048 store and define).
 const LEAN_BITS: u32 = 11;
@@ -498,14 +503,13 @@ pub(crate) fn probe_lean(rt: &Runtime, op: Op, id: u32, name: u64) -> Option<u64
 }
 
 /// The probe of the runtime calls (`ic::mega_load`, `ic::mega_store`) and of the prefixed
-/// cold bodies (`ic::prefixed_mega_load`, `ic::prefixed_mega_store`): with the bit
-/// `MEGA_LEAN`, the lean primary entry, then its victim entry, with the swap ([`Lean::find`]);
-/// else [`probe`]. The run-time arm test of car 3 design rule S-3 place 1: out of line, so no
-/// handler holds it, and it runs after the megamorphic test of its callers (seam rule R-A).
-/// Never allocates, never calls JS.
+/// cold bodies (`ic::prefixed_mega_load`, `ic::prefixed_mega_store`): the lean primary entry,
+/// then its victim entry, with the swap ([`Lean::find`]) ([`LEAN`]; the car 3 read head took
+/// [`probe`] in the arms without the bit `MEGA_LEAN`). Out of line, so no handler holds the
+/// victim probe. Never allocates, never calls JS.
 #[inline(never)]
 pub(crate) fn probe_full(rt: &Runtime, op: Op, id: u32, name: u64) -> Option<u64> {
-    if crate::set_arm_init::on(ep9_platform::set_arm::MEGA_LEAN) {
+    if LEAN {
         #[cfg(test)]
         count_probe();
         rt.stub_cache.lean.find(op, id, name)
@@ -514,40 +518,40 @@ pub(crate) fn probe_full(rt: &Runtime, op: Op, id: u32, name: u64) -> Option<u64
     }
 }
 
-/// The insert of `ic::stub_insert`: with the bit `MEGA_LEAN`, the lean insert (the old primary
-/// entry goes to its victim slot, [`Lean::insert`]); else [`insert`]. The run-time arm test of
-/// car 3 design rule S-3 place 2 (out of line; `ic::record` calls it on a megamorphic entry
-/// only). Not a GC point.
+/// The insert of `ic::stub_insert`: the lean insert (the old primary entry goes to its victim
+/// slot, [`Lean::insert`]) ([`LEAN`]; the car 3 read head took [`insert`] in the arms without
+/// the bit `MEGA_LEAN`). Out of line; `ic::record` calls it on a megamorphic entry only. Not a
+/// GC point.
 #[inline(never)]
 pub(crate) fn insert_rt(rt: &Runtime, op: Op, id: u32, name: u64, handler: u64) {
     #[cfg(feature = "ic-stats")]
     lean_stats::insert(region(op));
-    if crate::set_arm_init::on(ep9_platform::set_arm::MEGA_LEAN) {
+    if LEAN {
         rt.stub_cache.lean.insert(op, id, name, handler);
     } else {
         insert(rt, op, id, name, handler);
     }
 }
 
-/// Tests: the entry for (`op`, ShapeId `id`, `name`) that the probe of a handler reads in the
-/// arm of this thread (the lean primary entry with the bit `MEGA_LEAN`; else [`probe`]): a
+/// Tests: the entry for (`op`, ShapeId `id`, `name`) that the probe of a handler reads (the
+/// lean primary entry, [`LEAN`]; else [`probe`]): a
 /// fast-body probe hits exactly when this is `Some`. Counts one probe, as [`probe`].
 #[cfg(test)]
 pub(crate) fn peek_primary(rt: &Runtime, op: Op, id: u32, name: u64) -> Option<u64> {
-    if crate::set_arm_init::on(ep9_platform::set_arm::MEGA_LEAN) {
+    if LEAN {
         probe_lean(rt, op, id, name)
     } else {
         probe(rt, op, id, name)
     }
 }
 
-/// Tests: the entry for (`op`, ShapeId `id`, `name`) anywhere in the table of the arm of this
-/// thread (with the bit `MEGA_LEAN`, the primary or the victim entry, with no swap; else
+/// Tests: the entry for (`op`, ShapeId `id`, `name`) anywhere in the table that the runtime
+/// call reads (with [`LEAN`], the primary or the victim entry, with no swap; else
 /// [`probe`]): the runtime call ([`probe_full`]) answers exactly when this is `Some`. Counts
 /// one probe, as [`probe`].
 #[cfg(test)]
 pub(crate) fn peek(rt: &Runtime, op: Op, id: u32, name: u64) -> Option<u64> {
-    if crate::set_arm_init::on(ep9_platform::set_arm::MEGA_LEAN) {
+    if LEAN {
         count_probe();
         rt.stub_cache.lean.get(op, id, name)
     } else {
@@ -555,12 +559,12 @@ pub(crate) fn peek(rt: &Runtime, op: Op, id: u32, name: u64) -> Option<u64> {
     }
 }
 
-/// Tests: the index that a handler probes for (`op`, ShapeId `id`, `name`) in the arm of this
-/// thread ([`index_lean`] with the bit `MEGA_LEAN`, else [`index_of`]): two cases with one
+/// Tests: the index that a handler probes for (`op`, ShapeId `id`, `name`) ([`index_lean`]
+/// with [`LEAN`], else [`index_of`]): two cases with one
 /// index (and one op) share the entry.
 #[cfg(test)]
 pub(crate) fn index_now(op: Op, id: u32, name: u64) -> usize {
-    if crate::set_arm_init::on(ep9_platform::set_arm::MEGA_LEAN) {
+    if LEAN {
         index_lean(id, name)
     } else {
         index_of(op, id, name)
