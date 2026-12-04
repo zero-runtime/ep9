@@ -1386,8 +1386,9 @@ impl<'a, 's> FnGen<'a, 's> {
 
     /// A call `eval(...)` that may be a direct eval. With a spread argument (M3C-2) all the
     /// arguments go into one array (`arguments_array`), the source text for
-    /// ResolvePossiblyDirectEval is its element 0 (a keyed load, as V8 does), and the call
-    /// is CallWithSpread with an undefined receiver (or the `with` base of a Dynamic `eval`).
+    /// ResolvePossiblyDirectEval is its element 0 (a keyed load, only when its `length` is not
+    /// 0; else undefined), and the call is CallWithSpread with an undefined receiver (or the
+    /// `with` base of a Dynamic `eval`).
     fn eval_call(&mut self, c: &'a CallExpression<'a>) -> Gen {
         let (any_spread, _) = Self::spread_kind(&c.arguments);
         let m = self.mark();
@@ -1441,10 +1442,21 @@ impl<'a, 's> FnGen<'a, 's> {
         let resolve = self.temps(5);
         self.b.mov(callee, resolve.get(0));
         if any_spread {
+            // §13.3.6.1 step 6.b: an empty argument list has no source text (undefined) and
+            // reads no element. So element 0 is read only when the array's own `length` is
+            // not 0; then it is an own element (StoreInArrayLiteral made it), and the load
+            // does not reach `Array.prototype`.
+            let skip = self.b.new_label();
+            self.b.lda_undefined().star(resolve.get(1));
+            let k = self.str_const("length");
+            let s = self.slot(FeedbackSlotKind::LoadNamed);
+            self.b.get_named_property(list.get(first), k, s);
+            self.b.jump_if_to_boolean_false(skip);
             let s = self.slot(FeedbackSlotKind::LoadKeyed);
             self.b.lda_zero();
             self.b.get_keyed_property(list.get(first), s);
             self.b.star(resolve.get(1));
+            self.b.bind(skip);
         } else if n > 0 {
             self.b.mov(list.get(first), resolve.get(1));
         } else {
