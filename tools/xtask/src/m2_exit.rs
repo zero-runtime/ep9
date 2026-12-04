@@ -211,7 +211,7 @@ const BUILDS: [&str; 2] = ["jit", "jitless"];
 /// `third_party/icu4x.commit` and `third_party/patches/icu4x`; M2EXIT-ICU4X-FRESH, the m1-exit
 /// form of INTL-FRESH-PATHS) and oxc_parser (ep9_frontend builds it from the git-ignored
 /// checkout of `third_party/oxc.commit` and `third_party/patches/oxc`; H01 layer 1, M12-P1).
-const FRESH_PATHS: [&str; 11] = [
+pub(crate) const FRESH_PATHS: [&str; 11] = [
     "crates",
     "tools/bench",
     "Cargo.toml",
@@ -240,7 +240,7 @@ const ENGINE_PATHS: [&str; 10] = [
 ];
 
 /// What a test262 run read (as m1-exit's fresh, named inputs).
-const T262_PATHS: [&str; 13] = [
+pub(crate) const T262_PATHS: [&str; 13] = [
     "crates",
     "tools/bench",
     "Cargo.toml",
@@ -330,7 +330,7 @@ const FUZZ_HOW: &str = "one ep9-fuzz/v1 record per counted Fuzzilli campaign (th
 const P_GATES_HOW: &str = "docs/measurements/<date>-p-gates.md: a table with Gate and Result columns, one row each for P1, P2 and P4 (Result: not tripped or tripped)";
 
 /// The 4 tier-1 targets and the node platform name (`<platform>-<arch>`) of each.
-const TRIPLE_PLATFORMS: [(&str, &str); 4] = [
+pub(crate) const TRIPLE_PLATFORMS: [(&str, &str); 4] = [
     ("aarch64-apple-darwin", "darwin-arm64"),
     ("x86_64-unknown-linux-gnu", "linux-x64"),
     ("aarch64-unknown-linux-gnu", "linux-arm64"),
@@ -637,12 +637,12 @@ fn platform_of(triple: &str) -> Option<&'static str> {
 }
 
 /// A full commit id: 40 lower-case hex digits (a ref name names no fixed commit).
-fn is_full_sha(s: &str) -> bool {
+pub(crate) fn is_full_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// `text` (`, reason; reason`) when there are reasons.
-fn because(why: &[String]) -> String {
+pub(crate) fn because(why: &[String]) -> String {
     if why.is_empty() {
         String::new()
     } else {
@@ -652,7 +652,7 @@ fn because(why: &[String]) -> String {
 
 /// The input measured this tree: `commit` is a full commit id, HEAD or an ancestor with no
 /// change in `paths` since, and `dirty` is `false` (or an empty list). Err(why) gives OPEN.
-fn fresh(
+pub(crate) fn fresh(
     root: &Path,
     commit: Option<&str>,
     dirty: Option<&Json>,
@@ -724,7 +724,7 @@ fn with_binary_why(why: String, binary: Option<&Json>) -> String {
 }
 
 /// The git ids of `paths` at HEAD equal the input's `tree` ids (a CI job on a merge commit).
-fn same_trees(root: &Path, tree: Option<&Json>, paths: &[&str]) -> bool {
+pub(crate) fn same_trees(root: &Path, tree: Option<&Json>, paths: &[&str]) -> bool {
     let Some(Json::Obj(_)) = tree else {
         return false;
     };
@@ -739,7 +739,7 @@ fn same_trees(root: &Path, tree: Option<&Json>, paths: &[&str]) -> bool {
 }
 
 /// `cell` with its status raised to OPEN at least when the input is not fresh.
-fn with_fresh(c: Cell, fresh: Result<String, String>) -> Cell {
+pub(crate) fn with_fresh(c: Cell, fresh: Result<String, String>) -> Cell {
     match fresh {
         Ok(t) => cell(c.status, format!("{}; fresh: {t}", c.evidence)),
         Err(why) => cell(
@@ -1682,8 +1682,8 @@ fn item7(c: &Ctx) -> Cell {
 
 // ---- item 8: Fuzzilli -------------------------------------------------------------------------
 
-fn item8(c: &Ctx) -> Cell {
-    if c.fuzz.is_empty() {
+pub(crate) fn fuzzilli_cell(root: &Path, fuzz: &[(PathBuf, Json)], need: f64) -> Cell {
+    if fuzz.is_empty() {
         return not_given("--fuzz", FUZZ_HOW);
     }
     let mut status = Status::Pass;
@@ -1693,7 +1693,7 @@ fn item8(c: &Ctx) -> Cell {
     let mut runs = Vec::new();
     let mut files: BTreeSet<PathBuf> = BTreeSet::new();
     let mut campaigns: BTreeSet<String> = BTreeSet::new();
-    for (p, j) in &c.fuzz {
+    for (p, j) in fuzz {
         let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
         if !files.insert(canon) {
             why.push(format!("{}: given twice, counted once", p.display()));
@@ -1733,7 +1733,7 @@ fn item8(c: &Ctx) -> Cell {
                 Some(k) if campaigns.contains(k) => {
                     Some(format!("campaign {k} again, its hours counted once"))
                 }
-                Some(_) => k6_fresh(c, j, h, commit),
+                Some(_) => k6_fresh(root, j, h, commit),
             };
             if let Some(r) = reason {
                 counted = false;
@@ -1752,11 +1752,11 @@ fn item8(c: &Ctx) -> Cell {
             if counted { "" } else { " (not counted)" }
         ));
     }
-    if hours < FUZZILLI_HOURS {
+    // The hour line `need`: 500 CPU-h for item 8 here (`item8`), 2,000 for m3-exit item 5
+    // (09-milestones.md M3 exit 5): one reader for both (M3-EXIT).
+    if hours < need {
         status = status.max(Status::Open);
-        why.push(format!(
-            "fuzzilli: {hours:.1} counted CPU-h of {FUZZILLI_HOURS}"
-        ));
+        why.push(format!("fuzzilli: {hours:.1} counted CPU-h of {need}"));
     }
     if !open.is_empty() {
         status = Status::Fail;
@@ -1765,7 +1765,7 @@ fn item8(c: &Ctx) -> Cell {
     cell(
         status,
         format!(
-            "{}; Fuzzilli {hours:.1} / {FUZZILLI_HOURS} CPU-h, {} open unique crashes{}",
+            "{}; Fuzzilli {hours:.1} / {need} CPU-h, {} open unique crashes{}",
             runs.join(", "),
             open.len(),
             because(&why)
@@ -3072,7 +3072,7 @@ fn leg_count(
 /// old run.sh (`cpu_hours` = seconds x JOBS / 3600, no `child_seconds`) is not counted, even at a
 /// commit that is fresh for [`FUZZ_PATHS`] (it names no fuzz script). A K6 record must also be
 /// fresh.
-fn k6_fresh(c: &Ctx, j: &Json, h: f64, commit: Option<&str>) -> Option<String> {
+fn k6_fresh(root: &Path, j: &Json, h: f64, commit: Option<&str>) -> Option<String> {
     let whole = |key: &str| num(j, key).filter(|v| *v >= 0.0 && v.fract() == 0.0);
     let cs = whole("child_seconds");
     if num(j, "cpu_hours").is_none() || !cs.is_some_and(|cs| (h * 3600.0 - cs).abs() < 0.5) {
@@ -3085,7 +3085,13 @@ fn k6_fresh(c: &Ctx, j: &Json, h: f64, commit: Option<&str>) -> Option<String> {
     if !cs.zip(budget).is_some_and(|(cs, (s, w))| cs <= s * w) {
         return Some("K6 child_seconds is more than seconds x workers".to_string());
     }
-    fresh(&c.o.root, commit, j.get("dirty"), &FUZZ_PATHS).err()
+    fresh(root, commit, j.get("dirty"), &FUZZ_PATHS).err()
+}
+
+/// Item 8: the Fuzzilli cell (`fuzzilli_cell`) with the M2 hour line. It sits below every line
+/// that a doc cites by number (H24 cites line 2637), so moving the cell body here moved no line.
+fn item8(c: &Ctx) -> Cell {
+    fuzzilli_cell(&c.o.root, &c.fuzz, FUZZILLI_HOURS)
 }
 
 #[cfg(test)]
