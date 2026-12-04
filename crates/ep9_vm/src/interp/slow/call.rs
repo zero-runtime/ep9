@@ -1093,6 +1093,17 @@ unsafe fn host_construct(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> 
     #[cfg(test)]
     call::HOST_ENTRY_HITS.with(|h| h.set(h.get() + 1));
     call::fast_hit!(0);
+    // LIST-FIT (car 3, bit 1<<2): `new Array()` with no argument, after the host test (seam
+    // rule R-A). Another host constructor: one compare of `h`. The arm is at the file end.
+    if crate::natives::list_fit::is_array_constructor(h)
+        && argc == 0
+        && acc == callee
+        && let Some(a) = list_fit_arm(cx, fp, fi, callee)
+    {
+        cx.out_fp = fp;
+        cx.out_pc = next;
+        return Some(Ok(a));
+    }
     let new_target = if object::is_constructor(acc) {
         acc
     } else {
@@ -1566,4 +1577,66 @@ unsafe fn char_code_poll_count(fp: *mut u64, pc: *const u8) {
     {
         crate::abi::strings::char_code_count!(Poll);
     }
+}
+
+// ---- LIST-FIT (car 3, bit 1<<2): the `new Array()` arm of `host_construct` ------------------
+//
+// The arm of `host_construct` (an unprefixed `Construct` of a host constructor), after the
+// host test of the base body (seam rule R-A):
+//
+// ```text
+// slow::call (#[cold] #[inline(never)]; not a handler) ── enter (the frame is published)
+//   host_construct
+//   1 the callee is a FUNCTION with a host function h, a constructor; the fast paths are on
+//   ── the seam: h is natives::array_constructor (the builtin itself, under any name), argc 0,
+//      new.target = the callee (`new Array()`)
+//        another h: one compare --> the base steps below the seam
+//   list_fit_arm
+//   2 the arm bit LIST_FIT is on (set_arm_init::on; the read head only)
+//   3 the callee is of the current realm (no realm switch: the roots are its roots)
+//   4 the 2 stack tests of the host call (call::host_call_fits; redesign D-11)
+//     --> acc = object::new_array(rt, 0), out_fp/out_pc   (no host frame, no realm switch,
+//         no HostCx, no GetPrototypeFromConstructor)
+//   a test of 2-4 fails --> the base steps below the seam, with no state changed
+// ```
+//
+// The result is the base result by its steps: `array_constructor` with NewTarget = the active
+// function takes %Array.prototype% (`proto` None, no `set_proto`), and with no argument it
+// makes `object::new_array(rt, 0)` and sets no element; the arm calls the same function in the
+// same realm. The allocation is a GC point: `slow::call` published the frame (`enter`), the
+// callee is in the caller's callee register, and there is nothing else to keep. Out of
+// memory is fatal in both (`Runtime::alloc`). A host call takes no budget unit (H23), so the
+// arm takes none either. Test 4 keeps the behaviour of the base at the stack limits (D-11):
+// where the base throws a RangeError at the call, the arm declines and the base throws it.
+// The arm reads the native stack pointer in `slow::call` or in a frame below it; the base reads
+// it in `slow::call` (`call_host_from_bytecode` is inlined there). `call::HOST_ARM_NATIVE_SLACK`
+// covers a frame of `slow::call` that the compiler sets up after the arm (the C' form), so "the
+// arm takes the call" implies "the base test holds". A function compare that fails for the
+// builtin (two copies of it) only sends the call to the base steps; one that holds for another
+// function would need a function with the same code. The merge head form: no test 2.
+
+/// The `new Array()` arm (the block comment above): tests 2 to 4, then the new empty Array.
+/// `None` when a test fails: the caller runs the base steps, with no state changed. GC point
+/// (the allocation), with the frame `fp` published by `slow::call`. Not `inline(always)`: its
+/// one caller is `host_construct` in `slow::call`, which is not a handler (car 3 rule S, R-C
+/// line 5).
+#[inline]
+fn list_fit_arm(cx: &mut Cx, fp: *mut u64, fi: &FunctionInfo, callee: u64) -> Option<u64> {
+    use crate::natives::list_fit::{self, Col};
+    if !crate::set_arm_init::on(ep9_platform::set_arm::LIST_FIT) {
+        list_fit::count(Col::Off);
+        return None;
+    }
+    if object::function_realm(callee) != cx.realm {
+        list_fit::count(Col::Realm);
+        return None;
+    }
+    if !call::host_call_fits(cx, fp, fi, 0) {
+        list_fit::count(Col::Stack);
+        return None;
+    }
+    #[cfg(test)]
+    list_fit::ARM_HITS.with(|h| h.set(h.get() + 1));
+    list_fit::count(Col::Arm);
+    Some(object::new_array(cx.rt(), 0))
 }

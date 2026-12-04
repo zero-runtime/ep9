@@ -377,3 +377,6 @@ mod k_side;
 // Car 3 NL-1 stage 1 (the vector word, `ic::entry_fi`): at the file end, so no cited line
 // above moves.
 mod nl1;
+
+// LIST-FIT of the car 3 read head (`interp/slow/call.rs` `list_fit_arm`): at the file end.
+mod list_fit;

@@ -1023,7 +1023,7 @@ fn emit_shape(s: &mut Asm, shape: Shape, callee: &str, l: RegisterList) {
 /// r2, reviewer R1 and J3). The human fast path switch is process-wide (`call::ANY_OFF`): while
 /// one test runs with the switch off, the T0 call fast path of every other thread goes cold,
 /// and a test that counts T0 forwards sees too few.
-static RUN_HOST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static RUN_HOST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Runs `make` with `echo`, `sp`, `targs`, `fcall` and `fapply` registered, the human fast
 /// paths `on` or off: (result, output, host entries, forwarded calls, the forwarded calls of
@@ -3333,7 +3333,7 @@ fn the_char_code_arm_keeps_the_vm_stack_test_of_the_host_call() {
 /// call, so a test can run a script at any distance from the native limit. `f` must not panic
 /// (it runs in a C-ABI function: a panic aborts). Unix on aarch64 and x86-64 only.
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
-fn run_below(n: usize, f: &mut dyn FnMut()) {
+pub(super) fn run_below(n: usize, f: &mut dyn FnMut()) {
     extern "C" fn tramp(p: *mut u8) {
         // SAFETY: `p` is the `&mut dyn FnMut()` place of `run_below`, live for this call.
         let f = unsafe { &mut *p.cast::<&mut dyn FnMut()>() };
@@ -3381,12 +3381,12 @@ fn run_below(n: usize, f: &mut dyn FnMut()) {
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 std::thread_local! {
     /// The native stack pointer in the last run of [`stack_at`].
-    static STACK_AT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(super) static STACK_AT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// `stackAt(i)`: keeps the native stack pointer of its host call in [`STACK_AT`]; gives 0.
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
-fn stack_at<'s>(
+pub(super) fn stack_at<'s>(
     _cx: &mut Cx<'s>,
     _this: Local<'s>,
     _args: Args<'s>,

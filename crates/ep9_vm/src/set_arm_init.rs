@@ -81,6 +81,8 @@ pub(crate) fn bits() -> u8 {
 /// For a run-time test in code that is not inlined into an `ep9h__` handler, after the trigger
 /// test of its member (car 3 design rule S, seam rule R-A). It reads no execution policy (no
 /// preset, no feedback mode, no unit: rule 40, M-R9).
+/// Readers: the MEGA-LEAN table picks of `stub_cache.rs` and the LIST-FIT arm
+/// (`interp/slow/call.rs` `list_fit_arm`), by the full path.
 #[inline(always)]
 pub(crate) fn on(bit: u8) -> bool {
     bits() & bit != 0
