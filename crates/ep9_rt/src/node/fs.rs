@@ -3,8 +3,20 @@
 //! `mkdirSync`, `realpathSync`, `rmSync`, `unlinkSync`.
 //!
 //! Until `node:buffer` (stage 4) a read with no encoding gives a `Uint8Array`, not a `Buffer`.
-//! A path is a string (a `file:` URL string too). Errors have node's form: the message
-//! `CODE: text, syscall 'path'` and the properties `errno`, `code`, `syscall`, `path`.
+//! A path is a string (a `file:` URL string too); a relative path is relative to
+//! `process.cwd()` (`RuntimeOptions::cwd`), not to the host's current directory. Errors have
+//! node's form: the message `CODE: text, syscall 'path'` and the properties `errno`, `code`,
+//! `syscall`, `path` (the path as given).
+//!
+//! ```text
+//! writeFileSync / appendFileSync (path, data, options | encoding)
+//!   encoding  utf8 utf-8 (default), latin1 ascii (the low byte of each UTF-16 unit); any
+//!             other name is ERR_INVALID_ARG_VALUE (hex, base64: node:buffer, stage 4)
+//!   flag      node's stringToFlags strings (default w, a); an x form opens with create_new
+//!             (EEXIST if the file is there); another string is ERR_INVALID_ARG_VALUE
+//!   mode      a uint32 or an octal string (default 0o666), the mode of a new file (unix)
+//!   data      a string, or the bytes that a TypedArray or a DataView views
+//! ```
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -50,6 +62,9 @@ fn code_of(e: &std::io::Error) -> (&'static str, i32, &'static str) {
         K::IsADirectory => ("EISDIR", "illegal operation on a directory"),
         K::DirectoryNotEmpty => ("ENOTEMPTY", "directory not empty"),
         K::InvalidInput => ("EINVAL", "invalid argument"),
+        // A write to a file opened read-only (flag `r`): no `ErrorKind` of its own. EBADF is 9
+        // on Linux and macOS.
+        _ if cfg!(unix) && e.raw_os_error() == Some(9) => ("EBADF", "bad file descriptor"),
         _ => ("EIO", "i/o error"),
     };
     (code, errno, text)
@@ -80,8 +95,27 @@ fn io_error(cx: &mut Cx<'_>, e: &std::io::Error, syscall: &str, path: &Path) -> 
     cx.throw(err)
 }
 
+/// A path argument: `at`, the path of the syscall (a relative path joined to `process.cwd()`,
+/// that is `RuntimeOptions::cwd`); `given`, the path as given (node shows it in the message
+/// and the `path` property of an error).
+struct FsPath {
+    at: PathBuf,
+    given: PathBuf,
+}
+
 /// The path argument: a string, or a `file:` URL string.
-fn path_arg<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<PathBuf> {
+fn path_arg<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<FsPath> {
+    let given = given_path(cx, v)?;
+    let at = if given.is_relative() {
+        super::shared(cx)?.proc.cwd.join(&given)
+    } else {
+        given.clone()
+    };
+    Ok(FsPath { at, given })
+}
+
+/// The text of the path argument as a path.
+fn given_path<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<PathBuf> {
     if v.as_string().is_none() {
         return Err(super::arg_type_error(
             cx,
@@ -140,6 +174,26 @@ fn truthy<'s>(cx: &mut Cx<'s>, opts: Local<'s>, key: &str) -> JsResult<bool> {
     Ok(cx.to_boolean(v))
 }
 
+/// A boolean option (node's `validateBoolean`): undefined gives false, a boolean its value,
+/// any other value `ERR_INVALID_ARG_TYPE` (so `{ recursive: 'false' }` is an error, not true).
+fn bool_option<'s>(cx: &mut Cx<'s>, opts: Local<'s>, key: &str) -> JsResult<bool> {
+    let v = option(cx, opts, key)?;
+    if v.is_undefined() {
+        return Ok(false);
+    }
+    if let Some(b) = v.as_bool() {
+        return Ok(b);
+    }
+    let got = super::received(cx, v);
+    let msg = format!("The \"options.{key}\" property must be of type boolean. Received {got}");
+    Err(super::throw_code(
+        cx,
+        ErrorKind::TypeError,
+        &msg,
+        "ERR_INVALID_ARG_TYPE",
+    ))
+}
+
 /// A `Uint8Array` with `bytes` (node gives a `Buffer`; `node:buffer` is stage 4).
 fn bytes_array<'s>(cx: &mut Cx<'s>, bytes: &[u8]) -> JsResult<Local<'s>> {
     let g = cx.global();
@@ -171,9 +225,9 @@ fn read_file_sync<'s>(
 ) -> JsResult<Local<'s>> {
     let path = path_arg(cx, args.get(0))?;
     let enc = encoding(cx, args.get(1))?;
-    let bytes = match std::fs::read(&path) {
+    let bytes = match std::fs::read(&path.at) {
         Ok(b) => b,
-        Err(e) => return Err(io_error(cx, &e, "open", &path)),
+        Err(e) => return Err(io_error(cx, &e, "open", &path.given)),
     };
     match enc {
         Some(enc) => Ok(cx.new_string(&decode(&bytes, &enc))?.into()),
@@ -181,34 +235,145 @@ fn read_file_sync<'s>(
     }
 }
 
-/// The bytes of the data argument: a string as UTF-8, a typed array as its elements, any other
-/// value as its string (node 24 refuses it; ep9 is not stricter than needed here).
-fn data_bytes<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Vec<u8>> {
-    if v.is_object() && cx.typed_array_element(v).is_some() {
+/// The bytes of the data argument: a string in the encoding `enc` (UTF-8, or the low byte of
+/// each UTF-16 unit for `latin1` and `ascii`, as node), a TypedArray or a DataView as the bytes
+/// it views, any other value as its string in UTF-8 (node 24 refuses it; ep9 is not stricter
+/// than needed here).
+fn data_bytes<'s>(cx: &mut Cx<'s>, v: Local<'s>, enc: Option<&str>) -> JsResult<Vec<u8>> {
+    if super::process::is_view(cx, v) {
         return super::process::chunk_bytes(cx, v);
+    }
+    if let Some(s) = v.as_string()
+        && matches!(enc, Some("latin1" | "ascii"))
+    {
+        let s = cx.to_rust_string(s)?;
+        return Ok(s.encode_utf16().map(|u| u as u8).collect::<Vec<u8>>());
     }
     Ok(cx.to_rust_string(v)?.into_bytes())
 }
 
-fn write_with<'s>(cx: &mut Cx<'s>, args: &Args<'s>, append: bool) -> JsResult<Local<'s>> {
+/// The open options of a node flag string (node's `stringToFlags`), or `None` for a string
+/// that node refuses. The `s` forms (O_SYNC) open as the forms without `s`: the bytes are the
+/// same, only the sync to the disk is not asked for.
+fn open_options(flag: &str) -> Option<std::fs::OpenOptions> {
+    let mut o = std::fs::OpenOptions::new();
+    match flag {
+        "r" | "rs" | "sr" => o.read(true),
+        "r+" | "rs+" | "sr+" => o.read(true).write(true),
+        "w" => o.write(true).create(true).truncate(true),
+        "wx" | "xw" => o.write(true).create_new(true),
+        "w+" => o.read(true).write(true).create(true).truncate(true),
+        "wx+" | "xw+" => o.read(true).write(true).create_new(true),
+        "a" | "as" | "sa" => o.append(true).create(true),
+        "ax" | "xa" => o.append(true).create_new(true),
+        "a+" | "as+" | "sa+" => o.read(true).append(true).create(true),
+        "ax+" | "xa+" => o.read(true).append(true).create_new(true),
+        _ => return None,
+    };
+    Some(o)
+}
+
+/// The `flag` option of a write: its open options (`default` when it is undefined or null).
+fn flag_option<'s>(
+    cx: &mut Cx<'s>,
+    opts: Local<'s>,
+    default: &str,
+) -> JsResult<std::fs::OpenOptions> {
+    let v = option(cx, opts, "flag")?;
+    let flag = if v.is_undefined_or_null() {
+        default.to_string()
+    } else {
+        cx.to_rust_string(v)?
+    };
+    if let Some(o) = open_options(&flag) {
+        return Ok(o);
+    }
+    let shown = if v.is_string() {
+        format!("'{flag}'")
+    } else {
+        flag
+    };
+    let msg = format!("The argument 'flags' is invalid. Received {shown}");
+    Err(super::throw_code(
+        cx,
+        ErrorKind::TypeError,
+        &msg,
+        "ERR_INVALID_ARG_VALUE",
+    ))
+}
+
+/// The `mode` option of a write (node's `parseFileMode`): a uint32, or an octal string; 0o666
+/// when it is undefined or null.
+fn mode_option<'s>(cx: &mut Cx<'s>, opts: Local<'s>) -> JsResult<u32> {
+    let v = option(cx, opts, "mode")?;
+    if v.is_undefined_or_null() {
+        return Ok(0o666);
+    }
+    if let Some(s) = v.as_string() {
+        let s = cx.to_rust_string(s)?;
+        if !s.is_empty() && s.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+            return match u32::from_str_radix(&s, 8) {
+                Ok(m) => Ok(m),
+                Err(_) => Err(mode_range_error(cx, v)),
+            };
+        }
+        let msg = format!(
+            "The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received '{s}'"
+        );
+        return Err(super::throw_code(
+            cx,
+            ErrorKind::TypeError,
+            &msg,
+            "ERR_INVALID_ARG_VALUE",
+        ));
+    }
+    let Some(n) = v.as_number() else {
+        return Err(super::arg_type_error(cx, "mode", "number", v));
+    };
+    if n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n) {
+        return Ok(n as u32);
+    }
+    Err(mode_range_error(cx, v))
+}
+
+/// node's `ERR_OUT_OF_RANGE` of a `mode` that is not a uint32.
+fn mode_range_error<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> Throw {
+    let shown = cx.to_rust_string(v).unwrap_or_default();
+    let rule = match v.as_number() {
+        Some(n) if n.fract() != 0.0 || !n.is_finite() => "an integer",
+        _ => ">= 0 && <= 4294967295",
+    };
+    let msg = format!("The value of \"mode\" is out of range. It must be {rule}. Received {shown}");
+    super::throw_code(cx, ErrorKind::RangeError, &msg, "ERR_OUT_OF_RANGE")
+}
+
+/// The mode of a file that `o` makes (unix only: ep9 does not use the mode on other hosts).
+fn set_mode(o: &mut std::fs::OpenOptions, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        o.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = (o, mode);
+}
+
+/// `writeFileSync` (`default_flag` `w`) and `appendFileSync` (`a`).
+fn write_with<'s>(cx: &mut Cx<'s>, args: &Args<'s>, default_flag: &str) -> JsResult<Local<'s>> {
     let path = path_arg(cx, args.get(0))?;
-    let data = data_bytes(cx, args.get(1))?;
-    let flag = option(cx, args.get(2), "flag")?;
-    let append = append
-        || match flag.as_string() {
-            Some(s) => cx.to_rust_string(s)?.starts_with('a'),
-            None => false,
-        };
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .append(append)
-        .truncate(!append)
-        .open(&path);
-    let r = file.and_then(|mut f| f.write_all(&data));
-    match r {
+    let opts = args.get(2);
+    let enc = encoding(cx, opts)?;
+    let mut open = flag_option(cx, opts, default_flag)?;
+    let mode = mode_option(cx, opts)?;
+    set_mode(&mut open, mode);
+    let data = data_bytes(cx, args.get(1), enc.as_deref())?;
+    let mut file = match open.open(&path.at) {
+        Ok(f) => f,
+        Err(e) => return Err(io_error(cx, &e, "open", &path.given)),
+    };
+    match file.write_all(&data) {
         Ok(()) => Ok(Local::undefined()),
-        Err(e) => Err(io_error(cx, &e, "open", &path)),
+        Err(e) => Err(io_error(cx, &e, "write", &path.given)),
     }
 }
 
@@ -218,7 +383,7 @@ fn write_file_sync<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    write_with(cx, &args, false)
+    write_with(cx, &args, "w")
 }
 
 fn append_file_sync<'s>(
@@ -227,7 +392,7 @@ fn append_file_sync<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    write_with(cx, &args, true)
+    write_with(cx, &args, "a")
 }
 
 fn exists_sync<'s>(
@@ -241,7 +406,7 @@ fn exists_sync<'s>(
         return Ok(Local::boolean(false));
     }
     let path = path_arg(cx, v)?;
-    Ok(Local::boolean(std::fs::metadata(path).is_ok()))
+    Ok(Local::boolean(std::fs::metadata(path.at).is_ok()))
 }
 
 /// The ms of a file time (NaN if the platform has none).
@@ -321,9 +486,9 @@ fn stat_with<'s>(cx: &mut Cx<'s>, args: &Args<'s>, link: bool) -> JsResult<Local
     let path = path_arg(cx, args.get(0))?;
     let opts = args.get(1);
     let r = if link {
-        std::fs::symlink_metadata(&path)
+        std::fs::symlink_metadata(&path.at)
     } else {
-        std::fs::metadata(&path)
+        std::fs::metadata(&path.at)
     };
     match r {
         Ok(m) => stats(cx, &m),
@@ -333,7 +498,7 @@ fn stat_with<'s>(cx: &mut Cx<'s>, args: &Args<'s>, link: bool) -> JsResult<Local
                 return Ok(Local::undefined());
             }
             let syscall = if link { "lstat" } else { "stat" };
-            Err(io_error(cx, &e, syscall, &path))
+            Err(io_error(cx, &e, syscall, &path.given))
         }
     }
 }
@@ -366,16 +531,16 @@ fn readdir_sync<'s>(
 ) -> JsResult<Local<'s>> {
     let path = path_arg(cx, args.get(0))?;
     let typed = truthy(cx, args.get(1), "withFileTypes")?;
-    let entries = match std::fs::read_dir(&path) {
+    let entries = match std::fs::read_dir(&path.at) {
         Ok(d) => d,
-        Err(e) => return Err(io_error(cx, &e, "scandir", &path)),
+        Err(e) => return Err(io_error(cx, &e, "scandir", &path.given)),
     };
     let list = cx.new_array();
-    let parent = path.display().to_string();
+    let parent = path.given.display().to_string();
     for (i, entry) in (0u64..).zip(entries) {
         let entry = match entry {
             Ok(e) => e,
-            Err(e) => return Err(io_error(cx, &e, "scandir", &path)),
+            Err(e) => return Err(io_error(cx, &e, "scandir", &path.given)),
         };
         let name = entry.file_name().to_string_lossy().into_owned();
         let name_v = cx.new_string(&name)?;
@@ -412,25 +577,25 @@ fn mkdir_sync<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let path = path_arg(cx, args.get(0))?;
-    let recursive = truthy(cx, args.get(1), "recursive")?;
+    let recursive = bool_option(cx, args.get(1), "recursive")?;
     if !recursive {
-        return match std::fs::create_dir(&path) {
+        return match std::fs::create_dir(&path.at) {
             Ok(()) => Ok(Local::undefined()),
-            Err(e) => Err(io_error(cx, &e, "mkdir", &path)),
+            Err(e) => Err(io_error(cx, &e, "mkdir", &path.given)),
         };
     }
-    let abs = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
+    let abs = std::path::absolute(&path.at).unwrap_or_else(|_| path.at.clone());
     let first = abs
         .ancestors()
         .take_while(|a| !a.exists())
         .last()
         .map(Path::to_path_buf);
-    match std::fs::create_dir_all(&path) {
+    match std::fs::create_dir_all(&path.at) {
         Ok(()) => match first {
             Some(f) => Ok(cx.new_string(&f.display().to_string())?.into()),
             None => Ok(Local::undefined()),
         },
-        Err(e) => Err(io_error(cx, &e, "mkdir", &path)),
+        Err(e) => Err(io_error(cx, &e, "mkdir", &path.given)),
     }
 }
 
@@ -441,9 +606,9 @@ fn realpath_sync<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let path = path_arg(cx, args.get(0))?;
-    match std::fs::canonicalize(&path) {
+    match std::fs::canonicalize(&path.at) {
         Ok(p) => Ok(cx.new_string(&p.display().to_string())?.into()),
-        Err(e) => Err(io_error(cx, &e, "realpath", &path)),
+        Err(e) => Err(io_error(cx, &e, "realpath", &path.given)),
     }
 }
 
@@ -455,16 +620,17 @@ fn rm_sync<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let path = path_arg(cx, args.get(0))?;
-    let recursive = truthy(cx, args.get(1), "recursive")?;
-    let force = truthy(cx, args.get(1), "force")?;
-    let r = match std::fs::symlink_metadata(&path) {
+    // node checks both options before it looks at the path.
+    let recursive = bool_option(cx, args.get(1), "recursive")?;
+    let force = bool_option(cx, args.get(1), "force")?;
+    let r = match std::fs::symlink_metadata(&path.at) {
         Ok(m) if m.is_dir() => {
             if recursive {
-                std::fs::remove_dir_all(&path)
+                std::fs::remove_dir_all(&path.at)
             } else {
                 let msg = format!(
                     "Path is a directory: rm returned EISDIR (is a directory) {}",
-                    path.display()
+                    path.given.display()
                 );
                 let t = super::throw_code(cx, ErrorKind::Error, &msg, "ERR_FS_EISDIR");
                 let e = cx.catch_exception(t)?;
@@ -475,13 +641,13 @@ fn rm_sync<'s>(
                 return Err(cx.throw(e));
             }
         }
-        Ok(_) => std::fs::remove_file(&path),
+        Ok(_) => std::fs::remove_file(&path.at),
         Err(e) => Err(e),
     };
     match r {
         Ok(()) => Ok(Local::undefined()),
         Err(e) if force && e.kind() == std::io::ErrorKind::NotFound => Ok(Local::undefined()),
-        Err(e) => Err(io_error(cx, &e, "rm", &path)),
+        Err(e) => Err(io_error(cx, &e, "rm", &path.given)),
     }
 }
 
@@ -492,8 +658,8 @@ fn unlink_sync<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let path = path_arg(cx, args.get(0))?;
-    match std::fs::remove_file(&path) {
+    match std::fs::remove_file(&path.at) {
         Ok(()) => Ok(Local::undefined()),
-        Err(e) => Err(io_error(cx, &e, "unlink", &path)),
+        Err(e) => Err(io_error(cx, &e, "unlink", &path.given)),
     }
 }

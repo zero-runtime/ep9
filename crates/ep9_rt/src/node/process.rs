@@ -18,7 +18,7 @@
     clippy::unreachable
 )]
 
-use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local};
+use ep9_vm::{Args, Cx, ErrorKind, HostFn, IntrinsicId, JsObject, JsResult, Local};
 
 use super::{get, k_of, object_of, shared};
 use crate::keep;
@@ -301,31 +301,82 @@ fn hrtime_bigint<'s>(
     cx.bigint_from_i128(i128::try_from(ns).unwrap_or(i128::MAX))
 }
 
-/// The bytes of a chunk for `process.stdout.write`: a string as UTF-8, a typed array (a
-/// `Uint8Array`) as its elements.
+/// The Table 71 row of Uint8 (`ep9_vm` abi/typed.rs: the element types).
+const UINT8_ROW: u8 = 1;
+
+/// The byte size of the elements of each Table 71 row (`ep9_vm` abi/typed.rs).
+const ELEMENT_SIZES: [u64; 12] = [1, 1, 1, 2, 2, 4, 4, 8, 8, 2, 4, 8];
+
+/// True if `v` is a TypedArray or a DataView (the views that [`chunk_bytes`] takes).
+pub(crate) fn is_view<'s>(cx: &Cx<'s>, v: Local<'s>) -> bool {
+    v.is_object() && (cx.typed_array_element(v).is_some() || cx.is_data_view(v))
+}
+
+/// The bytes of a chunk for `process.stdout.write` and the fs writes: a string as UTF-8; a
+/// TypedArray or a DataView as the bytes that it views (node's form: a `Uint16Array` gives 2
+/// bytes per element, in the memory order). A view that is out of bounds (a detached buffer
+/// included) gives no bytes.
 pub(crate) fn chunk_bytes<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Vec<u8>> {
     if let Some(s) = v.as_string() {
         return Ok(cx.to_rust_string(s)?.into_bytes());
     }
-    if v.is_object() && cx.typed_array_element(v).is_some() {
-        let n = cx.typed_array_length(v)?.unwrap_or(0);
-        let mut out: Vec<u8> = Vec::with_capacity(usize::try_from(n).unwrap_or(0));
-        let Some(o) = v.as_object() else {
-            return Ok(out);
-        };
-        for i in 0..n {
-            let b = cx.get_index(o, i)?;
-            let b = cx.to_number(b)?;
-            out.push(b as u8);
-        }
-        return Ok(out);
+    if !is_view(cx, v) {
+        return Err(super::arg_type_error(
+            cx,
+            "chunk",
+            "string or an instance of Buffer, TypedArray, or DataView",
+            v,
+        ));
     }
-    Err(super::arg_type_error(
-        cx,
-        "chunk",
-        "string or an instance of Buffer, TypedArray, or DataView",
-        v,
-    ))
+    // A Uint8Array is read as it is; any other view through a Uint8Array on the same buffer,
+    // byte offset and byte length.
+    let (bytes, n): (Local<'s>, u64) = match cx.typed_array_element(v) {
+        Some(UINT8_ROW) => (v, cx.typed_array_length(v)?.unwrap_or(0)),
+        Some(row) => {
+            let len = cx.typed_array_length(v)?.unwrap_or(0);
+            let size = ELEMENT_SIZES.get(usize::from(row)).copied().unwrap_or(1);
+            let len = len.saturating_mul(size);
+            if len == 0 {
+                // No bytes (an empty or out-of-bounds view): no view to make.
+                (v, 0)
+            } else {
+                let buffer = cx.typed_array_buffer(v)?;
+                let offset = cx.typed_array_byte_offset(v)?;
+                (uint8_view(cx, buffer, offset, len)?, len)
+            }
+        }
+        None => match (cx.data_view_byte_offset(v)?, cx.data_view_byte_length(v)?) {
+            (Some(offset), Some(len)) if len > 0 => {
+                let buffer = cx.data_view_buffer(v)?;
+                (uint8_view(cx, buffer, offset, len)?, len)
+            }
+            _ => (v, 0),
+        },
+    };
+    let mut out: Vec<u8> = Vec::with_capacity(usize::try_from(n).unwrap_or(0));
+    let Some(o) = bytes.as_object() else {
+        return Ok(out);
+    };
+    for i in 0..n {
+        let b = cx.get_index(o, i)?;
+        let b = cx.to_number(b)?;
+        out.push(b as u8);
+    }
+    Ok(out)
+}
+
+/// A new `Uint8Array` (the realm's own prototype, not the global binding) on `buffer` from
+/// `offset`, `len` bytes.
+fn uint8_view<'s>(
+    cx: &mut Cx<'s>,
+    buffer: Local<'s, JsObject>,
+    offset: u64,
+    len: u64,
+) -> JsResult<Local<'s>> {
+    let proto = cx.intrinsic(IntrinsicId::Uint8ArrayPrototype);
+    Ok(cx
+        .new_typed_array(proto, UINT8_ROW, buffer, offset, Some(len))?
+        .into())
 }
 
 /// `n.writeOut(chunk)`: to stdout (sync).

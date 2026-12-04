@@ -685,3 +685,25 @@ fn a_canonical_windows_path_resolves_again() {
     let e = std::path::absolute(&m).expect("absolute");
     assert_eq!(l.entry_format(&e), Ok(Format::Cjs));
 }
+
+#[test]
+fn a_create_require_anchor_takes_the_format_of_an_import() {
+    // `module.createRequire(file)` makes a `Script` node for `file`; a later `import` of the
+    // same file gives it the resolved format, so the syntax detection still runs (Codex rt-s3
+    // F7: it stayed `Script` and was loaded as CommonJS).
+    let d = Dir::new("anchor");
+    let main = d.file("main.mjs", "");
+    let dep = d.file("dep.js", "export const x = 1;\n");
+    let mut l = Loader::new(d.path().to_path_buf());
+    let anchor = l.file_node(&dep);
+    assert_eq!(l.graph.node(anchor).map(|n| n.format), Some(Format::Script));
+    assert_eq!(l.resolve(&name(&main), "./dep.js"), Ok(name(&dep)));
+    assert_eq!(l.graph.id_of(&name(&dep)), Some(anchor));
+    assert_eq!(l.graph.node(anchor).map(|n| n.format), Some(Format::Detect));
+    // A referrer script keeps its format: no import names it.
+    let main_id = l.graph.id_of(&name(&main)).expect("main is a node");
+    assert_eq!(
+        l.graph.node(main_id).map(|n| n.format),
+        Some(Format::Script)
+    );
+}

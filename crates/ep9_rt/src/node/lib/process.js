@@ -153,8 +153,8 @@
   };
 
   process.exit = function exit(code) {
-    const v = exitCodeOf(code);
-    if (v !== undefined) n.setExitCode(v);
+    // node sets exitCode when there is an argument: exit(undefined) and exit(null) clear it.
+    if (arguments.length !== 0) process.exitCode = code;
     if (n.startExit()) process.emit('exit', n.getExitCode() ?? 0);
     n.reallyExit(n.getExitCode() ?? 0);
   };
@@ -162,14 +162,12 @@
   const hooks = {
     // An uncaught error (origin 'uncaughtException') or a rejection (origin
     // 'unhandledRejection'): true if an 'uncaughtException' listener took it. Else the 'exit'
-    // event runs with code 1, as node's fatal path does before it prints the error.
+    // event runs with code 1, as node's fatal path does before it prints the error. The
+    // monitor runs first, so a monitor that removes the last listener leaves the error
+    // uncaught (node 24: the result of emit('uncaughtException') decides).
     fatal(err, origin) {
-      if (process.listenerCount('uncaughtException') > 0) {
-        process.emit('uncaughtExceptionMonitor', err, origin);
-        process.emit('uncaughtException', err, origin);
-        return true;
-      }
       process.emit('uncaughtExceptionMonitor', err, origin);
+      if (process.emit('uncaughtException', err, origin)) return true;
       try {
         if (n.startExit()) {
           n.setExitCode(1);

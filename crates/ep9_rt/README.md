@@ -97,6 +97,11 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   (`node --require tests/node_driver.cjs <file>`; the preload adds `print` and `gc` only). A
   CommonJS or `-e` entry that throws runs no drain (node's form); a `--script` entry still runs
   one (the ep9 CLI form).
+- `node:fs` (sync): a relative path is relative to `process.cwd()` (`RuntimeOptions::cwd`); a
+  write takes node's flag strings (an `x` flag throws `EEXIST` if the file is there), `mode`
+  (unix), the `utf8`, `latin1` and `ascii` encodings and the bytes of any TypedArray or
+  DataView; `recursive` and `force` must be booleans. Another encoding name (`hex`, `base64`:
+  `node:buffer`, stage 4) throws `ERR_INVALID_ARG_VALUE`.
 - Not yet: the `Timeout` object (a timer is an int32 id), `node:util`, `node:buffer` (a read
   with no encoding gives a `Uint8Array`), `path.win32`, rejections to an `uncaughtException`
   or `unhandledRejection` listener (the VM gives the host the report text only), the

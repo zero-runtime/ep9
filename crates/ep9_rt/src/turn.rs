@@ -266,7 +266,10 @@ impl<'a> VmHost<'a> {
     /// ToString can queue jobs, so one more drain runs first (its error is dropped), inside the
     /// same host form. An `unhandledRejection` or `uncaughtException` listener does not see
     /// them yet: the VM gives the host the report text, not the reason (a VM hook can add it).
-    /// An `exit` listener that throws here ends the event; node drops its error too.
+    /// An `exit` listener that throws here ends the event; node drops its error too. No drain
+    /// runs after the event: a job or a tick that an `exit` listener queues does not run, as in
+    /// node (M: node 24.22.1, a job that sets `process.exitCode = 9` in an `exit` listener after
+    /// `Promise.reject(...)` does not run; the status is 1).
     fn after_drain(&mut self, node: bool) -> Turn {
         let rejections: Vec<Exception> = self.iso.take_unhandled_rejections();
         let Some(first) = rejections.first() else {
@@ -274,7 +277,7 @@ impl<'a> VmHost<'a> {
         };
         let _ = self.in_host(|_, _| Ok(()));
         let shared = Rc::clone(&self.shared);
-        let r = self.in_host(|cx, k| {
+        let r = self.host_with(false, false, &Cell::new(false), |cx, k| {
             if process::made(cx, k)? && !shared.exit.exit_emitted.get() {
                 shared.exit.exit_code.set(Some(1));
                 process::exit_event(cx, k, 1)?;

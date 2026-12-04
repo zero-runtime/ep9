@@ -332,6 +332,100 @@ fn a_relative_cwd_applies_once() {
     assert_eq!(with_decoy, (0, "dep\n".to_string()));
 }
 
+/// A relative `node:fs` path is relative to `process.cwd()` (`RuntimeOptions::cwd`), as
+/// `path.resolve` is, not to the host's current directory; an error shows the path as given
+/// (Codex rt-s3 F3: the file went to the host's current directory).
+#[test]
+fn fs_relative_paths_use_the_runtime_cwd() {
+    let d = Dir::new("fs-cwd");
+    let name = format!("ep9-rt-fs-cwd-{}.txt", std::process::id());
+    let code = format!(
+        r#"const fs = require('fs');
+const n = '{name}';
+fs.writeFileSync(n, 'a');
+fs.appendFileSync(n, 'b');
+print(fs.existsSync(n), fs.readFileSync(n, 'utf8'), fs.statSync(n).isFile());
+const first = fs.mkdirSync('sub/deeper', {{ recursive: true }});
+print(first.endsWith('sub'), fs.readdirSync('sub').join());
+print(fs.readdirSync('.').includes(n));
+try {{
+  fs.readFileSync('missing.txt');
+}} catch (e) {{
+  print(e.code, e.path, e.message);
+}}
+fs.rmSync('sub', {{ recursive: true }});
+print(fs.existsSync('sub'));
+"#
+    );
+    let main = d.file("main.cjs", code.as_bytes());
+    let host = std::env::current_dir().unwrap().join(&name);
+    let _ = std::fs::remove_file(&host);
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let status = ep9_rt::run(RuntimeOptions {
+        entry: Entry::File(main),
+        cwd: Some(d.0.clone()),
+        stdio: Stdio::Capture(Arc::clone(&buf)),
+        clock: ClockKind::Test,
+        ..RuntimeOptions::default()
+    });
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    let in_host = host.exists();
+    let _ = std::fs::remove_file(&host);
+    assert!(
+        !in_host,
+        "a file was written to the host's current directory"
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.0.join(&name)).ok().as_deref(),
+        Some("ab")
+    );
+    assert_eq!(
+        (status, out.as_str()),
+        (
+            0,
+            "true ab true\ntrue deeper\ntrue\nENOENT missing.txt ENOENT: no such file or directory, open 'missing.txt'\nfalse\n"
+        )
+    );
+}
+
+/// A write in an encoding that ep9 does not have yet (hex, base64, utf16le: `node:buffer`,
+/// stage 4) throws `ERR_INVALID_ARG_VALUE` before the open: no file, no bytes in another
+/// encoding (node 24 writes the decoded bytes; ep9 is loud until stage 4).
+#[test]
+fn fs_a_write_in_a_stage_4_encoding_throws() {
+    let d = Dir::new("fs-enc");
+    let main = d.file(
+        "main.cjs",
+        br#"const fs = require('fs');
+for (const enc of ['hex', 'base64', 'utf16le']) {
+  try {
+    fs.writeFileSync('out.bin', 'ff', enc);
+    print(enc, 'no throw');
+  } catch (e) {
+    print(enc, e.code, e.name);
+  }
+}
+print(fs.existsSync('out.bin'));
+"#,
+    );
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let status = ep9_rt::run(RuntimeOptions {
+        entry: Entry::File(main),
+        cwd: Some(d.0.clone()),
+        stdio: Stdio::Capture(Arc::clone(&buf)),
+        clock: ClockKind::Test,
+        ..RuntimeOptions::default()
+    });
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        (status, out.as_str()),
+        (
+            0,
+            "hex ERR_INVALID_ARG_VALUE TypeError\nbase64 ERR_INVALID_ARG_VALUE TypeError\nutf16le ERR_INVALID_ARG_VALUE TypeError\nfalse\n"
+        )
+    );
+}
+
 // ---- stage 2: the CommonJS loader (T2.x; lane L5 design 7.3) -------------------------------
 
 /// A `.js` entry with no package.json is CommonJS (rule R4): its module is `require.main` with

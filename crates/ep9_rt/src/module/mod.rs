@@ -191,6 +191,17 @@ impl Loader {
             }
         };
         let to = self.graph.intern(&name, path, format);
+        // A `Script` node with a file is only a referrer or a `createRequire` anchor, never a
+        // loaded module (the resolver gives no `Script`): the resolved format replaces it, so
+        // an `import` of the anchor's file keeps node's rules (rule R4, the syntax detection).
+        if format != Format::Script
+            && self
+                .graph
+                .node(to)
+                .is_some_and(|n| n.format == Format::Script)
+        {
+            self.graph.set_format(to, format);
+        }
         self.graph.add_edge(from, specifier, kind, to);
         Ok(to)
     }
