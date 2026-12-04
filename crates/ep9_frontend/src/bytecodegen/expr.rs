@@ -1384,14 +1384,19 @@ impl<'a, 's> FnGen<'a, 's> {
         Ok(())
     }
 
+    /// A call `eval(...)` that may be a direct eval. With a spread argument (M3C-2) all the
+    /// arguments go into one array (`arguments_array`), the source text for
+    /// ResolvePossiblyDirectEval is its element 0 (a keyed load, as V8 does), and the call
+    /// is CallWithSpread with an undefined receiver (or the `with` base of a Dynamic `eval`).
     fn eval_call(&mut self, c: &'a CallExpression<'a>) -> Gen {
         let (any_spread, _) = Self::spread_kind(&c.arguments);
-        if any_spread {
-            return self.unsupported("direct eval with spread arguments", c.span);
-        }
         let m = self.mark();
         let callee = self.temp();
-        let n = c.arguments.len() as u32;
+        let n = if any_spread {
+            1
+        } else {
+            c.arguments.len() as u32
+        };
         // A Dynamic `eval` (inside `with` or a sloppy-eval scope) is loaded with its receiver
         // (LoadLookupSlotForCall, M2-P2-L5-OPEN): a `with` object's own `eval` that is not
         // %eval% is then called as a method of that object (§13.3.6.1 step 4, WithBaseObject).
@@ -1413,16 +1418,34 @@ impl<'a, 's> FnGen<'a, 's> {
                 let list = self.dynamic_callee(&c.callee, id, callee, n)?;
                 (list.expect("dynamic_callee gives a receiver list"), 1)
             }
+            None if any_spread => {
+                self.expr(&c.callee)?;
+                self.b.star(callee);
+                // CallWithSpread takes the receiver first.
+                let list = self.temps(1 + n);
+                self.b.lda_undefined().star(list.get(0));
+                (list, 1)
+            }
             None => {
                 self.expr(&c.callee)?;
                 self.b.star(callee);
                 (self.temps(n), 0)
             }
         };
-        self.arguments_into(&c.arguments, list, first)?;
+        if any_spread {
+            self.arguments_array(&c.arguments, call_position(c))?;
+            self.b.star(list.get(first));
+        } else {
+            self.arguments_into(&c.arguments, list, first)?;
+        }
         let resolve = self.temps(5);
         self.b.mov(callee, resolve.get(0));
-        if n > 0 {
+        if any_spread {
+            let s = self.slot(FeedbackSlotKind::LoadKeyed);
+            self.b.lda_zero();
+            self.b.get_keyed_property(list.get(first), s);
+            self.b.star(resolve.get(1));
+        } else if n > 0 {
             self.b.mov(list.get(first), resolve.get(1));
         } else {
             self.b.lda_undefined().star(resolve.get(1));
@@ -1434,7 +1457,7 @@ impl<'a, 's> FnGen<'a, 's> {
         self.expr_pos(c.span.start);
         self.runtime(RuntimeId::ResolvePossiblyDirectEval, resolve);
         self.b.star(callee);
-        self.emit_call(callee, list, first == 1, false);
+        self.emit_call(callee, list, first == 1, any_spread);
         self.release(m);
         Ok(())
     }

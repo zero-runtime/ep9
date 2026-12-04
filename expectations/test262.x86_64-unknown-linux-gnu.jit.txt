@@ -170,10 +170,6 @@ test/built-ins/Uint8Array/prototype/setFromHex/throws-when-target-is-backed-by-i
 test/intl402/DateTimeFormat/prototype/formatRange/en-US.js
 test/intl402/DateTimeFormat/prototype/formatRangeToParts/en-US.js
 test/language/expressions/assignment/fn-name-lhs-cover.js
-test/language/expressions/call/eval-spread-empty-leading.js
-test/language/expressions/call/eval-spread-empty-trailing.js
-test/language/expressions/call/eval-spread-empty.js
-test/language/expressions/call/eval-spread.js
 test/language/expressions/call/tco-call-args.js
 test/language/expressions/call/tco-member-args.js
 test/language/expressions/call/tco-non-eval-function-dynamic.js

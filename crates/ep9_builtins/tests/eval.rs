@@ -367,6 +367,32 @@ print(viaEval() === viaEval, viaEval2() === viaEval2, outer() === outer);"#
     );
 }
 
+/// Direct eval with spread arguments (M3C-2; test262 `language/expressions/call/eval-spread*.js`):
+/// the first value of the argument list is the source text, the call is still a direct eval
+/// (it sees the caller's scope), an empty list gives undefined, and a `with` object's own
+/// `eval` gets the object as `this`. node v26.14.0 prints the same lines.
+#[test]
+fn direct_eval_with_spread_arguments() {
+    assert_eq!(
+        run_both(
+            r#"var x = 'global';
+function f() { var x = 'local'; eval(...['x = 1;', 'ignored']); return x; }
+function g() { var x = 'local'; var it = { [Symbol.iterator]() { return [][Symbol.iterator](); } }; return [eval(...it), x].join(); }
+function h() { var x = 'local'; return eval('x', ...[]) + eval(...['x']) + eval(...[], 'x'); }
+print(f(), g(), h(), x, eval(...[]), eval(...[5]));
+var o = { eval: function () { 'use strict'; return this === o && arguments.length; } };
+with (o) { print(eval(...['a', 'b'])); }
+function s() { 'use strict'; eval(...['var y = 1']); return typeof y; }
+print(s());"#
+        ),
+        lines(&[
+            "1 ,local locallocallocal global undefined 5",
+            "2",
+            "undefined"
+        ])
+    );
+}
+
 /// The Function constructor and %GeneratorFunction% (CreateDynamicFunction): the closure is
 /// over the global environment, its [[Prototype]] comes from new.target, and parameters are
 /// joined with ",".
