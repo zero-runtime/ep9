@@ -12,6 +12,16 @@
 //! `toDateString` and `toUTCString` (`parse_legacy`): it adds the round trip of a negative
 //! year ("Fri Jan 01 -0001"), which V8 gives as NaN (§21.4.3.2 asks for the round trip).
 //!
+//! Two changes from V8 (the spec wins over node's values here):
+//! - A weekday name and then a 4-digit year 0-99 ("00YY") as the 3rd word after it (the
+//!   text of `toString`, `toDateString` and `toUTCString` for such a year): `parse_legacy`
+//!   reads it first, so "Thu, 01 Jan 0099 00:00:00 GMT" is the year 99 (§21.4.3.2 round
+//!   trip). V8 gives 1999. Without a weekday ("May 1 99", "Jan 01 0099"), or when
+//!   `parse_legacy` does not take the string, V8's 2-digit year rule stays.
+//! - An ES5 date with the year "-000000" ("-000000-01-01", "-000000-01") is NaN
+//!   (§21.4.1.32.1: -000000 is not a valid year). V8 goes on with the legacy loop and
+//!   gives 2001-01-01 (local time).
+//!
 //! ```text
 //! V8 (UTF-16 units; a unit 0 ends the input, as in V8)
 //!   ES5     [±YY]YYYY [-MM [-DD]] [THH:mm [:ss [.s+]] [Z | ±HH:mm | ±HHmm]]
@@ -43,8 +53,31 @@ pub enum Parsed {
 
 /// Parses `s`: `None` if neither V8's parser nor the legacy forms take it.
 pub fn parse(s: &str) -> Option<Parsed> {
+    // §21.4.3.2: Date.parse(x.toString()) and Date.parse(x.toUTCString()) give x. For a year
+    // 0-99 these forms write "00YY"; V8's 2-digit year rule (99 -> 1999) must not apply.
+    if is_formatted_low_year(s)
+        && let Some(p) = parse_legacy(s)
+    {
+        return Some(p);
+    }
     let units: Vec<u16> = s.encode_utf16().collect();
     parse_v8(&units).or_else(|| parse_legacy(s))
+}
+
+/// A weekday name (an optional ',' after it) and a 4-digit year 0-99 ("00YY") as the 3rd
+/// word after it: "Www, DD Mmm 00YY ..." or "Www Mmm DD 00YY ..." (the forms of format.rs).
+fn is_formatted_low_year(s: &str) -> bool {
+    use super::format::DAY_NAMES;
+    let mut words = s.split(' ').filter(|w| !w.is_empty());
+    let Some(day) = words.next() else {
+        return false;
+    };
+    if name_index(&DAY_NAMES, day.strip_suffix(',').unwrap_or(day)).is_none() {
+        return false;
+    }
+    matches!(words.nth(2), Some(y) if y.len() == 4
+        && y.starts_with("00")
+        && y.bytes().all(|c| c.is_ascii_digit()))
 }
 
 // ---- V8's date parser ---------------------------------------------------------------------
@@ -500,7 +533,9 @@ fn parse_es5(sc: &mut Scanner<'_>, day: &mut Day, time: &mut Time, tz: &mut Zone
         }
         let year = sc.next().number();
         if sign < 0 && year == 0 {
-            return sign_tok;
+            // §21.4.1.32.1: -000000 is not a valid year, so the string is NaN. V8 returns the
+            // sign token here and its legacy loop reads "-000000-01-01" as 2001-01-01.
+            return Tok::Invalid;
         }
         day.add(sign * year);
     } else if sc.peek().is_fixed_number(4) {
@@ -931,6 +966,10 @@ mod tests {
         for bad in [
             "-000000-03-31T00:45Z",
             "-000000-03-31T01:45",
+            // §21.4.1.32.1 (node gives 2001-01-01 for the first two, a V8 quirk).
+            "-000000-01-01",
+            "-000000-01",
+            "-000000",
             "2021-13-01",
             "2021-00-01",
             "2021-01-00",
@@ -945,6 +984,9 @@ mod tests {
         ] {
             assert_eq!(parse(bad), None, "{bad}");
         }
+        // +000000 is the year 0; -000001 is a year (node's values).
+        assert_eq!(utc("+000000-01-01"), Some(-62_167_219_200_000.0));
+        assert_eq!(utc("-000001-01-01"), Some(-62_198_755_200_000.0));
         // Not the ES5 form: V8's legacy loop reads them (node's values).
         assert_eq!(parse("2021-1-01"), Some(Parsed::Local(1_609_459_200_000.0)));
         assert_eq!(parse("202"), Some(Parsed::Local(-55_792_713_600_000.0)));
@@ -978,6 +1020,47 @@ mod tests {
         }
         assert_eq!(utc(&iso_string(1.6e12)), Some(1.6e12));
         assert_eq!(utc("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0.0));
+        // A year 0-99 ("00YY" in these forms) keeps its value (§21.4.3.2; node gives 19YY or
+        // 20YY, V8's 2-digit year rule).
+        for y in [0.0, 49.0, 50.0, 99.0] {
+            let day = make_day(y, 5.0, 15.0);
+            let t = make_date(day, make_time(12.0, 34.0, 56.0, 0.0));
+            assert_eq!(utc(&utc_string(t)), Some(t), "{}", utc_string(t));
+            for o in [0.0, 19_800_000.0, -18_000_000.0] {
+                let local = t + o;
+                let s = format!(
+                    "{} {}{}",
+                    date_string(local),
+                    time_string(local),
+                    time_zone_string(o)
+                );
+                assert_eq!(utc(&s), Some(t), "{s}");
+                let s = format!("{s} (Some Zone)");
+                assert_eq!(utc(&s), Some(t), "{s}");
+            }
+            let d = date_string(t);
+            assert_eq!(parse(&d), Some(Parsed::Local(make_date(day, 0.0))), "{d}");
+        }
+        assert_eq!(
+            utc("Thu, 01 Jan 0099 00:00:00 GMT"),
+            Some(make_date(make_day(99.0, 0.0, 1.0), 0.0))
+        );
+        assert_eq!(
+            utc("Thu Jan 01 0000 00:00:00 GMT+0000"),
+            Some(make_date(make_day(0.0, 0.0, 1.0), 0.0))
+        );
+        // V8's 2-digit year rule stays (node's values): no weekday, a 1- or 2-digit year, or
+        // a string that parse_legacy does not take.
+        let local = |s: &str| match parse(s) {
+            Some(Parsed::Local(t)) => t,
+            other => panic!("{s}: {other:?}"),
+        };
+        assert_eq!(local("May 1 99"), 925_516_800_000.0);
+        assert_eq!(local("may 1 0099"), 925_516_800_000.0);
+        assert_eq!(local("Jan 01 0099"), 915_148_800_000.0);
+        assert_eq!(utc("Thu, 01 Jan 99 00:00:00 GMT"), Some(915_148_800_000.0));
+        assert_eq!(utc("Tue, oct 31 0082 7:: UTC+1"), Some(404_892_000_000.0));
+        assert_eq!(local("Mon June 09 0097 14:29:7"), 865_866_547_000.0);
         assert_eq!(utc("Thu Jan 01 1970 07:30:00 GMT+0730"), Some(0.0));
         assert_eq!(parse("Jan 01 2011 24:30"), None);
         assert_eq!(parse("Jan 01 2011 24:00:01"), None);
