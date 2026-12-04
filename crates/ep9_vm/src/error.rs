@@ -16,10 +16,10 @@
 use ep9_value::Throw;
 
 use crate::conv::Res;
-use crate::frame::{CONSTRUCT_BIT, HEADER, UNDEFINED, int32_of, native_ptr, slot};
+use crate::frame::{CONSTRUCT_BIT, HEADER, int32_of, native_ptr, slot};
 use crate::interp::{Cx, EXIT_STUB};
 use crate::object::{self, attr, is_error, is_string, own_define};
-use crate::runtime::{Atom, ErrorKind, Root, Runtime, Site};
+use crate::runtime::{Atom, ErrorKind, Runtime, Site};
 use crate::unit::FunctionInfo;
 
 /// A read-only view of one VM frame.
@@ -149,7 +149,7 @@ pub(crate) fn error_header(cx: &mut Cx, e: u64) -> String {
     }
 }
 
-/// Captures the VM stack text of the new error `e` (form S: [`store_stack_text`]) and its site.
+/// Captures the VM stack into the `stack` property of the new error `e` and records its site.
 pub(crate) fn install_stack(cx: &mut Cx, e: u64) {
     let rt = cx.rt();
     let (mut lines, mut first) = (String::new(), None);
@@ -161,7 +161,7 @@ pub(crate) fn install_stack(cx: &mut Cx, e: u64) {
         object::set_error_site(rt, e, site.unit, site.offset);
     }
     let s = message_string(rt, &(error_header(cx, e) + &lines));
-    store_stack_text(rt, e, s);
+    own_define(rt, e, rt.atom(Atom::Stack), s, attr::HIDDEN);
 }
 
 /// The text V8 gives a message that cannot be made (node v24.22.1: `undefined[s]` with `s` of
@@ -297,9 +297,9 @@ pub(crate) fn stack_overflow<T>(cx: &mut Cx) -> Res<T> {
 pub(crate) fn describe_exception(rt: &Runtime, exc: u64) -> (Option<Site>, Option<String>) {
     if is_error(exc) {
         let site = object::error_site(exc).map(|(unit, offset)| Site { unit, offset });
-        // The report's stack text: an own `stack` string (a set or a define by JS), else the
-        // text of form S.
-        let stack = report_stack_text(rt, exc);
+        let stack = object::own_get(exc, rt.atom(Atom::Stack))
+            .filter(|(v, _)| is_string(*v))
+            .map(|(v, _)| crate::string::to_rust_string(v));
         (site, stack)
     } else {
         (rt.shared.throw_site.get(), None)
@@ -368,56 +368,6 @@ impl FrameRef {
     pub fn callee(self) -> u64 {
         self.word(slot::CALLEE)
     }
-}
-
-// ---- form S of `Error.prototype.stack` (M3C-2; was form H of M6-ORCH-296) --------------------
-//
-// A new error has no own `stack` property. `install_stack` stores its stack text under a
-// VM-internal private name ([`stack_key`]), so a read of `e.stack` reaches the
-// `Error.prototype.stack` getter, which gives this text (`natives::error_stack_get`). No JS
-// code can name the key, and `[[OwnPropertyKeys]]` never lists a private name. The embedder
-// report (`describe_exception`) takes an own `stack` string first (a set or a define by JS),
-// else this text.
-
-/// The key of an error's stack text: the isolate-wide VM-internal private name
-/// `Root::RealmKey`. On a global object that name holds the REALM record; on an error object
-/// it holds a string. `realm::of_global` takes only a REALM value, so the two uses never mix,
-/// and no root or slot is added. Undefined before the first `realm::init`: then an error gets
-/// no stored text.
-fn stack_key(rt: &Runtime) -> u64 {
-    rt.root(Root::RealmKey)
-}
-
-/// Stores the stack text `s` on the new error `e` (attributes 0; `e` is extensible). Not a
-/// GC point when the key is undefined, else a GC point (a new shape or table): `e` and `s`
-/// live in Rust locals (CSS).
-fn store_stack_text(rt: &Runtime, e: u64, s: u64) {
-    let key = stack_key(rt);
-    if key != UNDEFINED {
-        own_define(rt, e, key, s, 0);
-    }
-}
-
-/// The stack text of the embedder report of the error `e`: an own `stack` string, else
-/// [`stack_text`]. Not a GC point.
-fn report_stack_text(rt: &Runtime, e: u64) -> Option<String> {
-    object::own_get(e, rt.atom(Atom::Stack))
-        .map(|(v, _)| v)
-        .filter(|&v| is_string(v))
-        .or_else(|| stack_text(rt, e))
-        .map(crate::string::to_rust_string)
-}
-
-/// The stack text that `install_stack` stored on the error `e`, if any (a string). Not a GC
-/// point.
-pub(crate) fn stack_text(rt: &Runtime, e: u64) -> Option<u64> {
-    let key = stack_key(rt);
-    if key == UNDEFINED {
-        return None;
-    }
-    object::own_get(e, key)
-        .map(|(v, _)| v)
-        .filter(|&v| is_string(v))
 }
 
 #[cfg(test)]

@@ -64,19 +64,17 @@ fn error_constructors_install_the_cause() {
     );
 }
 
-/// `Error.prototype.stack` (error-stack-accessor, Stage 3), form S (M3C-2; was form H of
-/// M6-ORCH-296): the accessor {e: false, c: true} with "get stack" (length 0) and "set stack"
-/// (length 1), not constructors; the getter gives a string for every object with
-/// `[[ErrorData]]` (also AggregateError, SuppressedError, a subclass, a foreign new.target)
-/// and undefined for any other object (a Proxy of an error too), a TypeError for a
-/// primitive; it reads no own `stack`. The setter takes only a string, throws on
-/// %Error.prototype% and runs SetterThatIgnoresPrototypeProperties (CreateDataPropertyOrThrow,
-/// or Set, with the traps of a Proxy). A new error has no own `stack` (form S): its stack text
-/// is internal, so a read of `e.stack` runs the getter and a set makes an own enumerable data
-/// property. node v26.13.0 has no `Error.prototype.stack` (an own accessor on each instance
-/// instead), so these lines come from the proposal steps, not from node. On form H line 4 was
-/// `2 TypeError: boom true` (the getter made only the header and the site line; now it gives
-/// the stored stack), line 7 was `undefined true false` and line 13 had `"enumerable":false`.
+/// `Error.prototype.stack` (error-stack-accessor, Stage 3), form H (M6-ORCH-296): the
+/// accessor {e: false, c: true} with "get stack" (length 0) and "set stack" (length 1), not
+/// constructors; the getter gives a string for every object with `[[ErrorData]]` (also
+/// AggregateError, SuppressedError, a subclass, a foreign new.target) and undefined for any
+/// other object (a Proxy of an error too), a TypeError for a primitive; it reads no own
+/// `stack`. The setter takes only a string, throws on %Error.prototype% and runs
+/// SetterThatIgnoresPrototypeProperties (CreateDataPropertyOrThrow, or Set, with the traps of
+/// a Proxy). Each new error still has its own non-enumerable `stack` (form H). node v26.13.0
+/// has no `Error.prototype.stack` (an own accessor on each instance instead), so these lines
+/// come from the proposal steps, not from node. On the old code the first line throws (no
+/// accessor).
 #[test]
 fn error_prototype_stack_is_an_accessor() {
     assert_eq!(
@@ -91,10 +89,10 @@ fn error_prototype_stack_is_an_accessor() {
             print(errs.map(function (e) { return typeof get.call(e); }).join());
             var e = (function thrower() { return new TypeError('boom'); })();
             var lines = get.call(e).split('\n');
-            print(lines.length, lines[0], lines[1].indexOf('    at thrower (test.js:') === 0, lines[2].indexOf('    at test.js:') === 0);
+            print(lines.length, lines[0], lines[1].indexOf('    at test.js:') === 0);
             print([{}, [], function () {}, /r/, new Date(0), Object.create(Error.prototype), Error.prototype, TypeError.prototype, new Proxy(new Error('p'), {})].map(function (o) { return get.call(o); }).join());
             print([undefined, null, true, 1, '', Symbol(), 1n].map(function (v) { return t(function () { return get.call(v); }); }).join());
-            print(Error.prototype.stack, Object.hasOwn(e, 'stack'), Object.getOwnPropertyDescriptor(e, 'stack'), e.stack === get.call(e), Object.getOwnPropertyNames(e).join(), JSON.stringify(e));
+            print(Error.prototype.stack, Object.hasOwn(e, 'stack'), Object.getOwnPropertyDescriptor(e, 'stack').enumerable);
             Object.defineProperty(e, 'stack', { value: 'X', configurable: true, writable: true });
             print(e.stack, get.call(e) !== 'X', delete e.stack, typeof e.stack, e.stack === get.call(e));
             print([undefined, null, 1, {}, new String('s'), Symbol()].map(function (v) { return t(function () { return set.call(e, v); }); }).join());
@@ -118,16 +116,16 @@ fn error_prototype_stack_is_an_accessor() {
             "function function false true get stack 0 set stack 1",
             "THROW TypeError THROW TypeError false",
             "string,string,string,string,string,string,string",
-            "3 TypeError: boom true true",
+            "2 TypeError: boom true",
             ",,,,,,,,",
             "THROW TypeError,THROW TypeError,THROW TypeError,THROW TypeError,THROW TypeError,THROW TypeError,THROW TypeError",
-            "undefined false undefined true message {}",
+            "undefined true false",
             "X true true string true",
             "THROW TypeError,THROW TypeError,THROW TypeError,THROW TypeError,THROW TypeError,THROW TypeError",
             "THROW TypeError,THROW TypeError,THROW TypeError,THROW TypeError",
             "THROW TypeError THROW TypeError THROW TypeError function",
             "undefined {\"value\":\"v\",\"writable\":true,\"enumerable\":true,\"configurable\":true}",
-            "undefined {\"value\":\"w\",\"writable\":true,\"enumerable\":true,\"configurable\":true}",
+            "undefined {\"value\":\"w\",\"writable\":true,\"enumerable\":false,\"configurable\":true}",
             "THROW TypeError o",
             "THROW TypeError false",
             "undefined z",
