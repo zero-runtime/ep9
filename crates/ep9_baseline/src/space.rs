@@ -14,8 +14,8 @@
 //! - **Write once (R4).** Each step takes its value by move, and no API hands out a write view
 //!   of bytes after `write`. A write into published code faults (the child test of
 //!   `tests/space.rs`).
-//! - **The D6 order.** Write, close, unwind, registry, profiler (I2b: the sink writes the perf
-//!   map and jitdump records with `ep9_platform::perf`), slot last. The type of each step has only the next step, so no order but this one
+//! - **The D6 order.** Write, close, unwind, registry, profiler (I2b: `ep9_platform::perf`),
+//!   slot last. The type of each step has only the next step, so no order but this one
 //!   builds. With `MapJit`, no window of this thread is open when `Published` exists, so the
 //!   code can run (the `ep9_platform::jit` module doc).
 //! - **W^X per host.** `MapJit` only where the host has per-thread `MAP_JIT` W^X. A macOS VM
@@ -121,9 +121,8 @@ pub trait PublishSink {
     /// kind byte ([`KIND_BASELINE`]). An error stops the publish before the slot write.
     fn registry(&mut self, code: Range<usize>, kind: u8) -> io::Result<()>;
 
-    /// Writes the profiler records (jitdump and perf map, H24; I2b). The default writes none.
-    /// The writers are `ep9_platform::perf::{PerfMap, JitDumpFile}`; the switch that turns
-    /// them on belongs to the caller (H24-Q2).
+    /// Writes the profiler records (jitdump and perf map, H24; I2b). The default writes none;
+    /// the writers are in `ep9_platform::perf`, and the caller owns the switch (H24-Q2).
     fn profiler(&mut self, code: Range<usize>, name: &str) -> io::Result<()> {
         let _ = (code, name);
         Ok(())
