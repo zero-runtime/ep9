@@ -26,8 +26,9 @@ confidence-threshold = 0.93
 ignore = true
 
 # foldhash (Zlib, a permissive licence) is in the crates/ep9_rt graph only: oxc_resolver brings it
-# through serde_json and halfbrown (lane L5 stage 2; the dep-guards job checks that graph with
-# this file too). The exception names the one crate; the root graph does not have it.
+# through serde_json and halfbrown (lane L5 stage 2, VC-RT-5: the dep-guards job runs cargo deny
+# on that graph with this file too, on the line of the root run, so no cited line of ci.yml
+# moves). The exception names the one crate; the root graph does not have it.
 [[licenses.exceptions]]
 allow = ["Zlib"]
 crate = "foldhash"
