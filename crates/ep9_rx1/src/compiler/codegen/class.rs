@@ -356,7 +356,7 @@ fn emit_use_lookup_table(
 }
 
 /// V8 `CutOutRange`: one test for the range at `cut_index`, then the range is merged into
-/// its neighbours (the parity of the labels stays).
+/// its neighbours (each border keeps its even or odd place).
 fn cut_out_range(
     masm: &mut dyn MacroAssembler,
     ranges: &mut [u32],
