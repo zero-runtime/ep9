@@ -250,9 +250,9 @@ pub struct Isolate {
     pub(crate) rt: Box<Runtime>,
 }
 
-/// Native stack kept free below the lowest JS entry or host call (debug frames are big).
+/// Native stack kept free below the lowest JS entry or host call (`margin_for`, file end).
 fn native_margin(stack_size: usize) -> usize {
-    (stack_size / 4).clamp(128 << 10, 1 << 20)
+    margin_for(stack_size, cfg!(debug_assertions))
 }
 
 impl Isolate {
@@ -1192,5 +1192,37 @@ impl Isolate {
         };
         self.rt.jobs.agent().block(max, stop);
         stop()
+    }
+}
+
+/// The native stack that [`Isolate::new_with`] keeps free below the lowest JS entry or host
+/// call of a thread whose stack is `stack_size` bytes (H23 Facts "Native stack margin"):
+/// `stack_size / 4`, clamped to 128 KiB..1 MiB. A debug build (`debug`) with a stack of 1 MiB
+/// or more keeps at least 512 KiB.
+///
+/// ```text
+/// stack size      512 KiB   1 MiB    1.25 MiB  2 MiB    >= 4 MiB
+/// release         128       256      320       512      1024 KiB
+/// debug           128       512      512       512      1024 KiB
+/// ```
+///
+/// Why the debug floor: a debug build dispatches with the match loop (`Dispatch::Match`), and
+/// each nested run (a host function that calls JS: `apply` of an array-like, `call.call`, a
+/// Proxy `apply` trap, a getter) starts with one match-loop frame of about 245 KiB on aarch64
+/// (63 MiB / 263 levels of `call.call`), more on Windows x64. That frame takes its stack
+/// before the next native check runs, so it can lie wholly below the limit, and the RangeError
+/// path needs room below it too. Windows also counts its guard page and the 20 KiB
+/// `SetThreadStackGuarantee` area inside the stack bounds. With 256 KiB at 1 MiB, a debug
+/// re-entry level overflowed the stack (0xC00000FD on Windows x64) in place of the RangeError.
+/// A release level is about 1 KiB, so release keeps `stack_size / 4`. Below 1 MiB the floor
+/// would take half or more of the stack, so a small debug thread keeps 128 KiB: the native
+/// check of a host call from the base run must still pass there
+/// (`tests::interp::js_calls_do_not_recurse_in_rust`, 512 KiB).
+pub(crate) fn margin_for(stack_size: usize, debug: bool) -> usize {
+    let margin = (stack_size / 4).clamp(128 << 10, 1 << 20);
+    if debug && stack_size >= 1 << 20 {
+        margin.max(512 << 10)
+    } else {
+        margin
     }
 }

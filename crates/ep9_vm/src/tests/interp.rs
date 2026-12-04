@@ -214,6 +214,32 @@ fn scaled_steps_fit_a_small_stack() {
     );
 }
 
+/// The native stack margin of both builds (H23 Facts "Native stack margin"): `stack_size / 4`
+/// in 128 KiB..1 MiB, and in a debug build at least 512 KiB from a 1 MiB stack up (one debug
+/// re-entry level, a match-loop frame, must fit below the limit). Checked for both builds in
+/// either build, because `margin_for` takes the build as an argument.
+#[test]
+fn native_margin_keeps_a_debug_reentry_level() {
+    use crate::isolate::margin_for;
+    const K: usize = 1 << 10;
+    //   stack       release    debug
+    let rows = [
+        (256 * K, 128 * K, 128 * K),
+        (512 * K, 128 * K, 128 * K),
+        (1024 * K - 4, 256 * K - 1, 256 * K - 1),
+        (1024 * K, 256 * K, 512 * K),
+        (1280 * K, 320 * K, 512 * K),
+        (2048 * K, 512 * K, 512 * K),
+        (3072 * K, 768 * K, 768 * K),
+        (4096 * K, 1024 * K, 1024 * K),
+        (64 << 20, 1024 * K, 1024 * K),
+    ];
+    for (stack, release, debug) in rows {
+        assert_eq!(margin_for(stack, false), release, "release, stack {stack}");
+        assert_eq!(margin_for(stack, true), debug, "debug, stack {stack}");
+    }
+}
+
 #[test]
 fn wide_and_extra_wide_operands() {
     fn make() -> VerifiedUnit {
