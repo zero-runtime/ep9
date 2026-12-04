@@ -275,7 +275,7 @@ fn exec_target(flag: &str, p: &Path, j: &Json) -> Result<String, String> {
 }
 
 fn run(o: &Options) -> Result<Report, String> {
-    let mut exec = BTreeMap::new();
+    let mut exec: BTreeMap<String, (PathBuf, Json)> = BTreeMap::new();
     for p in &o.exec {
         let (p, j) = read_json(p)?;
         let t = exec_target("--exec", &p, &j)?;
@@ -294,7 +294,7 @@ fn run(o: &Options) -> Result<Report, String> {
         let t = exec_target("--exec-gc", &p, &j)?;
         gc.entry(t).or_default().push((p, j));
     }
-    let mut m2 = BTreeMap::new();
+    let mut m2: BTreeMap<String, (PathBuf, M2Report)> = BTreeMap::new();
     for p in &o.m2_exit {
         let r = m2_report(&read(p)?).map_err(|e| format!("--m2-exit {}: {e}", p.display()))?;
         if !targets().contains(&r.host.as_str()) {
