@@ -17,8 +17,10 @@
 //!
 //! The wrapper is one line of text before the source, so the line numbers of the source stay;
 //! the columns of line 1 move by [`WRAP_HEAD`] (HH-5 gives a true `compileFunction`). A
-//! `require` of an ES module throws `ERR_REQUIRE_ESM` until HH-4 (`require(esm)`); a
-//! `require` of a built-in module throws until stage 3.
+//! `require` of an ES module throws `ERR_REQUIRE_ESM` until HH-4 (`require(esm)`; node 24 loads
+//! it). A `require` of a built-in module gives its exports from `node/mod.rs` (stage 3). A file
+//! of `Format::Detect` (a `.js` file with no `type`) is CommonJS unless node's syntax
+//! detection finds ES module syntax (`detect.rs`).
 //!
 //! Every value that this file reads back from a module object or from `K` is checked: a wrong
 //! type throws a `TypeError`, never a panic (H40 rule 9; the lints below hold that). Only
@@ -38,7 +40,7 @@ use ep9_bytecode::VerifiedUnit;
 use ep9_frontend::{CodegenError, Strictness};
 use ep9_vm::{Args, Cx, ErrorKind, JsObject, JsResult, Local, PropertyDescriptor, Throw};
 
-use super::{Format, ModuleId, ResolveError, builtin};
+use super::{Format, ModuleId, ResolveError, builtin, detect};
 use crate::keep;
 use crate::state::{self, Shared};
 
@@ -190,7 +192,7 @@ fn new_module<'s>(
 
 /// The `require` function of the module `id`, with `require.resolve`, `require.main` (the
 /// module of a CommonJS entry, else undefined) and `require.cache` (`K.cjs`).
-fn make_require<'s>(
+pub(crate) fn make_require<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     id: ModuleId,
@@ -346,33 +348,48 @@ fn load<'s>(
     let Some((name, path, format)) = node else {
         return Err(cx.throw_type_error(&format!("ep9_rt: no module with id {}", id.raw())));
     };
+    if format == Format::Builtin {
+        return crate::node::get(cx, k, &name);
+    }
     if let Some(m) = keep::cjs_get(cx, k, &name)? {
         return cx.get(m, "exports");
     }
     let path = match (format, path) {
-        (Format::Builtin, _) => {
-            return Err(cx.throw_error(
-                ErrorKind::Error,
-                &format!("the built-in module {name} (ep9_rt has node:* modules from stage 3)"),
-            ));
-        }
-        (Format::Esm, _) => {
-            let msg = format!(
-                "require() of ES Module {name} not supported (ep9_rt has require(esm) from hook HH-4; use import())"
-            );
-            return Err(throw_code(cx, ErrorKind::Error, &msg, "ERR_REQUIRE_ESM"));
-        }
+        (Format::Esm, _) => return Err(require_esm(cx, &name)),
         (_, Some(path)) => path,
         (_, None) => {
             return Err(cx.throw_type_error(&format!("ep9_rt: {name} has no file")));
         }
     };
+    // node's syntax detection: compile as CommonJS; a SyntaxError of a text that compiles as a
+    // module makes it an ES module.
+    let mut unit = None;
+    if format == Format::Detect {
+        let source = read_source(cx, &name, &path)?;
+        match compile(&source) {
+            Ok(u) => {
+                rt.loader.borrow_mut().set_format(id, Format::Cjs);
+                unit = Some(u);
+            }
+            Err(e) => {
+                if matches!(
+                    e,
+                    CodegenError::Compile(ep9_frontend::CompileError::Syntax(_))
+                ) && detect::module_ok(&source)
+                {
+                    rt.loader.borrow_mut().set_format(id, Format::Esm);
+                    return Err(require_esm(cx, &name));
+                }
+                return Err(throw_compile(cx, &name, &e));
+            }
+        }
+    }
     let module = new_module(cx, &name, &dir_text(&name), &name)?;
     keep::cjs_set(cx, k, &name, module)?;
     let r = if format == Format::Json {
         load_json(cx, k, module, &name, &path)
     } else {
-        run_body(cx, k, id, module, &name, &path, None)
+        run_body(cx, k, id, module, &name, &path, unit)
     };
     if let Err(t) = r {
         // node drops a module that threw from the cache, so a later require runs it again.
@@ -381,6 +398,14 @@ fn load<'s>(
         return Err(cx.throw(e));
     }
     cx.get(module, "exports")
+}
+
+/// `ERR_REQUIRE_ESM` for the ES module `name` (until HH-4).
+fn require_esm(cx: &mut Cx<'_>, name: &str) -> Throw {
+    let msg = format!(
+        "require() of ES Module {name} not supported (ep9_rt has require(esm) from hook HH-4; use import())"
+    );
+    throw_code(cx, ErrorKind::Error, &msg, "ERR_REQUIRE_ESM")
 }
 
 /// `require(specifier)`.
@@ -425,8 +450,9 @@ fn require_resolve<'s>(
     Ok(cx.new_string(&name)?.into())
 }
 
-/// `K.req(id)`: the `module.exports` of the CommonJS or JSON module `id` (the facade module of
-/// `import`; mod.rs). Any other id is a `TypeError`.
+/// `K.req(id)`: the `module.exports` of the CommonJS or JSON module `id`, or the exports of the
+/// built-in module `id` (the facade modules of `import`; mod.rs). Any other id is a
+/// `TypeError`.
 fn load_by_id<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -438,8 +464,13 @@ fn load_by_id<'s>(
     let id = id_of(args.get(0));
     let format = id.and_then(|id| rt.loader.borrow().module(id).map(|m| m.2));
     match (id, format) {
-        (Some(id), Some(Format::Cjs | Format::Script | Format::Json)) => load(cx, k, &rt, id),
-        _ => Err(cx.throw_type_error("ep9_rt: K.req needs the id of a CommonJS module")),
+        (
+            Some(id),
+            Some(Format::Cjs | Format::Script | Format::Json | Format::Detect | Format::Builtin),
+        ) => load(cx, k, &rt, id),
+        _ => {
+            Err(cx.throw_type_error("ep9_rt: K.req needs the id of a CommonJS or built-in module"))
+        }
     }
 }
 

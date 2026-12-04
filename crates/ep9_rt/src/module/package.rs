@@ -18,8 +18,9 @@ use super::{Format, Kind, resolve::ResolveError};
 
 /// The format of a resolved file from its module type (node's ESM_FILE_FORMAT: `.mjs`, `.cjs`,
 /// `.json`, then the `type` of the nearest `package.json` for `.js`). A `.js` file with no
-/// `type`, and a file with another extension, is CommonJS (node's rule with no syntax
-/// detection; stage 3 adds the detection). A `.wasm` file or a `.node` addon is an error.
+/// `type`, and a file with no extension, is [`Format::Detect`] (node's syntax detection, stage
+/// 3); a file with another extension is CommonJS. A `.wasm` file or a `.node` addon is an
+/// error.
 pub(crate) fn format_of(
     t: Option<ModuleType>,
     path: &Path,
@@ -27,7 +28,9 @@ pub(crate) fn format_of(
 ) -> Result<Format, ResolveError> {
     match t {
         Some(ModuleType::Module) => Ok(Format::Esm),
-        Some(ModuleType::CommonJs) | None => Ok(Format::Cjs),
+        Some(ModuleType::CommonJs) => Ok(Format::Cjs),
+        None if path.extension().is_none_or(|e| e == "js") => Ok(Format::Detect),
+        None => Ok(Format::Cjs),
         Some(ModuleType::Json) => Ok(Format::Json),
         Some(ModuleType::Wasm | ModuleType::Addon) => {
             let what = match kind {

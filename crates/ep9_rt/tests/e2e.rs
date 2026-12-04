@@ -6,7 +6,8 @@
 //!                                   programs load); leading `// key: value` lines are directives
 //! tests/e2e/package.json            "type": "commonjs", so no package.json above the tree
 //!                                   changes the format of a program
-//! tests/e2e/<group>/<name>.out      expected stdout, by the node rule (tests/node_driver.cjs)
+//! tests/e2e/<group>/<name>.out      expected stdout of plain node with the preload
+//!                                   tests/node_driver.cjs (print, gc; RT call R5)
 //!
 //! directives   exit: N        expected exit status (default 0)
 //!              stderr: TEXT   stderr contains TEXT (repeatable)
@@ -20,8 +21,8 @@
 //! A `.out` file is written by the node rule and proven on the VM; a mismatch prints node's
 //! stdout. T1.6: every program of `crates/ep9_cli/tests/e2e` runs through `ep9rt --script` (a
 //! classic script, the form of the ep9 CLI and of its node driver) and must give its `.out`,
-//! exit status and stderr directives (ep9rt adds the timer globals and the keep table to the ep9
-//! CLI's globals, and nothing else).
+//! exit status and stderr directives (ep9rt adds the timer globals, the keep table and the lazy
+//! globals `process` and `console` to the ep9 CLI's globals, and nothing else).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -289,6 +290,7 @@ fn expected_outputs_match_node() {
         let src = std::fs::read_to_string(file).expect("read program");
         let d = directives(&src);
         let out = Command::new(&node)
+            .arg("--require")
             .arg(&driver)
             .arg(file)
             .output()

@@ -33,12 +33,16 @@ options:
   -h, --help           print this text
 
 A file runs in node's format: .mjs an ES module, .cjs CommonJS, .js by the type field of the
-nearest package.json (module: an ES module, else CommonJS), .json a JSON module.
+nearest package.json (module: an ES module, commonjs: CommonJS, none: node's syntax detection),
+.json a JSON module. -e code with ES module syntax runs as a module.
 
-exit status: 0 = ok, 1 = uncaught error, unhandled rejection or compile error, 2 = usage or
-I/O error, 70 = an ep9 bug.
-globals (stage 2): setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
-clearImmediate, queueMicrotask, print(...args), gc(); require in CommonJS modules.
+exit status (node's codes): 0 = ok (or process.exitCode), n = process.exit(n), 1 = uncaught
+error, unhandled rejection or compile error, 7 = an uncaughtException listener threw, 13 = a
+top-level await that never settled; 2 = usage or I/O error, 70 = an ep9 bug.
+globals (stage 3): setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
+clearImmediate, queueMicrotask, process, console, print(...args), gc(); require in CommonJS
+modules. Built-in modules: node:process, node:events, node:path, node:os, node:fs (sync),
+node:module, node:timers, node:console.
 ";
 
 const EXIT_USAGE: i32 = 2;
@@ -74,7 +78,7 @@ fn parse(argv: &[String]) -> Result<Option<RuntimeOptions>, String> {
     let mut it = argv.iter();
     while let Some(arg) = it.next() {
         if entry.is_some() {
-            // After the source, every argument is the program's (process.argv, stage 3).
+            // After the source, every argument is the program's (process.argv).
             opts.argv.push(arg.clone());
             continue;
         }

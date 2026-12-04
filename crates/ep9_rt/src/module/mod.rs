@@ -7,8 +7,10 @@
 //!  import "x" in module R     VM: load_graph
 //!    resolve(R, "x") ──► Loader: graph[R] ─► builtin table (R1) | Resolve (R2-R11) ─► name N
 //!    load(N) ──────────► Loader: the entry unit, or read + compile (Esm); for Cjs the facade
-//!                         `export default K.req(<id>)` (design 7.4, the default only); an error
-//!                         for Json with no attribute and for Builtin (stage 3)
+//!                         `export default K.req(<id>)` (design 7.4, the default only); for
+//!                         Detect read, then node's syntax detection (Esm or the Cjs facade);
+//!                         for Builtin the facade with the named exports (design 7.4); an error
+//!                         for Json with no attribute
 //!    text(N, type) ────► Loader: read, drop one BOM
 //!  require("x") in CommonJS module R (cjs.rs)
 //!    Loader::require(R, "x") ─► builtin table | Resolve (kind Require) ─► id ─► K.cjs[name] or load
@@ -18,8 +20,9 @@
 //! short borrow and runs no JS (rule G-5), so the hooks of 2 module hosts can be in place at
 //! the same time.
 
-mod builtin;
+pub(crate) mod builtin;
 pub(crate) mod cjs;
+pub(crate) mod detect;
 mod format;
 mod graph;
 mod package;
@@ -38,7 +41,7 @@ use ep9_vm::{CompileFailure, CompileResult};
 use builtin::Builtin;
 pub(crate) use format::Format;
 pub(crate) use graph::{ModuleGraph, ModuleId, ModuleNode};
-pub(crate) use resolve::{NodeResolver, Resolve, ResolveError};
+pub(crate) use resolve::{NodeResolver, Resolve, ResolveError, file_url_path};
 
 /// The file name of `[eval]` code (as node and the ep9 CLI name it).
 pub(crate) const EVAL_NAME: &str = "[eval]";
@@ -125,6 +128,22 @@ impl Loader {
     /// `package.json` type).
     pub(crate) fn entry_format(&mut self, path: &Path) -> Result<Format, ResolveError> {
         self.resolver.entry_format(path)
+    }
+
+    /// The node of the file `path` (an absolute path; `module.createRequire`): the module of
+    /// that name if the loader has one, else a new node that only resolves.
+    pub(crate) fn file_node(&mut self, path: &Path) -> ModuleId {
+        let name = path.display().to_string();
+        if let Some(id) = self.graph.id_of(&name) {
+            return id;
+        }
+        self.graph
+            .intern(&name, Some(path.to_path_buf()), Format::Script)
+    }
+
+    /// Sets the format of the node `id` (a [`Format::Detect`] node once its file is read).
+    pub(crate) fn set_format(&mut self, id: ModuleId, format: Format) {
+        self.graph.set_format(id, format);
     }
 
     /// The name, file and format of the node `id`.
@@ -231,9 +250,13 @@ impl Loader {
             Some((Format::Json, _)) => LoadPlan::Fail(CompileFailure::Syntax(format!(
                 "Module \"{name}\" needs an import attribute of \"type: json\" [ERR_IMPORT_ATTRIBUTE_MISSING]"
             ))),
-            Some((Format::Builtin, _)) => LoadPlan::Fail(CompileFailure::Unsupported(format!(
-                "the built-in module {name} (ep9_rt has node:* modules from stage 3)"
-            ))),
+            Some((Format::Detect, Some(path))) => LoadPlan::Detect(id, path),
+            Some((Format::Builtin, _)) => match crate::node::exports(name) {
+                Some(names) => LoadPlan::Builtin(id, names),
+                None => LoadPlan::Fail(CompileFailure::Unsupported(format!(
+                    "the built-in module {name} (ep9_rt has no body for it yet)"
+                ))),
+            },
             _ => LoadPlan::Read(PathBuf::from(name)),
         }
     }
@@ -257,6 +280,10 @@ enum LoadPlan {
     Read(PathBuf),
     /// A CommonJS module under `import`: the facade module of [`facade_source`].
     Facade(ModuleId),
+    /// A file of [`Format::Detect`]: read it, then an ES module or the facade.
+    Detect(ModuleId, PathBuf),
+    /// A built-in module under `import`: the facade of [`builtin_facade_source`].
+    Builtin(ModuleId, &'static [&'static str]),
     Fail(CompileFailure),
 }
 
@@ -270,6 +297,45 @@ pub(crate) fn facade_source(id: ModuleId) -> String {
         "export default globalThis[Symbol.for(\"ep9.rt\")].req({});",
         id.raw()
     )
+}
+
+/// The source of the ES module that stands for the built-in module `id` under `import` (design
+/// 7.4): the default export is the module's exports (`K.req` makes them at first use), and each
+/// of `names` is a named export, a copy of the property at the first import (HH-3 makes the
+/// bindings live).
+pub(crate) fn builtin_facade_source(id: ModuleId, names: &[&str]) -> String {
+    let mut s = format!(
+        "const m = globalThis[Symbol.for(\"ep9.rt\")].req({});\nexport default m;\n",
+        id.raw()
+    );
+    if !names.is_empty() {
+        let list = names
+            .iter()
+            .map(|n| format!("{n} = m.{n}"))
+            .collect::<Vec<String>>()
+            .join(", ");
+        s.push_str(&format!("export const {list};\n"));
+    }
+    s
+}
+
+fn compile_module(source: &str) -> CompileResult {
+    ep9_frontend::compile(source, SourceOpts::module(), CompileOptions::default())
+        .map_err(crate::hooks::hook_failure)
+}
+
+/// The text of a module file (UTF-8 only).
+fn read_text(name: &str, path: &Path) -> Result<String, CompileFailure> {
+    match std::fs::read(path).map(String::from_utf8) {
+        Ok(Ok(s)) => Ok(s),
+        Ok(Err(_)) => Err(CompileFailure::Syntax(format!(
+            "{name}: the file is not valid UTF-8"
+        ))),
+        Err(e) => Err(CompileFailure::Internal(format!(
+            "cannot read {}: {e}",
+            path.display()
+        ))),
+    }
 }
 
 /// The 3 module hooks of a turn, over the loader of the runtime.
@@ -293,32 +359,25 @@ impl Hooks {
         let path = match plan {
             LoadPlan::Unit(unit) => return Ok(*unit),
             LoadPlan::Fail(f) => return Err(f),
-            LoadPlan::Facade(id) => {
-                return ep9_frontend::compile(
-                    &facade_source(id),
-                    SourceOpts::module(),
-                    CompileOptions::default(),
-                )
-                .map_err(crate::hooks::hook_failure);
+            LoadPlan::Facade(id) => return compile_module(&facade_source(id)),
+            LoadPlan::Builtin(id, names) => {
+                return compile_module(&builtin_facade_source(id, names));
+            }
+            LoadPlan::Detect(id, path) => {
+                let source = read_text(name, &path)?;
+                let esm = detect::esm_syntax(&source);
+                let format = if esm { Format::Esm } else { Format::Cjs };
+                self.loader.borrow_mut().set_format(id, format);
+                return if esm {
+                    compile_module(&source)
+                } else {
+                    compile_module(&facade_source(id))
+                };
             }
             LoadPlan::Read(path) => path,
         };
-        let source = match std::fs::read(&path).map(String::from_utf8) {
-            Ok(Ok(s)) => s,
-            Ok(Err(_)) => {
-                return Err(CompileFailure::Syntax(format!(
-                    "{name}: the file is not valid UTF-8"
-                )));
-            }
-            Err(e) => {
-                return Err(CompileFailure::Internal(format!(
-                    "cannot read {}: {e}",
-                    path.display()
-                )));
-            }
-        };
-        ep9_frontend::compile(&source, SourceOpts::module(), CompileOptions::default())
-            .map_err(crate::hooks::hook_failure)
+        let source = read_text(name, &path)?;
+        compile_module(&source)
     }
 
     /// `text(name, type)`: the text of a JSON or text module (`type` is `"json"` or `"text"`;

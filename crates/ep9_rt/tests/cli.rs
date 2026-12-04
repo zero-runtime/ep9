@@ -201,6 +201,33 @@ fn exit_statuses_of_the_command_line() {
     );
     let out = ep9rt(&["--script", "-e", "print(typeof require)"], &[]);
     assert_eq!((out.code, out.stdout.as_str()), (Some(0), "undefined\n"));
+    // Stage 3: -e code with ES module syntax runs as a module (node's detection), and
+    // process.argv has the arguments after the code.
+    let out = ep9rt(
+        &[
+            "-e",
+            "import path from 'node:path'; print(path.sep, typeof require)",
+        ],
+        &[],
+    );
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), "/ undefined\n"),
+        "{}",
+        out.stderr
+    );
+    let out = ep9rt(
+        &[
+            "-e",
+            "print(process.argv.length, process.argv.slice(1).join(','))",
+            "x",
+            "y",
+        ],
+        &[],
+    );
+    assert_eq!((out.code, out.stdout.as_str()), (Some(0), "3 x,y\n"));
+    let out = ep9rt(&["-e", "process.exitCode = 42"], &[]);
+    assert_eq!(out.code, Some(42), "{}", out.stderr);
     // Usage and I/O errors.
     for args in [
         &[][..],

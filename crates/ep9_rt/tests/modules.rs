@@ -143,6 +143,8 @@ fn b_json_and_text_imports_from_a_script_and_its_jobs() {
     );
 }
 
+/// A `--script` entry that throws (the ep9 CLI form) still runs the jobs it queued; a CommonJS
+/// entry that throws (node's form, RT call R5) runs none.
 #[test]
 fn b_a_script_error_wins_and_its_jobs_still_run() {
     let d = Dir::new("script-error");
@@ -154,9 +156,13 @@ fn b_a_script_error_wins_and_its_jobs_still_run() {
           .then(m => print('job', m.default.x), e => print('job', e));\n\
           throw new RangeError('script');\n",
     );
-    let (status, out) = run_file(&main);
+    let (status, out) = run_entry(Entry::Script(main.clone()));
     assert_eq!(status, 1, "{out}");
     assert!(out.starts_with("job 2\n"), "{out}");
+    assert!(out.contains("Uncaught RangeError: script"), "{out}");
+    let (status, out) = run_file(&main);
+    assert_eq!(status, 1, "{out}");
+    assert!(!out.contains("job"), "{out}");
     assert!(out.contains("Uncaught RangeError: script"), "{out}");
 }
 
@@ -215,17 +221,19 @@ fn d_a_top_level_await_that_a_timer_settles() {
         (status, out.as_str()),
         (0, "dep before\ndep after\nmain dep value\nmain after\n")
     );
-    // An await that nothing settles: status 1 when the loop ends.
+    // An await that nothing settles: node's warning and exit code 13 when the loop ends (RT
+    // call R5); the `exit` event sees 13.
     let never = d.file(
         "never.mjs",
-        b"print('waits');\nawait new Promise(() => {});\n",
+        b"process.on('exit', (c) => print('exit', c, process.exitCode));\n\
+          print('waits');\nawait new Promise(() => {});\n",
     );
     let (status, out) = run_file(&never);
-    assert_eq!(status, 1, "{out}");
+    assert_eq!(status, 13, "{out}");
     assert!(out.starts_with("waits\n"), "{out}");
     assert!(
-        out.contains("Uncaught Error: the top-level await of module ")
-            && out.contains("never settled"),
+        out.contains("Warning: Detected unsettled top-level await at file://")
+            && out.ends_with("exit 13 13\n"),
         "{out}"
     );
 }
@@ -471,6 +479,113 @@ fn t2_bad_commonjs_slots_of_the_keep_table_are_type_errors() {
         );
         let (status, out) = run_file(&main);
         assert_eq!(status, 1, "{code}: {out}");
+        assert!(
+            out.contains("TypeError") && out.contains(want),
+            "{code}: {out}"
+        );
+    }
+}
+
+/// An entry module that exports a function named `then` (Codex r1 F3): the boot script imports
+/// the entry wrapper, so the entry's namespace is never a thenable and `then` is not called
+/// (node 26.14.0's form; M). Plain node 24.22.1 calls it (M: a local run of the 2 programs
+/// that were e2e twins until stage 3), so this is an ep9 test, not a node twin: RT call R5
+/// makes plain node 24.22.1 the e2e reference, and ep9 keeps the form of the newer node here.
+#[test]
+fn a_then_export_of_the_entry_is_not_called() {
+    let d = Dir::new("then-export");
+    let main = d.file(
+        "main.mjs",
+        b"print('body');\nexport function then(resolve, reject) { print('then called'); }\n",
+    );
+    assert_eq!(run_file(&main), (0, "body\n".to_string()));
+    let throws = d.file(
+        "throws.mjs",
+        b"print('body');\nexport function then() { throw new Error('then called'); }\n",
+    );
+    assert_eq!(run_file(&throws), (0, "body\n".to_string()));
+}
+
+/// Stage 3: the built-in modules under `require` and `import()`; an id with no body yet and an
+/// unknown `node:` id are errors with node's code.
+#[test]
+fn t3_built_in_modules_under_require_and_import() {
+    let d = Dir::new("builtins");
+    let main = d.file(
+        "main.js",
+        b"const p = require('path');\n\
+          print(p === require('node:path'), require('path/posix') === p, require.resolve('fs'),\n\
+                require.resolve('node:fs'));\n\
+          try { require('node:http'); } catch (e) { print('http', e.code); }\n\
+          try { require('node:nope'); } catch (e) { print('nope', e.code); }\n\
+          import('node:http').catch((e) => print('import http', e.message.includes('node:http')));\n\
+          import('node:os').then((m) => print('import os', m.EOL === m.default.EOL));\n",
+    );
+    let (status, out) = run_file(&main);
+    assert_eq!(status, 0, "{out}");
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("true true fs node:fs"), "{out}");
+    assert_eq!(
+        lines.next(),
+        Some("http ERR_UNKNOWN_BUILTIN_MODULE"),
+        "{out}"
+    );
+    assert_eq!(
+        lines.next(),
+        Some("nope ERR_UNKNOWN_BUILTIN_MODULE"),
+        "{out}"
+    );
+    let mut rest: Vec<&str> = lines.collect();
+    rest.sort_unstable();
+    assert_eq!(rest, ["import http true", "import os true"], "{out}");
+}
+
+/// Stage 3, rule R4: a `.js` file with no type that has ES module syntax is an ES module, so
+/// `require` of it is `ERR_REQUIRE_ESM` until HH-4 (node 24 loads it: `require(esm)`, so this
+/// is no e2e twin); `import()` of it works.
+#[test]
+fn t3_a_detected_es_module_under_require_and_import() {
+    let d = Dir::new("detect-require");
+    d.file("package.json", b"{}\n");
+    d.file("esm.js", b"export const a = 1;\n");
+    d.file("plain.js", b"module.exports = 'plain';\n");
+    let main = d.file(
+        "main.js",
+        b"try { require('./esm.js'); } catch (e) { print(e.code); }\n\
+          print(require('./plain.js'));\n\
+          import('./esm.js').then((m) => print('a', m.a));\n",
+    );
+    let (status, out) = run_file(&main);
+    assert_eq!((status, out.as_str()), (0, "ERR_REQUIRE_ESM\nplain\na 1\n"));
+}
+
+/// Rule G-9 for the stage 3 slots of `K`: a bad `K.mods`, `K.ticks` under `process.nextTick` or
+/// `K.hooks` is a `TypeError`, never a panic (status 70).
+#[test]
+fn t3_bad_stage_3_slots_of_the_keep_table_are_type_errors() {
+    let d = Dir::new("keep-3");
+    for (i, (code, want, status_want)) in [
+        ("K.mods = 1; require('path');", "K.mods is not an object", 1),
+        (
+            "K.ticks = 5; process.nextTick(() => {});",
+            "K.ticks is not an array",
+            1,
+        ),
+        (
+            "process.title; K.hooks = 5; setTimeout(() => { throw new Error('x'); }, 1);",
+            "K.hooks is not an object",
+            7,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let main = d.file(
+            &format!("main{i}.js"),
+            format!("const K = globalThis[Symbol.for('ep9.rt')];\n{code}\n").as_bytes(),
+        );
+        let (status, out) = run_file(&main);
+        assert_eq!(status, status_want, "{code}: {out}");
         assert!(
             out.contains("TypeError") && out.contains(want),
             "{code}: {out}"

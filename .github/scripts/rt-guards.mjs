@@ -29,8 +29,9 @@
 //   MODE        no Preset, ExecOptions::jit, ExecOptions::jitless, build_default, from_name
 //               (the runtime reads no mode name; H40 rule 6)
 //   VALUE       no type name Value in src (gc-lint does not see a raw Value; H40 rule 3)
-//   VEC         in turn.rs, keep.rs, globals.rs, module/cjs.rs every Vec names its element type on its line,
-//               not _, Local or Value, and every .collect has a turbofish (the gc-lint gap)
+//   VEC         in turn.rs, keep.rs, globals.rs, module/cjs.rs and the node/ files that hold JS values
+//               (all but node/path.rs) every Vec names its element type on its line, not _, Local or
+//               Value, and every .collect has a turbofish (the gc-lint gap)
 //   DEAD        no allow(dead_code) in src (an item for a later stage has expect(dead_code))
 //
 // Every Rust check reads code outside comments (strings stay); TOML checks read outside comments.
@@ -497,7 +498,19 @@ export const CHECKS = {
 
   VEC(input) {
     const errs = [];
-    const files = ['turn.rs', 'keep.rs', 'globals.rs', 'module/cjs.rs'].map((f) => `${RT}/src/${f}`);
+    const files = [
+      'turn.rs',
+      'keep.rs',
+      'globals.rs',
+      'module/cjs.rs',
+      'node/mod.rs',
+      'node/process.rs',
+      'node/console.rs',
+      'node/inspect.rs',
+      'node/fs.rs',
+      'node/os.rs',
+      'node/module.rs',
+    ].map((f) => `${RT}/src/${f}`);
     for (const l of codeLines(input, `${RT}/src/`)) {
       if (!files.includes(l.path)) continue;
       const at = `${l.path}:${l.line}`;
@@ -577,6 +590,7 @@ const MUTANTS = [
   ['VEC', `${RT}/src/globals.rs`, add("fn v<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>>"],
   ['VEC', `${RT}/src/keep.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect()'],
   ['VEC', `${RT}/src/module/cjs.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in cjs.rs"],
+  ['VEC', `${RT}/src/node/inspect.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in node/inspect.rs"],
   ['DEAD', `${RT}/src/state.rs`, add('#[allow(dead_code)]\nfn z() {}'), 'allow(dead_code)'],
 ];
 

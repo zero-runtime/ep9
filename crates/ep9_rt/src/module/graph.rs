@@ -66,6 +66,13 @@ impl ModuleGraph {
         id
     }
 
+    /// Sets the format of the node `id` (no node: nothing).
+    pub(crate) fn set_format(&mut self, id: ModuleId, format: Format) {
+        if let Some(n) = self.nodes.get_mut(id.0 as usize) {
+            n.format = format;
+        }
+    }
+
     pub(crate) fn id_of(&self, name: &str) -> Option<ModuleId> {
         self.by_name.get(name).copied()
     }

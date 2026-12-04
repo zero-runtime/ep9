@@ -32,7 +32,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 |---|---|---|
 | 1 RT-SKEL | own workspace; the loop core; timers, immediates, `queueMicrotask`; the turn and the drain; the keep table; the loader (`./`, `../`, `/`, `file:`; format by extension; built-in ids); `ep9rt`; the `rt` CI job | no |
 | 2 RT-PKG | `oxc_resolver` 11.24.3 (`node_modules`, `exports`, `imports`, conditions); the `package.json` `type`; the CommonJS loader (`require`, `module.exports`, the require cache, JSON); the entry format of node; `-e` with the CommonJS names | no |
-| 3 RT-NODE-A | `process`, `console`, `node:path`, `node:fs` (sync), the exit events | no |
+| 3 RT-NODE-A | node's syntax detection; `process`, `console`, `node:events`, `node:path`, `node:os`, `node:fs` (sync), `node:module`, `node:timers`; the exit events and node's exit codes | no |
 | 4 RT-NODE-B | `node:util`, `node:buffer`, async `fs`, the tokio reactor | no |
 | 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each | yes |
 | 6 RT-JOIN | a root member; `ep9 run` | yes |
@@ -70,3 +70,32 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   stage 4; live bindings: HH-3).
 - `Cargo.lock` has the `oxc_resolver` graph; `lock-extra.txt` names each package of it that
   the root lock does not have (`rt-guards.mjs` LOCK).
+
+## Stage 3 rules
+
+- Syntax detection (rule R4): a `.js` file with no `type` in its `package.json` (or no
+  `package.json`), a file with no extension, and `-e` code run as CommonJS unless the text does
+  not compile as CommonJS and compiles as a module; then they run as an ES module. A `require`
+  of such an ES module throws `ERR_REQUIRE_ESM` until HH-4.
+- Built-in modules are made at their first use and kept in `K.mods`: `node:process`,
+  `node:events` and the `process` object are embedded JS (`src/node/lib/`) on Rust host
+  functions; `node:path` (posix), `node:os`, `node:fs` (the sync subset), `node:module` and
+  `console` are Rust. `node:timers` holds the 6 timer globals. Under `import` a built-in module
+  has its default export and one named export per property (copies until HH-3). Any other id of
+  the built-in table throws `ERR_UNKNOWN_BUILTIN_MODULE`.
+- The globals `process` (an accessor, as node's) and `console` are made at their first read.
+- Exit codes are node's: `process.exit(n)` gives n (it stores n, then terminates the isolate:
+  nothing after the call runs; RT call C1); `process.exitCode`; 1 for an uncaught error or an
+  unhandled rejection; 7 if an `uncaughtException` listener throws; 13 for a top-level await of
+  the entry that never settles (with node's warning). A status is the low 8 bits of the code.
+- The `exit` event runs once (also before the report of an uncaught error); `beforeExit` runs
+  each time the loop is empty and can start more work. An `uncaughtException` listener takes a
+  throw of a callback, a tick or a job, and the work behind it still runs (H40 rule 2).
+- RT call R5: plain node is the one reference of the e2e programs
+  (`node --require tests/node_driver.cjs <file>`; the preload adds `print` and `gc` only). A
+  CommonJS or `-e` entry that throws runs no drain (node's form); a `--script` entry still runs
+  one (the ep9 CLI form).
+- Not yet: the `Timeout` object (a timer is an int32 id), `node:util`, `node:buffer` (a read
+  with no encoding gives a `Uint8Array`), `path.win32`, rejections to an `uncaughtException`
+  or `unhandledRejection` listener (the VM gives the host the report text only), the
+  `MODULE_TYPELESS_PACKAGE_JSON` warning.

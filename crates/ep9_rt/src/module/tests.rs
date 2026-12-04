@@ -263,12 +263,18 @@ fn r4_the_format_comes_from_the_extension_then_the_package_type() {
     d.file("c/package.json", r#"{ "type": "commonjs" }"#);
     d.file("c/a.js", "");
     d.file("c/a.mjs", "");
+    d.file("n/package.json", "{}");
+    d.file("n/a.js", "");
+    d.file("noext", "");
     let mut l = Loader::new(d.path().to_path_buf());
     for (spec, want) in [
         ("./a.mjs", Format::Esm),
         ("./a.cjs", Format::Cjs),
-        // No package.json: CommonJS (node with no syntax detection; stage 3 adds it).
-        ("./a.js", Format::Cjs),
+        // No package.json, a package.json with no type, no extension: node's syntax detection
+        // (stage 3) decides when the file is read.
+        ("./a.js", Format::Detect),
+        ("./n/a.js", Format::Detect),
+        ("./noext", Format::Detect),
         ("./a.json", Format::Json),
         ("./a.txt", Format::Cjs),
         ("./m/a.js", Format::Esm),
@@ -282,7 +288,7 @@ fn r4_the_format_comes_from_the_extension_then_the_package_type() {
     }
     // The entry rule is the same.
     for (rel, want) in [
-        ("a.js", Format::Cjs),
+        ("a.js", Format::Detect),
         ("a.mjs", Format::Esm),
         ("m/a.js", Format::Esm),
         ("m/deep/b.js", Format::Esm),

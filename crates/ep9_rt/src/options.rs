@@ -21,7 +21,8 @@ pub struct RuntimeOptions {
     /// The native stack of the isolate thread that [`run`](crate::run) spawns, in MiB.
     pub stack_mib: usize,
     pub entry: Entry,
-    /// The arguments of the program. Stage 1 keeps them; `process.argv` comes in stage 3.
+    /// The arguments of the program: `process.argv` from index 2 on (index 1 for `[eval]`
+    /// code), as node.
     pub argv: Vec<String>,
     /// The directory that relative entry paths and the imports of `[eval]` code start from.
     /// `None`: the current directory of the process. A relative path is taken from the current
@@ -56,9 +57,11 @@ impl Default for RuntimeOptions {
 pub enum Entry {
     /// A file in the format of rule R4 (lane L5 design 7.2; node's rule for `node <file>`):
     /// `.mjs` an ES module, `.cjs` CommonJS, `.json` a JSON module of the CommonJS loader, and
-    /// `.js` (or any other extension) by the `type` field of the nearest `package.json`:
-    /// `"module"` an ES module, else CommonJS. Stage 3 adds the syntax detection of a `.js` file
-    /// with no `type`.
+    /// `.js` by the `type` field of the nearest `package.json`: `"module"` an ES module,
+    /// `"commonjs"` CommonJS. A `.js` file with no `type`, and a file with no extension, is
+    /// CommonJS unless its syntax is ES module syntax (node's syntax detection, stage 3: it does
+    /// not compile as CommonJS and compiles as a module). A file with any other extension is
+    /// CommonJS.
     File(PathBuf),
     /// A file that runs as a module whatever its extension (`ep9rt --module <file>`).
     Module(PathBuf),
@@ -76,10 +79,10 @@ pub enum EntryKind {
     Script,
     /// An ES module.
     Module,
-    /// node's form of `-e` code (stage 2): a classic script with the CommonJS names `require`,
-    /// `module`, `exports`, `__filename` (`[eval]`) and `__dirname` (`.`) on the global object;
-    /// `require` resolves from the cwd. Stage 3 adds the syntax detection of node (ES module
-    /// syntax runs the code as a module).
+    /// node's form of `-e` code: a classic script with the CommonJS names `require`, `module`,
+    /// `exports`, `__filename` (`[eval]`) and `__dirname` (`.`) on the global object; `require`
+    /// resolves from the cwd. Code that does not compile as CommonJS and compiles as a module
+    /// runs as an ES module named `[eval1]` (node's syntax detection, stage 3).
     Auto,
 }
 

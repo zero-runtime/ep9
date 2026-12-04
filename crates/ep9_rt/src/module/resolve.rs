@@ -235,7 +235,7 @@ fn has_scheme(s: &str) -> bool {
 
 /// Rule R3: the path of a `file:` URL (the text after `file:`): `///abs/path` or
 /// `//localhost/abs/path`, percent-decoded. On Windows `///C:/dir/f.mjs` is `C:/dir/f.mjs`.
-fn file_url_path(url: &str) -> Result<PathBuf, ResolveError> {
+pub(crate) fn file_url_path(url: &str) -> Result<PathBuf, ResolveError> {
     let bad = |why: &str| {
         ResolveError::new(
             "ERR_INVALID_FILE_URL_PATH",

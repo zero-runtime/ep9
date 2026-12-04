@@ -410,3 +410,59 @@ fn r3_a_waiter_does_not_keep_the_run_alive() {
     );
     assert_eq!((status, out.as_str()), (0, "notify 1\nthen ok\n"));
 }
+
+/// RT call C1 (stage 3): `process.exit(n)` stores n before it terminates the isolate, so n is
+/// the status (its low 8 bits): in the entry, in a timer callback (an interval keeps the loop
+/// alive), in a job and in an `exit` listener; nothing after the call runs. A termination from
+/// another thread keeps status 1 (`a_termination_from_another_thread_ends_the_loop`).
+#[test]
+fn c1_the_code_of_process_exit_wins() {
+    for (code, want, printed) in [
+        ("process.exit(5); print('never');", 5, ""),
+        (
+            "setInterval(() => {}, 1000);\n\
+             setTimeout(() => { print('t'); process.exit(6); print('never'); }, 1);",
+            6,
+            "t\n",
+        ),
+        (
+            "Promise.resolve().then(() => process.exit(257)).then(() => print('never'));",
+            1,
+            "",
+        ),
+        (
+            "process.on('exit', (c) => { print('exit', c); process.exit(9); });\n\
+             process.exitCode = 2;",
+            9,
+            "exit 2\n",
+        ),
+        ("process.exitCode = -1;", 255, ""),
+        ("process.exitCode = 3; process.exit();", 3, ""),
+    ] {
+        let (status, out) = script(code);
+        assert_eq!((status, out.as_str()), (want, printed), "{code}");
+    }
+}
+
+/// H40 rule 2, the listener form (stage 3): an `uncaughtException` listener takes a throw of a
+/// callback, a tick and a job, and the work behind each still runs.
+#[test]
+fn b_an_uncaught_exception_listener_keeps_the_run_going() {
+    let (status, out) = script(
+        "process.on('uncaughtException', (e, o) => print('caught', e.message, o));\n\
+         setTimeout(() => { throw new Error('t1'); }, 1);\n\
+         setTimeout(() => print('t2'), 2);\n\
+         process.nextTick(() => { throw new Error('k1'); });\n\
+         process.nextTick(() => print('k2'));\n\
+         queueMicrotask(() => { throw new Error('j1'); });\n\
+         queueMicrotask(() => print('j2'));\n",
+    );
+    assert_eq!(
+        (status, out.as_str()),
+        (
+            0,
+            "caught k1 uncaughtException\nk2\ncaught j1 uncaughtException\nj2\n\
+             caught t1 uncaughtException\nt2\n"
+        )
+    );
+}

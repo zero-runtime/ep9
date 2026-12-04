@@ -12,6 +12,10 @@
 //!    K.json   JSON.parse at the bootstrap   the JSON loader of `require` (user code may change
 //!                                           the global JSON later)
 //!    K.req    a host function               the CommonJS loader of the `import` facade (cjs.rs)
+//!    K.mods   name ─► module exports        the built-in modules made so far (stage 3; made at
+//!                                           first use: `node/mod.rs`)
+//!    K.hooks  { fatal, exit, beforeExit }   the process event hooks of `node/lib/process.js`
+//!                                           (stage 3; set when `process` is made)
 //! ```
 //!
 //! User code can reach `K` (debt KEEP-SYM) and write every slot of it, so each read here is a
@@ -50,6 +54,8 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     cx.create_data_property_or_throw(k, "ticks", ticks)?;
     let cjs = cx.new_object_with_proto(Local::null());
     cx.create_data_property_or_throw(k, "cjs", cjs)?;
+    let mods = cx.new_object_with_proto(Local::null());
+    cx.create_data_property_or_throw(k, "mods", mods)?;
     let g = cx.global();
     let json = cx.get(g, "JSON")?;
     let parse = match json.as_object() {
@@ -185,7 +191,9 @@ fn call_entry<'s>(cx: &mut Cx<'s>, entry: Local<'s>, what: &str) -> JsResult<()>
 /// Runs one batch of the nextTick list: takes its entries, empties `K.ticks` in place (a
 /// frozen list throws the `TypeError` of the length write), then calls each in order. False if
 /// the list was empty. A tick that a tick pushes runs in the next batch, before any promise job.
-/// A list longer than `MAX_TICKS` is a `TypeError` before any entry is read.
+/// A list longer than `MAX_TICKS` is a `TypeError` before any entry is read. If a tick throws,
+/// the entries of the batch behind it go back to the front of the list (node keeps them queued:
+/// an `uncaughtException` listener can let them run), then the throw goes on.
 pub(crate) fn run_ticks<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<bool> {
     let list = ticks(cx, k)?;
     let n = length(cx, list)?;
@@ -202,9 +210,40 @@ pub(crate) fn run_ticks<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult
     }
     cx.set(list, "length", Local::int32(0), true)?;
     for i in 0..batch.len() {
-        call_entry(cx, batch.get(i), "a K.ticks entry")?;
+        if let Err(t) = call_entry(cx, batch.get(i), "a K.ticks entry") {
+            let e = cx.catch_exception(t)?;
+            requeue(cx, k, &batch, i + 1)?;
+            return Err(cx.throw(e));
+        }
     }
     Ok(true)
+}
+
+/// Puts the entries `from..` of `batch` back at the front of `K.ticks` (before the ticks that
+/// the batch pushed).
+fn requeue<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    batch: &ep9_vm::ScratchList<'s>,
+    from: usize,
+) -> JsResult<()> {
+    let r = batch.len().saturating_sub(from) as u64;
+    if r == 0 {
+        return Ok(());
+    }
+    let list = ticks(cx, k)?;
+    let m = length(cx, list)?;
+    if m + r > MAX_TICKS {
+        return type_error(cx, &format!("K.ticks has more than {MAX_TICKS} entries"));
+    }
+    for i in (0..m).rev() {
+        let v = cx.get_index(list, i)?;
+        cx.set_index(list, i + r, v, true)?;
+    }
+    for (at, i) in (0u64..).zip(from..batch.len()) {
+        cx.set_index(list, at, batch.get(i), true)?;
+    }
+    Ok(())
 }
 
 /// True if the nextTick list has an entry.
@@ -309,4 +348,82 @@ pub(crate) fn json_parse<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResul
         return type_error(cx, "K.json is not a function");
     }
     Ok(f)
+}
+
+/// Appends `entry` (`[fn, ...args]`) to the nextTick list (`process.nextTick`).
+pub(crate) fn push_tick<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    entry: Local<'s, JsArray>,
+) -> JsResult<()> {
+    let list = ticks(cx, k)?;
+    let n = length(cx, list)?;
+    if n >= MAX_TICKS {
+        return type_error(cx, &format!("K.ticks has {MAX_TICKS} entries already"));
+    }
+    cx.set_index(list, n, entry, true)?;
+    Ok(())
+}
+
+/// `K.mods`, the built-in modules made so far: an object.
+fn mods_table<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s, JsObject>> {
+    match cx.get(k, "mods")?.as_object() {
+        Some(t) => Ok(t),
+        None => type_error(cx, "K.mods is not an object"),
+    }
+}
+
+/// `K.mods[name]`: the exports of the built-in module `name`, or `None` if it is not made yet.
+/// Any value but undefined is the exports (a built-in module can export a function).
+pub(crate) fn mods_get<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    name: &str,
+) -> JsResult<Option<Local<'s>>> {
+    let t = mods_table(cx, k)?;
+    let v = cx.get(t, name)?;
+    Ok((!v.is_undefined()).then_some(v))
+}
+
+/// `K.mods[name] = exports`.
+pub(crate) fn mods_set<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    name: &str,
+    exports: Local<'s>,
+) -> JsResult<()> {
+    let t = mods_table(cx, k)?;
+    cx.set(t, name, exports, true)?;
+    Ok(())
+}
+
+/// `K.hooks = hooks` (the process event hooks; `node/process.rs`).
+pub(crate) fn set_hooks<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    hooks: Local<'s, JsObject>,
+) -> JsResult<()> {
+    cx.set(k, "hooks", hooks, true)?;
+    Ok(())
+}
+
+/// `K.hooks[name]`: a function, or `None` while `process` is not made (no listener can exist
+/// then). A value that is not a function is a `TypeError`.
+pub(crate) fn hook<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    name: &str,
+) -> JsResult<Option<Local<'s>>> {
+    let hooks = cx.get(k, "hooks")?;
+    if hooks.is_undefined() {
+        return Ok(None);
+    }
+    let Some(h) = hooks.as_object() else {
+        return type_error(cx, "K.hooks is not an object");
+    };
+    let f = cx.get(h, name)?;
+    if !f.is_callable() {
+        return type_error(cx, &format!("K.hooks.{name} is not a function"));
+    }
+    Ok(Some(f))
 }
