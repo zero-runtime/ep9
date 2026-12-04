@@ -15,7 +15,24 @@
     return `type ${typeof v} (${typeof v === 'string' ? `'${v}'` : String(v)})`;
   }
 
-  // node's rule for an exit code: undefined, null, an integer, or a string of an integer.
+  // node's text for an integer above 2^32 in size in an ERR_OUT_OF_RANGE message: groups of 3
+  // characters come off the right end while 4 or more characters (not counting a '-') are
+  // left, and '_' joins them, also in an exponent form (M: node 24.22.1 shows 2 ** 53 as
+  // 9_007_199_254_740_992 and 1e300 as 1e+_300).
+  function grouped(text) {
+    const sign = text.startsWith('-') ? 1 : 0;
+    const groups = [];
+    let end = text.length;
+    while (end - sign >= 4) {
+      groups.unshift(text.slice(end - 3, end));
+      end -= 3;
+    }
+    groups.unshift(text.slice(0, end));
+    return groups.join('_');
+  }
+
+  // node's rule for an exit code: undefined, null, a safe integer, or a string of one (M: node
+  // 24.22.1 throws ERR_OUT_OF_RANGE for process.exitCode = 2 ** 53).
   function exitCodeOf(code) {
     if (code === undefined || code === null) return undefined;
     let v = code;
@@ -27,6 +44,14 @@
     }
     if (!Number.isInteger(v)) {
       const e = new RangeError(`The value of "code" is out of range. It must be an integer. Received ${String(v)}`);
+      e.code = 'ERR_OUT_OF_RANGE';
+      throw e;
+    }
+    if (v < -Number.MAX_SAFE_INTEGER || v > Number.MAX_SAFE_INTEGER) {
+      const e = new RangeError(
+        'The value of "code" is out of range. It must be >= -9007199254740991 && ' +
+          `<= 9007199254740991. Received ${grouped(String(v))}`,
+      );
       e.code = 'ERR_OUT_OF_RANGE';
       throw e;
     }

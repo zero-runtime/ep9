@@ -45,9 +45,9 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   Rust holds `u32` ids (rule 4). User code can reach `K`, so every read of it is checked: a bad
   value throws a `TypeError`, never a panic (rule 9).
 - Uncaught errors follow node with no `uncaughtException` listener: a throw in a callback or a
-  job ends the run with status 1. A throw of the entry script still runs the jobs it queued
-  (one drain), as the ep9 CLI does. An unhandled rejection after a drain ends the run with
-  status 1.
+  job ends the run with status 1 (or the code that an `exit` listener sets, below). A throw of
+  the entry script still runs the jobs it queued (one drain), as the ep9 CLI does. An
+  unhandled rejection after a drain ends the run in the same way.
 - A module entry runs through `import()` of a small host script, so a top-level `await` can
   wait for a timer.
 - An `Atomics.waitAsync` waiter does not keep the loop alive (node's rule; RT call R3).
@@ -85,9 +85,11 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   the built-in table throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - The globals `process` (an accessor, as node's) and `console` are made at their first read.
 - Exit codes are node's: `process.exit(n)` gives n (it stores n, then terminates the isolate:
-  nothing after the call runs; RT call C1); `process.exitCode`; 1 for an uncaught error or an
-  unhandled rejection; 7 if an `uncaughtException` listener throws; 13 for a top-level await of
-  the entry that never settles (with node's warning). A status is the low 8 bits of the code.
+  nothing after the call runs; RT call C1); `process.exitCode` (a safe integer); 1 for an
+  uncaught error or an unhandled rejection (an `exit` listener can set `process.exitCode`
+  again: then that code); 7 if an `uncaughtException` listener throws; 13 for a top-level
+  await of the entry that never settles (with node's warning). A status is the low 8 bits of
+  the code.
 - The `exit` event runs once (also before the report of an uncaught error); `beforeExit` runs
   each time the loop is empty and can start more work. An `uncaughtException` listener takes a
   throw of a callback, a tick or a job, and the work behind it still runs (H40 rule 2).

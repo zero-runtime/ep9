@@ -20,10 +20,10 @@
 //! | Event | Result |
 //! |---|---|
 //! | a callback, a tick or a job throws, with an `uncaughtException` listener | the listener runs (origin `uncaughtException`); the ticks and jobs behind it run |
-//! | the same with no listener | the `exit` event (code 1), the report, status 1 at once: nothing behind it runs |
+//! | the same with no listener | the `exit` event (code 1), the report, at once: nothing behind it runs. Status: the low 8 bits of `process.exitCode` (1 if it is not set), so an `exit` listener can change it (node's rule) |
 //! | the CommonJS entry or `[eval]` code throws | as a callback (node: no drain; RT call R5) |
 //! | the entry script of `--script` (the ep9 CLI form) throws | one drain in the same host form (the jobs it queued run; an error there is dropped), then status 1 |
-//! | a rejection has no handler after a full drain | the `exit` event (code 1), its report, status 1 |
+//! | a rejection has no handler after a full drain | the `exit` event (code 1), its report; the status as for an uncaught error (status 1 after the `--script` entry turn, the ep9 CLI form) |
 //! | `process.exit(n)` (a termination) | no report: status n (RT call C1) |
 //! | a listener of `uncaughtException` throws | its report, status 7 (node's code) |
 #![deny(
@@ -203,9 +203,11 @@ impl<'a> VmHost<'a> {
     }
 
     /// The end of a turn that threw: a `process.exit(n)` termination is status n with no
-    /// report (RT call C1); any other error is reported, status 1 (7 if the
-    /// `uncaughtException` hook threw).
-    fn failed(&self, e: &Exception, threw: bool) -> Turn {
+    /// report (RT call C1); any other error is reported. The status is 7 if the
+    /// `uncaughtException` hook threw. Else, in a guarded turn (`node`), it is node's
+    /// [`VmHost::error_status`]; in the `--script` entry turn and for a termination from
+    /// another thread, 1.
+    fn failed(&self, e: &Exception, threw: bool, node: bool) -> Turn {
         if e.terminated
             && let Some(code) = self.shared.exit.stop.get()
         {
@@ -214,9 +216,24 @@ impl<'a> VmHost<'a> {
         self.report(e);
         Turn::Exit(if threw {
             EXIT_HANDLER_THREW
+        } else if node && !e.terminated {
+            self.error_status()
         } else {
             EXIT_JS_ERROR
         })
+    }
+
+    /// node's status after an uncaught error or an unhandled rejection: the low 8 bits of
+    /// `process.exitCode`, 1 if it is not set. The fatal hook sets it to 1 before the `exit`
+    /// event, so it is 1 unless an `exit` listener sets it again (M: node 24.22.1,
+    /// `process.on('exit', () => { process.exitCode = 5; }); throw new Error('x')` exits with
+    /// 5, and the same with `Promise.reject(...)`).
+    fn error_status(&self) -> u8 {
+        self.shared
+            .exit
+            .exit_code
+            .get()
+            .map_or(EXIT_JS_ERROR, ExitState::status)
     }
 
     /// A turn: `f` (guarded), the drain, then the unhandled rejections.
@@ -226,8 +243,8 @@ impl<'a> VmHost<'a> {
     ) -> Turn {
         let threw = Cell::new(false);
         match self.host(true, &threw, f) {
-            Ok(()) => self.after_drain(),
-            Err(e) => self.failed(&e, threw.get()),
+            Ok(()) => self.after_drain(true),
+            Err(e) => self.failed(&e, threw.get(), true),
         }
     }
 
@@ -239,16 +256,18 @@ impl<'a> VmHost<'a> {
         let threw = Cell::new(false);
         match self.host_with(true, false, &threw, f) {
             Ok(()) => Turn::Continue,
-            Err(e) => self.failed(&e, threw.get()),
+            Err(e) => self.failed(&e, threw.get(), true),
         }
     }
 
     /// The promises rejected with no handler after a full drain: the `exit` event (code 1),
-    /// then the report of the first, status 1. Their reasons' ToString can queue jobs, so one
-    /// more drain runs first (its error is dropped), inside the same host form. An
-    /// `unhandledRejection` or `uncaughtException` listener does not see them yet: the VM
-    /// gives the host the report text, not the reason (a VM hook can add it).
-    fn after_drain(&mut self) -> Turn {
+    /// then the report of the first. The status is node's [`VmHost::error_status`] with `node`
+    /// (a guarded turn), else 1 (the `--script` entry turn, the ep9 CLI form). Their reasons'
+    /// ToString can queue jobs, so one more drain runs first (its error is dropped), inside the
+    /// same host form. An `unhandledRejection` or `uncaughtException` listener does not see
+    /// them yet: the VM gives the host the report text, not the reason (a VM hook can add it).
+    /// An `exit` listener that throws here ends the event; node drops its error too.
+    fn after_drain(&mut self, node: bool) -> Turn {
         let rejections: Vec<Exception> = self.iso.take_unhandled_rejections();
         let Some(first) = rejections.first() else {
             return Turn::Continue;
@@ -269,7 +288,11 @@ impl<'a> VmHost<'a> {
             return Turn::Exit(ExitState::status(code));
         }
         self.report(first);
-        Turn::Exit(EXIT_JS_ERROR)
+        Turn::Exit(if node {
+            self.error_status()
+        } else {
+            EXIT_JS_ERROR
+        })
     }
 
     /// Turn 0 of a `--script` entry (the ep9 CLI form): `f` runs the body, then the drain.
@@ -284,8 +307,8 @@ impl<'a> VmHost<'a> {
             Ok(())
         });
         match r {
-            Ok(()) => self.after_drain(),
-            Err(e) if ran || e.terminated => self.failed(&e, false),
+            Ok(()) => self.after_drain(false),
+            Err(e) if ran || e.terminated => self.failed(&e, false, false),
             // The body threw: the jobs it queued still run (one drain; its error is dropped),
             // as the ep9 CLI does (run.rs). Then status 1.
             Err(e) => {

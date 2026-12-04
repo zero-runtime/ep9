@@ -37,8 +37,9 @@ nearest package.json (module: an ES module, commonjs: CommonJS, none: node's syn
 .json a JSON module. -e code with ES module syntax runs as a module.
 
 exit status (node's codes): 0 = ok (or process.exitCode), n = process.exit(n), 1 = uncaught
-error, unhandled rejection or compile error, 7 = an uncaughtException listener threw, 13 = a
-top-level await that never settled; 2 = usage or I/O error, 70 = an ep9 bug.
+error, unhandled rejection (or the process.exitCode that an exit listener sets) or compile
+error, 7 = an uncaughtException listener threw, 13 = a top-level await that never settled;
+2 = usage or I/O error, 70 = an ep9 bug.
 globals (stage 3): setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
 clearImmediate, queueMicrotask, process, console, print(...args), gc(); require in CommonJS
 modules. Built-in modules: node:process, node:events, node:path, node:os, node:fs (sync),

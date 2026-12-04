@@ -169,14 +169,18 @@ fn get_exit_code<'s>(
     })
 }
 
-/// An exit code from JS (`lib/process.js` checked it: an integer or undefined). A value out of
-/// the i32 range keeps its low 32 bits (ToInt32), as node's `int` exit code. An integer of 2^63
-/// or more is a multiple of 2^32, so its low 32 bits are 0; below that the i64 cast is exact
-/// and `as i32` keeps the low 32 bits (no fmod: H36).
+/// The largest safe integer, 2^53 - 1 (`Number.MAX_SAFE_INTEGER`).
+const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
+
+/// An exit code from JS (`lib/process.js` checked it: undefined or a safe integer, as node's
+/// check). A value out of the i32 range keeps its low 32 bits (ToInt32), as node's `int` exit
+/// code (M: node 24.22.1 reads `process.exitCode = 2 ** 53 - 1` back as -1). For a safe
+/// integer the i64 cast is exact and `as i32` keeps the low 32 bits (no fmod: H36). Any other
+/// number (`lib/process.js` lets none through) gives 0.
 fn code_of(v: Local<'_>) -> Option<i32> {
     let n = v.as_number()?;
     let t = n.trunc();
-    if !t.is_finite() || t.abs() >= 9_223_372_036_854_775_808.0 {
+    if t.is_nan() || t.abs() > MAX_SAFE {
         return Some(0);
     }
     Some(t as i64 as i32)

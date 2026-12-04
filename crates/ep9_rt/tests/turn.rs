@@ -466,3 +466,34 @@ fn b_an_uncaught_exception_listener_keeps_the_run_going() {
         )
     );
 }
+
+/// node's status after an uncaught error or an unhandled rejection (no `uncaughtException`
+/// listener): the low 8 bits of `process.exitCode`, 1 if it is not set, so an `exit` listener
+/// that sets it changes the status (M: node 24.22.1 gives 5, 1 and 0 for these 3 listeners).
+/// This holds in every guarded turn: the `-e` entry (`EntryKind::Auto`) and every turn after
+/// turn 0. The `--script` entry turn keeps status 1 (the ep9 CLI form).
+#[test]
+fn an_exit_listener_sets_the_status_after_an_uncaught_error() {
+    let five = "process.on('exit', () => { process.exitCode = 5; });\n";
+    let unset = "process.on('exit', () => { process.exitCode = undefined; });\n";
+    let wraps = "process.on('exit', () => { process.exitCode = 256; });\n";
+    let throws = "throw new Error('x');";
+    let rejects = "Promise.reject(new Error('r'));";
+    let later_throws = "setTimeout(() => { throw new Error('x'); }, 1);";
+    let later_rejects = "setTimeout(() => Promise.reject(new Error('r')), 1);";
+    let (auto, script) = (EntryKind::Auto, EntryKind::Script);
+    for (listener, body, kind, want) in [
+        (five, throws, auto, 5),
+        (five, rejects, auto, 5),
+        (unset, throws, auto, 1),
+        (wraps, rejects, auto, 0),
+        (five, later_throws, script, 5),
+        (five, later_rejects, script, 5),
+        (five, throws, script, 1),
+        (five, rejects, script, 1),
+    ] {
+        let code = format!("{listener}{body}\n");
+        let (status, _) = run(&code, kind);
+        assert_eq!(status, want, "{code}");
+    }
+}
