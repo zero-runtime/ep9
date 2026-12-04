@@ -1071,6 +1071,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
       - run: cargo deny --locked check licenses bans
+      # The same rules on the graph of crates/ep9_rt, its own workspace with its own lock (lane L5
+      # stage 2, VC-RT-5: oxc_resolver and its graph). setup-rust ran the 3 fork syncs.
+      - run: cargo deny --locked --manifest-path crates/ep9_rt/Cargo.toml check --config deny.toml licenses bans
       # The CLDR side tables of ep9_intl (INTL-V2-D5; tools/cldr-tables/README.md): the pinned
       # CLDR JSON (a sparse fetch from github.com), then the generated crates/ep9_intl/src/cldr/gen
       # files against the generator (--check), then the tool tests (the tables against the ICU4X

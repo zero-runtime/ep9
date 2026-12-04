@@ -23,7 +23,7 @@ A cite with no mark is M (read in the file).
 
 | Field | Value |
 |---|---|
-| Status | Draft (2026-11-30): written by lane L5 from its design (stage 1 code in `crates/ep9_rt` since the RT-SKEL merge). The number H40 and the word Draft are orchestrator decisions (M6-ORCH-1972). Next: Accepted, by the review record of README §3.1 |
+| Status | Draft (2026-11-30): written by lane L5 from its design (stage 1 code in `crates/ep9_rt` since the RT-SKEL merge; stage 2 in the RT-S2 PR). The number H40 and the word Draft are orchestrator decisions (M6-ORCH-1972). Next: Accepted, by the review record of README §3.1 in the `## Review record` section below (the RT-S2 PR carries it: row RT-CALLS, H40-ACCEPT) |
 | Fix by | Decision rows 1-4: the stage 1 merge of `ep9_rt` (aim 2026-12-05). The hook list: before the first HH PR |
 | Freeze point | By part (the README §3.4 form): Decision rows 1-4 at M4 exit; the hook list is append-only with no close point (the H20 part-2 form) |
 | Origin | Lane L5 design (`lanes/rt/design.md` §5, §6); plan rows 07 §1 "Event loop", "Job order", 07 §2, 07 §5 (C12); plan status N (new row: the filing PR adds the 02 §6 row H40, H40-Q6) |
@@ -65,15 +65,16 @@ A cite with no mark is M (read in the file).
 | Rule | Check | From |
 |---|---|---|
 | 1. Only the loop calls `perform_microtask_checkpoint` | one call site in `crates/ep9_rt/src/turn.rs` (grep in CI); the VM throws when a JS frame is on the stack (`crates/ep9_vm/src/abi/jobs.rs:216-218`) | stage 1 |
-| 2. After each callback the nextTick list runs before promise jobs; a job that throws does not lose the jobs behind it | `ep9_rt` tests T1.2 (a), (b); expected output from node 24.22.1 | stage 1 |
+| 2. After each callback the nextTick list runs before promise jobs. A throw from a callback, a tick or a job with no `uncaughtException` listener ends the run with status 1, and no tick, job or callback behind it runs (node's form). From stage 3 a listener catches it and the jobs behind it still run | `ep9_rt` tests T1.2 (a), (b); e2e twins `turn/job_throw_ends_the_run.js`, `turn/callback_throw_ends_the_run.js`; expected output from node 24.22.1 | stage 1; the listener: stage 3 |
 | 3. No `Local`, `Args`, `Rest` or `Value` in `ep9_rt` heap memory, statics or thread-locals | `cargo xtask gc-lint crates/ep9_rt/src`; the debug on-stack check of `Local` | stage 1 |
-| 4. The keep table is empty when the loop ends | test T1.2 (d) | stage 1 |
+| 4. The callback slots of the keep table (`K.cb`, `K.ticks`) are empty when the loop ends. The require cache (`K.cjs`, node's `require.cache`) lives as long as the runtime | test T1.2 (d) | stage 1; the cache: stage 2 |
 | 5. One runtime per thread; other threads use only `Waker`, `TerminateHandle`, `InterruptHandle` | unit test; `Isolate` is not `Send` (compiler) | stage 1 |
 | 6. `ep9_rt` reads no mode name; it passes an `ExecOptions` value to `Isolate::new_with` | grep row in the `rt` job (the M-R1 form, 13:73) | stage 1 |
 | 7. A hook PR adds entry points only; `crates/ep9_vm/tests/golden/h20-core.txt` gets added lines only | `tests/h20_core.rs` | each HH PR |
 | 8. A hook PR changes 0 of the `ep9h__` handlers and merges only in a window after a gate read | the R-C job (redesign §3.1) | each HH PR |
 | 9. Every Rust read of the keep table tests the value before use. A wrong type or a missing entry throws a `TypeError`; it never panics (a release build aborts on a panic) | `ep9_rt` test T1.2 (g): programs that overwrite `K.ticks` and `K.cb` end with status 1, never 70 and never a signal | stage 1, until HH-1 |
 | 10. Every turn sets the 3-hook module host. `ep9_rt` never calls the 2-hook `Isolate::with_module_host`, which sets no text hook (`crates/ep9_vm/src/isolate.rs:508`) | grep in the `rt` job (0 hits); test T1.3 (e): a JSON and a text `import()` in a timer callback and in a later job | stage 1 |
+| 11. An `Atomics.waitAsync` waiter does not keep the loop alive (node's form: node exits with a waiter pending). While something else keeps the loop alive, the poll phase waits at most 5 ms while a waiter is pending, then runs a drain turn, so a waiter that a notify ended resolves. HH-6 (a wake) can replace the 5 ms wait | `ep9_rt` loop tests `a_waiter_alone_does_not_keep_the_loop_alive`, `waiters_get_a_drain_turn_per_slice_while_a_timer_keeps_the_loop_alive`; turn test `r3_a_waiter_does_not_keep_the_run_alive`; e2e twins `turn/waiter_does_not_keep_the_run_alive.js`, `turn/waiter_notified_by_a_timer.js` against node 24.22.1 | stage 2 |
 
 ## Consequences
 
@@ -100,6 +101,7 @@ A cite with no mark is M (read in the file).
 ## Validation
 
 - Stage 1 of the lane: tests T1.1-T1.3 in debug and release, plain and with GC stress; the `rt` CI job on 4 targets. T1.2 (g) runs on the release binary too (the abort build).
+- Stage 2 of the lane: the T2 tests (resolver fixtures R4-R11, the CommonJS loader, rule 11) and the e2e groups `cjs`, `packages`, `typemod` and the rule 11 twins, each `.out` checked against node 24.22.1, in debug and release.
 - Each hook: ABI tests in `ep9_vm`, GC stress, the H20 core golden, the R-C job with 0 changed handlers.
 - No spike. No speed gate reads this row; the M4 cold-start gate (09:129) reads the runtime as a whole.
 
@@ -130,3 +132,18 @@ A cite with no mark is M (read in the file).
 | 2026-12-01 | clarify | ADRLINE: the car 1 merge (AB1-CAR1, arm P) adds 1 line above the cited lines of `isolate.rs` and 2 lines above those of `lib.rs`, so the cites of rule 10 and of 2 [code] Evidence rows move with their lines: `isolate.rs` 507 -> 508, 1011-1012 -> 1012-1013, 1039-1053 -> 1040-1054; `lib.rs` 145-171 -> 147-173. Each cite names the same line text as before. No Decision or Rules text changed | car 1 merger |
 | 2026-12-01 | clarify | Lane L5 stage 1 (RT-SKEL) is built: crates/ep9_rt (own workspace and lock, the root release and dev-opt profiles copied) with the loop core, the turn, the keep table, the Loader (PathResolver) and the dev binary ep9rt. The checks of rules 1, 3-6, 9 and 10, and of the first half of rule 2 (the nextTick list before promise jobs, checked against node 24.22.1), exist: the rt CI job (rt-guards.mjs, gc-lint of crates/ep9_rt/src, the clippy deny lines of keep.rs and turn.rs) and the tests T1.1-T1.7 in debug and release. The second half of rule 2 (a throwing job does not lose the jobs behind it) is not true in stage 1: a throwing job ends the run, as node does with no uncaughtException listener (test T1.2 (b)); the rule text is an orchestrator item. H40-Q5 stays open until its decisions-log row. No Decision or Rules text changed | RT implementer |
 | 2026-12-03 | fill | H40-Q5 is closed by its decisions-log row H40-Q5 (yes, as a plan reading), the precondition of the stage 1 merge; the Open-questions cell holds the answer. The stage 1 merge (lane head 8934b3aa, with the 7 Codex round 1 fixes) is in the same line push (decisions-log row RT-MERGE). H40 stays Draft: rule 2 against test T1.2 (b) (S4) and the `Atomics.waitAsync` waiters (R3) are open owner calls. No Decision or Rules text changed | records agent |
+| 2026-12-04 | rewrite | Rule 2 follows the code and node (RT call S4, row RT-CALLS): a throw from a callback, a tick or a job with no `uncaughtException` listener ends the run with status 1, and nothing behind it runs (test T1.2 (b) as is). The old second half ("a job that throws does not lose the jobs behind it") comes back in stage 3 as the listener form. H40 is Draft, so the author changes it (README §3.2); G8 does not count it | RT implementer (RT-S2) |
+| 2026-12-04 | fill | Rule 11 (RT call R3, row RT-CALLS): an `Atomics.waitAsync` waiter does not keep the loop alive, as node; the 5 ms poll slice and its drain turn stay while something else keeps the loop alive. The stage 2 code (`loop_/mod.rs` `alive()`) and its tests are in the same PR | RT implementer (RT-S2) |
+| 2026-12-04 | clarify | Rule 4 names the callback slots `K.cb` and `K.ticks`: the require cache `K.cjs` of stage 2 (node's `require.cache`) is not empty at the end, as in node. The check (test T1.2 (d)) reads the same 2 slots as before | RT implementer (RT-S2) |
+
+## Review record
+
+The Accept record (README §3.1; row RT-CALLS, H40-ACCEPT: the RT-S2 PR carries the S4 and R3 text, and this record is its Accept record). Rows 1-3 and the Approval are open: the orchestrator arranges them (agents that wrote none of this text). Row 4 is the writer's data.
+
+| Part (README §3.1) | Who | Result | Ref |
+|---|---|---|---|
+| 1 Reviewer | open (the orchestrator arranges it) | open | README §3.1 item 1 |
+| 2 Codex | open (the orchestrator arranges it) | open | README §3.1 item 2 |
+| 3 Verifier | open (the orchestrator arranges it) | open | README §3.1 item 3 |
+| 4 Data | RT implementer (RT-S2; wrote the rule 2, 4 and 11 text above) | At 3fabae9c (the RT-S2 code commit; VM check job rts2-1 on ep9-arm64, rc 0): `cargo fmt --check`; `cargo test` debug, `--release` and `--no-default-features` of `crates/ep9_rt`: 82 tests each (lib 38, cli 5, e2e 6, modules 16, turn 17), 0 failed; the e2e lines "node v24.22.1 agrees with all 36 expectations", "36 programs passed [plain]", "36 programs passed [gc-stress]", "340 ep9 CLI programs passed [plain]"; clippy `-D warnings` (default and jitless); rustdoc `-D warnings`; `cargo xtask gc-lint crates/ep9_rt/src`: 23 files, 0 findings; `rt-guards.mjs`: 13 of 13. Rule 2: T1.2 (b) and the twins `turn/job_throw_ends_the_run.js`, `turn/callback_throw_ends_the_run.js`. Rule 4: T1.2 (d). Rule 11: the loop tests `a_waiter_alone_does_not_keep_the_loop_alive`, `waiters_get_a_drain_turn_per_slice_while_a_timer_keeps_the_loop_alive`, the turn test `r3_a_waiter_does_not_keep_the_run_alive` and the twins `turn/waiter_does_not_keep_the_run_alive.js`, `turn/waiter_notified_by_a_timer.js`. No spike (Validation). Open: the `rt` CI job on 4 targets of the RT-S2 PR (its run id goes here) | README §3.1 item 4; H40 Validation ("No spike") |
+| Approval | open (the orchestrator, README §3.2; it wrote none of the H40 text) | open | README §3.2 |

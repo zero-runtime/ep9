@@ -25,6 +25,13 @@ confidence-threshold = 0.93
 # Workspace crates have publish = false. They still declare license.workspace = true.
 ignore = true
 
+# foldhash (Zlib, a permissive licence) is in the crates/ep9_rt graph only: oxc_resolver brings it
+# through serde_json and halfbrown (lane L5 stage 2; the dep-guards job checks that graph with
+# this file too). The exception names the one crate; the root graph does not have it.
+[[licenses.exceptions]]
+allow = ["Zlib"]
+crate = "foldhash"
+
 [bans]
 # 08-repo section 7: LGPL big-number crates. The licence check rejects them too; this names them.
 deny = [
