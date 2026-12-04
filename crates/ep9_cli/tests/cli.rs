@@ -247,17 +247,22 @@ fn file_source_names_the_file() {
 ///
 /// The script runs with the default native stack (64 MiB) and with `--stack-size 1` and `4`,
 /// so the native stack limit, not only the VM stack limit, is the one that trips for the
-/// native forms.
+/// native forms. The test puts `var MIN = <n>;` in front: each form must pass depth `MIN`
+/// (100; 1 for a debug build at 1 or 4 MiB, where a debug native level is large). The last
+/// line, `depths ...`, gives the depth of each form; the test prints it and does not compare
+/// it.
 const DEPTH_100K_NATIVE: &str = r#"
     var N = 100000;
     var depth = 0;
     var left = 0;
+    var depths = [];
     function report(name, start) {
       depth = 0;
       left = N;
       var r;
       try { start(); r = "no error"; } catch (e) { r = e instanceof RangeError ? e.message : "other: " + e; }
-      print(name, r, depth > 100, depth < N);
+      depths.push(name + "=" + depth);
+      print(name, r, depth > MIN, depth < N);
     }
     function viaCall(n) { depth++; return n === 0 ? 0 : viaCall.call(null, n - 1) + 1; }
     var argv = [0];
@@ -297,6 +302,7 @@ const DEPTH_100K_NATIVE: &str = r#"
     report("yield*", function () { gen(N).next(); });
     report("sort", function () { sorter(); });
     print("alive", viaCall(1000), [3, 1, 2].sort().join());
+    print("depths", depths.join(" "));
 "#;
 
 #[test]
@@ -326,13 +332,28 @@ fn deep_recursion_100k_through_native_frames() {
     .collect();
     let mut failures = Vec::new();
     for stack in [None, Some("1"), Some("4")] {
+        let min = if stack.is_some() && cfg!(debug_assertions) {
+            1
+        } else {
+            100
+        };
+        let script = format!("var MIN = {min};\n{DEPTH_100K_NATIVE}");
         let mut args = Vec::new();
         if let Some(mib) = stack {
             args.extend(["--stack-size", mib]);
         }
-        args.extend(["-e", DEPTH_100K_NATIVE]);
+        args.extend(["-e", script.as_str()]);
         let o = ep9(&args);
-        if o.code != Some(0) || o.stdout != want {
+        let (lines, depths) = o
+            .stdout
+            .rsplit_once("depths ")
+            .unwrap_or((o.stdout.as_str(), ""));
+        println!(
+            "--stack-size {}: MIN {min}, depths {}",
+            stack.unwrap_or("default"),
+            depths.trim_end()
+        );
+        if o.code != Some(0) || lines != want {
             failures.push(format!(
                 "--stack-size {}: exit {:?}\nstdout:\n{}stderr:\n{}",
                 stack.unwrap_or("default"),
