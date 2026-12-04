@@ -10,7 +10,7 @@
 //! | `Error` and the native errors (with InstallErrorCause: an own `cause` from `options.cause`) | §20.5.1.1, §20.5.6.1.1, §20.5.8.1 |
 //! | `Object.prototype.toString`, `valueOf` (ToObject) | §20.1.3.6, §20.1.3.7 |
 //! | `Error.prototype.toString` | §20.5.3.4 |
-//! | `Error.prototype.stack` (an accessor {e: false, c: true}: get, the stack text of an object with `[[ErrorData]]`; set, SetterThatIgnoresPrototypeProperties with a string; form H, see `error_stack_get`) | error-stack-accessor (Stage 3) |
+//! | `Error.prototype.stack` (an accessor {e: false, c: true}: get, the stack text of an object with `[[ErrorData]]`; set, SetterThatIgnoresPrototypeProperties with a string; form S, see `error_stack_get`) | error-stack-accessor (Stage 3) |
 //! | `Array.prototype.join`, `toString` (ToObject, then `join` or %Object.prototype.toString%), `push` (generic: any object, through `[[Set]]`) | §23.1.3.18, §23.1.3.36, §23.1.3.23 |
 //! | `Array.prototype.values` = `Array.prototype[@@iterator]`, `keys`, `entries`, %ArrayIteratorPrototype%.next | §23.1.3.38, §23.1.3.40, §23.1.3.19, §23.1.3.5, §23.1.5.2.1 |
 //! | `Array.prototype[@@unscopables]` (a null-prototype object of 16 `true` keys; no function) | §23.1.3.41 |
@@ -936,7 +936,7 @@ error_ctors! {
 /// error prototype of the current realm, which is the constructor's (`call_host` switches).
 /// Then ToString(message), then InstallErrorCause(O, options) (§20.5.8.1): HasProperty and
 /// Get of `options.cause` run before the object is made, as nothing can see O between these
-/// steps; the own `cause` is {w, c} and comes after `message` and `stack` in the key order.
+/// steps; the own `cause` is {w, c} and comes after `message` in the key order.
 fn construct_error(
     cx: &mut Cx,
     kind: ErrorKind,
@@ -1366,15 +1366,12 @@ pub(crate) fn error_to_string<'s>(
 /// The getter of `Error.prototype.stack` (error-stack-accessor, Stage 3; test262
 /// `built-ins/Error/prototype/stack`). Steps: a TypeError for a this value that is not an
 /// Object; undefined for an object with no `[[ErrorData]]` (a Proxy too: no trap runs); else
-/// an implementation-defined string, made with no property read that runs JS: the
-/// `error::error_header` text ("Name: message", data properties only) and the `at` line of
+/// an implementation-defined string, made with no property read that runs JS: the text that
+/// `error::install_stack` stored, else the `error::error_header` text and the `at` line of
 /// the error's recorded site, if it has one.
 ///
-/// Form H (M6-ORCH-296): each new error still gets its own `stack` data property at
-/// construction (`error::install_stack`), so a property access finds that data property
-/// before this accessor. This form is neither the proposal form (no own `stack` on an
-/// instance) nor the node v26 form (no `Error.prototype.stack`; an own accessor on each
-/// instance). The test262 files that need an instance with no own `stack` fail with it.
+/// Form S (M3C-2; was form H of M6-ORCH-296): a new error has no own `stack`; its text is
+/// internal (`error::stack_text`). node v26 has no `Error.prototype.stack` (an own accessor).
 pub(crate) fn error_stack_get<'s>(
     cx: &mut HostCx<'s>,
     this: Local<'s>,
@@ -1396,6 +1393,9 @@ pub(crate) fn error_stack_get<'s>(
         return Ok(Local::undefined());
     }
     // 4. An implementation-defined string.
+    if let Some(s) = error::stack_text(cx.rt(), e) {
+        return Ok(local(s));
+    }
     let mut text = error::error_header(cx, e);
     let rt = cx.rt();
     if let Some((unit, offset)) = object::error_site(e) {

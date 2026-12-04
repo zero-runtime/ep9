@@ -88,16 +88,6 @@ test/built-ins/DataView/prototype/setInt8/immutable-buffer.js
 test/built-ins/DataView/prototype/setUint16/immutable-buffer.js
 test/built-ins/DataView/prototype/setUint32/immutable-buffer.js
 test/built-ins/DataView/prototype/setUint8/immutable-buffer.js
-test/built-ins/Error/prototype/stack/getter-error-as-prototype.js
-test/built-ins/Error/prototype/stack/getter-foreign-new-target.js
-test/built-ins/Error/prototype/stack/getter-receiver-is-proxy.js
-test/built-ins/Error/prototype/stack/instance-no-own-stack.js
-test/built-ins/Error/prototype/stack/instance-not-enumerable.js
-test/built-ins/Error/prototype/stack/setter-creates-own-property.js
-test/built-ins/Error/prototype/stack/setter-cross-realm.js
-test/built-ins/Error/prototype/stack/setter-empty-string.js
-test/built-ins/Error/prototype/stack/setter-non-extensible-receiver.js
-test/built-ins/Error/prototype/stack/setter-via-assignment.js
 test/built-ins/Function/prototype/arguments/prop-desc.js
 test/built-ins/Function/prototype/caller/prop-desc.js
 test/built-ins/ShadowRealm/WrappedFunction/length-throws-typeerror.js
