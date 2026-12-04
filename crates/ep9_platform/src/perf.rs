@@ -137,14 +137,15 @@ impl PerfMap<File> {
     /// mode 0600 and a symbolic link at the path is refused (`O_NOFOLLOW`).
     pub fn create_in(dir: &Path) -> io::Result<PerfMap<File>> {
         let path = perf_map_path(dir, std::process::id());
-        Ok(PerfMap::new(create(&path)?))
+        Ok(PerfMap::new(create(&path, false)?))
     }
 }
 
-/// Opens `path` for writing: create or truncate; on unix mode 0600 and no link follow.
-fn create(path: &Path) -> io::Result<File> {
+/// Opens `path` for writing (and reading, if `read`: a file `mmap` with `PROT_READ` needs a
+/// readable descriptor): create or truncate; on unix mode 0600 and no link follow.
+fn create(path: &Path, read: bool) -> io::Result<File> {
     let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
+    o.read(read).write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -413,14 +414,15 @@ pub struct JitDumpFile {
 impl JitDumpFile {
     /// Creates (or truncates) `<dir>/jit-<pid>.dump` (mode 0600, no link follow), writes the
     /// header and, on Linux, maps the marker page. `Unsupported` on a target with no
-    /// [`host_elf_mach`].
+    /// [`host_elf_mach`]. The marker map fails (and so this call) in a directory on a
+    /// `noexec` mount: `perf record` could not see the file there.
     pub fn create_in(dir: &Path) -> io::Result<JitDumpFile> {
         let elf_mach = host_elf_mach().ok_or_else(|| {
             io::Error::new(io::ErrorKind::Unsupported, "no jitdump ELF machine here")
         })?;
         let pid = std::process::id();
         let path = jitdump_path(dir, pid);
-        let file = create(&path)?;
+        let file = create(&path, true)?;
         #[cfg(target_os = "linux")]
         let marker = Marker::map(&file)?;
         let dump = JitDump::new(
