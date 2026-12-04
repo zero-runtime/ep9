@@ -7,6 +7,11 @@
 //!    K.cb     id ─► [callback, ...args]     timers and immediates
 //!    K.ticks  [[fn, ...args], ...]          the nextTick list (process.nextTick is stage 3)
 //!    K.main   the promise of a module entry
+//!    K.cjs    file name ─► module object    the require cache (node's `require.cache`; stage 2)
+//!    K.mainModule                           the module object of a CommonJS entry (`require.main`)
+//!    K.json   JSON.parse at the bootstrap   the JSON loader of `require` (user code may change
+//!                                           the global JSON later)
+//!    K.req    a host function               the CommonJS loader of the `import` facade (cjs.rs)
 //! ```
 //!
 //! User code can reach `K` (debt KEEP-SYM) and write every slot of it, so each read here is a
@@ -43,6 +48,15 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     cx.create_data_property_or_throw(k, "cb", cb)?;
     let ticks = cx.new_array();
     cx.create_data_property_or_throw(k, "ticks", ticks)?;
+    let cjs = cx.new_object_with_proto(Local::null());
+    cx.create_data_property_or_throw(k, "cjs", cjs)?;
+    let g = cx.global();
+    let json = cx.get(g, "JSON")?;
+    let parse = match json.as_object() {
+        Some(j) => cx.get(j, "parse")?,
+        None => Local::undefined(),
+    };
+    cx.create_data_property_or_throw(k, "json", parse)?;
     let key = cx.new_string(KEY)?;
     let sym = cx.symbol_for(key)?;
     let g = cx.global();
@@ -218,4 +232,81 @@ pub(crate) fn main_pending<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsRes
     }
     // A value that is not a promise is a TypeError of `promise_state`.
     Ok(cx.promise_state(p)? == PromiseState::Pending)
+}
+
+/// `K.cjs`, the require cache: an object.
+fn cjs_table<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s, JsObject>> {
+    match cx.get(k, "cjs")?.as_object() {
+        Some(t) => Ok(t),
+        None => type_error(cx, "K.cjs is not an object"),
+    }
+}
+
+/// `K.cjs` as `require.cache` shows it.
+pub(crate) fn cjs_cache<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    Ok(cjs_table(cx, k)?.into())
+}
+
+/// `K.cjs[name]`: the module object of the file `name`, or `None` (not loaded, or deleted from
+/// `require.cache`). Any other value is a `TypeError`.
+pub(crate) fn cjs_get<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    name: &str,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    let t = cjs_table(cx, k)?;
+    let v = cx.get(t, name)?;
+    if v.is_undefined() {
+        return Ok(None);
+    }
+    match v.as_object() {
+        Some(m) => Ok(Some(m)),
+        None => type_error(
+            cx,
+            &format!("require.cache[{name:?}] is not a module object"),
+        ),
+    }
+}
+
+/// `K.cjs[name] = module`.
+pub(crate) fn cjs_set<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    name: &str,
+    module: Local<'s, JsObject>,
+) -> JsResult<()> {
+    let t = cjs_table(cx, k)?;
+    cx.set(t, name, module, true)?;
+    Ok(())
+}
+
+/// `delete K.cjs[name]` (a module that threw: node loads it again on the next `require`).
+pub(crate) fn cjs_delete<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> JsResult<()> {
+    let t = cjs_table(cx, k)?;
+    cx.delete(t, name)?;
+    Ok(())
+}
+
+/// `K.mainModule`: the module object of a CommonJS entry, or undefined.
+pub(crate) fn main_module<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    cx.get(k, "mainModule")
+}
+
+/// `K.mainModule = module` (turn 0 of a CommonJS entry).
+pub(crate) fn set_main_module<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    module: Local<'s, JsObject>,
+) -> JsResult<()> {
+    cx.set(k, "mainModule", module, true)?;
+    Ok(())
+}
+
+/// `K.json`, a function (`JSON.parse` of the bootstrap).
+pub(crate) fn json_parse<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    let f = cx.get(k, "json")?;
+    if !f.is_callable() {
+        return type_error(cx, "K.json is not a function");
+    }
+    Ok(f)
 }

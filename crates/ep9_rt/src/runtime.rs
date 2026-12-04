@@ -23,7 +23,7 @@ use crate::hooks::COMPILER;
 use crate::loop_::{
     Clock, LoopState, MonotonicClock, ParkReactor, RunMode, Stop, TestClock, Waker,
 };
-use crate::module::{EVAL_NAME, Format, Loader, wrap_source};
+use crate::module::{EVAL_NAME, Format, Loader, cjs, wrap_source};
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions};
 use crate::state::{self, Out, Shared};
 use crate::turn::{EntryJob, VmHost};
@@ -63,6 +63,8 @@ pub struct Runtime {
     entry: Option<Entry>,
     /// `RuntimeOptions::cwd`, if set, made absolute: the base of a relative entry path.
     cwd: Option<PathBuf>,
+    /// The absolute directory of `[eval]` code: `cwd`, or the current directory of the process.
+    base: PathBuf,
     /// The name of a module entry (the report of a top-level await that never settled).
     main: Option<String>,
     /// The exit status once a turn ended the run; then no turn runs.
@@ -94,6 +96,7 @@ impl Runtime {
         isolate
             .with_cx(|cx| {
                 let k = keep::install(cx)?;
+                cjs::install(cx, k)?;
                 globals::install(cx, k)
             })
             .map_err(|e| RtError::Isolate(format!("the bootstrap failed: {}", e.message)))?;
@@ -110,7 +113,7 @@ impl Runtime {
         };
         let shared = Rc::new(Shared {
             lp: crate::loop_::Loop::new(clock, Box::new(ParkReactor::new())),
-            loader: Rc::new(RefCell::new(Loader::new(base))),
+            loader: Rc::new(RefCell::new(Loader::new(base.clone()))),
             out: Out::from(opts.stdio),
         });
         state::install(Rc::clone(&shared))?;
@@ -120,6 +123,7 @@ impl Runtime {
             shared,
             entry: Some(opts.entry),
             cwd,
+            base,
             main: None,
             status: None,
             trace,
@@ -200,65 +204,124 @@ impl Runtime {
         }
     }
 
+    /// Reports a compile error of the entry `file` and ends the run (status 1, or 70 for an
+    /// internal error). `cjs`: the source is in the CommonJS wrapper (line 1 columns move).
+    fn entry_compile_error(&mut self, file: &str, e: &CodegenError, cjs: bool) -> RtError {
+        self.shared
+            .out
+            .error_line(&compile_error_text(file, e, cjs));
+        let status = if matches!(e, CodegenError::Internal(_)) {
+            EXIT_INTERNAL
+        } else {
+            EXIT_JS_ERROR
+        };
+        self.status = Some(status);
+        RtError::Js(status)
+    }
+
     fn entry_job(&mut self, entry: Entry) -> Result<EntryJob, RtError> {
-        let (file, source, module, path) = match entry {
+        let (file, source, goal, path) = match entry {
             Entry::Eval { code, kind } => {
-                (EVAL_NAME.to_string(), code, kind == EntryKind::Module, None)
+                let goal = match kind {
+                    EntryKind::Script => Goal::Script,
+                    EntryKind::Module => Goal::Module,
+                    EntryKind::Auto => Goal::Eval,
+                };
+                (EVAL_NAME.to_string(), code, goal, None)
             }
             Entry::File(p) => {
                 let path = self.entry_path(&p);
-                let module = Format::of_entry(&path) == Format::Esm;
                 let (file, source) = read_entry(&path)?;
-                (file, source, module, Some(path))
+                let abs = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
+                let format = self.shared.loader.borrow_mut().entry_format(&abs);
+                let goal = match format {
+                    Ok(Format::Esm) => Goal::Module,
+                    Ok(f) => Goal::Cjs(f),
+                    Err(e) => {
+                        self.shared
+                            .out
+                            .error_line(&format!("Uncaught Error: {}", e.text()));
+                        self.status = Some(EXIT_JS_ERROR);
+                        return Err(RtError::Js(EXIT_JS_ERROR));
+                    }
+                };
+                (file, source, goal, Some(path))
             }
             Entry::Module(p) => {
                 let path = self.entry_path(&p);
                 let (file, source) = read_entry(&path)?;
-                (file, source, true, Some(path))
+                (file, source, Goal::Module, Some(path))
+            }
+            Entry::Script(p) => {
+                let path = self.entry_path(&p);
+                let (file, source) = read_entry(&path)?;
+                (file, source, Goal::Script, Some(path))
             }
         };
-        let opts = if module {
-            SourceOpts::module()
-        } else {
-            SourceOpts::script(Strictness::Sloppy)
-        };
-        let unit = match ep9_frontend::compile(&source, opts, CompileOptions::default()) {
-            Ok(u) => u,
-            Err(e) => {
-                self.shared.out.error_line(&compile_error_text(&file, &e));
-                let status = if matches!(e, CodegenError::Internal(_)) {
-                    EXIT_INTERNAL
-                } else {
-                    EXIT_JS_ERROR
-                };
-                self.status = Some(status);
-                return Err(RtError::Js(status));
-            }
-        };
-        if !module {
-            return Ok(EntryJob::Script { unit, file });
-        }
-        // A module is named by its canonical path (so an import of the same file is the same
-        // module); `-e` code by `[eval]`.
-        let name = match &path {
-            Some(p) => std::fs::canonicalize(p).map_or(file, |c| c.display().to_string()),
-            None => file,
-        };
-        let boot = ep9_frontend::compile_script_with_completion(BOOT_SOURCE, Strictness::Strict)
-            .map_err(|e| RtError::Isolate(format!("the boot script does not compile: {e:?}")))?;
-        let wrap = ep9_frontend::compile(
-            &wrap_source(),
-            SourceOpts::module(),
-            CompileOptions::default(),
-        )
-        .map_err(|e| RtError::Isolate(format!("the entry wrapper does not compile: {e:?}")))?;
+        // A module or a CommonJS module is named by its canonical path (so an import or a
+        // require of the same file is the same module, as node's real path); `-e` code by
+        // `[eval]`.
         let real = path.as_ref().and_then(|p| std::fs::canonicalize(p).ok());
-        self.shared
-            .loader
-            .borrow_mut()
-            .set_entry(&name, real, unit, wrap);
-        self.main = Some(name);
-        Ok(EntryJob::Module { boot })
+        let name = real
+            .as_ref()
+            .map_or_else(|| file.clone(), |c| c.display().to_string());
+        match goal {
+            Goal::Script | Goal::Eval => {
+                let opts = SourceOpts::script(Strictness::Sloppy);
+                let unit = ep9_frontend::compile(&source, opts, CompileOptions::default())
+                    .map_err(|e| self.entry_compile_error(&file, &e, false))?;
+                if goal == Goal::Script {
+                    return Ok(EntryJob::Script { unit, file });
+                }
+                let id = self.shared.loader.borrow_mut().eval_node();
+                Ok(EntryJob::Eval {
+                    unit,
+                    id,
+                    cwd: self.base.clone(),
+                })
+            }
+            Goal::Cjs(format) => {
+                let unit = if format == Format::Json {
+                    None
+                } else {
+                    Some(
+                        cjs::compile(&source)
+                            .map_err(|e| self.entry_compile_error(&name, &e, true))?,
+                    )
+                };
+                let full = real.unwrap_or_else(|| PathBuf::from(&name));
+                let id = self
+                    .shared
+                    .loader
+                    .borrow_mut()
+                    .entry_node(&name, full, format);
+                Ok(EntryJob::Cjs { id, unit })
+            }
+            Goal::Module => {
+                let unit =
+                    ep9_frontend::compile(&source, SourceOpts::module(), CompileOptions::default())
+                        .map_err(|e| self.entry_compile_error(&file, &e, false))?;
+                let boot =
+                    ep9_frontend::compile_script_with_completion(BOOT_SOURCE, Strictness::Strict)
+                        .map_err(|e| {
+                        RtError::Isolate(format!("the boot script does not compile: {e:?}"))
+                    })?;
+                let wrap = ep9_frontend::compile(
+                    &wrap_source(),
+                    SourceOpts::module(),
+                    CompileOptions::default(),
+                )
+                .map_err(|e| {
+                    RtError::Isolate(format!("the entry wrapper does not compile: {e:?}"))
+                })?;
+                self.shared
+                    .loader
+                    .borrow_mut()
+                    .set_entry(&name, real, unit, wrap);
+                self.main = Some(name);
+                Ok(EntryJob::Module { boot })
+            }
+        }
     }
 
     /// Runs the loop in `mode`. [`LoopState::Done`] when nothing keeps it alive or the run has
@@ -306,6 +369,19 @@ impl Drop for Runtime {
     }
 }
 
+/// How turn 0 runs the entry source.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Goal {
+    /// A classic script (`--script`, `-e` with `EntryKind::Script`).
+    Script,
+    /// node's `-e` form (`EntryKind::Auto`): a classic script with the CommonJS names.
+    Eval,
+    /// An ES module.
+    Module,
+    /// A CommonJS module, or a JSON file of the CommonJS loader (rule R4).
+    Cjs(Format),
+}
+
 /// Reads an entry file (UTF-8 only); the name is the path as given.
 fn read_entry(path: &Path) -> Result<(String, String), RtError> {
     let bytes = std::fs::read(path)
@@ -315,31 +391,40 @@ fn read_entry(path: &Path) -> Result<(String, String), RtError> {
     Ok((path.display().to_string(), source))
 }
 
-/// `file:line:col: ` for a compile error position.
-fn at(file: &str, p: Option<Position>) -> String {
+/// `file:line:col: ` for a compile error position. `cjs`: the position is in the CommonJS
+/// wrapper text (the columns of line 1 move back by the wrapper head).
+fn at(file: &str, p: Option<Position>, cjs: bool) -> String {
     match p {
-        Some(p) => format!("{file}:{}:{}: ", p.line, p.column),
+        Some(p) => {
+            let column = if cjs {
+                cjs::source_column(p.line, p.column)
+            } else {
+                p.column
+            };
+            format!("{file}:{}:{column}: ", p.line)
+        }
         None => format!("{file}: "),
     }
 }
 
 /// The text of a compile error of the entry (the form of the ep9 CLI, `run.rs`).
-fn compile_error_text(file: &str, e: &CodegenError) -> String {
+fn compile_error_text(file: &str, e: &CodegenError, cjs: bool) -> String {
+    let at = |p| at(file, p, cjs);
     match e {
         CodegenError::Compile(CompileError::Syntax(errors)) => {
             let first = errors.first();
-            format!("{}SyntaxError: {}", at(file, first.position), first.message)
+            format!("{}SyntaxError: {}", at(first.position), first.message)
         }
         CodegenError::Compile(CompileError::Range(r)) => {
-            format!("{}RangeError: {}", at(file, r.position), r.message)
+            format!("{}RangeError: {}", at(r.position), r.message)
         }
         CodegenError::Unsupported(u) => format!(
             "{}SyntaxError: ep9 BytecodeGen v0 does not support {} yet",
-            at(file, Some(u.position)),
+            at(Some(u.position)),
             u.feature
         ),
-        CodegenError::Limit(m) => format!("{}RangeError: {m}", at(file, None)),
-        CodegenError::Internal(m) => format!("{}internal BytecodeGen error: {m}", at(file, None)),
+        CodegenError::Limit(m) => format!("{}RangeError: {m}", at(None)),
+        CodegenError::Internal(m) => format!("{}internal BytecodeGen error: {m}", at(None)),
     }
 }
 

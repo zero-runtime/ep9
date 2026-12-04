@@ -31,7 +31,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 | Stage | Content | On the switch path list? |
 |---|---|---|
 | 1 RT-SKEL | own workspace; the loop core; timers, immediates, `queueMicrotask`; the turn and the drain; the keep table; the loader (`./`, `../`, `/`, `file:`; format by extension; built-in ids); `ep9rt`; the `rt` CI job | no |
-| 2 RT-PKG | `oxc_resolver`, `package.json`, the CJS loader | no |
+| 2 RT-PKG | `oxc_resolver` 11.24.3 (`node_modules`, `exports`, `imports`, conditions); the `package.json` `type`; the CommonJS loader (`require`, `module.exports`, the require cache, JSON); the entry format of node; `-e` with the CommonJS names | no |
 | 3 RT-NODE-A | `process`, `console`, `node:path`, `node:fs` (sync), the exit events | no |
 | 4 RT-NODE-B | `node:util`, `node:buffer`, async `fs`, the tokio reactor | no |
 | 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each | yes |
@@ -50,3 +50,23 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   status 1.
 - A module entry runs through `import()` of a small host script, so a top-level `await` can
   wait for a timer.
+- An `Atomics.waitAsync` waiter does not keep the loop alive (node's rule; RT call R3).
+
+## Stage 2 rules
+
+- A file runs in node's format (rule R4): `.mjs` an ES module, `.cjs` CommonJS, `.js` by the
+  `type` of the nearest `package.json` (`"module"`: an ES module, else CommonJS), `.json` a JSON
+  module. `--module` and `--script` force a form. `-e` code is a classic script with node's
+  CommonJS names (`require`, `module`, `exports`, `__filename`, `__dirname`).
+- Resolution is `oxc_resolver` with node's conditions (`node`, `import` or `require`,
+  `default`). `import` takes the exact file; `require` searches `.js`, `.json`, `.node` and
+  directories. No `NODE_PATH`. Errors carry node's codes (as text under `import` until HH-9; as
+  `code` under `require`).
+- `require` runs a CommonJS file in the wrapper `(function (exports, require, module,
+  __filename, __dirname) { ... })` (HH-5 gives true columns on line 1). The require cache is
+  `K.cjs`, keyed by file name (`require.cache`); a module that throws leaves it. A `require` of
+  an ES module throws `ERR_REQUIRE_ESM` until HH-4; of a built-in module until stage 3.
+- An `import` of a CommonJS module gets one default export, `module.exports` (named exports:
+  stage 4; live bindings: HH-3).
+- `Cargo.lock` has the `oxc_resolver` graph; `lock-extra.txt` names each package of it that
+  the root lock does not have (`rt-guards.mjs` LOCK).

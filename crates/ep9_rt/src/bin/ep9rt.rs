@@ -23,17 +23,22 @@ usage: ep9rt [options] <file> [args...]
        ep9rt [options] -e <code> [args...]
 
 options:
-  -e, --eval <code>    run <code>, named [eval]
-  --module             run the source as an ES module (a .mjs file always is one)
+  -e, --eval <code>    run <code>, named [eval], as node does: a classic script with require,
+                       module, exports, __filename and __dirname
+  --module             run the source as an ES module
+  --script             run the source as a classic script (the form of the ep9 CLI)
   --gc-stress[=<n>]    collect garbage before every n-th allocation (default 1) and run the
                        heap verifier after every collection
   --stack-size <MiB>   native stack of the isolate thread (default 64)
   -h, --help           print this text
 
+A file runs in node's format: .mjs an ES module, .cjs CommonJS, .js by the type field of the
+nearest package.json (module: an ES module, else CommonJS), .json a JSON module.
+
 exit status: 0 = ok, 1 = uncaught error, unhandled rejection or compile error, 2 = usage or
 I/O error, 70 = an ep9 bug.
-globals (stage 1): setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
-clearImmediate, queueMicrotask, print(...args), gc().
+globals (stage 2): setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
+clearImmediate, queueMicrotask, print(...args), gc(); require in CommonJS modules.
 ";
 
 const EXIT_USAGE: i32 = 2;
@@ -64,6 +69,7 @@ impl Trace {
 fn parse(argv: &[String]) -> Result<Option<RuntimeOptions>, String> {
     let mut opts = RuntimeOptions::default();
     let mut module = false;
+    let mut script = false;
     let mut entry: Option<Entry> = None;
     let mut it = argv.iter();
     while let Some(arg) = it.next() {
@@ -78,10 +84,11 @@ fn parse(argv: &[String]) -> Result<Option<RuntimeOptions>, String> {
                 let code = it.next().ok_or("-e needs a value")?;
                 entry = Some(Entry::Eval {
                     code: code.clone(),
-                    kind: EntryKind::Script,
+                    kind: EntryKind::Auto,
                 });
             }
             "--module" => module = true,
+            "--script" => script = true,
             "--gc-stress" => opts.heap.gc_stress = 1,
             "--stack-size" => {
                 let v = it.next().ok_or("--stack-size needs a value")?;
@@ -103,13 +110,19 @@ fn parse(argv: &[String]) -> Result<Option<RuntimeOptions>, String> {
             file => entry = Some(Entry::File(PathBuf::from(file))),
         }
     }
-    opts.entry = match (entry.ok_or("no file and no -e")?, module) {
-        (Entry::Eval { code, .. }, true) => Entry::Eval {
+    opts.entry = match (entry.ok_or("no file and no -e")?, module, script) {
+        (_, true, true) => return Err("--module and --script exclude each other".into()),
+        (Entry::Eval { code, .. }, true, _) => Entry::Eval {
             code,
             kind: EntryKind::Module,
         },
-        (Entry::File(p), true) => Entry::Module(p),
-        (e, _) => e,
+        (Entry::Eval { code, .. }, _, true) => Entry::Eval {
+            code,
+            kind: EntryKind::Script,
+        },
+        (Entry::File(p), true, _) => Entry::Module(p),
+        (Entry::File(p), _, true) => Entry::Script(p),
+        (e, _, _) => e,
     };
     if opts.heap.gc_stress > 0 {
         opts.heap.verify_after_gc = true;

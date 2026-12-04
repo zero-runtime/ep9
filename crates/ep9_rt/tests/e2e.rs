@@ -1,9 +1,11 @@
 //! End-to-end tests of the `ep9rt` binary (lane L5 design 12.1 T1.5, T1.6).
 //!
 //! ```text
-//! tests/e2e/<group>/<name>.js|.mjs  a program (only at this depth: deeper files are helpers that
-//!                                   the programs import); leading `// key: value` lines are
-//!                                   directives
+//! tests/e2e/<group>/<name>.js|.mjs|.cjs  a program in node's format (rule R4; only at this
+//!                                   depth: deeper files are helpers and packages that the
+//!                                   programs load); leading `// key: value` lines are directives
+//! tests/e2e/package.json            "type": "commonjs", so no package.json above the tree
+//!                                   changes the format of a program
 //! tests/e2e/<group>/<name>.out      expected stdout, by the node rule (tests/node_driver.cjs)
 //!
 //! directives   exit: N        expected exit status (default 0)
@@ -16,9 +18,10 @@
 //! `.out` file and exit status against node (it prints node's version; it fails if node is older
 //! than the setup-node pin of ci.yml, and skips with a `skip:` line if node is not installed).
 //! A `.out` file is written by the node rule and proven on the VM; a mismatch prints node's
-//! stdout. T1.6: every program of `crates/ep9_cli/tests/e2e` runs through `ep9rt` and must give
-//! its `.out`, exit status and stderr directives (ep9rt adds the timer globals and the keep table
-//! to the ep9 CLI's globals, and nothing else).
+//! stdout. T1.6: every program of `crates/ep9_cli/tests/e2e` runs through `ep9rt --script` (a
+//! classic script, the form of the ep9 CLI and of its node driver) and must give its `.out`,
+//! exit status and stderr directives (ep9rt adds the timer globals and the keep table to the ep9
+//! CLI's globals, and nothing else).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -47,7 +50,7 @@ fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     entries
 }
 
-/// The ep9rt programs: `tests/e2e/<group>/*.js|*.mjs`.
+/// The ep9rt programs: `tests/e2e/<group>/*.js|*.mjs|*.cjs`.
 fn programs() -> Vec<PathBuf> {
     let mut out = Vec::new();
     for group in sorted_entries(&e2e_dir()) {
@@ -55,7 +58,10 @@ fn programs() -> Vec<PathBuf> {
             continue;
         }
         for p in sorted_entries(&group) {
-            if p.is_file() && p.extension().is_some_and(|e| e == "js" || e == "mjs") {
+            if p.is_file()
+                && p.extension()
+                    .is_some_and(|e| e == "js" || e == "mjs" || e == "cjs")
+            {
                 out.push(p);
             }
         }
@@ -247,7 +253,7 @@ fn ep9_cli_programs_give_the_same_results() {
         "{} ep9 CLI programs, want at least {MIN_CLI_PROGRAMS}",
         files.len()
     );
-    assert_all_pass("ep9 CLI programs", &files, &[], "plain");
+    assert_all_pass("ep9 CLI programs", &files, &["--script"], "plain");
 }
 
 #[test]

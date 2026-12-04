@@ -323,3 +323,157 @@ fn a_relative_cwd_applies_once() {
     assert_eq!(plain, (0, "dep\n".to_string()));
     assert_eq!(with_decoy, (0, "dep\n".to_string()));
 }
+
+// ---- stage 2: the CommonJS loader (T2.x; lane L5 design 7.3) -------------------------------
+
+/// A `.js` entry with no package.json is CommonJS (rule R4): its module is `require.main` with
+/// the id `"."`, and a module it requires sees the same `require.main`.
+#[test]
+fn t2_a_commonjs_entry_is_require_main() {
+    let d = Dir::new("cjs-main");
+    let main = d.file(
+        "main.js",
+        b"const b = require('./b.js');\n\
+          print(require.main === module, module.id, b.mainId, b.isMain, module.loaded);\n",
+    );
+    d.file(
+        "b.js",
+        b"exports.mainId = require.main.id;\nexports.isMain = require.main === module;\n",
+    );
+    let (status, out) = run_file(&main);
+    assert_eq!((status, out.as_str()), (0, "true . . false false\n"));
+}
+
+/// Rule G-5: `require` inside `import()` inside `require` (each runs JS while the one before
+/// it waits): the loader holds no borrow across them. A `.cjs` file under `import` is the
+/// facade (its default export is module.exports).
+#[test]
+fn t2_require_inside_import_inside_require() {
+    let d = Dir::new("cjs-nested");
+    let main = d.file(
+        "main.js",
+        b"print('main', require('./a.js').p instanceof Promise);\n",
+    );
+    d.file(
+        "a.js",
+        b"exports.p = import('./m.mjs').then((m) => print('m', m.c, m.d));\n",
+    );
+    d.file(
+        "m.mjs",
+        b"import c from './c.cjs';\nexport { c };\nexport const d = c === (await import('./c.cjs')).default;\n",
+    );
+    d.file("c.cjs", b"module.exports = 'c ' + require('./d.js');\n");
+    d.file("d.js", b"module.exports = 'd';\n");
+    let (status, out) = run_file(&main);
+    assert_eq!((status, out.as_str()), (0, "main true\nm c d true\n"));
+}
+
+/// `require` of an ES module is ERR_REQUIRE_ESM until HH-4; of a built-in module an error
+/// until stage 3; `require.cache` is the cache, so a deleted entry loads again.
+#[test]
+fn t2_require_esm_builtins_and_the_cache() {
+    let d = Dir::new("cjs-esm");
+    let main = d.file(
+        "main.js",
+        b"const code = (f) => { try { f(); return 'ok'; } catch (e) { return e.code || e.message; } };\n\
+          print('esm', code(() => require('./m.mjs')));\n\
+          print('builtin', code(() => require('fs')).includes('stage 3'));\n\
+          globalThis.n = 0;\n\
+          require('./c.js'); require('./c.js');\n\
+          print('once', n);\n\
+          delete require.cache[require.resolve('./c.js')];\n\
+          require('./c.js');\n\
+          print('again', n, Object.keys(require.cache).length);\n",
+    );
+    d.file("m.mjs", b"export default 1;\n");
+    d.file("c.js", b"n += 1;\n");
+    let (status, out) = run_file(&main);
+    assert_eq!(
+        (status, out.as_str()),
+        (0, "esm ERR_REQUIRE_ESM\nbuiltin true\nonce 1\nagain 2 2\n")
+    );
+}
+
+/// node's `-e` form (`EntryKind::Auto`): the CommonJS names on the global object, `require`
+/// from the cwd.
+#[test]
+fn t2_eval_code_has_the_commonjs_names() {
+    let d = Dir::new("cjs-eval");
+    d.file("x.js", b"exports.v = 'x';\n");
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let status = ep9_rt::run(RuntimeOptions {
+        entry: Entry::Eval {
+            code: "print(typeof require, module.id, __filename, __dirname, require('./x.js').v,\n\
+                   exports === module.exports, require.main, module.filename.endsWith('[eval]'));"
+                .into(),
+            kind: ep9_rt::EntryKind::Auto,
+        },
+        cwd: Some(d.0.clone()),
+        stdio: Stdio::Capture(Arc::clone(&buf)),
+        clock: ClockKind::Test,
+        ..RuntimeOptions::default()
+    });
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        (status, out.as_str()),
+        (0, "function [eval] [eval] . x true undefined true\n")
+    );
+}
+
+/// A compile error of a CommonJS entry names the column in the source (the wrapper head is
+/// not counted), as a `--script` entry of the same file does.
+#[test]
+fn t2_a_compile_error_of_a_commonjs_entry_has_the_source_column() {
+    let d = Dir::new("cjs-syntax");
+    let main = d.file("main.js", b"let x = ;\n");
+    let (status, cjs) = run_file(&main);
+    assert_eq!(status, 1, "{cjs}");
+    let (status, script) = run_entry(Entry::Script(main.clone()));
+    assert_eq!(status, 1, "{script}");
+    assert_eq!(cjs, script);
+    assert!(
+        cjs.contains("main.js:1:") && cjs.contains("SyntaxError"),
+        "{cjs}"
+    );
+}
+
+/// Rule G-9 for the stage 2 slots of `K`: a bad `K.cjs`, a bad cache entry or a bad `K.json`
+/// is a `TypeError` with status 1, never a panic (status 70); a bad `K.req` is a TypeError of
+/// the facade's call.
+#[test]
+fn t2_bad_commonjs_slots_of_the_keep_table_are_type_errors() {
+    let d = Dir::new("cjs-keep");
+    d.file("c.js", b"module.exports = 1;\n");
+    d.file("j.json", b"{}\n");
+    d.file("i.cjs", b"module.exports = 2;\n");
+    d.file("m.mjs", b"import i from './i.cjs';\nprint(i);\n");
+    for (i, (code, want)) in [
+        ("K.cjs = 1; require('./c.js');", "K.cjs is not an object"),
+        (
+            "K.cjs[require.resolve('./c.js')] = 5; require('./c.js');",
+            "is not a module object",
+        ),
+        (
+            "K.json = 1; require('./j.json');",
+            "K.json is not a function",
+        ),
+        (
+            "K.req = null; import('./m.mjs').catch((e) => { throw e; });",
+            "TypeError",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let main = d.file(
+            &format!("main{i}.js"),
+            format!("const K = globalThis[Symbol.for('ep9.rt')];\n{code}\n").as_bytes(),
+        );
+        let (status, out) = run_file(&main);
+        assert_eq!(status, 1, "{code}: {out}");
+        assert!(
+            out.contains("TypeError") && out.contains(want),
+            "{code}: {out}"
+        );
+    }
+}

@@ -1,13 +1,17 @@
 //! The module loader (lane L5 design 7.1): names, resolution, formats, source text and a
-//! host-side graph. The VM owns the module records, Link and Evaluate.
+//! host-side graph. The VM owns the module records, Link and Evaluate; the CommonJS loader
+//! (`cjs.rs`, design 7.3) owns `require` and its cache.
 //!
 //! ```text
 //!  turn 0 of a module entry: boot script import(WRAP_NAME) ─► wrapper `import "<token>"` ─► entry
 //!  import "x" in module R     VM: load_graph
-//!    resolve(R, "x") ──► Loader: graph[R] ─► builtin table (R1) | Resolve (R2, R3) ─► name N
-//!    load(N) ──────────► Loader: the entry unit, or read + compile (Esm); an error for Cjs,
-//!                         Json with no attribute, Builtin (stage 2, 3)
+//!    resolve(R, "x") ──► Loader: graph[R] ─► builtin table (R1) | Resolve (R2-R11) ─► name N
+//!    load(N) ──────────► Loader: the entry unit, or read + compile (Esm); for Cjs the facade
+//!                         `export default K.req(<id>)` (design 7.4, the default only); an error
+//!                         for Json with no attribute and for Builtin (stage 3)
 //!    text(N, type) ────► Loader: read, drop one BOM
+//!  require("x") in CommonJS module R (cjs.rs)
+//!    Loader::require(R, "x") ─► builtin table | Resolve (kind Require) ─► id ─► K.cjs[name] or load
 //! ```
 //!
 //! The 3 VM hooks are thin closures over `Rc<RefCell<Loader>>` ([`Hooks`]): each call takes one
@@ -15,14 +19,16 @@
 //! the same time.
 
 mod builtin;
+pub(crate) mod cjs;
 mod format;
 mod graph;
+mod package;
 mod resolve;
 #[cfg(test)]
 mod tests;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use ep9_bytecode::VerifiedUnit;
@@ -31,8 +37,8 @@ use ep9_vm::{CompileFailure, CompileResult};
 
 use builtin::Builtin;
 pub(crate) use format::Format;
-pub(crate) use graph::{ModuleGraph, ModuleNode};
-pub(crate) use resolve::{PathResolver, Resolve};
+pub(crate) use graph::{ModuleGraph, ModuleId, ModuleNode};
+pub(crate) use resolve::{NodeResolver, Resolve, ResolveError};
 
 /// The file name of `[eval]` code (as node and the ep9 CLI name it).
 pub(crate) const EVAL_NAME: &str = "[eval]";
@@ -60,11 +66,7 @@ pub(crate) fn wrap_source() -> String {
 pub(crate) enum Kind {
     /// `import` and `import()`.
     Import,
-    /// `require()` (stage 2).
-    #[expect(
-        dead_code,
-        reason = "stage 2: require() resolves with the require conditions"
-    )]
+    /// `require()` and `require.resolve()`.
     Require,
 }
 
@@ -86,7 +88,7 @@ impl Loader {
     pub(crate) fn new(cwd: PathBuf) -> Loader {
         Loader {
             graph: ModuleGraph::default(),
-            resolver: Box::new(PathResolver::new(cwd.clone())),
+            resolver: Box::new(NodeResolver::new(cwd.clone())),
             cwd,
             entry: None,
             entry_unit: None,
@@ -109,9 +111,31 @@ impl Loader {
         self.wrap_unit = Some(wrap);
     }
 
+    /// The node of the CommonJS (or JSON) entry `name` (turn 0 of `cjs::run_main`).
+    pub(crate) fn entry_node(&mut self, name: &str, path: PathBuf, format: Format) -> ModuleId {
+        self.graph.intern(name, Some(path), format)
+    }
+
+    /// The node of `[eval]` code (the referrer of its `require`).
+    pub(crate) fn eval_node(&mut self) -> ModuleId {
+        self.referrer(EVAL_NAME)
+    }
+
+    /// The format of the entry file `path` (rule R4: the extension, then the nearest
+    /// `package.json` type).
+    pub(crate) fn entry_format(&mut self, path: &Path) -> Result<Format, ResolveError> {
+        self.resolver.entry_format(path)
+    }
+
+    /// The name, file and format of the node `id`.
+    pub(crate) fn module(&self, id: ModuleId) -> Option<(String, Option<PathBuf>, Format)> {
+        let n = self.graph.node(id)?;
+        Some((n.name.clone(), n.path.clone(), n.format))
+    }
+
     /// The node of the referrer `name`: a module this loader named, or else a script that
     /// imports (the entry script, `[eval]`, a host script). A script is named by its file.
-    fn referrer(&mut self, name: &str) -> graph::ModuleId {
+    fn referrer(&mut self, name: &str) -> ModuleId {
         if let Some(id) = self.graph.id_of(name) {
             return id;
         }
@@ -120,7 +144,40 @@ impl Loader {
         self.graph.intern(name, path, Format::Script)
     }
 
-    /// The resolve hook: the name of the module that `specifier` names in `referrer`.
+    /// Resolves `specifier` of the node `from` for `kind`: the node it names (made if new) and
+    /// the edge.
+    fn resolve_from(
+        &mut self,
+        from: ModuleId,
+        specifier: &str,
+        kind: Kind,
+    ) -> Result<ModuleId, ResolveError> {
+        let (name, path, format) = match builtin::lookup(specifier) {
+            Builtin::Known(name) => (name, None, Format::Builtin),
+            Builtin::Unknown => {
+                return Err(ResolveError::new(
+                    "ERR_UNKNOWN_BUILTIN_MODULE",
+                    format!("No such built-in module: {specifier}"),
+                ));
+            }
+            Builtin::No => {
+                let Some(node) = self.graph.node(from) else {
+                    return Err(ResolveError::new(
+                        "ERR_MODULE_NOT_FOUND",
+                        format!("ep9_rt: no graph node for module id {}", from.raw()),
+                    ));
+                };
+                let r = self.resolver.resolve(node, specifier, kind)?;
+                (r.path.display().to_string(), Some(r.path), r.format)
+            }
+        };
+        let to = self.graph.intern(&name, path, format);
+        self.graph.add_edge(from, specifier, kind, to);
+        Ok(to)
+    }
+
+    /// The resolve hook (`import`): the name of the module that `specifier` names in
+    /// `referrer`.
     pub(crate) fn resolve(&mut self, referrer: &str, specifier: &str) -> Result<String, String> {
         // The boot script of a module entry imports the wrapper; the wrapper imports the entry.
         if let Some(entry) = &self.entry {
@@ -132,28 +189,22 @@ impl Loader {
             }
         }
         let from = self.referrer(referrer);
-        let (name, path, format) = match builtin::lookup(specifier) {
-            Builtin::Known(name) => (name, None, Format::Builtin),
-            Builtin::Unknown => {
-                return Err(format!(
-                    "No such built-in module: {specifier} [ERR_UNKNOWN_BUILTIN_MODULE]"
-                ));
-            }
-            Builtin::No => {
-                let Some(node) = self.graph.node(from) else {
-                    return Err(format!("ep9_rt: no graph node for {referrer}"));
-                };
-                let path = self
-                    .resolver
-                    .resolve(node, specifier, Kind::Import)
-                    .map_err(|e| e.text())?;
-                let format = Format::of_import(&path);
-                (path.display().to_string(), Some(path), format)
-            }
-        };
-        let to = self.graph.intern(&name, path, format);
-        self.graph.add_edge(from, specifier, Kind::Import, to);
-        Ok(name)
+        let to = self
+            .resolve_from(from, specifier, Kind::Import)
+            .map_err(|e| e.text())?;
+        match self.graph.node(to) {
+            Some(n) => Ok(n.name.clone()),
+            None => Err(format!("ep9_rt: no graph node for module id {}", to.raw())),
+        }
+    }
+
+    /// `require(specifier)` in the module `from`: the node it names.
+    pub(crate) fn require(
+        &mut self,
+        from: ModuleId,
+        specifier: &str,
+    ) -> Result<ModuleId, ResolveError> {
+        self.resolve_from(from, specifier, Kind::Require)
     }
 
     /// What the load hook does for `name`, decided under one short borrow.
@@ -168,19 +219,21 @@ impl Loader {
         {
             return LoadPlan::Unit(Box::new(unit));
         }
-        let node = self.graph.id_of(name).and_then(|id| self.graph.node(id));
-        match node.map(|n| (n.format, n.path.clone())) {
-            Some((Format::Esm | Format::Script, Some(path))) => LoadPlan::Read(path),
-            Some((Format::Cjs, _)) => LoadPlan::Fail(CompileFailure::Unsupported(format!(
-                "the CommonJS module {name} (ep9_rt loads CommonJS from stage 2)"
-            ))),
+        let Some(id) = self.graph.id_of(name) else {
+            // A name this loader did not give out: read it as a path, as the ep9 CLI does.
+            return LoadPlan::Read(PathBuf::from(name));
+        };
+        match self.graph.node(id).map(|n| (n.format, n.path.clone())) {
+            Some((Format::Esm, Some(path))) => LoadPlan::Read(path),
+            // A script named by a module's import is CommonJS by rule R4 (a `.js` file with no
+            // `type`): the facade, as a CommonJS module.
+            Some((Format::Cjs | Format::Script, Some(_))) => LoadPlan::Facade(id),
             Some((Format::Json, _)) => LoadPlan::Fail(CompileFailure::Syntax(format!(
                 "Module \"{name}\" needs an import attribute of \"type: json\" [ERR_IMPORT_ATTRIBUTE_MISSING]"
             ))),
             Some((Format::Builtin, _)) => LoadPlan::Fail(CompileFailure::Unsupported(format!(
                 "the built-in module {name} (ep9_rt has node:* modules from stage 3)"
             ))),
-            // A name this loader did not give out: read it as a path, as the ep9 CLI does.
             _ => LoadPlan::Read(PathBuf::from(name)),
         }
     }
@@ -202,7 +255,21 @@ impl Loader {
 enum LoadPlan {
     Unit(Box<VerifiedUnit>),
     Read(PathBuf),
+    /// A CommonJS module under `import`: the facade module of [`facade_source`].
+    Facade(ModuleId),
     Fail(CompileFailure),
+}
+
+/// The source of the ES module that stands for the CommonJS module `id` under `import` (design
+/// 7.4, the stage 2 form): its default export is the `module.exports` that `K.req` gives (the
+/// CommonJS loader: the require cache, or a load now). The binding is a copy, not live (HH-3
+/// makes it live); named exports come with a scan (stage 4). The id is a number, so no path
+/// goes into JS source text.
+pub(crate) fn facade_source(id: ModuleId) -> String {
+    format!(
+        "export default globalThis[Symbol.for(\"ep9.rt\")].req({});",
+        id.raw()
+    )
 }
 
 /// The 3 module hooks of a turn, over the loader of the runtime.
@@ -226,6 +293,14 @@ impl Hooks {
         let path = match plan {
             LoadPlan::Unit(unit) => return Ok(*unit),
             LoadPlan::Fail(f) => return Err(f),
+            LoadPlan::Facade(id) => {
+                return ep9_frontend::compile(
+                    &facade_source(id),
+                    SourceOpts::module(),
+                    CompileOptions::default(),
+                )
+                .map_err(crate::hooks::hook_failure);
+            }
             LoadPlan::Read(path) => path,
         };
         let source = match std::fs::read(&path).map(String::from_utf8) {

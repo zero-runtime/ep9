@@ -1,4 +1,5 @@
-//! T1.4: the resolver rules R1-R4 of stage 1 and their error texts, on files in a temp dir.
+//! T1.4 and T2.x: the resolver rules R1-R11 (stage 1 and stage 2) and their error texts and
+//! codes, on files in a temp dir; the CommonJS wrapper text.
 
 use std::path::{Path, PathBuf};
 
@@ -118,13 +119,17 @@ fn r2_eval_code_and_scripts_resolve_from_their_directory() {
 }
 
 #[test]
-fn r2_a_bare_specifier_is_not_looked_up() {
-    let d = Dir::new("r2-bare");
+fn r5_a_missing_package_and_a_url_scheme() {
+    let d = Dir::new("r5-missing");
     let mut l = Loader::new(d.path().to_path_buf());
     assert_eq!(
-        l.resolve(EVAL_NAME, "lodash"),
+        l.resolve(EVAL_NAME, "lodash/fp"),
+        Err("Cannot find package 'lodash' imported from [eval] [ERR_MODULE_NOT_FOUND]".to_string())
+    );
+    assert_eq!(
+        l.resolve(EVAL_NAME, "@scope/pkg/sub"),
         Err(
-            "Cannot find package 'lodash' imported from [eval] (ep9_rt stage 1 has no package lookup; use ./, ../, / or file:) [ERR_MODULE_NOT_FOUND]"
+            "Cannot find package '@scope/pkg' imported from [eval] [ERR_MODULE_NOT_FOUND]"
                 .to_string()
         )
     );
@@ -134,6 +139,14 @@ fn r2_a_bare_specifier_is_not_looked_up() {
             "Only file: URLs and paths are supported; cannot import 'https://example.com/x.mjs' from [eval] [ERR_UNSUPPORTED_ESM_URL_SCHEME]"
                 .to_string()
         )
+    );
+    // require: node's MODULE_NOT_FOUND text with the require stack.
+    let from = l.eval_node();
+    let e = l.require(from, "lodash").expect_err("no package");
+    assert_eq!(e.code, "MODULE_NOT_FOUND");
+    assert_eq!(
+        e.message,
+        "Cannot find module 'lodash'\nRequire stack:\n- [eval]"
     );
 }
 
@@ -228,27 +241,79 @@ fn r1_builtin_ids_are_known_and_not_built_yet() {
     );
 }
 
+/// The format of the node that `specifier` names in `[eval]` (kind import).
+fn format_of(l: &mut Loader, specifier: &str) -> Format {
+    let name = l.resolve(EVAL_NAME, specifier).expect("resolves");
+    let id = l.graph.id_of(&name).expect("a node");
+    l.graph.node(id).expect("node").format
+}
+
 #[test]
-fn r4_the_format_comes_from_the_extension() {
-    for (file, import, entry) in [
-        ("a.mjs", Format::Esm, Format::Esm),
-        ("a.js", Format::Esm, Format::Script),
-        ("a.cjs", Format::Cjs, Format::Script),
-        ("a.json", Format::Json, Format::Script),
-        ("a", Format::Esm, Format::Script),
-    ] {
-        assert_eq!(Format::of_import(Path::new(file)), import, "{file}");
-        assert_eq!(Format::of_entry(Path::new(file)), entry, "{file}");
-    }
+fn r4_the_format_comes_from_the_extension_then_the_package_type() {
     let d = Dir::new("r4");
+    d.file("a.mjs", "");
+    d.file("a.cjs", "");
+    d.file("a.js", "");
+    d.file("a.json", "{}");
+    d.file("a.txt", "");
+    d.file("m/package.json", r#"{ "type": "module" }"#);
+    d.file("m/a.js", "");
+    d.file("m/a.cjs", "");
+    d.file("m/deep/b.js", "");
+    d.file("c/package.json", r#"{ "type": "commonjs" }"#);
+    d.file("c/a.js", "");
+    d.file("c/a.mjs", "");
+    let mut l = Loader::new(d.path().to_path_buf());
+    for (spec, want) in [
+        ("./a.mjs", Format::Esm),
+        ("./a.cjs", Format::Cjs),
+        // No package.json: CommonJS (node with no syntax detection; stage 3 adds it).
+        ("./a.js", Format::Cjs),
+        ("./a.json", Format::Json),
+        ("./a.txt", Format::Cjs),
+        ("./m/a.js", Format::Esm),
+        ("./m/a.cjs", Format::Cjs),
+        // The nearest package.json is the scope.
+        ("./m/deep/b.js", Format::Esm),
+        ("./c/a.js", Format::Cjs),
+        ("./c/a.mjs", Format::Esm),
+    ] {
+        assert_eq!(format_of(&mut l, spec), want, "{spec}");
+    }
+    // The entry rule is the same.
+    for (rel, want) in [
+        ("a.js", Format::Cjs),
+        ("a.mjs", Format::Esm),
+        ("m/a.js", Format::Esm),
+        ("m/deep/b.js", Format::Esm),
+        ("c/a.js", Format::Cjs),
+        ("a.json", Format::Json),
+    ] {
+        let p = std::fs::canonicalize(d.path().join(rel)).expect("canonical");
+        assert_eq!(l.entry_format(&p), Ok(want), "{rel}");
+    }
+}
+
+#[test]
+fn r4_loads_by_format() {
+    let d = Dir::new("r4-load");
     d.file("c.cjs", "module.exports = 1;");
     d.file("d.json", "{}");
     let m = d.file("m.mjs", "export const x = 1;");
     let hooks = Hooks::new(Rc::new(RefCell::new(Loader::new(d.path().to_path_buf()))));
+    // A CommonJS module under import: the facade module (its default export is K.req(id)).
     let cjs = hooks.resolve(EVAL_NAME, "./c.cjs").expect("c.cjs");
     assert!(
-        matches!(hooks.load(&cjs), Err(CompileFailure::Unsupported(msg)) if msg.contains("CommonJS")),
-        "a .cjs file is not loaded before stage 2"
+        hooks.load(&cjs).is_ok(),
+        "the facade of a .cjs file compiles"
+    );
+    let id = hooks.loader.borrow().graph.id_of(&cjs).expect("a node");
+    assert_eq!(
+        facade_source(id),
+        format!(
+            "export default globalThis[Symbol.for(\"ep9.rt\")].req({});",
+            id.raw()
+        )
     );
     let json = hooks.resolve(EVAL_NAME, "./d.json").expect("d.json");
     assert!(
@@ -259,6 +324,179 @@ fn r4_the_format_comes_from_the_extension() {
     let esm = hooks.resolve(EVAL_NAME, "./m.mjs").expect("m.mjs");
     assert_eq!(esm, name(&m));
     assert!(hooks.load(&esm).is_ok());
+}
+
+/// A package tree for the R5-R11 tests (node's rules, G; the e2e group `packages` checks the
+/// same rules against node).
+fn package_tree(d: &Dir) {
+    // R9: main, then index.js.
+    d.file(
+        "node_modules/plain/package.json",
+        r#"{ "main": "lib/main.js" }"#,
+    );
+    d.file("node_modules/plain/lib/main.js", "");
+    d.file(
+        "node_modules/noindex/package.json",
+        r#"{ "name": "noindex" }"#,
+    );
+    d.file("node_modules/noindex/index.js", "");
+    // R5: a scoped name and a subpath with no exports.
+    d.file("node_modules/@s/p/package.json", r#"{ "main": "./m.js" }"#);
+    d.file("node_modules/@s/p/m.js", "");
+    d.file("node_modules/@s/p/extra.js", "");
+    // R6: exports with conditions, a subpath map and a pattern.
+    d.file(
+        "node_modules/exp/package.json",
+        r#"{ "name": "exp", "exports": {
+            ".": { "import": "./esm.mjs", "require": "./cjs.cjs" },
+            "./sub": "./lib/sub.js",
+            "./feat/*": "./features/*.js",
+            "./hidden/*": null
+        } }"#,
+    );
+    d.file("node_modules/exp/esm.mjs", "");
+    d.file("node_modules/exp/cjs.cjs", "");
+    d.file("node_modules/exp/lib/sub.js", "");
+    d.file("node_modules/exp/features/x.js", "");
+    d.file("node_modules/exp/hidden/y.js", "");
+    d.file("node_modules/exp/private.js", "");
+    // R7 and R8: imports of the package, and the package by its own name.
+    d.file(
+        "node_modules/imp/package.json",
+        r##"{ "name": "imp", "exports": "./main.js", "imports": { "#dep": "./internal/dep.js" } }"##,
+    );
+    d.file("node_modules/imp/main.js", "");
+    d.file("node_modules/imp/internal/dep.js", "");
+    // R5: the lookup walks up from the referrer's directory; a nested copy wins.
+    d.file("node_modules/plain/node_modules/noindex/package.json", "{}");
+    d.file("node_modules/plain/node_modules/noindex/index.js", "");
+    // R10: the require search.
+    d.file("app/x.js", "");
+    d.file("app/data.json", "{}");
+    d.file("app/dir/index.js", "");
+    d.file("app/withmain/package.json", r#"{ "main": "start.js" }"#);
+    d.file("app/withmain/start.js", "");
+}
+
+/// The canonical name of `rel` under `d`.
+fn at(d: &Dir, rel: &str) -> String {
+    name(&std::fs::canonicalize(d.path().join(rel)).expect("canonical"))
+}
+
+#[test]
+fn r5_r9_packages_under_import() {
+    let d = Dir::new("r5-import");
+    package_tree(&d);
+    let mut l = Loader::new(d.path().to_path_buf());
+    for (spec, rel) in [
+        ("plain", "node_modules/plain/lib/main.js"),
+        ("noindex", "node_modules/noindex/index.js"),
+        ("@s/p", "node_modules/@s/p/m.js"),
+        ("@s/p/extra.js", "node_modules/@s/p/extra.js"),
+        ("exp", "node_modules/exp/esm.mjs"),
+        ("exp/sub", "node_modules/exp/lib/sub.js"),
+        ("exp/feat/x", "node_modules/exp/features/x.js"),
+        ("imp", "node_modules/imp/main.js"),
+    ] {
+        assert_eq!(l.resolve(EVAL_NAME, spec), Ok(at(&d, rel)), "{spec}");
+    }
+    // R7 and R8 from a module of the package.
+    let main = at(&d, "node_modules/imp/main.js");
+    assert_eq!(
+        l.resolve(&main, "#dep"),
+        Ok(at(&d, "node_modules/imp/internal/dep.js"))
+    );
+    assert_eq!(l.resolve(&main, "imp"), Ok(main.clone()));
+    // R5: from inside `plain`, its own nested `noindex`.
+    let inner = at(&d, "node_modules/plain/lib/main.js");
+    assert_eq!(
+        l.resolve(&inner, "noindex"),
+        Ok(at(&d, "node_modules/plain/node_modules/noindex/index.js"))
+    );
+    // R6: a subpath that exports does not name, and a null target.
+    for spec in ["exp/private.js", "exp/hidden/y"] {
+        let e = l.resolve(EVAL_NAME, spec).expect_err(spec);
+        assert!(
+            e.starts_with("Package subpath './") && e.ends_with("[ERR_PACKAGE_PATH_NOT_EXPORTED]"),
+            "{spec}: {e}"
+        );
+        assert!(e.contains("imported from [eval]"), "{e}");
+    }
+    // R7: a # name that imports does not define.
+    let e = l.resolve(&main, "#nope").expect_err("#nope");
+    assert!(e.ends_with("[ERR_PACKAGE_IMPORT_NOT_DEFINED]"), "{e}");
+}
+
+#[test]
+fn r5_r10_packages_and_files_under_require() {
+    let d = Dir::new("r5-require");
+    package_tree(&d);
+    let mut l = Loader::new(d.path().to_path_buf());
+    let from = l.eval_node();
+    let req = |l: &mut Loader, spec: &str| {
+        l.require(from, spec)
+            .map(|id| l.module(id).expect("a node").0)
+    };
+    for (spec, rel) in [
+        ("plain", "node_modules/plain/lib/main.js"),
+        ("exp", "node_modules/exp/cjs.cjs"),
+        ("exp/sub", "node_modules/exp/lib/sub.js"),
+        ("imp", "node_modules/imp/main.js"),
+        // R10: the extension search and the directory rules.
+        ("./app/x", "app/x.js"),
+        ("./app/x.js", "app/x.js"),
+        ("./app/data", "app/data.json"),
+        ("./app/dir", "app/dir/index.js"),
+        ("./app/withmain", "app/withmain/start.js"),
+    ] {
+        assert_eq!(req(&mut l, spec), Ok(at(&d, rel)), "{spec}");
+    }
+    let id = l.require(from, "./app/data").expect("data.json");
+    assert_eq!(l.module(id).map(|m| m.2), Some(Format::Json));
+    let e = req(&mut l, "exp/private.js").expect_err("not exported");
+    assert_eq!(e.code, "ERR_PACKAGE_PATH_NOT_EXPORTED");
+    assert!(!e.message.contains("imported from"), "{}", e.message);
+    let e = req(&mut l, "./app/nope").expect_err("no file");
+    assert_eq!(e.code, "MODULE_NOT_FOUND");
+    // A built-in id: its own node.
+    let id = l.require(from, "fs").expect("a built-in");
+    assert_eq!(
+        l.module(id),
+        Some(("node:fs".to_string(), None, Format::Builtin))
+    );
+    let e = l.require(from, "node:nope").expect_err("unknown");
+    assert_eq!(e.code, "ERR_UNKNOWN_BUILTIN_MODULE");
+    // The edges carry the kind.
+    let node = l.graph.node(from).expect("[eval]");
+    assert!(node.edges.iter().all(|e| e.kind == Kind::Require));
+}
+
+#[test]
+fn r11_a_bad_package_json_is_an_invalid_config() {
+    let d = Dir::new("r11-config");
+    d.file("node_modules/bad/package.json", "{ not json");
+    d.file("node_modules/bad/index.js", "");
+    let mut l = Loader::new(d.path().to_path_buf());
+    let e = l.resolve(EVAL_NAME, "bad").expect_err("a bad package.json");
+    assert!(e.ends_with("[ERR_INVALID_PACKAGE_CONFIG]"), "{e}");
+}
+
+#[test]
+fn the_commonjs_wrapper_keeps_the_lines() {
+    let w = cjs::wrap("a;\nb;");
+    assert_eq!(w, format!("{}a;\nb;\n}})", cjs::WRAP_HEAD));
+    // One BOM goes; a hashbang becomes a line comment of the same length.
+    assert_eq!(
+        cjs::wrap("\u{feff}#!/usr/bin/env node\nx;"),
+        format!("{}///usr/bin/env node\nx;\n}})", cjs::WRAP_HEAD)
+    );
+    // A line comment at the end stays closed.
+    assert!(cjs::compile("x = 1; // end").is_ok());
+    // A top-level return is legal.
+    assert!(cjs::compile("return;").is_ok());
+    let head = u32::try_from(cjs::WRAP_HEAD.len()).expect("small");
+    assert_eq!(cjs::source_column(1, head + 5), 5);
+    assert_eq!(cjs::source_column(2, 5), 5);
 }
 
 #[test]

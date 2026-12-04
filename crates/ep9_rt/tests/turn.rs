@@ -327,19 +327,22 @@ fn the_real_clock_runs_timers_too() {
 }
 
 /// Codex r1 F1: a termination from another thread (`TerminateHandle::terminate`, then
-/// `Waker::wake`) ends the loop with status 1, whatever keeps it alive: an idle
-/// `Atomics.waitAsync` waiter, an interval, a long timer sleep in POLL, a finite waiter (its
-/// `then` must not run). The real clock; each runtime on its own thread, all at once.
+/// `Waker::wake`) ends the loop with status 1, whatever keeps it alive: an interval, a long
+/// timer sleep in POLL, an interval beside an idle `Atomics.waitAsync` waiter (POLL waits in
+/// slices then), a long timer beside a finite waiter (its `then` must not run). The real clock;
+/// each runtime on its own thread, all at once.
 #[test]
 fn a_termination_from_another_thread_ends_the_loop() {
     use std::sync::mpsc;
     use std::time::Duration;
     let programs = [
-        "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0);",
         "setInterval(() => {}, 50);",
         "setTimeout(() => print('x'), 60000);",
+        "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0);\n\
+         setInterval(() => {}, 50);",
         "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500)\n\
-         .value.then((v) => print(v));",
+         .value.then((v) => print(v));\n\
+         setTimeout(() => print('x'), 60000);",
     ];
     let mut runs = Vec::new();
     for code in programs {
@@ -372,4 +375,38 @@ fn a_termination_from_another_thread_ends_the_loop() {
         let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
         assert_eq!((status, out.as_str()), (Ok(1), ""), "{code}");
     }
+}
+
+/// RT call R3 (node's rule): a pending `Atomics.waitAsync` waiter does not keep the run alive.
+/// node 26.14.0 prints `async true` and exits 0 at once; the `then` never runs. A waiter that
+/// a timer's notify ends still resolves in that turn's drain. The real clock: the run must not
+/// wait for the 2 s timeout.
+#[test]
+fn r3_a_waiter_does_not_keep_the_run_alive() {
+    let started = std::time::Instant::now();
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let o = RuntimeOptions {
+        clock: ClockKind::Monotonic,
+        ..opts(
+            "const r = Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);\n\
+             print('async', r.async);\n\
+             r.value.then((v) => print('then', v));\n",
+            EntryKind::Script,
+            &buf,
+        )
+    };
+    let status = ep9_rt::run(o);
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert_eq!((status, out.as_str()), (0, "async true\n"));
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(1500),
+        "the run waited for the waiter: {:?}",
+        started.elapsed()
+    );
+    let (status, out) = script(
+        "const ia = new Int32Array(new SharedArrayBuffer(4));\n\
+         Atomics.waitAsync(ia, 0, 0, 2000).value.then((v) => print('then', v));\n\
+         setTimeout(() => print('notify', Atomics.notify(ia, 0)), 5);\n",
+    );
+    assert_eq!((status, out.as_str()), (0, "notify 1\nthen ok\n"));
 }

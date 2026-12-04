@@ -11,6 +11,18 @@ use super::{Format, Kind};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ModuleId(u32);
 
+impl ModuleId {
+    /// The id as a number (the closure data of a `require` function: an int32).
+    pub(crate) fn raw(self) -> u32 {
+        self.0
+    }
+
+    /// The id of a number from JS; the graph checks that a node has it ([`ModuleGraph::node`]).
+    pub(crate) fn from_raw(n: u32) -> ModuleId {
+        ModuleId(n)
+    }
+}
+
 /// One name the host gave out (the VM module-map key), or a script that imports.
 #[derive(Debug)]
 pub(crate) struct ModuleNode {
@@ -22,8 +34,8 @@ pub(crate) struct ModuleNode {
 }
 
 /// An import of a node: its specifier, its kind and the node it resolved to. A node has at most
-/// one edge for each `(specifier, kind, target)`. The T1.4 tests read the edges now; the
-/// --trace-modules print and the require cache of stage 2 read them.
+/// one edge for each `(specifier, kind, target)`. The T1.4 tests read the edges; a
+/// --trace-modules print and the code-cache key (A1) will read them.
 #[derive(Debug)]
 pub(crate) struct Edge {
     pub(crate) specifier: String,

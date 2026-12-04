@@ -17,7 +17,7 @@
 //!
 //! | Event | Result |
 //! |---|---|
-//! | the entry script throws | one drain in the same host form (the jobs it queued run; an error there is dropped), then status 1; no later turn |
+//! | the entry script or CommonJS entry throws | one drain in the same host form (the jobs it queued run; an error there is dropped), then status 1; no later turn |
 //! | a later callback throws | status 1 at once: no drain, no later turn |
 //! | a job or a tick throws in a drain | status 1 at once: the jobs behind it stay queued and never run |
 //! | a rejection has no handler after a full drain | its report, status 1, no later turn |
@@ -29,6 +29,7 @@
     clippy::unreachable
 )]
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use ep9_bytecode::VerifiedUnit;
@@ -37,13 +38,26 @@ use ep9_vm::{Cx, Exception, Isolate, JsObject, JsResult, Local};
 use crate::error::EXIT_JS_ERROR;
 use crate::keep;
 use crate::loop_::{Task, Turn, TurnHost};
-use crate::module::{BOOT_NAME, Hooks, WRAP_NAME};
+use crate::module::{BOOT_NAME, EVAL_NAME, Hooks, ModuleId, WRAP_NAME, cjs};
 use crate::state::Shared;
 
 /// What turn 0 runs.
 pub(crate) enum EntryJob {
     /// A classic script and its file name.
     Script { unit: VerifiedUnit, file: String },
+    /// node's `-e` form: the CommonJS names of `[eval]` (graph node `id`, `require` from `cwd`)
+    /// on the global object, then the classic script `unit`.
+    Eval {
+        unit: VerifiedUnit,
+        id: ModuleId,
+        cwd: PathBuf,
+    },
+    /// A CommonJS entry (rule R4): the module `id` with its compiled wrapper (`None` for a
+    /// JSON file); its module object is `require.main`.
+    Cjs {
+        id: ModuleId,
+        unit: Option<VerifiedUnit>,
+    },
     /// A module entry: `boot` (the host script `(function (s) { return import(s); })`) imports
     /// the entry wrapper ([`WRAP_NAME`]: `import "<token>"`, no export), which imports the
     /// entry; the loader holds both units. The promise goes to `K.main`; it resolves with the
@@ -142,31 +156,46 @@ impl<'a> VmHost<'a> {
         Turn::Exit(EXIT_JS_ERROR)
     }
 
+    /// Turn 0 of a script or a CommonJS entry: `f` runs the body, then the drain.
+    fn entry_body(
+        &mut self,
+        f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
+    ) -> Turn {
+        let mut ran = false;
+        let r = self.in_host(|cx, k| {
+            f(cx, k)?;
+            ran = true;
+            Ok(())
+        });
+        match r {
+            Ok(()) => self.after_drain(),
+            Err(e) if ran || e.terminated => {
+                self.report(&e);
+                Turn::Exit(EXIT_JS_ERROR)
+            }
+            // The body threw: the jobs it queued still run (one drain; its error is dropped),
+            // as the ep9 CLI does (run.rs). Then status 1.
+            Err(e) => {
+                let _ = self.in_host(|_, _| Ok(()));
+                self.report(&e);
+                Turn::Exit(EXIT_JS_ERROR)
+            }
+        }
+    }
+
     /// Turn 0.
     pub(crate) fn run_entry(&mut self, job: EntryJob) -> Turn {
         match job {
-            EntryJob::Script { unit, file } => {
-                let mut ran = false;
-                let r = self.in_host(|cx, _| {
-                    cx.run_script(unit, &file)?;
-                    ran = true;
-                    Ok(())
-                });
-                match r {
-                    Ok(()) => self.after_drain(),
-                    Err(e) if ran || e.terminated => {
-                        self.report(&e);
-                        Turn::Exit(EXIT_JS_ERROR)
-                    }
-                    // The script threw: the jobs it queued still run (one drain; its error is
-                    // dropped), as the ep9 CLI does (run.rs). Then status 1.
-                    Err(e) => {
-                        let _ = self.in_host(|_, _| Ok(()));
-                        self.report(&e);
-                        Turn::Exit(EXIT_JS_ERROR)
-                    }
-                }
-            }
+            EntryJob::Script { unit, file } => self.entry_body(|cx, _| {
+                cx.run_script(unit, &file)?;
+                Ok(())
+            }),
+            EntryJob::Eval { unit, id, cwd } => self.entry_body(|cx, k| {
+                cjs::install_eval(cx, k, id, &cwd)?;
+                cx.run_script(unit, EVAL_NAME)?;
+                Ok(())
+            }),
+            EntryJob::Cjs { id, unit } => self.entry_body(|cx, k| cjs::run_main(cx, k, id, unit)),
             EntryJob::Module { boot } => self.turn(|cx, k| {
                 let f = cx.run_script(boot, BOOT_NAME)?;
                 let s = cx.new_string(WRAP_NAME)?;

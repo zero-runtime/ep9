@@ -54,20 +54,33 @@ impl Default for RuntimeOptions {
 /// What the runtime runs first (turn 0).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
-    /// A file. A `.mjs` file runs as a module, any other file as a classic script (rule R4 of
-    /// stage 1: there is no `package.json` reader yet).
+    /// A file in the format of rule R4 (lane L5 design 7.2; node's rule for `node <file>`):
+    /// `.mjs` an ES module, `.cjs` CommonJS, `.json` a JSON module of the CommonJS loader, and
+    /// `.js` (or any other extension) by the `type` field of the nearest `package.json`:
+    /// `"module"` an ES module, else CommonJS. Stage 3 adds the syntax detection of a `.js` file
+    /// with no `type`.
     File(PathBuf),
     /// A file that runs as a module whatever its extension (`ep9rt --module <file>`).
     Module(PathBuf),
+    /// A file that runs as a classic script whatever its extension (`ep9rt --script <file>`;
+    /// the stage 1 form of a file and the form of the ep9 CLI).
+    Script(PathBuf),
     /// Source text, named `[eval]` in locations and stack traces.
     Eval { code: String, kind: EntryKind },
 }
 
-/// The goal of `[eval]` source text. Stage 2 adds `Auto` (the format by rule R4).
+/// The goal of `[eval]` source text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryKind {
+    /// A classic script.
     Script,
+    /// An ES module.
     Module,
+    /// node's form of `-e` code (stage 2): a classic script with the CommonJS names `require`,
+    /// `module`, `exports`, `__filename` (`[eval]`) and `__dirname` (`.`) on the global object;
+    /// `require` resolves from the cwd. Stage 3 adds the syntax detection of node (ES module
+    /// syntax runs the code as a module).
+    Auto,
 }
 
 /// Where `print` output and the error reports go.

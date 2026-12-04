@@ -1,12 +1,15 @@
-// Runs one ep9_rt e2e program in node with the globals of ep9rt stage 1. Used by tests/e2e.rs
+// Runs one ep9_rt e2e program in node with the globals of ep9rt stage 2. Used by tests/e2e.rs
 // (expected_outputs_match_node) to check that every expected output file equals node's output.
 //
-//   node tests/node_driver.cjs <file.js | file.mjs>
+//   node tests/node_driver.cjs <file.js | file.mjs | file.cjs>
 //
-// - A .js file runs as a classic script (vm.runInThisContext), as crates/ep9_cli/tests/
-//   node_driver.cjs does. This driver is CommonJS (the plan named node_driver.mjs), so after the
-//   script node runs the ticks before the promise jobs, as for a CommonJS main and as ep9rt does.
-// - A .mjs file runs by import() of a data: wrapper module that imports it and exports
+// - The format is node's rule R4, as ep9rt's: .mjs an ES module, .cjs CommonJS, .js by the
+//   "type" of the nearest package.json ("module": an ES module, else CommonJS).
+// - A CommonJS file runs by require() (its module is not require.main here; the programs do
+//   not read require.main of the entry). This driver is CommonJS (the plan named
+//   node_driver.mjs), so after the file node runs the ticks before the promise jobs, as for a
+//   CommonJS main and as ep9rt does.
+// - An ES module runs by import() of a data: wrapper module that imports it and exports
 //   nothing, as the ep9rt module entry does: its body runs in a job, so its promise jobs run
 //   before its ticks, and the promise resolves with the wrapper's empty namespace, so a `then`
 //   export of the entry is not called (as node's direct entry; Codex r1 F3).
@@ -22,7 +25,6 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const vm = require('vm');
 const { pathToFileURL } = require('url');
 
 const file = process.argv[2];
@@ -72,7 +74,24 @@ function entryThrew(e) {
   live.clear();
 }
 
-if (file.endsWith('.mjs')) {
+// Rule R4: the format of the entry file.
+function isEsm(f) {
+  if (f.endsWith('.mjs')) return true;
+  if (f.endsWith('.cjs')) return false;
+  for (let dir = path.dirname(path.resolve(f)); ; dir = path.dirname(dir)) {
+    const pj = path.join(dir, 'package.json');
+    if (fs.existsSync(pj)) {
+      try {
+        return JSON.parse(fs.readFileSync(pj, 'utf8')).type === 'module';
+      } catch {
+        return false;
+      }
+    }
+    if (path.dirname(dir) === dir) return false;
+  }
+}
+
+if (isEsm(file)) {
   let settled = false;
   const url = pathToFileURL(path.resolve(file)).href;
   const wrapper = `import ${JSON.stringify(url)};`;
@@ -93,7 +112,7 @@ if (file.endsWith('.mjs')) {
   });
 } else {
   try {
-    vm.runInThisContext(fs.readFileSync(file, 'utf8'), { filename: file });
+    require(path.resolve(file));
   } catch (e) {
     entryThrew(e);
   }
