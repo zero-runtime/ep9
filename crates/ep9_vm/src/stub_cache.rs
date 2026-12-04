@@ -422,11 +422,32 @@ fn region(op: Op) -> usize {
     usize::from(op != Op::Load)
 }
 
-/// The lean hash of (ShapeId `id`, `name`): no multiply (car 3 census pick A1 `as`).
+/// The lean hash of (ShapeId `id`, `name`): no multiply (car 3 census pick A1 `as`):
+/// `(a ^ a >> 11) + (b ^ b >> 11)` with `a = id >> 3`, `b = (name as u32) >> 3`, computed as
+/// `((id ^ id >> 11) >> 3) + ((n ^ n >> 11) >> 3)` (the same value: a logical shift of a xor
+/// is the xor of the shifts). Each term then needs one scratch register beside its input.
+/// LLVM folds a shift of a xor with a shifted operand back to 2 shifts of the input
+/// (`(x >> 3) ^ (x >> 14)`), and that form held 3 scratch values at once in the fast bodies:
+/// on x86-64 one more callee-saved register saved on entry than the base handlers (rule 81,
+/// car 3 flag F1). So [`fold`] hides each xor from LLVM before its shift.
 #[inline(always)]
 fn lean_hash(id: u32, name: u64) -> u32 {
-    let (a, b) = (id >> 3, (name as u32) >> 3);
-    (a ^ (a >> LEAN_BITS)).wrapping_add(b ^ (b >> LEAN_BITS))
+    (fold(id) >> 3).wrapping_add(fold(name as u32) >> 3)
+}
+
+/// `x ^ x >> LEAN_BITS` behind an empty `asm!` block (no instructions; it gives the value
+/// back unchanged), so LLVM cannot fold the shift of [`lean_hash`] into it. The block takes a
+/// full register (a `u64`, the form of the blocks of [`probe_at`]); a 32-bit operation
+/// already clears the high half there, so the widening costs no instruction.
+#[inline(always)]
+fn fold(x: u32) -> u32 {
+    let mut f = u64::from(x ^ (x >> LEAN_BITS));
+    // SAFETY: the block has no instructions and gives `f` back unchanged. It reads and writes
+    // no memory (`nomem`).
+    unsafe {
+        core::arch::asm!("/* {0} */", inout(reg) f, options(pure, nomem, nostack, preserves_flags))
+    };
+    f as u32
 }
 
 /// The primary index of (ShapeId `id`, `name`) in its region (below [`LEAN_ENTRIES`]).
