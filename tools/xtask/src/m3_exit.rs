@@ -42,11 +42,15 @@
 //! `files.total - files.passed` rows, and `skipped` unique `skipped_paths`; else OPEN. The pin
 //! file must be as in HEAD (`git diff HEAD`; else OPEN).
 //!
-//! **The index** (`ep9-test262 index --out index.json`) names no commit: it must list exactly
-//! the files of this tree's checkout, each once with a string path and a `features` array of
-//! strings, `count` = its rows, and 0 front-matter errors (else OPEN). Open point: the tags
-//! are not recounted from the checkout's front matter, so an index of the same file set with
-//! other tags is not caught.
+//! **The index** (`ep9-test262 index --out index.json`): it must list exactly the files of this
+//! tree's checkout, each once with a string path and a `features` array of strings, `count` =
+//! its rows, and 0 front-matter errors; and it must be bound to the pin ([`index_binding`]):
+//! the checkout it read was the pin (`test262_head`, `test262_head_end`, `test262_dirty`
+//! false), the pin file is as in HEAD, and it is fresh as an exec JSON ([`t262_fresh`]: its
+//! `commit` and `dirty`, the runner built at that commit, every fork pinned; the front-matter
+//! reader is under tools/test262, one of the [`T262_PATHS`]). Else OPEN; a missing field is
+//! OPEN. The tags are not recounted from the checkout: the binding proves which reader read
+//! which checkout.
 //!
 //! Exit 0 when every cell is PASS, 1 otherwise, 2 on a usage error or an input that cannot be
 //! read.
@@ -839,7 +843,36 @@ fn index_tags(c: &Ctx, p: &Path, j: &Json) -> Index {
             got.difference(&want).count()
         ));
     }
+    index_binding(c, j).map_err(|e| format!("{}: {e}", p.display()))?;
     Ok(tags)
+}
+
+/// The index is bound to the pin (Codex round 1 finding 7): the checkout it read was the pin
+/// and clean before and after (`test262_head`, `test262_head_end`, `test262_dirty`), the pin
+/// file is as in HEAD, and the index is fresh with its runner built at its commit
+/// ([`t262_fresh`]). index.rs writes these fields with the code that writes them in an exec
+/// JSON. Err is the OPEN reason; a missing field is Err.
+fn index_binding(c: &Ctx, j: &Json) -> Result<(), String> {
+    let pin = c
+        .pin
+        .as_deref()
+        .ok_or("third_party/test262.commit names no full commit")?;
+    c.pin_tree.clone()?;
+    let s = |k: &str| j.get(k).and_then(Json::str).unwrap_or("none").to_string();
+    let (head, end) = (s("test262_head"), s("test262_head_end"));
+    let dirty = j.get("test262_dirty").and_then(Json::bool);
+    if head != pin || end != pin || dirty != Some(false) {
+        return Err(format!(
+            "provenance: the index read test262 {} (end {}, dirty {}), the pin is {}; the tags are not bound to the pinned checkout",
+            short(&head),
+            short(&end),
+            dirty.map_or("unknown".into(), |d| d.to_string()),
+            short(pin)
+        ));
+    }
+    t262_fresh(&c.o.root, j)
+        .map(|_| ())
+        .map_err(|e| format!("stale input: {e}"))
 }
 
 fn has_feature(index: &BTreeMap<String, Vec<String>>, f: &str, feature: &str) -> bool {
@@ -1510,6 +1543,18 @@ mod tests {
         p
     }
 
+    /// The provenance fields of an index made at `r.head` from the clean pinned checkout (as
+    /// index.rs writes them).
+    fn index_provenance(r: &Repo) -> String {
+        format!(
+            "\"commit\":\"{}\",\"dirty\":false,\"commit_source\":\"git\",\"made_by\":\"host:test\",\
+             \"runner_commit\":\"{}\",\"runner_dirty\":false,\
+             \"runner_forks\":\"regress=pinned icu4x=pinned oxc=pinned\",\
+             \"test262_head\":\"{PIN}\",\"test262_head_end\":\"{PIN}\",\"test262_dirty\":false",
+            r.head, r.head
+        )
+    }
+
     fn index_json(r: &Repo) -> PathBuf {
         let tests: Vec<String> = test_files()
             .iter()
@@ -1522,7 +1567,8 @@ mod tests {
             r,
             "index.json",
             &format!(
-                "{{\"test262\":\"x\",\"count\":{},\"errors\":0,\"tests\":[{}]}}",
+                "{{\"test262\":\"x\",{},\"count\":{},\"errors\":0,\"tests\":[{}]}}",
+                index_provenance(r),
                 tests.len(),
                 tests.join(",\n")
             ),
@@ -2223,13 +2269,32 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/ep9_frontend/src/probe.rs");
         let text = std::fs::read_to_string(&probe).unwrap();
         assert_eq!(LONE_SURROGATE_EVAL.len(), 11);
-        for f in LONE_SURROGATE_EVAL {
-            let rel = f.strip_prefix("test/").unwrap();
-            assert!(
-                text.contains(&format!("\"{rel}\"")),
-                "{rel} is not in probe.rs"
-            );
-        }
+        // Both ways: the quoted paths of the 2 reviewed lists of probe.rs (`literal` and
+        // `generated`, after `let review`) are the 11 paths of LONE_SURROGATE_EVAL, so a change
+        // of the P4 list there fails here too.
+        let after_review = &text[text.find("let review").expect("probe.rs: no `let review`")..];
+        let quoted = |name: &str| -> Vec<String> {
+            let at = after_review
+                .find(&format!("{name},"))
+                .unwrap_or_else(|| panic!("probe.rs: no `{name},` list"));
+            let list = &after_review[at..];
+            let list = &list[..list.find(']').expect("probe.rs: an open list")];
+            list.split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string)
+                .collect()
+        };
+        let mut probe_paths = quoted("literal");
+        probe_paths.extend(quoted("generated"));
+        assert_eq!(probe_paths.len(), 11, "{probe_paths:?}");
+        let probe_set: BTreeSet<&str> = probe_paths.iter().map(String::as_str).collect();
+        let m3_set: BTreeSet<&str> = LONE_SURROGATE_EVAL
+            .iter()
+            .map(|f| f.strip_prefix("test/").unwrap())
+            .collect();
+        assert_eq!(probe_set.len(), 11, "{probe_paths:?}");
+        assert_eq!(probe_set, m3_set);
         // A failing literal file of the baseline fails item 6.
         let r = repo("fix6");
         let lit = "test/staging/sm/RegExp/unicode-raw.js";
@@ -2287,6 +2352,101 @@ mod tests {
             let c = run(&opts(&r, &a)).unwrap().cells[1][0].clone();
             assert_eq!(c.status, Status::Open, "{name}: {}", c.evidence);
         }
+    }
+
+    #[test]
+    fn fix7_index_bound_to_the_pin() {
+        let r = repo("fix7b");
+        let e = input(&r, "e.json", &exec_json(&r, MAC, &[], &[], None));
+        let good = std::fs::read_to_string(index_json(&r)).unwrap();
+        let item2 = |name: &str, text: &str| {
+            let ix = input(&r, &format!("{name}.json"), text);
+            let mut a = arg("--exec", &e).to_vec();
+            a.extend(arg("--index", &ix));
+            a.extend(["--sm-intl402".into(), format!("10/10@{PIN}")]);
+            run(&opts(&r, &a)).unwrap().cells[1][0].clone()
+        };
+        // The good index: the PASS path.
+        let c = item2("good", &good);
+        assert_eq!(c.status, Status::Pass, "{}", c.evidence);
+        assert!(
+            c.evidence.contains("Temporal (feature tag) 14 / 14"),
+            "{}",
+            c.evidence
+        );
+        let other = "1".repeat(40);
+        let head = format!("\"test262_head\":\"{PIN}\",");
+        let end = format!("\"test262_head_end\":\"{PIN}\",");
+        let commit = format!("\"commit\":\"{}\",", r.head);
+        let runner = format!("\"runner_commit\":\"{}\",", r.head);
+        let unbound = "the tags are not bound to the pinned checkout";
+        let cases = [
+            // The test262 checkout: no head, another head, another end head, dirty, no flag.
+            ("no-head", good.replace(&head, ""), unbound),
+            (
+                "other-head",
+                good.replace(&head, &format!("\"test262_head\":\"{other}\",")),
+                unbound,
+            ),
+            ("no-end", good.replace(&end, ""), unbound),
+            (
+                "other-end",
+                good.replace(&end, &format!("\"test262_head_end\":\"{other}\",")),
+                unbound,
+            ),
+            (
+                "dirty",
+                good.replace("\"test262_dirty\":false", "\"test262_dirty\":true"),
+                unbound,
+            ),
+            (
+                "no-dirty",
+                good.replace(",\"test262_dirty\":false", ""),
+                unbound,
+            ),
+            // The ep9 tree and the runner: as t262_fresh reads an exec JSON.
+            ("no-commit", good.replace(&commit, ""), "stale input"),
+            (
+                "other-commit",
+                good.replace(&commit, &format!("\"commit\":\"{other}\",")),
+                "stale input",
+            ),
+            (
+                "tree-dirty",
+                good.replace(
+                    "\"dirty\":false,\"commit_source\"",
+                    "\"dirty\":true,\"commit_source\"",
+                ),
+                "stale input",
+            ),
+            ("no-runner", good.replace(&runner, ""), "stale input"),
+            (
+                "runner-dirty",
+                good.replace("\"runner_dirty\":false", "\"runner_dirty\":true"),
+                "stale input",
+            ),
+            (
+                "no-forks",
+                good.replace(
+                    "\"runner_forks\":\"regress=pinned icu4x=pinned oxc=pinned\",",
+                    "",
+                ),
+                "stale input",
+            ),
+        ];
+        for (name, text, why) in cases {
+            assert_ne!(text, good, "{name}: the case changed nothing");
+            let c = item2(name, &text);
+            assert_eq!(c.status, Status::Open, "{name}: {}", c.evidence);
+            assert!(c.evidence.contains(why), "{name}: {}", c.evidence);
+            assert!(c.evidence.contains("Temporal: "), "{name}: {}", c.evidence);
+        }
+        // The old index form (no provenance at all): OPEN.
+        let old = good.replace(&format!("{},", index_provenance(&r)), "");
+        assert!(old.starts_with("{\"test262\":\"x\",\"count\":40,"), "{old}");
+        let c = item2("old-form", &old);
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        assert!(c.evidence.contains(unbound), "{}", c.evidence);
     }
 
     #[test]
@@ -2400,7 +2560,8 @@ mod tests {
         for (sm, want) in [
             (format!("10/10@{PIN}"), Status::Pass),
             (format!("10/11@{PIN}"), Status::Open),
-            // A huge total: no u64 overflow (release wraps, debug panics), and OPEN.
+            // A huge total: OPEN by the total check (sm.total != the checkout's 10 files),
+            // which comes before the compare; the u128 compare is not reached by this case.
             (format!("1/{}@{PIN}", u64::MAX), Status::Open),
         ] {
             let mut a = arg("--exec", &e).to_vec();
