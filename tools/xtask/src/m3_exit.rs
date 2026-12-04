@@ -562,43 +562,45 @@ type Index = Result<BTreeMap<String, Vec<String>>, String>;
 
 fn index_read(c: &Ctx) -> Option<Index> {
     let (p, j) = c.index.as_ref()?;
-    Some((|| {
-        let files = c.files.as_ref().map_err(Clone::clone)?;
-        if j.get("errors").and_then(Json::num) != Some(0.0) {
-            return Err(format!(
-                "{}: front-matter errors {} (want 0)",
-                p.display(),
-                j.get("errors")
-                    .and_then(Json::num)
-                    .map_or("unknown".into(), |n| n.to_string())
-            ));
-        }
-        let mut tags = BTreeMap::new();
-        for t in j.get("tests").and_then(Json::arr).unwrap_or(&[]) {
-            let path = t.get("path").and_then(Json::str).unwrap_or("").to_string();
-            let feats: Vec<String> = t
-                .get("features")
-                .and_then(Json::arr)
-                .unwrap_or(&[])
-                .iter()
-                .filter_map(|f| f.str().map(str::to_string))
-                .collect();
-            tags.insert(path, feats);
-        }
-        let want: BTreeSet<&str> = files.iter().map(String::as_str).collect();
-        let got: BTreeSet<&str> = tags.keys().map(String::as_str).collect();
-        if want != got {
-            return Err(format!(
-                "{}: the index lists {} files, the checkout has {} ({} not in the index, {} not in the checkout): an index of another checkout",
-                p.display(),
-                got.len(),
-                want.len(),
-                want.difference(&got).count(),
-                got.difference(&want).count()
-            ));
-        }
-        Ok(tags)
-    })())
+    Some(index_tags(c, p, j))
+}
+
+fn index_tags(c: &Ctx, p: &Path, j: &Json) -> Index {
+    let files = c.files.as_ref().map_err(Clone::clone)?;
+    if j.get("errors").and_then(Json::num) != Some(0.0) {
+        return Err(format!(
+            "{}: front-matter errors {} (want 0)",
+            p.display(),
+            j.get("errors")
+                .and_then(Json::num)
+                .map_or("unknown".into(), |n| n.to_string())
+        ));
+    }
+    let mut tags = BTreeMap::new();
+    for t in j.get("tests").and_then(Json::arr).unwrap_or(&[]) {
+        let path = t.get("path").and_then(Json::str).unwrap_or("").to_string();
+        let feats: Vec<String> = t
+            .get("features")
+            .and_then(Json::arr)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|f| f.str().map(str::to_string))
+            .collect();
+        tags.insert(path, feats);
+    }
+    let want: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    let got: BTreeSet<&str> = tags.keys().map(String::as_str).collect();
+    if want != got {
+        return Err(format!(
+            "{}: the index lists {} files, the checkout has {} ({} not in the index, {} not in the checkout): an index of another checkout",
+            p.display(),
+            got.len(),
+            want.len(),
+            want.difference(&got).count(),
+            got.difference(&want).count()
+        ));
+    }
+    Ok(tags)
 }
 
 fn has_feature(index: &BTreeMap<String, Vec<String>>, f: &str, feature: &str) -> bool {
