@@ -6,19 +6,18 @@
 //! |---|---|
 //! | T-N1 the word is the slot value; UNDEFINED exactly when there is no vector | [`vector_of`] (every state check of `tests::feedback`), [`the_word_is_the_unit_slot_value_before_and_after_each_vector`] |
 //! | T-N2 host and stub infos hold UNDEFINED; the word is the last field | [`host_and_stub_infos_hold_undefined_and_the_word_is_the_last_field`] |
-//! | T-N3 the IC tests in arms 0 and K | `tests::ic::each` (arms 0 and NL1: the IC and accessor IC tests), [`the_fused_named_loads_run_in_arm_k_as_in_arm_l`] (the star-dst named unit) |
+//! | T-N3 the IC tests | `tests::ic::each` (the IC and accessor IC tests), `tests::star_dst` |
 //! | T-N4 a vector made while the frame runs is seen by its next named load | [`a_vector_made_in_a_running_frame_is_seen_by_its_next_named_load`] |
-//! | T-N7 the facts export is equal in arms L and K | [`the_fused_named_loads_run_in_arm_k_as_in_arm_l`] |
-//! | which handlers read the word | [`only_the_one_byte_ring_forms_of_the_nl1_arms_read_the_word`] |
+//! | which handlers read the word | [`only_the_one_byte_ring_forms_read_the_word`] |
 //!
-//! The match loop (`Dispatch::Match`) runs the base bodies of the 4 ring opcodes in every arm
-//! until its pick (car 3 design 2.1 S-3 place 4, the MEGA-LEAN member) lands, so the read
-//! counts are checked in the sibling expansion only.
+//! Merge head MH_K: the `op!` bodies of the 4 ring opcodes read the word in every expansion
+//! (no arm; the read head ran these tests in arms 0, M, N and MN, and T-N7, the facts export
+//! of arm K against arm L, is a read-head test). The read counts are checked in the sibling
+//! expansion.
 
 use core::mem::{offset_of, size_of};
 
 use ep9_bytecode::{FeedbackSlotKind, FunctionBuilder, FunctionId, VerifiedUnit};
-use ep9_platform::set_arm::{ARM_0, MEGA_LEAN, NL1};
 
 use super::ic::{Site, T, int, object_prototype, object_with};
 use super::{Asm, config, isolate, meta, on_big_stack, print, unit};
@@ -27,7 +26,6 @@ use crate::frame::UNDEFINED;
 use crate::ic::{self, State};
 use crate::interp::BUDGET;
 use crate::runtime::val;
-use crate::set_arm_init::set_arm_for_test;
 use crate::unit::FunctionInfo;
 use crate::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, Value};
 
@@ -64,19 +62,18 @@ fn vectors(iso: &Isolate) -> Vec<bool> {
 
 /// T-N1: with a threshold of 2, each function has UNDEFINED in its word until its second
 /// call, then the bits of its vector; a collection changes neither (cells do not move). In
-/// arms 0 and NL1, every dispatch, with and without GC stress.
+/// every dispatch, with and without GC stress.
 #[test]
 fn the_word_is_the_unit_slot_value_before_and_after_each_vector() {
-    for arm in [ARM_0, NL1] {
+    {
         for &d in Dispatch::ALL {
             for stress in [false, true] {
                 on_big_stack(move || {
-                    set_arm_for_test(arm);
                     let mut c = config(d, stress);
                     c.feedback_threshold = 2;
                     let sites = [Site::Get("x"), Site::Set("x", false), Site::Define("y")];
                     let mut t = T::new(c, &sites);
-                    let label = format!("arm {arm:02X} {} stress={stress}", d.name());
+                    let label = format!("{} stress={stress}", d.name());
                     // The script made its vector at entry; f0, f1, f2 have none yet.
                     assert_eq!(vectors(&t.iso), [true, false, false, false], "{label}");
                     let o = object_with(t.rt(), object_prototype(t.rt()), &[("x", int(1))]);
@@ -162,16 +159,15 @@ fn loop_load_unit(n: i32) -> VerifiedUnit {
 /// and its loop has 2 x BUDGET back edges, so a poll in the loop makes its vector
 /// (`feedback::ensure`) while the frame runs. The next named loads of that frame see it: the
 /// site records its case and is monomorphic after the call, the answer is right, and in the
-/// NL1 arms of the sibling expansion the word was read at each load and found the vector at
-/// the loads after the poll (a miss that records, then hits).
+/// sibling expansion the word was read at each load and found the vector at the loads after
+/// the poll (a miss that records, then hits).
 #[test]
 fn a_vector_made_in_a_running_frame_is_seen_by_its_next_named_load() {
     let n = 2 * BUDGET as i32;
-    for arm in [ARM_0, NL1, MEGA_LEAN | NL1] {
+    {
         for &d in Dispatch::ALL {
             for stress in [false, true] {
                 on_big_stack(move || {
-                    set_arm_for_test(arm);
                     let c = config(d, stress);
                     assert_eq!(
                         c.feedback_threshold,
@@ -182,7 +178,7 @@ fn a_vector_made_in_a_running_frame_is_seen_by_its_next_named_load() {
                         cx.run_script(loop_load_unit(n), "nl1.js").map(|_| ())
                     })
                     .unwrap();
-                    let label = format!("arm {arm:02X} {} stress={stress}", d.name());
+                    let label = format!("{} stress={stress}", d.name());
                     assert_eq!(vectors(&iso), [true, false], "{label}: before the call");
                     let o = object_with(&iso.rt, object_prototype(&iso.rt), &[("x", int(7))]);
                     let h = iso.rt.heap.new_global(val(o));
@@ -201,11 +197,9 @@ fn a_vector_made_in_a_running_frame_is_seen_by_its_next_named_load() {
                         assert_eq!(ic::state(v, slot), State::Monomorphic, "{label}");
                     }
                     let (reads, cells) = (r1 - r0, c1 - c0);
-                    if arm & NL1 != 0 && d == Dispatch::Sibling {
+                    if d == Dispatch::Sibling {
                         assert_eq!(reads, n as u32, "{label}: one word read per load");
                         assert!(cells >= 2 && cells < reads, "{label}: {cells} of {reads}");
-                    } else if d == Dispatch::Sibling {
-                        assert_eq!((reads, cells), (0, 0), "{label}: no word read");
                     }
                     iso.rt.heap.drop_global(h);
                 });
@@ -260,32 +254,29 @@ fn ring_unit() -> VerifiedUnit {
     )
 }
 
-/// The handler sets of the arms (`interp::ops::cx_table`) in the sibling expansion, with the
-/// `full` table (feedback FULL) and the `ics_only` table (the jitless default): the 4 one-byte
-/// ring opcodes read the word once each in the arms N and MN, and never in the arms 0 and M; a
-/// `Wide` 0x21 never reads it (its fast body is the base body in every arm). The answers are
-/// the same in each arm.
+/// The sibling expansion, with the `full` table (feedback FULL) and the `ics_only` table (the
+/// jitless default): the 4 one-byte ring opcodes read the word once each; a `Wide` 0x21 never
+/// reads it (a prefixed form reads the vector through `ic::entry`).
 #[test]
-fn only_the_one_byte_ring_forms_of_the_nl1_arms_read_the_word() {
+fn only_the_one_byte_ring_forms_read_the_word() {
     const CALLS: u32 = 5;
     for exec in [
         ExecOptions::jitless(),
         ExecOptions::jitless().feedback(Feedback::FULL),
     ] {
-        for arm in [ARM_0, MEGA_LEAN, NL1, MEGA_LEAN | NL1] {
+        {
             on_big_stack(move || {
-                set_arm_for_test(arm);
                 let mut c = config(Dispatch::Sibling, false);
                 c.feedback_threshold = 0;
                 let mut iso = Isolate::new_with(c, exec).unwrap();
                 iso.with_cx_checkpoint(|cx| cx.run_script(ring_unit(), "ring.js").map(|_| ()))
                     .unwrap();
-                let label = format!("arm {arm:02X} {exec:?}");
+                let label = format!("{exec:?}");
                 let (f, g) = (iso.global_raw("f").unwrap(), iso.global_raw("g").unwrap());
                 let p = object_prototype(&iso.rt);
                 let o = object_with(&iso.rt, p, &[("x", int(5))]);
                 let h = iso.rt.heap.new_global(val(o));
-                let per_call = if arm & NL1 != 0 { 4 } else { 0 };
+                let per_call = 4;
                 for k in 0..CALLS {
                     let (r0, c0) = word_reads();
                     let b = int(10 + k as i32);
@@ -302,81 +293,6 @@ fn only_the_one_byte_ring_forms_of_the_nl1_arms_read_the_word() {
                 }
                 iso.rt.heap.drop_global(h);
             });
-        }
-    }
-}
-
-/// What [`star_run`] gives: the printed lines, the stub cache hits (`ic::FAST_PROBE_HITS`,
-/// `ic::HANDLER_PROBE_HITS`), the exported facts (one line per record, the unit hash written
-/// as `UNIT`) and the GC count at the export.
-type StarRun = (Vec<String>, [u32; 2], Vec<String>, u64);
-
-/// The fused form of the star-dst named unit (`tests::star_dst::named_unit`: every receiver
-/// kind, the hit, miss, getter, proxy and megamorphic paths, one-byte scale) after its
-/// receivers (`tests::star_dst::receivers`), in a new isolate of dispatch `d`, feedback `f`,
-/// GC stress `stress`, eager feedback, in the arm `arm` (the form of `tests::star_dst`
-/// `run_form`, with the arm set on the thread of the isolate).
-fn star_run(arm: u8, d: Dispatch, f: Feedback, stress: bool) -> StarRun {
-    use super::star_dst::{Form, named_unit, receivers};
-    use super::{print, take_output};
-    on_big_stack(move || {
-        set_arm_for_test(arm);
-        let mut c = config(d, stress);
-        c.feedback_threshold = 0;
-        let mut iso = Isolate::new_with(c, ExecOptions::default().feedback(f)).unwrap();
-        iso.register_host_function("print", 1, print);
-        take_output();
-        ic::FAST_PROBE_HITS.with(|c| c.set(0));
-        ic::HANDLER_PROBE_HITS.with(|c| c.set(0));
-        iso.with_cx_checkpoint(receivers).unwrap();
-        let unit = named_unit(Form::Fused);
-        let hash = unit.content_hash();
-        let r = iso.with_cx_checkpoint(|cx| cx.run_script(unit, "star.js").map(|_| ()));
-        let mut out = take_output();
-        if let Err(e) = r {
-            out.push(format!("uncaught {e} {:?}", e.stack));
-        }
-        let probes = [
-            ic::FAST_PROBE_HITS.with(|c| c.get()),
-            ic::HANDLER_PROBE_HITS.with(|c| c.get()),
-        ];
-        let collections = iso.gc_stats().collections;
-        let snap = crate::abi::export_facts(&iso, &hash).expect("the unit is loaded");
-        let named = format!("{hash:?}");
-        let facts = snap
-            .records_with_meta()
-            .map(|(k, v, m)| format!("{k:?} {v:?} {m:?}").replace(&named, "UNIT"))
-            .collect();
-        iso.collect_garbage();
-        iso.verify_heap().unwrap();
-        (out, probes, facts, collections)
-    })
-}
-
-/// T-N3 and T-N7 on the star-dst named unit (0x21 and the fused 0x9e at every receiver kind):
-/// in every dispatch, feedback mode and GC stress mode, arm L (`MEGA_LEAN`) and arm K
-/// (`MEGA_LEAN | NL1`) print what arm 0 prints; K probes the stub cache as often as L and, in
-/// the runs with no GC before the export, exports the same facts (NL-1 changes no answer, no
-/// IC path and no fact; the facts that the tiers read, M-R9).
-#[test]
-fn the_fused_named_loads_run_in_arm_k_as_in_arm_l() {
-    for &d in Dispatch::ALL {
-        for f in [Feedback::FULL, Feedback::ICS_ONLY] {
-            for stress in [false, true] {
-                let label = format!("{} {} stress={stress}", d.name(), f.name());
-                let base = star_run(ARM_0, d, f, stress);
-                let l = star_run(MEGA_LEAN, d, f, stress);
-                let k = star_run(MEGA_LEAN | NL1, d, f, stress);
-                assert!(!base.0.is_empty(), "{label}: no output");
-                assert_eq!(l.0, base.0, "{label}: arm L differs from arm 0");
-                assert_eq!(k.0, base.0, "{label}: arm K differs from arm 0");
-                assert_eq!(k.1, l.1, "{label}: stub cache hits, K vs L");
-                assert!(!k.2.is_empty(), "{label}: no facts");
-                if !stress {
-                    assert_eq!([l.3, k.3], [0, 0], "{label}: a GC ran before the export");
-                    assert_eq!(k.2, l.2, "{label}: facts, K vs L");
-                }
-            }
         }
     }
 }

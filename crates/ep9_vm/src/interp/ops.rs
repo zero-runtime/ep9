@@ -1124,7 +1124,7 @@ op!(StaModuleVariable(st, cell: i32, depth: Depth) { Flow::Cold } cold {
 // operation and records a case (0x21 probes the stub cache first: `ic::load_or_mega`).
 op!(GetNamedProperty(st, object: R, name: K, s: FSlot) {
     let o = st.reg(object);
-    match ic::load_or_mega(st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0) {
+    match ic::load_or_mega_k::<MH_V>(st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0) {
         Some(v) => {
             ic::ic_count!(hit, Load);
             st.acc = v;
@@ -1182,7 +1182,7 @@ op!(GetKeyedProperty(st, object: R, s: FSlot) {
 });
 op!(SetNamedProperty(st, object: R, name: K, s: FSlot) {
     let (o, v) = (st.reg(object), st.acc);
-    if ic::store_or_mega::<true>(st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0, v) {
+    if ic::store_or_mega_k::<true, MH_V>(st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0, v) {
         ic::ic_count!(hit, Store);
         Flow::Next
     } else {
@@ -1191,13 +1191,13 @@ op!(SetNamedProperty(st, object: R, name: K, s: FSlot) {
     }
 } cold {
     let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
-    let r = slow::set_named(st.cx, st.fp, st.pc, o, k, v, s.0, false);
+    let r = slow::property::set_named_k::<MH_V>(st.cx, st.fp, st.pc, o, k, v, s.0, false);
     st.result(r)
 });
 // CreateDataPropertyOrThrow: an add needs no epoch (the prototype chain does not matter).
 op!(DefineNamedOwnProperty(st, object: R, name: K, s: FSlot) {
     let (o, v) = (st.reg(object), st.acc);
-    if ic::store_or_mega::<false>(st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0, v) {
+    if ic::store_or_mega_k::<false, MH_V>(st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0, v) {
         ic::ic_count!(hit, Store);
         Flow::Next
     } else {
@@ -1206,7 +1206,7 @@ op!(DefineNamedOwnProperty(st, object: R, name: K, s: FSlot) {
     }
 } cold {
     let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
-    let r = slow::set_named(st.cx, st.fp, st.pc, o, k, v, s.0, true);
+    let r = slow::property::set_named_k::<MH_V>(st.cx, st.fp, st.pc, o, k, v, s.0, true);
     st.result(r)
 });
 op!(SetKeyedProperty(st, object: R, key: R, s: FSlot) {
@@ -2832,7 +2832,7 @@ const GET_NAMED_STAR_LEN: usize = dsl::one_byte_len(ep9_bytecode::Opcode::GetNam
 
 op!(GetNamedPropertyStar(st, object: R, name: K, s: FSlot, dst: R) {
     let o = st.reg(object);
-    match ic::load_or_mega_len::<GET_NAMED_STAR_LEN>(
+    match ic::load_or_mega_len_k::<GET_NAMED_STAR_LEN, MH_V>(
         st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0,
     ) {
         Some(v) => {
@@ -3504,108 +3504,30 @@ pub(crate) mod to_bool_stats {
     }
 }
 
-// ---- car 3 (the K set; its design sections 2.1, 3.5): the read-head handler sets ----------------
+// ---- car 3 (the K set; its design sections 2.1, 3.5): merge head MH_K ---------------------------
 // At the file end: no line above moves (the `path:line` cites of docs/adr and docs/plan).
 
-/// The dispatch table of a new `Cx` (`Isolate::new_with`, once per isolate; car 3 read head):
-/// the table of the expansion `d` for the feedback mode of `rt` (`Dispatch::table`), with the 4
-/// ring opcodes (0x21 `GetNamedProperty`, 0x9e `GetNamedPropertyStar`, 0x24 `SetNamedProperty`,
-/// 0x25 `DefineNamedOwnProperty`) of one [`k_side`] handler set in place of the base ones.
-/// Bits 0 (`MEGA_LEAN`) and 1 (`NL1`) of the arm (`set_arm_init::bits`) pick the set:
-///
-/// ```text
-///  bit 1 (NL1)  bit 0 (MEGA_LEAN)   set     const V of its bodies   _cold of 0x24, 0x25
-///  0            0                   base    -                       base
-///  0            1                   M       1                       lean side (M)
-///  1            0                   N       2                       base
-///  1            1                   MN      3                       lean side (M)
-/// ```
-///
-/// The match has one arm per row and no wildcard arm, so a set that is not built does not
-/// compile. Bits 2, 3 and 4 (LIST_FIT, JIT_LEAN2, THP) pick no set: every value 0x00 to 0x1F
-/// has code. No handler tests a bit (rule S of the design: no run-time arm test in code that is
-/// inlined into an `ep9h__` handler); this function runs once per isolate. The match loop gets
-/// the sibling set of its mode (native code exits through the table). A `become` build (nightly,
-/// never timed) keeps the base table in every arm. The merge heads delete this function (the
-/// copy is `Dispatch::table` again).
-pub(crate) fn cx_table(d: crate::Dispatch, rt: &Runtime) -> [crate::interp::Handler; 256] {
-    use crate::Dispatch;
-    use crate::exec::Feedback;
-    use ep9_platform::set_arm::{MEGA_LEAN, NL1};
-    let f = crate::exec::feedback_mode(rt);
-    let mut t = *d.table(f);
-    let ics = f == Feedback::ICS_ONLY;
-    let bits = crate::set_arm_init::bits();
-    let side: &[(u8, crate::interp::Handler); 4] = match d {
-        Dispatch::Match | Dispatch::Sibling => match (bits & NL1 != 0, bits & MEGA_LEAN != 0) {
-            (false, false) => return t,
-            (false, true) if ics => &k_side::ics_m::ENTRIES,
-            (false, true) => &k_side::sib_m::ENTRIES,
-            (true, false) if ics => &k_side::ics_n::ENTRIES,
-            (true, false) => &k_side::sib_n::ENTRIES,
-            (true, true) if ics => &k_side::ics_mn::ENTRIES,
-            (true, true) => &k_side::sib_mn::ENTRIES,
-        },
-        #[cfg(feature = "become")]
-        Dispatch::Become => return t,
-    };
-    for &(op, h) in side {
-        t[usize::from(op)] = h;
-    }
-    t
-}
+/// The members of car 3 that this merge head holds, as the bits of the const `V` of the IC
+/// calls of the 4 ring opcodes (0x21 `GetNamedProperty`, 0x9e `GetNamedPropertyStar`, 0x24
+/// `SetNamedProperty`, 0x25 `DefineNamedOwnProperty`; their `op!` bodies above): bit 0 the lean
+/// stub cache (MEGA-LEAN), bit 1 the FunctionInfo vector word (NL-1). The `op!` bodies are the
+/// bodies of the K handler set MN of the car 3 read head (`ic::load_or_mega_k`,
+/// `ic::load_or_mega_len_k`, `ic::store_or_mega_k`, `slow::property::set_named_k`), so the
+/// handlers of every table are the code of that set. No switch, no arm: the bits are constant.
+const MH_V: u8 = 0b11;
 
-/// The K side of the read head (car 3 design 2.1, 2.3): the bodies of the 4 ring opcodes with
-/// the const `V` (bit 0 = the lean stub cache, MEGA-LEAN; bit 1 = the FunctionInfo vector word,
-/// NL-1), one module per opcode as `op!` makes them, and the 6 handler sets that run them
-/// (`dsl::k_side_handlers`), each with its table entries `ENTRIES`:
-///
-/// ```text
-///  set      symbols ep9h__<set>__tail__<Op>   fast (4 opcodes)   _cold
-///  sib_m    sibM                              V = 1              0x24, 0x25: lean (V = 1)
-///  ics_m    icsM                              V = 1              0x24, 0x25: a jump to sibM
-///  sib_n    sibN                              V = 2              -  (the base sib _cold)
-///  ics_n    icsN                              V = 2              -  (the base ics _cold)
-///  sib_mn   sibMN                             V = 3              -  (0x24, 0x25: sibM; else base)
-///  ics_mn   icsMN                             V = 3              -  (0x24, 0x25: icsM; else base)
-/// ```
-///
-/// 28 symbols. The base bodies are the `op!` bodies above (V = 0; their text does not change).
-/// MEGA-LEAN gives the bodies their bit 0 (the lean stub cache: `ic::load_or_mega_len_k`,
-/// `ic::store_or_mega_k`, `slow::property::set_named_k`). NL-1 gives them bit 1: the fast
-/// bodies read the vector through `FunctionInfo::vector` at the one-byte scale (`ic::entry_k`,
-/// 3 dependent loads from fp-4 to a key in place of 4). The merge heads delete this module:
-/// there the `op!` bodies are the V form of the merged members.
+/// The cold bodies of a prefixed (`Wide`, `ExtraWide`) instruction of the 4 ring opcodes
+/// (`interp::scaled::step_cold` through `dsl::scaled_cold_body`; car 3 design rule S-3 place 3):
+/// the probe of the runtime call (`stub_cache::probe_full`: the lean primary entry, then its
+/// victim entry, with the swap), then the runtime call. `step_cold` is `#[cold]
+/// #[inline(never)]` and not an `ep9h__` handler.
 #[allow(non_snake_case)]
 pub(crate) mod k_side {
     use super::*;
 
-    // The bodies of side `V` (MEGA-LEAN: bit 0, the lean stub cache, through the `ic::*_k`
-    // forms; NL-1: bit 1). The text of each is the text of its `op!` body above with the `_k`
-    // form of the IC call; with V = 0 the `_k` forms are the base forms (rule S-2). The
-    // `prefixed_cold` bodies run in `interp::scaled::step_cold` for a `Wide` or `ExtraWide`
-    // instruction of every arm (`dsl::scaled_cold_body`, rule S-3 place 3); `match_set_cold`
-    // runs in the match loop (`dsl::match_cold_call`, rule S-3 place 4).
-
     pub(crate) mod GetNamedProperty {
         use super::*;
-        /// The 0x21 fast body of side `V`.
-        #[inline(always)]
-        pub(crate) fn fast<const V: u8>(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Flow {
-            let o = st.reg(object);
-            match ic::load_or_mega_k::<V>(st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0) {
-                Some(v) => {
-                    ic::ic_count!(hit, Load);
-                    st.acc = v;
-                    Flow::Next
-                }
-                None => {
-                    ic::ic_count!(miss, Load, st.info(), s.0);
-                    Flow::Cold
-                }
-            }
-        }
-        /// The 0x21 cold body of a prefixed instruction (`step_cold`, every arm): the probe of
+        /// The 0x21 cold body of a prefixed instruction (`step_cold`): the probe of
         /// `ic::get_named_cold` through `ic::prefixed_mega_load` (`stub_cache::probe_full`),
         /// then the runtime call. A prefixed instruction never has the one-byte length, so
         /// the test of `ic::get_named_cold_len` is not needed here.
@@ -3629,41 +3551,8 @@ pub(crate) mod k_side {
 
     pub(crate) mod GetNamedPropertyStar {
         use super::*;
-        /// The 0x9e fast body of side `V`.
-        #[inline(always)]
-        pub(crate) fn fast<const V: u8>(
-            st: &mut St<'_>,
-            object: R,
-            name: K,
-            s: FSlot,
-            dst: R,
-        ) -> Flow {
-            let o = st.reg(object);
-            match ic::load_or_mega_len_k::<GET_NAMED_STAR_LEN, V>(
-                st.cx,
-                st.fp,
-                st.pc,
-                st.next,
-                st.info(),
-                o,
-                s.0,
-                name.0,
-            ) {
-                Some(v) => {
-                    ic::ic_count!(hit, Load);
-                    st.acc = v;
-                    let d = named_star_dst(st.pc, st.next, dst);
-                    st.set_reg(d, v);
-                    Flow::Next
-                }
-                None => {
-                    ic::ic_count!(miss, Load, st.info(), s.0);
-                    Flow::Cold
-                }
-            }
-        }
-        /// The 0x9e cold body of a prefixed instruction (`step_cold`, every arm): as the 0x21
-        /// one, then the `dst` store of the 0x9e cold body.
+        /// The 0x9e cold body of a prefixed instruction (`step_cold`): as the 0x21 one, then
+        /// the `dst` store of the 0x9e cold body.
         #[inline(always)]
         pub(crate) fn prefixed_cold(st: &mut St<'_>, object: R, name: K, s: FSlot, dst: R) -> Done {
             let (o, k) = (st.reg(object), st.constant(name));
@@ -3681,36 +3570,7 @@ pub(crate) mod k_side {
 
     pub(crate) mod SetNamedProperty {
         use super::*;
-        /// The 0x24 fast body of side `V`.
-        #[inline(always)]
-        pub(crate) fn fast<const V: u8>(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Flow {
-            let (o, v) = (st.reg(object), st.acc);
-            if ic::store_or_mega_k::<true, V>(
-                st.cx,
-                st.fp,
-                st.pc,
-                st.next,
-                st.info(),
-                o,
-                s.0,
-                name.0,
-                v,
-            ) {
-                ic::ic_count!(hit, Store);
-                Flow::Next
-            } else {
-                ic::ic_count!(miss, Store, st.info(), s.0);
-                Flow::Cold
-            }
-        }
-        /// The 0x24 cold body of side `V` (the lean `_cold` handlers run it with V = 1).
-        #[inline(always)]
-        pub(crate) fn cold<const V: u8>(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
-            let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
-            let r = slow::property::set_named_k::<V>(st.cx, st.fp, st.pc, o, k, v, s.0, false);
-            st.result(r)
-        }
-        /// The 0x24 cold body of a prefixed instruction (`step_cold`, every arm).
+        /// The 0x24 cold body of a prefixed instruction (`step_cold`).
         #[inline(always)]
         pub(crate) fn prefixed_cold(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
             let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
@@ -3721,143 +3581,12 @@ pub(crate) mod k_side {
 
     pub(crate) mod DefineNamedOwnProperty {
         use super::*;
-        /// The 0x25 fast body of side `V`.
-        #[inline(always)]
-        pub(crate) fn fast<const V: u8>(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Flow {
-            let (o, v) = (st.reg(object), st.acc);
-            if ic::store_or_mega_k::<false, V>(
-                st.cx,
-                st.fp,
-                st.pc,
-                st.next,
-                st.info(),
-                o,
-                s.0,
-                name.0,
-                v,
-            ) {
-                ic::ic_count!(hit, Store);
-                Flow::Next
-            } else {
-                ic::ic_count!(miss, Store, st.info(), s.0);
-                Flow::Cold
-            }
-        }
-        /// The 0x25 cold body of side `V` (the lean `_cold` handlers run it with V = 1).
-        #[inline(always)]
-        pub(crate) fn cold<const V: u8>(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
-            let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
-            let r = slow::property::set_named_k::<V>(st.cx, st.fp, st.pc, o, k, v, s.0, true);
-            st.result(r)
-        }
-        /// The 0x25 cold body of a prefixed instruction (`step_cold`, every arm).
+        /// The 0x25 cold body of a prefixed instruction (`step_cold`).
         #[inline(always)]
         pub(crate) fn prefixed_cold(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
             let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
             let r = slow::property::set_named_prefixed(st.cx, st.fp, st.pc, o, k, v, s.0, true);
             st.result(r)
         }
-    }
-
-    /// The match loop cold step of 0x24 (`DEFINE` false) or 0x25 (`DEFINE` true) in the arms
-    /// with the bit `MEGA_LEAN` (`dsl::match_cold_call`, rule S-3 place 4): the form of the
-    /// match loop's `cold::<Op>` functions with the lean cold body (V = 1, the cold body of the
-    /// lean `_cold` handlers). Returns the accumulator and sets `cx.out_fp` / `cx.out_pc`.
-    ///
-    /// # Safety
-    /// As for the match loop's `cold::<Op>` of the same opcode, which is the only other caller
-    /// of such a step: `pc` is a one-byte 0x24 or 0x25 of verified code in the live frame `fp`.
-    #[inline(never)]
-    pub(crate) unsafe fn match_set_cold<const DEFINE: bool>(
-        cx: &mut crate::interp::Cx,
-        pc: *const u8,
-        fp: *mut u64,
-        acc: u64,
-    ) -> u64 {
-        // SAFETY: as in the match loop (the caller contract).
-        let (len, (object, name, slot)) =
-            unsafe { dsl::decode!(dsl::S1, pc; object: Reg, name: Const, slot: Slot) };
-        // SAFETY: as in the match loop.
-        let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, pc.add(len)) };
-        let done = if DEFINE {
-            DefineNamedOwnProperty::cold::<1>(&mut st, object, name, slot)
-        } else {
-            SetNamedProperty::cold::<1>(&mut st, object, name, slot)
-        };
-        let next = match done {
-            Done::Next => st.next,
-            Done::Jump(t) => t,
-        };
-        let (f, a) = (st.fp, st.acc);
-        cx.out_fp = f;
-        cx.out_pc = next;
-        a
-    }
-
-    /// Set M of the sibling expansion (`interp::sibling`): V = 1, the lean `_cold` handlers.
-    pub(crate) mod sib_m {
-        #[allow(unused_imports)]
-        use crate::interp::{Done, Flow, Handler, St};
-        crate::interp::dsl::k_side_handlers!(
-            [return, "sibM", full, 1]
-            crate::interp::sibling::cold, crate::interp::ops::k_side::sib_m::cold
-        );
-        crate::interp::dsl::k_side_handlers!(@lean_cold [return, "sibM", full, 1]);
-    }
-
-    /// Set M of `interp::sib_ics`: V = 1; its `_cold` handlers of 0x24, 0x25 jump to those of
-    /// [`sib_m`], as the base `ics` ones jump to the `sib` ones.
-    pub(crate) mod ics_m {
-        #[allow(unused_imports)]
-        use crate::interp::{Done, Flow, Handler, St};
-        crate::interp::dsl::k_side_handlers!(
-            [return, "icsM", ics_only, 1]
-            crate::interp::sib_ics::cold, crate::interp::ops::k_side::ics_m::cold
-        );
-        crate::interp::dsl::k_side_handlers!(
-            @lean_cold [return, "icsM", ics_only, 1] crate::interp::ops::k_side::sib_m::cold
-        );
-    }
-
-    /// Set N of `interp::sibling`: V = 2, the base `_cold` handlers.
-    pub(crate) mod sib_n {
-        #[allow(unused_imports)]
-        use crate::interp::{Done, Flow, Handler, St};
-        crate::interp::dsl::k_side_handlers!(
-            [return, "sibN", full, 2]
-            crate::interp::sibling::cold, crate::interp::sibling::cold
-        );
-    }
-
-    /// Set N of `interp::sib_ics`: V = 2, the base `_cold` handlers.
-    pub(crate) mod ics_n {
-        #[allow(unused_imports)]
-        use crate::interp::{Done, Flow, Handler, St};
-        crate::interp::dsl::k_side_handlers!(
-            [return, "icsN", ics_only, 2]
-            crate::interp::sib_ics::cold, crate::interp::sib_ics::cold
-        );
-    }
-
-    /// Set MN of `interp::sibling`: V = 3; the lean `_cold` handlers of [`sib_m`] for 0x24 and
-    /// 0x25, the base ones for 0x21 and 0x9e.
-    pub(crate) mod sib_mn {
-        #[allow(unused_imports)]
-        use crate::interp::{Done, Flow, Handler, St};
-        crate::interp::dsl::k_side_handlers!(
-            [return, "sibMN", full, 3]
-            crate::interp::sibling::cold, crate::interp::ops::k_side::sib_m::cold
-        );
-    }
-
-    /// Set MN of `interp::sib_ics`: V = 3; the `_cold` handlers of [`ics_m`] for 0x24 and
-    /// 0x25, the base ones for 0x21 and 0x9e.
-    pub(crate) mod ics_mn {
-        #[allow(unused_imports)]
-        use crate::interp::{Done, Flow, Handler, St};
-        crate::interp::dsl::k_side_handlers!(
-            [return, "icsMN", ics_only, 3]
-            crate::interp::sib_ics::cold, crate::interp::ops::k_side::ics_m::cold
-        );
     }
 }

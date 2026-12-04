@@ -94,7 +94,7 @@ pub(crate) struct Memory {
     /// Region chunks below `shape_next` that are free (decommitted).
     shape_free: BTreeSet<u32>,
     #[cfg(not(miri))]
-    cage: crate::thp::Cage,
+    cage: ep9_platform::Cage,
     #[cfg(miri)]
     layout: std::alloc::Layout,
     chunks: Vec<Chunk>,
@@ -163,7 +163,7 @@ impl Memory {
             shape_next: 0,
             shape_free: BTreeSet::new(),
             size: cage.heap().size(),
-            cage: crate::thp::Cage::new(cage),
+            cage,
             chunks: Vec::new(),
             free: BTreeSet::new(),
             cached: BTreeSet::new(),
@@ -318,11 +318,6 @@ impl Memory {
     fn commit(&mut self, idx: usize, len: usize) -> bool {
         #[cfg(not(miri))]
         {
-            // The car 3 THP probe (`thp`; the read head only): the commit of the 2 MiB group.
-            if self.cage.is_huge() {
-                let len = len.next_multiple_of(self.os_page);
-                return self.cage.commit(idx * PAGE_SIZE, len).is_ok();
-            }
             if self
                 .cage
                 .heap()
@@ -349,12 +344,6 @@ impl Memory {
                     .decommit(idx * PAGE_SIZE, len.next_multiple_of(self.os_page))
             };
             debug_assert!(r.is_ok(), "decommit failed: {r:?}");
-            // The car 3 THP probe (`thp`): the chunks are not read-write, the range gets the
-            // hint again.
-            if self.cage.is_huge() {
-                let len = len.next_multiple_of(self.os_page);
-                self.cage.decommitted(idx * PAGE_SIZE, len);
-            }
         }
         #[cfg(miri)]
         {
@@ -793,185 +782,5 @@ mod tests {
         // Nothing left to evict: a real out-of-memory.
         assert_eq!(m.alloc_large(1, 200 * kib), None);
         assert_eq!(m.committed_bytes(), committed);
-    }
-
-    // ---- car 3 THP probe (its design 7.2, 8 T-H1): Linux only -----------------------------------
-
-    /// A memory of `chunks` chunks (cage aligned to `align`) with the THP mode on.
-    #[cfg(all(target_os = "linux", not(miri)))]
-    fn huge(chunks: usize, align: usize, max_committed: usize) -> Memory {
-        let config = ep9_platform::CageConfig {
-            cage_size: chunks * PAGE_SIZE,
-            align,
-            ..small_config()
-        };
-        let mut m = Memory::new(&config, max_committed).unwrap();
-        assert!(
-            !m.cage.is_huge(),
-            "the process flag is off in the heap's unit tests"
-        );
-        m.cage.set_huge();
-        assert!(m.cage.is_huge());
-        m
-    }
-
-    /// Chunks per 2 MiB group.
-    #[cfg(all(target_os = "linux", not(miri)))]
-    const PER_GROUP: usize = crate::thp::GROUP / PAGE_SIZE;
-
-    /// Fills chunk `idx` with `b`, reads it back and zeroes it again (a fault ends the test
-    /// process). Zero again: the page or large-object header at the chunk start must read as
-    /// an empty one when the chunk is freed.
-    #[cfg(all(target_os = "linux", not(miri)))]
-    fn touch(m: &Memory, idx: usize, b: u8) {
-        let p = m.chunk_base(idx).as_ptr();
-        // SAFETY: the chunk is committed (the caller's state) and nothing else points into it.
-        unsafe {
-            assert_eq!(p.read(), 0, "a new chunk reads as zero");
-            p.write_bytes(b, PAGE_SIZE);
-            assert_eq!(p.add(PAGE_SIZE - 1).read(), b);
-            p.write_bytes(0, PAGE_SIZE);
-        }
-    }
-
-    /// T-H1: the first commit in a 2 MiB group makes the whole group read-write (its chunks
-    /// are `rw`), the next ones in the group need no call, and the heap counts the asked
-    /// chunks only. The flag off: no chunk is `rw` (the commit of before).
-    #[cfg(all(target_os = "linux", not(miri)))]
-    #[test]
-    fn thp_the_first_commit_of_a_group_makes_the_group_read_write() {
-        let mut m = huge(4 * PER_GROUP, 1 << 32, usize::MAX);
-        assert!(m.base_addr().is_multiple_of(crate::thp::GROUP));
-        let a = m.alloc_small_page().unwrap();
-        assert_eq!(a, 0);
-        assert!((0..PER_GROUP).all(|c| m.cage.chunk_is_rw(c)));
-        assert!(!m.cage.chunk_is_rw(PER_GROUP));
-        assert_eq!(m.committed_bytes(), PAGE_SIZE);
-        touch(&m, a, 1);
-        for i in 1..PER_GROUP + 1 {
-            assert_eq!(m.alloc_small_page(), Some(i));
-            touch(&m, i, 2);
-        }
-        assert_eq!(m.committed_bytes(), (PER_GROUP + 1) * PAGE_SIZE);
-        assert!((0..2 * PER_GROUP).all(|c| m.cage.chunk_is_rw(c)));
-        // A large object across groups 2 and 3: both groups.
-        let l = m
-            .alloc_large(PER_GROUP, PER_GROUP * PAGE_SIZE - 4096)
-            .unwrap();
-        assert_eq!(l, PER_GROUP + 1);
-        assert!((0..3 * PER_GROUP).all(|c| m.cage.chunk_is_rw(c)));
-        // The flag off: the plain commit.
-        let mut plain = Memory::new(&small_config(), usize::MAX).unwrap();
-        assert!(!plain.cage.is_huge());
-        let p = plain.alloc_small_page().unwrap();
-        touch(&plain, p, 3);
-        assert!(!plain.cage.chunk_is_rw(p));
-    }
-
-    /// T-H1: a decommit (a freed large object, an evicted cached page) leaves its chunks not
-    /// `rw`, and the other chunks of the group stay `rw`; the next commit of such a chunk
-    /// makes it read-write again, and it reads as zero.
-    #[cfg(all(target_os = "linux", not(miri)))]
-    #[test]
-    fn thp_decommit_then_commit_again() {
-        let mut m = huge(2 * PER_GROUP, 1 << 32, usize::MAX);
-        let l = m.alloc_large(2, PAGE_SIZE + 4096).unwrap();
-        assert_eq!(l, 0);
-        touch(&m, 0, 7);
-        // SAFETY: nothing points into the large object.
-        unsafe { m.free_large(l, PAGE_SIZE + 4096) };
-        assert_eq!(m.committed_bytes(), 0);
-        assert!(!m.cage.chunk_is_rw(0) && !m.cage.chunk_is_rw(1));
-        assert!((2..PER_GROUP).all(|c| m.cage.chunk_is_rw(c)));
-        assert_eq!(m.alloc_small_page(), Some(0));
-        assert!(m.cage.chunk_is_rw(0));
-        touch(&m, 0, 8);
-        // A cached page, evicted: decommitted, then taken again.
-        m.free_small_page(0);
-        assert_eq!(m.chunk(0), Chunk::Free { committed: true });
-        m.evict_cached(0);
-        assert!(!m.cage.chunk_is_rw(0));
-        assert_eq!(m.alloc_small_page(), Some(0));
-        assert!(m.cage.chunk_is_rw(0));
-        touch(&m, 0, 9);
-    }
-
-    /// T-H1: the heap limit counts the asked bytes, not the group: a limit of 2 chunks stops
-    /// the third small page although its chunk is read-write already.
-    #[cfg(all(target_os = "linux", not(miri)))]
-    #[test]
-    fn thp_the_heap_limit_counts_the_asked_chunks() {
-        let mut m = huge(PER_GROUP, 1 << 32, 2 * PAGE_SIZE);
-        assert_eq!(m.alloc_small_page(), Some(0));
-        assert_eq!(m.alloc_small_page(), Some(1));
-        assert!(m.cage.chunk_is_rw(2));
-        assert_eq!(m.alloc_small_page(), None, "committed-bytes limit");
-        assert_eq!(m.committed_bytes(), 2 * PAGE_SIZE);
-    }
-
-    /// T-H1: a cage smaller than one group, and one whose base is not on a 2 MiB line: the
-    /// group is clamped to the reservation, so every chunk commits and nothing outside it is
-    /// touched.
-    #[cfg(all(target_os = "linux", not(miri)))]
-    #[test]
-    fn thp_a_cage_smaller_than_a_group() {
-        for align in [1 << 32, PAGE_SIZE] {
-            let mut m = huge(3, align, usize::MAX);
-            for i in 0..3 {
-                assert_eq!(m.alloc_small_page(), Some(i), "align {align:#x}");
-                touch(&m, i, 4);
-            }
-            assert!((0..3).all(|c| m.cage.chunk_is_rw(c)));
-            assert!(!m.cage.chunk_is_rw(3));
-            assert_eq!(m.alloc_small_page(), None, "the reservation is full");
-        }
-    }
-
-    /// T-H3 (an information test, run by hand: `--ignored`): after one 2 MiB group is
-    /// committed and every byte written, the kernel reports huge pages in that range
-    /// (`/proc/self/smaps`, `AnonHugePages`), unless THP is `never` on this host. It prints
-    /// the THP mode and the value. A 2 MiB block may not be free at the fault, so a 0 is not a
-    /// fault of the code: that is why the test is not in the default set.
-    #[cfg(all(target_os = "linux", not(miri)))]
-    #[test]
-    #[ignore = "host-dependent: run by hand on the VMs"]
-    fn thp_smaps_shows_huge_pages_after_a_group_is_touched() {
-        let mode = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled")
-            .unwrap_or_default();
-        let mut m = huge(2 * PER_GROUP, 1 << 32, usize::MAX);
-        for i in 0..PER_GROUP {
-            assert_eq!(m.alloc_small_page(), Some(i));
-            touch(&m, i, 5);
-        }
-        let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
-        let base = m.base_addr();
-        let mut huge_kib = 0u64;
-        let mut inside = false;
-        for line in smaps.lines() {
-            if let Some((range, _)) = line.split_once(' ')
-                && let Some((lo, hi)) = range.split_once('-')
-                && let (Ok(lo), Ok(hi)) =
-                    (usize::from_str_radix(lo, 16), usize::from_str_radix(hi, 16))
-            {
-                inside = lo < base + crate::thp::GROUP && base < hi;
-            } else if inside && let Some(v) = line.strip_prefix("AnonHugePages:") {
-                huge_kib += v
-                    .trim()
-                    .trim_end_matches("kB")
-                    .trim()
-                    .parse::<u64>()
-                    .unwrap();
-            }
-        }
-        println!(
-            "thp: enabled = {}; AnonHugePages in the group = {huge_kib} kB",
-            mode.trim()
-        );
-        if !mode.contains("[never]") {
-            assert!(
-                huge_kib > 0,
-                "no huge page in a touched 2 MiB group (mode {mode:?})"
-            );
-        }
     }
 }

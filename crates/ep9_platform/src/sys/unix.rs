@@ -354,22 +354,3 @@ pub(crate) fn map_jit_wx_supported() -> bool {
     // SAFETY: the call takes no arguments and only reads a capability of the host.
     unsafe { libc::pthread_jit_write_protect_supported_np() != 0 }
 }
-
-/// Asks Linux to back `[addr, addr + size)` with transparent huge pages:
-/// `madvise(MADV_HUGEPAGE)` (car 3 THP probe, its design 7.2). A hint: the kernel may still
-/// map 4 KiB pages (THP mode `never`, no free 2 MiB block), and the caller ignores a failure.
-/// A later `decommit` (a fresh `MAP_FIXED` mapping) drops the hint for its range.
-///
-/// # Safety
-/// `[addr, addr + size)` is page-aligned and inside a reservation of this process.
-#[cfg(target_os = "linux")]
-pub(crate) unsafe fn advise_huge(addr: usize, size: usize) -> io::Result<()> {
-    // SAFETY: madvise only sets a flag on our own mappings (caller contract); it never moves,
-    // frees or changes memory.
-    let rc = unsafe { libc::madvise(addr as *mut c_void, size, libc::MADV_HUGEPAGE) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
