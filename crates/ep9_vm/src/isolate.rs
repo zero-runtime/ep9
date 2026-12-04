@@ -1208,12 +1208,20 @@ impl Isolate {
 ///
 /// Why the debug floor: a debug build dispatches with the match loop (`Dispatch::Match`), and
 /// each nested run (a host function that calls JS: `apply` of an array-like, `call.call`, a
-/// Proxy `apply` trap, a getter) starts with one match-loop frame of about 245 KiB on aarch64
-/// (63 MiB / 263 levels of `call.call`), more on Windows x64. That frame takes its stack
-/// before the next native check runs, so it can lie wholly below the limit, and the RangeError
-/// path needs room below it too. Windows also counts its guard page and the 20 KiB
-/// `SetThreadStackGuarantee` area inside the stack bounds. With 256 KiB at 1 MiB, a debug
-/// re-entry level overflowed the stack (0xC00000FD on Windows x64) in place of the RangeError.
+/// Proxy `apply` trap, a getter) starts with a match-loop frame that takes its stack before the
+/// next native check runs, so a level can lie wholly below the limit, and the RangeError path
+/// needs room below it too. A plain level (no Wide operand) is about 245 KiB on aarch64
+/// (63 MiB / 263 levels of `call.call`), more on Windows x64. Windows also counts its guard
+/// page and the 20 KiB `SetThreadStackGuarantee` area inside the stack bounds. With 256 KiB at
+/// 1 MiB, a plain debug re-entry level overflowed the stack (0xC00000FD on Windows x64) in
+/// place of the RangeError; 512 KiB holds it.
+///
+/// Not held (a debug-only limit, H23 Facts "Native stack margin"): a level whose call has Wide
+/// operands also runs `step::<S2>` and its slow path in the same gap between two checks, 467 to
+/// 717 KiB on aarch64. At a 1-2 MiB debug stack such a level can still abort the process; at
+/// 4 MiB (a 1 MiB margin) it gives the RangeError
+/// (`host_reentry_with_wide_operands_throws_a_range_error_on_a_4_mib_stack` in `ep9_cli`).
+///
 /// A release level is about 1 KiB, so release keeps `stack_size / 4`. Below 1 MiB the floor
 /// would take half or more of the stack, so a small debug thread keeps 128 KiB: the native
 /// check of a host call from the base run must still pass there

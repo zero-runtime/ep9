@@ -215,9 +215,10 @@ fn scaled_steps_fit_a_small_stack() {
 }
 
 /// The native stack margin of both builds (H23 Facts "Native stack margin"): `stack_size / 4`
-/// in 128 KiB..1 MiB, and in a debug build at least 512 KiB from a 1 MiB stack up (one debug
-/// re-entry level, a match-loop frame, must fit below the limit). Checked for both builds in
-/// either build, because `margin_for` takes the build as an argument.
+/// in 128 KiB..1 MiB, and in a debug build at least 512 KiB from a 1 MiB stack up (a plain
+/// debug re-entry level, no Wide operand, must fit below the limit; a level with Wide operands
+/// does not fit at 1-2 MiB, H23 Facts). Checked for both builds in either build, because
+/// `margin_for` takes the build as an argument.
 #[test]
 fn native_margin_keeps_a_debug_reentry_level() {
     use crate::isolate::margin_for;
