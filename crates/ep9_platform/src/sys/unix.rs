@@ -356,7 +356,7 @@ pub(crate) fn map_jit_wx_supported() -> bool {
 }
 
 /// Asks Linux to back `[addr, addr + size)` with transparent huge pages:
-/// `madvise(MADV_HUGEPAGE)` (car 3 THP probe, its design 7.2). A hint: the kernel may still
+/// `madvise(MADV_HUGEPAGE)` (car 3 THP, its design 7.2). A hint: the kernel may still
 /// map 4 KiB pages (THP mode `never`, no free 2 MiB block), and the caller ignores a failure.
 /// A later `decommit` (a fresh `MAP_FIXED` mapping) drops the hint for its range.
 ///

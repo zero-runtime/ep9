@@ -315,10 +315,30 @@ impl Memory {
             .map(|(i, _)| i)
     }
 
+    /// `HeapConfig::huge_pages` (`Heap::new`, before the first commit): `on` turns THP mode on
+    /// for this reservation (`thp`; Linux only, a no-op on other targets and under Miri).
+    #[cfg_attr(miri, allow(unused_mut))]
+    pub(crate) fn with_huge_pages(mut self, on: bool) -> Memory {
+        #[cfg(not(miri))]
+        if on {
+            debug_assert_eq!(self.committed, 0, "THP mode before the first commit");
+            self.cage.set_huge();
+        }
+        #[cfg(miri)]
+        let _ = on;
+        self
+    }
+
+    /// Tests: true if this reservation is in THP mode (`with_huge_pages`).
+    #[cfg(all(test, not(miri)))]
+    pub(crate) fn is_huge(&self) -> bool {
+        self.cage.is_huge()
+    }
+
     fn commit(&mut self, idx: usize, len: usize) -> bool {
         #[cfg(not(miri))]
         {
-            // The car 3 THP probe (`thp`; the read head only): the commit of the 2 MiB group.
+            // THP mode (`thp`; Linux, `HeapConfig::huge_pages`): the commit of the 2 MiB group.
             if self.cage.is_huge() {
                 let len = len.next_multiple_of(self.os_page);
                 return self.cage.commit(idx * PAGE_SIZE, len).is_ok();
@@ -349,8 +369,7 @@ impl Memory {
                     .decommit(idx * PAGE_SIZE, len.next_multiple_of(self.os_page))
             };
             debug_assert!(r.is_ok(), "decommit failed: {r:?}");
-            // The car 3 THP probe (`thp`): the chunks are not read-write, the range gets the
-            // hint again.
+            // THP mode (`thp`): the chunks are not read-write, the range gets the hint again.
             if self.cage.is_huge() {
                 let len = len.next_multiple_of(self.os_page);
                 self.cage.decommitted(idx * PAGE_SIZE, len);
@@ -795,7 +814,7 @@ mod tests {
         assert_eq!(m.committed_bytes(), committed);
     }
 
-    // ---- car 3 THP probe (its design 7.2, 8 T-H1): Linux only -----------------------------------
+    // ---- car 3 THP (its design 7.2, 8 T-H1): Linux only ------------------------------------------
 
     /// A memory of `chunks` chunks (cage aligned to `align`) with the THP mode on.
     #[cfg(all(target_os = "linux", not(miri)))]
@@ -805,13 +824,10 @@ mod tests {
             align,
             ..small_config()
         };
-        let mut m = Memory::new(&config, max_committed).unwrap();
-        assert!(
-            !m.cage.is_huge(),
-            "the process flag is off in the heap's unit tests"
-        );
-        m.cage.set_huge();
-        assert!(m.cage.is_huge());
+        let m = Memory::new(&config, max_committed).unwrap();
+        assert!(!m.is_huge(), "Memory::new leaves THP mode off");
+        let m = m.with_huge_pages(true);
+        assert!(m.is_huge());
         m
     }
 
@@ -836,7 +852,7 @@ mod tests {
 
     /// T-H1: the first commit in a 2 MiB group makes the whole group read-write (its chunks
     /// are `rw`), the next ones in the group need no call, and the heap counts the asked
-    /// chunks only. The flag off: no chunk is `rw` (the commit of before).
+    /// chunks only. The switch off: no chunk is `rw` (the commit of before).
     #[cfg(all(target_os = "linux", not(miri)))]
     #[test]
     fn thp_the_first_commit_of_a_group_makes_the_group_read_write() {
@@ -860,9 +876,11 @@ mod tests {
             .unwrap();
         assert_eq!(l, PER_GROUP + 1);
         assert!((0..3 * PER_GROUP).all(|c| m.cage.chunk_is_rw(c)));
-        // The flag off: the plain commit.
-        let mut plain = Memory::new(&small_config(), usize::MAX).unwrap();
-        assert!(!plain.cage.is_huge());
+        // The switch off (`HeapConfig::huge_pages` false): the plain commit.
+        let mut plain = Memory::new(&small_config(), usize::MAX)
+            .unwrap()
+            .with_huge_pages(false);
+        assert!(!plain.is_huge());
         let p = plain.alloc_small_page().unwrap();
         touch(&plain, p, 3);
         assert!(!plain.cage.chunk_is_rw(p));

@@ -108,7 +108,7 @@ fn with_info<T>(iso: &Isolate, id: usize, f: impl FnOnce(&Runtime, &FunctionInfo
 
 /// Checks the vector of `fi` against OM-12 (if it has one) and returns the state.
 fn state(fi: &FunctionInfo) -> State {
-    if let Some(v) = super::nl1::vector_of(fi) {
+    if let Some(v) = feedback::vector(fi) {
         check_vector(fi, v);
     }
     State {

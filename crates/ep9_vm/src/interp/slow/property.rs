@@ -412,6 +412,7 @@ pub(crate) fn get_super(
 /// record and the runtime call ([`set_named_miss`]).
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
+#[expect(dead_code, reason = "car 3 merge head: the op! bodies call the V form")]
 pub(crate) fn set_named(
     cx: &mut Cx,
     fp: *mut u64,

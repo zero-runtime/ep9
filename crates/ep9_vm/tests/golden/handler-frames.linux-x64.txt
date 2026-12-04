@@ -13,13 +13,7 @@
 # differs from this file.
 target x86_64-unknown-linux-gnu
 align64 ics 169/169
-align64 icsM 4/4
-align64 icsMN 4/4
-align64 icsN 4/4
 align64 sib 169/169
-align64 sibM 4/4
-align64 sibMN 4/4
-align64 sibN 4/4
 ics BadOpcode 0
 ics CallAnyReceiver 4
 ics CallProperty 4
@@ -41,12 +35,6 @@ ics StaContextSlot 1
 ics StaCurrentContextSlot 0
 ics StaGlobal 5
 ics TestInstanceOf 4
-icsM DefineNamedOwnProperty 3
-icsM SetNamedProperty 3
-icsMN DefineNamedOwnProperty 3
-icsMN SetNamedProperty 3
-icsN DefineNamedOwnProperty 3
-icsN SetNamedProperty 3
 sib BadOpcode 0
 sib CallAnyReceiver 4
 sib CallProperty 4
@@ -73,9 +61,3 @@ sib StaCurrentContextSlot 0
 sib StaGlobal 5
 sib TestInstanceOf 4
 sib Wide_cold 1
-sibM DefineNamedOwnProperty 3
-sibM SetNamedProperty 3
-sibMN DefineNamedOwnProperty 3
-sibMN SetNamedProperty 3
-sibN DefineNamedOwnProperty 3
-sibN SetNamedProperty 3

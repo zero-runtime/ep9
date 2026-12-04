@@ -63,9 +63,8 @@ pub use verify::{
     e2_check_on, e2_reports, set_e2_check,
 };
 
-// The car 3 THP probe (its design 7.2): after the list, so no cited line above moves.
+// Car 3 THP (its design 7.2; `HeapConfig::huge_pages`): after the list, so no cited line moves.
 mod thp;
-pub use thp::{huge_pages, set_huge_pages};
 
 #[cfg(test)]
 mod tests;

@@ -853,7 +853,7 @@ fn default_seed() -> u64 {
     z ^ (z >> 31)
 }
 
-// ---- car 3 (the K set; its design 7.2): the THP probe ---------------------------------------
+// ---- car 3 (the K set; its design 7.2): THP -------------------------------------------------
 // Before the tests, so no cited line above moves.
 
 #[cfg(target_os = "linux")]
@@ -861,8 +861,8 @@ impl Reservation {
     /// Linux: asks for transparent huge pages on `[base + offset, base + offset + len)`
     /// (`madvise(MADV_HUGEPAGE)`; page multiples, inside). A hint only: the kernel may map 4 KiB
     /// pages all the same, so a caller may ignore an error. A later [`Reservation::decommit`]
-    /// (a fresh mapping) drops the hint for its range. The THP probe of car 3 calls it
-    /// (`ep9_heap` `thp`); nothing else does.
+    /// (a fresh mapping) drops the hint for its range. The THP mode of the heap (car 3) calls
+    /// it (`ep9_heap` `thp`); nothing else does.
     pub fn advise_huge(&self, offset: usize, len: usize) -> io::Result<()> {
         let addr = self.subrange(offset, len)?;
         self.check_plain()?;
