@@ -1,5 +1,34 @@
-// node:events for ep9_rt (lane L5 stage 3, design section 8: embedded JS). Written for ep9 from
-// node's documented behaviour; it is not a copy of node's lib/events.js.
+// Copyright Joyent, Inc. and other Node contributors.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a
+// copy of this software and associated documentation files (the
+// "Software"), to deal in the Software without restriction, including
+// without limitation the rights to use, copy, modify, merge, publish,
+// distribute, sublicense, and/or sell copies of the Software, and to permit
+// persons to whom the Software is furnished to do so, subject to the
+// following conditions:
+//
+// The above copyright notice and this permission notice shall be included
+// in all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+// NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+// OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+// USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+// Ported for ep9 from Node.js lib/events.js, checked against tag v24.22.1 (the e2e reference
+// node). MIT (THIRD-PARTY-LICENSE, "Node.js"). The port has no recorded source commit: most
+// parts match v24.22.1 (init, addListener with the newListener re-read, onceWrap, the reverse
+// search of removeListener, removeAllListeners); removeListener emits 'removeListener' only
+// in its else branch, the form of older node releases.
+// ep9 changes: no primordials and no internal modules (plain built-ins, local error objects
+// with node's codes and texts); no kShapeMode and no kCapture; the file is one function
+// expression.
+//
+// node:events for ep9_rt (lane L5 stage 3, design section 8: embedded JS).
 //
 // The completion value of this script is a function; node/mod.rs calls it once, at the first
 // use of node:events or of `process`, and keeps the result in K.mods["node:events"].

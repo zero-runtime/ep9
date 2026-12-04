@@ -12,7 +12,7 @@
 //! | Module | Form | Made |
 //! |---|---|---|
 //! | `node:process` (and the global `process`) | Rust host functions (`process.rs`) + `lib/process.js` on `node:events` | first use |
-//! | `node:events` | embedded JS (`lib/events.js`) | first use |
+//! | `node:events` | embedded JS (`lib/events.js`, a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
 //! | `node:path`, `node:path/posix` | Rust (`path.rs`), posix rules | first use |
 //! | `node:os` | Rust (`os.rs`) | first use |
 //! | `node:fs` | Rust (`fs.rs`), the sync subset | first use |

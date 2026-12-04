@@ -79,7 +79,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   of such an ES module throws `ERR_REQUIRE_ESM` until HH-4.
 - Built-in modules are made at their first use and kept in `K.mods`: `node:process`,
   `node:events` and the `process` object are embedded JS (`src/node/lib/`) on Rust host
-  functions; `node:path` (posix), `node:os`, `node:fs` (the sync subset), `node:module` and
+  functions (`lib/events.js` is a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`); `node:path` (posix), `node:os`, `node:fs` (the sync subset), `node:module` and
   `console` are Rust. `node:timers` holds the 6 timer globals. Under `import` a built-in module
   has its default export and one named export per property (copies until HH-3). Any other id of
   the built-in table throws `ERR_UNKNOWN_BUILTIN_MODULE`.
