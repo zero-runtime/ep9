@@ -21,6 +21,10 @@ use crate::compiler::{AssembleOptions, FrequencyCollator};
 use crate::macro_assembler::MacroAssembler;
 use crate::tests_compiler::{STEPS, WALK_STACK, flags, parse_result, rows, unescape};
 
+// The corpus helpers live with the integration tests, outside `src/`. `cfg(test)` on the
+// module item marks it test code for `cargo xtask extref-lint`, which reads test status per
+// item: a `#[path]` module of production code must be a file the lint scans.
+#[cfg(test)]
 #[path = "../tests/corpus/mod.rs"]
 mod corpus;
 
