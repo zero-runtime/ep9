@@ -7,12 +7,13 @@ publish.workspace = true
 license.workspace = true
 
 # The baseline tier T1 (H38). Until the unlock row (H38 R7) the crate holds tier-agnostic JIT
-# infra only: the code space and the D6 publish order (I2), the site table (I3), and the stub
-# runner tests (I4). .github/scripts/dep-guards.sh check 28 keeps its normal and build
-# dependencies to ep9_masm and ep9_platform; check 29: no workspace member depends on it, so
-# no binary links it; check 30: no feature gate in its source (H38 R5) and no edge to the
-# bytecode crate (R7). The jitless ep9 never links it (check 5). No [features] table: the only
-# gate H38 R5 allows is the finalizer call, which comes with A3.
+# infra only: the code space and the D6 publish order (I2) and the stub runner tests (I4).
+# The site table (I3) is ep9_unit::sites, which a jitless loader links (route MC-w63-4).
+# .github/scripts/dep-guards.sh check 28 keeps its normal and build dependencies to ep9_masm
+# and ep9_platform; check 29: no workspace member depends on it, so no binary links it;
+# check 30: no feature gate in its source (H38 R5) and no edge to the bytecode crate (R7).
+# The jitless ep9 never links it (check 5). No [features] table: the only gate H38 R5
+# allows is the finalizer call, which comes with A3.
 [dependencies]
 ep9_masm = { path = "../ep9_masm", default-features = false, features = ["jit"] }
 ep9_platform = { path = "../ep9_platform", features = ["jit"] }
