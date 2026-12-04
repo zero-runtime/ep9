@@ -1,3 +1,11 @@
+// Copyright 2011 the V8 project authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+//
+// Ported for ep9 from V8 src/date/dateparser.h, src/date/dateparser.cc and
+// src/date/dateparser-inl.h at 932ddd7ca4c885883ee964168004437f78858380.
+// The V8 licence text is in THIRD-PARTY-LICENSE (entry "V8 (BSD-3-Clause)").
+
 //! Date.parse (ECMA-262 §21.4.3.2) without the time zone: a port of V8's date parser
 //! (`src/date/dateparser.{h,cc}`, `dateparser-inl.h`; node v26), so a string that node parses
 //! gives node's value here. A string that V8 does not take goes to the forms of `toString`,
