@@ -363,6 +363,13 @@ fn find_handler(fi: &FunctionInfo, off: u32) -> Option<(u32, u32)> {
 
 const _: () = assert!(HEADER == 8);
 
+impl FrameRef {
+    /// The callee function object (header slot 2).
+    pub fn callee(self) -> u64 {
+        self.word(slot::CALLEE)
+    }
+}
+
 // ---- form S of `Error.prototype.stack` (M3C-2; was form H of M6-ORCH-296) --------------------
 //
 // A new error has no own `stack` property. `install_stack` stores its stack text under a

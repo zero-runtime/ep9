@@ -510,7 +510,6 @@ test/staging/decorators/private-auto-accessor.js
 test/staging/decorators/public-auto-accessor.js
 test/staging/sm/Date/non-iso.js
 test/staging/sm/Date/two-digit-years.js
-test/staging/sm/Function/function-caller-restrictions.js
 test/staging/sm/Function/function-name-assignment.js
 test/staging/sm/RegExp/unicode-back-reference.js
 test/staging/sm/RegExp/unicode-ignoreCase-escape.js
@@ -522,18 +521,9 @@ test/staging/sm/expressions/nullish-coalescing.js
 test/staging/sm/expressions/short-circuit-compound-assignment-anon-fns.js
 test/staging/sm/expressions/short-circuit-compound-assignment-property-key-evaluation.js
 test/staging/sm/extensions/arguments-property-access-in-function.js
-test/staging/sm/extensions/censor-strict-caller.js
-test/staging/sm/extensions/function-caller-skips-eval-frames.js
 test/staging/sm/extensions/function-properties.js
 test/staging/sm/generators/yield-star-throw-htmldda.js
 test/staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js
-test/staging/sm/regress/regress-577648-1.js
-test/staging/sm/regress/regress-577648-2.js
-test/staging/sm/regress/regress-584355.js
-test/staging/sm/regress/regress-586482-1.js
-test/staging/sm/regress/regress-586482-2.js
-test/staging/sm/regress/regress-586482-3.js
-test/staging/sm/regress/regress-586482-4.js
 test/staging/sm/regress/regress-602621.js
 test/staging/sm/statements/property-reference-self-assignment.js
 test/staging/source-phase-imports/import-source-source-text-module.js

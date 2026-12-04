@@ -348,6 +348,25 @@ print(f());"#
     );
 }
 
+/// The legacy `f.caller` skips the frames of eval code (M3C-2; SpiderMonkey's CallerGetter, the
+/// test262 file `staging/sm/extensions/function-caller-skips-eval-frames.js`): the caller of a
+/// function that direct eval code calls is the function that called eval. node v26.14.0 prints
+/// the same lines.
+#[test]
+fn legacy_caller_skips_eval_code() {
+    assert_eq!(
+        run_both(
+            r#"function callee() { return callee.caller; }
+function viaEval() { return eval('callee()'); }
+function viaEval2() { return eval("eval('callee()')"); }
+function inEval() { return eval('inEval.caller'); }
+function outer() { return inEval(); }
+print(viaEval() === viaEval, viaEval2() === viaEval2, outer() === outer);"#
+        ),
+        lines(&["true true true"])
+    );
+}
+
 /// The Function constructor and %GeneratorFunction% (CreateDynamicFunction): the closure is
 /// over the global environment, its [[Prototype]] comes from new.target, and parameters are
 /// joined with ",".

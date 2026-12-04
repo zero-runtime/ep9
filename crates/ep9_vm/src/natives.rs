@@ -21,7 +21,7 @@
 //! | `%AsyncGeneratorFunction%`, `%AsyncGeneratorPrototype%` `next`/`return`/`throw`, `%AsyncIteratorPrototype%[@@asyncIterator]`, `%AsyncFromSyncIteratorPrototype%` `next`/`return`/`throw` (`generator.rs`, M3-P2 ASYNCGEN; `%AsyncGeneratorFunction%` compiles through the compiler hook like `Function`) | §27.4.1.1, §27.6.1.2-4, §27.1.3.1, §27.1.6.2.1-3 |
 //! | `%eval%`, the global `eval` (indirect eval; direct eval is `interp/slow/eval.rs`), through the compiler hook (`abi/script.rs`) | §19.2.1 |
 //! | `%ThrowTypeError%` (the strict arguments `callee` accessor; `arguments.rs` sets its attributes) | §10.2.4.1 |
-//! | `Function.prototype.caller`, `Function.prototype.arguments` (accessors; one getter and one setter, which throw the TypeError of %ThrowTypeError% but for a non-strict ordinary function, where they give undefined) | §10.2.4 |
+//! | `Function.prototype.caller`, `Function.prototype.arguments` (accessors; one getter and one setter for both keys, which throw the TypeError of %ThrowTypeError% but for a non-strict ordinary function: there the getter gives the calling function or null, and the setter does nothing) | §10.2.4; web legacy (SpiderMonkey's CallerGetter) |
 //!
 //! The built-in iterators are ITERATOR cells (object.rs): the iterated value, the next index
 //! and the iteration kind (`object::iter_kind`). The iterated value tells an array iterator
@@ -203,7 +203,7 @@ const VM_DEFS: &[BuiltinDef] = &[
     BuiltinDef::method("return", 1, generator::async_from_sync_return),
     BuiltinDef::method("throw", 1, generator::async_from_sync_throw),
     BuiltinDef::method("", 0, throw_type_error),
-    BuiltinDef::getter("caller", restricted_function_property),
+    BuiltinDef::getter("caller", restricted_function_get),
     BuiltinDef::setter("caller", restricted_function_property),
     BuiltinDef::getter("stack", error_stack_get),
     BuiltinDef::setter("stack", error_stack_set),
@@ -457,7 +457,7 @@ const VM_PROPS: &[ObjectProps] = &[
             },
             // §10.2.4 AddRestrictedFunctionProperties(%Function.prototype%) steps 3-4: {e:
             // false, c: true}, one getter and one setter for both keys (the legacy form of
-            // `restricted_function_property`).
+            // `restricted_function_get` and `restricted_function_property`).
             PropDef::accessor(
                 PropKey::Str("caller"),
                 Some(vm::RESTRICTED_GET),
@@ -763,18 +763,27 @@ pub(crate) fn throw_type_error<'s>(
     ))
 }
 
-/// The getter and the setter of the `%Function.prototype%` accessors `caller` and
-/// `arguments` (§10.2.4 AddRestrictedFunctionProperties). The receiver `this` is the
-/// function whose key a get or a set reached. A non-strict ordinary function (a `function`
-/// declaration or expression, or a function of the `Function` constructor, in non-strict
-/// code) has no own `caller` or `arguments`, so for it a get gives undefined (as when the
-/// key was missing) and a set does nothing. Every other receiver gets the TypeError of
-/// %ThrowTypeError% (§10.2.4.1): the functions of §17.1 that must not have these own
-/// properties (strict, arrow, method, class, generator, async, built-in and bound
+/// The setter of the `%Function.prototype%` accessors `caller` and `arguments` (§10.2.4
+/// AddRestrictedFunctionProperties). The receiver `this` is the function whose key a set
+/// reached. A non-strict ordinary function (a `function` declaration or expression, or a
+/// function of the `Function` constructor, in non-strict code; [`is_legacy_function`]) has
+/// no own `caller` or `arguments`, so for it a set does nothing. Every other receiver gets
+/// the TypeError of %ThrowTypeError% (§10.2.4.1): the functions of §17.1 that must not have
+/// these own properties (strict, arrow, method, class, generator, async, built-in and bound
 /// functions) and every value that is not a function. ECMA-262 makes both halves
 /// %ThrowTypeError%, so a non-strict function would throw too; this is the web-legacy form
 /// of V8, SpiderMonkey and JavaScriptCore instead (test262 `prop-desc.js` of `caller` and
 /// `arguments` fails on it, as on those engines).
+///
+/// The getter of both keys is [`restricted_function_get`] (M3C-2; before it, this function
+/// was the getter too and gave undefined). It takes the same receivers, and for a non-strict
+/// ordinary function it follows the VM stack: the calling function, or null. It is one
+/// function for both keys, as test262 `caller-arguments/accessor-properties.js` asks, so it
+/// cannot tell `f.caller` from `f.arguments`: `f.arguments` of a running function gives the
+/// calling function too, not an arguments object (V8 and SpiderMonkey have a getter per key,
+/// and fail that file). The 2 `staging/sm` files that read `f.arguments` of a running
+/// function stay failing.
+/// Not a GC point unless it throws.
 pub(crate) fn restricted_function_property<'s>(
     cx: &mut HostCx<'s>,
     this: Local<'s>,
@@ -782,17 +791,8 @@ pub(crate) fn restricted_function_property<'s>(
     nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let f = this.bits();
-    if kinds::is_function(f) {
-        let fi = object::function_info(f);
-        if fi.is_bytecode()
-            && !fi.is_strict()
-            && fi.kind == Some(ep9_bytecode::FunctionKind::Normal)
-            && !fi.is_generator()
-            && !fi.is_async_function()
-            && !fi.is_async_generator()
-        {
-            return Ok(local(UNDEFINED));
-        }
+    if kinds::is_function(f) && is_legacy_function(object::function_info(f)) {
+        return Ok(local(UNDEFINED));
     }
     throw_type_error(cx, this, args, nt)
 }
@@ -1704,4 +1704,67 @@ fn push_with_set(cx: &mut Cx, o: u64, mut len: f64, args: Args<'_>) -> JsResult<
     property::set(cx, o, key, num(len), true)?;
     // 7. Return 𝔽(len).
     Ok(num(len))
+}
+
+// ---- the legacy `caller` of a non-strict function (M3C-2) ------------------------------------
+
+/// True for the info of a non-strict ordinary function (a `function` declaration or
+/// expression, or a function of the `Function` constructor, in non-strict code): the one kind
+/// of function whose `caller` and `arguments` the legacy accessors show. Not a GC point.
+fn is_legacy_function(fi: &crate::unit::FunctionInfo) -> bool {
+    fi.is_bytecode()
+        && !fi.is_strict()
+        && fi.kind == Some(ep9_bytecode::FunctionKind::Normal)
+        && !fi.is_generator()
+        && !fi.is_async_function()
+        && !fi.is_async_generator()
+}
+
+/// The topmost frame on the VM stack whose callee is the function `f` (its newest
+/// activation), if `f` runs. Not a GC point.
+fn topmost_activation(rt: &Runtime, f: u64) -> Option<error::FrameRef> {
+    let mut fr = error::FrameRef(rt.stack().fp());
+    while !fr.is_null() {
+        if fr.info().is_bytecode() && fr.callee() == f {
+            return Some(fr);
+        }
+        fr = fr.caller();
+    }
+    None
+}
+
+/// The getter of the `%Function.prototype%` accessors `caller` and `arguments` (one function
+/// for both keys, as ECMA-262 has one %ThrowTypeError% for both; web legacy: the steps of
+/// SpiderMonkey's CallerGetter and the es-legacy-function-reflection proposal). A receiver
+/// that is not a non-strict ordinary function gets the TypeError of %ThrowTypeError% (see
+/// [`restricted_function_property`]). Else: null when the function does not run; else the
+/// frame below its topmost activation, past the frames of eval code: its function if that is
+/// a non-strict ordinary function, else null (strict, async, generator and class code, a
+/// built-in such as `Array.prototype.map` or `Reflect.apply`, and script or module code).
+/// `f.arguments` gives the same value (see [`restricted_function_property`]). Not a GC point.
+pub(crate) fn restricted_function_get<'s>(
+    cx: &mut HostCx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let f = this.bits();
+    if !(kinds::is_function(f) && is_legacy_function(object::function_info(f))) {
+        return throw_type_error(cx, this, args, nt);
+    }
+    let rt = cx.inner().rt();
+    let Some(fr) = topmost_activation(rt, f) else {
+        return Ok(local(NULL));
+    };
+    let mut c = fr.caller();
+    while !c.is_null()
+        && c.info().is_bytecode()
+        && c.info().kind == Some(ep9_bytecode::FunctionKind::Eval)
+    {
+        c = c.caller();
+    }
+    if c.is_null() || !is_legacy_function(c.info()) {
+        return Ok(local(NULL));
+    }
+    Ok(local(c.callee()))
 }
