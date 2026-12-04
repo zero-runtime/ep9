@@ -2293,12 +2293,19 @@ mod tests {
     fn fix8_fuzz_crashes_shape() {
         let r = repo("fix8");
         let good = fuzz_json(&r, 2000);
-        for (name, text) in [
-            ("none", good.replace(",\"crashes\":[]", "")),
-            ("str", good.replace("\"crashes\":[]", "\"crashes\":\"x\"")),
+        // A crash with no state is an open crash for fuzzilli_cell (FAIL); the others would
+        // read as no crash there (PASS) and read OPEN here.
+        for (name, text, want) in [
+            ("none", good.replace(",\"crashes\":[]", ""), Status::Open),
+            (
+                "str",
+                good.replace("\"crashes\":[]", "\"crashes\":\"x\""),
+                Status::Open,
+            ),
             (
                 "no-state",
                 good.replace("\"crashes\":[]", "\"crashes\":[{\"id\":\"ab\"}]"),
+                Status::Fail,
             ),
             (
                 "num-id",
@@ -2306,12 +2313,13 @@ mod tests {
                     "\"crashes\":[]",
                     "\"crashes\":[{\"id\":1,\"state\":\"fixed\"}]",
                 ),
+                Status::Open,
             ),
         ] {
             assert_ne!(text, good, "{name}");
             let f = input(&r, &format!("{name}.json"), &text);
             let c = run(&opts(&r, &arg("--fuzz", &f))).unwrap().cells[4][0].clone();
-            assert_eq!(c.status, Status::Open, "{name}: {}", c.evidence);
+            assert_eq!(c.status, want, "{name}: {}", c.evidence);
             assert!(
                 c.evidence.contains("no valid crashes array"),
                 "{}",
