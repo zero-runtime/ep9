@@ -121,6 +121,12 @@ fn run_cases(d: Dispatch, stress: bool, on: bool) -> Runs {
             cx.set(g1, "A2", a2, true)?;
             let mut runs = Vec::new();
             for (bits, fast) in [(ARM_0, true), (LIST_FIT, on)] {
+                // A sentinel in each result slot: a run that skips the store of a result
+                // fails below, and no slot keeps the value of the run before.
+                let g = cx.global();
+                for k in 0..CASES {
+                    cx.set(g, format!("r{k}").as_str(), Local::int32(-1), true)?;
+                }
                 set_arm_for_test(bits);
                 cx.set_human_fast_paths(fast);
                 ARM_HITS.with(|h| h.set(0));
@@ -131,6 +137,12 @@ fn run_cases(d: Dispatch, stress: bool, on: bool) -> Runs {
                 let mut v = Vec::new();
                 for k in 0..CASES {
                     let x = cx.get(g1, format!("r{k}").as_str())?;
+                    assert_ne!(
+                        x.bits(),
+                        Local::int32(-1).bits(),
+                        "{} stress={stress} on={on} bits {bits:#x}: r{k} was not stored",
+                        d.name()
+                    );
                     // Keep the base run's results alive and apart from the next run's.
                     cx.set(g1, format!("z{bits}r{k}").as_str(), x, true)?;
                     v.push(facts(x.bits()));
