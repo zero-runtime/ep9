@@ -12,7 +12,7 @@ print(path.resolve('/a/b', './c'), path.resolve('/a', '/b', 'c'), path.resolve('
 print(path.resolve('rel') === path.join(process.cwd(), 'rel'), path.resolve() === process.cwd());
 print(path.relative('/a/b/c', '/a/d'), path.relative('/a', '/a/b/c'), JSON.stringify(path.relative('/a', '/a')));
 print(path.isAbsolute('/x'), path.isAbsolute('x'), path.isAbsolute(''));
-print(path.format({ root: '/', dir: '/home/u', base: 'f.txt' }), path.format({ name: 'f', ext: 'md' }));
+print(path.format({ root: '/', dir: '/srv/data', base: 'f.txt' }), path.format({ name: 'f', ext: 'md' }));
 print(path.format({ root: '/', name: 'f', ext: '.txt' }), path.toNamespacedPath('/a'));
 try {
   path.join('a', 5);

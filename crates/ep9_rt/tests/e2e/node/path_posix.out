@@ -26,6 +26,6 @@ b b.js c
 true true
 ../../d b/c ""
 true false false
-/home/u/f.txt f.md
+/srv/data/f.txt f.md
 /f.txt /a
 TypeError ERR_INVALID_ARG_TYPE
