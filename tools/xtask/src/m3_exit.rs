@@ -52,7 +52,7 @@ use crate::exit::cross::fresh_since;
 use crate::exit::forks;
 use crate::exit::gc_shards::{merge_gc_shards, test262_files};
 use crate::exit::json::{Json, parse_json};
-use crate::exit::report::{Cell, Status, cell, not_given, some_paths, short};
+use crate::exit::report::{Cell, Status, cell, not_given, short, some_paths};
 use crate::exit::t262::{committed, count, exec_health, expectation_set, pct, recheck};
 use crate::exit::{git, read};
 use crate::m2_exit::{
@@ -148,9 +148,7 @@ struct SmRate {
 
 fn parse_sm(v: &str) -> Result<SmRate, String> {
     let bad = || {
-        format!(
-            "--sm-intl402 needs <passed>/<total>@<test262 commit> (40 hex digits), not {v:?}"
-        )
+        format!("--sm-intl402 needs <passed>/<total>@<test262 commit> (40 hex digits), not {v:?}")
     };
     let (rate, commit) = v.split_once('@').ok_or_else(bad)?;
     let (p, t) = rate.split_once('/').ok_or_else(bad)?;
@@ -216,7 +214,11 @@ pub fn main(args: &[String]) -> Result<bool, String> {
         println!("missing input: {m}");
     }
     println!("m3-exit: wrote {}", opts.out.display());
-    Ok(report.cells.iter().flatten().all(|c| c.status == Status::Pass))
+    Ok(report
+        .cells
+        .iter()
+        .flatten()
+        .all(|c| c.status == Status::Pass))
 }
 
 /// The rendered result.
@@ -334,13 +336,19 @@ fn run(o: &Options) -> Result<Report, String> {
     let mut missing = Vec::new();
     for t in targets() {
         if !c.exec.contains_key(t) {
-            missing.push(format!("--exec of {t} (items 1, 2, 6): make it with `{EXEC_CMD}`"));
+            missing.push(format!(
+                "--exec of {t} (items 1, 2, 6): make it with `{EXEC_CMD}`"
+            ));
         }
         if !c.m2.contains_key(t) {
-            missing.push(format!("--m2-exit of {t} (item 3): make it with `{M2_CMD}`"));
+            missing.push(format!(
+                "--m2-exit of {t} (item 3): make it with `{M2_CMD}`"
+            ));
         }
         if !c.gc.contains_key(t) {
-            missing.push(format!("--exec-gc of {t} (item 4): make it with `{GC_CMD}`"));
+            missing.push(format!(
+                "--exec-gc of {t} (item 4): make it with `{GC_CMD}`"
+            ));
         }
     }
     if c.index.is_none() {
@@ -631,8 +639,7 @@ fn item1(r: &Result<ExecRead, Cell>, index: &Option<Index>) -> Cell {
     let strict = match index {
         Some(Ok(ix)) => {
             let n3 = |f: &str| N3_FEATURES.iter().any(|x| has_feature(ix, f, x));
-            let (sp, _) =
-                r.passed_under(|f| !f.starts_with("test/staging/") && !n3(f));
+            let (sp, _) = r.passed_under(|f| !f.starts_with("test/staging/") && !n3(f));
             format!(
                 "; information, not the gate: with every staging and N3-tagged file counted as a failure, {}",
                 rate(sp, t)
@@ -822,7 +829,10 @@ fn item3(c: &Ctx, target: &str) -> Cell {
         if is_full_sha(&r.commit) {
             fresh_since(&c.o.root, &r.commit, &FRESH_PATHS)
         } else {
-            Err(format!("its tree commit {:?} is not a full commit id", r.commit))
+            Err(format!(
+                "its tree commit {:?} is not a full commit id",
+                r.commit
+            ))
         },
     )
 }
@@ -962,10 +972,7 @@ fn item4(c: &Ctx, target: &str, form: &Result<String, String>) -> Cell {
         Ok(t) => (Status::Pass, t.clone()),
         Err(e) => (Status::Open, e.clone()),
     };
-    cell(
-        status.max(fs),
-        format!("{run_text}; {ft}{}", because(&why)),
-    )
+    cell(status.max(fs), format!("{run_text}; {ft}{}", because(&why)))
 }
 
 // ---- the report ----------------------------------------------------------------------------
@@ -1148,17 +1155,13 @@ mod tests {
 
     /// An exec JSON of `target` at `commit`: the `fail` paths fail, the `skip` paths are
     /// skipped, every other file of the checkout passes.
-    fn exec_json(
-        r: &Repo,
-        target: &str,
-        fail: &[&str],
-        skip: &[&str],
-        gc: Option<&str>,
-    ) -> String {
+    fn exec_json(r: &Repo, target: &str, fail: &[&str], skip: &[&str], gc: Option<&str>) -> String {
         let total = test_files().len() - skip.len();
         let results: Vec<String> = fail
             .iter()
-            .map(|p| format!("{{\"path\":\"{p}\",\"status\":\"fail\",\"cause\":\"x\",\"detail\":\"\"}}"))
+            .map(|p| {
+                format!("{{\"path\":\"{p}\",\"status\":\"fail\",\"cause\":\"x\",\"detail\":\"\"}}")
+            })
             .collect();
         let skip_paths: Vec<String> = skip.iter().map(|s| s.to_string()).collect();
         let expect = r
@@ -1285,12 +1288,34 @@ mod tests {
     fn item1_line_and_item6() {
         let r = repo("item1");
         // 39 of 40 pass = 97.5% (line 39 files).
-        let one = input(&r, "e1.json", &exec_json(&r, MAC, &["test/language/l0.js"], &[], None));
+        let one = input(
+            &r,
+            "e1.json",
+            &exec_json(&r, MAC, &["test/language/l0.js"], &[], None),
+        );
         let rep = run(&opts(&r, &arg("--exec", &one))).unwrap();
-        assert_eq!(rep.cells[0][0].status, Status::Pass, "{}", rep.cells[0][0].evidence);
-        assert!(rep.cells[0][0].evidence.contains("39 / 40 = 97.50% (>= 97.5%: 39 files)"));
-        assert!(rep.cells[0][0].evidence.contains("the strict reading needs --index"));
-        assert_eq!(rep.cells[5][0].status, Status::Pass, "{}", rep.cells[5][0].evidence);
+        assert_eq!(
+            rep.cells[0][0].status,
+            Status::Pass,
+            "{}",
+            rep.cells[0][0].evidence
+        );
+        assert!(
+            rep.cells[0][0]
+                .evidence
+                .contains("39 / 40 = 97.50% (>= 97.5%: 39 files)")
+        );
+        assert!(
+            rep.cells[0][0]
+                .evidence
+                .contains("the strict reading needs --index")
+        );
+        assert_eq!(
+            rep.cells[5][0].status,
+            Status::Pass,
+            "{}",
+            rep.cells[5][0].evidence
+        );
         assert!(rep.cells[5][0].evidence.contains("8 of 8"));
         // Other columns stay NOT-RUN.
         assert_eq!(rep.cells[0][1].status, Status::NotRun);
@@ -1298,7 +1323,13 @@ mod tests {
         let two = input(
             &r,
             "e2.json",
-            &exec_json(&r, MAC, &["test/language/l0.js", LONE_SURROGATE_EVAL[0]], &[], None),
+            &exec_json(
+                &r,
+                MAC,
+                &["test/language/l0.js", LONE_SURROGATE_EVAL[0]],
+                &[],
+                None,
+            ),
         );
         let rep = run(&opts(&r, &arg("--exec", &two))).unwrap();
         assert_eq!(rep.cells[0][0].status, Status::Fail);
@@ -1308,10 +1339,21 @@ mod tests {
         let sk = input(
             &r,
             "e3.json",
-            &exec_json(&r, MAC, &["test/language/l0.js"], &["test/language/l1.js"], None),
+            &exec_json(
+                &r,
+                MAC,
+                &["test/language/l0.js"],
+                &["test/language/l1.js"],
+                None,
+            ),
         );
         let rep = run(&opts(&r, &arg("--exec", &sk))).unwrap();
-        assert_eq!(rep.cells[0][0].status, Status::Fail, "{}", rep.cells[0][0].evidence);
+        assert_eq!(
+            rep.cells[0][0].status,
+            Status::Fail,
+            "{}",
+            rep.cells[0][0].evidence
+        );
     }
 
     #[test]
@@ -1325,22 +1367,43 @@ mod tests {
         let c = case("ok.json", base.clone());
         assert_eq!(c.status, Status::Pass, "{}", c.evidence);
         assert!(c.evidence.contains("fresh: this tree (HEAD)"));
-        let c = case("preset.json", base.replace("\"preset\":\"jit\"", "\"preset\":\"jitless\""));
+        let c = case(
+            "preset.json",
+            base.replace("\"preset\":\"jit\"", "\"preset\":\"jitless\""),
+        );
         assert_eq!(c.status, Status::Open);
         assert!(c.evidence.contains("preset jitless"));
-        let c = case("pin.json", base.replace(&format!("\"test262_head\":\"{PIN}\""), "\"test262_head\":\"0000000000000000000000000000000000000000\""));
+        let c = case(
+            "pin.json",
+            base.replace(
+                &format!("\"test262_head\":\"{PIN}\""),
+                "\"test262_head\":\"0000000000000000000000000000000000000000\"",
+            ),
+        );
         assert_eq!(c.status, Status::Open);
         assert!(c.evidence.contains("provenance"));
-        let c = case("dirty.json", base.replace("\"dirty\":false", "\"dirty\":true"));
+        let c = case(
+            "dirty.json",
+            base.replace("\"dirty\":false", "\"dirty\":true"),
+        );
         assert_eq!(c.status, Status::Open);
         assert!(c.evidence.contains("stale input"));
         let c = case("forks.json", base.replace("oxc=pinned", "oxc=stale"));
         assert_eq!(c.status, Status::Open);
-        let c = case("count.json", base.replace(",\"total\":40}", ",\"total\":39}"));
+        let c = case(
+            "count.json",
+            base.replace(",\"total\":40}", ",\"total\":39}"),
+        );
         assert_eq!(c.status, Status::Fail, "{}", c.evidence);
-        let c = case("filtered.json", base.replace("\"generational\"", "\"run_paths\":[],\"generational\""));
+        let c = case(
+            "filtered.json",
+            base.replace("\"generational\"", "\"run_paths\":[],\"generational\""),
+        );
         assert_eq!(c.status, Status::Open);
-        let c = case("gc.json", base.replace("\"gc_stress\":0", "\"gc_stress\":1"));
+        let c = case(
+            "gc.json",
+            base.replace("\"gc_stress\":0", "\"gc_stress\":1"),
+        );
         assert_eq!(c.status, Status::Fail);
         // A second run of one target is a usage error.
         let a = input(&r, "a.json", &base);
@@ -1354,7 +1417,11 @@ mod tests {
     fn item2_intl402_and_temporal() {
         let r = repo("item2");
         // 1 Temporal file of 14 fails: 13 / 14 = 92.9% < 97%. intl402 9 / 10.
-        let e = input(&r, "e.json", &exec_json(&r, MAC, &["test/intl402/i0.js"], &[], None));
+        let e = input(
+            &r,
+            "e.json",
+            &exec_json(&r, MAC, &["test/intl402/i0.js"], &[], None),
+        );
         let ix = index_json(&r);
         let mut a = arg("--exec", &e).to_vec();
         a.extend(arg("--index", &ix));
@@ -1365,9 +1432,17 @@ mod tests {
         assert!(c.evidence.contains("no SpiderMonkey rate"));
         assert!(c.evidence.contains("Temporal (feature tag) 13 / 14"));
         // The strict reading of item 1 drops the 2 staging files (one N3-tagged).
-        assert!(rep.cells[0][0].evidence.contains("with every staging and N3-tagged file counted as a failure, 37 / 40"));
+        assert!(
+            rep.cells[0][0]
+                .evidence
+                .contains("with every staging and N3-tagged file counted as a failure, 37 / 40")
+        );
         // All Temporal pass; SM rate of another commit: OPEN.
-        let e = input(&r, "e2.json", &exec_json(&r, MAC, &["test/intl402/i9.js"], &[], None));
+        let e = input(
+            &r,
+            "e2.json",
+            &exec_json(&r, MAC, &["test/intl402/i9.js"], &[], None),
+        );
         let mut b = arg("--exec", &e).to_vec();
         b.extend(arg("--index", &ix));
         let mut other = b.clone();
@@ -1382,9 +1457,16 @@ mod tests {
         assert_eq!(c.status, Status::Pass, "{}", c.evidence);
         let mut high = b.clone();
         high.extend(["--sm-intl402".into(), format!("10/10@{PIN}")]);
-        assert_eq!(run(&opts(&r, &high)).unwrap().cells[1][0].status, Status::Fail);
+        assert_eq!(
+            run(&opts(&r, &high)).unwrap().cells[1][0].status,
+            Status::Fail
+        );
         // An index of another checkout: OPEN.
-        let bad = input(&r, "bad-index.json", "{\"count\":1,\"errors\":0,\"tests\":[{\"path\":\"test/x.js\",\"features\":[]}]}");
+        let bad = input(
+            &r,
+            "bad-index.json",
+            "{\"count\":1,\"errors\":0,\"tests\":[{\"path\":\"test/x.js\",\"features\":[]}]}",
+        );
         let mut c2 = arg("--exec", &e).to_vec();
         c2.extend(arg("--index", &bad));
         c2.extend(["--sm-intl402".into(), format!("9/10@{PIN}")]);
@@ -1400,17 +1482,39 @@ mod tests {
             let p = input(&r, name, &md);
             run(&opts(&r, &arg("--m2-exit", &p))).unwrap().cells[2][0].clone()
         };
-        let c = case("h.md", m2_md(MAC, &r.head, "every item PASS (N/A cells are by design): the M2 exit holds on this host", "PASS"));
+        let c = case(
+            "h.md",
+            m2_md(
+                MAC,
+                &r.head,
+                "every item PASS (N/A cells are by design): the M2 exit holds on this host",
+                "PASS",
+            ),
+        );
         assert_eq!(c.status, Status::Pass, "{}", c.evidence);
-        let c = case("f.md", m2_md(MAC, &r.head, "not every cell is PASS", "FAIL"));
+        let c = case(
+            "f.md",
+            m2_md(MAC, &r.head, "not every cell is PASS", "FAIL"),
+        );
         assert_eq!(c.status, Status::Fail);
-        let c = case("o.md", m2_md(MAC, &r.head, "not every cell is PASS", "NOT-RUN"));
+        let c = case(
+            "o.md",
+            m2_md(MAC, &r.head, "not every cell is PASS", "NOT-RUN"),
+        );
         assert_eq!(c.status, Status::Open);
         // A report of a tree whose crates changed since: OPEN.
         let old = r.head.clone();
         write(&r.root, "crates/ep9_vm/src/lib.rs", "y\n");
         git_in(&r.root, &["commit", "-q", "-am", "change"]);
-        let c = case("s.md", m2_md(MAC, &old, "the M2 exit holds on this host by the host-cell rule (V13-D37)", "PASS"));
+        let c = case(
+            "s.md",
+            m2_md(
+                MAC,
+                &old,
+                "the M2 exit holds on this host by the host-cell rule (V13-D37)",
+                "PASS",
+            ),
+        );
         assert_eq!(c.status, Status::Open, "{}", c.evidence);
         assert!(c.evidence.contains("stale input"));
         assert!(m2_report("# other\n").is_err());
@@ -1420,7 +1524,11 @@ mod tests {
     fn item4_gc_stress() {
         let r = repo("item4");
         let skip = ["test/language/comments/S7.4_A5.js"];
-        let gc = input(&r, "gc.json", &exec_json(&r, MAC, &["test/language/l0.js"], &skip, Some("gc")));
+        let gc = input(
+            &r,
+            "gc.json",
+            &exec_json(&r, MAC, &["test/language/l0.js"], &skip, Some("gc")),
+        );
         // 0 new, but no nightly form: OPEN.
         let c = run(&opts(&r, &arg("--exec-gc", &gc))).unwrap().cells[3][0].clone();
         assert_eq!(c.status, Status::Open, "{}", c.evidence);
@@ -1436,19 +1544,37 @@ mod tests {
         b.extend(["--gc-form".into(), "NO-SUCH-ROW".into()]);
         assert_eq!(run(&opts(&r, &b)).unwrap().cells[3][0].status, Status::Open);
         // A new failure: FAIL.
-        let bad = input(&r, "gc-new.json", &exec_json(&r, MAC, &["test/language/l0.js", "test/language/l1.js"], &skip, Some("gc")));
+        let bad = input(
+            &r,
+            "gc-new.json",
+            &exec_json(
+                &r,
+                MAC,
+                &["test/language/l0.js", "test/language/l1.js"],
+                &skip,
+                Some("gc"),
+            ),
+        );
         let mut x = arg("--exec-gc", &bad).to_vec();
         x.extend(["--gc-form".into(), "M3X-GC-FORM".into()]);
         let c = run(&opts(&r, &x)).unwrap().cells[3][0].clone();
         assert_eq!(c.status, Status::Fail);
         assert!(c.evidence.contains("test/language/l1.js"));
         // Another skip set: FAIL.
-        let other = input(&r, "gc-skip.json", &exec_json(&r, MAC, &["test/language/l0.js"], &[], Some("gc")));
+        let other = input(
+            &r,
+            "gc-skip.json",
+            &exec_json(&r, MAC, &["test/language/l0.js"], &[], Some("gc")),
+        );
         let mut y = arg("--exec-gc", &other).to_vec();
         y.extend(["--gc-form".into(), "M3X-GC-FORM".into()]);
         assert_eq!(run(&opts(&r, &y)).unwrap().cells[3][0].status, Status::Fail);
         // A schedule trigger in ci.yml sets the form too.
-        write(&r.root, CI_YML, "on:\n  schedule:\n    - cron: \"17 19 * * *\"\n");
+        write(
+            &r.root,
+            CI_YML,
+            "on:\n  schedule:\n    - cron: \"17 19 * * *\"\n",
+        );
         let c = run(&opts(&r, &arg("--exec-gc", &gc))).unwrap().cells[3][0].clone();
         assert_eq!(c.status, Status::Pass, "{}", c.evidence);
     }
@@ -1458,13 +1584,21 @@ mod tests {
         let r = repo("item5");
         let f1 = input(&r, "f1.json", &fuzz_json(&r, 1500));
         let c = run(&opts(&r, &arg("--fuzz", &f1))).unwrap().cells[4].clone();
-        assert!(c.iter().all(|x| x.status == Status::Open), "{}", c[0].evidence);
+        assert!(
+            c.iter().all(|x| x.status == Status::Open),
+            "{}",
+            c[0].evidence
+        );
         assert!(c[0].evidence.contains("1500.0 / 2000 CPU-h"));
         let f2 = input(&r, "f2.json", &fuzz_json(&r, 500));
         let mut a = arg("--fuzz", &f1).to_vec();
         a.extend(arg("--fuzz", &f2));
         let c = run(&opts(&r, &a)).unwrap().cells[4].clone();
-        assert!(c.iter().all(|x| x.status == Status::Pass), "{}", c[0].evidence);
+        assert!(
+            c.iter().all(|x| x.status == Status::Pass),
+            "{}",
+            c[0].evidence
+        );
     }
 
     #[test]
@@ -1473,9 +1607,26 @@ mod tests {
         let mut a = Vec::new();
         let skip = ["test/language/comments/S7.4_A5.js"];
         for t in targets() {
-            let e = input(&r, &format!("e-{t}.json"), &exec_json(&r, t, &["test/language/l0.js"], &[], None));
-            let g = input(&r, &format!("g-{t}.json"), &exec_json(&r, t, &["test/language/l0.js"], &skip, Some("gc")));
-            let m = input(&r, &format!("m-{t}.md"), &m2_md(t, &r.head, "every item PASS (N/A cells are by design): the M2 exit holds on this host", "PASS"));
+            let e = input(
+                &r,
+                &format!("e-{t}.json"),
+                &exec_json(&r, t, &["test/language/l0.js"], &[], None),
+            );
+            let g = input(
+                &r,
+                &format!("g-{t}.json"),
+                &exec_json(&r, t, &["test/language/l0.js"], &skip, Some("gc")),
+            );
+            let m = input(
+                &r,
+                &format!("m-{t}.md"),
+                &m2_md(
+                    t,
+                    &r.head,
+                    "every item PASS (N/A cells are by design): the M2 exit holds on this host",
+                    "PASS",
+                ),
+            );
             a.extend(arg("--exec", &e));
             a.extend(arg("--exec-gc", &g));
             a.extend(arg("--m2-exit", &m));
@@ -1491,7 +1642,10 @@ mod tests {
             }
         }
         assert!(rep.missing.is_empty(), "{:?}", rep.missing);
-        assert!(rep.markdown.contains("every cell PASS: the M3 exit holds on all 4 targets"));
+        assert!(
+            rep.markdown
+                .contains("every cell PASS: the M3 exit holds on all 4 targets")
+        );
         assert!(rep.markdown.contains(&format!("test262 pin `{PIN}`")));
     }
 }
