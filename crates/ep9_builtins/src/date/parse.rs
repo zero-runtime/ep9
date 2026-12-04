@@ -1,25 +1,27 @@
-//! Date.parse (ECMA-262 §21.4.3.2) without the time zone: the Date Time String Format
-//! (§21.4.1.32), the forms that `toString`, `toDateString` and `toUTCString` produce, and the
-//! numeric slash dates of V8's legacy parser. Any other string gives `None` (NaN). The rest of
-//! V8's legacy parser (the other strings browsers accept) is not built.
+//! Date.parse (ECMA-262 §21.4.3.2) without the time zone: a port of V8's date parser
+//! (`src/date/dateparser.{h,cc}`, `dateparser-inl.h`; node v26), so a string that node parses
+//! gives node's value here. A string that V8 does not take goes to the forms of `toString`,
+//! `toDateString` and `toUTCString` (`parse_legacy`): it adds the round trip of a negative
+//! year ("Fri Jan 01 -0001"), which V8 gives as NaN (§21.4.3.2 asks for the round trip).
 //!
 //! ```text
-//! ISO     YYYY | ±YYYYYY  [-MM [-DD]]  [THH:mm [:ss [.s+]] [Z | ±HH:mm]]
-//!         ("-000000" is not a year; a date-only form is UTC, a date-time form without an
-//!          offset is local time; T24:00 is the end of the day)
-//! legacy  [Www[,]]  (Mmm DD Y | DD Mmm Y | M/D/Y | Y/M/D)
-//!         [HH:mm[:ss]]  [GMT[±HHMM] | UTC | Z]  [(text)]
-//!         (no GMT: local time)
-//! slash   M/D/Y: M and D 1-2 digits, Y 1-6 digits; Y/M/D: Y 3-6 digits, M and D 1-2
-//!         digits. A year below 100 is 2000 + Y (0-49) or 1900 + Y (50-99), as V8's
-//!         DayComposer. M is 1-12 and D is 1-31; a D past the month end runs on into the
-//!         next month (MakeDay), as in V8.
+//! V8 (UTF-16 units; a unit 0 ends the input, as in V8)
+//!   ES5     [±YY]YYYY [-MM [-DD]] [THH:mm [:ss [.s+]] [Z | ±HH:mm | ±HHmm]]
+//!           all of it: done (a date-only form is UTC, a date-time form without an
+//!           offset is local time); a bad time part: NaN; else the legacy loop goes on
+//!           from the first token that does not fit
+//!   legacy  tokens: numbers, words (a month name by its first 3 letters, am/pm, a zone
+//!           name ut utc z gmt est edt cst cdt mst mdt pst pdt, t), signs, ':' '.' ')',
+//!           white space, "(...)" and other units (skipped)
+//!           n: or n:: or n.ms -> time; n after a time -> the next time field; else a
+//!           date field (at most 3); a sign after a time or a zone -> an offset (hh,
+//!           hhmm, hh:); a word or a sign after a number that is none of these -> NaN
+//!   date    3 numbers: Y/M/D if the first is not 1-31, else M/D/Y; with a month name:
+//!           D Y if the first is 1-31, else Y D; a missing field is 1; a year of 0-49
+//!           is 20YY and 50-99 is 19YY (not in the ES5 form)
+//! legacy  [Www[,]]  (Mmm DD Y | DD Mmm Y | M/D/Y | Y/M/D)  [HH:mm[:ss]]
+//!         [GMT[±HHMM] | UTC | Z]  [(text)]   (the forms ep9 had before; Y may be negative)
 //! ```
-//!
-//! §21.4.3.2 lets a string that is not in the Date Time String Format fall back to
-//! "implementation-specific heuristics or implementation-specific date formats". The slash
-//! forms are the ones the web uses most (JetStream validatorjs: `isBefore` with
-//! "08/04/2011"); every slash string this parser takes gives the value that node gives.
 
 use super::math::{make_date, make_day, make_time};
 
@@ -31,143 +33,685 @@ pub enum Parsed {
     Local(f64),
 }
 
-/// Parses `s`: `None` if it has none of the forms above.
+/// Parses `s`: `None` if neither V8's parser nor the legacy forms take it.
 pub fn parse(s: &str) -> Option<Parsed> {
-    parse_iso(s.as_bytes()).or_else(|| parse_legacy(s))
+    let units: Vec<u16> = s.encode_utf16().collect();
+    parse_v8(&units).or_else(|| parse_legacy(s))
 }
 
-/// A cursor over ASCII bytes.
-struct Cursor<'a> {
-    b: &'a [u8],
-    i: usize,
+// ---- V8's date parser ---------------------------------------------------------------------
+
+/// The digits of a number that count (V8 kMaxSignificantDigits); later digits are read and
+/// dropped.
+const MAX_SIGNIFICANT_DIGITS: usize = 9;
+
+/// The kind of a word token (V8 KeywordType).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kw {
+    Invalid,
+    MonthName,
+    TimeZoneName,
+    TimeSeparator,
+    AmPm,
 }
 
-impl Cursor<'_> {
-    fn peek(&self) -> Option<u8> {
-        self.b.get(self.i).copied()
+/// V8 KeywordTable: a 3-letter prefix (lower case, 0-padded), the kind and the value. A word
+/// longer than 3 units matches only a month name.
+const KEYWORDS: [([u8; 3], Kw, i32); 27] = [
+    (*b"jan", Kw::MonthName, 1),
+    (*b"feb", Kw::MonthName, 2),
+    (*b"mar", Kw::MonthName, 3),
+    (*b"apr", Kw::MonthName, 4),
+    (*b"may", Kw::MonthName, 5),
+    (*b"jun", Kw::MonthName, 6),
+    (*b"jul", Kw::MonthName, 7),
+    (*b"aug", Kw::MonthName, 8),
+    (*b"sep", Kw::MonthName, 9),
+    (*b"oct", Kw::MonthName, 10),
+    (*b"nov", Kw::MonthName, 11),
+    (*b"dec", Kw::MonthName, 12),
+    (*b"am\0", Kw::AmPm, 0),
+    (*b"pm\0", Kw::AmPm, 12),
+    (*b"ut\0", Kw::TimeZoneName, 0),
+    (*b"utc", Kw::TimeZoneName, 0),
+    (*b"z\0\0", Kw::TimeZoneName, 0),
+    (*b"gmt", Kw::TimeZoneName, 0),
+    (*b"cdt", Kw::TimeZoneName, -5),
+    (*b"cst", Kw::TimeZoneName, -6),
+    (*b"edt", Kw::TimeZoneName, -4),
+    (*b"est", Kw::TimeZoneName, -5),
+    (*b"mdt", Kw::TimeZoneName, -6),
+    (*b"mst", Kw::TimeZoneName, -7),
+    (*b"pdt", Kw::TimeZoneName, -7),
+    (*b"pst", Kw::TimeZoneName, -8),
+    (*b"t\0\0", Kw::TimeSeparator, 0),
+];
+
+/// KeywordTable::Lookup: the kind and value of a word with the prefix `pre` and `len` units.
+fn keyword(pre: &[u32; 3], len: usize) -> (Kw, i32) {
+    for (name, kind, value) in KEYWORDS {
+        if pre.iter().zip(name).all(|(&p, n)| p == u32::from(n))
+            && (len <= 3 || kind == Kw::MonthName)
+        {
+            return (kind, value);
+        }
+    }
+    (Kw::Invalid, 0)
+}
+
+/// A token (V8 DateToken).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tok {
+    /// A bad ES5 time part: the whole parse fails.
+    Invalid,
+    /// A unit that is none of the others, or a "(...)" group.
+    Unknown,
+    WhiteSpace,
+    /// Digits: the value of the first 9 significant digits and the count of all digits
+    /// (leading zeros too).
+    Number(i32, usize),
+    /// One of `: - + . )`.
+    Symbol(u8),
+    End,
+    /// A word (units from 'A' up, not white space): its kind, value and length.
+    Word(Kw, i32, usize),
+}
+
+impl Tok {
+    fn is_number(self) -> bool {
+        matches!(self, Tok::Number(..))
     }
 
-    fn eat(&mut self, c: u8) -> bool {
-        if self.peek() == Some(c) {
-            self.i += 1;
+    /// The value of a number token (0 for any other token; callers check first).
+    fn number(self) -> i32 {
+        match self {
+            Tok::Number(n, _) => n,
+            _ => 0,
+        }
+    }
+
+    fn is_fixed_number(self, len: usize) -> bool {
+        matches!(self, Tok::Number(_, l) if l == len)
+    }
+
+    /// The sign of a `+` (1) or `-` (-1) token.
+    fn sign(self) -> Option<i32> {
+        match self {
+            Tok::Symbol(b'+') => Some(1),
+            Tok::Symbol(b'-') => Some(-1),
+            _ => None,
+        }
+    }
+
+    fn is_kind(self, kind: Kw) -> bool {
+        matches!(self, Tok::Word(k, ..) if k == kind)
+    }
+
+    /// The word "z" (V8 IsKeywordZ).
+    fn is_z(self) -> bool {
+        self == Tok::Word(Kw::TimeZoneName, 0, 1)
+    }
+}
+
+/// ECMAScript WhiteSpace (V8 IsWhiteSpace: TAB, VT, FF, ZWNBSP and the Zs category).
+fn is_white_space(c: u32) -> bool {
+    matches!(
+        c,
+        0x09 | 0x0B | 0x0C | 0x20 | 0xA0 | 0x1680 | 0x202F | 0x205F | 0x3000 | 0xFEFF
+    ) || (0x2000..=0x200A).contains(&c)
+}
+
+/// WhiteSpace or LineTerminator (V8 IsWhiteSpaceOrLineTerminator).
+fn is_white_space_or_line_end(c: u32) -> bool {
+    is_white_space(c) || matches!(c, 0x0A | 0x0D | 0x2028 | 0x2029)
+}
+
+fn is_digit(c: u32) -> bool {
+    (u32::from(b'0')..=u32::from(b'9')).contains(&c)
+}
+
+/// V8 InputReader and DateStringTokenizer: one token of look-ahead.
+struct Scanner<'a> {
+    s: &'a [u16],
+    i: usize,
+    next: Tok,
+}
+
+impl<'a> Scanner<'a> {
+    fn new(s: &'a [u16]) -> Self {
+        let mut sc = Scanner {
+            s,
+            i: 0,
+            next: Tok::End,
+        };
+        sc.next = sc.scan();
+        sc
+    }
+
+    /// The unit at the cursor; 0 at the end (a unit 0 in the string ends it too, as in V8).
+    fn ch(&self) -> u32 {
+        self.s.get(self.i).map_or(0, |&u| u32::from(u))
+    }
+
+    fn peek(&self) -> Tok {
+        self.next
+    }
+
+    fn next(&mut self) -> Tok {
+        let t = self.next;
+        self.next = self.scan();
+        t
+    }
+
+    fn skip_symbol(&mut self, c: u8) -> bool {
+        if self.next == Tok::Symbol(c) {
+            self.next = self.scan();
             true
         } else {
             false
         }
     }
 
-    /// Exactly `n` decimal digits.
-    fn digits(&mut self, n: usize) -> Option<f64> {
-        let mut v = 0.0;
-        for _ in 0..n {
-            let c = self.peek().filter(u8::is_ascii_digit)?;
-            v = v * 10.0 + f64::from(c - b'0');
-            self.i += 1;
+    /// DateStringTokenizer::Scan.
+    fn scan(&mut self) -> Tok {
+        let start = self.i;
+        let ch = self.ch();
+        if ch == 0 {
+            return Tok::End;
         }
-        Some(v)
-    }
-
-    fn at_end(&self) -> bool {
-        self.i == self.b.len()
+        if is_digit(ch) {
+            // ReadUnsignedNumeral: leading zeros, then at most 9 digits that count.
+            while self.ch() == u32::from(b'0') {
+                self.i += 1;
+            }
+            let (mut n, mut k) = (0i32, 0usize);
+            while is_digit(self.ch()) {
+                if k < MAX_SIGNIFICANT_DIGITS {
+                    // At most 9 digits: below 10^9, no overflow.
+                    n = n * 10 + (self.ch() - u32::from(b'0')) as i32;
+                }
+                k += 1;
+                self.i += 1;
+            }
+            return Tok::Number(n, self.i - start);
+        }
+        for c in *b":-+.)" {
+            if ch == u32::from(c) {
+                self.i += 1;
+                return Tok::Symbol(c);
+            }
+        }
+        if ch >= u32::from(b'A') && !is_white_space(ch) {
+            // ReadWord: the lower-case prefix (V8 `c | 0x20`; only ASCII letters can match).
+            let mut pre = [0u32; 3];
+            let mut len = 0;
+            while self.ch() >= u32::from(b'A') && !is_white_space(self.ch()) {
+                if len < 3 {
+                    pre[len] = self.ch() | 0x20;
+                }
+                len += 1;
+                self.i += 1;
+            }
+            let (kind, value) = keyword(&pre, len);
+            return Tok::Word(kind, value, len);
+        }
+        if is_white_space_or_line_end(ch) {
+            self.i += 1;
+            return Tok::WhiteSpace;
+        }
+        if ch == u32::from(b'(') {
+            // SkipParentheses: to the matching ')' or the end.
+            let mut balance = 0i32;
+            loop {
+                let c = self.ch();
+                if c == u32::from(b')') {
+                    balance -= 1;
+                } else if c == u32::from(b'(') {
+                    balance += 1;
+                }
+                self.i += 1;
+                if balance <= 0 || self.ch() == 0 {
+                    break;
+                }
+            }
+            return Tok::Unknown;
+        }
+        self.i += 1;
+        Tok::Unknown
     }
 }
 
-/// The Date Time String Format (§21.4.1.32).
-fn parse_iso(b: &[u8]) -> Option<Parsed> {
-    let mut c = Cursor { b, i: 0 };
-    // The year: four digits, or a sign and six digits (§21.4.1.32.1); -000000 is not a year.
-    let year = match c.peek()? {
-        sign @ (b'+' | b'-') => {
-            c.i += 1;
-            let y = c.digits(6)?;
-            if sign == b'-' {
-                if y == 0.0 {
+/// x in lo..=hi (V8 Between).
+fn between(x: i32, lo: i32, hi: i32) -> bool {
+    (lo..=hi).contains(&x)
+}
+
+fn is_month(x: i32) -> bool {
+    between(x, 1, 12)
+}
+
+fn is_day(x: i32) -> bool {
+    between(x, 1, 31)
+}
+
+fn is_hour(x: i32) -> bool {
+    between(x, 0, 23)
+}
+
+fn is_minute(x: i32) -> bool {
+    between(x, 0, 59)
+}
+
+/// V8 DayComposer: up to 3 numbers and a month name.
+#[derive(Default)]
+struct Day {
+    comp: [i32; 3],
+    n: usize,
+    named_month: Option<i32>,
+    iso: bool,
+}
+
+impl Day {
+    fn add(&mut self, v: i32) -> bool {
+        if self.n < 3 {
+            self.comp[self.n] = v;
+            self.n += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// DayComposer::Write: (year, month 0-11, day).
+    fn write(mut self) -> Option<(i32, i32, i32)> {
+        if self.n < 1 {
+            return None;
+        }
+        // Day and month default to 1 (then there are always 3 fields, as in V8).
+        while self.n < 3 {
+            self.comp[self.n] = 1;
+            self.n += 1;
+        }
+        let c = self.comp;
+        let (mut year, month, day) = match self.named_month {
+            // Y M D, or M D Y.
+            None if self.iso || !is_day(c[0]) => (c[0], c[1], c[2]),
+            None => (c[2], c[0], c[1]),
+            // Y D (YMD, MYD, YDM), or D Y (DMY, MDY, DYM).
+            Some(m) if !is_day(c[0]) => (c[0], m, c[1]),
+            Some(m) => (c[1], m, c[0]),
+        };
+        if !self.iso {
+            if between(year, 0, 49) {
+                year += 2000;
+            } else if between(year, 50, 99) {
+                year += 1900;
+            }
+        }
+        if !is_month(month) || !is_day(day) {
+            return None;
+        }
+        Some((year, month - 1, day))
+    }
+}
+
+/// V8 TimeComposer: hour, minute, second, ms and an am/pm offset.
+#[derive(Default)]
+struct Time {
+    comp: [i32; 4],
+    n: usize,
+    hour_offset: Option<i32>,
+}
+
+impl Time {
+    fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// A minute, second or ms is due next and `v` fits it.
+    fn is_expecting(&self, v: i32) -> bool {
+        match self.n {
+            1 | 2 => is_minute(v),
+            3 => between(v, 0, 999),
+            _ => false,
+        }
+    }
+
+    fn add(&mut self, v: i32) -> bool {
+        if self.n < 4 {
+            self.comp[self.n] = v;
+            self.n += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn add_final(&mut self, v: i32) -> bool {
+        if !self.add(v) {
+            return false;
+        }
+        while self.n < 4 {
+            self.comp[self.n] = 0;
+            self.n += 1;
+        }
+        true
+    }
+
+    /// TimeComposer::Write: (hour, minute, second, ms).
+    fn write(mut self) -> Option<[i32; 4]> {
+        while self.n < 4 {
+            self.comp[self.n] = 0;
+            self.n += 1;
+        }
+        let [mut hour, minute, second, ms] = self.comp;
+        if let Some(offset) = self.hour_offset {
+            if !between(hour, 0, 12) {
+                return None;
+            }
+            hour = hour % 12 + offset;
+        }
+        let in_range =
+            is_hour(hour) && is_minute(minute) && is_minute(second) && between(ms, 0, 999);
+        // A 24th hour is allowed if minutes, seconds and ms are 0.
+        if !in_range && (hour != 24 || minute != 0 || second != 0 || ms != 0) {
+            return None;
+        }
+        Some([hour, minute, second, ms])
+    }
+}
+
+/// V8 TimeZoneComposer: a sign, an hour and a minute.
+#[derive(Default)]
+struct Zone {
+    sign: Option<i32>,
+    hour: Option<i32>,
+    minute: Option<i32>,
+}
+
+impl Zone {
+    /// A zone name: an offset in hours.
+    fn set(&mut self, hours: i32) {
+        let sign = if hours < 0 { -1 } else { 1 };
+        self.sign = Some(sign);
+        self.hour = Some(hours * sign);
+        self.minute = Some(0);
+    }
+
+    fn is_expecting(&self, v: i32) -> bool {
+        self.hour.is_some() && self.minute.is_none() && is_minute(v)
+    }
+
+    fn is_utc(&self) -> bool {
+        self.hour == Some(0) && self.minute == Some(0)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.hour.is_none()
+    }
+
+    /// TimeZoneComposer::Write: the offset in seconds, `Some(None)` for none (local time),
+    /// `None` when it is too large (V8 checks it against the Smi range: 2^31 - 1 in node).
+    fn write(self) -> Option<Option<i64>> {
+        let Some(sign) = self.sign else {
+            return Some(None);
+        };
+        // V8 adds in unsigned 32-bit arithmetic (it wraps).
+        let h = self.hour.unwrap_or(0) as u32;
+        let m = self.minute.unwrap_or(0) as u32;
+        let total = h.wrapping_mul(3600).wrapping_add(m.wrapping_mul(60));
+        if total > i32::MAX as u32 {
+            return None;
+        }
+        Some(Some(i64::from(sign) * i64::from(total)))
+    }
+}
+
+/// V8 ReadMilliseconds: the first 3 significant digits of the numeral, by its length.
+fn read_ms(t: Tok) -> i32 {
+    let Tok::Number(n, len) = t else {
+        return 0;
+    };
+    match len {
+        1 => n * 100,
+        2 => n * 10,
+        3 => n,
+        _ => n / 10i32.pow(len.min(MAX_SIGNIFICANT_DIGITS) as u32 - 3),
+    }
+}
+
+/// V8 ParseES5DateTime: the token for the legacy loop to go on with (`Tok::End` when the
+/// whole string is an ES5 date-time, `Tok::Invalid` when it fails for good).
+fn parse_es5(sc: &mut Scanner<'_>, day: &mut Day, time: &mut Time, tz: &mut Zone) -> Tok {
+    // The date: [('-'|'+')yy]yyyy['-'MM['-'DD]].
+    if let Some(sign) = sc.peek().sign() {
+        // Keep the sign token for the legacy loop if it is not used here.
+        let sign_tok = sc.next();
+        if !sc.peek().is_fixed_number(6) {
+            return sign_tok;
+        }
+        let year = sc.next().number();
+        if sign < 0 && year == 0 {
+            return sign_tok;
+        }
+        day.add(sign * year);
+    } else if sc.peek().is_fixed_number(4) {
+        day.add(sc.next().number());
+    } else {
+        return sc.next();
+    }
+    if sc.skip_symbol(b'-') {
+        if !sc.peek().is_fixed_number(2) || !is_month(sc.peek().number()) {
+            return sc.next();
+        }
+        day.add(sc.next().number());
+        if sc.skip_symbol(b'-') {
+            if !sc.peek().is_fixed_number(2) || !is_day(sc.peek().number()) {
+                return sc.next();
+            }
+            day.add(sc.next().number());
+        }
+    }
+    // The time: 'T'HH':'mm[':'ss['.'sss]][Z|(+|-)hh:mm].
+    if !sc.peek().is_kind(Kw::TimeSeparator) {
+        if sc.peek() != Tok::End {
+            return sc.next();
+        }
+    } else {
+        sc.next();
+        if !sc.peek().is_fixed_number(2) || !between(sc.peek().number(), 0, 24) {
+            return Tok::Invalid;
+        }
+        // 24:00[:00[.000]], but no other time that starts with 24.
+        let hour_is_24 = sc.peek().number() == 24;
+        time.add(sc.next().number());
+        if !sc.skip_symbol(b':') {
+            return Tok::Invalid;
+        }
+        if !sc.peek().is_fixed_number(2)
+            || !is_minute(sc.peek().number())
+            || (hour_is_24 && sc.peek().number() > 0)
+        {
+            return Tok::Invalid;
+        }
+        time.add(sc.next().number());
+        if sc.skip_symbol(b':') {
+            if !sc.peek().is_fixed_number(2)
+                || !is_minute(sc.peek().number())
+                || (hour_is_24 && sc.peek().number() > 0)
+            {
+                return Tok::Invalid;
+            }
+            time.add(sc.next().number());
+            if sc.skip_symbol(b'.') {
+                if !sc.peek().is_number() || (hour_is_24 && sc.peek().number() > 0) {
+                    return Tok::Invalid;
+                }
+                // More or less than the 3 digits.
+                time.add(read_ms(sc.next()));
+            }
+        }
+        if sc.peek().is_z() {
+            sc.next();
+            tz.set(0);
+        } else if let Some(sign) = sc.peek().sign() {
+            sc.next();
+            tz.sign = Some(sign);
+            if sc.peek().is_fixed_number(4) {
+                // The hhmm form.
+                let hm = sc.next().number();
+                let (h, m) = (hm / 100, hm % 100);
+                if !is_hour(h) || !is_minute(m) {
+                    return Tok::Invalid;
+                }
+                tz.hour = Some(h);
+                tz.minute = Some(m);
+            } else {
+                // The hh:mm form.
+                if !sc.peek().is_fixed_number(2) || !is_hour(sc.peek().number()) {
+                    return Tok::Invalid;
+                }
+                tz.hour = Some(sc.next().number());
+                if !sc.skip_symbol(b':') {
+                    return Tok::Invalid;
+                }
+                if !sc.peek().is_fixed_number(2) || !is_minute(sc.peek().number()) {
+                    return Tok::Invalid;
+                }
+                tz.minute = Some(sc.next().number());
+            }
+        }
+        if sc.peek() != Tok::End {
+            return Tok::Invalid;
+        }
+    }
+    // A date-only form is UTC; a date-time form without an offset is local time.
+    if tz.is_empty() && time.is_empty() {
+        tz.set(0);
+    }
+    day.iso = true;
+    Tok::End
+}
+
+/// V8 DateParser::Parse on the UTF-16 units `s`.
+fn parse_v8(s: &[u16]) -> Option<Parsed> {
+    let mut sc = Scanner::new(s);
+    let (mut day, mut time, mut tz) = (Day::default(), Time::default(), Zone::default());
+    let mut token = parse_es5(&mut sc, &mut day, &mut time, &mut tz);
+    if token == Tok::Invalid {
+        return None;
+    }
+    let mut has_read_number = day.n > 0;
+    while token != Tok::End {
+        match token {
+            Tok::Number(n, _) => {
+                has_read_number = true;
+                if sc.skip_symbol(b':') {
+                    if sc.skip_symbol(b':') {
+                        // n "::"
+                        if !time.is_empty() {
+                            return None;
+                        }
+                        time.add(n);
+                        time.add(0);
+                    } else {
+                        // n ":"
+                        if !time.add(n) {
+                            return None;
+                        }
+                        if sc.peek() == Tok::Symbol(b'.') {
+                            sc.next();
+                        }
+                    }
+                } else if sc.skip_symbol(b'.') && time.is_expecting(n) {
+                    // V8 takes the '.' first: when no time field is due, it is gone and n is
+                    // read as below.
+                    time.add(n);
+                    if !sc.peek().is_number() {
+                        return None;
+                    }
+                    let ms = read_ms(sc.next());
+                    time.add_final(ms);
+                } else if tz.is_expecting(n) {
+                    tz.minute = Some(n);
+                } else if time.is_expecting(n) {
+                    time.add_final(n);
+                    // The end, white space, "Z", "+" or "-" must follow a last time field.
+                    let p = sc.peek();
+                    if p != Tok::End && p != Tok::WhiteSpace && !p.is_z() && p.sign().is_none() {
+                        return None;
+                    }
+                } else {
+                    if !day.add(n) {
+                        return None;
+                    }
+                    sc.skip_symbol(b'-');
+                }
+            }
+            Tok::Word(kind, value, _) => {
+                if kind == Kw::AmPm && !time.is_empty() {
+                    time.hour_offset = Some(value);
+                } else if kind == Kw::MonthName {
+                    day.named_month = Some(value);
+                    sc.skip_symbol(b'-');
+                } else if kind == Kw::TimeZoneName && has_read_number {
+                    tz.set(value);
+                } else if has_read_number || sc.peek().is_number() {
+                    // A word that is none of these: not after a number, and not right
+                    // before one.
                     return None;
                 }
-                -y
-            } else {
-                y
             }
-        }
-        _ => c.digits(4)?,
-    };
-    let (mut month, mut day) = (1.0, 1.0);
-    if c.eat(b'-') {
-        month = c.digits(2)?;
-        if c.eat(b'-') {
-            day = c.digits(2)?;
-        }
-    }
-    if !(1.0..=12.0).contains(&month) || !(1.0..=31.0).contains(&day) {
-        return None;
-    }
-    let date = make_day(year, month - 1.0, day);
-    if c.at_end() {
-        // A date-only form is a UTC time.
-        return Some(Parsed::Utc(make_date(date, 0.0)));
-    }
-    if !c.eat(b'T') {
-        return None;
-    }
-    let hour = c.digits(2)?;
-    if !c.eat(b':') {
-        return None;
-    }
-    let min = c.digits(2)?;
-    let (mut sec, mut ms) = (0.0, 0.0);
-    if c.eat(b':') {
-        sec = c.digits(2)?;
-        if c.eat(b'.') {
-            // One or more digits; the first three are the milliseconds (as V8).
-            let start = c.i;
-            let mut scale = 100.0;
-            while let Some(d) = c.peek().filter(u8::is_ascii_digit) {
-                ms += f64::from(d - b'0') * scale;
-                scale /= 10.0;
-                c.i += 1;
+            Tok::Symbol(_) if token.sign().is_some() && (tz.is_utc() || !time.is_empty()) => {
+                // An offset (only after UTC or a time).
+                tz.sign = token.sign();
+                // The number may be missing.
+                let (mut n, mut len) = (0, 0);
+                if let Tok::Number(v, l) = sc.peek() {
+                    sc.next();
+                    (n, len) = (v, l);
+                }
+                has_read_number = true;
+                if sc.peek() == Tok::Symbol(b':') {
+                    tz.hour = Some(n);
+                    tz.minute = None;
+                } else if len == 1 || len == 2 {
+                    // "GMT-8"
+                    tz.hour = Some(n);
+                    tz.minute = Some(0);
+                } else if len == 3 || len == 4 {
+                    // "GMT-0800"
+                    tz.hour = Some(n / 100);
+                    tz.minute = Some(n % 100);
+                } else {
+                    return None;
+                }
             }
-            if c.i == start {
+            Tok::Symbol(c) if (token.sign().is_some() || c == b')') && has_read_number => {
+                // A sign or ')' after a number that is not an offset.
                 return None;
             }
-            ms = ms.trunc();
+            // Other units and white space.
+            _ => {}
         }
+        token = sc.next();
     }
-    if hour > 24.0 || min > 59.0 || sec > 59.0 {
-        return None;
-    }
-    // 24:00 is the end of the day: only with zero minutes, seconds and ms.
-    if hour == 24.0 && (min != 0.0 || sec != 0.0 || ms != 0.0) {
-        return None;
-    }
-    let tv = make_date(date, make_time(hour, min, sec, ms));
-    if c.at_end() {
-        // A date-time form without an offset is a local time.
-        return Some(Parsed::Local(tv));
-    }
-    let offset = match c.peek()? {
-        b'Z' => {
-            c.i += 1;
-            0.0
-        }
-        sign @ (b'+' | b'-') => {
-            c.i += 1;
-            let oh = c.digits(2)?;
-            if !c.eat(b':') {
-                return None;
-            }
-            let om = c.digits(2)?;
-            if oh > 23.0 || om > 59.0 {
-                return None;
-            }
-            let o = make_time(oh, om, 0.0, 0.0);
-            if sign == b'-' { -o } else { o }
-        }
-        _ => return None,
-    };
-    if !c.at_end() {
-        return None;
-    }
-    Some(Parsed::Utc(tv - offset))
+    let (year, month, date) = day.write()?;
+    let [hour, minute, second, ms] = time.write()?;
+    let offset = tz.write()?;
+    let tv = make_date(
+        make_day(f64::from(year), f64::from(month), f64::from(date)),
+        make_time(
+            f64::from(hour),
+            f64::from(minute),
+            f64::from(second),
+            f64::from(ms),
+        ),
+    );
+    Some(match offset {
+        Some(seconds) => Parsed::Utc(tv - seconds as f64 * 1000.0),
+        None => Parsed::Local(tv),
+    })
 }
 
 /// The index of `w` in `names`, ignoring ASCII case.
@@ -388,13 +932,14 @@ mod tests {
             "2021-01-01T00:00:00.Z",
             "2021-01-01T00:00:00.000+24:00",
             "2021-01-01T",
-            "2021-1-01",
-            "202",
             "",
             "x",
         ] {
             assert_eq!(parse(bad), None, "{bad}");
         }
+        // Not the ES5 form: V8's legacy loop reads them (node's values).
+        assert_eq!(parse("2021-1-01"), Some(Parsed::Local(1_609_459_200_000.0)));
+        assert_eq!(parse("202"), Some(Parsed::Local(-55_792_713_600_000.0)));
     }
 
     #[test]
@@ -426,11 +971,13 @@ mod tests {
         assert_eq!(utc(&iso_string(1.6e12)), Some(1.6e12));
         assert_eq!(utc("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0.0));
         assert_eq!(utc("Thu Jan 01 1970 07:30:00 GMT+0730"), Some(0.0));
-        assert_eq!(parse("Thu Jan 01 1970 07:30:00 GMT+0730 (x"), None);
         assert_eq!(parse("Jan 01 2011 24:30"), None);
         assert_eq!(parse("Jan 01 2011 24:00:01"), None);
-        assert_eq!(parse("Jan 01 1970 07:30:00 PST"), None);
-        assert_eq!(parse("Foo Jan 01 1970"), None);
+        // V8 takes these (node's values): an open "(" runs to the end, a zone name, a word
+        // before the first number.
+        assert_eq!(utc("Thu Jan 01 1970 07:30:00 GMT+0730 (x"), Some(0.0));
+        assert_eq!(utc("Jan 01 1970 07:30:00 PST"), Some(55_800_000.0));
+        assert_eq!(parse("Foo Jan 01 1970"), Some(Parsed::Local(0.0)));
         // A 4-byte offset word with a multibyte char in it (no panic; node gives NaN).
         for s in [
             "Jan 01 1970 GMT+1\u{20ac}",
@@ -527,9 +1074,125 @@ mod tests {
         ] {
             assert_eq!(parse(bad), None, "{bad}");
         }
-        // node gives a value for these; this parser does not take them (NaN, a subset).
-        for gap in ["08/04", "08/04/2011/", "08//04/2011", "08/004/2011"] {
-            assert_eq!(parse(gap), None, "{gap}");
+        // V8's legacy loop takes these too (node's values): a missing year is 1 (2001), other
+        // units between the numbers are skipped.
+        assert_eq!(local("08/04"), day(2001.0, 8.0, 4.0));
+        for s in ["08/04/2011/", "08//04/2011", "08/004/2011"] {
+            assert_eq!(local(s), day(2011.0, 8.0, 4.0), "{s}");
         }
+    }
+
+    /// The forms of test262 staging/sm/Date/non-iso.js and two-digit-years.js (node's values
+    /// at TZ=UTC).
+    #[test]
+    fn staging_sm_forms() {
+        let local = |s: &str| match parse(s) {
+            Some(Parsed::Local(t)) => t,
+            other => panic!("{s}: {other:?}"),
+        };
+        // An ES5 date, then a space and a time with 1-digit fields: V8's legacy loop.
+        assert_eq!(local("1997-03-08 1:1:1.01"), 857_782_861_010.0);
+        assert_eq!(local("+001997-3-8 11:19:20"), local("1997-03-08T11:19:20"));
+        assert_eq!(
+            utc("1997-03-08 11:19:10-07"),
+            utc("1997-03-08 11:19:10-0700")
+        );
+        for bad in [
+            "1997-03-08 11",
+            "1997-03-08T11",
+            "1997-03-08T11:19:10-07",
+            "1997-3-8T11:19:20",
+            "1997-03-08T1:1:1",
+        ] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+        // A named month: D Y when the first number is a day, else Y D; years 0-49 are 20YY
+        // and 50-99 are 19YY.
+        let may1 = |y: f64| make_date(make_day(y, 4.0, 1.0), 0.0);
+        for s in ["may 1 0", "1 may 0", "1 0 may"] {
+            assert_eq!(local(s), may1(2000.0), "{s}");
+        }
+        for s in ["may 99 1", "99 may 1", "99 1 may"] {
+            assert_eq!(local(s), may1(1999.0), "{s}");
+        }
+        assert_eq!(local("may 1 100"), may1(100.0));
+        for bad in ["may 1999 1999", "may 0 0", "99/1/99", "13/13/13", "0/10/0"] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+        // One number and a month name: the year is 1 (2001), as in node.
+        assert_eq!(local("May 5"), make_date(make_day(2001.0, 4.0, 5.0), 0.0));
+    }
+
+    /// The V8 port against node: every string of tests/golden/date-parse-node.txt (6,391
+    /// strings, node v26.14.0 at TZ=UTC; a local time is UTC there) gives node's value.
+    #[test]
+    fn node_golden() {
+        let text = include_str!("../../tests/golden/date-parse-node.txt");
+        let mut bad = Vec::new();
+        let mut n = 0;
+        for line in text.lines().filter(|l| !l.starts_with('#')) {
+            let (want, input) = line.split_once('\t').expect("two columns");
+            let units = unescape(input);
+            let got = match parse_v8(&units) {
+                Some(Parsed::Utc(t) | Parsed::Local(t)) => crate::date::math::time_clip(t),
+                None => f64::NAN,
+            };
+            let want: f64 = if want == "NaN" {
+                f64::NAN
+            } else {
+                want.parse().expect("a number")
+            };
+            if !(got == want || (got.is_nan() && want.is_nan())) {
+                bad.push(format!("{input:?}: node {want}, ep9 {got}"));
+            }
+            n += 1;
+        }
+        assert_eq!(n, 6391);
+        assert!(
+            bad.is_empty(),
+            "{} of {n} differ:\n{}",
+            bad.len(),
+            bad.join("\n")
+        );
+    }
+
+    /// The golden escapes: `\\` and `\uXXXX`.
+    fn unescape(s: &str) -> Vec<u16> {
+        let mut out = Vec::new();
+        let mut it = s.chars();
+        while let Some(c) = it.next() {
+            if c != '\\' {
+                out.push(c as u16);
+                continue;
+            }
+            match it.next() {
+                Some('\\') => out.push(u16::from(b'\\')),
+                Some('u') => {
+                    let hex: String = it.by_ref().take(4).collect();
+                    out.push(u16::from_str_radix(&hex, 16).expect("4 hex digits"));
+                }
+                other => panic!("bad escape {other:?} in {s:?}"),
+            }
+        }
+        out
+    }
+
+    /// A unit 0 ends the input, a word is any run of units from 'A' up (V8).
+    #[test]
+    fn v8_input_edges() {
+        let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(
+            parse_v8(&units("2000\u{0}garbage")),
+            Some(Parsed::Utc(946_684_800_000.0))
+        );
+        // The offset is checked against 2^31 - 1 seconds (node's Smi range).
+        assert!(parse_v8(&units("Jan 1 2000 00:00 GMT+596523:")).is_some());
+        assert_eq!(parse_v8(&units("Jan 1 2000 00:00 GMT+596524:")), None);
+        // A lone surrogate is a word unit: not right before a number (node's values).
+        assert_eq!(
+            parse_v8(&[0xD800, u16::from(b' '), u16::from(b'1')]),
+            Some(Parsed::Local(978_307_200_000.0))
+        );
+        assert_eq!(parse_v8(&[0xD800, u16::from(b'1')]), None);
     }
 }
