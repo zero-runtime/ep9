@@ -6,6 +6,8 @@
 //!   -> parse, compile (two-byte, and one-byte for a Latin-1 subject)
 //!   -> Program::assemble, with and without the peephole pass
 //!   -> the test runner (bytecode/runner.rs) runs the bytecode   == node's match
+//! tests/bytecode_start.txt (node v26 results with lastIndex = start): the same, from a start
+//!   above 0 (g and y), and with the end-anchored start (position_from_end)
 //! the test262 pairs (ignored test): the runner == the step-3 walker (== node on 27,100 rows,
 //!   M8-P3) on the subjects of the node oracle
 //! the layout == V8's (the offsets the peephole pass hard-codes); the peephole sequences
@@ -17,7 +19,7 @@ use crate::bytecode::{Bytecode, BytecodeGenerator, Code, runner};
 use crate::compiler::walker::Walker;
 use crate::compiler::{AssembleOptions, FrequencyCollator};
 use crate::macro_assembler::MacroAssembler;
-use crate::tests_compiler::{STEPS, WALK_STACK, flags, rows};
+use crate::tests_compiler::{STEPS, WALK_STACK, flags, parse_result, rows, unescape};
 
 #[path = "../tests/corpus/mod.rs"]
 mod corpus;
@@ -226,6 +228,126 @@ fn compiled_bytecode_matches_node() {
     );
     // The peephole pass fires on real code generator output.
     assert!(scans > 0, "no fixture program has a scan bytecode");
+}
+
+/// One row of tests/bytecode_start.txt: the node result at each start.
+struct StartRow {
+    flags: String,
+    pattern: Vec<u16>,
+    subject: Vec<u16>,
+    from_end: Option<i32>,
+    runs: Vec<(usize, runner::Groups)>,
+}
+
+fn start_rows(text: &str) -> Vec<StartRow> {
+    text.lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            assert_eq!(f.len(), 5, "5 tab fields: {l}");
+            StartRow {
+                flags: if f[0] == "-" {
+                    String::new()
+                } else {
+                    f[0].to_owned()
+                },
+                pattern: unescape(f[1]),
+                subject: unescape(f[2]),
+                from_end: (f[3] != "-").then(|| f[3].parse().expect("from_end")),
+                runs: f[4]
+                    .split(' ')
+                    .map(|r| {
+                        let (start, result) = r.split_once('=').expect("start=result");
+                        (start.parse().expect("start"), parse_result(result))
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// The runner from a start above 0 (the character before the start, the step back to a lead
+/// surrogate with u or v and g or y, `^`, `\b` and lookbehind before the start) and with the
+/// end-anchored start (`SetCurrentPositionFromEnd`), against node, both forms, with and
+/// without the peephole pass.
+#[test]
+fn compiled_bytecode_matches_node_from_a_start() {
+    let text = include_str!("../tests/bytecode_start.txt");
+    let (runs, above_0, step_back, from_end, report) = on_big_stack(move || {
+        let rows = start_rows(text);
+        let (mut runs, mut above_0, mut step_back, mut from_end) = (0, 0, 0, 0);
+        let mut report = Vec::new();
+        for row in &rows {
+            let f = flags(&row.flags);
+            let pattern = parse(&row.pattern, f).expect("the fixture parses");
+            let latin1 = row.subject.iter().all(|&c| c <= 0xff);
+            for one_byte in [false, true] {
+                if one_byte && !latin1 {
+                    continue;
+                }
+                let options = CompileOptions::for_source(one_byte, row.pattern.len());
+                let program = compile(&pattern, f, options).expect("the fixture compiles");
+                for peephole in [false, true] {
+                    let options = AssembleOptions {
+                        peephole,
+                        position_from_end: row.from_end,
+                    };
+                    let code = program
+                        .assemble(&FrequencyCollator::default(), options)
+                        .expect("assembles");
+                    if row.from_end.is_some() {
+                        assert!(
+                            code.bytecodes()
+                                .iter()
+                                .any(|&(_, bc)| bc == Bytecode::SetCurrentPositionFromEnd),
+                            "no SetCurrentPositionFromEnd:\n{}",
+                            code.disassemble()
+                        );
+                        from_end += 1;
+                    }
+                    for (start, expected) in &row.runs {
+                        runs += 1;
+                        if *start > 0 {
+                            above_0 += 1;
+                            // A start between the two halves of a surrogate pair.
+                            if f.either_unicode()
+                                && *start < row.subject.len()
+                                && (0xdc00..=0xdfff).contains(&row.subject[*start])
+                                && (0xd800..=0xdbff).contains(&row.subject[*start - 1])
+                            {
+                                step_back += 1;
+                            }
+                        }
+                        let got = runner::exec_at(&code, &row.subject, *start, RUN_STEPS);
+                        if got.as_ref() != Ok(expected) {
+                            report.push(format!(
+                                "/{}/{} on \"{}\" from {start} (from_end {:?}, one-byte \
+                                 {one_byte}, peephole {peephole}): got {got:?}, node {expected:?}\n{}",
+                                String::from_utf16_lossy(&row.pattern),
+                                row.flags,
+                                String::from_utf16_lossy(&row.subject).escape_debug(),
+                                row.from_end,
+                                code.disassemble()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        (runs, above_0, step_back, from_end, report)
+    });
+    assert!(
+        report.is_empty(),
+        "{} differences:\n{}",
+        report.len(),
+        report.join("\n")
+    );
+    assert!(
+        runs >= 5000 && above_0 >= 4000,
+        "{runs} runs, {above_0} from a start above 0"
+    );
+    assert!(step_back > 0, "no start inside a surrogate pair");
+    assert!(from_end > 0, "no end-anchored start");
 }
 
 #[test]

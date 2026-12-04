@@ -13,7 +13,8 @@
 //! one lets the step-4 tests run the bytecode the code generator makes.
 //!
 //! ```text
-//! registers: all -1; backtrack stack: empty; position 0; current character '\n'
+//! registers: all -1; backtrack stack: empty; position = start;
+//!   current character = the one before the start ('\n' at 0)
 //! loop: decode the bytecode at pc, do it, go to the next one or to a jump target
 //!   Succeed -> the capture registers; Fail -> no match; budget spent -> Err
 //! ```
@@ -109,6 +110,19 @@ fn back_ref_matches_no_case(a: &[u16], b: &[u16], unicode: bool, one_byte: bool)
 /// Runs `code` on `subject` from position 0 (V8 `IrregexpInterpreter::MatchInternal` with
 /// start position 0): the groups, or `Err` when `budget` bytecodes ran without an end.
 pub(crate) fn exec(code: &Code, subject: &[u16], budget: u64) -> Result<Groups, ()> {
+    exec_at(code, subject, 0, budget)
+}
+
+/// As [`exec`], from position `start` (at most the subject length): V8 `MatchInternal` starts
+/// `RawMatch` at `start_position` with the character before it as the current character
+/// (`'\n'` at 0). `CheckAtStart` still tests the absolute index 0.
+pub(crate) fn exec_at(
+    code: &Code,
+    subject: &[u16],
+    start: usize,
+    budget: u64,
+) -> Result<Groups, ()> {
+    assert!(start <= subject.len(), "the start is in the subject");
     let one_byte = code.one_byte;
     if one_byte {
         assert!(
@@ -126,9 +140,13 @@ pub(crate) fn exec(code: &Code, subject: &[u16], budget: u64) -> Result<Groups, 
     };
     let mut registers = vec![-1i64; code.register_count as usize];
     let mut stack: Vec<i64> = Vec::new();
-    let mut current: i64 = 0;
+    let mut current = i64::try_from(start).expect("a start in the subject");
     // The character before the start position ('\n' at 0).
-    let mut current_char: u32 = 0x0a;
+    let mut current_char: u32 = if start > 0 {
+        u32::from(subject[start - 1])
+    } else {
+        0x0a
+    };
     let mut pc = 0usize;
     let mut steps = 0u64;
     loop {
