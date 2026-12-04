@@ -32,7 +32,9 @@ use crate::compiler::quick_check::{QuickCheckDetails, char_mask, preload_charact
 use crate::compiler::{MAX_LOOKAHEAD_FOR_BOYER_MOORE, RECURSION_BUDGET};
 use crate::macro_assembler::Label;
 
-use super::{EmitResult, Emitter, FlushMode, Limit, MAX_RECURSION, SpecialLoop, TooBig, Trace, TriBool};
+use super::{
+    EmitResult, Emitter, FlushMode, Limit, MAX_RECURSION, SpecialLoop, TooBig, Trace, TriBool,
+};
 
 /// V8 `AlternativeGeneration`.
 #[derive(Clone, Copy, Debug)]
@@ -154,16 +156,25 @@ impl Emitter<'_> {
                 new_trace.flush_budget = new_flush_budget;
             }
             let next_expects_preload = alt_gens.get(i + 1).is_some_and(|a| a.expects_preload);
-            self.emit_out_of_line_continuation(id, &mut new_trace, alternative, &alt_gens[i],
-                preload.characters, next_expects_preload)?;
+            self.emit_out_of_line_continuation(
+                id,
+                &mut new_trace,
+                alternative,
+                &alt_gens[i],
+                preload.characters,
+                next_expects_preload,
+            )?;
         }
         Ok(())
     }
 
     /// V8 `ChoiceNode::FixedLengthLoopLengthForAlternative`: the length of the text from the
     /// alternative back to the choice, if every node on the way is text.
-    fn fixed_length_loop_length_for_alternative(&self, choice: NodeId, alternative: NodeId)
-        -> Option<i32> {
+    fn fixed_length_loop_length_for_alternative(
+        &self,
+        choice: NodeId,
+        alternative: NodeId,
+    ) -> Option<i32> {
         let program = self.program;
         let NodeKind::Choice(c) = &program.node(choice).kind else {
             unreachable!("a choice")
@@ -194,9 +205,17 @@ impl Emitter<'_> {
 
     /// V8 `ChoiceNode::EmitFixedLengthLoop` with `DrainMode::kFull`: returns the trace for
     /// the out-of-line code.
-    fn emit_fixed_length_loop(&mut self, id: NodeId, trace: &Trace, alt_gens: &mut [AltGen],
-        preload: &mut Preload, special_loop: SpecialLoop, step_label: Label,
-        backtrack_trace: Trace, text_length: i32) -> Result<Trace, TooBig> {
+    fn emit_fixed_length_loop(
+        &mut self,
+        id: NodeId,
+        trace: &Trace,
+        alt_gens: &mut [AltGen],
+        preload: &mut Preload,
+        special_loop: SpecialLoop,
+        step_label: Label,
+        backtrack_trace: Trace,
+        text_length: i32,
+    ) -> Result<Trace, TooBig> {
         let program = self.program;
         let NodeKind::Choice(c) = &program.node(id).kind else {
             unreachable!("a choice")
@@ -265,8 +284,15 @@ impl Emitter<'_> {
                 mask,
             } => {
                 let cont = self.masm.new_label();
-                self.masm.skip_until_char_and(max_lookahead as i32, 1, value, mask, last,
-                    Some(cont), Some(cont));
+                self.masm.skip_until_char_and(
+                    max_lookahead as i32,
+                    1,
+                    value,
+                    mask,
+                    last,
+                    Some(cont),
+                    Some(cont),
+                );
                 self.masm.bind(cont);
             }
             SkipPlan::BitInTable {
@@ -276,8 +302,14 @@ impl Emitter<'_> {
                 ..
             } => {
                 let cont = self.masm.new_label();
-                self.masm.skip_until_bit_in_table(max_lookahead as i32, &table, skip as i32,
-                    last, Some(cont), Some(cont));
+                self.masm.skip_until_bit_in_table(
+                    max_lookahead as i32,
+                    &table,
+                    skip as i32,
+                    last,
+                    Some(cont),
+                    Some(cont),
+                );
                 self.masm.bind(cont);
             }
         }
@@ -312,8 +344,14 @@ impl Emitter<'_> {
     }
 
     /// V8 `ChoiceNode::EmitChoices` (no `TryEmitMaskedValueDispatch`, no parked grant).
-    fn emit_choices(&mut self, id: NodeId, alt_gens: &mut [AltGen], first_choice: usize,
-        trace: &Trace, preload: &mut Preload) -> EmitResult {
+    fn emit_choices(
+        &mut self,
+        id: NodeId,
+        alt_gens: &mut [AltGen],
+        first_choice: usize,
+        trace: &Trace,
+        preload: &mut Preload,
+    ) -> EmitResult {
         let program = self.program;
         let NodeKind::Choice(c) = &program.node(id).kind else {
             unreachable!("a choice")
@@ -321,10 +359,9 @@ impl Emitter<'_> {
         self.set_up_preload(id, trace, preload);
         let choice_count = c.alternatives.len();
         let new_flush_budget = trace.flush_budget / choice_count as i32;
-        for i in first_choice..choice_count {
+        for (i, &alternative) in c.alternatives.iter().enumerate().skip(first_choice) {
             let is_last = i == choice_count - 1;
             let fall_through_on_failure = !is_last;
-            let alternative = c.alternatives[i];
             let alt_gen = &mut alt_gens[i];
             alt_gen.quick_check_details = QuickCheckDetails::new(preload.characters);
             let mut new_trace = trace.clone();
@@ -349,9 +386,16 @@ impl Emitter<'_> {
             let mut generate_full_check_inline = false;
             // V8 --regexp-optimization and --regexp-quick-check (both on).
             let quick_check = c.try_to_emit_quick_check_for_alternative(i == 0)
-                && self.emit_quick_check(alternative.node, trace, &new_trace,
-                    preload.has_checked_bounds, possible_success, &mut details,
-                    fall_through_on_failure, id);
+                && self.emit_quick_check(
+                    alternative.node,
+                    trace,
+                    &new_trace,
+                    preload.has_checked_bounds,
+                    possible_success,
+                    &mut details,
+                    fall_through_on_failure,
+                    id,
+                );
             alt_gens[i].quick_check_details = details;
             if quick_check {
                 preload.is_current = true;
@@ -394,9 +438,15 @@ impl Emitter<'_> {
     }
 
     /// V8 `ChoiceNode::EmitOutOfLineContinuation` (no parked grant).
-    fn emit_out_of_line_continuation(&mut self, id: NodeId, trace: &mut Trace,
-        alternative: GuardedAlternative, alt_gen: &AltGen, preload_characters: usize,
-        next_expects_preload: bool) -> EmitResult {
+    fn emit_out_of_line_continuation(
+        &mut self,
+        id: NodeId,
+        trace: &mut Trace,
+        alternative: GuardedAlternative,
+        alt_gen: &AltGen,
+        preload_characters: usize,
+        next_expects_preload: bool,
+    ) -> EmitResult {
         if !self.masm.is_linked(alt_gen.possible_success) {
             return Ok(());
         }
@@ -424,25 +474,42 @@ impl Emitter<'_> {
         if next_expects_preload {
             self.masm.bind(reload_current_char);
             // The quick check that came here did the checked load: no bounds check.
-            self.masm.load_current_character(trace.cp_offset, None, false,
-                preload_characters as u32, None);
+            self.masm.load_current_character(
+                trace.cp_offset,
+                None,
+                false,
+                preload_characters as u32,
+                None,
+            );
             self.masm.go_to(Some(alt_gen.after));
         }
         Ok(())
     }
 
     /// V8 `Node::EmitQuickCheck`: true if it emitted a quick check for `node`.
-    fn emit_quick_check(&mut self, node: NodeId, bounds_check_trace: &Trace, trace: &Trace,
-        preload_has_checked_bounds: bool, on_possible_success: Label,
-        details: &mut QuickCheckDetails, fall_through_on_failure: bool, predecessor: NodeId)
-        -> bool {
+    fn emit_quick_check(
+        &mut self,
+        node: NodeId,
+        bounds_check_trace: &Trace,
+        trace: &Trace,
+        preload_has_checked_bounds: bool,
+        on_possible_success: Label,
+        details: &mut QuickCheckDetails,
+        fall_through_on_failure: bool,
+        predecessor: NodeId,
+    ) -> bool {
         let program = self.program;
         let one_byte = program.one_byte();
         if details.characters() == 0 {
             return false;
         }
-        program.quick_check_details(node, details, 0, trace.at_start == TriBool::False,
-            RECURSION_BUDGET);
+        program.quick_check_details(
+            node,
+            details,
+            0,
+            trace.at_start == TriBool::False,
+            RECURSION_BUDGET,
+        );
         if details.cannot_match() || !details.rationalize(one_byte) {
             return false;
         }
@@ -455,14 +522,20 @@ impl Emitter<'_> {
             debug_assert_eq!(trace.cp_offset, bounds_check_trace.cp_offset);
             // The bounds check uses what every alternative eats: if it fails, none can
             // match, so it backtracks at once.
-            let eats_at_least = program
-                .eats_at_least(predecessor, bounds_check_trace.at_start == TriBool::False);
+            let eats_at_least =
+                program.eats_at_least(predecessor, bounds_check_trace.at_start == TriBool::False);
             debug_assert!(eats_at_least as usize >= characters);
             let cp_offset = trace.cp_offset;
-            let bounds_check_offset =
-                self.masm.calculate_bounds_check_offset(cp_offset, eats_at_least);
-            self.masm.load_current_character(cp_offset, bounds_check_trace.backtrack,
-                !preload_has_checked_bounds, characters as u32, Some(bounds_check_offset));
+            let bounds_check_offset = self
+                .masm
+                .calculate_bounds_check_offset(cp_offset, eats_at_least);
+            self.masm.load_current_character(
+                cp_offset,
+                bounds_check_trace.backtrack,
+                !preload_has_checked_bounds,
+                characters as u32,
+                Some(bounds_check_offset),
+            );
         }
 
         // One character, not exact: a membership table may do better than the mask.
@@ -472,7 +545,8 @@ impl Emitter<'_> {
                 // The table proved membership, not the mask equation: publish no mask.
                 details.forget_first_mask();
                 if fall_through_on_failure {
-                    self.masm.check_bit_in_table(&table, Some(on_possible_success));
+                    self.masm
+                        .check_bit_in_table(&table, Some(on_possible_success));
                 } else {
                     let matched = self.masm.new_label();
                     self.masm.check_bit_in_table(&table, Some(matched));
@@ -518,8 +592,12 @@ impl Emitter<'_> {
 
     /// V8 `TryBuildFirstCharacterTable`: a table of the first characters, if it is more
     /// selective than the mask.
-    fn try_build_first_character_table(&self, node: NodeId, mask: u32, not_at_start: bool)
-        -> Option<[u8; TABLE_SIZE]> {
+    fn try_build_first_character_table(
+        &self,
+        node: NodeId,
+        mask: u32,
+        not_at_start: bool,
+    ) -> Option<[u8; TABLE_SIZE]> {
         let program = self.program;
         if program.eats_at_least(node, not_at_start) < 1 {
             return None;

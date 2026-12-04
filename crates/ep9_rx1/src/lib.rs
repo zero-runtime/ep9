@@ -98,12 +98,12 @@ pub use ast::{
     ClassSetOperand, ClassSetOperation, ClassString, ClassStrings, Group, INFINITY, Lookaround,
     LookaroundType, Property, Quantifier, QuantifierType, StandardSet, Tree,
 };
+pub use bytecode::{BytecodeGenerator, Code};
 pub use charset::{
     CharacterRange, MAX_CODE_POINT, add_case_equivalents, add_class_escape,
     add_unicode_case_equivalents, canonicalize, clamp_to_one_byte, contains, intersect, intersects,
     is_canonical, negate, subtract,
 };
-pub use bytecode::{BytecodeGenerator, Code};
 pub use compiler::{AssembleOptions, CompileOptions, Program, compile};
 pub use error::{Error, ParseError};
 pub use flags::Flags;

@@ -300,7 +300,10 @@ impl MacroAssembler for BytecodeGenerator {
     }
 
     fn advance_register(&mut self, register: u32, by: i32) {
-        self.emit(Bytecode::AdvanceRegister, &[Self::reg(register), Self::val(by)]);
+        self.emit(
+            Bytecode::AdvanceRegister,
+            &[Self::reg(register), Self::val(by)],
+        );
     }
 
     fn backtrack(&mut self) {
@@ -312,7 +315,10 @@ impl MacroAssembler for BytecodeGenerator {
         if c > 0xffff {
             self.emit(Bytecode::Check4Chars, &[Self::val(c), Arg::Jump(on_equal)]);
         } else {
-            self.emit(Bytecode::CheckCharacter, &[Self::val(c), Arg::Jump(on_equal)]);
+            self.emit(
+                Bytecode::CheckCharacter,
+                &[Self::val(c), Arg::Jump(on_equal)],
+            );
         }
     }
 
@@ -331,11 +337,17 @@ impl MacroAssembler for BytecodeGenerator {
     }
 
     fn check_character_gt(&mut self, limit: u16, on_greater: Target) {
-        self.emit(Bytecode::CheckCharacterGT, &[Self::val(limit), Arg::Jump(on_greater)]);
+        self.emit(
+            Bytecode::CheckCharacterGT,
+            &[Self::val(limit), Arg::Jump(on_greater)],
+        );
     }
 
     fn check_character_lt(&mut self, limit: u16, on_less: Target) {
-        self.emit(Bytecode::CheckCharacterLT, &[Self::val(limit), Arg::Jump(on_less)]);
+        self.emit(
+            Bytecode::CheckCharacterLT,
+            &[Self::val(limit), Arg::Jump(on_less)],
+        );
     }
 
     fn check_fixed_length_loop(&mut self, on_tos_equals_current_position: Target) {
@@ -346,7 +358,10 @@ impl MacroAssembler for BytecodeGenerator {
     }
 
     fn check_at_start(&mut self, cp_offset: i32, on_at_start: Target) {
-        self.emit(Bytecode::CheckAtStart, &[Self::val(cp_offset), Arg::Jump(on_at_start)]);
+        self.emit(
+            Bytecode::CheckAtStart,
+            &[Self::val(cp_offset), Arg::Jump(on_at_start)],
+        );
     }
 
     fn check_not_at_start(&mut self, cp_offset: i32, on_not_at_start: Target) {
@@ -356,8 +371,12 @@ impl MacroAssembler for BytecodeGenerator {
         );
     }
 
-    fn check_not_back_reference(&mut self, start_register: u32, read_backward: bool,
-        on_no_match: Target) {
+    fn check_not_back_reference(
+        &mut self,
+        start_register: u32,
+        read_backward: bool,
+        on_no_match: Target,
+    ) {
         let bc = if read_backward {
             Bytecode::CheckNotBackRefBackward
         } else {
@@ -366,8 +385,13 @@ impl MacroAssembler for BytecodeGenerator {
         self.emit(bc, &[Self::reg(start_register), Arg::Jump(on_no_match)]);
     }
 
-    fn check_not_back_reference_ignore_case(&mut self, start_register: u32,
-        read_backward: bool, unicode: bool, on_no_match: Target) {
+    fn check_not_back_reference_ignore_case(
+        &mut self,
+        start_register: u32,
+        read_backward: bool,
+        unicode: bool,
+        on_no_match: Target,
+    ) {
         let bc = match (read_backward, unicode) {
             (true, true) => Bytecode::CheckNotBackRefNoCaseUnicodeBackward,
             (true, false) => Bytecode::CheckNotBackRefNoCaseBackward,
@@ -379,9 +403,15 @@ impl MacroAssembler for BytecodeGenerator {
 
     fn check_not_character(&mut self, c: u32, on_not_equal: Target) {
         if c > 0xffff {
-            self.emit(Bytecode::CheckNot4Chars, &[Self::val(c), Arg::Jump(on_not_equal)]);
+            self.emit(
+                Bytecode::CheckNot4Chars,
+                &[Self::val(c), Arg::Jump(on_not_equal)],
+            );
         } else {
-            self.emit(Bytecode::CheckNotCharacter, &[Self::val(c), Arg::Jump(on_not_equal)]);
+            self.emit(
+                Bytecode::CheckNotCharacter,
+                &[Self::val(c), Arg::Jump(on_not_equal)],
+            );
         }
     }
 
@@ -399,11 +429,21 @@ impl MacroAssembler for BytecodeGenerator {
         }
     }
 
-    fn check_not_character_after_minus_and(&mut self, c: u16, minus: u16, mask: u16,
-        on_not_equal: Target) {
+    fn check_not_character_after_minus_and(
+        &mut self,
+        c: u16,
+        minus: u16,
+        mask: u16,
+        on_not_equal: Target,
+    ) {
         self.emit(
             Bytecode::CheckNotCharacterAfterMinusAnd,
-            &[Self::val(c), Self::val(minus), Self::val(mask), Arg::Jump(on_not_equal)],
+            &[
+                Self::val(c),
+                Self::val(minus),
+                Self::val(mask),
+                Arg::Jump(on_not_equal),
+            ],
         );
     }
 
@@ -423,22 +463,38 @@ impl MacroAssembler for BytecodeGenerator {
 
     // V8: not in the interpreter (no constant pool for the range array; bytecode for a large
     // class is compact enough).
-    fn check_character_in_range_array(&mut self, _ranges: &[CharacterRange],
-        _on_in_range: Target) -> bool {
+    fn check_character_in_range_array(
+        &mut self,
+        _ranges: &[CharacterRange],
+        _on_in_range: Target,
+    ) -> bool {
         false
     }
 
-    fn check_character_not_in_range_array(&mut self, _ranges: &[CharacterRange],
-        _on_not_in_range: Target) -> bool {
+    fn check_character_not_in_range_array(
+        &mut self,
+        _ranges: &[CharacterRange],
+        _on_not_in_range: Target,
+    ) -> bool {
         false
     }
 
     fn check_bit_in_table(&mut self, table: &[u8; TABLE_SIZE], on_bit_set: Target) {
-        self.emit(Bytecode::CheckBitInTable, &[Arg::Jump(on_bit_set), Arg::Table(table)]);
+        self.emit(
+            Bytecode::CheckBitInTable,
+            &[Arg::Jump(on_bit_set), Arg::Table(table)],
+        );
     }
 
-    fn skip_until_bit_in_table(&mut self, cp_offset: i32, table: &[u8; TABLE_SIZE],
-        advance_by: i32, bounds_check_offset: i32, on_match: Target, on_no_match: Target) {
+    fn skip_until_bit_in_table(
+        &mut self,
+        cp_offset: i32,
+        table: &[u8; TABLE_SIZE],
+        advance_by: i32,
+        bounds_check_offset: i32,
+        on_match: Target,
+        on_no_match: Target,
+    ) {
         self.emit(
             Bytecode::SkipUntilBitInTable,
             &[
@@ -452,8 +508,16 @@ impl MacroAssembler for BytecodeGenerator {
         );
     }
 
-    fn skip_until_char_and(&mut self, cp_offset: i32, advance_by: i32, character: u32,
-        mask: u32, bounds_check_offset: i32, on_match: Target, on_no_match: Target) {
+    fn skip_until_char_and(
+        &mut self,
+        cp_offset: i32,
+        advance_by: i32,
+        character: u32,
+        mask: u32,
+        bounds_check_offset: i32,
+        on_match: Target,
+        on_no_match: Target,
+    ) {
         self.emit(
             Bytecode::SkipUntilCharAnd,
             &[
@@ -469,7 +533,10 @@ impl MacroAssembler for BytecodeGenerator {
     }
 
     fn check_position(&mut self, cp_offset: i32, on_outside_input: Target) {
-        self.emit(Bytecode::CheckPosition, &[Self::val(cp_offset), Arg::Jump(on_outside_input)]);
+        self.emit(
+            Bytecode::CheckPosition,
+            &[Self::val(cp_offset), Arg::Jump(on_outside_input)],
+        );
     }
 
     fn check_special_class_ranges(&mut self, set: StandardCharacterSet, on_no_match: Target) {
@@ -489,7 +556,10 @@ impl MacroAssembler for BytecodeGenerator {
             Some((start, by, end)) if end == self.writer.pc() => {
                 // Fuse the AdvanceCurrentPosition just before into AdvanceCpAndGoto.
                 self.writer.reset_pc(start);
-                self.emit(Bytecode::AdvanceCpAndGoto, &[Self::val(by), Arg::Jump(label)]);
+                self.emit(
+                    Bytecode::AdvanceCpAndGoto,
+                    &[Self::val(by), Arg::Jump(label)],
+                );
                 self.advance_current = None;
             }
             _ => self.emit(Bytecode::GoTo, &[Arg::Jump(label)]),
@@ -511,11 +581,20 @@ impl MacroAssembler for BytecodeGenerator {
     }
 
     fn if_register_eq_pos(&mut self, register: u32, if_eq: Target) {
-        self.emit(Bytecode::IfRegisterEqPos, &[Self::reg(register), Arg::Jump(if_eq)]);
+        self.emit(
+            Bytecode::IfRegisterEqPos,
+            &[Self::reg(register), Arg::Jump(if_eq)],
+        );
     }
 
-    fn load_current_character_impl(&mut self, cp_offset: i32, on_end_of_input: Target,
-        check_bounds: bool, characters: u32, bounds_check_offset: i32) {
+    fn load_current_character_impl(
+        &mut self,
+        cp_offset: i32,
+        on_end_of_input: Target,
+        check_bounds: bool,
+        characters: u32,
+        bounds_check_offset: i32,
+    ) {
         assert!(
             (super::MIN_CP_OFFSET..=super::MAX_CP_OFFSET).contains(&cp_offset),
             "cp_offset {cp_offset}"
@@ -532,7 +611,11 @@ impl MacroAssembler for BytecodeGenerator {
             };
             self.emit(
                 bc,
-                &[Self::val(cp_offset), Self::val(bounds_check_offset), Arg::Jump(on_end_of_input)],
+                &[
+                    Self::val(cp_offset),
+                    Self::val(bounds_check_offset),
+                    Arg::Jump(on_end_of_input),
+                ],
             );
         } else {
             let bc = match characters {
@@ -568,15 +651,24 @@ impl MacroAssembler for BytecodeGenerator {
             StackCheck::No => 0,
             StackCheck::Check => 1,
         };
-        self.emit(Bytecode::PushRegister, &[Self::reg(register), Self::val(flag)]);
+        self.emit(
+            Bytecode::PushRegister,
+            &[Self::reg(register), Self::val(flag)],
+        );
     }
 
     fn read_current_position_from_register(&mut self, register: u32) {
-        self.emit(Bytecode::ReadCurrentPositionFromRegister, &[Self::reg(register)]);
+        self.emit(
+            Bytecode::ReadCurrentPositionFromRegister,
+            &[Self::reg(register)],
+        );
     }
 
     fn read_stack_pointer_from_register(&mut self, register: u32) {
-        self.emit(Bytecode::ReadStackPointerFromRegister, &[Self::reg(register)]);
+        self.emit(
+            Bytecode::ReadStackPointerFromRegister,
+            &[Self::reg(register)],
+        );
     }
 
     fn set_current_position_from_end(&mut self, by: i32) {
@@ -606,6 +698,9 @@ impl MacroAssembler for BytecodeGenerator {
     }
 
     fn write_stack_pointer_to_register(&mut self, register: u32) {
-        self.emit(Bytecode::WriteStackPointerToRegister, &[Self::reg(register)]);
+        self.emit(
+            Bytecode::WriteStackPointerToRegister,
+            &[Self::reg(register)],
+        );
     }
 }

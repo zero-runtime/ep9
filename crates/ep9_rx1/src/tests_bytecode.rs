@@ -93,7 +93,11 @@ fn the_layout_is_v8s() {
         assert_eq!(layout.size % 4, 0, "{}", bc.name());
         for (i, &(_, ty)) in bc.operands().iter().enumerate() {
             let offset = bc.operand_offset(i);
-            assert!(offset >= 1 && offset + ty.size() <= bc.size(), "{}", bc.name());
+            assert!(
+                offset >= 1 && offset + ty.size() <= bc.size(),
+                "{}",
+                bc.name()
+            );
             assert_eq!(offset % ty.alignment(), 0, "{}", bc.name());
         }
     }
@@ -150,8 +154,13 @@ fn the_peephole_pass_fuses_a_scan_loop() {
             let s: Vec<u16> = subject.encode_utf16().collect();
             let a = runner::exec(&plain, &s, RUN_STEPS).expect("ends");
             let b = runner::exec(&fused, &s, RUN_STEPS).expect("ends");
-            assert_eq!(a, b, "{subject:?}: plain\n{}\nfused\n{}", plain.disassemble(),
-                fused.disassemble());
+            assert_eq!(
+                a,
+                b,
+                "{subject:?}: plain\n{}\nfused\n{}",
+                plain.disassemble(),
+                fused.disassemble()
+            );
             let expected = subject.find('x').map(|i| vec![Some((i, i + 1))]);
             assert_eq!(a, expected, "{subject:?}");
         }
@@ -247,7 +256,11 @@ fn every_flag_form_assembles() {
                     for (i, &(_, ty)) in bc.operands().iter().enumerate() {
                         if ty == crate::bytecode::OperandType::JumpTarget {
                             let t = crate::bytecode::operand(code.bytes(), pc, bc, i) as usize;
-                            assert!(starts.contains(&t), "/{pattern}/{f}: {}", code.disassemble());
+                            assert!(
+                                starts.contains(&t),
+                                "/{pattern}/{f}: {}",
+                                code.disassemble()
+                            );
                         }
                     }
                 }
@@ -312,8 +325,7 @@ fn bytecode_matches_the_walker_on_the_test262_pairs() {
                             peephole,
                             ..AssembleOptions::default()
                         };
-                        let code = match program.assemble(&FrequencyCollator::default(), options)
-                        {
+                        let code = match program.assemble(&FrequencyCollator::default(), options) {
                             Ok(code) => code,
                             Err(e) => {
                                 report.push(format!(

@@ -166,8 +166,13 @@ impl Sequences {
     }
 
     /// V8 `IfArgumentEqualsValueAtOffset`.
-    fn if_argument_equals_value_at_offset(&mut self, node: usize, this_op: OpInfo,
-        other_index: usize, other_op: OpInfo) {
+    fn if_argument_equals_value_at_offset(
+        &mut self,
+        node: usize,
+        this_op: OpInfo,
+        other_index: usize,
+        other_op: OpInfo,
+    ) {
         debug_assert_eq!(this_op.ty.size(), other_op.ty.size());
         let ref_node = self.node_by_index(node, other_index);
         let offset = self.nodes[node].start_offset + this_op.offset;
@@ -224,13 +229,32 @@ impl Sequences {
             let n = s.followed_by(n, B::AdvanceCpAndGoto);
             s.if_argument_equals_offset(n, op(B::AdvanceCpAndGoto, "on_goto"), 0);
             s.replace_with(n, t);
-            s.map_argument(n, op(t, "cp_offset"), 0, op(B::LoadCurrentCharacter, "cp_offset"));
+            s.map_argument(
+                n,
+                op(t, "cp_offset"),
+                0,
+                op(B::LoadCurrentCharacter, "cp_offset"),
+            );
             s.map_argument(n, op(t, "advance_by"), 2, op(B::AdvanceCpAndGoto, "by"));
             s.map_argument(n, op(t, "table"), 1, op(B::CheckBitInTable, "table"));
-            s.map_argument(n, op(t, "bounds_check_offset"), 0,
-                op(B::LoadCurrentCharacter, "bounds_check_offset"));
-            s.map_argument(n, op(t, "on_match"), 1, op(B::CheckBitInTable, "on_bit_set"));
-            s.map_argument(n, op(t, "on_no_match"), 0, op(B::LoadCurrentCharacter, "on_failure"));
+            s.map_argument(
+                n,
+                op(t, "bounds_check_offset"),
+                0,
+                op(B::LoadCurrentCharacter, "bounds_check_offset"),
+            );
+            s.map_argument(
+                n,
+                op(t, "on_match"),
+                1,
+                op(B::CheckBitInTable, "on_bit_set"),
+            );
+            s.map_argument(
+                n,
+                op(t, "on_no_match"),
+                0,
+                op(B::LoadCurrentCharacter, "on_failure"),
+            );
         }
 
         {
@@ -240,15 +264,38 @@ impl Sequences {
             let n = s.followed_by(n, B::AdvanceCpAndGoto);
             s.if_argument_equals_offset(n, op(B::AdvanceCpAndGoto, "on_goto"), 0);
             s.replace_with(n, t);
-            s.map_argument(n, op(t, "cp_offset"), 0, op(B::LoadCurrentCharacter, "cp_offset"));
+            s.map_argument(
+                n,
+                op(t, "cp_offset"),
+                0,
+                op(B::LoadCurrentCharacter, "cp_offset"),
+            );
             s.map_argument(n, op(t, "advance_by"), 2, op(B::AdvanceCpAndGoto, "by"));
-            s.map_argument(n, op(t, "character"), 1,
-                op(B::CheckCharacterAfterAnd, "character"));
+            s.map_argument(
+                n,
+                op(t, "character"),
+                1,
+                op(B::CheckCharacterAfterAnd, "character"),
+            );
             s.map_argument(n, op(t, "mask"), 1, op(B::CheckCharacterAfterAnd, "mask"));
-            s.map_argument(n, op(t, "bounds_check_offset"), 0,
-                op(B::LoadCurrentCharacter, "bounds_check_offset"));
-            s.map_argument(n, op(t, "on_match"), 1, op(B::CheckCharacterAfterAnd, "on_equal"));
-            s.map_argument(n, op(t, "on_no_match"), 0, op(B::LoadCurrentCharacter, "on_failure"));
+            s.map_argument(
+                n,
+                op(t, "bounds_check_offset"),
+                0,
+                op(B::LoadCurrentCharacter, "bounds_check_offset"),
+            );
+            s.map_argument(
+                n,
+                op(t, "on_match"),
+                1,
+                op(B::CheckCharacterAfterAnd, "on_equal"),
+            );
+            s.map_argument(
+                n,
+                op(t, "on_no_match"),
+                0,
+                op(B::LoadCurrentCharacter, "on_failure"),
+            );
         }
 
         {
@@ -258,13 +305,27 @@ impl Sequences {
             let n = s.followed_by(n, B::AdvanceCpAndGoto);
             s.if_argument_equals_offset(n, op(B::AdvanceCpAndGoto, "on_goto"), 0);
             s.replace_with(n, t);
-            s.map_argument(n, op(t, "cp_offset"), 0, op(B::LoadCurrentCharacter, "cp_offset"));
+            s.map_argument(
+                n,
+                op(t, "cp_offset"),
+                0,
+                op(B::LoadCurrentCharacter, "cp_offset"),
+            );
             s.map_argument(n, op(t, "advance_by"), 2, op(B::AdvanceCpAndGoto, "by"));
             s.map_argument(n, op(t, "character"), 1, op(B::CheckCharacter, "character"));
-            s.map_argument(n, op(t, "bounds_check_offset"), 0,
-                op(B::LoadCurrentCharacter, "bounds_check_offset"));
+            s.map_argument(
+                n,
+                op(t, "bounds_check_offset"),
+                0,
+                op(B::LoadCurrentCharacter, "bounds_check_offset"),
+            );
             s.map_argument(n, op(t, "on_match"), 1, op(B::CheckCharacter, "on_equal"));
-            s.map_argument(n, op(t, "on_no_match"), 0, op(B::LoadCurrentCharacter, "on_failure"));
+            s.map_argument(
+                n,
+                op(t, "on_no_match"),
+                0,
+                op(B::LoadCurrentCharacter, "on_failure"),
+            );
         }
 
         {
@@ -272,19 +333,37 @@ impl Sequences {
             let n = s.followed_by(root, B::LoadCurrentCharacter);
             let n = s.followed_by(n, B::CheckCharacter);
             let n = s.followed_by(n, B::CheckCharacter);
-            s.if_argument_equals_value_at_offset(n, op(B::CheckCharacter, "on_equal"), 1,
-                op(B::CheckCharacter, "on_equal"));
+            s.if_argument_equals_value_at_offset(
+                n,
+                op(B::CheckCharacter, "on_equal"),
+                1,
+                op(B::CheckCharacter, "on_equal"),
+            );
             let n = s.followed_by(n, B::AdvanceCpAndGoto);
             s.if_argument_equals_offset(n, op(B::AdvanceCpAndGoto, "on_goto"), 0);
             s.replace_with(n, t);
-            s.map_argument(n, op(t, "cp_offset"), 0, op(B::LoadCurrentCharacter, "cp_offset"));
+            s.map_argument(
+                n,
+                op(t, "cp_offset"),
+                0,
+                op(B::LoadCurrentCharacter, "cp_offset"),
+            );
             s.map_argument(n, op(t, "advance_by"), 3, op(B::AdvanceCpAndGoto, "by"));
             s.map_argument(n, op(t, "char1"), 1, op(B::CheckCharacter, "character"));
             s.map_argument(n, op(t, "char2"), 2, op(B::CheckCharacter, "character"));
-            s.map_argument(n, op(t, "bounds_check_offset"), 0,
-                op(B::LoadCurrentCharacter, "bounds_check_offset"));
+            s.map_argument(
+                n,
+                op(t, "bounds_check_offset"),
+                0,
+                op(B::LoadCurrentCharacter, "bounds_check_offset"),
+            );
             s.map_argument(n, op(t, "on_match"), 1, op(B::CheckCharacter, "on_equal"));
-            s.map_argument(n, op(t, "on_no_match"), 0, op(B::LoadCurrentCharacter, "on_failure"));
+            s.map_argument(
+                n,
+                op(t, "on_no_match"),
+                0,
+                op(B::LoadCurrentCharacter, "on_failure"),
+            );
         }
 
         {
@@ -298,19 +377,42 @@ impl Sequences {
             s.if_argument_equals_offset(n, op(B::CheckBitInTable, "on_bit_set"), 52);
             let n = s.followed_by(n, B::GoTo);
             // GoTo goes where CheckCharacterGT goes (after the sequence).
-            s.if_argument_equals_value_at_offset(n, op(B::GoTo, "label"), 1,
-                op(B::CheckCharacterGT, "on_greater"));
+            s.if_argument_equals_value_at_offset(
+                n,
+                op(B::GoTo, "label"),
+                1,
+                op(B::CheckCharacterGT, "on_greater"),
+            );
             let n = s.followed_by(n, B::AdvanceCpAndGoto);
             s.if_argument_equals_offset(n, op(B::AdvanceCpAndGoto, "on_goto"), 0);
             s.replace_with(n, t);
-            s.map_argument(n, op(t, "cp_offset"), 0, op(B::LoadCurrentCharacter, "cp_offset"));
+            s.map_argument(
+                n,
+                op(t, "cp_offset"),
+                0,
+                op(B::LoadCurrentCharacter, "cp_offset"),
+            );
             s.map_argument(n, op(t, "advance_by"), 4, op(B::AdvanceCpAndGoto, "by"));
             s.map_argument(n, op(t, "character"), 1, op(B::CheckCharacterGT, "limit"));
             s.map_argument(n, op(t, "table"), 2, op(B::CheckBitInTable, "table"));
-            s.map_argument(n, op(t, "bounds_check_offset"), 0,
-                op(B::LoadCurrentCharacter, "bounds_check_offset"));
-            s.map_argument(n, op(t, "on_match"), 1, op(B::CheckCharacterGT, "on_greater"));
-            s.map_argument(n, op(t, "on_no_match"), 0, op(B::LoadCurrentCharacter, "on_failure"));
+            s.map_argument(
+                n,
+                op(t, "bounds_check_offset"),
+                0,
+                op(B::LoadCurrentCharacter, "bounds_check_offset"),
+            );
+            s.map_argument(
+                n,
+                op(t, "on_match"),
+                1,
+                op(B::CheckCharacterGT, "on_greater"),
+            );
+            s.map_argument(
+                n,
+                op(t, "on_no_match"),
+                0,
+                op(B::LoadCurrentCharacter, "on_failure"),
+            );
         }
 
         {
@@ -326,19 +428,43 @@ impl Sequences {
             // The target is AdvanceCpAndGoto.
             s.if_argument_equals_offset(n, op(B::AndCheckNot4Chars, "on_not_equal"), 0x1c);
             s.replace_with(n, t);
-            s.map_argument(n, op(t, "cp_offset"), 0, op(B::Load4CurrentChars, "cp_offset"));
+            s.map_argument(
+                n,
+                op(t, "cp_offset"),
+                0,
+                op(B::Load4CurrentChars, "cp_offset"),
+            );
             s.map_argument(n, op(t, "advance_by"), 2, op(B::AdvanceCpAndGoto, "by"));
-            s.map_argument(n, op(t, "both_chars"), 1, op(B::AndCheck4Chars, "characters"));
+            s.map_argument(
+                n,
+                op(t, "both_chars"),
+                1,
+                op(B::AndCheck4Chars, "characters"),
+            );
             s.map_argument(n, op(t, "both_mask"), 1, op(B::AndCheck4Chars, "mask"));
-            s.map_argument(n, op(t, "max_offset"), 0,
-                op(B::Load4CurrentChars, "bounds_check_offset"));
+            s.map_argument(
+                n,
+                op(t, "max_offset"),
+                0,
+                op(B::Load4CurrentChars, "bounds_check_offset"),
+            );
             s.map_argument(n, op(t, "chars1"), 3, op(B::AndCheck4Chars, "characters"));
             s.map_argument(n, op(t, "mask1"), 3, op(B::AndCheck4Chars, "mask"));
-            s.map_argument(n, op(t, "chars2"), 4, op(B::AndCheckNot4Chars, "characters"));
+            s.map_argument(
+                n,
+                op(t, "chars2"),
+                4,
+                op(B::AndCheckNot4Chars, "characters"),
+            );
             s.map_argument(n, op(t, "mask2"), 4, op(B::AndCheckNot4Chars, "mask"));
             s.map_argument(n, op(t, "on_match1"), 3, op(B::AndCheck4Chars, "on_equal"));
             s.emit_offset_after_sequence(n, op(t, "on_match2"));
-            s.map_argument(n, op(t, "on_failure"), 0, op(B::Load4CurrentChars, "on_failure"));
+            s.map_argument(
+                n,
+                op(t, "on_failure"),
+                0,
+                op(B::Load4CurrentChars, "on_failure"),
+            );
         }
 
         // SkipUntilOneOfMasked3 replaces, at these offsets:
@@ -369,29 +495,94 @@ impl Sequences {
             let n = s.followed_by(n, B::AndCheckNot4Chars);
             s.if_argument_equals_offset(n, op(B::AndCheckNot4Chars, "on_not_equal"), BC3);
             s.replace_with(n, t);
-            s.map_argument(n, op(t, "bc0_cp_offset"), 0,
-                op(B::SkipUntilBitInTable, "cp_offset"));
-            s.map_argument(n, op(t, "bc0_advance_by"), 0,
-                op(B::SkipUntilBitInTable, "advance_by"));
-            s.map_argument(n, op(t, "bc0_table"), 0, op(B::SkipUntilBitInTable, "table"));
-            s.map_argument(n, op(t, "bc1_bounds_check_offset"), 1,
-                op(B::Load4CurrentChars, "bounds_check_offset"));
-            s.map_argument(n, op(t, "bc1_on_failure"), 1, op(B::Load4CurrentChars, "on_failure"));
-            s.map_argument(n, op(t, "bc1_cp_offset"), 1, op(B::Load4CurrentChars, "cp_offset"));
-            s.map_argument(n, op(t, "bc2_characters"), 2, op(B::AndCheck4Chars, "characters"));
+            s.map_argument(
+                n,
+                op(t, "bc0_cp_offset"),
+                0,
+                op(B::SkipUntilBitInTable, "cp_offset"),
+            );
+            s.map_argument(
+                n,
+                op(t, "bc0_advance_by"),
+                0,
+                op(B::SkipUntilBitInTable, "advance_by"),
+            );
+            s.map_argument(
+                n,
+                op(t, "bc0_table"),
+                0,
+                op(B::SkipUntilBitInTable, "table"),
+            );
+            s.map_argument(
+                n,
+                op(t, "bc1_bounds_check_offset"),
+                1,
+                op(B::Load4CurrentChars, "bounds_check_offset"),
+            );
+            s.map_argument(
+                n,
+                op(t, "bc1_on_failure"),
+                1,
+                op(B::Load4CurrentChars, "on_failure"),
+            );
+            s.map_argument(
+                n,
+                op(t, "bc1_cp_offset"),
+                1,
+                op(B::Load4CurrentChars, "cp_offset"),
+            );
+            s.map_argument(
+                n,
+                op(t, "bc2_characters"),
+                2,
+                op(B::AndCheck4Chars, "characters"),
+            );
             s.map_argument(n, op(t, "bc2_mask"), 2, op(B::AndCheck4Chars, "mask"));
             s.map_argument(n, op(t, "bc3_by"), 3, op(B::AdvanceCpAndGoto, "by"));
-            s.map_argument(n, op(t, "bc4_bounds_check_offset"), 4,
-                op(B::Load4CurrentChars, "bounds_check_offset"));
-            s.map_argument(n, op(t, "bc4_cp_offset"), 4, op(B::Load4CurrentChars, "cp_offset"));
-            s.map_argument(n, op(t, "bc5_characters"), 5, op(B::AndCheck4Chars, "characters"));
+            s.map_argument(
+                n,
+                op(t, "bc4_bounds_check_offset"),
+                4,
+                op(B::Load4CurrentChars, "bounds_check_offset"),
+            );
+            s.map_argument(
+                n,
+                op(t, "bc4_cp_offset"),
+                4,
+                op(B::Load4CurrentChars, "cp_offset"),
+            );
+            s.map_argument(
+                n,
+                op(t, "bc5_characters"),
+                5,
+                op(B::AndCheck4Chars, "characters"),
+            );
             s.map_argument(n, op(t, "bc5_mask"), 5, op(B::AndCheck4Chars, "mask"));
-            s.map_argument(n, op(t, "bc5_on_equal"), 5, op(B::AndCheck4Chars, "on_equal"));
-            s.map_argument(n, op(t, "bc6_characters"), 6, op(B::AndCheck4Chars, "characters"));
+            s.map_argument(
+                n,
+                op(t, "bc5_on_equal"),
+                5,
+                op(B::AndCheck4Chars, "on_equal"),
+            );
+            s.map_argument(
+                n,
+                op(t, "bc6_characters"),
+                6,
+                op(B::AndCheck4Chars, "characters"),
+            );
             s.map_argument(n, op(t, "bc6_mask"), 6, op(B::AndCheck4Chars, "mask"));
-            s.map_argument(n, op(t, "bc6_on_equal"), 6, op(B::AndCheck4Chars, "on_equal"));
-            s.map_argument(n, op(t, "bc7_characters"), 7,
-                op(B::AndCheckNot4Chars, "characters"));
+            s.map_argument(
+                n,
+                op(t, "bc6_on_equal"),
+                6,
+                op(B::AndCheck4Chars, "on_equal"),
+            );
+            s.map_argument(
+                n,
+                op(t, "bc7_characters"),
+                7,
+                op(B::AndCheckNot4Chars, "characters"),
+            );
             s.map_argument(n, op(t, "bc7_mask"), 7, op(B::AndCheckNot4Chars, "mask"));
             s.emit_offset_after_sequence(n, op(t, "fallthrough_jump_target"));
         }
@@ -545,7 +736,8 @@ impl<'a> Peephole<'a> {
                 Mapping::OffsetAfterSequence { to } => {
                     after_sequence_offsets.push(optimized_start_pc + to.offset);
                     // A place holder until the place is known.
-                    self.dst.put(optimized_start_pc + to.offset, OperandType::JumpTarget, 0);
+                    self.dst
+                        .put(optimized_start_pc + to.offset, OperandType::JumpTarget, 0);
                 }
             }
         }

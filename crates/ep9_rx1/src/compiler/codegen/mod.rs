@@ -56,9 +56,7 @@ use crate::macro_assembler::{
 };
 
 use super::boyer_moore::{BoyerMooreLookahead, FrequencyCollator};
-use super::node::{
-    Action, AssertionKind, End, NodeId, NodeKind, TextElementKind, TextNode,
-};
+use super::node::{Action, AssertionKind, End, NodeId, NodeKind, TextElementKind, TextNode};
 use super::quick_check::QuickCheckDetails;
 use super::{MAX_LOOKAHEAD_FOR_BOYER_MOORE, Program, RECURSION_BUDGET};
 
@@ -267,11 +265,11 @@ struct NodeState {
 /// V8 `TextNode::TextEmitPassType`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TextPass {
-    NonLatin1Match,
-    SimpleCharacterMatch,
-    NonLetterCharacterMatch,
-    CaseCharacterMatch,
-    CharacterClassMatch,
+    NonLatin1,
+    SimpleCharacter,
+    NonLetterCharacter,
+    CaseCharacter,
+    CharacterClass,
 }
 
 /// V8 `AssertionNode::IfPrevious`.
@@ -295,8 +293,11 @@ pub(crate) struct Emitter<'a> {
 }
 
 impl<'a> Emitter<'a> {
-    pub(crate) fn new(program: &'a Program, masm: &'a mut dyn MacroAssembler,
-        frequencies: &'a FrequencyCollator) -> Emitter<'a> {
+    pub(crate) fn new(
+        program: &'a Program,
+        masm: &'a mut dyn MacroAssembler,
+        frequencies: &'a FrequencyCollator,
+    ) -> Emitter<'a> {
         debug_assert_eq!(masm.one_byte(), program.one_byte());
         let states = program
             .nodes()
@@ -408,7 +409,8 @@ impl<'a> Emitter<'a> {
             return Ok(Limit::Continue);
         }
         if trace.is_trivial() {
-            if self.label_is_bound(id) || self.states[id.index()].on_work_list
+            if self.label_is_bound(id)
+                || self.states[id.index()].on_work_list
                 || !self.keep_recursing()
             {
                 // A generic copy exists or is queued: jump there.
@@ -514,8 +516,11 @@ impl<'a> Emitter<'a> {
     }
 
     /// V8 `Trace::PerformDeferredActions`: the registers to pop and to clear on undo.
-    fn perform_deferred_actions(&mut self, trace: &Trace, affected: &BTreeSet<u32>)
-        -> (BTreeSet<u32>, BTreeSet<u32>) {
+    fn perform_deferred_actions(
+        &mut self,
+        trace: &Trace,
+        affected: &BTreeSet<u32>,
+    ) -> (BTreeSet<u32>, BTreeSet<u32>) {
         let mut to_pop = BTreeSet::new();
         let mut to_clear = BTreeSet::new();
         // A push checks the stack limit now and then.
@@ -540,7 +545,8 @@ impl<'a> Emitter<'a> {
             }
             // The last action (or the sum of the increments).
             if let Some(store) = info.store_position {
-                self.masm.write_current_position_to_register(register, store);
+                self.masm
+                    .write_current_position_to_register(register, store);
             } else if info.clear {
                 self.masm.clear_registers(register, register);
             } else if info.absolute {
@@ -662,8 +668,10 @@ impl<'a> Emitter<'a> {
             self.masm.bind(l);
         }
         // Drop the backtrack stack of the body and restore the position.
-        self.masm.read_current_position_from_register(position_register);
-        self.masm.read_stack_pointer_from_register(stack_pointer_register);
+        self.masm
+            .read_current_position_from_register(position_register);
+        self.masm
+            .read_stack_pointer_from_register(stack_pointer_register);
         if clear_capture_count > 0 {
             // The body's captures, set while it matched.
             self.masm.clear_registers(
@@ -768,7 +776,8 @@ impl<'a> Emitter<'a> {
                             );
                         }
                         // An empty match fails here.
-                        self.masm.if_register_eq_pos(start_register, trace.backtrack);
+                        self.masm
+                            .if_register_eq_pos(start_register, trace.backtrack);
                         self.masm.bind(skip_empty_check);
                         self.emit(on_success, trace)
                     }
@@ -783,8 +792,10 @@ impl<'a> Emitter<'a> {
                 if !trace.is_trivial() {
                     return self.flush(trace, id, FlushMode::Success);
                 }
-                self.masm.read_current_position_from_register(position_register);
-                self.masm.read_stack_pointer_from_register(stack_pointer_register);
+                self.masm
+                    .read_current_position_from_register(position_register);
+                self.masm
+                    .read_stack_pointer_from_register(stack_pointer_register);
                 if clear_register_count == 0 {
                     return self.emit(on_success, trace);
                 }
@@ -989,8 +1000,12 @@ impl<'a> Emitter<'a> {
     }
 
     /// V8 `AssertionNode::BacktrackIfPrevious`.
-    fn backtrack_if_previous(&mut self, on_success: NodeId, trace: &Trace,
-        backtrack_if_previous: IfPrevious) -> EmitResult {
+    fn backtrack_if_previous(
+        &mut self,
+        on_success: NodeId,
+        trace: &Trace,
+        backtrack_if_previous: IfPrevious,
+    ) -> EmitResult {
         let mut new_trace = trace.clone();
         new_trace.invalidate_current_character();
         let fall_through = self.masm.new_label();
@@ -1014,7 +1029,11 @@ impl<'a> Emitter<'a> {
             1,
             None,
         );
-        self.emit_word_check(word, non_word, backtrack_if_previous == IfPrevious::IsNonWord);
+        self.emit_word_check(
+            word,
+            non_word,
+            backtrack_if_previous == IfPrevious::IsNonWord,
+        );
         self.masm.bind(fall_through);
         self.emit(on_success, &mut new_trace)
     }
@@ -1043,8 +1062,15 @@ impl<'a> Emitter<'a> {
         }
         if program.one_byte() {
             let mut dummy = 0;
-            self.text_emit_pass(t, node.flags, TextPass::NonLatin1Match, false, trace, false,
-                &mut dummy);
+            self.text_emit_pass(
+                t,
+                node.flags,
+                TextPass::NonLatin1,
+                false,
+                trace,
+                false,
+                &mut dummy,
+            );
         }
         let mut first_elt_done = false;
         let mut bound_checked_to = trace.cp_offset - CP_OFFSET_SLACK + trace.bound_checked_up_to;
@@ -1055,16 +1081,44 @@ impl<'a> Emitter<'a> {
                 continue;
             }
             if node.flags.ignore_case() {
-                self.text_emit_pass(t, node.flags, TextPass::NonLetterCharacterMatch,
-                    is_preloaded_pass, trace, first_elt_done, &mut bound_checked_to);
-                self.text_emit_pass(t, node.flags, TextPass::CaseCharacterMatch,
-                    is_preloaded_pass, trace, first_elt_done, &mut bound_checked_to);
+                self.text_emit_pass(
+                    t,
+                    node.flags,
+                    TextPass::NonLetterCharacter,
+                    is_preloaded_pass,
+                    trace,
+                    first_elt_done,
+                    &mut bound_checked_to,
+                );
+                self.text_emit_pass(
+                    t,
+                    node.flags,
+                    TextPass::CaseCharacter,
+                    is_preloaded_pass,
+                    trace,
+                    first_elt_done,
+                    &mut bound_checked_to,
+                );
             } else {
-                self.text_emit_pass(t, node.flags, TextPass::SimpleCharacterMatch,
-                    is_preloaded_pass, trace, first_elt_done, &mut bound_checked_to);
+                self.text_emit_pass(
+                    t,
+                    node.flags,
+                    TextPass::SimpleCharacter,
+                    is_preloaded_pass,
+                    trace,
+                    first_elt_done,
+                    &mut bound_checked_to,
+                );
             }
-            self.text_emit_pass(t, node.flags, TextPass::CharacterClassMatch, is_preloaded_pass,
-                trace, first_elt_done, &mut bound_checked_to);
+            self.text_emit_pass(
+                t,
+                node.flags,
+                TextPass::CharacterClass,
+                is_preloaded_pass,
+                trace,
+                first_elt_done,
+                &mut bound_checked_to,
+            );
             first_elt_done = true;
         }
         let mut successor_trace = trace.clone();
@@ -1084,8 +1138,16 @@ impl<'a> Emitter<'a> {
     }
 
     /// V8 `TextNode::TextEmitPass`.
-    fn text_emit_pass(&mut self, t: &TextNode, flags: Flags, pass: TextPass, preloaded: bool,
-        trace: &Trace, first_element_checked: bool, checked_up_to: &mut i32) {
+    fn text_emit_pass(
+        &mut self,
+        t: &TextNode,
+        flags: Flags,
+        pass: TextPass,
+        preloaded: bool,
+        trace: &Trace,
+        first_element_checked: bool,
+        checked_up_to: &mut i32,
+    ) {
         let program = self.program;
         let one_byte = program.one_byte();
         let backtrack = trace.backtrack;
@@ -1119,7 +1181,7 @@ impl<'a> Emitter<'a> {
                         let needs_bounds_check = *checked_up_to < at || t.read_backward;
                         let mut bounds_checked = false;
                         match pass {
-                            TextPass::NonLatin1Match => {
+                            TextPass::NonLatin1 => {
                                 debug_assert!(one_byte);
                                 let cannot_match = if flags.ignore_case() {
                                     // No case variant in Latin-1.
@@ -1132,19 +1194,36 @@ impl<'a> Emitter<'a> {
                                     return;
                                 }
                             }
-                            TextPass::NonLetterCharacterMatch => {
-                                bounds_checked = self.emit_atom_non_letter(quark, flags, backtrack,
-                                    at, needs_bounds_check, preloaded);
+                            TextPass::NonLetterCharacter => {
+                                bounds_checked = self.emit_atom_non_letter(
+                                    quark,
+                                    flags,
+                                    backtrack,
+                                    at,
+                                    needs_bounds_check,
+                                    preloaded,
+                                );
                             }
-                            TextPass::SimpleCharacterMatch => {
-                                bounds_checked = self.emit_simple_character(quark, backtrack, at,
-                                    needs_bounds_check, preloaded);
+                            TextPass::SimpleCharacter => {
+                                bounds_checked = self.emit_simple_character(
+                                    quark,
+                                    backtrack,
+                                    at,
+                                    needs_bounds_check,
+                                    preloaded,
+                                );
                             }
-                            TextPass::CaseCharacterMatch => {
-                                bounds_checked = self.emit_atom_letter(quark, flags, backtrack, at,
-                                    needs_bounds_check, preloaded);
+                            TextPass::CaseCharacter => {
+                                bounds_checked = self.emit_atom_letter(
+                                    quark,
+                                    flags,
+                                    backtrack,
+                                    at,
+                                    needs_bounds_check,
+                                    preloaded,
+                                );
                             }
-                            TextPass::CharacterClassMatch => {}
+                            TextPass::CharacterClass => {}
                         }
                         if bounds_checked {
                             *checked_up_to = (*checked_up_to).max(at);
@@ -1152,7 +1231,7 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 TextElementKind::Class(cr) => {
-                    if pass != TextPass::CharacterClassMatch {
+                    if pass != TextPass::CharacterClass {
                         continue;
                     }
                     if first_element_checked && i == 0 {
@@ -1164,8 +1243,17 @@ impl<'a> Emitter<'a> {
                     let bounds_check = *checked_up_to < cp_offset || t.read_backward;
                     let known = ((elm.cp_offset as usize) < quick_check.characters())
                         .then(|| quick_check.position(elm.cp_offset as usize));
-                    class::emit_class_ranges(&mut *self.masm, cr, flags, one_byte, backtrack,
-                        cp_offset, bounds_check, preloaded, known);
+                    class::emit_class_ranges(
+                        &mut *self.masm,
+                        cr,
+                        flags,
+                        one_byte,
+                        backtrack,
+                        cp_offset,
+                        bounds_check,
+                        preloaded,
+                        known,
+                    );
                     *checked_up_to = (*checked_up_to).max(cp_offset);
                 }
             }
@@ -1173,8 +1261,14 @@ impl<'a> Emitter<'a> {
     }
 
     /// V8 `TextNode::EmitSimpleCharacter`.
-    fn emit_simple_character(&mut self, c: u16, on_failure: Target, cp_offset: i32,
-        check: bool, preloaded: bool) -> bool {
+    fn emit_simple_character(
+        &mut self,
+        c: u16,
+        on_failure: Target,
+        cp_offset: i32,
+        check: bool,
+        preloaded: bool,
+    ) -> bool {
         let mut bound_checked = false;
         if !preloaded {
             self.masm
@@ -1186,8 +1280,15 @@ impl<'a> Emitter<'a> {
     }
 
     /// V8 `TextNode::EmitAtomNonLetter`: a character with no case variant (`i` only).
-    fn emit_atom_non_letter(&mut self, c: u16, flags: Flags, on_failure: Target,
-        cp_offset: i32, check: bool, preloaded: bool) -> bool {
+    fn emit_atom_non_letter(
+        &mut self,
+        c: u16,
+        flags: Flags,
+        on_failure: Target,
+        cp_offset: i32,
+        check: bool,
+        preloaded: bool,
+    ) -> bool {
         let letters = self.program.case_independent_letters(c, flags);
         if letters.is_empty() {
             // A one-byte subject and no Latin-1 variant: the one-byte pass handled it.
@@ -1202,14 +1303,22 @@ impl<'a> Emitter<'a> {
                     .load_current_character(cp_offset, on_failure, check, 1, None);
                 checked = check;
             }
-            self.masm.check_not_character(u32::from(letters[0]), on_failure);
+            self.masm
+                .check_not_character(u32::from(letters[0]), on_failure);
         }
         checked
     }
 
     /// V8 `TextNode::EmitAtomLetter`: a character with case variants (`i` only).
-    fn emit_atom_letter(&mut self, c: u16, flags: Flags, on_failure: Target, cp_offset: i32,
-        check: bool, preloaded: bool) -> bool {
+    fn emit_atom_letter(
+        &mut self,
+        c: u16,
+        flags: Flags,
+        on_failure: Target,
+        cp_offset: i32,
+        check: bool,
+        preloaded: bool,
+    ) -> bool {
         let letters = self.program.case_independent_letters(c, flags);
         // 0 and 1 variants: earlier passes.
         if letters.len() <= 1 {
@@ -1221,11 +1330,16 @@ impl<'a> Emitter<'a> {
         }
         let ok = self.masm.new_label();
         if letters.len() == 2 {
-            if !short_cut_emit_character_pair(&mut *self.masm, self.program.one_byte(), letters[0],
-                letters[1], on_failure)
-            {
+            if !short_cut_emit_character_pair(
+                &mut *self.masm,
+                self.program.one_byte(),
+                letters[0],
+                letters[1],
+                on_failure,
+            ) {
                 self.masm.check_character(u32::from(letters[0]), Some(ok));
-                self.masm.check_not_character(u32::from(letters[1]), on_failure);
+                self.masm
+                    .check_not_character(u32::from(letters[1]), on_failure);
                 self.masm.bind(ok);
             }
         } else {
@@ -1278,14 +1392,21 @@ impl Program {
     ///
     /// [`Error::TooLarge`] when a position offset does not fit the bytecode (V8
     /// `RegExpTooBig`).
-    pub fn assemble(&self, frequencies: &FrequencyCollator, options: AssembleOptions)
-        -> Result<Code, Error> {
+    pub fn assemble(
+        &self,
+        frequencies: &FrequencyCollator,
+        options: AssembleOptions,
+    ) -> Result<Code, Error> {
         let mut generator = BytecodeGenerator::new(self.one_byte());
         if let Some(by) = options.position_from_end {
             generator.set_current_position_from_end(by);
         }
         self.assemble_into(&mut generator, frequencies)?;
-        Ok(generator.finish(self.register_count(), self.capture_count(), options.peephole))
+        Ok(generator.finish(
+            self.register_count(),
+            self.capture_count(),
+            options.peephole,
+        ))
     }
 
     /// Runs the code generator into any backend (V8 `Compiler::Assemble` up to `GetCode`).
@@ -1293,8 +1414,11 @@ impl Program {
     /// # Errors
     ///
     /// As [`Program::assemble`].
-    pub fn assemble_into(&self, masm: &mut dyn MacroAssembler, frequencies: &FrequencyCollator)
-        -> Result<(), Error> {
+    pub fn assemble_into(
+        &self,
+        masm: &mut dyn MacroAssembler,
+        frequencies: &FrequencyCollator,
+    ) -> Result<(), Error> {
         Emitter::new(self, masm, frequencies)
             .assemble()
             .map_err(|TooBig| Error::TooLarge)
@@ -1303,8 +1427,13 @@ impl Program {
 
 /// V8 `ShortCutEmitCharacterPair`: two case variants that differ in one bit, or by a power of
 /// two, take one masked compare.
-fn short_cut_emit_character_pair(masm: &mut dyn MacroAssembler, one_byte: bool, c1: u16,
-    c2: u16, on_failure: Target) -> bool {
+fn short_cut_emit_character_pair(
+    masm: &mut dyn MacroAssembler,
+    one_byte: bool,
+    c1: u16,
+    c2: u16,
+    on_failure: Target,
+) -> bool {
     let char_mask = if one_byte { 0xff } else { 0xffff };
     let exor = c1 ^ c2;
     debug_assert!(c2 > c1);

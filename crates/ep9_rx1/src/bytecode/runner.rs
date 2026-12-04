@@ -59,8 +59,7 @@ fn check_special_class_ranges(c: u32, set: StandardCharacterSet, one_byte: bool)
 /// `U16_NEXT` with a bound: the code point at `i` and the index after it.
 fn next_code_point(s: &[u16], i: usize) -> (u32, usize) {
     let c = s[i];
-    if (0xd800..=0xdbff).contains(&c) && i + 1 < s.len() && (0xdc00..=0xdfff).contains(&s[i + 1])
-    {
+    if (0xd800..=0xdbff).contains(&c) && i + 1 < s.len() && (0xdc00..=0xdfff).contains(&s[i + 1]) {
         let cp = 0x10000 + ((u32::from(c) - 0xd800) << 10) + (u32::from(s[i + 1]) - 0xdc00);
         (cp, i + 2)
     } else {
@@ -112,7 +111,10 @@ fn back_ref_matches_no_case(a: &[u16], b: &[u16], unicode: bool, one_byte: bool)
 pub(crate) fn exec(code: &Code, subject: &[u16], budget: u64) -> Result<Groups, ()> {
     let one_byte = code.one_byte;
     if one_byte {
-        assert!(subject.iter().all(|&c| c <= 0xff), "a one-byte program needs Latin-1");
+        assert!(
+            subject.iter().all(|&c| c <= 0xff),
+            "a one-byte program needs Latin-1"
+        );
     }
     let bytes = &code.bytes;
     let length = subject.len() as i64;
@@ -161,11 +163,7 @@ pub(crate) fn exec(code: &Code, subject: &[u16], budget: u64) -> Result<Groups, 
                 stack.truncate(sp);
             }
             Bytecode::SetRegister => registers[reg(0)] = op(1),
-            Bytecode::ClearRegisters => {
-                for r in reg(0)..=reg(1) {
-                    registers[r] = -1;
-                }
-            }
+            Bytecode::ClearRegisters => registers[reg(0)..=reg(1)].fill(-1),
             Bytecode::AdvanceRegister => registers[reg(0)] += op(1),
             Bytecode::PopCurrentPosition => current = stack.pop().expect("a position"),
             Bytecode::PushRegister => stack.push(registers[reg(0)]),
@@ -309,7 +307,11 @@ pub(crate) fn exec(code: &Code, subject: &[u16], budget: u64) -> Result<Groups, 
                         }
                     };
                     if equal {
-                        current = if backward { current - len } else { current + len };
+                        current = if backward {
+                            current - len
+                        } else {
+                            current + len
+                        };
                     } else {
                         next = target(1);
                     }
@@ -330,9 +332,7 @@ pub(crate) fn exec(code: &Code, subject: &[u16], budget: u64) -> Result<Groups, 
                     current_char = at(current + cp_offset);
                     let hit = match bc {
                         Bytecode::SkipUntilChar => op(2) as u32 == current_char,
-                        Bytecode::SkipUntilCharAnd => {
-                            op(2) as u32 == current_char & op(3) as u32
-                        }
+                        Bytecode::SkipUntilCharAnd => op(2) as u32 == current_char & op(3) as u32,
                         Bytecode::SkipUntilBitInTable => {
                             check_bit_in_table(current_char, bit_table(bytes, here, bc, 2))
                         }
@@ -422,7 +422,10 @@ pub(crate) fn exec(code: &Code, subject: &[u16], budget: u64) -> Result<Groups, 
                 };
             }
         }
-        assert!((0..=length).contains(&current), "the position {current} left the subject");
+        assert!(
+            (0..=length).contains(&current),
+            "the position {current} left the subject"
+        );
         pc = next;
     }
 }

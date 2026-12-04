@@ -74,8 +74,11 @@ fn compare_standard(ranges: &[CharacterRange]) -> Option<StandardCharacterSet> {
 /// node without `u` or `v` (V8 `MakeCaseIndependent`), on the ranges as the parser made them;
 /// a type found there stays. Otherwise the code generator asks on the ranges it emits
 /// (canonical, and clamped to Latin-1 for a one-byte program).
-fn standard_type(cr: &ClassNode, flags: Flags, emitted: &[CharacterRange])
-    -> Option<StandardCharacterSet> {
+fn standard_type(
+    cr: &ClassNode,
+    flags: Flags,
+    emitted: &[CharacterRange],
+) -> Option<StandardCharacterSet> {
     if cr.negated {
         return None;
     }
@@ -93,9 +96,17 @@ fn standard_type(cr: &ClassNode, flags: Flags, emitted: &[CharacterRange])
 }
 
 /// V8 `EmitClassRanges`.
-pub(super) fn emit_class_ranges(masm: &mut dyn MacroAssembler, cr: &ClassNode, flags: Flags,
-    one_byte: bool, on_failure: Target, cp_offset: i32, check_offset: bool, preloaded: bool,
-    known: Option<QuickCheckPosition>) {
+pub(super) fn emit_class_ranges(
+    masm: &mut dyn MacroAssembler,
+    cr: &ClassNode,
+    flags: Flags,
+    one_byte: bool,
+    on_failure: Target,
+    cp_offset: i32,
+    check_offset: bool,
+    preloaded: bool,
+    known: Option<QuickCheckPosition>,
+) {
     let mut ranges = cr.ranges.clone();
     charset::canonicalize(&mut ranges);
     // Only the code units the subject can hold.
@@ -175,14 +186,30 @@ pub(super) fn emit_class_ranges(masm: &mut dyn MacroAssembler, cr: &ClassNode, f
     } else {
         (on_failure, Some(fall_through))
     };
-    generate_branches(masm, &mut boundaries, 0, end_index, 0, max_char, fall_through, even, odd);
+    generate_branches(
+        masm,
+        &mut boundaries,
+        0,
+        end_index,
+        0,
+        max_char,
+        fall_through,
+        even,
+        odd,
+    );
     masm.bind(fall_through);
 }
 
 /// The masked fold of V8 `EmitClassRanges`: a class of 3 to 8 members that differ in at most
 /// 4 bits, whose span holds no other solution of `(x & mask) == c`, is two checks.
-fn emit_masked_fold(masm: &mut dyn MacroAssembler, cr: &ClassNode, one_byte: bool,
-    ranges: &[CharacterRange], on_failure: Target, known: Option<QuickCheckPosition>) -> bool {
+fn emit_masked_fold(
+    masm: &mut dyn MacroAssembler,
+    cr: &ClassNode,
+    one_byte: bool,
+    ranges: &[CharacterRange],
+    on_failure: Target,
+    known: Option<QuickCheckPosition>,
+) -> bool {
     const MIN_MEMBERS: u32 = 3;
     const MAX_MEMBERS: u32 = 8;
     let lo = ranges[0].from();
@@ -243,8 +270,13 @@ fn emit_masked_fold(masm: &mut dyn MacroAssembler, cr: &ClassNode, one_byte: boo
 }
 
 /// V8 `EmitBoundaryTest`.
-fn emit_boundary_test(masm: &mut dyn MacroAssembler, border: u32, fall_through: Label,
-    above_or_equal: Target, below: Target) {
+fn emit_boundary_test(
+    masm: &mut dyn MacroAssembler,
+    border: u32,
+    fall_through: Label,
+    above_or_equal: Target,
+    below: Target,
+) {
     if below != Some(fall_through) {
         masm.check_character_lt(border as u16, below);
         if above_or_equal != Some(fall_through) {
@@ -256,8 +288,14 @@ fn emit_boundary_test(masm: &mut dyn MacroAssembler, border: u32, fall_through: 
 }
 
 /// V8 `EmitDoubleBoundaryTest`.
-fn emit_double_boundary_test(masm: &mut dyn MacroAssembler, first: u32, last: u32,
-    fall_through: Label, in_range: Target, out_of_range: Target) {
+fn emit_double_boundary_test(
+    masm: &mut dyn MacroAssembler,
+    first: u32,
+    last: u32,
+    fall_through: Label,
+    in_range: Target,
+    out_of_range: Target,
+) {
     if in_range == Some(fall_through) {
         if first == last {
             masm.check_not_character(first, out_of_range);
@@ -277,8 +315,15 @@ fn emit_double_boundary_test(masm: &mut dyn MacroAssembler, first: u32, last: u3
 }
 
 /// V8 `EmitUseLookupTable`: the borders `start_index..=end_index` are on one 128-unit page.
-fn emit_use_lookup_table(masm: &mut dyn MacroAssembler, ranges: &[u32], start_index: usize,
-    end_index: usize, fall_through: Label, even_label: Target, odd_label: Target) {
+fn emit_use_lookup_table(
+    masm: &mut dyn MacroAssembler,
+    ranges: &[u32],
+    start_index: usize,
+    end_index: usize,
+    fall_through: Label,
+    even_label: Target,
+    odd_label: Target,
+) {
     let size = TABLE_SIZE as u32;
     let mut templ = [0u8; TABLE_SIZE];
     let (on_bit_set, on_bit_clear, mut bit) = if even_label == Some(fall_through) {
@@ -312,13 +357,26 @@ fn emit_use_lookup_table(masm: &mut dyn MacroAssembler, ranges: &[u32], start_in
 
 /// V8 `CutOutRange`: one test for the range at `cut_index`, then the range is merged into
 /// its neighbours (the parity of the labels stays).
-fn cut_out_range(masm: &mut dyn MacroAssembler, ranges: &mut [u32], start_index: usize,
-    end_index: usize, cut_index: usize, even_label: Target, odd_label: Target) {
+fn cut_out_range(
+    masm: &mut dyn MacroAssembler,
+    ranges: &mut [u32],
+    start_index: usize,
+    end_index: usize,
+    cut_index: usize,
+    even_label: Target,
+    odd_label: Target,
+) {
     let odd = (cut_index - start_index) & 1 == 1;
     let in_range_label = if odd { odd_label } else { even_label };
     let dummy = masm.new_label();
-    emit_double_boundary_test(masm, ranges[cut_index], ranges[cut_index + 1] - 1, dummy,
-        in_range_label, Some(dummy));
+    emit_double_boundary_test(
+        masm,
+        ranges[cut_index],
+        ranges[cut_index + 1] - 1,
+        dummy,
+        in_range_label,
+        Some(dummy),
+    );
     debug_assert!(!masm.is_linked(dummy));
     for j in (start_index + 1..=cut_index).rev() {
         ranges[j] = ranges[j - 1];
@@ -329,8 +387,7 @@ fn cut_out_range(masm: &mut dyn MacroAssembler, ranges: &mut [u32], start_index:
 }
 
 /// V8 `SplitSearchSpace`: returns (new_start_index, new_end_index, border).
-fn split_search_space(ranges: &[u32], start_index: usize, end_index: usize)
-    -> (usize, usize, u32) {
+fn split_search_space(ranges: &[u32], start_index: usize, end_index: usize) -> (usize, usize, u32) {
     let size = TABLE_SIZE as u32;
     let first = ranges[start_index];
     let last = ranges[end_index] - 1;
@@ -383,9 +440,17 @@ fn split_search_space(ranges: &[u32], start_index: usize, end_index: usize)
 /// V8 `GenerateBranches`: the borders `start_index..=end_index`; a character between an even
 /// and an odd border (counted from `start_index`) goes to `even_label`, else to `odd_label`.
 /// The character is known to be in `min_char..=max_char`.
-fn generate_branches(masm: &mut dyn MacroAssembler, ranges: &mut [u32], start_index: usize,
-    end_index: usize, min_char: u32, max_char: u32, fall_through: Label, even_label: Target,
-    odd_label: Target) {
+fn generate_branches(
+    masm: &mut dyn MacroAssembler,
+    ranges: &mut [u32],
+    start_index: usize,
+    end_index: usize,
+    min_char: u32,
+    max_char: u32,
+    fall_through: Label,
+    even_label: Target,
+    odd_label: Target,
+) {
     let first = ranges[start_index];
     let last = ranges[end_index] - 1;
     debug_assert!(min_char < first);
@@ -407,24 +472,57 @@ fn generate_branches(masm: &mut dyn MacroAssembler, ranges: &mut [u32], start_in
         let cut = (start_index..end_index)
             .find(|&i| ranges[i] == ranges[i + 1] - 1)
             .unwrap_or(start_index);
-        cut_out_range(masm, ranges, start_index, end_index, cut, even_label, odd_label);
+        cut_out_range(
+            masm,
+            ranges,
+            start_index,
+            end_index,
+            cut,
+            even_label,
+            odd_label,
+        );
         debug_assert!(end_index - start_index >= 2);
-        generate_branches(masm, ranges, start_index + 1, end_index - 1, min_char, max_char,
-            fall_through, even_label, odd_label);
+        generate_branches(
+            masm,
+            ranges,
+            start_index + 1,
+            end_index - 1,
+            min_char,
+            max_char,
+            fall_through,
+            even_label,
+            odd_label,
+        );
         return;
     }
 
     // Many intervals: a table per 128-unit page.
     if (max_char >> TABLE_SIZE_BITS) == (min_char >> TABLE_SIZE_BITS) {
-        emit_use_lookup_table(masm, ranges, start_index, end_index, fall_through, even_label,
-            odd_label);
+        emit_use_lookup_table(
+            masm,
+            ranges,
+            start_index,
+            end_index,
+            fall_through,
+            even_label,
+            odd_label,
+        );
         return;
     }
 
     if (min_char >> TABLE_SIZE_BITS) != (first >> TABLE_SIZE_BITS) {
         masm.check_character_lt(first as u16, odd_label);
-        generate_branches(masm, ranges, start_index + 1, end_index, first, max_char,
-            fall_through, odd_label, even_label);
+        generate_branches(
+            masm,
+            ranges,
+            start_index + 1,
+            end_index,
+            first,
+            max_char,
+            fall_through,
+            odd_label,
+            even_label,
+        );
         return;
     }
 
@@ -445,8 +543,17 @@ fn generate_branches(masm: &mut dyn MacroAssembler, ranges: &mut [u32], start_in
 
     masm.check_character_gt((border - 1) as u16, above);
     let dummy = masm.new_label();
-    generate_branches(masm, ranges, start_index, new_end_index, min_char, border - 1, dummy,
-        even_label, odd_label);
+    generate_branches(
+        masm,
+        ranges,
+        start_index,
+        new_end_index,
+        min_char,
+        border - 1,
+        dummy,
+        even_label,
+        odd_label,
+    );
     if masm.is_linked(handle_rest) {
         masm.bind(handle_rest);
         let flip = (new_start_index & 1) != (start_index & 1);
@@ -455,7 +562,16 @@ fn generate_branches(masm: &mut dyn MacroAssembler, ranges: &mut [u32], start_in
         } else {
             (even_label, odd_label)
         };
-        generate_branches(masm, ranges, new_start_index, end_index, border, max_char, dummy,
-            even, odd);
+        generate_branches(
+            masm,
+            ranges,
+            new_start_index,
+            end_index,
+            border,
+            max_char,
+            dummy,
+            even,
+            odd,
+        );
     }
 }

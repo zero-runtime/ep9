@@ -86,38 +86,73 @@ pub trait MacroAssembler {
     /// Goes to the target if `position + cp_offset` is not the start of the subject.
     fn check_not_at_start(&mut self, cp_offset: i32, on_not_at_start: Target);
     /// Matches the capture at `start_register` here (moves past it), else goes to the target.
-    fn check_not_back_reference(&mut self, start_register: u32, read_backward: bool,
-        on_no_match: Target);
+    fn check_not_back_reference(
+        &mut self,
+        start_register: u32,
+        read_backward: bool,
+        on_no_match: Target,
+    );
     /// As [`MacroAssembler::check_not_back_reference`], case independent.
-    fn check_not_back_reference_ignore_case(&mut self, start_register: u32,
-        read_backward: bool, unicode: bool, on_no_match: Target);
+    fn check_not_back_reference_ignore_case(
+        &mut self,
+        start_register: u32,
+        read_backward: bool,
+        unicode: bool,
+        on_no_match: Target,
+    );
     /// Goes to the target if the current character is not `c`.
     fn check_not_character(&mut self, c: u32, on_not_equal: Target);
     /// Goes to the target if `current & mask != c`.
     fn check_not_character_after_and(&mut self, c: u32, mask: u32, on_not_equal: Target);
     /// Goes to the target if `(current - minus) & mask != c`.
-    fn check_not_character_after_minus_and(&mut self, c: u16, minus: u16, mask: u16,
-        on_not_equal: Target);
+    fn check_not_character_after_minus_and(
+        &mut self,
+        c: u16,
+        minus: u16,
+        mask: u16,
+        on_not_equal: Target,
+    );
     /// Goes to the target if `from <= current <= to`.
     fn check_character_in_range(&mut self, from: u16, to: u16, on_in_range: Target);
     /// Goes to the target if the current character is outside `from..=to`.
     fn check_character_not_in_range(&mut self, from: u16, to: u16, on_not_in_range: Target);
     /// A range-array check; `false` when the backend has none (the caller makes branches).
-    fn check_character_in_range_array(&mut self, ranges: &[CharacterRange],
-        on_in_range: Target) -> bool;
+    fn check_character_in_range_array(
+        &mut self,
+        ranges: &[CharacterRange],
+        on_in_range: Target,
+    ) -> bool;
     /// The negated range-array check; `false` when the backend has none.
-    fn check_character_not_in_range_array(&mut self, ranges: &[CharacterRange],
-        on_not_in_range: Target) -> bool;
+    fn check_character_not_in_range_array(
+        &mut self,
+        ranges: &[CharacterRange],
+        on_not_in_range: Target,
+    ) -> bool;
     /// Goes to the target if `table[current % 128] != 0`.
     fn check_bit_in_table(&mut self, table: &[u8; TABLE_SIZE], on_bit_set: Target);
     /// The scan loop: while `position + bounds_check_offset` is in the subject, load the
     /// character at `cp_offset`; on a set bit go to `on_match`, else advance by
     /// `advance_by`. Out of input: go to `on_no_match`.
-    fn skip_until_bit_in_table(&mut self, cp_offset: i32, table: &[u8; TABLE_SIZE],
-        advance_by: i32, bounds_check_offset: i32, on_match: Target, on_no_match: Target);
+    fn skip_until_bit_in_table(
+        &mut self,
+        cp_offset: i32,
+        table: &[u8; TABLE_SIZE],
+        advance_by: i32,
+        bounds_check_offset: i32,
+        on_match: Target,
+        on_no_match: Target,
+    );
     /// The scan loop of `current & mask == character`.
-    fn skip_until_char_and(&mut self, cp_offset: i32, advance_by: i32, character: u32,
-        mask: u32, bounds_check_offset: i32, on_match: Target, on_no_match: Target);
+    fn skip_until_char_and(
+        &mut self,
+        cp_offset: i32,
+        advance_by: i32,
+        character: u32,
+        mask: u32,
+        bounds_check_offset: i32,
+        on_match: Target,
+        on_no_match: Target,
+    );
     /// Goes to the target if `position + cp_offset` is outside the subject.
     fn check_position(&mut self, cp_offset: i32, on_outside_input: Target);
     /// V8 `CanOptimizeSpecialClassRanges`.
@@ -144,8 +179,14 @@ pub trait MacroAssembler {
     fn if_register_eq_pos(&mut self, register: u32, if_eq: Target);
     /// Loads `characters` characters at `cp_offset`; with `check_bounds`, goes to
     /// `on_end_of_input` when `position + bounds_check_offset` is outside the subject.
-    fn load_current_character_impl(&mut self, cp_offset: i32, on_end_of_input: Target,
-        check_bounds: bool, characters: u32, bounds_check_offset: i32);
+    fn load_current_character_impl(
+        &mut self,
+        cp_offset: i32,
+        on_end_of_input: Target,
+        check_bounds: bool,
+        characters: u32,
+        bounds_check_offset: i32,
+    );
     /// Pops the position from the backtrack stack.
     fn pop_current_position(&mut self);
     /// Pops a register from the backtrack stack.
@@ -202,12 +243,23 @@ pub trait MacroAssembler {
 
     /// V8 `LoadCurrentCharacter`: `bounds_check_offset` `None` is V8's
     /// `kDefaultBoundsCheckOffset` (from `cp_offset` and `characters`).
-    fn load_current_character(&mut self, cp_offset: i32, on_end_of_input: Target,
-        check_bounds: bool, characters: u32, bounds_check_offset: Option<i32>) {
+    fn load_current_character(
+        &mut self,
+        cp_offset: i32,
+        on_end_of_input: Target,
+        check_bounds: bool,
+        characters: u32,
+        bounds_check_offset: Option<i32>,
+    ) {
         let bounds_check_offset = bounds_check_offset
             .unwrap_or_else(|| self.calculate_bounds_check_offset(cp_offset, characters));
-        self.load_current_character_impl(cp_offset, on_end_of_input, check_bounds, characters,
-            bounds_check_offset);
+        self.load_current_character_impl(
+            cp_offset,
+            on_end_of_input,
+            check_bounds,
+            characters,
+            bounds_check_offset,
+        );
     }
 
     /// V8 `CheckNotInSurrogatePair`: fails if `cp_offset` is between a lead and a trail
@@ -232,16 +284,22 @@ pub trait MacroAssembler {
             let advance_2_chars = self.new_label();
             let done = self.new_label();
             self.load_current_character(0, on_failure, true, 1, None);
-            self.check_character_in_range(LEAD_SURROGATE_START, LEAD_SURROGATE_END,
-                Some(is_lead_surrogate));
+            self.check_character_in_range(
+                LEAD_SURROGATE_START,
+                LEAD_SURROGATE_END,
+                Some(is_lead_surrogate),
+            );
             // A character that is not a lead surrogate.
             self.advance_current_position(1);
             self.go_to(Some(done));
 
             self.bind(is_lead_surrogate);
             self.load_current_character(1, Some(advance_1_char), true, 1, None);
-            self.check_character_in_range(TRAIL_SURROGATE_START, TRAIL_SURROGATE_END,
-                Some(advance_2_chars));
+            self.check_character_in_range(
+                TRAIL_SURROGATE_START,
+                TRAIL_SURROGATE_END,
+                Some(advance_2_chars),
+            );
 
             self.bind(advance_1_char);
             self.advance_current_position(1);

@@ -139,9 +139,10 @@ impl OperandType {
     pub const fn size(self) -> usize {
         match self {
             OperandType::StackCheckFlag | OperandType::StandardCharacterSet => 1,
-            OperandType::Int16 | OperandType::Char | OperandType::Offset | OperandType::Register => {
-                2
-            }
+            OperandType::Int16
+            | OperandType::Char
+            | OperandType::Offset
+            | OperandType::Register => 2,
             OperandType::Int32
             | OperandType::Uint32
             | OperandType::JumpTarget
