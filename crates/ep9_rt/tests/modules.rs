@@ -376,8 +376,9 @@ fn t2_require_inside_import_inside_require() {
     assert_eq!((status, out.as_str()), (0, "main true\nm c d true\n"));
 }
 
-/// `require` of an ES module is ERR_REQUIRE_ESM until HH-4; of a built-in module an error
-/// until stage 3; `require.cache` is the cache, so a deleted entry loads again.
+/// `require` of an ES module is ERR_REQUIRE_ESM until HH-4; of a built-in module with a stage 3
+/// body its exports, of one with no body yet `ERR_UNKNOWN_BUILTIN_MODULE`; `require.cache` is
+/// the cache, so a deleted entry loads again.
 #[test]
 fn t2_require_esm_builtins_and_the_cache() {
     let d = Dir::new("cjs-esm");
@@ -385,7 +386,7 @@ fn t2_require_esm_builtins_and_the_cache() {
         "main.js",
         b"const code = (f) => { try { f(); return 'ok'; } catch (e) { return e.code || e.message; } };\n\
           print('esm', code(() => require('./m.mjs')));\n\
-          print('builtin', code(() => require('fs')).includes('stage 3'));\n\
+          print('builtin', code(() => require('fs')), code(() => require('node:http')));\n\
           globalThis.n = 0;\n\
           require('./c.js'); require('./c.js');\n\
           print('once', n);\n\
@@ -398,7 +399,10 @@ fn t2_require_esm_builtins_and_the_cache() {
     let (status, out) = run_file(&main);
     assert_eq!(
         (status, out.as_str()),
-        (0, "esm ERR_REQUIRE_ESM\nbuiltin true\nonce 1\nagain 2 2\n")
+        (
+            0,
+            "esm ERR_REQUIRE_ESM\nbuiltin ok ERR_UNKNOWN_BUILTIN_MODULE\nonce 1\nagain 2 2\n"
+        )
     );
 }
 

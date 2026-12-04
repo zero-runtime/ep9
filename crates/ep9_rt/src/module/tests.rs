@@ -203,7 +203,7 @@ fn r3_a_file_url_is_its_path() {
 }
 
 #[test]
-fn r1_builtin_ids_are_known_and_not_built_yet() {
+fn r1_builtin_ids_are_known_and_some_are_built() {
     let d = Dir::new("r1");
     let mut l = Loader::new(d.path().to_path_buf());
     assert_eq!(l.resolve(EVAL_NAME, "node:fs"), Ok("node:fs".to_string()));
@@ -225,11 +225,14 @@ fn r1_builtin_ids_are_known_and_not_built_yet() {
         l.resolve(EVAL_NAME, "node:nope"),
         Err("No such built-in module: node:nope [ERR_UNKNOWN_BUILTIN_MODULE]".to_string())
     );
+    assert_eq!(l.resolve(EVAL_NAME, "http"), Ok("node:http".to_string()));
     let hooks = Hooks::new(Rc::new(RefCell::new(l)));
+    // Stage 3: node:fs has a body (its facade module compiles); node:http has none yet.
+    assert!(hooks.load("node:fs").is_ok());
     assert_eq!(
-        hooks.load("node:fs"),
+        hooks.load("node:http"),
         Err(CompileFailure::Unsupported(
-            "the built-in module node:fs (ep9_rt has node:* modules from stage 3)".to_string()
+            "the built-in module node:http (ep9_rt has no body for it yet)".to_string()
         ))
     );
     assert_eq!(
