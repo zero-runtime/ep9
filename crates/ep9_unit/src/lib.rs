@@ -25,6 +25,7 @@ pub mod functions;
 mod header;
 mod host;
 mod layout;
+pub mod sites;
 pub mod size;
 
 pub use check::{Outcome, Verdict, check, check_linked, unit_section, verdict};

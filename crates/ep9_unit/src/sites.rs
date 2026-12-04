@@ -1,21 +1,29 @@
-//! I3: the site table of one code object (H38 D4; P13:842 note (11)): one list of (pc offset,
-//! bytecode offset) pairs with no absolute address. Offset -> pc gives each `JumpLoop` target
-//! and each handler entry (note (10)); pc -> offset serves a sampler and the jitdump lines.
+//! The site table of one native body: one list of (pc offset, bytecode offset) pairs with no
+//! absolute address (P13:842 note (11)). Offset -> pc gives each `JumpLoop` target and each
+//! handler entry (note (10)); pc -> offset serves a sampler and the jitdump and perf map lines.
 //!
-//! **These are v0 bytes, not the format.** The table format lands as a fill row of H24 "AOT
-//! parts" and of H35 at S3 (H38:156, D4, the Freeze table); until then the bytes may change
-//! with no record, and the version byte stays 0. No other crate reads them.
+//! **Form 1: the H24 "AOT parts" and H35 fill (H38 S3, D4).** One form for T1 code objects
+//! (H38 D4: "T1 builds its table in that one form") and for unit text (H35 `rodata`: the
+//! pc->bytecode map), so A3 adds no second form. The reader lives here, in the H35 crate, so
+//! a loader that links no JIT crate reads the same bytes (route MC-w63-4; the jitless `ep9`
+//! never links `ep9_baseline`, H38 R6). How a unit points at the table of a variant is an A3
+//! writer form (the function table or an extension section), not this module.
 //!
 //! ```text
-//!   table    = version:u8 (0) | section*
+//!   table    = version:u8 (1) | section*
 //!   section  = tag:u8 | len:uleb | payload (len bytes)       each tag at most once
-//!   tag 1    = positions: count:uleb | (pc delta:uleb, offset delta:sleb) * count
+//!   tag 1    = positions: count:uleb (1 or more) | (pc delta:uleb, offset delta:sleb) * count
 //!                pc from the code start, strictly rising (the first delta may be 0);
 //!                offset from 0, each one a u32
 //!   tag 2    = stack maps: reserved. H38 R9: CodeDesc stack maps are empty in v1, so the
 //!              builder has no API for it and the reader refuses it
 //!   other    = refused
+//!   leb      = the shortest form only (one table has one encoding: the H35 canonical rule)
 //! ```
+//!
+//! A table with no site is the version byte alone. A new section tag or a new version is a
+//! fill of H24 "AOT parts" and H35 before the A3 gate; the reader refuses each form it does
+//! not know (H38 S3 test: "the reader refuses an unknown tag").
 
 use std::fmt;
 
@@ -23,8 +31,8 @@ use std::fmt;
 pub const TAG_POSITIONS: u8 = 1;
 /// The tag of the stack-map section: reserved, refused in v1 (H38 R9).
 pub const TAG_STACK_MAPS: u8 = 2;
-/// The version byte of the v0 bytes (not the format; see the module doc).
-pub const VERSION: u8 = 0;
+/// The version byte of form 1.
+pub const VERSION: u8 = 1;
 
 /// Why the builder or the reader refuses a table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,12 +53,18 @@ pub enum SiteError {
     PcNotRising,
     /// A pc or a bytecode offset outside u32.
     Range,
+    /// A leb with more bytes than its value needs, or a positions section with no pair:
+    /// a second encoding of a table (the H35 canonical rule).
+    NotCanonical,
+    /// A pc at or after the end of the code (the code length that
+    /// [`SiteTable::check_code_len`] takes).
+    PcOutside,
 }
 
 impl fmt::Display for SiteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SiteError::Version(v) => write!(f, "site table version {v} (this reader reads 0)"),
+            SiteError::Version(v) => write!(f, "site table version {v} (this reader reads 1)"),
             SiteError::UnknownTag(t) => write!(f, "unknown site table section tag {t}"),
             SiteError::StackMaps => {
                 f.write_str("a stack-map section (CodeDesc stack maps are empty in v1, H38 R9)")
@@ -60,6 +74,10 @@ impl fmt::Display for SiteError {
             SiteError::Trailing => f.write_str("a site table section has trailing bytes"),
             SiteError::PcNotRising => f.write_str("a site pc does not rise"),
             SiteError::Range => f.write_str("a site pc or bytecode offset is outside u32"),
+            SiteError::NotCanonical => {
+                f.write_str("a site table field is not in its shortest form")
+            }
+            SiteError::PcOutside => f.write_str("a site pc is at or after the end of the code"),
         }
     }
 }
@@ -103,7 +121,7 @@ impl Cursor<'_> {
         Ok(v)
     }
 
-    /// A uleb that fits a u64 (at most 10 bytes).
+    /// A uleb that fits a u64 (at most 10 bytes), in its shortest form.
     fn uleb(&mut self) -> Result<u64, SiteError> {
         let mut v = 0u64;
         for i in 0..10 {
@@ -114,14 +132,30 @@ impl Cursor<'_> {
             }
             v |= low << (7 * i);
             if b & 0x80 == 0 {
+                // A last byte of 0 after a first byte adds nothing: a longer form.
+                if i > 0 && b == 0 {
+                    return Err(SiteError::NotCanonical);
+                }
                 return Ok(v);
             }
         }
         Err(SiteError::Range)
     }
 
-    /// A sleb that fits an i64 (at most 10 bytes).
+    /// A sleb that fits an i64 (at most 10 bytes), in its shortest form.
     fn sleb(&mut self) -> Result<i64, SiteError> {
+        let start = self.at;
+        let v = self.sleb_any()?;
+        // The shortest form is the one the builder writes: compare the lengths.
+        let mut short = Vec::new();
+        put_sleb(&mut short, v);
+        if short.len() != self.at - start {
+            return Err(SiteError::NotCanonical);
+        }
+        Ok(v)
+    }
+
+    fn sleb_any(&mut self) -> Result<i64, SiteError> {
         let mut v = 0i64;
         let mut shift = 0;
         loop {
@@ -148,7 +182,7 @@ impl Cursor<'_> {
     }
 }
 
-/// Builds the bytes of one table. Pairs come in pc order.
+/// Builds the bytes of one table (form 1). Pairs come in pc order.
 #[derive(Clone, Debug, Default)]
 pub struct SiteTableBuilder {
     pairs: Vec<(u32, u32)>,
@@ -172,7 +206,8 @@ impl SiteTableBuilder {
         Ok(())
     }
 
-    /// The table bytes: the version and, if a pair was pushed, the positions section.
+    /// The table bytes: the version and, if a pair was pushed, the positions section. Each
+    /// leb is in its shortest form, so one table has one encoding.
     pub fn finish(&self) -> Vec<u8> {
         let mut out = vec![VERSION];
         if self.pairs.is_empty() {
@@ -228,6 +263,15 @@ impl SiteTable {
         Ok(SiteTable { pairs })
     }
 
+    /// Checks that each pc is inside code of `code_len` bytes: a loader checks a table
+    /// against the text range of its body before it uses a pc.
+    pub fn check_code_len(&self, code_len: u32) -> Result<(), SiteError> {
+        match self.pairs.last() {
+            Some(&(pc, _)) if pc >= code_len => Err(SiteError::PcOutside),
+            _ => Ok(()),
+        }
+    }
+
     /// The lowest pc with bytecode offset `offset`: the loop entry and the handler entry
     /// (P13:842 note (10)).
     pub fn pc_of(&self, offset: u32) -> Option<u32> {
@@ -263,6 +307,10 @@ impl SiteTable {
 fn positions(payload: &[u8]) -> Result<Vec<(u32, u32)>, SiteError> {
     let mut c = Cursor { b: payload, at: 0 };
     let count = c.uleb()?;
+    // No site is the version byte alone, never an empty section (one encoding).
+    if count == 0 {
+        return Err(SiteError::NotCanonical);
+    }
     // Each pair takes at least 2 bytes: a count above that is a truncated payload.
     if count > (payload.len() / 2) as u64 {
         return Err(SiteError::Truncated);

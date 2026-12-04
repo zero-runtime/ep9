@@ -1,6 +1,7 @@
-//! I3 (H38 D4, R9 first half): the site table builder and reader, v0 bytes.
+//! The site table, form 1 (H38 D4 and R9 first half; the H24 "AOT parts" and H35 fill of
+//! H38 S3): builder and reader.
 
-use ep9_baseline::sites::{
+use ep9_unit::sites::{
     SiteError, SiteTable, SiteTableBuilder, TAG_POSITIONS, TAG_STACK_MAPS, VERSION,
 };
 
@@ -33,6 +34,25 @@ fn round_trip() {
     let empty = SiteTableBuilder::new().finish();
     assert_eq!(empty, [VERSION]);
     assert!(SiteTable::parse(&empty).unwrap().is_empty());
+}
+
+/// The form 1 bytes of `SITES`, by hand from the module doc: a change of these bytes is a
+/// change of the H24 / H35 fill, not a free edit.
+#[test]
+fn form_1_bytes() {
+    #[rustfmt::skip]
+    let want = [
+        1,          // version 1
+        1, 17,      // tag 1 (positions), 17 payload bytes
+        6,          // 6 pairs
+        0, 0,       // (0, 0)
+        16, 3,      // (16, 3)
+        24, 4,      // (40, 7)
+        4, 0,       // (44, 7)
+        52, 0x7b,   // (96, 2): offset delta -5
+        0x80, 0xa7, 0x12, 0xee, 0xa2, 0x04, // (300000, 70000): pc delta 299904, offset delta 69998
+    ];
+    assert_eq!(table(), want);
 }
 
 #[test]
@@ -88,7 +108,16 @@ fn a_stack_map_section_is_refused() {
 #[test]
 fn each_bad_table_has_its_own_error() {
     assert_eq!(SiteTable::parse(&[]), Err(SiteError::Truncated));
-    assert_eq!(SiteTable::parse(&[1]), Err(SiteError::Version(1)));
+    assert_eq!(
+        SiteTable::parse(&[0]),
+        Err(SiteError::Version(0)),
+        "the v0 bytes of S2"
+    );
+    assert_eq!(SiteTable::parse(&[2]), Err(SiteError::Version(2)));
+    assert_eq!(
+        SiteTable::parse(&[VERSION, 0xff, 0]),
+        Err(SiteError::UnknownTag(0xff))
+    );
     assert_eq!(
         SiteTable::parse(&[VERSION, 9, 0]),
         Err(SiteError::UnknownTag(9))
@@ -126,4 +155,63 @@ fn each_bad_table_has_its_own_error() {
     b.push(10, 0).unwrap();
     assert_eq!(b.push(10, 1), Err(SiteError::PcNotRising));
     assert_eq!(b.push(9, 1), Err(SiteError::PcNotRising));
+}
+
+/// One table has one encoding (the H35 canonical rule): a longer leb or an empty positions
+/// section is refused.
+#[test]
+fn a_second_encoding_is_refused() {
+    // The section length 2 as 0x82 0x00.
+    assert_eq!(
+        SiteTable::parse(&[VERSION, TAG_POSITIONS, 0x82, 0x00, 1, 0, 0]),
+        Err(SiteError::NotCanonical)
+    );
+    // The pc delta 0 as 0x80 0x00.
+    assert_eq!(
+        SiteTable::parse(&[VERSION, TAG_POSITIONS, 4, 1, 0x80, 0x00, 0]),
+        Err(SiteError::NotCanonical)
+    );
+    // The offset delta -1 as 0xff 0x7f (1 byte: 0x7f).
+    assert_eq!(
+        SiteTable::parse(&[VERSION, TAG_POSITIONS, 4, 1, 0, 0xff, 0x7f]),
+        Err(SiteError::NotCanonical)
+    );
+    // The offset delta 64 as 0xc0 0x00 is the shortest form (0x40 alone is -64).
+    assert_eq!(
+        SiteTable::parse(&[VERSION, TAG_POSITIONS, 4, 1, 0, 0xc0, 0x00])
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        [(0, 64)]
+    );
+    // No site is the version byte alone, not an empty section.
+    assert_eq!(
+        SiteTable::parse(&[VERSION, TAG_POSITIONS, 1, 0]),
+        Err(SiteError::NotCanonical)
+    );
+    // Each table the builder writes reads back to the same bytes.
+    for n in 0..SITES.len() {
+        let mut b = SiteTableBuilder::new();
+        for &(pc, off) in &SITES[..n] {
+            b.push(pc, off).unwrap();
+        }
+        let bytes = b.finish();
+        let t = SiteTable::parse(&bytes).unwrap();
+        let mut again = SiteTableBuilder::new();
+        for (pc, off) in t.iter() {
+            again.push(pc, off).unwrap();
+        }
+        assert_eq!(again.finish(), bytes);
+    }
+}
+
+/// A loader checks each pc against the text length of its body.
+#[test]
+fn a_pc_outside_the_code_is_refused() {
+    let t = SiteTable::parse(&table()).unwrap();
+    assert_eq!(t.check_code_len(300_001), Ok(()));
+    assert_eq!(t.check_code_len(300_000), Err(SiteError::PcOutside));
+    assert_eq!(t.check_code_len(0), Err(SiteError::PcOutside));
+    let empty = SiteTable::parse(&SiteTableBuilder::new().finish()).unwrap();
+    assert_eq!(empty.check_code_len(0), Ok(()));
 }
