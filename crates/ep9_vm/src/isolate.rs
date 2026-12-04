@@ -250,7 +250,7 @@ pub struct Isolate {
     pub(crate) rt: Box<Runtime>,
 }
 
-/// Native stack kept free below the lowest JS entry or host call (`margin_for`, file end).
+/// Native stack kept free below the lowest JS entry or host call (debug frames are big).
 fn native_margin(stack_size: usize) -> usize {
     margin_for(stack_size, cfg!(debug_assertions))
 }
