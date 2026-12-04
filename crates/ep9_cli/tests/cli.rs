@@ -230,11 +230,24 @@ fn file_source_names_the_file() {
 }
 
 /// M4 exit 6 (100k-deep JS recursion gives a RangeError; the process stays alive), the forms
-/// with a native frame or an allocation per level: through `call`, `apply`, a bound function,
-/// `Reflect`, `new`, an accessor, a Proxy trap, ToPrimitive, a builtin callback, `yield*` and a
-/// sort comparator. The pure JS forms are `tests/e2e/recursion/depth_100k.js` (it also runs
-/// under `--gc-stress` and against node). Each form recurses toward depth 100000 and must stop
-/// at a catchable RangeError with the V8 text (node 26 prints the same lines).
+/// that go through a builtin: `call`, `apply`, a bound function, `Reflect`, `new`, an
+/// accessor, a Proxy trap, ToPrimitive, a builtin callback, `yield*` and a sort comparator.
+/// The pure JS forms are `tests/e2e/recursion/depth_100k.js` (it also runs under
+/// `--gc-stress` and against node). Each form recurses toward depth 100000 and must stop at a
+/// catchable RangeError with the V8 text (node 26 prints the same lines).
+///
+/// ```text
+/// form                                   per level
+/// -------------------------------------  ---------------------------------------------
+/// "call", "apply" (packed Array list)    forwarded: a VM frame only, no native frame
+/// "call.call" (host receiver),           not forwarded: a native frame per level
+/// "apply array-like" (not an Array)
+/// the other forms                        a native frame or an allocation per level
+/// ```
+///
+/// The script runs with the default native stack (64 MiB) and with `--stack-size 1` and `4`,
+/// so the native stack limit, not only the VM stack limit, is the one that trips for the
+/// native forms.
 const DEPTH_100K_NATIVE: &str = r#"
     var N = 100000;
     var depth = 0;
@@ -249,6 +262,8 @@ const DEPTH_100K_NATIVE: &str = r#"
     function viaCall(n) { depth++; return n === 0 ? 0 : viaCall.call(null, n - 1) + 1; }
     var argv = [0];
     function viaApply(n) { depth++; argv[0] = n - 1; return n === 0 ? 0 : viaApply.apply(null, argv) + 1; }
+    function viaCallCall(n) { depth++; return n === 0 ? 0 : Function.prototype.call.call(viaCallCall, null, n - 1) + 1; }
+    function viaApplyLike(n) { depth++; return n === 0 ? 0 : viaApplyLike.apply(null, { length: 1, 0: n - 1 }) + 1; }
     var bound = function (n) { depth++; return n === 0 ? 0 : bound(n - 1) + 1; }.bind(null);
     function viaReflect(n) { depth++; return n === 0 ? 0 : Reflect.apply(viaReflect, null, [n - 1]) + 1; }
     function Ctor(n) { depth++; if (n > 0) new Ctor(n - 1); }
@@ -266,6 +281,8 @@ const DEPTH_100K_NATIVE: &str = r#"
     function sorter() { depth++; if (left-- > 0) [2, 1].sort(sorter); return 0; }
     report("call", function () { viaCall(N); });
     report("apply", function () { viaApply(N); });
+    report("call.call", function () { viaCallCall(N); });
+    report("apply array-like", function () { viaApplyLike(N); });
     report("bind", function () { bound(N); });
     report("Reflect.apply", function () { viaReflect(N); });
     report("new", function () { new Ctor(N); });
@@ -284,11 +301,11 @@ const DEPTH_100K_NATIVE: &str = r#"
 
 #[test]
 fn deep_recursion_100k_through_native_frames() {
-    let o = ep9(&["-e", DEPTH_100K_NATIVE]);
-    assert_eq!(o.code, Some(0), "{}", o.stderr);
     let want: String = [
         "call",
         "apply",
+        "call.call",
+        "apply array-like",
         "bind",
         "Reflect.apply",
         "new",
@@ -307,7 +324,25 @@ fn deep_recursion_100k_through_native_frames() {
     .map(|name| format!("{name} Maximum call stack size exceeded true true\n"))
     .chain(["alive 1000 1,2,3\n".to_owned()])
     .collect();
-    assert_eq!(o.stdout, want, "{}", o.stderr);
+    let mut failures = Vec::new();
+    for stack in [None, Some("1"), Some("4")] {
+        let mut args = Vec::new();
+        if let Some(mib) = stack {
+            args.extend(["--stack-size", mib]);
+        }
+        args.extend(["-e", DEPTH_100K_NATIVE]);
+        let o = ep9(&args);
+        if o.code != Some(0) || o.stdout != want {
+            failures.push(format!(
+                "--stack-size {}: exit {:?}\nstdout:\n{}stderr:\n{}",
+                stack.unwrap_or("default"),
+                o.code,
+                o.stdout,
+                o.stderr
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// M4 exit 6, uncaught: a 100k-deep recursion with no handler ends the run with exit 1 and the
