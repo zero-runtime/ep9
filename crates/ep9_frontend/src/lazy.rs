@@ -274,7 +274,9 @@ pub fn check_same_bytes(
 /// All ids `0..n` (function 0 is skipped by [`check_same_bytes`]).
 #[must_use]
 pub fn all_functions(n: usize) -> Vec<FunctionId> {
-    (0..n).filter_map(|i| u32::try_from(i).ok().map(FunctionId)).collect()
+    (0..n)
+        .filter_map(|i| u32::try_from(i).ok().map(FunctionId))
+        .collect()
 }
 
 /// The name of the first field where `eager` and `lazy` differ, or `None` if they are equal.
@@ -285,11 +287,20 @@ fn first_difference(eager: &Function, lazy: &Function) -> Option<String> {
     let fields: [(&str, bool); 15] = [
         ("bytecode", eager.bytecode == lazy.bytecode),
         ("constants", eager.constants == lazy.constants),
-        ("feedback_slots", eager.feedback_slots == lazy.feedback_slots),
+        (
+            "feedback_slots",
+            eager.feedback_slots == lazy.feedback_slots,
+        ),
         ("handlers", eager.handlers == lazy.handlers),
         ("positions", eager.positions == lazy.positions),
-        ("register_count", eager.register_count == lazy.register_count),
-        ("parameter_count", eager.parameter_count == lazy.parameter_count),
+        (
+            "register_count",
+            eager.register_count == lazy.register_count,
+        ),
+        (
+            "parameter_count",
+            eager.parameter_count == lazy.parameter_count,
+        ),
         ("length", eager.length == lazy.length),
         ("kind", eager.kind == lazy.kind),
         ("flags", eager.flags == lazy.flags),
@@ -300,7 +311,10 @@ fn first_difference(eager: &Function, lazy: &Function) -> Option<String> {
             "source range",
             (eager.source_start, eager.source_end) == (lazy.source_start, lazy.source_end),
         ),
-        ("mapped_parameters", eager.mapped_parameters == lazy.mapped_parameters),
+        (
+            "mapped_parameters",
+            eager.mapped_parameters == lazy.mapped_parameters,
+        ),
     ];
     Some(
         fields
