@@ -27,7 +27,7 @@
 //! | 3 | the m2-exit report of the target: its tree is HEAD, or an ancestor with no change in [`M2_REPORT_PATHS`] since (the 15 paths of DL M2X-TICKET); its table has the 11 rows 1-10 and D11 once each, every cell PASS, N/A or a `MARGINAL (no gate host): AGREE above` label ([`M2_HOLD_CELLS`]), and its result line says that the M2 exit holds on the host. A FAIL or FAIL-SIDE cell is FAIL; anything else is OPEN |
 //! | 4 | the GC-stress JSONs of the target (one whole run, or the shards of one split, `exit::gc_shards`): `gc_stress` >= 1, `timeout_ms` <= 60000, `feedback_threshold` 0, S1 on (`"generational": true`), 0 infra, the skipped tests = the committed skip list, 0 new failures against the committed exec file of the target without the skip list (`exit::t262::recheck`); each JSON fresh as item 1 and of the exec shape; the 2 expectation files as in HEAD. The form: 09:121 says "nightly"; no input proves that a JSON came from a scheduled run, so it holds only when `--gc-form` names a row of docs/decisions-log.md that is in the code list [`GC_FORM_ROWS`] (empty now: OPEN) |
 //! | 5 | repo-wide (the same cell in every column): Fuzzilli >= 2,000 counted CPU-h, 0 open unique crashes, by the m2-exit record rules (`m2_exit::fuzzilli_cell`: each campaign once, K6, fresh) |
-//! | 6 | the exec JSON of the target: each of the 11 lone-surrogate eval files of [`LONE_SURROGATE_EVAL`] (the H05 P4 baseline) is in the checkout and passes (09:123 "[T262]") |
+//! | 6 | the exec JSON of the target: each of the 11 lone-surrogate eval files of [`LONE_SURROGATE_EVAL`] (the H05 P4 baseline) is in the checkout and passes (09:123 "\[T262\]") |
 //!
 //! **Inputs of items 1, 2 and 6** (as the m2-exit item 5 reader): a full run (no `run_paths`),
 //! no GC-stress, `files.total` = the file count of this tree's checkout, 0 infra; the gate build
@@ -1045,7 +1045,7 @@ struct M2Report {
     rows: Vec<(String, String)>,
 }
 
-/// Reads `- Host column: <triple>; tree at commit `<sha>`.`, `- Result: <text>.` and the
+/// Reads the line `- Host column: <triple>; tree at commit <sha>.` (the sha in backticks), `- Result: <text>.` and the
 /// table rows `| <label> | <title> | <cell> |` of an m2-exit report (m2_exit.rs `render`).
 fn m2_report(md: &str) -> Result<M2Report, String> {
     if !md.starts_with("# M2 exit check (`cargo xtask m2-exit`)") {
