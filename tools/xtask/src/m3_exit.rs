@@ -22,12 +22,12 @@
 //!
 //! | Item | Cell (per target) |
 //! |---|---|
-//! | 1 | the exec JSON of the target, by the G1 file rule (02-architecture.md G1: a file passes when its result is a pass; a skipped file fails; every file of this tree's test262 checkout is in the total): passed / total >= 97.5%. The report also prints, as information only, the strict reading in which every staging file and every file with an N3 feature tag (with `--index`) counts as a failure |
-//! | 2 | intl402: the `test/intl402/` file rate of the exec JSON >= the SpiderMonkey rate of `--sm-intl402`, and that rate is of the test262 pin (`third_party/test262.commit`; 09:119 "on the same test262 commit"; else OPEN). Temporal: the files with the feature tag `Temporal` (`--index`) pass >= 97% |
-//! | 3 | the m2-exit report of the target: its tree is HEAD, or an ancestor with no change in the m2-exit fresh paths since, and its result line says that the M2 exit holds on the host (a report whose cells say FAIL is FAIL; else OPEN) |
-//! | 4 | the GC-stress JSONs of the target (one whole run, or the shards of one split, `exit::gc_shards`): `gc_stress` >= 1, `timeout_ms` <= 60000, `feedback_threshold` 0, S1 on (`"generational": true`), 0 infra, the skipped tests = the committed skip list, 0 new failures against the committed exec file of the target without the skip list (`exit::t262::recheck`); each JSON fresh as item 1. The form: 09:121 says "nightly"; it holds when `.github/workflows/ci.yml` has a `schedule` trigger, or `--gc-form` names a row of docs/decisions-log.md that sets the form; else OPEN |
+//! | 1 | the exec JSON of the target, by the G1 file rule (02-architecture.md G1: a file passes when its result is a pass; a skipped file fails; every file of this tree's test262 checkout is in the total): passed / total >= 97.5%. The G1 reading ([`G1_READING`], OL M6-ORCH-2267; DL row pending): staging and N3 files stay in the total with their real result. The report also prints, as information only, the strict reading in which every staging file and every file with an N3 feature tag (with `--index`) counts as a failure |
+//! | 2 | intl402: the `test/intl402/` file rate of the exec JSON >= the SpiderMonkey rate of `--sm-intl402`, and that rate is of the test262 pin (`third_party/test262.commit`; 09:119 "on the same test262 commit"; else OPEN) and of the same files (its total = the `test/intl402/` file count of the checkout; else OPEN). Temporal: the files with the feature tag `Temporal` (`--index`) pass >= 97% |
+//! | 3 | the m2-exit report of the target: its tree is HEAD, or an ancestor with no change in [`M2_REPORT_PATHS`] since (the 15 paths of DL M2X-TICKET); its table has the 11 rows 1-10 and D11 once each, every cell PASS, N/A or a `MARGINAL (no gate host): AGREE above` label ([`M2_HOLD_CELLS`]), and its result line says that the M2 exit holds on the host. A FAIL or FAIL-SIDE cell is FAIL; anything else is OPEN |
+//! | 4 | the GC-stress JSONs of the target (one whole run, or the shards of one split, `exit::gc_shards`): `gc_stress` >= 1, `timeout_ms` <= 60000, `feedback_threshold` 0, S1 on (`"generational": true`), 0 infra, the skipped tests = the committed skip list, 0 new failures against the committed exec file of the target without the skip list (`exit::t262::recheck`); each JSON fresh as item 1 and of the exec shape; the 2 expectation files as in HEAD. The form: 09:121 says "nightly"; no input proves that a JSON came from a scheduled run, so it holds only when `--gc-form` names a row of docs/decisions-log.md that is in the code list [`GC_FORM_ROWS`] (empty now: OPEN) |
 //! | 5 | repo-wide (the same cell in every column): Fuzzilli >= 2,000 counted CPU-h, 0 open unique crashes, by the m2-exit record rules (`m2_exit::fuzzilli_cell`: each campaign once, K6, fresh) |
-//! | 6 | the exec JSON of the target: each lone-surrogate eval file of [`LONE_SURROGATE_EVAL`] is in the checkout and passes (09:123 "[T262]") |
+//! | 6 | the exec JSON of the target: each of the 11 lone-surrogate eval files of [`LONE_SURROGATE_EVAL`] (the H05 P4 baseline) is in the checkout and passes (09:123 "[T262]") |
 //!
 //! **Inputs of items 1, 2 and 6** (as the m2-exit item 5 reader): a full run (no `run_paths`),
 //! no GC-stress, `files.total` = the file count of this tree's checkout, 0 infra; the gate build
@@ -35,11 +35,18 @@
 //! the `jit` mode until A3, expectations/README.md; else OPEN); the checkout the runner read was
 //! the pin (`test262_head`, `test262_head_end`, `test262_dirty` false; else OPEN); fresh (a
 //! full `commit` that is HEAD or an ancestor with no change in `m2_exit::T262_PATHS` since, and
-//! `dirty` false, or the tree ids of those paths equal HEAD's), and every fork `pinned`
-//! (`runner_forks`). A stale input is at least OPEN.
+//! `dirty` false, or the tree ids of those paths equal HEAD's), the runner built at that
+//! `commit` (`runner_commit`, `runner_dirty` false; m1-exit X4), and every fork `pinned`
+//! (`runner_forks`). A stale input is at least OPEN. The exec shape ([`exec_shape`]): one
+//! `results` row per file that does not pass (`fail` or `infra`, a unique checkout path),
+//! `files.total - files.passed` rows, and `skipped` unique `skipped_paths`; else OPEN. The pin
+//! file must be as in HEAD (`git diff HEAD`; else OPEN).
 //!
 //! **The index** (`ep9-test262 index --out index.json`) names no commit: it must list exactly
-//! the files of this tree's checkout, with 0 front-matter errors (else OPEN).
+//! the files of this tree's checkout, each once with a string path and a `features` array of
+//! strings, `count` = its rows, and 0 front-matter errors (else OPEN). Open point: the tags
+//! are not recounted from the checkout's front matter, so an index of the same file set with
+//! other tags is not caught.
 //!
 //! Exit 0 when every cell is PASS, 1 otherwise, 2 on a usage error or an input that cannot be
 //! read.
@@ -56,8 +63,8 @@ use crate::exit::report::{Cell, Status, cell, not_given, short, some_paths};
 use crate::exit::t262::{committed, count, exec_health, expectation_set, pct, recheck};
 use crate::exit::{git, read};
 use crate::m2_exit::{
-    FRESH_PATHS, T262_PATHS, TRIPLE_PLATFORMS, because, fresh, fuzzilli_cell, is_full_sha,
-    same_trees, with_fresh,
+    T262_PATHS, TRIPLE_PLATFORMS, because, fresh, fuzzilli_cell, is_full_sha, same_trees,
+    with_fresh,
 };
 
 /// The 6 M3 exit items (09-milestones.md section 2.2, M3 exit), short titles.
@@ -82,11 +89,19 @@ const N3_FEATURES: [&str; 3] = ["decorators", "ShadowRealm", "immutable-arraybuf
 /// Item 5 (09-milestones.md M3 exit 5).
 const FUZZILLI_HOURS: f64 = 2000.0;
 
-/// Item 6: the lone-surrogate eval files of test262 at the pin. S7.4_A5.js and S7.4_A6.js eval
-/// one comment per UTF-16 code unit; the 4 S7.8.5 files and the 2 annexB RegExp escape files
-/// eval one pattern per code unit. They are the 8 "shim tests" of the M7-P2 lone-surrogate shim
-/// (H05-Q3; the header of expectations/test262-gc-skip.txt).
-pub(crate) const LONE_SURROGATE_EVAL: [&str; 8] = [
+/// Item 1: the G1 reading the verdict uses (the orchestrator's call, OL M6-ORCH-2267).
+const G1_READING: &str = "G1 reading (OL M6-ORCH-2267; DL row pending): staging and N3 files stay in the total with their real result, a failing file is a failure";
+
+/// Item 6: the lone-surrogate eval files of test262 at the pin, the reviewed H05 P4 baseline
+/// (crates/ep9_frontend/src/probe.rs; H05-Q3 "all 11 tests of the P4 baseline pass"): 3 files
+/// with a lone surrogate literal, and 8 that make one: S7.4_A5.js and S7.4_A6.js eval one
+/// comment per UTF-16 code unit; the 4 S7.8.5 files and the 2 annexB RegExp escape files eval
+/// one pattern per code unit (the 8 "shim tests" of the M7-P2 lone-surrogate shim; the header
+/// of expectations/test262-gc-skip.txt).
+pub(crate) const LONE_SURROGATE_EVAL: [&str; 11] = [
+    "test/language/literals/regexp/named-groups/invalid-lone-surrogate-groupname.js",
+    "test/staging/sm/RegExp/unicode-class-raw.js",
+    "test/staging/sm/RegExp/unicode-raw.js",
     "test/language/comments/S7.4_A5.js",
     "test/language/comments/S7.4_A6.js",
     "test/language/literals/regexp/S7.8.5_A1.1_T2.js",
@@ -99,9 +114,42 @@ pub(crate) const LONE_SURROGATE_EVAL: [&str; 8] = [
 
 /// The committed GC-stress skip list (`expectations/`).
 const GC_SKIP: &str = "test262-gc-skip.txt";
-/// The CI file whose `schedule` trigger is the nightly run of item 4.
-const CI_YML: &str = ".github/workflows/ci.yml";
 const DL: &str = "docs/decisions-log.md";
+/// The test262 pin of this tree.
+const PIN_FILE: &str = "third_party/test262.commit";
+/// The decisions-log rows that set the item 4 form (09:121 "nightly"). Empty: no row sets it
+/// yet, so item 4 reads OPEN. A row that sets the form adds its id here (one line).
+const GC_FORM_ROWS: &[&str] = &[];
+
+/// Item 3: the paths whose change makes an m2-exit report stale: [`T262_PATHS`] and the 2
+/// JetStream inputs of m2-exit item 7 (the 15 paths of DL M2X-TICKET).
+const M2_REPORT_PATHS: [&str; 15] = [
+    "crates",
+    "tools/bench",
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "tools/test262",
+    "third_party/test262.commit",
+    "third_party/regress.commit",
+    "third_party/patches/regress",
+    "third_party/icu4x.commit",
+    "third_party/patches/icu4x",
+    "third_party/oxc.commit",
+    "third_party/patches/oxc",
+    "expectations/jetstream-m2.txt",
+    "third_party/bench-jetstream.commit",
+];
+/// Item 3: the row labels of an m2-exit table (m2_exit.rs `LABELS`).
+const M2_LABELS: [&str; 11] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "D11"];
+/// Item 3: the m2-exit cells that hold for the M2 exit (m2_exit.rs `exit_holds`, V13-D37 and
+/// DL RD-4).
+const M2_HOLD_CELLS: [&str; 4] = [
+    "PASS",
+    "N/A",
+    "MARGINAL (no gate host): AGREE above",
+    "MARGINAL (no gate host): AGREE above; jit TS by option R: profiling cost within 3% of the jitless build",
+];
 
 /// The top dirs of the information line of item 1.
 const TOP_DIRS: [&str; 6] = [
@@ -136,6 +184,8 @@ struct Options {
     exec_gc: Vec<PathBuf>,
     gc_form: Option<String>,
     fuzz: Vec<PathBuf>,
+    /// The rows `--gc-form` may name: [`GC_FORM_ROWS`] (the tests set their own).
+    gc_form_rows: &'static [&'static str],
 }
 
 /// `--sm-intl402 <passed>/<total>@<test262 commit>`.
@@ -169,6 +219,7 @@ fn parse_sm(v: &str) -> Result<SmRate, String> {
 fn parse_args(args: &[String], root: PathBuf) -> Result<Options, String> {
     let mut o = Options {
         root,
+        gc_form_rows: GC_FORM_ROWS,
         ..Options::default()
     };
     let mut it = args.iter();
@@ -243,6 +294,8 @@ struct Ctx<'a> {
     files: Result<Vec<String>, String>,
     /// The pin, `third_party/test262.commit`.
     pin: Option<String>,
+    /// The pin file of the work tree is HEAD's, or why not (the OPEN reason).
+    pin_tree: Result<(), String>,
     exec: BTreeMap<String, (PathBuf, Json)>,
     gc: BTreeMap<String, Vec<(PathBuf, Json)>>,
     m2: BTreeMap<String, (PathBuf, M2Report)>,
@@ -319,10 +372,11 @@ fn run(o: &Options) -> Result<Report, String> {
     let c = Ctx {
         o,
         files: test262_files(&o.root.join("third_party/test262")),
-        pin: read(&o.root.join("third_party/test262.commit"))
+        pin: read(&o.root.join(PIN_FILE))
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| is_full_sha(s)),
+        pin_tree: same_as_head(&o.root, &[PIN_FILE]),
         exec,
         gc,
         m2,
@@ -368,7 +422,16 @@ fn run(o: &Options) -> Result<Report, String> {
     let fuzz = if c.fuzz.is_empty() {
         not_given("--fuzz", FUZZ_HOW)
     } else {
-        fuzzilli_cell(&o.root, &c.fuzz, FUZZILLI_HOURS)
+        let bad = fuzz_crash_shape(&c.fuzz);
+        let f = fuzzilli_cell(&o.root, &c.fuzz, FUZZILLI_HOURS);
+        if bad.is_empty() {
+            f
+        } else {
+            cell(
+                f.status.max(Status::Open),
+                format!("{}{}", f.evidence, because(&bad)),
+            )
+        }
     };
     let form = gc_form(&c);
     let mut cells: Vec<Vec<Cell>> = vec![Vec::new(); TITLES.len()];
@@ -422,8 +485,47 @@ impl ExecRead {
     }
 }
 
+/// The runner of an ep9-test262 JSON was built at its `commit` with no uncommitted change
+/// (m1-exit X4 `runner_check`): `runner_commit` a full commit id equal to `commit`, and
+/// `runner_dirty` false. A missing field is Err too (the runner of this tree writes both).
+fn runner_built_at(j: &Json) -> Result<(), String> {
+    let commit = j.get("commit").and_then(Json::str);
+    match j.get("runner_commit").and_then(Json::str) {
+        None => {
+            return Err(
+                "provenance: it names no runner build commit (runner_commit; make it again with this tree's runner)"
+                    .into(),
+            );
+        }
+        Some(rc) if !is_full_sha(rc) => {
+            return Err(format!(
+                "provenance: its runner_commit {rc:?} is not a commit id (40 hex digits)"
+            ));
+        }
+        Some(rc) if Some(rc) != commit => {
+            return Err(format!(
+                "provenance: the runner was built at `{}`, the input names `{}`",
+                short(rc),
+                short(commit.unwrap_or("none"))
+            ));
+        }
+        Some(_) => {}
+    }
+    match j.get("runner_dirty").and_then(Json::bool) {
+        Some(false) => Ok(()),
+        Some(true) => {
+            Err("provenance: the runner was built from uncommitted changes (runner_dirty)".into())
+        }
+        None => Err(
+            "provenance: it names no runner dirty flag (runner_dirty; make it again with this tree's runner)"
+                .into(),
+        ),
+    }
+}
+
 /// The freshness of an ep9-test262 JSON (the m2-exit item 5 rule): fresh in [`T262_PATHS`], or
-/// the tree ids of those paths equal HEAD's; and every fork pinned.
+/// the tree ids of those paths equal HEAD's; the runner built at its `commit`
+/// ([`runner_built_at`]); and every fork pinned.
 fn t262_fresh(root: &Path, j: &Json) -> Result<String, String> {
     let src = match fresh(
         root,
@@ -440,9 +542,10 @@ fn t262_fresh(root: &Path, j: &Json) -> Result<String, String> {
         }
         Err(e) => Err(e),
     };
-    src.and_then(|t| {
-        forks::check(j.get("runner_forks").and_then(Json::str), "runner_forks").map(|()| t)
-    })
+    src.and_then(|t| runner_built_at(j).map(|()| t))
+        .and_then(|t| {
+            forks::check(j.get("runner_forks").and_then(Json::str), "runner_forks").map(|()| t)
+        })
 }
 
 /// The gate build (X3) and the checkout of a run: OPEN reasons.
@@ -469,6 +572,10 @@ fn build_and_checkout(c: &Ctx, j: &Json, why: &mut Vec<String>) -> Status {
             why.push("third_party/test262.commit names no full commit".into());
         }
         Some(pin) => {
+            if let Err(e) = &c.pin_tree {
+                status = Status::Open;
+                why.push(e.clone());
+            }
             let head = s("test262_head");
             let end = s("test262_head_end");
             let dirty = j.get("test262_dirty").and_then(Json::bool);
@@ -485,6 +592,104 @@ fn build_and_checkout(c: &Ctx, j: &Json, why: &mut Vec<String>) -> Status {
         }
     }
     status
+}
+
+/// A whole number of a JSON field (0 ..= 2^53, no fraction), or None.
+fn whole(j: &Json, path: &[&str]) -> Option<u64> {
+    let n = j.path(path)?.num()?;
+    (n >= 0.0 && n.fract() == 0.0 && n <= 9_007_199_254_740_992.0).then_some(n as u64)
+}
+
+/// The shape of an ep9-test262 exec JSON (exec.rs writes it so): `results` is an array with one
+/// row per file that does not pass (a string `path` of this checkout, each once, and the
+/// `status` `fail` or `infra`), so it has `files.total - files.passed` rows; `skipped_paths`
+/// is an array of `skipped` unique strings. Err is the OPEN reason: a missing or short array
+/// would make the not-pass set too small and the rate too high.
+fn exec_shape(j: &Json, on_disk: &BTreeSet<&str>) -> Result<(), String> {
+    let results = j
+        .get("results")
+        .and_then(Json::arr)
+        .ok_or("no \"results\" array")?;
+    let mut seen = BTreeSet::new();
+    for (i, r) in results.iter().enumerate() {
+        let path = r
+            .get("path")
+            .and_then(Json::str)
+            .ok_or_else(|| format!("results[{i}] has no string path"))?;
+        let st = r.get("status").and_then(Json::str);
+        if !matches!(st, Some("fail" | "infra")) {
+            return Err(format!(
+                "results[{i}] ({path}) has status {st:?}, not fail or infra"
+            ));
+        }
+        if !seen.insert(path) {
+            return Err(format!("{path} has two results"));
+        }
+        if !on_disk.contains(path) {
+            return Err(format!("the result {path} is not a file of this checkout"));
+        }
+    }
+    let (Some(passed), Some(total)) = (
+        whole(j, &["files", "passed"]),
+        whole(j, &["files", "total"]),
+    ) else {
+        return Err("no whole files.passed and files.total counts".into());
+    };
+    if passed > total || results.len() as u64 != total - passed {
+        return Err(format!(
+            "{} results, but files counts {passed} passed of {total}",
+            results.len()
+        ));
+    }
+    let sp = j
+        .get("skipped_paths")
+        .and_then(Json::arr)
+        .ok_or("no \"skipped_paths\" array")?;
+    let mut skip = BTreeSet::new();
+    for x in sp {
+        let p = x.str().ok_or("a skipped_paths entry is not a string")?;
+        if !skip.insert(p) {
+            return Err(format!("{p} is in skipped_paths twice"));
+        }
+    }
+    match whole(j, &["skipped"]) {
+        Some(n) if n == sp.len() as u64 => Ok(()),
+        n => Err(format!(
+            "{} skipped_paths, skipped {}",
+            sp.len(),
+            n.map_or("missing".into(), |n| n.to_string())
+        )),
+    }
+}
+
+/// The work tree holds HEAD's bytes of each of `paths`: each is in HEAD and
+/// `git diff --quiet HEAD -- <paths>` exits 0 (read by its exit code: `exit::git` gives None on
+/// an empty output). Err is the OPEN reason, also when git cannot run.
+fn same_as_head(root: &Path, paths: &[&str]) -> Result<(), String> {
+    let run = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .map(|o| o.status.code())
+            .map_err(|e| format!("git cannot run: {e}"))
+    };
+    for p in paths {
+        if run(&["cat-file", "-e", &format!("HEAD:{p}")])? != Some(0) {
+            return Err(format!("{p} is not in HEAD"));
+        }
+    }
+    let mut args = vec!["diff", "--quiet", "HEAD", "--"];
+    args.extend_from_slice(paths);
+    match run(&args)? {
+        Some(0) => Ok(()),
+        Some(1) => Err(format!(
+            "work-tree change in {} (the tool reads HEAD's files)",
+            paths.join(", ")
+        )),
+        code => Err(format!("git diff HEAD exited {code:?}")),
+    }
 }
 
 fn exec_read(c: &Ctx, target: &str) -> Result<ExecRead, Cell> {
@@ -527,6 +732,10 @@ fn exec_read(c: &Ctx, target: &str) -> Result<ExecRead, Cell> {
         }
     }
     let on_disk: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    if let Err(e) = exec_shape(j, &on_disk) {
+        status = status.max(Status::Open);
+        why.push(format!("exec shape: {e}"));
+    }
     let mut not_pass: BTreeSet<String> = j
         .get("results")
         .and_then(Json::arr)
@@ -584,17 +793,39 @@ fn index_tags(c: &Ctx, p: &Path, j: &Json) -> Index {
                 .map_or("unknown".into(), |n| n.to_string())
         ));
     }
+    // The shape (index.rs and frontmatter.rs write it so): a `tests` array, each row with a
+    // string path once and a `features` array of strings, and `count` = the rows. A row with
+    // no tags would drop out of the Temporal denominator.
+    let bad = |why: String| format!("{}: {why}", p.display());
+    let rows = j
+        .get("tests")
+        .and_then(Json::arr)
+        .ok_or_else(|| bad("no \"tests\" array".into()))?;
+    if whole(j, &["count"]) != Some(rows.len() as u64) {
+        return Err(bad(format!(
+            "count {:?}, but {} rows",
+            j.get("count").and_then(Json::num),
+            rows.len()
+        )));
+    }
     let mut tags = BTreeMap::new();
-    for t in j.get("tests").and_then(Json::arr).unwrap_or(&[]) {
-        let path = t.get("path").and_then(Json::str).unwrap_or("").to_string();
+    for (i, t) in rows.iter().enumerate() {
+        let path = t
+            .get("path")
+            .and_then(Json::str)
+            .ok_or_else(|| bad(format!("tests[{i}] has no string path")))?;
         let feats: Vec<String> = t
             .get("features")
             .and_then(Json::arr)
-            .unwrap_or(&[])
-            .iter()
-            .filter_map(|f| f.str().map(str::to_string))
-            .collect();
-        tags.insert(path, feats);
+            .and_then(|a| {
+                a.iter()
+                    .map(|f| f.str().map(str::to_string))
+                    .collect::<Option<Vec<String>>>()
+            })
+            .ok_or_else(|| bad(format!("{path}: features is not an array of strings")))?;
+        if tags.insert(path.to_string(), feats).is_some() {
+            return Err(bad(format!("{path} is listed twice")));
+        }
     }
     let want: BTreeSet<&str> = files.iter().map(String::as_str).collect();
     let got: BTreeSet<&str> = tags.keys().map(String::as_str).collect();
@@ -651,7 +882,7 @@ fn item1(r: &Result<ExecRead, Cell>, index: &Option<Index>) -> Cell {
     r.wrap(cell(
         if ok { Status::Pass } else { Status::Fail },
         format!(
-            "{} (>= 97.5%: {line} files){}; {}{strict}",
+            "{} (>= 97.5%: {line} files){}; {G1_READING}; {}{strict}",
             rate(p, t),
             if ok { "" } else { " FAIL" },
             dirs.join(", ")
@@ -680,9 +911,19 @@ fn item2(c: &Ctx, r: &Result<ExecRead, Cell>, index: &Option<Index>) -> Cell {
                 pin.as_deref().map_or("unknown".into(), short)
             ),
         ),
+        (Some(sm), _) if sm.total != it => cell(
+            Status::Open,
+            format!(
+                "intl402 {}; the SpiderMonkey rate {} counts {} files, the checkout has {it} test/intl402 files (the same files are compared)",
+                rate(ip, it),
+                rate(sm.passed, sm.total),
+                sm.total
+            ),
+        ),
         (Some(sm), _) => {
-            // ip / it >= sm.passed / sm.total, in whole numbers.
-            let ok = it > 0 && ip * sm.total >= sm.passed * it;
+            // ip / it >= sm.passed / sm.total, in whole numbers (u128: no overflow).
+            let ok = it > 0
+                && u128::from(ip) * u128::from(sm.total) >= u128::from(sm.passed) * u128::from(it);
             cell(
                 if ok { Status::Pass } else { Status::Fail },
                 format!(
@@ -752,7 +993,7 @@ fn item6(r: &Result<ExecRead, Cell>) -> Cell {
     r.wrap(cell(
         status,
         format!(
-            "{passing} of {} lone-surrogate eval files pass (S7.4_A5.js, S7.4_A6.js, 4 S7.8.5 and 2 annexB RegExp escape files){}",
+            "{passing} of {} lone-surrogate eval files pass (the H05 P4 baseline: 3 literal files, S7.4_A5.js, S7.4_A6.js, 4 S7.8.5 and 2 annexB RegExp escape files){}",
             LONE_SURROGATE_EVAL.len(),
             because(&why)
         ),
@@ -767,8 +1008,8 @@ struct M2Report {
     host: String,
     commit: String,
     result: String,
-    /// The table cells of the host column (one per M2 item row).
-    cells: Vec<String>,
+    /// The table rows: (label, the cell of the host column).
+    rows: Vec<(String, String)>,
 }
 
 /// Reads `- Host column: <triple>; tree at commit `<sha>`.`, `- Result: <text>.` and the
@@ -780,7 +1021,7 @@ fn m2_report(md: &str) -> Result<M2Report, String> {
     let mut host = None;
     let mut commit = None;
     let mut result = None;
-    let mut cells = Vec::new();
+    let mut rows = Vec::new();
     for l in md.lines() {
         if let Some(rest) = l.strip_prefix("- Host column: ") {
             let (h, tail) = rest.split_once(';').unwrap_or((rest, ""));
@@ -791,7 +1032,7 @@ fn m2_report(md: &str) -> Result<M2Report, String> {
         } else if l.starts_with("| ") && !l.starts_with("| # ") {
             let parts: Vec<&str> = l.trim_matches('|').split('|').map(str::trim).collect();
             if parts.len() == 3 {
-                cells.push(parts[2].to_string());
+                rows.push((parts[0].to_string(), parts[2].to_string()));
             }
         }
     }
@@ -799,7 +1040,7 @@ fn m2_report(md: &str) -> Result<M2Report, String> {
         host: host.ok_or("no Host column line")?,
         commit: commit.ok_or("no tree commit on the Host column line")?,
         result: result.ok_or("no Result line")?,
-        cells,
+        rows,
     })
 }
 
@@ -807,12 +1048,38 @@ fn item3(c: &Ctx, target: &str) -> Cell {
     let Some((p, r)) = c.m2.get(target) else {
         return not_given("--m2-exit", M2_CMD);
     };
-    let holds = r.result.starts_with("every item PASS")
+    let says_holds = r.result.starts_with("every item PASS")
         || r.result.starts_with("the M2 exit holds on this host");
-    let status = if holds {
-        Status::Pass
-    } else if r.cells.iter().any(|c| c.starts_with("FAIL")) {
+    // The table: the 11 rows 1-10 and D11 once each, in that order, and each cell one that
+    // holds (m2_exit.rs `exit_holds`).
+    let labels: Vec<&str> = r.rows.iter().map(|(l, _)| l.as_str()).collect();
+    let mut why = Vec::new();
+    if labels != M2_LABELS {
+        why.push(format!(
+            "its table rows are [{}], not the 11 rows {}",
+            labels.join(", "),
+            M2_LABELS.join(", ")
+        ));
+    }
+    let not_holding: Vec<String> = r
+        .rows
+        .iter()
+        .filter(|(_, x)| !M2_HOLD_CELLS.contains(&x.as_str()))
+        .map(|(l, x)| format!("{l} {x}"))
+        .collect();
+    if !not_holding.is_empty() {
+        why.push(format!(
+            "cells that do not hold: {}",
+            not_holding.join("; ")
+        ));
+    }
+    if !says_holds {
+        why.push("its result line does not say that the M2 exit holds".into());
+    }
+    let status = if r.rows.iter().any(|(_, x)| x.starts_with("FAIL")) {
         Status::Fail
+    } else if why.is_empty() {
+        Status::Pass
     } else {
         Status::Open
     };
@@ -820,14 +1087,15 @@ fn item3(c: &Ctx, target: &str) -> Cell {
         cell(
             status,
             format!(
-                "{}: the M2 exit report of tree `{}`: {}",
+                "{}: the M2 exit report of tree `{}`: {}{}",
                 p.display(),
                 short(&r.commit),
-                r.result
+                r.result,
+                because(&why)
             ),
         ),
         if is_full_sha(&r.commit) {
-            fresh_since(&c.o.root, &r.commit, &FRESH_PATHS)
+            fresh_since(&c.o.root, &r.commit, &M2_REPORT_PATHS)
         } else {
             Err(format!(
                 "its tree commit {:?} is not a full commit id",
@@ -839,29 +1107,27 @@ fn item3(c: &Ctx, target: &str) -> Cell {
 
 // ---- item 4: GC-stress ---------------------------------------------------------------------
 
-/// The item 4 form (09:121 "nightly"): Ok(how it is set) or Err(the OPEN reason).
+/// The item 4 form (09:121 "nightly"): Ok(how it is set) or Err(the OPEN reason). The JSONs
+/// carry no trigger event (only `made_by`), so a `schedule` trigger in ci.yml proves nothing
+/// about them: only a decisions-log row of [`GC_FORM_ROWS`] that is in the log sets the form.
 fn gc_form(c: &Ctx) -> Result<String, String> {
-    let root = &c.o.root;
-    if let Some(row) = &c.o.gc_form {
-        let dl = read(&root.join(DL)).map_err(|e| format!("form: {e}"))?;
-        let mark = format!("| {row} |");
-        return if dl.lines().any(|l| l.starts_with(&mark)) {
-            Ok(format!("the form is set by the {DL} row {row}"))
-        } else {
-            Err(format!("form: --gc-form {row}: no such row in {DL}"))
-        };
+    let Some(row) = &c.o.gc_form else {
+        return Err(format!(
+            "form: 09:121 says nightly, no input proves a scheduled run, and no --gc-form row of {DL} sets the form"
+        ));
+    };
+    if !c.o.gc_form_rows.contains(&row.as_str()) {
+        return Err(format!(
+            "form: --gc-form {row} is not a row that sets the item 4 form (the code list GC_FORM_ROWS: [{}])",
+            c.o.gc_form_rows.join(", ")
+        ));
     }
-    let yml = read(&root.join(CI_YML)).unwrap_or_default();
-    let scheduled = yml.lines().any(|l| {
-        let t = l.trim_start();
-        !t.starts_with('#') && t.starts_with("schedule:")
-    });
-    if scheduled {
-        Ok(format!("{CI_YML} has a schedule trigger"))
+    let dl = read(&c.o.root.join(DL)).map_err(|e| format!("form: {e}"))?;
+    let mark = format!("| {row} |");
+    if dl.lines().any(|l| l.starts_with(&mark)) {
+        Ok(format!("the form is set by the {DL} row {row}"))
     } else {
-        Err(format!(
-            "form: 09:121 says nightly, {CI_YML} has no schedule trigger (the nightly run is off), and no --gc-form row of {DL} sets another form"
-        ))
+        Err(format!("form: --gc-form {row}: no such row in {DL}"))
     }
 }
 
@@ -870,6 +1136,34 @@ fn item4(c: &Ctx, target: &str, form: &Result<String, String>) -> Cell {
         return not_given("--exec-gc", GC_CMD);
     };
     let root = &c.o.root;
+    // The exec shape of each JSON, before the merge (merge_gc_shards reads a missing array as
+    // empty).
+    let on_disk: BTreeSet<&str> = match &c.files {
+        Ok(f) => f.iter().map(String::as_str).collect(),
+        Err(e) => {
+            return cell(Status::Open, format!("the checkout cannot be read: {e}"));
+        }
+    };
+    let shape: Vec<String> = shards
+        .iter()
+        .filter_map(|(p, j)| {
+            exec_shape(j, &on_disk)
+                .err()
+                .map(|e| format!("{}: exec shape: {e}", p.display()))
+        })
+        .collect();
+    if !shape.is_empty() {
+        return cell(Status::Open, shape.join("; "));
+    }
+    let file = format!("test262.{target}.jit.txt");
+    let expect_paths = [
+        format!("expectations/{GC_SKIP}"),
+        format!("expectations/{file}"),
+    ];
+    let expect_paths: Vec<&str> = expect_paths.iter().map(String::as_str).collect();
+    if let Err(e) = same_as_head(root, &expect_paths) {
+        return cell(Status::Open, e);
+    }
     let whole = shards.len() == 1 && shards[0].1.get("run_paths").is_none();
     let (how, merged) = if whole {
         (
@@ -947,7 +1241,6 @@ fn item4(c: &Ctx, target: &str, form: &Result<String, String>) -> Cell {
             skip.len()
         ));
     }
-    let file = format!("test262.{target}.jit.txt");
     let diff = match recheck(root, &merged, &file, &skip) {
         Ok(d) => d,
         Err(e) => return cell(Status::Open, format!("{how}: {e}")),
@@ -973,6 +1266,30 @@ fn item4(c: &Ctx, target: &str, form: &Result<String, String>) -> Cell {
         Err(e) => (Status::Open, e.clone()),
     };
     cell(status.max(fs), format!("{run_text}; {ft}{}", because(&why)))
+}
+
+// ---- item 5: the fuzz records -------------------------------------------------------------
+
+/// The OPEN reasons of the `crashes` field of the fuzz records (fuzz/scripts/record.sh always
+/// writes it: an array of objects with a string `id` and `state`). `m2_exit::fuzzilli_cell`
+/// reads a missing or mistyped array as no crash; m3-exit reads it as OPEN.
+fn fuzz_crash_shape(fuzz: &[(PathBuf, Json)]) -> Vec<String> {
+    fuzz.iter()
+        .filter(|(_, j)| {
+            !j.get("crashes").and_then(Json::arr).is_some_and(|a| {
+                a.iter().all(|cr| {
+                    cr.get("id").and_then(Json::str).is_some()
+                        && cr.get("state").and_then(Json::str).is_some()
+                })
+            })
+        })
+        .map(|(p, _)| {
+            format!(
+                "{}: no valid crashes array (objects with a string id and state)",
+                p.display()
+            )
+        })
+        .collect()
 }
 
 // ---- the report ----------------------------------------------------------------------------
@@ -1075,15 +1392,15 @@ mod tests {
         }
     }
 
-    /// The 40 test files of the scratch checkout: 8 lone-surrogate files, 10 language files,
-    /// 10 intl402 files (4 tagged Temporal), 10 built-ins/Temporal files (all tagged Temporal),
-    /// 2 staging files (1 tagged decorators).
+    /// The 40 test files of the scratch checkout: 11 lone-surrogate files (2 under staging),
+    /// 7 language files, 10 intl402 files (4 tagged Temporal), 10 built-ins/Temporal files (all
+    /// tagged Temporal), 2 more staging files (1 tagged decorators).
     fn test_files() -> Vec<(String, Vec<&'static str>)> {
         let mut v: Vec<(String, Vec<&str>)> = LONE_SURROGATE_EVAL
             .iter()
             .map(|f| (f.to_string(), vec![]))
             .collect();
-        v.extend((0..10).map(|i| (format!("test/language/l{i}.js"), vec![])));
+        v.extend((0..7).map(|i| (format!("test/language/l{i}.js"), vec![])));
         v.extend((0..10).map(|i| {
             let f = if i < 4 { vec![TEMPORAL] } else { vec!["Intl"] };
             (format!("test/intl402/i{i}.js"), f)
@@ -1103,6 +1420,8 @@ mod tests {
             "crates/ep9_vm/src/lib.rs",
             "tools/bench/README.md",
             "tools/test262/src/main.rs",
+            "expectations/jetstream-m2.txt",
+            "third_party/bench-jetstream.commit",
             "Cargo.toml",
             "Cargo.lock",
             "rust-toolchain.toml",
@@ -1127,11 +1446,6 @@ mod tests {
             &root,
             "expectations/test262-gc-skip.txt",
             "# skip\ntest/language/comments/S7.4_A5.js\n",
-        );
-        write(
-            &root,
-            CI_YML,
-            "on:\n  push:\n  # schedule: off\n  workflow_dispatch:\n",
         );
         write(
             &root,
@@ -1172,11 +1486,13 @@ mod tests {
         format!(
             "{{\"command\":\"exec\",\"mode\":\"jit\",\"preset\":\"jit\",\"features\":[\"jit\"],\"feedback\":\"full\",\
              \"target\":\"{target}\",\"commit\":\"{}\",\"dirty\":false,\"made_by\":\"host:test\",\
+             \"runner_commit\":\"{}\",\"runner_dirty\":false,\
              \"runner_forks\":\"regress=pinned icu4x=pinned oxc=pinned\",\
              \"test262_head\":\"{PIN}\",\"test262_head_end\":\"{PIN}\",\"test262_dirty\":false,\
              \"timeout_ms\":{},\"gc_stress\":{},\"feedback_threshold\":{},\"skipped\":{},\"skipped_paths\":{},\
              \"generational\":true,\"files\":{{\"passed\":{},\"total\":{total}}},\
              \"results\":[{}],\"expectations\":{{\"file\":{expect:?},\"new_failures\":[],\"now_passing\":[]}}}}",
+            r.head,
             r.head,
             if gc.is_some() { 60000 } else { 20000 },
             if gc.is_some() { 1 } else { 0 },
@@ -1213,9 +1529,14 @@ mod tests {
         )
     }
 
+    /// An m2-exit report with the 11 rows 1-10 and D11, every cell `cell`.
     fn m2_md(host: &str, commit: &str, result: &str, cell: &str) -> String {
+        let rows: String = M2_LABELS
+            .iter()
+            .map(|l| format!("| {l} | item {l} | {cell} |\n"))
+            .collect();
         format!(
-            "# M2 exit check (`cargo xtask m2-exit`)\n\n- Items: x.\n- Host column: {host}; tree at commit `{commit}`.\n- Result: {result}.\n\n| # | M2 exit item | {host} |\n|---|---|---|\n| 1 | Octane | {cell} |\n"
+            "# M2 exit check (`cargo xtask m2-exit`)\n\n- Items: x.\n- Host column: {host}; tree at commit `{commit}`.\n- Result: {result}.\n\n| # | M2 exit item | {host} |\n|---|---|---|\n{rows}"
         )
     }
 
@@ -1232,6 +1553,17 @@ mod tests {
         let mut a: Vec<String> = vec!["--out".into(), r.root.join("out.md").display().to_string()];
         a.extend(extra.iter().cloned());
         parse_args(&a, r.root.clone()).unwrap()
+    }
+
+    /// The test-only list of rows that set the item 4 form (the code list is empty).
+    const TEST_FORM_ROWS: &[&str] = &["M3X-GC-FORM"];
+
+    /// [`opts`] with [`TEST_FORM_ROWS`] as the form rows.
+    fn opts_form(r: &Repo, extra: &[String]) -> Options {
+        Options {
+            gc_form_rows: TEST_FORM_ROWS,
+            ..opts(r, extra)
+        }
     }
 
     fn arg(flag: &str, p: &Path) -> [String; 2] {
@@ -1316,7 +1648,18 @@ mod tests {
             "{}",
             rep.cells[5][0].evidence
         );
-        assert!(rep.cells[5][0].evidence.contains("8 of 8"));
+        assert!(
+            rep.cells[5][0].evidence.contains("11 of 11"),
+            "{}",
+            rep.cells[5][0].evidence
+        );
+        // The decided G1 reading is named in the item 1 line.
+        assert!(rep.cells[0][0].evidence.contains(G1_READING));
+        assert!(
+            rep.cells[0][0]
+                .evidence
+                .contains("OL M6-ORCH-2267; DL row pending")
+        );
         // Other columns stay NOT-RUN.
         assert_eq!(rep.cells[0][1].status, Status::NotRun);
         // 38 of 40 = 95%: FAIL; a lone-surrogate file fails: item 6 FAIL.
@@ -1326,7 +1669,7 @@ mod tests {
             &exec_json(
                 &r,
                 MAC,
-                &["test/language/l0.js", LONE_SURROGATE_EVAL[0]],
+                &["test/language/l0.js", "test/language/comments/S7.4_A5.js"],
                 &[],
                 None,
             ),
@@ -1435,7 +1778,7 @@ mod tests {
         assert!(
             rep.cells[0][0]
                 .evidence
-                .contains("with every staging and N3-tagged file counted as a failure, 37 / 40")
+                .contains("with every staging and N3-tagged file counted as a failure, 35 / 40")
         );
         // All Temporal pass; SM rate of another commit: OPEN.
         let e = input(
@@ -1533,16 +1876,21 @@ mod tests {
         let c = run(&opts(&r, &arg("--exec-gc", &gc))).unwrap().cells[3][0].clone();
         assert_eq!(c.status, Status::Open, "{}", c.evidence);
         assert!(c.evidence.contains("0 new failures"));
-        assert!(c.evidence.contains("no schedule trigger"));
-        // With a DL row that sets the form: PASS.
+        assert!(c.evidence.contains("no input proves a scheduled run"));
+        // With a DL row of the form list: PASS.
         let mut a = arg("--exec-gc", &gc).to_vec();
         a.extend(["--gc-form".into(), "M3X-GC-FORM".into()]);
-        let c = run(&opts(&r, &a)).unwrap().cells[3][0].clone();
+        let c = run(&opts_form(&r, &a)).unwrap().cells[3][0].clone();
         assert_eq!(c.status, Status::Pass, "{}", c.evidence);
-        // A row that is not in the DL: OPEN.
+        // A row of the list that is not in the DL: OPEN.
+        let rows: &'static [&'static str] = &["NO-SUCH-ROW"];
         let mut b = arg("--exec-gc", &gc).to_vec();
         b.extend(["--gc-form".into(), "NO-SUCH-ROW".into()]);
-        assert_eq!(run(&opts(&r, &b)).unwrap().cells[3][0].status, Status::Open);
+        let o = Options {
+            gc_form_rows: rows,
+            ..opts(&r, &b)
+        };
+        assert_eq!(run(&o).unwrap().cells[3][0].status, Status::Open);
         // A new failure: FAIL.
         let bad = input(
             &r,
@@ -1557,7 +1905,7 @@ mod tests {
         );
         let mut x = arg("--exec-gc", &bad).to_vec();
         x.extend(["--gc-form".into(), "M3X-GC-FORM".into()]);
-        let c = run(&opts(&r, &x)).unwrap().cells[3][0].clone();
+        let c = run(&opts_form(&r, &x)).unwrap().cells[3][0].clone();
         assert_eq!(c.status, Status::Fail);
         assert!(c.evidence.contains("test/language/l1.js"));
         // Another skip set: FAIL.
@@ -1568,15 +1916,10 @@ mod tests {
         );
         let mut y = arg("--exec-gc", &other).to_vec();
         y.extend(["--gc-form".into(), "M3X-GC-FORM".into()]);
-        assert_eq!(run(&opts(&r, &y)).unwrap().cells[3][0].status, Status::Fail);
-        // A schedule trigger in ci.yml sets the form too.
-        write(
-            &r.root,
-            CI_YML,
-            "on:\n  schedule:\n    - cron: \"17 19 * * *\"\n",
+        assert_eq!(
+            run(&opts_form(&r, &y)).unwrap().cells[3][0].status,
+            Status::Fail
         );
-        let c = run(&opts(&r, &arg("--exec-gc", &gc))).unwrap().cells[3][0].clone();
-        assert_eq!(c.status, Status::Pass, "{}", c.evidence);
     }
 
     #[test]
@@ -1635,7 +1978,7 @@ mod tests {
         a.extend(["--sm-intl402".into(), format!("9/10@{PIN}")]);
         a.extend(["--gc-form".into(), "M3X-GC-FORM".into()]);
         a.extend(arg("--fuzz", &input(&r, "f.json", &fuzz_json(&r, 2000))));
-        let rep = run(&opts(&r, &a)).unwrap();
+        let rep = run(&opts_form(&r, &a)).unwrap();
         for (i, row) in rep.cells.iter().enumerate() {
             for (t, c) in targets().iter().zip(row) {
                 assert_eq!(c.status, Status::Pass, "item {} {t}: {}", i + 1, c.evidence);
@@ -1647,5 +1990,416 @@ mod tests {
                 .contains("every cell PASS: the M3 exit holds on all 4 targets")
         );
         assert!(rep.markdown.contains(&format!("test262 pin `{PIN}`")));
+    }
+
+    // ---- Codex round 1 fixes: each bad input reads OPEN (or FAIL), never PASS -----------
+
+    /// Item 1 cell of one exec JSON text.
+    fn item1_of(r: &Repo, name: &str, text: &str) -> Cell {
+        let p = input(r, name, text);
+        run(&opts(r, &arg("--exec", &p))).unwrap().cells[0][0].clone()
+    }
+
+    #[test]
+    fn fix2_runner_commit_and_dirty() {
+        let r = repo("fix2");
+        let base = exec_json(&r, MAC, &[], &[], None);
+        assert_eq!(item1_of(&r, "ok.json", &base).status, Status::Pass);
+        let rc = format!("\"runner_commit\":\"{}\",", r.head);
+        let other = format!("\"runner_commit\":\"{}\",", "1".repeat(40));
+        for (name, text, want) in [
+            (
+                "no-rc.json",
+                base.replace(&rc, ""),
+                "no runner build commit",
+            ),
+            (
+                "other-rc.json",
+                base.replace(&rc, &other),
+                "the runner was built at",
+            ),
+            (
+                "short-rc.json",
+                base.replace(&rc, "\"runner_commit\":\"abc\","),
+                "not a commit id",
+            ),
+            (
+                "dirty-rc.json",
+                base.replace("\"runner_dirty\":false", "\"runner_dirty\":true"),
+                "uncommitted changes (runner_dirty)",
+            ),
+            (
+                "no-rd.json",
+                base.replace("\"runner_dirty\":false,", ""),
+                "no runner dirty flag",
+            ),
+        ] {
+            let c = item1_of(&r, name, &text);
+            assert_eq!(c.status, Status::Open, "{name}: {}", c.evidence);
+            assert!(c.evidence.contains(want), "{name}: {}", c.evidence);
+        }
+        // A GC-stress JSON with a dirty runner: item 4 OPEN.
+        let skip = ["test/language/comments/S7.4_A5.js"];
+        let gc = exec_json(&r, MAC, &["test/language/l0.js"], &skip, Some("gc"))
+            .replace("\"runner_dirty\":false", "\"runner_dirty\":true");
+        let mut a = arg("--exec-gc", &input(&r, "gc.json", &gc)).to_vec();
+        a.extend(["--gc-form".into(), "M3X-GC-FORM".into()]);
+        let c = run(&opts_form(&r, &a)).unwrap().cells[3][0].clone();
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        assert!(c.evidence.contains("runner_dirty"), "{}", c.evidence);
+    }
+
+    #[test]
+    fn fix3_exec_shape() {
+        let r = repo("fix3");
+        let l0 = "test/language/l0.js";
+        let base = exec_json(&r, MAC, &[l0], &[], None);
+        assert_eq!(item1_of(&r, "ok.json", &base).status, Status::Pass);
+        let row =
+            format!("{{\"path\":\"{l0}\",\"status\":\"fail\",\"cause\":\"x\",\"detail\":\"\"}}");
+        let cases = [
+            // No results array: the not-pass set would be empty and the rate 100%.
+            ("no-results.json", base.replace(&format!("\"results\":[{row}],"), "")),
+            ("results-obj.json", base.replace(&format!("[{row}]"), "{}")),
+            (
+                "no-path.json",
+                base.replace(&format!("\"path\":\"{l0}\","), ""),
+            ),
+            (
+                "pass-row.json",
+                base.replace("\"status\":\"fail\"", "\"status\":\"pass\""),
+            ),
+            ("dup.json", base.replace(&row, &format!("{row},{row}"))),
+            (
+                "foreign.json",
+                base.replace(&format!("\"path\":\"{l0}\""), "\"path\":\"test/x/no.js\""),
+            ),
+            // files.passed says every file passed, but one result does not.
+            (
+                "passed.json",
+                base.replace("\"passed\":39,", "\"passed\":40,"),
+            ),
+            ("no-passed.json", base.replace("\"passed\":39,", "")),
+            (
+                "skip-count.json",
+                base.replace("\"skipped\":0,", "\"skipped\":1,"),
+            ),
+            (
+                "skip-dup.json",
+                base.replace(
+                    "\"skipped\":0,\"skipped_paths\":[]",
+                    "\"skipped\":2,\"skipped_paths\":[\"test/language/l1.js\",\"test/language/l1.js\"]",
+                ),
+            ),
+            (
+                "no-skip-paths.json",
+                base.replace("\"skipped_paths\":[],", ""),
+            ),
+        ];
+        for (name, text) in &cases {
+            assert_ne!(*text, base, "{name}: the case changed nothing");
+            let c = item1_of(&r, name, text);
+            assert_ne!(c.status, Status::Pass, "{name}: {}", c.evidence);
+            assert!(c.status >= Status::Open, "{name}: {}", c.evidence);
+        }
+        let c = item1_of(&r, "no-results2.json", &cases[0].1);
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        assert!(
+            c.evidence.contains("exec shape: no \"results\" array"),
+            "{}",
+            c.evidence
+        );
+        // A GC-stress JSON with no results array: item 4 OPEN before the merge.
+        let skip = ["test/language/comments/S7.4_A5.js"];
+        let gc = exec_json(&r, MAC, &[l0], &skip, Some("gc"));
+        let gc = gc.replace(&format!("\"results\":[{row}],"), "");
+        let mut a = arg("--exec-gc", &input(&r, "gc.json", &gc)).to_vec();
+        a.extend(["--gc-form".into(), "M3X-GC-FORM".into()]);
+        let c = run(&opts_form(&r, &a)).unwrap().cells[3][0].clone();
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        assert!(c.evidence.contains("exec shape"), "{}", c.evidence);
+    }
+
+    #[test]
+    fn fix4_gc_form_needs_a_listed_row() {
+        let r = repo("fix4");
+        let skip = ["test/language/comments/S7.4_A5.js"];
+        let gc = input(
+            &r,
+            "gc.json",
+            &exec_json(&r, MAC, &["test/language/l0.js"], &skip, Some("gc")),
+        );
+        // The code list is empty: a DL row (D1, the parser decision, or the test row) is OPEN.
+        assert!(GC_FORM_ROWS.is_empty());
+        write(
+            &r.root,
+            DL,
+            "| D1 | parser |\n| M3X-GC-FORM | each line push counts |\n",
+        );
+        for row in ["D1", "M3X-GC-FORM"] {
+            let mut a = arg("--exec-gc", &gc).to_vec();
+            a.extend(["--gc-form".into(), row.into()]);
+            let c = run(&opts(&r, &a)).unwrap().cells[3][0].clone();
+            assert_eq!(c.status, Status::Open, "{row}: {}", c.evidence);
+            assert!(c.evidence.contains("GC_FORM_ROWS"), "{}", c.evidence);
+        }
+        // A schedule trigger in ci.yml sets nothing.
+        write(
+            &r.root,
+            ".github/workflows/ci.yml",
+            "on:\n  schedule:\n    - cron: \"17 19 * * *\"\n",
+        );
+        let c = run(&opts(&r, &arg("--exec-gc", &gc))).unwrap().cells[3][0].clone();
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+    }
+
+    #[test]
+    fn fix5_m2_report_table() {
+        let r = repo("fix5");
+        let holds = "the M2 exit holds on this host by the host-cell rule (V13-D37): every other item PASS or N/A";
+        let case = |name: &str, md: String| {
+            let p = input(&r, name, &md);
+            run(&opts(&r, &arg("--m2-exit", &p))).unwrap().cells[2][0].clone()
+        };
+        for cell in &M2_HOLD_CELLS[2..] {
+            let c = case("above.md", m2_md(MAC, &r.head, holds, cell));
+            assert_eq!(c.status, Status::Pass, "{cell}: {}", c.evidence);
+        }
+        // A holding result line does not make other cells hold.
+        let c = case(
+            "noagree.md",
+            m2_md(MAC, &r.head, holds, "MARGINAL: NO AGREEMENT"),
+        );
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        let c = case("notrun.md", m2_md(MAC, &r.head, holds, "NOT-RUN"));
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        let c = case(
+            "failside.md",
+            m2_md(MAC, &r.head, holds, "FAIL-SIDE (no gate host): AGREE below"),
+        );
+        assert_eq!(c.status, Status::Fail, "{}", c.evidence);
+        // A row missing, or a row twice: OPEN.
+        let full = m2_md(MAC, &r.head, holds, "PASS");
+        let c = case("short.md", full.replace("| D11 | item D11 | PASS |\n", ""));
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        assert!(c.evidence.contains("not the 11 rows"), "{}", c.evidence);
+        let c = case(
+            "twice.md",
+            full.replace(
+                "| 3 | item 3 | PASS |\n",
+                "| 3 | item 3 | PASS |\n| 3 | item 3 | PASS |\n",
+            ),
+        );
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        // PASS cells but a result line that does not hold: OPEN.
+        let c = case(
+            "result.md",
+            m2_md(MAC, &r.head, "not every cell is PASS", "PASS"),
+        );
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        // Stale by a path outside the m2 FRESH_PATHS: tools/test262, then the JetStream list.
+        for path in ["tools/test262/src/main.rs", "expectations/jetstream-m2.txt"] {
+            let old = git_in(&r.root, &["rev-parse", "HEAD"]);
+            write(&r.root, path, "changed\n");
+            git_in(&r.root, &["commit", "-q", "-am", path]);
+            let c = case("stale.md", m2_md(MAC, &old, holds, "PASS"));
+            assert_eq!(c.status, Status::Open, "{path}: {}", c.evidence);
+            assert!(c.evidence.contains("stale input"), "{}", c.evidence);
+        }
+        // The 15 paths: T262_PATHS and the 2 JetStream inputs.
+        assert_eq!(M2_REPORT_PATHS[..13], T262_PATHS[..]);
+        assert_eq!(
+            M2_REPORT_PATHS[13..],
+            [
+                "expectations/jetstream-m2.txt",
+                "third_party/bench-jetstream.commit"
+            ]
+        );
+    }
+
+    #[test]
+    fn fix6_lone_surrogate_list_is_the_p4_baseline() {
+        let probe =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/ep9_frontend/src/probe.rs");
+        let text = std::fs::read_to_string(&probe).unwrap();
+        assert_eq!(LONE_SURROGATE_EVAL.len(), 11);
+        for f in LONE_SURROGATE_EVAL {
+            let rel = f.strip_prefix("test/").unwrap();
+            assert!(
+                text.contains(&format!("\"{rel}\"")),
+                "{rel} is not in probe.rs"
+            );
+        }
+        // A failing literal file of the baseline fails item 6.
+        let r = repo("fix6");
+        let lit = "test/staging/sm/RegExp/unicode-raw.js";
+        let c = run(&opts(
+            &r,
+            &arg(
+                "--exec",
+                &input(&r, "e.json", &exec_json(&r, MAC, &[lit], &[], None)),
+            ),
+        ))
+        .unwrap()
+        .cells[5][0]
+            .clone();
+        assert_eq!(c.status, Status::Fail, "{}", c.evidence);
+        assert!(c.evidence.contains("10 of 11"), "{}", c.evidence);
+    }
+
+    #[test]
+    fn fix7_index_shape() {
+        let r = repo("fix7");
+        let e = input(&r, "e.json", &exec_json(&r, MAC, &[], &[], None));
+        let good = std::fs::read_to_string(index_json(&r)).unwrap();
+        let temporal = "{\"path\":\"test/built-ins/Temporal/t0.js\",\"features\":[\"Temporal\"]}";
+        assert!(good.contains(temporal));
+        let cases = [
+            (
+                "no-path",
+                good.replace(temporal, "{\"features\":[\"Temporal\"]}"),
+            ),
+            (
+                "no-features",
+                good.replace(temporal, "{\"path\":\"test/built-ins/Temporal/t0.js\"}"),
+            ),
+            (
+                "num-feature",
+                good.replace(
+                    temporal,
+                    "{\"path\":\"test/built-ins/Temporal/t0.js\",\"features\":[\"Temporal\",1]}",
+                ),
+            ),
+            (
+                "dup",
+                good.replace(temporal, &format!("{temporal},\n{temporal}"))
+                    .replace("\"count\":40,", "\"count\":41,"),
+            ),
+            ("count", good.replace("\"count\":40,", "\"count\":39,")),
+            ("no-count", good.replace("\"count\":40,", "")),
+        ];
+        for (name, text) in cases {
+            assert_ne!(text, good, "{name}: the case changed nothing");
+            let ix = input(&r, &format!("{name}.json"), &text);
+            let mut a = arg("--exec", &e).to_vec();
+            a.extend(arg("--index", &ix));
+            a.extend(["--sm-intl402".into(), format!("10/10@{PIN}")]);
+            let c = run(&opts(&r, &a)).unwrap().cells[1][0].clone();
+            assert_eq!(c.status, Status::Open, "{name}: {}", c.evidence);
+        }
+    }
+
+    #[test]
+    fn fix8_fuzz_crashes_shape() {
+        let r = repo("fix8");
+        let good = fuzz_json(&r, 2000);
+        for (name, text) in [
+            ("none", good.replace(",\"crashes\":[]", "")),
+            ("str", good.replace("\"crashes\":[]", "\"crashes\":\"x\"")),
+            (
+                "no-state",
+                good.replace("\"crashes\":[]", "\"crashes\":[{\"id\":\"ab\"}]"),
+            ),
+            (
+                "num-id",
+                good.replace(
+                    "\"crashes\":[]",
+                    "\"crashes\":[{\"id\":1,\"state\":\"fixed\"}]",
+                ),
+            ),
+        ] {
+            assert_ne!(text, good, "{name}");
+            let f = input(&r, &format!("{name}.json"), &text);
+            let c = run(&opts(&r, &arg("--fuzz", &f))).unwrap().cells[4][0].clone();
+            assert_eq!(c.status, Status::Open, "{name}: {}", c.evidence);
+            assert!(
+                c.evidence.contains("no valid crashes array"),
+                "{}",
+                c.evidence
+            );
+        }
+    }
+
+    #[test]
+    fn fix9_work_tree_must_be_head() {
+        let r = repo("fix9");
+        let skip = ["test/language/comments/S7.4_A5.js"];
+        let e = input(
+            &r,
+            "e.json",
+            &exec_json(&r, MAC, &["test/language/l0.js"], &[], None),
+        );
+        let gc = input(
+            &r,
+            "gc.json",
+            &exec_json(&r, MAC, &["test/language/l0.js"], &skip, Some("gc")),
+        );
+        let mut a = arg("--exec", &e).to_vec();
+        a.extend(arg("--exec-gc", &gc));
+        a.extend(["--gc-form".into(), "M3X-GC-FORM".into()]);
+        let cells = |r: &Repo| run(&opts_form(r, &a)).unwrap().cells;
+        let c = cells(&r);
+        assert_eq!(c[0][0].status, Status::Pass, "{}", c[0][0].evidence);
+        assert_eq!(c[3][0].status, Status::Pass, "{}", c[3][0].evidence);
+        // The pin file differs from HEAD (same pin after trim): items 1, 2, 4, 6 OPEN.
+        write(&r.root, PIN_FILE, &format!("{PIN}\n\n"));
+        let c = cells(&r);
+        for i in [0, 1, 3, 5] {
+            assert_eq!(
+                c[i][0].status.max(Status::Open),
+                c[i][0].status,
+                "item {}",
+                i + 1
+            );
+            assert_ne!(
+                c[i][0].status,
+                Status::Pass,
+                "item {}: {}",
+                i + 1,
+                c[i][0].evidence
+            );
+        }
+        assert!(
+            c[0][0]
+                .evidence
+                .contains("work-tree change in third_party/test262.commit")
+        );
+        write(&r.root, PIN_FILE, &format!("{PIN}\n"));
+        // The skip list, then the expectation file of the target, differ from HEAD: item 4 OPEN.
+        for f in [
+            "expectations/test262-gc-skip.txt".to_string(),
+            format!("expectations/test262.{MAC}.jit.txt"),
+        ] {
+            let was = std::fs::read_to_string(r.root.join(&f)).unwrap();
+            write(&r.root, &f, &format!("{was}# local\n"));
+            let c = cells(&r);
+            assert_eq!(c[3][0].status, Status::Open, "{f}: {}", c[3][0].evidence);
+            assert!(
+                c[3][0].evidence.contains("work-tree change"),
+                "{}",
+                c[3][0].evidence
+            );
+            write(&r.root, &f, &was);
+        }
+        assert_eq!(cells(&r)[3][0].status, Status::Pass);
+    }
+
+    #[test]
+    fn fix10_sm_total_is_the_checkout_intl402_count() {
+        let r = repo("fix10");
+        let e = input(&r, "e.json", &exec_json(&r, MAC, &[], &[], None));
+        let ix = index_json(&r);
+        for (sm, want) in [
+            (format!("10/10@{PIN}"), Status::Pass),
+            (format!("10/11@{PIN}"), Status::Open),
+            // A huge total: no u64 overflow (release wraps, debug panics), and OPEN.
+            (format!("1/{}@{PIN}", u64::MAX), Status::Open),
+        ] {
+            let mut a = arg("--exec", &e).to_vec();
+            a.extend(arg("--index", &ix));
+            a.extend(["--sm-intl402".into(), sm.clone()]);
+            let c = run(&opts(&r, &a)).unwrap().cells[1][0].clone();
+            assert_eq!(c.status, want, "{sm}: {}", c.evidence);
+        }
     }
 }
