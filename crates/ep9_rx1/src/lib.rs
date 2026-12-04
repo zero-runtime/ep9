@@ -11,6 +11,11 @@
 //!   step 3 (M8-P3)
 //!   Pattern + Flags + CompileOptions -> compiler/ (regexp-compiler.cc, regexp-compiler-tonode.cc)
 //!     -> Program: the node graph (regexp-nodes.h) after the analysis
+//!   step 4 (M16, lane L9)
+//!   Program::assemble -> compiler/codegen/ (the Emit methods of regexp-compiler.cc)
+//!     -> MacroAssembler calls (macro_assembler.rs) -> BytecodeGenerator (bytecode/)
+//!     -> the peephole pass (scan loops become SkipUntil* bytecodes) -> Code
+//!   step 5 (later): the interpreter, the ep9_regexp backend, the ep9_vm edge
 //! ```
 //!
 //! Nothing in the engine calls this crate yet: RX0 (`ep9_regexp`, the regress fork) is the
@@ -29,6 +34,9 @@
 //! | `sets.rs` | the set part of `regexp-compiler-tonode.cc` (`ClassRanges::ToNodeImpl`, `ComputeExpression`) and of `regexp-compiler.cc` (`MakeCaseIndependent`); the ICU part of `regexp-parser.cc` (`AddPropertyClassRange`) |
 //! | `unicode_sets.rs` | not V8: the ICU sets and V8's generated `special-case.cc`, as tables from the same UCD (`data/gen-sets.py`, a port of `gen-regexp-special-case.cc`) |
 //! | `compiler/` | `src/regexp/regexp-nodes.h`, `regexp-compiler.cc` (the analysis, the quick check, `BoyerMooreLookahead`, `FirstCharacterSet`), `regexp-compiler-tonode.cc` (`ToNode`), the order of `regexp.cc` `RegExpImpl::Compile` up to the code generator ([`compile`]) |
+//! | `compiler/codegen/` | `src/regexp/regexp-compiler.h` (`Trace`), `regexp-compiler.cc` (`Compiler::Assemble`, the `Emit` methods, `EmitClassRanges`, the Boyer-Moore skip) ([`Program::assemble`]) |
+//! | `macro_assembler.rs` | `src/regexp/regexp-macro-assembler.h`, `regexp-macro-assembler.cc` (the calls the code generator makes) |
+//! | `bytecode/` | `src/regexp/regexp-bytecodes.h`, `regexp-bytecodes-inl.h`, `regexp-bytecodes.cc` (the list, the layout, the disassembler), `regexp-bytecode-generator.h`, `regexp-bytecode-generator.cc`, `regexp-bytecode-generator-inl.h` ([`BytecodeGenerator`]), `regexp-bytecode-peephole.cc`; test only: `regexp-interpreter.cc` (`bytecode/runner.rs`) |
 //!
 //! Known gaps of the parser port, each by name (none changes which patterns parse, except the
 //! nesting cap and the last four, which follow ECMA-262 where V8 follows ICU or its own
@@ -71,10 +79,12 @@
 #![forbid(unsafe_code)]
 
 mod ast;
+pub mod bytecode;
 mod charset;
 pub mod compiler;
 mod error;
 mod flags;
+pub mod macro_assembler;
 mod parser;
 mod sets;
 mod special_case;
@@ -93,7 +103,8 @@ pub use charset::{
     add_unicode_case_equivalents, canonicalize, clamp_to_one_byte, contains, intersect, intersects,
     is_canonical, negate, subtract,
 };
-pub use compiler::{CompileOptions, Program, compile};
+pub use bytecode::{BytecodeGenerator, Code};
+pub use compiler::{AssembleOptions, CompileOptions, Program, compile};
 pub use error::{Error, ParseError};
 pub use flags::Flags;
 pub use parser::{MAX_CAPTURES, MAX_NESTING, Pattern, Unit};
@@ -133,8 +144,14 @@ pub fn parse_str(pattern: &str, flags: Flags) -> Result<Pattern, ParseError> {
     parse(&units, flags)
 }
 
+// The corpus helpers of the integration tests name the crate `ep9_rx1`.
+#[cfg(test)]
+extern crate self as ep9_rx1;
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_bytecode;
 #[cfg(test)]
 mod tests_compiler;
 #[cfg(test)]
