@@ -246,6 +246,29 @@ fn e2e_programs_compile_the_same_per_function() {
     assert!(compared > 0, "no function compared");
 }
 
+/// The `.js` / `.mjs` files of the corpus dir `dir` (under `root`) into `files`; the count.
+/// A dir with no file (no checkout) fails the run: the corpus must cover every dir.
+fn corpus_dir(root: &Path, dir: &str, files: &mut Vec<PathBuf>) -> usize {
+    let before = files.len();
+    js_files(&root.join(dir), files);
+    let n = files.len() - before;
+    assert!(
+        n > 0,
+        "{dir}: no .js files; run scripts/sync-test262.sh and scripts/sync-bench.sh"
+    );
+    n
+}
+
+#[test]
+#[should_panic(
+    expected = "no-such-dir: no .js files; run scripts/sync-test262.sh and scripts/sync-bench.sh"
+)]
+fn a_corpus_dir_with_no_files_fails() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut files = Vec::new();
+    corpus_dir(&root, "no-such-dir", &mut files);
+}
+
 /// The large corpus: at most this many functions per file.
 const MAX_PER_FILE: usize = 16;
 
@@ -294,13 +317,12 @@ fn corpus_compiles_the_same_per_function() {
         "bench-v8v7",
         "bench-jetstream",
     ] {
-        let before = files.len();
-        js_files(&root.join(dir), &mut files);
-        println!("{dir}: {} files", files.len() - before);
+        let n = corpus_dir(&root, dir, &mut files);
+        println!("{dir}: {n} files");
     }
     assert!(
         files.len() > 10_000,
-        "only {} corpus files: run scripts/sync-test262.sh",
+        "only {} corpus files: run scripts/sync-test262.sh and scripts/sync-bench.sh",
         files.len()
     );
     let start = std::time::Instant::now();
