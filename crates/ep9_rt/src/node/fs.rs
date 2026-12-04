@@ -372,8 +372,7 @@ fn readdir_sync<'s>(
     };
     let list = cx.new_array();
     let parent = path.display().to_string();
-    let mut i = 0u64;
-    for entry in entries {
+    for (i, entry) in (0u64..).zip(entries) {
         let entry = match entry {
             Ok(e) => e,
             Err(e) => return Err(io_error(cx, &e, "scandir", &path)),
@@ -400,7 +399,6 @@ fn readdir_sync<'s>(
             name_v.into()
         };
         cx.create_data_property_index_or_throw(list, i, item)?;
-        i += 1;
     }
     Ok(list.into())
 }

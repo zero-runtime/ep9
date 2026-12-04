@@ -170,18 +170,16 @@ fn get_exit_code<'s>(
 }
 
 /// An exit code from JS (`lib/process.js` checked it: an integer or undefined). A value out of
-/// the i32 range keeps its low 32 bits, as node's `int` exit code.
+/// the i32 range keeps its low 32 bits (ToInt32), as node's `int` exit code. An integer of 2^63
+/// or more is a multiple of 2^32, so its low 32 bits are 0; below that the i64 cast is exact
+/// and `as i32` keeps the low 32 bits (no fmod: H36).
 fn code_of(v: Local<'_>) -> Option<i32> {
     let n = v.as_number()?;
-    if !n.is_finite() {
+    let t = n.trunc();
+    if !t.is_finite() || t.abs() >= 9_223_372_036_854_775_808.0 {
         return Some(0);
     }
-    let m = n.trunc().rem_euclid(4_294_967_296.0);
-    Some(if m >= 2_147_483_648.0 {
-        (m - 4_294_967_296.0) as i32
-    } else {
-        m as i32
-    })
+    Some(t as i64 as i32)
 }
 
 /// `n.setExitCode(code)`: sets `process.exitCode` (undefined clears it).
