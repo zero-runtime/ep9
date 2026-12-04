@@ -13,12 +13,18 @@
 //!                 both     node_modules from the directory up (R5), exports (R6), imports (R7),
 //!                          the package's own name (R8), main then index (R9); symbolic links
 //!                          resolved; no NODE_PATH
-//!            ─► the canonical path and its format (the nearest package.json type, R4)
+//!            ─► the canonical path (no `\\?\` prefix on Windows) and its format, read at that
+//!               path (a symbolic link takes the format of the file it names: the nearest
+//!               package.json type there, R4)
 //! ```
+//!
+//! `import` of a directory is `ERR_UNSUPPORTED_DIR_IMPORT` before the search (a `main` in its
+//! package.json does not make it a file). A miss clears the file cache and tries once more, so
+//! a file written after a miss is found (node keeps no miss either).
 
 use std::path::{Path, PathBuf};
 
-use oxc_resolver::{ResolveOptions, Resolver};
+use oxc_resolver::{ModuleType, ResolveOptions, Resolver};
 
 use super::{Format, Kind, ModuleNode, package};
 
@@ -110,6 +116,23 @@ impl NodeResolver {
         };
         plain(dir)
     }
+
+    /// The format of the canonical file `real` (its own module type: the extension, then the
+    /// nearest package.json there). `found` is the module type of the search, used when `real`
+    /// is not UTF-8.
+    fn format_at(
+        &self,
+        real: &Path,
+        kind: Kind,
+        found: Option<ModuleType>,
+    ) -> Result<Format, ResolveError> {
+        let dir = real.parent().unwrap_or(&self.cwd);
+        let t = match real.to_str().map(|s| self.require.resolve(dir, s)) {
+            Some(Ok(r)) => r.module_type(),
+            Some(Err(_)) | None => found,
+        };
+        package::format_of(t, real, kind)
+    }
 }
 
 impl Resolve for NodeResolver {
@@ -120,10 +143,10 @@ impl Resolve for NodeResolver {
         kind: Kind,
     ) -> Result<Resolved, ResolveError> {
         let from = referrer.name.as_str();
-        let url_path;
+        let owned;
         let spec = if let Some(url) = specifier.strip_prefix("file:") {
-            url_path = file_url_path(url)?;
-            match url_path.to_str() {
+            owned = file_url_path(url)?;
+            match owned.to_str() {
                 Some(s) => s,
                 None => {
                     return Err(ResolveError::new(
@@ -132,51 +155,71 @@ impl Resolve for NodeResolver {
                     ));
                 }
             }
+        } else if let Some(p) = plain_text(specifier, cfg!(windows)) {
+            // A Windows verbatim path (`require.resolve` of a path that was not plain before):
+            // `oxc_resolver` reads `?` as the start of a query.
+            owned = PathBuf::from(p);
+            owned.to_str().unwrap_or(specifier)
         } else if has_scheme(specifier) {
             return Err(package::scheme_error(specifier, from, kind));
         } else {
             specifier
         };
         let base = self.base(referrer);
+        let tried = is_path(spec).then(|| base.join(spec));
+        // `import` of a directory, before the search: a directory with a package.json `main`
+        // is not a file either (node's ESM resolver).
+        if kind == Kind::Import
+            && let Some(dir) = tried.as_deref().filter(|p| p.is_dir())
+        {
+            let dir = std::fs::canonicalize(dir).map_or_else(|_| dir.to_path_buf(), plain);
+            return Err(ResolveError::new(
+                "ERR_UNSUPPORTED_DIR_IMPORT",
+                format!(
+                    "Directory import '{}' is not supported resolving ES modules imported from {from}",
+                    dir.display()
+                ),
+            ));
+        }
         let resolver = match kind {
             Kind::Import => &self.import,
             Kind::Require => &self.require,
         };
-        match resolver.resolve(&base, spec) {
+        let r = match resolver.resolve(&base, spec) {
+            // The file cache keeps a miss: clear it (both resolvers share it) and try once
+            // more, so a file written after the miss is found.
+            Err(
+                oxc_resolver::ResolveError::NotFound(_) | oxc_resolver::ResolveError::IOError(_),
+            ) => {
+                resolver.clear_cache();
+                resolver.resolve(&base, spec)
+            }
+            r => r,
+        };
+        match r {
             Ok(r) => {
                 let real = std::fs::canonicalize(r.path()).map_err(|_| {
                     package::not_found(specifier, from, kind, Some(&base.join(spec)))
                 })?;
-                let format = package::format_of(r.module_type(), &real, kind)?;
+                let real = plain(real);
+                // The module type of `r` comes from the path before the links; node takes the
+                // format of the real file.
+                let format = self.format_at(&real, kind, r.module_type())?;
                 Ok(Resolved { path: real, format })
             }
-            Err(e) => {
-                let tried = is_path(spec).then(|| base.join(spec));
-                if kind == Kind::Import
-                    && let Some(dir) = tried.as_deref().filter(|p| p.is_dir())
-                {
-                    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-                    return Err(ResolveError::new(
-                        "ERR_UNSUPPORTED_DIR_IMPORT",
-                        format!(
-                            "Directory import '{}' is not supported resolving ES modules imported from {from}",
-                            dir.display()
-                        ),
-                    ));
-                }
-                Err(package::node_error(
-                    &e,
-                    specifier,
-                    from,
-                    kind,
-                    tried.as_deref(),
-                ))
-            }
+            Err(e) => Err(package::node_error(
+                &e,
+                specifier,
+                from,
+                kind,
+                tried.as_deref(),
+            )),
         }
     }
 
     fn entry_format(&mut self, path: &Path) -> Result<Format, ResolveError> {
-        let path = &plain(path.to_path_buf());
+        // The real file (node's entry is its real path): a link takes the format of its target.
+        let path = &std::fs::canonicalize(path).map_or_else(|_| path.to_path_buf(), plain);
         let dir = path.parent().unwrap_or(&self.cwd);
         let shown = path.display().to_string();
         match path.to_str().map(|s| self.require.resolve(dir, s)) {
@@ -197,15 +240,27 @@ impl Resolve for NodeResolver {
 }
 
 /// `path` with no Windows verbatim prefix: `\\?\C:\x` (the form of `std::fs::canonicalize`) is
-/// `C:\x`, the form that `oxc_resolver` takes. Other paths stay as they are.
-fn plain(path: PathBuf) -> PathBuf {
-    if cfg!(windows)
-        && let Some(rest) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
-        && rest.as_bytes().get(1) == Some(&b':')
-    {
-        return PathBuf::from(rest);
+/// `C:\x` and `\\?\UNC\srv\share\x` is `\\srv\share\x`, the forms that `oxc_resolver` and
+/// node take. Other paths stay as they are.
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|s| plain_text(s, cfg!(windows))) {
+        Some(p) => PathBuf::from(p),
+        None => path,
     }
-    path
+}
+
+/// The text of [`plain`] (`windows`: the rule applies; a parameter so that every target tests
+/// it). `None` when `s` has no verbatim prefix that has a plain form.
+pub(crate) fn plain_text(s: &str, windows: bool) -> Option<String> {
+    if !windows {
+        return None;
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{rest}"));
+    }
+    let rest = s.strip_prefix(r"\\?\")?;
+    let b = rest.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':').then(|| rest.to_string())
 }
 
 /// A relative or absolute path specifier (not a package name or a `#` import).
