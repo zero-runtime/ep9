@@ -2270,9 +2270,11 @@ mod tests {
         let text = std::fs::read_to_string(&probe).unwrap();
         assert_eq!(LONE_SURROGATE_EVAL.len(), 11);
         // Both ways: the quoted paths of the 2 reviewed lists of probe.rs (`literal` and
-        // `generated`, after `let review`) are the 11 paths of LONE_SURROGATE_EVAL, so a change
+        // `generated`, after `let review =`) are the 11 paths of LONE_SURROGATE_EVAL, so a change
         // of the P4 list there fails here too.
-        let after_review = &text[text.find("let review").expect("probe.rs: no `let review`")..];
+        let after_review = &text[text
+            .find("let review =")
+            .expect("probe.rs: no `let review =`")..];
         let quoted = |name: &str| -> Vec<String> {
             let at = after_review
                 .find(&format!("{name},"))
