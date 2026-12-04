@@ -1,0 +1,9 @@
+plain RangeError: Maximum call stack size exceeded true true
+tail RangeError: Maximum call stack size exceeded true true
+mutual RangeError: Maximum call stack size exceeded true true
+method RangeError: Maximum call stack size exceeded true true
+closure RangeError: Maximum call stack size exceeded true true
+args RangeError: Maximum call stack size exceeded true true
+try-finally RangeError: Maximum call stack size exceeded true true
+plain again RangeError: Maximum call stack size exceeded true true
+alive 1000 0
