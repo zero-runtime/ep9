@@ -661,3 +661,56 @@ AGP.next.call(it8).then(function (r) { print('after throw:', where(r), r.done); 
         ])
     );
 }
+
+/// The legacy `caller` getter of `%Function.prototype%` (M3C-2; one getter for `caller` and
+/// `arguments`) across realms. A function of another realm reads its own `caller` through its
+/// realm's getter and gets the calling function of the main realm (A), and the reverse (C): a
+/// caller of another realm is not hidden. A getter called with a receiver of another realm
+/// throws a TypeError, for both keys: the main getter on a function of the other realm that
+/// does not run (B) or runs (B2), and the other realm's getter on a running main function (F)
+/// (the es-legacy-function-reflection proposal step 4). node v24.22.1 prints the same lines
+/// (its getter throws for a receiver of the same realm too; node v26.14.0 gives null or the
+/// caller for B, B2 and F). Every dispatch, with and without GC stress.
+#[test]
+fn legacy_caller_getter_across_realms() {
+    assert_eq!(
+        run_every(
+            r#"var other = createRealm();
+var dC = Object.getOwnPropertyDescriptor(Function.prototype, 'caller');
+var dA = Object.getOwnPropertyDescriptor(Function.prototype, 'arguments');
+var oFP = other.Function.prototype;
+var odC = other.Object.getOwnPropertyDescriptor(oFP, 'caller');
+var odA = other.Object.getOwnPropertyDescriptor(oFP, 'arguments');
+function what(f) { try { var r = f(); return r === null ? 'null' : typeof r; } catch (e) { return 'throws ' + e.constructor.name; } }
+var innerA = other.eval('(function innerA() { return innerA.caller; })');
+function outerA() { return innerA(); }
+var rA = outerA();
+print('A', rA === outerA, rA === null);
+function gC() { return gC.caller; }
+other.gC = gC;
+var outerC = other.eval('(function outerC() { return gC(); })');
+var rC = outerC();
+print('C', rC === outerC, rC === null);
+var innerB = other.eval('(function innerB() { return 1; })');
+var innerB2 = other.eval('(function innerB2(g) { return g.call(innerB2); })');
+function outerB2(g) { return innerB2(g); }
+function outerF(g) { return innerF(g); }
+function innerF(g) { return g.call(innerF); }
+[['caller', dC.get, odC.get], ['arguments', dA.get, odA.get]].forEach(function (p) {
+  print('B', p[0], what(function () { return p[1].call(innerB); }));
+  print('B2', p[0], what(function () { return outerB2(p[1]); }));
+  print('F', p[0], what(function () { return outerF(p[2]); }));
+});"#
+        ),
+        lines(&[
+            "A true false",
+            "C true false",
+            "B caller throws TypeError",
+            "B2 caller throws TypeError",
+            "F caller throws TypeError",
+            "B arguments throws TypeError",
+            "B2 arguments throws TypeError",
+            "F arguments throws TypeError",
+        ])
+    );
+}

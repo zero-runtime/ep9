@@ -1736,11 +1736,12 @@ fn topmost_activation(rt: &Runtime, f: u64) -> Option<error::FrameRef> {
 /// The getter of the `%Function.prototype%` accessors `caller` and `arguments` (one function
 /// for both keys, as ECMA-262 has one %ThrowTypeError% for both; web legacy: the steps of
 /// SpiderMonkey's CallerGetter and the es-legacy-function-reflection proposal). A receiver
-/// that is not a non-strict ordinary function gets the TypeError of %ThrowTypeError% (see
-/// [`restricted_function_property`]). Else: null when the function does not run; else the
-/// frame below its topmost activation, past the frames of eval code: its function if that is
-/// a non-strict ordinary function, else null (strict, async, generator and class code, a
-/// built-in such as `Array.prototype.map` or `Reflect.apply`, and script or module code).
+/// that is not a non-strict ordinary function of the getter's realm gets the TypeError of
+/// %ThrowTypeError% (see [`restricted_function_property`]). Else: null when the function
+/// does not run; else the frame below its topmost activation, past the frames of eval code:
+/// its function if that is a non-strict ordinary function, else null (strict, async,
+/// generator and class code, a built-in such as `Array.prototype.map` or `Reflect.apply`,
+/// and script or module code). A caller of another realm is given, as any other caller.
 /// `f.arguments` gives the same value (see [`restricted_function_property`]). Not a GC point.
 pub(crate) fn restricted_function_get<'s>(
     cx: &mut HostCx<'s>,
@@ -1749,7 +1750,14 @@ pub(crate) fn restricted_function_get<'s>(
     nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let f = this.bits();
-    if !(kinds::is_function(f) && is_legacy_function(object::function_info(f))) {
+    // A host function runs in its own realm (H20 R5), so `cx.inner().realm` is the realm of
+    // this getter: a receiver of another realm gets the TypeError (the proposal step 4; node
+    // v24.22.1 throws there too). A caller of another realm is not hidden (node v24.22.1 and
+    // v26.14.0 give it).
+    if !(kinds::is_function(f)
+        && is_legacy_function(object::function_info(f))
+        && object::function_realm(f) == cx.inner().realm)
+    {
         return throw_type_error(cx, this, args, nt);
     }
     let rt = cx.inner().rt();
