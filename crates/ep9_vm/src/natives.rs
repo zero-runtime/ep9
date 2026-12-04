@@ -1713,12 +1713,13 @@ fn push_with_set(cx: &mut Cx, o: u64, mut len: f64, args: Args<'_>) -> JsResult<
 /// `host_construct`): the builtin test of the seam, the test hit count, and the counts of the
 /// route line (feature `ic-stats`; without it [`list_fit::count`] is empty and
 /// [`list_fit::host0`] is the identity). Per thread; one line to stderr when the thread ends,
-/// if a count is not 0: `ep9 ic-stats: list-fit arm=N host0=N (off=N realm=N stack=N)`.
+/// if a count is not 0: `ep9 ic-stats: list-fit arm=N host0=N (realm=N stack=N)`.
 /// `arm`: the `new Array()` constructs that the arm answered; `host0`: the runs of
 /// [`array_constructor`] with no argument (from any path: `host_construct`, `do_call`, a call
-/// from Rust), each of which the arm did not answer. The route line (LIST-FIT): `host0` of arm
-/// 0 minus `host0` of the arm with the bit = the host calls that the arm removes; `off`,
-/// `realm`, `stack`: the declines of the arm (`off`: the bit is off).
+/// from Rust), each of which the arm did not answer. The route line (LIST-FIT, on the car 3 read
+/// head): `host0` of arm 0 minus `host0` of the arm with the bit = the host calls that the arm
+/// removes; `realm`,
+/// `stack`: the declines of the arm. This merge head has no arm bit, so no `off` count.
 pub(crate) mod list_fit {
     /// Is the host function `h` the builtin `Array` ([`super::array_constructor`], the
     /// `VM_TABLE` row "Array")? The seam reads `h` from the callee's FunctionInfo, so this holds
@@ -1734,6 +1735,9 @@ pub(crate) mod list_fit {
     std::thread_local! {
         /// Tests: the `new Array()` constructs that the arm answered on this thread.
         pub(crate) static ARM_HITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+        /// Tests: true turns the arm off on this thread (the base steps take the construct), so
+        /// a test can compare the arm with the base steps in one process.
+        pub(crate) static ARM_OFF: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     }
 
     /// The columns of the line, in order.
@@ -1743,12 +1747,10 @@ pub(crate) mod list_fit {
         Arm = 0,
         /// A run of `array_constructor` with no argument.
         Host0 = 1,
-        /// Declined: the arm bit is off.
-        Off = 2,
         /// Declined: the callee is of another realm.
-        Realm = 3,
+        Realm = 2,
         /// Declined: a stack test (`call::host_call_fits`).
-        Stack = 4,
+        Stack = 3,
     }
 
     /// Counts one event of column `col` with feature `ic-stats`; nothing without it.
@@ -1774,7 +1776,7 @@ pub(crate) mod list_fit {
     mod imp {
         use core::cell::Cell;
 
-        struct Counters([Cell<u64>; 5]);
+        struct Counters([Cell<u64>; 4]);
 
         impl Drop for Counters {
             fn drop(&mut self) {
@@ -1783,14 +1785,14 @@ pub(crate) mod list_fit {
                     return;
                 }
                 eprintln!(
-                    "ep9 ic-stats: list-fit arm={} host0={} (off={} realm={} stack={})",
-                    n[0], n[1], n[2], n[3], n[4]
+                    "ep9 ic-stats: list-fit arm={} host0={} (realm={} stack={})",
+                    n[0], n[1], n[2], n[3]
                 );
             }
         }
 
         std::thread_local! {
-            static C: Counters = const { Counters([const { Cell::new(0) }; 5]) };
+            static C: Counters = const { Counters([const { Cell::new(0) }; 4]) };
         }
 
         /// Counts one event of column `col`.

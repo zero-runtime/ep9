@@ -1,13 +1,14 @@
-//! The THP probe of car 3 (its design 7.2; the read head only): transparent huge pages for the
-//! heap reservation, on Linux.
+//! Transparent huge pages (THP) for the heap reservation, on Linux (car 3; the K set design
+//! 7.2, and its merge form 7.3: on by default for Linux, with a config switch).
 //!
 //! ```text
-//!  ep9_vm set_arm_init (once, before the first Heap::new)
-//!      └─ set_huge_pages(arm bit THP)          a process flag; every heap reserved after it
-//!  Memory::reserve ── Cage::new(cage)          flag on (Linux): madvise(MADV_HUGEPAGE) on the
-//!                                              whole heap part (errors ignored), and an entry
-//!                                              in the process table HUGE (not a field: the
-//!                                              size of Memory does not change)
+//!  HeapConfig::huge_pages                      default cfg!(all(target_os = "linux", not(miri)));
+//!                                              an embedder sets it to false to turn THP off
+//!  Heap::new ── Memory::with_huge_pages(on)    on (Linux): Cage::set_huge, before any commit:
+//!                                              madvise(MADV_HUGEPAGE) on the whole heap part
+//!                                              (errors ignored), and an entry in the process
+//!                                              table HUGE (not a field: the size of Memory does
+//!                                              not change)
 //!  Memory::commit  ── Cage::commit             the first use of a chunk in a 2 MiB group makes
 //!                                              the whole group read-write (8 chunks; clamped to
 //!                                              the reservation) and marks its chunks `rw`; a
@@ -23,27 +24,13 @@
 //! a huge page, so the first touches fault 4 KiB pages, and only the background collapse can
 //! make a huge page later; with the whole aligned group read-write, the first touch can fault
 //! one 2 MiB page. Costs (D): a touched group can take 2 MiB of resident memory where the
-//! heap asked for 256 KiB, and a wrong write into a chunk that the heap did not commit, in a
-//! group that is read-write, does not fault. The probe accepts both; a merge form needs the
-//! H23 and H09 review (the design 7.2). With the flag off (the default, every other arm, every
-//! other target) [`Cage`] is the platform cage and each commit is the call of before.
+//! heap asked for 256 KiB, and a stray read or write into a chunk that the heap did not commit,
+//! in a group that is read-write, does not fault (it reads zeros). With
+//! the switch off, on every other target and under Miri, [`Cage`] acts as the platform cage
+//! and each commit is the call of before.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
-/// The process flag of the THP probe ([`set_huge_pages`]).
-static HUGE_PAGES: AtomicBool = AtomicBool::new(false);
-
-/// Sets the THP mode of every heap reserved after this call (the arm bit `THP` of the car 3
-/// read head; `ep9_vm` calls it once per process, before its first heap). It changes no heap
-/// that exists. On targets other than Linux the mode does nothing.
-pub fn set_huge_pages(on: bool) {
-    HUGE_PAGES.store(on, Ordering::Relaxed);
-}
-
-/// The THP mode that a new heap takes ([`set_huge_pages`]).
-pub fn huge_pages() -> bool {
-    HUGE_PAGES.load(Ordering::Relaxed)
-}
+#[cfg(not(miri))]
+use std::sync::atomic::Ordering;
 
 /// The group that one first use makes read-write: 2 MiB, the transparent huge page of x86-64
 /// and of arm64 with 4 KiB pages.
@@ -102,18 +89,13 @@ impl Drop for Cage {
 
 #[cfg(not(miri))]
 impl Cage {
-    /// The heap's cage, in THP mode if [`huge_pages`] is set on Linux: then the whole heap part
-    /// gets the huge page hint (an error is ignored).
+    /// The heap's cage, THP mode off ([`Cage::set_huge`] turns it on).
     pub(crate) fn new(cage: ep9_platform::Cage) -> Cage {
-        let mut c = Cage { cage };
-        if huge_pages() {
-            c.set_huge();
-        }
-        c
+        Cage { cage }
     }
 
     /// Turns THP mode on (Linux; a no-op elsewhere): the hint on the whole heap part, and an
-    /// entry in [`HUGE`]. Before any commit (`Cage::new`, and the unit tests of `Memory`).
+    /// entry in [`HUGE`]. Before any commit (`Memory::with_huge_pages`).
     pub(crate) fn set_huge(&mut self) {
         #[cfg(target_os = "linux")]
         {

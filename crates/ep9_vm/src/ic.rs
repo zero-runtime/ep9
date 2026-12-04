@@ -2506,6 +2506,7 @@ const _: () = {
 #[cfg_attr(not(debug_assertions), inline(always))]
 #[cfg_attr(not(debug_assertions), allow(unused_variables))]
 #[allow(clippy::too_many_arguments)]
+#[expect(dead_code, reason = "car 3 merge head: the op! bodies call the V form")]
 pub(crate) fn load_or_mega_len<const LEN: usize>(
     cx: &Cx,
     fp: *mut u64,
@@ -2648,6 +2649,7 @@ pub(crate) fn get_named_cold_len<const LEN: usize>(
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 #[allow(clippy::too_many_arguments)]
+#[expect(dead_code, reason = "car 3 merge head: the op! bodies call the V form")]
 pub(crate) fn load_or_mega(
     cx: &Cx,
     fp: *mut u64,
@@ -2829,6 +2831,7 @@ const _: () = {
 #[cfg_attr(not(debug_assertions), inline(always))]
 #[cfg_attr(not(debug_assertions), allow(unused_variables))]
 #[allow(clippy::too_many_arguments)]
+#[expect(dead_code, reason = "car 3 merge head: the op! bodies call the V form")]
 pub(crate) fn store_or_mega<const CHECK_EPOCH: bool>(
     cx: &Cx,
     fp: *mut u64,
@@ -2957,14 +2960,14 @@ const K_LEAN: u8 = 1 << 0;
 // ```
 //
 // `FunctionInfo::vector` is a copy of the unit slot value (the FEEDBACK cell bits, or
-// UNDEFINED while the function has none); `feedback::make` writes it in every arm, right after
-// the slot, and nothing else writes it. Only the K side bodies with bit 1 of `V` read it
-// (`interp::ops::k_side`, the sets N and MN of the car 3 read head), and only at the one-byte
+// UNDEFINED while the function has none); `feedback::make` writes it, right after the slot,
+// and nothing else writes it. Only the IC calls with bit 1 of `V` read it (the `op!` bodies of
+// the 4 ring opcodes of this merge head, `interp::ops`, `V` = `MH_V`), and only at the one-byte
 // scale; every other reader keeps [`entry`]. The word is right while cells do not move
 // (`interp::Cx::global_this`: "cells never move"); the unit slot stays the owner and the root.
 
-/// Bit 1 of the const `V` of the K side bodies (`interp::ops::k_side`; the arm bit
-/// `ep9_platform::set_arm::NL1`): the ring forms read the vector through
+/// Bit 1 of the const `V` of the IC calls of the ring opcodes (`interp::ops`, `MH_V`; the car 3
+/// read head had it as the arm bit `NL1`): the ring forms read the vector through
 /// `FunctionInfo::vector` ([`entry_fi`]). Bit 0 is MEGA-LEAN's (the lean stub cache).
 pub(crate) const V_NL1: u8 = 1 << 1;
 

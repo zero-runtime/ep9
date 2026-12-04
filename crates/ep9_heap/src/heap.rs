@@ -114,11 +114,10 @@ pub struct HeapConfig {
     /// Bytes allocated before the first GC. Later budgets are `max(this, live bytes)` (S0) or
     /// at least `max(this, min(old bytes, 72 MiB), old bytes / 2)` (S1, `s1_budget`).
     pub initial_budget: usize,
-    /// GC-stress: collect before every Nth allocation. 0 = off, 1 = every allocation. A
-    /// value above 0 also turns on the process-wide E2 check
-    /// ([`crate::E2_CHECK_UNDER_GC_STRESS`], [`crate::e2_check_init`]). With
-    /// [`HeapConfig::generational`] it also runs V1, the remembered-set verifier, before
-    /// every minor GC (as `verify_after_gc` does; verify.rs).
+    /// GC-stress: collect before every Nth allocation. 0 = off, 1 = every allocation. A value
+    /// above 0 also turns on the process-wide E2 check ([`crate::E2_CHECK_UNDER_GC_STRESS`],
+    /// [`crate::e2_check_init`]). With [`HeapConfig::generational`] it also runs V1, the
+    /// remembered-set verifier, before every minor GC (as `verify_after_gc` does; verify.rs).
     pub gc_stress: u32,
     /// Run the heap verifier after every collection and panic on an error.
     pub verify_after_gc: bool,
@@ -148,8 +147,9 @@ pub struct HeapConfig {
     /// Miri, the 8 MiB stand-in reservation); outside Miri `cage.align` must be at least
     /// 4 GiB. [`HeapError::Config`] otherwise.
     pub shape_space_bytes: usize,
+    /// Transparent huge pages for the heap (`thp.rs`): on Linux by default; `false` turns them off.
+    pub huge_pages: bool,
 }
-
 impl Default for HeapConfig {
     fn default() -> Self {
         HeapConfig {
@@ -165,10 +165,10 @@ impl Default for HeapConfig {
             zap: cfg!(debug_assertions),
             record_conservative_roots: false,
             shape_space_bytes: 0,
+            huge_pages: cfg!(all(target_os = "linux", not(miri))),
         }
     }
 }
-
 /// Which collections run the heap verifier ([`HeapConfig::verify`]).
 ///
 /// The verify after a GC is a checked mark plus a checked sweep (see the module doc): it
@@ -594,7 +594,7 @@ impl Heap {
             _generational: generational,
             inner: RefCell::new(Inner {
                 concurrent: ConcurrentSweep(None),
-                mem,
+                mem: mem.with_huge_pages(config.huge_pages),
                 kinds: KindTable::new(),
                 s,
                 #[cfg(not(miri))]
@@ -2288,7 +2288,7 @@ impl Inner {
             self.stats.freed_cells += 1;
             self.stats.freed_bytes += size as u64;
             // SAFETY: the object is unmarked: no root and no live cell reaches it. Its memory
-            // is decommitted, so a stale access faults instead of reading old data.
+            // is decommitted: a stale access reads no old data (a fault, or zeros in THP mode).
             unsafe { self.mem.free_large(idx, committed) };
         }
         kept
@@ -3100,5 +3100,59 @@ mod s1_budget_tests {
         assert!(gcs[0].0, "{gcs:?}");
         near(gcs[0].1, want, "the S1 budget GC");
         heap.drop_global(g);
+    }
+}
+
+/// Car 3 THP (the K set design 7.2; its merge form 7.3): the switch [`HeapConfig::huge_pages`].
+/// The `Memory` tests of `thp` mode are in memory.rs (T-H1).
+#[cfg(test)]
+mod thp_tests {
+    use super::*;
+    #[cfg(not(miri))]
+    use crate::tests::{new_node, node_id, slot, store, test_heap};
+
+    /// The default: on for Linux (not Miri), off on every other target.
+    #[test]
+    fn huge_pages_is_on_by_default_on_linux() {
+        assert_eq!(
+            HeapConfig::default().huge_pages,
+            cfg!(all(target_os = "linux", not(miri)))
+        );
+    }
+
+    /// `Heap::new` puts the reservation in THP mode exactly when the switch is on, on Linux (the
+    /// default config there: so every heap test runs in THP mode on Linux); the switch off gives
+    /// the commit of before. In both modes the heap keeps its cells across major GCs, while
+    /// large objects die (their chunks are decommitted) and new ones take chunks again.
+    #[cfg(not(miri))]
+    #[test]
+    fn the_switch_picks_the_thp_mode_of_the_heap() {
+        let linux = cfg!(target_os = "linux");
+        let default = test_heap(|_| {});
+        assert_eq!(default.inner.borrow().mem.is_huge(), linux);
+        drop(default);
+        for on in [true, false] {
+            let heap = test_heap(|c| c.huge_pages = on);
+            assert_eq!(
+                heap.inner.borrow().mem.is_huge(),
+                on && linux,
+                "huge_pages {on}"
+            );
+            let root = new_node(&heap, 0, 8);
+            let g = heap.new_global(root.to_value());
+            for round in 0..4u32 {
+                // A large node (about 1 MiB, LOS) that no root holds, and a small one that the
+                // root keeps.
+                std::hint::black_box(new_node(&heap, 100 + round, 131_000));
+                let keep = new_node(&heap, 1 + round, 2);
+                store(&heap, root, round as usize, keep.to_value());
+                heap.collect_with_words(&[]);
+            }
+            for round in 0..4u32 {
+                let c = CellPtr::from_value(slot(root, round as usize).get()).expect("kept node");
+                assert_eq!(node_id(c), 1 + round, "huge_pages {on}");
+            }
+            heap.drop_global(g);
+        }
     }
 }
