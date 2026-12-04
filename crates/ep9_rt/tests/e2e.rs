@@ -374,6 +374,7 @@ fn a_link_runs_in_the_format_of_its_target() {
         }
         if has_node {
             let out = Command::new(&node)
+                .arg("--require")
                 .arg(&driver)
                 .arg(&p)
                 .output()
