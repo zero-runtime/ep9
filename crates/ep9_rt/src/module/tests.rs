@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::resolve::plain_text;
 use super::*;
 
 /// A new empty directory for one test (removed by [`Dir::drop`]).
@@ -16,12 +17,13 @@ impl Dir {
         Dir(d)
     }
 
-    /// Writes `rel` (with its parent dirs); gives its canonical path.
+    /// Writes `rel` (with its parent dirs); gives its canonical path (the resolver's form: no
+    /// `\\?\` prefix on Windows).
     fn file(&self, rel: &str, text: &str) -> PathBuf {
         let p = self.0.join(rel);
         std::fs::create_dir_all(p.parent().expect("a parent")).expect("dirs");
         std::fs::write(&p, text).expect("a test file");
-        std::fs::canonicalize(&p).expect("canonical")
+        plain(std::fs::canonicalize(&p).expect("canonical"))
     }
 
     fn path(&self) -> &Path {
@@ -102,6 +104,19 @@ fn r2_import_takes_the_exact_file() {
         e.starts_with("Directory import '") && e.ends_with("[ERR_UNSUPPORTED_DIR_IMPORT]"),
         "{e}"
     );
+    // Codex rt-s2 F4: a package.json `main` that names a file does not make a directory a
+    // file (node: ERR_UNSUPPORTED_DIR_IMPORT); require still takes the main.
+    d.file("withmain/package.json", r#"{ "main": "lib.js" }"#);
+    let lib = d.file("withmain/lib.js", "");
+    for spec in ["./withmain", "./withmain/"] {
+        let e = l.resolve(&name(&main), spec).expect_err("a directory");
+        assert!(e.ends_with("[ERR_UNSUPPORTED_DIR_IMPORT]"), "{spec}: {e}");
+    }
+    let from = l.eval_node();
+    let id = l
+        .require(from, "./withmain")
+        .expect("require takes the main");
+    assert_eq!(l.module(id).map(|m| m.0), Some(name(&lib)));
 }
 
 #[test]
@@ -378,9 +393,11 @@ fn package_tree(d: &Dir) {
     d.file("app/withmain/start.js", "");
 }
 
-/// The canonical name of `rel` under `d`.
+/// The canonical name of `rel` under `d` (the resolver's form).
 fn at(d: &Dir, rel: &str) -> String {
-    name(&std::fs::canonicalize(d.path().join(rel)).expect("canonical"))
+    name(&plain(
+        std::fs::canonicalize(d.path().join(rel)).expect("canonical"),
+    ))
 }
 
 #[test]
@@ -563,4 +580,99 @@ fn the_boot_script_imports_the_entry_unit_once() {
     assert_eq!(hooks.load(EVAL_NAME), Ok(unit));
     // The entry's own imports resolve from the cwd.
     assert_eq!(hooks.resolve(EVAL_NAME, "./main.mjs"), Ok(name(&main)));
+}
+
+/// Codex rt-s2 F6: a miss is not kept. node loads a file that was written after a require of it
+/// failed; the shared file cache of `oxc_resolver` kept the miss before the fix.
+#[test]
+fn a_file_written_after_a_miss_is_found() {
+    let d = Dir::new("miss-then-file");
+    let mut l = Loader::new(d.path().to_path_buf());
+    let from = l.eval_node();
+    let e = l.require(from, "./gen.js").expect_err("no file yet");
+    assert_eq!(e.code, "MODULE_NOT_FOUND");
+    let e = l.require(from, "./gen").expect_err("no file yet");
+    assert_eq!(e.code, "MODULE_NOT_FOUND");
+    assert!(l.resolve(EVAL_NAME, "./gen.js").is_err());
+    let gen_js = d.file("gen.js", "module.exports = 'gen';");
+    for spec in ["./gen.js", "./gen"] {
+        let id = l.require(from, spec).expect("the file is there now");
+        assert_eq!(l.module(id).map(|m| m.0), Some(name(&gen_js)), "{spec}");
+    }
+    assert_eq!(l.resolve(EVAL_NAME, "./gen.js"), Ok(name(&gen_js)));
+    // A package that is installed after a miss.
+    assert!(l.require(from, "late").is_err());
+    let late = d.file("node_modules/late/index.js", "");
+    let id = l.require(from, "late").expect("installed now");
+    assert_eq!(l.module(id).map(|m| m.0), Some(name(&late)));
+}
+
+/// Codex rt-s2 F3: a symbolic link takes the format of the file it names (node reads the format
+/// at the real path): a `.cjs` link to an `.mjs` file is an ES module, under import, require
+/// and as the entry, and its name is the real path.
+#[cfg(unix)]
+#[test]
+fn a_link_takes_the_format_of_its_target() {
+    let d = Dir::new("link-format");
+    let t = d.file("real/t.mjs", "export const k = 1;");
+    d.file("m/package.json", r#"{ "type": "module" }"#);
+    let m = d.file("m/x.js", "");
+    std::os::unix::fs::symlink(&t, d.path().join("link.cjs")).expect("a file link");
+    // A link with the `.js` extension in a CommonJS scope to a file in a module scope.
+    std::os::unix::fs::symlink(&m, d.path().join("link.js")).expect("a file link");
+    let mut l = Loader::new(d.path().to_path_buf());
+    for (spec, real) in [("./link.cjs", &t), ("./link.js", &m)] {
+        assert_eq!(l.resolve(EVAL_NAME, spec), Ok(name(real)), "{spec}");
+        assert_eq!(format_of(&mut l, spec), Format::Esm, "{spec}");
+    }
+    let from = l.eval_node();
+    let id = l.require(from, "./link.cjs").expect("resolves");
+    assert_eq!(l.module(id), Some((name(&t), Some(t.clone()), Format::Esm)));
+    let entry = std::path::absolute(d.path().join("link.cjs")).expect("absolute");
+    assert_eq!(l.entry_format(&entry), Ok(Format::Esm));
+}
+
+/// Codex rt-s2 F2: the plain form of a Windows verbatim path (the form of
+/// `std::fs::canonicalize` there). The rule runs on every target here; on other targets
+/// `plain` keeps every path.
+#[test]
+fn plain_drops_the_windows_verbatim_prefix() {
+    for (input, want) in [
+        (r"\\?\C:\a\m.js", Some(r"C:\a\m.js")),
+        (r"\\?\d:\", Some(r"d:\")),
+        (r"\\?\UNC\srv\share\a\m.js", Some(r"\\srv\share\a\m.js")),
+        // No plain form: a volume GUID path, a device path, a path with no prefix.
+        (r"\\?\Volume{0}\a.js", None),
+        (r"\\.\pipe\x", None),
+        (r"C:\a\m.js", None),
+        (r"\\srv\share\m.js", None),
+        ("/a/m.js", None),
+    ] {
+        assert_eq!(plain_text(input, true).as_deref(), want, "{input}");
+        assert_eq!(plain_text(input, false), None, "{input}");
+    }
+    if !cfg!(windows) {
+        let p = PathBuf::from(r"\\?\C:\a\m.js");
+        assert_eq!(plain(p.clone()), p);
+    }
+}
+
+/// Codex rt-s2 F2 on Windows: a name from `require.resolve` (a canonical path) resolves again,
+/// and so does the verbatim form of it (`oxc_resolver` reads its `?` as a query).
+#[cfg(windows)]
+#[test]
+fn a_canonical_windows_path_resolves_again() {
+    let d = Dir::new("win-plain");
+    let m = d.file("m.js", "");
+    let verbatim = std::fs::canonicalize(&m).expect("canonical");
+    assert!(name(&verbatim).starts_with(r"\\?\"), "{}", name(&verbatim));
+    assert!(!name(&m).starts_with(r"\\?\"), "{}", name(&m));
+    let mut l = Loader::new(d.path().to_path_buf());
+    let from = l.eval_node();
+    for spec in [name(&m), name(&verbatim)] {
+        let id = l.require(from, &spec).expect("resolves");
+        assert_eq!(l.module(id).map(|x| x.0), Some(name(&m)), "{spec}");
+    }
+    let e = std::path::absolute(&m).expect("absolute");
+    assert_eq!(l.entry_format(&e), Ok(Format::Cjs));
 }

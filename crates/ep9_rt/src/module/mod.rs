@@ -38,7 +38,7 @@ use ep9_vm::{CompileFailure, CompileResult};
 use builtin::Builtin;
 pub(crate) use format::Format;
 pub(crate) use graph::{ModuleGraph, ModuleId, ModuleNode};
-pub(crate) use resolve::{NodeResolver, Resolve, ResolveError};
+pub(crate) use resolve::{NodeResolver, Resolve, ResolveError, plain};
 
 /// The file name of `[eval]` code (as node and the ep9 CLI name it).
 pub(crate) const EVAL_NAME: &str = "[eval]";

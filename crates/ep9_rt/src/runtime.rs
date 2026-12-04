@@ -23,7 +23,7 @@ use crate::hooks::COMPILER;
 use crate::loop_::{
     Clock, LoopState, MonotonicClock, ParkReactor, RunMode, Stop, TestClock, Waker,
 };
-use crate::module::{EVAL_NAME, Format, Loader, cjs, wrap_source};
+use crate::module::{EVAL_NAME, Format, Loader, cjs, plain, wrap_source};
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions};
 use crate::state::{self, Out, Shared};
 use crate::turn::{EntryJob, VmHost};
@@ -259,9 +259,12 @@ impl Runtime {
             }
         };
         // A module or a CommonJS module is named by its canonical path (so an import or a
-        // require of the same file is the same module, as node's real path); `-e` code by
-        // `[eval]`.
-        let real = path.as_ref().and_then(|p| std::fs::canonicalize(p).ok());
+        // require of the same file is the same module, as node's real path; on Windows with
+        // no `\\?\` prefix, as the resolver's names); `-e` code by `[eval]`.
+        let real = path
+            .as_ref()
+            .and_then(|p| std::fs::canonicalize(p).ok())
+            .map(plain);
         let name = real
             .as_ref()
             .map_or_else(|| file.clone(), |c| c.display().to_string());
