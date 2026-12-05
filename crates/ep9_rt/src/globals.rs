@@ -1,7 +1,8 @@
 //! The stage 1 globals (lane L5 design section 8): the timer functions and `queueMicrotask` as
 //! built-in closures whose closure data is the keep table `K`, and the test functions `print`
-//! and `gc` of the ep9 CLI. They are the loop's test surface; `process`, `console` and the
-//! `Timeout` object come in stage 3.
+//! and `gc` of the ep9 CLI. They are the loop's test surface. Stage 3 adds the lazy globals
+//! `process` and `console` and the `node:timers` object (`node/mod.rs`); the `Timeout` object
+//! is not here yet (a timer is an int32 id).
 //!
 //! The timer rules (design 5.2; node's rules, G): the delay is `ToNumber`; a value below 1,
 //! above 2^31-1 or NaN is 1; a fraction is cut off. Stage 1 returns an int32 id, and
@@ -18,8 +19,10 @@ use crate::state::{self, Shared};
 const TIMEOUT_MAX: f64 = 2_147_483_647.0;
 
 /// Defines the timer globals and `queueMicrotask` (writable, enumerable, configurable, as node
-/// defines them).
+/// defines them), then the stage 3 globals of `node/mod.rs` (the 6 timer functions are also the
+/// `node:timers` exports).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
+    let timers = cx.new_object();
     let table: [(&str, u32, HostFn); 7] = [
         ("setTimeout", 5, set_timeout),
         ("clearTimeout", 1, clear_timer),
@@ -37,8 +40,11 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
             name,
             PropertyDescriptor::data(func.into(), true, true, true),
         )?;
+        if name != "queueMicrotask" {
+            cx.create_data_property_or_throw(timers, name, func)?;
+        }
     }
-    Ok(())
+    crate::node::install(cx, k, timers)
 }
 
 fn shared(cx: &mut Cx<'_>) -> JsResult<std::rc::Rc<Shared>> {
@@ -49,7 +55,7 @@ fn shared(cx: &mut Cx<'_>) -> JsResult<std::rc::Rc<Shared>> {
 }
 
 /// node's `ERR_INVALID_ARG_TYPE` text for a callback that is not a function.
-fn not_a_function<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> ep9_vm::Throw {
+pub(crate) fn not_a_function<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> ep9_vm::Throw {
     let msg = format!(
         "The \"callback\" argument must be of type function. Received type {}",
         cx.type_of(v)

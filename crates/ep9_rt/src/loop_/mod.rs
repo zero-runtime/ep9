@@ -11,10 +11,12 @@
 //!               (an interval reads the clock again just before its callback)
 //!    2 PENDING  completions left from the last poll                    (stage 4; none yet)
 //!    3 POLL     timeout 0 if immediates wait; else the next due time; else no limit
-//!               reactor.wait ─► completions ─► one turn each
+//!               (at most WAITER_SLICE while an Atomics.waitAsync waiter is pending)
+//!               reactor.wait ─► completions ─► one turn each; a drain turn if waiters wait
 //!    4 CHECK    the immediates queued when the phase began ─► one turn each
 //!    5 CLOSE    close callbacks                                       (stage 4; none yet)
-//!  alive() = ref'd timers + immediates + pending ops + Atomics.waitAsync waiters > 0
+//!  alive() = ref'd timers + immediates + pending ops > 0
+//!            (an Atomics.waitAsync waiter does not keep the loop alive: node's rule, RT call R3)
 //!
 //!  add_timer: due = clock + delay      (a fresh read, as node's setTimeout: GetNow calls
 //!                                       uv_update_time; so the delay starts at the call)
@@ -51,7 +53,7 @@ pub enum RunMode {
 pub enum LoopState {
     /// Nothing keeps the loop alive, or the run ended (an uncaught error).
     Done,
-    /// A timer, an immediate, an op or a waiter is left.
+    /// A timer, an immediate or an op is left.
     Alive,
 }
 
@@ -95,8 +97,10 @@ pub(crate) enum Turn {
 pub(crate) trait TurnHost {
     /// One callback and the drain after it.
     fn run_task(&mut self, task: Task) -> Turn;
-    /// The `Atomics.waitAsync` waiters of the isolate: they keep the loop alive, and POLL then
-    /// waits at most [`WAITER_SLICE`] (no wake hook yet: HH-6).
+    /// The `Atomics.waitAsync` waiters of the isolate. They do not keep the loop alive (node
+    /// exits with a waiter pending: RT call R3); while something else keeps it alive, POLL
+    /// waits at most [`WAITER_SLICE`] and then runs a drain turn, so a waiter that a notify from
+    /// another thread ended resolves (no wake hook yet: HH-6).
     fn waiters(&mut self) -> usize {
         0
     }
@@ -108,7 +112,8 @@ pub(crate) trait TurnHost {
     }
 }
 
-/// The longest POLL wait while an `Atomics.waitAsync` waiter is pending.
+/// The longest POLL wait while an `Atomics.waitAsync` waiter is pending (and something else
+/// keeps the loop alive).
 pub(crate) const WAITER_SLICE: Duration = Duration::from_millis(5);
 
 /// How [`Loop::run`] ended.
@@ -236,13 +241,11 @@ impl Loop {
         self.reactor.borrow().waker()
     }
 
-    /// Ref'd timers, immediates, pending ops or waiters.
-    pub(crate) fn alive(&self, host: &mut dyn TurnHost) -> bool {
-        let own = {
-            let c = self.core.borrow();
-            c.timers.refed() > 0 || !c.live_immediates.is_empty() || c.pending_ops > 0
-        };
-        own || host.waiters() > 0
+    /// Ref'd timers, immediates or pending ops. An `Atomics.waitAsync` waiter does not count
+    /// (node's rule; RT call R3).
+    pub(crate) fn alive(&self) -> bool {
+        let c = self.core.borrow();
+        c.timers.refed() > 0 || !c.live_immediates.is_empty() || c.pending_ops > 0
     }
 
     /// Reads the clock into the cached time (it never goes back) and gives it. Node's `GetNow`
@@ -272,7 +275,7 @@ impl Loop {
             if host.terminated() {
                 return Stop::Terminated;
             }
-            if !self.alive(host) {
+            if !self.alive() {
                 return Stop::Done;
             }
             self.update_now();
@@ -295,7 +298,7 @@ impl Loop {
                     return s;
                 }
             }
-            return if self.alive(host) {
+            return if self.alive() {
                 Stop::Alive
             } else {
                 Stop::Done
@@ -336,7 +339,7 @@ impl Loop {
                 Some(Duration::ZERO)
             } else if let Some(due) = c.timers.next_due() {
                 Some(Duration::from_millis(due.saturating_sub(c.now)))
-            } else if c.pending_ops > 0 || waiters > 0 {
+            } else if c.pending_ops > 0 {
                 None
             } else {
                 Some(Duration::ZERO)

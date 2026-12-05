@@ -349,10 +349,26 @@ fn the_waker_is_send_and_sync() {
     assert!(check(&Rec::new().lp.waker()));
 }
 
+/// RT call R3 (node's rule): an `Atomics.waitAsync` waiter does not keep the loop alive. With
+/// only a waiter the loop ends at once, with no turn.
 #[test]
-fn waiters_keep_the_loop_alive_with_a_drain_turn_per_slice() {
+fn a_waiter_alone_does_not_keep_the_loop_alive() {
     let mut r = Rec::new();
     r.waiters = 3;
+    for mode in [RunMode::Default, RunMode::Once, RunMode::NoWait] {
+        assert_eq!(r.run(mode), Stop::Done, "{mode:?}");
+    }
+    assert_eq!(log(&r), "");
+}
+
+/// While a timer keeps the loop alive, POLL waits at most WAITER_SLICE when a waiter is
+/// pending and runs a drain turn after each wait (a waiter that a notify from another thread
+/// ended resolves there).
+#[test]
+fn waiters_get_a_drain_turn_per_slice_while_a_timer_keeps_the_loop_alive() {
+    let mut r = Rec::new();
+    r.waiters = 3;
+    r.timer("t", 12);
     let lp = Rc::clone(&r.lp);
     // The host counts the drains down (its waiters end).
     struct Down<'a>(&'a mut Rec);
@@ -368,13 +384,13 @@ fn waiters_keep_the_loop_alive_with_a_drain_turn_per_slice() {
         }
     }
     assert_eq!(lp.run(&mut Down(&mut r), RunMode::Default), Stop::Done);
-    assert_eq!(log(&r), "drain@5 drain@10 drain@15");
+    assert_eq!(log(&r), "drain@5 drain@10 drain@12 t@12");
 }
 
 /// Codex r1 F1: a termination stops the loop before its next task (design 5.3: no more
-/// turns), also while a waiter keeps it alive. The host terminates after the first task (the
-/// drain of the first POLL); the waiter ends after 5 tasks, so a loop with no check runs `a`,
-/// `b` and more drains, then ends Done.
+/// turns). Two timers keep the loop alive and a waiter is pending, so the first POLL runs a
+/// drain turn; the host terminates after that first task. A loop with no check would run `a`,
+/// `b` and more drains, then end Done.
 #[test]
 fn a_termination_stops_the_loop_before_the_next_task() {
     let mut r = Rec::new();

@@ -21,7 +21,8 @@ pub struct RuntimeOptions {
     /// The native stack of the isolate thread that [`run`](crate::run) spawns, in MiB.
     pub stack_mib: usize,
     pub entry: Entry,
-    /// The arguments of the program. Stage 1 keeps them; `process.argv` comes in stage 3.
+    /// The arguments of the program: `process.argv` from index 2 on (index 1 for `[eval]`
+    /// code), as node.
     pub argv: Vec<String>,
     /// The directory that relative entry paths and the imports of `[eval]` code start from.
     /// `None`: the current directory of the process. A relative path is taken from the current
@@ -54,20 +55,35 @@ impl Default for RuntimeOptions {
 /// What the runtime runs first (turn 0).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
-    /// A file. A `.mjs` file runs as a module, any other file as a classic script (rule R4 of
-    /// stage 1: there is no `package.json` reader yet).
+    /// A file in the format of rule R4 (lane L5 design 7.2; node's rule for `node <file>`):
+    /// `.mjs` an ES module, `.cjs` CommonJS, `.json` a JSON module of the CommonJS loader, and
+    /// `.js` by the `type` field of the nearest `package.json`: `"module"` an ES module,
+    /// `"commonjs"` CommonJS. A `.js` file with no `type`, and a file with no extension, is
+    /// CommonJS unless its syntax is ES module syntax (node's syntax detection, stage 3: it does
+    /// not compile as CommonJS and compiles as a module). A file with any other extension is
+    /// CommonJS.
     File(PathBuf),
     /// A file that runs as a module whatever its extension (`ep9rt --module <file>`).
     Module(PathBuf),
+    /// A file that runs as a classic script whatever its extension (`ep9rt --script <file>`;
+    /// the stage 1 form of a file and the form of the ep9 CLI).
+    Script(PathBuf),
     /// Source text, named `[eval]` in locations and stack traces.
     Eval { code: String, kind: EntryKind },
 }
 
-/// The goal of `[eval]` source text. Stage 2 adds `Auto` (the format by rule R4).
+/// The goal of `[eval]` source text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryKind {
+    /// A classic script.
     Script,
+    /// An ES module.
     Module,
+    /// node's form of `-e` code: a classic script with the CommonJS names `require`, `module`,
+    /// `exports`, `__filename` (`[eval]`) and `__dirname` (`.`) on the global object; `require`
+    /// resolves from the cwd. Code that does not compile as CommonJS and compiles as a module
+    /// runs as an ES module named `[eval1]` (node's syntax detection, stage 3).
+    Auto,
 }
 
 /// Where `print` output and the error reports go.

@@ -1070,7 +1070,7 @@ jobs:
           echo "$DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
-      - run: cargo deny --locked check licenses bans
+      - run: cargo deny --locked check licenses bans && cargo deny --locked --manifest-path crates/ep9_rt/Cargo.toml check licenses bans
       # The CLDR side tables of ep9_intl (INTL-V2-D5; tools/cldr-tables/README.md): the pinned
       # CLDR JSON (a sparse fetch from github.com), then the generated crates/ep9_intl/src/cldr/gen
       # files against the generator (--check), then the tool tests (the tables against the ICU4X

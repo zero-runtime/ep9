@@ -1,10 +1,13 @@
 //! End-to-end tests of the `ep9rt` binary (lane L5 design 12.1 T1.5, T1.6).
 //!
 //! ```text
-//! tests/e2e/<group>/<name>.js|.mjs  a program (only at this depth: deeper files are helpers that
-//!                                   the programs import); leading `// key: value` lines are
-//!                                   directives
-//! tests/e2e/<group>/<name>.out      expected stdout, by the node rule (tests/node_driver.cjs)
+//! tests/e2e/<group>/<name>.js|.mjs|.cjs  a program in node's format (rule R4; only at this
+//!                                   depth: deeper files are helpers and packages that the
+//!                                   programs load); leading `// key: value` lines are directives
+//! tests/e2e/package.json            "type": "commonjs", so no package.json above the tree
+//!                                   changes the format of a program
+//! tests/e2e/<group>/<name>.out      expected stdout of plain node with the preload
+//!                                   tests/node_driver.cjs (print, gc; RT call R5)
 //!
 //! directives   exit: N        expected exit status (default 0)
 //!              stderr: TEXT   stderr contains TEXT (repeatable)
@@ -16,9 +19,10 @@
 //! `.out` file and exit status against node (it prints node's version; it fails if node is older
 //! than the setup-node pin of ci.yml, and skips with a `skip:` line if node is not installed).
 //! A `.out` file is written by the node rule and proven on the VM; a mismatch prints node's
-//! stdout. T1.6: every program of `crates/ep9_cli/tests/e2e` runs through `ep9rt` and must give
-//! its `.out`, exit status and stderr directives (ep9rt adds the timer globals and the keep table
-//! to the ep9 CLI's globals, and nothing else).
+//! stdout. T1.6: every program of `crates/ep9_cli/tests/e2e` runs through `ep9rt --script` (a
+//! classic script, the form of the ep9 CLI and of its node driver) and must give its `.out`,
+//! exit status and stderr directives (ep9rt adds the timer globals, the keep table and the lazy
+//! globals `process` and `console` to the ep9 CLI's globals, and nothing else).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -47,7 +51,7 @@ fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     entries
 }
 
-/// The ep9rt programs: `tests/e2e/<group>/*.js|*.mjs`.
+/// The ep9rt programs: `tests/e2e/<group>/*.js|*.mjs|*.cjs`.
 fn programs() -> Vec<PathBuf> {
     let mut out = Vec::new();
     for group in sorted_entries(&e2e_dir()) {
@@ -55,7 +59,10 @@ fn programs() -> Vec<PathBuf> {
             continue;
         }
         for p in sorted_entries(&group) {
-            if p.is_file() && p.extension().is_some_and(|e| e == "js" || e == "mjs") {
+            if p.is_file()
+                && p.extension()
+                    .is_some_and(|e| e == "js" || e == "mjs" || e == "cjs")
+            {
                 out.push(p);
             }
         }
@@ -247,7 +254,7 @@ fn ep9_cli_programs_give_the_same_results() {
         "{} ep9 CLI programs, want at least {MIN_CLI_PROGRAMS}",
         files.len()
     );
-    assert_all_pass("ep9 CLI programs", &files, &[], "plain");
+    assert_all_pass("ep9 CLI programs", &files, &["--script"], "plain");
 }
 
 #[test]
@@ -283,6 +290,7 @@ fn expected_outputs_match_node() {
         let src = std::fs::read_to_string(file).expect("read program");
         let d = directives(&src);
         let out = Command::new(&node)
+            .arg("--require")
             .arg(&driver)
             .arg(file)
             .output()
@@ -318,6 +326,79 @@ fn expected_outputs_match_node() {
         failures.join("\n")
     );
     println!("node {v} agrees with all {} expectations", files.len());
+}
+
+/// Codex rt-s2 F3: a symbolic link runs in the format of the file it names, as in node (the
+/// format is read at the real path): a `.cjs` link to an `.mjs` file is an ES module under
+/// import and as the entry, and `require.resolve` gives the real path. git on Windows keeps a
+/// link as a text file, so this test writes its files and the link itself (unix only). node
+/// runs the same files when it is installed (as `expected_outputs_match_node`).
+#[cfg(unix)]
+#[test]
+fn a_link_runs_in_the_format_of_its_target() {
+    let dir = std::env::temp_dir().join(format!("ep9-rt-e2e-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("real")).expect("dirs");
+    let write = |rel: &str, text: &str| std::fs::write(dir.join(rel), text).expect("a file");
+    // `this` at the top level: undefined in an ES module, `module.exports` in CommonJS.
+    write(
+        "real/t.mjs",
+        "print('t', typeof this);\nexport const k = 'esm';\n",
+    );
+    write(
+        "main.mjs",
+        "import { k } from './link.cjs';\nprint('main', k);\n",
+    );
+    write(
+        "req.cjs",
+        "print('resolve', require.resolve('./link.cjs').endsWith('t.mjs'));\n",
+    );
+    std::os::unix::fs::symlink("real/t.mjs", dir.join("link.cjs")).expect("a link");
+    let cases = [
+        ("main.mjs", "t undefined\nmain esm\n"),
+        ("link.cjs", "t undefined\n"),
+        ("req.cjs", "resolve true\n"),
+    ];
+    let node = std::env::var("EP9_NODE").unwrap_or_else(|_| "node".into());
+    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_driver.cjs");
+    let has_node = Command::new(&node).arg("--version").output().is_ok();
+    let mut errs = Vec::new();
+    for (file, want) in cases {
+        let p = dir.join(file);
+        let out = run_ep9rt(&[], &p);
+        if out.code != Some(0) || out.stdout != want {
+            errs.push(format!(
+                "ep9rt {file}: exit {:?}, stdout {:?}, want {want:?}; stderr: {}",
+                out.code, out.stdout, out.stderr
+            ));
+        }
+        if has_node {
+            let out = Command::new(&node)
+                .arg("--require")
+                .arg(&driver)
+                .arg(&p)
+                .output()
+                .expect("run node");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if out.status.code() != Some(0) || stdout != want {
+                errs.push(format!(
+                    "node {file}: exit {:?}, stdout {stdout:?}, want {want:?}; stderr: {}",
+                    out.status.code(),
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(errs.is_empty(), "{}", errs.join("\n"));
+    if has_node {
+        println!("ep9rt and node agree on the {} link cases", cases.len());
+    } else {
+        println!(
+            "skip: node is not installed; ep9rt passed the {} link cases",
+            cases.len()
+        );
+    }
 }
 
 #[test]
