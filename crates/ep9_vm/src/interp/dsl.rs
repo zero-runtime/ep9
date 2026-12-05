@@ -1343,7 +1343,7 @@ macro_rules! expand_scaled {
                         };
                         // SAFETY: as in `step::<S>`.
                         let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, pc.add(len)) };
-                        let next = match $crate::interp::ops::$name::cold(&mut st, $($oname),*) {
+                        let next = match $crate::interp::dsl::scaled_cold_body!($name, st $(, $oname)*) {
                             Done::Next => st.next,
                             Done::Jump(t) => t,
                         };
@@ -1670,3 +1670,32 @@ mod tests {
         assert_eq!(<kind::Runtime as Operand>::size::<S1>(), 2);
     }
 }
+
+// ---- car 3 MEGA-LEAN (merge head; car 3 design 2.1 rule S-3 place 3) ---------------------------
+// At the file end: no line above moves. The `step_cold` cold call above uses this macro. It
+// gives the base call for every opcode but the 4 ring opcodes (0x21 `GetNamedProperty`, 0x9e
+// `GetNamedPropertyStar`, 0x24 `SetNamedProperty`, 0x25 `DefineNamedOwnProperty`).
+
+/// The cold body of a prefixed (`Wide`, `ExtraWide`) instruction of opcode `$name` in
+/// `scaled::step_cold` (`expand_scaled`). For the 4 ring opcodes: `ops::k_side::<Op>::
+/// prefixed_cold`, the cold body with its probe through `ic::prefixed_mega_load` or
+/// `ic::prefixed_mega_store` (`stub_cache::probe_full`, which reads the arm), in every arm.
+/// `step_cold` is `#[cold] #[inline(never)]` and not an `ep9h__` handler (rule S-3 place 3).
+macro_rules! scaled_cold_body {
+    (GetNamedProperty, $st:ident $(, $a:ident)*) => {
+        $crate::interp::ops::k_side::GetNamedProperty::prefixed_cold(&mut $st $(, $a)*)
+    };
+    (GetNamedPropertyStar, $st:ident $(, $a:ident)*) => {
+        $crate::interp::ops::k_side::GetNamedPropertyStar::prefixed_cold(&mut $st $(, $a)*)
+    };
+    (SetNamedProperty, $st:ident $(, $a:ident)*) => {
+        $crate::interp::ops::k_side::SetNamedProperty::prefixed_cold(&mut $st $(, $a)*)
+    };
+    (DefineNamedOwnProperty, $st:ident $(, $a:ident)*) => {
+        $crate::interp::ops::k_side::DefineNamedOwnProperty::prefixed_cold(&mut $st $(, $a)*)
+    };
+    ($name:ident, $st:ident $(, $a:ident)*) => {
+        $crate::interp::ops::$name::cold(&mut $st $(, $a)*)
+    };
+}
+pub(crate) use scaled_cold_body;

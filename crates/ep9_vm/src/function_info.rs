@@ -89,6 +89,14 @@ pub(crate) struct FunctionInfo {
     /// (`unit_loader::load`). Empty while the function has only bytecode; no T0 path reads it,
     /// so a run with no unit pays one word per function info (MC-w22-O5).
     pub code_set: OnceCell<Box<crate::unit_loader::UnitCode>>,
+    /// The vector word (car 3 NL-1 stage 1, its design 4.2): a copy of the value of the unit
+    /// slot that `feedback` points at, the FEEDBACK cell bits, or UNDEFINED while the function
+    /// has no vector (never 0: a later copy into a frame slot stays a Value). The 3
+    /// constructors set UNDEFINED; `feedback::make` sets the cell bits with `feedback`, and
+    /// nothing else writes it. Readers: the K side bodies with NL-1 (`ic::entry_fi`), 3
+    /// dependent loads from fp-4 to a key in place of 4. The last field, so no offset of a
+    /// field above moves (`layout::FI_*`); no layout export (VM_LAYOUT_VERSION stays).
+    pub vector: Cell<u64>,
 }
 
 /// The FunctionInfo flags of a unit function.
@@ -163,6 +171,7 @@ impl FunctionInfo {
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
             code_set: OnceCell::new(),
+            vector: Cell::new(crate::frame::UNDEFINED),
         }
     }
 
@@ -192,6 +201,7 @@ impl FunctionInfo {
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
             code_set: OnceCell::new(),
+            vector: Cell::new(crate::frame::UNDEFINED),
         }
     }
 
@@ -216,6 +226,7 @@ impl FunctionInfo {
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
             code_set: OnceCell::new(),
+            vector: Cell::new(crate::frame::UNDEFINED),
         }
     }
 

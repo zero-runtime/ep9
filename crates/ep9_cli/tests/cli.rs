@@ -228,3 +228,171 @@ fn file_source_names_the_file() {
             .contains(&format!("    at f ({}:3:9)", path.display()))
     );
 }
+
+/// M4 exit 6 (100k-deep JS recursion gives a RangeError; the process stays alive), the forms
+/// that go through a builtin: `call`, `apply`, a bound function, `Reflect`, `new`, an
+/// accessor, a Proxy trap, ToPrimitive, a builtin callback, `yield*` and a sort comparator.
+/// The pure JS forms are `tests/e2e/recursion/depth_100k.js` (it also runs under
+/// `--gc-stress` and against node). Each form recurses toward depth 100000 and must stop at a
+/// catchable RangeError with the V8 text (node 26 prints the same lines).
+///
+/// ```text
+/// form                                   per level
+/// -------------------------------------  ---------------------------------------------
+/// "call", "apply" (packed Array list)    forwarded: a VM frame only, no native frame
+/// "call.call" (host receiver),           not forwarded: a native frame per level
+/// "apply array-like" (not an Array)
+/// the other forms                        a native frame or an allocation per level
+/// ```
+///
+/// The script runs with the default native stack (64 MiB) and with `--stack-size 1` and `4`,
+/// so the native stack limit, not only the VM stack limit, is the one that trips for the
+/// native forms (a Windows debug build skips `1`; see the test). The test puts
+/// `var MIN = <n>;` in front: each form must pass depth `MIN` (100; 1 for a debug build at 1
+/// or 4 MiB, where a debug native level is large). The last line, `depths ...`, gives the
+/// depth of each form; the test prints it and does not compare it.
+const DEPTH_100K_NATIVE: &str = r#"
+    var N = 100000;
+    var depth = 0;
+    var left = 0;
+    var depths = [];
+    function report(name, start) {
+      depth = 0;
+      left = N;
+      var r;
+      try { start(); r = "no error"; } catch (e) { r = e instanceof RangeError ? e.message : "other: " + e; }
+      depths.push(name + "=" + depth);
+      print(name, r, depth > MIN, depth < N);
+    }
+    function viaCall(n) { depth++; return n === 0 ? 0 : viaCall.call(null, n - 1) + 1; }
+    var argv = [0];
+    function viaApply(n) { depth++; argv[0] = n - 1; return n === 0 ? 0 : viaApply.apply(null, argv) + 1; }
+    function viaCallCall(n) { depth++; return n === 0 ? 0 : Function.prototype.call.call(viaCallCall, null, n - 1) + 1; }
+    function viaApplyLike(n) { depth++; return n === 0 ? 0 : viaApplyLike.apply(null, { length: 1, 0: n - 1 }) + 1; }
+    var bound = function (n) { depth++; return n === 0 ? 0 : bound(n - 1) + 1; }.bind(null);
+    function viaReflect(n) { depth++; return n === 0 ? 0 : Reflect.apply(viaReflect, null, [n - 1]) + 1; }
+    function Ctor(n) { depth++; if (n > 0) new Ctor(n - 1); }
+    function viaConstruct(n) { depth++; if (n > 0) Reflect.construct(viaConstruct, [n - 1]); }
+    var getter = {};
+    Object.defineProperty(getter, "x", { get: function () { depth++; return left-- === 0 ? 0 : getter.x + 1; } });
+    var proxyGet = new Proxy({}, { get: function (t, k) { depth++; return left-- === 0 ? 0 : proxyGet[k] + 1; } });
+    var proxyApply = new Proxy(function () {}, { apply: function (t, self, a) { depth++; return a[0] === 0 ? 0 : proxyApply(a[0] - 1) + 1; } });
+    var coerce = { valueOf: function () { depth++; return left-- === 0 ? 0 : +coerce + 1; } };
+    var str = { toString: function () { depth++; return left-- === 0 ? "" : `${str}`; } };
+    var one = [0];
+    function each() { depth++; if (left-- > 0) one.forEach(each); }
+    function mapper() { depth++; return left-- > 0 ? one.map(mapper) : 0; }
+    function* gen(n) { depth++; if (n > 0) yield* gen(n - 1); else yield 0; }
+    function sorter() { depth++; if (left-- > 0) [2, 1].sort(sorter); return 0; }
+    report("call", function () { viaCall(N); });
+    report("apply", function () { viaApply(N); });
+    report("call.call", function () { viaCallCall(N); });
+    report("apply array-like", function () { viaApplyLike(N); });
+    report("bind", function () { bound(N); });
+    report("Reflect.apply", function () { viaReflect(N); });
+    report("new", function () { new Ctor(N); });
+    report("Reflect.construct", function () { viaConstruct(N); });
+    report("getter", function () { return getter.x; });
+    report("Proxy get", function () { return proxyGet.p; });
+    report("Proxy apply", function () { proxyApply(N); });
+    report("valueOf", function () { return +coerce; });
+    report("toString", function () { return `${str}`; });
+    report("forEach", function () { each(); });
+    report("map", function () { mapper(); });
+    report("yield*", function () { gen(N).next(); });
+    report("sort", function () { sorter(); });
+    print("alive", viaCall(1000), [3, 1, 2].sort().join());
+    print("depths", depths.join(" "));
+"#;
+
+#[test]
+fn deep_recursion_100k_through_native_frames() {
+    let want: String = [
+        "call",
+        "apply",
+        "call.call",
+        "apply array-like",
+        "bind",
+        "Reflect.apply",
+        "new",
+        "Reflect.construct",
+        "getter",
+        "Proxy get",
+        "Proxy apply",
+        "valueOf",
+        "toString",
+        "forEach",
+        "map",
+        "yield*",
+        "sort",
+    ]
+    .iter()
+    .map(|name| format!("{name} Maximum call stack size exceeded true true\n"))
+    .chain(["alive 1000 1,2,3\n".to_owned()])
+    .collect();
+    let mut failures = Vec::new();
+    // Windows debug: at 1 MiB one debug re-entry level does not fit the 256 KiB native margin
+    // minus the Windows guard area, so a deep form aborts (0xC00000FD) instead of a RangeError
+    // (DL M4-P1-OPEN item 5). Route NATIVE-MARGIN-DEBUG (branch m2m16/native-margin) fixes the
+    // margin and puts this run back. Release, and the other targets, keep 1 MiB.
+    let sizes: &[Option<&str>] = if cfg!(all(windows, debug_assertions)) {
+        &[None, Some("4")]
+    } else {
+        &[None, Some("1"), Some("4")]
+    };
+    for &stack in sizes {
+        let min = if stack.is_some() && cfg!(debug_assertions) {
+            1
+        } else {
+            100
+        };
+        let script = format!("var MIN = {min};\n{DEPTH_100K_NATIVE}");
+        let mut args = Vec::new();
+        if let Some(mib) = stack {
+            args.extend(["--stack-size", mib]);
+        }
+        args.extend(["-e", script.as_str()]);
+        let o = ep9(&args);
+        let (lines, depths) = o
+            .stdout
+            .rsplit_once("depths ")
+            .unwrap_or((o.stdout.as_str(), ""));
+        println!(
+            "--stack-size {}: MIN {min}, depths {}",
+            stack.unwrap_or("default"),
+            depths.trim_end()
+        );
+        if o.code != Some(0) || lines != want {
+            failures.push(format!(
+                "--stack-size {}: exit {:?}\nstdout:\n{}stderr:\n{}",
+                stack.unwrap_or("default"),
+                o.code,
+                o.stdout,
+                o.stderr
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// M4 exit 6, uncaught: a 100k-deep recursion with no handler ends the run with exit 1 and the
+/// RangeError report, not a crash.
+#[test]
+fn deep_recursion_100k_uncaught_exits_1() {
+    let o = ep9(&[
+        "-e",
+        "print('before');\n\
+         function down(n) { return n === 0 ? 0 : 1 + down(n - 1); }\n\
+         down(100000);\n\
+         print('never');",
+    ]);
+    assert_eq!(o.code, Some(1), "{}", o.stderr);
+    assert_eq!(o.stdout, "before\n");
+    assert!(
+        o.stderr
+            .contains("Uncaught RangeError: Maximum call stack size exceeded"),
+        "{}",
+        o.stderr
+    );
+    assert!(!o.stderr.contains("panicked"), "{}", o.stderr);
+}
