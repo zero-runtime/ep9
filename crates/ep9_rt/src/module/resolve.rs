@@ -323,6 +323,51 @@ pub(crate) fn file_url_path(url: &str) -> Result<PathBuf, ResolveError> {
     Ok(PathBuf::from(decoded))
 }
 
+/// The `file:` URL of an absolute path, as node's `url.pathToFileURL` writes it (`windows`: the
+/// Windows rules; a parameter so that every target tests it): `/a b` is `file:///a%20b`,
+/// `C:\a\b` is `file:///C:/a/b`, `\\SRV\share\a` is `file://srv/share/a`. A byte other than
+/// a letter, a digit or one of `-._/!$&'()*+,;=@:` is `%XX` (on Windows `\` is `/`). `None`
+/// for a name that is not an absolute path of the platform (`[eval1]`).
+pub(crate) fn file_url(path: &str, windows: bool) -> Option<String> {
+    let (host, rest) = if windows {
+        let p = plain_text(path, true).unwrap_or_else(|| path.to_string());
+        let b = p.as_bytes();
+        if b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'\\' | b'/')
+        {
+            (String::new(), format!("/{}", p.replace('\\', "/")))
+        } else {
+            // A UNC path. A device path (`\\?\Volume{..}`, `\\.\pipe`) has no URL form.
+            let unc = p.strip_prefix(r"\\")?;
+            if unc.starts_with(['?', '.']) {
+                return None;
+            }
+            let unc = unc.replace('\\', "/");
+            let (host, rest) = unc.split_at(unc.find('/')?);
+            if host.is_empty() {
+                return None;
+            }
+            // The URL parser writes a host in lower case.
+            (host.to_ascii_lowercase(), rest.to_string())
+        }
+    } else if path.starts_with('/') {
+        (String::new(), path.to_string())
+    } else {
+        return None;
+    };
+    let mut url = format!("file://{host}");
+    for b in rest.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._/!$&'()*+,;=@:".contains(&b) {
+            url.push(char::from(b));
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Some(url)
+}
+
 /// `%XX` escapes to bytes, then UTF-8. `None` for a bad escape, an escaped `/` (node:
 /// "must not include encoded / characters") or bytes that are not UTF-8.
 fn percent_decode(s: &str) -> Option<String> {

@@ -14,7 +14,7 @@ impl Dir {
         let d = std::env::temp_dir().join(format!("ep9-rt-mod-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).expect("a test directory");
-        Dir(std::fs::canonicalize(&d).expect("canonical"))
+        Dir(plain(std::fs::canonicalize(&d).expect("canonical")))
     }
 
     fn file(&self, rel: &str, bytes: &[u8]) -> PathBuf {
@@ -23,6 +23,35 @@ impl Dir {
         std::fs::write(&p, bytes).expect("a test file");
         p
     }
+}
+
+/// `p` with no Windows verbatim prefix: `std::fs::canonicalize` gives `\\?\C:\..` there, and
+/// a user passes `C:\..` (the form that node and the module names of ep9 show). Other paths
+/// stay as they are.
+fn plain(p: PathBuf) -> PathBuf {
+    match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if cfg!(windows) && rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
+/// node's `file:` URL of a test file on a local drive (`url.pathToFileURL`: `\` is `/`, a byte
+/// other than a letter, a digit or one of `-._/!$&'()*+,;=@:` is `%XX`).
+fn url_of(p: &Path) -> String {
+    let s = p.to_str().expect("a UTF-8 test path").replace('\\', "/");
+    let mut url = String::from(if s.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._/!$&'()*+,;=@:".contains(&b) {
+            url.push(char::from(b));
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    url
 }
 
 impl Drop for Dir {
@@ -231,9 +260,13 @@ fn d_a_top_level_await_that_a_timer_settles() {
     let (status, out) = run_file(&never);
     assert_eq!(status, 13, "{out}");
     assert!(out.starts_with("waits\n"), "{out}");
+    // node names the module by its URL: `file:///C:/..` on Windows.
+    let warning = format!(
+        "\nWarning: Detected unsettled top-level await at {}\n",
+        url_of(&never)
+    );
     assert!(
-        out.contains("Warning: Detected unsettled top-level await at file://")
-            && out.ends_with("exit 13 13\n"),
+        out.contains(&warning) && out.ends_with("exit 13 13\n"),
         "{out}"
     );
 }

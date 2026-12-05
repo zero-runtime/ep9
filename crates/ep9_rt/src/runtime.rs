@@ -31,7 +31,7 @@ use crate::hooks::COMPILER;
 use crate::loop_::{
     Clock, LoopState, MonotonicClock, ParkReactor, RunMode, Stop, TestClock, Waker,
 };
-use crate::module::{EVAL_NAME, Format, Loader, cjs, detect, plain, wrap_source};
+use crate::module::{EVAL_NAME, Format, Loader, cjs, detect, file_url, plain, wrap_source};
 use crate::node::process;
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions};
 use crate::state::{self, ExitState, Out, ProcInfo, Shared};
@@ -214,11 +214,8 @@ impl Runtime {
             }) {
                 Ok(false) => {}
                 Ok(true) => {
-                    let at = if name.starts_with('/') {
-                        format!("file://{name}")
-                    } else {
-                        name
-                    };
+                    // node names the module by its URL (`file:///C:/..` on Windows).
+                    let at = file_url(&name, cfg!(windows)).unwrap_or(name);
                     self.shared.out.error_line(&format!(
                         "Warning: Detected unsettled top-level await at {at}"
                     ));

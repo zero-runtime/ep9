@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::resolve::plain_text;
+use super::resolve::{file_url, plain_text};
 use super::*;
 
 /// A new empty directory for one test (removed by [`Dir::drop`]).
@@ -663,6 +663,49 @@ fn plain_drops_the_windows_verbatim_prefix() {
     if !cfg!(windows) {
         let p = PathBuf::from(r"\\?\C:\a\m.js");
         assert_eq!(plain(p.clone()), p);
+    }
+}
+
+/// The `file:` URL of a module name (the unsettled top-level await warning): node's
+/// `url.pathToFileURL` on both platforms (M: node 26.14.0 on all 127 ASCII bytes; the escape
+/// set is the RFC 1738 one of node 24). Both rules run on every target.
+#[test]
+fn a_module_name_has_the_file_url_of_node() {
+    for (path, windows, want) in [
+        ("/a/never.mjs", false, Some("file:///a/never.mjs")),
+        (
+            "/a b/x%#?\"<>`{}^|[]~!$&'()*+,;=@:\u{e9}\\\t.mjs",
+            false,
+            Some(
+                "file:///a%20b/x%25%23%3F%22%3C%3E%60%7B%7D%5E%7C%5B%5D%7E!$&'()*+,;=@:%C3%A9%5C%09.mjs",
+            ),
+        ),
+        (
+            r"C:\a b\never.mjs",
+            true,
+            Some("file:///C:/a%20b/never.mjs"),
+        ),
+        ("C:/a/never.mjs", true, Some("file:///C:/a/never.mjs")),
+        (r"\\?\C:\a\never.mjs", true, Some("file:///C:/a/never.mjs")),
+        (
+            r"\\SRV\Share\a b.mjs",
+            true,
+            Some("file://srv/Share/a%20b.mjs"),
+        ),
+        (
+            r"\\?\UNC\srv\share\a.mjs",
+            true,
+            Some("file://srv/share/a.mjs"),
+        ),
+        // No URL: not an absolute path of the platform.
+        ("[eval1]", false, None),
+        ("[eval1]", true, None),
+        (r"C:\a\never.mjs", false, None),
+        ("/a/never.mjs", true, None),
+        (r"\\?\Volume{0}\a.mjs", true, None),
+        (r"\\.\pipe\x", true, None),
+    ] {
+        assert_eq!(file_url(path, windows).as_deref(), want, "{path} {windows}");
     }
 }
 
