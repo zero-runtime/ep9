@@ -202,7 +202,7 @@ fn exit_statuses_of_the_command_line() {
     let out = ep9rt(&["--script", "-e", "print(typeof require)"], &[]);
     assert_eq!((out.code, out.stdout.as_str()), (Some(0), "undefined\n"));
     // Stage 3: -e code with ES module syntax runs as a module (node's detection), and
-    // process.argv has the arguments after the code.
+    // process.argv has the arguments after the code. `path.sep` is node's of the platform.
     let out = ep9rt(
         &[
             "-e",
@@ -210,9 +210,10 @@ fn exit_statuses_of_the_command_line() {
         ],
         &[],
     );
+    let sep = if cfg!(windows) { "\\" } else { "/" };
     assert_eq!(
         (out.code, out.stdout.as_str()),
-        (Some(0), "/ undefined\n"),
+        (Some(0), format!("{sep} undefined\n").as_str()),
         "{}",
         out.stderr
     );
