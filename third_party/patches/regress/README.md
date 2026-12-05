@@ -16,7 +16,7 @@ third_party/regress/                checkout + patches                       git
 
 - Pin: `aae35dee1596cc9a9caaad2425b088081c09e5d5`, the commit of the annotated tag `v0.12.0` of
   https://github.com/ridiculousfish/regress.
-- Patches: 8 (0001-0007 M5-P3 RX0b; 0008 M10-P0 FUZZ-RX-M9P2), each one upstreamable commit on
+- Patches: 10 (0001-0007 M5-P3 RX0b; 0008 M10-P0 FUZZ-RX-M9P2; 0009-0010 M3C-1), each one upstreamable commit on
   the pin with its own test (the test file the patch adds under `tests/`, or its new `#[test]`s):
 
   | File | What | Test | ep9 use |
@@ -29,6 +29,8 @@ third_party/regress/                checkout + patches                       git
   | `0006-caller-owned-scratch.patch` | `Regex::exec_into` with a caller-owned `Scratch` and capture buffer: no allocation per exec, no group-name clone | `tests/scratch.rs` | one `Scratch` per isolate |
   | `0007-flat-string-property-tables.patch` | the tables of the properties of strings (`\p{RGI_Emoji}` with `v`) as two integer arrays each (`StringSetTable`), not one pointer per string; `gen-unicode` writes the new form | `tests/string_properties.rs`, `unicode::tests::string_tables_are_well_formed` | 7,905 fewer load-time fixups: `ep9 --version` about 4.5% fewer instructions (W-REGEXP-1) |
   | `0008-unicode-escape-hex-digits-only.patch` | `\u{...}`, `\uXXXX` and the trail surrogate take only ASCII hex digits (Rust `from_str_radix` takes a leading `+`); a lead surrogate escape with no trail keeps the next `\u` escape | `tests/unicode_escape_hex.rs` | `/\u+0ff/` and `/[\u+fff-z]/` follow Annex B as in node |
+  | `0009-unicode-backref-surrogate-pair.patch` | with `u` or `v` a backreference does not match the half of a surrogate pair: the UTF-16 `subrange_eq` also checks that the range does not start or end inside a pair | `tests/unicode_backref_pair.rs` | `/foo(.+)bar\1/u` on `"foo\uD834bar\uD834\uDC00"` is null, as in node (test262 staging/sm/RegExp/unicode-back-reference.js) |
+  | `0010-unicode-icase-word-class.patch` | with `i` and `u`, a `\w` or `\W` class atom in a bracket holds U+017F and U+212A (WordCharacters, ECMA-262 22.2.2.9.4) before the case expansion of the bracket | `tests/unicode_icase_word_class.rs` | `/[^\W]/iu` matches S, s, U+017F, K, k and U+212A, as in node (test262 staging/sm/RegExp/unicode-ignoreCase-escape.js) |
 
   The source of the patches is the branch `rx0b` of a regress checkout; each file is its
   `git format-patch --zero-commit --no-signature` with the author `ep9` and no date.

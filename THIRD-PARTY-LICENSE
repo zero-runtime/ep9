@@ -14,7 +14,7 @@ Not listed here:
   (upstream v0.12.0 at third_party/regress.commit, through [patch.crates-io];
   with 0 patches its code equals the crates.io 0.12.0 release), so it is still
   in Cargo.lock as a path package. Its fork patches
-  (third_party/patches/regress/*.patch, 8 since M10-P0) are code in this
+  (third_party/patches/regress/*.patch, 10 since M3C-1) are code in this
   repository: their entry is "regress (MIT)" below.
 - Checkouts that scripts/sync-*.sh fetch into third_party/<name>/ (git-ignored).
   They are not part of this repository and ep9 binaries do not contain them.
@@ -218,6 +218,12 @@ Ported:   crates/ep9_math/src/hypot.rs (Math.hypot, H36) from src/builtins/math.
           NeedsDesugaringForIgnoreCase) and gen-regexp-special-case.cc, at main
           40f4b69c3bc25f2a9c1c4137e27c545b6b1183d0 (2026-11-02), to Rust and Python
           (M7-P5).
+          crates/ep9_builtins/src/date/parse.rs (Date.parse: the ES5 form, the
+          legacy loop and the day, time and zone composers) from
+          src/date/dateparser.h, dateparser.cc and dateparser-inl.h, at main
+          932ddd7ca4c885883ee964168004437f78858380 (2026-11-19; dateparser.cc and
+          dateparser-inl.h last changed in 32d567d072a1, dateparser.h in
+          2ada52cffbff), to Rust (M3C-1).
 Copyright: math.tq: "Copyright 2019 the V8 project authors. All rights reserved.
           Use of this source code is governed by a BSD-style license that can be
           found in the LICENSE file."
@@ -227,8 +233,9 @@ Copyright: math.tq: "Copyright 2019 the V8 project authors. All rights reserved.
           All rights reserved."; regexp-error.h: "Copyright 2020 ..."; regexp-flags.h:
           "Copyright 2021 ..."; regexp-compiler-tonode.cc, regexp-compiler.cc,
           regexp-compiler.h, special-case.h: "Copyright 2019 ...";
-          gen-regexp-special-case.cc: "Copyright 2020 ..." (each with the BSD-style
-          licence lines above).
+          gen-regexp-special-case.cc: "Copyright 2020 ..."; dateparser.h,
+          dateparser.cc, dateparser-inl.h: "Copyright 2011 ..." (each with the
+          BSD-style licence lines above).
 
 The V8 LICENSE file gives these terms for V8's own code:
 
@@ -302,7 +309,8 @@ regress (MIT)
 
 Project:  regress, https://github.com/ridiculousfish/regress (the RX0 backend
           of ep9_regexp)
-Ported:   third_party/patches/regress/0001-0007 (M5-P3 RX0b), ep9 patches on
+Ported:   third_party/patches/regress/0001-0010 (0001-0007 M5-P3 RX0b, 0008
+          M10-P0, 0009-0010 M3C-1), ep9 patches on
           upstream v0.12.0 (aae35dee1596cc9a9caaad2425b088081c09e5d5,
           third_party/regress.commit). Each patch is a git diff of regress
           files: its context and removed lines are regress code, its added
