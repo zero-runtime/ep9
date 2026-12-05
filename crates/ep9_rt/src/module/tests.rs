@@ -682,8 +682,10 @@ fn a_canonical_windows_path_resolves_again() {
         let id = l.require(from, &spec).expect("resolves");
         assert_eq!(l.module(id).map(|x| x.0), Some(name(&m)), "{spec}");
     }
+    // No package.json: a `.js` file is `Detect` (node's syntax detection, stage 3), the same
+    // rule as on other targets (`r4_the_format_comes_from_the_extension_then_the_package_type`).
     let e = std::path::absolute(&m).expect("absolute");
-    assert_eq!(l.entry_format(&e), Ok(Format::Cjs));
+    assert_eq!(l.entry_format(&e), Ok(Format::Detect));
 }
 
 #[test]
