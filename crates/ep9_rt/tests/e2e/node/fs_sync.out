@@ -1,0 +1,15 @@
+true false
+true
+undefined
+"hello\nworld\n" 12
+true 12 104
+true false 12 number true
+true undefined
+["b","f.txt","g.txt"]
+b:false:true f.txt:true:false g.txt:true:false
+true true
+ENOENT open ENOENT: no such file or directory
+EEXIST mkdir EEXIST: file already exists
+ERR_FS_EISDIR rm -
+false
+false

@@ -1,0 +1,2 @@
+monitor boom uncaughtException
+exit 1

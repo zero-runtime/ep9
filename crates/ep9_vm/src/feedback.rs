@@ -180,7 +180,7 @@ fn make(rt: &Runtime, fi: &FunctionInfo) {
     let slot = unit_slot(unit, id).expect("one feedback slot per unit function");
     // E3: a store into a root takes no barrier.
     slot.init(c.to_value());
-    fi.feedback.set(slot);
+    link(fi, slot, c.to_value().to_bits());
 }
 
 #[inline(always)]
@@ -276,4 +276,19 @@ const VECTOR_SIZE: CellSize = CellSize::Field(ep9_heap::FieldSize::int32(
 #[cfg(test)]
 pub(crate) fn size_forms() -> Vec<(&'static str, CellSize, ep9_heap::SizeFn)> {
     vec![("feedback-vector", VECTOR_SIZE, vector_size)]
+}
+
+// ---- car 3 (the K set; its design 4.2): NL-1 stage 1 -----------------------------------------
+// At the file end: no line above moves (the `path:line` cites of docs/adr and docs/plan).
+
+/// The end of [`make`]: links `fi` to its unit slot `slot`, which holds the new vector `v`
+/// now, and copies `v` into the vector word `FunctionInfo::vector` (NL-1; in every arm). The
+/// only writer of both fields (the constructors set null and UNDEFINED), so the word is the
+/// slot value whenever `feedback` is set: a slot keeps its vector for the life of the unit (a
+/// strong root), and cells do not move.
+#[inline(always)]
+fn link(fi: &FunctionInfo, slot: &Slot, v: u64) {
+    debug_assert_eq!(slot.bits(), v);
+    fi.feedback.set(slot);
+    fi.vector.set(v);
 }

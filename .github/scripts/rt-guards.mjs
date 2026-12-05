@@ -10,13 +10,15 @@
 // own workspace root. So these checks keep it equal to the root and inside the H40 rules:
 //
 //   LOCK        every [[package]] of crates/ep9_rt/Cargo.lock but ep9_rt is in the root lock with
-//               the same name, version, source and checksum; the same lock `version`
+//               the same name, version, source and checksum, or named in crates/ep9_rt/lock-extra.txt
+//               (stage 2: the oxc_resolver graph); each line of that list is in the ep9_rt lock and
+//               not in the root lock; the same lock `version`
 //   PROFILE     [profile.release] and [profile.dev-opt] equal to the root ones, key by key; no
 //               other [profile.*] table
 //   PATCH       [patch.crates-io] has the root's keys, each a path "../../" + the root path
 //   DEPS        dependencies: only path entries to ep9_builtins, ep9_bytecode, ep9_frontend,
-//               ep9_heap, ep9_vm (H40 rule A-2), no feature list, no build-, dev- or target
-//               dependencies
+//               ep9_heap, ep9_vm (H40 rule A-2) and the exact registry pin oxc_resolver = "=11.24.3"
+//               (plan 07:20; stage 2), no feature list, no build-, dev- or target dependencies
 //   EXCLUDE     the root [workspace] exclude has "crates/ep9_rt"
 //   FORBID      #![forbid(unsafe_code)] in src/lib.rs and src/bin/ep9rt.rs (a bin is its own
 //               crate root); no `unsafe` in src or tests
@@ -27,8 +29,9 @@
 //   MODE        no Preset, ExecOptions::jit, ExecOptions::jitless, build_default, from_name
 //               (the runtime reads no mode name; H40 rule 6)
 //   VALUE       no type name Value in src (gc-lint does not see a raw Value; H40 rule 3)
-//   VEC         in turn.rs, keep.rs, globals.rs every Vec names its element type on its line,
-//               not _, Local or Value, and every .collect has a turbofish (the gc-lint gap)
+//   VEC         in turn.rs, keep.rs, globals.rs, module/cjs.rs and the node/ files that hold JS values
+//               (all but node/path.rs) every Vec names its element type on its line, not _, Local or
+//               Value, and every .collect has a turbofish (the gc-lint gap)
 //   DEAD        no allow(dead_code) in src (an item for a later stage has expect(dead_code))
 //
 // Every Rust check reads code outside comments (strings stay); TOML checks read outside comments.
@@ -38,6 +41,8 @@ import { fileURLToPath } from 'node:url';
 
 const RT = 'crates/ep9_rt';
 const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm'];
+// The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20).
+const REGISTRY_DEPS = { oxc_resolver: '=11.24.3' };
 const PROFILES = ['profile.release', 'profile.dev-opt'];
 
 // ---- Rust and TOML text ------------------------------------------------------------------
@@ -272,6 +277,7 @@ export function load(root) {
     rtToml: read(`${RT}/Cargo.toml`),
     rootLock: read('Cargo.lock'),
     rtLock: read(`${RT}/Cargo.lock`),
+    lockExtra: read(`${RT}/lock-extra.txt`),
     rust,
   };
 }
@@ -322,17 +328,30 @@ export const CHECKS = {
     if (!rt.packages.some((p) => p.name === 'ep9_rt')) errs.push('no ep9_rt package');
     const key = (p) => `${p.name} ${p.version}`;
     const byKey = new Map(root.packages.map((p) => [key(p), p]));
+    const extra = new Set();
+    for (const line of input.lockExtra.split('\n')) {
+      const t = line.trim();
+      if (!t || t.startsWith('#')) continue;
+      if (!/^[A-Za-z0-9_-]+ [0-9][0-9A-Za-z.+-]*$/.test(t)) errs.push(`lock-extra.txt: bad line ${show(t)}`);
+      else if (extra.has(t)) errs.push(`lock-extra.txt: ${t} twice`);
+      else extra.add(t);
+    }
+    const rtKeys = new Set(rt.packages.map(key));
+    for (const t of extra) {
+      if (!rtKeys.has(t)) errs.push(`lock-extra.txt: ${t} is not in the ep9_rt lock`);
+      if (byKey.has(t)) errs.push(`lock-extra.txt: ${t} is in the root lock (remove the line)`);
+    }
     let n = 0;
     for (const p of rt.packages) {
-      if (p.name === 'ep9_rt') continue;
+      if (p.name === 'ep9_rt' || extra.has(key(p))) continue;
       n++;
       const r = byKey.get(key(p));
-      if (!r) errs.push(`${key(p)} is not in the root lock`);
+      if (!r) errs.push(`${key(p)} is not in the root lock and not in lock-extra.txt`);
       else if (r.source !== p.source || r.checksum !== p.checksum) {
         errs.push(`${key(p)}: source or checksum differs from the root lock`);
       }
     }
-    return { errs, note: `${n} packages equal to the root lock` };
+    return { errs, note: `${n} packages equal to the root lock, ${extra.size} in lock-extra.txt` };
   },
 
   PROFILE(input) {
@@ -405,7 +424,13 @@ export const CHECKS = {
     const deps = table(tables, 'dependencies');
     if (!deps) return { errs: [...errs, 'no [dependencies]'] };
     for (const [name, v] of deps.entries) {
-      if (!ALLOWED_DEPS.includes(name)) errs.push(`${name} is not one of ${ALLOWED_DEPS.join(', ')}`);
+      if (Object.hasOwn(REGISTRY_DEPS, name)) {
+        if (v !== REGISTRY_DEPS[name]) errs.push(`${name} = ${show(v)}, want ${show(REGISTRY_DEPS[name])} (an exact pin, no table)`);
+        continue;
+      }
+      if (!ALLOWED_DEPS.includes(name)) {
+        errs.push(`${name} is not one of ${[...ALLOWED_DEPS, ...Object.keys(REGISTRY_DEPS)].join(', ')}`);
+      }
       else if (!v || typeof v !== 'object' || Object.keys(v).join() !== 'path' || v.path !== `../${name}`) {
         errs.push(`${name} = ${show(v)}, want { path = "../${name}" } (no features)`);
       }
@@ -473,7 +498,19 @@ export const CHECKS = {
 
   VEC(input) {
     const errs = [];
-    const files = ['turn.rs', 'keep.rs', 'globals.rs'].map((f) => `${RT}/src/${f}`);
+    const files = [
+      'turn.rs',
+      'keep.rs',
+      'globals.rs',
+      'module/cjs.rs',
+      'node/mod.rs',
+      'node/process.rs',
+      'node/console.rs',
+      'node/inspect.rs',
+      'node/fs.rs',
+      'node/os.rs',
+      'node/module.rs',
+    ].map((f) => `${RT}/src/${f}`);
     for (const l of codeLines(input, `${RT}/src/`)) {
       if (!files.includes(l.path)) continue;
       const at = `${l.path}:${l.line}`;
@@ -526,10 +563,14 @@ const sub = (a, b) => (t) => t.replace(a, b);
 const MUTANTS = [
   ['LOCK', 'rtLock', sub(/(\[\[package\]\]\nname = "[^"]+"\nversion = ")([^"]+)"/, '$1$2.9"'), 'a version off the root'],
   ['LOCK', 'rtLock', sub(/\nversion = (\d+)\n/, '\nversion = 99\n'), 'another lock version'],
+  ['LOCK', 'lockExtra', sub(/^oxc_resolver .*$/m, ''), 'a new package off the list'],
+  ['LOCK', 'lockExtra', add('serde 1.0.0'), 'a list line that is not in the lock'],
   ['PROFILE', 'rtToml', sub('codegen-units = 1', 'codegen-units = 2'), 'codegen-units 2'],
   ['PROFILE', 'rtToml', add('[profile.dev]\nopt-level = 1'), 'a [profile.dev] table'],
   ['PATCH', 'rtToml', sub('path = "../../third_party/regress"', 'path = "../third_party/regress"'), 'a wrong patch path'],
   ['DEPS', 'rtToml', sub('\n[features]', '\nserde = "1"\n\n[features]'), 'a registry dependency'],
+  ['DEPS', 'rtToml', sub('oxc_resolver = "=11.24.3"', 'oxc_resolver = "11.24.3"'), 'a pin that is not exact'],
+  ['DEPS', 'rtToml', sub('oxc_resolver = "=11.24.3"', 'oxc_resolver = { version = "=11.24.3", features = ["yarn_pnp"] }'), 'a resolver feature list'],
   ['DEPS', 'rtToml', sub('ep9_vm = { path = "../ep9_vm" }', 'ep9_vm = { path = "../ep9_vm", features = ["jit"] }'), 'a feature list'],
   ['DEPS', 'rtToml', add('[dev-dependencies]\ntempfile = "3"'), 'a dev-dependency'],
   ['DEPS', 'rtToml', pre('dev-dependencies = { tempfile = "3" }'), 'a top-level inline dev-dependency'],
@@ -548,6 +589,8 @@ const MUTANTS = [
   ['VEC', `${RT}/src/turn.rs`, sub('Vec<Exception>', 'Vec<_>'), 'Vec<_>'],
   ['VEC', `${RT}/src/globals.rs`, add("fn v<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>>"],
   ['VEC', `${RT}/src/keep.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect()'],
+  ['VEC', `${RT}/src/module/cjs.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in cjs.rs"],
+  ['VEC', `${RT}/src/node/inspect.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in node/inspect.rs"],
   ['DEAD', `${RT}/src/state.rs`, add('#[allow(dead_code)]\nfn z() {}'), 'allow(dead_code)'],
 ];
 

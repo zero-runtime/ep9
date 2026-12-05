@@ -10,18 +10,20 @@
 //! | `m0-exit` | `m0_exit.rs` | the 12 M0 exit items per host and the Windows CI column, as a table |
 //! | `m1-exit` | `m1_exit.rs` | the 10 M1 exit items per host and the Windows CI column, as a table (M4-P0: the skeleton, every item NOT-RUN) |
 //! | `m2-exit` | `m2_exit.rs` | the 10 M2 exit items and the D11 row for one host, as a table (plan v12 GATES10) |
+//! | `m3-exit` | `m3_exit.rs` | the 6 M3 exit items, one column per tier-1 target, as a table (M3-EXIT) |
 //! | `adr-lint` | `adr_lint.rs` | M1 exit item 6: ADR trailers and review records (M4-P0: only `--trailers-only`) |
 //! | `extref-lint` | `extref_lint.rs` | native words in heap cells only through `ExternalRef` (H25-Q2, C-26; M5-P0: the task name only, exits 2) |
 //! | `api-list` | `api_list.rs` | the public API of `ep9_vm` from rustdoc JSON (nightly), against `crates/ep9_vm/tests/golden/public-api.txt` (H20-Q6) |
 //! | `oxc-sites` | `oxc_sites.rs` | T-SITES: every recursion of the patched oxc_parser checkout passes a layer-1 stack check site (H01) |
 //!
-//! `m0_exit.rs`, `m1_exit.rs` and `m2_exit.rs` share the input readers and the cell type in
-//! `exit/`.
+//! `m0_exit.rs`, `m1_exit.rs`, `m2_exit.rs` and `m3_exit.rs` share the input readers and the
+//! cell type in `exit/`; `m3_exit.rs` also uses the fresh-input checks and the Fuzzilli cell of
+//! `m2_exit.rs`.
 //!
-//! The tree readers adr-lint, m0-exit, m1-exit and m2-exit read the tree of `--root`, by default
-//! the git top dir of the current dir (`exit::default_root`; plan v12 PR-15), not the tree the
-//! binary was built from: with one target dir for two worktrees, a binary built in one worktree
-//! reads the worktree it runs in.
+//! The tree readers adr-lint, m0-exit, m1-exit, m2-exit and m3-exit read the tree of `--root`,
+//! by default the git top dir of the current dir (`exit::default_root`; plan v12 PR-15), not the
+//! tree the binary was built from: with one target dir for two worktrees, a binary built in one
+//! worktree reads the worktree it runs in.
 //!
 //! Each module's doc says how far it is built. Exit codes for every task: 0 pass, 1 fail,
 //! 2 usage error, tool error or a task that is not implemented yet. An unknown task exits 2.
@@ -37,6 +39,7 @@ mod gc_lint;
 mod m0_exit;
 mod m1_exit;
 mod m2_exit;
+mod m3_exit;
 mod oxc_sites;
 
 use std::process::ExitCode;
@@ -52,6 +55,7 @@ fn main() -> ExitCode {
         "m0-exit" => m0_exit::main(&args[1..]),
         "m1-exit" => m1_exit::main(&args[1..]),
         "m2-exit" => m2_exit::main(&args[1..]),
+        "m3-exit" => m3_exit::main(&args[1..]),
         "adr-lint" => adr_lint::main(&args[1..]),
         "extref-lint" => extref_lint::main(&args[1..]),
         "api-list" => api_list::main(&args[1..]),
