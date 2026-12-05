@@ -327,19 +327,22 @@ fn the_real_clock_runs_timers_too() {
 }
 
 /// Codex r1 F1: a termination from another thread (`TerminateHandle::terminate`, then
-/// `Waker::wake`) ends the loop with status 1, whatever keeps it alive: an idle
-/// `Atomics.waitAsync` waiter, an interval, a long timer sleep in POLL, a finite waiter (its
-/// `then` must not run). The real clock; each runtime on its own thread, all at once.
+/// `Waker::wake`) ends the loop with status 1, whatever keeps it alive: an interval, a long
+/// timer sleep in POLL, an interval beside an idle `Atomics.waitAsync` waiter (POLL waits in
+/// slices then), a long timer beside a finite waiter (its `then` must not run). The real clock;
+/// each runtime on its own thread, all at once.
 #[test]
 fn a_termination_from_another_thread_ends_the_loop() {
     use std::sync::mpsc;
     use std::time::Duration;
     let programs = [
-        "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0);",
         "setInterval(() => {}, 50);",
         "setTimeout(() => print('x'), 60000);",
+        "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0);\n\
+         setInterval(() => {}, 50);",
         "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500)\n\
-         .value.then((v) => print(v));",
+         .value.then((v) => print(v));\n\
+         setTimeout(() => print('x'), 60000);",
     ];
     let mut runs = Vec::new();
     for code in programs {
@@ -371,5 +374,126 @@ fn a_termination_from_another_thread_ends_the_loop() {
         let status = srx.recv_timeout(Duration::from_secs(10));
         let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
         assert_eq!((status, out.as_str()), (Ok(1), ""), "{code}");
+    }
+}
+
+/// RT call R3 (node's rule): a pending `Atomics.waitAsync` waiter does not keep the run alive.
+/// node 26.14.0 prints `async true` and exits 0 at once; the `then` never runs. A waiter that
+/// a timer's notify ends still resolves in that turn's drain. The real clock: the run must not
+/// wait for the 2 s timeout.
+#[test]
+fn r3_a_waiter_does_not_keep_the_run_alive() {
+    let started = std::time::Instant::now();
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let o = RuntimeOptions {
+        clock: ClockKind::Monotonic,
+        ..opts(
+            "const r = Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);\n\
+             print('async', r.async);\n\
+             r.value.then((v) => print('then', v));\n",
+            EntryKind::Script,
+            &buf,
+        )
+    };
+    let status = ep9_rt::run(o);
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert_eq!((status, out.as_str()), (0, "async true\n"));
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(1500),
+        "the run waited for the waiter: {:?}",
+        started.elapsed()
+    );
+    let (status, out) = script(
+        "const ia = new Int32Array(new SharedArrayBuffer(4));\n\
+         Atomics.waitAsync(ia, 0, 0, 2000).value.then((v) => print('then', v));\n\
+         setTimeout(() => print('notify', Atomics.notify(ia, 0)), 5);\n",
+    );
+    assert_eq!((status, out.as_str()), (0, "notify 1\nthen ok\n"));
+}
+
+/// RT call C1 (stage 3): `process.exit(n)` stores n before it terminates the isolate, so n is
+/// the status (its low 8 bits): in the entry, in a timer callback (an interval keeps the loop
+/// alive), in a job and in an `exit` listener; nothing after the call runs. A termination from
+/// another thread keeps status 1 (`a_termination_from_another_thread_ends_the_loop`).
+#[test]
+fn c1_the_code_of_process_exit_wins() {
+    for (code, want, printed) in [
+        ("process.exit(5); print('never');", 5, ""),
+        (
+            "setInterval(() => {}, 1000);\n\
+             setTimeout(() => { print('t'); process.exit(6); print('never'); }, 1);",
+            6,
+            "t\n",
+        ),
+        (
+            "Promise.resolve().then(() => process.exit(257)).then(() => print('never'));",
+            1,
+            "",
+        ),
+        (
+            "process.on('exit', (c) => { print('exit', c); process.exit(9); });\n\
+             process.exitCode = 2;",
+            9,
+            "exit 2\n",
+        ),
+        ("process.exitCode = -1;", 255, ""),
+        ("process.exitCode = 3; process.exit();", 3, ""),
+    ] {
+        let (status, out) = script(code);
+        assert_eq!((status, out.as_str()), (want, printed), "{code}");
+    }
+}
+
+/// H40 rule 2, the listener form (stage 3): an `uncaughtException` listener takes a throw of a
+/// callback, a tick and a job, and the work behind each still runs.
+#[test]
+fn b_an_uncaught_exception_listener_keeps_the_run_going() {
+    let (status, out) = script(
+        "process.on('uncaughtException', (e, o) => print('caught', e.message, o));\n\
+         setTimeout(() => { throw new Error('t1'); }, 1);\n\
+         setTimeout(() => print('t2'), 2);\n\
+         process.nextTick(() => { throw new Error('k1'); });\n\
+         process.nextTick(() => print('k2'));\n\
+         queueMicrotask(() => { throw new Error('j1'); });\n\
+         queueMicrotask(() => print('j2'));\n",
+    );
+    assert_eq!(
+        (status, out.as_str()),
+        (
+            0,
+            "caught k1 uncaughtException\nk2\ncaught j1 uncaughtException\nj2\n\
+             caught t1 uncaughtException\nt2\n"
+        )
+    );
+}
+
+/// node's status after an uncaught error or an unhandled rejection (no `uncaughtException`
+/// listener): the low 8 bits of `process.exitCode`, 1 if it is not set, so an `exit` listener
+/// that sets it changes the status (M: node 24.22.1 gives 5, 1 and 0 for these 3 listeners).
+/// This holds in every guarded turn: the `-e` entry (`EntryKind::Auto`) and every turn after
+/// turn 0. The `--script` entry turn keeps status 1 (the ep9 CLI form).
+#[test]
+fn an_exit_listener_sets_the_status_after_an_uncaught_error() {
+    let five = "process.on('exit', () => { process.exitCode = 5; });\n";
+    let unset = "process.on('exit', () => { process.exitCode = undefined; });\n";
+    let wraps = "process.on('exit', () => { process.exitCode = 256; });\n";
+    let throws = "throw new Error('x');";
+    let rejects = "Promise.reject(new Error('r'));";
+    let later_throws = "setTimeout(() => { throw new Error('x'); }, 1);";
+    let later_rejects = "setTimeout(() => Promise.reject(new Error('r')), 1);";
+    let (auto, script) = (EntryKind::Auto, EntryKind::Script);
+    for (listener, body, kind, want) in [
+        (five, throws, auto, 5),
+        (five, rejects, auto, 5),
+        (unset, throws, auto, 1),
+        (wraps, rejects, auto, 0),
+        (five, later_throws, script, 5),
+        (five, later_rejects, script, 5),
+        (five, throws, script, 1),
+        (five, rejects, script, 1),
+    ] {
+        let code = format!("{listener}{body}\n");
+        let (status, _) = run(&code, kind);
+        assert_eq!(status, want, "{code}");
     }
 }

@@ -1,40 +1,24 @@
-//! The format of a module (rule R4 of lane L5 design 7.2, stage 1 form: by the file extension
-//! only; there is no `package.json` reader before stage 2).
-
-use std::path::Path;
+//! The format of a module (rule R4 of lane L5 design 7.2). Stage 2 takes it from the resolver:
+//! the extension, then the `type` of the nearest `package.json` (`package.rs`). Stage 3 adds
+//! [`Format::Detect`]: node's syntax detection (`detect.rs`) decides when the file is read.
 
 /// How the loader runs a source file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Format {
-    /// A classic script: the entry script, or a host script of the runtime.
+    /// A classic script: an entry script (`--script`, `[eval]`), or a host script of the runtime.
     Script,
     /// An ES module.
     Esm,
-    /// A CommonJS module (`.cjs`): the loader comes in stage 2.
+    /// A CommonJS module: the CommonJS loader (`cjs.rs`). Under `import` the loader gives a
+    /// small ES module whose default export is the `module.exports` (design 7.4, the default
+    /// only; named exports come with a scan in stage 4).
     Cjs,
-    /// A `.json` file: a JSON module through `with { type: "json" }` only.
+    /// A `.json` file: a JSON module through `with { type: "json" }`, or `require`.
     Json,
-    /// A built-in module (`node:*`): the ids are known, the bodies come in stage 3.
+    /// A built-in module (`node:*`): `node/mod.rs` has the bodies of stage 3.
     Builtin,
-}
-
-impl Format {
-    /// The format of a file that `import` names: `.cjs` CJS, `.json` JSON, any other file an
-    /// ES module (the stage 1 rule, as the ep9 CLI loads modules). A JSON or text module that
-    /// an import attribute asks for does not use this format: the VM asks the text hook.
-    pub(crate) fn of_import(path: &Path) -> Format {
-        match path.extension().and_then(|e| e.to_str()) {
-            Some("cjs") => Format::Cjs,
-            Some("json") => Format::Json,
-            _ => Format::Esm,
-        }
-    }
-
-    /// The format of an entry file: `.mjs` is an ES module, any other file a classic script.
-    pub(crate) fn of_entry(path: &Path) -> Format {
-        match path.extension().and_then(|e| e.to_str()) {
-            Some("mjs") => Format::Esm,
-            _ => Format::Script,
-        }
-    }
+    /// A `.js` file with no `type` in its `package.json` (or no `package.json`), or a file with
+    /// no extension: CommonJS unless its syntax is ES module syntax (node's detection; the
+    /// loader reads the file, then sets [`Format::Esm`] or [`Format::Cjs`] on the node).
+    Detect,
 }

@@ -1,21 +1,44 @@
-//! Resolution (lane L5 design RT-D9, rules R2 and R3 of 7.2): the trait [`Resolve`] and the
-//! stage 1 resolver [`PathResolver`], the rule of the ep9 CLI (`./`, `../`, `/`) plus `file:`
-//! URLs. Stage 2 puts `oxc_resolver` behind the same trait for packages.
+//! Resolution (lane L5 design RT-D9, rules R2, R3 and R5-R11 of 7.2): the trait [`Resolve`] and
+//! its stage 2 form [`NodeResolver`] on `oxc_resolver` 11.24.3 (plan 07:20), with one option set
+//! for `import` and one for `require`. The built-in ids (R1) are the loader's (`builtin.rs`);
+//! the `package.json` type and the node error codes are in `package.rs`.
+//!
+//! ```text
+//!  specifier ─► file: URL? its path (R3) ─► other URL scheme? an error
+//!            ─► oxc_resolver from the referrer's directory:
+//!                 import   conditions node, import, default; the exact file (no extension
+//!                          search, no directory index); package main and index for a package
+//!                 require  conditions node, require, default; the file, then .js .json .node;
+//!                          a directory: package.json main, then index.*
+//!                 both     node_modules from the directory up (R5), exports (R6), imports (R7),
+//!                          the package's own name (R8), main then index (R9); symbolic links
+//!                          resolved; no NODE_PATH
+//!            ─► the canonical path (no `\\?\` prefix on Windows) and its format, read at that
+//!               path (a symbolic link takes the format of the file it names: the nearest
+//!               package.json type there, R4)
+//! ```
+//!
+//! `import` of a directory is `ERR_UNSUPPORTED_DIR_IMPORT` before the search (a `main` in its
+//! package.json does not make it a file). A miss clears the file cache and tries once more, so
+//! a file written after a miss is found (node keeps no miss either).
 
 use std::path::{Path, PathBuf};
 
-use super::{Kind, ModuleNode};
+use oxc_resolver::{ModuleType, ResolveOptions, Resolver};
 
-/// Why a specifier names no file. The VM throws an `Error` with [`ResolveError::text`].
+use super::{Format, Kind, ModuleNode, package};
+
+/// Why a specifier names no file. The VM throws an `Error` with [`ResolveError::text`];
+/// `require` throws one with [`ResolveError::message`] and a `code` property.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResolveError {
-    /// node's error code (rule R11; HH-9 makes it a `code` property).
+    /// node's error code (rule R11; HH-9 makes it a `code` property under `import`).
     pub(crate) code: &'static str,
     pub(crate) message: String,
 }
 
 impl ResolveError {
-    fn new(code: &'static str, message: String) -> ResolveError {
+    pub(crate) fn new(code: &'static str, message: String) -> ResolveError {
         ResolveError { code, message }
     }
 
@@ -25,91 +48,238 @@ impl ResolveError {
     }
 }
 
-/// Turns a specifier of a module into the canonical path of a file.
+/// A file that a specifier names, and how the loader runs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Resolved {
+    /// The canonical path (`std::fs::canonicalize`): the module name.
+    pub(crate) path: PathBuf,
+    pub(crate) format: Format,
+}
+
+/// Turns a specifier of a module into a file.
 pub(crate) trait Resolve {
     fn resolve(
         &mut self,
         referrer: &ModuleNode,
         specifier: &str,
         kind: Kind,
-    ) -> Result<PathBuf, ResolveError>;
+    ) -> Result<Resolved, ResolveError>;
+
+    /// The format of the entry file `path` (an absolute path; rule R4 for `node <file>`).
+    fn entry_format(&mut self, path: &Path) -> Result<Format, ResolveError>;
 }
 
-/// The stage 1 resolver. `import` takes the exact file: no extension search, no directory
-/// index, no package lookup. The result is the real path (symbolic links resolved).
-pub(crate) struct PathResolver {
-    /// The base of `[eval]` code and of relative referrer names.
+/// The stage 2 resolver: node's rules through `oxc_resolver`.
+pub(crate) struct NodeResolver {
+    /// The base of `[eval]` code and of relative referrer names (absolute).
     cwd: PathBuf,
+    import: Resolver,
+    require: Resolver,
 }
 
-impl PathResolver {
-    pub(crate) fn new(cwd: PathBuf) -> PathResolver {
-        PathResolver { cwd }
-    }
-
-    /// The directory that relative specifiers of `referrer` start from.
-    fn base(&self, referrer: &ModuleNode) -> PathBuf {
-        match referrer.path.as_deref().and_then(Path::parent) {
-            Some(dir) => self.cwd.join(dir),
-            None => self.cwd.clone(),
+impl NodeResolver {
+    pub(crate) fn new(cwd: PathBuf) -> NodeResolver {
+        let common = ResolveOptions {
+            // The format of each result (ESM_FILE_FORMAT: the extension, then the nearest
+            // package.json `type`).
+            module_type: true,
+            // NODE_PATH is not first (design 7.2, "Not first").
+            node_path: false,
+            // The loader checks the built-in ids first (R1).
+            builtin_modules: false,
+            symlinks: true,
+            ..ResolveOptions::default()
+        };
+        let import = Resolver::new(ResolveOptions {
+            condition_names: vec!["node".into(), "import".into()],
+            // `import` takes the exact file; a package main still gets node's legacy search.
+            fully_specified: true,
+            ..common.clone()
+        });
+        // The same file cache for both.
+        let require = import.clone_with_options(ResolveOptions {
+            condition_names: vec!["node".into(), "require".into()],
+            ..common
+        });
+        NodeResolver {
+            cwd,
+            import,
+            require,
         }
     }
+
+    /// The directory that the specifiers of `referrer` start from.
+    fn base(&self, referrer: &ModuleNode) -> PathBuf {
+        let dir = match referrer.path.as_deref().and_then(Path::parent) {
+            Some(dir) => self.cwd.join(dir),
+            None => self.cwd.clone(),
+        };
+        plain(dir)
+    }
+
+    /// The format of the canonical file `real` (its own module type: the extension, then the
+    /// nearest package.json there). `found` is the module type of the search, used when `real`
+    /// is not UTF-8.
+    fn format_at(
+        &self,
+        real: &Path,
+        kind: Kind,
+        found: Option<ModuleType>,
+    ) -> Result<Format, ResolveError> {
+        let dir = real.parent().unwrap_or(&self.cwd);
+        let t = match real.to_str().map(|s| self.require.resolve(dir, s)) {
+            Some(Ok(r)) => r.module_type(),
+            Some(Err(_)) | None => found,
+        };
+        package::format_of(t, real, kind)
+    }
 }
 
-impl Resolve for PathResolver {
+impl Resolve for NodeResolver {
     fn resolve(
         &mut self,
         referrer: &ModuleNode,
         specifier: &str,
-        _kind: Kind,
-    ) -> Result<PathBuf, ResolveError> {
-        let from = &referrer.name;
-        let path = if let Some(url) = specifier.strip_prefix("file:") {
-            file_url_path(url)?
-        } else if specifier.starts_with("./")
-            || specifier.starts_with("../")
-            || specifier.starts_with('/')
-        {
-            self.base(referrer).join(specifier)
+        kind: Kind,
+    ) -> Result<Resolved, ResolveError> {
+        let from = referrer.name.as_str();
+        let owned;
+        let spec = if let Some(url) = specifier.strip_prefix("file:") {
+            owned = file_url_path(url)?;
+            match owned.to_str() {
+                Some(s) => s,
+                None => {
+                    return Err(ResolveError::new(
+                        "ERR_INVALID_FILE_URL_PATH",
+                        format!("File URL path is not UTF-8: {specifier}"),
+                    ));
+                }
+            }
+        } else if let Some(p) = plain_text(specifier, cfg!(windows)) {
+            // A Windows verbatim path (`require.resolve` of a path that was not plain before):
+            // `oxc_resolver` reads `?` as the start of a query.
+            owned = PathBuf::from(p);
+            owned.to_str().unwrap_or(specifier)
         } else if has_scheme(specifier) {
-            return Err(ResolveError::new(
-                "ERR_UNSUPPORTED_ESM_URL_SCHEME",
-                format!(
-                    "Only file: URLs and paths are supported; cannot import '{specifier}' from {from}"
-                ),
-            ));
+            return Err(package::scheme_error(specifier, from, kind));
         } else {
-            return Err(ResolveError::new(
-                "ERR_MODULE_NOT_FOUND",
-                format!(
-                    "Cannot find package '{specifier}' imported from {from} (ep9_rt stage 1 has no package lookup; use ./, ../, / or file:)"
-                ),
-            ));
+            specifier
         };
-        let real = std::fs::canonicalize(&path).map_err(|e| {
-            ResolveError::new(
-                "ERR_MODULE_NOT_FOUND",
-                format!(
-                    "Cannot find module '{}' imported from {from}: {e}",
-                    path.display()
-                ),
-            )
-        })?;
-        if real.is_dir() {
+        let base = self.base(referrer);
+        let tried = is_path(spec).then(|| base.join(spec));
+        // `import` of a directory, before the search: a directory with a package.json `main`
+        // is not a file either (node's ESM resolver).
+        if kind == Kind::Import
+            && let Some(dir) = tried.as_deref().filter(|p| p.is_dir())
+        {
+            let dir = std::fs::canonicalize(dir).map_or_else(|_| dir.to_path_buf(), plain);
             return Err(ResolveError::new(
                 "ERR_UNSUPPORTED_DIR_IMPORT",
                 format!(
                     "Directory import '{}' is not supported resolving ES modules imported from {from}",
-                    real.display()
+                    dir.display()
                 ),
             ));
         }
-        Ok(real)
+        let resolver = match kind {
+            Kind::Import => &self.import,
+            Kind::Require => &self.require,
+        };
+        let r = match resolver.resolve(&base, spec) {
+            // The file cache keeps a miss: clear it (both resolvers share it) and try once
+            // more, so a file written after the miss is found.
+            Err(
+                oxc_resolver::ResolveError::NotFound(_) | oxc_resolver::ResolveError::IOError(_),
+            ) => {
+                resolver.clear_cache();
+                resolver.resolve(&base, spec)
+            }
+            r => r,
+        };
+        match r {
+            Ok(r) => {
+                let real = std::fs::canonicalize(r.path()).map_err(|_| {
+                    package::not_found(specifier, from, kind, Some(&base.join(spec)))
+                })?;
+                let real = plain(real);
+                // The module type of `r` comes from the path before the links; node takes the
+                // format of the real file.
+                let format = self.format_at(&real, kind, r.module_type())?;
+                Ok(Resolved { path: real, format })
+            }
+            Err(e) => Err(package::node_error(
+                &e,
+                specifier,
+                from,
+                kind,
+                tried.as_deref(),
+            )),
+        }
+    }
+
+    fn entry_format(&mut self, path: &Path) -> Result<Format, ResolveError> {
+        // The real file (node's entry is its real path): a link takes the format of its target.
+        let path = &std::fs::canonicalize(path).map_or_else(|_| path.to_path_buf(), plain);
+        let dir = path.parent().unwrap_or(&self.cwd);
+        let shown = path.display().to_string();
+        match path.to_str().map(|s| self.require.resolve(dir, s)) {
+            Some(Ok(r)) => package::format_of(r.module_type(), path, Kind::Require),
+            Some(Err(e)) => Err(package::node_error(
+                &e,
+                &shown,
+                &shown,
+                Kind::Require,
+                Some(path),
+            )),
+            None => Err(ResolveError::new(
+                "MODULE_NOT_FOUND",
+                format!("Cannot find module '{shown}' (the path is not UTF-8)"),
+            )),
+        }
     }
 }
 
-/// A URL scheme at the start (`https:`, `data:`): letters, digits, `+`, `-`, `.`, then `:`.
+/// `path` with no Windows verbatim prefix: `\\?\C:\x` (the form of `std::fs::canonicalize`) is
+/// `C:\x` and `\\?\UNC\srv\share\x` is `\\srv\share\x`, the forms that `oxc_resolver` and
+/// node take. Other paths stay as they are.
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|s| plain_text(s, cfg!(windows))) {
+        Some(p) => PathBuf::from(p),
+        None => path,
+    }
+}
+
+/// The text of [`plain`] (`windows`: the rule applies; a parameter so that every target tests
+/// it). `None` when `s` has no verbatim prefix that has a plain form.
+pub(crate) fn plain_text(s: &str, windows: bool) -> Option<String> {
+    if !windows {
+        return None;
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{rest}"));
+    }
+    let rest = s.strip_prefix(r"\\?\")?;
+    let b = rest.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':').then(|| rest.to_string())
+}
+
+/// A relative or absolute path specifier (not a package name or a `#` import).
+pub(crate) fn is_path(s: &str) -> bool {
+    s == "."
+        || s == ".."
+        || s.starts_with("./")
+        || s.starts_with("../")
+        || s.starts_with('/')
+        || Path::new(s).is_absolute()
+        || (cfg!(windows) && (s.starts_with(".\\") || s.starts_with("..\\")))
+}
+
+/// A URL scheme at the start (`https:`, `data:`): letters, digits, `+`, `-`, `.`, then `:`. A
+/// Windows drive path (`C:\x`, `C:/x`) is a path.
 fn has_scheme(s: &str) -> bool {
+    if Path::new(s).is_absolute() {
+        return false;
+    }
     let Some((scheme, _)) = s.split_once(':') else {
         return false;
     };
@@ -120,7 +290,7 @@ fn has_scheme(s: &str) -> bool {
 
 /// Rule R3: the path of a `file:` URL (the text after `file:`): `///abs/path` or
 /// `//localhost/abs/path`, percent-decoded. On Windows `///C:/dir/f.mjs` is `C:/dir/f.mjs`.
-fn file_url_path(url: &str) -> Result<PathBuf, ResolveError> {
+pub(crate) fn file_url_path(url: &str) -> Result<PathBuf, ResolveError> {
     let bad = |why: &str| {
         ResolveError::new(
             "ERR_INVALID_FILE_URL_PATH",
@@ -151,6 +321,51 @@ fn file_url_path(url: &str) -> Result<PathBuf, ResolveError> {
         decoded
     };
     Ok(PathBuf::from(decoded))
+}
+
+/// The `file:` URL of an absolute path, as node's `url.pathToFileURL` writes it (`windows`: the
+/// Windows rules; a parameter so that every target tests it): `/a b` is `file:///a%20b`,
+/// `C:\a\b` is `file:///C:/a/b`, `\\SRV\share\a` is `file://srv/share/a`. A byte other than
+/// a letter, a digit or one of `-._/!$&'()*+,;=@:` is `%XX` (on Windows `\` is `/`). `None`
+/// for a name that is not an absolute path of the platform (`[eval1]`).
+pub(crate) fn file_url(path: &str, windows: bool) -> Option<String> {
+    let (host, rest) = if windows {
+        let p = plain_text(path, true).unwrap_or_else(|| path.to_string());
+        let b = p.as_bytes();
+        if b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'\\' | b'/')
+        {
+            (String::new(), format!("/{}", p.replace('\\', "/")))
+        } else {
+            // A UNC path. A device path (`\\?\Volume{..}`, `\\.\pipe`) has no URL form.
+            let unc = p.strip_prefix(r"\\")?;
+            if unc.starts_with(['?', '.']) {
+                return None;
+            }
+            let unc = unc.replace('\\', "/");
+            let (host, rest) = unc.split_at(unc.find('/')?);
+            if host.is_empty() {
+                return None;
+            }
+            // The URL parser writes a host in lower case.
+            (host.to_ascii_lowercase(), rest.to_string())
+        }
+    } else if path.starts_with('/') {
+        (String::new(), path.to_string())
+    } else {
+        return None;
+    };
+    let mut url = format!("file://{host}");
+    for b in rest.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._/!$&'()*+,;=@:".contains(&b) {
+            url.push(char::from(b));
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Some(url)
 }
 
 /// `%XX` escapes to bytes, then UTF-8. `None` for a bad escape, an escaped `/` (node:

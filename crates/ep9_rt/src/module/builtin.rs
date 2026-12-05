@@ -3,7 +3,7 @@
 
 /// The ids that also work with no `node:` prefix (node's `module.builtinModules`; G: the node
 /// 24 list, read from node's documentation, not from a local file).
-const BARE: &[&str] = &[
+pub(crate) const BARE: &[&str] = &[
     "assert",
     "assert/strict",
     "async_hooks",
@@ -61,7 +61,7 @@ const BARE: &[&str] = &[
 ];
 
 /// The ids that need the `node:` prefix (G: node 24).
-const PREFIXED: &[&str] = &["sea", "sqlite", "test", "test/reporters"];
+pub(crate) const PREFIXED: &[&str] = &["sea", "sqlite", "test", "test/reporters"];
 
 /// What a specifier names in the built-in table.
 #[derive(Debug, PartialEq, Eq)]

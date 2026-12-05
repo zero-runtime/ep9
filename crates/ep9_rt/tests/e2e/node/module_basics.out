@@ -1,0 +1,6 @@
+true true true false false
+true true
+value from lib false function
+value from lib true
+TypeError ERR_INVALID_ARG_VALUE
+true

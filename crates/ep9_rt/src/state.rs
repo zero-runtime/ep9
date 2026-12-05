@@ -6,10 +6,14 @@
 //! Rule A-1: one runtime per thread. [`install`] fails while one is installed; the runtime's
 //! drop removes it (HH-8, a host data slot on the isolate, would replace this thread-local).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write as _;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+
+use ep9_vm::TerminateHandle;
 
 use crate::error::RtError;
 use crate::loop_::Loop;
@@ -21,6 +25,44 @@ pub(crate) struct Shared {
     pub(crate) lp: Loop,
     pub(crate) loader: Rc<RefCell<Loader>>,
     pub(crate) out: Out,
+    /// The process facts that `process` shows (stage 3).
+    pub(crate) proc: ProcInfo,
+    /// The exit codes of the run (stage 3; RT call C1).
+    pub(crate) exit: ExitState,
+    /// The isolate's terminate handle: `process.exit` stops the running JS with it.
+    pub(crate) terminate: TerminateHandle,
+}
+
+/// The facts of the process that `process` and `node:os` show. Rust data only (rule G-1).
+pub(crate) struct ProcInfo {
+    /// `process.argv`: the executable, the entry file (absolute; none for `[eval]` code), then
+    /// the program's arguments.
+    pub(crate) argv: Vec<String>,
+    /// `process.execPath`.
+    pub(crate) exec_path: String,
+    /// `process.cwd()`: `RuntimeOptions::cwd` (absolute), or the current directory at start.
+    pub(crate) cwd: PathBuf,
+    /// The time origin of `process.hrtime`.
+    pub(crate) start: Instant,
+}
+
+/// The exit codes of a run. `exit_code` is `process.exitCode`; `stop` is the code of a
+/// `process.exit(n)` call that terminated the isolate (RT call C1: it is stored before the
+/// termination, so n wins over the status 1 of a termination). `exit_emitted` is node's
+/// `process._exiting`: the `exit` event runs at most once.
+#[derive(Default)]
+pub(crate) struct ExitState {
+    pub(crate) exit_code: Cell<Option<i32>>,
+    pub(crate) stop: Cell<Option<i32>>,
+    pub(crate) exit_emitted: Cell<bool>,
+}
+
+impl ExitState {
+    /// The status of a run that ended with `code` (an exit code, any i32): its low 8 bits, as
+    /// the operating system keeps them (node: `process.exit(256)` is 0, `-1` is 255).
+    pub(crate) fn status(code: i32) -> u8 {
+        code.to_le_bytes()[0]
+    }
 }
 
 thread_local! {
@@ -77,6 +119,21 @@ impl Out {
         match self {
             Out::Inherit => {
                 let _ = std::io::stdout().lock().write_all(bytes);
+            }
+            Out::Capture(buf) => buf
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(bytes),
+        }
+    }
+
+    /// Bytes for stderr (`process.stderr.write`, `console.error`): stdout is flushed first, so
+    /// the 2 streams keep the order of the writes in a terminal.
+    pub(crate) fn print_err(&self, bytes: &[u8]) {
+        match self {
+            Out::Inherit => {
+                let _ = std::io::stdout().flush();
+                let _ = std::io::stderr().lock().write_all(bytes);
             }
             Out::Capture(buf) => buf
                 .lock()
