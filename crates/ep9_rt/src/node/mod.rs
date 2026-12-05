@@ -13,7 +13,7 @@
 //! |---|---|---|
 //! | `node:process` (and the global `process`) | Rust host functions (`process.rs`) + `lib/process.js` on `node:events` | first use |
 //! | `node:events` | embedded JS (`lib/events.js`, a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
-//! | `node:path`, `node:path/posix` | Rust (`path.rs`), posix rules | first use |
+//! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
 //! | `node:os` | Rust (`os.rs`) | first use |
 //! | `node:fs` | Rust (`fs.rs`), the sync subset | first use |
 //! | `node:module` | Rust (`module.rs`) | first use |
@@ -37,6 +37,7 @@ mod inspect;
 mod module;
 mod os;
 mod path;
+mod path_win32;
 pub(crate) mod process;
 
 use std::rc::Rc;
@@ -47,7 +48,7 @@ use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDes
 use crate::keep;
 use crate::state::{self, Shared};
 
-/// The exports of `node:path` (and `node:path/posix`).
+/// The exports of `node:path` (and `node:path/posix`, `node:path/win32`).
 const PATH: &[&str] = &[
     "resolve",
     "normalize",
@@ -63,6 +64,7 @@ const PATH: &[&str] = &[
     "sep",
     "delimiter",
     "posix",
+    "win32",
 ];
 
 /// The named exports of `node:process` (the own keys that `lib/process.js` sets).
@@ -146,7 +148,7 @@ const CONSOLE: &[&str] = &["log", "info", "debug", "error", "warn", "dir", "asse
 pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "node:process" => PROCESS,
-        "node:path" | "node:path/posix" => PATH,
+        "node:path" | "node:path/posix" | "node:path/win32" => PATH,
         "node:events" => EVENTS,
         "node:os" => OS,
         "node:fs" => FS,
@@ -270,11 +272,18 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
             cx.call(f, Local::undefined(), &[])?
         }
         "node:process" => process::make(cx, k)?,
-        "node:path" | "node:path/posix" => {
-            if name == "node:path/posix" {
-                get(cx, k, "node:path")?
-            } else {
-                path::make(cx, k)?.into()
+        "node:path" | "node:path/posix" | "node:path/win32" => {
+            // The 3 ids are made together, so each keeps its own object (as in node) whatever
+            // user code writes to the properties `posix` and `win32`.
+            let (posix, win) = path::make(cx)?;
+            let main = if cfg!(windows) { win } else { posix };
+            keep::mods_set(cx, k, "node:path", main.into())?;
+            keep::mods_set(cx, k, "node:path/posix", posix.into())?;
+            keep::mods_set(cx, k, "node:path/win32", win.into())?;
+            match name {
+                "node:path/posix" => posix.into(),
+                "node:path/win32" => win.into(),
+                _ => main.into(),
             }
         }
         "node:os" => os::make(cx, k)?.into(),
@@ -283,7 +292,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:console" => console::make(cx, k)?.into(),
         _ => {
             let msg = format!(
-                "ep9_rt has no body for the built-in module {name} yet (stage 3 has node:process, node:events, node:path, node:os, node:fs, node:module, node:timers, node:console)"
+                "ep9_rt has no body for the built-in module {name} yet (stage 3 has node:process, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:module, node:timers, node:console)"
             );
             return Err(throw_code(
                 cx,

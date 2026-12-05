@@ -492,8 +492,14 @@ Ported:   crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           stage 3), from lib/events.js. Checked against tag v24.22.1 (the e2e
           reference node); the port has no recorded source commit (the file
           comment names the parts that differ).
-Copyright: the header of lib/events.js: "Copyright Joyent, Inc. and other Node
-          contributors." (kept at the top of the ported file); node's LICENSE:
+          crates/ep9_rt/src/node/path_win32.rs (path.win32 of ep9_rt, lane L5
+          stage 3), the steps of the win32 functions of lib/path.js in Rust.
+          Read from node v24.22.2 (the function text that node prints); its
+          tests check the results of v24.22.2, the e2e program those of
+          v24.22.1.
+Copyright: the header of lib/events.js and of lib/path.js: "Copyright Joyent,
+          Inc. and other Node contributors." (kept at the top of each ported
+          file); node's LICENSE:
           "Copyright Node.js contributors. All rights reserved."
 
 The first part of node's LICENSE (v24.22.1; the rest lists the licences of the

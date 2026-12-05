@@ -1,9 +1,12 @@
-//! `node:path` (lane L5 design section 8, stage 3: Rust): the posix rules on strings, written
-//! for ep9 from node's documented results (not a copy of node's lib/path.js). `path.posix` is
-//! the same object. `path.win32` and the win32 rules on Windows are not here yet.
+//! `node:path` (lane L5 design section 8, stage 3: Rust, "posix; win32 on Windows"): 2 objects,
+//! `path.posix` and `path.win32`, each with a `posix` and a `win32` property (node's form).
+//! `node:path` is `path.win32` on Windows and `path.posix` elsewhere; `node:path/posix` and
+//! `node:path/win32` are the 2 objects on every platform.
 //!
-//! The functions work on UTF-8 text with `/` as the only separator. Every path argument must be
-//! a string (node's `ERR_INVALID_ARG_TYPE`).
+//! The posix rules here are written for ep9 from node's documented results (not a copy of
+//! node's lib/path.js); they work on UTF-8 text with `/` as the only separator. On Windows
+//! `path.posix.resolve` reads the cwd in node's posix form (`posix_cwd`). The win32 rules are in
+//! `path_win32.rs`. Every path argument must be a string (node's `ERR_INVALID_ARG_TYPE`).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -14,30 +17,43 @@
 
 use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local};
 
+use super::path_win32::{self as win32, Cwd};
 use super::{object_of, shared, string_arg};
 
-/// Makes the `node:path` object.
-pub(crate) fn make<'s>(cx: &mut Cx<'s>, _k: Local<'s, JsObject>) -> JsResult<Local<'s, JsObject>> {
+/// The `path.posix` (`W` false) or `path.win32` (`W` true) object, with no `posix` and `win32`
+/// properties yet.
+fn flavor<'s, const W: bool>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     let table: [(&str, u32, HostFn); 11] = [
-        ("resolve", 0, resolve),
-        ("normalize", 1, normalize),
-        ("isAbsolute", 1, is_absolute),
-        ("join", 0, join),
-        ("relative", 2, relative),
-        ("toNamespacedPath", 1, to_namespaced_path),
-        ("dirname", 1, dirname),
-        ("basename", 1, basename),
-        ("extname", 1, extname),
-        ("format", 1, format),
-        ("parse", 1, parse),
+        ("resolve", 0, resolve::<W>),
+        ("normalize", 1, normalize::<W>),
+        ("isAbsolute", 1, is_absolute::<W>),
+        ("join", 0, join::<W>),
+        ("relative", 2, relative::<W>),
+        ("toNamespacedPath", 1, to_namespaced_path::<W>),
+        ("dirname", 1, dirname::<W>),
+        ("basename", 1, basename::<W>),
+        ("extname", 1, extname::<W>),
+        ("format", 1, format::<W>),
+        ("parse", 1, parse::<W>),
     ];
     let p = object_of(cx, &table, Local::undefined())?;
-    let sep = cx.new_string("/")?;
+    let sep = cx.new_string(if W { "\\" } else { "/" })?;
     cx.create_data_property_or_throw(p, "sep", sep)?;
-    let delimiter = cx.new_string(":")?;
+    let delimiter = cx.new_string(if W { ";" } else { ":" })?;
     cx.create_data_property_or_throw(p, "delimiter", delimiter)?;
-    cx.create_data_property_or_throw(p, "posix", p)?;
     Ok(p)
+}
+
+/// Makes `path.posix` and `path.win32` (in this order). Both objects hold both as `posix` and
+/// `win32`. `node:path` is the second on Windows, else the first.
+pub(crate) fn make<'s>(cx: &mut Cx<'s>) -> JsResult<(Local<'s, JsObject>, Local<'s, JsObject>)> {
+    let posix = flavor::<false>(cx)?;
+    let win = flavor::<true>(cx)?;
+    for o in [posix, win] {
+        cx.create_data_property_or_throw(o, "posix", posix)?;
+        cx.create_data_property_or_throw(o, "win32", win)?;
+    }
+    Ok((posix, win))
 }
 
 /// The segments of `path` with `.` and empty segments dropped and `..` applied: a `..` drops
@@ -248,49 +264,100 @@ fn text<'s>(cx: &mut Cx<'s>, s: &str) -> JsResult<Local<'s>> {
     Ok(cx.new_string(s)?.into())
 }
 
+/// `process.cwd()` as text.
 fn cwd_text(cx: &mut Cx<'_>) -> JsResult<String> {
     let rt = shared(cx)?;
     Ok(rt.proc.cwd.display().to_string())
 }
 
-fn resolve<'s>(
+/// The cwd of the posix rules: node's `posixCwd()` (on Windows the drive is dropped and `\`
+/// becomes `/`).
+fn posix_cwd_text(cx: &mut Cx<'_>) -> JsResult<String> {
+    let cwd = cwd_text(cx)?;
+    Ok(if cfg!(windows) {
+        win32::posix_cwd(&cwd)
+    } else {
+        cwd
+    })
+}
+
+/// The drive cwd that Windows shells keep in the variable `=C:` (node reads
+/// `process.env['=C:']`; a posix process has no such variable).
+fn drive_cwd(device: &str) -> Option<String> {
+    if cfg!(windows) {
+        std::env::var(format!("={device}")).ok()
+    } else {
+        None
+    }
+}
+
+/// Runs `f` with the process state of the win32 rules.
+fn with_cwd<R>(cx: &mut Cx<'_>, f: impl FnOnce(&Cwd<'_>) -> R) -> JsResult<R> {
+    let cwd = cwd_text(cx)?;
+    Ok(f(&Cwd {
+        cwd: &cwd,
+        drive_cwd: &drive_cwd,
+        windows: cfg!(windows),
+    }))
+}
+
+fn resolve<'s, const W: bool>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let parts = string_args(cx, &args, "paths[0]")?;
-    let cwd = cwd_text(cx)?;
-    text(cx, &resolve_str(&parts, &cwd))
+    let out = if W {
+        with_cwd(cx, |c| win32::resolve(&parts, c))?
+    } else {
+        let cwd = posix_cwd_text(cx)?;
+        resolve_str(&parts, &cwd)
+    };
+    text(cx, &out)
 }
 
-fn normalize<'s>(
+fn normalize<'s, const W: bool>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let p = string_arg(cx, args.get(0), "path")?;
-    text(cx, &normalize_str(&p))
+    text(
+        cx,
+        &if W {
+            win32::normalize(&p)
+        } else {
+            normalize_str(&p)
+        },
+    )
 }
 
-fn is_absolute<'s>(
+fn is_absolute<'s, const W: bool>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let p = string_arg(cx, args.get(0), "path")?;
-    Ok(Local::boolean(p.starts_with('/')))
+    Ok(Local::boolean(if W {
+        win32::is_absolute(&p)
+    } else {
+        p.starts_with('/')
+    }))
 }
 
-fn join<'s>(
+fn join<'s, const W: bool>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let parts = string_args(cx, &args, "path")?;
+    if W {
+        return text(cx, &win32::join(&parts));
+    }
     let joined = parts
         .iter()
         .filter(|s| !s.is_empty())
@@ -303,7 +370,7 @@ fn join<'s>(
     text(cx, &normalize_str(&joined))
 }
 
-fn relative<'s>(
+fn relative<'s, const W: bool>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
@@ -311,30 +378,56 @@ fn relative<'s>(
 ) -> JsResult<Local<'s>> {
     let from = string_arg(cx, args.get(0), "from")?;
     let to = string_arg(cx, args.get(1), "to")?;
-    let cwd = cwd_text(cx)?;
-    text(cx, &relative_str(&from, &to, &cwd))
+    let out = if W {
+        with_cwd(cx, |c| win32::relative(&from, &to, c))?
+    } else {
+        let cwd = posix_cwd_text(cx)?;
+        relative_str(&from, &to, &cwd)
+    };
+    text(cx, &out)
 }
 
-fn to_namespaced_path<'s>(
-    _cx: &mut Cx<'s>,
+/// `toNamespacedPath(p)`: posix gives `p`; win32 gives the `\\?\` form of a drive or UNC
+/// path. A value that is not a string, or the empty string, comes back as it is.
+fn to_namespaced_path<'s, const W: bool>(
+    cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    Ok(args.get(0))
+    let v = args.get(0);
+    if !W {
+        return Ok(v);
+    }
+    let Some(s) = v.as_string() else {
+        return Ok(v);
+    };
+    let p = cx.to_rust_string(s)?;
+    if p.is_empty() {
+        return Ok(v);
+    }
+    let out = with_cwd(cx, |c| win32::to_namespaced_path(&p, c))?;
+    text(cx, &out)
 }
 
-fn dirname<'s>(
+fn dirname<'s, const W: bool>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let p = string_arg(cx, args.get(0), "path")?;
-    text(cx, &dirname_str(&p))
+    text(
+        cx,
+        &if W {
+            win32::dirname(&p)
+        } else {
+            dirname_str(&p)
+        },
+    )
 }
 
-fn basename<'s>(
+fn basename<'s, const W: bool>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
@@ -346,17 +439,29 @@ fn basename<'s>(
     } else {
         Some(string_arg(cx, args.get(1), "suffix")?)
     };
-    text(cx, &basename_str(&p, suffix.as_deref()))
+    let out = if W {
+        win32::basename(&p, suffix.as_deref())
+    } else {
+        basename_str(&p, suffix.as_deref())
+    };
+    text(cx, &out)
 }
 
-fn extname<'s>(
+fn extname<'s, const W: bool>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let p = string_arg(cx, args.get(0), "path")?;
-    text(cx, &extname_str(&p))
+    text(
+        cx,
+        &if W {
+            win32::extname(&p)
+        } else {
+            extname_str(&p)
+        },
+    )
 }
 
 /// A string property of `o`, or "" if it is undefined, null or empty.
@@ -368,7 +473,7 @@ fn field<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, key: &str) -> JsResult<Str
     cx.to_rust_string(v)
 }
 
-fn format<'s>(
+fn format<'s, const W: bool>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
@@ -399,19 +504,19 @@ fn format<'s>(
     } else if dir == root {
         format!("{dir}{base}")
     } else {
-        format!("{dir}/{base}")
+        format!("{dir}{}{base}", if W { '\\' } else { '/' })
     };
     text(cx, &out)
 }
 
-fn parse<'s>(
+fn parse<'s, const W: bool>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let p = string_arg(cx, args.get(0), "path")?;
-    let parts = parse_str(&p);
+    let parts = if W { win32::parse(&p) } else { parse_str(&p) };
     let o = cx.new_object();
     for (key, value) in ["root", "dir", "base", "ext", "name"]
         .into_iter()

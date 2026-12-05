@@ -612,7 +612,7 @@ fn t3_built_in_modules_under_require_and_import() {
     let main = d.file(
         "main.js",
         b"const p = require('path');\n\
-          print(p === require('node:path'), require('path/posix') === p, require.resolve('fs'),\n\
+          print(p === require('node:path'), require('path/posix') === p.posix, require.resolve('fs'),\n\
                 require.resolve('node:fs'));\n\
           try { require('node:http'); } catch (e) { print('http', e.code); }\n\
           try { require('node:nope'); } catch (e) { print('nope', e.code); }\n\

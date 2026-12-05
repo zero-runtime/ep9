@@ -7,8 +7,10 @@ import { readFileSync, existsSync } from 'fs';
 import { setTimeout as st } from 'node:timers';
 import { EOL } from 'node:os';
 import { createRequire } from 'node:module';
-print(path.join === join, sep, typeof EventEmitter, EventEmitter.once === once);
-print(proc === process, argv === process.argv, typeof nextTick, JSON.stringify(EOL));
+// sep and EOL differ by platform in node too: each line prints whether it is this platform's.
+const win = process.platform === 'win32';
+print(path.join === join, sep === (win ? '\\' : '/'), typeof EventEmitter, EventEmitter.once === once);
+print(proc === process, argv === process.argv, typeof nextTick, EOL === (win ? '\r\n' : '\n'));
 print(typeof readFileSync, existsSync(process.argv[1]), st === setTimeout);
 const require = createRequire(process.argv[1]);
 print(require('node:path') === path, typeof require('./lib/value.js'));

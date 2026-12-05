@@ -79,7 +79,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   of such an ES module throws `ERR_REQUIRE_ESM` until HH-4.
 - Built-in modules are made at their first use and kept in `K.mods`: `node:process`,
   `node:events` and the `process` object are embedded JS (`src/node/lib/`) on Rust host
-  functions (`lib/events.js` is a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`); `node:path` (posix), `node:os`, `node:fs` (the sync subset), `node:module` and
+  functions (`lib/events.js` is a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`); `node:path` (posix; win32 on Windows, and `path.win32` everywhere), `node:os`, `node:fs` (the sync subset), `node:module` and
   `console` are Rust. `node:timers` holds the 6 timer globals. Under `import` a built-in module
   has its default export and one named export per property (copies until HH-3). Any other id of
   the built-in table throws `ERR_UNKNOWN_BUILTIN_MODULE`.
@@ -103,6 +103,6 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   DataView; `recursive` and `force` must be booleans. Another encoding name (`hex`, `base64`:
   `node:buffer`, stage 4) throws `ERR_INVALID_ARG_VALUE`.
 - Not yet: the `Timeout` object (a timer is an int32 id), `node:util`, `node:buffer` (a read
-  with no encoding gives a `Uint8Array`), `path.win32`, rejections to an `uncaughtException`
+  with no encoding gives a `Uint8Array`), rejections to an `uncaughtException`
   or `unhandledRejection` listener (the VM gives the host the report text only), the
   `MODULE_TYPELESS_PACKAGE_JSON` warning.
