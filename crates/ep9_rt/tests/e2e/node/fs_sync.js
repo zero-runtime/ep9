@@ -4,11 +4,11 @@ const os = require('os');
 const path = require('path');
 const dir = path.join(os.tmpdir(), `ep9rt-fs-${process.pid}-${Date.now()}`);
 print(fs === require('node:fs'), fs.existsSync(dir));
-// The first directory made: dir (node on Windows gives another form of it, so the line prints
-// that it is an absolute path that ends with dir's name).
+const win = process.platform === 'win32';
+// The first directory made: dir. node on Windows gives another form of it (likely the \\?\ form),
+// so there the line checks only that it is an absolute path with dir's name.
 const first = fs.mkdirSync(path.join(dir, 'a', 'b'), { recursive: true });
-const made = typeof first === 'string';
-print(made && path.isAbsolute(first), made && path.basename(first) === path.basename(dir));
+print(win ? typeof first === 'string' && path.isAbsolute(first) && path.basename(first) === path.basename(dir) : first === dir);
 print(fs.mkdirSync(path.join(dir, 'a'), { recursive: true }));
 const f = path.join(dir, 'a', 'f.txt');
 fs.writeFileSync(f, 'hello\n');
