@@ -1,0 +1,135 @@
+//! The options of a runtime (lane L5 design section 4).
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use ep9_heap::HeapConfig;
+use ep9_vm::{Dispatch, ExecOptions, IsolateConfig};
+
+/// The settings of one [`Runtime`](crate::Runtime). [`Default`] gives the values of the ep9
+/// CLI: the build's default [`ExecOptions`], the default heap and dispatch, a 64 MiB isolate
+/// stack, an empty classic script, stdout and stderr, and the monotonic clock.
+#[derive(Clone, Debug)]
+pub struct RuntimeOptions {
+    /// The execution options from the caller. `ep9_rt` names no preset and reads no mode name
+    /// (H40 rule 6): it passes this value to `Isolate::new_with`.
+    pub exec: ExecOptions,
+    pub heap: HeapConfig,
+    pub dispatch: Dispatch,
+    /// `IsolateConfig::feedback_threshold`.
+    pub feedback_threshold: u32,
+    /// The native stack of the isolate thread that [`run`](crate::run) spawns, in MiB.
+    pub stack_mib: usize,
+    pub entry: Entry,
+    /// The arguments of the program: `process.argv` from index 2 on (index 1 for `[eval]`
+    /// code), as node.
+    pub argv: Vec<String>,
+    /// The directory that relative entry paths and the imports of `[eval]` code start from.
+    /// `None`: the current directory of the process. A relative path is taken from the current
+    /// directory of the process once, when the runtime starts.
+    pub cwd: Option<PathBuf>,
+    pub stdio: Stdio,
+    pub clock: ClockKind,
+}
+
+impl Default for RuntimeOptions {
+    fn default() -> Self {
+        RuntimeOptions {
+            exec: ExecOptions::default(),
+            heap: HeapConfig::default(),
+            dispatch: Dispatch::DEFAULT,
+            feedback_threshold: IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD,
+            stack_mib: 64,
+            entry: Entry::Eval {
+                code: String::new(),
+                kind: EntryKind::Script,
+            },
+            argv: Vec::new(),
+            cwd: None,
+            stdio: Stdio::Inherit,
+            clock: ClockKind::Monotonic,
+        }
+    }
+}
+
+/// What the runtime runs first (turn 0).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// A file in the format of rule R4 (lane L5 design 7.2; node's rule for `node <file>`):
+    /// `.mjs` an ES module, `.cjs` CommonJS, `.json` a JSON module of the CommonJS loader, and
+    /// `.js` by the `type` field of the nearest `package.json`: `"module"` an ES module,
+    /// `"commonjs"` CommonJS. A `.js` file with no `type`, and a file with no extension, is
+    /// CommonJS unless its syntax is ES module syntax (node's syntax detection, stage 3: it does
+    /// not compile as CommonJS and compiles as a module). A file with any other extension is
+    /// CommonJS.
+    File(PathBuf),
+    /// A file that runs as a module whatever its extension (`ep9rt --module <file>`).
+    Module(PathBuf),
+    /// A file that runs as a classic script whatever its extension (`ep9rt --script <file>`;
+    /// the stage 1 form of a file and the form of the ep9 CLI).
+    Script(PathBuf),
+    /// Source text, named `[eval]` in locations and stack traces.
+    Eval { code: String, kind: EntryKind },
+}
+
+/// The goal of `[eval]` source text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    /// A classic script.
+    Script,
+    /// An ES module.
+    Module,
+    /// node's form of `-e` code: a classic script with the CommonJS names `require`, `module`,
+    /// `exports`, `__filename` (`[eval]`) and `__dirname` (`.`) on the global object; `require`
+    /// resolves from the cwd. Code that does not compile as CommonJS and compiles as a module
+    /// runs as an ES module named `[eval1]` (node's syntax detection, stage 3).
+    Auto,
+}
+
+/// Where `print` output and the error reports go.
+#[derive(Clone, Debug)]
+pub enum Stdio {
+    /// The process stdout (`print`) and stderr (the error reports).
+    Inherit,
+    /// One buffer for both, in the order of the writes (tests).
+    Capture(Arc<Mutex<Vec<u8>>>),
+}
+
+/// The clock of the timers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockKind {
+    /// Real time (`std::time::Instant`).
+    Monotonic,
+    /// Virtual time for tests: it starts at 0, and when the loop would wait for the next
+    /// timer, the clock moves to that timer's due time at once.
+    Test,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_are_the_cli_values() {
+        let o = RuntimeOptions::default();
+        assert_eq!(o.exec, ExecOptions::default());
+        assert_eq!(o.dispatch, Dispatch::DEFAULT);
+        assert_eq!(
+            o.feedback_threshold,
+            IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD
+        );
+        assert_eq!(o.stack_mib, 64);
+        assert_eq!(o.heap.gc_stress, 0);
+        assert_eq!(
+            o.entry,
+            Entry::Eval {
+                code: String::new(),
+                kind: EntryKind::Script
+            }
+        );
+        assert!(o.argv.is_empty());
+        assert_eq!(o.cwd, None);
+        assert!(matches!(o.stdio, Stdio::Inherit));
+        assert_eq!(o.clock, ClockKind::Monotonic);
+    }
+}

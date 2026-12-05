@@ -1,0 +1,64 @@
+[package]
+name = "ep9_rt"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "The ep9 runtime (lane L5, H40): the event loop, the turn and the module loader on the public ep9_vm API"
+
+# Own workspace until the join (lane L5 stage 6, H40): the root Cargo.toml lists "crates/ep9_rt"
+# in `exclude`, so the root Cargo.lock and the ep9 graph do not change. Cargo.lock here started as
+# a copy of the root lock (cargo dropped the packages this graph does not use); stage 2 added the
+# packages of oxc_resolver (lock-extra.txt names the ones the root lock does not have). The root
+# [workspace.package] and [workspace.lints] do not reach this workspace, so the 4 package keys
+# above are written out; the crate has #![forbid(unsafe_code)], so it needs no lint table.
+# .github/scripts/rt-guards.mjs keeps the lock versions, the 2 profile tables and the patch table
+# equal to the root ones.
+[workspace]
+
+# The dev binary (stages 1-5). The ep9 binary runs the runtime from stage 6 (`ep9 run`).
+[[bin]]
+name = "ep9rt"
+path = "src/bin/ep9rt.rs"
+
+# The 5 engine crates of ep9_cli, public items only (H40 rule A-2), and the package resolver of
+# plan 07:20 (lane L5 stage 2, design RT-D9), pinned exact. No feature list on any of them, no
+# build- or dev-dependencies (rt-guards.mjs DEPS). Each package that the resolver adds to
+# Cargo.lock and the root lock does not have is named in lock-extra.txt (rt-guards.mjs LOCK).
+[dependencies]
+ep9_builtins = { path = "../ep9_builtins" }
+ep9_bytecode = { path = "../ep9_bytecode" }
+ep9_frontend = { path = "../ep9_frontend" }
+ep9_heap = { path = "../ep9_heap" }
+ep9_vm = { path = "../ep9_vm" }
+oxc_resolver = "=11.24.3"
+
+[features]
+# As ep9_cli (H40 rule A-3; H27): the jitless runtime is `--no-default-features`.
+default = ["jit"]
+jit = ["ep9_vm/jit"]
+
+# A copy of the root [profile.release] and [profile.dev-opt] (root Cargo.toml): a [profile] table
+# applies only at the root of the workspace that cargo builds. So ep9rt and ep9 have the same
+# release profile (fat LTO, 1 codegen unit, abort on a panic: H23), and the cold-start report
+# compares equal builds (lane L5 design RT-D2, RT-1).
+[profile.release]
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"
+panic = "abort"
+
+[profile.dev-opt]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
+# The 3 forks of the root [patch.crates-io] (a [patch] applies only at its own workspace root):
+# run `bash scripts/sync-regress.sh`, `bash scripts/sync-icu4x.sh` and `bash scripts/sync-oxc.sh`
+# first. dep-guards check 16 checks this workspace too.
+[patch.crates-io]
+regress = { path = "../../third_party/regress" }
+icu_calendar = { path = "../../third_party/icu4x/components/calendar" }
+oxc_parser = { path = "../../third_party/oxc/crates/oxc_parser" }

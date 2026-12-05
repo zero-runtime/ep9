@@ -1,0 +1,372 @@
+# AB1-CAR2 read 1 (AB-STD-1: form F1b of M14-PRE-AB94 (line sha256 d851016b152b6d1e), kept by M15-PRE-AB95 (line sha256 4f055ae390467b19), with the AB-STD-1 changes (D-2); the same-binary form (EP9_SET_ARM); ticket docs/measurements/reads/ab1-car2/ticket.json at TICKET_REF cca8766dbb96a456ea44e49c59fe628f7ac8d032 (sha256 6e1ecd4a2e67bcfc); stage 1 (2 sessions); read once)
+read head b9fd913bfc05400839929ce3bf5a084c79f1bc4f (tree d589397de4a72e0ec7f05f75e09865656dbe5c6c; on origin/m2m16/car2); base e1cc474c4bc866ca3c0988f4cbac2c7edee580a7; the member heads CHARCODE-2 67c0e612, TO-BOOL-2 77e814fa; not in the read head: CHARCODE ede93df8, TO-BOOL bb1e2d85
+D1 table (the input of the clause job, lines23.py --d1-table; AB-STD-1 D-2 (5); the ticket value): sha256 831063eca2d792706e83a08e8cdfa3f1849439f906b2506c03398420d88d6ace
+arms (every box): arm 0 (value 0), arm S' (value S; {CHARCODE-2, TO-BOOL-2}; merge head 2717e462 on origin/m2m16/car2-mh2), arm C' (value C; {CHARCODE-2}; merge head adcb8f48 on origin/m2m16/car2-mhc), arm T' (value T; {TO-BOOL-2}; a report arm), arm 0' (value 0); every row in the aligned form, octane-typescript jitless also in the default form (arm 0 and the fallback arms)
+THE FALLBACK ORDER (AB-STD-1 D-2 (2)): arm S', arm C'; report arms (information only): arm T'
+THE CONFIRM FORM (AB-STD-1 D-2 (1)): after 2 sessions, M1-M6 met and a guard cell STRONG or WEAK at 62 pairs: CONFIRM; 2 more sessions; the read once on all 124 pairs; the arm stops on a guard cell STRONG or WEAK at 124 pairs
+TIMER (G-3) every box (arms a0 aSp aCp aTp a0p; fallback aSp aCp; O16 dropped on 0 cells): setup 3151 s + 32 x round 89.7 s x 1.05 + 150 s = 6315 s = 106 min (est.); HARD_MIN 106 (the ticket value); O16 dropped; memory report (the MEMORY GUARDS are report lines: no word reads them); the switch line: none (the ticket names no switch-line arm)
+the classes (k = 14): every guard cell LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1); IDENTITY none
+boxes (2): ep9-x64-ab1-1 (arms a0 aSp aCp aTp a0p; O16 cells 0; data sha256 7f72948836d959a8); ep9-x64-ab1-2 (arms a0 aSp aCp aTp a0p; O16 cells 0; data sha256 caa470fa81e36359)
+SIMD bodies (M14-PRE-AB94 CHANGE 4; plan v20 §2.2; on each box the simd_report line of ep9_platform::simd at CODE_HEAD on the box CPU, once per switch value of its arms, no EP9_SIMD force; search and json: SIMD-DISPATCH part U, no switch; sha256: the body that the SHA-256 slot holds (the slot rule: the table pick in a value with the SRC_HASH bit, 0 and C and S and T; scalar in the other values), the table pick in brackets; the slot word = the sha_slot rule on the box pick (simd_report does not read EP9_SET_ARM, so a wrong slot finds a kit fault only); no sweep table):
+  ep9-x64-ab1-1 arm 0 and arm 0' (set_arm 0): search avx2, json avx2, sha256 sha-ni (the table pick sha-ni; slot set)
+  ep9-x64-ab1-1 arm C' (set_arm C): search avx2, json avx2, sha256 sha-ni (the table pick sha-ni; slot set)
+  ep9-x64-ab1-1 arm S' (set_arm S): search avx2, json avx2, sha256 sha-ni (the table pick sha-ni; slot set)
+  ep9-x64-ab1-1 arm T' (set_arm T): search avx2, json avx2, sha256 sha-ni (the table pick sha-ni; slot set)
+  ep9-x64-ab1-2 arm 0 and arm 0' (set_arm 0): search avx2, json avx2, sha256 sha-ni (the table pick sha-ni; slot set)
+  ep9-x64-ab1-2 arm C' (set_arm C): search avx2, json avx2, sha256 sha-ni (the table pick sha-ni; slot set)
+  ep9-x64-ab1-2 arm S' (set_arm S): search avx2, json avx2, sha256 sha-ni (the table pick sha-ni; slot set)
+  ep9-x64-ab1-2 arm T' (set_arm T): search avx2, json avx2, sha256 sha-ni (the table pick sha-ni; slot set)
+note ep9-x64-ab1-1: steps.txt: NOTE: perf stat does not count cycles and instructions here (perf/probe-*): wall time only (the cycles and instructions report cells are missing) (05:41:12 +5 min, load 1.49 1.42 0.68)
+note ep9-x64-ab1-2: steps.txt: NOTE: perf stat does not count cycles and instructions here (perf/probe-*): wall time only (the cycles and instructions report cells are missing) (07:06:23 +5 min, load 1.58 1.60 0.78)
+
+## harness checks: all pass (2 boxes ended, the VM stopped after each; the ticket check; one read code; every box check OK: rule 109 fork lines, the unset / arm-0 check, the MEMREAD reads)
+binary a-jit: sha256 6ed83d1d1caa8cc5f7c573df1ca7a37a55ed1fd48cb2ba73d955f1f88f5d8914
+binary a-jitless: sha256 9ea9d102146ff988f43b232562863bde089df2cd0a48512f9eda3d2666f4ab9a
+binary d-jitless: sha256 92dc11e805693f011cc7d03a2941c5f35ba6c07e885ab8f144e10da396db2d25
+layout (one line per binary and box):
+  ep9-x64-ab1-1 a-jit (aligned): 580 ep9h__ symbols (ics 290, sib 290); on a 64-byte line 580, 32 580, 16 580; 580 of 580 on 64 B
+  ep9-x64-ab1-1 a-jitless (aligned): 580 ep9h__ symbols (ics 290, sib 290); on a 64-byte line 580, 32 580, 16 580; 580 of 580 on 64 B
+  ep9-x64-ab1-1 d-jitless (default): 580 ep9h__ symbols (ics 290, sib 290); on a 64-byte line 112, 32 242, 16 474; not 580 of 580 on 64 B
+  ep9-x64-ab1-2 a-jit (aligned): 580 ep9h__ symbols (ics 290, sib 290); on a 64-byte line 580, 32 580, 16 580; 580 of 580 on 64 B
+  ep9-x64-ab1-2 a-jitless (aligned): 580 ep9h__ symbols (ics 290, sib 290); on a 64-byte line 580, 32 580, 16 580; 580 of 580 on 64 B
+  ep9-x64-ab1-2 d-jitless (default): 580 ep9h__ symbols (ics 290, sib 290); on a 64-byte line 112, 32 242, 16 474; not 580 of 580 on 64 B
+
+## VOID (1) A/A sanity (ep9-x64-ab1-1, the box in the place of box 1; octane-typescript, jitless, aligned, wall, arm 0' / arm 0; n 31, sorted pairs 10 and 22; the A/A cells of the other boxes are ledger cells only)
+A/A: n 31, median 0.9983, interval 0.9943-1.0022 (sorted pairs 10 and 22); the interval holds 1.000: yes; width 0.0078
+## VOID (2) the switch line: none (the ticket names no switch-line arm)
+
+## arm S' (members CHARCODE-2, TO-BOOL-2; fallback 1 of 2): decision cell octane-typescript, jitless, aligned, wall, arm S' / arm 0, 2 boxes pooled (want n 62)
+decision cell: n 62, median 0.9774, interval 0.9749-0.9829 (sorted pairs 23 and 40)
+each box alone: ep9-x64-ab1-1 0.9749 (n 31), ep9-x64-ab1-2 0.9804 (n 31)
+jit TS wall cell (aligned): n 62, median 0.9806, interval 0.9757-0.9839 (sorted pairs 23 and 40); ep9-x64-ab1-1 0.9778 (n 31), ep9-x64-ab1-2 0.9817 (n 31)
+default-form TS jitless wall cell: n 62, median 0.9804, interval 0.9776-0.9833 (sorted pairs 23 and 40); ep9-x64-ab1-1 0.9817 (n 31), ep9-x64-ab1-2 0.9782 (n 31)
+cycles cell (the same pairs; a report cell: on ep9-x64 M3 is M3-IR, HOST H7): n 0, median -, interval --- (sorted pairs -); ep9-x64-ab1-1 - (n 0), ep9-x64-ab1-2 - (n 0)
+MERGE lines of arm S' (M1-M6 of M14-PRE-AB94 = F1; a STRONG or WEAK guard cell with M1-M6 met is CONFIRM):
+  M1 the decision-cell median <= 0.990: 0.9774 -> pass
+  M2 its interval wholly below 1.000: high end 0.9829 -> pass
+  M3-IR (HOST H7: M3 on ep9-x64, no vPMU) the instructions cell (octane-typescript jitless, arm S' / arm 0, the a-jitless binary of the wall pairs, cachegrind in the CI bench-set counter form, 3 runs per arm, equal within 1e-3; per box the median of arm S' / the median of arm 0; the cell = the median of the box values) <= 0.990: 0.9651 (ep9-x64-ab1-1 0.9652, ep9-x64-ab1-2 0.9651) -> pass
+  M4 each box alone has a decision-cell median below 1.000: ep9-x64-ab1-1 0.9749 (n 31), ep9-x64-ab1-2 0.9804 (n 31) -> pass
+  M5 the jit TS wall cell median of arm S' / 0 <= 1.000: 0.9806 -> pass
+  M6 the default-form TS jitless median <= 1.000: 0.9804 -> pass
+KILL lines (on the TS jitless cell in both layout forms):
+  K1 aligned: the decision-cell median > 0.990: 0.9774 -> fail; K2 its interval wholly above 0.980: low end 0.9749 -> fail; KILL in the aligned form does not hold
+  K3 default: the TS jitless median > 0.990: 0.9804 -> fail; K4 its interval wholly above 0.980: low end 0.9776 -> fail; KILL in the default form does not hold
+
+## guard cells of arm S' (arm S' / arm 0, aligned, wall, pooled; k = 14; every cell LEVER; R = the largest r with P(Bin(n, 1/2) <= r - 1) <= 0.025 / 14; 2 sessions: a STRONG or WEAK cell is a confirm trigger when M1-M6 hold; else a STRONG cell is GUARD-FAIL)
+  t0-branchy jit: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 1.0029, interval 0.9939-1.0086 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9908; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9983 (n 31), ep9-x64-ab1-2 1.0032 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  t0-branchy jitless: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 1.0027, interval 0.9965-1.0064 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9938; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 1.0011 (n 31), ep9-x64-ab1-2 1.0027 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  deltablue jit: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 1.0005, interval 0.9982-1.0028 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9978; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9997 (n 31), ep9-x64-ab1-2 1.0006 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  deltablue jitless: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 1.0001, interval 0.9988-1.0019 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9971; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 1.0010 (n 31), ep9-x64-ab1-2 0.9998 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  raytrace jit: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9952, interval 0.9919-0.9984 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9904; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9946 (n 31), ep9-x64-ab1-2 0.9956 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  raytrace jitless: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9938, interval 0.9892-0.9971 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9878; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9942 (n 31), ep9-x64-ab1-2 0.9930 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  richards jit: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9981, interval 0.9924-1.0015 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9914; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9984 (n 31), ep9-x64-ab1-2 0.9972 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  richards jitless: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 1.0054, interval 0.9987-1.0086 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9954; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 1.0086 (n 31), ep9-x64-ab1-2 1.0054 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  splay jit: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9954, interval 0.9901-0.9979 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9887; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9912 (n 31), ep9-x64-ab1-2 0.9962 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  splay jitless: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9918, interval 0.9889-0.9964 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9877; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9918 (n 31), ep9-x64-ab1-2 0.9917 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  octane-splay jit: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9900, interval 0.9851-0.9947 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9823; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9873 (n 31), ep9-x64-ab1-2 0.9947 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  octane-splay jitless: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9916, interval 0.9871-0.9953 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9846; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9928 (n 31), ep9-x64-ab1-2 0.9877 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  earley-boyer jit: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 1.0003, interval 0.9960-1.0035 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9930; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 1.0006 (n 31), ep9-x64-ab1-2 1.0001 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  earley-boyer jitless: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 1.0011, interval 0.9976-1.0060 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9915; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 1.0012 (n 31), ep9-x64-ab1-2 1.0010 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+## MEMORY GUARDS of arm S' (each box alone; ep9 peak RSS of the 7 MEMREAD rows against the arm-0 run's node --jitless (<= 1.20) and d8 --jitless (<= 1.80) on the same box: the G7 caps): REPORT LINES (the ticket memory mode is report: no word reads them)
+  ep9-x64-ab1-1 jit: against node --jitless max 0.7458 (splay) <= 1.20: pass; against d8 --jitless max 1.2174 (splay) <= 1.80: pass
+  ep9-x64-ab1-1 jitless: against node --jitless max 0.7458 (splay) <= 1.20: pass; against d8 --jitless max 1.2174 (splay) <= 1.80: pass
+  ep9-x64-ab1-2 jit: against node --jitless max 0.7325 (splay) <= 1.20: pass; against d8 --jitless max 1.2222 (splay) <= 1.80: pass
+  ep9-x64-ab1-2 jitless: against node --jitless max 0.7327 (splay) <= 1.20: pass; against d8 --jitless max 1.2225 (splay) <= 1.80: pass
+WORD of arm S' (stage 1, 62 pairs): MERGE
+
+## arm C' (members CHARCODE-2; fallback 2 of 2): decision cell octane-typescript, jitless, aligned, wall, arm C' / arm 0, 2 boxes pooled (want n 62)
+decision cell: n 62, median 0.9835, interval 0.9799-0.9864 (sorted pairs 23 and 40)
+each box alone: ep9-x64-ab1-1 0.9838 (n 31), ep9-x64-ab1-2 0.9833 (n 31)
+jit TS wall cell (aligned): n 62, median 0.9844, interval 0.9815-0.9894 (sorted pairs 23 and 40); ep9-x64-ab1-1 0.9848 (n 31), ep9-x64-ab1-2 0.9840 (n 31)
+default-form TS jitless wall cell: n 62, median 0.9890, interval 0.9850-0.9918 (sorted pairs 23 and 40); ep9-x64-ab1-1 0.9893 (n 31), ep9-x64-ab1-2 0.9870 (n 31)
+cycles cell (the same pairs; a report cell: on ep9-x64 M3 is M3-IR, HOST H7): n 0, median -, interval --- (sorted pairs -); ep9-x64-ab1-1 - (n 0), ep9-x64-ab1-2 - (n 0)
+MERGE lines of arm C' (M1-M6 of M14-PRE-AB94 = F1; a STRONG or WEAK guard cell with M1-M6 met is CONFIRM):
+  M1 the decision-cell median <= 0.990: 0.9835 -> pass
+  M2 its interval wholly below 1.000: high end 0.9864 -> pass
+  M3-IR (HOST H7: M3 on ep9-x64, no vPMU) the instructions cell (octane-typescript jitless, arm C' / arm 0, the a-jitless binary of the wall pairs, cachegrind in the CI bench-set counter form, 3 runs per arm, equal within 1e-3; per box the median of arm C' / the median of arm 0; the cell = the median of the box values) <= 0.990: 0.9721 (ep9-x64-ab1-1 0.9721, ep9-x64-ab1-2 0.9720) -> pass
+  M4 each box alone has a decision-cell median below 1.000: ep9-x64-ab1-1 0.9838 (n 31), ep9-x64-ab1-2 0.9833 (n 31) -> pass
+  M5 the jit TS wall cell median of arm C' / 0 <= 1.000: 0.9844 -> pass
+  M6 the default-form TS jitless median <= 1.000: 0.9890 -> pass
+KILL lines (on the TS jitless cell in both layout forms):
+  K1 aligned: the decision-cell median > 0.990: 0.9835 -> fail; K2 its interval wholly above 0.980: low end 0.9799 -> fail; KILL in the aligned form does not hold
+  K3 default: the TS jitless median > 0.990: 0.9890 -> fail; K4 its interval wholly above 0.980: low end 0.9850 -> pass; KILL in the default form does not hold
+
+## guard cells of arm C' (arm C' / arm 0, aligned, wall, pooled; k = 14; every cell LEVER; R = the largest r with P(Bin(n, 1/2) <= r - 1) <= 0.025 / 14; 2 sessions: a STRONG or WEAK cell is a confirm trigger when M1-M6 hold; else a STRONG cell is GUARD-FAIL)
+  t0-branchy jit: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 1.0001, interval 0.9950-1.0043 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9928; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 1.0020 (n 31), ep9-x64-ab1-2 0.9962 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  t0-branchy jitless: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9982, interval 0.9904-1.0063 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9896; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9981 (n 31), ep9-x64-ab1-2 0.9997 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  deltablue jit: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9997, interval 0.9973-1.0020 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9951; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 1.0008 (n 31), ep9-x64-ab1-2 0.9995 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  deltablue jitless: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9993, interval 0.9976-1.0014 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9961; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 1.0008 (n 31), ep9-x64-ab1-2 0.9990 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  raytrace jit: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 1.0004, interval 0.9969-1.0040 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9949; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 1.0016 (n 31), ep9-x64-ab1-2 0.9998 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  raytrace jitless: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9996, interval 0.9970-1.0037 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9949; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9996 (n 31), ep9-x64-ab1-2 0.9995 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  richards jit: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 1.0030, interval 0.9928-1.0082 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9919; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 1.0043 (n 31), ep9-x64-ab1-2 0.9984 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  richards jitless: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9995, interval 0.9927-1.0063 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9903; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 1.0046 (n 31), ep9-x64-ab1-2 0.9989 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  splay jit: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9971, interval 0.9943-1.0036 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9930; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9982 (n 31), ep9-x64-ab1-2 0.9962 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  splay jitless: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 1.0015, interval 0.9961-1.0052 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9942; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 1.0023 (n 31), ep9-x64-ab1-2 0.9994 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  octane-splay jit: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9975, interval 0.9939-1.0016 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9933; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9956 (n 31), ep9-x64-ab1-2 0.9989 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  octane-splay jitless: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9994, interval 0.9970-1.0039 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9958; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9992 (n 31), ep9-x64-ab1-2 1.0000 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  earley-boyer jit: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 0.9982, interval 0.9940-1.0012 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9898; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9976 (n 31), ep9-x64-ab1-2 0.9990 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+  earley-boyer jitless: class LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1)
+    wall n 62, median 1.0048, interval 0.9963-1.0082 (sorted pairs 23 and 40); k 14; R 20; the sorted pair R 0.9938; level -: not above 1.010 (passes)
+    per session (median, n): ep9-x64-ab1-1 0.9990 (n 31), ep9-x64-ab1-2 1.0072 (n 31)
+    instructions n 0, median -, interval --- (sorted pairs -)
+## MEMORY GUARDS of arm C' (each box alone; ep9 peak RSS of the 7 MEMREAD rows against the arm-0 run's node --jitless (<= 1.20) and d8 --jitless (<= 1.80) on the same box: the G7 caps): REPORT LINES (the ticket memory mode is report: no word reads them)
+  ep9-x64-ab1-1 jit: against node --jitless max 0.7449 (splay) <= 1.20: pass; against d8 --jitless max 1.2159 (splay) <= 1.80: pass
+  ep9-x64-ab1-1 jitless: against node --jitless max 0.7460 (splay) <= 1.20: pass; against d8 --jitless max 1.2177 (splay) <= 1.80: pass
+  ep9-x64-ab1-2 jit: against node --jitless max 0.7324 (splay) <= 1.20: pass; against d8 --jitless max 1.2220 (splay) <= 1.80: pass
+  ep9-x64-ab1-2 jitless: against node --jitless max 0.7336 (splay) <= 1.20: pass; against d8 --jitless max 1.2239 (splay) <= 1.80: pass
+WORD of arm C' (stage 1, 62 pairs): MERGE
+
+## MEMREAD lines (the earley-boyer peak RSS per MEMREAD arm; mem.mjs median of 5 runs)
+  earley-boyer peak RSS ep9-x64-ab1-1 jit: arm 0 36.5 MiB, arm S' 36.5 MiB, arm C' 36.3 MiB; node --jitless 84.5 MiB, d8 --jitless 42.3 MiB
+  earley-boyer peak RSS ep9-x64-ab1-1 jitless: arm 0 36.5 MiB, arm S' 36.5 MiB, arm C' 36.5 MiB; node --jitless 84.5 MiB, d8 --jitless 42.3 MiB
+  earley-boyer peak RSS ep9-x64-ab1-2 jit: arm 0 36.3 MiB, arm S' 36.3 MiB, arm C' 36.4 MiB; node --jitless 84.5 MiB, d8 --jitless 42.0 MiB
+  earley-boyer peak RSS ep9-x64-ab1-2 jitless: arm 0 36.5 MiB, arm S' 36.5 MiB, arm C' 36.5 MiB; node --jitless 84.5 MiB, d8 --jitless 42.0 MiB
+
+## THE FALLBACK WALK (AB-STD-1 D-2 (2): the first arm in the order with MERGE merges; an arm with CONFIRM before it gives CONFIRM): arm S' MERGE (stops at arm S')
+
+## INFORMATION LINES (no word uses them)
+  arm T' / 0 on TS jit (aligned, wall; members TO-BOOL-2): n 62, median 0.9963, interval 0.9915-0.9998 (sorted pairs 23 and 40)
+  arm S' / T' on TS jit (aligned, wall): n 62, median 0.9832, interval 0.9806-0.9876 (sorted pairs 23 and 40)
+  arm T' / 0 on TS jitless (aligned, wall; members TO-BOOL-2): n 62, median 0.9964, interval 0.9888-1.0003 (sorted pairs 23 and 40)
+  arm S' / T' on TS jitless (aligned, wall): n 62, median 0.9837, interval 0.9805-0.9878 (sorted pairs 23 and 40)
+
+## THE MERGE-HEAD CLAUSE (AB-STD-1 D-2 (5): one CI job before session 1; this read does not read it): F1c clause jobs, VM form of S/m2/m16/tools/clause-job (AB-STD-1 D-2 (5)): pairs S' (R arm S vs MH2P) and C' (R arm C vs MHC), F1C-NULL then clause, ep9-x64 alone, ep9-arm64 idle; lines (2), (3) by lines23.py on the D1 tables of the ticket commit; PASS before session 1; DL row AB1-CAR2-CLAUSE
+RULE 13 of arm S' (a cap, not a word line; Ir is never a merge reason; the ticket values: the Ir change of the arm's measured binary against the base e1cc474c): the x64 TS Ir change jit -2.9712%, jitless -3.0195%; the worst BENCH-SET row Ir change x64 jit +0.1475%, x64 jitless +0.1472%, arm64 jit +0.1394%, arm64 jitless +0.1373% -> each at most +1.0%: holds
+RULE 13 of arm C' (a cap, not a word line; Ir is never a merge reason; the ticket values: the Ir change of the arm's measured binary against the base e1cc474c): the x64 TS Ir change jit -2.2922%, jitless -2.3182%; the worst BENCH-SET row Ir change x64 jit +0.4293%, x64 jitless +0.4336%, arm64 jit +0.4559%, arm64 jitless +0.4613% -> each at most +1.0%: holds
+RULE 13 of arm T' (a cap, not a word line; Ir is never a merge reason; the ticket values: the Ir change of the arm's measured binary against the base e1cc474c): the x64 TS Ir change jit -0.1986%, jitless -0.201%; the worst BENCH-SET row Ir change x64 jit +0.1475%, x64 jitless +0.1471%, arm64 jit +0.1395%, arm64 jitless +0.1374% -> each at most +1.0%: holds
+
+## THE NULL LEDGER (G-7; the records writer appends these lines to docs/measurements/ab-null-ledger.tsv; this script never writes the repo; the file: reads/null-ledger-read-1.tsv)
+NULL A/A octane-typescript aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 0.9998, interval 0.9933-1.0038 (sorted pairs 10 and 22)
+NULL A/A octane-typescript aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 0.9983, interval 0.9943-1.0022 (sorted pairs 10 and 22)
+NULL A/A t0-branchy aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 0.9987, interval 0.9926-1.0034 (sorted pairs 10 and 22)
+NULL A/A t0-branchy aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 1.0038, interval 0.9940-1.0100 (sorted pairs 10 and 22)
+NULL A/A deltablue aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 1.0003, interval 0.9957-1.0029 (sorted pairs 10 and 22)
+NULL A/A deltablue aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 0.9994, interval 0.9981-1.0005 (sorted pairs 10 and 22)
+NULL A/A raytrace aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 0.9995, interval 0.9926-1.0053 (sorted pairs 10 and 22)
+NULL A/A raytrace aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 1.0002, interval 0.9938-1.0034 (sorted pairs 10 and 22)
+NULL A/A richards aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 0.9962, interval 0.9932-1.0027 (sorted pairs 10 and 22)
+NULL A/A richards aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 1.0053, interval 0.9938-1.0125 (sorted pairs 10 and 22)
+NULL A/A splay aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 0.9988, interval 0.9959-1.0031 (sorted pairs 10 and 22)
+NULL A/A splay aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 0.9990, interval 0.9959-1.0054 (sorted pairs 10 and 22)
+NULL A/A octane-splay aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 0.9966, interval 0.9942-1.0010 (sorted pairs 10 and 22)
+NULL A/A octane-splay aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 0.9998, interval 0.9921-1.0069 (sorted pairs 10 and 22)
+NULL A/A earley-boyer aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 0.9936, interval 0.9871-0.9978 (sorted pairs 10 and 22)
+NULL A/A earley-boyer aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-1): n 31, median 1.0006, interval 0.9989-1.0051 (sorted pairs 10 and 22)
+NULL A/A octane-typescript aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 0.9983, interval 0.9912-1.0087 (sorted pairs 10 and 22)
+NULL A/A octane-typescript aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 1.0014, interval 0.9987-1.0062 (sorted pairs 10 and 22)
+NULL A/A t0-branchy aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 1.0008, interval 0.9933-1.0107 (sorted pairs 10 and 22)
+NULL A/A t0-branchy aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 0.9969, interval 0.9924-1.0070 (sorted pairs 10 and 22)
+NULL A/A deltablue aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 1.0006, interval 0.9967-1.0050 (sorted pairs 10 and 22)
+NULL A/A deltablue aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 1.0006, interval 0.9956-1.0099 (sorted pairs 10 and 22)
+NULL A/A raytrace aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 1.0039, interval 0.9987-1.0156 (sorted pairs 10 and 22)
+NULL A/A raytrace aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 0.9997, interval 0.9897-1.0037 (sorted pairs 10 and 22)
+NULL A/A richards aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 0.9990, interval 0.9876-1.0049 (sorted pairs 10 and 22)
+NULL A/A richards aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 1.0015, interval 0.9889-1.0060 (sorted pairs 10 and 22)
+NULL A/A splay aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 0.9986, interval 0.9949-1.0061 (sorted pairs 10 and 22)
+NULL A/A splay aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 0.9994, interval 0.9910-1.0055 (sorted pairs 10 and 22)
+NULL A/A octane-splay aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 0.9965, interval 0.9912-1.0099 (sorted pairs 10 and 22)
+NULL A/A octane-splay aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 0.9987, interval 0.9905-1.0080 (sorted pairs 10 and 22)
+NULL A/A earley-boyer aligned jit wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 0.9980, interval 0.9935-1.0052 (sorted pairs 10 and 22)
+NULL A/A earley-boyer aligned jitless wall arm 0'/arm 0 (ep9-x64-ab1-2): n 31, median 1.0013, interval 0.9930-1.0082 (sorted pairs 10 and 22)
+null-ledger lines: 32 (32 A/A, 0 IDENTITY: every guard cell is LEVER); each line holds the sorted pairs
+
+## report cells (no line)
+M3-IR runs (HOST H7; cachegrind I refs, a-jitless TS) ep9-x64-ab1-1: arm 0 50064293170, 50065268241, 50063931819; arm S' 48320125983, 48320351767, 48320034982; spread (max - min) / median arm 0 2.67e-5, arm S' 6.56e-6; arm S' / arm 0 0.965161
+M3-IR runs (HOST H7; cachegrind I refs, a-jitless TS) ep9-x64-ab1-2: arm 0 50065913910, 50066757499, 50065022177; arm S' 48320320593, 48318366055, 48317036752; spread (max - min) / median arm 0 3.47e-5, arm S' 6.80e-5; arm S' / arm 0 0.965095
+cycles arm S' / arm 0 octane-typescript aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 octane-typescript aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 t0-branchy aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 t0-branchy aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 deltablue aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 deltablue aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 raytrace aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 raytrace aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 richards aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 richards aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 splay aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 splay aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 octane-splay aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 octane-splay aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 earley-boyer aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 earley-boyer aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm S' / arm 0 octane-typescript default jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 octane-typescript aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 octane-typescript aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 t0-branchy aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 t0-branchy aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 deltablue aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 deltablue aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 raytrace aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 raytrace aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 richards aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 richards aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 splay aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 splay aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 octane-splay aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 octane-splay aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 earley-boyer aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 earley-boyer aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm S' / arm 0 octane-typescript default jitless: n 0, median -, interval --- (sorted pairs -)
+M3-IR runs (HOST H7; cachegrind I refs, a-jitless TS) ep9-x64-ab1-1: arm 0 50064293170, 50065268241, 50063931819; arm C' 48667167148, 48669022507, 48671666928; spread (max - min) / median arm 0 2.67e-5, arm C' 9.25e-5; arm C' / arm 0 0.972130
+M3-IR runs (HOST H7; cachegrind I refs, a-jitless TS) ep9-x64-ab1-2: arm 0 50065913910, 50066757499, 50065022177; arm C' 48665076776, 48668018767, 48664569848; spread (max - min) / median arm 0 3.47e-5, arm C' 7.09e-5; arm C' / arm 0 0.972020
+cycles arm C' / arm 0 octane-typescript aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 octane-typescript aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 t0-branchy aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 t0-branchy aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 deltablue aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 deltablue aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 raytrace aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 raytrace aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 richards aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 richards aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 splay aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 splay aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 octane-splay aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 octane-splay aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 earley-boyer aligned jit: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 earley-boyer aligned jitless: n 0, median -, interval --- (sorted pairs -)
+cycles arm C' / arm 0 octane-typescript default jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 octane-typescript aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 octane-typescript aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 t0-branchy aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 t0-branchy aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 deltablue aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 deltablue aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 raytrace aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 raytrace aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 richards aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 richards aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 splay aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 splay aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 octane-splay aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 octane-splay aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 earley-boyer aligned jit: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 earley-boyer aligned jitless: n 0, median -, interval --- (sorted pairs -)
+instructions arm C' / arm 0 octane-typescript default jitless: n 0, median -, interval --- (sorted pairs -)
+wall arm T' / arm 0 octane-typescript aligned jit: n 62, median 0.9963, interval 0.9915-0.9998 (sorted pairs 23 and 40)
+wall arm T' / arm 0 octane-typescript aligned jitless: n 62, median 0.9964, interval 0.9888-1.0003 (sorted pairs 23 and 40)
+wall arm T' / arm 0 t0-branchy aligned jit: n 62, median 0.9997, interval 0.9955-1.0044 (sorted pairs 23 and 40)
+wall arm T' / arm 0 t0-branchy aligned jitless: n 62, median 0.9979, interval 0.9946-1.0043 (sorted pairs 23 and 40)
+wall arm T' / arm 0 deltablue aligned jit: n 62, median 0.9979, interval 0.9963-1.0025 (sorted pairs 23 and 40)
+wall arm T' / arm 0 deltablue aligned jitless: n 62, median 0.9996, interval 0.9978-1.0011 (sorted pairs 23 and 40)
+wall arm T' / arm 0 raytrace aligned jit: n 62, median 0.9970, interval 0.9939-1.0023 (sorted pairs 23 and 40)
+wall arm T' / arm 0 raytrace aligned jitless: n 62, median 0.9917, interval 0.9869-0.9944 (sorted pairs 23 and 40)
+wall arm T' / arm 0 richards aligned jit: n 62, median 1.0003, interval 0.9952-1.0032 (sorted pairs 23 and 40)
+wall arm T' / arm 0 richards aligned jitless: n 62, median 1.0008, interval 0.9945-1.0070 (sorted pairs 23 and 40)
+wall arm T' / arm 0 splay aligned jit: n 62, median 0.9938, interval 0.9890-0.9969 (sorted pairs 23 and 40)
+wall arm T' / arm 0 splay aligned jitless: n 62, median 0.9937, interval 0.9898-0.9960 (sorted pairs 23 and 40)
+wall arm T' / arm 0 octane-splay aligned jit: n 62, median 0.9888, interval 0.9844-0.9922 (sorted pairs 23 and 40)
+wall arm T' / arm 0 octane-splay aligned jitless: n 62, median 0.9918, interval 0.9889-0.9959 (sorted pairs 23 and 40)
+wall arm T' / arm 0 earley-boyer aligned jit: n 62, median 0.9989, interval 0.9951-1.0005 (sorted pairs 23 and 40)
+wall arm T' / arm 0 earley-boyer aligned jitless: n 62, median 0.9998, interval 0.9961-1.0051 (sorted pairs 23 and 40)
+GC count octane-typescript (median, read rounds, all boxes): a-jit.a0 6 (n 62), a-jit.aSp 6 (n 62), a-jit.aCp 6 (n 62), a-jit.aTp 6 (n 62), a-jit.a0p 6 (n 62), a-jitless.a0 6 (n 62), a-jitless.aSp 6 (n 62), a-jitless.aCp 6 (n 62), a-jitless.aTp 6 (n 62), a-jitless.a0p 6 (n 62), d-jitless.a0 6 (n 62), d-jitless.aSp 6 (n 62), d-jitless.aCp 6 (n 62)
+allocated bytes octane-typescript (median, read rounds, all boxes): a-jit.a0 375811632 (n 62), a-jit.aSp 375871280 (n 62), a-jit.aCp 375922608 (n 62), a-jit.aTp 375817264 (n 62), a-jit.a0p 375893552 (n 62), a-jitless.a0 375900720 (n 62), a-jitless.aSp 375865136 (n 62), a-jitless.aCp 375893552 (n 62), a-jitless.aTp 375840176 (n 62), a-jitless.a0p 375876400 (n 62), d-jitless.a0 375752880 (n 62), d-jitless.aSp 375797936 (n 62), d-jitless.aCp 375858992 (n 62)
+GC count t0-branchy (median, read rounds, all boxes): a-jit.a0 0 (n 62), a-jit.aSp 0 (n 62), a-jit.aCp 0 (n 62), a-jit.aTp 0 (n 62), a-jit.a0p 0 (n 62), a-jitless.a0 0 (n 62), a-jitless.aSp 0 (n 62), a-jitless.aCp 0 (n 62), a-jitless.aTp 0 (n 62), a-jitless.a0p 0 (n 62)
+allocated bytes t0-branchy (median, read rounds, all boxes): a-jit.a0 505344 (n 62), a-jit.aSp 505344 (n 62), a-jit.aCp 505344 (n 62), a-jit.aTp 505344 (n 62), a-jit.a0p 505344 (n 62), a-jitless.a0 505344 (n 62), a-jitless.aSp 505344 (n 62), a-jitless.aCp 505344 (n 62), a-jitless.aTp 505344 (n 62), a-jitless.a0p 505344 (n 62)
+GC count deltablue (median, read rounds, all boxes): a-jit.a0 2 (n 62), a-jit.aSp 2 (n 62), a-jit.aCp 2 (n 62), a-jit.aTp 2 (n 62), a-jit.a0p 2 (n 62), a-jitless.a0 2 (n 62), a-jitless.aSp 2 (n 62), a-jitless.aCp 2 (n 62), a-jitless.aTp 2 (n 62), a-jitless.a0p 2 (n 62)
+allocated bytes deltablue (median, read rounds, all boxes): a-jit.a0 19620408 (n 62), a-jit.aSp 19620408 (n 62), a-jit.aCp 19620408 (n 62), a-jit.aTp 19620408 (n 62), a-jit.a0p 19620408 (n 62), a-jitless.a0 19620408 (n 62), a-jitless.aSp 19620408 (n 62), a-jitless.aCp 19620408 (n 62), a-jitless.aTp 19620408 (n 62), a-jitless.a0p 19620408 (n 62)
+GC count raytrace (median, read rounds, all boxes): a-jit.a0 38 (n 62), a-jit.aSp 38 (n 62), a-jit.aCp 38 (n 62), a-jit.aTp 38 (n 62), a-jit.a0p 38 (n 62), a-jitless.a0 38 (n 62), a-jitless.aSp 38 (n 62), a-jitless.aCp 38 (n 62), a-jitless.aTp 38 (n 62), a-jitless.a0p 38 (n 62)
+allocated bytes raytrace (median, read rounds, all boxes): a-jit.a0 326901304 (n 62), a-jit.aSp 326889784 (n 62), a-jit.aCp 326905656 (n 62), a-jit.aTp 326899256 (n 62), a-jit.a0p 326899000 (n 62), a-jitless.a0 326885560 (n 62), a-jitless.aSp 326933816 (n 62), a-jitless.aCp 326902328 (n 62), a-jitless.aTp 326945080 (n 62), a-jitless.a0p 326894136 (n 62)
+GC count richards (median, read rounds, all boxes): a-jit.a0 0 (n 62), a-jit.aSp 0 (n 62), a-jit.aCp 0 (n 62), a-jit.aTp 0 (n 62), a-jit.a0p 0 (n 62), a-jitless.a0 0 (n 62), a-jitless.aSp 0 (n 62), a-jitless.aCp 0 (n 62), a-jitless.aTp 0 (n 62), a-jitless.a0p 0 (n 62)
+allocated bytes richards (median, read rounds, all boxes): a-jit.a0 1020216 (n 62), a-jit.aSp 1020216 (n 62), a-jit.aCp 1020216 (n 62), a-jit.aTp 1020216 (n 62), a-jit.a0p 1020216 (n 62), a-jitless.a0 1020216 (n 62), a-jitless.aSp 1020216 (n 62), a-jitless.aCp 1020216 (n 62), a-jitless.aTp 1020216 (n 62), a-jitless.a0p 1020216 (n 62)
+GC count splay (median, read rounds, all boxes): a-jit.a0 5 (n 62), a-jit.aSp 5 (n 62), a-jit.aCp 5 (n 62), a-jit.aTp 5 (n 62), a-jit.a0p 5 (n 62), a-jitless.a0 5 (n 62), a-jitless.aSp 5 (n 62), a-jitless.aCp 5 (n 62), a-jitless.aTp 5 (n 62), a-jitless.a0p 5 (n 62)
+allocated bytes splay (median, read rounds, all boxes): a-jit.a0 222487416 (n 62), a-jit.aSp 222487416 (n 62), a-jit.aCp 222487416 (n 62), a-jit.aTp 222487416 (n 62), a-jit.a0p 222487416 (n 62), a-jitless.a0 222487416 (n 62), a-jitless.aSp 222487416 (n 62), a-jitless.aCp 222487416 (n 62), a-jitless.aTp 222487416 (n 62), a-jitless.a0p 222487416 (n 62)
+GC count octane-splay (median, read rounds, all boxes): a-jit.a0 5 (n 62), a-jit.aSp 5 (n 62), a-jit.aCp 5 (n 62), a-jit.aTp 5 (n 62), a-jit.a0p 5 (n 62), a-jitless.a0 5 (n 62), a-jitless.aSp 5 (n 62), a-jitless.aCp 5 (n 62), a-jitless.aTp 5 (n 62), a-jitless.a0p 5 (n 62)
+allocated bytes octane-splay (median, read rounds, all boxes): a-jit.a0 222453056 (n 62), a-jit.aSp 222453056 (n 62), a-jit.aCp 222453056 (n 62), a-jit.aTp 222453056 (n 62), a-jit.a0p 222453056 (n 62), a-jitless.a0 222453056 (n 62), a-jitless.aSp 222453056 (n 62), a-jitless.aCp 222453056 (n 62), a-jitless.aTp 222453056 (n 62), a-jitless.a0p 222453056 (n 62)
+GC count earley-boyer (median, read rounds, all boxes): a-jit.a0 10 (n 62), a-jit.aSp 10 (n 62), a-jit.aCp 10 (n 62), a-jit.aTp 10 (n 62), a-jit.a0p 10 (n 62), a-jitless.a0 10 (n 62), a-jitless.aSp 10 (n 62), a-jitless.aCp 10 (n 62), a-jitless.aTp 10 (n 62), a-jitless.a0p 10 (n 62)
+allocated bytes earley-boyer (median, read rounds, all boxes): a-jit.a0 98558672 (n 62), a-jit.aSp 98760144 (n 62), a-jit.aCp 98661840 (n 62), a-jit.aTp 98677072 (n 62), a-jit.a0p 98560720 (n 62), a-jitless.a0 98764240 (n 62), a-jitless.aSp 98554320 (n 62), a-jitless.aCp 98764240 (n 62), a-jitless.aTp 98764240 (n 62), a-jitless.a0p 98764240 (n 62)
+TS peak RSS arm S' / arm 0 aligned jit: 0.9938 (medians 296728 / 298570 KiB; n 6 / 6)
+TS peak RSS arm S' / arm 0 aligned jitless: 0.9873 (medians 294772 / 298550 KiB; n 6 / 6)
+TS peak RSS arm C' / arm 0 aligned jit: 0.9936 (medians 296662 / 298570 KiB; n 6 / 6)
+TS peak RSS arm C' / arm 0 aligned jitless: 0.9881 (medians 294996 / 298550 KiB; n 6 / 6)
+MEMREAD arm 0 (report): ep9-x64-ab1-1 jit: against node --jitless max 0.7451 (splay) <= 1.20; against d8 --jitless max 1.2162 (splay) <= 1.80
+MEMREAD arm 0 (report): ep9-x64-ab1-1 jitless: against node --jitless max 0.7450 (splay) <= 1.20; against d8 --jitless max 1.2161 (splay) <= 1.80
+MEMREAD arm 0 (report): ep9-x64-ab1-2 jit: against node --jitless max 0.7326 (splay) <= 1.20; against d8 --jitless max 1.2222 (splay) <= 1.80
+MEMREAD arm 0 (report): ep9-x64-ab1-2 jitless: against node --jitless max 0.7334 (splay) <= 1.20; against d8 --jitless max 1.2236 (splay) <= 1.80
+bytecode sha256 (a report; --print-bytecode per row, binary and switch value): equal in every arm on every box (no member changed the bytecode)
+A/A width (the decision-cell form, ep9-x64-ab1-1): 0.0078
+
+next: the merge of arm S' (members CHARCODE-2, TO-BOOL-2): its merge head 2717e462c5435bf71e5beef3971cafc374458901 on origin/m2m16/car2-mh2 (the read head + 1 commit: the switch removal; the clause job and the R-C job of the ticket passed before session 1); one signed --no-ff merge; the verdict row (one row, the script prints it); the car tag; then the gate read GR-n (D-3)
+## word (AB-STD-1; word order VOID, GUARD-FAIL, MERGE, KILL, CONFIRM, else CLOSED AS MEASURED; the fallback order arm S', arm C'; read 1 of the ledger; read once; the verdict row script copies this line)
+AB1-CAR2 VERDICT: MERGE (arm S'; 2 sessions; decision-cell pairs 62)

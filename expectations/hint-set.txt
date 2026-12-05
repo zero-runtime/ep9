@@ -5,15 +5,20 @@
 # Feeds:       SP-HintPrecision (A1h), K-A4H (A4)
 #
 # Columns: <id> <status> <source>   (format: see expectations/jitless-set.txt)
-# All groups need pinned sources and tools/ep9-typecheck (A1h). None is pinned today.
-# The research checkouts below were session-local clones [R13]; they are candidates, not pins.
+# The 3 real-app groups are pinned (H37 A1h items 4 and 5): the source pins are third_party/
+# hint-*.commit (scripts/sync-hint-set.sh syncs them and the npm type packages of
+# tools/hint-set/groups/<id>/types.txt), the program is tools/hint-set/groups/<id>/tsconfig.json
+# and the counted files are tools/hint-set/groups/<id>/roots.txt (the R12/R18 roots; made by
+# tools/hint-set/roots.mjs). The pins are the commits of the research checkouts [R13, R18].
 
-# microsoft/TypeScript src/compiler, run as a tsc-like workload. Research checkout 050880ce59e3.
-ts-compiler              TBD     -
-# Typed TS port of the AWFY Richards, DeltaBlue and NBody (+ som.ts) [R13]. Not in the tree.
+# microsoft/TypeScript src/compiler, run as a tsc-like workload (77 roots).
+ts-compiler              pinned  hint-typescript:src/compiler
+# Typed TS port of the AWFY Richards, DeltaBlue and NBody (+ som.ts) [R13]. Not in the tree:
+# the port was a research corpus and no copy is in the repo, so it has no pin (A1h decision D3).
 # Upstream JS: smarr/are-we-fast-yet (research checkout 74306fec1510).
 awfy-typed               TBD     -
-# microsoft/vscode src/vs/base + src/vs/editor/common. Research checkout 01bfb5147e54.
-vscode-base-editor       TBD     -
-# honojs/hono. Research checkout 5ca49b072075.
-hono                     TBD     -
+# microsoft/vscode src/vs/base/common + src/vs/editor/common (381 roots; the R12/R18 roots, with
+# the .d.ts files of src/typings and src/vs/base/common as program inputs).
+vscode-base-editor       pinned  hint-vscode:src/vs/base/common,src/vs/editor/common
+# honojs/hono src, as tsconfig.build.json (188 roots; no .tsx).
+hono                     pinned  hint-hono:src

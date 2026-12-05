@@ -1,0 +1,303 @@
+//! The `ep9rt` binary (lane L5 design 12.1): T1.2 (f) timers with closures under GC stress,
+//! T1.2 (g) the keep table as untrusted data, T1.7 the startup trace, and the exit statuses of
+//! the command line. Each test runs the built binary; env vars are set only by `Command::env`.
+
+use std::process::Command;
+
+struct Output {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn ep9rt(args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ep9rt"));
+    cmd.args(args)
+        .env_remove("EP9_RT_TRACE")
+        .env_remove("EP9_RT_FAULT");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("run ep9rt");
+    Output {
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+/// The program of T1.2 (f): `n` timers, each with a closure or arguments that only the keep
+/// table holds; every third one is cleared at once; every tenth index also sets an immediate;
+/// one interval runs 5 times. The last callback prints the count and the sum; a timer that runs
+/// after its clear changes the `end` line (it is due before the `end` timer).
+fn many_timers(n: u32) -> (String, String) {
+    let src = format!(
+        "const N = {n};\n\
+         let runs = 0, sum = 0, bad = 0, expect = 0;\n\
+         function done(v) {{\n\
+           runs++; sum += v;\n\
+           if (runs === expect) {{ print('done', runs, sum, bad); setTimeout(() => print('end', runs), 20); }}\n\
+         }}\n\
+         for (let i = 0; i < N; i++) {{\n\
+           const box = {{ i, s: 'v' + i }};\n\
+           let id;\n\
+           if (i % 2 === 0) {{\n\
+             id = setTimeout(() => {{ if (box.s !== 'v' + box.i) bad++; done(box.i); }}, 1 + (i % 7));\n\
+           }} else {{\n\
+             id = setTimeout((b, j) => {{ if (b.s !== 'v' + j || b.i !== j) bad++; done(j); }}, 1 + (i % 5), box, i);\n\
+           }}\n\
+           if (i % 3 === 2) clearTimeout(id); else expect++;\n\
+           if (i % 10 === 0) {{ setImmediate((b) => done(b.i * 2), box); expect++; }}\n\
+         }}\n\
+         let left = 5;\n\
+         const iv = setInterval(() => {{ done(1000000); if (--left === 0) clearInterval(iv); }}, 2);\n\
+         expect += 5;\n"
+    );
+    let (mut runs, mut sum) = (0u64, 0u64);
+    for i in 0..u64::from(n) {
+        if i % 3 != 2 {
+            runs += 1;
+            sum += i;
+        }
+        if i.is_multiple_of(10) {
+            runs += 1;
+            sum += 2 * i;
+        }
+    }
+    runs += 5;
+    sum += 5 * 1_000_000;
+    (src, format!("done {runs} {sum} 0\nend {runs}\n"))
+}
+
+#[test]
+fn f_timers_with_closures_survive_gc_stress() {
+    // G (plan R6): a collection before every allocation with the heap verifier is slow in a debug
+    // build, so debug runs fewer timers and collects less often. Both profiles must pass.
+    let (n, stress) = if cfg!(debug_assertions) {
+        (1_000, "--gc-stress=10")
+    } else {
+        (10_000, "--gc-stress=25")
+    };
+    let (src, want) = many_timers(n);
+    for args in [&["-e", src.as_str()][..], &[stress, "-e", src.as_str()]] {
+        let out = ep9rt(args, &[]);
+        assert_eq!(
+            (out.code, out.stdout.as_str()),
+            (Some(0), want.as_str()),
+            "{:?}\nstderr:\n{}",
+            &args[..args.len() - 1],
+            out.stderr
+        );
+    }
+}
+
+#[test]
+fn g_a_bad_keep_table_is_a_type_error_not_a_crash() {
+    const K: &str = "const K = globalThis[Symbol.for('ep9.rt')];\n";
+    let programs = [
+        "K.ticks = 1;",
+        "K.ticks = [42];",
+        "K.ticks = [[42]];",
+        "setTimeout(() => print('never'), 1);\nK.cb = null;",
+        "const id = setTimeout(() => print('never'), 1);\nK.cb[id] = 'x';",
+        "const id = setTimeout(() => print('never'), 1);\ndelete K.cb[id];",
+        "K.ticks.push([print, 'never']);\nObject.freeze(K.ticks);",
+        // A cheap sparse list: a copy of 2^32 - 1 entries would end in an abort or an OOM kill.
+        "K.ticks.push([print, 'never']);\nK.ticks.length = 2 ** 32 - 1;",
+    ];
+    for p in programs {
+        let src = format!("{K}{p}");
+        for args in [
+            &["-e", src.as_str()][..],
+            &["--gc-stress", "-e", src.as_str()],
+        ] {
+            let out = ep9rt(args, &[]);
+            // 70 is a panic (the hook), None a signal: both fail.
+            assert_eq!(out.code, Some(1), "{p}\nstderr:\n{}", out.stderr);
+            // The frozen list gives the TypeError of the `length` write; the rest give the
+            // "ep9_rt keep table: ..." ones.
+            assert!(
+                out.stderr.contains("Uncaught TypeError"),
+                "{p}\nstderr:\n{}",
+                out.stderr
+            );
+            assert!(
+                !out.stdout.contains("never"),
+                "{p}\nstdout:\n{}",
+                out.stdout
+            );
+        }
+    }
+}
+
+#[test]
+fn t1_7_the_startup_trace_has_every_phase() {
+    let out = ep9rt(&["-e", "0"], &[("EP9_RT_TRACE", "startup")]);
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), ""),
+        "{}",
+        out.stderr
+    );
+    let phases: Vec<&str> = out
+        .stderr
+        .lines()
+        .map(|l| {
+            let rest = l.strip_prefix("ep9rt-trace: ").expect("a trace line");
+            let (phase, ns) = rest
+                .strip_suffix(" ns")
+                .and_then(|r| r.rsplit_once(' '))
+                .expect("<phase> <n> ns");
+            ns.parse::<u128>().expect("a number of ns");
+            phase
+        })
+        .collect();
+    assert_eq!(
+        phases,
+        [
+            "args",
+            "thread start",
+            "isolate",
+            "bootstrap",
+            "compile",
+            "run",
+            "loop",
+            "exit"
+        ]
+    );
+    // No trace without the env var.
+    let out = ep9rt(&["-e", "0"], &[]);
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
+}
+
+#[test]
+fn exit_statuses_of_the_command_line() {
+    let out = ep9rt(&["-e", "print('hi', 1 + 1)"], &[]);
+    assert_eq!((out.code, out.stdout.as_str()), (Some(0), "hi 2\n"));
+    let out = ep9rt(&["-e", "throw new Error('boom')"], &[]);
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Uncaught Error: boom"),
+        "{}",
+        out.stderr
+    );
+    let out = ep9rt(&["-e", "let"], &[]);
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    let out = ep9rt(&["--module", "-e", "await 0; print(typeof require)"], &[]);
+    assert_eq!((out.code, out.stdout.as_str()), (Some(0), "undefined\n"));
+    // -e is node's form (stage 2): the CommonJS names; --script is a plain classic script.
+    let out = ep9rt(
+        &[
+            "-e",
+            "print(typeof require, typeof module, __filename, __dirname)",
+        ],
+        &[],
+    );
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), "function object [eval] .\n"),
+        "{}",
+        out.stderr
+    );
+    let out = ep9rt(&["--script", "-e", "print(typeof require)"], &[]);
+    assert_eq!((out.code, out.stdout.as_str()), (Some(0), "undefined\n"));
+    // Stage 3: -e code with ES module syntax runs as a module (node's detection), and
+    // process.argv has the arguments after the code. `path.sep` is node's of the platform.
+    let out = ep9rt(
+        &[
+            "-e",
+            "import path from 'node:path'; print(path.sep, typeof require)",
+        ],
+        &[],
+    );
+    let sep = if cfg!(windows) { "\\" } else { "/" };
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), format!("{sep} undefined\n").as_str()),
+        "{}",
+        out.stderr
+    );
+    let out = ep9rt(
+        &[
+            "-e",
+            "print(process.argv.length, process.argv.slice(1).join(','))",
+            "x",
+            "y",
+        ],
+        &[],
+    );
+    assert_eq!((out.code, out.stdout.as_str()), (Some(0), "3 x,y\n"));
+    let out = ep9rt(&["-e", "process.exitCode = 42"], &[]);
+    assert_eq!(out.code, Some(42), "{}", out.stderr);
+    // Usage and I/O errors.
+    for args in [
+        &[][..],
+        &["--nope"],
+        &["-e"],
+        &["--gc-stress=0", "-e", "0"],
+        &["--module", "--script", "-e", "0"],
+    ] {
+        let out = ep9rt(args, &[]);
+        assert_eq!(out.code, Some(2), "{args:?}: {}", out.stderr);
+        assert!(
+            out.stderr.starts_with("ep9rt: "),
+            "{args:?}: {}",
+            out.stderr
+        );
+    }
+    let out = ep9rt(&["no-such-file-for-ep9rt.js"], &[]);
+    assert_eq!(out.code, Some(2), "{}", out.stderr);
+    let out = ep9rt(&["--help"], &[]);
+    assert_eq!(out.code, Some(0));
+    assert!(out.stdout.starts_with("usage: ep9rt"), "{}", out.stdout);
+    // A panic on the isolate thread: the hook, status 70, in the unwind and the abort form.
+    let out = ep9rt(&["-e", "print(1)"], &[("EP9_RT_FAULT", "panic")]);
+    assert_eq!((out.code, out.stdout.as_str()), (Some(70), ""));
+    assert!(
+        out.stderr.starts_with(
+            "ep9rt: internal error: injected panic (EP9_RT_FAULT=panic) (this is an ep9 bug)\n"
+        ),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
+fn a_file_entry_and_its_arguments() {
+    let dir = std::env::temp_dir().join(format!("ep9-rt-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a test directory");
+    let script = dir.join("s.js");
+    std::fs::write(&script, "print('script', typeof setTimeout);\n").expect("s.js");
+    let module = dir.join("m.js");
+    std::fs::write(&module, "import './s.js';\nprint('module');\n").expect("m.js");
+    let s = script.to_str().expect("a UTF-8 path");
+    let m = module.to_str().expect("a UTF-8 path");
+    let out = ep9rt(&[s, "--module", "x"], &[]);
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), "script function\n"),
+        "{}",
+        out.stderr
+    );
+    // A .js file with no package.json is CommonJS (rule R4); --script runs it as a classic
+    // script.
+    let forms = dir.join("forms.js");
+    std::fs::write(&forms, "print(this === globalThis, typeof module);\n").expect("forms.js");
+    let f = forms.to_str().expect("a UTF-8 path");
+    let out = ep9rt(&[f], &[]);
+    assert_eq!((out.code, out.stdout.as_str()), (Some(0), "false object\n"));
+    let out = ep9rt(&["--script", f], &[]);
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), "true undefined\n")
+    );
+    let out = ep9rt(&["--module", m], &[]);
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), "script function\nmodule\n"),
+        "{}",
+        out.stderr
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

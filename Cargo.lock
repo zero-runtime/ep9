@@ -137,6 +137,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "ep9_baseline"
+version = "0.0.0"
+dependencies = [
+ "ep9_masm",
+ "ep9_platform",
+ "ep9_vm",
+ "libc",
+]
+
+[[package]]
 name = "ep9_bench"
 version = "0.0.0"
 
@@ -189,6 +199,7 @@ name = "ep9_frontend"
 version = "0.0.0"
 dependencies = [
  "ep9_bytecode",
+ "ep9_hints",
  "ep9_platform",
  "oxc_allocator",
  "oxc_ast",

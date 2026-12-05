@@ -14,10 +14,10 @@
 //!
 //! | Build | Process code range | Form |
 //! |---|---|---|
-//! | `jit` on macOS arm64 | one `MAP_JIT` RWX mapping | [`Form::Window`], `WxMode::MapJit` |
+//! | `jit` on macOS arm64 | one `MAP_JIT` RWX mapping; plain on a host without per-thread `MAP_JIT` W^X (a macOS VM) | [`Form::Window`], `WxMode::MapJit`; `WxMode::Protect` on that plain range |
 //! | `jit` on the other targets | plain | [`Form::Window`], `WxMode::Protect` (`CodeChunk::commit`) |
 //! | no `jit` (the jitless ep9), every target | plain | [`Form::Protect`] (no `MAP_JIT`) |
-//! | this crate's `cfg(test)` on macOS arm64 | `MAP_JIT` (`va.rs`) | [`Form::Window`] |
+//! | this crate's `cfg(test)` on macOS arm64 | `MAP_JIT` (`va.rs`); plain on a host without per-thread `MAP_JIT` W^X | [`Form::Window`]; on that plain range without `jit`, [`Form::Protect`] |
 //!
 //! - The text is written once, before the first byte of it runs, and never again: unit text
 //!   is per process and shared (H35 S2). The A2 loader keeps one mapping per process for one

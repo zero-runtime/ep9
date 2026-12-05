@@ -101,6 +101,8 @@ mod string_search;
 // so no cited line above moves.
 mod json_quote;
 mod star_dst; // STAR-DST probe (ABI 7, T3): the fused Star opcodes run as their pairs
+// TO-BOOL' (SET-16 car 2): the ToBoolean truth table; after the list, so no cited line moves.
+mod to_bool;
 
 #[path = "../../../ep9_bytecode/tests/common/mod.rs"]
 pub(crate) mod common;
@@ -367,3 +369,10 @@ pub(crate) fn ok(r: &Run) -> &str {
         Err(e) => panic!("uncaught exception: {e}\n{:?}", e.stack),
     }
 }
+
+// Car 3 NL-1 stage 1 (the vector word, `ic::entry_fi`): at the file end, so no cited line
+// above moves.
+mod nl1;
+
+// LIST-FIT of the car 3 read head (`interp/slow/call.rs` `list_fit_arm`): at the file end.
+mod list_fit;

@@ -1,0 +1,32 @@
+[package]
+name = "ep9_baseline"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The baseline tier T1 (H38). Until the unlock row (H38 R7) the crate holds tier-agnostic JIT
+# infra only: the code space and the D6 publish order (I2) and the stub runner tests (I4).
+# The site table (I3) is ep9_unit::sites, which a jitless loader links (route MC-w63-4).
+# .github/scripts/dep-guards.sh check 28 keeps its normal and build dependencies to ep9_masm
+# and ep9_platform; check 29: no workspace member depends on it, so no binary links it;
+# check 30: no feature gate in its source (H38 R5) and no edge to the bytecode crate (R7).
+# The jitless ep9 never links it (check 5). No [features] table: the only gate H38 R5
+# allows is the finalizer call, which comes with A3.
+[dependencies]
+ep9_masm = { path = "../ep9_masm", default-features = false, features = ["jit"] }
+ep9_platform = { path = "../ep9_platform", features = ["jit"] }
+
+# ep9_vm: the real pc->code registry and dispatch slot for the I4 tests (H38 R7 allows an
+# ep9_vm edge). Tests only.
+[dev-dependencies]
+ep9_vm = { path = "../ep9_vm" }
+
+# The child-process fault test reads SIGSEGV and SIGBUS (the tests/sp_va.rs form of
+# ep9_platform). The version is the one ep9_platform uses.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2.191"
+
+[lints]
+workspace = true

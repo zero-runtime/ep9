@@ -69,3 +69,7 @@ a51aacff8f23c66a2288040f7081fb23ea15ea53 none M10-P0-MAIN-MERGE
 # month-11 line with `-s ours` (no tree change; main's tree is 440f2781, already here).
 1db698468165a8be3366652a2fe3bcf04afbb2b5 none M11-MAIN-MERGE
 c7af8de8ebdb498e023ff9392adc836b804eefbb none M11-MAIN-MERGE
+#
+# T1-INFRA round 2: 8ecc97b4 carries "ADR: H38, H01 (cite kept, no H01 line changed)", a trailer form
+# adr-lint does not read. No history rewrite (orchestrator decision; the row T1R2-TRAILER).
+8ecc97b402002a4bae4d4e5a89f17767416a1e45 H38,H01 T1R2-TRAILER

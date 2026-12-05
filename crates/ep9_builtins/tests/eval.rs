@@ -348,6 +348,67 @@ print(f());"#
     );
 }
 
+/// The legacy `f.caller` skips the frames of eval code (M3C-2; SpiderMonkey's CallerGetter, the
+/// test262 file `staging/sm/extensions/function-caller-skips-eval-frames.js`): the caller of a
+/// function that direct eval code calls is the function that called eval. node v26.14.0 prints
+/// the same lines.
+#[test]
+fn legacy_caller_skips_eval_code() {
+    assert_eq!(
+        run_both(
+            r#"function callee() { return callee.caller; }
+function viaEval() { return eval('callee()'); }
+function viaEval2() { return eval("eval('callee()')"); }
+function inEval() { return eval('inEval.caller'); }
+function outer() { return inEval(); }
+print(viaEval() === viaEval, viaEval2() === viaEval2, outer() === outer);"#
+        ),
+        lines(&["true true true"])
+    );
+}
+
+/// Direct eval with spread arguments (M3C-2; test262 `language/expressions/call/eval-spread*.js`):
+/// the first value of the argument list is the source text, the call is still a direct eval
+/// (it sees the caller's scope), an empty list gives undefined, and a `with` object's own
+/// `eval` gets the object as `this`: node v26.14.0 prints the first 3 lines (node v24.22.1
+/// runs a call with a leading spread as an indirect eval). An empty list reads no element
+/// (§13.3.6.1 step 6.b): an inherited `Array.prototype[0]` is not the source text (E1), its
+/// getter does not run (E2), also when `eval` is not %eval% (E3): node v24.22.1 prints the E
+/// lines (node v26.14.0 reads `Array.prototype[0]` there).
+#[test]
+fn direct_eval_with_spread_arguments() {
+    assert_eq!(
+        run_both(
+            r#"var x = 'global';
+function f() { var x = 'local'; eval(...['x = 1;', 'ignored']); return x; }
+function g() { var x = 'local'; var it = { [Symbol.iterator]() { return [][Symbol.iterator](); } }; return [eval(...it), x].join(); }
+function h() { var x = 'local'; return eval('x', ...[]) + eval(...['x']) + eval(...[], 'x'); }
+print(f(), g(), h(), x, eval(...[]), eval(...[5]));
+var o = { eval: function () { 'use strict'; return this === o && arguments.length; } };
+with (o) { print(eval(...['a', 'b'])); }
+function s() { 'use strict'; eval(...['var y = 1']); return typeof y; }
+print(s());
+Array.prototype[0] = 'print("E1 ran the inherited source"), 7';
+print('E1', eval(...[]));
+delete Array.prototype[0];
+var calls = 0;
+Object.defineProperty(Array.prototype, 0, { get: function () { calls++; return '"from getter"'; }, configurable: true });
+print('E2', eval(...[]), calls);
+var myeval = function () { return arguments.length; };
+(function () { var eval = myeval; calls = 0; print('E3', eval(...[]), calls); })();
+delete Array.prototype[0];"#
+        ),
+        lines(&[
+            "1 ,local locallocallocal global undefined 5",
+            "2",
+            "undefined",
+            "E1 undefined",
+            "E2 undefined 0",
+            "E3 0 0"
+        ])
+    );
+}
+
 /// The Function constructor and %GeneratorFunction% (CreateDynamicFunction): the closure is
 /// over the global environment, its [[Prototype]] comes from new.target, and parameters are
 /// joined with ",".
