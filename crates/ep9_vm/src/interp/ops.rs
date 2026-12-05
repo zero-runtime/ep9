@@ -1124,7 +1124,7 @@ op!(StaModuleVariable(st, cell: i32, depth: Depth) { Flow::Cold } cold {
 // operation and records a case (0x21 probes the stub cache first: `ic::load_or_mega`).
 op!(GetNamedProperty(st, object: R, name: K, s: FSlot) {
     let o = st.reg(object);
-    match ic::load_or_mega(st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0) {
+    match ic::load_or_mega_k::<MH_V>(st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0) {
         Some(v) => {
             ic::ic_count!(hit, Load);
             st.acc = v;
@@ -1182,7 +1182,7 @@ op!(GetKeyedProperty(st, object: R, s: FSlot) {
 });
 op!(SetNamedProperty(st, object: R, name: K, s: FSlot) {
     let (o, v) = (st.reg(object), st.acc);
-    if ic::store_or_mega::<true>(st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0, v) {
+    if ic::store_or_mega_k::<true, MH_V>(st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0, v) {
         ic::ic_count!(hit, Store);
         Flow::Next
     } else {
@@ -1191,13 +1191,13 @@ op!(SetNamedProperty(st, object: R, name: K, s: FSlot) {
     }
 } cold {
     let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
-    let r = slow::set_named(st.cx, st.fp, st.pc, o, k, v, s.0, false);
+    let r = slow::property::set_named_k::<MH_V>(st.cx, st.fp, st.pc, o, k, v, s.0, false);
     st.result(r)
 });
 // CreateDataPropertyOrThrow: an add needs no epoch (the prototype chain does not matter).
 op!(DefineNamedOwnProperty(st, object: R, name: K, s: FSlot) {
     let (o, v) = (st.reg(object), st.acc);
-    if ic::store_or_mega::<false>(st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0, v) {
+    if ic::store_or_mega_k::<false, MH_V>(st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0, v) {
         ic::ic_count!(hit, Store);
         Flow::Next
     } else {
@@ -1206,7 +1206,7 @@ op!(DefineNamedOwnProperty(st, object: R, name: K, s: FSlot) {
     }
 } cold {
     let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
-    let r = slow::set_named(st.cx, st.fp, st.pc, o, k, v, s.0, true);
+    let r = slow::property::set_named_k::<MH_V>(st.cx, st.fp, st.pc, o, k, v, s.0, true);
     st.result(r)
 });
 op!(SetKeyedProperty(st, object: R, key: R, s: FSlot) {
@@ -2832,7 +2832,7 @@ const GET_NAMED_STAR_LEN: usize = dsl::one_byte_len(ep9_bytecode::Opcode::GetNam
 
 op!(GetNamedPropertyStar(st, object: R, name: K, s: FSlot, dst: R) {
     let o = st.reg(object);
-    match ic::load_or_mega_len::<GET_NAMED_STAR_LEN>(
+    match ic::load_or_mega_len_k::<GET_NAMED_STAR_LEN, MH_V>(
         st.cx, st.fp, st.pc, st.next, st.info(), o, s.0, name.0,
     ) {
         Some(v) => {
@@ -3500,6 +3500,93 @@ pub(crate) mod to_bool_stats {
             pub(super) static COUNTS: Counts = const {
                 Counts { slow: Cell::new(0), arm: Cell::new(0) }
             };
+        }
+    }
+}
+
+// ---- car 3 (the K set; its design sections 2.1, 3.5): merge head MH_K ---------------------------
+// At the file end: no line above moves (the `path:line` cites of docs/adr and docs/plan).
+
+/// The members of car 3 that this merge head holds, as the bits of the const `V` of the IC
+/// calls of the 4 ring opcodes (0x21 `GetNamedProperty`, 0x9e `GetNamedPropertyStar`, 0x24
+/// `SetNamedProperty`, 0x25 `DefineNamedOwnProperty`; their `op!` bodies above): bit 0 the lean
+/// stub cache (MEGA-LEAN), bit 1 the FunctionInfo vector word (NL-1). The `op!` bodies are the
+/// bodies of the K handler set MN of the car 3 read head (`ic::load_or_mega_k`,
+/// `ic::load_or_mega_len_k`, `ic::store_or_mega_k`, `slow::property::set_named_k`), so the
+/// handlers of every table are the code of that set. No switch, no arm: the bits are constant.
+const MH_V: u8 = 0b11;
+
+/// The cold bodies of a prefixed (`Wide`, `ExtraWide`) instruction of the 4 ring opcodes
+/// (`interp::scaled::step_cold` through `dsl::scaled_cold_body`; car 3 design rule S-3 place 3):
+/// the probe of the runtime call (`stub_cache::probe_full`: the lean primary entry, then its
+/// victim entry, with the swap), then the runtime call. `step_cold` is `#[cold]
+/// #[inline(never)]` and not an `ep9h__` handler.
+#[allow(non_snake_case)]
+pub(crate) mod k_side {
+    use super::*;
+
+    pub(crate) mod GetNamedProperty {
+        use super::*;
+        /// The 0x21 cold body of a prefixed instruction (`step_cold`): the probe of
+        /// `ic::get_named_cold` through `ic::prefixed_mega_load` (`stub_cache::probe_full`),
+        /// then the runtime call. A prefixed instruction never has the one-byte length, so
+        /// the test of `ic::get_named_cold_len` is not needed here.
+        #[inline(always)]
+        pub(crate) fn prefixed_cold(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
+            let (o, k) = (st.reg(object), st.constant(name));
+            let r = prefixed_get_named(st, o, k, s);
+            st.result(r)
+        }
+    }
+
+    /// The value of a prefixed named load of `k` from `o` at slot `s` (`prefixed_cold` of
+    /// 0x21 and 0x9e), or 0 if an exception is pending.
+    #[inline(always)]
+    fn prefixed_get_named(st: &mut St<'_>, o: u64, k: u64, s: FSlot) -> u64 {
+        match ic::prefixed_mega_load(st.rt(), st.info(), o, s.0, k) {
+            Some(v) => v,
+            None => slow::get_named(st.cx, st.fp, st.pc, o, k, s.0),
+        }
+    }
+
+    pub(crate) mod GetNamedPropertyStar {
+        use super::*;
+        /// The 0x9e cold body of a prefixed instruction (`step_cold`): as the 0x21 one, then
+        /// the `dst` store of the 0x9e cold body.
+        #[inline(always)]
+        pub(crate) fn prefixed_cold(st: &mut St<'_>, object: R, name: K, s: FSlot, dst: R) -> Done {
+            let (o, k) = (st.reg(object), st.constant(name));
+            let r = super::prefixed_get_named(st, o, k, s);
+            match st.result(r) {
+                Done::Next => {
+                    let v = st.acc;
+                    st.set_reg(dst, v);
+                    Done::Next
+                }
+                other => other,
+            }
+        }
+    }
+
+    pub(crate) mod SetNamedProperty {
+        use super::*;
+        /// The 0x24 cold body of a prefixed instruction (`step_cold`).
+        #[inline(always)]
+        pub(crate) fn prefixed_cold(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
+            let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
+            let r = slow::property::set_named_prefixed(st.cx, st.fp, st.pc, o, k, v, s.0, false);
+            st.result(r)
+        }
+    }
+
+    pub(crate) mod DefineNamedOwnProperty {
+        use super::*;
+        /// The 0x25 cold body of a prefixed instruction (`step_cold`).
+        #[inline(always)]
+        pub(crate) fn prefixed_cold(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
+            let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
+            let r = slow::property::set_named_prefixed(st.cx, st.fp, st.pc, o, k, v, s.0, true);
+            st.result(r)
         }
     }
 }

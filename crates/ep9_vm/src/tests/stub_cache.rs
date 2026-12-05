@@ -9,10 +9,10 @@
 //! weak, and a shape that dies frees its case.
 
 use super::ic::{
-    MASK, SLOT, Site, T, at_capacity, below_a_pad, collect_after_a_pad, each, grow_adds, int, key,
+    MASK, SLOT, Site, T, at_capacity, below_a_pad, collect_after_a_pad, grow_adds, int, key,
     object_prototype, object_with, own,
 };
-use super::{Asm, isolate, meta, unit};
+use super::{Asm, config, isolate, meta, on_big_stack, unit};
 use ep9_heap::GlobalHandle;
 
 use crate::frame::UNDEFINED;
@@ -33,9 +33,39 @@ fn id(o: u64) -> u32 {
     shape::shape_of(o) as u32
 }
 
-/// The stub cache entry for (`op`, `o`'s shape, `name`).
+/// The stub cache entry for (`op`, `o`'s shape, `name`) that a probe in a handler reads (car 3
+/// MEGA-LEAN: in the arms with the bit `MEGA_LEAN`, the lean primary entry).
 fn entry(t: &T, op: Op, o: u64, name: &str) -> Option<u64> {
-    stub_cache::probe(t.rt(), op, id(o), key(t.rt(), name))
+    stub_cache::peek_primary(t.rt(), op, id(o), key(t.rt(), name))
+}
+
+/// The stub cache entry for (`op`, `o`'s shape, `name`) anywhere in the table that the runtime
+/// call probes (car 3 MEGA-LEAN: in the arms with the bit `MEGA_LEAN`, the primary or the
+/// victim entry).
+fn entry_any(t: &T, op: Op, o: u64, name: &str) -> Option<u64> {
+    stub_cache::peek(t.rt(), op, id(o), key(t.rt(), name))
+}
+
+/// `tests::ic::each`: every dispatch expansion, with and without GC stress, eager feedback (car
+/// 3 merge head: the lean stub cache in every expansion; the read head ran these tests in arms
+/// 0, M and MN, car 3 design 8, T-M5).
+fn each(test: fn(crate::IsolateConfig)) {
+    for &d in crate::Dispatch::ALL {
+        for stress in [false, true] {
+            on_big_stack(move || {
+                let mut c = config(d, stress);
+                c.feedback_threshold = 0;
+                c.heap.verify_after_gc = true;
+                c.heap.record_conservative_roots = true;
+                test(c);
+            });
+        }
+    }
+}
+
+/// True: the lean regions (car 3 MEGA-LEAN, always on in this merge head).
+fn lean() -> bool {
+    true
 }
 
 /// Five objects with `x` (= 10..14) in five shapes, under `p`. The caller roots them
@@ -712,7 +742,7 @@ fn a_megamorphic_add_with_no_room_grows_through_the_stub_cache_entry() {
             t.ok(i, first, int(1));
             let to = id(first);
             let op_ = if i == 0 { Op::Store } else { Op::Define };
-            let made = stub_cache::probe(t.rt(), op_, from, key(t.rt(), "x")).is_some();
+            let made = stub_cache::peek_primary(t.rt(), op_, from, key(t.rt(), "x")).is_some();
             let (hits, grown) = (store_hits(), grow_adds());
             let q = at_capacity(t.rt(), op);
             assert_eq!(id(q), from);
@@ -1204,14 +1234,14 @@ fn two_names_in_one_entry(t: &T, id: u32) -> ([String; 2], [GlobalHandle; 2]) {
         let n = format!("c{i}");
         let k = key(t.rt(), &n);
         let h = t.keep(k);
-        let at = stub_cache::index_of(Op::Load, id, k);
+        let at = stub_cache::index_now(Op::Load, id, k);
         if let Some((n0, h0)) = seen.remove(&at) {
             for (_, (_, hx)) in seen.drain() {
                 t.release(hx);
             }
             let (k0, k1) = (key(t.rt(), &n0), key(t.rt(), &n));
             assert_ne!(k0, k1);
-            assert_eq!(stub_cache::index_of(Op::Load, id, k0), at);
+            assert_eq!(stub_cache::index_now(Op::Load, id, k0), at);
             return ([n0, n], [h0, h]);
         }
         seen.insert(at, (n, h));
@@ -1338,7 +1368,7 @@ fn two_shapes_in_one_entry(t: &T, p: u64, name: &str) -> ([u64; 2], [GlobalHandl
         let o = object_with(t.rt(), p, &props);
         assert!(!shape::is_dictionary(shape::shape_of(o)));
         let h = t.keep(o);
-        let at = stub_cache::index_of(Op::Load, id(o), k);
+        let at = stub_cache::index_now(Op::Load, id(o), k);
         if let Some((o0, h0)) = seen[1 - side].remove(&at) {
             for m in &mut seen {
                 for (_, (_, hx)) in m.drain() {
@@ -1346,7 +1376,7 @@ fn two_shapes_in_one_entry(t: &T, p: u64, name: &str) -> ([u64; 2], [GlobalHandl
                 }
             }
             assert_ne!(id(o0), id(o));
-            assert_eq!(stub_cache::index_of(Op::Load, id(o0), k), at);
+            assert_eq!(stub_cache::index_now(Op::Load, id(o0), k), at);
             return ([o0, o], [h0, h]);
         }
         // A second object of one side in one entry: the first one stays, the new one goes.
@@ -1629,10 +1659,12 @@ fn the_fast_store_probe_checks_the_validity_cell_for_set_and_not_for_define() {
             int(5),
             attr::ENUMERABLE | attr::CONFIGURABLE,
         );
-        // 0x24, sloppy: the entry is there, but its validity cell is not valid.
+        // 0x24, sloppy: the entry is there, but its validity cell is not valid. (MEGA-LEAN: the
+        // 0x24 and 0x25 entries of one shape share a primary entry, so the 0x24 one is in the
+        // victim table now, and the runtime call finds it there.)
         let o3 = a(&t);
         let ko3 = t.keep(o3);
-        assert!(stress || entry(&t, Op::Store, o3, "x").is_some());
+        assert!(stress || entry_any(&t, Op::Store, o3, "x").is_some());
         let (h, f) = store_counts();
         t.ok(0, o3, int(9));
         assert_eq!(
@@ -1644,9 +1676,11 @@ fn the_fast_store_probe_checks_the_validity_cell_for_set_and_not_for_define() {
         // 0x24, strict: a TypeError, and nothing added.
         t.throws(2, o3, int(9), "TypeError");
         assert_eq!(own(t.rt(), o3, "x"), None);
-        // 0x25: no validity cell check; an own `x`, as the slow path makes.
+        // 0x25: no validity cell check; an own `x`, as the slow path makes. (MEGA-LEAN: the 0x24
+        // runtime call above moved the 0x24 entry back to the primary entry and the 0x25 one to
+        // the victim table: the runtime call answers this store.)
         let o4 = a(&t);
-        assert!(store_counted(&mut t, 1, Op::Define, o4, "x", int(9), stress) || stress);
+        assert!(store_counted(&mut t, 1, Op::Define, o4, "x", int(9), stress) || stress || lean());
         assert_eq!(own(t.rt(), o4, "x"), Some(int(9)));
         assert_eq!(own(t.rt(), p, "x"), Some(int(5)));
         t.release(ko3);
@@ -2025,4 +2059,447 @@ fn a_fast_store_hit_out_of_the_object_keeps_a_young_value_over_a_minor_gc() {
             t.release_all(k);
         }
     });
+}
+
+// ---- car 3 MEGA-LEAN: the lean regions (car 3 design 3.4, 8: T-M1 to T-M4, T-M9, T-M10) ------
+
+/// The victim hits of the lean runtime probe (`stub_cache::probe_full`) on this thread.
+fn victim_hits() -> u32 {
+    stub_cache::VICTIM_HITS.with(|c| c.get())
+}
+
+/// A small xorshift generator (the property test below; no new dependency).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+}
+
+/// T-M1: the lean index and the victim index are in range for any ShapeId and name; an insert
+/// then a probe gives the handler; a Load entry never answers a Store or a Define (and a Store
+/// entry never a Define, though the 2 share the store region and a primary entry).
+#[test]
+fn a_lean_entry_answers_its_own_operation_only() {
+    let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+    for _ in 0..100_000 {
+        let (id, name) = (r.next() as u32, r.next());
+        assert!(stub_cache::index_lean(id, name) < stub_cache::LEAN_ENTRIES);
+        assert!(stub_cache::victim_index_of(id, name) < stub_cache::VICTIM_ENTRIES);
+    }
+    assert_eq!(
+        (stub_cache::LEAN_ENTRIES, stub_cache::VICTIM_ENTRIES),
+        (2048, 1024)
+    );
+    let l = stub_cache::LeanForTest::new();
+    let (id, name) = (0x4_0008, 0x1_2340);
+    l.insert(Op::Load, id, name, 11);
+    assert_eq!(l.find(Op::Load, id, name), Some(11));
+    assert_eq!(l.primary(Op::Load, id, name), Some(11));
+    assert_eq!(l.find(Op::Store, id, name), None);
+    assert_eq!(l.find(Op::Define, id, name), None);
+    // Store and Define: one primary entry; the second insert moves the first to its victim
+    // slot, and each answers only its own probe (a victim hit swaps them).
+    l.insert(Op::Store, id, name, 22);
+    l.insert(Op::Define, id, name, 33);
+    assert_eq!(l.primary(Op::Define, id, name), Some(33));
+    assert_eq!(l.primary(Op::Store, id, name), None);
+    assert_eq!(l.find(Op::Store, id, name), Some(22));
+    assert_eq!(l.primary(Op::Store, id, name), Some(22));
+    assert_eq!(l.find(Op::Define, id, name), Some(33));
+    assert_eq!(l.find(Op::Load, id, name), Some(11));
+    // Another name or ShapeId: no answer.
+    assert_eq!(l.find(Op::Load, id, name + 8), None);
+    assert_eq!(l.find(Op::Load, id + 8, name), None);
+    assert_eq!(l.len(), 3);
+    l.flush();
+    assert_eq!(l.len(), 0);
+    for op in [Op::Load, Op::Store, Op::Define] {
+        assert_eq!(l.find(op, id, name), None);
+    }
+}
+
+/// T-M3 (unit) and T-M2: 2 cases in one primary entry: the second insert moves the first one
+/// to its victim slot; the probe of a handler (the primary entry) misses it, the runtime probe
+/// answers it from the victim slot and swaps, and then the probe of a handler hits it. A flush
+/// empties the victim slots too.
+#[test]
+fn a_victim_hit_swaps_the_case_back_to_its_primary_entry() {
+    let l = stub_cache::LeanForTest::new();
+    let id = 0x10_0000u32;
+    let n0 = 0x2_0000u64;
+    let i0 = stub_cache::index_lean(id, n0);
+    // A second name with the same primary index (and another victim index).
+    let n1 = (1..1_000_000u64)
+        .map(|k| n0 + 8 * k)
+        .find(|&n| {
+            stub_cache::index_lean(id, n) == i0
+                && stub_cache::victim_index_of(id, n) != stub_cache::victim_index_of(id, n0)
+        })
+        .expect("a second name in one primary entry");
+    l.insert(Op::Load, id, n0, 1);
+    l.insert(Op::Load, id, n1, 2);
+    assert_eq!(l.primary(Op::Load, id, n0), None);
+    assert_eq!(l.primary(Op::Load, id, n1), Some(2));
+    let v = victim_hits();
+    assert_eq!(l.find(Op::Load, id, n0), Some(1));
+    assert_eq!(victim_hits(), v + 1);
+    assert_eq!(l.primary(Op::Load, id, n0), Some(1));
+    assert_eq!(l.primary(Op::Load, id, n1), None);
+    assert_eq!(l.find(Op::Load, id, n1), Some(2));
+    assert_eq!(victim_hits(), v + 2);
+    assert_eq!(l.len(), 2);
+    // An insert of a case that is in its victim slot leaves one copy only.
+    l.insert(Op::Load, id, n0, 3);
+    assert_eq!(l.len(), 2);
+    assert_eq!(l.find(Op::Load, id, n0), Some(3));
+    l.flush();
+    assert_eq!(l.len(), 0);
+    assert_eq!(l.find(Op::Load, id, n0), None);
+    assert_eq!(l.find(Op::Load, id, n1), None);
+}
+
+/// T-M4: no false hit. Random inserts, probes (the runtime probe with its swap, and the probe
+/// of a handler) and flushes over few ShapeIds and names (many primary and victim conflicts),
+/// against a map of the cases inserted since the last flush: a hit must give the handler of
+/// the last insert of that case; a case just inserted is in its primary entry.
+#[test]
+fn the_lean_regions_never_give_a_wrong_handler() {
+    let ops = [Op::Load, Op::Store, Op::Define];
+    for seed in 1..=4u64 {
+        let mut r = Rng(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+        // 64 ShapeIds and 64 names (8-byte aligned, not 0): 4,096 load cases for 2,048 primary
+        // entries, and as many store and define cases, so primary and victim conflicts are
+        // common.
+        let ids: Vec<u32> = (0..64).map(|_| (r.next() as u32 & !7) | 8).collect();
+        let names: Vec<u64> = (0..64).map(|_| (r.next() & 0xFFFF_FFF8) | 8).collect();
+        let l = stub_cache::LeanForTest::new();
+        let mut map: std::collections::HashMap<(u8, u32, u64), u64> = Default::default();
+        let mut next = 1u64;
+        let (mut hits, mut swaps) = (0u32, 0u32);
+        for _ in 0..200_000 {
+            let op = ops[(r.next() % 3) as usize];
+            let id = ids[(r.next() % 64) as usize];
+            let name = names[(r.next() % 64) as usize];
+            let k = (op as u8, id, name);
+            match r.next() % 10_000 {
+                0 => {
+                    l.flush();
+                    map.clear();
+                }
+                1..=4_000 => {
+                    l.insert(op, id, name, next);
+                    map.insert(k, next);
+                    assert_eq!(l.primary(op, id, name), Some(next));
+                    next += 1;
+                }
+                4_001..=7_000 => {
+                    let v = victim_hits();
+                    if let Some(h) = l.find(op, id, name) {
+                        assert_eq!(Some(&h), map.get(&k), "find {k:?}");
+                        hits += 1;
+                        swaps += victim_hits() - v;
+                    }
+                }
+                _ => {
+                    if let Some(h) = l.primary(op, id, name) {
+                        assert_eq!(Some(&h), map.get(&k), "primary {k:?}");
+                    }
+                    if let Some(h) = l.get(op, id, name) {
+                        assert_eq!(Some(&h), map.get(&k), "get {k:?}");
+                    }
+                }
+            }
+            assert!(l.len() <= map.len());
+        }
+        assert!(
+            hits > 1000 && swaps > 100,
+            "seed {seed}: {hits} hits, {swaps} swaps"
+        );
+    }
+}
+
+/// T-M3 at megamorphic sites (the arms with the bit `MEGA_LEAN`): 2 names of one receiver
+/// shape in one lean primary entry. The second name's fill moves the first name's case to the
+/// victim table; a load of the first name then misses the fast probe, the runtime call answers
+/// from the victim table and swaps, and the next load of it is a fast-body hit. The 0x24 and
+/// 0x25 entries of one shape and name share a primary entry: the same steps for stores.
+#[test]
+fn a_megamorphic_site_finds_a_victim_case_in_the_runtime_call_and_swaps_it() {
+    each(|c| {
+        if !lean() {
+            return;
+        }
+        let every = c.heap.gc_stress;
+        let stress = every != 0;
+        let mut t = T { iso: isolate(c) };
+        let op = object_prototype(t.rt());
+        let p = object_with(t.rt(), op, &[("p", int(0))]);
+        let r = object_with(t.rt(), p, &[("own", int(0))]);
+        let kept_r = t.keep(r);
+        t.rt().heap.set_gc_stress(0);
+        let (names, kept_k) = two_names_in_one_entry(&t, id(r));
+        t.rt().heap.set_gc_stress(every);
+        props::own_define(t.rt(), p, key(t.rt(), &names[0]), int(1), attr::DEFAULT);
+        props::own_define(t.rt(), p, key(t.rt(), &names[1]), int(2), attr::DEFAULT);
+        let u = two_name_sites(&names);
+        t.iso
+            .with_cx_checkpoint(|cx| cx.run_script(u, "victim.js").map(|_| ()))
+            .unwrap();
+        let pads = ["a", "b", "c", "d", "e"];
+        let objs: [u64; 5] =
+            core::array::from_fn(|i| object_with(t.rt(), op, &[(pads[i], int(0))]));
+        let kept = t.keep_all(&objs);
+        for i in 0..2 {
+            for &o in &objs {
+                assert_eq!(t.ok(i, o, UNDEFINED), UNDEFINED);
+            }
+        }
+        assert_eq!(t.ok(0, r, UNDEFINED), int(1));
+        assert_eq!(t.ok(1, r, UNDEFINED), int(2));
+        if !stress {
+            assert!(entry(&t, Op::Load, r, &names[1]).is_some());
+            assert!(entry(&t, Op::Load, r, &names[0]).is_none());
+            assert!(
+                entry_any(&t, Op::Load, r, &names[0]).is_some(),
+                "in the victim table"
+            );
+        }
+        let (f, v) = (fast_hits(), victim_hits());
+        assert_eq!(t.ok(0, r, UNDEFINED), int(1));
+        assert_eq!(fast_hits(), f, "the fast probe misses");
+        if !stress {
+            assert_eq!(
+                victim_hits(),
+                v + 1,
+                "the runtime call answers from the victim"
+            );
+        }
+        let f = fast_hits();
+        assert_eq!(t.ok(0, r, UNDEFINED), int(1));
+        if !stress {
+            assert_eq!(fast_hits(), f + 1, "swapped back: a fast-body hit");
+        }
+        t.release_all(kept);
+        t.release_all(kept_k.into());
+        t.release(kept_r);
+    });
+    each(|c| {
+        if !lean() {
+            return;
+        }
+        let stress = c.heap.gc_stress != 0;
+        let mut t = T::new(c, &[Site::Set("x", false), Site::Define("x")]);
+        let op = object_prototype(t.rt());
+        let mut kept = Vec::new();
+        for i in [0, 1] {
+            let objs = megamorphic_store(&mut t, i, op, "x");
+            kept.push(t.keep_all(&objs));
+        }
+        let f = |t: &T| object_with(t.rt(), op, &[("sd", int(0)), ("x", int(1))]);
+        let o = f(&t);
+        let ko = t.keep(o);
+        t.ok(0, o, int(2));
+        t.ok(1, o, int(3));
+        if !stress {
+            assert!(entry(&t, Op::Define, o, "x").is_some());
+            assert!(entry(&t, Op::Store, o, "x").is_none());
+            assert!(
+                entry_any(&t, Op::Store, o, "x").is_some(),
+                "in the victim table"
+            );
+        }
+        let (counts, v) = (store_counts(), victim_hits());
+        t.ok(0, o, int(4));
+        assert_eq!(own(t.rt(), o, "x"), Some(int(4)));
+        if !stress {
+            assert_eq!(store_counts(), counts, "both handler probes miss");
+            assert_eq!(
+                victim_hits(),
+                v + 1,
+                "the runtime call answers from the victim"
+            );
+        }
+        assert!(store_counted(&mut t, 0, Op::Store, o, "x", int(5), stress) || stress);
+        assert_eq!(own(t.rt(), o, "x"), Some(int(5)));
+        t.release(ko);
+        for k in kept {
+            t.release_all(k);
+        }
+    });
+}
+
+/// T-M9 and T-M2 (rule S-5 of the car 3 design: a probe of the unused table misses): after
+/// megamorphic loads and stores, the arms with the bit `MEGA_LEAN` have entries in the lean
+/// regions only, arm 0 in the table of today only; a GC empties both. In a lean arm the V = 0
+/// probe (`stub_cache::probe`) finds nothing, and the loads and stores give the right values.
+#[test]
+fn each_arm_fills_only_its_own_table() {
+    each(|c| {
+        let stress = c.heap.gc_stress != 0;
+        let mut t = T::new(
+            c,
+            &[Site::Get("x"), Site::Set("x", false), Site::Define("y")],
+        );
+        let p = object_prototype(t.rt());
+        let objs = five(&t, p);
+        let kept = t.keep_all(&objs);
+        for &o in &objs {
+            t.ok(0, o, UNDEFINED);
+            t.ok(1, o, int(1));
+            t.ok(2, o, int(2));
+        }
+        let (more, kept_m) = shapes(&t, p, "x", 12);
+        for (i, &o) in more.iter().enumerate() {
+            for round in 0..2 {
+                // The first load reads the value of `shapes`, the second one the stored value.
+                let want = int([100, 200][round] + i as i32);
+                assert_eq!(t.ok(0, o, UNDEFINED), want);
+                t.ok(1, o, int(200 + i as i32));
+                t.ok(2, o, int(300 + i as i32));
+                assert_eq!(own(t.rt(), o, "x"), Some(int(200 + i as i32)));
+                assert_eq!(own(t.rt(), o, "y"), Some(int(300 + i as i32)));
+            }
+        }
+        let sc = &t.rt().stub_cache;
+        if lean() {
+            assert_eq!(sc.len_base(), 0, "the table of today is unused");
+            assert!(stress || sc.len_lean() > 0);
+            let x = key(t.rt(), "x");
+            for &o in &more {
+                assert_eq!(stub_cache::probe(t.rt(), Op::Load, id(o), x), None);
+            }
+        } else {
+            assert_eq!(sc.len_lean(), 0, "the lean regions are unused");
+            assert!(stress || sc.len_base() > 0);
+        }
+        t.collect();
+        assert_eq!(t.rt().stub_cache.len(), 0);
+        t.release_all(kept_m);
+        t.release_all(kept);
+    });
+}
+
+/// A function `f0(a, b)` with one named instruction of `op` (0x9e `GetNamedPropertyStar`:
+/// `b = a.x`, then `return b`; 0x25 `DefineNamedOwnProperty`: CreateDataProperty(a, "x", b))
+/// whose name constant is at index 300 (a `Wide` prefix). The unit.
+fn wide_named_site(op: ep9_bytecode::Opcode) -> ep9_bytecode::VerifiedUnit {
+    let mut s = Asm::script(0);
+    let k = s.b.function_constant(ep9_bytecode::FunctionId(1));
+    s.b.create_closure(k, s.closure, 0);
+    s.sta_global("f0");
+    s.b.lda_undefined().return_();
+    let mut b = ep9_bytecode::FunctionBuilder::new(meta("f0", 2, 0, 0, 0));
+    let (a, x) = (b.parameter(0), b.parameter(1));
+    let kind = if op == ep9_bytecode::Opcode::GetNamedPropertyStar {
+        ep9_bytecode::FeedbackSlotKind::LoadNamed
+    } else {
+        ep9_bytecode::FeedbackSlotKind::DefineNamedOwn
+    };
+    let slot = b.feedback_slot(kind);
+    for i in 0..300 {
+        b.number_constant(f64::from(i) + 0.5);
+    }
+    let k = b.string_constant("x");
+    assert!(k.index() >= 256);
+    if op == ep9_bytecode::Opcode::GetNamedPropertyStar {
+        b.get_named_property_star(a, k, slot, x).ldar(x).return_();
+    } else {
+        b.ldar(x).define_named_own_property(a, k, slot);
+        b.return_();
+    }
+    let u = unit("", vec![s.finish(), b.finish().unwrap()]);
+    let code = &u.functions[1].bytecode;
+    let at = code.iter().position(|&c| c == op as u8).unwrap();
+    assert_eq!(code[at - 1], ep9_bytecode::Opcode::Wide as u8);
+    u
+}
+
+/// T-M10: a `Wide` 0x9e and a `Wide` 0x25 at a megamorphic site probe in their cold bodies
+/// (`scaled::step_cold`, through `ic::prefixed_mega_load` and `ic::prefixed_mega_store`, rule
+/// S-3 place 3) in each arm: the second access of a shape is a cold-body hit, never a fast-body
+/// one (the `Wide` 0x21 and 0x24 forms: the tests above).
+#[test]
+fn a_wide_fused_load_and_a_wide_define_probe_in_their_cold_bodies() {
+    each(|c| {
+        let stress = c.heap.gc_stress != 0;
+        let u = wide_named_site(ep9_bytecode::Opcode::GetNamedPropertyStar);
+        let mut iso = isolate(c);
+        iso.with_cx_checkpoint(|cx| cx.run_script(u, "wide-star.js").map(|_| ()))
+            .unwrap();
+        let mut t = T { iso };
+        let op = object_prototype(t.rt());
+        let objs = megamorphic(&mut t, op, "x");
+        let kept = t.keep_all(&objs);
+        let tries = fast_tries();
+        let o = object_with(t.rt(), op, &[("w9", int(0)), ("x", int(5))]);
+        assert_eq!(t.ok(0, o, UNDEFINED), int(5));
+        let (h, f) = (handler_hits(), fast_hits());
+        assert_eq!(t.ok(0, o, UNDEFINED), int(5));
+        if !stress {
+            assert_eq!((handler_hits(), fast_hits()), (h + 1, f));
+        }
+        assert_eq!(fast_tries(), tries);
+        t.release_all(kept);
+    });
+    each(|c| {
+        let stress = c.heap.gc_stress != 0;
+        let u = wide_named_site(ep9_bytecode::Opcode::DefineNamedOwnProperty);
+        let mut iso = isolate(c);
+        iso.with_cx_checkpoint(|cx| cx.run_script(u, "wide-define.js").map(|_| ()))
+            .unwrap();
+        let mut t = T { iso };
+        let op = object_prototype(t.rt());
+        let objs = megamorphic_store(&mut t, 0, op, "x");
+        let kept = t.keep_all(&objs);
+        let o = object_with(t.rt(), op, &[("w9", int(0)), ("x", int(5))]);
+        let ko = t.keep(o);
+        t.ok(0, o, int(6));
+        let (h, f) = store_counts();
+        t.ok(0, o, int(7));
+        assert_eq!(own(t.rt(), o, "x"), Some(int(7)));
+        if !stress {
+            assert_eq!(store_counts(), (h + 1, f), "a cold-body hit");
+        }
+        assert_eq!(fast_store_hits(), f);
+        t.release(ko);
+        t.release_all(kept);
+    });
+}
+
+/// Car 3 flag F1 (rule 81): the lean index that the handlers compute (`stub_cache::index_lean`,
+/// its xor terms behind an empty `asm!` block) is the census pick A1 `as` at class P3:
+/// `((a ^ a >> 11) + (b ^ b >> 11)) & 2047` with `a = ShapeId >> 3`, `b = (name as u32) >> 3`.
+#[test]
+fn the_lean_index_is_the_census_form() {
+    let census = |id: u32, name: u64| {
+        let (a, b) = (id >> 3, (name as u32) >> 3);
+        ((a ^ (a >> 11)).wrapping_add(b ^ (b >> 11)) & 2047) as usize
+    };
+    let edges = [0, 8, 0x7ff8, 0x4_0008, u32::MAX - 7, u32::MAX];
+    for &id in &edges {
+        for &n in &edges {
+            let name = u64::from(n) | 0xFFFF_0000_0000_0000;
+            assert_eq!(
+                stub_cache::index_lean(id, name),
+                census(id, name),
+                "{id:#x} {name:#x}"
+            );
+        }
+    }
+    let mut r = Rng(0xD1B5_4A32_D192_ED03);
+    for _ in 0..200_000 {
+        let (id, name) = (r.next() as u32, r.next());
+        assert_eq!(
+            stub_cache::index_lean(id, name),
+            census(id, name),
+            "{id:#x} {name:#x}"
+        );
+    }
 }

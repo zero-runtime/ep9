@@ -625,6 +625,8 @@ mod depth_tests;
 #[cfg(test)]
 mod forms;
 pub mod hints;
+// L1 lazy compile, the C3-a frame (H04). Below every line that docs cite, so no cite moves.
+pub mod lazy;
 #[cfg(test)]
 mod probe;
 #[cfg(test)]

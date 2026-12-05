@@ -898,7 +898,7 @@ pub(crate) fn array_constructor<'s>(
         }
         return Ok(local(a));
     }
-    let a = with_proto(object::new_array(rt, args.len()));
+    let a = with_proto(object::new_array(rt, list_fit::host0(args.len())));
     for (i, v) in args.iter().enumerate() {
         object::array_set(rt, a, i as u32, v.bits());
     }
@@ -1704,4 +1704,104 @@ fn push_with_set(cx: &mut Cx, o: u64, mut len: f64, args: Args<'_>) -> JsResult<
     property::set(cx, o, key, num(len), true)?;
     // 7. Return 𝔽(len).
     Ok(num(len))
+}
+
+// ---- LIST-FIT (car 3, bit 1<<2): the `new Array()` arm (`interp/slow/call.rs` end) ---------
+// At the file end: no line above moves (the `path:line` cites of docs/adr and docs/plan).
+
+/// The names of the LIST-FIT arm of `interp/slow/call.rs` (`list_fit_arm`, after the seam in
+/// `host_construct`): the builtin test of the seam, the test hit count, and the counts of the
+/// route line (feature `ic-stats`; without it [`list_fit::count`] is empty and
+/// [`list_fit::host0`] is the identity). Per thread; one line to stderr when the thread ends,
+/// if a count is not 0: `ep9 ic-stats: list-fit arm=N host0=N (realm=N stack=N)`.
+/// `arm`: the `new Array()` constructs that the arm answered; `host0`: the runs of
+/// [`array_constructor`] with no argument (from any path: `host_construct`, `do_call`, a call
+/// from Rust), each of which the arm did not answer. The route line (LIST-FIT, on the car 3 read
+/// head): `host0` of arm 0 minus `host0` of the arm with the bit = the host calls that the arm
+/// removes; `realm`,
+/// `stack`: the declines of the arm. This merge head has no arm bit, so no `off` count.
+pub(crate) mod list_fit {
+    /// Is the host function `h` the builtin `Array` ([`super::array_constructor`], the
+    /// `VM_TABLE` row "Array")? The seam reads `h` from the callee's FunctionInfo, so this holds
+    /// under any name and in any realm, and is false for every other host function. The
+    /// function is not generic, so the program has one copy of it; a compare that failed for a
+    /// second copy would only send the call to the base steps. Not a GC point.
+    #[inline(always)]
+    pub(crate) fn is_array_constructor(h: crate::host::HostFn) -> bool {
+        core::ptr::fn_addr_eq(h, super::array_constructor as crate::host::HostFn)
+    }
+
+    #[cfg(test)]
+    std::thread_local! {
+        /// Tests: the `new Array()` constructs that the arm answered on this thread.
+        pub(crate) static ARM_HITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+        /// Tests: true turns the arm off on this thread (the base steps take the construct), so
+        /// a test can compare the arm with the base steps in one process.
+        pub(crate) static ARM_OFF: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+
+    /// The columns of the line, in order.
+    #[derive(Clone, Copy)]
+    pub(crate) enum Col {
+        /// The arm answered the construct.
+        Arm = 0,
+        /// A run of `array_constructor` with no argument.
+        Host0 = 1,
+        /// Declined: the callee is of another realm.
+        Realm = 2,
+        /// Declined: a stack test (`call::host_call_fits`).
+        Stack = 3,
+    }
+
+    /// Counts one event of column `col` with feature `ic-stats`; nothing without it.
+    #[inline(always)]
+    pub(crate) fn count(col: Col) {
+        #[cfg(feature = "ic-stats")]
+        imp::bump(col);
+        #[cfg(not(feature = "ic-stats"))]
+        let _ = col;
+    }
+
+    /// The argument count `n` of a run of `array_constructor`, given back; with feature
+    /// `ic-stats` a run with no argument is counted (`host0`).
+    #[inline(always)]
+    pub(crate) fn host0(n: usize) -> usize {
+        if n == 0 {
+            count(Col::Host0);
+        }
+        n
+    }
+
+    #[cfg(feature = "ic-stats")]
+    mod imp {
+        use core::cell::Cell;
+
+        struct Counters([Cell<u64>; 4]);
+
+        impl Drop for Counters {
+            fn drop(&mut self) {
+                let n: Vec<u64> = self.0.iter().map(Cell::get).collect();
+                if n.iter().all(|&x| x == 0) {
+                    return;
+                }
+                eprintln!(
+                    "ep9 ic-stats: list-fit arm={} host0={} (realm={} stack={})",
+                    n[0], n[1], n[2], n[3]
+                );
+            }
+        }
+
+        std::thread_local! {
+            static C: Counters = const { Counters([const { Cell::new(0) }; 4]) };
+        }
+
+        /// Counts one event of column `col`.
+        #[inline(never)]
+        pub(super) fn bump(col: super::Col) {
+            C.with(|c| {
+                let x = &c.0[col as usize];
+                x.set(x.get() + 1);
+            });
+        }
+    }
 }
