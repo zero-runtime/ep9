@@ -247,10 +247,10 @@ fn file_source_names_the_file() {
 ///
 /// The script runs with the default native stack (64 MiB) and with `--stack-size 1` and `4`,
 /// so the native stack limit, not only the VM stack limit, is the one that trips for the
-/// native forms (a Windows debug build skips `1`; see the test). The test puts
-/// `var MIN = <n>;` in front: each form must pass depth `MIN` (100; 1 for a debug build at 1
-/// or 4 MiB, where a debug native level is large). The last line, `depths ...`, gives the
-/// depth of each form; the test prints it and does not compare it.
+/// native forms. The test puts `var MIN = <n>;` in front: each form must pass depth `MIN`
+/// (100; 1 for a debug build at 4 MiB and 0 at 1 MiB, where a debug native level is large; see
+/// the test). The last line, `depths ...`, gives the depth of each form; the test prints it and
+/// does not compare it.
 const DEPTH_100K_NATIVE: &str = r#"
     var N = 100000;
     var depth = 0;
@@ -331,20 +331,29 @@ fn deep_recursion_100k_through_native_frames() {
     .chain(["alive 1000 1,2,3\n".to_owned()])
     .collect();
     let mut failures = Vec::new();
-    // Windows debug: at 1 MiB one debug re-entry level does not fit the 256 KiB native margin
-    // minus the Windows guard area, so a deep form aborts (0xC00000FD) instead of a RangeError
-    // (DL M4-P1-OPEN item 5). Route NATIVE-MARGIN-DEBUG (branch m2m16/native-margin) fixes the
-    // margin and puts this run back. Release, and the other targets, keep 1 MiB.
-    let sizes: &[Option<&str>] = if cfg!(all(windows, debug_assertions)) {
-        &[None, Some("4")]
-    } else {
-        &[None, Some("1"), Some("4")]
-    };
+    // Every host runs 1 MiB, Windows debug too. A debug build keeps a native margin of at
+    // least 512 KiB from a 1 MiB stack up (`margin_for` in ep9_vm `isolate.rs`, H23 Facts
+    // "Native stack margin"), so one debug re-entry level fits below the limit and a deep form
+    // gives the RangeError, not an abort (before that floor the margin was 256 KiB and Windows
+    // x64 debug aborted with 0xC00000FD here).
+    //
+    // MIN per run:
+    //
+    //   build    default   --stack-size 4   --stack-size 1
+    //   release  100       100              100
+    //   debug    100       1                0
+    //
+    // Why 0 for debug at 1 MiB: the 512 KiB margin leaves at most 512 KiB for JS, and a debug
+    // re-entry level (a Proxy `apply` trap, `call.call`, ...) is about 245 KiB on aarch64 and
+    // more on Windows x64. So a native form may stop after only one level (Proxy apply gives
+    // depth 1 on arm64 Linux debug). `depth > 0` still checks that the form ran once, and the
+    // run must still exit 0 with a RangeError for every form.
+    let sizes: &[Option<&str>] = &[None, Some("1"), Some("4")];
     for &stack in sizes {
-        let min = if stack.is_some() && cfg!(debug_assertions) {
-            1
-        } else {
-            100
+        let min = match stack {
+            Some("1") if cfg!(debug_assertions) => 0,
+            Some(_) if cfg!(debug_assertions) => 1,
+            _ => 100,
         };
         let script = format!("var MIN = {min};\n{DEPTH_100K_NATIVE}");
         let mut args = Vec::new();

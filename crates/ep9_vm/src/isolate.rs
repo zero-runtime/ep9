@@ -252,7 +252,7 @@ pub struct Isolate {
 
 /// Native stack kept free below the lowest JS entry or host call (debug frames are big).
 fn native_margin(stack_size: usize) -> usize {
-    (stack_size / 4).clamp(128 << 10, 1 << 20)
+    margin_for(stack_size, cfg!(debug_assertions))
 }
 
 impl Isolate {
@@ -1192,5 +1192,45 @@ impl Isolate {
         };
         self.rt.jobs.agent().block(max, stop);
         stop()
+    }
+}
+
+/// The native stack that [`Isolate::new_with`] keeps free below the lowest JS entry or host
+/// call of a thread whose stack is `stack_size` bytes (H23 Facts "Native stack margin"):
+/// `stack_size / 4`, clamped to 128 KiB..1 MiB. A debug build (`debug`) with a stack of 1 MiB
+/// or more keeps at least 512 KiB.
+///
+/// ```text
+/// stack size      512 KiB   1 MiB    1.25 MiB  2 MiB    >= 4 MiB
+/// release         128       256      320       512      1024 KiB
+/// debug           128       512      512       512      1024 KiB
+/// ```
+///
+/// Why the debug floor: a debug build dispatches with the match loop (`Dispatch::Match`), and
+/// each nested run (a host function that calls JS: `apply` of an array-like, `call.call`, a
+/// Proxy `apply` trap, a getter) starts with a match-loop frame that takes its stack before the
+/// next native check runs, so a level can lie wholly below the limit, and the RangeError path
+/// needs room below it too. A plain level (no Wide operand) is about 245 KiB on aarch64
+/// (63 MiB / 263 levels of `call.call`), more on Windows x64. Windows also counts its guard
+/// page and the 20 KiB `SetThreadStackGuarantee` area inside the stack bounds. With 256 KiB at
+/// 1 MiB, a plain debug re-entry level overflowed the stack (0xC00000FD on Windows x64) in
+/// place of the RangeError; 512 KiB holds it.
+///
+/// Not held (a debug-only limit, H23 Facts "Native stack margin"): a level whose call has Wide
+/// operands also runs `step::<S2>` and its slow path in the same gap between two checks, 467 to
+/// 717 KiB on aarch64. At a 1-2 MiB debug stack such a level can still abort the process; at
+/// 4 MiB (a 1 MiB margin) it gives the RangeError
+/// (`host_reentry_with_wide_operands_throws_a_range_error_on_a_4_mib_stack` in `ep9_cli`).
+///
+/// A release level is about 1 KiB, so release keeps `stack_size / 4`. Below 1 MiB the floor
+/// would take half or more of the stack, so a small debug thread keeps 128 KiB: the native
+/// check of a host call from the base run must still pass there
+/// (`tests::interp::js_calls_do_not_recurse_in_rust`, 512 KiB).
+pub(crate) fn margin_for(stack_size: usize, debug: bool) -> usize {
+    let margin = (stack_size / 4).clamp(128 << 10, 1 << 20);
+    if debug && stack_size >= 1 << 20 {
+        margin.max(512 << 10)
+    } else {
+        margin
     }
 }
