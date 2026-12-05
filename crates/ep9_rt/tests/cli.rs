@@ -185,8 +185,58 @@ fn exit_statuses_of_the_command_line() {
     assert_eq!(out.code, Some(1), "{}", out.stderr);
     let out = ep9rt(&["--module", "-e", "await 0; print(typeof require)"], &[]);
     assert_eq!((out.code, out.stdout.as_str()), (Some(0), "undefined\n"));
+    // -e is node's form (stage 2): the CommonJS names; --script is a plain classic script.
+    let out = ep9rt(
+        &[
+            "-e",
+            "print(typeof require, typeof module, __filename, __dirname)",
+        ],
+        &[],
+    );
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), "function object [eval] .\n"),
+        "{}",
+        out.stderr
+    );
+    let out = ep9rt(&["--script", "-e", "print(typeof require)"], &[]);
+    assert_eq!((out.code, out.stdout.as_str()), (Some(0), "undefined\n"));
+    // Stage 3: -e code with ES module syntax runs as a module (node's detection), and
+    // process.argv has the arguments after the code. `path.sep` is node's of the platform.
+    let out = ep9rt(
+        &[
+            "-e",
+            "import path from 'node:path'; print(path.sep, typeof require)",
+        ],
+        &[],
+    );
+    let sep = if cfg!(windows) { "\\" } else { "/" };
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), format!("{sep} undefined\n").as_str()),
+        "{}",
+        out.stderr
+    );
+    let out = ep9rt(
+        &[
+            "-e",
+            "print(process.argv.length, process.argv.slice(1).join(','))",
+            "x",
+            "y",
+        ],
+        &[],
+    );
+    assert_eq!((out.code, out.stdout.as_str()), (Some(0), "3 x,y\n"));
+    let out = ep9rt(&["-e", "process.exitCode = 42"], &[]);
+    assert_eq!(out.code, Some(42), "{}", out.stderr);
     // Usage and I/O errors.
-    for args in [&[][..], &["--nope"], &["-e"], &["--gc-stress=0", "-e", "0"]] {
+    for args in [
+        &[][..],
+        &["--nope"],
+        &["-e"],
+        &["--gc-stress=0", "-e", "0"],
+        &["--module", "--script", "-e", "0"],
+    ] {
         let out = ep9rt(args, &[]);
         assert_eq!(out.code, Some(2), "{args:?}: {}", out.stderr);
         assert!(
@@ -229,6 +279,18 @@ fn a_file_entry_and_its_arguments() {
         (Some(0), "script function\n"),
         "{}",
         out.stderr
+    );
+    // A .js file with no package.json is CommonJS (rule R4); --script runs it as a classic
+    // script.
+    let forms = dir.join("forms.js");
+    std::fs::write(&forms, "print(this === globalThis, typeof module);\n").expect("forms.js");
+    let f = forms.to_str().expect("a UTF-8 path");
+    let out = ep9rt(&[f], &[]);
+    assert_eq!((out.code, out.stdout.as_str()), (Some(0), "false object\n"));
+    let out = ep9rt(&["--script", f], &[]);
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), "true undefined\n")
     );
     let out = ep9rt(&["--module", m], &[]);
     assert_eq!(

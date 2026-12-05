@@ -1,0 +1,146 @@
+{
+  "form": "AB-STD-1",
+  "id": "AB1-CAR3",
+  "read_head": "344549683b00a1813f5c1433bbca85e275f37624",
+  "read_branch": "m2m16/car3",
+  "base": "ecf9374777280e411a40415f9c8656e695f6d09f",
+  "members": {
+    "MEGA-LEAN": "f567d6a37f320dd16dc1b0db561339dfc5ba4073",
+    "NL-1": "7fc584abf9c25e920c986d08c1f90dde67bc6050",
+    "LIST-FIT": "4d5412d92e0b244acaf7bb8599ed4d0137a4a49f",
+    "THP": "08b55ae53622e6f05e1a0fdbab56f11c8e059c09"
+  },
+  "not_in": {},
+  "arms": [
+    {
+      "id": "K",
+      "value": "07",
+      "members": [
+        "MEGA-LEAN",
+        "NL-1",
+        "LIST-FIT"
+      ],
+      "merge_head": "45a1b2aeb4c7623ec861cacfd2e952b7d1db778c",
+      "merge_branch": "m2m16/car3-mhk",
+      "value_keep": "17",
+      "merge_head_keep": "9e5e02f9ea7ec7d2675eb877dacb7da20c275095",
+      "merge_branch_keep": "m2m16/car3-mhkt"
+    },
+    {
+      "id": "L",
+      "value": "05",
+      "members": [
+        "MEGA-LEAN",
+        "LIST-FIT"
+      ],
+      "merge_head": "9dc6a314abfb9b3b179832057a8fa3efbf867578",
+      "merge_branch": "m2m16/car3-mhl",
+      "value_keep": "15",
+      "merge_head_keep": "d53e2a4716ae6eb8e4c0ba9fb43194f3e187f52c",
+      "merge_branch_keep": "m2m16/car3-mhlt"
+    }
+  ],
+  "fallback": [
+    "K",
+    "L"
+  ],
+  "src_hash": [
+    "00",
+    "05",
+    "07",
+    "10",
+    "15",
+    "17"
+  ],
+  "switch_arm": "none",
+  "o16": "dropped",
+  "hard_min": 96,
+  "memory": "report",
+  "decision_cell": "octane-typescript jitless aligned wall arm/0",
+  "guard_rows": [
+    "t0-branchy",
+    "deltablue",
+    "raytrace",
+    "richards",
+    "splay",
+    "octane-splay",
+    "earley-boyer"
+  ],
+  "k": 14,
+  "lines": {
+    "M1": 0.99,
+    "M2": 1,
+    "M3": 0.99,
+    "M4": 1,
+    "M5": 1,
+    "M6": 1,
+    "KILL_MED": 0.99,
+    "KILL_LO": 0.98,
+    "LEVEL_MED": 1.01,
+    "LEVEL_LO": 1,
+    "MEM_NODE": 1.2,
+    "MEM_D8": 1.8,
+    "AA": 1
+  },
+  "confirm": {
+    "after_sessions": 2,
+    "more_sessions": 2,
+    "pairs": 124,
+    "trigger": "M1-M6 met and a guard cell STRONG or WEAK at 62 pairs",
+    "read": "once on all 124 pairs",
+    "stop": "a guard cell STRONG or WEAK at 124 pairs"
+  },
+  "texts": {
+    "octane-typescript": "e4f83925612d045ee4055d1916aad7f7919c74fed4e7de05a143f424ae25b181",
+    "t0-branchy": "e06fa1a29a4499067a9f9fa9db9b5f4c7a5d307d7cf7fe0ffeb26060bbc5cafa",
+    "deltablue": "ab0b476fc3f659cad674117d98f3b9db89b4cb9a4e9c1c5a250cc116cdb37e30",
+    "raytrace": "5cac093abc97d55d04e328dd596f64f93e795ea6ab840d1c7f10f0a8b67fc1a0",
+    "richards": "0dec771a2ae56866f28789be080428a08ede0d4dc401d0665891862a5bb069e2",
+    "splay": "b6731bc3d4cc98b0fd8f9741b6be8ad722c51759b097ecd97aa1c26cc92a3491",
+    "octane-splay": "592483f0877f7cf695be54249ad6ab5d40724d43b4996174742a150f3b989815",
+    "earley-boyer": "54543aba81178eb7e70257f1df0580b7d32d22122874e2b2e342edc7af3af039",
+    "crypto": "f43789ea6b96ea138a3f6416c93a4ae48bc1917fb6d66bcc93adc33e7a089bef",
+    "navier-stokes": "b2dcb80057d120815747a75eb60ec0ae772b5dd09a71271bc5a027edb4b876a7"
+  },
+  "clause": "F1c clause jobs (car 3 copy of tools/clause-job; AB-STD-1 D-2 (5)), F1C-NULL first, x64 alone, arm64 idle: pair K (R arm 07 vs MH_K) PASS, pair L (R arm 05 vs MH_L) PASS, pair KT (R arm 17 vs MH_KT) PASS, pair LT (R arm 15 vs MH_LT) PASS; lines (2), (3) on the D1 tables; DL row AB1-CAR3-CLAUSE",
+  "d1_table": "ba63e929dc124db4e8f9515415a47874601d4145e9c3f379c67e9e678284b356",
+  "rule13": {
+    "K": {
+      "x64_jit": 0.0459,
+      "x64_jitless": 0.0075,
+      "arm64_jit": 0.0006,
+      "arm64_jitless": 0.0018,
+      "ts_x64_jit": -1.9026,
+      "ts_x64_jitless": -1.9278
+    },
+    "L": {
+      "x64_jit": 0.4608,
+      "x64_jitless": 0.0916,
+      "arm64_jit": 0.1862,
+      "arm64_jitless": 0.0014,
+      "ts_x64_jit": -1.0583,
+      "ts_x64_jitless": -1.0769
+    }
+  },
+  "kit": {
+    "run.sh": "1dbd3fa32a0b5cd3685cbf3fc6dc6c39b6b02fb28986750f5addda1807021170",
+    "req.sh": "76046051d08f3c94397336cb3339250b7a8b428b70bd4a29fd5204ee0b242776",
+    "summarize.mjs": "c63e32335df83577c3df8873d788d9ecd98ed850286ee9fe04f2dd44460b1231",
+    "pooled.mjs": "1a31aaddd61e0de609e7d53115adc0975ed8620da0cd7fd0419781eb16b6a2a0",
+    "ab94.txt": "258d307087261f49739c2d08c280fe531df9be3d4106bebad68fa661c34dc422",
+    "ab95.txt": "324d3ee2754e0ddb040024dc07a9969889ebf72f8baebf7d802fc982e543ae07"
+  },
+  "probe": {
+    "id": "H",
+    "value": "10",
+    "members": [
+      "THP"
+    ],
+    "o16": "kept",
+    "hard_min": 85,
+    "kill": {
+      "ts_jitless_median": 0.99,
+      "peak_rss_ratio": 1.4
+    }
+  }
+}

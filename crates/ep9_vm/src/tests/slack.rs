@@ -1466,3 +1466,305 @@ fn ctor_fit_makes_the_same_shapes_under_full_and_ics_only_with_and_without_a_uni
         }
     }
 }
+
+// ---- CTORFIT-LEAVE-C1 R1: the 2 other leaves of `this`, at today's behaviour -----------------
+
+/// A leave of `this` that is not a call of an ancestor constructor (DL M15-P1-SET-CUT, owner
+/// item 2, "R-C1 c1"). Today each one stops the old scan ([`slack::this_store_names`] gives
+/// [`None`]) and sets `escaped` in the escape mode, so [`slack::chain_names`] walks the
+/// constructor chain as it does for `_super.call(this, x)`. These tests fix that behaviour;
+/// they change no engine code.
+#[derive(Clone, Copy, Debug)]
+enum OtherLeave {
+    /// `list.push(this)`: `this` is an argument of a call (a `Reg` operand).
+    Push,
+    /// `var t = this` with `t` in local register 64: the scan follows the registers below 64
+    /// only, so a write of `this` to register 64 is a leave.
+    Reg64,
+}
+
+/// Allocates locals in `a` up to local `i` and returns local `i`.
+fn local_at(a: &mut Asm, i: u32) -> ep9_bytecode::Register {
+    loop {
+        let r = a.b.new_register();
+        let at = r.local_index().unwrap();
+        assert!(at <= i, "local {i} is taken");
+        if at == i {
+            return r;
+        }
+    }
+}
+
+/// The code of the leave `l` (the `Push` form reads the global `list`).
+fn other_leave(a: &mut Asm, l: OtherLeave) {
+    let this = a.b.receiver();
+    match l {
+        OtherLeave::Push => {
+            let (list, f) = (a.b.new_register(), a.b.new_register());
+            a.lda_global("list");
+            a.b.star(list);
+            a.get_named(list, "push");
+            a.b.star(f);
+            a.b.call_property1(f, list, this, a.call);
+        }
+        OtherLeave::Reg64 => {
+            let t = local_at(a, 64);
+            a.b.mov(this, t);
+        }
+    }
+}
+
+#[test]
+fn the_2_other_leaves_stop_the_scan_and_set_escaped() {
+    for l in [OtherLeave::Push, OtherLeave::Reg64] {
+        // `this.l0 = a; <leave>`, and `this.l0 = a; <leave>; this.l1 = a`: the old scan stops
+        // at the leave; the escape mode marks it and goes on, so the store after the leave
+        // counts too.
+        for (after, n) in [(false, 1), (true, 2)] {
+            let c = ctor("L", |a| {
+                stores(a, &["l0"]);
+                other_leave(a, l);
+                if after {
+                    stores(a, &["l1"]);
+                }
+            });
+            assert_eq!(scan(&c), None, "{l:?} {after}");
+            let (names, escaped) = scan_escape(&c).unwrap();
+            assert_eq!((names.len(), escaped), (n, true), "{l:?} {after}");
+        }
+    }
+    // The register line: `this.l0 = a; t = this; t.l1 = a` with `t` in local 63 is followed
+    // (2 names, no leave); in local 64 it is a leave and the store through `t` does not count.
+    // `Mov this, t` and `Ldar this; Star t` give the same.
+    for (at, mov) in [(63, true), (63, false), (64, true), (64, false)] {
+        let c = ctor("L", |a| {
+            let this = a.b.receiver();
+            stores(a, &["l0"]);
+            let t = local_at(a, at);
+            if mov {
+                a.b.mov(this, t);
+            } else {
+                a.b.ldar(this).star(t);
+            }
+            a.b.ldar(a.b.parameter(0));
+            a.set_named(t, "l1");
+        });
+        let label = format!("local {at}, mov {mov}");
+        let (names, escaped) = scan_escape(&c).unwrap();
+        if at < 64 {
+            assert_eq!(scan(&c), Some(2), "{label}");
+            assert_eq!((names.len(), escaped), (2, false), "{label}");
+        } else {
+            assert_eq!(scan(&c), None, "{label}");
+            assert_eq!((names.len(), escaped), (1, true), "{label}");
+        }
+    }
+}
+
+/// `L` (`this.l0 = a; <leave>`), `B` (`this.b0 = a .. this.b9 = a`), `push` (no store; it is
+/// `list.push`) and `__` (`this.constructor = L`), each a global; `list = {}; list.push =
+/// push`. With `chain`: `__.prototype = B.prototype; L.prototype = new __()` (the ES5 form
+/// `L.prototype = Object.create(B.prototype); L.prototype.constructor = L` of
+/// `ctor_fit_walks_the_chain_only_when_this_leaves`); L never calls B. Without it, L keeps its
+/// own prototype. Then 10 times `o = new L(1, 2)` (`o0` = the first), and `print(o.l0)`.
+fn leave_unit(l: OtherLeave, chain: bool) -> VerifiedUnit {
+    let lf = ctor("L", |a| {
+        stores(a, &["l0"]);
+        other_leave(a, l);
+    });
+    let base = ["b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9"];
+    let b = ctor("B", |a| stores(a, &base));
+    let push = ctor("push", |_| {});
+    let ext = ctor("__", |a| {
+        let this = a.b.receiver();
+        a.lda_global("L");
+        a.set_named(this, "constructor");
+    });
+    let mut s = Asm::script(0);
+    for (i, g) in [(1, "L"), (2, "B"), (3, "push"), (4, "__")] {
+        let c = s.b.function_constant(FunctionId(i));
+        s.b.create_closure(c, s.closure, 0);
+        s.sta_global(g);
+    }
+    let (rl, rb, rx, rp, list, none) = (
+        s.b.new_register(),
+        s.b.new_register(),
+        s.b.new_register(),
+        s.b.new_register(),
+        s.b.new_register(),
+        s.b.new_register_list(0),
+    );
+    // `list = {}; list.push = push`.
+    s.b.create_empty_object_literal().star(list);
+    s.sta_global("list");
+    s.lda_global("push");
+    s.set_named(list, "push");
+    if chain {
+        // `__.prototype = B.prototype; L.prototype = new __()`.
+        s.lda_global("B");
+        s.b.star(rb);
+        s.lda_global("__");
+        s.b.star(rx);
+        s.get_named(rb, "prototype");
+        s.set_named(rx, "prototype");
+        s.b.construct(rx, none, 0, s.call).star(rp);
+        s.lda_global("L");
+        s.b.star(rl);
+        s.b.ldar(rp);
+        s.set_named(rl, "prototype");
+    }
+    let site = s.b.feedback_slot(FeedbackSlotKind::Call);
+    let args = s.b.new_register_list(2);
+    let (i, o) = (s.b.new_register(), s.b.new_register());
+    s.b.lda_zero().star(i);
+    let head = s.b.bound_label();
+    let exit = s.b.new_label();
+    s.b.lda_smi(10).test_less_than(i, s.cmp).jump_if_false(exit);
+    s.b.lda_smi(1)
+        .star(args.get(0))
+        .lda_smi(2)
+        .star(args.get(1));
+    s.lda_global("L");
+    s.b.star(rl);
+    s.b.construct(rl, args, 2, site).star(o);
+    s.sta_global("o");
+    let skip = s.b.new_label();
+    s.b.lda_zero()
+        .test_equal_strict(i, s.cmp)
+        .jump_if_false(skip);
+    s.b.ldar(o);
+    s.sta_global("o0");
+    s.b.bind(skip);
+    s.b.ldar(i).inc(s.bin).star(i).jump_loop(head, 0, s.loop_);
+    s.b.bind(exit);
+    s.get_named(o, "l0");
+    s.print_acc();
+    s.b.lda_undefined().return_();
+    unit("", vec![s.finish(), lf, b, push, ext])
+}
+
+fn push_on_b() -> VerifiedUnit {
+    leave_unit(OtherLeave::Push, true)
+}
+
+fn push_own() -> VerifiedUnit {
+    leave_unit(OtherLeave::Push, false)
+}
+
+fn reg64_on_b() -> VerifiedUnit {
+    leave_unit(OtherLeave::Reg64, true)
+}
+
+fn reg64_own() -> VerifiedUnit {
+    leave_unit(OtherLeave::Reg64, false)
+}
+
+/// Today's behaviour of the 2 other leaves (route CTORFIT-LEAVE-C1, R1). With `L.prototype`
+/// on the chain of `B` (10 names), the leave walks the chain, so CTOR-FIT gives l0, b0..b9 +
+/// ESCAPE_SLACK = 12 in-object slots to objects that get 1 field (B never runs on them); the
+/// old count (the test knob at `Some(false)`) gives GENEROUS. With L's own prototype the
+/// chain count is 1 + ESCAPE_SLACK = 2, not above GENEROUS, so CTOR-FIT gives the old count,
+/// GENEROUS. Each in every dispatch expansion, with and without GC stress, at both feedback
+/// thresholds; one shape family; no SLOTS cell.
+#[test]
+fn the_2_other_leaves_walk_the_chain_today() {
+    type Row = (&'static str, fn() -> VerifiedUnit, Option<bool>, usize);
+    let g = usize::from(GENEROUS);
+    let rows: [Row; 8] = [
+        ("push on B, on", push_on_b, None, 12),
+        ("push on B, off", push_on_b, Some(false), g),
+        ("push own, on", push_own, None, g),
+        ("push own, off", push_own, Some(false), g),
+        ("reg64 on B, on", reg64_on_b, None, 12),
+        ("reg64 on B, off", reg64_on_b, Some(false), g),
+        ("reg64 own, on", reg64_own, None, g),
+        ("reg64 own, off", reg64_own, Some(false), g),
+    ];
+    for (name, make, on, cap) in rows {
+        let want = (cap, 1);
+        for (label, s) in run_each_on(on, make, &["1"]) {
+            assert_eq!((s.first, s.last), (want, want), "{name}: {label}");
+            assert_eq!(s.slots, (false, false), "{name}: {label}");
+            assert!(s.same_shape, "{name}: {label}");
+        }
+    }
+}
+
+/// The first construct of `L` (`this.l0 = a; <leave>`) on the chain `L.prototype` ->
+/// `B1.prototype` -> .. -> `B4.prototype`, where each `Bk` stores `per` names: the chain
+/// names (or [`None`]), [`slack::chain_capacity`] at ESCAPE_SLACK, and
+/// [`slack::instance_capacity`] with CTOR-FIT on and off ([`None`] = GENEROUS). No
+/// constructor runs.
+fn leave_on_4_levels(l: OtherLeave, per: usize) -> [Option<usize>; 4] {
+    use Level::*;
+    on_big_stack(move || {
+        let lf = ctor("L", |a| {
+            stores(a, &["l0"]);
+            other_leave(a, l);
+        });
+        let mut fns = vec![lf];
+        for k in 1..=4 {
+            let names: Vec<String> = (0..per).map(|i| format!("b{k}_{i}")).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            fns.push(ctor(&format!("B{k}"), |a| stores(a, &names)));
+        }
+        let mut s = Asm::script(0);
+        for (i, g) in ["L", "B1", "B2", "B3", "B4"].into_iter().enumerate() {
+            let c = s.b.function_constant(FunctionId(i as u32 + 1));
+            s.b.create_closure(c, s.closure, 0);
+            s.sta_global(g);
+        }
+        s.b.lda_undefined().return_();
+        fns.insert(0, s.finish());
+        let mut iso = isolate(config(Dispatch::ALL[0], false));
+        iso.run_raw(unit("", fns), "leave.js").unwrap();
+        let levels = &[Ctor("L"), Ctor("B1"), Ctor("B2"), Ctor("B3"), Ctor("B4")];
+        let proto = make_chain(&iso, levels);
+        let rt = &*iso.rt;
+        let fv = iso.global_raw("L").unwrap().to_bits();
+        let fi = object::function_info(fv);
+        // SAFETY: `L` is a bytecode function: its code lives while the isolate does.
+        let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+        let names = slack::chain_names(rt, fi, code, proto).map(|ch| {
+            assert!(ch.escaped);
+            assert_eq!(ch.levels, 5);
+            ch.keys().len()
+        });
+        let chain = slack::chain_capacity(rt, fi, code, proto, slack::ESCAPE_SLACK);
+        let mut cap = [None; 2];
+        for (i, on) in [true, false].into_iter().enumerate() {
+            slack::ctor_fit_override::ON.set(Some(on));
+            // A new first construct: the memo byte back to "not chosen".
+            fi.slack_capacity.set(0);
+            cap[i] = slack::instance_capacity(rt, fv, proto);
+        }
+        slack::ctor_fit_override::ON.set(None);
+        [names, chain, cap[0], cap[1]]
+    })
+}
+
+/// The jump of the 2 other leaves is at most CHAIN_CAP_MAX (253) slots, on 4 levels of up to
+/// 63 names (the R-C1 probe form 4 x 63): 62 a level gives 1 + 248 + ESCAPE_SLACK = 250; 63
+/// gives 1 + 252 + 1 = 254, cut to 253; 64 gives 257 names, more than CHAIN_CAP_MAX, so no
+/// chain count and the old count (GENEROUS). The old count is GENEROUS in each case.
+#[test]
+fn the_2_other_leaves_jump_at_most_chain_cap_max() {
+    assert_eq!(slack::CHAIN_CAP_MAX, 253);
+    for l in [OtherLeave::Push, OtherLeave::Reg64] {
+        assert_eq!(
+            leave_on_4_levels(l, 62),
+            [Some(249), Some(250), Some(250), None],
+            "{l:?} 62"
+        );
+        assert_eq!(
+            leave_on_4_levels(l, 63),
+            [Some(253), Some(253), Some(253), None],
+            "{l:?} 63"
+        );
+        assert_eq!(
+            leave_on_4_levels(l, 64),
+            [None, None, None, None],
+            "{l:?} 64"
+        );
+    }
+}

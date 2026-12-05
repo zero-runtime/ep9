@@ -1,0 +1,46 @@
+# crates/ep9_rt/lock-extra.txt: the packages of crates/ep9_rt/Cargo.lock that the root Cargo.lock
+# does not have (lane L5 stage 2: oxc_resolver 11.24.3 and its graph; design section 11, S2 row).
+# One "<name> <version>" per line. rt-guards.mjs LOCK: each package of the ep9_rt lock is in the
+# root lock with the same source and checksum, or on this list; each line here is in the ep9_rt
+# lock and not in the root lock. The join (stage 6) moves them into the root lock.
+arrayvec 0.7.9
+crossbeam-utils 0.8.23
+dashmap 6.2.1
+equivalent 1.0.3
+errno 0.3.15
+fast-glob 1.1.2
+float-cmp 0.10.0
+foldhash 0.2.0
+halfbrown 0.4.0
+hashbrown 0.14.5
+hashbrown 0.16.1
+indexmap 2.14.2
+json-strip-comments 3.1.3
+linux-raw-sys 0.12.1
+lock_api 0.4.14
+nodejs-built-in-modules 1.0.0
+oxc_resolver 11.24.3
+parking_lot_core 0.9.12
+redox_syscall 0.5.18
+ref-cast 1.0.27
+ref-cast-impl 1.0.27
+rustix 1.1.6
+ryu 1.0.23
+scopeguard 1.2.0
+serde_json 1.0.154
+simd-json 0.18.1
+simdutf8 0.1.5
+thiserror 2.0.21
+thiserror-impl 2.0.21
+tracing-attributes 0.1.31
+value-trait 0.12.3
+windows 0.62.2
+windows-collections 0.3.2
+windows-core 0.62.2
+windows-future 0.3.2
+windows-implement 0.60.2
+windows-interface 0.59.3
+windows-numerics 0.3.1
+windows-result 0.4.1
+windows-strings 0.5.1
+windows-threading 0.2.1

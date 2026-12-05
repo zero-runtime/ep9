@@ -1,0 +1,31 @@
+true true / :
+"/a/b/c.txt" ["/a/b","c.txt",".txt"]
+ parse {"root":"/","dir":"/a/b","base":"c.txt","ext":".txt","name":"c"}
+"a/b/" ["a","b",""]
+ parse {"root":"","dir":"a","base":"b","ext":"","name":"b"}
+"/" ["/","",""]
+ parse {"root":"/","dir":"/","base":"","ext":"","name":""}
+"" [".","",""]
+ parse {"root":"","dir":"","base":"","ext":"","name":""}
+"." [".",".",""]
+ parse {"root":"","dir":"","base":".","ext":"","name":"."}
+".." [".","..",""]
+ parse {"root":"","dir":"","base":"..","ext":"","name":".."}
+"x.tar.gz" [".","x.tar.gz",".gz"]
+ parse {"root":"","dir":"","base":"x.tar.gz","ext":".gz","name":"x.tar"}
+".bashrc" [".",".bashrc",""]
+ parse {"root":"","dir":"","base":".bashrc","ext":"","name":".bashrc"}
+"a/.b.c" ["a",".b.c",".c"]
+ parse {"root":"","dir":"a","base":".b.c","ext":".c","name":".b"}
+"//x//y//" ["//x/","y",""]
+ parse {"root":"/","dir":"//x/","base":"y","ext":"","name":"y"}
+b b.js c
+/a/c/d/ ../b . ./
+/a/c/d . a/b/ /
+/a/b/c /b/c /y
+true true
+../../d b/c ""
+true false false
+/srv/data/f.txt f.md
+/f.txt /a
+TypeError ERR_INVALID_ARG_TYPE

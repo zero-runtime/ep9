@@ -518,12 +518,8 @@ test/language/statements/try/tco-finally.js
 test/language/statements/while/tco-body.js
 test/staging/decorators/private-auto-accessor.js
 test/staging/decorators/public-auto-accessor.js
-test/staging/sm/Date/non-iso.js
-test/staging/sm/Date/two-digit-years.js
 test/staging/sm/Function/function-caller-restrictions.js
 test/staging/sm/Function/function-name-assignment.js
-test/staging/sm/RegExp/unicode-back-reference.js
-test/staging/sm/RegExp/unicode-ignoreCase-escape.js
 test/staging/sm/class/strictExecution.js
 test/staging/sm/class/superElemDelete.js
 test/staging/sm/class/superPropDelete.js

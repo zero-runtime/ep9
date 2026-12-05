@@ -1,0 +1,60 @@
+true true true true
+true ["\\",";"]
+"C:\\a\\b\\c.txt" ["C:\\a\\b","c.txt",".txt",true]
+ parse {"root":"C:\\","dir":"C:\\a\\b","base":"c.txt","ext":".txt","name":"c"}
+"c:/a/b/" ["c:/a","b","",true]
+ parse {"root":"c:/","dir":"c:/a","base":"b","ext":"","name":"b"}
+"C:" ["C:","","",false]
+ parse {"root":"C:","dir":"C:","base":"","ext":"","name":""}
+"C:\\" ["C:\\","","",true]
+ parse {"root":"C:\\","dir":"C:\\","base":"","ext":"","name":""}
+"C:x.js" ["C:","x.js",".js",false]
+ parse {"root":"C:","dir":"C:","base":"x.js","ext":".js","name":"x"}
+"\\\\srv\\share" ["\\\\srv\\share","share","",true]
+ parse {"root":"\\\\srv\\share","dir":"\\\\srv\\share","base":"","ext":"","name":""}
+"\\\\srv\\share\\d\\f.md" ["\\\\srv\\share\\d","f.md",".md",true]
+ parse {"root":"\\\\srv\\share\\","dir":"\\\\srv\\share\\d","base":"f.md","ext":".md","name":"f"}
+"//srv/share/x" ["//srv/share/","x","",true]
+ parse {"root":"//srv/share/","dir":"//srv/share/","base":"x","ext":"","name":"x"}
+"\\a\\b" ["\\a","b","",true]
+ parse {"root":"\\","dir":"\\a","base":"b","ext":"","name":"b"}
+"a\\b\\" ["a","b","",false]
+ parse {"root":"","dir":"a","base":"b","ext":"","name":"b"}
+"" [".","","",false]
+ parse {"root":"","dir":"","base":"","ext":"","name":""}
+"." [".",".","",false]
+ parse {"root":"","dir":"","base":".","ext":"","name":"."}
+".." [".","..","",false]
+ parse {"root":"","dir":"","base":"..","ext":"","name":".."}
+"x.tar.gz" [".","x.tar.gz",".gz",false]
+ parse {"root":"","dir":"","base":"x.tar.gz","ext":".gz","name":"x.tar"}
+".bashrc" [".",".bashrc","",false]
+ parse {"root":"","dir":"","base":".bashrc","ext":"","name":".bashrc"}
+"\\\\?\\C:\\long\\p.txt" ["\\\\?\\C:\\long","p.txt",".txt",true]
+ parse {"root":"\\\\?\\C:\\","dir":"\\\\?\\C:\\long","base":"p.txt","ext":".txt","name":"p"}
+"a/b\\c" ["a/b","c","",false]
+ parse {"root":"","dir":"a/b","base":"c","ext":"","name":"c"}
+["b","b","b.js"]
+normalize "C:\\a\\..\\b\\.\\c\\" "C:\\b\\c\\"
+normalize "C:a\\..\\.." "C:.."
+normalize "c:/x//y" "c:\\x\\y"
+normalize "\\\\srv\\share" "\\\\srv\\share\\"
+normalize "\\\\srv\\share\\a\\..\\.." "\\\\srv\\share\\"
+normalize "a\\..\\..\\b" "..\\b"
+normalize "/a/./b" "\\a\\b"
+normalize "C:\\.." "C:\\"
+normalize "foo:bar" "foo:bar"
+normalize "x:\\y" "x:\\y"
+normalize "CON" "CON"
+normalize "NULL" ".\\NULL"
+normalize "\\\\.\\pipe\\x" "\\\\.\\pipe\\x"
+normalize "\\\\?\\COM1:\\x" "\\\\?\\COM1:\\x"
+normalize "./" ".\\"
+normalize "\\\\" "\\"
+join ["C:\\a\\c","\\\\srv\\share\\","\\a",".","a\\COM1:x\\b\\c"]
+resolve ["C:\\a\\c","C:\\y\\z","c:\\a\\b","\\\\srv\\sh\\b","D:\\"]
+relative ["..\\c\\d","","x","..\\..","D:\\a","..\\b\\c","..\\foobar"]
+namespaced ["\\\\?\\C:\\b","\\\\?\\UNC\\srv\\sh\\x","\\\\?\\C:\\a","",5]
+format ["C:\\a\\f.txt","C:\\f.md","a\\b"]
+TypeError ERR_INVALID_ARG_TYPE
+import true true \
