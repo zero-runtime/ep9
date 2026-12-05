@@ -224,6 +224,20 @@ Ported:   crates/ep9_math/src/hypot.rs (Math.hypot, H36) from src/builtins/math.
           932ddd7ca4c885883ee964168004437f78858380 (2026-11-19; dateparser.cc and
           dateparser-inl.h last changed in 32d567d072a1, dateparser.h in
           2ada52cffbff), to Rust (M3C-1).
+          crates/ep9_rx1/src/compiler/ (RX1 port step 3, the node graph and its
+          analysis) from src/regexp/regexp-nodes.h, regexp-compiler.h,
+          regexp-compiler.cc, regexp-compiler-tonode.cc and regexp.cc, at main
+          40f4b69c3bc25f2a9c1c4137e27c545b6b1183d0 (2026-11-02), to Rust (M8-P3).
+          crates/ep9_rx1/src/compiler/codegen/, macro_assembler.rs and bytecode/
+          (RX1 port step 4, the code generator, the bytecode and its writer, and a
+          test-only runner) from src/regexp/regexp-compiler.h and regexp-compiler.cc
+          (Trace, Compiler::Assemble, the Emit methods), regexp-macro-assembler.h
+          and regexp-macro-assembler.cc, regexp-bytecodes.h, regexp-bytecodes-inl.h,
+          regexp-bytecodes.cc, regexp-bytecode-generator.h,
+          regexp-bytecode-generator.cc, regexp-bytecode-generator-inl.h,
+          regexp-bytecode-peephole.cc and regexp-interpreter.cc, at main
+          40f4b69c3bc25f2a9c1c4137e27c545b6b1183d0 (2026-11-02), to Rust (M16, lane
+          L9).
 Copyright: math.tq: "Copyright 2019 the V8 project authors. All rights reserved.
           Use of this source code is governed by a BSD-style license that can be
           found in the LICENSE file."
@@ -234,7 +248,13 @@ Copyright: math.tq: "Copyright 2019 the V8 project authors. All rights reserved.
           "Copyright 2021 ..."; regexp-compiler-tonode.cc, regexp-compiler.cc,
           regexp-compiler.h, special-case.h: "Copyright 2019 ...";
           gen-regexp-special-case.cc: "Copyright 2020 ..."; dateparser.h,
-          dateparser.cc, dateparser-inl.h: "Copyright 2011 ..." (each with the
+          dateparser.cc, dateparser-inl.h: "Copyright 2011 ..."; regexp-nodes.h,
+          regexp-bytecodes.cc, regexp-bytecode-peephole.cc: "Copyright 2019 ...";
+          regexp.cc, regexp-macro-assembler.h, regexp-macro-assembler.cc,
+          regexp-bytecode-generator.h: "Copyright 2012 ..."; regexp-bytecodes.h,
+          regexp-interpreter.cc: "Copyright 2011 ..."; regexp-bytecodes-inl.h:
+          "Copyright 2025 ..."; regexp-bytecode-generator.cc,
+          regexp-bytecode-generator-inl.h: "Copyright 2008-2009 ..." (each with the
           BSD-style licence lines above).
 
 The V8 LICENSE file gives these terms for V8's own code:
