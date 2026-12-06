@@ -204,9 +204,11 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   new context, a file that `require` loads again after its `require.cache` entry is deleted)
   compiles at most twice; a changed text compiles again. The import() policy and every realm value are
   not in the key or the value: the cache holds Rust data only and pins no realm. A key's first
-  compile keeps only its hash (at most 4096, then the set is cleared), so a program that
+  compile keeps only its hash (at most 16384, then the set is cleared), so a program that
   compiles each source once keeps no unit; from the second compile on the unit is kept. Bounds:
-  1024 entries and 32 MiB (an estimate of the text and the unit's vectors); a unit above 8 MiB
-  is not kept; the entry used longest ago goes first. An error is not kept. A hit still copies
-  the unit, as the VM takes each unit by value (route VM-UNIT-SHARE, ep9_vm).
+  4096 entries and 64 MiB (an estimate of the text and the unit's vectors: about 4 MB of
+  source); a unit above 16 MiB is not kept; the entry used longest ago goes first. A bigger
+  graph that each realm loads in the same order gets few hits (route RT-UNIT-CACHE-SCAN). An
+  error is not kept. A hit still copies the unit, as the VM takes each unit by value (route
+  VM-UNIT-SHARE, ep9_vm).
 - Not built: cached data, `measureMemory`, the `vm.Module` classes.

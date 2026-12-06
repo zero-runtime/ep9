@@ -17,8 +17,16 @@
 //!
 //! The second-sight rule: a program that compiles each source once (the usual case) keeps no
 //! unit, so it pays no memory for the cache (M, Mac, before this rule: 1000 unique 9.6 KB
-//! scripts kept about 40 MB more RSS at the 32 MiB bound). A source that repeats (a module that
+//! scripts kept about 40 MB more RSS at a 32 MiB bound). A source that repeats (a module that
 //! each realm loads, a vm script run in each new context) compiles twice, then hits.
+//!
+//! The bounds fit the R32 case, a module graph that each new realm loads again: the estimate is
+//! about 17 bytes per byte of text (M: 19936 for the 1200 bytes of the estimate test), so a
+//! 9.6 KB script is about 160 KB, 64 MiB keeps a graph of about 4 MB of source, and 4096
+//! entries a graph of 4096 modules (D). A graph bigger than that, loaded in the same order in
+//! each realm, gets few hits: the entry used longest ago is the one the next realm needs first
+//! (G; route RT-UNIT-CACHE-SCAN). The VM keeps each unit it loads anyway (RT-UNIT-FREE), so in
+//! that case the cache adds at most its bound to memory.
 //!
 //! The key holds the whole text, so a changed file gives a miss. The map is by a hash of the key
 //! (a `RandomState` per cache); an entry is used only when its stored key is equal to the one
@@ -45,17 +53,18 @@ use ep9_bytecode::{Constant, UnitString, VerifiedUnit};
 use super::Loader;
 
 /// The most entries of a cache.
-pub(crate) const MAX_ENTRIES: usize = 1024;
+pub(crate) const MAX_ENTRIES: usize = 4096;
 
-/// The most bytes (estimated) of a cache: 32 MiB.
-pub(crate) const MAX_BYTES: usize = 32 << 20;
+/// The most bytes (estimated) of a cache: 64 MiB.
+pub(crate) const MAX_BYTES: usize = 64 << 20;
 
 /// The biggest entry that a cache keeps: a quarter of [`MAX_BYTES`], so one big unit does not
 /// push out all the others.
 pub(crate) const MAX_UNIT_BYTES: usize = MAX_BYTES / 4;
 
-/// The most key hashes of the second-sight set (8 bytes each, cleared when full).
-pub(crate) const MAX_SEEN: usize = 4096;
+/// The most key hashes of the second-sight set (8 bytes each, cleared when full): 4 times
+/// [`MAX_ENTRIES`], so a graph that fills the cache gets its second sight.
+pub(crate) const MAX_SEEN: usize = 4 * MAX_ENTRIES;
 
 /// How a unit was compiled (part of the key: the same text compiles to another unit in another
 /// kind).
