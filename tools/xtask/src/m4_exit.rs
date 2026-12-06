@@ -1004,10 +1004,11 @@ fn sha256_hex(data: &[u8]) -> String {
         msg.push(0);
     }
     msg.extend_from_slice(&(data.len() as u64).wrapping_mul(8).to_be_bytes());
-    for block in msg.chunks_exact(64) {
+    // The padding makes the length a multiple of 64: no rest.
+    for block in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (wi, b) in w.iter_mut().zip(block.chunks_exact(4)) {
-            *wi = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        for (wi, b) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+            *wi = u32::from_be_bytes(*b);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -2115,7 +2116,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("ep9-m4-exit-{}-p.md", std::process::id()));
         std::fs::write(&out, table("not tripped")).unwrap();
         let c = read7(out.display().to_string());
-        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(out);
         assert_eq!(c.status, Status::Open, "{}", c.evidence);
         assert!(
             c.evidence.contains("it is not a file in the tree root"),
