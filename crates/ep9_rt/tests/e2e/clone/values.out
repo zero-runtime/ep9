@@ -1,0 +1,32 @@
+primitives -> true,true,true,true,true,true,true,true,true,true,true,true
+-0 -> true
+strings -> true,true,true,true
+bigints -> true,true,true,true,true,true,true,true
+wrappers -> object:[object Number]:5 object:[object String]:ab object:[object Boolean]:true object:[object Boolean]:false object:[object BigInt]:3 object:[object Number]:0 x=undefined -0=true
+date -> 1970-01-01T00:00:00.000Z true x=undefined true
+dates -> 8640000000000000,-8640000000000000,NaN
+regexp -> a\/b[/]c\n dgimsuy true
+regexp v -> [\p{L}--[a-z]] v truefalse
+regexp from string -> /(?:)/ /a\/b\n/ /\//
+map -> 1="a" k={"v":2} 0="z" true true
+set -> 1,a,2,0 true
+map identity -> true true
+map changed by a getter -> 1,2
+object -> {"0":"zero","2":"two","a":1,"b":{"c":[1,2]}} 0,2,a,b
+null proto -> true
+class instance -> Object 1 undefined
+frozen -> false
+index keys -> 1,2147483648,4294967294,4294967295,01
+cycle -> true true
+shared refs -> true true
+array cycle -> true
+arrays -> 0: 2:0.1 2:0.1 3:0.1.2 2:1 1:0
+sparse -> 6,5:k
+frozen array -> [1,2],false
+array getter -> [1,"g",3]
+getter deletes -> {"a":1,"c":3}
+getter adds -> {"a":1,"b":2}
+getter hides -> {"a":1,"b":2}
+array shrinks -> [9,null,null]
+math -> {}
+deep 60 -> 60

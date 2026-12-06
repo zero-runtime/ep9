@@ -1,0 +1,17 @@
+global -> function,DOMException,0,function/undefined/true/false/true,false
+chain -> true,true
+instance -> AbortError,m,20,true,true,AbortError: m,[object DOMException],,stack
+defaults -> Error,"",0
+options -> TimeoutError,23,7,false
+disused -> 0,0,0,8,25,0
+constants -> 1,25,20,number/undefined/false/true/false,number/undefined/false/true/false,25
+proto -> undefined/function//true/true,undefined/function//true/true,string/undefined/false/false/true,name:message:code:INDEX_SIZE_ERR
+no new -> throws TypeError undefined Class constructor DOMException cannot be invoked without 'new'
+bad this -> throws TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+bad this code -> throws TypeError ERR_INVALID_THIS Value of "this" must be of DOMException
+subclass -> AbortError,20,true,1
+clone -> true,DataCloneError,msg,25,true,true
+clone cause -> 1,,AbortError
+clone identity -> true true
+clone subclass -> DOMException AbortError
+replaced global -> DataCloneError,true

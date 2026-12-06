@@ -1,0 +1,726 @@
+//! The deserializer: bytes of the V8 wire format (versions 13 to 15) to a new value in the
+//! current realm. The steps follow V8's `ValueDeserializer` (`src/objects/value-serializer.cc`,
+//! BSD-3-Clause: THIRD-PARTY-LICENSE, "V8"): the ids (given when an object starts, the error and
+//! the host object are named after their parts), the checks of each tag, a view after a buffer.
+//!
+//! Bad bytes (cut short, an unknown tag, a count that does not match, an id never given, a key
+//! that is there twice) give the Error "Unable to deserialize cloned data."; a missing or newer
+//! version gives V8's version error. Nothing here panics on any input.
+
+use ep9_vm::{
+    Cx, ErrorKind, IntrinsicId, JsObject, JsResult, JsString, Local, ObjectClass, SharedBlockRef,
+    Throw,
+};
+
+use super::write::{DATA_VIEW_TAG, ELEMENT_SIZES, VIEW_TAGS};
+use super::{BAD_DATA, BAD_VERSION, HOST_DOMEXCEPTION, MAX_DEPTH, MIN_VERSION, VERSION};
+
+/// Reads one value from `bytes` (with the header). `sabs`: the blocks that the `u` tag names;
+/// `moved`: a JS array of the transferred ArrayBuffers that the `t` tag names.
+pub(crate) fn read<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    bytes: &[u8],
+    sabs: &[SharedBlockRef],
+    moved: Option<Local<'s, JsObject>>,
+) -> JsResult<Local<'s>> {
+    let ids = cx.new_collection(Local::null(), ObjectClass::Map);
+    let mut r = Reader {
+        k,
+        data: bytes,
+        pos: 0,
+        version: 0,
+        ids,
+        next_id: 0,
+        sabs,
+        moved,
+        depth: 0,
+    };
+    r.header(cx)?;
+    r.object(cx)
+}
+
+/// One deserialization. Lives on the native stack.
+struct Reader<'s, 'b> {
+    k: Local<'s, JsObject>,
+    data: &'b [u8],
+    pos: usize,
+    version: u32,
+    /// Map: id (a Number) -> object.
+    ids: Local<'s, JsObject>,
+    next_id: u32,
+    sabs: &'b [SharedBlockRef],
+    moved: Option<Local<'s, JsObject>>,
+    depth: u32,
+}
+
+impl<'s, 'b> Reader<'s, 'b> {
+    fn bad(&mut self, cx: &mut Cx<'s>) -> Throw {
+        cx.throw_error(ErrorKind::Error, BAD_DATA)
+    }
+
+    // ---- bytes -----------------------------------------------------------------------------
+
+    fn byte(&mut self, cx: &mut Cx<'s>) -> JsResult<u8> {
+        match self.data.get(self.pos) {
+            Some(&b) => {
+                self.pos += 1;
+                Ok(b)
+            }
+            None => Err(self.bad(cx)),
+        }
+    }
+
+    /// `ReadVarint<uint32_t>`: base-128, least significant first; bits past 32 are dropped
+    /// (V8 stops after 5 bytes plus one).
+    fn varint(&mut self, cx: &mut Cx<'s>) -> JsResult<u32> {
+        match self.varint_opt() {
+            Some(v) => Ok(v),
+            None => Err(self.bad(cx)),
+        }
+    }
+
+    fn varint_opt(&mut self) -> Option<u32> {
+        let mut value: u32 = 0;
+        let mut shift = 0u32;
+        loop {
+            let b = *self.data.get(self.pos)?;
+            self.pos += 1;
+            if shift < 32 {
+                value |= u32::from(b & 0x7F) << shift;
+                shift += 7;
+            } else {
+                return Some(value);
+            }
+            if b & 0x80 == 0 {
+                return Some(value);
+            }
+        }
+    }
+
+    fn zigzag(&mut self, cx: &mut Cx<'s>) -> JsResult<i32> {
+        let u = self.varint(cx)?;
+        Ok(((u >> 1) as i32) ^ -((u & 1) as i32))
+    }
+
+    fn raw(&mut self, cx: &mut Cx<'s>, len: usize) -> JsResult<&'b [u8]> {
+        let end = self.pos.checked_add(len);
+        match end.and_then(|e| self.data.get(self.pos..e)) {
+            Some(s) => {
+                self.pos += len;
+                Ok(s)
+            }
+            None => Err(self.bad(cx)),
+        }
+    }
+
+    fn double(&mut self, cx: &mut Cx<'s>) -> JsResult<f64> {
+        let b = self.raw(cx, 8)?;
+        let mut a = [0u8; 8];
+        a.copy_from_slice(b);
+        Ok(f64::from_le_bytes(a))
+    }
+
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.pos)
+    }
+
+    /// `ReadTag`: the next tag, past `\0` pads.
+    fn tag(&mut self, cx: &mut Cx<'s>) -> JsResult<u8> {
+        loop {
+            let t = self.byte(cx)?;
+            if t != 0 {
+                return Ok(t);
+            }
+        }
+    }
+
+    /// `PeekTag`: the next tag past pads, not taken.
+    fn peek(&self) -> Option<u8> {
+        self.data
+            .get(self.pos..)
+            .and_then(|rest| rest.iter().copied().find(|&b| b != 0))
+    }
+
+    /// `ReadHeader`: `FF` and the version; a version off 13..=15 is an error.
+    fn header(&mut self, cx: &mut Cx<'s>) -> JsResult<()> {
+        if self.data.first() == Some(&0xFF) {
+            self.pos = 1;
+            if let Some(v) = self.varint_opt() {
+                self.version = v;
+                if (MIN_VERSION..=VERSION).contains(&v) {
+                    return Ok(());
+                }
+            }
+        }
+        Err(cx.throw_error(ErrorKind::Error, BAD_VERSION))
+    }
+
+    // ---- ids ---------------------------------------------------------------------------------
+
+    fn new_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        id
+    }
+
+    fn add(&mut self, cx: &mut Cx<'s>, id: u32, o: Local<'s>) -> JsResult<()> {
+        cx.collection_set(self.ids, ObjectClass::Map, Local::number(f64::from(id)), o)
+    }
+
+    // ---- values ------------------------------------------------------------------------------
+
+    /// `ReadObject`: a value, then a view on it when it is a buffer and `V` follows.
+    fn object(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        cx.check_native_stack()?;
+        if self.depth >= MAX_DEPTH {
+            return Err(cx.throw_range_error("Maximum call stack size exceeded"));
+        }
+        cx.poll_interrupt()?;
+        self.depth += 1;
+        let r = self.object_inner(cx);
+        self.depth -= 1;
+        let v = r?;
+        if let Some(b) = v.as_object()
+            && (cx.is_array_buffer(b) || cx.is_shared_array_buffer(b))
+            && self.peek() == Some(b'V')
+        {
+            self.tag(cx)?;
+            return self.view(cx, b);
+        }
+        Ok(v)
+    }
+
+    fn object_inner(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        let t = self.tag(cx)?;
+        Ok(match t {
+            // kVerifyObjectCount: the count is not used.
+            b'?' => {
+                self.varint(cx)?;
+                return self.object(cx);
+            }
+            b'_' => Local::undefined(),
+            b'0' => Local::null(),
+            b'T' => Local::boolean(true),
+            b'F' => Local::boolean(false),
+            b'I' => Local::number(f64::from(self.zigzag(cx)?)),
+            b'U' => Local::number(f64::from(self.varint(cx)?)),
+            b'N' => Local::number(self.double(cx)?),
+            b'Z' => self.bigint(cx)?,
+            b'S' => {
+                let len = self.varint(cx)? as usize;
+                let text = String::from_utf8_lossy(self.raw(cx, len)?).into_owned();
+                cx.new_string(&text)?.into()
+            }
+            b'"' => self.one_byte(cx)?.into(),
+            b'c' => self.two_byte(cx)?.into(),
+            b'^' => {
+                let id = self.varint(cx)?;
+                match cx.collection_get(self.ids, ObjectClass::Map, Local::number(f64::from(id)))? {
+                    Some(o) => o,
+                    None => return Err(self.bad(cx)),
+                }
+            }
+            b'o' => self.js_object(cx)?,
+            b'a' => self.sparse_array(cx)?,
+            b'A' => self.dense_array(cx)?,
+            b'D' => self.date(cx)?,
+            b'y' | b'x' | b'n' | b'z' | b's' => self.wrapper(cx, t)?,
+            b'R' => self.regexp(cx)?,
+            b';' => self.collection(cx, ObjectClass::Map)?,
+            b'\'' => self.collection(cx, ObjectClass::Set)?,
+            b'B' => self.array_buffer(cx, false)?,
+            b'~' => self.array_buffer(cx, true)?,
+            b't' => self.transferred(cx)?,
+            b'u' => self.shared(cx)?,
+            b'r' => self.error(cx)?,
+            b'\\' => self.host(cx)?,
+            _ => return Err(self.bad(cx)),
+        })
+    }
+
+    fn one_byte(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s, JsString>> {
+        let len = self.varint(cx)? as usize;
+        let units: Vec<u16> = self
+            .raw(cx, len)?
+            .iter()
+            .map(|&b| u16::from(b))
+            .collect::<Vec<u16>>();
+        cx.new_string_utf16(&units)
+    }
+
+    fn two_byte(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s, JsString>> {
+        let len = self.varint(cx)? as usize;
+        if !len.is_multiple_of(2) {
+            return Err(self.bad(cx));
+        }
+        let units: Vec<u16> = self
+            .raw(cx, len)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect::<Vec<u16>>();
+        cx.new_string_utf16(&units)
+    }
+
+    /// `ReadString`: a value that must be a string.
+    fn string(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s, JsString>> {
+        let v = self.object(cx)?;
+        match v.as_string() {
+            Some(s) => Ok(s),
+            None => Err(self.bad(cx)),
+        }
+    }
+
+    /// `ReadBigInt`: the bitfield (sign | byte length << 1), then the digits.
+    fn bigint(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        let bitfield = self.varint(cx)?;
+        let negative = bitfield & 1 == 1;
+        let len = ((bitfield >> 1) & ((1 << 30) - 1)) as usize;
+        let bytes = self.raw(cx, len)?;
+        let mut digits: Vec<u64> = bytes
+            .chunks(8)
+            .map(|c| {
+                let mut a = [0u8; 8];
+                for (d, s) in a.iter_mut().zip(c) {
+                    *d = *s;
+                }
+                u64::from_le_bytes(a)
+            })
+            .collect::<Vec<u64>>();
+        while digits.last() == Some(&0) {
+            digits.pop();
+        }
+        if digits.is_empty() {
+            return cx.bigint_from_i128(0);
+        }
+        if let [d] = digits.as_slice() {
+            let m = i128::from(*d);
+            return cx.bigint_from_i128(if negative { -m } else { m });
+        }
+        if !negative {
+            let s = cx.new_string(&hex_of(&digits))?;
+            return cx.to_bigint(s);
+        }
+        // -m: the two's complement of m in one more digit, read as a signed integer of that
+        // width (StringToBigInt takes no sign before 0x).
+        digits.push(0);
+        let mut carry = true;
+        for d in digits.iter_mut() {
+            let (v, c) = (!*d).overflowing_add(u64::from(carry));
+            *d = v;
+            carry = c;
+        }
+        let bits = digits.len() as u64 * 64;
+        let s = cx.new_string(&hex_of(&digits))?;
+        let x = cx.to_bigint(s)?;
+        cx.bigint_as_int_n(bits, x)
+    }
+
+    /// `ReadJSObject`.
+    fn js_object(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        let id = self.new_id();
+        let o = cx.new_object();
+        self.add(cx, id, o.into())?;
+        let n = self.properties(cx, o, b'{')?;
+        let expected = self.varint(cx)?;
+        if n != expected {
+            return Err(self.bad(cx));
+        }
+        Ok(o.into())
+    }
+
+    /// `ReadJSObjectProperties`: key, value pairs up to `end`. A key is a string or a Number; a
+    /// key that is an own property already is an error.
+    fn properties(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>, end: u8) -> JsResult<u32> {
+        let mut n: u32 = 0;
+        loop {
+            match self.peek() {
+                None => return Err(self.bad(cx)),
+                Some(t) if t == end => {
+                    self.tag(cx)?;
+                    return Ok(n);
+                }
+                Some(_) => {}
+            }
+            let key = self.object(cx)?;
+            if !key.is_string() && !key.is_number() {
+                return Err(self.bad(cx));
+            }
+            let key = cx.to_property_key(key)?;
+            let value = self.object(cx)?;
+            if cx.has_own_property(o, key)? {
+                return Err(self.bad(cx));
+            }
+            if !cx.create_data_property(o, key, value)? {
+                return Err(self.bad(cx));
+            }
+            n = n.wrapping_add(1);
+        }
+    }
+
+    fn new_array(&mut self, cx: &mut Cx<'s>, length: u32) -> JsResult<Local<'s, JsObject>> {
+        let a = cx.new_array();
+        cx.set(a, "length", Local::number(f64::from(length)), true)?;
+        Ok(a.into())
+    }
+
+    /// `ReadSparseJSArray`.
+    fn sparse_array(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        let length = self.varint(cx)?;
+        let id = self.new_id();
+        let a = self.new_array(cx, length)?;
+        self.add(cx, id, a.into())?;
+        let n = self.properties(cx, a, b'@')?;
+        let expected_n = self.varint(cx)?;
+        let expected_length = self.varint(cx)?;
+        if n != expected_n || length != expected_length {
+            return Err(self.bad(cx));
+        }
+        Ok(a.into())
+    }
+
+    /// `ReadDenseJSArray`: `length` elements (`-` a hole), then the other properties.
+    fn dense_array(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        let length = self.varint(cx)?;
+        // As V8: no array longer than the bytes left.
+        if length as usize > self.remaining() {
+            return Err(self.bad(cx));
+        }
+        let id = self.new_id();
+        let a = self.new_array(cx, length)?;
+        self.add(cx, id, a.into())?;
+        for i in 0..length {
+            if self.peek() == Some(b'-') {
+                self.tag(cx)?;
+                continue;
+            }
+            let e = self.object(cx)?;
+            cx.create_data_property_index_or_throw(a, u64::from(i), e)?;
+        }
+        let n = self.properties(cx, a, b'$')?;
+        let expected_n = self.varint(cx)?;
+        let expected_length = self.varint(cx)?;
+        if n != expected_n || length != expected_length {
+            return Err(self.bad(cx));
+        }
+        Ok(a.into())
+    }
+
+    /// `ReadJSDate`: the time value, TimeClip'd.
+    fn date(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        let t = self.double(cx)?;
+        let id = self.new_id();
+        let t = if t.is_finite() && t.abs() <= 8.64e15 {
+            t.trunc() + 0.0
+        } else {
+            f64::NAN
+        };
+        let proto = cx.intrinsic(IntrinsicId::DatePrototype);
+        let d = cx.new_object_with_slots(proto, ObjectClass::Date, 1);
+        cx.set_slot(d, ObjectClass::Date, 0, Local::number(t))?;
+        self.add(cx, id, d.into())?;
+        Ok(d.into())
+    }
+
+    /// `ReadJSPrimitiveWrapper`.
+    fn wrapper(&mut self, cx: &mut Cx<'s>, t: u8) -> JsResult<Local<'s>> {
+        let id = self.new_id();
+        let (proto, v) = match t {
+            b'y' => (IntrinsicId::BooleanPrototype, Local::boolean(true)),
+            b'x' => (IntrinsicId::BooleanPrototype, Local::boolean(false)),
+            b'n' => (
+                IntrinsicId::NumberPrototype,
+                Local::number(self.double(cx)?),
+            ),
+            b'z' => (IntrinsicId::BigIntPrototype, self.bigint(cx)?),
+            _ => (IntrinsicId::StringPrototype, self.string(cx)?.into()),
+        };
+        let proto = cx.intrinsic(proto);
+        let w = cx.new_wrapper(proto, v)?;
+        self.add(cx, id, w.into())?;
+        Ok(w.into())
+    }
+
+    /// `ReadJSRegExp`: the source and the flag bits (only the 8 that V8 takes without its
+    /// experimental engine: no `l`); a source that does not compile throws its SyntaxError.
+    fn regexp(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        let id = self.new_id();
+        let source = self.string(cx)?;
+        let bits = self.varint(cx)?;
+        if bits & !0x1BF != 0 {
+            return Err(self.bad(cx));
+        }
+        let mut flags = String::new();
+        for (bit, c) in [
+            (128, 'd'),
+            (1, 'g'),
+            (2, 'i'),
+            (4, 'm'),
+            (32, 's'),
+            (16, 'u'),
+            (256, 'v'),
+            (8, 'y'),
+        ] {
+            if bits & bit != 0 {
+                flags.push(c);
+            }
+        }
+        let flags = cx.new_string(&flags)?;
+        let proto = cx.intrinsic(IntrinsicId::RegExpPrototype);
+        let r = cx.regexp_create(proto, source, flags)?;
+        self.add(cx, id, r.into())?;
+        Ok(r.into())
+    }
+
+    /// `ReadJSMap` and `ReadJSSet`: entries up to the end tag (a key -0 becomes +0, as
+    /// `Map.prototype.set`), then the count of values.
+    fn collection(&mut self, cx: &mut Cx<'s>, class: ObjectClass) -> JsResult<Local<'s>> {
+        let map = class == ObjectClass::Map;
+        let id = self.new_id();
+        let proto = cx.intrinsic(if map {
+            IntrinsicId::MapPrototype
+        } else {
+            IntrinsicId::SetPrototype
+        });
+        let c = cx.new_collection(proto, class);
+        self.add(cx, id, c.into())?;
+        let end = if map { b':' } else { b',' };
+        let mut n: u32 = 0;
+        loop {
+            match self.peek() {
+                None => return Err(self.bad(cx)),
+                Some(t) if t == end => {
+                    self.tag(cx)?;
+                    break;
+                }
+                Some(_) => {}
+            }
+            let mut key = self.object(cx)?;
+            if key.as_number() == Some(0.0) {
+                key = Local::number(0.0);
+            }
+            let value = if map { self.object(cx)? } else { key };
+            cx.collection_set(c, class, key, value)?;
+            n = n.wrapping_add(if map { 2 } else { 1 });
+        }
+        let expected = self.varint(cx)?;
+        if n != expected {
+            return Err(self.bad(cx));
+        }
+        Ok(c.into())
+    }
+
+    /// `ReadJSArrayBuffer` (not shared): the byte length (and the maximum), then the bytes.
+    fn array_buffer(&mut self, cx: &mut Cx<'s>, resizable: bool) -> JsResult<Local<'s>> {
+        let id = self.new_id();
+        let len = self.varint(cx)?;
+        let max = if resizable {
+            let m = self.varint(cx)?;
+            if len > m {
+                return Err(self.bad(cx));
+            }
+            Some(u64::from(m))
+        } else {
+            None
+        };
+        let bytes = self.raw(cx, len as usize)?;
+        let proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
+        let b = cx.allocate_array_buffer(proto, u64::from(len), max)?;
+        write_bytes(cx, b, bytes)?;
+        self.add(cx, id, b.into())?;
+        Ok(b.into())
+    }
+
+    /// `ReadTransferredJSArrayBuffer`: the buffer at an index of the transfer list.
+    fn transferred(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        let id = self.new_id();
+        let i = self.varint(cx)?;
+        let Some(moved) = self.moved else {
+            return Err(self.bad(cx));
+        };
+        if u64::from(i) >= super::array_len(cx, moved)? {
+            return Err(self.bad(cx));
+        }
+        let b = cx.get_index(moved, u64::from(i))?;
+        if !cx.is_array_buffer(b) {
+            return Err(self.bad(cx));
+        }
+        self.add(cx, id, b)?;
+        Ok(b)
+    }
+
+    /// The `u` tag: a new SharedArrayBuffer of this isolate on a block of the message.
+    fn shared(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        let id = self.new_id();
+        let i = self.varint(cx)?;
+        let Some(block) = self.sabs.get(i as usize) else {
+            return Err(self.bad(cx));
+        };
+        let proto = cx.intrinsic(IntrinsicId::SharedArrayBufferPrototype);
+        let b = cx.new_shared_array_buffer_on_block(proto, block)?;
+        self.add(cx, id, b.into())?;
+        Ok(b.into())
+    }
+
+    /// `ReadJSArrayBufferView` on `buffer`: the view tag, offset, length and (from version 14)
+    /// the flags, each checked as V8 does.
+    fn view(&mut self, cx: &mut Cx<'s>, buffer: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+        let buffer_len = cx.array_buffer_byte_length(buffer)?;
+        let tag = self.varint(cx)? as u8;
+        let offset = u64::from(self.varint(cx)?);
+        let length = u64::from(self.varint(cx)?);
+        if offset > buffer_len || length > buffer_len - offset {
+            return Err(self.bad(cx));
+        }
+        let flags = if self.version >= 14 {
+            self.varint(cx)?
+        } else {
+            0
+        };
+        let id = self.new_id();
+        let tracking = flags & 1 == 1;
+        let on_rab = flags & 2 == 2;
+        let shared = cx.is_shared_array_buffer(buffer);
+        let resizable = cx.array_buffer_max_byte_length(buffer)?.is_some();
+        // V8's ValidateJSArrayBufferViewFlags.
+        if (tracking || on_rab) && (!resizable || (on_rab && shared)) {
+            return Err(self.bad(cx));
+        }
+        if resizable && !shared && !on_rab {
+            return Err(self.bad(cx));
+        }
+        let v = if tag == DATA_VIEW_TAG {
+            let proto = cx.intrinsic(IntrinsicId::DataViewPrototype);
+            cx.new_data_view(proto, buffer, offset, (!tracking).then_some(length))?
+        } else {
+            let Some(row) = VIEW_TAGS.iter().position(|&t| t == tag) else {
+                return Err(self.bad(cx));
+            };
+            let size = ELEMENT_SIZES.get(row).copied().unwrap_or(1);
+            if offset % size != 0 || length % size != 0 {
+                return Err(self.bad(cx));
+            }
+            let proto = cx.intrinsic(typed_array_proto(row));
+            let n = (!tracking).then_some(length / size);
+            cx.new_typed_array(proto, row as u8, buffer, offset, n)?
+        };
+        self.add(cx, id, v.into())?;
+        Ok(v.into())
+    }
+
+    /// `ReadJSError`, in V8's fixed order: the kind (else Error), `m` the message, `s` the
+    /// stack, then the error is made (and gets its id, so the cause can name it), `c` the
+    /// cause, `.` the end. The error: the kind's prototype, an own message, the stack (the
+    /// string read or undefined) and the cause, both {w, !e, c}.
+    fn error(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        let id = self.new_id();
+        let mut tag = self.varint(cx)? as u8;
+        let kind = match tag {
+            b'E' => Some(IntrinsicId::EvalErrorPrototype),
+            b'R' => Some(IntrinsicId::RangeErrorPrototype),
+            b'F' => Some(IntrinsicId::ReferenceErrorPrototype),
+            b'S' => Some(IntrinsicId::SyntaxErrorPrototype),
+            b'T' => Some(IntrinsicId::TypeErrorPrototype),
+            b'U' => Some(IntrinsicId::UriErrorPrototype),
+            _ => None,
+        };
+        if kind.is_some() {
+            tag = self.varint(cx)? as u8;
+        }
+        let mut message: Option<Local<'s, JsString>> = None;
+        if tag == b'm' {
+            message = Some(self.string(cx)?);
+            tag = self.varint(cx)? as u8;
+        }
+        let mut stack = Local::undefined();
+        if tag == b's' {
+            stack = self.string(cx)?.into();
+            tag = self.varint(cx)? as u8;
+        }
+        let proto = cx.intrinsic(kind.unwrap_or(IntrinsicId::ErrorPrototype));
+        let e = cx.new_error_object(proto, message);
+        let attrs = |v| ep9_vm::PropertyDescriptor::data(v, true, false, true);
+        cx.define_property_or_throw(e, "stack", attrs(stack))?;
+        self.add(cx, id, e.into())?;
+        if tag == b'c' {
+            let c = self.object(cx)?;
+            cx.define_property_or_throw(e, "cause", attrs(c))?;
+            tag = self.varint(cx)? as u8;
+        }
+        if tag != b'.' {
+            return Err(self.bad(cx));
+        }
+        Ok(e.into())
+    }
+
+    /// `ReadHostObject`: ep9's kinds; 1 is a DOMException (name, message, stack).
+    fn host(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+        let id = self.new_id();
+        let kind = self.varint(cx)?;
+        if kind != HOST_DOMEXCEPTION {
+            return Err(self.bad(cx));
+        }
+        let name = self.string(cx)?;
+        let message = self.string(cx)?;
+        let stack = self.object(cx)?;
+        if !stack.is_string() && !stack.is_undefined() {
+            return Err(self.bad(cx));
+        }
+        let revive = super::dom_fn(cx, self.k, "revive")?;
+        let e = cx.call(
+            revive,
+            Local::undefined(),
+            &[name.into(), message.into(), stack],
+        )?;
+        self.add(cx, id, e)?;
+        Ok(e)
+    }
+}
+
+/// The hex text `0x...` of the digits (least significant first).
+fn hex_of(digits: &[u64]) -> String {
+    let mut s = String::from("0x");
+    for d in digits.iter().rev() {
+        s.push_str(&format!("{d:016x}"));
+    }
+    s
+}
+
+/// The prototype of the TypedArray kind of a Table 71 row.
+fn typed_array_proto(row: usize) -> IntrinsicId {
+    match row {
+        0 => IntrinsicId::Int8ArrayPrototype,
+        1 => IntrinsicId::Uint8ArrayPrototype,
+        2 => IntrinsicId::Uint8ClampedArrayPrototype,
+        3 => IntrinsicId::Int16ArrayPrototype,
+        4 => IntrinsicId::Uint16ArrayPrototype,
+        5 => IntrinsicId::Int32ArrayPrototype,
+        6 => IntrinsicId::Uint32ArrayPrototype,
+        7 => IntrinsicId::BigInt64ArrayPrototype,
+        8 => IntrinsicId::BigUint64ArrayPrototype,
+        9 => IntrinsicId::Float16ArrayPrototype,
+        10 => IntrinsicId::Float32ArrayPrototype,
+        _ => IntrinsicId::Float64ArrayPrototype,
+    }
+}
+
+/// Writes `bytes` into the ArrayBuffer `b` from index 0, 4 at a time (no bulk write in the
+/// public API: HH-10).
+fn write_bytes<'s>(cx: &mut Cx<'s>, b: Local<'s, JsObject>, bytes: &[u8]) -> JsResult<()> {
+    const UINT8: u8 = 1;
+    const UINT32: u8 = 6;
+    let (words, rest) = bytes.as_chunks::<4>();
+    let mut i: u64 = 0;
+    for w in words {
+        let v = Local::number(f64::from(u32::from_le_bytes(*w)));
+        cx.set_value_in_buffer(b, i, UINT32, v, true)?;
+        i += 4;
+    }
+    for &x in rest {
+        cx.set_value_in_buffer(b, i, UINT8, Local::number(f64::from(x)), true)?;
+        i += 1;
+    }
+    Ok(())
+}

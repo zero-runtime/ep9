@@ -1,0 +1,806 @@
+//! The serializer: a value to the bytes of the V8 wire format, version 15. The steps follow
+//! V8's `ValueSerializer` (`src/objects/value-serializer.cc`, BSD-3-Clause:
+//! THIRD-PARTY-LICENSE, "V8"): the order of the reads (so getters run in V8's order), the ids,
+//! the tags and their bytes. The host form of a DOMException is ep9's own.
+//!
+//! ```text
+//!  value(v)   primitive ─► its tag
+//!             object ─► a view not seen yet: its buffer first
+//!                    ─► seen ─► `^` id   else id = next_id++ (before the checks, as V8)
+//!                    ─► callable / Proxy / the global ─► DataCloneError
+//!                    ─► by kind: Date RegExp Map Set buffer view wrapper Error array object
+//! ```
+
+use ep9_vm::{
+    Cx, IntrinsicId, JsObject, JsResult, JsString, Local, ObjectClass, PrimitiveType,
+    SharedBlockRef, Throw,
+};
+
+use super::{
+    DETACHED, HOST_DOMEXCEPTION, MAX_DEPTH, VERSION, Wire, cannot_clone, data_clone_error, describe,
+};
+
+/// The view tag of each element type (a Table 71 row: Int8 .. Float64).
+pub(crate) const VIEW_TAGS: [u8; 12] = *b"bBCwWdDqQhfF";
+
+/// The element size of each element type (a Table 71 row).
+pub(crate) const ELEMENT_SIZES: [u64; 12] = [1, 1, 1, 2, 2, 4, 4, 8, 8, 2, 4, 8];
+
+/// The view tag of a DataView.
+pub(crate) const DATA_VIEW_TAG: u8 = b'?';
+
+/// One serialization. Lives on the native stack (its Locals stay visible to the GC).
+pub(crate) struct Writer<'s> {
+    k: Local<'s, JsObject>,
+    out: Vec<u8>,
+    /// Map: object -> id (a Number).
+    ids: Local<'s, JsObject>,
+    next_id: u32,
+    /// Map: transferred ArrayBuffer -> its index in the transfer list.
+    transfer: Option<Local<'s, JsObject>>,
+    sabs: Vec<SharedBlockRef>,
+    depth: u32,
+}
+
+impl<'s> Writer<'s> {
+    pub(crate) fn new(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> Writer<'s> {
+        let ids = cx.new_collection(Local::null(), ObjectClass::Map);
+        let out: Vec<u8> = Vec::new();
+        let sabs: Vec<SharedBlockRef> = Vec::new();
+        Writer {
+            k,
+            out,
+            ids,
+            next_id: 0,
+            transfer: None,
+            sabs,
+            depth: 0,
+        }
+    }
+
+    /// The transfer map (ArrayBuffer -> index) of node's transfer list.
+    pub(crate) fn set_transfer(&mut self, map: Local<'s, JsObject>) {
+        self.transfer = Some(map);
+    }
+
+    /// `FF 0F`: the version tag and the version.
+    pub(crate) fn header(&mut self) {
+        self.out.push(0xFF);
+        self.varint(u64::from(VERSION));
+    }
+
+    pub(crate) fn finish(self) -> Wire {
+        Wire {
+            bytes: self.out,
+            sabs: self.sabs,
+        }
+    }
+
+    // ---- bytes -----------------------------------------------------------------------------
+
+    fn varint(&mut self, mut n: u64) {
+        loop {
+            let b = (n & 0x7F) as u8;
+            n >>= 7;
+            if n == 0 {
+                self.out.push(b);
+                return;
+            }
+            self.out.push(b | 0x80);
+        }
+    }
+
+    fn zigzag(&mut self, n: i32) {
+        self.varint(u64::from(((n << 1) ^ (n >> 31)) as u32));
+    }
+
+    fn double(&mut self, d: f64) {
+        self.out.extend_from_slice(&d.to_le_bytes());
+    }
+
+    fn number(&mut self, n: f64) {
+        let i = n as i32;
+        if f64::from(i) == n && !(n == 0.0 && n.is_sign_negative()) {
+            self.out.push(b'I');
+            self.zigzag(i);
+        } else {
+            self.out.push(b'N');
+            self.double(n);
+        }
+    }
+
+    /// `WriteString`: one-byte (`"`) if every unit is below 0x100, else two-byte (`c`), after a
+    /// `\0` pad when the units would start at an odd offset.
+    fn string(&mut self, cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<()> {
+        let flat = cx.flatten(s)?;
+        let len = cx.string_len(flat);
+        let mut units: Vec<u16> = Vec::with_capacity(len);
+        cx.push_code_units(flat, 0, len, &mut units);
+        self.units(&units);
+        Ok(())
+    }
+
+    fn units(&mut self, units: &[u16]) {
+        if units.iter().all(|&u| u < 0x100) {
+            self.out.push(b'"');
+            self.varint(units.len() as u64);
+            self.out.extend(units.iter().map(|&u| u as u8));
+            return;
+        }
+        let byte_len = units.len() as u64 * 2;
+        if (self.out.len() + 1 + varint_len(byte_len)) & 1 == 1 {
+            self.out.push(0);
+        }
+        self.out.push(b'c');
+        self.varint(byte_len);
+        for &u in units {
+            self.out.extend_from_slice(&u.to_le_bytes());
+        }
+    }
+
+    /// `WriteBigIntContents`: the bitfield (sign | byte length << 1), then the 64-bit digits,
+    /// least significant first.
+    fn bigint(&mut self, cx: &mut Cx<'s>, b: Local<'s>) -> JsResult<()> {
+        let hex = cx.bigint_to_string(b, 16)?;
+        let hex = cx.to_rust_string(hex)?;
+        let (negative, hex) = match hex.strip_prefix('-') {
+            Some(h) => (true, h),
+            None => (false, hex.as_str()),
+        };
+        let mut digits: Vec<u64> = Vec::new();
+        if hex != "0" {
+            let mut end = hex.len();
+            while end > 0 {
+                let start = end.saturating_sub(16);
+                let d = hex
+                    .get(start..end)
+                    .and_then(|c| u64::from_str_radix(c, 16).ok())
+                    .unwrap_or(0);
+                digits.push(d);
+                end = start;
+            }
+        }
+        let bitfield = u64::from(negative) | ((digits.len() as u64 * 8) << 1);
+        self.varint(bitfield);
+        for d in digits {
+            self.out.extend_from_slice(&d.to_le_bytes());
+        }
+        Ok(())
+    }
+
+    // ---- values ----------------------------------------------------------------------------
+
+    /// `WriteObject`.
+    pub(crate) fn value(&mut self, cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<()> {
+        if v.is_undefined() {
+            self.out.push(b'_');
+        } else if v.is_null() {
+            self.out.push(b'0');
+        } else if let Some(b) = v.as_bool() {
+            self.out.push(if b { b'T' } else { b'F' });
+        } else if let Some(n) = v.as_number() {
+            self.number(n);
+        } else if let Some(s) = v.as_string() {
+            self.string(cx, s)?;
+        } else if cx.is_bigint(v) {
+            self.out.push(b'Z');
+            self.bigint(cx, v)?;
+        } else if let Some(o) = v.as_object() {
+            self.receiver(cx, o)?;
+        } else {
+            return Err(self.cannot_clone(cx, v));
+        }
+        Ok(())
+    }
+
+    fn cannot_clone(&mut self, cx: &mut Cx<'s>, v: Local<'s>) -> Throw {
+        match describe(cx, v) {
+            Ok(d) => data_clone_error(cx, self.k, &cannot_clone(&d)),
+            Err(t) => t,
+        }
+    }
+
+    fn id_of(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<Option<u32>> {
+        Ok(cx
+            .collection_get(self.ids, ObjectClass::Map, o)?
+            .and_then(|n| n.as_number())
+            .map(|n| n as u32))
+    }
+
+    /// `WriteJSReceiver` (with the view step of `WriteObject` before it).
+    fn receiver(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<()> {
+        let element = cx.typed_array_element(o);
+        let data_view = cx.is_data_view(o);
+        if (element.is_some() || data_view) && self.id_of(cx, o)?.is_none() {
+            // A view's buffer goes first, before the view gets its id.
+            let buffer = if element.is_some() {
+                cx.typed_array_buffer(o)?
+            } else {
+                cx.data_view_buffer(o)?
+            };
+            self.receiver(cx, buffer)?;
+        }
+        if let Some(id) = self.id_of(cx, o)? {
+            self.out.push(b'^');
+            self.varint(u64::from(id));
+            return Ok(());
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        cx.collection_set(self.ids, ObjectClass::Map, o, Local::number(f64::from(id)))?;
+        let global = cx.global();
+        if cx.is_callable(o) || cx.is_proxy(o) || o.is_same_bits(&global) {
+            return Err(self.cannot_clone(cx, o.into()));
+        }
+        cx.check_native_stack()?;
+        if self.depth >= MAX_DEPTH {
+            return Err(cx.throw_range_error("Maximum call stack size exceeded"));
+        }
+        cx.poll_interrupt()?;
+        self.depth += 1;
+        let r = self.receiver_body(cx, o, element, data_view);
+        self.depth -= 1;
+        r
+    }
+
+    fn receiver_body(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        element: Option<u8>,
+        data_view: bool,
+    ) -> JsResult<()> {
+        if cx.is_array_buffer(o) || cx.is_shared_array_buffer(o) {
+            return self.array_buffer(cx, o);
+        }
+        if let Some(e) = element {
+            return self.view(cx, o, Some(e));
+        }
+        if data_view {
+            return self.view(cx, o, None);
+        }
+        match cx.object_class(o) {
+            Some(ObjectClass::Date) => {
+                let t = cx.slot(o, ObjectClass::Date, 0)?;
+                self.out.push(b'D');
+                self.double(t.as_number().unwrap_or(f64::NAN));
+                return Ok(());
+            }
+            Some(ObjectClass::RegExp) => return self.regexp(cx, o),
+            Some(ObjectClass::Map) => return self.collection(cx, o, ObjectClass::Map),
+            Some(ObjectClass::Set) => return self.collection(cx, o, ObjectClass::Set),
+            // Every other kind with internal slots: WeakMap, Promise, iterators, Intl, ...
+            Some(_) => return Err(self.cannot_clone(cx, o.into())),
+            None => {}
+        }
+        if let Some(p) = cx.primitive_data(o) {
+            return self.wrapper(cx, p);
+        }
+        if self.is_symbol_wrapper(cx, o)? {
+            return Err(self.cannot_clone(cx, o.into()));
+        }
+        if cx.is_error(o) {
+            if let Some(data) = self.dom_exception_data(cx, o)? {
+                return self.dom_exception(cx, data);
+            }
+            return self.error(cx, o);
+        }
+        if cx.is_array(o) {
+            return self.array(cx, o);
+        }
+        self.out.push(b'o');
+        let n = self.properties(cx, o, false)?;
+        self.out.push(b'{');
+        self.varint(u64::from(n));
+        Ok(())
+    }
+
+    /// A Symbol wrapper (`Object(Symbol())`): `primitive_data` gives no Symbol, so the test is
+    /// its prototype, then thisSymbolValue. A Symbol wrapper whose prototype was changed is
+    /// not found (route W6-HOOKS: a wrapper read for symbols).
+    fn is_symbol_wrapper(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<bool> {
+        let proto = cx.get_prototype_of(o)?;
+        let symbol_proto = cx.intrinsic(IntrinsicId::SymbolPrototype);
+        if !proto.is_same_bits(&symbol_proto) {
+            return Ok(false);
+        }
+        match cx.this_primitive_value(o, PrimitiveType::Symbol) {
+            Ok(_) => Ok(true),
+            Err(t) => cx.catch_exception(t).map(|_| false),
+        }
+    }
+
+    /// `WriteJSPrimitiveWrapper`.
+    fn wrapper(&mut self, cx: &mut Cx<'s>, p: Local<'s>) -> JsResult<()> {
+        if let Some(b) = p.as_bool() {
+            self.out.push(if b { b'y' } else { b'x' });
+        } else if let Some(n) = p.as_number() {
+            self.out.push(b'n');
+            self.double(n);
+        } else if let Some(s) = p.as_string() {
+            self.out.push(b's');
+            self.string(cx, s)?;
+        } else {
+            self.out.push(b'z');
+            self.bigint(cx, p)?;
+        }
+        Ok(())
+    }
+
+    /// `WriteJSRegExp`: the source as V8 keeps it (escaped) and the flag bits.
+    fn regexp(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<()> {
+        let source = cx.slot(o, ObjectClass::RegExp, 0)?;
+        let flags = cx.slot(o, ObjectClass::RegExp, 1)?;
+        let mut units: Vec<u16> = Vec::new();
+        if let Some(s) = source.as_string() {
+            let flat = cx.flatten(s)?;
+            let len = cx.string_len(flat);
+            cx.push_code_units(flat, 0, len, &mut units);
+        }
+        let flags = match flags.as_string() {
+            Some(f) => cx.to_rust_string(f)?,
+            None => String::new(),
+        };
+        self.out.push(b'R');
+        self.units(&escape_source(&units));
+        self.varint(u64::from(flag_bits(&flags)));
+        Ok(())
+    }
+
+    /// `WriteJSMap` and `WriteJSSet`: the entries are copied first (a getter can change the
+    /// collection), then written.
+    fn collection(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        class: ObjectClass,
+    ) -> JsResult<()> {
+        let map = class == ObjectClass::Map;
+        let copy = cx.new_array();
+        let mut n: u64 = 0;
+        let mut c = cx.collection_cursor(o, class)?;
+        while let Some((key, value)) = cx.collection_next(&mut c) {
+            cx.create_data_property_index_or_throw(copy, n, key)?;
+            n += 1;
+            if map {
+                cx.create_data_property_index_or_throw(copy, n, value)?;
+                n += 1;
+            }
+        }
+        self.out.push(if map { b';' } else { b'\'' });
+        for i in 0..n {
+            let v = cx.get_index(copy, i)?;
+            self.value(cx, v)?;
+        }
+        self.out.push(if map { b':' } else { b',' });
+        self.varint(n);
+        Ok(())
+    }
+
+    /// `WriteJSArrayBuffer`.
+    fn array_buffer(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<()> {
+        if cx.is_shared_array_buffer(o) {
+            let block = cx.shared_array_buffer_block(o)?;
+            self.out.push(b'u');
+            self.varint(self.sabs.len() as u64);
+            self.sabs.push(block);
+            return Ok(());
+        }
+        if let Some(t) = self.transfer
+            && let Some(i) = cx.collection_get(t, ObjectClass::Map, o)?
+        {
+            self.out.push(b't');
+            self.varint(i.as_number().map_or(0, |n| n as u64));
+            return Ok(());
+        }
+        if cx.is_detached_buffer(o) {
+            return Err(data_clone_error(cx, self.k, DETACHED));
+        }
+        let len = cx.array_buffer_byte_length(o)?;
+        let max = cx.array_buffer_max_byte_length(o)?;
+        if len > u64::from(u32::MAX) || max.is_some_and(|m| m > u64::from(u32::MAX)) {
+            return Err(self.cannot_clone(cx, o.into()));
+        }
+        match max {
+            Some(m) => {
+                self.out.push(b'~');
+                self.varint(len);
+                self.varint(m);
+            }
+            None => {
+                self.out.push(b'B');
+                self.varint(len);
+            }
+        }
+        self.out.reserve(len as usize);
+        read_bytes(cx, o, len, &mut self.out)
+    }
+
+    /// `WriteJSArrayBufferView` (the buffer was written before): the view tag, the byte offset
+    /// and length, the flags (bit 0 length-tracking, bit 1 on a resizable ArrayBuffer).
+    fn view(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        element: Option<u8>,
+    ) -> JsResult<()> {
+        let (tag, buffer, offset, length, tracking) = match element {
+            Some(e) => {
+                let Some(n) = cx.typed_array_length(o)? else {
+                    return Err(self.cannot_clone(cx, o.into()));
+                };
+                let size = ELEMENT_SIZES.get(usize::from(e)).copied().unwrap_or(1);
+                let tag = VIEW_TAGS.get(usize::from(e)).copied().unwrap_or(b'B');
+                let buffer = cx.typed_array_buffer(o)?;
+                let offset = cx.typed_array_byte_offset(o)?;
+                let tracking = cx.typed_array_fixed_length(o)?.is_none();
+                (tag, buffer, offset, n * size, tracking)
+            }
+            None => {
+                let (Some(offset), Some(length)) =
+                    (cx.data_view_byte_offset(o)?, cx.data_view_byte_length(o)?)
+                else {
+                    return Err(self.cannot_clone(cx, o.into()));
+                };
+                let buffer = cx.data_view_buffer(o)?;
+                // Slot 2 is [[ByteLength]]: the int32 -1 for auto (length-tracking).
+                let raw = cx.slot(o, ObjectClass::DataView, 2)?;
+                let tracking = raw.as_number() == Some(-1.0);
+                (DATA_VIEW_TAG, buffer, offset, length, tracking)
+            }
+        };
+        let on_rab = !cx.is_shared_array_buffer(buffer)
+            && cx.array_buffer_max_byte_length(buffer)?.is_some();
+        self.out.push(b'V');
+        self.out.push(tag);
+        self.varint(offset);
+        // V8 writes its raw byte length field: 0 for a length-tracking view.
+        self.varint(if tracking { 0 } else { length });
+        self.varint(u64::from(tracking) | (u64::from(on_rab) << 1));
+        Ok(())
+    }
+
+    /// The data of a DOMException (the module's `dataOf`), or `None`. No DOMException exists
+    /// before the module is made, so the module is not made here.
+    fn dom_exception_data(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+    ) -> JsResult<Option<Local<'s, JsObject>>> {
+        if !super::dom_made(cx, self.k)? {
+            return Ok(None);
+        }
+        let data_of = super::dom_fn(cx, self.k, "dataOf")?;
+        let d = cx.call(data_of, Local::undefined(), &[o.into()])?;
+        Ok(d.as_object())
+    }
+
+    /// ep9's host form of a DOMException: `\`, kind 1, then the name, the message and the
+    /// stack (a string, else undefined) as values.
+    fn dom_exception(&mut self, cx: &mut Cx<'s>, data: Local<'s, JsObject>) -> JsResult<()> {
+        let name = cx.get(data, "name")?;
+        let name = cx.to_string(name)?;
+        let message = cx.get(data, "message")?;
+        let message = cx.to_string(message)?;
+        let stack = cx.get(data, "stack")?;
+        self.out.push(b'\\');
+        self.varint(u64::from(HOST_DOMEXCEPTION));
+        self.string(cx, name)?;
+        self.string(cx, message)?;
+        match stack.as_string() {
+            Some(s) => self.string(cx, s)?,
+            None => self.out.push(b'_'),
+        }
+        Ok(())
+    }
+
+    /// `WriteJSError`: the own `message` and `cause` descriptors first, then `name` (one of the
+    /// 6 native kinds, else Error), the message, `stack` if a string, the cause.
+    fn error(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<()> {
+        let message = cx.get_own_property(o, "message")?;
+        let cause = cx.get_own_property(o, "cause")?;
+        self.out.push(b'r');
+        let name = cx.get(o, "name")?;
+        let name = cx.to_string(name)?;
+        let name = cx.to_rust_string(name)?;
+        let kind = match name.as_str() {
+            "EvalError" => Some(b'E'),
+            "RangeError" => Some(b'R'),
+            "ReferenceError" => Some(b'F'),
+            "SyntaxError" => Some(b'S'),
+            "TypeError" => Some(b'T'),
+            "URIError" => Some(b'U'),
+            _ => None,
+        };
+        if let Some(k) = kind {
+            self.out.push(k);
+        }
+        if let Some(d) = message
+            && d.is_data()
+        {
+            let m = cx.to_string(d.value.unwrap_or_else(Local::undefined))?;
+            self.out.push(b'm');
+            self.string(cx, m)?;
+        }
+        let stack = cx.get(o, "stack")?;
+        if let Some(s) = stack.as_string() {
+            self.out.push(b's');
+            self.string(cx, s)?;
+        }
+        if let Some(d) = cause
+            && d.is_data()
+        {
+            self.out.push(b'c');
+            self.value(cx, d.value.unwrap_or_else(Local::undefined))?;
+        }
+        self.out.push(b'.');
+        Ok(())
+    }
+
+    /// `WriteJSArray`: dense (`A`) when V8 would have packed fast elements (no hole, every
+    /// element a data property, extensible), else sparse (`a`). A dense array of Numbers with
+    /// one that is not an int32 is V8's double kind: every element is written as `N`.
+    fn array(&mut self, cx: &mut Cx<'s>, a: Local<'s, JsObject>) -> JsResult<()> {
+        let length = cx.get(a, "length")?;
+        let length = length.as_number().map_or(0, |n| n as u64);
+        let keys = cx.own_property_keys(a)?;
+        let mut indices: u64 = 0;
+        let mut data = true;
+        let mut numbers = true;
+        let mut doubles = false;
+        let key_count = super::array_len(cx, keys.into())?;
+        for i in 0..key_count.min(length) {
+            let key = cx.get_index(keys, i)?;
+            let Some(key) = key.as_string() else { break };
+            if index_of(cx, key)? != Some(i) {
+                break;
+            }
+            indices += 1;
+            match cx.get_own_property(a, key)? {
+                Some(d) if d.is_data() => {
+                    let v = d.value.unwrap_or_else(Local::undefined);
+                    match v.as_number() {
+                        Some(n) => {
+                            let i = n as i32;
+                            if f64::from(i) != n || (n == 0.0 && n.is_sign_negative()) {
+                                doubles = true;
+                            }
+                        }
+                        None => numbers = false,
+                    }
+                }
+                _ => data = false,
+            }
+        }
+        let dense = indices == length && data && cx.is_extensible(a)?;
+        if !dense {
+            self.out.push(b'a');
+            self.varint(length);
+            let n = self.properties(cx, a, false)?;
+            self.out.push(b'@');
+            self.varint(u64::from(n));
+            self.varint(length);
+            return Ok(());
+        }
+        self.out.push(b'A');
+        self.varint(length);
+        let as_doubles = numbers && doubles;
+        for i in 0..length {
+            // The element as it is now (a getter of an earlier element can change the array).
+            let key = cx.get_index(keys, i)?;
+            let desc = match key.as_string() {
+                Some(k) => cx.get_own_property(a, k)?,
+                None => None,
+            };
+            let Some(d) = desc else {
+                self.out.push(b'-');
+                continue;
+            };
+            let v = self.read_desc(cx, a, d)?;
+            match v.as_number() {
+                Some(n) if as_doubles => {
+                    self.out.push(b'N');
+                    self.double(n);
+                }
+                _ => self.value(cx, v)?,
+            }
+        }
+        let n = self.properties(cx, a, true)?;
+        self.out.push(b'$');
+        self.varint(u64::from(n));
+        self.varint(length);
+        Ok(())
+    }
+
+    /// The value of a property from its descriptor: a getter runs with `o` as this.
+    fn read_desc(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        d: ep9_vm::PropertyDescriptor<'s>,
+    ) -> JsResult<Local<'s>> {
+        if d.is_accessor() {
+            return match d.get {
+                Some(g) if cx.is_callable(g) => cx.call(g, o, &[]),
+                _ => Ok(Local::undefined()),
+            };
+        }
+        Ok(d.value.unwrap_or_else(Local::undefined))
+    }
+
+    /// `WriteJSObjectPropertiesSlow` on the own enumerable string keys (taken before any getter
+    /// runs): each key that is still an own property, then its value. An array index key is
+    /// written as a Number. `skip_indices`: the keys of a dense array after its elements.
+    fn properties(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        skip_indices: bool,
+    ) -> JsResult<u32> {
+        let keys = cx.own_property_keys(o)?;
+        let count = super::array_len(cx, keys.into())?;
+        let mut take: Vec<bool> = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let key = cx.get_index(keys, i)?;
+            let t = match key.as_string() {
+                Some(k) if !(skip_indices && index_of(cx, k)?.is_some()) => cx
+                    .get_own_property(o, k)?
+                    .is_some_and(|d| d.enumerable == Some(true)),
+                _ => false,
+            };
+            take.push(t);
+        }
+        let mut written: u32 = 0;
+        for (i, t) in take.into_iter().enumerate() {
+            if !t {
+                continue;
+            }
+            let key = cx.get_index(keys, i as u64)?;
+            let Some(key) = key.as_string() else { continue };
+            // A getter can delete a later key: then it is not written.
+            let Some(d) = cx.get_own_property(o, key)? else {
+                continue;
+            };
+            let v = self.read_desc(cx, o, d)?;
+            match index_of(cx, key)? {
+                Some(i) => self.number(i as f64),
+                None => self.string(cx, key)?,
+            }
+            self.value(cx, v)?;
+            written += 1;
+        }
+        Ok(written)
+    }
+}
+
+/// The number of bytes of the varint of `n`.
+fn varint_len(mut n: u64) -> usize {
+    let mut len = 1;
+    while n >= 0x80 {
+        n >>= 7;
+        len += 1;
+    }
+    len
+}
+
+/// The array index of the key `s` (a canonical integer below 2^32 - 1), or `None`.
+pub(crate) fn index_of<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<Option<u64>> {
+    let len = cx.string_len(s);
+    if len == 0 || len > 10 {
+        return Ok(None);
+    }
+    let flat = cx.flatten(s)?;
+    let mut n: u64 = 0;
+    for i in 0..len {
+        let Some(u) = cx.code_unit_at(flat, i) else {
+            return Ok(None);
+        };
+        if !(u16::from(b'0')..=u16::from(b'9')).contains(&u)
+            || (i == 0 && u == u16::from(b'0') && len > 1)
+        {
+            return Ok(None);
+        }
+        n = n * 10 + u64::from(u - u16::from(b'0'));
+    }
+    Ok((n < u64::from(u32::MAX)).then_some(n))
+}
+
+/// The bytes `0..len` of the ArrayBuffer `b`, 4 at a time (no bulk read in the public API:
+/// HH-10).
+pub(crate) fn read_bytes<'s>(
+    cx: &mut Cx<'s>,
+    b: Local<'s, JsObject>,
+    len: u64,
+    out: &mut Vec<u8>,
+) -> JsResult<()> {
+    const UINT8: u8 = 1;
+    const UINT32: u8 = 6;
+    let mut i = 0;
+    while i + 4 <= len {
+        let v = cx.get_value_from_buffer(b, i, UINT32, true)?;
+        let w = v.as_number().map_or(0, |n| n as u32);
+        out.extend_from_slice(&w.to_le_bytes());
+        i += 4;
+    }
+    while i < len {
+        let v = cx.get_value_from_buffer(b, i, UINT8, true)?;
+        out.push(v.as_number().map_or(0, |n| n as u8));
+        i += 1;
+    }
+    Ok(())
+}
+
+/// The flag bits of V8's `JSRegExp::Flags` from a flags string.
+pub(crate) fn flag_bits(flags: &str) -> u32 {
+    flags
+        .bytes()
+        .map(|c| match c {
+            b'g' => 1,
+            b'i' => 2,
+            b'm' => 4,
+            b'y' => 8,
+            b'u' => 16,
+            b's' => 32,
+            b'l' => 64,
+            b'd' => 128,
+            b'v' => 256,
+            _ => 0,
+        })
+        .fold(0, |a, b| a | b)
+}
+
+/// V8's `WriteEscapedRegExpSource` (src/regexp/regexp.cc): `/` outside a class becomes `\/`, a line
+/// terminator becomes `\n`, `\r`, ` ` or ` ` (a backslash before one is dropped),
+/// and the empty source is `(?:)`.
+pub(crate) fn escape_source(src: &[u16]) -> Vec<u16> {
+    if src.is_empty() {
+        return "(?:)".encode_utf16().collect::<Vec<u16>>();
+    }
+    let escape = |u: u16| -> Option<&'static str> {
+        match u {
+            0x0A => Some("\\n"),
+            0x0D => Some("\\r"),
+            0x2028 => Some("\\u2028"),
+            0x2029 => Some("\\u2029"),
+            _ => None,
+        }
+    };
+    let mut out: Vec<u16> = Vec::with_capacity(src.len() + 2);
+    let mut class = false;
+    let mut s = 0;
+    while let Some(&c) = src.get(s) {
+        if c == u16::from(b'\\') {
+            match src.get(s + 1) {
+                Some(&next) if escape(next).is_some() => {
+                    // This backslash is dropped: the line terminator gets its own escape.
+                    s += 1;
+                    continue;
+                }
+                Some(&next) => {
+                    out.push(c);
+                    out.push(next);
+                    s += 2;
+                    continue;
+                }
+                None => {
+                    out.push(c);
+                    break;
+                }
+            }
+        }
+        if c == u16::from(b'/') && !class {
+            out.push(u16::from(b'\\'));
+        } else if c == u16::from(b'[') {
+            class = true;
+        } else if c == u16::from(b']') {
+            class = false;
+        } else if let Some(e) = escape(c) {
+            out.extend(e.encode_utf16());
+            s += 1;
+            continue;
+        }
+        out.push(c);
+        s += 1;
+    }
+    out
+}

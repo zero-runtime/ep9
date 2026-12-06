@@ -20,6 +20,7 @@
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
 //! | `node:timers` | the timer globals (`globals.rs`) | the bootstrap: the 6 functions exist then |
 //! | `node:vm` | Rust (`vm.rs`: realms, compile, run) + `lib/vm.js` (the API, node's checks, the sandbox sync; the checks are a port of node's, MIT: `THIRD-PARTY-LICENSE`) | first use |
+//! | (the globals `DOMException`, `structuredClone`) | `crate::clone` (Rust) + `lib/domexception.js` (a port of node's, MIT), cached as `K.mods["ep9:domexception"]` | first use |
 //!
 //! Rule 2 of design section 8 (made at first use) holds for all but `node:timers`, whose object
 //! holds the 6 timer functions that the bootstrap makes anyway. Every other id of the built-in
@@ -306,6 +307,15 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:module" => module::make(cx, k)?.into(),
         "node:console" => console::make(cx, k)?.into(),
         "node:vm" => vm::make(cx, k)?,
+        // Not a module id: the DOMException class of `crate::clone` (its globals and errors).
+        crate::clone::DOMEXCEPTION => {
+            let f = run_lib(
+                cx,
+                "node:internal/per_context/domexception",
+                include_str!("lib/domexception.js"),
+            )?;
+            cx.call(f, Local::undefined(), &[])?
+        }
         _ => {
             let msg = format!(
                 "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:module, node:timers, node:console, node:vm)"
@@ -324,7 +334,8 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
 
 /// The bootstrap part of this module: `node:timers` (the 6 timer functions, made by
 /// `globals.rs`) and the lazy globals `process` (an accessor, as node's) and `console` (an
-/// accessor that becomes a data property at its first read; node's is a data property).
+/// accessor that becomes a data property at its first read; node's is a data property), then
+/// the lazy globals `structuredClone` and `DOMException` of `crate::clone`.
 pub(crate) fn install<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -360,7 +371,7 @@ pub(crate) fn install<'s>(
             configurable: Some(true),
         },
     )?;
-    Ok(())
+    crate::clone::install(cx, k)
 }
 
 /// The name of a lazy global from the name of its accessor function (`get process`).

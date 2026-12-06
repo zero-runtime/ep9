@@ -1,0 +1,95 @@
+undefined	ff0f5f
+null	ff0f30
+true	ff0f54
+false	ff0f46
+0	ff0f4900
+1	ff0f4902
+-1	ff0f4901
+2 ** 30	ff0f498080808008
+2 ** 31 - 1	ff0f49feffffff0f
+-(2 ** 31)	ff0f49ffffffff0f
+2 ** 31	ff0f4e000000000000e041
+1.5	ff0f4e000000000000f83f
+-0	ff0f4e0000000000000080
+NaN	ff0f4e000000000000f87f
+-Infinity	ff0f4e000000000000f0ff
+''	ff0f2200
+'ab'	ff0f22026162
+'\u00e9'	ff0f2201e9
+'a\u20ac'	ff0f63046100ac20
+'\ud800'	ff0f630200d8
+['a\u20ac']	ff0f410163046100ac20240001
+({ k: 'a\u20ac' })	ff0f6f22016b63046100ac207b01
+0n	ff0f5a00
+1n	ff0f5a100100000000000000
+-1n	ff0f5a110100000000000000
+2n ** 64n	ff0f5a2000000000000000000100000000000000
+-(2n ** 64n) - 5n	ff0f5a2105000000000000000100000000000000
+10n ** 30n	ff0f5a2000000040eaed7446d09c2c9f0c000000
+({})	ff0f6f7b00
+({ a: 1 })	ff0f6f22016149027b01
+({ 1: 'a', b: 2, 0: 'z' })	ff0f6f490022017a490222016122016249047b03
+({ 2147483647: 1, 2147483648: 2, 4294967294: 3, 4294967295: 4, '01': 5 })	ff0f6f49feffffff0f49024e000000000000e04149044e0000c0ffffffef414906220a34323934393637323935490822023031490a7b05
+(() => { const o = { a: 1 }; Object.defineProperty(o, 'h', { value: 2, enumerable: false }); o[Symbol('s')] = 3; return o; })()	ff0f6f22016149027b01
+(() => { const o = { a: 1 }; o.self = o; return o; })()	ff0f6f2201614902220473656c665e007b02
+(() => { const x = { v: 1 }; return [x, x, { x }]; })()	ff0f41036f22017649027b015e016f2201785e017b01240003
+[]	ff0f4100240000
+[1, 2]	ff0f410249024904240002
+[1, , 3]	ff0f61034900490249044906400203
+[1.5, 2]	ff0f41024e000000000000f83f4e0000000000000040240002
+[1, 'a', 2.5]	ff0f410349022201614e0000000000000440240003
+(() => { const a = [1]; a.x = 2; return a; })()	ff0f410149022201784904240101
+(() => { const a = []; a[5] = 1; a.k = 2; return a; })()	ff0f6106490a490222016b4904400206
+Object.freeze([1, 2])	ff0f61024900490249024904400202
+(() => { const a = [1, 2]; Object.defineProperty(a, 0, { get() { return 5; }, enumerable: true }); return a; })()	ff0f61024900490a49024904400202
+new Date(0)	ff0f440000000000000000
+new Date(NaN)	ff0f44000000000000f87f
+new Date(8.64e15)	ff0f440000dcc208b23e43
+/a/gimsuy	ff0f522201613f
+/x/dv	ff0f522201788003
+/a\/b[/]c/g	ff0f522208615c2f625b2f5d6301
+new RegExp('a/b\n')	ff0f522206615c2f625c6e00
+new RegExp('')	ff0f522204283f3a2900
+new Number(2)	ff0f6e0000000000000040
+new Number(-0)	ff0f6e0000000000000080
+new String('s')	ff0f73220173
+new String('\u20ac')	ff0f73006302ac20
+new Boolean(true)	ff0f79
+new Boolean(false)	ff0f78
+Object(5n)	ff0f7a100500000000000000
+new Map([[1, 2]])	ff0f3b490249043a02
+new Map([[{}, 'o'], ['k', [1]]])	ff0f3b6f7b0022016f22016b410149022400013a04
+new Set(['a'])	ff0f272201612c01
+(() => { const k = {}; return new Set([k, k, 1]); })()	ff0f276f7b0049022c02
+new ArrayBuffer(2)	ff0f42020000
+new Uint8Array([1, 2, 3, 4, 5]).buffer	ff0f42050102030405
+new ArrayBuffer(2, { maxByteLength: 4 })	ff0f7e02040000
+new Uint8Array([1, 2])	ff0f420201025642000200
+new Int8Array([-1])	ff0f4201ff5662000100
+new Uint8ClampedArray([300])	ff0f4201ff5643000100
+new Int16Array([-2])	ff0f4202feff5677000200
+new Uint16Array([2])	ff0f420202005657000200
+new Int32Array([-3])	ff0f4204fdffffff5664000400
+new Uint32Array([3])	ff0f4204030000005644000400
+new BigInt64Array([-1n])	ff0f4208ffffffffffffffff5671000800
+new BigUint64Array([1n])	ff0f420801000000000000005651000800
+new Float16Array([1.5])	ff0f4202003e5668000200
+new Float32Array([1.5])	ff0f42040000c03f5666000400
+new Float64Array([1.5])	ff0f4208000000000000f83f5646000800
+new DataView(new ArrayBuffer(4), 1, 2)	ff0f420400000000563f010200
+new Uint8Array(new ArrayBuffer(4, { maxByteLength: 8 }))	ff0f7e0408000000005642000003
+new Uint8Array(new ArrayBuffer(4, { maxByteLength: 8 }), 0, 2)	ff0f7e0408000000005642000202
+new DataView(new ArrayBuffer(4, { maxByteLength: 8 }))	ff0f7e040800000000563f000003
+(() => { const b = new ArrayBuffer(8); return { x: new Uint8Array(b, 2), y: new DataView(b) }; })()	ff0f6f2201784208000000000000000056420206002201795e01563f0008007b02
+new SharedArrayBuffer(2)	ff0f7500
+(() => { const e = new Error('m'); e.stack = 'S'; return e; })()	ff0f726d22016d732201532e
+(() => { const e = new RangeError('m'); e.stack = 'S'; return e; })()	ff0f72526d22016d732201532e
+(() => { const e = new EvalError('m'); e.stack = 'S'; return e; })()	ff0f72456d22016d732201532e
+(() => { const e = new ReferenceError('m'); e.stack = 'S'; return e; })()	ff0f72466d22016d732201532e
+(() => { const e = new SyntaxError('m'); e.stack = 'S'; return e; })()	ff0f72536d22016d732201532e
+(() => { const e = new TypeError('m'); e.stack = 'S'; return e; })()	ff0f72546d22016d732201532e
+(() => { const e = new URIError('m'); e.stack = 'S'; return e; })()	ff0f72556d22016d732201532e
+(() => { const e = new Error('m', { cause: 1 }); e.stack = 'S'; return e; })()	ff0f726d22016d732201536349022e
+(() => { const e = new Error('m'); e.cause = e; e.stack = 'S'; return e; })()	ff0f726d22016d73220153635e002e
+(() => { const e = new Error(); e.stack = 5; return e; })()	ff0f722e
+(() => { const e = new TypeError('m'); e.name = 'Foo'; e.stack = 'S'; return e; })()	ff0f726d22016d732201532e

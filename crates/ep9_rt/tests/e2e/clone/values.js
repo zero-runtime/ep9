@@ -1,0 +1,37 @@
+// structuredClone of each kind of value (map M4 W6, piece P1 CLONE): primitives, wrappers,
+// Date, RegExp, Map, Set, arrays, objects; identity and cycles; the order of getters.
+const log = (...a) => console.log(...a);
+const t = (name, f) => { try { log(name, '->', f()); } catch (e) { log(name, '-> throws', e.name, e.code, e.message); } };
+const j = (v) => JSON.stringify(v);
+t('primitives', () => [undefined, null, true, false, 0, -1, 2 ** 31, 1.5, NaN, -Infinity, '', 'ab'].map((v) => Object.is(structuredClone(v), v)).join());
+t('-0', () => Object.is(structuredClone(-0), -0));
+t('strings', () => ['é', 'a€', '\ud800', 'x'.repeat(300)].map((s) => structuredClone(s) === s).join());
+t('bigints', () => [0n, 1n, -1n, 2n ** 64n, -(2n ** 64n) - 5n, 2n ** 200n, -(2n ** 127n), 10n ** 30n].map((b) => structuredClone(b) === b).join());
+t('wrappers', () => { const n = new Number(5); n.x = 1; const c = structuredClone([n, new String('ab'), new Boolean(true), new Boolean(false), Object(3n), new Number(-0)]); return c.map((x) => typeof x + ':' + Object.prototype.toString.call(x) + ':' + String(x.valueOf())).join(' ') + ' x=' + c[0].x + ' -0=' + Object.is(c[5].valueOf(), -0); });
+t('date', () => { const d = new Date(0); d.x = 1; const c = structuredClone(d); return c.toISOString() + ' ' + (c instanceof Date) + ' x=' + c.x + ' ' + (c !== d); });
+t('dates', () => [new Date(8.64e15), new Date(-8.64e15), new Date(NaN)].map((d) => String(structuredClone(d).getTime())).join());
+t('regexp', () => { const r = structuredClone(/a\/b[/]c\n/gimsuyd); return r.source + ' ' + r.flags + ' ' + r.test('a/b/c\n'); });
+t('regexp v', () => { const r = structuredClone(/[\p{L}--[a-z]]/v); return r.source + ' ' + r.flags + ' ' + r.test('B') + r.test('b'); });
+t('regexp from string', () => [new RegExp(''), new RegExp('a/b\n'), new RegExp('\\/')].map((r) => String(structuredClone(r))).join(' '));
+t('map', () => { const m = new Map([[1, 'a'], ['k', { v: 2 }], [-0, 'z']]); const c = structuredClone(m); return [...c].map(([k, v]) => String(k) + '=' + j(v)).join(' ') + ' ' + (c instanceof Map) + ' ' + Object.is([...c.keys()][2], 0); });
+t('set', () => { const c = structuredClone(new Set([1, 'a', 2n, -0])); return [...c].map(String).join() + ' ' + (c instanceof Set); });
+t('map identity', () => { const k = {}; const m = new Map([[k, k]]); const c = structuredClone({ m, k }); const [[a, b]] = c.m; return (a === b) + ' ' + (a === c.k); });
+t('map changed by a getter', () => { const m = new Map([[1, 1]]); const o = { get a() { m.set(2, 2); return 0; }, m }; return [...structuredClone(o).m.keys()].join(); });
+t('object', () => { const c = structuredClone({ a: 1, b: { c: [1, 2] }, 2: 'two', 0: 'zero' }); return j(c) + ' ' + Object.keys(c).join(); });
+t('null proto', () => { const o = Object.create(null); o.a = 1; return Object.getPrototypeOf(structuredClone(o)) === Object.prototype; });
+t('class instance', () => { class A { constructor() { this.x = 1; } get y() { return 2; } } const c = structuredClone(new A()); return c.constructor.name + ' ' + c.x + ' ' + c.y; });
+t('frozen', () => Object.isFrozen(structuredClone(Object.freeze({ a: 1 }))));
+t('index keys', () => Object.keys(structuredClone({ 4294967295: 'a', 4294967294: 'b', 2147483648: 'c', 1: 'd', '01': 'e' })).join());
+t('cycle', () => { const o = { a: 1 }; o.self = o; const c = structuredClone(o); return (c.self === c) + ' ' + (c !== o); });
+t('shared refs', () => { const x = { v: 1 }; const c = structuredClone([x, x, { x }]); return (c[0] === c[1]) + ' ' + (c[2].x === c[0]); });
+t('array cycle', () => { const a = [1]; a.push(a); const c = structuredClone(a); return c[1] === c; });
+t('arrays', () => [[], [1, 2], [1.5, 2], [1, 'a', 2.5], [, 1], [undefined]].map((a) => { const c = structuredClone(a); return c.length + ':' + Object.keys(c).join('.'); }).join(' '));
+t('sparse', () => { const a = []; a[5] = 1; a.k = 2; const c = structuredClone(a); return [c.length, Object.keys(c).join(':')].join(); });
+t('frozen array', () => { const c = structuredClone(Object.freeze([1, 2])); return [j(c), Object.isFrozen(c)].join(); });
+t('array getter', () => { const a = [1, 2, 3]; Object.defineProperty(a, 1, { get() { return 'g'; }, enumerable: true }); return j(structuredClone(a)); });
+t('getter deletes', () => { const o = { get a() { delete this.b; return 1; }, b: 2, c: 3 }; return j(structuredClone(o)); });
+t('getter adds', () => { const o = { get a() { this.z = 1; return 1; }, b: 2 }; return j(structuredClone(o)); });
+t('getter hides', () => { const o = { get a() { Object.defineProperty(this, 'b', { enumerable: false }); return 1; }, b: 2 }; return j(structuredClone(o)); });
+t('array shrinks', () => { const a = [1, 2, 3]; a.x = 0; Object.defineProperty(a, 0, { get() { a.length = 1; return 9; }, enumerable: true }); return j(structuredClone(a)); });
+t('math', () => j(structuredClone(Math)));
+t('deep 60', () => { let o = {}; const r = o; for (let i = 0; i < 60; i++) { o.n = [{}]; o = o.n[0]; } let d = 0; for (let x = structuredClone(r); x.n; x = x.n[0]) d++; return d; });
