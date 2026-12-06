@@ -555,7 +555,9 @@ mod tests {
     /// R32 4.4: the unit cache pins no realm. A context runs a Script, a runInContext script
     /// and a compileFunction function twice each (so the cache keeps their 3 units); after the
     /// program drops the context and collects, the context's global is gone (a WeakRef) while
-    /// the cache still holds the 3 units.
+    /// the cache still holds the 3 units. The freed line is checked in release builds only: a
+    /// debug ep9rt keeps any WeakRef target across `gc()` (M: a plain `{}` made in a timer, with
+    /// no node:vm; the heap also scans the native stack, and debug frames are larger: G).
     #[test]
     fn a_context_realm_is_freed_while_the_cache_holds_its_units() {
         let code = "const vm = require('node:vm');\n\
@@ -597,7 +599,11 @@ mod tests {
         let out = String::from_utf8_lossy(&buf.lock().unwrap_or_else(PoisonError::into_inner))
             .into_owned();
         assert_eq!(joined, Some((0, 3)), "{out}");
-        assert_eq!(out, "9,9,2,9,9,2\nfreed true\n");
+        let (runs, freed) = out.split_once('\n').unwrap_or((&out, ""));
+        assert_eq!(runs, "9,9,2,9,9,2");
+        if !cfg!(debug_assertions) {
+            assert_eq!(freed, "freed true\n");
+        }
     }
 
     #[test]
