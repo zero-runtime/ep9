@@ -54,11 +54,13 @@
 // Gaps against node, which uses V8 interceptors (G: no local node source): a built-in global
 // that the context writes (`Array = 1`) stays on G and does not go to S; a function of the
 // context that runs outside vm sees its var and function names as of the last exit;
-// Object.getPrototypeOf(globalThis) in a context is P. Checked, then not used: `timeout`,
-// `breakOnSigint`, `microtaskMode` (one job queue per isolate), `codeGeneration` (one
-// compile-strings hook per isolate), `importModuleDynamically` (import() in vm code uses the
-// ep9_rt loader). Not built: cached data (`createCachedData` gives an empty Uint8Array; given
-// cachedData is rejected), `measureMemory`, the vm.Module classes.
+// Object.getPrototypeOf(globalThis) in a context is P; a var name goes to S at the exit (see
+// `exit`: the key order of S and `var j` with no value differ); after `delete x` of a key of
+// S, the same run still reads S.x through P (S loses x at the exit). Checked, then not used:
+// `timeout`, `breakOnSigint`, `microtaskMode` (one job queue per isolate), `codeGeneration`
+// (one compile-strings hook per isolate), `importModuleDynamically` (import() in vm code uses
+// the ep9_rt loader). Not built: cached data (`createCachedData` gives an empty Uint8Array;
+// given cachedData is rejected), `measureMemory`, the vm.Module classes.
 (function (n) {
   'use strict';
 
@@ -401,9 +403,13 @@
 
   // The exit from a context (`before`: the own keys of S at the entry): a forwarder that the
   // context deleted deletes the key of S; one that a declaration replaced, and each new own key
-  // of G, go to S. node defines a script's var and function names on the sandbox when the
-  // script starts, so they come before the names that its code wrote to S (through P) in the
-  // key order of S: those names move behind them.
+  // of G, go to S. The new keys of G go to S before the names that the code wrote to S (through
+  // P) in this run: those names move behind them. That is node's key order for a function name
+  // only (M, node 24: it defines function names on the sandbox when the script starts). node
+  // puts a var name on the sandbox when the code assigns it, and never for a `var j` with no
+  // value. So `B = 2; var A = 1` gives the keys B,A in node and A,B here, and `var j` gives no
+  // key in node and S.j = undefined here (a gap, in the README; the ep9 side: this file run
+  // with node's realms in place of vm.rs).
   function exit(rec, before) {
     const S = rec.sandbox;
     if (S === null) return;

@@ -126,6 +126,18 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   context; a function of the context that runs outside vm sees its `var` names as of the last
   exit; `compileFunction` is a wrapper script (columns on the first line move; the body is
   not parsed alone).
+- Gap, the key order of the sandbox: a `var` or `function` name of the context goes to the
+  sandbox at the exit, before the names that the run wrote to the sandbox. node puts a
+  `function` name there when the script starts (the same order), but a `var` name only when
+  the code assigns it, and never for `var j` with no value. `B = 2; var A = 1` gives the keys
+  `B,A` in node and `A,B` in ep9; `var j` gives no key in node and `j` (value `undefined`) in
+  ep9.
+- Gap, `delete` of a sandbox key: after `delete x` in the context, the same run still reads the
+  sandbox's `x` (`delete x; typeof x` gives `'number'` in ep9, `'undefined'` in node). The
+  sandbox loses `x` at the exit.
+- The 2 gaps above: node is M (v24.22.2); the ep9 side is `lib/vm.js` run with node's realms
+  in place of `vm.rs` (not run in ep9 itself; no e2e row, as the e2e programs expect node's
+  output).
 - Checked, then not used: `timeout`, `breakOnSigint`, `microtaskMode`, `codeGeneration`,
   `importModuleDynamically` (undefined, a function or
   `constants.USE_MAIN_CONTEXT_DEFAULT_LOADER`; `import()` in vm code uses the ep9_rt loader).
