@@ -1,0 +1,20 @@
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":232.8,"flags":"--expose-gc --experimental-vm-modules","run":1}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":0,"heapKBPerCtxLeft":2.8,"flags":"--expose-gc --experimental-vm-modules --no-compilation-cache","run":1}
+{"rt":"node-26.14.0","bench":"leak","kind":"dont","S":2,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":299,"flags":"--expose-gc --experimental-vm-modules","run":1}
+{"rt":"node-26.14.0","bench":"leak","kind":"dont","S":2,"how":"stm","K":50,"alive":0,"heapKBPerCtxLeft":2.8,"flags":"--expose-gc --experimental-vm-modules --no-compilation-cache","run":1}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":232.7,"flags":"--expose-gc --experimental-vm-modules","run":2}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":0,"heapKBPerCtxLeft":2.8,"flags":"--expose-gc --experimental-vm-modules --no-compilation-cache","run":2}
+{"rt":"node-26.14.0","bench":"leak","kind":"dont","S":2,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":299,"flags":"--expose-gc --experimental-vm-modules","run":2}
+{"rt":"node-26.14.0","bench":"leak","kind":"dont","S":2,"how":"stm","K":50,"alive":0,"heapKBPerCtxLeft":2.8,"flags":"--expose-gc --experimental-vm-modules --no-compilation-cache","run":2}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":232.7,"flags":"--expose-gc --experimental-vm-modules","run":3}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":0,"heapKBPerCtxLeft":2.8,"flags":"--expose-gc --experimental-vm-modules --no-compilation-cache","run":3}
+{"rt":"node-26.14.0","bench":"leak","kind":"dont","S":2,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":299,"flags":"--expose-gc --experimental-vm-modules","run":3}
+{"rt":"node-26.14.0","bench":"leak","kind":"dont","S":2,"how":"stm","K":50,"alive":0,"heapKBPerCtxLeft":2.8,"flags":"--expose-gc --experimental-vm-modules --no-compilation-cache","run":3}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":232.7,"flags":"--expose-gc --experimental-vm-modules","run":4}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":0,"heapKBPerCtxLeft":2.8,"flags":"--expose-gc --experimental-vm-modules --no-compilation-cache","run":4}
+{"rt":"node-26.14.0","bench":"leak","kind":"dont","S":2,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":299,"flags":"--expose-gc --experimental-vm-modules","run":4}
+{"rt":"node-26.14.0","bench":"leak","kind":"dont","S":2,"how":"stm","K":50,"alive":0,"heapKBPerCtxLeft":2.8,"flags":"--expose-gc --experimental-vm-modules --no-compilation-cache","run":4}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":232.7,"flags":"--expose-gc --experimental-vm-modules","run":5}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":0,"heapKBPerCtxLeft":2.8,"flags":"--expose-gc --experimental-vm-modules --no-compilation-cache","run":5}
+{"rt":"node-26.14.0","bench":"leak","kind":"dont","S":2,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":299,"flags":"--expose-gc --experimental-vm-modules","run":5}
+{"rt":"node-26.14.0","bench":"leak","kind":"dont","S":2,"how":"stm","K":50,"alive":0,"heapKBPerCtxLeft":2.8,"flags":"--expose-gc --experimental-vm-modules --no-compilation-cache","run":5}
