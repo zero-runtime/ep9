@@ -4,9 +4,9 @@
 //! each one needs.
 //!
 //! ```text
-//! cargo xtask m4-exit --out m4-exit.md [--root <dir>]
+//! cargo xtask m4-exit --out m4-exit.md [--root <git top dir>]
 //!     [--nesting <target>=<log>]...  nesting.log of the CI artifact m0-exit-inputs-<target>   item 6
-//!     [--p-gates <md>]               a committed P-gate file with the rows P3 and P5         item 7
+//!     [--p-gates <tree path>]        a committed P-gate file with the rows P3 and P5         item 7
 //! ```
 //!
 //! The task reads; it runs no test, bench or tool. An item has one or more parts (item 8 has
@@ -24,16 +24,18 @@
 //!
 //! The tool never makes a PASS from no data. It reads a tree source only when the work tree
 //! holds HEAD's bytes of it (else OPEN). A built producer must be in the tree (else OPEN). The
-//! tree root is `--root`, or the git top dir of the current dir (`exit::default_root`).
+//! tree root is `--root`, or the git top dir of the current dir (`exit::default_root`). A
+//! `--root` below the git top dir is a usage error: git reads `HEAD:<path>` from the top dir, but
+//! the tool would read `<root>/<path>`, a file that git did not check (Codex r1 F4).
 //!
 //! | Part | Reader |
 //! |---|---|
 //! | 1, 2b, 8a | the STARTUP-SET row of the part: OPEN while it is TBD, and OPEN when it is pinned, because no reader of a gate run exists yet |
 //! | 2a, 3a, 3b, 4a, 4b, 5a, 5b, 8b | none: not built (OPEN) |
-//! | 6 | `--nesting`: the logs of the 3 CI targets whose test262 job makes one (not windows-x64). Each log: the cargo run `nesting_caps cli` exited 0 and printed `ok` for the 2 tests of [`NESTING_TESTS`]; the m1-exit log form (start and status lines, no cargo failure); its source line names a full commit, dirty 0, fresh in `m2_exit::ENGINE_PATHS` (or its tree ids equal HEAD's), and the forks pinned. A log does not name its target, but its source line names the runner host: a log with the same bytes or the same m1-exit lines as the log of an earlier target is OPEN |
-//! | 7 | `--p-gates`: one row each for P3 and P5 with the result `not tripped` or `tripped` (the m2-exit P-gate reader), in a committed file. A tripped gate is named in the evidence and does not change the state (as m2-exit item 9) |
-//! | 8c | the counted HINT-SET run: the rows [`PREREG_ROW`] and [`READ_ROW`] are in the decisions log; the JSON is of the `hint_set` tool, not drops only, line 99.5%, P = 80, and of the head that the prereg row names; each pinned group of `expectations/hint-set.txt` is in it once, read `ok`, and joins >= 99.5% of its value nodes (recounted; the JSON's gate words must agree) |
-//! | 8d | the report file starts with its SP-HintPrecision title; the JSON passes the 8c run checks, and each pinned group has the 5 shares of [`PRECISION_KEYS`]; the D18 off-ramp line is printed |
+//! | 6 | `--nesting`: the logs of the 3 CI targets whose test262 job makes one (not windows-x64). Each log: first its provenance: its source line names a full commit, dirty 0, fresh in [`nesting_paths`] (or its tree ids of them equal HEAD's), and the forks pinned; a log that fails it is OPEN, whatever its test lines say (Codex r1 F6). Then the cargo run `nesting_caps cli` exited 0 and printed `ok` for the 2 tests of [`NESTING_TESTS`]; the m1-exit log form (start and status lines, no cargo failure). A log with the same bytes or the same m1-exit lines as the log of an earlier target is OPEN. A log does not name its CI target (its source line names the runner host and the job `test262`, not the matrix name), so a log that reads PASS is OPEN for its target: [`NO_TARGET`] (Codex r1 F2) |
+//! | 7 | `--p-gates`: one row each for P3 and P5 with the result `not tripped` or `tripped` (the m2-exit P-gate reader), in a file that HEAD holds, with no work-tree change (`m3_exit::same_as_head`). The path is a tree path: relative to the root (not to the current dir), or an absolute path in the root (Codex r1 F1). A tripped gate is named in the evidence and does not change the state (as m2-exit item 9) |
+//! | 8c | the counted HINT-SET run: the rows [`PREREG_ROW`], [`READ_ROW`] and [`MERGE_ROW`] are in the decisions log; the JSON's sha256 is the one that [`MERGE_ROW`] records for it (Codex r1 F3); the JSON is of the `hint_set` tool, not drops only, line 99.5%, P = 80, and of the head that the prereg row names; each pinned group of `expectations/hint-set.txt` is in it once, read `ok`, and joins >= 99.5% of its value nodes (recounted; the JSON's gate words must agree) |
+//! | 8d | the report file starts with its SP-HintPrecision title and names the sha256 of the counted JSON (Codex r1 F3); the JSON passes the 8c run checks, and each pinned group has the 5 shares of [`PRECISION_KEYS`]; the D18 off-ramp line is printed |
 //! | 8e | a `docs/measurements/<date>-sp-region-coverage.md` report (the name of tools/hint-set/region/README.md step 8), and a decisions-log row of the code list [`K_A5V_COV_ROWS`] that applies K-A5v-cov (empty now: OPEN). No report: NOT-RUN |
 //!
 //! Parts 8c and 8d read the run that was counted once (rule 96). The reader does not ask for a
@@ -44,7 +46,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::exit::cross::fresh_since;
 use crate::exit::forks;
@@ -72,6 +74,9 @@ const REGION_SUFFIX: &str = "-sp-region-coverage.md";
 const PREREG_ROW: &str = "A1H-HINTSET-PREREG-2";
 /// The read row of that run.
 const READ_ROW: &str = "A1H-HINTSET-READ-2";
+/// The merge row of the AOT lane: its Evidence records the sha256 of [`HINT_JSON`]
+/// (`` `<HINT_JSON>` sha256 <64 hex> ``).
+const MERGE_ROW: &str = "AOT-MERGE";
 /// The deviation row that sets the SP-RegionCoverage producer.
 const REGION_ROW: &str = "A1H-D7-REGION-FACTS";
 /// The `tool` field of a HINT-SET JSON.
@@ -105,13 +110,29 @@ const NESTING_TARGETS: [&str; 3] = ["macos-arm64", "linux-x64", "linux-arm64"];
 /// The label of the cargo run of the 2 tests in nesting.log.
 const NESTING_RUN: &str = "nesting_caps cli";
 const NESTING_HOW: &str = "the nesting.log of the CI artifact m0-exit-inputs-<target> (the test262 job, step \"nesting caps (m0-exit item 7 log)\")";
+/// Part 6 (Codex r1 F2): why a log that reads PASS is OPEN for its target.
+const NO_TARGET: &str = "the log does not name its CI target (the CI step writes the runner host and the job test262, not the matrix name), so it is no proof of this target; route CI-NESTING-TARGET";
+/// Part 6 (Codex r1 F5): the paths besides [`ENGINE_PATHS`] whose change after the commit of a
+/// nesting log makes it stale: the cargo config dir (cargo merges `.cargo/config.toml` into each
+/// build) and the CI file of the step.
+const NESTING_EXTRA_PATHS: [&str; 2] = [".cargo", ".github/workflows/ci.yml"];
+
+/// Part 6: [`ENGINE_PATHS`] and [`NESTING_EXTRA_PATHS`]. The trees line of a CI log names no id
+/// of the extra paths, so a log of a commit that is not HEAD or its ancestor is stale.
+fn nesting_paths() -> Vec<&'static str> {
+    ENGINE_PATHS
+        .iter()
+        .chain(&NESTING_EXTRA_PATHS)
+        .copied()
+        .collect()
+}
 
 /// Part 7 (01-front-end.md P-gates: P3 and P5 at M4 exit).
 const P_GATES: [&str; 2] = ["P3", "P5"];
 const P_GATES_HOW: &str = "a committed docs/measurements/<date>-p-gates*.md: the first table with Gate and Result columns, one row each for P3 and P5 (Result: not tripped or tripped)";
 
-const USAGE: &str = "usage: cargo xtask m4-exit --out <file.md> [--root <dir>] \
-     [--nesting <target>=<log>]... [--p-gates <md>]";
+const USAGE: &str = "usage: cargo xtask m4-exit --out <file.md> [--root <git top dir>] \
+     [--nesting <target>=<log>]... [--p-gates <tree path>]";
 
 // ---- the parts, as data ----------------------------------------------------------------------
 
@@ -363,6 +384,10 @@ static ITEMS: [Item; 8] = [
                         file: DL,
                         id: READ_ROW,
                     },
+                    Source::Row {
+                        file: DL,
+                        id: MERGE_ROW,
+                    },
                 ],
                 producer: Producer::Built {
                     path: "scripts/hint-set-run.sh",
@@ -384,6 +409,10 @@ static ITEMS: [Item; 8] = [
                     Source::Row {
                         file: DL,
                         id: READ_ROW,
+                    },
+                    Source::Row {
+                        file: DL,
+                        id: MERGE_ROW,
                     },
                 ],
                 producer: Producer::Built {
@@ -505,7 +534,9 @@ struct Ctx {
     root: PathBuf,
     /// CI matrix name -> (log path, log text).
     nesting: BTreeMap<String, (PathBuf, String)>,
-    p_gates: Option<(PathBuf, String)>,
+    /// `--p-gates`: (the path as given, its tree path ([`tree_path`]; None: not in the root),
+    /// the text).
+    p_gates: Option<(PathBuf, Option<String>, String)>,
     k_a5v_cov_rows: &'static [&'static str],
 }
 
@@ -521,12 +552,17 @@ struct Report {
 }
 
 fn run(o: &Options) -> Result<Report, String> {
+    top_dir(&o.root)?;
     let mut nesting = BTreeMap::new();
     for (t, p) in &o.nesting {
         nesting.insert(t.clone(), (p.clone(), read(p)?));
     }
     let p_gates = match &o.p_gates {
-        Some(p) => Some((p.clone(), read(p)?)),
+        Some(p) => {
+            let rel = tree_path(&o.root, p);
+            let text = read(&rel.as_ref().map_or_else(|| p.clone(), |r| o.root.join(r)))?;
+            Some((p.clone(), rel, text))
+        }
         None => None,
     };
     let c = Ctx {
@@ -575,6 +611,44 @@ fn read_part(c: &Ctx, p: &Part) -> Cell {
 }
 
 // ---- tree reads ------------------------------------------------------------------------------
+
+/// Codex r1 F4: the root must be the git top dir. `same_as_head` asks git for `HEAD:<path>`,
+/// which git reads from the top dir, but its `git diff` and the read take `<root>/<path>`: from a
+/// sub dir, an untracked copy there would read as HEAD's file. Err is the usage error. A dir that
+/// is not in a git work tree passes here; each tree read of it is OPEN.
+fn top_dir(root: &Path) -> Result<(), String> {
+    match git(root, &["rev-parse", "--show-prefix"]) {
+        None => Ok(()),
+        Some(prefix) => Err(format!(
+            "--root {}: not the git top dir (it is `{prefix}` below it); give the top dir\n{USAGE}",
+            root.display()
+        )),
+    }
+}
+
+/// Codex r1 F1: the tree path (`a/b`) of an input path: a relative path is relative to the root
+/// (not to the current dir); an absolute path must be in the root. None: the path is not in the
+/// root (a `..` part, or an absolute path elsewhere).
+fn tree_path(root: &Path, p: &Path) -> Option<String> {
+    let rel = if p.is_relative() {
+        p.to_path_buf()
+    } else {
+        let canon = |x: &Path| std::fs::canonicalize(x).ok();
+        match p.strip_prefix(root) {
+            Ok(r) => r.to_path_buf(),
+            Err(_) => canon(p)?.strip_prefix(canon(root)?).ok()?.to_path_buf(),
+        }
+    };
+    let mut parts = Vec::new();
+    for c in rel.components() {
+        match c {
+            Component::Normal(s) => parts.push(s.to_str()?.to_string()),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
 
 /// The text of the tree file `rel`, when the work tree holds HEAD's bytes of it. Err is the
 /// OPEN reason.
@@ -646,7 +720,13 @@ fn nesting(c: &Ctx, _p: &Part) -> Cell {
                     Status::Open,
                     format!("{}: {why}, so it is not the data of {t}", path.display()),
                 ),
-                None => nesting_log(&c.root, path, log),
+                None => match nesting_log(&c.root, path, log) {
+                    // Codex r1 F2: a good log is no proof of the target it is given for.
+                    one if one.status == Status::Pass => {
+                        cell(Status::Open, format!("{}; {NO_TARGET}", one.evidence))
+                    }
+                    one => one,
+                },
             },
         };
         status = status.max(one.status);
@@ -680,8 +760,22 @@ fn same_log(c: &Ctx, earlier: &[&str], log: &str) -> Option<String> {
     })
 }
 
-/// One nesting log: the 2 tests ok in the run [`NESTING_RUN`], the log form, the provenance.
+/// One nesting log: the provenance, then the 2 tests ok in the run [`NESTING_RUN`] and the log
+/// form. A stale log is not the data of this tree, so it is OPEN, and its test lines are not
+/// read: a FAILED test in it is no FAIL of this tree (Codex r1 F6).
 fn nesting_log(root: &Path, path: &Path, log: &str) -> Cell {
+    let src = match LogSource::of_log(log).and_then(|s| log_fresh(root, &s)) {
+        Ok(t) => t,
+        Err(e) => {
+            return cell(
+                Status::Open,
+                format!(
+                    "{}: stale input: {e}; its test lines are not read",
+                    path.display()
+                ),
+            );
+        }
+    };
     let mut status = Status::Pass;
     let mut why = Vec::new();
     let (runs, _) = invocations(log);
@@ -714,14 +808,6 @@ fn nesting_log(root: &Path, path: &Path, log: &str) -> Cell {
         status = Status::Fail;
         why.push(e);
     }
-    let src = match LogSource::of_log(log).and_then(|s| log_fresh(root, &s)) {
-        Ok(t) => t,
-        Err(e) => {
-            status = status.max(Status::Open);
-            why.push(format!("stale input: {e}"));
-            "not read".into()
-        }
-    };
     cell(
         status,
         format!(
@@ -735,7 +821,8 @@ fn nesting_log(root: &Path, path: &Path, log: &str) -> Cell {
 
 /// The provenance of a nesting log (the m1-exit source, trees and forks lines): a full commit,
 /// dirty 0, the forks pinned (on a tree with the shared fork check), and fresh in
-/// [`ENGINE_PATHS`], or its tree ids of those paths equal HEAD's (a CI merge commit). Err is the
+/// [`nesting_paths`], or its tree ids of those paths equal HEAD's (a CI merge commit; the CI
+/// trees line names no id of [`NESTING_EXTRA_PATHS`], so such a log is stale today). Err is the
 /// OPEN reason.
 fn log_fresh(root: &Path, s: &LogSource) -> Result<String, String> {
     let commit = s
@@ -755,10 +842,11 @@ fn log_fresh(root: &Path, s: &LogSource) -> Result<String, String> {
     if forks::required(root) {
         forks::check(s.forks.as_deref(), "the m1-exit forks line")?;
     }
-    match fresh_since(root, commit, &ENGINE_PATHS) {
+    let paths = nesting_paths();
+    match fresh_since(root, commit, &paths) {
         Ok(t) => Ok(format!("commit `{}`: {t}", short(commit))),
-        Err(_) if same_log_trees(root, &s.trees, &ENGINE_PATHS) => Ok(format!(
-            "commit `{}`, not HEAD or its ancestor, but its ids of the engine paths equal HEAD's",
+        Err(_) if same_log_trees(root, &s.trees, &paths) => Ok(format!(
+            "commit `{}`, not HEAD or its ancestor, but its ids of the paths equal HEAD's",
             short(commit)
         )),
         Err(e) => Err(e),
@@ -768,7 +856,7 @@ fn log_fresh(root: &Path, s: &LogSource) -> Result<String, String> {
 // ---- part 7: P3 and P5 -----------------------------------------------------------------------
 
 fn p_gates(c: &Ctx, _p: &Part) -> Cell {
-    let Some((path, md)) = &c.p_gates else {
+    let Some((path, rel, md)) = &c.p_gates else {
         return not_given("--p-gates", P_GATES_HOW);
     };
     let rows = p_gate_rows(md);
@@ -806,9 +894,15 @@ fn p_gates(c: &Ctx, _p: &Part) -> Cell {
             tripped.join(", ")
         ));
     }
-    if git(&c.root, &["ls-files", "--", &path.to_string_lossy()]).is_none() {
+    // Codex r1 F1: HEAD's bytes of a tree path, not an index entry (`git ls-files` lists a
+    // staged file too) or a file of the current dir.
+    let committed = match rel {
+        Some(rel) => same_as_head(&c.root, &[rel.as_str()]),
+        None => Err("it is not a file in the tree root".into()),
+    };
+    if let Err(e) = committed {
         status = status.max(Status::Open);
-        why.push("the file is not committed in this tree".into());
+        why.push(e);
     }
     cell(
         status,
@@ -855,16 +949,121 @@ fn pinned_groups(c: &Ctx) -> Result<Vec<String>, String> {
     }
 }
 
+/// The sha256 that a decisions-log row records for the tree file `rel`
+/// (`` `<rel>` sha256 <64 hex> ``), once. Err is the OPEN reason.
+fn recorded_sha256(row: &str, id: &str, rel: &str) -> Result<String, String> {
+    let mark = format!("`{rel}` sha256 ");
+    let all: Vec<&str> = row
+        .match_indices(&mark)
+        .filter_map(|(i, _)| {
+            row[i + mark.len()..]
+                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .next()
+        })
+        .collect();
+    match all.as_slice() {
+        [h] if h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) => {
+            Ok(h.to_string())
+        }
+        [h] => Err(format!(
+            "the row {id} records the sha256 of {rel} as {h:?}, not 64 hex digits"
+        )),
+        [] => Err(format!(
+            "the row {id} records no sha256 of {rel} (`` `{rel}` sha256 <64 hex> ``)"
+        )),
+        _ => Err(format!(
+            "the row {id} records {} sha256 of {rel}",
+            all.len()
+        )),
+    }
+}
+
+/// SHA-256 (FIPS 180-4) of `data`, as 64 lower-case hex digits. xtask has no hash crate, and a
+/// new one changes Cargo.lock (a switch-list path). The tests check it against the FIPS 180-2
+/// examples and against the sha256 that the live [`MERGE_ROW`] records (made by `shasum`).
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&(data.len() as u64).wrapping_mul(8).to_be_bytes());
+    for block in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (wi, b) in w.iter_mut().zip(block.chunks_exact(4)) {
+            *wi = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for (k, wi) in K.iter().zip(w) {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(*k)
+                .wrapping_add(wi);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
 /// The counted run of parts 8c and 8d after its run checks: (JSON, its head, the pinned
-/// groups). Err is the OPEN reason.
-fn hint_run(c: &Ctx) -> Result<(Json, String, Vec<String>), String> {
+/// groups, the JSON's sha256 as [`MERGE_ROW`] records it). Err is the OPEN reason.
+fn hint_run(c: &Ctx) -> Result<(Json, String, Vec<String>, String), String> {
     let dl = tree_file(c, DL)?;
     let prereg = dl_row(&dl, PREREG_ROW)?;
     dl_row(&dl, READ_ROW)?;
     let want = row_head(prereg).ok_or_else(|| {
         format!("the row {PREREG_ROW} names no full head commit (`Head: <branch> <40 hex>`)")
     })?;
-    let j = parse_json(&tree_file(c, HINT_JSON)?).map_err(|e| format!("{HINT_JSON}: {e}"))?;
+    // Codex r1 F3: the bytes of the counted run, not a JSON put in its place.
+    let sha = recorded_sha256(dl_row(&dl, MERGE_ROW)?, MERGE_ROW, HINT_JSON)?;
+    let text = tree_file(c, HINT_JSON)?;
+    let got = sha256_hex(text.as_bytes());
+    if got != sha {
+        return Err(format!(
+            "{HINT_JSON}: sha256 {got}, not the sha256 {sha} of the counted run ({DL} {MERGE_ROW})"
+        ));
+    }
+    let j = parse_json(&text).map_err(|e| format!("{HINT_JSON}: {e}"))?;
     let s = |k: &str| j.get(k).and_then(Json::str);
     let n = |k: &str| j.get(k).and_then(Json::num);
     let mut why = Vec::new();
@@ -899,7 +1098,7 @@ fn hint_run(c: &Ctx) -> Result<(Json, String, Vec<String>), String> {
         return Err(format!("{HINT_JSON}: {}", why.join("; ")));
     }
     let pinned = pinned_groups(c)?;
-    Ok((j, want.to_string(), pinned))
+    Ok((j, want.to_string(), pinned, sha))
 }
 
 /// The group `id` of a HINT-SET JSON, once.
@@ -920,7 +1119,7 @@ fn group<'j>(j: &'j Json, id: &str) -> Result<&'j Json, String> {
 }
 
 fn hint_join(c: &Ctx, _p: &Part) -> Cell {
-    let (j, head, pinned) = match hint_run(c) {
+    let (j, head, pinned, sha) = match hint_run(c) {
         Ok(x) => x,
         Err(e) => return cell(Status::Open, e),
     };
@@ -993,13 +1192,14 @@ fn hint_join(c: &Ctx, _p: &Part) -> Cell {
     cell(
         status,
         format!(
-            "{HINT_JSON}: {}; line {GATE_LINE}% per pinned group (value form); the run counted once at `{}` ({DL} {PREREG_ROW}, read in {READ_ROW}){}",
+            "{HINT_JSON}: {}; line {GATE_LINE}% per pinned group (value form); the run counted once at `{}` ({DL} {PREREG_ROW}, read in {READ_ROW}; sha256 `{}` as in {MERGE_ROW}){}",
             if read.is_empty() {
                 "no group read".to_string()
             } else {
                 read.join(", ")
             },
             short(&head),
+            short(&sha),
             because(&why)
         ),
     )
@@ -1007,20 +1207,33 @@ fn hint_join(c: &Ctx, _p: &Part) -> Cell {
 
 fn hint_precision(c: &Ctx, _p: &Part) -> Cell {
     let mut why = Vec::new();
-    match tree_file(c, PRECISION_MD) {
-        Ok(t) if t.starts_with(PRECISION_TITLE) => {}
-        Ok(_) => why.push(format!(
-            "{PRECISION_MD} does not start with {PRECISION_TITLE:?}"
-        )),
-        Err(e) => why.push(format!("{PRECISION_MD}: {e}")),
-    }
-    let (j, _, pinned) = match hint_run(c) {
+    let report = match tree_file(c, PRECISION_MD) {
+        Ok(t) if t.starts_with(PRECISION_TITLE) => Some(t),
+        Ok(_) => {
+            why.push(format!(
+                "{PRECISION_MD} does not start with {PRECISION_TITLE:?}"
+            ));
+            None
+        }
+        Err(e) => {
+            why.push(format!("{PRECISION_MD}: {e}"));
+            None
+        }
+    };
+    let (j, _, pinned, sha) = match hint_run(c) {
         Ok(x) => x,
         Err(e) => {
             why.push(e);
             return cell(Status::Open, why.join("; "));
         }
     };
+    // Codex r1 F3: the report of the counted run names the sha256 of its JSON.
+    if report.is_some_and(|t| !t.contains(sha.as_str())) {
+        why.push(format!(
+            "{PRECISION_MD} does not name the sha256 `{}` of the counted JSON",
+            short(&sha)
+        ));
+    }
     let mut read = Vec::new();
     for id in &pinned {
         let p = match group(&j, id) {
@@ -1387,6 +1600,25 @@ mod tests {
         run(&opts(r, &e)).unwrap()
     }
 
+    /// Writes `json` as the HINT-SET JSON and puts its sha256 where the fixture names the old one
+    /// (the AOT-MERGE row and the precision report): a case that reads another counted run.
+    fn with_json(root: &Path, json: &str) {
+        let old = sha256_hex(&std::fs::read(root.join(HINT_JSON)).unwrap());
+        let new = sha256_hex(json.as_bytes());
+        write(root, HINT_JSON, json);
+        for f in [DL, PRECISION_MD] {
+            let t = std::fs::read_to_string(root.join(f)).unwrap();
+            assert!(t.contains(&old), "{f} does not name {old}");
+            write(root, f, &t.replace(&old, &new));
+        }
+    }
+
+    /// Commits all changes of the scratch repo.
+    fn commit_all(root: &Path, msg: &str) {
+        git_in(root, &["add", "-A"]);
+        git_in(root, &["commit", "-q", "-m", msg]);
+    }
+
     #[test]
     fn usage_errors() {
         let root = PathBuf::from("/nonexistent");
@@ -1486,6 +1718,93 @@ mod tests {
         assert!(ci.contains("--test nesting_caps --test cli"));
         assert!(ci.contains("echo \"m0-exit start: nesting_caps cli\""));
         assert!(ci.contains("matrix.name != 'windows-x64'"));
+        // Codex r1 F3: the live JSON is the counted run's bytes (the row's sha256 was made by
+        // shasum, so this also checks sha256_hex on 16 KB), and the report names it.
+        let sha = recorded_sha256(dl_row(&dl, MERGE_ROW).unwrap(), MERGE_ROW, HINT_JSON).unwrap();
+        assert_eq!(
+            sha256_hex(&std::fs::read(root.join(HINT_JSON)).unwrap()),
+            sha
+        );
+        let report = std::fs::read_to_string(root.join(PRECISION_MD)).unwrap();
+        assert!(report.starts_with(PRECISION_TITLE) && report.contains(&sha));
+        // Codex r1 F2: the CI source line still names no matrix target (else NO_TARGET is old).
+        let line = ci
+            .lines()
+            .find(|l| l.contains("echo \"m1-exit source: commit"))
+            .unwrap();
+        assert!(!line.contains("matrix.name"), "{line}");
+    }
+
+    /// Codex r1 F3: sha256_hex against the FIPS 180-2 examples (0, 1 and 2 blocks).
+    #[test]
+    fn sha256_of_the_fips_examples() {
+        for (data, want) in [
+            (
+                &b""[..],
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                b"abc",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            (
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            ),
+        ] {
+            assert_eq!(sha256_hex(data), want);
+        }
+        let h = "0bace44b3421d29f96cb1479158e165d6d2c35e4c47c20eb657f043781d834f2";
+        let row = format!("| X | a | `{HINT_JSON}` sha256 {h} |");
+        assert_eq!(recorded_sha256(&row, "X", HINT_JSON).as_deref(), Ok(h));
+        assert!(recorded_sha256("| X | a |", "X", HINT_JSON).is_err());
+        let short_hex = format!("| X | `{HINT_JSON}` sha256 0bace44b |");
+        assert!(recorded_sha256(&short_hex, "X", HINT_JSON).is_err());
+        let two = format!("{row} `{HINT_JSON}` sha256 {h}");
+        assert!(recorded_sha256(&two, "X", HINT_JSON).is_err());
+    }
+
+    /// Codex r1 F1: a relative input path is a tree path; an absolute one must be in the root.
+    #[test]
+    fn tree_path_of_an_input() {
+        let r = repo("tree-path");
+        let abs = r.root.join("docs/measurements/x.md");
+        for (p, want) in [
+            (
+                PathBuf::from("docs/measurements/x.md"),
+                Some("docs/measurements/x.md"),
+            ),
+            (PathBuf::from("./docs/x.md"), Some("docs/x.md")),
+            (PathBuf::from("../x.md"), None),
+            (PathBuf::from("docs/../../x.md"), None),
+            (abs, Some("docs/measurements/x.md")),
+            (std::env::temp_dir().join("x.md"), None),
+        ] {
+            assert_eq!(tree_path(&r.root, &p).as_deref(), want, "{}", p.display());
+        }
+    }
+
+    /// Codex r1 F4: a root below the git top dir is a usage error (an untracked copy there
+    /// would read as HEAD's file); the top dir is not.
+    #[test]
+    fn the_root_is_the_git_top_dir() {
+        let r = repo_with("top", |root| write(root, "sub/keep.txt", "x\n"));
+        let sub = r.root.join("sub");
+        copy_dir(&fixture(), &sub);
+        let o = Options {
+            root: sub,
+            ..opts(&r, &[])
+        };
+        let e = run(&o).unwrap_err();
+        assert!(
+            e.contains("not the git top dir (it is `sub/` below it)"),
+            "{e}"
+        );
+        assert!(top_dir(&r.root).is_ok());
+        assert_eq!(
+            part(&run(&opts(&r, &[])).unwrap(), "8c").status,
+            Status::Pass
+        );
     }
 
     /// No input on the fixture tree: 8c and 8d PASS, 6, 7 and 8e NOT-RUN, the other parts OPEN;
@@ -1590,24 +1909,30 @@ mod tests {
         assert!(c.evidence.contains("work-tree change"), "{}", c.evidence);
     }
 
-    /// Part 6: 3 good fresh logs, each from its own runner, PASS; one log (or one runner's log)
-    /// for 2 targets is OPEN; a FAILED test is FAIL; a log with no such test is NOT-RUN; a stale
-    /// or dirty log is OPEN; a missing target is NOT-RUN.
+    /// Part 6: 3 good fresh logs, each from its own runner, are OPEN: a log does not name its
+    /// CI target (Codex r1 F2). One log (or one runner's log) for 2 targets is OPEN; a FAILED
+    /// test is FAIL; a log with no such test is NOT-RUN; a stale or dirty log is OPEN, also with
+    /// a FAILED test (Codex r1 F6); a missing target is NOT-RUN.
     #[test]
     fn part6_states() {
         let r = repo("nesting");
         let good = nesting_text(&r.head, 0, "ok");
         let c = part(&run_args(&r, &nesting_args(&r, &good)), "6");
-        assert_eq!(c.status, Status::Pass, "{}", c.evidence);
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
         assert!(c.evidence.contains("2 of 2 tests ok"));
         assert!(c.evidence.contains("this tree (HEAD)"));
         assert!(c.evidence.contains("windows-x64: no nesting log"));
         for t in NESTING_TARGETS {
-            assert!(c.evidence.contains(&format!("{t} PASS")), "{}", c.evidence);
+            assert!(
+                c.evidence.contains(&format!("{t} OPEN: ")),
+                "{}",
+                c.evidence
+            );
         }
+        assert_eq!(c.evidence.matches(NO_TARGET).count(), 3, "{}", c.evidence);
 
         // One log for 2 targets (the linux-x64 log given for linux-arm64 too): the later
-        // target is OPEN, the earlier one keeps its state.
+        // target is OPEN with that reason; the earlier one is read.
         let mac = input(&r, "mac.log", &on_runner(&good, "macos-arm64"));
         let x64 = input(&r, "x64.log", &on_runner(&good, "linux-x64"));
         let x64_crlf = input(
@@ -1627,17 +1952,17 @@ mod tests {
         };
         let c = part(&run_args(&r, &args(x64.as_str())), "6");
         assert_eq!(c.status, Status::Open, "{}", c.evidence);
-        assert!(c.evidence.contains("linux-x64 PASS"), "{}", c.evidence);
+        assert!(c.evidence.contains("linux-x64 OPEN: "), "{}", c.evidence);
         assert!(c.evidence.contains("linux-arm64 OPEN: "), "{}", c.evidence);
         assert!(
             c.evidence.contains("the same bytes as the linux-x64 log"),
             "{}",
             c.evidence
         );
+        assert_eq!(c.evidence.matches(NO_TARGET).count(), 2, "{}", c.evidence);
         // The same runner's log in other bytes (CRLF line ends): the same source line, OPEN.
         let c = part(&run_args(&r, &args(x64_crlf.as_str())), "6");
         assert_eq!(c.status, Status::Open, "{}", c.evidence);
-        assert!(c.evidence.contains("linux-x64 PASS"), "{}", c.evidence);
         assert!(
             c.evidence
                 .contains("the same m1-exit source line (runner host) as the linux-x64 log"),
@@ -1658,9 +1983,20 @@ mod tests {
         assert_eq!(c.status, Status::Open, "{}", c.evidence);
         assert!(c.evidence.contains("stale input"), "{}", c.evidence);
 
-        let dirty = nesting_text(&r.head, 2, "ok");
-        let c = part(&run_args(&r, &nesting_args(&r, &dirty)), "6");
-        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        // Codex r1 F6: a stale or dirty log with a FAILED test is OPEN, not FAIL.
+        for log in [
+            nesting_text("ffffffffffffffffffffffffffffffffffffffff", 0, "FAILED"),
+            nesting_text(&r.head, 2, "FAILED"),
+            nesting_text(&r.head, 2, "ok"),
+        ] {
+            let c = part(&run_args(&r, &nesting_args(&r, &log)), "6");
+            assert_eq!(c.status, Status::Open, "{}", c.evidence);
+            assert!(
+                c.evidence.contains("its test lines are not read"),
+                "{}",
+                c.evidence
+            );
+        }
 
         let killed = good.replace("m0-exit status: 0\n", "");
         let c = part(&run_args(&r, &nesting_args(&r, &killed)), "6");
@@ -1673,8 +2009,44 @@ mod tests {
         assert_eq!(rep.missing_inputs.len(), 2, "{:?}", rep.missing_inputs);
     }
 
+    /// Part 6 freshness (Codex r1 F5): a log of an older commit stays fresh after a docs change,
+    /// and is stale after a change in `.cargo` or in the CI file (one repo each).
+    #[test]
+    fn part6_freshness() {
+        let fresh = "an ancestor of HEAD";
+        for (name, path, text) in [
+            (
+                "fresh-cargo",
+                ".cargo/config.toml",
+                "[env]\nRUST_MIN_STACK = \"1\"\n",
+            ),
+            ("fresh-ci", ".github/workflows/ci.yml", "name: ci\n"),
+        ] {
+            let r = repo(name);
+            let log = nesting_text(&r.head, 0, "ok");
+            let read6 = || part(&run_args(&r, &nesting_args(&r, &log)), "6");
+            write(&r.root, "docs/x.md", "doc\n");
+            commit_all(&r.root, "docs");
+            let c = read6();
+            assert_eq!(c.evidence.matches(fresh).count(), 3, "{}", c.evidence);
+            write(&r.root, path, text);
+            commit_all(&r.root, path);
+            let c = read6();
+            assert_eq!(c.status, Status::Open, "{}", c.evidence);
+            assert!(!c.evidence.contains(fresh), "{}", c.evidence);
+            assert_eq!(
+                c.evidence.matches("stale input: not this tree: ").count(),
+                3,
+                "{}",
+                c.evidence
+            );
+        }
+    }
+
     /// Part 7: P3 and P5 read in a committed file PASS (a tripped gate is named); a missing row
-    /// or a file that is not committed is OPEN.
+    /// is OPEN. Codex r1 F1: a relative path is read in the root, not in the current dir; a file
+    /// that HEAD does not hold (untracked, or staged only), a work-tree change, or a file out of
+    /// the root is OPEN.
     #[test]
     fn part7_states() {
         let table = |p5: &str| {
@@ -1688,37 +2060,74 @@ mod tests {
                 "| Gate | Result |\n|---|---|\n| P3 | not tripped |\n",
             );
         });
-        let p = r
-            .root
-            .join("docs/measurements/p-gates.md")
-            .display()
-            .to_string();
-        let c = part(&run_args(&r, &["--p-gates".into(), p]), "7");
-        assert_eq!(c.status, Status::Pass, "{}", c.evidence);
-        assert!(c.evidence.contains("P3 not tripped, P5 tripped"));
+        let read7 = |p: String| part(&run_args(&r, &["--p-gates".into(), p]), "7");
+        let abs = |rel: &str| r.root.join(rel).display().to_string();
+        // An absolute path in the root, and the same file as a tree path (the tests run in the
+        // crate dir, not in the root).
+        for p in [
+            abs("docs/measurements/p-gates.md"),
+            "docs/measurements/p-gates.md".to_string(),
+        ] {
+            let c = read7(p);
+            assert_eq!(c.status, Status::Pass, "{}", c.evidence);
+            assert!(c.evidence.contains("P3 not tripped, P5 tripped"));
+            assert!(
+                c.evidence.contains("tripped: P5; option D"),
+                "{}",
+                c.evidence
+            );
+        }
+
+        let c = read7(abs("docs/measurements/p-gates-p3.md"));
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        assert!(c.evidence.contains("no P5 row"));
+
+        let c = read7(input(&r, "p.md", &table("not tripped")));
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
         assert!(
-            c.evidence.contains("tripped: P5; option D"),
+            c.evidence.contains("inputs/p.md is not in HEAD"),
             "{}",
             c.evidence
         );
 
-        let p = r
-            .root
-            .join("docs/measurements/p-gates-p3.md")
-            .display()
-            .to_string();
-        let c = part(&run_args(&r, &["--p-gates".into(), p]), "7");
+        // Staged, not committed.
+        write(
+            &r.root,
+            "docs/measurements/p-gates-new.md",
+            &table("not tripped"),
+        );
+        git_in(&r.root, &["add", "docs/measurements/p-gates-new.md"]);
+        let c = read7("docs/measurements/p-gates-new.md".into());
         assert_eq!(c.status, Status::Open, "{}", c.evidence);
-        assert!(c.evidence.contains("no P5 row"));
+        assert!(c.evidence.contains("is not in HEAD"), "{}", c.evidence);
 
-        let p = input(&r, "p.md", &table("not tripped"));
-        let c = part(&run_args(&r, &["--p-gates".into(), p]), "7");
+        // Committed, then changed in the work tree.
+        write(
+            &r.root,
+            "docs/measurements/p-gates.md",
+            &table("not tripped"),
+        );
+        let c = read7("docs/measurements/p-gates.md".into());
         assert_eq!(c.status, Status::Open, "{}", c.evidence);
-        assert!(c.evidence.contains("not committed"));
+        assert!(c.evidence.contains("work-tree change"), "{}", c.evidence);
+
+        // A file out of the root.
+        let out = std::env::temp_dir().join(format!("ep9-m4-exit-{}-p.md", std::process::id()));
+        std::fs::write(&out, table("not tripped")).unwrap();
+        let c = read7(out.display().to_string());
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        assert!(
+            c.evidence.contains("it is not a file in the tree root"),
+            "{}",
+            c.evidence
+        );
     }
 
     /// Part 8c: a group under the line is FAIL; another head, a missing row, a gate word that
-    /// does not match, an extra group or a work-tree change is OPEN.
+    /// does not match, an extra group or a work-tree change is OPEN. Codex r1 F3: a committed
+    /// JSON that is not the bytes AOT-MERGE records, or no such record, is OPEN. The cases that
+    /// read another run record its sha256 first ([`with_json`]).
     #[test]
     fn part8c_states() {
         let json = std::fs::read_to_string(fixture().join(HINT_JSON)).unwrap();
@@ -1732,7 +2141,7 @@ mod tests {
                 "\"gate\":\"FAIL\",\"off_ramp",
             );
         assert_ne!(under, json);
-        let r = repo_with("under", |root| write(root, HINT_JSON, &under));
+        let r = repo_with("under", |root| with_json(root, &under));
         let c = part(&run_args(&r, &[]), "8c");
         assert_eq!(c.status, Status::Fail, "{}", c.evidence);
         assert!(c.evidence.contains("1989 / 2000 = 99.450%"));
@@ -1742,13 +2151,13 @@ mod tests {
             "\"value_joined\":1990,\"value_nodes\":2000",
             "\"value_joined\":1989,\"value_nodes\":2000",
         );
-        let r = repo_with("word", |root| write(root, HINT_JSON, &word));
+        let r = repo_with("word", |root| with_json(root, &word));
         let c = part(&run_args(&r, &[]), "8c");
         assert_eq!(c.status, Status::Fail, "{}", c.evidence);
         assert!(c.evidence.contains("does not match"), "{}", c.evidence);
 
         let other = json.replace(FIX_HEAD, "1123456789abcdef0123456789abcdef01234567");
-        let r = repo_with("head", |root| write(root, HINT_JSON, &other));
+        let r = repo_with("head", |root| with_json(root, &other));
         let c = part(&run_args(&r, &[]), "8c");
         assert_eq!(c.status, Status::Open, "{}", c.evidence);
         assert!(c.evidence.contains("not the head"), "{}", c.evidence);
@@ -1768,8 +2177,44 @@ mod tests {
         }
 
         let drops = json.replace("\"drops_only\":false", "\"drops_only\":true");
-        let r = repo_with("drops", |root| write(root, HINT_JSON, &drops));
-        assert_eq!(part(&run_args(&r, &[]), "8c").status, Status::Open);
+        let r = repo_with("drops", |root| with_json(root, &drops));
+        let c = part(&run_args(&r, &[]), "8c");
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        assert!(c.evidence.contains("a drops-only run"), "{}", c.evidence);
+
+        // Codex r1 F3: a committed JSON put in the place of the counted run (all its checks
+        // hold) is OPEN; so is a decisions log with no record of the run's sha256.
+        let forged = json.replace("1990", "1999");
+        let r = repo_with("forged", |root| write(root, HINT_JSON, &forged));
+        let rep = run_args(&r, &[]);
+        for id in ["8c", "8d"] {
+            let c = part(&rep, id);
+            assert_eq!(c.status, Status::Open, "{}", c.evidence);
+            assert!(
+                c.evidence
+                    .contains("of the counted run (docs/decisions-log.md AOT-MERGE)"),
+                "{}",
+                c.evidence
+            );
+        }
+        let sha = sha256_hex(json.as_bytes());
+        for (name, text, why) in [
+            (
+                "merge-row",
+                dl.replace("| AOT-MERGE |", "| OTHER |"),
+                "no row AOT-MERGE",
+            ),
+            (
+                "merge-sha",
+                dl.replace(&format!(" sha256 {sha}"), ""),
+                "the row AOT-MERGE records no sha256 of docs/measurements/2026-12-03-hint-set.json",
+            ),
+        ] {
+            let r = repo_with(name, |root| write(root, DL, &text));
+            let c = part(&run_args(&r, &[]), "8c");
+            assert_eq!(c.status, Status::Open, "{}", c.evidence);
+            assert!(c.evidence.contains(why), "{}", c.evidence);
+        }
 
         let fewer = "ts-compiler pinned a\nvscode-base-editor pinned b\nhono TBD -\n";
         let r = repo_with("extra", |root| write(root, HINT_SET, fewer));
@@ -1798,7 +2243,8 @@ mod tests {
         );
     }
 
-    /// Part 8d: no report, another title or a missing share is OPEN.
+    /// Part 8d: no report, another title or a missing share is OPEN. Codex r1 F3: a report that
+    /// does not name the sha256 of the counted JSON is OPEN.
     #[test]
     fn part8d_states() {
         let r = repo_with("no-report", |root| {
@@ -1811,9 +2257,20 @@ mod tests {
         let r = repo_with("title", |root| write(root, PRECISION_MD, "# Other\n"));
         assert_eq!(part(&run_args(&r, &[]), "8d").status, Status::Open);
 
+        let r = repo_with("title-only", |root| {
+            write(root, PRECISION_MD, "# SP-HintPrecision\n")
+        });
+        let c = part(&run_args(&r, &[]), "8d");
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        assert!(
+            c.evidence.contains("does not name the sha256 `0bace44b"),
+            "{}",
+            c.evidence
+        );
+
         let json = std::fs::read_to_string(fixture().join(HINT_JSON)).unwrap();
         let no_share = json.replacen("\"slot_found_share\":0.1536,", "", 1);
-        let r = repo_with("share", |root| write(root, HINT_JSON, &no_share));
+        let r = repo_with("share", |root| with_json(root, &no_share));
         let rep = run_args(&r, &[]);
         let c = part(&rep, "8d");
         assert_eq!(c.status, Status::Open, "{}", c.evidence);

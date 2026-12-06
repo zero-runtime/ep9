@@ -93,13 +93,13 @@
   - Line: 100% of invalidation tests pass
   - Reads: nothing yet
   - Producer: NOT BUILT: the A1 code cache and its invalidation tests
-- 8c PASS: docs/measurements/2026-12-03-hint-set.json: ts-compiler 1000 / 1000 = 100.000%, vscode-base-editor 1990 / 2000 = 99.500%, hono 300 / 300 = 100.000%; line 99.5% per pinned group (value form); the run counted once at `01234567…34567` (docs/decisions-log.md A1H-HINTSET-PREREG-2, read in A1H-HINTSET-READ-2)
+- 8c PASS: docs/measurements/2026-12-03-hint-set.json: ts-compiler 1000 / 1000 = 100.000%, vscode-base-editor 1990 / 2000 = 99.500%, hono 300 / 300 = 100.000%; line 99.5% per pinned group (value form); the run counted once at `01234567…34567` (docs/decisions-log.md A1H-HINTSET-PREREG-2, read in A1H-HINTSET-READ-2; sha256 `0bace44b…834f2` as in AOT-MERGE)
   - Line: A1h: join >= 99.5% of core node kinds
-  - Reads: file `docs/measurements/2026-12-03-hint-set.json`; file `expectations/hint-set.txt`; row `A1H-HINTSET-PREREG-2` of `docs/decisions-log.md`; row `A1H-HINTSET-READ-2` of `docs/decisions-log.md`
+  - Reads: file `docs/measurements/2026-12-03-hint-set.json`; file `expectations/hint-set.txt`; row `A1H-HINTSET-PREREG-2` of `docs/decisions-log.md`; row `A1H-HINTSET-READ-2` of `docs/decisions-log.md`; row `AOT-MERGE` of `docs/decisions-log.md`
   - Producer: built: `scripts/hint-set-run.sh`: `bash scripts/hint-set-run.sh --min-product-share 80` (the hint_set example of ep9_frontend), counted once under DL A1H-HINTSET-PREREG-2
 - 8d PASS: docs/measurements/2026-12-03-sp-hint-precision.md; ts-compiler: product share 99.205%, class-receiver 0.269%, class-receiver (R12) 0.405%, slot-found 0.154%, call-target 99.974%; vscode-base-editor: product share 97.578%, class-receiver 48.178%, class-receiver (R12) 59.385%, slot-found 35.933%, call-target 99.505%; hono: product share 98.868%, class-receiver 18.051%, class-receiver (R12) 21.380%, slot-found 10.416%, call-target 98.192%; D18 off-ramp (R12 form): not tripped: 1 of 3 real-app groups trip (2 needed)
   - Line: A1h: the SP-HintPrecision report exists
-  - Reads: file `docs/measurements/2026-12-03-sp-hint-precision.md`; file `docs/measurements/2026-12-03-hint-set.json`; file `expectations/hint-set.txt`; row `A1H-HINTSET-PREREG-2` of `docs/decisions-log.md`; row `A1H-HINTSET-READ-2` of `docs/decisions-log.md`
+  - Reads: file `docs/measurements/2026-12-03-sp-hint-precision.md`; file `docs/measurements/2026-12-03-hint-set.json`; file `expectations/hint-set.txt`; row `A1H-HINTSET-PREREG-2` of `docs/decisions-log.md`; row `A1H-HINTSET-READ-2` of `docs/decisions-log.md`; row `AOT-MERGE` of `docs/decisions-log.md`
   - Producer: built: `scripts/hint-set-run.sh`: the same run as 8c; the report is written from its log and JSON
 - 8e NOT-RUN: no docs/measurements/<date>-sp-region-coverage.md: no counted SP-RegionCoverage run yet (DL AOT-MERGE: route A1H-ITEM5-6-HINTSET stays open for it)
   - Line: A1h: the SP-RegionCoverage report exists, and K-A5v-cov is applied
