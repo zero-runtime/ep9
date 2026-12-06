@@ -42,12 +42,28 @@
 //! whose value is a literal or a function ([`runs_no_code`]), and a plain identifier head of
 //! a for-in/of (`for (x of o)`, `for (var x in o)`: its store follows the value).
 //!
-//! In strict code, a name that no scope declares ([`Resolution::Global`]) takes the same path
-//! for a plain `=` whose value runs code and for a destructuring target
+//! In strict code, a name that no scope declares ([`Resolution::Global`]) is resolved the
+//! same way for a plain `=` whose value runs code and for a destructuring target
 //! ([`FnGen::resolve_unresolvable`]): PutValue to a reference that was unresolvable when it
 //! was evaluated throws a ReferenceError, even if the value made a global of that name
 //! (§6.2.5.6 step 2.a; test262 `assign-to-global-undefined.js`). `StaGlobal` resolves at the
-//! store. Sloppy code, and strict code whose value runs no code, keep `StaGlobal`.
+//! store, so it is used only for a reference that resolved (to the global environment), in a
+//! strict function ([`FnGen::store_global_resolved`]); it keeps its store IC:
+//!
+//! ```text
+//! LdaConstant name; Star r_name; CallRuntime ResolveLookupSlot, r_name; Star r_env
+//! <right-hand side>; Star r_value; Ldar r_env; JumpIfNull L_unresolvable
+//! Ldar r_value; StaGlobal name, slot; Jump L_end
+//! L_unresolvable: Ldar r_value; <StoreLookupSlotResolved as above: the ReferenceError>
+//! L_end:
+//! ```
+//!
+//! Sloppy code, and strict code whose value runs no code (a literal or a function,
+//! [`runs_no_code`]; or, in a strict function, a primitive operator on literals and register
+//! locals that are never objects, `key_once.rs` [`FnGen::primitive_without_code`]), keep
+//! `StaGlobal` alone. A Proxy on the global object's prototype chain can tell the difference:
+//! ResolveBinding asks its `has` trap at the reference, and `StaGlobal` asks it only at the
+//! store (one time, not two).
 //!
 //! GetValue of a dynamic name takes the strictness of the use site (§9.4.2 step 3): a `with`
 //! binding that is gone by then reads as undefined in sloppy code and throws a ReferenceError
@@ -141,7 +157,35 @@ impl<'a, 's> FnGen<'a, 's> {
             return p;
         }
         let regs = self.resolve_into_temps(r);
-        Prepared::Dynamic { r, regs }
+        Prepared::GlobalResolved { r, regs }
+    }
+
+    /// PutValue of the accumulator to a name that [`Self::resolve_unresolvable`] resolved
+    /// into `regs` (strict code). The environment is null if the name was unresolvable then:
+    /// the resolved store throws the ReferenceError. Else it is undefined (the global
+    /// environment), and PutValue is SetMutableBinding of the global environment
+    /// (§9.1.1.4.5): `StaGlobal` does that when the function is strict too, with its IC (the
+    /// VM gives `StaGlobal` the strictness of the function, which a class heritage or computed
+    /// key in sloppy code does not have; such a store takes the resolved store). The
+    /// accumulator holds the value afterwards when `keep` is true.
+    pub(crate) fn store_global_resolved(&mut self, r: &Reference, regs: RegisterList, keep: bool) {
+        if !self.info.strict {
+            self.store_resolved(r.span.start, regs, true);
+            return;
+        }
+        let (unresolvable, end) = (self.b.new_label(), self.b.new_label());
+        self.b.star(regs.get(2));
+        self.b.ldar(regs.get(0)).jump_if_null(unresolvable);
+        self.b.ldar(regs.get(2));
+        self.store_ref(r, false);
+        self.b.jump(end);
+        self.b.bind(unresolvable);
+        self.b.ldar(regs.get(2));
+        self.store_resolved(r.span.start, regs, true);
+        self.b.bind(end);
+        if keep {
+            self.b.ldar(regs.get(2));
+        }
     }
 
     /// `regs[0] = ResolveLookupSlot(regs[1] = name of r)` in 4 new temporaries

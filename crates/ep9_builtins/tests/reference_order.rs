@@ -6,11 +6,14 @@
 //! | `o[k] op= v`, `o[k]++`, `o[k] ??= v` | GetValue converts the key once (step 3.c); PutValue uses it | bytecodegen `key_once.rs` |
 //! | `super[k]`, `super.x = f()`, `super[k] += 1` | GetSuperBase at the reference, before ToPropertyKey and the right side | bytecodegen `pin_super_base`; VM `super_get_keyed`, `super_set` |
 //! | `delete super.x` | a ReferenceError after `this` and the key expression; nothing is deleted | bytecodegen `delete_super` |
-//! | `x = f()` in strict code, no declaration of `x` | PutValue to an unresolvable reference throws (step 2.a) | bytecodegen `resolve_unresolvable` |
+//! | `x = f()` in strict code, no declaration of `x` | PutValue to an unresolvable reference throws (step 2.a); a resolved one takes `StaGlobal` | bytecodegen `resolve_unresolvable`, `store_global_resolved` |
+//! | `super[k] op= v` with a null base | GetValue step 3.a (the TypeError) before 3.c (the key's `toString`) | bytecodegen `get_prepared` |
 //!
 //! node v26.14.0 gives other lines for some cases (it converts the key twice and does not
 //! throw for the strict store), so these are not e2e programs. The expected lines follow the
-//! spec steps named on each test.
+//! spec steps named on each test. A strict store to a var of sloppy direct eval that the right
+//! side deleted (VM `set_binding_value`) needs eval, which this harness does not have: it is
+//! the e2e program `ep9_cli/tests/e2e/scope/eval_var_deleted_strict_store.js` (node agrees).
 //!
 //! `common::run_both` runs each script with and without GC stress (a collection before every
 //! allocation, then the heap verifier); `print` is the arguments' ToString joined by spaces.
@@ -118,6 +121,41 @@ fn super_references_keep_their_base() {
             reset(); print('update', obj.update(swap('x')), obj.x);
             reset(); obj.named(); print('named', log.join());
             reset(); obj.keyed('s'); print('keyed', log.join());
+            var more = {
+              __proto__: proto1,
+              back() {
+                super.s = (Object.setPrototypeOf(more, proto2), Object.setPrototypeOf(more, proto1), 8);
+              },
+              twice() { super.s = (Object.setPrototypeOf(more, proto2), 1); super.s = 2; },
+              tonull() { super.s = (Object.setPrototypeOf(more, null), 9); },
+              fromnull() { super.s = (Object.setPrototypeOf(more, proto1), 3); },
+              upd() { super.u++; },
+            };
+            Object.defineProperty(proto1, 'u', {
+              get: function () {
+                return { valueOf: function () { Object.setPrototypeOf(more, proto2); return 1; } };
+              },
+              set: function (v) { log.push('u1:' + v); },
+            });
+            Object.defineProperty(proto2, 'u', { set: function (v) { log.push('u2:' + v); } });
+            function again(p) { Object.setPrototypeOf(more, p); log = []; }
+            again(proto1); more.back(); print('back', log.join());
+            again(proto1); more.twice(); print('twice', log.join());
+            again(proto1); more.tonull(); print('tonull', log.join());
+            again(null);
+            try { more.fromnull(); print('fromnull no throw'); }
+            catch (e) {
+              print('fromnull', e.constructor.name, Object.getPrototypeOf(more) === proto1);
+            }
+            again(proto1); more.upd(); print('upd', log.join());
+            var deep = proto1;
+            for (var i = 0; i < 128; i++) deep = Object.create(deep);
+            var d = {
+              __proto__: deep,
+              m() { for (var i = 0; i < 3; i++) super.n = (Object.setPrototypeOf(d, proto2), i); },
+            };
+            deep.n = -1;
+            log = []; d.m(); print('deep', deep.n, d.n, proto2.n);
             reset();
             obj.pattern({ [Symbol.iterator]: function () {
               return {
@@ -134,7 +172,62 @@ fn super_references_keep_their_base() {
             "update 1 2",
             "named s1:5",
             "keyed s1:6",
+            "back s1:8",
+            "twice s1:1,s2:2",
+            "tonull s1:9",
+            "fromnull TypeError true",
+            "upd u1:2",
+            "deep -1 2 undefined",
             "pattern s1:7",
+        ])
+    );
+}
+
+/// `super[k] op= v`, `super[k]++`, `--super[k]` and `super[k] ??= v` (and `||=`, `&&=`) with
+/// a null base (the home object's prototype) throw the TypeError of GetValue step 3.a
+/// (ToObject) before step 3.c (ToPropertyKey): the key's `toString` does not run. With an
+/// object base the key is converted once per assignment.
+#[test]
+fn super_null_base_throws_before_the_key() {
+    assert_eq!(
+        common::run_both(
+            r#"
+            var log;
+            var key = { toString: function () { log.push('key'); throw new Error('key ran'); } };
+            var obj = {
+              compound() { return super[key] += 1; },
+              postfix() { return super[key]++; },
+              prefix() { return --super[key]; },
+              nullish() { return super[key] ??= 1; },
+              or() { return super[key] ||= 1; },
+              and() { return super[key] &&= 1; },
+              named() { return super.x += 1; },
+            };
+            Object.setPrototypeOf(obj, null);
+            for (var m of ['compound', 'postfix', 'prefix', 'nullish', 'or', 'and', 'named']) {
+              log = [];
+              try { obj[m](); print(m, 'no throw', log.join()); }
+              catch (e) { print(m, e.constructor.name, log.length); }
+            }
+            var n = 0;
+            var key2 = { toString: function () { n++; return 'p'; } };
+            var proto = { p: 1 };
+            var obj2 = {
+              __proto__: proto,
+              m() { super[key2] += 1; super[key2]++; super[key2] ??= 5; return n; },
+            };
+            print('once', obj2.m(), obj2.p);
+            "#
+        ),
+        lines(&[
+            "compound TypeError 0",
+            "postfix TypeError 0",
+            "prefix TypeError 0",
+            "nullish TypeError 0",
+            "or TypeError 0",
+            "and TypeError 0",
+            "named TypeError 0",
+            "once 3 2",
         ])
     );
 }
@@ -222,6 +315,36 @@ fn strict_store_to_an_unresolvable_name_throws() {
             catch (e) { print('s4', e.constructor.name, globalThis.undeclared4); }
             function l1() { undeclared5 = (globalThis.undeclared5 = 5, 6); return undeclared5; }
             print('sloppy', l1());
+            globalThis.pre5 = 1;
+            function s5() { 'use strict'; pre5 = (delete globalThis.pre5, 2); }
+            try { s5(); print('s5 no throw'); }
+            catch (e) { print('s5', e.constructor.name, 'pre5' in globalThis); }
+            var log6 = [];
+            Object.defineProperty(globalThis, 'acc6', {
+              get: function () { log6.push('get'); return 0; },
+              set: function (v) { log6.push(v); },
+              configurable: true,
+            });
+            function s6() { 'use strict'; acc6 = id(3); }
+            s6(); s6();
+            print('s6', log6.join());
+            function s7() { 'use strict'; return pre1 = id(9); }
+            print('s7', s7(), pre1);
+            function l2() {
+              try { (class { [undeclared7 = id(1)]() {} }); return 'no throw'; }
+              catch (e) { return e.constructor.name + ' ' + typeof undeclared7; }
+            }
+            print('class key', l2());
+            function l3() {
+              try { (class { [undeclared8 = (0, 1)]() {} }); return 'no throw'; }
+              catch (e) { return e.constructor.name + ' ' + typeof undeclared8; }
+            }
+            print('class key no code', l3());
+            function s9() { 'use strict'; let i = 2; pre1 = i * 3; return pre1; }
+            print('s9', s9());
+            function s10() { 'use strict'; let i = 1; undeclared10 = i + 1; }
+            try { s10(); print('s10 no throw'); }
+            catch (e) { print('s10', e.constructor.name, typeof undeclared10); }
             "#
         ),
         lines(&[
@@ -230,6 +353,13 @@ fn strict_store_to_an_unresolvable_name_throws() {
             "s3 ReferenceError 0",
             "s4 ReferenceError 1",
             "sloppy 6",
+            "s5 ReferenceError false",
+            "s6 3,3",
+            "s7 9 9",
+            "class key ReferenceError undefined",
+            "class key no code ReferenceError undefined",
+            "s9 6",
+            "s10 ReferenceError undefined",
         ])
     );
 }

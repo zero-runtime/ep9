@@ -33,16 +33,20 @@
 //! JSC converts the key with `op_to_property_key_or_number` after a RequireObjectCoercible;
 //! SpiderMonkey with `JSOp::ToPropertyKey`. V8 (node v26.14.0) converts twice.
 //!
-//! Caller: `expr.rs` (`get_prepared`, for `assignment` and `update`).
+//! The same scan tells [`FnGen::primitive_without_code`] that a value runs no JS code (an
+//! operator on such register locals and literals), for the strict store to a name that no
+//! scope declares (`lookup.rs` `resolve_unresolvable`).
+//!
+//! Callers: `expr.rs` (`get_prepared`, for `assignment` and `update`; `assignment`).
 
 use std::collections::HashSet;
 
 use ep9_bytecode::Register;
 use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentExpression, AssignmentOperator, AssignmentTarget,
-    BindingPattern, CatchParameter, Class, Expression, ForInStatement, ForOfStatement,
-    ForStatementLeft, Function, IdentifierReference, MemberExpression, Program,
-    SimpleAssignmentTarget, VariableDeclarator,
+    BinaryOperator, BindingPattern, CatchParameter, Class, Expression, ForInStatement,
+    ForOfStatement, ForStatementLeft, Function, IdentifierReference, MemberExpression, Program,
+    SimpleAssignmentTarget, UnaryOperator, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::ScopeFlags;
@@ -144,6 +148,47 @@ impl<'a> FnGen<'a, '_> {
         self.b.to_name();
         self.b.star(key);
         self.b.bind(done);
+    }
+
+    /// Evaluating `e` runs no JS code and gives a primitive: a number, string, boolean, null or
+    /// BigInt literal, a register local that is never an object (the second row of the module
+    /// doc table), and the template, unary (not `delete`), binary (not `in`, `instanceof`),
+    /// logical, conditional and `,` forms of such parts. These operators run no code on
+    /// primitives (ToPrimitive of a primitive is the value; a Symbol or a BigInt mix throws, and
+    /// then nothing is stored). So no binding can come or go while `e` runs.
+    pub(crate) fn primitive_without_code(&mut self, e: &'a Expression<'a>) -> bool {
+        match e {
+            Expression::NumericLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_) => true,
+            Expression::Identifier(_) => !self.key_may_be_object(e),
+            Expression::ParenthesizedExpression(p) => self.primitive_without_code(&p.expression),
+            Expression::TemplateLiteral(t) => {
+                t.expressions.iter().all(|x| self.primitive_without_code(x))
+            }
+            Expression::UnaryExpression(u) => {
+                u.operator != UnaryOperator::Delete && self.primitive_without_code(&u.argument)
+            }
+            Expression::BinaryExpression(b) => {
+                !matches!(b.operator, BinaryOperator::In | BinaryOperator::Instanceof)
+                    && self.primitive_without_code(&b.left)
+                    && self.primitive_without_code(&b.right)
+            }
+            Expression::LogicalExpression(l) => {
+                self.primitive_without_code(&l.left) && self.primitive_without_code(&l.right)
+            }
+            Expression::ConditionalExpression(c) => {
+                self.primitive_without_code(&c.test)
+                    && self.primitive_without_code(&c.consequent)
+                    && self.primitive_without_code(&c.alternate)
+            }
+            Expression::SequenceExpression(q) => {
+                q.expressions.iter().all(|x| self.primitive_without_code(x))
+            }
+            _ => false,
+        }
     }
 
     /// `false` if the value of `e` is never an object (module doc table).

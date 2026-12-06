@@ -3404,28 +3404,62 @@ fn keyed_read_write_targets_convert_an_object_key_once() {
 }
 
 /// A `super` member target that is read or written after other code keeps the base it has
-/// at the reference (`pin_super_base`, expr.rs): GetSuperConstructor of the home object into
-/// the prototype of a new object. A store whose value runs no code does not need it.
+/// at the reference (`pin_super_base`, expr.rs): GetSuperConstructor of the home object. Each
+/// later read or store checks that the home object's prototype is still that base
+/// (`super_base_check`: GetSuperConstructor, TestReferenceEqual); only when it moved does a
+/// new object with the base as prototype take the place of the home object
+/// (CreateEmptyObjectLiteral, SetPrototypeInLiteral, after the JumpIfTrue). A named read right
+/// after the reference needs no check. A keyed read checks for a null base before ToName
+/// (GetValue step 3.a before 3.c). A store whose value runs no code, and a plain read, need
+/// no base.
 #[test]
 fn super_targets_keep_the_base() {
     let src = "({ a() { super.x = v(); }, b() { super[k] += 1; }, c() { super.x++; }, \
-               d() { [super.x] = v; }, e() { super.x = 1; }, f() { return super[k]; } });";
+               d() { [super.x] = v; }, e() { super.x = 1; }, f() { return super[k]; }, \
+               g() { super.x ??= v(); }, h() { return super[k]--; } });";
     let unit = compile_case(Sloppy, src).unwrap();
-    for (f, pinned) in [
-        (1, true),
-        (2, true),
-        (3, true),
-        (4, true),
-        (5, false),
-        (6, false),
+    for (f, checks) in [
+        (1, 1),
+        (2, 2),
+        (3, 1),
+        (4, 1),
+        (5, 0),
+        (6, 0),
+        (7, 1),
+        (8, 2),
     ] {
         let ops = op_names(&unit, f);
-        let has = |name: &str| ops.iter().any(|o| o == name);
+        let count = |name: &str| ops.iter().filter(|o| *o == name).count();
+        let pinned = checks > 0;
+        // A check compares the prototype read now with the base (an iterator close has its own
+        // TestReferenceEqual, so only this form counts).
+        let compares = ops
+            .windows(3)
+            .filter(|w| w == &["GetSuperConstructor", "Ldar", "TestReferenceEqual"])
+            .count();
         assert_eq!(
-            (has("GetSuperConstructor"), has("SetPrototypeInLiteral")),
-            (pinned, pinned),
+            (
+                count("GetSuperConstructor"),
+                compares,
+                count("SetPrototypeInLiteral"),
+                count("CreateEmptyObjectLiteral"),
+            ),
+            (usize::from(pinned) + checks, checks, checks, checks),
             "function {f}: {ops:?}"
         );
+        // No allocation before the check: each CreateEmptyObjectLiteral follows a JumpIfTrue.
+        for (i, o) in ops.iter().enumerate() {
+            if o == "CreateEmptyObjectLiteral" {
+                assert_eq!(ops[i - 1], "JumpIfTrue", "function {f}: {ops:?}");
+            }
+        }
+        // A keyed read: the null base jumps over ToName.
+        if let Some(t) = ops.iter().position(|o| o == "ToName") {
+            assert!(
+                ops[..t].iter().any(|o| o == "JumpIfNull"),
+                "function {f}: {ops:?}"
+            );
+        }
     }
 }
 
@@ -3460,27 +3494,73 @@ fn delete_super_throws_a_reference_error() {
 }
 
 /// In strict code, `x = v()` where no scope declares `x` resolves `x` before `v()`
-/// (ResolveLookupSlot, then StoreLookupSlotResolved): PutValue to a reference that was
-/// unresolvable throws even if `v()` makes the global. A value that runs no code, a compound
-/// assignment (its read throws first) and sloppy code keep `StaGlobal`.
+/// (ResolveLookupSlot): PutValue to a reference that was unresolvable throws even if `v()`
+/// makes the global (StoreLookupSlotResolved, after JumpIfNull). A reference that resolved
+/// takes StaGlobal and its IC in a strict function (`store_global_resolved`, lookup.rs); a
+/// class computed key in sloppy code takes only the resolved store (StaGlobal would be
+/// sloppy there). A value that runs no code (a literal, a function, or an operator on literals
+/// and register locals that are never objects: `primitive_without_code`), a compound
+/// assignment (its read throws first) and sloppy code keep `StaGlobal` alone.
 #[test]
 fn strict_stores_to_undeclared_names_resolve_first() {
-    for (mode, src, early) in [
-        (Strict, "x = f();", true),
-        (Strict, "[x] = f();", true),
-        (Strict, "({ x } = f());", true),
-        (Strict, "x = 1;", false),
-        (Strict, "x += f();", false),
-        (Strict, "var x; x = f();", false),
-        (Sloppy, "x = f();", false),
+    for (mode, src, f, early, sta) in [
+        (Strict, "x = f();", 0, true, true),
+        (Strict, "[x] = f();", 0, true, true),
+        (Strict, "({ x } = f());", 0, true, true),
+        (Strict, "var y = (x = f());", 0, true, true),
+        (Strict, "x = 1;", 0, false, true),
+        (Strict, "x = `a${1 + 2}` + -3;", 0, false, true),
+        (Strict, "x += f();", 0, false, true),
+        (Strict, "var x; x = f();", 0, false, true),
+        (Sloppy, "x = f();", 0, false, true),
+        (Sloppy, "(class { [x = f()]() {} });", 0, true, false),
+        (Sloppy, "(class { [x = 1 + 2]() {} });", 0, true, false),
+        (
+            Strict,
+            "function g() { let i = 1; x = i + 1; }",
+            1,
+            false,
+            true,
+        ),
+        (
+            Strict,
+            "function g() { for (let i = 0; i < 2; i++) x = i * 2 || i; }",
+            1,
+            false,
+            true,
+        ),
+        (Strict, "function g(p) { x = p + 1; }", 1, true, true),
+        (
+            Strict,
+            "function g() { let i = {}; x = i + 1; }",
+            1,
+            true,
+            true,
+        ),
+        (
+            Strict,
+            "function g() { var i = 1; x = i in i; }",
+            1,
+            true,
+            true,
+        ),
     ] {
         let unit = compile_case(mode, src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
-        let ops = op_names(&unit, 0);
+        let ops = op_names(&unit, f);
         let has = |name: &str| ops.iter().any(|o| o == name);
         assert_eq!(
-            (has("ResolveLookupSlot"), has("StoreLookupSlotResolved")),
-            (early, early),
+            (
+                has("ResolveLookupSlot"),
+                has("StoreLookupSlotResolved"),
+                has("StaGlobal"),
+            ),
+            (early, early, sta),
             "{src}: {ops:?}"
         );
+        if early && sta {
+            let null = ops.iter().position(|o| o == "JumpIfNull").expect(src);
+            let store = ops.iter().position(|o| o == "StaGlobal").expect(src);
+            assert!(null < store, "{src}: {ops:?}");
+        }
     }
 }
