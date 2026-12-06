@@ -6,6 +6,8 @@
 //!  first read or write of globalThis.EventTarget | Event | CustomEvent | MessageEvent
 //!    get ─► node::get(K, "ep9:event_target" | "ep9:message_event") ─► the class ─► a data
 //!           property of the global (writable, not enumerable, configurable: node's form)
+//!    set ─► the receiver is the global: the same data property, with the value; another
+//!           receiver: node's [[Set]] of a writable data property on it (set_lazy)
 //!  K.mods["ep9:errors"]         lib/errors.js (node's NodeError codes and validators)
 //!  K.mods["ep9:event_target"]   lib/event_target.js (a port of node's
 //!                               lib/internal/event_target.js) on node:events and ep9:errors
@@ -120,7 +122,8 @@ const GLOBALS: [(&str, HostFn); 4] = [
 ];
 
 /// Defines the 4 lazy globals: an accessor (not enumerable, configurable) until the first read
-/// or write; then node's data property (writable, not enumerable, configurable).
+/// or the first write with the global as the receiver; then node's data property (writable, not
+/// enumerable, configurable). A write with another receiver lands on it ([`set_lazy`]).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
     for (name, getter) in GLOBALS {
         let g = cx.global();
@@ -194,11 +197,26 @@ fn global_message_event<'s>(
     global_value(cx, &args, "MessageEvent", MESSAGE_EVENT)
 }
 
-/// The setter of a lazy global (its closure data is the global's name): the global becomes a
-/// data property with the value.
+/// The setter of a lazy global (its closure data is the global's name). It does what `[[Set]]`
+/// does with node's global, a writable data property (OrdinarySetWithOwnDescriptor, §10.1.9.2,
+/// step 2), with the receiver (`this`):
+///
+/// ```text
+/// receiver                       result
+/// the global                     the global becomes a data property with the value
+/// not an object                  nothing (step 2.b)
+/// own accessor or read-only      nothing (step 2.d.i, 2.d.ii)
+/// own writable data property     its value (step 2.d.iii: [[DefineOwnProperty]] { value })
+/// no own property                CreateDataProperty on the receiver (step 2.e)
+/// ```
+///
+/// So a write through an object that inherits from the global (or `Reflect.set` with another
+/// receiver) never replaces the global, and the global stays lazy. Where node's `[[Set]]` gives
+/// false, a setter cannot: `Reflect.set` gives true and strict code gets no TypeError (node:
+/// false, a TypeError); the write does nothing, as in sloppy code.
 fn set_lazy<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
+    this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
@@ -207,12 +225,32 @@ fn set_lazy<'s>(
         return Err(cx.throw_type_error("ep9_rt: a lazy global setter has no name"));
     };
     let name = cx.to_rust_string(s)?;
+    let v = args.get(0);
+    let Some(receiver) = this.as_object() else {
+        return Ok(Local::undefined());
+    };
     let g = cx.global();
-    cx.define_property_or_throw(
-        g,
-        name.as_str(),
-        PropertyDescriptor::data(args.get(0), true, false, true),
-    )?;
+    if cx.same_value(receiver, g) {
+        cx.define_property_or_throw(
+            g,
+            name.as_str(),
+            PropertyDescriptor::data(v, true, false, true),
+        )?;
+        return Ok(Local::undefined());
+    }
+    match cx.get_own_property(receiver, name.as_str())? {
+        Some(own) if own.is_accessor() || own.writable == Some(false) => {}
+        Some(_) => {
+            let value_only = PropertyDescriptor {
+                value: Some(v),
+                ..PropertyDescriptor::default()
+            };
+            cx.define_own_property(receiver, name.as_str(), value_only)?;
+        }
+        None => {
+            cx.create_data_property(receiver, name.as_str(), v)?;
+        }
+    }
     Ok(Local::undefined())
 }
 

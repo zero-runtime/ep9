@@ -118,7 +118,9 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   "undici"). Each record is made at its first use and kept in `K.mods` (`ep9:event_target`,
   `ep9:errors`, `ep9:message_event`); these ids are not module ids.
 - The globals `EventTarget`, `Event`, `CustomEvent` and `MessageEvent` are accessors until the
-  first read or write; then node's data property (writable, not enumerable, configurable).
+  first read or the first write to the global itself; then node's data property (writable, not
+  enumerable, configurable). A write through another receiver (an object that inherits from
+  the global, `Reflect.set`) lands on that receiver, as with node's data property.
 - `node:events` takes an EventTarget in `once`, `on`, `getEventListeners`, `listenerCount`,
   `getMaxListeners`, `setMaxListeners` and `addAbortListener` (node v24.22.1's code). The
   MaxListenersExceededWarning of an EventTarget and of an EventEmitter goes through
