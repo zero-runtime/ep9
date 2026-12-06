@@ -56,6 +56,8 @@ const cases = [
   '(() => { const a = []; a[5] = 1; a.k = 2; return a; })()',
   'Object.freeze([1, 2])',
   "(() => { const a = [1, 2]; Object.defineProperty(a, 0, { get() { return 5; }, enumerable: true }); return a; })()",
+  '(() => { const a = [1, 2, 3]; Object.defineProperty(a, 1, { enumerable: false }); return a; })()',
+  '(() => { const a = [1, 2]; Object.defineProperty(a, 0, { writable: false }); return a; })()',
   'new Date(0)',
   'new Date(NaN)',
   'new Date(8.64e15)',

@@ -29,6 +29,7 @@ t('arrays', () => [[], [1, 2], [1.5, 2], [1, 'a', 2.5], [, 1], [undefined]].map(
 t('sparse', () => { const a = []; a[5] = 1; a.k = 2; const c = structuredClone(a); return [c.length, Object.keys(c).join(':')].join(); });
 t('frozen array', () => { const c = structuredClone(Object.freeze([1, 2])); return [j(c), Object.isFrozen(c)].join(); });
 t('array getter', () => { const a = [1, 2, 3]; Object.defineProperty(a, 1, { get() { return 'g'; }, enumerable: true }); return j(structuredClone(a)); });
+t('array hidden element', () => { const a = [1, 2, 3]; Object.defineProperty(a, 1, { enumerable: false }); const c = structuredClone(a); return [c.length, Object.keys(c).join(':'), 1 in c].join(); });
 t('getter deletes', () => { const o = { get a() { delete this.b; return 1; }, b: 2, c: 3 }; return j(structuredClone(o)); });
 t('getter adds', () => { const o = { get a() { this.z = 1; return 1; }, b: 2 }; return j(structuredClone(o)); });
 t('getter hides', () => { const o = { get a() { Object.defineProperty(this, 'b', { enumerable: false }); return 1; }, b: 2 }; return j(structuredClone(o)); });

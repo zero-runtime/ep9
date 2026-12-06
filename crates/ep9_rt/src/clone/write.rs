@@ -538,8 +538,10 @@ impl<'s> Writer<'s> {
     }
 
     /// `WriteJSArray`: dense (`A`) when V8 would have packed fast elements (no hole, every
-    /// element a data property, extensible), else sparse (`a`). A dense array of Numbers with
-    /// one that is not an int32 is V8's double kind: every element is written as `N`.
+    /// element a data property that is writable, enumerable and configurable, extensible), else
+    /// sparse (`a`). V8 keeps an element with any other attributes in dictionary elements, and
+    /// the sparse form writes only the enumerable keys. A dense array of Numbers with one that
+    /// is not an int32 is V8's double kind: every element is written as `N`.
     fn array(&mut self, cx: &mut Cx<'s>, a: Local<'s, JsObject>) -> JsResult<()> {
         let length = cx.get(a, "length")?;
         let length = length.as_number().map_or(0, |n| n as u64);
@@ -557,7 +559,12 @@ impl<'s> Writer<'s> {
             }
             indices += 1;
             match cx.get_own_property(a, key)? {
-                Some(d) if d.is_data() => {
+                Some(d)
+                    if d.is_data()
+                        && d.writable == Some(true)
+                        && d.enumerable == Some(true)
+                        && d.configurable == Some(true) =>
+                {
                     let v = d.value.unwrap_or_else(Local::undefined);
                     match v.as_number() {
                         Some(n) => {

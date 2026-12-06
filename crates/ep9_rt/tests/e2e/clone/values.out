@@ -24,6 +24,7 @@ arrays -> 0: 2:0.1 2:0.1 3:0.1.2 2:1 1:0
 sparse -> 6,5:k
 frozen array -> [1,2],false
 array getter -> [1,"g",3]
+array hidden element -> 3,0:2,false
 getter deletes -> {"a":1,"c":3}
 getter adds -> {"a":1,"b":2}
 getter hides -> {"a":1,"b":2}

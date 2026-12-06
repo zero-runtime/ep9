@@ -42,6 +42,8 @@ NaN	ff0f4e000000000000f87f
 (() => { const a = []; a[5] = 1; a.k = 2; return a; })()	ff0f6106490a490222016b4904400206
 Object.freeze([1, 2])	ff0f61024900490249024904400202
 (() => { const a = [1, 2]; Object.defineProperty(a, 0, { get() { return 5; }, enumerable: true }); return a; })()	ff0f61024900490a49024904400202
+(() => { const a = [1, 2, 3]; Object.defineProperty(a, 1, { enumerable: false }); return a; })()	ff0f61034900490249044906400203
+(() => { const a = [1, 2]; Object.defineProperty(a, 0, { writable: false }); return a; })()	ff0f61024900490249024904400202
 new Date(0)	ff0f440000000000000000
 new Date(NaN)	ff0f44000000000000f87f
 new Date(8.64e15)	ff0f440000dcc208b23e43

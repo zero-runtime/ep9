@@ -106,10 +106,13 @@ fn node_goldens() {
                 bad.push(format!("{expr}:\n  node {want}\n  ep9  {}", hex(&bytes)));
                 continue;
             }
-            // node's bytes, read and written again. Not for the 2 arrays that V8 writes sparse
-            // for their element kind (frozen, an accessor element): read back, they are plain
-            // arrays with no hole, which both V8 and ep9 write dense.
-            if expr.starts_with("Object.freeze") || expr.contains("get() { return 5; }") {
+            // node's bytes, read and written again. Not for the 3 arrays that V8 writes sparse
+            // for their element kind (frozen, an accessor element, a non-writable element): read
+            // back, they are plain arrays with no hole, which both V8 and ep9 write dense.
+            if expr.starts_with("Object.freeze")
+                || expr.contains("get() { return 5; }")
+                || expr.contains("writable: false")
+            {
                 continue;
             }
             let r = read(cx, k, &unhex(want), &sabs, None);
