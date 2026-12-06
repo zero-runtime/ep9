@@ -30,9 +30,11 @@
 // The EventTarget links (map M4 W6 piece P2 EVT) are ported from the v24.22.1 source in the
 // node binary, in node's form: kMaxEventTargetListeners and kMaxEventTargetListenersWarned,
 // the static setMaxListeners, getMaxListeners, getEventListeners and listenerCount, the async
-// once (options.signal, EventTarget), on (the async iterator, with its watermarks; a plain
-// array is node's FixedQueue), addAbortListener (lib/internal/events/abort_listener.js) and
-// the helpers eventTargetAgnosticAddListener and eventTargetAgnosticRemoveListener. Their
+// once (options.signal, EventTarget), on (the async iterator, with its watermarks; its 2
+// queues are node's FixedQueue of lib/internal/fixed_queue.js, with the ring pool in a local
+// of this file, not a static private field), addAbortListener
+// (lib/internal/events/abort_listener.js) and the helpers eventTargetAgnosticAddListener and
+// eventTargetAgnosticRemoveListener. Their
 // error codes come from lib/errors.js (n.errors()), the EventTarget record from
 // lib/event_target.js (n.eventTarget()); both are made at their first use, as node's lazy
 // requires.
@@ -508,17 +510,84 @@
     }
   }
 
-  // node's FixedQueue in the form that `on` uses.
-  class Queue {
-    #items = [];
-    push(v) {
-      this.#items.push(v);
+  // node's FixedQueue (lib/internal/fixed_queue.js, v24.22.1): a singly linked list of
+  // fixed-size circular buffers, so push and shift are O(1) (an Array shift moves every item
+  // that is left). push moves `top` forward, shift moves `bottom` forward; both wrap. A buffer
+  // is empty when top === bottom and full when top + 1 === bottom (one slot stays unused).
+  //
+  //  tail (shift) ─► buffer ─next─► buffer ─next─► buffer ◄─ head (push)
+  //
+  // A buffer that shift empties while a next one exists goes to a pool of at most 64 buffers
+  // (node: a static private field of the class; here a local of this file). `on` pushes only
+  // arrays and objects: for an `undefined` item, node's shift gives null and stays.
+  const kSize = 2048; // a power of two
+  const kMask = kSize - 1;
+
+  class FixedCircularBuffer {
+    constructor() {
+      this.bottom = 0;
+      this.top = 0;
+      this.list = new Array(kSize).fill(undefined);
+      this.next = null;
     }
-    shift() {
-      return this.#items.shift();
-    }
+
     isEmpty() {
-      return this.#items.length === 0;
+      return this.top === this.bottom;
+    }
+
+    isFull() {
+      return ((this.top + 1) & kMask) === this.bottom;
+    }
+
+    push(data) {
+      this.list[this.top] = data;
+      this.top = (this.top + 1) & kMask;
+    }
+
+    shift() {
+      const nextItem = this.list[this.bottom];
+      if (nextItem === undefined)
+        return null;
+      this.list[this.bottom] = undefined;
+      this.bottom = (this.bottom + 1) & kMask;
+      return nextItem;
+    }
+  }
+
+  const fixedQueuePool = [];
+
+  class FixedQueue {
+    constructor() {
+      this.head = this.tail = fixedQueuePool.pop() ?? new FixedCircularBuffer();
+    }
+
+    isEmpty() {
+      return this.head.isEmpty();
+    }
+
+    push(data) {
+      if (this.head.isFull()) {
+        // The head is full: a new buffer becomes the head, after the old one.
+        this.head = this.head.next = fixedQueuePool.pop() ?? new FixedCircularBuffer();
+      }
+      this.head.push(data);
+    }
+
+    shift() {
+      const tail = this.tail;
+      const next = tail.shift();
+      if (tail.isEmpty() && tail.next !== null) {
+        // The next buffer becomes the tail; the empty one goes to the pool.
+        this.tail = tail.next;
+        tail.next = null;
+        tail.bottom = 0;
+        tail.top = 0;
+
+        if (fixedQueuePool.length < 64) {
+          fixedQueuePool.push(tail);
+        }
+      }
+      return next;
     }
   }
 
@@ -541,8 +610,8 @@
     validateInteger(lowWatermark, 'options.lowWaterMark', 1);
 
     // The queues and the state.
-    const unconsumedEvents = new Queue();
-    const unconsumedPromises = new Queue();
+    const unconsumedEvents = new FixedQueue();
+    const unconsumedPromises = new FixedQueue();
     let paused = false;
     let error = null;
     let finished = false;

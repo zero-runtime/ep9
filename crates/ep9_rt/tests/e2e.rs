@@ -8,6 +8,8 @@
 //!                                   changes the format of a program
 //! tests/e2e/<group>/<name>.out      expected stdout of plain node with the preload
 //!                                   tests/node_driver.cjs (print, gc; RT call R5)
+//! tests/plain/<name>.js, .out       a program that is too slow for a --gc-stress run, with
+//!                                   its own test (plain mode only; node checks its .out)
 //!
 //! directives   exit: N        expected exit status (default 0)
 //!              stderr: TEXT   stderr contains TEXT (repeatable)
@@ -418,6 +420,44 @@ fn a_link_runs_in_the_format_of_its_target() {
             cases.len()
         );
     }
+}
+
+/// Codex r1 #2 on map M4 W6 piece P2 EVT: `events.on` past many rings of its 2 queues (node's
+/// FixedQueue), `tests/plain/events_on_rings.js`. Plain mode only: with `--gc-stress` (a
+/// collection before each allocation) a backlog past one ring of 2047 items took 812 s in a
+/// debug run (3100 events); `web/events_on_backlog.js` has the small cases in both modes. The
+/// `.out` file is node's stdout; node runs the file too when it is installed.
+#[test]
+fn events_on_queues_past_many_rings() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plain/events_on_rings.js");
+    let expected = std::fs::read_to_string(file.with_extension("out")).expect("read the .out");
+    let out = run_ep9rt(&[], &file);
+    assert!(
+        out.code == Some(0) && out.stdout == expected,
+        "ep9rt: exit {:?}\n--- expected\n{expected}--- got\n{}--- stderr\n{}",
+        out.code,
+        out.stdout,
+        out.stderr
+    );
+    let node = std::env::var("EP9_NODE").unwrap_or_else(|_| "node".into());
+    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_driver.cjs");
+    let Ok(out) = Command::new(&node)
+        .arg("--require")
+        .arg(&driver)
+        .arg(&file)
+        .output()
+    else {
+        println!("skip: node is not installed; ep9rt gave the .out");
+        return;
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.code() == Some(0) && stdout == expected,
+        "node: exit {:?}\n--- .out\n{expected}--- node\n{stdout}--- stderr\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    println!("ep9rt and node agree on tests/plain/events_on_rings.js");
 }
 
 #[test]

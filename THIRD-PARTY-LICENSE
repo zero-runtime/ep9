@@ -529,7 +529,8 @@ Ported:   crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           lib/internal/validators.js; in lib/events.js the EventTarget links of
           node's lib/events.js and lib/internal/events/abort_listener.js (once,
           on, getEventListeners, getMaxListeners, setMaxListeners,
-          addAbortListener) and warnMaxListenersExceeded; in
+          addAbortListener), warnMaxListenersExceeded and the FixedQueue of
+          lib/internal/fixed_queue.js (the queues of on); in
           crates/ep9_rt/src/node/lib/process.js, emitWarning and the default
           'warning' listener of lib/internal/process/warning.js.
           crates/ep9_rt/tests/e2e/web/test-*.js: node's tests of

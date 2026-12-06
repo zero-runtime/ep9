@@ -135,10 +135,12 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   MessagePort); AbortSignal (map M4 W7) uses `kTrustEvent`, `kWeakHandler` and
   `kResistStopPropagation`. A `signal` option takes any object with an `aborted` key, as
   node's check does.
-- Tests: `tests/e2e/web/` has 14 programs and 35 of node's tests (`test-event-*.js`,
+- Tests: `tests/e2e/web/` has 15 programs and 35 of node's tests (`test-event-*.js`,
   `test-events-*.js`, `test-eventtarget*.js` of v26.14.0, on the helpers in
   `tests/e2e/web/lib/`). A program with `// node-flag: --expose-internals` reads node's
-  internal modules in node and the same `K.mods` records in ep9rt.
+  internal modules in node and the same `K.mods` records in ep9rt. `tests/plain/` has
+  `events_on_rings.js` (`events.on` past many rings of node's FixedQueue): a test of
+  `tests/e2e.rs` runs it in plain mode only (a `--gc-stress` run of it takes too long).
 - Gap (route `node:util`, stage 4): `console.log` of an Event or an EventTarget does not use
   their `util.inspect.custom` method (node/inspect.rs has no custom inspect), so the text
   differs from node's.
