@@ -50,3 +50,24 @@ try {
   print('breakOnSigint', refused(e) && 4);
 }
 print('breakOnSigint false', vm.runInThisContext('5', { breakOnSigint: false }));
+// runInNewContext: node checks the script and run options after it makes the context, so their
+// errors come before ep9rt's refusals of the context options (check N1).
+const order = [
+  ['strings, filename', () => vm.runInNewContext('1', {}, { contextCodeGeneration: { strings: false }, filename: 5 })],
+  ['strings, microtaskMode', () => vm.runInNewContext('1', {}, { contextCodeGeneration: { strings: false }, microtaskMode: 'bad' })],
+  ['strings, timeout', () => vm.runInNewContext('1', {}, { contextCodeGeneration: { strings: false }, timeout: 'x' })],
+  ['afterEvaluate, filename', () => vm.runInNewContext('1', {}, { microtaskMode: 'afterEvaluate', filename: 5 })],
+  ['strings, Script', () => new vm.Script('1').runInNewContext({}, { contextCodeGeneration: { strings: false }, displayErrors: 1 })],
+];
+for (const [label, run] of order) {
+  try {
+    print('order', label, 'ran', run());
+  } catch (e) {
+    print('order', label, e.code, e.message);
+  }
+}
+try {
+  vm.runInNewContext('(', {}, { contextCodeGeneration: { strings: false } });
+} catch (e) {
+  print('order', 'strings, syntax', e.name);
+}

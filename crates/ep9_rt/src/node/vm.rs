@@ -27,8 +27,9 @@
 //! ep9_rt loader, as in the turn's host. An import() that runs after the script returns (a
 //! function of the script called later, a job, a timer) is in the turn's host: the ep9_rt
 //! loader (G: the VM keeps no host data per script, so the policy cannot follow the code;
-//! route RT-VM-IMPORT, ep9_vm). A vm file name that is also the name of a module of the
-//! program shares that module's policy during the run (G).
+//! route RT-VM-IMPORT, ep9_vm). The check is by the referrer's file name only: with a vm file
+//! name that is also the name of a module of the program (`filename: __filename` in a CommonJS
+//! module), the import() calls of that module are refused too while the script runs (G).
 //!
 //! The units are Rust data by id (rule G-8); no JS value is in Rust memory (rule G-1). A unit
 //! runs as a sloppy script whose result is its completion value

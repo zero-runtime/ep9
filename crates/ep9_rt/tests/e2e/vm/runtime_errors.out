@@ -21,3 +21,8 @@ frozen true frozen
 proxy true px
 not line 1 x true
 not line 1 y true
+not line 1 c true
+not line 1 h true
+not line 1 s true
+not line 1 d true
+["tc.js:1","throw TypeError(\"t\")","^"]

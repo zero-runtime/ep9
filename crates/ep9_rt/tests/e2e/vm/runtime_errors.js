@@ -66,13 +66,26 @@ try {
 } catch (e) {
   print('proxy', e === globalThis.trapped, e.message);
 }
-// The arrow names the line of the throw. An error made on another line and thrown later, or made
-// in a helper, has no arrow in ep9rt (the stack names where it was made): never a wrong line
-// (Codex rt-vm finding 8; node marks the line of the throw).
-for (const code of ['{ const e = new Error("x");\nthrow e; }', '{ function mk() { return new Error("y"); }\nthrow mk(); }']) {
+// node marks the line of the throw. ep9rt's stack names where the error was made, so an error
+// made by `new`, a call, `super(` or a class's default constructor and thrown on a later line
+// has no arrow in ep9rt (node: line 2); never line 1 (Codex rt-vm finding 8, check C1).
+for (const code of [
+  '{ const e = new Error("x");\nthrow e; }',
+  '{ function mk() { return new Error("y"); }\nthrow mk(); }',
+  '{ const e = Error("c");\nthrow e; }',
+  '{ function mk2() { return TypeError("h"); }\nthrow mk2(); }',
+  '{ class E extends Error { constructor(m) { super(m); } }\nthrow new E("s"); }',
+  '{ class F extends Error {}\nthrow new F("d"); }',
+]) {
   try {
     vm.runInThisContext(code, 'w.js');
   } catch (e) {
     print('not line 1', e.message, !e.stack.startsWith('w.js:1\n'));
   }
+}
+// An error made by a call at the head of a throw statement keeps its arrow at `throw`.
+try {
+  vm.runInThisContext('throw TypeError("t")', 'tc.js');
+} catch (e) {
+  print(JSON.stringify(head(e, 3)));
 }

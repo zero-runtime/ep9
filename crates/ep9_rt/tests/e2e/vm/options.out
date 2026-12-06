@@ -6,3 +6,9 @@ wasm false 2
 strings true 3
 breakOnSigint 4
 breakOnSigint false 5
+order strings, filename ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (5)
+order strings, microtaskMode ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 'bad'
+order strings, timeout ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type string ('x')
+order afterEvaluate, filename ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (5)
+order strings, Script ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type number (1)
+order strings, syntax SyntaxError

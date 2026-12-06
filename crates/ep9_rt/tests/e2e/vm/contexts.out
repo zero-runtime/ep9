@@ -25,5 +25,6 @@ no main Function undefined
 copied ro {"value":2,"writable":false,"enumerable":false,"configurable":false}
 copied rc {"value":3,"writable":false,"enumerable":true,"configurable":true}
 copied vv {"value":1,"writable":true,"enumerable":true,"configurable":true}
+copied g function false false 1
 first throw first true
 frozen proto true,function,function

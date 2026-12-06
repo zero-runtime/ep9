@@ -430,10 +430,10 @@
 
   // Copies the own property k of G (descriptor d) to S. A var or function of G (writable,
   // enumerable, not configurable) is set on S, which makes a plain data property, as node's
-  // sandbox gets it; any other data property keeps its descriptor (M, node 24.22.1: a
-  // defineProperty of the context reaches the sandbox as it is; Codex rt-vm finding 6). G: a
-  // defineProperty with exactly the var attributes is taken as a var. A configurable data
-  // property then becomes a forwarder.
+  // sandbox gets it; any other data property, and an accessor, keeps its descriptor (M, node
+  // 24.22.1: a defineProperty of the context reaches the sandbox as it is; Codex rt-vm finding
+  // 6, check C2). G: a defineProperty with exactly the var attributes is taken as a var. A
+  // configurable data property then becomes a forwarder.
   function copyOut(rec, k, d) {
     const S = rec.sandbox;
     if ('value' in d) {
@@ -448,7 +448,7 @@
         if (sd !== undefined) forward(rec, k, undefined, sd.enumerable);
       }
     } else {
-      ReflectDefineProperty(S, k, { get: d.get, set: d.set, enumerable: d.enumerable, configurable: true });
+      ReflectDefineProperty(S, k, { get: d.get, set: d.set, enumerable: d.enumerable, configurable: d.configurable });
     }
   }
 
@@ -514,6 +514,21 @@
 
   const decorated = new WeakSet();
 
+  // A name with its property names (`a`, `a.b?.c`, `#p`); any non-ASCII character counts as a
+  // name character (it can only make the match longer).
+  const kLoad = /^#?[A-Za-z_$\u0080-\uffff][\w$\u0080-\uffff]*(?:\s*\??\.\s*#?[A-Za-z_$\u0080-\uffff][\w$\u0080-\uffff]*)*/;
+
+  // Is the op at a stack frame (`head`: its line before it; `tail`: its line from it) the load
+  // of a name or a property, and not `new`, a call, `super(` or a class? ep9 marks a call at its
+  // callee (`f(`, `a[0](`, `` f`x` ``) or at the property name of a method call (`a.f(`), and
+  // `new`, `super(` and a class's default constructor at their keyword. Any other text (a `[`,
+  // a `(` or a literal at the frame) counts as no load.
+  function isLoad(head, tail) {
+    if (/\bnew\s+$/.test(head) || /^(?:new|super|class)\b/.test(tail)) return false;
+    const m = kLoad.exec(tail);
+    return m !== null && !/^\s*(?:[(`[]|\?\.)/.test(tail.slice(m[0].length));
+  }
+
   // node's arrow lines before the stack of an error that leaves vm: the file and line, the line
   // of source, then `^` under the place. `width`: the number of `^` of a SyntaxError (0 at the
   // end of the input, as V8), or -1 for a thrown error (one `^`).
@@ -532,16 +547,22 @@
       width = 0;
     }
     const text = lines[index];
-    // node marks the throw statement; a frame marks where the error was made, so
-    // `throw new Error()` moves to its `throw`. An error made by `new` that is not thrown right
-    // there (`const e = new Error(); ... throw e`, a helper that returns it) was thrown at a
-    // place that the stack does not name: no arrow, never a wrong line (M, node 24.22.1 marks
-    // the throw; Codex rt-vm finding 8).
+    // A thrown error: node marks the throw, but ep9's first frame names the op that made the
+    // error (ep9_vm error.rs capture). So the arrow is shown only where that op also threw it:
+    // the head of a `throw` statement (`throw new E()`, `throw E()`; the arrow moves to its
+    // `throw`), or the load of a name or a property (`null.x`, a name that is not defined: only
+    // the engine makes an error there, and it throws it at once). An error made by `new`, a
+    // call, `super(` or a class (its default constructor) can be thrown later on a line that
+    // the stack does not name: no arrow (M, node 24.22.1; Codex rt-vm finding 8, check C1). G:
+    // an error that the code catches and throws again on another line, or one that a built-in
+    // error constructor makes as a getter or a Proxy trap (no call in the text), still gets the
+    // arrow where it was made (route RT-VM-ORIGIN: the throw site).
     if (width < 0) {
-      const head = text.slice(0, Math.max(col, 0));
+      const at = Math.max(col, 0);
+      const head = text.slice(0, at);
       const m = /\bthrow\s+(?:new\s+)?$/.exec(head);
       if (m !== null) col = m.index;
-      else if (/\bnew\s+$/.test(head) || /^new\b/.test(text.slice(Math.max(col, 0)))) return;
+      else if (!isLoad(head, text.slice(at))) return;
     }
     col = Math.max(col, 0);
     let pad = '';
@@ -647,7 +668,11 @@
   }
 
   // The context options of runInNewContext (node's names: contextName, contextOrigin, ...).
-  function contextArgs(options) {
+  // node checks the script and run options after it makes the context, so ep9's refusals of
+  // these options (contextCodeGeneration.strings false, microtaskMode 'afterEvaluate') do not
+  // go to createContext: they go to `late` (name, value), and `refuseLate` throws the first one
+  // after node's checks, before the run (check N1).
+  function contextArgs(options, late) {
     if (!options) return {};
     const out = { name: options.contextName, origin: options.contextOrigin, microtaskMode: options.microtaskMode };
     if (out.name !== undefined) validateString(out.name, 'options.contextName');
@@ -658,13 +683,22 @@
       if (strings !== undefined) validateBoolean(strings, 'options.contextCodeGeneration.strings');
       if (wasm !== undefined) validateBoolean(wasm, 'options.contextCodeGeneration.wasm');
       out.codeGeneration = { strings, wasm };
+      if (strings === false) {
+        late.push(['options.contextCodeGeneration.strings', false]);
+        out.codeGeneration.strings = undefined;
+      }
     }
     if (out.microtaskMode !== undefined) validateString(out.microtaskMode, 'options.microtaskMode');
-    // After node's checks (createContext refuses microtaskMode with node's name for it).
-    if (out.codeGeneration !== undefined && out.codeGeneration.strings === false) {
-      throw unsupported('options.contextCodeGeneration.strings', false);
+    // node's one-of check of createContext passes for this value.
+    if (out.microtaskMode === 'afterEvaluate') {
+      late.push(['options.microtaskMode', out.microtaskMode]);
+      out.microtaskMode = undefined;
     }
     return out;
+  }
+
+  function refuseLate(late) {
+    if (late.length > 0) throw unsupported(late[0][0], late[0][1]);
   }
 
   // Compiles a script for the realm `rec` (null: the main realm); a SyntaxError gets the arrow.
@@ -702,11 +736,13 @@
     return result;
   }
 
-  // A script that runs once (the runIn* functions): its unit is released after the run.
-  function runOnce(args, rec, options) {
+  // A script that runs once (the runIn* functions): its unit is released after the run. `late`:
+  // the refusals of runInNewContext (see contextArgs), or undefined.
+  function runOnce(args, rec, options, late) {
     const id = compileScript(args.src, args.rec);
     try {
       const display = runArgs(options);
+      if (late !== undefined) refuseLate(late);
       return runScript(id, args.src, rec, display, args.imp);
     } finally {
       n.release(id);
@@ -745,16 +781,24 @@
     }
 
     runInContext(contextifiedObject, options) {
-      validateContext(contextifiedObject);
-      const display = runArgs(options);
-      const s = scriptOf(this);
-      return runScript(s.id, s.src, contexts.get(contextifiedObject), display, s.imp);
+      return runIn(this, contextifiedObject, options, undefined);
     }
 
     runInNewContext(contextObject, options) {
-      const context = createContext(contextObject, contextArgs(options));
-      return this.runInContext(context, options);
+      const late = [];
+      const context = createContext(contextObject, contextArgs(options, late));
+      return runIn(this, context, options, late);
     }
+  }
+
+  // Script#runInContext; `late`: the refusals of runInNewContext (see contextArgs), or
+  // undefined.
+  function runIn(script, contextifiedObject, options, late) {
+    validateContext(contextifiedObject);
+    const display = runArgs(options);
+    const s = scriptOf(script);
+    if (late !== undefined) refuseLate(late);
+    return runScript(s.id, s.src, contexts.get(contextifiedObject), display, s.imp);
   }
 
   function createScript(code, options) {
@@ -775,9 +819,10 @@
 
   function runInNewContext(code, contextObject, options) {
     const o = typeof options === 'string' ? { filename: options } : options;
-    const context = createContext(contextObject, contextArgs(o));
+    const late = [];
+    const context = createContext(contextObject, contextArgs(o, late));
     const o2 = { ...o, [kParsingContext]: context };
-    return runOnce(scriptArgs(code, o2), contexts.get(context), o2);
+    return runOnce(scriptArgs(code, o2), contexts.get(context), o2, late);
   }
 
   // ---- compileFunction -------------------------------------------------------------------------

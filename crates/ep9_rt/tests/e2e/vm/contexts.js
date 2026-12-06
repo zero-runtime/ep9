@@ -51,6 +51,11 @@ print('no main Function', vm.runInNewContext("const d2 = Object.getOwnPropertyDe
 const dd = {};
 vm.runInNewContext("Object.defineProperty(globalThis, 'ro', { value: 2, writable: false, enumerable: false, configurable: false }); Object.defineProperty(globalThis, 'rc', { value: 3, writable: false, enumerable: true, configurable: true }); var vv = 1;", dd);
 for (const k of ['ro', 'rc', 'vv']) print('copied', k, JSON.stringify(Object.getOwnPropertyDescriptor(dd, k)));
+// An accessor keeps its descriptor too (check C2).
+const ga = {};
+vm.runInNewContext("Object.defineProperty(globalThis, 'g', { get() { return 1; }, configurable: false })", ga);
+const gd = Object.getOwnPropertyDescriptor(ga, 'g');
+print('copied g', typeof gd.get, gd.enumerable, gd.configurable, ga.g);
 const acc = { get a() { throw new Error('getter'); }, set a(v) {} };
 try {
   vm.runInNewContext('function a() {} throw new Error("first")', acc);
