@@ -31,8 +31,7 @@
 //   VALUE       no type name Value in src (gc-lint does not see a raw Value; H40 rule 3)
 //   VEC         in turn.rs, keep.rs, globals.rs, module/cjs.rs and the node/ files that hold JS values
 //               (all but node/path.rs) every Vec names its element type on its line, not _, Local or
-//               Value, and every .collect has a turbofish (the gc-lint gap); web/mod.rs and
-//               web/encoding.rs too (web/codec.rs holds no JS value)
+//               Value, and every .collect has a turbofish (the gc-lint gap)
 //   DEAD        no allow(dead_code) in src (an item for a later stage has expect(dead_code))
 //
 // Every Rust check reads code outside comments (strings stay); TOML checks read outside comments.
@@ -503,6 +502,7 @@ export const CHECKS = {
       'turn.rs',
       'keep.rs',
       'globals.rs',
+      // The web/ files that hold JS values (web/codec.rs holds none).
       'web/mod.rs',
       'web/encoding.rs',
       'module/cjs.rs',
