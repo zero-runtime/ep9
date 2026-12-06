@@ -59,10 +59,11 @@
 //! | | each entry: its kind; reserved bytes; offset = the end of the section before; size in words; not empty where the kind needs bytes; inside the blob | [`BadSnapshot::Section`] with a [`SectionFault`] |
 //! | | the last section ends at `total_size`; `header_hash`; `root_shapes` | `TrailingBytes`, `HeaderHash`, `RootShapes` |
 //! | [`check_binding`] | the host key: this build's id names one source (SB10); build id; each contract version; heap page size | `UnpinnedBuild`, `BuildId`, `Version`, `PageSize` |
-//! | [`Blob::check_sections`] | each section digest; gives a [`Verified`] | `Section` with [`SectionFault::Digest`] |
+//! | [`Blob::check_sections`] | each section digest | `Section` with [`SectionFault::Digest`] |
 //!
 //! [`validate_layout`] = [`read_layout`] + [`check_binding`] and gives a [`Blob`]; [`validate`]
-//! adds [`Blob::check_sections`] and gives a [`Verified`]. Only a [`Verified`] is a loader input
+//! adds [`Blob::check_sections`] and gives a [`Verified`]. No other function makes a
+//! [`Verified`], so each one passed the binding check. Only a [`Verified`] is a loader input
 //! (SB3). [`write_blob`] refuses the sizes that [`read_layout`] refuses, so every blob it writes
 //! validates against its key; it also refuses this build's key when the id names no source
 //! (SB10). A refusal never panics; what the caller does next (start the isolate without the
@@ -92,7 +93,7 @@
 //! |---|---|---|
 //! | SB1 | The binding is the build id, the 10 contract versions and the heap page size. Any difference refuses the blob; there is no fallback form | H13-Q1 (2), (3): root slots and root ShapeIds hold within one engine build only, and a snapshot of another build is rejected (H35 S3). A unit can fall back to its bytecode or source; a snapshot has nothing to fall back to inside it. The versions keep each refusal named, as H35 S4 keeps them for units |
 //! | SB2 | No target, CPU, RuntimeTable length or codegen-flag field | A1 ships no machine code (07 §3); these fields bind native code (H35 S3, S4 step 4). The build id text names the target |
-//! | SB3 | Two depths, two types: [`read_layout`] and [`validate_layout`] check the header hash, the layout and the binding and give a [`Blob`]; [`validate`] also checks every section digest and gives a [`Verified`]. The loader (C1-b) takes a [`Verified`] only | The header hash covers the digests, not the section bytes, so a `Blob` can hold changed bytes under the id of the original; only the type tells the loader that each byte was checked (plan 10: the snapshot loader is fuzzed, no panics). V8 (932ddd7ca4) checks its snapshot checksum only in debug builds or with `--verify-snapshot-checksum` (`Snapshot::ShouldVerifyChecksum`). A start path that skips the digests is not in v1: it is an owner call, for bytes that the binary itself holds |
+//! | SB3 | Two depths, two types: [`read_layout`] checks the header hash and the layout, [`validate_layout`] the binding too; both give a [`Blob`]. [`validate`] also checks every section digest and is the only function that makes a [`Verified`]. [`Blob::check_sections`] checks the digests only and gives no [`Verified`]. The loader (C1-b) takes a [`Verified`] only | The header hash covers the digests, not the section bytes, so a `Blob` can hold changed bytes under the id of the original; only the type tells the loader that each byte was checked (plan 10: the snapshot loader is fuzzed, no panics). A [`Verified`] from the digests alone would skip the build id, the versions, the page size and SB10, so only [`validate`] makes one. V8 (932ddd7ca4) checks its snapshot checksum only in debug builds or with `--verify-snapshot-checksum` (`Snapshot::ShouldVerifyChecksum`). A start path that skips the digests is not in v1: it is an owner call, for bytes that the binary itself holds |
 //! | SB4 | `header_hash` covers every header byte, the counts too | V8's checksum leaves out the context count and the rehash flag (a TODO in `src/snapshot/snapshot.cc`); here a changed count is a refusal, not a misread |
 //! | SB5 | `header_hash` is the snapshot id | It names every byte through the section digests. V8's code cache names its read-only snapshot checksum (`src/snapshot/code-serializer.h`) |
 //! | SB6 | `root_shapes` = the first 8 bytes of SHA-256 of the `root_shapes` section, 0 when it is empty | One value that units compare (route MC-w31-9: a unit bakes a ShapeId only if it is in the snapshot root-shape table). 0 is the value of a build with no snapshot (`HostInfo::current`) |
@@ -103,7 +104,8 @@
 //!
 //! # Rules for the heap walk and the loader (C1-b; not checked here)
 //!
-//! - The loader takes a [`Verified`] only (SB3).
+//! - The loader takes a [`Verified`] only (SB3), from [`validate`] with the key of this build
+//!   ([`BuildKey::current`]).
 //! - `validate` does not compare the word count of `roots` and `intrinsics` with the VM's root
 //!   slot count and `IntrinsicId` count: the root slot count is private to `ep9_vm`. The loader
 //!   refuses a count that differs, with a typed refusal, before it fills a slot.
@@ -407,14 +409,14 @@ impl<'a> Blob<'a> {
         self.header.header_hash
     }
 
-    /// Checks each section digest (the full depth, decision SB3) and gives the blob as a
-    /// [`Verified`], the loader's input.
+    /// Checks each section digest. It does not check the binding, so it gives no [`Verified`]:
+    /// only [`validate`] makes one (decision SB3).
     ///
     /// # Errors
     ///
     /// [`BadSnapshot::Section`] with [`SectionFault::Digest`] for the first section whose bytes
     /// do not match its digest.
-    pub fn check_sections(&self) -> Result<Verified<'a>, BadSnapshot> {
+    pub fn check_sections(&self) -> Result<(), BadSnapshot> {
         for e in &self.entries {
             if sha256(self.section(e.kind)) != e.digest {
                 return Err(BadSnapshot::Section {
@@ -423,13 +425,24 @@ impl<'a> Blob<'a> {
                 });
             }
         }
-        Ok(Verified(*self))
+        Ok(())
     }
 }
 
-/// A blob that passed every check, the section digests too ([`validate`] or
-/// [`Blob::check_sections`]; decision SB3). The loader (C1-b) takes this type only, so no
-/// section byte reaches it unchecked. Only this module makes one.
+/// A blob that passed every check of [`validate`] (decision SB3): the layout, the binding to
+/// the key given to [`validate`] (SB10 first; so `header().key` is that key) and every section
+/// digest. [`validate`] is the only function that makes one: [`Blob::check_sections`] gives
+/// `()`, and the field is private. The loader (C1-b) takes this type only, from [`validate`]
+/// with the key of this build ([`BuildKey::current`]).
+///
+/// Code outside this module cannot make one from a [`Blob`]:
+///
+/// ```compile_fail
+/// use ep9_unit::snapshot::{Blob, Verified};
+/// fn verified(blob: Blob<'_>) -> Verified<'_> {
+///     Verified(blob)
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Verified<'a>(Blob<'a>);
 
@@ -837,14 +850,17 @@ pub fn validate_layout<'a>(bytes: &'a [u8], key: &BuildKey) -> Result<Blob<'a>, 
     Ok(blob)
 }
 
-/// Every check: [`validate_layout`], then [`Blob::check_sections`]. The [`Verified`] is the
-/// loader's input (decision SB3).
+/// Every check: [`validate_layout`] (the layout and the binding to `key`), then
+/// [`Blob::check_sections`]. The only function that makes a [`Verified`], the loader's input
+/// (decision SB3).
 ///
 /// # Errors
 ///
 /// The first failed check.
 pub fn validate<'a>(bytes: &'a [u8], key: &BuildKey) -> Result<Verified<'a>, BadSnapshot> {
-    validate_layout(bytes, key)?.check_sections()
+    let blob = validate_layout(bytes, key)?;
+    blob.check_sections()?;
+    Ok(Verified(blob))
 }
 
 /// Writes a blob: the header for `key`, the table and `sections` (indexed by
