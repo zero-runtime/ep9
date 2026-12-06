@@ -441,18 +441,34 @@
     col = Math.max(col, 0);
     let pad = '';
     for (let i = 0; i < col && i < text.length; i++) pad += text[i] === '\t' ? '\t' : ' ';
-    const stack = e.stack;
-    if (typeof stack !== 'string') return;
-    e.stack = `${src.filename}:${index + 1 + src.lineOffset}\n${text}\n${pad}${'^'.repeat(width < 0 ? 1 : width)}\n\n${stack}`;
-    decorated.add(e);
+    const stack = stackOf(e);
+    if (stack === undefined) return;
+    const arrow = `${src.filename}:${index + 1 + src.lineOffset}\n${text}\n${pad}${'^'.repeat(width < 0 ? 1 : width)}`;
+    // A frozen error, or a proxy that refuses the write, keeps its stack (as in node).
+    try {
+      if (ReflectSet(e, 'stack', `${arrow}\n\n${stack}`)) decorated.add(e);
+    } catch {
+      // The thrown value's own trap or setter threw: the value leaves vm as it is.
+    }
+  }
+
+  // The `stack` text of a thrown value, or undefined (no text, or a getter or trap that throws:
+  // the arrow never changes what leaves vm).
+  function stackOf(e) {
+    try {
+      const stack = e.stack;
+      return typeof stack === 'string' ? stack : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   // The arrow of an error that a script threw: at its first stack frame, if that frame is in
   // the script's file.
   function decorateThrow(e, src, file) {
-    if (e === null || typeof e !== 'object') return;
-    const stack = e.stack;
-    if (typeof stack !== 'string') return;
+    if (e === null || typeof e !== 'object' || decorated.has(e)) return;
+    const stack = stackOf(e);
+    if (stack === undefined) return;
     const frame = stack.split('\n').find((l) => l.trimStart().startsWith('at '));
     if (frame === undefined) return;
     let at = frame.trimStart().slice(3);

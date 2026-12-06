@@ -17,3 +17,5 @@ context error false true
 "ctx.js:1"
 0 "again.js:1" 2
 1 "again.js:1" 2
+frozen true frozen
+proxy true px

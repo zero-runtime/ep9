@@ -50,3 +50,19 @@ for (let i = 0; i < 2; i++) {
     print(i, JSON.stringify(head(e, 1)[0]), e.stack.split('again.js:1').length - 1);
   }
 }
+// The arrow lines never change what leaves vm: a frozen error, a proxy whose set trap throws.
+try {
+  vm.runInThisContext('throw Object.freeze(new Error("frozen"))', 'f.js');
+} catch (e) {
+  print('frozen', Object.isFrozen(e), e.message);
+}
+globalThis.trapped = new Proxy(new Error('px'), {
+  set() {
+    throw new Error('trap');
+  },
+});
+try {
+  vm.runInThisContext('throw trapped', 'p.js');
+} catch (e) {
+  print('proxy', e === globalThis.trapped, e.message);
+}
