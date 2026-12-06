@@ -177,8 +177,6 @@ test/built-ins/TypedArrayConstructors/from/custom-ctor-returns-immutable-arraybu
 test/built-ins/TypedArrayConstructors/of/custom-ctor-returns-immutable-arraybuffer.js
 test/built-ins/Uint8Array/prototype/setFromBase64/throws-when-target-is-backed-by-immutable-arraybuffer.js
 test/built-ins/Uint8Array/prototype/setFromHex/throws-when-target-is-backed-by-immutable-arraybuffer.js
-test/intl402/DateTimeFormat/prototype/formatRange/en-US.js
-test/intl402/DateTimeFormat/prototype/formatRangeToParts/en-US.js
 test/language/expressions/assignment/fn-name-lhs-cover.js
 test/language/expressions/call/tco-call-args.js
 test/language/expressions/call/tco-member-args.js
