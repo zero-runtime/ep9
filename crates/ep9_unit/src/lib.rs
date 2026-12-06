@@ -16,6 +16,8 @@
 //! ([`layout_text`]) and `container-history.txt` (one layout fingerprint per container
 //! version). `EP9_BLESS=1 cargo test -p ep9_unit` rewrites the first two and appends a new
 //! version line to the history; it never rewrites an existing history line.
+//!
+//! [`snapshot`] is the startup snapshot blob (A1, H13): its format, validator and header writer.
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -27,6 +29,7 @@ mod host;
 mod layout;
 pub mod sites;
 pub mod size;
+pub mod snapshot;
 
 pub use check::{Outcome, Verdict, check, check_linked, unit_section, verdict};
 pub use codes::{Contract, SectionKind, TEXT_ALIGN_LOG2, Versions, cpu, target_abi, target_arch};
