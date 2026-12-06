@@ -15,7 +15,7 @@
 | deno | 2.6.1 (V8 14.2.231.17) | https://github.com/denoland/deno/tree/v2.6.1 |
 | WebKit (upstream) | main of 2026-11-19 | https://github.com/WebKit/WebKit/tree/f30433b25ddfa6047441701c7c62a6bf91672213 |
 | QuickJS | 2026-06-04 | https://github.com/bellard/quickjs/tree/e585640ffa2cf88ce7c2d587583c6fe15928ec2f |
-| ep9 | VM and loader ce663683 (tag m17-p3); node:vm 2e4332f8 (`m2m16/rt-vm`); snapshot format 5ec46451 (`m2m16/c1a`) | this repo |
+| ep9 | VM and loader ce663683 (2 docs commits after the tag m17-p3, 4ba0e3ae; the same code); node:vm 2e4332f8 (`m2m16/rt-vm`); snapshot format 5ec46451 (`m2m16/c1a`) | this repo |
 | Sample libraries | zod 4.6.7, date-fns 4.4.0, semver 7.8.6, yaml 2.9.1, happy-dom 21.0.4, lodash 4.17.21 | npm |
 
 Machine: Apple M5 Max, 18 cores, 128 GiB, macOS 27.2. Other agents shared it: load average 5 to 47, named per table. Each number is a median of 5 or more runs with its min-max. Ratios held across sessions; absolute times moved up to 35% between sessions (r3 §0), so small gaps are noise.
@@ -43,8 +43,9 @@ Machine: Apple M5 Max, 18 cores, 128 GiB, macOS 27.2. Other agents shared it: lo
                                               code cache                       cold JIT, the global tax
  jest 30                a vm context          worker, V8 compile cache,        framework, module eval, cold JIT
                                               disk transform cache
- bun --isolate          a global, same VM     transpile, bytecode, module      module eval, cold JIT, preloads
-                                              records (one per-VM cache)
+ bun --isolate          a global, same VM     transpiled source + module       module eval, cold JIT, preloads
+                                              info (Bun's per-VM cache),
+                                              bytecode (JSC's per-VM cache)
  bun (default)          nothing               everything                       nothing; state leaks to the next file
  ep9 node:vm today      a realm (75 us)       one compiled unit per Script     unit clone + load (never freed),
                                                                                compile when there is no Script
@@ -52,7 +53,7 @@ Machine: Apple M5 Max, 18 cores, 128 GiB, macOS 27.2. Other agents shared it: lo
 
 1. Vitest 5.1.2 runs pool `forks` with `isolate: true` by default, so it starts one new process per test file: 100 workers for 100 files (M). Isolation makes the sample 10x slower: forks 3029 against 297 ms, threads 2542 against 274 ms (M). Per file, the extra time is the import of the whole graph in a cold isolate (52-63%), the worker start (28-40%) and cold test code (6-7%) (D). Section 2.
 2. Bun is fast by default because it does not isolate. One process, one global and one module registry serve all files: the same trade as Vitest `isolate: false`. In 1.4.5 globals, prototype patches, `process.env`, `mock.module` (even into a static import), spies, fake time, built-in module patches and pending timers reach the next file (M). Section 3.
-3. When Bun isolates (`--isolate`), its unit is a new global on the same JSC VM: 0.13 ms of CPU. A per-VM cache keeps transpiled source, bytecode and module records. Top-level module code and JIT warm-up run again: about 13 ms per file (M, D). Bun's isolated / shared ratio is 12x on the sample and Vitest's is 9.7x (4 workers) (D). So both pay about the same ratio. Bun's base is lower because its unit is a realm, not a process.
+3. When Bun isolates (`--isolate`), its unit is a new global on the same JSC VM: 0.13 ms of CPU. Bun's per-VM cache keeps the transpiled source and its module info, and JSC's per-VM code cache keeps the bytecode; module records are per global and go with the old registry (M, section 3.1). Top-level module code and JIT warm-up run again: about 13 ms of CPU per file, against about 205 ms for Vitest forks (M, D). At the same worker count, Vitest's isolated / shared ratio is 2-3x Bun's: with 1 process or worker, Bun 12x and Vitest 27.5x; with 4 workers, Bun `--parallel=4` 3.4x and Vitest 9.7x (D, section 3.3). Bun pays less per isolated file because its unit is a new global, not a new process, and its caches survive the swap (D).
 4. In every engine a unit is cheap: a vm context costs 0.14 ms in node and 0.02-0.03 ms in Bun. The cost that stays is the re-evaluation of the module graph: 3.3-7.4 ms per lodash-size module, 12-50x a context (M, D). node adds a C++ call to every global name in a contextified context (57 ns against 0.6 ns per builtin read), and V8's compilation cache keeps a context alive after it ran a `vm.SourceTextModule` (M, the new probe of section 4.4). Section 4.
 5. ep9 makes a realm in 75 us (114 us with a sandbox); node makes a vm context in 151 us (M). The ep9 costs are elsewhere: compile with no cache (684 us per 9.6 KB, V8 78 us), units that are never freed (about 140 KB per run of that script), a call across realms (466 ns, node 5 ns), a sandbox read (538 ns, node 36 ns), and fast paths that work in the first realm only (a hot loop is 1.54x slower in a second realm) (M). Vitest cannot run on ep9rt at 2e4332f8 (M). Section 5.
 6. The levers, by gain per cost: RT-VM-FAST-CONTEXT and RT-VM-UNIT-CACHE (lane L5, off the switch path list, days); then VM-UNIT-SHARE with RT-UNIT-FREE, the gate for a long-lived realm-per-file worker (on the list, an ADR); then lazy compile, builtin identity per realm and a cheap realm switch. A realm snapshot saves at most 75 us per realm and comes last. Section 6.
@@ -141,7 +142,7 @@ Check (D, r1 §3.3): the per-file sums x 100 / 4 workers give forks 2.82 s, thre
 | P-8 | A forced recycle (`--vmMemoryLimit=150MB`, 4 recycles) raised the in-process time to about 1208 ms (vmThreads) and 1052 ms (vmForks), from 766 and 858 ms; each recycle drops the worker caches. Higher load, so the gap is approximate | M | r1 §3.6 |
 | P-9 | Upstream leak fix: open module runners, non-configurable globals, closures of `onCancel` and of cleanup hooks, per-file `importModuleDynamically` and `initializeImportMeta` closures, and the V8 compilation cache kept every finished file alive: 40-55 MB per file before; one large suite went from 487 s to 235 s (vmThreads) | M | https://github.com/vitest-dev/vitest/pull/10854 (merged 2026-08-07, v5.0.0) |
 | P-10 | A vmThreads recycle: "5-6 workers blocked in `Isolate::Deinit` -> `MarkCompact` for 15+ seconds each"; the same suite took 130 s with vmForks and 235 s with vmThreads | M | https://github.com/vitest-dev/vitest/pull/10855 (merged 2026-08-04) |
-| P-11 | Docs: vm pools "leak memory", ESM in vm is not stable, "There is no API in Node.js that clears that cache", global access is slower, and "Vitest team cannot fix any of the issues on our side" | M | `docs/config/pool.md:40-89`; https://vitest.dev/config/pool |
+| P-11 | Docs: vm pools "leak memory", ESM in vm is not stable, "There is no API in Node.js that clears that cache", global access is slower, and "Vitest team cannot fix any of the issues on our side" | M | `docs/config/pool.md:26, 61-64`; https://vitest.dev/config/pool |
 
 ### 2.6 Maintainer words and history (M)
 
@@ -160,8 +161,11 @@ Check (D, r1 §3.3): the per-file sums x 100 / 4 workers give forks 2.82 s, thre
  ONE global, ONE registry     a NEW global + registry per file   a NEW global per file in each worker
  preloads run once            preloads run again for each file   (--no-isolate: one global per worker)
  JIT code kept                JIT code dropped for each file     files sorted by path, so caches stay hot
-                              transpile + bytecode + module
-                              records kept (one per-VM cache)
+                              kept: transpiled source + module
+                              info (Bun's per-VM cache) and
+                              bytecode (JSC's per-VM code cache)
+                              module records dropped with the
+                              old registry
 ```
 
 | # | Fact | Mark | Source |
@@ -226,7 +230,7 @@ Wall ms, median (min-max). Per isolated file (D r2 §4a: realm = (t-empty - t-st
 | vitest forks 4w | 17.0 / 80.9 | 22.8 / 123.9 |
 | bun default (shared) | 0.01 / 0.03 | 0.36 / 0.90 (the graph once, over 100 files) |
 
-- Isolated / shared on t-full (D): Bun 12x (1061 / 88), Vitest 4 workers 9.7x (3434 / 355), Vitest 1 worker 27.5x. The fastest isolated mode, `bun --parallel=4`, took 349 ms; Vitest's default took 3434 ms (9.8x).
+- Isolated / shared on t-full, at the same worker count (D, medians of `bench/r2/results/interleave-full-hot.json`): 1 process or worker, Bun `--isolate` 12x (1061 / 88) and Vitest 27.5x (12062 / 438); 4 workers, Bun `--parallel=4` 3.4x (349 / 104) and Vitest forks 9.7x (3434 / 355). So Vitest's ratio is 2-3x Bun's, and its CPU per isolated file is about 16x Bun's (205 against 13 ms: unit + import CPU in the table above). The fastest isolated mode, `bun --parallel=4`, took 349 ms; Vitest's default took 3434 ms (9.8x).
 - Bun's per-VM source cache (M r2 §4d, load 8.7-25): `--isolate` on t-imp 1568 ms wall, 2111 ms CPU, 89 MB with the cache; 3436 ms, 10223 ms, 161 MB without it: 2.2x wall and 4.8x CPU. This run had a higher load than the table above (926 ms for the same command), so compare inside the run only.
 - Bun per-file times (M, `--timings`, 5 runs): default, the first file 46 ms and each later file under 1 ms; `--isolate`, the first file 47 ms and each later file 13 ms.
 - Bun's own published benchmark (2000 files, M4 Max, Vitest 4.1, Node 25.6): `bun test --parallel --no-isolate` 0.75 s, `bun test --parallel` 6.8 s, `bun test` 2.4 s, `vitest run` 133 s, `vitest run --no-isolate` 3.7 s, `jest` 19.1 s (M as published, vendor numbers; `docs/test/parallel.mdx:162-179`).
@@ -241,7 +245,7 @@ Wall ms, median (min-max). Per isolated file (D r2 §4a: realm = (t-empty - t-st
 | J-3 | Node core modules come from the outer realm and are shared, so `instanceof` fails across realms: issue open since 2017, 119 thumbs-up; maintainer: "we want to sandbox every test" | M | `cjsRequire.ts:215-230`; https://github.com/jestjs/jest/issues/2549 |
 | J-4 | The framework (jest-circus, @jest/expect, snapshot code) loads into each file's context | M | `packages/jest-circus/src/legacy-code-todo-rewrite/jestAdapter.ts:25-31`; `jestAdapterInit.ts:8-34` |
 | J-5 | On node 16.11 to 21.0, `importModuleDynamically` host options made every compile miss V8's cache (heap about 2.9 GB); fixed in node 21.1, 20.10 and 18.20 | M | https://github.com/jestjs/jest/issues/11956; https://joyeecheung.github.io/blog/2023/12/31/fixing-nodejs-vm-apis-4 |
-| J-6 | Jest 30 deletes properties of global objects at teardown; one file's state still leaks about 25 MB, less than before | M | https://github.com/jestjs/jest/pull/15215 |
+| J-6 | Jest 30 deletes properties of global objects at teardown. Before this fix, one test file's jest-circus state leaked about 25 MB; after the global cleanup "The leak has been reduced dramatically" (no number given), and "there's still some leaking source code" | M | https://github.com/jestjs/jest/pull/15215 (merged 2025-05-25) |
 
 ## 4. The engine level
 
@@ -296,8 +300,8 @@ Wall ms, median (min-max). Per isolated file (D r2 §4a: realm = (t-empty - t-st
 - `JSGlobalObject` builds most intrinsics on first use: 174 `initLater` calls, 95 `LazyProperty` / `LazyClassStructure` members, and a static table of entries made on first use (M WebKit `Source/JavaScriptCore/runtime/JSGlobalObject.cpp:699-750`; `JSGlobalObject.h`). D: this is why a JSC global costs 35 us and 53 KB.
 - The code cache key is the source text, the parse flags and the URL host, not the file path; the working set is about 16 MB or 2,000 entries (M `parser/SourceCodeKey.h:77-121`; `runtime/CodeCache.cpp:153-175`; `runtime/CodeCache.h:183-185`). Bun compiles lodash under a new file name in 0.007 ms (M r3 §5.6).
 - Bun's vm global (`NodeVMGlobalObject`, a plain `JSGlobalObject` subclass) sets `OverridesGetOwnPropertySlot`, `OverridesPut` and `ProhibitsPropertyCaching` and looks in the sandbox first. A builtin read costs 11.7 ns contextified and 9.9 ns with `DONT_CONTEXTIFY`, against 0.56 ns in the main global (M Bun `src/jsc/bindings/NodeVM.h:102-131`, `NodeVM.cpp:952-1060, 1248-1393`; r3 §5.2).
-- A shared compile saves little memory per context in JSC (747 against 766 KB, M). Cause G: linked code blocks are per global.
-- Upstream WebKit removed ShadowRealm on 2026-10-13 (commit d5f13fa851de, https://bugs.webkit.org/show_bug.cgi?id=327263): its prototype, structure and constructor were made eagerly in `JSGlobalObject::init`, "so every realm paid" for them. Bun 1.4.5's fork still ships it (M).
+- A shared compile saves little memory per context in JSC (747 against 766 KB, M r3 §5.5, `module.cjs ... retain`). Cause G: linked code blocks are per global.
+- Upstream WebKit removed ShadowRealm on 2026-10-13 (commit d5f13fa851de, https://bugs.webkit.org/show_bug.cgi?id=327263): its prototype, structure and constructor were made eagerly in `JSGlobalObject::init`, "so every realm paid" for them. Bun 1.4.5's fork still ships it (M: `bun -e 'console.log(typeof ShadowRealm)'` prints `function`; Bun `src/jsc/bindings/NodeVM.cpp:1006` lists `deriveShadowRealmGlobalObject`).
 
 ### 4.6 QuickJS (2026-06-04)
 
@@ -316,7 +320,7 @@ Wall ms, median (min-max). Per isolated file (D r2 §4a: realm = (t-empty - t-st
 | `var` write in vm | 254 ns | 0.8 ns (not kept in sync) | about 300x |
 | Fresh compile + run, nothing cached | 7.4 ms | 7.1 ms | about the same |
 
-D: the largest gap is the runner's choice, not the engine. With isolation on, Bun still pays 12x its shared time (section 3.3).
+D: the largest gap is the runner's choice, not the engine. With isolation on, Bun still pays 12x its shared time in one process and 3.4x with 4 workers; Vitest pays 27.5x with 1 worker and 9.7x with 4, so 2-3x Bun's ratio at the same worker count (section 3.3).
 
 ## 5. ep9 today
 
@@ -360,20 +364,20 @@ D: the largest gap is the runner's choice, not the engine. With isolation on, Bu
 | M-4 | `enter` walks all own keys of S; `exit` walks the forwarders and all own keys of G, on every run | M | `vm.js@2e4332f8:391-419, 464-494` |
 | M-5 | A Script is one compile and one table id. Each run deep-clones the unit and loads a new `LoadedUnit` (new FunctionInfos, feedback, root ranges) that is never freed (route RT-UNIT-FREE) | M | `vm.rs@2e4332f8:34-38, 108-133`; `crates/ep9_bytecode/src/unit.rs:887-905`; `crates/ep9_vm/src/unit.rs:1-10, 149-165` |
 | M-6 | Refused: `timeout`, `breakOnSigint`, `microtaskMode: 'afterEvaluate'`, `codeGeneration.strings: false`. Not built: cachedData, `measureMemory`, the `vm.Module` classes | M | `vm.js@2e4332f8:61-71` |
-| M-7 | The `node:*` modules at 2e4332f8: console, events, fs, inspect, module, os, path, process, vm. No `worker_threads`, no `child_process` | M | `git ls-tree 2e4332f8 crates/ep9_rt/src/node/` |
+| M-7 | The `node:*` modules with a body at 2e4332f8: process, path (and `path/posix`, `path/win32`), events, os, fs, module, timers, console, vm. Any other built-in id, `worker_threads` and `child_process` among them, fails to load ("ep9_rt has no body for it yet") | M | `crates/ep9_rt/src/node/mod.rs@2e4332f8:164-172`; `crates/ep9_rt/src/module/mod.rs@2e4332f8:265-269`; `crates/ep9_rt/src/module/builtin.rs@2e4332f8:11, 59` |
 
 ### 5.3 Units, the loader and the module graph (ce663683)
 
 - One host module graph per runtime (Rust data); one VM module map per realm: "a name loads once per realm" (M `crates/ep9_rt/src/module/mod.rs:76-88`; `crates/ep9_vm/src/module.rs:71-73`).
 - `Hooks::load` reads and compiles a file on each VM load request, with no unit cache (M `module/mod.rs:367-392`). D: N realms that import one module compile it N times.
 - The CommonJS cache is a JS object of the main realm (M `crates/ep9_rt/src/module/cjs.rs:7-14, 194`).
-- Compile is eager (L0). L1 lazy compile has only its frame (C3-a); the lazy path (C3-b) is on the switch path list (M `crates/ep9_frontend/src/lazy.rs:1-2`; `docs/plan/01-front-end.md:176-182`). The code cache has `to_bytes` / `from_bytes`, but no key, no cache folder and no hit path (M, the M4 map, not in the repo, line 41).
+- Compile is eager (L0). L1 lazy compile has only its frame (C3-a); the lazy path (C3-b) is on the switch path list (M `crates/ep9_frontend/src/lazy.rs:1-2`; `docs/plan/01-front-end.md:176-182`). The code cache has `to_bytes` / `from_bytes` (M `crates/ep9_bytecode/src/serialize.rs@ce663683:465, 530`), but no key, no cache folder and no hit path (D: `git grep -n -i "code.cache" ce663683 -- crates` finds doc lines only, and `crates/ep9_rt/src/module/graph.rs@ce663683:36-38` says the A1 code-cache key "will read" the import edges).
 
 ### 5.4 The snapshot plan
 
 - The C1-a format v1 holds one root table and one realm's 164 intrinsics. The C1-b loader reads it once at isolate start (M `crates/ep9_unit/src/snapshot.rs@5ec46451:7-48, 101`).
 - D: a realm clone needs a per-realm section (FORMAT_VERSION 2) or a template realm copied in memory. Builtin FunctionInfos are already per isolate, so a clone copies cells only.
-- C1-b is on the switch path list; its map size is 12-25 agent-days (G in the map; M4 map line 102).
+- C1-b is on the switch path list; C1 as a whole (C1-a and C1-b) is sized 12-25 agent-days (G in [R31](31-m2-month16-lanes.md)'s scout, `docs/research/artifacts/31-m2-month16-lanes/m4core/scout.md:24`).
 
 ### 5.5 Measured: ep9rt (release build of 2e4332f8) against node v26.14.0
 
@@ -413,7 +417,7 @@ Memory (M r4 §7.2): ep9 keeps about 140 KB per run of the 9.6 KB script (RSS 31
 ## 6. ep9 levers, ranked by gain per cost
 
 - **Switch list.** "on" = the change touches a path on the switch path list (`crates/ep9_vm`, `crates/ep9_bytecode`, `crates/ep9_frontend/src/bytecodegen`, `crates/ep9_heap`, `crates/ep9_platform`, `Cargo.lock`, `.cargo`, `rust-toolchain.toml`, the oxc pin and patches; the path list of "Which read is a switch read" in row M15-PRE-SWITCH of the [decisions log](../decisions-log.md)). Such a PR merges only in the window after a gate read with 0 changed handlers, else it is a car (DL RD-7). "off" = it merges on green CI and review (RD-7). `crates/ep9_rt` has its own workspace and is off the list ([R31](31-m2-month16-lanes.md) R-b).
-- **Cost.** S = days, M = 1-3 weeks, L = weeks and an ADR (G); the M4 map sizes C3 8-14, A1 8-15 and C1-b 12-25 agent-days are G in the map.
+- **Cost.** S = days, M = 1-3 weeks, L = weeks and an ADR (G). The sizes C3 8-14 and C1 12-25 agent-days are G in R31's scout (`docs/research/artifacts/31-m2-month16-lanes/m4core/scout.md:24, 26`). A1 8-15 agent-days is G from the M4 map (a working file, not in the repo).
 - **Route names.** Names marked "new" are proposals of this report. RT-UNIT-FREE is named in the `vm.rs` doc at 2e4332f8 (line 38); RT-VM-INTERCEPT is the name r4 §8 uses (from the rt-vm handoff, not in the repo).
 
 | Rank | Route | What | Gain (mark) | Cost | Lane | Switch list | Needs, limits |
@@ -421,13 +425,13 @@ Memory (M r4 §7.2): ep9 keeps about 140 KB per run of the 9.6 KB script (RSS 31
 | 1 | **RT-VM-FAST-CONTEXT** (new) | In vm.js and vm.rs only: (a) the forwarder becomes a getter of the context realm that does a plain `S[k]`, with a sloppy setter; (b) compile the pair maker once per runtime; (c) skip the enter and exit walks when S and G did not change since the last exit (a change count) | (a) a sandbox read 538 to about 49 ns (M, emulated); (b) a part of the 39 us sandbox setup (D); (c) a part of the 10.2 us base per run (G) | S | L5 | off | Keeps Codex rt-vm finding 4 (no main-realm function on G). (b) saves the compile only: the unit load per realm stays until rank 3 (M-5) |
 | 2 | **RT-VM-UNIT-CACHE** (new) | A compiled-unit cache in ep9_rt, keyed by source text, file name, line and column offset and kind, for vm compiles, `Hooks::load` and the CommonJS loader. The import() policy and every realm value stay out of the key and the value | About 600 us per repeat of the 9.6 KB script (M: 878.1 against 275.8 us); N realms x M modules give M compiles, not N x M (D) | S-M | L5 | off | Each hit still clones and loads a unit (about 140 KB kept per run) until rank 3. A cache that holds a realm object pins the realm (section 4.4) |
 | 3 | **VM-UNIT-SHARE** (new; includes RT-UNIT-FREE) | Load a verified unit once per isolate. Share its FunctionInfos, bytecode and constants across runs and realms; keep feedback per realm (or per closure). Free a loaded unit and its root ranges when nothing holds it | The 140 KB kept per run (M slope) falls to 0 once the last user dies; no clone or load per run (G: its share of the 276 us); the gate for any long-lived realm-per-file worker (D) | L | L4 CORE (`ep9_vm`), asked by L5 | on | A new feedback rule (E-5) needs an ADR. V8 splits the same way: bytecode on the shared SFI, feedback and optimized code per context (section 4.3) |
-| 4 | C3-b (L1 lazy compile, an existing M4 item) | Compile a function at its first call | First compile 684 us per 9.6 KB against V8's 78 us (M r4 §7.1; V8 compiles a function at its first call, r3 §1.4). It helps the first file of each worker and every file in process-per-file mode (D) | 8-14 agent-days | L4 CORE | C3-a off, C3-b on | The Frozen H04 line "every function compiles eagerly" (M4 map line 104) |
+| 4 | C3-b (L1 lazy compile, an existing M4 item) | Compile a function at its first call | First compile 684 us per 9.6 KB against V8's 78 us (M r4 §7.1; V8 compiles a function at its first call, r3 §1.4). It helps the first file of each worker and every file in process-per-file mode (D) | 8-14 agent-days | L4 CORE | C3-a off, C3-b on | The Frozen H04 line "every function compiles eagerly (L0)" (`docs/adr/H04-lazy-compile-contract.md:5`) |
 | 5 | **VM-REALM-IDENTITY** (new) | Builtin identity per realm, by FunctionInfo or builtin id, not by the first realm's function object | A hot loop in a 2nd realm 1.54x to about 1.07x (D) | M | L4 CORE (`ep9_vm`) | on | none |
 | 6 | **RT-VM-MODULES** (new) | `vm.SourceTextModule`, `vm.SyntheticModule`, an `importModuleDynamically` function per script | No gain by itself: the gate for Vitest's vm pools on ep9rt (section 5.6) | M-L | L5, with the H40 hooks HH-3 (synthetic modules) and HH-8 (host data slot) | vm.js off; the hooks on | A module record of a realm must not be held by any isolate cache (section 4.4) |
-| 7 | A1 code cache (an existing AOT item) | Units on disk, with a key and a hit path | Process-per-file mode: compile per process becomes a load (D). V8 cachedData cut a compile 2.4 to 0.33 ms; QuickJS bytecode 11.7 to 0.42 ms (M r3) | 8-15 agent-days | L6 AOT | off | `NODE_COMPILE_CACHE` did not cut Vitest's wall time (section 2.4): the load must stay lazy (G) |
+| 7 | A1 code cache (an existing AOT item) | Units on disk, with a key and a hit path | Process-per-file mode: compile per process becomes a load (D). V8 cachedData cut a compile 2.4 to 0.33 ms; QuickJS bytecode 11.7 to 0.42 ms (M r3) | 8-15 agent-days (G, the M4 map) | L6 AOT | off | `NODE_COMPILE_CACHE` did not cut Vitest's wall time (section 2.4): the load must stay lazy (G) |
 | 8 | **RT-VM-PLAIN-GLOBAL** (new) | An ordinary-global context mode for `vm.createContext()` with no argument (Vitest's call, P-2). The runtime makes S itself, so S can be an object that forwards to G, and G's names stay plain data properties. Context code (the hot side) then reads ordinary globals | A sandbox-key read in context from 538 ns to near a context-own read, 19.6 ns (D); no enter or exit walk for such a context (D) | M (G) | L5, with an `ep9_vm` object kind | the object kind on; a Proxy form in vm.js is off but `util.types.isProxy(ctx)` would say true (G) | node keeps the contextified form for this call (PR #62459 closed); ep9 must keep node's visible behaviour (G) |
 | 9 | **VM-REALM-SWITCH** (new) | A cheap realm switch: intrinsics read through the REALM record (one pointer), and a cross-realm call as a frame push | A cross-realm call from 466 ns to about 6 ns (G); sandbox reads and host calls from a context get cheaper (D) | L | L4 CORE (`ep9_vm`) | on | A rewrite of V8-A10 "the current realm is the roots": an ADR |
-| 10 | **VM-REALM-LAZY** / **VM-REALM-SNAPSHOT** (new) | More lazy builtin groups per realm, or a template realm / a C1 realm section (FORMAT_VERSION 2) | At most 75 us per realm (D); ep9 is already at half of node's 151 us | M / L (C1-b 12-25 agent-days) | L4 CORE / L4 C1 | on | The lowest value for isolation |
+| 10 | **VM-REALM-LAZY** / **VM-REALM-SNAPSHOT** (new) | More lazy builtin groups per realm, or a template realm / a C1 realm section (FORMAT_VERSION 2) | At most 75 us per realm (D); ep9 is already at half of node's 151 us | M / L (C1 12-25 agent-days) | L4 CORE / L4 C1 | on | The lowest value for isolation |
 | 11 | RT-VM-INTERCEPT (named in r4) | Named property hooks on G | No sync walks; fixes the gaps listed in vm.js (D) | L | L4 CORE (`ep9_vm`) | on | After ranks 1 and 8 it is mainly for node semantics, not speed (D) |
 | 12 | **VM-REALM-FORK** (new, research) | Start each file from a copy of a realm taken after setup (a copy-on-write realm clone), or share frozen module instances across realms, or seed a new realm's feedback from another realm | Removes the module re-evaluation that every isolating runner still pays: Bun `--isolate` about 13 ms per file; 3-7 ms per lodash-size module (G) | research | L4 | n/a | Not checked in ep9's heap (G); no runner does this today (G) |
 
