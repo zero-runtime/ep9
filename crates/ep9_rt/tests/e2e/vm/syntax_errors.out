@@ -1,0 +1,18 @@
+SyntaxError true
+"a.js:1"
+"let x = ;"
+"        ^"
+""
+"b.js:4"
+"let x = ;"
+"        ^"
+"c.js:2"
+"\tlet y = ;"
+"\t        ^"
+"evalmachine.<anonymous>:2"
+"  q = = 2;"
+"      ^"
+context realm false true
+new context realm false SyntaxError
+script realm true
+displayErrors false still marks a SyntaxError "d.js:1"

@@ -19,6 +19,7 @@
 //! | `node:module` | Rust (`module.rs`) | first use |
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
 //! | `node:timers` | the timer globals (`globals.rs`) | the bootstrap: the 6 functions exist then |
+//! | `node:vm` | Rust (`vm.rs`: realms, compile, run) + `lib/vm.js` (the API, node's checks, the sandbox sync; the checks are a port of node's, MIT: `THIRD-PARTY-LICENSE`) | first use |
 //!
 //! Rule 2 of design section 8 (made at first use) holds for all but `node:timers`, whose object
 //! holds the 6 timer functions that the bootstrap makes anyway. Every other id of the built-in
@@ -39,6 +40,7 @@ mod os;
 mod path;
 mod path_win32;
 pub(crate) mod process;
+pub(crate) mod vm;
 
 use std::rc::Rc;
 
@@ -143,6 +145,18 @@ const TIMERS: &[&str] = &[
 
 const CONSOLE: &[&str] = &["log", "info", "debug", "error", "warn", "dir", "assert"];
 
+const VM: &[&str] = &[
+    "Script",
+    "createContext",
+    "createScript",
+    "runInContext",
+    "runInNewContext",
+    "runInThisContext",
+    "isContext",
+    "compileFunction",
+    "constants",
+];
+
 /// The named exports of the built-in module `name` (a canonical `node:` id), or `None` if
 /// stage 3 has no body for it. The facade of `import` exports each, beside `default`.
 pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
@@ -155,6 +169,7 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:module" => MODULE,
         "node:timers" => TIMERS,
         "node:console" => CONSOLE,
+        "node:vm" => VM,
         _ => return None,
     })
 }
@@ -290,9 +305,10 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:fs" => fs::make(cx, k)?.into(),
         "node:module" => module::make(cx, k)?.into(),
         "node:console" => console::make(cx, k)?.into(),
+        "node:vm" => vm::make(cx, k)?,
         _ => {
             let msg = format!(
-                "ep9_rt has no body for the built-in module {name} yet (stage 3 has node:process, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:module, node:timers, node:console)"
+                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:module, node:timers, node:console, node:vm)"
             );
             return Err(throw_code(
                 cx,

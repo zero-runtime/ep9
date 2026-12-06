@@ -525,9 +525,18 @@ Ported:   crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           Read from node v24.22.2 (the function text that node prints); its
           tests check the results of v24.22.2, the e2e program those of
           v24.22.1.
-Copyright: the header of lib/events.js and of lib/path.js: "Copyright Joyent,
-          Inc. and other Node contributors." (kept at the top of each ported
-          file); node's LICENSE:
+          crates/ep9_rt/src/node/lib/vm.js (node:vm of ep9_rt, map M4 W8),
+          the option checks of lib/vm.js (getContextOptions too), the error
+          builders of lib/internal/errors.js (ERR_INVALID_ARG_TYPE with kTypes,
+          ERR_OUT_OF_RANGE, ERR_INVALID_ARG_VALUE, addNumericalSeparator,
+          determineSpecificType) and checks of lib/internal/validators.js.
+          Checked against the sources in the node v24.22.2 binary; the e2e
+          programs check the results of v24.22.1. No recorded source commit
+          (the file comment names the parts). The sandbox sync, the arrow
+          lines and the compileFunction wrapper are ep9's own code.
+Copyright: the header of lib/events.js, lib/path.js and lib/vm.js: "Copyright
+          Joyent, Inc. and other Node contributors." (kept at the top of each
+          ported file); node's LICENSE:
           "Copyright Node.js contributors. All rights reserved."
 
 The first part of node's LICENSE (v24.22.1; the rest lists the licences of the
