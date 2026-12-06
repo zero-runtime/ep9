@@ -176,3 +176,48 @@ fn format_range_compares_am_pm_before_the_day_period() {
         ])
     );
 }
+
+const DATES: &str = r#"const U = (y, mo, d) => Date.UTC(y, mo - 1, d, 12);
+const P = (parts) => parts.map(p => p.type + ":" + p.value + ":" + p.source).join("|");
+const f = (l, o) => new Intl.DateTimeFormat(l, Object.assign({timeZone: "UTC"}, o));
+const ymd = f("en-US", {year: "numeric", month: "short", day: "numeric"});
+print(ymd.formatRange(U(2019, 1, 3), U(2019, 1, 5)), "|", P(ymd.formatRangeToParts(U(2019, 1, 3), U(2019, 1, 5))));
+print(ymd.formatRange(U(2019, 1, 3), U(2019, 3, 4)), "|", P(ymd.formatRangeToParts(U(2019, 1, 3), U(2019, 3, 4))));
+print(ymd.formatRange(U(2019, 1, 3), U(2020, 3, 4)), "|", ymd.formatRange(U(2019, 3, 4), U(2019, 1, 3)));
+print(f("en-US", {dateStyle: "full"}).formatRange(U(2019, 1, 3), U(2019, 1, 5)), "|", f("en-US", {dateStyle: "short"}).formatRange(U(2019, 1, 3), U(2019, 1, 5)));
+print(f("en-US", {year: "numeric", month: "long"}).formatRange(U(2019, 1, 3), U(2019, 3, 4)), "|", f("en-US", {month: "short", day: "numeric"}).formatRange(U(2019, 1, 3), U(2019, 1, 5)));
+print(f("de", {dateStyle: "long"}).formatRange(U(2019, 1, 3), U(2019, 2, 5)), "|", f("fr", {dateStyle: "medium"}).formatRange(U(2019, 1, 3), U(2019, 1, 5)), "|", f("de", {month: "long"}).formatRange(U(2019, 1, 3), U(2019, 3, 4)));
+print(f("en", {year: "numeric", month: "short", day: "numeric", era: "short"}).formatRange(U(2019, 1, 3), U(2019, 1, 5)), "|", f("en-u-ca-hebrew", {year: "numeric", month: "short", day: "numeric"}).formatRange(U(2019, 1, 3), U(2019, 1, 5)));
+const T = Temporal;
+print(ymd.formatRange(new T.PlainDate(2019, 1, 3), new T.PlainDate(2019, 1, 5)), "|", f("en", {year: "numeric", month: "short"}).formatRange(new T.PlainYearMonth(2019, 1, "gregory"), new T.PlainYearMonth(2019, 3, "gregory")));
+print(f("ja", {dateStyle: "long"}).formatRange(U(2019, 1, 3), U(2019, 1, 5)), "|", f("fi", {month: "short", day: "numeric"}).formatRange(U(2019, 1, 3), U(2019, 1, 5)));
+"#;
+
+/// A date-only format with another date: the collapse by the ICU4X range pattern of its
+/// field set, length and year variant for the greatest date field that differs (era, year,
+/// month, day), with the literals of the pattern ("Jan 3 – 5, 2019": test262
+/// intl402/DateTimeFormat/prototype/formatRange/en-US.js and formatRangeToParts/en-US.js);
+/// the sources by the ICU4C rule; a year that differs keeps both full dates, a reversed
+/// range collapses too; a month alone keeps the fallback (de "Januar – März"). The expected
+/// lines are node
+/// v26.14.0's output, except: (1) ja dateStyle long: V8 gives "2019/01/03～2019/01/05", the
+/// ICU4X ja range pattern keeps the single format; (2) fi {month: "short", day: "numeric"}:
+/// V8 gives "3.–5.1.", the ICU4X fi range pattern has a month name where the single format
+/// "d.M." has a number, so the fallback.
+#[test]
+fn format_range_collapses_a_date_range() {
+    assert_eq!(
+        run_both(DATES),
+        lines(&[
+            "Jan 3\u{2009}–\u{2009}5, 2019 | month:Jan:shared|literal: :shared|day:3:startRange|literal:\u{2009}–\u{2009}:shared|day:5:endRange|literal:, :shared|year:2019:shared",
+            "Jan 3\u{2009}–\u{2009}Mar 4, 2019 | month:Jan:startRange|literal: :startRange|day:3:startRange|literal:\u{2009}–\u{2009}:shared|month:Mar:endRange|literal: :endRange|day:4:endRange|literal:, :shared|year:2019:shared",
+            "Jan 3, 2019\u{2009}–\u{2009}Mar 4, 2020 | Mar 4\u{2009}–\u{2009}Jan 3, 2019",
+            "Thursday, January 3\u{2009}–\u{2009}Saturday, January 5, 2019 | 1/3/19\u{2009}–\u{2009}1/5/19",
+            "January\u{2009}–\u{2009}March 2019 | Jan 3\u{2009}–\u{2009}5",
+            "3. Januar\u{2009}–\u{2009}5. Februar 2019 | 3–5 janv. 2019 | Januar\u{2009}–\u{2009}März",
+            "Jan 3\u{2009}–\u{2009}5, 2019 AD | 26\u{2009}–\u{2009}28 Tevet 5779",
+            "Jan 3\u{2009}–\u{2009}5, 2019 | Jan\u{2009}–\u{2009}Mar 2019",
+            "2019年1月3日～5日 | 3.1.–5.1.",
+        ])
+    );
+}
