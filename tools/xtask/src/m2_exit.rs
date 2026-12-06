@@ -226,7 +226,7 @@ pub(crate) const FRESH_PATHS: [&str; 11] = [
 ];
 
 /// What a FASTDIFF run tested: the engine and its forks (no bench tool).
-const ENGINE_PATHS: [&str; 10] = [
+pub(crate) const ENGINE_PATHS: [&str; 10] = [
     "crates",
     "Cargo.toml",
     "Cargo.lock",
@@ -293,7 +293,7 @@ const CLOSED: [&str; 3] = ["fixed", "duplicate", "not-a-bug"];
 const FUZZ_PATHS: [&str; 10] = ENGINE_PATHS;
 
 const P_GATES: [&str; 3] = ["P1", "P2", "P4"];
-const P_RESULTS: [&str; 2] = ["not tripped", "tripped"];
+pub(crate) const P_RESULTS: [&str; 2] = ["not tripped", "tripped"];
 
 /// Windows x64 within 10% of Linux x64 (09:66).
 const WINDOWS_MIN: f64 = 0.9;
@@ -1776,7 +1776,7 @@ pub(crate) fn fuzzilli_cell(root: &Path, fuzz: &[(PathBuf, Json)], need: f64) ->
 // ---- item 9: P-gates ---------------------------------------------------------------------------
 
 /// The rows of the first Markdown table with the columns `Gate` and `Result`: (gate, result).
-fn p_gate_rows(md: &str) -> Vec<(String, String)> {
+pub(crate) fn p_gate_rows(md: &str) -> Vec<(String, String)> {
     let cells = |l: &str| -> Vec<String> {
         l.trim()
             .trim_matches('|')

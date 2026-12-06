@@ -599,7 +599,7 @@ fn build_and_checkout(c: &Ctx, j: &Json, why: &mut Vec<String>) -> Status {
 }
 
 /// A whole number of a JSON field (0 ..= 2^53, no fraction), or None.
-fn whole(j: &Json, path: &[&str]) -> Option<u64> {
+pub(crate) fn whole(j: &Json, path: &[&str]) -> Option<u64> {
     let n = j.path(path)?.num()?;
     (n >= 0.0 && n.fract() == 0.0 && n <= 9_007_199_254_740_992.0).then_some(n as u64)
 }
@@ -669,7 +669,7 @@ fn exec_shape(j: &Json, on_disk: &BTreeSet<&str>) -> Result<(), String> {
 /// The work tree holds HEAD's bytes of each of `paths`: each is in HEAD and
 /// `git diff --quiet HEAD -- <paths>` exits 0 (read by its exit code: `exit::git` gives None on
 /// an empty output). Err is the OPEN reason, also when git cannot run.
-fn same_as_head(root: &Path, paths: &[&str]) -> Result<(), String> {
+pub(crate) fn same_as_head(root: &Path, paths: &[&str]) -> Result<(), String> {
     let run = |args: &[&str]| {
         std::process::Command::new("git")
             .arg("-C")

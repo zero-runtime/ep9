@@ -11,19 +11,21 @@
 //! | `m1-exit` | `m1_exit.rs` | the 10 M1 exit items per host and the Windows CI column, as a table (M4-P0: the skeleton, every item NOT-RUN) |
 //! | `m2-exit` | `m2_exit.rs` | the 10 M2 exit items and the D11 row for one host, as a table (plan v12 GATES10) |
 //! | `m3-exit` | `m3_exit.rs` | the 6 M3 exit items, one column per tier-1 target, as a table (M3-EXIT) |
+//! | `m4-exit` | `m4_exit.rs` | the 8 M4 exit items in one column: a state per item and per part, the sources and producer of each part (the skeleton: most parts are not built yet) |
 //! | `adr-lint` | `adr_lint.rs` | M1 exit item 6: ADR trailers and review records (M4-P0: only `--trailers-only`) |
 //! | `extref-lint` | `extref_lint.rs` | native words in heap cells only through `ExternalRef` (H25-Q2, C-26; M5-P0: the task name only, exits 2) |
 //! | `api-list` | `api_list.rs` | the public API of `ep9_vm` from rustdoc JSON (nightly), against `crates/ep9_vm/tests/golden/public-api.txt` (H20-Q6) |
 //! | `oxc-sites` | `oxc_sites.rs` | T-SITES: every recursion of the patched oxc_parser checkout passes a layer-1 stack check site (H01) |
 //!
-//! `m0_exit.rs`, `m1_exit.rs`, `m2_exit.rs` and `m3_exit.rs` share the input readers and the
-//! cell type in `exit/`; `m3_exit.rs` also uses the fresh-input checks and the Fuzzilli cell of
-//! `m2_exit.rs`.
+//! `m0_exit.rs`, `m1_exit.rs`, `m2_exit.rs`, `m3_exit.rs` and `m4_exit.rs` share the input
+//! readers and the cell type in `exit/`; `m3_exit.rs` also uses the fresh-input checks and the
+//! Fuzzilli cell of `m2_exit.rs`; `m4_exit.rs` uses the log source of `m1_exit.rs`, the P-gate
+//! reader of `m2_exit.rs` and the HEAD-bytes check of `m3_exit.rs`.
 //!
-//! The tree readers adr-lint, m0-exit, m1-exit, m2-exit and m3-exit read the tree of `--root`,
-//! by default the git top dir of the current dir (`exit::default_root`; plan v12 PR-15), not the
-//! tree the binary was built from: with one target dir for two worktrees, a binary built in one
-//! worktree reads the worktree it runs in.
+//! The tree readers adr-lint, m0-exit, m1-exit, m2-exit, m3-exit and m4-exit read the tree of
+//! `--root`, by default the git top dir of the current dir (`exit::default_root`; plan v12
+//! PR-15), not the tree the binary was built from: with one target dir for two worktrees, a
+//! binary built in one worktree reads the worktree it runs in.
 //!
 //! Each module's doc says how far it is built. Exit codes for every task: 0 pass, 1 fail,
 //! 2 usage error, tool error or a task that is not implemented yet. An unknown task exits 2.
@@ -40,6 +42,7 @@ mod m0_exit;
 mod m1_exit;
 mod m2_exit;
 mod m3_exit;
+mod m4_exit;
 mod oxc_sites;
 
 use std::process::ExitCode;
@@ -56,6 +59,7 @@ fn main() -> ExitCode {
         "m1-exit" => m1_exit::main(&args[1..]),
         "m2-exit" => m2_exit::main(&args[1..]),
         "m3-exit" => m3_exit::main(&args[1..]),
+        "m4-exit" => m4_exit::main(&args[1..]),
         "adr-lint" => adr_lint::main(&args[1..]),
         "extref-lint" => extref_lint::main(&args[1..]),
         "api-list" => api_list::main(&args[1..]),
