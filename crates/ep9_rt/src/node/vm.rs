@@ -73,11 +73,11 @@ pub(crate) struct Units {
 
 impl Units {
     fn add(&mut self, unit: VerifiedUnit, file: String) -> Option<u32> {
-        if let Some(id) = self.free.pop() {
-            if let Some(slot) = self.slots.get_mut(id as usize) {
-                *slot = Some((unit, file));
-                return Some(id);
-            }
+        if let Some(id) = self.free.pop()
+            && let Some(slot) = self.slots.get_mut(id as usize)
+        {
+            *slot = Some((unit, file));
+            return Some(id);
         }
         if self.slots.len() >= MAX_UNITS {
             return None;
@@ -342,24 +342,20 @@ fn release<'s>(
 mod tests {
     use super::*;
 
-    fn unit() -> VerifiedUnit {
-        match ep9_frontend::compile_script_with_completion("1", Strictness::Sloppy) {
-            Ok(u) => u,
-            Err(e) => panic!("{e:?}"),
-        }
-    }
-
     #[test]
     fn unit_ids_are_reused_after_a_release() {
+        let compiled = ep9_frontend::compile_script_with_completion("1", Strictness::Sloppy);
+        assert!(compiled.is_ok(), "{:?}", compiled.as_ref().err());
+        let Ok(one) = compiled else { return };
         let mut u = Units::default();
-        let a = u.add(unit(), "a".into());
-        let b = u.add(unit(), "b".into());
+        let a = u.add(one.clone(), "a".into());
+        let b = u.add(one.clone(), "b".into());
         assert_eq!((a, b), (Some(0), Some(1)));
         u.remove(0);
         u.remove(0);
         assert_eq!(u.live(), 1);
         assert!(u.get(0).is_none());
-        assert_eq!(u.add(unit(), "c".into()), Some(0));
+        assert_eq!(u.add(one, "c".into()), Some(0));
         assert_eq!(u.get(0).map(|(_, f)| f).as_deref(), Some("c"));
         assert!(u.get(7).is_none());
         u.remove(7);
