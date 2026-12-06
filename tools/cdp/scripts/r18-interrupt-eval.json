@@ -1,0 +1,22 @@
+{
+  "name": "r18-interrupt-eval",
+  "target": "../fixtures/r18-interrupt-eval.js",
+  "note": "M4 exit 5, R18 interrupt-poll probe (docs/research/18-sound-regions.md, interrupt-probe2.mjs; H24: while a session is connected every interrupt poll is a heap effect point). No Debugger.enable and no pause: a Runtime.evaluate reply can come only from an interrupt poll. Step 4 changes nothing; step 5 is sent after its reply, so the write lands at a back edge of the call-free loop (node 24.22.1: the stack of the evaluation is in region's loop). The loop must have run with the old value (ran) and then see the new type.",
+  "steps": [
+    { "send": "Runtime.enable", "check": [] },
+    { "send": "Runtime.runIfWaitingForDebugger", "check": [] },
+    { "wait": "Runtime.consoleAPICalled", "where": { "args.0.value": "loop" }, "check": ["type", "args.*.value"] },
+    {
+      "send": "Runtime.evaluate",
+      "params": { "expression": "0" },
+      "check": ["result.type", "result.value"],
+      "note": "a read: once it has a reply, the isolate is in the loop or in the end of the loop log call"
+    },
+    {
+      "send": "Runtime.evaluate",
+      "params": { "expression": "globalThis.box.v = \"str\"; 0" },
+      "check": ["result.type", "result.value"]
+    },
+    { "wait": "Runtime.consoleAPICalled", "check": ["type", "args.*.value"] }
+  ]
+}

@@ -1779,3 +1779,15 @@ jobs:
       - name: cold.mjs tests (fake engines)
         if: ${{ !cancelled() }}
         run: node --test tools/bench/startup/cold.test.mjs
+      # crates/ep9_inspector (lane L4 item C2-a): its own workspace, as ep9_rt, so the root
+      # Cargo.lock does not change. The session model tests, and the self-test of the scripted
+      # CDP harness tools/cdp: it drives node 24.22.1 --inspect-brk (set up above) through the
+      # M4 exit 5 scripts and checks the goldens. Both test runs also run cdp.test.mjs.
+      - name: ep9_inspector (fmt, clippy, rustdoc, tests in debug and release)
+        if: ${{ !cancelled() }}
+        run: |
+          cargo fmt --manifest-path crates/ep9_inspector/Cargo.toml --check
+          cargo clippy --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target --all-targets -- -D warnings
+          cargo rustdoc --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
+          cargo test --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target
+          cargo test --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target --release
