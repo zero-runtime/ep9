@@ -63,18 +63,19 @@ print('parsingContext', inCtx.join());
 // text, the same text runs again.
 const dir = path.join(os.tmpdir(), `ep9rt-unit-cache-${process.pid}`);
 fs.mkdirSync(dir, { recursive: true });
-// The real path: require.cache is keyed by it (os.tmpdir() can be a link, as on macOS).
+// require.cache is keyed by the name that require.resolve gives: the deletes use it, not the
+// path as written (the 2 forms can differ, as on Windows).
 const file = path.join(fs.realpathSync(dir), 'm.cjs');
 const got = [];
 try {
   for (const text of ['module.exports = 1;', 'module.exports = 1;', 'module.exports = 2;', 'module.exports = 2;', 'module.exports = 1;']) {
     fs.writeFileSync(file, text);
-    delete require.cache[file];
+    delete require.cache[require.resolve(file)];
     got.push(require(file));
   }
   fs.writeFileSync(file, 'let counter = 0; module.exports = () => ++counter;');
   for (let i = 0; i < 3; i++) {
-    delete require.cache[file];
+    delete require.cache[require.resolve(file)];
     got.push(require(file)(), require(file)());
   }
 } finally {
