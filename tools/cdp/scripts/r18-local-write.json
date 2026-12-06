@@ -1,0 +1,48 @@
+{
+  "name": "r18-local-write",
+  "target": "../fixtures/r18-local-write.js",
+  "note": "M4 exit 5, R18 probes B28 and B28c (H24 R3). At the debugger statement frame 0 is a T0 frame (H24: breakpoints and debugger statements deopt to T0 before the pause), so the write to the const x must land. Frame 1 (g) can be a T1, T2 or AOT frame under --force-tier: there the write to the let y may return a protocol error (variant frame1-refused), and then every later read must show the old value. A write that lands must be read back with its new type.",
+  "steps": [
+    { "send": "Runtime.enable", "check": [] },
+    { "send": "Debugger.enable", "check": [] },
+    { "send": "Runtime.runIfWaitingForDebugger", "check": [] },
+    { "wait": "Debugger.paused", "check": ["reason"] },
+    { "send": "Debugger.resume", "check": [] },
+    {
+      "wait": "Debugger.paused",
+      "save": "p",
+      "check": ["reason", "hitBreakpoints", "callFrames.0.functionName", "callFrames.0.location.lineNumber", "callFrames.1.functionName", "callFrames.1.location.lineNumber"]
+    },
+    {
+      "send": "Debugger.setVariableValue",
+      "params": { "scopeNumber": 0, "variableName": "x", "newValue": { "value": "str" }, "callFrameId": { "$": "p.callFrames.0.callFrameId" } },
+      "check": [],
+      "note": "B28c: the const x of frame 0 (T0)"
+    },
+    {
+      "send": "Debugger.setVariableValue",
+      "params": { "scopeNumber": 0, "variableName": "y", "newValue": { "value": "s2" }, "callFrameId": { "$": "p.callFrames.1.callFrameId" } },
+      "check": [],
+      "variant": { "frame1-refused": { "error": { "code": -32000 } } },
+      "note": "B28: the let y of frame 1 (any tier)"
+    },
+    {
+      "send": "Debugger.evaluateOnCallFrame",
+      "params": { "callFrameId": { "$": "p.callFrames.0.callFrameId" }, "expression": "typeof x + ':' + x" },
+      "check": ["result.type", "result.value"]
+    },
+    {
+      "send": "Debugger.evaluateOnCallFrame",
+      "params": { "callFrameId": { "$": "p.callFrames.1.callFrameId" }, "expression": "typeof y + ':' + y" },
+      "check": ["result.type", "result.value"],
+      "variant": { "frame1-refused": { "result": { "result": { "type": "string", "value": "number:10" } } } }
+    },
+    { "send": "Debugger.resume", "check": [] },
+    {
+      "wait": "Runtime.consoleAPICalled",
+      "check": ["type", "args.*.value"],
+      "variant": { "frame1-refused": { "params": { "type": "log", "args": [{ "value": "[[\"string\",\"str\"],\"number\",10]" }] } } }
+    }
+  ],
+  "exit_variant": { "frame1-refused": { "stdout": "[[\"string\",\"str\"],\"number\",10]\n" } }
+}

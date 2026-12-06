@@ -18,3 +18,7 @@
 # crates/ep9_rt: its own workspace (lane L5 stage 1); CI and the VM queue build it with
 # --target-dir target, so this dir stays empty there.
 /crates/ep9_rt/target/
+
+# crates/ep9_inspector: its own workspace (lane L4 item C2-a); CI and the VM queue build it with
+# --target-dir target.
+/crates/ep9_inspector/target/

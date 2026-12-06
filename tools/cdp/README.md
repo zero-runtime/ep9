@@ -1,0 +1,96 @@
+# tools/cdp
+
+The scripted CDP session harness (lane L4 item C2-a; [09-milestones](../../docs/plan/09-milestones.md)
+M4 exit 5). It drives one CDP endpoint by a script of JSON-RPC messages (the Runtime and
+Debugger domains), keeps a transcript of the replies and events that the script names, and
+compares the transcript with a golden file. node 24.22.1 (the setup-node pin of ci.yml) is the
+reference: its transcripts are the goldens. No crate: the root `Cargo.toml` lists this
+directory in `exclude`.
+
+```text
+ script.json ──► cdp.mjs ──spawn──► endpoint (node --inspect-brk now; ep9 --inspect-brk with W9)
+                   │  ◄── stderr: "Debugger listening on ws://..."
+                   │  ──WebSocket: send / wait──►
+                   ▼
+            transcript (normalized, checked parts) ──compare──► script.golden.jsonl (+ variants)
+```
+
+| Path | What |
+|---|---|
+| `cdp.mjs` | The harness (CLI and library) |
+| `cdp.test.mjs` | `node --test`: the script checks, references, normalization, check paths, variants |
+| `scripts/session.json` | Exit 5: attach, a breakpoint, step in, over and out, scopes, eval on a frame, console eval |
+| `scripts/r18-local-write.json` | Exit 5, R18 probes B28 (`let`) and B28c (`const`): debugger writes to strict locals of frame 0 (T0 by H24) and frame 1 (any tier) |
+| `scripts/r18-interrupt-eval.json` | Exit 5, R18 interrupt-poll probe: `Runtime.evaluate` lands in a call-free loop |
+| `scripts/*.golden.jsonl` | The node 24.22.1 transcripts |
+| `fixtures/*.js` | The target programs |
+
+The test `crates/ep9_inspector/tests/cdp_harness.rs` runs all three scripts against node and
+checks a changed golden and a bad script; CI runs it in the `rt` job on the 4 targets.
+
+## Run
+
+```bash
+node tools/cdp/cdp.mjs run tools/cdp/scripts/*.json                  # against node, check the goldens
+node tools/cdp/cdp.mjs run --print tools/cdp/scripts/session.json    # also print the transcript
+node tools/cdp/cdp.mjs run --bless tools/cdp/scripts/*.json          # remake the goldens (node 24.22.1 only)
+node tools/cdp/cdp.mjs run --launch "target/release/ep9 --inspect-brk=0 {target}" tools/cdp/scripts/*.json
+```
+
+Exit 0: every script matched (or was blessed). 1: a script failed or differed (the first
+different line is printed). 2: a usage error or a bad script file.
+
+## The endpoint contract (for W9)
+
+The `--launch` command (default: this node with `--inspect-brk=0 {target}`) must:
+print `Debugger listening on ws://HOST:PORT/PATH` on stderr; accept one WebSocket client that
+speaks CDP JSON-RPC (text frames); hold the target until `Runtime.runIfWaitingForDebugger`;
+pause at the first statement with reason `Break on start` when the Debugger domain is on; and
+exit after the client closes. `{target}` is the absolute path of the target program. The words
+are split on spaces (no quoting).
+
+## Scripts
+
+A script is a JSON object: `name` ([a-z0-9-]+), `target` (path relative to the script), `steps`,
+optional `note` and `exit_variant`. A step is one of:
+
+- `{"send": "Domain.method", "params": {...}}`: send a command and wait for its reply.
+- `{"wait": "Domain.event", "where": {"dotted.path": value}}`: wait for the first unused event
+  of that method that arrived after the last `send` was sent, and whose params have those values.
+
+Optional step keys: `check` (the parts to keep, below), `save` (a name for the reply result or
+the event params), `variant` (below), `note`, `timeout` (ms, default 20000). A value
+`{"$": "name.dotted.path"}` in `params` or `where` is a saved value; `target.url` and
+`target.path` are always there.
+
+## Transcript rules
+
+One canonical JSON line per step (sorted keys), then `{"exit": code, "stdout": text}`:
+
+- A reply: `{"i": step, "send": method, "result": ...}`, or `{"i": step, "send": method,
+  "error": {"code": n}}`. Error messages are engine text, so only the code is kept.
+- An event: `{"i": step, "wait": method, "params": ...}`.
+- `check` keeps only the named paths of `result` or `params` (`a.0.b`; `*` maps every array
+  element). With no `check`, all of it is kept. A path that the engine does not send reads
+  `"<missing>"`. The exit 5 scripts check the parts that the exit names (reasons, hit
+  breakpoints, frame function names and positions, scope types, values), not every V8 field.
+- Ids become tokens by first use: `scriptId` `<script:N>`, `objectId` `<object:N>`,
+  `callFrameId` `<frame:N>`, `breakpointId` and `hitBreakpoints` `<breakpoint:N>`,
+  `executionContextId` `<context:N>`, `debuggerId` `<debugger:N>`, `uniqueId` `<unique:N>`.
+  `timestamp`, `hash` and `buildId` are fixed tokens. The target's directory reads `<dir>`.
+
+## Variants
+
+M4 exit 5 lets a local write on a frame that does not run in T0 return a protocol error (H24
+R3). node writes in every frame, so the golden has only the written form. A step's
+`"variant": {"name": entry}` (and `"exit_variant"` for the exit line) gives the other form. All
+entries of one variant name switch together: a run passes when it equals the golden with each
+name on or off. So a refused write followed by a read of the new value (a wrong read) fails.
+
+## Why node's WebSocket client
+
+The root `Cargo.lock` has no WebSocket and no JSON crate, and C2-a adds no Cargo dependency.
+node has a WebSocket client (the global `WebSocket`, stable since node 22) and JSON, and node
+is the reference anyway. The ep9 CDP server (W9) speaks CDP over WebSocket (plan 07 section 1),
+so the same client drives it with `--launch`. node's in-process `node:inspector` session was
+not used: it reaches only the node that runs it, not another endpoint.

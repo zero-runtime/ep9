@@ -1,0 +1,1169 @@
+//! The debug-session model: each transition (R1-R16, E1-E2 of the module doc) and each refusal.
+//! A refused request or event must leave the session as it was (`refuse` checks it).
+use ep9_inspector::session::*;
+
+fn sid(n: u32) -> ScriptId {
+    ScriptId(n)
+}
+
+fn at(line: u32, column: u32) -> Position {
+    Position { line, column }
+}
+
+fn bid(n: u32) -> BreakpointId {
+    BreakpointId(n)
+}
+
+fn scope(kind: ScopeKind, bindings: &[(&str, BindingHome)]) -> Scope {
+    Scope {
+        kind,
+        bindings: bindings
+            .iter()
+            .map(|&(n, home)| Binding {
+                name: n.to_string(),
+                home,
+            })
+            .collect(),
+    }
+}
+
+/// A frame in script 1 with the scopes local {a: Frame, c: Context}, closure {m: Module},
+/// script {s: Script}, global.
+fn frame(tier: Tier) -> Frame {
+    Frame {
+        tier,
+        script: sid(1),
+        at: at(3, 2),
+        scopes: vec![
+            scope(
+                ScopeKind::Local,
+                &[("a", BindingHome::Frame), ("c", BindingHome::Context)],
+            ),
+            scope(ScopeKind::Closure, &[("m", BindingHome::Module)]),
+            scope(ScopeKind::Script, &[("s", BindingHome::Script)]),
+            scope(ScopeKind::Global, &[]),
+        ],
+    }
+}
+
+fn pause(reason: PauseReason, frames: Vec<Frame>, hit: Vec<BreakpointId>) -> Event {
+    Event::Paused(Pause {
+        reason,
+        frames,
+        hit,
+    })
+}
+
+fn url_bp(url: &str, line: u32) -> Request {
+    Request::SetBreakpoint(BreakpointSpec {
+        key: BreakpointKey::Url(url.to_string()),
+        at: at(line, 0),
+        condition: None,
+    })
+}
+
+fn ok(s: &mut Session, r: Request) -> Outcome {
+    s.request(r.clone())
+        .unwrap_or_else(|e| panic!("{r:?} refused: {e:?}"))
+}
+
+fn ok_event(s: &mut Session, e: Event) -> Outcome {
+    s.event(e.clone())
+        .unwrap_or_else(|r| panic!("{e:?} refused: {r:?}"))
+}
+
+fn effects(s: &mut Session, r: Request) -> Vec<Effect> {
+    let o = ok(s, r);
+    assert_eq!(o.reply, Reply::Done);
+    o.effects
+}
+
+fn refuse(s: &mut Session, r: Request, want: Refusal) {
+    let before = s.clone();
+    assert_eq!(s.request(r.clone()), Err(want), "{r:?}");
+    assert_eq!(*s, before, "a refused {r:?} changed the session");
+}
+
+fn refuse_event(s: &mut Session, e: Event, want: Refusal) {
+    let before = s.clone();
+    assert_eq!(s.event(e.clone()), Err(want), "{e:?}");
+    assert_eq!(*s, before, "a refused {e:?} changed the session");
+}
+
+/// Attached, running, Debugger on, script 1 = "file:///a.js" and script 2 = "file:///b.js".
+fn running() -> Session {
+    let mut s = Session::new(Start::Running);
+    ok(&mut s, Request::Attach);
+    ok(&mut s, Request::Enable(Domain::Debugger));
+    ok_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(1),
+            url: "file:///a.js".into(),
+        },
+    );
+    ok_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(2),
+            url: "file:///b.js".into(),
+        },
+    );
+    s
+}
+
+/// As `running`, paused at a `debugger` statement with a T0 top frame and a frame of `lower`.
+fn paused(lower: Tier) -> Session {
+    let mut s = running();
+    ok_event(
+        &mut s,
+        pause(
+            PauseReason::DebuggerStatement,
+            vec![frame(Tier::T0), frame(lower)],
+            vec![],
+        ),
+    );
+    s
+}
+
+// R1
+#[test]
+fn r1_attach_pops_inspector_session_and_keeps_the_run_state() {
+    for (start, state) in [
+        (Start::Waiting, State::Waiting),
+        (Start::Running, State::Running),
+    ] {
+        let mut s = Session::new(start);
+        assert_eq!(s.state(), State::Detached);
+        assert_eq!(
+            effects(&mut s, Request::Attach),
+            vec![Effect::PopFuse(Fuse::InspectorSession)]
+        );
+        assert_eq!(s.state(), state);
+        refuse(&mut s, Request::Attach, Refusal::AlreadyAttached);
+    }
+}
+
+#[test]
+fn every_request_but_attach_needs_a_client() {
+    let mut s = Session::new(Start::Running);
+    let requests = [
+        Request::Detach,
+        Request::Enable(Domain::Runtime),
+        Request::Enable(Domain::Debugger),
+        Request::Disable(Domain::Runtime),
+        Request::Disable(Domain::Debugger),
+        Request::RunIfWaiting,
+        url_bp("file:///a.js", 1),
+        Request::RemoveBreakpoint(bid(1)),
+        Request::Pause,
+        Request::Resume,
+        Request::Step(StepKind::Into),
+        Request::PauseOnExceptions(ExceptionPauses::All),
+        Request::ReadScope { frame: 0, scope: 0 },
+        Request::SetVariable {
+            frame: 0,
+            scope: 0,
+            name: "a".into(),
+        },
+        Request::EvaluateOnFrame { frame: 0 },
+        Request::Evaluate,
+    ];
+    for r in requests {
+        refuse(&mut s, r, Refusal::NotAttached);
+    }
+    refuse_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(1),
+            url: String::new(),
+        },
+        Refusal::NotAttached,
+    );
+    refuse_event(
+        &mut s,
+        pause(
+            PauseReason::DebuggerStatement,
+            vec![frame(Tier::T0)],
+            vec![],
+        ),
+        Refusal::NotAttached,
+    );
+}
+
+// R2
+#[test]
+fn r2_detach_disarms_resumes_and_drops_the_session_state() {
+    let mut s = running();
+    ok(&mut s, Request::Enable(Domain::Runtime));
+    ok(&mut s, url_bp("file:///a.js", 3));
+    ok(
+        &mut s,
+        Request::SetBreakpoint(BreakpointSpec {
+            key: BreakpointKey::Script(sid(2)),
+            at: at(1, 0),
+            condition: None,
+        }),
+    );
+    ok(&mut s, Request::PauseOnExceptions(ExceptionPauses::All));
+    ok_event(
+        &mut s,
+        pause(PauseReason::Breakpoint, vec![frame(Tier::T0)], vec![bid(1)]),
+    );
+    assert_eq!(
+        effects(&mut s, Request::Detach),
+        vec![
+            Effect::Disarm {
+                id: bid(1),
+                script: sid(1)
+            },
+            Effect::Disarm {
+                id: bid(2),
+                script: sid(2)
+            },
+            Effect::Resume
+        ]
+    );
+    assert_eq!(s.state(), State::Detached);
+    refuse(&mut s, Request::Detach, Refusal::NotAttached);
+    // The next client starts clean; the run state is Running (the pause was left).
+    ok(&mut s, Request::Attach);
+    assert_eq!(s.state(), State::Running);
+    assert!(!s.enabled(Domain::Runtime) && !s.enabled(Domain::Debugger));
+    assert_eq!(s.breakpoints().count(), 0);
+    assert_eq!(s.script(sid(1)), None);
+    assert_eq!(s.exception_pauses(), ExceptionPauses::None);
+    // Breakpoint ids are not reused.
+    ok(&mut s, Request::Enable(Domain::Debugger));
+    assert_eq!(
+        ok(&mut s, url_bp("file:///a.js", 3)).reply,
+        Reply::Breakpoint(bid(3))
+    );
+}
+
+#[test]
+fn r2_detach_while_waiting_keeps_the_wait() {
+    let mut s = Session::new(Start::Waiting);
+    ok(&mut s, Request::Attach);
+    assert_eq!(effects(&mut s, Request::Detach), vec![]);
+    ok(&mut s, Request::Attach);
+    assert_eq!(s.state(), State::Waiting);
+}
+
+// R3, R4
+#[test]
+fn r3_r4_domains_turn_on_and_off_with_no_effect() {
+    let mut s = Session::new(Start::Running);
+    ok(&mut s, Request::Attach);
+    for d in [Domain::Runtime, Domain::Debugger] {
+        assert_eq!(effects(&mut s, Request::Enable(d)), vec![]);
+        assert_eq!(effects(&mut s, Request::Enable(d)), vec![]);
+        assert!(s.enabled(d));
+    }
+    assert_eq!(effects(&mut s, Request::Disable(Domain::Runtime)), vec![]);
+    assert!(!s.enabled(Domain::Runtime));
+    assert!(s.enabled(Domain::Debugger));
+    assert_eq!(effects(&mut s, Request::Disable(Domain::Runtime)), vec![]);
+}
+
+// R5
+#[test]
+fn r5_disable_debugger_disarms_resumes_and_keeps_runtime() {
+    let mut s = paused(Tier::T0);
+    ok(&mut s, Request::Enable(Domain::Runtime));
+    ok(&mut s, url_bp("file:///b.js", 7));
+    ok(
+        &mut s,
+        Request::PauseOnExceptions(ExceptionPauses::Uncaught),
+    );
+    assert_eq!(
+        effects(&mut s, Request::Disable(Domain::Debugger)),
+        vec![
+            Effect::Disarm {
+                id: bid(1),
+                script: sid(2)
+            },
+            Effect::Resume
+        ]
+    );
+    assert_eq!(s.state(), State::Running);
+    assert!(s.enabled(Domain::Runtime));
+    assert!(!s.enabled(Domain::Debugger));
+    assert_eq!(s.breakpoints().count(), 0);
+    assert_eq!(s.script(sid(2)), None);
+    assert_eq!(s.exception_pauses(), ExceptionPauses::None);
+    // Off already: nothing to do (S11). After Enable, the engine reports the scripts again.
+    assert_eq!(effects(&mut s, Request::Disable(Domain::Debugger)), vec![]);
+    ok(&mut s, Request::Enable(Domain::Debugger));
+    ok_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(2),
+            url: "file:///b.js".into(),
+        },
+    );
+}
+
+// R6
+#[test]
+fn r6_run_if_waiting_starts_once_and_breaks_on_start_with_the_debugger_on() {
+    for debugger in [false, true] {
+        let mut s = Session::new(Start::Waiting);
+        ok(&mut s, Request::Attach);
+        if debugger {
+            ok(&mut s, Request::Enable(Domain::Debugger));
+        }
+        assert_eq!(
+            effects(&mut s, Request::RunIfWaiting),
+            vec![Effect::Start {
+                break_on_start: debugger
+            }]
+        );
+        assert_eq!(s.state(), State::Running);
+        assert_eq!(effects(&mut s, Request::RunIfWaiting), vec![]);
+    }
+    let mut s = paused(Tier::T0);
+    assert_eq!(effects(&mut s, Request::RunIfWaiting), vec![]);
+    assert_eq!(s.state(), State::Paused);
+}
+
+// R7
+#[test]
+fn r7_a_url_breakpoint_arms_every_known_script_with_that_url() {
+    let mut s = running();
+    ok_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(3),
+            url: "file:///a.js".into(),
+        },
+    );
+    let spec = BreakpointSpec {
+        key: BreakpointKey::Url("file:///a.js".into()),
+        at: at(4, 2),
+        condition: Some("k > 1".into()),
+    };
+    let o = ok(&mut s, Request::SetBreakpoint(spec.clone()));
+    assert_eq!(o.reply, Reply::Breakpoint(bid(1)));
+    let arm = |script| Effect::Arm {
+        id: bid(1),
+        script,
+        at: at(4, 2),
+        condition: Some("k > 1".into()),
+    };
+    assert_eq!(o.effects, vec![arm(sid(1)), arm(sid(3))]);
+    let (id, got, armed) = s.breakpoints().next().unwrap();
+    assert_eq!(
+        (id, got, armed.iter().copied().collect::<Vec<_>>()),
+        (bid(1), &spec, vec![sid(1), sid(3)])
+    );
+    // A URL that no script has yet: kept, armed by a later ScriptParsed (E1).
+    let o = ok(&mut s, url_bp("file:///later.js", 0));
+    assert_eq!((o.reply, o.effects), (Reply::Breakpoint(bid(2)), vec![]));
+}
+
+#[test]
+fn r7_a_script_breakpoint_arms_its_script() {
+    let mut s = running();
+    let o = ok(
+        &mut s,
+        Request::SetBreakpoint(BreakpointSpec {
+            key: BreakpointKey::Script(sid(2)),
+            at: at(1, 4),
+            condition: None,
+        }),
+    );
+    assert_eq!(o.reply, Reply::Breakpoint(bid(1)));
+    assert_eq!(
+        o.effects,
+        vec![Effect::Arm {
+            id: bid(1),
+            script: sid(2),
+            at: at(1, 4),
+            condition: None
+        }]
+    );
+    // Another position or another key is another breakpoint.
+    ok(
+        &mut s,
+        Request::SetBreakpoint(BreakpointSpec {
+            key: BreakpointKey::Script(sid(2)),
+            at: at(1, 5),
+            condition: None,
+        }),
+    );
+    ok(&mut s, url_bp("file:///b.js", 1));
+    assert_eq!(s.breakpoints().count(), 3);
+}
+
+#[test]
+fn r7_refusals() {
+    let mut s = Session::new(Start::Running);
+    ok(&mut s, Request::Attach);
+    refuse(
+        &mut s,
+        url_bp("file:///a.js", 1),
+        Refusal::DebuggerNotEnabled,
+    );
+    let mut s = running();
+    ok(&mut s, url_bp("file:///a.js", 1));
+    // Same key and position, another condition: still a duplicate (S3).
+    let dup = BreakpointSpec {
+        key: BreakpointKey::Url("file:///a.js".into()),
+        at: at(1, 0),
+        condition: Some("x".into()),
+    };
+    refuse(
+        &mut s,
+        Request::SetBreakpoint(dup),
+        Refusal::DuplicateBreakpoint,
+    );
+    let unknown = BreakpointSpec {
+        key: BreakpointKey::Script(sid(9)),
+        at: at(1, 0),
+        condition: None,
+    };
+    refuse(
+        &mut s,
+        Request::SetBreakpoint(unknown),
+        Refusal::UnknownScript(sid(9)),
+    );
+}
+
+// R8
+#[test]
+fn r8_remove_disarms_each_armed_script_and_an_unknown_id_is_no_error() {
+    let mut s = running();
+    ok_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(3),
+            url: "file:///a.js".into(),
+        },
+    );
+    ok(&mut s, url_bp("file:///a.js", 1));
+    assert_eq!(
+        effects(&mut s, Request::RemoveBreakpoint(bid(1))),
+        vec![
+            Effect::Disarm {
+                id: bid(1),
+                script: sid(1)
+            },
+            Effect::Disarm {
+                id: bid(1),
+                script: sid(3)
+            }
+        ]
+    );
+    assert_eq!(s.breakpoints().count(), 0);
+    assert_eq!(effects(&mut s, Request::RemoveBreakpoint(bid(1))), vec![]);
+    assert_eq!(effects(&mut s, Request::RemoveBreakpoint(bid(77))), vec![]);
+    let mut s = Session::new(Start::Running);
+    ok(&mut s, Request::Attach);
+    refuse(
+        &mut s,
+        Request::RemoveBreakpoint(bid(1)),
+        Refusal::DebuggerNotEnabled,
+    );
+}
+
+// R9
+#[test]
+fn r9_pause_asks_once_and_is_no_error_while_paused() {
+    let mut s = running();
+    assert_eq!(effects(&mut s, Request::Pause), vec![Effect::RequestPause]);
+    assert_eq!(effects(&mut s, Request::Pause), vec![]);
+    assert_eq!(s.state(), State::Running);
+    let mut s = Session::new(Start::Waiting);
+    ok(&mut s, Request::Attach);
+    ok(&mut s, Request::Enable(Domain::Debugger));
+    assert_eq!(effects(&mut s, Request::Pause), vec![Effect::RequestPause]);
+    let mut s = paused(Tier::T0);
+    assert_eq!(effects(&mut s, Request::Pause), vec![]);
+    let mut s = Session::new(Start::Running);
+    ok(&mut s, Request::Attach);
+    refuse(&mut s, Request::Pause, Refusal::DebuggerNotEnabled);
+}
+
+// R10, R11
+#[test]
+fn r10_r11_resume_and_steps_leave_the_pause() {
+    let mut s = paused(Tier::T0);
+    assert_eq!(effects(&mut s, Request::Resume), vec![Effect::Resume]);
+    assert_eq!(s.state(), State::Running);
+    for k in [StepKind::Into, StepKind::Over, StepKind::Out] {
+        let mut s = paused(Tier::T0);
+        assert_eq!(effects(&mut s, Request::Step(k)), vec![Effect::Step(k)]);
+        assert_eq!(s.state(), State::Running);
+        assert_eq!(s.pause(), None);
+    }
+}
+
+#[test]
+fn r10_r11_refusals_check_the_pause_only() {
+    let mut s = running();
+    refuse(&mut s, Request::Resume, Refusal::NotPaused);
+    refuse(&mut s, Request::Step(StepKind::Over), Refusal::NotPaused);
+    // The agent's resume and steps check only the pause (S10): with the debugger off too.
+    let mut s = Session::new(Start::Running);
+    ok(&mut s, Request::Attach);
+    refuse(&mut s, Request::Resume, Refusal::NotPaused);
+    refuse(&mut s, Request::Step(StepKind::Out), Refusal::NotPaused);
+}
+
+// R12
+#[test]
+fn r12_pause_on_exceptions_sets_the_mode() {
+    let mut s = running();
+    for m in [
+        ExceptionPauses::All,
+        ExceptionPauses::Caught,
+        ExceptionPauses::Uncaught,
+        ExceptionPauses::None,
+    ] {
+        assert_eq!(effects(&mut s, Request::PauseOnExceptions(m)), vec![]);
+        assert_eq!(s.exception_pauses(), m);
+    }
+    let mut s = Session::new(Start::Running);
+    ok(&mut s, Request::Attach);
+    refuse(
+        &mut s,
+        Request::PauseOnExceptions(ExceptionPauses::All),
+        Refusal::DebuggerNotEnabled,
+    );
+}
+
+// R13
+#[test]
+fn r13_scope_reads_need_a_pause_a_frame_and_a_scope() {
+    let mut s = paused(Tier::Aot);
+    assert_eq!(
+        effects(&mut s, Request::ReadScope { frame: 1, scope: 3 }),
+        vec![Effect::ReadScope { frame: 1, scope: 3 }]
+    );
+    refuse(
+        &mut s,
+        Request::ReadScope { frame: 2, scope: 0 },
+        Refusal::UnknownFrame(2),
+    );
+    refuse(
+        &mut s,
+        Request::ReadScope { frame: 0, scope: 4 },
+        Refusal::UnknownScope(4),
+    );
+    let mut s = running();
+    refuse(
+        &mut s,
+        Request::ReadScope { frame: 0, scope: 0 },
+        Refusal::NotPaused,
+    );
+}
+
+// R14: the write rule table of the module doc.
+#[test]
+fn r14_a_frame_local_is_written_only_in_a_t0_frame() {
+    for lower in [Tier::T0, Tier::Jit, Tier::Aot] {
+        let mut s = paused(lower);
+        let w = |frame| Request::SetVariable {
+            frame,
+            scope: 0,
+            name: "a".into(),
+        };
+        assert_eq!(
+            effects(&mut s, w(0)),
+            vec![Effect::WriteBinding {
+                frame: 0,
+                scope: 0,
+                name: "a".into()
+            }]
+        );
+        if lower == Tier::T0 {
+            assert_eq!(
+                effects(&mut s, w(1)),
+                vec![Effect::WriteBinding {
+                    frame: 1,
+                    scope: 0,
+                    name: "a".into()
+                }]
+            );
+        } else {
+            refuse(&mut s, w(1), Refusal::FrameNotT0(lower));
+        }
+    }
+}
+
+#[test]
+fn r14_a_context_module_or_script_binding_pops_debugger_binding_write_first_in_every_tier() {
+    for lower in [Tier::T0, Tier::Jit, Tier::Aot] {
+        let mut s = paused(lower);
+        for (frame, scope, name) in [(0, 0, "c"), (1, 0, "c"), (1, 1, "m"), (1, 2, "s")] {
+            assert_eq!(
+                effects(
+                    &mut s,
+                    Request::SetVariable {
+                        frame,
+                        scope,
+                        name: name.into()
+                    }
+                ),
+                vec![
+                    Effect::PopFuse(Fuse::DebuggerBindingWrite),
+                    Effect::WriteBinding {
+                        frame,
+                        scope,
+                        name: name.into()
+                    }
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn r14_an_object_scope_takes_any_name_as_a_property() {
+    let mut s = paused(Tier::Jit);
+    assert_eq!(
+        effects(
+            &mut s,
+            Request::SetVariable {
+                frame: 1,
+                scope: 3,
+                name: "anything".into()
+            }
+        ),
+        vec![Effect::WriteBinding {
+            frame: 1,
+            scope: 3,
+            name: "anything".into()
+        }]
+    );
+}
+
+#[test]
+fn r14_refusals() {
+    let mut s = paused(Tier::T0);
+    refuse(
+        &mut s,
+        Request::SetVariable {
+            frame: 2,
+            scope: 0,
+            name: "a".into(),
+        },
+        Refusal::UnknownFrame(2),
+    );
+    refuse(
+        &mut s,
+        Request::SetVariable {
+            frame: 0,
+            scope: 9,
+            name: "a".into(),
+        },
+        Refusal::UnknownScope(9),
+    );
+    refuse(
+        &mut s,
+        Request::SetVariable {
+            frame: 0,
+            scope: 1,
+            name: "a".into(),
+        },
+        Refusal::UnknownVariable,
+    );
+    let mut s = running();
+    refuse(
+        &mut s,
+        Request::SetVariable {
+            frame: 0,
+            scope: 0,
+            name: "a".into(),
+        },
+        Refusal::NotPaused,
+    );
+    // The agent's setVariableValue checks the domain before the pause (S10).
+    let mut s = Session::new(Start::Running);
+    ok(&mut s, Request::Attach);
+    refuse(
+        &mut s,
+        Request::SetVariable {
+            frame: 0,
+            scope: 0,
+            name: "a".into(),
+        },
+        Refusal::DebuggerNotEnabled,
+    );
+}
+
+// R15
+#[test]
+fn r15_a_frame_evaluation_pops_first_and_gets_read_only_locals_off_t0() {
+    for (lower, locals) in [
+        (Tier::T0, Locals::ReadWrite),
+        (Tier::Jit, Locals::ReadOnly),
+        (Tier::Aot, Locals::ReadOnly),
+    ] {
+        let mut s = paused(lower);
+        assert_eq!(
+            effects(&mut s, Request::EvaluateOnFrame { frame: 1 }),
+            vec![
+                Effect::PopFuse(Fuse::DebuggerBindingWrite),
+                Effect::Evaluate(EvalSite::Frame { frame: 1, locals })
+            ]
+        );
+        assert_eq!(
+            effects(&mut s, Request::EvaluateOnFrame { frame: 0 }),
+            vec![
+                Effect::PopFuse(Fuse::DebuggerBindingWrite),
+                Effect::Evaluate(EvalSite::Frame {
+                    frame: 0,
+                    locals: Locals::ReadWrite
+                })
+            ]
+        );
+        refuse(
+            &mut s,
+            Request::EvaluateOnFrame { frame: 2 },
+            Refusal::UnknownFrame(2),
+        );
+    }
+    let mut s = running();
+    refuse(
+        &mut s,
+        Request::EvaluateOnFrame { frame: 0 },
+        Refusal::NotPaused,
+    );
+}
+
+// R16
+#[test]
+fn r16_a_global_evaluation_runs_at_an_interrupt_poll_while_js_runs() {
+    let eval = |when| {
+        vec![
+            Effect::PopFuse(Fuse::DebuggerBindingWrite),
+            Effect::Evaluate(EvalSite::Global(when)),
+        ]
+    };
+    // No domain is on (the R18 interrupt probe).
+    let mut s = Session::new(Start::Running);
+    ok(&mut s, Request::Attach);
+    assert_eq!(
+        effects(&mut s, Request::Evaluate),
+        eval(When::AtInterruptPoll)
+    );
+    let mut s = Session::new(Start::Waiting);
+    ok(&mut s, Request::Attach);
+    assert_eq!(effects(&mut s, Request::Evaluate), eval(When::Now));
+    let mut s = paused(Tier::T0);
+    assert_eq!(effects(&mut s, Request::Evaluate), eval(When::Now));
+    assert_eq!(s.state(), State::Paused);
+}
+
+// E1
+#[test]
+fn e1_a_parsed_script_arms_the_url_breakpoints_that_name_it() {
+    let mut s = running();
+    ok(&mut s, url_bp("file:///c.js", 5));
+    ok(&mut s, url_bp("file:///a.js", 6));
+    ok(&mut s, url_bp("file:///c.js", 7));
+    let o = ok_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(4),
+            url: "file:///c.js".into(),
+        },
+    );
+    assert_eq!(o.reply, Reply::Done);
+    assert_eq!(
+        o.effects,
+        vec![
+            Effect::Arm {
+                id: bid(1),
+                script: sid(4),
+                at: at(5, 0),
+                condition: None
+            },
+            Effect::Arm {
+                id: bid(3),
+                script: sid(4),
+                at: at(7, 0),
+                condition: None
+            }
+        ]
+    );
+    assert_eq!(s.script(sid(4)), Some("file:///c.js"));
+    // A later remove disarms it there.
+    assert_eq!(
+        effects(&mut s, Request::RemoveBreakpoint(bid(3))),
+        vec![Effect::Disarm {
+            id: bid(3),
+            script: sid(4)
+        }]
+    );
+}
+
+#[test]
+fn e1_refusals() {
+    let mut s = Session::new(Start::Running);
+    ok(&mut s, Request::Attach);
+    refuse_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(1),
+            url: String::new(),
+        },
+        Refusal::DebuggerNotEnabled,
+    );
+    let mut s = running();
+    refuse_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(1),
+            url: "file:///other.js".into(),
+        },
+        Refusal::DuplicateScript(sid(1)),
+    );
+}
+
+// E2
+#[test]
+fn e2_each_reason_pauses_when_asked() {
+    // Breakpoint, debugger statement: T0 top frame.
+    let mut s = running();
+    ok(&mut s, url_bp("file:///a.js", 3));
+    ok_event(
+        &mut s,
+        pause(
+            PauseReason::Breakpoint,
+            vec![frame(Tier::T0), frame(Tier::Jit)],
+            vec![bid(1)],
+        ),
+    );
+    assert_eq!(s.state(), State::Paused);
+    assert_eq!(s.pause().unwrap().hit, vec![bid(1)]);
+    // Step: after a Step request.
+    ok(&mut s, Request::Step(StepKind::Into));
+    ok_event(
+        &mut s,
+        pause(PauseReason::Step, vec![frame(Tier::T0)], vec![]),
+    );
+    // PauseRequest and Exception may stop in any tier (S6).
+    ok(&mut s, Request::Resume);
+    ok(&mut s, Request::Pause);
+    ok_event(
+        &mut s,
+        pause(PauseReason::PauseRequest, vec![frame(Tier::Aot)], vec![]),
+    );
+    ok(&mut s, Request::Resume);
+    ok(
+        &mut s,
+        Request::PauseOnExceptions(ExceptionPauses::Uncaught),
+    );
+    ok_event(
+        &mut s,
+        pause(PauseReason::Exception, vec![frame(Tier::Jit)], vec![]),
+    );
+    // BreakOnStart: after RunIfWaiting with the debugger on, in any tier.
+    let mut s = Session::new(Start::Waiting);
+    ok(&mut s, Request::Attach);
+    ok(&mut s, Request::Enable(Domain::Debugger));
+    ok_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(1),
+            url: "file:///a.js".into(),
+        },
+    );
+    refuse_event(
+        &mut s,
+        pause(PauseReason::BreakOnStart, vec![frame(Tier::T0)], vec![]),
+        Refusal::NotStarted,
+    );
+    ok(&mut s, Request::RunIfWaiting);
+    ok_event(
+        &mut s,
+        pause(PauseReason::BreakOnStart, vec![frame(Tier::Jit)], vec![]),
+    );
+}
+
+#[test]
+fn e2_a_pause_drops_the_pending_step_and_pause_requests() {
+    let mut s = paused(Tier::T0);
+    ok(&mut s, Request::Step(StepKind::Over));
+    ok(&mut s, Request::Pause);
+    ok_event(
+        &mut s,
+        pause(
+            PauseReason::DebuggerStatement,
+            vec![frame(Tier::T0)],
+            vec![],
+        ),
+    );
+    ok(&mut s, Request::Resume);
+    refuse_event(
+        &mut s,
+        pause(PauseReason::Step, vec![frame(Tier::T0)], vec![]),
+        Refusal::Unrequested(PauseReason::Step),
+    );
+    refuse_event(
+        &mut s,
+        pause(PauseReason::PauseRequest, vec![frame(Tier::T0)], vec![]),
+        Refusal::Unrequested(PauseReason::PauseRequest),
+    );
+}
+
+#[test]
+fn e2_refusals() {
+    let ds = |frames| pause(PauseReason::DebuggerStatement, frames, vec![]);
+    let mut s = Session::new(Start::Running);
+    ok(&mut s, Request::Attach);
+    refuse_event(
+        &mut s,
+        ds(vec![frame(Tier::T0)]),
+        Refusal::DebuggerNotEnabled,
+    );
+    let mut s = paused(Tier::T0);
+    refuse_event(&mut s, ds(vec![frame(Tier::T0)]), Refusal::AlreadyPaused);
+    let mut s = running();
+    refuse_event(&mut s, ds(vec![]), Refusal::NoFrames);
+    let mut other = frame(Tier::T0);
+    other.script = sid(9);
+    refuse_event(
+        &mut s,
+        ds(vec![frame(Tier::T0), other]),
+        Refusal::UnknownScript(sid(9)),
+    );
+    for reason in [
+        PauseReason::BreakOnStart,
+        PauseReason::Step,
+        PauseReason::PauseRequest,
+        PauseReason::Exception,
+    ] {
+        refuse_event(
+            &mut s,
+            pause(reason, vec![frame(Tier::T0)], vec![]),
+            Refusal::Unrequested(reason),
+        );
+    }
+    ok(&mut s, url_bp("file:///a.js", 3));
+    ok(&mut s, url_bp("file:///b.js", 3));
+    refuse_event(
+        &mut s,
+        pause(PauseReason::Breakpoint, vec![frame(Tier::T0)], vec![]),
+        Refusal::HitMismatch,
+    );
+    refuse_event(
+        &mut s,
+        ds(vec![frame(Tier::T0)]).with_hit(bid(1)),
+        Refusal::HitMismatch,
+    );
+    refuse_event(
+        &mut s,
+        pause(PauseReason::Breakpoint, vec![frame(Tier::T0)], vec![bid(7)]),
+        Refusal::UnknownBreakpoint(bid(7)),
+    );
+    // Breakpoint 2 is armed in script 2, the top frame is in script 1.
+    refuse_event(
+        &mut s,
+        pause(PauseReason::Breakpoint, vec![frame(Tier::T0)], vec![bid(2)]),
+        Refusal::UnknownBreakpoint(bid(2)),
+    );
+    for tier in [Tier::Jit, Tier::Aot] {
+        refuse_event(
+            &mut s,
+            pause(PauseReason::Breakpoint, vec![frame(tier)], vec![bid(1)]),
+            Refusal::TopFrameNotT0(tier),
+        );
+        refuse_event(&mut s, ds(vec![frame(tier)]), Refusal::TopFrameNotT0(tier));
+        ok(&mut s, Request::Pause);
+        ok_event(
+            &mut s,
+            pause(PauseReason::PauseRequest, vec![frame(Tier::T0)], vec![]),
+        );
+        ok(&mut s, Request::Step(StepKind::Into));
+        refuse_event(
+            &mut s,
+            pause(PauseReason::Step, vec![frame(tier)], vec![]),
+            Refusal::TopFrameNotT0(tier),
+        );
+        ok_event(&mut s, ds(vec![frame(Tier::T0)]));
+        ok(&mut s, Request::Resume);
+    }
+}
+
+trait WithHit {
+    fn with_hit(self, id: BreakpointId) -> Event;
+}
+
+impl WithHit for Event {
+    fn with_hit(self, id: BreakpointId) -> Event {
+        match self {
+            Event::Paused(mut p) => {
+                p.hit.push(id);
+                Event::Paused(p)
+            }
+            e => e,
+        }
+    }
+}
+
+/// The steps of tools/cdp/scripts/session.json in model terms: what W9 and C2-b will run.
+#[test]
+fn the_exit_5_session_in_model_terms() {
+    let mut s = Session::new(Start::Waiting);
+    assert_eq!(
+        effects(&mut s, Request::Attach),
+        vec![Effect::PopFuse(Fuse::InspectorSession)]
+    );
+    ok(&mut s, Request::Enable(Domain::Runtime));
+    ok(&mut s, Request::Enable(Domain::Debugger));
+    let o = ok(&mut s, url_bp("file:///session.js", 8));
+    assert_eq!((o.reply, o.effects), (Reply::Breakpoint(bid(1)), vec![]));
+    assert_eq!(
+        effects(&mut s, Request::RunIfWaiting),
+        vec![Effect::Start {
+            break_on_start: true
+        }]
+    );
+    assert_eq!(
+        ok_event(
+            &mut s,
+            Event::ScriptParsed {
+                id: sid(1),
+                url: "file:///session.js".into()
+            }
+        )
+        .effects,
+        vec![Effect::Arm {
+            id: bid(1),
+            script: sid(1),
+            at: at(8, 0),
+            condition: None
+        }]
+    );
+    ok_event(
+        &mut s,
+        pause(PauseReason::BreakOnStart, vec![frame(Tier::T0)], vec![]),
+    );
+    assert_eq!(s.pause().unwrap().reason.cdp(), "Break on start");
+    ok(&mut s, Request::Resume);
+    ok_event(
+        &mut s,
+        pause(
+            PauseReason::Breakpoint,
+            vec![frame(Tier::T0), frame(Tier::T0)],
+            vec![bid(1)],
+        ),
+    );
+    assert_eq!(s.pause().unwrap().reason.cdp(), "other");
+    let kinds: Vec<&str> = s.pause().unwrap().frames[0]
+        .scopes
+        .iter()
+        .map(|sc| sc.kind.cdp())
+        .collect();
+    assert_eq!(kinds, ["local", "closure", "script", "global"]);
+    ok(&mut s, Request::ReadScope { frame: 0, scope: 0 });
+    for k in [
+        StepKind::Into,
+        StepKind::Over,
+        StepKind::Out,
+        StepKind::Over,
+    ] {
+        ok(&mut s, Request::Step(k));
+        ok_event(
+            &mut s,
+            pause(PauseReason::Step, vec![frame(Tier::T0)], vec![]),
+        );
+        assert_eq!(s.pause().unwrap().reason.cdp(), "step");
+    }
+    ok(&mut s, Request::EvaluateOnFrame { frame: 0 });
+    ok(&mut s, Request::Evaluate);
+    assert_eq!(effects(&mut s, Request::Resume), vec![Effect::Resume]);
+    assert_eq!(
+        effects(&mut s, Request::Detach),
+        vec![Effect::Disarm {
+            id: bid(1),
+            script: sid(1)
+        }]
+    );
+}
+
+#[test]
+fn cdp_names_and_errors() {
+    let reasons = [
+        (PauseReason::BreakOnStart, "Break on start"),
+        (PauseReason::Breakpoint, "other"),
+        (PauseReason::DebuggerStatement, "other"),
+        (PauseReason::PauseRequest, "other"),
+        (PauseReason::Step, "step"),
+        (PauseReason::Exception, "exception"),
+    ];
+    for (r, name) in reasons {
+        assert_eq!(r.cdp(), name);
+    }
+    let scopes = [
+        (ScopeKind::Local, "local", false),
+        (ScopeKind::Block, "block", false),
+        (ScopeKind::Catch, "catch", false),
+        (ScopeKind::Closure, "closure", false),
+        (ScopeKind::With, "with", true),
+        (ScopeKind::Eval, "eval", false),
+        (ScopeKind::Script, "script", false),
+        (ScopeKind::Module, "module", false),
+        (ScopeKind::Global, "global", true),
+    ];
+    for (k, name, object) in scopes {
+        assert_eq!((k.cdp(), k.is_object()), (name, object));
+    }
+    // The V8 agent texts (decision S10), as node 24.22.1 sends them.
+    assert_eq!(
+        Refusal::DebuggerNotEnabled.cdp_error(),
+        (-32000, "Debugger agent is not enabled")
+    );
+    assert_eq!(
+        Refusal::NotPaused.cdp_error(),
+        (-32000, "Can only perform operation while paused.")
+    );
+    assert_eq!(
+        Refusal::DuplicateBreakpoint.cdp_error(),
+        (-32000, "Breakpoint at specified location already exists.")
+    );
+    assert_eq!(
+        Refusal::UnknownScript(sid(1)).cdp_error(),
+        (-32000, "Could not resolve breakpoint")
+    );
+    assert_eq!(
+        Refusal::UnknownScope(1).cdp_error(),
+        (-32000, "Could not find scope with given number")
+    );
+    assert_eq!(
+        Refusal::UnknownVariable.cdp_error(),
+        (-32603, "Internal error")
+    );
+    // The H24 refusal is a protocol error (-32000), the code the R18 script's variant expects.
+    assert_eq!(Refusal::FrameNotT0(Tier::Jit).cdp_error().0, -32000);
+    assert_eq!(Refusal::HitMismatch.cdp_error().0, -32603);
+}
+
+/// The fuse indices and names equal the H31 static list of ep9_vm (append-only).
+#[test]
+fn fuse_indices_match_the_ep9_vm_static_list() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ep9_vm/src/fuse.rs");
+    let text = std::fs::read_to_string(&path).expect("read crates/ep9_vm/src/fuse.rs");
+    let start = text
+        .find("pub(crate) const STATIC: [&str; ")
+        .expect("the STATIC list");
+    let body = &text[start..];
+    let body = &body[body.find("= [").expect("list start") + 3..body.find("];").expect("list end")];
+    let names: Vec<&str> = body
+        .split(',')
+        .map(|n| n.trim().trim_matches('"'))
+        .filter(|n| !n.is_empty())
+        .collect();
+    for f in [Fuse::InspectorSession, Fuse::DebuggerBindingWrite] {
+        assert_eq!(
+            names.get(f.static_index()).copied(),
+            Some(f.name()),
+            "{f:?} in {}",
+            path.display()
+        );
+    }
+}
