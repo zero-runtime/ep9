@@ -7,7 +7,7 @@
 //!   size >  8 KiB:  alloc_slow --> LOS: own chunk run, commit to the OS page after the cell
 //! alloc_slow: GC-stress count / budget --> collect(); then
 //!   small (<= 256 B):  next hole: current page -> recyclable pages -> lazy sweep -> fresh page
-//!   medium (> 256 B):  current hole if it fits, else the overflow TLAB (fresh pages only)
+//!   medium (> 256 B):  current hole, else overflow TLAB: fresh page (GC-stress: free run first)
 //! alloc_shape(kind, size)  (Space::Shape kinds only; never inline)
 //!   GC-stress count / budget --> collect(); then the shape hole if it fits, else the next
 //!   hole that fits: current shape page -> recyclable shape pages -> lazy sweep of shape
@@ -1566,16 +1566,31 @@ impl Inner {
         if size > MAX_LINE_CELL {
             if self.ov_cursor == 0 || self.ov_cursor + size > self.ov_end {
                 self.unmark_tail(self.ov_cursor, self.ov_end);
-                let idx = self.fresh_page()?;
-                let page = self.mem.page(idx);
-                // The whole page is the overflow TLAB: every line counts as used, as a run
-                // that `next_free_run` hands out does (the S1 sweep may keep line marks).
-                // SAFETY: the line-mark array lies in the fresh page's committed metadata.
-                unsafe { page.line_marks().write_bytes(1, LINES_PER_PAGE) };
-                let base = page.addr();
-                self.ov_cursor = base + FIRST_CELL_OFFSET;
-                self.ov_end = base + PAGE_SIZE;
-                self.note_allocated(PAGE_CELL_BYTES);
+                // GC-stress retires the overflow TLAB at every collection. With a fresh page
+                // for each medium cell, each old medium cell kept a page of its own, and each
+                // stress GC walks every page (V1, the checked sweep): GCZIP. So under GC-stress
+                // the overflow TLAB is a free-line run of a swept page first.
+                let run = if self.s.gc_stress > 0 {
+                    self.stress_medium_run(size)
+                } else {
+                    None
+                };
+                if let Some((start, end)) = run {
+                    self.ov_cursor = start;
+                    self.ov_end = end;
+                    self.note_allocated(end - start);
+                } else {
+                    let idx = self.fresh_page()?;
+                    let page = self.mem.page(idx);
+                    // The whole page is the overflow TLAB: every line counts as used, as a run
+                    // that `next_free_run` hands out does (the S1 sweep may keep line marks).
+                    // SAFETY: the line-mark array lies in the fresh page's committed metadata.
+                    unsafe { page.line_marks().write_bytes(1, LINES_PER_PAGE) };
+                    let base = page.addr();
+                    self.ov_cursor = base + FIRST_CELL_OFFSET;
+                    self.ov_end = base + PAGE_SIZE;
+                    self.note_allocated(PAGE_CELL_BYTES);
+                }
             }
             let a = self.ov_cursor;
             self.ov_cursor += size;
@@ -1621,6 +1636,39 @@ impl Inner {
         let idx = self.mem.alloc_small_page()?;
         self.mem.page(idx).init(idx as u32);
         Some(idx)
+    }
+
+    /// GC-stress only (`alloc_in`, GCZIP): a run of free lines of at least `size` bytes for
+    /// the overflow TLAB, in a recyclable page (a page that a sweep left with free lines; the
+    /// newest first, as `next_hole` takes them), marked used as [`next_free_run`] marks a run
+    /// it hands out. `None` if no recyclable page has such a run. With `verify_after_gc` (the
+    /// CLI, the test262 runner and REPRL turn it on with GC-stress) the verify sweeps every
+    /// page after each GC, so the list holds every page with free lines; without it the pages
+    /// wait for the lazy sweep and a medium cell may still take a fresh page. The main TLAB's
+    /// current page is not in the list, and the lines of its run are marked used, so the two
+    /// runs never overlap.
+    fn stress_medium_run(&mut self, size: usize) -> Option<(usize, usize)> {
+        let lines = size.div_ceil(LINE_SIZE);
+        for i in (0..self.recyclable.len()).rev() {
+            let page = self.mem.page(self.recyclable[i]);
+            let mut l = FIRST_LINE;
+            while l < LINES_PER_PAGE {
+                while l < LINES_PER_PAGE && page.line_used(l) {
+                    l += 1;
+                }
+                let start = l;
+                while l < LINES_PER_PAGE && !page.line_used(l) {
+                    l += 1;
+                }
+                if l - start >= lines {
+                    // SAFETY: lines start..l lie inside the line-mark array of this committed
+                    // page.
+                    unsafe { page.line_marks().add(start).write_bytes(1, l - start) };
+                    return Some((page.addr() + start * LINE_SIZE, page.addr() + l * LINE_SIZE));
+                }
+            }
+        }
+        None
     }
 
     /// The next free-line run for the main TLAB.
