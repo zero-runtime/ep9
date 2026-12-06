@@ -22,7 +22,7 @@
 //! | Key | Why |
 //! |---|---|
 //! | [`always_primitive`]: a literal (not a regular expression), a template, a unary, update or binary operator, an arithmetic compound assignment, and `,` `?:` `&&` `||` `??` `=` of such parts | the value of the operator is a primitive |
-//! | a `var`, `let` or `const` in a register that this function sets only to such values | a register local has no closure, no eval and no `with` that could write it ([`BindingLocation::Register`]) |
+//! | a `var`, `let` or `const` in a register that this function sets only to such values, and that does not start with a value: not a body `var` that starts with its parameter's value (split scope, `Binding::init_from`), not `var arguments` (the arguments object) | a register local has no closure, no eval and no `with` that could write it ([`BindingLocation::Register`]) |
 //!
 //! The second form needs a scan of the function: every write of the name ([`ObjectNames`]). It
 //! runs once per function, at the first target that needs it. The scan works on names, not on
@@ -166,6 +166,11 @@ impl<'a> FnGen<'a, '_> {
                 b.kind,
                 BindingKind::Var | BindingKind::Let | BindingKind::Const
             )
+            // FunctionDeclarationInstantiation sets these, not a write in the AST: a body `var`
+            // of a split scope starts with its parameter's value (or the arguments object), and
+            // `var arguments` of a simple parameter list is the arguments object.
+            || b.init_from.is_some()
+            || self.info.arguments == Some(binding)
         {
             return true;
         }

@@ -3384,6 +3384,13 @@ fn keyed_read_write_targets_convert_an_object_key_once() {
         ("function f(o) { var k = 1; o[k] += 1; return () => k; }", 1),
         ("function f(o) { o[{}] += 1; }", 1),
         ("function f(o, k) { o.x += 1; o[k.x]++; }", 1),
+        // A body `var` starts with its parameter's value or with the arguments object.
+        ("function f(o, k = 0) { var k; o[k] += 1; }", 1),
+        (
+            "function f(o, q = 0) { var arguments; o[arguments] += 1; }",
+            1,
+        ),
+        ("function f(o) { var arguments; o[arguments] += 1; }", 1),
     ] {
         let unit = compile_case(Sloppy, src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
         let ops = op_names(&unit, 1);

@@ -24,7 +24,9 @@ fn lines(v: &[&str]) -> Result<Vec<String>, String> {
 /// A compound, logical or update assignment to `o[k]` calls the key's `toString` once
 /// (§6.2.5.5 GetValue step 3.c, then §6.2.5.6 PutValue with the same key). A null base throws
 /// the TypeError first, with no conversion (GetValue step 3.a). A Symbol from
-/// `@@toPrimitive` is the key. Smi keys of a register local keep working.
+/// `@@toPrimitive` is the key. A body `var` that starts with its parameter's value (split
+/// scope) and `var arguments` (the arguments object) convert once too. Smi keys of a register
+/// local keep working.
 #[test]
 fn keyed_targets_convert_the_key_once() {
     assert_eq!(
@@ -49,6 +51,15 @@ fn keyed_targets_convert_the_key_once() {
             log = []; print('param', f(o, key('a')), log.length);
             function g(p) { var k = 'a'; k = key('a'); p[k] *= 3; return log.length; }
             log = []; print('local', g(o), o.a);
+            function h(p, k = 0) { var k; p[k] += 1; return log.length; }
+            log = []; print('split', h(o, key('a')), o.a);
+            function h2(p) {
+              var arguments;
+              arguments.toString = function () { log.push('K'); return 'a'; };
+              p[arguments] += 1;
+              return log.length;
+            }
+            log = []; print('arguments', h2(o), o.a);
             log = [];
             try { null[key('a')] += 1; } catch (e) { print('null', e.constructor.name, log.length); }
             var s = Symbol('s'); o[s] = 1;
@@ -69,6 +80,8 @@ fn keyed_targets_convert_the_key_once() {
             "&&= 1 7",
             "param 6 1",
             "local 1 18",
+            "split 1 19",
+            "arguments 1 20",
             "null TypeError 0",
             "symbol P 2",
             "array 11,12",
