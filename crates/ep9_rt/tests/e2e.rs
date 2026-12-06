@@ -26,8 +26,9 @@
 //! A `.out` file is written by the node rule and proven on the VM; a mismatch prints node's
 //! stdout. T1.6: every program of `crates/ep9_cli/tests/e2e` runs through `ep9rt --script` (a
 //! classic script, the form of the ep9 CLI and of its node driver) and must give its `.out`,
-//! exit status and stderr directives (ep9rt adds the timer globals, the keep table and the lazy
-//! globals `process` and `console` to the ep9 CLI's globals, and nothing else).
+//! exit status and stderr directives (ep9rt adds the timer globals, the keep table, the lazy
+//! globals `process` and `console` and the lazy web globals of map M4 W6, such as `EventTarget`
+//! (`node/event_target.rs`), to the ep9 CLI's globals, and nothing else).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
