@@ -19,7 +19,7 @@
 //! | `node:module` | Rust (`module.rs`) | first use |
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
 //! | `node:timers` | the timer globals (`globals.rs`) | the bootstrap: the 6 functions exist then |
-//! | `node:vm` | Rust (`vm.rs`: realms, compile, run) + `lib/vm.js` (the API, node's checks, the sandbox sync) | first use |
+//! | `node:vm` | Rust (`vm.rs`: realms, compile, run) + `lib/vm.js` (the API, node's checks, the sandbox sync; the checks are a port of node's, MIT: `THIRD-PARTY-LICENSE`) | first use |
 //!
 //! Rule 2 of design section 8 (made at first use) holds for all but `node:timers`, whose object
 //! holds the 6 timer functions that the bootstrap makes anyway. Every other id of the built-in

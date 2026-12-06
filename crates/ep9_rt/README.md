@@ -112,7 +112,9 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 - A context is a realm of the isolate (`Cx::create_realm`, `Cx::with_realm`; the public API).
   `src/node/vm.rs` makes the realm (with V8's `console`, whose methods do nothing), compiles
   and runs; `src/node/lib/vm.js` holds `Script`, `createContext`, `isContext`, the `runIn*`
-  functions, `compileFunction`, `constants` and node's argument checks and error codes.
+  functions, `compileFunction`, `constants` and node's argument checks and error codes (the
+  checks and error texts are a port of node's `lib/vm.js`, `lib/internal/errors.js` and
+  `lib/internal/validators.js`, MIT: `THIRD-PARTY-LICENSE`).
 - The sandbox object is not the global object of the context. The global reads and writes it
   through accessors (one per own key of the sandbox, made on each entry) and through a Proxy as
   its prototype (any other name). A `var` or `function` of the context is copied to the

@@ -1,6 +1,40 @@
-// The node:vm module of ep9_rt (map M4 W8; lane L5 design section 8, "later: vm"). Written
-// for ep9; not a copy of node's code. The argument checks and their error texts follow the
-// output of node 24 (the e2e reference node).
+// Copyright Joyent, Inc. and other Node contributors.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a
+// copy of this software and associated documentation files (the
+// "Software"), to deal in the Software without restriction, including
+// without limitation the rights to use, copy, modify, merge, publish,
+// distribute, sublicense, and/or sell copies of the Software, and to permit
+// persons to whom the Software is furnished to do so, subject to the
+// following conditions:
+//
+// The above copyright notice and this permission notice shall be included
+// in all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+// NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+// OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+// USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+// Ported for ep9 from Node.js lib/vm.js (the option checks of Script, createContext,
+// compileFunction and the runIn* functions, in node's order; getContextOptions as
+// contextArgs), lib/internal/errors.js (the ERR_INVALID_ARG_TYPE builder with kTypes and
+// formatList as list, the ERR_OUT_OF_RANGE and ERR_INVALID_ARG_VALUE builders,
+// addNumericalSeparator as grouped, determineSpecificType as describe) and
+// lib/internal/validators.js (validateObject, validateInt32, validateUint32, validateOneOf
+// and the other checks). MIT (THIRD-PARTY-LICENSE, "Node.js"). Checked against the sources in
+// the node v24.22.2 binary; `describe` has the form of v24.11.1 and older (`'name' in
+// value.constructor`). The e2e reference node is v24.22.1. The port has no recorded source
+// commit.
+// ep9 changes: no primordials and no internal modules (plain built-ins, local error objects
+// with node's codes and texts); a context is a realm, joined to its sandbox by the sync below
+// in place of V8's interceptors; the file is one function expression. The sandbox sync, the
+// arrow lines and the compileFunction wrapper are ep9's own code.
+//
+// The node:vm module of ep9_rt (map M4 W8; lane L5 design section 8, "later: vm").
 //
 // The completion value is a function (n) -> the exports; node/vm.rs calls it once, at the first
 // use of node:vm. n holds the host functions of node/vm.rs: makeContext, compile, run,
