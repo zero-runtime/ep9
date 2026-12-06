@@ -1,6 +1,7 @@
 //! `$262.detachArrayBuffer` and `$262.agent` of `ep9-test262 exec` (INTERPRETING.md
 //! "Host-Defined Functions"; TypedArray TA-2 TA-HARNESS, design
-//! `docs/plan/notes/typedarray-design.md` §5.6 and §8.2).
+//! `docs/plan/notes/typedarray-design.md` §5.6 and §8.2), and `$262.AbstractModuleSource`
+//! (MOD-P1: `%AbstractModuleSource%` of the realm, which no global property names).
 //!
 //! ```text
 //! worker run thread: the main agent ([[CanBlock]] by its flag) agent thread i ([[CanBlock]] true)
@@ -44,7 +45,8 @@ use std::time::{Duration, Instant};
 
 use ep9_frontend::{SourceOpts, Strictness};
 use ep9_vm::{
-    Args, Cx, ErrorKind, ExecOptions, HostFn, Isolate, JsResult, Local, TerminateHandle, Throw,
+    Args, Cx, ErrorKind, ExecOptions, HostFn, IntrinsicId, Isolate, JsResult, Local,
+    TerminateHandle, Throw,
 };
 
 use crate::exec::{self, Run, RunCtx};
@@ -78,10 +80,10 @@ pub(crate) const HOST_COUNT: usize = 4 + AGENT_FUNCTIONS.len();
 /// The host function list of a test isolate (`exec::HOST_FUNCTIONS`).
 pub(crate) type HostList = [(&'static str, u32, HostFn); HOST_COUNT];
 
-/// The global names of the `$262.detachArrayBuffer` and `$262.agent` functions. Every isolate
-/// of a run (the main agent and each agent) gets all of them; a hook of the other side throws
-/// a TypeError.
-const AGENT_FUNCTIONS: [(&str, u32, HostFn); 9] = [
+/// The global names of the `$262.detachArrayBuffer`, `$262.agent` and
+/// `$262.AbstractModuleSource` functions. Every isolate of a run (the main agent and each
+/// agent) gets all of them; a hook of the other side throws a TypeError.
+const AGENT_FUNCTIONS: [(&str, u32, HostFn); 10] = [
     ("__ep9_detach_array_buffer", 1, detach_array_buffer),
     ("__ep9_agent_start", 1, start),
     ("__ep9_agent_broadcast", 2, broadcast),
@@ -91,6 +93,7 @@ const AGENT_FUNCTIONS: [(&str, u32, HostFn); 9] = [
     ("__ep9_agent_receive_broadcast", 1, receive_broadcast),
     ("__ep9_agent_report", 1, report),
     ("__ep9_agent_leaving", 0, leaving),
+    ("__ep9_abstract_module_source", 0, abstract_module_source),
 ];
 
 /// `base` (the 4 host functions of `exec`), then [`AGENT_FUNCTIONS`].
@@ -110,6 +113,7 @@ pub(crate) const fn host_functions(base: [(&'static str, u32, HostFn); 4]) -> Ho
 
 /// The `$262` additions of the main agent, after `exec::PRELUDE`.
 const MAIN_TAIL: &str = "$262.detachArrayBuffer = __ep9_detach_array_buffer;\n\
+    $262.AbstractModuleSource = __ep9_abstract_module_source();\n\
     $262.agent = { start: __ep9_agent_start, broadcast: __ep9_agent_broadcast, \
     getReport: __ep9_agent_get_report, sleep: __ep9_agent_sleep, \
     monotonicNow: __ep9_agent_monotonic_now };\n";
@@ -117,6 +121,7 @@ const MAIN_TAIL: &str = "$262.detachArrayBuffer = __ep9_detach_array_buffer;\n\
 /// The `$262` additions of an agent, after `exec::PRELUDE` (INTERPRETING.md: the agent's
 /// `$262.agent` has `receiveBroadcast`, `report`, `sleep`, `leaving` and `monotonicNow`).
 const AGENT_TAIL: &str = "$262.detachArrayBuffer = __ep9_detach_array_buffer;\n\
+    $262.AbstractModuleSource = __ep9_abstract_module_source();\n\
     $262.agent = { receiveBroadcast: __ep9_agent_receive_broadcast, \
     report: __ep9_agent_report, sleep: __ep9_agent_sleep, leaving: __ep9_agent_leaving, \
     monotonicNow: __ep9_agent_monotonic_now };\n";
@@ -672,6 +677,19 @@ fn detach_array_buffer<'s>(
 ) -> JsResult<Local<'s>> {
     cx.detach_array_buffer(args.get(0), Local::undefined())?;
     Ok(Local::undefined())
+}
+
+/// The value of `$262.AbstractModuleSource` (INTERPRETING.md: the `%AbstractModuleSource%`
+/// constructor, which does not appear as a property of the global object): the intrinsic of
+/// the function's realm (`Cx::intrinsic`; the prelude of each realm calls its own copy, so a
+/// `$262.createRealm()` realm gets its own constructor).
+fn abstract_module_source<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(cx.intrinsic(IntrinsicId::AbstractModuleSource).into())
 }
 
 /// `$262.agent.start(source)` (main agent): a new agent (a new isolate on its own thread)
@@ -1349,6 +1367,33 @@ try {
         ];
         for (run, end, want) in cases {
             assert_eq!(name(&merge(run, &end)), want);
+        }
+    }
+
+    /// `$262.AbstractModuleSource` (MOD-P1) is the `%AbstractModuleSource%` of the prelude's
+    /// realm: a function that no global property names, and a `$262.createRealm()` realm has
+    /// its own, with that realm's `Function.prototype`. Plain and under GC stress 1.
+    #[test]
+    fn abstract_module_source_is_the_realms_intrinsic() {
+        for gc_stress in [0, 1] {
+            let mut iso = isolate(gc_stress);
+            let r = iso.with_cx(|cx| {
+                cx.evaluate_script(prelude(), "harness/$262 prelude")?;
+                let v = cx.evaluate_script(
+                    "var A = $262.AbstractModuleSource, r = $262.createRealm();\n\
+                     var B = r.AbstractModuleSource;\n\
+                     [typeof A, A.name, 'AbstractModuleSource' in globalThis, A === B,\n\
+                      Object.getPrototypeOf(A) === Function.prototype,\n\
+                      Object.getPrototypeOf(B) === r.global.Function.prototype].join()",
+                    "test",
+                )?;
+                cx.to_rust_string(v)
+            });
+            assert_eq!(
+                r.map_err(|e| e.to_string()),
+                Ok("function,AbstractModuleSource,false,false,true,true".to_string()),
+                "gc_stress {gc_stress}"
+            );
         }
     }
 }

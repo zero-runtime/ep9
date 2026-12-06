@@ -51,7 +51,7 @@ pub(crate) const RUN_STACK_BYTES: usize = 64 << 20;
 /// `evalScript` (M2-P4, through `Cx::evaluate_script`) and `createRealm` (M3-P1, through
 /// `Cx::create_realm`; each realm runs its agent's prelude over its own host functions, so its
 /// `evalScript` evaluates in that realm). An isolate runs [`agent::prelude`]: this text, then
-/// `detachArrayBuffer` and `agent` (TypedArray TA-2 TA-HARNESS; the [`agent`] module).
+/// `detachArrayBuffer`, `agent` (TA-2 TA-HARNESS) and `AbstractModuleSource` ([`agent`]).
 pub(crate) const PRELUDE: &str = "var $262 = { global: globalThis, gc: __ep9_gc, \
                        evalScript: __ep9_eval_script, createRealm: __ep9_create_realm };\n";
 
