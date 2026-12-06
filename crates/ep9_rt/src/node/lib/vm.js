@@ -54,11 +54,11 @@
 // Gaps against node, which uses V8 interceptors (G: no local node source): a built-in global
 // that the context writes (`Array = 1`) stays on G and does not go to S; a function of the
 // context that runs outside vm sees its var and function names as of the last exit;
-// Object.getPrototypeOf(globalThis) in a context is P. Not built: `timeout` and
-// `breakOnSigint` (checked, then not used), `microtaskMode` (one job queue per isolate),
-// `codeGeneration` (one compile-strings hook per isolate), `importModuleDynamically` (import()
-// in vm code uses the ep9_rt loader), cached data (`createCachedData` gives an empty
-// Uint8Array; given cachedData is rejected), `measureMemory`, the vm.Module classes.
+// Object.getPrototypeOf(globalThis) in a context is P. Checked, then not used: `timeout`,
+// `breakOnSigint`, `microtaskMode` (one job queue per isolate), `codeGeneration` (one
+// compile-strings hook per isolate), `importModuleDynamically` (import() in vm code uses the
+// ep9_rt loader). Not built: cached data (`createCachedData` gives an empty Uint8Array; given
+// cachedData is rejected), `measureMemory`, the vm.Module classes.
 (function (n) {
   'use strict';
 
@@ -263,6 +263,14 @@
   const DONT_CONTEXTIFY = Symbol('vm_context_no_contextify');
   const USE_MAIN_CONTEXT_DEFAULT_LOADER = Symbol('vm_dynamic_import_main_context_default');
 
+  // node's check of options.importModuleDynamically (getHostDefinedOptionId): undefined, a
+  // function or constants.USE_MAIN_CONTEXT_DEFAULT_LOADER. ep9 never calls the function:
+  // import() in vm code uses the ep9_rt loader.
+  function validateImport(v) {
+    if (v === undefined || v === USE_MAIN_CONTEXT_DEFAULT_LOADER) return;
+    if (typeof v !== 'function') throw invalidArgType('options.importModuleDynamically', 'Function', v);
+  }
+
   // The traps of P, the prototype of G: the sandbox's names first (with its prototype chain, as
   // node's interceptors read it), then the realm's Object.prototype.
   function scopeHandler(G, S, OP) {
@@ -296,7 +304,7 @@
   function createContext(contextObject = {}, options = {}) {
     if (contextObject !== DONT_CONTEXTIFY && isContext(contextObject)) return contextObject;
     validateObject(options, 'options');
-    const { name = `VM Context ${contextIndex++}`, origin, codeGeneration, microtaskMode } = options;
+    const { name = `VM Context ${contextIndex++}`, origin, codeGeneration, microtaskMode, importModuleDynamically } = options;
     validateString(name, 'options.name');
     if (origin !== undefined) validateString(origin, 'options.origin');
     if (codeGeneration !== undefined) {
@@ -306,6 +314,7 @@
       validateBoolean(wasm, 'options.codeGeneration.wasm');
     }
     validateOneOf(microtaskMode, 'options.microtaskMode', ['afterEvaluate', undefined]);
+    validateImport(importModuleDynamically);
     const G = n.makeContext();
     const base = new Set(ReflectOwnKeys(G));
     if (contextObject === DONT_CONTEXTIFY) {
@@ -541,6 +550,7 @@
       columnOffset = 0,
       cachedData,
       produceCachedData = false,
+      importModuleDynamically,
       [kParsingContext]: parsingContext,
     } = o;
     validateString(filename, 'options.filename');
@@ -548,6 +558,7 @@
     validateInt32(columnOffset, 'options.columnOffset');
     if (cachedData !== undefined) validateBuffer(cachedData, 'options.cachedData');
     validateBoolean(produceCachedData, 'options.produceCachedData');
+    validateImport(importModuleDynamically);
     const rec = parsingContext === undefined ? null : contexts.get(parsingContext);
     return { src: sourceOf(text, filename, lineOffset, columnOffset), rec: rec === undefined ? null : rec, cachedData, produceCachedData };
   }
@@ -707,6 +718,7 @@
       produceCachedData = false,
       parsingContext = undefined,
       contextExtensions = [],
+      importModuleDynamically,
     } = options;
     validateString(filename, 'options.filename');
     validateInt32(columnOffset, 'options.columnOffset');
@@ -722,6 +734,7 @@
     for (let i = 0; i < contextExtensions.length; i++) {
       validateObject(contextExtensions[i], `options.contextExtensions[${i}]`, kAllowNull);
     }
+    validateImport(importModuleDynamically);
     const names = params === undefined ? [] : params;
     for (const p of names) {
       if (p === '' || badParam.test(p)) throw new SyntaxErrorCtor(`Invalid parameter name: ${JSON.stringify(p)}`);

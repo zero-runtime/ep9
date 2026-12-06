@@ -45,6 +45,25 @@ show('cf options', () => vm.compileFunction('', [], 'x'));
 show('parsingContext', () => vm.compileFunction('', [], { parsingContext: {} }));
 show('contextExtensions', () => vm.compileFunction('', [], { contextExtensions: {} }));
 show('contextExtensions[0]', () => vm.compileFunction('', [], { contextExtensions: [1] }));
+// importModuleDynamically: undefined, a function or USE_MAIN_CONTEXT_DEFAULT_LOADER; node checks
+// it after the other options and before the parse.
+const loader = vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER;
+show('import Script', () => new vm.Script('1', { importModuleDynamically: 5 }));
+show('import null', () => new vm.Script('1', { importModuleDynamically: null }));
+show('import fn', () => new vm.Script('2', { importModuleDynamically() {} }).runInThisContext());
+show('import loader', () => new vm.Script('3', { importModuleDynamically: loader }).runInThisContext());
+show('import createContext', () => vm.createContext({}, { importModuleDynamically: 'x' }));
+show('import createContext loader', () => vm.isContext(vm.createContext({}, { importModuleDynamically: loader })));
+show('import DONT_CONTEXTIFY', () => vm.createContext(vm.constants.DONT_CONTEXTIFY, { importModuleDynamically: 5 }));
+show('import compileFunction', () => vm.compileFunction('', [], { importModuleDynamically: {} }));
+show('import compileFunction fn', () => typeof vm.compileFunction('', [], { importModuleDynamically: () => {} }));
+show('import runInThisContext', () => vm.runInThisContext('1', { importModuleDynamically: 5 }));
+show('import runInContext', () => vm.runInContext('1', vm.createContext(), { importModuleDynamically: 5 }));
+show('import runInNewContext', () => vm.runInNewContext('1', {}, { importModuleDynamically: 5 }));
+show('import after produceCachedData', () => new vm.Script('1', { produceCachedData: 1, importModuleDynamically: 5 }));
+show('import after microtaskMode', () => vm.createContext({}, { microtaskMode: 'x', importModuleDynamically: 5 }));
+show('import after contextExtensions', () => vm.compileFunction('', [], { contextExtensions: [1], importModuleDynamically: 5 }));
+show('import before parse', () => new vm.Script('(', { importModuleDynamically: 5 }));
 show('received fn', () => vm.runInContext('1', function named() {}));
 show('received str', () => vm.compileFunction('', [], { filename: ['a'] }));
 show('received long', () => new vm.Script('1', { lineOffset: 'abcdefghijklmnopqrstuvwxyz0123' }));

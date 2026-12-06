@@ -125,6 +125,8 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 - Gaps (G; node uses V8 interceptors): a written built-in global (`Array = 1`) stays in the
   context; a function of the context that runs outside vm sees its `var` names as of the last
   exit; `compileFunction` is a wrapper script (columns on the first line move; the body is
-  not parsed alone). Not built: `timeout`, `breakOnSigint`, `microtaskMode`,
-  `codeGeneration`, `importModuleDynamically` (checked, then not used), cached data,
-  `measureMemory`, the `vm.Module` classes.
+  not parsed alone).
+- Checked, then not used: `timeout`, `breakOnSigint`, `microtaskMode`, `codeGeneration`,
+  `importModuleDynamically` (undefined, a function or
+  `constants.USE_MAIN_CONTEXT_DEFAULT_LOADER`; `import()` in vm code uses the ep9_rt loader).
+  Not built: cached data, `measureMemory`, the `vm.Module` classes.

@@ -35,6 +35,22 @@ cf options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type
 parsingContext TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received an instance of Object
 contextExtensions TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received an instance of Object
 contextExtensions[0] TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received type number (1)
+import Script TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (5)
+import null TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received null
+import fn ok 2
+import loader ok 3
+import createContext TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type string ('x')
+import createContext loader ok true
+import DONT_CONTEXTIFY TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (5)
+import compileFunction TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received an instance of Object
+import compileFunction fn ok function
+import runInThisContext TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (5)
+import runInContext TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (5)
+import runInNewContext TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (5)
+import after produceCachedData TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (1)
+import after microtaskMode TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 'x'
+import after contextExtensions TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received type number (1)
+import before parse TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (5)
 received fn TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received function named
 received str TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received an instance of Array
 received long TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type string ('abcdefghijklmnopqrstuvwxy...')
