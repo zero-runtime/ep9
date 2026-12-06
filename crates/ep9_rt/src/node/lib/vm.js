@@ -651,7 +651,7 @@
     let body = code;
     if (prefix === '' && (lines > 0 || cols > 0) && body.startsWith('#!')) body = `//${body.slice(2)}`;
     const text = `${'\n'.repeat(lines)}${' '.repeat(cols)}${prefix}${body}${suffix}`;
-    return { code, filename, lineOffset, lines, cols: cols + prefix.length, text };
+    return { code, filename, lineOffset, columnOffset, lines, cols: cols + prefix.length, text };
   }
 
   const decorated = new WeakSet();
@@ -842,10 +842,12 @@
   }
 
   // Compiles a script for the realm `rec` (null: the main realm); a SyntaxError gets the arrow.
+  // node/vm.rs keeps the unit in the runtime's unit cache by (file name, offsets, text), so a
+  // repeated source is compiled at most twice (R32 rank 2).
   function compileScript(src, rec) {
     const out = [];
     try {
-      return n.compile(src.text, fileOf(src.filename), rec === null ? undefined : rec.global, out);
+      return n.compile(src.text, fileOf(src.filename), rec === null ? undefined : rec.global, out, src.lineOffset, src.columnOffset);
     } catch (e) {
       if (out.length === 3) decorate(e, src, out[0], out[1], out[2]);
       throw e;
@@ -1014,7 +1016,7 @@
     const out = [];
     let f;
     try {
-      f = n.evaluate(src.text, fileOf(filename), rec === null ? undefined : rec.global, out, names.join(','), code);
+      f = n.evaluate(src.text, fileOf(filename), rec === null ? undefined : rec.global, out, names.join(','), code, lineOffset, columnOffset);
     } catch (e) {
       if (out.length === 3) decorate(e, src, out[0], out[1], out[2]);
       throw e;

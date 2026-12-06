@@ -197,4 +197,16 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 - Each run of a vm script adds its unit to the VM's unit list, which only grows (route
   RT-UNIT-FREE, ep9_vm): a loop of `runInThisContext` or of one `Script` grows memory until
   the isolate drops.
+- The unit cache (`src/module/units.rs`, route RT-VM-UNIT-CACHE): the vm compiles (`Script`,
+  the `runIn*` functions, `compileFunction`), the load hook and the CommonJS loader keep their
+  units by the whole compile input: the kind, the file name, the line and column offsets and
+  the text. So a source that repeats (a module that each realm imports, a script run in each
+  new context, a file that `require` loads again after its `require.cache` entry is deleted)
+  compiles at most twice; a changed text compiles again. The import() policy and every realm value are
+  not in the key or the value: the cache holds Rust data only and pins no realm. A key's first
+  compile keeps only its hash (at most 4096, then the set is cleared), so a program that
+  compiles each source once keeps no unit; from the second compile on the unit is kept. Bounds:
+  1024 entries and 32 MiB (an estimate of the text and the unit's vectors); a unit above 8 MiB
+  is not kept; the entry used longest ago goes first. An error is not kept. A hit still copies
+  the unit, as the VM takes each unit by value (route VM-UNIT-SHARE, ep9_vm).
 - Not built: cached data, `measureMemory`, the `vm.Module` classes.

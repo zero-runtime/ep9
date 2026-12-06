@@ -9,7 +9,9 @@
 //!    else: module = { id, path, exports: {}, filename, loaded }; K.cjs[name] = module
 //!          .json  module.exports = JSON.parse(text)               (one BOM dropped)
 //!          else   f = run_script("(function (exports, require, module, __filename,
-//!                     __dirname) { " + source + "\n})", name)     (BOM dropped, #! ─► //)
+//!                     __dirname) { " + source + "\n})", name)     (BOM dropped, #! ─► //; the
+//!                                                                 unit cache keys the compile
+//!                                                                 by name and text, units.rs)
 //!                 f.call(exports, exports, require, module, name, dirname); loaded = true
 //!          a throw ─► delete K.cjs[name], then the throw goes on
 //!  K.req(id)          the same load for the facade module of `import` (mod.rs)
@@ -40,6 +42,7 @@ use ep9_bytecode::VerifiedUnit;
 use ep9_frontend::{CodegenError, Strictness};
 use ep9_vm::{Args, Cx, ErrorKind, JsObject, JsResult, Local, PropertyDescriptor, Throw};
 
+use super::units::{self, UnitKey, UnitKind};
 use super::{Format, ModuleId, ResolveError, builtin, detect};
 use crate::keep;
 use crate::state::{self, Shared};
@@ -73,6 +76,13 @@ pub(crate) fn wrap(source: &str) -> String {
 /// Compiles a CommonJS source: a sloppy script whose completion value is the wrapper function.
 pub(crate) fn compile(source: &str) -> Result<VerifiedUnit, CodegenError> {
     ep9_frontend::compile_script_with_completion(&wrap(source), Strictness::Sloppy)
+}
+
+/// [`compile`] through the unit cache of the runtime: a module that `require` runs again (its
+/// entry left `require.cache`) is compiled at most twice while its file has the same text.
+fn compile_cached(rt: &Shared, name: &str, source: &str) -> Result<VerifiedUnit, CodegenError> {
+    let key = UnitKey::file(UnitKind::CommonJs, name, source);
+    units::compile_cached(&rt.loader, &key, || compile(source))
 }
 
 /// The column in the source of a column of line 1 of the wrapper text.
@@ -274,7 +284,8 @@ fn run_body<'s>(
         Some(u) => u,
         None => {
             let source = read_source(cx, name, path)?;
-            match compile(&source) {
+            let rt = shared(cx)?;
+            match compile_cached(&rt, name, &source) {
                 Ok(u) => u,
                 Err(e) => return Err(throw_compile(cx, name, &e)),
             }
@@ -366,7 +377,7 @@ fn load<'s>(
     let mut unit = None;
     if format == Format::Detect {
         let source = read_source(cx, &name, &path)?;
-        match compile(&source) {
+        match compile_cached(rt, &name, &source) {
             Ok(u) => {
                 rt.loader.borrow_mut().set_format(id, Format::Cjs);
                 unit = Some(u);
