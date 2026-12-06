@@ -375,10 +375,8 @@ test/language/expressions/postfix-decrement/S11.3.2_A6_T3.js
 test/language/expressions/postfix-increment/S11.3.1_A6_T3.js
 test/language/expressions/prefix-decrement/S11.4.5_A6_T3.js
 test/language/expressions/prefix-increment/S11.4.4_A6_T3.js
-test/language/expressions/super/prop-expr-getsuperbase-before-topropertykey-getvalue.js
 test/language/expressions/super/prop-expr-getsuperbase-before-topropertykey-putvalue-compound-assign.js
 test/language/expressions/super/prop-expr-getsuperbase-before-topropertykey-putvalue-increment.js
-test/language/expressions/super/prop-expr-getsuperbase-before-topropertykey-putvalue.js
 test/language/expressions/tagged-template/tco-call.js
 test/language/expressions/tagged-template/tco-member.js
 test/language/expressions/tco-pos.js

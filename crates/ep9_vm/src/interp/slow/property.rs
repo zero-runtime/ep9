@@ -236,17 +236,27 @@ pub(crate) fn super_get_with_receiver(cx: &mut Cx, home: u64, key: u64, receiver
     property::get_with_receiver(cx, p, key, receiver)
 }
 
-/// `super[key] = v` (§13.3.7.1, then PutValue: `[[Set]]` on the prototype of the home object
-/// with `receiver`, §10.1.9.2). A failed assignment throws in strict code.
+/// `super[k]` with the key value `k` (§13.3.7.1, then GetValue): GetSuperBase, then
+/// ToPropertyKey of `k` (GetValue step 3.c), then `[[Get]]` on the base with `receiver`.
+pub(crate) fn super_get_keyed(cx: &mut Cx, home: u64, k: u64, receiver: u64) -> Res<u64> {
+    let p = super_base(cx, home, k, "reading")?;
+    let key = conv::to_property_key(cx, k)?;
+    property::get_with_receiver(cx, p, key, receiver)
+}
+
+/// `super[k] = v` and `super.x = v` with the key value `k` (§13.3.7.1, then PutValue):
+/// GetSuperBase, then ToPropertyKey of `k` (PutValue step 3.c), then `[[Set]]` on the base with
+/// `receiver` (§10.1.9.2). A failed assignment throws in strict code.
 pub(crate) fn super_set(
     cx: &mut Cx,
     home: u64,
-    key: u64,
+    k: u64,
     v: u64,
     receiver: u64,
     strict: bool,
 ) -> Res<()> {
-    let p = super_base(cx, home, key, "setting")?;
+    let p = super_base(cx, home, k, "setting")?;
+    let key = conv::to_property_key(cx, k)?;
     if property::set_with_receiver(cx, p, key, v, receiver)? || !strict {
         return Ok(());
     }
