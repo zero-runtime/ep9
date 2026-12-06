@@ -1210,7 +1210,8 @@ fn e2_a_step_or_start_hit_is_checked_like_a_breakpoint_hit() {
 // start leads a BreakOnStart, Breakpoint or DebuggerStatement pause (M: node 24.22.1 gives
 // "ambiguous", data.reasons [step or "Break on start", "other"] and no hit for a stepOver onto a
 // `debugger` statement, the start on a `debugger` statement and a Debugger.pause while a
-// stepOver runs; V8 OnDebugBreak adds the step reason, its exception path does not).
+// stepOver runs; V8 OnDebugBreak adds the step reason, its exception path does not and keeps the
+// step).
 #[test]
 fn e2_a_pending_step_or_start_leads_the_pause() {
     let step_other: &[&str] = &["step", "other"];
@@ -1247,7 +1248,9 @@ fn e2_a_pending_step_or_start_leads_the_pause() {
         pause(PauseReason::PauseRequest, vec![frame(Tier::Jit)], vec![]),
     );
     assert_eq!(cdp_of(&s), ("ambiguous", step_other));
-    // An exception while a step runs keeps its one reason.
+    // An exception while a step runs keeps its one reason, and the step stays pending: after
+    // Resume a `debugger` statement is "ambiguous" (M: node 24.22.1, a stepOver over a call that
+    // throws, then a `debugger` statement in the catch block).
     ok(&mut s, Request::PauseOnExceptions(ExceptionPauses::All));
     ok(&mut s, Request::Step(StepKind::Over));
     ok_event(
@@ -1255,7 +1258,17 @@ fn e2_a_pending_step_or_start_leads_the_pause() {
         pause(PauseReason::Exception, vec![frame(Tier::Jit)], vec![]),
     );
     assert_eq!(cdp_of(&s), ("exception", NO_REASONS));
-    // No step pending: a `debugger` statement is "other" again.
+    ok(&mut s, Request::Resume);
+    ok_event(
+        &mut s,
+        pause(
+            PauseReason::DebuggerStatement,
+            vec![frame(Tier::T0)],
+            vec![],
+        ),
+    );
+    assert_eq!(cdp_of(&s), ("ambiguous", step_other));
+    // That pause dropped the step: a `debugger` statement is "other" again.
     ok(&mut s, Request::Resume);
     ok_event(
         &mut s,
@@ -1288,6 +1301,78 @@ fn e2_a_pending_step_or_start_leads_the_pause() {
         ok_event(&mut s, pause(reason, vec![frame(Tier::T0)], hit));
         assert_eq!(cdp_of(&s), ("ambiguous", &["Break on start", "other"][..]));
     }
+}
+
+// E2, the pause rule: an exception pause keeps a pending step and the pending start (M: node
+// 24.22.1: a stepOver or a stepOut over a call that throws pauses with "exception" and no
+// data.reasons, and after Resume the step ends with a "step" pause; a caught throw in a preload
+// before the start pauses with "exception", and after Resume the start comes. V8 OnException does
+// not clear the step).
+#[test]
+fn e2_an_exception_pause_keeps_the_pending_step_and_start() {
+    for k in [StepKind::Over, StepKind::Out] {
+        let mut s = paused(Tier::T0);
+        ok(&mut s, Request::PauseOnExceptions(ExceptionPauses::All));
+        ok(&mut s, Request::Step(k));
+        ok_event(
+            &mut s,
+            pause(PauseReason::Exception, vec![frame(Tier::Jit)], vec![]),
+        );
+        assert_eq!(cdp_of(&s), ("exception", NO_REASONS));
+        ok(&mut s, Request::Resume);
+        ok_event(
+            &mut s,
+            pause(PauseReason::Step, vec![frame(Tier::T0)], vec![]),
+        );
+        assert_eq!(cdp_of(&s), ("step", NO_REASONS));
+        // The step pause ends the step.
+        ok(&mut s, Request::Resume);
+        refuse_event(
+            &mut s,
+            pause(PauseReason::Step, vec![frame(Tier::T0)], vec![]),
+            Refusal::Unrequested(PauseReason::Step),
+        );
+    }
+    // The start: a preload (script 1) throws before the main script (script 2) starts.
+    let mut s = Session::new(Start::Waiting);
+    ok(&mut s, Request::Attach);
+    ok(&mut s, Request::Enable(Domain::Debugger));
+    ok(&mut s, Request::PauseOnExceptions(ExceptionPauses::All));
+    ok(&mut s, Request::RunIfWaiting);
+    ok_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(1),
+            url: "file:///pre.js".into(),
+        },
+    );
+    ok_event(
+        &mut s,
+        pause(PauseReason::Exception, vec![frame(Tier::T0)], vec![]),
+    );
+    assert_eq!(cdp_of(&s), ("exception", NO_REASONS));
+    ok(&mut s, Request::Resume);
+    ok_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(2),
+            url: "file:///main.js".into(),
+        },
+    );
+    let mut main = frame(Tier::T0);
+    main.script = sid(2);
+    ok_event(
+        &mut s,
+        pause(PauseReason::BreakOnStart, vec![main.clone()], vec![]),
+    );
+    assert_eq!(cdp_of(&s), ("Break on start", NO_REASONS));
+    // The start pause ends the start.
+    ok(&mut s, Request::Resume);
+    refuse_event(
+        &mut s,
+        pause(PauseReason::BreakOnStart, vec![main], vec![]),
+        Refusal::Unrequested(PauseReason::BreakOnStart),
+    );
 }
 
 /// A frame of tools/cdp/fixtures/session.js (script 1) with node's scope chain (M: node 24.22.1

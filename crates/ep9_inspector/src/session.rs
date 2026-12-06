@@ -47,7 +47,7 @@
 //! | ID | Event | From | To | Effects | Refusals, checked in this order |
 //! |---|---|---|---|---|---|
 //! | E1 | `ScriptParsed` | any | same | `Arm` for each URL breakpoint with this URL | NotAttached, DebuggerNotEnabled, DuplicateScript |
-//! | E2 | `Paused` | Running | Paused; the pending step or start gives the pause its lead (the pause rule), then the pending pause, step and start are dropped | none | NotAttached, DebuggerNotEnabled, NotStarted (Waiting), AlreadyPaused, NoFrames, UnknownScript, Unrequested, HitMismatch, UnknownBreakpoint, TopFrameNotT0 |
+//! | E2 | `Paused` | Running | Paused; the pending step or start gives the pause its lead (the pause rule), then the pending pause, step and start are dropped; an exception pause keeps the pending step and start | none | NotAttached, DebuggerNotEnabled, NotStarted (Waiting), AlreadyPaused, NoFrames, UnknownScript, Unrequested, HitMismatch, UnknownBreakpoint, TopFrameNotT0 |
 //!
 //! The pause rule (E2; [`Session::cdp_reason`], [`Session::cdp_reasons`]). The engine reports
 //! what it stopped at; the session adds the step or the start that was pending (the lead). Each
@@ -61,20 +61,30 @@
 //! | `Breakpoint` (1 or more hits; none: HitMismatch), `DebuggerStatement`, `PauseRequest` (none, else HitMismatch) | as the reason | no step, no start | `other` | none |
 //! | `Breakpoint`, `DebuggerStatement`, `PauseRequest` | as the reason | a step | `ambiguous` | `step`, `other` |
 //! | `Breakpoint`, `DebuggerStatement` | as the reason | the start | `ambiguous` | `Break on start`, `other` |
-//! | `Exception` | none (else HitMismatch) | any | `exception` | none |
+//! | `Exception` | none (else HitMismatch) | any; a step or the start stays pending | `exception` | none |
 //!
 //! M: node 24.22.1 pauses once with reason `ambiguous` when stepOver, stepInto or the start stops
 //! on a breakpoint (with the hit), when a stepOver stops at a breakpoint in a called function
 //! (with the hit), when stepOver or the start stops on a `debugger` statement (no hit), and when
 //! `Debugger.pause` comes while a stepOver runs (no hit). V8 agrees: `src/debug/debug.cc`
-//! `OnDebugBreak` adds the step reason to any break while a step is set, the exception path
-//! (`ExceptionThrown`) does not, and the agent `didPause` keeps one reason per cause and says
-//! `ambiguous` for more than one. So the engine reports a break at a breakpoint during a step as
-//! `Breakpoint` or as `Step` with the hits: both give node's reply. Not in the model (C2-b): a
-//! pause request with the start pending (node pauses twice: in its bootstrap code, then at the
-//! start); a pause request that is still pending when a step or the start ends, and an exception
-//! pause with a step, the start or a pause request pending (V8 `didPause` adds those reasons too;
-//! D, not probed).
+//! `OnDebugBreak` adds the step reason to any break while a step is set, and the agent `didPause`
+//! keeps one reason per cause and says `ambiguous` for more than one. So the engine reports a
+//! break at a breakpoint during a step as `Breakpoint` or as `Step` with the hits: both give
+//! node's reply.
+//!
+//! An exception pause has one reason and keeps a pending step and the pending start. M: node
+//! 24.22.1 pauses with `exception` alone (no `data.reasons`) when a stepOver or a stepOut runs
+//! into a caught throw; after `Debugger.resume` the step goes on: it ends with a `step` pause, or
+//! a `debugger` statement on the way gives `ambiguous` [`step`, `other`]. A caught throw in a
+//! preload (`-r`) after `runIfWaitingForDebugger` gives `exception`, then the start comes
+//! (`Break on start`). V8 agrees: `Debug::OnException` does not clear the step (no
+//! `ClearStepping`), and only `OnDebugBreak` adds the step reason.
+//!
+//! Not in the model (C2-b): a pause request with the start pending (node pauses twice: in its
+//! bootstrap code, then at the start); a pause request that is still pending when a step or the
+//! start ends; a pause request that is still pending at an exception pause (the model drops it;
+//! node 24.22.1 serves the request before the throw, both while JS runs and while it is idle, so
+//! no node run shows this case: M).
 //!
 //! The write rule (R14; H24 Decision and R3). The binding comes from the frame's kept scope
 //! (H24 R6), named by `scope` and `name`:
@@ -931,10 +941,13 @@ impl Session {
             Event::Paused(p) => {
                 self.check_pause(&p)?;
                 let lead = self.lead(p.reason);
+                // An exception pause keeps a pending step and the pending start (the pause rule).
+                if p.reason != PauseReason::Exception {
+                    self.pending_step = None;
+                    self.pending_start = false;
+                }
                 self.run = Run::Paused(p, lead);
                 self.pending_pause = false;
-                self.pending_step = None;
-                self.pending_start = false;
                 done(vec![])
             }
         }
@@ -1069,8 +1082,8 @@ impl Session {
     }
 
     /// The lead of a pause with this reason (the pause rule of the module doc): a pending step
-    /// leads every pause but an exception pause; the pending start leads a BreakOnStart,
-    /// Breakpoint or DebuggerStatement pause.
+    /// leads every pause but an exception pause (it stays pending there); the pending start
+    /// leads a BreakOnStart, Breakpoint or DebuggerStatement pause.
     fn lead(&self, reason: PauseReason) -> Option<PauseReason> {
         match reason {
             PauseReason::Exception => None,
