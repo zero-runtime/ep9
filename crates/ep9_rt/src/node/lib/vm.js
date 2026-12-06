@@ -38,7 +38,7 @@
 //
 // The completion value is a function (n) -> the exports; node/vm.rs calls it once, at the first
 // use of node:vm. n holds the host functions of node/vm.rs: makeContext, compile, run,
-// evaluate, release.
+// evaluate, release, isProxy.
 //
 // A context is a realm. Its global object G is not the sandbox S that the program gives to
 // createContext (as in node: `vm.runInContext('this', ctx) !== ctx`). They are joined so:
@@ -50,6 +50,10 @@
 //                        that neither has goes to S, as node writes it to the sandbox
 //   var, function,       an own property of G (non-configurable for var and function): copied
 //   defineProperty       to S on each exit from the context, and from S back to G on entry
+//
+// A forwarder is a function of the context's realm that reads S.k with a plain [[Get]] (no call
+// into the main realm). The entry and the exit skip their walks over the keys of S and of G
+// when nothing that the walk reads changed since the last walk (see `enter` and `exit`).
 //
 // Gaps against node, which uses V8 interceptors (G: no local node source): a built-in global
 // that the context writes (`Array = 1`) stays on G and does not go to S; a function of the
@@ -271,8 +275,11 @@
   // ---- contexts ------------------------------------------------------------------------------
 
   // sandbox (or the global of a DONT_CONTEXTIFY context) -> its record:
-  //   { global: G, sandbox: S or null, base: the own keys of G when it was made,
-  //     fwd: key -> { get, orig } for the forwarders on G (orig: the built-in it hides) }
+  //   { global: G, sandbox: S or null, base: the own keys of G when it was made (a Set; contexts
+  //     share it while each new global has the same keys; read only),
+  //     fwd: key -> { get, orig } for the forwarders on G (orig: the built-in it hides),
+  //     ver: the count of the changes of fwd, make: the forwarder maker of the context's realm,
+  //     proxy: S is a Proxy, snap: the snapshot of the last sync (see `enter`) or null }
   const contexts = new WeakMap();
   let contextIndex = 0;
 
@@ -316,12 +323,29 @@
     };
   }
 
-  // The maker of the forwarder pairs of one context, run in its realm: (S, k) -> [get, set].
-  // The accessors on G are then functions of the context's realm, so a sandbox of plain data
-  // gives the context no function of the main realm (Codex rt-vm finding 4). `get` and `set`
-  // are Reflect.get and Reflect.set of the main realm, held in the closure only.
-  const kPairMaker =
-    '(function (get, set) { "use strict"; return function (S, k) { return [function () { return get(S, k); }, function (v) { set(S, k, v); }]; }; })';
+  // The forwarder maker: (S, keys) -> a list [get, set, next] with one entry per key, in the
+  // order of keys. It is compiled once per runtime (makerUnit) and run once in each context's
+  // realm, so the accessors on G are functions of the context's realm: a sandbox of plain data
+  // gives the context no function of the main realm (Codex rt-vm finding 4). `get` is a plain
+  // [[Get]] of S and `set` a plain [[Set]], with no call into the main realm (R32 rank 1: a
+  // sandbox read cost about 538 ns through the main realm's Reflect.get). The code is sloppy, so
+  // a refused write is dropped, as the dropped result of Reflect.set was. The list is made of
+  // array literals (no setter of the realm's Array.prototype runs) and is read by index.
+  const kForwarderMaker =
+    '(function (S, keys) { var list = null; for (var i = keys.length - 1; i >= 0; i--) list = pair(keys[i], list); return list; function pair(k, next) { return [function () { return S[k]; }, function (v) { S[k] = v; }, next]; } })';
+  let makerUnit = -1;
+
+  // The own keys of the last new global, and their Set (the `base` of its context).
+  let lastBaseKeys = null;
+  let lastBase = null;
+
+  function sameList(a, b) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
 
   function isContext(object) {
     validateObject(object, 'object', kAllowArray);
@@ -352,31 +376,45 @@
     if (microtaskMode !== undefined) throw unsupported('options.microtaskMode', microtaskMode);
     if (!strings) throw unsupported('options.codeGeneration.strings', strings);
     const G = n.makeContext();
-    const base = new Set(ReflectOwnKeys(G));
+    const keysG = ReflectOwnKeys(G);
+    if (lastBase === null || !sameList(keysG, lastBaseKeys)) {
+      lastBaseKeys = keysG;
+      lastBase = new Set(keysG);
+    }
+    const base = lastBase;
     if (contextObject === DONT_CONTEXTIFY) {
-      contexts.set(G, { global: G, sandbox: null, base, fwd: null, pair: null });
+      contexts.set(G, { global: G, sandbox: null, base, fwd: null, ver: 0, make: null, proxy: false, snap: null });
       return G;
     }
     const S = contextObject;
     const OP = getPrototypeOf(G);
-    const pair = ReflectApply(n.evaluate(kPairMaker, 'node:vm', G, []), undefined, [ReflectGet, ReflectSet]);
+    if (makerUnit < 0) makerUnit = n.compile(kForwarderMaker, 'node:vm', undefined, []);
+    const make = n.run(makerUnit, G, undefined);
     setPrototypeOf(G, new ProxyCtor(ObjectCreate(OP), scopeHandler(G, S, OP)));
-    contexts.set(S, { global: G, sandbox: S, base, fwd: new Map(), pair });
+    contexts.set(S, { global: G, sandbox: S, base, fwd: new Map(), ver: 0, make, proxy: n.isProxy(S), snap: null });
     return S;
   }
 
-  // Makes G.k a forwarder to S.k (a get and set pair of the context's realm). `orig`: the
-  // descriptor of the built-in of G that it hides. The pair is an array of that realm: read by
-  // index, so no iterator of the context runs.
-  function forward(rec, k, orig, enumerable) {
-    const p = ReflectApply(rec.pair, undefined, [rec.sandbox, k]);
-    const get = p[0];
-    defineProperty(rec.global, k, { get, set: p[1], enumerable, configurable: true });
-    rec.fwd.set(k, { get, orig });
+  // Makes G.k a forwarder to S.k for each entry [k, orig, enumerable] of `list`, with one call
+  // into the context's realm for all of them. `orig`: the descriptor of the built-in of G that
+  // it hides.
+  function forward(rec, list) {
+    rec.ver++;
+    const keys = [];
+    for (let i = 0; i < list.length; i++) keys.push(list[i][0]);
+    let p = ReflectApply(rec.make, undefined, [rec.sandbox, keys]);
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      const get = p[0];
+      defineProperty(rec.global, e[0], { get, set: p[1], enumerable: e[2], configurable: true });
+      rec.fwd.set(e[0], { get, orig: e[1] });
+      p = p[2];
+    }
   }
 
   // Removes the forwarder of k (if G still has it) and puts back the built-in it hid.
   function unforward(rec, k, f) {
+    rec.ver++;
     const G = rec.global;
     const d = getOwnPropertyDescriptor(G, k);
     if (d !== undefined && d.get === f.get) {
@@ -386,18 +424,74 @@
     rec.fwd.delete(k);
   }
 
+  // True if each forwarder of rec is still the own property of G that it was made as.
+  function inPlace(rec) {
+    const G = rec.global;
+    let ok = true;
+    rec.fwd.forEach((f, k) => {
+      if (ok) {
+        const d = getOwnPropertyDescriptor(G, k);
+        ok = d !== undefined && d.get === f.get;
+      }
+    });
+    return ok;
+  }
+
+  // The last case of `enter` for the keys of S whose property on G is a non-configurable
+  // writable data property (a var or function of the context): the value of S goes to G. False,
+  // before any read, at a key whose property on S is not an own data property (a getter of S
+  // could change what the walk reads; the walk runs instead).
+  function syncLinked(rec, linked) {
+    const S = rec.sandbox;
+    const G = rec.global;
+    for (let i = 0; i < linked.length; i++) {
+      const sd = getOwnPropertyDescriptor(S, linked[i]);
+      if (sd === undefined || !('value' in sd)) return false;
+    }
+    for (let i = 0; i < linked.length; i++) {
+      const k = linked[i];
+      const d = getOwnPropertyDescriptor(G, k);
+      if (d !== undefined && 'value' in d && d.writable) {
+        const v = ReflectGet(S, k);
+        if (!is(v, d.value)) ReflectSet(G, k, v);
+      }
+    }
+    return true;
+  }
+
   // The entry into a context: a forwarder for each own key of S; the value of S goes to a var
   // or function of G that has the same name. Gives the own keys of S (for `exit`).
+  //
+  // The walk over the keys of S is skipped when nothing it reads changed (R32 rank 1 (c)). A walk
+  // that ran no code of the program (S is not a Proxy and no getter of S ran) leaves its
+  // snapshot rec.snap: { ver: rec.ver, sKeys: the own keys of S, linked: the keys of S that the
+  // last case below reads, gVer, gKeys, own: the G part, set by `exit` }. After such a walk a
+  // second walk would change nothing. It still changes nothing later while rec.ver is the same
+  // (no forwarder made or removed), S has the same own keys in the same order, and each
+  // forwarder is still in place on G, except for the last case (a var of G gets the value of S):
+  // a key of S keeps its kind of property on G, as a forwarder is checked, a non-configurable
+  // property stays non-configurable, and a key of S that G does not have (G not extensible)
+  // stays so. So then only that last case runs (syncLinked), as the walk would run it.
   function enter(rec) {
     const S = rec.sandbox;
     if (S === null) return null;
-    const G = rec.global;
     const keys = ReflectOwnKeys(S);
-    const present = new Set(keys);
-    for (const [k, f] of rec.fwd) {
-      if (!present.has(k)) unforward(rec, k, f);
+    const snap = rec.snap;
+    if (snap !== null && snap.ver === rec.ver && sameList(keys, snap.sKeys) && inPlace(rec) && syncLinked(rec, snap.linked)) {
+      return keys;
     }
-    for (const k of keys) {
+    const G = rec.global;
+    const present = new Set(keys);
+    rec.fwd.forEach((f, k) => {
+      if (!present.has(k)) unforward(rec, k, f);
+    });
+    // The new forwarders are made together, before the next read that can run code of the
+    // program (one by one for a Proxy S: its traps run at each read).
+    let pending = [];
+    const linked = [];
+    let clean = !rec.proxy;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
       const sd = getOwnPropertyDescriptor(S, k);
       if (sd === undefined) continue;
       const f = rec.fwd.get(k);
@@ -405,16 +499,30 @@
       if (f !== undefined) {
         if (d !== undefined && d.get === f.get) continue;
         rec.fwd.delete(k);
+        rec.ver++;
       }
       if (d === undefined) {
-        if (isExtensible(G)) forward(rec, k, undefined, sd.enumerable);
+        if (isExtensible(G)) pending.push([k, undefined, sd.enumerable]);
       } else if (d.configurable) {
-        forward(rec, k, rec.base.has(k) ? d : undefined, sd.enumerable);
+        pending.push([k, rec.base.has(k) ? d : undefined, sd.enumerable]);
       } else if ('value' in d && d.writable) {
+        if (pending.length > 0) {
+          forward(rec, pending);
+          pending = [];
+        }
+        if (!('value' in sd)) clean = false;
+        linked.push(k);
         const v = ReflectGet(S, k);
         if (!is(v, d.value)) ReflectSet(G, k, v);
       }
+      if (rec.proxy && pending.length > 0) {
+        forward(rec, pending);
+        pending = [];
+      }
     }
+    if (pending.length > 0) forward(rec, pending);
+    const old = rec.snap;
+    rec.snap = clean ? { ver: rec.ver, sKeys: keys, linked, gVer: old === null ? -1 : old.gVer, gKeys: old === null ? null : old.gKeys, own: old === null ? null : old.own } : null;
     return keys;
   }
 
@@ -445,7 +553,7 @@
       }
       if (d.configurable && !rec.base.has(k)) {
         const sd = getOwnPropertyDescriptor(S, k);
-        if (sd !== undefined) forward(rec, k, undefined, sd.enumerable);
+        if (sd !== undefined) forward(rec, [[k, undefined, sd.enumerable]]);
       }
     } else {
       ReflectDefineProperty(S, k, { get: d.get, set: d.set, enumerable: d.enumerable, configurable: d.configurable });
@@ -461,36 +569,70 @@
   // value. So `B = 2; var A = 1` gives the keys B,A in node and A,B here, and `var j` gives no
   // key in node and S.j = undefined here (a gap, in the README; the ep9 side: this file run
   // with node's realms in place of vm.rs).
+  //
+  // The walk over the keys of G is skipped when G has the same own keys, in the same order, as
+  // at the end of the last walk, rec.ver is the same, and each forwarder is in place: then the
+  // keys of G that are neither built-ins (base) nor forwarders are the ones that walk found
+  // (snap.own), and only they are copied. A walk keeps what it found in the snapshot (the G
+  // part), if no forwarder was made or removed during it.
   function exit(rec, before) {
     const S = rec.sandbox;
     if (S === null) return;
     const G = rec.global;
-    for (const [k, f] of rec.fwd) {
-      const d = getOwnPropertyDescriptor(G, k);
-      if (d !== undefined && d.get === f.get) continue;
-      rec.fwd.delete(k);
-      if (d === undefined) ReflectDeleteProperty(S, k);
-      else copyOut(rec, k, d);
-    }
-    const fresh = [];
-    for (const k of ReflectOwnKeys(G)) {
-      if (rec.base.has(k) || rec.fwd.has(k)) continue;
-      const d = getOwnPropertyDescriptor(G, k);
-      if (d === undefined) continue;
-      if (getOwnPropertyDescriptor(S, k) === undefined) fresh.push([k, d]);
-      else copyOut(rec, k, d);
+    const snap = rec.snap;
+    let fresh;
+    if (snap !== null && snap.gVer === rec.ver && sameList(ReflectOwnKeys(G), snap.gKeys) && inPlace(rec)) {
+      fresh = [];
+      const own = snap.own;
+      for (let i = 0; i < own.length; i++) {
+        const k = own[i];
+        if (rec.fwd.has(k)) continue;
+        const d = getOwnPropertyDescriptor(G, k);
+        if (d === undefined) continue;
+        if (getOwnPropertyDescriptor(S, k) === undefined) fresh.push([k, d]);
+        else copyOut(rec, k, d);
+      }
+    } else {
+      rec.fwd.forEach((f, k) => {
+        const d = getOwnPropertyDescriptor(G, k);
+        if (d !== undefined && d.get === f.get) return;
+        rec.fwd.delete(k);
+        rec.ver++;
+        if (d === undefined) ReflectDeleteProperty(S, k);
+        else copyOut(rec, k, d);
+      });
+      fresh = [];
+      const gVer = rec.ver;
+      const gKeys = ReflectOwnKeys(G);
+      const own = [];
+      for (let i = 0; i < gKeys.length; i++) {
+        const k = gKeys[i];
+        if (rec.base.has(k) || rec.fwd.has(k)) continue;
+        own.push(k);
+        const d = getOwnPropertyDescriptor(G, k);
+        if (d === undefined) continue;
+        if (getOwnPropertyDescriptor(S, k) === undefined) fresh.push([k, d]);
+        else copyOut(rec, k, d);
+      }
+      if (rec.snap !== null && rec.ver === gVer) {
+        rec.snap.gVer = gVer;
+        rec.snap.gKeys = gKeys;
+        rec.snap.own = own;
+      }
     }
     const moved = [];
     if (fresh.length > 0 && before !== null) {
       const had = new Set(before);
-      for (const k of ReflectOwnKeys(S)) {
+      const sKeys = ReflectOwnKeys(S);
+      for (let i = 0; i < sKeys.length; i++) {
+        const k = sKeys[i];
         if (had.has(k)) continue;
         const d = getOwnPropertyDescriptor(S, k);
         if (d !== undefined && d.configurable && ReflectDeleteProperty(S, k)) moved.push([k, d]);
       }
     }
-    for (const [k, d] of fresh) copyOut(rec, k, d);
-    for (const [k, d] of moved) ReflectDefineProperty(S, k, d);
+    for (let i = 0; i < fresh.length; i++) copyOut(rec, fresh[i][0], fresh[i][1]);
+    for (let i = 0; i < moved.length; i++) ReflectDefineProperty(S, moved[i][0], moved[i][1]);
   }
 
   // ---- source text, positions and node's arrow lines ------------------------------------------

@@ -13,6 +13,8 @@
 //!                                   compile, then run at once (no table entry); with params and
 //!                                   body (compileFunction), the body check runs between the two
 //!  n.release(id)                    drops the unit (a FinalizationRegistry of lib/vm.js calls it)
+//!  n.isProxy(v)                     true for a Proxy (lib/vm.js keeps no snapshot of the sync
+//!                                   of a Proxy sandbox: its traps run at each read)
 //!  a SyntaxError: made in the realm of g; out = [line, column, width] (1-based line and UTF-16
 //!                 column of the source given, the width of the error span on that line)
 //! ```
@@ -149,12 +151,13 @@ impl Units {
 
 /// Makes `node:vm`: the host functions, then `lib/vm.js` with them.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let table: [(&str, u32, HostFn); 5] = [
+    let table: [(&str, u32, HostFn); 6] = [
         ("makeContext", 0, make_context),
         ("compile", 4, compile),
         ("run", 3, run),
         ("evaluate", 6, evaluate),
         ("release", 1, release),
+        ("isProxy", 1, is_proxy),
     ];
     let n = object_of(cx, &table, k.into())?;
     let f = run_lib(cx, "node:vm", include_str!("lib/vm.js"))?;
@@ -471,6 +474,16 @@ fn release<'s>(
     let rt = shared(cx)?;
     rt.vm.borrow_mut().remove(id);
     Ok(Local::undefined())
+}
+
+/// `n.isProxy(v)`: true if `v` is a Proxy (runs no JS).
+fn is_proxy<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(Local::boolean(cx.is_proxy(args.get(0))))
 }
 
 #[cfg(test)]

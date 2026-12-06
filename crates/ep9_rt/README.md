@@ -117,10 +117,18 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   `lib/internal/validators.js`, MIT: `THIRD-PARTY-LICENSE`).
 - The sandbox object is not the global object of the context. The global reads and writes it
   through accessors (one per own key of the sandbox, made on each entry; functions of the
-  context's realm) and through a Proxy as its prototype (any other name). A `var` or
-  `function` of the context is copied to the sandbox on each exit as a plain data property; a
-  property that the context defines (data or accessor) keeps its descriptor. The exit reads no
-  getter of the sandbox, and a throw of the run wins over a throw of the exit.
+  context's realm that read and write the sandbox with a plain `[[Get]]` and `[[Set]]`, so a
+  read makes no call into the main realm; their maker is compiled once per runtime) and through
+  a Proxy as its prototype (any other name). A `var` or `function` of the context is copied to
+  the sandbox on each exit as a plain data property; a property that the context defines (data
+  or accessor) keeps its descriptor. The exit reads no getter of the sandbox, and a throw of the
+  run wins over a throw of the exit.
+- The entry skips its walk over the keys of the sandbox, and the exit its walk over the keys of
+  the global, when nothing that the walk reads changed since the last walk: the same own keys
+  in the same order, each accessor still in place, no accessor made or removed (`lib/vm.js`
+  `enter` and `exit` give the reason). The entry then only copies the sandbox values of the
+  context's `var` names, and the exit only copies the context's own names. A Proxy sandbox
+  always gets the walks (its traps run at each read).
 - Errors have node's arrow lines (`file:line`, the source line, `^`) before the stack: a
   SyntaxError always; a thrown error when `displayErrors` is true and its first frame is in
   the script's file. node marks the throw, but ep9's stack names where the error was made, so
