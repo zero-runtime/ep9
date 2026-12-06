@@ -1,0 +1,22 @@
+utf-8 {} | - | - | 20ac | -
+utf-8 {} | - | - | fffd
+utf-8 {} | - | fffd 41
+utf-8 {} | - | 61 | feff | -
+utf-8 {} | 61 | 62
+utf-8 {"ignoreBOM":true} | - | feff 61
+utf-8 {} | - | - | fffd 61
+utf-8 {} | - | - | 61
+utf-8 {"fatal":true} | - | 20ac | - | TypeError:ERR_ENCODING_INVALID_ENCODED_DATA | 61
+utf-8 {"fatal":true} | TypeError:ERR_ENCODING_INVALID_ENCODED_DATA | 62
+utf-8 {"fatal":true} | - | TypeError:ERR_ENCODING_INVALID_ENCODED_DATA | TypeError:ERR_ENCODING_INVALID_ENCODED_DATA
+utf-16le {} | - | 61 | - | 1f600 | -
+utf-16le {} | - | fffd 61
+utf-16le {} | - | fffd | fffd
+utf-16le {} | - | - | 61 | feff
+utf-16le {} | - | fffd
+utf-16be {} | - | 61 | 1f600 | -
+utf-16be {"ignoreBOM":true} | - | feff 61
+utf-16le {"fatal":true} | - | 1f600 | - | 61
+splits utf-8 18 true true true true true 61 e9
+splits utf-16le 18 true true true true false 61
+splits utf-16be 18 true true true true false 61

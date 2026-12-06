@@ -31,7 +31,8 @@
 //   VALUE       no type name Value in src (gc-lint does not see a raw Value; H40 rule 3)
 //   VEC         in turn.rs, keep.rs, globals.rs, module/cjs.rs and the node/ files that hold JS values
 //               (all but node/path.rs) every Vec names its element type on its line, not _, Local or
-//               Value, and every .collect has a turbofish (the gc-lint gap)
+//               Value, and every .collect has a turbofish (the gc-lint gap); web/mod.rs and
+//               web/encoding.rs too (web/codec.rs holds no JS value)
 //   DEAD        no allow(dead_code) in src (an item for a later stage has expect(dead_code))
 //
 // Every Rust check reads code outside comments (strings stay); TOML checks read outside comments.
@@ -502,6 +503,8 @@ export const CHECKS = {
       'turn.rs',
       'keep.rs',
       'globals.rs',
+      'web/mod.rs',
+      'web/encoding.rs',
       'module/cjs.rs',
       'node/mod.rs',
       'node/process.rs',
@@ -589,6 +592,7 @@ const MUTANTS = [
   ['VALUE', `${RT}/src/keep.rs`, add('type V = ep9_vm::Value;'), 'a raw Value'],
   ['VEC', `${RT}/src/turn.rs`, sub('Vec<Exception>', 'Vec<_>'), 'Vec<_>'],
   ['VEC', `${RT}/src/globals.rs`, add("fn v<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>>"],
+  ['VEC', `${RT}/src/web/encoding.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect() in web/encoding.rs'],
   ['VEC', `${RT}/src/keep.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect()'],
   ['VEC', `${RT}/src/module/cjs.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in cjs.rs"],
   ['VEC', `${RT}/src/node/inspect.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in node/inspect.rs"],

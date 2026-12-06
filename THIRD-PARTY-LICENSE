@@ -525,6 +525,13 @@ Ported:   crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           Read from node v24.22.2 (the function text that node prints); its
           tests check the results of v24.22.2, the e2e program those of
           v24.22.1.
+          crates/ep9_rt/src/web/lib/encoding.js (TextEncoder and TextDecoder
+          of ep9_rt, map M4 W7), from lib/internal/encoding.js, with the parts
+          of lib/internal/errors.js, lib/internal/validators.js and
+          lib/internal/util.js that it uses. Read from the sources in the node
+          v24.22.1 binary; the e2e programs check the results of v24.22.1. No
+          recorded source commit (the file comment names the parts that
+          differ). The decoders are ep9's own Rust (web/codec.rs).
           crates/ep9_rt/src/node/lib/vm.js (node:vm of ep9_rt, map M4 W8),
           the option checks of lib/vm.js (getContextOptions too), the error
           builders of lib/internal/errors.js (ERR_INVALID_ARG_TYPE with kTypes,
