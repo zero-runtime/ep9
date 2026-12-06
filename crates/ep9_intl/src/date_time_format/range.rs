@@ -21,7 +21,9 @@
 //!   ─ a date-only format (a date or a calendar period field set), another date: the same
 //!     collapse, with a template read from the ICU4X range patterns data of the field set
 //!     (`date_template`; "Jan 3 – 5, 2019"): the pattern of the greatest date field that
-//!     differs, not the ICU4X range formatter (`range_formatter_for`)
+//!     differs, not the ICU4X range formatter (`range_formatter_for`); a date field that it
+//!     writes once must have the same calendar value at both ends (`same_date_values`), and
+//!     a month name the context of the single format (`fit`)
 //!   ─ else the fallback: px, the range glue of the locale (DatetimePatternsRangeGlueV1), py
 //!     ("Jan 3, 2019, 1:00 PM – Jan 5, 2019, 3:30 PM")
 //!   ─ sources: the ICU4C rule (FormattedValueFieldPositionIteratorImpl::addOverlapSpans):
@@ -678,10 +680,19 @@ fn collapse(
         return None;
     }
     // A field that the template writes once (a field of x after its first n1, a field of y
-    // before its last n2) stands for both ends: it must be the same in both after
+    // before its last n2) stands for both ends: its text must be the same in both after
     // `pattern::adjust` (ICU4X picks the template by the AM/PM field; "in the afternoon" and
-    // "in the evening" are both PM).
-    if (0..n).any(|i| (i >= n1 || i < n - n2) && px[fx[i].0].text != py[fy[i].0].text) {
+    // "in the evening" are both PM), and a date field must also have the same calendar value
+    // (`same_date_values`): two months can have the same name (sw month "narrow": June and
+    // July are both "J"; the ICU4X sw month pattern "d – d MMM y" writes the month once).
+    let once = |i: usize| i >= n1 || i < n - n2;
+    if (0..n).any(|i| once(i) && px[fx[i].0].text != py[fy[i].0].text) {
+        return None;
+    }
+    let once_letters = (0..n)
+        .filter(|&i| once(i))
+        .filter_map(|i| px[fx[i].0].field);
+    if !same_date_values(t, ix, iy, once_letters) {
         return None;
     }
     let (mut xs, mut ys) = (fx[..n1].iter(), fy[n - n2..].iter());
@@ -708,17 +719,49 @@ fn collapse(
     Some(out)
 }
 
+/// Whether the date fields `letters` (the fields that a template writes once) have the same
+/// calendar value at both ends `ix` and `iy` of the range of `t`. The values are those of
+/// `local_fields`: both ends in the calendar of the format; the era by its code; the year by
+/// the extended year of that calendar (not the year of the era: Heisei 31 and Reiwa 1 are
+/// both 2019, with two era codes); the month by its ordinal in the year (a leap month has its
+/// own ordinal); the day of the month. A field stands for one calendar unit, so the values of
+/// its Table 7 rank and of every larger rank must be equal: a month needs the same era, year
+/// and month (the ordinal 6 is Adar I in the Hebrew year 5779 and Adar in 5780), a weekday
+/// (the rank of the day) the same date. A time field or a zone name: no check (the pieces
+/// of a time collapse have no date field, `range_pieces`).
+fn same_date_values(
+    t: &Resolved,
+    ix: &Input,
+    iy: &Input,
+    letters: impl Iterator<Item = (char, usize)>,
+) -> bool {
+    let Some(r) = letters
+        .filter_map(|(ch, _)| rank(ch))
+        .filter(|r| *r <= 3)
+        .max()
+    else {
+        return true;
+    };
+    let (vx, vy) = (local_fields(t, ix), local_fields(t, iy));
+    let r = usize::from(r);
+    vx[..=r] == vy[..=r]
+}
+
 /// The piece `p` for the template field `item`, if the field can stand for it: a month of a
-/// range pattern and of the piece are both numbers (count 1-2) or both names (count 3-5).
-/// The literals of a pattern go with its widths, and the ICU4X 2.4 range data can have a
+/// range pattern and of the piece are both numbers (count 1-2) or both names (count 3-5),
+/// and two names are both format names ('M') or both stand-alone names ('L'). The literals
+/// of a pattern go with its widths and its context, and the ICU4X 2.4 range data can have a
 /// name where the single format has a number (fi: "d. MMM" for "3.1." would give "3. 1 –
-/// 4. 3") or a number where it has a name (cs: "3. ledna. – 4. března. 2019"); then the
-/// fallback. A time template (`range_formatter_for`) has no letters: no check.
+/// 4. 3"), a number where it has a name (cs: "3. ledna. – 4. března. 2019"), or a
+/// stand-alone name where it has a format name (ca with an era: the single format "d MMM
+/// 'del' y G" has "de gen.", the day pattern "d–d LLL, y G" wants "gen.": "3–5 de gen., 2019
+/// dC"); then the fallback. A time template (`range_formatter_for`) has no letters: no
+/// check.
 fn fit(item: &Item, p: &Piece) -> Option<Piece> {
     if let (Some((a, n)), Some((b, m))) = (item.letter, p.field)
         && matches!(a, 'M' | 'L')
         && matches!(b, 'M' | 'L')
-        && (n <= 2) != (m <= 2)
+        && ((n <= 2) != (m <= 2) || (n >= 3 && a != b))
     {
         return None;
     }
@@ -1292,5 +1335,33 @@ mod tests {
             piece(Some(('M', 1)), "8"),
         ];
         assert!(split_date_time(&mixed).is_none());
+    }
+
+    #[test]
+    fn fit_keeps_the_kind_and_the_context_of_a_month() {
+        let item = |letter: (char, usize)| Item {
+            side: Source::EndRange,
+            field: Some(part_type(letter.0)),
+            letter: Some(letter),
+            text: String::new(),
+        };
+        // The same kind and context: the piece.
+        assert!(fit(&item(('M', 3)), &piece(Some(('M', 4)), "January")).is_some());
+        assert!(fit(&item(('L', 1)), &piece(Some(('M', 2)), "01")).is_some());
+        // A name for a number (fi), a number for a name (cs): the fallback.
+        assert!(fit(&item(('M', 3)), &piece(Some(('M', 1)), "1")).is_none());
+        assert!(fit(&item(('M', 1)), &piece(Some(('M', 4)), "ledna")).is_none());
+        // A stand-alone name for a format name (ca "gen." for "de gen."), and the reverse.
+        assert!(fit(&item(('L', 3)), &piece(Some(('M', 3)), "de gen.")).is_none());
+        assert!(fit(&item(('M', 4)), &piece(Some(('L', 4)), "gener")).is_none());
+        // Not a month, and a time template (no letters): the piece.
+        assert!(fit(&item(('d', 1)), &piece(Some(('d', 2)), "03")).is_some());
+        let time = Item {
+            side: Source::StartRange,
+            field: Some("hour"),
+            letter: None,
+            text: String::new(),
+        };
+        assert!(fit(&time, &piece(Some(('h', 1)), "1")).is_some());
     }
 }
