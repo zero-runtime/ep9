@@ -525,11 +525,13 @@ Ported:   crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           and the changes): crates/ep9_rt/src/node/lib/event_target.js, from
           lib/internal/event_target.js (Event, CustomEvent, EventTarget,
           NodeEventTarget, defineEventHandler); crates/ep9_rt/src/node/lib/
-          errors.js, the error builders of lib/internal/errors.js and checks of
-          lib/internal/validators.js; in lib/events.js the EventTarget links of
-          node's lib/events.js and lib/internal/events/abort_listener.js (once,
-          on, getEventListeners, getMaxListeners, setMaxListeners,
-          addAbortListener), warnMaxListenersExceeded and the FixedQueue of
+          errors.js, the error builders of lib/internal/errors.js, checks of
+          lib/internal/validators.js and the custom inspect call of
+          lib/internal/util/inspect.js (getUserOptions, stylizeNoColor); in
+          lib/events.js the EventTarget links of node's lib/events.js and
+          lib/internal/events/abort_listener.js (once, on, getEventListeners,
+          getMaxListeners, setMaxListeners, addAbortListener),
+          warnMaxListenersExceeded and the FixedQueue of
           lib/internal/fixed_queue.js (the queues of on); in
           crates/ep9_rt/src/node/lib/process.js, emitWarning and the default
           'warning' listener of lib/internal/process/warning.js.

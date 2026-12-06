@@ -3,7 +3,9 @@
 // and ERR_OUT_OF_RANGE, kTypes, classRegExp, formatList, addNumericalSeparator,
 // determineSpecificType, AbortError) and lib/internal/validators.js (validateObject with its
 // option bits, validateString, validateNumber, validateInteger, validateFunction,
-// validateAbortSignal, validateThisInternalField). MIT (THIRD-PARTY-LICENSE, "Node.js").
+// validateAbortSignal, validateThisInternalField), and of lib/internal/util/inspect.js the
+// custom inspect call of formatValue at depth -1 (getUserOptions, stylizeNoColor, the default
+// options). MIT (THIRD-PARTY-LICENSE, "Node.js").
 // Read from the sources in the node v24.22.1 binary (the e2e reference node).
 // ep9 changes: no primordials and no internal modules; `util.inspect` is the host function
 // n.inspect (the small inspect of node/inspect.rs); the stack of an error has the plain
@@ -33,15 +35,80 @@
     return 0;
   }
 
-  // `util.inspect(value, { depth: -1 })`: a custom inspect function's string; a function, or an
-  // object with no own enumerable key and no entry, in full; else the name of the object in
-  // brackets.
-  function inspectShallow(value) {
+  // node's stylizeNoColor: the `stylize` option of an inspect with no colors.
+  function stylizeNoColor(str) {
+    return str;
+  }
+
+  // node's getUserOptions for util.inspect(value, { depth }) with node's default options: the
+  // options object of a custom inspect call. For a value that is not an instance of Object
+  // (node: maybe from another vm context), a null-prototype copy with no object option and a
+  // stylize that never throws.
+  function getUserOptions(depth, isCrossContext) {
+    const ret = {
+      stylize: stylizeNoColor,
+      showHidden: false,
+      depth,
+      colors: false,
+      customInspect: true,
+      showProxy: false,
+      maxArrayLength: 100,
+      maxStringLength: 10000,
+      breakLength: 80,
+      compact: 3,
+      sorted: false,
+      getters: false,
+      numericSeparator: false,
+    };
+    if (isCrossContext) {
+      Object.setPrototypeOf(ret, null);
+      // node deletes each option that is an object or a function: here only stylize.
+      delete ret.stylize;
+      ret.stylize = Object.setPrototypeOf((value, flavour) => {
+        let stylized;
+        try {
+          stylized = `${stylizeNoColor(value, flavour)}`;
+        } catch {
+          // Continue regardless of error.
+        }
+        if (typeof stylized !== 'string') return value;
+        return stylized;
+      }, null);
+    }
+    return ret;
+  }
+
+  // util.inspect(value, opts) in node's form on the small inspect of ep9_rt (node:util is not
+  // in ep9_rt yet): the third argument of a custom inspect call. It reads only the depth
+  // (opts.depth or the legacy third argument); a negative depth is inspectShallow; null or
+  // Infinity is a deep inspect.
+  function utilInspect(value, opts) {
+    let depth = 2;
+    if (arguments.length > 2 && arguments[2] !== undefined) depth = arguments[2];
+    if (opts && typeof opts === 'object' && Object.keys(opts).includes('depth')) depth = opts.depth;
+    if (typeof depth === 'number' && depth < 0) return inspectShallow(value, depth);
+    if (depth === null || depth === Infinity) depth = 1000;
+    if (typeof depth !== 'number' || !(depth >= 0)) depth = 2;
+    return n.inspect(value, Math.trunc(depth));
+  }
+  utilInspect.custom = customInspectSymbol;
+
+  // `util.inspect(value, { depth })` with a negative depth: the custom inspect function of the
+  // value, as node's formatValue calls it (not util.inspect itself, not on a prototype object:
+  // its depth, node's options and util.inspect; a string result is the text, another result
+  // but the value itself is inspected the same way); else a function, or an object with no own
+  // enumerable key and no entry, in full; else the name of the object in brackets.
+  function inspectShallow(value, depth = -1) {
     if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return n.inspect(value, 0);
     const custom = value[customInspectSymbol];
-    if (typeof custom === 'function') {
-      const r = Reflect.apply(custom, value, [-1, { depth: -1 }, n.inspect]);
-      if (typeof r === 'string') return r;
+    if (typeof custom === 'function' && custom !== utilInspect &&
+        Object.getOwnPropertyDescriptor(value, 'constructor')?.value?.prototype !== value) {
+      const isCrossContext = !Reflect.apply(Function.prototype[Symbol.hasInstance], Object, [value]);
+      const r = Reflect.apply(custom, value, [depth, getUserOptions(depth, isCrossContext), utilInspect]);
+      if (r !== value) {
+        if (typeof r !== 'string') return inspectShallow(r, depth);
+        return r;
+      }
     }
     if (typeof value === 'function' || (Object.keys(value).length === 0 && entryCount(value) === 0)) {
       return n.inspect(value, 0);

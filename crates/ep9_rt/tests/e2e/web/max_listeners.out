@@ -1,4 +1,8 @@
 sync: 11 added
+custom -1 function true stylize,showHidden,depth,colors,customInspect,showProxy,maxArrayLength,maxStringLength,breakLength,compact,sorted,getters,numericSeparator {"showHidden":false,"depth":-1,"colors":false,"customInspect":true,"showProxy":false,"maxArrayLength":100,"maxStringLength":10000,"breakLength":80,"compact":3,"sorted":false,"getters":false,"numericSeparator":false} function true
+inspect 1 's' [Object] { a: 1 } [ 1, [Array] ] {}
+emitter: 2 added 2
+target: 2 added
 ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received type number (1) true
 ERR_INVALID_ARG_TYPE The "type" argument must be of type string. Received type number (1) true
 ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received undefined true
@@ -9,12 +13,22 @@ ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instanc
 ERR_INVALID_ARG_TYPE The "type" argument must be of type string. Received type bigint (1n) true
 ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type number (-0) true
 ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received [Object: null prototype] {} true
+null prototype custom -1 null showHidden,depth,colors,customInspect,showProxy,maxArrayLength,maxStringLength,breakLength,compact,sorted,getters,numericSeparator,stylize function null function
+ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received NP true
+ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received ANON13 true
+ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received 42 true
+ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received [Object] true
+ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received [Object: null prototype] true
+ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received inner true
+undefined boom false
 listeners 2
 main ends
 warning MaxListenersExceededWarning Possible EventTarget memory leak detected. 11 foo listeners added to EventTarget. MaxListeners is 10. Use events.setMaxListeners() to increase limit 11 foo true
 warning AddEventListenerArgumentTypeWarning addEventListener called with null which has no effect. undefined foo true
 warning AddEventListenerArgumentTypeWarning addEventListener called with undefined which has no effect. undefined foo true
 warning MaxListenersExceededWarning Possible EventTarget memory leak detected. 2 a listeners added to Mine. MaxListeners is 1. Use events.setMaxListeners() to increase limit 2 a true
+warning MaxListenersExceededWarning Possible EventEmitter memory leak detected. 2 a listeners added to Styled<-1>. MaxListeners is 1. Use emitter.setMaxListeners() to increase limit 2 a false
+warning MaxListenersExceededWarning Possible EventTarget memory leak detected. 2 b listeners added to StyledTarget-1. MaxListeners is 1. Use events.setMaxListeners() to increase limit 2 b false
 warning Warning plain text undefined undefined false
 warning MyWarning typed undefined undefined false
 warning T with detail undefined undefined false

@@ -3,7 +3,9 @@
 // The max-listeners warning of an EventTarget (map M4 W6 piece P2 EVT) and the
 // AddEventListenerArgumentTypeWarning: process.emitWarning, the 'warning' event on the next
 // tick, then node's default print on stderr. A bad argument of emitWarning: node's
-// ERR_INVALID_ARG_TYPE (its "Received" text and its toString).
+// ERR_INVALID_ARG_TYPE (its "Received" text and its toString). A custom inspect function in
+// these texts (Codex r1 #4): node's depth -1 call, with node's options (stylize and the rest)
+// and an inspect function.
 const { setMaxListeners } = require('events');
 process.on('warning', (w) => print('warning', w.name, w.message, w.count, w.type, w.target === t || w.target === m));
 const t = new EventTarget();
@@ -20,6 +22,32 @@ m.addEventListener('a', () => {}, { once: true });
 const z = new EventTarget();
 setMaxListeners(0, z);
 for (let i = 0; i < 20; i++) z.addEventListener('z', () => {});
+const custom = Symbol.for('nodejs.util.inspect.custom');
+const { EventEmitter } = require('events');
+class Styled extends EventEmitter {
+  [custom](depth, options, inspect) {
+    print('custom', depth, typeof options.stylize, Object.getPrototypeOf(options) === Object.prototype,
+      Object.keys(options).join(','), JSON.stringify(options), typeof inspect, inspect.custom === custom);
+    print('inspect', inspect(1), inspect('s'), inspect({ a: 1 }, options), inspect({ a: 1 }, { depth: 0 }),
+      inspect([1, [2]], { depth: 0 }), inspect({}, options));
+    return options.stylize(`Styled<${depth}>`, 'special');
+  }
+}
+const s = new Styled();
+s.setMaxListeners(1);
+s.on('a', () => {});
+s.on('a', () => {});
+print('emitter: 2 added', s.listenerCount('a'));
+class StyledTarget extends EventTarget {
+  [custom](depth, options) {
+    return options.stylize('StyledTarget', 'special') + depth;
+  }
+}
+const st = new StyledTarget();
+setMaxListeners(1, st);
+st.addEventListener('b', () => {});
+st.addEventListener('b', () => {});
+print('target: 2 added');
 process.emitWarning('plain text');
 process.emitWarning('typed', 'MyWarning', 'MY_CODE');
 process.emitWarning('with detail', { type: 'T', code: 'C', detail: 'more text' });
@@ -34,6 +62,20 @@ const bad = [
   ['x', 1n],
   ['x', { code: -0 }],
   ['x', 'T', Object.create(null)],
+  [{
+    __proto__: null,
+    [custom](depth, options, inspect) {
+      print('null prototype custom', depth, Object.getPrototypeOf(options), Object.keys(options).join(','),
+        typeof options.stylize, Object.getPrototypeOf(options.stylize), typeof inspect);
+      return options.stylize('NP', 'special');
+    },
+  }],
+  [{ constructor: { name: '' }, [custom](depth, options) { return options.stylize('ANON', 'x') + Object.keys(options).length; } }],
+  [{ __proto__: null, [custom]() { return 42; } }],
+  [{ __proto__: null, [custom]() { return { b: 2 }; } }],
+  [{ __proto__: null, k: 1, [custom]() { return this; } }],
+  [{ __proto__: null, [custom]() { return { __proto__: null, [custom]: () => 'inner' }; } }],
+  [{ __proto__: null, [custom]() { throw new Error('boom'); } }],
 ];
 for (const args of bad) {
   try {
