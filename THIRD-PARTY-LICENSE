@@ -520,6 +520,25 @@ Ported:   crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           stage 3), from lib/events.js. Checked against tag v24.22.1 (the e2e
           reference node); the port has no recorded source commit (the file
           comment names the parts that differ).
+          Map M4 W6 piece P2 EVT, read from the sources in the node v24.22.1
+          binary (no recorded source commit; each file comment names the parts
+          and the changes): crates/ep9_rt/src/node/lib/event_target.js, from
+          lib/internal/event_target.js (Event, CustomEvent, EventTarget,
+          NodeEventTarget, defineEventHandler); crates/ep9_rt/src/node/lib/
+          errors.js, the error builders of lib/internal/errors.js and checks of
+          lib/internal/validators.js; in lib/events.js the EventTarget links of
+          node's lib/events.js and lib/internal/events/abort_listener.js (once,
+          on, getEventListeners, getMaxListeners, setMaxListeners,
+          addAbortListener) and warnMaxListenersExceeded; in
+          crates/ep9_rt/src/node/lib/process.js, emitWarning and the default
+          'warning' listener of lib/internal/process/warning.js.
+          crates/ep9_rt/tests/e2e/web/test-*.js: node's tests of
+          test/parallel/test-event-*.js, test-events-*.js and
+          test-eventtarget*.js at v26.14.0 (193c052e), with the requires
+          changed to the helpers of tests/e2e/web/lib/ (common.js is a small
+          copy of the parts of node's test/common/index.js that the tests use;
+          assert.js is ep9's own small stand-in for node:assert); a file
+          comment names the parts taken out.
           crates/ep9_rt/src/node/path_win32.rs (path.win32 of ep9_rt, lane L5
           stage 3), the steps of the win32 functions of lib/path.js in Rust.
           Read from node v24.22.2 (the function text that node prints); its
@@ -593,6 +612,43 @@ IN THE SOFTWARE.
 
 The Node.js license applies to all parts of Node.js that are not externally
 maintained libraries.
+----------------------------------------------------------------------
+
+undici (MIT)
+------------
+
+Project:  undici, the nodejs/undici repository on GitHub (node's deps/undici)
+Ported:   crates/ep9_rt/src/node/lib/message_event.js (the global MessageEvent
+          of ep9_rt, map M4 W6 piece P2 EVT), from lib/web/websocket/events.js
+          (MessageEvent, its MessageEventInit converter, createFastMessageEvent)
+          and lib/web/webidl/index.js (the converters and checks that
+          MessageEvent uses), read from lib/internal/deps/undici/undici.js in
+          the node v24.22.1 binary (undici 7.30.1). No recorded source commit;
+          the file comment names the parts and the changes.
+Copyright: "Copyright (c) Matteo Collina and Undici contributors" (the licence
+          text is kept at the top of the ported file).
+
+MIT License
+
+Copyright (c) Matteo Collina and Undici contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ----------------------------------------------------------------------
 
 Planned entries (added by the PR that ports the code; not in the tree yet)

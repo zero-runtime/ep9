@@ -1,0 +1,13 @@
+last listener runs
+dispatch returns true
+main ends
+uncaught sync fn uncaughtException
+a tick queued after the dispatch
+a job queued after the dispatch
+uncaught async fn uncaughtException
+uncaught handleEvent uncaughtException
+uncaught returned rejection uncaughtException
+uncaught async handleEvent uncaughtException
+timer: a second dispatch
+last listener runs
+uncaught returned rejection uncaughtException

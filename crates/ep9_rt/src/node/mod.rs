@@ -20,6 +20,7 @@
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
 //! | `node:timers` | the timer globals (`globals.rs`) | the bootstrap: the 6 functions exist then |
 //! | `node:vm` | Rust (`vm.rs`: realms, compile, run) + `lib/vm.js` (the API, node's checks, the sandbox sync; the checks are a port of node's, MIT: `THIRD-PARTY-LICENSE`) | first use |
+//! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | `event_target.rs` + `lib/errors.js`, `lib/event_target.js` (ports of node's, MIT) and `lib/message_event.js` (a port of undici's, MIT), cached as `K.mods["ep9:errors" \| "ep9:event_target" \| "ep9:message_event"]` | first use |
 //!
 //! Rule 2 of design section 8 (made at first use) holds for all but `node:timers`, whose object
 //! holds the 6 timer functions that the bootstrap makes anyway. Every other id of the built-in
@@ -33,6 +34,7 @@
 )]
 
 mod console;
+mod event_target;
 mod fs;
 mod inspect;
 mod module;
@@ -98,6 +100,10 @@ const PROCESS: &[&str] = &[
 const EVENTS: &[&str] = &[
     "EventEmitter",
     "once",
+    "on",
+    "addAbortListener",
+    "getMaxListeners",
+    "setMaxListeners",
     "errorMonitor",
     "getEventListeners",
     "listenerCount",
@@ -284,7 +290,12 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
     let v: Local<'s> = match name {
         "node:events" => {
             let f = run_lib(cx, "node:events", include_str!("lib/events.js"))?;
-            cx.call(f, Local::undefined(), &[])?
+            let n = event_target::events_host(cx, k)?;
+            cx.call(f, Local::undefined(), &[n.into()])?
+        }
+        // Not module ids: the internal records of the EventTarget globals.
+        event_target::ERRORS | event_target::EVENT_TARGET | event_target::MESSAGE_EVENT => {
+            event_target::make(cx, k, name)?
         }
         "node:process" => process::make(cx, k)?,
         "node:path" | "node:path/posix" | "node:path/win32" => {
@@ -323,14 +334,16 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
 }
 
 /// The bootstrap part of this module: `node:timers` (the 6 timer functions, made by
-/// `globals.rs`) and the lazy globals `process` (an accessor, as node's) and `console` (an
-/// accessor that becomes a data property at its first read; node's is a data property).
+/// `globals.rs`), the lazy globals of `event_target.rs`, and the lazy globals `process` (an
+/// accessor, as node's) and `console` (an accessor that becomes a data property at its first
+/// read; node's is a data property).
 pub(crate) fn install<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     timers: Local<'s, JsObject>,
 ) -> JsResult<()> {
     keep::mods_set(cx, k, "node:timers", timers.into())?;
+    event_target::install(cx, k)?;
     let g = cx.global();
     let get_process = cx.new_builtin_closure(global_process, "get process", 0, k);
     let set_process = cx.new_builtin_closure(set_global, "set process", 1, Local::undefined());

@@ -12,6 +12,11 @@
 //! directives   exit: N        expected exit status (default 0)
 //!              stderr: TEXT   stderr contains TEXT (repeatable)
 //!              error-at: L:C  the uncaught error is reported at line L, UTF-16 column C
+//!              node-flag: F   node runs with the flag F (repeatable; one of NODE_FLAGS;
+//!                             ep9rt does not read it): `--expose-internals` for a program
+//!                             that reads node's internal modules (ep9rt gives the same
+//!                             records through `K`), `--expose-gc` for one that needs node's
+//!                             real `gc()`
 //! ```
 //!
 //! T1.5: every program runs once as is and once with `--gc-stress` (a collection before every
@@ -28,6 +33,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The node flags that a `node-flag:` directive can name (any other one fails the walk).
+const NODE_FLAGS: [&str; 2] = ["--expose-internals", "--expose-gc"];
 
 /// At least this many ep9rt programs (a walk that finds none fails).
 const MIN_PROGRAMS: usize = 20;
@@ -91,6 +99,7 @@ struct Directives {
     exit: i32,
     stderr: Vec<String>,
     error_at: Option<String>,
+    node_flags: Vec<String>,
 }
 
 /// The directives of `src` (the form of `crates/ep9_cli/tests/e2e.rs`).
@@ -108,6 +117,14 @@ fn directives(src: &str) -> Directives {
             "exit" => d.exit = value.trim().parse().expect("exit: <number>"),
             "stderr" => d.stderr.push(value.to_string()),
             "error-at" => d.error_at = Some(value.trim().to_string()),
+            "node-flag" => {
+                let flag = value.trim();
+                assert!(
+                    NODE_FLAGS.contains(&flag),
+                    "node-flag: {flag} is not one of {NODE_FLAGS:?}"
+                );
+                d.node_flags.push(flag.to_string());
+            }
             _ => {}
         }
     }
@@ -290,6 +307,7 @@ fn expected_outputs_match_node() {
         let src = std::fs::read_to_string(file).expect("read program");
         let d = directives(&src);
         let out = Command::new(&node)
+            .args(&d.node_flags)
             .arg("--require")
             .arg(&driver)
             .arg(file)
@@ -403,10 +421,13 @@ fn a_link_runs_in_the_format_of_its_target() {
 
 #[test]
 fn directive_parsing_and_the_program_walk() {
-    let d = directives("// exit: 1\n// stderr: a: b\n// error-at: 3:4\nprint(1);\n// exit: 9\n");
+    let d = directives(
+        "// exit: 1\n// stderr: a: b\n// error-at: 3:4\n// node-flag: --expose-gc\nprint(1);\n// exit: 9\n",
+    );
     assert_eq!(d.exit, 1);
     assert_eq!(d.stderr, ["a: b"]);
     assert_eq!(d.error_at.as_deref(), Some("3:4"));
+    assert_eq!(d.node_flags, ["--expose-gc"]);
     // A helper module under a group's subdirectory is not a program.
     let files = programs();
     let dir = e2e_dir();

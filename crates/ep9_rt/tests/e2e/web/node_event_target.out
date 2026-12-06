@@ -1,0 +1,29 @@
+exports 15 15
+node target true true [object EventTarget] 10
+names a 3 3
+emit true true false
+f:1 g:1 once:1 f:2 g:2
+after off 1
+after removeAll 0 0
+after removeAll() 0
+set max false 3
+node style v
+dom style d CustomEvent
+node style [object Event]
+dom style d Event
+emit TypeError ERR_INVALID_ARG_TYPE The "type" argument must be of type string. Received type number (1)
+on this TypeError ERR_INVALID_THIS Value of "this" must be of type NodeEventTarget
+emit this TypeError ERR_INVALID_THIS Value of "this" must be of type NodeEventTarget
+set max RangeError ERR_OUT_OF_RANGE The value of "setMaxListeners" is out of range. It must be >= 0. Received -1
+handler desc function function true true null
+handlers before onping:ping after before moved:true after before after onother for pong null function
+object handler before after object
+trusted true false false
+isTrusted on the prototype false true false
+resist first resists
+weak weak 0
+hooks new:1:m:true:false:true:undefined new:2:m:false:true:false:undefined new:3:m:false:false:false:undefined remove:2:m:false create:m:7 got:7 node:7
+init plain object 1 true
+fast message 1 "" "" null 0 true
+fast init true true true
+fast unchecked not checked true
