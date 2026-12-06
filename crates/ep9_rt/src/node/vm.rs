@@ -172,7 +172,9 @@ fn noop<'s>(
 }
 
 /// `n.makeContext()`: a new realm (all builtin tables) with V8's no-op `console` (writable,
-/// not enumerable, configurable); gives its global object.
+/// not enumerable, configurable) and the stack shim of the realm (`stack.rs`: its own
+/// `Error.captureStackTrace` and `Error.stackTraceLimit`; no `Error.prepareStackTrace`, as in
+/// node); gives its global object.
 fn make_context<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -181,6 +183,7 @@ fn make_context<'s>(
 ) -> JsResult<Local<'s>> {
     let g = cx.create_realm()?;
     cx.with_realm(g, |cx| {
+        super::stack::install(cx, false)?;
         let console = cx.new_object();
         for name in CONSOLE {
             let f = cx.new_builtin_closure(noop, name, 0, Local::undefined());

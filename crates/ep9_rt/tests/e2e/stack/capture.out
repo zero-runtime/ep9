@@ -1,0 +1,42 @@
+names captureStackTrace,isError,length,name,prepareStackTrace,prototype,stackTraceLimit
+captureStackTrace value=fn(captureStackTrace,2) writable=true enumerable=false configurable=true
+toString function captureStackTrace() { [native code] }
+prepareStackTrace value=fn(ErrorPrepareStackTrace,2) writable=true enumerable=false configurable=true
+stackTraceLimit value=10 writable=true enumerable=true configurable=true
+returns undefined
+own stack get=fn(,0) set=fn(,1) enumerable=false configurable=true
+keys 0 stack
+getter text function () { [native code] }
+one pair true true
+head "Error" string
+after set replaced true
+getter on other undefined undefined
+setter on other undefined 0
+throws number TypeError invalid_argument
+throws object TypeError invalid_argument
+throws undefined TypeError invalid_argument
+throws string TypeError invalid_argument
+throws symbol TypeError invalid_argument
+throws object TypeError invalid_argument
+throws frozen TypeError Cannot define property stack, object is not extensible
+throws sealed TypeError Cannot define property stack, object is not extensible
+throws not extensible TypeError Cannot define property stack, object is not extensible
+throws fixed stack TypeError Cannot redefine property: stack
+function target get=fn(,0) set=fn(,1) enumerable=false configurable=true f
+array target Error
+head "Error"
+head "X"
+head "Error: m"
+head "m"
+head "X"
+head "Error"
+head "1: 2"
+head "TS"
+head "Inherited: from proto"
+head "TypeError: te"
+head "RangeError"
+head throws object boom
+head throws number 5
+head throws object Cannot convert a Symbol value to a string
+late Late: m1 Late: m1
+error target true Error: own

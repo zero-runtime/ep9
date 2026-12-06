@@ -1,0 +1,23 @@
+limit 0 string true 0
+limit -1 string true 0
+limit 1 string true 1
+limit 2 string true 2
+limit 2.7 string true 2
+limit 4 string true 4
+limit -0.5 string true 0
+limit NaN string true 0
+limit x undefined true none
+limit 3 undefined true none
+limit undefined undefined true none
+limit null undefined true none
+limit true undefined true none
+limit [object Object] undefined true none
+limit 3n undefined true none
+limit 10 at least 5 true
+limit Infinity at least 5 true
+deleted undefined true none
+on the prototype string true 2
+accessor undefined true none
+data again string true 3
+read at the capture 3
+typescript form true function
