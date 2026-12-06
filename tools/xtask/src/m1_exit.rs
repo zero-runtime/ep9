@@ -763,12 +763,12 @@ fn fresh_named(root: &Path, commit: &str, paths: &[&str]) -> Result<String, Stri
 /// fields of an ep9-test262 JSON (tools/test262/src/provenance.rs), or the [`SOURCE_LINE`] of a
 /// nesting log.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Source {
-    commit: Option<String>,
-    dirty: Option<bool>,
+pub(crate) struct Source {
+    pub(crate) commit: Option<String>,
+    pub(crate) dirty: Option<bool>,
     made_by: Option<String>,
     /// (path, id) of the paths the input names (`"tree"` of the JSON, the [`TREES_LINE`] of a log).
-    trees: BTreeMap<String, String>,
+    pub(crate) trees: BTreeMap<String, String>,
     /// The runner read another commit, dirty flag or tree ids at the end of the run than at its
     /// start (`"source_changed_during_run": true`, CX5-C1).
     changed: bool,
@@ -782,7 +782,7 @@ struct Source {
     seam: bool,
     /// The [`FORKS_LINE`] of a nesting log, trimmed (FORK-CHECKOUT-ATTEST); None for a JSON
     /// (its runner's fork line is [`Runner`] `forks`) and for a log with no such line.
-    forks: Option<String>,
+    pub(crate) forks: Option<String>,
 }
 
 /// The build an input names (X3, [`build_check`]): an ep9-test262 JSON writes `preset` (the
@@ -967,7 +967,7 @@ impl Source {
 
     /// The source lines of a log: none gives an empty source (no commit); lines that differ, or
     /// one in another form, are Err(why).
-    fn of_log(log: &str) -> Result<Source, String> {
+    pub(crate) fn of_log(log: &str) -> Result<Source, String> {
         let mut found: Option<Source> = None;
         let mut trees: Option<BTreeMap<String, String>> = None;
         let mut forks: Option<String> = None;
@@ -1250,7 +1250,7 @@ fn source_check(c: &Ctx, s: &Source, paths: &[&str]) -> (Vec<String>, String) {
 
 /// Every path's id in `trees` is the id of that path at HEAD (a path HEAD does not have must be
 /// absent from `trees` too). An empty `trees` is not the same.
-fn same_trees(root: &Path, trees: &BTreeMap<String, String>, paths: &[&str]) -> bool {
+pub(crate) fn same_trees(root: &Path, trees: &BTreeMap<String, String>, paths: &[&str]) -> bool {
     !trees.is_empty()
         && paths.iter().all(|p| {
             let ours = git(
