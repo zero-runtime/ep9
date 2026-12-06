@@ -1906,7 +1906,7 @@ impl<'a> Sweeper<'a> {
     /// cell (every VO bit has its mark bit) is not walked. The walk would free nothing, keep
     /// every mark bit and only recompute the line marks, and those already cover every live
     /// cell: the last walk set them from the live cells, and every run handed out since was
-    /// marked used ([`next_free_run`], the overflow page) up to its unused tail
+    /// marked used ([`next_free_run`], the overflow page or GC-stress run) up to its unused tail
     /// ([`Inner::unmark_tail`]). Such a page keeps its line marks and only the free-line test
     /// runs (H09-Q6; before M5-P2 a minor GC's sweep walked every cell of every page: on the
     /// splay kernel the sweeps were about 93% of the extra instructions of S1 over S0, M5-P2
