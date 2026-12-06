@@ -42,6 +42,13 @@
 //! whose value is a literal or a function ([`runs_no_code`]), and a plain identifier head of
 //! a for-in/of (`for (x of o)`, `for (var x in o)`: its store follows the value).
 //!
+//! In strict code, a name that no scope declares ([`Resolution::Global`]) takes the same path
+//! for a plain `=` whose value runs code and for a destructuring target
+//! ([`FnGen::resolve_unresolvable`]): PutValue to a reference that was unresolvable when it
+//! was evaluated throws a ReferenceError, even if the value made a global of that name
+//! (§6.2.5.6 step 2.a; test262 `assign-to-global-undefined.js`). `StaGlobal` resolves at the
+//! store. Sloppy code, and strict code whose value runs no code, keep `StaGlobal`.
+//!
 //! GetValue of a dynamic name takes the strictness of the use site (§9.4.2 step 3): a `with`
 //! binding that is gone by then reads as undefined in sloppy code and throws a ReferenceError
 //! in strict code (§9.1.1.2.6 step 2). `LdaLookupSlot` and `LdaLookupSlotInsideTypeof` take the
@@ -105,12 +112,32 @@ impl<'a, 's> FnGen<'a, 's> {
     }
 
     /// Resolves `p` now when it is a dynamic name (see the module doc), so the read and the
-    /// store that follow use this reference. Any other target is returned as it is.
+    /// store that follow use this reference. A `super` member target keeps its base now
+    /// (`expr.rs` `pin_super_base`). Any other target is returned as it is.
     pub(crate) fn resolve_dynamic(&mut self, p: Prepared<'a, 's>) -> Prepared<'a, 's> {
+        let r = match p {
+            Prepared::Member(m) => return Prepared::Member(self.pin_super_base(m)),
+            Prepared::Binding(r) if matches!(r.resolution, Resolution::Dynamic { .. }) => r,
+            p => return p,
+        };
+        let regs = self.resolve_into_temps(r);
+        Prepared::Dynamic { r, regs }
+    }
+
+    /// Resolves `p` now when it is a name that no scope declares (a global lookup) in strict
+    /// code, for a plain `=` whose value runs code and for a destructuring target. If the name
+    /// is unresolvable now, PutValue throws a ReferenceError, even if the code that runs
+    /// before it makes a global of that name (ECMA-262 §6.2.5.6 PutValue step 2.a; test262
+    /// `assign-to-global-undefined.js`). `StaGlobal` resolves at the store, so it would not
+    /// throw then. The other orders need no early step: a compound, logical or update
+    /// assignment reads the name first (GetValue throws if it is unresolvable), and if the
+    /// name is gone at the store, `StaGlobal` throws as SetMutableBinding does (§9.1.1.2.5
+    /// step 2). Sloppy code stores in both cases (step 2.b).
+    pub(crate) fn resolve_unresolvable(&mut self, p: Prepared<'a, 's>) -> Prepared<'a, 's> {
         let Prepared::Binding(r) = p else {
             return p;
         };
-        if !matches!(r.resolution, Resolution::Dynamic { .. }) {
+        if !matches!(r.resolution, Resolution::Global) || !self.strict_at(r) {
             return p;
         }
         let regs = self.resolve_into_temps(r);

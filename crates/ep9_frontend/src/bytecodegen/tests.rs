@@ -1175,6 +1175,144 @@ fn super_keys_are_converted_by_get_value_and_put_value() {
     assert_eq!(steps(4), ["LoadKeyedFromSuper", "call", "call"]);
 }
 
+/// The opcodes and runtime ids of function `f` of `unit`, by name.
+fn op_names(unit: &VerifiedUnit, f: usize) -> Vec<String> {
+    use ep9_bytecode::{Instructions, RuntimeId};
+    Instructions::new(&unit.unit().functions[f].bytecode)
+        .map(|i| i.expect("verified code decodes"))
+        .map(|i| match i.opcode {
+            Opcode::CallRuntime => match RuntimeId::from_u16(i.unsigned(0) as u16) {
+                Some(r) => r.info().name.to_owned(),
+                None => "CallRuntime ?".to_owned(),
+            },
+            op => format!("{op:?}"),
+        })
+        .collect()
+}
+
+/// `o[k] op= v`, `o[k] &&= v` and `o[k]++` convert an object key once, before the read
+/// (GetValue step 3.c; `key_once.rs`): one `ToName` behind a `JumpIfJSReceiver`. A key that
+/// is never an object gets no check: an operator result, a literal, or a register local that
+/// this function sets only to such values. A plain `o[k] = v` converts once anyway (in
+/// `SetKeyedProperty`), so it gets no check either.
+#[test]
+fn keyed_read_write_targets_convert_an_object_key_once() {
+    for (src, checks) in [
+        ("function f(o, k) { o[k] += 1; }", 1),
+        ("function f(o, k) { o[k]++; }", 1),
+        ("function f(o, k) { return o[k] ??= 1; }", 1),
+        ("function f(o, k) { o[k] -= 1; o[k] &&= 2; }", 2),
+        ("function f(o, k) { o[k] = 1; }", 0),
+        (
+            "function f(o) { o['a' + 1] += 1; o[1]++; o[`t`] ||= 2; o[-1] *= 2; }",
+            0,
+        ),
+        (
+            "function f(o) { for (let i = 0; i < 2; i++) o[i] *= 2; }",
+            0,
+        ),
+        ("function f(o, x) { var k = 'a'; k += x; o[k]--; }", 0),
+        ("function f(o, x) { let k = 1; k = x; o[k]--; }", 1),
+        ("function f(o, x) { let k = 1; [k] = x; o[k]--; }", 1),
+        ("function f(o, x) { for (const k of x) o[k] += 1; }", 1),
+        ("function f(o) { for (const k in o) o[k] += 1; }", 0),
+        ("function f(o) { var k = 1; o[k] += 1; return () => k; }", 1),
+        ("function f(o) { o[{}] += 1; }", 1),
+        ("function f(o, k) { o.x += 1; o[k.x]++; }", 1),
+    ] {
+        let unit = compile_case(Sloppy, src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        let ops = op_names(&unit, 1);
+        // Each check is one `ToName` behind a `JumpIfJSReceiver` (an iterator step has its
+        // own `JumpIfJSReceiver`).
+        let to_name = ops.iter().filter(|o| *o == "ToName").count();
+        let receiver = ops.iter().filter(|o| *o == "JumpIfJSReceiver").count();
+        assert_eq!(to_name, checks, "{src}: {ops:?}");
+        assert!(receiver >= checks, "{src}: {ops:?}");
+    }
+}
+
+/// A `super` member target that is read or written after other code keeps the base it has
+/// at the reference (`pin_super_base`, expr.rs): GetSuperConstructor of the home object into
+/// the prototype of a new object. A store whose value runs no code does not need it.
+#[test]
+fn super_targets_keep_the_base() {
+    let src = "({ a() { super.x = v(); }, b() { super[k] += 1; }, c() { super.x++; }, \
+               d() { [super.x] = v; }, e() { super.x = 1; }, f() { return super[k]; } });";
+    let unit = compile_case(Sloppy, src).unwrap();
+    for (f, pinned) in [
+        (1, true),
+        (2, true),
+        (3, true),
+        (4, true),
+        (5, false),
+        (6, false),
+    ] {
+        let ops = op_names(&unit, f);
+        let has = |name: &str| ops.iter().any(|o| o == name);
+        assert_eq!(
+            (has("GetSuperConstructor"), has("SetPrototypeInLiteral")),
+            (pinned, pinned),
+            "function {f}: {ops:?}"
+        );
+    }
+}
+
+/// `delete super.x` and `delete super[k]` compile (they were `unsupported`): `this` is read
+/// (a hole check in a derived constructor), the key expression runs, then
+/// `ThrowReferenceErrorIfHole "super"` throws. No delete runs.
+#[test]
+fn delete_super_throws_a_reference_error() {
+    let src = "({ a() { return delete super.x; }, b(k) { return delete super[k()]; } }); \
+               class B extends Object { constructor() { delete super.x; super(); } }";
+    let unit = compile_case(Sloppy, src).unwrap();
+    for f in 1..=3 {
+        let ops = op_names(&unit, f);
+        assert!(
+            ops.iter().any(|o| o == "ThrowReferenceErrorIfHole"),
+            "{ops:?}"
+        );
+        assert!(!ops.iter().any(|o| o.starts_with("Delete")), "{ops:?}");
+    }
+    let calls = |f: usize| {
+        op_names(&unit, f)
+            .iter()
+            .filter(|o| o.starts_with("Call"))
+            .count()
+    };
+    assert_eq!(calls(2), 1, "the key expression runs");
+    assert!(
+        op_names(&unit, 3)
+            .iter()
+            .any(|o| o == "ThrowSuperNotCalledIfHole")
+    );
+}
+
+/// In strict code, `x = v()` where no scope declares `x` resolves `x` before `v()`
+/// (ResolveLookupSlot, then StoreLookupSlotResolved): PutValue to a reference that was
+/// unresolvable throws even if `v()` makes the global. A value that runs no code, a compound
+/// assignment (its read throws first) and sloppy code keep `StaGlobal`.
+#[test]
+fn strict_stores_to_undeclared_names_resolve_first() {
+    for (mode, src, early) in [
+        (Strict, "x = f();", true),
+        (Strict, "[x] = f();", true),
+        (Strict, "({ x } = f());", true),
+        (Strict, "x = 1;", false),
+        (Strict, "x += f();", false),
+        (Strict, "var x; x = f();", false),
+        (Sloppy, "x = f();", false),
+    ] {
+        let unit = compile_case(mode, src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        let ops = op_names(&unit, 0);
+        let has = |name: &str| ops.iter().any(|o| o == name);
+        assert_eq!(
+            (has("ResolveLookupSlot"), has("StoreLookupSlotResolved")),
+            (early, early),
+            "{src}: {ops:?}"
+        );
+    }
+}
+
 #[test]
 fn entry_points() {
     assert!(compile_script("1", Strictness::Sloppy).is_ok());

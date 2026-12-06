@@ -16,6 +16,7 @@ use oxc_ast::ast::{
 use oxc_span::{GetSpan, Span};
 
 use super::func::{FnGen, Gen};
+use super::key_once;
 use super::literal::{self, PropertyName};
 use super::lookup::runs_no_code;
 use crate::scope::{BindingLocation, ImplicitRef, NameId, Reference, Resolution};
@@ -1094,6 +1095,48 @@ impl<'a, 's> FnGen<'a, 's> {
         Ok(MemberRef::SuperKeyed { this, home, key })
     }
 
+    /// A `super` member target whose GetValue or PutValue comes after other code (the right
+    /// side, ToPropertyKey of the key, ToNumeric of the old value, an iterator step) keeps the
+    /// base it has now (ECMA-262 §13.3.7.3 MakeSuperPropertyReference step 3, GetSuperBase;
+    /// test262 `prop-expr-getsuperbase-before-topropertykey-*.js`, staging/sm
+    /// `superPropOrdering.js`). `GetNamedPropertyFromSuper`, `LoadKeyedFromSuper` and
+    /// `StoreToSuper` read the base as the prototype of the home object when they run, and that
+    /// code may change it. So the reference gets, in place of the home object, a new object
+    /// whose prototype is the base now; the three read the same base from it, and nothing else
+    /// sees that object:
+    ///
+    /// ```text
+    /// Ldar r_home; GetSuperConstructor r_base     ([[GetPrototypeOf]] of the home object, an
+    ///                                               ordinary object: GetSuperBase)
+    /// CreateEmptyObjectLiteral; Star r_pin
+    /// CallRuntime SetPrototypeInLiteral, r_pin-r_base   (the base is an object or null)
+    /// ```
+    ///
+    /// Other references are returned as they are.
+    pub(crate) fn pin_super_base(&mut self, m: MemberRef) -> MemberRef {
+        let (MemberRef::SuperNamed { home, .. } | MemberRef::SuperKeyed { home, .. }) = m else {
+            return m;
+        };
+        let regs = self.temps(2);
+        self.b.ldar(home).get_super_constructor(regs.get(1));
+        self.b.create_empty_object_literal().star(regs.get(0));
+        self.runtime(RuntimeId::SetPrototypeInLiteral, regs);
+        let pin = regs.get(0);
+        match m {
+            MemberRef::SuperNamed { this, name, .. } => MemberRef::SuperNamed {
+                this,
+                home: pin,
+                name,
+            },
+            MemberRef::SuperKeyed { this, key, .. } => MemberRef::SuperKeyed {
+                this,
+                home: pin,
+                key,
+            },
+            other => other,
+        }
+    }
+
     fn chain(&mut self, c: &'a ChainExpression<'a>) -> Gen {
         let nullish = self.b.new_label();
         let saved = self.chain_end.replace(nullish);
@@ -1964,7 +2007,7 @@ impl<'a, 's> FnGen<'a, 's> {
 
     fn delete_member(&mut self, m: &'a MemberExpression<'a>, at: Span, strict: bool) -> Gen {
         if let Expression::Super(s) = m.object() {
-            return self.unsupported("delete super", s.span);
+            return self.delete_super(m, s.span, at);
         }
         let mark = self.mark();
         match m {
@@ -1993,6 +2036,31 @@ impl<'a, 's> FnGen<'a, 's> {
                 self.private_delete(p)?;
             }
         }
+        self.release(mark);
+        Ok(())
+    }
+
+    /// `delete super.x` and `delete super[k]` (ECMA-262 §13.5.1.2 step 5.b): the super
+    /// reference is evaluated (GetThisBinding, which throws in a derived constructor before
+    /// `super()`; then the key expression, with no ToPropertyKey; GetSuperBase runs no code), then
+    /// a ReferenceError is thrown. Nothing is deleted and the base is not read (test262
+    /// `delete/super-property*.js`, staging/sm `superPropDelete.js`, `superElemDelete.js`).
+    /// The error comes from `ThrowReferenceErrorIfHole "super"`: `super` is a reserved word, so
+    /// no binding has that name, and the VM gives it the text "Unsupported reference to 'super'"
+    /// (node v26.14.0).
+    fn delete_super(&mut self, m: &'a MemberExpression<'a>, sup: Span, at: Span) -> Gen {
+        let mark = self.mark();
+        let this_ref = self.implicit(sup.start, ImplicitRef::This)?;
+        self.load_ref(this_ref, false);
+        if let MemberExpression::ComputedMemberExpression(c) = m {
+            self.expr_effect(&c.expression)?;
+        }
+        let k = self.str_const("super");
+        self.b.lda_the_hole();
+        self.expr_pos(at.start);
+        self.b.throw_reference_error_if_hole(k);
+        // Not reached: the value of the `delete` expression.
+        self.b.lda_true();
         self.release(mark);
         Ok(())
     }
@@ -2070,8 +2138,9 @@ impl<'a, 's> FnGen<'a, 's> {
         }
     }
 
-    /// `acc = current value of a prepared target`.
-    fn get_prepared(&mut self, p: &Prepared<'a, 's>, at: u32) {
+    /// `acc = current value of a prepared target`. `key` is the key expression of a computed
+    /// member target `o[k]` ([`key_once::computed_key`]).
+    fn get_prepared(&mut self, p: &Prepared<'a, 's>, at: u32, key: Option<&'a Expression<'a>>) {
         match p {
             Prepared::Binding(r) => self.load_ref(r, false),
             Prepared::Dynamic { r, regs } => {
@@ -2081,8 +2150,12 @@ impl<'a, 's> FnGen<'a, 's> {
             Prepared::Member(m) => {
                 // GetValue stores the converted key in the reference, so the PutValue that
                 // follows does not convert it again (ECMA-262 GetValue step 3.c).
-                if let MemberRef::SuperKeyed { key, .. } = *m {
-                    self.b.ldar(key).to_name().star(key);
+                match (*m, key) {
+                    (MemberRef::SuperKeyed { key, .. }, _) => {
+                        self.b.ldar(key).to_name().star(key);
+                    }
+                    (MemberRef::Keyed { obj, key }, Some(e)) => self.key_once(obj, key, e),
+                    _ => {}
                 }
                 self.load_member(*m, at);
             }
@@ -2109,9 +2182,16 @@ impl<'a, 's> FnGen<'a, 's> {
             }
             _ => None,
         };
+        let key = a
+            .left
+            .as_simple_assignment_target()
+            .and_then(key_once::computed_key);
         let target = self.prepare_target(&a.left)?;
         let target = if a.operator == AssignmentOperator::Assign && runs_no_code(&a.right) {
             target
+        } else if a.operator == AssignmentOperator::Assign {
+            let target = self.resolve_dynamic(target);
+            self.resolve_unresolvable(target)
         } else {
             self.resolve_dynamic(target)
         };
@@ -2124,7 +2204,7 @@ impl<'a, 's> FnGen<'a, 's> {
             | AssignmentOperator::LogicalAnd
             | AssignmentOperator::LogicalNullish => {
                 let end = self.b.new_label();
-                self.get_prepared(&target, at);
+                self.get_prepared(&target, at, key);
                 match a.operator {
                     AssignmentOperator::LogicalOr => {
                         self.b.jump_if_to_boolean_true(end);
@@ -2148,7 +2228,7 @@ impl<'a, 's> FnGen<'a, 's> {
                     return Err(super::internal(format!("assignment {op:?}")));
                 };
                 let arith = arith_of(bin).expect("compound assignment is arithmetic");
-                self.get_prepared(&target, at);
+                self.get_prepared(&target, at, key);
                 if let Some(imm) = smi_literal(&a.right) {
                     self.expr_pos(a.span.start);
                     self.emit_arith_smi(arith, imm);
@@ -2171,7 +2251,7 @@ impl<'a, 's> FnGen<'a, 's> {
         let at = u.argument.span().start;
         let target = self.prepare_simple(&u.argument)?;
         let target = self.resolve_dynamic(target);
-        self.get_prepared(&target, at);
+        self.get_prepared(&target, at, key_once::computed_key(&u.argument));
         let s = self.slot(FeedbackSlotKind::BinaryOp);
         let old = (keep && !u.prefix).then(|| {
             let r = self.temp();

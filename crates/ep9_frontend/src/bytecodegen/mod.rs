@@ -63,6 +63,7 @@ mod class_fields;
 mod expr;
 mod func;
 mod generator;
+mod key_once;
 mod literal;
 mod lookup;
 mod module;
@@ -450,6 +451,7 @@ fn gen_job<'a>(
                 meta.flags = meta.flags | FunctionFlags::ASYNC;
             }
             let mut g = FnGen::new(cx, info, meta);
+            g.key_root = key_once::KeyRoot::Program(fe.program);
             match cx.code {
                 CodeKind::Eval => g.gen_eval_program(fe.program)?,
                 CodeKind::Module => g.gen_module_program(fe.program)?,
@@ -462,6 +464,7 @@ fn gen_job<'a>(
             let info = sa.function(id);
             let meta = function_meta(cx, info, Some(&node.params), name);
             let mut g = FnGen::new(cx, info, meta);
+            g.key_root = key_once::KeyRoot::Function(node);
             g.gen_function(node)?;
             let (code, jobs) = g.finish()?;
             Ok((id, code, jobs))
@@ -470,6 +473,7 @@ fn gen_job<'a>(
             let info = sa.function(id);
             let meta = function_meta(cx, info, Some(&node.params), name);
             let mut g = FnGen::new(cx, info, meta);
+            g.key_root = key_once::KeyRoot::Arrow(node);
             g.gen_arrow(node)?;
             let (code, jobs) = g.finish()?;
             Ok((id, code, jobs))
@@ -485,6 +489,7 @@ fn gen_job<'a>(
                 (meta.source_start, meta.source_end) = (class.span.start, class.span.end);
             }
             let mut g = FnGen::new(cx, info, meta);
+            g.key_root = key_once::KeyRoot::Class(class);
             g.gen_default_constructor(class)?;
             let (code, jobs) = g.finish()?;
             Ok((id, code, jobs))
