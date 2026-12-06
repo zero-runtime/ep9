@@ -510,6 +510,7 @@ export const CHECKS = {
       'node/fs.rs',
       'node/os.rs',
       'node/module.rs',
+      'node/vm.rs',
     ].map((f) => `${RT}/src/${f}`);
     for (const l of codeLines(input, `${RT}/src/`)) {
       if (!files.includes(l.path)) continue;

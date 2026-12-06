@@ -1,0 +1,19 @@
+"x.js:1"
+"if (1) throw new RangeError(\"r\")"
+"       ^"
+""
+"tab.js:1"
+"\tthrow new Error(\"tab\")"
+"\t^"
+"two.js:6"
+"throw new Error(\"two\")"
+"^"
+two
+"Error: q"
+thrown 5
+thrown keys a
+["Error: made","    at m.js:1:1"]
+context error false true
+"ctx.js:1"
+0 "again.js:1" 2
+1 "again.js:1" 2

@@ -1,0 +1,4 @@
+object true true true
+true 2 8
+42 1 symbol
+Script,compileFunction,constants,createContext,createScript,default,isContext,runInContext,runInNewContext,runInThisContext

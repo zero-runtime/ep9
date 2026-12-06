@@ -31,6 +31,8 @@ pub(crate) struct Shared {
     pub(crate) exit: ExitState,
     /// The isolate's terminate handle: `process.exit` stops the running JS with it.
     pub(crate) terminate: TerminateHandle,
+    /// The compiled units of `vm.Script` objects (`node/vm.rs`; Rust data by id, rule G-8).
+    pub(crate) vm: RefCell<crate::node::vm::Units>,
 }
 
 /// The facts of the process that `process` and `node:os` show. Rust data only (rule G-1).

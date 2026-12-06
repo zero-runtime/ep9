@@ -1,0 +1,22 @@
+create true true false false
+this false true
+global is not a context false
+keys x,o,f,y,z,w 42 17 3 4 function undefined
+live read 100 6
+same object true
+realm false true false
+builtin not on sandbox false function
+deleted false undefined
+desc {"value":17,"writable":true,"enumerable":true,"configurable":true}
+redeclared var keeps the value 1
+getter G
+new context 3 object
+main globals undefined,undefined,undefined,undefined,undefined
+closure 11 11 7
+later string
+order A,B false
+sandbox chain hi there
+default sandbox object 0 true
+instanceof Object true
+dont contextify true true false function 1
+constants USE_MAIN_CONTEXT_DEFAULT_LOADER,DONT_CONTEXTIFY true Symbol(vm_context_no_contextify)

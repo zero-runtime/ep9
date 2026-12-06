@@ -154,6 +154,7 @@ impl Runtime {
             },
             exit: ExitState::default(),
             terminate: isolate.terminate_handle(),
+            vm: RefCell::default(),
         });
         state::install(Rc::clone(&shared))?;
         trace.mark("bootstrap");

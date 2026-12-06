@@ -1,0 +1,716 @@
+// The node:vm module of ep9_rt (map M4 W8; lane L5 design section 8, "later: vm"). Written
+// for ep9; not a copy of node's code. The argument checks and their error texts follow the
+// output of node 24 (the e2e reference node).
+//
+// The completion value is a function (n) -> the exports; node/vm.rs calls it once, at the first
+// use of node:vm. n holds the host functions of node/vm.rs: makeContext, compile, run,
+// evaluate, release.
+//
+// A context is a realm. Its global object G is not the sandbox S that the program gives to
+// createContext (as in node: `vm.runInContext('this', ctx) !== ctx`). They are joined so:
+//
+//   own key k of S       G.k is an accessor that reads and writes S.k (a forwarder), made or
+//                        removed on each entry into the context; `var k` keeps it
+//   any other name       G's prototype is a Proxy P: its traps look in S (with S's prototype
+//                        chain) first, then in the realm's Object.prototype; a write of a name
+//                        that neither has goes to S, as node writes it to the sandbox
+//   var, function,       an own property of G (non-configurable for var and function): copied
+//   defineProperty       to S on each exit from the context, and from S back to G on entry
+//
+// Gaps against node, which uses V8 interceptors (G: no local node source): a built-in global
+// that the context writes (`Array = 1`) stays on G and does not go to S; a function of the
+// context that runs outside vm sees its var and function names as of the last exit;
+// Object.getPrototypeOf(globalThis) in a context is P. Not built: `timeout` and
+// `breakOnSigint` (checked, then not used), `microtaskMode` (one job queue per isolate),
+// `codeGeneration` (one compile-strings hook per isolate), `importModuleDynamically` (import()
+// in vm code uses the ep9_rt loader), cached data (`createCachedData` gives an empty
+// Uint8Array; given cachedData is rejected), `measureMemory`, the vm.Module classes.
+(function (n) {
+  'use strict';
+
+  const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf, setPrototypeOf, isExtensible, is } = Object;
+  const ReflectApply = Reflect.apply;
+  const ReflectGet = Reflect.get;
+  const ReflectSet = Reflect.set;
+  const ReflectHas = Reflect.has;
+  const ReflectOwnKeys = Reflect.ownKeys;
+  const ReflectDeleteProperty = Reflect.deleteProperty;
+  const ReflectDefineProperty = Reflect.defineProperty;
+  const ArrayIsArray = Array.isArray;
+  const NumberIsInteger = Number.isInteger;
+  const isView = ArrayBuffer.isView;
+  const ProxyCtor = Proxy;
+  const TypeErrorCtor = TypeError;
+  const RangeErrorCtor = RangeError;
+  const SyntaxErrorCtor = SyntaxError;
+
+  // ---- node's error forms ------------------------------------------------------------------
+
+  // An error with node's code: `code` (enumerable) and the code in String(e) and in the first
+  // line of the stack (node: "TypeError [ERR_INVALID_ARG_TYPE]: ...").
+  function codeError(Base, code, message) {
+    const e = new Base(message);
+    defineProperty(e, 'toString', {
+      value() {
+        return `${this.name} [${code}]: ${this.message}`;
+      },
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+    e.code = code;
+    const head = `${e.name}: `;
+    const stack = e.stack;
+    if (typeof stack === 'string' && stack.startsWith(head)) {
+      e.stack = `${e.name} [${code}]: ${stack.slice(head.length)}`;
+    }
+    return e;
+  }
+
+  // node's text of a value in an ERR_INVALID_ARG_TYPE message.
+  function describe(v) {
+    if (v === null) return 'null';
+    if (v === undefined) return 'undefined';
+    switch (typeof v) {
+      case 'bigint':
+        return `type bigint (${v}n)`;
+      case 'number':
+        if (v === 0) return 1 / v === -Infinity ? 'type number (-0)' : 'type number (0)';
+        return `type number (${v})`;
+      case 'boolean':
+        return `type boolean (${v})`;
+      case 'symbol':
+        return `type symbol (${String(v)})`;
+      case 'function':
+        return `function ${v.name}`;
+      case 'object':
+        if (v.constructor && 'name' in v.constructor) return `an instance of ${v.constructor.name}`;
+        return ReflectOwnKeys(v).length === 0 ? '[Object: null prototype] {}' : '[Object: null prototype]';
+      case 'string': {
+        const s = v.length > 28 ? `${v.slice(0, 25)}...` : v;
+        return s.includes("'") ? `type string (${JSON.stringify(s)})` : `type string ('${s}')`;
+      }
+      default:
+        return `type ${typeof v}`;
+    }
+  }
+
+  // node's util.inspect text of a primitive (ERR_OUT_OF_RANGE, ERR_INVALID_ARG_VALUE).
+  function inspect(v) {
+    if (typeof v === 'string') {
+      if (!v.includes("'")) return `'${v}'`;
+      if (!v.includes('"')) return `"${v}"`;
+      return `\`${v}\``;
+    }
+    if (typeof v === 'number') return is(v, -0) ? '-0' : String(v);
+    if (typeof v === 'bigint') return `${v}n`;
+    if (v !== null && (typeof v === 'object' || typeof v === 'function')) return describe(v);
+    return String(v);
+  }
+
+  const kTypes = ['string', 'function', 'number', 'object', 'Function', 'Object', 'boolean', 'bigint', 'symbol'];
+  const classRe = /^([A-Z][a-z0-9]*)+$/;
+
+  function list(items, joiner) {
+    if (items.length > 2) return `${items.slice(0, -1).join(', ')}, or ${items[items.length - 1]}`;
+    return items.join(joiner);
+  }
+
+  function invalidArgType(name, expected, actual) {
+    const kind = name.includes('.') ? 'property' : 'argument';
+    let msg = `The "${name}" ${kind} must be `;
+    const types = [];
+    const instances = [];
+    const other = [];
+    for (const e of ArrayIsArray(expected) ? expected : [expected]) {
+      if (kTypes.includes(e)) types.push(e.toLowerCase());
+      else if (classRe.test(e)) instances.push(e);
+      else other.push(e);
+    }
+    if (instances.length > 0 && types.includes('object')) {
+      types.splice(types.indexOf('object'), 1);
+      instances.push('Object');
+    }
+    if (types.length > 0) {
+      msg += types.length > 1 ? `one of type ${list(types, ' or ')}` : `of type ${types[0]}`;
+      if (instances.length > 0 || other.length > 0) msg += ' or ';
+    }
+    if (instances.length > 0) {
+      msg += `an instance of ${list(instances, ' or ')}`;
+      if (other.length > 0) msg += ' or ';
+    }
+    if (other.length > 0) {
+      if (other.length > 1) msg += `one of ${list(other, ' or ')}`;
+      else msg += `${other[0].toLowerCase() !== other[0] ? 'an ' : ''}${other[0]}`;
+    }
+    return codeError(TypeErrorCtor, 'ERR_INVALID_ARG_TYPE', `${msg}. Received ${describe(actual)}`);
+  }
+
+  // node's 1_000_000 form of a large integer.
+  function grouped(text) {
+    let res = '';
+    let i = text.length;
+    const start = text[0] === '-' ? 1 : 0;
+    for (; i >= start + 4; i -= 3) res = `_${text.slice(i - 3, i)}${res}`;
+    return `${text.slice(0, i)}${res}`;
+  }
+
+  function outOfRange(name, range, input) {
+    const received = NumberIsInteger(input) && Math.abs(input) > 2 ** 32 ? grouped(String(input)) : inspect(input);
+    return codeError(RangeErrorCtor, 'ERR_OUT_OF_RANGE', `The value of "${name}" is out of range. It must be ${range}. Received ${received}`);
+  }
+
+  function invalidArgValue(name, value, reason) {
+    let shown = inspect(value);
+    if (shown.length > 128) shown = `${shown.slice(0, 128)}...`;
+    const kind = name.includes('.') ? 'property' : 'argument';
+    return codeError(TypeErrorCtor, 'ERR_INVALID_ARG_VALUE', `The ${kind} '${name}' ${reason}. Received ${shown}`);
+  }
+
+  // ---- node's argument checks ----------------------------------------------------------------
+
+  const kAllowNull = 1;
+  const kAllowArray = 2;
+
+  function validateObject(v, name, flags = 0) {
+    if (v === null) {
+      if (flags & kAllowNull) return;
+      throw invalidArgType(name, 'Object', v);
+    }
+    if (typeof v !== 'object' || (!(flags & kAllowArray) && ArrayIsArray(v))) {
+      throw invalidArgType(name, 'Object', v);
+    }
+  }
+
+  function validateString(v, name) {
+    if (typeof v !== 'string') throw invalidArgType(name, 'string', v);
+  }
+
+  function validateBoolean(v, name) {
+    if (typeof v !== 'boolean') throw invalidArgType(name, 'boolean', v);
+  }
+
+  function validateInt32(v, name) {
+    if (typeof v !== 'number') throw invalidArgType(name, 'number', v);
+    if (!NumberIsInteger(v)) throw outOfRange(name, 'an integer', v);
+    if (v < -2147483648 || v > 2147483647) throw outOfRange(name, '>= -2147483648 && <= 2147483647', v);
+  }
+
+  function validateUint32(v, name, positive) {
+    if (typeof v !== 'number') throw invalidArgType(name, 'number', v);
+    if (!NumberIsInteger(v)) throw outOfRange(name, 'an integer', v);
+    const min = positive ? 1 : 0;
+    if (v < min || v > 4294967295) throw outOfRange(name, `>= ${min} && <= 4294967295`, v);
+  }
+
+  function validateArray(v, name) {
+    if (!ArrayIsArray(v)) throw invalidArgType(name, 'Array', v);
+  }
+
+  function validateBuffer(v, name) {
+    if (!isView(v)) throw invalidArgType(name, ['Buffer', 'TypedArray', 'DataView'], v);
+  }
+
+  function validateOneOf(v, name, allowed) {
+    if (!allowed.includes(v)) {
+      const text = allowed.map((a) => (typeof a === 'string' ? `'${a}'` : String(a))).join(', ');
+      throw invalidArgValue(name, v, `must be one of: ${text}`);
+    }
+  }
+
+  // ---- contexts ------------------------------------------------------------------------------
+
+  // sandbox (or the global of a DONT_CONTEXTIFY context) -> its record:
+  //   { global: G, sandbox: S or null, base: the own keys of G when it was made,
+  //     fwd: key -> { get, orig } for the forwarders on G (orig: the built-in it hides) }
+  const contexts = new WeakMap();
+  let contextIndex = 0;
+
+  const DONT_CONTEXTIFY = Symbol('vm_context_no_contextify');
+  const USE_MAIN_CONTEXT_DEFAULT_LOADER = Symbol('vm_dynamic_import_main_context_default');
+
+  // The traps of P, the prototype of G: the sandbox's names first (with its prototype chain, as
+  // node's interceptors read it), then the realm's Object.prototype.
+  function scopeHandler(G, S, OP) {
+    return {
+      has(_t, k) {
+        return ReflectHas(S, k) || ReflectHas(OP, k);
+      },
+      get(_t, k, r) {
+        return ReflectHas(S, k) ? ReflectGet(S, k) : ReflectGet(OP, k, r);
+      },
+      set(_t, k, v, r) {
+        if (r !== G || (!ReflectHas(S, k) && ReflectHas(OP, k))) return ReflectSet(OP, k, v, r);
+        ReflectSet(S, k, v);
+        return true;
+      },
+      getPrototypeOf() {
+        return OP;
+      },
+    };
+  }
+
+  function isContext(object) {
+    validateObject(object, 'object', kAllowArray);
+    return contexts.has(object);
+  }
+
+  function validateContext(v) {
+    if (!isContext(v)) throw invalidArgType('contextifiedObject', 'vm.Context', v);
+  }
+
+  function createContext(contextObject = {}, options = {}) {
+    if (contextObject !== DONT_CONTEXTIFY && isContext(contextObject)) return contextObject;
+    validateObject(options, 'options');
+    const { name = `VM Context ${contextIndex++}`, origin, codeGeneration, microtaskMode } = options;
+    validateString(name, 'options.name');
+    if (origin !== undefined) validateString(origin, 'options.origin');
+    if (codeGeneration !== undefined) {
+      validateObject(codeGeneration, 'options.codeGeneration');
+      const { strings = true, wasm = true } = codeGeneration;
+      validateBoolean(strings, 'options.codeGeneration.strings');
+      validateBoolean(wasm, 'options.codeGeneration.wasm');
+    }
+    validateOneOf(microtaskMode, 'options.microtaskMode', ['afterEvaluate', undefined]);
+    const G = n.makeContext();
+    const base = new Set(ReflectOwnKeys(G));
+    if (contextObject === DONT_CONTEXTIFY) {
+      contexts.set(G, { global: G, sandbox: null, base, fwd: null });
+      return G;
+    }
+    const S = contextObject;
+    const OP = getPrototypeOf(G);
+    setPrototypeOf(G, new ProxyCtor(OP, scopeHandler(G, S, OP)));
+    contexts.set(S, { global: G, sandbox: S, base, fwd: new Map() });
+    return S;
+  }
+
+  // Makes G.k a forwarder to S.k. `orig`: the descriptor of the built-in of G that it hides.
+  function forward(rec, k, orig, enumerable) {
+    const S = rec.sandbox;
+    const get = function () {
+      return ReflectGet(S, k);
+    };
+    const set = function (v) {
+      ReflectSet(S, k, v);
+    };
+    defineProperty(rec.global, k, { get, set, enumerable, configurable: true });
+    rec.fwd.set(k, { get, orig });
+  }
+
+  // Removes the forwarder of k (if G still has it) and puts back the built-in it hid.
+  function unforward(rec, k, f) {
+    const G = rec.global;
+    const d = getOwnPropertyDescriptor(G, k);
+    if (d !== undefined && d.get === f.get) {
+      ReflectDeleteProperty(G, k);
+      if (f.orig !== undefined) defineProperty(G, k, f.orig);
+    }
+    rec.fwd.delete(k);
+  }
+
+  // The entry into a context: a forwarder for each own key of S; the value of S goes to a var
+  // or function of G that has the same name. Gives the own keys of S (for `exit`).
+  function enter(rec) {
+    const S = rec.sandbox;
+    if (S === null) return null;
+    const G = rec.global;
+    const keys = ReflectOwnKeys(S);
+    const present = new Set(keys);
+    for (const [k, f] of rec.fwd) {
+      if (!present.has(k)) unforward(rec, k, f);
+    }
+    for (const k of keys) {
+      const sd = getOwnPropertyDescriptor(S, k);
+      if (sd === undefined) continue;
+      const f = rec.fwd.get(k);
+      const d = getOwnPropertyDescriptor(G, k);
+      if (f !== undefined) {
+        if (d !== undefined && d.get === f.get) continue;
+        rec.fwd.delete(k);
+      }
+      if (d === undefined) {
+        if (isExtensible(G)) forward(rec, k, undefined, sd.enumerable);
+      } else if (d.configurable) {
+        forward(rec, k, rec.base.has(k) ? d : undefined, sd.enumerable);
+      } else if ('value' in d && d.writable) {
+        const v = ReflectGet(S, k);
+        if (!is(v, d.value)) ReflectSet(G, k, v);
+      }
+    }
+    return keys;
+  }
+
+  // Copies the own property k of G (descriptor d) to S. A configurable data property then
+  // becomes a forwarder.
+  function copyOut(rec, k, d) {
+    const S = rec.sandbox;
+    if ('value' in d) {
+      if (!(ReflectHas(S, k) && is(ReflectGet(S, k), d.value))) ReflectSet(S, k, d.value);
+      if (d.configurable && !rec.base.has(k)) {
+        const sd = getOwnPropertyDescriptor(S, k);
+        if (sd !== undefined) forward(rec, k, undefined, sd.enumerable);
+      }
+    } else {
+      ReflectDefineProperty(S, k, { get: d.get, set: d.set, enumerable: d.enumerable, configurable: true });
+    }
+  }
+
+  // The exit from a context (`before`: the own keys of S at the entry): a forwarder that the
+  // context deleted deletes the key of S; one that a declaration replaced, and each new own key
+  // of G, go to S. node defines a script's var and function names on the sandbox when the
+  // script starts, so they come before the names that its code wrote to S (through P) in the
+  // key order of S: those names move behind them.
+  function exit(rec, before) {
+    const S = rec.sandbox;
+    if (S === null) return;
+    const G = rec.global;
+    for (const [k, f] of rec.fwd) {
+      const d = getOwnPropertyDescriptor(G, k);
+      if (d !== undefined && d.get === f.get) continue;
+      rec.fwd.delete(k);
+      if (d === undefined) ReflectDeleteProperty(S, k);
+      else copyOut(rec, k, d);
+    }
+    const fresh = [];
+    for (const k of ReflectOwnKeys(G)) {
+      if (rec.base.has(k) || rec.fwd.has(k)) continue;
+      const d = getOwnPropertyDescriptor(G, k);
+      if (d === undefined) continue;
+      if (getOwnPropertyDescriptor(S, k) === undefined) fresh.push([k, d]);
+      else copyOut(rec, k, d);
+    }
+    const moved = [];
+    if (fresh.length > 0 && before !== null) {
+      const had = new Set(before);
+      for (const k of ReflectOwnKeys(S)) {
+        if (had.has(k)) continue;
+        const d = getOwnPropertyDescriptor(S, k);
+        if (d !== undefined && d.configurable && ReflectDeleteProperty(S, k)) moved.push([k, d]);
+      }
+    }
+    for (const [k, d] of fresh) copyOut(rec, k, d);
+    for (const [k, d] of moved) ReflectDefineProperty(S, k, d);
+  }
+
+  // ---- source text, positions and node's arrow lines ------------------------------------------
+
+  // An offset above this many lines or columns is not applied to the positions (the padding
+  // would be that many characters of text). G: node has no such cap.
+  const MAX_PAD = 1 << 16;
+
+  // The compiled text of `code`: lineOffset new lines and columnOffset spaces before it, so
+  // that the positions in errors and stacks count from the offsets (a leading #! becomes //,
+  // the same length, as it is no longer at the start). `prefix` is wrapper text before the
+  // code on its first line, `suffix` after it.
+  function sourceOf(code, filename, lineOffset, columnOffset, prefix = '', suffix = '') {
+    const lines = lineOffset > 0 && lineOffset <= MAX_PAD ? lineOffset : 0;
+    const cols = columnOffset > 0 && columnOffset <= MAX_PAD ? columnOffset : 0;
+    let body = code;
+    if (prefix === '' && (lines > 0 || cols > 0) && body.startsWith('#!')) body = `//${body.slice(2)}`;
+    const text = `${'\n'.repeat(lines)}${' '.repeat(cols)}${prefix}${body}${suffix}`;
+    return { code, filename, lineOffset, lines, cols: cols + prefix.length, text };
+  }
+
+  const decorated = new WeakSet();
+
+  // node's arrow lines before the stack of an error that leaves vm: the file and line, the line
+  // of source, then `^` under the place. `width`: the number of `^` of a SyntaxError (0 at the
+  // end of the input, as V8), or -1 for a thrown error (one `^`).
+  function decorate(e, src, line, column, width) {
+    if (e === null || (typeof e !== 'object' && typeof e !== 'function') || decorated.has(e)) return;
+    const lines = src.code.split(/\r\n|\n|\r|\u2028|\u2029/);
+    let index = line - 1 - src.lines;
+    if (index < 0) return;
+    let col = column - 1 - (index === 0 ? src.cols : 0);
+    if (index >= lines.length) {
+      // A SyntaxError in the wrapper text after the code (compileFunction): V8 parses the body
+      // alone, so it marks the end of the input.
+      if (width < 0) return;
+      index = lines.length - 1;
+      col = lines[index].length;
+      width = 0;
+    }
+    const text = lines[index];
+    // node marks the throw statement; a frame marks where the error was made, so
+    // `throw new Error()` moves to its `throw`.
+    if (width < 0) {
+      const m = /\bthrow\s+(?:new\s+)?$/.exec(text.slice(0, Math.max(col, 0)));
+      if (m !== null) col = m.index;
+    }
+    col = Math.max(col, 0);
+    let pad = '';
+    for (let i = 0; i < col && i < text.length; i++) pad += text[i] === '\t' ? '\t' : ' ';
+    const stack = e.stack;
+    if (typeof stack !== 'string') return;
+    e.stack = `${src.filename}:${index + 1 + src.lineOffset}\n${text}\n${pad}${'^'.repeat(width < 0 ? 1 : width)}\n\n${stack}`;
+    decorated.add(e);
+  }
+
+  // The arrow of an error that a script threw: at its first stack frame, if that frame is in
+  // the script's file.
+  function decorateThrow(e, src, file) {
+    if (e === null || typeof e !== 'object') return;
+    const stack = e.stack;
+    if (typeof stack !== 'string') return;
+    const frame = stack.split('\n').find((l) => l.trimStart().startsWith('at '));
+    if (frame === undefined) return;
+    let at = frame.trimStart().slice(3);
+    const open = at.lastIndexOf(' (');
+    if (at.endsWith(')') && open >= 0) at = at.slice(open + 2, -1);
+    const c2 = at.lastIndexOf(':');
+    const c1 = at.lastIndexOf(':', c2 - 1);
+    if (c1 < 0 || at.slice(0, c1) !== file) return;
+    const line = Number(at.slice(c1 + 1, c2));
+    const column = Number(at.slice(c2 + 1));
+    if (!NumberIsInteger(line) || !NumberIsInteger(column)) return;
+    decorate(e, src, line, column, -1);
+  }
+
+  // The name of the unit in stack traces (V8 shows an empty name as <anonymous>).
+  function fileOf(filename) {
+    return filename === '' ? '<anonymous>' : filename;
+  }
+
+  // ---- scripts -------------------------------------------------------------------------------
+
+  // Script -> { id, src }; the unit of id lives in node/vm.rs until the Script is collected.
+  const scripts = new WeakMap();
+  const registry = new FinalizationRegistry((id) => n.release(id));
+  const kParsingContext = Symbol('kParsingContext');
+
+  // The options of a Script (node's checks and order). `options` is an object or a file name.
+  function scriptArgs(code, options) {
+    const text = `${code}`;
+    let o = options === undefined ? {} : options;
+    if (typeof o === 'string') o = { filename: o };
+    else validateObject(o, 'options');
+    const {
+      filename = 'evalmachine.<anonymous>',
+      lineOffset = 0,
+      columnOffset = 0,
+      cachedData,
+      produceCachedData = false,
+      [kParsingContext]: parsingContext,
+    } = o;
+    validateString(filename, 'options.filename');
+    validateInt32(lineOffset, 'options.lineOffset');
+    validateInt32(columnOffset, 'options.columnOffset');
+    if (cachedData !== undefined) validateBuffer(cachedData, 'options.cachedData');
+    validateBoolean(produceCachedData, 'options.produceCachedData');
+    const rec = parsingContext === undefined ? null : contexts.get(parsingContext);
+    return { src: sourceOf(text, filename, lineOffset, columnOffset), rec: rec === undefined ? null : rec, cachedData, produceCachedData };
+  }
+
+  // The options of a run: node's checks; gives displayErrors.
+  function runArgs(options) {
+    const o = options === undefined ? {} : options;
+    validateObject(o, 'options');
+    if (o.timeout !== undefined) validateUint32(o.timeout, 'options.timeout', true);
+    const { displayErrors = true, breakOnSigint = false } = o;
+    validateBoolean(displayErrors, 'options.displayErrors');
+    validateBoolean(breakOnSigint, 'options.breakOnSigint');
+    return displayErrors;
+  }
+
+  // The context options of runInNewContext (node's names: contextName, contextOrigin, ...).
+  function contextArgs(options) {
+    if (!options) return {};
+    const out = { name: options.contextName, origin: options.contextOrigin, microtaskMode: options.microtaskMode };
+    if (out.name !== undefined) validateString(out.name, 'options.contextName');
+    if (out.origin !== undefined) validateString(out.origin, 'options.contextOrigin');
+    if (options.contextCodeGeneration !== undefined) {
+      validateObject(options.contextCodeGeneration, 'options.contextCodeGeneration');
+      const { strings, wasm } = options.contextCodeGeneration;
+      if (strings !== undefined) validateBoolean(strings, 'options.contextCodeGeneration.strings');
+      if (wasm !== undefined) validateBoolean(wasm, 'options.contextCodeGeneration.wasm');
+      out.codeGeneration = { strings, wasm };
+    }
+    if (out.microtaskMode !== undefined) validateString(out.microtaskMode, 'options.microtaskMode');
+    return out;
+  }
+
+  // Compiles a script for the realm `rec` (null: the main realm); a SyntaxError gets the arrow.
+  function compileScript(src, rec) {
+    const out = [];
+    try {
+      return n.compile(src.text, fileOf(src.filename), rec === null ? undefined : rec.global, out);
+    } catch (e) {
+      if (out.length === 3) decorate(e, src, out[0], out[1], out[2]);
+      throw e;
+    }
+  }
+
+  // Runs the unit `id` in the context `rec` (null: the main realm), with the sandbox sync.
+  function runScript(id, src, rec, display) {
+    const before = rec === null ? null : enter(rec);
+    try {
+      return n.run(id, rec === null ? undefined : rec.global);
+    } catch (e) {
+      if (display) decorateThrow(e, src, fileOf(src.filename));
+      throw e;
+    } finally {
+      if (rec !== null) exit(rec, before);
+    }
+  }
+
+  // A script that runs once (the runIn* functions): its unit is released after the run.
+  function runOnce(args, rec, options) {
+    const id = compileScript(args.src, args.rec);
+    try {
+      const display = runArgs(options);
+      return runScript(id, args.src, rec, display);
+    } finally {
+      n.release(id);
+    }
+  }
+
+  function scriptOf(s) {
+    const v = scripts.get(s);
+    if (v === undefined) throw new TypeErrorCtor('Illegal invocation');
+    return v;
+  }
+
+  // node's Script extends ContextifyScript, whose prototype has createCachedData.
+  class ContextifyScript {
+    createCachedData() {
+      scriptOf(this);
+      return new Uint8Array(0);
+    }
+  }
+
+  class Script extends ContextifyScript {
+    constructor(code, options = {}) {
+      super();
+      const args = scriptArgs(code, options);
+      const id = compileScript(args.src, args.rec);
+      scripts.set(this, { id, src: args.src });
+      registry.register(this, id);
+      if (args.cachedData !== undefined) this.cachedDataRejected = true;
+      if (args.produceCachedData) this.cachedDataProduced = false;
+    }
+
+    runInThisContext(options) {
+      const display = runArgs(options);
+      const s = scriptOf(this);
+      return runScript(s.id, s.src, null, display);
+    }
+
+    runInContext(contextifiedObject, options) {
+      validateContext(contextifiedObject);
+      const display = runArgs(options);
+      const s = scriptOf(this);
+      return runScript(s.id, s.src, contexts.get(contextifiedObject), display);
+    }
+
+    runInNewContext(contextObject, options) {
+      const context = createContext(contextObject, contextArgs(options));
+      return this.runInContext(context, options);
+    }
+  }
+
+  function createScript(code, options) {
+    return new Script(code, options);
+  }
+
+  function runInThisContext(code, options) {
+    const o = typeof options === 'string' ? { filename: options } : options;
+    return runOnce(scriptArgs(code, o), null, o);
+  }
+
+  function runInContext(code, contextifiedObject, options) {
+    validateContext(contextifiedObject);
+    const o = typeof options === 'string' ? { filename: options } : { ...options };
+    o[kParsingContext] = contextifiedObject;
+    return runOnce(scriptArgs(code, o), contexts.get(contextifiedObject), o);
+  }
+
+  function runInNewContext(code, contextObject, options) {
+    const o = typeof options === 'string' ? { filename: options } : options;
+    const context = createContext(contextObject, contextArgs(o));
+    const o2 = { ...o, [kParsingContext]: context };
+    return runOnce(scriptArgs(code, o2), contexts.get(context), o2);
+  }
+
+  // ---- compileFunction -------------------------------------------------------------------------
+
+  // A parameter name is one identifier: no space and no punctuation, so it cannot leave the
+  // parameter list of the wrapper (node 24 aborts on such a name).
+  const badParam = /[\s(){}[\],;:=.+\-*\/%!?<>|&^~'"`@#]/;
+
+  // The function is made by a wrapper script on one line, so the lines of `code` keep their
+  // numbers; the columns of its first line move by the wrapper text (HH-5, a compile_function
+  // hook, gives true columns). Each context extension is a `with` scope around the function,
+  // the last one innermost.
+  function compileFunction(code, params, options = {}) {
+    validateString(code, 'code');
+    validateObject(options, 'options');
+    if (params !== undefined) {
+      validateArray(params, 'params');
+      for (let i = 0; i < params.length; i++) validateString(params[i], `params[${i}]`);
+    }
+    const {
+      filename = '',
+      columnOffset = 0,
+      lineOffset = 0,
+      cachedData = undefined,
+      produceCachedData = false,
+      parsingContext = undefined,
+      contextExtensions = [],
+    } = options;
+    validateString(filename, 'options.filename');
+    validateInt32(columnOffset, 'options.columnOffset');
+    validateInt32(lineOffset, 'options.lineOffset');
+    if (cachedData !== undefined) validateBuffer(cachedData, 'options.cachedData');
+    validateBoolean(produceCachedData, 'options.produceCachedData');
+    if (parsingContext !== undefined) {
+      if (typeof parsingContext !== 'object' || parsingContext === null || !isContext(parsingContext)) {
+        throw invalidArgType('options.parsingContext', 'Context', parsingContext);
+      }
+    }
+    validateArray(contextExtensions, 'options.contextExtensions');
+    for (let i = 0; i < contextExtensions.length; i++) {
+      validateObject(contextExtensions[i], `options.contextExtensions[${i}]`, kAllowNull);
+    }
+    const names = params === undefined ? [] : params;
+    for (const p of names) {
+      if (p === '' || badParam.test(p)) throw new SyntaxErrorCtor(`Invalid parameter name: ${JSON.stringify(p)}`);
+    }
+    const exts = contextExtensions.filter((e) => e !== null);
+    const inner = `function (${names.join(', ')}) {`;
+    const prefix = exts.length === 0 ? `(${inner}` : `(function () { with (this) return ${'function () { with (this) return '.repeat(exts.length - 1)}${inner}`;
+    const suffix = exts.length === 0 ? '\n})' : `\n}${' }'.repeat(exts.length - 1)} })`;
+    const src = sourceOf(code, filename, lineOffset, columnOffset, prefix, suffix);
+    const rec = parsingContext === undefined ? null : contexts.get(parsingContext);
+    if (rec !== null) enter(rec);
+    const out = [];
+    let f;
+    try {
+      f = n.evaluate(src.text, fileOf(filename), rec === null ? undefined : rec.global, out);
+    } catch (e) {
+      if (out.length === 3) decorate(e, src, out[0], out[1], out[2]);
+      throw e;
+    }
+    for (const e of exts) f = ReflectApply(f, e, []);
+    if (produceCachedData) f.cachedDataProduced = false;
+    if (cachedData !== undefined) f.cachedDataRejected = true;
+    return f;
+  }
+
+  const constants = Object.create(null);
+  constants.USE_MAIN_CONTEXT_DEFAULT_LOADER = USE_MAIN_CONTEXT_DEFAULT_LOADER;
+  constants.DONT_CONTEXTIFY = DONT_CONTEXTIFY;
+  Object.freeze(constants);
+
+  return {
+    Script,
+    createContext,
+    createScript,
+    runInContext,
+    runInNewContext,
+    runInThisContext,
+    isContext,
+    compileFunction,
+    constants,
+  };
+})

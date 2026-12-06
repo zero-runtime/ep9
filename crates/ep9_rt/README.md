@@ -106,3 +106,23 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   with no encoding gives a `Uint8Array`), rejections to an `uncaughtException`
   or `unhandledRejection` listener (the VM gives the host the report text only), the
   `MODULE_TYPELESS_PACKAGE_JSON` warning.
+
+## node:vm (map M4 W8)
+
+- A context is a realm of the isolate (`Cx::create_realm`, `Cx::with_realm`; the public API).
+  `src/node/vm.rs` makes the realm (with V8's `console`, whose methods do nothing), compiles
+  and runs; `src/node/lib/vm.js` holds `Script`, `createContext`, `isContext`, the `runIn*`
+  functions, `compileFunction`, `constants` and node's argument checks and error codes.
+- The sandbox object is not the global object of the context. The global reads and writes it
+  through accessors (one per own key of the sandbox, made on each entry) and through a Proxy as
+  its prototype (any other name). A `var` or `function` of the context is copied to the
+  sandbox on each exit.
+- Errors have node's arrow lines (`file:line`, the source line, `^`) before the stack: a
+  SyntaxError always, a thrown error when `displayErrors` is true and its first frame is in
+  the script's file.
+- Gaps (G; node uses V8 interceptors): a written built-in global (`Array = 1`) stays in the
+  context; a function of the context that runs outside vm sees its `var` names as of the last
+  exit; `compileFunction` is a wrapper script (columns on the first line move; the body is
+  not parsed alone). Not built: `timeout`, `breakOnSigint`, `microtaskMode`,
+  `codeGeneration`, `importModuleDynamically` (checked, then not used), cached data,
+  `measureMemory`, the `vm.Module` classes.
