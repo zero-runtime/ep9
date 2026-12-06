@@ -339,7 +339,7 @@ static ITEMS: [Item; 8] = [
             id: "7",
             line: "P3 and P5 checked (01-front-end.md P-gates)",
             sources: &[Source::Input {
-                flag: "--p-gates <md>",
+                flag: "--p-gates <tree path>",
                 form: P_GATES_HOW,
             }],
             producer: Producer::Missing(
@@ -589,7 +589,7 @@ fn run(o: &Options) -> Result<Report, String> {
         }
     }
     if c.p_gates.is_none() {
-        missing_inputs.push(format!("--p-gates <md> (item 7): {P_GATES_HOW}"));
+        missing_inputs.push(format!("--p-gates <tree path> (item 7): {P_GATES_HOW}"));
     }
     Ok(render(&c, items, missing_inputs))
 }

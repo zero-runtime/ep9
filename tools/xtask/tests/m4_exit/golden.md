@@ -80,7 +80,7 @@
 
 - 7 NOT-RUN: no --p-gates input; make it with `a committed docs/measurements/<date>-p-gates*.md: the first table with Gate and Result columns, one row each for P3 and P5 (Result: not tripped or tripped)`
   - Line: P3 and P5 checked (01-front-end.md P-gates)
-  - Reads: `--p-gates <md>`: a committed docs/measurements/<date>-p-gates*.md: the first table with Gate and Result columns, one row each for P3 and P5 (Result: not tripped or tripped)
+  - Reads: `--p-gates <tree path>`: a committed docs/measurements/<date>-p-gates*.md: the first table with Gate and Result columns, one row each for P3 and P5 (Result: not tripped or tripped)
   - Producer: NOT BUILT: the P3 read needs L1 lazy compile (C3, not built): typescript.js compile time and retained front-end memory against V8 cold compile; the P5 read needs a pinned npm corpus and a cold-start profile (01-front-end.md P-gates)
 
 ### 8. A1 gates (G13, invalidation tests); A1h (join, SP-HintPrecision, SP-RegionCoverage) (NOT-RUN)
@@ -126,4 +126,4 @@
 - --nesting macos-arm64=<log> (item 6): the nesting.log of the CI artifact m0-exit-inputs-macos-arm64 (the test262 job, step "nesting caps (m0-exit item 7 log)")
 - --nesting linux-x64=<log> (item 6): the nesting.log of the CI artifact m0-exit-inputs-linux-x64 (the test262 job, step "nesting caps (m0-exit item 7 log)")
 - --nesting linux-arm64=<log> (item 6): the nesting.log of the CI artifact m0-exit-inputs-linux-arm64 (the test262 job, step "nesting caps (m0-exit item 7 log)")
-- --p-gates <md> (item 7): a committed docs/measurements/<date>-p-gates*.md: the first table with Gate and Result columns, one row each for P3 and P5 (Result: not tripped or tripped)
+- --p-gates <tree path> (item 7): a committed docs/measurements/<date>-p-gates*.md: the first table with Gate and Result columns, one row each for P3 and P5 (Result: not tripped or tripped)
