@@ -54,17 +54,25 @@
 // Gaps against node, which uses V8 interceptors (G: no local node source): a built-in global
 // that the context writes (`Array = 1`) stays on G and does not go to S; a function of the
 // context that runs outside vm sees its var and function names as of the last exit;
-// Object.getPrototypeOf(globalThis) in a context is P; a var name goes to S at the exit (see
-// `exit`: the key order of S and `var j` with no value differ); after `delete x` of a key of
-// S, the same run still reads S.x through P (S loses x at the exit). Checked, then not used:
-// `timeout`, `breakOnSigint`, `microtaskMode` (one job queue per isolate), `codeGeneration`
-// (one compile-strings hook per isolate), `importModuleDynamically` (import() in vm code uses
-// the ep9_rt loader). Not built: cached data (`createCachedData` gives an empty Uint8Array;
-// given cachedData is rejected), `measureMemory`, the vm.Module classes.
+// Object.getPrototypeOf(globalThis) in a context is P (no own keys); a key of S is an accessor
+// on G; a var name goes to S at the exit (see `exit`: the key order of S and `var j` with no
+// value differ); after `delete x` of a key of S, the same run still reads S.x through P (S
+// loses x at the exit).
+// Refused (ERR_INVALID_ARG_VALUE, "is not supported by ep9_rt"; never dropped): `timeout` (no
+// script timeout), `breakOnSigint: true` (no SIGINT watch), `microtaskMode: 'afterEvaluate'`
+// (one job queue per isolate; a host function runs no checkpoint, H40), `codeGeneration.strings:
+// false` (one compile-strings hook per isolate). `codeGeneration.wasm: false` holds as it is
+// (no WebAssembly). `importModuleDynamically` of a Script: import() calls that run while the
+// script runs are rejected as node rejects them, unless the option is
+// USE_MAIN_CONTEXT_DEFAULT_LOADER (then the ep9_rt loader); import() calls that run later (a
+// function of the script called after the run, a job, compileFunction's function) use the
+// ep9_rt loader (G: the VM has no host data per script). Not built: cached data
+// (`createCachedData` gives an empty Uint8Array; given cachedData is rejected),
+// `measureMemory`, the vm.Module classes.
 (function (n) {
   'use strict';
 
-  const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf, setPrototypeOf, isExtensible, is } = Object;
+  const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf, setPrototypeOf, isExtensible, is, create: ObjectCreate } = Object;
   const ReflectApply = Reflect.apply;
   const ReflectGet = Reflect.get;
   const ReflectSet = Reflect.set;
@@ -203,6 +211,12 @@
     return codeError(TypeErrorCtor, 'ERR_INVALID_ARG_VALUE', `The ${kind} '${name}' ${reason}. Received ${shown}`);
   }
 
+  // An option value that asks for a feature ep9_rt does not have: refused before any code runs,
+  // never dropped (Codex rt-vm finding 2).
+  function unsupported(name, value) {
+    return invalidArgValue(name, value, 'is not supported by ep9_rt');
+  }
+
   // ---- node's argument checks ----------------------------------------------------------------
 
   const kAllowNull = 1;
@@ -266,15 +280,26 @@
   const USE_MAIN_CONTEXT_DEFAULT_LOADER = Symbol('vm_dynamic_import_main_context_default');
 
   // node's check of options.importModuleDynamically (getHostDefinedOptionId): undefined, a
-  // function or constants.USE_MAIN_CONTEXT_DEFAULT_LOADER. ep9 never calls the function:
-  // import() in vm code uses the ep9_rt loader.
+  // function or constants.USE_MAIN_CONTEXT_DEFAULT_LOADER. ep9 never calls the function.
   function validateImport(v) {
     if (v === undefined || v === USE_MAIN_CONTEXT_DEFAULT_LOADER) return;
     if (typeof v !== 'function') throw invalidArgType('options.importModuleDynamically', 'Function', v);
   }
 
+  // What import() does in a script's code while the script runs (node/vm.rs, Codex rt-vm
+  // finding 3; M, node 24.22.1): 'main' for USE_MAIN_CONTEXT_DEFAULT_LOADER (the ep9_rt loader);
+  // 'flag' for a function (node 24 rejects the import() with
+  // ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG without --experimental-vm-modules); else
+  // 'missing' (ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING).
+  function importPolicy(v) {
+    if (v === USE_MAIN_CONTEXT_DEFAULT_LOADER) return 'main';
+    return typeof v === 'function' ? 'flag' : 'missing';
+  }
+
   // The traps of P, the prototype of G: the sandbox's names first (with its prototype chain, as
-  // node's interceptors read it), then the realm's Object.prototype.
+  // node's interceptors read it), then the realm's Object.prototype OP. The target of P is an
+  // empty object whose prototype is OP, so P's prototype is OP with no trap, and no Proxy
+  // invariant ties a trap's result to OP's own properties (a frozen OP; Codex rt-vm finding 7).
   function scopeHandler(G, S, OP) {
     return {
       has(_t, k) {
@@ -288,11 +313,15 @@
         ReflectSet(S, k, v);
         return true;
       },
-      getPrototypeOf() {
-        return OP;
-      },
     };
   }
+
+  // The maker of the forwarder pairs of one context, run in its realm: (S, k) -> [get, set].
+  // The accessors on G are then functions of the context's realm, so a sandbox of plain data
+  // gives the context no function of the main realm (Codex rt-vm finding 4). `get` and `set`
+  // are Reflect.get and Reflect.set of the main realm, held in the closure only.
+  const kPairMaker =
+    '(function (get, set) { "use strict"; return function (S, k) { return [function () { return get(S, k); }, function (v) { set(S, k, v); }]; }; })';
 
   function isContext(object) {
     validateObject(object, 'object', kAllowArray);
@@ -309,37 +338,40 @@
     const { name = `VM Context ${contextIndex++}`, origin, codeGeneration, microtaskMode, importModuleDynamically } = options;
     validateString(name, 'options.name');
     if (origin !== undefined) validateString(origin, 'options.origin');
+    let strings = true;
     if (codeGeneration !== undefined) {
       validateObject(codeGeneration, 'options.codeGeneration');
-      const { strings = true, wasm = true } = codeGeneration;
-      validateBoolean(strings, 'options.codeGeneration.strings');
+      const { strings: s = true, wasm = true } = codeGeneration;
+      validateBoolean(s, 'options.codeGeneration.strings');
       validateBoolean(wasm, 'options.codeGeneration.wasm');
+      strings = s;
     }
     validateOneOf(microtaskMode, 'options.microtaskMode', ['afterEvaluate', undefined]);
     validateImport(importModuleDynamically);
+    // After node's checks, before the realm exists. `wasm: false` holds: no WebAssembly.
+    if (microtaskMode !== undefined) throw unsupported('options.microtaskMode', microtaskMode);
+    if (!strings) throw unsupported('options.codeGeneration.strings', strings);
     const G = n.makeContext();
     const base = new Set(ReflectOwnKeys(G));
     if (contextObject === DONT_CONTEXTIFY) {
-      contexts.set(G, { global: G, sandbox: null, base, fwd: null });
+      contexts.set(G, { global: G, sandbox: null, base, fwd: null, pair: null });
       return G;
     }
     const S = contextObject;
     const OP = getPrototypeOf(G);
-    setPrototypeOf(G, new ProxyCtor(OP, scopeHandler(G, S, OP)));
-    contexts.set(S, { global: G, sandbox: S, base, fwd: new Map() });
+    const pair = ReflectApply(n.evaluate(kPairMaker, 'node:vm', G, []), undefined, [ReflectGet, ReflectSet]);
+    setPrototypeOf(G, new ProxyCtor(ObjectCreate(OP), scopeHandler(G, S, OP)));
+    contexts.set(S, { global: G, sandbox: S, base, fwd: new Map(), pair });
     return S;
   }
 
-  // Makes G.k a forwarder to S.k. `orig`: the descriptor of the built-in of G that it hides.
+  // Makes G.k a forwarder to S.k (a get and set pair of the context's realm). `orig`: the
+  // descriptor of the built-in of G that it hides. The pair is an array of that realm: read by
+  // index, so no iterator of the context runs.
   function forward(rec, k, orig, enumerable) {
-    const S = rec.sandbox;
-    const get = function () {
-      return ReflectGet(S, k);
-    };
-    const set = function (v) {
-      ReflectSet(S, k, v);
-    };
-    defineProperty(rec.global, k, { get, set, enumerable, configurable: true });
+    const p = ReflectApply(rec.pair, undefined, [rec.sandbox, k]);
+    const get = p[0];
+    defineProperty(rec.global, k, { get, set: p[1], enumerable, configurable: true });
     rec.fwd.set(k, { get, orig });
   }
 
@@ -386,12 +418,31 @@
     return keys;
   }
 
-  // Copies the own property k of G (descriptor d) to S. A configurable data property then
-  // becomes a forwarder.
+  // The data property k of S (own or on its prototype chain), or undefined for an accessor or
+  // no property: the sync never runs a getter of S (Codex rt-vm finding 6).
+  function dataOf(S, k) {
+    for (let o = S; o !== null; o = getPrototypeOf(o)) {
+      const d = getOwnPropertyDescriptor(o, k);
+      if (d !== undefined) return 'value' in d ? d : undefined;
+    }
+    return undefined;
+  }
+
+  // Copies the own property k of G (descriptor d) to S. A var or function of G (writable,
+  // enumerable, not configurable) is set on S, which makes a plain data property, as node's
+  // sandbox gets it; any other data property keeps its descriptor (M, node 24.22.1: a
+  // defineProperty of the context reaches the sandbox as it is; Codex rt-vm finding 6). G: a
+  // defineProperty with exactly the var attributes is taken as a var. A configurable data
+  // property then becomes a forwarder.
   function copyOut(rec, k, d) {
     const S = rec.sandbox;
     if ('value' in d) {
-      if (!(ReflectHas(S, k) && is(ReflectGet(S, k), d.value))) ReflectSet(S, k, d.value);
+      const plain = d.writable && d.enumerable && !d.configurable;
+      const exact = !plain && ReflectDefineProperty(S, k, { value: d.value, writable: d.writable, enumerable: d.enumerable, configurable: d.configurable });
+      if (!exact) {
+        const sd = dataOf(S, k);
+        if (sd === undefined || !is(sd.value, d.value)) ReflectSet(S, k, d.value);
+      }
       if (d.configurable && !rec.base.has(k)) {
         const sd = getOwnPropertyDescriptor(S, k);
         if (sd !== undefined) forward(rec, k, undefined, sd.enumerable);
@@ -482,10 +533,15 @@
     }
     const text = lines[index];
     // node marks the throw statement; a frame marks where the error was made, so
-    // `throw new Error()` moves to its `throw`.
+    // `throw new Error()` moves to its `throw`. An error made by `new` that is not thrown right
+    // there (`const e = new Error(); ... throw e`, a helper that returns it) was thrown at a
+    // place that the stack does not name: no arrow, never a wrong line (M, node 24.22.1 marks
+    // the throw; Codex rt-vm finding 8).
     if (width < 0) {
-      const m = /\bthrow\s+(?:new\s+)?$/.exec(text.slice(0, Math.max(col, 0)));
+      const head = text.slice(0, Math.max(col, 0));
+      const m = /\bthrow\s+(?:new\s+)?$/.exec(head);
       if (m !== null) col = m.index;
+      else if (/\bnew\s+$/.test(head) || /^new\b/.test(text.slice(Math.max(col, 0)))) return;
     }
     col = Math.max(col, 0);
     let pad = '';
@@ -566,17 +622,27 @@
     validateBoolean(produceCachedData, 'options.produceCachedData');
     validateImport(importModuleDynamically);
     const rec = parsingContext === undefined ? null : contexts.get(parsingContext);
-    return { src: sourceOf(text, filename, lineOffset, columnOffset), rec: rec === undefined ? null : rec, cachedData, produceCachedData };
+    return {
+      src: sourceOf(text, filename, lineOffset, columnOffset),
+      rec: rec === undefined ? null : rec,
+      cachedData,
+      produceCachedData,
+      imp: importPolicy(importModuleDynamically),
+    };
   }
 
-  // The options of a run: node's checks; gives displayErrors.
+  // The options of a run: node's checks; gives displayErrors. A timeout and breakOnSigint: true
+  // are refused after the checks: ep9_rt has no script timeout and no SIGINT watch for vm.
   function runArgs(options) {
     const o = options === undefined ? {} : options;
     validateObject(o, 'options');
-    if (o.timeout !== undefined) validateUint32(o.timeout, 'options.timeout', true);
+    const timeout = o.timeout;
+    if (timeout !== undefined) validateUint32(timeout, 'options.timeout', true);
     const { displayErrors = true, breakOnSigint = false } = o;
     validateBoolean(displayErrors, 'options.displayErrors');
     validateBoolean(breakOnSigint, 'options.breakOnSigint');
+    if (timeout !== undefined) throw unsupported('options.timeout', timeout);
+    if (breakOnSigint) throw unsupported('options.breakOnSigint', breakOnSigint);
     return displayErrors;
   }
 
@@ -594,6 +660,10 @@
       out.codeGeneration = { strings, wasm };
     }
     if (out.microtaskMode !== undefined) validateString(out.microtaskMode, 'options.microtaskMode');
+    // After node's checks (createContext refuses microtaskMode with node's name for it).
+    if (out.codeGeneration !== undefined && out.codeGeneration.strings === false) {
+      throw unsupported('options.contextCodeGeneration.strings', false);
+    }
     return out;
   }
 
@@ -608,17 +678,28 @@
     }
   }
 
-  // Runs the unit `id` in the context `rec` (null: the main realm), with the sandbox sync.
-  function runScript(id, src, rec, display) {
+  // Runs the unit `id` in the context `rec` (null: the main realm), with the sandbox sync and
+  // the import() policy `imp` (see importPolicy). If the run throws, that throw leaves vm: a
+  // throw of the exit sync (a sandbox setter or Proxy trap) does not replace it (M, node
+  // 24.22.1; Codex rt-vm finding 6).
+  function runScript(id, src, rec, display, imp) {
     const before = rec === null ? null : enter(rec);
+    let result;
     try {
-      return n.run(id, rec === null ? undefined : rec.global);
+      result = n.run(id, rec === null ? undefined : rec.global, imp);
     } catch (e) {
       if (display) decorateThrow(e, src, fileOf(src.filename));
+      if (rec !== null) {
+        try {
+          exit(rec, before);
+        } catch {
+          // The run's throw wins.
+        }
+      }
       throw e;
-    } finally {
-      if (rec !== null) exit(rec, before);
     }
+    if (rec !== null) exit(rec, before);
+    return result;
   }
 
   // A script that runs once (the runIn* functions): its unit is released after the run.
@@ -626,7 +707,7 @@
     const id = compileScript(args.src, args.rec);
     try {
       const display = runArgs(options);
-      return runScript(id, args.src, rec, display);
+      return runScript(id, args.src, rec, display, args.imp);
     } finally {
       n.release(id);
     }
@@ -651,7 +732,7 @@
       super();
       const args = scriptArgs(code, options);
       const id = compileScript(args.src, args.rec);
-      scripts.set(this, { id, src: args.src });
+      scripts.set(this, { id, src: args.src, imp: args.imp });
       registry.register(this, id);
       if (args.cachedData !== undefined) this.cachedDataRejected = true;
       if (args.produceCachedData) this.cachedDataProduced = false;
@@ -660,14 +741,14 @@
     runInThisContext(options) {
       const display = runArgs(options);
       const s = scriptOf(this);
-      return runScript(s.id, s.src, null, display);
+      return runScript(s.id, s.src, null, display, s.imp);
     }
 
     runInContext(contextifiedObject, options) {
       validateContext(contextifiedObject);
       const display = runArgs(options);
       const s = scriptOf(this);
-      return runScript(s.id, s.src, contexts.get(contextifiedObject), display);
+      return runScript(s.id, s.src, contexts.get(contextifiedObject), display, s.imp);
     }
 
     runInNewContext(contextObject, options) {
@@ -708,7 +789,11 @@
   // The function is made by a wrapper script on one line, so the lines of `code` keep their
   // numbers; the columns of its first line move by the wrapper text (HH-5, a compile_function
   // hook, gives true columns). Each context extension is a `with` scope around the function,
-  // the last one innermost.
+  // the last one innermost. n.evaluate gets the parameter text and the body too: after the
+  // wrapper compiles, and before it runs, node/vm.rs checks that the body alone is a function
+  // body, so a body that closes the function early (`}); f(); (function () {`) is a
+  // SyntaxError and none of its code runs (as node, which parses the body alone; Codex rt-vm
+  // finding 1). import() in the function uses the ep9_rt loader (see the file comment).
   function compileFunction(code, params, options = {}) {
     validateString(code, 'code');
     validateObject(options, 'options');
@@ -755,7 +840,7 @@
     const out = [];
     let f;
     try {
-      f = n.evaluate(src.text, fileOf(filename), rec === null ? undefined : rec.global, out);
+      f = n.evaluate(src.text, fileOf(filename), rec === null ? undefined : rec.global, out, names.join(','), code);
     } catch (e) {
       if (out.length === 3) decorate(e, src, out[0], out[1], out[2]);
       throw e;

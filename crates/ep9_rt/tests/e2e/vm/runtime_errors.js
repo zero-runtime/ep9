@@ -66,3 +66,13 @@ try {
 } catch (e) {
   print('proxy', e === globalThis.trapped, e.message);
 }
+// The arrow names the line of the throw. An error made on another line and thrown later, or made
+// in a helper, has no arrow in ep9rt (the stack names where it was made): never a wrong line
+// (Codex rt-vm finding 8; node marks the line of the throw).
+for (const code of ['{ const e = new Error("x");\nthrow e; }', '{ function mk() { return new Error("y"); }\nthrow mk(); }']) {
+  try {
+    vm.runInThisContext(code, 'w.js');
+  } catch (e) {
+    print('not line 1', e.message, !e.stack.startsWith('w.js:1\n'));
+  }
+}

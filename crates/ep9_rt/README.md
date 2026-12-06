@@ -116,16 +116,26 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   checks and error texts are a port of node's `lib/vm.js`, `lib/internal/errors.js` and
   `lib/internal/validators.js`, MIT: `THIRD-PARTY-LICENSE`).
 - The sandbox object is not the global object of the context. The global reads and writes it
-  through accessors (one per own key of the sandbox, made on each entry) and through a Proxy as
-  its prototype (any other name). A `var` or `function` of the context is copied to the
-  sandbox on each exit.
+  through accessors (one per own key of the sandbox, made on each entry; functions of the
+  context's realm) and through a Proxy as its prototype (any other name). A `var` or
+  `function` of the context is copied to the sandbox on each exit as a plain data property; a
+  property that the context defines keeps its descriptor. The exit reads no getter of the
+  sandbox, and a throw of the run wins over a throw of the exit.
 - Errors have node's arrow lines (`file:line`, the source line, `^`) before the stack: a
   SyntaxError always, a thrown error when `displayErrors` is true and its first frame is in
-  the script's file.
+  the script's file. An error made by `new` that is not thrown on that line gets no arrow
+  (node marks the throw; ep9's stack names where the error was made).
+- `compileFunction` is a wrapper script; before it runs, `vm.rs` checks the body alone with
+  the `Function` constructor's frontend (`compile_function_ctor`), so a body that closes the
+  function early is a SyntaxError (`Unexpected token '}'`, no arrow line) and none of its code
+  runs.
 - Gaps (G; node uses V8 interceptors): a written built-in global (`Array = 1`) stays in the
   context; a function of the context that runs outside vm sees its `var` names as of the last
-  exit; `compileFunction` is a wrapper script (columns on the first line move; the body is
-  not parsed alone).
+  exit; `compileFunction` columns on the first line move by the wrapper text; a sandbox key is
+  an accessor on the context's global (node: a data property); a `defineProperty` with the
+  attributes of a `var` (writable, enumerable, not configurable) reaches the sandbox as a var
+  does (configurable); `Object.getPrototypeOf(globalThis)` in a context is the Proxy (no own
+  keys); `//# sourceURL` is not read (ep9 reads it nowhere).
 - Gap, the key order of the sandbox: a `var` or `function` name of the context goes to the
   sandbox at the exit, before the names that the run wrote to the sandbox. node puts a
   `function` name there when the script starts (the same order), but a `var` name only when
@@ -138,7 +148,24 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 - The 2 gaps above: node is M (v24.22.2); the ep9 side is `lib/vm.js` run with node's realms
   in place of `vm.rs` (not run in ep9 itself; no e2e row, as the e2e programs expect node's
   output).
-- Checked, then not used: `timeout`, `breakOnSigint`, `microtaskMode`, `codeGeneration`,
-  `importModuleDynamically` (undefined, a function or
-  `constants.USE_MAIN_CONTEXT_DEFAULT_LOADER`; `import()` in vm code uses the ep9_rt loader).
-  Not built: cached data, `measureMemory`, the `vm.Module` classes.
+- Refused, never dropped (`ERR_INVALID_ARG_VALUE`, "is not supported by ep9_rt", after node's
+  checks and before any code runs): `timeout` (no script timeout), `breakOnSigint: true` (no
+  SIGINT watch), `microtaskMode: 'afterEvaluate'` (one job queue per isolate; a host function
+  runs no checkpoint, H40), `codeGeneration.strings: false` and
+  `contextCodeGeneration.strings: false` (one compile-strings hook per isolate).
+  `codeGeneration.wasm: false` holds as it is (no WebAssembly).
+- `import()` in vm code (`importModuleDynamically` of a Script and of the `runIn*` functions):
+  while the script runs, an `import()` of its code (also of eval code it makes) is rejected as
+  node rejects it: `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` with no option,
+  `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG` for a function (node 24 without
+  `--experimental-vm-modules`); with `constants.USE_MAIN_CONTEXT_DEFAULT_LOADER` it uses the
+  ep9_rt loader. The code is at the end of the message (HH-9). Gap (G): an `import()` that runs
+  after the script returns (a function of the script called later, a job, a timer, the
+  function of `compileFunction`) uses the ep9_rt loader, as the VM keeps no host data per
+  script (route RT-VM-IMPORT, ep9_vm); a vm file name that is the name of a module of the
+  program shares that module's loader during the run. createContext's option is checked, then
+  not used.
+- Each run of a vm script adds its unit to the VM's unit list, which only grows (route
+  RT-UNIT-FREE, ep9_vm): a loop of `runInThisContext` or of one `Script` grows memory until
+  the isolate drops.
+- Not built: cached data, `measureMemory`, the `vm.Module` classes.

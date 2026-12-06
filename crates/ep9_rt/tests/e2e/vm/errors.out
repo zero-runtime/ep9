@@ -22,7 +22,6 @@ timeout 0 RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of r
 timeout -1 RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 1 && <= 4294967295. Received -1
 timeout 1.5 RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be an integer. Received 1.5
 timeout 2^32 RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 1 && <= 4294967295. Received 4294967296
-timeout ok ok 7
 displayErrors TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type string ('yes')
 breakOnSigint TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type number (1)
 run options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')

@@ -32,7 +32,6 @@ show('timeout 0', () => s.runInThisContext({ timeout: 0 }));
 show('timeout -1', () => s.runInThisContext({ timeout: -1 }));
 show('timeout 1.5', () => s.runInThisContext({ timeout: 1.5 }));
 show('timeout 2^32', () => s.runInThisContext({ timeout: 2 ** 32 }));
-show('timeout ok', () => s.runInThisContext({ timeout: 1000 }));
 show('displayErrors', () => s.runInThisContext({ displayErrors: 'yes' }));
 show('breakOnSigint', () => s.runInThisContext({ breakOnSigint: 1 }));
 show('run options', () => s.runInThisContext('x'));

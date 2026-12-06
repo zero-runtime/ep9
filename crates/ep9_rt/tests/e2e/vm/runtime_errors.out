@@ -19,3 +19,5 @@ context error false true
 1 "again.js:1" 2
 frozen true frozen
 proxy true px
+not line 1 x true
+not line 1 y true

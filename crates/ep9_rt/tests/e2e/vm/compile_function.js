@@ -34,3 +34,25 @@ try {
 } catch (e) {
   print('syntax in ctx', e instanceof SyntaxError, e.constructor === vm.runInContext('SyntaxError', ctx));
 }
+// A body that closes the function early is a SyntaxError and none of its code runs (node parses
+// the body alone; Codex rt-vm finding 1).
+globalThis.ran = 0;
+for (const body of ['}); globalThis.ran = 1; (function () {', '}) + (globalThis.ran = 2) + (function () {']) {
+  try {
+    vm.compileFunction(body);
+    print('early close', 'compiled', ran);
+  } catch (e) {
+    print('early close', e.name, e.message, ran);
+  }
+}
+try {
+  vm.compileFunction('} }); globalThis.ran = 3; (function () { {', [], { contextExtensions: [{ a: 1 }] });
+} catch (e) {
+  print('early close ext', e.name, ran);
+}
+try {
+  vm.compileFunction('}); globalThis.ran = 4; (function () {', ['p'], { parsingContext: ctx });
+} catch (e) {
+  print('early close ctx', e instanceof SyntaxError, e.constructor === vm.runInContext('SyntaxError', ctx), ran, ctx.ran);
+}
+print('body ok', vm.compileFunction('return "})" + a', ['a'])(1));

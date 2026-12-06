@@ -39,3 +39,23 @@ const nc = vm.createContext(vm.constants.DONT_CONTEXTIFY);
 vm.runInContext('var q = 1', nc);
 print('dont contextify', vm.isContext(nc), vm.runInContext('this', nc) === nc, nc.Array === Array, typeof nc.Array, nc.q);
 print('constants', Object.keys(vm.constants).join(), Object.isFrozen(vm.constants), String(vm.constants.DONT_CONTEXTIFY));
+// The accessors that join a sandbox key to the global are functions of the context's realm
+// (Codex rt-vm finding 4): a sandbox of plain data gives the context no function of the main
+// realm (node: a data property).
+const plain = Object.assign(Object.create(null), { x: 1 });
+print('forwarder realm', vm.runInNewContext("const d = Object.getOwnPropertyDescriptor(globalThis, 'x'); [d.get, d.set, d.value].every((f) => typeof f !== 'function' || f instanceof Function)", plain));
+print('no main Function', vm.runInNewContext("const d2 = Object.getOwnPropertyDescriptor(globalThis, 'x'); (d2.get ? d2.get.constructor : Function)('return typeof process')()", plain));
+// The exit keeps the descriptor of a property that the context defines; a var is a plain data
+// property; a getter of the sandbox is not read, so the run's own throw leaves vm (Codex rt-vm
+// finding 6).
+const dd = {};
+vm.runInNewContext("Object.defineProperty(globalThis, 'ro', { value: 2, writable: false, enumerable: false, configurable: false }); Object.defineProperty(globalThis, 'rc', { value: 3, writable: false, enumerable: true, configurable: true }); var vv = 1;", dd);
+for (const k of ['ro', 'rc', 'vv']) print('copied', k, JSON.stringify(Object.getOwnPropertyDescriptor(dd, k)));
+const acc = { get a() { throw new Error('getter'); }, set a(v) {} };
+try {
+  vm.runInNewContext('function a() {} throw new Error("first")', acc);
+} catch (e) {
+  print('first throw', e.message, 'get' in Object.getOwnPropertyDescriptor(acc, 'a'));
+}
+// A frozen Object.prototype in the context (Codex rt-vm finding 7).
+print('frozen proto', vm.runInNewContext('Object.freeze(Object.prototype); [globalThis instanceof Object, typeof toString, typeof hasOwnProperty].join()', {}));

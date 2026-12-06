@@ -6,17 +6,35 @@
 //! ```text
 //!  n.makeContext()                  a new realm with a no-op console (V8's form) ─► its global
 //!  n.compile(src, file, g, out)     compile ─► an id in Shared::vm (the unit table)
-//!  n.run(id, g)                     the unit of id, run in the realm of global g (or the main one)
-//!  n.evaluate(src, file, g, out)    compile, then run at once (no table entry)
+//!  n.run(id, g, imp)                the unit of id, run in the realm of global g (or the main
+//!                                   one), with the import() policy imp ('main', 'flag' or
+//!                                   'missing'; undefined: none) of the script
+//!  n.evaluate(src, file, g, out[, params, body])
+//!                                   compile, then run at once (no table entry); with params and
+//!                                   body (compileFunction), the body check runs between the two
 //!  n.release(id)                    drops the unit (a FinalizationRegistry of lib/vm.js calls it)
 //!  a SyntaxError: made in the realm of g; out = [line, column, width] (1-based line and UTF-16
 //!                 column of the source given, the width of the error span on that line)
 //! ```
 //!
+//! The import() policy (Codex rt-vm finding 3; M, node 24.22.1): while a script runs, a nested
+//! 3-hook module host (`Cx::with_module_text_host`, H40 rule 10) rejects the import() calls whose
+//! referrer is the script's file with node's text and code ('missing':
+//! ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING; 'flag', a function: node 24 without
+//! `--experimental-vm-modules`, ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG), as every ep9_rt
+//! import error is an `Error` with the code at the end of the message (HH-9). Any other referrer
+//! (the main program's code that the script calls), and every import() of 'main', goes to the
+//! ep9_rt loader, as in the turn's host. An import() that runs after the script returns (a
+//! function of the script called later, a job, a timer) is in the turn's host: the ep9_rt
+//! loader (G: the VM keeps no host data per script, so the policy cannot follow the code;
+//! route RT-VM-IMPORT, ep9_vm). A vm file name that is also the name of a module of the
+//! program shares that module's policy during the run (G).
+//!
 //! The units are Rust data by id (rule G-8); no JS value is in Rust memory (rule G-1). A unit
 //! runs as a sloppy script whose result is its completion value
 //! (`compile_script_with_completion`). The VM keeps each unit it runs until the isolate drops
-//! (`Runtime::units` only grows; the RT-S2 Codex finding F1, routed to the ep9_vm owner).
+//! (`Runtime::units` only grows; the RT-S2 Codex finding F1 and Codex rt-vm finding 5, route
+//! RT-UNIT-FREE, ep9_vm): each run of one `vm.Script` adds a unit.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -25,15 +43,37 @@
     clippy::unreachable
 )]
 
-use ep9_bytecode::VerifiedUnit;
-use ep9_frontend::{CodegenError, CompileError, Strictness};
+use std::rc::Rc;
+
+use ep9_bytecode::{FunctionCtorKind, VerifiedUnit};
+use ep9_frontend::{CodegenError, CompileError, CompileOptions, Strictness};
 use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor, Throw};
 
 use super::{object_of, run_lib, shared};
+use crate::module::Hooks;
 
 /// The most units that live at once (a forged or runaway count is a `RangeError`, never an
 /// overflow of the id).
 const MAX_UNITS: usize = 1 << 24;
+
+/// The text of the import() rejection with no `importModuleDynamically` (node's message; the
+/// code at the end, the ep9_rt form of an import error until HH-9).
+const IMPORT_MISSING: &str =
+    "A dynamic import callback was not specified. [ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING]";
+
+/// The text of the import() rejection with a function as `importModuleDynamically` (node 24
+/// without `--experimental-vm-modules`; ep9_rt never calls the function).
+const IMPORT_FLAG: &str = concat!(
+    "A dynamic import callback was invoked without --experimental-vm-modules ",
+    "[ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG]"
+);
+
+/// The message of `compile_function_ctor` when the body text closes the function early, and
+/// V8's message for the same body (the token that closes a body is always `}`).
+const EARLY_CLOSE: (&str, &str) = (
+    "the Function body text closes the function early",
+    "Unexpected token '}'",
+);
 
 /// The methods of the console of a new context. A V8 context has a `console` whose methods do
 /// nothing when no inspector is attached (M: node 24 prints nothing for
@@ -111,8 +151,8 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     let table: [(&str, u32, HostFn); 5] = [
         ("makeContext", 0, make_context),
         ("compile", 4, compile),
-        ("run", 2, run),
-        ("evaluate", 4, evaluate),
+        ("run", 3, run),
+        ("evaluate", 6, evaluate),
         ("release", 1, release),
     ];
     let n = object_of(cx, &table, k.into())?;
@@ -260,16 +300,96 @@ fn compile_in<'s>(
     Err(t)
 }
 
-/// Runs `unit` as the script `file` in the realm of `global`.
+/// What import() does in a script's code while the script runs (see the module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Import {
+    /// `constants.USE_MAIN_CONTEXT_DEFAULT_LOADER`: the ep9_rt loader.
+    Main,
+    /// A function: rejected ([`IMPORT_FLAG`]).
+    Flag,
+    /// No option: rejected ([`IMPORT_MISSING`]).
+    Missing,
+}
+
+/// The policy argument of `n.run`: undefined (no host of its own: vm's own code), or the
+/// text of lib/vm.js `importPolicy`.
+fn import_arg<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<Import>> {
+    if v.is_undefined() {
+        return Ok(None);
+    }
+    Ok(Some(match text_arg(cx, v, "the import policy")?.as_str() {
+        "main" => Import::Main,
+        "flag" => Import::Flag,
+        _ => Import::Missing,
+    }))
+}
+
+/// Runs `f` in a nested 3-hook module host: the hooks of the turn (the ep9_rt loader), but an
+/// import() whose referrer is `file` is rejected unless `policy` is [`Import::Main`].
+fn with_import<'s, R>(
+    cx: &mut Cx<'s>,
+    policy: Import,
+    file: &str,
+    f: impl FnOnce(&mut Cx<'s>) -> JsResult<R>,
+) -> JsResult<R> {
+    let hooks = Hooks::new(Rc::clone(&shared(cx)?.loader));
+    let refuse = match policy {
+        Import::Main => None,
+        Import::Flag => Some(IMPORT_FLAG),
+        Import::Missing => Some(IMPORT_MISSING),
+    };
+    let mut resolve = |r: &str, s: &str| match refuse {
+        Some(msg) if r == file => Err(msg.to_string()),
+        _ => hooks.resolve(r, s),
+    };
+    let mut load = |n: &str| hooks.load(n);
+    let mut text = |n: &str, t: &str| hooks.text(n, t);
+    cx.with_module_text_host(&mut resolve, &mut load, &mut text, f)
+}
+
+/// Runs `unit` as the script `file` in the realm of `global`, in the import() host of
+/// `policy` (none: the host that is set).
 fn run_in<'s>(
     cx: &mut Cx<'s>,
     unit: VerifiedUnit,
     file: &str,
     global: Option<Local<'s, JsObject>>,
+    policy: Option<Import>,
 ) -> JsResult<Local<'s>> {
     // A script can call vm again (a host function that recurses).
     cx.check_native_stack()?;
-    in_realm(cx, global, |cx| cx.run_script(unit, file))
+    match policy {
+        None => in_realm(cx, global, |cx| cx.run_script(unit, file)),
+        Some(p) => with_import(cx, p, file, |cx| {
+            in_realm(cx, global, |cx| cx.run_script(unit, file))
+        }),
+    }
+}
+
+/// compileFunction's body check: the message of the SyntaxError for the body `body` with the
+/// parameter text `params`, or `None`. The wrapper script of lib/vm.js runs at once, so a body
+/// that closes the wrapper's function early would run code at compile time; node parses the
+/// body alone. `compile_function_ctor` (the `Function` constructor's frontend, as `hooks.rs`
+/// calls it) parses the body alone in its own wrapper and checks that it ends there. Only a
+/// SyntaxError counts: the lib/vm.js wrapper with the same text compiled, so another result (a
+/// construct that BytecodeGen v0 does not build, a limit) says nothing about the body's end.
+fn body_check(params: &str, body: &str) -> Option<String> {
+    match ep9_frontend::compile_function_ctor(
+        FunctionCtorKind::Normal,
+        params,
+        body,
+        CompileOptions::default(),
+    ) {
+        Err(CodegenError::Compile(CompileError::Syntax(errors))) => {
+            let message = &errors.first().message;
+            Some(if message == EARLY_CLOSE.0 {
+                EARLY_CLOSE.1.to_string()
+            } else {
+                message.clone()
+            })
+        }
+        _ => None,
+    }
 }
 
 /// `n.compile(source, filename, global, out)`: the id of the compiled unit.
@@ -293,7 +413,8 @@ fn compile<'s>(
     }
 }
 
-/// `n.run(id, global)`: the completion value of the unit `id`, run in the realm of `global`.
+/// `n.run(id, global, imp)`: the completion value of the unit `id`, run in the realm of
+/// `global` with the import() policy `imp`.
 fn run<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -302,16 +423,19 @@ fn run<'s>(
 ) -> JsResult<Local<'s>> {
     let id = id_arg(cx, args.get(0))?;
     let global = realm_arg(cx, args.get(1))?;
+    let policy = import_arg(cx, args.get(2))?;
     let rt = shared(cx)?;
     // The borrow ends here: the script can make or run other scripts (rule G-5).
     let entry = rt.vm.borrow().get(id);
     let Some((unit, file)) = entry else {
         return Err(cx.throw_type_error("ep9_rt vm: the script was released"));
     };
-    run_in(cx, unit, &file, global)
+    run_in(cx, unit, &file, global, policy)
 }
 
-/// `n.evaluate(source, filename, global, out)`: compile, then run at once.
+/// `n.evaluate(source, filename, global, out, params, body)`: compile, then run at once. With
+/// `params` and `body` (strings), the body check of compileFunction runs before the run; its
+/// SyntaxError is made in the realm of `global` (no arrow: `out` stays empty).
 fn evaluate<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -322,7 +446,17 @@ fn evaluate<'s>(
     let file = text_arg(cx, args.get(1), "the file name")?;
     let global = realm_arg(cx, args.get(2))?;
     let unit = compile_in(cx, &source, &file, global, args.get(3))?;
-    run_in(cx, unit, &file, global)
+    if let (Some(p), Some(b)) = (args.get(4).as_string(), args.get(5).as_string()) {
+        let params = cx.to_rust_string(p)?;
+        let body = cx.to_rust_string(b)?;
+        if let Some(message) = body_check(&params, &body) {
+            let t = in_realm(cx, global, |cx| {
+                Ok(cx.throw_error(ErrorKind::SyntaxError, &message))
+            })?;
+            return Err(t);
+        }
+    }
+    run_in(cx, unit, &file, global, None)
 }
 
 /// `n.release(id)`: drops the unit of a `vm.Script` that the collector freed.
@@ -360,6 +494,23 @@ mod tests {
         assert!(u.get(7).is_none());
         u.remove(7);
         assert_eq!(u.live(), 2);
+    }
+
+    #[test]
+    fn a_body_that_closes_the_function_early_is_refused() {
+        // Codex rt-vm finding 1: the body alone must be a function body.
+        assert_eq!(
+            body_check("", "}); globalThis.ran = 1; (function () {").as_deref(),
+            Some("Unexpected token '}'")
+        );
+        assert_eq!(
+            body_check("a,b", "}) + (globalThis.ran = 2) + (function () {").as_deref(),
+            Some("Unexpected token '}'")
+        );
+        assert!(body_check("", "} }); x(); (function () { {").is_some());
+        assert_eq!(body_check("a,b", "return a + b"), None);
+        assert_eq!(body_check("", "if (1) { return {}; }\n// }"), None);
+        assert_eq!(body_check("", "return '})'"), None);
     }
 
     #[test]
