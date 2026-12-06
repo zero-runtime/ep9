@@ -351,7 +351,14 @@ fn r7_a_url_breakpoint_arms_every_known_script_with_that_url() {
         at: at(4, 2),
         condition: Some("k > 1".into()),
     };
-    assert_eq!(o.effects, vec![arm(sid(1)), arm(sid(3))]);
+    assert_eq!(
+        o.effects,
+        vec![
+            Effect::PopFuse(Fuse::DebuggerBindingWrite),
+            arm(sid(1)),
+            arm(sid(3))
+        ]
+    );
     let (id, got, armed) = s.breakpoints().next().unwrap();
     assert_eq!(
         (id, got, armed.iter().copied().collect::<Vec<_>>()),
@@ -394,6 +401,60 @@ fn r7_a_script_breakpoint_arms_its_script() {
     );
     ok(&mut s, url_bp("file:///b.js", 1));
     assert_eq!(s.breakpoints().count(), 3);
+}
+
+// R7, S8: a condition is an evaluation (M: node 24.22.1 runs the condition `(k = 42, false)` at
+// each break; the captured local k changes and no pause comes).
+#[test]
+fn r7_a_condition_pops_debugger_binding_write_before_its_first_arm() {
+    let mut s = running();
+    let cond = |key, line| {
+        Request::SetBreakpoint(BreakpointSpec {
+            key,
+            at: at(line, 0),
+            condition: Some("(k = 42, false)".into()),
+        })
+    };
+    let arm = |id, script, line| Effect::Arm {
+        id,
+        script,
+        at: at(line, 0),
+        condition: Some("(k = 42, false)".into()),
+    };
+    let o = ok(&mut s, cond(BreakpointKey::Script(sid(2)), 1));
+    assert_eq!(
+        o.effects,
+        vec![
+            Effect::PopFuse(Fuse::DebuggerBindingWrite),
+            arm(bid(1), sid(2), 1)
+        ]
+    );
+    // A URL that no script has yet: the pop now; the Arm at its ScriptParsed (E1) needs no
+    // second pop (a pop is one-way).
+    let o = ok(
+        &mut s,
+        cond(BreakpointKey::Url("file:///later.js".into()), 2),
+    );
+    assert_eq!(o.effects, vec![Effect::PopFuse(Fuse::DebuggerBindingWrite)]);
+    let o = ok_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(3),
+            url: "file:///later.js".into(),
+        },
+    );
+    assert_eq!(o.effects, vec![arm(bid(2), sid(3), 2)]);
+    // No condition: no evaluation, no pop.
+    let o = ok(&mut s, url_bp("file:///a.js", 4));
+    assert_eq!(
+        o.effects,
+        vec![Effect::Arm {
+            id: bid(3),
+            script: sid(1),
+            at: at(4, 0),
+            condition: None
+        }]
+    );
 }
 
 #[test]
@@ -619,24 +680,44 @@ fn r14_a_context_module_or_script_binding_pops_debugger_binding_write_first_in_e
     }
 }
 
+// M: node 24.22.1 answers -32603 to a write to a `with` object's property and to a global
+// property, and both values stay (V8 ScopeIterator::SetVariableValue returns false for both).
 #[test]
-fn r14_an_object_scope_takes_any_name_as_a_property() {
-    let mut s = paused(Tier::Jit);
-    assert_eq!(
-        effects(
+fn r14_an_object_scope_write_is_refused() {
+    for lower in [Tier::T0, Tier::Jit] {
+        let mut s = running();
+        // The top frame: with, local, closure, script, global.
+        let mut top = frame(Tier::T0);
+        top.scopes.insert(0, scope(ScopeKind::With, &[]));
+        ok_event(
             &mut s,
-            Request::SetVariable {
-                frame: 1,
-                scope: 3,
-                name: "anything".into()
-            }
-        ),
-        vec![Effect::WriteBinding {
-            frame: 1,
-            scope: 3,
-            name: "anything".into()
-        }]
-    );
+            pause(
+                PauseReason::DebuggerStatement,
+                vec![top, frame(lower)],
+                vec![],
+            ),
+        );
+        for (frame, scope, kind) in [
+            (0, 0, ScopeKind::With),
+            (0, 4, ScopeKind::Global),
+            (1, 3, ScopeKind::Global),
+        ] {
+            refuse(
+                &mut s,
+                Request::SetVariable {
+                    frame,
+                    scope,
+                    name: "w".into(),
+                },
+                Refusal::ObjectScope(kind),
+            );
+        }
+        // A scope read of an object scope stays.
+        assert_eq!(
+            effects(&mut s, Request::ReadScope { frame: 0, scope: 0 }),
+            vec![Effect::ReadScope { frame: 0, scope: 0 }]
+        );
+    }
 }
 
 #[test]
@@ -1010,8 +1091,7 @@ const NO_REASONS: &[&str] = &[];
 
 /// The CDP reason and `data.reasons` of the current pause.
 fn cdp_of(s: &Session) -> (&'static str, &'static [&'static str]) {
-    let p = s.pause().expect("paused");
-    (p.cdp_reason(), p.cdp_reasons())
+    (s.cdp_reason().expect("paused"), s.cdp_reasons())
 }
 
 // E2, the pause rule: a step or the start that ends on a breakpoint (M: node 24.22.1 pauses
@@ -1126,6 +1206,90 @@ fn e2_a_step_or_start_hit_is_checked_like_a_breakpoint_hit() {
     }
 }
 
+// E2, the pause rule: a pending step leads every pause but an exception pause, and the pending
+// start leads a BreakOnStart, Breakpoint or DebuggerStatement pause (M: node 24.22.1 gives
+// "ambiguous", data.reasons [step or "Break on start", "other"] and no hit for a stepOver onto a
+// `debugger` statement, the start on a `debugger` statement and a Debugger.pause while a
+// stepOver runs; V8 OnDebugBreak adds the step reason, its exception path does not).
+#[test]
+fn e2_a_pending_step_or_start_leads_the_pause() {
+    let step_other: &[&str] = &["step", "other"];
+    let mut s = paused(Tier::T0);
+    ok(&mut s, url_bp("file:///a.js", 3));
+    // A step onto a `debugger` statement: no hit.
+    ok(&mut s, Request::Step(StepKind::Over));
+    ok_event(
+        &mut s,
+        pause(
+            PauseReason::DebuggerStatement,
+            vec![frame(Tier::T0)],
+            vec![],
+        ),
+    );
+    assert_eq!(cdp_of(&s), ("ambiguous", step_other));
+    assert!(s.pause().unwrap().hit.is_empty());
+    // A step that stops at a breakpoint in a called function, reported as Breakpoint.
+    ok(&mut s, Request::Step(StepKind::Over));
+    ok_event(
+        &mut s,
+        pause(
+            PauseReason::Breakpoint,
+            vec![frame(Tier::T0), frame(Tier::T0)],
+            vec![bid(1)],
+        ),
+    );
+    assert_eq!(cdp_of(&s), ("ambiguous", step_other));
+    // A pause request while a step runs (any tier).
+    ok(&mut s, Request::Step(StepKind::Over));
+    ok(&mut s, Request::Pause);
+    ok_event(
+        &mut s,
+        pause(PauseReason::PauseRequest, vec![frame(Tier::Jit)], vec![]),
+    );
+    assert_eq!(cdp_of(&s), ("ambiguous", step_other));
+    // An exception while a step runs keeps its one reason.
+    ok(&mut s, Request::PauseOnExceptions(ExceptionPauses::All));
+    ok(&mut s, Request::Step(StepKind::Over));
+    ok_event(
+        &mut s,
+        pause(PauseReason::Exception, vec![frame(Tier::Jit)], vec![]),
+    );
+    assert_eq!(cdp_of(&s), ("exception", NO_REASONS));
+    // No step pending: a `debugger` statement is "other" again.
+    ok(&mut s, Request::Resume);
+    ok_event(
+        &mut s,
+        pause(
+            PauseReason::DebuggerStatement,
+            vec![frame(Tier::T0)],
+            vec![],
+        ),
+    );
+    assert_eq!(cdp_of(&s), ("other", NO_REASONS));
+    ok(&mut s, Request::Resume);
+    assert_eq!((s.cdp_reason(), s.cdp_reasons()), (None, NO_REASONS));
+    // The start on a `debugger` statement, and on a breakpoint reported as Breakpoint.
+    for (reason, hit) in [
+        (PauseReason::DebuggerStatement, vec![]),
+        (PauseReason::Breakpoint, vec![bid(1)]),
+    ] {
+        let mut s = Session::new(Start::Waiting);
+        ok(&mut s, Request::Attach);
+        ok(&mut s, Request::Enable(Domain::Debugger));
+        ok(&mut s, url_bp("file:///a.js", 3));
+        ok(&mut s, Request::RunIfWaiting);
+        ok_event(
+            &mut s,
+            Event::ScriptParsed {
+                id: sid(1),
+                url: "file:///a.js".into(),
+            },
+        );
+        ok_event(&mut s, pause(reason, vec![frame(Tier::T0)], hit));
+        assert_eq!(cdp_of(&s), ("ambiguous", &["Break on start", "other"][..]));
+    }
+}
+
 /// A frame of tools/cdp/fixtures/session.js (script 1) with node's scope chain (M: node 24.22.1
 /// scope types and names; the binding homes are D).
 fn session_js_frame(function: &str, line: u32, column: u32) -> Frame {
@@ -1217,7 +1381,7 @@ fn the_exit_5_session_in_model_terms() {
         &mut s,
         pause(PauseReason::BreakOnStart, vec![f("", 11, 0)], vec![]),
     );
-    assert_eq!(s.pause().unwrap().cdp_reason(), "Break on start");
+    assert_eq!(s.cdp_reason(), Some("Break on start"));
     assert_eq!(kinds(&s, 0), ["local", "global"]);
     ok(&mut s, Request::Resume);
     ok_event(
@@ -1228,7 +1392,7 @@ fn the_exit_5_session_in_model_terms() {
             vec![bid(1)],
         ),
     );
-    assert_eq!(s.pause().unwrap().cdp_reason(), "other");
+    assert_eq!(s.cdp_reason(), Some("other"));
     // Golden line 7: the scope chain of outer.
     assert_eq!(kinds(&s, 0), ["local", "closure", "global"]);
     ok(&mut s, Request::ReadScope { frame: 0, scope: 0 });
@@ -1247,7 +1411,7 @@ fn the_exit_5_session_in_model_terms() {
     for (k, frames) in steps {
         ok(&mut s, Request::Step(k));
         ok_event(&mut s, pause(PauseReason::Step, frames, vec![]));
-        assert_eq!(s.pause().unwrap().cdp_reason(), "step");
+        assert_eq!(s.cdp_reason(), Some("step"));
     }
     ok(&mut s, Request::EvaluateOnFrame { frame: 0 });
     ok(&mut s, Request::Evaluate);
@@ -1313,6 +1477,12 @@ fn cdp_names_and_errors() {
         Refusal::UnknownVariable.cdp_error(),
         (-32603, "Internal error")
     );
+    for kind in [ScopeKind::Global, ScopeKind::With] {
+        assert_eq!(
+            Refusal::ObjectScope(kind).cdp_error(),
+            (-32603, "Internal error")
+        );
+    }
     // The H24 refusal is a protocol error (-32000), the code the R18 script's variant expects.
     assert_eq!(Refusal::FrameNotT0(Tier::Jit).cdp_error().0, -32000);
     assert_eq!(Refusal::HitMismatch.cdp_error().0, -32603);

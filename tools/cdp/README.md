@@ -21,7 +21,7 @@ directory in `exclude`.
 | `cdp.test.mjs` | `node --test`: the script checks, references, normalization, check paths, variants |
 | `scripts/session.json` | Exit 5: attach, a breakpoint, step in, over and out, scopes, eval on a frame, console eval |
 | `scripts/r18-local-write.json` | Exit 5, R18 probes B28 (`let`) and B28c (`const`): debugger writes to strict locals of frame 0 (T0 by H24) and frame 1 (any tier) |
-| `scripts/r18-interrupt-eval.json` | Exit 5, R18 interrupt-poll probe: `Runtime.evaluate` lands in a call-free loop |
+| `scripts/r18-interrupt-eval.json` | Exit 5, R18 interrupt-poll probe: `Runtime.evaluate` lands at a back edge of a call-free loop that has run with the old value, and the loop sees the new value |
 | `scripts/*.golden.jsonl` | The node 24.22.1 transcripts |
 | `fixtures/*.js` | The target programs |
 
@@ -35,10 +35,17 @@ node tools/cdp/cdp.mjs run tools/cdp/scripts/*.json                  # against n
 node tools/cdp/cdp.mjs run --print tools/cdp/scripts/session.json    # also print the transcript
 node tools/cdp/cdp.mjs run --bless tools/cdp/scripts/*.json          # remake the goldens (node 24.22.1 only)
 node tools/cdp/cdp.mjs run --launch "target/release/ep9 --inspect-brk=0 {target}" tools/cdp/scripts/*.json
+node tools/cdp/cdp.mjs run --launch "target/release/ep9 --force-tier=opt --inspect-brk=0 {target}" \
+  --variant frame1-refused tools/cdp/scripts/r18-local-write.json  # a run where frame 1 may not be T0
 ```
 
 Exit 0: every script matched (or was blessed). 1: a script failed or differed (the first
 different line is printed). 2: a usage error or a bad script file.
+
+Deadlines: each step (20 s, or the step's `timeout`), the "Debugger listening" line, the
+WebSocket connection and the exit after the session. On a failure the endpoint gets SIGTERM,
+then SIGKILL after 5 s, and the harness lets go of it: a stuck endpoint gives exit 1, not a
+hang.
 
 ## The endpoint contract (for W9)
 
@@ -83,9 +90,13 @@ One canonical JSON line per step (sorted keys), then `{"exit": code, "stdout": t
 
 M4 exit 5 lets a local write on a frame that does not run in T0 return a protocol error (H24
 R3). node writes in every frame, so the golden has only the written form. A step's
-`"variant": {"name": entry}` (and `"exit_variant"` for the exit line) gives the other form. All
-entries of one variant name switch together: a run passes when it equals the golden with each
-name on or off. So a refused write followed by a read of the new value (a wrong read) fails.
+`"variant": {"name": entry}` (and `"exit_variant"` for the exit line) gives the other form. A
+variant is off unless the run names it with `--variant NAME`, and only a `--launch` run can:
+node, the reference, and an ep9 run whose frames are T0 must equal the golden. A run under a
+`--force-tier` that can leave frame 1 off T0 names `--variant frame1-refused`; then the write may
+land (the frame went to T0, for example at attach) or be refused. All entries of one variant
+name switch together: a run passes when it equals the golden with each named variant on or off.
+So a refused write followed by a read of the new value (a wrong read) fails.
 
 ## Why node's WebSocket client
 
