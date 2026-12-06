@@ -34,6 +34,8 @@ const END: usize = 544;
 const TOTAL_AT: usize = 16;
 /// The root-shape hash field, 8 bytes.
 const ROOT_SHAPES_AT: usize = 128;
+/// The engine build id field, 16 bytes.
+const BUILD_ID_AT: usize = 72;
 
 fn sample_key() -> BuildKey {
     BuildKey {
@@ -132,6 +134,7 @@ fn the_offsets_here_are_the_library_offsets() {
     assert_eq!(END, TABLE_END);
     assert_eq!(TOTAL_AT, offsets::TOTAL_SIZE);
     assert_eq!(ROOT_SHAPES_AT, offsets::ROOT_SHAPES);
+    assert_eq!(BUILD_ID_AT, offsets::ENGINE_BUILD_ID);
     assert_eq!(&MAGIC, b"\x89EP9SN\r\n");
     assert_eq!(SECTION_COUNT, 6);
 }
@@ -260,9 +263,11 @@ fn the_sample_round_trips() {
     let sections = sample_sections();
     let total: usize = sections.iter().map(Vec::len).sum();
     assert_eq!(bytes.len(), END + total);
-    let blob = validate(&bytes, &sample_key()).expect("valid");
+    let verified = validate(&bytes, &sample_key()).expect("valid");
+    let blob = *verified.blob();
     assert_eq!(validate_layout(&bytes, &sample_key()), Ok(blob));
     assert_eq!(read_layout(&bytes), Ok(blob));
+    assert_eq!(blob.check_sections(), Ok(verified));
     let h = blob.header();
     assert_eq!(h.total_size, bytes.len() as u64);
     assert_eq!(h.key, sample_key());
@@ -314,8 +319,11 @@ fn random_sections_round_trip() {
     }
 }
 
-/// The key of this build is the key a unit is checked against, and a blob written with it
-/// validates here.
+/// The key of this build is the key a unit is checked against. When the build id names one
+/// source (a commit or `EP9_BUILD_ID`), a blob written with it validates here; when it does not
+/// ("commit unknown": no git at build time), this build refuses to write or load a snapshot
+/// (SB10). A git checkout takes the first branch; the lib test
+/// `a_build_without_git_refuses_its_own_key` covers the second one in every build.
 #[test]
 fn a_blob_of_this_build_validates_here() {
     let host = HostInfo::current();
@@ -325,10 +333,60 @@ fn a_blob_of_this_build_validates_here() {
     assert_eq!(key.versions, Versions::current());
     assert_eq!(key.versions.bytecode_abi, ep9_bytecode::ABI_VERSION);
     assert_eq!(key.heap_page_log2, host.heap_page_log2);
-    let bytes = write_blob(&key, refs(&sample_sections())).unwrap();
-    assert!(validate(&bytes, &key).is_ok());
-    // The sample key is not this build's key.
-    assert_eq!(validate(&sample(), &key), Err(BadSnapshot::BuildId));
+    let pinned = build_id_is_pinned();
+    println!("build id pinned: {pinned}");
+    let written = write_blob(&key, refs(&sample_sections()));
+    if pinned {
+        let bytes = written.expect("a pinned build writes its blob");
+        assert!(validate(&bytes, &key).is_ok());
+        // The sample key is not this build's key.
+        assert_eq!(validate(&sample(), &key), Err(BadSnapshot::BuildId));
+    } else {
+        assert_eq!(written, Err(BadSnapshot::UnpinnedBuild));
+        // The refusal comes first: a blob of another build and a blob that holds this
+        // build's id (written as a test would, then given this build's id) are both refused.
+        assert_eq!(validate(&sample(), &key), Err(BadSnapshot::UnpinnedBuild));
+        let mut b = sample();
+        b[BUILD_ID_AT..BUILD_ID_AT + 16].copy_from_slice(&ENGINE_BUILD_ID);
+        rehash(&mut b);
+        let blob = read_layout(&b).expect("the layout reads");
+        assert_eq!(blob.header().key.engine_build_id, ENGINE_BUILD_ID);
+        assert_eq!(
+            check_binding(blob.header(), &key),
+            Err(BadSnapshot::UnpinnedBuild)
+        );
+        assert_eq!(validate(&b, &key), Err(BadSnapshot::UnpinnedBuild));
+    }
+    // A key with another id is not this build's: SB10 does not touch it.
+    assert!(write_blob(&sample_key(), refs(&sample_sections())).is_ok());
+    assert!(validate(&sample(), &sample_key()).is_ok());
+}
+
+/// SB3: a blob whose layout reads but whose section bytes changed keeps the id of the
+/// original. Only the digest check makes a `Verified`, the loader's input.
+#[test]
+fn only_checked_sections_give_a_verified_blob() {
+    let key = sample_key();
+    let base = sample();
+    let good = validate(&base, &key).expect("valid");
+    assert_eq!(read_layout(&base).unwrap().check_sections(), Ok(good));
+    let sections = sample_sections();
+    for k in Kind::ALL {
+        assert_eq!(good.section(k), &sections[k.index()][..], "{}", k.name());
+    }
+    assert_eq!(good.header(), good.blob().header());
+    assert_eq!(good.id(), good.blob().id());
+    let heap = good.blob().entries()[Kind::Heap.index()];
+    let mut b = base.clone();
+    b[heap.offset as usize] ^= 1;
+    let blob = validate_layout(&b, &key).expect("the layout and the binding hold");
+    assert_eq!(blob.id(), good.id(), "the same id, other bytes");
+    let digest = Err(BadSnapshot::Section {
+        kind: Kind::Heap,
+        fault: SectionFault::Digest,
+    });
+    assert_eq!(blob.check_sections(), digest);
+    assert_eq!(validate(&b, &key), digest);
 }
 
 #[test]
@@ -574,13 +632,13 @@ fn each_binding_refusal() {
     for c in Contract::ALL {
         let mut key = blob;
         key.versions.set(c, blob.versions.get(c) + 1);
-        let e = Err(BadSnapshot::Version {
+        let e = BadSnapshot::Version {
             contract: c,
             blob: blob.versions.get(c),
             host: blob.versions.get(c) + 1,
-        });
-        assert_eq!(validate_layout(&bytes, &key), e, "{}", c.name());
-        assert_eq!(validate(&bytes, &key), e, "{}", c.name());
+        };
+        assert_eq!(validate_layout(&bytes, &key), Err(e), "{}", c.name());
+        assert_eq!(validate(&bytes, &key), Err(e), "{}", c.name());
     }
     let mut key = blob;
     key.heap_page_log2 = 16;
@@ -749,6 +807,7 @@ fn refusals_print_one_line() {
         BadSnapshot::TrailingBytes,
         BadSnapshot::HeaderHash,
         BadSnapshot::RootShapes,
+        BadSnapshot::UnpinnedBuild,
         BadSnapshot::BuildId,
         BadSnapshot::Version {
             contract: Contract::BytecodeAbi,
