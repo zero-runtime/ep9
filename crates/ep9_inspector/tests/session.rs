@@ -1005,9 +1005,176 @@ impl WithHit for Event {
     }
 }
 
-/// The steps of tools/cdp/scripts/session.json in model terms: what W9 and C2-b will run.
+/// No `data.reasons`: a pause with one reason.
+const NO_REASONS: &[&str] = &[];
+
+/// The CDP reason and `data.reasons` of the current pause.
+fn cdp_of(s: &Session) -> (&'static str, &'static [&'static str]) {
+    let p = s.pause().expect("paused");
+    (p.cdp_reason(), p.cdp_reasons())
+}
+
+// E2, the pause rule: a step or the start that ends on a breakpoint (M: node 24.22.1 pauses
+// once with reason "ambiguous", data.reasons [step or start, "other"] and the hit).
+#[test]
+fn e2_a_step_or_the_start_that_ends_on_a_breakpoint_is_ambiguous() {
+    let mut s = paused(Tier::T0);
+    ok(&mut s, url_bp("file:///a.js", 3));
+    for k in [StepKind::Into, StepKind::Over, StepKind::Out] {
+        ok(&mut s, Request::Step(k));
+        ok_event(
+            &mut s,
+            pause(PauseReason::Step, vec![frame(Tier::T0)], vec![bid(1)]),
+        );
+        assert_eq!(cdp_of(&s), ("ambiguous", &["step", "other"][..]));
+        assert_eq!(s.pause().unwrap().hit, vec![bid(1)]);
+    }
+    // With no hit, a step stays "step".
+    ok(&mut s, Request::Step(StepKind::Over));
+    ok_event(
+        &mut s,
+        pause(PauseReason::Step, vec![frame(Tier::T0)], vec![]),
+    );
+    assert_eq!(cdp_of(&s), ("step", NO_REASONS));
+    // The start: a breakpoint on the first statement.
+    let mut s = Session::new(Start::Waiting);
+    ok(&mut s, Request::Attach);
+    ok(&mut s, Request::Enable(Domain::Debugger));
+    ok(&mut s, url_bp("file:///a.js", 3));
+    ok(&mut s, Request::RunIfWaiting);
+    ok_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(1),
+            url: "file:///a.js".into(),
+        },
+    );
+    ok_event(
+        &mut s,
+        pause(
+            PauseReason::BreakOnStart,
+            vec![frame(Tier::T0)],
+            vec![bid(1)],
+        ),
+    );
+    assert_eq!(cdp_of(&s), ("ambiguous", &["Break on start", "other"][..]));
+    // The other reasons keep one CDP reason.
+    let mut s = paused(Tier::T0);
+    assert_eq!(cdp_of(&s), ("other", NO_REASONS));
+    ok(&mut s, url_bp("file:///a.js", 3));
+    ok(&mut s, Request::Resume);
+    ok_event(
+        &mut s,
+        pause(PauseReason::Breakpoint, vec![frame(Tier::T0)], vec![bid(1)]),
+    );
+    assert_eq!(cdp_of(&s), ("other", NO_REASONS));
+}
+
+#[test]
+fn e2_a_step_or_start_hit_is_checked_like_a_breakpoint_hit() {
+    // Breakpoint 1 is armed in script 1 (the top frame's script), breakpoint 2 in script 2.
+    let mut s = paused(Tier::T0);
+    ok(&mut s, url_bp("file:///a.js", 3));
+    ok(&mut s, url_bp("file:///b.js", 3));
+    ok(&mut s, Request::Step(StepKind::Over));
+    for id in [bid(2), bid(7)] {
+        refuse_event(
+            &mut s,
+            pause(PauseReason::Step, vec![frame(Tier::T0)], vec![id]),
+            Refusal::UnknownBreakpoint(id),
+        );
+    }
+    // A pause with a hit needs a T0 top frame (S6), also a BreakOnStart pause.
+    let mut s = Session::new(Start::Waiting);
+    ok(&mut s, Request::Attach);
+    ok(&mut s, Request::Enable(Domain::Debugger));
+    ok(&mut s, url_bp("file:///a.js", 3));
+    ok(&mut s, Request::RunIfWaiting);
+    ok_event(
+        &mut s,
+        Event::ScriptParsed {
+            id: sid(1),
+            url: "file:///a.js".into(),
+        },
+    );
+    for tier in [Tier::Jit, Tier::Aot] {
+        refuse_event(
+            &mut s,
+            pause(PauseReason::BreakOnStart, vec![frame(tier)], vec![bid(1)]),
+            Refusal::TopFrameNotT0(tier),
+        );
+    }
+    // A debugger statement, a pause request and an exception take no hit: the engine reports a
+    // breakpoint at a `debugger` statement as a Breakpoint pause (node: "other" with the hit).
+    ok_event(
+        &mut s,
+        pause(PauseReason::BreakOnStart, vec![frame(Tier::T0)], vec![]),
+    );
+    ok(&mut s, Request::Resume);
+    ok(&mut s, Request::Pause);
+    ok(&mut s, Request::PauseOnExceptions(ExceptionPauses::All));
+    for reason in [
+        PauseReason::DebuggerStatement,
+        PauseReason::PauseRequest,
+        PauseReason::Exception,
+    ] {
+        refuse_event(
+            &mut s,
+            pause(reason, vec![frame(Tier::T0)], vec![bid(1)]),
+            Refusal::HitMismatch,
+        );
+    }
+}
+
+/// A frame of tools/cdp/fixtures/session.js (script 1) with node's scope chain (M: node 24.22.1
+/// scope types and names; the binding homes are D).
+fn session_js_frame(function: &str, line: u32, column: u32) -> Frame {
+    use ep9_inspector::session::BindingHome::{Context as C, Frame as R};
+    let closure = || scope(ScopeKind::Closure, &[("add", C)]);
+    let global = || scope(ScopeKind::Global, &[]);
+    let scopes = match function {
+        // The CommonJS wrapper: its parameters and the two functions are its locals.
+        "" => vec![
+            scope(
+                ScopeKind::Local,
+                &[
+                    ("exports", R),
+                    ("require", R),
+                    ("module", R),
+                    ("__filename", R),
+                    ("__dirname", R),
+                    ("add", C),
+                    ("outer", R),
+                ],
+            ),
+            global(),
+        ],
+        "outer" => vec![
+            scope(ScopeKind::Local, &[("n", R), ("x", R), ("y", R)]),
+            closure(),
+            global(),
+        ],
+        "add" => vec![
+            scope(ScopeKind::Local, &[("a", R), ("b", R), ("sum", R)]),
+            closure(),
+            global(),
+        ],
+        _ => unreachable!("{function}"),
+    };
+    Frame {
+        tier: Tier::T0,
+        script: sid(1),
+        at: at(line, column),
+        scopes,
+    }
+}
+
+/// The steps of tools/cdp/scripts/session.json in model terms: what W9 and C2-b will run. The
+/// frames have the golden's positions and node's scope chains; node's loader frames below the
+/// top-level frame are left out (ep9 has no bootstrap JS, and the script does not check them).
 #[test]
 fn the_exit_5_session_in_model_terms() {
+    let f = session_js_frame;
     let mut s = Session::new(Start::Waiting);
     assert_eq!(
         effects(&mut s, Request::Attach),
@@ -1039,40 +1206,48 @@ fn the_exit_5_session_in_model_terms() {
             condition: None
         }]
     );
+    let kinds = |s: &Session, frame: usize| -> Vec<&'static str> {
+        s.pause().unwrap().frames[frame]
+            .scopes
+            .iter()
+            .map(|sc| sc.kind.cdp())
+            .collect()
+    };
     ok_event(
         &mut s,
-        pause(PauseReason::BreakOnStart, vec![frame(Tier::T0)], vec![]),
+        pause(PauseReason::BreakOnStart, vec![f("", 11, 0)], vec![]),
     );
-    assert_eq!(s.pause().unwrap().reason.cdp(), "Break on start");
+    assert_eq!(s.pause().unwrap().cdp_reason(), "Break on start");
+    assert_eq!(kinds(&s, 0), ["local", "global"]);
     ok(&mut s, Request::Resume);
     ok_event(
         &mut s,
         pause(
             PauseReason::Breakpoint,
-            vec![frame(Tier::T0), frame(Tier::T0)],
+            vec![f("outer", 8, 2), f("", 11, 22)],
             vec![bid(1)],
         ),
     );
-    assert_eq!(s.pause().unwrap().reason.cdp(), "other");
-    let kinds: Vec<&str> = s.pause().unwrap().frames[0]
-        .scopes
-        .iter()
-        .map(|sc| sc.kind.cdp())
-        .collect();
-    assert_eq!(kinds, ["local", "closure", "script", "global"]);
+    assert_eq!(s.pause().unwrap().cdp_reason(), "other");
+    // Golden line 7: the scope chain of outer.
+    assert_eq!(kinds(&s, 0), ["local", "closure", "global"]);
     ok(&mut s, Request::ReadScope { frame: 0, scope: 0 });
-    for k in [
-        StepKind::Into,
-        StepKind::Over,
-        StepKind::Out,
-        StepKind::Over,
-    ] {
+    let steps = [
+        (
+            StepKind::Into,
+            vec![f("add", 2, 14), f("outer", 8, 6), f("", 11, 22)],
+        ),
+        (
+            StepKind::Over,
+            vec![f("add", 3, 13), f("outer", 8, 6), f("", 11, 22)],
+        ),
+        (StepKind::Out, vec![f("outer", 9, 2), f("", 11, 22)]),
+        (StepKind::Over, vec![f("outer", 9, 15), f("", 11, 22)]),
+    ];
+    for (k, frames) in steps {
         ok(&mut s, Request::Step(k));
-        ok_event(
-            &mut s,
-            pause(PauseReason::Step, vec![frame(Tier::T0)], vec![]),
-        );
-        assert_eq!(s.pause().unwrap().reason.cdp(), "step");
+        ok_event(&mut s, pause(PauseReason::Step, frames, vec![]));
+        assert_eq!(s.pause().unwrap().cdp_reason(), "step");
     }
     ok(&mut s, Request::EvaluateOnFrame { frame: 0 });
     ok(&mut s, Request::Evaluate);

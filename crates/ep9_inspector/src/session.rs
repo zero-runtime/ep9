@@ -49,6 +49,25 @@
 //! | E1 | `ScriptParsed` | any | same | `Arm` for each URL breakpoint with this URL | NotAttached, DebuggerNotEnabled, DuplicateScript |
 //! | E2 | `Paused` | Running | Paused; the pending pause, step and start dropped | none | NotAttached, DebuggerNotEnabled, NotStarted (Waiting), AlreadyPaused, NoFrames, UnknownScript, Unrequested, HitMismatch, UnknownBreakpoint, TopFrameNotT0 |
 //!
+//! The pause rule (E2; [`Pause::cdp_reason`]). Each hit must be armed in the top frame's script
+//! (else UnknownBreakpoint); a pause with a hit needs a T0 top frame (S6):
+//!
+//! | Reason | Hits | CDP `reason` | CDP `data.reasons` |
+//! |---|---|---|---|
+//! | `Breakpoint` | 1 or more (none: HitMismatch) | `other` | none |
+//! | `Step`, `BreakOnStart` | none | `step`, `Break on start` | none |
+//! | `Step`, `BreakOnStart` | 1 or more: the step or the start ends on a breakpoint | `ambiguous` | `step` or `Break on start`, then `other` |
+//! | `DebuggerStatement`, `PauseRequest` | none (else HitMismatch) | `other` | none |
+//! | `Exception` | none (else HitMismatch) | `exception` | none |
+//!
+//! M: node 24.22.1 gives `ambiguous` with the hit when stepOver, stepInto or the start stops on
+//! a breakpoint; the agent `didPause` keeps one reason per cause and says `ambiguous` for more
+//! than one. A break at a breakpoint while a step runs is a Step pause, also in a deeper frame
+//! (M: node; V8 `src/debug/debug.cc` `OnDebugBreak` adds the step reason to any break while a
+//! step is set). The model does not check that the engine reports it so (C2-b). Not in the
+//! model: a step or the start that ends on a `debugger` statement is also `ambiguous` in node,
+//! with no hit (M); a pause with one reason and no hit cannot say it (C2-b).
+//!
 //! The write rule (R14; H24 Decision and R3). The binding comes from the frame's kept scope
 //! (H24 R6), named by `scope` and `name`:
 //!
@@ -70,14 +89,14 @@
 //! | S3 | A breakpoint key is a script id (`Debugger.setBreakpoint`) or an exact URL (`Debugger.setBreakpointByUrl`) plus a position. Two breakpoints with one key and one position are refused, whatever their conditions | M: agent `generateBreakpointId` (type, selector, line, column; no condition) and the two "already exists" checks; seen in node 24.22.1 |
 //! | S4 | Positions are CDP positions: 0-based line, 0-based UTF-16 column. The engine resolves a position to a function and a statement offset (H24 R5) when it runs `Arm` | D: the model has no source text; H24 R5 computes line and column only when asked |
 //! | S5 | `Arm` makes the function's code set hold a breakpoint, so `select()` picks the Interp debug copy; the last `Disarm` of a function drops it | M: H24-Q3 fill, doc 13 T11 (engine work, C2-b) |
-//! | S6 | `Paused` with reason Breakpoint, DebuggerStatement or Step needs a T0 top frame. A step is a one-shot breakpoint, so the H24 rule covers it. BreakOnStart, PauseRequest and Exception pauses may stop in any tier | M: H24 Decision ("Breakpoints and `debugger` statements deopt to T0 before the pause"); D for steps (V8 steps flood the function with one-shot breaks) |
+//! | S6 | `Paused` with reason Breakpoint, DebuggerStatement or Step, or with a hit, needs a T0 top frame. A step is a one-shot breakpoint, so the H24 rule covers it; a BreakOnStart pause with a hit stops at a breakpoint. BreakOnStart with no hit, PauseRequest and Exception pauses may stop in any tier | M: H24 Decision ("Breakpoints and `debugger` statements deopt to T0 before the pause"); D for steps (V8 steps flood the function with one-shot breaks) and for a hit |
 //! | S7 | A local or parameter write on a T1, T2 or AOT frame is refused (FrameNotT0); a context, module or script binding write pops `DebuggerBindingWrite` first on every tier | M: H24 R3 and Decision; H31 fuse index 10 |
 //! | S8 | Each evaluation (`Evaluate`, `EvaluateOnFrame`) pops `DebuggerBindingWrite` first. An evaluation can store to any binding in scope, and the model cannot see its stores. On a frame that is not T0 the evaluation gets read-only locals | D from H24 R3 ("first pops"): the pop comes before any store. Cost: session-aware code loses PROVEN binding facts at the first evaluation of a session (G: small, a debug run). A pop at the store itself is a C2-b choice |
 //! | S9 | `Evaluate` while Running runs at the next interrupt poll (`AtInterruptPoll`); while Waiting or Paused it runs now. No domain needs to be on | M: H24 Decision ("every interrupt poll is a heap effect point"); R18 interrupt probe (no `Runtime.enable`, no `Debugger.enable`) |
 //! | S10 | Refusal order and texts follow the agent: the domain check first where the agent has one (setBreakpoint, removeBreakpoint, pause, setVariableValue, setPauseOnExceptions), the pause check only for resume, the steps and evaluateOnCallFrame | M: agent guards (`enabled()`, `isPaused()`); node 24.22.1 replies. [`Refusal::cdp_error`] gives the code and text |
 //! | S11 | Node's no-error cases stay no-error: `Pause` while paused, `RemoveBreakpoint` of an unknown id, `RunIfWaiting` when not waiting, `Enable` twice, `Disable` when off | M: node 24.22.1 replies; agent `pause()`, `removeBreakpoint` |
 //! | S12 | `Disable(Debugger)` drops breakpoints, scripts, exception pauses and resumes a pause; the next `Enable` gets the scripts again by `ScriptParsed` | M: agent `disable()` clears `m_urlBreakpoints`, `m_scripts`, the exception state; node resumes on disable |
-//! | S13 | Engine events are checked: a pause that nothing asked for (Step, PauseRequest, BreakOnStart, Exception with exception pauses off), a hit that does not match the reason, a hit breakpoint that is not armed in the top frame's script, a frame in an unknown script | D: each is an engine bug that a CDP client would see as a wrong pause; the check makes C2-b tests fail early |
+//! | S13 | Engine events are checked: a pause that nothing asked for (Step, PauseRequest, BreakOnStart, Exception with exception pauses off), a hit that the reason does not allow (the pause rule table), a hit breakpoint that is not armed in the top frame's script, a frame in an unknown script. A Step or BreakOnStart pause with a hit is not a bug: it is node's `ambiguous` pause | D: each is an engine bug that a CDP client would see as a wrong pause; the check makes C2-b tests fail early. M for the `ambiguous` pause (the pause rule above) |
 //! | S14 | One client per `Session`. Several clients (node allows them) are several `Session`s; the engine joins their breakpoints per function | D: H24 names no session count; out of scope for C2-a (route C2-MULTI) |
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -145,8 +164,10 @@ pub enum PauseReason {
 }
 
 impl PauseReason {
-    /// The CDP `Debugger.paused` reason (M: node 24.22.1 gives "Break on start", "other" for a
-    /// breakpoint, a `debugger` statement and a pause request, "step" after a step).
+    /// The CDP `Debugger.paused` reason of a pause with this one reason (M: node 24.22.1 gives
+    /// "Break on start", "other" for a breakpoint, a `debugger` statement and a pause request,
+    /// "step" after a step). A Step or BreakOnStart pause with a hit has two reasons:
+    /// [`Pause::cdp_reason`] gives the reason of a pause.
     pub const fn cdp(self) -> &'static str {
         match self {
             PauseReason::BreakOnStart => "Break on start",
@@ -291,8 +312,37 @@ pub struct Pause {
     pub reason: PauseReason,
     /// The JS frames, top first.
     pub frames: Vec<Frame>,
-    /// The breakpoints hit (reason Breakpoint only).
+    /// The breakpoints hit, each armed in the top frame's script: 1 or more for Breakpoint; 0 or
+    /// more for Step and BreakOnStart (the step or the start ends on a breakpoint); none for the
+    /// other reasons (the pause rule of the module doc).
     pub hit: Vec<BreakpointId>,
+}
+
+impl Pause {
+    /// True when the pause has two reasons: a Step or BreakOnStart pause with a hit.
+    fn ambiguous(&self) -> bool {
+        matches!(self.reason, PauseReason::Step | PauseReason::BreakOnStart) && !self.hit.is_empty()
+    }
+
+    /// The CDP `Debugger.paused` reason: "ambiguous" for a Step or BreakOnStart pause with a hit
+    /// (M: node 24.22.1), else [`PauseReason::cdp`].
+    pub fn cdp_reason(&self) -> &'static str {
+        if self.ambiguous() {
+            "ambiguous"
+        } else {
+            self.reason.cdp()
+        }
+    }
+
+    /// The CDP `data.reasons` list of an "ambiguous" pause, in V8 order: the step or start
+    /// reason, then "other" for the breakpoint (M: node 24.22.1). Empty for other pauses.
+    pub fn cdp_reasons(&self) -> &'static [&'static str] {
+        match self.reason {
+            PauseReason::Step if self.ambiguous() => &["step", "other"],
+            PauseReason::BreakOnStart if self.ambiguous() => &["Break on start", "other"],
+            _ => &[],
+        }
+    }
 }
 
 /// A fuse of the H31 static list that a session pops.
@@ -525,11 +575,13 @@ pub enum Refusal {
     NoFrames,
     /// (Event) a pause that nothing asked for (S13).
     Unrequested(PauseReason),
-    /// (Event) reason Breakpoint with no hit, or another reason with a hit.
+    /// (Event) reason Breakpoint with no hit, or a DebuggerStatement, PauseRequest or Exception
+    /// pause with a hit (the pause rule of the module doc).
     HitMismatch,
     /// (Event) a hit breakpoint that is not armed in the top frame's script.
     UnknownBreakpoint(BreakpointId),
-    /// (Event) a Breakpoint, DebuggerStatement or Step pause whose top frame is not T0 (S6).
+    /// (Event) a Breakpoint, DebuggerStatement or Step pause, or a pause with a hit, whose top
+    /// frame is not T0 (S6).
     TopFrameNotT0(Tier),
 }
 
@@ -957,7 +1009,14 @@ impl Session {
         if !asked {
             return Err(Refusal::Unrequested(p.reason));
         }
-        if (p.reason == PauseReason::Breakpoint) == p.hit.is_empty() {
+        let hit_allowed = match p.reason {
+            PauseReason::Breakpoint => !p.hit.is_empty(),
+            PauseReason::Step | PauseReason::BreakOnStart => true,
+            PauseReason::DebuggerStatement | PauseReason::PauseRequest | PauseReason::Exception => {
+                p.hit.is_empty()
+            }
+        };
+        if !hit_allowed {
             return Err(Refusal::HitMismatch);
         }
         if let Some(&id) = p.hit.iter().find(|&&id| {
@@ -971,7 +1030,7 @@ impl Session {
         let needs_t0 = matches!(
             p.reason,
             PauseReason::Breakpoint | PauseReason::DebuggerStatement | PauseReason::Step
-        );
+        ) || !p.hit.is_empty();
         if needs_t0 && top.tier != Tier::T0 {
             return Err(Refusal::TopFrameNotT0(top.tier));
         }
