@@ -20,7 +20,7 @@
 //! | PASS | the reader read the data, and the line holds |
 //! | FAIL | the reader read the data, and the line does not hold |
 //! | OPEN | not built (no producer and no reader: the report names the missing producer), or the data cannot be read, is in another form or is stale |
-//! | NOT-RUN | the producer is built, but there is no data yet: an input that was not given, or no report in the tree |
+//! | NOT-RUN | a reader exists, but there is no data yet: an input that was not given (part 7: its producer is not built either; the report names it), or no report in the tree |
 //!
 //! The tool never makes a PASS from no data. It reads a tree source only when the work tree
 //! holds HEAD's bytes of it (else OPEN). A built producer must be in the tree (else OPEN). The
@@ -30,7 +30,7 @@
 //! |---|---|
 //! | 1, 2b, 8a | the STARTUP-SET row of the part: OPEN while it is TBD, and OPEN when it is pinned, because no reader of a gate run exists yet |
 //! | 2a, 3a, 3b, 4a, 4b, 5a, 5b, 8b | none: not built (OPEN) |
-//! | 6 | `--nesting`: the logs of the 3 CI targets whose test262 job makes one (not windows-x64). Each log: the cargo run `nesting_caps cli` exited 0 and printed `ok` for the 2 tests of [`NESTING_TESTS`]; the m1-exit log form (start and status lines, no cargo failure); its source line names a full commit, dirty 0, fresh in `m2_exit::ENGINE_PATHS` (or its tree ids equal HEAD's), and the forks pinned |
+//! | 6 | `--nesting`: the logs of the 3 CI targets whose test262 job makes one (not windows-x64). Each log: the cargo run `nesting_caps cli` exited 0 and printed `ok` for the 2 tests of [`NESTING_TESTS`]; the m1-exit log form (start and status lines, no cargo failure); its source line names a full commit, dirty 0, fresh in `m2_exit::ENGINE_PATHS` (or its tree ids equal HEAD's), and the forks pinned. A log does not name its target, but its source line names the runner host: a log with the same bytes or the same m1-exit lines as the log of an earlier target is OPEN |
 //! | 7 | `--p-gates`: one row each for P3 and P5 with the result `not tripped` or `tripped` (the m2-exit P-gate reader), in a committed file. A tripped gate is named in the evidence and does not change the state (as m2-exit item 9) |
 //! | 8c | the counted HINT-SET run: the rows [`PREREG_ROW`] and [`READ_ROW`] are in the decisions log; the JSON is of the `hint_set` tool, not drops only, line 99.5%, P = 80, and of the head that the prereg row names; each pinned group of `expectations/hint-set.txt` is in it once, read `ok`, and joins >= 99.5% of its value nodes (recounted; the JSON's gate words must agree) |
 //! | 8d | the report file starts with its SP-HintPrecision title; the JSON passes the 8c run checks, and each pinned group has the 5 shares of [`PRECISION_KEYS`]; the D18 off-ramp line is printed |
@@ -635,13 +635,19 @@ fn startup_row(c: &Ctx, p: &Part) -> Cell {
 fn nesting(c: &Ctx, _p: &Part) -> Cell {
     let mut status = Status::Pass;
     let mut parts = Vec::new();
-    for t in NESTING_TARGETS {
+    for (i, &t) in NESTING_TARGETS.iter().enumerate() {
         let one = match c.nesting.get(t) {
             None => not_given(
                 &format!("--nesting {t}=<log>"),
                 &NESTING_HOW.replace("<target>", t),
             ),
-            Some((path, log)) => nesting_log(&c.root, path, log),
+            Some((path, log)) => match same_log(c, &NESTING_TARGETS[..i], log) {
+                Some(why) => cell(
+                    Status::Open,
+                    format!("{}: {why}, so it is not the data of {t}", path.display()),
+                ),
+                None => nesting_log(&c.root, path, log),
+            },
         };
         status = status.max(one.status);
         parts.push(format!("{t} {}: {}", one.status.name(), one.evidence));
@@ -651,6 +657,27 @@ fn nesting(c: &Ctx, _p: &Part) -> Cell {
             .into(),
     );
     cell(status, parts.join(". "))
+}
+
+/// The target of `earlier` whose log is the same as `log`: the same bytes, or the same m1-exit
+/// lines (the m1 `Source`: commit, dirty, made-by, trees, forks). A nesting log does not name its
+/// target (the CI job is `test262` on each), but its made-by names the runner host, and each
+/// target runs on its own runner: so the later of 2 such logs is not the data of its target.
+/// None: no such target.
+fn same_log(c: &Ctx, earlier: &[&str], log: &str) -> Option<String> {
+    let src = LogSource::of_log(log).ok().filter(|s| s.commit.is_some());
+    earlier.iter().find_map(|&e| {
+        let (_, other) = c.nesting.get(e)?;
+        if other == log {
+            Some(format!("the same bytes as the {e} log"))
+        } else if src.is_some() && LogSource::of_log(other).ok() == src {
+            Some(format!(
+                "the same m1-exit source line (runner host) as the {e} log"
+            ))
+        } else {
+            None
+        }
+    })
 }
 
 /// One nesting log: the 2 tests ok in the run [`NESTING_RUN`], the log form, the provenance.
@@ -1338,12 +1365,18 @@ mod tests {
         )
     }
 
-    /// `--nesting <t>=<log>` for each of the 3 targets.
+    /// The log `text` of [`nesting_text`] as the runner of target `t` makes it: its own made-by
+    /// host (each CI target runs on its own runner).
+    fn on_runner(text: &str, t: &str) -> String {
+        text.replace("made-by host:test", &format!("made-by host:runner-{t}"))
+    }
+
+    /// `--nesting <t>=<log>` for each of the 3 targets, each log from its own runner.
     fn nesting_args(r: &Repo, text: &str) -> Vec<String> {
         NESTING_TARGETS
             .iter()
             .flat_map(|t| {
-                let p = input(r, &format!("nesting-{t}.log"), text);
+                let p = input(r, &format!("nesting-{t}.log"), &on_runner(text, t));
                 ["--nesting".to_string(), format!("{t}={p}")]
             })
             .collect()
@@ -1557,8 +1590,9 @@ mod tests {
         assert!(c.evidence.contains("work-tree change"), "{}", c.evidence);
     }
 
-    /// Part 6: 3 good fresh logs PASS; a FAILED test is FAIL; a log with no such test is
-    /// NOT-RUN; a stale or dirty log is OPEN; a missing target is NOT-RUN.
+    /// Part 6: 3 good fresh logs, each from its own runner, PASS; one log (or one runner's log)
+    /// for 2 targets is OPEN; a FAILED test is FAIL; a log with no such test is NOT-RUN; a stale
+    /// or dirty log is OPEN; a missing target is NOT-RUN.
     #[test]
     fn part6_states() {
         let r = repo("nesting");
@@ -1568,6 +1602,48 @@ mod tests {
         assert!(c.evidence.contains("2 of 2 tests ok"));
         assert!(c.evidence.contains("this tree (HEAD)"));
         assert!(c.evidence.contains("windows-x64: no nesting log"));
+        for t in NESTING_TARGETS {
+            assert!(c.evidence.contains(&format!("{t} PASS")), "{}", c.evidence);
+        }
+
+        // One log for 2 targets (the linux-x64 log given for linux-arm64 too): the later
+        // target is OPEN, the earlier one keeps its state.
+        let mac = input(&r, "mac.log", &on_runner(&good, "macos-arm64"));
+        let x64 = input(&r, "x64.log", &on_runner(&good, "linux-x64"));
+        let x64_crlf = input(
+            &r,
+            "x64-crlf.log",
+            &on_runner(&good, "linux-x64").replace('\n', "\r\n"),
+        );
+        let args = |arm64: &str| -> Vec<String> {
+            [
+                ("macos-arm64", mac.as_str()),
+                ("linux-x64", x64.as_str()),
+                ("linux-arm64", arm64),
+            ]
+            .iter()
+            .flat_map(|(t, p)| ["--nesting".to_string(), format!("{t}={p}")])
+            .collect()
+        };
+        let c = part(&run_args(&r, &args(x64.as_str())), "6");
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        assert!(c.evidence.contains("linux-x64 PASS"), "{}", c.evidence);
+        assert!(c.evidence.contains("linux-arm64 OPEN: "), "{}", c.evidence);
+        assert!(
+            c.evidence.contains("the same bytes as the linux-x64 log"),
+            "{}",
+            c.evidence
+        );
+        // The same runner's log in other bytes (CRLF line ends): the same source line, OPEN.
+        let c = part(&run_args(&r, &args(x64_crlf.as_str())), "6");
+        assert_eq!(c.status, Status::Open, "{}", c.evidence);
+        assert!(c.evidence.contains("linux-x64 PASS"), "{}", c.evidence);
+        assert!(
+            c.evidence
+                .contains("the same m1-exit source line (runner host) as the linux-x64 log"),
+            "{}",
+            c.evidence
+        );
 
         let bad = nesting_text(&r.head, 0, "FAILED");
         let c = part(&run_args(&r, &nesting_args(&r, &bad)), "6");
