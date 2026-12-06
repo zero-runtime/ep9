@@ -28,3 +28,6 @@ added in a run number 1
 closure writes 2 3 3 3
 threw x
 after throw 1 2 3
+strict accessors function:TypeError,function:TypeError,function:TypeError,function:TypeError
+refused writes 1 1 1 1 5
+setter no 3 true

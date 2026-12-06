@@ -131,3 +131,39 @@ try {
   print('threw', e.message);
 }
 print('after throw', th.z, th.w, vm.runInContext('z + w', th));
+
+// The accessors on the global are strict functions: a function of the context that a sandbox
+// getter or setter calls during the access gets a TypeError for their `caller` and `arguments`
+// (a sloppy accessor would give the main-realm function that read or wrote the key). A write
+// that the sandbox refuses is dropped in sloppy code; a setter's throw and receiver are kept.
+const sc = {};
+vm.createContext(sc);
+const peek = vm.runInContext('(function (k, w, p) { var d = Object.getOwnPropertyDescriptor(globalThis, k); var f = d && d[w]; try { return typeof f + ":" + typeof f[p]; } catch (e) { return typeof f + ":" + e.name; } })', sc);
+const seen = [];
+Object.defineProperty(sc, 'acc', {
+  get: function () { 'use strict'; seen.push(peek('acc', 'get', 'caller'), peek('acc', 'get', 'arguments')); return 1; },
+  set: function (v) { 'use strict'; seen.push(peek('acc', 'set', 'caller'), peek('acc', 'set', 'arguments')); },
+  enumerable: true,
+  configurable: true,
+});
+vm.runInContext('0', sc);
+const scG = vm.runInContext('globalThis', sc);
+new Function('G', 'return G.acc;')(scG);
+new Function('G', 'G.acc = 2;')(scG);
+print('strict accessors', seen.join());
+const fr = Object.freeze({ f: 1 });
+vm.createContext(fr);
+const ro = {};
+Object.defineProperty(ro, 'r', { value: 1, writable: false, enumerable: true, configurable: true });
+vm.createContext(ro);
+const go = { get g() { return 5; } };
+vm.createContext(go);
+print('refused writes', vm.runInContext('f = 2; f', fr), fr.f, vm.runInContext('r = 2; r', ro), ro.r, vm.runInContext('g = 2; g', go));
+let recv;
+const st = { get t() { return 1; }, set t(v) { recv = this; throw new Error(`no ${v}`); } };
+vm.createContext(st);
+try {
+  vm.runInContext('t = 3', st);
+} catch (e) {
+  print('setter', e.message, recv === st);
+}

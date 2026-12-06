@@ -327,12 +327,15 @@
   // order of keys. It is compiled once per runtime (makerUnit) and run once in each context's
   // realm, so the accessors on G are functions of the context's realm: a sandbox of plain data
   // gives the context no function of the main realm (Codex rt-vm finding 4). `get` is a plain
-  // [[Get]] of S and `set` a plain [[Set]], with no call into the main realm (R32 rank 1: a
-  // sandbox read cost about 538 ns through the main realm's Reflect.get). The code is sloppy, so
-  // a refused write is dropped, as the dropped result of Reflect.set was. The list is made of
-  // array literals (no setter of the realm's Array.prototype runs) and is read by index.
+  // [[Get]] of S, with no call into the main realm (R32 rank 1: a sandbox read cost about 538 ns
+  // through the main realm's Reflect.get). `set` calls the realm's own Reflect.set, read once
+  // when the maker runs (in createContext, before any code of the program runs in the realm),
+  // so a refused write is dropped, as a sloppy write is. The code is strict: a sloppy accessor
+  // has a live `caller`, so a context function that runs during the access (a sandbox getter
+  // can call one) could get the main-realm function that read G.k. The list is made of array
+  // literals (no setter of the realm's Array.prototype runs) and is read by index.
   const kForwarderMaker =
-    '(function (S, keys) { var list = null; for (var i = keys.length - 1; i >= 0; i--) list = pair(keys[i], list); return list; function pair(k, next) { return [function () { return S[k]; }, function (v) { S[k] = v; }, next]; } })';
+    '(function () { "use strict"; var set = Reflect.set; return function (S, keys) { var list = null; for (var i = keys.length - 1; i >= 0; i--) list = pair(keys[i], list); return list; function pair(k, next) { return [function () { return S[k]; }, function (v) { set(S, k, v); }, next]; } }; })()';
   let makerUnit = -1;
 
   // The own keys of the last new global, and their Set (the `base` of its context).
