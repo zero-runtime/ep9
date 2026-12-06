@@ -67,8 +67,9 @@ try {
   print('proxy', e === globalThis.trapped, e.message);
 }
 // node marks the line of the throw. ep9rt's stack names where the error was made, so an error
-// made by `new`, a call, `super(` or a class's default constructor and thrown on a later line
-// has no arrow in ep9rt (node: line 2); never line 1 (Codex rt-vm finding 8, check C1).
+// made by `new`, a call with its `(` after the callee on the same line, `super(` or a class's
+// default constructor and thrown on a later line has no arrow in ep9rt (node: line 2); never
+// line 1 (Codex rt-vm finding 8, check C1; other call shapes: README gap, check R4).
 for (const code of [
   '{ const e = new Error("x");\nthrow e; }',
   '{ function mk() { return new Error("y"); }\nthrow mk(); }',

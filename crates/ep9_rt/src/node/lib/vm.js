@@ -518,11 +518,13 @@
   // name character (it can only make the match longer).
   const kLoad = /^#?[A-Za-z_$\u0080-\uffff][\w$\u0080-\uffff]*(?:\s*\??\.\s*#?[A-Za-z_$\u0080-\uffff][\w$\u0080-\uffff]*)*/;
 
-  // Is the op at a stack frame (`head`: its line before it; `tail`: its line from it) the load
-  // of a name or a property, and not `new`, a call, `super(` or a class? ep9 marks a call at its
-  // callee (`f(`, `a[0](`, `` f`x` ``) or at the property name of a method call (`a.f(`), and
-  // `new`, `super(` and a class's default constructor at their keyword. Any other text (a `[`,
-  // a `(` or a literal at the frame) counts as no load.
+  // Does the text at a stack frame (`head`: its line before it; `tail`: its line from it) look
+  // like the load of a name or a property, and not like `new`, a call, `super(` or a class? ep9
+  // marks a call at its callee (`f(`, `a[0](`, `` f`x` ``) or at the property name of a method
+  // call (`a.f(`), and `new`, `super(` and a class's default constructor at their keyword. Any
+  // other text (a `[`, a `(` or a literal at the frame) counts as no load. Only this line is
+  // read: a call looks like a call only when `(`, `` ` ``, `[` or `?.` comes after the name on
+  // this line, after spaces only. Else it looks like a load (the shapes: see decorate).
   function isLoad(head, tail) {
     if (/\bnew\s+$/.test(head) || /^(?:new|super|class)\b/.test(tail)) return false;
     const m = kLoad.exec(tail);
@@ -548,15 +550,19 @@
     }
     const text = lines[index];
     // A thrown error: node marks the throw, but ep9's first frame names the op that made the
-    // error (ep9_vm error.rs capture). So the arrow is shown only where that op also threw it:
-    // the head of a `throw` statement (`throw new E()`, `throw E()`; the arrow moves to its
-    // `throw`), or the load of a name or a property (`null.x`, a name that is not defined: only
-    // the engine makes an error there, and it throws it at once). An error made by `new`, a
-    // call, `super(` or a class (its default constructor) can be thrown later on a line that
-    // the stack does not name: no arrow (M, node 24.22.1; Codex rt-vm finding 8, check C1). G:
-    // an error that the code catches and throws again on another line, or one that a built-in
-    // error constructor makes as a getter or a Proxy trap (no call in the text), still gets the
-    // arrow where it was made (route RT-VM-ORIGIN: the throw site).
+    // error (ep9_vm error.rs capture). The rule reads only the source line of that frame. The
+    // arrow is shown for the head of a `throw` statement (`throw new E()`, `throw E()`; the
+    // arrow moves to its `throw`) and for text that looks like the load of a name or a property
+    // (isLoad; `null.x`, a name that is not defined: the engine throws such an error at once).
+    // There is no arrow for `new`, `super(`, a class (its default constructor) and a call whose
+    // `(`, template, `[` or `?.` comes after the callee on that line: the code can throw that
+    // error later on a line that the stack does not name (M, node 24.22.1; Codex rt-vm finding
+    // 8, checks C1 and R4). G, the arrow is on the line where the error was made, not on the
+    // line of the throw (route RT-VM-ORIGIN: the throw site from ep9_vm): a call that looks
+    // like a load on that line (a parenthesized callee `(a.f)(x)`, a line break or a comment
+    // before the call's `(`, a method name with `(` on the next line, a tag with its template
+    // on the next line), an error that the code catches and throws again on another line, and
+    // an error that a built-in error constructor makes as a getter or a Proxy trap.
     if (width < 0) {
       const at = Math.max(col, 0);
       const head = text.slice(0, at);
@@ -668,11 +674,10 @@
   }
 
   // The context options of runInNewContext (node's names: contextName, contextOrigin, ...).
-  // node checks the script and run options after it makes the context, so ep9's refusals of
-  // these options (contextCodeGeneration.strings false, microtaskMode 'afterEvaluate') do not
-  // go to createContext: they go to `late` (name, value), and `refuseLate` throws the first one
-  // after node's checks, before the run (check N1).
-  function contextArgs(options, late) {
+  // `contextObject`: the object of the call. node checks these options for each call, but if
+  // the object is a context already, its createContext returns it at once and uses no option:
+  // then nothing is refused (M, node 24.22.1: the code runs; check R2).
+  function contextArgs(options, contextObject) {
     if (!options) return {};
     const out = { name: options.contextName, origin: options.contextOrigin, microtaskMode: options.microtaskMode };
     if (out.name !== undefined) validateString(out.name, 'options.contextName');
@@ -683,22 +688,15 @@
       if (strings !== undefined) validateBoolean(strings, 'options.contextCodeGeneration.strings');
       if (wasm !== undefined) validateBoolean(wasm, 'options.contextCodeGeneration.wasm');
       out.codeGeneration = { strings, wasm };
-      if (strings === false) {
-        late.push(['options.contextCodeGeneration.strings', false]);
-        out.codeGeneration.strings = undefined;
-      }
     }
     if (out.microtaskMode !== undefined) validateString(out.microtaskMode, 'options.microtaskMode');
-    // node's one-of check of createContext passes for this value.
-    if (out.microtaskMode === 'afterEvaluate') {
-      late.push(['options.microtaskMode', out.microtaskMode]);
-      out.microtaskMode = undefined;
+    // After node's checks of these options (createContext refuses microtaskMode with node's
+    // name for it), but before node's later checks: createContext's object and one-of checks,
+    // the script checks and the run checks (G, README).
+    if (out.codeGeneration !== undefined && out.codeGeneration.strings === false && !contexts.has(contextObject)) {
+      throw unsupported('options.contextCodeGeneration.strings', false);
     }
     return out;
-  }
-
-  function refuseLate(late) {
-    if (late.length > 0) throw unsupported(late[0][0], late[0][1]);
   }
 
   // Compiles a script for the realm `rec` (null: the main realm); a SyntaxError gets the arrow.
@@ -736,13 +734,11 @@
     return result;
   }
 
-  // A script that runs once (the runIn* functions): its unit is released after the run. `late`:
-  // the refusals of runInNewContext (see contextArgs), or undefined.
-  function runOnce(args, rec, options, late) {
+  // A script that runs once (the runIn* functions): its unit is released after the run.
+  function runOnce(args, rec, options) {
     const id = compileScript(args.src, args.rec);
     try {
       const display = runArgs(options);
-      if (late !== undefined) refuseLate(late);
       return runScript(id, args.src, rec, display, args.imp);
     } finally {
       n.release(id);
@@ -781,24 +777,16 @@
     }
 
     runInContext(contextifiedObject, options) {
-      return runIn(this, contextifiedObject, options, undefined);
+      validateContext(contextifiedObject);
+      const display = runArgs(options);
+      const s = scriptOf(this);
+      return runScript(s.id, s.src, contexts.get(contextifiedObject), display, s.imp);
     }
 
     runInNewContext(contextObject, options) {
-      const late = [];
-      const context = createContext(contextObject, contextArgs(options, late));
-      return runIn(this, context, options, late);
+      const context = createContext(contextObject, contextArgs(options, contextObject));
+      return this.runInContext(context, options);
     }
-  }
-
-  // Script#runInContext; `late`: the refusals of runInNewContext (see contextArgs), or
-  // undefined.
-  function runIn(script, contextifiedObject, options, late) {
-    validateContext(contextifiedObject);
-    const display = runArgs(options);
-    const s = scriptOf(script);
-    if (late !== undefined) refuseLate(late);
-    return runScript(s.id, s.src, contexts.get(contextifiedObject), display, s.imp);
   }
 
   function createScript(code, options) {
@@ -819,10 +807,9 @@
 
   function runInNewContext(code, contextObject, options) {
     const o = typeof options === 'string' ? { filename: options } : options;
-    const late = [];
-    const context = createContext(contextObject, contextArgs(o, late));
+    const context = createContext(contextObject, contextArgs(o, contextObject));
     const o2 = { ...o, [kParsingContext]: context };
-    return runOnce(scriptArgs(code, o2), contexts.get(context), o2, late);
+    return runOnce(scriptArgs(code, o2), contexts.get(context), o2);
   }
 
   // ---- compileFunction -------------------------------------------------------------------------

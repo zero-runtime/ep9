@@ -122,18 +122,22 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   property that the context defines (data or accessor) keeps its descriptor. The exit reads no
   getter of the sandbox, and a throw of the run wins over a throw of the exit.
 - Errors have node's arrow lines (`file:line`, the source line, `^`) before the stack: a
-  SyntaxError always; a thrown error when `displayErrors` is true, its first frame is in the
-  script's file, and the op at that frame threw it: the head of a `throw` statement
-  (`throw new E()`, `throw E()`; the arrow marks `throw`) or the load of a name or a property
-  (`null.x`, a name that is not defined). node marks the throw, but ep9's stack names where the
-  error was made, so an error made by `new`, a call, `super(` or a class (its default
-  constructor) gets no arrow: the code can throw it on another line.
+  SyntaxError always; a thrown error when `displayErrors` is true and its first frame is in
+  the script's file. node marks the throw, but ep9's stack names where the error was made, so
+  `lib/vm.js` reads only the source line of that frame. It shows the arrow for the head of a
+  `throw` statement (`throw new E()`, `throw E()`; the arrow marks `throw`) and for text that
+  looks like the load of a name or a property (`null.x`, a name that is not defined). It shows
+  no arrow for `new`, `super(`, a class (its default constructor) and a call whose `(`,
+  template, `[` or `?.` comes after the callee on that line (after spaces only): the code can
+  throw that error on another line.
 - Gap, arrow lines (G; route RT-VM-ORIGIN, ep9_vm: the throw site): no arrow for an error made
-  by `new`, a call, `super(` or a class, and none for an error of the engine at a call (`f()`
-  when `f` is not a function); node has one. A wrong line is still possible in 2 cases: the
-  code catches an error and throws it again on another line, or a built-in error constructor
-  makes the error as a getter or a Proxy trap (no call in the text) and the code throws it
-  later. Both get the arrow where the error was made.
+  by `new`, `super(`, a class or such a call, and none for an error of the engine at a call
+  (`f()` when `f` is not a function); node has one. The arrow is on the line where the error
+  was made, not on node's line (the throw), for: a call that looks like a load on that line (a
+  parenthesized callee `(a.f)(x)`, a line break or a comment before the call's `(`, a method
+  name with `(` on the next line, a tag with its template on the next line); an error that the
+  code catches and throws again on another line; an error that a built-in error constructor
+  makes as a getter or a Proxy trap (`get: Error`).
 - `compileFunction` is a wrapper script; before it runs, `vm.rs` checks the body alone with
   the `Function` constructor's frontend (`compile_function_ctor`), so a body that closes the
   function early is a SyntaxError (`Unexpected token '}'`, no arrow line) and none of its code
@@ -158,13 +162,17 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   in place of `vm.rs` (not run in ep9 itself; no e2e row, as the e2e programs expect node's
   output).
 - Refused, never dropped (`ERR_INVALID_ARG_VALUE`, "is not supported by ep9_rt", after node's
-  checks and before any code runs; `runInNewContext` also checks the script and run options
-  before it refuses a context option, as node makes the context before it checks them):
-  `timeout` (no script timeout), `breakOnSigint: true` (no SIGINT watch),
-  `microtaskMode: 'afterEvaluate'` (one job queue per isolate; a host function runs no
-  checkpoint, H40), `codeGeneration.strings: false` and
+  checks of that option group and before any code runs): `timeout` (no script timeout),
+  `breakOnSigint: true` (no SIGINT watch), `microtaskMode: 'afterEvaluate'` (one job queue per
+  isolate; a host function runs no checkpoint, H40), `codeGeneration.strings: false` and
   `contextCodeGeneration.strings: false` (one compile-strings hook per isolate).
-  `codeGeneration.wasm: false` holds as it is (no WebAssembly).
+  `codeGeneration.wasm: false` holds as it is (no WebAssembly). Gap (G): in `runInNewContext`
+  (the function and `Script#runInNewContext`) these refusals of context options come before
+  some of node's later checks: `contextCodeGeneration.strings: false` before createContext's
+  object check and its `microtaskMode` one-of check, and both before the script checks (the
+  script options, a SyntaxError) and the run option checks. So a call with 2 bad options can
+  name another option than node does. An object that is a context already is not refused:
+  node uses no context option for it.
 - `import()` in vm code (`importModuleDynamically` of a Script and of the `runIn*` functions):
   while the script runs, an `import()` of its code (also of eval code it makes) is rejected as
   node rejects it: `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` with no option,
