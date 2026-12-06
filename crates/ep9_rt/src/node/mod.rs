@@ -13,6 +13,7 @@
 //! |---|---|---|
 //! | `node:process` (and the global `process`) | Rust host functions (`process.rs`) + `lib/process.js` on `node:events` | first use |
 //! | `node:events` | embedded JS (`lib/events.js`, a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
+//! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | `event_target.rs` + `lib/errors.js`, `lib/event_target.js` (ports of node's, MIT) and `lib/message_event.js` (a port of undici's, MIT), cached as `K.mods["ep9:errors" \| "ep9:event_target" \| "ep9:message_event"]` | first use |
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
 //! | `node:os` | Rust (`os.rs`) | first use |
 //! | `node:fs` | Rust (`fs.rs`), the sync subset | first use |
@@ -20,7 +21,6 @@
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
 //! | `node:timers` | the timer globals (`globals.rs`) | the bootstrap: the 6 functions exist then |
 //! | `node:vm` | Rust (`vm.rs`: realms, compile, run) + `lib/vm.js` (the API, node's checks, the sandbox sync; the checks are a port of node's, MIT: `THIRD-PARTY-LICENSE`) | first use |
-//! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | `event_target.rs` + `lib/errors.js`, `lib/event_target.js` (ports of node's, MIT) and `lib/message_event.js` (a port of undici's, MIT), cached as `K.mods["ep9:errors" \| "ep9:event_target" \| "ep9:message_event"]` | first use |
 //!
 //! Rule 2 of design section 8 (made at first use) holds for all but `node:timers`, whose object
 //! holds the 6 timer functions that the bootstrap makes anyway. Every other id of the built-in
@@ -334,15 +334,15 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
 }
 
 /// The bootstrap part of this module: `node:timers` (the 6 timer functions, made by
-/// `globals.rs`), the lazy globals of `event_target.rs`, and the lazy globals `process` (an
-/// accessor, as node's) and `console` (an accessor that becomes a data property at its first
-/// read; node's is a data property).
+/// `globals.rs`) and the lazy globals `process` (an accessor, as node's) and `console` (an
+/// accessor that becomes a data property at its first read; node's is a data property).
 pub(crate) fn install<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     timers: Local<'s, JsObject>,
 ) -> JsResult<()> {
     keep::mods_set(cx, k, "node:timers", timers.into())?;
+    // The lazy globals EventTarget, Event, CustomEvent and MessageEvent (map M4 W6 piece P2).
     event_target::install(cx, k)?;
     let g = cx.global();
     let get_process = cx.new_builtin_closure(global_process, "get process", 0, k);
