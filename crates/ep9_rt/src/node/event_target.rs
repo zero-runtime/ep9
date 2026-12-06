@@ -269,8 +269,8 @@ fn host_event_target<'s>(
     get(cx, k, EVENT_TARGET)
 }
 
-/// `n.errors()`: the record of `lib/errors.js`.
-fn host_errors<'s>(
+/// `n.errors()`: the record of `lib/errors.js` (also in the `n` of `lib/process.js`).
+pub(super) fn host_errors<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,

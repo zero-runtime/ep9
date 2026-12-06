@@ -149,12 +149,11 @@
   // (onWarning, set below as node sets it at its bootstrap) writes it to stderr, with the
   // --trace-warnings hint once. Not here: --no-warnings, --disable-warning,
   // --redirect-warnings and the warning's stack frames (node captures them at emitWarning).
-  function stringArg(value, name) {
-    if (typeof value !== 'string') {
-      const e = new TypeError(`The "${name}" argument must be of type string. Received ${typeText(value)}`);
-      e.code = 'ERR_INVALID_ARG_TYPE';
-      throw e;
-    }
+  // A bad argument throws node's ERR_INVALID_ARG_TYPE of lib/errors.js (n.errors(): the record
+  // K.mods["ep9:errors"], made at the first bad argument), so the "Received" text is node's
+  // determineSpecificType (undefined, 1n, -0, [Object: null prototype] {}).
+  function validateString(value, name) {
+    if (typeof value !== 'string') n.errors().validateString(value, name);
   }
 
   let traceWarningHelperShown = false;
@@ -195,12 +194,12 @@
       code = undefined;
       type = 'Warning';
     }
-    if (type !== undefined) stringArg(type, 'type');
+    if (type !== undefined) validateString(type, 'type');
     if (typeof code === 'function') {
       ctor = code;
       code = undefined;
     } else if (code !== undefined) {
-      stringArg(code, 'code');
+      validateString(code, 'code');
     }
     if (typeof warning === 'string') {
       warning = new Error(warning);
@@ -208,11 +207,7 @@
       if (code !== undefined) warning.code = code;
       if (detail !== undefined) warning.detail = detail;
     } else if (!(warning instanceof Error)) {
-      const e = new TypeError(
-        `The "warning" argument must be of type string or an instance of Error. Received ${typeText(warning)}`,
-      );
-      e.code = 'ERR_INVALID_ARG_TYPE';
-      throw e;
+      throw new (n.errors().codes.ERR_INVALID_ARG_TYPE)('warning', ['Error', 'string'], warning);
     }
     if (warning.name === 'DeprecationWarning') {
       if (process.noDeprecation) return;
