@@ -464,8 +464,7 @@ pub enum IntrinsicId {
     /// `%AbstractModuleSource%` (proposal-source-phase-imports `sec-%abstractmodulesource%`; made
     /// by `ep9_builtins` module_source, block 48; no global property names it).
     AbstractModuleSource,
-    /// `%AbstractModuleSource.prototype%` (an ordinary object; made by `ep9_builtins`
-    /// module_source).
+    /// `%AbstractModuleSource.prototype%` (an ordinary object; `ep9_builtins` module_source).
     AbstractModuleSourcePrototype,
 }
 
