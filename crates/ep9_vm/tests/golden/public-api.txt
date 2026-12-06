@@ -671,7 +671,7 @@ ep9_vm::IntrinsicDef :: impl core::marker::Sync for IntrinsicDef (auto)
 ep9_vm::IntrinsicDef :: struct IntrinsicDef {}
 ep9_vm::IntrinsicId :: #[repr(u16)] enum IntrinsicId
 ep9_vm::IntrinsicId :: impl IntrinsicId
-ep9_vm::IntrinsicId :: impl IntrinsicId :: const ALL: [IntrinsicId; 164]
+ep9_vm::IntrinsicId :: impl IntrinsicId :: const ALL: [IntrinsicId; 166]
 ep9_vm::IntrinsicId :: impl IntrinsicId :: const fn is_core(self) -> bool
 ep9_vm::IntrinsicId :: impl IntrinsicId :: const fn name(self) -> &'static str
 ep9_vm::IntrinsicId :: impl core::clone::Clone for IntrinsicId
@@ -684,6 +684,8 @@ ep9_vm::IntrinsicId :: impl core::marker::Copy for IntrinsicId
 ep9_vm::IntrinsicId :: impl core::marker::Send for IntrinsicId (auto)
 ep9_vm::IntrinsicId :: impl core::marker::StructuralPartialEq for IntrinsicId
 ep9_vm::IntrinsicId :: impl core::marker::Sync for IntrinsicId (auto)
+ep9_vm::IntrinsicId :: variant AbstractModuleSource
+ep9_vm::IntrinsicId :: variant AbstractModuleSourcePrototype
 ep9_vm::IntrinsicId :: variant AggregateError
 ep9_vm::IntrinsicId :: variant AggregateErrorPrototype
 ep9_vm::IntrinsicId :: variant Array
