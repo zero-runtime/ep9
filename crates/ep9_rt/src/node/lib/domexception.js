@@ -5,20 +5,24 @@
 // (THIRD-PARTY-LICENSE, "Node.js"). Read from the node v26.14.0 source; v24.22.1 (the e2e
 // reference node) has the same DOMException and no QuotaExceededError, so this port has none.
 // ep9 changes: no primordials (plain built-ins, read when the file runs); no
-// transfer_mode_private_symbol (the brand is the internals map: `dataOf` below); the stack of
-// a new DOMException gets node's first line (`name: message`) at once, since an ep9 error
-// keeps the stack text it was made with (node formats it at the first read); the file is one
-// function expression.
+// transfer_mode_private_symbol (the brand is the internals map: `isDOMException` below); the
+// stack of a new DOMException gets node's first line (`name: message`) at once, since an ep9
+// error keeps the stack text it was made with (node formats it at the first read); the file is
+// one function expression.
 //
 // The DOMException of ep9_rt (map M4 W6, piece P1 CLONE): the global `DOMException` and the
 // DataCloneError of structuredClone (src/clone/).
 //
 // The completion value is a function; node/mod.rs calls it once, at the first read of the
 // global DOMException or the first DataCloneError, and keeps the result in
-// K.mods["ep9:domexception"]: { DOMException, dataOf, revive }.
-//   dataOf(v)                         { name, message, stack } if v is a DOMException, else
-//                                     undefined (the clone step; it reads v.stack)
-//   revive(name, message, stack)      a new DOMException with those parts (the deserialize step)
+// K.mods["ep9:domexception"]: { DOMException, isDOMException, dataOf, fill }.
+//   isDOMException(v)                 true if v is a DOMException (reads no property)
+//   dataOf(v)                         { name, message, stack } of a DOMException (node's clone
+//                                     step; it reads v.stack: the writer calls it after the
+//                                     value is written and the transferred buffers are detached)
+//   fill(self, name, message, stack)  node's deserialize step on `self`, a `new DOMException()`
+// structuredClone runs this code inside the clone, so it calls no built-in that user code can
+// change after this file runs: each one is read here and called through `call`.
 (function () {
   'use strict';
 
@@ -29,7 +33,10 @@
   const ErrorPrototype = Error.prototype;
   const TypeErrorCtor = TypeError;
   const WeakMapGet = WeakMap.prototype.get;
+  const WeakMapHas = WeakMap.prototype.has;
   const WeakMapSet = WeakMap.prototype.set;
+  const StringPrototypeIndexOf = String.prototype.indexOf;
+  const StringPrototypeSlice = String.prototype.slice;
   const MapGet = Map.prototype.get;
   const MapSet = Map.prototype.set;
   const SetHas = Set.prototype.has;
@@ -74,9 +81,9 @@
   function fixStack(self, name, message) {
     const st = self.stack;
     if (typeof st !== 'string') return;
-    const nl = st.indexOf('\n');
+    const nl = call(StringPrototypeIndexOf, st, '\n');
     const head = message === '' ? name : `${name}: ${message}`;
-    self.stack = nl < 0 ? head : head + st.slice(nl);
+    self.stack = nl < 0 ? head : head + call(StringPrototypeSlice, st, nl);
   }
 
   // The DOMException WebIDL interface defines that:
@@ -199,6 +206,11 @@
     call(MapSet, nameToCodeMap, name, value);
   }
 
+  // The brand test of the clone (node: the transfer mode private symbol).
+  function isDOMException(v) {
+    return call(WeakMapHas, internalsMap, v);
+  }
+
   // [messaging_clone_symbol]: see the serialization steps in
   // https://webidl.spec.whatwg.org/#dom-domexception-domexception
   function dataOf(v) {
@@ -214,11 +226,13 @@
 
   // [messaging_deserialize_symbol]: see the deserialization steps in
   // https://webidl.spec.whatwg.org/#dom-domexception-domexception
-  function revive(name, message, stack) {
-    const self = new DOMException(message, name);
+  function fill(self, name, message, stack) {
+    call(WeakMapSet, internalsMap, self, {
+      message,
+      name,
+    });
     self.stack = stack;
-    return self;
   }
 
-  return { __proto__: null, DOMException, dataOf, revive };
+  return { __proto__: null, DOMException, isDOMException, dataOf, fill };
 })

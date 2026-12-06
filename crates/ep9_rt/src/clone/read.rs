@@ -35,9 +35,13 @@ pub(crate) fn read<'s>(
         sabs,
         moved,
         depth: 0,
+        hosts: None,
+        host_count: 0,
     };
     r.header(cx)?;
-    r.object(cx)
+    let v = r.object(cx)?;
+    r.host_data(cx)?;
+    Ok(v)
 }
 
 /// One deserialization. Lives on the native stack.
@@ -52,6 +56,9 @@ struct Reader<'s, 'b> {
     sabs: &'b [SharedBlockRef],
     moved: Option<Local<'s, JsObject>>,
     depth: u32,
+    /// A JS array of the DOMExceptions made (at the first one), and their count.
+    hosts: Option<Local<'s, JsObject>>,
+    host_count: u64,
 }
 
 impl<'s, 'b> Reader<'s, 'b> {
@@ -273,12 +280,17 @@ impl<'s, 'b> Reader<'s, 'b> {
         }
     }
 
-    /// `ReadBigInt`: the bitfield (sign | byte length << 1), then the digits.
+    /// `ReadBigInt`: the bitfield (sign | byte length << 1), then the digits. As V8's
+    /// `BigInt::FromSerializedDigits`: the sign with no digit byte is an error (there is no
+    /// -0n); the sign with digit bytes that are all 0 gives 0n.
     fn bigint(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
         let bitfield = self.varint(cx)?;
         let negative = bitfield & 1 == 1;
         let len = ((bitfield >> 1) & ((1 << 30) - 1)) as usize;
         let bytes = self.raw(cx, len)?;
+        if negative && len == 0 {
+            return Err(self.bad(cx));
+        }
         let mut digits: Vec<u64> = bytes
             .chunks(8)
             .map(|c| {
@@ -655,27 +667,60 @@ impl<'s, 'b> Reader<'s, 'b> {
         Ok(e.into())
     }
 
-    /// `ReadHostObject`: ep9's kinds; 1 is a DOMException (name, message, stack).
+    /// `ReadHostObject`: ep9's kinds; 1 is a DOMException with its index in the host list (the
+    /// next one). As node's `messaging_deserialize_create_object`: a `new DOMException()` now
+    /// (it gets its id); its data comes after the value (`host_data`).
     fn host(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
         let id = self.new_id();
         let kind = self.varint(cx)?;
         if kind != HOST_DOMEXCEPTION {
             return Err(self.bad(cx));
         }
-        let name = self.string(cx)?;
-        let message = self.string(cx)?;
-        let stack = self.object(cx)?;
-        if !stack.is_string() && !stack.is_undefined() {
+        let index = self.varint(cx)?;
+        if u64::from(index) != self.host_count {
             return Err(self.bad(cx));
         }
-        let revive = super::dom_fn(cx, self.k, "revive")?;
-        let e = cx.call(
-            revive,
-            Local::undefined(),
-            &[name.into(), message.into(), stack],
-        )?;
-        self.add(cx, id, e)?;
-        Ok(e)
+        let ctor = super::dom_fn(cx, self.k, "DOMException")?;
+        if !cx.is_constructor(ctor) {
+            return Err(cx.throw_type_error("ep9_rt: the DOMException export is no constructor"));
+        }
+        let e = cx.construct(ctor, &[], ctor)?;
+        let hosts = match self.hosts {
+            Some(h) => h,
+            None => {
+                let h = cx.new_array();
+                self.hosts = Some(h.into());
+                h.into()
+            }
+        };
+        cx.create_data_property_index_or_throw(hosts, self.host_count, e)?;
+        self.host_count += 1;
+        self.add(cx, id, e.into())?;
+        Ok(e.into())
+    }
+
+    /// node's `FinalizeTransferRead` for each DOMException, after the value: its name, message
+    /// and stack (any value; a stack can name a DOMException not met before: the list grows),
+    /// then the module's `fill` (node's `[messaging_deserialize_symbol]`).
+    fn host_data(&mut self, cx: &mut Cx<'s>) -> JsResult<()> {
+        let mut i: u64 = 0;
+        while i < self.host_count {
+            let Some(hosts) = self.hosts else {
+                break;
+            };
+            let e = cx.get_index(hosts, i)?;
+            let name = self.string(cx)?;
+            let message = self.string(cx)?;
+            let stack = self.object(cx)?;
+            let fill = super::dom_fn(cx, self.k, "fill")?;
+            cx.call(
+                fill,
+                Local::undefined(),
+                &[e, name.into(), message.into(), stack],
+            )?;
+            i += 1;
+        }
+        Ok(())
     }
 }
 

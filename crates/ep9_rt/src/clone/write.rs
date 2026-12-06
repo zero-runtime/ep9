@@ -9,6 +9,9 @@
 //!                    ─► seen ─► `^` id   else id = next_id++ (before the checks, as V8)
 //!                    ─► callable / Proxy / the global ─► DataCloneError
 //!                    ─► by kind: Date RegExp Map Set buffer view wrapper Error array object
+//!                    ─► a DOMException: `\` 1 and its index in the host list
+//!  host_data()  after the value (and after the detach of the transferred buffers): for each
+//!               DOMException of the host list, its name, message and stack (node's Finish)
 //! ```
 
 use ep9_vm::{
@@ -40,6 +43,9 @@ pub(crate) struct Writer<'s> {
     transfer: Option<Local<'s, JsObject>>,
     sabs: Vec<SharedBlockRef>,
     depth: u32,
+    /// A JS array of the DOMExceptions met (made at the first one), and their count.
+    hosts: Option<Local<'s, JsObject>>,
+    host_count: u64,
 }
 
 impl<'s> Writer<'s> {
@@ -55,6 +61,8 @@ impl<'s> Writer<'s> {
             transfer: None,
             sabs,
             depth: 0,
+            hosts: None,
+            host_count: 0,
         }
     }
 
@@ -67,6 +75,35 @@ impl<'s> Writer<'s> {
     pub(crate) fn header(&mut self) {
         self.out.push(0xFF);
         self.varint(u64::from(VERSION));
+    }
+
+    /// node's `SerializerDelegate::Finish` for its host objects: the data of each DOMException
+    /// that the value names (`dataOf`: the name, the message and the `stack` read now), in the
+    /// order met; a stack that names another DOMException adds it to the list. node calls it
+    /// after the transferred buffers are detached, so a `stack` getter runs after the detach.
+    pub(crate) fn host_data(&mut self, cx: &mut Cx<'s>) -> JsResult<()> {
+        let mut i: u64 = 0;
+        while i < self.host_count {
+            let Some(hosts) = self.hosts else {
+                break;
+            };
+            let e = cx.get_index(hosts, i)?;
+            let data_of = super::dom_fn(cx, self.k, "dataOf")?;
+            let data = cx.call(data_of, Local::undefined(), &[e])?;
+            let Some(data) = data.as_object() else {
+                return Err(cx.throw_type_error("ep9_rt: dataOf gave no object"));
+            };
+            let name = cx.get(data, "name")?;
+            let name = cx.to_string(name)?;
+            let message = cx.get(data, "message")?;
+            let message = cx.to_string(message)?;
+            let stack = cx.get(data, "stack")?;
+            self.string(cx, name)?;
+            self.string(cx, message)?;
+            self.value(cx, stack)?;
+            i += 1;
+        }
+        Ok(())
     }
 
     pub(crate) fn finish(self) -> Wire {
@@ -280,8 +317,8 @@ impl<'s> Writer<'s> {
             return Err(self.cannot_clone(cx, o.into()));
         }
         if cx.is_error(o) {
-            if let Some(data) = self.dom_exception_data(cx, o)? {
-                return self.dom_exception(cx, data);
+            if self.is_dom_exception(cx, o)? {
+                return self.dom_exception(cx, o);
             }
             return self.error(cx, o);
         }
@@ -460,37 +497,33 @@ impl<'s> Writer<'s> {
         Ok(())
     }
 
-    /// The data of a DOMException (the module's `dataOf`), or `None`. No DOMException exists
-    /// before the module is made, so the module is not made here.
-    fn dom_exception_data(
-        &mut self,
-        cx: &mut Cx<'s>,
-        o: Local<'s, JsObject>,
-    ) -> JsResult<Option<Local<'s, JsObject>>> {
+    /// `o` is a DOMException (the module's `isDOMException`; it reads no property). No
+    /// DOMException exists before the module is made, so the module is not made here.
+    fn is_dom_exception(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<bool> {
         if !super::dom_made(cx, self.k)? {
-            return Ok(None);
+            return Ok(false);
         }
-        let data_of = super::dom_fn(cx, self.k, "dataOf")?;
-        let d = cx.call(data_of, Local::undefined(), &[o.into()])?;
-        Ok(d.as_object())
+        let is = super::dom_fn(cx, self.k, "isDOMException")?;
+        let r = cx.call(is, Local::undefined(), &[o.into()])?;
+        Ok(cx.to_boolean(r))
     }
 
-    /// ep9's host form of a DOMException: `\`, kind 1, then the name, the message and the
-    /// stack (a string, else undefined) as values.
-    fn dom_exception(&mut self, cx: &mut Cx<'s>, data: Local<'s, JsObject>) -> JsResult<()> {
-        let name = cx.get(data, "name")?;
-        let name = cx.to_string(name)?;
-        let message = cx.get(data, "message")?;
-        let message = cx.to_string(message)?;
-        let stack = cx.get(data, "stack")?;
+    /// ep9's host form of a DOMException: `\`, kind 1, then its index in the host list (node
+    /// writes its own host index). Its data comes after the value: `host_data`.
+    fn dom_exception(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<()> {
+        let hosts = match self.hosts {
+            Some(h) => h,
+            None => {
+                let h = cx.new_array();
+                self.hosts = Some(h.into());
+                h.into()
+            }
+        };
+        cx.create_data_property_index_or_throw(hosts, self.host_count, o)?;
         self.out.push(b'\\');
         self.varint(u64::from(HOST_DOMEXCEPTION));
-        self.string(cx, name)?;
-        self.string(cx, message)?;
-        match stack.as_string() {
-            Some(s) => self.string(cx, s)?,
-            None => self.out.push(b'_'),
-        }
+        self.varint(self.host_count);
+        self.host_count += 1;
         Ok(())
     }
 

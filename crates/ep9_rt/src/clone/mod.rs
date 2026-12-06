@@ -7,6 +7,7 @@
 //!    transfer list ─► checks in node's order ─► Map buffer -> index
 //!    write.rs   Writer: v ─► bytes (+ the blocks of the SharedArrayBuffers)
 //!    each transferred ArrayBuffer ─► copy_and_detach (the same store, zero copy)
+//!    write.rs   host_data: each DOMException's name, message, stack (read now, as node)
 //!    read.rs    Reader: bytes ─► a new value (this realm)
 //!  any refusal ─► DOMException "DataCloneError" (code 25) with node's text
 //! ```
@@ -27,7 +28,7 @@
 //! | `B ~ t u` | ArrayBuffer, resizable ArrayBuffer, transferred, SharedArrayBuffer | |
 //! | `V` | TypedArray, DataView | after its buffer |
 //! | `r` | Error | the 6 native kinds, message, stack, cause |
-//! | `\` 1 | DOMException | ep9's host form: name, message, stack (node writes a host index) |
+//! | `\` 1 | DOMException | ep9's form: kind 1, an index; name, message, stack after the value |
 //!
 //! Not in the subset: the other host objects of node (MessagePort, Blob, ...), WebAssembly
 //! values, shared structs. A value that needs an API outside the public embedding API is
@@ -99,8 +100,8 @@ pub(crate) const BAD_VERSION: &str =
 
 // ---- the DOMException module -------------------------------------------------------------
 
-/// The exports of the DOMException module: `{ DOMException, dataOf, revive }` (each checked:
-/// `K.mods` is reachable from JS).
+/// The exports of the DOMException module: `{ DOMException, isDOMException, dataOf, fill }`
+/// (each checked: `K.mods` is reachable from JS).
 pub(crate) fn dom_module<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -396,8 +397,8 @@ fn structured_clone<'s>(
 }
 
 /// Serializes `value` with the transfer list `list` (a JS array of objects), detaches the
-/// transferred buffers, and reads the bytes back: node's `Message::Serialize` and
-/// `Message::Deserialize`.
+/// transferred buffers, writes the data of the DOMExceptions, and reads the bytes back: node's
+/// `Message::Serialize` (with its `Finish`) and `Message::Deserialize`.
 pub(crate) fn clone_value<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -441,7 +442,6 @@ pub(crate) fn clone_value<'s>(
     }
     w.header();
     w.value(cx, value)?;
-    let wire = w.finish();
     // After a write that succeeded, each transferred buffer is detached; its store goes to
     // the new buffer (one that a getter detached gives an empty one, as node).
     let moved = match list {
@@ -462,6 +462,10 @@ pub(crate) fn clone_value<'s>(
         }
         None => None,
     };
+    // node's Finish: the host objects' data after the detach (a `stack` getter sees the
+    // detached buffers; an error here leaves them detached, as node).
+    w.host_data(cx)?;
+    let wire = w.finish();
     read(cx, k, &wire.bytes, &wire.sabs, moved)
 }
 

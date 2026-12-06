@@ -20,4 +20,38 @@ t('clone cause', () => { const e = new DOMException('msg', { name: 'AbortError',
 t('clone identity', () => { const e = new DOMException('m'); const c = structuredClone([e, e, { e }]); return (c[0] === c[1]) + ' ' + (c[2].e === c[0]); });
 t('clone subclass', () => { class X extends DOMException {} const c = structuredClone(new X('m', 'AbortError')); return c.constructor.name + ' ' + c.name; });
 t('replaced global', () => { const D = DOMException; globalThis.DOMException = 1; try { structuredClone(() => {}); } catch (e) { return [e.name, e instanceof D].join(); } finally { globalThis.DOMException = D; } });
+// String methods changed after DOMException is made: the clone and its DataCloneError call none.
+t('changed String methods', () => {
+  const { indexOf, slice } = String.prototype;
+  const d = new DOMException('m', 'AbortError');
+  const ab = new ArrayBuffer(8);
+  String.prototype.indexOf = String.prototype.slice = () => { throw new Error('user code'); };
+  try {
+    const c = structuredClone({ d, ab }, { transfer: [ab] });
+    let e;
+    try { structuredClone(Symbol('s')); } catch (x) { e = x; }
+    return [c.d.name, c.d.message, c.ab.byteLength, ab.detached, e.name, e.code, e.message].join();
+  } finally { String.prototype.indexOf = indexOf; String.prototype.slice = slice; }
+});
+// A stack that is not a string is cloned as a value, with the ids of the whole clone.
+t('clone stack value', () => {
+  const e = new DOMException('m'); const x = { k: 1 }; e.stack = x;
+  const c1 = structuredClone({ e, x }); const c2 = structuredClone({ x, e });
+  const n = new DOMException('n'); n.stack = 42;
+  const cyc = new DOMException('c'); cyc.stack = { cyc }; const c3 = structuredClone(cyc);
+  const inner = new DOMException('i', 'AbortError'); const outer = new DOMException('o'); outer.stack = inner;
+  const c4 = structuredClone(outer);
+  return [c1.e.stack === c1.x, c2.e.stack === c2.x, structuredClone(n).stack, c3.stack.cyc === c3, c3.message, c4.stack instanceof DOMException, c4.stack.name].join();
+});
+// The stack is read after the value is written and the transferred buffers are detached.
+t('clone stack read last', () => {
+  const late = (get) => { const e = new DOMException('m'); Object.defineProperty(e, 'stack', { get, configurable: true }); return e; };
+  const b = new ArrayBuffer(4); const o = { a: 1 };
+  const c = structuredClone({ e: late(() => { o.b = 2; return 'detached ' + b.detached; }), o, b }, { transfer: [b] });
+  const b2 = new ArrayBuffer(4); let r2;
+  try { structuredClone({ e: late(() => { throw new Error('boom'); }), b2 }, { transfer: [b2] }); } catch (x) { r2 = x.message; }
+  const b3 = new ArrayBuffer(4); let r3;
+  try { structuredClone({ e: late(() => () => 1), b3 }, { transfer: [b3] }); } catch (x) { r3 = x.name + ' ' + x.message; }
+  return [c.e.stack, j(c.o), r2, b2.detached, r3, b3.detached].join();
+});
 function j(v) { return JSON.stringify(v); }

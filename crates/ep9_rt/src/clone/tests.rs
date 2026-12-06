@@ -3,10 +3,13 @@
 //! - `node_goldens`: the writer's bytes equal node's (`goldens.txt`, written by `goldens.cjs`
 //!   with node 24) for each tag; node's bytes read back and written again give the same bytes.
 //! - `reader_refuses_bad_input`, `reader_never_panics`: bad bytes give an error, never a panic.
+//! - `reader_bigint_sign`: a BigInt with the sign bit and no digit byte is an error (V8: there
+//!   is no -0n); with digit bytes that are all 0 it is 0n (node's results).
 //! - `deep_graphs_give_range_error`: a graph 1e5 deep (both sides) gives node's RangeError, not
 //!   a native stack fault. (Not an e2e program: under `--gc-stress` a collection runs before
 //!   every allocation, and 1e5 levels make 1e5 collections and more.)
-//! - `dom_exception_host_form`: ep9's bytes for a DOMException and back.
+//! - `dom_exception_host_form`: ep9's bytes for a DOMException (the index, then its data after
+//!   the value) and back.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -54,7 +57,8 @@ fn unhex(s: &str) -> Vec<u8> {
         .collect::<Vec<u8>>()
 }
 
-/// The bytes of `v` (header and value) and the blocks of its SharedArrayBuffers.
+/// The bytes of `v` (header, value and the data of its DOMExceptions) and the blocks of its
+/// SharedArrayBuffers.
 fn write<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -63,6 +67,7 @@ fn write<'s>(
     let mut w = Writer::new(cx, k);
     w.header();
     w.value(cx, v)?;
+    w.host_data(cx)?;
     let wire = w.finish();
     Ok((wire.bytes, wire.sabs))
 }
@@ -187,8 +192,15 @@ fn reader_refuses_bad_input() {
         // RegExp flag bits that V8 refuses (l, and past v).
         ("ff0f5222016140", &bad_data),
         ("ff0f522201618004", &bad_data),
-        // A DOMException whose name is not a string.
-        ("ff0f5c01490222016d5f", &bad_data),
+        // A DOMException: an index that is not the next one (also one met twice), no data
+        // after the value, a name that is not a string.
+        ("ff0f5c0101", &bad_data),
+        ("ff0f41025c01005c0100240002", &bad_data),
+        ("ff0f5c0100", &bad_data),
+        ("ff0f5c0100490222016d5f", &bad_data),
+        // A BigInt (and a BigInt wrapper) with the sign bit and no digit byte (node: an error).
+        ("ff0f5a01", &bad_data),
+        ("ff0f7a01", &bad_data),
     ];
     let wrong = with_rt(|cx, k| {
         let mut wrong: Vec<String> = Vec::new();
@@ -205,6 +217,40 @@ fn reader_refuses_bad_input() {
         match outcome(cx, r)? {
             Err(e) if e.starts_with("SyntaxError") => {}
             other => wrong.push(format!("ff0f5222012800: {other:?}")),
+        }
+        Ok(wrong)
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn reader_bigint_sign() {
+    // node v24.22.1 and v26.14.0 (v8.Deserializer): each input and its value.
+    let cases: &[(&str, &str)] = &[
+        ("ff0f5a00", "bigint 0"),
+        ("ff0f5a0300", "bigint 0"),
+        ("ff0f5a110000000000000000", "bigint 0"),
+        ("ff0f5a100100000000000000", "bigint 1"),
+        ("ff0f5a110100000000000000", "bigint -1"),
+        ("ff0f7a00", "object 0"),
+        ("ff0f5a01", "Error: Unable to deserialize cloned data."),
+        ("ff0f7a01", "Error: Unable to deserialize cloned data."),
+    ];
+    let wrong = with_rt(|cx, k| {
+        let mut wrong: Vec<String> = Vec::new();
+        let f = eval(cx, "(v) => `${typeof v} ${v}`")?;
+        for &(input, want) in cases {
+            let r = read(cx, k, &unhex(input), &[], None);
+            let got = match outcome(cx, r)? {
+                Ok(v) => {
+                    let s = cx.call(f, Local::undefined(), &[v])?;
+                    cx.to_rust_string(s)?
+                }
+                Err(e) => e,
+            };
+            if got != want {
+                wrong.push(format!("{input}: {got}, node: {want}"));
+            }
         }
         Ok(wrong)
     });
@@ -302,10 +348,10 @@ fn dom_exception_host_form() {
         let s = cx.call(f, Local::undefined(), &[c])?;
         Ok((hex(&bytes), cx.to_rust_string(s)?))
     });
-    // `\`, kind 1, "AbortError", "m", "S".
+    // `\`, kind 1, index 0; after the value: "AbortError", "m", "S".
     assert_eq!(
         bytes,
-        "ff0f5c01220a41626f72744572726f722201 6d220153".replace(' ', "")
+        "ff0f5c0100 220a41626f72744572726f72 22016d 220153".replace(' ', "")
     );
     assert_eq!(back, "true,AbortError,m,20,S");
 }

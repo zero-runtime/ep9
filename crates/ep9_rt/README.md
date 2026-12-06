@@ -212,8 +212,10 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 - Bad bytes give the Error `Unable to deserialize cloned data.` (a version other than 13-15:
   V8's version error); unit tests `src/clone/tests.rs`. Byte goldens: `src/clone/goldens.txt`,
   written by `node src/clone/goldens.cjs` (node 24; v26.14.0 gives the same bytes).
-- The DOMException tag (`\`, kind 1, then name, message, stack) is ep9's own: node writes an
-  index into its host object list.
+- The DOMException tag (`\`, kind 1, an index) is ep9's own (node writes an index into its
+  host object list). As node, the name, message and stack of each DOMException come after the
+  value: the stack is read after the transferred buffers are detached, and it is cloned as a
+  value (an object keeps its identity in the clone).
 - Gaps (G), each needs an API outside the public embedding API (route W6-HOOKS):
   - A generator, an array or string iterator, an `arguments` object and a module namespace
     clone as plain objects; node throws a DataCloneError (no public read of the object kind).
@@ -227,3 +229,8 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   is a JS function); the text of a native function uses its `name` property; a Number is `I`
   when its value is an int32 (V8: when it is a Smi; a V8 double-kind array writes `N`, which
   ep9 does when one element is not an int32). No MessagePort (piece P3).
+- Gap (a product call; M, node v24.22.1): a getter that detaches an ArrayBuffer after it is
+  written and before a view on it is written gives a DataCloneError in ep9 (the view is out of
+  bounds) and no listed buffer is detached; node writes the view's stored offset and length (a
+  view on the copy, or, for a listed buffer, a read error after the other listed buffers are
+  detached).

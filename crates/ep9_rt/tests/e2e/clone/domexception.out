@@ -15,3 +15,6 @@ clone cause -> 1,,AbortError
 clone identity -> true true
 clone subclass -> DOMException AbortError
 replaced global -> DataCloneError,true
+changed String methods -> AbortError,m,8,true,DataCloneError,25,Symbol(s) could not be cloned.
+clone stack value -> true,true,42,true,c,true,AbortError
+clone stack read last -> detached true,{"a":1},boom,true,DataCloneError () => 1 could not be cloned.,true
