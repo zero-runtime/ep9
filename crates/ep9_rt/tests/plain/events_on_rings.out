@@ -1,0 +1,8 @@
+1. read 1000, first bad -1 left 500
+1. backlog after the wrap 2100
+1. backlog 5100
+1. read 5100, first bad -1 left 0
+2. 3000 waiting, 3 events, return: settled 3000, first out of order -1, values 3, done 2997 (one object: true), errors 0
+3. read 2100, first bad -1 left 0
+4. 2100 waiting, error: settled 2100, first out of order -1, values 0, done 2099 (one object: true), errors 1
+Array.prototype.shift calls 0

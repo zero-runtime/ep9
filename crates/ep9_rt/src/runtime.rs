@@ -477,6 +477,12 @@ impl Runtime {
     pub fn isolate(&mut self) -> &mut Isolate {
         &mut self.isolate
     }
+
+    /// The state that the host functions share (tests of the crate read the loader).
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> &Rc<Shared> {
+        &self.shared
+    }
 }
 
 impl Drop for Runtime {

@@ -18,6 +18,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod clone;
 mod error;
 mod globals;
 mod hooks;

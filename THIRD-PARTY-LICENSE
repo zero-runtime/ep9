@@ -238,6 +238,13 @@ Ported:   crates/ep9_math/src/hypot.rs (Math.hypot, H36) from src/builtins/math.
           regexp-bytecode-peephole.cc and regexp-interpreter.cc, at main
           40f4b69c3bc25f2a9c1c4137e27c545b6b1183d0 (2026-11-02), to Rust (M16, lane
           L9).
+          crates/ep9_rt/src/clone/write.rs and read.rs (structuredClone, map M4 W6
+          piece P1 CLONE: the wire format version 15, the order of the reads, the
+          checks of the reader) from src/objects/value-serializer.cc
+          (ValueSerializer, ValueDeserializer) and the escape of a RegExp source from
+          src/regexp/regexp.cc (WriteEscapedRegExpSource), at main
+          932ddd7ca4c885883ee964168004437f78858380 (2026-11-19; value-serializer.cc
+          last changed in 0ebb9750b694, regexp.cc in a034198d1b), to Rust.
 Copyright: math.tq: "Copyright 2019 the V8 project authors. All rights reserved.
           Use of this source code is governed by a BSD-style license that can be
           found in the LICENSE file."
@@ -254,8 +261,9 @@ Copyright: math.tq: "Copyright 2019 the V8 project authors. All rights reserved.
           regexp-bytecode-generator.h: "Copyright 2012 ..."; regexp-bytecodes.h,
           regexp-interpreter.cc: "Copyright 2011 ..."; regexp-bytecodes-inl.h:
           "Copyright 2025 ..."; regexp-bytecode-generator.cc,
-          regexp-bytecode-generator-inl.h: "Copyright 2008-2009 ..." (each with the
-          BSD-style licence lines above).
+          regexp-bytecode-generator-inl.h: "Copyright 2008-2009 ...";
+          value-serializer.cc: "Copyright 2016 ..." (each with the BSD-style licence
+          lines above).
 
 The V8 LICENSE file gives these terms for V8's own code:
 
@@ -520,6 +528,29 @@ Ported:   crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           stage 3), from lib/events.js. Checked against tag v24.22.1 (the e2e
           reference node); the port has no recorded source commit (the file
           comment names the parts that differ).
+          Map M4 W6 piece P2 EVT, read from the sources in the node v24.22.1
+          binary (no recorded source commit; each file comment names the parts
+          and the changes): crates/ep9_rt/src/node/lib/event_target.js, from
+          lib/internal/event_target.js (Event, CustomEvent, EventTarget,
+          NodeEventTarget, defineEventHandler); crates/ep9_rt/src/node/lib/
+          errors.js, the error builders of lib/internal/errors.js, checks of
+          lib/internal/validators.js and the custom inspect call of
+          lib/internal/util/inspect.js (getUserOptions, stylizeNoColor, the
+          key filter of getKeys); in
+          lib/events.js the EventTarget links of node's lib/events.js and
+          lib/internal/events/abort_listener.js (once, on, getEventListeners,
+          getMaxListeners, setMaxListeners, addAbortListener),
+          warnMaxListenersExceeded and the FixedQueue of
+          lib/internal/fixed_queue.js (the queues of on); in
+          crates/ep9_rt/src/node/lib/process.js, emitWarning and the default
+          'warning' listener of lib/internal/process/warning.js.
+          crates/ep9_rt/tests/e2e/web/test-*.js: node's tests of
+          test/parallel/test-event-*.js, test-events-*.js and
+          test-eventtarget*.js at v26.14.0 (193c052e), with the requires
+          changed to the helpers of tests/e2e/web/lib/ (common.js is a small
+          copy of the parts of node's test/common/index.js that the tests use;
+          assert.js is ep9's own small stand-in for node:assert); a file
+          comment names the parts taken out.
           crates/ep9_rt/src/node/path_win32.rs (path.win32 of ep9_rt, lane L5
           stage 3), the steps of the win32 functions of lib/path.js in Rust.
           Read from node v24.22.2 (the function text that node prints); its
@@ -534,6 +565,15 @@ Ported:   crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           programs check the results of v24.22.1. No recorded source commit
           (the file comment names the parts). The sandbox sync, the arrow
           lines and the compileFunction wrapper are ep9's own code.
+          crates/ep9_rt/src/node/lib/domexception.js (the global DOMException of
+          ep9_rt, map M4 W6 piece P1 CLONE), from
+          lib/internal/per_context/domexception.js (the class, its getters, the code
+          table, the clone and deserialize steps). Read from the node v26.14.0
+          source (193c052e); the e2e programs check the results of v24.22.1. The
+          file comment names the parts that differ. The argument checks and the
+          error texts of structuredClone in crates/ep9_rt/src/clone/mod.rs (Rust)
+          follow lib/internal/worker/js_transferable.js, lib/internal/webidl.js and
+          src/node_messaging.cc of the same source.
           crates/ep9_rt/src/node/lib/util.js, lib/inspect.js and
           lib/comparisons.js (node:util of ep9_rt, map M4 S4 RT-NODE-B), from
           lib/util.js, lib/internal/util.js, lib/internal/util/inspect.js,
@@ -547,7 +587,7 @@ Ported:   crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           v26.14.0 (the file comments name the changes).
 Copyright: the header of lib/events.js, lib/path.js and lib/vm.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
-          ported file); node's LICENSE:
+          ported file); domexception.js has no header of its own; node's LICENSE:
           "Copyright Node.js contributors. All rights reserved."
 
 The first part of node's LICENSE (v24.22.1; the rest lists the licences of the
@@ -604,6 +644,43 @@ IN THE SOFTWARE.
 
 The Node.js license applies to all parts of Node.js that are not externally
 maintained libraries.
+----------------------------------------------------------------------
+
+undici (MIT)
+------------
+
+Project:  undici, the nodejs/undici repository on GitHub (node's deps/undici)
+Ported:   crates/ep9_rt/src/node/lib/message_event.js (the global MessageEvent
+          of ep9_rt, map M4 W6 piece P2 EVT), from lib/web/websocket/events.js
+          (MessageEvent, its MessageEventInit converter, createFastMessageEvent)
+          and lib/web/webidl/index.js (the converters and checks that
+          MessageEvent uses), read from lib/internal/deps/undici/undici.js in
+          the node v24.22.1 binary (undici 7.30.1). No recorded source commit;
+          the file comment names the parts and the changes.
+Copyright: "Copyright (c) Matteo Collina and Undici contributors" (the licence
+          text is kept at the top of the ported file).
+
+MIT License
+
+Copyright (c) Matteo Collina and Undici contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ----------------------------------------------------------------------
 
 Planned entries (added by the PR that ports the code; not in the tree yet)

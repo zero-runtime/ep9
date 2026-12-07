@@ -6,7 +6,8 @@
 //!  turn 0 of a module entry: boot script import(WRAP_NAME) ─► wrapper `import "<token>"` ─► entry
 //!  import "x" in module R     VM: load_graph
 //!    resolve(R, "x") ──► Loader: graph[R] ─► builtin table (R1) | Resolve (R2-R11) ─► name N
-//!    load(N) ──────────► Loader: the entry unit, or read + compile (Esm); for Cjs the facade
+//!    load(N) ──────────► Loader: the entry unit, or read + compile (Esm; through the unit
+//!                         cache, `units.rs`); for Cjs the facade
 //!                         `export default K.req(<id>)` (design 7.4, the default only); for
 //!                         Detect read, then node's syntax detection (Esm or the Cjs facade);
 //!                         for Builtin the facade with the named exports (design 7.4); an error
@@ -29,6 +30,7 @@ mod package;
 mod resolve;
 #[cfg(test)]
 mod tests;
+pub(crate) mod units;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -85,6 +87,9 @@ pub(crate) struct Loader {
     entry_unit: Option<VerifiedUnit>,
     /// The compiled entry wrapper until the VM loads it.
     wrap_unit: Option<VerifiedUnit>,
+    /// The compiled units by their compile input (`units.rs`): the load hook, the CommonJS
+    /// loader and `node:vm` use it.
+    units: units::UnitCache,
 }
 
 impl Loader {
@@ -96,7 +101,14 @@ impl Loader {
             entry: None,
             entry_unit: None,
             wrap_unit: None,
+            units: units::UnitCache::default(),
         }
+    }
+
+    /// The unit cache (tests read its counts).
+    #[cfg(test)]
+    pub(crate) fn unit_cache(&self) -> &units::UnitCache {
+        &self.units
     }
 
     /// The node of the module entry `name`: the VM gets `unit` when it loads `name`, and `wrap`
@@ -364,15 +376,17 @@ impl Hooks {
         self.loader.borrow_mut().resolve(referrer, specifier)
     }
 
-    /// `load(name)`: a module unit. The file is read and compiled after the borrow ends.
+    /// `load(name)`: a module unit. The file is read and compiled after the borrow ends. A
+    /// module that each realm loads (one module map per realm) is compiled at most twice: the
+    /// unit cache keys it by its name and text, so a changed file compiles again.
     pub(crate) fn load(&self, name: &str) -> CompileResult {
         let plan = self.loader.borrow_mut().load_plan(name);
         let path = match plan {
             LoadPlan::Unit(unit) => return Ok(*unit),
             LoadPlan::Fail(f) => return Err(f),
-            LoadPlan::Facade(id) => return compile_module(&facade_source(id)),
+            LoadPlan::Facade(id) => return self.compile(name, &facade_source(id)),
             LoadPlan::Builtin(id, names) => {
-                return compile_module(&builtin_facade_source(id, names));
+                return self.compile(name, &builtin_facade_source(id, names));
             }
             LoadPlan::Detect(id, path) => {
                 let source = read_text(name, &path)?;
@@ -380,15 +394,21 @@ impl Hooks {
                 let format = if esm { Format::Esm } else { Format::Cjs };
                 self.loader.borrow_mut().set_format(id, format);
                 return if esm {
-                    compile_module(&source)
+                    self.compile(name, &source)
                 } else {
-                    compile_module(&facade_source(id))
+                    self.compile(name, &facade_source(id))
                 };
             }
             LoadPlan::Read(path) => path,
         };
         let source = read_text(name, &path)?;
-        compile_module(&source)
+        self.compile(name, &source)
+    }
+
+    /// The module unit of `source` (the module `name`), through the unit cache.
+    fn compile(&self, name: &str, source: &str) -> CompileResult {
+        let key = units::UnitKey::file(units::UnitKind::Module, name, source);
+        units::compile_cached(&self.loader, &key, || compile_module(source))
     }
 
     /// `text(name, type)`: the text of a JSON or text module (`type` is `"json"` or `"text"`;
