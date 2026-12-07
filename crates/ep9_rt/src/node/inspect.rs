@@ -1118,6 +1118,9 @@ impl<'s> Inspector<'_, 's> {
         o: Local<'s, JsObject>,
         recurse: usize,
     ) -> JsResult<String> {
+        // node passes `typedArray` to `formatRaw` of this value only (not to the value that a
+        // custom inspect function gives).
+        let typed_buffer = std::mem::take(&mut self.typed_buffer);
         if self.p.custom_inspect
             && let Some(s) = self.custom(cx, o, recurse)?
         {
@@ -1129,6 +1132,7 @@ impl<'s> Inspector<'_, 's> {
                 return self.style(cx, format!("[Circular *{n}]"), "special");
             }
         }
+        self.typed_buffer = typed_buffer;
         self.raw(cx, o, recurse)
     }
 

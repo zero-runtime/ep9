@@ -17,3 +17,8 @@ console.log(util.inspect(new ArrayBuffer(3), { colors: true }));
 class MyAB extends ArrayBuffer {}
 console.log(util.inspect(new MyAB(1)));
 console.log(util.inspect(new Float64Array(2), { showHidden: true, colors: true }));
+// node passes typedArray to the buffer itself only, not to what its custom inspect gives.
+const other = new ArrayBuffer(2);
+ArrayBuffer.prototype[util.inspect.custom] = function () { return this === other ? this : other; };
+console.log(util.inspect(new Uint8Array(1), { showHidden: true }));
+delete ArrayBuffer.prototype[util.inspect.custom];

@@ -44,3 +44,11 @@ Float64Array(2) [
   [32m[byteOffset][39m: [33m0[39m,
   [32m[buffer][39m: ArrayBuffer { [byteLength]: [33m16[39m }
 ]
+Uint8Array(1) [
+  0,
+  [BYTES_PER_ELEMENT]: 1,
+  [length]: 1,
+  [byteLength]: 1,
+  [byteOffset]: 0,
+  [buffer]: ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 }
+]
