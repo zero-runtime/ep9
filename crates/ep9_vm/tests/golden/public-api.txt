@@ -401,12 +401,14 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn ordinary_create_from_constructor(&mut self, 
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_property_keys(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn perform_microtask_checkpoint(&mut self) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn perform_promise_then(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, core::option::Option<PromiseCapability<'s>>) -> Local<'s>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn perform_promise_then_derived(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn poll_interrupt(&mut self) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn prevent_extensions(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn primitive_data(&self, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_is_handled(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_resolve(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_result(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_species_is_intrinsic(&self, impl core::convert::Into<Local<'s, JsObject>>, BuiltinId) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_state(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<PromiseState>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn prototype_walk_step(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &mut u32) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn proxy_create(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>

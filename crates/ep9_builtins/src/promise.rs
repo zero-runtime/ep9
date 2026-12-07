@@ -8,6 +8,10 @@
 //!   create_resolving_functions, new_promise_capability, promise_resolve,
 //!   perform_promise_then, new_builtin_closure / closure_data, catch_exception
 //! the job queue and its checkpoint: ep9_vm (`Isolate::with_cx_checkpoint` drains it)
+//! then on an ordinary %Promise% promise: promise_species_is_intrinsic (the guard), then
+//!   perform_promise_then_derived (PROMISE-SPECIES-FAST: no Get of `constructor`, no
+//!   `@@species` getter call, no resolving functions); `catch` and `finally` reach it
+//!   through their Invoke of `then`
 //! ```
 //!
 //! Lists that outlive one call (the values of `Promise.all`, the errors of `Promise.any`)
@@ -1083,6 +1087,15 @@ fn then<'s>(
             ));
         }
     };
+    // PROMISE-SPECIES-FAST: SpeciesConstructor(promise, %Promise%) gives this realm's
+    // %Promise% with no JS run (a promise of %Promise.prototype% with no own `constructor`;
+    // `constructor` and `@@species` there unchanged): steps 3-5 make the new promise with no
+    // Get, no getter call and no resolving functions. Else the steps below.
+    if cx.promise_species_is_intrinsic(p, MODULE.id(def::SPECIES)) {
+        return Ok(cx
+            .perform_promise_then_derived(p, args.get(0), args.get(1))
+            .value());
+    }
     // 3. Let C be ? SpeciesConstructor(promise, %Promise%).
     let c = species_constructor(cx, p, IntrinsicId::Promise)?;
     // 4. Let resultCapability be ? NewPromiseCapability(C).

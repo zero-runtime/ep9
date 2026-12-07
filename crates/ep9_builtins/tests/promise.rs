@@ -479,3 +479,222 @@ fn a_long_keyed_combinator_key_loop_stops_on_a_termination() {
         assert!(take_log().is_empty(), "{f}");
     }
 }
+
+// ---- PROMISE-SPECIES-FAST: the guard of the `then` fast path --------------------------------
+
+/// `createRealm()`: a new realm (`Cx::create_realm`); its global object.
+fn create_realm<'s>(
+    cx: &mut ep9_vm::Cx<'s>,
+    _this: ep9_vm::Local<'s>,
+    _args: ep9_vm::Args<'s>,
+    _nt: ep9_vm::Local<'s>,
+) -> ep9_vm::JsResult<ep9_vm::Local<'s>> {
+    Ok(cx.create_realm()?.into())
+}
+
+/// Runs `src` with `log`, `gc` and `createRealm`, the human fast paths `on` (off: only the
+/// spec steps of `then`), then a microtask checkpoint: the logged lines (or the uncaught
+/// exception) and the hits of the FASTDIFF row `promise-then` (the ep9_vm feature
+/// `fastdiff-hits` is on in this crate's tests). `stress`: a collection before every
+/// allocation, then the heap verifier.
+fn run_then(src: &'static str, on: bool, stress: bool) -> (Result<Vec<String>, String>, u64) {
+    common::on_big_stack(move || {
+        let mut i = log_isolate(stress);
+        i.register_host_function("createRealm", 0, create_realm);
+        let _ = ep9_vm::internals::take_fastdiff_hits();
+        let r = i.with_cx_checkpoint(|cx| {
+            cx.set_human_fast_paths(on);
+            cx.run_script(compile(src), "then.js").map(|_| ())
+        });
+        let hits = ep9_vm::internals::take_fastdiff_hits()
+            .into_iter()
+            .find(|(n, _)| *n == "promise-then")
+            .map_or(0, |(_, n)| n);
+        let out = take_log();
+        i.collect_garbage();
+        i.verify_heap().expect("a valid heap");
+        // The switch is process-wide, keyed by the isolate id: on again before the drop.
+        let _ = i.with_cx(|cx| {
+            cx.set_human_fast_paths(true);
+            Ok(())
+        });
+        (r.map(|_| out).map_err(|e| e.message), hits)
+    })
+}
+
+/// `then` makes its new promise directly (`Cx::promise_species_is_intrinsic`, then
+/// `Cx::perform_promise_then_derived`; FASTDIFF row `promise-then`) for an ordinary promise
+/// of %Promise.prototype% with no own `constructor`, while `Promise.prototype.constructor` and
+/// `Promise[Symbol.species]` are the intrinsic ones: settled and pending promises, empty
+/// handlers, a throw, a thenable, a self-resolution, an own property that is not
+/// `constructor`, `catch` and `finally` (through their Invoke of `then`). It takes the spec
+/// steps for each other case: a subclass instance, an own `constructor` (a getter, %Promise%,
+/// a number), `Promise.prototype.constructor` stored or made a getter or deleted (and the fast
+/// path again once it is put back), `Promise[Symbol.species]` changed (a getter, a getter that
+/// is not the builtin, a capability constructor, deleted), a promise or a `then` of another
+/// realm, a receiver that is not a promise. The hits are the `then` calls that took the fast
+/// path. The lines are node v26.13.1's for the same script (`createRealm` = a node:vm context's
+/// global); the run with the fast paths off and the run under GC stress print the same lines.
+#[test]
+fn then_takes_the_species_fast_path_only_when_each_guard_holds() {
+    let cases: &[(&str, &'static str, &[&str], u64)] = &[
+        (
+            "an ordinary promise",
+            "var p = Promise.resolve(1); var d = p.then(function (v) { log('v', v); return v + 1; }); log(Object.getPrototypeOf(d) === Promise.prototype, d instanceof Promise, d !== p);",
+            &["true true true", "v 1"],
+            1,
+        ),
+        (
+            "a pending promise, an empty handler",
+            "var r; var p = new Promise(function (res) { r = res; }); var d = p.then(); var e = d.then(function (v) { log('got', v); }); r(5); log('sync');",
+            &["sync", "got 5"],
+            2,
+        ),
+        (
+            "a rejection through an empty handler, a throw, a thenable",
+            "var a = Promise.reject('no').then(function () { log('not run'); }); a.then(null, function (e) { log('reason', e); throw 'again'; }).then(null, function (e) { log('thrown', e); return { then: function (f) { log('thenable then'); f('t'); } }; }).then(function (v) { log('adopted', v); });",
+            &["reason no", "thrown again", "thenable then", "adopted t"],
+            4,
+        ),
+        (
+            "a promise with an own property that is not constructor",
+            "var p = Promise.resolve(2); p.tag = 1; p.then(function (v) { log('tagged', v); });",
+            &["tagged 2"],
+            1,
+        ),
+        (
+            "the handler returns its own promise",
+            "var d = Promise.resolve(3).then(function () { return d; }); d.then(null, function (e) { log(e.name, e.message, e instanceof TypeError); });",
+            &["TypeError Chaining cycle detected for promise #<Promise> true"],
+            2,
+        ),
+        (
+            "a subclass instance",
+            "class Sub extends Promise { constructor(ex) { log('Sub'); super(ex); } } var s = Sub.resolve(1); var d = s.then(function () {}); log(d instanceof Sub, d.constructor === Sub);",
+            &["Sub", "Sub", "true true"],
+            0,
+        ),
+        (
+            "an own constructor getter on the promise",
+            "class Sub extends Promise {} var p = Promise.resolve(1); Object.defineProperty(p, 'constructor', { get: function () { log('own get'); return Sub; } }); var d = p.then(); log(d instanceof Sub);",
+            &["own get", "true"],
+            0,
+        ),
+        (
+            "an own constructor that is %Promise%",
+            "var p = Promise.resolve(1); p.constructor = Promise; var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype);",
+            &["true"],
+            0,
+        ),
+        (
+            "an own constructor that is not an object",
+            "var p = Promise.resolve(1); p.constructor = 5; try { p.then(); } catch (e) { log(e.name); }",
+            &["TypeError"],
+            0,
+        ),
+        (
+            "Promise.prototype.constructor stored, then put back",
+            "class Sub extends Promise {} var p = Promise.resolve(1); Promise.prototype.constructor = Sub; var a = p.then(); Promise.prototype.constructor = Promise; var b = p.then(); log(a instanceof Sub, b instanceof Sub, Object.getPrototypeOf(b) === Promise.prototype);",
+            &["true false true"],
+            1,
+        ),
+        (
+            "a constructor getter on Promise.prototype",
+            "var p = Promise.resolve(1); Object.defineProperty(Promise.prototype, 'constructor', { get: function () { log('proto get'); return Promise; }, configurable: true }); var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype);",
+            &["proto get", "true"],
+            0,
+        ),
+        (
+            "Promise.prototype.constructor deleted",
+            "var p = Promise.resolve(1); delete Promise.prototype.constructor; var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype, 'constructor' in Promise.prototype);",
+            &["true true"],
+            0,
+        ),
+        (
+            "Promise[Symbol.species] changed, then put back",
+            "class Sub extends Promise {} var p = Promise.resolve(1); var desc = Object.getOwnPropertyDescriptor(Promise, Symbol.species); Object.defineProperty(Promise, Symbol.species, { get: function () { log('species'); return Sub; }, configurable: true }); var a = p.then(); Object.defineProperty(Promise, Symbol.species, desc); var b = p.then(); log(a instanceof Sub, Object.getPrototypeOf(b) === Promise.prototype);",
+            &["species", "true true"],
+            1,
+        ),
+        (
+            "a species getter that is not the builtin",
+            "var p = Promise.resolve(1); Object.defineProperty(Promise, Symbol.species, { get: function () { log('own species'); return this; }, configurable: true }); var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype);",
+            &["own species", "true"],
+            0,
+        ),
+        (
+            "Promise[Symbol.species] a constructor of capabilities",
+            "var made = 0; function Fake(ex) { made++; ex(function (v) { log('fake resolve', v); }, function () {}); } Object.defineProperty(Promise, Symbol.species, { value: Fake, configurable: true }); var d = Promise.resolve(7).then(function (v) { return v; }); log(made, d instanceof Fake);",
+            &["1 true", "fake resolve 7"],
+            0,
+        ),
+        (
+            "Promise[Symbol.species] deleted",
+            "var p = Promise.resolve(1); delete Promise[Symbol.species]; var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype);",
+            &["true"],
+            0,
+        ),
+        (
+            "a promise and a then of another realm",
+            "var other = createRealm(); var op = other.Promise.resolve(1); var d1 = Promise.prototype.then.call(op, function () {}); var d2 = other.Promise.prototype.then.call(Promise.resolve(2), function () {}); var d3 = op.then(function () {}); log(d1 instanceof other.Promise, d1 instanceof Promise, d2 instanceof Promise, d3 instanceof other.Promise);",
+            &["true false true true"],
+            0,
+        ),
+        (
+            "not a promise: a thenable and a number",
+            "try { Promise.prototype.then.call({ then: function () {} }); } catch (e) { log('thenable', e.name); } try { Promise.prototype.then.call(1); } catch (e) { log('number', e.name); }",
+            &["thenable TypeError", "number TypeError"],
+            0,
+        ),
+        (
+            "catch and finally reach then by Invoke",
+            "Promise.reject(1).catch(function (e) { log('caught', e); }); Promise.resolve(2).finally(function () { log('fin'); }).then(function (v) { log('fin value', v); });",
+            &["caught 1", "fin", "fin value 2"],
+            // catch's then; finally's then; the then after it; thenFinally's then of its
+            // PromiseResolve promise; the thenable job's then of that promise.
+            5,
+        ),
+        (
+            "catch calls a then that user code replaced",
+            "var p = Promise.reject(1); var saved = Promise.prototype.then; Promise.prototype.then = function (a, b) { log('patched', typeof a, typeof b); return saved.call(this, a, b); }; p.catch(function (e) { log('caught', e); }); Promise.prototype.then = saved;",
+            &["patched undefined function", "caught 1"],
+            1,
+        ),
+        (
+            "await and async functions",
+            "async function f(x) { var v = await x; log('awaited', v); return v + 1; } f(Promise.resolve(1)).then(function (v) { log('result', v); }); f(2);",
+            &["awaited 1", "awaited 2", "result 2"],
+            1,
+        ),
+    ];
+    for &(name, src, want, hits) in cases {
+        let (out, got) = run_then(src, true, false);
+        assert_eq!(out, lines(want), "{name}");
+        assert_eq!(got, hits, "{name}: fast path hits");
+        let (spec, spec_hits) = run_then(src, false, false);
+        assert_eq!(spec, out, "{name}: the spec steps (fast paths off)");
+        assert_eq!(spec_hits, 0, "{name}: no hit with the fast paths off");
+        let (stressed, stress_hits) = run_then(src, true, true);
+        assert_eq!(stressed, out, "{name}: GC stress");
+        assert_eq!(stress_hits, hits, "{name}: GC stress hits");
+    }
+}
+
+/// A self-resolution of a new promise that the fast path made, whose handler is of another
+/// realm: the reaction job runs in the handler's realm, and the TypeError is made in the realm
+/// of `then` (the realm of the resolving functions that the fast path does not make,
+/// §27.2.1.3.2 step 7.a, CreateBuiltinFunction's current realm), as with the fast paths off.
+/// node v26.13.1 prints "TypeError false true" here (V8 makes it in the handler's realm); the
+/// spec steps of ep9 (fast paths off) print "TypeError true false", and so must the fast path.
+#[test]
+fn a_self_resolution_error_is_made_in_the_realm_of_then() {
+    let src = "var other = createRealm(); var d; var h = other.Reflect.apply.bind(null, function () { return d; }, undefined, []); d = Promise.resolve(3).then(h); d.then(null, function (e) { log(e.name, e instanceof TypeError, e instanceof other.TypeError); });";
+    let want = lines(&["TypeError true false"]);
+    let (out, hits) = run_then(src, true, false);
+    assert_eq!(out, want);
+    assert_eq!(hits, 2, "both `then` calls take the fast path");
+    let (spec, spec_hits) = run_then(src, false, false);
+    assert_eq!(spec, want, "the spec steps");
+    assert_eq!(spec_hits, 0);
+    assert_eq!(run_then(src, true, true).0, want, "GC stress");
+}
