@@ -1,6 +1,7 @@
 //! The `ep9rt` binary (lane L5 design 12.1): T1.2 (f) timers with closures under GC stress,
-//! T1.2 (g) the keep table as untrusted data, T1.7 the startup trace, and the exit statuses of
-//! the command line. Each test runs the built binary; env vars are set only by `Command::env`.
+//! T1.2 (g) the keep table as untrusted data, T1.7 the startup trace, the exit statuses of the
+//! command line, and `util.debuglog` with NODE_DEBUG set. Each test runs the built binary; env
+//! vars are set only by `Command::env`.
 
 use std::process::Command;
 
@@ -300,4 +301,41 @@ fn a_file_entry_and_its_arguments() {
         out.stderr
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn debuglog_with_node_debug_set() {
+    // node's NODE_DEBUG match: a comma list of names, `*` for any text, case ignored. An enabled
+    // logger writes `NAME PID: msg` (node's form, M: node v24.22.1) to stderr; the others write
+    // nothing. The callback gets the logger at the first call. The e2e program
+    // util/debuglog.js has the form with NODE_DEBUG unset.
+    let src = "const util = require('util');\n\
+               const a = util.debuglog('e2etest');\n\
+               const b = util.debuglog('other');\n\
+               const c = util.debuglog('e2e-star', (fn) => print('cb', fn.enabled));\n\
+               print(a.enabled, b.enabled, process.pid);\n\
+               a('hello %d %s', 42, 'x', { k: 1 });\n\
+               b('never');\n\
+               c('star %s', 'y');\n\
+               print(c.enabled);";
+    for args in [&["-e", src][..], &["--gc-stress=10", "-e", src]] {
+        let out = ep9rt(args, &[("NODE_DEBUG", "e2etest,E2E-*")]);
+        assert_eq!(out.code, Some(0), "{args:?}: {}", out.stderr);
+        let pid = out
+            .stdout
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("true false "))
+            .unwrap_or_default();
+        assert!(
+            pid.parse::<u32>().is_ok_and(|p| p > 0),
+            "{args:?}: {}",
+            out.stdout
+        );
+        assert_eq!(out.stdout, format!("true false {pid}\ncb true\ntrue\n"));
+        assert_eq!(
+            out.stderr,
+            format!("E2ETEST {pid}: hello 42 x {{ k: 1 }}\nE2E-STAR {pid}: star y\n")
+        );
+    }
 }
