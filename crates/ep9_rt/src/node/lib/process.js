@@ -143,14 +143,84 @@
   process.stdout = stream(1, n.writeOut);
   process.stderr = stream(2, n.writeErr);
 
-  process.emitWarning = function emitWarning(warning, type, code) {
-    let name = 'Warning';
-    if (typeof type === 'string') name = type;
-    else if (type !== null && typeof type === 'object' && typeof type.type === 'string') name = type.type;
-    const text = warning instanceof Error ? `${warning.name}: ${warning.message}` : `${name}: ${String(warning)}`;
-    const codeText = typeof code === 'string' ? `[${code}] ` : '';
-    n.writeErr(`(node:${n.pid}) ${codeText}${text}\n`);
+  // node's warning path (lib/internal/process/warning.js, v24.22.1; map M4 W6 piece P2 EVT
+  // needs it for the MaxListenersExceededWarning of an EventTarget): emitWarning makes the
+  // warning object and emits 'warning' on the next tick; the default 'warning' listener
+  // (onWarning, set below as node sets it at its bootstrap) writes it to stderr, with the
+  // --trace-warnings hint once. Not here: --no-warnings, --disable-warning,
+  // --redirect-warnings and the warning's stack frames (node captures them at emitWarning).
+  // A bad argument throws node's ERR_INVALID_ARG_TYPE of lib/errors.js (n.errors(): the record
+  // K.mods["ep9:errors"], made at the first bad argument), so the "Received" text is node's
+  // determineSpecificType (undefined, 1n, -0, [Object: null prototype] {}).
+  function validateString(value, name) {
+    if (typeof value !== 'string') n.errors().validateString(value, name);
+  }
+
+  let traceWarningHelperShown = false;
+  function onWarning(warning) {
+    if (!(warning instanceof Error)) return;
+    const isDeprecation = warning.name === 'DeprecationWarning';
+    if (isDeprecation && process.noDeprecation) return;
+    const trace = process.traceProcessWarnings || (isDeprecation && process.traceDeprecation);
+    let msg = `(${process.release.name}:${process.pid}) `;
+    if (warning.code) msg += `[${warning.code}] `;
+    if (trace && warning.stack) {
+      msg += `${warning.stack}`;
+    } else {
+      msg += typeof warning.toString === 'function' ? `${warning.toString()}` : Error.prototype.toString.call(warning);
+    }
+    if (typeof warning.detail === 'string') msg += `\n${warning.detail}`;
+    if (!trace && !traceWarningHelperShown) {
+      const flag = isDeprecation ? '--trace-deprecation' : '--trace-warnings';
+      let argv0 = String(process.argv0 || 'node');
+      argv0 = argv0.slice(argv0.lastIndexOf('/') + 1);
+      if (argv0.endsWith('.exe')) argv0 = argv0.slice(0, -4);
+      msg += `\n(Use \`${argv0} ${flag} ...\` to show where the warning was created)`;
+      traceWarningHelperShown = true;
+    }
+    n.writeErr(`${msg}\n`);
+  }
+
+  process.emitWarning = function emitWarning(warning, type, code, ctor) {
+    if (process.noDeprecation && type === 'DeprecationWarning') return;
+    let detail;
+    if (type !== null && typeof type === 'object' && !Array.isArray(type)) {
+      ctor = type.ctor;
+      code = type.code;
+      if (typeof type.detail === 'string') detail = type.detail;
+      type = type.type || 'Warning';
+    } else if (typeof type === 'function') {
+      ctor = type;
+      code = undefined;
+      type = 'Warning';
+    }
+    if (type !== undefined) validateString(type, 'type');
+    if (typeof code === 'function') {
+      ctor = code;
+      code = undefined;
+    } else if (code !== undefined) {
+      validateString(code, 'code');
+    }
+    if (typeof warning === 'string') {
+      warning = new Error(warning);
+      warning.name = String(type || 'Warning');
+      if (code !== undefined) warning.code = code;
+      if (detail !== undefined) warning.detail = detail;
+    } else if (!(warning instanceof Error)) {
+      throw new (n.errors().codes.ERR_INVALID_ARG_TYPE)('warning', ['Error', 'string'], warning);
+    }
+    if (warning.name === 'DeprecationWarning') {
+      if (process.noDeprecation) return;
+      if (process.throwDeprecation) {
+        // node: the throw waits, so the warnings before it are written first.
+        return process.nextTick(() => {
+          throw warning;
+        });
+      }
+    }
+    process.nextTick(() => process.emit('warning', warning));
   };
+  process.on('warning', onWarning);
 
   process.exit = function exit(code) {
     // node sets exitCode when there is an argument: exit(undefined) and exit(null) clear it.

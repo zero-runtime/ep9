@@ -94,7 +94,8 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   each time the loop is empty and can start more work. An `uncaughtException` listener takes a
   throw of a callback, a tick or a job, and the work behind it still runs (H40 rule 2).
 - RT call R5: plain node is the one reference of the e2e programs
-  (`node --require tests/node_driver.cjs <file>`; the preload adds `print` and `gc` only). A
+  (`node --require tests/node_driver.cjs <file>`; the preload adds `print` and `gc` only; a
+  program can add `--expose-internals` or `--expose-gc` with a `// node-flag:` line). A
   CommonJS or `-e` entry that throws runs no drain (node's form); a `--script` entry still runs
   one (the ep9 CLI form).
 - `node:fs` (sync): a relative path is relative to `process.cwd()` (`RuntimeOptions::cwd`); a
@@ -106,6 +107,52 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   with no encoding gives a `Uint8Array`), rejections to an `uncaughtException`
   or `unhandledRejection` listener (the VM gives the host the report text only), the
   `MODULE_TYPELESS_PACKAGE_JSON` warning.
+
+## EventTarget and the events links (map M4 W6, piece P2 EVT)
+
+- `src/node/event_target.rs` and 3 embedded files: `lib/event_target.js` (a port of node's
+  `lib/internal/event_target.js`: `Event`, `CustomEvent`, `EventTarget`, `NodeEventTarget`,
+  `defineEventHandler`), `lib/errors.js` (node's error builders and validators) and
+  `lib/message_event.js` (undici's `MessageEvent`, which is node's global). All 3 are read from
+  the sources in the node v24.22.1 binary (MIT: `THIRD-PARTY-LICENSE`, "Node.js" and
+  "undici"). Each record is made at its first use and kept in `K.mods` (`ep9:event_target`,
+  `ep9:errors`, `ep9:message_event`); these ids are not module ids.
+- The globals `EventTarget`, `Event`, `CustomEvent` and `MessageEvent` are accessors until the
+  first read or the first write to the global itself; then node's data property (writable, not
+  enumerable, configurable). A write through another receiver (an object that inherits from
+  the global, `Reflect.set`) lands on that receiver, as with node's data property.
+- `node:events` takes an EventTarget in `once`, `on`, `getEventListeners`, `listenerCount`,
+  `getMaxListeners`, `setMaxListeners` and `addAbortListener` (node v24.22.1's code). The
+  MaxListenersExceededWarning of an EventTarget and of an EventEmitter goes through
+  `process.emitWarning` (node's, with the `warning` event on the next tick and node's default
+  print on stderr).
+- Dispatch is node's: the listener order, `once`, `passive`, `capture` as part of the key,
+  `handleEvent` objects (read at each dispatch), removal during a dispatch,
+  `stopImmediatePropagation`, `ERR_EVENT_RECURSION`. A listener that throws (or returns a
+  promise that rejects) is an uncaught exception on the next tick: a process
+  `uncaughtException` listener takes it, else exit 1 and the report.
+- The hooks of the later pieces are in the records: MessagePort (piece P3 PORT) uses
+  `NodeEventTarget`, `defineEventHandler`, `kCreateEvent`, `kNewListener`, `kRemoveListener`,
+  `createFastMessageEvent` and `setMessagePort` (until a call gives the class, no value is a
+  MessagePort); AbortSignal (map M4 W7) uses `kTrustEvent`, `kWeakHandler` and
+  `kResistStopPropagation`. A `signal` option takes any object with an `aborted` key, as
+  node's check does.
+- Tests: `tests/e2e/web/` has 15 programs and 35 of node's tests (`test-event-*.js`,
+  `test-events-*.js`, `test-eventtarget*.js` of v26.14.0, on the helpers in
+  `tests/e2e/web/lib/`). A program with `// node-flag: --expose-internals` reads node's
+  internal modules in node and the same `K.mods` records in ep9rt. `tests/plain/` has
+  `events_on_rings.js` (`events.on` past many rings of node's FixedQueue): a test of
+  `tests/e2e.rs` runs it in plain mode only (a `--gc-stress` run of it takes too long).
+- Gap (route `node:util`, stage 4): `console.log` of an Event or an EventTarget does not use
+  their `util.inspect.custom` method (node/inspect.rs has no custom inspect), so the text
+  differs from node's.
+- Gap: the report of an uncaught listener error has the head `Name: message` (node:
+  `Name [CODE]: message`), and its frames of the embedded files differ from node's.
+- Gap (route ep9_vm, the GC): a weak listener (`kWeakHandler`) can live after a GC that would
+  drop it in node: ep9's GC can keep the newest objects of a turn (a FinalizationRegistry probe
+  keeps the last 2 of 4 objects; node drops all 4).
+- Not here yet: MessagePort (P3), the uncloneable mark of a MessageEvent (P5), AbortSignal
+  (W7), `captureRejections` of an EventEmitter.
 
 ## node:vm (map M4 W8)
 

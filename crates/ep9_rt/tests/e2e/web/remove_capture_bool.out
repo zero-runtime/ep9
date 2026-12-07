@@ -1,0 +1,5 @@
+count 2
+count after remove(true) 1
+count after a second remove(true) 1
+count after remove({ capture: true }) 0
+calls 0

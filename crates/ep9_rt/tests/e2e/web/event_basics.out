@@ -1,0 +1,43 @@
+foo false false number true
+false false false 0 false true
+null null null 0
+not cancelable false true
+true true true
+cancelable true false
+returnValue false true
+returnValue true keeps true
+cancelBubble 0 false
+cancelBubble x true
+cancelBubble stays true
+stopImmediatePropagation true
+initEvent j true true
+coerce 1 false [object Object] null undefined
+extra args foo true true
+statics 0 1 2 3 1
+static desc false true false
+tags [object Event] [object CustomEvent] Event
+proto keys initEvent,stopImmediatePropagation,preventDefault,target,currentTarget,srcElement,type,cancelable,defaultPrevented,timeStamp,composedPath,returnValue,bubbles,composed,eventPhase,cancelBubble,stopPropagation,isTrusted
+own keys 0 0
+isTrusted desc function undefined true false get isTrusted
+isTrusted of undefined false
+isTrusted of object false
+isTrusted of number false
+isTrusted of string false
+isTrusted of symbol false
+isTrusted of object false
+isTrusted of function false
+isTrusted of object false
+isTrusted of object false
+isTrusted of object false
+type desc function undefined true true
+custom default null true true
+custom detail 1 true 1
+custom undefined detail null
+custom keys detail
+subclass sub 1 true Sub
+brand type TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+brand target TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+brand defaultPrevented TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+brand cancelBubble TypeError ERR_INVALID_THIS Value of "this" must be of type Event
+brand call ERR_INVALID_THIS Value of "this" must be of type Event
+brand detail ERR_INVALID_THIS Value of "this" must be of type CustomEvent

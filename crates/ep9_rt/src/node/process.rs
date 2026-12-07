@@ -6,6 +6,8 @@
 //!          K.mods["node:process"] = process; K.hooks = hooks
 //!  n.reallyExit(code)   ExitState.stop = code (RT call C1), then terminate the isolate now
 //!  n.nextTick(f, ...a)  K.ticks.push([f, ...a])                       (the turn's drain runs it)
+//!  n.errors()           the record of lib/errors.js (K.mods["ep9:errors"]): node's
+//!                       ERR_INVALID_ARG_TYPE for a bad argument of emitWarning
 //!  hooks (the runtime calls them: turn.rs, runtime.rs)
 //!    fatal(err, origin) ─► true if an 'uncaughtException' listener took the error
 //!    beforeExit(code), exit(code)
@@ -51,7 +53,7 @@ pub(crate) fn arch() -> &'static str {
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let events = get(cx, k, "node:events")?;
     let rt = shared(cx)?;
-    let table: [(&str, u32, HostFn); 11] = [
+    let table: [(&str, u32, HostFn); 12] = [
         ("env", 0, env),
         ("getExitCode", 0, get_exit_code),
         ("setExitCode", 1, set_exit_code),
@@ -63,6 +65,7 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         ("hrtimeBigint", 0, hrtime_bigint),
         ("writeOut", 1, write_out),
         ("writeErr", 1, write_err),
+        ("errors", 0, super::event_target::host_errors),
     ];
     let n = object_of(cx, &table, k.into())?;
     let v = cx.new_string(&format!("v{NODE_VERSION}"))?;

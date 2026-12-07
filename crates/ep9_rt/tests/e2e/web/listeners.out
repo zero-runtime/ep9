@@ -1,0 +1,24 @@
+count 3
+dispatch true
+a:x:2 b:true:false:true a:x:0
+count after capture remove 2
+b:true:true:true
+once 1 0
+once recursion 1
+passive dispatch false
+passive:false active:true
+removal handleEvent:true:h second function wins first self after self after self
+adds one two added by one only
+stop v1 v2
+in e1 true true true 2
+after e1 true null 0 0
+after e2 (no listener) true
+cancelable result false true
+recursion Error ERR_EVENT_RECURSION The event "rec" is already being dispatched Error [ERR_EVENT_RECURSION]: The event "rec" is already being dispatched
+other this true
+names toString __proto__ constructor
+sub sub bool true [object EventTarget]
+signal g g capture 0 0
+aborted signal 0
+option reads once,capture,passive,signal
+handleEvent runs inside the dispatch: g g capture

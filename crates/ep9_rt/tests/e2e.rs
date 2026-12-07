@@ -8,10 +8,17 @@
 //!                                   changes the format of a program
 //! tests/e2e/<group>/<name>.out      expected stdout of plain node with the preload
 //!                                   tests/node_driver.cjs (print, gc; RT call R5)
+//! tests/plain/<name>.js, .out       a program that is too slow for a --gc-stress run, with
+//!                                   its own test (plain mode only; node checks its .out)
 //!
 //! directives   exit: N        expected exit status (default 0)
 //!              stderr: TEXT   stderr contains TEXT (repeatable)
 //!              error-at: L:C  the uncaught error is reported at line L, UTF-16 column C
+//!              node-flag: F   node runs with the flag F (repeatable; one of NODE_FLAGS;
+//!                             ep9rt does not read it): `--expose-internals` for a program
+//!                             that reads node's internal modules (ep9rt gives the same
+//!                             records through `K`), `--expose-gc` for one that needs node's
+//!                             real `gc()`
 //! ```
 //!
 //! T1.5: every program runs once as is and once with `--gc-stress` (a collection before every
@@ -21,13 +28,17 @@
 //! A `.out` file is written by the node rule and proven on the VM; a mismatch prints node's
 //! stdout. T1.6: every program of `crates/ep9_cli/tests/e2e` runs through `ep9rt --script` (a
 //! classic script, the form of the ep9 CLI and of its node driver) and must give its `.out`,
-//! exit status and stderr directives (ep9rt adds the timer globals, the keep table and the lazy
-//! globals `process` and `console` to the ep9 CLI's globals, and nothing else).
+//! exit status and stderr directives (ep9rt adds the timer globals, the keep table, the lazy
+//! globals `process` and `console` and the lazy web globals of map M4 W6, such as `EventTarget`
+//! (`node/event_target.rs`), to the ep9 CLI's globals, and nothing else).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The node flags that a `node-flag:` directive can name (any other one fails the walk).
+const NODE_FLAGS: [&str; 2] = ["--expose-internals", "--expose-gc"];
 
 /// At least this many ep9rt programs (a walk that finds none fails).
 const MIN_PROGRAMS: usize = 20;
@@ -91,6 +102,7 @@ struct Directives {
     exit: i32,
     stderr: Vec<String>,
     error_at: Option<String>,
+    node_flags: Vec<String>,
 }
 
 /// The directives of `src` (the form of `crates/ep9_cli/tests/e2e.rs`).
@@ -108,6 +120,14 @@ fn directives(src: &str) -> Directives {
             "exit" => d.exit = value.trim().parse().expect("exit: <number>"),
             "stderr" => d.stderr.push(value.to_string()),
             "error-at" => d.error_at = Some(value.trim().to_string()),
+            "node-flag" => {
+                let flag = value.trim();
+                assert!(
+                    NODE_FLAGS.contains(&flag),
+                    "node-flag: {flag} is not one of {NODE_FLAGS:?}"
+                );
+                d.node_flags.push(flag.to_string());
+            }
             _ => {}
         }
     }
@@ -290,6 +310,7 @@ fn expected_outputs_match_node() {
         let src = std::fs::read_to_string(file).expect("read program");
         let d = directives(&src);
         let out = Command::new(&node)
+            .args(&d.node_flags)
             .arg("--require")
             .arg(&driver)
             .arg(file)
@@ -401,12 +422,53 @@ fn a_link_runs_in_the_format_of_its_target() {
     }
 }
 
+/// Codex r1 #2 on map M4 W6 piece P2 EVT: `events.on` past many rings of its 2 queues (node's
+/// FixedQueue), `tests/plain/events_on_rings.js`. Plain mode only: with `--gc-stress` (a
+/// collection before each allocation) a backlog past one ring of 2047 items took 812 s in a
+/// debug run (3100 events); `web/events_on_backlog.js` has the small cases in both modes. The
+/// `.out` file is node's stdout; node runs the file too when it is installed.
+#[test]
+fn events_on_queues_past_many_rings() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plain/events_on_rings.js");
+    let expected = std::fs::read_to_string(file.with_extension("out")).expect("read the .out");
+    let out = run_ep9rt(&[], &file);
+    assert!(
+        out.code == Some(0) && out.stdout == expected,
+        "ep9rt: exit {:?}\n--- expected\n{expected}--- got\n{}--- stderr\n{}",
+        out.code,
+        out.stdout,
+        out.stderr
+    );
+    let node = std::env::var("EP9_NODE").unwrap_or_else(|_| "node".into());
+    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_driver.cjs");
+    let Ok(out) = Command::new(&node)
+        .arg("--require")
+        .arg(&driver)
+        .arg(&file)
+        .output()
+    else {
+        println!("skip: node is not installed; ep9rt gave the .out");
+        return;
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.code() == Some(0) && stdout == expected,
+        "node: exit {:?}\n--- .out\n{expected}--- node\n{stdout}--- stderr\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    println!("ep9rt and node agree on tests/plain/events_on_rings.js");
+}
+
 #[test]
 fn directive_parsing_and_the_program_walk() {
-    let d = directives("// exit: 1\n// stderr: a: b\n// error-at: 3:4\nprint(1);\n// exit: 9\n");
+    let d = directives(
+        "// exit: 1\n// stderr: a: b\n// error-at: 3:4\n// node-flag: --expose-gc\nprint(1);\n// exit: 9\n",
+    );
     assert_eq!(d.exit, 1);
     assert_eq!(d.stderr, ["a: b"]);
     assert_eq!(d.error_at.as_deref(), Some("3:4"));
+    assert_eq!(d.node_flags, ["--expose-gc"]);
     // A helper module under a group's subdirectory is not a program.
     let files = programs();
     let dir = e2e_dir();

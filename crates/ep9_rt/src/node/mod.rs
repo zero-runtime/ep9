@@ -13,6 +13,7 @@
 //! |---|---|---|
 //! | `node:process` (and the global `process`) | Rust host functions (`process.rs`) + `lib/process.js` on `node:events` | first use |
 //! | `node:events` | embedded JS (`lib/events.js`, a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
+//! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | `event_target.rs` + `lib/errors.js`, `lib/event_target.js` (ports of node's, MIT) and `lib/message_event.js` (a port of undici's, MIT), cached as `K.mods["ep9:errors" \| "ep9:event_target" \| "ep9:message_event"]` | first use |
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
 //! | `node:os` | Rust (`os.rs`) | first use |
 //! | `node:fs` | Rust (`fs.rs`), the sync subset | first use |
@@ -33,6 +34,7 @@
 )]
 
 mod console;
+mod event_target;
 mod fs;
 mod inspect;
 mod module;
@@ -98,6 +100,10 @@ const PROCESS: &[&str] = &[
 const EVENTS: &[&str] = &[
     "EventEmitter",
     "once",
+    "on",
+    "addAbortListener",
+    "getMaxListeners",
+    "setMaxListeners",
     "errorMonitor",
     "getEventListeners",
     "listenerCount",
@@ -284,7 +290,12 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
     let v: Local<'s> = match name {
         "node:events" => {
             let f = run_lib(cx, "node:events", include_str!("lib/events.js"))?;
-            cx.call(f, Local::undefined(), &[])?
+            let n = event_target::events_host(cx, k)?;
+            cx.call(f, Local::undefined(), &[n.into()])?
+        }
+        // Not module ids: the internal records of the EventTarget globals.
+        event_target::ERRORS | event_target::EVENT_TARGET | event_target::MESSAGE_EVENT => {
+            event_target::make(cx, k, name)?
         }
         "node:process" => process::make(cx, k)?,
         "node:path" | "node:path/posix" | "node:path/win32" => {
@@ -331,6 +342,8 @@ pub(crate) fn install<'s>(
     timers: Local<'s, JsObject>,
 ) -> JsResult<()> {
     keep::mods_set(cx, k, "node:timers", timers.into())?;
+    // The lazy globals EventTarget, Event, CustomEvent and MessageEvent (map M4 W6 piece P2).
+    event_target::install(cx, k)?;
     let g = cx.global();
     let get_process = cx.new_builtin_closure(global_process, "get process", 0, k);
     let set_process = cx.new_builtin_closure(set_global, "set process", 1, Local::undefined());
