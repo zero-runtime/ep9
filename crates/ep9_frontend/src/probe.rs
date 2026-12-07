@@ -263,7 +263,7 @@ type Build = fn(usize) -> String;
 
 /// T-COVER: the class-B walks of oxc (the cover grammar of arrow heads and assignment targets),
 /// at n levels.
-const COVER: [(&str, Build); 4] = [
+const COVER: [(&str, Build); 5] = [
     ("([[[a]]])=>0", |n| {
         format!("({}a{})=>0", "[".repeat(n), "]".repeat(n))
     }),
@@ -275,6 +275,11 @@ const COVER: [(&str, Build); 4] = [
     }),
     ("((((a))))=0", |n| {
         format!("{}a{}=0", "(".repeat(n), ")".repeat(n))
+    }),
+    // The `async(` head with a spread (deep since oxc 0.160.0, stack_holes X12): one level is
+    // one pre-scan unit, so its bytes per level compare with the T-A budget. Print only.
+    ("async(...async(...a))", |n| {
+        format!("{}a{}", "async(...".repeat(n), ")".repeat(n))
     }),
 ];
 
