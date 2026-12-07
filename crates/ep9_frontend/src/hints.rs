@@ -313,7 +313,7 @@ fn path_goal(path: &str) -> Option<Goal> {
 /// The TS kinds whose subtree the R13 joiner counted as a type (`is_type_kind` of
 /// `docs/research/artifacts/tsrs-type-oracle/joiner/src/main.rs`), besides every `TS*Type`
 /// kind: no node in such a subtree is a value key. The list is the R13 list as written:
-/// `TSTupleElement` is no `AstType` of oxc 0.158, so that name matches no node.
+/// `TSTupleElement` is no `AstType` of oxc 0.160, so that name matches no node.
 const TYPE_KINDS: [&str; 23] = [
     "TSTypeAnnotation",
     "TSTypeReference",
@@ -662,11 +662,18 @@ impl<'a> Visit<'a> for JoinWalk {
     }
 
     // The key of an object property, a class member or a binding property: the walk of
-    // `walk_property_key`, written out with no `_` arm. A literal or computed key is an
-    // expression (its nodes have keys); a name (`a`, `#a`) is not a `NodeKind`.
+    // `walk_property_key`, written out with no `_` arm. Since oxc 0.160.0 a string, number or
+    // BigInt key that is not computed is its own variant: it goes to the visit of its literal,
+    // so it gets the keys that the literal expression got at 0.158.0 (a string or number key a
+    // `NodeKind` key, a BigInt key only its `ANY_NODE` key). A literal is a leaf, so these arms
+    // need no gate: after a backstop stop the walk gives `Err` and drops its keys. A computed
+    // key is an expression (its nodes have keys); a name (`a`, `#a`) is not a `NodeKind`.
     fn visit_property_key(&mut self, it: &PropertyKey<'a>) {
         match it {
             PropertyKey::StaticIdentifier(name) => self.visit_identifier_name(name),
+            PropertyKey::StaticStringLiteral(lit) => self.visit_string_literal(lit),
+            PropertyKey::StaticNumericLiteral(lit) => self.visit_numeric_literal(lit),
+            PropertyKey::StaticBigIntLiteral(lit) => self.visit_big_int_literal(lit),
             PropertyKey::PrivateIdentifier(name) => self.visit_private_identifier(name),
             match_expression!(PropertyKey) => self.visit_expression(it.to_expression()),
         }
@@ -1402,10 +1409,12 @@ mod tests {
 
     /// The key forms (the DEPS-BUMP-3 PropertyKey list: "a", 1, 1.5, 1e21, 0x10, 1_000, .5,
     /// 1n, 0x1n) in an object literal, a getter, a class field, a class method and an object
-    /// pattern, at oxc 0.158.0: a string or number key is a literal node; a BigInt key and a
-    /// name key give no `NodeKind` key, only an `ANY_NODE` key (a record there is a kind
-    /// mismatch, S3); a computed key gives its expression's nodes. An oxc change of the key
-    /// forms changes this list (or fails to compile in `visit_property_key`).
+    /// pattern, at oxc 0.160.0 (the same list as at 0.158.0, where these keys were literal
+    /// expressions; at 0.160.0 they are the static key variants): a string or number key is a
+    /// literal node; a BigInt key and a name key give no `NodeKind` key, only an `ANY_NODE` key
+    /// (a record there is a kind mismatch, S3); a computed key gives its expression's nodes. An
+    /// oxc change of the key forms changes this list (or fails to compile in
+    /// `visit_property_key`).
     #[test]
     fn the_key_forms_at_the_pinned_oxc() {
         let src = "({\"a\": v, 1: v, 1.5: v, 1e21: v, 0x10: v, 1_000: v, .5: v, 1n: v, 0x1n: v, \

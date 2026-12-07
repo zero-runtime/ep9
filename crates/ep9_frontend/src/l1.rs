@@ -214,7 +214,7 @@ pub(crate) struct L1Config<const TOKENS: bool> {
 }
 
 impl<const TOKENS: bool> Default for L1Config<TOKENS> {
-    /// Fails closed: the first site stops. oxc 0.158 builds no default config, but a later
+    /// Fails closed: the first site stops. oxc 0.160 builds no default config, but a later
     /// release may.
     fn default() -> Self {
         Self {

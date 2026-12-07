@@ -483,13 +483,18 @@ oxc (MIT)
 
 Project:  oxc, the oxc-project/oxc repository on GitHub (oxc_parser, the
           JavaScript parser of ep9_frontend)
-Ported:   third_party/patches/oxc/0001-0002 (M12-P1 L1-STACK-CHECK), ep9 patches on
-          the oxc_parser 0.158.0 sources (74e5e665ab8227c3d43abf3ce0e4383830e80c12,
-          third_party/oxc.commit). Each patch is a git diff of oxc files: its
-          context and removed lines are oxc code, its added lines are ep9's (0001
-          also holds the manifest of the crates.io oxc_parser 0.158.0 package).
-          scripts/sync-oxc.sh applies them to the git-ignored checkout
-          third_party/oxc. The other oxc crates are Cargo dependencies (above).
+Ported:   third_party/patches/oxc/87e38f3270b00341695e02e8aaf681e9e985e4a3/
+          0001-0002 (M12-P1 L1-STACK-CHECK, ported again in DEPS-BUMP-3), ep9
+          patches on the oxc_parser 0.160.0 sources
+          (87e38f3270b00341695e02e8aaf681e9e985e4a3, third_party/oxc.commit).
+          Each patch is a git diff of oxc files: its context and removed lines
+          are oxc code, its added lines are ep9's (0001 also holds the manifest
+          of the crates.io oxc_parser 0.160.0 package). scripts/sync-oxc.sh
+          applies them to the git-ignored checkout third_party/oxc. The files
+          third_party/patches/oxc/0001-0002 are the same patches on the
+          oxc_parser 0.158.0 sources (74e5e665ab8227c3d43abf3ce0e4383830e80c12),
+          kept and not applied. The other oxc crates are Cargo dependencies
+          (above).
 Copyright: oxc's LICENSE: "Copyright (c) 2024-present VoidZero Inc. &
           Contributors" and "Copyright (c) 2023 Boshen".
 
