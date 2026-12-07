@@ -36,6 +36,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 | 4 RT-NODE-B | `node:util`, `node:buffer`, async `fs`, the tokio reactor | no |
 | 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each | yes |
 | 6 RT-JOIN | a root member; `ep9 run` | yes |
+| M4 W6 P1 CLONE | `structuredClone` and `DOMException` (`src/clone/`, below) | no |
 
 ## Stage 1 rules
 
@@ -259,3 +260,46 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   error is not kept. A hit still copies the unit, as the VM takes each unit by value (route
   VM-UNIT-SHARE, ep9_vm).
 - Not built: cached data, `measureMemory`, the `vm.Module` classes.
+
+## structuredClone and DOMException (map M4 W6, piece P1 CLONE)
+
+- `src/clone/`: a serializer (`write.rs`) and a deserializer (`read.rs`) of the V8 wire format,
+  version 15 (node 24's), for the tags in the table of `src/clone/mod.rs`; the steps are V8's
+  (`value-serializer.cc`, BSD: `THIRD-PARTY-LICENSE`). `structuredClone` writes the value, then
+  reads it back in the same isolate, as node does. `DOMException` is embedded JS
+  (`src/node/lib/domexception.js`, a port of node's, MIT), made at the first read of the global
+  or the first DataCloneError, kept as `K.mods["ep9:domexception"]`.
+- Both globals are accessors until the first read or write (as `console`); then data properties
+  as node's (`structuredClone` enumerable, `DOMException` not).
+- A value that cannot be cloned throws a DataCloneError (a DOMException, code 25) with node's
+  text (`#<WeakMap> could not be cloned.`, the source of a function, ...). A graph deeper than
+  10,000 levels, or one that fills the native stack first, throws node's RangeError `Maximum
+  call stack size exceeded` (node stops near 2,217 object levels: M, v24.22.1).
+- Transfer: node's checks in node's order; after a write that succeeds each listed ArrayBuffer
+  is detached and its store goes to the clone (`array_buffer_copy_and_detach`: no byte copy).
+  A SharedArrayBuffer clones to a new object on the same block.
+- Bad bytes give the Error `Unable to deserialize cloned data.` (a version other than 13-15:
+  V8's version error); unit tests `src/clone/tests.rs`. Byte goldens: `src/clone/goldens.txt`,
+  written by `node src/clone/goldens.cjs` (node 24; v26.14.0 gives the same bytes).
+- The DOMException tag (`\`, kind 1, an index) is ep9's own (node writes an index into its
+  host object list). As node, the name, message and stack of each DOMException come after the
+  value: the stack is read after the transferred buffers are detached, and it is cloned as a
+  value (an object keeps its identity in the clone).
+- Gaps (G), each needs an API outside the public embedding API (route W6-HOOKS):
+  - A generator, an array or string iterator, an `arguments` object and a module namespace
+    clone as plain objects; node throws a DataCloneError (no public read of the object kind).
+  - A Symbol wrapper whose prototype was changed clones as a plain object (no public read of a
+    Symbol wrapper's value but `this_primitive_value`, tried only on `Symbol.prototype`).
+  - The text of a Proxy is `[object Array]` or `#<Object>` by IsArray; node describes the
+    target (`#<Map>` for a Proxy of a Map; no public read of the target).
+  - ArrayBuffer bytes move 4 per call (`get_value_from_buffer`, `set_value_in_buffer`; no bulk
+    byte API: HH-10). Speed only.
+- Other gaps (G): `new structuredClone()` throws (a built-in closure is no constructor; node's
+  is a JS function); the text of a native function uses its `name` property; a Number is `I`
+  when its value is an int32 (V8: when it is a Smi; a V8 double-kind array writes `N`, which
+  ep9 does when one element is not an int32). No MessagePort (piece P3).
+- Gap (a product call; M, node v24.22.1): a getter that detaches an ArrayBuffer after it is
+  written and before a view on it is written gives a DataCloneError in ep9 (the view is out of
+  bounds) and no listed buffer is detached; node writes the view's stored offset and length (a
+  view on the copy, or, for a listed buffer, a read error after the other listed buffers are
+  detached).
