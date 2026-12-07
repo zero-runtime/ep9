@@ -6,6 +6,13 @@
 // 3. The text of ERR_INVALID_ARG_TYPE with an index setter at 0 (node pushes to `types`).
 // 4. and 5. A throwing %ArrayIteratorPrototype%.next or Array.prototype[Symbol.iterator]: node's
 //    error builders run no array iterator, so each error keeps its code.
+// 6. getAll of 3 values with an index setter at 1 that keeps the value: node v24.22.1 pushes,
+//    so the result has length 3 and keys 0 and 2. (node v26 writes by index here and gives
+//    length 1; this row follows v24.22.1, the e2e reference node.)
+// 7. A copy whose list comes from a user species constructor (node's slice reads
+//    Array.prototype.constructor): push reads the list's length with ToLength, so a string
+//    length, an object length (valueOf once) and a length of 2**53-1 (push's TypeError) act as
+//    in node.
 // The program keeps its text in a string while a patch is on (no array writes of its own) and
 // takes each patch back before print (the print of node's driver calls Array.prototype.map).
 let out = '';
@@ -82,5 +89,55 @@ const iterator = Array.prototype[Symbol.iterator];
 Array.prototype[Symbol.iterator] = function () { throw new Error('patched @@iterator'); };
 errorRows();
 Array.prototype[Symbol.iterator] = iterator;
+
+// 6.
+p = new URLSearchParams('a=1&a=2&a=3');
+done = setter('1', 'G');
+row('getAll of 3', () => {
+  const v = p.getAll('a');
+  return `length ${v.length} keys ${Object.keys(v).join(',')}`;
+});
+out += `setter calls: ${done()}\n`;
+
+// 7.
+function speciesCopy(lengthOf) {
+  const src = new URLSearchParams('a=1');
+  function List() {
+    const o = {};
+    let len = 0;
+    Object.defineProperty(o, 'length', {
+      get() { return lengthOf(len); },
+      set(v) { len = Number(v); },
+      configurable: true,
+    });
+    return o;
+  }
+  function C() {}
+  C[Symbol.species] = List;
+  const d = Object.getOwnPropertyDescriptor(Array.prototype, 'constructor');
+  Object.defineProperty(Array.prototype, 'constructor', {
+    get() { return C; },
+    configurable: true,
+  });
+  try {
+    return new URLSearchParams(src);
+  } finally {
+    Object.defineProperty(Array.prototype, 'constructor', d);
+  }
+}
+let c = speciesCopy((len) => String(len));
+row('copy, string length', () => {
+  c.append('b', '2');
+  return `${c.size} ${c} ${JSON.stringify(c.getAll('b'))}`;
+});
+let valueOfCalls = 0;
+c = speciesCopy((len) => ({ valueOf() { valueOfCalls++; return len; } }));
+row('copy, object length', () => {
+  c.append('b', '2');
+  const calls = valueOfCalls;
+  return `valueOf ${calls} ${c} ${JSON.stringify(c.getAll('b'))}`;
+});
+c = speciesCopy(() => 2 ** 53 - 1);
+row('copy, length 2**53-1', () => { c.append('b', '2'); return 'no throw'; });
 
 print(out.slice(0, -1));

@@ -27,3 +27,8 @@ append(a): threw TypeError ERR_MISSING_ARGS The "name" and "value" arguments mus
 not iterable: threw TypeError ERR_ARG_NOT_ITERABLE Query pairs must be iterable
 next on {}: threw TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParamsIterator
 size on 1: threw TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams
+getAll of 3: length 3 keys 0,2
+setter calls: 1
+copy, string length: 2 a=1&b=2 ["2"]
+copy, object length: valueOf 1 a=1&b=2 ["2"]
+copy, length 2**53-1: threw TypeError - Pushing 2 elements on an array-like of length 9007199254740991 is disallowed, as the total surpasses 2**53-1

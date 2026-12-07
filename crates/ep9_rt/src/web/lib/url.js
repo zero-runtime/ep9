@@ -55,10 +55,16 @@
 //   and decodeFormComponent: indexOf, slice, push, replaceAll; the constructor's copy of another
 //   URLSearchParams: slice; forEach: callback.call), so a patch of String.prototype.indexOf,
 //   Array.prototype.slice, Array.prototype.push or Function.prototype.call changes node's results
-//   and not ep9's.
-//   Where node pushes to an array, ep9 does the steps of push (push1, push2): the index writes,
-//   then the length, so an index setter on a prototype sees the same writes as in node (getAll
-//   writes by index, as node v26 does). The error builders pass their arguments with
+//   and not ep9's. node's ERR_INVALID_ARG_TYPE runs the array iterator over `expected` (a
+//   for...of in its message builder; ep9: an index loop), so a patch of
+//   %ArrayIteratorPrototype%.next or Array.prototype[Symbol.iterator] changes node's error and
+//   not ep9's: forEach(1) throws the patch's Error in node v24.22.1 and ERR_INVALID_ARG_TYPE in
+//   ep9.
+//   Where node pushes to an array, ep9 does the steps of push (push1, push2): ToLength of the
+//   length, the 2 ** 53 - 1 check, the index writes, then the length, so an index setter on a
+//   prototype sees the same writes as in node, and a copy's list from a user species
+//   constructor gets its length converted as in node. getAll pushes as node v24.22.1 does (node
+//   v26 writes by index there). The error builders pass their arguments with
 //   ReflectConstruct and ReflectApply (no array iterator), as node's do. utf8Decode (node: C++)
 //   collects its code units in an array with no prototype.
 //   What user code reaches on purpose stays as in node: ToString of the arguments, the iterator
@@ -121,18 +127,38 @@
   const IteratorPrototype = ObjectGetPrototypeOf(ObjectGetPrototypeOf([][SymbolIterator]()));
   const call = Function.prototype.call.bind(Function.prototype.call);
 
-  // The steps of Array.prototype.push where node pushes (no method lookup): the index writes,
-  // then the length. An index setter on a prototype sees the writes as in node, and the length
-  // grows as in node when such a setter keeps a value.
+  // The steps of Array.prototype.push where node pushes (no method lookup): LengthOfArrayLike,
+  // the limit check, the index writes, then the length. An index setter on a prototype sees the
+  // writes as in node, and the length grows as in node when such a setter keeps a value. The
+  // list of a copy can come from a user species constructor (node's slice), so its length can be
+  // any value: toLength converts it as push does.
+  const kMaxSafeLength = 9007199254740991; // 2 ** 53 - 1
+
+  // ToLength with no built-in call: unary plus is ToNumber (an object runs its valueOf or
+  // toString, as in push); NaN, zero and negative give 0; then trunc and the 2 ** 53 - 1 clamp.
+  function toLength(v) {
+    const n = +v;
+    if (!(n > 0)) return 0;
+    if (n >= kMaxSafeLength) return kMaxSafeLength;
+    return n - (n % 1);
+  }
+
+  function pushTooLong(count, n) {
+    return new TypeErrorCtor(`Pushing ${count} elements on an array-like of length ${n} is ` +
+      'disallowed, as the total surpasses 2**53-1');
+  }
+
   function push1(array, v) {
-    const n = array.length;
+    const n = toLength(array.length);
+    if (n + 1 > kMaxSafeLength) throw pushTooLong(1, n);
     array[n] = v;
     array.length = n + 1;
     return n + 1;
   }
 
   function push2(array, a, b) {
-    const n = array.length;
+    const n = toLength(array.length);
+    if (n + 2 > kMaxSafeLength) throw pushTooLong(2, n);
     array[n] = a;
     array[n + 1] = b;
     array.length = n + 2;
@@ -852,8 +878,7 @@
       const { length } = list;
       for (let i = 0; i < length; i += 2) {
         if (list[i] === name) {
-          // node v24.22.1 pushes here; node v26 writes by index, as this does.
-          values[values.length] = list[i + 1];
+          push1(values, list[i + 1]);
         }
       }
       return values;
@@ -1132,7 +1157,8 @@
       }
       if (amp !== i) {
         const eq = call(StringPrototypeIndexOf, qs, '=', i);
-        // node: out.push(name, value); here the steps of push, inline (a hot loop).
+        // node: out.push(name, value); here the steps of push, inline (a hot loop). `out` is an
+        // array made here, so its length is a number below 2 ** 32: no ToLength or limit check.
         let name;
         let value;
         if (eq === -1 || eq > amp) {
