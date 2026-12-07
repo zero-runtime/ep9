@@ -30,28 +30,12 @@
 //! | `new_promise_capability(c)` | NewPromiseCapability (§27.2.1.5) |
 //! | `promise_resolve(c, x)` | PromiseResolve (§27.2.4.7.1) |
 //! | `perform_promise_then(p, f, r, capability)` | PerformPromiseThen (§27.2.5.4.1) |
-//! | `promise_species_is_intrinsic(p, species)`, `perform_promise_then_derived(p, f, r)` | Promise.prototype.then steps 3-5 when SpeciesConstructor gives `%Promise%` with no JS run (PROMISE-SPECIES-FAST, below) |
 //! | `new_error_object(proto, message)` | an Error instance (`[[ErrorData]]`) with a stack, for `AggregateError` |
 //! | `catch_exception(t)` | the `[[Value]]` of a throw completion, taken (a `catch`; a termination passes on) |
 //!
 //! Errors from a job: a reaction job turns a throw of its handler into a rejection; a throw
 //! that still leaves a job (a capability's `resolve` or `reject`, an embedder callback) stops
 //! the checkpoint with that exception pending, and the jobs behind it stay queued.
-//!
-//! PROMISE-SPECIES-FAST (V8 promise-then.tq: `IsPromiseSpeciesLookupChainIntact`, then
-//! `NewJSPromise`). `then` on an ordinary promise makes its new promise with no Get, no
-//! species getter call and no resolving functions:
-//!
-//! ```text
-//! promise_species_is_intrinsic(p, species)   the guard: SpeciesConstructor(p, %Promise%)
-//!                                            would give %Promise% with no JS run; it reads
-//!                                            the 2 properties at each call (no fuse)
-//! perform_promise_then_derived(p, f, r)      a new %Promise% promise d; the reaction holds
-//!                                            d and the realm record in place of d's
-//!                                            resolving functions (no JS can see them)
-//! the reaction job (settle_derived)          the resolving functions' steps on d, in that
-//!                                            realm (a self-resolution TypeError is its)
-//! ```
 
 use ep9_value::{JsResult, Throw};
 
@@ -61,12 +45,9 @@ use crate::conv::describe;
 use crate::error;
 use crate::frame::{NULL, UNDEFINED};
 use crate::jobs::{executor, job, promise, reaction, rejected, resolving};
-use crate::key::Probe;
-use crate::kinds;
 use crate::object::{self, attr};
 use crate::runtime::{Atom, ErrorKind};
-use crate::symbol::{self, WellKnownSymbol};
-use crate::{accessor, call, props, realm, shape};
+use crate::{accessor, call, key::Probe, kinds, props, realm, shape, symbol};
 
 /// The state of a promise (`[[PromiseState]]`, §27.2.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -873,10 +854,27 @@ impl<'s> Cx<'s> {
         capability.map_or(Local::undefined(), |c| c.promise.into())
     }
 
-    /// The guard of PROMISE-SPECIES-FAST (module docs): true if SpeciesConstructor(`p`,
-    /// %Promise%) (§7.3.22), step 3 of Promise.prototype.then (§27.2.5.4), gives the current
-    /// realm's %Promise% with no JS run and nothing else observable, so steps 3-5 may run as
-    /// [`Cx::perform_promise_then_derived`]. Each of these holds:
+    // ---- PROMISE-SPECIES-FAST ------------------------------------------------------------
+    //
+    // V8 promise-then.tq: `IsPromiseSpeciesLookupChainIntact`, then `NewJSPromise`. `then` on
+    // an ordinary promise makes its new promise with no Get, no species getter call and no
+    // resolving functions:
+    //
+    //   promise_species_is_intrinsic(p, species)   the guard: SpeciesConstructor(p, %Promise%)
+    //                                              would give %Promise% with no JS run; it
+    //                                              reads the 2 properties at each call (no fuse)
+    //   perform_promise_then_derived(p, f, r)      a new %Promise% promise d; the reaction
+    //                                              holds d and the realm record in place of
+    //                                              d's resolving functions (no JS sees them)
+    //   the reaction job (settle_derived)          the resolving functions' steps on d, in
+    //                                              that realm (a self-resolution's TypeError
+    //                                              is that realm's)
+
+    /// The guard of PROMISE-SPECIES-FAST (the section comment above): true if
+    /// SpeciesConstructor(`p`, %Promise%) (§7.3.22), step 3 of Promise.prototype.then
+    /// (§27.2.5.4), gives the current realm's %Promise% with no JS run and nothing else
+    /// observable, so steps 3-5 may run as [`Cx::perform_promise_then_derived`]. Each of these
+    /// holds:
     ///
     /// - `p` is a promise whose `[[Prototype]]` is the current realm's %Promise.prototype%,
     ///   with no own `constructor` (a promise is an ordinary object, so step 1, Get(`p`,
@@ -920,7 +918,7 @@ impl<'s> Cx<'s> {
             Some((v, a)) if a & attr::ACCESSOR == 0 && v == ctor => {}
             _ => return false,
         }
-        let key = symbol::well_known(rt, WellKnownSymbol::Species);
+        let key = symbol::well_known(rt, symbol::WellKnownSymbol::Species);
         match props::own_get_with(rt, ctor, key, Probe::Bits) {
             Some((pair, a)) if a & attr::ACCESSOR != 0 => {
                 builtins::existing_function(rt, species) == Some(accessor::getter(pair))
