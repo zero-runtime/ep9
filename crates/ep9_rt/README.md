@@ -38,6 +38,8 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 | 6 RT-JOIN | a root member; `ep9 run` | yes |
 | M4 W6 P1 CLONE | `structuredClone` and `DOMException` (`src/clone/`, below) | no |
 | M4 W6 P2 EVT | EventTarget, Event, CustomEvent, MessageEvent (src/node/event_target.rs) | no |
+| M4 W7 P1 ENC | TextEncoder, TextDecoder (src/web/) | no |
+| M4 W7 P4a USP | URLSearchParams (src/web/url.rs, lib/url.js) | no |
 
 ## Stage 1 rules
 
@@ -89,7 +91,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 - Gap: node's `structuredClone` refuses a URLSearchParams (`DataCloneError`). The record's
   `isURLSearchParams(v)` is the brand check for that refusal; ep9 has no `structuredClone` at
   this base (piece P1 CLONE adds it).
-- Startup: the bootstrap compiles the file (about 44 KB): `ep9rt -e 0` 2.5 ms -> 4.5 ms, the
+- Startup: the bootstrap compiles the file (about 46 KB): `ep9rt -e 0` 2.5 ms -> 4.5 ms, the
   median of 300 runs (M, release, Mac). Its 5 tables and the error classes are made at their
   first use.
 

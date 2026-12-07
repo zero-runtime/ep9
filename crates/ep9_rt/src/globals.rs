@@ -3,7 +3,7 @@
 //! and `gc` of the ep9 CLI. They are the loop's test surface. Stage 3 adds the lazy globals
 //! `process` and `console` and the `node:timers` object (`node/mod.rs`); the `Timeout` object
 //! is not here yet (a timer is an int32 id). Map M4 W7 adds the web globals of `web/`
-//! (`TextEncoder`, `TextDecoder`: data properties, made here).
+//! (`TextEncoder`, `TextDecoder`, `URLSearchParams`: data properties, made here).
 //!
 //! The timer rules (design 5.2; node's rules, G): the delay is `ToNumber`; a value below 1,
 //! above 2^31-1 or NaN is 1; a fraction is cut off. Stage 1 returns an int32 id, and
