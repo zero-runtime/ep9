@@ -306,3 +306,16 @@ fn d1_an_unlisted_foreign_item_macro_fails() {
     assert!(!err.contains("bitflags!"), "{err}");
     assert!(!err.contains("fieldless_enum!"), "{err}");
 }
+
+/// Codex review r1 #1 of DEPS-BUMP-3 (a gap of the 2-module free-name rule of 8037d03f): a `use`
+/// or a `mod` in a block that binds the first segment of a module path (`use b as a; a::go()`,
+/// `use crate::b; b::run()`, `mod d { .. } d::walk()`) keeps the edge to every free fn of the
+/// name, so each of the 3 cycles is found. The lint before the fix gives 0 cycles here.
+#[test]
+fn e1_a_block_binding_of_a_path_head_keeps_the_cycle() {
+    let (code, out, _) = oxc_sites("e1_block_path_head");
+    assert_eq!(code, Some(1));
+    assert_cycle(&out, &["go@b", "up"]);
+    assert_cycle(&out, &["run@b", "up2"]);
+    assert_cycle(&out, &["up3", "walk@crate"]);
+}

@@ -44,7 +44,7 @@
 //! | `recv.f(..)`, the type T of `recv` known (`self`, a typed parameter that no pattern of the body binds again, a field of a struct of the sources, the return type of a call of a fn of the sources; through `&`, `Box`, `Rc`, `Pin` and the other [`DEREF`] wrappers) | T a trait of the sources: its default `T::f` and every fn `f` of its impls; T a type: `T::f` if the sources define it; else every method named `f` if T has an impl in the sources; else (a foreign type such as `str` or `Vec`) only the methods named `f` of a blanket impl (`impl<X> Tr for X`) |
 //! | `recv.f(..)`, the type not known, or a generic parameter (`config: C`) | every method named `f` |
 //! | `Self::f`, `T::f`, `<X as T>::f` (T a type or trait) | the same as a receiver of type T (`Self` = the impl type); T a generic parameter (`C::f`): every method named `f` |
-//! | `m::f` (m a module: a lower-case segment) | every free fn, static or const named `f`; for a name that 2 modules define, the one of the module that the path names from the module of the use (`super`, `self`, `crate`, a child module), if the sources hold it there |
+//! | `m::f` (m a module: a lower-case segment) | every free fn, static or const named `f`; for a name that 2 modules define, the one of the module that the path names from the module of the use (`super`, `self`, `crate`, a child module), if the sources hold it there; never narrowed when a `use` or a `mod` in a block binds the first segment of the path |
 //! | `f`, `f(..)` (one segment: a local or a free fn in Rust) | every free fn, static or const named `f`; for a name that 2 modules define (each is its own node `f@module`), the one of the own module, else the one that a `use` of the module names, else the ones of its glob `use`s, if the sources hold one; never narrowed when a `use` in a block (or in the rules of a macro of the sources) names `f` or a glob |
 //! | a call of a macro of the sources in a body | the edges of its expansion; if it does not expand, also every fn named by an identifier of its rules |
 //! | an identifier in a macro body of another crate that does not parse as expressions | every fn named it |
@@ -1809,7 +1809,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
 
 /// The `use` items of the sources: per module, each name that it brings in (`*` for a glob),
 /// the name in the target module and the path of that module as written; and each name that a
-/// `use` in a block brings in (`*` for a glob), with no module.
+/// `use` in a block brings in (`*` for a glob) or a `mod` in a block declares, with no module.
 #[derive(Debug, Default)]
 struct Imports {
     by_module: BTreeMap<String, Vec<(String, String, Vec<String>)>>,
@@ -1827,6 +1827,10 @@ struct ImportCollector<'i> {
 impl<'ast> Visit<'ast> for ImportCollector<'_> {
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
         if !is_test(&m.attrs) {
+            if self.depth > 0 {
+                // A `mod` in a block binds its name in the block, as a block `use` does.
+                self.out.in_blocks.insert(m.ident.to_string());
+            }
             self.module.push(m.ident.to_string());
             visit::visit_item_mod(self, m);
             self.module.pop();
@@ -1975,9 +1979,10 @@ fn module_key(name: &str, module: &str) -> String {
 /// a one-segment name to an item of its own module, else to the item that a `use` of the module
 /// names, else to the items of its glob `use`s; a module path (`super::f`, `self::m::f`,
 /// `crate::lexer::f`, `m::f` for a child module `m`) to the item of that module. `None` when the
-/// name is not split, when a `use` in a block brings in the name (or a glob), or when the
-/// resolution finds no item of the sources: then the use is an edge to every free fn of the
-/// name, as for every other name (the graph has more edges than the code, never fewer).
+/// name is not split, when a `use` in a block brings in the name (or a glob), when a `use` or a
+/// `mod` in a block binds the first segment of the module path (not `crate`, `self`, `super`),
+/// or when the resolution finds no item of the sources: then the use is an edge to every free fn
+/// of the name, as for every other name (the graph has more edges than the code, never fewer).
 struct Scope<'s> {
     split: &'s BTreeSet<String>,
     imports: &'s Imports,
@@ -1998,6 +2003,15 @@ impl Scope<'_> {
         } else {
             module.split("::").map(str::to_string).collect()
         };
+        // A `use` or a `mod` in a block can bind the first segment of a module path (`use b as
+        // a; a::go()`): then the path need not name the module that `module_path` finds.
+        if let Some(q) = qual {
+            let head = q.split("::").next().unwrap_or(q);
+            if !matches!(head, "crate" | "self" | "super") && self.imports.in_blocks.contains(head)
+            {
+                return None;
+            }
+        }
         let mut found = BTreeSet::new();
         let mut add = |m: &[String], x: &str| -> bool {
             match self.keys.get(&(x.to_string(), m.join("::"))) {
@@ -3305,6 +3319,30 @@ mod tests {
             report(&[("n.rs", &mac)]).cycles,
             vec![keys(&["go@n/a", "up"])]
         );
+    }
+
+    /// Codex r1 #1: a `use` or a `mod` in a block that binds the first segment of a module path
+    /// keeps the edge to every free fn of the name. Here `a::go` (or `b::go`) is the `go` that
+    /// calls back, not the `go` of the module that the path names from the module of the use.
+    #[test]
+    fn a_block_binding_of_a_path_head_keeps_every_fn_of_the_name() {
+        let alias = "mod a { pub fn go() -> u32 { 0 } }
+                     mod b { pub fn go() -> u32 { super::up() } }
+                     fn up() -> u32 { use b as a; a::go() }";
+        assert_eq!(
+            report(&[("n.rs", alias)]).cycles,
+            vec![keys(&["go@n/b", "up"])]
+        );
+        let plain = "mod t { mod b { pub fn go() -> u32 { 0 } }
+                             pub fn up() -> u32 { use crate::n::b; b::go() } }
+                     mod b { pub fn go() -> u32 { super::t::up() } }";
+        assert_eq!(
+            report(&[("n.rs", plain)]).cycles,
+            vec![keys(&["go@n/b", "up"])]
+        );
+        let block_mod = "mod a { pub fn go() -> u32 { 0 } }
+                         fn up() -> u32 { mod a { pub fn go() -> u32 { super::up() } } a::go() }";
+        assert_eq!(report(&[("n.rs", block_mod)]).cycles.len(), 1);
     }
 
     /// Fixture 4 (role check 1 F1): the byte handlers are fns that an item macro writes and that
