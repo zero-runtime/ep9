@@ -699,19 +699,27 @@ fn dense_shift_moves_the_elements_of_each_dense_form() {
 #[test]
 fn dense_shift_declines_each_failed_guard() {
     with_cx(false, |cx, rt| {
-        let mut cases: Vec<(&str, Local<'_, JsObject>)> = Vec::new();
+        // The objects live in a JS array (H20 R2: no Local in a Rust heap container).
+        let objects: Local<'_, JsObject> = cx.new_array().into();
+        let mut names: Vec<&str> = Vec::new();
+        let mut n = 0;
         let hole = number_array(rt, 3, 3);
         cx.delete_index(hole, 1, true).unwrap();
-        cases.push(("a hole", hole));
-        cases.push(("length past the elements", number_array(rt, 2, 3)));
+        push(cx, objects, &mut n, hole);
+        names.push("a hole");
+        let short = number_array(rt, 2, 3);
+        push(cx, objects, &mut n, short);
+        names.push("length past the elements");
         let ne = number_array(rt, 3, 3);
         cx.prevent_extensions(ne).unwrap();
-        cases.push(("not extensible", ne));
+        push(cx, objects, &mut n, ne);
+        names.push("not extensible");
         for frozen in [false, true] {
             let lv = number_array(rt, 3, 3);
             cx.prevent_extensions(lv).unwrap();
             assert!(cx.set_elements_integrity(lv, frozen));
-            cases.push((if frozen { "frozen" } else { "sealed" }, lv));
+            push(cx, objects, &mut n, lv);
+            names.push(if frozen { "frozen" } else { "sealed" });
         }
         let ro = number_array(rt, 3, 3);
         let desc = PropertyDescriptor {
@@ -719,28 +727,39 @@ fn dense_shift_declines_each_failed_guard() {
             ..PropertyDescriptor::default()
         };
         cx.define_property_or_throw(ro, "length", desc).unwrap();
-        cases.push(("read-only length", ro));
+        push(cx, objects, &mut n, ro);
+        names.push("read-only length");
         let dict = number_array(rt, 3, 3);
         cx.set_index(dict, 100_000, Local::int32(7), true).unwrap();
         cx.delete_index(dict, 100_000, true).unwrap();
         cx.set(dict, "length", Local::int32(3), true).unwrap();
-        cases.push(("DICTIONARY", dict));
-        let proto = number_array(rt, 3, 3);
-        let _child = cx.new_object_with_proto(proto);
-        cases.push(("a prototype", proto));
-        let plain = cx.new_object();
-        cx.set_index(plain, 0, Local::int32(1), true).unwrap();
-        cx.set(plain, "length", Local::int32(1), true).unwrap();
-        cases.push(("a plain object", plain));
-        let target = number_array(rt, 3, 3);
-        let handler = cx.new_object();
-        let proxy = cx.proxy_create(target, handler).unwrap();
-        cases.push(("a proxy of an Array", proxy));
         assert_eq!(
             crate::elements::kind_of(dict.bits()),
             crate::elements::kind::DICTIONARY
         );
-        for (name, a) in cases {
+        push(cx, objects, &mut n, dict);
+        names.push("DICTIONARY");
+        let proto = number_array(rt, 3, 3);
+        let child = cx.new_object_with_proto(proto);
+        push(cx, objects, &mut n, proto);
+        names.push("a prototype");
+        let plain = cx.new_object();
+        cx.set_index(plain, 0, Local::int32(1), true).unwrap();
+        cx.set(plain, "length", Local::int32(1), true).unwrap();
+        push(cx, objects, &mut n, plain);
+        names.push("a plain object");
+        let target = number_array(rt, 3, 3);
+        let handler = cx.new_object();
+        let proxy = cx.proxy_create(target, handler).unwrap();
+        push(cx, objects, &mut n, proxy);
+        names.push("a proxy of an Array");
+        assert_eq!(names.len() as u64, n);
+        for (j, name) in names.iter().enumerate() {
+            let a = cx
+                .get_index(objects, j as u64)
+                .unwrap()
+                .as_object()
+                .unwrap();
             let before = if object::is_array(a.bits()) {
                 store_text(cx, a)
             } else {
@@ -751,6 +770,7 @@ fn dense_shift_declines_each_failed_guard() {
                 assert_eq!(store_text(cx, a), before, "{name}");
             }
         }
+        assert!(cx.get_prototype_of(child).unwrap().is_same_bits(&proto));
         // The guard that takes the fast path, with the human fast paths off.
         let a = number_array(rt, 3, 3);
         cx.set_human_fast_paths(false);
