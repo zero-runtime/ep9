@@ -68,6 +68,10 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   code may run before (node makes them when its files load). The steps that make them use no
   array iterator, no `Array[Symbol.species]` and no write that an index setter on a prototype
   can see (`tests/e2e/web/usp_primordials_tables.js`).
+- Where node pushes to an array, the file does the steps of push (the index writes, then the
+  length), so an index setter on `Array.prototype` sees the same writes as in node. The UTF-8
+  step of the byte path (node: C++) uses an array with no prototype. The error builders pass
+  their arguments with no array iterator, as node's do (`tests/e2e/web/usp_late_patches.js`).
 - No `URL` yet (piece P4b), so no `url.searchParams`. The hooks of node's static blocks (the
   list and the URL context of an instance) stay inside `lib/url.js`, not in the record: user
   code can reach `K` (debt KEEP-SYM; `tests/e2e/web/usp_record.js`).

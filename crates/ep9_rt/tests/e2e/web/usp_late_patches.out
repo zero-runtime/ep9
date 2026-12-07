@@ -1,0 +1,29 @@
+append: 1 a=G
+set: 1 a=G
+set again: 2 a=G&G
+getAll: 2 G G
+sequence of arrays: 2 a=G&G
+sequence of iterables: 1 a=G
+record: 2 a=G&G
+record, 2 keys the same as USVString: 2 %EF%BF%BD=G&G
+parse: 1 G
+parse 2: 3 a=G&G&e=
+parse %: 2 a=G&G
+setter calls: 18
+byte path: "abcdefghijklmnopqrstuvwxyz�"
+setter calls: 0
+forEach(1): threw TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type G0. Received type number (1)
+append(): threw TypeError ERR_MISSING_ARGS The "name" and "value" arguments must be specified
+setter calls: 1
+get on {}: threw TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams
+get(): threw TypeError ERR_MISSING_ARGS The "name" argument must be specified
+append(a): threw TypeError ERR_MISSING_ARGS The "name" and "value" arguments must be specified
+not iterable: threw TypeError ERR_ARG_NOT_ITERABLE Query pairs must be iterable
+next on {}: threw TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParamsIterator
+size on 1: threw TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams
+get on {}: threw TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams
+get(): threw TypeError ERR_MISSING_ARGS The "name" argument must be specified
+append(a): threw TypeError ERR_MISSING_ARGS The "name" and "value" arguments must be specified
+not iterable: threw TypeError ERR_ARG_NOT_ITERABLE Query pairs must be iterable
+next on {}: threw TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParamsIterator
+size on 1: threw TypeError ERR_INVALID_THIS Value of "this" must be of type URLSearchParams

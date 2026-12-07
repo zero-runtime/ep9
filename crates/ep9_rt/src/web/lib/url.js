@@ -55,7 +55,12 @@
 //   and decodeFormComponent: indexOf, slice, push, replaceAll; the constructor's copy of another
 //   URLSearchParams: slice; forEach: callback.call), so a patch of String.prototype.indexOf,
 //   Array.prototype.slice, Array.prototype.push or Function.prototype.call changes node's results
-//   and not ep9's. An array push is an index write (the same [[Set]] as push).
+//   and not ep9's.
+//   Where node pushes to an array, ep9 does the steps of push (push1, push2): the index writes,
+//   then the length, so an index setter on a prototype sees the same writes as in node (getAll
+//   writes by index, as node v26 does). The error builders pass their arguments with
+//   ReflectConstruct and ReflectApply (no array iterator), as node's do. utf8Decode (node: C++)
+//   collects its code units in an array with no prototype.
 //   What user code reaches on purpose stays as in node: ToString of the arguments, the iterator
 //   protocol of a sequence argument, the own keys and getters of a record argument, and
 //   this[Symbol.iterator] in the constructor's copy test.
@@ -91,6 +96,7 @@
   const ObjectGetPrototypeOf = Object.getPrototypeOf;
   const ObjectSetPrototypeOf = Object.setPrototypeOf;
   const ReflectApply = Reflect.apply;
+  const ReflectConstruct = Reflect.construct;
   const ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
   const ReflectOwnKeys = Reflect.ownKeys;
   const StringCtor = String;
@@ -115,6 +121,24 @@
   const IteratorPrototype = ObjectGetPrototypeOf(ObjectGetPrototypeOf([][SymbolIterator]()));
   const call = Function.prototype.call.bind(Function.prototype.call);
 
+  // The steps of Array.prototype.push where node pushes (no method lookup): the index writes,
+  // then the length. An index setter on a prototype sees the writes as in node, and the length
+  // grows as in node when such a setter keeps a value.
+  function push1(array, v) {
+    const n = array.length;
+    array[n] = v;
+    array.length = n + 1;
+    return n + 1;
+  }
+
+  function push2(array, a, b) {
+    const n = array.length;
+    array[n] = a;
+    array[n + 1] = b;
+    array.length = n + 2;
+    return n + 2;
+  }
+
   // ---- lib/internal/util.js ----
 
   const kEnumerableProperty = { __proto__: null };
@@ -128,12 +152,14 @@
 
   // node's NodeError form: an own enumerable `code`, a `constructor` getter that gives the base
   // class, and node's toString. ep9: the class is made at the first throw (no allocation at the
-  // bootstrap), and `new ERR_X(...)` gives an instance of it.
+  // bootstrap), and `new ERR_X(...)` gives an instance of it. The arguments go on with
+  // ReflectConstruct, not a spread (a spread runs the array iterator, which user code can patch;
+  // node's builders do not run it).
   function makeNodeErrorWithCode(Base, key, getMessage) {
     let NodeErrorClass;
     return function NodeErrorOf(...args) {
       if (NodeErrorClass === undefined) NodeErrorClass = makeNodeErrorClass(Base, key, getMessage);
-      return new NodeErrorClass(...args);
+      return ReflectConstruct(NodeErrorClass, args);
     };
   }
 
@@ -258,18 +284,18 @@
     for (let i = 0; i < expected.length; i++) {
       const value = expected[i];
       if (call(ArrayPrototypeIncludes, kTypes, value)) {
-        types[types.length] = call(StringPrototypeToLowerCase, value);
+        push1(types, call(StringPrototypeToLowerCase, value));
       } else if (call(RegExpPrototypeExec, classRegExp, value) !== null) {
-        instances[instances.length] = value;
+        push1(instances, value);
       } else {
-        other[other.length] = value;
+        push1(other, value);
       }
     }
     if (instances.length > 0) {
       const pos = call(ArrayPrototypeIndexOf, types, 'object');
       if (pos !== -1) {
         call(ArrayPrototypeSplice, types, pos, 1);
-        instances[instances.length] = 'Object';
+        push1(instances, 'Object');
       }
     }
     if (types.length > 0) {
@@ -473,9 +499,12 @@
   }
 
   // Buffer#toString() of node (utf8): the WHATWG UTF-8 decoder, one U+FFFD per maximal subpart.
+  // node does this step in C++, so `units` has no prototype: an index setter on Array.prototype
+  // or Object.prototype does not see its writes.
   function utf8Decode(bytes, length) {
     let out = '';
     const units = [];
+    ObjectSetPrototypeOf(units, null);
     let n = 0;
     let needed = 0;
     let seen = 0;
@@ -671,9 +700,7 @@
               // Append (innerSequence[0], innerSequence[1]) to query's list.
               const name = toUSVString(pair[0]);
               const value = toUSVString(pair[1]);
-              const n = list.length;
-              list[n] = name;
-              list[n + 1] = value;
+              push2(list, name, value);
             } else {
               if (((typeof pair !== 'object' && typeof pair !== 'function') ||
                   typeof pair[SymbolIterator] !== 'function')) {
@@ -684,7 +711,7 @@
 
               for (const element of pair) {
                 length++;
-                list[list.length] = toUSVString(element);
+                push1(list, toUSVString(element));
               }
 
               // If innerSequence's size is not 2, then throw a TypeError.
@@ -712,10 +739,7 @@
               if (keyIdx !== undefined) {
                 list[keyIdx] = typedValue;
               } else {
-                const n = list.length;
-                list[n] = typedKey;
-                list[n + 1] = typedValue;
-                call(MapPrototypeSet, visited, typedKey, n + 1);
+                call(MapPrototypeSet, visited, typedKey, push2(list, typedKey, typedValue) - 1);
               }
             }
           }
@@ -743,10 +767,7 @@
 
       name = toUSVString(name);
       value = toUSVString(value);
-      const list = this.#searchParams;
-      const n = list.length;
-      list[n] = name;
-      list[n + 1] = value;
+      push2(this.#searchParams, name, value);
       this.#markUpdated();
     }
 
@@ -831,6 +852,7 @@
       const { length } = list;
       for (let i = 0; i < length; i += 2) {
         if (list[i] === name) {
+          // node v24.22.1 pushes here; node v26 writes by index, as this does.
           values[values.length] = list[i + 1];
         }
       }
@@ -907,9 +929,7 @@
       // Otherwise, append a new name-value pair whose name is `name` and value
       // is `value`, to `list`.
       if (!found) {
-        const n = list.length;
-        list[n] = name;
-        list[n + 1] = value;
+        push2(list, name, value);
       }
 
       this.#markUpdated();
@@ -1112,14 +1132,20 @@
       }
       if (amp !== i) {
         const eq = call(StringPrototypeIndexOf, qs, '=', i);
-        const n = out.length;
+        // node: out.push(name, value); here the steps of push, inline (a hot loop).
+        let name;
+        let value;
         if (eq === -1 || eq > amp) {
-          out[n] = encoded ? decodeFormComponent(qs, i, amp) : call(StringPrototypeSlice, qs, i, amp);
-          out[n + 1] = '';
+          name = encoded ? decodeFormComponent(qs, i, amp) : call(StringPrototypeSlice, qs, i, amp);
+          value = '';
         } else {
-          out[n] = encoded ? decodeFormComponent(qs, i, eq) : call(StringPrototypeSlice, qs, i, eq);
-          out[n + 1] = encoded ? decodeFormComponent(qs, eq + 1, amp) : call(StringPrototypeSlice, qs, eq + 1, amp);
+          name = encoded ? decodeFormComponent(qs, i, eq) : call(StringPrototypeSlice, qs, i, eq);
+          value = encoded ? decodeFormComponent(qs, eq + 1, amp) : call(StringPrototypeSlice, qs, eq + 1, amp);
         }
+        const n = out.length;
+        out[n] = name;
+        out[n + 1] = value;
+        out.length = n + 2;
       }
       i = amp + 1;
     }
