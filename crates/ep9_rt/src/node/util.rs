@@ -20,7 +20,7 @@
 //! | `isAsyncFunction`, `isGeneratorFunction` | the head of the function's source text (`inspect.rs` `function_kind`): exact for every function with a source text (D); a host, bound or proxy function is neither, as in V8 |
 //! | `isExternal`, `isKeyObject`, `isCryptoKey` | false: ep9 makes no External, and has no node:crypto (node without OpenSSL gives false too) |
 //! | `isArgumentsObject` | near form (G): own `length` and `callee` (a data property, or the `%ThrowTypeError%` accessor) and `@@iterator`, none enumerable. A gap: route W6-HOOKS, an arguments-object check |
-//! | `isGeneratorObject` | near form (G): `%GeneratorPrototype%` or `%AsyncGeneratorPrototype%` on the prototype chain. A gap: route W6-HOOKS, a generator-object check |
+//! | `isGeneratorObject` | near form (G): `%GeneratorPrototype%` or `%AsyncGeneratorPrototype%` on the prototype chain; a proxy on the chain gives false (no trap runs). A gap: route W6-HOOKS, a generator-object check |
 //! | `isModuleNamespaceObject` | near form (G): null prototype, not extensible, an own `@@toStringTag` `"Module"` that is not writable, enumerable or configurable. A gap: route W6-HOOKS, a namespace check |
 //!
 //! Nothing here runs at startup: each object is made at its first use.
@@ -439,6 +439,11 @@ fn is_generator_like<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<bo
                 if cx.is_strictly_equal(next, gen_proto) || cx.is_strictly_equal(next, async_proto)
                 {
                     return Ok(true);
+                }
+                // The next step would run a getPrototypeOf trap (user code); node's check runs
+                // none, and an object with a proxy on its chain is no generator object.
+                if cx.is_proxy(next) {
+                    return Ok(false);
                 }
                 p = next;
             }

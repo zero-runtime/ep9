@@ -67,3 +67,8 @@ class MyDate extends Date {}
 class MyPromise extends Promise {}
 console.log(types.isDate(new MyDate()), types.isPromise(MyPromise.resolve()), types.isNativeError(new (class extends TypeError {})()));
 console.log(util.types.isUint8Array(Object.create(Uint8Array.prototype)), types.isTypedArray(new DataView(new ArrayBuffer(1))));
+// A proxy on the prototype chain: the check runs no trap (node runs no user code) and is false.
+let traps = 0;
+const trapProto = new Proxy({}, { getPrototypeOf() { traps++; return null; } });
+console.log(types.isGeneratorObject(Object.create(trapProto)), types.isGeneratorObject(Object.create(Object.create(trapProto))), traps);
+console.log(types.isGeneratorObject(Object.create(new Proxy(gen(), {}))), types.isGeneratorObject(gen()), traps);

@@ -1708,11 +1708,7 @@ impl<'s> Inspector<'_, 's> {
                 self.sort(cx, &mut output, start)?;
             }
         }
-        let len_hint = match kind {
-            Kind::Array(n) | Kind::Typed(n, _) => n,
-            _ => 0,
-        };
-        let res = self.reduce(cx, o, output, &base, &braces, extras, recurse, len_hint)?;
+        let res = self.reduce(cx, o, output, &base, &braces, extras, recurse)?;
         self.spend(utf16_len(&res));
         Ok(res)
     }
@@ -2178,7 +2174,6 @@ impl<'s> Inspector<'_, 's> {
         braces: &(String, String),
         extras: Extras,
         recurse: usize,
-        len_hint: u64,
     ) -> JsResult<String> {
         let base_sp = if base.is_empty() {
             String::new()
@@ -2192,7 +2187,7 @@ impl<'s> Inspector<'_, 's> {
             {
                 let entries = output.len();
                 if extras == Extras::Array && entries > 6 {
-                    output = self.group(cx, o, output, len_hint)?;
+                    output = self.group(cx, o, output)?;
                 }
                 if ((self.current_depth - recurse) as f64) < c && entries == output.len() {
                     let start = output.len()
@@ -2283,11 +2278,12 @@ impl<'s> Inspector<'_, 's> {
         cx: &mut Cx<'s>,
         o: Local<'s, JsObject>,
         output: Vec<String>,
-        len_hint: u64,
     ) -> JsResult<Vec<String>> {
         let mut total = 0usize;
         let mut max_len = 0usize;
-        let more = (len_hint as f64) > self.p.max_array && output.len() as f64 > self.p.max_array;
+        // node: `ctx.maxArrayLength < output.length` keeps the last entry out of the grid (the
+        // "... more items" entry, or with no cut the last extra key, as node does).
+        let more = self.p.max_array < output.len() as f64;
         let out_len = if more { output.len() - 1 } else { output.len() };
         let sep_space = 2usize;
         let data_len: Vec<usize> = output
@@ -2348,17 +2344,20 @@ impl<'s> Inspector<'_, 's> {
             while i < out_len {
                 let max = (i + columns).min(out_len);
                 let mut line = String::new();
+                // node pads `${output[j]}, ` to `maxLineLength[j - i] + output[j].length -
+                // dataLen[j]` units, so the fill is `maxLineLength[j - i] - 2 - dataLen[j]`
+                // spaces, with no unit of `output[j]` itself (bytes, chars, colors) in it.
+                let fill = |col: usize, j: usize| {
+                    let w = max_line.get(col).copied().unwrap_or(0);
+                    w.saturating_sub(sep_space + data_len.get(j).copied().unwrap_or(0))
+                };
                 for j in i..max - 1 {
                     let cell = format!("{}, ", output.get(j).map_or("", String::as_str));
-                    let w = max_line.get(j - i).copied().unwrap_or(0);
-                    let w = w + cell.len() - visible_len(&cell, self.colors);
-                    line.push_str(&pad(&cell, w, pad_start));
+                    line.push_str(&pad(&cell, fill(j - i, j), pad_start));
                 }
                 let last = output.get(max - 1).map_or("", String::as_str);
                 if pad_start {
-                    let w = max_line.get(max - 1 - i).copied().unwrap_or(0) - sep_space;
-                    let w = w + last.len() - visible_len(last, self.colors);
-                    line.push_str(&pad(last, w, true));
+                    line.push_str(&pad(last, fill(max - 1 - i, max - 1), true));
                 } else {
                     line.push_str(last);
                 }
@@ -2374,13 +2373,9 @@ impl<'s> Inspector<'_, 's> {
     }
 }
 
-/// `s` padded with spaces to `width` characters, at the start or the end.
-fn pad(s: &str, width: usize, start: bool) -> String {
-    let n = s.chars().count();
-    if n >= width {
-        return s.to_string();
-    }
-    let fill = " ".repeat(width - n);
+/// `s` with `fill` spaces at the start or the end.
+fn pad(s: &str, fill: usize, start: bool) -> String {
+    let fill = " ".repeat(fill);
     if start {
         format!("{fill}{s}")
     } else {
