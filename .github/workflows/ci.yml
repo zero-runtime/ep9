@@ -1771,8 +1771,8 @@ jobs:
         # - debug: about 75.5 min on windows-x64 (D: the steps above, the cache save), so 151.
         # - jitless: about 75.5 (D: the same tests, and clippy and the debug build from a cold
         #   leg cache), so 151.
-        # - release: about 14 (D: 11.3, set-up, the build parts that the debug steps built
-        #   before, ep9_inspector 0.2 as on linux-arm64), so 28.
+        # - release: about 13 (D: set-up 1.0, cargo test --release 11.3, which built all its 184
+        #   crates itself (M), ep9_inspector 0.2 as on linux-arm64, the cache save), so 28.
         # Was 150 for the one job (a first value). Read the 12 legs again on the first full run.
         include:
           - leg: debug
