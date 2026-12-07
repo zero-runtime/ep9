@@ -54,6 +54,45 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   wait for a timer.
 - An `Atomics.waitAsync` waiter does not keep the loop alive (node's rule; RT call R3).
 
+## URLSearchParams (map M4 W7, piece P4a USP)
+
+- A global from the bootstrap, as node's: a data property (writable, not enumerable,
+  configurable; owner call OC-W6, no lazy accessor). `src/web/lib/url.js` is a port of the
+  URLSearchParams part of node's `lib/internal/url.js` and of the querystring helpers it uses
+  (MIT: `THIRD-PARTY-LICENSE`): node's parser (the fast path with `decodeURIComponent`, and
+  node's byte path when that throws), node's serializer, the stable sort (insertion sort below
+  50 pairs, merge sort from 50), the iterator objects, node's error codes and texts.
+  `src/web/url.rs` runs the file and keeps its record in `K.mods["ep9:url"]`.
+- The file reads the built-ins it calls when it runs (owner policy RT-PRIMORDIALS;
+  `tests/e2e/web/usp_primordials.js`). Where node calls a method on its own values
+  (`indexOf`, `slice`, `replaceAll`, `push`, `callback.call`), a patch of that method changes
+  node's results and not ep9's. The 5 tables of the file are made at their first use, so user
+  code may run before (node makes them when its files load). The steps that make them use no
+  array iterator, no `Array[Symbol.species]` and no write that an index setter on a prototype
+  can see (`tests/e2e/web/usp_primordials_tables.js`).
+- Where node pushes to an array, the file does the steps of push (ToLength of the length, the
+  2**53-1 check, the index writes, then the length), so an index setter on `Array.prototype`
+  sees the same writes as in node, and a copy's list from a user species constructor gets its
+  length converted as in node. `getAll` pushes as node v24.22.1 does (node v26 writes by index
+  there; the e2e reference is v24.22.1). The UTF-8
+  step of the byte path (node: C++) uses an array with no prototype. The error builders pass
+  their arguments with no array iterator, as node's do (`tests/e2e/web/usp_late_patches.js`).
+- No `URL` yet (piece P4b), so no `url.searchParams`. The hooks of node's static blocks (the
+  list and the URL context of an instance) stay inside `lib/url.js`, not in the record: user
+  code can reach `K` (debt KEEP-SYM; `tests/e2e/web/usp_record.js`).
+- Gap (M): `console.log` of a URLSearchParams or of its iterator does not give node's text (no
+  `util.inspect.custom` methods; node:util is another piece).
+- Gap (M, RT-PRIMORDIALS): node's `ERR_INVALID_ARG_TYPE` runs the array iterator over its
+  expected types (a `for...of`), so after a patch of `%ArrayIteratorPrototype%.next` or
+  `Array.prototype[Symbol.iterator]`, `forEach(1)` throws the patch's Error in node v24.22.1;
+  ep9 keeps `ERR_INVALID_ARG_TYPE` (an index loop, no user code).
+- Gap: node's `structuredClone` refuses a URLSearchParams (`DataCloneError`). The record's
+  `isURLSearchParams(v)` is the brand check for that refusal; ep9 has no `structuredClone` at
+  this base (piece P1 CLONE adds it).
+- Startup: the bootstrap compiles the file (about 44 KB): `ep9rt -e 0` 2.5 ms -> 4.5 ms, the
+  median of 300 runs (M, release, Mac). Its 5 tables and the error classes are made at their
+  first use.
+
 ## Stage 2 rules
 
 - A file runs in node's format (rule R4): `.mjs` an ES module, `.cjs` CommonJS, `.js` by the

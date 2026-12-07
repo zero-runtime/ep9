@@ -1,5 +1,7 @@
 //! The web globals of map M4 W7 that `ep9_rt` makes at the bootstrap. Piece P1 ENC:
 //! `TextEncoder` and `TextDecoder` (UTF-8, UTF-16LE, UTF-16BE; the full WHATWG label table).
+//! Piece P4a USP: `URLSearchParams` (`url.rs`: lib/url.js, a port of the URLSearchParams part of
+//! node's lib/internal/url.js, MIT; the record `K.mods["ep9:url"]`; a data property as node's).
 //!
 //! ```text
 //!  bootstrap (globals.rs) ─► install ─► encoding::make: lib/encoding.js (a port of node's
@@ -24,6 +26,7 @@
 
 mod codec;
 mod encoding;
+mod url;
 
 use ep9_vm::{Cx, JsObject, JsResult, Local, PropertyDescriptor};
 
@@ -44,5 +47,5 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
         let g = cx.global();
         cx.define_property_or_throw(g, name, PropertyDescriptor::data(v, true, false, true))?;
     }
-    Ok(())
+    url::install(cx, k)
 }
