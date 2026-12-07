@@ -114,3 +114,13 @@ code RangeError getter only utf-8 number TypeError ERR_INVALID_ARG_TYPE own true
 code RangeError getter only utf-16le number TypeError ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
 code RangeError getter only utf-8 stream number TypeError ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) false
 code RangeError getter only label RangeError ERR_ENCODING_NOT_SUPPORTED own true | The "nope" encoding is not supported false
+global fatal utf-8 TypeError true RangeError false fake false ERR_ENCODING_INVALID_ENCODED_DATA own true | The encoded data was not valid for encoding utf-8 true
+global fatal utf-16le TypeError true RangeError false fake false ERR_ENCODING_INVALID_ENCODED_DATA own true | The encoded data was not valid for encoding utf-16le true
+global utf-8 number TypeError true RangeError false fake false ERR_INVALID_ARG_TYPE own true | The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. true
+global utf-16le number TypeError true RangeError false fake false ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. true
+global utf-8 stream number TypeError true RangeError false fake false ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) true
+global label TypeError false RangeError true fake false ERR_ENCODING_NOT_SUPPORTED own true | The "nope" encoding is not supported true
+iterator Symbol.iterator label RangeError ERR_ENCODING_NOT_SUPPORTED | The "nope" encoding is not supported 0
+iterator Symbol.iterator this TypeError ERR_INVALID_THIS | Value of "this" must be of type TextDecoder 0
+iterator next label RangeError ERR_ENCODING_NOT_SUPPORTED | The "nope" encoding is not supported 0
+iterator next this TypeError ERR_INVALID_THIS | Value of "this" must be of type TextDecoder 0

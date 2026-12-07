@@ -4,7 +4,8 @@
 // error (node's TypeError ERR_ENCODING_INVALID_ENCODED_DATA). The legacy encodings that node
 // decodes (single-byte, CJK) are map M4 W7 piece P1b, so no test reads them. Also: option
 // getters with 2 values, the constructor text of an error, a `code` setter that decodes again,
-// a `code` that a set cannot change.
+// a `code` that a set cannot change, a replaced global TypeError or RangeError, a replaced array
+// iterator.
 // Control characters of a label show as \uXXXX (the .out file stays text).
 const esc = (s) => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 const show = (what, f) => {
@@ -182,5 +183,69 @@ for (const [Base, what, desc] of [
       else Object.defineProperty(Base.prototype, 'code', old);
     }
     print('code', Base.name, what, name, line, Object.hasOwn(Base.prototype, 'code'));
+  }
+}
+// globalThis.TypeError and RangeError replaced while each call runs: node's C++ binding errors
+// use the realm's own TypeError (v8 Exception::TypeError) and NodeError its own classes, so no
+// error is of the replaced class. Each row puts the globals back.
+{
+  const OrigTypeError = TypeError;
+  const OrigRangeError = RangeError;
+  const Fake = function Fake(m) { this.fake = m; };
+  const calls = [
+    ['fatal utf-8', () => new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([0xff]))],
+    ['fatal utf-16le', () => new TextDecoder('utf-16le', { fatal: true }).decode(new Uint8Array([0x00, 0xdc]))],
+    ['utf-8 number', () => new TextDecoder().decode(1)],
+    ['utf-16le number', () => new TextDecoder('utf-16le').decode(1)],
+    ['utf-8 stream number', () => new TextDecoder().decode(1, { stream: true })],
+    ['label', () => new TextDecoder('nope')],
+  ];
+  for (let i = 0; i < calls.length; i++) {
+    globalThis.TypeError = Fake;
+    globalThis.RangeError = Fake;
+    let line;
+    try {
+      calls[i][1]();
+      line = 'no error';
+    } catch (e) {
+      line = `TypeError ${e instanceof OrigTypeError} RangeError ${e instanceof OrigRangeError} fake ${e instanceof Fake} ${e.code} own ${Object.hasOwn(e, 'code')} | ${e.message}`;
+    } finally {
+      globalThis.TypeError = OrigTypeError;
+      globalThis.RangeError = OrigRangeError;
+    }
+    print('global', calls[i][0], line, globalThis.TypeError === OrigTypeError && globalThis.RangeError === OrigRangeError);
+  }
+}
+// Array.prototype[Symbol.iterator] or the array iterator's next replaced while a NodeError is
+// made: node gives the arguments to its message with ReflectApply (no array iterator), so the
+// text stays. Each row puts the prototype back.
+{
+  const arrayIterator = Array.prototype[Symbol.iterator];
+  const iteratorProto = Object.getPrototypeOf([][Symbol.iterator]());
+  const next = iteratorProto.next;
+  let count = 0;
+  const fakeNext = function () { count++; return { value: `N${count}`, done: count > 3 }; };
+  const fakeIterator = function () { return { next: fakeNext }; };
+  const calls = [
+    ['label', () => new TextDecoder('nope')],
+    ['this', () => TextDecoder.prototype.decode.call({})],
+  ];
+  for (let m = 0; m < 2; m++) {
+    for (let i = 0; i < calls.length; i++) {
+      count = 0;
+      if (m === 0) Array.prototype[Symbol.iterator] = fakeIterator;
+      else iteratorProto.next = fakeNext;
+      let line;
+      try {
+        calls[i][1]();
+        line = 'no error';
+      } catch (e) {
+        line = `${e.name} ${e.code} | ${e.message}`;
+      } finally {
+        Array.prototype[Symbol.iterator] = arrayIterator;
+        iteratorProto.next = next;
+      }
+      print('iterator', m === 0 ? 'Symbol.iterator' : 'next', calls[i][0], line, count);
+    }
   }
 }

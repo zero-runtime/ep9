@@ -20,8 +20,8 @@
 // - The state of a stream (node: kChunk, kBOMSeen, the ICU handle) is one number, kState, that
 //   n.decode reads and gives back with the text (or with the fatal status) of the same call.
 // - The errors that node's C++ binding throws (a bad input on the utf-8 path with no pending
-//   bytes, a bad input of utf-16, the fatal error) are plain errors with a `code` that is set
-//   with no throw (not defined), as node's.
+//   bytes, a bad input of utf-16, the fatal error) are plain errors of the realm's own TypeError
+//   (taken when this file runs) with a `code` that is set with no throw (not defined), as node's.
 // - The custom inspect functions give node's text for the default options (ep9_rt has no
 //   util.inspect yet, and console.log in node/inspect.rs does not call util.inspect.custom).
 // - Captured intrinsics in place of primordials; no internal modules.
@@ -47,6 +47,9 @@
   const ArrayIsArray = Array.isArray;
   const ReflectApply = Reflect.apply;
   const ReflectSet = Reflect.set;
+  // node's C++ errors use the realm's own TypeError (v8 Exception::TypeError), not
+  // globalThis.TypeError.
+  const TypeErrorCtor = TypeError;
   const JSONStringify = JSON.stringify;
   const StringCtor = String;
   const BooleanCtor = Boolean;
@@ -91,9 +94,10 @@
 
   // node's NodeError: an error of the base class with an own `code` and node's toString. node's
   // `code = key` is a class field: a define (a `code` setter of the prototype does not run).
+  // node gives the arguments to the message with ReflectApply: no array iterator runs.
   function makeNodeErrorWithCode(Base, key, getMessage) {
     return function NodeError(...args) {
-      const error = new Base(getMessage(...args));
+      const error = new Base(ReflectApply(getMessage, undefined, args));
       ObjectDefineProperties(error, {
         toString: {
           __proto__: null,
@@ -116,9 +120,10 @@
     };
   }
 
-  // An error of node's C++ bindings (THROW_ERR_*): a plain error; `code` is set with no throw,
-  // as node's `Object::Set` does (a `code` setter of the prototype runs; a read-only or
-  // getter-only `code` of the prototype stays, and this error is still the one thrown).
+  // An error of node's C++ bindings (THROW_ERR_*): a plain error of Base (a captured class);
+  // `code` is set with no throw, as node's `Object::Set` does (a `code` setter of the prototype
+  // runs; a read-only or getter-only `code` of the prototype stays, and this error is still the
+  // one thrown).
   function bindingError(Base, code, message) {
     const error = new Base(message);
     ReflectSet(error, 'code', code);
@@ -422,13 +427,13 @@
         // object is made: a `code` setter may run JS that decodes again.
         this[kState] = result.state;
         if (result.text !== null) return result.text;
-        throw bindingError(TypeError, 'ERR_ENCODING_INVALID_ENCODED_DATA',
+        throw bindingError(TypeErrorCtor, 'ERR_ENCODING_INVALID_ENCODED_DATA',
           `The encoded data was not valid for encoding ${ENCODING_NAMES[id]}`);
       }
 
       // input is not a BufferSource: node's error of its path.
       if (id !== 0) {
-        throw bindingError(TypeError, 'ERR_INVALID_ARG_TYPE',
+        throw bindingError(TypeErrorCtor, 'ERR_INVALID_ARG_TYPE',
           'The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView.');
       }
       // utf-8 with no pending bytes and no stream: node's binding sees the input (and the
@@ -436,7 +441,7 @@
       const pending = (state >>> 24) & 3;
       if (!stream && pending === 0) {
         this[kState] = 0;
-        throw bindingError(TypeError, 'ERR_INVALID_ARG_TYPE',
+        throw bindingError(TypeErrorCtor, 'ERR_INVALID_ARG_TYPE',
           'The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView.');
       }
       // node: a call with no stream clears "BOM seen" (bit 26 of codec::State::pack) before
