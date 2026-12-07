@@ -376,3 +376,6 @@ mod nl1;
 
 // LIST-FIT of the car 3 read head (`interp/slow/call.rs` `list_fit_arm`): at the file end.
 mod list_fit;
+
+// ERR-STACK-LINES (`LoadedUnit::line_column` keeps the unit's line table): at the file end.
+mod err_stack_lines;

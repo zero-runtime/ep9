@@ -135,57 +135,164 @@ pub struct LineColumn {
     pub column: u32,
 }
 
-/// Byte offsets of each line start of a source text. Build it lazily, once per source.
+/// A source text with its [`LineTable`]. Build it lazily, once per source.
 #[derive(Clone, Debug)]
 pub struct SourceLines<'s> {
     source: &'s str,
-    starts: Vec<usize>,
+    table: LineTable,
 }
 
 impl<'s> SourceLines<'s> {
     /// Scans `source` for line terminators.
     pub fn new(source: &'s str) -> Self {
-        let mut starts = vec![0];
-        let bytes = source.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'\n' => starts.push(i + 1),
-                // CRLF is one terminator: the LF arm records the line start.
-                b'\r' if bytes.get(i + 1) != Some(&b'\n') => starts.push(i + 1),
-                // U+2028 and U+2029 are E2 80 A8 and E2 80 A9 in UTF-8.
-                0xE2 if bytes.get(i + 1) == Some(&0x80)
-                    && matches!(bytes.get(i + 2), Some(0xA8 | 0xA9)) =>
-                {
-                    i += 2;
-                    starts.push(i + 1);
-                }
-                _ => {}
-            }
-            i += 1;
+        Self {
+            source,
+            table: LineTable::new(source),
         }
-        Self { source, starts }
     }
 
     /// Line and UTF-16 column of byte `offset`. An offset past the end, or inside a UTF-8
     /// sequence, moves back to the previous character boundary.
     pub fn line_column(&self, offset: u32) -> LineColumn {
-        let mut offset = (offset as usize).min(self.source.len());
-        while !self.source.is_char_boundary(offset) {
+        self.table.line_column(self.source, offset)
+    }
+}
+
+/// The size in bytes of one column step of a [`LineTable`].
+const COLUMN_BLOCK: usize = 256;
+
+/// The line starts and UTF-16 column steps of one source text. It does not borrow the text, so
+/// the owner of the text can keep both (`ep9_vm` keeps one per loaded unit and builds it at the
+/// unit's first stack text). [`SourceLines`] is this table with its text.
+///
+/// ```text
+/// starts  [0, s1, s2, ...]          byte offset of each line start: after LF, CR, CRLF,
+///                                   U+2028 and U+2029
+/// blocks  [0, u(256), u(512), ...]  u(n) = UTF-16 units of the bytes 0..n, one entry per
+///                                   COLUMN_BLOCK bytes; empty when the text is all ASCII
+/// line_column(offset)
+///   line   = the number of line starts <= offset              (binary search)
+///   column = units(line start..offset) + 1, where units(a..b) is
+///            b - a                                  all ASCII (no blocks)
+///            a count of the bytes a..b              b - a <= COLUMN_BLOCK
+///            u(b) - u(a), each from its block step  otherwise: at most 2 * COLUMN_BLOCK
+///            and a count of < COLUMN_BLOCK bytes    bytes, whatever the line length
+/// ```
+///
+/// A byte count gives UTF-16 units without decoding: each byte that is not a continuation
+/// byte (`10xxxxxx`) starts a character of 1 unit, and a 4-byte lead (`11110xxx`) adds 1 more
+/// (a surrogate pair). The sum is per byte, so a block edge inside a character is fine: the
+/// sum between 2 character boundaries is still exact.
+///
+/// Size: the struct (40 bytes on a 64-bit target), 4 bytes per line, and 4 bytes per
+/// `COLUMN_BLOCK` (256) bytes of text when the text has a byte that is not ASCII. Lines that
+/// start past byte `u32::MAX` are not kept: a `u32` offset never reaches them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineTable {
+    /// Byte offset of each line start; `starts[0] == 0`.
+    starts: Box<[u32]>,
+    /// `blocks[k]` = UTF-16 units of the bytes `0..k * COLUMN_BLOCK`, for `k` in
+    /// `0..=min(len, u32::MAX) / COLUMN_BLOCK`. Empty for an all-ASCII text.
+    blocks: Box<[u32]>,
+    /// Length of the text in bytes (a debug check that the caller passes the same text).
+    len: usize,
+}
+
+impl LineTable {
+    /// Scans `source` once: its line terminators, then (for a text that is not all ASCII) the
+    /// UTF-16 units of each `COLUMN_BLOCK` bytes.
+    pub fn new(source: &str) -> Self {
+        let bytes = source.as_bytes();
+        let mut starts = vec![0u32];
+        // A line start past u32::MAX is dropped: no u32 offset reaches it.
+        let mut push = |start: usize| {
+            if let Ok(s) = u32::try_from(start) {
+                starts.push(s);
+            }
+        };
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\n' => push(i + 1),
+                // CRLF is one terminator: the LF arm records the line start.
+                b'\r' if bytes.get(i + 1) != Some(&b'\n') => push(i + 1),
+                // U+2028 and U+2029 are E2 80 A8 and E2 80 A9 in UTF-8.
+                0xE2 if bytes.get(i + 1) == Some(&0x80)
+                    && matches!(bytes.get(i + 2), Some(0xA8 | 0xA9)) =>
+                {
+                    i += 2;
+                    push(i + 1);
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        let blocks = if bytes.is_ascii() {
+            Box::default()
+        } else {
+            let end = bytes.len().min(u32::MAX as usize);
+            let mut blocks = Vec::with_capacity(end / COLUMN_BLOCK + 1);
+            let mut units = 0u32;
+            blocks.push(units);
+            for block in bytes[..end].as_chunks::<COLUMN_BLOCK>().0 {
+                // At most u32::MAX: a text has no more UTF-16 units than UTF-8 bytes.
+                units += utf16_units(block) as u32;
+                blocks.push(units);
+            }
+            blocks.into_boxed_slice()
+        };
+        Self {
+            starts: starts.into_boxed_slice(),
+            blocks,
+            len: bytes.len(),
+        }
+    }
+
+    /// Line and UTF-16 column of byte `offset` of `source`, the text this table was built
+    /// from. An offset past the end, or inside a UTF-8 sequence, moves back to the previous
+    /// character boundary.
+    pub fn line_column(&self, source: &str, offset: u32) -> LineColumn {
+        debug_assert_eq!(source.len(), self.len, "not the text of this line table");
+        let mut offset = (offset as usize).min(source.len());
+        while !source.is_char_boundary(offset) {
             offset -= 1;
         }
         // starts[0] == 0, so the partition point is at least 1.
-        let line = self.starts.partition_point(|&s| s <= offset);
-        let line_start = self.starts[line - 1];
-        let units: usize = self.source[line_start..offset]
-            .chars()
-            .map(char::len_utf16)
-            .sum();
+        let line = self.starts.partition_point(|&s| s as usize <= offset);
+        let line_start = self.starts[line - 1] as usize;
+        let units = self.units(source.as_bytes(), line_start, offset);
         LineColumn {
             line: u32::try_from(line).unwrap_or(u32::MAX),
             column: u32::try_from(units + 1).unwrap_or(u32::MAX),
         }
     }
+
+    /// UTF-16 units of the bytes `a..b` (`a <= b`, both character boundaries).
+    fn units(&self, bytes: &[u8], a: usize, b: usize) -> usize {
+        if self.blocks.is_empty() {
+            // All ASCII: one unit per byte.
+            b - a
+        } else if b - a <= COLUMN_BLOCK {
+            utf16_units(&bytes[a..b])
+        } else {
+            self.units_before(bytes, b) - self.units_before(bytes, a)
+        }
+    }
+
+    /// UTF-16 units of the bytes `0..x`, from the block step at or below `x`.
+    fn units_before(&self, bytes: &[u8], x: usize) -> usize {
+        let k = x / COLUMN_BLOCK;
+        self.blocks[k] as usize + utf16_units(&bytes[k * COLUMN_BLOCK..x])
+    }
+}
+
+/// The per-byte UTF-16 count of [`LineTable`]: 1 for each byte that is not a continuation
+/// byte, 1 more for each 4-byte lead.
+fn utf16_units(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .map(|&b| usize::from(b & 0xC0 != 0x80) + usize::from(b >= 0xF0))
+        .sum()
 }
 
 #[cfg(test)]
@@ -296,5 +403,316 @@ mod tests {
         let lines = SourceLines::new("\u{1F600}a");
         assert_eq!(lines.line_column(2).column, 1);
         assert_eq!(lines.line_column(99).column, 4);
+    }
+
+    // ERR-STACK-LINES: the line table against the scan-per-call form it replaces.
+
+    /// The `SourceLines` of b4224644, as it was: a scan of the whole text per call, then a
+    /// `chars()` walk from the line start. Every table answer must equal it.
+    fn reference(src: &str, offset: u32) -> (u32, u32) {
+        let mut starts = vec![0];
+        let bytes = src.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\n' => starts.push(i + 1),
+                b'\r' if bytes.get(i + 1) != Some(&b'\n') => starts.push(i + 1),
+                0xE2 if bytes.get(i + 1) == Some(&0x80)
+                    && matches!(bytes.get(i + 2), Some(0xA8 | 0xA9)) =>
+                {
+                    i += 2;
+                    starts.push(i + 1);
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        let mut offset = (offset as usize).min(src.len());
+        while !src.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let line = starts.partition_point(|&s| s <= offset);
+        let line_start = starts[line - 1];
+        let units: usize = src[line_start..offset].chars().map(char::len_utf16).sum();
+        (
+            u32::try_from(line).unwrap_or(u32::MAX),
+            u32::try_from(units + 1).unwrap_or(u32::MAX),
+        )
+    }
+
+    fn lc(t: &LineTable, src: &str, offset: u32) -> (u32, u32) {
+        let p = t.line_column(src, offset);
+        (p.line, p.column)
+    }
+
+    /// Every offset of `src` (and a few past its end): the table, `SourceLines` and the
+    /// reference agree.
+    fn check_every_offset(src: &str) {
+        let t = LineTable::new(src);
+        let lines = SourceLines::new(src);
+        for o in 0..=u32::try_from(src.len()).unwrap() + 3 {
+            let want = reference(src, o);
+            assert_eq!(lc(&t, src, o), want, "offset {o} of {src:?}");
+            let p = lines.line_column(o);
+            assert_eq!((p.line, p.column), want, "SourceLines, offset {o}");
+        }
+        assert_eq!(lc(&t, src, u32::MAX), reference(src, u32::MAX));
+    }
+
+    /// A text of `n` characters from `pool`, by a xorshift seed.
+    fn mix(pool: &[char], n: usize, mut seed: u64) -> String {
+        let mut s = String::new();
+        for _ in 0..n {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            s.push(pool[(seed % pool.len() as u64) as usize]);
+        }
+        s
+    }
+
+    #[test]
+    fn line_table_first_and_last_line() {
+        let src = "first\nmiddle\nlast";
+        let t = LineTable::new(src);
+        assert_eq!(lc(&t, src, 0), (1, 1));
+        assert_eq!(lc(&t, src, 4), (1, 5));
+        let last = src.find("last").unwrap() as u32;
+        assert_eq!(lc(&t, src, last), (3, 1));
+        assert_eq!(lc(&t, src, last + 3), (3, 4));
+        // The end of the text and past it: the last line, after its last character.
+        assert_eq!(lc(&t, src, src.len() as u32), (3, 5));
+        assert_eq!(lc(&t, src, u32::MAX), (3, 5));
+        // A text that ends with a terminator has an empty last line.
+        let src = "a\nb\n";
+        let t = LineTable::new(src);
+        assert_eq!(lc(&t, src, 4), (3, 1));
+        // The empty text has one line.
+        let t = LineTable::new("");
+        assert_eq!(lc(&t, "", 0), (1, 1));
+        assert_eq!(lc(&t, "", 7), (1, 1));
+        check_every_offset("first\nmiddle\nlast");
+        check_every_offset("a\nb\n");
+        check_every_offset("");
+    }
+
+    #[test]
+    fn line_table_crlf_cr_ls_ps() {
+        let src = "a\r\nb\rc\u{2028}d\u{2029}e";
+        let t = LineTable::new(src);
+        let at = |c: char| src.find(c).unwrap() as u32;
+        assert_eq!(lc(&t, src, at('b')), (2, 1));
+        assert_eq!(lc(&t, src, at('c')), (3, 1));
+        assert_eq!(lc(&t, src, at('d')), (4, 1));
+        assert_eq!(lc(&t, src, at('e')), (5, 1));
+        assert_eq!(t.starts.len(), 5, "CRLF is one terminator");
+        // U+2028 and U+2029 are 3 bytes and 1 unit each; neither is in an ASCII text.
+        assert!(!t.blocks.is_empty());
+        check_every_offset(src);
+        check_every_offset("\r\n\r\n\n\r\r\u{2028}\u{2029}\r");
+        // E2 80 xx that is not LS or PS ends no line (U+2027, U+202A).
+        let src = "a\u{2027}b\u{202A}c";
+        assert_eq!(LineTable::new(src).starts.len(), 1);
+        check_every_offset(src);
+    }
+
+    #[test]
+    fn line_table_offset_at_a_line_break() {
+        // The terminator belongs to the line it ends; the next line starts after it.
+        let src = "ab\r\ncd\ref\u{2028}gh\nij";
+        let t = LineTable::new(src);
+        let cr = src.find('\r').unwrap() as u32;
+        assert_eq!(lc(&t, src, cr), (1, 3));
+        assert_eq!(lc(&t, src, cr + 1), (1, 4), "the LF of CRLF");
+        assert_eq!(lc(&t, src, cr + 2), (2, 1));
+        let ls = src.find('\u{2028}').unwrap() as u32;
+        assert_eq!(lc(&t, src, ls), (3, 3));
+        // Inside U+2028: back to its first byte, still line 3.
+        assert_eq!(lc(&t, src, ls + 1), (3, 3));
+        assert_eq!(lc(&t, src, ls + 2), (3, 3));
+        assert_eq!(lc(&t, src, ls + 3), (4, 1));
+        let lf = src.rfind('\n').unwrap() as u32;
+        assert_eq!(lc(&t, src, lf), (4, 3));
+        assert_eq!(lc(&t, src, lf + 1), (5, 1));
+        check_every_offset(src);
+    }
+
+    #[test]
+    fn line_table_non_bmp() {
+        // U+00E9: 2 bytes, 1 unit; U+4E2D: 3 bytes, 1 unit; U+1F600: 4 bytes, 2 units.
+        let src = "x\n\u{e9}\u{4E2D}\u{1F600}z\u{1F600}";
+        let t = LineTable::new(src);
+        let z = src.find('z').unwrap() as u32;
+        assert_eq!(lc(&t, src, z), (2, 5));
+        // Inside U+1F600: back to its start, after 2 units.
+        let smile = src.find('\u{1F600}').unwrap() as u32;
+        for o in smile..smile + 4 {
+            assert_eq!(lc(&t, src, o), (2, 3), "offset {o}");
+        }
+        assert_eq!(lc(&t, src, src.len() as u32), (2, 8));
+        check_every_offset(src);
+    }
+
+    /// The shape of the validatorjs realm (route ERR-STACK-LINES): 88 short lines, then line
+    /// 89 of 344,395 characters with a throw site at character 73,377, then more lines.
+    #[test]
+    fn line_table_line_of_344_395_chars() {
+        const LONG: usize = 344_395;
+        const SITE: usize = 73_377;
+        let head: String = (0..88).map(|i| format!("// line {i}\n")).collect();
+        let mut long = "x".repeat(LONG);
+        long.replace_range(SITE..SITE + 10, "JSON.parse");
+        let src = format!("{head}{long}\nvar tail;\n");
+        let t = LineTable::new(&src);
+        assert!(t.blocks.is_empty(), "an ASCII text keeps no column steps");
+        assert_eq!(t.starts.len(), 91);
+        let line89 = head.len();
+        assert_eq!(lc(&t, &src, line89 as u32), (89, 1));
+        assert_eq!(lc(&t, &src, (line89 + SITE) as u32), (89, SITE as u32 + 1));
+        assert_eq!(lc(&t, &src, (line89 + LONG) as u32), (89, LONG as u32 + 1));
+        assert_eq!(lc(&t, &src, (line89 + LONG + 1) as u32), (90, 1));
+        for o in [0, 5, line89 - 1, line89 + 1, line89 + LONG - 1, src.len()] {
+            let o = o as u32;
+            assert_eq!(lc(&t, &src, o), reference(&src, o), "offset {o}");
+        }
+        // The same line with characters of 2, 3 and 4 bytes all along it: the column steps
+        // count them; every 97th offset and the ends against a running count.
+        let pool = ['a', 'b', '\u{e9}', '\u{4E2D}', '\u{1F600}', ' '];
+        let long = mix(&pool, LONG, 0x2545_F491_4F6C_DD1D);
+        let src = format!("{head}{long}\nvar tail;\n");
+        let t = LineTable::new(&src);
+        assert_eq!(t.blocks.len(), src.len() / COLUMN_BLOCK + 1);
+        let mut units = 0u32;
+        for (k, (i, c)) in long.char_indices().enumerate() {
+            if k % 97 == 0 || !(600..=LONG - 600).contains(&k) {
+                let o = (line89 + i) as u32;
+                assert_eq!(lc(&t, &src, o), (89, units + 1), "char {k}");
+                // A byte inside the character moves back to its start.
+                if c.len_utf8() > 1 {
+                    assert_eq!(lc(&t, &src, o + 1), (89, units + 1), "char {k} + 1");
+                }
+            }
+            units += c.len_utf16() as u32;
+        }
+        assert_eq!(lc(&t, &src, (line89 + long.len()) as u32), (89, units + 1));
+        assert_eq!(lc(&t, &src, (line89 + long.len() + 1) as u32), (90, 1));
+    }
+
+    /// One test per way `units` can take: all ASCII (byte delta), not all ASCII and near the
+    /// line start (a count of the bytes), not all ASCII and far from it (2 block steps).
+    #[test]
+    fn line_table_column_paths() {
+        // All ASCII: no column steps.
+        let src = "abc\ndef";
+        assert!(LineTable::new(src).blocks.is_empty());
+        check_every_offset(src);
+        // One byte that is not ASCII makes column steps for the whole text; its other lines
+        // still count right.
+        let src = format!("{}\n\u{e9}", "a".repeat(3 * COLUMN_BLOCK));
+        let t = LineTable::new(&src);
+        assert!(!t.blocks.is_empty());
+        let far = (2 * COLUMN_BLOCK + 5) as u32;
+        assert_eq!(lc(&t, &src, far), (1, far + 1));
+        check_every_offset(&src);
+        // Near and far from the line start, at the edge: COLUMN_BLOCK bytes from it counts
+        // the bytes, one more takes the block steps.
+        let line = format!("\u{e9}{}", "b".repeat(2 * COLUMN_BLOCK));
+        let src = format!("ab\n{line}");
+        let t = LineTable::new(&src);
+        let start = 3;
+        for d in [
+            COLUMN_BLOCK - 1,
+            COLUMN_BLOCK,
+            COLUMN_BLOCK + 1,
+            2 * COLUMN_BLOCK,
+        ] {
+            let o = (start + d) as u32;
+            // The first character is 2 bytes and 1 unit.
+            assert_eq!(lc(&t, &src, o), (2, d as u32), "distance {d}");
+        }
+        check_every_offset(&src);
+        // Block edges inside characters: a 4-byte character over byte 256, a 3-byte one over
+        // byte 512, a 2-byte one over byte 768.
+        let mut src = "c".repeat(COLUMN_BLOCK - 2);
+        src.push('\u{1F600}');
+        src.push_str(&"d".repeat(COLUMN_BLOCK - 3));
+        src.push('\u{4E2D}');
+        src.push_str(&"e".repeat(COLUMN_BLOCK - 3));
+        src.push('\u{e9}');
+        src.push_str(&"f".repeat(COLUMN_BLOCK));
+        assert!(!src.is_char_boundary(COLUMN_BLOCK));
+        assert!(!src.is_char_boundary(2 * COLUMN_BLOCK));
+        assert!(!src.is_char_boundary(3 * COLUMN_BLOCK));
+        check_every_offset(&src);
+        // A line that starts past a block edge, inside a block, far from its end.
+        let src = format!(
+            "{}\n{}\u{1F600}{}",
+            "g".repeat(300),
+            "h".repeat(700),
+            "i".repeat(600)
+        );
+        check_every_offset(&src);
+    }
+
+    #[test]
+    fn line_table_agrees_with_the_reference_on_mixed_texts() {
+        // Every terminator and 1-4 byte characters: many short lines.
+        let pool = [
+            'a',
+            '\n',
+            '\r',
+            '\u{e9}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{4E2D}',
+            '\u{1F600}',
+            ' ',
+        ];
+        for seed in 1..=8u64 {
+            check_every_offset(&mix(&pool, 700, seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+        }
+        // Few terminators: lines of many blocks.
+        let pool = [
+            'a',
+            'b',
+            'c',
+            'd',
+            '\u{e9}',
+            '\u{4E2D}',
+            '\u{1F600}',
+            '\u{FEFF}',
+            'e',
+            'f',
+            'g',
+        ];
+        for seed in 1..=4u64 {
+            let mut s = mix(&pool, 1_500, seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+            // Byte indexes moved down to a character start.
+            let at = |s: &str, mut i: usize| {
+                while !s.is_char_boundary(i) {
+                    i -= 1;
+                }
+                i
+            };
+            s.insert(at(&s, 2_900), '\n');
+            s.insert_str(at(&s, 700), "\r\n");
+            check_every_offset(&s);
+        }
+    }
+
+    #[test]
+    fn line_table_size() {
+        // 4 bytes per line start; 4 bytes per COLUMN_BLOCK bytes of a text that is not all
+        // ASCII, none for an ASCII one.
+        let ascii = "line\n".repeat(1_000);
+        let t = LineTable::new(&ascii);
+        assert_eq!((t.starts.len(), t.blocks.len()), (1_001, 0));
+        let wide = format!("{ascii}\u{e9}");
+        let t = LineTable::new(&wide);
+        assert_eq!(t.starts.len(), 1_001);
+        assert_eq!(t.blocks.len(), wide.len() / COLUMN_BLOCK + 1);
+        // 2 boxed slices and a length: 40 bytes on a 64-bit target.
+        let word = core::mem::size_of::<usize>();
+        assert_eq!(core::mem::size_of::<LineTable>(), 5 * word);
     }
 }
