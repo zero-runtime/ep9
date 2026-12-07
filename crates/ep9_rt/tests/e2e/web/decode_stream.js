@@ -35,6 +35,11 @@ run('utf-16le', {}, [[[0x61], true], [[], false]]);
 run('utf-16be', {}, [[[0xfe, 0xff, 0x00], true], [[0x61, 0xd8], true], [[0x3d, 0xde, 0x00], true], [[], undefined]]);
 run('utf-16be', { ignoreBOM: true }, [[[0xfe], true], [[0xff, 0x00, 0x61], undefined]]);
 run('utf-16le', { fatal: true }, [[[0x3d, 0xd8], true], [[0x00, 0xde], true], [[0x61], true], [[0x00], undefined]]);
+// "BOM seen" stays after a fatal error in a stream (node's rule; the standard starts a new
+// decoder there, so it would drop the second BOM).
+run('utf-8', { fatal: true }, [[[0xef, 0xbb, 0xbf, 0x41], true], [[0xff], true], [[0xef, 0xbb, 0xbf, 0x42], true], [[], undefined]]);
+run('utf-16le', { fatal: true }, [[[0xff, 0xfe, 0x41, 0x00], true], [[0x00, 0xdc], true], [[0xff, 0xfe, 0x42, 0x00], true], [[], undefined]]);
+run('utf-16be', { fatal: true }, [[[0xfe, 0xff, 0x00, 0x41], true], [[0xdc, 0x00], true], [[0xfe, 0xff, 0x00, 0x42], true], [[], undefined]]);
 // Every split point of a text in 1, 2 and 3 byte pieces gives the text.
 const text = 'a\u00e9\u4e2d\u{1f600}\ufeffz\u{10ffff}';
 const te = new TextEncoder();

@@ -23,6 +23,8 @@ into('\ud800x', 4);
 into('\udc00\ud800', 6);
 into('\u{1f600}\ud83d', 6);
 into('\u{1f600}\ud83d', 7);
+// 8 zero bytes (one word) and 1 more over the old bytes.
+into('\0'.repeat(9), 10);
 const buf = new Uint8Array(10);
 const r = te.encodeInto('h\u00e9llo', buf.subarray(3, 8));
 print('subarray', JSON.stringify(r), buf.join(' '));

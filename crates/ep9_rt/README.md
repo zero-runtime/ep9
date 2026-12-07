@@ -85,9 +85,10 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   `ERR_ENCODING_NOT_SUPPORTED` with the encoding's name; node 24 decodes the single-byte ones
   (`iso-8859-2`, `windows-1252`, ...) and, with ICU, the CJK ones (gap M, node v24.22.1; map
   M4 W7 piece P1b). A fatal error is node's `TypeError` `ERR_ENCODING_INVALID_ENCODED_DATA`.
-- Gap (M, node v24.22.1): node decodes UTF-16 with ICU, and in a `fatal` stream after an
-  error its next calls do not follow the standard (they can keep bytes of the failed call).
-  ep9 follows the standard: the stream starts again after the error.
+- After a fatal error in a stream (M, node v24.22.1 and v26.14.0): the standard starts a new
+  decoder, so "BOM seen" is false again. ep9 drops the bytes of the failed call as the
+  standard does, and keeps "BOM seen" as node does (UTF-8 and UTF-16). Gap: node decodes
+  UTF-16 with ICU, and its next calls can keep bytes of the failed call; ep9 does not.
 - Gap (M): `console.log` of an encoder or decoder shows its own symbol keys; node calls the
   `util.inspect.custom` method (`node/inspect.rs` does not yet). The method is there and gives
   node's text.

@@ -14,6 +14,7 @@
 "\udc00\ud800" 6 -> {"read":2,"written":6} read,written ef bf bd ef bf bd
 "😀\ud83d" 6 -> {"read":2,"written":4} read,written f0 9f 98 80 aa aa
 "😀\ud83d" 7 -> {"read":3,"written":7} read,written f0 9f 98 80 ef bf bd
+"\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000" 10 -> {"read":9,"written":9} read,written 0 0 0 0 0 0 0 0 0 aa
 subarray {"read":4,"written":5} 0 0 0 104 195 169 108 108 0 0
 SharedArrayBuffer {"read":2,"written":6} 226 130 172 226 130 172
 detached {"read":0,"written":0}
