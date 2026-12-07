@@ -1,0 +1,27 @@
+Object <[Object: null prototype] {}> { x: 1 } Object <Object <[Object: null prototype] {}>> {}
+{ a: Object <Complex prototype> {} }
+Object <[Object: null prototype]> {}
+X { _y: 1, [y]: [Getter], [z]: [Setter], data: 5 } X { _y: 1, [y]: [Getter: 1], [z]: [Setter], data: 5 }
+Y { _y: 1, [w]: [Getter], [y]: [Getter], [z]: [Setter], data: 5 }
+Y { _y: [33m1[39m, [2m[w]: [36m[Getter][39m[22m, [2m[y]: [36m[Getter][39m[22m, [2m[z]: [36m[Setter][39m[22m, [2mdata: [33m5[39m[22m }
+{ n: [Y] }
+[
+  Y { _y: 1, [w]: [Getter], [y]: [Getter], [z]: [Setter], data: 5 },
+  [length]: 1
+]
+Z(1) [Map] { 1 => 2, [q]: [Getter] }
+X { [y]: [Getter], [z]: [Setter], data: 5 }
+<ref *1> {
+  [constructor]: [class X] {
+    [length]: 0,
+    [name]: 'X',
+    [prototype]: [Circular *1],
+    [s]: [Function: s] { [length]: 0, [name]: 's' }
+  },
+  [y]: [Getter],
+  [z]: [Setter],
+  [m]: [Function: m] { [length]: 0, [name]: 'm' },
+  data: 5
+}
+X { a: 1, [y]: [Getter], [z]: [Setter], data: 5 }
+ns.Foo {} { Symbol(Symbol.toStringTag): 'a.b.Foo' }

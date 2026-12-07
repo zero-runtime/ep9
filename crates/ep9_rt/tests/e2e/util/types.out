@@ -1,0 +1,46 @@
+isArgumentsObject args strictArgs
+isArrayBuffer arrayBuffer
+isAsyncFunction asyncFn asyncMethod asyncNamedAsync asyncGenFn
+isBigIntObject bigintObj
+isBooleanObject boolObj
+isDate date
+isExternal 
+isGeneratorFunction asyncGenFn genFn genMethod
+isGeneratorObject genObj agenObj
+isMap map
+isMapIterator mapIter
+isModuleNamespaceObject 
+isNativeError error typeErr
+isNumberObject numObj
+isPromise promise
+isProxy proxy proxyFn
+isRegExp regexp
+isSet set
+isSetIterator setIter
+isSharedArrayBuffer shared
+isStringObject strObj
+isSymbolObject symObj
+isWeakMap weakMap
+isWeakSet weakSet
+isAnyArrayBuffer arrayBuffer shared
+isBoxedPrimitive bigintObj boolObj numObj strObj symObj
+isArrayBufferView u8 u8c i16 f16 f64 b64 bu64 dataView
+isDataView dataView
+isTypedArray u8 u8c i16 f16 f64 b64 bu64
+isUint8Array u8
+isUint8ClampedArray u8c
+isUint16Array 
+isUint32Array 
+isInt8Array 
+isInt16Array i16
+isInt32Array 
+isFloat16Array f16
+isFloat32Array 
+isFloat64Array f64
+isBigInt64Array b64
+isBigUint64Array bu64
+isKeyObject 
+isCryptoKey 
+false false true false
+true true true
+false false

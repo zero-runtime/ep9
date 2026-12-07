@@ -1,0 +1,30 @@
+Temp<21C depth=2>
+[ Temp<1C depth=1>, { t: Temp<2C depth=0> } ]
+{ a: { b: { c: Temp<3C depth=-1> } } }
+Temp<4C depth=0> Temp<5C depth=null>
+Temp<6C depth=0>|Temp<7C depth=4>|Temp<8C depth=2>|{"c":9}
+Temp { c: 10 }
+Temp { c: 11 }
+depth=2 keys=stylize,showHidden,depth,colors,customInspect,showProxy,maxArrayLength,maxStringLength,breakLength,compact,sorted,getters,numericSeparator this=true inspect=true stylize=function s proto=true extra=undefined
+depth=5 keys=stylize,showHidden,depth,colors,customInspect,showProxy,maxArrayLength,maxStringLength,breakLength,compact,sorted,getters,numericSeparator,extra this=true inspect=true stylize=function [32ms[39m proto=true extra=user
+{
+  x: depth=null keys=stylize,showHidden,depth,colors,customInspect,showProxy,maxArrayLength,maxStringLength,breakLength,compact,sorted,getters,numericSeparator this=true inspect=true stylize=function s proto=true extra=undefined
+}
+{
+  a: {
+    b: line1
+    line2
+  }
+}
+{ replaced: [ 1, 2 ], when: 1970-01-01T00:00:00.000Z } [ { replaced: [ 1, 2 ], when: 1970-01-01T00:00:00.000Z } ]
+42 42 42
+{
+  v: 1,
+  Symbol(nodejs.util.inspect.custom): [Function: [nodejs.util.inspect.custom]]
+}
+N({ deep: { deeper: { deepest: 1 } } }) N({ deep: [Object] })
+[32mgreen text[39m green text
+{ a: 1, Symbol(nodejs.util.inspect.custom): [Function] }
+instance {}
+bare proto=null stylize=x user=undefined bare proto=null stylize=x user=p
+caught from custom

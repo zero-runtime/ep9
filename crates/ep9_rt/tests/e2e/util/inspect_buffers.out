@@ -1,0 +1,46 @@
+ArrayBuffer { [Uint8Contents]: <01 02 ff 10>, [byteLength]: 4 } SharedArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 }
+ArrayBuffer {
+  [Uint8Contents]: <00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ... 100 more bytes>,
+  [byteLength]: 200
+}
+ArrayBuffer {
+  [Uint8Contents]: <01 02 ... 2 more bytes>,
+  [byteLength]: 4
+} ArrayBuffer { [Uint8Contents]: <01 02 ff 10>, [byteLength]: 4 }
+ArrayBuffer { [Uint8Contents]: <00>, [byteLength]: 1, x: 1 }
+DataView {
+  [byteLength]: 2,
+  [byteOffset]: 1,
+  [buffer]: ArrayBuffer { [Uint8Contents]: <01 02 ff 10>, [byteLength]: 4 }
+}
+Uint8Array(4) [
+  1,
+  2,
+  255,
+  16,
+  [BYTES_PER_ELEMENT]: 1,
+  [length]: 4,
+  [byteLength]: 4,
+  [byteOffset]: 0,
+  [buffer]: ArrayBuffer { [byteLength]: 4 }
+]
+Uint8Array(0) [
+  [BYTES_PER_ELEMENT]: 1,
+  [length]: 0,
+  [byteLength]: 0,
+  [byteOffset]: 0,
+  [buffer]: ArrayBuffer { [byteLength]: 0 }
+]
+{ a: [ArrayBuffer] } [ [DataView] ]
+ArrayBuffer { (detached), [byteLength]: 0 }
+ArrayBuffer { [36m[Uint8Contents][39m: <00 00 00>, [32m[byteLength][39m: [33m3[39m }
+MyAB [ArrayBuffer] { [Uint8Contents]: <00>, [byteLength]: 1 }
+Float64Array(2) [
+  [33m0[39m,
+  [33m0[39m,
+  [32m[BYTES_PER_ELEMENT][39m: [33m8[39m,
+  [32m[length][39m: [33m2[39m,
+  [32m[byteLength][39m: [33m16[39m,
+  [32m[byteOffset][39m: [33m0[39m,
+  [32m[buffer][39m: ArrayBuffer { [byteLength]: [33m16[39m }
+]

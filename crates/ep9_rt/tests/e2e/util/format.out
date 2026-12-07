@@ -1,0 +1,47 @@
+ a 1 b x y %s
+42 -0 42n null undefined
+Symbol(s) () => 1 [ 1, [Array] ]
+{ a: [Object] } e
+custom! Plain { x: 1 } 1970-01-01T00:00:00.000Z
+[Object: null prototype] {} own
+42 1.5 -0 2n NaN NaN
+42 3n NaN -0
+150 NaN NaN
+{"a":[1,"b"]} undefined "str"
+[Circular]
+{
+  a: [ 1, 2, [length]: 2 ],
+  b: [Function: b] { [length]: 0, [name]: 'b' }
+}
+<ref *1> [Function: sf] {
+  [length]: 0,
+  [name]: 'sf',
+  [prototype]: { [constructor]: [Circular *1] }
+}
+{ a: { b: { c: [Object] } } }
+styled %% % x 100%
+only-one %x a a { b: 1 } [ 'c' ]
+a:b c { d: 1 }
+12345678901234567890n
+1_234_567 98_765 1e+21
+123_456_789n 1_234.567_8
+{ a: [33m1[39m } plain
+x {
+  a: 1,
+  b: [
+    2
+  ]
+}
+{ a: [Object] } %s tail
+array ok
+TypeError ERR_INVALID_ARG_TYPE The "inspectOptions" argument must be of type object. Received null
+TypeError ERR_INVALID_ARG_TYPE The "inspectOptions" argument must be of type object. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "inspectOptions" argument must be of type object. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "inspectOptions" argument must be of type object. Received type string ('str')
+TypeError ERR_INVALID_ARG_TYPE The "inspectOptions" argument must be of type object. Received function 
+{ a: [Object] }
+[
+   1,  2,  3,  4,  5,  6,  7,
+   8,  9, 10, 11, 12, 13, 14,
+  15, 16, 17
+]

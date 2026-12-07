@@ -1,7 +1,9 @@
 //! `console` (lane L5 design section 8, stage 3: Rust): `log`, `info`, `debug` to stdout;
 //! `error`, `warn` to stderr; `dir` and `assert`. The text is node's `util.format`
-//! (`inspect.rs`). Each write is sync. Not here yet: `table`, `time`, `count`, `group`,
-//! `trace` and the `Console` class.
+//! (`format_with`, node's `formatWithOptionsInternal`; `util.format` and
+//! `util.formatWithOptions` call it too) on `inspect.rs`. node's console passes the options
+//! `{}` (no colors: ep9_rt's stdout is not a TTY), the same as none. Each write is sync. Not
+//! here yet: `table`, `time`, `count`, `group`, `trace` and the `Console` class.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -12,7 +14,7 @@
 
 use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local};
 
-use super::inspect::{DEFAULT_DEPTH, inspect};
+use super::inspect::{self, Options, bigint_text, has_builtin_to_string, number_text};
 use super::{object_of, shared};
 
 /// The closure data of a method: 1 for stdout, 2 for stderr.
@@ -60,19 +62,28 @@ fn log<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let fd = cx.closure_data(args.callee()).as_int32().unwrap_or(STDOUT);
-    let text = format(cx, &args, 0)?;
+    let text = format_with(cx, None, &args, 0)?;
     write_line(cx, fd, text)?;
     Ok(Local::undefined())
 }
 
-/// `console.dir(value)`: the inspect text of the value (a string too is quoted).
+/// `console.dir(value, options)`: node's `inspect(object, { customInspect: false, ...options })`
+/// (a string too is quoted).
 fn dir<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let text = inspect(cx, args.get(0), DEFAULT_DEPTH)?;
+    let opts = cx.new_object();
+    cx.create_data_property_or_throw(opts, "customInspect", Local::boolean(false))?;
+    let given = args.get(1);
+    if !given.is_undefined_or_null() {
+        let from = cx.to_object(given)?;
+        inspect::copy_data_properties(cx, opts, from)?;
+    }
+    let o = Options::from_call(cx, 2, opts.into(), Local::undefined(), Local::undefined())?;
+    let text = inspect::inspect_with(cx, args.get(0), &o)?;
     write_line(cx, STDOUT, text)?;
     Ok(Local::undefined())
 }
@@ -91,108 +102,144 @@ fn assert<'s>(
     let text = if args.len() < 2 {
         "Assertion failed".to_string()
     } else if args.get(1).is_string() {
-        format!("Assertion failed: {}", format(cx, &args, 1)?)
+        format!("Assertion failed: {}", format_with(cx, None, &args, 1)?)
     } else {
-        format!("Assertion failed {}", format(cx, &args, 1)?)
+        format!("Assertion failed {}", format_with(cx, None, &args, 1)?)
     };
     write_line(cx, STDERR, text)?;
     Ok(Local::undefined())
 }
 
+/// node's `inspect(v, inspectOptions)`: with no options object, as `inspect(v, undefined)`.
+fn inspect_opts<'s>(
+    cx: &mut Cx<'s>,
+    v: Local<'s>,
+    opts: Option<Local<'s, JsObject>>,
+) -> JsResult<String> {
+    let given: Local<'s> = opts.map_or(Local::undefined(), Into::into);
+    let o = Options::from_call(cx, 2, given, Local::undefined(), Local::undefined())?;
+    inspect::inspect_with(cx, v, &o)
+}
+
+/// node's `inspect(v, { ...inspectOptions, <set> })`: the spread copy gets the options `set`.
+fn inspect_spread<'s>(
+    cx: &mut Cx<'s>,
+    v: Local<'s>,
+    opts: Option<Local<'s, JsObject>>,
+    set: &[(&str, Local<'s>)],
+) -> JsResult<String> {
+    let copy = cx.new_object();
+    if let Some(from) = opts {
+        inspect::copy_data_properties(cx, copy, from)?;
+    }
+    for (name, value) in set {
+        cx.create_data_property_or_throw(copy, *name, *value)?;
+    }
+    let o = Options::from_call(cx, 2, copy.into(), Local::undefined(), Local::undefined())?;
+    inspect::inspect_with(cx, v, &o)
+}
+
 /// The text of an argument that is not used by a directive: a string as is, else inspected.
-fn plain<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
+fn plain<'s>(cx: &mut Cx<'s>, v: Local<'s>, opts: Option<Local<'s, JsObject>>) -> JsResult<String> {
     match v.as_string() {
         Some(s) => cx.to_rust_string(s),
-        None => inspect(cx, v, DEFAULT_DEPTH),
+        None => inspect_opts(cx, v, opts),
     }
 }
 
-/// A global function by name (`parseInt`, `parseFloat`, `JSON`): read at the call.
-fn global_fn<'s>(cx: &mut Cx<'s>, path: &[&str]) -> JsResult<Local<'s>> {
-    let mut v: Local<'s> = cx.global().into();
-    for p in path {
-        let Some(o) = v.as_object() else {
-            return Ok(Local::undefined());
-        };
-        v = cx.get(o, *p)?;
-    }
-    Ok(v)
-}
-
-/// A number as `formatNumber` prints it (`-0`).
-fn number(cx: &mut Cx<'_>, n: f64) -> JsResult<String> {
-    if n == 0.0 && n.is_sign_negative() {
-        return Ok("-0".to_string());
-    }
-    cx.to_rust_string(Local::number(n))
-}
-
-/// True if `o` has no `toString` of its own code: a `toString` found on the chain belongs to an
-/// object whose `constructor` is a built-in (node's `hasBuiltInToString`, the common case).
-fn builtin_to_string<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<bool> {
-    let ts = cx.get(o, "toString")?;
-    if !ts.is_callable() {
-        return Ok(true);
-    }
-    if cx.get_own_property(o, "toString")?.is_some() {
-        return Ok(false);
-    }
-    let mut p = o;
-    for _ in 0..1000 {
-        match cx.get_prototype_of(p)?.as_object() {
-            Some(next) => p = next,
-            None => return Ok(true),
-        }
-        if cx.get_own_property(p, "toString")?.is_some() {
-            break;
+/// node's `options?.numericSeparator ?? inspectDefaultOptions.numericSeparator` (truthy).
+fn numeric_separator<'s>(cx: &mut Cx<'s>, opts: Option<Local<'s, JsObject>>) -> JsResult<bool> {
+    if let Some(o) = opts {
+        let v = cx.get(o, "numericSeparator")?;
+        if !v.is_undefined_or_null() {
+            return Ok(cx.to_boolean(v));
         }
     }
-    let Some(d) = cx.get_own_property(p, "constructor")? else {
-        return Ok(false);
+    let d = Options::defaults(cx)?;
+    Ok(cx.to_boolean(d.named("numericSeparator")))
+}
+
+/// `formatNumberNoColor` / `formatBigIntNoColor`.
+fn number_no_color<'s>(
+    cx: &mut Cx<'s>,
+    v: Local<'s>,
+    opts: Option<Local<'s, JsObject>>,
+) -> JsResult<String> {
+    let sep = numeric_separator(cx, opts)?;
+    if cx.type_of(v) == "bigint" {
+        return bigint_text(cx, v, sep);
+    }
+    number_text(cx, v.as_number().unwrap_or(f64::NAN), sep)
+}
+
+/// node's `tryStringify`: `JSONStringify(arg)`, `[Circular]` when it throws a TypeError with
+/// the first message line of the cycle error (node finds that line by a stringify of
+/// `a = {}; a.a = a`; ep9 does the same at each throw). `JSONStringify` is the one that
+/// `lib/inspect.js` took when it ran.
+fn try_stringify<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
+    let f = inspect::primordial(cx, "JSONStringify")?;
+    match cx.call(f, Local::undefined(), &[v]) {
+        Ok(r) => cx.to_rust_string(r),
+        Err(t) => {
+            let e = cx.catch_exception(t)?;
+            let line = first_error_line(cx, e)?;
+            let is_type_error = match e.as_object() {
+                Some(o) => {
+                    let n = cx.get(o, "name")?;
+                    n.as_string().is_some() && cx.to_rust_string(n)? == "TypeError"
+                }
+                None => false,
+            };
+            if is_type_error && line.is_some() {
+                let a = cx.new_object();
+                cx.set(a, "a", a, true)?;
+                let circular = match cx.call(f, Local::undefined(), &[a.into()]) {
+                    Ok(_) => None,
+                    Err(t) => {
+                        let ce = cx.catch_exception(t)?;
+                        first_error_line(cx, ce)?
+                    }
+                };
+                if circular.is_some() && circular == line {
+                    return Ok("[Circular]".to_string());
+                }
+            }
+            Err(cx.throw(e))
+        }
+    }
+}
+
+/// node's `firstErrorLine`: the message of `e` up to its first line break (`None` when `e`
+/// is not an object).
+fn first_error_line<'s>(cx: &mut Cx<'s>, e: Local<'s>) -> JsResult<Option<String>> {
+    let Some(o) = e.as_object() else {
+        return Ok(None);
     };
-    let Some(f) = d.value.and_then(|v| v.as_object()) else {
-        return Ok(false);
-    };
-    let name = cx.get(f, "name")?;
-    let name = cx.to_rust_string(name)?;
-    Ok(matches!(
-        name.as_str(),
-        "Object"
-            | "Error"
-            | "TypeError"
-            | "RangeError"
-            | "SyntaxError"
-            | "ReferenceError"
-            | "EvalError"
-            | "URIError"
-            | "AggregateError"
-            | "Array"
-            | "Date"
-            | "RegExp"
-            | "Function"
-            | "Map"
-            | "Set"
-            | "Promise"
-            | "Number"
-            | "String"
-            | "Boolean"
-            | "Symbol"
-            | "BigInt"
-    ))
+    let m = cx.get(o, "message")?;
+    let m = cx.to_rust_string(m)?;
+    Ok(Some(m.split('\n').next().unwrap_or("").to_string()))
 }
 
 /// The text of one directive `%c` for the argument `v`.
-fn directive<'s>(cx: &mut Cx<'s>, c: char, v: Local<'s>) -> JsResult<String> {
+fn directive<'s>(
+    cx: &mut Cx<'s>,
+    c: char,
+    v: Local<'s>,
+    opts: Option<Local<'s, JsObject>>,
+) -> JsResult<String> {
     let bigint = cx.type_of(v) == "bigint";
     Ok(match c {
         's' => {
-            if bigint {
-                format!("{}n", cx.to_rust_string(v)?)
-            } else if v.is_number() {
-                number(cx, v.as_number().unwrap_or(f64::NAN))?
+            if v.is_number() || bigint {
+                number_no_color(cx, v, opts)?
             } else if let Some(o) = v.as_object().filter(|_| !v.is_callable()) {
-                if builtin_to_string(cx, o)? {
-                    inspect(cx, v, 0)?
+                if has_builtin_to_string(cx, o)? {
+                    let set = [
+                        ("compact", Local::number(3.0)),
+                        ("colors", Local::boolean(false)),
+                        ("depth", Local::number(0.0)),
+                    ];
+                    inspect_spread(cx, v, opts, &set)?
                 } else {
                     cx.to_rust_string(v)?
                 }
@@ -203,59 +250,54 @@ fn directive<'s>(cx: &mut Cx<'s>, c: char, v: Local<'s>) -> JsResult<String> {
                 cx.to_rust_string(v)?
             }
         }
-        'j' => {
-            let f = global_fn(cx, &["JSON", "stringify"])?;
-            let json = global_fn(cx, &["JSON"])?;
-            match cx.call(f, json, &[v]) {
-                Ok(r) => cx.to_rust_string(r)?,
-                Err(t) => {
-                    let e = cx.catch_exception(t)?;
-                    let msg = match e.as_object() {
-                        Some(o) => {
-                            let m = cx.get(o, "message")?;
-                            cx.to_rust_string(m)?
-                        }
-                        None => String::new(),
-                    };
-                    if msg.to_ascii_lowercase().contains("circular") {
-                        "[Circular]".to_string()
-                    } else {
-                        return Err(cx.throw(e));
-                    }
-                }
-            }
-        }
+        'j' => try_stringify(cx, v)?,
         'd' => {
             if bigint {
-                format!("{}n", cx.to_rust_string(v)?)
+                number_no_color(cx, v, opts)?
             } else if v.is_symbol() {
                 "NaN".to_string()
             } else {
                 let n = cx.to_number(v)?;
-                number(cx, n)?
+                number_no_color(cx, Local::number(n), opts)?
             }
         }
         'i' | 'f' => {
             if bigint && c == 'i' {
-                format!("{}n", cx.to_rust_string(v)?)
+                number_no_color(cx, v, opts)?
             } else if v.is_symbol() {
                 "NaN".to_string()
             } else {
-                let name = if c == 'i' { "parseInt" } else { "parseFloat" };
-                let f = global_fn(cx, &[name])?;
+                let name = if c == 'i' {
+                    "NumberParseInt"
+                } else {
+                    "NumberParseFloat"
+                };
+                let f = inspect::primordial(cx, name)?;
                 let r = cx.call(f, Local::undefined(), &[v])?;
                 let n = r.as_number().unwrap_or(f64::NAN);
-                number(cx, n)?
+                number_no_color(cx, Local::number(n), opts)?
             }
         }
-        'O' => inspect(cx, v, DEFAULT_DEPTH)?,
-        'o' => inspect(cx, v, 4)?,
+        'O' => inspect_opts(cx, v, opts)?,
+        'o' => {
+            let set = [
+                ("showHidden", Local::boolean(true)),
+                ("showProxy", Local::boolean(true)),
+                ("depth", Local::number(4.0)),
+            ];
+            inspect_spread(cx, v, opts, &set)?
+        }
         _ => String::new(),
     })
 }
 
-/// node's `util.format` of `args` from index `from`.
-pub(crate) fn format<'s>(cx: &mut Cx<'s>, args: &Args<'s>, from: usize) -> JsResult<String> {
+/// node's `formatWithOptionsInternal(inspectOptions, args)` of `args` from index `from`.
+pub(crate) fn format_with<'s>(
+    cx: &mut Cx<'s>,
+    opts: Option<Local<'s, JsObject>>,
+    args: &Args<'s>,
+    from: usize,
+) -> JsResult<String> {
     let n = args.len();
     if from >= n {
         return Ok(String::new());
@@ -267,7 +309,7 @@ pub(crate) fn format<'s>(cx: &mut Cx<'s>, args: &Args<'s>, from: usize) -> JsRes
             if i > from {
                 out.push(' ');
             }
-            let s = plain(cx, args.get(i))?;
+            let s = plain(cx, args.get(i), opts)?;
             out.push_str(&s);
         }
         return Ok(out);
@@ -289,7 +331,7 @@ pub(crate) fn format<'s>(cx: &mut Cx<'s>, args: &Args<'s>, from: usize) -> JsRes
                 let piece = match next {
                     's' | 'j' | 'd' | 'O' | 'o' | 'i' | 'f' => {
                         a += 1;
-                        directive(cx, next, args.get(a))?
+                        directive(cx, next, args.get(a), opts)?
                     }
                     'c' => {
                         a += 1;
@@ -329,7 +371,7 @@ pub(crate) fn format<'s>(cx: &mut Cx<'s>, args: &Args<'s>, from: usize) -> JsRes
     while a < n {
         let v = args.get(a);
         out.push_str(join);
-        let s = plain(cx, v)?;
+        let s = plain(cx, v, opts)?;
         out.push_str(&s);
         join = " ";
         a += 1;
