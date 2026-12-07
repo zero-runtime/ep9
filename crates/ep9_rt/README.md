@@ -37,6 +37,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 | 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each | yes |
 | 6 RT-JOIN | a root member; `ep9 run` | yes |
 | M4 W6 P1 CLONE | `structuredClone` and `DOMException` (`src/clone/`, below) | no |
+| M4 W6 P2 EVT | EventTarget, Event, CustomEvent, MessageEvent (src/node/event_target.rs) | no |
 
 ## Stage 1 rules
 
