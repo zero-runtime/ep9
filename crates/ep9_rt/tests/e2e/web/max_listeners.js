@@ -5,7 +5,9 @@
 // tick, then node's default print on stderr. A bad argument of emitWarning: node's
 // ERR_INVALID_ARG_TYPE (its "Received" text and its toString). A custom inspect function in
 // these texts (Codex r1 #4): node's depth -1 call, with node's options (stylize and the rest)
-// and an inspect function.
+// and an inspect function. That inspect function with customInspect false (or 0): node's raw
+// form, with no read of the custom key; an enumerable own symbol key counts as a key there
+// (check K1).
 const { setMaxListeners } = require('events');
 process.on('warning', (w) => print('warning', w.name, w.message, w.count, w.type, w.target === t || w.target === m));
 const t = new EventTarget();
@@ -48,9 +50,20 @@ setMaxListeners(1, st);
 st.addEventListener('b', () => {});
 st.addEventListener('b', () => {});
 print('target: 2 added');
+class Raw extends EventEmitter {
+  [custom](depth, options, inspect) {
+    return inspect(this, { ...options, customInspect: false });
+  }
+}
+const raw = new Raw();
+raw.setMaxListeners(1);
+raw.on('r', () => {});
+raw.on('r', () => {});
+print('raw emitter: 2 added', raw.listenerCount('r'));
 process.emitWarning('plain text');
 process.emitWarning('typed', 'MyWarning', 'MY_CODE');
 process.emitWarning('with detail', { type: 'T', code: 'C', detail: 'more text' });
+let reads = 0;
 const bad = [
   [1, undefined],
   ['x', 1],
@@ -76,6 +89,17 @@ const bad = [
   [{ __proto__: null, k: 1, [custom]() { return this; } }],
   [{ __proto__: null, [custom]() { return { __proto__: null, [custom]: () => 'inner' }; } }],
   [{ __proto__: null, [custom]() { throw new Error('boom'); } }],
+  [{ __proto__: null, [custom](depth, options, inspect) { return inspect(this, { ...options, customInspect: false }); } }],
+  [{
+    __proto__: null,
+    get [custom]() {
+      reads++;
+      return function (depth, options, inspect) {
+        return `${inspect(this, { ...options, customInspect: 0 })} reads ${reads}`;
+      };
+    },
+  }],
+  [Object.defineProperty(Object.create(null), Symbol('hidden'), { value: 1 })],
 ];
 for (const args of bad) {
   try {

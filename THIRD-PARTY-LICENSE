@@ -527,7 +527,8 @@ Ported:   crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           NodeEventTarget, defineEventHandler); crates/ep9_rt/src/node/lib/
           errors.js, the error builders of lib/internal/errors.js, checks of
           lib/internal/validators.js and the custom inspect call of
-          lib/internal/util/inspect.js (getUserOptions, stylizeNoColor); in
+          lib/internal/util/inspect.js (getUserOptions, stylizeNoColor, the
+          key filter of getKeys); in
           lib/events.js the EventTarget links of node's lib/events.js and
           lib/internal/events/abort_listener.js (once, on, getEventListeners,
           getMaxListeners, setMaxListeners, addAbortListener),
