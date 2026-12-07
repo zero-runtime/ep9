@@ -73,8 +73,9 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 - Gap: node's `structuredClone` refuses a URLSearchParams (`DataCloneError`). The record's
   `isURLSearchParams(v)` is the brand check for that refusal; ep9 has no `structuredClone` at
   this base (piece P1 CLONE adds it).
-- Startup: the bootstrap compiles the file (about 42 KB), `ep9rt -e 0` +1.8 ms (M, release).
-  Its 5 tables and the error classes are made at their first use.
+- Startup: the bootstrap compiles the file (about 42 KB): `ep9rt -e 0` 2.5 ms -> 4.5 ms, the
+  median of 300 runs (M, release, Mac). Its 5 tables and the error classes are made at their
+  first use.
 
 ## Stage 2 rules
 
