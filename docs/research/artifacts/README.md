@@ -1,6 +1,6 @@
 # Research artifacts
 
-These are the research harnesses that the plan uses again, the decision inputs that later steps need, and the raw evidence of eleven rounds (`vm-lessons/`, `x86-ts-time/`, `m2-stuck/`, `m2-month11-levers/`, `m2-month12-offloop/`, `m2-month13-plan-research/`, `m2-month13-alloc-simd/`, `m2-month14-plan-research/`, `30-m2-redesign/`, `31-m2-month16-lanes/`, `32/`). All other harnesses stayed in a session scratchpad and were not kept. The reports in `../` describe their results.
+These are the research harnesses that the plan uses again, the decision inputs that later steps need, and the raw evidence of twelve rounds (`vm-lessons/`, `x86-ts-time/`, `m2-stuck/`, `m2-month11-levers/`, `m2-month12-offloop/`, `m2-month13-plan-research/`, `m2-month13-alloc-simd/`, `m2-month14-plan-research/`, `30-m2-redesign/`, `31-m2-month16-lanes/`, `32/`, `34/`). All other harnesses stayed in a session scratchpad and were not kept. The reports in `../` describe their results.
 
 | Directory | What it does | Used by |
 |---|---|---|
@@ -19,6 +19,7 @@ These are the research harnesses that the plan uses again, the decision inputs t
 | `30-m2-redesign/` | The 10 source files of the 2026-11-30 redesign round: 4 research files (the M2 history, the gate and the read method, the engine path, the full goal), 3 designs, the judge, the synthesis and the owner summary; copies with the line numbers of the originals. See [30-m2-redesign/README.md](30-m2-redesign/README.md) | [../30-m2-redesign.md](../30-m2-redesign.md); DL section 27 (RD-1 to RD-12) |
 | `31-m2-month16-lanes/` | The 8 source files of the 2026-11-30 lane design round: the T1 research (engines, ep9), the K-set design, the RT design, the M4-CORE scout, the 2 checks and the re-check; the fixes M-R1, M-R2, RT-R1 and RT-R2 are applied in the copies. See [31-m2-month16-lanes/README.md](31-m2-month16-lanes/README.md) | [../31-m2-month16-lanes.md](../31-m2-month16-lanes.md); H38, H40; DL M16-ADR-FILE |
 | `32/` | The files of the 2026-12-06 test-file isolation round: the 4 research notes (Vitest, Bun and Jest, the engines, ep9), the bench scripts and their raw results (Vitest phase sums, hyperfine JSON, the engine probes, the ep9rt against node rows), and the new compile-cache leak probe; the notes keep the line numbers of their originals. See [32/README.md](32/README.md) | [../32-vitest-isolation.md](../32-vitest-isolation.md) |
+| `34/` | The files of the 2026-12-07 JetStream round that R34 cites and that are in the repo: the per-workload note and its CSV, the harness note, and the VM run JSON of the 34-workload list; the notes keep the line numbers of their originals. See [34/README.md](34/README.md) | [../34-jetstream-why.md](../34-jetstream-why.md); [data pack 1](../../measurements/2026-12-07-data-pack-1.md) |
 
 ## Build
 
