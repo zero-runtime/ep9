@@ -45,6 +45,13 @@ show('utf-8 stream number', () => td.decode(1, { stream: true }));
 td.decode(new Uint8Array([0xe2]), { stream: true });
 show('utf-8 pending number', () => td.decode(1));
 show('utf-8 after error', () => td.decode(new Uint8Array([0x61])));
+// A call with no stream clears "BOM seen" before the input error and keeps the pending byte:
+// the BOM that the next call completes is dropped.
+const tb = new TextDecoder();
+tb.decode(new Uint8Array([0x41]), { stream: true });
+tb.decode(new Uint8Array([0xef]), { stream: true });
+show('utf-8 pending null, BOM seen', () => tb.decode(null));
+show('utf-8 BOM after error', () => tb.decode(new Uint8Array([0xbb, 0xbf]), { stream: true }));
 for (const label of ['utf-16le', 'utf-16be']) {
   const d = new TextDecoder(label);
   show(`${label} number`, () => d.decode(1));

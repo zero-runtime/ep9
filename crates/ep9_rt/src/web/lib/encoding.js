@@ -415,6 +415,9 @@
         throw bindingError(TypeError, 'ERR_INVALID_ARG_TYPE',
           'The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView.');
       }
+      // node: a call with no stream clears "BOM seen" (bit 26 of codec::State::pack) before
+      // parseInput throws; the pending bytes stay.
+      if (!stream) this[kState] = state & ~(1 << 26);
       throw new ERR_INVALID_ARG_TYPE('input', ['ArrayBuffer', 'ArrayBufferView'], input);
     }
   }
