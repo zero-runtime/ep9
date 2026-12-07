@@ -514,6 +514,7 @@ export const CHECKS = {
       'node/process.rs',
       'node/console.rs',
       'node/inspect.rs',
+      'node/util.rs',
       'node/fs.rs',
       'node/os.rs',
       'node/module.rs',

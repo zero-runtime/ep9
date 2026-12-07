@@ -1,0 +1,6 @@
+Event { type: 'x', bubbles: false }
+[ Event { type: 'y', bubbles: false } ]
+{ e: { f: { g: [Event] } } }
+Event { type: 'z', bubbles: false }
+symbol
+TextEncoder { encoding: 'utf-8' }

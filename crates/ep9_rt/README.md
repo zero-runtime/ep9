@@ -186,10 +186,47 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   (unix), the `utf8`, `latin1` and `ascii` encodings and the bytes of any TypedArray or
   DataView; `recursive` and `force` must be booleans. Another encoding name (`hex`, `base64`:
   `node:buffer`, stage 4) throws `ERR_INVALID_ARG_VALUE`.
-- Not yet: the `Timeout` object (a timer is an int32 id), `node:util`, `node:buffer` (a read
+- Not yet: the `Timeout` object (a timer is an int32 id), `node:buffer` (a read
   with no encoding gives a `Uint8Array`), rejections to an `uncaughtException`
   or `unhandledRejection` listener (the VM gives the host the report text only), the
   `MODULE_TYPELESS_PACKAGE_JSON` warning.
+
+## node:util (map M4 S4 RT-NODE-B, the util part)
+
+- `node:util`, `node:util/types` and `node:sys` (DEP0025) are made at their first use (no cost
+  at startup). `src/node/util.rs` holds the Rust parts (the `util.types` checks, `format`,
+  `formatWithOptions`, `markPromiseAsHandled`); `src/node/lib/util.js` (a port of node's
+  `lib/util.js` and its internal files), `lib/inspect.js` (inspect options, colors, styles,
+  node's error builders) and `lib/comparisons.js` (`isDeepStrictEqual`, a port of
+  `lib/internal/util/comparisons.js`) are embedded JS (MIT: `THIRD-PARTY-LICENSE`). Each one
+  takes the built-ins that it calls when it runs (a later user patch does not change it).
+- `src/node/inspect.rs` is node's `formatValue` in Rust for `util.inspect`, `console.log`,
+  `util.format` and the `%o`/`%O`/`%s` directives: all 12 options, `inspect.defaultOptions`,
+  `util.inspect.custom` (called as node calls it: depth, node's options object with
+  `stylize`, `util.inspect`), getters, prototype properties with `showHidden`, buffers and
+  DataViews, cycles (`<ref *1>`), errors with `cause` and `errors`, node's 2 ** 27 budget.
+- Built: `_extend`, `callbackify`, `debug`, `debuglog` (`NODE_DEBUG` at the first call),
+  `deprecate` (once per code; `process.noDeprecation` as node reads it; ep9rt has no
+  `--no-deprecation` or `--throw-deprecation` flags, and ep9's `process.emitWarning` does not
+  read `process.throwDeprecation`), `format`,
+  `formatWithOptions`, `inherits`, `inspect`, `isArray`, `isDeepStrictEqual`,
+  `markPromiseAsHandled`, `promisify` (with the custom forms of `setTimeout` and
+  `setImmediate`), `stripVTControlCharacters`, `styleText`, `toUSVString`, `types` (43
+  checks).
+- Not yet (later pieces): `TextEncoder`, `TextDecoder`, `MIMEType`, `MIMEParams`,
+  `parseArgs`, `parseEnv`, `getCallSites`, `aborted`, `transferableAbortSignal`,
+  `transferableAbortController`, `getSystemErrorName`, `getSystemErrorMap`,
+  `getSystemErrorMessage` (no errno table), `_errnoException`, `_exceptionWithHostPort`,
+  `convertProcessSignalToExitCode`, `diff`, `debounce`, `throttle`, `setTraceSigInt`.
+- Gaps (route W6-HOOKS, an ep9_vm hook): `types.isArgumentsObject`, `isGeneratorObject` and
+  `isModuleNamespaceObject` are near forms (shape checks); `isAsyncFunction` and
+  `isGeneratorFunction` read the source text; `isExternal`, `isKeyObject` and `isCryptoKey`
+  are false; a Proxy prints through its handler (node: the target, with `showProxy`); a
+  null-prototype object has no name of the constructor that made it (V8's map constructor).
+- Gaps (inspect, other): a string with a lone surrogate prints U+FFFD; node's east Asian width
+  table is not used; no Map or Set iterator entries, no `arguments` and no module namespace
+  forms; long outputs are built as flat strings (node's V8 ropes: a 135M-unit output takes
+  node 46 ms and ep9rt release 39 s).
 
 ## EventTarget and the events links (map M4 W6, piece P2 EVT)
 

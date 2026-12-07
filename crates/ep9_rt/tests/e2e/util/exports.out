@@ -1,0 +1,85 @@
+_extend function deprecated/2
+callbackify function callbackify/1
+debug function debuglog/2
+debuglog function debuglog/2
+deprecate function deprecate/3
+format function format/0
+styleText function styleText/3
+formatWithOptions function formatWithOptions/1
+inherits function inherits/2
+inspect function inspect/2
+isArray function deprecated/1
+isDeepStrictEqual function isDeepStrictEqual/3
+markPromiseAsHandled function markPromiseAsHandled/1
+promisify function promisify/1
+stripVTControlCharacters function stripVTControlCharacters/1
+toUSVString function toUSVString/1
+types object 
+true true true
+true
+isArgumentsObject function "" 0
+isArrayBuffer function "" 0
+isAsyncFunction function "" 0
+isBigIntObject function "" 0
+isBooleanObject function "" 0
+isDate function "" 0
+isExternal function "" 0
+isGeneratorFunction function "" 0
+isGeneratorObject function "" 0
+isMap function "" 0
+isMapIterator function "" 0
+isModuleNamespaceObject function "" 0
+isNativeError function "" 0
+isNumberObject function "" 0
+isPromise function "" 0
+isProxy function "" 0
+isRegExp function "" 0
+isSet function "" 0
+isSetIterator function "" 0
+isSharedArrayBuffer function "" 0
+isStringObject function "" 0
+isSymbolObject function "" 0
+isWeakMap function "" 0
+isWeakSet function "" 0
+isAnyArrayBuffer function "" 0
+isBoxedPrimitive function "" 0
+isArrayBufferView function "isView" 1
+isDataView function "isDataView" 1
+isTypedArray function "isTypedArray" 1
+isUint8Array function "isUint8Array" 1
+isUint8ClampedArray function "isUint8ClampedArray" 1
+isUint16Array function "isUint16Array" 1
+isUint32Array function "isUint32Array" 1
+isInt8Array function "isInt8Array" 1
+isInt16Array function "isInt16Array" 1
+isInt32Array function "isInt32Array" 1
+isFloat16Array function "isFloat16Array" 1
+isFloat32Array function "isFloat32Array" 1
+isFloat64Array function "isFloat64Array" 1
+isBigInt64Array function "isBigInt64Array" 1
+isBigUint64Array function "isBigUint64Array" 1
+isKeyObject function "isKeyObject" 1
+isCryptoKey function "isCryptoKey" 1
+false true false
+true
+custom,colors,styles object
+true
+true
+function function false false
+{
+  showHidden: false,
+  depth: 2,
+  colors: false,
+  customInspect: true,
+  showProxy: false,
+  maxArrayLength: 100,
+  maxStringLength: 10000,
+  breakLength: 80,
+  compact: 3,
+  sorted: false,
+  getters: false,
+  numericSeparator: false
+}
+special,number,bigint,boolean,undefined,null,string,symbol,date,regexp,module
+44 true
+56

@@ -603,6 +603,17 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the global URLSearchParams of
           error texts of structuredClone in crates/ep9_rt/src/clone/mod.rs (Rust)
           follow lib/internal/worker/js_transferable.js, lib/internal/webidl.js and
           src/node_messaging.cc of the same source.
+          crates/ep9_rt/src/node/lib/util.js, lib/inspect.js and
+          lib/comparisons.js (node:util of ep9_rt, map M4 S4 RT-NODE-B), from
+          lib/util.js, lib/internal/util.js, lib/internal/util/inspect.js,
+          lib/internal/util/debuglog.js, lib/internal/util/comparisons.js,
+          lib/internal/errors.js and lib/internal/validators.js, and the
+          formatValue steps of lib/internal/util/inspect.js in Rust
+          (crates/ep9_rt/src/node/inspect.rs). Read from the sources in the
+          node v24.22.1 binary; no recorded source commit (the file comments
+          name the parts that differ). The ported tests
+          crates/ep9_rt/tests/e2e/util/node_*.js are from test/parallel at
+          v26.14.0 (the file comments name the changes).
 Copyright: the header of lib/events.js, lib/path.js and lib/vm.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
           ported file); domexception.js has no header of its own; node's LICENSE:

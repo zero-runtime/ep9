@@ -16,6 +16,7 @@
 //! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | `event_target.rs` + `lib/errors.js`, `lib/event_target.js` (ports of node's, MIT) and `lib/message_event.js` (a port of undici's, MIT), cached as `K.mods["ep9:errors" \| "ep9:event_target" \| "ep9:message_event"]` | first use |
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
 //! | `node:os` | Rust (`os.rs`) | first use |
+//! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`: `util.types`, `format`; `inspect.rs`: `util.inspect`) + `lib/util.js`, `lib/inspect.js` (the options tables, cached as `K.mods["ep9:inspect"]`) and `lib/comparisons.js` (`isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
 //! | `node:fs` | Rust (`fs.rs`), the sync subset | first use |
 //! | `node:module` | Rust (`module.rs`) | first use |
 //! | (`Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`: the V8 stack API shim, map M4 W16 S1) | `stack.rs` + `lib/stack.js` (node's default prepare, MIT), one per realm | the bootstrap (the 3 properties); `lib/stack.js` at the first call |
@@ -45,6 +46,7 @@ mod path;
 mod path_win32;
 pub(crate) mod process;
 mod stack;
+mod util;
 pub(crate) mod vm;
 
 use std::rc::Rc;
@@ -166,6 +168,74 @@ const VM: &[&str] = &[
     "constants",
 ];
 
+/// The named exports of `node:util` (and `node:sys`): the keys that `lib/util.js` returns.
+const UTIL: &[&str] = &[
+    "_extend",
+    "callbackify",
+    "debug",
+    "debuglog",
+    "deprecate",
+    "format",
+    "styleText",
+    "formatWithOptions",
+    "inherits",
+    "inspect",
+    "isArray",
+    "isDeepStrictEqual",
+    "markPromiseAsHandled",
+    "promisify",
+    "stripVTControlCharacters",
+    "toUSVString",
+    "types",
+];
+
+/// The named exports of `node:util/types` (`util.rs` TYPES).
+const UTIL_TYPES: &[&str] = &[
+    "isArgumentsObject",
+    "isArrayBuffer",
+    "isAsyncFunction",
+    "isBigIntObject",
+    "isBooleanObject",
+    "isDate",
+    "isExternal",
+    "isGeneratorFunction",
+    "isGeneratorObject",
+    "isMap",
+    "isMapIterator",
+    "isModuleNamespaceObject",
+    "isNativeError",
+    "isNumberObject",
+    "isPromise",
+    "isProxy",
+    "isRegExp",
+    "isSet",
+    "isSetIterator",
+    "isSharedArrayBuffer",
+    "isStringObject",
+    "isSymbolObject",
+    "isWeakMap",
+    "isWeakSet",
+    "isAnyArrayBuffer",
+    "isBoxedPrimitive",
+    "isArrayBufferView",
+    "isDataView",
+    "isTypedArray",
+    "isUint8Array",
+    "isUint8ClampedArray",
+    "isUint16Array",
+    "isUint32Array",
+    "isInt8Array",
+    "isInt16Array",
+    "isInt32Array",
+    "isFloat16Array",
+    "isFloat32Array",
+    "isFloat64Array",
+    "isBigInt64Array",
+    "isBigUint64Array",
+    "isKeyObject",
+    "isCryptoKey",
+];
+
 /// The named exports of the built-in module `name` (a canonical `node:` id), or `None` if
 /// stage 3 has no body for it. The facade of `import` exports each, beside `default`.
 pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
@@ -179,6 +249,8 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:timers" => TIMERS,
         "node:console" => CONSOLE,
         "node:vm" => VM,
+        "node:util" | "node:sys" => UTIL,
+        "node:util/types" => UTIL_TYPES,
         _ => return None,
     })
 }
@@ -318,6 +390,11 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:os" => os::make(cx, k)?.into(),
         "node:fs" => fs::make(cx, k)?.into(),
         "node:module" => module::make(cx, k)?.into(),
+        "node:util" => util::make_util(cx, k)?,
+        "node:util/types" => util::types_object(cx)?.into(),
+        "node:sys" => util::make_sys(cx, k)?,
+        inspect::RECORD => util::make_inspect_record(cx)?,
+        util::COMPARISONS => util::make_comparisons(cx)?,
         "node:console" => console::make(cx, k)?.into(),
         "node:vm" => vm::make(cx, k)?,
         // Not a module id: the DOMException class of `crate::clone` (its globals and errors).
@@ -331,7 +408,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         }
         _ => {
             let msg = format!(
-                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:module, node:timers, node:console, node:vm)"
+                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm)"
             );
             return Err(throw_code(
                 cx,
