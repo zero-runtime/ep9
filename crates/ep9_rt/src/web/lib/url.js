@@ -57,6 +57,9 @@
 //   What user code reaches on purpose stays as in node: ToString of the arguments, the iterator
 //   protocol of a sequence argument, the own keys and getters of a record argument, and
 //   this[Symbol.iterator] in the constructor's copy test.
+//   The 5 tables are made at their first use, so user code may run before (node: when its files
+//   load). The steps that make them use no array iterator, no Array[Symbol.species] and no write
+//   that an index setter on a prototype can see (tables() below).
 // - The file is one function expression.
 //
 // The completion value is a function () -> { URLSearchParams, isURLSearchParams,
@@ -68,6 +71,7 @@
   // ---- captured built-ins ----
 
   const ArrayCtor = Array;
+  const ArrayPrototype = Array.prototype;
   const ArrayIsArray = Array.isArray;
   const ArrayPrototypeJoin = Array.prototype.join;
   const ArrayPrototypeSlice = Array.prototype.slice;
@@ -296,7 +300,12 @@
   // ---- lib/internal/querystring.js ----
 
   // ep9: the 5 tables of this file (hexTable, isHexTable, unhexTable, noEscape, paramHexTable)
-  // are made at their first use, by tables() below (no allocation at the bootstrap).
+  // are made at their first use, by tables() below (no allocation at the bootstrap). node makes
+  // them when its files load, before user code runs. Here user code can run first, so the steps
+  // that make them are ones that user code cannot patch: an Int8Array is filled by index from
+  // the literal (node: new Int8Array(literal), which runs the array iterator), and a hex table is
+  // filled while it has no prototype (an index setter on Array.prototype or Object.prototype
+  // does not see the writes).
   let hexTable;
   let isHexTable;
   let unhexTable;
@@ -305,13 +314,24 @@
 
   function makeHexTable() {
     const table = new ArrayCtor(256);
+    ObjectSetPrototypeOf(table, null);
     for (let i = 0; i < 256; ++i) {
       table[i] = '%' + call(StringPrototypeToUpperCase, (i < 16 ? '0' : '') + call(NumberPrototypeToString, i, 16));
     }
+    ObjectSetPrototypeOf(table, ArrayPrototype);
     return table;
   }
 
-  const makeIsHexTable = () => new Int8ArrayCtor([
+  // ep9: a new Int8Array with the values of an array literal, copied by index (the literal's
+  // elements are its own; a write to an Int8Array index does not walk the prototype chain).
+  function int8Table(list) {
+    const n = list.length;
+    const table = new Int8ArrayCtor(n);
+    for (let i = 0; i < n; i++) table[i] = list[i];
+    return table;
+  }
+
+  const makeIsHexTable = () => int8Table([
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0 - 15
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 16 - 31
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 32 - 47
@@ -394,7 +414,7 @@
 
   // ---- lib/querystring.js ----
 
-  const makeUnhexTable = () => new Int8ArrayCtor([
+  const makeUnhexTable = () => int8Table([
     -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 0 - 15
     -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 16 - 31
     -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 32 - 47
@@ -1105,7 +1125,7 @@
 
   // Adapted from querystring's implementation.
   // Ref: https://url.spec.whatwg.org/#concept-urlencoded-byte-serializer
-  const makeNoEscape = () => new Int8ArrayCtor([
+  const makeNoEscape = () => int8Table([
   /*
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, A, B, C, D, E, F
   */
@@ -1125,8 +1145,10 @@
     isHexTable = makeIsHexTable();
     unhexTable = makeUnhexTable();
     noEscape = makeNoEscape();
-    // Special version of hexTable that uses `+` for U+0020 SPACE.
-    paramHexTable = call(ArrayPrototypeSlice, hexTable);
+    // Special version of hexTable that uses `+` for U+0020 SPACE. ep9: made as hexTable is
+    // (node: a slice of hexTable, which reads Array[Symbol.species]). Index 0x20 is an own
+    // element, so this write does not walk the prototype chain.
+    paramHexTable = makeHexTable();
     paramHexTable[0x20] = '+';
   }
 

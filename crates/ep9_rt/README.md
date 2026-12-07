@@ -64,7 +64,10 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 - The file reads the built-ins it calls when it runs (owner policy RT-PRIMORDIALS;
   `tests/e2e/web/usp_primordials.js`). Where node calls a method on its own values
   (`indexOf`, `slice`, `replaceAll`, `push`, `callback.call`), a patch of that method changes
-  node's results and not ep9's.
+  node's results and not ep9's. The 5 tables of the file are made at their first use, so user
+  code may run before (node makes them when its files load). The steps that make them use no
+  array iterator, no `Array[Symbol.species]` and no write that an index setter on a prototype
+  can see (`tests/e2e/web/usp_primordials_tables.js`).
 - No `URL` yet (piece P4b), so no `url.searchParams`. The record keeps the hooks of node's
   static blocks for P4b: `setURLSearchParamsContext`, `getURLSearchParamsList`,
   `setURLSearchParams`, and `onModified(fn)` (node's `setURLSearchParamsModified`).
@@ -73,7 +76,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 - Gap: node's `structuredClone` refuses a URLSearchParams (`DataCloneError`). The record's
   `isURLSearchParams(v)` is the brand check for that refusal; ep9 has no `structuredClone` at
   this base (piece P1 CLONE adds it).
-- Startup: the bootstrap compiles the file (about 42 KB): `ep9rt -e 0` 2.5 ms -> 4.5 ms, the
+- Startup: the bootstrap compiles the file (about 44 KB): `ep9rt -e 0` 2.5 ms -> 4.5 ms, the
   median of 300 runs (M, release, Mac). Its 5 tables and the error classes are made at their
   first use.
 
