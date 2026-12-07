@@ -3,13 +3,16 @@
 //! Written for ep9 from node's documented output; its rules follow node v24.22.1
 //! `lib/internal/util/inspect.js` (MIT, `THIRD-PARTY-LICENSE`): `formatValue`, `formatRaw`,
 //! `formatProperty`, `formatPrimitive`, `formatNumber`, `formatError` (in part),
-//! `getUserOptions`, `reduceToSingleString`, `groupArrayElements` and `isBelowBreakLength`.
+//! `getUserOptions`, `getConstructorName`, `addPrototypeProperties`, `getPrefix`,
+//! `formatArrayBuffer`, `formatExtraProperties`, `reduceToSingleString`, `groupArrayElements`,
+//! `isBelowBreakLength` and the 2 ** 27 budget of `formatRaw`.
 //!
 //! | Value | Form |
 //! |---|---|
 //! | string (nested), number, bigint, symbol | `'a'`, `-0`, `1n`, `Symbol(x)`; a long string with line breaks is split at them |
 //! | array, typed array | `[ 1, 2 ]`, `Foo(2) [ 1, 2 ]`, `Uint8Array(2) [ 1, 2 ]`, holes, `... n more items` |
-//! | object | `{ a: 1, 'b-c': 2, Symbol(s): 3 }`, `Foo {}`, `Foo [tag] {}`, `[Object: null prototype] {}`, `[Getter]` |
+//! | object | `{ a: 1, 'b-c': 2, Symbol(s): 3 }`, `Foo {}`, `Foo [tag] {}`, `[Object: null prototype] {}`, `Object <[Object: null prototype] {}> {}`, `[Getter]` |
+//! | ArrayBuffer, SharedArrayBuffer, DataView | `ArrayBuffer { [Uint8Contents]: <01 02>, [byteLength]: 2 }`, `DataView { [byteLength]: 2, [byteOffset]: 0, [buffer]: ... }` |
 //! | function, class | `[Function: f]`, `[AsyncFunction: f]`, `[class A extends B]` |
 //! | Map, Set, Promise, WeakMap, WeakSet | `Map(1) { 'a' => 1 }`, `Set(1) { 1 }`, `Promise { <pending> }`, `WeakMap { <items unknown> }` |
 //! | boxed primitive | `[Number: 1]`, `[String: 'a']`, `[Boolean: true]`, `[BigInt: 1n]`, `[Symbol: Symbol(a)]` |
@@ -37,11 +40,12 @@
 //!
 //! Not here yet (gaps, G): `showProxy` and the target of a proxy (a proxy is read through its
 //! traps; node reads its target with no trap: route W6-HOOKS, a proxy-target read), the
-//! entries of a Map or Set iterator, the prototype keys of `showHidden`, the `byteLength`
-//! keys of a typed array or ArrayBuffer and the `[Uint8Contents]` of an ArrayBuffer, a module
-//! namespace and an `arguments` object (no kind read: route W6-HOOKS), the `<Complex
-//! prototype>` form, and node's stack-frame lines (`... n lines matching cause`, the colors of
-//! node's core frames).
+//! entries of a Map or Set iterator, a module namespace and an `arguments` object (no kind
+//! read: route W6-HOOKS), the name of the constructor that made a null-prototype object (V8's
+//! map constructor: route W6-HOOKS), node's `wellKnownPrototypes` table (the same names unless
+//! a built-in prototype's `constructor` is changed), and node's stack-frame lines (`... n lines
+//! matching cause`, the colors of node's core frames). Text is built as Rust strings: a huge
+//! output costs a copy at each level (node's V8 ropes do not).
 //!
 //! The objects on the path (for cycles) are in one scratch list made at the start with a fixed
 //! size (a scratch list takes a push only while it is the innermost one), so no `Local` goes
