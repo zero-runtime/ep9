@@ -18,6 +18,7 @@
 //! | `node:os` | Rust (`os.rs`) | first use |
 //! | `node:fs` | Rust (`fs.rs`), the sync subset | first use |
 //! | `node:module` | Rust (`module.rs`) | first use |
+//! | (`Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`: the V8 stack API shim, map M4 W16 S1) | `stack.rs` + `lib/stack.js` (node's default prepare, MIT), one per realm | the bootstrap (the 3 properties); `lib/stack.js` at the first call |
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
 //! | `node:timers` | the timer globals (`globals.rs`) | the bootstrap: the 6 functions exist then |
 //! | `node:vm` | Rust (`vm.rs`: realms, compile, run) + `lib/vm.js` (the API, node's checks, the sandbox sync; the checks are a port of node's, MIT: `THIRD-PARTY-LICENSE`) | first use |
@@ -43,6 +44,7 @@ mod os;
 mod path;
 mod path_win32;
 pub(crate) mod process;
+mod stack;
 pub(crate) mod vm;
 
 use std::rc::Rc;
@@ -370,6 +372,8 @@ pub(crate) fn install<'s>(
             configurable: Some(true),
         },
     )?;
+    // Error.captureStackTrace, Error.prepareStackTrace, Error.stackTraceLimit (map M4 W16 S1).
+    stack::install(cx, true)?;
     let get_console = cx.new_builtin_closure(global_console, "get console", 0, k);
     let set_console = cx.new_builtin_closure(set_global, "set console", 1, Local::undefined());
     cx.define_property_or_throw(

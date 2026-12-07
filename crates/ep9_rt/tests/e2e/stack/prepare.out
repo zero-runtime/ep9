@@ -1,0 +1,26 @@
+depd ns prepare.js 35 31 moduleTop
+depd is array true true
+stack-trace inner@52:27 outer@53:27 null@54:11 true
+stack-trace below caller@57:28 null@58:33
+bindings prepare.js
+callsite sites prepare.js 86 9 prepare.js false false false false false null undefined undefined undefined null
+callsite text prepare.js:86:9) 0 function
+callsite proto true
+callsite brand TypeError
+read late true true true
+non-string number 42
+prepare throws RangeError once
+then second second 2
+not a function: default Error
+default "Error: m"
+default joins "N: M\n    at a\n    at b"
+wrapped: 2
+formatter Custom|prepare.js:139|prepare.js:140
+read inside prepare P(Me) Me Other 1 Other P(Me) Me Other 1
+inner head throws RangeError <error: RangeError: nm> true
+inner head throws number <error> true
+inner head throws Symbol message <error: TypeError: Cannot convert a Symbol value to a string> true
+inner head throws function <error: thrown> true
+inner head throws its text throws <error> true
+capture inside prepare P1 P1 P1 1
+Array.prototype[0] accessor A at withAccessor | true true withAccessor | 0

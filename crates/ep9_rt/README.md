@@ -86,6 +86,22 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   has its default export and one named export per property (copies until HH-3). Any other id of
   the built-in table throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - The globals `process` (an accessor, as node's) and `console` are made at their first read.
+- The V8 stack API shim (map M4 W16 piece S1; `src/node/stack.rs` and `lib/stack.js`; piece
+  R1 on the VM frame walk of HH-12 replaces both): `Error.captureStackTrace(obj, fn)`,
+  `Error.stackTraceLimit` (10, a data property) and node's default `Error.prepareStackTrace`
+  (`ErrorPrepareStackTrace`) in the main realm, and `captureStackTrace` and `stackTraceLimit`
+  in each node:vm context (made in its realm). `captureStackTrace` gives `obj` node's own
+  accessor `stack`; the first read makes the text (the head from `obj`'s name and message at
+  that time) or calls `Error.prepareStackTrace(obj, callSites)`, and keeps the result. The
+  frames come from the stack text of an error that the host function makes (form H, at most
+  the VM's 10 frames); the frames above and including `fn` are cut by `fn`'s name (its `name`
+  property, else the name in its source text). A CallSite is parsed from one frame line: no
+  receiver, no `new`, no eval origin (see `lib/stack.js`).
+- Not in the shim: `new Error().stack` keeps form H (`Error.prepareStackTrace` and
+  `Error.stackTraceLimit` act only inside `captureStackTrace`; node uses both for every
+  error); a node:vm context error goes to its own realm's prepare function or the default
+  text (node falls back to the main realm's `Error.prepareStackTrace`); the report of an
+  uncaught error does not read an accessor `stack` (no `at` lines; node prints the stack).
 - Exit codes are node's: `process.exit(n)` gives n (it stores n, then terminates the isolate:
   nothing after the call runs; RT call C1); `process.exitCode` (a safe integer); 1 for an
   uncaught error or an unhandled rejection (an `exit` listener can set `process.exitCode`

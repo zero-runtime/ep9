@@ -556,6 +556,12 @@ Ported:   crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           Read from node v24.22.2 (the function text that node prints); its
           tests check the results of v24.22.2, the e2e program those of
           v24.22.1.
+          crates/ep9_rt/src/node/lib/stack.js (the V8 stack API shim of
+          ep9_rt, map M4 W16 piece S1), the default Error.prepareStackTrace
+          (defaultPrepareStackTrace) and the order of prepareStackTraceCallback
+          of lib/internal/errors.js. Read from the sources in the node v24.22.1
+          binary; no recorded source commit. The capture, the frame cut and the
+          CallSite parse are ep9's own code.
           crates/ep9_rt/src/node/lib/vm.js (node:vm of ep9_rt, map M4 W8),
           the option checks of lib/vm.js (getContextOptions too), the error
           builders of lib/internal/errors.js (ERR_INVALID_ARG_TYPE with kTypes,
