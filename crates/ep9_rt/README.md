@@ -117,10 +117,18 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   `lib/internal/validators.js`, MIT: `THIRD-PARTY-LICENSE`).
 - The sandbox object is not the global object of the context. The global reads and writes it
   through accessors (one per own key of the sandbox, made on each entry; functions of the
-  context's realm) and through a Proxy as its prototype (any other name). A `var` or
+  context's realm, strict, that read the sandbox with a plain `[[Get]]` and write it with the
+  realm's own `Reflect.set`, so a read makes no call into the main realm; their maker is
+  compiled once per runtime) and through a Proxy as its prototype (any other name). A `var` or
   `function` of the context is copied to the sandbox on each exit as a plain data property; a
   property that the context defines (data or accessor) keeps its descriptor. The exit reads no
   getter of the sandbox, and a throw of the run wins over a throw of the exit.
+- The entry skips its walk over the keys of the sandbox, and the exit its walk over the keys of
+  the global, when nothing that the walk reads changed since the last walk: the same own keys
+  in the same order, each accessor still in place, no accessor made or removed (`lib/vm.js`
+  `enter` and `exit` give the reason). The entry then only copies the sandbox values of the
+  context's `var` names, and the exit only copies the context's own names. A Proxy sandbox
+  always gets the walks (its traps run at each read).
 - Errors have node's arrow lines (`file:line`, the source line, `^`) before the stack: a
   SyntaxError always; a thrown error when `displayErrors` is true and its first frame is in
   the script's file. node marks the throw, but ep9's stack names where the error was made, so
@@ -189,4 +197,18 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 - Each run of a vm script adds its unit to the VM's unit list, which only grows (route
   RT-UNIT-FREE, ep9_vm): a loop of `runInThisContext` or of one `Script` grows memory until
   the isolate drops.
+- The unit cache (`src/module/units.rs`, route RT-VM-UNIT-CACHE): the vm compiles (`Script`,
+  the `runIn*` functions, `compileFunction`), the load hook and the CommonJS loader keep their
+  units by the whole compile input: the kind, the file name, the line and column offsets and
+  the text. So a source that repeats (a module that each realm imports, a script run in each
+  new context, a file that `require` loads again after its `require.cache` entry is deleted)
+  compiles at most twice; a changed text compiles again. The import() policy and every realm value are
+  not in the key or the value: the cache holds Rust data only and pins no realm. A key's first
+  compile keeps only its hash (at most 16384, then the set is cleared), so a program that
+  compiles each source once keeps no unit; from the second compile on the unit is kept. Bounds:
+  4096 entries and 64 MiB (an estimate of the text and the unit's vectors: about 4 MB of
+  source); a unit above 16 MiB is not kept; the entry used longest ago goes first. A bigger
+  graph that each realm loads in the same order gets few hits (route RT-UNIT-CACHE-SCAN). An
+  error is not kept. A hit still copies the unit, as the VM takes each unit by value (route
+  VM-UNIT-SHARE, ep9_vm).
 - Not built: cached data, `measureMemory`, the `vm.Module` classes.

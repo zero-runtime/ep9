@@ -5,14 +5,20 @@
 //!
 //! ```text
 //!  n.makeContext()                  a new realm with a no-op console (V8's form) ─► its global
-//!  n.compile(src, file, g, out)     compile ─► an id in Shared::vm (the unit table)
+//!  n.compile(src, file, g, out, line, column)
+//!                                   compile ─► an id in Shared::vm (the unit table); line and
+//!                                   column: the offsets of the script (in the cache key only:
+//!                                   lib/vm.js puts them into src)
 //!  n.run(id, g, imp)                the unit of id, run in the realm of global g (or the main
 //!                                   one), with the import() policy imp ('main', 'flag' or
 //!                                   'missing'; undefined: none) of the script
-//!  n.evaluate(src, file, g, out[, params, body])
+//!  n.evaluate(src, file, g, out, params, body, line, column)
 //!                                   compile, then run at once (no table entry); with params and
-//!                                   body (compileFunction), the body check runs between the two
+//!                                   body (strings: compileFunction), the body check runs between
+//!                                   the two
 //!  n.release(id)                    drops the unit (a FinalizationRegistry of lib/vm.js calls it)
+//!  n.isProxy(v)                     true for a Proxy (lib/vm.js keeps no snapshot of the sync
+//!                                   of a Proxy sandbox: its traps run at each read)
 //!  a SyntaxError: made in the realm of g; out = [line, column, width] (1-based line and UTF-16
 //!                 column of the source given, the width of the error span on that line)
 //! ```
@@ -30,6 +36,13 @@
 //! route RT-VM-IMPORT, ep9_vm). The check is by the referrer's file name only: with a vm file
 //! name that is also the name of a module of the program (`filename: __filename` in a CommonJS
 //! module), the import() calls of that module are refused too while the script runs (G).
+//!
+//! Each compile goes through the unit cache of the runtime (`module/units.rs`, route
+//! RT-VM-UNIT-CACHE): the key is the kind (a script, or a compileFunction wrapper whose body
+//! passed the body check), the file name, the offsets and the text; the import() policy and the
+//! global are not in it (they act at the run). A repeated source is compiled at most twice
+//! (the second compile keeps the unit); each run still loads a copy of the unit (route
+//! VM-UNIT-SHARE, ep9_vm).
 //!
 //! The units are Rust data by id (rule G-8); no JS value is in Rust memory (rule G-1). A unit
 //! runs as a sloppy script whose result is its completion value
@@ -52,6 +65,7 @@ use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDes
 
 use super::{object_of, run_lib, shared};
 use crate::module::Hooks;
+use crate::module::units::{self, UnitKey, UnitKind};
 
 /// The most units that live at once (a forged or runaway count is a `RangeError`, never an
 /// overflow of the id).
@@ -149,12 +163,13 @@ impl Units {
 
 /// Makes `node:vm`: the host functions, then `lib/vm.js` with them.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let table: [(&str, u32, HostFn); 5] = [
+    let table: [(&str, u32, HostFn); 6] = [
         ("makeContext", 0, make_context),
-        ("compile", 4, compile),
+        ("compile", 6, compile),
         ("run", 3, run),
-        ("evaluate", 6, evaluate),
+        ("evaluate", 8, evaluate),
         ("release", 1, release),
+        ("isProxy", 1, is_proxy),
     ];
     let n = object_of(cx, &table, k.into())?;
     let f = run_lib(cx, "node:vm", include_str!("lib/vm.js"))?;
@@ -220,6 +235,16 @@ fn id_arg<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<u32> {
     match v.as_number() {
         Some(n) if n >= 0.0 && n <= f64::from(u32::MAX) && n.fract() == 0.0 => Ok(n as u32),
         _ => Err(cx.throw_type_error("ep9_rt vm: not a script id")),
+    }
+}
+
+/// An offset argument of the internal API: an int32, else 0 (lib/vm.js checks the user's value).
+fn offset_arg(v: Local<'_>) -> i32 {
+    match v.as_number() {
+        Some(n) if n.fract() == 0.0 && n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX) => {
+            n as i32
+        }
+        _ => 0,
     }
 }
 
@@ -393,7 +418,8 @@ fn body_check(params: &str, body: &str) -> Option<String> {
     }
 }
 
-/// `n.compile(source, filename, global, out)`: the id of the compiled unit.
+/// `n.compile(source, filename, global, out, line, column)`: the id of the compiled unit (from
+/// the unit cache, or compiled now and kept there).
 fn compile<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -403,8 +429,18 @@ fn compile<'s>(
     let source = text_arg(cx, args.get(0), "the source")?;
     let file = text_arg(cx, args.get(1), "the file name")?;
     let global = realm_arg(cx, args.get(2))?;
-    let unit = compile_in(cx, &source, &file, global, args.get(3))?;
+    let key = UnitKey {
+        kind: UnitKind::Script,
+        file: &file,
+        line: offset_arg(args.get(4)),
+        column: offset_arg(args.get(5)),
+        text: &source,
+    };
     let rt = shared(cx)?;
+    let out = args.get(3);
+    let unit = units::compile_cached(&rt.loader, &key, || {
+        compile_in(cx, &source, &file, global, out)
+    })?;
     let id = rt.vm.borrow_mut().add(unit, file);
     match id {
         Some(id) => Ok(Local::number(f64::from(id))),
@@ -434,9 +470,14 @@ fn run<'s>(
     run_in(cx, unit, &file, global, policy)
 }
 
-/// `n.evaluate(source, filename, global, out, params, body)`: compile, then run at once. With
-/// `params` and `body` (strings), the body check of compileFunction runs before the run; its
-/// SyntaxError is made in the realm of `global` (no arrow: `out` stays empty).
+/// `n.evaluate(source, filename, global, out, params, body, line, column)`: compile, then run
+/// at once. With `params` and `body` (strings), the body check of compileFunction runs before
+/// the run; its SyntaxError is made in the realm of `global` (no arrow: `out` stays empty). The
+/// unit cache keeps a wrapper of compileFunction only after its body passed the check
+/// ([`UnitKind::Function`]), so a hit runs at once. The check is a function of the key: one
+/// wrapper text comes from one (params, body) pair, as lib/vm.js builds it (`(function (` and
+/// the `with` levels, the params joined by `, `, `) {`, the body, then a suffix fixed by the
+/// levels), and a param has no `)`, `,` or space (`badParam`).
 fn evaluate<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -446,17 +487,38 @@ fn evaluate<'s>(
     let source = text_arg(cx, args.get(0), "the source")?;
     let file = text_arg(cx, args.get(1), "the file name")?;
     let global = realm_arg(cx, args.get(2))?;
-    let unit = compile_in(cx, &source, &file, global, args.get(3))?;
-    if let (Some(p), Some(b)) = (args.get(4).as_string(), args.get(5).as_string()) {
-        let params = cx.to_rust_string(p)?;
-        let body = cx.to_rust_string(b)?;
-        if let Some(message) = body_check(&params, &body) {
-            let t = in_realm(cx, global, |cx| {
-                Ok(cx.throw_error(ErrorKind::SyntaxError, &message))
-            })?;
-            return Err(t);
+    let function = match (args.get(4).as_string(), args.get(5).as_string()) {
+        (Some(p), Some(b)) => Some((cx.to_rust_string(p)?, cx.to_rust_string(b)?)),
+        _ => None,
+    };
+    let key = UnitKey {
+        kind: if function.is_some() {
+            UnitKind::Function
+        } else {
+            UnitKind::Script
+        },
+        file: &file,
+        line: offset_arg(args.get(6)),
+        column: offset_arg(args.get(7)),
+        text: &source,
+    };
+    let rt = shared(cx)?;
+    let unit = match units::cached(&rt.loader, &key) {
+        Some(unit) => unit,
+        None => {
+            let unit = compile_in(cx, &source, &file, global, args.get(3))?;
+            if let Some((params, body)) = &function
+                && let Some(message) = body_check(params, body)
+            {
+                let t = in_realm(cx, global, |cx| {
+                    Ok(cx.throw_error(ErrorKind::SyntaxError, &message))
+                })?;
+                return Err(t);
+            }
+            units::keep(&rt.loader, &key, &unit);
+            unit
         }
-    }
+    };
     run_in(cx, unit, &file, global, None)
 }
 
@@ -473,9 +535,76 @@ fn release<'s>(
     Ok(Local::undefined())
 }
 
+/// `n.isProxy(v)`: true if `v` is a Proxy (runs no JS).
+fn is_proxy<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(Local::boolean(cx.is_proxy(args.get(0))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use crate::{ClockKind, Entry, EntryKind, Runtime, RuntimeOptions, Stdio};
+
+    /// R32 4.4: the unit cache pins no realm. A context runs a Script, a runInContext script
+    /// and a compileFunction function twice each (so the cache keeps their 3 units); after the
+    /// program drops the context and collects, the context's global is gone (a WeakRef) while
+    /// the cache still holds the 3 units. The freed line is checked in release builds only: a
+    /// debug ep9rt keeps any WeakRef target across `gc()` (M: a plain `{}` made in a timer, with
+    /// no node:vm; the heap also scans the native stack, and debug frames are larger: G).
+    #[test]
+    fn a_context_realm_is_freed_while_the_cache_holds_its_units() {
+        let code = "const vm = require('node:vm');\n\
+            const src = 'var a = [1, 2, 3].map((x) => x * 2); function f(o) { return o.k + a.length; } f({ k: 1 }) + f({ k: 2 });';\n\
+            let wr;\n\
+            (function () {\n\
+              const ctx = vm.createContext({ s: 1 });\n\
+              const out = [];\n\
+              for (let i = 0; i < 2; i++) {\n\
+                out.push(new vm.Script(src, { filename: 'held.js' }).runInContext(ctx));\n\
+                out.push(vm.runInContext(src, ctx, { filename: 'held2.js' }));\n\
+                out.push(vm.compileFunction('return s + 1', [], { parsingContext: ctx })());\n\
+              }\n\
+              print(out.join());\n\
+              wr = new WeakRef(vm.runInContext('globalThis', ctx));\n\
+            })();\n\
+            setTimeout(() => { gc(); setTimeout(() => { gc(); print('freed', wr.deref() === undefined); }, 1); }, 1);\n";
+        let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let opts = RuntimeOptions {
+            entry: Entry::Eval {
+                code: code.to_string(),
+                kind: EntryKind::Auto,
+            },
+            stdio: Stdio::Capture(Arc::clone(&buf)),
+            clock: ClockKind::Test,
+            ..RuntimeOptions::default()
+        };
+        let joined = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut rt = Runtime::new(opts).ok()?;
+                let status = rt.run_main();
+                let kept = rt.shared().loader.borrow().unit_cache().len();
+                Some((status, kept))
+            })
+            .ok()
+            .and_then(|t| t.join().ok())
+            .flatten();
+        let out = String::from_utf8_lossy(&buf.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_owned();
+        assert_eq!(joined, Some((0, 3)), "{out}");
+        let (runs, freed) = out.split_once('\n').unwrap_or((&out, ""));
+        assert_eq!(runs, "9,9,2,9,9,2");
+        if !cfg!(debug_assertions) {
+            assert_eq!(freed, "freed true\n");
+        }
+    }
 
     #[test]
     fn unit_ids_are_reused_after_a_release() {
