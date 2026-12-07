@@ -4,7 +4,7 @@
 //! ```text
 //!  bootstrap (globals.rs) ─► install ─► url::install: lib/url.js (a port of the
 //!      URLSearchParams part of node's lib/internal/url.js, MIT) ─► the record
-//!      K.mods["ep9:url"] = { URLSearchParams, isURLSearchParams, the hooks of the URL class }
+//!      K.mods["ep9:url"] = { URLSearchParams, isURLSearchParams }
 //!    ─► globalThis.URLSearchParams: a data property (writable, not enumerable, configurable),
 //!       as node's (owner call OC-W6: no lazy accessor)
 //! ```

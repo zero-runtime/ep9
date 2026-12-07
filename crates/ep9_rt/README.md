@@ -68,9 +68,9 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   code may run before (node makes them when its files load). The steps that make them use no
   array iterator, no `Array[Symbol.species]` and no write that an index setter on a prototype
   can see (`tests/e2e/web/usp_primordials_tables.js`).
-- No `URL` yet (piece P4b), so no `url.searchParams`. The record keeps the hooks of node's
-  static blocks for P4b: `setURLSearchParamsContext`, `getURLSearchParamsList`,
-  `setURLSearchParams`, and `onModified(fn)` (node's `setURLSearchParamsModified`).
+- No `URL` yet (piece P4b), so no `url.searchParams`. The hooks of node's static blocks (the
+  list and the URL context of an instance) stay inside `lib/url.js`, not in the record: user
+  code can reach `K` (debt KEEP-SYM; `tests/e2e/web/usp_record.js`).
 - Gap (M): `console.log` of a URLSearchParams or of its iterator does not give node's text (no
   `util.inspect.custom` methods; node:util is another piece).
 - Gap: node's `structuredClone` refuses a URLSearchParams (`DataCloneError`). The record's

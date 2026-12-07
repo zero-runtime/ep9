@@ -35,10 +35,12 @@
 // Node.js is MIT: the text is in THIRD-PARTY-LICENSE (the "Node.js" entry).
 //
 // ep9 changes:
-// - No URL class here (map M4 W7 piece P4b). The hooks of node's static blocks stay:
-//   setURLSearchParamsContext, getURLSearchParamsList and setURLSearchParams are in the record,
-//   and setURLSearchParamsModified is the record's onModified(fn) (P4b sets it). Until then no
-//   URLSearchParams has a context, so no call reaches it.
+// - No URL class here (map M4 W7 piece P4b). The hooks of node's static blocks
+//   (setURLSearchParamsContext, getURLSearchParamsList, setURLSearchParams,
+//   setURLSearchParamsModified) stay inside this function: user code can reach K.mods (debt
+//   KEEP-SYM), so the record has no function that reads or changes the list of an instance. The
+//   URL class of P4b gets them here, as node's file has both classes. Until then no
+//   URLSearchParams has a context.
 // - No [util.inspect.custom] methods (node:util is not in ep9_rt yet; another piece), so
 //   console.log of a URLSearchParams does not give node's text.
 // - No markTransferMode: the record's isURLSearchParams(v) is the brand check for a later
@@ -62,9 +64,8 @@
 //   that an index setter on a prototype can see (tables() below).
 // - The file is one function expression.
 //
-// The completion value is a function () -> { URLSearchParams, isURLSearchParams,
-// setURLSearchParamsContext, getURLSearchParamsList, setURLSearchParams, onModified };
-// web/url.rs calls it at the bootstrap and keeps the record in K.mods["ep9:url"].
+// The completion value is a function () -> { URLSearchParams, isURLSearchParams }; web/url.rs
+// calls it at the bootstrap and keeps the record in K.mods["ep9:url"].
 (function () {
   'use strict';
 
@@ -540,6 +541,8 @@
 
   // ---- lib/internal/url.js ----
 
+  // node's hooks between the two classes. Only this function sees them: the URL class of piece
+  // P4b (in this file, as in node) sets setURLSearchParamsModified and uses the others.
   let setURLSearchParamsModified;
   let setURLSearchParamsContext;
   let getURLSearchParamsList;
@@ -1197,16 +1200,11 @@
     while (r < sizeRight) out[o++] = rBuffer[r++];
   }
 
+  // Only the class and the brand check: the hooks of the static blocks stay in this function
+  // (user code can reach K.mods).
   return {
     __proto__: null,
     URLSearchParams,
     isURLSearchParams,
-    setURLSearchParamsContext,
-    getURLSearchParamsList,
-    setURLSearchParams,
-    // The URL class of piece P4b sets node's setURLSearchParamsModified here.
-    onModified(fn) {
-      setURLSearchParamsModified = fn;
-    },
   };
 });

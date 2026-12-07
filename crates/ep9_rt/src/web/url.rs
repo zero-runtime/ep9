@@ -11,9 +11,11 @@
 //! |---|---|
 //! | `URLSearchParams` | the class (the global) |
 //! | `isURLSearchParams(v)` | the brand check (for a later structuredClone refusal) |
-//! | `setURLSearchParamsContext`, `getURLSearchParamsList`, `setURLSearchParams`, `onModified(fn)` | the hooks of node's static blocks for the URL class of piece P4b (`url.searchParams`) |
 //!
-//! Until P4b no URLSearchParams has a URL context, so no hook is called.
+//! The hooks of node's static blocks (the list and the URL context of an instance) are not in
+//! the record: user code can reach `K` (debt KEEP-SYM). The URL class of piece P4b
+//! (`url.searchParams`) gets them inside `lib/url.js`. Until P4b no URLSearchParams has a URL
+//! context.
 
 use ep9_vm::{Cx, JsObject, JsResult, Local, PropertyDescriptor};
 
