@@ -45,3 +45,10 @@ TypeError ERR_INVALID_ARG_TYPE The "inspectOptions" argument must be of type obj
    8,  9, 10, 11, 12, 13, 14,
   15, 16, 17
 ]
+1 2 12345678901234567000
+1_234_567 7 NaN
+true rethrows
+RangeError true name
+TypeError true name,message
+null object true
+undefined object true

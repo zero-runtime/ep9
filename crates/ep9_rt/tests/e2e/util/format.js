@@ -40,3 +40,36 @@ for (const bad of [null, undefined, 1, 'str', () => {}]) {
 // The %s of an object with a built-in toString uses depth 0, compact 3 and no colors.
 console.log(util.formatWithOptions({ colors: true, depth: 5 }, '%s', { a: { b: 1 } }));
 console.log(util.format('%s', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]));
+// %d is node's Number(value): an object that gives a BigInt prints that BigInt as a Number.
+console.log(f('%d', Object(1n)), f('%d', { valueOf() { return 2n; } }), f('%d', Object(12345678901234567890n)));
+console.log(util.formatWithOptions({ numericSeparator: true }, '%d', Object(1234567n)), f('%d', [7]), f('%d', {}));
+// %j after a throw of toJSON: err.name first; the message is read only for a TypeError.
+const jsonThrow = (v) => ({ toJSON() { throw v; } });
+const plainErr = new Error('plain');
+Object.defineProperty(plainErr, 'message', { get() { throw new Error('message read'); } });
+try {
+  f('%j', jsonThrow(plainErr));
+} catch (e) {
+  console.log('%j rethrows', e === plainErr);
+}
+const reads = [];
+const named = (name) => ({
+  get name() { reads.push('name'); return name; },
+  get message() { reads.push('message'); return 'm'; },
+});
+for (const name of ['RangeError', 'TypeError']) {
+  const v = named(name);
+  try {
+    f('%j', jsonThrow(v));
+  } catch (e) {
+    console.log(name, e === v, reads.join(','));
+  }
+  reads.length = 0;
+}
+for (const v of [null, undefined]) {
+  try {
+    f('%j', jsonThrow(v));
+  } catch (e) {
+    console.log(String(v), typeof e, e instanceof TypeError);
+  }
+}

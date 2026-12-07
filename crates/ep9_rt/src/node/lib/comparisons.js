@@ -5,7 +5,9 @@
 // Node.js contributors. All rights reserved."
 // ep9 changes: no primordials (the built-ins below are read when the file runs and called
 // through uncurried calls, RT-PRIMORDIALS); the type checks are the host functions of
-// node/util.rs (n.types: a private copy, so a change to util.types does not reach this file);
+// node/util.rs (n.types: a private copy, so a change to util.types does not reach this file;
+// isArrayBufferView is isTypedArray or isDataView there, not ArrayBuffer.isView, which user
+// code can replace);
 // getOwnNonIndexProperties and Buffer's compare are JS here; SafeSet is a Set subclass with
 // its own copies of the Set methods; detectCycles runs with the cycle memo from the start
 // (node first runs with none and runs again after a stack overflow); the file is one function
@@ -107,8 +109,8 @@
 
   const {
     isAnyArrayBuffer,
-    isArrayBufferView,
     isDataView,
+    isTypedArray,
     isDate,
     isMap,
     isRegExp,
@@ -127,6 +129,8 @@
     isWeakMap,
     isWeakSet,
   } = n.types;
+  // node's primordial ArrayBufferIsView: true for a TypedArray and a DataView (the VM checks).
+  const isArrayBufferView = (v) => isTypedArray(v) || isDataView(v);
 
   // node's isError of lib/internal/util.js.
   function isError(e) {
@@ -226,14 +230,19 @@
       compare(new Uint8Array(buf1), new Uint8Array(buf2)) === 0;
   }
 
-  // ep9: node's Buffer compare (C++) of 2 views: the bytes of each, in order.
+  // ep9: node's Buffer compare (C++) of 2 views: the bytes of each, in order. A view of no
+  // bytes (a detached buffer too, as node reads it) gives an empty array.
   function viewBytes(v) {
     if (isDataView(v)) {
+      const len = DataViewPrototypeGetByteLength(v);
+      if (len === 0) return new Uint8Array(0);
       return new Uint8Array(DataViewPrototypeGetBuffer(v), DataViewPrototypeGetByteOffset(v),
-                            DataViewPrototypeGetByteLength(v));
+                            len);
     }
+    const len = getByteLength(v);
+    if (len === 0) return new Uint8Array(0);
     return new Uint8Array(TypedArrayPrototypeGetBuffer(v), TypedArrayPrototypeGetByteOffset(v),
-                          getByteLength(v));
+                          len);
   }
 
   function compare(a, b) {

@@ -52,3 +52,22 @@ let reads = 0;
 const getter = { get g() { reads++; return 1; } };
 console.log(eq(getter, { g: 1 }), reads);
 console.log(eq(new Set([null]), new Set([null])), eq(new Map([[null, 1]]), new Map([[null, 1]])));
+// The view check is the VM's (node's primordial ArrayBufferIsView): a later change of
+// ArrayBuffer.isView does not make 2 different DataViews equal.
+const realIsView = ArrayBuffer.isView;
+ArrayBuffer.isView = () => false;
+console.log(eq(new DataView(new Uint8Array([1]).buffer), new DataView(new Uint8Array([2]).buffer)));
+ArrayBuffer.isView = realIsView;
+// A view of a detached buffer has no bytes (node reads it so): no throw.
+const detached = (T, n) => {
+  const v = new T(n);
+  v.buffer.transfer();
+  return v;
+};
+console.log(eq(detached(Uint8Array, 4), detached(Uint8Array, 4)), eq(detached(Float64Array, 2), detached(Float64Array, 2)));
+console.log(eq(detached(Uint8Array, 4), new Uint8Array(0)), eq(detached(Uint8Array, 4), new Uint8Array(1)));
+const da = detached(Uint8Array, 2);
+da.x = 1;
+const db = detached(Uint8Array, 2);
+db.x = 2;
+console.log(eq(da, db), eq(new Uint8Array(0), new Uint8Array(0)));

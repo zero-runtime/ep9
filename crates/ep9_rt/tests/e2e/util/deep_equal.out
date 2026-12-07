@@ -57,3 +57,7 @@ true
 true
 true 1
 true true
+false
+true true
+true false
+false true

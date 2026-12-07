@@ -172,9 +172,11 @@ fn number_no_color<'s>(
     number_text(cx, v.as_number().unwrap_or(f64::NAN), sep)
 }
 
-/// node's `tryStringify`: `JSONStringify(arg)`, `[Circular]` when it throws a TypeError with
-/// the first message line of the cycle error (node finds that line by a stringify of
-/// `a = {}; a.a = a`; ep9 does the same at each throw). `JSONStringify` is the one that
+/// node's `tryStringify`: `JSONStringify(arg)`; when it throws, in node's order: the first
+/// message line of the cycle error (node finds it once by a stringify of `a = {}; a.a = a`;
+/// ep9 at each throw), then `err.name` (a property read: a TypeError for null and
+/// undefined), and only for the name `'TypeError'` the first line of `err.message`: the same
+/// line gives `[Circular]`, else `err` is thrown again. `JSONStringify` is the one that
 /// `lib/inspect.js` took when it ran.
 fn try_stringify<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
     let f = inspect::primordial(cx, "JSONStringify")?;
@@ -182,25 +184,19 @@ fn try_stringify<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
         Ok(r) => cx.to_rust_string(r),
         Err(t) => {
             let e = cx.catch_exception(t)?;
-            let line = first_error_line(cx, e)?;
-            let is_type_error = match e.as_object() {
-                Some(o) => {
-                    let n = cx.get(o, "name")?;
-                    n.as_string().is_some() && cx.to_rust_string(n)? == "TypeError"
+            let a = cx.new_object();
+            cx.set(a, "a", a, true)?;
+            let circular = match cx.call(f, Local::undefined(), &[a.into()]) {
+                Ok(_) => None,
+                Err(t) => {
+                    let ce = cx.catch_exception(t)?;
+                    Some(first_error_line(cx, ce)?)
                 }
-                None => false,
             };
-            if is_type_error && line.is_some() {
-                let a = cx.new_object();
-                cx.set(a, "a", a, true)?;
-                let circular = match cx.call(f, Local::undefined(), &[a.into()]) {
-                    Ok(_) => None,
-                    Err(t) => {
-                        let ce = cx.catch_exception(t)?;
-                        first_error_line(cx, ce)?
-                    }
-                };
-                if circular.is_some() && circular == line {
+            let name = cx.get_v(e, "name")?;
+            if name.as_string().is_some() && cx.to_rust_string(name)? == "TypeError" {
+                let line = first_error_line(cx, e)?;
+                if circular.is_some_and(|c| c == line) {
                     return Ok("[Circular]".to_string());
                 }
             }
@@ -209,15 +205,15 @@ fn try_stringify<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
     }
 }
 
-/// node's `firstErrorLine`: the message of `e` up to its first line break (`None` when `e`
-/// is not an object).
-fn first_error_line<'s>(cx: &mut Cx<'s>, e: Local<'s>) -> JsResult<Option<String>> {
-    let Some(o) = e.as_object() else {
-        return Ok(None);
-    };
-    let m = cx.get(o, "message")?;
+/// node's `firstErrorLine`: `StringPrototypeSplit(error.message, '\n', 1)[0]` (a TypeError
+/// when the message is undefined or null, as `split` on them).
+fn first_error_line<'s>(cx: &mut Cx<'s>, e: Local<'s>) -> JsResult<String> {
+    let m = cx.get_v(e, "message")?;
+    if m.is_undefined_or_null() {
+        return Err(cx.throw_type_error("String.prototype.split called on null or undefined"));
+    }
     let m = cx.to_rust_string(m)?;
-    Ok(Some(m.split('\n').next().unwrap_or("").to_string()))
+    Ok(m.split('\n').next().unwrap_or("").to_string())
 }
 
 /// The text of one directive `%c` for the argument `v`.
@@ -257,7 +253,14 @@ fn directive<'s>(
             } else if v.is_symbol() {
                 "NaN".to_string()
             } else {
-                let n = cx.to_number(v)?;
+                // node: `Number(tempNum)`: ToNumeric, and a BigInt (from an object) as its
+                // Number value.
+                let n = cx.to_numeric(v)?;
+                let n = if cx.is_bigint(n) {
+                    cx.bigint_to_number(n)
+                } else {
+                    n.as_number().unwrap_or(f64::NAN)
+                };
                 number_no_color(cx, Local::number(n), opts)?
             }
         }
