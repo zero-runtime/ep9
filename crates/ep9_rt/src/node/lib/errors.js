@@ -82,7 +82,8 @@
   // util.inspect(value, opts) in node's form on the small inspect of ep9_rt (node:util is not
   // in ep9_rt yet): the third argument of a custom inspect call. It reads only the depth
   // (opts.depth or the legacy third argument) and customInspect (own keys of opts, as node's
-  // inspect copies them); a negative depth is inspectShallow; null or Infinity is a deep inspect.
+  // inspect copies them; node tests it for truth, so an own undefined is off); a negative depth
+  // is inspectShallow; null or Infinity is a deep inspect.
   function utilInspect(value, opts) {
     let depth = 2;
     let customInspect = true;
@@ -90,7 +91,7 @@
     if (opts && typeof opts === 'object') {
       const keys = Object.keys(opts);
       if (keys.includes('depth')) depth = opts.depth;
-      if (keys.includes('customInspect')) customInspect = opts.customInspect;
+      if (keys.includes('customInspect')) customInspect = !!opts.customInspect;
     }
     if (typeof depth === 'number' && depth < 0) return inspectShallow(value, depth, customInspect);
     if (depth === null || depth === Infinity) depth = 1000;

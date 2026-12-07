@@ -25,6 +25,7 @@ undefined boom false
 ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received [Object: null prototype] true
 ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received [Object: null prototype] reads 1 true
 ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received [Object: null prototype] {} true
+ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received [Object: null prototype] true
 listeners 2
 main ends
 warning MaxListenersExceededWarning Possible EventTarget memory leak detected. 11 foo listeners added to EventTarget. MaxListeners is 10. Use events.setMaxListeners() to increase limit 11 foo true

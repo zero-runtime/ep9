@@ -5,9 +5,9 @@
 // tick, then node's default print on stderr. A bad argument of emitWarning: node's
 // ERR_INVALID_ARG_TYPE (its "Received" text and its toString). A custom inspect function in
 // these texts (Codex r1 #4): node's depth -1 call, with node's options (stylize and the rest)
-// and an inspect function. That inspect function with customInspect false (or 0): node's raw
-// form, with no read of the custom key; an enumerable own symbol key counts as a key there
-// (check K1).
+// and an inspect function. That inspect function with customInspect false (or 0, or an own
+// undefined): node's raw form, with no read of the custom key; an enumerable own symbol key
+// counts as a key there (check K1).
 const { setMaxListeners } = require('events');
 process.on('warning', (w) => print('warning', w.name, w.message, w.count, w.type, w.target === t || w.target === m));
 const t = new EventTarget();
@@ -100,6 +100,7 @@ const bad = [
     },
   }],
   [Object.defineProperty(Object.create(null), Symbol('hidden'), { value: 1 })],
+  [{ __proto__: null, k: 1, [custom](depth, options, inspect) { return inspect(this, { ...options, customInspect: undefined }); } }],
 ];
 for (const args of bad) {
   try {
