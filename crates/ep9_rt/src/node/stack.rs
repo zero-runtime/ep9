@@ -23,14 +23,18 @@
 //! Realms: a host function runs in its own realm (H20 R5), so the record, the shim, its
 //! functions, the CallSite objects and the error made here all belong to the realm of the
 //! `Error` that holds the function. A node:vm context gets its own set (`vm.rs` calls
-//! [`install`] in the new realm); no function of the main realm is reachable from it.
+//! [`install`] in the new realm); no function of the main realm is reachable from it, unless
+//! main code calls the main `Error.captureStackTrace` on a context object (that object gets the
+//! main pair; node gives it the pair of the object's realm).
 //!
 //! What stays out (the VM frame walk is not public before HH-12): `new Error().stack` keeps
 //! form H, so `Error.prepareStackTrace` and `Error.stackTraceLimit` act only inside
 //! `captureStackTrace` (node calls the prepare function at the first read of any error's
-//! `stack`, with up to `stackTraceLimit` frames); the frames above `fn` are cut by its name,
-//! not by identity; at most the VM's 10 frames, so a limit above 10 gives no more; the frame
-//! text is form H (`at Foo`, not `at new Foo` or `at Object.<anonymous>`).
+//! `stack`, with up to `stackTraceLimit` frames); the frames above `fn` are cut by its name
+//! (its `name` property, else the name in its source text), not by identity, so a function
+//! with no name in its frame line (make-error's renamed wrapper) is not found; at most the VM's
+//! 10 frames, so a limit above 10 gives no more; the frame text is form H (`at Foo`, not
+//! `at new Foo` or `at Object.<anonymous>`).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -99,7 +103,12 @@ fn shim<'s>(cx: &mut Cx<'s>, record: Local<'s, JsObject>) -> JsResult<Local<'s, 
     let f = run_lib(cx, "ep9:stack", include_str!("lib/stack.js"))?;
     let error = cx.intrinsic(IntrinsicId::Error);
     let global = cx.global();
-    let s = cx.call(f, Local::undefined(), &[error.into(), global.into()])?;
+    let check = cx.new_builtin_closure(proxy_check, "", 1, Local::undefined());
+    let s = cx.call(
+        f,
+        Local::undefined(),
+        &[error.into(), global.into(), check.into()],
+    )?;
     let Some(s) = s.as_object() else {
         return Err(cx.throw_error(ErrorKind::Error, "ep9_rt: lib/stack.js gives no object"));
     };
@@ -193,6 +202,17 @@ fn stack_set<'s>(
 ) -> JsResult<Local<'s>> {
     let v = args.get(0);
     call_shim(cx, &args, SET, this, &[v])
+}
+
+/// `isProxy(v)` of `lib/stack.js` (only the shim holds it): whether `v` is a Proxy. It asks `v`
+/// nothing, so the walk to the holder of the stack data runs no trap (V8's lookup stops there).
+fn proxy_check<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(Local::boolean(cx.is_proxy(args.get(0))))
 }
 
 /// `Error.prepareStackTrace(error, trace)` of node (`ErrorPrepareStackTrace`): the default text.

@@ -100,6 +100,19 @@ function bound() { const o = {}; Error.captureStackTrace(o, bound.bind(null)); r
 print('bound', bound());
 function notFn() { const o = {}; Error.captureStackTrace(o, 'notFn'); return frame(o.stack); }
 print('not a function', notFn());
-function rec(n) { if (n > 0) return rec(n - 1); const o = {}; Error.captureStackTrace(o, rec); return o.stack.split('\n').length - 1; }
+function rec(n) { if (n > 0) return rec(n - 1); const o = {}; Error.captureStackTrace(o, rec); return frame(o.stack); }
 function callRec() { return rec(2); }
-print('first frame of fn', callRec() >= 1);
+print('first frame of fn', callRec());
+
+// http-errors renames each constructor (its nameFunc), and a class can have a static `name`
+// getter: the cut still finds the function (node by identity, ep9rt by the name in its source).
+const NotFoundError = createServerError('NotFoundError');
+Object.defineProperty(NotFoundError, 'name', { value: 'NotFoundError' });
+function lookup() { return new NotFoundError('no user'); }
+print('renamed', NotFoundError.name, show(lookup()));
+class Named extends Error {
+  static get name() { return 'Other'; }
+  constructor(m) { super(m); Error.captureStackTrace(this, this.constructor); }
+}
+function makeNamed() { return new Named('n'); }
+print('name getter', show(makeNamed()));

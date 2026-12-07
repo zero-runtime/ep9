@@ -92,8 +92,9 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   accessor `stack`; the first read makes the text (the head from `obj`'s name and message at
   that time) or calls `Error.prepareStackTrace(obj, callSites)`, and keeps the result. The
   frames come from the stack text of an error that the host function makes (form H, at most
-  the VM's 10 frames); the frames above and including `fn` are cut by `fn`'s name. A CallSite
-  is parsed from one frame line: no receiver, no `new`, no eval origin (see `lib/stack.js`).
+  the VM's 10 frames); the frames above and including `fn` are cut by `fn`'s name (its `name`
+  property, else the name in its source text). A CallSite is parsed from one frame line: no
+  receiver, no `new`, no eval origin (see `lib/stack.js`).
 - Not in the shim: `new Error().stack` keeps form H (`Error.prepareStackTrace` and
   `Error.stackTraceLimit` act only inside `captureStackTrace`; node uses both for every
   error); a node:vm context error goes to its own realm's prepare function or the default

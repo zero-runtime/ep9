@@ -139,3 +139,14 @@ class Custom extends Error { constructor(m) { super(m); this.name = 'Custom'; Er
 function makeCustom() { return new Custom('c'); }
 print('formatter', makeCustom().stack);
 Error.prepareStackTrace = saved;
+
+// V8's rule: while a prepare function runs, a read of a stack not made yet gives the default
+// text (it is kept), and the prepare function is not called again.
+let pcalls = 0;
+const other = { name: 'Other' };
+Error.captureStackTrace(other);
+Error.prepareStackTrace = (err) => { pcalls++; return `P(${err.name}) ${err.stack.split('\n')[0]} ${other.stack.split('\n')[0]}`; };
+const me = { name: 'Me' };
+Error.captureStackTrace(me);
+print('read inside prepare', me.stack, pcalls, other.stack.split('\n')[0], me.stack, pcalls);
+Error.prepareStackTrace = saved;

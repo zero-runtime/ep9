@@ -10,4 +10,6 @@ cut     at callTop (error_classes.js:94:29)
 not on the stack "Error"
 bound     at bound (error_classes.js:99:40)
 not a function     at notFn (error_classes.js:101:40)
-first frame of fn true
+first frame of fn     at rec (error_classes.js:103:37)
+renamed NotFoundError NotFoundError | no user | NotFoundError: no user | NotFoundError: no user |     at lookup (error_classes.js:111:28)
+name getter Error | n | Error: n | Error: n |     at makeNamed (error_classes.js:117:31)

@@ -40,3 +40,8 @@ head throws number 5
 head throws object Cannot convert a Symbol value to a string
 late Late: m1 Late: m1
 error target true Error: own
+inherit get Held true
+inherit set none through child through child
+no holder undefined
+no holder set undefined
+proxy undefined undefined

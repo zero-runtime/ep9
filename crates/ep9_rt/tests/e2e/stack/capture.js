@@ -92,3 +92,19 @@ print('late', first, late.stack.split('\n')[0]);
 const e = new Error('own');
 Error.captureStackTrace(e);
 print('error target', desc(e, 'stack').startsWith('get=fn'), e.stack.split('\n')[0]);
+// The holder (V8): a read or a write through an object that inherits the accessor acts on the
+// first captured object on the prototype chain; with no captured holder a write does nothing;
+// a Proxy (the receiver, or on the chain) ends the walk.
+const held = { name: 'Held' };
+Error.captureStackTrace(held);
+const child = Object.create(held);
+print('inherit get', child.stack.split('\n')[0], child.stack === held.stack);
+child.stack = 'through child';
+print('inherit set', desc(child, 'stack'), held.stack, child.stack);
+const lone = {};
+dp.set.call(lone, 7);
+Object.defineProperty(lone, 'stack', { get: dp.get, set: dp.set, configurable: true });
+print('no holder', lone.stack);
+lone.stack = 8;
+print('no holder set', lone.stack);
+print('proxy', new Proxy(held, {}).stack, Object.create(new Proxy(held, {})).stack);
