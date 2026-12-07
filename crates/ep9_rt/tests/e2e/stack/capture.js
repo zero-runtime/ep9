@@ -108,3 +108,15 @@ print('no holder', lone.stack);
 lone.stack = 8;
 print('no holder set', lone.stack);
 print('proxy', new Proxy(held, {}).stack, Object.create(new Proxy(held, {})).stack);
+// The frames come from a text whose head is not read from Error.prototype: a `name` there with
+// a frame line in it adds no frame.
+const nameDesc = Object.getOwnPropertyDescriptor(Error.prototype, 'name');
+let firstFrame;
+try {
+  Error.prototype.name = 'E\n    at fake (/x/fake.js:1:1)';
+  function underName() { const o = {}; Error.captureStackTrace(o); return o; }
+  firstFrame = underName().stack.split('\n')[1].trim().split(' ').slice(0, 2).join(' ');
+} finally {
+  Object.defineProperty(Error.prototype, 'name', nameDesc);
+}
+print('Error.prototype.name with a frame line', firstFrame, Error.prototype.name);

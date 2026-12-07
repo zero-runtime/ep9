@@ -45,3 +45,4 @@ inherit set none through child through child
 no holder undefined
 no holder set undefined
 proxy undefined undefined
+Error.prototype.name with a frame line at underName Error

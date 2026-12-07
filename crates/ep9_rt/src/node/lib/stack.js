@@ -36,7 +36,7 @@
 (function (E, G, isProxy) {
   'use strict';
 
-  const { apply, getOwnPropertyDescriptor, getPrototypeOf } = Reflect;
+  const { apply, defineProperty, getOwnPropertyDescriptor, getPrototypeOf } = Reflect;
   const { hasOwn } = Object;
   const call = Function.prototype.call;
   const uncurry = (f) => apply(Function.prototype.bind, call, [f]);
@@ -56,10 +56,20 @@
   // obj -> { frames: [X] | null, done, value }
   const states = new WeakMap();
 
+  // Adds v at the end of the new array a with a define (CreateDataProperty), as V8 fills its
+  // arrays: a [[Set]] would run an index setter on Array.prototype (user code) and lose v.
+  function append(a, v) {
+    defineProperty(a, a.length, {
+      __proto__: null, value: v, writable: true, enumerable: true, configurable: true,
+    });
+  }
+
   // V8's GetStackTraceLimit: a data property of %Error% or its prototypes; -1: not a number.
+  // A Proxy ends the lookup with no value (V8's GetDataProperty; no trap runs).
   function limit() {
     let o = E;
     while (o !== null) {
+      if (isProxy(o)) return -1;
       const d = getOwnPropertyDescriptor(o, 'stackTraceLimit');
       if (d !== undefined) {
         if (!hasOwn(d, 'value') || typeof d.value !== 'number') return -1;
@@ -72,7 +82,8 @@
     return -1;
   }
 
-  // The frame lines X of a form H stack text (the head line dropped).
+  // The frame lines X of a form H stack text (the head line dropped; node/stack.rs gives a
+  // text whose head is `Error`, so the head has no frame separator).
   function framesOf(text) {
     const out = [];
     if (typeof text !== 'string') return out;
@@ -80,7 +91,7 @@
     while (i !== -1) {
       const from = i + SEP.length;
       const j = StringPrototypeIndexOf(text, SEP, from);
-      out[out.length] = StringPrototypeSlice(text, from, j === -1 ? text.length : j);
+      append(out, StringPrototypeSlice(text, from, j === -1 ? text.length : j));
       i = j;
     }
     return out;
@@ -170,7 +181,7 @@
       }
       frames = [];
       for (let i = from; i < all.length && frames.length < n; i++) {
-        frames[frames.length] = all[i];
+        append(frames, all[i]);
       }
     }
     WeakMapPrototypeSet(states, obj, { frames, done: false, value: undefined });
@@ -262,15 +273,38 @@
   }
 
   // V8's rule (FormatStackTrace): while a format runs node's policy (a prepare function, or the
-  // default), any other format gives the default text, which is kept.
+  // default), any other format gives V8's own text (nestedFormat), which is kept.
   let formatting = false;
+
+  // V8's own text (AppendErrorString, then the frames): no policy step runs. A head that throws
+  // gives "<error: X>" (X: the head text of the thrown object), or "<error>" when the thrown
+  // value is not an object or its head text throws too.
+  function nestedFormat(error, frames) {
+    let head;
+    try {
+      head = errorString(error);
+    } catch (x) {
+      head = '<error>';
+      if ((typeof x === 'object' && x !== null) || typeof x === 'function') {
+        try {
+          head = `<error: ${errorString(x)}>`;
+        } catch {
+          // "<error>"
+        }
+      }
+    }
+    if (frames.length === 0) {
+      return head;
+    }
+    return `${head}${SEP}${ArrayPrototypeJoin(frames, SEP)}`;
+  }
 
   // node's prepareStackTraceCallback: the realm's Error.prepareStackTrace, then %Error%'s.
   function format(error, frames) {
-    if (formatting) return defaultPrepare(error, frames);
+    if (formatting) return nestedFormat(error, frames);
     const trace = [];
     for (let i = 0; i < frames.length; i++) {
-      trace[i] = new CallSite(frames[i]);
+      append(trace, new CallSite(frames[i]));
     }
     formatting = true;
     try {
@@ -305,13 +339,13 @@
       const h = holderOf(this);
       if (h === undefined) return undefined;
       const st = WeakMapPrototypeGet(states, h);
-      if (!st.done) {
-        // A throw of the prepare function keeps nothing: the next read calls it again.
-        const value = st.frames === null ? undefined : format(h, st.frames);
-        st.done = true;
-        st.value = value;
-      }
-      return st.value;
+      if (st.done) return st.value;
+      // A throw of the prepare function keeps nothing: the next read calls it again.
+      const value = st.frames === null ? undefined : format(h, st.frames);
+      // As V8, the value goes to the holder after the call, also when the prepare function
+      // captured the holder again (that made a new state).
+      WeakMapPrototypeSet(states, h, { frames: null, done: true, value });
+      return value;
     },
     function (value) {
       const h = holderOf(this);

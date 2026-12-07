@@ -11,8 +11,9 @@
 //!  Error.captureStackTrace(obj, fn)
 //!    obj not an object, or a Proxy ─► TypeError "invalid_argument" (V8's text)
 //!    obj not extensible            ─► TypeError (V8's text)
-//!    a new Error made here         ─► its stack text starts at the JS caller (host frames have
-//!                                     no line), up to the VM's 10 frames
+//!    a new error made here         ─► its stack text starts at the JS caller (host frames have
+//!                                     no line), up to the VM's 10 frames; its head is `Error`
+//!                                     (its prototype: a new empty object with no prototype)
 //!    own accessor obj.stack        ─► the realm's pair R.get, R.set (host functions; not
 //!                                     enumerable, configurable)
 //!    R.shim, or lib/stack.js run now in this realm ─► shim.capture(obj, fn, text)
@@ -144,13 +145,12 @@ fn capture_stack_trace<'s>(
     if !cx.is_extensible(obj)? {
         return Err(cx.throw_type_error("Cannot define property stack, object is not extensible"));
     }
-    // The frames: an error made by a host function has the JS frames from its caller down.
-    let t = cx.throw_error(ErrorKind::Error, "");
-    let e = cx.catch_exception(t)?;
-    let text = match e.as_object() {
-        Some(e) => cx.get(e, "stack")?,
-        None => Local::undefined(),
-    };
+    // The frames: an error made by a host function has the JS frames from its caller down. Its
+    // prototype has a null prototype and no keys, so the head line of the text is `Error` (no
+    // user `name` on the chain can add a frame line to the text).
+    let proto = cx.new_object_with_proto(Local::null());
+    let e = cx.new_error_object(proto, None);
+    let text = cx.get(e, "stack")?;
     let r = record(cx, &args)?;
     let get = cx.get(r, GET)?;
     let set = cx.get(r, SET)?;

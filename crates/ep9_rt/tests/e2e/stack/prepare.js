@@ -150,3 +150,56 @@ const me = { name: 'Me' };
 Error.captureStackTrace(me);
 print('read inside prepare', me.stack, pcalls, other.stack.split('\n')[0], me.stack, pcalls);
 Error.prepareStackTrace = saved;
+
+// V8's own text while another format runs (no policy step): a head that throws gives
+// "<error: X>" (X: the head text of the thrown object), or "<error>" when the thrown value is
+// not an object or its head text throws too.
+for (const [what, make] of [
+  ['RangeError', () => ({ get name() { throw new RangeError('nm'); } })],
+  ['number', () => ({ get name() { throw 5; } })],
+  ['Symbol message', () => ({ message: Symbol('s') })],
+  ['function', () => ({ get name() { throw function thrown() {}; } })],
+  ['its text throws', () => ({ get name() { throw { get name() { throw 1; } }; } })],
+]) {
+  Error.prepareStackTrace = () => {
+    const x = make();
+    Error.captureStackTrace(x);
+    const lines = x.stack.split('\n');
+    return `${lines[0]} ${lines.length > 1}`;
+  };
+  const y = {};
+  Error.captureStackTrace(y);
+  try {
+    print('inner head throws', what, y.stack);
+  } catch (err) {
+    print('inner head throws', what, 'THROWS', typeof err);
+  }
+}
+Error.prepareStackTrace = saved;
+
+// A capture of the holder inside prepare: V8 puts the result on the holder after the call, so
+// the prepare function runs once.
+let rcalls = 0;
+Error.prepareStackTrace = (err) => { rcalls++; Error.captureStackTrace(err); return `P${rcalls}`; };
+const again = {};
+Error.captureStackTrace(again);
+print('capture inside prepare', again.stack, again.stack, again.stack, rcalls);
+Error.prepareStackTrace = saved;
+
+// An index accessor on Array.prototype runs no code in the shim and hides no frame (V8 fills
+// its arrays with a define, not a [[Set]]).
+let protoSets = 0;
+let plainText;
+let traceText;
+Object.defineProperty(Array.prototype, '0', { get() { return 'FROM PROTO'; }, set(v) { protoSets++; }, configurable: true });
+try {
+  function withAccessor() { const o = { name: 'A' }; Error.captureStackTrace(o); return o; }
+  const lines = withAccessor().stack.split('\n');
+  plainText = `${lines[0]} ${String(lines[1]).trim().split(' ').slice(0, 2).join(' ')}`;
+  Error.prepareStackTrace = (err, trace) => `${trace.length > 0} ${Object.hasOwn(trace, 0)} ${typeof trace[0] === 'object' ? trace[0].getFunctionName() : trace[0]}`;
+  traceText = withAccessor().stack;
+} finally {
+  Error.prepareStackTrace = saved;
+  delete Array.prototype[0];
+}
+print('Array.prototype[0] accessor', plainText, '|', traceText, '|', protoSets);

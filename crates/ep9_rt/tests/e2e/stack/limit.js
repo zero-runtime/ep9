@@ -36,3 +36,27 @@ print('read at the capture', lines(o.stack));
 Error.stackTraceLimit = 10;
 // A plain `throw new Error()` keeps its own stack (form H in ep9rt): not printed here.
 print('typescript form', (Error.stackTraceLimit = 100) === 100, typeof Error.captureStackTrace);
+// V8 reads the limit with no trap: a Proxy on Error's prototype chain ends the lookup, so there
+// is no number and no frame.
+delete Error.stackTraceLimit;
+const errorProto = Object.getPrototypeOf(Error);
+let traps = 0;
+Object.setPrototypeOf(Error, new Proxy(errorProto, {
+  getOwnPropertyDescriptor(t, k) {
+    traps++;
+    return k === 'stackTraceLimit'
+      ? { value: 2, writable: true, enumerable: true, configurable: true }
+      : Reflect.getOwnPropertyDescriptor(t, k);
+  },
+  getPrototypeOf(t) { traps++; return Reflect.getPrototypeOf(t); },
+  get(t, k, r) { traps++; return k === 'stackTraceLimit' ? 2 : Reflect.get(t, k, r); },
+  has(t, k) { traps++; return Reflect.has(t, k); },
+}));
+let viaProxy;
+try {
+  viaProxy = frames();
+} finally {
+  Object.setPrototypeOf(Error, errorProto);
+  Error.stackTraceLimit = 10;
+}
+print('a Proxy on the chain', viaProxy, traps);

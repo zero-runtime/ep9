@@ -17,3 +17,10 @@ default joins "N: M\n    at a\n    at b"
 wrapped: 2
 formatter Custom|prepare.js:139|prepare.js:140
 read inside prepare P(Me) Me Other 1 Other P(Me) Me Other 1
+inner head throws RangeError <error: RangeError: nm> true
+inner head throws number <error> true
+inner head throws Symbol message <error: TypeError: Cannot convert a Symbol value to a string> true
+inner head throws function <error: thrown> true
+inner head throws its text throws <error> true
+capture inside prepare P1 P1 P1 1
+Array.prototype[0] accessor A at withAccessor | true true withAccessor | 0
