@@ -21,7 +21,7 @@
 //   n.decode reads and gives back with the text (or with the fatal status) of the same call.
 // - The errors that node's C++ binding throws (a bad input on the utf-8 path with no pending
 //   bytes, a bad input of utf-16, the fatal error) are plain errors with a `code` that is set
-//   (not defined), as node's.
+//   with no throw (not defined), as node's.
 // - The custom inspect functions give node's text for the default options (ep9_rt has no
 //   util.inspect yet, and console.log in node/inspect.rs does not call util.inspect.custom).
 // - Captured intrinsics in place of primordials; no internal modules.
@@ -46,6 +46,7 @@
   const ObjectFreeze = Object.freeze;
   const ArrayIsArray = Array.isArray;
   const ReflectApply = Reflect.apply;
+  const ReflectSet = Reflect.set;
   const JSONStringify = JSON.stringify;
   const StringCtor = String;
   const BooleanCtor = Boolean;
@@ -115,11 +116,12 @@
     };
   }
 
-  // An error of node's C++ bindings (THROW_ERR_*): a plain error; `code` is set as node's
-  // `Object::Set` does (a `code` setter of the prototype runs).
+  // An error of node's C++ bindings (THROW_ERR_*): a plain error; `code` is set with no throw,
+  // as node's `Object::Set` does (a `code` setter of the prototype runs; a read-only or
+  // getter-only `code` of the prototype stays, and this error is still the one thrown).
   function bindingError(Base, code, message) {
     const error = new Base(message);
-    error.code = code;
+    ReflectSet(error, 'code', code);
     return error;
   }
 

@@ -3,7 +3,8 @@
 // wrong `this`, an input that is not a BufferSource (node's error of each path) and the fatal
 // error (node's TypeError ERR_ENCODING_INVALID_ENCODED_DATA). The legacy encodings that node
 // decodes (single-byte, CJK) are map M4 W7 piece P1b, so no test reads them. Also: option
-// getters with 2 values, the constructor text of an error, a `code` setter that decodes again.
+// getters with 2 values, the constructor text of an error, a `code` setter that decodes again,
+// a `code` that a set cannot change.
 // Control characters of a label show as \uXXXX (the .out file stays text).
 const esc = (s) => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 const show = (what, f) => {
@@ -149,4 +150,37 @@ for (const [label, bad, lead, rest] of [['utf-8', [0xff], [0xe2], [0x82, 0xac]],
   }
   delete Error.prototype.code;
   print('code form', log.join(' | '));
+}
+// A `code` on TypeError.prototype or RangeError.prototype that a set cannot change (read-only,
+// or a getter with no setter). node's C++ binding errors set `code` with no throw (v8
+// Object::Set): node's error is thrown, with the prototype's `code`. NodeError defines its own
+// `code`. Each row puts the prototype back.
+for (const [Base, what, desc] of [
+  [TypeError, 'read-only', { value: 'RO', writable: false, configurable: true }],
+  [TypeError, 'getter only', { get() { return 'GET'; }, configurable: true }],
+  [RangeError, 'read-only', { value: 'RO', writable: false, configurable: true }],
+  [RangeError, 'getter only', { get() { return 'GET'; }, configurable: true }],
+]) {
+  for (const [name, f] of [
+    ['fatal utf-8', () => new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([0xff]))],
+    ['fatal utf-16le', () => new TextDecoder('utf-16le', { fatal: true }).decode(new Uint8Array([0x00, 0xdc]))],
+    ['utf-8 number', () => new TextDecoder().decode(1)],
+    ['utf-16le number', () => new TextDecoder('utf-16le').decode(1)],
+    ['utf-8 stream number', () => new TextDecoder().decode(1, { stream: true })],
+    ['label', () => new TextDecoder('nope')],
+  ]) {
+    const old = Object.getOwnPropertyDescriptor(Base.prototype, 'code');
+    Object.defineProperty(Base.prototype, 'code', desc);
+    let line;
+    try {
+      f();
+      line = 'no error';
+    } catch (e) {
+      line = `${e.name} ${e.code} own ${Object.hasOwn(e, 'code')} | ${e.message}`;
+    } finally {
+      if (old === undefined) delete Base.prototype.code;
+      else Object.defineProperty(Base.prototype, 'code', old);
+    }
+    print('code', Base.name, what, name, line, Object.hasOwn(Base.prototype, 'code'));
+  }
 }

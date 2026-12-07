@@ -90,3 +90,27 @@ reentry utf-8 set ERR_ENCODING_INVALID_ENCODED_DATA | b - | a TypeError own code
 reentry utf-16le set ERR_ENCODING_INVALID_ENCODED_DATA | b - | a TypeError own code false | a TypeError ERR_ENCODING_INVALID_ENCODED_DATA | b 1f600
 reentry utf-16be set ERR_ENCODING_INVALID_ENCODED_DATA | b - | a TypeError own code false | a TypeError ERR_ENCODING_INVALID_ENCODED_DATA | b 1f600
 code form set ERR_ENCODING_INVALID_ENCODED_DATA | fatal utf-8: TypeError own code - | set ERR_ENCODING_INVALID_ENCODED_DATA | fatal utf-16be: TypeError own code - | set ERR_INVALID_ARG_TYPE | utf-8 number: TypeError own code - | set ERR_INVALID_ARG_TYPE | utf-16le number: TypeError own code - | utf-8 stream number: TypeError own code ERR_INVALID_ARG_TYPE | label: RangeError own code ERR_ENCODING_NOT_SUPPORTED | options: TypeError own code ERR_INVALID_ARG_TYPE | this: TypeError own code ERR_INVALID_THIS | encodeInto dest: TypeError own code ERR_INVALID_ARG_TYPE
+code TypeError read-only fatal utf-8 TypeError RO own false | The encoded data was not valid for encoding utf-8 false
+code TypeError read-only fatal utf-16le TypeError RO own false | The encoded data was not valid for encoding utf-16le false
+code TypeError read-only utf-8 number TypeError RO own false | The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code TypeError read-only utf-16le number TypeError RO own false | The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code TypeError read-only utf-8 stream number TypeError ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) false
+code TypeError read-only label RangeError ERR_ENCODING_NOT_SUPPORTED own true | The "nope" encoding is not supported false
+code TypeError getter only fatal utf-8 TypeError GET own false | The encoded data was not valid for encoding utf-8 false
+code TypeError getter only fatal utf-16le TypeError GET own false | The encoded data was not valid for encoding utf-16le false
+code TypeError getter only utf-8 number TypeError GET own false | The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code TypeError getter only utf-16le number TypeError GET own false | The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code TypeError getter only utf-8 stream number TypeError ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) false
+code TypeError getter only label RangeError ERR_ENCODING_NOT_SUPPORTED own true | The "nope" encoding is not supported false
+code RangeError read-only fatal utf-8 TypeError ERR_ENCODING_INVALID_ENCODED_DATA own true | The encoded data was not valid for encoding utf-8 false
+code RangeError read-only fatal utf-16le TypeError ERR_ENCODING_INVALID_ENCODED_DATA own true | The encoded data was not valid for encoding utf-16le false
+code RangeError read-only utf-8 number TypeError ERR_INVALID_ARG_TYPE own true | The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code RangeError read-only utf-16le number TypeError ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code RangeError read-only utf-8 stream number TypeError ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) false
+code RangeError read-only label RangeError ERR_ENCODING_NOT_SUPPORTED own true | The "nope" encoding is not supported false
+code RangeError getter only fatal utf-8 TypeError ERR_ENCODING_INVALID_ENCODED_DATA own true | The encoded data was not valid for encoding utf-8 false
+code RangeError getter only fatal utf-16le TypeError ERR_ENCODING_INVALID_ENCODED_DATA own true | The encoded data was not valid for encoding utf-16le false
+code RangeError getter only utf-8 number TypeError ERR_INVALID_ARG_TYPE own true | The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code RangeError getter only utf-16le number TypeError ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code RangeError getter only utf-8 stream number TypeError ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) false
+code RangeError getter only label RangeError ERR_ENCODING_NOT_SUPPORTED own true | The "nope" encoding is not supported false
