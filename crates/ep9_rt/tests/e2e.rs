@@ -245,7 +245,8 @@ fn programs_pass_under_gc_stress() {
     assert_all_pass("programs", &programs(), &["--gc-stress"], "gc-stress");
 }
 
-/// T1.6: the ep9 CLI's programs through ep9rt.
+/// T1.6: the ep9 CLI's programs through ep9rt. ep9rt also makes the web globals of map M4 W7
+/// at the bootstrap, as data properties (`web/`: `URLSearchParams`); no CLI program reads them.
 #[test]
 fn ep9_cli_programs_give_the_same_results() {
     let files = cli_programs();
