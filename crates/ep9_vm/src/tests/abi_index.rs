@@ -591,3 +591,279 @@ fn iterator_close_with_a_throw_completion_keeps_the_exception() {
         assert_eq!(take_error(cx, rt), "RangeError: first");
     });
 }
+
+// ---- the dense-Array fast paths (ARRAY-DENSE-FAST, `abi/dense.rs`) ---------------------------
+
+/// The elements of the Array `a` as read from its store ("_" for a hole), then its length and
+/// its elements kind: "1,_,3 len 3 kind 5".
+fn store_text(cx: &mut Cx<'_>, a: Local<'_, JsObject>) -> String {
+    let len = object::array_len(a.bits());
+    let mut parts = Vec::new();
+    for i in 0..len.min(64) {
+        parts.push(match object::array_get(a.bits(), i) {
+            None => "_".to_string(),
+            Some(v) => {
+                let v: Local<'_> = Local::from_bits(v);
+                match v.as_number() {
+                    Some(d) if d == 0.0 && d.is_sign_negative() => "-0".to_string(),
+                    _ if v.as_object().is_some() => "obj".to_string(),
+                    _ => cx.to_rust_string(v).unwrap(),
+                }
+            }
+        });
+    }
+    let kind = crate::elements::kind_of(a.bits());
+    format!("{} len {len} kind {kind}", parts.join(","))
+}
+
+/// An Array of the Values `vs` (`object::array_set` from index 0: a packed kind).
+fn array_of<'s>(rt: &Runtime, vs: &[Local<'s>]) -> Local<'s, JsObject> {
+    let a = object::new_array(rt, 0);
+    for (i, v) in vs.iter().enumerate() {
+        assert!(object::array_set(rt, a, i as u32, v.bits()));
+    }
+    Local::from_bits(a)
+}
+
+/// `dense_shift` gives the result of the spec steps on each dense form (INT32, DOUBLE,
+/// ELEMENTS, a holey kind with no hole), down to `length` 0 and once more; the kind does not
+/// change and the store passes `elements::check`. Under GC stress, so the heap verifier reads
+/// each moved Value after the barriered stores.
+#[test]
+fn dense_shift_moves_the_elements_of_each_dense_form() {
+    with_cx(true, |cx, rt| {
+        let check = |a: Local<'_, JsObject>| crate::elements::check(a.bits()).unwrap();
+        // PACKED_INT32, shifted to empty and once more.
+        let a = number_array(rt, 4, 4);
+        assert_eq!(store_text(cx, a), "0,1,2,3 len 4 kind 0");
+        for want in 0..4 {
+            let first = cx.dense_shift(a).expect("the fast path");
+            assert_eq!(first.as_int32(), Some(want));
+            check(a);
+        }
+        assert_eq!(store_text(cx, a), " len 0 kind 0");
+        assert!(cx.dense_shift(a).expect("length 0").is_undefined());
+        assert_eq!(store_text(cx, a), " len 0 kind 0");
+        // PACKED_DOUBLE: -0 and NaN keep their values.
+        let d = array_of(
+            rt,
+            &[
+                Local::number(1.5),
+                Local::number(-0.0),
+                Local::number(f64::NAN),
+                Local::number(2.5),
+            ],
+        );
+        assert_eq!(store_text(cx, d), "1.5,-0,NaN,2.5 len 4 kind 2");
+        assert_eq!(cx.dense_shift(d).unwrap().as_number(), Some(1.5));
+        assert_eq!(store_text(cx, d), "-0,NaN,2.5 len 3 kind 2");
+        let z = cx.dense_shift(d).unwrap().as_number().unwrap();
+        assert!(z == 0.0 && z.is_sign_negative());
+        check(d);
+        // PACKED_ELEMENTS: strings and an object move with the barrier.
+        let s0 = cx.new_string("s0").unwrap().value();
+        let o = cx.new_object().value();
+        let s2 = cx.new_string("s2").unwrap().value();
+        let e = array_of(rt, &[s0, o, s2]);
+        let first = cx.dense_shift(e).unwrap();
+        assert_eq!(first.bits(), s0.bits());
+        assert_eq!(object::array_get(e.bits(), 0), Some(o.bits()));
+        cx.collect_garbage();
+        assert_eq!(store_text(cx, e), "obj,s2 len 2 kind 4");
+        check(e);
+        // A holey kind with no hole below `length` (as `new Array(n)` then filled, or `slice`).
+        let h = number_array(rt, 0, 3);
+        for i in 0..3u64 {
+            cx.set_index(h, i, Local::number(i as f64 + 10.0), true)
+                .unwrap();
+        }
+        assert_eq!(store_text(cx, h), "10,11,12 len 3 kind 1");
+        assert_eq!(cx.dense_shift(h).unwrap().as_int32(), Some(10));
+        assert_eq!(store_text(cx, h), "11,12 len 2 kind 1");
+        check(h);
+        // A 52-element deck shifted to the end.
+        let deck = number_array(rt, 52, 52);
+        let mut sum = 0;
+        while object::array_len(deck.bits()) > 0 {
+            sum += cx.dense_shift(deck).unwrap().as_int32().unwrap();
+        }
+        assert_eq!(sum, 51 * 52 / 2);
+        check(deck);
+    });
+}
+
+/// `dense_shift` declines (`None`, nothing changed) for each failed guard: a hole, a `length`
+/// past the elements, not extensible, sealed, frozen, a read-only `length`, DICTIONARY
+/// elements, a prototype, an object that is not an Array (a plain object, a proxy of an
+/// Array), and the human fast paths off.
+#[test]
+fn dense_shift_declines_each_failed_guard() {
+    with_cx(false, |cx, rt| {
+        let mut cases: Vec<(&str, Local<'_, JsObject>)> = Vec::new();
+        let hole = number_array(rt, 3, 3);
+        cx.delete_index(hole, 1, true).unwrap();
+        cases.push(("a hole", hole));
+        cases.push(("length past the elements", number_array(rt, 2, 3)));
+        let ne = number_array(rt, 3, 3);
+        cx.prevent_extensions(ne).unwrap();
+        cases.push(("not extensible", ne));
+        for frozen in [false, true] {
+            let lv = number_array(rt, 3, 3);
+            cx.prevent_extensions(lv).unwrap();
+            assert!(cx.set_elements_integrity(lv, frozen));
+            cases.push((if frozen { "frozen" } else { "sealed" }, lv));
+        }
+        let ro = number_array(rt, 3, 3);
+        let desc = PropertyDescriptor {
+            writable: Some(false),
+            ..PropertyDescriptor::default()
+        };
+        cx.define_property_or_throw(ro, "length", desc).unwrap();
+        cases.push(("read-only length", ro));
+        let dict = number_array(rt, 3, 3);
+        cx.set_index(dict, 100_000, Local::int32(7), true).unwrap();
+        cx.delete_index(dict, 100_000, true).unwrap();
+        cx.set(dict, "length", Local::int32(3), true).unwrap();
+        cases.push(("DICTIONARY", dict));
+        let proto = number_array(rt, 3, 3);
+        let _child = cx.new_object_with_proto(proto);
+        cases.push(("a prototype", proto));
+        let plain = cx.new_object();
+        cx.set_index(plain, 0, Local::int32(1), true).unwrap();
+        cx.set(plain, "length", Local::int32(1), true).unwrap();
+        cases.push(("a plain object", plain));
+        let target = number_array(rt, 3, 3);
+        let handler = cx.new_object();
+        let proxy = cx.proxy_create(target, handler).unwrap();
+        cases.push(("a proxy of an Array", proxy));
+        assert_eq!(
+            crate::elements::kind_of(dict.bits()),
+            crate::elements::kind::DICTIONARY
+        );
+        for (name, a) in cases {
+            let before = if object::is_array(a.bits()) {
+                store_text(cx, a)
+            } else {
+                String::new()
+            };
+            assert!(cx.dense_shift(a).is_none(), "{name}");
+            if object::is_array(a.bits()) {
+                assert_eq!(store_text(cx, a), before, "{name}");
+            }
+        }
+        // The guard that takes the fast path, with the human fast paths off.
+        let a = number_array(rt, 3, 3);
+        cx.set_human_fast_paths(false);
+        let off = cx.dense_shift(a);
+        cx.set_human_fast_paths(true);
+        assert!(off.is_none(), "fast paths off");
+        assert_eq!(store_text(cx, a), "0,1,2 len 3 kind 0");
+        assert_eq!(cx.dense_shift(a).unwrap().as_int32(), Some(0));
+    });
+}
+
+/// The loops of `indexOf`, `lastIndexOf` and `includes` answer each present element and stop
+/// at a hole, at an index at or past `length`, and at the first index for an object without a
+/// dense store or with the human fast paths off. IsStrictlyEqual: +0 = -0, NaN matches
+/// nothing; SameValueZero: NaN matches NaN; a string by its text, an object by identity.
+#[test]
+fn dense_loops_answer_each_element_and_stop_at_a_hole() {
+    use crate::DenseFind::{Absent, Found, Stop};
+    with_cx(false, |cx, rt| {
+        let i = |n: i32| Local::int32(n);
+        let a = number_array(rt, 10, 10);
+        assert_eq!(cx.dense_index_of(a, i(3), 0, 10), Found(3));
+        assert_eq!(cx.dense_index_of(a, Local::number(3.0), 0, 10), Found(3));
+        assert_eq!(cx.dense_index_of(a, i(3), 4, 10), Absent);
+        assert_eq!(cx.dense_index_of(a, i(3), 0, 3), Absent);
+        assert_eq!(cx.dense_includes(a, i(9), 9, 10), Found(9));
+        assert_eq!(cx.dense_last_index_of(a, i(3), 9), Found(3));
+        assert_eq!(cx.dense_last_index_of(a, i(3), 2), Absent);
+        assert_eq!(cx.dense_last_index_of(a, i(0), 0), Found(0));
+        // `to` (or `from`) past `length`: a stop at `length` (the Array got shorter).
+        assert_eq!(cx.dense_index_of(a, i(-1), 0, 20), Stop(10));
+        assert_eq!(cx.dense_last_index_of(a, i(-1), 15), Stop(15));
+        assert_eq!(cx.dense_index_of(a, i(-1), 12, 20), Stop(12));
+        // A hole.
+        cx.delete_index(a, 5, true).unwrap();
+        assert_eq!(cx.dense_index_of(a, i(7), 0, 10), Stop(5));
+        assert_eq!(cx.dense_index_of(a, i(4), 0, 10), Found(4));
+        assert_eq!(cx.dense_includes(a, Local::undefined(), 0, 10), Stop(5));
+        assert_eq!(cx.dense_includes(a, i(7), 6, 10), Found(7));
+        assert_eq!(cx.dense_last_index_of(a, i(2), 9), Stop(5));
+        assert_eq!(cx.dense_last_index_of(a, i(8), 9), Found(8));
+        // DOUBLE: +0 and -0, NaN.
+        let d = array_of(
+            rt,
+            &[
+                Local::number(f64::NAN),
+                Local::number(-0.0),
+                Local::number(1.5),
+            ],
+        );
+        assert_eq!(cx.dense_index_of(d, Local::number(f64::NAN), 0, 3), Absent);
+        assert_eq!(
+            cx.dense_includes(d, Local::number(f64::NAN), 0, 3),
+            Found(0)
+        );
+        assert_eq!(cx.dense_index_of(d, i(0), 0, 3), Found(1));
+        assert_eq!(cx.dense_last_index_of(d, Local::number(-0.0), 2), Found(1));
+        assert_eq!(cx.dense_index_of(d, Local::number(1.5), 0, 3), Found(2));
+        let one_five = cx.new_string("1.5").unwrap();
+        assert_eq!(cx.dense_index_of(d, one_five, 0, 3), Absent);
+        // ELEMENTS: strings by text, objects by identity, NaN among other Values.
+        let s = cx.new_string("abc").unwrap().value();
+        let o = cx.new_object().value();
+        let e = array_of(
+            rt,
+            &[
+                s,
+                o,
+                Local::number(f64::NAN),
+                Local::null(),
+                Local::undefined(),
+            ],
+        );
+        let s_again = cx.new_string("abc").unwrap();
+        assert_ne!(s_again.bits(), s.bits(), "two string cells");
+        assert_eq!(cx.dense_index_of(e, s_again, 0, 5), Found(0));
+        assert_eq!(cx.dense_index_of(e, o, 0, 5), Found(1));
+        let other = cx.new_object();
+        assert_eq!(cx.dense_includes(e, other, 0, 5), Absent);
+        assert_eq!(
+            cx.dense_includes(e, Local::number(f64::NAN), 0, 5),
+            Found(2)
+        );
+        assert_eq!(cx.dense_index_of(e, Local::number(f64::NAN), 0, 5), Absent);
+        assert_eq!(cx.dense_index_of(e, Local::undefined(), 0, 5), Found(4));
+        assert_eq!(cx.dense_last_index_of(e, Local::null(), 4), Found(3));
+        // BigInts by value.
+        let b1 = cx.bigint_from_i128(1 << 70).unwrap();
+        let b2 = cx.bigint_from_i128(1 << 70).unwrap();
+        let bs = array_of(rt, &[i(1), b1]);
+        assert_eq!(cx.dense_includes(bs, b2, 0, 2), Found(1));
+        // A frozen Array: its elements are data properties, so the loops read it.
+        let fz = number_array(rt, 3, 3);
+        cx.prevent_extensions(fz).unwrap();
+        assert!(cx.set_elements_integrity(fz, true));
+        assert_eq!(cx.dense_index_of(fz, i(2), 0, 3), Found(2));
+        // No dense store: a stop at the first index.
+        let plain = cx.new_object();
+        cx.set_index(plain, 0, i(1), true).unwrap();
+        assert_eq!(cx.dense_index_of(plain, i(1), 0, 1), Stop(0));
+        let dict = number_array(rt, 3, 3);
+        cx.set_index(dict, 100_000, i(7), true).unwrap();
+        assert_eq!(cx.dense_includes(dict, i(1), 1, 3), Stop(1));
+        assert_eq!(cx.dense_last_index_of(dict, i(1), 2), Stop(2));
+        // The human fast paths off.
+        let b = number_array(rt, 3, 3);
+        cx.set_human_fast_paths(false);
+        let off = (
+            cx.dense_index_of(b, i(1), 0, 3),
+            cx.dense_includes(b, i(1), 1, 3),
+            cx.dense_last_index_of(b, i(1), 2),
+        );
+        cx.set_human_fast_paths(true);
+        assert_eq!(off, (Stop(0), Stop(1), Stop(2)));
+    });
+}
