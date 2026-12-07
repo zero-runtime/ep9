@@ -57,8 +57,9 @@ for (const [label, bytes] of Object.entries(encodings)) {
     s += td.decode();
     results.push(s === text);
   }
+  // 3 bytes in a stream, then the whole input with no stream: the code points of each call (in
+  // UTF-16 the third byte waits, so the last call starts one byte off).
   const td = new TextDecoder(label);
   const once = td.decode(bytes.subarray(0, 3), { stream: true });
-  results.push(td.decode(bytes) === text, units(once));
-  print('splits', label, bytes.length, results.join(' '));
+  print('splits', label, bytes.length, results.join(' '), '|', units(once), '|', units(td.decode(bytes)));
 }

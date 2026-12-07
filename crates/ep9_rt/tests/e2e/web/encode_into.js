@@ -67,3 +67,21 @@ for (const f of errs) {
     print(e.name, e.code, e.message, '|', String(e), '|', Object.keys(e).join(','));
   }
 }
+// node reads `constructor?.name` once for the text of the error; a primitive constructor, or a
+// name that is not a non-empty string, gives util.inspect's text.
+let reads = 0;
+for (const [what, dest] of [
+  ['constructor 1', { constructor: 1 }],
+  ['constructor "Foo"', { constructor: 'Foo' }],
+  ['name ""', { constructor: { name: '' } }],
+  ['name 5', { constructor: { name: 5 } }],
+  ['getter 1', { get constructor() { reads++; return 1; } }],
+  ['getter Bar', { get constructor() { reads++; return { get name() { reads++; return 'Bar'; } }; } }],
+]) {
+  reads = 0;
+  try {
+    print('dest', what, 'no error', JSON.stringify(te.encodeInto('a', dest)));
+  } catch (e) {
+    print('dest', what, e.name, e.code, e.message, '| reads', reads);
+  }
+}

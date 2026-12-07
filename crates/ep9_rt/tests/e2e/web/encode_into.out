@@ -36,3 +36,9 @@ TypeError ERR_INVALID_ARG_TYPE The "src" argument must be of type string. Receiv
 TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder | TypeError [ERR_INVALID_THIS]: Value of "this" must be of type TextEncoder | code
 TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder | TypeError [ERR_INVALID_THIS]: Value of "this" must be of type TextEncoder | code
 TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder | TypeError [ERR_INVALID_THIS]: Value of "this" must be of type TextEncoder | code
+dest constructor 1 TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received [Object] | reads 0
+dest constructor "Foo" TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received [Object] | reads 0
+dest name "" TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received [Object] | reads 0
+dest name 5 TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received [Object] | reads 0
+dest getter 1 TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received [Object] | reads 1
+dest getter Bar TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received an instance of Bar | reads 2

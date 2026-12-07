@@ -4,7 +4,7 @@
 //!
 //! ```text
 //!  lib/encoding.js (the classes, node's checks and codes) ─► n.lookup / n.encode /
-//!      n.encodeInto / n.decode / n.state (here) ─► codec.rs
+//!      n.encodeInto / n.decode (here) ─► codec.rs
 //!  bytes in:  read_bytes   8 bytes per call: get_value_from_buffer(Float64) gives the raw bits
 //!                          of any pattern but a NaN (the VM makes a NaN one pattern); a NaN
 //!                          word is read again as 2 Uint32
@@ -14,9 +14,10 @@
 //!
 //! The public `ep9_vm` API has no bulk byte read or write (route W6-HOOKS, HH-10), so a call
 //! moves at most 8 bytes: the byte cost of `encode` and `decode` is one host call per 8 bytes.
-//! `decode` keeps no JS value in Rust: the state of a stream is a number that the decoder
-//! object holds (`codec::State::pack`); `n.decode` leaves the next state in `LAST_STATE` and
-//! `n.state()` reads it at once (no JS runs between the two calls).
+//! `decode` keeps no JS value and no state in Rust: the state of a stream is a number that the
+//! decoder object holds (`codec::State::pack`). `n.decode` gives the next state back in its
+//! result, also for a fatal error, and runs no JS: `lib/encoding.js` keeps the state on the
+//! decoder before it makes the error (a `code` setter can run JS that decodes again).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -25,12 +26,10 @@
     clippy::unreachable
 )]
 
-use std::cell::Cell;
-
-use ep9_vm::{Args, Cx, ErrorKind, HostFn, IntrinsicId, JsObject, JsResult, Local};
+use ep9_vm::{Args, Cx, HostFn, IntrinsicId, JsObject, JsResult, Local};
 
 use super::codec::{self, Encoding, Flags, State, Text};
-use crate::node::{object_of, run_lib, throw_code};
+use crate::node::{object_of, run_lib};
 
 /// The `K.mods` key of the record of `lib/encoding.js` (`TextEncoder`, `TextDecoder`,
 /// `getEncodingFromLabel`): not a module id.
@@ -49,19 +48,13 @@ const FLAG_STREAM: u32 = 1;
 const FLAG_FATAL: u32 = 2;
 const FLAG_IGNORE_BOM: u32 = 4;
 
-thread_local! {
-    /// The state after the last `n.decode` call (read by `n.state()`).
-    static LAST_STATE: Cell<u32> = const { Cell::new(0) };
-}
-
 /// Makes the record: runs `lib/encoding.js` with its host functions.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let table: [(&str, u32, HostFn); 5] = [
+    let table: [(&str, u32, HostFn); 4] = [
         ("lookup", 1, host_lookup),
         ("encode", 1, host_encode),
         ("encodeInto", 2, host_encode_into),
         ("decode", 4, host_decode),
-        ("state", 0, host_state),
     ];
     let n = object_of(cx, &table, k.into())?;
     let f = run_lib(
@@ -156,14 +149,6 @@ fn encoding_of_id(id: f64) -> Option<Encoding> {
         1 => Some(Encoding::Utf16Le),
         2 => Some(Encoding::Utf16Be),
         _ => None,
-    }
-}
-
-fn encoding_name(e: Encoding) -> &'static str {
-    match e {
-        Encoding::Utf8 => "utf-8",
-        Encoding::Utf16Le => "utf-16le",
-        Encoding::Utf16Be => "utf-16be",
     }
 }
 
@@ -287,11 +272,11 @@ fn buffer_source<'s>(
     Ok(None)
 }
 
-/// `n.decode(input, encodingId, flags, state)`: the text of one `decode` call (undefined
-/// `input` is no bytes), or null if `input` is not a BufferSource (the caller throws node's
-/// error for its path). A fatal error
-/// throws node's `ERR_ENCODING_INVALID_ENCODED_DATA` TypeError. The next state goes to
-/// `n.state()`.
+/// `n.decode(input, encodingId, flags, state)`: null if `input` is not a BufferSource (the
+/// caller throws node's error for its path; the state stays). Else `{ text, state }`: `text`
+/// is the text of one `decode` call (undefined `input` is no bytes), or null for a fatal error
+/// (the caller throws node's `ERR_ENCODING_INVALID_ENCODED_DATA` TypeError); `state` is the
+/// next state in both cases. No JS runs in this call.
 fn host_decode<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -304,7 +289,6 @@ fn host_decode<'s>(
     } else {
         0
     };
-    LAST_STATE.with(|c| c.set(state_in));
     let Some(enc) = encoding_of_id(args.get(1).as_number().unwrap_or(-1.0)) else {
         return Err(cx.throw_type_error("ep9_rt: n.decode has no such encoding"));
     };
@@ -331,39 +315,21 @@ fn host_decode<'s>(
         bytes.reserve(usize::try_from(len).unwrap_or(0));
         read_bytes(cx, buffer, offset, len, &mut bytes)?;
     }
-    match codec::decode(enc, state, bytes, flags) {
+    let (text, next): (Local<'s>, State) = match codec::decode(enc, state, bytes, flags) {
         Ok((text, next)) => {
-            LAST_STATE.with(|c| c.set(next.pack()));
             let s = match &text {
                 Text::Utf8(s, skip) => cx.new_string(s.get(*skip..).unwrap_or_default())?,
                 Text::Utf16(u, skip) => cx.new_string_utf16(u.get(*skip..).unwrap_or_default())?,
             };
-            Ok(s.into())
+            (s.into(), next)
         }
-        Err(next) => {
-            LAST_STATE.with(|c| c.set(next.pack()));
-            let msg = format!(
-                "The encoded data was not valid for encoding {}",
-                encoding_name(enc)
-            );
-            Err(throw_code(
-                cx,
-                ErrorKind::TypeError,
-                &msg,
-                "ERR_ENCODING_INVALID_ENCODED_DATA",
-            ))
-        }
-    }
-}
-
-/// `n.state()`: the decoder state after the last `n.decode` call.
-fn host_state<'s>(
-    _cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    Ok(Local::number(f64::from(LAST_STATE.with(Cell::get))))
+        Err(next) => (Local::null(), next),
+    };
+    // Own data properties of a new object: the caller's reads run no getter.
+    let o = cx.new_object();
+    cx.create_data_property_or_throw(o, "text", text)?;
+    cx.create_data_property_or_throw(o, "state", Local::number(f64::from(next.pack())))?;
+    Ok(o.into())
 }
 
 /// Appends `len` bytes of `buffer` from byte `offset` to `out`, 8 bytes per host call.

@@ -11,16 +11,17 @@
 // (the "Node.js" entry).
 //
 // ep9 changes:
-// - The bindings are the host functions n.lookup, n.encode, n.encodeInto, n.decode and n.state
+// - The bindings are the host functions n.lookup, n.encode, n.encodeInto and n.decode
 //   (crates/ep9_rt/src/web/encoding.rs); the label table is Rust (the same 228 labels).
 // - TextDecoder decodes utf-8, utf-16le and utf-16be (Rust, codec.rs). Another encoding of the
 //   table throws ERR_ENCODING_NOT_SUPPORTED with its name, as node's #prepareConverter does
 //   when it has no converter (node 24 decodes the single-byte ones in JS and the others with
 //   ICU: map M4 W7 piece P1b).
 // - The state of a stream (node: kChunk, kBOMSeen, the ICU handle) is one number, kState, that
-//   n.decode reads and n.state gives back.
+//   n.decode reads and gives back with the text (or with the fatal status) of the same call.
 // - The errors that node's C++ binding throws (a bad input on the utf-8 path with no pending
-//   bytes, a bad input of utf-16, the fatal error) are plain errors with a `code`, as node's.
+//   bytes, a bad input of utf-16, the fatal error) are plain errors with a `code` that is set
+//   (not defined), as node's.
 // - The custom inspect functions give node's text for the default options (ep9_rt has no
 //   util.inspect yet, and console.log in node/inspect.rs does not call util.inspect.custom).
 // - Captured intrinsics in place of primordials; no internal modules.
@@ -35,7 +36,6 @@
     encode: encodeUtf8String,
     encodeInto: encodeIntoBinding,
     decode: decodeBinding,
-    state: decodeState,
   } = n;
   const ObjectDefineProperties = Object.defineProperties;
   const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -88,7 +88,8 @@
   const kTypes = ['string', 'function', 'number', 'object', 'Function', 'Object', 'boolean', 'bigint', 'symbol'];
   const classRegExp = /^[A-Z][a-zA-Z0-9]*$/;
 
-  // node's NodeError: an error of the base class with an own `code` and node's toString.
+  // node's NodeError: an error of the base class with an own `code` and node's toString. node's
+  // `code = key` is a class field: a define (a `code` setter of the prototype does not run).
   function makeNodeErrorWithCode(Base, key, getMessage) {
     return function NodeError(...args) {
       const error = new Base(getMessage(...args));
@@ -102,13 +103,20 @@
           writable: true,
           configurable: true,
         },
+        code: {
+          __proto__: null,
+          value: key,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        },
       });
-      error.code = key;
       return error;
     };
   }
 
-  // An error of node's C++ bindings (THROW_ERR_*): a plain error with an own `code`.
+  // An error of node's C++ bindings (THROW_ERR_*): a plain error; `code` is set as node's
+  // `Object::Set` does (a `code` setter of the prototype runs).
   function bindingError(Base, code, message) {
     const error = new Base(message);
     error.code = code;
@@ -165,11 +173,16 @@
         return `type symbol (${StringCtor(value)})`;
       case 'function':
         return `function ${value.name}`;
-      case 'object':
-        if (value.constructor && 'name' in value.constructor) {
-          return `an instance of ${value.constructor.name}`;
+      case 'object': {
+        // `constructor` may be user-controlled: it need not be an object, and
+        // its `name` need not be a non-empty string. Reading either can invoke
+        // an accessor, so read each one once.
+        const name = value.constructor?.name;
+        if (typeof name === 'string' && name !== '') {
+          return `an instance of ${name}`;
         }
         return `${inspectShallow(value)}`;
+      }
       case 'string':
         value.length > 28 && (value = `${ReflectApply(StringPrototypeSlice, value, [0, 25])}...`);
         if (ReflectApply(StringPrototypeIndexOf, value, ["'"]) === -1) {
@@ -278,8 +291,9 @@
   const CONVERTER_FLAGS_IGNORE_BOM = 0x4;
   const DECODE_FLAGS_STREAM = 0x1;
 
-  // The ids of n.decode.
+  // The ids of n.decode, and the name of each id (node's text of the fatal error).
   const ENCODING_IDS = { __proto__: null, 'utf-8': 0, 'utf-16le': 1, 'utf-16be': 2 };
+  const ENCODING_NAMES = ['utf-8', 'utf-16le', 'utf-16be'];
 
   // Unfortunately, String.prototype.trim also removes non-ascii whitespace,
   // so we have to do this manually
@@ -393,17 +407,25 @@
 
       const stream = options?.stream;
       const state = this[kState];
-      const flags = this[kFlags] | (stream ? DECODE_FLAGS_STREAM : 0);
-      let result;
-      try {
-        result = decodeBinding(input, this[kId], flags, state);
-      } finally {
-        this[kState] = decodeState();
+      const id = this[kId];
+      // node: the utf-8 path reads kFatal and kIgnoreBOM (the second reads of the options);
+      // the utf-16 converter has kFlags (the first reads), as the getters.
+      let flags = id === 0 ?
+        (this[kFatal] ? CONVERTER_FLAGS_FATAL : 0) | (this[kIgnoreBOM] ? CONVERTER_FLAGS_IGNORE_BOM : 0) :
+        this[kFlags];
+      if (stream) flags |= DECODE_FLAGS_STREAM;
+      const result = decodeBinding(input, id, flags, state);
+      if (result !== null) {
+        // The next state comes with the text of the same call and is kept before an error
+        // object is made: a `code` setter may run JS that decodes again.
+        this[kState] = result.state;
+        if (result.text !== null) return result.text;
+        throw bindingError(TypeError, 'ERR_ENCODING_INVALID_ENCODED_DATA',
+          `The encoded data was not valid for encoding ${ENCODING_NAMES[id]}`);
       }
-      if (result !== null) return result;
 
       // input is not a BufferSource: node's error of its path.
-      if (this[kId] !== 0) {
+      if (id !== 0) {
         throw bindingError(TypeError, 'ERR_INVALID_ARG_TYPE',
           'The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView.');
       }

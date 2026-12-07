@@ -2,7 +2,8 @@
 // an encoding with no decoder: node's RangeError ERR_ENCODING_NOT_SUPPORTED), the options, a
 // wrong `this`, an input that is not a BufferSource (node's error of each path) and the fatal
 // error (node's TypeError ERR_ENCODING_INVALID_ENCODED_DATA). The legacy encodings that node
-// decodes (single-byte, CJK) are map M4 W7 piece P1b, so no test reads them.
+// decodes (single-byte, CJK) are map M4 W7 piece P1b, so no test reads them. Also: option
+// getters with 2 values, the constructor text of an error, a `code` setter that decodes again.
 // Control characters of a label show as \uXXXX (the .out file stays text).
 const esc = (s) => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 const show = (what, f) => {
@@ -29,6 +30,19 @@ show('options function', () => new TextDecoder('utf-8', function f() {}));
 show('options array', () => new TextDecoder('utf-8', [1]));
 show('options first', () => new TextDecoder('nope', 'x'));
 show('label getter order', () => new TextDecoder({ toString() { print('label toString'); return 'utf-8'; } }, { get fatal() { print('fatal read'); return true; }, get ignoreBOM() { print('ignoreBOM read'); return false; } }));
+// Option getters that give another value on the second read: node's utf-8 path uses the second
+// reads (kFatal, kIgnoreBOM); the getters and the utf-16 converter use the first (kFlags).
+const units = (s) => Array.from(s, (c) => c.codePointAt(0).toString(16)).join(' ') || '-';
+for (const label of ['utf-8', 'utf-16le', 'utf-16be']) {
+  const bad = { 'utf-8': [0xff], 'utf-16le': [0x00, 0xdc], 'utf-16be': [0xdc, 0x00] }[label];
+  const bom = { 'utf-8': [0xef, 0xbb, 0xbf, 0x61], 'utf-16le': [0xff, 0xfe, 0x61, 0x00], 'utf-16be': [0xfe, 0xff, 0x00, 0x61] }[label];
+  for (const [fatal, ignoreBOM, bytes] of [[[false, true], [false, false], bad], [[true, false], [false, false], bad],
+    [[false, false], [false, true], bom], [[false, false], [true, false], bom]]) {
+    const n = { fatal: 0, ignoreBOM: 0 };
+    const d = new TextDecoder(label, { get fatal() { return fatal[n.fatal++]; }, get ignoreBOM() { return ignoreBOM[n.ignoreBOM++]; } });
+    show(`${label} fatal ${fatal.join('>')} ignoreBOM ${ignoreBOM.join('>')} getters ${d.fatal} ${d.ignoreBOM}`, () => units(d.decode(new Uint8Array(bytes))));
+  }
+}
 const td = new TextDecoder();
 show('decode this', () => TextDecoder.prototype.decode.call({}, new Uint8Array(1)));
 show('decode this null', () => TextDecoder.prototype.decode.call(null));
@@ -42,6 +56,24 @@ show('utf-8 null', () => td.decode(null));
 show('utf-8 array', () => td.decode([1, 2]));
 show('utf-8 string', () => td.decode('abc'));
 show('utf-8 stream number', () => td.decode(1, { stream: true }));
+// node reads `constructor?.name` once for the text of ERR_INVALID_ARG_TYPE; a primitive
+// constructor, or a name that is not a non-empty string, gives util.inspect's text.
+let reads = 0;
+for (const [what, input] of [
+  ['constructor 1', { constructor: 1 }],
+  ['constructor "Foo"', { constructor: 'Foo' }],
+  ['name ""', { constructor: { name: '' } }],
+  ['name 5', { constructor: { name: 5 } }],
+  ['getter 1', { get constructor() { reads++; return 1; } }],
+  ['getter Bar', { get constructor() { reads++; return { get name() { reads++; return 'Bar'; } }; } }],
+]) {
+  reads = 0;
+  try {
+    print('utf-8 stream', what, 'no error', JSON.stringify(td.decode(input, { stream: true })));
+  } catch (e) {
+    print('utf-8 stream', what, e.name, e.code, e.message, '| reads', reads);
+  }
+}
 td.decode(new Uint8Array([0xe2]), { stream: true });
 show('utf-8 pending number', () => td.decode(1));
 show('utf-8 after error', () => td.decode(new Uint8Array([0x61])));
@@ -65,3 +97,56 @@ for (const [label, bytes] of [['utf-8', [0x61, 0xff]], ['utf-8', [0xc3]], ['utf-
   show(`fatal ${label} after`, () => d.decode(new Uint8Array(label === 'utf-8' ? [0x61] : [0x61, 0x00].map((b, i, a) => (label === 'utf-16be' ? a[1 - i] : b)))));
 }
 show('fatal ok', () => new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([0xef, 0xbb, 0xbf, 0xe2, 0x82, 0xac])));
+// A `code` setter on TypeError.prototype runs while the fatal error gets its `code` (node's C++
+// binding sets it); here the setter decodes on a 2nd decoder. Each decoder keeps its own state:
+// the fatal decoder `a` does not take the byte that `b` keeps.
+for (const [label, bad, lead, rest] of [['utf-8', [0xff], [0xe2], [0x82, 0xac]],
+  ['utf-16le', [0x00, 0xdc], [0x3d], [0xd8, 0x00, 0xde]], ['utf-16be', [0xdc, 0x00], [0xd8], [0x3d, 0xde, 0x00]]]) {
+  const a = new TextDecoder(label, { fatal: true });
+  const b = new TextDecoder(label);
+  const log = [];
+  Object.defineProperty(TypeError.prototype, 'code', {
+    configurable: true,
+    set(v) { log.push(`set ${v}`, `b ${units(b.decode(new Uint8Array(lead), { stream: true }))}`); },
+  });
+  try {
+    log.push(`a ${units(a.decode(new Uint8Array(bad), { stream: true }))}`);
+  } catch (e) {
+    log.push(`a ${e.name} own code ${Object.hasOwn(e, 'code')}`);
+  }
+  delete TypeError.prototype.code;
+  for (const [name, d] of [['a', a], ['b', b]]) {
+    try {
+      log.push(`${name} ${units(d.decode(new Uint8Array(rest)))}`);
+    } catch (e) {
+      log.push(`${name} ${e.name} ${e.code}`);
+    }
+  }
+  print('reentry', label, log.join(' | '));
+}
+// node's JS errors (NodeError) define `code` (a class field): a setter does not run. Its C++
+// binding errors set `code`: the setter runs and the error has no own `code`.
+{
+  const log = [];
+  Object.defineProperty(Error.prototype, 'code', { configurable: true, set(v) { log.push(`set ${v}`); } });
+  for (const [what, f] of [
+    ['fatal utf-8', () => new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([0xff]))],
+    ['fatal utf-16be', () => new TextDecoder('utf-16be', { fatal: true }).decode(new Uint8Array([0xdc, 0x00]))],
+    ['utf-8 number', () => new TextDecoder().decode(1)],
+    ['utf-16le number', () => new TextDecoder('utf-16le').decode(1)],
+    ['utf-8 stream number', () => new TextDecoder().decode(1, { stream: true })],
+    ['label', () => new TextDecoder('nope')],
+    ['options', () => new TextDecoder('utf-8', 1)],
+    ['this', () => TextDecoder.prototype.decode.call({})],
+    ['encodeInto dest', () => new TextEncoder().encodeInto('a', 1)],
+  ]) {
+    try {
+      f();
+      log.push(`${what}: no error`);
+    } catch (e) {
+      log.push(`${what}: ${e.name} own code ${Object.hasOwn(e, 'code') ? e.code : '-'}`);
+    }
+  }
+  delete Error.prototype.code;
+  print('code form', log.join(' | '));
+}

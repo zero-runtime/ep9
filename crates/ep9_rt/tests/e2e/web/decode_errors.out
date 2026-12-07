@@ -31,6 +31,18 @@ ignoreBOM read
 ignoreBOM read
 fatal read
 label getter order ok utf-8
+utf-8 fatal false>true ignoreBOM false>false getters false false TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-8 | TypeError: The encoded data was not valid for encoding utf-8 | code true false
+utf-8 fatal true>false ignoreBOM false>false getters true false ok "fffd"
+utf-8 fatal false>false ignoreBOM false>true getters false false ok "feff 61"
+utf-8 fatal false>false ignoreBOM true>false getters false true ok "61"
+utf-16le fatal false>true ignoreBOM false>false getters false false ok "fffd"
+utf-16le fatal true>false ignoreBOM false>false getters true false TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-16le | TypeError: The encoded data was not valid for encoding utf-16le | code true false
+utf-16le fatal false>false ignoreBOM false>true getters false false ok "61"
+utf-16le fatal false>false ignoreBOM true>false getters false true ok "feff 61"
+utf-16be fatal false>true ignoreBOM false>false getters false false ok "fffd"
+utf-16be fatal true>false ignoreBOM false>false getters true false TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-16be | TypeError: The encoded data was not valid for encoding utf-16be | code true false
+utf-16be fatal false>false ignoreBOM false>true getters false false ok "61"
+utf-16be fatal false>false ignoreBOM true>false getters false true ok "feff 61"
 decode this TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder | TypeError [ERR_INVALID_THIS]: Value of "this" must be of type TextDecoder | code true false
 decode this null TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder | TypeError [ERR_INVALID_THIS]: Value of "this" must be of type TextDecoder | code true false
 getter this TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder | TypeError [ERR_INVALID_THIS]: Value of "this" must be of type TextDecoder | code true false
@@ -43,6 +55,12 @@ utf-8 null TypeError ERR_INVALID_ARG_TYPE The "list" argument must be an instanc
 utf-8 array TypeError ERR_INVALID_ARG_TYPE The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | TypeError: The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | code true false
 utf-8 string TypeError ERR_INVALID_ARG_TYPE The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | TypeError: The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | code true false
 utf-8 stream number TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) | TypeError [ERR_INVALID_ARG_TYPE]: The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) | code true false
+utf-8 stream constructor 1 TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received [Object] | reads 0
+utf-8 stream constructor "Foo" TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received [Object] | reads 0
+utf-8 stream name "" TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received [Object] | reads 0
+utf-8 stream name 5 TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received [Object] | reads 0
+utf-8 stream getter 1 TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received [Object] | reads 1
+utf-8 stream getter Bar TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received an instance of Bar | reads 2
 utf-8 pending number TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) | TypeError [ERR_INVALID_ARG_TYPE]: The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) | code true false
 utf-8 after error ok "�a"
 utf-8 pending null, BOM seen TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received null | TypeError [ERR_INVALID_ARG_TYPE]: The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received null | code true false
@@ -68,3 +86,7 @@ fatal utf-16be after ok "a"
 fatal utf-16be 0,97,0 TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-16be | TypeError: The encoded data was not valid for encoding utf-16be | code true false
 fatal utf-16be after ok "a"
 fatal ok ok "€"
+reentry utf-8 set ERR_ENCODING_INVALID_ENCODED_DATA | b - | a TypeError own code false | a TypeError ERR_ENCODING_INVALID_ENCODED_DATA | b 20ac
+reentry utf-16le set ERR_ENCODING_INVALID_ENCODED_DATA | b - | a TypeError own code false | a TypeError ERR_ENCODING_INVALID_ENCODED_DATA | b 1f600
+reentry utf-16be set ERR_ENCODING_INVALID_ENCODED_DATA | b - | a TypeError own code false | a TypeError ERR_ENCODING_INVALID_ENCODED_DATA | b 1f600
+code form set ERR_ENCODING_INVALID_ENCODED_DATA | fatal utf-8: TypeError own code - | set ERR_ENCODING_INVALID_ENCODED_DATA | fatal utf-16be: TypeError own code - | set ERR_INVALID_ARG_TYPE | utf-8 number: TypeError own code - | set ERR_INVALID_ARG_TYPE | utf-16le number: TypeError own code - | utf-8 stream number: TypeError own code ERR_INVALID_ARG_TYPE | label: RangeError own code ERR_ENCODING_NOT_SUPPORTED | options: TypeError own code ERR_INVALID_ARG_TYPE | this: TypeError own code ERR_INVALID_THIS | encodeInto dest: TypeError own code ERR_INVALID_ARG_TYPE
