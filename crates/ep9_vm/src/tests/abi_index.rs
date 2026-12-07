@@ -887,3 +887,51 @@ fn dense_loops_answer_each_element_and_stop_at_a_hole() {
         assert_eq!(off, (Stop(0), Stop(1), Stop(2)));
     });
 }
+
+/// A hole in a DOUBLE store (HOLEY_DOUBLE): the hole is the NaN bit pattern `delems::HOLE`,
+/// not a Value, and no fast path reads it as a number. `dense_shift` declines and changes
+/// nothing; each loop stops at the hole (so `includes(NaN)` does not match it), and a NaN
+/// element after the hole still matches by SameValueZero. Also the hole that the `length` cut
+/// of `dense_shift` writes in a DOUBLE store, read again after `length` grows.
+#[test]
+fn dense_paths_stop_at_a_hole_in_a_double_store() {
+    use crate::DenseFind::{Absent, Found, Stop};
+    with_cx(false, |cx, rt| {
+        let nan = || Local::number(f64::NAN);
+        let n = |x: f64| Local::number(x);
+        // A hole from a delete.
+        let d = array_of(rt, &[n(1.5), n(2.5), n(3.5)]);
+        assert_eq!(store_text(cx, d), "1.5,2.5,3.5 len 3 kind 2");
+        cx.delete_index(d, 1, true).unwrap();
+        assert_eq!(store_text(cx, d), "1.5,_,3.5 len 3 kind 3");
+        assert!(cx.dense_shift(d).is_none(), "a hole in a DOUBLE store");
+        assert_eq!(store_text(cx, d), "1.5,_,3.5 len 3 kind 3");
+        assert_eq!(cx.dense_includes(d, nan(), 0, 3), Stop(1));
+        assert_eq!(cx.dense_includes(d, Local::undefined(), 0, 3), Stop(1));
+        assert_eq!(cx.dense_index_of(d, nan(), 0, 3), Stop(1));
+        assert_eq!(cx.dense_index_of(d, n(3.5), 0, 3), Stop(1));
+        assert_eq!(cx.dense_index_of(d, n(1.5), 0, 3), Found(0));
+        assert_eq!(cx.dense_last_index_of(d, n(1.5), 2), Stop(1));
+        assert_eq!(cx.dense_last_index_of(d, n(3.5), 2), Found(2));
+        assert_eq!(cx.dense_includes(d, nan(), 2, 3), Absent);
+        // A NaN element after the hole.
+        let h = array_of(rt, &[n(1.5), n(2.5), nan()]);
+        cx.delete_index(h, 1, true).unwrap();
+        assert_eq!(store_text(cx, h), "1.5,_,NaN len 3 kind 3");
+        assert_eq!(cx.dense_includes(h, nan(), 0, 3), Stop(1));
+        assert_eq!(cx.dense_includes(h, nan(), 2, 3), Found(2));
+        assert_eq!(cx.dense_index_of(h, nan(), 2, 3), Absent);
+        assert_eq!(cx.dense_last_index_of(h, nan(), 2), Stop(1));
+        // The hole that the cut of `dense_shift` writes at the old last index.
+        let s = array_of(rt, &[n(1.5), n(2.5), n(3.5)]);
+        assert_eq!(cx.dense_shift(s).unwrap().as_number(), Some(1.5));
+        assert_eq!(store_text(cx, s), "2.5,3.5 len 2 kind 2");
+        cx.set(s, "length", Local::int32(3), true).unwrap();
+        assert_eq!(store_text(cx, s), "2.5,3.5,_ len 3 kind 3");
+        assert_eq!(cx.dense_includes(s, nan(), 0, 3), Stop(2));
+        assert_eq!(cx.dense_includes(s, n(3.5), 0, 3), Found(1));
+        assert_eq!(cx.dense_last_index_of(s, n(2.5), 2), Stop(2));
+        assert!(cx.dense_shift(s).is_none(), "the hole the cut wrote");
+        assert_eq!(store_text(cx, s), "2.5,3.5,_ len 3 kind 3");
+    });
+}

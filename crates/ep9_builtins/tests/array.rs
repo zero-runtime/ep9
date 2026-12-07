@@ -735,9 +735,10 @@ fn run_counting(src: &'static str, row: &str) -> (Result<Vec<String>, String>, u
 /// `shift` takes the dense fast path (`Cx::dense_shift`, FASTDIFF row `array-dense-shift`) for
 /// an extensible Array that is not a prototype, with a dense store, a writable `length` and no
 /// hole (also a holey kind with no hole, `length` 0, and a realm whose no-elements fuse popped,
-/// as in JetStream), and declines for each other case: a hole, not extensible, sealed, frozen,
-/// a read-only `length`, an accessor element, a prototype, a proxy, an array-like, and a hole
-/// with an element on `Array.prototype`. The lines are node v26.13.1's for the same script.
+/// as in JetStream), and declines for each other case: a hole (also in a DOUBLE store, where
+/// the hole is a NaN bit pattern), not extensible, sealed, frozen, a read-only `length`, an
+/// accessor element, a prototype, a proxy, an array-like, and a hole with an element on
+/// `Array.prototype`. The lines are node v26.13.1's for the same script.
 #[test]
 fn shift_takes_the_dense_fast_path_only_when_each_guard_holds() {
     let cases: &[(&str, &'static str, &[&str], u64)] = &[
@@ -769,6 +770,12 @@ fn shift_takes_the_dense_fast_path_only_when_each_guard_holds() {
             "a hole",
             "var a = [1, , 3]; print(a.shift(), a.length, 0 in a, a[1]);",
             &["1 2 false 3"],
+            0,
+        ),
+        (
+            "a hole in a DOUBLE store",
+            "var d = [1.5, 2.5, 3.5]; delete d[1]; print(d.shift(), 0 in d, d[1], d.length);",
+            &["1.5 false 3.5 2"],
             0,
         ),
         (
@@ -836,10 +843,11 @@ fn shift_takes_the_dense_fast_path_only_when_each_guard_holds() {
 /// The loops of `indexOf`, `lastIndexOf` and `includes` take the dense fast path
 /// (`Cx::dense_index_of`, `dense_last_index_of`, `dense_includes`; FASTDIFF row
 /// `array-dense-search`) on an Array with a dense store, also a frozen one, and stop at a hole
-/// or an index past `length`, where the spec steps run (an element on `Array.prototype`, a
-/// proxy `has` trap on the chain, a `fromIndex` that cuts the Array); they decline for an
-/// accessor element (DICTIONARY), a proxy and an array-like. IsStrictlyEqual and SameValueZero
-/// (NaN, -0, strings, objects, symbols, BigInts). The lines are node v26.13.1's.
+/// (also in a DOUBLE store, so `includes(NaN)` does not match it) or an index past `length`,
+/// where the spec steps run (an element on `Array.prototype`, a proxy `has` trap on the chain,
+/// a `fromIndex` that cuts the Array); they decline for an accessor element (DICTIONARY), a
+/// proxy and an array-like. IsStrictlyEqual and SameValueZero (NaN, -0, strings, objects,
+/// symbols, BigInts). The lines are node v26.13.1's.
 #[test]
 fn index_of_last_index_of_and_includes_take_the_dense_fast_path_up_to_a_hole() {
     let cases: &[(&str, &'static str, &[&str], bool)] = &[
@@ -871,6 +879,12 @@ fn index_of_last_index_of_and_includes_take_the_dense_fast_path_up_to_a_hole() {
             "a hole",
             "var a = [1, , 3]; print(a.indexOf(3), a.indexOf(undefined), a.includes(undefined), a.lastIndexOf(1), a.lastIndexOf(undefined));",
             &["2 -1 true 0 -1"],
+            true,
+        ),
+        (
+            "a hole in a DOUBLE store",
+            "var h = [1.5, , 2.5]; print(h.includes(NaN), h.includes(undefined), h.indexOf(2.5), h.lastIndexOf(1.5), h.indexOf(undefined));",
+            &["false true 2 0 -1"],
             true,
         ),
         (
