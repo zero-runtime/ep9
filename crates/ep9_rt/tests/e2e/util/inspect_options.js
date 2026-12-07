@@ -73,3 +73,22 @@ try {
 console.log(Object.isSealed(util.inspect.defaultOptions));
 const opts = { depth: 1, custom1: 'kept' };
 console.log(insp({ a: { b: { c: 1 } } }, opts));
+// getters: one try holds the getter call and the format of its value, so a custom inspect
+// function of the value that throws gives the `<Inspection threw (...)>` form too.
+const throwsOn = (v) => ({ [util.inspect.custom]() { throw v; } });
+const frameless = new Error('inner');
+frameless.stack = 'Error: inner';
+console.log(insp({ a: 1, get g() { return throwsOn(frameless); }, b: 2 }, { getters: true }));
+console.log(insp({ get g() { return throwsOn(7); }, set g(v) {} }, { getters: true }));
+console.log(insp({ get g() { return throwsOn({ code: 1 }); } }, { getters: 'get' }));
+try {
+  insp(throwsOn(frameless));
+} catch (e) {
+  console.log('direct', e === frameless);
+}
+// sorted: node's ArrayPrototypeSort, not Array.prototype.sort at the call.
+const realSort = Array.prototype.sort;
+let sortCalls = 0;
+Array.prototype.sort = function () { sortCalls++; return this; };
+console.log(insp({ b: 1, a: 2, c: 3 }, { sorted: (x, y) => (x < y ? 1 : -1) }), sortCalls);
+Array.prototype.sort = realSort;

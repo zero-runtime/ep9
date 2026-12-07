@@ -10,13 +10,13 @@
 //! | Value | Form |
 //! |---|---|
 //! | string (nested), number, bigint, symbol | `'a'`, `-0`, `1n`, `Symbol(x)`; a long string with line breaks is split at them |
-//! | array, typed array | `[ 1, 2 ]`, `Foo(2) [ 1, 2 ]`, `Uint8Array(2) [ 1, 2 ]`, holes, `... n more items` |
+//! | array, typed array | `[ 1, 2 ]`, `Foo(2) [ 1, 2 ]`, `Uint8Array(2) [ 1, 2 ]`, a run of holes as one `<n empty items>` entry, `... n more items` |
 //! | object | `{ a: 1, 'b-c': 2, Symbol(s): 3 }`, `Foo {}`, `Foo [tag] {}`, `[Object: null prototype] {}`, `Object <[Object: null prototype] {}> {}`, `[Getter]` |
 //! | ArrayBuffer, SharedArrayBuffer, DataView | `ArrayBuffer { [Uint8Contents]: <01 02>, [byteLength]: 2 }`, `DataView { [byteLength]: 2, [byteOffset]: 0, [buffer]: ... }` |
 //! | function, class | `[Function: f]`, `[AsyncFunction: f]`, `[class A extends B]` |
 //! | Map, Set, Promise, WeakMap, WeakSet | `Map(1) { 'a' => 1 }`, `Set(1) { 1 }`, `Promise { <pending> }`, `WeakMap { <items unknown> }` |
 //! | boxed primitive | `[Number: 1]`, `[String: 'a']`, `[Boolean: true]`, `[BigInt: 1n]`, `[Symbol: Symbol(a)]` |
-//! | Error (and an object that inherits from `Error.prototype`) | its `stack` (`[Error: m]` if the stack has no frames, node's `improveStack` head), then its own keys and `[cause]` |
+//! | Error (and an object that inherits from `Error.prototype`) | its `stack` (`[Error: m]` if the stack has no frames, node's `improveStack` head; a stack that is not a string as node's `getStackString` prints it, with no depth limit; `[object Error]` if that throws), then its own keys and `[cause]` |
 //! | Date, RegExp | `toISOString()`, the regexp text |
 //! | deeper than the depth | `[Object]`, `[Array]`, `[Foo]` |
 //! | a cycle | `<ref *1> { a: [Circular *1] }` |
@@ -44,12 +44,16 @@
 //! read: route W6-HOOKS), the name of the constructor that made a null-prototype object (V8's
 //! map constructor: route W6-HOOKS), node's `wellKnownPrototypes` table (the same names unless
 //! a built-in prototype's `constructor` is changed), and node's stack-frame lines (`... n lines
-//! matching cause`, the colors of node's core frames). Text is built as Rust strings: a huge
-//! output costs a copy at each level (node's V8 ropes do not).
+//! matching cause`, the colors of node's core frames). After a throw that node catches (the
+//! value of a getter with `getters`, a stack value), node keeps the indentation and the
+//! `seen` list as they were at the throw; ep9 restores them (so the lines after it can have
+//! other spaces). Text is built as Rust strings: a huge output costs a copy at each level
+//! (node's V8 ropes do not).
 //!
 //! The objects on the path (for cycles) are in one scratch list made at the start with a fixed
 //! size (a scratch list takes a push only while it is the innermost one), so no `Local` goes
-//! into Rust heap memory (H40 rule 3).
+//! into Rust heap memory (H40 rule 3). An error whose `stack` is not a string gets a list of
+//! `MAX_PATH` slots for its stack value (node formats that value with no depth limit).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -252,6 +256,7 @@ enum Getters {
 }
 
 /// The options read once per call.
+#[derive(Clone, Copy)]
 struct Parsed {
     show_hidden: bool,
     /// `None`: `depth: null`.
@@ -335,7 +340,12 @@ struct Inspector<'a, 's> {
     path_len: usize,
     circular_len: usize,
     indentation: usize,
-    current_depth: usize,
+    /// node's `ctx.currentDepth`; `None`: NaN (set in a stack value, see [`Inspector::nan`]).
+    current_depth: Option<usize>,
+    /// Inside the stack value of an error (node's `getStackString` calls `formatValue` with no
+    /// `recurseTimes`): node's depth is NaN there, so no depth limit applies, a custom inspect
+    /// function gets NaN as its depth and no entry list goes on one line.
+    nan: bool,
     opts: &'a Options<'s>,
     p: Parsed,
     /// node's `ctx.stylize` when it is not the identity: `stylizeWithColor` (colors) or the
@@ -387,7 +397,8 @@ pub(crate) fn inspect_with<'s>(cx: &mut Cx<'s>, v: Local<'s>, o: &Options<'s>) -
         path_len: 0,
         circular_len: 0,
         indentation: 0,
-        current_depth: 0,
+        current_depth: Some(0),
+        nan: false,
         opts: o,
         p,
         stylize,
@@ -1009,8 +1020,17 @@ impl<'s> Inspector<'_, 's> {
         Ok(())
     }
 
+    /// node's `recurseTimes > ctx.depth && ctx.depth !== null` (false in a stack value: NaN).
     fn depth_exceeded(&self, recurse: usize) -> bool {
-        self.p.depth.is_some_and(|d| (recurse as f64) > d)
+        !self.nan && self.p.depth.is_some_and(|d| (recurse as f64) > d)
+    }
+
+    /// node's `recurseTimes <= ctx.depth || ctx.depth === null` (in a stack value: only with
+    /// no depth limit).
+    fn depth_within(&self, recurse: usize) -> bool {
+        self.p
+            .depth
+            .is_none_or(|d| !self.nan && (recurse as f64) <= d)
     }
 
     fn value(&mut self, cx: &mut Cx<'s>, v: Local<'s>, recurse: usize) -> JsResult<String> {
@@ -1154,9 +1174,11 @@ impl<'s> Inspector<'_, 's> {
         if cx.is_strictly_equal(f, util_inspect) {
             return Ok(None);
         }
-        // node: `!(value.constructor && value.constructor.prototype === value)`.
-        let c = cx.get(o, "constructor")?;
-        if cx.to_boolean(c) {
+        // node: `ObjectGetOwnPropertyDescriptor(value, 'constructor')?.value?.prototype !==
+        // value` (the value of an own data property only: no getter runs).
+        if let Some(d) = cx.get_own_property(o, "constructor")?
+            && let Some(c) = d.value.filter(|c| !c.is_undefined_or_null())
+        {
             let p = cx.get_v(c, "prototype")?;
             if cx.is_strictly_equal(p, o) {
                 return Ok(None);
@@ -1164,6 +1186,7 @@ impl<'s> Inspector<'_, 's> {
         }
         let depth = match self.p.depth {
             None => Local::null(),
+            Some(_) if self.nan => Local::number(f64::NAN),
             Some(d) => Local::number(d - recurse as f64),
         };
         let object_proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
@@ -1402,7 +1425,8 @@ impl<'s> Inspector<'_, 's> {
     }
 
     /// node's `getters` form: `[Getter: 1]`, `[Getter] { a: 1 }`, `[Getter: <Inspection threw
-    /// (...)>]`.
+    /// (...)>]`. As node, one try holds the getter call and the format of its value, so a
+    /// throw of either gives the `<Inspection threw (...)>` form.
     fn getter_text(
         &mut self,
         cx: &mut Cx<'s>,
@@ -1411,31 +1435,47 @@ impl<'s> Inspector<'_, 's> {
         label: &str,
         recurse: usize,
     ) -> JsResult<String> {
-        let open = self.style(cx, format!("[{label}:"), "special")?;
-        let close = self.style(cx, "]".to_string(), "special")?;
-        match cx.call(g, o, &[]) {
-            Ok(v) if v.is_null() => {
-                let n = self.style(cx, "null".to_string(), "null")?;
-                Ok(format!("{open} {n}{close}"))
-            }
-            Ok(v) if v.is_object() => {
-                let head = self.style(cx, format!("[{label}]"), "special")?;
-                let body = self.value(cx, v, recurse)?;
-                Ok(format!("{head} {body}"))
-            }
-            Ok(v) => {
-                let p = self.primitive(cx, v)?;
-                Ok(format!("{open} {p}{close}"))
-            }
+        match self.getter_value(cx, g, o, label, recurse) {
+            Ok(s) => Ok(s),
             Err(t) => {
                 let e = cx.catch_exception(t)?;
                 let s = self.value(cx, e, recurse)?;
+                let open = self.style(cx, format!("[{label}:"), "special")?;
+                let close = self.style(cx, "]".to_string(), "special")?;
                 Ok(format!("{open} <Inspection threw ({s})>{close}"))
             }
         }
     }
 
-    /// The elements of an array (holes as `<n empty items>`) up to `maxArrayLength`.
+    /// The try part of [`Self::getter_text`] (node's order of the `stylize` calls).
+    fn getter_value(
+        &mut self,
+        cx: &mut Cx<'s>,
+        g: Local<'s>,
+        o: Local<'s, JsObject>,
+        label: &str,
+        recurse: usize,
+    ) -> JsResult<String> {
+        let v = cx.call(g, o, &[])?;
+        if v.is_null() {
+            let open = self.style(cx, format!("[{label}:"), "special")?;
+            let n = self.style(cx, "null".to_string(), "null")?;
+            let close = self.style(cx, "]".to_string(), "special")?;
+            return Ok(format!("{open} {n}{close}"));
+        }
+        if v.is_object() {
+            let head = self.style(cx, format!("[{label}]"), "special")?;
+            let body = self.value(cx, v, recurse)?;
+            return Ok(format!("{head} {body}"));
+        }
+        let p = self.primitive(cx, v)?;
+        let open = self.style(cx, format!("[{label}:"), "special")?;
+        let close = self.style(cx, "]".to_string(), "special")?;
+        Ok(format!("{open} {p}{close}"))
+    }
+
+    /// node's `formatArray`: the elements up to `maxArrayLength` entries; from the first hole
+    /// on, node's `formatSpecialArray` ([`Self::sparse_items`]).
     fn array_items(
         &mut self,
         cx: &mut Cx<'s>,
@@ -1446,38 +1486,64 @@ impl<'s> Inspector<'_, 's> {
     ) -> JsResult<()> {
         let max = self.p.max_array.max(0.0);
         let shown = if (len as f64) < max { len } else { max as u64 };
-        let mut i = 0u64;
-        while i < shown {
+        for i in 0..shown {
             let key = cx.to_property_key(Local::number(i as f64))?;
             if cx.get_own_property(o, key)?.is_none() {
-                // A run of holes is counted up to 2^20 indices (a longer one shows that many).
-                let mut j = i;
-                let stop = len.min(i + (1 << 20));
-                while j < stop {
-                    let kj = cx.to_property_key(Local::number(j as f64))?;
-                    if cx.get_own_property(o, kj)?.is_some() {
-                        break;
-                    }
-                    j += 1;
-                }
-                let n = j - i;
-                let t = format!("<{n} empty item{}>", if n > 1 { "s" } else { "" });
-                out.push(self.style(cx, t, "undefined")?);
-                i = j;
-                continue;
+                return self.sparse_items(cx, o, len, shown, i, recurse, out);
             }
             let s = self.slot_text(cx, o, key, recurse, 2, o)?;
             out.push(s);
-            i += 1;
         }
-        if len > shown && i >= shown {
-            let rest = len - i.min(len);
-            if rest > 0 {
-                out.push(format!(
-                    "... {rest} more item{}",
-                    if rest > 1 { "s" } else { "" }
-                ));
+        if len > shown {
+            out.push(more_items(len - shown));
+        }
+        Ok(())
+    }
+
+    /// node's `formatSpecialArray` from the hole at `index`: the own index keys that node's
+    /// `ObjectKeys` lists, in order, each run of holes as one `<n empty items>` entry, up to
+    /// `shown` entries in all; then the holes at the end, or `... n more items`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "node's formatSpecialArray inputs"
+    )]
+    fn sparse_items(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        len: u64,
+        shown: u64,
+        mut index: u64,
+        recurse: usize,
+        out: &mut Vec<String>,
+    ) -> JsResult<()> {
+        let mut list: Option<KeyWalk<'s>> = None;
+        while (out.len() as u64) < shown {
+            let Some(next) = next_index_key(cx, o, index, len, &mut list)? else {
+                break;
+            };
+            if next != index {
+                let n = next - index;
+                let t = format!("<{n} empty item{}>", if n > 1 { "s" } else { "" });
+                out.push(self.style(cx, t, "undefined")?);
+                index = next;
+                if out.len() as u64 == shown {
+                    break;
+                }
             }
+            let key = cx.to_property_key(Local::number(index as f64))?;
+            let s = self.slot_text(cx, o, key, recurse, 2, o)?;
+            out.push(s);
+            index += 1;
+        }
+        let rest = len.saturating_sub(index);
+        if out.len() as u64 != shown {
+            if rest > 0 {
+                let t = format!("<{rest} empty item{}>", if rest > 1 { "s" } else { "" });
+                out.push(self.style(cx, t, "undefined")?);
+            }
+        } else if rest > 0 {
+            out.push(more_items(rest));
         }
         Ok(())
     }
@@ -1511,7 +1577,7 @@ impl<'s> Inspector<'_, 's> {
     #[expect(clippy::too_many_lines, reason = "node's formatRaw is one function")]
     fn raw(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>, recurse: usize) -> JsResult<String> {
         let typed_buffer = std::mem::take(&mut self.typed_buffer);
-        let wants_proto = self.p.show_hidden && !self.depth_exceeded(recurse);
+        let wants_proto = self.p.show_hidden && self.depth_within(recurse);
         let mut proto: Option<Vec<String>> = wants_proto.then(Vec::new);
         let ctor = self.ctor_name(cx, o, recurse, &mut proto)?;
         // node resets an empty `protoProps` to undefined: empty here means none.
@@ -1681,7 +1747,7 @@ impl<'s> Inspector<'_, 's> {
         let recurse = recurse + 1;
         self.roots.set(self.path_len, o);
         self.path_len += 1;
-        self.current_depth = recurse;
+        self.current_depth = (!self.nan).then_some(recurse);
         let r = self.entries(cx, o, kind, keys, &picked, recurse, extras);
         self.path_len -= 1;
         let mut output = r?;
@@ -1748,8 +1814,8 @@ impl<'s> Inspector<'_, 's> {
             let v = cx.new_string(s)?;
             cx.set_index(arr, i as u64, v, true)?;
         }
-        let ap = cx.intrinsic(IntrinsicId::ArrayPrototype);
-        let sort = cx.get(ap, "sort")?;
+        // node's `ArrayPrototypeSort` (taken when lib/inspect.js ran, RT-PRIMORDIALS).
+        let sort = primordial(cx, "ArrayPrototypeSort")?;
         let cmp = self.opts.get(SORTED);
         cx.call(sort, arr, &[cmp])?;
         for (i, s) in part.iter_mut().enumerate() {
@@ -1821,7 +1887,8 @@ impl<'s> Inspector<'_, 's> {
     /// node's `formatError` (in part): the stack (or `[Name: message]`), with node's
     /// `improveStack` head, the stack lines indented at the current level, and the keys
     /// `stack`, `message` and `name` taken out when the stack has them; an own `cause` and an
-    /// own array `errors` are added.
+    /// own array `errors` are added. When node's `getStackString` throws, node's
+    /// `ObjectPrototypeToString(err)` (`[object Error]`) with the keys as they are.
     fn error_text(
         &mut self,
         cx: &mut Cx<'s>,
@@ -1831,23 +1898,13 @@ impl<'s> Inspector<'_, 's> {
         keys: Local<'s, JsObject>,
         picked: &mut Vec<u32>,
     ) -> JsResult<String> {
-        let stack = cx.get(e, "stack");
-        let stack = match stack {
-            Ok(s) if cx.to_boolean(s) => {
-                if let Some(s) = s.as_string() {
-                    cx.to_rust_string(s)?
-                } else {
-                    let head = error_to_string(cx, e)?;
-                    self.indentation += 4;
-                    let r = self.value(cx, s, 0);
-                    self.indentation -= 4;
-                    format!("{head}\n    {}", r?)
-                }
-            }
-            Ok(_) => error_to_string(cx, e)?,
+        let stack = match self.stack_string(cx, e) {
+            Ok(s) => s,
             Err(t) => {
                 cx.catch_exception(t)?;
-                error_to_string(cx, e)?
+                let f = primordial(cx, "ObjectPrototypeToString")?;
+                let s = cx.call(f, e, &[])?;
+                return cx.to_rust_string(s);
             }
         };
         let message = match cx.get(e, "message") {
@@ -1934,6 +1991,101 @@ impl<'s> Inspector<'_, 's> {
             stack = stack.replace('\n', &ind);
         }
         Ok(stack)
+    }
+
+    /// node's `getStackString`: the `stack` of `e` (a read that throws counts as none) when it
+    /// is a string; for another truthy value, `Error.prototype.toString` of `e`, a line break,
+    /// 4 spaces and the value ([`Self::stack_value`]); else `Error.prototype.toString` of `e`.
+    fn stack_string(&mut self, cx: &mut Cx<'s>, e: Local<'s, JsObject>) -> JsResult<String> {
+        let stack = match cx.get(e, "stack") {
+            Ok(s) => s,
+            Err(t) => {
+                cx.catch_exception(t)?;
+                Local::undefined()
+            }
+        };
+        if !cx.to_boolean(stack) {
+            return error_to_string(cx, e);
+        }
+        if let Some(s) = stack.as_string() {
+            return cx.to_rust_string(s);
+        }
+        let r = self.stack_value(cx, e, stack)?;
+        let head = error_to_string(cx, e)?;
+        Ok(format!("{head}\n    {r}"))
+    }
+
+    /// The stack value `v` of the error `e` as node's `getStackString` formats it: `e` on the
+    /// path (a cycle back to it prints `[Circular *n]`), 4 more spaces of indentation and node's
+    /// `recurseTimes` undefined (see [`Inspector::nan`]). With no depth limit, the path can
+    /// pass this call's list: the value gets a list of `MAX_PATH` slots (as `depth: null`),
+    /// with the path and the cycle targets copied in, and the new cycle targets copied back.
+    fn stack_value(
+        &mut self,
+        cx: &mut Cx<'s>,
+        e: Local<'s, JsObject>,
+        v: Local<'s>,
+    ) -> JsResult<String> {
+        if self.cap >= MAX_PATH {
+            return self.stack_value_here(cx, e, v);
+        }
+        let roots = cx.scratch_list();
+        for _ in 0..MAX_PATH * 2 {
+            roots.push(Local::undefined());
+        }
+        for i in 0..self.path_len {
+            roots.set(i, self.roots.get(i));
+        }
+        for i in 0..self.circular_len {
+            roots.set(MAX_PATH + i, self.roots.get(self.cap + i));
+        }
+        let mut inner = Inspector {
+            roots: &roots,
+            cap: MAX_PATH,
+            path_len: self.path_len,
+            circular_len: self.circular_len,
+            indentation: self.indentation,
+            current_depth: self.current_depth,
+            nan: self.nan,
+            opts: self.opts,
+            p: self.p,
+            stylize: self.stylize,
+            colors: self.colors,
+            budget: std::mem::take(&mut self.budget),
+            typed_buffer: false,
+        };
+        let r = inner.stack_value_here(cx, e, v);
+        let n = inner.circular_len.min(self.cap);
+        for i in self.circular_len..n {
+            self.roots.set(self.cap + i, roots.get(MAX_PATH + i));
+        }
+        self.circular_len = n;
+        self.budget = std::mem::take(&mut inner.budget);
+        self.p.depth = inner.p.depth;
+        self.current_depth = inner.current_depth;
+        r
+    }
+
+    /// [`Self::stack_value`] on this inspector's list.
+    fn stack_value_here(
+        &mut self,
+        cx: &mut Cx<'s>,
+        e: Local<'s, JsObject>,
+        v: Local<'s>,
+    ) -> JsResult<String> {
+        if self.path_len >= self.cap {
+            // ep9's path limit (`MAX_PATH` objects; node goes on until its stack overflows).
+            return self.style(cx, "[Object]".to_string(), "special");
+        }
+        self.roots.set(self.path_len, e);
+        self.path_len += 1;
+        let nan = std::mem::replace(&mut self.nan, true);
+        self.indentation += 4;
+        let r = self.value(cx, v, 0);
+        self.indentation -= 4;
+        self.nan = nan;
+        self.path_len -= 1;
+        r
     }
 
     /// Adds the own key `name` (an index into `keys`) to `picked` if it is not there.
@@ -2189,7 +2341,11 @@ impl<'s> Inspector<'_, 's> {
                 if extras == Extras::Array && entries > 6 {
                     output = self.group(cx, o, output)?;
                 }
-                if ((self.current_depth - recurse) as f64) < c && entries == output.len() {
+                // node: `ctx.currentDepth - recurseTimes < ctx.compact` (false when NaN).
+                let near = self
+                    .current_depth
+                    .is_some_and(|d| (d as f64) - (recurse as f64) < c);
+                if near && entries == output.len() {
                     let start = output.len()
                         + self.indentation
                         + utf16_len(&braces.0)
@@ -2371,6 +2527,85 @@ impl<'s> Inspector<'_, 's> {
         }
         Ok(output)
     }
+}
+
+/// node's `remainingText`: `... n more item(s)`.
+fn more_items(n: u64) -> String {
+    format!("... {n} more item{}", if n > 1 { "s" } else { "" })
+}
+
+/// Indices probed one by one before [`next_index_key`] reads the own key list.
+const PROBE: u64 = 64;
+
+/// The own key list of an array that [`next_index_key`] walks: the keys, their count and the
+/// next position.
+type KeyWalk<'s> = (Local<'s, JsObject>, u64, u64);
+
+/// The first index `j` in `from..len` that is an own enumerable property of `o` (a key of
+/// node's `ObjectKeys`), else `None`. A short run of holes is probed index by index; past
+/// `PROBE` holes, the own key list (made once, in `list`) is walked in order, as node walks
+/// `ObjectKeys`: a key that is not an index ends the walk.
+fn next_index_key<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    from: u64,
+    len: u64,
+    list: &mut Option<KeyWalk<'s>>,
+) -> JsResult<Option<u64>> {
+    if list.is_none() {
+        let stop = len.min(from.saturating_add(PROBE));
+        for j in from..stop {
+            let key = cx.to_property_key(Local::number(j as f64))?;
+            if cx
+                .get_own_property(o, key)?
+                .is_some_and(|d| d.enumerable == Some(true))
+            {
+                return Ok(Some(j));
+            }
+        }
+        if stop >= len {
+            return Ok(None);
+        }
+        let keys = cx.own_property_keys(o)?;
+        let n = array_length(cx, keys.into())?;
+        *list = Some((keys.into(), n, 0));
+    }
+    let Some((keys, n, at)) = list.as_mut() else {
+        return Ok(None);
+    };
+    while *at < *n {
+        let k = cx.get_index(*keys, *at)?;
+        *at += 1;
+        let Some(s) = k.as_string() else {
+            return Ok(None);
+        };
+        let t = cx.to_rust_string(s)?;
+        // node's `numberRegExp` (/^(0|[1-9][0-9]*)$/) and its 2 ** 32 - 2 limit.
+        let canonical = t == "0"
+            || (t.starts_with(|c: char| ('1'..='9').contains(&c))
+                && t.bytes().all(|b| b.is_ascii_digit()));
+        let Some(j) = t
+            .parse::<u64>()
+            .ok()
+            .filter(|j| canonical && *j <= 4_294_967_294)
+        else {
+            return Ok(None);
+        };
+        if j < from {
+            continue;
+        }
+        if j >= len {
+            return Ok(None);
+        }
+        let key = cx.to_property_key(k)?;
+        if cx
+            .get_own_property(o, key)?
+            .is_some_and(|d| d.enumerable == Some(true))
+        {
+            return Ok(Some(j));
+        }
+    }
+    Ok(None)
 }
 
 /// `s` with `fill` spaces at the start or the end.

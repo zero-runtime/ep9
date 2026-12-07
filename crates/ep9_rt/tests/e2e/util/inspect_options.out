@@ -161,3 +161,8 @@ ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received nul
 ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
 true
 { a: { b: [Object] } }
+{ a: 1, g: [Getter: <Inspection threw ([Error: inner])>], b: 2 }
+{ g: [Getter/Setter: <Inspection threw (7)>] }
+{ g: [Getter: <Inspection threw ({ code: 1 })>] }
+direct true
+{ c: 3, b: 1, a: 2 } 0

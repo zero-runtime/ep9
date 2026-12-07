@@ -46,7 +46,8 @@
 // Object.seal, Object.setPrototypeOf, Array.isArray, Array.prototype.includes, .join, .push,
 // .slice, .indexOf, .splice, String.prototype.endsWith, .includes, .slice, .startsWith,
 // .indexOf, .toLowerCase, RegExp.prototype.exec, JSON.stringify, Number.isInteger,
-// Math.abs, String; each is called through `call` (Function.prototype.call, bound).
+// Math.abs, String; each is called through `call` (Function.prototype.call, bound). Also
+// taken for node/inspect.rs: Array.prototype.sort, Object.prototype.toString.
 (function (n) {
   'use strict';
 
@@ -71,6 +72,8 @@
   const JSONStringify = JSON.stringify;
   const NumberParseInt = Number.parseInt;
   const NumberParseFloat = Number.parseFloat;
+  const ArrayPrototypeSort = Array.prototype.sort;
+  const ObjectPrototypeToString = Object.prototype.toString;
   const NumberIsInteger = Number.isInteger;
   const MathAbs = Math.abs;
   const StringCtor = String;
@@ -468,8 +471,16 @@
     stylizeWithColor,
     crossStylize,
     errors: { __proto__: null, invalidArgType, invalidArgValue, outOfRange, codeError },
-    // The built-ins that node's formatWithOptions calls as primordials (%i, %f, %j), taken
-    // when this file runs; node/console.rs calls them.
-    primordials: { __proto__: null, NumberParseInt, NumberParseFloat, JSONStringify },
+    // The built-ins that node's formatWithOptions (%i, %f, %j) and formatValue (the sorted
+    // option, formatError) call as primordials, taken when this file runs; node/console.rs
+    // and node/inspect.rs call them.
+    primordials: {
+      __proto__: null,
+      NumberParseInt,
+      NumberParseFloat,
+      JSONStringify,
+      ArrayPrototypeSort,
+      ObjectPrototypeToString,
+    },
   };
 })

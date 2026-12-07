@@ -78,4 +78,18 @@ try {
 } catch (e) {
   console.log('caught', e.message);
 }
+// The prototype test reads only the value of an own data property `constructor` (node's
+// `ObjectGetOwnPropertyDescriptor(value, 'constructor')?.value?.prototype`): a getter, own
+// or inherited, is not called.
+const ownGetter = { [custom]() { return 'own getter'; }, get constructor() { throw new Error('own'); } };
+console.log(util.inspect(ownGetter));
+const inherited = Object.create({ get constructor() { throw new Error('inherited'); } });
+inherited[custom] = () => 'inherited getter';
+console.log(util.inspect(inherited));
+let ctorReads = 0;
+const counted = { [custom]() { return 'counted'; }, get constructor() { ctorReads++; return Object; } };
+console.log(util.inspect(counted), ctorReads);
+const viaChain = { [custom]() { return 'via chain'; } };
+Object.setPrototypeOf(viaChain, { constructor: { get prototype() { return viaChain; } } });
+console.log(util.inspect(viaChain));
 // Symbol.for('nodejs.util.inspect.custom') without node:util (no require).

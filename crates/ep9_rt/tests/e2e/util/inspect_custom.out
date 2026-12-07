@@ -28,3 +28,7 @@ N({ deep: { deeper: { deepest: 1 } } }) N({ deep: [Object] })
 instance {}
 bare proto=null stylize=x user=undefined bare proto=null stylize=x user=p
 caught from custom
+own getter
+inherited getter
+counted 0
+via chain
