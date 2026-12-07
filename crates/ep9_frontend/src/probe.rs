@@ -218,12 +218,12 @@ fn per(delta_bytes: usize, delta_units: u32) -> String {
 const FLAT: usize = 4 << 10;
 
 /// Parse stack one pre-scan unit may use: its share of the worker stack budget (`BUDGET_BYTES`,
-/// the red zone of layer 1 is not budget), keeping the 1.5x margin of `stack.rs` (7,559 B
-/// debug, 2,615 B release).
+/// the red zone of layer 1 is not budget), keeping the 1.5x margin of `stack.rs` (10,631 B
+/// debug, 2,807 B release).
 const PARSE_UNIT_BUDGET: usize = crate::stack::BUDGET_BYTES / 3 * 2 / crate::PRESCAN_CAP as usize;
 
 /// Pass stack one AST level may use: its share of the worker stack budget, keeping the 1.5x
-/// margin of `stack.rs`, as `bytecodegen::stack_tests` does for codegen (9,449 B debug, 3,269 B
+/// margin of `stack.rs`, as `bytecodegen::stack_tests` does for codegen (13,289 B debug, 3,509 B
 /// release).
 const PASS_LEVEL_BUDGET: usize = crate::stack::BUDGET_BYTES / 3 * 2 / crate::AST_CAP as usize;
 
