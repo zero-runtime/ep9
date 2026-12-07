@@ -1,0 +1,143 @@
+-- ERR_INVALID_THIS
+append undefined | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+append null | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+append object | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+append 1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+append a=1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+append proto | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+delete undefined | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+delete null | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+delete object | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+delete 1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+delete a=1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+delete proto | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+get undefined | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+get null | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+get object | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+get 1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+get a=1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+get proto | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+getAll undefined | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+getAll null | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+getAll object | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+getAll 1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+getAll a=1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+getAll proto | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+has undefined | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+has null | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+has object | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+has 1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+has a=1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+has proto | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+set undefined | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+set null | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+set object | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+set 1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+set a=1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+set proto | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+sort undefined | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+sort null | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+sort object | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+sort 1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+sort a=1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+sort proto | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+entries undefined | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+entries null | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+entries object | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+entries 1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+entries a=1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+entries proto | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+forEach undefined | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+forEach null | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+forEach object | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+forEach 1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+forEach a=1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+forEach proto | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+keys undefined | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+keys null | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+keys object | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+keys 1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+keys a=1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+keys proto | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+values undefined | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+values null | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+values object | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+values 1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+values a=1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+values proto | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+toString undefined | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+toString null | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+toString object | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+toString 1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+toString a=1 | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+toString proto | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+size | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+size | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+size | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+next | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParamsIterator
+next | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParamsIterator
+next | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParamsIterator
+next | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParamsIterator
+next | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParamsIterator
+append no args, bad this | TypeError | ERR_INVALID_THIS | Value of "this" must be of type URLSearchParams
+-- ERR_MISSING_ARGS
+append() | TypeError | ERR_MISSING_ARGS | The "name" and "value" arguments must be specified
+append(a) | TypeError | ERR_MISSING_ARGS | The "name" and "value" arguments must be specified
+set(a) | TypeError | ERR_MISSING_ARGS | The "name" and "value" arguments must be specified
+delete() | TypeError | ERR_MISSING_ARGS | The "name" argument must be specified
+get() | TypeError | ERR_MISSING_ARGS | The "name" argument must be specified
+getAll() | TypeError | ERR_MISSING_ARGS | The "name" argument must be specified
+has() | TypeError | ERR_MISSING_ARGS | The "name" argument must be specified
+undefined is an argument: null false undefined undefined
+-- ERR_INVALID_TUPLE and ERR_ARG_NOT_ITERABLE
+[[1]] | TypeError | ERR_INVALID_TUPLE | Each query pair must be an iterable [name, value] tuple
+[[1,2,3]] | TypeError | ERR_INVALID_TUPLE | Each query pair must be an iterable [name, value] tuple
+[null] | TypeError | ERR_INVALID_TUPLE | Each query pair must be an iterable [name, value] tuple
+[undefined] | TypeError | ERR_INVALID_TUPLE | Each query pair must be an iterable [name, value] tuple
+["ab"] | TypeError | ERR_INVALID_TUPLE | Each query pair must be an iterable [name, value] tuple
+[{}] | TypeError | ERR_INVALID_TUPLE | Each query pair must be an iterable [name, value] tuple
+[{@@iterator: 1}] | TypeError | ERR_INVALID_TUPLE | Each query pair must be an iterable [name, value] tuple
+[Set(1)] | TypeError | ERR_INVALID_TUPLE | Each query pair must be an iterable [name, value] tuple
+[Set(3)] | TypeError | ERR_INVALID_TUPLE | Each query pair must be an iterable [name, value] tuple
+{@@iterator: 42} | TypeError | ERR_ARG_NOT_ITERABLE | Query pairs must be iterable
+{@@iterator: "x"} | TypeError | ERR_ARG_NOT_ITERABLE | Query pairs must be iterable
+@@iterator returns 1 | TypeError | undefined | Result of the Symbol.iterator method is not an object
+-- ERR_INVALID_ARG_TYPE (forEach)
+forEach undefined | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received undefined
+forEach object | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received null
+forEach number | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received type number (1)
+forEach number | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received type number (-0)
+forEach number | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received type number (NaN)
+forEach number | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received type number (Infinity)
+forEach bigint | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received type bigint (1n)
+forEach boolean | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received type boolean (true)
+forEach string | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received type string ('abc')
+forEach string | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received type string ('xxxxxxxxxxxxxxxxxxxxxxxxx...')
+forEach string | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received type string ("it's")
+forEach symbol | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received type symbol (Symbol(s))
+forEach object | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received an instance of Object
+forEach object | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received an instance of Array
+forEach object | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received an instance of Named
+forEach object | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received [Object: null prototype] {}
+forEach object | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received [Object: null prototype]
+forEach object | TypeError | ERR_INVALID_ARG_TYPE | The "callback" argument must be of type function. Received [Object]
+-- the error shape
+true true false
+true code TypeError [ERR_MISSING_ARGS]: The "name" and "value" arguments must be specified
+constructor,toString
+true false true
+true TypeError [ERR_INVALID_THIS]: Value of "this" must be of type URLSearchParams
+-- ToString errors and their order
+new sym | TypeError | undefined | Cannot convert a Symbol value to a string
+append sym | TypeError | undefined | Cannot convert a Symbol value to a string
+append bad | Error | undefined | toString
+set bad, bad | Error | undefined | first
+has value sym | TypeError | undefined | Cannot convert a Symbol value to a string
+delete value bad | Error | undefined | toString
+record value sym | TypeError | undefined | Cannot convert a Symbol value to a string
+record key sym | TypeError | undefined | Cannot convert a Symbol value to a string
+pair sym | TypeError | undefined | Cannot convert a Symbol value to a string
+a=1&undefined=undefined not changed by the failed calls
+n,v,set n,set v
+pairs | TypeError | ERR_INVALID_TUPLE | Each query pair must be an iterable [name, value] tuple
+yield 1,ts 1,yield 2

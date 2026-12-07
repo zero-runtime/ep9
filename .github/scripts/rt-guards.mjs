@@ -500,6 +500,9 @@ export const CHECKS = {
     const errs = [];
     const files = [
       'turn.rs',
+      // The web/ files of URLSearchParams (map M4 W7 piece P4a).
+      'web/mod.rs',
+      'web/url.rs',
       'keep.rs',
       'globals.rs',
       'module/cjs.rs',
@@ -587,6 +590,7 @@ const MUTANTS = [
   ['LOOP', `${RT}/src/loop_/mod.rs`, add('use ep9_vm::Cx;'), 'a VM type in the loop'],
   ['MODE', `${RT}/src/options.rs`, add('fn m() -> ExecOptions { ExecOptions::jitless() }'), 'a mode name'],
   ['VALUE', `${RT}/src/keep.rs`, add('type V = ep9_vm::Value;'), 'a raw Value'],
+  ['VEC', `${RT}/src/web/url.rs`, add("fn u<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in web/url.rs"],
   ['VEC', `${RT}/src/turn.rs`, sub('Vec<Exception>', 'Vec<_>'), 'Vec<_>'],
   ['VEC', `${RT}/src/globals.rs`, add("fn v<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>>"],
   ['VEC', `${RT}/src/keep.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect()'],

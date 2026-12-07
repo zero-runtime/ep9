@@ -256,7 +256,7 @@ pub(crate) fn object_of<'s>(
 
 /// Runs an embedded JS file: a strict script whose completion value is a function. The file
 /// name of its frames is `name`.
-fn run_lib<'s>(cx: &mut Cx<'s>, name: &str, source: &str) -> JsResult<Local<'s>> {
+pub(crate) fn run_lib<'s>(cx: &mut Cx<'s>, name: &str, source: &str) -> JsResult<Local<'s>> {
     let unit = match ep9_frontend::compile_script_with_completion(source, Strictness::Strict) {
         Ok(u) => u,
         Err(e) => {

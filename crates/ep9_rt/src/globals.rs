@@ -44,6 +44,8 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
             cx.create_data_property_or_throw(timers, name, func)?;
         }
     }
+    // The web globals of map M4 W7 that are data properties from the start (`web/`).
+    crate::web::install(cx, k)?;
     crate::node::install(cx, k, timers)
 }
 

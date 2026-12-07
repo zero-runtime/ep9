@@ -52,6 +52,30 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   wait for a timer.
 - An `Atomics.waitAsync` waiter does not keep the loop alive (node's rule; RT call R3).
 
+## URLSearchParams (map M4 W7, piece P4a USP)
+
+- A global from the bootstrap, as node's: a data property (writable, not enumerable,
+  configurable; owner call OC-W6, no lazy accessor). `src/web/lib/url.js` is a port of the
+  URLSearchParams part of node's `lib/internal/url.js` and of the querystring helpers it uses
+  (MIT: `THIRD-PARTY-LICENSE`): node's parser (the fast path with `decodeURIComponent`, and
+  node's byte path when that throws), node's serializer, the stable sort (insertion sort below
+  50 pairs, merge sort from 50), the iterator objects, node's error codes and texts.
+  `src/web/url.rs` runs the file and keeps its record in `K.mods["ep9:url"]`.
+- The file reads the built-ins it calls when it runs (owner policy RT-PRIMORDIALS;
+  `tests/e2e/web/usp_primordials.js`). Where node calls a method on its own values
+  (`indexOf`, `slice`, `replaceAll`, `push`, `callback.call`), a patch of that method changes
+  node's results and not ep9's.
+- No `URL` yet (piece P4b), so no `url.searchParams`. The record keeps the hooks of node's
+  static blocks for P4b: `setURLSearchParamsContext`, `getURLSearchParamsList`,
+  `setURLSearchParams`, and `onModified(fn)` (node's `setURLSearchParamsModified`).
+- Gap (M): `console.log` of a URLSearchParams or of its iterator does not give node's text (no
+  `util.inspect.custom` methods; node:util is another piece).
+- Gap: node's `structuredClone` refuses a URLSearchParams (`DataCloneError`). The record's
+  `isURLSearchParams(v)` is the brand check for that refusal; ep9 has no `structuredClone` at
+  this base (piece P1 CLONE adds it).
+- Startup: the bootstrap compiles the file (about 42 KB), `ep9rt -e 0` +1.8 ms (M, release).
+  Its 5 tables and the error classes are made at their first use.
+
 ## Stage 2 rules
 
 - A file runs in node's format (rule R4): `.mjs` an ES module, `.cjs` CommonJS, `.js` by the
