@@ -12,11 +12,10 @@
 //! `WORKER_STACK_BYTES`: RED is never budget. The ceiling asserts stay on `WORKER_STACK_BYTES`,
 //! the real reservation.
 //!
-//! Every row: `probe::measure_forms` (T-A, n = 500 -> 1500) on the layer-1 build (oxc 0.160.0
-//! with patch 0002) of the 4 CI targets (macOS and Linux arm64, Linux and Windows x86-64), CI run
-//! 45816832883 (the oxc 0.160.0 scout, 2026-11-26), the worst of the 8 runs (4 targets x 2
-//! profiles) and its form. CI runs the depth tests (every form at the caps) on the 4 targets in
-//! debug and in release.
+//! Every row: `probe::measure_forms` (T-A, n = 500 -> 1500) on the layer-1 build (oxc 0.160.0 with
+//! patch 0002) of the 4 CI targets (macOS and Linux arm64, Linux and Windows x86-64), CI run
+//! 45816832883 (the scout, 2026-11-26), the worst of the 8 runs (4 targets x 2 profiles) and its
+//! form. CI runs the depth tests (every form at the caps) on the 4 targets in debug and in release.
 //!
 //! | Bytes per unit | debug | release | worst form |
 //! |---|---|---|---|
@@ -29,8 +28,7 @@
 //! The units from the rows (the rule of plan v17 section 5.2 step 3, and H01 B2):
 //!
 //! - `PARSE_PER_UNIT`: debug = the worst + 1,024 B (9,552 + 1,024 = 10,576). Release = the worst
-//!   (2,752 B): at oxc 0.160.0 it is above the T-A release budget of the old unit 2,560 B
-//!   (2,615 B), so the unit moves to the worst (T-A release budget now 2,807 B).
+//!   (2,752 B), above the T-A release budget of the old unit 2,560 B (2,615 B; now 2,807 B).
 //! - `REGEX_PER_GROUP` and `PASS_PER_LEVEL` (the factors of the budget checks of layer 1): the
 //!   worst of the rows, rounded up to 8 B. `PASS_PER_LEVEL` is the worst of the 3 pass rows and
 //!   of the 4 walks of the eval path (`probe::measure_forms` prints them as T-PASS). The pass bound
