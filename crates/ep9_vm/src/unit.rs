@@ -269,4 +269,11 @@ impl LoadedUnit {
     pub fn lines_built(&self) -> bool {
         self.lines.get().is_some()
     }
+
+    /// The heap bytes of the line table, 0 before [`Self::line_column`] builds it (tests of
+    /// ERR-STACK-LINES).
+    #[cfg(test)]
+    pub fn line_table_bytes(&self) -> usize {
+        self.lines.get().map_or(0, LineTable::heap_bytes)
+    }
 }

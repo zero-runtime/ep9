@@ -6,7 +6,7 @@ use ep9_bytecode::{
     FunctionId, HandlerKind, Label, Register, RegisterList, UnitBuilder, UnitOptions, VerifiedUnit,
 };
 
-use super::{Asm, config, isolate, meta, opts, pos, run_all, take_output, unit};
+use super::{Asm, config, isolate, meta, on_big_stack, opts, pos, run_all, take_output, unit};
 use crate::Dispatch;
 
 /// (line, UTF-16 column) of byte `offset` by a walk over the characters: LF, CR, CRLF,
@@ -223,4 +223,76 @@ fn a_unit_without_source_names_its_file_only_and_builds_no_table() {
     assert!(r.is_err());
     take_output();
     assert!(!built(&iso, "nosrc.js"));
+}
+
+/// The Codex review of ERR-STACK-LINES: a unit can be almost all line breaks (an eval of a
+/// long run of LF), and each unit keeps its table until the isolate drops. 64 units, each
+/// 64 KiB of LF (and k more) before the ASCII program, each make 3 stack texts: every text is
+/// right, and the 64 tables keep 8 bytes per 256 source bytes, at most 132,096 bytes in all
+/// (a table of every line start: about 16 MiB).
+#[test]
+fn units_of_line_breaks_keep_small_line_tables() {
+    const UNITS: usize = 64;
+    const LF: usize = 64 << 10;
+    let name = |k: usize| format!("lf{k}.js");
+    let source = |k: usize| format!("{}{ASCII}", "\n".repeat(LF + k));
+    // The 2 printed stack texts and the uncaught one of each unit, by `walk`.
+    let (mut printed, mut uncaught) = (Vec::new(), Vec::new());
+    for k in 0..UNITS {
+        let src = source(k);
+        let at = |o: usize| walk(&src, o);
+        let (l, c) = at(src.find("new Error").unwrap());
+        let text = |(l2, c2): (u32, u32)| {
+            let n = name(k);
+            format!("Error: boom\n    at f ({n}:{l}:{c})\n    at {n}:{l2}:{c2}")
+        };
+        printed.push(text(at(src.find("f(); }").unwrap())));
+        printed.push(text(at(src.rfind("f(); }").unwrap())));
+        uncaught.push(Some(text(at(src.find("f();\n").unwrap()))));
+    }
+    assert_eq!(
+        printed[0],
+        format!(
+            "Error: boom\n    at f (lf0.js:{}:22)\n    at lf0.js:{}:7",
+            LF + 2,
+            LF + 3
+        )
+    );
+    // Every dispatch expansion, with and without GC stress.
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let (output, stacks, built, bytes) = on_big_stack(move || {
+                let mut iso = isolate(config(d, stress));
+                take_output();
+                let mut stacks = Vec::new();
+                for k in 0..UNITS {
+                    let r = iso.with_cx_checkpoint(|cx| {
+                        cx.run_script(make_ascii(&source(k)), &name(k))
+                            .map(|v| cx.display(v))
+                    });
+                    stacks.push(r.unwrap_err().stack);
+                }
+                let output = take_output();
+                let units = iso.rt.units.borrow();
+                let built = units
+                    .iter()
+                    .filter(|u| u.file.starts_with("lf"))
+                    .filter(|u| u.lines_built())
+                    .count();
+                let bytes: usize = units.iter().map(|u| u.line_table_bytes()).sum();
+                (output, stacks, built, bytes)
+            });
+            let label = format!("{} stress={stress}", d.name());
+            assert_eq!(output, printed, "{label}");
+            assert_eq!(stacks, uncaught, "{label}");
+            assert_eq!(built, UNITS, "{label}");
+            // Marks at 0, 256, ..., 65,536 in each unit: 257 of 8 bytes. The bound of the
+            // review fix: 8 x (65,536 / 256 + 2) bytes per unit.
+            assert!(
+                bytes <= UNITS * 8 * (LF / 256 + 2),
+                "{label}: {bytes} bytes"
+            );
+            assert_eq!(bytes, UNITS * 8 * (LF / 256 + 1), "{label}");
+        }
+    }
 }

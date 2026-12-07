@@ -161,17 +161,25 @@ impl<'s> SourceLines<'s> {
 /// The size in bytes of one column step of a [`LineTable`].
 const COLUMN_BLOCK: usize = 256;
 
-/// The line starts and UTF-16 column steps of one source text. It does not borrow the text, so
-/// the owner of the text can keep both (`ep9_vm` keeps one per loaded unit and builds it at the
-/// unit's first stack text). [`SourceLines`] is this table with its text.
+/// The least distance in bytes from one kept line start of a [`LineTable`] to the next.
+const LINE_MARK: usize = 256;
+
+/// The sampled line starts and the UTF-16 column steps of one source text. It does not borrow
+/// the text, so the owner of the text can keep both (`ep9_vm` keeps one per loaded unit and
+/// builds it at the unit's first stack text). [`SourceLines`] is this table with its text.
 ///
 /// ```text
-/// starts  [0, s1, s2, ...]          byte offset of each line start: after LF, CR, CRLF,
-///                                   U+2028 and U+2029
+/// marks   [(0, 1), (m1, l1), ...]   (byte offset, line) of a line start: the first one, then
+///                                   each line start that is LINE_MARK bytes or more past the
+///                                   last kept one. Line starts: after LF, CR, CRLF, U+2028
+///                                   and U+2029
 /// blocks  [0, u(256), u(512), ...]  u(n) = UTF-16 units of the bytes 0..n, one entry per
 ///                                   COLUMN_BLOCK bytes; empty when the text is all ASCII
 /// line_column(offset)
-///   line   = the number of line starts <= offset              (binary search)
+///   (m, l) = the last mark <= offset                          (binary search)
+///   line   = l + the line starts in m+1..=offset, found by a scan of the bytes from m to
+///            min(offset, m + LINE_MARK): a dropped line start is less than LINE_MARK bytes
+///            past its mark, so none is past the scan
 ///   column = units(line start..offset) + 1, where units(a..b) is
 ///            b - a                                  all ASCII (no blocks)
 ///            a count of the bytes a..b              b - a <= COLUMN_BLOCK
@@ -184,13 +192,15 @@ const COLUMN_BLOCK: usize = 256;
 /// (a surrogate pair). The sum is per byte, so a block edge inside a character is fine: the
 /// sum between 2 character boundaries is still exact.
 ///
-/// Size: the struct (40 bytes on a 64-bit target), 4 bytes per line, and 4 bytes per
-/// `COLUMN_BLOCK` (256) bytes of text when the text has a byte that is not ASCII. Lines that
-/// start past byte `u32::MAX` are not kept: a `u32` offset never reaches them.
+/// Size: the struct (40 bytes on a 64-bit target), 8 bytes per mark, and 4 bytes per
+/// `COLUMN_BLOCK` (256) bytes of text when the text has a byte that is not ASCII. A text of n
+/// bytes keeps at most n / `LINE_MARK` + 1 marks, and never more than it has lines: at most
+/// 8 x (n / 256 + 1) bytes of marks, whatever the line length. Lines that start past byte
+/// `u32::MAX` are not kept: a `u32` offset never reaches them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineTable {
-    /// Byte offset of each line start; `starts[0] == 0`.
-    starts: Box<[u32]>,
+    /// The sampled line starts, by offset; `marks[0]` is `(0, 1)`.
+    marks: Box<[LineMark]>,
     /// `blocks[k]` = UTF-16 units of the bytes `0..k * COLUMN_BLOCK`, for `k` in
     /// `0..=min(len, u32::MAX) / COLUMN_BLOCK`. Empty for an all-ASCII text.
     blocks: Box<[u32]>,
@@ -198,34 +208,53 @@ pub struct LineTable {
     len: usize,
 }
 
+/// A kept line start of a [`LineTable`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LineMark {
+    /// Byte offset of the line start.
+    start: u32,
+    /// Its 1-based line, at most `u32::MAX`.
+    line: u32,
+}
+
+/// The line start after a line terminator that begins at byte `i`, or `None` when no
+/// terminator begins there. The CR of a CRLF is not one: the LF ends that line.
+fn line_start_after(bytes: &[u8], i: usize) -> Option<usize> {
+    match bytes[i] {
+        b'\n' => Some(i + 1),
+        b'\r' if bytes.get(i + 1) != Some(&b'\n') => Some(i + 1),
+        // U+2028 and U+2029 are E2 80 A8 and E2 80 A9 in UTF-8.
+        0xE2 if bytes.get(i + 1) == Some(&0x80)
+            && matches!(bytes.get(i + 2), Some(0xA8 | 0xA9)) =>
+        {
+            Some(i + 3)
+        }
+        _ => None,
+    }
+}
+
 impl LineTable {
     /// Scans `source` once: its line terminators, then (for a text that is not all ASCII) the
     /// UTF-16 units of each `COLUMN_BLOCK` bytes.
     pub fn new(source: &str) -> Self {
         let bytes = source.as_bytes();
-        let mut starts = vec![0u32];
-        // A line start past u32::MAX is dropped: no u32 offset reaches it.
-        let mut push = |start: usize| {
-            if let Ok(s) = u32::try_from(start) {
-                starts.push(s);
-            }
-        };
+        let mut marks = vec![LineMark { start: 0, line: 1 }];
+        let (mut line, mut last) = (1u32, 0usize);
         let mut i = 0;
         while i < bytes.len() {
-            match bytes[i] {
-                b'\n' => push(i + 1),
-                // CRLF is one terminator: the LF arm records the line start.
-                b'\r' if bytes.get(i + 1) != Some(&b'\n') => push(i + 1),
-                // U+2028 and U+2029 are E2 80 A8 and E2 80 A9 in UTF-8.
-                0xE2 if bytes.get(i + 1) == Some(&0x80)
-                    && matches!(bytes.get(i + 2), Some(0xA8 | 0xA9)) =>
-                {
-                    i += 2;
-                    push(i + 1);
-                }
-                _ => {}
+            let Some(start) = line_start_after(bytes, i) else {
+                i += 1;
+                continue;
+            };
+            i = start;
+            line = line.saturating_add(1);
+            // A line start past u32::MAX is dropped: no u32 offset reaches it.
+            if start - last >= LINE_MARK
+                && let Ok(s) = u32::try_from(start)
+            {
+                marks.push(LineMark { start: s, line });
+                last = start;
             }
-            i += 1;
         }
         let blocks = if bytes.is_ascii() {
             Box::default()
@@ -242,7 +271,7 @@ impl LineTable {
             blocks.into_boxed_slice()
         };
         Self {
-            starts: starts.into_boxed_slice(),
+            marks: marks.into_boxed_slice(),
             blocks,
             len: bytes.len(),
         }
@@ -253,18 +282,42 @@ impl LineTable {
     /// character boundary.
     pub fn line_column(&self, source: &str, offset: u32) -> LineColumn {
         debug_assert_eq!(source.len(), self.len, "not the text of this line table");
+        let bytes = source.as_bytes();
         let mut offset = (offset as usize).min(source.len());
         while !source.is_char_boundary(offset) {
             offset -= 1;
         }
-        // starts[0] == 0, so the partition point is at least 1.
-        let line = self.starts.partition_point(|&s| s as usize <= offset);
-        let line_start = self.starts[line - 1] as usize;
-        let units = self.units(source.as_bytes(), line_start, offset);
+        // marks[0] starts at 0, so the partition point is at least 1.
+        let k = self.marks.partition_point(|m| m.start as usize <= offset);
+        let LineMark { start, mut line } = self.marks[k - 1];
+        let mut line_start = start as usize;
+        // The line starts that `new` dropped after this mark are less than LINE_MARK bytes
+        // past it (the next one would be a mark), so a scan of LINE_MARK bytes finds them all.
+        // A line start found here is at most `offset`: a terminator that begins before
+        // `offset` ends before it, since `offset` is a character boundary.
+        let end = offset.min(line_start.saturating_add(LINE_MARK));
+        let mut i = line_start;
+        while i < end {
+            match line_start_after(bytes, i) {
+                Some(next) => {
+                    line = line.saturating_add(1);
+                    line_start = next;
+                    i = next;
+                }
+                None => i += 1,
+            }
+        }
+        let units = self.units(bytes, line_start, offset);
         LineColumn {
-            line: u32::try_from(line).unwrap_or(u32::MAX),
+            line,
             column: u32::try_from(units + 1).unwrap_or(u32::MAX),
         }
+    }
+
+    /// The bytes this table holds on the heap: its marks and column steps, not the struct
+    /// itself. For memory accounting and tests.
+    pub fn heap_bytes(&self) -> usize {
+        core::mem::size_of_val(&*self.marks) + core::mem::size_of_val(&*self.blocks)
     }
 
     /// UTF-16 units of the bytes `a..b` (`a <= b`, both character boundaries).
@@ -410,6 +463,11 @@ mod tests {
     /// The `SourceLines` of b4224644, as it was: a scan of the whole text per call, then a
     /// `chars()` walk from the line start. Every table answer must equal it.
     fn reference(src: &str, offset: u32) -> (u32, u32) {
+        reference_at(src, &reference_starts(src), offset)
+    }
+
+    /// The scan of the b4224644 `SourceLines::new`: every line start.
+    fn reference_starts(src: &str) -> Vec<usize> {
         let mut starts = vec![0];
         let bytes = src.as_bytes();
         let mut i = 0;
@@ -427,6 +485,11 @@ mod tests {
             }
             i += 1;
         }
+        starts
+    }
+
+    /// The b4224644 `SourceLines::line_column` on the starts of [`reference_starts`].
+    fn reference_at(src: &str, starts: &[usize], offset: u32) -> (u32, u32) {
         let mut offset = (offset as usize).min(src.len());
         while !src.is_char_boundary(offset) {
             offset -= 1;
@@ -440,23 +503,48 @@ mod tests {
         )
     }
 
+    /// The marks the table must keep, from every line start: the first, then each one that is
+    /// `LINE_MARK` bytes or more past the last kept one.
+    fn sampled(starts: &[usize]) -> Vec<LineMark> {
+        let mut marks: Vec<LineMark> = Vec::new();
+        for (k, &s) in starts.iter().enumerate() {
+            if marks
+                .last()
+                .is_none_or(|m| s - m.start as usize >= LINE_MARK)
+            {
+                marks.push(LineMark {
+                    start: s as u32,
+                    line: k as u32 + 1,
+                });
+            }
+        }
+        marks
+    }
+
     fn lc(t: &LineTable, src: &str, offset: u32) -> (u32, u32) {
         let p = t.line_column(src, offset);
         (p.line, p.column)
     }
 
+    fn mark_starts(t: &LineTable) -> Vec<u32> {
+        t.marks.iter().map(|m| m.start).collect()
+    }
+
     /// Every offset of `src` (and a few past its end): the table, `SourceLines` and the
-    /// reference agree.
+    /// reference agree, and the table keeps the sampled line starts.
     fn check_every_offset(src: &str) {
         let t = LineTable::new(src);
         let lines = SourceLines::new(src);
+        let starts = reference_starts(src);
+        assert_eq!(*t.marks, *sampled(&starts), "marks of {src:?}");
+        assert!(t.marks.len() <= starts.len().min(src.len() / LINE_MARK + 1));
         for o in 0..=u32::try_from(src.len()).unwrap() + 3 {
-            let want = reference(src, o);
+            let want = reference_at(src, &starts, o);
             assert_eq!(lc(&t, src, o), want, "offset {o} of {src:?}");
             let p = lines.line_column(o);
             assert_eq!((p.line, p.column), want, "SourceLines, offset {o}");
         }
-        assert_eq!(lc(&t, src, u32::MAX), reference(src, u32::MAX));
+        assert_eq!(lc(&t, src, u32::MAX), reference_at(src, &starts, u32::MAX));
     }
 
     /// A text of `n` characters from `pool`, by a xorshift seed.
@@ -505,14 +593,14 @@ mod tests {
         assert_eq!(lc(&t, src, at('c')), (3, 1));
         assert_eq!(lc(&t, src, at('d')), (4, 1));
         assert_eq!(lc(&t, src, at('e')), (5, 1));
-        assert_eq!(t.starts.len(), 5, "CRLF is one terminator");
+        assert_eq!(lc(&t, src, u32::MAX).0, 5, "CRLF is one terminator");
         // U+2028 and U+2029 are 3 bytes and 1 unit each; neither is in an ASCII text.
         assert!(!t.blocks.is_empty());
         check_every_offset(src);
         check_every_offset("\r\n\r\n\n\r\r\u{2028}\u{2029}\r");
         // E2 80 xx that is not LS or PS ends no line (U+2027, U+202A).
         let src = "a\u{2027}b\u{202A}c";
-        assert_eq!(LineTable::new(src).starts.len(), 1);
+        assert_eq!(lc(&LineTable::new(src), src, u32::MAX).0, 1);
         check_every_offset(src);
     }
 
@@ -565,7 +653,7 @@ mod tests {
         let src = format!("{head}{long}\nvar tail;\n");
         let t = LineTable::new(&src);
         assert!(t.blocks.is_empty(), "an ASCII text keeps no column steps");
-        assert_eq!(t.starts.len(), 91);
+        assert_eq!(lc(&t, &src, u32::MAX).0, 91);
         let line89 = head.len();
         assert_eq!(lc(&t, &src, line89 as u32), (89, 1));
         assert_eq!(lc(&t, &src, (line89 + SITE) as u32), (89, SITE as u32 + 1));
@@ -702,17 +790,112 @@ mod tests {
 
     #[test]
     fn line_table_size() {
-        // 4 bytes per line start; 4 bytes per COLUMN_BLOCK bytes of a text that is not all
-        // ASCII, none for an ASCII one.
+        // 8 bytes per mark: at most one per LINE_MARK bytes, and at most one per line. 4 bytes
+        // per COLUMN_BLOCK bytes of a text that is not all ASCII, none for an ASCII one.
+        assert_eq!(core::mem::size_of::<LineMark>(), 8);
         let ascii = "line\n".repeat(1_000);
         let t = LineTable::new(&ascii);
-        assert_eq!((t.starts.len(), t.blocks.len()), (1_001, 0));
+        // A line start each 5 bytes: a mark at each 52nd one (260 bytes), 0 to 4,940.
+        assert_eq!((t.marks.len(), t.blocks.len()), (20, 0));
+        assert_eq!(t.heap_bytes(), 20 * 8);
+        assert_eq!(lc(&t, &ascii, u32::MAX), (1_001, 1));
         let wide = format!("{ascii}\u{e9}");
         let t = LineTable::new(&wide);
-        assert_eq!(t.starts.len(), 1_001);
+        assert_eq!(t.marks.len(), 20);
         assert_eq!(t.blocks.len(), wide.len() / COLUMN_BLOCK + 1);
+        assert_eq!(t.heap_bytes(), 20 * 8 + t.blocks.len() * 4);
+        // 1 MiB of LF, the case of the Codex review: 2^20 / 256 + 1 = 4,097 marks, 32,776
+        // bytes (a table of every line start: 4 MiB).
+        let lf = "\n".repeat(1 << 20);
+        let t = LineTable::new(&lf);
+        assert_eq!(t.marks.len(), (1 << 20) / LINE_MARK + 1);
+        assert_eq!(t.heap_bytes(), 32_776);
+        assert_eq!(lc(&t, &lf, u32::MAX), ((1 << 20) + 1, 1));
+        assert_eq!(lc(&t, &lf, 1_000), (1_001, 1));
+        // The validatorjs realm shape: 158 lines (line 89 of 344,395 characters) and a last
+        // empty line, so 159 line starts: at most 159 marks, here 7 (3 in the 958 bytes of the
+        // first 88 lines, 3 in the 680 bytes of the last 69 lines, and 0).
+        let head: String = (0..88).map(|i| format!("// line {i}\n")).collect();
+        let tail: String = (0..69).map(|i| format!("var t{i};\n")).collect();
+        let src = format!("{head}{}\n{tail}", "x".repeat(344_395));
+        let starts = reference_starts(&src);
+        assert_eq!(starts.len(), 159);
+        let t = LineTable::new(&src);
+        assert_eq!(*t.marks, *sampled(&starts));
+        assert_eq!(t.marks.len(), 7);
+        assert_eq!(t.heap_bytes(), 56);
+        assert_eq!(lc(&t, &src, u32::MAX), (159, 1));
         // 2 boxed slices and a length: 40 bytes on a 64-bit target.
         let word = core::mem::size_of::<usize>();
         assert_eq!(core::mem::size_of::<LineTable>(), 5 * word);
+    }
+
+    /// Texts that are almost all line breaks (the case of the Codex review): the table keeps
+    /// one line start per LINE_MARK bytes or more, and every offset still gets the line and
+    /// column of the reference.
+    #[test]
+    fn line_table_dense_lines() {
+        for src in [
+            "\n".repeat(1_000),
+            "\r".repeat(1_000),
+            "\r\n".repeat(600),
+            "\u{2028}".repeat(400),
+            "\u{2029}\n".repeat(300),
+        ] {
+            check_every_offset(&src);
+        }
+        // 1,000 LF: line starts 1 to 1,000, marks at 0, 256, 512 and 768.
+        let lf = "\n".repeat(1_000);
+        let t = LineTable::new(&lf);
+        assert_eq!(mark_starts(&t), [0, 256, 512, 768]);
+        assert_eq!(t.marks[3].line, 769);
+        // The mixed pool of every terminator and 1-4 byte characters, longer texts.
+        let pool = [
+            'a',
+            '\n',
+            '\r',
+            '\u{e9}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{4E2D}',
+            '\u{1F600}',
+            ' ',
+        ];
+        for seed in 1..=8u64 {
+            check_every_offset(&mix(&pool, 3_000, seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+        }
+        // Line starts at mark + 255 (dropped), + 256 and + 257 (kept): lines of d bytes, after
+        // the first mark (0) and after a later one (300).
+        for (d, kept) in [
+            (LINE_MARK - 1, [0, 510, 1_020]),
+            (LINE_MARK, [0, 256, 512]),
+            (LINE_MARK + 1, [0, 257, 514]),
+        ] {
+            let lines = format!("{}\n", "x".repeat(d - 1)).repeat(6);
+            assert_eq!(mark_starts(&LineTable::new(&lines))[..3], kept, "d = {d}");
+            check_every_offset(&lines);
+            let src = format!("{}\n{lines}", "y".repeat(299));
+            let t = LineTable::new(&src);
+            assert_eq!(mark_starts(&t)[..2], [0, 300], "d = {d}");
+            assert_eq!(t.marks[2].start, 300 + kept[1], "d = {d}");
+            check_every_offset(&src);
+            // Not all ASCII: the same marks, the column steps too.
+            check_every_offset(&format!("\u{e9}{}\n{lines}", "y".repeat(297)));
+        }
+        // A terminator whose bytes cross mark + 256: CR, LF, CRLF, LS and PS that begin 252 to
+        // 256 bytes past the mark, so the next line starts 253 to 259 bytes past it.
+        for brk in ["\r", "\n", "\r\n", "\u{2028}", "\u{2029}"] {
+            for pad in 252..=256 {
+                // The mark at 0, then a mark at 300.
+                for head in [String::new(), format!("{}\n", "y".repeat(299))] {
+                    let src = format!("{head}{}{brk}z\nz{brk}", "a".repeat(pad));
+                    check_every_offset(&src);
+                    let t = LineTable::new(&src);
+                    let next = head.len() + pad + brk.len();
+                    let kept = t.marks.iter().any(|m| m.start as usize == next);
+                    assert_eq!(kept, pad + brk.len() >= LINE_MARK, "{brk:?} at {pad}");
+                }
+            }
+        }
     }
 }
