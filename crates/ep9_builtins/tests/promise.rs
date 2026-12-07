@@ -527,14 +527,17 @@ fn run_then(src: &'static str, on: bool, stress: bool) -> (Result<Vec<String>, S
 /// of %Promise.prototype% with no own `constructor`, while `Promise.prototype.constructor` and
 /// `Promise[Symbol.species]` are the intrinsic ones: settled and pending promises, empty
 /// handlers, a throw, a thenable, a self-resolution, an own property that is not
-/// `constructor`, `catch` and `finally` (through their Invoke of `then`). It takes the spec
+/// `constructor`, a promise in dictionary mode (a delete that is not the last property;
+/// `Object.freeze`), `catch` and `finally` (through their Invoke of `then`). It takes the spec
 /// steps for each other case: a subclass instance, an own `constructor` (a getter, %Promise%,
-/// a number), `Promise.prototype.constructor` stored or made a getter or deleted (and the fast
-/// path again once it is put back), `Promise[Symbol.species]` changed (a getter, a getter that
-/// is not the builtin, a capability constructor, deleted), a promise or a `then` of another
-/// realm, a receiver that is not a promise. The hits are the `then` calls that took the fast
-/// path. The lines are node v26.13.1's for the same script (`createRealm` = a node:vm context's
-/// global); the run with the fast paths off and the run under GC stress print the same lines.
+/// a number; on a promise in dictionary mode, where the shape counts 0 properties, by a delete
+/// or by `Object.freeze`), `Promise.prototype.constructor` stored or made a getter or deleted
+/// (and the fast path again once it is put back), `Promise[Symbol.species]` changed (a getter,
+/// a getter that is not the builtin, a capability constructor, deleted), a promise or a `then`
+/// of another realm, a receiver that is not a promise. The hits are the `then` calls that took
+/// the fast path. The lines are node v26.13.1's for the same script (`createRealm` = a node:vm
+/// context's global); the run with the fast paths off and the run under GC stress print the
+/// same lines.
 #[test]
 fn then_takes_the_species_fast_path_only_when_each_guard_holds() {
     let cases: &[(&str, &'static str, &[&str], u64)] = &[
@@ -560,6 +563,18 @@ fn then_takes_the_species_fast_path_only_when_each_guard_holds() {
             "a promise with an own property that is not constructor",
             "var p = Promise.resolve(2); p.tag = 1; p.then(function (v) { log('tagged', v); });",
             &["tagged 2"],
+            1,
+        ),
+        (
+            "a dictionary-mode promise with no own constructor",
+            "var p = Promise.resolve(1); p.a = 1; p.b = 2; delete p.a; var d = p.then(function (v) { log('dict', v); }); log(Object.getPrototypeOf(d) === Promise.prototype);",
+            &["true", "dict 1"],
+            1,
+        ),
+        (
+            "a frozen promise",
+            "var p = Object.freeze(Promise.resolve(3)); var d = p.then(function (v) { log('frozen', v); }); log(Object.getPrototypeOf(d) === Promise.prototype);",
+            &["true", "frozen 3"],
             1,
         ),
         (
@@ -590,6 +605,18 @@ fn then_takes_the_species_fast_path_only_when_each_guard_holds() {
             "an own constructor that is not an object",
             "var p = Promise.resolve(1); p.constructor = 5; try { p.then(); } catch (e) { log(e.name); }",
             &["TypeError"],
+            0,
+        ),
+        (
+            "a dictionary-mode promise with an own constructor",
+            "class Sub extends Promise { constructor(ex) { log('Sub'); super(ex); } } var p = Promise.resolve(1); p.a = 1; p.b = 2; delete p.a; p.constructor = Sub; var d = p.then(); log(d instanceof Sub);",
+            &["Sub", "true"],
+            0,
+        ),
+        (
+            "an own constructor, then frozen",
+            "class Sub extends Promise {} var p = Promise.resolve(4); p.constructor = Sub; Object.freeze(p); log(p.then() instanceof Sub);",
+            &["true"],
             0,
         ),
         (
