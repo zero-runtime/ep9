@@ -73,6 +73,32 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 - `Cargo.lock` has the `oxc_resolver` graph; `lock-extra.txt` names each package of it that
   the root lock does not have (`rt-guards.mjs` LOCK).
 
+## TextEncoder and TextDecoder (map M4 W7, piece P1 ENC)
+
+- Globals from the bootstrap, as node's: data properties (writable, not enumerable,
+  configurable; owner call OC-W6, no lazy accessor). `src/web/lib/encoding.js` is a port of
+  node's `lib/internal/encoding.js` (MIT: `THIRD-PARTY-LICENSE`) with node's checks, error
+  codes and prototype shape; `src/web/encoding.rs` holds the WHATWG label table (all 228
+  labels) and the byte moves; `src/web/codec.rs` the UTF-8 and UTF-16 decoders (std only:
+  `Utf8Chunks`, `char::decode_utf16`).
+- `TextDecoder` decodes `utf-8`, `utf-16le` and `utf-16be` with `fatal`, `ignoreBOM` and
+  `stream` (one U+FFFD per maximal subpart of bad UTF-8; the BOM only at the start of a
+  stream). The label of another encoding of the table throws node's `RangeError`
+  `ERR_ENCODING_NOT_SUPPORTED` with the encoding's name; node 24 decodes the single-byte ones
+  (`iso-8859-2`, `windows-1252`, ...) and, with ICU, the CJK ones (gap M, node v24.22.1; map
+  M4 W7 piece P1b). A fatal error is node's `TypeError` `ERR_ENCODING_INVALID_ENCODED_DATA`.
+- After a fatal error in a stream (M, node v24.22.1 and v26.14.0): the standard starts a new
+  decoder, so "BOM seen" is false again. ep9 drops the bytes of the failed call as the
+  standard does, and keeps "BOM seen" as node does (UTF-8 and UTF-16). Gap: node decodes
+  UTF-16 with ICU, and its next calls can keep bytes of the failed call; ep9 does not.
+- Gap (M): `console.log` of an encoder or decoder shows its own symbol keys; node calls the
+  `util.inspect.custom` method (`node/inspect.rs` does not yet). The method is there and gives
+  node's text.
+- Speed: the public `ep9_vm` API has no bulk byte read or write. A host call moves at most 8
+  bytes (`get_value_from_buffer` and `set_value_in_buffer` with Float64; a NaN word is 2
+  Uint32 moves), so `encode` and `decode` cost one host call per 8 bytes (route W6-HOOKS,
+  HH-10: a bulk byte hook).
+
 ## Stage 3 rules
 
 - Syntax detection (rule R4): a `.js` file with no `type` in its `package.json` (or no

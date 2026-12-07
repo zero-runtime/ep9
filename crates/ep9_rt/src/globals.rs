@@ -2,7 +2,8 @@
 //! built-in closures whose closure data is the keep table `K`, and the test functions `print`
 //! and `gc` of the ep9 CLI. They are the loop's test surface. Stage 3 adds the lazy globals
 //! `process` and `console` and the `node:timers` object (`node/mod.rs`); the `Timeout` object
-//! is not here yet (a timer is an int32 id).
+//! is not here yet (a timer is an int32 id). Map M4 W7 adds the web globals of `web/`
+//! (`TextEncoder`, `TextDecoder`: data properties, made here).
 //!
 //! The timer rules (design 5.2; node's rules, G): the delay is `ToNumber`; a value below 1,
 //! above 2^31-1 or NaN is 1; a fraction is cut off. Stage 1 returns an int32 id, and
@@ -44,6 +45,8 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
             cx.create_data_property_or_throw(timers, name, func)?;
         }
     }
+    // The web globals of map M4 W7 that are data properties from the start (`web/`).
+    crate::web::install(cx, k)?;
     crate::node::install(cx, k, timers)
 }
 
