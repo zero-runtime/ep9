@@ -8,6 +8,7 @@
 //!                                              rejected head ──> record <─> ... <── rejected tail (both ways)
 //!                                              async modules: ELEMENTS [n, MODULE ..] (module.rs)
 //!                                              async waiters: record ──> record ──> ... (TA-4)
+//!                                              settling_derived: a mark, not a root ([`js_on_stack`])
 //!   agent:    the waiter-list agent (`ep9_platform::waiters::Agent`: inbox, [[CanBlock]])
 //!   closures: one FunctionInfo per (behaviour, name, length), boxed, never freed
 //!   tracker:  IsolateConfig::promise_rejection_tracker
@@ -35,6 +36,7 @@ use ep9_heap::{Heap, Tracer};
 
 use crate::abi::{HostFn, PromiseRejectionTracker};
 use crate::frame::UNDEFINED;
+use crate::runtime::Runtime;
 use crate::unit::FunctionInfo;
 
 /// The internal slots of a Promise object (§27.2.6 table 89).
@@ -143,6 +145,7 @@ pub(crate) mod async_waiter {
 
 /// The roots of the job state: the two lists (head and tail each), the list of the modules
 /// whose async evaluation may still be pending (`module.rs`) and the chain of async waiters.
+/// Also one mark that is not a root (the trace skips it).
 struct JobRoots {
     queue_head: Cell<u64>,
     queue_tail: Cell<u64>,
@@ -150,6 +153,12 @@ struct JobRoots {
     rejected_tail: Cell<u64>,
     async_modules: Cell<u64>,
     async_waiters: Cell<u64>,
+    /// True while `Cx::settle_derived` (PROMISE-SPECIES-FAST) runs the steps of a resolving
+    /// function that `then` did not make: it stands for that function's host frame, so
+    /// [`js_on_stack`] is true there as in the call of the function (a tracker hook that the
+    /// settle runs gets the Error of a checkpoint with JS on the stack). Here, behind the
+    /// `Rc`, so `Runtime` keeps its size and the offsets that handler code reads in it.
+    settling_derived: Cell<bool>,
 }
 
 impl JobRoots {
@@ -203,6 +212,7 @@ impl JobState {
             rejected_tail: Cell::new(UNDEFINED),
             async_modules: Cell::new(UNDEFINED),
             async_waiters: Cell::new(UNDEFINED),
+            settling_derived: Cell::new(false),
         });
         let source = Rc::clone(&roots);
         heap.add_root_source(move |t| source.trace(t));
@@ -287,6 +297,12 @@ impl JobState {
         self.tracker.set(t);
     }
 
+    /// Sets the mark `settling_derived` (in the roots) to `on`; gives the value it had
+    /// (`Cx::settle_derived` puts it back after the settle, on its `Err` path too).
+    pub fn set_settling_derived(&self, on: bool) -> bool {
+        self.roots.settling_derived.replace(on)
+    }
+
     /// The FunctionInfo of the built-in closure `behaviour` with `name` and `length` (made on
     /// first use; the box never moves or goes while the isolate lives).
     pub fn closure_info(&self, behaviour: HostFn, name: &str, length: u32) -> *const FunctionInfo {
@@ -297,6 +313,14 @@ impl JobState {
             .or_insert_with(|| Box::new(FunctionInfo::host(behaviour, name, length, false)));
         &**info
     }
+}
+
+/// True if JS is on the VM stack, or a reaction job runs the steps of a resolving function that
+/// `then` did not make (`Cx::settle_derived`; the mark stands for the function's host frame):
+/// the test of the steps that need an empty JS stack (`Cx::perform_microtask_checkpoint`,
+/// `Cx::cleanup_finalization_registries`, and the checkpoint of a module run).
+pub(crate) fn js_on_stack(rt: &Runtime) -> bool {
+    !rt.stack().fp().is_null() || rt.jobs.roots.settling_derived.get()
 }
 
 // ---- WeakRef (M4-P4 WEAKREF): ClearKeptObjects and the cleanup-job hook ----------------------

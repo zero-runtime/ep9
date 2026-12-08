@@ -67,9 +67,9 @@ pub enum PromiseRejectionOperation {
 }
 
 /// An embedder's HostPromiseRejectionTracker (`IsolateConfig::promise_rejection_tracker`):
-/// called with the promise and the operation. It cannot throw: an exception it leaves pending
-/// is dropped. The VM keeps its own list of unhandled rejections either way
-/// (`Isolate::take_unhandled_rejections`).
+/// called with the promise and the operation. It cannot throw (a pending exception is dropped),
+/// and must not run a microtask checkpoint: in a host call or a reaction job that gives an Error.
+/// The VM keeps its own list of unhandled rejections (`Isolate::take_unhandled_rejections`).
 pub type PromiseRejectionTracker =
     for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, PromiseRejectionOperation);
 
@@ -216,10 +216,10 @@ impl<'s> Cx<'s> {
     /// Only with no JS on the stack (the spec runs it when the execution context stack is
     /// empty): `Isolate::with_cx_checkpoint` runs it after its scope, and an embedder inside
     /// `Isolate::with_cx` may call it there. From a host function it throws an Error and runs
-    /// nothing.
+    /// nothing, as from a tracker hook that `settle_derived` runs (`jobs::js_on_stack`).
     pub fn perform_microtask_checkpoint(&mut self) -> JsResult<()> {
         let rt = self.rt();
-        if !rt.stack().fp().is_null() {
+        if crate::jobs::js_on_stack(rt) {
             return Err(self.throw_error(
                 ErrorKind::Error,
                 "a microtask checkpoint needs an empty JS stack",
@@ -396,7 +396,9 @@ impl<'s> Cx<'s> {
     /// the realm the functions would belong to, as a host function runs in its own realm (H20
     /// R5): a self-resolution's TypeError is that realm's. `[[AlreadyResolved]]` is false: no
     /// JS holds the functions, a reaction belongs to one promise, and a promise settles once,
-    /// so this job is their one call. GC point.
+    /// so this job is their one call. The mark `settling_derived` stands for the functions'
+    /// host frame while the steps run (`jobs::js_on_stack`): a tracker hook that they run gets
+    /// the checkpoint's Error, as in the call of the functions (review L2-B1). GC point.
     fn settle_derived(
         &mut self,
         d: Local<'s, JsObject>,
@@ -408,12 +410,15 @@ impl<'s> Cx<'s> {
         if home != saved {
             realm::switch(self.cx, home);
         }
+        let outer = self.rt().jobs.set_settling_derived(true);
         let r = if normal {
             self.resolve_promise(d, value)
         } else {
             self.reject_promise(d, value);
             Ok(())
         };
+        // Also after an `Err` (a termination in a `then` getter of `value`).
+        self.rt().jobs.set_settling_derived(outer);
         if home != saved {
             realm::switch(self.cx, saved);
         }

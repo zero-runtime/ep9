@@ -725,3 +725,223 @@ fn a_self_resolution_error_is_made_in_the_realm_of_then() {
     assert_eq!(spec_hits, 0);
     assert_eq!(run_then(src, true, true).0, want, "GC stress");
 }
+
+// ---- PROMISE-SPECIES-FAST: a tracker hook that runs a checkpoint ---------------------------
+
+thread_local! {
+    /// The lines of `checkpoint_tracker`.
+    static TRACKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The `checkpoint_tracker` calls that run now.
+    static TRACKER_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The handle that `stop()` uses.
+    static TERM: std::cell::RefCell<Option<ep9_vm::TerminateHandle>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A HostPromiseRejectionTracker hook that, on "reject", runs the 3 steps that need an empty JS
+/// stack: a microtask checkpoint (the hook doc says a hook must not; it gets an Error with JS
+/// on the stack), the FinalizationRegistry cleanup, and a module run (`m.js`: its body runs
+/// once; with JS on the stack a settled module gives its result with no checkpoint). One line
+/// per call: "<depth> handle <reason>" or "<depth> reject <reason>: <checkpoint>; <cleanup>;
+/// <module>", each "ok" or the message of its Error; the depth is the hook calls that run (2
+/// or more: a hook ran inside the checkpoint of another).
+fn checkpoint_tracker<'s>(
+    cx: &mut ep9_vm::Cx<'s>,
+    p: ep9_vm::Local<'s, ep9_vm::JsObject>,
+    op: ep9_vm::PromiseRejectionOperation,
+) {
+    fn outcome<'s, T>(cx: &mut ep9_vm::Cx<'s>, r: ep9_vm::JsResult<T>) -> String {
+        match r {
+            Ok(_) => "ok".to_string(),
+            Err(t) => match cx.catch_exception(t) {
+                Ok(e) => cx.to_rust_string(e).expect("a message"),
+                Err(_) => "terminated".to_string(),
+            },
+        }
+    }
+    let depth = TRACKER_DEPTH.with(|d| {
+        d.set(d.get() + 1);
+        d.get()
+    });
+    let r = cx.promise_result(p).expect("a promise");
+    let reason = cx.to_rust_string(r).expect("a reason");
+    let line = match op {
+        ep9_vm::PromiseRejectionOperation::Handle => format!("{depth} handle {reason}"),
+        ep9_vm::PromiseRejectionOperation::Reject => {
+            let r = cx.perform_microtask_checkpoint();
+            let checkpoint = outcome(cx, r);
+            let r = cx.cleanup_finalization_registries();
+            let cleanup = outcome(cx, r);
+            let unit = ep9_frontend::compile(
+                "log('module body');",
+                ep9_frontend::SourceOpts::module(),
+                ep9_frontend::CompileOptions::default(),
+            )
+            .expect("compiles");
+            let mut resolve =
+                |_: &str, _: &str| -> Result<String, String> { Err("no import".into()) };
+            let mut load = |_: &str| -> ep9_vm::CompileResult { unreachable!("no import") };
+            let r = cx.run_module(unit, "m.js", &mut resolve, &mut load);
+            let module = outcome(cx, r);
+            format!("{depth} reject {reason}: {checkpoint}; {cleanup}; {module}")
+        }
+    };
+    TRACKED.with(|t| t.borrow_mut().push(line));
+    TRACKER_DEPTH.with(|d| d.set(d.get() - 1));
+}
+
+/// `stop()`: terminates the run (`TerminateHandle::terminate`); the next poll stops it.
+fn stop<'s>(
+    _cx: &mut ep9_vm::Cx<'s>,
+    _this: ep9_vm::Local<'s>,
+    _args: ep9_vm::Args<'s>,
+    _nt: ep9_vm::Local<'s>,
+) -> ep9_vm::JsResult<ep9_vm::Local<'s>> {
+    TERM.with(|t| t.borrow().as_ref().expect("TERM set").terminate());
+    Ok(ep9_vm::Local::undefined())
+}
+
+/// What one script on a `checkpoint_tracker` isolate gave.
+#[derive(Debug, PartialEq)]
+struct Tracked {
+    /// The run's result: `Ok`, or the message of its exception and whether it terminated.
+    result: Result<(), (String, bool)>,
+    /// The lines of `checkpoint_tracker`, then of `log`.
+    hook: Vec<String>,
+    log: Vec<String>,
+    /// `Isolate::take_unhandled_rejections` after the run.
+    unhandled: Vec<String>,
+    /// The result of the embedder's checkpoint after the run, then of a second script
+    /// (`Promise.reject('z').then()`) with its hook lines.
+    after: Result<(), String>,
+    again: Result<Vec<String>, String>,
+}
+
+/// Runs `src` on an isolate with `log`, `stop` and the hook `checkpoint_tracker`, the human
+/// fast paths `on`, then a microtask checkpoint; then the embedder's checkpoint and a second
+/// script on the same isolate. With the hits of the FASTDIFF row `promise-then` of `src`.
+/// `stress`: a collection before every allocation, then the heap verifier.
+fn run_tracked(src: &'static str, on: bool, stress: bool) -> (Tracked, u64) {
+    common::on_big_stack(move || {
+        let mut i = ep9_vm::Isolate::new(ep9_vm::IsolateConfig {
+            heap: ep9_heap::HeapConfig {
+                gc_stress: u32::from(stress),
+                verify_after_gc: stress,
+                ..ep9_heap::HeapConfig::default()
+            },
+            builtins: Some(&ep9_builtins::TABLE),
+            promise_rejection_tracker: Some(checkpoint_tracker),
+            ..ep9_vm::IsolateConfig::default()
+        })
+        .expect("an isolate");
+        i.register_host_function("log", 1, log);
+        i.register_host_function("stop", 0, stop);
+        TERM.with(|t| *t.borrow_mut() = Some(i.terminate_handle()));
+        TRACKED.with(|t| t.borrow_mut().clear());
+        take_log();
+        let _ = ep9_vm::internals::take_fastdiff_hits();
+        let result = i
+            .with_cx_checkpoint(|cx| {
+                cx.set_human_fast_paths(on);
+                cx.run_script(compile(src), "tracked.js").map(|_| ())
+            })
+            .map_err(|e| (e.message, e.terminated));
+        let hits = ep9_vm::internals::take_fastdiff_hits()
+            .into_iter()
+            .find(|(n, _)| *n == "promise-then")
+            .map_or(0, |(_, n)| n);
+        let hook = TRACKED.with(|t| core::mem::take(&mut *t.borrow_mut()));
+        let log = take_log();
+        let unhandled = i
+            .take_unhandled_rejections()
+            .into_iter()
+            .map(|e| e.message)
+            .collect();
+        let after = i.perform_microtask_checkpoint().map_err(|e| e.message);
+        let again = i
+            .with_cx_checkpoint(|cx| {
+                cx.set_human_fast_paths(on);
+                cx.run_script(compile("Promise.reject('z').then();"), "again.js")
+                    .map(|_| ())
+            })
+            .map(|()| TRACKED.with(|t| core::mem::take(&mut *t.borrow_mut())))
+            .map_err(|e| e.message);
+        assert_eq!(TRACKER_DEPTH.with(std::cell::Cell::get), 0);
+        i.collect_garbage();
+        i.verify_heap().expect("a valid heap");
+        // The switch is process-wide, keyed by the isolate id: on again before the drop.
+        let _ = i.with_cx(|cx| {
+            cx.set_human_fast_paths(true);
+            Ok(())
+        });
+        TERM.with(|t| *t.borrow_mut() = None);
+        let tracked = Tracked {
+            result,
+            hook,
+            log,
+            unhandled,
+            after,
+            again,
+        };
+        (tracked, hits)
+    })
+}
+
+/// L2-B1 of the review: a tracker hook that runs a microtask checkpoint on "reject" gets the
+/// checkpoint's Error ("needs an empty JS stack") also when the promise is one that the `then`
+/// fast path made and its reaction job settles (`settle_derived`, which runs with no frame of
+/// the resolving functions), on both of its paths (a handler's throw or an empty handler
+/// rejects; a self-resolution resolves, then rejects), as the spec steps (fast paths off) give
+/// it from the resolving function's host frame. The FinalizationRegistry cleanup gives its
+/// Error too, and a module run gives its result with no checkpoint. So no checkpoint runs
+/// inside another (depth 1 at every line), and the calls, the rejections and the unhandled list
+/// come in the same order on both paths and under GC stress. The `Err` path of `settle_derived`
+/// (a `then` getter of the resolution terminates) leaves no mark: the embedder's next
+/// checkpoint runs, and a later fast-path rejection gets the Error again.
+#[test]
+fn a_tracker_hook_cannot_run_a_checkpoint_while_a_derived_promise_settles() {
+    let src = "var a = Promise.reject('a'); var d1 = a.then(); \
+               var d2 = Promise.resolve(1).then(function () { throw 'b'; }); \
+               var d3 = Promise.resolve(2).then(function () { return d3; }); log('sync');";
+    let err = "Error: a microtask checkpoint needs an empty JS stack; \
+               Error: FinalizationRegistry cleanup needs an empty JS stack; ok";
+    let chain = "TypeError: Chaining cycle detected for promise #<Promise>";
+    let want = Tracked {
+        result: Ok(()),
+        hook: vec![
+            format!("1 reject a: {err}"),
+            "1 handle a".to_string(),
+            format!("1 reject a: {err}"),
+            format!("1 reject b: {err}"),
+            format!("1 reject {chain}: {err}"),
+        ],
+        log: vec!["module body".to_string(), "sync".to_string()],
+        unhandled: vec!["a".to_string(), "b".to_string(), chain.to_string()],
+        after: Ok(()),
+        again: Ok(vec![
+            format!("1 reject z: {err}"),
+            "1 handle z".to_string(),
+            format!("1 reject z: {err}"),
+        ]),
+    };
+    let (fast, hits) = run_tracked(src, true, false);
+    assert_eq!(fast, want, "the fast path");
+    assert_eq!(hits, 3, "each `then` takes the fast path");
+    let (spec, spec_hits) = run_tracked(src, false, false);
+    assert_eq!(spec, want, "the spec steps (fast paths off)");
+    assert_eq!(spec_hits, 0);
+    assert_eq!(run_tracked(src, true, true).0, want, "GC stress");
+
+    // A `then` getter of the resolution terminates inside the settle.
+    let stopped = "var t = {}; Object.defineProperty(t, 'then', { get: function () { stop(); for (;;) {} } }); \
+                   Promise.resolve(1).then(function () { return t; }); log('sync');";
+    for on in [true, false] {
+        let (got, hits) = run_tracked(stopped, on, false);
+        assert!(matches!(got.result, Err((_, true))), "{got:?}");
+        assert_eq!(got.hook, Vec::<String>::new());
+        assert_eq!(got.log, ["sync"]);
+        assert_eq!(got.after, Ok(()), "on {on}: the embedder's checkpoint runs");
+        assert_eq!(got.again, want.again, "on {on}");
+        assert_eq!(hits, u64::from(on));
+    }
+}
