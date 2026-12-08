@@ -1771,8 +1771,8 @@ jobs:
         # - debug: about 75.5 min on windows-x64 (D: the steps above, the cache save), so 151.
         # - jitless: about 75.5 (D: the same tests, and clippy and the debug build from a cold
         #   leg cache), so 151.
-        # - release: about 13 (D: set-up 1.0, cargo test --release 11.3, which built all its 184
-        #   crates itself (M), ep9_inspector 0.2 as on linux-arm64, the cache save), so 28.
+        # - release: 2x the longest release leg of the first full run, 47937919833 (M): macos-arm64
+        #   14.9 min (windows-x64 11.9), so 30 (29.8). Was 28 (from an estimate of 13 min, D).
         # Was 150 for the one job (a first value). Read the 12 legs again on the first full run.
         include:
           - leg: debug
@@ -1780,7 +1780,7 @@ jobs:
           - leg: jitless
             timeout: 151
           - leg: release
-            timeout: 28
+            timeout: 30
     runs-on: ${{ matrix.target.os }}
     # The value of the leg (rule 25; the matrix above).
     timeout-minutes: ${{ matrix.timeout }}
