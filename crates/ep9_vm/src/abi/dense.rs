@@ -463,7 +463,9 @@ impl Store {
         } else {
             to
         };
-        debug_assert!(1 <= from && to <= self.end);
+        // With `check` (after a poll), a cut of `length` below `from` gives `to` = `from`, past
+        // `end`: no move.
+        debug_assert!(1 <= from && (to <= self.end || (check && to == from)));
         // The loops run over the index j = k - 1 that each move writes (no wrap: the
         // compiler then sees one forward copy).
         let at = |j: usize| elems::DATA + 8 * j;

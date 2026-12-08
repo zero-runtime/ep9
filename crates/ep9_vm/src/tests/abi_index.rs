@@ -1246,3 +1246,109 @@ fn dense_paths_read_the_array_again_after_a_poll() {
     assert_eq!(cx.inner().budget, reset - 3);
     assert_eq!(store_text(&mut cx, b), "1,2,3,4,5,6,7,7 len 8 kind 0");
 }
+
+/// `Array.prototype.shift` (§23.1.3.27) on the Array `o` after `r`, the result of
+/// `Cx::dense_shift` on it, by the steps of the builtin in ep9_builtins array.rs (this crate's
+/// tests cannot call it): `DenseShift::Done` ends it; with `None` the spec steps run from
+/// step 2, and at `DenseShift::Stop` step 6 runs from its k with its `len` and `first`.
+fn shift_steps_after<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    r: Option<DenseShift<'s>>,
+) -> JsResult<Local<'s>> {
+    let (len, first, from) = match r {
+        Some(DenseShift::Done(first)) => return Ok(first),
+        Some(DenseShift::Stop { len, first, k }) => (len, first, k),
+        None => {
+            // Steps 2-5 (`length` is above 0 here).
+            let len = u64::from(object::array_len(o.bits()));
+            (len, cx.get_index(o, 0)?, 1)
+        }
+    };
+    // Step 6.
+    for k in from..len {
+        cx.poll_interrupt()?;
+        if cx.has_index(o, k)? {
+            let v = cx.get_index(o, k)?;
+            cx.set_index(o, k - 1, v, true)?;
+        } else {
+            cx.delete_index(o, k - 1, true)?;
+        }
+    }
+    // Steps 7-9.
+    cx.delete_index(o, len - 1, true)?;
+    cx.set(o, "length", Local::number((len - 1) as f64), true)?;
+    Ok(first)
+}
+
+/// A change at a poll that cuts `length` below the k of the next move: from budget 5, a
+/// callback cuts the Array `0, 1, .., 19` to `length` 0, 3 or 4 at the poll before the move of
+/// k = 5. `dense_shift` moves nothing more and gives `DenseShift::Stop { len: 20, first: 0,
+/// k: 5 }` (a debug build panicked here: the debug assert of `Store::shift_down` held only for
+/// a `to` at or below the new `length`), and the builtin's step 6 goes on from k = 5. The
+/// result, the store and the budget are those of the spec steps with the human fast paths off,
+/// where the same callback runs at the poll of k = 5.
+#[test]
+fn dense_shift_stops_when_a_poll_cuts_length_below_k() {
+    struct Cut(*const Runtime, u64, u32);
+    // SAFETY: the callback runs on the isolate thread, at a poll inside this test, while the
+    // isolate (and its boxed runtime) lives.
+    unsafe impl Send for Cut {}
+    impl Cut {
+        fn run(&self) {
+            // SAFETY: as `unsafe impl Send for Cut`.
+            let rt = unsafe { &*self.0 };
+            // The cut of an extensible dense Array allocates nothing.
+            assert!(object::array_set_length(rt, self.1, self.2));
+        }
+    }
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let h = iso.interrupt_handle();
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let rt: &Runtime = &iso.rt;
+    rt.call_window_jitter.set(crate::profile::JITTER_OFF);
+    let reset = crate::interp::BUDGET + 1;
+    for cut_to in [0, 3, 4] {
+        let mut got = Vec::new();
+        for fast in [true, false] {
+            let a = number_array(rt, 20, 20);
+            let cut = Cut(rt, a.bits(), cut_to);
+            h.request(Box::new(move || cut.run()));
+            cx.set_human_fast_paths(fast);
+            cx.inner().budget = 5;
+            let r = cx.dense_shift(a).expect("no termination");
+            if fast {
+                match r {
+                    Some(DenseShift::Stop { len, first, k }) => {
+                        assert_eq!((len, first.as_int32(), k), (20, Some(0), 5), "{cut_to}");
+                    }
+                    ref other => panic!("cut to {cut_to}: a stop at 5: {other:?}"),
+                }
+                assert_eq!(cx.inner().budget, reset, "cut to {cut_to}");
+                let kept: Vec<String> = (1..=cut_to).map(|x| x.to_string()).collect();
+                let cut_text = format!("{} len {cut_to} kind 0", kept.join(","));
+                assert_eq!(store_text(&mut cx, a), cut_text);
+            } else {
+                assert!(r.is_none(), "cut to {cut_to}: the fast paths are off");
+            }
+            let first = shift_steps_after(&mut cx, a, r).expect("no throw");
+            cx.set_human_fast_paths(true);
+            let budget = cx.inner().budget;
+            got.push((first.as_int32(), budget, store_text(&mut cx, a)));
+        }
+        // Elements 1..=cut_to moved down and stay, then holes up to the new `length` 19.
+        let mut want: Vec<String> = (1..=cut_to).map(|x| x.to_string()).collect();
+        want.resize(19, "_".to_string());
+        let want = (
+            Some(0),
+            reset - 15,
+            format!("{} len 19 kind 1", want.join(",")),
+        );
+        assert_eq!(
+            got,
+            [want.clone(), want],
+            "cut to {cut_to}: fast path on, off"
+        );
+    }
+}
