@@ -799,11 +799,59 @@ static COUNTING: CompilerHooks = CompilerHooks {
     compile_script: hook_script,
 };
 
+/// Overwrites the stack below the caller's frame with zeros, so the conservative scan finds
+/// no stale copy of a dead realm's cells there (the pattern of `tests/isolate_api.rs`).
+#[inline(never)]
+fn scrub_stack() {
+    let mut words = [0usize; 1 << 15];
+    std::hint::black_box(&mut words);
+}
+
+/// The first step of [`the_eval_cache_asks_the_host_hook_on_a_hit_and_forgets_dead_realms`]:
+/// 3 evals of "unit42" in the first realm (tag "one"), then a second realm (tag "two") and 2
+/// evals through its `%eval%`. Returns the results and a global handle on that `%eval%`, which
+/// keeps the second realm live until the caller drops the handle. The hook [`record`]
+/// collects at each call, so without the handle the second realm would live past such a GC
+/// only if the conservative scan found a stale `Local` of it on the stack. Out of line, so
+/// no Value of the second realm stays in the caller's frame (as `keep_a_realm` in
+/// `tests/isolate_api.rs`).
+#[inline(never)]
+fn evals_in_two_realms(
+    iso: &mut crate::Isolate,
+) -> Result<(String, ep9_heap::GlobalHandle), crate::Exception> {
+    iso.with_cx(|cx| {
+        let g1 = cx.global();
+        let one = cx.new_string("one")?;
+        cx.set(g1, "realmTag", one, true)?;
+        let eval1 = cx.get(g1, "eval")?;
+        let text = cx.new_string("unit42")?;
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            let v = cx.call(eval1, g1, &[text.into()])?;
+            out.push(cx.display(v));
+        }
+        // A second realm: its own key.
+        let g2 = cx.create_realm()?;
+        let two = cx.new_string("two")?;
+        cx.set(g2, "realmTag", two, true)?;
+        let eval2 = cx.get(g2, "eval")?;
+        for _ in 0..2 {
+            let v = cx.call(eval2, g1, &[text.into()])?;
+            out.push(cx.display(v));
+        }
+        let rt = cx.inner().rt();
+        let keep = rt.heap.new_global(crate::runtime::val(eval2.bits()));
+        Ok((out.join(" "), keep))
+    })
+}
+
 /// The eval cache (MC-w26-7; the check part of MC-w27-7a): HostEnsureCanCompileStrings runs
 /// at every call, a hit too, before the lookup, so a hook set after the first compile refuses
 /// the kept text; the realm is in the key (the `%eval%` of a second realm compiles again); the
 /// human fast paths off compile each time and keep nothing; a GC drops the entries of a realm
-/// that died, and keeps the others.
+/// that died, and keeps the others. The second realm is held by a global handle until the GC
+/// step, and the stack is zeroed before that GC: the counts do not depend on the GCs that the
+/// hook runs or on stale stack words (PR #66 CI, release linux-arm64).
 #[test]
 fn the_eval_cache_asks_the_host_hook_on_a_hit_and_forgets_dead_realms() {
     for &d in Dispatch::ALL {
@@ -823,30 +871,10 @@ fn the_eval_cache_asks_the_host_hook_on_a_hit_and_forgets_dead_realms() {
                     let (entries, _) = crate::eval_cache::stats(&iso.rt);
                     steps.push(format!("{what}: compiles {n}, entries {entries}"));
                 };
-                let r = iso.with_cx(|cx| {
-                    let g1 = cx.global();
-                    let one = cx.new_string("one")?;
-                    cx.set(g1, "realmTag", one, true)?;
-                    let eval1 = cx.get(g1, "eval")?;
-                    let text = cx.new_string("unit42")?;
-                    let mut out = Vec::new();
-                    for _ in 0..3 {
-                        let v = cx.call(eval1, g1, &[text.into()])?;
-                        out.push(cx.display(v));
-                    }
-                    // A second realm: its own key.
-                    let g2 = cx.create_realm()?;
-                    let two = cx.new_string("two")?;
-                    cx.set(g2, "realmTag", two, true)?;
-                    let eval2 = cx.get(g2, "eval")?;
-                    for _ in 0..2 {
-                        let v = cx.call(eval2, g1, &[text.into()])?;
-                        out.push(cx.display(v));
-                    }
-                    Ok(out.join(" "))
-                });
+                let r = evals_in_two_realms(&mut iso);
                 step(&mut iso, "3 evals in realm one, 2 in realm two");
-                // The fast paths off: each call compiles, nothing is kept.
+                // The fast paths off: each call compiles, nothing is kept. The hook collects
+                // here too; the handle keeps realm two and its entry.
                 let off = iso.with_cx(|cx| {
                     cx.set_human_fast_paths(false);
                     let g = cx.global();
@@ -856,7 +884,13 @@ fn the_eval_cache_asks_the_host_hook_on_a_hit_and_forgets_dead_realms() {
                     Ok(cx.display(v))
                 });
                 step(&mut iso, "1 eval with the fast paths off");
-                // Realm two is not reachable now: a GC drops its entry.
+                // Realm two dies: its handle goes, and the stack below this frame is zeroed (no
+                // stale `Local` of it for the conservative scan). A GC drops its entry.
+                let r = r.map(|(text, keep)| {
+                    iso.rt.heap.drop_global(keep);
+                    text
+                });
+                scrub_stack();
                 iso.collect_garbage();
                 step(&mut iso, "a GC");
                 // A hook that refuses every text: the kept text is refused too.
