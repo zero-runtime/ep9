@@ -415,13 +415,18 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn push_code_units(&self, Local<'s, FlatStr>, u
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_create(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_disable_legacy_features(&mut self, impl core::convert::Into<Local<'s>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, usize) -> ep9_value::JsResult<core::option::Option<MatchRecord>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec_is_builtin(&mut self, impl core::convert::Into<Local<'s>>, BuiltinId) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_has_initial_flags(&mut self, impl core::convert::Into<Local<'s>>, &[BuiltinId; 9]) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_initialize(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_last_index(&mut self, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_legacy_features(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_legacy_static(&mut self, u32) -> ep9_value::JsResult<core::option::Option<Local<'s, JsString>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_match_array(&mut self, impl core::convert::Into<Local<'s, JsString>>, &MatchRecord, core::option::Option<Local<'s>>) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_note_match(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, &MatchRecord)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_push_units(&mut self, impl core::convert::Into<Local<'s, JsString>>, usize, usize, &mut alloc::vec::Vec<u16>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_set_last_index(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_set_legacy_input(&mut self, impl core::convert::Into<Local<'s, JsString>>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_symbol_method(&self, impl core::convert::Into<Local<'s>>, WellKnownSymbol) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn reject_promise(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_module(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>, &mut dyn core::ops::function::FnMut(&str) -> CompileResult) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_module_with_text(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>, &mut dyn core::ops::function::FnMut(&str) -> CompileResult, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>) -> ep9_value::JsResult<Local<'s>>
@@ -478,6 +483,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_array_fixed_length(&mut self, impl cor
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_array_length(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<core::option::Option<u64>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn unit_function_digest(&self, &ep9_bytecode::unit::VerifiedUnit, u32) -> core::option::Option<[u8; 16]>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn weak_ref_deref(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn well_known_symbol(&self, WellKnownSymbol) -> Local<'s, JsSymbol>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn with_module_text_host<R>(&mut self, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>, &mut dyn core::ops::function::FnMut(&str) -> CompileResult, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>, impl core::ops::function::FnOnce(&mut Self) -> R) -> R
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn with_realm<R>(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::ops::function::FnOnce(&mut Self) -> ep9_value::JsResult<R>) -> ep9_value::JsResult<R>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn run_script_installing_unit_code(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &[u8], &[u8], &[u8], u8, u64, &[(u32, [u8; 16], &[(u8, u8, u32, u32, u64, &[u32])])]) -> (alloc::vec::Vec<(&'static str, u32)>, ep9_value::JsResult<Local<'s>>)

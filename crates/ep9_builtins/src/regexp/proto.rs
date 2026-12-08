@@ -41,7 +41,7 @@ pub(super) fn exec<'s>(
         None => Ok(Local::null()),
         Some(m) => {
             let bits = exec::flag_bits(cx, r)?;
-            Ok(exec::match_array(cx, s, &m, bits)?.value())
+            Ok(exec::result_array(cx, s, &m, bits)?.value())
         }
     }
 }
