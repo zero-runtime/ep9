@@ -838,3 +838,9 @@ abi: impl<'s> Cx<'s> :: pub fn json_units(&self, Local<'s, FlatStr>) -> JsStr<'_
 abi: impl<'s> Cx<'s> :: pub fn json_key(&mut self, Local<'s, FlatStr>, usize, usize) -> Local<'s, JsKey>
 abi: impl<'s> Cx<'s> :: pub fn json_string(&mut self, Local<'s, FlatStr>, usize, usize) -> Local<'s, JsString>
 abi: impl<'s> Cx<'s> :: pub fn json_member(&mut self, Local<'s, JsObject>, Local<'s, JsKey>, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn regexp_exec_is_builtin(&mut self, impl Into<Local<'s>>, BuiltinId) -> bool
+abi: impl<'s> Cx<'s> :: pub fn regexp_last_index(&mut self, impl Into<Local<'s>>) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_match_array(&mut self, impl Into<Local<'s, JsString>>, &MatchRecord, Option<Local<'s>>) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_set_last_index(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn regexp_symbol_method(&self, impl Into<Local<'s>>, WellKnownSymbol) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn well_known_symbol(&self, WellKnownSymbol) -> Local<'s, JsSymbol>

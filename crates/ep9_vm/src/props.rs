@@ -225,7 +225,7 @@ pub(crate) fn field_get(o: u64, s: u64, f: usize) -> u64 {
 /// representation and clears its const bit first (`field_rep::before_field_store`, M5-P2
 /// CONSTREP). Not a GC point.
 #[inline(always)]
-fn field_set(rt: &Runtime, o: u64, s: u64, f: usize, v: u64) {
+pub(crate) fn field_set(rt: &Runtime, o: u64, s: u64, f: usize, v: u64) {
     crate::field_rep::before_field_store(rt, s, f, v);
     let (c, off) = field_ref(o, s, f);
     wr(&rt.heap, c, off, v);
@@ -235,7 +235,7 @@ fn field_set(rt: &Runtime, o: u64, s: u64, f: usize, v: u64) {
 /// gave (`own_add`): the const bit stays; a transition that other objects took widens to `v`
 /// (`field_rep::on_init_store`, M5-P2 CONSTREP). Not a GC point.
 #[inline]
-fn field_init(rt: &Runtime, o: u64, s: u64, f: usize, v: u64) {
+pub(crate) fn field_init(rt: &Runtime, o: u64, s: u64, f: usize, v: u64) {
     crate::field_rep::on_init_store(rt, s, f, v);
     let (c, off) = field_ref(o, s, f);
     wr(&rt.heap, c, off, v);

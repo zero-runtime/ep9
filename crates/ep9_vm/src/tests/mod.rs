@@ -385,3 +385,6 @@ mod json_members;
 
 // JSON-PARSE-FAST (`abi/json_parse.rs`): at the file end, so no cited line above moves.
 mod json_parse;
+
+// RX-GLUE-FAST: the RegExp glue (regexp.rs, abi/regexp.rs part 2). At the file end.
+mod regexp_glue;

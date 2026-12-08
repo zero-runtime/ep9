@@ -226,13 +226,13 @@ const INVENTORY: &[FastPath] = &[
     },
     FastPath {
         id: "regexp-flags",
-        site: "crates/ep9_builtins/src/regexp/symbols.rs:45, :60, :961; ep9_vm regexp.rs:480, :518",
+        site: "crates/ep9_builtins/src/regexp/symbols.rs:45, :60, :1008; ep9_vm regexp.rs:1026, :1064",
         off: Off::Guard,
         what: "the flags text from [[RegExpRecord]] for a RegExp with its initial shape (RX0b)",
     },
     FastPath {
         id: "regexp-subject",
-        site: "crates/ep9_builtins/src/regexp/symbols.rs:182, :276, :961; regexp/exec.rs:58",
+        site: "crates/ep9_builtins/src/regexp/symbols.rs:182, :276, :1008; regexp/exec.rs:58",
         off: Off::Guard,
         what: "the subject S read in place by range (RX0b)",
     },
@@ -334,6 +334,45 @@ const INVENTORY: &[FastPath] = &[
         what: "JSON.parse with no callable reviver: the text read in place, keys interned from \
                it (a key cache), members added through the transition of the shape; off: the \
                loop of json/parse.rs on a copy of the text",
+    },
+    // ---- RX-GLUE-FAST (the switch) ----
+    FastPath {
+        id: "regexp-literal",
+        site: "crates/ep9_vm/src/regexp.rs new_regexp (object_shape, flags_text, alloc_regexp; \
+               the program index of compiled)",
+        off: Off::Switch,
+        what: "a new RegExp object takes the cached shape of its prototype (lastIndex in its \
+               one in-object field) and the cached flags text; a seen (pattern string, flags) \
+               finds its program in the index of the GC epoch; off: new_slot_object, the \
+               lastIndex define and the LRU scan",
+    },
+    FastPath {
+        id: "regexp-last-index",
+        site: "crates/ep9_vm/src/regexp.rs last_index, set_last_index (Cx::regexp_last_index, \
+               Cx::regexp_set_last_index; from ep9_builtins regexp/exec.rs get_last_index, \
+               put_last_index)",
+        off: Off::Switch,
+        what: "Get and Set of lastIndex on a RegExp object read and write its own field (a \
+               writable one for a Set); off: the Get and the Set",
+    },
+    FastPath {
+        id: "regexp-method-get",
+        site: "crates/ep9_vm/src/regexp.rs proto_value (Cx::regexp_exec_is_builtin, \
+               Cx::regexp_symbol_method; from ep9_builtins regexp/exec.rs regexp_exec and \
+               string/pattern.rs get_method)",
+        off: Off::Switch,
+        what: "Get(R, exec) of RegExpExec and Get(R, @@match, @@replace, ...) of GetMethod for \
+               a RegExp with only lastIndex own and the realm's %RegExp.prototype%: its own \
+               data property there, read at each call; off: the Gets",
+    },
+    FastPath {
+        id: "regexp-result",
+        site: "crates/ep9_vm/src/regexp.rs match_array (Cx::regexp_match_array; from \
+               ep9_builtins regexp/exec.rs result_array)",
+        off: Off::Switch,
+        what: "the result array of RegExpBuiltinExec for a pattern with no named group: the \
+               cached shape (index, input, groups, indices), the fields stored in place; off: \
+               ArrayCreate and CreateDataPropertyOrThrow per property",
     },
 ];
 
@@ -2278,6 +2317,111 @@ const CASES: &[Case] = &[
               print(bad.map(function (s) { try { JSON.parse(s); return 'ok'; } catch (e) { return e.message; } }).join('|'));\n\
               var big = '[' + Array.from({ length: 30 }, function (_, i) { return '{\"n\":' + i + '}'; }).join(',') + ']';\n\
               print(JSON.parse(('x' + big).slice(1))[29].n, JSON.parse('['.repeat(3000) + ']'.repeat(3000)).length);",
+        spec: None,
+    },
+    // ---- regexp-literal ----
+    Case {
+        path: "regexp-literal",
+        name: "literals evaluated again, each flag set, a subclass, another prototype, compile",
+        src: "function f(i) { return i % 2 ? /a(b)?/gi : /a(b)?/y; } var out = [];\n\
+              for (var i = 0; i < 6; i++) { var r = f(i); out.push(r.flags, r.lastIndex, r.test('xAb'), r.lastIndex); }\n\
+              var t = [/a/dgimsuy, /a/v, new RegExp('a', 'ysmigd'), RegExp(/a/gi), new RegExp(/a/m, 'g')];\n\
+              out.push(t.map(function (r) { return r.flags + Object.getOwnPropertyNames(r).join(); }).join());\n\
+              class R extends RegExp {} var s = new R('b', 'g'); out.push(s instanceof R, s.exec('ab').index, s.lastIndex);\n\
+              function F() {} F.prototype = Object.create(RegExp.prototype); var o = Reflect.construct(RegExp, ['c'], F);\n\
+              out.push(Object.getPrototypeOf(o) === F.prototype, o.test('c'));\n\
+              var c = /a/g; c.lastIndex = 3; c.compile('b+', 'i'); out.push(c.source, c.flags, c.lastIndex, c.test('xBB'));\n\
+              var d = Object.getOwnPropertyDescriptor(/z/, 'lastIndex'); out.push(d.value, d.writable, d.enumerable, d.configurable);\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "regexp-literal",
+        name: "many patterns and flag sets, one text in 3 flag sets, SyntaxErrors",
+        src: "var ok = 0; for (var r = 0; r < 2; r++) for (var i = 0; i < 300; i++) { var p = new RegExp('p' + i + '(x)?', i % 2 ? 'g' : ''); if (p.test('p' + i) && !p.test('p' + (i + 1) + 'q')) ok++; }\n\
+              var s = 'a.c'; var A = new RegExp(s), B = new RegExp(s, 'i'), C = new RegExp(s, 'g'); var out = [ok, A.test('ABC'), B.test('ABC'), C.test('abc'), C.lastIndex];\n\
+              for (var i = 0; i < 2; i++) { try { new RegExp('('); } catch (e) { out.push(e.name); } }\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    // ---- regexp-last-index ----
+    Case {
+        path: "regexp-last-index",
+        name: "global and sticky loops, ToLength values, valueOf, @@search, empty matches",
+        src: "var r = /a(\\d)?/g, out = [], m; while ((m = r.exec('a1xa2aa3')) !== null) out.push(m.index + ':' + r.lastIndex);\n\
+              var y = /b/y; y.lastIndex = 1; out.push(y.exec('abc').index, y.lastIndex, y.exec('abc'), y.lastIndex);\n\
+              var g = /a/g; [1.5, -1, -0, NaN, '1', 2 ** 53, Infinity, null, true].forEach(function (v) { g.lastIndex = v; out.push(g.test('aa') + ':' + g.lastIndex); });\n\
+              var o = /a/g; o.lastIndex = { valueOf: function () { out.push('valueOf'); return 1; } }; out.push(o.test('aa'), o.lastIndex);\n\
+              var q = /b/g; q.lastIndex = 5; out.push('abc'.search(q), q.lastIndex);\n\
+              out.push('a\\u{1F600}b'.match(/(?:)/gu).length, 'abc'.replace(/x*/g, '-'), [...'aaaa'.matchAll(/a/g)].length);\n\
+              var w = /a/g; for (var i = 0; i < 20; i++) w['p' + i] = i; delete w.p3; w.lastIndex = 1; out.push(w.exec('aaa').index, w.lastIndex);\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "regexp-last-index",
+        name: "a frozen or read-only lastIndex, valueOf that freezes, a receiver that is not a RegExp",
+        src: "var out = []; var f = Object.freeze(/a/g); try { f.exec('a'); } catch (e) { out.push(e.name); }\n\
+              var n = Object.freeze(/(a)/); out.push(n.exec('xa').index, 'xa'.search(n), 'xa'.replace(n, 'b'));\n\
+              var d = /a/g; Object.defineProperty(d, 'lastIndex', { writable: false }); try { 'aa'.match(d); } catch (e) { out.push(e.name); }\n\
+              var v = /a/g; v.lastIndex = { valueOf: function () { Object.defineProperty(v, 'lastIndex', { writable: false }); return 0; } };\n\
+              try { v.exec('a'); } catch (e) { out.push(e.name); }\n\
+              var o = { flags: 'g', n: 0, get lastIndex() { out.push('get' + this.n); return this.n; }, set lastIndex(x) { out.push('set' + x); this.n = x; },\n\
+              exec: function () { if (this.n >= 2) return null; this.n++; return [this.n === 1 ? '' : 'x']; } };\n\
+              out.push(RegExp.prototype[Symbol.match].call(o, 'ab').join(':'));\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    // ---- regexp-method-get ----
+    Case {
+        path: "regexp-method-get",
+        name: "the builtin exec and methods, then stored, a getter, deleted, own, a subclass",
+        src: "var out = [/a/.test('ba'), 'xab'.match(/a(b)/).join(), 'aXa'.replace(/a/g, 'b'), 'xa'.search(/a/), 'a,b'.split(/,/).join()];\n\
+              var e = RegExp.prototype.exec; RegExp.prototype.exec = function (s) { out.push('user'); return e.call(this, s); };\n\
+              out.push(/a/.test('a'), 'ab'.match(/b/)[0]); RegExp.prototype.exec = e; out.push(/a/.test('a'));\n\
+              Object.defineProperty(RegExp.prototype, 'exec', { get: function () { out.push('get'); return e; }, configurable: true }); out.push(/a/.test('a'));\n\
+              delete RegExp.prototype.exec; out.push(/a/.test('a')); RegExp.prototype.exec = e;\n\
+              var r = /a/; r.exec = function () { out.push('own'); return null; }; out.push(r.test('a'));\n\
+              class A extends RegExp { exec(s) { out.push('A'); return super.exec(s); } } out.push(new A('a').test('a'));\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "regexp-method-get",
+        name: "Symbol methods stored, a getter, own, null, not callable; IsRegExp and the species",
+        src: "var out = []; var m = RegExp.prototype[Symbol.match];\n\
+              RegExp.prototype[Symbol.match] = function (s) { out.push('user'); return m.call(this, s); }; out.push('ab'.match(/b/)[0]); RegExp.prototype[Symbol.match] = m;\n\
+              var rp = RegExp.prototype[Symbol.replace]; Object.defineProperty(RegExp.prototype, Symbol.replace, { get: function () { out.push('get'); return rp; }, configurable: true });\n\
+              out.push('ab'.replace(/b/, 'c')); Object.defineProperty(RegExp.prototype, Symbol.replace, { value: rp, writable: true, configurable: true });\n\
+              var r = /b/; r[Symbol.split] = function (s, l) { return ['own', s, l]; }; out.push('abc'.split(r, 2).join());\n\
+              var se = RegExp.prototype[Symbol.search]; RegExp.prototype[Symbol.search] = null; try { 'abc'.search(/c/); } catch (e) { out.push(e.name); }\n\
+              RegExp.prototype[Symbol.search] = 5; try { 'abc'.search(/c/); } catch (e) { out.push(e.name); } RegExp.prototype[Symbol.search] = se; out.push('abc'.search(/c/));\n\
+              try { 'abc'.startsWith(/a/); } catch (e) { out.push(e.name); } var o = /a/; o[Symbol.match] = false; out.push('/a/'.startsWith(o));\n\
+              class S extends RegExp { static get [Symbol.species]() { out.push('species'); return RegExp; } } out.push('a,b'.split(new S(',')).join());\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    // ---- regexp-result ----
+    Case {
+        path: "regexp-result",
+        name: "elements, keys, attributes, more than 3 groups, the d flag, named groups",
+        src: "var m = /(a)|(b)/.exec('xb'), d = Object.getOwnPropertyDescriptor(m, 'index'); var out = [m.length, m[2], m.index, m.input, m.groups, Object.keys(m).join(), d.writable, d.enumerable, d.configurable, JSON.stringify(m)];\n\
+              var l = 'q'.repeat(40), g = new RegExp('(a)(b)(c)(d)(e)(' + l + ')?(z)?').exec('_abcde' + l); out.push(g.length, g[6].length, g[7], Object.keys(g).length);\n\
+              var x = /(x)(y)?/d.exec('axy'); out.push(JSON.stringify(x.indices), x.indices.groups, Object.keys(x).join());\n\
+              var n = /(?<k>x)(y)?/d.exec('axy'); out.push(JSON.stringify(n), JSON.stringify(n.groups), JSON.stringify(n.indices.groups), Object.keys(n).join());\n\
+              var u = /(\\u{1F600})(.)/u.exec('x\\u{1F600}y'); out.push(u.index, u[1].length, u[2]);\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "regexp-result",
+        name: "a result changed after it is made, accessors on Array.prototype, many results",
+        src: "var out = []; var m = /a(b)/.exec('ab'); m.index = 5; m.push('x'); m.foo = 1; delete m.input; out.push(JSON.stringify(m), m.index, 'input' in m, Object.keys(m).join());\n\
+              Object.defineProperty(Array.prototype, 'index', { set: function () { out.push('setter'); }, get: function () { return 'p'; }, configurable: true });\n\
+              var k = /(b)/.exec('abc'); out.push(k.index, Object.keys(k).join()); delete Array.prototype.index;\n\
+              var keep = []; for (var i = 0; i < 300; i++) keep.push(/(\\d+)-(\\w)/.exec('n' + i + '-' + 'abc'[i % 3]));\n\
+              var bad = 0; for (var i = 0; i < 300; i++) if (keep[i][1] !== String(i) || keep[i].index !== 1) bad++; out.push(bad, keep[299].join());\n\
+              print(out.join('|'));",
         spec: None,
     },
 ];

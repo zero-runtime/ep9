@@ -1,0 +1,368 @@
+//! Tests of the RegExp glue (RX-GLUE-FAST; `regexp.rs` section "the glue caches",
+//! `abi/regexp.rs` part 2). ep9_vm tests have no RegExp builtins (no `%RegExp.prototype%`),
+//! so the exec and method guards are tested in `ep9_builtins/tests/regexp_glue.rs` with JS
+//! and node's lines; these tests drive the rest from Rust.
+//!
+//! | Test | Shows |
+//! |---|---|
+//! | `a_new_regexp_takes_the_cached_shape_and_flags_text` | a new RegExp object has the cached shape (`lastIndex` in its one in-object field, {w}), its slots and its `lastIndex`; a null prototype too; with the fast paths off, the layout of b4224644 (no in-object field) with the same slots and property |
+//! | `the_glue_caches_are_empty_after_each_collection` | a minor and a major collection each empty every glue cache (no cached Value outlives a GC point) |
+//! | `the_program_index_finds_a_pattern_by_its_string` | the second use of one pattern string with one flag set is an index hit; another string of the same text, other flags, a collection, the fast paths off: no hit; two patterns in one index entry keep their own programs; no compile in any of these |
+//! | `last_index_is_read_and_written_in_place` | `Cx::regexp_last_index` and `Cx::regexp_set_last_index` on a fast shape and in dictionary mode, read-only (no store), on an object that is not a RegExp and with the fast paths off (the caller's spec steps) |
+//! | `a_match_result_has_the_spec_properties` | `Cx::regexp_match_array`: elements, `length`, the key order, `index`, `input`, `groups`, `indices`, the attributes, one shape for two results; a pattern with a named group and the fast paths off give `None` |
+//! | `spans_up_to_four_stay_in_place` | the spans of 0 to 5 groups (in place up to 4, then a `Vec`), the same record either way |
+
+use super::{config, isolate};
+use crate::abi::{MatchRecord, ObjectClass};
+use crate::regexp::{Spans, slot};
+use crate::runtime::Runtime;
+use crate::{Cx, Dispatch, Isolate, JsObject, Local, shape};
+
+/// Runs `f` with a builtin-ABI context of a fresh isolate, then collects and verifies the
+/// heap. `stress`: a collection before every allocation, then the heap verifier.
+fn with_cx<R>(stress: bool, f: impl FnOnce(&mut Cx<'_>, &Runtime) -> R) -> R {
+    let mut iso = isolate(config(Dispatch::DEFAULT, stress));
+    let out = {
+        let iso: &mut Isolate = &mut iso;
+        let mut cx = Cx::new(&mut iso.cx);
+        f(&mut cx, &iso.rt)
+    };
+    iso.collect_garbage();
+    iso.verify_heap().unwrap();
+    out
+}
+
+/// A RegExp with pattern `p`, flags `f` and prototype `proto`.
+fn re<'s>(cx: &mut Cx<'s>, proto: Local<'s>, p: &str, f: &str) -> Local<'s, JsObject> {
+    let (p, f) = (cx.new_string(p).unwrap(), cx.new_string(f).unwrap());
+    cx.regexp_create(proto, p, f).unwrap()
+}
+
+/// Internal slot `i` of the RegExp `r` as Rust text.
+fn slot_text<'s>(cx: &mut Cx<'s>, r: Local<'s, JsObject>, i: usize) -> String {
+    let v = cx.slot(r, ObjectClass::RegExp, i).unwrap();
+    cx.to_rust_string(v).unwrap()
+}
+
+/// `v` as Rust text.
+fn text<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> String {
+    cx.to_rust_string(v).unwrap()
+}
+
+/// The own `lastIndex` of `r`: its value as text and its attributes (w, e, c).
+fn last_index_prop<'s>(cx: &mut Cx<'s>, r: Local<'s, JsObject>) -> (String, [bool; 3]) {
+    let d = cx.get_own_property(r, "lastIndex").unwrap().unwrap();
+    let v = d.value.unwrap();
+    let a = [d.writable, d.enumerable, d.configurable].map(|b| b.unwrap());
+    (text(cx, v), a)
+}
+
+#[test]
+fn a_new_regexp_takes_the_cached_shape_and_flags_text() {
+    for stress in [false, true] {
+        with_cx(stress, |cx, _rt| {
+            let proto = cx.new_object().value();
+            let a = re(cx, proto, "a(b)", "gi");
+            let b = re(cx, proto, "a(b)", "gi");
+            let s = shape::shape_of(a.bits());
+            assert_eq!(s, shape::shape_of(b.bits()), "one shape (stress={stress})");
+            assert!(!shape::is_dictionary(s));
+            assert_eq!((shape::count(s), shape::capacity(s)), (1, 1));
+            assert_eq!(shape::proto(s), proto.bits());
+            for r in [a, b] {
+                assert_eq!(slot_text(cx, r, slot::SOURCE), "a(b)");
+                assert_eq!(slot_text(cx, r, slot::FLAGS), "gi");
+                // 6 = g + i, plus 256 = [[LegacyFeaturesEnabled]].
+                assert_eq!(slot_text(cx, r, slot::RECORD), "262");
+                assert_eq!(last_index_prop(cx, r), ("0".into(), [true, false, false]));
+            }
+            if !stress {
+                // One flags string per flag set in a GC epoch.
+                let fa = cx.slot(a, ObjectClass::RegExp, slot::FLAGS).unwrap();
+                let fb = cx.slot(b, ObjectClass::RegExp, slot::FLAGS).unwrap();
+                assert_eq!(fa.bits(), fb.bits());
+            }
+            // A null prototype.
+            let n = re(cx, Local::null(), "x", "y");
+            let ns = shape::shape_of(n.bits());
+            assert_eq!((shape::count(ns), shape::capacity(ns)), (1, 1));
+            assert_eq!(shape::proto(ns), Local::null().bits());
+            assert_eq!(last_index_prop(cx, n), ("0".into(), [true, false, false]));
+            // The fast paths off: the layout of b4224644, the same slots and property.
+            cx.set_human_fast_paths(false);
+            let c = re(cx, proto, "a(b)", "gi");
+            cx.set_human_fast_paths(true);
+            let cs = shape::shape_of(c.bits());
+            assert_eq!((shape::count(cs), shape::capacity(cs)), (1, 0));
+            assert_eq!(slot_text(cx, c, slot::FLAGS), "gi");
+            assert_eq!(slot_text(cx, c, slot::RECORD), "262");
+            assert_eq!(last_index_prop(cx, c), ("0".into(), [true, false, false]));
+            let s = cx.new_string("xAB").unwrap();
+            for r in [a, b, c] {
+                let m = cx.regexp_exec(r, s, 0).unwrap().unwrap();
+                assert_eq!((m.start(), m.end(), m.get(1)), (1, 3, Some((2, 3))));
+            }
+        });
+    }
+}
+
+#[test]
+fn the_glue_caches_are_empty_after_each_collection() {
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    for minor in [true, false] {
+        iso.with_cx(|cx| {
+            let proto = cx.new_object().value();
+            let r = re(cx, proto, "(a)", "g");
+            let s = cx.new_string("xa").unwrap();
+            let m = cx.regexp_exec(r, s, 0)?.unwrap();
+            let li = cx.regexp_last_index(r).unwrap();
+            assert!(cx.regexp_set_last_index(r, li));
+            assert!(cx.regexp_match_array(s, &m, None)?.is_some());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!iso.rt.regexp_programs.glue_is_empty(), "filled");
+        if minor {
+            iso.rt.heap.collect_minor();
+        } else {
+            iso.collect_garbage();
+        }
+        assert!(
+            iso.rt.regexp_programs.glue_is_empty(),
+            "emptied by the collection (minor={minor})"
+        );
+    }
+    iso.verify_heap().unwrap();
+}
+
+#[test]
+fn the_program_index_finds_a_pattern_by_its_string() {
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let t = |iso: &Isolate| {
+        let p = &iso.rt.regexp_programs;
+        (p.compiles(), p.fast_hits())
+    };
+    // `make(p, f)`: a RegExp of the pattern string `p` (bits) and flags `f`.
+    fn make(iso: &mut Isolate, p: u64, f: &str) {
+        iso.with_cx(|cx| {
+            let p: Local<'_> = Local::from_bits(p);
+            let (proto, f) = (cx.new_object(), cx.new_string(f)?);
+            cx.regexp_create(proto, p.as_string().unwrap(), f)?;
+            Ok(())
+        })
+        .unwrap();
+    }
+    let p = crate::object::new_string(&iso.rt, "a+(b)");
+    let (c0, h0) = t(&iso);
+    make(&mut iso, p, "g");
+    assert_eq!(t(&iso), (c0 + 1, h0), "a new pattern compiles");
+    make(&mut iso, p, "g");
+    assert_eq!(t(&iso), (c0 + 1, h0 + 1), "the same string: an index hit");
+    let q = crate::object::new_string(&iso.rt, "a+(b)");
+    make(&mut iso, q, "g");
+    assert_eq!(
+        t(&iso),
+        (c0 + 1, h0 + 1),
+        "another string of the text: the LRU"
+    );
+    make(&mut iso, p, "gi");
+    assert_eq!(t(&iso), (c0 + 2, h0 + 1), "other flags compile");
+    make(&mut iso, p, "gi");
+    assert_eq!(t(&iso), (c0 + 2, h0 + 2));
+    // A collection ends the epoch: the next use reads the LRU, the one after hits.
+    iso.rt.heap.collect_minor();
+    make(&mut iso, p, "g");
+    assert_eq!(t(&iso), (c0 + 2, h0 + 2), "after a collection");
+    make(&mut iso, p, "g");
+    assert_eq!(t(&iso), (c0 + 2, h0 + 3));
+    // The fast paths off: no index.
+    iso.with_cx(|cx| {
+        cx.set_human_fast_paths(false);
+        Ok(())
+    })
+    .unwrap();
+    make(&mut iso, p, "g");
+    assert_eq!(t(&iso), (c0 + 2, h0 + 3), "the fast paths off");
+    iso.with_cx(|cx| {
+        cx.set_human_fast_paths(true);
+        Ok(())
+    })
+    .unwrap();
+    // Two patterns in one index entry (one cache hash, one flag set): each keeps its program.
+    use crate::string::testing;
+    let a = crate::object::new_string(&iso.rt, "x+");
+    let b = crate::object::new_string(&iso.rt, "y+");
+    let field = testing::raw_hash_field(a);
+    testing::set_raw_hash_field(b, field);
+    let (c1, _) = t(&iso);
+    for &(pat, want) in &[(a, "1-3"), (b, "3-6"), (a, "1-3"), (b, "3-6")] {
+        let got = iso
+            .with_cx(|cx| {
+                let pat: Local<'_> = Local::from_bits(pat);
+                let (proto, f) = (cx.new_object(), cx.new_string("")?);
+                let r = cx.regexp_create(proto, pat.as_string().unwrap(), f)?;
+                let s = cx.new_string("_xxyyy")?;
+                let m = cx.regexp_exec(r, s, 0)?.unwrap();
+                Ok(format!("{}-{}", m.start(), m.end()))
+            })
+            .unwrap();
+        assert_eq!(got, want);
+    }
+    assert_eq!(t(&iso).0, c1 + 2, "one compile per pattern");
+    iso.collect_garbage();
+    iso.verify_heap().unwrap();
+}
+
+#[test]
+fn last_index_is_read_and_written_in_place() {
+    for stress in [false, true] {
+        with_cx(stress, |cx, rt| {
+            let proto = cx.new_object().value();
+            let r = re(cx, proto, "a", "g");
+            let v = cx.regexp_last_index(r).unwrap();
+            assert_eq!(text(cx, v), "0");
+            for (n, want) in [(Local::int32(5), "5"), (Local::number(1.5), "1.5")] {
+                assert!(cx.regexp_set_last_index(r, n));
+                let v = cx.regexp_last_index(r).unwrap();
+                assert_eq!(text(cx, v), want);
+                let g = cx.get(r, "lastIndex").unwrap();
+                assert_eq!(text(cx, g), want, "the Get reads the same field");
+            }
+            let o = cx.new_object();
+            assert!(cx.regexp_set_last_index(r, o));
+            assert_eq!(cx.regexp_last_index(r).unwrap().bits(), o.bits());
+            // Dictionary mode: a delete that is not the last property.
+            for i in 0..12 {
+                cx.set(r, format!("p{i}").as_str(), Local::int32(i), true)
+                    .unwrap();
+            }
+            cx.delete(r, "p3").unwrap();
+            assert!(shape::is_dictionary(shape::shape_of(r.bits())));
+            assert!(cx.regexp_set_last_index(r, Local::int32(7)));
+            let v = cx.regexp_last_index(r).unwrap();
+            assert_eq!(text(cx, v), "7");
+            // Read-only: no store; the caller's Set throws.
+            let k = cx.key("lastIndex").bits();
+            crate::props::own_define(rt, r.bits(), k, Local::int32(2).bits(), 0);
+            assert!(!cx.regexp_set_last_index(r, Local::int32(9)));
+            let v = cx.regexp_last_index(r).unwrap();
+            assert_eq!(text(cx, v), "2");
+            assert!(cx.set(r, "lastIndex", Local::int32(9), true).is_err());
+            rt.take_pending();
+            let q = re(cx, proto, "b", "");
+            crate::props::own_define(rt, q.bits(), k, Local::int32(3).bits(), 0);
+            assert!(!cx.regexp_set_last_index(q, Local::int32(9)));
+            let v = cx.regexp_last_index(q).unwrap();
+            assert_eq!(text(cx, v), "3");
+            // Not a RegExp object, and the fast paths off: `None` and false.
+            let plain = cx.new_object();
+            cx.set(plain, "lastIndex", Local::int32(1), true).unwrap();
+            assert!(cx.regexp_last_index(plain).is_none());
+            assert!(!cx.regexp_set_last_index(plain, Local::int32(4)));
+            let fresh = re(cx, proto, "c", "y");
+            cx.set_human_fast_paths(false);
+            assert!(cx.regexp_last_index(fresh).is_none());
+            assert!(!cx.regexp_set_last_index(fresh, Local::int32(4)));
+            cx.set_human_fast_paths(true);
+            assert_eq!(
+                last_index_prop(cx, fresh),
+                ("0".into(), [true, false, false])
+            );
+        });
+    }
+}
+
+/// The own keys of `o`, joined by commas.
+fn keys<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> String {
+    let k = cx.own_property_keys(o).unwrap();
+    let n = cx.get(k, "length").unwrap().as_int32().unwrap();
+    (0..n)
+        .map(|i| {
+            let v = cx.get_index(k, i as u64).unwrap();
+            text(cx, v)
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+#[test]
+fn a_match_result_has_the_spec_properties() {
+    for stress in [false, true] {
+        with_cx(stress, |cx, _rt| {
+            let proto = cx.new_object().value();
+            let r = re(cx, proto, "(a)(b)?(c)?", "");
+            let s = cx.new_string("xac").unwrap();
+            let m = cx.regexp_exec(r, s, 0).unwrap().unwrap();
+            let a = cx.regexp_match_array(s, &m, None).unwrap().unwrap();
+            assert_eq!(keys(cx, a.into()), "0,1,2,3,length,index,input,groups");
+            let mut got = Vec::new();
+            for k in ["0", "1", "2", "3", "length", "index", "input", "groups"] {
+                let v = cx.get(a, k).unwrap();
+                got.push(text(cx, v));
+            }
+            assert_eq!(
+                got,
+                ["ac", "a", "undefined", "c", "4", "1", "xac", "undefined"]
+            );
+            assert_eq!(cx.get(a, "input").unwrap().bits(), s.bits());
+            for k in ["0", "2", "index", "input", "groups"] {
+                let d = cx.get_own_property(a, k).unwrap().unwrap();
+                let w = [d.writable, d.enumerable, d.configurable].map(|b| b.unwrap());
+                assert_eq!(w, [true; 3], "{k}");
+            }
+            // The d flag: the indices value as the 4th field.
+            let ix = cx.new_object();
+            let b = cx
+                .regexp_match_array(s, &m, Some(ix.value()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                keys(cx, b.into()),
+                "0,1,2,3,length,index,input,groups,indices"
+            );
+            assert_eq!(cx.get(b, "indices").unwrap().bits(), ix.bits());
+            if !stress {
+                let c = cx.regexp_match_array(s, &m, None).unwrap().unwrap();
+                assert_eq!(shape::shape_of(a.bits()), shape::shape_of(c.bits()));
+            }
+            // A named group, and the fast paths off: the caller's spec steps.
+            let n = re(cx, proto, "(?<k>a)", "");
+            let mn = cx.regexp_exec(n, s, 0).unwrap().unwrap();
+            assert!(cx.regexp_match_array(s, &mn, None).unwrap().is_none());
+            cx.set_human_fast_paths(false);
+            assert!(cx.regexp_match_array(s, &m, None).unwrap().is_none());
+            cx.set_human_fast_paths(true);
+        });
+    }
+}
+
+#[test]
+fn spans_up_to_four_stay_in_place() {
+    with_cx(false, |cx, _rt| {
+        let proto = cx.new_object().value();
+        let s = cx.new_string("abcde").unwrap();
+        for (p, want) in [
+            ("a", "0-1"),
+            ("(a)", "0-1 0-1"),
+            ("(a)(b)", "0-2 0-1 1-2"),
+            ("(a)(b)(c)", "0-3 0-1 1-2 2-3"),
+            ("(a)(b)(c)(d)(x)?", "0-4 0-1 1-2 2-3 3-4 -"),
+        ] {
+            let r = re(cx, proto, p, "");
+            let m: MatchRecord = cx.regexp_exec(r, s, 0).unwrap().unwrap();
+            let got = (0..=m.group_count())
+                .map(|i| m.get(i).map_or("-".into(), |(a, b)| format!("{a}-{b}")))
+                .collect::<Vec<String>>()
+                .join(" ");
+            assert_eq!(got, want, "{p}");
+            assert_eq!(m.clone(), m, "{p}");
+        }
+    });
+    let four = [Some((0, 1)), None, Some((1, 2)), Some((2, 3))];
+    let five = [Some((0, 1)), None, Some((1, 2)), Some((2, 3)), Some((3, 4))];
+    assert!(matches!(Spans::of(&four), Spans::Inline(4, _)));
+    assert!(matches!(Spans::of(&five), Spans::Heap(_)));
+    assert_eq!(&*Spans::of(&four), &four[..]);
+    assert_eq!(&*Spans::of(&five), &five[..]);
+    assert_eq!(&*Spans::default(), &[][..]);
+}
