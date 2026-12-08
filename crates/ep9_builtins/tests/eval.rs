@@ -1011,3 +1011,260 @@ t('anon-eval-code-get', () => { class O { #x = 'O'; m(o) { return eval("var v; c
         ])
     );
 }
+
+// ---- the eval cache (route EVAL-LAZY-CACHE; ep9_vm `eval_cache.rs`) --------------------------
+
+thread_local! {
+    /// The calls of [`COUNTING`]'s eval and `Function()` hooks on this thread.
+    static COMPILES: core::cell::Cell<(u32, u32)> = const { core::cell::Cell::new((0, 0)) };
+}
+
+fn counting_eval(source: &str, ctx: &EvalContext) -> CompileResult {
+    COMPILES.with(|c| c.set((c.get().0 + 1, c.get().1)));
+    hook_eval(source, ctx)
+}
+
+fn counting_function(kind: FunctionCtorKind, params: &str, body: &str) -> CompileResult {
+    COMPILES.with(|c| c.set((c.get().0, c.get().1 + 1)));
+    hook_function(kind, params, body)
+}
+
+/// [`HOOKS`] that count their compiles ([`COMPILES`]).
+static COUNTING: CompilerHooks = CompilerHooks {
+    compile_eval: counting_eval,
+    compile_function: counting_function,
+    compile_script: hook_script,
+};
+
+/// One run of the sloppy script `src` with [`COUNTING`], the human fast paths `on` (so the
+/// eval cache) or off, with or without GC stress: the lines (or "Name: message") and the
+/// compiles (eval, `Function()`).
+fn run_counting(
+    src: &'static str,
+    on: bool,
+    stress: bool,
+) -> (Result<Vec<String>, String>, (u32, u32)) {
+    common::on_big_stack(move || {
+        let unit = ep9_frontend::compile(
+            src,
+            SourceOpts::script(Strictness::Sloppy),
+            CompileOptions::default(),
+        )
+        .expect("the case compiles");
+        let mut iso = Isolate::new(IsolateConfig {
+            heap: HeapConfig {
+                gc_stress: u32::from(stress),
+                verify_after_gc: stress,
+                ..HeapConfig::default()
+            },
+            builtins: Some(&ep9_builtins::TABLE),
+            compiler: Some(&COUNTING),
+            ..IsolateConfig::default()
+        })
+        .expect("an isolate");
+        iso.register_host_function("print", 1, print);
+        iso.register_host_function("evalScript", 1, eval_script);
+        OUT.with(|o| o.borrow_mut().clear());
+        COMPILES.with(|c| c.set((0, 0)));
+        let r = iso.with_cx_checkpoint(|cx| {
+            cx.set_human_fast_paths(on);
+            cx.run_script(unit, "test.js").map(|_| ())
+        });
+        let out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));
+        let compiles = COMPILES.with(|c| c.get());
+        iso.collect_garbage();
+        iso.verify_heap().expect("a valid heap");
+        // The switch is process-wide, keyed by the isolate id: on again (as FASTDIFF does).
+        let _ = iso.with_cx(|cx| {
+            cx.set_human_fast_paths(true);
+            Ok(())
+        });
+        (r.map(|_| out).map_err(|e| e.message), compiles)
+    })
+}
+
+/// Runs `src` with the eval cache (plain and under GC stress) and without it (the human fast
+/// paths off: each eval and `Function()` call compiles, as before the cache): all 3 runs give
+/// `want`; the compiles are `cached` with the cache and `fresh` without.
+fn check_cached(src: &'static str, want: &[&str], cached: (u32, u32), fresh: (u32, u32)) {
+    let on = run_counting(src, true, false);
+    assert_eq!(on, (lines(want), cached), "the cache on: {src}");
+    let stress = run_counting(src, true, true);
+    assert_eq!(
+        stress,
+        (lines(want), cached),
+        "the cache on, GC stress: {src}"
+    );
+    let off = run_counting(src, false, false);
+    assert_eq!(off, (lines(want), fresh), "the cache off: {src}");
+}
+
+/// A direct eval, an indirect eval and `Function()` at one site each, called 3 times: one
+/// compile each, the hits give the results of a compile.
+#[test]
+fn the_eval_cache_compiles_a_repeated_text_once() {
+    check_cached(
+        r#"var e = eval, out = [];
+function f(i) { return eval('i * 2'); }
+for (var i = 0; i < 3; i++) out.push(f(i), e('typeof Math'), Function('a', 'return a + 1')(i));
+print(out.join());"#,
+        &["0,object,1,2,object,2,4,object,3"],
+        (2, 1),
+        (6, 3),
+    );
+}
+
+/// A hit loads a new unit: two evals of one text give two template objects (the spec's two
+/// Parse Nodes), two closures and two `Function()` functions with the same text; one site
+/// inside one eval keeps its template object.
+#[test]
+fn an_eval_cache_hit_makes_new_functions_and_template_objects() {
+    check_cached(
+        r#"function tag(s) { return s; }
+var t = [], c = [], g = [];
+for (var i = 0; i < 2; i++) {
+  t.push(eval('tag`x`'));
+  c.push(eval('(function () { return 7; })'));
+  g.push(Function('a', 'return a'));
+}
+var k = eval('(function () { return tag`z`; })');
+print(t[0] === t[1], c[0] === c[1], c[0]() === c[1](), g[0] === g[1], String(g[0]) === String(g[1]), g[1](3), k() === k());"#,
+        &["false false true false true 3 true"],
+        (3, 1),
+        (5, 2),
+    );
+}
+
+/// A compile failure is never kept: each call compiles and throws a new SyntaxError.
+#[test]
+fn the_eval_cache_keeps_no_early_error() {
+    check_cached(
+        r#"var errs = [];
+for (var i = 0; i < 2; i++) {
+  try { eval('a b'); } catch (x) { errs.push(x); }
+  try { Function('a b'); } catch (x) { errs.push(x); }
+}
+print(errs.length, errs[0] === errs[2], errs[0].name, errs[1].name, errs[1] === errs[3]);"#,
+        &["4 false SyntaxError SyntaxError false"],
+        (2, 2),
+        (2, 2),
+    );
+}
+
+/// The stack text of an error in eval code and in a `Function()` body is the same on a hit:
+/// the position is in the unit's own source.
+#[test]
+fn an_eval_cache_hit_keeps_the_stack_positions() {
+    check_cached(
+        r#"for (var i = 0; i < 2; i++) {
+  try { eval('\n  throw new Error("x")'); } catch (x) { print(x.stack.split('\n')[1]); }
+  try { Function('a', '\n  return a.b.c')(); } catch (x) { print(x.stack.split('\n')[1]); }
+}"#,
+        &[
+            "    at <eval>:2:9",
+            "    at anonymous (<anonymous>:4:3)",
+            "    at <eval>:2:9",
+            "    at anonymous (<anonymous>:4:3)",
+        ],
+        (1, 1),
+        (2, 2),
+    );
+}
+
+/// What direct eval code reads of its caller at run time is read at each call: `arguments`,
+/// `new.target`, `this`, its `var` in the caller's variable environment; the private names
+/// resolve from the class of the call (a class made twice by one function: one key).
+#[test]
+fn an_eval_cache_hit_reads_the_caller_at_each_call() {
+    check_cached(
+        r#"function v() { eval('var w = arguments.length'); return w; }
+function F() { this.t = eval('new.target'); }
+var o = { m() { return eval('this') === o; } };
+var r = [];
+for (var i = 0; i < 2; i++) {
+  var p = {};
+  F.call(p);
+  r.push(v(1, i), v(), new F().t === F, p.t, o.m());
+}
+print(r.join());
+function mk() { return class { #x; constructor(v) { this.#x = v; } g() { return eval('this.#x'); } }; }
+var A = mk(), B = mk(), q = [];
+for (var i = 0; i < 2; i++) {
+  q.push(new A(i).g(), new B(i + 10).g());
+  try { A.prototype.g.call(new B(0)); } catch (x) { q.push(x.constructor.name); }
+}
+print(q.join());"#,
+        &[
+            "2,0,true,,true,2,0,true,,true",
+            "0,10,TypeError,1,11,TypeError",
+        ],
+        (4, 0),
+        (16, 0),
+    );
+}
+
+/// The context of the eval site is in the key: `arguments` in a class field initializer is an
+/// early error there each time, and the field initializer that compiles hits.
+#[test]
+fn the_eval_cache_keeps_the_field_initializer_rules() {
+    check_cached(
+        r#"class K { a = eval('1 + 1'); }
+class K2 { a = eval('arguments'); }
+var r = [];
+for (var i = 0; i < 2; i++) { r.push(new K().a); try { new K2(); } catch (x) { r.push(x.name); } }
+print(r.join());"#,
+        &["2,SyntaxError,2,SyntaxError"],
+        (3, 0),
+        (4, 0),
+    );
+}
+
+/// The key holds the shim text (MC-w32-5): two lone surrogates and U+FFFD, which the hook text
+/// would all show as U+FFFD, are three keys; the same lone surrogate again hits.
+#[test]
+fn the_eval_cache_keys_on_the_shim_text() {
+    check_cached(
+        r#"var r = [];
+for (var c of [0xD800, 0xD801, 0xD800, 0xFFFD, 0xFDD0]) r.push(eval("'" + String.fromCharCode(c) + "'").charCodeAt(0).toString(16));
+print(r.join());"#,
+        &["d800,d801,d800,fffd,fdd0"],
+        (4, 0),
+        (5, 0),
+    );
+}
+
+/// Indirect eval code makes its global `var` and function at each call; another script (a
+/// unit of `evalScript`) with the same text compiles it again (the script is in the key).
+#[test]
+fn an_eval_cache_hit_declares_its_globals_again() {
+    check_cached(
+        r#"var e = eval, T = 'var gv = (typeof gv === "number" ? gv : 0) + 1; function gf() { return gv; }';
+for (var i = 0; i < 3; i++) e(T);
+print(gv, gf(), delete globalThis.gv);
+evalScript("var e2 = eval; e2(T); e2(T);");
+print(gv);"#,
+        &["3 3 true", "2"],
+        (2, 0),
+        (5, 0),
+    );
+}
+
+/// The kind of a `Function()` constructor is in the key: the same parameters and body are a
+/// function for `Function` and a SyntaxError for `GeneratorFunction` (never kept).
+#[test]
+fn the_eval_cache_keys_on_the_function_kind() {
+    check_cached(
+        r#"var GF = Object.getPrototypeOf(function* () {}).constructor;
+var AF = Object.getPrototypeOf(async function () {}).constructor;
+var r = [];
+for (var i = 0; i < 2; i++) {
+  r.push(Function('yield', 'return yield')(3));
+  try { GF('yield', 'return yield'); } catch (x) { r.push(x.name); }
+  r.push(GF('', 'yield 5')().next().value, AF('a', 'await a').length, Object.getPrototypeOf(AF('a', 'await a')) === AF.prototype);
+}
+print(r.join());"#,
+        &["3,SyntaxError,5,1,true,3,SyntaxError,5,1,true"],
+        (0, 5),
+        (0, 10),
+    );
+}

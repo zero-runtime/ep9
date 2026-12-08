@@ -40,8 +40,8 @@ pub enum CompileFailure {
 /// The result of a compiler hook.
 pub type CompileResult = Result<VerifiedUnit, CompileFailure>;
 
-/// Compiler entry points for code made at run time (C2). Every unit a hook returns is
-/// verified; the VM loads it like a script unit.
+/// Compiler entry points for code made at run time (C2), each a function of its inputs: the VM
+/// loads a verified unit like a script unit, or a copy for the same input (its eval cache).
 #[derive(Clone, Copy, Debug)]
 pub struct CompilerHooks {
     /// Eval code (PerformEval, ECMA-262 §19.2.1.1): `source` for the caller that `ctx`

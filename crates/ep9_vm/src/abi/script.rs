@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! source text --source_text--> &str (shim text: lone surrogate = U+FDD0 + 4 hex digits, H05-Q3)
-//!   --compile (hook)--> VerifiedUnit | CompileFailure -> SyntaxError, RangeError,
+//!   --compile (hook; eval cache)--> VerifiedUnit | CompileFailure -> SyntaxError, RangeError,
 //!                                                       "unsupported: <f>", internal error
 //!                       no hook -> EvalError (O2)
 //!   --load_entry--> LoadedUnit (Runtime::units, never freed) + a closure of function 0
@@ -24,7 +24,7 @@
 //! | no hook | `EvalError: code generation from strings is not available (no compiler hook)` (V8 throws an EvalError when code generation from strings is not allowed) |
 //!
 //! Every unit made here stays loaded until the isolate drops (`Runtime::units` only grows):
-//! each eval or `Function()` call costs its unit (P3-EVAL-VM task 8).
+//! each eval or `Function()` call costs its unit (P3-EVAL-VM task 8), a hit of the eval cache too.
 
 use ep9_bytecode::{CodeKind, EvalContext, FunctionCtorKind, VerifiedUnit};
 use ep9_value::{JsResult, Throw};
@@ -32,12 +32,12 @@ use ep9_value::{JsResult, Throw};
 use super::{Args, Cx, JsFunction, JsString, Local};
 use crate::builtins::{self, IntrinsicId};
 use crate::compiler::{CompileFailure, CompileResult, CompilerHooks};
+use crate::eval_cache::{self, Compiled, EvalSite, Form, Key, calling_function};
 use crate::frame::UNDEFINED;
-use crate::kinds;
-use crate::object;
-use crate::runtime::ErrorKind;
+use crate::runtime::{ErrorKind, Root};
 use crate::string::{self, JsStr};
 use crate::unit::{EvalPrivateName, EvalReceiver, FunctionInfo, LoadedUnit};
+use crate::{kinds, object};
 
 /// The message of the EvalError that eval, `Function()` and [`Cx::evaluate_script`] throw on
 /// an isolate without compiler hooks (O2).
@@ -141,20 +141,20 @@ impl<'s> Cx<'s> {
     }
 
     /// PerformEval (§19.2.1.1) of direct eval code with the caller's `ctx`: compiles `source`
-    /// and returns a closure of the unit's function 0 over `context`, the caller's current
-    /// context (`interp/slow/eval.rs` calls it). The unit keeps the receiver flags of `ctx`
-    /// for the direct evals inside it, and `private`, where the caller's private names are
-    /// (CX2-E9-1). GC point.
+    /// (through the eval cache, keyed with the call `site`) and returns a closure of the unit's
+    /// function 0 over `site.context`, the caller's current context (`interp/slow/eval.rs`).
+    /// The unit keeps the receiver flags of `ctx` for the direct evals inside it, and
+    /// `private`, where the caller's private names are (CX2-E9-1). GC point.
     pub(crate) fn direct_eval(
         &mut self,
         source: Local<'s, JsString>,
         ctx: &EvalContext,
-        context: u64,
+        site: EvalSite,
         private: Box<[EvalPrivateName]>,
     ) -> JsResult<Local<'s, JsFunction>> {
         let text = self.source_text(source)?;
-        let unit = self.compile_with(Some((&[], &text, true)), |h| (h.compile_eval)(&text, ctx))?;
-        Ok(self.load_entry(unit, EVAL_FILE, context, EvalReceiver::of(ctx), private))
+        let c = self.compile_eval_cached(&text, ctx, Some(&site))?;
+        Ok(self.load_kept(c, EVAL_FILE, site.context, EvalReceiver::of(ctx), private))
     }
 
     /// PerformEval (§19.2.1.1) of indirect eval code: `x` is the argument of `%eval%`. A value
@@ -168,9 +168,9 @@ impl<'s> Cx<'s> {
         };
         let text = self.source_text(s)?;
         let ctx = EvalContext::default();
-        let unit =
-            self.compile_with(Some((&[], &text, false)), |h| (h.compile_eval)(&text, &ctx))?;
-        let f = self.load_entry(
+        // Through the eval cache (`eval_cache.rs`): no call site, the default context.
+        let unit = self.compile_eval_cached(&text, &ctx, None)?;
+        let f = self.load_kept(
             unit,
             EVAL_FILE,
             UNDEFINED,
@@ -215,9 +215,9 @@ impl<'s> Cx<'s> {
         }
         let body = strings.pop().unwrap_or_default();
         let params = strings.join(",");
-        let unit = self.compile_with(Some((&strings, &body, false)), |h| {
-            (h.compile_function)(kind, &params, &body)
-        })?;
+        // Through the eval cache (`eval_cache.rs`): a hit loads a copy of the unit of the same
+        // kind, parameters and body, made in this realm from the same script.
+        let unit = self.compile_function_cached(kind, &strings, &params, &body)?;
         let fallback = match kind {
             FunctionCtorKind::Generator => IntrinsicId::GeneratorFunctionPrototype,
             // §20.2.1.1.1 step 6: fallbackProto of kind async generator is
@@ -228,7 +228,7 @@ impl<'s> Cx<'s> {
             FunctionCtorKind::Normal => IntrinsicId::FunctionPrototype,
         };
         let proto = self.get_prototype_from_constructor(new_target, fallback)?;
-        let entry = self.load_entry(
+        let entry = self.load_kept(
             unit,
             FUNCTION_FILE,
             UNDEFINED,
@@ -254,6 +254,109 @@ impl<'s> Cx<'s> {
         let v = builtins::intrinsic(self.rt(), IntrinsicId::Eval);
         debug_assert!(v == UNDEFINED || kinds::is_object(v));
         v
+    }
+
+    /// The unit of eval code `text` compiled with `ctx`, through the eval cache
+    /// ([`Cx::compile_cached`]): `site` is the call site of a direct eval, `None` for an
+    /// indirect eval. GC point.
+    pub(crate) fn compile_eval_cached(
+        &mut self,
+        text: &str,
+        ctx: &EvalContext,
+        site: Option<&EvalSite>,
+    ) -> JsResult<Compiled> {
+        let form = match site {
+            Some(s) => Form::Direct {
+                ctx,
+                function: calling_function(s.function),
+                position: s.position,
+            },
+            None => Form::Indirect,
+        };
+        let strings: (&[String], &str, bool) = (&[], text, site.is_some());
+        self.compile_cached(strings, form, text, |h| (h.compile_eval)(text, ctx))
+    }
+
+    /// The unit of a `Function()` body of `kind` (CreateDynamicFunction), through the eval
+    /// cache ([`Cx::compile_cached`]): `strings` are the parameter shim texts, `params` them
+    /// joined by `,`. GC point.
+    pub(crate) fn compile_function_cached(
+        &mut self,
+        kind: FunctionCtorKind,
+        strings: &[String],
+        params: &str,
+        body: &str,
+    ) -> JsResult<Compiled> {
+        let form = Form::Function { kind, params };
+        self.compile_cached((strings, body, false), form, body, |h| {
+            (h.compile_function)(kind, params, body)
+        })
+    }
+
+    /// [`Cx::compile_with`] (the one compile point: HostEnsureCanCompileStrings, then the
+    /// hooks) with the eval cache (`eval_cache.rs`) in front of the compiler hook:
+    ///
+    /// ```text
+    /// HostEnsureCanCompileStrings(strings)    every call (MC-w26-7: a hit too); may throw
+    /// no compiler hooks                       EvalError (O2)
+    /// human fast paths off                    compile, keep nothing (the steps of the base)
+    /// a hit                                   a copy of the kept unit; no hook call
+    /// a miss                                  compile (a failure throws, never kept); the
+    ///                                         result carries the key for [`Cx::load_kept`]
+    /// ```
+    ///
+    /// The key: `form` and `text`, the current realm (read after the host hook), the script
+    /// (the calling function's unit for a direct eval, else the nearest bytecode frame's
+    /// unit) and the address of the hook. GC point (the host hook).
+    fn compile_cached(
+        &mut self,
+        strings: (&[String], &str, bool),
+        form: Form<'_>,
+        text: &str,
+        compile: impl FnOnce(&CompilerHooks) -> CompileResult,
+    ) -> JsResult<Compiled> {
+        let rt = self.rt();
+        let mut keep = None;
+        let unit = self.compile_with(Some(strings), |hooks| {
+            if !crate::call::human_fast_paths(rt) {
+                return compile(hooks);
+            }
+            let (hook, script) = match form {
+                Form::Direct { function, .. } => (hooks.compile_eval as usize, function.0),
+                Form::Indirect => (hooks.compile_eval as usize, eval_cache::nearest_script(rt)),
+                Form::Function { .. } => (
+                    hooks.compile_function as usize,
+                    eval_cache::nearest_script(rt),
+                ),
+            };
+            let key = Key::new(form, text, rt.root(Root::Realm), script, hook);
+            if let Some(unit) = eval_cache::get(rt, &key) {
+                return Ok(unit);
+            }
+            let unit = compile(hooks)?;
+            keep = Some(key.to_kept());
+            Ok(unit)
+        })?;
+        Ok(Compiled { unit, keep })
+    }
+
+    /// [`Cx::load_entry`] of a [`Compiled`]; after a miss, the eval cache keeps the key with
+    /// the new unit's index. GC point (the load).
+    pub(crate) fn load_kept(
+        &mut self,
+        compiled: Compiled,
+        file: &str,
+        context: u64,
+        receiver: EvalReceiver,
+        private: Box<[EvalPrivateName]>,
+    ) -> Local<'s, JsFunction> {
+        let f = self.load_entry(compiled.unit, file, context, receiver, private);
+        if let Some(key) = compiled.keep
+            && let Some(u) = object::function_info(f.bits()).loaded_unit()
+        {
+            eval_cache::keep(self.rt(), key, u.index);
+        }
+        f
     }
 }
 
