@@ -336,3 +336,53 @@ fn host_queue_microtask<'s>(
     cx.enqueue_job(f, Local::undefined())?;
     Ok(Local::undefined())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use crate::{ClockKind, Entry, EntryKind, Runtime, RuntimeOptions, Stdio};
+
+    /// node's block "Test listeners are held weakly" (test-eventtarget.js; not in the e2e port
+    /// `web/test-eventtarget.js`): a listener added with `kWeakHandler` and a retainer that
+    /// nothing else holds is freed by `gc()` in a later turn, so the dispatch after it does not
+    /// call it. The run ends with status 0 in every build. The count is checked in release
+    /// builds only: a debug ep9rt can keep the listener across `gc()` (the heap also scans the
+    /// native stack, and the debug frame of the interpreter loop is large, so old words in it
+    /// can still point at the listener; as in the realm test of `node::vm`). A WeakRef target
+    /// may stay alive (ECMAScript allows it).
+    #[test]
+    fn a_weak_listener_is_not_called_after_gc() {
+        let code = "const K = globalThis[Symbol.for('ep9.rt')];\n\
+            void EventTarget;\n\
+            const { kWeakHandler } = K.mods['ep9:event_target'];\n\
+            const et = new EventTarget();\n\
+            let called = 0;\n\
+            et.addEventListener('foo', () => { called++; }, { [kWeakHandler]: {} });\n\
+            setImmediate(() => { gc(); et.dispatchEvent(new Event('foo')); print('called', called); });\n";
+        let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let opts = RuntimeOptions {
+            entry: Entry::Eval {
+                code: code.to_string(),
+                kind: EntryKind::Auto,
+            },
+            stdio: Stdio::Capture(Arc::clone(&buf)),
+            clock: ClockKind::Test,
+            ..RuntimeOptions::default()
+        };
+        let status = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || Some(Runtime::new(opts).ok()?.run_main()))
+            .ok()
+            .and_then(|t| t.join().ok())
+            .flatten();
+        let out = String::from_utf8_lossy(&buf.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_owned();
+        assert_eq!(status, Some(0), "{out}");
+        if cfg!(debug_assertions) {
+            assert!(matches!(out.as_str(), "called 0\n" | "called 1\n"), "{out}");
+        } else {
+            assert_eq!(out, "called 0\n");
+        }
+    }
+}
