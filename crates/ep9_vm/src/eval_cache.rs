@@ -56,6 +56,7 @@
 //! cache's weak source (run after the mark of every collection) drops the entries whose realm
 //! died, so the cache keeps no realm alive and never meets a realm that a later one reuses the
 //! address of. The cache is not borrowed across a GC point (`get` and `keep` do no heap work).
+//! The realm bits are compared for equality only: no hash and no order reads them (H12-Q2).
 //!
 //! Where it lives. One cache per isolate, made at its first kept entry: the heap's weak source
 //! owns it (so it goes when the heap drops), and a per-thread table names it by `Runtime::id`
@@ -314,57 +315,82 @@ impl Kept {
     }
 }
 
-/// FNV-1a over the parts of a key that are cheap to read: the form, the realm, the script, the
-/// hook, the text length and at most 3 windows of [`WINDOW`] bytes of the text (start, middle,
-/// end; all of a shorter text), and the same of the parameters. Two keys with another
-/// fingerprint differ; two with the same are compared in full ([`Kept::is`]), so a collision
-/// costs a compare, never a wrong unit.
+/// The keyed process hash ([`crate::string::sip13_bytes`]: SipHash-1-3 with the per-process
+/// key; R20 section 7, the text is JS input) of [`FingerInput`]: the parts of a key that are
+/// cheap to read. The realm is not an input: it is a cell address, which H12-Q2 keeps out of a
+/// hash; [`Kept::is`] compares it for equality only. Two keys with another fingerprint differ;
+/// two with the same are compared in full ([`Kept::is`]), so a collision costs a compare, never
+/// a wrong unit. Texts of one length whose windows agree have one fingerprint under any key (a
+/// program can make them), so a lookup compares at most the kept texts: at most [`MAX_BYTES`]
+/// bytes.
 fn fingerprint(k: &Key<'_>) -> u64 {
-    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0100_0000_01b3;
-    fn eat(h: &mut u64, bytes: &[u8]) {
-        for &b in bytes {
-            *h = (*h ^ u64::from(b)).wrapping_mul(PRIME);
+    crate::string::sip13_bytes(FingerInput::of(k).bytes())
+}
+
+/// The most bytes of a [`FingerInput`]: 2 texts (the parameters and the body) of at most
+/// 8 + 3 x [`WINDOW`] bytes each, and 32 for the other parts.
+const FINGER_BYTES: usize = 2 * (8 + 3 * WINDOW) + 32;
+
+/// The input of [`fingerprint`]: the form (for a direct eval: a tag, strict, in a function, the
+/// calling function, the position; indirect: a tag; `Function()`: a tag, the kind and the
+/// parameters), the script, the hook, then the text. A text is its length and at most 3
+/// windows of [`WINDOW`] bytes (start, middle, end; all of a shorter text). On the stack.
+struct FingerInput {
+    buf: [u8; FINGER_BYTES],
+    len: usize,
+}
+
+impl FingerInput {
+    /// The input of the key `k` (no realm).
+    fn of(k: &Key<'_>) -> FingerInput {
+        let mut f = FingerInput {
+            buf: [0; FINGER_BYTES],
+            len: 0,
+        };
+        match k.form {
+            Form::Direct {
+                ctx,
+                function,
+                position,
+            } => {
+                f.eat(&[0, u8::from(ctx.strict), u8::from(ctx.in_function)]);
+                f.eat(&function.0.to_le_bytes());
+                f.eat(&function.1.to_le_bytes());
+                f.eat(&position.to_le_bytes());
+            }
+            Form::Indirect => f.eat(&[1]),
+            Form::Function { kind, params } => {
+                f.eat(&[2, kind as u8]);
+                f.text(params);
+            }
         }
+        f.eat(&k.script.to_le_bytes());
+        f.eat(&(k.hook as u64).to_le_bytes());
+        f.text(k.text);
+        f
     }
-    fn text(h: &mut u64, t: &str) {
+
+    fn eat(&mut self, bytes: &[u8]) {
+        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+    }
+
+    fn text(&mut self, t: &str) {
         let b = t.as_bytes();
-        eat(h, &(b.len() as u64).to_le_bytes());
+        self.eat(&(b.len() as u64).to_le_bytes());
         if b.len() <= 3 * WINDOW {
-            eat(h, b);
+            self.eat(b);
         } else {
             let mid = b.len() / 2 - WINDOW / 2;
-            eat(h, &b[..WINDOW]);
-            eat(h, &b[mid..mid + WINDOW]);
-            eat(h, &b[b.len() - WINDOW..]);
+            self.eat(&b[..WINDOW]);
+            self.eat(&b[mid..mid + WINDOW]);
+            self.eat(&b[b.len() - WINDOW..]);
         }
     }
-    let mut h = OFFSET;
-    match k.form {
-        Form::Direct {
-            ctx,
-            function,
-            position,
-        } => {
-            eat(
-                &mut h,
-                &[0, u8::from(ctx.strict), u8::from(ctx.in_function)],
-            );
-            eat(&mut h, &function.0.to_le_bytes());
-            eat(&mut h, &function.1.to_le_bytes());
-            eat(&mut h, &position.to_le_bytes());
-        }
-        Form::Indirect => eat(&mut h, &[1]),
-        Form::Function { kind, params } => {
-            eat(&mut h, &[2, kind as u8]);
-            text(&mut h, params);
-        }
+
+    fn bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
     }
-    eat(&mut h, &k.realm.to_le_bytes());
-    eat(&mut h, &k.script.to_le_bytes());
-    eat(&mut h, &(k.hook as u64).to_le_bytes());
-    text(&mut h, k.text);
-    h
 }
 
 /// The window size of [`fingerprint`].
@@ -617,6 +643,54 @@ mod tests {
         c.keep(ka.to_kept(), 1);
         assert_eq!(c.find(&kb), None);
         assert_eq!(c.find(&ka), Some(1));
+    }
+
+    /// H12-Q2 (a) and R20 section 7: the fingerprint is the keyed process hash of its input,
+    /// and the realm (a cell address) is not in that input; it is compared for equality only.
+    /// For each form, with a short text and a text past the windows. The asserts hold for any
+    /// process key, so the test does not set `EP9_HASH_SEED`.
+    #[test]
+    fn the_fingerprint_is_keyed_and_reads_no_realm() {
+        use crate::string::testing;
+        let ctx = EvalContext {
+            direct: true,
+            ..EvalContext::default()
+        };
+        let long = "y".repeat(1000);
+        let forms = [
+            Form::Direct {
+                ctx: &ctx,
+                function: (3, 1),
+                position: 40,
+            },
+            Form::Indirect,
+            Form::Function {
+                kind: FunctionCtorKind::Normal,
+                params: "a,b",
+            },
+        ];
+        let keys = testing::keys();
+        let other = (keys.0 ^ 1, keys.1);
+        for form in forms {
+            for text in ["x + 1", long.as_str()] {
+                let a = Key::new(form, text, 0x100, 3, 0x1000);
+                let b = Key::new(form, text, 0x200, 3, 0x1000);
+                let input = FingerInput::of(&a);
+                assert_eq!(input.bytes(), FingerInput::of(&b).bytes(), "no realm");
+                assert!(!input.bytes().is_empty() && input.len <= FINGER_BYTES);
+                assert_eq!(a.finger, b.finger);
+                assert_eq!(
+                    a.finger,
+                    testing::sip13_latin1(keys, input.bytes()),
+                    "keyed"
+                );
+                assert_ne!(a.finger, testing::sip13_latin1(other, input.bytes()));
+                let mut c = EvalCache::default();
+                c.keep(a.to_kept(), 3);
+                assert_eq!(c.find(&b), None, "another realm: a miss");
+                assert_eq!(c.find(&a), Some(3));
+            }
+        }
     }
 
     #[test]
