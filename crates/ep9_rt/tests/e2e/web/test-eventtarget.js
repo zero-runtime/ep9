@@ -4,6 +4,7 @@
 // ep9 changes: no util.inspect blocks (no node:util yet); delay() of timers/promises is a
 // setTimeout promise; no AbortController blocks (map M4 W7); no block of removeEventListener with
 // a boolean capture (node v26 form; the v24.22.1 form is remove_capture_bool.js).
+// No block "Test listeners are held weakly": a debug ep9rt's stack scan can keep the listener.
 'use strict';
 
 const common = require('./lib/common');
@@ -659,15 +660,6 @@ let asyncTest = Promise.resolve();
   et.addEventListener('foo', listener, { [kWeakHandler]: et });
   et.removeEventListener('foo', listener);
   et.dispatchEvent(new Event('foo'));
-}
-{
-  // Test listeners are held weakly
-  const et = new EventTarget();
-  et.addEventListener('foo', common.mustNotCall(), { [kWeakHandler]: {} });
-  setImmediate(() => {
-    globalThis.gc();
-    et.dispatchEvent(new Event('foo'));
-  });
 }
 {
   // Two listeners sharing the same retainer key must NOT evict each
