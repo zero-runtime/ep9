@@ -329,24 +329,26 @@ impl Kept {
 
 /// The keyed process hash ([`crate::string::sip13_bytes`]: SipHash-1-3 with the per-process
 /// key; R20 section 7, the text is JS input) of [`FingerInput`]: the parts of a key that are
-/// cheap to read. The realm is not an input: it is a cell address, which H12-Q2 keeps out of a
-/// hash; [`Kept::is`] compares it for equality only. Two keys with another fingerprint differ;
-/// two with the same are compared in full ([`Kept::is`]), so a collision costs a compare, never
-/// a wrong unit. Texts of one length whose windows agree have one fingerprint under any key (a
-/// program can make them), so a lookup compares at most the kept texts: at most [`MAX_BYTES`]
-/// bytes.
+/// cheap to read, and the keyed hash of each whole text. The realm is not an input: it is a
+/// cell address, which H12-Q2 keeps out of a hash; [`Kept::is`] compares it for equality only.
+/// Two keys with another fingerprint differ; two with the same are compared in full
+/// ([`Kept::is`]), so a collision costs a compare, never a wrong unit. Texts that differ
+/// anywhere have other fingerprints unless the keyed hash collides, which a program that does
+/// not know the process key cannot aim at; so a lookup compares the kept texts of its own key
+/// only. The hash reads the whole text once per lookup (about 0.3 ms per MB in release on the
+/// Mac, M).
 fn fingerprint(k: &Key<'_>) -> u64 {
     crate::string::sip13_bytes(FingerInput::of(k).bytes())
 }
 
-/// The most bytes of a [`FingerInput`]: 2 texts (the parameters and the body) of at most
-/// 8 + 3 x [`WINDOW`] bytes each, and 32 for the other parts.
-const FINGER_BYTES: usize = 2 * (8 + 3 * WINDOW) + 32;
+/// The most bytes of a [`FingerInput`]: 2 texts (the parameters and the body) of 8 + 8 bytes
+/// each (the length and the hash), and 32 for the other parts.
+const FINGER_BYTES: usize = 2 * (8 + 8) + 32;
 
 /// The input of [`fingerprint`]: the form (for a direct eval: a tag, strict, in a function, the
 /// calling function, the position; indirect: a tag; `Function()`: a tag, the kind and the
-/// parameters), the script, the hook, then the text. A text is its length and at most 3
-/// windows of [`WINDOW`] bytes (start, middle, end; all of a shorter text). On the stack.
+/// parameters), the script, the hook, then the text. A text is its length and the keyed
+/// process hash of all its bytes. On the stack.
 struct FingerInput {
     buf: [u8; FINGER_BYTES],
     len: usize,
@@ -390,23 +392,13 @@ impl FingerInput {
     fn text(&mut self, t: &str) {
         let b = t.as_bytes();
         self.eat(&(b.len() as u64).to_le_bytes());
-        if b.len() <= 3 * WINDOW {
-            self.eat(b);
-        } else {
-            let mid = b.len() / 2 - WINDOW / 2;
-            self.eat(&b[..WINDOW]);
-            self.eat(&b[mid..mid + WINDOW]);
-            self.eat(&b[b.len() - WINDOW..]);
-        }
+        self.eat(&crate::string::sip13_bytes(b).to_le_bytes());
     }
 
     fn bytes(&self) -> &[u8] {
         &self.buf[..self.len]
     }
 }
-
-/// The window size of [`fingerprint`].
-const WINDOW: usize = 64;
 
 /// One kept compile.
 #[derive(Debug)]
@@ -665,16 +657,18 @@ mod tests {
         }
     }
 
+    /// Codex r1 item 3: texts of one length that agree in the first, middle and last 64 bytes
+    /// (the windows of the first fingerprint) and differ outside them have other fingerprints,
+    /// so a lookup does not compare the kept texts that a program made so; they do not hit.
     #[test]
     fn texts_that_differ_only_outside_the_windows_do_not_hit() {
-        // Same length, same first, middle and last 64 bytes: same fingerprint, other text.
         let mut a = vec![b'a'; 1000];
         let mut b = a.clone();
         a[100] = b'x';
         b[100] = b'y';
         let (a, b) = (String::from_utf8(a).unwrap(), String::from_utf8(b).unwrap());
         let (ka, kb) = (key(&a, 1), key(&b, 1));
-        assert_eq!(ka.finger, kb.finger);
+        assert_ne!(ka.finger, kb.finger);
         let mut c = EvalCache::default();
         c.keep(&ka, 1);
         assert_eq!(c.find(&kb), None);
@@ -683,8 +677,9 @@ mod tests {
 
     /// H12-Q2 (a) and R20 section 7: the fingerprint is the keyed process hash of its input,
     /// and the realm (a cell address) is not in that input; it is compared for equality only.
-    /// For each form, with a short text and a text past the windows. The asserts hold for any
-    /// process key, so the test does not set `EP9_HASH_SEED`.
+    /// A text goes in as its length and the keyed hash of all its bytes. For each form, with a
+    /// short text and a long one. The asserts hold for any process key, so the test does not
+    /// set `EP9_HASH_SEED`.
     #[test]
     fn the_fingerprint_is_keyed_and_reads_no_realm() {
         use crate::string::testing;
@@ -714,6 +709,9 @@ mod tests {
                 let input = FingerInput::of(&a);
                 assert_eq!(input.bytes(), FingerInput::of(&b).bytes(), "no realm");
                 assert!(!input.bytes().is_empty() && input.len <= FINGER_BYTES);
+                let whole = testing::sip13_latin1(keys, text.as_bytes());
+                let tail = [(text.len() as u64).to_le_bytes(), whole.to_le_bytes()].concat();
+                assert!(input.bytes().ends_with(&tail), "the whole text, keyed");
                 assert_eq!(a.finger, b.finger);
                 assert_eq!(
                     a.finger,
