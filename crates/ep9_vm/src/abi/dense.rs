@@ -117,13 +117,14 @@ impl<'s> Cx<'s> {
         let first = Self::local(store.at(0).expect("no hole"));
         // Steps 5-6: Set(O, k - 1, Get(O, k), true) for each k in 1..len: each index holds an
         // element, so no Delete of step 6.e runs. In budget-sized chunks (module docs).
-        let mut k = 1;
+        let (mut k, mut polled) = (1, false);
         loop {
             let n = self.free_units().min(u64::from(len - k)) as u32;
-            let end = store.shift_down(self.rt(), k, k + n);
+            let end = store.shift_down(self.rt(), k, k + n, polled);
             self.cx.budget -= i64::from(end - k);
             if end < k + n {
-                // A hole (only a change at a poll makes one: the scan above found none).
+                // A hole, or a shorter store: only a change at a poll makes one (the scan
+                // above found none).
                 return Ok(Some(DenseShift::Stop {
                     len: u64::from(len),
                     first,
@@ -135,6 +136,7 @@ impl<'s> Cx<'s> {
                 break;
             }
             self.poll_before_unit()?;
+            polled = true;
             match shift_store(self.rt(), a) {
                 Some(s) => store = s,
                 None => {
@@ -274,6 +276,8 @@ impl<'s> Cx<'s> {
     /// isolate must stop. The poll sets a new budget, and the index's unit came out of the old
     /// one; the next chunk (or the builtin's spec step at a stop) takes that unit again, so the
     /// new budget gets it back: the count stays one unit per index.
+    #[cold]
+    #[inline(never)]
     fn poll_before_unit(&mut self) -> JsResult<()> {
         self.cx.budget -= 1;
         debug_assert!(self.cx.budget <= 0);
@@ -359,9 +363,20 @@ impl Store {
         if i >= self.end {
             return None;
         }
+        if self.doubles {
+            self.at_form::<true>(i)
+        } else {
+            self.at_form::<false>(i)
+        }
+    }
+
+    /// [`Store::at`] for an index below `end` of a store of the form `DOUBLES`.
+    #[inline(always)]
+    fn at_form<const DOUBLES: bool>(&self, i: u32) -> Option<u64> {
+        debug_assert!(i < self.end && DOUBLES == self.doubles);
         const _: () = assert!(elems::DATA == delems::DATA);
         let off = elems::DATA + 8 * i as usize;
-        if self.doubles {
+        if DOUBLES {
             let bits = object::raw_get(self.cell, off);
             (bits != delems::HOLE).then(|| object::double_value(bits))
         } else {
@@ -370,69 +385,100 @@ impl Store {
         }
     }
 
-    /// [`Store::at`] for an index of the spec's range (up to 2^53 - 1).
-    #[inline(always)]
-    fn at_u64(&self, k: u64) -> Option<u64> {
-        if k >= u64::from(self.end) {
-            return None;
-        }
-        self.at(k as u32)
-    }
-
     /// The first index of `from..to`, ascending, whose element matches `want`
     /// ([`DenseFind::Found`]) or that holds no element ([`DenseFind::Stop`]); `None` if each
     /// one holds an element that does not match.
     #[inline(always)]
     fn find_up(&self, want: Want, from: u64, to: u64) -> Option<DenseFind> {
-        for k in from..to {
-            match self.at_u64(k) {
-                None => return Some(DenseFind::Stop(k)),
-                Some(v) if want.matches(v) => return Some(DenseFind::Found(k)),
-                Some(_) => {}
-            }
-        }
-        None
+        self.find(want, from..to)
     }
 
     /// [`Store::find_up`] over `lo..hi`, descending (from `hi - 1` down to `lo`).
     #[inline(always)]
     fn find_down(&self, want: Want, lo: u64, hi: u64) -> Option<DenseFind> {
-        for k in (lo..hi).rev() {
-            match self.at_u64(k) {
+        self.find(want, (lo..hi).rev())
+    }
+
+    /// The loop of [`Store::find_up`] and [`Store::find_down`] over the indices `ks`: one loop
+    /// per form of `want` and of the store, so neither is tested per element.
+    #[inline(always)]
+    fn find(&self, want: Want, ks: impl Iterator<Item = u64>) -> Option<DenseFind> {
+        match want {
+            Want::Bits(b) => self.find_by(ks, |v| v == b),
+            // IsStrictlyEqual and SameValueZero of numbers: +0 equals -0; NaN equals nothing.
+            Want::Number { x, nan: false } => self.find_by(ks, |v| conv::as_number(v) == Some(x)),
+            // SameValueZero(NaN, y): y is NaN.
+            Want::Number { nan: true, .. } => {
+                self.find_by(ks, |v| conv::as_number(v).is_some_and(f64::is_nan))
+            }
+            Want::Other(s) => self.find_by(ks, |v| conv::strict_equals(s, v)),
+        }
+    }
+
+    /// [`Store::find`] with the compare `matches`.
+    #[inline(always)]
+    fn find_by(
+        &self,
+        ks: impl Iterator<Item = u64>,
+        matches: impl Fn(u64) -> bool,
+    ) -> Option<DenseFind> {
+        if self.doubles {
+            self.find_in::<true>(ks, matches)
+        } else {
+            self.find_in::<false>(ks, matches)
+        }
+    }
+
+    /// [`Store::find_by`] on a store of the form `DOUBLES`.
+    #[inline(always)]
+    fn find_in<const DOUBLES: bool>(
+        &self,
+        ks: impl Iterator<Item = u64>,
+        matches: impl Fn(u64) -> bool,
+    ) -> Option<DenseFind> {
+        for k in ks {
+            let e = if k < u64::from(self.end) {
+                self.at_form::<DOUBLES>(k as u32)
+            } else {
+                None
+            };
+            match e {
                 None => return Some(DenseFind::Stop(k)),
-                Some(v) if want.matches(v) => return Some(DenseFind::Found(k)),
+                Some(v) if matches(v) => return Some(DenseFind::Found(k)),
                 Some(_) => {}
             }
         }
         None
     }
 
-    /// Step 6 of `shift` for each k of `from..to` (`from` at least 1) whose index holds an
-    /// element: Set(O, k - 1, Get(O, k)) moves element k down one index (a Value through the
-    /// store barrier, a DOUBLE word as it is). Gives the first index of `from..to` that holds
-    /// no element (a hole, or at or past `end`), with the indices below it moved, else `to`.
-    /// The hole scan of [`Cx::dense_shift`] found none, so only a change at a poll stops it.
-    fn shift_down(&self, rt: &Runtime, from: u32, to: u32) -> u32 {
-        let at = |i: u32| elems::DATA + 8 * i as usize;
-        let stop = to.min(self.end.max(from));
+    /// Step 6 of `shift` for each k of `from..to` (`from` at least 1): Set(O, k - 1, Get(O, k))
+    /// moves element k down one index (a Value through the store barrier, a DOUBLE word as it
+    /// is). With `check`, it first finds the first index of `from..to` that holds no element (a
+    /// hole, or at or past `end`) and moves only the indices below it; it gives that index,
+    /// else `to`. The hole scan of [`Cx::dense_shift`] found no hole, so only after a poll is
+    /// the check needed (a change at the poll can make one).
+    fn shift_down(&self, rt: &Runtime, from: u32, to: u32, check: bool) -> u32 {
+        let to = if check {
+            (from..to).find(|&i| self.at(i).is_none()).unwrap_or(to)
+        } else {
+            to
+        };
+        debug_assert!(1 <= from && to <= self.end);
+        // The loops run over the index j = k - 1 that each move writes (no wrap: the
+        // compiler then sees one forward copy).
+        let at = |j: usize| elems::DATA + 8 * j;
+        let (lo, hi) = (from as usize - 1, (to as usize).max(from as usize) - 1);
         if self.doubles {
-            for k in from..stop {
-                let w = object::raw_get(self.cell, at(k));
-                if w == delems::HOLE {
-                    return k;
-                }
-                object::raw_set(self.cell, at(k - 1), w);
+            for j in lo..hi {
+                object::raw_set(self.cell, at(j), object::raw_get(self.cell, at(j + 1)));
             }
         } else {
-            for k in from..stop {
-                let v = object::rd(self.cell, at(k));
-                if v == HOLE {
-                    return k;
-                }
-                object::wr(&rt.heap, self.cell, at(k - 1), v);
+            for j in lo..hi {
+                let v = object::rd(self.cell, at(j + 1));
+                object::wr(&rt.heap, self.cell, at(j), v);
             }
         }
-        stop
+        to
     }
 }
 
@@ -463,18 +509,6 @@ impl Want {
             Want::Other(search)
         } else {
             Want::Bits(search)
-        }
-    }
-
-    /// True if the element `v` (a Value, not the hole) matches.
-    #[inline(always)]
-    fn matches(self, v: u64) -> bool {
-        match self {
-            Want::Bits(b) => v == b,
-            Want::Number { x, nan } => {
-                conv::as_number(v).is_some_and(|y| y == x || (nan && y.is_nan()))
-            }
-            Want::Other(s) => conv::strict_equals(s, v),
         }
     }
 }

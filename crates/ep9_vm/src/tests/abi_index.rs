@@ -1158,8 +1158,8 @@ fn dense_paths_poll_for_callbacks_and_termination() {
 /// take it (`DenseFind::Stop`, `DenseShift::Stop`) at the index of the poll, whose unit it
 /// leaves to the builtin's spec step: the budget is the reset one plus 1. A poll runs no JS
 /// today; here a callback turns the human fast paths off at the poll, which fails the same
-/// check (it stands in for a change that an inspector session's JS could make at a poll,
-/// H23). From budget 5 the poll comes before the 5th index of the loop.
+/// check, or cuts `length` (each stands in for a change that an inspector session's JS could
+/// make at a poll, H23). From budget 5 the poll comes before the 5th index of the loop.
 #[test]
 fn dense_paths_read_the_array_again_after_a_poll() {
     use crate::DenseFind::Stop;
@@ -1221,4 +1221,28 @@ fn dense_paths_read_the_array_again_after_a_poll() {
     }
     assert_eq!(cx.inner().budget, reset);
     assert_eq!(store_text(&mut cx, a), shift_stopped_at_5());
+    // A change that keeps the Array one the move takes: a callback cuts `length` to 8 at the
+    // poll before the move of k = 5. The move goes on, finds that index 8 holds no element,
+    // and stops there (k = 5..=7 moved, 3 units after the reset one plus 1).
+    struct Cut(*const Runtime, u64);
+    // SAFETY: as `RtPtr`.
+    unsafe impl Send for Cut {}
+    impl Cut {
+        fn run(&self) {
+            // SAFETY: as `RtPtr`. The cut of an extensible dense Array allocates nothing.
+            assert!(object::array_set_length(unsafe { &*self.0 }, self.1, 8));
+        }
+    }
+    let b = number_array(rt, 20, 20);
+    let cut = Cut(rt, b.bits());
+    h.request(Box::new(move || cut.run()));
+    cx.inner().budget = 5;
+    match cx.dense_shift(b) {
+        Ok(Some(DenseShift::Stop { len, first, k })) => {
+            assert_eq!((len, first.as_int32(), k), (20, Some(0), 8));
+        }
+        other => panic!("a stop at 8: {other:?}"),
+    }
+    assert_eq!(cx.inner().budget, reset - 3);
+    assert_eq!(store_text(&mut cx, b), "1,2,3,4,5,6,7,7 len 8 kind 0");
 }
