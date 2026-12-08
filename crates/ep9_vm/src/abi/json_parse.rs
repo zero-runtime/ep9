@@ -2,8 +2,8 @@
 //! (H20 part 2; route JSON-PARSE-FAST).
 //!
 //! ```text
-//! Cx::json_parse_text  the text of a fast parse: a SEQ string (a SLICED one is copied); None
-//!                      with the human fast paths off (FASTDIFF row `json-parse`)
+//! Cx::json_parse_text  the text of a fast parse: a SEQ string; None for a SLICED one (no copy)
+//!                      and with the human fast paths off (FASTDIFF row `json-parse`)
 //! Cx::json_units       the code units of a flat string in place: a view that borrows the Cx
 //!                      (H20 R3), so the parser takes it again after each `&mut Cx` call
 //! Cx::json_key         the atom of the units from..to of a flat string: no string is made when
@@ -26,9 +26,9 @@ use crate::{atoms, call, key, kinds, props, shape};
 
 impl<'s> Cx<'s> {
     /// The text that a JSON.parse fast parse reads: the flat form of `s` when it is a SEQ
-    /// string (a CONS, its flat SEQ form; a THIN string, its SEQ atom), else (a SLICED string)
-    /// a new SEQ copy of its units. `None` when the human fast paths are off
-    /// (`Cx::set_human_fast_paths`): the caller runs the spec steps. GC point.
+    /// string (a CONS, its flat SEQ form; a THIN string, its SEQ atom). `None` for a SLICED
+    /// string, and when the human fast paths are off (`Cx::set_human_fast_paths`): the caller
+    /// runs the spec steps. GC point.
     ///
     /// A human fast path (FASTDIFF row `json-parse`): the builtin parses the units in place
     /// ([`Cx::json_units`]), makes keys and strings from ranges of them ([`Cx::json_key`],
@@ -37,25 +37,21 @@ impl<'s> Cx<'s> {
         &mut self,
         s: impl Into<Local<'s, JsString>>,
     ) -> Option<Local<'s, FlatStr>> {
-        let rt = self.rt();
-        if !call::human_fast_paths(rt) {
+        if !call::human_fast_paths(self.rt()) {
+            return None;
+        }
+        // GC point (the flat form of a CONS): `s` lives in the caller's Local.
+        let f = string::flatten(self.cx, s.into().bits());
+        // A SLICED string (its flat form is itself): the spec steps, which read its units
+        // through a Rust buffer that the heap limit does not count. A view of the slice could
+        // read a cell that dies (atomize can turn a SLICED cell THIN in place), and a SEQ copy
+        // on the JS heap could pass `max_heap_bytes` where the spec steps do not (the slice
+        // keeps its parent live).
+        if !string::is_seq(f) {
             return None;
         }
         call::fast_hit!(10);
-        // GC point (the flat form of a CONS): `s` lives in the caller's Local.
-        let f = string::flatten(self.cx, s.into().bits());
-        if string::is_seq(f) {
-            return Some(Self::local(f));
-        }
-        // A SLICED string: atomize could turn it THIN in place (a view of the parent then
-        // reads a cell that may die), so the parse reads a SEQ copy. The view reads the
-        // parent's units, which `f` keeps alive across the allocation (cells never move; the
-        // conservative scan sees `f`).
-        let c = string::with_text(f, |t| match t {
-            JsStr::Latin1(b) => string::new_string_latin1(rt, b),
-            JsStr::Utf16(u) => string::new_string_utf16(rt, u),
-        });
-        Some(Self::local(c))
+        Some(Self::local(f))
     }
 
     /// The code units of the flat string `s`, read in place (no copy): Latin-1 bytes or UTF-16

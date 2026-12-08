@@ -221,7 +221,7 @@ print(show(JSON.parse('\u3000'.length ? '["\u3000", "\\u3000", 1]' : '')));
     );
 }
 
-/// A SLICED text is copied (`Cx::json_parse_text`), a rope is flattened; a slice of a UTF-16 parent whose units fit Latin-1.
+/// A SLICED text takes the loop of `parse.rs` (`Cx::json_parse_text` gives `None`: no copy), a rope is flattened and takes the fast build; a slice of a UTF-16 parent whose units fit Latin-1.
 #[test]
 fn sliced_and_rope_texts() {
     check(
@@ -234,6 +234,99 @@ var u = ('\u4e2d' + big).slice(1); print(JSON.parse(u)[7].name, JSON.parse(('\u4
 "##,
         &["50 {\"id\":49,\"name\":\"n49\"} 50 {\"k2\":29}", "n7 50"],
         1,
+    );
+}
+
+/// The near-limit calls of the heap-limited isolates of `a_sliced_text_takes_no_heap_copy`.
+static NEAR_LIMIT_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts the call and raises the limit by 1 GiB, so a request past the limit does not end the
+/// process (a kept limit is the fatal "ep9: heap limit reached" panic).
+fn count_and_raise(_committed: usize, limit: usize) -> usize {
+    NEAR_LIMIT_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    limit.saturating_add(1 << 30)
+}
+
+/// A SLICED text makes no copy of itself on the JS heap (Codex review r1): the loop of
+/// `parse.rs` reads it through a Rust `Vec<u16>`, as base b4224644 did, and the heap limit does
+/// not count that. The setup makes `s`, a slice of 4 MiB spaces and `7`: `s` keeps its parent
+/// (4 MiB) live, and `a` keeps the spaces (4 MiB). The heap limit is 2 MiB above what the
+/// isolate commits after the setup and a full collection, so a copy of `s` (4 MiB) goes past it
+/// and calls the near-limit callback (it counts the call and raises the limit, so the test
+/// process goes on). With the fast paths on and off: `JSON.parse(s)` gives 7, with 0
+/// near-limit calls (from the setup on) and no hit of the fast build.
+#[test]
+fn a_sliced_text_takes_no_heap_copy() {
+    const N: usize = 4 << 20;
+    const SETUP: &str = "var a = ' '.repeat(4194304); var s = (a + '7').slice(1);";
+    fn limited(max_heap_bytes: usize) -> Isolate {
+        Isolate::new(IsolateConfig {
+            heap: HeapConfig {
+                max_heap_bytes,
+                near_limit: Some(count_and_raise),
+                ..HeapConfig::default()
+            },
+            builtins: Some(&ep9_builtins::TABLE),
+            ..IsolateConfig::default()
+        })
+        .expect("an isolate")
+    }
+    let got = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let unit = |src: &str| {
+                ep9_frontend::compile(
+                    src,
+                    SourceOpts::script(Strictness::Sloppy),
+                    CompileOptions::default(),
+                )
+                .expect("compiles")
+            };
+            let set_up = |iso: &mut Isolate| {
+                iso.with_cx_checkpoint(|cx| cx.run_script(unit(SETUP), "setup.js").map(|_| ()))
+                    .expect("the setup runs");
+                iso.collect_garbage();
+            };
+            // The bytes that an isolate with no limit commits after the same setup.
+            let committed = {
+                let mut iso = limited(usize::MAX);
+                set_up(&mut iso);
+                iso.gc_stats().committed_bytes
+            };
+            let mut got = Vec::new();
+            for fast in [true, false] {
+                let mut iso = limited(committed + N / 2);
+                let before = NEAR_LIMIT_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+                set_up(&mut iso);
+                let _ = ep9_vm::internals::take_fastdiff_hits();
+                iso.with_cx_checkpoint(|cx| {
+                    cx.set_human_fast_paths(fast);
+                    cx.run_script(unit("var r = JSON.parse(s);"), "parse.js")
+                        .map(|_| ())
+                })
+                .expect("the parse runs");
+                let hits = ep9_vm::internals::take_fastdiff_hits()
+                    .into_iter()
+                    .find(|(n, _)| *n == "json-parse")
+                    .map_or(0, |(_, n)| n);
+                let near = NEAR_LIMIT_CALLS.load(std::sync::atomic::Ordering::SeqCst) - before;
+                let r = global_text(&mut iso, "r");
+                let _ = iso.with_cx(|cx| {
+                    cx.set_human_fast_paths(true);
+                    Ok(())
+                });
+                iso.verify_heap().expect("a valid heap");
+                got.push((fast, r, near, hits));
+            }
+            got
+        })
+        .expect("a thread")
+        .join()
+        .expect("no panic");
+    let want = [true, false].map(|fast| (fast, Some("7".to_string()), 0, 0));
+    assert_eq!(
+        got, want,
+        "(fast paths, JSON.parse(s), near-limit calls, fast build hits): a copy of the slice ran"
     );
 }
 
@@ -412,7 +505,8 @@ print(d, dd, y, arr.length, arr[200000], Object.keys(w).length, w.w1099, Object.
     );
 }
 
-/// Texts made from 2 seeds (Latin-1 and UTF-16) by cutting them at each position and by
+/// Texts made from 2 seeds (Latin-1 and UTF-16) by cutting them at each position (then a
+/// space, so the text is not SLICED: a SLICED text takes the spec loop) and by
 /// putting one of 12 units at each position (in place of the unit there, or before it): the
 /// fast build and the spec loop give the same result or the same SyntaxError text for each
 /// of the 2,080 texts.
@@ -431,7 +525,7 @@ function run(s) {
 for (var si = 0; si < seeds.length; si++) {
   var s = seeds[si];
   for (var i = 0; i <= s.length; i++) {
-    run(s.slice(0, i));
+    run(s.slice(0, i) + ' ');
     for (var j = 0; j < subs.length; j++) run(s.slice(0, i) + subs[j] + s.slice(i + 1));
     for (var j = 0; j < subs.length; j += 4) run(s.slice(0, i) + subs[j] + s.slice(i));
   }

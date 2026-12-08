@@ -28,10 +28,10 @@
 //! (CreateDataProperty), and a later duplicate key replaces the earlier value (its record is
 //! the last one, as CreateJSONParseRecord picks the last property node of that name).
 //!
-//! With no callable reviver, the parse is the fast build of `parse/fast.rs` (route
-//! JSON-PARSE-FAST, a human fast path: FASTDIFF row `json-parse`): the same loop on the text
-//! in place, keys interned from the text, members added through the shape tree. With the
-//! human fast paths off (`Cx::set_human_fast_paths`), and with a reviver, the loop below runs.
+//! With no callable reviver and a text that is not SLICED, the parse is the fast build of
+//! `parse/fast.rs` (route JSON-PARSE-FAST, a human fast path: FASTDIFF row `json-parse`): the
+//! same loop on the text in place, keys interned from the text, members added through the
+//! shape tree. Else (a reviver, a SLICED text, the human fast paths off) the loop below runs.
 //! Both give the same value, the same SyntaxError texts and the same interrupt polls.
 
 use ep9_vm::{Args, Cx, ErrorKind, FlatStr, JsKey, JsObject, JsResult, Local, ScratchList, Throw};

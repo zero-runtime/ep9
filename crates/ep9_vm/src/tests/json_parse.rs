@@ -219,13 +219,24 @@ fn json_key_and_json_string_read_ranges() {
     }
 }
 
-/// `Cx::json_parse_text` gives a SEQ string: the string itself, the flat form of a rope, a
-/// copy of a SLICED string (with the same units), the atom of a THIN string; and `None`
-/// with the human fast paths off.
+/// `Cx::json_parse_text` gives a SEQ string: the string itself, the flat form of a rope, the
+/// atom of a THIN string; and `None` for a SLICED string (no copy: the spec steps read it; the
+/// string stays SLICED, and with feature `fastdiff-hits` the fast build counts no hit) and with
+/// the human fast paths off.
 #[test]
 fn json_parse_text_gives_a_seq_string() {
     for stress in [false, true] {
         with_cx(stress, |cx, rt| {
+            // The `json-parse` hits since the last call (feature `fastdiff-hits`).
+            #[cfg(feature = "fastdiff-hits")]
+            let hits = || {
+                crate::call::fast_hits::take()
+                    .into_iter()
+                    .find(|(n, _)| *n == "json-parse")
+                    .map_or(0, |(_, c)| c)
+            };
+            #[cfg(feature = "fastdiff-hits")]
+            let _ = hits();
             let list = cx.scratch_list();
             let kind = |l: Local<'_, FlatStr>| kinds::cell_kind(l.bits());
             let seq = cx.new_string("[\"0123456789\",\"abcdefghij\"]").unwrap();
@@ -247,15 +258,18 @@ fn json_parse_text_gives_a_seq_string() {
                 cx.to_rust_string(t).unwrap(),
                 "[\"0123456789\",\"abcdefghij\"]"
             );
-            // A SLICED string: a new SEQ copy.
+            // A SLICED string: `None` (the spec steps), no hit, and it stays SLICED.
             let sliced = cx.substring(seq, 1, 26).unwrap();
             list.push(sliced);
             assert_eq!(kinds::cell_kind(sliced.bits()), kinds::SLICED.get());
-            let t = cx.json_parse_text(sliced).expect("on");
-            assert_eq!(kind(t), kinds::SEQ_LATIN1.get());
-            assert!(!t.is_same_bits(&sliced));
+            #[cfg(feature = "fastdiff-hits")]
+            assert_eq!(hits(), 2, "the SEQ text and the rope");
+            assert!(cx.json_parse_text(sliced).is_none(), "a SLICED text");
+            #[cfg(feature = "fastdiff-hits")]
+            assert_eq!(hits(), 0, "a SLICED text: no hit");
+            assert_eq!(kinds::cell_kind(sliced.bits()), kinds::SLICED.get());
             assert_eq!(
-                cx.to_rust_string(t).unwrap(),
+                cx.to_rust_string(sliced).unwrap(),
                 "\"0123456789\",\"abcdefghij\""
             );
             // A THIN string (an atomized SLICED string): its SEQ atom.
@@ -265,6 +279,8 @@ fn json_parse_text_gives_a_seq_string() {
             assert_eq!(kinds::cell_kind(sliced2.bits()), kinds::THIN.get());
             let t = cx.json_parse_text(sliced2).expect("on");
             assert_eq!(t.bits(), atom);
+            #[cfg(feature = "fastdiff-hits")]
+            assert_eq!(hits(), 1, "a THIN text");
             // A UTF-16 SEQ string reads as UTF-16 units.
             let wide = cx.new_string("\"\u{4e2d}\"").unwrap();
             let t = cx.json_parse_text(wide).expect("on");
