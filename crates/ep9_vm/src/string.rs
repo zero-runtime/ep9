@@ -1587,6 +1587,13 @@ pub(crate) fn flat_unit_at(b: u64, i: usize) -> Option<u16> {
     }
 }
 
+/// The process hash (SipHash-1-3 with the per-process key, as [`hash`]) of `bytes`, each byte
+/// one unit (the Latin-1 form). For Rust-side keys made of source text that JS chooses: the
+/// eval cache fingerprint (`eval_cache.rs`; R20 section 7: source text takes the seeded hash).
+pub(crate) fn sip13_bytes(bytes: &[u8]) -> u64 {
+    sip13_units(bytes)
+}
+
 /// [`flat_unit_at`] for SLICED, THIN and a flattened CONS whose first part is not SEQ, by the
 /// reader of the flat forms (`non_seq_units`); `None` for kinds 6-7. Out of line.
 #[inline(never)]
@@ -1596,11 +1603,4 @@ fn flat_unit_at_other(b: u64, i: usize) -> Option<u16> {
     }
     let v = non_seq_units(b)?;
     (i < v.len()).then(|| v.at(i))
-}
-
-/// The process hash (SipHash-1-3 with the per-process key, as [`hash`]) of `bytes`, each byte
-/// one unit (the Latin-1 form). For Rust-side keys made of source text that JS chooses: the
-/// eval cache fingerprint (`eval_cache.rs`; R20 section 7: source text takes the seeded hash).
-pub(crate) fn sip13_bytes(bytes: &[u8]) -> u64 {
-    sip13_units(bytes)
 }
