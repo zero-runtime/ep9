@@ -114,6 +114,10 @@ pub(crate) struct FnGen<'a, 's> {
     pub(crate) eval_annex_b: Vec<(BindingId, Register)>,
     /// The using regions being generated, innermost last (`stmt.rs`, `using`).
     pub(crate) using: Vec<super::stmt::UsingRegion>,
+    /// The AST of this function, for the key scan (`key_once.rs`); set by `gen_job`.
+    pub(crate) key_root: super::key_once::KeyRoot<'a>,
+    /// The key scan of this function, made at its first use (`key_once.rs`).
+    pub(crate) object_names: Option<super::key_once::ObjectNames<'a>>,
 }
 
 impl<'a, 's> FnGen<'a, 's> {
@@ -146,6 +150,8 @@ impl<'a, 's> FnGen<'a, 's> {
             last_stmt: u32::MAX,
             eval_annex_b: Vec::new(),
             using: Vec::new(),
+            key_root: super::key_once::KeyRoot::None,
+            object_names: None,
         }
     }
 

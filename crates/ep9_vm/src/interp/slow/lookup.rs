@@ -64,9 +64,9 @@
 //! unresolvable name. `LoadLookupSlotResolved` and
 //! `StoreLookupSlotResolved` turn it back into the binding without a walk (`binding_of_env`),
 //! so the right-hand side cannot move the reference, and a strict store to a `with` binding
-//! that is gone, or to a name that was unresolvable, throws a ReferenceError (§9.1.1.2.5,
-//! §6.2.5.6 step 3.a). The environment value lives only in a register of the frame
-//! (BytecodeGen temporaries), and no JS code sees it.
+//! or a var of sloppy direct eval that is gone, or to a name that was unresolvable, throws a
+//! ReferenceError (§9.1.1.2.5, §9.1.1.1.5 step 1.a, §6.2.5.6 step 3.a). The environment value
+//! lives only in a register of the frame (BytecodeGen temporaries), and no JS code sees it.
 //!
 //! GetValue of a `with` binding that is gone by then gives undefined in sloppy code and a
 //! ReferenceError in strict code (§9.1.1.2.6 step 2), and the strictness is that of the use
@@ -453,7 +453,16 @@ fn set_binding_value(cx: &mut Cx, b: Binding, name: u64, v: u64, strict: bool) -
             }
             property::set(cx, o, name, v, strict)
         }
-        Binding::EvalExt { ext, .. } => property::set(cx, ext, name, v, strict),
+        Binding::EvalExt { ext, .. } => {
+            // SetMutableBinding of a declarative record (§9.1.1.1.5 step 1): a var of sloppy
+            // direct eval code is deletable, and code between the reference and this store (a
+            // right side, a `valueOf`) may have deleted it. Then strict code throws a
+            // ReferenceError and sloppy code makes it again. The own property is the binding.
+            if strict && !property::has_own_property(cx, ext, name) {
+                return Err(throw_name_now(cx, NameMsg::NotDefined, name));
+            }
+            property::set(cx, ext, name, v, strict)
+        }
         Binding::Module { module, cell } => {
             // An import is immutable (CreateImportBinding), as `StaModuleVariable`.
             if cell < 0 {
@@ -657,8 +666,8 @@ pub(crate) fn resolve_lookup_slot(cx: &mut Cx, fp: *mut u64, name: u64) -> Res<u
 
 /// The binding of `name` in the environment `env` that [`resolve_lookup_slot`] gave, without
 /// a walk. A declarative context binds `name` by a slot or, failing that, by its `.eval_ext`
-/// object (whose property may be gone since: then a read gives undefined and a store makes
-/// it again, as the walk would have found it there).
+/// object (whose property may be gone since: then a read gives undefined, a sloppy store
+/// makes it again and a strict store throws, [`set_binding_value`]).
 fn binding_of_env(cx: &mut Cx, env: u64, name: u64) -> Res<Binding> {
     if env == UNDEFINED {
         return Ok(if is_implicit_name(name) {

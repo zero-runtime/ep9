@@ -3337,3 +3337,230 @@ fn star_dst_on_files() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+// ---- Reference order (M3C-3): key once, super base, delete super, strict store ----
+
+/// The opcodes and runtime ids of function `f` of `unit`, by name.
+fn op_names(unit: &VerifiedUnit, f: usize) -> Vec<String> {
+    use ep9_bytecode::{Instructions, RuntimeId};
+    Instructions::new(&unit.unit().functions[f].bytecode)
+        .map(|i| i.expect("verified code decodes"))
+        .map(|i| match i.opcode {
+            Opcode::CallRuntime => match RuntimeId::from_u16(i.unsigned(0) as u16) {
+                Some(r) => r.info().name.to_owned(),
+                None => "CallRuntime ?".to_owned(),
+            },
+            op => format!("{op:?}"),
+        })
+        .collect()
+}
+
+/// `o[k] op= v`, `o[k] &&= v` and `o[k]++` convert an object key once, before the read
+/// (GetValue step 3.c; `key_once.rs`): one `ToName` behind a `JumpIfJSReceiver`. A key that
+/// is never an object gets no check: an operator result, a literal, or a register local that
+/// this function sets only to such values. A plain `o[k] = v` converts once anyway (in
+/// `SetKeyedProperty`), so it gets no check either.
+#[test]
+fn keyed_read_write_targets_convert_an_object_key_once() {
+    for (src, checks) in [
+        ("function f(o, k) { o[k] += 1; }", 1),
+        ("function f(o, k) { o[k]++; }", 1),
+        ("function f(o, k) { return o[k] ??= 1; }", 1),
+        ("function f(o, k) { o[k] -= 1; o[k] &&= 2; }", 2),
+        ("function f(o, k) { o[k] = 1; }", 0),
+        (
+            "function f(o) { o['a' + 1] += 1; o[1]++; o[`t`] ||= 2; o[-1] *= 2; }",
+            0,
+        ),
+        (
+            "function f(o) { for (let i = 0; i < 2; i++) o[i] *= 2; }",
+            0,
+        ),
+        ("function f(o, x) { var k = 'a'; k += x; o[k]--; }", 0),
+        ("function f(o, x) { let k = 1; k = x; o[k]--; }", 1),
+        ("function f(o, x) { let k = 1; [k] = x; o[k]--; }", 1),
+        ("function f(o, x) { for (const k of x) o[k] += 1; }", 1),
+        ("function f(o) { for (const k in o) o[k] += 1; }", 0),
+        ("function f(o) { var k = 1; o[k] += 1; return () => k; }", 1),
+        ("function f(o) { o[{}] += 1; }", 1),
+        ("function f(o, k) { o.x += 1; o[k.x]++; }", 1),
+        // A body `var` starts with its parameter's value or with the arguments object.
+        ("function f(o, k = 0) { var k; o[k] += 1; }", 1),
+        (
+            "function f(o, q = 0) { var arguments; o[arguments] += 1; }",
+            1,
+        ),
+        ("function f(o) { var arguments; o[arguments] += 1; }", 1),
+    ] {
+        let unit = compile_case(Sloppy, src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        let ops = op_names(&unit, 1);
+        // Each check is one `ToName` behind a `JumpIfJSReceiver` (an iterator step has its
+        // own `JumpIfJSReceiver`).
+        let to_name = ops.iter().filter(|o| *o == "ToName").count();
+        let receiver = ops.iter().filter(|o| *o == "JumpIfJSReceiver").count();
+        assert_eq!(to_name, checks, "{src}: {ops:?}");
+        assert!(receiver >= checks, "{src}: {ops:?}");
+    }
+}
+
+/// A `super` member target that is read or written after other code keeps the base it has
+/// at the reference (`pin_super_base`, expr.rs): GetSuperConstructor of the home object. Each
+/// later read or store checks that the home object's prototype is still that base
+/// (`super_base_check`: GetSuperConstructor, TestReferenceEqual); only when it moved does a
+/// new object with the base as prototype take the place of the home object
+/// (CreateEmptyObjectLiteral, SetPrototypeInLiteral, after the JumpIfTrue). A named read right
+/// after the reference needs no check. A keyed read checks for a null base before ToName
+/// (GetValue step 3.a before 3.c). A store whose value runs no code, and a plain read, need
+/// no base.
+#[test]
+fn super_targets_keep_the_base() {
+    let src = "({ a() { super.x = v(); }, b() { super[k] += 1; }, c() { super.x++; }, \
+               d() { [super.x] = v; }, e() { super.x = 1; }, f() { return super[k]; }, \
+               g() { super.x ??= v(); }, h() { return super[k]--; } });";
+    let unit = compile_case(Sloppy, src).unwrap();
+    for (f, checks) in [
+        (1, 1),
+        (2, 2),
+        (3, 1),
+        (4, 1),
+        (5, 0),
+        (6, 0),
+        (7, 1),
+        (8, 2),
+    ] {
+        let ops = op_names(&unit, f);
+        let count = |name: &str| ops.iter().filter(|o| *o == name).count();
+        let pinned = checks > 0;
+        // A check compares the prototype read now with the base (an iterator close has its own
+        // TestReferenceEqual, so only this form counts).
+        let compares = ops
+            .windows(3)
+            .filter(|w| w == &["GetSuperConstructor", "Ldar", "TestReferenceEqual"])
+            .count();
+        assert_eq!(
+            (
+                count("GetSuperConstructor"),
+                compares,
+                count("SetPrototypeInLiteral"),
+                count("CreateEmptyObjectLiteral"),
+            ),
+            (usize::from(pinned) + checks, checks, checks, checks),
+            "function {f}: {ops:?}"
+        );
+        // No allocation before the check: each CreateEmptyObjectLiteral follows a JumpIfTrue.
+        for (i, o) in ops.iter().enumerate() {
+            if o == "CreateEmptyObjectLiteral" {
+                assert_eq!(ops[i - 1], "JumpIfTrue", "function {f}: {ops:?}");
+            }
+        }
+        // A keyed read: the null base jumps over ToName.
+        if let Some(t) = ops.iter().position(|o| o == "ToName") {
+            assert!(
+                ops[..t].iter().any(|o| o == "JumpIfNull"),
+                "function {f}: {ops:?}"
+            );
+        }
+    }
+}
+
+/// `delete super.x` and `delete super[k]` compile (they were `unsupported`): `this` is read
+/// (a hole check in a derived constructor), the key expression runs, then
+/// `ThrowReferenceErrorIfHole "super"` throws. No delete runs.
+#[test]
+fn delete_super_throws_a_reference_error() {
+    let src = "({ a() { return delete super.x; }, b(k) { return delete super[k()]; } }); \
+               class B extends Object { constructor() { delete super.x; super(); } }";
+    let unit = compile_case(Sloppy, src).unwrap();
+    for f in 1..=3 {
+        let ops = op_names(&unit, f);
+        assert!(
+            ops.iter().any(|o| o == "ThrowReferenceErrorIfHole"),
+            "{ops:?}"
+        );
+        assert!(!ops.iter().any(|o| o.starts_with("Delete")), "{ops:?}");
+    }
+    let calls = |f: usize| {
+        op_names(&unit, f)
+            .iter()
+            .filter(|o| o.starts_with("Call"))
+            .count()
+    };
+    assert_eq!(calls(2), 1, "the key expression runs");
+    assert!(
+        op_names(&unit, 3)
+            .iter()
+            .any(|o| o == "ThrowSuperNotCalledIfHole")
+    );
+}
+
+/// In strict code, `x = v()` where no scope declares `x` resolves `x` before `v()`
+/// (ResolveLookupSlot): PutValue to a reference that was unresolvable throws even if `v()`
+/// makes the global (StoreLookupSlotResolved, after JumpIfNull). A reference that resolved
+/// takes StaGlobal and its IC in a strict function (`store_global_resolved`, lookup.rs); a
+/// class computed key in sloppy code takes only the resolved store (StaGlobal would be
+/// sloppy there). A value that runs no code (a literal, a function, or an operator on literals
+/// and register locals that are never objects: `primitive_without_code`), a compound
+/// assignment (its read throws first) and sloppy code keep `StaGlobal` alone.
+#[test]
+fn strict_stores_to_undeclared_names_resolve_first() {
+    for (mode, src, f, early, sta) in [
+        (Strict, "x = f();", 0, true, true),
+        (Strict, "[x] = f();", 0, true, true),
+        (Strict, "({ x } = f());", 0, true, true),
+        (Strict, "var y = (x = f());", 0, true, true),
+        (Strict, "x = 1;", 0, false, true),
+        (Strict, "x = `a${1 + 2}` + -3;", 0, false, true),
+        (Strict, "x += f();", 0, false, true),
+        (Strict, "var x; x = f();", 0, false, true),
+        (Sloppy, "x = f();", 0, false, true),
+        (Sloppy, "(class { [x = f()]() {} });", 0, true, false),
+        (Sloppy, "(class { [x = 1 + 2]() {} });", 0, true, false),
+        (
+            Strict,
+            "function g() { let i = 1; x = i + 1; }",
+            1,
+            false,
+            true,
+        ),
+        (
+            Strict,
+            "function g() { for (let i = 0; i < 2; i++) x = i * 2 || i; }",
+            1,
+            false,
+            true,
+        ),
+        (Strict, "function g(p) { x = p + 1; }", 1, true, true),
+        (
+            Strict,
+            "function g() { let i = {}; x = i + 1; }",
+            1,
+            true,
+            true,
+        ),
+        (
+            Strict,
+            "function g() { var i = 1; x = i in i; }",
+            1,
+            true,
+            true,
+        ),
+    ] {
+        let unit = compile_case(mode, src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        let ops = op_names(&unit, f);
+        let has = |name: &str| ops.iter().any(|o| o == name);
+        assert_eq!(
+            (
+                has("ResolveLookupSlot"),
+                has("StoreLookupSlotResolved"),
+                has("StaGlobal"),
+            ),
+            (early, early, sta),
+            "{src}: {ops:?}"
+        );
+        if early && sta {
+            let null = ops.iter().position(|o| o == "JumpIfNull").expect(src);
+            let store = ops.iter().position(|o| o == "StaGlobal").expect(src);
+            assert!(null < store, "{src}: {ops:?}");
+        }
+    }
+}

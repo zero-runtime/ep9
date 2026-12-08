@@ -231,6 +231,9 @@ fn throw_name_now(cx: &mut Cx, m: NameMsg, name: u64) -> Throw {
     let name = crate::string::flatten(cx, name);
     let n = crate::string::view(cx, name).to_string_lossy();
     let msg = match m {
+        // `delete super.x` (ep9_frontend bytecodegen `delete_super`): `ThrowReferenceErrorIfHole
+        // "super"`. `super` is a reserved word, so no binding has that name. node's text.
+        NameMsg::Tdz if n == "super" => "Unsupported reference to 'super'".to_owned(),
         NameMsg::Tdz => format!("Cannot access '{n}' before initialization"),
         NameMsg::NotDefined => format!("{n} is not defined"),
     };

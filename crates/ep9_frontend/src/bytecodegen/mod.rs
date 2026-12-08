@@ -450,6 +450,7 @@ fn gen_job<'a>(
                 meta.flags = meta.flags | FunctionFlags::ASYNC;
             }
             let mut g = FnGen::new(cx, info, meta);
+            g.key_root = key_once::KeyRoot::Program(fe.program);
             match cx.code {
                 CodeKind::Eval => g.gen_eval_program(fe.program)?,
                 CodeKind::Module => g.gen_module_program(fe.program)?,
@@ -462,6 +463,7 @@ fn gen_job<'a>(
             let info = sa.function(id);
             let meta = function_meta(cx, info, Some(&node.params), name);
             let mut g = FnGen::new(cx, info, meta);
+            g.key_root = key_once::KeyRoot::Function(node);
             g.gen_function(node)?;
             let (code, jobs) = g.finish()?;
             Ok((id, code, jobs))
@@ -470,6 +472,7 @@ fn gen_job<'a>(
             let info = sa.function(id);
             let meta = function_meta(cx, info, Some(&node.params), name);
             let mut g = FnGen::new(cx, info, meta);
+            g.key_root = key_once::KeyRoot::Arrow(node);
             g.gen_arrow(node)?;
             let (code, jobs) = g.finish()?;
             Ok((id, code, jobs))
@@ -485,6 +488,7 @@ fn gen_job<'a>(
                 (meta.source_start, meta.source_end) = (class.span.start, class.span.end);
             }
             let mut g = FnGen::new(cx, info, meta);
+            g.key_root = key_once::KeyRoot::Class(class);
             g.gen_default_constructor(class)?;
             let (code, jobs) = g.finish()?;
             Ok((id, code, jobs))
@@ -920,6 +924,9 @@ fn add_scopes(
 fn unit_scope_id(s: ScopeId, shifted: bool) -> ep9_bytecode::ScopeId {
     ep9_bytecode::ScopeId(if s.0 == 0 || !shifted { s.0 } else { s.0 + 1 })
 }
+
+// ToPropertyKey once for `o[k] op= v` (key_once.rs). Declared here for the reason below.
+mod key_once;
 
 // The register optimizer: every FnGen emits through it. Declared here, not with the modules at
 // the top, so that the ADR cites of the lines above keep their line numbers.
