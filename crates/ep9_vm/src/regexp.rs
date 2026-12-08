@@ -142,11 +142,20 @@ struct Entry {
     compiled: Option<Rc<Compiled>>,
 }
 
-/// The entries, and the free indices to reuse.
+/// The entries, and the free indices to reuse; the glue caches and the span buffer of
+/// RX-GLUE-FAST live here too, behind the table's `Rc` (so `ProgramTable`, which `Runtime`
+/// holds in place, keeps its size, and no `Runtime` field that a handler reads moves).
 #[derive(Default)]
 struct Programs {
     entries: Vec<Entry>,
     free: Vec<u32>,
+    /// The glue caches of one GC epoch ([`Glue`]): the weak source empties them at every
+    /// collection.
+    glue: Glue,
+    /// The span buffer that [`exec`] lends to the engine (no `Vec` per exec); Rust memory, no
+    /// Value. An exec takes it out and puts it back, so a nested exec (JS at an interrupt
+    /// poll) gets an empty one.
+    spans: Vec<Option<Span>>,
 }
 
 impl Programs {
@@ -326,13 +335,6 @@ pub(crate) struct ProgramTable {
     flag_getters: Cell<Option<[BuiltinId; 9]>>,
     /// The legacy static values ([`Legacy`]), behind a root source.
     legacy: Rc<RefCell<Legacy>>,
-    /// The glue caches of one GC epoch ([`Glue`], RX-GLUE-FAST): the weak source empties
-    /// them at every collection.
-    glue: Rc<RefCell<Glue>>,
-    /// The span buffer that [`exec`] lends to the engine (RX-GLUE-FAST: no `Vec` per exec);
-    /// Rust memory, no Value. An exec takes it out and puts it back, so a nested exec (JS at
-    /// an interrupt poll) gets an empty one.
-    spans: RefCell<Vec<Option<Span>>>,
 }
 
 impl ProgramTable {
@@ -343,26 +345,21 @@ impl ProgramTable {
     pub(crate) fn new(heap: &Heap) -> ProgramTable {
         let inner = Rc::new(RefCell::new(Programs::default()));
         let legacy = Rc::new(RefCell::new(Legacy::default()));
-        let glue = Rc::new(RefCell::new(Glue::new()));
         let table = Rc::clone(&inner);
         let realms = Rc::clone(&legacy);
-        let caches = Rc::clone(&glue);
         heap.add_weak_source(move |w| {
             let mut t = table
                 .try_borrow_mut()
                 .expect("the RegExp program table is borrowed across a GC point");
             t.sweep(|b| w.is_live(val(b)));
+            // Every collection ends the glue epoch (minor and major: a weak source runs at
+            // each), so no cached Value outlives a GC point that could free its cell.
+            t.glue.clear();
             realms
                 .try_borrow_mut()
                 .expect("the RegExp legacy state is borrowed across a GC point")
                 .realms
                 .retain(|r| w.is_live(val(r.ctor)));
-            // Every collection ends the glue epoch (minor and major: a weak source runs at
-            // each), so no cached Value outlives a GC point that could free its cell.
-            caches
-                .try_borrow_mut()
-                .expect("the RegExp glue caches are borrowed across a GC point")
-                .clear();
         });
         let roots = Rc::clone(&legacy);
         heap.add_root_source(move |t| {
@@ -377,8 +374,6 @@ impl ProgramTable {
             scratch: RefCell::new(Scratch::default()),
             flag_getters: Cell::new(None),
             legacy,
-            glue,
-            spans: RefCell::new(Vec::new()),
         }
     }
 
@@ -484,10 +479,20 @@ impl ProgramTable {
         (m != UNDEFINED).then(|| int32_of(m))
     }
 
+    /// The glue caches (a borrow of the entries' cell: never across a GC point).
+    fn glue(&self) -> core::cell::Ref<'_, Glue> {
+        core::cell::Ref::map(self.inner.borrow(), |p| &p.glue)
+    }
+
+    /// The glue caches, to change (a borrow of the entries' cell: never across a GC point).
+    fn glue_mut(&self) -> core::cell::RefMut<'_, Glue> {
+        core::cell::RefMut::map(self.inner.borrow_mut(), |p| &mut p.glue)
+    }
+
     /// Whether the glue caches hold anything (tests: a collection empties them).
     #[cfg(test)]
     pub(crate) fn glue_is_empty(&self) -> bool {
-        self.glue.borrow().is_empty()
+        self.glue().is_empty()
     }
 }
 
@@ -514,8 +519,10 @@ impl ProgramTable {
 //   So no cached Value outlives a GC point that could free its cell (plan rule 8), the caches
 //   root nothing, and they keep no realm alive. Within an epoch no cell dies or moves, so a
 //   bits compare is an identity compare.
-// - Never hold a borrow of `glue` across a GC point: the weak source borrows it. Each reader
-//   copies out, drops the borrow, then allocates.
+// - They live in `Programs`, behind the table's `Rc` (`ProgramTable`, which `Runtime` holds in
+//   place, keeps its size: no `Runtime` field offset that a handler reads moves).
+// - Never hold a borrow of them across a GC point: the weak source borrows the entries' cell.
+//   Each reader copies out, drops the borrow, then allocates.
 // - Bounded: 6 + 256 words, 2 pairs, 1 triple, 1 word handle and 256 program entries of 24
 //   bytes (about 8.2 KiB). A program entry holds an `Rc` of a program the LRU holds too, or
 //   held until the entry's epoch: at most 256 programs (each of a pattern of at most
@@ -608,6 +615,12 @@ struct Glue {
     programs: Box<[FastProgram]>,
 }
 
+impl Default for Glue {
+    fn default() -> Glue {
+        Glue::new()
+    }
+}
+
 impl Glue {
     fn new() -> Glue {
         Glue {
@@ -652,14 +665,14 @@ impl Glue {
 /// cache. GC point (that first use).
 pub(crate) fn key(rt: &Runtime, k: Key) -> u64 {
     let i = k as usize;
-    let have = rt.regexp_programs.glue.borrow().keys[i];
+    let have = rt.regexp_programs.glue().keys[i];
     if have != 0 {
         return have;
     }
     // GC point; no borrow held. A collection here starts a new epoch, and `a` (in this frame)
     // is live in it.
     let a = atoms::intern_str(rt, KEY_TEXTS[i]);
-    rt.regexp_programs.glue.borrow_mut().keys[i] = a;
+    rt.regexp_programs.glue_mut().keys[i] = a;
     a
 }
 
@@ -667,12 +680,12 @@ pub(crate) fn key(rt: &Runtime, k: Key) -> u64 {
 /// is a value: sharing it is not observable). GC point.
 fn flags_text(rt: &Runtime, flags: Flags) -> u64 {
     let b = usize::from(flags.bits());
-    let have = rt.regexp_programs.glue.borrow().flag_texts[b];
+    let have = rt.regexp_programs.glue().flag_texts[b];
     if have != 0 {
         return have;
     }
     let t = object::new_string(rt, &flags.to_letters());
-    rt.regexp_programs.glue.borrow_mut().flag_texts[b] = t;
+    rt.regexp_programs.glue_mut().flag_texts[b] = t;
     t
 }
 
@@ -687,7 +700,7 @@ fn fast_slot(hash: u64, flags: u8) -> usize {
 /// prototype asked). `None` if the add does not give such a fast shape. GC point (when it is
 /// not cached): `proto` lives in this frame.
 fn object_shape(rt: &Runtime, proto: u64) -> Option<u64> {
-    let (p, s) = rt.regexp_programs.glue.borrow().object;
+    let (p, s) = rt.regexp_programs.glue().object;
     if s != 0 && p == proto {
         return Some(s);
     }
@@ -707,7 +720,7 @@ fn object_shape(rt: &Runtime, proto: u64) -> Option<u64> {
     if !fit {
         return None;
     }
-    rt.regexp_programs.glue.borrow_mut().object = (proto, s);
+    rt.regexp_programs.glue_mut().object = (proto, s);
     Some(s)
 }
 
@@ -737,14 +750,14 @@ fn alloc_regexp(rt: &Runtime, s: u64, slots: [u64; slot::COUNT]) -> u64 {
 /// epoch by (realm, id). Not a GC point.
 fn builtin_function(rt: &Runtime, id: BuiltinId) -> Option<u64> {
     let realm = rt.root(crate::runtime::Root::Realm);
-    if let Some((r, i, f)) = rt.regexp_programs.glue.borrow().exec
+    if let Some((r, i, f)) = rt.regexp_programs.glue().exec
         && r == realm
         && i == id
     {
         return Some(f);
     }
     let f = builtins::existing_function(rt, id)?;
-    rt.regexp_programs.glue.borrow_mut().exec = Some((realm, id, f));
+    rt.regexp_programs.glue_mut().exec = Some((realm, id, f));
     Some(f)
 }
 
@@ -873,7 +886,7 @@ pub(crate) fn set_last_index(rt: &Runtime, r: u64, v: u64) -> bool {
 fn result_shape(rt: &Runtime, values: [u64; 3], indices: Option<u64>) -> Option<u64> {
     let proto = rt.root(crate::runtime::Root::ArrayPrototype);
     let w = usize::from(indices.is_some());
-    let (p, shapes) = rt.regexp_programs.glue.borrow().match_shapes;
+    let (p, shapes) = rt.regexp_programs.glue().match_shapes;
     if p == proto && shapes[w] != 0 {
         return Some(shapes[w]);
     }
@@ -907,7 +920,7 @@ fn result_shape(rt: &Runtime, values: [u64; 3], indices: Option<u64>) -> Option<
     if !fit {
         return None;
     }
-    let mut g = rt.regexp_programs.glue.borrow_mut();
+    let mut g = rt.regexp_programs.glue_mut();
     if g.match_shapes.0 != proto {
         g.match_shapes = (proto, [0; 2]);
     }
@@ -1047,14 +1060,14 @@ pub(crate) fn has_initial_flags(rt: &Runtime, rx: u64, getters: &[BuiltinId; 9])
 /// Holding the word keeps the subject armed in the registry's sweep until the epoch ends. Not
 /// a GC point.
 fn flags_fuse_intact(rt: &Runtime, d: Descriptor, proto: u64) -> bool {
-    if let Some((p, w)) = &rt.regexp_programs.glue.borrow().flags_fuse
+    if let Some((p, w)) = &rt.regexp_programs.glue().flags_fuse
         && *p == proto
     {
         return w.intact();
     }
     match rt.fuses.guard(rt, FuseRef::Dynamic(d), proto) {
         Ok(w) if w.intact() => {
-            rt.regexp_programs.glue.borrow_mut().flags_fuse = Some((proto, w));
+            rt.regexp_programs.glue_mut().flags_fuse = Some((proto, w));
             true
         }
         _ => false,
@@ -1266,7 +1279,7 @@ fn compiled(cx: &mut Cx, source: u64, flags: Flags) -> Res<Rc<Compiled>> {
         .filter(|_| crate::call::human_fast_paths(rt))
         .map(|h| fast_slot(h, flags.bits()));
     if let Some(i) = fast {
-        let g = table.glue.borrow();
+        let g = table.glue();
         let e = &g.programs[i];
         if e.source == source
             && e.flags == flags.bits()
@@ -1304,7 +1317,7 @@ fn compiled(cx: &mut Cx, source: u64, flags: Flags) -> Res<Rc<Compiled>> {
     };
     // No GC point since the lookup: `source` is the same live cell in this epoch.
     if let Some(i) = fast {
-        table.glue.borrow_mut().programs[i] = FastProgram {
+        table.glue_mut().programs[i] = FastProgram {
             source,
             flags: flags.bits(),
             compiled: Some(Rc::clone(&c)),
@@ -1417,7 +1430,7 @@ pub(crate) fn exec(cx: &mut Cx, re: u64, s: u64, index: usize) -> Res<Option<(Sp
     let word = cx.interrupt;
     // RX-GLUE-FAST: the table's span buffer, taken out for this exec (no allocation per exec;
     // a nested exec at an interrupt finds the cell empty and makes its own).
-    let mut caps = core::mem::take(&mut *cx.rt().regexp_programs.spans.borrow_mut());
+    let mut caps = core::mem::take(&mut cx.rt().regexp_programs.inner.borrow_mut().spans);
     let out = loop {
         let rt = cx.rt();
         let r = {
@@ -1455,7 +1468,7 @@ pub(crate) fn exec(cx: &mut Cx, re: u64, s: u64, index: usize) -> Res<Option<(Sp
     core::hint::black_box(&re);
     if caps.capacity() <= KEPT_SPANS {
         caps.clear();
-        *cx.rt().regexp_programs.spans.borrow_mut() = caps;
+        cx.rt().regexp_programs.inner.borrow_mut().spans = caps;
     }
     out
 }
