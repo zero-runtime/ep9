@@ -1597,3 +1597,15 @@ fn flat_unit_at_other(b: u64, i: usize) -> Option<u16> {
     let v = non_seq_units(b)?;
     (i < v.len()).then(|| v.at(i))
 }
+
+/// [`view`] with the SEQ kinds read inline: the JSON.parse fast build takes the view of its
+/// text (a SEQ string) again after each `&mut Cx` call (`abi/json_parse.rs`, route
+/// JSON-PARSE-FAST). Any other flat kind takes [`view`]. Not a GC point.
+#[inline(always)]
+pub(crate) fn view_seq_first<'c>(cx: &'c Cx, s: u64) -> JsStr<'c> {
+    match cell_kind(s) {
+        1 => seq_units(cell(s), false),
+        2 => seq_units(cell(s), true),
+        _ => view(cx, s),
+    }
+}

@@ -285,6 +285,16 @@ const INVENTORY: &[FastPath] = &[
                CPU on the flat payload (SSE2 or AVX2 on x86-64, NEON on aarch64; SWAR \
                elsewhere) into a one-byte text; off: the per-unit reference loop",
     },
+    // ---- JSON-PARSE-FAST (the switch) ----
+    FastPath {
+        id: "json-parse",
+        site: "crates/ep9_builtins/src/json/parse/fast.rs (from json/parse.rs parse); \
+               crates/ep9_vm/src/abi/json_parse.rs json_parse_text, json_member",
+        off: Off::Switch,
+        what: "JSON.parse with no callable reviver: the text read in place, keys interned from \
+               it (a key cache), members added through the transition of the shape; off: the \
+               loop of json/parse.rs on a copy of the text",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -2016,6 +2026,29 @@ const CASES: &[Case] = &[
               var big = 'abc\\\\def\"gh\\n'.repeat(7000); var t = JSON.stringify({ big: big, n: [1.5, -0, 1e21] });\n\
               out.push(t.length, t.slice(0, 40), t.slice(-40));\n\
               print(out.join('|'));",
+        spec: None,
+    },
+    // ---- json-parse ----
+    Case {
+        path: "json-parse",
+        name: "records, keys, numbers, strings, a UTF-16 text",
+        src: "function dump(v) { return JSON.stringify(v, function (k, x) { return typeof x === 'number' && Object.is(x, -0) ? '-0' : x; }); }\n\
+              var recs = []; for (var i = 0; i < 80; i++) recs.push('{\"id\":' + i + ',\"url\":\"u' + i + '\",\"k' + (i % 9) + '\":[' + (i / 4) + ',-0,1e400,null],\"' + 'L'.repeat(20 + i % 7) + '\":{}}');\n\
+              var a = JSON.parse('[' + recs.join(',') + ']');\n\
+              print(a.length, dump(a[0]), dump(a[79]), Object.keys(a[40]).join());\n\
+              var o = JSON.parse('{\"__proto__\":1,\"b\":2,\"1\":3,\"b\":4,\"\\\\u0061\":\"\\\\ud800\\\\u00e9\",\"\":[0.1,123456789012345678,-12.5e-3]}');\n\
+              print(Object.keys(o).join(), dump(o), Object.getPrototypeOf(o) === Object.prototype);\n\
+              var w = JSON.parse('[{\"\\u4e2d\":\"\\u6587\",\"x\":1},{\"\\u4e2d\":\"\\u00e9\",\"x\":2.5}]');\n\
+              print(dump(w), w[1].x);",
+        spec: None,
+    },
+    Case {
+        path: "json-parse",
+        name: "SyntaxErrors, a SLICED text, deep nesting",
+        src: "var bad = ['', '{', '[1,]', '01', '\"\\\\u12\"', '{\"a\" 1}', '\"a\\u0001\"', 'tru', '[\\u4e2d]', '{\"\\\\q\":1}', '1 2'];\n\
+              print(bad.map(function (s) { try { JSON.parse(s); return 'ok'; } catch (e) { return e.message; } }).join('|'));\n\
+              var big = '[' + Array.from({ length: 30 }, function (_, i) { return '{\"n\":' + i + '}'; }).join(',') + ']';\n\
+              print(JSON.parse(('x' + big).slice(1))[29].n, JSON.parse('['.repeat(3000) + ']'.repeat(3000)).length);",
         spec: None,
     },
 ];

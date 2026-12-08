@@ -366,9 +366,14 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_shared_array_buffer(&self, impl core::con
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_strictly_equal(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_close<T>(&mut self, &IteratorRecord<'s>, ep9_value::JsResult<T>) -> ep9_value::JsResult<T>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_step_value(&mut self, &mut IteratorRecord<'s>) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_key(&mut self, Local<'s, FlatStr>, usize, usize) -> Local<'s, JsKey>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_member(&mut self, Local<'s, JsObject>, Local<'s, JsKey>, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_parse_text(&mut self, impl core::convert::Into<Local<'s, JsString>>) -> core::option::Option<Local<'s, FlatStr>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_push_flat(&self, Local<'s, FlatStr>, &mut JsonText)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_quote_into(&self, Local<'s, FlatStr>, &mut JsonText)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_string(&mut self, Local<'s, FlatStr>, usize, usize) -> Local<'s, JsString>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_text_finish(&mut self, JsonText) -> ep9_value::JsResult<Local<'s, JsString>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_units(&self, Local<'s, FlatStr>) -> JsStr<'_>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn key(&mut self, &str) -> Local<'s, JsKey>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn key_for(&self, Local<'s, JsSymbol>) -> core::option::Option<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn local_tz_offset_ms(&mut self, f64, bool) -> f64

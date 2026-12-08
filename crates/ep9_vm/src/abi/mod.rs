@@ -1794,3 +1794,6 @@ pub use self::iter::ArrayIterKind;
 pub(crate) mod strings;
 // OXC-PERF wave 3 W3-JSON-QUOTE (H20 part 2): the JSON.stringify text on the string payload.
 mod json;
+// JSON-PARSE-FAST (H20 part 2): the JSON.parse text, keys and strings on the string payload,
+// and the member add through the shape tree.
+mod json_parse;

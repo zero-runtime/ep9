@@ -376,3 +376,6 @@ mod nl1;
 
 // LIST-FIT of the car 3 read head (`interp/slow/call.rs` `list_fit_arm`): at the file end.
 mod list_fit;
+
+// JSON-PARSE-FAST (`abi/json_parse.rs`): at the file end, so no cited line above moves.
+mod json_parse;

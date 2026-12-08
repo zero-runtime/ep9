@@ -27,12 +27,20 @@
 //! U+0020 and lone surrogates pass through. A key `__proto__` is an ordinary own property
 //! (CreateDataProperty), and a later duplicate key replaces the earlier value (its record is
 //! the last one, as CreateJSONParseRecord picks the last property node of that name).
+//!
+//! With no callable reviver, the parse is the fast build of `parse/fast.rs` (route
+//! JSON-PARSE-FAST, a human fast path: FASTDIFF row `json-parse`): the same loop on the text
+//! in place, keys interned from the text, members added through the shape tree. With the
+//! human fast paths off (`Cx::set_human_fast_paths`), and with a reviver, the loop below runs.
+//! Both give the same value, the same SyntaxError texts and the same interrupt polls.
 
 use ep9_vm::{Args, Cx, ErrorKind, FlatStr, JsKey, JsObject, JsResult, Local, ScratchList, Throw};
 
 use crate::array::{index_key, length_of_array_like};
 
 use super::{MAX_DEPTH, enumerable_own_keys, too_deep};
+
+mod fast;
 
 /// JSON.parse ( text [ , reviver ] ) (§25.5.1).
 pub(super) fn parse<'s>(
@@ -44,13 +52,17 @@ pub(super) fn parse<'s>(
     let reviver = args.get(1);
     // 1. Let jsonString be ? ToString(text).
     let json_string = cx.to_string(args.get(0))?;
+    let track = reviver.is_callable();
+    // 2-4 and 6, with no callable reviver: the fast build (the text in place).
+    if !track && let Some(text) = cx.json_parse_text(json_string) {
+        return fast::parse(cx, text);
+    }
     let flat = cx.flatten(json_string)?;
     let text = code_units(cx, flat);
     // 2-4. Parse StringToCodePoints(jsonString) as a JSON text (a SyntaxError if it is not
     //      one), and evaluate it: unfiltered. With a callable reviver the same loop makes the
     //      JSON Parse Records of 5.d (it runs no JS, so they are of the value as parsed).
     let list = cx.scratch_list();
-    let track = reviver.is_callable();
     let mut parser = Parser::new(&text, track);
     let (unfiltered, root_node) = parser.run(cx, &list)?;
     // 5. If IsCallable(reviver) is true, then
@@ -318,23 +330,18 @@ fn key_hash<'s>(cx: &mut Cx<'s>, k: Local<'s>) -> u64 {
 }
 
 /// CreateDataPropertyOrThrow(A, ! ToString(𝔽(i)), v) for the next index `i` of the new
-/// array `a` (extensible, ordinary, no element at `i` or above). When no object on its
-/// prototype chain has the index (HasProperty, which runs no JS and makes no atom), Set
-/// finds nothing on the chain and adds the same own data property that CreateDataProperty
-/// adds, so `Cx::set_index` stores the element without a key: a parse of a long array makes
-/// no atom per index. Else the key path.
-fn append_element<'s>(
+/// array `a` (extensible, ordinary, no element at `i` or above), as the spec step: no object
+/// on the prototype chain is asked (no proxy trap and no setter runs), and a dense array
+/// stores the element without a key (`Cx::create_data_property_index_or_throw`), so a parse
+/// of a long array makes no atom per index (JSON-PARSE-FAST: the `[[Set]]` form of base asked
+/// the chain for each index).
+pub(super) fn append_element<'s>(
     cx: &mut Cx<'s>,
     a: Local<'s, JsObject>,
     i: u64,
     v: Local<'s>,
 ) -> JsResult<()> {
-    if !cx.has_index(a, i)? {
-        cx.set_index(a, i, v, true)?;
-        return Ok(());
-    }
-    let k = index_key(cx, i);
-    cx.create_data_property_or_throw(a, k, v)
+    cx.create_data_property_index_or_throw(a, i, v)
 }
 
 /// The JSON text, the read position, and the JSON Parse Records when they are made.
@@ -463,14 +470,7 @@ impl<'t> Parser<'t> {
 
     /// The SyntaxError at the current position (V8's texts).
     fn error<'s>(&self, cx: &mut Cx<'s>) -> Throw {
-        let msg = match self.peek() {
-            None => "Unexpected end of JSON input".to_string(),
-            Some(u) => {
-                let c = char::from_u32(u32::from(u)).unwrap_or('\u{FFFD}');
-                format!("Unexpected token '{c}' in JSON at position {}", self.at)
-            }
-        };
-        cx.throw_error(ErrorKind::SyntaxError, &msg)
+        unexpected(cx, self.peek(), self.at)
     }
 
     /// Consumes `u` (after whitespace), or a SyntaxError.
@@ -805,20 +805,46 @@ impl<'t> Parser<'t> {
     }
 
     fn unterminated<'s>(&self, cx: &mut Cx<'s>) -> Throw {
-        let msg = format!("Unterminated string in JSON at position {}", self.at);
-        cx.throw_error(ErrorKind::SyntaxError, &msg)
+        unterminated(cx, self.at)
     }
 
     fn bad_control<'s>(&self, cx: &mut Cx<'s>) -> Throw {
-        let msg = format!(
-            "Bad control character in string literal in JSON at position {}",
-            self.at
-        );
-        cx.throw_error(ErrorKind::SyntaxError, &msg)
+        bad_control(cx, self.at)
     }
 
     fn bad_escape<'s>(&self, cx: &mut Cx<'s>) -> Throw {
-        let msg = format!("Bad escaped character in JSON at position {}", self.at);
-        cx.throw_error(ErrorKind::SyntaxError, &msg)
+        bad_escape(cx, self.at)
     }
+}
+
+// ---- the SyntaxError texts (V8's), shared with the fast build ------------------------------
+
+/// The SyntaxError of the code unit `u` at position `at`, or of the end of the text (`None`).
+pub(super) fn unexpected(cx: &mut Cx<'_>, u: Option<u16>, at: usize) -> Throw {
+    let msg = match u {
+        None => "Unexpected end of JSON input".to_string(),
+        Some(u) => {
+            let c = char::from_u32(u32::from(u)).unwrap_or('\u{FFFD}');
+            format!("Unexpected token '{c}' in JSON at position {at}")
+        }
+    };
+    cx.throw_error(ErrorKind::SyntaxError, &msg)
+}
+
+/// The SyntaxError of a string with no closing quote: `at` is the end of the text.
+pub(super) fn unterminated(cx: &mut Cx<'_>, at: usize) -> Throw {
+    let msg = format!("Unterminated string in JSON at position {at}");
+    cx.throw_error(ErrorKind::SyntaxError, &msg)
+}
+
+/// The SyntaxError of a code unit below U+0020 at `at` in a string.
+pub(super) fn bad_control(cx: &mut Cx<'_>, at: usize) -> Throw {
+    let msg = format!("Bad control character in string literal in JSON at position {at}");
+    cx.throw_error(ErrorKind::SyntaxError, &msg)
+}
+
+/// The SyntaxError of a bad escape at `at` in a string.
+pub(super) fn bad_escape(cx: &mut Cx<'_>, at: usize) -> Throw {
+    let msg = format!("Bad escaped character in JSON at position {at}");
+    cx.throw_error(ErrorKind::SyntaxError, &msg)
 }
