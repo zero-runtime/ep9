@@ -1352,3 +1352,203 @@ fn dense_shift_stops_when_a_poll_cuts_length_below_k() {
         );
     }
 }
+
+thread_local! {
+    /// The calls of [`log_set`] on this thread: "<this is an Array> <the value as int32>".
+    static SET_LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `setter`: logs whether its this value is an Array, and its argument, in [`SET_LOG`].
+fn log_set<'s>(
+    _cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let array = this.as_object().is_some_and(|o| object::is_array(o.bits()));
+    let v = args.get(0).as_int32();
+    SET_LOG.with(|l| l.borrow_mut().push(format!("{array} {v:?}")));
+    Ok(Local::undefined())
+}
+
+/// A change at a poll that exposes an inherited setter at the target of the next move: the
+/// Array `0, 1, .., 19` (a holey kind) has a prototype with a setter at index 4, which its
+/// own element 4 hides. From budget 5, a callback deletes element 4 at the poll before the
+/// move of k = 5 (Codex review round 2 of ARRAY-DENSE-FAST: the move after a poll checked each
+/// index it reads, but not k - 1, the first one it writes, and wrote element 5 there). The
+/// spec step 6 for k = 5 is Set(O, "4", 5): O has no own "4", so the setter runs, with O as
+/// its this value, and index 4 stays a hole. `dense_shift` gives `DenseShift::Stop { len: 20,
+/// first: 0, k: 5 }` with nothing moved after the poll, and the builtin's step 6 from k = 5
+/// runs the setter: the result, the store, the budget and the setter's calls are those of the
+/// spec steps with the human fast paths off, where the same callback runs at the poll of
+/// k = 5.
+#[test]
+fn dense_shift_stops_when_a_poll_exposes_an_inherited_setter() {
+    struct Delete(*const Runtime, u64);
+    // SAFETY: the callback runs on the isolate thread, at a poll inside this test, while the
+    // isolate (and its boxed runtime) lives.
+    unsafe impl Send for Delete {}
+    impl Delete {
+        fn run(&self) {
+            // SAFETY: as `unsafe impl Send for Delete`.
+            let rt = unsafe { &*self.0 };
+            // The hole of a delete, in a holey kind: a store in place (allocates nothing).
+            assert!(object::array_set(rt, self.1, 4, crate::frame::HOLE));
+        }
+    }
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let h = iso.interrupt_handle();
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let rt: &Runtime = &iso.rt;
+    rt.call_window_jitter.set(crate::profile::JITTER_OFF);
+    let reset = crate::interp::BUDGET + 1;
+    let mut got = Vec::new();
+    for fast in [true, false] {
+        // 0, 1, .., 19 in a holey kind (the cut takes the hole at 20 away, not the kind).
+        let a = number_array(rt, 20, 21);
+        assert!(object::array_set_length(rt, a.bits(), 20));
+        let proto = cx.new_object();
+        let setter = host_fn(rt, log_set, "setter");
+        let desc = PropertyDescriptor {
+            set: Some(setter),
+            configurable: Some(true),
+            ..PropertyDescriptor::default()
+        };
+        cx.define_property_or_throw(proto, "4", desc).unwrap();
+        assert!(cx.set_prototype_of(a, proto).unwrap());
+        SET_LOG.with(|l| l.borrow_mut().clear());
+        let delete = Delete(rt, a.bits());
+        h.request(Box::new(move || delete.run()));
+        cx.set_human_fast_paths(fast);
+        cx.inner().budget = 5;
+        let r = cx.dense_shift(a).expect("no termination");
+        if fast {
+            match r {
+                Some(DenseShift::Stop { len, first, k }) => {
+                    assert_eq!((len, first.as_int32(), k), (20, Some(0), 5));
+                }
+                ref other => panic!("a stop at 5: {other:?}"),
+            }
+            assert_eq!(cx.inner().budget, reset);
+            let mut stopped: Vec<String> = (1..=4).map(|x| x.to_string()).collect();
+            stopped.push("_".to_string());
+            stopped.extend((5..20).map(|x| x.to_string()));
+            let stopped = format!("{} len 20 kind 1", stopped.join(","));
+            assert_eq!(store_text(&mut cx, a), stopped);
+        } else {
+            assert!(r.is_none(), "the fast paths are off");
+        }
+        assert!(
+            SET_LOG.with(|l| l.borrow().is_empty()),
+            "fast {fast}: no Set yet"
+        );
+        let first = shift_steps_after(&mut cx, a, r).expect("no throw");
+        cx.set_human_fast_paths(true);
+        let budget = cx.inner().budget;
+        let log = SET_LOG.with(|l| l.borrow().clone());
+        got.push((first.as_int32(), budget, store_text(&mut cx, a), log));
+    }
+    // Elements 1..=4 moved down, the hole at 4 stays (the setter got 5), 6..=19 moved down.
+    let mut want: Vec<String> = (1..=4).map(|x| x.to_string()).collect();
+    want.push("_".to_string());
+    want.extend((6..20).map(|x| x.to_string()));
+    let want = (
+        Some(0),
+        reset - 15,
+        format!("{} len 19 kind 1", want.join(",")),
+        vec!["true Some(5)".to_string()],
+    );
+    assert_eq!(got, [want.clone(), want], "fast path on, off");
+}
+
+/// A termination due when `dense_shift` starts stops it at the spec loop's poll, before it
+/// reads an element past its first budget-sized chunk (Codex review round 2 of
+/// ARRAY-DENSE-FAST: a hole scan of the whole store ran before the first unit, so a due poll
+/// waited for a read of each element, up to 2^26). The Array holds `0, 1, .., 2^20 - 2` and a
+/// hole at its last index, `2^20 - 1`: a scan of the whole store finds that hole first, and
+/// then `dense_shift` gave `None` with no poll. From budget 1 the unit of k = 1 polls before
+/// its move; from budget 2 and 100, k = 1 .. budget - 1 move first. Each gives `Err`, with
+/// the termination pending; the elements below the poll's index moved, the rest and `length`
+/// are as they were.
+#[test]
+fn dense_shift_polls_before_it_reads_past_its_first_chunk() {
+    const N: u32 = 1 << 20;
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let t = iso.terminate_handle();
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let rt: &Runtime = &iso.rt;
+    for b0 in [1u32, 2, 100] {
+        let a = number_array(rt, N - 1, N);
+        t.terminate();
+        cx.inner().budget = i64::from(b0);
+        assert!(cx.dense_shift(a).is_err(), "from budget {b0}: terminated");
+        assert!(
+            rt.terminating.replace(false),
+            "from budget {b0}: a termination"
+        );
+        rt.take_pending();
+        let at = |i: u32| {
+            object::array_get(a.bits(), i)
+                .map(crate::runtime::val)
+                .and_then(|v| v.as_int32())
+        };
+        // k = 1 .. b0 - 1 moved: element j is j + 1 below b0 - 1, then j up to N - 2.
+        let moved = (0..b0 - 1).all(|j| at(j) == Some(j as i32 + 1));
+        let kept = (b0 - 1..N - 1).all(|j| at(j) == Some(j as i32));
+        assert!(moved && kept, "from budget {b0}: elements");
+        assert_eq!((object::array_len(a.bits()), at(N - 1)), (N, None));
+    }
+}
+
+/// A hole past the first budget-sized chunk, with no change at a poll: the move stops at it
+/// (`DenseShift::Stop` at the hole; the elements below it moved and took their units), and
+/// the builtin's step 6 goes on from it. A hole in the first chunk still gives `None` with
+/// nothing changed (`dense_shift_declines_each_failed_guard`). The Array `0, 1, .., 24,998`
+/// with a hole at 24,999 (`length` 25,000), from budget 5 with the jitter off: the result, the
+/// elements, `length`, the kind and the budget are those of the spec steps with the human
+/// fast paths off.
+#[test]
+fn dense_shift_stops_at_a_hole_past_its_first_chunk() {
+    const N: u32 = 25_000;
+    with_cx(false, |cx, rt| {
+        rt.call_window_jitter.set(crate::profile::JITTER_OFF);
+        let mut got = Vec::new();
+        for fast in [true, false] {
+            let a = number_array(rt, N - 1, N);
+            cx.set_human_fast_paths(fast);
+            cx.inner().budget = 5;
+            let r = cx.dense_shift(a).expect("no termination");
+            if fast {
+                match r {
+                    Some(DenseShift::Stop { len, first, k }) => {
+                        let want = (u64::from(N), Some(0), u64::from(N - 1));
+                        assert_eq!((len, first.as_int32(), k), want);
+                    }
+                    ref other => panic!("a stop at the hole: {other:?}"),
+                }
+            } else {
+                assert!(r.is_none(), "the fast paths are off");
+            }
+            let first = shift_steps_after(cx, a, r).expect("no throw");
+            cx.set_human_fast_paths(true);
+            let elements: Vec<Option<i32>> = (0..N)
+                .map(|i| {
+                    object::array_get(a.bits(), i)
+                        .map(crate::runtime::val)
+                        .and_then(|v| v.as_int32())
+                })
+                .collect();
+            let len = object::array_len(a.bits());
+            let kind = crate::elements::kind_of(a.bits());
+            got.push((first.as_int32(), cx.inner().budget, len, kind, elements));
+        }
+        // Elements 1 .. N - 2 at 0 .. N - 3; step 6 for k = N - 1 deletes N - 2.
+        let mut want: Vec<Option<i32>> = (1..N as i32 - 1).map(Some).collect();
+        want.extend([None, None]);
+        assert_eq!(got[0].4, want);
+        assert_eq!(got[0], got[1], "fast path on, off");
+        assert_eq!(got[0].2, N - 1);
+    });
+}

@@ -28,7 +28,7 @@
 //! stops ([`DenseFind::Stop`], [`DenseShift::Stop`]) and the builtin runs the spec steps from
 //! that index. A stop index takes no unit here: the builtin's spec step for it takes one.
 //!
-//! The guards of [`Cx::dense_shift`], all read before the first write (a failed one changes
+//! The guards of [`Cx::dense_shift`], read before the first write (a failed one changes
 //! nothing; the builtin then runs the spec steps from step 2):
 //!
 //! | Guard | Why |
@@ -39,6 +39,14 @@
 //! | `length` writable | the Set of `length` succeeds (it holds by the 2 rows above; read again) |
 //! | not a prototype | an element that goes away on a prototype is a structural change (OM-8) |
 //! | no hole in `0..length` | HasProperty of a hole reads the prototype chain |
+//!
+//! The hole guard is read per budget-sized chunk, just before the chunk's move, so no read of
+//! the whole store comes before a due poll. A hole in the first chunk is a failed guard. A hole
+//! in a later chunk (each one comes after a poll) stops the move at it ([`DenseShift::Stop`]),
+//! and the builtin's step 6 goes on from it: the indices below it hold elements, so the move
+//! of each is the spec step. After a poll the chunk's check also reads index k - 1, the first
+//! index the move writes: a change at the poll can make it a hole, and the Set of a hole reads
+//! the prototype chain (an inherited setter, or a read-only property, can be there).
 //!
 //! No guard reads the no-elements fuse (`shape::proto_index_keys`; a JetStream realm pops it):
 //! with no hole, each Set of `shift` writes an element that exists, and each HasProperty and
@@ -79,8 +87,9 @@ pub enum DenseShift<'s> {
     /// Steps 2-9 ran: the result of `shift`.
     Done(Local<'s>),
     /// Steps 2-5 ran, and step 6 for each index below `k`; then, after an interrupt poll, the
-    /// Array was no longer one the move can take (module docs). The builtin runs step 6 from
-    /// `k` with this `len` and `first`, then steps 7-9.
+    /// move could not take index `k`: a hole at `k` (or, after a change at the poll, at
+    /// `k - 1`), or the Array is no longer one the move can take (module docs). The builtin
+    /// runs step 6 from `k` with this `len` and `first`, then steps 7-9.
     Stop { len: u64, first: Local<'s>, k: u64 },
 }
 
@@ -94,7 +103,8 @@ impl<'s> Cx<'s> {
     /// builtin runs the spec steps from step 2. One interrupt budget unit per index of step 6,
     /// with the poll at the spec loop's index (module docs): `Err` if the isolate must stop
     /// there (the elements below that index have moved, as in the spec loop), and
-    /// [`DenseShift::Stop`] if the Array changed at a poll. Runs no JS; allocates nothing.
+    /// [`DenseShift::Stop`] at a hole past the first chunk or if the Array changed at a poll.
+    /// Runs no JS; allocates nothing.
     pub fn dense_shift(
         &mut self,
         o: impl Into<Local<'s, JsObject>>,
@@ -109,22 +119,27 @@ impl<'s> Cx<'s> {
             call::fast_hit!(10);
             return Ok(Some(DenseShift::Done(Self::local(UNDEFINED))));
         }
-        if store.end < len || (0..len).any(|i| store.at(i).is_none()) {
-            return Ok(None); // a hole: HasProperty of it reads the prototype chain
+        // Step 4: first = Get(O, "0") (a hole there reads the prototype chain).
+        let Some(v0) = store.at(0) else {
+            return Ok(None);
+        };
+        let first = Self::local(v0);
+        // Steps 5-6: Set(O, k - 1, Get(O, k), true) for each k in 1..len, in budget-sized
+        // chunks (module docs). Each index of a chunk holds an element (checked just before
+        // its move), so no Delete of step 6.e runs. The first chunk's check comes before any
+        // write: a hole there changes nothing.
+        let mut n = self.free_units().min(u64::from(len - 1)) as u32;
+        let mut end = store.movable(1, 1 + n, false);
+        if end < 1 + n {
+            return Ok(None);
         }
         call::fast_hit!(10);
-        // Step 4: first = Get(O, "0").
-        let first = Self::local(store.at(0).expect("no hole"));
-        // Steps 5-6: Set(O, k - 1, Get(O, k), true) for each k in 1..len: each index holds an
-        // element, so no Delete of step 6.e runs. In budget-sized chunks (module docs).
-        let (mut k, mut polled) = (1, false);
+        let mut k = 1;
         loop {
-            let n = self.free_units().min(u64::from(len - k)) as u32;
-            let end = store.shift_down(self.rt(), k, k + n, polled);
+            store.shift_down(self.rt(), k, end);
             self.cx.budget -= i64::from(end - k);
             if end < k + n {
-                // A hole, or a shorter store: only a change at a poll makes one (the scan
-                // above found none).
+                // A hole after a poll: one that was there, or one a change at the poll made.
                 return Ok(Some(DenseShift::Stop {
                     len: u64::from(len),
                     first,
@@ -136,7 +151,6 @@ impl<'s> Cx<'s> {
                 break;
             }
             self.poll_before_unit()?;
-            polled = true;
             match shift_store(self.rt(), a) {
                 Some(s) => store = s,
                 None => {
@@ -147,6 +161,8 @@ impl<'s> Cx<'s> {
                     }));
                 }
             }
+            n = self.free_units().min(u64::from(len - k)) as u32;
+            end = store.movable(k, k + n, true);
         }
         // Steps 7-8: DeletePropertyOrThrow(O, len - 1), then Set(O, "length", len - 1): the
         // cut writes the hole at len - 1 and the new `length`, and keeps the kind. Not a GC
@@ -300,7 +316,8 @@ fn search_store(rt: &Runtime, a: u64) -> Option<Store> {
 }
 
 /// The dense store of `a` if [`Cx::dense_shift`] can take it: each guard of the module docs
-/// except the hole scan. Read at the start and again after each poll.
+/// except the hole guard (`Store::movable`, per chunk). Read at the start and again after each
+/// poll.
 fn shift_store(rt: &Runtime, a: u64) -> Option<Store> {
     if !call::human_fast_paths(rt)
         || !kinds::is_array(a)
@@ -451,25 +468,38 @@ impl Store {
         None
     }
 
-    /// Step 6 of `shift` for each k of `from..to` (`from` at least 1): Set(O, k - 1, Get(O, k))
-    /// moves element k down one index (a Value through the store barrier, a DOUBLE word as it
-    /// is). With `check`, it first finds the first index of `from..to` that holds no element (a
-    /// hole, or at or past `end`) and moves only the indices below it; it gives that index,
-    /// else `to`. The hole scan of [`Cx::dense_shift`] found no hole, so only after a poll is
-    /// the check needed (a change at the poll can make one).
-    fn shift_down(&self, rt: &Runtime, from: u32, to: u32, check: bool) -> u32 {
-        let to = if check {
-            (from..to).find(|&i| self.at(i).is_none()).unwrap_or(to)
+    /// The check of a chunk of step 6 of `shift`, the indices k of `from..to` (`from` at least
+    /// 1), before its move: the first index of them that holds no element (a hole, or at or
+    /// past `end`), else `to`. Step 6 for each index below it reads and writes own elements,
+    /// so [`Store::shift_down`] moves them; HasProperty of the index it gives reads the
+    /// prototype chain. With `target` (after a poll): `from` if index `from - 1`, the first
+    /// index the move writes, holds no element (the Set of a hole reads the prototype chain;
+    /// each later index the move writes is one this checks). One loop per store form.
+    fn movable(&self, from: u32, to: u32, target: bool) -> u32 {
+        if target && self.at(from - 1).is_none() {
+            return from;
+        }
+        // At or past `end` no index holds an element (a cut of `length` at a poll can put
+        // `end` below `from`: then `from`).
+        let stop = to.min(self.end).max(from);
+        let hole = if self.doubles {
+            (from..stop).find(|&i| self.at_form::<true>(i).is_none())
         } else {
-            to
+            (from..stop).find(|&i| self.at_form::<false>(i).is_none())
         };
-        // With `check` (after a poll), a cut of `length` below `from` gives `to` = `from`, past
-        // `end`: no move.
-        debug_assert!(1 <= from && (to <= self.end || (check && to == from)));
+        hole.unwrap_or(stop)
+    }
+
+    /// Step 6 of `shift` for each k of `from..to`, which [`Store::movable`] checked:
+    /// Set(O, k - 1, Get(O, k)) moves element k down one index (a Value through the store
+    /// barrier, a DOUBLE word as it is). No check per index.
+    fn shift_down(&self, rt: &Runtime, from: u32, to: u32) {
+        // `to` = `from` (no move) can be past `end` after a cut of `length` at a poll.
+        debug_assert!(1 <= from && from <= to && (to == from || to <= self.end));
         // The loops run over the index j = k - 1 that each move writes (no wrap: the
         // compiler then sees one forward copy).
         let at = |j: usize| elems::DATA + 8 * j;
-        let (lo, hi) = (from as usize - 1, (to as usize).max(from as usize) - 1);
+        let (lo, hi) = (from as usize - 1, to as usize - 1);
         if self.doubles {
             for j in lo..hi {
                 object::raw_set(self.cell, at(j), object::raw_get(self.cell, at(j + 1)));
@@ -480,7 +510,6 @@ impl Store {
                 object::wr(&rt.heap, self.cell, at(j), v);
             }
         }
-        to
     }
 }
 

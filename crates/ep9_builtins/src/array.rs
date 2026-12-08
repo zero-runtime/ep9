@@ -1765,8 +1765,8 @@ fn shift<'s>(
     // 1. Let O be ? ToObject(this value).
     let o = cx.to_object(this)?;
     // ARRAY-DENSE-FAST: an extensible Array with a dense store, a writable `length` and no
-    // hole takes steps 2-9 in one move, with the same observable result. If the Array changes
-    // at an interrupt poll in the move, step 6 goes on below from the index it reached.
+    // hole takes steps 2-9 in one move, with the same observable result. If the move stops (a
+    // hole past its first chunk, or a change at a poll), step 6 goes on below from that index.
     let (len, first, from) = match cx.dense_shift(o)? {
         Some(DenseShift::Done(first)) => return Ok(first),
         Some(DenseShift::Stop { len, first, k }) => (len, first, k),
