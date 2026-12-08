@@ -833,3 +833,8 @@ path: ep9_vm::abi::DenseShift
 abi: impl<'s> Cx<'s> :: pub fn promise_species_is_intrinsic(&self, impl Into<Local<'s, JsObject>>, BuiltinId) -> bool
 abi: impl<'s> Cx<'s> :: pub fn perform_promise_then_derived(&mut self, Local<'s, JsObject>, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Local<'s, JsObject>
 abi: impl<'s> Cx<'s> :: pub fn json_members(&mut self, impl Into<Local<'s, JsObject>>, impl FnMut(&mut Self, Local<'s, JsKey>, Local<'s>) -> JsResult<()>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn json_parse_text(&mut self, impl Into<Local<'s, JsString>>) -> Option<Local<'s, FlatStr>>
+abi: impl<'s> Cx<'s> :: pub fn json_units(&self, Local<'s, FlatStr>) -> JsStr<'_>
+abi: impl<'s> Cx<'s> :: pub fn json_key(&mut self, Local<'s, FlatStr>, usize, usize) -> Local<'s, JsKey>
+abi: impl<'s> Cx<'s> :: pub fn json_string(&mut self, Local<'s, FlatStr>, usize, usize) -> Local<'s, JsString>
+abi: impl<'s> Cx<'s> :: pub fn json_member(&mut self, Local<'s, JsObject>, Local<'s, JsKey>, impl Into<Local<'s>>) -> bool

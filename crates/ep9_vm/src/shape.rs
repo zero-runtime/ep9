@@ -1080,7 +1080,7 @@ fn new_unique(rt: &Runtime, proto: u64, d: u64, counts: u64, flags: i32, info: u
 /// The child of `shape` for the key and attributes, if the transition is live: the +32 word,
 /// then the sorted table ([`table_find`]: a scan up to [`TABLE_SCAN_MAX`] slots, else a binary
 /// search). Debug builds check one child per (key, attributes) ([`debug_one_child`]).
-fn find_transition(shape: u64, key: u64, attrs: i32, how: Probe) -> Option<u64> {
+pub(crate) fn find_transition(shape: u64, key: u64, attrs: i32, how: Probe) -> Option<u64> {
     let s = cell(shape);
     let t = rd(s, shf::TRANSITION);
     let tab = rd(s, shf::TABLE);

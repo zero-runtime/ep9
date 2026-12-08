@@ -382,3 +382,6 @@ mod err_stack_lines;
 
 // JSON-STRINGIFY-FAST (`abi/json.rs` `Cx::json_members`): at the file end.
 mod json_members;
+
+// JSON-PARSE-FAST (`abi/json_parse.rs`): at the file end, so no cited line above moves.
+mod json_parse;

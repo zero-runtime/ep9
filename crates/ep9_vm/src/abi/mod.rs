@@ -1798,3 +1798,6 @@ mod json;
 // `lastIndexOf` and `includes`.
 mod dense;
 pub use self::dense::{DenseFind, DenseShift};
+// JSON-PARSE-FAST (H20 part 2): the JSON.parse text, keys and strings on the string payload,
+// and the member add through the shape tree.
+mod json_parse;

@@ -245,7 +245,7 @@ fn field_init(rt: &Runtime, o: u64, s: u64, f: usize, v: u64) {
 /// out-of-line store is too small; also the add with growth of `ic::grow_add`). GC point.
 ///
 /// The front only: an in-object field (`f` below the capacity of `s`) returns with no call.
-/// It has two callers (`own_add` and `ic::grow_add`), so it is `#[inline(always)]`: as an
+/// Its callers (`own_add`, `own_add_on`, `ic::grow_add`) inline it (`#[inline(always)]`): as an
 /// out-of-line function, each add paid a call and 6 register saves on this early return
 /// (M8-P0 bench mode: t0-gen +1.9% Ir). The rest is [`reserve_field_slots`].
 #[inline(always)]
@@ -487,6 +487,20 @@ pub(crate) fn own_add(rt: &Runtime, o: u64, key: u64, v: u64, attrs: i32) {
         }
     }
     dict_add(rt, o, key, v, attrs);
+    shape::note_change(rt, o);
+}
+
+/// [`own_add`] of a new key whose transition the caller found: `child` is the transition of
+/// the fast tree shape of `o` for that key (`shape::find_transition`; JSON.parse,
+/// `Cx::json_member`), so `o` does not have the key. The steps of [`own_add`] after
+/// `shape::add_with` gave `child`. GC point (a SLOTS cell that grows).
+pub(crate) fn own_add_on(rt: &Runtime, o: u64, child: u64, v: u64) {
+    debug_assert!(shape::count(child) > 0 && !shape::is_prototype_object(o));
+    let f = shape::count(child) - 1;
+    // GC point: `o`, `child` and `v` live in Rust locals (CSS).
+    reserve_field(rt, o, child, f);
+    field_init(rt, o, child, f, v);
+    shape::install(rt, o, child);
     shape::note_change(rt, o);
 }
 
