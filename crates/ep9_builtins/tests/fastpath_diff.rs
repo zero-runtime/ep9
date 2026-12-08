@@ -226,13 +226,13 @@ const INVENTORY: &[FastPath] = &[
     },
     FastPath {
         id: "regexp-flags",
-        site: "crates/ep9_builtins/src/regexp/symbols.rs:45, :60, :961; ep9_vm regexp.rs:480, :518",
+        site: "crates/ep9_builtins/src/regexp/symbols.rs:45, :60, :1008; ep9_vm regexp.rs:1005, :1043",
         off: Off::Guard,
         what: "the flags text from [[RegExpRecord]] for a RegExp with its initial shape (RX0b)",
     },
     FastPath {
         id: "regexp-subject",
-        site: "crates/ep9_builtins/src/regexp/symbols.rs:182, :276, :961; regexp/exec.rs:58",
+        site: "crates/ep9_builtins/src/regexp/symbols.rs:182, :276, :1008; regexp/exec.rs:58",
         off: Off::Guard,
         what: "the subject S read in place by range (RX0b)",
     },
