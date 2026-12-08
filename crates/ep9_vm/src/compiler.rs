@@ -10,13 +10,13 @@
 //!     compile_script    -> ep9_frontend::compile (sloppy Script)  script entry (ABI script.rs)
 //! ```
 //!
-//! The callers (P3-EVAL-VM): direct eval (`interp/slow/eval.rs`), the global `eval`,
-//! `Function` and `GeneratorFunction` (`natives.rs`, `generator.rs`) and `Cx::evaluate_script`,
-//! all through `abi/script.rs`. With no hooks they throw an `EvalError` ("code generation from
-//! strings is not available"); a [`CompileFailure::Unsupported`] result throws the v0
-//! not-implemented `Error` (`"unsupported: <construct>"`), never a `SyntaxError`. A
-//! `compile_function` unit (from `compile_function_ctor`) is eval code whose function 0
-//! returns the new closure; the VM runs it with no context and `this` = the global this.
+//! The callers (P3-EVAL-VM): direct eval (`interp/slow/eval.rs`), the global `eval`, `Function`
+//! and `GeneratorFunction` (`natives.rs`, `generator.rs`) and `Cx::evaluate_script`, all through
+//! `abi/script.rs`. No hooks: they throw an `EvalError` ("code generation from strings is not
+//! available"). A [`CompileFailure::Unsupported`] result throws the v0 not-implemented `Error`
+//! (`"unsupported: <construct>"`), never a `SyntaxError`. A `compile_function` unit is eval code
+//! whose function 0 returns the new closure (no context, `this` = the global this). A hook is a
+//! function of its inputs: the eval cache (`eval_cache.rs`) loads a copy for the same input.
 //!
 //! [`IsolateConfig::compiler`]: crate::IsolateConfig::compiler
 
@@ -40,8 +40,8 @@ pub enum CompileFailure {
 /// The result of a compiler hook.
 pub type CompileResult = Result<VerifiedUnit, CompileFailure>;
 
-/// Compiler entry points for code made at run time (C2), each a function of its inputs: the VM
-/// loads a verified unit like a script unit, or a copy for the same input (its eval cache).
+/// Compiler entry points for code made at run time (C2). Every unit a hook returns is
+/// verified; the VM loads it like a script unit.
 #[derive(Clone, Copy, Debug)]
 pub struct CompilerHooks {
     /// Eval code (PerformEval, ECMA-262 §19.2.1.1): `source` for the caller that `ctx`
