@@ -206,3 +206,7 @@ pub mod internals {
     #[doc(hidden)]
     pub const STRING_CHAR_CODE_AT: crate::HostFn = crate::abi::strings::char_code_at;
 }
+
+// The eval cache (route EVAL-LAZY-CACHE): `eval_cache.rs`. Declared here, after the cited lines
+// above, so their line numbers stay.
+mod eval_cache;
