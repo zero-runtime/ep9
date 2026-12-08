@@ -820,3 +820,27 @@ embed (not core): impl JsonText :: pub fn is_empty(&self) -> bool
 embed (not core): impl JsonText :: pub fn push_ascii(&mut self, &[u8])
 embed (not core): impl JsonText :: pub fn push_units(&mut self, &[u16])
 embed (not core): #[doc(hidden)] pub const STRING_CHAR_CODE_AT: HostFn
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum DenseFind { Found(u64), Absent, Stop(u64) }
+abi: #[derive(Clone, Copy, Debug)] pub enum DenseShift<'s> { Done(Local<'s>), Stop { len: u64, first: Local<'s>, k: u64 } }
+abi: impl<'s> Cx<'s> :: pub fn dense_shift(&mut self, impl Into<Local<'s, JsObject>>) -> JsResult<Option<DenseShift<'s>>>
+abi: impl<'s> Cx<'s> :: pub fn dense_index_of(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>, u64, u64) -> JsResult<DenseFind>
+abi: impl<'s> Cx<'s> :: pub fn dense_includes(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>, u64, u64) -> JsResult<DenseFind>
+abi: impl<'s> Cx<'s> :: pub fn dense_last_index_of(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>, u64) -> JsResult<DenseFind>
+path: ep9_vm::DenseFind = abi::DenseFind
+path: ep9_vm::abi::DenseFind
+path: ep9_vm::DenseShift = abi::DenseShift
+path: ep9_vm::abi::DenseShift
+abi: impl<'s> Cx<'s> :: pub fn promise_species_is_intrinsic(&self, impl Into<Local<'s, JsObject>>, BuiltinId) -> bool
+abi: impl<'s> Cx<'s> :: pub fn perform_promise_then_derived(&mut self, Local<'s, JsObject>, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Local<'s, JsObject>
+abi: impl<'s> Cx<'s> :: pub fn json_members(&mut self, impl Into<Local<'s, JsObject>>, impl FnMut(&mut Self, Local<'s, JsKey>, Local<'s>) -> JsResult<()>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn json_parse_text(&mut self, impl Into<Local<'s, JsString>>) -> Option<Local<'s, FlatStr>>
+abi: impl<'s> Cx<'s> :: pub fn json_units(&self, Local<'s, FlatStr>) -> JsStr<'_>
+abi: impl<'s> Cx<'s> :: pub fn json_key(&mut self, Local<'s, FlatStr>, usize, usize) -> Local<'s, JsKey>
+abi: impl<'s> Cx<'s> :: pub fn json_string(&mut self, Local<'s, FlatStr>, usize, usize) -> Local<'s, JsString>
+abi: impl<'s> Cx<'s> :: pub fn json_member(&mut self, Local<'s, JsObject>, Local<'s, JsKey>, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn regexp_exec_is_builtin(&mut self, impl Into<Local<'s>>, BuiltinId) -> bool
+abi: impl<'s> Cx<'s> :: pub fn regexp_last_index(&mut self, impl Into<Local<'s>>) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_match_array(&mut self, impl Into<Local<'s, JsString>>, &MatchRecord, Option<Local<'s>>) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_set_last_index(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn regexp_symbol_method(&self, impl Into<Local<'s>>, WellKnownSymbol) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn well_known_symbol(&self, WellKnownSymbol) -> Local<'s, JsSymbol>

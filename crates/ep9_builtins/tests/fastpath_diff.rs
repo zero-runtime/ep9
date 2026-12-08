@@ -226,13 +226,13 @@ const INVENTORY: &[FastPath] = &[
     },
     FastPath {
         id: "regexp-flags",
-        site: "crates/ep9_builtins/src/regexp/symbols.rs:45, :60, :961; ep9_vm regexp.rs:480, :518",
+        site: "crates/ep9_builtins/src/regexp/symbols.rs:45, :60, :1008; ep9_vm regexp.rs:1026, :1064",
         off: Off::Guard,
         what: "the flags text from [[RegExpRecord]] for a RegExp with its initial shape (RX0b)",
     },
     FastPath {
         id: "regexp-subject",
-        site: "crates/ep9_builtins/src/regexp/symbols.rs:182, :276, :961; regexp/exec.rs:58",
+        site: "crates/ep9_builtins/src/regexp/symbols.rs:182, :276, :1008; regexp/exec.rs:58",
         off: Off::Guard,
         what: "the subject S read in place by range (RX0b)",
     },
@@ -284,6 +284,106 @@ const INVENTORY: &[FastPath] = &[
         what: "QuoteJSONString of JSON.stringify (values and keys) runs the SIMD body of the \
                CPU on the flat payload (SSE2 or AVX2 on x86-64, NEON on aarch64; SWAR \
                elsewhere) into a one-byte text; off: the per-unit reference loop",
+    },
+    // ---- ARRAY-DENSE-FAST (the switch) ----
+    FastPath {
+        id: "array-dense-shift",
+        site: "crates/ep9_vm/src/abi/dense.rs dense_shift (from ep9_builtins array.rs shift)",
+        off: Off::Switch,
+        what: "Array.prototype.shift on an extensible Array that is not a prototype, with a \
+               dense store, a writable length and no hole: steps 2-9 in one move of the \
+               elements",
+    },
+    FastPath {
+        id: "array-dense-search",
+        site: "crates/ep9_vm/src/abi/dense.rs dense_index_of, dense_last_index_of, \
+               dense_includes (from ep9_builtins array.rs indexOf, lastIndexOf, includes)",
+        off: Off::Switch,
+        what: "the element loops of indexOf, lastIndexOf and includes on an Array with a dense \
+               store: each present element with no HasProperty or Get steps, up to a hole or \
+               an index past length, where the spec steps run for that index",
+    },
+    // ---- PROMISE-SPECIES-FAST (the switch) ----
+    FastPath {
+        id: "promise-then",
+        site: "crates/ep9_vm/src/abi/jobs.rs promise_species_is_intrinsic, \
+               perform_promise_then_derived, settle_derived (from ep9_builtins promise.rs then)",
+        off: Off::Switch,
+        what: "Promise.prototype.then on a promise of %Promise.prototype% with no own \
+               constructor, while Promise.prototype.constructor and Promise[Symbol.species] are \
+               the intrinsic ones: the new promise with no Get, no species getter call and no \
+               resolving functions; its reaction job settles it directly",
+    },
+    // ---- JSON-STRINGIFY-FAST (the switch) ----
+    FastPath {
+        id: "json-members",
+        site: "crates/ep9_vm/src/abi/json.rs json_members (from ep9_builtins \
+               json/stringify.rs serialize_object)",
+        off: Off::Switch,
+        what: "SerializeJSONObject with no PropertyList and no ReplacerFunction, on a plain \
+               object (kind OBJECT, a fast shape, no elements): K and each Get from the shape \
+               and the fields, with [[Get]] for an accessor and after user code changed the \
+               shape; off: EnumerableOwnProperties, then Get of each key",
+    },
+    // ---- JSON-PARSE-FAST (the switch) ----
+    FastPath {
+        id: "json-parse",
+        site: "crates/ep9_builtins/src/json/parse/fast.rs (from json/parse.rs parse); \
+               crates/ep9_vm/src/abi/json_parse.rs json_parse_text, json_member",
+        off: Off::Switch,
+        what: "JSON.parse with no callable reviver: the text read in place, keys interned from \
+               it (a key cache), members added through the transition of the shape; off: the \
+               loop of json/parse.rs on a copy of the text",
+    },
+    // ---- RX-GLUE-FAST (the switch) ----
+    FastPath {
+        id: "regexp-literal",
+        site: "crates/ep9_vm/src/regexp.rs new_regexp (object_shape, flags_text, alloc_regexp; \
+               the program index of compiled)",
+        off: Off::Switch,
+        what: "a new RegExp object takes the cached shape of its prototype (lastIndex in its \
+               one in-object field) and the cached flags text; a seen (pattern string, flags) \
+               finds its program in the index of the GC epoch; off: new_slot_object, the \
+               lastIndex define and the LRU scan",
+    },
+    FastPath {
+        id: "regexp-last-index",
+        site: "crates/ep9_vm/src/regexp.rs last_index, set_last_index (Cx::regexp_last_index, \
+               Cx::regexp_set_last_index; from ep9_builtins regexp/exec.rs get_last_index, \
+               put_last_index)",
+        off: Off::Switch,
+        what: "Get and Set of lastIndex on a RegExp object read and write its own field (a \
+               writable one for a Set); off: the Get and the Set",
+    },
+    FastPath {
+        id: "regexp-method-get",
+        site: "crates/ep9_vm/src/regexp.rs proto_value (Cx::regexp_exec_is_builtin, \
+               Cx::regexp_symbol_method; from ep9_builtins regexp/exec.rs regexp_exec and \
+               string/pattern.rs get_method)",
+        off: Off::Switch,
+        what: "Get(R, exec) of RegExpExec and Get(R, @@match, @@replace, ...) of GetMethod for \
+               a RegExp with only lastIndex own and the realm's %RegExp.prototype%: its own \
+               data property there, read at each call; off: the Gets",
+    },
+    FastPath {
+        id: "regexp-result",
+        site: "crates/ep9_vm/src/regexp.rs match_array (Cx::regexp_match_array; from \
+               ep9_builtins regexp/exec.rs result_array)",
+        off: Off::Switch,
+        what: "the result array of RegExpBuiltinExec for a pattern with no named group: the \
+               cached shape (index, input, groups, indices), the fields stored in place; off: \
+               ArrayCreate and CreateDataPropertyOrThrow per property",
+    },
+    // ---- ASYNC-AWAIT-FAST (the switch) ----
+    FastPath {
+        id: "await-resume",
+        site: "crates/ep9_vm/src/abi/jobs.rs perform_await, await_job, resume_await (called \
+               by interp/slow/async_fn.rs and async_gen.rs at an await)",
+        off: Off::Switch,
+        what: "Await in an async function or an async generator puts the object in the \
+               reaction, or in an AWAIT job for a settled promise, in place of its two \
+               closures, and the job resumes it; off: the closures, PerformPromiseThen and \
+               the closures' call",
     },
 ];
 
@@ -2016,6 +2116,358 @@ const CASES: &[Case] = &[
               var big = 'abc\\\\def\"gh\\n'.repeat(7000); var t = JSON.stringify({ big: big, n: [1.5, -0, 1e21] });\n\
               out.push(t.length, t.slice(0, 40), t.slice(-40));\n\
               print(out.join('|'));",
+        spec: None,
+    },
+    // ---- array-dense-shift ----
+    Case {
+        path: "array-dense-shift",
+        name: "each dense form shifted to empty, a deck from slice, a subclass, a popped fuse",
+        src: "var J = { __proto__: new Proxy({}, { get: function () { throw new Error('no'); } }) };\n\
+              var out = [], a = [1, 2, 3], d = [1.5, -0, NaN, 2], o = [{ x: 1 }, 'b', null, undefined];\n\
+              out.push(a.shift(), a.join(), a.length, 2 in a, d.shift(), 1 / d[0], d[1], d.length);\n\
+              out.push(o.shift().x, o.join('|'), o.length);\n\
+              var lit = []; for (var i = 0; i < 52; i++) lit.push(i);\n\
+              var deck = lit.slice(0), sum = 0; while (deck.length) sum += deck.shift();\n\
+              out.push(sum, deck.length, deck.shift(), deck.length);\n\
+              var h = new Array(3); h[0] = 'x'; h[1] = 'y'; h[2] = 'z'; out.push(h.shift(), h.join(), h.length);\n\
+              class A extends Array {} var sub = A.of(7, 8); out.push(sub.shift(), sub.length, sub instanceof A);\n\
+              a.push(9); a[4] = 'e'; out.push(a.join(), a.length, a.shift(), a.join(), 3 in a);\n\
+              var strs = []; for (var j = 0; j < 40; j++) strs.push('s' + j);\n\
+              while (strs.length > 3) strs.shift(); out.push(strs.join());\n\
+              print(out.join());",
+        spec: None,
+    },
+    Case {
+        path: "array-dense-shift",
+        name: "the spec steps: a hole, levels, a read-only length, an accessor, a prototype, a proxy",
+        src: "var out = [];\n\
+              Array.prototype[1] = 'P'; var h = [0, , 2]; out.push(h.shift(), h.join(), h.length, h.hasOwnProperty(0));\n\
+              delete Array.prototype[1];\n\
+              var ne = Object.preventExtensions([1, 2, 3]); out.push(ne.shift(), ne.join(), ne.length);\n\
+              var se = Object.seal([1, 2]); try { se.shift(); } catch (e) { out.push(e.name, se.join(), se.length); }\n\
+              var fz = Object.freeze([1, 2]); try { fz.shift(); } catch (e) { out.push(e.name, fz.join()); }\n\
+              var rl = [1, 2, 3]; Object.defineProperty(rl, 'length', { writable: false });\n\
+              try { rl.shift(); } catch (e) { out.push(e.name, rl.join(), rl.length); }\n\
+              var ac = [1, 2, 3]; Object.defineProperty(ac, 1, { get: function () { out.push('get'); return 'g'; },\n\
+                set: function (v) { out.push('set ' + v); }, configurable: true });\n\
+              out.push(ac.shift(), ac.length, ac[0]);\n\
+              var pa = [5, 6, 7], child = Object.create(pa); out.push(pa.shift(), child[0], child.length);\n\
+              var log = [], px = new Proxy([1, 2], { deleteProperty: function (t, k) { log.push('del ' + k); return delete t[k]; } });\n\
+              out.push(Array.prototype.shift.call(px), px.length, log.join());\n\
+              var al = { length: 2, 0: 'a', 1: 'b' }; out.push(Array.prototype.shift.call(al), al.length, al[0], 1 in al);\n\
+              var saved = Object.getPrototypeOf(Array.prototype), seen = [];\n\
+              Object.setPrototypeOf(Array.prototype, new Proxy(saved, { has: function (t, k) { seen.push(String(k)); return Reflect.has(t, k); } }));\n\
+              var q = [1, , 3], r = [4, 5, 6]; out.push(q.shift(), q.join(), r.shift(), r.join());\n\
+              Object.setPrototypeOf(Array.prototype, saved); out.push(seen.join('/'));\n\
+              print(out.join());",
+        spec: None,
+    },
+    // ---- array-dense-search ----
+    Case {
+        path: "array-dense-search",
+        name: "IsStrictlyEqual and SameValueZero on each dense form, fromIndex, a frozen Array",
+        src: "var out = [], a = [1, 2, 3, 2, 'x', -0, NaN, null, undefined, true];\n\
+              for (var v of [2, 4, 0, -0, NaN, null, undefined, true, 'x', '2'])\n\
+                out.push(a.indexOf(v), a.lastIndexOf(v), a.includes(v), a.indexOf(v, 3), a.lastIndexOf(v, -6), a.includes(v, -2));\n\
+              var d = [0.5, 1, 1.5, NaN, -0];\n\
+              for (var w of [1, 1.5, NaN, 0, '1', 2]) out.push(d.indexOf(w), d.lastIndexOf(w), d.includes(w), d.indexOf(w, 2));\n\
+              var s = ['x', 'ab' + 'cd', 'abcd'], o = {}, objs = [{}, o, Symbol.iterator, 5n];\n\
+              out.push(s.indexOf('abc' + 'd'), s.lastIndexOf('a' + 'bcd'), objs.indexOf(o), objs.includes({}),\n\
+                objs.indexOf(Symbol.iterator), objs.includes(5n), objs.indexOf(5));\n\
+              var f = Object.freeze([1, 2, 3]); out.push(f.indexOf(3), f.includes(2), f.lastIndexOf(1));\n\
+              var big = []; for (var i = 0; i < 700; i++) big.push(i * 2);\n\
+              out.push(big.indexOf(1398), big.lastIndexOf(0), big.includes(700), big.indexOf(-1), big.indexOf(2, -1e9), big.lastIndexOf(4, 1e9));\n\
+              out.push(a.indexOf(1, Infinity), a.lastIndexOf(1, -Infinity), a.includes(1, Infinity), [].indexOf(undefined), [].includes(undefined));\n\
+              print(out.join());",
+        spec: None,
+    },
+    Case {
+        path: "array-dense-search",
+        name: "a hole, Array.prototype elements, a proxy trap, a fromIndex that changes the Array",
+        src: "var out = [], h = [1, , 3];\n\
+              out.push(h.indexOf(3), h.indexOf(undefined), h.includes(undefined), h.lastIndexOf(1), h.lastIndexOf(undefined));\n\
+              Array.prototype[1] = 'P'; var p = [0, , 2];\n\
+              out.push(p.indexOf('P'), p.includes('P'), p.lastIndexOf('P'), p.indexOf(undefined)); delete Array.prototype[1];\n\
+              var c = [1, 2, 3, 4]; Array.prototype[3] = 4;\n\
+              out.push(c.indexOf(4, { valueOf: function () { c.length = 2; return 0; } }), c.length); delete Array.prototype[3];\n\
+              var e = [1, 2, 3, 4];\n\
+              out.push(e.lastIndexOf(1, { valueOf: function () { e.length = 1; return 3; } }));\n\
+              out.push(e.includes(undefined, { valueOf: function () { e.length = 4; return 0; } }));\n\
+              var m = [1, 2, 3]; out.push(m.includes(undefined, { valueOf: function () { delete m[1]; return 0; } }));\n\
+              var g = [1, 2]; out.push(g.indexOf(9, { valueOf: function () { g[100000] = 9; return 0; } }), g.length);\n\
+              var log = [], saved = Object.getPrototypeOf(Array.prototype);\n\
+              Object.setPrototypeOf(Array.prototype, new Proxy(saved, { has: function (t, k) { log.push('has ' + String(k)); return Reflect.has(t, k); },\n\
+                get: function (t, k, r) { if (k === '1') log.push('get 1'); return Reflect.get(t, k, r); } }));\n\
+              var q = [1, , 3]; out.push(q.indexOf(3), q.lastIndexOf(1), q.includes(undefined), q.indexOf(7));\n\
+              Object.setPrototypeOf(Array.prototype, saved); out.push(log.join('/'));\n\
+              var ac = [1, 2, 3]; Object.defineProperty(ac, 1, { get: function () { out.push('get'); return 2; }, configurable: true });\n\
+              out.push(ac.indexOf(2), ac.includes(3), ac.lastIndexOf(1));\n\
+              var px = new Proxy([1, 2, 3], {}), al = { length: 3, 0: 'a', 2: 'c' };\n\
+              out.push(Array.prototype.indexOf.call(px, 3), Array.prototype.includes.call(px, 2), Array.prototype.lastIndexOf.call(px, 1));\n\
+              out.push(Array.prototype.indexOf.call(al, 'c'), Array.prototype.includes.call(al, undefined), Array.prototype.includes.call('abc', 'b'));\n\
+              print(out.join());",
+        spec: None,
+    },
+    // ---- promise-then ----
+    Case {
+        path: "promise-then",
+        name: "then chains: values, reasons, empty handlers, thenables, self-resolution, finally",
+        src: "var log = [];\n\
+              var p = Promise.resolve(1), d = p.then(function (v) { log.push('a' + v); return v + 1; });\n\
+              log.push(Object.getPrototypeOf(d) === Promise.prototype, d !== p);\n\
+              d.then(function (v) { log.push('b' + v); });\n\
+              Promise.reject(new Error('r')).then(undefined, function (e) { log.push('c' + e.message); throw 'again'; })\n\
+                .then(null, function (e) { log.push('d' + e); });\n\
+              Promise.resolve(2).then(5, 6).then(function (v) { log.push('e' + v); });\n\
+              Promise.reject(3).then(5).then(null, function (e) { log.push('f' + e); });\n\
+              Promise.resolve(4).then(function () { return { then: function (r) { log.push('g'); r('h'); } }; })\n\
+                .then(function (v) { log.push(v); });\n\
+              Promise.resolve(5).then(function () { return Promise.resolve('i'); }).then(function (v) { log.push(v); });\n\
+              var res; new Promise(function (r) { res = r; }).then(function (v) { log.push('k' + v); }); res('late');\n\
+              var q = Promise.resolve(6); q.then(function () { log.push('m1'); }); q.then(function () { log.push('m2'); });\n\
+              var self = Promise.resolve(7).then(function () { return self; });\n\
+              self.then(null, function (e) { log.push(e.name + ': ' + e.message); });\n\
+              Promise.reject(8).catch(function (e) { log.push('caught' + e); });\n\
+              Promise.resolve(9).finally(function () { log.push('fin'); }).then(function (v) { log.push('fv' + v); });\n\
+              var tagged = Promise.resolve(10); tagged.tag = 1; tagged.then(function (v) { log.push('t' + v); });\n\
+              (async function () { log.push('aw' + await Promise.resolve(11)); })();\n\
+              for (var i = 0; i < 50; i++) d = d.then(function (v) { return v + 1; });\n\
+              d.then(function (v) { log.push('chain' + v); print(log.join()); });",
+        spec: None,
+    },
+    Case {
+        path: "promise-then",
+        name: "the spec steps: a subclass, own constructor, constructor and species changed",
+        src: "var out = [];\n\
+              class Sub extends Promise { constructor(ex) { out.push('Sub'); super(ex); } }\n\
+              var s = Sub.resolve(1); var sd = s.then(function (v) { return v; }); out.push(sd instanceof Sub);\n\
+              var o = Promise.resolve(2), gets = 0;\n\
+              Object.defineProperty(o, 'constructor', { get: function () { gets++; return Sub; } });\n\
+              out.push(o.then(function () {}) instanceof Sub, gets);\n\
+              var n = Promise.resolve(3); n.constructor = 5; try { n.then(); } catch (e) { out.push(e.name); }\n\
+              try { Promise.prototype.then.call({ then: function () {} }); } catch (e) { out.push(e.name); }\n\
+              var p = Promise.resolve(4);\n\
+              Promise.prototype.constructor = Sub; out.push(p.then() instanceof Sub);\n\
+              Promise.prototype.constructor = Promise; out.push(p.then() instanceof Sub);\n\
+              Object.defineProperty(Promise.prototype, 'constructor', { get: function () { gets++; return Promise; }, configurable: true });\n\
+              p.then(); out.push(gets); delete Promise.prototype.constructor;\n\
+              out.push(Object.getPrototypeOf(p.then()) === Promise.prototype);\n\
+              Object.defineProperty(Promise.prototype, 'constructor', { value: Promise, writable: true, configurable: true });\n\
+              var desc = Object.getOwnPropertyDescriptor(Promise, Symbol.species), sp = 0;\n\
+              Object.defineProperty(Promise, Symbol.species, { get: function () { sp++; return Sub; }, configurable: true });\n\
+              out.push(p.then() instanceof Sub, sp);\n\
+              var made = 0; function Fake(ex) { made++; ex(function (v) { out.push('fake ' + v); }, function () {}); }\n\
+              Object.defineProperty(Promise, Symbol.species, { value: Fake, configurable: true });\n\
+              out.push(p.then(function (v) { return v; }) instanceof Fake, made);\n\
+              delete Promise[Symbol.species]; out.push(Object.getPrototypeOf(p.then()) === Promise.prototype);\n\
+              Object.defineProperty(Promise, Symbol.species, desc);\n\
+              var saved = Promise.prototype.then;\n\
+              Promise.prototype.then = function (a, b) { out.push('patched'); return saved.call(this, a, b); };\n\
+              Promise.reject(5).catch(function (e) { out.push('caught ' + e); }); Promise.prototype.then = saved;\n\
+              Promise.resolve().then().then().then().then().then(function () { print(out.join()); });",
+        spec: None,
+    },
+    // ---- json-members ----
+    Case {
+        path: "json-members",
+        name: "plain objects: nested, symbol, private and hidden keys, getters, a gap, the other kinds",
+        src: "class C { #p = 1; x = 2; get y() { return this.#p; } }\n\
+              var s = Symbol('s'), o = { a: 1, b: 'x', c: [1, { d: null, e: -0 }], f: { g: {} }, get h() { return 'H'; } };\n\
+              o[s] = 3; Object.defineProperty(o, 'hid', { value: 4, enumerable: false }); o.i = new C(); o['4294967295'] = 5; o['-1'] = 6;\n\
+              var n = Object.create(null); n.z = [o.c, { y: 1 }];\n\
+              var idx = { b: 1 }; idx[1] = 'one'; idx[0] = 'zero';\n\
+              var del = { a: 1, b: 2, c: 3 }; delete del.b;\n\
+              var out = [JSON.stringify(o), JSON.stringify(n), JSON.stringify(idx), JSON.stringify(del), JSON.stringify(Object.freeze({ q: 1 }))];\n\
+              out.push(JSON.stringify({ a: o.f, b: [o.c] }, null, '\\t'), JSON.stringify(new Proxy({ a: { b: 1 } }, {})), JSON.stringify([new Error('e'), new Map(), (function () { return arguments; })(7, 8)]));\n\
+              out.push(JSON.stringify({ a: 1, b: { c: 2 } }, function (k, v) { return typeof v === 'number' ? v + 1 : v; }), JSON.stringify({ a: 1, b: 2, c: { a: 3 } }, ['a', 'c']));\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "json-members",
+        name: "user code in the walk: getters and toJSON that change the object, the prototype, cycles, BigInt",
+        src: "var out = [];\n\
+              var o1 = { a: 1, get b() { this.c = 'changed'; delete this.d; this.e = 5; return 2; }, c: 3, d: 4 };\n\
+              out.push(JSON.stringify(o1), JSON.stringify(o1));\n\
+              Object.prototype.c = 'proto'; var o2 = { get a() { delete this.b; delete this.c; return 1; }, b: 2, c: 3, d: 4 };\n\
+              out.push(JSON.stringify(o2)); delete Object.prototype.c;\n\
+              var o3 = { a: { toJSON: function () { o3.b = 'B'; Object.defineProperty(o3, 'c', { get: function () { return 'g'; } }); o3.z = 1; return 1; } }, b: 2, c: 3 };\n\
+              var o4 = { a: { toJSON: function () { o4.b = 'new'; return 1; } }, b: 'old' };\n\
+              var o5 = { get a() { this.z = 1; delete this.z; this.c = 'c2'; return 1; }, b: 2, c: 3 };\n\
+              var o6 = { a: { get x() { delete o6.b; return 1; } }, b: 2, c: 3 };\n\
+              var o7 = { a: { toJSON: function () { Object.defineProperty(o7, 'b', { enumerable: false }); return 1; } }, b: 2 };\n\
+              out.push(JSON.stringify(o3), JSON.stringify(o4), JSON.stringify(o5), JSON.stringify(o6), JSON.stringify(o7), JSON.stringify(o7));\n\
+              function P() { this.v = 1; } P.prototype.toJSON = function (k) { return k + this.v; };\n\
+              var n = 0; Object.defineProperty(Object.prototype, 'toJSON', { get: function () { n++; return undefined; }, configurable: true });\n\
+              out.push(JSON.stringify({ x: new P(), y: [{}, new P()], z: { toJSON: 7 } }), n); delete Object.prototype.toJSON;\n\
+              var cyc = { a: 1 }; cyc.self = cyc; try { JSON.stringify(cyc); } catch (e) { out.push(e.name); }\n\
+              try { JSON.stringify({ a: { b: 1n } }); } catch (e) { out.push(e.name, e.message); }\n\
+              try { JSON.stringify({ a: 1, get t() { throw new RangeError('g'); } }); } catch (e) { out.push(e.name, e.message); }\n\
+              var big = {}; for (var i = 0; i < 40; i++) big['k' + i] = i % 2 ? { v: i } : 'v' + i; out.push(JSON.stringify(big).length);\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    // ---- json-parse ----
+    Case {
+        path: "json-parse",
+        name: "records, keys, numbers, strings, a UTF-16 text",
+        src: "function dump(v) { return JSON.stringify(v, function (k, x) { return typeof x === 'number' && Object.is(x, -0) ? '-0' : x; }); }\n\
+              var recs = []; for (var i = 0; i < 80; i++) recs.push('{\"id\":' + i + ',\"url\":\"u' + i + '\",\"k' + (i % 9) + '\":[' + (i / 4) + ',-0,1e400,null],\"' + 'L'.repeat(20 + i % 7) + '\":{}}');\n\
+              var a = JSON.parse('[' + recs.join(',') + ']');\n\
+              print(a.length, dump(a[0]), dump(a[79]), Object.keys(a[40]).join());\n\
+              var o = JSON.parse('{\"__proto__\":1,\"b\":2,\"1\":3,\"b\":4,\"\\\\u0061\":\"\\\\ud800\\\\u00e9\",\"\":[0.1,123456789012345678,-12.5e-3]}');\n\
+              print(Object.keys(o).join(), dump(o), Object.getPrototypeOf(o) === Object.prototype);\n\
+              var w = JSON.parse('[{\"\\u4e2d\":\"\\u6587\",\"x\":1},{\"\\u4e2d\":\"\\u00e9\",\"x\":2.5}]');\n\
+              print(dump(w), w[1].x);",
+        spec: None,
+    },
+    Case {
+        path: "json-parse",
+        name: "SyntaxErrors, a SLICED text, deep nesting",
+        src: "var bad = ['', '{', '[1,]', '01', '\"\\\\u12\"', '{\"a\" 1}', '\"a\\u0001\"', 'tru', '[\\u4e2d]', '{\"\\\\q\":1}', '1 2'];\n\
+              print(bad.map(function (s) { try { JSON.parse(s); return 'ok'; } catch (e) { return e.message; } }).join('|'));\n\
+              var big = '[' + Array.from({ length: 30 }, function (_, i) { return '{\"n\":' + i + '}'; }).join(',') + ']';\n\
+              print(JSON.parse(('x' + big).slice(1))[29].n, JSON.parse('['.repeat(3000) + ']'.repeat(3000)).length);",
+        spec: None,
+    },
+    // ---- regexp-literal ----
+    Case {
+        path: "regexp-literal",
+        name: "literals evaluated again, each flag set, a subclass, another prototype, compile",
+        src: "function f(i) { return i % 2 ? /a(b)?/gi : /a(b)?/y; } var out = [];\n\
+              for (var i = 0; i < 6; i++) { var r = f(i); out.push(r.flags, r.lastIndex, r.test('xAb'), r.lastIndex); }\n\
+              var t = [/a/dgimsuy, /a/v, new RegExp('a', 'ysmigd'), RegExp(/a/gi), new RegExp(/a/m, 'g')];\n\
+              out.push(t.map(function (r) { return r.flags + Object.getOwnPropertyNames(r).join(); }).join());\n\
+              class R extends RegExp {} var s = new R('b', 'g'); out.push(s instanceof R, s.exec('ab').index, s.lastIndex);\n\
+              function F() {} F.prototype = Object.create(RegExp.prototype); var o = Reflect.construct(RegExp, ['c'], F);\n\
+              out.push(Object.getPrototypeOf(o) === F.prototype, o.test('c'));\n\
+              var c = /a/g; c.lastIndex = 3; c.compile('b+', 'i'); out.push(c.source, c.flags, c.lastIndex, c.test('xBB'));\n\
+              var d = Object.getOwnPropertyDescriptor(/z/, 'lastIndex'); out.push(d.value, d.writable, d.enumerable, d.configurable);\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "regexp-literal",
+        name: "many patterns and flag sets, one text in 3 flag sets, SyntaxErrors",
+        src: "var ok = 0; for (var r = 0; r < 2; r++) for (var i = 0; i < 300; i++) { var p = new RegExp('p' + i + '(x)?', i % 2 ? 'g' : ''); if (p.test('p' + i) && !p.test('p' + (i + 1) + 'q')) ok++; }\n\
+              var s = 'a.c'; var A = new RegExp(s), B = new RegExp(s, 'i'), C = new RegExp(s, 'g'); var out = [ok, A.test('ABC'), B.test('ABC'), C.test('abc'), C.lastIndex];\n\
+              for (var i = 0; i < 2; i++) { try { new RegExp('('); } catch (e) { out.push(e.name); } }\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    // ---- regexp-last-index ----
+    Case {
+        path: "regexp-last-index",
+        name: "global and sticky loops, ToLength values, valueOf, @@search, empty matches",
+        src: "var r = /a(\\d)?/g, out = [], m; while ((m = r.exec('a1xa2aa3')) !== null) out.push(m.index + ':' + r.lastIndex);\n\
+              var y = /b/y; y.lastIndex = 1; out.push(y.exec('abc').index, y.lastIndex, y.exec('abc'), y.lastIndex);\n\
+              var g = /a/g; [1.5, -1, -0, NaN, '1', 2 ** 53, Infinity, null, true].forEach(function (v) { g.lastIndex = v; out.push(g.test('aa') + ':' + g.lastIndex); });\n\
+              var o = /a/g; o.lastIndex = { valueOf: function () { out.push('valueOf'); return 1; } }; out.push(o.test('aa'), o.lastIndex);\n\
+              var q = /b/g; q.lastIndex = 5; out.push('abc'.search(q), q.lastIndex);\n\
+              out.push('a\\u{1F600}b'.match(/(?:)/gu).length, 'abc'.replace(/x*/g, '-'), [...'aaaa'.matchAll(/a/g)].length);\n\
+              var w = /a/g; for (var i = 0; i < 20; i++) w['p' + i] = i; delete w.p3; w.lastIndex = 1; out.push(w.exec('aaa').index, w.lastIndex);\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "regexp-last-index",
+        name: "a frozen or read-only lastIndex, valueOf that freezes, a receiver that is not a RegExp",
+        src: "var out = []; var f = Object.freeze(/a/g); try { f.exec('a'); } catch (e) { out.push(e.name); }\n\
+              var n = Object.freeze(/(a)/); out.push(n.exec('xa').index, 'xa'.search(n), 'xa'.replace(n, 'b'));\n\
+              var d = /a/g; Object.defineProperty(d, 'lastIndex', { writable: false }); try { 'aa'.match(d); } catch (e) { out.push(e.name); }\n\
+              var v = /a/g; v.lastIndex = { valueOf: function () { Object.defineProperty(v, 'lastIndex', { writable: false }); return 0; } };\n\
+              try { v.exec('a'); } catch (e) { out.push(e.name); }\n\
+              var o = { flags: 'g', n: 0, get lastIndex() { out.push('get' + this.n); return this.n; }, set lastIndex(x) { out.push('set' + x); this.n = x; },\n\
+              exec: function () { if (this.n >= 2) return null; this.n++; return [this.n === 1 ? '' : 'x']; } };\n\
+              out.push(RegExp.prototype[Symbol.match].call(o, 'ab').join(':'));\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    // ---- regexp-method-get ----
+    Case {
+        path: "regexp-method-get",
+        name: "the builtin exec and methods, then stored, a getter, deleted, own, a subclass",
+        src: "var out = [/a/.test('ba'), 'xab'.match(/a(b)/).join(), 'aXa'.replace(/a/g, 'b'), 'xa'.search(/a/), 'a,b'.split(/,/).join()];\n\
+              var e = RegExp.prototype.exec; RegExp.prototype.exec = function (s) { out.push('user'); return e.call(this, s); };\n\
+              out.push(/a/.test('a'), 'ab'.match(/b/)[0]); RegExp.prototype.exec = e; out.push(/a/.test('a'));\n\
+              Object.defineProperty(RegExp.prototype, 'exec', { get: function () { out.push('get'); return e; }, configurable: true }); out.push(/a/.test('a'));\n\
+              delete RegExp.prototype.exec; out.push(/a/.test('a')); RegExp.prototype.exec = e;\n\
+              var r = /a/; r.exec = function () { out.push('own'); return null; }; out.push(r.test('a'));\n\
+              class A extends RegExp { exec(s) { out.push('A'); return super.exec(s); } } out.push(new A('a').test('a'));\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "regexp-method-get",
+        name: "Symbol methods stored, a getter, own, null, not callable; IsRegExp and the species",
+        src: "var out = []; var m = RegExp.prototype[Symbol.match];\n\
+              RegExp.prototype[Symbol.match] = function (s) { out.push('user'); return m.call(this, s); }; out.push('ab'.match(/b/)[0]); RegExp.prototype[Symbol.match] = m;\n\
+              var rp = RegExp.prototype[Symbol.replace]; Object.defineProperty(RegExp.prototype, Symbol.replace, { get: function () { out.push('get'); return rp; }, configurable: true });\n\
+              out.push('ab'.replace(/b/, 'c')); Object.defineProperty(RegExp.prototype, Symbol.replace, { value: rp, writable: true, configurable: true });\n\
+              var r = /b/; r[Symbol.split] = function (s, l) { return ['own', s, l]; }; out.push('abc'.split(r, 2).join());\n\
+              var se = RegExp.prototype[Symbol.search]; RegExp.prototype[Symbol.search] = null; try { 'abc'.search(/c/); } catch (e) { out.push(e.name); }\n\
+              RegExp.prototype[Symbol.search] = 5; try { 'abc'.search(/c/); } catch (e) { out.push(e.name); } RegExp.prototype[Symbol.search] = se; out.push('abc'.search(/c/));\n\
+              try { 'abc'.startsWith(/a/); } catch (e) { out.push(e.name); } var o = /a/; o[Symbol.match] = false; out.push('/a/'.startsWith(o));\n\
+              class S extends RegExp { static get [Symbol.species]() { out.push('species'); return RegExp; } } out.push('a,b'.split(new S(',')).join());\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    // ---- regexp-result ----
+    Case {
+        path: "regexp-result",
+        name: "elements, keys, attributes, more than 3 groups, the d flag, named groups",
+        src: "var m = /(a)|(b)/.exec('xb'), d = Object.getOwnPropertyDescriptor(m, 'index'); var out = [m.length, m[2], m.index, m.input, m.groups, Object.keys(m).join(), d.writable, d.enumerable, d.configurable, JSON.stringify(m)];\n\
+              var l = 'q'.repeat(40), g = new RegExp('(a)(b)(c)(d)(e)(' + l + ')?(z)?').exec('_abcde' + l); out.push(g.length, g[6].length, g[7], Object.keys(g).length);\n\
+              var x = /(x)(y)?/d.exec('axy'); out.push(JSON.stringify(x.indices), x.indices.groups, Object.keys(x).join());\n\
+              var n = /(?<k>x)(y)?/d.exec('axy'); out.push(JSON.stringify(n), JSON.stringify(n.groups), JSON.stringify(n.indices.groups), Object.keys(n).join());\n\
+              var u = /(\\u{1F600})(.)/u.exec('x\\u{1F600}y'); out.push(u.index, u[1].length, u[2]);\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "regexp-result",
+        name: "a result changed after it is made, accessors on Array.prototype, many results",
+        src: "var out = []; var m = /a(b)/.exec('ab'); m.index = 5; m.push('x'); m.foo = 1; delete m.input; out.push(JSON.stringify(m), m.index, 'input' in m, Object.keys(m).join());\n\
+              Object.defineProperty(Array.prototype, 'index', { set: function () { out.push('setter'); }, get: function () { return 'p'; }, configurable: true });\n\
+              var k = /(b)/.exec('abc'); out.push(k.index, Object.keys(k).join()); delete Array.prototype.index;\n\
+              var keep = []; for (var i = 0; i < 300; i++) keep.push(/(\\d+)-(\\w)/.exec('n' + i + '-' + 'abc'[i % 3]));\n\
+              var bad = 0; for (var i = 0; i < 300; i++) if (keep[i][1] !== String(i) || keep[i].index !== 1) bad++; out.push(bad, keep[299].join());\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    // ---- await-resume ----
+    Case {
+        path: "await-resume",
+        name: "awaits of pending and settled promises, values, thenables and rejections; a \
+               replaced then and a constructor getter",
+        src: "var o = []; var pend; var pp = new Promise(function (r) { pend = r; });\n\
+              async function a() { o.push('a0'); await 1; o.push('a1'); await Promise.resolve(2); o.push('a2'); await pp; o.push('a3'); await { then: function (r) { o.push('then'); r(9); } }; o.push('a4'); return 'A'; }\n\
+              async function b() { try { await Promise.reject(new Error('x')); } catch (e) { o.push('b1 ' + e.message); } try { await null; throw 'y'; } finally { o.push('b2'); } }\n\
+              a().then(function (v) { o.push('a=' + v); }); b().catch(function (e) { o.push('b=' + e); });\n\
+              Promise.resolve().then(function () { o.push('t1'); pend('P'); }).then(function () { o.push('t2'); }).then(function () { o.push('t3'); }).then(function () { o.push('t4'); }).then(function () { o.push('t5'); }).then(function () { o.push('t6'); });\n\
+              var calls = 0, gets = 0, then0 = Promise.prototype.then;\n\
+              async function c() { Promise.prototype.then = function (f, r) { calls++; return then0.call(this, f, r); };\n\
+                Object.defineProperty(Promise.prototype, 'constructor', { get: function () { gets++; return Promise; }, configurable: true });\n\
+                var x = await Promise.resolve(1) + await 2 + await { then: function (r) { r(3); } };\n\
+                Promise.prototype.then = then0; Object.defineProperty(Promise.prototype, 'constructor', { value: Promise, writable: true, configurable: true }); return x; }\n\
+              var pc = c(); then0.call(pc, function (v) { o.push('c=' + v + ' calls ' + calls + ' gets ' + gets); });\n\
+              async function rec(n) { return n === 0 ? 0 : 1 + await rec(n - 1); }\n\
+              rec(50).then(function (v) { o.push('rec ' + v); print(o.join()); });",
+        spec: None,
+    },
+    Case {
+        path: "await-resume",
+        name: "async generators: yield, await, return, a throw after an await, queued requests, \
+               for await",
+        src: "var o = [];\n\
+              async function* g() { o.push('g0'); var x = yield 1; o.push('g1 ' + x); await Promise.resolve(); try { yield await Promise.reject('r'); } catch (e) { o.push('g2 ' + e); } yield Promise.resolve(3); return 'R'; }\n\
+              var it = g(); for (var k = 0; k < 5; k++) it.next(k).then(function (r) { o.push('n ' + r.value + ' ' + r.done); });\n\
+              async function* t() { await 0; throw new Error('boom'); }\n\
+              var ti = t(); ti.next().catch(function (e) { o.push('t ' + e.message); }); ti.next().then(function (r) { o.push('t2 ' + r.done); });\n\
+              async function* src() { yield 1; await null; yield 2; yield Promise.resolve(3); }\n\
+              async function f() { for await (var v of src()) o.push('a' + v); for await (var w of [Promise.resolve(4), 5, { then: function (r) { r(6); } }]) o.push('b' + w); return 'f'; }\n\
+              f().then(function (v) { o.push(v); print(o.join()); });\n\
+              Promise.resolve().then(function () { o.push('T1'); }).then(function () { o.push('T2'); }).then(function () { o.push('T3'); });",
         spec: None,
     },
 ];

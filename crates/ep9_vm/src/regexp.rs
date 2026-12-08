@@ -142,11 +142,20 @@ struct Entry {
     compiled: Option<Rc<Compiled>>,
 }
 
-/// The entries, and the free indices to reuse.
+/// The entries, and the free indices to reuse; the glue caches and the span buffer of
+/// RX-GLUE-FAST live here too, behind the table's `Rc` (so `ProgramTable`, which `Runtime`
+/// holds in place, keeps its size, and no `Runtime` field that a handler reads moves).
 #[derive(Default)]
 struct Programs {
     entries: Vec<Entry>,
     free: Vec<u32>,
+    /// The glue caches of one GC epoch ([`Glue`]): the weak source empties them at every
+    /// collection.
+    glue: Glue,
+    /// The span buffer that [`exec`] lends to the engine (no `Vec` per exec); Rust memory, no
+    /// Value. An exec takes it out and puts it back, so a nested exec (JS at an interrupt
+    /// poll) gets an empty one.
+    spans: Vec<Option<Span>>,
 }
 
 impl Programs {
@@ -196,6 +205,9 @@ struct ProgramCache {
     /// Programs compiled so far (tests: the hit and miss counts).
     #[cfg(test)]
     compiles: usize,
+    /// Hits of the program index of the glue (tests, RX-GLUE-FAST).
+    #[cfg(test)]
+    fast_hits: usize,
 }
 
 /// The cache hash of the pattern string `source`: its keyed process hash (`string::hash`:
@@ -340,6 +352,9 @@ impl ProgramTable {
                 .try_borrow_mut()
                 .expect("the RegExp program table is borrowed across a GC point");
             t.sweep(|b| w.is_live(val(b)));
+            // Every collection ends the glue epoch (minor and major: a weak source runs at
+            // each), so no cached Value outlives a GC point that could free its cell.
+            t.glue.clear();
             realms
                 .try_borrow_mut()
                 .expect("the RegExp legacy state is borrowed across a GC point")
@@ -432,6 +447,12 @@ impl ProgramTable {
         self.cache.borrow().compiles
     }
 
+    /// The number of program index hits so far (tests, RX-GLUE-FAST).
+    #[cfg(test)]
+    pub(crate) fn fast_hits(&self) -> usize {
+        self.cache.borrow().fast_hits
+    }
+
     /// The number of programs the cache holds (tests).
     #[cfg(test)]
     pub(crate) fn cached(&self) -> usize {
@@ -457,6 +478,531 @@ impl ProgramTable {
         let m = object::slot_get(re, slot::MATCHER);
         (m != UNDEFINED).then(|| int32_of(m))
     }
+
+    /// The glue caches (a borrow of the entries' cell: never across a GC point).
+    fn glue(&self) -> core::cell::Ref<'_, Glue> {
+        core::cell::Ref::map(self.inner.borrow(), |p| &p.glue)
+    }
+
+    /// The glue caches, to change (a borrow of the entries' cell: never across a GC point).
+    fn glue_mut(&self) -> core::cell::RefMut<'_, Glue> {
+        core::cell::RefMut::map(self.inner.borrow_mut(), |p| &mut p.glue)
+    }
+
+    /// Whether the glue caches hold anything (tests: a collection empties them).
+    #[cfg(test)]
+    pub(crate) fn glue_is_empty(&self) -> bool {
+        self.glue().is_empty()
+    }
+}
+
+// ---- the glue caches (RX-GLUE-FAST) -----------------------------------------------------------
+//
+// The work around the engine (route RX-GLUE-FAST; the JetStream 3 profiles of
+// OfflineAssembler, js-tokens, validatorjs and regexp-octane): a RegExp literal makes a new
+// object per evaluation, and each object, each exec and each match result interned the same
+// property names, looked up the same shapes and scanned the program cache by text. These
+// caches keep the answers for one GC epoch:
+//
+//   keys          the atoms of "lastIndex", "index", "input", "groups", "indices", "exec"
+//   flag_texts    the [[OriginalFlags]] string of each flag set
+//   object        (prototype, shape) of a new RegExp object: lastIndex in its in-object field
+//   match_shapes  (%Array.prototype%, shapes) of a match result with no named group: the
+//                 fields index, input, groups (and indices with the d flag), PACKED_ELEMENTS
+//   exec          (realm, id, function) of the builtin exec
+//   flags_fuse    (prototype, word) of the has_initial_flags fuse: its GuardFuse read
+//   programs      a direct-mapped index (source string, flag bits) -> program: no LRU scan
+//
+// Rules:
+// - Values in Rust memory, valid for one GC epoch: the table's weak source empties every
+//   cache at each collection (minor and major), as atoms.rs empties its number cache (H19-Q6).
+//   So no cached Value outlives a GC point that could free its cell (plan rule 8), the caches
+//   root nothing, and they keep no realm alive. Within an epoch no cell dies or moves, so a
+//   bits compare is an identity compare.
+// - They live in `Programs`, behind the table's `Rc` (`ProgramTable`, which `Runtime` holds in
+//   place, keeps its size: no `Runtime` field offset that a handler reads moves).
+// - Never hold a borrow of them across a GC point: the weak source borrows the entries' cell.
+//   Each reader copies out, drops the borrow, then allocates.
+// - Bounded: 6 + 256 words, 2 pairs, 1 triple, 1 word handle and 256 program entries of 24
+//   bytes (about 8.2 KiB). A program entry holds an `Rc` of a program the LRU holds too, or
+//   held until the entry's epoch: at most 256 programs (each of a pattern of at most
+//   CACHE_MAX_UNITS code units) stay alive through the index alone, until the next GC.
+// - Each fast path that reads a cache reads the human fast-path switch first
+//   (`call::human_fast_paths`): with it off the code runs the steps of b4224644.
+
+/// The spans that a [`Spans`] value keeps in place.
+const INLINE_SPANS: usize = 4;
+
+/// The longest span buffer (spans) that [`exec`] keeps for the next exec: 1,024 spans, 24 KiB.
+const KEPT_SPANS: usize = 1024;
+
+/// The capture spans of one match, as [`exec`] gives them (`[0]` the whole match, then each
+/// group: a span in code units, or `None`): up to [`INLINE_SPANS`] in place, with no
+/// allocation (a pattern with at most 3 groups), else in a `Vec`. One form per length, so the
+/// derived equality compares spans. Rust memory, no Value. Derefs to the span slice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Spans {
+    Inline(u8, [Option<Span>; INLINE_SPANS]),
+    Heap(Vec<Option<Span>>),
+}
+
+impl Spans {
+    /// The spans `caps`, copied.
+    pub(crate) fn of(caps: &[Option<Span>]) -> Spans {
+        if caps.len() <= INLINE_SPANS {
+            let mut a = [None; INLINE_SPANS];
+            a[..caps.len()].copy_from_slice(caps);
+            Spans::Inline(caps.len() as u8, a)
+        } else {
+            Spans::Heap(caps.to_vec())
+        }
+    }
+}
+
+impl Default for Spans {
+    fn default() -> Spans {
+        Spans::Inline(0, [None; INLINE_SPANS])
+    }
+}
+
+impl core::ops::Deref for Spans {
+    type Target = [Option<Span>];
+
+    fn deref(&self) -> &[Option<Span>] {
+        match self {
+            Spans::Inline(n, a) => &a[..usize::from(*n)],
+            Spans::Heap(v) => v,
+        }
+    }
+}
+
+/// A property name of the RegExp glue: [`key`] gives its atom with no hash and no probe after
+/// the first use in a GC epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Key {
+    LastIndex,
+    Index,
+    Input,
+    Groups,
+    Indices,
+    Exec,
+}
+
+/// The text of each [`Key`], in its order.
+const KEY_TEXTS: [&str; 6] = ["lastIndex", "index", "input", "groups", "indices", "exec"];
+
+/// Entries of the program index ([`Glue::programs`]; a power of two). As many as the LRU
+/// keeps ([`CACHE_ENTRIES`]), so the patterns of a working set rarely share an entry.
+const FAST_PROGRAMS: usize = 256;
+
+/// One program index entry: the pattern string (bits; 0 = empty), the flag bits, the program.
+#[derive(Clone, Default)]
+struct FastProgram {
+    source: u64,
+    flags: u8,
+    compiled: Option<Rc<Compiled>>,
+}
+
+/// The glue caches of one GC epoch (the section doc). 0 means "none" in each word: no cell has
+/// the bits 0.
+struct Glue {
+    keys: [u64; KEY_TEXTS.len()],
+    flag_texts: Box<[u64; 256]>,
+    object: (u64, u64),
+    match_shapes: (u64, [u64; 2]),
+    exec: Option<(u64, BuiltinId, u64)>,
+    flags_fuse: Option<(u64, Rc<crate::fuse::FuseWord>)>,
+    programs: Box<[FastProgram]>,
+}
+
+impl Default for Glue {
+    fn default() -> Glue {
+        Glue::new()
+    }
+}
+
+impl Glue {
+    fn new() -> Glue {
+        Glue {
+            keys: [0; KEY_TEXTS.len()],
+            flag_texts: Box::new([0; 256]),
+            object: (0, 0),
+            match_shapes: (0, [0; 2]),
+            exec: None,
+            flags_fuse: None,
+            programs: vec![FastProgram::default(); FAST_PROGRAMS].into_boxed_slice(),
+        }
+    }
+
+    /// Ends the epoch: every entry empty (the programs' `Rc`s are dropped). Not a GC point.
+    fn clear(&mut self) {
+        self.keys = [0; KEY_TEXTS.len()];
+        self.flag_texts.fill(0);
+        self.object = (0, 0);
+        self.match_shapes = (0, [0; 2]);
+        self.exec = None;
+        self.flags_fuse = None;
+        self.programs.fill(FastProgram::default());
+    }
+
+    /// Whether every entry is empty (tests).
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.keys == [0; KEY_TEXTS.len()]
+            && self.flag_texts.iter().all(|&t| t == 0)
+            && self.object == (0, 0)
+            && self.match_shapes == (0, [0; 2])
+            && self.exec.is_none()
+            && self.flags_fuse.is_none()
+            && self
+                .programs
+                .iter()
+                .all(|p| p.source == 0 && p.compiled.is_none())
+    }
+}
+
+/// The atom of the glue name `k`: interned at its first use in a GC epoch, then read from the
+/// cache. GC point (that first use).
+pub(crate) fn key(rt: &Runtime, k: Key) -> u64 {
+    let i = k as usize;
+    let have = rt.regexp_programs.glue().keys[i];
+    if have != 0 {
+        return have;
+    }
+    // GC point; no borrow held. A collection here starts a new epoch, and `a` (in this frame)
+    // is live in it.
+    let a = atoms::intern_str(rt, KEY_TEXTS[i]);
+    rt.regexp_programs.glue_mut().keys[i] = a;
+    a
+}
+
+/// The `[[OriginalFlags]]` string of `flags`: one string per flag set and GC epoch (a string
+/// is a value: sharing it is not observable). GC point.
+fn flags_text(rt: &Runtime, flags: Flags) -> u64 {
+    let b = usize::from(flags.bits());
+    let have = rt.regexp_programs.glue().flag_texts[b];
+    if have != 0 {
+        return have;
+    }
+    let t = object::new_string(rt, &flags.to_letters());
+    rt.regexp_programs.glue_mut().flag_texts[b] = t;
+    t
+}
+
+/// The program index slot of a pattern with cache hash `hash` and flag bits `flags`.
+fn fast_slot(hash: u64, flags: u8) -> usize {
+    let h = hash ^ u64::from(flags).wrapping_mul(0x9E37_79B9);
+    (h as usize) & (FAST_PROGRAMS - 1)
+}
+
+/// The shape of a new RegExp object of prototype `proto`: the root of `proto` for SLOT_OBJECT
+/// with 1 in-object field, plus `lastIndex` ({w}) in it. One per GC epoch (the last
+/// prototype asked). `None` if the add does not give such a fast shape. GC point (when it is
+/// not cached): `proto` lives in this frame.
+fn object_shape(rt: &Runtime, proto: u64) -> Option<u64> {
+    let (p, s) = rt.regexp_programs.glue().object;
+    if s != 0 && p == proto {
+        return Some(s);
+    }
+    let key = key(rt, Key::LastIndex);
+    let root = shape::initial_shape(rt, proto, kinds::SLOT_OBJECT, 1);
+    let bits = crate::field_rep::initial(int32_bits(0));
+    let shape::Added::Shape(s) = shape::add_with(rt, root, key, attr::WRITABLE, bits) else {
+        return None;
+    };
+    let fit = !shape::is_dictionary(s)
+        && shape::count(s) == 1
+        && shape::capacity(s) == 1
+        && shape::proto(s) == proto
+        && shape::key_at(s, 0) == key
+        && shape::details_at(s, 0).attrs() == attr::WRITABLE
+        && usize::from(shape::details_at(s, 0).field()) == 0;
+    if !fit {
+        return None;
+    }
+    rt.regexp_programs.glue_mut().object = (proto, s);
+    Some(s)
+}
+
+/// A new RegExp object of shape `s` ([`object_shape`]) whose internal slots hold `slots` (in
+/// [`slot`] order) and whose `lastIndex` is +0, in its in-object field: what
+/// `new_slot_object` and the `lastIndex` define make, with no key, no transition lookup and
+/// no out-of-line field cell. GC point: `s` and the values live in this frame.
+fn alloc_regexp(rt: &Runtime, s: u64, slots: [u64; slot::COUNT]) -> u64 {
+    // The slots cell first, filled while it is the newest cell (E2), as `new_slot_object`.
+    let c = rt.alloc(kinds::ELEMENTS, object::elems::DATA + 8 * slot::COUNT);
+    object::init(c, object::elems::CAPACITY, int32_bits(slot::COUNT as i32));
+    for (i, &v) in slots.iter().enumerate() {
+        object::init(c, object::elems::DATA + 8 * i, v);
+    }
+    // GC point: `c` lives in this frame.
+    let o = object::alloc_from_shape(rt, kinds::SLOT_OBJECT, s);
+    let class = int32_bits(i32::from(ObjectClass::RegExp.id()));
+    object::init(o, object::slot_obj::CLASS, class);
+    object::init(o, object::slot_obj::SLOTS, c.to_value().to_bits());
+    let o = o.to_value().to_bits();
+    // The first store of `lastIndex` (field 0), as `own_add` makes it (field_rep).
+    props::field_init(rt, o, s, 0, int32_bits(0));
+    o
+}
+
+/// The builtin `id` of the current realm (`builtins::existing_function`), cached for the GC
+/// epoch by (realm, id). Not a GC point.
+fn builtin_function(rt: &Runtime, id: BuiltinId) -> Option<u64> {
+    let realm = rt.root(crate::runtime::Root::Realm);
+    if let Some((r, i, f)) = rt.regexp_programs.glue().exec
+        && r == realm
+        && i == id
+    {
+        return Some(f);
+    }
+    let f = builtins::existing_function(rt, id)?;
+    rt.regexp_programs.glue_mut().exec = Some((realm, id, f));
+    Some(f)
+}
+
+/// The value of `Get(r, key)` when `r` is a RegExp object whose only own property is
+/// `lastIndex` (a fast shape of one key: `lastIndex` is made first and cannot be deleted), its
+/// `[[Prototype]]` is the current realm's `%RegExp.prototype%`, and there `key` (an atom or a
+/// symbol other than `lastIndex`) is an own data property: that property's value, read with
+/// no walk and no JS (`r` has no own `key`). `None` otherwise, and with the human fast paths
+/// off. The prototype is read at each call: a value store on it calls no hook, so no fuse can
+/// keep it. Not a GC point.
+///
+/// The one key is checked ([`is_last_index`]): an object of class RegExp that an embedder made
+/// with `Cx::new_object_with_slots` has no `lastIndex`, and its one own key may be `key`
+/// (Codex review round 1, finding 1).
+fn proto_value(rt: &Runtime, r: u64, key: u64) -> Option<u64> {
+    if !crate::call::human_fast_paths(rt) || !is_regexp(r) {
+        return None;
+    }
+    let s = shape::shape_of(r);
+    if shape::is_dictionary(s) || shape::count(s) != 1 || !is_last_index(rt, shape::key_at(s, 0)) {
+        return None;
+    }
+    let proto = builtins::intrinsic(rt, IntrinsicId::RegExpPrototype);
+    if !kinds::is_object(proto) || shape::proto(s) != proto {
+        return None;
+    }
+    let (v, a) = props::own_get_with(rt, proto, key, crate::key::Probe::Bits)?;
+    (a & attr::ACCESSOR == 0).then_some(v)
+}
+
+/// Whether the property key `k` is `lastIndex`: its cached atom ([`key`]), or, while that cache
+/// word is 0 (before the first use in a GC epoch), an atom of the text `lastIndex`, which is
+/// then cached (an atom is the only atom of its text, so it is the one [`key`] interns). No
+/// intern, so not a GC point: a collection empties the cache, and the next call reads the text.
+fn is_last_index(rt: &Runtime, k: u64) -> bool {
+    let i = Key::LastIndex as usize;
+    let have = rt.regexp_programs.glue().keys[i];
+    if have != 0 {
+        return k == have;
+    }
+    let hit = string::is_atom(k) && string::equals_text(k, JsStr::Latin1(KEY_TEXTS[i].as_bytes()));
+    if hit {
+        rt.regexp_programs.glue_mut().keys[i] = k;
+    }
+    hit
+}
+
+/// Whether `Get(r, "exec")` gives the builtin `id` of the current realm with no JS run, so
+/// RegExpExec (§22.2.7.1) may run RegExpBuiltinExec at once ([`proto_value`] of `exec` is that
+/// function). False when the human fast paths are off. GC point at the first call of a GC
+/// epoch (the key).
+pub(crate) fn exec_is_builtin(rt: &Runtime, r: u64, id: BuiltinId) -> bool {
+    if !crate::call::human_fast_paths(rt) || !is_regexp(r) {
+        return false;
+    }
+    // GC point first: `r` lives in this frame.
+    let key = key(rt, Key::Exec);
+    let Some(f) = builtin_function(rt, id) else {
+        return false;
+    };
+    let hit = proto_value(rt, r, key) == Some(f);
+    if hit {
+        crate::call::fast_hit!(17);
+    }
+    hit
+}
+
+/// `Get(r, w)` of a well-known symbol `w` (a RegExp method key: `@@match`, `@@replace`, ...)
+/// when [`proto_value`] gives it: the method found on `%RegExp.prototype%` with no walk, for
+/// GetMethod in the String pattern methods. `None` otherwise. Not a GC point.
+pub(crate) fn symbol_method(
+    rt: &Runtime,
+    r: u64,
+    w: crate::symbol::WellKnownSymbol,
+) -> Option<u64> {
+    let v = proto_value(rt, r, crate::symbol::well_known(rt, w))?;
+    crate::call::fast_hit!(17);
+    Some(v)
+}
+
+/// Where the own `lastIndex` of the RegExp object `r` (atom `key`) is, if `r` has a fast
+/// shape: its first descriptor (`lastIndex` is the first property a RegExp object gets, and it
+/// cannot be deleted, so a fast shape keeps it at descriptor 0): (shape, field, attributes).
+/// `None` for a dictionary shape. Not a GC point.
+fn last_index_field(r: u64, key: u64) -> Option<(u64, usize, i32)> {
+    let s = shape::shape_of(r);
+    if shape::is_dictionary(s) || shape::count(s) == 0 || shape::key_at(s, 0) != key {
+        return None;
+    }
+    let d = shape::details_at(s, 0);
+    Some((s, usize::from(d.field()), d.attrs()))
+}
+
+/// `Get(r, "lastIndex")` of the RegExp object `r`: its own `lastIndex` value, read with the
+/// cached key (in a fast shape from descriptor 0 with no lookup). A RegExp object always has
+/// an own data `lastIndex` (made with the object, not configurable, so never an accessor),
+/// so the Get reads no prototype and runs no JS. `None` when the human fast paths are off or
+/// `r` is not a RegExp object. GC point at the first use of a GC epoch (the key).
+pub(crate) fn last_index(rt: &Runtime, r: u64) -> Option<u64> {
+    if !crate::call::human_fast_paths(rt) || !is_regexp(r) {
+        return None;
+    }
+    let key = key(rt, Key::LastIndex);
+    let (v, a) = match last_index_field(r, key) {
+        Some((s, f, a)) => (props::field_get(r, s, f), a),
+        None => props::own_get_with(rt, r, key, crate::key::Probe::Bits)?,
+    };
+    if a & attr::ACCESSOR != 0 {
+        return None;
+    }
+    crate::call::fast_hit!(16);
+    Some(v)
+}
+
+/// `Set(r, "lastIndex", v, true)` of the RegExp object `r` when its own `lastIndex` is
+/// writable: `v` is stored in place (in a fast shape the field of descriptor 0, with the
+/// field-representation step of every field store, `props::field_set`), as OrdinarySet does
+/// for an own writable data property of the receiver (`property::ordinary_set_walk`, which
+/// finds it before any prototype). False, with nothing stored, when the human fast paths are
+/// off, `r` is not a RegExp object or its `lastIndex` is not writable (the caller's Set then
+/// throws). GC point at the first use of a GC epoch (the key): `r` and `v` live in this frame.
+pub(crate) fn set_last_index(rt: &Runtime, r: u64, v: u64) -> bool {
+    if !crate::call::human_fast_paths(rt) || !is_regexp(r) {
+        return false;
+    }
+    let key = key(rt, Key::LastIndex);
+    let stored = match last_index_field(r, key) {
+        // No WRITABLE bit: read-only (an accessor has none either).
+        Some((_, _, a)) if a & attr::WRITABLE == 0 => false,
+        Some((s, f, _)) => {
+            props::field_set(rt, r, s, f, v);
+            true
+        }
+        None => props::own_store_if_writable(rt, r, key, crate::key::Probe::Bits, v) == Some(true),
+    };
+    if stored {
+        crate::call::fast_hit!(16);
+    }
+    stored
+}
+
+/// The shape of a match result with no named group ([`match_array`]): the realm's array root
+/// of elements kind PACKED_ELEMENTS, then `index`, `input`, `groups` (and `indices` if
+/// `indices` is not `None`), each {w, e, c} (CreateDataProperty), in fields 0-3. `values` are
+/// the first values (the field bits of a new transition). One pair per GC epoch. `None` if a
+/// step does not give a fast shape. GC point: the values live in this frame.
+fn result_shape(rt: &Runtime, values: [u64; 3], indices: Option<u64>) -> Option<u64> {
+    let proto = rt.root(crate::runtime::Root::ArrayPrototype);
+    let w = usize::from(indices.is_some());
+    let (p, shapes) = rt.regexp_programs.glue().match_shapes;
+    if p == proto && shapes[w] != 0 {
+        return Some(shapes[w]);
+    }
+    let names = [Key::Index, Key::Input, Key::Groups, Key::Indices];
+    let n = 3 + w;
+    let mut keys = [0u64; 4];
+    for (k, &name) in keys.iter_mut().zip(&names).take(n) {
+        *k = key(rt, name);
+    }
+    let root = shape::initial_shape(rt, proto, kinds::ARRAY, 0);
+    let packed = crate::elements::kind::PACKED_ELEMENTS;
+    let mut s = shape::with_elements_kind(rt, root, packed)?;
+    for (i, &k) in keys.iter().enumerate().take(n) {
+        let v = if i < 3 { values[i] } else { indices? };
+        let bits = crate::field_rep::initial(v);
+        let shape::Added::Shape(c) = shape::add_with(rt, s, k, attr::DEFAULT, bits) else {
+            return None;
+        };
+        s = c;
+    }
+    let fit = !shape::is_dictionary(s)
+        && shape::count(s) == n
+        && shape::proto(s) == proto
+        && shape::elements_kind(s) == packed
+        && (0..n).all(|i| {
+            let d = shape::details_at(s, i);
+            shape::key_at(s, i) == keys[i]
+                && d.attrs() == attr::DEFAULT
+                && usize::from(d.field()) == i
+        });
+    if !fit {
+        return None;
+    }
+    let mut g = rt.regexp_programs.glue_mut();
+    if g.match_shapes.0 != proto {
+        g.match_shapes = (proto, [0; 2]);
+    }
+    g.match_shapes.1[w] = s;
+    Some(s)
+}
+
+/// The result array of RegExpBuiltinExec (§22.2.7.2 steps 20-34) for the match `caps` (code
+/// unit spans; `caps[0]` the whole match) in the string `s`, for a pattern with no named group
+/// (so `groups` is undefined) and with the indices array `indices` (the d flag) or none: an
+/// Array of `caps.len()` elements (each capture's substring, or undefined) with the cached
+/// shape of [`result_shape`] and its 3 or 4 fields stored in place. The properties are those
+/// of the spec steps: the elements, then `index`, `input`, `groups` and `indices`, each a
+/// {w, e, c} data property (CreateDataPropertyOrThrow on a new array cannot fail). No JS runs.
+/// `None`, with nothing made, when the human fast paths are off or the shape is not a fast
+/// one. GC point: `s` and `indices` live in this frame.
+pub(crate) fn match_array(
+    rt: &Runtime,
+    s: u64,
+    caps: &[Option<Span>],
+    indices: Option<u64>,
+) -> Option<u64> {
+    if !crate::call::human_fast_paths(rt) {
+        return None;
+    }
+    let n = caps.len();
+    let (start, _) = caps.first().copied().flatten()?;
+    if n > object::arr::MAX_LENGTH as usize {
+        return None;
+    }
+    let index = int32_bits(i32::try_from(start).ok()?);
+    let shape = result_shape(rt, [index, s, UNDEFINED], indices)?;
+    // The elements cell first (Values: kind PACKED_ELEMENTS), then each value: a substring is
+    // a GC point, so the cell holds each value as it is made (barriered stores).
+    let e = rt.alloc(kinds::ELEMENTS, object::elems::DATA + 8 * n);
+    object::init(e, object::elems::CAPACITY, int32_bits(n as i32));
+    let e = e.to_value().to_bits();
+    for (i, &span) in caps.iter().enumerate() {
+        let v = match span {
+            // GC point: `e`, `s` and `shape` live in this frame.
+            Some((from, to)) => string::substring(rt, s, from, to),
+            None => UNDEFINED,
+        };
+        object::list_set(rt, e, i, v);
+    }
+    // GC point: `e` lives in this frame.
+    let a = object::alloc_from_shape(rt, kinds::ARRAY, shape);
+    object::init(a, object::arr::LENGTH, int32_bits(n as i32));
+    object::init(a, object::obj::ELEMENTS, e);
+    let a = a.to_value().to_bits();
+    let count = shape::count(shape);
+    // GC point (the out-of-line field cell): `a` lives in this frame.
+    props::reserve_field(rt, a, shape, count - 1);
+    props::field_init(rt, a, shape, 0, index);
+    props::field_init(rt, a, shape, 1, s);
+    props::field_init(rt, a, shape, 2, UNDEFINED);
+    if let Some(ix) = indices {
+        props::field_init(rt, a, shape, 3, ix);
+    }
+    crate::call::fast_hit!(18);
+    Some(a)
 }
 
 // ---- RegExp objects ---------------------------------------------------------------------------
@@ -505,7 +1051,7 @@ pub(crate) fn has_initial_flags(rt: &Runtime, rx: u64, getters: &[BuiltinId; 9])
         _ => {}
     }
     let d = prototype_fuse();
-    if known.get().is_some() && rt.fuses.intact(rt, FuseRef::Dynamic(d), proto) {
+    if known.get().is_some() && flags_fuse_intact(rt, d, proto) {
         return true;
     }
     // Not armed yet (or swept after a GC): check the accessors, then arm.
@@ -527,6 +1073,28 @@ pub(crate) fn has_initial_flags(rt: &Runtime, rx: u64, getters: &[BuiltinId; 9])
     true
 }
 
+/// `rt.fuses.intact(rt, Dynamic(d), proto)` as a GuardFuse read of a held word (RX-GLUE-FAST):
+/// the first read of a GC epoch asks the registry ([`crate::fuse::Registry::guard`]: the
+/// subject's word, if it is armed with its current validity cell and not popped) and keeps the
+/// word with `proto`; later reads of the epoch load the word. A pop writes POPPED into that
+/// word (`fuse::on_proto_change` pops eagerly at the structural change), so the load sees it.
+/// Holding the word keeps the subject armed in the registry's sweep until the epoch ends. Not
+/// a GC point.
+fn flags_fuse_intact(rt: &Runtime, d: Descriptor, proto: u64) -> bool {
+    if let Some((p, w)) = &rt.regexp_programs.glue().flags_fuse
+        && *p == proto
+    {
+        return w.intact();
+    }
+    match rt.fuses.guard(rt, FuseRef::Dynamic(d), proto) {
+        Ok(w) if w.intact() => {
+            rt.regexp_programs.glue_mut().flags_fuse = Some((proto, w));
+            true
+        }
+        _ => false,
+    }
+}
+
 /// The fuse that keeps the [`has_initial_flags`] check of `%RegExp.prototype%`.
 fn prototype_fuse() -> Descriptor {
     Descriptor::ProtoChain(ep9_facts::ProtoRef::Intrinsic(
@@ -545,7 +1113,22 @@ pub(crate) fn is_regexp(v: u64) -> bool {
 /// `[[Realm]]` is the current realm and `[[LegacyFeaturesEnabled]]` is true (the RegExp
 /// constructor clears it for a NewTarget that is not `%RegExp%`). GC point; `proto` and
 /// `source` stay in Rust locals (conservative scan).
+///
+/// RX-GLUE-FAST (a human fast path, FASTDIFF row `regexp-literal`): the object takes the
+/// cached shape of `proto` with `lastIndex` in its in-object field ([`object_shape`]) and the
+/// cached flags string ([`flags_text`]); the same slots and the same own property. With the
+/// fast paths off, or no such shape, the steps below run as before.
 fn new_regexp(rt: &Runtime, proto: u64, source: u64, flags: Flags, matcher: u64) -> u64 {
+    if crate::call::human_fast_paths(rt) {
+        // GC points: `proto`, `source` and `text` live in this frame.
+        let text = flags_text(rt, flags);
+        if let Some(s) = object_shape(rt, proto) {
+            let record = int32_bits(i32::from(flags.bits()) | slot::LEGACY);
+            let realm = builtins::intrinsic(rt, IntrinsicId::RegExp);
+            crate::call::fast_hit!(15);
+            return alloc_regexp(rt, s, [source, text, record, matcher, realm]);
+        }
+    }
     let flags_text = object::new_string(rt, &flags.to_letters());
     let o = object::new_slot_object(rt, proto, ObjectClass::RegExp.id(), slot::COUNT);
     object::slot_set(rt, o, slot::SOURCE, source);
@@ -703,30 +1286,64 @@ fn program_index(cx: &mut Cx, re: u64) -> Res<i32> {
 /// The program of the pattern string `source` with `flags`: from the program cache, else
 /// compiled now (and cached). A SyntaxError if it does not compile (never cached). GC point
 /// only through the error.
+///
+/// RX-GLUE-FAST (FASTDIFF row `regexp-literal`): first the program index of the GC epoch
+/// ([`Glue`]), by the identity of the string `source` and the flag bits, so a literal
+/// evaluated again (its pattern is one constant string) finds its program with no scan and no
+/// text compare. The LRU stays the owner of the bound; the index only points at programs.
 fn compiled(cx: &mut Cx, source: u64, flags: Flags) -> Res<Rc<Compiled>> {
     let rt = cx.rt();
     let table = &rt.regexp_programs;
     // `insert` keeps no pattern longer than CACHE_MAX_UNITS, so a longer one has no hash.
     let hash = (string::str_len(source) <= CACHE_MAX_UNITS).then(|| cache_hash(source));
+    let fast = hash
+        .filter(|_| crate::call::human_fast_paths(rt))
+        .map(|h| fast_slot(h, flags.bits()));
+    if let Some(i) = fast {
+        let g = table.glue();
+        let e = &g.programs[i];
+        if e.source == source
+            && e.flags == flags.bits()
+            && let Some(c) = &e.compiled
+        {
+            // (No FASTDIFF hit count: a hit depends on when the last GC ran.)
+            #[cfg(test)]
+            {
+                table.cache.borrow_mut().fast_hits += 1;
+            }
+            return Ok(Rc::clone(c));
+        }
+    }
     let find = |t: JsStr<'_>, h| table.cache.borrow_mut().find(t, h, flags.bits());
     let hit = hash.and_then(|h| string::with_text(source, |t| find(t, h)));
-    if let Some(c) = hit {
-        return Ok(c);
-    }
-    let units = units_of(source);
-    let c = match Engine::compile(&units, flags) {
-        Ok(program) => Rc::new(Compiled {
-            program,
-            names: group_names(&units, flags),
-        }),
-        Err(e) => return Err(syntax_error(cx, &e.message)),
+    let c = match hit {
+        Some(c) => c,
+        None => {
+            let units = units_of(source);
+            let c = match Engine::compile(&units, flags) {
+                Ok(program) => Rc::new(Compiled {
+                    program,
+                    names: group_names(&units, flags),
+                }),
+                Err(e) => return Err(syntax_error(cx, &e.message)),
+            };
+            let mut cache = table.cache.borrow_mut();
+            #[cfg(test)]
+            {
+                cache.compiles += 1;
+            }
+            cache.insert(hash.unwrap_or(0), flags.bits(), &units, &c);
+            c
+        }
     };
-    let mut cache = table.cache.borrow_mut();
-    #[cfg(test)]
-    {
-        cache.compiles += 1;
+    // No GC point since the lookup: `source` is the same live cell in this epoch.
+    if let Some(i) = fast {
+        table.glue_mut().programs[i] = FastProgram {
+            source,
+            flags: flags.bits(),
+            compiled: Some(Rc::clone(&c)),
+        };
     }
-    cache.insert(hash.unwrap_or(0), flags.bits(), &units, &c);
     Ok(c)
 }
 
@@ -819,12 +1436,7 @@ fn decode_name(raw: &[u16]) -> Box<[u16]> {
 /// literal's pattern does not compile. Interrupts: the backend polls the interrupt word, and
 /// a pending request runs `slow::interrupt` (callbacks, termination) before a retry. With a
 /// match: the program's group names too. GC point (the flat string, an error).
-pub(crate) fn exec(
-    cx: &mut Cx,
-    re: u64,
-    s: u64,
-    index: usize,
-) -> Res<Option<(Vec<Option<Span>>, Names)>> {
+pub(crate) fn exec(cx: &mut Cx, re: u64, s: u64, index: usize) -> Res<Option<(Spans, Names)>> {
     if !is_regexp(re) {
         let msg = format!("{} is not a RegExp object", describe(re));
         return Err(throw_error(cx, ErrorKind::TypeError, &msg));
@@ -837,7 +1449,9 @@ pub(crate) fn exec(
     // live until the flatten, then `flat` does.
     let flat = string::flatten(cx, s);
     let word = cx.interrupt;
-    let mut caps = Vec::new();
+    // RX-GLUE-FAST: the table's span buffer, taken out for this exec (no allocation per exec;
+    // a nested exec at an interrupt finds the cell empty and makes its own).
+    let mut caps = core::mem::take(&mut cx.rt().regexp_programs.inner.borrow_mut().spans);
     let out = loop {
         let rt = cx.rt();
         let r = {
@@ -857,7 +1471,9 @@ pub(crate) fn exec(
                 .exec(program, input, index, &mut caps, &mut poll)
         };
         match r {
-            ExecResult::Match => break Ok(Some((caps, rt.regexp_programs.names(program)))),
+            ExecResult::Match => {
+                break Ok(Some((Spans::of(&caps), rt.regexp_programs.names(program))));
+            }
             ExecResult::NoMatch => break Ok(None),
             ExecResult::Interrupted => {
                 if slow::interrupt(cx, core::ptr::null_mut()) == 0 {
@@ -871,6 +1487,10 @@ pub(crate) fn exec(
         }
     };
     core::hint::black_box(&re);
+    if caps.capacity() <= KEPT_SPANS {
+        caps.clear();
+        cx.rt().regexp_programs.inner.borrow_mut().spans = caps;
+    }
     out
 }
 

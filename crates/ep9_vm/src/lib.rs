@@ -145,11 +145,11 @@ mod typed_array; // TypedArray TA-1 (OBJECT_LAYOUT 9): the view cells and their 
 mod tests;
 
 pub use abi::{
-    Args, ArgsBuilder, ArrayIterKind, CollectionCursor, Cx, Downcast, FlatStr, HostFn, IntoKey,
-    IteratorRecord, JsArray, JsFunction, JsKey, JsObject, JsString, JsSymbol, JsValue, Local,
-    MatchRecord, ObjectClass, PrimitiveType, PromiseCapability, PromiseRejectionOperation,
-    PromiseRejectionTracker, PromiseState, PropertyDescriptor, Rest, ScratchList, SharedBlockRef,
-    ToPrimitiveHint,
+    Args, ArgsBuilder, ArrayIterKind, CollectionCursor, Cx, DenseFind, DenseShift, Downcast,
+    FlatStr, HostFn, IntoKey, IteratorRecord, JsArray, JsFunction, JsKey, JsObject, JsString,
+    JsSymbol, JsValue, Local, MatchRecord, ObjectClass, PrimitiveType, PromiseCapability,
+    PromiseRejectionOperation, PromiseRejectionTracker, PromiseState, PropertyDescriptor, Rest,
+    ScratchList, SharedBlockRef, ToPrimitiveHint,
 };
 pub use atoms::Atom;
 pub use builtins::{
@@ -206,3 +206,7 @@ pub mod internals {
     #[doc(hidden)]
     pub const STRING_CHAR_CODE_AT: crate::HostFn = crate::abi::strings::char_code_at;
 }
+
+// The eval cache (route EVAL-LAZY-CACHE): `eval_cache.rs`. Declared here, after the cited lines
+// above, so their line numbers stay.
+mod eval_cache;

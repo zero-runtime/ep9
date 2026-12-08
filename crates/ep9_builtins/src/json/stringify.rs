@@ -9,6 +9,9 @@
 //!   property    Get, toJSON, the replacer, unwrap ├─ object -> serialize_object ─┐
 //!               primitives -> the text            └─ array  -> serialize_array  ─┴─ property
 //!               a raw JSON object -> its `rawJSON` string, as it is (json-parse-with-source)
+//!   object      no PropertyList, no ReplacerFunction, a plain object: K and each Get from the
+//!               shape and the fields (Cx::json_members); else EnumerableOwnProperties and Get
+//!               (or the PropertyList); then the same member steps for each key (`member`)
 //! state       out: the text so far (a JsonText: one-byte until the first code unit above
 //!             0xFF, then two-byte; no Values), indent depth, the cycle stack (a ScratchList:
 //!             the objects being serialized, innermost last)
@@ -244,10 +247,21 @@ fn property_value<'s>(
     holder: Local<'s, JsObject>,
 ) -> JsResult<Resolved<'s>> {
     // 1. Let value be ? Get(holder, key).
-    let mut value = match key {
+    let value = match key {
         Name::Key(k) => cx.get(holder, k)?,
         Name::Index(i) => cx.get_index(holder, i)?,
     };
+    resolve(cx, state, key, holder, value)
+}
+
+/// SerializeJSONProperty steps 2-4 on `value`, the result of step 1 (Get(holder, key)).
+fn resolve<'s>(
+    cx: &mut Cx<'s>,
+    state: &mut State<'s, '_>,
+    key: Name<'s>,
+    holder: Local<'s, JsObject>,
+    mut value: Local<'s>,
+) -> JsResult<Resolved<'s>> {
     // 2. If value is an Object or value is a BigInt, then
     if value.is_object() || cx.is_bigint(value) {
         // a. Let toJSON be ? GetV(value, "toJSON").
@@ -429,6 +443,22 @@ fn serialize_object<'s>(
     // 4. Set state.[[Indent]] to the string-concatenation of state.[[Indent]] and
     //    state.[[Gap]]. (The depth is the indent.)
     let indent = state.depth;
+    // 7. Let partial be a new empty List. (The text of K's steps is empty, so "{" goes in
+    //    first.)
+    state.out.push_ascii(b"{");
+    let mut any = false;
+    // Steps 6 and 8 from the shape (JSON-STRINGIFY-FAST, `Cx::json_members`): K and each
+    // Get(value, P) are read from the shape and the fields of a plain object; each member
+    // then takes the steps below (`member`). Not with a PropertyList (its K is the list) or
+    // a ReplacerFunction (the spec steps run for each call).
+    if state.property_list.is_none()
+        && state.replacer_function.is_undefined()
+        && cx.json_members(value, |cx, p, v| {
+            member(cx, state, value, indent, &mut any, p, v)
+        })?
+    {
+        return close_object(cx, state, indent, any);
+    }
     // 5. If state.[[PropertyList]] is not undefined, let K be state.[[PropertyList]].
     // 6. Else, let K be ? EnumerableOwnProperties(value, key).
     let own = match state.property_list {
@@ -440,9 +470,6 @@ fn serialize_object<'s>(
         (None, Some((_, n))) => n as u64,
         (None, None) => unreachable!("K is one of the two"),
     };
-    // 7. Let partial be a new empty List.
-    state.out.push_ascii(b"{");
-    let mut any = false;
     // 8. For each element P of K, do
     for i in 0..count {
         cx.poll_interrupt()?;
@@ -457,37 +484,66 @@ fn serialize_object<'s>(
             }
             (None, None) => unreachable!("K is one of the two"),
         };
-        // a. Let strP be ? SerializeJSONProperty(state, P, value).
-        // b. If strP is not undefined, then
-        //    i. Let member be QuoteJSONString(P).
-        //    ii. Set member to the string-concatenation of member and ":".
-        //    iii. If state.[[Gap]] is not the empty String, set member to the
-        //         string-concatenation of member and the code unit 0x0020 (SPACE).
-        //    iv. Set member to the string-concatenation of member and strP.
-        //    v. Append member to partial.
-        // The value is resolved first (steps 1-4 of strP: the user code); then, if strP is
-        // not undefined, the separator of steps 10-11, the member's key and strP's text go
-        // into the buffer.
-        let v = property_value(cx, state, Name::Key(p), value)?;
-        if !has_text(cx, v) {
-            continue;
-        }
-        if any {
-            state.out.push_ascii(b",");
-        }
-        if !state.gap.is_empty() {
-            newline_indent(cx, state, indent)?;
-        }
-        let s = p.value().as_string().expect("a key of K is a string");
-        quote(cx, state, s)?;
-        state.out.push_ascii(b":");
-        if !state.gap.is_empty() {
-            state.out.push_ascii(b" ");
-        }
-        let wrote = write_value(cx, state, v)?;
-        debug_assert!(wrote, "has_text and write_value agree");
-        any = true;
+        // a. Let strP be ? SerializeJSONProperty(state, P, value): step 1, Get(value, P).
+        let v = cx.get(value, p)?;
+        member(cx, state, value, indent, &mut any, p, v)?;
     }
+    close_object(cx, state, indent, any)
+}
+
+/// SerializeJSONObject step 8.a after its Get (SerializeJSONProperty steps 2-12 on `v`, the
+/// value of P), and step 8.b: the member's text, if strP is not undefined. `any` says if a
+/// member is in the text already.
+fn member<'s>(
+    cx: &mut Cx<'s>,
+    state: &mut State<'s, '_>,
+    value: Local<'s, JsObject>,
+    indent: usize,
+    any: &mut bool,
+    p: Local<'s, JsKey>,
+    v: Local<'s>,
+) -> JsResult<()> {
+    // a. Let strP be ? SerializeJSONProperty(state, P, value).
+    // b. If strP is not undefined, then
+    //    i. Let member be QuoteJSONString(P).
+    //    ii. Set member to the string-concatenation of member and ":".
+    //    iii. If state.[[Gap]] is not the empty String, set member to the
+    //         string-concatenation of member and the code unit 0x0020 (SPACE).
+    //    iv. Set member to the string-concatenation of member and strP.
+    //    v. Append member to partial.
+    // The value is resolved first (steps 1-4 of strP: the user code); then, if strP is
+    // not undefined, the separator of steps 10-11, the member's key and strP's text go
+    // into the buffer.
+    let v = resolve(cx, state, Name::Key(p), value, v)?;
+    if !has_text(cx, v) {
+        return Ok(());
+    }
+    if *any {
+        state.out.push_ascii(b",");
+    }
+    if !state.gap.is_empty() {
+        newline_indent(cx, state, indent)?;
+    }
+    let s = p.value().as_string().expect("a key of K is a string");
+    quote(cx, state, s)?;
+    state.out.push_ascii(b":");
+    if !state.gap.is_empty() {
+        state.out.push_ascii(b" ");
+    }
+    let wrote = write_value(cx, state, v)?;
+    debug_assert!(wrote, "has_text and write_value agree");
+    *any = true;
+    Ok(())
+}
+
+/// SerializeJSONObject steps 9-13: the end of the text, then the stack and indent of the
+/// caller.
+fn close_object<'s>(
+    cx: &mut Cx<'s>,
+    state: &mut State<'s, '_>,
+    indent: usize,
+    any: bool,
+) -> JsResult<()> {
     // 9. If partial is empty, let final be "{}".
     // 10. Else if state.[[Gap]] is the empty String: "{" + the members joined by "," + "}".
     // 11. Else: "{" + LF + indent + the members joined by "," + LF + indent + LF + stepback

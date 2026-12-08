@@ -376,3 +376,15 @@ mod nl1;
 
 // LIST-FIT of the car 3 read head (`interp/slow/call.rs` `list_fit_arm`): at the file end.
 mod list_fit;
+
+// ERR-STACK-LINES (`LoadedUnit::line_column` keeps the unit's line table): at the file end.
+mod err_stack_lines;
+
+// JSON-STRINGIFY-FAST (`abi/json.rs` `Cx::json_members`): at the file end.
+mod json_members;
+
+// JSON-PARSE-FAST (`abi/json_parse.rs`): at the file end, so no cited line above moves.
+mod json_parse;
+
+// RX-GLUE-FAST: the RegExp glue (regexp.rs, abi/regexp.rs part 2). At the file end.
+mod regexp_glue;
