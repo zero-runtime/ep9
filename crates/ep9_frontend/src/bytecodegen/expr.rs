@@ -17,6 +17,7 @@ use oxc_ast::match_expression;
 use oxc_span::{GetSpan, Span};
 
 use super::func::{FnGen, Gen};
+use super::key_once;
 use super::literal::{self, PropertyName};
 use super::lookup::runs_no_code;
 use crate::scope::{BindingLocation, ImplicitRef, NameId, Reference, Resolution};
@@ -67,15 +68,19 @@ pub(crate) enum MemberRef {
         obj: Register,
         key: Register,
     },
+    /// `pin`: [scratch, base], the base that [`FnGen::pin_super_base`] read at the reference,
+    /// for a GetValue or PutValue that comes after other code; `None` if nothing runs between.
     SuperNamed {
         this: Register,
         home: Register,
         name: ConstIndex,
+        pin: Option<RegisterList>,
     },
     SuperKeyed {
         this: Register,
         home: Register,
         key: Register,
+        pin: Option<RegisterList>,
     },
     /// `o.#m` or `o.#a`, a private method or accessor (private.rs): `brand` holds the class
     /// brand, `get` the method or the getter, `set` the setter (`None` for a method). `name` is
@@ -97,6 +102,12 @@ pub(crate) enum Prepared<'a, 's> {
     /// A dynamic name resolved before the right-hand side (`lookup.rs`
     /// `resolve_dynamic`): `regs` = [environment, name, value, strict].
     Dynamic {
+        r: &'s Reference,
+        regs: RegisterList,
+    },
+    /// A name that no scope declares, in strict code, resolved before the right-hand side
+    /// (`lookup.rs` `resolve_unresolvable`): `regs` as for `Dynamic`.
+    GlobalResolved {
         r: &'s Reference,
         regs: RegisterList,
     },
@@ -937,7 +948,12 @@ impl<'a, 's> FnGen<'a, 's> {
                 let name = self.str_const(s.property.name.as_str());
                 if let Expression::Super(sup) = &s.object {
                     let (this, home) = self.super_parts(sup.span)?;
-                    return Ok(MemberRef::SuperNamed { this, home, name });
+                    return Ok(MemberRef::SuperNamed {
+                        this,
+                        home,
+                        name,
+                        pin: None,
+                    });
                 }
                 let obj = self.member_object(&s.object, None, s.optional, false)?;
                 Ok(MemberRef::Named { obj, name })
@@ -1002,13 +1018,25 @@ impl<'a, 's> FnGen<'a, 's> {
                 self.expr_pos(at);
                 self.b.get_keyed_property(obj, s);
             }
-            MemberRef::SuperNamed { this, home, name } => {
+            MemberRef::SuperNamed {
+                this,
+                home,
+                name,
+                pin,
+            } => {
+                self.super_base_check(home, pin);
                 let s = self.slot(FeedbackSlotKind::LoadNamed);
                 self.b.ldar(home);
                 self.expr_pos(at);
                 self.b.get_named_property_from_super(this, name, s);
             }
-            MemberRef::SuperKeyed { this, home, key } => {
+            MemberRef::SuperKeyed {
+                this,
+                home,
+                key,
+                pin,
+            } => {
+                self.super_base_check(home, pin);
                 self.runtime_with_at(RuntimeId::LoadKeyedFromSuper, &[this, home, key], Some(at));
             }
             MemberRef::PrivateBranded {
@@ -1042,17 +1070,29 @@ impl<'a, 's> FnGen<'a, 's> {
                 self.expr_pos(at);
                 self.b.set_keyed_property(obj, key, s);
             }
-            MemberRef::SuperNamed { this, home, name } => {
+            MemberRef::SuperNamed {
+                this,
+                home,
+                name,
+                pin,
+            } => {
                 let args = self.temps(4);
                 self.b.star(args.get(3));
+                self.super_base_check(home, pin);
                 self.b.mov(this, args.get(0)).mov(home, args.get(1));
                 self.b.lda_constant(name).star(args.get(2));
                 self.expr_pos(at);
                 self.runtime(RuntimeId::StoreToSuper, args);
             }
-            MemberRef::SuperKeyed { this, home, key } => {
+            MemberRef::SuperKeyed {
+                this,
+                home,
+                key,
+                pin,
+            } => {
                 let args = self.temps(4);
                 self.b.star(args.get(3));
+                self.super_base_check(home, pin);
                 self.b
                     .mov(this, args.get(0))
                     .mov(home, args.get(1))
@@ -1081,7 +1121,12 @@ impl<'a, 's> FnGen<'a, 's> {
         if let Expression::Super(sup) = &s.object {
             let (this, home) = self.super_parts(sup.span)?;
             self.load_member(
-                MemberRef::SuperNamed { this, home, name },
+                MemberRef::SuperNamed {
+                    this,
+                    home,
+                    name,
+                    pin: None,
+                },
                 s.property.span.start,
             );
         } else {
@@ -1126,7 +1171,110 @@ impl<'a, 's> FnGen<'a, 's> {
         let home = self.temp();
         self.load_ref(home_ref, false);
         self.b.star(home);
-        Ok(MemberRef::SuperKeyed { this, home, key })
+        Ok(MemberRef::SuperKeyed {
+            this,
+            home,
+            key,
+            pin: None,
+        })
+    }
+
+    /// A `super` member target whose GetValue or PutValue comes after other code (the right
+    /// side, ToPropertyKey of the key, ToNumeric of the old value, an iterator step) keeps the
+    /// base it has now (ECMA-262 §13.3.7.3 MakeSuperPropertyReference step 3, GetSuperBase;
+    /// test262 `prop-expr-getsuperbase-before-topropertykey-*.js`, staging/sm
+    /// `superPropOrdering.js`). `GetNamedPropertyFromSuper`, `LoadKeyedFromSuper` and
+    /// `StoreToSuper` read the base as the prototype of the home object when they run, and that
+    /// code may change it. So the reference reads the base now into `pin` ([scratch, base]),
+    /// and [`Self::super_base_check`] runs before each later GetValue or PutValue:
+    ///
+    /// ```text
+    /// Ldar r_home; GetSuperConstructor r_base     ([[GetPrototypeOf]] of the home object, an
+    ///                                               ordinary object: GetSuperBase; no code runs)
+    /// ```
+    ///
+    /// Other references are returned as they are.
+    pub(crate) fn pin_super_base(&mut self, m: MemberRef) -> MemberRef {
+        let (MemberRef::SuperNamed { home, .. } | MemberRef::SuperKeyed { home, .. }) = m else {
+            return m;
+        };
+        let pin = self.temps(2);
+        self.b.ldar(home).get_super_constructor(pin.get(1));
+        match m {
+            MemberRef::SuperNamed {
+                this, home, name, ..
+            } => MemberRef::SuperNamed {
+                this,
+                home,
+                name,
+                pin: Some(pin),
+            },
+            MemberRef::SuperKeyed {
+                this, home, key, ..
+            } => MemberRef::SuperKeyed {
+                this,
+                home,
+                key,
+                pin: Some(pin),
+            },
+            other => other,
+        }
+    }
+
+    /// GetValue's key conversion for `super[k] op= v`, `super[k]++` and `super[k] ??= v`
+    /// (ECMA-262 GetValue step 3.c; the key stays converted for PutValue). An object key is
+    /// converted once, after a check for a null base (step 3.a: the TypeError of
+    /// LoadKeyedFromSuper comes first, with no conversion). Its `toString` may change the home
+    /// object's prototype, so the base check follows. A primitive key is left as it is:
+    /// ToPropertyKey of it runs no code, so the base cannot have moved and the two super
+    /// operations may each convert it (as `key_once` does for `o[k]`):
+    ///
+    /// ```text
+    ///           Ldar r_key; JumpIfJSReceiver L_object; Jump L_read
+    /// L_object: Ldar r_base; JumpIfNull L_read
+    ///           Ldar r_key; ToName; Star r_key; <super_base_check>
+    /// L_read:   ... LoadKeyedFromSuper
+    /// ```
+    fn super_key_once(&mut self, home: Register, key: Register, pin: Option<RegisterList>) {
+        let (object, read) = (self.b.new_label(), self.b.new_label());
+        self.b.ldar(key).jump_if_js_receiver(object);
+        self.b.jump(read);
+        self.b.bind(object);
+        if let Some(pin) = pin {
+            self.b.ldar(pin.get(1)).jump_if_null(read);
+        }
+        self.b.ldar(key).to_name().star(key);
+        self.super_base_check(home, pin);
+        self.b.bind(read);
+    }
+
+    /// Before a GetValue or PutValue of a `super` reference with a `pin` (see
+    /// [`Self::pin_super_base`]): if the prototype of `home` is still the base, the super
+    /// operation reads that base from `home`, as without a pin. Else (code since the reference
+    /// changed it) `home` becomes a new object whose prototype is the base; nothing else sees
+    /// that object, so the check passes for it from then on. The usual path allocates nothing:
+    ///
+    /// ```text
+    ///         Ldar r_home; GetSuperConstructor r_scratch; Ldar r_scratch
+    ///         TestReferenceEqual r_base; JumpIfTrue L_same
+    ///         CreateEmptyObjectLiteral; Star r_scratch
+    ///         CallRuntime SetPrototypeInLiteral, r_scratch-r_base   (the base: an object or null)
+    ///         Mov r_scratch, r_home
+    /// L_same:
+    /// ```
+    fn super_base_check(&mut self, home: Register, pin: Option<RegisterList>) {
+        let Some(pin) = pin else {
+            return;
+        };
+        let (scratch, base) = (pin.get(0), pin.get(1));
+        let same = self.b.new_label();
+        self.b.ldar(home).get_super_constructor(scratch);
+        self.b.ldar(scratch).test_reference_equal(base);
+        self.b.jump_if_true(same);
+        self.b.create_empty_object_literal().star(scratch);
+        self.runtime(RuntimeId::SetPrototypeInLiteral, pin);
+        self.b.mov(scratch, home);
+        self.b.bind(same);
     }
 
     fn chain(&mut self, c: &'a ChainExpression<'a>) -> Gen {
@@ -1222,7 +1370,12 @@ impl<'a, 's> FnGen<'a, 's> {
                     let m = self.mark();
                     let (this, home) = self.super_parts(sup.span)?;
                     self.load_member(
-                        MemberRef::SuperNamed { this, home, name },
+                        MemberRef::SuperNamed {
+                            this,
+                            home,
+                            name,
+                            pin: None,
+                        },
                         s.property.span.start,
                     );
                     self.b.star(callee).mov(this, list.get(0));
@@ -1999,7 +2152,7 @@ impl<'a, 's> FnGen<'a, 's> {
 
     fn delete_member(&mut self, m: &'a MemberExpression<'a>, at: Span, strict: bool) -> Gen {
         if let Expression::Super(s) = m.object() {
-            return self.unsupported("delete super", s.span);
+            return self.delete_super(m, s.span, at);
         }
         let mark = self.mark();
         match m {
@@ -2028,6 +2181,31 @@ impl<'a, 's> FnGen<'a, 's> {
                 self.private_delete(p)?;
             }
         }
+        self.release(mark);
+        Ok(())
+    }
+
+    /// `delete super.x` and `delete super[k]` (ECMA-262 §13.5.1.2 step 5.b): the super
+    /// reference is evaluated (GetThisBinding, which throws in a derived constructor before
+    /// `super()`; then the key expression, with no ToPropertyKey; GetSuperBase runs no code), then
+    /// a ReferenceError is thrown. Nothing is deleted and the base is not read (test262
+    /// `delete/super-property*.js`, staging/sm `superPropDelete.js`, `superElemDelete.js`).
+    /// The error comes from `ThrowReferenceErrorIfHole "super"`: `super` is a reserved word, so
+    /// no binding has that name, and the VM gives it the text "Unsupported reference to 'super'"
+    /// (node v26.14.0).
+    fn delete_super(&mut self, m: &'a MemberExpression<'a>, sup: Span, at: Span) -> Gen {
+        let mark = self.mark();
+        let this_ref = self.implicit(sup.start, ImplicitRef::This)?;
+        self.load_ref(this_ref, false);
+        if let MemberExpression::ComputedMemberExpression(c) = m {
+            self.expr_effect(&c.expression)?;
+        }
+        let k = self.str_const("super");
+        self.b.lda_the_hole();
+        self.expr_pos(at.start);
+        self.b.throw_reference_error_if_hole(k);
+        // Not reached: the value of the `delete` expression.
+        self.b.lda_true();
         self.release(mark);
         Ok(())
     }
@@ -2087,6 +2265,10 @@ impl<'a, 's> FnGen<'a, 's> {
                 self.store_resolved(r.span.start, *regs, strict);
                 Ok(())
             }
+            Prepared::GlobalResolved { r, regs } => {
+                self.store_global_resolved(r, *regs, keep);
+                Ok(())
+            }
             Prepared::Member(m) => {
                 self.store_member(*m, at, keep);
                 Ok(())
@@ -2105,21 +2287,48 @@ impl<'a, 's> FnGen<'a, 's> {
         }
     }
 
-    /// `acc = current value of a prepared target`.
-    fn get_prepared(&mut self, p: &Prepared<'a, 's>, at: u32) {
+    /// `acc = current value of a prepared target`. `key` is the key expression of a computed
+    /// member target `o[k]` ([`key_once::computed_key`]).
+    fn get_prepared(&mut self, p: &Prepared<'a, 's>, at: u32, key: Option<&'a Expression<'a>>) {
         match p {
             Prepared::Binding(r) => self.load_ref(r, false),
-            Prepared::Dynamic { r, regs } => {
+            Prepared::Dynamic { r, regs } | Prepared::GlobalResolved { r, regs } => {
                 let strict = self.strict_at(r);
                 self.load_resolved(r.span.start, *regs, strict);
             }
             Prepared::Member(m) => {
                 // GetValue stores the converted key in the reference, so the PutValue that
                 // follows does not convert it again (ECMA-262 GetValue step 3.c).
-                if let MemberRef::SuperKeyed { key, .. } = *m {
-                    self.b.ldar(key).to_name().star(key);
+                match (*m, key) {
+                    (MemberRef::SuperKeyed { home, key, pin, .. }, _) => {
+                        self.super_key_once(home, key, pin)
+                    }
+                    (MemberRef::Keyed { obj, key }, Some(e)) => self.key_once(obj, key, e),
+                    _ => {}
                 }
-                self.load_member(*m, at);
+                // Each caller reads a target right after `resolve_dynamic`, so only the key's
+                // conversion (which checks the base itself) runs between the reference and
+                // the read of a `super` target: the read needs no check of its own.
+                let m = match *m {
+                    MemberRef::SuperNamed {
+                        this, home, name, ..
+                    } => MemberRef::SuperNamed {
+                        this,
+                        home,
+                        name,
+                        pin: None,
+                    },
+                    MemberRef::SuperKeyed {
+                        this, home, key, ..
+                    } => MemberRef::SuperKeyed {
+                        this,
+                        home,
+                        key,
+                        pin: None,
+                    },
+                    other => other,
+                };
+                self.load_member(m, at);
             }
             Prepared::Pattern(_) => unreachable!("compound assignment to a pattern"),
         }
@@ -2144,9 +2353,27 @@ impl<'a, 's> FnGen<'a, 's> {
             }
             _ => None,
         };
+        let key = a
+            .left
+            .as_simple_assignment_target()
+            .and_then(key_once::computed_key);
         let target = self.prepare_target(&a.left)?;
         let target = if a.operator == AssignmentOperator::Assign && runs_no_code(&a.right) {
             target
+        } else if a.operator == AssignmentOperator::Assign {
+            let target = self.resolve_dynamic(target);
+            // No name can come or go while a value that runs no code runs: `StaGlobal`, which
+            // resolves at the store, gives the same result (lookup.rs module doc). The VM gives
+            // `StaGlobal` the strictness of the function, so the function must be strict too
+            // (a class computed key in sloppy code is strict code in a sloppy function).
+            let strict_global = self.info.strict
+                && matches!(&target, Prepared::Binding(r)
+                    if matches!(r.resolution, Resolution::Global) && self.strict_at(r));
+            if strict_global && self.primitive_without_code(&a.right) {
+                target
+            } else {
+                self.resolve_unresolvable(target)
+            }
         } else {
             self.resolve_dynamic(target)
         };
@@ -2159,7 +2386,7 @@ impl<'a, 's> FnGen<'a, 's> {
             | AssignmentOperator::LogicalAnd
             | AssignmentOperator::LogicalNullish => {
                 let end = self.b.new_label();
-                self.get_prepared(&target, at);
+                self.get_prepared(&target, at, key);
                 match a.operator {
                     AssignmentOperator::LogicalOr => {
                         self.b.jump_if_to_boolean_true(end);
@@ -2183,7 +2410,7 @@ impl<'a, 's> FnGen<'a, 's> {
                     return Err(super::internal(format!("assignment {op:?}")));
                 };
                 let arith = arith_of(bin).expect("compound assignment is arithmetic");
-                self.get_prepared(&target, at);
+                self.get_prepared(&target, at, key);
                 if let Some(imm) = smi_literal(&a.right) {
                     self.expr_pos(a.span.start);
                     self.emit_arith_smi(arith, imm);
@@ -2206,7 +2433,7 @@ impl<'a, 's> FnGen<'a, 's> {
         let at = u.argument.span().start;
         let target = self.prepare_simple(&u.argument)?;
         let target = self.resolve_dynamic(target);
-        self.get_prepared(&target, at);
+        self.get_prepared(&target, at, key_once::computed_key(&u.argument));
         let s = self.slot(FeedbackSlotKind::BinaryOp);
         let old = (keep && !u.prefix).then(|| {
             let r = self.temp();

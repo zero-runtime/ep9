@@ -1,0 +1,5 @@
+x += (removeX(), 2); ReferenceError undefined
+x = (removeX(), 2); ReferenceError undefined
+x++; ReferenceError undefined
+x ??= (removeX(), 2); ReferenceError undefined
+sloppy number 3
