@@ -459,7 +459,7 @@ fn queued_job_records(iso: &mut Isolate) -> [ep9_heap::WeakHandle; 3] {
         let mut j = iso.rt.jobs.queue_head();
         while j != UNDEFINED && found.len() < 4 {
             found.push(iso.rt.heap.new_weak(crate::runtime::val(j)));
-            j = crate::object::slot_get(j, crate::jobs::job::NEXT);
+            j = crate::object::list_get(j, crate::jobs::job::NEXT);
         }
         assert_eq!(found.len(), 3, "the queue holds the 3 jobs");
         [found[0], found[1], found[2]]
@@ -930,4 +930,38 @@ fn a_long_reject_and_catch_drain_keeps_the_list_empty() {
             iso.verify_heap().unwrap();
         });
     }
+}
+
+/// ASYNC-AWAIT-FAST: `JobState::closure_info` finds the FunctionInfo of a built-in closure in
+/// its closure slot (picked by the behaviour's address and the length; the name is compared
+/// at a hit), and fills the slot from the map on a miss. 3 behaviours with 160 lengths and 2
+/// names each give 960 keys for 64 slots, so keys share slots and push each other out: each
+/// key gives its own FunctionInfo, with its name and length, and the same one at every
+/// lookup, in every round and order.
+#[test]
+fn closure_slots_give_each_behaviour_name_and_length_its_own_function_info() {
+    let iso = isolate(config(Dispatch::DEFAULT, false));
+    let behaviours: [crate::HostFn; 3] = [queue, nested, again];
+    let mut first = std::collections::HashMap::new();
+    for round in 0..3 {
+        for (b, &f) in behaviours.iter().enumerate() {
+            for length in 0..160u32 {
+                // Round 1 asks the names in the other order.
+                let names = if round == 1 { ["x", ""] } else { ["", "x"] };
+                for name in names {
+                    let info = iso.rt.jobs.closure_info(f, name, length);
+                    // SAFETY: the box lives as long as the isolate.
+                    let fi = unsafe { &*info };
+                    assert_eq!((fi.name.as_str(), fi.length), (name, length));
+                    assert!(fi.host.is_some_and(|h| h as usize == f as usize));
+                    let made = *first.entry((b, length, name)).or_insert(info);
+                    assert!(
+                        core::ptr::eq(made, info),
+                        "round {round}: {b} {length} {name:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(first.len(), 960);
 }

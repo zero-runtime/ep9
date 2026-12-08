@@ -39,8 +39,8 @@ use crate::object;
 use crate::runtime::{ErrorKind, Site};
 use crate::unit::FunctionInfo;
 
-mod async_fn;
-mod async_gen;
+pub(crate) mod async_fn;
+pub(crate) mod async_gen;
 mod call;
 mod class_fields;
 mod eval;

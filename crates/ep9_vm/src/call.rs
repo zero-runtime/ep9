@@ -2035,7 +2035,7 @@ pub(crate) mod fast_hits {
     use core::cell::Cell;
 
     /// The Switch rows of the FASTDIFF inventory, in counter order.
-    pub const NAMES: [&str; 10] = [
+    pub const NAMES: [&str; 11] = [
         "host-entry",
         "forward-apply",
         "forward-call",
@@ -2046,6 +2046,7 @@ pub(crate) mod fast_hits {
         "unit-search",
         "json-quote",
         "charcode-arm",
+        "await-resume",
     ];
 
     thread_local! {

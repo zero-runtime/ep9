@@ -18,9 +18,11 @@
 //! it.next(v)       generator.rs: a request (a heap cell) joins the queue; a suspended
 //!                  generator runs its frame (generator::async_generator_run)
 //! await v          Await: promise = PromiseResolve(%Promise%, v); PerformPromiseThen with two
-//!                  closures whose data is the object; then SuspendGenerator gives the
-//!                  runner control back (spec state stays executing)
-//! a reaction job   the closure resumes the frame (mode next or throw) through the runner
+//!                  closures whose data is the object (with the human fast paths on, no
+//!                  closures: `abi::Cx::perform_await`, ASYNC-AWAIT-FAST); then
+//!                  SuspendGenerator gives the runner control back (spec state stays executing)
+//! a reaction job   the closure (or the job itself) resumes the frame (mode next or throw)
+//!                  through the runner
 //! yield v          bytecode: Await(v), then Yield (id 38), then SuspendGenerator; the
 //!                  runner resumes again at once when a request waits (§27.6.3.8 step 11)
 //! end / throw      Resolve (id 39, done) / Reject (id 40): the frame is dropped and the
@@ -154,6 +156,12 @@ pub(crate) fn async_generator_await(cx: &mut Cx, g: u64, value: u64) -> Res<u64>
     let Some(promise) = promise.as_object() else {
         return Err(internal(acx.inner(), "PromiseResolve gave a non-object"));
     };
+    if call::human_fast_paths(acx.inner().rt()) {
+        // 3-7 with no closures (ASYNC-AWAIT-FAST): the job resumes `g` itself.
+        call::fast_hit!(10);
+        acx.perform_await(promise, g);
+        return Ok(UNDEFINED);
+    }
     // 3-6. The closures that resume the async context (length 1, name "").
     let data = Local::<JsValue>::from_bits(g);
     let on_fulfilled = acx.new_builtin_closure(await_fulfilled, "", 1, data);
@@ -184,19 +192,26 @@ fn await_rejected<'s>(
 }
 
 /// Resumes the async generator of the closure `args.callee()` with `mode` and `args[0]`
-/// (`generator::async_generator_run`, which settles the queue on any throw but a
-/// termination). Returns undefined: the reaction has no capability.
+/// ([`resume_after_await`]). Returns undefined: the reaction has no capability.
 fn resume<'s>(cx: &mut abi::Cx<'s>, args: Args<'s>, mode: i32) -> JsResult<Local<'s>> {
     let g = cx.closure_data(args.callee()).bits();
     let v = args.get(0).bits();
+    resume_after_await(cx, g, mode, v)?;
+    Ok(Local::undefined())
+}
+
+/// Resumes the async generator `g` after an `await` with `mode` and the value `v`
+/// (`generator::async_generator_run`, which settles the queue on any throw but a
+/// termination): the call of an await closure, or the reaction job that stands for it
+/// (ASYNC-AWAIT-FAST, `abi::Cx::resume_await`). Only a termination gives `Err`.
+pub(crate) fn resume_after_await(cx: &mut abi::Cx<'_>, g: u64, mode: i32, v: u64) -> JsResult<()> {
     if !is_async_generator(g) || generator::ag_state(g) != agf::STATE_EXECUTING {
         return Err(internal(
             cx.inner(),
             "an await closure without its running async generator",
         ));
     }
-    generator::async_generator_run(cx.inner(), g, mode, v)?;
-    Ok(Local::undefined())
+    generator::async_generator_run(cx.inner(), g, mode, v)
 }
 
 /// Id 38: AsyncGeneratorYield(generator, value) (§27.6.3.8 steps 5-12.a): the first request

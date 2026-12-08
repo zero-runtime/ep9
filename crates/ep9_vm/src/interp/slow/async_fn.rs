@@ -14,10 +14,13 @@
 //! await v          Await: promise = PromiseResolve(%Promise%, v); PerformPromiseThen(promise,
 //!                  onFulfilled, onRejected) with two builtin closures whose data is the object
 //!                  (no extra job for a native promise: the ES2019 await rule); then
-//!                  SuspendGenerator pops the frame and gives the caller the promise
-//! a reaction job   onFulfilled(x) / onRejected(e): generator::resume_async_function, mode
-//!                  next / throw: one resumed frame, one Rust level per job (never one per
-//!                  `await`), until the next `await` or the end
+//!                  SuspendGenerator pops the frame and gives the caller the promise. With the
+//!                  human fast paths on, no closures: the reaction (or, for a settled promise,
+//!                  the job) holds the object (`abi::Cx::perform_await`, ASYNC-AWAIT-FAST)
+//! a reaction job   onFulfilled(x) / onRejected(e), or the job itself: resume_after_await,
+//!                  generator::resume_async_function, mode next / throw: one resumed frame,
+//!                  one Rust level per job (never one per `await`), until the next `await` or
+//!                  the end
 //! return v         Resolve: the object is closed, then the promise's resolve steps (a
 //!                  thenable takes a job, §27.2.1.3.2)
 //! throw e          the body's Promise handler: Reject
@@ -138,6 +141,12 @@ pub(crate) fn async_function_await(cx: &mut Cx, object: u64, value: u64) -> Res<
     let Some(promise) = promise.as_object() else {
         return Err(internal(acx.inner(), "PromiseResolve gave a non-object"));
     };
+    if crate::call::human_fast_paths(acx.inner().rt()) {
+        // 3-7 with no closures (ASYNC-AWAIT-FAST): the job resumes `g` itself.
+        crate::call::fast_hit!(10);
+        acx.perform_await(promise, g);
+        return Ok(UNDEFINED);
+    }
     // 3-6. The closures that resume the async context (length 1, name "").
     let data = Local::<JsValue>::from_bits(g);
     let on_fulfilled = acx.new_builtin_closure(await_fulfilled, "", 1, data);
@@ -202,13 +211,22 @@ fn await_rejected<'s>(
     resume(cx, args, genf::RESUME_THROW)
 }
 
-/// Resumes the object of the closure `args.callee()` with `mode` and `args[0]`. Returns
-/// undefined: the reaction has no capability, so the closure must not throw. A throw that
-/// leaves the resume (the frame could not be pushed: a full stack, or an interrupt) rejects
-/// the promise and completes the object; a termination passes on.
+/// Resumes the object of the closure `args.callee()` with `mode` and `args[0]`
+/// ([`resume_after_await`]). Returns undefined: the reaction has no capability, so the
+/// closure must not throw.
 fn resume<'s>(cx: &mut abi::Cx<'s>, args: Args<'s>, mode: i32) -> JsResult<Local<'s>> {
     let g = cx.closure_data(args.callee()).bits();
     let v = args.get(0).bits();
+    resume_after_await(cx, g, mode, v)?;
+    Ok(Local::undefined())
+}
+
+/// Resumes the async function object `g` after an `await` with `mode` and the value `v`: the
+/// call of an await closure, or the reaction job that stands for it (ASYNC-AWAIT-FAST,
+/// `abi::Cx::resume_await`). A throw that leaves the resume (the frame could not be pushed:
+/// a full stack, or an interrupt) rejects the promise and completes the object; only a
+/// termination gives `Err`.
+pub(crate) fn resume_after_await(cx: &mut abi::Cx<'_>, g: u64, mode: i32, v: u64) -> JsResult<()> {
     if !is_async_object(g) {
         return Err(internal(
             cx.inner(),
@@ -221,5 +239,5 @@ fn resume<'s>(cx: &mut abi::Cx<'s>, args: Args<'s>, mode: i32) -> JsResult<Local
         crate::generator::close(cx.inner().rt(), g);
         reject_once(cx, p, e.bits());
     }
-    Ok(Local::undefined())
+    Ok(())
 }
