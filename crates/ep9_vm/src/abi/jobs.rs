@@ -39,15 +39,15 @@
 
 use ep9_value::{JsResult, Throw};
 
-use super::{Cx, HostFn, JsFunction, JsObject, JsString, Local, ObjectClass};
-use crate::builtins::IntrinsicId;
+use super::{Cx, HostFn, JsFunction, JsObject, JsString, JsValue, Local, ObjectClass};
+use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::conv::describe;
 use crate::error;
 use crate::frame::{NULL, UNDEFINED};
 use crate::jobs::{executor, job, promise, reaction, rejected, resolving};
-use crate::kinds;
-use crate::object;
+use crate::object::{self, attr};
 use crate::runtime::{Atom, ErrorKind};
+use crate::{accessor, call, key::Probe, kinds, props, realm, shape, symbol};
 
 /// The state of a promise (`[[PromiseState]]`, §27.2.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,9 +67,9 @@ pub enum PromiseRejectionOperation {
 }
 
 /// An embedder's HostPromiseRejectionTracker (`IsolateConfig::promise_rejection_tracker`):
-/// called with the promise and the operation. It cannot throw: an exception it leaves pending
-/// is dropped. The VM keeps its own list of unhandled rejections either way
-/// (`Isolate::take_unhandled_rejections`).
+/// called with the promise and the operation. It cannot throw (a pending exception is dropped),
+/// and must not run a microtask checkpoint: in a host call or a reaction job that gives an Error.
+/// The VM keeps its own list of unhandled rejections (`Isolate::take_unhandled_rejections`).
 pub type PromiseRejectionTracker =
     for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, PromiseRejectionOperation);
 
@@ -216,10 +216,10 @@ impl<'s> Cx<'s> {
     /// Only with no JS on the stack (the spec runs it when the execution context stack is
     /// empty): `Isolate::with_cx_checkpoint` runs it after its scope, and an embedder inside
     /// `Isolate::with_cx` may call it there. From a host function it throws an Error and runs
-    /// nothing.
+    /// nothing, as from a tracker hook that `settle_derived` runs (`jobs::js_on_stack`).
     pub fn perform_microtask_checkpoint(&mut self) -> JsResult<()> {
         let rt = self.rt();
-        if !rt.stack().fp().is_null() {
+        if crate::jobs::js_on_stack(rt) {
             return Err(self.throw_error(
                 ErrorKind::Error,
                 "a microtask checkpoint needs an empty JS stack",
@@ -382,7 +382,47 @@ impl<'s> Cx<'s> {
                 reaction::REJECT
             },
         );
+        if realm::is_realm(f.bits()) {
+            // The capability of `perform_promise_then_derived`: no functions were made.
+            let d = cap_promise.as_object().expect("a derived promise");
+            return self.settle_derived(d, f.bits(), normal, value);
+        }
         self.call(f, Local::undefined(), &[value]).map(|_| ())
+    }
+
+    /// Steps h-i of a reaction job whose capability [`Cx::perform_promise_then_derived`] made
+    /// (PROMISE-SPECIES-FAST): what the call of its resolve function (§27.2.1.3.2 steps
+    /// 7-16) or reject function (§27.2.1.3.1 steps 7-8) does on its promise `d`, in `home`,
+    /// the realm the functions would belong to, as a host function runs in its own realm (H20
+    /// R5): a self-resolution's TypeError is that realm's. `[[AlreadyResolved]]` is false: no
+    /// JS holds the functions, a reaction belongs to one promise, and a promise settles once,
+    /// so this job is their one call. The mark `settling_derived` stands for the functions'
+    /// host frame while the steps run (`jobs::js_on_stack`): a tracker hook that they run gets
+    /// the checkpoint's Error, as in the call of the functions (review L2-B1). GC point.
+    fn settle_derived(
+        &mut self,
+        d: Local<'s, JsObject>,
+        home: u64,
+        normal: bool,
+        value: Local<'s>,
+    ) -> JsResult<()> {
+        let saved = self.cx.realm;
+        if home != saved {
+            realm::switch(self.cx, home);
+        }
+        let outer = self.rt().jobs.set_settling_derived(true);
+        let r = if normal {
+            self.resolve_promise(d, value)
+        } else {
+            self.reject_promise(d, value);
+            Ok(())
+        };
+        // Also after an `Err` (a termination in a `then` getter of `value`).
+        self.rt().jobs.set_settling_derived(outer);
+        if home != saved {
+            realm::switch(self.cx, saved);
+        }
+        r
     }
 
     /// The Job of NewPromiseResolveThenableJob (§27.2.2.2). Steps 2-5: the job's realm is
@@ -817,6 +857,108 @@ impl<'s> Cx<'s> {
         self.rec_set(p, promise::IS_HANDLED, Local::boolean(true));
         // 13-14. The capability's promise, or undefined.
         capability.map_or(Local::undefined(), |c| c.promise.into())
+    }
+
+    // ---- PROMISE-SPECIES-FAST ------------------------------------------------------------
+    //
+    // V8 promise-then.tq: `IsPromiseSpeciesLookupChainIntact`, then `NewJSPromise`. `then` on
+    // an ordinary promise makes its new promise with no Get, no species getter call and no
+    // resolving functions:
+    //
+    //   promise_species_is_intrinsic(p, species)   the guard: SpeciesConstructor(p, %Promise%)
+    //                                              would give %Promise% with no JS run; it
+    //                                              reads the 2 properties at each call (no fuse)
+    //   perform_promise_then_derived(p, f, r)      a new %Promise% promise d; the reaction
+    //                                              holds d and the realm record in place of
+    //                                              d's resolving functions (no JS sees them)
+    //   the reaction job (settle_derived)          the resolving functions' steps on d, in
+    //                                              that realm (a self-resolution's TypeError
+    //                                              is that realm's)
+
+    /// The guard of PROMISE-SPECIES-FAST (the section comment above): true if
+    /// SpeciesConstructor(`p`, %Promise%) (§7.3.22), step 3 of Promise.prototype.then
+    /// (§27.2.5.4), gives the current realm's %Promise% with no JS run and nothing else
+    /// observable, so steps 3-5 may run as [`Cx::perform_promise_then_derived`]. Each of these
+    /// holds:
+    ///
+    /// - `p` is a promise whose `[[Prototype]]` is the current realm's %Promise.prototype%,
+    ///   with no own `constructor` (a promise is an ordinary object, so step 1, Get(`p`,
+    ///   "constructor"), reads the prototype's);
+    /// - %Promise.prototype% has an own data property `constructor` whose value is the current
+    ///   realm's %Promise% (step 1 gives it; steps 2-3 pass);
+    /// - %Promise% has an own `@@species` accessor whose getter is the builtin `species` of the
+    ///   current realm, `get Promise [ @@species ]`, which returns its this value (step 4 gives
+    ///   %Promise%; steps 5-6 return it, a constructor).
+    ///
+    /// It reads both properties at each call: no fuse keeps them (the static fuse "Promise.then
+    /// lookup" has no pop site; H31). False with the human fast paths off
+    /// (`Cx::set_human_fast_paths`), in a realm after the first (no builtin function object
+    /// is `species` there, as for [`Cx::is_builtin`]), and for any other `p`: a subclass
+    /// instance, a promise of another realm, one with its own `constructor`. Not a GC point;
+    /// runs no JS.
+    pub fn promise_species_is_intrinsic(
+        &self,
+        p: impl Into<Local<'s, JsObject>>,
+        species: BuiltinId,
+    ) -> bool {
+        let p = p.into();
+        let rt = self.rt();
+        if !call::human_fast_paths(rt) || !self.is_promise(p) {
+            return false;
+        }
+        let proto = builtins::intrinsic(rt, IntrinsicId::PromisePrototype);
+        let ctor = builtins::intrinsic(rt, IntrinsicId::Promise);
+        let s = shape::shape_of(p.bits());
+        if !kinds::is_object(proto) || !kinds::is_object(ctor) || shape::proto(s) != proto {
+            return false;
+        }
+        // Atoms and symbols compare by bits (`key::probe`).
+        let constructor = rt.atom(Atom::Constructor);
+        if (shape::is_dictionary(s) || shape::count(s) != 0)
+            && props::own_get_with(rt, p.bits(), constructor, Probe::Bits).is_some()
+        {
+            return false;
+        }
+        match props::own_get_with(rt, proto, constructor, Probe::Bits) {
+            Some((v, a)) if a & attr::ACCESSOR == 0 && v == ctor => {}
+            _ => return false,
+        }
+        let key = symbol::well_known(rt, symbol::WellKnownSymbol::Species);
+        match props::own_get_with(rt, ctor, key, Probe::Bits) {
+            Some((pair, a)) if a & attr::ACCESSOR != 0 => {
+                builtins::existing_function(rt, species) == Some(accessor::getter(pair))
+            }
+            _ => false,
+        }
+    }
+
+    /// PerformPromiseThen(`p`, `on_fulfilled`, `on_rejected`, resultCapability)
+    /// (§27.2.5.4.1) with resultCapability = ! NewPromiseCapability(%Promise%) of the current
+    /// realm: Promise.prototype.then steps 4-5 once [`Cx::promise_species_is_intrinsic`]
+    /// holds. Gives the new promise, made as `new Promise` makes it (V8 `NewJSPromise`). Its
+    /// resolving functions are not made: only the reaction would hold them, so no JS can see
+    /// or call them, and the reaction job runs their steps itself, in the current realm (the
+    /// realm the functions would belong to). Panics if the realm has no %Promise.prototype%.
+    /// GC point; runs no JS (the embedder's tracker hook aside).
+    pub fn perform_promise_then_derived(
+        &mut self,
+        p: Local<'s, JsObject>,
+        on_fulfilled: impl Into<Local<'s>>,
+        on_rejected: impl Into<Local<'s>>,
+    ) -> Local<'s, JsObject> {
+        call::fast_hit!(12);
+        let proto = self.intrinsic(IntrinsicId::PromisePrototype);
+        let d = self.new_promise(proto);
+        // The realm record stands in for both functions: a reaction job tells it from a
+        // function (`realm::is_realm`) and runs `settle_derived`. It never reaches JS.
+        let home = Self::local::<JsValue>(self.cx.realm);
+        let cap = PromiseCapability {
+            promise: d,
+            resolve: home,
+            reject: home,
+        };
+        self.perform_promise_then(p, on_fulfilled, on_rejected, Some(cap));
+        d
     }
 
     // ---- errors ---------------------------------------------------------------------------

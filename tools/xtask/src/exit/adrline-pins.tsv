@@ -582,6 +582,7 @@ history	H31-fuse-registry.md	crates/ep9_vm/src/shape.rs:1461	| 2026-11-04 | rewr
 pin	H28-platform-layer.md	docs/plan/04-execution.md:146	docs/plan/04-execution.md	^  - macOS: `MAP_JIT`, `pthread_jit_write_protect_np`, `sys_icache_invalidate` \(verified; a toggle pair costs about 23 ns\)\. \[2026-12-03, T1-INFRA lane \(L3\), the H28 and H07 rewrite rows of 2026-12-03	0
 # The H16 rows 4 Data and 1 Reviewer of the M11-P3 set (read at 4302c4b8) name 2 FASTDIFF case lines of fastpath_diff.rs;
 # the ARRAY-DENSE-FAST inventory rows moved them by +18, so the rows keep the numbers of their commit.
+# the PROMISE-SPECIES-FAST inventory row moved them by +11, so the rows keep the numbers of their commit.
 history	H16-ics-and-feedback.md	crates/ep9_builtins/tests/fastpath_diff.rs:798	| 4 Data (M11-P3 amendment: the 2026-11-23 rewrite row H16:321	4302c4b8	name: "a megamorphic load \(the stub cache probe of the GetNamedProperty handler
 history	H16-ics-and-feedback.md	`:820`	| 4 Data (M11-P3 amendment: the 2026-11-23 rewrite row H16:321	4302c4b8	name: "the smi handler kinds of a named load and of the fused GetNamedPropertyStar \(in-object
 history	H16-ics-and-feedback.md	crates/ep9_builtins/tests/fastpath_diff.rs:798	| 1 Reviewer (M11-P3 amendment: the 2026-11-23 rewrite row H16:321	4302c4b8	name: "a megamorphic load \(the stub cache probe of the GetNamedProperty handler

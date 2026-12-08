@@ -303,6 +303,17 @@ const INVENTORY: &[FastPath] = &[
                store: each present element with no HasProperty or Get steps, up to a hole or \
                an index past length, where the spec steps run for that index",
     },
+    // ---- PROMISE-SPECIES-FAST (the switch) ----
+    FastPath {
+        id: "promise-then",
+        site: "crates/ep9_vm/src/abi/jobs.rs promise_species_is_intrinsic, \
+               perform_promise_then_derived, settle_derived (from ep9_builtins promise.rs then)",
+        off: Off::Switch,
+        what: "Promise.prototype.then on a promise of %Promise.prototype% with no own \
+               constructor, while Promise.prototype.constructor and Promise[Symbol.species] are \
+               the intrinsic ones: the new promise with no Get, no species getter call and no \
+               resolving functions; its reaction job settles it directly",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -2124,6 +2135,65 @@ const CASES: &[Case] = &[
               out.push(Array.prototype.indexOf.call(px, 3), Array.prototype.includes.call(px, 2), Array.prototype.lastIndexOf.call(px, 1));\n\
               out.push(Array.prototype.indexOf.call(al, 'c'), Array.prototype.includes.call(al, undefined), Array.prototype.includes.call('abc', 'b'));\n\
               print(out.join());",
+        spec: None,
+    },
+    // ---- promise-then ----
+    Case {
+        path: "promise-then",
+        name: "then chains: values, reasons, empty handlers, thenables, self-resolution, finally",
+        src: "var log = [];\n\
+              var p = Promise.resolve(1), d = p.then(function (v) { log.push('a' + v); return v + 1; });\n\
+              log.push(Object.getPrototypeOf(d) === Promise.prototype, d !== p);\n\
+              d.then(function (v) { log.push('b' + v); });\n\
+              Promise.reject(new Error('r')).then(undefined, function (e) { log.push('c' + e.message); throw 'again'; })\n\
+                .then(null, function (e) { log.push('d' + e); });\n\
+              Promise.resolve(2).then(5, 6).then(function (v) { log.push('e' + v); });\n\
+              Promise.reject(3).then(5).then(null, function (e) { log.push('f' + e); });\n\
+              Promise.resolve(4).then(function () { return { then: function (r) { log.push('g'); r('h'); } }; })\n\
+                .then(function (v) { log.push(v); });\n\
+              Promise.resolve(5).then(function () { return Promise.resolve('i'); }).then(function (v) { log.push(v); });\n\
+              var res; new Promise(function (r) { res = r; }).then(function (v) { log.push('k' + v); }); res('late');\n\
+              var q = Promise.resolve(6); q.then(function () { log.push('m1'); }); q.then(function () { log.push('m2'); });\n\
+              var self = Promise.resolve(7).then(function () { return self; });\n\
+              self.then(null, function (e) { log.push(e.name + ': ' + e.message); });\n\
+              Promise.reject(8).catch(function (e) { log.push('caught' + e); });\n\
+              Promise.resolve(9).finally(function () { log.push('fin'); }).then(function (v) { log.push('fv' + v); });\n\
+              var tagged = Promise.resolve(10); tagged.tag = 1; tagged.then(function (v) { log.push('t' + v); });\n\
+              (async function () { log.push('aw' + await Promise.resolve(11)); })();\n\
+              for (var i = 0; i < 50; i++) d = d.then(function (v) { return v + 1; });\n\
+              d.then(function (v) { log.push('chain' + v); print(log.join()); });",
+        spec: None,
+    },
+    Case {
+        path: "promise-then",
+        name: "the spec steps: a subclass, own constructor, constructor and species changed",
+        src: "var out = [];\n\
+              class Sub extends Promise { constructor(ex) { out.push('Sub'); super(ex); } }\n\
+              var s = Sub.resolve(1); var sd = s.then(function (v) { return v; }); out.push(sd instanceof Sub);\n\
+              var o = Promise.resolve(2), gets = 0;\n\
+              Object.defineProperty(o, 'constructor', { get: function () { gets++; return Sub; } });\n\
+              out.push(o.then(function () {}) instanceof Sub, gets);\n\
+              var n = Promise.resolve(3); n.constructor = 5; try { n.then(); } catch (e) { out.push(e.name); }\n\
+              try { Promise.prototype.then.call({ then: function () {} }); } catch (e) { out.push(e.name); }\n\
+              var p = Promise.resolve(4);\n\
+              Promise.prototype.constructor = Sub; out.push(p.then() instanceof Sub);\n\
+              Promise.prototype.constructor = Promise; out.push(p.then() instanceof Sub);\n\
+              Object.defineProperty(Promise.prototype, 'constructor', { get: function () { gets++; return Promise; }, configurable: true });\n\
+              p.then(); out.push(gets); delete Promise.prototype.constructor;\n\
+              out.push(Object.getPrototypeOf(p.then()) === Promise.prototype);\n\
+              Object.defineProperty(Promise.prototype, 'constructor', { value: Promise, writable: true, configurable: true });\n\
+              var desc = Object.getOwnPropertyDescriptor(Promise, Symbol.species), sp = 0;\n\
+              Object.defineProperty(Promise, Symbol.species, { get: function () { sp++; return Sub; }, configurable: true });\n\
+              out.push(p.then() instanceof Sub, sp);\n\
+              var made = 0; function Fake(ex) { made++; ex(function (v) { out.push('fake ' + v); }, function () {}); }\n\
+              Object.defineProperty(Promise, Symbol.species, { value: Fake, configurable: true });\n\
+              out.push(p.then(function (v) { return v; }) instanceof Fake, made);\n\
+              delete Promise[Symbol.species]; out.push(Object.getPrototypeOf(p.then()) === Promise.prototype);\n\
+              Object.defineProperty(Promise, Symbol.species, desc);\n\
+              var saved = Promise.prototype.then;\n\
+              Promise.prototype.then = function (a, b) { out.push('patched'); return saved.call(this, a, b); };\n\
+              Promise.reject(5).catch(function (e) { out.push('caught ' + e); }); Promise.prototype.then = saved;\n\
+              Promise.resolve().then().then().then().then().then(function () { print(out.join()); });",
         spec: None,
     },
 ];
