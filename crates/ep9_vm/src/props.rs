@@ -213,8 +213,10 @@ fn field_ref(o: u64, s: u64, f: usize) -> (CellPtr, usize) {
     }
 }
 
+/// The value in field `f` of `o` (fast shape `s`): a raw read (`abi/json.rs` reads a member
+/// with it). Not a GC point.
 #[inline]
-fn field_get(o: u64, s: u64, f: usize) -> u64 {
+pub(crate) fn field_get(o: u64, s: u64, f: usize) -> u64 {
     let (c, off) = field_ref(o, s, f);
     rd(c, off)
 }
