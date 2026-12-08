@@ -16,10 +16,9 @@
 //! BIGINT cell (`bigint.rs`; made eagerly, as the atoms), Oddball → its value. The other kinds
 //! keep their index as an int32 marker, and handlers read the `Constant` from the unit.
 
-use core::cell::OnceCell;
-use core::ptr::NonNull;
+use core::{cell::OnceCell, ptr::NonNull};
 
-use ep9_bytecode::{Constant, EvalContext, Oddball, Scope, SourceLines, VerifiedUnit};
+use ep9_bytecode::{Constant, EvalContext, LineTable, Oddball, Scope, VerifiedUnit};
 use ep9_heap::{RootId, RootStrength, Slot};
 use ep9_value::Value;
 
@@ -98,8 +97,7 @@ pub(crate) struct LoadedUnit {
     pub file: String,
     pub unit: VerifiedUnit,
     pub infos: Box<[FunctionInfo]>,
-    /// One record per unit scope, in scope id order (stable, like `infos`): contexts point at
-    /// them.
+    /// One record per unit scope, in scope id order (stable, like `infos`): contexts point at them.
     pub context_scopes: Box<[ContextScope]>,
     /// Per-function feedback (H16; `feedback.rs`).
     pub feedback: UnitFeedback,
@@ -119,6 +117,7 @@ pub(crate) struct LoadedUnit {
     strings: Box<[Slot]>,
     consts: Box<[Box<[Slot]>]>,
     roots: Vec<RootId>,
+    lines: OnceCell<LineTable>,
 }
 
 impl LoadedUnit {
@@ -145,6 +144,7 @@ impl LoadedUnit {
             eval_private: Box::new([]),
             eval_prologue: OnceCell::new(),
             script_or_module: None,
+            lines: OnceCell::new(),
         });
         // SAFETY: the slices live in boxes that the LoadedUnit owns. LoadedUnit has no Drop and
         // nothing removes these ranges (`roots` only records the ids). The Runtime keeps every
@@ -249,9 +249,31 @@ impl LoadedUnit {
     }
 
     /// 1-based line and UTF-16 column of a UTF-8 source offset, if the unit embeds source.
+    ///
+    /// The unit's [`LineTable`] (the field `lines`) is built at the first call, that is at the
+    /// first stack text, `Error.prototype.stack` read or uncaught-error report that names the
+    /// unit, and is kept as long as the unit: one scan of the source per unit, not one per
+    /// frame (route ERR-STACK-LINES). Its size is in [`LineTable`]; a unit that never names a
+    /// position pays only the empty cell. No GC point.
     pub fn line_column(&self, offset: u32) -> Option<(u32, u32)> {
         let src = self.unit.source.as_deref()?;
-        let lc = SourceLines::new(src).line_column(offset);
+        let lc = self
+            .lines
+            .get_or_init(|| LineTable::new(src))
+            .line_column(src, offset);
         Some((lc.line, lc.column))
+    }
+
+    /// Whether [`Self::line_column`] has built the line table (tests of ERR-STACK-LINES).
+    #[cfg(test)]
+    pub fn lines_built(&self) -> bool {
+        self.lines.get().is_some()
+    }
+
+    /// The heap bytes of the line table, 0 before [`Self::line_column`] builds it (tests of
+    /// ERR-STACK-LINES).
+    #[cfg(test)]
+    pub fn line_table_bytes(&self) -> usize {
+        self.lines.get().map_or(0, LineTable::heap_bytes)
     }
 }
