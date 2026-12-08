@@ -586,7 +586,12 @@ pin	H28-platform-layer.md	docs/plan/04-execution.md:146	docs/plan/04-execution.m
 # the JSON-STRINGIFY-FAST inventory row moved them by +10, so the rows keep the numbers of their commit.
 # the JSON-PARSE-FAST inventory row moved them by +10, so the rows keep the numbers of their commit.
 # the RX-GLUE-FAST inventory rows moved them by +39, so the rows keep the numbers of their commit.
+# the ASYNC-AWAIT-FAST inventory row moved them by +11, so the rows keep the numbers of their commit.
 history	H16-ics-and-feedback.md	crates/ep9_builtins/tests/fastpath_diff.rs:798	| 4 Data (M11-P3 amendment: the 2026-11-23 rewrite row H16:321	4302c4b8	name: "a megamorphic load \(the stub cache probe of the GetNamedProperty handler
 history	H16-ics-and-feedback.md	`:820`	| 4 Data (M11-P3 amendment: the 2026-11-23 rewrite row H16:321	4302c4b8	name: "the smi handler kinds of a named load and of the fused GetNamedPropertyStar \(in-object
 history	H16-ics-and-feedback.md	crates/ep9_builtins/tests/fastpath_diff.rs:798	| 1 Reviewer (M11-P3 amendment: the 2026-11-23 rewrite row H16:321	4302c4b8	name: "a megamorphic load \(the stub cache probe of the GetNamedProperty handler
 history	H16-ics-and-feedback.md	`:820`	| 1 Reviewer (M11-P3 amendment: the 2026-11-23 rewrite row H16:321	4302c4b8	name: "the smi handler kinds of a named load and of the fused GetNamedPropertyStar \(in-object
+# The H20 row 2 Codex of the M5-P1 amendment (the 2026-10-29 Jobs row clarify row) quotes a Codex finding on the R1 gc5
+# slice, whose code (2e207d19) had cleanup_then_poll_a_stopped_walk at abi/jobs.rs:289-293; the ASYNC-AWAIT-FAST job record
+# changed run_job, which those numbers named at b4224644, so the row keeps the numbers of the code the finding read.
+history	H20-builtin-abi.md	crates/ep9_vm/src/abi/jobs.rs:289-293	| 2 Codex (M5-P1 amendment: the 2026-10-29 Jobs row clarify row, checkpoint exits)	2e207d19	fn cleanup\_then\_poll\_a\_stopped\_walk\(&mut self\) \-> JsResult<\(\)> \{

@@ -147,36 +147,36 @@ impl<'s> Cx<'s> {
 
     // ---- the job queue --------------------------------------------------------------------
 
-    /// Appends a job record of `kind` to the queue (HostEnqueuePromiseJob, §9.5.5).
+    /// Appends a job record of `kind` to the queue (HostEnqueuePromiseJob, §9.5.5): an ELEMENTS
+    /// list (`jobs::job`: KIND, A, B, C, NEXT), stored with no GC point since its allocation (E2).
     fn enqueue(&mut self, kind: i32, a: Local<'s>, b: Local<'s>, c: Local<'s>) {
-        let j = self.record(job::COUNT);
-        self.rec_set(j, job::KIND, Local::int32(kind));
-        self.rec_set(j, job::A, a);
-        self.rec_set(j, job::B, b);
-        self.rec_set(j, job::C, c);
         let rt = self.rt();
+        let j = object::new_list(rt, job::COUNT, UNDEFINED);
+        for (i, v) in [Local::int32(kind), a, b, c].into_iter().enumerate() {
+            object::init(object::cell(j), object::elems::DATA + 8 * i, v.bits());
+        }
         let tail = rt.jobs.queue_tail();
         if tail == UNDEFINED {
-            rt.jobs.set_queue_head(j.bits());
+            rt.jobs.set_queue_head(j);
         } else {
-            object::slot_set(rt, tail, job::NEXT, j.bits());
+            object::list_set(rt, tail, job::NEXT, j);
         }
-        rt.jobs.set_queue_tail(j.bits());
+        rt.jobs.set_queue_tail(j);
     }
 
-    /// Takes the first job of the queue.
-    fn dequeue(&mut self) -> Option<Local<'s, JsObject>> {
+    /// Takes the first job of the queue (its record, `jobs::job`).
+    fn dequeue(&mut self) -> Option<u64> {
         let rt = self.rt();
         let head = rt.jobs.queue_head();
         if head == UNDEFINED {
             return None;
         }
-        let next = object::slot_get(head, job::NEXT);
+        let next = object::list_get(head, job::NEXT);
         rt.jobs.set_queue_head(next);
         if next == UNDEFINED {
             rt.jobs.set_queue_tail(UNDEFINED);
         }
-        Some(Self::local(head))
+        Some(head)
     }
 
     /// HostEnqueuePromiseJob (§9.5.5) for an embedder: a job that calls `callback` with
@@ -216,7 +216,7 @@ impl<'s> Cx<'s> {
     /// Only with no JS on the stack (the spec runs it when the execution context stack is
     /// empty): `Isolate::with_cx_checkpoint` runs it after its scope, and an embedder inside
     /// `Isolate::with_cx` may call it there. From a host function it throws an Error and runs
-    /// nothing, as from a tracker hook that `settle_derived` runs (`jobs::js_on_stack`).
+    /// nothing, as from a tracker hook run by `settle_derived` or `resume_await` (`js_on_stack`).
     pub fn perform_microtask_checkpoint(&mut self) -> JsResult<()> {
         let rt = self.rt();
         if crate::jobs::js_on_stack(rt) {
@@ -287,13 +287,10 @@ impl<'s> Cx<'s> {
         self.rt().jobs.clear_queue();
     }
 
-    fn run_job(&mut self, j: Local<'s, JsObject>) -> JsResult<()> {
-        let kind = self.rec_get(j, job::KIND).as_int32();
-        let (a, b, c) = (
-            self.rec_get(j, job::A),
-            self.rec_get(j, job::B),
-            self.rec_get(j, job::C),
-        );
+    fn run_job(&mut self, j: u64) -> JsResult<()> {
+        let at = |i: usize| Self::local::<super::JsValue>(object::list_get(j, i));
+        let kind = at(job::KIND).as_int32();
+        let (a, b, c) = (at(job::A), at(job::B), at(job::C));
         match kind {
             Some(job::REACTION) => {
                 let r = a.as_object().expect("a reaction record");
@@ -304,6 +301,7 @@ impl<'s> Cx<'s> {
                 self.promise_resolve_thenable_job(p, b, c)
             }
             Some(job::CALLBACK) => self.call(a, Local::undefined(), &[b]).map(|_| ()),
+            Some(job::AWAIT) => self.await_job(a.bits(), b, c.as_bool() == Some(true)),
             k => unreachable!("job kind {k:?}"),
         }
     }
@@ -329,6 +327,10 @@ impl<'s> Cx<'s> {
                 reaction::ON_FULFILLED
             },
         );
+        if let Some(g) = crate::generator::await_object(handler.bits()) {
+            // The reaction of an `await` of a pending promise (`Cx::perform_await`).
+            return self.await_job(g, argument, reject);
+        }
         // NewPromiseReactionJob step 3. handlerRealm = GetFunctionRealm(handler) (v0 has no
         // Proxy, so it does not throw); an empty handler gives null: the current realm.
         let saved = self.cx.realm;
@@ -811,7 +813,6 @@ impl<'s> Cx<'s> {
         on_rejected: impl Into<Local<'s>>,
         capability: Option<PromiseCapability<'s>>,
     ) -> Local<'s> {
-        debug_assert!(self.is_promise(p));
         let (f, r) = (on_fulfilled.into(), on_rejected.into());
         let empty = |v: Local<'s>| {
             if v.is_callable() {
@@ -820,6 +821,21 @@ impl<'s> Cx<'s> {
                 Local::undefined()
             }
         };
+        self.add_reaction(p, empty(f), empty(r), capability)
+    }
+
+    /// The steps of [`Cx::perform_promise_then`] after its handlers are callable or empty:
+    /// `f` and `r` go into the reaction's handler slots as they are (for an `await`, both are
+    /// the object that the job resumes: [`Cx::perform_await`]). GC point; runs no JS (the
+    /// embedder's tracker hook aside).
+    fn add_reaction(
+        &mut self,
+        p: Local<'s, JsObject>,
+        f: Local<'s>,
+        r: Local<'s>,
+        capability: Option<PromiseCapability<'s>>,
+    ) -> Local<'s> {
+        debug_assert!(self.is_promise(p));
         // 1-8. The reaction records.
         let rec = self.record(reaction::COUNT);
         if let Some(cap) = capability {
@@ -827,8 +843,8 @@ impl<'s> Cx<'s> {
             self.rec_set(rec, reaction::RESOLVE, cap.resolve);
             self.rec_set(rec, reaction::REJECT, cap.reject);
         }
-        self.rec_set(rec, reaction::ON_FULFILLED, empty(f));
-        self.rec_set(rec, reaction::ON_REJECTED, empty(r));
+        self.rec_set(rec, reaction::ON_FULFILLED, f);
+        self.rec_set(rec, reaction::ON_REJECTED, r);
         match self.state_of(p) {
             // 9. Pending: append the reactions.
             promise::PENDING => {
@@ -976,6 +992,103 @@ impl<'s> Cx<'s> {
         debug_assert!(p == NULL || kinds::is_object(p));
         let e = error::new_error_value(self.cx, p, message.map(|m| m.bits()));
         Self::local(e)
+    }
+
+    // ---- ASYNC-AWAIT-FAST ----------------------------------------------------------------
+    //
+    // Await (§6.2.3.1) makes two closures that resume the async context, and PerformPromiseThen
+    // puts them in a reaction. Only that reaction holds them, so no JS can see or call them,
+    // and each is called once at most (a promise settles once). So the async function or async
+    // generator object stands in for them, and the job resumes it (V8 `Await` with
+    // `bypass_closures`, builtins-async-gen.cc, and `ResumeGenerator` in
+    // promise-reaction-job.tq):
+    //
+    //   await v      PromiseResolve(%Promise%, v) as before; then perform_await(promise, g):
+    //                  pending promise   a reaction with g in both handler slots, no
+    //                                    capability; settle enqueues its REACTION job
+    //                  settled promise   an AWAIT job (g, value, reject) at once, with no
+    //                                    reaction record (no one else would read it)
+    //   the job      await_job: the realm of g's function (the closures' realm), then
+    //                resume_await: what the closure's call did (resume g, next or throw),
+    //                with the mark `resuming_await` in place of the closure's host frame
+    //
+    // With the human fast paths off (`Cx::set_human_fast_paths`), Await makes the closures.
+
+    /// Await (§6.2.3.1) steps 3-7 with no closures: PerformPromiseThen(`promise`, onFulfilled,
+    /// onRejected) (§27.2.5.4.1) for the closures that would resume `g`, an async function or
+    /// async generator object (`interp/slow/async_fn.rs`, `async_gen.rs`). Pending: a reaction
+    /// with `g` in both handler slots (`jobs::reaction`). Fulfilled or rejected: steps 10-11
+    /// enqueue the job of the reaction at once, so it is an AWAIT job (`jobs::job::AWAIT`)
+    /// with no record; a rejected `promise` with no handler gets "handle" first (step 11.b).
+    /// Step 12 in all three cases. The job runs [`Cx::await_job`]. GC point; runs no JS (the
+    /// embedder's tracker hook aside, as for the closures).
+    pub(crate) fn perform_await(&mut self, promise: Local<'s, JsObject>, g: u64) {
+        debug_assert!(crate::generator::await_object(g).is_some());
+        debug_assert!(self.is_promise(promise));
+        let g = Self::local::<super::JsValue>(g);
+        let state = self.state_of(promise);
+        if state == promise::PENDING {
+            // 1-9 and 12.
+            self.add_reaction(promise, g, g, None);
+            return;
+        }
+        // 10-11. The job of the reaction of `state`, with its argument.
+        let v = self.rec_get(promise, promise::RESULT);
+        let reject = state == promise::REJECTED;
+        if reject && self.rec_get(promise, promise::IS_HANDLED).as_bool() != Some(true) {
+            self.track_rejection(promise, PromiseRejectionOperation::Handle);
+        }
+        self.enqueue(job::AWAIT, g, v, Local::boolean(reject));
+        // 12. Set promise.[[PromiseIsHandled]] to true.
+        self.rec_set(promise, promise::IS_HANDLED, Local::boolean(true));
+    }
+
+    /// The Job of NewPromiseReactionJob (§27.2.2.1) for a reaction of [`Cx::perform_await`]:
+    /// an AWAIT job, or a REACTION job whose handler is `g`. Steps 2-4: the job's realm is
+    /// GetFunctionRealm of the closure, the realm that was current at the `await`: the realm
+    /// of `g`'s function, which runs the `await` (a bytecode frame runs in its function's
+    /// realm; `call::call_function_object`, `call::run_resumed`). Then steps a-i, which are
+    /// the closure's call ([`Cx::resume_await`]; no capability, so step g returns). The realm
+    /// of the checkpoint is current again after the job, also after a throw.
+    fn await_job(&mut self, g: u64, argument: Local<'s>, reject: bool) -> JsResult<()> {
+        debug_assert!(crate::generator::await_object(g).is_some());
+        let saved = self.cx.realm;
+        let home = object::function_realm(object::gen_get(g, object::genf::FUNCTION));
+        if home == saved {
+            return self.resume_await(g, argument, reject);
+        }
+        crate::realm::switch(self.cx, home);
+        let res = self.resume_await(g, argument, reject);
+        crate::realm::switch(self.cx, saved);
+        res
+    }
+
+    /// The call of the onFulfilled or onRejected closure of an Await (§6.2.3.1 steps 3.a-f,
+    /// 5.a-f) from [`Cx::await_job`]: resumes `g` with a normal completion of `argument`
+    /// (Fulfill) or a throw completion of it (Reject), as the closure did
+    /// (`async_fn::resume_after_await`, `async_gen::resume_after_await`), and gives what the
+    /// closure's call gave: `Ok`, or the `Err` of a termination. The mark `resuming_await`
+    /// stands for the closure's host frame while it runs (`jobs::js_on_stack`): a tracker hook
+    /// that the resume runs with no frame on the VM stack (the rejection of an async
+    /// function's promise when its frame cannot be pushed; an async generator's requests after
+    /// its frame) gets the checkpoint's Error, as in the closure's call. GC point; runs JS.
+    fn resume_await(&mut self, g: u64, argument: Local<'s>, reject: bool) -> JsResult<()> {
+        use crate::interp::slow::{async_fn, async_gen};
+        use crate::object::genf;
+        let mode = if reject {
+            genf::RESUME_THROW
+        } else {
+            genf::RESUME_NEXT
+        };
+        let outer = self.rt().jobs.set_resuming_await(true);
+        let r = if crate::generator::is_async_generator(g) {
+            async_gen::resume_after_await(self, g, mode, argument.bits())
+        } else {
+            async_fn::resume_after_await(self, g, mode, argument.bits())
+        };
+        // Also after an `Err` (a termination).
+        self.rt().jobs.set_resuming_await(outer);
+        r
     }
 }
 

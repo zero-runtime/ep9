@@ -374,6 +374,17 @@ const INVENTORY: &[FastPath] = &[
                cached shape (index, input, groups, indices), the fields stored in place; off: \
                ArrayCreate and CreateDataPropertyOrThrow per property",
     },
+    // ---- ASYNC-AWAIT-FAST (the switch) ----
+    FastPath {
+        id: "await-resume",
+        site: "crates/ep9_vm/src/abi/jobs.rs perform_await, await_job, resume_await (called \
+               by interp/slow/async_fn.rs and async_gen.rs at an await)",
+        off: Off::Switch,
+        what: "Await in an async function or an async generator puts the object in the \
+               reaction, or in an AWAIT job for a settled promise, in place of its two \
+               closures, and the job resumes it; off: the closures, PerformPromiseThen and \
+               the closures' call",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -2422,6 +2433,41 @@ const CASES: &[Case] = &[
               var keep = []; for (var i = 0; i < 300; i++) keep.push(/(\\d+)-(\\w)/.exec('n' + i + '-' + 'abc'[i % 3]));\n\
               var bad = 0; for (var i = 0; i < 300; i++) if (keep[i][1] !== String(i) || keep[i].index !== 1) bad++; out.push(bad, keep[299].join());\n\
               print(out.join('|'));",
+        spec: None,
+    },
+    // ---- await-resume ----
+    Case {
+        path: "await-resume",
+        name: "awaits of pending and settled promises, values, thenables and rejections; a \
+               replaced then and a constructor getter",
+        src: "var o = []; var pend; var pp = new Promise(function (r) { pend = r; });\n\
+              async function a() { o.push('a0'); await 1; o.push('a1'); await Promise.resolve(2); o.push('a2'); await pp; o.push('a3'); await { then: function (r) { o.push('then'); r(9); } }; o.push('a4'); return 'A'; }\n\
+              async function b() { try { await Promise.reject(new Error('x')); } catch (e) { o.push('b1 ' + e.message); } try { await null; throw 'y'; } finally { o.push('b2'); } }\n\
+              a().then(function (v) { o.push('a=' + v); }); b().catch(function (e) { o.push('b=' + e); });\n\
+              Promise.resolve().then(function () { o.push('t1'); pend('P'); }).then(function () { o.push('t2'); }).then(function () { o.push('t3'); }).then(function () { o.push('t4'); }).then(function () { o.push('t5'); }).then(function () { o.push('t6'); });\n\
+              var calls = 0, gets = 0, then0 = Promise.prototype.then;\n\
+              async function c() { Promise.prototype.then = function (f, r) { calls++; return then0.call(this, f, r); };\n\
+                Object.defineProperty(Promise.prototype, 'constructor', { get: function () { gets++; return Promise; }, configurable: true });\n\
+                var x = await Promise.resolve(1) + await 2 + await { then: function (r) { r(3); } };\n\
+                Promise.prototype.then = then0; Object.defineProperty(Promise.prototype, 'constructor', { value: Promise, writable: true, configurable: true }); return x; }\n\
+              var pc = c(); then0.call(pc, function (v) { o.push('c=' + v + ' calls ' + calls + ' gets ' + gets); });\n\
+              async function rec(n) { return n === 0 ? 0 : 1 + await rec(n - 1); }\n\
+              rec(50).then(function (v) { o.push('rec ' + v); print(o.join()); });",
+        spec: None,
+    },
+    Case {
+        path: "await-resume",
+        name: "async generators: yield, await, return, a throw after an await, queued requests, \
+               for await",
+        src: "var o = [];\n\
+              async function* g() { o.push('g0'); var x = yield 1; o.push('g1 ' + x); await Promise.resolve(); try { yield await Promise.reject('r'); } catch (e) { o.push('g2 ' + e); } yield Promise.resolve(3); return 'R'; }\n\
+              var it = g(); for (var k = 0; k < 5; k++) it.next(k).then(function (r) { o.push('n ' + r.value + ' ' + r.done); });\n\
+              async function* t() { await 0; throw new Error('boom'); }\n\
+              var ti = t(); ti.next().catch(function (e) { o.push('t ' + e.message); }); ti.next().then(function (r) { o.push('t2 ' + r.done); });\n\
+              async function* src() { yield 1; await null; yield 2; yield Promise.resolve(3); }\n\
+              async function f() { for await (var v of src()) o.push('a' + v); for await (var w of [Promise.resolve(4), 5, { then: function (r) { r(6); } }]) o.push('b' + w); return 'f'; }\n\
+              f().then(function (v) { o.push(v); print(o.join()); });\n\
+              Promise.resolve().then(function () { o.push('T1'); }).then(function () { o.push('T2'); }).then(function () { o.push('T3'); });",
         spec: None,
     },
 ];
