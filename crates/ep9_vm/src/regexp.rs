@@ -768,12 +768,16 @@ fn builtin_function(rt: &Runtime, id: BuiltinId) -> Option<u64> {
 /// no walk and no JS (`r` has no own `key`). `None` otherwise, and with the human fast paths
 /// off. The prototype is read at each call: a value store on it calls no hook, so no fuse can
 /// keep it. Not a GC point.
+///
+/// The one key is checked ([`is_last_index`]): an object of class RegExp that an embedder made
+/// with `Cx::new_object_with_slots` has no `lastIndex`, and its one own key may be `key`
+/// (Codex review round 1, finding 1).
 fn proto_value(rt: &Runtime, r: u64, key: u64) -> Option<u64> {
     if !crate::call::human_fast_paths(rt) || !is_regexp(r) {
         return None;
     }
     let s = shape::shape_of(r);
-    if shape::is_dictionary(s) || shape::count(s) != 1 {
+    if shape::is_dictionary(s) || shape::count(s) != 1 || !is_last_index(rt, shape::key_at(s, 0)) {
         return None;
     }
     let proto = builtins::intrinsic(rt, IntrinsicId::RegExpPrototype);
@@ -782,6 +786,23 @@ fn proto_value(rt: &Runtime, r: u64, key: u64) -> Option<u64> {
     }
     let (v, a) = props::own_get_with(rt, proto, key, crate::key::Probe::Bits)?;
     (a & attr::ACCESSOR == 0).then_some(v)
+}
+
+/// Whether the property key `k` is `lastIndex`: its cached atom ([`key`]), or, while that cache
+/// word is 0 (before the first use in a GC epoch), an atom of the text `lastIndex`, which is
+/// then cached (an atom is the only atom of its text, so it is the one [`key`] interns). No
+/// intern, so not a GC point: a collection empties the cache, and the next call reads the text.
+fn is_last_index(rt: &Runtime, k: u64) -> bool {
+    let i = Key::LastIndex as usize;
+    let have = rt.regexp_programs.glue().keys[i];
+    if have != 0 {
+        return k == have;
+    }
+    let hit = string::is_atom(k) && string::equals_text(k, JsStr::Latin1(KEY_TEXTS[i].as_bytes()));
+    if hit {
+        rt.regexp_programs.glue_mut().keys[i] = k;
+    }
+    hit
 }
 
 /// Whether `Get(r, "exec")` gives the builtin `id` of the current realm with no JS run, so

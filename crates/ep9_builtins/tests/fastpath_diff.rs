@@ -226,7 +226,7 @@ const INVENTORY: &[FastPath] = &[
     },
     FastPath {
         id: "regexp-flags",
-        site: "crates/ep9_builtins/src/regexp/symbols.rs:45, :60, :1008; ep9_vm regexp.rs:1005, :1043",
+        site: "crates/ep9_builtins/src/regexp/symbols.rs:45, :60, :1008; ep9_vm regexp.rs:1026, :1064",
         off: Off::Guard,
         what: "the flags text from [[RegExpRecord]] for a RegExp with its initial shape (RX0b)",
     },

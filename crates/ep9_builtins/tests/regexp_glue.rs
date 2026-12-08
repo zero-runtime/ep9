@@ -16,12 +16,16 @@
 //! Each case also runs under GC stress (a collection before every allocation, then the heap
 //! verifier: the glue caches are emptied at each collection) and with the human fast paths off
 //! (`Cx::set_human_fast_paths(false)`: the spec steps, 0 hits); the lines are the same.
+//!
+//! A second test runs the same way on host objects of class RegExp with no `lastIndex`
+//! (`slotRegExp`; Codex review round 1 of RX-GLUE-FAST, finding 1).
 
 use std::cell::RefCell;
 
 use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
 use ep9_heap::HeapConfig;
-use ep9_vm::{Args, Cx, Isolate, IsolateConfig, JsResult, Local};
+use ep9_vm::abi::ObjectClass;
+use ep9_vm::{Args, Cx, IntrinsicId, Isolate, IsolateConfig, JsResult, Local};
 
 thread_local! {
     static OUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -42,6 +46,21 @@ fn print<'s>(
     Ok(Local::undefined())
 }
 
+/// `slotRegExp()`: a new object of class RegExp with `%RegExp.prototype%` and no internal
+/// slots, made by the public `Cx::new_object_with_slots` (an embedder may do so). It has no
+/// own property, so no own `lastIndex`; JS cannot make such an object (RegExpAlloc defines
+/// `lastIndex` first, and it is not configurable).
+fn slot_regexp<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let proto = cx.intrinsic(IntrinsicId::RegExpPrototype);
+    let o = cx.new_object_with_slots(proto, ObjectClass::RegExp, 0);
+    Ok(o.into())
+}
+
 /// The FASTDIFF Switch rows of the glue, in the order of a case's hit counts.
 const ROWS: [&str; 4] = [
     "regexp-literal",
@@ -50,10 +69,10 @@ const ROWS: [&str; 4] = [
     "regexp-result",
 ];
 
-/// Runs `src` on a fresh isolate (GC stress if `stress`; the human fast paths on if `on`) on
-/// its own thread: the printed lines, or the uncaught exception as "Name: message", and the
-/// hits of [`ROWS`] in the run (the counters are per thread). Then collects and verifies the
-/// heap.
+/// Runs `src` on a fresh isolate (GC stress if `stress`; the human fast paths on if `on`; the
+/// host functions `print` and `slotRegExp`) on its own thread: the printed lines, or the
+/// uncaught exception as "Name: message", and the hits of [`ROWS`] in the run (the counters
+/// are per thread). Then collects and verifies the heap.
 fn run(src: &'static str, on: bool, stress: bool) -> (Result<Vec<String>, String>, [u64; 4]) {
     std::thread::Builder::new()
         .stack_size(256 << 20)
@@ -75,6 +94,7 @@ fn run(src: &'static str, on: bool, stress: bool) -> (Result<Vec<String>, String
             })
             .expect("an isolate");
             iso.register_host_function("print", 1, print);
+            iso.register_host_function("slotRegExp", 0, slot_regexp);
             OUT.with(|o| o.borrow_mut().clear());
             let _ = ep9_vm::internals::take_fastdiff_hits();
             let r = iso.with_cx_checkpoint(|cx| {
@@ -409,5 +429,36 @@ for (var i = 0; i < 2; i++) { try { new RegExp('('); } catch (e) { print(e.name)
         let (out, got) = run(src, false, false);
         assert_eq!(out, Ok(want), "{name}: fast paths off");
         assert_eq!(got, [0; 4], "{name}: hits with the fast paths off");
+    }
+}
+
+/// Codex review round 1 of RX-GLUE-FAST, finding 1: a host object of class RegExp
+/// (`slotRegExp`: `%RegExp.prototype%`, no internal slots) whose sole own property is `exec`,
+/// `Symbol.match` or `Symbol.split`. The guard of `regexp-method-get` must see that this key is
+/// not `lastIndex`, so the Get finds the own method and calls it, as the spec steps do (and as
+/// b4224644 did). Without the key check the guard read the builtin on the prototype, and the
+/// builtin read a missing internal slot (a panic; an abort in a release build). The lines are
+/// those of the spec steps (the fast paths off; node has no such host object). No row hits: no
+/// RegExp object is made, and no `lastIndex` is read or set.
+#[test]
+fn a_host_regexp_object_with_a_sole_own_method_runs_that_method() {
+    let src = r#"var o = slotRegExp(), calls = 0;
+o.exec = function () { calls++; return null; };
+print(RegExp.prototype.test.call(o, "x"), calls);
+var p = slotRegExp();
+p[Symbol.match] = function () { return "own"; };
+print("x".match(p));
+var q = slotRegExp();
+q[Symbol.split] = function () { return ["own"]; };
+print("x".split(q));"#;
+    let want: Vec<String> = ["false 1", "own", "own"].map(String::from).to_vec();
+    for (on, stress, what) in [
+        (true, false, "plain"),
+        (true, true, "GC stress"),
+        (false, false, "fast paths off"),
+    ] {
+        let (out, got) = run(src, on, stress);
+        assert_eq!(out, Ok(want.clone()), "{what}");
+        assert_eq!(got, [0; 4], "{what}: hits of {ROWS:?}");
     }
 }
