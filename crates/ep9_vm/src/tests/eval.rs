@@ -850,8 +850,8 @@ fn evals_in_two_realms(
 /// the kept text; the realm is in the key (the `%eval%` of a second realm compiles again); the
 /// human fast paths off compile each time and keep nothing; a GC drops the entries of a realm
 /// that died, and keeps the others. The second realm is held by a global handle until the GC
-/// step, and the stack is zeroed before that GC: the counts do not depend on the GCs that the
-/// hook runs or on stale stack words (PR #66 CI, release linux-arm64).
+/// step, and the stack is zeroed before and after that GC (rule 35): the counts do not depend
+/// on the GCs that the hook runs or on stale stack words (PR #66 CI, release linux-arm64).
 #[test]
 fn the_eval_cache_asks_the_host_hook_on_a_hit_and_forgets_dead_realms() {
     for &d in Dispatch::ALL {
@@ -885,13 +885,15 @@ fn the_eval_cache_asks_the_host_hook_on_a_hit_and_forgets_dead_realms() {
                 });
                 step(&mut iso, "1 eval with the fast paths off");
                 // Realm two dies: its handle goes, and the stack below this frame is zeroed (no
-                // stale `Local` of it for the conservative scan). A GC drops its entry.
+                // stale `Local` of it for the conservative scan). A GC drops its entry. The
+                // second scrub clears the GC's frames before later calls lie over them (rule 35).
                 let r = r.map(|(text, keep)| {
                     iso.rt.heap.drop_global(keep);
                     text
                 });
                 scrub_stack();
                 iso.collect_garbage();
+                scrub_stack();
                 step(&mut iso, "a GC");
                 // A hook that refuses every text: the kept text is refused too.
                 iso.set_compile_strings_hook(Some(deny_all));
