@@ -5,7 +5,9 @@
 use super::{config, isolate};
 use crate::object;
 use crate::runtime::Runtime;
-use crate::{Args, Cx, Dispatch, HostFn, Isolate, JsObject, JsResult, Local, PropertyDescriptor};
+use crate::{
+    Args, Cx, DenseShift, Dispatch, HostFn, Isolate, JsObject, JsResult, Local, PropertyDescriptor,
+};
 
 /// Runs `f` with a builtin-ABI context of a fresh isolate. `stress`: a collection before
 /// every allocation, then the heap verifier.
@@ -625,6 +627,16 @@ fn array_of<'s>(rt: &Runtime, vs: &[Local<'s>]) -> Local<'s, JsObject> {
     Local::from_bits(a)
 }
 
+/// `Cx::dense_shift` with no poll that sees a change: the result of `shift` if the fast path
+/// took it (`DenseShift::Done`), `None` if a guard failed.
+fn shift<'s>(cx: &mut Cx<'s>, a: Local<'s, JsObject>) -> Option<Local<'s>> {
+    match cx.dense_shift(a).expect("no termination") {
+        None => None,
+        Some(DenseShift::Done(first)) => Some(first),
+        Some(s @ DenseShift::Stop { .. }) => panic!("a stop with no change at a poll: {s:?}"),
+    }
+}
+
 /// `dense_shift` gives the result of the spec steps on each dense form (INT32, DOUBLE,
 /// ELEMENTS, a holey kind with no hole), down to `length` 0 and once more; the kind does not
 /// change and the store passes `elements::check`. Under GC stress, so the heap verifier reads
@@ -637,12 +649,12 @@ fn dense_shift_moves_the_elements_of_each_dense_form() {
         let a = number_array(rt, 4, 4);
         assert_eq!(store_text(cx, a), "0,1,2,3 len 4 kind 0");
         for want in 0..4 {
-            let first = cx.dense_shift(a).expect("the fast path");
+            let first = shift(cx, a).expect("the fast path");
             assert_eq!(first.as_int32(), Some(want));
             check(a);
         }
         assert_eq!(store_text(cx, a), " len 0 kind 0");
-        assert!(cx.dense_shift(a).expect("length 0").is_undefined());
+        assert!(shift(cx, a).expect("length 0").is_undefined());
         assert_eq!(store_text(cx, a), " len 0 kind 0");
         // PACKED_DOUBLE: -0 and NaN keep their values.
         let d = array_of(
@@ -655,9 +667,9 @@ fn dense_shift_moves_the_elements_of_each_dense_form() {
             ],
         );
         assert_eq!(store_text(cx, d), "1.5,-0,NaN,2.5 len 4 kind 2");
-        assert_eq!(cx.dense_shift(d).unwrap().as_number(), Some(1.5));
+        assert_eq!(shift(cx, d).unwrap().as_number(), Some(1.5));
         assert_eq!(store_text(cx, d), "-0,NaN,2.5 len 3 kind 2");
-        let z = cx.dense_shift(d).unwrap().as_number().unwrap();
+        let z = shift(cx, d).unwrap().as_number().unwrap();
         assert!(z == 0.0 && z.is_sign_negative());
         check(d);
         // PACKED_ELEMENTS: strings and an object move with the barrier.
@@ -665,7 +677,7 @@ fn dense_shift_moves_the_elements_of_each_dense_form() {
         let o = cx.new_object().value();
         let s2 = cx.new_string("s2").unwrap().value();
         let e = array_of(rt, &[s0, o, s2]);
-        let first = cx.dense_shift(e).unwrap();
+        let first = shift(cx, e).unwrap();
         assert_eq!(first.bits(), s0.bits());
         assert_eq!(object::array_get(e.bits(), 0), Some(o.bits()));
         cx.collect_garbage();
@@ -678,14 +690,14 @@ fn dense_shift_moves_the_elements_of_each_dense_form() {
                 .unwrap();
         }
         assert_eq!(store_text(cx, h), "10,11,12 len 3 kind 1");
-        assert_eq!(cx.dense_shift(h).unwrap().as_int32(), Some(10));
+        assert_eq!(shift(cx, h).unwrap().as_int32(), Some(10));
         assert_eq!(store_text(cx, h), "11,12 len 2 kind 1");
         check(h);
         // A 52-element deck shifted to the end.
         let deck = number_array(rt, 52, 52);
         let mut sum = 0;
         while object::array_len(deck.bits()) > 0 {
-            sum += cx.dense_shift(deck).unwrap().as_int32().unwrap();
+            sum += shift(cx, deck).unwrap().as_int32().unwrap();
         }
         assert_eq!(sum, 51 * 52 / 2);
         check(deck);
@@ -765,7 +777,7 @@ fn dense_shift_declines_each_failed_guard() {
             } else {
                 String::new()
             };
-            assert!(cx.dense_shift(a).is_none(), "{name}");
+            assert!(shift(cx, a).is_none(), "{name}");
             if object::is_array(a.bits()) {
                 assert_eq!(store_text(cx, a), before, "{name}");
             }
@@ -774,11 +786,11 @@ fn dense_shift_declines_each_failed_guard() {
         // The guard that takes the fast path, with the human fast paths off.
         let a = number_array(rt, 3, 3);
         cx.set_human_fast_paths(false);
-        let off = cx.dense_shift(a);
+        let off = shift(cx, a);
         cx.set_human_fast_paths(true);
         assert!(off.is_none(), "fast paths off");
         assert_eq!(store_text(cx, a), "0,1,2 len 3 kind 0");
-        assert_eq!(cx.dense_shift(a).unwrap().as_int32(), Some(0));
+        assert_eq!(shift(cx, a).unwrap().as_int32(), Some(0));
     });
 }
 
@@ -792,26 +804,32 @@ fn dense_loops_answer_each_element_and_stop_at_a_hole() {
     with_cx(false, |cx, rt| {
         let i = |n: i32| Local::int32(n);
         let a = number_array(rt, 10, 10);
-        assert_eq!(cx.dense_index_of(a, i(3), 0, 10), Found(3));
-        assert_eq!(cx.dense_index_of(a, Local::number(3.0), 0, 10), Found(3));
-        assert_eq!(cx.dense_index_of(a, i(3), 4, 10), Absent);
-        assert_eq!(cx.dense_index_of(a, i(3), 0, 3), Absent);
-        assert_eq!(cx.dense_includes(a, i(9), 9, 10), Found(9));
-        assert_eq!(cx.dense_last_index_of(a, i(3), 9), Found(3));
-        assert_eq!(cx.dense_last_index_of(a, i(3), 2), Absent);
-        assert_eq!(cx.dense_last_index_of(a, i(0), 0), Found(0));
+        assert_eq!(cx.dense_index_of(a, i(3), 0, 10).unwrap(), Found(3));
+        assert_eq!(
+            cx.dense_index_of(a, Local::number(3.0), 0, 10).unwrap(),
+            Found(3)
+        );
+        assert_eq!(cx.dense_index_of(a, i(3), 4, 10).unwrap(), Absent);
+        assert_eq!(cx.dense_index_of(a, i(3), 0, 3).unwrap(), Absent);
+        assert_eq!(cx.dense_includes(a, i(9), 9, 10).unwrap(), Found(9));
+        assert_eq!(cx.dense_last_index_of(a, i(3), 9).unwrap(), Found(3));
+        assert_eq!(cx.dense_last_index_of(a, i(3), 2).unwrap(), Absent);
+        assert_eq!(cx.dense_last_index_of(a, i(0), 0).unwrap(), Found(0));
         // `to` (or `from`) past `length`: a stop at `length` (the Array got shorter).
-        assert_eq!(cx.dense_index_of(a, i(-1), 0, 20), Stop(10));
-        assert_eq!(cx.dense_last_index_of(a, i(-1), 15), Stop(15));
-        assert_eq!(cx.dense_index_of(a, i(-1), 12, 20), Stop(12));
+        assert_eq!(cx.dense_index_of(a, i(-1), 0, 20).unwrap(), Stop(10));
+        assert_eq!(cx.dense_last_index_of(a, i(-1), 15).unwrap(), Stop(15));
+        assert_eq!(cx.dense_index_of(a, i(-1), 12, 20).unwrap(), Stop(12));
         // A hole.
         cx.delete_index(a, 5, true).unwrap();
-        assert_eq!(cx.dense_index_of(a, i(7), 0, 10), Stop(5));
-        assert_eq!(cx.dense_index_of(a, i(4), 0, 10), Found(4));
-        assert_eq!(cx.dense_includes(a, Local::undefined(), 0, 10), Stop(5));
-        assert_eq!(cx.dense_includes(a, i(7), 6, 10), Found(7));
-        assert_eq!(cx.dense_last_index_of(a, i(2), 9), Stop(5));
-        assert_eq!(cx.dense_last_index_of(a, i(8), 9), Found(8));
+        assert_eq!(cx.dense_index_of(a, i(7), 0, 10).unwrap(), Stop(5));
+        assert_eq!(cx.dense_index_of(a, i(4), 0, 10).unwrap(), Found(4));
+        assert_eq!(
+            cx.dense_includes(a, Local::undefined(), 0, 10).unwrap(),
+            Stop(5)
+        );
+        assert_eq!(cx.dense_includes(a, i(7), 6, 10).unwrap(), Found(7));
+        assert_eq!(cx.dense_last_index_of(a, i(2), 9).unwrap(), Stop(5));
+        assert_eq!(cx.dense_last_index_of(a, i(8), 9).unwrap(), Found(8));
         // DOUBLE: +0 and -0, NaN.
         let d = array_of(
             rt,
@@ -821,16 +839,25 @@ fn dense_loops_answer_each_element_and_stop_at_a_hole() {
                 Local::number(1.5),
             ],
         );
-        assert_eq!(cx.dense_index_of(d, Local::number(f64::NAN), 0, 3), Absent);
         assert_eq!(
-            cx.dense_includes(d, Local::number(f64::NAN), 0, 3),
+            cx.dense_index_of(d, Local::number(f64::NAN), 0, 3).unwrap(),
+            Absent
+        );
+        assert_eq!(
+            cx.dense_includes(d, Local::number(f64::NAN), 0, 3).unwrap(),
             Found(0)
         );
-        assert_eq!(cx.dense_index_of(d, i(0), 0, 3), Found(1));
-        assert_eq!(cx.dense_last_index_of(d, Local::number(-0.0), 2), Found(1));
-        assert_eq!(cx.dense_index_of(d, Local::number(1.5), 0, 3), Found(2));
+        assert_eq!(cx.dense_index_of(d, i(0), 0, 3).unwrap(), Found(1));
+        assert_eq!(
+            cx.dense_last_index_of(d, Local::number(-0.0), 2).unwrap(),
+            Found(1)
+        );
+        assert_eq!(
+            cx.dense_index_of(d, Local::number(1.5), 0, 3).unwrap(),
+            Found(2)
+        );
         let one_five = cx.new_string("1.5").unwrap();
-        assert_eq!(cx.dense_index_of(d, one_five, 0, 3), Absent);
+        assert_eq!(cx.dense_index_of(d, one_five, 0, 3).unwrap(), Absent);
         // ELEMENTS: strings by text, objects by identity, NaN among other Values.
         let s = cx.new_string("abc").unwrap().value();
         let o = cx.new_object().value();
@@ -846,42 +873,51 @@ fn dense_loops_answer_each_element_and_stop_at_a_hole() {
         );
         let s_again = cx.new_string("abc").unwrap();
         assert_ne!(s_again.bits(), s.bits(), "two string cells");
-        assert_eq!(cx.dense_index_of(e, s_again, 0, 5), Found(0));
-        assert_eq!(cx.dense_index_of(e, o, 0, 5), Found(1));
+        assert_eq!(cx.dense_index_of(e, s_again, 0, 5).unwrap(), Found(0));
+        assert_eq!(cx.dense_index_of(e, o, 0, 5).unwrap(), Found(1));
         let other = cx.new_object();
-        assert_eq!(cx.dense_includes(e, other, 0, 5), Absent);
+        assert_eq!(cx.dense_includes(e, other, 0, 5).unwrap(), Absent);
         assert_eq!(
-            cx.dense_includes(e, Local::number(f64::NAN), 0, 5),
+            cx.dense_includes(e, Local::number(f64::NAN), 0, 5).unwrap(),
             Found(2)
         );
-        assert_eq!(cx.dense_index_of(e, Local::number(f64::NAN), 0, 5), Absent);
-        assert_eq!(cx.dense_index_of(e, Local::undefined(), 0, 5), Found(4));
-        assert_eq!(cx.dense_last_index_of(e, Local::null(), 4), Found(3));
+        assert_eq!(
+            cx.dense_index_of(e, Local::number(f64::NAN), 0, 5).unwrap(),
+            Absent
+        );
+        assert_eq!(
+            cx.dense_index_of(e, Local::undefined(), 0, 5).unwrap(),
+            Found(4)
+        );
+        assert_eq!(
+            cx.dense_last_index_of(e, Local::null(), 4).unwrap(),
+            Found(3)
+        );
         // BigInts by value.
         let b1 = cx.bigint_from_i128(1 << 70).unwrap();
         let b2 = cx.bigint_from_i128(1 << 70).unwrap();
         let bs = array_of(rt, &[i(1), b1]);
-        assert_eq!(cx.dense_includes(bs, b2, 0, 2), Found(1));
+        assert_eq!(cx.dense_includes(bs, b2, 0, 2).unwrap(), Found(1));
         // A frozen Array: its elements are data properties, so the loops read it.
         let fz = number_array(rt, 3, 3);
         cx.prevent_extensions(fz).unwrap();
         assert!(cx.set_elements_integrity(fz, true));
-        assert_eq!(cx.dense_index_of(fz, i(2), 0, 3), Found(2));
+        assert_eq!(cx.dense_index_of(fz, i(2), 0, 3).unwrap(), Found(2));
         // No dense store: a stop at the first index.
         let plain = cx.new_object();
         cx.set_index(plain, 0, i(1), true).unwrap();
-        assert_eq!(cx.dense_index_of(plain, i(1), 0, 1), Stop(0));
+        assert_eq!(cx.dense_index_of(plain, i(1), 0, 1).unwrap(), Stop(0));
         let dict = number_array(rt, 3, 3);
         cx.set_index(dict, 100_000, i(7), true).unwrap();
-        assert_eq!(cx.dense_includes(dict, i(1), 1, 3), Stop(1));
-        assert_eq!(cx.dense_last_index_of(dict, i(1), 2), Stop(2));
+        assert_eq!(cx.dense_includes(dict, i(1), 1, 3).unwrap(), Stop(1));
+        assert_eq!(cx.dense_last_index_of(dict, i(1), 2).unwrap(), Stop(2));
         // The human fast paths off.
         let b = number_array(rt, 3, 3);
         cx.set_human_fast_paths(false);
         let off = (
-            cx.dense_index_of(b, i(1), 0, 3),
-            cx.dense_includes(b, i(1), 1, 3),
-            cx.dense_last_index_of(b, i(1), 2),
+            cx.dense_index_of(b, i(1), 0, 3).unwrap(),
+            cx.dense_includes(b, i(1), 1, 3).unwrap(),
+            cx.dense_last_index_of(b, i(1), 2).unwrap(),
         );
         cx.set_human_fast_paths(true);
         assert_eq!(off, (Stop(0), Stop(1), Stop(2)));
@@ -904,34 +940,285 @@ fn dense_paths_stop_at_a_hole_in_a_double_store() {
         assert_eq!(store_text(cx, d), "1.5,2.5,3.5 len 3 kind 2");
         cx.delete_index(d, 1, true).unwrap();
         assert_eq!(store_text(cx, d), "1.5,_,3.5 len 3 kind 3");
-        assert!(cx.dense_shift(d).is_none(), "a hole in a DOUBLE store");
+        assert!(shift(cx, d).is_none(), "a hole in a DOUBLE store");
         assert_eq!(store_text(cx, d), "1.5,_,3.5 len 3 kind 3");
-        assert_eq!(cx.dense_includes(d, nan(), 0, 3), Stop(1));
-        assert_eq!(cx.dense_includes(d, Local::undefined(), 0, 3), Stop(1));
-        assert_eq!(cx.dense_index_of(d, nan(), 0, 3), Stop(1));
-        assert_eq!(cx.dense_index_of(d, n(3.5), 0, 3), Stop(1));
-        assert_eq!(cx.dense_index_of(d, n(1.5), 0, 3), Found(0));
-        assert_eq!(cx.dense_last_index_of(d, n(1.5), 2), Stop(1));
-        assert_eq!(cx.dense_last_index_of(d, n(3.5), 2), Found(2));
-        assert_eq!(cx.dense_includes(d, nan(), 2, 3), Absent);
+        assert_eq!(cx.dense_includes(d, nan(), 0, 3).unwrap(), Stop(1));
+        assert_eq!(
+            cx.dense_includes(d, Local::undefined(), 0, 3).unwrap(),
+            Stop(1)
+        );
+        assert_eq!(cx.dense_index_of(d, nan(), 0, 3).unwrap(), Stop(1));
+        assert_eq!(cx.dense_index_of(d, n(3.5), 0, 3).unwrap(), Stop(1));
+        assert_eq!(cx.dense_index_of(d, n(1.5), 0, 3).unwrap(), Found(0));
+        assert_eq!(cx.dense_last_index_of(d, n(1.5), 2).unwrap(), Stop(1));
+        assert_eq!(cx.dense_last_index_of(d, n(3.5), 2).unwrap(), Found(2));
+        assert_eq!(cx.dense_includes(d, nan(), 2, 3).unwrap(), Absent);
         // A NaN element after the hole.
         let h = array_of(rt, &[n(1.5), n(2.5), nan()]);
         cx.delete_index(h, 1, true).unwrap();
         assert_eq!(store_text(cx, h), "1.5,_,NaN len 3 kind 3");
-        assert_eq!(cx.dense_includes(h, nan(), 0, 3), Stop(1));
-        assert_eq!(cx.dense_includes(h, nan(), 2, 3), Found(2));
-        assert_eq!(cx.dense_index_of(h, nan(), 2, 3), Absent);
-        assert_eq!(cx.dense_last_index_of(h, nan(), 2), Stop(1));
+        assert_eq!(cx.dense_includes(h, nan(), 0, 3).unwrap(), Stop(1));
+        assert_eq!(cx.dense_includes(h, nan(), 2, 3).unwrap(), Found(2));
+        assert_eq!(cx.dense_index_of(h, nan(), 2, 3).unwrap(), Absent);
+        assert_eq!(cx.dense_last_index_of(h, nan(), 2).unwrap(), Stop(1));
         // The hole that the cut of `dense_shift` writes at the old last index.
         let s = array_of(rt, &[n(1.5), n(2.5), n(3.5)]);
-        assert_eq!(cx.dense_shift(s).unwrap().as_number(), Some(1.5));
+        assert_eq!(shift(cx, s).unwrap().as_number(), Some(1.5));
         assert_eq!(store_text(cx, s), "2.5,3.5 len 2 kind 2");
         cx.set(s, "length", Local::int32(3), true).unwrap();
         assert_eq!(store_text(cx, s), "2.5,3.5,_ len 3 kind 3");
-        assert_eq!(cx.dense_includes(s, nan(), 0, 3), Stop(2));
-        assert_eq!(cx.dense_includes(s, n(3.5), 0, 3), Found(1));
-        assert_eq!(cx.dense_last_index_of(s, n(2.5), 2), Stop(2));
-        assert!(cx.dense_shift(s).is_none(), "the hole the cut wrote");
+        assert_eq!(cx.dense_includes(s, nan(), 0, 3).unwrap(), Stop(2));
+        assert_eq!(cx.dense_includes(s, n(3.5), 0, 3).unwrap(), Found(1));
+        assert_eq!(cx.dense_last_index_of(s, n(2.5), 2).unwrap(), Stop(2));
+        assert!(shift(cx, s).is_none(), "the hole the cut wrote");
         assert_eq!(store_text(cx, s), "2.5,3.5,_ len 3 kind 3");
     });
+}
+
+// ---- the dense-Array fast paths and interrupt polls (DL M2-P2-POLL) --------------------------
+
+/// The length of the Arrays of the poll tests: more than one interrupt budget (10,000 units,
+/// plus a jitter below 128), so a loop that takes one unit per index polls in it.
+const POLL_LEN: u32 = 20_000;
+
+/// The budget after `units` calls of `Cx::poll_interrupt` from the budget `b0`: what the spec
+/// loops of the four builtins take, one unit per index.
+fn budget_after_spec_units(cx: &mut Cx<'_>, b0: i64, units: u64) -> i64 {
+    cx.inner().budget = b0;
+    for _ in 0..units {
+        cx.poll_interrupt().expect("no termination");
+    }
+    cx.inner().budget
+}
+
+/// The text `store_text` gives for the Array `0, 1, .., 19` after a `shift` that stopped
+/// before the move of index 5: elements 1..=4 moved down one index, the rest as they were.
+fn shift_stopped_at_5() -> String {
+    let v: Vec<String> = (1..=4).chain(4..20).map(|x: u32| x.to_string()).collect();
+    format!("{} len 20 kind 0", v.join(","))
+}
+
+/// Each dense fast path takes the interrupt budget units of its spec loop: one per index it
+/// answers (a stop index takes none: the builtin's spec step for it takes one), from any start
+/// budget and across polls. With the jitter off, the budget after the fast path is the budget
+/// after that many `poll_interrupt` calls (Codex review of ARRAY-DENSE-FAST: the fast paths
+/// took none, so a loop of calls polled once per 10,000 calls, not per 10,000 indices).
+#[test]
+fn dense_paths_take_one_budget_unit_per_index() {
+    use crate::DenseFind::{Absent, Found, Stop};
+    with_cx(false, |cx, rt| {
+        rt.call_window_jitter.set(crate::profile::JITTER_OFF);
+        let n = u64::from(POLL_LEN);
+        let i = |x: i32| Local::int32(x);
+        let a = number_array(rt, POLL_LEN, POLL_LEN);
+        let holey = number_array(rt, POLL_LEN, POLL_LEN);
+        cx.delete_index(holey, 12_345, true).unwrap();
+        // At or below 0 (a call can leave 0), at the poll edge, inside a period, above one.
+        for b0 in [-3, 0, 1, 2, 3, 100, 9_999, 10_000, 10_001, 25_000] {
+            macro_rules! check {
+                ($name:expr, $call:expr, $want:expr, $units:expr) => {{
+                    let want_budget = budget_after_spec_units(cx, b0, $units);
+                    cx.inner().budget = b0;
+                    let got = $call;
+                    assert_eq!(got, $want, "{} from budget {b0}", $name);
+                    let budget = cx.inner().budget;
+                    assert_eq!(budget, want_budget, "{} from budget {b0}: units", $name);
+                }};
+            }
+            check!(
+                "indexOf, absent",
+                cx.dense_index_of(a, i(-1), 0, n),
+                Ok(Absent),
+                n
+            );
+            check!(
+                "indexOf, found",
+                cx.dense_index_of(a, i(15_000), 0, n),
+                Ok(Found(15_000)),
+                15_001
+            );
+            check!(
+                "indexOf from 5,000",
+                cx.dense_index_of(a, i(19_999), 5_000, n),
+                Ok(Found(19_999)),
+                15_000
+            );
+            check!(
+                "includes, absent",
+                cx.dense_includes(a, i(-1), 0, n),
+                Ok(Absent),
+                n
+            );
+            check!(
+                "includes, found",
+                cx.dense_includes(a, i(10_000), 0, n),
+                Ok(Found(10_000)),
+                10_001
+            );
+            check!(
+                "lastIndexOf, absent",
+                cx.dense_last_index_of(a, i(-1), n - 1),
+                Ok(Absent),
+                n
+            );
+            check!(
+                "lastIndexOf, found",
+                cx.dense_last_index_of(a, i(3), n - 1),
+                Ok(Found(3)),
+                n - 3
+            );
+            check!(
+                "indexOf, a hole",
+                cx.dense_index_of(holey, i(-1), 0, n),
+                Ok(Stop(12_345)),
+                12_345
+            );
+            check!(
+                "lastIndexOf, a hole",
+                cx.dense_last_index_of(holey, i(-1), n - 1),
+                Ok(Stop(12_345)),
+                n - 1 - 12_345
+            );
+            // shift: one unit per k of step 6 (1..len).
+            let s = number_array(rt, POLL_LEN, POLL_LEN);
+            check!(
+                "shift",
+                shift(cx, s).and_then(|f| f.as_int32()),
+                Some(0),
+                n - 1
+            );
+            assert_eq!(object::array_len(s.bits()), POLL_LEN - 1);
+            assert_eq!(cx.get_index(s, 0).unwrap().as_int32(), Some(1));
+        }
+    });
+}
+
+/// A dense fast path over more than one budget polls in its loop, as the spec loop: an
+/// interrupt callback requested before it runs in it, and a termination requested before it
+/// stops it with `Err` (`terminating` set: no JS can catch it). `shift` stops at the index of
+/// the spec loop's poll: from budget 5, the units of k = 1..=4 leave 1, and the unit of k = 5
+/// polls before its move, so elements 1..=4 have moved and `length` is the same.
+#[test]
+fn dense_paths_poll_for_callbacks_and_termination() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    use crate::DenseFind::Absent;
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let (h, t) = (iso.interrupt_handle(), iso.terminate_handle());
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let rt: &Runtime = &iso.rt;
+    let n = u64::from(POLL_LEN);
+    let m1 = Local::int32(-1);
+    let a = number_array(rt, POLL_LEN, POLL_LEN);
+    let ran = Arc::new(AtomicUsize::new(0));
+    for name in ["indexOf", "includes", "lastIndexOf", "shift"] {
+        let r = Arc::clone(&ran);
+        h.request(Box::new(move || {
+            r.fetch_add(1, SeqCst);
+        }));
+        cx.inner().budget = crate::interp::BUDGET;
+        let before = ran.load(SeqCst);
+        match name {
+            "indexOf" => assert_eq!(cx.dense_index_of(a, m1, 0, n), Ok(Absent)),
+            "includes" => assert_eq!(cx.dense_includes(a, m1, 0, n), Ok(Absent)),
+            "lastIndexOf" => assert_eq!(cx.dense_last_index_of(a, m1, n - 1), Ok(Absent)),
+            _ => {
+                let s = number_array(rt, POLL_LEN, POLL_LEN);
+                assert_eq!(shift(&mut cx, s).and_then(|f| f.as_int32()), Some(0));
+            }
+        }
+        assert_eq!(ran.load(SeqCst), before + 1, "{name}: the callback ran");
+    }
+    for name in ["indexOf", "includes", "lastIndexOf", "shift"] {
+        t.terminate();
+        cx.inner().budget = crate::interp::BUDGET;
+        let s = number_array(rt, POLL_LEN, POLL_LEN);
+        let r = match name {
+            "indexOf" => cx.dense_index_of(a, m1, 0, n).map(|_| ()),
+            "includes" => cx.dense_includes(a, m1, 0, n).map(|_| ()),
+            "lastIndexOf" => cx.dense_last_index_of(a, m1, n - 1).map(|_| ()),
+            _ => cx.dense_shift(s).map(|_| ()),
+        };
+        assert!(r.is_err(), "{name}: terminated");
+        assert!(rt.terminating.replace(false), "{name}: a termination");
+        rt.take_pending();
+    }
+    let s = number_array(rt, 20, 20);
+    t.terminate();
+    cx.inner().budget = 5;
+    assert!(cx.dense_shift(s).is_err());
+    assert!(rt.terminating.replace(false));
+    rt.take_pending();
+    assert_eq!(store_text(&mut cx, s), shift_stopped_at_5());
+}
+
+/// After a poll each dense fast path reads the Array again, and stops where it can no longer
+/// take it (`DenseFind::Stop`, `DenseShift::Stop`) at the index of the poll, whose unit it
+/// leaves to the builtin's spec step: the budget is the reset one plus 1. A poll runs no JS
+/// today; here a callback turns the human fast paths off at the poll, which fails the same
+/// check (it stands in for a change that an inspector session's JS could make at a poll,
+/// H23). From budget 5 the poll comes before the 5th index of the loop.
+#[test]
+fn dense_paths_read_the_array_again_after_a_poll() {
+    use crate::DenseFind::Stop;
+    /// The isolate's runtime for a test callback.
+    struct RtPtr(*const Runtime);
+    // SAFETY: the callbacks below run on the isolate thread, at a poll inside this test,
+    // while the isolate (and its boxed runtime) lives.
+    unsafe impl Send for RtPtr {}
+    impl RtPtr {
+        fn off(&self) {
+            // SAFETY: see `unsafe impl Send for RtPtr`.
+            crate::call::set_human_fast_paths(unsafe { &*self.0 }, false);
+        }
+    }
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let h = iso.interrupt_handle();
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let rt: &Runtime = &iso.rt;
+    rt.call_window_jitter.set(crate::profile::JITTER_OFF);
+    let reset = crate::interp::BUDGET + 1;
+    let off_at_next_poll = || {
+        let p = RtPtr(rt);
+        h.request(Box::new(move || p.off()));
+    };
+    let a = number_array(rt, 20, 20);
+    let m1 = Local::int32(-1);
+    // indexOf, includes: indices 0..=3 take 4 units, the poll comes before index 4.
+    for includes in [false, true] {
+        off_at_next_poll();
+        cx.inner().budget = 5;
+        let r = if includes {
+            cx.dense_includes(a, m1, 0, 20)
+        } else {
+            cx.dense_index_of(a, m1, 0, 20)
+        };
+        cx.set_human_fast_paths(true);
+        assert_eq!(r, Ok(Stop(4)), "includes {includes}");
+        assert_eq!(cx.inner().budget, reset, "includes {includes}");
+    }
+    // lastIndexOf from 19: indices 19..=16, the poll before index 15.
+    off_at_next_poll();
+    cx.inner().budget = 5;
+    let r = cx.dense_last_index_of(a, m1, 19);
+    cx.set_human_fast_paths(true);
+    assert_eq!(r, Ok(Stop(15)));
+    assert_eq!(cx.inner().budget, reset);
+    // shift: k = 1..=4 move, the poll before the move of k = 5. The builtin goes on from
+    // k = 5 with the old `length` and element 0.
+    off_at_next_poll();
+    cx.inner().budget = 5;
+    let r = cx.dense_shift(a);
+    cx.set_human_fast_paths(true);
+    match r {
+        Ok(Some(DenseShift::Stop { len, first, k })) => {
+            assert_eq!((len, first.as_int32(), k), (20, Some(0), 5));
+        }
+        other => panic!("a stop at 5: {other:?}"),
+    }
+    assert_eq!(cx.inner().budget, reset);
+    assert_eq!(store_text(&mut cx, a), shift_stopped_at_5());
 }

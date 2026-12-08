@@ -15,7 +15,18 @@
 //! (`conv::strict_equals`). A hole, and an index at or past `length`, is where the spec steps
 //! read the prototype chain, where a getter or a proxy can run JS: the loops stop there
 //! ([`DenseFind::Stop`]) and the builtin runs the spec steps for that index. None of these
-//! methods is a GC point, and none runs JS, so the Array cannot change while one runs.
+//! methods allocates or runs JS, so the Array cannot change between two interrupt polls.
+//!
+//! Interrupt polls (DL M2-P2-POLL): the spec loop of each builtin takes one interrupt budget
+//! unit per index (`Cx::poll_interrupt`), and these methods take the same units, with the
+//! poll at the same index. Each works in budget-sized chunks: the indices whose unit leaves
+//! the budget above 0 run with no check, and their units come off the budget in one step; the
+//! index whose unit uses the budget up polls (`interp::slow::interrupt`) before its step, as
+//! the spec loop does. `Err` if the isolate must stop. A poll runs no JS today (the interrupt
+//! callbacks have no `Cx`), but H23 lets a poll collect and an inspector session run JS: so
+//! after a poll each method reads the Array again, and where it can no longer take it, it
+//! stops ([`DenseFind::Stop`], [`DenseShift::Stop`]) and the builtin runs the spec steps from
+//! that index. A stop index takes no unit here: the builtin's spec step for it takes one.
 //!
 //! The guards of [`Cx::dense_shift`], all read before the first write (a failed one changes
 //! nothing; the builtin then runs the spec steps from step 2):
@@ -39,11 +50,13 @@
 //! `Stop(from)`, so the builtin runs only its spec steps.
 
 use ep9_heap::CellPtr;
+use ep9_value::{JsResult, Throw};
 
 use super::{Cx, JsObject, Local};
 use crate::frame::{HOLE, UNDEFINED};
 use crate::object::{self, delems, elems, obj};
-use crate::{call, conv, elements, kinds, shape};
+use crate::runtime::Runtime;
+use crate::{call, conv, elements, interp, kinds, shape};
 
 /// The answer of a dense element loop ([`Cx::dense_index_of`], [`Cx::dense_last_index_of`],
 /// [`Cx::dense_includes`]).
@@ -60,150 +73,245 @@ pub enum DenseFind {
     Stop(u64),
 }
 
+/// The answer of [`Cx::dense_shift`] when its guards hold.
+#[derive(Clone, Copy, Debug)]
+pub enum DenseShift<'s> {
+    /// Steps 2-9 ran: the result of `shift`.
+    Done(Local<'s>),
+    /// Steps 2-5 ran, and step 6 for each index below `k`; then, after an interrupt poll, the
+    /// Array was no longer one the move can take (module docs). The builtin runs step 6 from
+    /// `k` with this `len` and `first`, then steps 7-9.
+    Stop { len: u64, first: Local<'s>, k: u64 },
+}
+
 impl<'s> Cx<'s> {
     /// Array.prototype.shift ( ) (§23.1.3.27) steps 2-9 on `o` after step 1, in one move:
     /// when `o` is an extensible Array that is not a prototype, with a dense store, a writable
     /// `length` and no hole below it, each element moves down one index, the last index goes,
     /// `length` becomes `length` - 1, and the result is the old element 0 (undefined for
-    /// `length` 0, which changes nothing). The observable result is that of the spec steps.
-    /// `None` if a guard fails (module docs): nothing changed, and the builtin runs the spec
-    /// steps from step 2. Not a GC point; runs no JS.
-    pub fn dense_shift(&mut self, o: impl Into<Local<'s, JsObject>>) -> Option<Local<'s>> {
+    /// `length` 0, which changes nothing): [`DenseShift::Done`]. The observable result is that
+    /// of the spec steps. `None` if a guard fails (module docs): nothing changed, and the
+    /// builtin runs the spec steps from step 2. One interrupt budget unit per index of step 6,
+    /// with the poll at the spec loop's index (module docs): `Err` if the isolate must stop
+    /// there (the elements below that index have moved, as in the spec loop), and
+    /// [`DenseShift::Stop`] if the Array changed at a poll. Runs no JS; allocates nothing.
+    pub fn dense_shift(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+    ) -> JsResult<Option<DenseShift<'s>>> {
         let a = o.into().bits();
-        let rt = self.rt();
-        if !call::human_fast_paths(rt)
-            || !kinds::is_array(a)
-            || shape::is_prototype_object(a)
-            || !shape::is_extensible(shape::shape_of(a))
-            || !elements::length_writable(a)
-        {
-            return None;
-        }
-        let store = Store::of(a)?;
+        let Some(mut store) = shift_store(self.rt(), a) else {
+            return Ok(None);
+        };
         let len = object::array_len(a);
         if len == 0 {
             // Step 3: Set(O, "length", +0𝔽, true) on a writable `length` of 0 changes nothing.
             call::fast_hit!(10);
-            return Some(Self::local(UNDEFINED));
+            return Ok(Some(DenseShift::Done(Self::local(UNDEFINED))));
         }
         if store.end < len || (0..len).any(|i| store.at(i).is_none()) {
-            return None; // a hole: HasProperty of it reads the prototype chain
+            return Ok(None); // a hole: HasProperty of it reads the prototype chain
         }
         call::fast_hit!(10);
         // Step 4: first = Get(O, "0").
-        let first = store.at(0).expect("no hole");
+        let first = Self::local(store.at(0).expect("no hole"));
         // Steps 5-6: Set(O, k - 1, Get(O, k), true) for each k in 1..len: each index holds an
-        // element, so no Delete of step 6.e runs.
-        let at = |i: u32| elems::DATA + 8 * i as usize;
-        if store.doubles {
-            for k in 1..len {
-                object::raw_set(store.cell, at(k - 1), object::raw_get(store.cell, at(k)));
+        // element, so no Delete of step 6.e runs. In budget-sized chunks (module docs).
+        let mut k = 1;
+        loop {
+            let n = self.free_units().min(u64::from(len - k)) as u32;
+            let end = store.shift_down(self.rt(), k, k + n);
+            self.cx.budget -= i64::from(end - k);
+            if end < k + n {
+                // A hole (only a change at a poll makes one: the scan above found none).
+                return Ok(Some(DenseShift::Stop {
+                    len: u64::from(len),
+                    first,
+                    k: u64::from(end),
+                }));
             }
-        } else {
-            for k in 1..len {
-                let v = object::rd(store.cell, at(k));
-                object::wr(&rt.heap, store.cell, at(k - 1), v);
+            k = end;
+            if k == len {
+                break;
+            }
+            self.poll_before_unit()?;
+            match shift_store(self.rt(), a) {
+                Some(s) => store = s,
+                None => {
+                    return Ok(Some(DenseShift::Stop {
+                        len: u64::from(len),
+                        first,
+                        k: u64::from(k),
+                    }));
+                }
             }
         }
         // Steps 7-8: DeletePropertyOrThrow(O, len - 1), then Set(O, "length", len - 1): the
         // cut writes the hole at len - 1 and the new `length`, and keeps the kind. Not a GC
         // point (a cut allocates nothing; not a prototype, not a level).
-        let cut = object::array_set_length(rt, a, len - 1);
+        let cut = object::array_set_length(self.rt(), a, len - 1);
         debug_assert!(cut, "the cut of an extensible dense Array");
         // Step 9.
-        Some(Self::local(first))
+        Ok(Some(DenseShift::Done(first)))
     }
 
     /// The step-10 loop of Array.prototype.indexOf (§23.1.3.17) over the indices `from..to`
     /// of `o`, ascending, with IsStrictlyEqual: [`DenseFind::Found`] at the first element equal
     /// to `search`, [`DenseFind::Absent`] if no index of the range matches, else
     /// [`DenseFind::Stop`] at the first index whose spec steps it does not take (module docs).
-    /// The result is that of the spec steps for the indices it answered. Not a GC point; runs
-    /// no JS; does not poll.
+    /// The result is that of the spec steps for the indices it answered. One interrupt budget
+    /// unit per index it answered, as the spec loop (module docs): `Err` if the isolate must
+    /// stop. Runs no JS; allocates nothing.
     pub fn dense_index_of(
-        &self,
+        &mut self,
         o: impl Into<Local<'s, JsObject>>,
         search: impl Into<Local<'s>>,
         from: u64,
         to: u64,
-    ) -> DenseFind {
+    ) -> JsResult<DenseFind> {
         let want = Want::of(search.into().bits(), false);
         self.scan_up(o.into().bits(), want, from, to)
     }
 
     /// The step-10 loop of Array.prototype.includes (§23.1.3.16) over the indices `from..to`
     /// of `o`, ascending, with SameValueZero: as [`Cx::dense_index_of`], but NaN matches NaN.
-    /// A hole stops the loop (Get of it reads the prototype chain). Not a GC point; runs no JS;
-    /// does not poll.
+    /// A hole stops the loop (Get of it reads the prototype chain). The interrupt budget units
+    /// and polls of [`Cx::dense_index_of`].
     pub fn dense_includes(
-        &self,
+        &mut self,
         o: impl Into<Local<'s, JsObject>>,
         search: impl Into<Local<'s>>,
         from: u64,
         to: u64,
-    ) -> DenseFind {
+    ) -> JsResult<DenseFind> {
         let want = Want::of(search.into().bits(), true);
         self.scan_up(o.into().bits(), want, from, to)
     }
 
     /// The step-8 loop of Array.prototype.lastIndexOf (§23.1.3.20) over the indices `from`
     /// down to 0 of `o`, with IsStrictlyEqual: as [`Cx::dense_index_of`], in descending
-    /// order. Not a GC point; runs no JS; does not poll.
+    /// order, with its interrupt budget units and polls.
     pub fn dense_last_index_of(
-        &self,
+        &mut self,
         o: impl Into<Local<'s, JsObject>>,
         search: impl Into<Local<'s>>,
         from: u64,
-    ) -> DenseFind {
+    ) -> JsResult<DenseFind> {
         let a = o.into().bits();
         let want = Want::of(search.into().bits(), false);
-        let Some(store) = self.search_store(a) else {
-            return DenseFind::Stop(from);
+        let Some(mut store) = search_store(self.rt(), a) else {
+            return Ok(DenseFind::Stop(from));
         };
-        let mut k = from;
+        call::fast_hit!(11);
+        if from >= u64::from(store.end) {
+            return Ok(DenseFind::Stop(from)); // no element at `from`
+        }
+        // The indices below `hi` are left, read from `hi - 1` down.
+        let mut hi = from + 1;
         loop {
-            match store.at_u64(k) {
-                None => return DenseFind::Stop(k),
-                Some(v) if want.matches(v) => return DenseFind::Found(k),
-                Some(_) => {}
+            let lo = hi - self.free_units().min(hi);
+            let hit = store.find_down(want, lo, hi);
+            self.cx.budget -= match hit {
+                Some(DenseFind::Found(i)) => hi - i,
+                Some(DenseFind::Stop(i)) => hi - 1 - i,
+                _ => hi - lo,
+            } as i64;
+            if let Some(r) = hit {
+                return Ok(r);
             }
-            if k == 0 {
-                return DenseFind::Absent;
+            hi = lo;
+            if hi == 0 {
+                return Ok(DenseFind::Absent);
             }
-            k -= 1;
+            self.poll_before_unit()?;
+            match search_store(self.rt(), a) {
+                Some(s) => store = s,
+                None => return Ok(DenseFind::Stop(hi - 1)),
+            }
         }
     }
 
     /// The ascending loop of [`Cx::dense_index_of`] and [`Cx::dense_includes`].
-    fn scan_up(&self, a: u64, want: Want, from: u64, to: u64) -> DenseFind {
-        let Some(store) = self.search_store(a) else {
-            return DenseFind::Stop(from);
+    fn scan_up(&mut self, a: u64, want: Want, from: u64, to: u64) -> JsResult<DenseFind> {
+        let Some(mut store) = search_store(self.rt(), a) else {
+            return Ok(DenseFind::Stop(from));
         };
-        for k in from..to {
-            match store.at_u64(k) {
-                None => return DenseFind::Stop(k),
-                Some(v) if want.matches(v) => return DenseFind::Found(k),
-                Some(_) => {}
+        call::fast_hit!(11);
+        let mut k = from;
+        while k < to {
+            let end = to.min(k.saturating_add(self.free_units()));
+            let hit = store.find_up(want, k, end);
+            self.cx.budget -= match hit {
+                Some(DenseFind::Found(i)) => i + 1 - k,
+                Some(DenseFind::Stop(i)) => i - k,
+                _ => end - k,
+            } as i64;
+            if let Some(r) = hit {
+                return Ok(r);
+            }
+            k = end;
+            if k < to {
+                self.poll_before_unit()?;
+                match search_store(self.rt(), a) {
+                    Some(s) => store = s,
+                    None => return Ok(DenseFind::Stop(k)),
+                }
             }
         }
-        DenseFind::Absent
+        Ok(DenseFind::Absent)
     }
 
-    /// The dense store of `a` for a read-only loop: an Array with a dense kind (any integrity
-    /// level: its elements are data properties too), while the human fast paths are on. Counts
-    /// the FASTDIFF hit.
-    fn search_store(&self, a: u64) -> Option<Store> {
-        if !call::human_fast_paths(self.rt()) || !kinds::is_array(a) {
-            return None;
+    /// The number of indices whose interrupt budget unit leaves the budget above 0 (none when
+    /// it is at or below 1): a chunk of a dense loop with no poll in it.
+    #[inline(always)]
+    fn free_units(&self) -> u64 {
+        (self.cx.budget - 1).max(0) as u64
+    }
+
+    /// The poll for the next index of a dense loop, whose unit uses the budget up (the budget
+    /// is at or below 1, [`Cx::free_units`] is 0): the poll that `Cx::poll_interrupt` makes
+    /// for that unit, before the index's step. `Err(Throw)` with the termination pending if the
+    /// isolate must stop. The poll sets a new budget, and the index's unit came out of the old
+    /// one; the next chunk (or the builtin's spec step at a stop) takes that unit again, so the
+    /// new budget gets it back: the count stays one unit per index.
+    fn poll_before_unit(&mut self) -> JsResult<()> {
+        self.cx.budget -= 1;
+        debug_assert!(self.cx.budget <= 0);
+        if interp::slow::interrupt(self.cx, core::ptr::null_mut()) == 0 {
+            return Err(Throw);
         }
-        let store = Store::of(a)?;
-        call::fast_hit!(11);
-        Some(store)
+        self.cx.budget += 1;
+        Ok(())
     }
 }
 
-/// The dense store of an Array, read once: no JS runs and no GC point comes while a fast path
-/// holds it, so its cell, form and bound stay valid.
+/// The dense store of `a` for a read-only loop: an Array with a dense kind (any integrity
+/// level: its elements are data properties too), while the human fast paths are on. Read at
+/// the start (the caller counts the FASTDIFF hit) and again after each poll.
+fn search_store(rt: &Runtime, a: u64) -> Option<Store> {
+    if !call::human_fast_paths(rt) || !kinds::is_array(a) {
+        return None;
+    }
+    Store::of(a)
+}
+
+/// The dense store of `a` if [`Cx::dense_shift`] can take it: each guard of the module docs
+/// except the hole scan. Read at the start and again after each poll.
+fn shift_store(rt: &Runtime, a: u64) -> Option<Store> {
+    if !call::human_fast_paths(rt)
+        || !kinds::is_array(a)
+        || shape::is_prototype_object(a)
+        || !shape::is_extensible(shape::shape_of(a))
+        || !elements::length_writable(a)
+    {
+        return None;
+    }
+    Store::of(a)
+}
+
+/// The dense store of an Array, read once: no JS runs and nothing allocates while a fast path
+/// holds it, so its cell, form and bound stay valid up to the next interrupt poll (after which
+/// the fast path reads it again).
 #[derive(Clone, Copy)]
 struct Store {
     /// The elements cell (an ELEMENTS or ELEMENTS_DOUBLE cell); unread when `end` is 0.
@@ -269,6 +377,62 @@ impl Store {
             return None;
         }
         self.at(k as u32)
+    }
+
+    /// The first index of `from..to`, ascending, whose element matches `want`
+    /// ([`DenseFind::Found`]) or that holds no element ([`DenseFind::Stop`]); `None` if each
+    /// one holds an element that does not match.
+    #[inline(always)]
+    fn find_up(&self, want: Want, from: u64, to: u64) -> Option<DenseFind> {
+        for k in from..to {
+            match self.at_u64(k) {
+                None => return Some(DenseFind::Stop(k)),
+                Some(v) if want.matches(v) => return Some(DenseFind::Found(k)),
+                Some(_) => {}
+            }
+        }
+        None
+    }
+
+    /// [`Store::find_up`] over `lo..hi`, descending (from `hi - 1` down to `lo`).
+    #[inline(always)]
+    fn find_down(&self, want: Want, lo: u64, hi: u64) -> Option<DenseFind> {
+        for k in (lo..hi).rev() {
+            match self.at_u64(k) {
+                None => return Some(DenseFind::Stop(k)),
+                Some(v) if want.matches(v) => return Some(DenseFind::Found(k)),
+                Some(_) => {}
+            }
+        }
+        None
+    }
+
+    /// Step 6 of `shift` for each k of `from..to` (`from` at least 1) whose index holds an
+    /// element: Set(O, k - 1, Get(O, k)) moves element k down one index (a Value through the
+    /// store barrier, a DOUBLE word as it is). Gives the first index of `from..to` that holds
+    /// no element (a hole, or at or past `end`), with the indices below it moved, else `to`.
+    /// The hole scan of [`Cx::dense_shift`] found none, so only a change at a poll stops it.
+    fn shift_down(&self, rt: &Runtime, from: u32, to: u32) -> u32 {
+        let at = |i: u32| elems::DATA + 8 * i as usize;
+        let stop = to.min(self.end.max(from));
+        if self.doubles {
+            for k in from..stop {
+                let w = object::raw_get(self.cell, at(k));
+                if w == delems::HOLE {
+                    return k;
+                }
+                object::raw_set(self.cell, at(k - 1), w);
+            }
+        } else {
+            for k in from..stop {
+                let v = object::rd(self.cell, at(k));
+                if v == HOLE {
+                    return k;
+                }
+                object::wr(&rt.heap, self.cell, at(k - 1), v);
+            }
+        }
+        stop
     }
 }
 

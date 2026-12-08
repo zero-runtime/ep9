@@ -193,6 +193,14 @@ fn index_of_finds_integer_keys_past_the_array_index_range() {
 /// the isolate must keep working. Nothing polls between the script's start and the loop of
 /// `call`, so only a poll in that loop stops it.
 fn assert_terminates(call: &'static str) {
+    assert_terminates_after("", call, true);
+}
+
+/// [`assert_terminates`] after the script `setup` (it runs first, to its end; `""`: none),
+/// with the human fast paths on or off (`fast`). Gives the hits of the FASTDIFF rows
+/// `array-dense-search` and `array-dense-shift` in the run of `call` (the ep9_vm feature
+/// `fastdiff-hits` is on in this crate's tests; the counters are per thread).
+fn assert_terminates_after(setup: &'static str, call: &'static str, fast: bool) -> (u64, u64) {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .stack_size(8 << 20)
@@ -206,6 +214,16 @@ fn assert_terminates(call: &'static str) {
                 )
                 .expect("compiles")
             };
+            if !setup.is_empty() {
+                iso.with_cx_checkpoint(|cx| cx.run_script(unit(setup), "setup.js").map(|_| ()))
+                    .expect("the setup runs");
+            }
+            iso.with_cx(|cx| {
+                cx.set_human_fast_paths(fast);
+                Ok(())
+            })
+            .expect("no throw");
+            let _ = ep9_vm::internals::take_fastdiff_hits();
             iso.terminate_handle().terminate();
             let r = iso.with_cx_checkpoint(|cx| {
                 cx.run_script(
@@ -216,6 +234,9 @@ fn assert_terminates(call: &'static str) {
                 )
                 .map(|_| ())
             });
+            let hits = ep9_vm::internals::take_fastdiff_hits();
+            let hit = |row: &str| hits.iter().find(|(n, _)| *n == row).map_or(0, |(_, n)| *n);
+            let hits = (hit("array-dense-search"), hit("array-dense-shift"));
             let terminated = r.is_err_and(|e| e.terminated);
             let stage = common::global_text(&mut iso, "stage");
             // The isolate keeps working.
@@ -225,15 +246,24 @@ fn assert_terminates(call: &'static str) {
             })
             .expect("runs");
             let again = common::global_text(&mut iso, "stage");
-            let _ = tx.send((terminated, stage, again));
+            iso.with_cx(|cx| {
+                cx.set_human_fast_paths(true);
+                Ok(())
+            })
+            .expect("no throw");
+            let _ = tx.send((terminated, stage, again, hits));
         })
         .expect("a thread");
     let got = rx.recv_timeout(std::time::Duration::from_secs(60));
+    let Ok((terminated, stage, again, hits)) = got else {
+        panic!("{call}: no answer in 60 s");
+    };
     assert_eq!(
-        got,
-        Ok((true, Some("before".to_string()), Some("again".to_string()))),
-        "{call}"
+        (terminated, stage, again),
+        (true, Some("before".to_string()), Some("again".to_string())),
+        "{call} (fast paths {fast})"
     );
+    hits
 }
 
 /// The step-10 loop of indexOf has no back edge and calls no JS on a hole, so it takes one
@@ -934,5 +964,38 @@ fn index_of_last_index_of_and_includes_take_the_dense_fast_path_up_to_a_hole() {
         let (out, hits) = run_counting(src, "array-dense-search");
         assert_eq!(out, lines(want), "{name}");
         assert_eq!(hits > 0, fast, "{name}: fast path hits {hits}");
+    }
+}
+
+/// The dense fast paths take the interrupt budget units of the spec loops, one per index (DL
+/// M2-P2-POLL), and poll in the loop: a termination requested before the call stops a search
+/// or a `shift` of a packed Array of 20,000 elements (INT32, DOUBLE, strings), more than one
+/// budget (10,000 units plus a jitter below 128), as the spec loop stops it. The script has no
+/// loop, and a call of a host function takes no unit, so only a poll in the call stops it.
+/// The FASTDIFF hits show that the fast path ran; with the human fast paths off the spec loop
+/// stops it (the control). Codex review of ARRAY-DENSE-FAST: the fast paths took no unit, so
+/// the call ended and printed its result.
+#[test]
+fn termination_stops_the_dense_fast_paths() {
+    const SETUP: &str = "var a = [], d = [], s = [];
+         for (var i = 0; i < 20000; i++) { a.push(i); d.push(i + 0.5); s.push('e' + i); }";
+    for (call, want) in [
+        ("a.indexOf(-1)", (1, 0)),
+        ("a.includes(-1)", (1, 0)),
+        ("a.lastIndexOf(-1)", (1, 0)),
+        ("d.indexOf(0.25)", (1, 0)),
+        ("s.includes('x')", (1, 0)),
+        ("a.shift()", (0, 1)),
+    ] {
+        assert_eq!(
+            assert_terminates_after(SETUP, call, true),
+            want,
+            "{call}: hits"
+        );
+        assert_eq!(
+            assert_terminates_after(SETUP, call, false),
+            (0, 0),
+            "{call}: hits off"
+        );
     }
 }

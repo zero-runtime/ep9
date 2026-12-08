@@ -1797,4 +1797,4 @@ mod json;
 // ARRAY-DENSE-FAST (H20 part 2): the dense-Array fast paths of `shift`, `indexOf`,
 // `lastIndexOf` and `includes`.
 mod dense;
-pub use self::dense::DenseFind;
+pub use self::dense::{DenseFind, DenseShift};
