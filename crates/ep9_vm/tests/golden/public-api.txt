@@ -316,6 +316,10 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn define_property_or_throw(&mut self, impl cor
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn delete(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn delete_index(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, bool) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn delete_property_or_throw(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_includes(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>, u64, u64) -> ep9_value::JsResult<DenseFind>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_index_of(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>, u64, u64) -> ep9_value::JsResult<DenseFind>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_last_index_of(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>, u64) -> ep9_value::JsResult<DenseFind>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_shift(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<core::option::Option<DenseShift<'s>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn descriptive_string(&mut self, Local<'s, JsSymbol>) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn detach_array_buffer(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn display(&self, impl core::convert::Into<Local<'s>>) -> alloc::string::String
@@ -482,6 +486,28 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn with_module_text_host<R>(&mut self, &mut dyn
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn with_realm<R>(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::ops::function::FnOnce(&mut Self) -> ep9_value::JsResult<R>) -> ep9_value::JsResult<R>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: unsafe fn run_script_installing_unit_code(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &[u8], &[u8], &[u8], u8, u64, &[(u32, [u8; 16], &[(u8, u8, u32, u32, u64, &[u32])])]) -> (alloc::vec::Vec<(&'static str, u32)>, ep9_value::JsResult<Local<'s>>)
 ep9_vm::Cx :: struct Cx<'s> { .. }
+ep9_vm::DenseFind :: enum DenseFind
+ep9_vm::DenseFind :: impl core::clone::Clone for DenseFind
+ep9_vm::DenseFind :: impl core::clone::TrivialClone for DenseFind
+ep9_vm::DenseFind :: impl core::cmp::Eq for DenseFind
+ep9_vm::DenseFind :: impl core::cmp::PartialEq for DenseFind
+ep9_vm::DenseFind :: impl core::fmt::Debug for DenseFind
+ep9_vm::DenseFind :: impl core::marker::Copy for DenseFind
+ep9_vm::DenseFind :: impl core::marker::Send for DenseFind (auto)
+ep9_vm::DenseFind :: impl core::marker::StructuralPartialEq for DenseFind
+ep9_vm::DenseFind :: impl core::marker::Sync for DenseFind (auto)
+ep9_vm::DenseFind :: variant Absent
+ep9_vm::DenseFind :: variant Found(u64)
+ep9_vm::DenseFind :: variant Stop(u64)
+ep9_vm::DenseShift :: enum DenseShift<'s>
+ep9_vm::DenseShift :: impl<'s> !core::marker::Send for DenseShift<'s> (auto)
+ep9_vm::DenseShift :: impl<'s> !core::marker::Sync for DenseShift<'s> (auto)
+ep9_vm::DenseShift :: impl<'s> core::clone::Clone for DenseShift<'s>
+ep9_vm::DenseShift :: impl<'s> core::clone::TrivialClone for DenseShift<'s>
+ep9_vm::DenseShift :: impl<'s> core::fmt::Debug for DenseShift<'s>
+ep9_vm::DenseShift :: impl<'s> core::marker::Copy for DenseShift<'s>
+ep9_vm::DenseShift :: variant Done(Local<'s>)
+ep9_vm::DenseShift :: variant Stop { len: u64, first: Local<'s>, k: u64 }
 ep9_vm::Dispatch :: enum Dispatch
 ep9_vm::Dispatch :: impl Dispatch
 ep9_vm::Dispatch :: impl Dispatch :: const ALL: &'static [Dispatch]
@@ -1334,6 +1360,8 @@ ep9_vm::abi::ArgsBuilder :: struct ArgsBuilder<'s> { .. }
 ep9_vm::abi::ArrayIterKind :: enum ArrayIterKind
 ep9_vm::abi::CollectionCursor :: struct CollectionCursor<'s> { .. }
 ep9_vm::abi::Cx :: struct Cx<'s> { .. }
+ep9_vm::abi::DenseFind :: enum DenseFind
+ep9_vm::abi::DenseShift :: enum DenseShift<'s>
 ep9_vm::abi::Downcast :: trait Downcast: Sealed
 ep9_vm::abi::FlatStr :: enum FlatStr
 ep9_vm::abi::HostFn :: type HostFn = for<'s> fn(&mut Cx<'s>, Local<'s>, Args<'s>, Local<'s>) -> ep9_value::JsResult<Local<'s>>

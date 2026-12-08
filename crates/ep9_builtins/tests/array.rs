@@ -193,6 +193,14 @@ fn index_of_finds_integer_keys_past_the_array_index_range() {
 /// the isolate must keep working. Nothing polls between the script's start and the loop of
 /// `call`, so only a poll in that loop stops it.
 fn assert_terminates(call: &'static str) {
+    assert_terminates_after("", call, true);
+}
+
+/// [`assert_terminates`] after the script `setup` (it runs first, to its end; `""`: none),
+/// with the human fast paths on or off (`fast`). Gives the hits of the FASTDIFF rows
+/// `array-dense-search` and `array-dense-shift` in the run of `call` (the ep9_vm feature
+/// `fastdiff-hits` is on in this crate's tests; the counters are per thread).
+fn assert_terminates_after(setup: &'static str, call: &'static str, fast: bool) -> (u64, u64) {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .stack_size(8 << 20)
@@ -206,6 +214,16 @@ fn assert_terminates(call: &'static str) {
                 )
                 .expect("compiles")
             };
+            if !setup.is_empty() {
+                iso.with_cx_checkpoint(|cx| cx.run_script(unit(setup), "setup.js").map(|_| ()))
+                    .expect("the setup runs");
+            }
+            iso.with_cx(|cx| {
+                cx.set_human_fast_paths(fast);
+                Ok(())
+            })
+            .expect("no throw");
+            let _ = ep9_vm::internals::take_fastdiff_hits();
             iso.terminate_handle().terminate();
             let r = iso.with_cx_checkpoint(|cx| {
                 cx.run_script(
@@ -216,6 +234,9 @@ fn assert_terminates(call: &'static str) {
                 )
                 .map(|_| ())
             });
+            let hits = ep9_vm::internals::take_fastdiff_hits();
+            let hit = |row: &str| hits.iter().find(|(n, _)| *n == row).map_or(0, |(_, n)| *n);
+            let hits = (hit("array-dense-search"), hit("array-dense-shift"));
             let terminated = r.is_err_and(|e| e.terminated);
             let stage = common::global_text(&mut iso, "stage");
             // The isolate keeps working.
@@ -225,15 +246,24 @@ fn assert_terminates(call: &'static str) {
             })
             .expect("runs");
             let again = common::global_text(&mut iso, "stage");
-            let _ = tx.send((terminated, stage, again));
+            iso.with_cx(|cx| {
+                cx.set_human_fast_paths(true);
+                Ok(())
+            })
+            .expect("no throw");
+            let _ = tx.send((terminated, stage, again, hits));
         })
         .expect("a thread");
     let got = rx.recv_timeout(std::time::Duration::from_secs(60));
+    let Ok((terminated, stage, again, hits)) = got else {
+        panic!("{call}: no answer in 60 s");
+    };
     assert_eq!(
-        got,
-        Ok((true, Some("before".to_string()), Some("again".to_string()))),
-        "{call}"
+        (terminated, stage, again),
+        (true, Some("before".to_string()), Some("again".to_string())),
+        "{call} (fast paths {fast})"
     );
+    hits
 }
 
 /// The step-10 loop of indexOf has no back edge and calls no JS on a hole, so it takes one
@@ -714,4 +744,258 @@ fn to_locale_string_invokes_each_element() {
         ),
         lines(&["Xtrue,,,Xtrue true 5", "true", "Xtrue,",])
     );
+}
+
+// ---- ARRAY-DENSE-FAST: the guards of the dense-Array fast paths ------------------------------
+
+/// Runs `src` and gives its lines and the hits of the FASTDIFF row `row` in that run (the
+/// ep9_vm feature `fastdiff-hits` is on in this crate's tests; the counters are per thread).
+/// The run with GC stress must print the same lines.
+fn run_counting(src: &'static str, row: &str) -> (Result<Vec<String>, String>, u64) {
+    let _ = ep9_vm::internals::take_fastdiff_hits();
+    let out = common::run(src, false);
+    let hits = ep9_vm::internals::take_fastdiff_hits()
+        .into_iter()
+        .find(|(n, _)| *n == row)
+        .map_or(0, |(_, n)| n);
+    assert_eq!(common::run(src, true), out, "GC stress: {src}");
+    (out, hits)
+}
+
+/// `shift` takes the dense fast path (`Cx::dense_shift`, FASTDIFF row `array-dense-shift`) for
+/// an extensible Array that is not a prototype, with a dense store, a writable `length` and no
+/// hole (also a holey kind with no hole, `length` 0, and a realm whose no-elements fuse popped,
+/// as in JetStream), and declines for each other case: a hole (also in a DOUBLE store, where
+/// the hole is a NaN bit pattern), not extensible, sealed, frozen, a read-only `length`, an
+/// accessor element, a prototype, a proxy, an array-like, and a hole with an element on
+/// `Array.prototype`. The lines are node v26.13.1's for the same script.
+#[test]
+fn shift_takes_the_dense_fast_path_only_when_each_guard_holds() {
+    let cases: &[(&str, &'static str, &[&str], u64)] = &[
+        (
+            "packed",
+            "var a = [1, 2, 3]; print(a.shift(), a.join(), a.length);",
+            &["1 2,3 2"],
+            1,
+        ),
+        (
+            "a holey kind with no hole",
+            "var h = new Array(3); h[0] = 'x'; h[1] = 'y'; h[2] = 'z'; print(h.shift(), h.join(), h.length);",
+            &["x y,z 2"],
+            1,
+        ),
+        (
+            "a Proxy prototype pops the fuse",
+            "var J = {__proto__: new Proxy({}, {get: function () { throw new Error('no'); }})}; var a = [1, 2]; print(a.shift(), a.join(), a.length);",
+            &["1 2 1"],
+            1,
+        ),
+        (
+            "length 0",
+            "var e = []; print(e.shift(), e.length);",
+            &["undefined 0"],
+            1,
+        ),
+        (
+            "a hole",
+            "var a = [1, , 3]; print(a.shift(), a.length, 0 in a, a[1]);",
+            &["1 2 false 3"],
+            0,
+        ),
+        (
+            "a hole in a DOUBLE store",
+            "var d = [1.5, 2.5, 3.5]; delete d[1]; print(d.shift(), 0 in d, d[1], d.length);",
+            &["1.5 false 3.5 2"],
+            0,
+        ),
+        (
+            "not extensible",
+            "var a = Object.preventExtensions([1, 2, 3]); print(a.shift(), a.join(), a.length);",
+            &["1 2,3 2"],
+            0,
+        ),
+        (
+            "sealed",
+            "var a = Object.seal([1, 2]); try { a.shift(); } catch (e) { print(e.name, a.join(), a.length); }",
+            &["TypeError 2,2 2"],
+            0,
+        ),
+        (
+            "frozen",
+            "var a = Object.freeze([1, 2]); try { a.shift(); } catch (e) { print(e.name, a.join(), a.length); }",
+            &["TypeError 1,2 2"],
+            0,
+        ),
+        (
+            "a read-only length",
+            "var a = [1, 2, 3]; Object.defineProperty(a, 'length', {writable: false}); try { a.shift(); } catch (e) { print(e.name, a.join(), a.length); }",
+            &["TypeError 2,3, 3"],
+            0,
+        ),
+        (
+            "an accessor element",
+            "var a = [1, 2, 3]; Object.defineProperty(a, 1, {get: function () { print('get'); return 'g'; }, set: function (v) { print('set', v); }, configurable: true}); print(a.shift(), a.length, a[0]);",
+            &["get", "set 3", "1 2 g"],
+            0,
+        ),
+        (
+            "a prototype",
+            "var a = [1, 2, 3]; var c = Object.create(a); print(a.shift(), a.join(), c[0], c.length);",
+            &["1 2,3 2 2"],
+            0,
+        ),
+        (
+            "a proxy of an Array",
+            "var p = new Proxy([1, 2], {}); print(Array.prototype.shift.call(p), p.length, p[0]);",
+            &["1 1 2"],
+            0,
+        ),
+        (
+            "an array-like",
+            "var o = {length: 2, 0: 'a', 1: 'b'}; print(Array.prototype.shift.call(o), o.length, o[0], 1 in o);",
+            &["a 1 b false"],
+            0,
+        ),
+        (
+            "a hole and an element on Array.prototype",
+            "Array.prototype[1] = 'P'; var a = [0, , 2]; print(a.shift(), a.join(), a.length, a.hasOwnProperty(0)); delete Array.prototype[1];",
+            &["0 P,2 2 true"],
+            0,
+        ),
+    ];
+    for &(name, src, want, hits) in cases {
+        let (out, got) = run_counting(src, "array-dense-shift");
+        assert_eq!(out, lines(want), "{name}");
+        assert_eq!(got, hits, "{name}: fast path hits");
+    }
+}
+
+/// The loops of `indexOf`, `lastIndexOf` and `includes` take the dense fast path
+/// (`Cx::dense_index_of`, `dense_last_index_of`, `dense_includes`; FASTDIFF row
+/// `array-dense-search`) on an Array with a dense store, also a frozen one, and stop at a hole
+/// (also in a DOUBLE store, so `includes(NaN)` does not match it) or an index past `length`,
+/// where the spec steps run (an element on `Array.prototype`, a proxy `has` trap on the chain,
+/// a `fromIndex` that cuts the Array); they decline for an accessor element (DICTIONARY), a
+/// proxy and an array-like. IsStrictlyEqual and SameValueZero (NaN, -0, strings, objects,
+/// symbols, BigInts). The lines are node v26.13.1's.
+#[test]
+fn index_of_last_index_of_and_includes_take_the_dense_fast_path_up_to_a_hole() {
+    let cases: &[(&str, &'static str, &[&str], bool)] = &[
+        (
+            "mixed Values",
+            "var a = [1, 2, 3, 2, 'x', -0, NaN, null, undefined, true]; print(a.indexOf(2), a.lastIndexOf(2), a.includes(2), a.indexOf(4), a.includes(4), a.indexOf(0), a.lastIndexOf(0), a.includes(-0), a.indexOf(NaN), a.includes(NaN), a.lastIndexOf(NaN), a.indexOf(undefined), a.includes(null), a.indexOf(true), a.indexOf('x'));",
+            &["1 3 true -1 false 5 5 true -1 true -1 8 true 9 4"],
+            true,
+        ),
+        (
+            "doubles and fromIndex",
+            "var d = [0.5, 1, 1.5, NaN, -0]; print(d.indexOf(1), d.indexOf(1.5), d.includes(NaN), d.indexOf(NaN), d.lastIndexOf(0), d.indexOf('1'), d.indexOf(1, 2), d.lastIndexOf(1, -4));",
+            &["1 2 true -1 4 -1 -1 1"],
+            true,
+        ),
+        (
+            "strings, objects, symbols, BigInts",
+            "var s = ['x', 'ab' + 'cd', 'abcd']; var o = {}; var objs = [{}, o, Symbol.iterator, 5n]; print(s.indexOf('abc' + 'd'), s.lastIndexOf('a' + 'bcd'), objs.indexOf(o), objs.includes({}), objs.indexOf(Symbol.iterator), objs.includes(5n), objs.indexOf(5));",
+            &["1 2 1 false 2 true -1"],
+            true,
+        ),
+        (
+            "frozen",
+            "var f = Object.freeze([1, 2, 3]); print(f.indexOf(3), f.includes(2), f.lastIndexOf(1));",
+            &["2 true 0"],
+            true,
+        ),
+        (
+            "a hole",
+            "var a = [1, , 3]; print(a.indexOf(3), a.indexOf(undefined), a.includes(undefined), a.lastIndexOf(1), a.lastIndexOf(undefined));",
+            &["2 -1 true 0 -1"],
+            true,
+        ),
+        (
+            "a hole in a DOUBLE store",
+            "var h = [1.5, , 2.5]; print(h.includes(NaN), h.includes(undefined), h.indexOf(2.5), h.lastIndexOf(1.5), h.indexOf(undefined));",
+            &["false true 2 0 -1"],
+            true,
+        ),
+        (
+            "a hole and an element on Array.prototype",
+            "Array.prototype[1] = 'P'; var a = [0, , 2]; print(a.indexOf('P'), a.includes('P'), a.lastIndexOf('P'), a.indexOf(undefined)); delete Array.prototype[1];",
+            &["1 true 1 -1"],
+            true,
+        ),
+        (
+            "a fromIndex that cuts the Array",
+            "var a = [1, 2, 3, 4]; Array.prototype[3] = 4; print(a.indexOf(4, {valueOf: function () { a.length = 2; return 0; }}), a.length); delete Array.prototype[3];",
+            &["3 2"],
+            true,
+        ),
+        (
+            "a fromIndex that cuts the Array, lastIndexOf",
+            "var a = [1, 2, 3, 4]; print(a.lastIndexOf(1, {valueOf: function () { a.length = 1; return 3; }}), a.includes(undefined, {valueOf: function () { a.length = 4; return 0; }}));",
+            &["0 false"],
+            true,
+        ),
+        (
+            "a proxy has trap on the chain",
+            "var log = []; var saved = Object.getPrototypeOf(Array.prototype); Object.setPrototypeOf(Array.prototype, new Proxy(saved, {has: function (t, k) { log.push('has ' + String(k)); return Reflect.has(t, k); }})); var q = [1, , 3]; var r = [q.indexOf(3), q.lastIndexOf(1), q.includes(undefined), q.indexOf(7)]; Object.setPrototypeOf(Array.prototype, saved); print(r.join(), log.join());",
+            &["2,0,true,-1 has 1,has 1,has 1"],
+            true,
+        ),
+        (
+            "an accessor element",
+            "var a = [1, 2, 3]; Object.defineProperty(a, 1, {get: function () { print('get'); return 2; }, configurable: true}); print(a.indexOf(2), a.includes(3), a.lastIndexOf(1));",
+            &["get", "get", "get", "1 true 0"],
+            false,
+        ),
+        (
+            "a proxy of an Array",
+            "var p = new Proxy([1, 2, 3], {}); print(Array.prototype.indexOf.call(p, 3), Array.prototype.includes.call(p, 2), Array.prototype.lastIndexOf.call(p, 1));",
+            &["2 true 0"],
+            false,
+        ),
+        (
+            "array-likes",
+            "var o = {length: 3, 0: 'a', 2: 'c'}; print(Array.prototype.indexOf.call(o, 'c'), Array.prototype.includes.call(o, undefined), Array.prototype.lastIndexOf.call(o, 'a'), Array.prototype.includes.call('abc', 'b'));",
+            &["2 true 0 true"],
+            false,
+        ),
+    ];
+    for &(name, src, want, fast) in cases {
+        let (out, hits) = run_counting(src, "array-dense-search");
+        assert_eq!(out, lines(want), "{name}");
+        assert_eq!(hits > 0, fast, "{name}: fast path hits {hits}");
+    }
+}
+
+/// The dense fast paths take the interrupt budget units of the spec loops, one per index (DL
+/// M2-P2-POLL), and poll in the loop: a termination requested before the call stops a search
+/// or a `shift` of a packed Array of 20,000 elements (INT32, DOUBLE, strings), more than one
+/// budget (10,000 units plus a jitter below 128), as the spec loop stops it. The script has no
+/// loop, and a call of a host function takes no unit, so only a poll in the call stops it.
+/// The FASTDIFF hits show that the fast path ran; with the human fast paths off the spec loop
+/// stops it (the control). Codex review of ARRAY-DENSE-FAST: the fast paths took no unit, so
+/// the call ended and printed its result.
+#[test]
+fn termination_stops_the_dense_fast_paths() {
+    const SETUP: &str = "var a = [], d = [], s = [];
+         for (var i = 0; i < 20000; i++) { a.push(i); d.push(i + 0.5); s.push('e' + i); }";
+    for (call, want) in [
+        ("a.indexOf(-1)", (1, 0)),
+        ("a.includes(-1)", (1, 0)),
+        ("a.lastIndexOf(-1)", (1, 0)),
+        ("d.indexOf(0.25)", (1, 0)),
+        ("s.includes('x')", (1, 0)),
+        ("a.shift()", (0, 1)),
+    ] {
+        assert_eq!(
+            assert_terminates_after(SETUP, call, true),
+            want,
+            "{call}: hits"
+        );
+        assert_eq!(
+            assert_terminates_after(SETUP, call, false),
+            (0, 0),
+            "{call}: hits off"
+        );
+    }
 }

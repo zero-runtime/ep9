@@ -5,7 +5,9 @@
 use super::{config, isolate};
 use crate::object;
 use crate::runtime::Runtime;
-use crate::{Args, Cx, Dispatch, HostFn, Isolate, JsObject, JsResult, Local, PropertyDescriptor};
+use crate::{
+    Args, Cx, DenseShift, Dispatch, HostFn, Isolate, JsObject, JsResult, Local, PropertyDescriptor,
+};
 
 /// Runs `f` with a builtin-ABI context of a fresh isolate. `stress`: a collection before
 /// every allocation, then the heap verifier.
@@ -589,5 +591,964 @@ fn iterator_close_with_a_throw_completion_keeps_the_exception() {
         let r: JsResult<()> = cx.iterator_close(&rec, Err(first));
         assert!(r.is_err());
         assert_eq!(take_error(cx, rt), "RangeError: first");
+    });
+}
+
+// ---- the dense-Array fast paths (ARRAY-DENSE-FAST, `abi/dense.rs`) ---------------------------
+
+/// The elements of the Array `a` as read from its store ("_" for a hole), then its length and
+/// its elements kind: "1,_,3 len 3 kind 5".
+fn store_text(cx: &mut Cx<'_>, a: Local<'_, JsObject>) -> String {
+    let len = object::array_len(a.bits());
+    let mut parts = Vec::new();
+    for i in 0..len.min(64) {
+        parts.push(match object::array_get(a.bits(), i) {
+            None => "_".to_string(),
+            Some(v) => {
+                let v: Local<'_> = Local::from_bits(v);
+                match v.as_number() {
+                    Some(d) if d == 0.0 && d.is_sign_negative() => "-0".to_string(),
+                    _ if v.as_object().is_some() => "obj".to_string(),
+                    _ => cx.to_rust_string(v).unwrap(),
+                }
+            }
+        });
+    }
+    let kind = crate::elements::kind_of(a.bits());
+    format!("{} len {len} kind {kind}", parts.join(","))
+}
+
+/// An Array of the Values `vs` (`object::array_set` from index 0: a packed kind).
+fn array_of<'s>(rt: &Runtime, vs: &[Local<'s>]) -> Local<'s, JsObject> {
+    let a = object::new_array(rt, 0);
+    for (i, v) in vs.iter().enumerate() {
+        assert!(object::array_set(rt, a, i as u32, v.bits()));
+    }
+    Local::from_bits(a)
+}
+
+/// `Cx::dense_shift` with no poll that sees a change: the result of `shift` if the fast path
+/// took it (`DenseShift::Done`), `None` if a guard failed.
+fn shift<'s>(cx: &mut Cx<'s>, a: Local<'s, JsObject>) -> Option<Local<'s>> {
+    match cx.dense_shift(a).expect("no termination") {
+        None => None,
+        Some(DenseShift::Done(first)) => Some(first),
+        Some(s @ DenseShift::Stop { .. }) => panic!("a stop with no change at a poll: {s:?}"),
+    }
+}
+
+/// `dense_shift` gives the result of the spec steps on each dense form (INT32, DOUBLE,
+/// ELEMENTS, a holey kind with no hole), down to `length` 0 and once more; the kind does not
+/// change and the store passes `elements::check`. Under GC stress, so the heap verifier reads
+/// each moved Value after the barriered stores.
+#[test]
+fn dense_shift_moves_the_elements_of_each_dense_form() {
+    with_cx(true, |cx, rt| {
+        let check = |a: Local<'_, JsObject>| crate::elements::check(a.bits()).unwrap();
+        // PACKED_INT32, shifted to empty and once more.
+        let a = number_array(rt, 4, 4);
+        assert_eq!(store_text(cx, a), "0,1,2,3 len 4 kind 0");
+        for want in 0..4 {
+            let first = shift(cx, a).expect("the fast path");
+            assert_eq!(first.as_int32(), Some(want));
+            check(a);
+        }
+        assert_eq!(store_text(cx, a), " len 0 kind 0");
+        assert!(shift(cx, a).expect("length 0").is_undefined());
+        assert_eq!(store_text(cx, a), " len 0 kind 0");
+        // PACKED_DOUBLE: -0 and NaN keep their values.
+        let d = array_of(
+            rt,
+            &[
+                Local::number(1.5),
+                Local::number(-0.0),
+                Local::number(f64::NAN),
+                Local::number(2.5),
+            ],
+        );
+        assert_eq!(store_text(cx, d), "1.5,-0,NaN,2.5 len 4 kind 2");
+        assert_eq!(shift(cx, d).unwrap().as_number(), Some(1.5));
+        assert_eq!(store_text(cx, d), "-0,NaN,2.5 len 3 kind 2");
+        let z = shift(cx, d).unwrap().as_number().unwrap();
+        assert!(z == 0.0 && z.is_sign_negative());
+        check(d);
+        // PACKED_ELEMENTS: strings and an object move with the barrier.
+        let s0 = cx.new_string("s0").unwrap().value();
+        let o = cx.new_object().value();
+        let s2 = cx.new_string("s2").unwrap().value();
+        let e = array_of(rt, &[s0, o, s2]);
+        let first = shift(cx, e).unwrap();
+        assert_eq!(first.bits(), s0.bits());
+        assert_eq!(object::array_get(e.bits(), 0), Some(o.bits()));
+        cx.collect_garbage();
+        assert_eq!(store_text(cx, e), "obj,s2 len 2 kind 4");
+        check(e);
+        // A holey kind with no hole below `length` (as `new Array(n)` then filled, or `slice`).
+        let h = number_array(rt, 0, 3);
+        for i in 0..3u64 {
+            cx.set_index(h, i, Local::number(i as f64 + 10.0), true)
+                .unwrap();
+        }
+        assert_eq!(store_text(cx, h), "10,11,12 len 3 kind 1");
+        assert_eq!(shift(cx, h).unwrap().as_int32(), Some(10));
+        assert_eq!(store_text(cx, h), "11,12 len 2 kind 1");
+        check(h);
+        // A 52-element deck shifted to the end.
+        let deck = number_array(rt, 52, 52);
+        let mut sum = 0;
+        while object::array_len(deck.bits()) > 0 {
+            sum += shift(cx, deck).unwrap().as_int32().unwrap();
+        }
+        assert_eq!(sum, 51 * 52 / 2);
+        check(deck);
+    });
+}
+
+/// `dense_shift` declines (`None`, nothing changed) for each failed guard: a hole, a `length`
+/// past the elements, not extensible, sealed, frozen, a read-only `length`, DICTIONARY
+/// elements, a prototype, an object that is not an Array (a plain object, a proxy of an
+/// Array), and the human fast paths off.
+#[test]
+fn dense_shift_declines_each_failed_guard() {
+    with_cx(false, |cx, rt| {
+        // The objects live in a JS array (H20 R2: no Local in a Rust heap container).
+        let objects: Local<'_, JsObject> = cx.new_array().into();
+        let mut names: Vec<&str> = Vec::new();
+        let mut n = 0;
+        let hole = number_array(rt, 3, 3);
+        cx.delete_index(hole, 1, true).unwrap();
+        push(cx, objects, &mut n, hole);
+        names.push("a hole");
+        let short = number_array(rt, 2, 3);
+        push(cx, objects, &mut n, short);
+        names.push("length past the elements");
+        let ne = number_array(rt, 3, 3);
+        cx.prevent_extensions(ne).unwrap();
+        push(cx, objects, &mut n, ne);
+        names.push("not extensible");
+        for frozen in [false, true] {
+            let lv = number_array(rt, 3, 3);
+            cx.prevent_extensions(lv).unwrap();
+            assert!(cx.set_elements_integrity(lv, frozen));
+            push(cx, objects, &mut n, lv);
+            names.push(if frozen { "frozen" } else { "sealed" });
+        }
+        let ro = number_array(rt, 3, 3);
+        let desc = PropertyDescriptor {
+            writable: Some(false),
+            ..PropertyDescriptor::default()
+        };
+        cx.define_property_or_throw(ro, "length", desc).unwrap();
+        push(cx, objects, &mut n, ro);
+        names.push("read-only length");
+        let dict = number_array(rt, 3, 3);
+        cx.set_index(dict, 100_000, Local::int32(7), true).unwrap();
+        cx.delete_index(dict, 100_000, true).unwrap();
+        cx.set(dict, "length", Local::int32(3), true).unwrap();
+        assert_eq!(
+            crate::elements::kind_of(dict.bits()),
+            crate::elements::kind::DICTIONARY
+        );
+        push(cx, objects, &mut n, dict);
+        names.push("DICTIONARY");
+        let proto = number_array(rt, 3, 3);
+        let child = cx.new_object_with_proto(proto);
+        push(cx, objects, &mut n, proto);
+        names.push("a prototype");
+        let plain = cx.new_object();
+        cx.set_index(plain, 0, Local::int32(1), true).unwrap();
+        cx.set(plain, "length", Local::int32(1), true).unwrap();
+        push(cx, objects, &mut n, plain);
+        names.push("a plain object");
+        let target = number_array(rt, 3, 3);
+        let handler = cx.new_object();
+        let proxy = cx.proxy_create(target, handler).unwrap();
+        push(cx, objects, &mut n, proxy);
+        names.push("a proxy of an Array");
+        assert_eq!(names.len() as u64, n);
+        for (j, name) in names.iter().enumerate() {
+            let a = cx
+                .get_index(objects, j as u64)
+                .unwrap()
+                .as_object()
+                .unwrap();
+            let before = if object::is_array(a.bits()) {
+                store_text(cx, a)
+            } else {
+                String::new()
+            };
+            assert!(shift(cx, a).is_none(), "{name}");
+            if object::is_array(a.bits()) {
+                assert_eq!(store_text(cx, a), before, "{name}");
+            }
+        }
+        assert!(cx.get_prototype_of(child).unwrap().is_same_bits(&proto));
+        // The guard that takes the fast path, with the human fast paths off.
+        let a = number_array(rt, 3, 3);
+        cx.set_human_fast_paths(false);
+        let off = shift(cx, a);
+        cx.set_human_fast_paths(true);
+        assert!(off.is_none(), "fast paths off");
+        assert_eq!(store_text(cx, a), "0,1,2 len 3 kind 0");
+        assert_eq!(shift(cx, a).unwrap().as_int32(), Some(0));
+    });
+}
+
+/// The loops of `indexOf`, `lastIndexOf` and `includes` answer each present element and stop
+/// at a hole, at an index at or past `length`, and at the first index for an object without a
+/// dense store or with the human fast paths off. IsStrictlyEqual: +0 = -0, NaN matches
+/// nothing; SameValueZero: NaN matches NaN; a string by its text, an object by identity.
+#[test]
+fn dense_loops_answer_each_element_and_stop_at_a_hole() {
+    use crate::DenseFind::{Absent, Found, Stop};
+    with_cx(false, |cx, rt| {
+        let i = |n: i32| Local::int32(n);
+        let a = number_array(rt, 10, 10);
+        assert_eq!(cx.dense_index_of(a, i(3), 0, 10).unwrap(), Found(3));
+        assert_eq!(
+            cx.dense_index_of(a, Local::number(3.0), 0, 10).unwrap(),
+            Found(3)
+        );
+        assert_eq!(cx.dense_index_of(a, i(3), 4, 10).unwrap(), Absent);
+        assert_eq!(cx.dense_index_of(a, i(3), 0, 3).unwrap(), Absent);
+        assert_eq!(cx.dense_includes(a, i(9), 9, 10).unwrap(), Found(9));
+        assert_eq!(cx.dense_last_index_of(a, i(3), 9).unwrap(), Found(3));
+        assert_eq!(cx.dense_last_index_of(a, i(3), 2).unwrap(), Absent);
+        assert_eq!(cx.dense_last_index_of(a, i(0), 0).unwrap(), Found(0));
+        // `to` (or `from`) past `length`: a stop at `length` (the Array got shorter).
+        assert_eq!(cx.dense_index_of(a, i(-1), 0, 20).unwrap(), Stop(10));
+        assert_eq!(cx.dense_last_index_of(a, i(-1), 15).unwrap(), Stop(15));
+        assert_eq!(cx.dense_index_of(a, i(-1), 12, 20).unwrap(), Stop(12));
+        // A hole.
+        cx.delete_index(a, 5, true).unwrap();
+        assert_eq!(cx.dense_index_of(a, i(7), 0, 10).unwrap(), Stop(5));
+        assert_eq!(cx.dense_index_of(a, i(4), 0, 10).unwrap(), Found(4));
+        assert_eq!(
+            cx.dense_includes(a, Local::undefined(), 0, 10).unwrap(),
+            Stop(5)
+        );
+        assert_eq!(cx.dense_includes(a, i(7), 6, 10).unwrap(), Found(7));
+        assert_eq!(cx.dense_last_index_of(a, i(2), 9).unwrap(), Stop(5));
+        assert_eq!(cx.dense_last_index_of(a, i(8), 9).unwrap(), Found(8));
+        // DOUBLE: +0 and -0, NaN.
+        let d = array_of(
+            rt,
+            &[
+                Local::number(f64::NAN),
+                Local::number(-0.0),
+                Local::number(1.5),
+            ],
+        );
+        assert_eq!(
+            cx.dense_index_of(d, Local::number(f64::NAN), 0, 3).unwrap(),
+            Absent
+        );
+        assert_eq!(
+            cx.dense_includes(d, Local::number(f64::NAN), 0, 3).unwrap(),
+            Found(0)
+        );
+        assert_eq!(cx.dense_index_of(d, i(0), 0, 3).unwrap(), Found(1));
+        assert_eq!(
+            cx.dense_last_index_of(d, Local::number(-0.0), 2).unwrap(),
+            Found(1)
+        );
+        assert_eq!(
+            cx.dense_index_of(d, Local::number(1.5), 0, 3).unwrap(),
+            Found(2)
+        );
+        let one_five = cx.new_string("1.5").unwrap();
+        assert_eq!(cx.dense_index_of(d, one_five, 0, 3).unwrap(), Absent);
+        // ELEMENTS: strings by text, objects by identity, NaN among other Values.
+        let s = cx.new_string("abc").unwrap().value();
+        let o = cx.new_object().value();
+        let e = array_of(
+            rt,
+            &[
+                s,
+                o,
+                Local::number(f64::NAN),
+                Local::null(),
+                Local::undefined(),
+            ],
+        );
+        let s_again = cx.new_string("abc").unwrap();
+        assert_ne!(s_again.bits(), s.bits(), "two string cells");
+        assert_eq!(cx.dense_index_of(e, s_again, 0, 5).unwrap(), Found(0));
+        assert_eq!(cx.dense_index_of(e, o, 0, 5).unwrap(), Found(1));
+        let other = cx.new_object();
+        assert_eq!(cx.dense_includes(e, other, 0, 5).unwrap(), Absent);
+        assert_eq!(
+            cx.dense_includes(e, Local::number(f64::NAN), 0, 5).unwrap(),
+            Found(2)
+        );
+        assert_eq!(
+            cx.dense_index_of(e, Local::number(f64::NAN), 0, 5).unwrap(),
+            Absent
+        );
+        assert_eq!(
+            cx.dense_index_of(e, Local::undefined(), 0, 5).unwrap(),
+            Found(4)
+        );
+        assert_eq!(
+            cx.dense_last_index_of(e, Local::null(), 4).unwrap(),
+            Found(3)
+        );
+        // BigInts by value.
+        let b1 = cx.bigint_from_i128(1 << 70).unwrap();
+        let b2 = cx.bigint_from_i128(1 << 70).unwrap();
+        let bs = array_of(rt, &[i(1), b1]);
+        assert_eq!(cx.dense_includes(bs, b2, 0, 2).unwrap(), Found(1));
+        // A frozen Array: its elements are data properties, so the loops read it.
+        let fz = number_array(rt, 3, 3);
+        cx.prevent_extensions(fz).unwrap();
+        assert!(cx.set_elements_integrity(fz, true));
+        assert_eq!(cx.dense_index_of(fz, i(2), 0, 3).unwrap(), Found(2));
+        // No dense store: a stop at the first index.
+        let plain = cx.new_object();
+        cx.set_index(plain, 0, i(1), true).unwrap();
+        assert_eq!(cx.dense_index_of(plain, i(1), 0, 1).unwrap(), Stop(0));
+        let dict = number_array(rt, 3, 3);
+        cx.set_index(dict, 100_000, i(7), true).unwrap();
+        assert_eq!(cx.dense_includes(dict, i(1), 1, 3).unwrap(), Stop(1));
+        assert_eq!(cx.dense_last_index_of(dict, i(1), 2).unwrap(), Stop(2));
+        // The human fast paths off.
+        let b = number_array(rt, 3, 3);
+        cx.set_human_fast_paths(false);
+        let off = (
+            cx.dense_index_of(b, i(1), 0, 3).unwrap(),
+            cx.dense_includes(b, i(1), 1, 3).unwrap(),
+            cx.dense_last_index_of(b, i(1), 2).unwrap(),
+        );
+        cx.set_human_fast_paths(true);
+        assert_eq!(off, (Stop(0), Stop(1), Stop(2)));
+    });
+}
+
+/// A hole in a DOUBLE store (HOLEY_DOUBLE): the hole is the NaN bit pattern `delems::HOLE`,
+/// not a Value, and no fast path reads it as a number. `dense_shift` declines and changes
+/// nothing; each loop stops at the hole (so `includes(NaN)` does not match it), and a NaN
+/// element after the hole still matches by SameValueZero. Also the hole that the `length` cut
+/// of `dense_shift` writes in a DOUBLE store, read again after `length` grows.
+#[test]
+fn dense_paths_stop_at_a_hole_in_a_double_store() {
+    use crate::DenseFind::{Absent, Found, Stop};
+    with_cx(false, |cx, rt| {
+        let nan = || Local::number(f64::NAN);
+        let n = |x: f64| Local::number(x);
+        // A hole from a delete.
+        let d = array_of(rt, &[n(1.5), n(2.5), n(3.5)]);
+        assert_eq!(store_text(cx, d), "1.5,2.5,3.5 len 3 kind 2");
+        cx.delete_index(d, 1, true).unwrap();
+        assert_eq!(store_text(cx, d), "1.5,_,3.5 len 3 kind 3");
+        assert!(shift(cx, d).is_none(), "a hole in a DOUBLE store");
+        assert_eq!(store_text(cx, d), "1.5,_,3.5 len 3 kind 3");
+        assert_eq!(cx.dense_includes(d, nan(), 0, 3).unwrap(), Stop(1));
+        assert_eq!(
+            cx.dense_includes(d, Local::undefined(), 0, 3).unwrap(),
+            Stop(1)
+        );
+        assert_eq!(cx.dense_index_of(d, nan(), 0, 3).unwrap(), Stop(1));
+        assert_eq!(cx.dense_index_of(d, n(3.5), 0, 3).unwrap(), Stop(1));
+        assert_eq!(cx.dense_index_of(d, n(1.5), 0, 3).unwrap(), Found(0));
+        assert_eq!(cx.dense_last_index_of(d, n(1.5), 2).unwrap(), Stop(1));
+        assert_eq!(cx.dense_last_index_of(d, n(3.5), 2).unwrap(), Found(2));
+        assert_eq!(cx.dense_includes(d, nan(), 2, 3).unwrap(), Absent);
+        // A NaN element after the hole.
+        let h = array_of(rt, &[n(1.5), n(2.5), nan()]);
+        cx.delete_index(h, 1, true).unwrap();
+        assert_eq!(store_text(cx, h), "1.5,_,NaN len 3 kind 3");
+        assert_eq!(cx.dense_includes(h, nan(), 0, 3).unwrap(), Stop(1));
+        assert_eq!(cx.dense_includes(h, nan(), 2, 3).unwrap(), Found(2));
+        assert_eq!(cx.dense_index_of(h, nan(), 2, 3).unwrap(), Absent);
+        assert_eq!(cx.dense_last_index_of(h, nan(), 2).unwrap(), Stop(1));
+        // The hole that the cut of `dense_shift` writes at the old last index.
+        let s = array_of(rt, &[n(1.5), n(2.5), n(3.5)]);
+        assert_eq!(shift(cx, s).unwrap().as_number(), Some(1.5));
+        assert_eq!(store_text(cx, s), "2.5,3.5 len 2 kind 2");
+        cx.set(s, "length", Local::int32(3), true).unwrap();
+        assert_eq!(store_text(cx, s), "2.5,3.5,_ len 3 kind 3");
+        assert_eq!(cx.dense_includes(s, nan(), 0, 3).unwrap(), Stop(2));
+        assert_eq!(cx.dense_includes(s, n(3.5), 0, 3).unwrap(), Found(1));
+        assert_eq!(cx.dense_last_index_of(s, n(2.5), 2).unwrap(), Stop(2));
+        assert!(shift(cx, s).is_none(), "the hole the cut wrote");
+        assert_eq!(store_text(cx, s), "2.5,3.5,_ len 3 kind 3");
+    });
+}
+
+// ---- the dense-Array fast paths and interrupt polls (DL M2-P2-POLL) --------------------------
+
+/// The length of the Arrays of the poll tests: more than one interrupt budget (10,000 units,
+/// plus a jitter below 128), so a loop that takes one unit per index polls in it.
+const POLL_LEN: u32 = 20_000;
+
+/// The budget after `units` calls of `Cx::poll_interrupt` from the budget `b0`: what the spec
+/// loops of the four builtins take, one unit per index.
+fn budget_after_spec_units(cx: &mut Cx<'_>, b0: i64, units: u64) -> i64 {
+    cx.inner().budget = b0;
+    for _ in 0..units {
+        cx.poll_interrupt().expect("no termination");
+    }
+    cx.inner().budget
+}
+
+/// The text `store_text` gives for the Array `0, 1, .., 19` after a `shift` that stopped
+/// before the move of index 5: elements 1..=4 moved down one index, the rest as they were.
+fn shift_stopped_at_5() -> String {
+    let v: Vec<String> = (1..=4).chain(4..20).map(|x: u32| x.to_string()).collect();
+    format!("{} len 20 kind 0", v.join(","))
+}
+
+/// Each dense fast path takes the interrupt budget units of its spec loop: one per index it
+/// answers (a stop index takes none: the builtin's spec step for it takes one), from any start
+/// budget and across polls. With the jitter off, the budget after the fast path is the budget
+/// after that many `poll_interrupt` calls (Codex review of ARRAY-DENSE-FAST: the fast paths
+/// took none, so a loop of calls polled once per 10,000 calls, not per 10,000 indices).
+#[test]
+fn dense_paths_take_one_budget_unit_per_index() {
+    use crate::DenseFind::{Absent, Found, Stop};
+    with_cx(false, |cx, rt| {
+        rt.call_window_jitter.set(crate::profile::JITTER_OFF);
+        let n = u64::from(POLL_LEN);
+        let i = |x: i32| Local::int32(x);
+        let a = number_array(rt, POLL_LEN, POLL_LEN);
+        let holey = number_array(rt, POLL_LEN, POLL_LEN);
+        cx.delete_index(holey, 12_345, true).unwrap();
+        // At or below 0 (a call can leave 0), at the poll edge, inside a period, above one.
+        for b0 in [-3, 0, 1, 2, 3, 100, 9_999, 10_000, 10_001, 25_000] {
+            macro_rules! check {
+                ($name:expr, $call:expr, $want:expr, $units:expr) => {{
+                    let want_budget = budget_after_spec_units(cx, b0, $units);
+                    cx.inner().budget = b0;
+                    let got = $call;
+                    assert_eq!(got, $want, "{} from budget {b0}", $name);
+                    let budget = cx.inner().budget;
+                    assert_eq!(budget, want_budget, "{} from budget {b0}: units", $name);
+                }};
+            }
+            check!(
+                "indexOf, absent",
+                cx.dense_index_of(a, i(-1), 0, n),
+                Ok(Absent),
+                n
+            );
+            check!(
+                "indexOf, found",
+                cx.dense_index_of(a, i(15_000), 0, n),
+                Ok(Found(15_000)),
+                15_001
+            );
+            check!(
+                "indexOf from 5,000",
+                cx.dense_index_of(a, i(19_999), 5_000, n),
+                Ok(Found(19_999)),
+                15_000
+            );
+            check!(
+                "includes, absent",
+                cx.dense_includes(a, i(-1), 0, n),
+                Ok(Absent),
+                n
+            );
+            check!(
+                "includes, found",
+                cx.dense_includes(a, i(10_000), 0, n),
+                Ok(Found(10_000)),
+                10_001
+            );
+            check!(
+                "lastIndexOf, absent",
+                cx.dense_last_index_of(a, i(-1), n - 1),
+                Ok(Absent),
+                n
+            );
+            check!(
+                "lastIndexOf, found",
+                cx.dense_last_index_of(a, i(3), n - 1),
+                Ok(Found(3)),
+                n - 3
+            );
+            check!(
+                "indexOf, a hole",
+                cx.dense_index_of(holey, i(-1), 0, n),
+                Ok(Stop(12_345)),
+                12_345
+            );
+            check!(
+                "lastIndexOf, a hole",
+                cx.dense_last_index_of(holey, i(-1), n - 1),
+                Ok(Stop(12_345)),
+                n - 1 - 12_345
+            );
+            // shift: one unit per k of step 6 (1..len).
+            let s = number_array(rt, POLL_LEN, POLL_LEN);
+            check!(
+                "shift",
+                shift(cx, s).and_then(|f| f.as_int32()),
+                Some(0),
+                n - 1
+            );
+            assert_eq!(object::array_len(s.bits()), POLL_LEN - 1);
+            assert_eq!(cx.get_index(s, 0).unwrap().as_int32(), Some(1));
+        }
+    });
+}
+
+/// A dense fast path over more than one budget polls in its loop, as the spec loop: an
+/// interrupt callback requested before it runs in it, and a termination requested before it
+/// stops it with `Err` (`terminating` set: no JS can catch it). `shift` stops at the index of
+/// the spec loop's poll: from budget 5, the units of k = 1..=4 leave 1, and the unit of k = 5
+/// polls before its move, so elements 1..=4 have moved and `length` is the same.
+#[test]
+fn dense_paths_poll_for_callbacks_and_termination() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    use crate::DenseFind::Absent;
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let (h, t) = (iso.interrupt_handle(), iso.terminate_handle());
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let rt: &Runtime = &iso.rt;
+    let n = u64::from(POLL_LEN);
+    let m1 = Local::int32(-1);
+    let a = number_array(rt, POLL_LEN, POLL_LEN);
+    let ran = Arc::new(AtomicUsize::new(0));
+    for name in ["indexOf", "includes", "lastIndexOf", "shift"] {
+        let r = Arc::clone(&ran);
+        h.request(Box::new(move || {
+            r.fetch_add(1, SeqCst);
+        }));
+        cx.inner().budget = crate::interp::BUDGET;
+        let before = ran.load(SeqCst);
+        match name {
+            "indexOf" => assert_eq!(cx.dense_index_of(a, m1, 0, n), Ok(Absent)),
+            "includes" => assert_eq!(cx.dense_includes(a, m1, 0, n), Ok(Absent)),
+            "lastIndexOf" => assert_eq!(cx.dense_last_index_of(a, m1, n - 1), Ok(Absent)),
+            _ => {
+                let s = number_array(rt, POLL_LEN, POLL_LEN);
+                assert_eq!(shift(&mut cx, s).and_then(|f| f.as_int32()), Some(0));
+            }
+        }
+        assert_eq!(ran.load(SeqCst), before + 1, "{name}: the callback ran");
+    }
+    for name in ["indexOf", "includes", "lastIndexOf", "shift"] {
+        t.terminate();
+        cx.inner().budget = crate::interp::BUDGET;
+        let s = number_array(rt, POLL_LEN, POLL_LEN);
+        let r = match name {
+            "indexOf" => cx.dense_index_of(a, m1, 0, n).map(|_| ()),
+            "includes" => cx.dense_includes(a, m1, 0, n).map(|_| ()),
+            "lastIndexOf" => cx.dense_last_index_of(a, m1, n - 1).map(|_| ()),
+            _ => cx.dense_shift(s).map(|_| ()),
+        };
+        assert!(r.is_err(), "{name}: terminated");
+        assert!(rt.terminating.replace(false), "{name}: a termination");
+        rt.take_pending();
+    }
+    let s = number_array(rt, 20, 20);
+    t.terminate();
+    cx.inner().budget = 5;
+    assert!(cx.dense_shift(s).is_err());
+    assert!(rt.terminating.replace(false));
+    rt.take_pending();
+    assert_eq!(store_text(&mut cx, s), shift_stopped_at_5());
+}
+
+/// After a poll each dense fast path reads the Array again, and stops where it can no longer
+/// take it (`DenseFind::Stop`, `DenseShift::Stop`) at the index of the poll, whose unit it
+/// leaves to the builtin's spec step: the budget is the reset one plus 1. A poll runs no JS
+/// today; here a callback turns the human fast paths off at the poll, which fails the same
+/// check, or cuts `length` (each stands in for a change that an inspector session's JS could
+/// make at a poll, H23). From budget 5 the poll comes before the 5th index of the loop.
+#[test]
+fn dense_paths_read_the_array_again_after_a_poll() {
+    use crate::DenseFind::Stop;
+    /// The isolate's runtime for a test callback.
+    struct RtPtr(*const Runtime);
+    // SAFETY: the callbacks below run on the isolate thread, at a poll inside this test,
+    // while the isolate (and its boxed runtime) lives.
+    unsafe impl Send for RtPtr {}
+    impl RtPtr {
+        fn off(&self) {
+            // SAFETY: see `unsafe impl Send for RtPtr`.
+            crate::call::set_human_fast_paths(unsafe { &*self.0 }, false);
+        }
+    }
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let h = iso.interrupt_handle();
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let rt: &Runtime = &iso.rt;
+    rt.call_window_jitter.set(crate::profile::JITTER_OFF);
+    let reset = crate::interp::BUDGET + 1;
+    let off_at_next_poll = || {
+        let p = RtPtr(rt);
+        h.request(Box::new(move || p.off()));
+    };
+    let a = number_array(rt, 20, 20);
+    let m1 = Local::int32(-1);
+    // indexOf, includes: indices 0..=3 take 4 units, the poll comes before index 4.
+    for includes in [false, true] {
+        off_at_next_poll();
+        cx.inner().budget = 5;
+        let r = if includes {
+            cx.dense_includes(a, m1, 0, 20)
+        } else {
+            cx.dense_index_of(a, m1, 0, 20)
+        };
+        cx.set_human_fast_paths(true);
+        assert_eq!(r, Ok(Stop(4)), "includes {includes}");
+        assert_eq!(cx.inner().budget, reset, "includes {includes}");
+    }
+    // lastIndexOf from 19: indices 19..=16, the poll before index 15.
+    off_at_next_poll();
+    cx.inner().budget = 5;
+    let r = cx.dense_last_index_of(a, m1, 19);
+    cx.set_human_fast_paths(true);
+    assert_eq!(r, Ok(Stop(15)));
+    assert_eq!(cx.inner().budget, reset);
+    // shift: k = 1..=4 move, the poll before the move of k = 5. The builtin goes on from
+    // k = 5 with the old `length` and element 0.
+    off_at_next_poll();
+    cx.inner().budget = 5;
+    let r = cx.dense_shift(a);
+    cx.set_human_fast_paths(true);
+    match r {
+        Ok(Some(DenseShift::Stop { len, first, k })) => {
+            assert_eq!((len, first.as_int32(), k), (20, Some(0), 5));
+        }
+        other => panic!("a stop at 5: {other:?}"),
+    }
+    assert_eq!(cx.inner().budget, reset);
+    assert_eq!(store_text(&mut cx, a), shift_stopped_at_5());
+    // A change that keeps the Array one the move takes: a callback cuts `length` to 8 at the
+    // poll before the move of k = 5. The move goes on, finds that index 8 holds no element,
+    // and stops there (k = 5..=7 moved, 3 units after the reset one plus 1).
+    struct Cut(*const Runtime, u64);
+    // SAFETY: as `RtPtr`.
+    unsafe impl Send for Cut {}
+    impl Cut {
+        fn run(&self) {
+            // SAFETY: as `RtPtr`. The cut of an extensible dense Array allocates nothing.
+            assert!(object::array_set_length(unsafe { &*self.0 }, self.1, 8));
+        }
+    }
+    let b = number_array(rt, 20, 20);
+    let cut = Cut(rt, b.bits());
+    h.request(Box::new(move || cut.run()));
+    cx.inner().budget = 5;
+    match cx.dense_shift(b) {
+        Ok(Some(DenseShift::Stop { len, first, k })) => {
+            assert_eq!((len, first.as_int32(), k), (20, Some(0), 8));
+        }
+        other => panic!("a stop at 8: {other:?}"),
+    }
+    assert_eq!(cx.inner().budget, reset - 3);
+    assert_eq!(store_text(&mut cx, b), "1,2,3,4,5,6,7,7 len 8 kind 0");
+}
+
+/// `Array.prototype.shift` (§23.1.3.27) on the Array `o` after `r`, the result of
+/// `Cx::dense_shift` on it, by the steps of the builtin in ep9_builtins array.rs (this crate's
+/// tests cannot call it): `DenseShift::Done` ends it; with `None` the spec steps run from
+/// step 2, and at `DenseShift::Stop` step 6 runs from its k with its `len` and `first`.
+fn shift_steps_after<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    r: Option<DenseShift<'s>>,
+) -> JsResult<Local<'s>> {
+    let (len, first, from) = match r {
+        Some(DenseShift::Done(first)) => return Ok(first),
+        Some(DenseShift::Stop { len, first, k }) => (len, first, k),
+        None => {
+            // Steps 2-5 (`length` is above 0 here).
+            let len = u64::from(object::array_len(o.bits()));
+            (len, cx.get_index(o, 0)?, 1)
+        }
+    };
+    // Step 6.
+    for k in from..len {
+        cx.poll_interrupt()?;
+        if cx.has_index(o, k)? {
+            let v = cx.get_index(o, k)?;
+            cx.set_index(o, k - 1, v, true)?;
+        } else {
+            cx.delete_index(o, k - 1, true)?;
+        }
+    }
+    // Steps 7-9.
+    cx.delete_index(o, len - 1, true)?;
+    cx.set(o, "length", Local::number((len - 1) as f64), true)?;
+    Ok(first)
+}
+
+/// A change at a poll that cuts `length` below the k of the next move: from budget 5, a
+/// callback cuts the Array `0, 1, .., 19` to `length` 0, 3 or 4 at the poll before the move of
+/// k = 5. `dense_shift` moves nothing more and gives `DenseShift::Stop { len: 20, first: 0,
+/// k: 5 }` (a debug build panicked here: the debug assert of `Store::shift_down` held only for
+/// a `to` at or below the new `length`), and the builtin's step 6 goes on from k = 5. The
+/// result, the store and the budget are those of the spec steps with the human fast paths off,
+/// where the same callback runs at the poll of k = 5.
+#[test]
+fn dense_shift_stops_when_a_poll_cuts_length_below_k() {
+    struct Cut(*const Runtime, u64, u32);
+    // SAFETY: the callback runs on the isolate thread, at a poll inside this test, while the
+    // isolate (and its boxed runtime) lives.
+    unsafe impl Send for Cut {}
+    impl Cut {
+        fn run(&self) {
+            // SAFETY: as `unsafe impl Send for Cut`.
+            let rt = unsafe { &*self.0 };
+            // The cut of an extensible dense Array allocates nothing.
+            assert!(object::array_set_length(rt, self.1, self.2));
+        }
+    }
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let h = iso.interrupt_handle();
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let rt: &Runtime = &iso.rt;
+    rt.call_window_jitter.set(crate::profile::JITTER_OFF);
+    let reset = crate::interp::BUDGET + 1;
+    for cut_to in [0, 3, 4] {
+        let mut got = Vec::new();
+        for fast in [true, false] {
+            let a = number_array(rt, 20, 20);
+            let cut = Cut(rt, a.bits(), cut_to);
+            h.request(Box::new(move || cut.run()));
+            cx.set_human_fast_paths(fast);
+            cx.inner().budget = 5;
+            let r = cx.dense_shift(a).expect("no termination");
+            if fast {
+                match r {
+                    Some(DenseShift::Stop { len, first, k }) => {
+                        assert_eq!((len, first.as_int32(), k), (20, Some(0), 5), "{cut_to}");
+                    }
+                    ref other => panic!("cut to {cut_to}: a stop at 5: {other:?}"),
+                }
+                assert_eq!(cx.inner().budget, reset, "cut to {cut_to}");
+                let kept: Vec<String> = (1..=cut_to).map(|x| x.to_string()).collect();
+                let cut_text = format!("{} len {cut_to} kind 0", kept.join(","));
+                assert_eq!(store_text(&mut cx, a), cut_text);
+            } else {
+                assert!(r.is_none(), "cut to {cut_to}: the fast paths are off");
+            }
+            let first = shift_steps_after(&mut cx, a, r).expect("no throw");
+            cx.set_human_fast_paths(true);
+            let budget = cx.inner().budget;
+            got.push((first.as_int32(), budget, store_text(&mut cx, a)));
+        }
+        // Elements 1..=cut_to moved down and stay, then holes up to the new `length` 19.
+        let mut want: Vec<String> = (1..=cut_to).map(|x| x.to_string()).collect();
+        want.resize(19, "_".to_string());
+        let want = (
+            Some(0),
+            reset - 15,
+            format!("{} len 19 kind 1", want.join(",")),
+        );
+        assert_eq!(
+            got,
+            [want.clone(), want],
+            "cut to {cut_to}: fast path on, off"
+        );
+    }
+}
+
+thread_local! {
+    /// The calls of [`log_set`] on this thread: "<this is an Array> <the value as int32>".
+    static SET_LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `setter`: logs whether its this value is an Array, and its argument, in [`SET_LOG`].
+fn log_set<'s>(
+    _cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let array = this.as_object().is_some_and(|o| object::is_array(o.bits()));
+    let v = args.get(0).as_int32();
+    SET_LOG.with(|l| l.borrow_mut().push(format!("{array} {v:?}")));
+    Ok(Local::undefined())
+}
+
+/// A change at a poll that exposes an inherited setter at the target of the next move: the
+/// Array `0, 1, .., 19` (a holey kind) has a prototype with a setter at index 4, which its
+/// own element 4 hides. From budget 5, a callback deletes element 4 at the poll before the
+/// move of k = 5 (Codex review round 2 of ARRAY-DENSE-FAST: the move after a poll checked each
+/// index it reads, but not k - 1, the first one it writes, and wrote element 5 there). The
+/// spec step 6 for k = 5 is Set(O, "4", 5): O has no own "4", so the setter runs, with O as
+/// its this value, and index 4 stays a hole. `dense_shift` gives `DenseShift::Stop { len: 20,
+/// first: 0, k: 5 }` with nothing moved after the poll, and the builtin's step 6 from k = 5
+/// runs the setter: the result, the store, the budget and the setter's calls are those of the
+/// spec steps with the human fast paths off, where the same callback runs at the poll of
+/// k = 5.
+#[test]
+fn dense_shift_stops_when_a_poll_exposes_an_inherited_setter() {
+    struct Delete(*const Runtime, u64);
+    // SAFETY: the callback runs on the isolate thread, at a poll inside this test, while the
+    // isolate (and its boxed runtime) lives.
+    unsafe impl Send for Delete {}
+    impl Delete {
+        fn run(&self) {
+            // SAFETY: as `unsafe impl Send for Delete`.
+            let rt = unsafe { &*self.0 };
+            // The hole of a delete, in a holey kind: a store in place (allocates nothing).
+            assert!(object::array_set(rt, self.1, 4, crate::frame::HOLE));
+        }
+    }
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let h = iso.interrupt_handle();
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let rt: &Runtime = &iso.rt;
+    rt.call_window_jitter.set(crate::profile::JITTER_OFF);
+    let reset = crate::interp::BUDGET + 1;
+    let mut got = Vec::new();
+    for fast in [true, false] {
+        // 0, 1, .., 19 in a holey kind (the cut takes the hole at 20 away, not the kind).
+        let a = number_array(rt, 20, 21);
+        assert!(object::array_set_length(rt, a.bits(), 20));
+        let proto = cx.new_object();
+        let setter = host_fn(rt, log_set, "setter");
+        let desc = PropertyDescriptor {
+            set: Some(setter),
+            configurable: Some(true),
+            ..PropertyDescriptor::default()
+        };
+        cx.define_property_or_throw(proto, "4", desc).unwrap();
+        assert!(cx.set_prototype_of(a, proto).unwrap());
+        SET_LOG.with(|l| l.borrow_mut().clear());
+        let delete = Delete(rt, a.bits());
+        h.request(Box::new(move || delete.run()));
+        cx.set_human_fast_paths(fast);
+        cx.inner().budget = 5;
+        let r = cx.dense_shift(a).expect("no termination");
+        if fast {
+            match r {
+                Some(DenseShift::Stop { len, first, k }) => {
+                    assert_eq!((len, first.as_int32(), k), (20, Some(0), 5));
+                }
+                ref other => panic!("a stop at 5: {other:?}"),
+            }
+            assert_eq!(cx.inner().budget, reset);
+            let mut stopped: Vec<String> = (1..=4).map(|x| x.to_string()).collect();
+            stopped.push("_".to_string());
+            stopped.extend((5..20).map(|x| x.to_string()));
+            let stopped = format!("{} len 20 kind 1", stopped.join(","));
+            assert_eq!(store_text(&mut cx, a), stopped);
+        } else {
+            assert!(r.is_none(), "the fast paths are off");
+        }
+        assert!(
+            SET_LOG.with(|l| l.borrow().is_empty()),
+            "fast {fast}: no Set yet"
+        );
+        let first = shift_steps_after(&mut cx, a, r).expect("no throw");
+        cx.set_human_fast_paths(true);
+        let budget = cx.inner().budget;
+        let log = SET_LOG.with(|l| l.borrow().clone());
+        got.push((first.as_int32(), budget, store_text(&mut cx, a), log));
+    }
+    // Elements 1..=4 moved down, the hole at 4 stays (the setter got 5), 6..=19 moved down.
+    let mut want: Vec<String> = (1..=4).map(|x| x.to_string()).collect();
+    want.push("_".to_string());
+    want.extend((6..20).map(|x| x.to_string()));
+    let want = (
+        Some(0),
+        reset - 15,
+        format!("{} len 19 kind 1", want.join(",")),
+        vec!["true Some(5)".to_string()],
+    );
+    assert_eq!(got, [want.clone(), want], "fast path on, off");
+}
+
+/// A termination due when `dense_shift` starts stops it at the spec loop's poll, before it
+/// reads an element past its first budget-sized chunk (Codex review round 2 of
+/// ARRAY-DENSE-FAST: a hole scan of the whole store ran before the first unit, so a due poll
+/// waited for a read of each element, up to 2^26). The Array holds `0, 1, .., 2^20 - 2` and a
+/// hole at its last index, `2^20 - 1`: a scan of the whole store finds that hole first, and
+/// then `dense_shift` gave `None` with no poll. From budget 1 the unit of k = 1 polls before
+/// its move; from budget 2 and 100, k = 1 .. budget - 1 move first. Each gives `Err`, with
+/// the termination pending; the elements below the poll's index moved, the rest and `length`
+/// are as they were.
+#[test]
+fn dense_shift_polls_before_it_reads_past_its_first_chunk() {
+    const N: u32 = 1 << 20;
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let t = iso.terminate_handle();
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let rt: &Runtime = &iso.rt;
+    for b0 in [1u32, 2, 100] {
+        let a = number_array(rt, N - 1, N);
+        t.terminate();
+        cx.inner().budget = i64::from(b0);
+        assert!(cx.dense_shift(a).is_err(), "from budget {b0}: terminated");
+        assert!(
+            rt.terminating.replace(false),
+            "from budget {b0}: a termination"
+        );
+        rt.take_pending();
+        let at = |i: u32| {
+            object::array_get(a.bits(), i)
+                .map(crate::runtime::val)
+                .and_then(|v| v.as_int32())
+        };
+        // k = 1 .. b0 - 1 moved: element j is j + 1 below b0 - 1, then j up to N - 2.
+        let moved = (0..b0 - 1).all(|j| at(j) == Some(j as i32 + 1));
+        let kept = (b0 - 1..N - 1).all(|j| at(j) == Some(j as i32));
+        assert!(moved && kept, "from budget {b0}: elements");
+        assert_eq!((object::array_len(a.bits()), at(N - 1)), (N, None));
+    }
+}
+
+/// A hole past the first budget-sized chunk, with no change at a poll: the move stops at it
+/// (`DenseShift::Stop` at the hole; the elements below it moved and took their units), and
+/// the builtin's step 6 goes on from it. A hole in the first chunk still gives `None` with
+/// nothing changed (`dense_shift_declines_each_failed_guard`). The Array `0, 1, .., 24,998`
+/// with a hole at 24,999 (`length` 25,000), from budget 5 with the jitter off: the result, the
+/// elements, `length`, the kind and the budget are those of the spec steps with the human
+/// fast paths off.
+#[test]
+fn dense_shift_stops_at_a_hole_past_its_first_chunk() {
+    const N: u32 = 25_000;
+    with_cx(false, |cx, rt| {
+        rt.call_window_jitter.set(crate::profile::JITTER_OFF);
+        let mut got = Vec::new();
+        for fast in [true, false] {
+            let a = number_array(rt, N - 1, N);
+            cx.set_human_fast_paths(fast);
+            cx.inner().budget = 5;
+            let r = cx.dense_shift(a).expect("no termination");
+            if fast {
+                match r {
+                    Some(DenseShift::Stop { len, first, k }) => {
+                        let want = (u64::from(N), Some(0), u64::from(N - 1));
+                        assert_eq!((len, first.as_int32(), k), want);
+                    }
+                    ref other => panic!("a stop at the hole: {other:?}"),
+                }
+            } else {
+                assert!(r.is_none(), "the fast paths are off");
+            }
+            let first = shift_steps_after(cx, a, r).expect("no throw");
+            cx.set_human_fast_paths(true);
+            let elements: Vec<Option<i32>> = (0..N)
+                .map(|i| {
+                    object::array_get(a.bits(), i)
+                        .map(crate::runtime::val)
+                        .and_then(|v| v.as_int32())
+                })
+                .collect();
+            let len = object::array_len(a.bits());
+            let kind = crate::elements::kind_of(a.bits());
+            got.push((first.as_int32(), cx.inner().budget, len, kind, elements));
+        }
+        // Elements 1 .. N - 2 at 0 .. N - 3; step 6 for k = N - 1 deletes N - 2.
+        let mut want: Vec<Option<i32>> = (1..N as i32 - 1).map(Some).collect();
+        want.extend([None, None]);
+        assert_eq!(got[0].4, want);
+        assert_eq!(got[0], got[1], "fast path on, off");
+        assert_eq!(got[0].2, N - 1);
     });
 }

@@ -285,6 +285,24 @@ const INVENTORY: &[FastPath] = &[
                CPU on the flat payload (SSE2 or AVX2 on x86-64, NEON on aarch64; SWAR \
                elsewhere) into a one-byte text; off: the per-unit reference loop",
     },
+    // ---- ARRAY-DENSE-FAST (the switch) ----
+    FastPath {
+        id: "array-dense-shift",
+        site: "crates/ep9_vm/src/abi/dense.rs dense_shift (from ep9_builtins array.rs shift)",
+        off: Off::Switch,
+        what: "Array.prototype.shift on an extensible Array that is not a prototype, with a \
+               dense store, a writable length and no hole: steps 2-9 in one move of the \
+               elements",
+    },
+    FastPath {
+        id: "array-dense-search",
+        site: "crates/ep9_vm/src/abi/dense.rs dense_index_of, dense_last_index_of, \
+               dense_includes (from ep9_builtins array.rs indexOf, lastIndexOf, includes)",
+        off: Off::Switch,
+        what: "the element loops of indexOf, lastIndexOf and includes on an Array with a dense \
+               store: each present element with no HasProperty or Get steps, up to a hole or \
+               an index past length, where the spec steps run for that index",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -2016,6 +2034,96 @@ const CASES: &[Case] = &[
               var big = 'abc\\\\def\"gh\\n'.repeat(7000); var t = JSON.stringify({ big: big, n: [1.5, -0, 1e21] });\n\
               out.push(t.length, t.slice(0, 40), t.slice(-40));\n\
               print(out.join('|'));",
+        spec: None,
+    },
+    // ---- array-dense-shift ----
+    Case {
+        path: "array-dense-shift",
+        name: "each dense form shifted to empty, a deck from slice, a subclass, a popped fuse",
+        src: "var J = { __proto__: new Proxy({}, { get: function () { throw new Error('no'); } }) };\n\
+              var out = [], a = [1, 2, 3], d = [1.5, -0, NaN, 2], o = [{ x: 1 }, 'b', null, undefined];\n\
+              out.push(a.shift(), a.join(), a.length, 2 in a, d.shift(), 1 / d[0], d[1], d.length);\n\
+              out.push(o.shift().x, o.join('|'), o.length);\n\
+              var lit = []; for (var i = 0; i < 52; i++) lit.push(i);\n\
+              var deck = lit.slice(0), sum = 0; while (deck.length) sum += deck.shift();\n\
+              out.push(sum, deck.length, deck.shift(), deck.length);\n\
+              var h = new Array(3); h[0] = 'x'; h[1] = 'y'; h[2] = 'z'; out.push(h.shift(), h.join(), h.length);\n\
+              class A extends Array {} var sub = A.of(7, 8); out.push(sub.shift(), sub.length, sub instanceof A);\n\
+              a.push(9); a[4] = 'e'; out.push(a.join(), a.length, a.shift(), a.join(), 3 in a);\n\
+              var strs = []; for (var j = 0; j < 40; j++) strs.push('s' + j);\n\
+              while (strs.length > 3) strs.shift(); out.push(strs.join());\n\
+              print(out.join());",
+        spec: None,
+    },
+    Case {
+        path: "array-dense-shift",
+        name: "the spec steps: a hole, levels, a read-only length, an accessor, a prototype, a proxy",
+        src: "var out = [];\n\
+              Array.prototype[1] = 'P'; var h = [0, , 2]; out.push(h.shift(), h.join(), h.length, h.hasOwnProperty(0));\n\
+              delete Array.prototype[1];\n\
+              var ne = Object.preventExtensions([1, 2, 3]); out.push(ne.shift(), ne.join(), ne.length);\n\
+              var se = Object.seal([1, 2]); try { se.shift(); } catch (e) { out.push(e.name, se.join(), se.length); }\n\
+              var fz = Object.freeze([1, 2]); try { fz.shift(); } catch (e) { out.push(e.name, fz.join()); }\n\
+              var rl = [1, 2, 3]; Object.defineProperty(rl, 'length', { writable: false });\n\
+              try { rl.shift(); } catch (e) { out.push(e.name, rl.join(), rl.length); }\n\
+              var ac = [1, 2, 3]; Object.defineProperty(ac, 1, { get: function () { out.push('get'); return 'g'; },\n\
+                set: function (v) { out.push('set ' + v); }, configurable: true });\n\
+              out.push(ac.shift(), ac.length, ac[0]);\n\
+              var pa = [5, 6, 7], child = Object.create(pa); out.push(pa.shift(), child[0], child.length);\n\
+              var log = [], px = new Proxy([1, 2], { deleteProperty: function (t, k) { log.push('del ' + k); return delete t[k]; } });\n\
+              out.push(Array.prototype.shift.call(px), px.length, log.join());\n\
+              var al = { length: 2, 0: 'a', 1: 'b' }; out.push(Array.prototype.shift.call(al), al.length, al[0], 1 in al);\n\
+              var saved = Object.getPrototypeOf(Array.prototype), seen = [];\n\
+              Object.setPrototypeOf(Array.prototype, new Proxy(saved, { has: function (t, k) { seen.push(String(k)); return Reflect.has(t, k); } }));\n\
+              var q = [1, , 3], r = [4, 5, 6]; out.push(q.shift(), q.join(), r.shift(), r.join());\n\
+              Object.setPrototypeOf(Array.prototype, saved); out.push(seen.join('/'));\n\
+              print(out.join());",
+        spec: None,
+    },
+    // ---- array-dense-search ----
+    Case {
+        path: "array-dense-search",
+        name: "IsStrictlyEqual and SameValueZero on each dense form, fromIndex, a frozen Array",
+        src: "var out = [], a = [1, 2, 3, 2, 'x', -0, NaN, null, undefined, true];\n\
+              for (var v of [2, 4, 0, -0, NaN, null, undefined, true, 'x', '2'])\n\
+                out.push(a.indexOf(v), a.lastIndexOf(v), a.includes(v), a.indexOf(v, 3), a.lastIndexOf(v, -6), a.includes(v, -2));\n\
+              var d = [0.5, 1, 1.5, NaN, -0];\n\
+              for (var w of [1, 1.5, NaN, 0, '1', 2]) out.push(d.indexOf(w), d.lastIndexOf(w), d.includes(w), d.indexOf(w, 2));\n\
+              var s = ['x', 'ab' + 'cd', 'abcd'], o = {}, objs = [{}, o, Symbol.iterator, 5n];\n\
+              out.push(s.indexOf('abc' + 'd'), s.lastIndexOf('a' + 'bcd'), objs.indexOf(o), objs.includes({}),\n\
+                objs.indexOf(Symbol.iterator), objs.includes(5n), objs.indexOf(5));\n\
+              var f = Object.freeze([1, 2, 3]); out.push(f.indexOf(3), f.includes(2), f.lastIndexOf(1));\n\
+              var big = []; for (var i = 0; i < 700; i++) big.push(i * 2);\n\
+              out.push(big.indexOf(1398), big.lastIndexOf(0), big.includes(700), big.indexOf(-1), big.indexOf(2, -1e9), big.lastIndexOf(4, 1e9));\n\
+              out.push(a.indexOf(1, Infinity), a.lastIndexOf(1, -Infinity), a.includes(1, Infinity), [].indexOf(undefined), [].includes(undefined));\n\
+              print(out.join());",
+        spec: None,
+    },
+    Case {
+        path: "array-dense-search",
+        name: "a hole, Array.prototype elements, a proxy trap, a fromIndex that changes the Array",
+        src: "var out = [], h = [1, , 3];\n\
+              out.push(h.indexOf(3), h.indexOf(undefined), h.includes(undefined), h.lastIndexOf(1), h.lastIndexOf(undefined));\n\
+              Array.prototype[1] = 'P'; var p = [0, , 2];\n\
+              out.push(p.indexOf('P'), p.includes('P'), p.lastIndexOf('P'), p.indexOf(undefined)); delete Array.prototype[1];\n\
+              var c = [1, 2, 3, 4]; Array.prototype[3] = 4;\n\
+              out.push(c.indexOf(4, { valueOf: function () { c.length = 2; return 0; } }), c.length); delete Array.prototype[3];\n\
+              var e = [1, 2, 3, 4];\n\
+              out.push(e.lastIndexOf(1, { valueOf: function () { e.length = 1; return 3; } }));\n\
+              out.push(e.includes(undefined, { valueOf: function () { e.length = 4; return 0; } }));\n\
+              var m = [1, 2, 3]; out.push(m.includes(undefined, { valueOf: function () { delete m[1]; return 0; } }));\n\
+              var g = [1, 2]; out.push(g.indexOf(9, { valueOf: function () { g[100000] = 9; return 0; } }), g.length);\n\
+              var log = [], saved = Object.getPrototypeOf(Array.prototype);\n\
+              Object.setPrototypeOf(Array.prototype, new Proxy(saved, { has: function (t, k) { log.push('has ' + String(k)); return Reflect.has(t, k); },\n\
+                get: function (t, k, r) { if (k === '1') log.push('get 1'); return Reflect.get(t, k, r); } }));\n\
+              var q = [1, , 3]; out.push(q.indexOf(3), q.lastIndexOf(1), q.includes(undefined), q.indexOf(7));\n\
+              Object.setPrototypeOf(Array.prototype, saved); out.push(log.join('/'));\n\
+              var ac = [1, 2, 3]; Object.defineProperty(ac, 1, { get: function () { out.push('get'); return 2; }, configurable: true });\n\
+              out.push(ac.indexOf(2), ac.includes(3), ac.lastIndexOf(1));\n\
+              var px = new Proxy([1, 2, 3], {}), al = { length: 3, 0: 'a', 2: 'c' };\n\
+              out.push(Array.prototype.indexOf.call(px, 3), Array.prototype.includes.call(px, 2), Array.prototype.lastIndexOf.call(px, 1));\n\
+              out.push(Array.prototype.indexOf.call(al, 'c'), Array.prototype.includes.call(al, undefined), Array.prototype.includes.call('abc', 'b'));\n\
+              print(out.join());",
         spec: None,
     },
 ];
