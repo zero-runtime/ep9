@@ -203,6 +203,49 @@ fn holes_and_overflow() {
     black_box((small, medium));
 }
 
+/// GCZIP: GC-stress retires the overflow TLAB at every collection. Before, each medium cell
+/// then took a fresh page, so `n` old medium cells kept `n` pages, and every stress GC walked
+/// them all (V1 and the checked sweep). Now a medium cell takes a free-line run of a
+/// recyclable page first: 200 rooted cells of 496 B (2 lines each, 100 KiB) fit one page.
+/// S0 and S1, with the verify after each GC (as the CLI and the test262 runner run GC-stress).
+/// Without GC-stress a medium cell still starts a fresh overflow page (`holes_and_overflow`).
+#[test]
+#[cfg_attr(miri, ignore = "slow under Miri")]
+fn gc_stress_medium_cells_share_a_page() {
+    for generational in [false, true] {
+        let heap = test_heap(|c| {
+            c.generational = generational;
+            c.gc_stress = 1;
+            c.verify_after_gc = true;
+        });
+        let keep = heap.new_global(Value::UNDEFINED);
+        // The list is a LOS cell, so the small pages hold only the medium cells.
+        let list = new_node(&heap, 0, 1100);
+        heap.set_global(keep, list.to_value());
+        let n = 200u32;
+        for i in 0..n {
+            let c = new_node(&heap, i + 1, 60); // 496 B: medium
+            store(&heap, list, i as usize, c.to_value());
+        }
+        let st = heap.stats();
+        assert!(
+            st.collections >= u64::from(n),
+            "GC-stress: a GC per allocation"
+        );
+        assert_eq!(
+            st.small_pages, 1,
+            "S1 {generational}: {n} medium cells of 496 B fit one page"
+        );
+        // The cells are intact and do not overlap (the verify checks the cell order).
+        for i in 0..n {
+            let c = CellPtr::from_value(slot(list, i as usize).get()).unwrap();
+            assert_eq!(node_id(c), i + 1);
+        }
+        heap.verify().expect("verifier");
+        heap.drop_global(keep);
+    }
+}
+
 /// The allocation fast path (GCPAR3): the TLAB fills its hole with `undefined` ahead of the
 /// cursor (one 4 KiB step, then the next step when a cell passes the limit), so a TLAB cell
 /// writes only word0 and its VO bit. Checked on a fresh page (zero memory before) and on a
