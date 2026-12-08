@@ -218,12 +218,12 @@ fn per(delta_bytes: usize, delta_units: u32) -> String {
 const FLAT: usize = 4 << 10;
 
 /// Parse stack one pre-scan unit may use: its share of the worker stack budget (`BUDGET_BYTES`,
-/// the red zone of layer 1 is not budget), keeping the 1.5x margin of `stack.rs` (7,559 B
-/// debug, 2,615 B release).
+/// the red zone of layer 1 is not budget), keeping the 1.5x margin of `stack.rs` (10,631 B
+/// debug, 2,807 B release).
 const PARSE_UNIT_BUDGET: usize = crate::stack::BUDGET_BYTES / 3 * 2 / crate::PRESCAN_CAP as usize;
 
 /// Pass stack one AST level may use: its share of the worker stack budget, keeping the 1.5x
-/// margin of `stack.rs`, as `bytecodegen::stack_tests` does for codegen (9,449 B debug, 3,269 B
+/// margin of `stack.rs`, as `bytecodegen::stack_tests` does for codegen (13,289 B debug, 3,509 B
 /// release).
 const PASS_LEVEL_BUDGET: usize = crate::stack::BUDGET_BYTES / 3 * 2 / crate::AST_CAP as usize;
 
@@ -263,7 +263,7 @@ type Build = fn(usize) -> String;
 
 /// T-COVER: the class-B walks of oxc (the cover grammar of arrow heads and assignment targets),
 /// at n levels.
-const COVER: [(&str, Build); 4] = [
+const COVER: [(&str, Build); 5] = [
     ("([[[a]]])=>0", |n| {
         format!("({}a{})=>0", "[".repeat(n), "]".repeat(n))
     }),
@@ -275,6 +275,11 @@ const COVER: [(&str, Build); 4] = [
     }),
     ("((((a))))=0", |n| {
         format!("{}a{}=0", "(".repeat(n), ")".repeat(n))
+    }),
+    // The `async(` head with a spread (deep since oxc 0.160.0, stack_holes X12): one level is
+    // one pre-scan unit, so its bytes per level compare with the T-A budget. Print only.
+    ("async(...async(...a))", |n| {
+        format!("{}a{}", "async(...".repeat(n), ")".repeat(n))
     }),
 ];
 
@@ -920,11 +925,12 @@ fn scope_pass_matches_oxc_on_corpus() {
         "files with a different ScopeAnalysis on the second run"
     );
     // Only the reviewed classes, at their reviewed counts (H01 "F1 corpus"). `Why::Other` is a
-    // bug in ep9 or in oxc.
+    // bug in ep9 or in oxc. oxc 0.160.0 (DEPS-BUMP-3): AnnexB 488 -> 458 and CatchVar 4 -> 0,
+    // from oxc_semantic #29635 (a catch parameter stays in the catch scope) and #28739 (a catch
+    // parameter and a `var` of the same name stay 2 symbols).
     let reviewed = std::collections::BTreeMap::from([
         (crate::scope::tests::Why::SplitBody, 54),
-        (crate::scope::tests::Why::AnnexB, 488),
-        (crate::scope::tests::Why::CatchVar, 4),
+        (crate::scope::tests::Why::AnnexB, 458),
     ]);
     assert_eq!(
         by_why, reviewed,

@@ -12,23 +12,23 @@
 //! `WORKER_STACK_BYTES`: RED is never budget. The ceiling asserts stay on `WORKER_STACK_BYTES`,
 //! the real reservation.
 //!
-//! Every row: `probe::measure_forms` (T-A, n = 500 -> 1500) on the layer-1 build (oxc 0.158 with
-//! patch 0002) of the 4 CI targets (macOS and Linux arm64, Linux and Windows x86-64), 2026-11-24,
-//! the worst of the 8 runs (4 targets x 2 profiles) and its form. CI runs the depth tests (every
-//! form at the caps) on the 4 targets in debug and in release.
+//! Every row: `probe::measure_forms` (T-A, n = 500 -> 1500) on the layer-1 build (oxc 0.160.0 with
+//! patch 0002) of the 4 CI targets (macOS and Linux arm64, Linux and Windows x86-64), CI run
+//! 45816832883 (the scout, 2026-11-26), the worst of the 8 runs (4 targets x 2 profiles) and its
+//! form. CI runs the depth tests (every form at the caps) on the 4 targets in debug and in release.
 //!
 //! | Bytes per unit | debug | release | worst form |
 //! |---|---|---|---|
-//! | oxc_parser, per pre-scan unit | 6,480 | 1,600 | debug: `spread-args` (macOS arm64, Linux arm64); release: `bracket-function` and `function-body-list-first` (Windows x86-64); T-A of CI runs 45405314681 and 45432455679 (the worker parse call) |
-//! | oxc regex parser, per group | 16,864 | 784 | `regex-named-group` (debug: macOS arm64, Linux arm64; release: Windows x86-64); weighted 4 units, `prescan::REGEX_WEIGHT` |
-//! | layer-2 depth pass, per AST level | 992 | 112 | debug: `bracket-array`; release: `class-heritage` (Windows x86-64); these 2 values are of the walk with the backstop at the cap `u32::MAX` (CI runs 45405314681 and 45432455679, before a05476aa). T-A now measures the walk with no backstop at `AST_CAP` (macOS arm64: 800 / 80 B), so the row is high, which is safe. The chains of review R2 A2-1 cost less per level (`depth_tests::chain_walk_cost`, macOS arm64: 224-368 B debug, 31-80 B release) |
-//! | oxc_semantic, per AST level | 1,600 | 368 | debug: `bracket-array`; release: `class-heritage` (Windows x86-64) |
+//! | oxc_parser, per pre-scan unit | 9,552 | 2,752 | debug: `spread-args` (macOS arm64, Linux arm64); release: `async-call-args` (Windows x86-64); T-A of CI run 45816832883 (the worker parse call) |
+//! | oxc regex parser, per group | 20,320 | 1,472 | `regex-group` (debug: macOS arm64; release: Windows x86-64); weighted 4 units, `prescan::REGEX_WEIGHT` |
+//! | layer-2 depth pass, per AST level | 992 | 112 | debug: `bracket-array`; release: `class-heritage` (Windows x86-64); these 2 values are of the walk with the backstop at the cap `u32::MAX` (oxc 0.158.0, CI runs 45405314681 and 45432455679, before a05476aa). T-A now measures the walk with no backstop at `AST_CAP` (oxc 0.160.0, Windows x86-64: 992 / 96 B), so the row is high or equal, which is safe. The chains of review R2 A2-1 cost less per level (`depth_tests::chain_walk_cost`, macOS arm64: 224-368 B debug, 31-80 B release) |
+//! | oxc_semantic, per AST level | 1,616 | 368 | debug: `bracket-array`; release: `class-heritage` (Windows x86-64) |
 //! | scope pass (`scope::analyze`), per AST level | 3,584 | 528 | `class-heritage` (debug: macOS arm64, Linux arm64; release: Windows x86-64) |
 //!
 //! The units from the rows (the rule of plan v17 section 5.2 step 3, and H01 B2):
 //!
-//! - `PARSE_PER_UNIT`: debug = the worst + 1,024 B (6,480 + 1,024 = 7,504). Release stays 2,560 B:
-//!   the release worst (1,600 B) fits the T-A release budget (2,615 B), so it does not move.
+//! - `PARSE_PER_UNIT`: debug = the worst + 1,024 B (9,552 + 1,024 = 10,576). Release = the worst
+//!   (2,752 B), above the T-A release budget of the old unit 2,560 B (2,615 B; now 2,807 B).
 //! - `REGEX_PER_GROUP` and `PASS_PER_LEVEL` (the factors of the budget checks of layer 1): the
 //!   worst of the rows, rounded up to 8 B. `PASS_PER_LEVEL` is the worst of the 3 pass rows and
 //!   of the 4 walks of the eval path (`probe::measure_forms` prints them as T-PASS). The pass bound
@@ -56,19 +56,19 @@ pub(crate) const SAFETY_DEN: usize = 2;
 pub(crate) const RED: usize = 1 << 20;
 
 /// oxc_regular_expression stack per group or class level (the table above: the worst regex row
-/// of the 4 targets, 16,864 B debug, 784 B release): the per-literal budget check of layer 1
+/// of the 4 targets, 20,320 B debug, 1,472 B release): the per-literal budget check of layer 1
 /// (`regex_check`). The regex parse has no check of its own.
 #[cfg(debug_assertions)]
-pub(crate) const REGEX_PER_GROUP: usize = 16_864;
+pub(crate) const REGEX_PER_GROUP: usize = 20_320;
 #[cfg(not(debug_assertions))]
-pub(crate) const REGEX_PER_GROUP: usize = 784;
+pub(crate) const REGEX_PER_GROUP: usize = 1_472;
 
-/// oxc_parser stack per pre-scan unit: debug = the worst of the 4 targets (6,480 B) + 1,024 B;
-/// release = 2,560 B (the worst, 1,600 B, fits the T-A release budget).
+/// oxc_parser stack per pre-scan unit: debug = the worst of the 4 targets (9,552 B) + 1,024 B;
+/// release = the worst of the 4 targets (2,752 B).
 #[cfg(debug_assertions)]
-const PARSE_PER_UNIT: usize = 7_504;
+const PARSE_PER_UNIT: usize = 10_576;
 #[cfg(not(debug_assertions))]
-const PARSE_PER_UNIT: usize = 2_560;
+const PARSE_PER_UNIT: usize = 2_752;
 
 /// The largest per-AST-level cost of the walks that recurse over the AST after layer 2: the
 /// depth pass, oxc_semantic, the scope pass and the 4 walks of the eval path (the worst: the
