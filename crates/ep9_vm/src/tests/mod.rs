@@ -379,3 +379,6 @@ mod list_fit;
 
 // ERR-STACK-LINES (`LoadedUnit::line_column` keeps the unit's line table): at the file end.
 mod err_stack_lines;
+
+// JSON-STRINGIFY-FAST (`abi/json.rs` `Cx::json_members`): at the file end.
+mod json_members;

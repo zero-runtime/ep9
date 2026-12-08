@@ -832,3 +832,4 @@ path: ep9_vm::DenseShift = abi::DenseShift
 path: ep9_vm::abi::DenseShift
 abi: impl<'s> Cx<'s> :: pub fn promise_species_is_intrinsic(&self, impl Into<Local<'s, JsObject>>, BuiltinId) -> bool
 abi: impl<'s> Cx<'s> :: pub fn perform_promise_then_derived(&mut self, Local<'s, JsObject>, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Local<'s, JsObject>
+abi: impl<'s> Cx<'s> :: pub fn json_members(&mut self, impl Into<Local<'s, JsObject>>, impl FnMut(&mut Self, Local<'s, JsKey>, Local<'s>) -> JsResult<()>) -> JsResult<bool>
