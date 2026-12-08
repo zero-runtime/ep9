@@ -13,6 +13,7 @@
 //!            -> None: compile; a failure throws and is never kept              a miss
 //!   load_entry: a new LoadedUnit (new FunctionInfos, feedback, template sites, referrer)
 //!   keep(key, index of that LoadedUnit)                                        a miss only
+//!     key over MAX_ENTRY_BYTES -> not kept, never copied; else copied here, after the load
 //! ```
 //!
 //! The key is every input of the compile, and the caller's realm and script (MC-w26-7):
@@ -107,11 +108,13 @@ impl EvalSite {
     }
 }
 
-/// A compile result of `Cx::compile_cached`: the unit, and after a miss the key to keep with
-/// the unit's index once it is loaded (`Cx::load_kept`).
-pub(crate) struct Compiled {
+/// A compile result of `Cx::compile_cached`: the unit, and after a miss the key (borrowed from
+/// the caller's frame) to keep with the unit's index once it is loaded (`Cx::load_kept`). The
+/// key is copied only then, by [`keep`], after its size check: so not across the
+/// `newTarget.prototype` lookup of `Function()` (a proxy trap may run `Function()` again).
+pub(crate) struct Compiled<'a> {
     pub unit: VerifiedUnit,
-    pub keep: Option<Kept>,
+    pub keep: Option<Key<'a>>,
 }
 
 /// The (unit index, function id) of the running closure `function` of a direct eval, or
@@ -179,8 +182,29 @@ impl<'a> Key<'a> {
         k
     }
 
-    /// The owned form of the key, to keep after the load.
-    pub(crate) fn to_kept(&self) -> Kept {
+    /// The bytes that this key counts against [`MAX_BYTES`] when it is kept: its texts and
+    /// strings and the entry (D: no allocator overhead). Read before any copy.
+    fn bytes(&self) -> usize {
+        let form = match self.form {
+            Form::Direct { ctx, .. } => {
+                let names = |v: &Vec<String>| {
+                    v.iter().map(String::len).sum::<usize>() + v.len() * size_of::<String>()
+                };
+                names(&ctx.private_names)
+                    + names(&ctx.private_methods)
+                    + names(&ctx.private_accessors)
+                    + names(&ctx.private_static)
+            }
+            Form::Indirect => 0,
+            Form::Function { params, .. } => params.len(),
+        };
+        size_of::<Entry>() + self.text.len() + form
+    }
+
+    /// The owned form of the key, to keep after the load ([`EvalCache::keep`] only).
+    fn to_kept(&self) -> Kept {
+        #[cfg(test)]
+        COPIES.set(COPIES.get() + 1);
         Kept {
             form: match self.form {
                 Form::Direct {
@@ -224,7 +248,7 @@ enum OwnedForm {
 
 /// A key with owned parts: what an entry holds.
 #[derive(Debug)]
-pub(crate) struct Kept {
+struct Kept {
     form: OwnedForm,
     text: Box<str>,
     realm: u64,
@@ -234,7 +258,8 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
-    /// The borrowed form of this key.
+    /// The borrowed form of this key (tests).
+    #[cfg(test)]
     fn as_key(&self) -> Key<'_> {
         Key {
             form: match &self.form {
@@ -295,23 +320,10 @@ impl Kept {
             && *self.text == *k.text
     }
 
-    /// The bytes that this key counts against [`MAX_BYTES`]: its texts and strings and the
-    /// entry (D: no allocator overhead).
+    /// [`Key::bytes`] of this key (tests).
+    #[cfg(test)]
     fn bytes(&self) -> usize {
-        let form = match &self.form {
-            OwnedForm::Direct { ctx, .. } => {
-                let names = |v: &Vec<String>| {
-                    v.iter().map(String::len).sum::<usize>() + v.len() * size_of::<String>()
-                };
-                names(&ctx.private_names)
-                    + names(&ctx.private_methods)
-                    + names(&ctx.private_accessors)
-                    + names(&ctx.private_static)
-            }
-            OwnedForm::Indirect => 0,
-            OwnedForm::Function { params, .. } => params.len(),
-        };
-        size_of::<Entry>() + self.text.len() + form
+        self.as_key().bytes()
     }
 }
 
@@ -402,7 +414,7 @@ struct Entry {
     key: Kept,
     /// The index in `Runtime::units` of the unit that the compile of `key` gave.
     unit: u32,
-    /// [`Kept::bytes`] of `key`.
+    /// [`Key::bytes`] of `key`.
     bytes: usize,
     /// The tick of the last use (the eviction takes the smallest).
     used: u64,
@@ -447,21 +459,21 @@ impl EvalCache {
         Some(e.unit)
     }
 
-    /// Keeps `key` -> `unit` (an entry of the same key goes), then drops the entries used
-    /// longest ago while the cache is over a bound. A key over [`MAX_ENTRY_BYTES`] is not kept.
-    fn keep(&mut self, key: Kept, unit: u32) {
+    /// Keeps a copy of `key` -> `unit` (an entry of the same key goes), then drops the entries
+    /// used longest ago while the cache is over a bound. A key over [`MAX_ENTRY_BYTES`] is not
+    /// kept: it returns before any copy.
+    fn keep(&mut self, key: &Key<'_>, unit: u32) {
         let bytes = key.bytes();
         if bytes > self.max_entry_bytes || bytes > self.max_bytes || self.max_entries == 0 {
             return;
         }
-        let k = key.as_key();
-        if let Some(i) = self.entries.iter().position(|e| e.key.is(&k)) {
+        if let Some(i) = self.entries.iter().position(|e| e.key.is(key)) {
             let old = self.entries.swap_remove(i);
             self.bytes -= old.bytes;
         }
         self.tick += 1;
         self.entries.push(Entry {
-            key,
+            key: key.to_kept(),
             unit,
             bytes,
             used: self.tick,
@@ -539,8 +551,9 @@ pub(crate) fn get(rt: &Runtime, key: &Key<'_>) -> Option<VerifiedUnit> {
     Some(u.unit.clone())
 }
 
-/// Keeps `key` -> the unit at `unit` in `Runtime::units` (after its load). Not a GC point.
-pub(crate) fn keep(rt: &Runtime, key: Kept, unit: u32) {
+/// Keeps `key` -> the unit at `unit` in `Runtime::units` (after its load): the cache copies
+/// the key here, after its size check ([`EvalCache::keep`]). Not a GC point.
+pub(crate) fn keep(rt: &Runtime, key: &Key<'_>, unit: u32) {
     get_or_make(rt).borrow_mut().keep(key, unit);
 }
 
@@ -564,6 +577,29 @@ pub(crate) fn stats(rt: &Runtime) -> (usize, usize) {
         let c = c.borrow();
         (c.entries.len(), c.bytes)
     })
+}
+
+/// The texts of `rt`'s cache, the one used longest ago first (tests).
+#[cfg(test)]
+pub(crate) fn texts(rt: &Runtime) -> Vec<String> {
+    existing(rt).map_or_else(Vec::new, |c| {
+        let c = c.borrow();
+        let mut e: Vec<&Entry> = c.entries.iter().collect();
+        e.sort_by_key(|e| e.used);
+        e.iter().map(|e| e.key.text.to_string()).collect()
+    })
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The copies of keys ([`Key::to_kept`]) made on this thread (tests).
+    static COPIES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// The copies of keys ([`Key::to_kept`]) made on this thread so far (tests).
+#[cfg(test)]
+pub(crate) fn copies() -> usize {
+    COPIES.get()
 }
 
 #[cfg(test)]
@@ -591,7 +627,7 @@ mod tests {
             position,
         };
         let base = Key::new(direct(&ctx, (3, 1), 40), "x + 1", 0x10, 3, 0x1000);
-        c.keep(base.to_kept(), 9);
+        c.keep(&base, 9);
         assert_eq!(c.find(&base), Some(9));
         let others = [
             Key::new(direct(&ctx, (3, 1), 40), "x + 2", 0x10, 3, 0x1000),
@@ -618,7 +654,7 @@ mod tests {
         }
         let f = |kind, params| Form::Function { kind, params };
         let g = Key::new(f(FunctionCtorKind::Normal, "a,b"), "return a", 1, 2, 3);
-        c.keep(g.to_kept(), 11);
+        c.keep(&g, 11);
         assert_eq!(c.find(&g), Some(11));
         for k in [
             Key::new(f(FunctionCtorKind::Generator, "a,b"), "return a", 1, 2, 3),
@@ -640,7 +676,7 @@ mod tests {
         let (ka, kb) = (key(&a, 1), key(&b, 1));
         assert_eq!(ka.finger, kb.finger);
         let mut c = EvalCache::default();
-        c.keep(ka.to_kept(), 1);
+        c.keep(&ka, 1);
         assert_eq!(c.find(&kb), None);
         assert_eq!(c.find(&ka), Some(1));
     }
@@ -686,25 +722,75 @@ mod tests {
                 );
                 assert_ne!(a.finger, testing::sip13_latin1(other, input.bytes()));
                 let mut c = EvalCache::default();
-                c.keep(a.to_kept(), 3);
+                c.keep(&a, 3);
                 assert_eq!(c.find(&b), None, "another realm: a miss");
                 assert_eq!(c.find(&a), Some(3));
             }
         }
     }
 
+    /// Codex r1 item 2: a key is measured before any copy ([`Key::bytes`] for each form, the
+    /// same as the copy's), and `keep` of a key over the entry bound makes no copy and keeps
+    /// nothing; at the bound it makes one copy.
+    #[test]
+    fn a_key_is_measured_before_any_copy() {
+        let ctx = EvalContext {
+            direct: true,
+            private_names: vec!["#a".into(), "#bc".into()],
+            private_methods: vec!["#m".into()],
+            ..EvalContext::default()
+        };
+        let (entry, string) = (size_of::<Entry>(), size_of::<String>());
+        let forms = [
+            (
+                Form::Direct {
+                    ctx: &ctx,
+                    function: (3, 1),
+                    position: 40,
+                },
+                (2 + 3 + 2 * string) + (2 + string),
+            ),
+            (Form::Indirect, 0),
+            (
+                Form::Function {
+                    kind: FunctionCtorKind::Normal,
+                    params: "a,b",
+                },
+                3,
+            ),
+        ];
+        for (form, form_bytes) in forms {
+            let k = Key::new(form, "x + 1", 1, 2, 3);
+            let want = entry + 5 + form_bytes;
+            assert_eq!(k.bytes(), want, "{k:?}");
+            let made = copies();
+            assert_eq!(k.to_kept().bytes(), want, "{k:?}");
+            assert_eq!(copies(), made + 1);
+            // Over the entry bound: no copy, no entry.
+            let mut c = EvalCache::with_bounds(64, usize::MAX, want - 1);
+            let made = copies();
+            c.keep(&k, 0);
+            assert_eq!((copies(), c.entries.len(), c.bytes), (made, 0, 0), "{k:?}");
+            // At the bound: one copy, one entry.
+            let mut c = EvalCache::with_bounds(64, usize::MAX, want);
+            c.keep(&k, 0);
+            assert_eq!((copies(), c.entries.len(), c.bytes), (made + 1, 1, want));
+            assert_eq!(c.find(&k), Some(0));
+        }
+    }
+
     #[test]
     fn the_bounds_hold_and_the_oldest_use_goes_first() {
         let texts: Vec<String> = (0..6).map(|i| format!("text {i}")).collect();
-        let per = key(&texts[0], 1).to_kept().bytes();
+        let per = key(&texts[0], 1).bytes();
         // 4 entries at most.
         let mut c = EvalCache::with_bounds(4, usize::MAX, usize::MAX);
         for (i, t) in texts.iter().enumerate().take(4) {
-            c.keep(key(t, 1).to_kept(), i as u32);
+            c.keep(&key(t, 1), i as u32);
         }
         // Use 0 again: 1 is now the oldest.
         assert_eq!(c.find(&key(&texts[0], 1)), Some(0));
-        c.keep(key(&texts[4], 1).to_kept(), 4);
+        c.keep(&key(&texts[4], 1), 4);
         assert_eq!(c.entries.len(), 4);
         assert_eq!(c.find(&key(&texts[1], 1)), None);
         for i in [0, 2, 3, 4] {
@@ -713,18 +799,18 @@ mod tests {
         // A byte bound of 2 entries.
         let mut c = EvalCache::with_bounds(64, 2 * per, usize::MAX);
         for (i, t) in texts.iter().enumerate().take(3) {
-            c.keep(key(t, 1).to_kept(), i as u32);
+            c.keep(&key(t, 1), i as u32);
         }
         assert_eq!((c.entries.len(), c.bytes), (2, 2 * per));
         assert_eq!(c.find(&key(&texts[0], 1)), None);
         // An entry over the entry bound is not kept.
         let mut c = EvalCache::with_bounds(64, usize::MAX, per - 1);
-        c.keep(key(&texts[0], 1).to_kept(), 0);
+        c.keep(&key(&texts[0], 1), 0);
         assert_eq!((c.entries.len(), c.bytes), (0, 0));
         // The same key again replaces its entry.
         let mut c = EvalCache::default();
-        c.keep(key(&texts[0], 1).to_kept(), 0);
-        c.keep(key(&texts[0], 1).to_kept(), 5);
+        c.keep(&key(&texts[0], 1), 0);
+        c.keep(&key(&texts[0], 1), 5);
         assert_eq!((c.entries.len(), c.bytes), (1, per));
         assert_eq!(c.find(&key(&texts[0], 1)), Some(5));
     }
@@ -732,10 +818,10 @@ mod tests {
     #[test]
     fn the_sweep_drops_the_entries_of_dead_realms() {
         let mut c = EvalCache::default();
-        c.keep(key("a", 0x100).to_kept(), 0);
-        c.keep(key("b", 0x200).to_kept(), 1);
-        c.keep(key("c", 0x100).to_kept(), 2);
-        let per = key("a", 1).to_kept().bytes();
+        c.keep(&key("a", 0x100), 0);
+        c.keep(&key("b", 0x200), 1);
+        c.keep(&key("c", 0x100), 2);
+        let per = key("a", 1).bytes();
         c.sweep(|r| r != 0x100);
         assert_eq!((c.entries.len(), c.bytes), (1, per));
         assert_eq!(c.find(&key("b", 0x200)), Some(1));

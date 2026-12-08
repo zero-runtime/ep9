@@ -259,12 +259,12 @@ impl<'s> Cx<'s> {
     /// The unit of eval code `text` compiled with `ctx`, through the eval cache
     /// ([`Cx::compile_cached`]): `site` is the call site of a direct eval, `None` for an
     /// indirect eval. GC point.
-    pub(crate) fn compile_eval_cached(
+    pub(crate) fn compile_eval_cached<'a>(
         &mut self,
-        text: &str,
-        ctx: &EvalContext,
+        text: &'a str,
+        ctx: &'a EvalContext,
         site: Option<&EvalSite>,
-    ) -> JsResult<Compiled> {
+    ) -> JsResult<Compiled<'a>> {
         let form = match site {
             Some(s) => Form::Direct {
                 ctx,
@@ -280,13 +280,13 @@ impl<'s> Cx<'s> {
     /// The unit of a `Function()` body of `kind` (CreateDynamicFunction), through the eval
     /// cache ([`Cx::compile_cached`]): `strings` are the parameter shim texts, `params` them
     /// joined by `,`. GC point.
-    pub(crate) fn compile_function_cached(
+    pub(crate) fn compile_function_cached<'a>(
         &mut self,
         kind: FunctionCtorKind,
         strings: &[String],
-        params: &str,
-        body: &str,
-    ) -> JsResult<Compiled> {
+        params: &'a str,
+        body: &'a str,
+    ) -> JsResult<Compiled<'a>> {
         let form = Form::Function { kind, params };
         self.compile_cached((strings, body, false), form, body, |h| {
             (h.compile_function)(kind, params, body)
@@ -302,19 +302,20 @@ impl<'s> Cx<'s> {
     /// human fast paths off                    compile, keep nothing (the steps of the base)
     /// a hit                                   a copy of the kept unit; no hook call
     /// a miss                                  compile (a failure throws, never kept); the
-    ///                                         result carries the key for [`Cx::load_kept`]
+    ///                                         result carries the borrowed key: no copy yet
     /// ```
     ///
     /// The key: `form` and `text`, the current realm (read after the host hook), the script
     /// (the calling function's unit for a direct eval, else the nearest bytecode frame's
-    /// unit) and the address of the hook. GC point (the host hook).
-    fn compile_cached(
+    /// unit) and the address of the hook. The key borrows `form` and `text`; the cache copies
+    /// it only to keep it, in [`Cx::load_kept`]. GC point (the host hook).
+    fn compile_cached<'a>(
         &mut self,
         strings: (&[String], &str, bool),
-        form: Form<'_>,
-        text: &str,
+        form: Form<'a>,
+        text: &'a str,
         compile: impl FnOnce(&CompilerHooks) -> CompileResult,
-    ) -> JsResult<Compiled> {
+    ) -> JsResult<Compiled<'a>> {
         let rt = self.rt();
         let mut keep = None;
         let unit = self.compile_with(Some(strings), |hooks| {
@@ -334,17 +335,19 @@ impl<'s> Cx<'s> {
                 return Ok(unit);
             }
             let unit = compile(hooks)?;
-            keep = Some(key.to_kept());
+            keep = Some(key);
             Ok(unit)
         })?;
         Ok(Compiled { unit, keep })
     }
 
-    /// [`Cx::load_entry`] of a [`Compiled`]; after a miss, the eval cache keeps the key with
-    /// the new unit's index. GC point (the load).
+    /// [`Cx::load_entry`] of a [`Compiled`]; after a miss, the eval cache keeps a copy of the
+    /// key with the new unit's index (no copy of a key over its entry bound). For `Function()`
+    /// this runs after the `newTarget.prototype` lookup, so no copy is held across it. GC point
+    /// (the load).
     pub(crate) fn load_kept(
         &mut self,
-        compiled: Compiled,
+        compiled: Compiled<'_>,
         file: &str,
         context: u64,
         receiver: EvalReceiver,
@@ -354,7 +357,7 @@ impl<'s> Cx<'s> {
         if let Some(key) = compiled.keep
             && let Some(u) = object::function_info(f.bits()).loaded_unit()
         {
-            eval_cache::keep(self.rt(), key, u.index);
+            eval_cache::keep(self.rt(), &key, u.index);
         }
         f
     }

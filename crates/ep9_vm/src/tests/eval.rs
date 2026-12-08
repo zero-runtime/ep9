@@ -924,3 +924,100 @@ fn the_eval_cache_serves_indirect_and_direct_eval() {
         }
     }
 }
+
+/// The function hook of [`TAILS`]: `Function("a", "return a" + any tail)` is the identity
+/// function; the rest as [`hook_function`].
+fn tail_function(kind: FunctionCtorKind, params: &str, body: &str) -> CompileResult {
+    if kind == FunctionCtorKind::Normal && params == "a" && body.starts_with("return a") {
+        return Ok(unit_identity_function());
+    }
+    hook_function(kind, params, body)
+}
+
+/// [`HOOKS`] whose function hook takes any tail after `return a`.
+static TAILS: CompilerHooks = CompilerHooks {
+    compile_eval: hook_eval,
+    compile_function: tail_function,
+    compile_script: hook_script,
+};
+
+thread_local! {
+    /// The key copies made so far ([`crate::eval_cache::copies`]) when [`proto_trap`] ran.
+    static TRAP_COPIES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The `get` trap of a newTarget proxy (`protoTrap`): notes the key copies made so far, runs
+/// `Function("a", "return a // inner")`, then gives `target.prototype` (the one key that
+/// CreateDynamicFunction reads from newTarget).
+fn proto_trap<'s>(
+    cx: &mut crate::Cx<'s>,
+    _this: crate::Local<'s>,
+    args: crate::Args<'s>,
+    _nt: crate::Local<'s>,
+) -> crate::JsResult<crate::Local<'s>> {
+    TRAP_COPIES.with(|c| c.set(Some(crate::eval_cache::copies())));
+    let g = cx.global();
+    let function = cx.get(g, "Function")?;
+    let (a, body) = (cx.new_string("a")?, cx.new_string("return a // inner")?);
+    cx.call(function, g, &[a.into(), body.into()])?;
+    let target = args.get(0).as_object().expect("the proxy target");
+    cx.get(target, "prototype")
+}
+
+/// Codex r1 item 2: the eval cache copies a key only to keep it, after the load. `Function()`
+/// with a Proxy newTarget whose `get` trap runs `Function()` again: no copy of the outer key
+/// is pending while the trap runs; both bodies are kept after the return, the outer one
+/// newest. A body over `MAX_ENTRY_BYTES` loads and runs, and its key is never copied or kept.
+#[test]
+fn the_eval_cache_copies_a_key_only_to_keep_it() {
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let label = format!("{} stress={stress}", d.name());
+            let (r, trap) = on_big_stack(move || {
+                let mut iso = super::isolate(IsolateConfig {
+                    compiler: Some(&TAILS),
+                    ..config(d, stress)
+                });
+                iso.register_host_function("protoTrap", 3, proto_trap);
+                TRAP_COPIES.with(|c| c.set(None));
+                let r = iso.with_cx(|cx| {
+                    let g = cx.global();
+                    let function = cx.get(g, "Function")?;
+                    let handler = cx.new_object();
+                    let trap = cx.get(g, "protoTrap")?;
+                    cx.set(handler, "get", trap, true)?;
+                    let nt = cx.proxy_create(function, handler)?;
+                    let (a, outer) = (cx.new_string("a")?, cx.new_string("return a // outer")?);
+                    let f = cx.construct(function, &[a.into(), outer.into()], nt)?;
+                    let seven = cx.call(f, g, &[crate::Local::int32(7)])?;
+                    let kept = crate::eval_cache::texts(cx.inner().rt());
+                    let copies = crate::eval_cache::copies();
+                    let mut out = vec![
+                        cx.display(seven),
+                        format!("copies {copies}"),
+                        format!("kept {kept:?}"),
+                    ];
+                    // A body over the entry bound: it loads and runs; no copy, not kept.
+                    let tail = " ".repeat(crate::eval_cache::MAX_ENTRY_BYTES);
+                    let big = cx.new_string(&format!("return a //{tail}"))?;
+                    let f = cx.call(function, g, &[a.into(), big.into()])?;
+                    let eight = cx.call(f, g, &[crate::Local::int32(8)])?;
+                    let (entries, _) = crate::eval_cache::stats(cx.inner().rt());
+                    let copies = crate::eval_cache::copies();
+                    out.push(cx.display(eight));
+                    out.push(format!("copies {copies}"));
+                    out.push(format!("entries {entries}"));
+                    Ok(out)
+                });
+                iso.collect_garbage();
+                iso.verify_heap().unwrap();
+                (r.map_err(|e| e.message), TRAP_COPIES.with(|c| c.get()))
+            });
+            // The trap ran with no copy made; 2 copies after the return (the 2 kept keys),
+            // still 2 after the big body.
+            let kept = format!("kept {:?}", ["return a // inner", "return a // outer"]);
+            let want = ["7", "copies 2", &kept, "8", "copies 2", "entries 2"].map(String::from);
+            assert_eq!((trap, r), (Some(0), Ok(want.to_vec())), "{label}");
+        }
+    }
+}
