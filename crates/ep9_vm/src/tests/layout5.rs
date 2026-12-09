@@ -34,11 +34,11 @@ fn dummy_kind(name: &'static str) -> CellKind {
 /// 5 stay.
 #[test]
 fn month_5_versions() {
-    // OBJECT_LAYOUT 6 and IC_LAYOUT 4 (M6-P0) keep every month-5 kind, id and field checked
-    // here; `tests::layout6` pins the version numbers.
+    // OBJECT_LAYOUT 6, IC_LAYOUT 4 (M6-P0) and VM_LAYOUT 2 (T1 S4a) keep every month-5 kind, id
+    // and field checked here; `tests::layout6` pins the version numbers.
     assert!(black_box(versions::OBJECT_LAYOUT_VERSION) >= 5);
     assert!(black_box(versions::IC_LAYOUT_VERSION) >= 3);
-    assert_eq!(versions::VM_LAYOUT_VERSION, 1);
+    assert_eq!(versions::VM_LAYOUT_VERSION, 2);
     assert_eq!(
         (
             versions::FRAME_VERSION,
@@ -390,7 +390,8 @@ fn vm_layout_1_offsets_are_pinned() {
         layout::CONTEXT_SLOTS,
     ];
     assert_eq!(context, [8, 16, 24, 32], "{MOVED}");
-    assert_eq!(versions::VM_LAYOUT_VERSION, 1, "{MOVED}");
+    // VM_LAYOUT 2 (T1 S4a) appended its offsets after these (`tests::tier`); none of these moved.
+    assert_eq!(versions::VM_LAYOUT_VERSION, 2, "{MOVED}");
 }
 
 /// Arrays (ARRAY +32 allocation site, OBJECT_LAYOUT 5) and REALM (+48, +56) on live cells; the

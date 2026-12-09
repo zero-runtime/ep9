@@ -503,3 +503,37 @@ pub const ELEMENTS_KIND_TYPED_FIXED: u8 = ek::TYPED_FIXED;
 /// OBJECT_LAYOUT (9). Elements kind value 8 (`elements::kind::TYPED_VARIABLE`): a view whose
 /// bound comes from its buffer.
 pub const ELEMENTS_KIND_TYPED_VARIABLE: u8 = ek::TYPED_VARIABLE;
+
+// ---- T1 stage S4a: VM_LAYOUT 2 (the S4 design §11 rows 1 and 3) ----
+// Appended at the end, so no line above moves. The `Cx` words of T1 code (`tier::CxWords`, the
+// last `Cx` field), two more FunctionInfo fields, and the heap hot block offsets that T1 code
+// adds to [`CX_HEAP`]'s word. No offset of VM_LAYOUT 1 moves; `tests::tier` pins the values.
+/// VM_LAYOUT (2). `Cx` word: the accumulator (Value bits) of the next T0 state, next to
+/// [`CX_OUT_FP`] and [`CX_OUT_PC`] (stage S4b writes it).
+pub const CX_OUT_ACC: usize = offset_of!(Cx, tier.out_acc);
+/// VM_LAYOUT (2). `Cx` word: the address of the isolate heap's hot block (`ep9_heap::Heap` at
+/// offset 0). [`HEAP_BARRIER_THRESHOLD`], [`HEAP_TLAB_CURSOR`] and [`HEAP_TLAB_LIMIT`] are
+/// offsets from it.
+pub const CX_HEAP: usize = offset_of!(Cx, tier.heap);
+/// VM_LAYOUT (2). `Cx` words: 4 u64 counters that T1 code adds to (S4 design §10).
+pub const CX_TIER_OPS: usize = offset_of!(Cx, tier.tier_ops);
+/// VM_LAYOUT (2). `Cx` words: the inline copy of the [`RuntimeTable`], entry `i` at
+/// `CX_RT_INLINE + 8i` (1 load from the isolate register, K4). [`RT_INLINE_CAP`] words; the last
+/// `Cx` field.
+pub const CX_RT_INLINE: usize = offset_of!(Cx, tier.rt_inline);
+/// VM_LAYOUT (2). Words of the inline table at [`CX_RT_INLINE`] (at least the table length).
+pub const RT_INLINE_CAP: usize = crate::tier::RT_INLINE_CAP;
+/// VM_LAYOUT (2). `FunctionInfo::vector` (u64): the vector word, the FEEDBACK cell bits or
+/// UNDEFINED (car 3 NL-1). T1 loads its data register from it.
+pub const FI_VECTOR: usize = offset_of!(FunctionInfo, vector);
+/// VM_LAYOUT (2). `FunctionInfo::consts` (`*const Slot`): the function's constant pool.
+pub const FI_CONSTS: usize = offset_of!(FunctionInfo, consts);
+/// VM_LAYOUT (2) export of a heap value (`ep9_heap::Heap::BARRIER_THRESHOLD_OFFSET`, owned by
+/// BARRIER_VERSION): the barrier threshold byte, from the [`CX_HEAP`] word.
+pub const HEAP_BARRIER_THRESHOLD: usize = ep9_heap::Heap::BARRIER_THRESHOLD_OFFSET;
+/// VM_LAYOUT (2) export of a heap value (`ep9_heap::Heap::TLAB_CURSOR_OFFSET`, owned by
+/// BARRIER_VERSION): the TLAB cursor (a usize), from the [`CX_HEAP`] word.
+pub const HEAP_TLAB_CURSOR: usize = ep9_heap::Heap::TLAB_CURSOR_OFFSET;
+/// VM_LAYOUT (2) export of a heap value (`ep9_heap::Heap::TLAB_LIMIT_OFFSET`, owned by
+/// BARRIER_VERSION): the TLAB limit (a usize), from the [`CX_HEAP`] word.
+pub const HEAP_TLAB_LIMIT: usize = ep9_heap::Heap::TLAB_LIMIT_OFFSET;

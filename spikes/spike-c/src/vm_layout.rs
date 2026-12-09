@@ -26,7 +26,7 @@
 //! | smi handler: kind in bits 0-3 (FIELD_IN_OBJECT, ARRAY_LENGTH), byte offset from bit 4 | `SMI_KIND_MASK`, `SMI_SHIFT`, `SMI_FIELD_IN_OBJECT`, `SMI_ARRAY_LENGTH` | IC_LAYOUT 4 |
 //! | an out-of-line field: the object's SLOTS cell at `OBJECT_SLOTS`, field `k` past the in-object capacity at `SLOTS_DATA + 8k` of it, and its smi handler kind `SMI_FIELD_OUT_OF_LINE` (the named load of SPIKEC-9; proved below on a live object). Spike C hand facts (`HAND_FACTS_M6`) from M6-P1 until M7-P0 (MC-P1-LAYOUTX) | `OBJECT_SLOTS`, `SLOTS_DATA`, `SMI_FIELD_OUT_OF_LINE` | OBJECT_LAYOUT 7 (the first two), IC_LAYOUT 4 (the handler kind) |
 //! | POLY_IC: case `i` at `POLY_CASES + POLY_CASE_SIZE * i`: key (weak), then handler at `+ POLY_HANDLER` (MC-w16-4); `POLY_COUNT` cases | `POLY_CASES`, `POLY_CASE_SIZE`, `POLY_HANDLER`, `POLY_COUNT` | IC_LAYOUT 4 |
-//! | `FunctionInfo.feedback`: a pointer to the unit slot that holds the FEEDBACK cell (null: none) | `FI_FEEDBACK` | VM_LAYOUT 1 (C-18) |
+//! | `FunctionInfo.feedback`: a pointer to the unit slot that holds the FEEDBACK cell (null: none) | `FI_FEEDBACK` | VM_LAYOUT 2 (C-18; 1 until T1 S4a, no offset moved) |
 //! | the shared exit's register dump below sp: word n = xn for x0-x30, 16-aligned (a hand fact until M6-P0; the emitter's `deopt_exit`) | `DUMP_BYTES` | DEOPT_META 1 (0 until A2 start) |
 //!
 //! Since M5-P0 the export is `ep9_vm::layout`, in every ep9_vm build (C-18). What is left here
@@ -439,7 +439,7 @@ pub const PINNED: [(&str, u32); 6] = [
     ("OBJECT_LAYOUT", 9),
     ("IC_LAYOUT", 4),
     ("FRAME", 2),
-    ("VM_LAYOUT", 1),
+    ("VM_LAYOUT", 2),
     ("Value encoding", 1),
     ("DEOPT_META", 1),
 ];
@@ -866,7 +866,7 @@ mod tests {
     fn layout_export_holds() {
         let note = check(&Config::default()).expect("layout");
         assert!(note.contains("FunctionInfo.feedback"), "{note}");
-        assert!(note.contains("VM_LAYOUT 1"), "{note}");
+        assert!(note.contains("VM_LAYOUT 2"), "{note}");
         assert!(note.contains("Value encoding 1"), "{note}");
     }
 

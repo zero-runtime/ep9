@@ -210,3 +210,8 @@ pub mod internals {
 // The eval cache (route EVAL-LAZY-CACHE): `eval_cache.rs`. Declared here, after the cited lines
 // above, so their line numbers stay.
 mod eval_cache;
+
+// The tier hooks (T1 stage S4a, H38 R14): `tier.rs`, in every build. Declared here, after the
+// cited lines above, so their line numbers stay.
+#[doc(hidden)]
+pub mod tier;

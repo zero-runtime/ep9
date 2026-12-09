@@ -64,6 +64,7 @@ pub(crate) fn call(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> u64 {
         // as `count_call` below: the callee and arguments are in the caller's registers
         // (the frame is recorded) and `acc` is a Rust local.
         feedback::ensure(cx.rt(), cx.feedback_threshold, super::info(fp));
+        crate::tier::sample(cx.rt(), super::info(fp), crate::tier::HotReason::CallPoll);
     }
     #[cfg(feature = "spike-native")]
     // SAFETY: `pc` is a call (or its prefix) of verified code in the live top frame `fp` (call.rs).
@@ -95,13 +96,12 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
     // to `call::INLINE_ARGS` of them need no heap allocation (`call::ArgBuf`).
     // SAFETY: the offsets come from register operands of verified code in the frame `fp`.
     let mut args: ArgBuf<u64> = s.args.iter().map(|&o| unsafe { *fp.offset(o) }).collect();
-    // The spread operand (`CallWithSpread`, `ConstructWithSpread`) is an Array that bytecode
-    // made: BytecodeGen ran the iterator protocol already (`arguments_into`), or built the
-    // list itself (a spread that is not last, a default derived constructor's rest array).
-    // Its elements are the arguments as they are; an `@@iterator` call here would be a
-    // second, observable iteration. Any other value goes through IterableToList, and `keep`
-    // (a stack slot the conservative scan sees) keeps that new array, and so its values in
-    // `args`, alive until the call returns.
+    // The spread operand (`CallWithSpread`, `ConstructWithSpread`) is an Array that bytecode made:
+    // BytecodeGen ran the iterator protocol already (`arguments_into`), or built the list itself (a
+    // spread that is not last, a default derived constructor's rest array). Its elements are the
+    // arguments as they are; an `@@iterator` call here would be a second, observable iteration. Any
+    // other value goes through IterableToList, and `keep` (a stack slot the conservative scan sees)
+    // keeps that new array, and so its values in `args`, alive until the call returns.
     let mut keep = KeepAlive(UNDEFINED);
     if s.spread {
         let last = args.pop().unwrap_or(UNDEFINED);

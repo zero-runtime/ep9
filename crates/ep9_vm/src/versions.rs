@@ -107,12 +107,12 @@ pub const BUILTIN_ABI_VERSION: u32 = 1;
 /// Deoptimization metadata (H29). 1 (M7-P1, A2 start): format 1, the `deopt.rs` byte form.
 pub const DEOPT_META_VERSION: u32 = 1;
 /// The VM layout (C-18, doc 13 C-18; MC-w15-5: one owner per fact): the layout facts native
-/// code bakes in that no other version owns. They are the interpreter `Cx` field offsets
-/// (`layout::CX_*`), the FunctionInfo offsets (`layout::FI_*`, `FI_FEEDBACK` included) and the
-/// RuntimeTable offsets (`layout::RT_*`). 1 (M5-P0): `Cx` has no `proto_epoch`, and
-/// `native_limit`, `runtime_table` and `unit_data` exist in every build (they were `spike-native`
-/// only), so the `Cx` layout no longer depends on the features. The table length is no VM_LAYOUT
-/// fact (C-18): a unit names it (`runtime_table_len`), and an append (entry 11 `load_global`,
-/// M6-P0) moves no version. Frame offsets belong to [`FRAME_VERSION`], cell and kind facts to
+/// code bakes in that no other version owns: the `Cx` field offsets (`layout::CX_*`), the
+/// FunctionInfo offsets (`layout::FI_*`) and the RuntimeTable offsets (`layout::RT_*`). 1 (M5-P0):
+/// `Cx` has no `proto_epoch`; `native_limit`, `runtime_table` and `unit_data` are in every build.
+/// 2 (T1 S4a): the end `Cx` words `CX_OUT_ACC`, `CX_HEAP`, `CX_TIER_OPS` and `CX_RT_INLINE`;
+/// `FI_VECTOR`, `FI_CONSTS` and the heap offsets `HEAP_*`; no offset of 1 moves. The table length
+/// is no VM_LAYOUT fact (C-18): a unit names it (`runtime_table_len`), and an append moves no
+/// version. Frame offsets belong to [`FRAME_VERSION`], cell and kind facts to
 /// [`OBJECT_LAYOUT_VERSION`], IC data to [`IC_LAYOUT_VERSION`] and Value bits to `ep9_value`.
-pub const VM_LAYOUT_VERSION: u32 = 1;
+pub const VM_LAYOUT_VERSION: u32 = 2;
