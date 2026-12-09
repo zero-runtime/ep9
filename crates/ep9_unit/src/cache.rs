@@ -6,8 +6,10 @@
 //!  file text t, kind k, flags f (what the caller asks the front end for)
 //!    Request::new(k, f, t) --cache.key--> Key = SHA-256 of the key text          (hash time)
 //!    cache.lookup(&key, t)
-//!      no file, or a file that cannot be read -----------------------------------> Miss
-//!      1 length >= 64, magic, version, header size, reserved = 0, unit_len = length - 64
+//!      no regular file (none, a directory, a FIFO, a device: a read could block or never end),
+//!      or a file that cannot be read ---------------------------------------------> Miss
+//!      1 a file longer than 64 + max_unit_len: a Length drop, never read in full;
+//!        length >= 64, magic, version, header size, reserved = 0, unit_len = length - 64
 //!      2 envelope key == the asked key                    (a renamed or copied file)
 //!      3 unit magic and ABI (peek_header); unit build id == the cache's build id
 //!      4 decode_unit: layout, content hash, structure                           (decode time)
@@ -526,7 +528,9 @@ impl Bound {
 /// and stores again; no reason is an error exit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DropReason {
-    /// Step 1: shorter than the envelope, or `unit_len` is not the rest of the file.
+    /// Step 1: longer than the envelope plus the cache's largest unit
+    /// ([`Config::max_unit_len`], never read in full), shorter than the envelope, or `unit_len`
+    /// is not the rest of the file.
     Length,
     /// Step 1: the magic.
     Magic,
