@@ -369,3 +369,65 @@ fn map_jit_nest(open: bool, toggle: impl FnOnce(bool)) {
         }
     });
 }
+
+/// A [`CodeChunk`] committed as code memory, in one value that owns both (the T1 S4 design,
+/// section 12: the T1 code space owns its chunk, so the per-isolate tier state holds no
+/// borrow). [`CodeChunk::commit`] gives a [`CodeMemory`] that borrows the chunk; this form
+/// takes the chunk by value. Drop decommits the pages first (the memory field is declared
+/// first), then the chunk gives them back to its range.
+///
+/// It gives out no `&mut` of the memory or of the chunk: a swap of 2 memories would part a
+/// memory from the chunk that owns its pages.
+pub struct OwnedCodeMemory<'r> {
+    /// Declared before `chunk`, so it drops (decommits) before the chunk gives the pages back.
+    mem: CodeMemory<'r>,
+    chunk: CodeChunk<'r>,
+}
+
+impl fmt::Debug for OwnedCodeMemory<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OwnedCodeMemory")
+            .field("mem", &self.mem)
+            .field("chunk_offset", &self.chunk.offset())
+            .finish()
+    }
+}
+
+impl<'r> OwnedCodeMemory<'r> {
+    /// Commits the whole chunk as code memory, with the mode rule and the errors of
+    /// [`CodeChunk::commit`] (on macOS arm64, `MapJit` on a plain code range commits as
+    /// `Protect`). On an error the chunk drops, so its pages go back to the range.
+    pub fn commit(chunk: CodeChunk<'r>, mode: WxMode) -> io::Result<OwnedCodeMemory<'r>> {
+        let range: &'r Reservation = chunk.code_range().reservation();
+        let mode = if cfg!(all(target_vendor = "apple", target_arch = "aarch64"))
+            && mode == WxMode::MapJit
+            && !range.is_map_jit()
+        {
+            WxMode::Protect
+        } else {
+            mode
+        };
+        // SAFETY: the chunk's pages belong to this chunk alone (`CodeRange::alloc` hands out
+        // disjoint runs, and nothing outside this crate can reach the reservation). The result
+        // holds the chunk by value while the memory lives and gives out no `&mut` of either,
+        // so no second code memory uses the pages; the memory drops before the chunk (field
+        // order), and the range outlives both (`'r`).
+        let mem = unsafe { CodeMemory::commit(range, chunk.offset(), chunk.len(), mode) }?;
+        Ok(OwnedCodeMemory { mem, chunk })
+    }
+
+    /// The code memory.
+    pub fn memory(&self) -> &CodeMemory<'r> {
+        &self.mem
+    }
+
+    /// The chunk whose pages the memory uses.
+    pub fn chunk(&self) -> &CodeChunk<'r> {
+        &self.chunk
+    }
+
+    /// [`CodeMemory::open_write`] of the memory.
+    pub fn open_write(&mut self, offset: usize, len: usize) -> io::Result<WriteWindow<'_, 'r>> {
+        self.mem.open_write(offset, len)
+    }
+}
