@@ -7,11 +7,14 @@
 //! | The isolate's code chunk and its `CodeSpace` live in the isolate's tier slot, made at the first compile: an isolate that compiles nothing pays nothing, and no process-wide store holds a chunk | [`Held::take`] |
 //! | S-5: the state is out of the slot for the length of one hook call (the space lives in it, and the publish needs the `TierCx`) | [`Held`] |
 //! | A hook that panics while it holds the state leaks the state: a slot may name code in its space | `Drop for Held` |
+//! | A hook that panics before [`Held::take`] or after [`Held::put_back`] leaks the space too: the VM's sample call holds the state out of the slot then, and drops it in the unwind while the isolate lives | `Drop for IsolateTier` |
 //! | A put back into a full slot leaks the state too; the slot keeps the state it holds | [`Held::put_back`] |
-//! | S-1: the slot write is `Registered::commit`, in the slot step of the sink only | [`VmSink`] |
+//! | S-1: the slot write is `Registered::commit`, in the slot step of the sink only | `VmSink` |
+//! | Safe code outside the crate cannot reach the registry and slot steps: `VmSink` is crate-private, and [`publish`] (unsafe) is its only maker | `VmSink` |
 //! | S-2: a registration with no commit takes its registry entry back | `ep9_vm::tier::Registered` |
-//! | The profiler step is advisory (H38 D6 failure rule) | [`VmSink`]: the closure returns nothing |
+//! | The profiler step is advisory (H38 D6 failure rule) | `VmSink`: the closure returns nothing |
 
+use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut, Range};
 use std::io;
 
@@ -41,9 +44,16 @@ pub struct Counts {
 /// owns the isolate's chunk of the process code range, and the counts. It drops with the
 /// isolate, after `Cx`, when no code of the isolate runs (`ep9_vm` `tier.rs`): the unwind
 /// registrations, then the code memory, then the chunk (its pages go back to the range).
+///
+/// A drop while the thread panics leaks the space. A hook that panics before [`Held::take`]
+/// or after [`Held::put_back`] unwinds out of the VM's sample call, which holds the state out
+/// of the slot for the hook call, so the state drops while the isolate lives and a dispatch
+/// slot may name code in its space; an embedder can catch the panic and call that code. Only a
+/// build that unwinds gets there (test builds; the release profile aborts, H23).
 #[derive(Debug)]
 pub struct IsolateTier {
-    space: CodeSpace,
+    /// Dropped by `Drop for IsolateTier` only when the thread does not panic.
+    space: ManuallyDrop<CodeSpace>,
     counts: Counts,
 }
 
@@ -53,7 +63,7 @@ impl IsolateTier {
         let range = CodeRange::process().map_err(io::Error::other)?;
         let space = CodeSpace::new(range.alloc(CHUNK_LEN)?)?;
         Ok(IsolateTier {
-            space,
+            space: ManuallyDrop::new(space),
             counts: Counts::default(),
         })
     }
@@ -78,6 +88,16 @@ impl IsolateTier {
         match r {
             Ok(_) => self.counts.published += 1,
             Err(_) => self.counts.refused += 1,
+        }
+    }
+}
+
+impl Drop for IsolateTier {
+    /// Drops the space, or leaks it while the thread panics (the doc of [`IsolateTier`]).
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            // SAFETY: this is the one drop of `space`; nothing reads the field after it.
+            unsafe { ManuallyDrop::drop(&mut self.space) }
         }
     }
 }
@@ -164,7 +184,11 @@ impl Drop for Held {
 ///
 /// A sink dropped between its registry and slot steps (a panic in the profiler closure) drops
 /// its `Registered`, which takes the registry entry back (rule S-2).
-pub struct VmSink<'a, 't: 'r, 'r, P> {
+///
+/// Crate-private: its registry and slot steps are safe trait methods that register and
+/// install any range they get, so only [`publish`] (unsafe) makes a sink, and it gives the
+/// sink to `Unwound::publish` only.
+pub(crate) struct VmSink<'a, 't: 'r, 'r, P> {
     cx: &'a mut TierCx<'t>,
     f: FunctionRef<'r>,
     pending: Option<Registered<'r>>,
@@ -176,11 +200,11 @@ impl<'a, 't: 'r, 'r, P: FnMut(Range<usize>, &str)> VmSink<'a, 't, 'r, P> {
     /// A sink that publishes code for `f`, with the profiler step `profiler`.
     ///
     /// # Safety
-    /// Every object published through the sink is code with the `NativeEntry` ABI that runs
-    /// the bytecode of `f` and follows the `RuntimeTable` rules (the contract of
+    /// Every range given to the registry step is the text of code with the `NativeEntry` ABI
+    /// that runs the bytecode of `f` and follows the `RuntimeTable` rules (the contract of
     /// `TierCx::install`), and it stays mapped and unchanged while the isolate lives: its
     /// space is in the isolate's tier state ([`Held::put_back`]).
-    pub unsafe fn new(cx: &'a mut TierCx<'t>, f: FunctionRef<'r>, profiler: P) -> Self {
+    pub(crate) unsafe fn new(cx: &'a mut TierCx<'t>, f: FunctionRef<'r>, profiler: P) -> Self {
         VmSink {
             cx,
             f,
@@ -191,7 +215,7 @@ impl<'a, 't: 'r, 'r, P: FnMut(Range<usize>, &str)> VmSink<'a, 't, 'r, P> {
     }
 
     /// The refusal of the registry step, if it refused.
-    pub fn refusal(&self) -> Option<InstallRefused> {
+    pub(crate) fn refusal(&self) -> Option<InstallRefused> {
         self.refused
     }
 }
@@ -201,8 +225,9 @@ impl<'t: 'r, 'r, P: FnMut(Range<usize>, &str)> PublishSink for VmSink<'_, 't, 'r
         let kind = DispatchKind::from_u8(kind).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "not a dispatch kind byte")
         })?;
-        // SAFETY: the contract of `VmSink::new` covers every object published through the
-        // sink, and `code` is the text of the object that `Unwound::publish` publishes.
+        // SAFETY: the contract of `VmSink::new` covers every range given to this step. The
+        // type is crate-private and `publish` is its only maker, which gives the sink to
+        // `Unwound::publish` only, so `code` is the text of the object that it publishes.
         match unsafe { self.cx.register(self.f, kind, code) } {
             Ok(r) => {
                 self.pending = Some(r);
@@ -239,13 +264,15 @@ pub enum PublishError {
     Sink(io::Error),
 }
 
-/// Publishes `object` for `f` in the D6 order through a [`VmSink`]: the registry entry, the
-/// profiler step (`profiler(code, name)`, advisory), then the slot write, last. From then on
-/// calls of `f` enter the code.
+/// Publishes `object` for `f` in the D6 order through the crate's `VmSink`: the registry
+/// entry (`TierCx::register`), the profiler step (`profiler(code, name)`, advisory), then the
+/// slot write (`Registered::commit`), last. From then on calls of `f` enter the code.
 ///
 /// # Safety
-/// As [`VmSink::new`]: the object is code for `f` with the `NativeEntry` ABI and the
-/// `RuntimeTable` rules, and its space stays in the isolate's tier state.
+/// The object is code with the `NativeEntry` ABI that runs the bytecode of `f` and follows
+/// the `RuntimeTable` rules (the contract of `TierCx::install`), and it stays mapped and
+/// unchanged while the isolate lives: its space is in the isolate's tier state
+/// ([`Held::put_back`]).
 pub unsafe fn publish<'t: 'r, 'r>(
     object: Unwound<'_>,
     cx: &mut TierCx<'t>,

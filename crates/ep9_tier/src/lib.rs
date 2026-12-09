@@ -19,7 +19,7 @@
 //! |---|---|---|
 //! | H38 I2 code space, the D6 publish order, unwind registration | [`space`] (moved from `ep9_baseline`, seam S-1) | `jit` |
 //! | the per-isolate tier state (it owns the code chunk) | `IsolateTier`, `Held` | `jit` |
-//! | the publish into the VM | `VmSink`, `publish` | `jit` |
+//! | the publish into the VM | `publish` (through the crate-private `VmSink`) | `jit` |
 //! | the `exec_options` builder (every build), the TierHooks table | not yet: with their callers and the translator | |
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
@@ -40,4 +40,4 @@ pub use space::{
     Unwound,
 };
 #[cfg(feature = "jit")]
-pub use vm::{CHUNK_LEN, Counts, Held, IsolateTier, PublishError, VmSink, publish};
+pub use vm::{CHUNK_LEN, Counts, Held, IsolateTier, PublishError, publish};

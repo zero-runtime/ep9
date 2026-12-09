@@ -373,13 +373,15 @@ fn map_jit_nest(open: bool, toggle: impl FnOnce(bool)) {
 /// A [`CodeChunk`] committed as code memory, in one value that owns both (the T1 S4 design,
 /// section 12: the T1 code space owns its chunk, so the per-isolate tier state holds no
 /// borrow). [`CodeChunk::commit`] gives a [`CodeMemory`] that borrows the chunk; this form
-/// takes the chunk by value. Drop decommits the pages first (the memory field is declared
-/// first), then the chunk gives them back to its range.
+/// takes the chunk by value. Drop releases the pages first (the memory field is declared
+/// first: a decommit, or on [`WxMode::MapJit`] a free hint only, so the old bytes can stay),
+/// then the chunk gives them back to its range.
 ///
 /// It gives out no `&mut` of the memory or of the chunk: a swap of 2 memories would part a
 /// memory from the chunk that owns its pages.
 pub struct OwnedCodeMemory<'r> {
-    /// Declared before `chunk`, so it drops (decommits) before the chunk gives the pages back.
+    /// Declared before `chunk`, so it drops (releases the pages) before the chunk gives them
+    /// back.
     mem: CodeMemory<'r>,
     chunk: CodeChunk<'r>,
 }

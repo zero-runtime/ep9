@@ -4,8 +4,9 @@
 //!
 //! | Test | It shows |
 //! |---|---|
-//! | `the_vm_sink_publishes_in_the_d6_order` | the D6 steps through the real `TierCx`: the profiler closure runs 1 time, after the registry step (the word says Installed) and before the slot write; a JS call then enters the code. Also with a profiler whose writes fail (advisory) |
-//! | `a_registry_refusal_leaves_the_function_in_t0` | a generator: the registry step refuses, the closure does not run, the word is as before, the call runs T0; the object stays in the space |
+//! | `the_vm_sink_publishes_in_the_d6_order` | the D6 steps through the real `TierCx`: the profiler closure runs 1 time, after the registry step (the word says Installed); the publish reaches the slot: a JS call then enters the code. Also with a profiler whose writes fail (advisory) |
+//! | `a_profiler_panic_leaves_no_slot_write` | the sink's step mapping: the closure panics at the profiler step (the hook catches it). The word said Installed there (the registry step is `TierCx::register`), and after it the word is as before and a call runs T0: the registry step wrote no slot (the slot write is the slot step, `Registered::commit`), and the dropped sink took the registration back |
+//! | `a_registry_refusal_leaves_the_function_in_t0` | a generator: the registry step refuses (`PublishError::Refused`), the closure does not run, the word is as before, the call runs T0; the object stays in the space |
 //! | `an_isolate_with_installed_code_drops_clean` | an isolate drops with code in a slot, and the next isolate works |
 //! | `two_isolates_share_no_chunk` | 2 live isolates: 2 disjoint chunks, each runs its own code |
 //!
@@ -21,7 +22,7 @@
 
 mod common;
 
-use common::hook::{F, Plan, Profiler, isolate, plan, run, seen};
+use common::hook::{F, PROFILER_PANIC, Plan, Profiler, isolate, plan, run, seen};
 use ep9_tier::{CHUNK_LEN, Counts};
 use ep9_vm::tier::{HotReason, TierState};
 
@@ -70,11 +71,52 @@ fn the_vm_sink_publishes_in_the_d6_order() {
                 (1, Some(std::io::ErrorKind::StorageFull)),
                 "the failed write is counted and does not stop the publish"
             ),
+            Profiler::Panics => unreachable!("not in this loop"),
         }
         // The slot was written last: calls enter the stub now.
         assert_eq!(run(&mut iso, "f();"), Some(42), "{profiler:?}");
         assert_eq!(run(&mut iso, "f() + f();"), Some(84), "{profiler:?}");
     }
+}
+
+#[test]
+fn a_profiler_panic_leaves_no_slot_write() {
+    let mut iso = isolate();
+    plan(Plan {
+        value: 42,
+        profiler: Profiler::Panics,
+    });
+    assert_eq!(run(&mut iso, F), Some(1), "the first call runs T0");
+    let s = seen();
+    assert_eq!(s.len(), 1, "1 publish");
+    let s = &s[0];
+    assert_eq!(
+        s.result,
+        Err(PROFILER_PANIC.to_owned()),
+        "the hook caught it"
+    );
+    assert_eq!(
+        s.profiler_calls.len(),
+        1,
+        "the profiler step ran and panicked"
+    );
+    assert_eq!(
+        s.profiler_calls[0].2,
+        TierState::Installed,
+        "the registry step ran first: TierCx::register set the word"
+    );
+    assert_eq!(s.word_before.state(), TierState::Idle);
+    assert_eq!(
+        s.word_after, s.word_before,
+        "the dropped registration put the word back"
+    );
+    assert_eq!(s.counts, Counts::default(), "a caught panic counts nothing");
+    // A slot write at the registry step would make this call enter the stub (42).
+    assert_eq!(
+        run(&mut iso, "f();"),
+        Some(1),
+        "no slot write before the slot step: T0 runs f"
+    );
 }
 
 #[test]
@@ -89,10 +131,11 @@ fn a_registry_refusal_leaves_the_function_in_t0() {
     let s = seen();
     assert_eq!(s.len(), 1, "the sample offers the generator");
     let s = &s[0];
-    assert!(
-        s.result.as_ref().is_err_and(|e| e.contains("Generator")),
-        "{:?}",
-        s.result
+    // `Refused`, not `Sink`: the text of the sink's io::Error names Generator too.
+    assert_eq!(
+        s.result,
+        Err("Refused(Install(Generator))".to_owned()),
+        "the VM's refusal, kept by the sink"
     );
     assert!(
         s.profiler_calls.is_empty(),
