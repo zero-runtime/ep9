@@ -35,8 +35,26 @@
 //               line, not _, Local or Value, and every .collect has a turbofish (the gc-lint gap)
 //   DEAD        no allow(dead_code) in src (an item for a later stage has expect(dead_code))
 //
+// crates/ep9c (lane L6 A1, PR-B; a1-design.md 4.2) is its own workspace in the same form, so the
+// same rules keep it equal to the root (A1 row E9, test inv_e9_lock_guard = the EP9C_* mutants
+// of the self-test: the engine build id names no lock, so an ep9c with another oxc would write
+// other bytecode under the same id):
+//
+//   EP9C_LOCK      every [[package]] of crates/ep9c/Cargo.lock but ep9c is in the root lock with
+//                  the same name, version, source and checksum (no extra list); the same lock
+//                  `version`
+//   EP9C_PROFILE   as PROFILE, for crates/ep9c/Cargo.toml
+//   EP9C_PATCH     [patch.crates-io] has the root key of each patched package in the ep9c lock
+//                  and no other key, each a path "../../" + the root path (an unused patch line
+//                  makes cargo warn and write [[patch.unused]], so icu_calendar is not there)
+//   EP9C_DEPS      dependencies: only path entries to ep9_bytecode, ep9_frontend, ep9_unit, no
+//                  feature list, no registry, build-, dev- or target dependencies
+//   EP9C_FEATURES  [features] is default = ["aot"], aot = ["ep9_unit/aot"] (H27-Q1: aot only,
+//                  no jit)
+//   EP9C_EXCLUDE   the root [workspace] exclude has "crates/ep9c"
+//
 // Every Rust check reads code outside comments (strings stay); TOML checks read outside comments.
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -45,6 +63,9 @@ const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap'
 // The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20).
 const REGISTRY_DEPS = { oxc_resolver: '=11.24.3' };
 const PROFILES = ['profile.release', 'profile.dev-opt'];
+const EP9C = 'crates/ep9c';
+const EP9C_DEPS = ['ep9_bytecode', 'ep9_frontend', 'ep9_unit'];
+const EP9C_FEATURES = { default: ['aot'], aot: ['ep9_unit/aot'] };
 
 // ---- Rust and TOML text ------------------------------------------------------------------
 
@@ -273,12 +294,17 @@ export function load(root) {
       rust.set(rel, read(rel));
     }
   }
+  // crates/ep9c is read when it is there (null otherwise: its checks then fail), so a caller
+  // that runs only the ep9_rt checks (tools/bench/startup/cold.mjs) works on an older tree too.
+  const maybe = (p) => (existsSync(join(root, p)) ? read(p) : null);
   return {
     rootToml: read('Cargo.toml'),
     rtToml: read(`${RT}/Cargo.toml`),
     rootLock: read('Cargo.lock'),
     rtLock: read(`${RT}/Cargo.lock`),
     lockExtra: read(`${RT}/lock-extra.txt`),
+    ep9cToml: maybe(`${EP9C}/Cargo.toml`),
+    ep9cLock: maybe(`${EP9C}/Cargo.lock`),
     rust,
   };
 }
@@ -316,6 +342,74 @@ function lockPackages(text) {
       checksum: t.entries.get('checksum'),
     }));
   return { version, packages };
+}
+
+/** The errors of the 2 profile tables of `wsToml` (the workspace `label`) against the root ones:
+ *  each key equal, no other [profile.*] table. */
+function profileErrors(rootToml, wsToml, label) {
+  const root = parseToml(rootToml);
+  const ws = parseToml(wsToml);
+  const errs = [];
+  for (const t of ws) {
+    if (/^profile(\.|$)/.test(t.name) && !PROFILES.includes(t.name)) {
+      errs.push(`[${t.name}] is not a root copy`);
+    }
+  }
+  for (const name of PROFILES) {
+    const a = table(root, name);
+    const b = table(ws, name);
+    if (!a || !b) {
+      errs.push(`[${name}] is missing (root ${!!a}, ${label} ${!!b})`);
+      continue;
+    }
+    const keys = new Set([...a.entries.keys(), ...b.entries.keys()]);
+    for (const k of keys) {
+      if (show(a.entries.get(k)) !== show(b.entries.get(k))) {
+        errs.push(`[${name}] ${k}: ${show(b.entries.get(k))}, root ${show(a.entries.get(k))}`);
+      }
+    }
+  }
+  return errs;
+}
+
+/** The DEPS rule for the manifest `toml`: only [dependencies] path entries `{ path = "../<name>" }`
+ *  to the crates in `allowed` and the exact registry pins in `registry`; no feature list, no
+ *  build-, dev- or target dependencies. */
+function depsCheck(toml, allowed, registry) {
+  const tables = parseToml(toml);
+  const errs = [];
+  // A dependency table by its header (quotes removed: ["dev-dependencies"]) or by the full
+  // dotted path of an entry: a top-level `dev-dependencies = { .. }` or
+  // `dev-dependencies.x = ".."`, or `dependencies = { .. }` under [target.'cfg(..)'].
+  const depPath = /(^|\.)((dev|build)[-_])?dependencies(\.|$)/;
+  const unquote = (s) => s.replace(/["']/g, '');
+  for (const t of tables) {
+    const name = unquote(t.name);
+    if (depPath.test(name) && name !== 'dependencies') {
+      errs.push(`[${t.name}] (only [dependencies] path entries)`);
+      continue;
+    }
+    if (name === 'dependencies') continue;
+    for (const k of t.entries.keys()) {
+      const path = [name, unquote(k)].filter(Boolean).join('.');
+      if (depPath.test(path)) errs.push(`${path} (only [dependencies] path entries)`);
+    }
+  }
+  const deps = table(tables, 'dependencies');
+  if (!deps) return { errs: [...errs, 'no [dependencies]'] };
+  for (const [name, v] of deps.entries) {
+    if (Object.hasOwn(registry, name)) {
+      if (v !== registry[name]) errs.push(`${name} = ${show(v)}, want ${show(registry[name])} (an exact pin, no table)`);
+      continue;
+    }
+    if (!allowed.includes(name)) {
+      errs.push(`${name} is not one of ${[...allowed, ...Object.keys(registry)].join(', ')}`);
+    }
+    else if (!v || typeof v !== 'object' || Object.keys(v).join() !== 'path' || v.path !== `../${name}`) {
+      errs.push(`${name} = ${show(v)}, want { path = "../${name}" } (no features)`);
+    }
+  }
+  return { errs, note: [...deps.entries.keys()].join(', ') };
 }
 
 export const CHECKS = {
@@ -356,29 +450,7 @@ export const CHECKS = {
   },
 
   PROFILE(input) {
-    const root = parseToml(input.rootToml);
-    const rt = parseToml(input.rtToml);
-    const errs = [];
-    for (const t of rt) {
-      if (/^profile(\.|$)/.test(t.name) && !PROFILES.includes(t.name)) {
-        errs.push(`[${t.name}] is not a root copy`);
-      }
-    }
-    for (const name of PROFILES) {
-      const a = table(root, name);
-      const b = table(rt, name);
-      if (!a || !b) {
-        errs.push(`[${name}] is missing (root ${!!a}, ep9_rt ${!!b})`);
-        continue;
-      }
-      const keys = new Set([...a.entries.keys(), ...b.entries.keys()]);
-      for (const k of keys) {
-        if (show(a.entries.get(k)) !== show(b.entries.get(k))) {
-          errs.push(`[${name}] ${k}: ${show(b.entries.get(k))}, root ${show(a.entries.get(k))}`);
-        }
-      }
-    }
-    return { errs, note: PROFILES.join(', ') };
+    return { errs: profileErrors(input.rootToml, input.rtToml, 'ep9_rt'), note: PROFILES.join(', ') };
   },
 
   PATCH(input) {
@@ -403,40 +475,7 @@ export const CHECKS = {
   },
 
   DEPS(input) {
-    const tables = parseToml(input.rtToml);
-    const errs = [];
-    // A dependency table by its header (quotes removed: ["dev-dependencies"]) or by the full
-    // dotted path of an entry: a top-level `dev-dependencies = { .. }` or
-    // `dev-dependencies.x = ".."`, or `dependencies = { .. }` under [target.'cfg(..)'].
-    const depPath = /(^|\.)((dev|build)[-_])?dependencies(\.|$)/;
-    const unquote = (s) => s.replace(/["']/g, '');
-    for (const t of tables) {
-      const name = unquote(t.name);
-      if (depPath.test(name) && name !== 'dependencies') {
-        errs.push(`[${t.name}] (only [dependencies] path entries)`);
-        continue;
-      }
-      if (name === 'dependencies') continue;
-      for (const k of t.entries.keys()) {
-        const path = [name, unquote(k)].filter(Boolean).join('.');
-        if (depPath.test(path)) errs.push(`${path} (only [dependencies] path entries)`);
-      }
-    }
-    const deps = table(tables, 'dependencies');
-    if (!deps) return { errs: [...errs, 'no [dependencies]'] };
-    for (const [name, v] of deps.entries) {
-      if (Object.hasOwn(REGISTRY_DEPS, name)) {
-        if (v !== REGISTRY_DEPS[name]) errs.push(`${name} = ${show(v)}, want ${show(REGISTRY_DEPS[name])} (an exact pin, no table)`);
-        continue;
-      }
-      if (!ALLOWED_DEPS.includes(name)) {
-        errs.push(`${name} is not one of ${[...ALLOWED_DEPS, ...Object.keys(REGISTRY_DEPS)].join(', ')}`);
-      }
-      else if (!v || typeof v !== 'object' || Object.keys(v).join() !== 'path' || v.path !== `../${name}`) {
-        errs.push(`${name} = ${show(v)}, want { path = "../${name}" } (no features)`);
-      }
-    }
-    return { errs, note: [...deps.entries.keys()].join(', ') };
+    return depsCheck(input.rtToml, ALLOWED_DEPS, REGISTRY_DEPS);
   },
 
   EXCLUDE(input) {
@@ -542,6 +581,84 @@ export const CHECKS = {
       errs: hits(input, `${RT}/src/`, /allow\s*\(\s*dead_code\b/).map((at) => `allow(dead_code) at ${at}`),
     };
   },
+
+  // ---- crates/ep9c (A1 PR-B; row E9) ----
+
+  EP9C_LOCK(input) {
+    if (input.ep9cLock === null) return { errs: [`${EP9C}/Cargo.lock is missing`] };
+    const root = lockPackages(input.rootLock);
+    const ws = lockPackages(input.ep9cLock);
+    const errs = [];
+    if (ws.version !== root.version) errs.push(`lock version ${show(ws.version)}, root ${show(root.version)}`);
+    if (!ws.packages.some((p) => p.name === 'ep9c')) errs.push('no ep9c package');
+    const key = (p) => `${p.name} ${p.version}`;
+    const byKey = new Map(root.packages.map((p) => [key(p), p]));
+    let n = 0;
+    for (const p of ws.packages) {
+      if (p.name === 'ep9c') continue;
+      n++;
+      const r = byKey.get(key(p));
+      if (!r) errs.push(`${key(p)} is not in the root lock`);
+      else if (r.source !== p.source || r.checksum !== p.checksum) {
+        errs.push(`${key(p)}: source or checksum differs from the root lock`);
+      }
+    }
+    return { errs, note: `${n} packages equal to the root lock` };
+  },
+
+  EP9C_PROFILE(input) {
+    if (input.ep9cToml === null) return { errs: [`${EP9C}/Cargo.toml is missing`] };
+    return { errs: profileErrors(input.rootToml, input.ep9cToml, 'ep9c'), note: PROFILES.join(', ') };
+  },
+
+  EP9C_PATCH(input) {
+    if (input.ep9cToml === null || input.ep9cLock === null) {
+      return { errs: [`${EP9C}/Cargo.toml or Cargo.lock is missing`] };
+    }
+    const root = table(parseToml(input.rootToml), 'patch.crates-io');
+    const tables = parseToml(input.ep9cToml);
+    const ws = table(tables, 'patch.crates-io');
+    const errs = [];
+    if (!root || !ws) return { errs: ['[patch.crates-io] is missing'] };
+    for (const t of tables) {
+      if (t.name.startsWith('patch.') && t.name !== 'patch.crates-io') errs.push(`[${t.name}]`);
+    }
+    // The root patch keys of the packages in the ep9c lock: each must be patched here too.
+    const inLock = new Set(lockPackages(input.ep9cLock).packages.map((p) => p.name));
+    const want = [...root.entries.keys()].filter((k) => inLock.has(k));
+    for (const k of new Set([...want, ...ws.entries.keys()])) {
+      const a = root.entries.get(k);
+      const b = ws.entries.get(k);
+      const path = a && typeof a.path === 'string' ? `../../${a.path}` : undefined;
+      if (!a) errs.push(`${k} is not a root [patch.crates-io] key`);
+      else if (!want.includes(k)) errs.push(`${k}: not in the ep9c lock (an unused patch line)`);
+      else if (!b || Object.keys(b).join() !== 'path' || b.path !== path) {
+        errs.push(`${k}: ${show(b)}, want { path = ${show(path)} }`);
+      }
+    }
+    return { errs, note: want.join(', ') };
+  },
+
+  EP9C_DEPS(input) {
+    if (input.ep9cToml === null) return { errs: [`${EP9C}/Cargo.toml is missing`] };
+    return depsCheck(input.ep9cToml, EP9C_DEPS, {});
+  },
+
+  EP9C_FEATURES(input) {
+    if (input.ep9cToml === null) return { errs: [`${EP9C}/Cargo.toml is missing`] };
+    const f = table(parseToml(input.ep9cToml), 'features');
+    const sorted = (o) => o && Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : 1)));
+    const got = f ? sorted(Object.fromEntries(f.entries)) : null;
+    const ok = show(got) === show(sorted(EP9C_FEATURES));
+    return { errs: ok ? [] : [`[features] ${show(got)}, want ${show(EP9C_FEATURES)} (aot only, no jit)`] };
+  },
+
+  EP9C_EXCLUDE(input) {
+    const ws = table(parseToml(input.rootToml), 'workspace');
+    const ex = ws?.entries.get('exclude');
+    const ok = Array.isArray(ex) && ex.includes(EP9C);
+    return { errs: ok ? [] : [`the root [workspace] exclude ${show(ex)} has no "${EP9C}"`] };
+  },
 };
 
 export function runChecks(input) {
@@ -608,6 +725,23 @@ const MUTANTS = [
   ['VEC', `${RT}/src/node/inspect.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in node/inspect.rs"],
   ['VEC', `${RT}/src/clone/write.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in clone/write.rs"],
   ['DEAD', `${RT}/src/state.rs`, add('#[allow(dead_code)]\nfn z() {}'), 'allow(dead_code)'],
+  // crates/ep9c (row E9: these are inv_e9_lock_guard).
+  ['EP9C_LOCK', 'ep9cLock', sub(/(\[\[package\]\]\nname = "[^"]+"\nversion = ")([^"]+)"/, '$1$2.9"'), 'a version off the root'],
+  ['EP9C_LOCK', 'ep9cLock', sub(/\nversion = (\d+)\n/, '\nversion = 99\n'), 'another lock version'],
+  ['EP9C_LOCK', 'ep9cLock', add('[[package]]\nname = "serde"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"'), 'a package the root lock does not have'],
+  ['EP9C_PROFILE', 'ep9cToml', sub('codegen-units = 1', 'codegen-units = 2'), 'codegen-units 2'],
+  ['EP9C_PROFILE', 'ep9cToml', sub('panic = "abort"', 'panic = "unwind"'), 'panic unwind'],
+  ['EP9C_PROFILE', 'ep9cToml', add('[profile.dev]\nopt-level = 1'), 'a [profile.dev] table'],
+  ['EP9C_PATCH', 'ep9cToml', sub('path = "../../third_party/regress"', 'path = "../third_party/regress"'), 'a wrong patch path'],
+  ['EP9C_PATCH', 'ep9cToml', sub(/\noxc_parser = \{[^}]*\}/, ''), 'no oxc_parser patch'],
+  ['EP9C_PATCH', 'ep9cToml', add('icu_calendar = { path = "../../third_party/icu4x/components/calendar" }'), 'an unused patch line'],
+  ['EP9C_DEPS', 'ep9cToml', sub('\n[features]', '\nserde = "1"\n\n[features]'), 'a registry dependency'],
+  ['EP9C_DEPS', 'ep9cToml', sub('ep9_unit = { path = "../ep9_unit" }', 'ep9_unit = { path = "../ep9_unit", features = ["aot"] }'), 'a feature list'],
+  ['EP9C_DEPS', 'ep9cToml', sub('\n[features]', '\nep9_vm = { path = "../ep9_vm" }\n\n[features]'), 'a direct ep9_vm edge'],
+  ['EP9C_DEPS', 'ep9cToml', add('[dev-dependencies]\nep9_cli = { path = "../ep9_cli" }'), 'a dev-dependency'],
+  ['EP9C_FEATURES', 'ep9cToml', sub('aot = ["ep9_unit/aot"]', 'aot = ["ep9_unit/aot"]\njit = ["ep9_unit/jit"]'), 'a jit feature'],
+  ['EP9C_FEATURES', 'ep9cToml', sub('default = ["aot"]', 'default = []'), 'aot off by default'],
+  ['EP9C_EXCLUDE', 'rootToml', sub(/,\s*"crates\/ep9c"/, ''), 'no exclude entry'],
 ];
 
 /** Code in a comment is not code: each of these must leave every check passing. */
@@ -678,6 +812,10 @@ function main(argv) {
   if (self) {
     const failures = selfTest(root);
     for (const f of failures) console.log(`rt-guards self-test: FAIL ${f}`);
+    // A1 row E9: the EP9C_* checks pass on the tree and fail on each of their mutants.
+    const e9 = failures.filter((f) => /\bEP9C_/.test(f)).length;
+    const e9n = MUTANTS.filter((m) => m[0].startsWith('EP9C_')).length;
+    console.log(`rt-guards self-test: inv_e9_lock_guard ${e9 === 0 ? 'ok' : 'FAIL'} (${e9n} ep9c mutants)`);
     console.log(
       `rt-guards self-test: ${failures.length === 0 ? 'ok' : 'FAILED'} (${Object.keys(CHECKS).length} checks, ` +
         `${MUTANTS.length} mutants, ${COMMENT_CONTROLS.length} comment controls)`,

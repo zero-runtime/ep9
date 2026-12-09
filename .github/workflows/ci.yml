@@ -11,7 +11,7 @@
 #   release-tests .... ep9_vm and ep9_builtins tests in release      (4 targets)
 #   no-jit-units ..... ep9_vm and ep9_builtins tests without `jit`;  (Linux x64)
 #                      EP9_EXPECT_NO_JIT=1 checks that jit is off
-#   feature-matrix ... default, jitless, aot (H27; cargo xtask        (4 targets)
+#   feature-matrix ... default, jitless, aot, ep9c (H27; cargo xtask  (4 targets)
 #                      feature-matrix), out of build-test for wall time
 #   test262 .......... parse and exec runners vs expectations/;      (4 targets)
 #                      exec with eager feedback; bytecodegen corpus digest (G1), debug too
@@ -181,7 +181,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: cargo fmt --all --check
+      - run: cargo fmt --all --check && cargo fmt --manifest-path crates/ep9c/Cargo.toml --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # H10-Q2, H20 rule R2: no Local, Args, Rest, ArgsBuilder, ScratchList, PropertyDescriptor,
       # JsStr or FlatStr in a heap container, a static, a thread_local or a boxed closure
@@ -373,8 +373,8 @@ jobs:
           [ "$rc1" = 0 ] && [ "$rc2" = 0 ]
 
   # H27: the default (jit), jitless and aot feature sets, one package at a time (a --workspace
-  # build unifies features and would hide a jitless leak): build, clippy -D warnings and test,
-  # 9 cells (tools/xtask/src/features.rs). It runs every cell, then lists PASS or FAIL per cell.
+  # build unifies features and would hide a jitless leak), and ep9c (own workspace, aot on): build,
+  # clippy -D warnings and test, 12 cells (tools/xtask/src/features.rs); then PASS or FAIL per cell.
   # Its own job since M4-P0 (plan v9 section 2.7, L1): build-test, with this step inside, was the
   # longest job (72.0 min max, windows-x64). The default set's `cargo test -p ep9_cli` runs the e2e
   # check against node, so this job pins the same node as build-test.
@@ -1735,7 +1735,8 @@ jobs:
   # it in `exclude`, so build-test does not build it) with its own Cargo.lock. Its fmt, clippy
   # (jit and jitless), rustdoc and tests (debug, release, jitless; the e2e programs against node
   # and the ep9_cli e2e programs through ep9rt) on the 4 targets. On linux-x64 also rt-guards.mjs
-  # (the lock, profiles and patch table equal to the root ones; the H40 code rules) and gc-lint.
+  # (the lock, profiles and patch table equal to the root ones; the H40 code rules; the same lock,
+  # profile and patch rules for crates/ep9c, A1 row E9) and gc-lint.
   # RT-CI-LEGS (2026-12-08): 3 legs per target, one job each, so a target waits only for its
   # slowest leg. The commands are those of the one job before; each runs in exactly one leg:
   #   debug ..... fmt, clippy, rustdoc, cargo test; rt-guards.mjs and gc-lint (linux-x64 only);
