@@ -10,6 +10,7 @@
 //! for each instruction at `off`:
 //!   a call (FormN)  record_call(off, slot) == TRUE; acc = call_any(off, acc)
 //!                   0: a = unwind(off); return run_t0(off, a)        (the throw seam)
+//!                      (a handler below the frame: run_t0 pends it again, 0)
 //!   else            r = step1 / family_number / family_access (off, acc)
 //!                   r != 0: acc = r, next instruction               (plain)
 //!                   0: the state in Cx.out_fp, out_pc, out_acc
@@ -19,8 +20,8 @@
 //!
 //! | Tests | What they show |
 //! |---|---|
-//! | `t1_step_runs_*` | each mode of the T1 code gives the T0 result (every dispatch, GC stress on and off) for: a loop (plain and jump results), a call that pushes a T0 frame, a throw with the handler in the frame, in the T0 caller, in a T1 caller, and in no frame; the result kind of each step |
-//! | `t1_step_family_*` | a family entry refuses an opcode of another family (an internal error); [`family_of`](crate::tier::family_of) names exactly the members of the S4 design §11 row 4c |
+//! | `t1_step_runs_*` | each mode of the T1 code gives the T0 result (every dispatch, GC stress on and off) for: a loop (plain and jump results), a call that pushes a T0 frame, a throw with the handler in the frame, in the T0 caller, in a T1 caller, and in no frame, a throw that leaves a T1 frame with no handler for a T0 catcher below it, and a `Wide` and an `ExtraWide` instruction; the result kind of each step |
+//! | `t1_step_family_*` | a family entry refuses an opcode of another family (an internal error), also after a prefix; [`family_of`](crate::tier::family_of) names exactly the members of the S4 design §11 row 4c |
 //! | `t1_step_sites_*` | `record_call` and `poll_loop` give TRUE at their site and an internal error at another slot |
 //! | `t1_step_tier_stats_*` | `Cx.tier_ops[OPS_T0]` counts each T0 instruction with the feature `tier-stats`, and nothing without it; a step counts nothing |
 
@@ -86,6 +87,10 @@ enum Kind {
     Call,
     /// `call_any` gave 0.
     CallThrew,
+    /// The throw seam: `unwind` found the handler in a frame below `fp`; the value is what
+    /// `run_t0` gave (0: it pends the exception again, so the native caller unwinds to that
+    /// handler).
+    UnwoundBelow(u64),
 }
 
 /// The fault that a test puts into the T1 code.
@@ -204,7 +209,19 @@ unsafe fn emulate(cx: *mut NativeCx, fp: *mut u64, k: u32) -> u64 {
             }
             log(k, op, Kind::CallThrew);
             let a = e0(layout::RT_UNWIND, off);
-            return e1(layout::RT_RUN_T0, off, a);
+            // SAFETY: Cx words of this entry's `cx`.
+            let (to_fp, to_pc) = unsafe {
+                (
+                    cx_word(cx, layout::CX_OUT_FP),
+                    cx_word(cx, layout::CX_OUT_PC) as *const u8,
+                )
+            };
+            let below = to_fp < fp.addr() && !core::ptr::eq(to_pc, EXIT_STUB.as_ptr());
+            let r = e1(layout::RT_RUN_T0, off, a);
+            if below {
+                log(k, op, Kind::UnwoundBelow(r));
+            }
+            return r;
         }
         if let (Fault::PollSite(d), Opcode::JumpLoop) = (fault, op) {
             let slot = slot_of(&insn) + u64::from(d);
@@ -283,6 +300,8 @@ t1_entries! {
     t1_c1 = 7;
     t1_id = 8;
     t1_twice = 9;
+    t1_wide = 10;
+    t1_mid = 11;
 }
 
 /// The code start of the function at `addr` (an incremental-link thunk on Windows x64 jumps
@@ -314,6 +333,9 @@ fn code_start(addr: usize) -> usize {
 /// 7 c1()      try { th() } catch (e) { return e + 1 }                      (T1)
 /// 8 id(x)     return x                                                     (T1)
 /// 9 twice()   return id(5) + 1                                             (T1)
+/// 10 wide()   return 40000 + 1000: an ExtraWide LdaSmi, a Wide AddSmi      (T1)
+/// 11 mid()    return th()                                                  (T1)
+/// 12 c2()     try { mid() } catch (e) { return e + 1 }                     (T0)
 /// ```
 fn program() -> VerifiedUnit {
     let mut sum = Asm::new(meta("sum", 1, 0, 0, 0));
@@ -378,6 +400,25 @@ fn program() -> VerifiedUnit {
     twice.b.star(f).call_undefined_receiver1(f, a0, twice.call);
     twice.b.add_smi(1, twice.bin).return_();
 
+    let mut wide = Asm::new(meta("wide", 0, 0, 0, 0));
+    wide.b.lda_smi(40000).add_smi(1000, wide.bin).return_();
+
+    let mut mid = Asm::new(meta("mid", 0, 0, 0, 0));
+    let f = mid.f;
+    mid.lda_global("th");
+    mid.b
+        .star(f)
+        .call_undefined_receiver0(f, mid.call)
+        .return_();
+
+    let mut c2 = Asm::new(meta("c2", 0, 0, 0, 0));
+    let ctx = c2.b.new_register();
+    try_catch_plus_one(&mut c2, ctx, |a| {
+        let f = a.f;
+        a.lda_global("mid");
+        a.b.star(f).call_undefined_receiver0(f, a.call);
+    });
+
     let fns = [
         ("sum", sum),
         ("outer", outer),
@@ -388,6 +429,9 @@ fn program() -> VerifiedUnit {
         ("c1", c1),
         ("id", id),
         ("twice", twice),
+        ("wide", wide),
+        ("mid", mid),
+        ("c2", c2),
     ];
     let mut sc = Asm::script(0);
     for (k, (name, _)) in fns.iter().enumerate() {
@@ -415,7 +459,7 @@ fn try_catch_plus_one(a: &mut Asm, ctx: Register, body: impl FnOnce(&mut Asm)) {
 }
 
 /// The T1 functions and their entries.
-fn t1_functions() -> [(&'static str, usize); 7] {
+fn t1_functions() -> [(&'static str, usize); 9] {
     let e = |f: usize| code_start(f);
     let all = [
         ("sum", e(t1_sum as *const () as usize)),
@@ -425,6 +469,8 @@ fn t1_functions() -> [(&'static str, usize); 7] {
         ("c1", e(t1_c1 as *const () as usize)),
         ("id", e(t1_id as *const () as usize)),
         ("twice", e(t1_twice as *const () as usize)),
+        ("wide", e(t1_wide as *const () as usize)),
+        ("mid", e(t1_mid as *const () as usize)),
     ];
     for (i, a) in all.iter().enumerate() {
         for b in &all[i + 1..] {
@@ -466,7 +512,7 @@ fn loaded(d: Dispatch, stress: bool, t1: bool) -> Isolate {
 }
 
 /// The calls of the runs tests: the global and its arguments.
-const CALLS: [(&str, &[i32]); 8] = [
+const CALLS: [(&str, &[i32]); 10] = [
     ("sum", &[5]),
     ("sum", &[0]),
     ("outer", &[20]),
@@ -475,6 +521,8 @@ const CALLS: [(&str, &[i32]); 8] = [
     ("c1", &[]),
     ("twice", &[]),
     ("th", &[]),
+    ("wide", &[]),
+    ("c2", &[]),
 ];
 
 /// The result of one call as text: the value, or `throw <message>`.
@@ -539,10 +587,25 @@ fn kinds(log: &[(u32, Opcode, Kind)], k: u32, op: Opcode) -> Vec<Kind> {
 /// caller, the T1 caller, or nowhere); a `Return` gives Exit with the value, also under
 /// `call_any`, where the return pc of the frame is the caller's next instruction (the
 /// entry-frame patch: without it the step gives the caller's frame). No step gives a frame
-/// below its own.
+/// below its own. A `Wide` and an `ExtraWide` instruction give plain results (the prefix
+/// branch of the step and of the family test). After `call_any` gave 0 in a frame with no
+/// handler under a T0 catcher, `unwind` finds the handler below the frame and `run_t0` gives
+/// 0 (it pends the exception again; the `run_t0` rule of the S4 design §5).
 #[test]
 fn t1_step_runs_give_the_t0_results() {
-    let want = ["110", "100", "41", "8", "8", "8", "6", "throw 7"];
+    use ep9_bytecode::OperandScale as S;
+    assert_eq!(
+        scales(10),
+        [
+            (Opcode::LdaSmi, S::ExtraWide),
+            (Opcode::AddSmi, S::Wide),
+            (Opcode::Return, S::Single)
+        ],
+        "the prefixed instructions of wide()"
+    );
+    let want = [
+        "110", "100", "41", "8", "8", "8", "6", "throw 7", "41000", "8",
+    ];
     for &d in Dispatch::ALL {
         for stress in [false, true] {
             for mode in MODES {
@@ -642,12 +705,41 @@ fn check_kinds(label: &str, (calls, jumps): (Calls, Jumps), logs: &[Vec<(u32, Op
     // th() from Rust: no handler.
     let l = &logs[7];
     assert_eq!(kinds(l, 5, O::Throw), [Escape], "{label}: {l:?}");
+    // wide(): the ExtraWide `LdaSmi` (step1) and the Wide `AddSmi` (the number family entry)
+    // are plain steps.
+    let l = &logs[8];
+    assert_eq!(kinds(l, 10, O::LdaSmi), [Plain], "{label}: {l:?}");
+    assert_eq!(kinds(l, 10, O::AddSmi), [Plain], "{label}: {l:?}");
+    assert_eq!(kinds(l, 10, O::Return), [Exit], "{label}: {l:?}");
+    // c2(): the T0 caller catches the exception that left `th` and then `mid`, which has no
+    // handler: the call step of `mid` gives Escape (Step); or `call_any` gives 0, `unwind`
+    // finds the handler in `c2`, below the frame of `mid`, and `run_t0` gives 0 (FormN).
+    let l = &logs[9];
+    let call = kinds(l, 11, O::CallUndefinedReceiver0);
+    match calls {
+        Calls::Step if t0_enters => assert_eq!(call, [Escape], "{label}: {l:?}"),
+        Calls::FormN if t0_enters => {
+            assert_eq!(call, [CallThrew, UnwoundBelow(0)], "{label}: {l:?}");
+        }
+        _ => {}
+    }
+}
+
+/// The (opcode, scale) of each instruction of function `id` of [`program`].
+fn scales(id: usize) -> Vec<(Opcode, ep9_bytecode::OperandScale)> {
+    let u = program();
+    let code = &u.unit().functions[id].bytecode;
+    ep9_bytecode::Instructions::new(code)
+        .map(|i| i.unwrap())
+        .map(|i| (i.opcode, i.scale))
+        .collect()
 }
 
 // ---- the families --------------------------------------------------------------------------
 
 /// A family entry runs only an opcode of its family: the Access entry at the `Ldar` of
-/// `id` is an internal error (an exception, the run goes on).
+/// `id` is an internal error (an exception, the run goes on). After a prefix the test reads
+/// the opcode after it: the Access entry at the ExtraWide `LdaSmi` of `wide` names `LdaSmi`.
 #[test]
 fn t1_step_family_entry_refuses_another_family() {
     for &d in Dispatch::ALL {
@@ -656,12 +748,18 @@ fn t1_step_family_entry_refuses_another_family() {
             let mut iso = loaded(d, false, true);
             FAULT.set(Fault::Family);
             let bad = call(&mut iso, "id", &[3]);
+            let bad_wide = call(&mut iso, "wide", &[]);
             FAULT.set(Fault::None);
-            (bad, call(&mut iso, "id", &[3]))
+            (bad, bad_wide, call(&mut iso, "id", &[3]))
         });
-        let want = "throw Error: ep9 internal error: native code passed opcode Ldar at bytecode \
-                    offset 0 to the Access family entry";
-        assert_eq!(r, (want.to_string(), "3".to_string()), "{}", d.name());
+        let want = |op: &str| {
+            format!(
+                "throw Error: ep9 internal error: native code passed opcode {op} at bytecode \
+                 offset 0 to the Access family entry"
+            )
+        };
+        let want = (want("Ldar"), want("LdaSmi"), "3".to_string());
+        assert_eq!(r, want, "{}", d.name());
     }
 }
 
