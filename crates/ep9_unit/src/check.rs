@@ -215,21 +215,30 @@ pub fn check(bytes: &[u8], host: &HostInfo) -> Outcome {
 
 /// [`check`] with the reason.
 pub fn verdict(bytes: &[u8], host: &HostInfo) -> Verdict {
+    verdict_parts(bytes, host).0
+}
+
+/// [`verdict`], and the header and the section ranges when steps 1 and 2 passed, so a caller
+/// that uses the sections (`bunit::open`) does not hash the unit again.
+pub(crate) fn verdict_parts(
+    bytes: &[u8],
+    host: &HostInfo,
+) -> (Verdict, Option<(UnitHeader, Sections)>) {
     match verify(bytes) {
-        Ok((h, sections)) => compare(&h, &sections, host),
-        Err(e) => Verdict::LoadError(e),
+        Ok((h, sections)) => (compare(&h, &sections, host), Some((h, sections))),
+        Err(e) => (Verdict::LoadError(e), None),
     }
 }
 
 /// Where each named section is, indexed by kind id, and the extension sections in table
 /// order: (kind, native needs, range).
-struct Sections {
+pub(crate) struct Sections {
     named: [Option<Range<usize>>; 12],
     extensions: Vec<(u32, bool, Range<usize>)>,
 }
 
 impl Sections {
-    fn get(&self, k: SectionKind) -> Option<Range<usize>> {
+    pub(crate) fn get(&self, k: SectionKind) -> Option<Range<usize>> {
         self.named[k as usize].clone()
     }
 }
@@ -308,7 +317,7 @@ fn read_table(bytes: &[u8], h: &UnitHeader) -> Result<Sections, BadUnit> {
 }
 
 /// SHA-256 of `bytes` with the content-hash field and the signature section set to zero.
-fn content_hash(bytes: &[u8], signature: Option<Range<usize>>) -> Digest {
+pub(crate) fn content_hash(bytes: &[u8], signature: Option<Range<usize>>) -> Digest {
     const ZEROS: [u8; 64] = [0; 64];
     let mut s = Sha256::new();
     let hash_end = offsets::CONTENT_HASH + 32;
