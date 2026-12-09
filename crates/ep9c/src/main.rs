@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -120,7 +121,9 @@ fn parse_build(args: &[String]) -> Result<Build, String> {
 }
 
 /// The unit path of each input: `-o`, or `<dir>/<file stem>.ep9u`. Two inputs with one unit
-/// path are a usage error.
+/// path are a usage error, also when the two unit names differ only in case (one file on a
+/// file system that ignores case, the macOS and Windows default): the check is the same on every
+/// host.
 fn unit_paths(b: &Build) -> Result<Vec<PathBuf>, String> {
     let paths: Vec<PathBuf> = match &b.out {
         Out::File(p) => vec![p.clone()],
@@ -137,14 +140,28 @@ fn unit_paths(b: &Build) -> Result<Vec<PathBuf>, String> {
             })
             .collect::<Result<_, String>>()?,
     };
+    // The key: the unit's file name in lower case (all units of a build share the directory).
+    let key = |p: &Path| -> OsString {
+        let name = p.file_name().unwrap_or_default();
+        name.to_str()
+            .map_or_else(|| name.to_os_string(), |n| n.to_lowercase().into())
+    };
     let mut seen = BTreeMap::new();
     for (p, f) in paths.iter().zip(&b.files) {
-        if let Some(first) = seen.insert(p.clone(), f) {
+        if let Some((first, first_unit)) = seen.insert(key(p), (f, p)) {
+            let unit = if first_unit == p {
+                p.display().to_string()
+            } else {
+                format!(
+                    "{} ({} is the same file when names ignore case)",
+                    first_unit.display(),
+                    p.display()
+                )
+            };
             return Err(format!(
-                "build: {} and {} would both write {}",
+                "build: {} and {} would both write {unit}",
                 first.display(),
-                f.display(),
-                p.display()
+                f.display()
             ));
         }
     }
@@ -202,7 +219,19 @@ fn usage_error(msg: &str) -> u8 {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // `args_os`: an argument that is not UTF-8 (a Unix file name can be any bytes) is a usage
+    // error, not a panic in `std::env::args`.
+    let args = match std::env::args_os()
+        .skip(1)
+        .map(OsString::into_string)
+        .collect::<Result<Vec<String>, OsString>>()
+    {
+        Ok(a) => a,
+        Err(bad) => {
+            let msg = format!("an argument is not UTF-8: {}", Path::new(&bad).display());
+            return ExitCode::from(usage_error(&msg));
+        }
+    };
     let status = match parse(&args) {
         Ok(Command::Help) => {
             print!("{USAGE}");

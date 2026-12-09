@@ -348,6 +348,8 @@ fn usage_errors_are_exit_2() {
     fs::write(dir.join("b.js"), SMALL).unwrap();
     fs::create_dir_all(dir.join("x")).unwrap();
     fs::write(dir.join("x/a.js"), SMALL).unwrap();
+    fs::create_dir_all(dir.join("y")).unwrap();
+    fs::write(dir.join("y/A.js"), SMALL).unwrap();
     let cases: &[&[&str]] = &[
         &[],
         &["frobnicate"],
@@ -376,6 +378,9 @@ fn usage_errors_are_exit_2() {
         &["build", "--bytecode", "a.js", "--opt", "-o", "a.ep9u"],
         &["build", "--bytecode", "a.js", "-o"],
         &["build", "--bytecode", "a.js", "x/a.js", "--out-dir", "u"],
+        // Unit names that differ only in case: one file where names ignore case (Codex round 1
+        // on PR-B, F2), so a usage error on every host.
+        &["build", "--bytecode", "a.js", "y/A.js", "--out-dir", "u"],
         &["inspect"],
         &["inspect", "a.ep9u", "b.ep9u"],
     ];
@@ -387,9 +392,68 @@ fn usage_errors_are_exit_2() {
     }
     assert!(!dir.join("a.ep9u").exists());
     assert!(!dir.join("u").exists());
+    let o = ep9c(
+        &["build", "--bytecode", "a.js", "y/A.js", "--out-dir", "u"],
+        &dir,
+    );
+    assert!(
+        stderr(&o).contains("build: a.js and y/A.js would both write "),
+        "{}",
+        stderr(&o)
+    );
     let o = ep9c(&["--help"], &dir);
     assert_eq!(code(&o), EXIT_OK);
     assert!(stdout(&o).starts_with("usage: ep9c build"));
+}
+
+/// A command-line argument that is not UTF-8 (a Unix file name can be any bytes) is a usage
+/// error, exit 2, and not a panic (Codex round 1 on PR-B, F5).
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_not_utf8_is_exit_2() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = fresh_dir("argv");
+    fs::write(dir.join("a.js"), SMALL).unwrap();
+    let cases: [&[&OsStr]; 3] = [
+        &[OsStr::new("inspect"), OsStr::from_bytes(b"\xff.ep9u")],
+        &[
+            OsStr::new("build"),
+            OsStr::new("--bytecode"),
+            OsStr::from_bytes(b"\xff.js"),
+            OsStr::new("-o"),
+            OsStr::new("a.ep9u"),
+        ],
+        &[
+            OsStr::new("build"),
+            OsStr::new("--bytecode"),
+            OsStr::new("a.js"),
+            OsStr::new("-o"),
+            OsStr::from_bytes(b"\xff.ep9u"),
+        ],
+    ];
+    for args in cases {
+        let o = Command::new(env!("CARGO_BIN_EXE_ep9c"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .expect("ep9c runs");
+        let err = stderr(&o);
+        assert_eq!(code(&o), EXIT_USAGE, "{args:?}: {err}");
+        assert!(
+            err.starts_with("ep9c: an argument is not UTF-8: "),
+            "{args:?}: {err}"
+        );
+        assert!(err.contains("usage: ep9c build"), "{args:?}: {err}");
+        assert!(!err.contains("panicked"), "{args:?}: {err}");
+        assert!(stdout(&o).is_empty(), "{args:?}");
+    }
+    let left: BTreeSet<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, BTreeSet::from(["a.js".to_string()]));
 }
 
 /// A missing input and an output that cannot be written are I/O errors: exit 2, no unit and no

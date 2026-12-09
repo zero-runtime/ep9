@@ -8,11 +8,15 @@
 //!                                   a compile error: the text `ep9` prints ------> Compile (exit 1)
 //!    ep9_unit::blob::write_unit(unit, text, host)
 //!                                   over the size limits (row X9), ... ----------> Compile (exit 1)
-//!  write_file(out, bytes)           a temp file beside `out`, then a rename ----> Io (exit 2)
+//!  write_file(out, bytes)           a new temp file beside `out`, then a rename -> Io (exit 2)
 //! ```
 
+use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ep9_frontend::{CodegenError, CompileError, CompileOptions, Position, SourceOpts, Strictness};
 use ep9_unit::HostInfo;
@@ -71,7 +75,7 @@ impl fmt::Display for Failure {
 /// The text of `path`: a file that cannot be read or is not UTF-8 is an [`Failure::Io`] (the
 /// `ep9` lines and exit status for the same file).
 pub fn read_text(path: &Path) -> Result<String, Failure> {
-    let bytes = std::fs::read(path)
+    let bytes = fs::read(path)
         .map_err(|e| Failure::Io(format!("ep9c: cannot read {}: {e}", path.display())))?;
     String::from_utf8(bytes).map_err(|_| {
         Failure::Io(format!(
@@ -106,24 +110,55 @@ pub fn unit_bytes(
         .map_err(|e| Failure::Compile(format!("ep9c: {name}: cannot write the unit: {e}")))
 }
 
+/// The temp names [`write_file`] tries after the first one when a name is taken.
+const TEMP_TRIES: u32 = 8;
+
+/// The counter in the temp names of this process.
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+/// The temp path number `n` of `out` (the file name `name`): `.<name>.<pid>.<n>.tmp` beside it.
+fn temp_path(out: &Path, name: &OsStr, n: u64) -> PathBuf {
+    let mut t = OsString::from(".");
+    t.push(name);
+    t.push(format!(".{}.{n}.tmp", std::process::id()));
+    out.with_file_name(t)
+}
+
 /// Writes `bytes` to `out` through a temp file in the same directory and a rename, so a reader
 /// sees the whole unit or the file that was there before, never a part.
+///
+/// The temp file is a new file (`create_new`: never an existing file, never through a link at
+/// the name). A name that is taken (another writer's file or link, for example a writer in
+/// another pid space) is never opened or removed: the next name, at most 8 more (`TEMP_TRIES`).
+/// When no new file can be made, nothing is removed. Only the temp file of this call is removed
+/// when the write or the rename fails. This is the form of the A1 cache writer
+/// (`ep9_unit::cache`, `Cache::write`).
 pub fn write_file(out: &Path, bytes: &[u8]) -> Result<(), Failure> {
-    let io = |e: std::io::Error| Failure::Io(format!("ep9c: cannot write {}: {e}", out.display()));
+    let fail = |e: io::Error| Failure::Io(format!("ep9c: cannot write {}: {e}", out.display()));
     let name = out
         .file_name()
         .ok_or_else(|| Failure::Io(format!("ep9c: {}: not a file name", out.display())))?;
-    let mut tmp_name = std::ffi::OsString::from(".");
-    tmp_name.push(name);
-    tmp_name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = out.with_file_name(tmp_name);
-    if let Err(e) = std::fs::write(&tmp, bytes) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(io(e));
+    let mut tries = 0;
+    let (tmp, mut file) = loop {
+        let tmp = temp_path(out, name, NEXT_TEMP.fetch_add(1, Ordering::Relaxed));
+        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < TEMP_TRIES => {
+                tries += 1;
+            }
+            Err(e) => return Err(fail(e)),
+        }
+    };
+    // The file is closed before the rename.
+    let written = file.write_all(bytes);
+    drop(file);
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(fail(e));
     }
-    std::fs::rename(&tmp, out).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        io(e)
+    fs::rename(&tmp, out).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        fail(e)
     })
 }
 
@@ -153,5 +188,85 @@ pub fn compile_error_text(file: &str, e: &CodegenError) -> String {
         ),
         CodegenError::Limit(m) => format!("{}RangeError: {m}", at(file, None)),
         CodegenError::Internal(m) => format!("{}internal BytecodeGen error: {m}", at(file, None)),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    /// A new empty directory under this build's `OUT_DIR` (in the target dir, never `/tmp`).
+    fn scratch(name: &str) -> PathBuf {
+        let dir = Path::new(env!("OUT_DIR")).join(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    fn is_link(p: &Path) -> bool {
+        fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+    }
+
+    /// A temp name that is taken (a regular file, a link to another file, a dangling link) is
+    /// never written through, truncated or removed; the unit goes to `out` as a new regular file
+    /// (Codex round 1 on PR-B, F1). When every name is taken, the write fails and leaves each
+    /// file as it was. One test: the names come from the one process counter.
+    #[test]
+    fn a_taken_temp_name_is_never_written_or_removed() {
+        let dir = scratch("write-file");
+        let victim = dir.join("victim");
+        fs::write(&victim, "keep").unwrap();
+        let out = dir.join("a.ep9u");
+        let name = out.file_name().unwrap();
+        // The name form before the fix (`.<name>.<pid>.tmp`) and the next 3 names of this
+        // process: a regular file, a link to `victim`, a dangling link.
+        let old = dir.join(format!(".a.ep9u.{}.tmp", std::process::id()));
+        symlink(&victim, &old).unwrap();
+        let n = NEXT_TEMP.load(Ordering::Relaxed);
+        let (file, link, dangling) = (
+            temp_path(&out, name, n),
+            temp_path(&out, name, n + 1),
+            temp_path(&out, name, n + 2),
+        );
+        fs::write(&file, "other").unwrap();
+        symlink(&victim, &link).unwrap();
+        symlink(dir.join("ghost"), &dangling).unwrap();
+
+        assert_eq!(write_file(&out, b"unit"), Ok(()));
+        assert_eq!(fs::read(&victim).unwrap(), b"keep");
+        assert_eq!(fs::read(&file).unwrap(), b"other");
+        assert!(is_link(&old) && is_link(&link) && is_link(&dangling));
+        assert!(!dir.join("ghost").exists());
+        assert!(fs::symlink_metadata(&out).unwrap().is_file());
+        assert_eq!(fs::read(&out).unwrap(), b"unit");
+        // The 4th name was this call's temp file: renamed, so not there now.
+        assert!(!temp_path(&out, name, n + 3).exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 6);
+
+        // Every name taken: the first one and TEMP_TRIES more.
+        let out = dir.join("b.ep9u");
+        let name = out.file_name().unwrap();
+        let n = NEXT_TEMP.load(Ordering::Relaxed);
+        let taken: Vec<PathBuf> = (0..=u64::from(TEMP_TRIES))
+            .map(|i| temp_path(&out, name, n + i))
+            .collect();
+        for t in &taken {
+            fs::write(t, "taken").unwrap();
+        }
+        match write_file(&out, b"unit") {
+            Err(Failure::Io(m)) => assert!(m.starts_with("ep9c: cannot write "), "{m}"),
+            other => panic!("want an Io failure, got {other:?}"),
+        }
+        assert!(!out.exists());
+        for t in &taken {
+            assert_eq!(fs::read(t).unwrap(), b"taken", "{}", t.display());
+        }
+        assert_eq!(
+            NEXT_TEMP.load(Ordering::Relaxed),
+            n + u64::from(TEMP_TRIES) + 1
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
