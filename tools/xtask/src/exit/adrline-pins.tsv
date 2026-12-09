@@ -609,3 +609,12 @@ history	H14-frames-and-dispatch.md	`:229`	| 3 Verifier (M17-P2 amendment: the 20
 # the H14 row 1 Reviewer of the M17-P2 set read VM_LAYOUT_VERSION 1 at c70f2acf, so the row keeps the line of its commit.
 pin	H17-object-layout.md	crates/ep9_vm/src/versions.rs:109-118	crates/ep9_vm/src/versions.rs	^/// The VM layout \(C-18, doc 13 C-18	0	^pub const VM_LAYOUT_VERSION: u32 = 	0
 history	H14-frames-and-dispatch.md	crates/ep9_vm/src/versions.rs:118	| 1 Reviewer (M17-P2 amendment: the 2026-12-05 fill row, car 3 NL-1, the FunctionInfo vector word)	c70f2acf	^pub const VM_LAYOUT_VERSION: u32 = 1;$
+# T1 PR 3 (seam S-1): the code space and its tests moved from crates/ep9_baseline to crates/ep9_tier, so the
+# review rows that read the old files keep the numbers of the commit they read (H28: the T1-INFRA rewrite set of
+# 2026-12-03 at 45008b66 and 813bd423; H38: the older-sets row 3 Verifier, "M at b85ac870").
+history	H28-platform-layer.md	crates/ep9_baseline/src/space.rs:260	| 4 Data (T1-INFRA amendment: the 2026-12-03 rewrite row	45008b66	self\.space\.mem\.open_write\(self\.offset, self\.obj_len\)
+history	H28-platform-layer.md	crates/ep9_baseline/src/space.rs:260	| 1b Second reviewer (T1-INFRA amendment: the 2026-12-03 rewrite row	45008b66	self\.space\.mem\.open_write\(self\.offset, self\.obj_len\)
+history	H28-platform-layer.md	crates/ep9_baseline/tests/space.rs:221-225	| 1b Second reviewer (T1-INFRA amendment: the 2026-12-03 rewrite row	813bd423	let wx = stderr\.contains\("child: jit write protect supported = 1"\);
+history	H38-baseline-tier-t1.md	crates/ep9_baseline/src/space.rs:326-330	| 3 Verifier (H38 Accept PR, lane L3, older sets: the 2026-12-01 fill row, I2 and I4 built, I3 v0 code)	b85ac870	^    pub fn publish\(self, sink: &mut dyn PublishSink, name: &str\)
+history	H38-baseline-tier-t1.md	crates/ep9_baseline/tests/space.rs:80-110	| 3 Verifier (H38 Accept PR, lane L3, older sets: the 2026-12-01 fill row, I2 and I4 built, I3 v0 code)	b85ac870	^/// A sink whose registry step fails
+history	H38-baseline-tier-t1.md	crates/ep9_baseline/src/space.rs:126-129	| 3 Verifier (H38 Accept PR, lane L3, older sets: the 2026-12-01 fill row, I2 and I4 built, I3 v0 code)	b85ac870	^    fn profiler\(&mut self, code: Range<usize>, name: &str\)
