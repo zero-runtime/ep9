@@ -1639,6 +1639,14 @@ ep9_vm::tier::InstallRefused :: variant Breakpoint
 ep9_vm::tier::InstallRefused :: variant Install(InstallError)
 ep9_vm::tier::InstallRefused :: variant NoVector
 ep9_vm::tier::RT_INLINE_CAP :: const RT_INLINE_CAP: usize
+ep9_vm::tier::Registered :: impl Registered<'_>
+ep9_vm::tier::Registered :: impl Registered<'_> :: fn commit(self) -> CodeEntry
+ep9_vm::tier::Registered :: impl Registered<'_> :: fn entry(&self) -> CodeEntry
+ep9_vm::tier::Registered :: impl core::fmt::Debug for Registered<'_>
+ep9_vm::tier::Registered :: impl core::ops::drop::Drop for Registered<'_>
+ep9_vm::tier::Registered :: impl<'r> !core::marker::Send for Registered<'r> (auto)
+ep9_vm::tier::Registered :: impl<'r> !core::marker::Sync for Registered<'r> (auto)
+ep9_vm::tier::Registered :: struct Registered<'r> { .. }
 ep9_vm::tier::TierCx :: impl TierCx<'_>
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn frame(&self) -> usize
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn offset(&self) -> u32
@@ -1647,6 +1655,8 @@ ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn state(&mut self) -> &mut core::opt
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: unsafe fn install(&mut self, FunctionRef<'_>, DispatchKind, core::ops::range::Range<usize>) -> core::result::Result<CodeEntry, InstallRefused>
 ep9_vm::tier::TierCx :: impl<'t> !core::marker::Send for TierCx<'t> (auto)
 ep9_vm::tier::TierCx :: impl<'t> !core::marker::Sync for TierCx<'t> (auto)
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t>
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: unsafe fn register<'r>(&mut self, FunctionRef<'r>, DispatchKind, core::ops::range::Range<usize>) -> core::result::Result<Registered<'r>, InstallRefused> where 't: 'r
 ep9_vm::tier::TierCx :: struct TierCx<'t> { .. }
 ep9_vm::tier::TierHooks :: field on_hot: fn(&mut TierCx<'_>, FunctionRef<'_>, HotReason)
 ep9_vm::tier::TierHooks :: field on_invalidate: fn(&mut TierCx<'_>, CodeEntry)

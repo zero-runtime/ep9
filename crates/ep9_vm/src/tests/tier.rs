@@ -12,6 +12,7 @@
 //! | `FirstEntry` gives `Cx` threshold 0 | [`first_entry_gives_threshold_0`] |
 //! | the setter | [`the_setter_compares_the_table_address_and_the_start`], [`a_jitless_isolate_takes_no_tier_hooks`] |
 //! | the rules (vector, refusal, install) | [`a_function_with_no_vector_is_not_offered`], [`a_refusal_resets_the_hotness`], [`install_marks_the_word_and_a_refusal_changes_nothing`] |
+//! | T1 PR 3: the D6 profiler seat (`TierCx::register`, `Registered::commit`) | [`register_adds_the_entry_and_leaves_the_slot`], [`a_dropped_registration_takes_the_entry_back`], [`a_pending_function_is_not_registered_twice`], [`register_refuses_as_install_does`] |
 //!
 //! The hook tests need the jit preset (a jitless isolate takes no table), so they run only
 //! in a build with the `jit` feature; the others run in every build. The hooks write to
@@ -26,13 +27,14 @@ use ep9_bytecode::{FunctionId, Opcode, VerifiedUnit, decode_at};
 use super::ic::int;
 use super::{Asm, config, meta, on_big_stack, unit};
 use crate::abi::export_facts;
-use crate::dispatch::DispatchKind;
+use crate::dispatch::{CodeEntry, CodeRegistry, DispatchKind};
 use crate::frame::{UNDEFINED, native_ptr, slot};
 use crate::interp::Cx;
 use crate::layout;
+use crate::runtime::Runtime;
 use crate::tier::{
-    FunctionRef, HotReason, InstallError, InstallRefused, TierCx, TierHooks, TierStart, TierState,
-    TierWord,
+    FunctionRef, HotReason, InstallError, InstallRefused, Registered, TierCx, TierHooks, TierStart,
+    TierState, TierWord,
 };
 use crate::unit::FunctionInfo;
 use crate::versions;
@@ -49,6 +51,42 @@ enum Mode {
     Refuse,
     /// At the first `LoopPoll`: a refused install (kind Opt), then an install of [`FAKE`].
     Install,
+    /// At the first `LoopPoll`: the steps of one [`Seat`] test ([`seat_steps`]).
+    Seat(Seat),
+}
+
+/// The steps of one test of the D6 profiler seat (T1 PR 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seat {
+    /// `register`, then `commit`, then `uninstall_code`.
+    Commit,
+    /// 2 times: `register`, then a drop.
+    Drop,
+    /// `register`, then `register` with another range, then both drop.
+    Twice,
+    /// The refusals: a function with no vector, kind Opt, an empty range.
+    Refusals,
+}
+
+/// The registry entry at the start of [`FAKE`], the registry length, and the slot and word
+/// of one function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Probe {
+    entry: Option<CodeEntry>,
+    len: usize,
+    slot: Option<DispatchKind>,
+    slot_entry: usize,
+    word: TierWord,
+}
+
+/// One step of [`seat_steps`]: its name, its result (None for a drop or an uninstall), and
+/// the probes of `f` and `h` after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SeatStep {
+    step: &'static str,
+    result: Option<Result<CodeEntry, InstallRefused>>,
+    f: Probe,
+    h: Probe,
 }
 
 /// One `on_hot` call.
@@ -86,6 +124,12 @@ thread_local! {
     static INSTALLED: Cell<Option<Installed>> = const { Cell::new(None) };
     /// [`Tally`] drops and the count of the last one dropped.
     static DROPS: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+    /// The runtime and the FunctionInfo of `f` and `h` of the run ([`seat_run`] sets them).
+    static SEAT_PTRS: Cell<(*const Runtime, *const FunctionInfo, *const FunctionInfo)> =
+        const { Cell::new((core::ptr::null(), core::ptr::null(), core::ptr::null())) };
+    /// The seat steps ran (they run 1 time per run).
+    static SEAT_DONE: Cell<bool> = const { Cell::new(false) };
+    static SEAT_LOG: RefCell<Vec<SeatStep>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The tier manager's state in the slot: the `on_hot` calls it saw.
@@ -103,6 +147,92 @@ static FAKE: [u8; 16] = [0; 16];
 fn fake() -> core::ops::Range<usize> {
     let a = FAKE.as_ptr().addr();
     a..a + FAKE.len()
+}
+
+/// A second range no registry entry holds (never run).
+static FAKE2: [u8; 16] = [0; 16];
+
+fn fake2() -> core::ops::Range<usize> {
+    let a = FAKE2.as_ptr().addr();
+    a..a + FAKE2.len()
+}
+
+fn probe(rt: &Runtime, fi: &FunctionInfo) -> Probe {
+    let reg = rt.registry.borrow();
+    Probe {
+        entry: reg.lookup(fake().start),
+        len: reg.len(),
+        slot: fi.slot.kind(),
+        slot_entry: fi.slot.entry(),
+        word: FunctionRef::of(fi).tier(),
+    }
+}
+
+/// The result of a `register` step, as the log keeps it.
+fn kept(r: &Result<Registered<'_>, InstallRefused>) -> Option<Result<CodeEntry, InstallRefused>> {
+    Some(r.as_ref().map(Registered::entry).map_err(|e| *e))
+}
+
+/// The steps of `seat` in the hook of `f`'s first `LoopPoll`. No step leaves code in a slot
+/// when the hook returns, so the fake ranges are never entered.
+fn seat_steps(cx: &mut TierCx<'_>, f: FunctionRef<'_>, seat: Seat) {
+    let (rt, fi, h) = SEAT_PTRS.with(Cell::get);
+    // SAFETY: `seat_run` set the pointers from the isolate that runs this hook, so they live.
+    let (rt, fi, h) = unsafe { (&*rt, &*fi, &*h) };
+    assert_eq!(f.id(), core::ptr::from_ref(fi).addr(), "the hook of f");
+    let log = |step, result| {
+        let s = SeatStep {
+            step,
+            result,
+            f: probe(rt, fi),
+            h: probe(rt, h),
+        };
+        SEAT_LOG.with(|l| l.borrow_mut().push(s));
+    };
+    log("before", None);
+    let base = DispatchKind::Baseline;
+    match seat {
+        Seat::Commit => {
+            // SAFETY: the fake code is never entered: the hook puts f back on T0 before it
+            // returns, and the running frame of f stays on T0.
+            let r = unsafe { cx.register(f, base, fake()) };
+            log("register", kept(&r));
+            let e = r.expect("registered").commit();
+            log("commit", Some(Ok(e)));
+            let back = crate::native::uninstall_code(rt, fi);
+            log("uninstall", Some(back.map_err(InstallRefused::Install)));
+        }
+        Seat::Drop => {
+            for step in ["register", "register again"] {
+                // SAFETY: no commit: the slot never names the fake code.
+                let r = unsafe { cx.register(f, base, fake()) };
+                log(step, kept(&r));
+                drop(r);
+                log("drop", None);
+            }
+        }
+        Seat::Twice => {
+            // SAFETY: no commit: the slot never names the fake code.
+            let r1 = unsafe { cx.register(f, base, fake()) };
+            log("register", kept(&r1));
+            // SAFETY: as above.
+            let r2 = unsafe { cx.register(f, base, fake2()) };
+            log("register again", kept(&r2));
+            drop(r2);
+            drop(r1);
+            log("drop", None);
+        }
+        Seat::Refusals => {
+            let mut step = |name, f: FunctionRef<'_>, kind, code| {
+                // SAFETY: each step is refused, so nothing names the fake code.
+                let r = unsafe { cx.register(f, kind, code) };
+                log(name, kept(&r));
+            };
+            step("no vector", FunctionRef::of(h), base, fake());
+            step("kind", f, DispatchKind::Opt, fake());
+            step("empty", f, base, fake().start..fake().start);
+        }
+    }
 }
 
 /// The function of the frame `fp` (a live frame of the sample).
@@ -161,7 +291,11 @@ fn count_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason) {
                 }));
             });
         }
-        Mode::Refuse | Mode::Install => {}
+        Mode::Seat(seat) if reason == HotReason::LoopPoll && !SEAT_DONE.with(Cell::get) => {
+            SEAT_DONE.with(|d| d.set(true));
+            seat_steps(cx, f, seat);
+        }
+        Mode::Refuse | Mode::Install | Mode::Seat(_) => {}
     }
 }
 
@@ -190,6 +324,9 @@ fn reset(mode: Mode) {
     SEEN.with(|s| s.borrow_mut().clear());
     INSTALLED.with(|i| i.set(None));
     DROPS.with(|d| d.set((0, 0)));
+    SEAT_PTRS.with(|p| p.set((core::ptr::null(), core::ptr::null(), core::ptr::null())));
+    SEAT_DONE.with(|d| d.set(false));
+    SEAT_LOG.with(|l| l.borrow_mut().clear());
 }
 
 fn seen() -> Vec<Seen> {
@@ -719,4 +856,174 @@ fn install_marks_the_word_and_a_refusal_changes_nothing() {
     let loop_polls = s.iter().filter(|e| e.reason == HotReason::LoopPoll).count();
     assert_eq!(loop_polls, 1, "the installed function is not offered again");
     assert_eq!((w.state(), w.hotness()), (TierState::Installed, 2));
+}
+
+// ---- the D6 profiler seat (T1 PR 3, route TIER-JITDUMP-SEAT) ---------------------------------
+
+/// Runs `f` with budget 1 under the counting table in [`Mode::Seat`]: its first `LoopPoll`
+/// runs the steps of `seat`. Then `f` runs again (on T0: no step leaves code in its slot).
+/// Returns the steps and the id of `f` (its FunctionInfo address).
+fn seat_run(seat: Seat) -> (Vec<SeatStep>, usize) {
+    on_big_stack(move || {
+        reset(Mode::Seat(seat));
+        let mut iso = loaded(
+            config(Dispatch::Sibling, false),
+            ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled),
+        );
+        let (rt, fi, h) = (
+            core::ptr::from_ref::<Runtime>(&iso.rt),
+            core::ptr::from_ref(info(&iso, 1)),
+            core::ptr::from_ref(info(&iso, 3)),
+        );
+        SEAT_PTRS.with(|p| p.set((rt, fi, h)));
+        assert_eq!(call(&mut iso, "f", Some(1)).to_bits(), int(3));
+        assert!(SEAT_DONE.with(Cell::get), "the hook ran the steps");
+        assert_eq!(call(&mut iso, "f", Some(1)).to_bits(), int(3), "f on T0");
+        (SEAT_LOG.with(RefCell::take), fi.addr())
+    })
+}
+
+/// The registry entry of the fake range for the function `function`.
+fn fake_entry(function: usize) -> CodeEntry {
+    CodeEntry {
+        kind: DispatchKind::Baseline,
+        start: fake().start,
+        len: FAKE.len(),
+        function,
+    }
+}
+
+/// `register` adds the registry entry and says `Installed` in the word, and leaves the slot on
+/// T0; `commit` writes the slot (H38 D6: the profiler step goes between the 2).
+#[test]
+fn register_adds_the_entry_and_leaves_the_slot() {
+    if !jit_runs() {
+        return;
+    }
+    let (steps, id) = seat_run(Seat::Commit);
+    let names: Vec<_> = steps.iter().map(|s| s.step).collect();
+    assert_eq!(names, ["before", "register", "commit", "uninstall"]);
+    let [before, reg, commit, back] = [steps[0], steps[1], steps[2], steps[3]];
+    let want = fake_entry(id);
+    assert_eq!(before.f.entry, None);
+    assert_eq!(before.f.slot, Some(DispatchKind::Interp));
+    assert_eq!(before.f.word.state(), TierState::Idle);
+    assert_eq!(reg.result, Some(Ok(want)));
+    assert_eq!(
+        (reg.f.entry, reg.f.len, reg.f.word.state()),
+        (Some(want), before.f.len + 1, TierState::Installed),
+        "register: the entry and the word"
+    );
+    assert_eq!(
+        (reg.f.slot, reg.f.slot_entry),
+        (before.f.slot, before.f.slot_entry),
+        "register: no slot write"
+    );
+    assert_eq!(reg.f.word.hotness(), before.f.word.hotness());
+    assert_eq!(commit.result, Some(Ok(want)));
+    assert_eq!(
+        (commit.f.slot, commit.f.slot_entry, commit.f.entry),
+        (Some(DispatchKind::Baseline), fake().start, Some(want)),
+        "commit: the slot, last"
+    );
+    assert_eq!(
+        back.result,
+        Some(Ok(want)),
+        "uninstall_code finds it by the slot"
+    );
+    assert_eq!((back.f.entry, back.f.len), (None, before.f.len));
+    assert_eq!(
+        (back.f.slot, back.f.slot_entry),
+        (before.f.slot, before.f.slot_entry)
+    );
+}
+
+/// A `Registered` dropped with no commit takes its registry entry back and puts the word back
+/// (rule S-2), so a second `register` of the same range passes.
+#[test]
+fn a_dropped_registration_takes_the_entry_back() {
+    if !jit_runs() {
+        return;
+    }
+    let (steps, id) = seat_run(Seat::Drop);
+    let names: Vec<_> = steps.iter().map(|s| s.step).collect();
+    assert_eq!(
+        names,
+        ["before", "register", "drop", "register again", "drop"]
+    );
+    let before = steps[0];
+    for s in [steps[1], steps[3]] {
+        assert_eq!(s.result, Some(Ok(fake_entry(id))), "{}", s.step);
+        assert_eq!(s.f.entry, Some(fake_entry(id)), "{}", s.step);
+        assert_eq!(s.f.word.state(), TierState::Installed, "{}", s.step);
+    }
+    for s in [steps[2], steps[4]] {
+        assert_eq!(
+            s.f, before.f,
+            "a drop puts the registry, the slot and the word back"
+        );
+    }
+}
+
+/// Between `register` and `commit` the slot is still on T0; the word guard (rule S-3) refuses
+/// a second `register` of the function, so the registry gets 1 entry only.
+#[test]
+fn a_pending_function_is_not_registered_twice() {
+    if !jit_runs() {
+        return;
+    }
+    let (steps, id) = seat_run(Seat::Twice);
+    let names: Vec<_> = steps.iter().map(|s| s.step).collect();
+    assert_eq!(names, ["before", "register", "register again", "drop"]);
+    let [before, reg, again, dropped] = [steps[0], steps[1], steps[2], steps[3]];
+    assert_eq!(reg.result, Some(Ok(fake_entry(id))));
+    assert_eq!(
+        again.result,
+        Some(Err(InstallRefused::Install(InstallError::AlreadyNative)))
+    );
+    assert_eq!(again.f.len, before.f.len + 1, "1 entry only");
+    assert_eq!(
+        again.f.word, reg.f.word,
+        "the refusal keeps the pending word"
+    );
+    assert_eq!(dropped.f, before.f);
+}
+
+/// `register` refuses as `install` does (one check list): no vector, kind Opt, an empty
+/// range. Each refusal leaves the registry, the slot and the word as they were.
+#[test]
+fn register_refuses_as_install_does() {
+    if !jit_runs() {
+        return;
+    }
+    let (steps, _) = seat_run(Seat::Refusals);
+    let got: Vec<_> = steps.iter().map(|s| (s.step, s.result)).collect();
+    assert_eq!(
+        got,
+        [
+            ("before", None),
+            ("no vector", Some(Err(InstallRefused::NoVector))),
+            (
+                "kind",
+                Some(Err(InstallRefused::Install(InstallError::Kind(
+                    DispatchKind::Opt
+                ))))
+            ),
+            (
+                "empty",
+                Some(Err(InstallRefused::Install(InstallError::Registry(
+                    crate::RegistryError::Empty
+                ))))
+            ),
+        ]
+    );
+    let before = steps[0];
+    for s in &steps[1..] {
+        assert_eq!(
+            (s.f, s.h),
+            (before.f, before.h),
+            "{}: nothing changes",
+            s.step
+        );
+    }
 }

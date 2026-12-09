@@ -1650,32 +1650,11 @@ pub(crate) unsafe fn install_code(
     kind: DispatchKind,
     code: Range<usize>,
 ) -> Result<CodeEntry, InstallError> {
-    if !matches!(kind, DispatchKind::Baseline | DispatchKind::AotBaseline) {
-        return Err(InstallError::Kind(kind));
-    }
-    if fi.host.is_some() || !fi.is_bytecode() || fi.code.is_null() {
-        return Err(InstallError::NotBytecode);
-    }
-    if fi.is_class_constructor() && !installs_class_code(kind) {
-        return Err(InstallError::ClassConstructor);
-    }
-    if fi.is_generator() || fi.is_async_function() || fi.is_async_generator() {
-        return Err(InstallError::Generator);
-    }
-    if fi.slot.kind_byte() != DispatchKind::Interp as u8 {
-        return Err(InstallError::AlreadyNative);
-    }
-    let entry = CodeEntry {
-        kind,
-        start: code.start,
-        len: code.end.saturating_sub(code.start),
-        function: core::ptr::from_ref(fi).addr(),
-    };
-    rt.registry
-        .borrow_mut()
-        .register(entry)
-        .map_err(InstallError::Registry)?;
-    fi.slot.install(kind, code.start);
+    // The checks and the registry entry are `register_code` (at the end of the file, T1 PR 3):
+    // one check list for both. The slot write stays the last step.
+    // SAFETY: the caller's contract, which is the contract of `register_code`.
+    let entry = unsafe { register_code(rt, fi, kind, code) }?;
+    fi.slot.install(kind, entry.start);
     Ok(entry)
 }
 
@@ -1970,4 +1949,50 @@ pub(crate) fn native_callee_for<'a>(callee: u64, new_target: u64) -> Option<&'a 
     } else {
         native_construct_callee(callee)
     }
+}
+
+// ---- the registry half of `install_code` (T1 PR 3, route TIER-JITDUMP-SEAT) -----------------
+//
+// At the end of the file, so no cited line above moves (`install_code` keeps line 1647).
+
+/// The registry half of [`install_code`]: every check of it, then the [`CodeEntry`] in the
+/// isolate's code registry. It writes no slot: the caller writes it last
+/// ([`install_code`], or `tier::Registered::commit` after the profiler step, H38 D6). Refused
+/// as [`install_code`] refuses, before the registry changes.
+///
+/// # Safety
+/// As [`install_code`]. Also: until the slot write, the caller keeps the entry or takes it
+/// back (`CodeRegistry::unregister` of its start).
+pub(crate) unsafe fn register_code(
+    rt: &Runtime,
+    fi: &FunctionInfo,
+    kind: DispatchKind,
+    code: Range<usize>,
+) -> Result<CodeEntry, InstallError> {
+    if !matches!(kind, DispatchKind::Baseline | DispatchKind::AotBaseline) {
+        return Err(InstallError::Kind(kind));
+    }
+    if fi.host.is_some() || !fi.is_bytecode() || fi.code.is_null() {
+        return Err(InstallError::NotBytecode);
+    }
+    if fi.is_class_constructor() && !installs_class_code(kind) {
+        return Err(InstallError::ClassConstructor);
+    }
+    if fi.is_generator() || fi.is_async_function() || fi.is_async_generator() {
+        return Err(InstallError::Generator);
+    }
+    if fi.slot.kind_byte() != DispatchKind::Interp as u8 {
+        return Err(InstallError::AlreadyNative);
+    }
+    let entry = CodeEntry {
+        kind,
+        start: code.start,
+        len: code.end.saturating_sub(code.start),
+        function: core::ptr::from_ref(fi).addr(),
+    };
+    rt.registry
+        .borrow_mut()
+        .register(entry)
+        .map_err(InstallError::Registry)?;
+    Ok(entry)
 }
