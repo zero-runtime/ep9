@@ -1080,6 +1080,11 @@ fn new_unique(rt: &Runtime, proto: u64, d: u64, counts: u64, flags: i32, info: u
 /// The child of `shape` for the key and attributes, if the transition is live: the +32 word,
 /// then the sorted table ([`table_find`]: a scan up to [`TABLE_SCAN_MAX`] slots, else a binary
 /// search). Debug builds check one child per (key, attributes) ([`debug_one_child`]).
+///
+/// Its callers (`add_with`, `Cx::json_member`) inline it (`#[inline(always)]`): with the second
+/// caller, the release build kept it out of line, and each property add paid a call (m17-p7
+/// bench mode: t0-gen +3.4% Ir, together with `props::field_init`).
+#[inline(always)]
 pub(crate) fn find_transition(shape: u64, key: u64, attrs: i32, how: Probe) -> Option<u64> {
     let s = cell(shape);
     let t = rd(s, shf::TRANSITION);
@@ -2091,6 +2096,12 @@ fn lower_bound(t: CellPtr, cap: usize, want: (u32, i32)) -> usize {
 /// The child in the table `tab` (a TRANSITIONS cell) that added `key` with `attrs`, if it is
 /// live. Up to [`TABLE_SCAN_MAX`] slots a scan; past that the binary search, then the entries
 /// of the equal pair until the first greater one. Not a GC point.
+///
+/// Inline (`#[inline(always)]`) in [`find_transition`]: that function is inlined in 2 places,
+/// so this one has 2 callers, and the release build kept it out of line. An add on a shape
+/// with a table (the empty object's shape) then paid a call (m17-p7: t0-gen +1.8% Ir with
+/// only `find_transition` and `props::field_init` inline).
+#[inline(always)]
 fn table_find(tab: u64, key: u64, attrs: i32, how: Probe) -> Option<u64> {
     debug_assert!(kind::cell_kind(tab) == kind::TRANSITIONS.get());
     let t = cell(tab);
