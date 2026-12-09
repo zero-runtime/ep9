@@ -7,6 +7,7 @@
 //! | The isolate's code chunk and its `CodeSpace` live in the isolate's tier slot, made at the first compile: an isolate that compiles nothing pays nothing, and no process-wide store holds a chunk | [`Held::take`] |
 //! | S-5: the state is out of the slot for the length of one hook call (the space lives in it, and the publish needs the `TierCx`) | [`Held`] |
 //! | A hook that panics while it holds the state leaks the state: a slot may name code in its space | `Drop for Held` |
+//! | A put back into a full slot leaks the state too; the slot keeps the state it holds | [`Held::put_back`] |
 //! | S-1: the slot write is `Registered::commit`, in the slot step of the sink only | [`VmSink`] |
 //! | S-2: a registration with no commit takes its registry entry back | `ep9_vm::tier::Registered` |
 //! | The profiler step is advisory (H38 D6 failure rule) | [`VmSink`]: the closure returns nothing |
@@ -83,8 +84,9 @@ impl IsolateTier {
 
 /// The isolate's [`IsolateTier`] while a hook holds it out of the tier slot (rule S-5): the
 /// code space lives in the state, and [`publish`] needs the `TierCx`. [`Held::put_back`] puts
-/// it back. A `Held` dropped with no `put_back` (a panic in the hook) leaks the state: a slot
-/// may name code in its space, so the space must not be freed while the isolate lives.
+/// it back. A `Held` dropped with no `put_back` (a panic in the hook), or put back into a full
+/// slot, leaks the state: a slot may name code in its space, so the space must not be freed
+/// while the isolate lives.
 #[derive(Debug)]
 pub struct Held(Option<Box<IsolateTier>>);
 
@@ -111,13 +113,18 @@ impl Held {
         Ok(Held(Some(tier)))
     }
 
-    /// Puts the state back into the tier slot of `cx`.
+    /// Puts the state back into the tier slot of `cx`. If the slot holds a state already (a
+    /// second [`Held::take`] in the same hook found the slot empty, made a new state and put
+    /// it back first), the slot keeps that state and this one is not put back: it leaks, as a
+    /// `Held` dropped with no `put_back` does (`Drop for Held`). A dispatch slot may name code
+    /// in either space, so neither space is freed while the isolate lives. The check runs in
+    /// every build.
     pub fn put_back(mut self, cx: &mut TierCx<'_>) {
         let slot = cx.state();
-        debug_assert!(
-            slot.is_none(),
-            "the slot was filled while the state was out"
-        );
+        if slot.is_some() {
+            // `self` drops here with its state: `Drop for Held` leaks it.
+            return;
+        }
         *slot = self.0.take().map(|t| t as Box<dyn core::any::Any>);
     }
 }

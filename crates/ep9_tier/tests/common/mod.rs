@@ -1,7 +1,9 @@
 //! Shared parts of the `ep9_tier` tests (H38 I2, I4): the hand-written stubs (written with
 //! `ep9_masm::enc`, emitted by the `Assembler`), their unwind info, the stub ABI, a `JitEnv`,
 //! and the path through the code space. All stub code lives in the tests: the library holds no
-//! stub and installs no slot (H38 R7).
+//! stub. Its one slot write is the slot step of `VmSink` (`Registered::commit`), and no
+//! workspace member depends on the crate (dep-guards check 29), so no binary installs a
+//! Baseline slot (H38 R7).
 //!
 //! Stub rules (the (c) list of the T1-INFRA round 1 review): SP stays a multiple of 16 at
 //! each call; each frame is far below 4 KiB (no stack probe); no X18 (Darwin reserves it); the
