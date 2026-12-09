@@ -73,6 +73,22 @@ test = false
 doc = false
 bench = false
 
+# The A1 code cache entry reader and the bytecode unit opener (a1-design.md section 6): the
+# month-end fuzz only, not in FUZZ_SMOKE.
+[[bin]]
+name = "cache_entry"
+path = "fuzz_targets/cache_entry.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bunit_open"
+path = "fuzz_targets/bunit_open.rs"
+test = false
+doc = false
+bench = false
+
 # The regress fork of the root Cargo.toml (V9-D15): a [patch] applies only at its own workspace
 # root, so this workspace has the same entry (the regexp target runs ep9_regexp, RX0).
 [patch.crates-io]
