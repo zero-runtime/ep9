@@ -255,6 +255,57 @@ fn a_store_failure_turns_the_cache_off() {
     assert!(s.to_string().contains(" store-failed 1 off "), "{s}");
 }
 
+/// A torn entry in a directory that cannot be written: the lookup drops it but cannot delete
+/// it, and the store fails (the file at the entry path is not this store's bytes), so the cache
+/// turns off. Skipped when the directory can still be written (e.g. as root).
+#[cfg(unix)]
+#[test]
+fn a_store_over_a_bad_entry_in_a_read_only_dir_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Gives the directory its mode back at the end (also on a panic), so it can be removed.
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let cache = open("ro-dir");
+    let text = program(6, 200);
+    let req = script(&text);
+    let key = cache.key(&req);
+    let unit = compile(&req).expect("compiles");
+    let path = cache.entry_path(&key);
+    let dir = path.parent().unwrap().to_path_buf();
+    fs::create_dir_all(&dir).unwrap();
+    let entry = encode_entry(&key, &stored_unit_bytes(&unit, cache.build_id()));
+    let torn = &entry[..entry.len() / 2];
+    fs::write(&path, torn).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let _restore = Restore(dir.clone());
+    let probe = dir.join("probe.tmp");
+    if fs::File::create_new(&probe).is_ok() {
+        let _ = fs::remove_file(&probe);
+        eprintln!("skipped: a 0o555 directory can still be written here");
+        return;
+    }
+    assert!(matches!(cache.lookup(&key, &text), Lookup::Drop(_)));
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        torn,
+        "the drop could not delete it"
+    );
+    assert_eq!(cache.store(&key, &unit), Stored::Failed);
+    assert!(cache.is_off());
+    assert_eq!(fs::read(&path).unwrap(), torn, "nothing was written");
+    let s = cache.stats();
+    assert!(
+        s.off && s.failed == 1 && s.store == 0 && s.drop() == 1,
+        "{s}"
+    );
+}
+
 /// A unit that is not the compile of the key's text is never stored (a caller bug).
 #[test]
 fn a_unit_of_another_text_is_not_stored() {

@@ -1190,26 +1190,31 @@ impl Cache {
             std::process::id(),
             NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
         ));
-        let written = fs::File::create_new(&temp)
-            .and_then(|mut f| f.write_all(bytes))
-            .and_then(|()| fs::rename(&temp, &path));
-        if written.is_err() {
+        // The file is closed at the end of the closure, before the rename.
+        let written = fs::File::create_new(&temp).and_then(|mut f| f.write_all(bytes));
+        if let Err(e) = written {
             let _ = fs::remove_file(&temp);
-            // Another writer renamed the same bytes into place first (a rename over an open
-            // file can fail on Windows).
-            if path.is_file() {
+            return Err(e);
+        }
+        if let Err(e) = fs::rename(&temp, &path) {
+            let _ = fs::remove_file(&temp);
+            // A rename over an open file can fail on Windows: when another writer renamed the
+            // same bytes into place first, the entry is there. Any other file is an error.
+            if fs::read(&path).is_ok_and(|b| b == bytes) {
                 return Ok(());
             }
+            return Err(e);
         }
-        written
+        Ok(())
     }
 
     /// Removes the build directories (other than this build's) that no store wrote to for
     /// [`Config::max_age`] before `now` (the newest entry or temp file; with none, the
     /// directory times), temp files older than an hour, and then the oldest entries until the
-    /// cache is at most [`Config::max_bytes`]. Only names of the cache form are touched: build
-    /// directories of 32 hex digits, their 2-hex subdirectories, and `*.ep9cc` and `*.tmp`
-    /// files in those. Best effort: a file that cannot be read or removed is passed over.
+    /// cache is at most [`Config::max_bytes`]. Only build directories of 32 hex digits are
+    /// looked at, and in them only the 2-hex subdirectories. An old build directory is removed
+    /// whole; in the other build directories only `*.ep9cc` and `*.tmp` files are removed.
+    /// Best effort: a file that cannot be read or removed is passed over.
     /// [`Cache::store`] calls it once.
     pub fn sweep(&self, now: SystemTime) -> Swept {
         let mut out = Swept::default();
