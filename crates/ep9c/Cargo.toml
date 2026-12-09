@@ -1,0 +1,59 @@
+[package]
+name = "ep9c"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "The ep9 AOT build tool (plan 08 crate table; H27-Q1): `ep9c build --bytecode` and `ep9c inspect` (A1 stage 1)"
+
+# Own workspace (the ep9_rt form; A1 design section 4.2): the root Cargo.toml lists "crates/ep9c"
+# in `exclude`, so the root Cargo.lock and the ep9 graph do not change. It joins the root
+# workspace later (RT stage 6, or A3 when it needs ep9_baseline). Cargo.lock here is the root
+# lock less the packages this graph does not use: no package of its own but ep9c.
+# .github/scripts/rt-guards.mjs (the EP9C_* checks) keeps the lock versions, the 2 profile tables
+# and the patch table equal to the root ones (A1 row E9: the engine build id names no lock, so an
+# ep9c with another oxc would write other bytecode under the same id). Every build and test uses
+# `--target-dir target` (the root target dir; .gitignore has /crates/ep9c/target/).
+# The root [workspace.package] and [workspace.lints] do not reach this workspace, so the package
+# keys above are written out and src/lib.rs sets the lints.
+[workspace]
+
+# Stage 1 makes no isolate: the front end, the bytecode format and the unit container (path
+# crates only; ep9_unit brings ep9_vm and ep9_heap with no `jit`). No feature list on a line: the
+# writer comes on through the `aot` feature below. No build- or dev-dependencies (rt-guards.mjs
+# EP9C_DEPS); build.rs uses std only.
+[dependencies]
+ep9_bytecode = { path = "../ep9_bytecode" }
+ep9_frontend = { path = "../ep9_frontend" }
+ep9_unit = { path = "../ep9_unit" }
+
+[features]
+# H27-Q1: `ep9c` = `aot` only, no `jit`. `aot` turns on the unit writer (ep9_unit/aot), which is
+# never in the ep9 graph (dep-guards check 10). src/lib.rs refuses a build without it.
+default = ["aot"]
+aot = ["ep9_unit/aot"]
+
+# A copy of the root [profile.release] and [profile.dev-opt] (root Cargo.toml): a [profile] table
+# applies only at the root of the workspace that cargo builds.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"
+panic = "abort"
+
+[profile.dev-opt]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
+# The forks of the root [patch.crates-io] that this graph builds (a [patch] applies only at its
+# own workspace root): regress (ep9_vm -> ep9_regexp) and oxc_parser (ep9_frontend). Run
+# `bash scripts/sync-regress.sh` and `bash scripts/sync-oxc.sh` first. icu_calendar is not in
+# this graph, and an unused patch line makes cargo warn on every run and write [[patch.unused]]
+# into the lock, so it is not here (rt-guards.mjs EP9C_PATCH: the root lines of the packages in
+# this lock, no other).
+[patch.crates-io]
+regress = { path = "../../third_party/regress" }
+oxc_parser = { path = "../../third_party/oxc/crates/oxc_parser" }
