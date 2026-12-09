@@ -3903,7 +3903,8 @@ mod tests {
     }
 
     /// P0-BUILDID (M7-P5 Codex fixer F2, Claude reviewer F1): the paths whose changes make
-    /// `ep9 --version` say "dirty" (`crates/ep9_cli/build.rs` ENGINE_PATHS) are
+    /// `ep9 --version` say "dirty" (ENGINE_PATHS of `crates/ep9_cli/build_freshness.rs`, the
+    /// step that `crates/ep9_cli/build.rs` and `crates/ep9c/build.rs` include) are
     /// `tools/bench/cross/kernels.mjs` TREE_PATHS without `tools/bench`, and this file's
     /// [`ENGINE_PATHS`]. Reads the live sources (the m1-exit `T262_FRESH_PATHS` test form).
     #[test]
@@ -3916,7 +3917,8 @@ mod tests {
                 .map(str::to_string)
                 .collect()
         };
-        let build = std::fs::read_to_string(root.join("crates/ep9_cli/build.rs")).unwrap();
+        let build =
+            std::fs::read_to_string(root.join("crates/ep9_cli/build_freshness.rs")).unwrap();
         let start = build.find("const ENGINE_PATHS").expect("ENGINE_PATHS");
         let body = &build[start..start + build[start..].find("];").unwrap()];
         let built = quoted(&body[body.find('=').unwrap()..]);
@@ -3935,7 +3937,10 @@ mod tests {
             .filter(|p| p != "tools/bench")
             .collect();
         assert_eq!(tree.len(), 10, "{tree:?}");
-        assert_eq!(built, tree, "crates/ep9_cli/build.rs ENGINE_PATHS");
+        assert_eq!(
+            built, tree,
+            "crates/ep9_cli/build_freshness.rs ENGINE_PATHS"
+        );
         assert_eq!(built, ENGINE_PATHS, "m2_exit.rs ENGINE_PATHS");
     }
 
