@@ -253,3 +253,90 @@ fn a_write_into_published_code_faults() {
         "expected an access violation"
     );
 }
+
+/// I2b at the D6 profiler step (H38 S2 "the jitdump file parses"): a sink writes the perf map
+/// line and the jitdump CODE_LOAD of the published text with the `ep9_platform::perf`
+/// writers. The record holds the bytes read back from the code memory, so they equal the
+/// stub text; the perf map names the same range.
+#[cfg(unix)]
+#[test]
+fn the_profiler_step_writes_the_perf_map_and_the_jitdump() {
+    use ep9_platform::perf::{
+        JitDumpFile, PerfMap, ReadRecord, host_elf_mach, perf_map_path, read_jitdump,
+    };
+    use std::fs::File;
+
+    struct Profiler {
+        map: PerfMap<File>,
+        dump: JitDumpFile,
+    }
+    impl PublishSink for Profiler {
+        fn registry(&mut self, _code: Range<usize>, _kind: u8) -> io::Result<()> {
+            Ok(())
+        }
+        fn profiler(&mut self, code: Range<usize>, name: &str) -> io::Result<()> {
+            // SAFETY: `code` is the text of an object that is written and closed (RX, never
+            // written again), and the space that maps it lives during the publish.
+            let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
+            self.map.code(code.start, code.len(), name)?;
+            self.dump.code_load(code.start, bytes, name).map(drop)
+        }
+        fn slot(&mut self, _entry: usize) {}
+    }
+
+    let dir = std::env::temp_dir().join(format!("ep9-baseline-perf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sink = Profiler {
+        map: PerfMap::create_in(&dir).unwrap(),
+        dump: JitDumpFile::create_in(&dir).unwrap(),
+    };
+    let dump_path = sink.dump.path().to_path_buf();
+    let mut c = chunk();
+    let mut space = CodeSpace::new(&mut c).expect("a code space");
+    let stub = const_stub(5);
+    let text = stub.desc.text.clone();
+    let p = space
+        .reserve(text.len(), stub.unwind.clone())
+        .unwrap()
+        .write(&text)
+        .unwrap()
+        .register_unwind()
+        .unwrap()
+        .publish(&mut sink, "ep9 t1 const5")
+        .unwrap();
+    let Profiler { map, dump } = sink;
+    drop(map);
+    dump.close().unwrap();
+
+    let line = std::fs::read_to_string(perf_map_path(&dir, std::process::id())).unwrap();
+    assert_eq!(
+        line,
+        format!("{:x} {:x} ep9 t1 const5\n", p.entry(), text.len())
+    );
+    let (h, recs) = read_jitdump(&std::fs::read(&dump_path).unwrap()).unwrap();
+    assert_eq!(Some(h.elf_mach), host_elf_mach());
+    assert_eq!(recs.len(), 2, "one CODE_LOAD and CODE_CLOSE: {recs:?}");
+    match &recs[0] {
+        ReadRecord::CodeLoad {
+            vma,
+            addr,
+            index,
+            name,
+            code,
+            ..
+        } => {
+            assert_eq!(
+                (*vma, *addr, *index),
+                (p.entry() as u64, p.entry() as u64, 0)
+            );
+            assert_eq!(name, "ep9 t1 const5");
+            assert_eq!(code, &text, "the record holds the published bytes");
+        }
+        r => panic!("not a CODE_LOAD: {r:?}"),
+    }
+    assert!(matches!(recs[1], ReadRecord::CodeClose { .. }));
+    // SAFETY: `p` is the published constant stub; the space lives.
+    assert_eq!(unsafe { call(p.entry(), std::ptr::null(), 0) }, 5);
+    drop(space);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
