@@ -261,7 +261,7 @@ T1 keeps the T0 budget arithmetic: 1 unit per call and per back edge, a poll at 
 | Records in cold bodies (keyed kinds, `typeof`, for-in, closures) | Class S or F: the T0 body records |
 | IC state | Inline hit stores nothing. A miss calls `rt.ic_miss_*` |
 
-- A recording entry takes the site as an argument. It never finds a site by itself (M: P13:349, MC-w15-6).
+- A recording entry takes the site as an argument. It never finds a site by itself (M: P13:349, MC-w15-6). [2026-12-10, S4b PR 4a as built (H13:171; DL T1-S4B-CALLS):] Only 16 `record_call` and 17 `poll_loop` take the slot in (each checks it against the instruction at `off`). 14 `step1`, 18 and 19 take `(fp, off)` and run the T0 body at `off`: the site is the FunctionInfo of `fp` and the slot operand of the instruction at `off`. 15 `run_t0` runs T0 bodies, each at the site of its own frame. 14 at a `TestInstanceOf` reaches `property::instance_of`; its site read is right, because `enter` publishes `fp` and saves `off` first. See the dated note at the end of P13:349.
 - The entry reads the mode inside `ep9_vm` (M: H38:96). `ep9_baseline` reads no mode name (R5).
 - **The H38 sentence:** "T1 code may load a feedback slot through x27 / r14 and test it. It calls an `ep9_vm` entry on a new bit, on an IC miss, and in the call record window. It stores nothing through x27 / r14. This inline load and test meets R15."
 - Later tuning (D): the window test and the poll test fold into 1 unsigned compare on the budget.
