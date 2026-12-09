@@ -173,7 +173,7 @@ Index rows after H37 (new ADRs, filed 2026-12-01; the same columns). "Fix by" is
 
 | ID | Decision | Fix by | Plan | ADR status | File |
 |---|---|---|---|---|---|
-| H38 | Baseline tier T1: frame form, IC address form (NL-2), code memory | Accept 2026-12-03; built in M5 | N | Accepted (2026-12-09; lane L3, the H38 Accept PR, T1-S4D fill row A-0; review record in the file; was Draft (2026-11-30; filed 2026-12-01, records lane)) | [H38-baseline-tier-t1.md](H38-baseline-tier-t1.md) |
+| H38 | Baseline tier T1: frame form, IC address form (NL-2), code memory | Accept 2026-12-03; built in M5 [2026-12-09, the H38 Accept PR: DL T1-S4D moved the Accept to "before S4b merges"; S4b has not merged] | N | Accepted (2026-12-09; lane L3, the H38 Accept PR, T1-S4D fill row A-0; review record in the file; was Draft (2026-11-30; filed 2026-12-01, records lane)) | [H38-baseline-tier-t1.md](H38-baseline-tier-t1.md) |
 | H39 | Root cause of the x86 TS gap (a record ADR for DEBT-5b F5) | Merged before 2026-12-10 24:00 (+0800) | N | Draft (2026-11-30; filed 2026-12-01, records lane) | [H39-x86-ts-gap-root-cause.md](H39-x86-ts-gap-root-cause.md) |
 | H40 | Runtime host contract | Rules: the `ep9_rt` stage 1 merge (aim 2026-12-05); hook list: before the first hook PR | N | Draft (2026-11-30; filed 2026-12-01, records lane) | [H40-runtime-host-contract.md](H40-runtime-host-contract.md) |
 
