@@ -65,7 +65,8 @@
 //!
 //! For each file text `t`, kind `k` and flags `f`: after a store, `lookup(key(t, k, f), t)` gives
 //! a unit equal to the unit that the same compile gives (the build id field apart), with the
-//! same content hash (`tests/invalidation.rs`, `hit_equals_compile_on_the_corpus`).
+//! same content hash (`tests/invalidation.rs`: `hit_equals_compile_on_the_corpus` on a sample,
+//! `hit_equals_compile_on_the_full_corpus` on the BytecodeGen corpus, ignored by default).
 //!
 //! # Tree state (KR-7)
 //!

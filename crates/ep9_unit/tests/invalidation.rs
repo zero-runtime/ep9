@@ -1,6 +1,7 @@
 //! The A1 invalidation list (`expectations/a1-invalidation.txt`; a1-design.md section 6): the
 //! rows that name ep9_unit, the meta-test that ties the list to the `inv_` functions of this
-//! crate's tests, and the equality invariant on the corpus (section 3.5).
+//! crate's tests, and the equality invariant (section 3.5) on a corpus sample (the default
+//! run) and on the full BytecodeGen corpus (ignored by default; run it in release).
 //!
 //! Every cache row uses a cache with the store floor 0 and checks the counts: a MISS or DROP
 //! row ends with a store. The tree state and the id text are arguments (section 3.6), so no
@@ -9,9 +10,10 @@
 mod a1;
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use a1::*;
 use common::{Rng, par_map, rehash};
@@ -137,81 +139,171 @@ fn commonjs(text: &str) -> String {
     format!("(function (exports, require, module, __filename, __dirname) {{ {text}\n}})")
 }
 
-/// The corpus: the e2e programs of ep9_cli (in the repo; at least 300), the test262 harness and
-/// every 40th test262 file under 16 KiB of `test/language` (when the checkout is there), and
-/// the bench pins (when they are there).
-fn corpus() -> Vec<(PathBuf, bool)> {
-    let root = repo_root();
-    let mut files = Vec::new();
-    let mut walk = |dir: PathBuf, every: usize, max_len: u64| {
-        let mut stack = vec![dir];
-        let mut found = Vec::new();
-        while let Some(d) = stack.pop() {
-            let Ok(rd) = fs::read_dir(&d) else {
-                continue;
-            };
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    if p.file_name()
-                        .is_some_and(|n| n != ".git" && n != "node_modules")
-                    {
-                        stack.push(p);
-                    }
-                } else if p
-                    .extension()
-                    .is_some_and(|x| x == "js" || x == "mjs" || x == "cjs")
-                    && fs::metadata(&p).is_ok_and(|m| m.len() <= max_len)
+/// The `.js` and `.mjs` files (with `cjs`, also `.cjs`) under `dir` of at most `max_len` bytes,
+/// sorted; `.git` and `node_modules` are passed over.
+fn files_under(dir: &Path, cjs: bool, max_len: u64) -> Vec<PathBuf> {
+    let mut stack = vec![dir.to_path_buf()];
+    let mut found = Vec::new();
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p.file_name()
+                    .is_some_and(|n| n != ".git" && n != "node_modules")
                 {
-                    found.push(p);
+                    stack.push(p);
                 }
+            } else if p
+                .extension()
+                .is_some_and(|x| x == "js" || x == "mjs" || (cjs && x == "cjs"))
+                && fs::metadata(&p).is_ok_and(|m| m.len() <= max_len)
+            {
+                found.push(p);
             }
         }
-        found.sort();
-        let n = found.len();
-        for p in found.into_iter().step_by(every) {
-            let module = p.extension().is_some_and(|x| x == "mjs");
-            files.push((p, module));
-        }
-        n
-    };
-    let e2e = walk(root.join("crates/ep9_cli/tests/e2e"), 1, u64::MAX);
-    assert!(e2e >= 300, "the e2e programs: {e2e}");
-    walk(root.join("third_party/test262/harness"), 1, u64::MAX);
-    walk(root.join("third_party/test262/test/language"), 40, 16 << 10);
+    }
+    found.sort();
+    found
+}
+
+/// A corpus file, and whether it is a test262 test (its front matter can name the module flag).
+type CorpusFile = (PathBuf, bool);
+
+/// The sample of the default run: the e2e programs of ep9_cli (in the repo; at least 300), the
+/// test262 harness and every 40th test262 file under 16 KiB of `test/language` (when the
+/// checkout is there), and the Octane and V8 v7 pins (when they are there). The corpus that
+/// section 3.5 names is [`corpus_full`].
+fn corpus_sample() -> Vec<CorpusFile> {
+    let root = repo_root();
+    let tp = root.join("third_party");
+    let mut files: Vec<CorpusFile> = Vec::new();
+    let e2e = files_under(&root.join("crates/ep9_cli/tests/e2e"), true, u64::MAX);
+    assert!(e2e.len() >= 300, "the e2e programs: {}", e2e.len());
+    files.extend(e2e.into_iter().map(|p| (p, false)));
+    let harness = files_under(&tp.join("test262/harness"), true, u64::MAX);
+    files.extend(harness.into_iter().map(|p| (p, false)));
+    let language = files_under(&tp.join("test262/test/language"), true, 16 << 10);
+    files.extend(language.into_iter().step_by(40).map(|p| (p, true)));
     for pin in ["bench-octane", "bench-v8v7"] {
-        walk(root.join("third_party").join(pin), 1, u64::MAX);
+        let pin = files_under(&tp.join(pin), true, u64::MAX);
+        files.extend(pin.into_iter().map(|p| (p, false)));
     }
     files
 }
 
-/// Section 3.5: for each corpus text and each kind, a lookup after the store gives the unit
-/// that the compile gives (the build id apart), with the same content hash. Debug and release.
-#[test]
-fn hit_equals_compile_on_the_corpus() {
-    let cache = open("corpus");
-    let files = corpus();
-    let counts = par_map(&files, |(path, module)| {
-        let Ok(text) = fs::read_to_string(path) else {
-            return (0usize, 0usize);
+/// The BytecodeGen corpus of section 3.5 (`corpus_files` in ep9_frontend's
+/// `bytecodegen/corpus.rs`): all of test262 `test/`, the test262 harness and the 3 bench pins,
+/// `.js` and `.mjs`. Each of the 5 directories must have files.
+fn corpus_full() -> Vec<CorpusFile> {
+    let tp = repo_root().join("third_party");
+    let mut files: Vec<CorpusFile> = Vec::new();
+    for (dir, test262) in [
+        ("test262/test", true),
+        ("test262/harness", false),
+        ("bench-octane", false),
+        ("bench-v8v7", false),
+        ("bench-jetstream", false),
+    ] {
+        let found = files_under(&tp.join(dir), false, u64::MAX);
+        assert!(
+            !found.is_empty(),
+            "third_party/{dir} has no .js or .mjs file: run scripts/sync-test262.sh and \
+             scripts/sync-bench.sh first"
+        );
+        files.extend(found.into_iter().map(|p| (p, test262)));
+    }
+    files
+}
+
+/// Whether a test262 front matter (`/*--- ... ---*/`) names the `module` flag: inline
+/// (`flags: [module]`) or as a block list (`flags:`, then `- module` lines).
+fn module_flag(text: &str) -> bool {
+    let Some(front) = text
+        .split("/*---")
+        .nth(1)
+        .and_then(|rest| rest.split("---*/").next())
+    else {
+        return false;
+    };
+    let mut lines = front.lines();
+    while let Some(line) = lines.next() {
+        let Some(rest) = line.trim_start().strip_prefix("flags:") else {
+            continue;
         };
-        let wrapped = commonjs(&text);
-        let mut reqs = Vec::new();
-        if *module {
-            reqs.push(Request::js(Kind::Module, true, &text).unwrap());
-        } else {
-            reqs.push(Request::js(Kind::Script, false, &text).unwrap());
-            reqs.push(Request::js(Kind::Script, true, &text).unwrap());
-            reqs.push(Request::js(Kind::Completion, false, &text).unwrap());
-            reqs.push(Request::js(Kind::CommonJs, false, &wrapped).unwrap());
+        if rest.trim().is_empty() {
+            return lines
+                .map_while(|l| l.trim().strip_prefix('-'))
+                .any(|f| f.trim() == "module");
         }
-        let (mut units, mut errors) = (0, 0);
+        return rest
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| w == "module");
+    }
+    false
+}
+
+/// Whether the test262 harness runs `text` (of `path`) as a module: a `.mjs` file, or a test262
+/// test whose front matter names the module flag.
+fn is_module(path: &Path, test262: bool, text: &str) -> bool {
+    path.extension().is_some_and(|x| x == "mjs") || (test262 && module_flag(text))
+}
+
+#[test]
+fn module_flag_reads_both_list_forms() {
+    let front = |flags: &str| format!("/*---\ndescription: x\n{flags}\n---*/\nexport {{}};\n");
+    assert!(module_flag(&front("flags: [module]")));
+    assert!(module_flag(&front("flags: [onlyStrict, module]")));
+    assert!(module_flag(&front("flags:\n  - module\n  - async")));
+    assert!(module_flag(&front("flags:\n  - async\n  - module")));
+    assert!(!module_flag(&front("flags: [onlyStrict]")));
+    assert!(!module_flag(&front(
+        "flags:\n  - noStrict\nnegative:\n  type: module"
+    )));
+    assert!(!module_flag(&front("features: [module-thing]")));
+    assert!(!module_flag("export {};\n"));
+}
+
+/// Section 3.5 on `files`: for each text and each kind (a module: the module kind only; else
+/// sloppy and strict script, completion and the CommonJS wrapper), a lookup after the store
+/// gives the unit that the compile gives (the build id apart), with the same content hash. A
+/// key that an earlier text of the run gave (two files with one text) is checked once. Each
+/// entry is removed after its check, and the cache root at the end. Gives the unit count.
+fn check_corpus(name: &str, files: &[CorpusFile]) -> usize {
+    let cache = open(name);
+    let seen: Mutex<HashSet<[u8; 32]>> = Mutex::new(HashSet::new());
+    // Per file: [units, compile errors, keys seen before, files not read as UTF-8].
+    let counts = par_map(files, |(path, test262)| {
+        let mut n = [0usize; 4];
+        let Ok(text) = fs::read_to_string(path) else {
+            n[3] = 1;
+            return n;
+        };
+        let module = is_module(path, *test262, &text);
+        let wrapped;
+        let reqs = if module {
+            vec![Request::js(Kind::Module, true, &text).unwrap()]
+        } else {
+            wrapped = commonjs(&text);
+            vec![
+                Request::js(Kind::Script, false, &text).unwrap(),
+                Request::js(Kind::Script, true, &text).unwrap(),
+                Request::js(Kind::Completion, false, &text).unwrap(),
+                Request::js(Kind::CommonJs, false, &wrapped).unwrap(),
+            ]
+        };
         for req in &reqs {
+            let key = cache.key(req);
+            if !seen.lock().unwrap().insert(*key.id()) {
+                n[2] += 1;
+                continue;
+            }
             let Some(unit) = compile(req) else {
-                errors += 1;
+                n[1] += 1;
                 continue;
             };
-            let key = cache.key(req);
             assert!(
                 matches!(cache.lookup(&key, req.text()), Lookup::Miss),
                 "{}",
@@ -227,22 +319,41 @@ fn hit_equals_compile_on_the_corpus() {
                 Lookup::Hit(hit) => assert_same_unit(&hit, &unit),
                 other => panic!("{} {:?}: {other:?}", path.display(), req.kind()),
             }
-            units += 1;
+            fs::remove_file(cache.entry_path(&key)).expect("the checked entry is removed");
+            n[0] += 1;
         }
-        (units, errors)
+        n
     });
-    let units: usize = counts.iter().map(|c| c.0).sum();
-    let errors: usize = counts.iter().map(|c| c.1).sum();
+    let sum = |i: usize| counts.iter().map(|c| c[i]).sum::<usize>();
+    let (units, errors, seen_before, unread) = (sum(0), sum(1), sum(2), sum(3));
     let s = cache.stats();
     println!(
-        "corpus: {} files, {units} units, {errors} compile errors; {s}",
+        "{name}: {} files, {units} units, {errors} compile errors, {seen_before} keys seen \
+         before, {unread} files not UTF-8; {s}",
         files.len()
     );
-    assert!(units >= 1000, "{units} units");
     assert_eq!((s.hit, s.store, s.drop()), (units as u64, units as u64, 0));
-    // The entries are about 12 MB: remove the root (`<root>/cc1/<build>`) after a pass.
+    // Each entry is gone: remove the root with its directories (`cc1/<build>/<2 hex>`).
     let root = cache.dir().ancestors().nth(2).expect("the cache root");
-    std::fs::remove_dir_all(root).expect("the corpus cache root is removed");
+    fs::remove_dir_all(root).expect("the corpus cache root is removed");
+    units
+}
+
+/// Section 3.5 on [`corpus_sample`], the default run. Debug and release.
+#[test]
+fn hit_equals_compile_on_the_corpus() {
+    let units = check_corpus("corpus", &corpus_sample());
+    assert!(units >= 1000, "{units} units");
+}
+
+/// Section 3.5 on [`corpus_full`], the corpus that the design names (about 54,000 files; it
+/// needs the test262 and bench checkouts). Ignored by default; run it in release:
+/// `cargo test -p ep9_unit --release --locked --test invalidation -- --ignored --nocapture`.
+#[test]
+#[ignore = "the full corpus: needs the test262 and bench checkouts; run in release on demand"]
+fn hit_equals_compile_on_the_full_corpus() {
+    let units = check_corpus("full-corpus", &corpus_full());
+    assert!(units >= 100_000, "{units} units");
 }
 
 // ---- Rows I ----------------------------------------------------------------------------------
@@ -295,12 +406,11 @@ fn inv_i4_bom() {
     assert_ne!(cache.key(&ra), cache.key(&rb));
     let ua = store_new(&cache, &ra);
     miss(&cache, &rb);
-    if compile(&rb).is_some() {
-        store_new(&cache, &rb);
-        hit(&cache, &rb);
-    }
-    hit(&cache, &ra);
-    assert!(cache.stats().store >= 1);
+    // U+FEFF is JS white space: the text with the BOM compiles too.
+    let ub = store_new(&cache, &rb);
+    assert_same_unit(&hit(&cache, &rb), &ub);
+    assert_same_unit(&hit(&cache, &ra), &ua);
+    assert_eq!(cache.stats().store, 2);
     assert!(!bunit::fits_text(&ua, &b, rb.flags()));
 }
 
@@ -1022,14 +1132,15 @@ fn inv_x8_concurrent() {
 /// programs, and a unit above the limit is not stored and does not panic.
 #[test]
 fn inv_x9_size_guard() {
-    let files: Vec<(PathBuf, bool)> = corpus().into_iter().step_by(3).take(200).collect();
+    let files: Vec<CorpusFile> = corpus_sample().into_iter().step_by(3).take(200).collect();
     let mut seen = 0;
-    for (path, module) in &files {
+    for (path, test262) in &files {
         let Ok(text) = fs::read_to_string(path) else {
             continue;
         };
+        let module = is_module(path, *test262, &text);
         let req = Request::js(
-            if *module { Kind::Module } else { Kind::Script },
+            if module { Kind::Module } else { Kind::Script },
             false,
             &text,
         )
