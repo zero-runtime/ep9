@@ -880,21 +880,21 @@ fn scrub_stack() {
 // ---- (d) threads -----------------------------------------------------------------------------
 
 /// Calls of each runtime-table entry through the counting table.
-static COUNTS: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
+static COUNTS: [AtomicU64; 20] = [const { AtomicU64::new(0) }; 20];
 
 macro_rules! counting {
-    ($($name:ident = $idx:literal, $field:ident, ($($a:ident: $t:ty),*);)*) => {$(
+    ($($name:ident = $idx:literal, $($field:ident).+, ($($a:ident: $t:ty),*);)*) => {$(
         #[cfg(target_arch = "x86_64")]
         unsafe extern "sysv64" fn $name($($a: $t),*) -> u64 {
             COUNTS[$idx].fetch_add(1, Relaxed);
             // SAFETY: the same arguments native code passed, to the real entry.
-            unsafe { (RuntimeTable::process().$field)($($a),*) }
+            unsafe { (RuntimeTable::process().$($field).+)($($a),*) }
         }
         #[cfg(not(target_arch = "x86_64"))]
         unsafe extern "C" fn $name($($a: $t),*) -> u64 {
             COUNTS[$idx].fetch_add(1, Relaxed);
             // SAFETY: the same arguments native code passed, to the real entry.
-            unsafe { (RuntimeTable::process().$field)($($a),*) }
+            unsafe { (RuntimeTable::process().$($field).+)($($a),*) }
         }
     )*};
 }
@@ -914,6 +914,12 @@ counting! {
     c_load_global = 11, load_global, (cx: *mut NativeCx, fp: *mut u64, off: u32);
     c_alloc_site = 12, alloc_site, (cx: *mut NativeCx, fp: *mut u64, off: u32, slot: u64, result: u64);
     c_clone_widen = 13, clone_widen, (cx: *mut NativeCx, fp: *mut u64, off: u32, slot: u64, source: u64, result: u64);
+    c_step1 = 14, tail.step1, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64);
+    c_run_t0 = 15, tail.run_t0, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64);
+    c_record_call = 16, tail.record_call, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64);
+    c_poll_loop = 17, tail.poll_loop, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64);
+    c_family_number = 18, tail.family_number, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64);
+    c_family_access = 19, tail.family_access, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64);
 }
 
 /// A runtime table that counts each call, then runs the process table's entry.
@@ -932,6 +938,14 @@ static COUNTING: RuntimeTable = RuntimeTable {
     load_global: c_load_global,
     alloc_site: c_alloc_site,
     clone_widen: c_clone_widen,
+    tail: ep9_vm::layout::RuntimeTableTail {
+        step1: c_step1,
+        run_t0: c_run_t0,
+        record_call: c_record_call,
+        poll_loop: c_poll_loop,
+        family_number: c_family_number,
+        family_access: c_family_access,
+    },
 };
 
 /// What one thread of check (d) saw.
