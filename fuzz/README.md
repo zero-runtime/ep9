@@ -1,6 +1,6 @@
 # ep9 fuzz targets
 
-6 cargo-fuzz targets (front end, the front end on a small worker, regexp, unit loader), in their own
+8 cargo-fuzz targets (front end, the front end on a small worker, regexp, unit loader, A1), in their own
 workspace on the nightly of `rust-toolchain.toml` (the root `Cargo.toml` excludes `fuzz`). Plan:
 docs/plan/10-quality.md section 4 ("Front end (source -> verified bytecode)": no panics, no aborts,
 the bytecode verifier passes); budget 24 CPU-h at M1 (plan v9 V9-D24).
@@ -202,3 +202,15 @@ later features (fuse pop, tier-up, deopt) go in the per-isolate seat of `ep9_vm`
 most 4 boxes), asked for by a request file (plan v9 rule 17, V9-A6, V9-D24). Crash files and the
 Fuzzilli log hold program text: they stay on the box or in the scratchpad, never in the repo
 or a public log (rule 14).
+
+## A1 targets (month-end fuzz only)
+
+The A1 code cache entry reader and bytecode unit opener (docs/plan/notes/a1-design.md section 6).
+They run only in the month-end fuzz: not in `FUZZ_SMOKE` (CI `fuzz-smoke` builds them, as it
+builds every target, but runs none of them) and not in the `fuzz.yml` default list. They have no
+seeds yet. Neither enables the `aot` feature of ep9_unit.
+
+| Target | Entry | Input form |
+|---|---|---|
+| `cache_entry` | `ep9_unit::cache::read_entry` (A1 code cache steps 1-7, no file I/O); on `Ok` the unit fits the key and the text, and a store of it reads back to an equal unit (see the target's doc) | byte 0: mode (bits 0-1 kind, bit 2 strict, bit 3 the TypeScript bit, bit 7 fix-up form), bytes 1-2: text length (u16 LE), the text, then the entry (raw form) or the CompiledUnit bytes (fix-up form: the target writes the build id, the unit content hash and the envelope) |
+| `bunit_open` | `ep9_unit::bunit::open` against `ep9_unit::check` on `HostInfo::current()` (the outcome table of the target's doc) | byte 0: mode (bit 0 fix-up form: the target writes this host's build id into the header and into the bytecode section's unit, the unit content hash and the container content hash), then the container |

@@ -1,0 +1,55 @@
+# A1 invalidation list (docs/plan/notes/a1-design.md section 6; M4 exit 8b: "100% of
+# invalidation tests pass"). One row per change, 37 rows.
+#
+# Columns, separated by " | ":
+#   <id> | <change> | <cache entry outcome> | <bytecode unit outcome> | <test> | <where>
+#   outcome words: MISS = new key, compile, store. DROP = delete the entry, compile, store.
+#                  SOURCE / LOAD ERROR = the H35 S3 outcome. N/A = full use, counted.
+#                  KEEP = the entry or unit is still right and is used.
+#   test   the test name: "inv_" + the id in lower case + "_" + a short name
+#   where  where the test runs, one or more words: a crate (ep9_unit, ep9_cli, ep9c) whose
+#          tests hold a function of that name; "ci" (a CI step); "guard" (the self-test of a
+#          guard); "later:<item>" (a run test that waits for <item>: the 8b reader counts the
+#          row OPEN, not PASS, until the word goes)
+#
+# The meta-test (crates/ep9_unit/tests/invalidation.rs, a1_list_and_tests_agree) fails when a
+# row that names ep9_unit has no test function in crates/ep9_unit/tests, or a function "inv_..."
+# there has no row that names ep9_unit. Each cache test sets the store floor to 0 and checks
+# the counts: a KEEP row needs "hit 1" and "compiles 0", a MISS or DROP row needs "store 1".
+I1 | One byte of the source, same length | MISS | with a file: stale, compile the file; strict: exit 1 | inv_i1_source_byte | ep9_unit ep9_cli
+I2 | Same text, other path or name | KEEP (1 entry, 2 hits); each run reports its own file name | KEEP | inv_i2_moved_file | ep9_cli
+I3 | Same text, newer mtime | KEEP | KEEP | inv_i3_touch | ep9_cli
+I4 | A BOM added or removed | MISS | stale | inv_i4_bom | ep9_unit
+I5 | The file is not UTF-8 | no entry is written | ep9c exit 2 | inv_i5_not_utf8 | ep9_cli ep9c
+I6 | Kind: script, module, CommonJS, completion | MISS (one entry per kind) | SOURCE flags differ: load error | inv_i6_kind | ep9_unit
+I7 | --strict on or off | MISS | stale | inv_i7_strict | ep9_unit
+I8 | Each TS flag bit (key level until H3 builds TS) | MISS | stale | inv_i8_ts_flags | ep9_unit
+I9 | A string compile: eval, Function(), node:vm, -e | never stored, never read | never in a unit | inv_i9_strings_stay_out | ep9_cli ep9c
+I10 | Two eval texts that differ only in a lone surrogate | n/a on disk; a string cache must miss | n/a | inv_i10_shim_text_key | ep9_unit
+E1 | Engine build id (commit, target, embedder, rustc) | other directory: MISS; a changed id in a file: DROP | SOURCE; strict: exit 1 | inv_e1_build_id | ep9_unit ep9_cli
+E2 | Bytecode ABI version | DROP | SOURCE | inv_e2_abi | ep9_unit
+E3 | Each native field: 9 versions, target, CPU, page size, table length, root shapes, codegen flags, slot | no such field | N/A (no text) | inv_e3_native_fields | ep9_unit ep9_cli
+E4 | Engine source changed with no commit (dirty or unpinned build) | cache is off: no read, no store | not covered: ep9c warns (owner call OC-6) | inv_e4_dirty_build_off | ep9_unit ep9_cli
+E5 | jit build and jitless build of one commit | KEEP (one id, one bytecode) | KEEP | inv_e5_feature_sets | ci
+E6 | Debug and release builds of one commit | KEEP | KEEP | inv_e6_profiles | ci
+E7 | Another hash seed | KEEP | KEEP | inv_e7_hash_seed | ep9_cli
+E8 | Envelope version, container version, hash algorithm id | DROP | LOAD ERROR | inv_e8_format_versions | ep9_unit
+E9 | ep9c built from another lock, profile or patch set | n/a | must not happen: guard | inv_e9_lock_guard | guard
+E10 | Two source trees built with one EP9_BUILD_ID override | cache is off under an override: no read, no store | KEEP by the builder's word (H35 build id row); no ep9c warning for the override alone | inv_e10_override_build_off | ep9_unit ep9c
+F1 | --gc-stress, --dispatch, feedback threshold, stack size, --verify-heap | KEEP | KEEP | inv_f1_runtime_flags | ep9_cli
+F2 | A new CLI flag | must have a row "in key" or "neutral" | same | inv_f2_flag_ledger | ep9_cli
+F3 | A debugger, coverage or profile session | KEEP (no session changes bytecode) | KEEP | inv_f3_sessions | ep9_cli later:C2-b
+F4 | L1 lazy compile on or off | KEEP: an entry and a unit are always eager units | KEEP | inv_f4_lazy_equal | later:C3-b
+D1 | New, other or no startup snapshot | KEEP | N/A | inv_d1_snapshot | ep9_unit later:C1-b
+D2 | An imported module changed | KEEP for the importer, MISS for the import | same per module | inv_d2_import_changed | ep9_cli
+D3 | package.json type or the extension changes the module kind (the runtime half: step S6, lane L5) | MISS (kind) | stale | inv_d3_module_kind | ep9_unit
+D4 | cwd, environment, locale, time zone | KEEP | KEEP | inv_d4_environment | ep9_cli
+X1 | Truncated, empty or torn file (every length) | DROP | LOAD ERROR | inv_x1_truncation | ep9_unit
+X2 | Any bit flip (10^5 random cases, no panic) | DROP | LOAD ERROR | inv_x2_bit_flips | ep9_unit
+X3 | Each envelope and header field changed, hash made right again | DROP, by reason | the S3 outcome of the field | inv_x3_field_mutations | ep9_unit
+X4 | A good hash on a unit that fails the verifier | DROP | LOAD ERROR | inv_x4_verifier | ep9_unit
+X5 | An entry under another key's name | DROP (check 2) | n/a | inv_x5_renamed_entry | ep9_unit
+X6 | Sections that do not agree: build id, flags, source hash, a second source copy | DROP (checks 3, 5, 6) | LOAD ERROR | inv_x6_cross_sections | ep9_unit
+X7 | Read-only directory, full disk, no permission | cache off for the run; same exit status and output | ep9c exit 2 | inv_x7_io_errors | ep9_cli
+X8 | 8 threads store and read one key | each read is a hit with an equal unit, or a miss | n/a | inv_x8_concurrent | ep9_unit
+X9 | A text or unit above the size limits | not stored, no panic | ep9c exit 1 | inv_x9_size_guard | ep9_unit
