@@ -94,7 +94,7 @@ Merge class: H0 (D). The PR shows 0 changed handlers in the R-C job and the R14 
 ```
  class I  inline         the T0 fast body as machine code; a miss calls the family entry
  class F  family entry   operands decoded at compile time; 1 table call to an ep9_vm entry
-                         that runs the T0 fast body, then the T0 cold body
+                         that runs the T0 fast body, then the T0 cold body   [2026-12-10: S4b as built, see the note at the end of this section]
  class S  step entry     rt.step1(cx, fp, off, acc): a NEW entry that runs the one instruction
                          at bytecode offset off with its T0 body; it records as T0 does
 ```
@@ -130,7 +130,7 @@ The opcode table has 161 entries: 157 opcodes that run, 2 prefixes (`Wide`, `Ext
 - **Rule T-1.** The class table is a `match` with no wildcard arm, and a test walks every opcode. A new opcode with no T1 row fails the build (AR sec 4).
 - **Rule T-2.** T1 code builds no pc. Every entry takes a bytecode offset (M: vm/native.rs:22). A pc that T1 code needs comes from `Cx.out_pc`, written by an entry. No absolute address (R3).
 - **Refusals (function level).** No vector (R10); generator or async (M: vm/native.rs:664); class constructor until T1-CLASS-CTOR (RT:384); a breakpoint or a debug session; code range full (H38-Q4). No refusal names an opcode.
-- Class S is correct for every opcode: the worst case is a leave to T0. Its speed is the match-loop speed plus 1 call (G). The share report counts class S and the leaves by opcode, so it says which S rows move to F first.
+- Class S is correct for every opcode: the worst case is a leave to T0. Its speed is the match-loop speed plus 1 call (G). The share report counts class S and the leaves by opcode, so it says which S rows move to F first. [2026-12-10, S4b PR 4a as built (DC-2; DL T1-S4B-CALLS):] The class F entries 18 `family_number` and 19 `family_access` take the `step1` form `(cx, fp, off, acc) -> u64`. T1 code passes no operand. The entry reads the instruction at `off` at run time, tests its family (`tier::family_of`), then runs it as `step1` does (M: vm/native.rs `step_entry`; vm/layout.rs `RuntimeTableTail`). So "operands decoded at compile time" in the class F line holds for the code of the translator only, not for the entry call. Why (M + D): the members have no common operand form (1 to 4 operands; 3 shapes in Number and 8 in Access; 9 members have no feedback slot; 3 also write a register), so one operand form per family needs 9 arguments, and 1 entry per shape needs 11 indices; T1 keeps each register in its frame slot (H38 D1), so `(fp, off, acc)` is the whole T0 state; an entry that takes values needs a second form of the T0 bodies; H13 fixes only the index, the offset and the type of an entry, so its body can change later with no new index. The limit: as built, a class F call costs a little more than a class S call (the family test). Until the entry body is tuned, class F in the share report (section 10) is a label, not a speed class, and "which S rows move to F first" has no speed meaning. DC-9: `tier::family_of` keeps its `_ => None` arm. Rule T-1 is for the class table of the translator (PR 4), and `None` is the safe value (class S is correct for every opcode). PR 4 adds a test that compares the 2 lists in both directions.
 
 ## 5. H38-Q1: the control seams and the call form
 
