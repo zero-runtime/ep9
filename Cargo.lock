@@ -131,9 +131,6 @@ name = "ep9_baseline"
 version = "0.0.0"
 dependencies = [
  "ep9_masm",
- "ep9_platform",
- "ep9_vm",
- "libc",
 ]
 
 [[package]]
@@ -299,6 +296,17 @@ dependencies = [
  "ep9_frontend",
  "ep9_heap",
  "ep9_vm",
+]
+
+[[package]]
+name = "ep9_tier"
+version = "0.0.0"
+dependencies = [
+ "ep9_frontend",
+ "ep9_masm",
+ "ep9_platform",
+ "ep9_vm",
+ "libc",
 ]
 
 [[package]]

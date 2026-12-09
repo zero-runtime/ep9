@@ -11,9 +11,12 @@
 //! | `publish_adds_a_baseline_registry_entry_and_writes_the_slot_last` | the registry (kind Baseline) and the slot (D6) |
 //!
 //! "The jitdump file parses" (I2b, the `ep9_platform::perf` writers) is in `tests/space.rs`.
-#![cfg(any(
-    all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
-    all(windows, target_arch = "x86_64")
+#![cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
 ))]
 
 mod common;
@@ -23,13 +26,12 @@ use std::io;
 use std::ops::Range;
 
 use common::{NullSink, block, call, call_stub, chunk, const_stub, install, plus_one};
-use ep9_baseline::{CodeSpace, KIND_BASELINE, PublishSink};
+use ep9_tier::{CodeSpace, KIND_BASELINE, PublishSink};
 use ep9_vm::{CodeEntry, CodeRegistry, DispatchKind, DispatchSlot, RangeRegistry};
 
 #[test]
 fn a_stub_returns_a_constant() {
-    let mut c = chunk();
-    let mut space = CodeSpace::new(&mut c).expect("a code space");
+    let mut space = CodeSpace::new(chunk()).expect("a code space");
     let (p, _) = install(&mut space, &const_stub(42), 0, &mut NullSink, "const42");
     // SAFETY: `p` is the published constant stub; it reads no argument.
     assert_eq!(unsafe { call(p.entry(), std::ptr::null(), 0) }, 42);
@@ -37,8 +39,7 @@ fn a_stub_returns_a_constant() {
 
 #[test]
 fn a_stub_calls_rust_through_the_isolate_register() {
-    let mut c = chunk();
-    let mut space = CodeSpace::new(&mut c).expect("a code space");
+    let mut space = CodeSpace::new(chunk()).expect("a code space");
     let (p, _) = install(&mut space, &call_stub(false), 0, &mut NullSink, "call");
     let b = block(plus_one as *const () as usize);
     for v in [0, 41, u64::MAX - 1] {
@@ -99,8 +100,7 @@ fn run(entry: usize, cx: *const u64) -> (Vec<usize>, Option<Vec<usize>>, u64) {
 
 #[test]
 fn a_native_walk_passes_the_stub() {
-    let mut c = chunk();
-    let mut space = CodeSpace::new(&mut c).expect("a code space");
+    let mut space = CodeSpace::new(chunk()).expect("a code space");
     let stub = call_stub(false);
     let (p, _) = install(&mut space, &stub, 0, &mut NullSink, "walk");
     let b = block(walk_callee as *const () as usize);
@@ -137,9 +137,8 @@ fn a_native_walk_passes_the_stub() {
 /// stub plus a direct call to a stub gives 2 different texts, so the compare can fail.
 #[test]
 fn the_stub_has_the_same_bytes_in_two_code_spaces() {
-    let (mut c1, mut c2) = (chunk(), chunk());
-    let mut s1 = CodeSpace::new(&mut c1).expect("space 1");
-    let mut s2 = CodeSpace::new(&mut c2).expect("space 2");
+    let mut s1 = CodeSpace::new(chunk()).expect("space 1");
+    let mut s2 = CodeSpace::new(chunk()).expect("space 2");
     assert_ne!(s1.base(), s2.base());
     let stub = call_stub(false);
     let (p1, t1) = install(&mut s1, &stub, 0, &mut NullSink, "call");
@@ -147,7 +146,7 @@ fn the_stub_has_the_same_bytes_in_two_code_spaces() {
     assert_ne!(p1.entry(), p2.entry());
     assert_eq!(t1, t2, "R3: the same text at 2 code addresses");
     // The bytes that run are the text.
-    let read = |p: &ep9_baseline::Published| -> Vec<u8> {
+    let read = |p: &ep9_tier::Published| -> Vec<u8> {
         // SAFETY: the range is published code: committed and readable (RX) while the space
         // lives.
         unsafe { std::slice::from_raw_parts(p.entry() as *const u8, p.range().len()) }.to_vec()
@@ -199,9 +198,8 @@ impl PublishSink for VmSink<'_> {
         self.steps.push("registry");
         Ok(())
     }
-    fn profiler(&mut self, _code: Range<usize>, _name: &str) -> io::Result<()> {
+    fn profiler(&mut self, _code: Range<usize>, _name: &str) {
         self.steps.push("profiler");
-        Ok(())
     }
     fn slot(&mut self, entry: usize) {
         assert!(
@@ -216,8 +214,7 @@ impl PublishSink for VmSink<'_> {
 #[test]
 fn publish_adds_a_baseline_registry_entry_and_writes_the_slot_last() {
     assert_eq!(KIND_BASELINE, DispatchKind::Baseline as u8);
-    let mut c = chunk();
-    let mut space = CodeSpace::new(&mut c).expect("a code space");
+    let mut space = CodeSpace::new(chunk()).expect("a code space");
     let mut registry = RangeRegistry::new();
     let slot = DispatchSlot::empty();
     let mut sink = VmSink {

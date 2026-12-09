@@ -1,4 +1,4 @@
-//! Shared parts of the `ep9_baseline` tests (H38 I2, I4): the hand-written stubs (written with
+//! Shared parts of the `ep9_tier` tests (H38 I2, I4): the hand-written stubs (written with
 //! `ep9_masm::enc`, emitted by the `Assembler`), their unwind info, the stub ABI, a `JitEnv`,
 //! and the path through the code space. All stub code lives in the tests: the library holds no
 //! stub and installs no slot (H38 R7).
@@ -12,9 +12,9 @@
 use std::io;
 use std::ops::Range;
 
-use ep9_baseline::{CodeSpace, PublishSink, Published, UnwindSpec};
 use ep9_masm::{Arch, Assembler, CodeDesc, Form, JitEnv, Target, finalize_jit};
 use ep9_platform::{CodeChunk, CodeRange, page_size};
+use ep9_tier::{CodeSpace, PublishSink, Published, UnwindSpec};
 
 /// The runtime function that the call stubs reach through the isolate register.
 pub const RUNTIME: u32 = 4;
@@ -133,7 +133,7 @@ impl PublishSink for NullSink {
 /// Finalizes `stub` at a reserved place of `space` (Stub [`STUB`] at `stub_addr`), writes,
 /// registers and publishes it. Returns the handle and the text.
 pub fn install(
-    space: &mut CodeSpace<'_>,
+    space: &mut CodeSpace,
     stub: &Stub,
     stub_addr: u64,
     sink: &mut dyn PublishSink,
@@ -191,6 +191,43 @@ pub fn const_stub(v: u16) -> Stub {
         use ep9_masm::enc::x64::*;
         let mut a = Assembler::new(Arch::X64);
         a.put(mov_ri(RAX, i32::from(v)).as_bytes());
+        a.put(ret().as_bytes());
+        a.finish().expect("finish")
+    };
+    Stub {
+        desc,
+        unwind: leaf_unwind(),
+        ret_off: None,
+    }
+}
+
+/// A leaf stub that returns the 64-bit word `bits` (for the isolate tests: the bits of an int32
+/// `Value`, which the native entry gives back as the call's result). aarch64: `bti c`; `movz`
+/// and 3 `movk` into x0; `ret`. x86-64: `mov eax, hi`; `shl rax, 32`; `mov ecx, lo`; `or rax,
+/// rcx`; `ret` (rcx is caller-saved in the sysv64 entry ABI).
+pub fn word_stub(bits: u64) -> Stub {
+    let half = |shift: u32| (bits >> shift) as u16;
+    #[cfg(target_arch = "aarch64")]
+    let desc = {
+        use ep9_masm::enc::a64::*;
+        let mut a = Assembler::new(Arch::A64);
+        a.put32(bti_c());
+        a.put32(movz(X0, half(48), 48).expect("movz"));
+        for shift in [32, 16, 0] {
+            a.put32(movk(X0, half(shift), shift).expect("movk"));
+        }
+        a.put32(ret());
+        a.finish().expect("finish")
+    };
+    #[cfg(target_arch = "x86_64")]
+    let desc = {
+        use ep9_masm::enc::x64::*;
+        let _ = half;
+        let mut a = Assembler::new(Arch::X64);
+        a.put(mov_r32_imm(RAX, (bits >> 32) as u32).as_bytes());
+        a.put(shl_ri(RAX, 32).expect("shl").as_bytes());
+        a.put(mov_r32_imm(RCX, bits as u32).as_bytes());
+        a.put(or(RAX, RCX).as_bytes());
         a.put(ret().as_bytes());
         a.finish().expect("finish")
     };
@@ -365,3 +402,6 @@ pub fn call_stub(stub_call: bool) -> Stub {
         }
     }
 }
+
+/// The tier hook of the isolate tests (`tests/isolate.rs`, `tests/pages_back.rs`).
+pub mod hook;

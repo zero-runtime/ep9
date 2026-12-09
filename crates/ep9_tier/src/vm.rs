@@ -1,0 +1,257 @@
+//! The tier state of one isolate and the publish into the VM (T1 PR 3; the T1 S4 design,
+//! section 3 "State per isolate" and section 12; routes TIER-JITDUMP-SEAT and
+//! T1-PUBLISH-PROFILER-FAIL).
+//!
+//! | Rule | Where |
+//! |---|---|
+//! | The isolate's code chunk and its `CodeSpace` live in the isolate's tier slot, made at the first compile: an isolate that compiles nothing pays nothing, and no process-wide store holds a chunk | [`Held::take`] |
+//! | S-5: the state is out of the slot for the length of one hook call (the space lives in it, and the publish needs the `TierCx`) | [`Held`] |
+//! | A hook that panics while it holds the state leaks the state: a slot may name code in its space | `Drop for Held` |
+//! | S-1: the slot write is `Registered::commit`, in the slot step of the sink only | [`VmSink`] |
+//! | S-2: a registration with no commit takes its registry entry back | `ep9_vm::tier::Registered` |
+//! | The profiler step is advisory (H38 D6 failure rule) | [`VmSink`]: the closure returns nothing |
+
+use core::ops::{Deref, DerefMut, Range};
+use std::io;
+
+use ep9_platform::CodeRange;
+use ep9_vm::DispatchKind;
+use ep9_vm::tier::{FunctionRef, InstallRefused, Registered, TierCx};
+
+use crate::space::{CodeSpace, PublishSink, Published, Unwound};
+
+/// The bytes of the code chunk of one isolate: a multiple of the page size and of the
+/// allocation granularity on every host (16 KiB, 64 KiB). The process code range has 128 MiB,
+/// so 512 isolates can hold a chunk at a time. A full space refuses the next object (H38-Q4).
+/// Not measured yet: the S6 size report sets the number.
+pub const CHUNK_LEN: usize = 256 << 10;
+
+/// What the tier manager of one isolate counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Publishes that reached the slot write.
+    pub published: u64,
+    /// Publishes that the registry step refused. Each leaves its object in the space as bytes
+    /// that never run (no free in v1, H38-Q4).
+    pub refused: u64,
+}
+
+/// The tier state of one isolate, in its tier slot (`TierCx::state`): the code space, which
+/// owns the isolate's chunk of the process code range, and the counts. It drops with the
+/// isolate, after `Cx`, when no code of the isolate runs (`ep9_vm` `tier.rs`): the unwind
+/// registrations, then the code memory, then the chunk (its pages go back to the range).
+#[derive(Debug)]
+pub struct IsolateTier {
+    space: CodeSpace,
+    counts: Counts,
+}
+
+impl IsolateTier {
+    /// A state with a new code space of [`CHUNK_LEN`] bytes from the process code range.
+    pub fn new() -> io::Result<IsolateTier> {
+        let range = CodeRange::process().map_err(io::Error::other)?;
+        let space = CodeSpace::new(range.alloc(CHUNK_LEN)?)?;
+        Ok(IsolateTier {
+            space,
+            counts: Counts::default(),
+        })
+    }
+
+    /// The code space.
+    pub fn space(&mut self) -> &mut CodeSpace {
+        &mut self.space
+    }
+
+    /// The code space, to read.
+    pub fn code_space(&self) -> &CodeSpace {
+        &self.space
+    }
+
+    /// The counts.
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
+
+    /// Counts the result of one [`publish`].
+    pub fn count(&mut self, r: &Result<Published, PublishError>) {
+        match r {
+            Ok(_) => self.counts.published += 1,
+            Err(_) => self.counts.refused += 1,
+        }
+    }
+}
+
+/// The isolate's [`IsolateTier`] while a hook holds it out of the tier slot (rule S-5): the
+/// code space lives in the state, and [`publish`] needs the `TierCx`. [`Held::put_back`] puts
+/// it back. A `Held` dropped with no `put_back` (a panic in the hook) leaks the state: a slot
+/// may name code in its space, so the space must not be freed while the isolate lives.
+#[derive(Debug)]
+pub struct Held(Option<Box<IsolateTier>>);
+
+impl Held {
+    /// Takes the isolate's state out of the tier slot of `cx`; at the first call it makes the
+    /// state ([`IsolateTier::new`]: the chunk and the code space). `InvalidData` if the slot
+    /// holds a state of another type (the slot keeps it); the error of `IsolateTier::new` if
+    /// the code range has no room (the slot stays empty, so a later call tries again).
+    pub fn take(cx: &mut TierCx<'_>) -> io::Result<Held> {
+        let slot = cx.state();
+        let tier = match slot.take() {
+            None => Box::new(IsolateTier::new()?),
+            Some(any) => match any.downcast::<IsolateTier>() {
+                Ok(tier) => tier,
+                Err(other) => {
+                    *slot = Some(other);
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "the tier slot holds a state of another tier manager",
+                    ));
+                }
+            },
+        };
+        Ok(Held(Some(tier)))
+    }
+
+    /// Puts the state back into the tier slot of `cx`.
+    pub fn put_back(mut self, cx: &mut TierCx<'_>) {
+        let slot = cx.state();
+        debug_assert!(
+            slot.is_none(),
+            "the slot was filled while the state was out"
+        );
+        *slot = self.0.take().map(|t| t as Box<dyn core::any::Any>);
+    }
+}
+
+impl Deref for Held {
+    type Target = IsolateTier;
+
+    fn deref(&self) -> &IsolateTier {
+        self.0.as_deref().expect("a held state")
+    }
+}
+
+impl DerefMut for Held {
+    fn deref_mut(&mut self) -> &mut IsolateTier {
+        self.0.as_deref_mut().expect("a held state")
+    }
+}
+
+impl Drop for Held {
+    /// Not put back: leak the state, so no code that a slot names is freed.
+    fn drop(&mut self) {
+        if let Some(tier) = self.0.take() {
+            core::mem::forget(tier);
+        }
+    }
+}
+
+/// The [`PublishSink`] of one function of the VM: the D6 registry, profiler and slot steps
+/// through the `ep9_vm` seat (T1 PR 3, routes TIER-JITDUMP-SEAT and
+/// T1-PUBLISH-PROFILER-FAIL).
+///
+/// | Step | What it does |
+/// |---|---|
+/// | registry | `TierCx::register` (the kind byte as a `DispatchKind`): the checks, the tier word, the registry entry. A refusal is kept ([`VmSink::refusal`]) and stops the publish |
+/// | profiler | calls the closure: advisory, it returns nothing |
+/// | slot | `Registered::commit`: the slot write, last (R4) |
+///
+/// A sink dropped between its registry and slot steps (a panic in the profiler closure) drops
+/// its `Registered`, which takes the registry entry back (rule S-2).
+pub struct VmSink<'a, 't: 'r, 'r, P> {
+    cx: &'a mut TierCx<'t>,
+    f: FunctionRef<'r>,
+    pending: Option<Registered<'r>>,
+    refused: Option<InstallRefused>,
+    profiler: P,
+}
+
+impl<'a, 't: 'r, 'r, P: FnMut(Range<usize>, &str)> VmSink<'a, 't, 'r, P> {
+    /// A sink that publishes code for `f`, with the profiler step `profiler`.
+    ///
+    /// # Safety
+    /// Every object published through the sink is code with the `NativeEntry` ABI that runs
+    /// the bytecode of `f` and follows the `RuntimeTable` rules (the contract of
+    /// `TierCx::install`), and it stays mapped and unchanged while the isolate lives: its
+    /// space is in the isolate's tier state ([`Held::put_back`]).
+    pub unsafe fn new(cx: &'a mut TierCx<'t>, f: FunctionRef<'r>, profiler: P) -> Self {
+        VmSink {
+            cx,
+            f,
+            pending: None,
+            refused: None,
+            profiler,
+        }
+    }
+
+    /// The refusal of the registry step, if it refused.
+    pub fn refusal(&self) -> Option<InstallRefused> {
+        self.refused
+    }
+}
+
+impl<'t: 'r, 'r, P: FnMut(Range<usize>, &str)> PublishSink for VmSink<'_, 't, 'r, P> {
+    fn registry(&mut self, code: Range<usize>, kind: u8) -> io::Result<()> {
+        let kind = DispatchKind::from_u8(kind).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "not a dispatch kind byte")
+        })?;
+        // SAFETY: the contract of `VmSink::new` covers every object published through the
+        // sink, and `code` is the text of the object that `Unwound::publish` publishes.
+        match unsafe { self.cx.register(self.f, kind, code) } {
+            Ok(r) => {
+                self.pending = Some(r);
+                Ok(())
+            }
+            Err(e) => {
+                self.refused = Some(e);
+                Err(io::Error::other(format!("the VM refused the code: {e:?}")))
+            }
+        }
+    }
+
+    fn profiler(&mut self, code: Range<usize>, name: &str) {
+        (self.profiler)(code, name);
+    }
+
+    fn slot(&mut self, entry: usize) {
+        let r = self
+            .pending
+            .take()
+            .expect("the D6 order: the registry step comes before the slot step");
+        assert_eq!(r.entry().start, entry, "the slot names the registered code");
+        r.commit();
+    }
+}
+
+/// Why [`publish`] stopped: at the registry step, the last step that can refuse. The object
+/// stays in the space (H38-Q4); the function stays on T0 with its tier word as it was.
+#[derive(Debug)]
+pub enum PublishError {
+    /// The VM refused the registry step (`TierCx::register`).
+    Refused(InstallRefused),
+    /// The sink failed before it asked the VM (a kind byte that is no dispatch kind).
+    Sink(io::Error),
+}
+
+/// Publishes `object` for `f` in the D6 order through a [`VmSink`]: the registry entry, the
+/// profiler step (`profiler(code, name)`, advisory), then the slot write, last. From then on
+/// calls of `f` enter the code.
+///
+/// # Safety
+/// As [`VmSink::new`]: the object is code for `f` with the `NativeEntry` ABI and the
+/// `RuntimeTable` rules, and its space stays in the isolate's tier state.
+pub unsafe fn publish<'t: 'r, 'r>(
+    object: Unwound<'_>,
+    cx: &mut TierCx<'t>,
+    f: FunctionRef<'r>,
+    name: &str,
+    profiler: impl FnMut(Range<usize>, &str),
+) -> Result<Published, PublishError> {
+    // SAFETY: the caller's contract.
+    let mut sink = unsafe { VmSink::new(cx, f, profiler) };
+    object
+        .publish(&mut sink, name)
+        .map_err(|e| match sink.refusal() {
+            Some(r) => PublishError::Refused(r),
+            None => PublishError::Sink(e),
+        })
+}

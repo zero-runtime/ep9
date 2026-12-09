@@ -1,0 +1,36 @@
+[package]
+name = "ep9_tier"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+# The T1 tier manager (H38; the T1 S4 design, sections 3 and 12). With `jit`: the code space and
+# the D6 publish order (H38 I2; moved from ep9_baseline by T1 PR 3, seam S-1), the per-isolate
+# tier state that owns the isolate's code chunk, and the publish into the VM through the
+# `ep9_vm::tier` seat (`TierCx::register`, then `Registered::commit`). The translator edge
+# (ep9_baseline), the TierHooks table and the `exec_options` builder come with later PRs. No
+# workspace member depends on it yet (.github/scripts/dep-guards.sh check 29). The default
+# features are on (the ep9_masm form): a jitless consumer turns them off.
+[features]
+default = ["jit"]
+jit = ["ep9_platform/jit", "ep9_vm/jit"]
+
+[dependencies]
+ep9_platform = { path = "../ep9_platform" }
+ep9_vm = { path = "../ep9_vm" }
+
+# Tests only: the stubs (written with ep9_masm, finalized with `finalize_jit`) and the JS of
+# the isolate tests (ep9_frontend, as the ep9_unit tests use it).
+[dev-dependencies]
+ep9_frontend = { path = "../ep9_frontend" }
+ep9_masm = { path = "../ep9_masm", default-features = false, features = ["jit"] }
+
+# The child-process fault test reads SIGSEGV and SIGBUS (the tests/sp_va.rs form of
+# ep9_platform). The version is the one ep9_platform uses.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2.191"
+
+[lints]
+workspace = true

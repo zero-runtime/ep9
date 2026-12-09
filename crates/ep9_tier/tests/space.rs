@@ -1,8 +1,11 @@
 //! I2 (H38 D6, R4): the code space, the D6 publish order, and the child test that a write
 //! into published code faults.
-#![cfg(any(
-    all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
-    all(windows, target_arch = "x86_64")
+#![cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
 ))]
 
 mod common;
@@ -11,7 +14,7 @@ use std::io;
 use std::ops::Range;
 
 use common::{NullSink, Stub, call, chunk, const_stub, install};
-use ep9_baseline::{CodeSpace, KIND_BASELINE, OBJECT_ALIGN, PublishSink};
+use ep9_tier::{CodeSpace, KIND_BASELINE, OBJECT_ALIGN, PublishSink};
 
 /// One publish step, as a sink sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,9 +39,8 @@ impl PublishSink for Recorder {
         self.steps.push(Step::Registry(code, kind));
         Ok(())
     }
-    fn profiler(&mut self, code: Range<usize>, name: &str) -> io::Result<()> {
+    fn profiler(&mut self, code: Range<usize>, name: &str) {
         self.steps.push(Step::Profiler(code, name.to_owned()));
-        Ok(())
     }
     fn slot(&mut self, entry: usize) {
         self.steps.push(Step::Slot(entry));
@@ -48,8 +50,7 @@ impl PublishSink for Recorder {
 /// The D6 order: write and close, unwind, then registry, profiler and the slot last.
 #[test]
 fn publish_follows_the_d6_order() {
-    let mut c = chunk();
-    let mut space = CodeSpace::new(&mut c).expect("a code space");
+    let mut space = CodeSpace::new(chunk()).expect("a code space");
     let stub = const_stub(7);
     let len = stub.desc.text.len();
     let r = space.reserve(len, stub.unwind.clone()).expect("reserve");
@@ -77,7 +78,9 @@ fn publish_follows_the_d6_order() {
     assert_eq!(unsafe { call(p.entry(), std::ptr::null(), 0) }, 7);
 }
 
-/// A sink whose registry step fails: the publish stops before the slot write.
+/// A sink whose registry step fails: the publish stops before the profiler step and the slot
+/// write (the registry is the last step that can refuse). The object stays in the space: its
+/// bytes and its unwind registration (no free in v1, H38-Q4).
 #[test]
 fn a_failed_registry_step_writes_no_slot() {
     struct Refuse(Vec<&'static str>);
@@ -86,16 +89,14 @@ fn a_failed_registry_step_writes_no_slot() {
             self.0.push("registry");
             Err(io::Error::other("overlap"))
         }
-        fn profiler(&mut self, _code: Range<usize>, _name: &str) -> io::Result<()> {
+        fn profiler(&mut self, _code: Range<usize>, _name: &str) {
             self.0.push("profiler");
-            Ok(())
         }
         fn slot(&mut self, _entry: usize) {
             self.0.push("slot");
         }
     }
-    let mut c = chunk();
-    let mut space = CodeSpace::new(&mut c).expect("a code space");
+    let mut space = CodeSpace::new(chunk()).expect("a code space");
     let stub = const_stub(1);
     let r = space
         .reserve(stub.desc.text.len(), stub.unwind.clone())
@@ -110,14 +111,15 @@ fn a_failed_registry_step_writes_no_slot() {
         .expect_err("the registry refuses");
     assert_eq!(e.kind(), io::ErrorKind::Other);
     assert_eq!(sink.0, ["registry"]);
+    assert_eq!(space.registrations(), 1, "the unwind registration stays");
+    assert!(space.used() >= stub.desc.text.len(), "the bytes stay");
 }
 
 /// Objects start at multiples of 16 (H38-Q7), one after another; a full space and an empty
 /// or wrong-length text are refused.
 #[test]
 fn reserve_aligns_and_refuses() {
-    let mut c = chunk();
-    let mut space = CodeSpace::new(&mut c).expect("a code space");
+    let mut space = CodeSpace::new(chunk()).expect("a code space");
     assert_eq!(space.capacity(), ep9_platform::page_size());
     let stub = const_stub(3);
     let len = stub.desc.text.len();
@@ -162,7 +164,7 @@ fn reserve_aligns_and_refuses() {
     assert_eq!(e.kind(), io::ErrorKind::OutOfMemory);
 }
 
-const CHILD_ENV: &str = "EP9_BASELINE_R4_CHILD";
+const CHILD_ENV: &str = "EP9_TIER_R4_CHILD";
 
 /// The child of [`a_write_into_published_code_faults`]: publishes a stub, runs it, then
 /// writes 1 byte into it. Does nothing unless the parent started it. It prints the W^X state
@@ -178,14 +180,13 @@ fn r4_child_writes_published_code() {
         let wx = unsafe { libc::pthread_jit_write_protect_supported_np() };
         eprintln!("child: jit write protect supported = {wx}");
     }
-    let mut c = chunk();
     let range = ep9_platform::CodeRange::process().expect("the process code range");
     eprintln!(
         "child: code range map_jit = {}, modes = {:?}",
         range.is_map_jit(),
         ep9_platform::jit::WxMode::available()
     );
-    let mut space = CodeSpace::new(&mut c).expect("a code space");
+    let mut space = CodeSpace::new(chunk()).expect("a code space");
     let (p, _) = install(&mut space, &const_stub(9), 0, &mut NullSink, "c");
     // SAFETY: `p` is the published constant stub; the space lives.
     let v = unsafe { call(p.entry(), std::ptr::null(), 0) };
@@ -269,30 +270,37 @@ fn the_profiler_step_writes_the_perf_map_and_the_jitdump() {
     struct Profiler {
         map: PerfMap<File>,
         dump: JitDumpFile,
+        /// The first failed write (the step is advisory, so the sink keeps it).
+        error: Option<io::Error>,
     }
     impl PublishSink for Profiler {
         fn registry(&mut self, _code: Range<usize>, _kind: u8) -> io::Result<()> {
             Ok(())
         }
-        fn profiler(&mut self, code: Range<usize>, name: &str) -> io::Result<()> {
+        fn profiler(&mut self, code: Range<usize>, name: &str) {
             // SAFETY: `code` is the text of an object that is written and closed (RX, never
             // written again), and the space that maps it lives during the publish.
             let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
-            self.map.code(code.start, code.len(), name)?;
-            self.dump.code_load(code.start, bytes, name).map(drop)
+            let r = self
+                .map
+                .code(code.start, code.len(), name)
+                .and_then(|()| self.dump.code_load(code.start, bytes, name).map(drop));
+            if let Err(e) = r {
+                self.error.get_or_insert(e);
+            }
         }
         fn slot(&mut self, _entry: usize) {}
     }
 
-    let dir = std::env::temp_dir().join(format!("ep9-baseline-perf-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("ep9-tier-perf-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut sink = Profiler {
         map: PerfMap::create_in(&dir).unwrap(),
         dump: JitDumpFile::create_in(&dir).unwrap(),
+        error: None,
     };
     let dump_path = sink.dump.path().to_path_buf();
-    let mut c = chunk();
-    let mut space = CodeSpace::new(&mut c).expect("a code space");
+    let mut space = CodeSpace::new(chunk()).expect("a code space");
     let stub = const_stub(5);
     let text = stub.desc.text.clone();
     let p = space
@@ -304,7 +312,8 @@ fn the_profiler_step_writes_the_perf_map_and_the_jitdump() {
         .unwrap()
         .publish(&mut sink, "ep9 t1 const5")
         .unwrap();
-    let Profiler { map, dump } = sink;
+    let Profiler { map, dump, error } = sink;
+    assert!(error.is_none(), "{error:?}");
     drop(map);
     dump.close().unwrap();
 
@@ -339,4 +348,147 @@ fn the_profiler_step_writes_the_perf_map_and_the_jitdump() {
     assert_eq!(unsafe { call(p.entry(), std::ptr::null(), 0) }, 5);
     drop(space);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The writer of [`a_failed_profiler_write_does_not_stop_the_publish`]: it takes `ok` writes,
+/// then every write fails (a full disk). It counts the bytes it took and the calls after the
+/// first failure.
+struct Disk {
+    ok: usize,
+    bytes: Vec<u8>,
+    failed_calls: usize,
+}
+
+impl io::Write for Disk {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        if self.ok == 0 {
+            self.failed_calls += 1;
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "the disk is full",
+            ));
+        }
+        self.ok -= 1;
+        self.bytes.extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The advisory sink of the route T1-PUBLISH-PROFILER-FAIL (the form the H24-Q2 sink keeps):
+/// the real perf map and jitdump writers; the first failed write stops the writers (they are
+/// sticky), keeps the error and counts each record not written. It records the D6 steps.
+struct Advisory {
+    map: ep9_platform::perf::PerfMap<Disk>,
+    dump: ep9_platform::perf::JitDump<Disk>,
+    error: Option<io::Error>,
+    not_written: u32,
+    steps: Vec<&'static str>,
+}
+
+impl Advisory {
+    fn new(ok: usize) -> Advisory {
+        use ep9_platform::perf::{DumpHeader, JitDump, PerfMap};
+        let disk = |ok| Disk {
+            ok,
+            bytes: Vec::new(),
+            failed_calls: 0,
+        };
+        let h = DumpHeader {
+            elf_mach: 0,
+            pid: 1,
+            timestamp: 0,
+        };
+        Advisory {
+            map: PerfMap::new(disk(ok)),
+            // The header is 1 write of its own.
+            dump: JitDump::new(disk(ok + 1), &h).expect("the header"),
+            error: None,
+            not_written: 0,
+            steps: Vec::new(),
+        }
+    }
+}
+
+impl PublishSink for Advisory {
+    fn registry(&mut self, _code: Range<usize>, _kind: u8) -> io::Result<()> {
+        self.steps.push("registry");
+        Ok(())
+    }
+    fn profiler(&mut self, code: Range<usize>, name: &str) {
+        self.steps.push("profiler");
+        if self.error.is_some() {
+            self.not_written += 1;
+            return;
+        }
+        // SAFETY: `code` is the text of an object that is written and closed (RX, never written
+        // again), and the space that maps it lives during the publish.
+        let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.len()) };
+        let load = ep9_platform::perf::CodeLoad {
+            timestamp: 0,
+            tid: 1,
+            addr: code.start as u64,
+            code: bytes,
+            name,
+        };
+        let r = self
+            .map
+            .code(code.start, code.len(), name)
+            .and_then(|()| self.dump.code_load(&load).map(drop));
+        if let Err(e) = r {
+            self.error = Some(e);
+            self.not_written += 1;
+        }
+    }
+    fn slot(&mut self, _entry: usize) {
+        self.steps.push("slot");
+    }
+}
+
+/// H38 D6 failure rule (route T1-PUBLISH-PROFILER-FAIL): a failed profiler write does not stop
+/// the publish. With a writer that fails at the first record, 2 publishes return `Ok`, each
+/// with the registry, profiler and slot steps, and each stub runs through its entry; the sink
+/// counts 2 records not written and keeps the writer's error; the writer got no byte after the
+/// failure. Control: the same sink over a good writer writes 2 perf map lines.
+#[test]
+fn a_failed_profiler_write_does_not_stop_the_publish() {
+    for (ok, want_lines, want_not_written) in [(0, 0, 2), (8, 2, 0)] {
+        let mut space = CodeSpace::new(chunk()).expect("a code space");
+        let mut sink = Advisory::new(ok);
+        let mut entries = Vec::new();
+        for v in [21, 22] {
+            let (p, _) = install(&mut space, &const_stub(v), 0, &mut sink, "const");
+            entries.push((p.entry(), u64::from(v)));
+        }
+        assert_eq!(
+            sink.steps,
+            [
+                "registry", "profiler", "slot", "registry", "profiler", "slot"
+            ],
+            "ok = {ok}"
+        );
+        for (entry, v) in entries {
+            // SAFETY: each entry is a published constant stub; the space lives.
+            assert_eq!(unsafe { call(entry, std::ptr::null(), 0) }, v, "ok = {ok}");
+        }
+        assert_eq!(space.registrations(), 2);
+        assert_eq!(sink.not_written, want_not_written, "ok = {ok}");
+        let map = sink.map.into_inner();
+        let lines = String::from_utf8(map.bytes.clone())
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(lines, want_lines, "ok = {ok}");
+        if want_not_written == 0 {
+            assert!(sink.error.is_none(), "{:?}", sink.error);
+            assert_eq!(map.failed_calls, 0);
+        } else {
+            let e = sink.error.expect("the writer's error");
+            assert_eq!(e.kind(), io::ErrorKind::StorageFull);
+            assert_eq!(map.failed_calls, 1, "no write after the failure");
+            assert!(map.bytes.is_empty());
+        }
+    }
 }

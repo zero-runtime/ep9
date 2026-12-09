@@ -1,9 +1,10 @@
 //! I2: the code space of T1 and the D6 publish order (H38 D6, R4), over the `ep9_platform`
-//! code memory as built.
+//! code memory as built. Moved from `ep9_baseline` by T1 PR 3 (seam S-1, the T1 S4 design
+//! section 12): the space owns its chunk now.
 //!
 //! ```text
-//!   CodeRange::process().alloc(len) ──> CodeChunk                the caller owns the chunk
-//!     CodeSpace::new(&mut chunk)         commit, WxMode::DEFAULT  (MapJit on macOS arm64 with per-thread MAP_JIT W^X, else Protect)
+//!   CodeRange::process().alloc(len) ──> CodeChunk<'static>
+//!     CodeSpace::new(chunk)              takes the chunk; commit, WxMode::DEFAULT  (MapJit on macOS arm64 with per-thread MAP_JIT W^X, else Protect)
 //!       reserve(text_len, unwind) ──> Reserved                   16-byte aligned; addr() = where text byte 0 runs
 //!         write(text) ──> Closed                                 one write window, then close: RX + icache flush
 //!           register_unwind() ──> Unwound                        .eh_frame FDE (unix) or function table (Windows)
@@ -18,6 +19,10 @@
 //!   slot last. The type of each step has only the next step, so no order but this one
 //!   builds. With `MapJit`, no window of this thread is open when `Published` exists, so the
 //!   code can run (the `ep9_platform::jit` module doc).
+//! - **The failure rule of D6 (T1 PR 3).** The registry step is the last step that can refuse:
+//!   a refusal stops the publish before the profiler step and the slot write, and the object's
+//!   bytes and unwind registration stay in the space (no free in v1, H38-Q4). The profiler
+//!   step is advisory: it returns nothing, so it cannot stop or undo a publish.
 //! - **W^X per host.** `MapJit` only where the host has per-thread `MAP_JIT` W^X. A macOS VM
 //!   (the GitHub macos-15 arm64 runner) can lack it: there `MAP_JIT` pages are RWX for every
 //!   thread, so `ep9_platform` gives a plain code range and `Protect` (`CodeChunk::commit`).
@@ -29,8 +34,10 @@
 //!   `MapJit` or a page per object.
 //! - **Drop order.** The space owns every unwind registration, in a field declared before the
 //!   code memory, so each registration drops before the memory (`ep9_platform` contract of
-//!   `EhFrameRegistration::register` and `FunctionTableRegistration::register`). Drop the space
-//!   only when no thread runs or walks its code. T1 v1 never frees code (H38-Q4).
+//!   `EhFrameRegistration::register` and `FunctionTableRegistration::register`); the memory
+//!   (`OwnedCodeMemory`) decommits, then gives the chunk's pages back to the range. Drop the
+//!   space only when no thread runs or walks its code: the isolate's tier state holds it, and
+//!   drops with the isolate. T1 v1 never frees code (H38-Q4).
 //! - **Unwind info.** On unix one `.eh_frame` section per object (CIE of the host and one FDE
 //!   for the text), so the spans of 2 registrations never overlap. On Windows x64 the
 //!   UNWIND_INFO bytes lie inside the object, after the text at a 4-byte boundary, and one
@@ -43,7 +50,7 @@ use std::marker::PhantomData;
 use std::ops::Range;
 
 use ep9_platform::CodeChunk;
-use ep9_platform::jit::{CodeMemory, WxMode};
+use ep9_platform::jit::{OwnedCodeMemory, WxMode};
 
 /// True on the targets where the code space works (see the module doc).
 const SUPPORTED: bool = cfg!(any(
@@ -52,8 +59,7 @@ const SUPPORTED: bool = cfg!(any(
 ));
 
 /// The dispatch kind byte of T1 code: `DispatchKind::Baseline` of `ep9_vm` (H14; the byte
-/// values are part of the H35 unit contract). This crate does not link `ep9_vm`; the I4
-/// tests check that the 2 values are equal.
+/// values are part of the H35 unit contract). The I4 tests check that the 2 values are equal.
 pub const KIND_BASELINE: u8 = 1;
 
 /// Each object starts at a multiple of this (H38-Q7 default: 16 bytes per function).
@@ -118,14 +124,18 @@ impl UnwindSpec {
 /// [`PublishSink::profiler`], then [`PublishSink::slot`] (last).
 pub trait PublishSink {
     /// Adds the pc->code registry entry of the text (H14 `CodeRegistry`), with the dispatch
-    /// kind byte ([`KIND_BASELINE`]). An error stops the publish before the slot write.
+    /// kind byte ([`KIND_BASELINE`]). An error stops the publish before the profiler step and
+    /// the slot write: this is the last step that can refuse. The object's bytes and its unwind
+    /// registration then stay in the space (no free in v1, H38-Q4).
     fn registry(&mut self, code: Range<usize>, kind: u8) -> io::Result<()>;
 
-    /// Writes the profiler records (jitdump and perf map, H24; I2b). The default writes none;
-    /// the writers are in `ep9_platform::perf`, and the caller owns the switch (H24-Q2).
-    fn profiler(&mut self, code: Range<usize>, name: &str) -> io::Result<()> {
+    /// Writes the profiler records (jitdump and perf map, H24; I2b). Advisory (H38 D6, T1 PR
+    /// 3): it returns nothing, and it cannot stop or undo a publish. A sink keeps its own
+    /// failure state: after a failed write it writes no more, and it counts the records it did
+    /// not write. The default writes none; the writers are in `ep9_platform::perf`, and the
+    /// caller owns the switch (H24-Q2).
+    fn profiler(&mut self, code: Range<usize>, name: &str) {
         let _ = (code, name);
-        Ok(())
     }
 
     /// Writes the dispatch slot: the last step, after which calls can reach the code.
@@ -133,16 +143,17 @@ pub trait PublishSink {
 }
 
 /// The code memory of one chunk, filled with objects one after another (no free in v1,
-/// H38-Q4). See the module doc.
-pub struct CodeSpace<'c> {
+/// H38-Q4). It owns the chunk. See the module doc.
+pub struct CodeSpace {
     /// Declared before `mem`, so every registration drops before the code memory.
     unwind: Vec<Registration>,
-    mem: CodeMemory<'c>,
+    /// The chunk and its code memory: drops the memory, then the chunk.
+    mem: OwnedCodeMemory<'static>,
     /// The first free offset.
     next: usize,
 }
 
-impl std::fmt::Debug for CodeSpace<'_> {
+impl std::fmt::Debug for CodeSpace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CodeSpace")
             .field("base", &self.base())
@@ -153,18 +164,19 @@ impl std::fmt::Debug for CodeSpace<'_> {
     }
 }
 
-impl<'c> CodeSpace<'c> {
-    /// Commits the whole chunk as code memory with [`WxMode::DEFAULT`]. The chunk stays the
-    /// caller's and outlives the space. `ErrorKind::Unsupported` on a target the module doc
-    /// does not list.
-    pub fn new(chunk: &'c mut CodeChunk<'_>) -> io::Result<CodeSpace<'c>> {
+impl CodeSpace {
+    /// Takes the chunk and commits it whole as code memory with [`WxMode::DEFAULT`]
+    /// (`OwnedCodeMemory`). The space gives the pages back to the range when it drops.
+    /// `ErrorKind::Unsupported` on a target the module doc does not list; on an error the chunk
+    /// drops, so its pages go back to the range.
+    pub fn new(chunk: CodeChunk<'static>) -> io::Result<CodeSpace> {
         if !SUPPORTED {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "the T1 code space needs aarch64 or x86-64 on unix, or x86-64 on Windows",
             ));
         }
-        let mem = chunk.commit(WxMode::DEFAULT)?;
+        let mem = OwnedCodeMemory::commit(chunk, WxMode::DEFAULT)?;
         Ok(CodeSpace {
             unwind: Vec::new(),
             mem,
@@ -174,12 +186,22 @@ impl<'c> CodeSpace<'c> {
 
     /// The executable address of the first byte.
     pub fn base(&self) -> usize {
-        self.mem.exec_base()
+        self.mem.memory().exec_base()
     }
 
     /// The length of the code memory in bytes.
     pub fn capacity(&self) -> usize {
-        self.mem.len()
+        self.mem.memory().len()
+    }
+
+    /// The address range of the chunk (one per space: 2 spaces never share a chunk).
+    pub fn chunk_range(&self) -> Range<usize> {
+        self.mem.chunk().addr_range()
+    }
+
+    /// The W^X mode of the code memory.
+    pub fn mode(&self) -> WxMode {
+        self.mem.memory().mode()
     }
 
     /// The bytes taken so far, padding included.
@@ -197,7 +219,7 @@ impl<'c> CodeSpace<'c> {
     /// [`OBJECT_ALIGN`], plus the unwind bytes the object holds. Errors:
     /// `InvalidInput` for an empty text; `OutOfMemory` when the space is full (a refusal the
     /// caller keeps, H38-Q4).
-    pub fn reserve(&mut self, text_len: usize, unwind: UnwindSpec) -> io::Result<Reserved<'_, 'c>> {
+    pub fn reserve(&mut self, text_len: usize, unwind: UnwindSpec) -> io::Result<Reserved<'_>> {
         if text_len == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -228,15 +250,15 @@ impl<'c> CodeSpace<'c> {
 /// Room for one object, not written yet. [`Reserved::addr`] is the code address to finalize
 /// the text for (`ep9_masm::JitEnv::code_address`).
 #[derive(Debug)]
-pub struct Reserved<'s, 'c> {
-    space: &'s mut CodeSpace<'c>,
+pub struct Reserved<'s> {
+    space: &'s mut CodeSpace,
     offset: usize,
     text_len: usize,
     obj_len: usize,
     unwind: UnwindSpec,
 }
 
-impl<'s, 'c> Reserved<'s, 'c> {
+impl<'s> Reserved<'s> {
     /// The executable address of text byte 0.
     pub fn addr(&self) -> usize {
         self.space.base() + self.offset
@@ -250,7 +272,7 @@ impl<'s, 'c> Reserved<'s, 'c> {
     /// Writes the text (and on Windows the UNWIND_INFO after it) in one write window, then
     /// closes it: the pages are executable again and the icache is flushed for the bytes.
     /// `InvalidInput` if `text` is not [`Reserved::text_len`] bytes long.
-    pub fn write(self, text: &[u8]) -> io::Result<Closed<'s, 'c>> {
+    pub fn write(self, text: &[u8]) -> io::Result<Closed<'s>> {
         if text.len() != self.text_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -278,15 +300,15 @@ impl<'s, 'c> Reserved<'s, 'c> {
 
 /// An object whose bytes are written and executable; its unwind info is not registered yet.
 #[derive(Debug)]
-pub struct Closed<'s, 'c> {
-    space: &'s mut CodeSpace<'c>,
+pub struct Closed<'s> {
+    space: &'s mut CodeSpace,
     offset: usize,
     text_len: usize,
     obj_len: usize,
     unwind: UnwindSpec,
 }
 
-impl<'s, 'c> Closed<'s, 'c> {
+impl<'s> Closed<'s> {
     /// The executable address of text byte 0.
     pub fn addr(&self) -> usize {
         self.space.base() + self.offset
@@ -294,7 +316,7 @@ impl<'s, 'c> Closed<'s, 'c> {
 
     /// Registers the object's unwind info with the system unwinder. The space keeps the
     /// registration until it drops.
-    pub fn register_unwind(self) -> io::Result<Unwound<'s, 'c>> {
+    pub fn register_unwind(self) -> io::Result<Unwound<'s>> {
         let start = self.space.base() + self.offset;
         let reg = register(start, self.text_len, self.obj_len, &self.unwind)?;
         let space = self.space;
@@ -309,23 +331,24 @@ impl<'s, 'c> Closed<'s, 'c> {
 /// An object with its unwind info registered; not published yet. It borrows the space, so
 /// the space lives until the publish.
 #[derive(Debug)]
-pub struct Unwound<'s, 'c> {
+pub struct Unwound<'s> {
     range: Range<usize>,
-    _space: PhantomData<&'s CodeSpace<'c>>,
+    _space: PhantomData<&'s CodeSpace>,
 }
 
-impl Unwound<'_, '_> {
+impl Unwound<'_> {
     /// The text's executable range.
     pub fn range(&self) -> Range<usize> {
         self.range.clone()
     }
 
     /// Publishes in the D6 order: the registry entry (kind [`KIND_BASELINE`]), the profiler
-    /// records, then the slot write last. An error of the registry or the profiler stops the
-    /// publish before the slot write.
+    /// records, then the slot write last. An error of the registry step stops the publish
+    /// before the profiler step and the slot write; the profiler step is advisory
+    /// ([`PublishSink::profiler`]), so after the registry step the publish reaches the slot.
     pub fn publish(self, sink: &mut dyn PublishSink, name: &str) -> io::Result<Published> {
         sink.registry(self.range.clone(), KIND_BASELINE)?;
-        sink.profiler(self.range.clone(), name)?;
+        sink.profiler(self.range.clone(), name);
         sink.slot(self.range.start);
         Ok(Published { range: self.range })
     }
