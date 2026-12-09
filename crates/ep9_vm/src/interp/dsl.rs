@@ -902,8 +902,8 @@ macro_rules! expand_threaded {
             #[unsafe(export_name = concat!("ep9h__", $exp, "__tail__", stringify!($name)))]
             #[allow(non_snake_case, unused_mut, unused_variables, unused_unsafe, unreachable_code)]
             pub(crate) fn $name(cx, pc, fp, acc) {
-                #[cfg(debug_assertions)]
-                $crate::interp::dsl::debug_native_stack_check(cx);
+                // The arm head: the debug stack check, and the `tier-stats` count (T1 S4b).
+                $crate::interp::dsl::arm_head(cx);
                 // SAFETY: the verifier checked every operand of this instruction (registers in
                 // the frame, indexes in their tables, jump targets on instruction starts).
                 let (len, ($($oname,)*)) = unsafe {
@@ -1139,7 +1139,7 @@ macro_rules! expand_match {
             let records = $crate::profile::records(cx);
             loop {
                 // SAFETY: `pc` is an instruction start of verified code or a VM stub.
-                let op = unsafe { *pc };
+                let op = unsafe { $crate::interp::dsl::op_at(cx, pc) };
                 match op {
                     $( $code => {
                         // SAFETY: as in the threaded handlers.
@@ -1204,17 +1204,17 @@ macro_rules! expand_match {
 
         /// Cold blocks of the match loop: one function per opcode with a cold block. Each
         /// returns the accumulator and sets `cx.out_fp`/`cx.out_pc` (the next state).
-        mod cold {
+        pub(crate) mod cold {
             #[allow(unused_imports)]
             use super::*;
             $(
                 $crate::interp::ops::if_cold!($name {
                     /// # Safety
-                    /// As for the arm of `run` with the same opcode, which is the only caller.
+                    /// As for the arm of `run` with the same opcode (`step_one::step` too).
                     #[cold]
                     #[inline(never)]
                     #[allow(non_snake_case, unused_mut, unused_variables, unused_unsafe)]
-                    pub(super) unsafe fn $name(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64) -> u64 {
+                    pub(crate) unsafe fn $name(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64) -> u64 {
                         // SAFETY: as in the arm.
                         let (len, ($($oname,)*)) = unsafe {
                             $crate::interp::dsl::decode!($crate::interp::dsl::S1, pc; $($oname: $okind),*)
@@ -1699,3 +1699,173 @@ macro_rules! scaled_cold_body {
     };
 }
 pub(crate) use scaled_cold_body;
+
+// ---- T1 stage S4b PR 4a: the T0 count and the step entry (the S4 design §4, §10) ------------
+// At the file end: no line above moves. With the feature `tier-stats` off, `arm_head` is the
+// debug stack check that the fast handlers had, and `op_at` is the byte load of the match
+// loop, so no handler changes (the R-C job of PR 4a).
+
+/// True in a build with the feature `tier-stats` (`tier::STATS`, which names it without a build
+/// test: R14 keeps `tier.rs` free of them).
+pub(crate) const TIER_STATS: bool = cfg!(feature = "tier-stats");
+
+/// The arm head of a threaded fast handler ([`expand_threaded`]): the debug native stack check
+/// ([`debug_native_stack_check`]) and the `tier-stats` count of the instruction
+/// ([`count_t0`]). In a release build without `tier-stats` it is empty.
+#[inline(always)]
+pub(crate) fn arm_head(cx: &mut crate::interp::Cx) {
+    #[cfg(debug_assertions)]
+    debug_native_stack_check(cx);
+    count_t0(cx);
+}
+
+/// The `tier-stats` count of one instruction that the T0 dispatch runs: 1 more in
+/// `Cx.tier_ops[tier::OPS_T0]` (the S4 design §10). Nothing without the feature.
+#[inline(always)]
+pub(crate) fn count_t0(cx: &mut crate::interp::Cx) {
+    #[cfg(feature = "tier-stats")]
+    {
+        let n = &mut cx.tier.tier_ops[crate::tier::OPS_T0];
+        *n = n.wrapping_add(1);
+    }
+    #[cfg(not(feature = "tier-stats"))]
+    let _ = cx;
+}
+
+/// The byte at `pc` for the dispatch of the match loop ([`expand_match`]), with the
+/// `tier-stats` count ([`count_t0`]) when it is an opcode (a VM stub byte is no instruction).
+///
+/// # Safety
+/// `pc` is an instruction start of verified code or a VM stub.
+#[inline(always)]
+pub(crate) unsafe fn op_at(cx: &mut crate::interp::Cx, pc: *const u8) -> u8 {
+    // SAFETY: caller contract.
+    let op = unsafe { *pc };
+    if crate::tier::STATS && (op as usize) < ep9_bytecode::OPCODE_COUNT {
+        count_t0(cx);
+    }
+    op
+}
+
+/// The end of the whole instruction at `pc` whose arm is `$name` in [`expand_step`]: `pc + len`
+/// (the one-byte decode), or for a prefix the prefix and the instruction after it at its scale.
+macro_rules! step_end {
+    (Wide, $pc:ident, $len:ident) => {
+        // SAFETY: a verified prefix is followed by an opcode byte.
+        unsafe { $crate::interp::dsl::prefixed_end($pc, ep9_bytecode::OperandScale::Wide) }
+    };
+    (ExtraWide, $pc:ident, $len:ident) => {
+        // SAFETY: as above.
+        unsafe { $crate::interp::dsl::prefixed_end($pc, ep9_bytecode::OperandScale::ExtraWide) }
+    };
+    ($other:ident, $pc:ident, $len:ident) => {
+        $pc.wrapping_add($len)
+    };
+}
+pub(crate) use step_end;
+
+/// The end of the prefixed instruction at `pc` (a `Wide` or `ExtraWide` byte) at `scale`.
+///
+/// # Safety
+/// `pc` is a prefix of verified code: an opcode byte follows it.
+#[inline(always)]
+pub(crate) unsafe fn prefixed_end(pc: *const u8, scale: ep9_bytecode::OperandScale) -> *const u8 {
+    // SAFETY: caller contract.
+    match ep9_bytecode::Opcode::from_u8(unsafe { *pc.add(1) }) {
+        Some(op) => pc.wrapping_add(op.info().size(scale)),
+        None => pc.wrapping_add(1),
+    }
+}
+
+/// The result of `step_one::step` for the next T0 state `(to_fp, to_pc, to_acc)` of an
+/// instruction of frame `fp` that ends at `end` (the step result rule, `layout::RuntimeTableTail`):
+/// the accumulator if the state is frame `fp` at `end`; else 0, with the state in
+/// `Cx::out_fp`, `Cx::out_pc` and `Cx.tier.out_acc`.
+#[inline(always)]
+pub(crate) fn step_result(
+    cx: &mut crate::interp::Cx,
+    fp: *mut u64,
+    end: *const u8,
+    (to_fp, to_pc, to_acc): (*mut u64, *const u8, u64),
+) -> u64 {
+    if to_fp == fp && to_pc == end {
+        debug_assert!(to_acc != 0, "a plain step with accumulator 0");
+        return to_acc;
+    }
+    cx.out_fp = to_fp;
+    cx.out_pc = to_pc;
+    cx.tier.out_acc = to_acc;
+    0
+}
+
+/// `step_one::step`: the one instruction at `pc` as one arm of the match loop
+/// ([`expand_match`]) runs it, with no loop: decode, the fast body, its record ([`settle`],
+/// with the isolate's mode read once per step), and on `Flow::Cold` the match loop's cold
+/// function. A prefix runs as its arm does (`Wide`, `ExtraWide`: `scaled::step::<S>`). Then
+/// [`step_result`]. It counts nothing for `tier-stats` (a step is T1 class S). The T1 entries
+/// (`native::rt_step1`, the family entries) call it; it is no `ep9h__` handler.
+macro_rules! expand_step {
+    ( []
+      $( $(#[$doc:meta])* $name:ident = $code:literal, $snake:ident, acc: $acc:ident,
+         flags: [$($flag:ident),*],
+         operands: ($($oname:ident : $okind:ident $(($oparam:tt))?),*); )*
+    ) => {
+        /// Runs the instruction at `pc` of frame `fp` with the accumulator `acc` and gives the
+        /// step result ([`step_result`](crate::interp::dsl::step_result)).
+        ///
+        /// # Safety
+        /// `pc` is an instruction start of verified code in the live top frame `fp`, which
+        /// `Runtime::enter` published.
+        #[inline(never)]
+        #[allow(unused_mut, unused_variables, unused_unsafe, unreachable_code)]
+        pub(crate) unsafe fn step(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64) -> u64 {
+            let records = $crate::profile::records(cx);
+            // SAFETY: caller contract.
+            let op = unsafe { *pc };
+            match op {
+                $( $code => {
+                    // SAFETY: as in the threaded handlers.
+                    let (len, ($($oname,)*)) = unsafe {
+                        $crate::interp::dsl::decode!($crate::interp::dsl::S1, pc; $($oname: $okind),*)
+                    };
+                    let end = $crate::interp::dsl::step_end!($name, pc, len);
+                    // SAFETY: as in the threaded handlers.
+                    let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, pc.add(len)) };
+                    let to = $crate::interp::ops::if_cold!($name {{
+                        let flow = $crate::interp::ops::$name::fast(&mut st, $($oname),*);
+                        match $crate::interp::dsl::settle(flow, &st, records) {
+                            Flow::Next => (st.fp, st.next, st.acc),
+                            Flow::Jump(t) => (st.fp, t, st.acc),
+                            // `settle` (above) turned these into `Next` or `Jump`.
+                            Flow::Record(_) | Flow::RecordPair(_) | Flow::JumpRecordCall(..) => {
+                                unreachable!()
+                            }
+                            Flow::Cold => {
+                                let (f, a) = (st.fp, st.acc);
+                                // SAFETY: the cold function of the match loop takes the state
+                                // of its arm, which is this one.
+                                let a = unsafe {
+                                    $crate::interp::match_loop::cold::$name(&mut *cx, pc, f, a)
+                                };
+                                (cx.out_fp, cx.out_pc, a)
+                            }
+                        }
+                    }} else {{
+                        let next = match $crate::interp::ops::$name::fast(&mut st, $($oname),*) {
+                            Done::Next => st.next,
+                            Done::Jump(t) => t,
+                        };
+                        (st.fp, next, st.acc)
+                    }});
+                    $crate::interp::dsl::step_result(cx, fp, end, to)
+                } )*
+                _ => {
+                    let r = $crate::interp::slow::bad_opcode(cx, fp, pc);
+                    let to = (fp, $crate::interp::EXIT_STUB.as_ptr(), r);
+                    $crate::interp::dsl::step_result(cx, fp, pc, to)
+                }
+            }
+        }
+    };
+}
+pub(crate) use expand_step;

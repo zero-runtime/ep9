@@ -115,7 +115,7 @@ fn native_entry_runtime_table_is_the_process_table_in_every_build() {
     let word = unsafe { base.add(layout::CX_RUNTIME_TABLE).cast::<usize>().read() };
     assert_eq!(word, core::ptr::from_ref(&RUNTIME_TABLE).addr());
     let table = core::ptr::from_ref(&RUNTIME_TABLE).cast::<u8>();
-    let entries = table_entries(&RUNTIME_TABLE);
+    let entries = all_entries(&RUNTIME_TABLE);
     for (i, &(name, off, rt, f)) in entries.iter().enumerate() {
         assert_eq!((off, rt), (i * 8, i * 8), "{name}");
         // SAFETY: `off` is the offset of a fn pointer field of the live process table.
@@ -1644,4 +1644,32 @@ fn native_entry_site_entries_have_three_code_starts() {
             install_code(&iso.rt, info(&iso, "cl"), kind, c..c + 1).unwrap();
         }
     });
+}
+
+// ---- T1 stage S4b PR 4a: the entries from 14 on (`layout::RuntimeTableTail`) ----------------
+// At the file end, so no cited line above moves.
+
+/// [`table_entries`], then the entries of `RuntimeTable::tail` (14 on) in declaration order.
+fn all_entries(t: &RuntimeTable) -> Vec<(&'static str, usize, usize, usize)> {
+    use core::mem::offset_of;
+    macro_rules! e {
+        ($f:ident, $rt:ident) => {
+            (
+                stringify!($f),
+                offset_of!(RuntimeTable, tail.$f),
+                layout::$rt,
+                t.tail.$f as usize,
+            )
+        };
+    }
+    let mut all = table_entries(t).to_vec();
+    all.extend([
+        e!(step1, RT_STEP1),
+        e!(run_t0, RT_RUN_T0),
+        e!(record_call, RT_RECORD_CALL),
+        e!(poll_loop, RT_POLL_LOOP),
+        e!(family_number, RT_FAMILY_NUMBER),
+        e!(family_access, RT_FAMILY_ACCESS),
+    ]);
+    all
 }

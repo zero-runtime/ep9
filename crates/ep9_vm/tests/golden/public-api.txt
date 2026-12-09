@@ -1517,13 +1517,19 @@ ep9_vm::layout::RT_CALL_ANY :: const RT_CALL_ANY: usize
 ep9_vm::layout::RT_CLONE_WIDEN :: const RT_CLONE_WIDEN: usize
 ep9_vm::layout::RT_COMPARE :: const RT_COMPARE: usize
 ep9_vm::layout::RT_DEOPT :: const RT_DEOPT: usize
+ep9_vm::layout::RT_FAMILY_ACCESS :: const RT_FAMILY_ACCESS: usize
+ep9_vm::layout::RT_FAMILY_NUMBER :: const RT_FAMILY_NUMBER: usize
 ep9_vm::layout::RT_GET_KEYED :: const RT_GET_KEYED: usize
 ep9_vm::layout::RT_INC :: const RT_INC: usize
 ep9_vm::layout::RT_INLINE_CAP :: const RT_INLINE_CAP: usize
 ep9_vm::layout::RT_LOAD_GLOBAL :: const RT_LOAD_GLOBAL: usize
 ep9_vm::layout::RT_POLL :: const RT_POLL: usize
+ep9_vm::layout::RT_POLL_LOOP :: const RT_POLL_LOOP: usize
+ep9_vm::layout::RT_RECORD_CALL :: const RT_RECORD_CALL: usize
+ep9_vm::layout::RT_RUN_T0 :: const RT_RUN_T0: usize
 ep9_vm::layout::RT_SET_KEYED :: const RT_SET_KEYED: usize
 ep9_vm::layout::RT_STACK_OVERFLOW :: const RT_STACK_OVERFLOW: usize
+ep9_vm::layout::RT_STEP1 :: const RT_STEP1: usize
 ep9_vm::layout::RT_THROW :: const RT_THROW: usize
 ep9_vm::layout::RT_UNWIND :: const RT_UNWIND: usize
 ep9_vm::layout::RtCompareFn :: type RtCompareFn = unsafe extern "SysV64" fn(*mut NativeCx, *mut u64, u32, u32, u64, u64) -> u64
@@ -1544,11 +1550,22 @@ ep9_vm::layout::RuntimeTable :: field load_global: RtFn0
 ep9_vm::layout::RuntimeTable :: field poll: RtFn0
 ep9_vm::layout::RuntimeTable :: field set_keyed: RtFn3
 ep9_vm::layout::RuntimeTable :: field stack_overflow: RtFn0
+ep9_vm::layout::RuntimeTable :: field tail: RuntimeTableTail
 ep9_vm::layout::RuntimeTable :: field throw: RtFn1
 ep9_vm::layout::RuntimeTable :: field unwind: RtFn0
 ep9_vm::layout::RuntimeTable :: impl core::fmt::Debug for RuntimeTable
 ep9_vm::layout::RuntimeTable :: impl core::marker::Send for RuntimeTable (auto)
 ep9_vm::layout::RuntimeTable :: impl core::marker::Sync for RuntimeTable (auto)
+ep9_vm::layout::RuntimeTableTail :: #[repr(c)] struct RuntimeTableTail {}
+ep9_vm::layout::RuntimeTableTail :: field family_access: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field family_number: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field poll_loop: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field record_call: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field run_t0: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field step1: RtFn1
+ep9_vm::layout::RuntimeTableTail :: impl core::fmt::Debug for RuntimeTableTail
+ep9_vm::layout::RuntimeTableTail :: impl core::marker::Send for RuntimeTableTail (auto)
+ep9_vm::layout::RuntimeTableTail :: impl core::marker::Sync for RuntimeTableTail (auto)
 ep9_vm::layout::SHAPE_CAGE_ALIGN :: const SHAPE_CAGE_ALIGN: u64
 ep9_vm::layout::SHAPE_COUNTS :: const SHAPE_COUNTS: u32
 ep9_vm::layout::SHAPE_ELEMENTS_KIND_SHIFT :: const SHAPE_ELEMENTS_KIND_SHIFT: u32
@@ -1574,6 +1591,19 @@ ep9_vm::layout::fp_param :: const fn fp_param(u32) -> isize
 ep9_vm::layout::fp_register :: const fn fp_register(u32) -> isize
 ep9_vm::tier :: #[doc(hidden)] mod tier
 ep9_vm::tier::CAUSE_MAX :: const CAUSE_MAX: u8
+ep9_vm::tier::Family :: enum Family
+ep9_vm::tier::Family :: impl core::clone::Clone for Family
+ep9_vm::tier::Family :: impl core::clone::TrivialClone for Family
+ep9_vm::tier::Family :: impl core::cmp::Eq for Family
+ep9_vm::tier::Family :: impl core::cmp::PartialEq for Family
+ep9_vm::tier::Family :: impl core::fmt::Debug for Family
+ep9_vm::tier::Family :: impl core::hash::Hash for Family
+ep9_vm::tier::Family :: impl core::marker::Copy for Family
+ep9_vm::tier::Family :: impl core::marker::Send for Family (auto)
+ep9_vm::tier::Family :: impl core::marker::StructuralPartialEq for Family
+ep9_vm::tier::Family :: impl core::marker::Sync for Family (auto)
+ep9_vm::tier::Family :: variant Access
+ep9_vm::tier::Family :: variant Number
 ep9_vm::tier::FunctionRef :: impl core::fmt::Debug for FunctionRef<'_>
 ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Send for FunctionRef<'t> (auto)
 ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Sync for FunctionRef<'t> (auto)
@@ -1638,7 +1668,12 @@ ep9_vm::tier::InstallRefused :: impl core::marker::Sync for InstallRefused (auto
 ep9_vm::tier::InstallRefused :: variant Breakpoint
 ep9_vm::tier::InstallRefused :: variant Install(InstallError)
 ep9_vm::tier::InstallRefused :: variant NoVector
+ep9_vm::tier::OPS_F :: const OPS_F: usize
+ep9_vm::tier::OPS_I :: const OPS_I: usize
+ep9_vm::tier::OPS_S :: const OPS_S: usize
+ep9_vm::tier::OPS_T0 :: const OPS_T0: usize
 ep9_vm::tier::RT_INLINE_CAP :: const RT_INLINE_CAP: usize
+ep9_vm::tier::STATS :: const STATS: bool
 ep9_vm::tier::TierCx :: impl TierCx<'_>
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn frame(&self) -> usize
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn offset(&self) -> u32
@@ -1697,6 +1732,7 @@ ep9_vm::tier::TierWord :: impl core::marker::Send for TierWord (auto)
 ep9_vm::tier::TierWord :: impl core::marker::StructuralPartialEq for TierWord
 ep9_vm::tier::TierWord :: impl core::marker::Sync for TierWord (auto)
 ep9_vm::tier::TierWord :: struct TierWord(_)
+ep9_vm::tier::family_of :: const fn family_of(ep9_bytecode::opcodes::Opcode) -> core::option::Option<Family>
 ep9_vm::versions :: mod versions
 ep9_vm::versions::BUILTIN_ABI_VERSION :: const BUILTIN_ABI_VERSION: u32
 ep9_vm::versions::DEOPT_META_VERSION :: const DEOPT_META_VERSION: u32
