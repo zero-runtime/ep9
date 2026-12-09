@@ -48,7 +48,7 @@ PACKED/HOLEY × INT32/DOUBLE/ELEMENTS, one-way. DOUBLE stores raw f64 with a hol
 
 | Item | M5-P1 behavior | Where |
 |---|---|---|
-| Kind | in the shape: `counts` bits 28-31 (OBJECT_LAYOUT 5). The roots and dictionary shapes of a PROTO_INFO are kept per kind; a kind change installs the shape of the new kind (a prototype gets a new unique shape) | `shape::elements_kind`, `shape::with_elements_kind` (`crates/ep9_vm/src/shape.rs:1701`) |
+| Kind | in the shape: `counts` bits 28-31 (OBJECT_LAYOUT 5). The roots and dictionary shapes of a PROTO_INFO are kept per kind; a kind change installs the shape of the new kind (a prototype gets a new unique shape) | `shape::elements_kind`, `shape::with_elements_kind` (`crates/ep9_vm/src/shape.rs:1706`) |
 | Storage (replaces) | kinds 0, 1, 4, 5: Values in an ELEMENTS cell (hole 0x22); kinds 2, 3: raw f64 in an ELEMENTS_DOUBLE cell (kind 81; hole 0xFFF7_FFFF_FFF7_FFFF) that the GC does not read | `crates/ep9_vm/src/object.rs:35`; `elements::new_double_cell` |
 | Store side | the new kind is the join of the old kind and the value's kind (int32: INT32; another number: DOUBLE; anything else: ELEMENTS); a hole, an index past `length` or a growing `length` makes it holey. A change of storage form converts the cell. One-way | `elements::join` (`crates/ep9_vm/src/elements.rs:199`), `elements::transition` (`crates/ep9_vm/src/elements.rs:297`), `object::array_set` |
 | Load side | a load reads either form by the cell kind and never changes a kind; a DOUBLE word comes back as `Value::number` makes it (an integral value is an int32 again) | `object::element_at` (`crates/ep9_vm/src/object.rs:1069`), `object::double_value` |

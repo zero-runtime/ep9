@@ -234,7 +234,12 @@ pub(crate) fn field_set(rt: &Runtime, o: u64, s: u64, f: usize, v: u64) {
 /// The first store of `v` into the new field `f` of `o`, under the shape `s` that the add
 /// gave (`own_add`): the const bit stays; a transition that other objects took widens to `v`
 /// (`field_rep::on_init_store`, M5-P2 CONSTREP). Not a GC point.
-#[inline]
+///
+/// Its callers (`own_add`, `own_add_on`, `regexp::alloc_regexp`, `regexp::match_array`) inline
+/// it (`#[inline(always)]`): with more than one caller, the release build kept it out of line,
+/// and each property add paid a call (m17-p7 bench mode: t0-gen +3.4% Ir, together with
+/// `shape::find_transition`).
+#[inline(always)]
 pub(crate) fn field_init(rt: &Runtime, o: u64, s: u64, f: usize, v: u64) {
     crate::field_rep::on_init_store(rt, s, f, v);
     let (c, off) = field_ref(o, s, f);
