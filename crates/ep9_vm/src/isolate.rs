@@ -304,8 +304,7 @@ impl Isolate {
             config.compiler,
         );
         builtins::prepare(&rt, config.builtins);
-        // The one write of the feedback mode, before the first realm (`exec::install`).
-        crate::exec::install(&rt, exec);
+        crate::exec::install(&rt, exec).map_err(IsolateError::Config)?;
         realm::init(&rt);
         let mut cx = Box::new(Cx {
             table: *config.dispatch.table(crate::exec::feedback_mode(&rt)),
@@ -316,7 +315,8 @@ impl Isolate {
             out_fp: core::ptr::null_mut(),
             out_pc: core::ptr::null(),
             dispatch: config.dispatch,
-            feedback_threshold: config.feedback_threshold,
+            feedback_threshold: exec.feedback_threshold(config.feedback_threshold),
+            tier: crate::tier::CxWords::new(&rt.heap),
             interrupt: Arc::as_ptr(&rt.terminate),
             native_limit: rt.native_limit,
             // The process table in every build (MC-w30-8, M7-P3 A2-ENTRY): until then it was

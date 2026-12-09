@@ -299,9 +299,8 @@ pub(crate) struct Runtime {
     /// The shape lookup cache (`shape_cache.rs`, M14-P1 SHAPE-CACHE): (shape, key) -> the
     /// descriptor index or absent, flushed at every GC. Rust memory, no root slot.
     pub shape_cache: crate::shape_cache::ShapeCache,
-    /// The xorshift128+ state of `Math.random` (`Cx::math_random`; M4-P1 MATH1, V9-D16),
-    /// seeded per isolate from the process hash key and [`Runtime::id`] ([`rng_seed`]). Never
-    /// both words 0.
+    /// The xorshift128+ state of `Math.random` (`Cx::math_random`; M4-P1 MATH1, V9-D16), seeded per
+    /// isolate from the process hash key and [`Runtime::id`] ([`rng_seed`]). Never both words 0.
     pub rng: Cell<[u64; 2]>,
     /// The WeakRef state (§9.10; `weakref.rs`, M4-P4 WEAKREF): the `[[KeptAlive]]` set (a
     /// strong root), the chain of FinalizationRegistry objects (each held weakly) and the
@@ -321,8 +320,7 @@ pub(crate) struct Runtime {
     /// The deopt side table (`deopt.rs`, V10-D32): code start -> deopt metadata and exit
     /// counters, filled by `NativeCx::install_b_with_deopt` (M5-P1 SPIKEC-5) and emptied of a
     /// code start by `uninstall_native`. Rust memory, no Value.
-    #[cfg_attr(not(feature = "spike-native"), allow(dead_code))]
-    // read by native.rs (spike-native)
+    #[cfg_attr(not(feature = "spike-native"), allow(dead_code))] // read by native.rs
     pub deopt: crate::deopt::SideTable,
     /// The fuse registry (`fuse.rs`, H31): fuse states and their weak dependents (M5-P1 FR0;
     /// `shape::note_change` calls its prototype hook). Rust memory.
@@ -336,18 +334,19 @@ pub(crate) struct Runtime {
     /// each buffer that has a view, indexed by the int32 a buffer holds. Rust memory with one
     /// weak source: no Value is held strongly (plan rule 8).
     pub buffers: crate::array_buffer::BufferTable,
+    /// The tier slot (`tier.rs`, T1 S4a): the tier manager's state, only through `TierCx::state`.
+    pub tier_state: Cell<Option<Box<dyn core::any::Any>>>,
 }
 
 /// The next [`Runtime::id`].
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-/// The `Math.random` seed of the isolate with [`Runtime::id`] `id` (V9-D16): two words from
-/// the process hash key (random from the OS, or fixed by `EP9_HASH_SEED`), read through the
-/// keyed hash of fixed texts as the symbol hash seed is (`symbol.rs`), with `id` mixed in by
-/// splitmix64. So each isolate of a process has its own sequence (§21.3.2.27: distinct realms
-/// give distinct sequences), and two runs with one `EP9_HASH_SEED` give the n-th isolate of
-/// the run the same sequence. Never both words 0 (xorshift128+ would stay at 0). Never an
-/// address.
+/// The `Math.random` seed of the isolate with [`Runtime::id`] `id` (V9-D16): two words from the
+/// process hash key (random from the OS, or fixed by `EP9_HASH_SEED`), read through the keyed hash
+/// of fixed texts as the symbol hash seed is (`symbol.rs`), with `id` mixed in by splitmix64. So
+/// each isolate of a process has its own sequence (§21.3.2.27: distinct realms give distinct
+/// sequences), and two runs with one `EP9_HASH_SEED` give the n-th isolate of the run the same
+/// sequence. Never both words 0 (xorshift128+ would stay at 0). Never an address.
 pub(crate) fn rng_seed(id: u64) -> [u64; 2] {
     fn splitmix64(x: u64) -> u64 {
         let mut z = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -390,6 +389,7 @@ impl Runtime {
             fuses: crate::fuse::Registry::new(&heap),
             call_window_jitter: Cell::new(0),
             buffers: crate::array_buffer::BufferTable::new(&heap),
+            tier_state: Cell::new(None),
             heap,
             shared,
             units: RefCell::new(Vec::new()),

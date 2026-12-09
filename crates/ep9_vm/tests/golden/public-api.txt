@@ -617,6 +617,7 @@ ep9_vm::ExecOptions :: impl ExecOptions :: const fn feedback_mode(&self) -> Feed
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn jit() -> ExecOptions
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn jitless() -> ExecOptions
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn preset(&self) -> Preset
+ep9_vm::ExecOptions :: impl ExecOptions :: const fn tier_hooks(self, &'static TierHooks, TierStart) -> ExecOptions
 ep9_vm::ExecOptions :: impl core::clone::Clone for ExecOptions
 ep9_vm::ExecOptions :: impl core::clone::TrivialClone for ExecOptions
 ep9_vm::ExecOptions :: impl core::cmp::Eq for ExecOptions
@@ -1420,13 +1421,17 @@ ep9_vm::layout::CONTEXT_SCOPE :: const CONTEXT_SCOPE: u32
 ep9_vm::layout::CONTEXT_SLOTS :: const CONTEXT_SLOTS: u32
 ep9_vm::layout::CX_BUDGET :: const CX_BUDGET: usize
 ep9_vm::layout::CX_GLOBAL_THIS :: const CX_GLOBAL_THIS: usize
+ep9_vm::layout::CX_HEAP :: const CX_HEAP: usize
 ep9_vm::layout::CX_INTERRUPT :: const CX_INTERRUPT: usize
 ep9_vm::layout::CX_NATIVE_LIMIT :: const CX_NATIVE_LIMIT: usize
+ep9_vm::layout::CX_OUT_ACC :: const CX_OUT_ACC: usize
 ep9_vm::layout::CX_OUT_FP :: const CX_OUT_FP: usize
 ep9_vm::layout::CX_OUT_PC :: const CX_OUT_PC: usize
+ep9_vm::layout::CX_RT_INLINE :: const CX_RT_INLINE: usize
 ep9_vm::layout::CX_RUNTIME_TABLE :: const CX_RUNTIME_TABLE: usize
 ep9_vm::layout::CX_STACK_LIMIT :: const CX_STACK_LIMIT: usize
 ep9_vm::layout::CX_TABLE :: const CX_TABLE: usize
+ep9_vm::layout::CX_TIER_OPS :: const CX_TIER_OPS: usize
 ep9_vm::layout::CX_UNIT_DATA :: const CX_UNIT_DATA: usize
 ep9_vm::layout::DUMP_BYTES :: const DUMP_BYTES: u32
 ep9_vm::layout::ELEMENTS_CAPACITY :: const ELEMENTS_CAPACITY: u32
@@ -1449,11 +1454,13 @@ ep9_vm::layout::FEEDBACK_SLOTS :: const FEEDBACK_SLOTS: u32
 ep9_vm::layout::FEEDBACK_SLOT_SIZE :: const FEEDBACK_SLOT_SIZE: u32
 ep9_vm::layout::FEEDBACK_VALUE :: const FEEDBACK_VALUE: u32
 ep9_vm::layout::FI_CODE :: const FI_CODE: usize
+ep9_vm::layout::FI_CONSTS :: const FI_CONSTS: usize
 ep9_vm::layout::FI_FEEDBACK :: const FI_FEEDBACK: usize
 ep9_vm::layout::FI_PARAMETER_COUNT :: const FI_PARAMETER_COUNT: usize
 ep9_vm::layout::FI_REGISTER_COUNT :: const FI_REGISTER_COUNT: usize
 ep9_vm::layout::FI_SLOT_ENTRY :: const FI_SLOT_ENTRY: usize
 ep9_vm::layout::FI_SLOT_KIND :: const FI_SLOT_KIND: usize
+ep9_vm::layout::FI_VECTOR :: const FI_VECTOR: usize
 ep9_vm::layout::FP_ARGC :: const FP_ARGC: isize
 ep9_vm::layout::FP_BYTECODE_OFFSET :: const FP_BYTECODE_OFFSET: isize
 ep9_vm::layout::FP_CALLEE :: const FP_CALLEE: isize
@@ -1470,6 +1477,9 @@ ep9_vm::layout::FUSE_ENTRIES :: const FUSE_ENTRIES: u32
 ep9_vm::layout::FUSE_ENTRY_SIZE :: const FUSE_ENTRY_SIZE: u32
 ep9_vm::layout::FUSE_INTACT :: const FUSE_INTACT: u32
 ep9_vm::layout::FUSE_SIZE :: const FUSE_SIZE: u32
+ep9_vm::layout::HEAP_BARRIER_THRESHOLD :: const HEAP_BARRIER_THRESHOLD: usize
+ep9_vm::layout::HEAP_TLAB_CURSOR :: const HEAP_TLAB_CURSOR: usize
+ep9_vm::layout::HEAP_TLAB_LIMIT :: const HEAP_TLAB_LIMIT: usize
 ep9_vm::layout::HOLE :: const HOLE: u64
 ep9_vm::layout::KEYED_KINDS_SET_SHIFT :: const KEYED_KINDS_SET_SHIFT: u32
 ep9_vm::layout::KIND_ARRAY :: const KIND_ARRAY: u8
@@ -1509,6 +1519,7 @@ ep9_vm::layout::RT_COMPARE :: const RT_COMPARE: usize
 ep9_vm::layout::RT_DEOPT :: const RT_DEOPT: usize
 ep9_vm::layout::RT_GET_KEYED :: const RT_GET_KEYED: usize
 ep9_vm::layout::RT_INC :: const RT_INC: usize
+ep9_vm::layout::RT_INLINE_CAP :: const RT_INLINE_CAP: usize
 ep9_vm::layout::RT_LOAD_GLOBAL :: const RT_LOAD_GLOBAL: usize
 ep9_vm::layout::RT_POLL :: const RT_POLL: usize
 ep9_vm::layout::RT_SET_KEYED :: const RT_SET_KEYED: usize
@@ -1561,6 +1572,131 @@ ep9_vm::layout::VIEW_LENGTH :: const VIEW_LENGTH: u32
 ep9_vm::layout::VIEW_LENGTH_AUTO :: const VIEW_LENGTH_AUTO: i32
 ep9_vm::layout::fp_param :: const fn fp_param(u32) -> isize
 ep9_vm::layout::fp_register :: const fn fp_register(u32) -> isize
+ep9_vm::tier :: mod tier
+ep9_vm::tier::CAUSE_MAX :: const CAUSE_MAX: u8
+ep9_vm::tier::FunctionRef :: impl core::fmt::Debug for FunctionRef<'_>
+ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Send for FunctionRef<'t> (auto)
+ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Sync for FunctionRef<'t> (auto)
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t>
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn bytecode(self) -> &'t [u8]
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn calls(self) -> u32
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn flags(self) -> u32
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn function_id(self) -> u32
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn handlers(self) -> &'t [ep9_bytecode::unit::Handler]
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn has_vector(self) -> bool
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn id(self) -> usize
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn parameter_count(self) -> u32
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn register_count(self) -> u32
+ep9_vm::tier::FunctionRef :: impl<'t> FunctionRef<'t> :: fn tier(self) -> TierWord
+ep9_vm::tier::FunctionRef :: impl<'t> core::clone::Clone for FunctionRef<'t>
+ep9_vm::tier::FunctionRef :: impl<'t> core::clone::TrivialClone for FunctionRef<'t>
+ep9_vm::tier::FunctionRef :: impl<'t> core::marker::Copy for FunctionRef<'t>
+ep9_vm::tier::FunctionRef :: struct FunctionRef<'t> { .. }
+ep9_vm::tier::HOTNESS_MAX :: const HOTNESS_MAX: u32
+ep9_vm::tier::HotReason :: enum HotReason
+ep9_vm::tier::HotReason :: impl core::clone::Clone for HotReason
+ep9_vm::tier::HotReason :: impl core::clone::TrivialClone for HotReason
+ep9_vm::tier::HotReason :: impl core::cmp::Eq for HotReason
+ep9_vm::tier::HotReason :: impl core::cmp::PartialEq for HotReason
+ep9_vm::tier::HotReason :: impl core::fmt::Debug for HotReason
+ep9_vm::tier::HotReason :: impl core::hash::Hash for HotReason
+ep9_vm::tier::HotReason :: impl core::marker::Copy for HotReason
+ep9_vm::tier::HotReason :: impl core::marker::Send for HotReason (auto)
+ep9_vm::tier::HotReason :: impl core::marker::StructuralPartialEq for HotReason
+ep9_vm::tier::HotReason :: impl core::marker::Sync for HotReason (auto)
+ep9_vm::tier::HotReason :: variant CallPoll
+ep9_vm::tier::HotReason :: variant Forced
+ep9_vm::tier::HotReason :: variant LoopPoll
+ep9_vm::tier::HotReason :: variant VectorMade
+ep9_vm::tier::InstallError :: enum InstallError
+ep9_vm::tier::InstallError :: impl core::clone::Clone for InstallError
+ep9_vm::tier::InstallError :: impl core::clone::TrivialClone for InstallError
+ep9_vm::tier::InstallError :: impl core::cmp::Eq for InstallError
+ep9_vm::tier::InstallError :: impl core::cmp::PartialEq for InstallError
+ep9_vm::tier::InstallError :: impl core::fmt::Debug for InstallError
+ep9_vm::tier::InstallError :: impl core::marker::Copy for InstallError
+ep9_vm::tier::InstallError :: impl core::marker::Send for InstallError (auto)
+ep9_vm::tier::InstallError :: impl core::marker::StructuralPartialEq for InstallError
+ep9_vm::tier::InstallError :: impl core::marker::Sync for InstallError (auto)
+ep9_vm::tier::InstallError :: variant AlreadyNative
+ep9_vm::tier::InstallError :: variant ClassConstructor
+ep9_vm::tier::InstallError :: variant Generator
+ep9_vm::tier::InstallError :: variant Kind(DispatchKind)
+ep9_vm::tier::InstallError :: variant NotBytecode
+ep9_vm::tier::InstallError :: variant NotNative
+ep9_vm::tier::InstallError :: variant Registry(RegistryError)
+ep9_vm::tier::InstallRefused :: enum InstallRefused
+ep9_vm::tier::InstallRefused :: impl core::clone::Clone for InstallRefused
+ep9_vm::tier::InstallRefused :: impl core::clone::TrivialClone for InstallRefused
+ep9_vm::tier::InstallRefused :: impl core::cmp::Eq for InstallRefused
+ep9_vm::tier::InstallRefused :: impl core::cmp::PartialEq for InstallRefused
+ep9_vm::tier::InstallRefused :: impl core::fmt::Debug for InstallRefused
+ep9_vm::tier::InstallRefused :: impl core::marker::Copy for InstallRefused
+ep9_vm::tier::InstallRefused :: impl core::marker::Send for InstallRefused (auto)
+ep9_vm::tier::InstallRefused :: impl core::marker::StructuralPartialEq for InstallRefused
+ep9_vm::tier::InstallRefused :: impl core::marker::Sync for InstallRefused (auto)
+ep9_vm::tier::InstallRefused :: variant Breakpoint
+ep9_vm::tier::InstallRefused :: variant Install(InstallError)
+ep9_vm::tier::InstallRefused :: variant NoVector
+ep9_vm::tier::RT_INLINE_CAP :: const RT_INLINE_CAP: usize
+ep9_vm::tier::TierCx :: impl TierCx<'_>
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn frame(&self) -> usize
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn offset(&self) -> u32
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn refuse(&mut self, FunctionRef<'_>, u8)
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn state(&mut self) -> &mut core::option::Option<alloc::boxed::Box<dyn core::any::Any>>
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: unsafe fn install(&mut self, FunctionRef<'_>, DispatchKind, core::ops::range::Range<usize>) -> core::result::Result<CodeEntry, InstallRefused>
+ep9_vm::tier::TierCx :: impl<'t> !core::marker::Send for TierCx<'t> (auto)
+ep9_vm::tier::TierCx :: impl<'t> !core::marker::Sync for TierCx<'t> (auto)
+ep9_vm::tier::TierCx :: struct TierCx<'t> { .. }
+ep9_vm::tier::TierHooks :: field on_hot: fn(&mut TierCx<'_>, FunctionRef<'_>, HotReason)
+ep9_vm::tier::TierHooks :: field on_invalidate: fn(&mut TierCx<'_>, CodeEntry)
+ep9_vm::tier::TierHooks :: field on_osr: fn(&mut TierCx<'_>, FunctionRef<'_>, u32) -> usize
+ep9_vm::tier::TierHooks :: impl core::fmt::Debug for TierHooks
+ep9_vm::tier::TierHooks :: impl core::marker::Send for TierHooks (auto)
+ep9_vm::tier::TierHooks :: impl core::marker::Sync for TierHooks (auto)
+ep9_vm::tier::TierHooks :: struct TierHooks {}
+ep9_vm::tier::TierStart :: enum TierStart
+ep9_vm::tier::TierStart :: impl core::clone::Clone for TierStart
+ep9_vm::tier::TierStart :: impl core::clone::TrivialClone for TierStart
+ep9_vm::tier::TierStart :: impl core::cmp::Eq for TierStart
+ep9_vm::tier::TierStart :: impl core::cmp::PartialEq for TierStart
+ep9_vm::tier::TierStart :: impl core::default::Default for TierStart
+ep9_vm::tier::TierStart :: impl core::fmt::Debug for TierStart
+ep9_vm::tier::TierStart :: impl core::hash::Hash for TierStart
+ep9_vm::tier::TierStart :: impl core::marker::Copy for TierStart
+ep9_vm::tier::TierStart :: impl core::marker::Send for TierStart (auto)
+ep9_vm::tier::TierStart :: impl core::marker::StructuralPartialEq for TierStart
+ep9_vm::tier::TierStart :: impl core::marker::Sync for TierStart (auto)
+ep9_vm::tier::TierStart :: variant FirstEntry
+ep9_vm::tier::TierStart :: variant Sampled
+ep9_vm::tier::TierState :: enum TierState
+ep9_vm::tier::TierState :: impl core::clone::Clone for TierState
+ep9_vm::tier::TierState :: impl core::clone::TrivialClone for TierState
+ep9_vm::tier::TierState :: impl core::cmp::Eq for TierState
+ep9_vm::tier::TierState :: impl core::cmp::PartialEq for TierState
+ep9_vm::tier::TierState :: impl core::fmt::Debug for TierState
+ep9_vm::tier::TierState :: impl core::hash::Hash for TierState
+ep9_vm::tier::TierState :: impl core::marker::Copy for TierState
+ep9_vm::tier::TierState :: impl core::marker::Send for TierState (auto)
+ep9_vm::tier::TierState :: impl core::marker::StructuralPartialEq for TierState
+ep9_vm::tier::TierState :: impl core::marker::Sync for TierState (auto)
+ep9_vm::tier::TierState :: variant Idle
+ep9_vm::tier::TierState :: variant Installed
+ep9_vm::tier::TierState :: variant Refused
+ep9_vm::tier::TierWord :: impl TierWord
+ep9_vm::tier::TierWord :: impl TierWord :: const fn cause(self) -> u8
+ep9_vm::tier::TierWord :: impl TierWord :: const fn hotness(self) -> u32
+ep9_vm::tier::TierWord :: impl TierWord :: const fn state(self) -> TierState
+ep9_vm::tier::TierWord :: impl core::clone::Clone for TierWord
+ep9_vm::tier::TierWord :: impl core::clone::TrivialClone for TierWord
+ep9_vm::tier::TierWord :: impl core::cmp::Eq for TierWord
+ep9_vm::tier::TierWord :: impl core::cmp::PartialEq for TierWord
+ep9_vm::tier::TierWord :: impl core::fmt::Debug for TierWord
+ep9_vm::tier::TierWord :: impl core::marker::Copy for TierWord
+ep9_vm::tier::TierWord :: impl core::marker::Send for TierWord (auto)
+ep9_vm::tier::TierWord :: impl core::marker::StructuralPartialEq for TierWord
+ep9_vm::tier::TierWord :: impl core::marker::Sync for TierWord (auto)
+ep9_vm::tier::TierWord :: struct TierWord(_)
 ep9_vm::versions :: mod versions
 ep9_vm::versions::BUILTIN_ABI_VERSION :: const BUILTIN_ABI_VERSION: u32
 ep9_vm::versions::DEOPT_META_VERSION :: const DEOPT_META_VERSION: u32

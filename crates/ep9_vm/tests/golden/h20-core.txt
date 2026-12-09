@@ -844,3 +844,49 @@ abi: impl<'s> Cx<'s> :: pub fn regexp_match_array(&mut self, impl Into<Local<'s,
 abi: impl<'s> Cx<'s> :: pub fn regexp_set_last_index(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> bool
 abi: impl<'s> Cx<'s> :: pub fn regexp_symbol_method(&self, impl Into<Local<'s>>, WellKnownSymbol) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn well_known_symbol(&self, WellKnownSymbol) -> Local<'s, JsSymbol>
+embed (not core): #[derive(Clone, Copy)] pub struct FunctionRef<'t> { .. }
+embed (not core): #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)] pub enum TierStart { Sampled, FirstEntry }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallError { NotBytecode, ClassConstructor, Generator, Kind(DispatchKind), AlreadyNative, NotNative, Registry(RegistryError) }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallRefused { Breakpoint, NoVector, Install(InstallError) }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct TierWord(_)
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum HotReason { LoopPoll, CallPoll, VectorMade, Forced }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum TierState { Idle, Installed, Refused }
+embed (not core): #[derive(Debug)] pub struct TierHooks { one line per pub field }
+embed (not core): TierHooks field 00: pub on_hot: fn(&mut TierCx<'_>, FunctionRef<'_>, HotReason)
+embed (not core): TierHooks field 01: pub on_osr: fn(&mut TierCx<'_>, FunctionRef<'_>, u32) -> usize
+embed (not core): TierHooks field 02: pub on_invalidate: fn(&mut TierCx<'_>, CodeEntry)
+embed (not core): impl ExecOptions :: pub const fn tier_hooks(self, &'static tier::TierHooks, tier::TierStart) -> ExecOptions
+embed (not core): impl TierCx<'_> :: pub fn frame(&self) -> usize
+embed (not core): impl TierCx<'_> :: pub fn offset(&self) -> u32
+embed (not core): impl TierCx<'_> :: pub fn refuse(&mut self, FunctionRef<'_>, u8)
+embed (not core): impl TierCx<'_> :: pub fn state(&mut self) -> &mut Option<Box<dyn Any>>
+embed (not core): impl TierCx<'_> :: pub unsafe fn install(&mut self, FunctionRef<'_>, DispatchKind, Range<usize>) -> Result<CodeEntry, InstallRefused>
+embed (not core): impl TierWord :: pub const fn cause(self) -> u8
+embed (not core): impl TierWord :: pub const fn hotness(self) -> u32
+embed (not core): impl TierWord :: pub const fn state(self) -> TierState
+embed (not core): impl core::fmt::Debug for FunctionRef<'_> { fn fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result }
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn bytecode(self) -> &'t [u8]
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn calls(self) -> u32
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn flags(self) -> u32
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn function_id(self) -> u32
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn handlers(self) -> &'t [ep9_bytecode::Handler]
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn has_vector(self) -> bool
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn id(self) -> usize
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn parameter_count(self) -> u32
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn register_count(self) -> u32
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn tier(self) -> TierWord
+embed (not core): pub const CAUSE_MAX: u8
+embed (not core): pub const CX_HEAP: usize
+embed (not core): pub const CX_OUT_ACC: usize
+embed (not core): pub const CX_RT_INLINE: usize
+embed (not core): pub const CX_TIER_OPS: usize
+embed (not core): pub const FI_CONSTS: usize
+embed (not core): pub const FI_VECTOR: usize
+embed (not core): pub const HEAP_BARRIER_THRESHOLD: usize
+embed (not core): pub const HEAP_TLAB_CURSOR: usize
+embed (not core): pub const HEAP_TLAB_LIMIT: usize
+embed (not core): pub const HOTNESS_MAX: u32
+embed (not core): pub const RT_INLINE_CAP: usize
+embed (not core): pub struct TierCx<'t> { .. }
+path: ep9_vm::tier = pub mod tier
+path: ep9_vm::tier::InstallError = native::InstallError

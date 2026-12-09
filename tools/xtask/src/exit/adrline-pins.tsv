@@ -595,3 +595,13 @@ history	H16-ics-and-feedback.md	`:820`	| 1 Reviewer (M11-P3 amendment: the 2026-
 # slice, whose code (2e207d19) had cleanup_then_poll_a_stopped_walk at abi/jobs.rs:289-293; the ASYNC-AWAIT-FAST job record
 # changed run_job, which those numbers named at b4224644, so the row keeps the numbers of the code the finding read.
 history	H20-builtin-abi.md	crates/ep9_vm/src/abi/jobs.rs:289-293	| 2 Codex (M5-P1 amendment: the 2026-10-29 Jobs row clarify row, checkpoint exits)	2e207d19	fn cleanup\_then\_poll\_a\_stopped\_walk\(&mut self\) \-> JsResult<\(\)> \{
+# T1 stage S4a (VM_LAYOUT 1 -> 2): the value of versions.rs:118 changed, so the cites of the VM_LAYOUT doc and const
+# find their end line by its pattern (the doc keeps its 10 lines 109-118).
+pin	13-execution-modes.md	crates/ep9_vm/src/versions.rs:80-118	crates/ep9_vm/src/versions.rs	^pub const OBJECT_LAYOUT_VERSION: u32 = 	0	^pub const VM_LAYOUT_VERSION: u32 = 	0
+pin	13-execution-modes.md	crates/ep9_vm/src/versions.rs:109-118	crates/ep9_vm/src/versions.rs	^/// The VM layout \(C-18, doc 13 C-18	0	^pub const VM_LAYOUT_VERSION: u32 = 	0
+pin	H13-snapshot-stable-indices.md	crates/ep9_vm/src/versions.rs:109-118	crates/ep9_vm/src/versions.rs	^/// The VM layout \(C-18, doc 13 C-18	0	^pub const VM_LAYOUT_VERSION: u32 = 	0
+# T1 stage S4a: the H14 row 3 Verifier of the M17-P2 set (checked at c70f2acf) names the 3 vector lines of the
+# FunctionInfo constructors; the S4a tier field moved them by +3, +4 and +5, so the row keeps the numbers of its commit.
+history	H14-frames-and-dispatch.md	crates/ep9_vm/src/function_info.rs:174	| 3 Verifier (M17-P2 amendment: the 2026-12-05 fill row, car 3 NL-1, the FunctionInfo vector word)	c70f2acf	^            vector: Cell::new\(crate::frame::UNDEFINED\),$
+history	H14-frames-and-dispatch.md	`:204`	| 3 Verifier (M17-P2 amendment: the 2026-12-05 fill row, car 3 NL-1, the FunctionInfo vector word)	c70f2acf	^            vector: Cell::new\(crate::frame::UNDEFINED\),$
+history	H14-frames-and-dispatch.md	`:229`	| 3 Verifier (M17-P2 amendment: the 2026-12-05 fill row, car 3 NL-1, the FunctionInfo vector word)	c70f2acf	^            vector: Cell::new\(crate::frame::UNDEFINED\),$

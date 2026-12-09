@@ -104,8 +104,8 @@ fn the_word_is_the_unit_slot_value_before_and_after_each_vector() {
 }
 
 /// T-N2: the host and stub constructors put UNDEFINED in the word (as the bytecode one does,
-/// T-N1), and the word is the last field: every `layout::FI_*` offset (the VM_LAYOUT offsets
-/// that native code bakes in) lies below it, so none moved.
+/// T-N1), and the word was the last field: every VM_LAYOUT 1 `layout::FI_*` offset lies below
+/// it, so none moved. VM_LAYOUT 2 (T1 S4a) exports it (`FI_VECTOR`) and appends the tier word.
 #[test]
 fn host_and_stub_infos_hold_undefined_and_the_word_is_the_last_field() {
     let host = FunctionInfo::host(print, "h", 1, false);
@@ -115,7 +115,7 @@ fn host_and_stub_infos_hold_undefined_and_the_word_is_the_last_field() {
     assert_eq!(stub.vector.get(), UNDEFINED);
     assert!(stub.feedback.get().is_null());
     let word = offset_of!(FunctionInfo, vector);
-    assert_eq!(word + size_of::<u64>(), size_of::<FunctionInfo>());
+    assert_eq!(word + size_of::<u64>(), offset_of!(FunctionInfo, tier));
     use crate::layout::{
         FI_CODE, FI_FEEDBACK, FI_PARAMETER_COUNT, FI_REGISTER_COUNT, FI_SLOT_ENTRY, FI_SLOT_KIND,
     };

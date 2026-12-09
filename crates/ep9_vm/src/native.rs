@@ -667,7 +667,7 @@ pub enum InstallError {
     /// A class constructor where T0 never enters it natively: a spike install, a Baseline
     /// install or any `spike-native` build (`installs_class_code`; `[[Call]]` always throws).
     ClassConstructor,
-    /// A generator function (M2-P1-R1; for [`install_code`] also an async or async generator
+    /// A generator function (M2-P1-R1; for `install_code` also an async or async generator
     /// function): its frames are entered at the `SwitchOnGeneratorState` prologue on every
     /// resume (`call::run_resumed`, T0 only), and native code has no suspend or resume path.
     Generator,

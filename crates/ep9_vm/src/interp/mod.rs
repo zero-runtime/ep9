@@ -166,10 +166,10 @@ pub(crate) struct Cx {
     /// The isolate's unit-data directory (SP-UNIT, H35-Q9, the unit-data register); 0 =
     /// none. Unconditional since M5-P0 (C-18); only spike-native code sets it today.
     pub unit_data: usize,
+    pub tier: crate::tier::CxWords, // appended in T1 S4a (VM_LAYOUT 2): the T1 words, last
 }
 
-/// Bits of the interrupt word (`Cx::interrupt`). Bit 0 keeps its meaning; new bits are
-/// appended. `slow::interrupt` reads them at every poll.
+/// Bits of `Cx::interrupt`: bit 0 keeps its meaning, new bits are appended; read at each poll.
 pub(crate) mod interrupt {
     /// Terminate the running script (`TerminateHandle::terminate`); the poll clears it.
     pub const TERMINATE: u32 = 1;
