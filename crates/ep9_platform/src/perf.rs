@@ -504,7 +504,8 @@ fn file_id(m: &std::fs::Metadata) -> (u64, u64) {
 
 /// The cleanup of a failed [`JitDumpFile::create_in`]: removes `path` only if it is still the
 /// file that the call made (`made`: the device and inode from the new descriptor, which is
-/// still open). Gives what it did, for the error text.
+/// still open). Gives what its lookups of the path found, for the error text; in the window
+/// that the `create_in` doc names, the removal can find another entry than the check.
 #[cfg(unix)]
 fn remove_if_made(path: &Path, made: io::Result<(u64, u64)>) -> String {
     let made = match made {
@@ -535,16 +536,26 @@ impl JitDumpFile {
     /// `noexec` mount: `perf record` could not see the file there.
     ///
     /// If the marker map or the header write fails, the error has the kind of that failure
-    /// and its text says what the cleanup did. The cleanup removes the path only if it is
-    /// still the file that this call made: the device and inode of the new descriptor, read
-    /// again at the path (no link follow) while the descriptor is open, so no other file can
-    /// have them. Else nothing is removed, and the text says why (the file is gone already,
-    /// another file is at the path, a check failed, or the removal failed). While a file is
-    /// left at the path, the next `create_in` fails with `AlreadyExists`; removing it is the
-    /// caller's choice.
-    /// POSIX has no removal by descriptor, so a writer of `dir` can still put another file
-    /// at the path between the check and the removal: use a directory that no other user can
-    /// write, and one writer per process (module doc).
+    /// and its text says what the cleanup found at the path. The cleanup removes the path
+    /// only if it is still the file that this call made: the device and inode of the new
+    /// descriptor, read again at the path (no link follow) while the descriptor is open, so
+    /// no other file can have them. Else nothing is removed, and the text says why (the file
+    /// is gone already, another file is at the path, a check failed, or the removal failed).
+    /// After a failed check, the cleanup does not know if a file is at the path. While an
+    /// entry is at the path, the next `create_in` fails with `AlreadyExists`; if a lookup of
+    /// the path fails, it can fail with the error of that lookup (for example
+    /// `PermissionDenied`). Removing a file that is left is the caller's choice.
+    ///
+    /// The check and the removal each look up the whole path again, and POSIX has no removal
+    /// of a file by its own descriptor. So in the short window between them, another entry
+    /// can take the place of the new file: through a writer of `dir`, through an actor that
+    /// can move or replace a directory that the path goes through (`dir` or a directory
+    /// above it), or, if `dir` is relative, through a change of the working directory (any
+    /// thread). Then the cleanup removes that entry, the new file stays, and the text still
+    /// says that the new file is removed. So use an absolute path in which no other user can
+    /// write `dir` or move or replace a directory of the path, and one writer per process
+    /// (module doc). Steps on one descriptor of `dir` (`openat`, `fstatat`, `unlinkat`)
+    /// would leave only the window of a writer of `dir`; they are not built.
     pub fn create_in(dir: &Path) -> io::Result<JitDumpFile> {
         let elf_mach = host_elf_mach().ok_or_else(|| {
             io::Error::new(io::ErrorKind::Unsupported, "no jitdump ELF machine here")
