@@ -183,11 +183,11 @@ impl ExecOptions {
     /// seat recipe of `FuzzHooks`: a private `Copy` field, equal by the table's address and
     /// the start). Only the jit preset takes them: [`Isolate::new_with`] refuses a jitless
     /// isolate with hooks (a jitless build installs none, doc 13 §3.4). With
-    /// [`TierStart::FirstEntry`] the isolate's feedback threshold is 0, whatever
+    /// `TierStart::FirstEntry` the isolate's feedback threshold is 0, whatever
     /// `IsolateConfig::feedback_threshold` says.
     ///
     /// [`Isolate::new_with`]: crate::Isolate::new_with
-    /// [`TierStart::FirstEntry`]: crate::tier::TierStart::FirstEntry
+    /// `TierHooks` and `TierStart` are in the `tier` module, which the public doc hides.
     #[must_use]
     pub const fn tier_hooks(
         self,
