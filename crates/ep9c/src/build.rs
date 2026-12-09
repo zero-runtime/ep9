@@ -209,10 +209,24 @@ mod tests {
         fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
     }
 
+    /// The names in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<OsString> {
+        let mut v: Vec<OsString> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        v.sort();
+        v
+    }
+
     /// A temp name that is taken (a regular file, a link to another file, a dangling link) is
     /// never written through, truncated or removed; the unit goes to `out` as a new regular file
     /// (Codex round 1 on PR-B, F1). When every name is taken, the write fails and leaves each
-    /// file as it was. One test: the names come from the one process counter.
+    /// file as it was. When the rename fails, the write fails, the temp file of this call is
+    /// removed and no other name. One test: the names come from the one process counter.
+    ///
+    /// The write failure branch (`write_all` on the new temp file) has no test: no portable way
+    /// makes that write fail (for example, macOS has no full-disk device).
     #[test]
     fn a_taken_temp_name_is_never_written_or_removed() {
         let dir = scratch("write-file");
@@ -267,6 +281,34 @@ mod tests {
             NEXT_TEMP.load(Ordering::Relaxed),
             n + u64::from(TEMP_TRIES) + 1
         );
+
+        // The rename fails: `out` is a directory with a file in it (a file cannot replace a
+        // directory: EISDIR on Linux and macOS). The open and the write of the temp file work.
+        let out = dir.join("c.ep9u");
+        let name = out.file_name().unwrap();
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("keep"), "keep").unwrap();
+        // The error of a rename onto `out` on this host, from a file made only for this.
+        let probe = dir.join("probe");
+        fs::write(&probe, "").unwrap();
+        let want = fs::rename(&probe, &out).expect_err("a rename onto a directory fails");
+        fs::remove_file(&probe).unwrap();
+        let before = names(&dir);
+        let n = NEXT_TEMP.load(Ordering::Relaxed);
+        assert_eq!(
+            write_file(&out, b"unit"),
+            Err(Failure::Io(format!(
+                "ep9c: cannot write {}: {want}",
+                out.display()
+            )))
+        );
+        // One name used; this call's temp file is gone, every other name stays.
+        assert_eq!(NEXT_TEMP.load(Ordering::Relaxed), n + 1);
+        assert!(fs::symlink_metadata(temp_path(&out, name, n)).is_err());
+        assert_eq!(names(&dir), before);
+        assert!(fs::symlink_metadata(&out).unwrap().is_dir());
+        assert_eq!(names(&out), [OsString::from("keep")]);
+        assert_eq!(fs::read(out.join("keep")).unwrap(), b"keep");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
