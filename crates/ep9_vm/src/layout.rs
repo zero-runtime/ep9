@@ -558,10 +558,10 @@ pub const HEAP_TLAB_LIMIT: usize = ep9_heap::Heap::TLAB_LIMIT_OFFSET;
 /// the old rule: 0 only with a pending exception.
 ///
 /// The family entries (18, 19) take the `step1` form `(cx, fp, off, acc)`: the entry reads the
-/// instruction at `off`, as `call_any` and `load_global` do, and T1 code passes no operand (its
-/// registers are in the frame, the S4 design §4 as built). The fixed facts of an entry are its
-/// index, offset and type (H13). The member list of a family (`tier::family_of`) is not one:
-/// it can grow. The body behind an entry can change, for example to the arms of its family.
+/// instruction at `off`, as `call_any` and `load_global` do, and T1 code passes no instruction
+/// operand (its registers are in the frame, the S4 design §4 as built). The fixed facts of an entry
+/// are its index, offset and type (H13). The member list of a family (`tier::family_of`) is not
+/// one: it can grow. The body behind an entry can change, for example to the arms of its family.
 #[repr(C)]
 #[derive(Debug)]
 pub struct RuntimeTableTail {
