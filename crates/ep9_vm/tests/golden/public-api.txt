@@ -1572,7 +1572,7 @@ ep9_vm::layout::VIEW_LENGTH :: const VIEW_LENGTH: u32
 ep9_vm::layout::VIEW_LENGTH_AUTO :: const VIEW_LENGTH_AUTO: i32
 ep9_vm::layout::fp_param :: const fn fp_param(u32) -> isize
 ep9_vm::layout::fp_register :: const fn fp_register(u32) -> isize
-ep9_vm::tier :: mod tier
+ep9_vm::tier :: #[doc(hidden)] mod tier
 ep9_vm::tier::CAUSE_MAX :: const CAUSE_MAX: u8
 ep9_vm::tier::FunctionRef :: impl core::fmt::Debug for FunctionRef<'_>
 ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Send for FunctionRef<'t> (auto)

@@ -888,5 +888,5 @@ embed (not core): pub const HEAP_TLAB_LIMIT: usize
 embed (not core): pub const HOTNESS_MAX: u32
 embed (not core): pub const RT_INLINE_CAP: usize
 embed (not core): pub struct TierCx<'t> { .. }
-path: ep9_vm::tier = pub mod tier
+path: ep9_vm::tier = #[doc(hidden)] pub mod tier
 path: ep9_vm::tier::InstallError = native::InstallError

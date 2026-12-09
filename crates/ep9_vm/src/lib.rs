@@ -213,4 +213,5 @@ mod eval_cache;
 
 // The tier hooks (T1 stage S4a, H38 R14): `tier.rs`, in every build. Declared here, after the
 // cited lines above, so their line numbers stay.
+#[doc(hidden)]
 pub mod tier;
