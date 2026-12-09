@@ -109,7 +109,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::adr_lint;
-use crate::exit::adr::{counts_line, index_findings};
+use crate::exit::adr::{counts_line, index_findings, top_id};
 use crate::exit::ci::{CI_MATRIX, CI_TRIPLE, Ci, gh_run};
 use crate::exit::cross::fresh_since;
 use crate::exit::forks;
@@ -237,8 +237,9 @@ const T262_FRESH_PATHS: [&str; 13] = [
 /// `fuzz/Cargo.toml` and theirs; a test checks the list against them), the regress and oxc
 /// forks that its `[patch.crates-io]` builds ([`REGRESS_PATHS`], [`OXC_PATHS`]), the root
 /// `Cargo.toml` (its `[profile.release]`, the workspace members) and `Cargo.lock`.
-const CARGO_FUZZ_FRESH_PATHS: [&str; 19] = [
+const CARGO_FUZZ_FRESH_PATHS: [&str; 20] = [
     "crates/ep9_frontend",
+    "crates/ep9_hints",
     "crates/ep9_bytecode",
     "crates/ep9_rx1",
     "crates/ep9_regexp",
@@ -395,7 +396,7 @@ const VERDICTS_HOW: &str = "the Spike C and SP-Facts Verdict tables (a markdown 
 /// Files outside the repo (cargo's home config, `RUSTFLAGS`) are out by design: the Verdict row
 /// records the host (protocol §8).
 /// The test `verdict_fresh_paths_are_the_spike_c_closure` reads the closure and compares.
-const VERDICT_FRESH_PATHS: [&str; 25] = [
+const VERDICT_FRESH_PATHS: [&str; 26] = [
     "spikes/spike-c",
     "spikes/spike-b",
     "crates/ep9_bigint",
@@ -404,6 +405,7 @@ const VERDICT_FRESH_PATHS: [&str; 25] = [
     "crates/ep9_facts",
     "crates/ep9_frontend",
     "crates/ep9_heap",
+    "crates/ep9_hints",
     "crates/ep9_intl",
     "crates/ep9_math",
     "crates/ep9_platform",
@@ -761,12 +763,12 @@ fn fresh_named(root: &Path, commit: &str, paths: &[&str]) -> Result<String, Stri
 /// fields of an ep9-test262 JSON (tools/test262/src/provenance.rs), or the [`SOURCE_LINE`] of a
 /// nesting log.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Source {
-    commit: Option<String>,
-    dirty: Option<bool>,
+pub(crate) struct Source {
+    pub(crate) commit: Option<String>,
+    pub(crate) dirty: Option<bool>,
     made_by: Option<String>,
     /// (path, id) of the paths the input names (`"tree"` of the JSON, the [`TREES_LINE`] of a log).
-    trees: BTreeMap<String, String>,
+    pub(crate) trees: BTreeMap<String, String>,
     /// The runner read another commit, dirty flag or tree ids at the end of the run than at its
     /// start (`"source_changed_during_run": true`, CX5-C1).
     changed: bool,
@@ -780,7 +782,7 @@ struct Source {
     seam: bool,
     /// The [`FORKS_LINE`] of a nesting log, trimmed (FORK-CHECKOUT-ATTEST); None for a JSON
     /// (its runner's fork line is [`Runner`] `forks`) and for a log with no such line.
-    forks: Option<String>,
+    pub(crate) forks: Option<String>,
 }
 
 /// The build an input names (X3, [`build_check`]): an ep9-test262 JSON writes `preset` (the
@@ -965,7 +967,7 @@ impl Source {
 
     /// The source lines of a log: none gives an empty source (no commit); lines that differ, or
     /// one in another form, are Err(why).
-    fn of_log(log: &str) -> Result<Source, String> {
+    pub(crate) fn of_log(log: &str) -> Result<Source, String> {
         let mut found: Option<Source> = None;
         let mut trees: Option<BTreeMap<String, String>> = None;
         let mut forks: Option<String> = None;
@@ -1248,7 +1250,7 @@ fn source_check(c: &Ctx, s: &Source, paths: &[&str]) -> (Vec<String>, String) {
 
 /// Every path's id in `trees` is the id of that path at HEAD (a path HEAD does not have must be
 /// absent from `trees` too). An empty `trees` is not the same.
-fn same_trees(root: &Path, trees: &BTreeMap<String, String>, paths: &[&str]) -> bool {
+pub(crate) fn same_trees(root: &Path, trees: &BTreeMap<String, String>, paths: &[&str]) -> bool {
     !trees.is_empty()
         && paths.iter().all(|p| {
             let ours = git(
@@ -2955,8 +2957,10 @@ fn counts_cell(root: &Path) -> Cell {
         Ok((_, files, f)) => (files, f),
         Err(e) => (String::from("not read"), vec![e]),
     };
-    match read(&root.join("docs/adr/README.md")) {
-        Ok(readme) => findings.extend(index_findings(&readme)),
+    match read(&root.join("docs/adr/README.md"))
+        .and_then(|readme| top_id(root).map(|top| index_findings(&readme, top)))
+    {
+        Ok(f) => findings.extend(f),
         Err(e) => findings.push(e),
     }
     if findings.is_empty() {
@@ -3705,7 +3709,7 @@ mod tests {
             ),
             (
                 4,
-                "f2.json: not counted: not this tree: crates/ep9_frontend, crates/ep9_bytecode, crates/ep9_rx1, crates/ep9_regexp, crates/ep9_unit, crates/ep9_vm, crates/ep9_bigint, crates/ep9_facts, crates/ep9_heap, crates/ep9_math, crates/ep9_platform, crates/ep9_value, third_party/regress.commit, third_party/patches/regress, third_party/oxc.commit, third_party/patches/oxc, fuzz, Cargo.toml, Cargo.lock changed",
+                "f2.json: not counted: not this tree: crates/ep9_frontend, crates/ep9_hints, crates/ep9_bytecode, crates/ep9_rx1, crates/ep9_regexp, crates/ep9_unit, crates/ep9_vm, crates/ep9_bigint, crates/ep9_facts, crates/ep9_heap, crates/ep9_math, crates/ep9_platform, crates/ep9_value, third_party/regress.commit, third_party/patches/regress, third_party/oxc.commit, third_party/patches/oxc, fuzz, Cargo.toml, Cargo.lock changed",
             ),
             (7, "Cargo.toml"),
         ] {

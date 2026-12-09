@@ -29,6 +29,7 @@
 //! |---|---|
 //! | `[[NumberData]]`, `[[StringData]]`, `[[BooleanData]]`, `[[BigIntData]]` tests (SerializeJSONProperty step 4, the replacer list, `space`) | `primitive_data` |
 //! | EnumerableOwnProperties(O, key) (§7.3.23) | `enumerable_own_keys`: the keys array of `[[OwnPropertyKeys]]`, compacted in place |
+//! | SerializeJSONObject steps 6 and 8 with no PropertyList and no ReplacerFunction, on a plain object (JSON-STRINGIFY-FAST) | `Cx::json_members` (ep9_vm `abi/json.rs`): K and each Get from the shape and the fields, then the same member steps |
 //! | Number::toString of a finite number | `Cx::to_string` (numconv `number_to_string`, with the even-tie rule of §6.1.6.1.20 step 5) |
 //!
 //! json-parse-with-source (M6-P1 SPEC-B; the proposal's spec text; test262 lists it as a

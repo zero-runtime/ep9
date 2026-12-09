@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tools/*"]
 # Every directory that the member globs match needs a Cargo.toml, hidden directories included:
 # one without it makes every cargo command fail ("failed to load manifest for workspace member").
-# A tool that is not a Rust crate (a Python oracle, for example) goes into `exclude`.
+# A tool that is not a Rust crate (a Python oracle, tools/hint-set of H37 A1h) goes into `exclude`.
 # .github/scripts/dep-guards.sh check 0 enforces this.
 # Required (docs/plan/08-repo.md section 1):
 # - third_party: path deps under the root would become members, and oxc patch paths point there.
@@ -12,7 +12,7 @@ members = ["crates/*", "tools/*"]
 # - spikes: throwaway code, each spike has its own empty [workspace].
 # - tools/calprobe (a copy of this lock; the icu_calendar runtime probe, INTL-I1-D2, run at each
 #   icu_calendar bump) and tools/cldr-tables (the CLDR side tables, INTL-V2-D5): own [workspace].
-exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables"]
+exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables", "crates/ep9_rt", "tools/hint-set", "crates/ep9_inspector", "tools/cdp"]
 
 [workspace.package]
 version = "0.0.0"
@@ -25,14 +25,14 @@ license = "MIT OR Apache-2.0"
 # D1 = E: oxc from crates.io with exact pins. Only ep9_frontend imports oxc.
 # Bump all of them together, one bump PR at a time (08-repo section 6).
 # List only crates that a member uses (newer cargo warns on unused ones); transitive oxc crates (oxc_syntax, ...) stay pinned by Cargo.lock and --locked.
-oxc_allocator = "=0.158.0"
-oxc_ast = "=0.158.0"
-oxc_ast_visit = "=0.158.0"
-oxc_diagnostics = "=0.158.0"
-oxc_parser = "=0.158.0"
-oxc_regular_expression = "=0.158.0"
-oxc_semantic = "=0.158.0"
-oxc_span = "=0.158.0"
+oxc_allocator = "=0.160.0"
+oxc_ast = "=0.160.0"
+oxc_ast_visit = "=0.160.0"
+oxc_diagnostics = "=0.160.0"
+oxc_parser = "=0.160.0"
+oxc_regular_expression = "=0.160.0"
+oxc_semantic = "=0.160.0"
+oxc_span = "=0.160.0"
 # RX0 (docs/decisions-log.md M4-PLAN-D15): the RegExp backend of ep9_regexp, exact pin. In the
 # engine only ep9_regexp imports it, and only ep9_vm depends on ep9_regexp (dep-guards check 14);
 # ep9_rx1 uses it in tests only (the RX1 parse-equality test). Since M5-P0 the build uses the fork:
@@ -115,8 +115,14 @@ regress = { path = "third_party/regress" }
 # *.patch. Run `bash scripts/sync-icu4x.sh` before the first cargo command in a new tree, as for
 # regress. spikes/spike-c has the same entry; dep-guards check 16 checks both.
 icu_calendar = { path = "third_party/icu4x/components/calendar" }
-# oxc_parser 0.158.0 with the layer-1 recursion check of H01 (third_party/patches/oxc/README.md):
-# the upstream commit in third_party/oxc.commit plus third_party/patches/oxc/*.patch. Run
+# oxc_parser 0.160.0 with the layer-1 recursion check of H01 (third_party/patches/oxc/README.md):
+# the upstream commit in third_party/oxc.commit plus the patch set of that pin (its folder
+# third_party/patches/oxc/<pin>/, else third_party/patches/oxc/*.patch). Run
 # `bash scripts/sync-oxc.sh` before the first cargo command in a new tree, as for regress. fuzz,
 # spikes/spike-b and spikes/spike-c have the same entry; dep-guards check 16 checks all 4.
 oxc_parser = { path = "third_party/oxc/crates/oxc_parser" }
+
+# crates/ep9_rt (lane L5 stage 1, H40) is in `exclude` above: it has its own [workspace] and its
+# own Cargo.lock (a subset of this lock) until the join (stage 6), so this lock and the ep9 graph
+# do not change. It copies [profile.release], [profile.dev-opt] and [patch.crates-io] of this
+# file; .github/scripts/rt-guards.mjs keeps the copies and the lock versions equal.

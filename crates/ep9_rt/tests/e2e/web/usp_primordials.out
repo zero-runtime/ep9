@@ -1,0 +1,20 @@
+a=%25zzA&b=%C3%A9+1&c=%EF%BF%BD&d=x+y%7E%C3%A9&e=1
+é 1
+1
+true
+5
+k%EF%BF%BD=2&z=3
+p=q&r=s
+p=q&r=s
+2
+2
+2
+2
+60
+399
+ERR_INVALID_ARG_TYPE 74
+ERR_MISSING_ARGS 50
+ERR_INVALID_TUPLE 55
+ERR_INVALID_THIS 47
+ERR_ARG_NOT_ITERABLE 28
+patched built-ins called: 0

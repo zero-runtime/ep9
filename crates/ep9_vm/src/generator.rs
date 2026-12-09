@@ -246,6 +246,20 @@ pub(crate) fn resume_async_function(cx: &mut Cx, g: u64, mode: i32, v: u64) -> R
     Ok(())
 }
 
+/// `v` if it is an async function object or an async generator object: what a reaction or an
+/// AWAIT job holds in place of the two closures of an `await` (ASYNC-AWAIT-FAST,
+/// `abi::Cx::perform_await`). Neither is callable, so a handler slot that holds one was
+/// filled by an `await`. Any Value; not a GC point.
+#[inline]
+pub(crate) fn await_object(v: u64) -> Option<u64> {
+    (is_generator(v)
+        && matches!(
+            object::gen_get_i32(v, genf::MODE),
+            genf::MODE_ASYNC_FUNCTION | genf::MODE_ASYNC_GENERATOR
+        ))
+    .then_some(v)
+}
+
 /// The host side of `next`/`return`/`throw`.
 fn resume_native<'s>(
     cx: &mut HostCx<'s>,

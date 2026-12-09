@@ -1,0 +1,167 @@
+//! The per-thread state of a runtime. A host function is a plain fn pointer with no captured
+//! state (`HostFn`), so it reaches the loop, the loader and the output through this thread-local.
+//! It holds no JS value (rule G-1; H40 rule 3), and no borrow of it lives across a call into JS
+//! (rule G-5): the loop and the loader borrow their own state inside each call only.
+//!
+//! Rule A-1: one runtime per thread. [`install`] fails while one is installed; the runtime's
+//! drop removes it (HH-8, a host data slot on the isolate, would replace this thread-local).
+
+use std::cell::{Cell, RefCell};
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+
+use ep9_vm::TerminateHandle;
+
+use crate::error::RtError;
+use crate::loop_::Loop;
+use crate::module::Loader;
+use crate::options::Stdio;
+
+/// What the host functions of a runtime share.
+pub(crate) struct Shared {
+    pub(crate) lp: Loop,
+    pub(crate) loader: Rc<RefCell<Loader>>,
+    pub(crate) out: Out,
+    /// The process facts that `process` shows (stage 3).
+    pub(crate) proc: ProcInfo,
+    /// The exit codes of the run (stage 3; RT call C1).
+    pub(crate) exit: ExitState,
+    /// The isolate's terminate handle: `process.exit` stops the running JS with it.
+    pub(crate) terminate: TerminateHandle,
+    /// The compiled units of `vm.Script` objects (`node/vm.rs`; Rust data by id, rule G-8).
+    pub(crate) vm: RefCell<crate::node::vm::Units>,
+}
+
+/// The facts of the process that `process` and `node:os` show. Rust data only (rule G-1).
+pub(crate) struct ProcInfo {
+    /// `process.argv`: the executable, the entry file (absolute; none for `[eval]` code), then
+    /// the program's arguments.
+    pub(crate) argv: Vec<String>,
+    /// `process.execPath`.
+    pub(crate) exec_path: String,
+    /// `process.cwd()`: `RuntimeOptions::cwd` (absolute), or the current directory at start.
+    pub(crate) cwd: PathBuf,
+    /// The time origin of `process.hrtime`.
+    pub(crate) start: Instant,
+}
+
+/// The exit codes of a run. `exit_code` is `process.exitCode`; `stop` is the code of a
+/// `process.exit(n)` call that terminated the isolate (RT call C1: it is stored before the
+/// termination, so n wins over the status 1 of a termination). `exit_emitted` is node's
+/// `process._exiting`: the `exit` event runs at most once.
+#[derive(Default)]
+pub(crate) struct ExitState {
+    pub(crate) exit_code: Cell<Option<i32>>,
+    pub(crate) stop: Cell<Option<i32>>,
+    pub(crate) exit_emitted: Cell<bool>,
+}
+
+impl ExitState {
+    /// The status of a run that ended with `code` (an exit code, any i32): its low 8 bits, as
+    /// the operating system keeps them (node: `process.exit(256)` is 0, `-1` is 255).
+    pub(crate) fn status(code: i32) -> u8 {
+        code.to_le_bytes()[0]
+    }
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };
+}
+
+/// Makes `shared` the runtime of this thread; [`RtError::ThreadTaken`] if one is there.
+pub(crate) fn install(shared: Rc<Shared>) -> Result<(), RtError> {
+    CURRENT.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.is_some() {
+            return Err(RtError::ThreadTaken);
+        }
+        *c = Some(shared);
+        Ok(())
+    })
+}
+
+/// True while this thread has a runtime.
+pub(crate) fn taken() -> bool {
+    CURRENT.with(|c| c.borrow().is_some())
+}
+
+/// Removes the runtime of this thread (its drop).
+pub(crate) fn uninstall() {
+    // Take it out first: the drop of `Shared` then runs with no borrow of the cell.
+    let old = CURRENT.with(|c| c.borrow_mut().take());
+    drop(old);
+}
+
+/// The runtime of this thread. The borrow of the cell ends before this returns.
+pub(crate) fn current() -> Option<Rc<Shared>> {
+    CURRENT.with(|c| c.borrow().clone())
+}
+
+/// Where `print` and the error reports go ([`Stdio`]).
+pub(crate) enum Out {
+    Inherit,
+    Capture(Arc<Mutex<Vec<u8>>>),
+}
+
+impl From<Stdio> for Out {
+    fn from(s: Stdio) -> Out {
+        match s {
+            Stdio::Inherit => Out::Inherit,
+            Stdio::Capture(buf) => Out::Capture(buf),
+        }
+    }
+}
+
+impl Out {
+    /// `print` output. A closed stdout (`ep9rt x.js | head -1`) is not a JS error.
+    pub(crate) fn print(&self, bytes: &[u8]) {
+        match self {
+            Out::Inherit => {
+                let _ = std::io::stdout().lock().write_all(bytes);
+            }
+            Out::Capture(buf) => buf
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(bytes),
+        }
+    }
+
+    /// Bytes for stderr (`process.stderr.write`, `console.error`): stdout is flushed first, so
+    /// the 2 streams keep the order of the writes in a terminal.
+    pub(crate) fn print_err(&self, bytes: &[u8]) {
+        match self {
+            Out::Inherit => {
+                let _ = std::io::stdout().flush();
+                let _ = std::io::stderr().lock().write_all(bytes);
+            }
+            Out::Capture(buf) => buf
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(bytes),
+        }
+    }
+
+    /// One report line (an uncaught error): stdout is flushed first, as the ep9 CLI does.
+    pub(crate) fn error_line(&self, text: &str) {
+        match self {
+            Out::Inherit => {
+                let _ = std::io::stdout().flush();
+                let _ = writeln!(std::io::stderr().lock(), "{text}");
+            }
+            Out::Capture(buf) => {
+                let mut b = buf.lock().unwrap_or_else(PoisonError::into_inner);
+                b.extend_from_slice(text.as_bytes());
+                b.push(b'\n');
+            }
+        }
+    }
+
+    pub(crate) fn flush(&self) {
+        if let Out::Inherit = self {
+            let _ = std::io::stdout().flush();
+        }
+    }
+}

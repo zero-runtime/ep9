@@ -1023,7 +1023,7 @@ fn emit_shape(s: &mut Asm, shape: Shape, callee: &str, l: RegisterList) {
 /// r2, reviewer R1 and J3). The human fast path switch is process-wide (`call::ANY_OFF`): while
 /// one test runs with the switch off, the T0 call fast path of every other thread goes cold,
 /// and a test that counts T0 forwards sees too few.
-static RUN_HOST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static RUN_HOST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Runs `make` with `echo`, `sp`, `targs`, `fcall` and `fapply` registered, the human fast
 /// paths `on` or off: (result, output, host entries, forwarded calls, the forwarded calls of
@@ -2959,5 +2959,505 @@ fn the_overflow_depth_steps_once_per_frame_size_of_stack() {
                 Some((l0, d0)) => assert_eq!(&depths, d0, "{label} differs from {l0}"),
             }
         }
+    }
+}
+
+// ---- the charCodeAt arm of CallProperty1 (M15-P1 CHARCODE, test T2; SET-16 car 2, C') ------
+//
+// `slow::call_property::<1>` answers `s.charCodeAt(i)` with no host call when the callee runs
+// the host function `abi::strings::char_code_at` (the builtin's pointer, not its name), the
+// fast paths are on, the receiver is a flat string, `i` an int32 in range, and the 2 stack
+// tests of the host call hold. This module has no builtin table: the test registers the
+// function itself under another name. The arm is on; `call::CHAR_CODE_ARM_OFF` turns it off
+// on the thread of the isolate, so a test can compare the arm with the base steps in one
+// process.
+
+/// Runs `make` with `abi::strings::char_code_at` registered as `cc` and [`echo`] as
+/// `charCodeAt`, the budget `budget` at the start (`None`: below the call record window,
+/// [`start_below_the_call_window`]), the human fast paths `on` and the arm `arm` (on or off:
+/// `call::CHAR_CODE_ARM_OFF`): (result, output, the calls the arm answered, the host calls of
+/// `call_property`'s base steps, the budget at the end). Holds [`RUN_HOST`] until it returns.
+fn run_char_code(
+    make: fn() -> VerifiedUnit,
+    d: Dispatch,
+    stress: bool,
+    on: bool,
+    arm: bool,
+    budget: Option<i64>,
+) -> (Result<String, String>, Vec<String>, u64, u64, i64) {
+    use crate::call::{CHAR_CODE_ARM_HITS, CHAR_CODE_ARM_OFF, HOST_PROPERTY_HITS};
+    let _one = RUN_HOST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    super::on_big_stack(move || {
+        CHAR_CODE_ARM_OFF.set(!arm);
+        let mut iso = isolate(super::config(d, stress));
+        iso.register_host_function("cc", 1, crate::abi::strings::char_code_at);
+        iso.register_host_function("charCodeAt", 1, echo);
+        take_output();
+        CHAR_CODE_ARM_HITS.with(|h| h.set(0));
+        HOST_PROPERTY_HITS.with(|h| h.set(0));
+        match budget {
+            Some(b) => iso.cx.budget = b,
+            None => start_below_the_call_window(&mut iso),
+        }
+        let r = iso.with_cx_checkpoint(|cx| {
+            cx.set_human_fast_paths(on);
+            cx.run_script(make(), "charcode.js").map(|v| cx.display(v))
+        });
+        if budget.is_none() {
+            assert_below_the_call_window(&iso, &format!("{} stress={stress} on={on}", d.name()));
+        }
+        let end = iso.cx.budget;
+        let out = take_output();
+        iso.collect_garbage();
+        iso.verify_heap().unwrap();
+        let _ = iso.with_cx(|cx| {
+            cx.set_human_fast_paths(true);
+            Ok(())
+        });
+        (
+            r.map_err(|e| e.message),
+            out,
+            CHAR_CODE_ARM_HITS.with(|h| h.get()),
+            HOST_PROPERTY_HITS.with(|h| h.get()),
+            end,
+        )
+    })
+}
+
+/// The arm tests the callee by its host function, not by its name: the builtin under the name
+/// `cc` takes the arm for a SEQ string (Latin-1 and UTF-16) and a flattened rope with an int32
+/// index in range, and gives the builtin's result. A rope that is not flattened yet, an index
+/// out of range, a negative index, a double index, a receiver that is not a string, a `Wide`
+/// call and another host function named `charCodeAt` take the base steps with the builtin's
+/// result. With the arm off (`call::CHAR_CODE_ARM_OFF`) and with the fast paths off, no call
+/// takes the arm, and the output is the same.
+#[test]
+fn the_char_code_arm_tests_the_builtin_not_its_name() {
+    fn make() -> VerifiedUnit {
+        let mut s = Asm::script(0);
+        let l = s.b.new_register_list(2);
+        let big = s.b.new_register_list(160);
+        let rope = s.b.new_register();
+        let (f, slot) = (s.f, s.call);
+        // recv.<callee>(arg) with recv and arg in l, then print.
+        let call = |s: &mut Asm, callee: &str, arg: Register| {
+            s.lda_global(callee);
+            s.b.star(f).call_property1(f, l.get(0), arg, slot);
+            s.print_acc();
+        };
+        // 1, 2: "R".cc(0), "\u{100}x".cc(1) (Latin-1, UTF-16): the arm.
+        s.lda_str("R");
+        s.b.star(l.get(0)).lda_smi(0).star(l.get(1));
+        call(&mut s, "cc", l.get(1));
+        s.lda_str("\u{100}x");
+        s.b.star(l.get(0)).lda_smi(1).star(l.get(1));
+        call(&mut s, "cc", l.get(1));
+        // 3, 4: "R".cc(1), "R".cc(-1): out of range, NaN.
+        s.lda_str("R");
+        s.b.star(l.get(0)).lda_smi(1).star(l.get(1));
+        call(&mut s, "cc", l.get(1));
+        s.b.lda_smi(-1).star(l.get(1));
+        call(&mut s, "cc", l.get(1));
+        // 5: "RS".cc(1.5): a double index (ToIntegerOrInfinity gives 1).
+        s.lda_str("RS");
+        s.b.star(l.get(0));
+        s.lda_num(1.5);
+        s.b.star(l.get(1));
+        call(&mut s, "cc", l.get(1));
+        // 6: 7 .cc(0): ToString(7) = "7".
+        s.b.lda_smi(7).star(l.get(0)).lda_smi(0).star(l.get(1));
+        call(&mut s, "cc", l.get(1));
+        // 7: "R".charCodeAt(1), the host function echo under the builtin's name.
+        s.lda_str("R");
+        s.b.star(l.get(0)).lda_smi(1).star(l.get(1));
+        call(&mut s, "charCodeAt", l.get(1));
+        // 8: "RS".cc(r150 = 1): a Wide call.
+        s.lda_str("RS");
+        s.b.star(l.get(0)).lda_smi(1).star(big.get(150));
+        call(&mut s, "cc", big.get(150));
+        // 9, 10: rope = "abcdefghij" + "klmnop" (a CONS); rope.cc(12) flattens it (the base
+        // steps), then rope.cc(13) reads the flattened CONS (the arm).
+        s.lda_str("abcdefghij");
+        s.b.star(rope);
+        s.lda_str("klmnop");
+        s.b.add(rope, s.bin)
+            .star(l.get(0))
+            .lda_smi(12)
+            .star(l.get(1));
+        call(&mut s, "cc", l.get(1));
+        s.b.lda_smi(13).star(l.get(1));
+        call(&mut s, "cc", l.get(1));
+        s.b.lda_undefined().return_();
+        unit("", vec![s.finish()])
+    }
+    let want = [
+        "82", "120", "NaN", "NaN", "83", "55", "R:1", "83", "109", "110",
+    ];
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let label = format!("{} stress={stress}", d.name());
+            let s = run_char_code(make, d, stress, true, true, None);
+            assert!(s.0.is_ok(), "{label}: {:?}", s.0);
+            assert_eq!(s.1, want, "{label}");
+            // The arm: calls 1, 2 and 10. The base steps' host calls: 3-7 and 9 (8, the Wide
+            // call, takes `slow::call`); with the arm off also 1, 2 and 10; with the fast paths
+            // off none.
+            for (arm, on, hits) in [
+                (true, true, (3, 6)),
+                (false, true, (0, 9)),
+                (true, false, (0, 0)),
+            ] {
+                let r = run_char_code(make, d, stress, on, arm, None);
+                let label = format!("{label} arm={arm} on={on}");
+                assert_eq!((&r.0, &r.1), (&s.0, &s.1), "{label}");
+                assert_eq!((r.2, r.3), hits, "{label}");
+            }
+        }
+    }
+}
+
+/// A call of the builtin when a poll is due (budget 0 at the call: the script's entry took the
+/// last unit) does not take the arm: `call_property` sends it to `slow::call`, which polls,
+/// then runs the builtin, with the same result.
+#[test]
+fn the_char_code_arm_leaves_a_due_poll_to_the_base() {
+    fn make() -> VerifiedUnit {
+        let mut s = Asm::script(0);
+        let l = s.b.new_register_list(2);
+        let (f, slot) = (s.f, s.call);
+        s.lda_str("RS");
+        s.b.star(l.get(0)).lda_smi(1).star(l.get(1));
+        s.lda_global("cc");
+        s.b.star(f).call_property1(f, l.get(0), l.get(1), slot);
+        s.print_acc();
+        s.b.lda_undefined().return_();
+        unit("", vec![s.finish()])
+    }
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let label = format!("{} stress={stress}", d.name());
+            let r = run_char_code(make, d, stress, true, true, Some(1));
+            assert!(r.0.is_ok(), "{label}: {:?}", r.0);
+            assert_eq!(r.1, ["83"], "{label}");
+            assert_eq!(r.2, 0, "{label}: the arm took a call with a poll due");
+            assert!(r.4 > 1, "{label}: no poll ran (budget {})", r.4);
+            let below = run_char_code(make, d, stress, true, true, None);
+            assert_eq!((&below.0, &below.1, below.2), (&r.0, &r.1, 1), "{label}");
+        }
+    }
+}
+
+// ---- the stack tests of the arm (redesign D-11: behaviour equal to the base) ----------------
+
+/// `call::host_frame_fits` is the frame test of `call::push_frame` for the host frame above a
+/// live top frame: for caller frames with 0 and 3 registers, host infos with 0 to 5
+/// parameters and 0 to 7 registers, 0 to 4 arguments, and a stack end below, at and above the
+/// end of the new frame, it is true exactly when `push_frame` gives a frame.
+#[test]
+fn host_frame_fits_is_the_frame_test_of_push_frame() {
+    use crate::call::{host_frame_fits, push_frame};
+    use crate::frame::{HEADER, UNDEFINED, int32_bits, native_of, slot};
+    use crate::runtime::frame_top;
+    use crate::unit::FunctionInfo;
+    /// The caller frame's fp in the buffer: room for its header and receiver below.
+    const CALLER: usize = 12;
+    let mut cases = 0;
+    for caller_regs in [0, 3] {
+        let mut caller_fi = FunctionInfo::host(echo, "caller", 0, false);
+        caller_fi.register_count = caller_regs;
+        for (params, regs) in [(0, 0), (0, 4), (1, 0), (3, 2), (5, 7)] {
+            let mut fi = FunctionInfo::host(echo, "h", 1, false);
+            fi.parameter_count = params;
+            fi.register_count = regs;
+            for argc in 0..=4u32 {
+                let size = argc.max(params) as usize + 1 + HEADER + regs as usize;
+                for room in [0, 1, size - 1, size, size + 1, size + 5] {
+                    let mut buf = [0u64; 96];
+                    // SAFETY: every slot written lies in the 96-slot buffer: the caller fp is
+                    // at 12 and its top at most at 15; push_frame writes only a frame that
+                    // fits, which ends at the limit or below it, at most 15 + 26 slots.
+                    let (fits, pushed) = unsafe {
+                        let caller_fp = buf.as_mut_ptr().add(CALLER);
+                        *caller_fp.offset(slot::FUNCTION_INFO) = native_of(&caller_fi);
+                        let limit = frame_top(caller_fp).add(room);
+                        let fits = host_frame_fits(limit, caller_fp, &fi, argc);
+                        let pushed = push_frame(
+                            frame_top(caller_fp),
+                            limit,
+                            &fi,
+                            int32_bits(1),
+                            int32_bits(2),
+                            argc,
+                            |i| int32_bits(i as i32),
+                            caller_fp,
+                            core::ptr::null(),
+                            UNDEFINED,
+                            UNDEFINED,
+                        );
+                        (fits, pushed)
+                    };
+                    let case = format!(
+                        "caller regs {caller_regs} params {params} regs {regs} argc {argc} room {room}"
+                    );
+                    assert_eq!(fits, pushed.is_some(), "{case}");
+                    assert_eq!(fits, room >= size, "{case}");
+                    cases += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 2 * 5 * 5 * 6);
+}
+
+/// The script `"RS".cc(1)` (`cc` = the builtin), its result in the accumulator.
+fn char_code_rs() -> VerifiedUnit {
+    char_code_rs_of("cc")
+}
+
+/// The script `"RS".<callee>(1)`, its result in the accumulator.
+fn char_code_rs_of(callee: &str) -> VerifiedUnit {
+    let mut s = Asm::script(0);
+    let l = s.b.new_register_list(2);
+    let (f, slot) = (s.f, s.call);
+    s.lda_str("RS");
+    s.b.star(l.get(0)).lda_smi(1).star(l.get(1));
+    s.lda_global(callee);
+    s.b.star(f).call_property1(f, l.get(0), l.get(1), slot);
+    s.b.return_();
+    unit("", vec![s.finish()])
+}
+
+/// One run of `make` on `iso` with the arm on or off (`arm`), the budget below the call record
+/// window: (result, the calls the arm answered, the host calls of `call_property`'s base steps).
+fn char_code_once(
+    iso: &mut crate::Isolate,
+    make: fn() -> VerifiedUnit,
+    arm: bool,
+) -> (Result<String, String>, u64, u64) {
+    use crate::call::{CHAR_CODE_ARM_HITS, CHAR_CODE_ARM_OFF, HOST_PROPERTY_HITS};
+    CHAR_CODE_ARM_OFF.set(!arm);
+    CHAR_CODE_ARM_HITS.with(|h| h.set(0));
+    HOST_PROPERTY_HITS.with(|h| h.set(0));
+    start_below_the_call_window(iso);
+    let r = iso.with_cx_checkpoint(|cx| cx.run_script(make(), "cc.js").map(|v| cx.display(v)));
+    (
+        r.map_err(|e| e.message),
+        CHAR_CODE_ARM_HITS.with(|h| h.get()),
+        HOST_PROPERTY_HITS.with(|h| h.get()),
+    )
+}
+
+/// The counts of a sweep of the stack tests: the runs where the base answered, where the base
+/// threw at the call (its host call ran its stack tests), where the arm answered, and where the
+/// arm declined and the base answered.
+#[derive(Debug, Default)]
+struct StackSweep {
+    base_answered: u32,
+    base_threw_at_the_call: u32,
+    arm_answered: u32,
+    arm_declined: u32,
+}
+
+impl StackSweep {
+    /// Checks one point of the sweep: the run with the arm on (`s`) has the result of the run
+    /// with the arm off (`z`, the base); then counts it.
+    fn count(
+        &mut self,
+        s: &(Result<String, String>, u64, u64),
+        z: &(Result<String, String>, u64, u64),
+        label: &str,
+    ) {
+        assert_eq!(s.0, z.0, "{label}: arm on {s:?}, arm off {z:?}");
+        assert_eq!(z.1, 0, "{label}: the arm ran with the arm off");
+        match (&z.0, z.2) {
+            (Ok(v), 1) => {
+                assert_eq!(v, "83", "{label}");
+                self.base_answered += 1;
+                match (s.1, s.2) {
+                    (1, 0) => self.arm_answered += 1,
+                    (0, 1) => self.arm_declined += 1,
+                    other => panic!("{label}: arm on hits {other:?}"),
+                }
+            }
+            (Err(_), 1) => {
+                // The base threw at the call: the arm declined, and the base threw.
+                assert_eq!((s.1, s.2), (0, 1), "{label}");
+                self.base_threw_at_the_call += 1;
+            }
+            // The entry of the script threw: no call ran.
+            (Err(_), 0) => assert_eq!((s.1, s.2), (0, 0), "{label}"),
+            other => panic!("{label}: arm off {other:?}"),
+        }
+    }
+}
+
+/// D-11, the VM stack: with the VM stack limit at each slot from the stack base up, the call
+/// `"RS".cc(1)` gives the same result with the arm on and off (the base): "83", or the
+/// RangeError of the base where the host frame does not fit. Both kinds occur, and the arm
+/// answers where the frame fits. Every dispatch expansion.
+#[test]
+fn the_char_code_arm_keeps_the_vm_stack_test_of_the_host_call() {
+    let _one = RUN_HOST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for &d in Dispatch::ALL {
+        let sweep = super::on_big_stack(move || {
+            let mut iso = isolate(super::config(d, false));
+            iso.register_host_function("cc", 1, crate::abi::strings::char_code_at);
+            let saved = iso.cx.stack_limit;
+            let base = iso.rt.stack().base();
+            let mut sweep = StackSweep::default();
+            for k in 0..=96 {
+                let label = format!("{} limit base + {k}", d.name());
+                iso.cx.stack_limit = base.wrapping_add(k);
+                let s = char_code_once(&mut iso, char_code_rs, true);
+                let z = char_code_once(&mut iso, char_code_rs, false);
+                iso.cx.stack_limit = saved;
+                sweep.count(&s, &z, &label);
+            }
+            iso.collect_garbage();
+            iso.verify_heap().unwrap();
+            sweep
+        });
+        let label = format!("{}: {sweep:?}", d.name());
+        assert!(sweep.base_threw_at_the_call > 0, "{label}");
+        assert_eq!(sweep.arm_answered, sweep.base_answered, "{label}");
+        assert!(sweep.arm_answered > 0, "{label}");
+        assert_eq!(sweep.arm_declined, 0, "{label}: a decline with room");
+    }
+}
+
+/// Runs `f` with the native stack pointer `n` bytes (rounded down to 16) below the one of this
+/// call, so a test can run a script at any distance from the native limit. `f` must not panic
+/// (it runs in a C-ABI function: a panic aborts). Unix on aarch64 and x86-64 only.
+#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
+pub(super) fn run_below(n: usize, f: &mut dyn FnMut()) {
+    extern "C" fn tramp(p: *mut u8) {
+        // SAFETY: `p` is the `&mut dyn FnMut()` place of `run_below`, live for this call.
+        let f = unsafe { &mut *p.cast::<&mut dyn FnMut()>() };
+        f();
+    }
+    let mut f = f;
+    let p = (&raw mut f).cast::<u8>();
+    let n = n & !15;
+    let t = tramp as extern "C" fn(*mut u8) as usize;
+    // SAFETY: the asm saves the stack pointer in a callee-saved register, moves it `n` bytes
+    // down (16-aligned; inside this thread's stack: caller contract), calls `tramp` by the C
+    // ABI with `p`, and puts the stack pointer back. `tramp` keeps the callee-saved registers.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!(
+            "mov x20, sp",
+            "sub sp, sp, x21",
+            "blr x22",
+            "mov sp, x20",
+            out("x20") _,
+            in("x21") n,
+            in("x22") t,
+            in("x0") p,
+            clobber_abi("C"),
+        );
+    }
+    // SAFETY: as above (the stack pointer 16-aligned before the call).
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!(
+            "mov r12, rsp",
+            "sub rsp, r13",
+            "and rsp, -16",
+            "call r14",
+            "mov rsp, r12",
+            out("r12") _,
+            in("r13") n,
+            in("r14") t,
+            in("rdi") p,
+            clobber_abi("C"),
+        );
+    }
+}
+
+#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
+std::thread_local! {
+    /// The native stack pointer in the last run of [`stack_at`].
+    pub(super) static STACK_AT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// `stackAt(i)`: keeps the native stack pointer of its host call in [`STACK_AT`]; gives 0.
+#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
+pub(super) fn stack_at<'s>(
+    _cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    STACK_AT.set(ep9_platform::stack_pointer());
+    Ok(Local::int32(0))
+}
+
+/// D-11, the native stack: the call `"RS".cc(1)` runs with the native stack pointer at each
+/// 16 bytes of a window around the native limit (`run_below`), and gives the same result with
+/// the arm on and off (the base): "83", or the RangeError of the base's native
+/// stack test. Both kinds occur; the arm answers far from the limit and declines near it
+/// (`call::HOST_ARM_NATIVE_SLACK`), where the base answers. The window: the stack pointer of a
+/// host call at the same place (`"RS".stackAt(1)`) from `HOST_ARM_NATIVE_SLACK` + 4 KiB above
+/// the limit to 4 KiB below it. Every dispatch expansion.
+#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[test]
+fn the_char_code_arm_keeps_the_native_stack_test_of_the_host_call() {
+    use crate::call::HOST_ARM_NATIVE_SLACK;
+    fn stack_at_rs() -> VerifiedUnit {
+        char_code_rs_of("stackAt")
+    }
+    let _one = RUN_HOST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for &d in Dispatch::ALL {
+        let sweep = super::on_big_stack(move || {
+            let mut iso = isolate(super::config(d, false));
+            iso.register_host_function("cc", 1, crate::abi::strings::char_code_at);
+            iso.register_host_function("stackAt", 1, stack_at);
+            let limit = iso.rt.native_limit;
+            // The stack pointer of the host call with no move; each run below moves it n
+            // bytes down (the same frames above it in each run).
+            let mut probe = None;
+            run_below(0, &mut || {
+                probe = Some(char_code_once(&mut iso, stack_at_rs, false).0);
+            });
+            assert_eq!(probe, Some(Ok("0".to_string())), "{}", d.name());
+            let at = STACK_AT.get();
+            assert!(
+                at > limit + (64 << 10),
+                "{}: stack {at:#x}, limit {limit:#x}",
+                d.name()
+            );
+            let n0 = at - limit;
+            let mut sweep = StackSweep::default();
+            let mut n = n0 - HOST_ARM_NATIVE_SLACK - (4 << 10);
+            while n <= n0 + (4 << 10) {
+                let mut runs = None;
+                run_below(n, &mut || {
+                    let s = char_code_once(&mut iso, char_code_rs, true);
+                    let z = char_code_once(&mut iso, char_code_rs, false);
+                    runs = Some((s, z));
+                });
+                let (s, z) = runs.expect("the run");
+                sweep.count(&s, &z, &format!("{} n0 {n0} n {n}", d.name()));
+                n += 16;
+            }
+            iso.collect_garbage();
+            iso.verify_heap().unwrap();
+            sweep
+        });
+        let label = format!("{}: {sweep:?}", d.name());
+        assert!(sweep.base_threw_at_the_call > 0, "{label}");
+        assert_eq!(
+            sweep.arm_answered + sweep.arm_declined,
+            sweep.base_answered,
+            "{label}"
+        );
+        assert!(sweep.arm_answered > 0, "{label}");
+        assert!(sweep.arm_declined > 0, "{label}");
     }
 }

@@ -1,0 +1,13 @@
+{"i":1,"result":{},"send":"Runtime.enable"}
+{"i":2,"result":{},"send":"Debugger.enable"}
+{"i":3,"result":{},"send":"Runtime.runIfWaitingForDebugger"}
+{"i":4,"params":{"reason":"Break on start"},"wait":"Debugger.paused"}
+{"i":5,"result":{},"send":"Debugger.resume"}
+{"i":6,"params":{"callFrames":{"0":{"functionName":"f","location":{"lineNumber":5}},"1":{"functionName":"g","location":{"lineNumber":10}}},"hitBreakpoints":[],"reason":"other"},"wait":"Debugger.paused"}
+{"i":7,"result":{},"send":"Debugger.setVariableValue"}
+{"i":8,"result":{},"send":"Debugger.setVariableValue"}
+{"i":9,"result":{"result":{"type":"string","value":"string:str"}},"send":"Debugger.evaluateOnCallFrame"}
+{"i":10,"result":{"result":{"type":"string","value":"string:s2"}},"send":"Debugger.evaluateOnCallFrame"}
+{"i":11,"result":{},"send":"Debugger.resume"}
+{"i":12,"params":{"args":[{"value":"[[\"string\",\"str\"],\"string\",\"s2\"]"}],"type":"log"},"wait":"Runtime.consoleAPICalled"}
+{"exit":0,"stdout":"[[\"string\",\"str\"],\"string\",\"s2\"]\n"}

@@ -1,0 +1,26 @@
+cbStyle 3 kept true
+true true
+true
+true
+ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received undefined
+ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received null
+ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received type number (1)
+ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received type string ('f')
+ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received an instance of Object
+ERR_INVALID_ARG_TYPE The "util.promisify.custom" property must be of type function. Received type number (1)
+true function
+function true false
+rejected failed
+falsy error is no error v
+first value a
+custom
+returned promise ok
+this kept 5
+sum 3
+slept
+immediate
+undefined
+ERR_INVALID_ARG_TYPE The "delay" argument must be of type number. Received type string ('x')
+ERR_INVALID_ARG_TYPE The "options.ref" property must be of type boolean. Received type number (1)
+ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received an instance of Object

@@ -112,7 +112,9 @@ mod proxy;
 mod realm;
 mod regexp;
 mod runtime;
+mod set_arm_init;
 mod shape;
+mod shape_cache;
 mod slack;
 mod string;
 mod stub_cache;
@@ -143,11 +145,11 @@ mod typed_array; // TypedArray TA-1 (OBJECT_LAYOUT 9): the view cells and their 
 mod tests;
 
 pub use abi::{
-    Args, ArgsBuilder, ArrayIterKind, CollectionCursor, Cx, Downcast, FlatStr, HostFn, IntoKey,
-    IteratorRecord, JsArray, JsFunction, JsKey, JsObject, JsString, JsSymbol, JsValue, Local,
-    MatchRecord, ObjectClass, PrimitiveType, PromiseCapability, PromiseRejectionOperation,
-    PromiseRejectionTracker, PromiseState, PropertyDescriptor, Rest, ScratchList, SharedBlockRef,
-    ToPrimitiveHint,
+    Args, ArgsBuilder, ArrayIterKind, CollectionCursor, Cx, DenseFind, DenseShift, Downcast,
+    FlatStr, HostFn, IntoKey, IteratorRecord, JsArray, JsFunction, JsKey, JsObject, JsString,
+    JsSymbol, JsValue, Local, MatchRecord, ObjectClass, PrimitiveType, PromiseCapability,
+    PromiseRejectionOperation, PromiseRejectionTracker, PromiseState, PropertyDescriptor, Rest,
+    ScratchList, SharedBlockRef, ToPrimitiveHint,
 };
 pub use atoms::Atom;
 pub use builtins::{
@@ -194,4 +196,17 @@ pub mod internals {
     /// The VM's own builtin table (block 0): for its id golden
     /// (`crates/ep9_vm/tests/golden/vm-builtin-ids.txt`) and table checks.
     pub static VM_BUILTINS: &crate::BuiltinTable = &crate::natives::VM_TABLE;
+    /// The host function of `String.prototype.charCodeAt` (`BuiltinId` 6.2). The builtin
+    /// table of `ep9_builtins` names this const. It is the one use of `internals` in
+    /// `ep9_builtins/src`, for this reason: the arm of `CallProperty1` in the interpreter knows
+    /// the builtin by its function pointer (M15-P1 CHARCODE), so the body is in this crate
+    /// (`abi::strings::char_code_at`, not public), and `abi` gets no new public name (H20
+    /// "Public paths"). The table gets only the pointer: the builtin body reaches the VM only
+    /// through `Cx`, as before.
+    #[doc(hidden)]
+    pub const STRING_CHAR_CODE_AT: crate::HostFn = crate::abi::strings::char_code_at;
 }
+
+// The eval cache (route EVAL-LAZY-CACHE): `eval_cache.rs`. Declared here, after the cited lines
+// above, so their line numbers stay.
+mod eval_cache;

@@ -33,7 +33,7 @@ ep9/
 │  ├─ bench-jetstream.commit # WebKit/JetStream branch JetStream3.0
 │  ├─ shells.toml            # reference shells: version, asset and sha256 per platform (sync-shells.sh)
 │  ├─ regress.commit     # base of the RX0 fork
-│  ├─ oxc.commit         # only while ep9 carries oxc patches (commit of the 0.155.0 release) [2026-11-25, M12-P1 L1-STACK-CHECK: present since M12-P1 (the vcs commit of the oxc_parser 0.158.0 package); its patches are third_party/patches/oxc (0001 manifest, 0002 layer 1; 01-front-end section 7)]
+│  ├─ oxc.commit         # only while ep9 carries oxc patches (commit of the 0.155.0 release) [2026-11-25, M12-P1 L1-STACK-CHECK: present since M12-P1 (the vcs commit of the oxc_parser 0.158.0 package); its patches are third_party/patches/oxc (0001 manifest, 0002 layer 1; 01-front-end section 7)] [2026-12-08, DEPS-BUMP-3: the vcs commit of the oxc_parser 0.160.0 package (87e38f32); its patches are the pin folder third_party/patches/oxc/87e38f32.../ (0001, 0002, README.md); the 2 files of the 0.158.0 set stay]
 │  └─ patches/<name>/NNNN-*.patch   # <name> = the pin name: tsrs, oxc, regress, bench-jetstream, ...
 ├─ scripts/
 │  ├─ sync-lib.sh        # shared: fetch pin, reset, apply patches in order, write stamp
@@ -194,7 +194,7 @@ echo "ep9-typecheck: $tc/target/release/ep9-typecheck"
 
 ## 6. How oxc is consumed
 
-- From crates.io with exact pins (D1 = E): `=0.158.0` on the 8 oxc crates of the root `Cargo.toml` since DEPS-BUMP-1 (2026-11-10). DEPS-BUMP-2 (2026-11-24) kept it: with 0.159.0 a debug parse at the depth cap leaves a 1.009x worker stack margin (the design wants 1.5x).
+- From crates.io with exact pins (D1 = E): `=0.160.0` on the 8 oxc crates of the root `Cargo.toml` since DEPS-BUMP-3 (2026-12-08); `=0.158.0` from DEPS-BUMP-1 (2026-11-10). DEPS-BUMP-2 (2026-11-24) kept 0.158.0: with 0.159.0 a debug parse at the depth cap leaves a 1.009x worker stack margin (the design wants 1.5x). DEPS-BUMP-3 raised the stack units with the pin (H01 B2), so a parse at the cap keeps the 1.5x margin on the 4 CI targets (T-D).
 - One bump PR at a time, every 2 weeks (user rule 2026-11-10, route DEPS-BUMP; it was about every 8 weeks). The same PR bumps the other Cargo deps that no other track holds. Each bump carries a test262 diff and an instruction-count diff [R04].
 - Local patches only through the oxc track ([01-front-end.md](./01-front-end.md); ≤ 3 patches, each linked to an upstream PR). The depth-counter patch is the most likely one.
 - `oxc_transformer` runs only for TS legacy decorators (D4). Those files get no hints. All other TS lowering is in BytecodeGen (H3).

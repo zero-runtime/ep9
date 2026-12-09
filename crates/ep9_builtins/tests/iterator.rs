@@ -722,33 +722,39 @@ fn zip_next_work(n: usize) -> u64 {
 /// The open inputs of a zip in longest mode are counted once per `next`, not once per done
 /// input (Codex r1 SPEC-ITER2 1): N empty inputs that are all done in the first `next` take
 /// one pass over the list. The old scan from index 0 at each done input took about N^2 / 2
-/// list reads. The test compares the CPU work of that `next` for 4,000 and 16,000 inputs:
-/// linear work grows about 4 times, the old scan about 16 times; the bound is 8. It measures
-/// the CPU work of its thread, not wall time: the old 30 s wall wait failed under load
-/// (FLAKE-ZIP, M6-ORCH-264). The wait of 900 s only stops a test that hangs.
+/// list reads.
 ///
-/// The test measures 7 pairs, each a small run and then a large run on the same thread, and
-/// asserts that the median of the 7 pair ratios (large / small) is less than 8. The two runs
-/// of a pair are about 2 ms apart, so they see the same CPU speed. The old form measured all
-/// small runs first and then all large runs: a CPU speed step between the 2 windows (an
-/// E-core, or a loaded vCPU of a CI VM) also went into the ratio, and a 2x step doubled the
-/// ratio of the linear code to more than 8 (M9-P4 ZIP-RATIO). A step in the middle of the
-/// pairs changes only one pair, and the median does not use it. A higher bound is not a fix:
-/// it would also hide a part of a quadratic regression. All 7 ratios and the median go to
-/// stderr, so a CI log has them.
+/// The test takes the CPU work of that `next` for 1,000 and 16,000 inputs (16 times as many):
+/// linear work grows about 16 times, the old scan about 256 times. Measured on ep9-arm64,
+/// release and debug (ZIP-LINEAR-COUNT): linear 14.6 to 16.0, the old scan 233 to 272. The
+/// bound is 64, about 4 times from each. The test runs 7 pairs on its thread (a run of 1,000
+/// inputs, then a run of 16,000) and divides the least large run by the least small run.
+/// Noise on a loaded machine adds CPU time to a run (a vCPU that the host stops still counts
+/// CPU time), so the least run of each size has the least noise. The pairs go in turns, so the
+/// two least runs come from the same time span, and a CPU speed step changes both.
+///
+/// Why not a count: the old scan reads dense list elements only. It takes no interrupt budget
+/// unit, calls no JS and allocates nothing, so no counter of the engine sees it. Why this form:
+/// the old one (4,000 and 16,000 inputs, bound 8, the median of 7 pair ratios; ZIP-RATIO) had a
+/// margin of 2 times only, and a loaded macos-arm64 CI runner gave the pair ratios [4.04,
+/// 17.61, 11.69, 8.09, 5.85, 11.04, 1.22]. The test measures the CPU work of its thread, not
+/// wall time (FLAKE-ZIP, M6-ORCH-264). The wait of 900 s only stops a test that hangs. The
+/// pairs, the least runs and the ratio go to stderr, so a CI log has them.
 #[cfg(any(unix, windows))]
 #[test]
 fn a_zip_of_many_done_inputs_is_linear() {
-    const N: usize = 4_000;
+    const SMALL: usize = 1_000;
+    const LARGE: usize = 16 * SMALL;
     const PAIRS: usize = 7;
+    const BOUND: f64 = 64.0;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(move || {
             let pairs: Vec<(u64, u64)> = (0..PAIRS)
                 .map(|_| {
-                    let small = zip_next_work(N);
-                    let large = zip_next_work(4 * N);
+                    let small = zip_next_work(SMALL);
+                    let large = zip_next_work(LARGE);
                     (small, large)
                 })
                 .collect();
@@ -758,25 +764,17 @@ fn a_zip_of_many_done_inputs_is_linear() {
     let pairs = rx
         .recv_timeout(std::time::Duration::from_secs(900))
         .expect("the runs end");
-    let ratios: Vec<f64> = pairs
-        .iter()
-        .map(|&(small, large)| large as f64 / small.max(1) as f64)
-        .collect();
-    let mut sorted = ratios.clone();
-    sorted.sort_by(f64::total_cmp);
-    let median = sorted[PAIRS / 2];
-    let shown: Vec<String> = ratios.iter().map(|r| format!("{r:.2}")).collect();
+    let small = pairs.iter().map(|&(s, _)| s).min().expect("pairs").max(1);
+    let large = pairs.iter().map(|&(_, l)| l).min().expect("pairs");
+    let ratio = large as f64 / small as f64;
     eprintln!(
-        "zip next work: {PAIRS} pairs of {N} and {} inputs: pairs {pairs:?}, ratios [{}], median {median:.2}",
-        4 * N,
-        shown.join(", ")
+        "zip next work: {PAIRS} pairs of {SMALL} and {LARGE} inputs: pairs {pairs:?}, \
+         least {small} and {large}, ratio {ratio:.2} (bound {BOUND})"
     );
     assert!(
-        median < 8.0,
-        "the next of {} inputs took a median of {median:.1} times the work of {N} inputs \
-         (ratios [{}]; pairs {pairs:?})",
-        4 * N,
-        shown.join(", ")
+        ratio < BOUND,
+        "the next of {LARGE} inputs took {ratio:.1} times the work of {SMALL} inputs \
+         (the least runs: {large} / {small}; pairs {pairs:?})"
     );
 }
 

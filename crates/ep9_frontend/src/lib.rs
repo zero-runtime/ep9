@@ -17,11 +17,11 @@
 //!   v
 //! scope pass v0 (scope::analyze, layer 3 checks) --> ScopeAnalysis
 //!   v
-//! BytecodeGen v0 (bytecodegen::compile) ------------> VerifiedUnit (ep9_bytecode ABI 6)
+//! BytecodeGen v0 (bytecodegen::compile) ------------> VerifiedUnit (ep9_bytecode::ABI_VERSION)
 //! ```
 //!
 //! - No oxc type leaves this crate (H1). Errors are plain [`SyntaxError`] / [`RangeError`] values.
-//! - The source type is always set explicitly: Script or Module goal, JavaScript, no JSX.
+//! - The source type is always set explicitly: Script or Module goal, no JSX; JS (TS: hint join).
 //! - Positions are byte offsets; [`LineMap`] turns them into line and UTF-16 column.
 
 use std::fmt;
@@ -78,29 +78,29 @@ pub enum Strictness {
 /// How to parse a source text: goal and strictness.
 ///
 /// The fields are private, so a sloppy module cannot exist. Later stages add TS flags (H3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+///
+/// The language is crate-private (`Lang`): every public constructor gives JS, so no public
+/// entry parses TS and no codegen sees a TS program (H37 S9). Only the hint join (hints.rs)
+/// asks for a TS parse, for its node keys; the TS lowering and the per-module TS flags of H3
+/// come with M4.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SourceOpts {
     goal: Goal,
     strictness: Strictness,
+    lang: Lang,
 }
 
 impl SourceOpts {
     /// Script goal with the given strictness.
     #[must_use]
     pub const fn script(strictness: Strictness) -> Self {
-        Self {
-            goal: Goal::Script,
-            strictness,
-        }
+        Self::js(Goal::Script, strictness)
     }
 
     /// Module goal. Module code is always strict.
     #[must_use]
     pub const fn module() -> Self {
-        Self {
-            goal: Goal::Module,
-            strictness: Strictness::Strict,
-        }
+        Self::js(Goal::Module, Strictness::Strict)
     }
 
     /// The goal symbol.
@@ -410,6 +410,51 @@ where
     }
 }
 
+/// The language of a parse. Crate-private: every public constructor of [`SourceOpts`] gives
+/// [`Lang::Js`], so no public entry parses TS and no codegen sees a TS program (H37 S9). Only
+/// the hint join (hints.rs) parses a `.ts` text (not `.mts` or `.cts`) as TS, for its keys (H37
+/// A1h; the TS lowering and the per-module TS flags of H3 come with M4). Its items stand below
+/// the line that H01 cites last (`with_front_end_at`), so no cited line moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Lang {
+    /// JavaScript, no JSX.
+    Js,
+    /// TypeScript, no JSX (not a `.d.ts` file).
+    Ts,
+}
+
+impl SourceOpts {
+    /// JS with this goal and strictness: the form of every public constructor.
+    const fn js(goal: Goal, strictness: Strictness) -> Self {
+        Self {
+            goal,
+            strictness,
+            lang: Lang::Js,
+        }
+    }
+
+    /// These options with the language `lang` (the hint join only; [`Lang`]).
+    #[must_use]
+    pub(crate) const fn with_lang(self, lang: Lang) -> Self {
+        Self { lang, ..self }
+    }
+}
+
+/// The derived form for JS options (`SourceOpts { goal: .., strictness: .. }`), so the Debug text
+/// of every public `SourceOpts` stays as it was: the bytecode corpus digest keys each unit by
+/// it (`bytecodegen/corpus.rs`, `format!("{opts:?}")`). A TS parse (the hint join) adds `lang`.
+impl fmt::Debug for SourceOpts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = f.debug_struct("SourceOpts");
+        out.field("goal", &self.goal)
+            .field("strictness", &self.strictness);
+        if self.lang != Lang::Js {
+            out.field("lang", &self.lang);
+        }
+        out.finish()
+    }
+}
+
 // FUZZ-SMALL-STACK (plan v18 §5): the sized compile entry of the cargo-fuzz target
 // `frontend_small_stack` (fuzz/fuzz_targets/frontend_small_stack.rs). Only `cargo fuzz build`
 // sets `cfg(fuzzing)`. Every other build has this impl block empty, so no public item changes and
@@ -457,9 +502,12 @@ pub(crate) fn parse<'a>(
     source: &'a str,
     opts: SourceOpts,
 ) -> Result<Program<'a>, CompileError> {
-    let source_type = match opts.goal {
-        Goal::Script => SourceType::script(),
-        Goal::Module => SourceType::mjs(),
+    let source_type = match (opts.lang, opts.goal) {
+        (Lang::Js, Goal::Script) => SourceType::script(),
+        (Lang::Js, Goal::Module) => SourceType::mjs(),
+        // The hint join only (Lang): a TS text, with the goal that its path or caller gives.
+        (Lang::Ts, Goal::Script) => SourceType::ts().with_script(true),
+        (Lang::Ts, Goal::Module) => SourceType::ts().with_module(true),
     };
     // oxc_parser, then the regex literal check (regex_check::parse). A layer-1 stop is read
     // before the diagnostics.
@@ -516,7 +564,7 @@ pub(crate) fn semantic<'a>(
 
 /// Make a Script strict without changing the source text.
 ///
-/// oxc 0.158 has no strict-script option: only the Module goal is strict. But its parser has no
+/// oxc 0.160 has no strict-script option: only the Module goal is strict. But its parser has no
 /// strict state either. Every strict-only early error is in oxc_semantic, which makes the
 /// top-level scope strict when `Program::has_use_strict_directive()` holds. So a synthetic
 /// directive at index 0 gives the same result as a `"use strict";` source prefix, keeps every
@@ -576,6 +624,9 @@ fn early_errors<'d>(
 mod depth_tests;
 #[cfg(test)]
 mod forms;
+pub mod hints;
+// L1 lazy compile, the C3-a frame (H04). Below every line that docs cite, so no cite moves.
+pub mod lazy;
 #[cfg(test)]
 mod probe;
 #[cfg(test)]

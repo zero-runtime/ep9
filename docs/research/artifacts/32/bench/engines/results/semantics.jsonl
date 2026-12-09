@@ -1,0 +1,3 @@
+{"afterLoop":10,"innerSeesOuterWrite":100,"incReturns":101,"sandboxAfterInc":101,"implicit":5,"innerSeesNew":7,"mathFromSandbox":3}
+{"afterLoop":1,"innerSeesOuterWrite":10,"incReturns":11,"sandboxAfterInc":100,"implicit":5,"innerSeesNew":7,"mathFromSandbox":3}
+{"afterLoop":10,"innerSeesOuterWrite":100,"incReturns":101,"sandboxAfterInc":101,"implicit":5,"innerSeesNew":7,"mathFromSandbox":3}

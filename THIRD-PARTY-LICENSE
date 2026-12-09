@@ -14,7 +14,7 @@ Not listed here:
   (upstream v0.12.0 at third_party/regress.commit, through [patch.crates-io];
   with 0 patches its code equals the crates.io 0.12.0 release), so it is still
   in Cargo.lock as a path package. Its fork patches
-  (third_party/patches/regress/*.patch, 8 since M10-P0) are code in this
+  (third_party/patches/regress/*.patch, 10 since M3C-1) are code in this
   repository: their entry is "regress (MIT)" below.
 - Checkouts that scripts/sync-*.sh fetch into third_party/<name>/ (git-ignored).
   They are not part of this repository and ep9 binaries do not contain them.
@@ -218,6 +218,33 @@ Ported:   crates/ep9_math/src/hypot.rs (Math.hypot, H36) from src/builtins/math.
           NeedsDesugaringForIgnoreCase) and gen-regexp-special-case.cc, at main
           40f4b69c3bc25f2a9c1c4137e27c545b6b1183d0 (2026-11-02), to Rust and Python
           (M7-P5).
+          crates/ep9_builtins/src/date/parse.rs (Date.parse: the ES5 form, the
+          legacy loop and the day, time and zone composers) from
+          src/date/dateparser.h, dateparser.cc and dateparser-inl.h, at main
+          932ddd7ca4c885883ee964168004437f78858380 (2026-11-19; dateparser.cc and
+          dateparser-inl.h last changed in 32d567d072a1, dateparser.h in
+          2ada52cffbff), to Rust (M3C-1).
+          crates/ep9_rx1/src/compiler/ (RX1 port step 3, the node graph and its
+          analysis) from src/regexp/regexp-nodes.h, regexp-compiler.h,
+          regexp-compiler.cc, regexp-compiler-tonode.cc and regexp.cc, at main
+          40f4b69c3bc25f2a9c1c4137e27c545b6b1183d0 (2026-11-02), to Rust (M8-P3).
+          crates/ep9_rx1/src/compiler/codegen/, macro_assembler.rs and bytecode/
+          (RX1 port step 4, the code generator, the bytecode and its writer, and a
+          test-only runner) from src/regexp/regexp-compiler.h and regexp-compiler.cc
+          (Trace, Compiler::Assemble, the Emit methods), regexp-macro-assembler.h
+          and regexp-macro-assembler.cc, regexp-bytecodes.h, regexp-bytecodes-inl.h,
+          regexp-bytecodes.cc, regexp-bytecode-generator.h,
+          regexp-bytecode-generator.cc, regexp-bytecode-generator-inl.h,
+          regexp-bytecode-peephole.cc and regexp-interpreter.cc, at main
+          40f4b69c3bc25f2a9c1c4137e27c545b6b1183d0 (2026-11-02), to Rust (M16, lane
+          L9).
+          crates/ep9_rt/src/clone/write.rs and read.rs (structuredClone, map M4 W6
+          piece P1 CLONE: the wire format version 15, the order of the reads, the
+          checks of the reader) from src/objects/value-serializer.cc
+          (ValueSerializer, ValueDeserializer) and the escape of a RegExp source from
+          src/regexp/regexp.cc (WriteEscapedRegExpSource), at main
+          932ddd7ca4c885883ee964168004437f78858380 (2026-11-19; value-serializer.cc
+          last changed in 0ebb9750b694, regexp.cc in a034198d1b), to Rust.
 Copyright: math.tq: "Copyright 2019 the V8 project authors. All rights reserved.
           Use of this source code is governed by a BSD-style license that can be
           found in the LICENSE file."
@@ -227,8 +254,16 @@ Copyright: math.tq: "Copyright 2019 the V8 project authors. All rights reserved.
           All rights reserved."; regexp-error.h: "Copyright 2020 ..."; regexp-flags.h:
           "Copyright 2021 ..."; regexp-compiler-tonode.cc, regexp-compiler.cc,
           regexp-compiler.h, special-case.h: "Copyright 2019 ...";
-          gen-regexp-special-case.cc: "Copyright 2020 ..." (each with the BSD-style
-          licence lines above).
+          gen-regexp-special-case.cc: "Copyright 2020 ..."; dateparser.h,
+          dateparser.cc, dateparser-inl.h: "Copyright 2011 ..."; regexp-nodes.h,
+          regexp-bytecodes.cc, regexp-bytecode-peephole.cc: "Copyright 2019 ...";
+          regexp.cc, regexp-macro-assembler.h, regexp-macro-assembler.cc,
+          regexp-bytecode-generator.h: "Copyright 2012 ..."; regexp-bytecodes.h,
+          regexp-interpreter.cc: "Copyright 2011 ..."; regexp-bytecodes-inl.h:
+          "Copyright 2025 ..."; regexp-bytecode-generator.cc,
+          regexp-bytecode-generator-inl.h: "Copyright 2008-2009 ...";
+          value-serializer.cc: "Copyright 2016 ..." (each with the BSD-style licence
+          lines above).
 
 The V8 LICENSE file gives these terms for V8's own code:
 
@@ -302,7 +337,8 @@ regress (MIT)
 
 Project:  regress, https://github.com/ridiculousfish/regress (the RX0 backend
           of ep9_regexp)
-Ported:   third_party/patches/regress/0001-0007 (M5-P3 RX0b), ep9 patches on
+Ported:   third_party/patches/regress/0001-0010 (0001-0007 M5-P3 RX0b, 0008
+          M10-P0, 0009-0010 M3C-1), ep9 patches on
           upstream v0.12.0 (aae35dee1596cc9a9caaad2425b088081c09e5d5,
           third_party/regress.commit). Each patch is a git diff of regress
           files: its context and removed lines are regress code, its added
@@ -447,13 +483,18 @@ oxc (MIT)
 
 Project:  oxc, the oxc-project/oxc repository on GitHub (oxc_parser, the
           JavaScript parser of ep9_frontend)
-Ported:   third_party/patches/oxc/0001-0002 (M12-P1 L1-STACK-CHECK), ep9 patches on
-          the oxc_parser 0.158.0 sources (74e5e665ab8227c3d43abf3ce0e4383830e80c12,
-          third_party/oxc.commit). Each patch is a git diff of oxc files: its
-          context and removed lines are oxc code, its added lines are ep9's (0001
-          also holds the manifest of the crates.io oxc_parser 0.158.0 package).
-          scripts/sync-oxc.sh applies them to the git-ignored checkout
-          third_party/oxc. The other oxc crates are Cargo dependencies (above).
+Ported:   third_party/patches/oxc/87e38f3270b00341695e02e8aaf681e9e985e4a3/
+          0001-0002 (M12-P1 L1-STACK-CHECK, ported again in DEPS-BUMP-3), ep9
+          patches on the oxc_parser 0.160.0 sources
+          (87e38f3270b00341695e02e8aaf681e9e985e4a3, third_party/oxc.commit).
+          Each patch is a git diff of oxc files: its context and removed lines
+          are oxc code, its added lines are ep9's (0001 also holds the manifest
+          of the crates.io oxc_parser 0.160.0 package). scripts/sync-oxc.sh
+          applies them to the git-ignored checkout third_party/oxc. The files
+          third_party/patches/oxc/0001-0002 are the same patches on the
+          oxc_parser 0.158.0 sources (74e5e665ab8227c3d43abf3ce0e4383830e80c12),
+          kept and not applied. The other oxc crates are Cargo dependencies
+          (above).
 Copyright: oxc's LICENSE: "Copyright (c) 2024-present VoidZero Inc. &
           Contributors" and "Copyright (c) 2023 Boshen".
 
@@ -464,6 +505,198 @@ MIT License
 
 Copyright (c) 2024-present VoidZero Inc. & Contributors
 Copyright (c) 2023 Boshen
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+----------------------------------------------------------------------
+
+Node.js (MIT)
+-------------
+
+Project:  Node.js, the nodejs/node repository on GitHub
+Ported:   crates/ep9_rt/src/web/lib/url.js (the global URLSearchParams of
+          ep9_rt, map M4 W7 piece P4a USP), from lib/internal/url.js (the
+          URLSearchParams part), lib/internal/querystring.js (encodeStr and its
+          tables), lib/querystring.js (unescapeBuffer, unhexTable), with the
+          parts of lib/internal/errors.js, lib/internal/validators.js and
+          lib/internal/util.js that it uses. Read from the sources in the node
+          v24.22.1 binary; the e2e programs check the results of v24.22.1. No
+          recorded source commit (the file comment names the parts that
+          differ). The file keeps the "Copyright Joyent, Inc. and other Node
+          contributors." header of lib/querystring.js at its top.
+          crates/ep9_rt/tests/e2e/web/test-whatwg-url-*searchparams*.js: node's
+          tests of test/parallel at v26.14.0 (193c052e), with the requires
+          changed to the helpers of tests/e2e/web/usp/ (common.js and assert.js
+          as in the W6 EVT piece; url-searchparams.js is node's
+          test/fixtures/url-searchparams.js); a file comment names the parts
+          taken out.
+          crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
+          stage 3), from lib/events.js. Checked against tag v24.22.1 (the e2e
+          reference node); the port has no recorded source commit (the file
+          comment names the parts that differ).
+          Map M4 W6 piece P2 EVT, read from the sources in the node v24.22.1
+          binary (no recorded source commit; each file comment names the parts
+          and the changes): crates/ep9_rt/src/node/lib/event_target.js, from
+          lib/internal/event_target.js (Event, CustomEvent, EventTarget,
+          NodeEventTarget, defineEventHandler); crates/ep9_rt/src/node/lib/
+          errors.js, the error builders of lib/internal/errors.js, checks of
+          lib/internal/validators.js and the custom inspect call of
+          lib/internal/util/inspect.js (getUserOptions, stylizeNoColor, the
+          key filter of getKeys); in
+          lib/events.js the EventTarget links of node's lib/events.js and
+          lib/internal/events/abort_listener.js (once, on, getEventListeners,
+          getMaxListeners, setMaxListeners, addAbortListener),
+          warnMaxListenersExceeded and the FixedQueue of
+          lib/internal/fixed_queue.js (the queues of on); in
+          crates/ep9_rt/src/node/lib/process.js, emitWarning and the default
+          'warning' listener of lib/internal/process/warning.js.
+          crates/ep9_rt/tests/e2e/web/test-*.js: node's tests of
+          test/parallel/test-event-*.js, test-events-*.js and
+          test-eventtarget*.js at v26.14.0 (193c052e), with the requires
+          changed to the helpers of tests/e2e/web/lib/ (common.js is a small
+          copy of the parts of node's test/common/index.js that the tests use;
+          assert.js is ep9's own small stand-in for node:assert); a file
+          comment names the parts taken out.
+          crates/ep9_rt/src/node/path_win32.rs (path.win32 of ep9_rt, lane L5
+          stage 3), the steps of the win32 functions of lib/path.js in Rust.
+          Read from node v24.22.2 (the function text that node prints); its
+          tests check the results of v24.22.2, the e2e program those of
+          v24.22.1.
+          crates/ep9_rt/src/node/lib/stack.js (the V8 stack API shim of
+          ep9_rt, map M4 W16 piece S1), the default Error.prepareStackTrace
+          (defaultPrepareStackTrace) and the order of prepareStackTraceCallback
+          of lib/internal/errors.js. Read from the sources in the node v24.22.1
+          binary; no recorded source commit. The capture, the frame cut and the
+          CallSite parse are ep9's own code.
+          crates/ep9_rt/src/web/lib/encoding.js (TextEncoder and TextDecoder
+          of ep9_rt, map M4 W7), from lib/internal/encoding.js, with the parts
+          of lib/internal/errors.js, lib/internal/validators.js and
+          lib/internal/util.js that it uses. Read from the sources in the node
+          v24.22.1 binary; the e2e programs check the results of v24.22.1. No
+          recorded source commit (the file comment names the parts that
+          differ). The decoders are ep9's own Rust (web/codec.rs).
+          crates/ep9_rt/src/node/lib/vm.js (node:vm of ep9_rt, map M4 W8),
+          the option checks of lib/vm.js (getContextOptions too), the error
+          builders of lib/internal/errors.js (ERR_INVALID_ARG_TYPE with kTypes,
+          ERR_OUT_OF_RANGE, ERR_INVALID_ARG_VALUE, addNumericalSeparator,
+          determineSpecificType) and checks of lib/internal/validators.js.
+          Checked against the sources in the node v24.22.2 binary; the e2e
+          programs check the results of v24.22.1. No recorded source commit
+          (the file comment names the parts). The sandbox sync, the arrow
+          lines and the compileFunction wrapper are ep9's own code.
+          crates/ep9_rt/src/node/lib/domexception.js (the global DOMException of
+          ep9_rt, map M4 W6 piece P1 CLONE), from
+          lib/internal/per_context/domexception.js (the class, its getters, the code
+          table, the clone and deserialize steps). Read from the node v26.14.0
+          source (193c052e); the e2e programs check the results of v24.22.1. The
+          file comment names the parts that differ. The argument checks and the
+          error texts of structuredClone in crates/ep9_rt/src/clone/mod.rs (Rust)
+          follow lib/internal/worker/js_transferable.js, lib/internal/webidl.js and
+          src/node_messaging.cc of the same source.
+          crates/ep9_rt/src/node/lib/util.js, lib/inspect.js and
+          lib/comparisons.js (node:util of ep9_rt, map M4 S4 RT-NODE-B), from
+          lib/util.js, lib/internal/util.js, lib/internal/util/inspect.js,
+          lib/internal/util/debuglog.js, lib/internal/util/comparisons.js,
+          lib/internal/errors.js and lib/internal/validators.js, and the
+          formatValue steps of lib/internal/util/inspect.js in Rust
+          (crates/ep9_rt/src/node/inspect.rs). Read from the sources in the
+          node v24.22.1 binary; no recorded source commit (the file comments
+          name the parts that differ). The ported tests
+          crates/ep9_rt/tests/e2e/util/node_*.js are from test/parallel at
+          v26.14.0 (the file comments name the changes).
+Copyright: the header of lib/events.js, lib/path.js and lib/vm.js: "Copyright
+          Joyent, Inc. and other Node contributors." (kept at the top of each
+          ported file); domexception.js has no header of its own; node's LICENSE:
+          "Copyright Node.js contributors. All rights reserved."
+
+The first part of node's LICENSE (v24.22.1; the rest lists the licences of the
+libraries in node's deps/ tree, which ep9 does not use):
+
+----------------------------------------------------------------------
+Node.js is licensed for use as follows:
+
+"""
+Copyright Node.js contributors. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to
+deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.
+"""
+
+This license applies to parts of Node.js originating from the
+https://github.com/joyent/node repository:
+
+"""
+Copyright Joyent, Inc. and other Node contributors. All rights reserved.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to
+deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.
+"""
+
+The Node.js license applies to all parts of Node.js that are not externally
+maintained libraries.
+----------------------------------------------------------------------
+
+undici (MIT)
+------------
+
+Project:  undici, the nodejs/undici repository on GitHub (node's deps/undici)
+Ported:   crates/ep9_rt/src/node/lib/message_event.js (the global MessageEvent
+          of ep9_rt, map M4 W6 piece P2 EVT), from lib/web/websocket/events.js
+          (MessageEvent, its MessageEventInit converter, createFastMessageEvent)
+          and lib/web/webidl/index.js (the converters and checks that
+          MessageEvent uses), read from lib/internal/deps/undici/undici.js in
+          the node v24.22.1 binary (undici 7.30.1). No recorded source commit;
+          the file comment names the parts and the changes.
+Copyright: "Copyright (c) Matteo Collina and Undici contributors" (the licence
+          text is kept at the top of the ported file).
+
+MIT License
+
+Copyright (c) Matteo Collina and Undici contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

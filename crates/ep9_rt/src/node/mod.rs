@@ -1,0 +1,524 @@
+//! The `node:*` modules of stage 3 (RT-NODE-A; lane L5 design section 8) and the lazy globals
+//! `process` and `console`.
+//!
+//! ```text
+//!  require("node:x") / import "node:x" / a first read of globalThis.process or .console
+//!    get(name) ─► K.mods[name] ? ─► the exports
+//!               ─► else make the body now (Rust host functions; 2 embedded JS files) ─► K.mods
+//!  import "node:x" ─► the facade module (mod.rs `builtin_facade_source`): default = the
+//!                     exports, one named export per name of [`exports`] (copies, not live: HH-3)
+//! ```
+//!
+//! | Module | Form | Made |
+//! |---|---|---|
+//! | `node:process` (and the global `process`) | Rust host functions (`process.rs`) + `lib/process.js` on `node:events` | first use |
+//! | `node:events` | embedded JS (`lib/events.js`, a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
+//! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | `event_target.rs` + `lib/errors.js`, `lib/event_target.js` (ports of node's, MIT) and `lib/message_event.js` (a port of undici's, MIT), cached as `K.mods["ep9:errors" \| "ep9:event_target" \| "ep9:message_event"]` | first use |
+//! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
+//! | `node:os` | Rust (`os.rs`) | first use |
+//! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`: `util.types`, `format`; `inspect.rs`: `util.inspect`) + `lib/util.js`, `lib/inspect.js` (the options tables, cached as `K.mods["ep9:inspect"]`) and `lib/comparisons.js` (`isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
+//! | `node:fs` | Rust (`fs.rs`), the sync subset | first use |
+//! | `node:module` | Rust (`module.rs`) | first use |
+//! | (`Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`: the V8 stack API shim, map M4 W16 S1) | `stack.rs` + `lib/stack.js` (node's default prepare, MIT), one per realm | the bootstrap (the 3 properties); `lib/stack.js` at the first call |
+//! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
+//! | `node:timers` | the timer globals (`globals.rs`) | the bootstrap: the 6 functions exist then |
+//! | `node:vm` | Rust (`vm.rs`: realms, compile, run) + `lib/vm.js` (the API, node's checks, the sandbox sync; the checks are a port of node's, MIT: `THIRD-PARTY-LICENSE`) | first use |
+//! | (the globals `DOMException`, `structuredClone`) | `crate::clone` (Rust) + `lib/domexception.js` (a port of node's, MIT), cached as `K.mods["ep9:domexception"]` | first use |
+//!
+//! Rule 2 of design section 8 (made at first use) holds for all but `node:timers`, whose object
+//! holds the 6 timer functions that the bootstrap makes anyway. Every other id of the built-in
+//! table (`module/builtin.rs`) is known but has no body yet: a load of it throws.
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unreachable
+)]
+
+mod console;
+mod event_target;
+mod fs;
+mod inspect;
+mod module;
+mod os;
+mod path;
+mod path_win32;
+pub(crate) mod process;
+mod stack;
+mod util;
+pub(crate) mod vm;
+
+use std::rc::Rc;
+
+use ep9_frontend::Strictness;
+use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor, Throw};
+
+use crate::keep;
+use crate::state::{self, Shared};
+
+/// The exports of `node:path` (and `node:path/posix`, `node:path/win32`).
+const PATH: &[&str] = &[
+    "resolve",
+    "normalize",
+    "isAbsolute",
+    "join",
+    "relative",
+    "toNamespacedPath",
+    "dirname",
+    "basename",
+    "extname",
+    "format",
+    "parse",
+    "sep",
+    "delimiter",
+    "posix",
+    "win32",
+];
+
+/// The named exports of `node:process` (the own keys that `lib/process.js` sets).
+const PROCESS: &[&str] = &[
+    "title",
+    "version",
+    "versions",
+    "arch",
+    "platform",
+    "release",
+    "argv",
+    "execArgv",
+    "execPath",
+    "argv0",
+    "pid",
+    "env",
+    "exitCode",
+    "cwd",
+    "nextTick",
+    "hrtime",
+    "uptime",
+    "stdout",
+    "stderr",
+    "emitWarning",
+    "exit",
+];
+
+/// The named exports of `node:events` (own keys of `EventEmitter`).
+const EVENTS: &[&str] = &[
+    "EventEmitter",
+    "once",
+    "on",
+    "addAbortListener",
+    "getMaxListeners",
+    "setMaxListeners",
+    "errorMonitor",
+    "getEventListeners",
+    "listenerCount",
+    "defaultMaxListeners",
+    "captureRejections",
+    "usingDomains",
+];
+
+const OS: &[&str] = &[
+    "EOL",
+    "platform",
+    "arch",
+    "type",
+    "homedir",
+    "tmpdir",
+    "cpus",
+    "endianness",
+    "availableParallelism",
+];
+
+const FS: &[&str] = &[
+    "readFileSync",
+    "writeFileSync",
+    "appendFileSync",
+    "existsSync",
+    "statSync",
+    "lstatSync",
+    "readdirSync",
+    "mkdirSync",
+    "realpathSync",
+    "rmSync",
+    "unlinkSync",
+];
+
+const MODULE: &[&str] = &["builtinModules", "isBuiltin", "createRequire"];
+
+const TIMERS: &[&str] = &[
+    "setTimeout",
+    "clearTimeout",
+    "setInterval",
+    "clearInterval",
+    "setImmediate",
+    "clearImmediate",
+];
+
+const CONSOLE: &[&str] = &["log", "info", "debug", "error", "warn", "dir", "assert"];
+
+const VM: &[&str] = &[
+    "Script",
+    "createContext",
+    "createScript",
+    "runInContext",
+    "runInNewContext",
+    "runInThisContext",
+    "isContext",
+    "compileFunction",
+    "constants",
+];
+
+/// The named exports of `node:util` (and `node:sys`): the keys that `lib/util.js` returns.
+const UTIL: &[&str] = &[
+    "_extend",
+    "callbackify",
+    "debug",
+    "debuglog",
+    "deprecate",
+    "format",
+    "styleText",
+    "formatWithOptions",
+    "inherits",
+    "inspect",
+    "isArray",
+    "isDeepStrictEqual",
+    "markPromiseAsHandled",
+    "promisify",
+    "stripVTControlCharacters",
+    "toUSVString",
+    "types",
+];
+
+/// The named exports of `node:util/types` (`util.rs` TYPES).
+const UTIL_TYPES: &[&str] = &[
+    "isArgumentsObject",
+    "isArrayBuffer",
+    "isAsyncFunction",
+    "isBigIntObject",
+    "isBooleanObject",
+    "isDate",
+    "isExternal",
+    "isGeneratorFunction",
+    "isGeneratorObject",
+    "isMap",
+    "isMapIterator",
+    "isModuleNamespaceObject",
+    "isNativeError",
+    "isNumberObject",
+    "isPromise",
+    "isProxy",
+    "isRegExp",
+    "isSet",
+    "isSetIterator",
+    "isSharedArrayBuffer",
+    "isStringObject",
+    "isSymbolObject",
+    "isWeakMap",
+    "isWeakSet",
+    "isAnyArrayBuffer",
+    "isBoxedPrimitive",
+    "isArrayBufferView",
+    "isDataView",
+    "isTypedArray",
+    "isUint8Array",
+    "isUint8ClampedArray",
+    "isUint16Array",
+    "isUint32Array",
+    "isInt8Array",
+    "isInt16Array",
+    "isInt32Array",
+    "isFloat16Array",
+    "isFloat32Array",
+    "isFloat64Array",
+    "isBigInt64Array",
+    "isBigUint64Array",
+    "isKeyObject",
+    "isCryptoKey",
+];
+
+/// The named exports of the built-in module `name` (a canonical `node:` id), or `None` if
+/// stage 3 has no body for it. The facade of `import` exports each, beside `default`.
+pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "node:process" => PROCESS,
+        "node:path" | "node:path/posix" | "node:path/win32" => PATH,
+        "node:events" => EVENTS,
+        "node:os" => OS,
+        "node:fs" => FS,
+        "node:module" => MODULE,
+        "node:timers" => TIMERS,
+        "node:console" => CONSOLE,
+        "node:vm" => VM,
+        "node:util" | "node:sys" => UTIL,
+        "node:util/types" => UTIL_TYPES,
+        _ => return None,
+    })
+}
+
+pub(crate) fn shared(cx: &mut Cx<'_>) -> JsResult<Rc<Shared>> {
+    match state::current() {
+        Some(s) => Ok(s),
+        None => Err(cx.throw_error(ErrorKind::Error, "ep9_rt: no runtime on this thread")),
+    }
+}
+
+/// Throws an error of `kind` with `message` and a `code` property (node's form).
+pub(crate) fn throw_code(cx: &mut Cx<'_>, kind: ErrorKind, message: &str, code: &str) -> Throw {
+    let t = cx.throw_error(kind, message);
+    let e = match cx.catch_exception(t) {
+        Ok(e) => e,
+        // A termination: it cannot be caught; it goes on.
+        Err(t) => return t,
+    };
+    if let Some(o) = e.as_object()
+        && let Ok(c) = cx.new_string(code)
+    {
+        let _ = cx.set(o, "code", c, false);
+    }
+    cx.throw(e)
+}
+
+/// node's text of the type of a value that an argument check refused.
+pub(crate) fn received<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> String {
+    if v.is_null() {
+        return "null".to_string();
+    }
+    if v.is_undefined() {
+        return "undefined".to_string();
+    }
+    let ty = cx.type_of(v);
+    match ty {
+        "string" => {
+            let s = v
+                .as_string()
+                .and_then(|s| cx.to_rust_string(s).ok())
+                .unwrap_or_default();
+            format!("type string ('{s}')")
+        }
+        "number" | "boolean" => {
+            let s = cx.to_rust_string(v).unwrap_or_default();
+            format!("type {ty} ({s})")
+        }
+        "function" => "function".to_string(),
+        "object" => "an instance of Object".to_string(),
+        _ => format!("type {ty}"),
+    }
+}
+
+/// `ERR_INVALID_ARG_TYPE` for the argument `name` that must be a `want`.
+pub(crate) fn arg_type_error<'s>(cx: &mut Cx<'s>, name: &str, want: &str, v: Local<'s>) -> Throw {
+    let got = received(cx, v);
+    let msg = format!("The \"{name}\" argument must be of type {want}. Received {got}");
+    throw_code(cx, ErrorKind::TypeError, &msg, "ERR_INVALID_ARG_TYPE")
+}
+
+/// The string argument `name` (node's check: a string, else `ERR_INVALID_ARG_TYPE`).
+pub(crate) fn string_arg<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: &str) -> JsResult<String> {
+    match v.as_string() {
+        Some(s) => cx.to_rust_string(s),
+        None => Err(arg_type_error(cx, name, "string", v)),
+    }
+}
+
+/// A new object with one host function per row of `table`; each function's closure data is
+/// `data`.
+pub(crate) fn object_of<'s>(
+    cx: &mut Cx<'s>,
+    table: &[(&str, u32, HostFn)],
+    data: Local<'s>,
+) -> JsResult<Local<'s, JsObject>> {
+    let o = cx.new_object();
+    for (name, length, f) in table {
+        let func = cx.new_builtin_closure(*f, name, *length, data);
+        cx.create_data_property_or_throw(o, *name, func)?;
+    }
+    Ok(o)
+}
+
+/// Runs an embedded JS file: a strict script whose completion value is a function. The file
+/// name of its frames is `name`.
+pub(crate) fn run_lib<'s>(cx: &mut Cx<'s>, name: &str, source: &str) -> JsResult<Local<'s>> {
+    let unit = match ep9_frontend::compile_script_with_completion(source, Strictness::Strict) {
+        Ok(u) => u,
+        Err(e) => {
+            return Err(cx.throw_error(
+                ErrorKind::Error,
+                &format!("ep9_rt: the embedded file {name} does not compile: {e:?}"),
+            ));
+        }
+    };
+    let f = cx.run_script(unit, name)?;
+    if !f.is_callable() {
+        return Err(cx.throw_type_error(&format!(
+            "ep9_rt: the embedded file {name} gives no function"
+        )));
+    }
+    Ok(f)
+}
+
+/// The exports of the built-in module `name` (a canonical `node:` id): `K.mods[name]`, or made
+/// now. An id with no stage 3 body throws.
+pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> JsResult<Local<'s>> {
+    if let Some(v) = keep::mods_get(cx, k, name)? {
+        return Ok(v);
+    }
+    let v: Local<'s> = match name {
+        "node:events" => {
+            let f = run_lib(cx, "node:events", include_str!("lib/events.js"))?;
+            let n = event_target::events_host(cx, k)?;
+            cx.call(f, Local::undefined(), &[n.into()])?
+        }
+        // Not module ids: the internal records of the EventTarget globals.
+        event_target::ERRORS | event_target::EVENT_TARGET | event_target::MESSAGE_EVENT => {
+            event_target::make(cx, k, name)?
+        }
+        "node:process" => process::make(cx, k)?,
+        "node:path" | "node:path/posix" | "node:path/win32" => {
+            // The 3 ids are made together, so each keeps its own object (as in node) whatever
+            // user code writes to the properties `posix` and `win32`.
+            let (posix, win) = path::make(cx)?;
+            let main = if cfg!(windows) { win } else { posix };
+            keep::mods_set(cx, k, "node:path", main.into())?;
+            keep::mods_set(cx, k, "node:path/posix", posix.into())?;
+            keep::mods_set(cx, k, "node:path/win32", win.into())?;
+            match name {
+                "node:path/posix" => posix.into(),
+                "node:path/win32" => win.into(),
+                _ => main.into(),
+            }
+        }
+        "node:os" => os::make(cx, k)?.into(),
+        "node:fs" => fs::make(cx, k)?.into(),
+        "node:module" => module::make(cx, k)?.into(),
+        "node:util" => util::make_util(cx, k)?,
+        "node:util/types" => util::types_object(cx)?.into(),
+        "node:sys" => util::make_sys(cx, k)?,
+        inspect::RECORD => util::make_inspect_record(cx)?,
+        util::COMPARISONS => util::make_comparisons(cx)?,
+        "node:console" => console::make(cx, k)?.into(),
+        "node:vm" => vm::make(cx, k)?,
+        // Not a module id: the DOMException class of `crate::clone` (its globals and errors).
+        crate::clone::DOMEXCEPTION => {
+            let f = run_lib(
+                cx,
+                "node:internal/per_context/domexception",
+                include_str!("lib/domexception.js"),
+            )?;
+            cx.call(f, Local::undefined(), &[])?
+        }
+        _ => {
+            let msg = format!(
+                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm)"
+            );
+            return Err(throw_code(
+                cx,
+                ErrorKind::Error,
+                &msg,
+                "ERR_UNKNOWN_BUILTIN_MODULE",
+            ));
+        }
+    };
+    keep::mods_set(cx, k, name, v)?;
+    Ok(v)
+}
+
+/// The bootstrap part of this module: `node:timers` (the 6 timer functions, made by
+/// `globals.rs`) and the lazy globals `process` (an accessor, as node's) and `console` (an
+/// accessor that becomes a data property at its first read; node's is a data property), then
+/// the lazy globals `structuredClone` and `DOMException` of `crate::clone`.
+pub(crate) fn install<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    timers: Local<'s, JsObject>,
+) -> JsResult<()> {
+    keep::mods_set(cx, k, "node:timers", timers.into())?;
+    // The lazy globals EventTarget, Event, CustomEvent and MessageEvent (map M4 W6 piece P2).
+    event_target::install(cx, k)?;
+    let g = cx.global();
+    let get_process = cx.new_builtin_closure(global_process, "get process", 0, k);
+    let set_process = cx.new_builtin_closure(set_global, "set process", 1, Local::undefined());
+    cx.define_property_or_throw(
+        g,
+        "process",
+        PropertyDescriptor {
+            value: None,
+            get: Some(get_process.into()),
+            set: Some(set_process.into()),
+            writable: None,
+            enumerable: Some(false),
+            configurable: Some(true),
+        },
+    )?;
+    // Error.captureStackTrace, Error.prepareStackTrace, Error.stackTraceLimit (map M4 W16 S1).
+    stack::install(cx, true)?;
+    let get_console = cx.new_builtin_closure(global_console, "get console", 0, k);
+    let set_console = cx.new_builtin_closure(set_global, "set console", 1, Local::undefined());
+    cx.define_property_or_throw(
+        g,
+        "console",
+        PropertyDescriptor {
+            value: None,
+            get: Some(get_console.into()),
+            set: Some(set_console.into()),
+            writable: None,
+            enumerable: Some(false),
+            configurable: Some(true),
+        },
+    )?;
+    crate::clone::install(cx, k)
+}
+
+/// The name of a lazy global from the name of its accessor function (`get process`).
+fn accessor_name<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<String> {
+    let f = args.callee();
+    let n = cx.get(f, "name")?;
+    let n = cx.to_rust_string(n)?;
+    Ok(n.split(' ').nth(1).unwrap_or_default().to_string())
+}
+
+/// `K` from the closure data of a host function.
+pub(crate) fn k_of<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<Local<'s, JsObject>> {
+    keep::of_callee(cx, args)
+}
+
+/// The getter of `globalThis.process`.
+fn global_process<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let k = k_of(cx, &args)?;
+    get(cx, k, "node:process")
+}
+
+/// The getter of `globalThis.console`: makes the console, then makes the global a data property.
+fn global_console<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let k = k_of(cx, &args)?;
+    let c = get(cx, k, "node:console")?;
+    let g = cx.global();
+    cx.define_property_or_throw(g, "console", PropertyDescriptor::data(c, true, false, true))?;
+    Ok(c)
+}
+
+/// The setter of a lazy global: the global becomes a data property with the value.
+fn set_global<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let name = accessor_name(cx, &args)?;
+    let g = cx.global();
+    cx.define_property_or_throw(
+        g,
+        name.as_str(),
+        PropertyDescriptor::data(args.get(0), true, false, true),
+    )?;
+    Ok(Local::undefined())
+}

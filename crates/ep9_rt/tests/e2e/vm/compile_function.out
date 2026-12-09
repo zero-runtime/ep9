@@ -1,0 +1,14 @@
+5 true object 2
+undefined undefined
+1,inner,undefined
+15,true 15 true false
+3
+cf true
+TypeError at cf3.js:3:9
+syntax SyntaxError true bad.js:1
+syntax in ctx false true
+early close SyntaxError Unexpected token '}' 0
+early close SyntaxError Unexpected token '}' 0
+early close ext SyntaxError 0
+early close ctx false true 0 undefined
+body ok })1

@@ -95,7 +95,7 @@ pub(crate) fn global_value(cx: &mut Cx, name: u64, in_typeof: bool) -> u64 {
         {
             break;
         }
-        match props::own_get_with(o, name, how) {
+        match props::own_get_with(rt, o, name, how) {
             // HOLE: a lazy namespace key swaps on this read (INTL-I1-D8).
             Some((HOLE, a)) if a & attr::ACCESSOR == 0 => {
                 return crate::realm::resolve_global(rt, o, name);
@@ -236,17 +236,27 @@ pub(crate) fn super_get_with_receiver(cx: &mut Cx, home: u64, key: u64, receiver
     property::get_with_receiver(cx, p, key, receiver)
 }
 
-/// `super[key] = v` (§13.3.7.1, then PutValue: `[[Set]]` on the prototype of the home object
-/// with `receiver`, §10.1.9.2). A failed assignment throws in strict code.
+/// `super[k]` with the key value `k` (§13.3.7.1, then GetValue): GetSuperBase, then
+/// ToPropertyKey of `k` (GetValue step 3.c), then `[[Get]]` on the base with `receiver`.
+pub(crate) fn super_get_keyed(cx: &mut Cx, home: u64, k: u64, receiver: u64) -> Res<u64> {
+    let p = super_base(cx, home, k, "reading")?;
+    let key = conv::to_property_key(cx, k)?;
+    property::get_with_receiver(cx, p, key, receiver)
+}
+
+/// `super[k] = v` and `super.x = v` with the key value `k` (§13.3.7.1, then PutValue):
+/// GetSuperBase, then ToPropertyKey of `k` (PutValue step 3.c), then `[[Set]]` on the base with
+/// `receiver` (§10.1.9.2). A failed assignment throws in strict code.
 pub(crate) fn super_set(
     cx: &mut Cx,
     home: u64,
-    key: u64,
+    k: u64,
     v: u64,
     receiver: u64,
     strict: bool,
 ) -> Res<()> {
-    let p = super_base(cx, home, key, "setting")?;
+    let p = super_base(cx, home, k, "setting")?;
+    let key = conv::to_property_key(cx, k)?;
     if property::set_with_receiver(cx, p, key, v, receiver)? || !strict {
         return Ok(());
     }
@@ -412,6 +422,7 @@ pub(crate) fn get_super(
 /// record and the runtime call ([`set_named_miss`]).
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
+#[expect(dead_code, reason = "car 3 merge head: the op! bodies call the V form")]
 pub(crate) fn set_named(
     cx: &mut Cx,
     fp: *mut u64,
@@ -496,4 +507,52 @@ pub(super) fn define_checked(cx: &mut Cx, o: u64, k: u64, v: u64, keyed: bool) -
     } else {
         property::define(cx, o, k, v)
     }
+}
+
+// ---- car 3 MEGA-LEAN (the read head; car 3 design 2.1 rule S, 3.5) ----------------------------
+// At the file end: no line above moves.
+
+/// [`set_named`] with the const `V` of a K handler set (bit 0 = the lean stub cache): the
+/// front of the lean `_cold` handlers of 0x24 and 0x25 (`ops::k_side`, V = 1). The probe is
+/// `ic::handler_mega_store_k::<V>` (no run-time arm test, rule S-1); a miss makes the same
+/// runtime call ([`set_named_miss`], whose probe `ic::mega_store` reads the arm out of line).
+/// GC point (the runtime call); the probe is not one.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn set_named_k<const V: u8>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    o: u64,
+    key: u64,
+    v: u64,
+    slot: u32,
+    define: bool,
+) -> u64 {
+    if ic::handler_mega_store_k::<V>(cx.rt(), info(fp), o, slot, key, v, define) {
+        return v;
+    }
+    set_named_miss(cx, fp, pc, o, key, v, slot, define)
+}
+
+/// [`set_named`] for a prefixed (`Wide`, `ExtraWide`) 0x24 or 0x25 (`interp::scaled::step_cold`
+/// through `ops::k_side`; car 3 design rule S-3 place 3): the probe is
+/// `ic::prefixed_mega_store` (the tests of today, then `stub_cache::probe_full`, which reads the
+/// arm). `step_cold` is not a handler. GC point (the runtime call); the probe is not one.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn set_named_prefixed(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    o: u64,
+    key: u64,
+    v: u64,
+    slot: u32,
+    define: bool,
+) -> u64 {
+    if ic::prefixed_mega_store(cx.rt(), info(fp), o, slot, key, v, define) {
+        return v;
+    }
+    set_named_miss(cx, fp, pc, o, key, v, slot, define)
 }

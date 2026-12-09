@@ -1,0 +1,67 @@
+runInContext {} TypeError ERR_INVALID_ARG_TYPE The "contextifiedObject" argument must be an vm.Context. Received an instance of Object
+runInContext 5 TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (5)
+runInContext null proto TypeError ERR_INVALID_ARG_TYPE The "contextifiedObject" argument must be an vm.Context. Received [Object: null prototype] {}
+isContext 5 TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (5)
+isContext null TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null
+createContext 5 TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (5)
+name TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type number (5)
+origin TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received type boolean (true)
+codeGeneration TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received type number (1)
+codeGeneration.strings TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received type string ('no')
+microtaskMode TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 'x'
+options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+options null TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+filename TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (5)
+lineOffset 1.5 RangeError ERR_OUT_OF_RANGE The value of "options.lineOffset" is out of range. It must be an integer. Received 1.5
+lineOffset 2^40 RangeError ERR_OUT_OF_RANGE The value of "options.lineOffset" is out of range. It must be >= -2147483648 && <= 2147483647. Received 1_099_511_627_776
+lineOffset 2^31 RangeError ERR_OUT_OF_RANGE The value of "options.lineOffset" is out of range. It must be >= -2147483648 && <= 2147483647. Received 2147483648
+columnOffset str TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type string ('1')
+cachedData TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type string ('x')
+produceCachedData TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (1)
+timeout 0 RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 1 && <= 4294967295. Received 0
+timeout -1 RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 1 && <= 4294967295. Received -1
+timeout 1.5 RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be an integer. Received 1.5
+timeout 2^32 RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 1 && <= 4294967295. Received 4294967296
+displayErrors TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type string ('yes')
+breakOnSigint TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type number (1)
+run options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')
+Script runInContext TypeError ERR_INVALID_ARG_TYPE The "contextifiedObject" argument must be an vm.Context. Received an instance of Object
+brand TypeError undefined Illegal invocation
+code TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type number (1)
+params TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received type string ('a')
+params[1] TypeError ERR_INVALID_ARG_TYPE The "params[1]" argument must be of type string. Received type number (1)
+cf options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')
+parsingContext TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received an instance of Object
+contextExtensions TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received an instance of Object
+contextExtensions[0] TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received type number (1)
+import Script TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (5)
+import null TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received null
+import fn ok 2
+import loader ok 3
+import createContext TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type string ('x')
+import createContext loader ok true
+import DONT_CONTEXTIFY TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (5)
+import compileFunction TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received an instance of Object
+import compileFunction fn ok function
+import runInThisContext TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (5)
+import runInContext TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (5)
+import runInNewContext TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (5)
+import after produceCachedData TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (1)
+import after microtaskMode TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 'x'
+import after contextExtensions TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received type number (1)
+import before parse TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (5)
+received fn TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received function named
+received str TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received an instance of Array
+received long TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type string ('abcdefghijklmnopqrstuvwxy...')
+received quote TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type string ("it's")
+received -0 TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (-0)
+received bigint TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type bigint (10n)
+received symbol TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type symbol (Symbol(q))
+received NaN RangeError ERR_OUT_OF_RANGE The value of "options.lineOffset" is out of range. It must be an integer. Received NaN
+received empty null proto TypeError ERR_INVALID_ARG_TYPE The "contextifiedObject" argument must be an vm.Context. Received [Object: null prototype] {}
+script ok ok 7,8
+cachedData given ok true
+createCachedData ok true
+Script.length ok 1
+proto keys ok constructor,runInThisContext,runInContext,runInNewContext
+exports ok Script,createContext,createScript,runInContext,runInNewContext,runInThisContext,isContext,compileFunction,constants

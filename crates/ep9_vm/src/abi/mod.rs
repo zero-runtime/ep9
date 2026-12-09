@@ -1791,6 +1791,13 @@ pub use self::typed::SharedBlockRef;
 pub use self::iter::ArrayIterKind;
 // OXC-PERF wave 2 STR-SEARCH-SIMD (H20 part 2): the string searches and the bulk unit copy on
 // the string payload.
-mod strings;
+pub(crate) mod strings;
 // OXC-PERF wave 3 W3-JSON-QUOTE (H20 part 2): the JSON.stringify text on the string payload.
 mod json;
+// ARRAY-DENSE-FAST (H20 part 2): the dense-Array fast paths of `shift`, `indexOf`,
+// `lastIndexOf` and `includes`.
+mod dense;
+pub use self::dense::{DenseFind, DenseShift};
+// JSON-PARSE-FAST (H20 part 2): the JSON.parse text, keys and strings on the string payload,
+// and the member add through the shape tree.
+mod json_parse;

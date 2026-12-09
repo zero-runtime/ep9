@@ -52,9 +52,9 @@
 # 57 jobs: lint 1, scope 1, build-test 4, feature-matrix 4, test262 4, atomgate 1, test262-gc 24,
 # fp-check 1, disasm 4, spikes 4, bench-run 4, miri 1, dep-guards 1, perf-ci-v0 1, sp-tsrs-win 1,
 # fuzz-smoke 1.
-# M6-P0 (plan v11 section 2.9) adds release-tests 4 and no-jit-units 1: 62 jobs.
-# M8-P0 (plan v13 section 3.2) adds bench-set 1 (its "off" leg on push and pull_request): 63 jobs.
-# M9-P1 (plan v14 4.1) adds exit-inputs 1 ("off" leg on push and PR): 64 jobs; M9-P2 builtins 4: 68.
+# M6-P0 (plan v11 section 2.9) adds release-tests 4 and no-jit-units 1: 62 jobs. M8-P0 (plan v13 section 3.2) adds bench-set 1
+# (its "off" leg on push and pull_request): 63 jobs. M9-P1 (plan v14 4.1) adds exit-inputs 1 ("off" leg on push and PR): 64 jobs;
+# M9-P2 builtins 4: 68; L5 rt 4: 72. RT-CI-LEGS (2026-12-08): rt 12 (4 targets x 3 legs: debug, jitless, release): 80.
 #
 # The dispatch input `only` (plan v10 rule 27, a CI probe of a merge head): windows-x64,linux-x64
 # keeps those two in every 4-target matrix (36 jobs); the one-runner jobs all run. Default `all`.
@@ -84,7 +84,7 @@
 # docs/measurements/ (code reads both); anything else fails closed to docs_only=false. A
 # docs-only change runs scope, lint, bench-set ("off") and exit-inputs ("off") only (lint stays: its adr-lint step, from M4-P3, must see
 # ADR commits). If scope fails, the other jobs still run (`!cancelled()`). GitHub counts a skipped job as green,
-# so on a code change CI is done only when every one of the 68 jobs ran and none is pending or
+# so on a code change CI is done only when every one of the 80 jobs ran and none is pending or
 # skipped. Timeouts follow the plan v10 section 9.2 budget table (rule 25: >= 1.5x the last
 # measured time).
 #
@@ -331,6 +331,13 @@ jobs:
       # they took 19.3 of the 80 min of windows-x64 (run 41350992446), after the debug tests.
       # There they run next to them, on the release cache of their target. The two steps above keep their names: m0-exit and m1-exit read them.
       - { name: regress unicode_escape_hex (utf16), if: "${{ !cancelled() }}", env: { CARGO_TARGET_DIR: "${{ runner.temp }}/regress" }, run: cargo test --manifest-path third_party/regress/Cargo.toml --features utf16 --test unicode_escape_hex } # regress fork patch 0008 (FUZZ-RX-M9P2, Codex r1): the vendored parser test with no Rx0 prepass; third_party/regress is its own workspace with its own target dir; no --locked: upstream regress git-ignores its Cargo.lock, so a fresh sync has none
+      # SIMD steps (SIMD-DISPATCH; ALLOC-SET design 5.3, 6.3, 6.4; they stay at the merge head): the unit tests of the SEARCH, JSON and SHA256 tables once per forced EP9_SIMD body of the runner's arch (all scalar, json=swar, each SIMD body). A body that the CPU lacks falls back to the best one, so each run prints the SIMD-REPORT line of the bodies that ran.
+      - name: SIMD tests (each body forced; debug)
+        if: ${{ !cancelled() && (matrix.name == 'linux-x64' || matrix.name == 'macos-arm64') }}
+        run: |
+          case "${{ matrix.name }}" in linux-x64) forces="search=sse2 search=avx2 json=sse2 json=avx2 sha256=sha-ni" ;; *) forces="search=neon json=neon sha256=armv8-sha2" ;; esac
+          for f in search=scalar,json=scalar,sha256=scalar json=swar $forces; do echo "::group::EP9_SIMD=$f"; export EP9_SIMD="$f"; cargo test --locked -p ep9_platform --test simd -- --exact simd_report --nocapture; cargo test --locked -p ep9_platform --test simd; cargo test --locked -p ep9_bytecode --lib sha256; cargo test --locked -p ep9_vm --features fastdiff-hits --lib -- json_quote string_search; echo "::endgroup::"; done
+      - { name: "SIMD dispatch file, wasm32 compile (simd128 off and on)", if: "${{ !cancelled() && matrix.name == 'linux-x64' }}", run: rustup target add wasm32-unknown-unknown && for tf in -simd128 +simd128; do rustc --edition 2024 --crate-type lib --target wasm32-unknown-unknown -C target-feature="$tf" -o "$RUNNER_TEMP/simd$tf.rlib" crates/ep9_platform/src/simd.rs; done } # design 6.3: the dispatch file uses only core and std, so it builds alone (ep9_platform does not build for wasm32)
       # 10-quality section 5: clippy -D warnings on all 4 targets (the lint job covers Linux x64).
       - if: ${{ matrix.name != 'linux-x64' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -1063,7 +1070,7 @@ jobs:
           echo "$DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
-      - run: cargo deny --locked check licenses bans
+      - run: cargo deny --locked check licenses bans && cargo deny --locked --manifest-path crates/ep9_rt/Cargo.toml check licenses bans
       # The CLDR side tables of ep9_intl (INTL-V2-D5; tools/cldr-tables/README.md): the pinned
       # CLDR JSON (a sparse fetch from github.com), then the generated crates/ep9_intl/src/cldr/gen
       # files against the generator (--check), then the tool tests (the tables against the ICU4X
@@ -1723,3 +1730,110 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: ep9_builtins tests (debug)
         run: cargo test -p ep9_builtins --features ep9_vm/jit --locked
+
+  # Lane L5 stage 1 (H40; RT-SKEL): crates/ep9_rt is its own workspace (the root Cargo.toml lists
+  # it in `exclude`, so build-test does not build it) with its own Cargo.lock. Its fmt, clippy
+  # (jit and jitless), rustdoc and tests (debug, release, jitless; the e2e programs against node
+  # and the ep9_cli e2e programs through ep9rt) on the 4 targets. On linux-x64 also rt-guards.mjs
+  # (the lock, profiles and patch table equal to the root ones; the H40 code rules) and gc-lint.
+  # RT-CI-LEGS (2026-12-08): 3 legs per target, one job each, so a target waits only for its
+  # slowest leg. The commands are those of the one job before; each runs in exactly one leg:
+  #   debug ..... fmt, clippy, rustdoc, cargo test; rt-guards.mjs and gc-lint (linux-x64 only);
+  #               the cold.mjs tests
+  #   jitless ... clippy and cargo test with --no-default-features
+  #   release ... cargo test --release; ep9_inspector (fmt, clippy, rustdoc, tests in debug and
+  #               release)
+  # Why: in run 47824949498 the debug e2e test programs_pass_under_gc_stress took 4175 s on
+  # windows-x64 (M), and the one job ran it twice (default features, then --no-default-features),
+  # so rt (windows-x64) hit its 150 min timeout. Every leg has all the set-up steps (node too: the
+  # e2e tests of all 3 legs and the ep9_inspector CDP test run it) and its own rust-cache entry
+  # (key: the leg; the default key has the job id and the OS, not the leg). A failed step stops the
+  # later steps of its own leg only; the `!cancelled()` steps still run, as before.
+  rt:
+    name: rt (${{ matrix.target.name }}, ${{ matrix.leg }})
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The 4 targets, or the 2 of the dispatch input `only` (header), times the 3 legs.
+        target: ${{ fromJSON(inputs.only == 'windows-x64,linux-x64'
+          && '[{"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"windows-x64","os":"windows-2025"}]'
+          || '[{"name":"macos-arm64","os":"macos-15"}, {"name":"linux-x64","os":"ubuntu-24.04"},
+               {"name":"linux-arm64","os":"ubuntu-24.04-arm"}, {"name":"windows-x64","os":"windows-2025"}]') }}
+        leg: [debug, jitless, release]
+        # The timeout of each leg. Rule 25 (2x): 2x the longest leg (D, 2026-12-08), from the step
+        # times of run 47824949498 (M; both logs say "No cache found", so these are cold times).
+        # windows-x64 (the longest): set-up 1.0, clippy 1.1 (cold), debug cargo test 72.8 (its
+        # build 1.7, the gc-stress e2e test 69.6), release cargo test 11.3, the jitless cargo test
+        # cut at 63.7 min. linux-arm64: debug 57.3, jitless 57.0, release 4.8 min. macos-arm64: job
+        # 122 min (O). linux-x64: no step times here (O: the job passed).
+        # - debug: about 75.5 min on windows-x64 (D: the steps above, the cache save), so 151.
+        # - jitless: about 75.5 (D: the same tests, and clippy and the debug build from a cold
+        #   leg cache), so 151.
+        # - release: 2x the longest release leg of the first full run, 47937919833 (M): macos-arm64
+        #   14.9 min (windows-x64 11.9), so 30 (29.8). Was 28 (from an estimate of 13 min, D).
+        # Was 150 for the one job (a first value). Read the 12 legs again on the first full run.
+        include:
+          - leg: debug
+            timeout: 151
+          - leg: jitless
+            timeout: 151
+          - leg: release
+            timeout: 30
+    runs-on: ${{ matrix.target.os }}
+    # The value of the leg (rule 25; the matrix above).
+    timeout-minutes: ${{ matrix.timeout }}
+    steps:
+      # Windows: keep LF in our files (the .out compare of the e2e tests), allow long paths.
+      - run: git config --global core.autocrlf false && git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      # One cache entry per leg (RT-CI-LEGS), so the 3 legs of one OS do not share one entry.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: ${{ matrix.leg }}
+      # The e2e test checks every expected output against node, the comparator of build-test.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.1'
+      # The debug leg.
+      - if: ${{ matrix.leg == 'debug' }}
+        run: cargo fmt --manifest-path crates/ep9_rt/Cargo.toml --check
+      - if: ${{ matrix.leg == 'debug' }}
+        run: cargo clippy --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --all-targets -- -D warnings
+      - if: ${{ matrix.leg == 'debug' }}
+        run: cargo rustdoc --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
+      - if: ${{ matrix.leg == 'debug' }}
+        run: cargo test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target
+      - name: rt-guards.mjs (self-test, then the checks)
+        if: ${{ !cancelled() && matrix.target.name == 'linux-x64' && matrix.leg == 'debug' }}
+        run: node .github/scripts/rt-guards.mjs --self-test && node .github/scripts/rt-guards.mjs
+      - name: gc-lint of crates/ep9_rt/src
+        if: ${{ !cancelled() && matrix.target.name == 'linux-x64' && matrix.leg == 'debug' }}
+        run: cargo xtask gc-lint crates/ep9_rt/src
+      # The cold-start report tool of lane L5 (design section 9) with fake engines; the real
+      # report (VC-RT-4) is a VM job.
+      - name: cold.mjs tests (fake engines)
+        if: ${{ !cancelled() && matrix.leg == 'debug' }}
+        run: node --test tools/bench/startup/cold.test.mjs
+      # The jitless leg.
+      - if: ${{ matrix.leg == 'jitless' }}
+        run: cargo clippy --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --all-targets --no-default-features -- -D warnings
+      - if: ${{ matrix.leg == 'jitless' }}
+        run: cargo test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --no-default-features
+      # The release leg.
+      - if: ${{ matrix.leg == 'release' }}
+        run: cargo test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --release
+      # crates/ep9_inspector (lane L4 item C2-a): its own workspace, as ep9_rt, so the root
+      # Cargo.lock does not change. The session model tests, and the self-test of the scripted
+      # CDP harness tools/cdp: it drives node 24.22.1 --inspect-brk (set up above) through the
+      # M4 exit 5 scripts and checks the goldens. Both test runs also run cdp.test.mjs.
+      - name: ep9_inspector (fmt, clippy, rustdoc, tests in debug and release)
+        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        run: |
+          cargo fmt --manifest-path crates/ep9_inspector/Cargo.toml --check
+          cargo clippy --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target --all-targets -- -D warnings
+          cargo rustdoc --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
+          cargo test --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target
+          cargo test --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target --release

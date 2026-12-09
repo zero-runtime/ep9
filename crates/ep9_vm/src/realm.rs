@@ -242,7 +242,7 @@ pub(crate) fn record_intrinsic(rt: &Runtime, id: IntrinsicId, v: u64) {
 }
 
 /// True for a REALM record.
-fn is_realm(v: u64) -> bool {
+pub(crate) fn is_realm(v: u64) -> bool {
     kinds::is_cell_bits(v) && kinds::cell_kind(v) == kinds::REALM.get()
 }
 

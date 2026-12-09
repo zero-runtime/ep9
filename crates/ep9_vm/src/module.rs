@@ -1820,7 +1820,7 @@ fn evaluate(cx: &mut Cx, module: u64, entry: bool) -> Res<u64> {
 /// queued for the caller's checkpoint), and a pending `p` gets the checkpoint's Error ("a
 /// microtask checkpoint needs an empty JS stack"). GC point (jobs run).
 fn settle_entry(cx: &mut Cx, m: u64, p: u64) -> Res<u64> {
-    let js_on_stack = !cx.rt().stack().fp().is_null();
+    let js_on_stack = crate::jobs::js_on_stack(cx.rt());
     let mut acx = abi::Cx::new(cx);
     let pl = Local::<JsObject>::from_bits(p);
     if !js_on_stack || acx.promise_state(pl)? == PromiseState::Pending {

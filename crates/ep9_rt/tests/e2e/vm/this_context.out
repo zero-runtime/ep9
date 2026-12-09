@@ -1,0 +1,11 @@
+2 undefined undefined
+3 false
+5 5 number
+6 7 undefined
+true undefined
+outer
+true x at b.js:2:9
+at c.js:11:7
+k 2 true function
+["number",20]
+3

@@ -1,0 +1,18 @@
+[package]
+name = "ep9_inspector"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "The ep9 inspector (plan 08 crate table): the debug-session model now (lane L4 item C2-a), the CDP server later (W9)"
+
+# Own workspace (the ep9_rt form, lane L5 design RT-D2): the root Cargo.toml lists
+# "crates/ep9_inspector" in `exclude`, so the root Cargo.lock and the ep9 graph do not change.
+# The root [workspace.package] and [workspace.lints] do not reach this workspace, so the package
+# keys above are written out and src/lib.rs sets the lints. No dependencies of any kind: the
+# session model is plain data with no engine hook (C2-a). CI: the steps at the end of the `rt`
+# job in .github/workflows/ci.yml (fmt, clippy, rustdoc, tests in debug and release).
+[workspace]
+
+[dependencies]

@@ -305,7 +305,7 @@ pub(crate) fn is_reg_exp<'s>(cx: &mut Cx<'s>, argument: Local<'s>) -> JsResult<b
         return Ok(false);
     };
     // 2. Let matcher be ? Get(argument, %Symbol.match%).
-    let sym = crate::string::well_known(cx, "match")?;
+    let sym = cx.well_known_symbol(WellKnownSymbol::MATCH);
     let matcher = cx.get(o, sym)?;
     // 3. If matcher is not undefined, return ToBoolean(matcher).
     if !matcher.is_undefined() {

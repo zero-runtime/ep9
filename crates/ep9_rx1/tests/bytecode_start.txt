@@ -1,0 +1,458 @@
+# The start-index fixture of the RX1 bytecode test (src/tests_bytecode.rs): node v26.14.0 (V8)
+# results of RegExp(pattern, flags + 'd') with lastIndex = start, then exec(subject).
+# Form: <flags or ->\t<pattern>\t<subject>\t<from_end or ->\t<start>=<result> ...
+# <from_end>: the AssembleOptions::position_from_end of the run (- for none); node decides it itself.
+# <result>: null, or the [start,end] of each group, - if unset. Escapes as in compiler_exec.txt.
+# Rows 1 to 68: by hand (start above 0 with ^, $, \b, \B, lookbehind, back references, the step
+# back to a lead surrogate with u or v and g or y, case folds; and the end-anchored start).
+# Then every row of compiler_exec.txt with g and with y at every start 0..=length.
+y	^a	ba	-	1=null
+gm	^a	b\u000aa	-	2=2,3
+gm	^a	b\u000aa	-	1=2,3
+g	\\bfoo	afoo foo	-	1=5,8
+y	\\Bo	foo	-	2=2,3
+y	\\bo	foo	-	2=null
+g	(?<=a)b	ab	-	1=1,2
+g	(?<!a)b	abb	-	1=2,3
+y	(?<=^)b	ab	-	1=null
+y	(?<=^|a)b	ab	-	1=1,2
+gu	.	\ud83d\ude00x	-	1=0,2
+yu	.	\ud83d\ude00x	-	1=0,2
+yu	x	\ud83d\ude00x	-	1=null
+gu	\\udc00	\ud800\udc00	-	1=null
+g	.	\ud83d\ude00x	-	1=1,2
+g	(a)\\1	aaa	-	1=1,3;1,2
+g	(?<=\\1(a))b	aab	-	2=2,3;1,2
+gm	$	a\u000ab	-	1=1,1
+y	a$	ba	-	1=1,2
+gu	\\b	a b	-	1=1,1
+g	x*	xxx	-	2=2,3
+g	(?:)	abc	-	3=3,3
+giu	[^a]	AaB	-	1=2,3
+gu	\\ud800	\ud800\ud800	-	1=1,2
+gu	(?<=\ud83d\ude00)x	\ud83d\ude00x	-	2=2,3
+gm	^	\u000d\u000ax	-	1=1,1
+y	a|ab	xab	-	1=1,2
+g	(?=a)	ba	-	1=1,1
+gu	\\B	\ud83d\ude00	-	1=0,0
+g	\\B	\ud83d\ude00	-	1=1,1
+g	(?<=\\b)a	ba a	-	1=3,4
+y	(?<!\\w)a	ba	-	1=null
+g	\\b\\w+	hello world	-	2=6,11
+gv	[\\s\\S]	\ud83d\ude00\ud83d\ude01	-	3=2,4
+gu	\\p{L}	1\ud801\udc00	-	2=1,3
+gu	(?<=.)\\p{L}	\ud801\udc00\ud801\udc00	-	3=2,4
+gi	(\\w)\\1	aAbB	-	1=2,4;2,3
+gi	(\\w)(?<=\\1\\1)	aAbB	-	1=1,2;1,2
+g	a{2,}?	baaa	-	1=1,3
+y	[a-z]{3}	1abc	-	1=1,4
+g	(?:ab)+	xababab	-	2=3,7
+g	ab|cd|ef	xxabcdef	-	3=4,6
+giu	k	\u212ax	-	0=0,1
+gi	s	\u017fs	-	0=1,2
+giu	\\w	\u017f	-	0=0,1
+giu	\\W	\u017f	-	0=null
+giu	[^\\W]	\u212a	-	0=0,1
+giu	\\b	\u017f	-	0=0,0
+giu	\u00df	\u1e9e	-	0=0,1
+gi	\u00e9	\u00c9	-	0=0,1
+gi	(\u00e9)\\1	\u00e9\u00c9	-	0=0,2;0,1
+giu	(\u00b5)\\1	\u00b5\u03bc	-	0=0,2;0,1
+gi	(\u00b5)\\1	\u00b5\u03bc	-	0=0,2;0,1
+gi	(\u00ff)\\1	\u00ff\u0178	-	0=0,2;0,1
+gi	\u00ff	\u0178	-	0=0,1
+gi	\u0178	\u00ff	-	0=0,1
+-	abc$	xxabcabc	3	0=5,8
+-	(?:ab|b)c$	xabc	3	0=1,4
+g	abc$	abcabc	3	1=3,6
+g	a$	aaa	1	0=2,3
+-	\\bab$	x ab	2	0=2,4
+-	(?<=x)ab$	xxab	2	0=2,4
+su	a.$	aa\ud83d\ude00	3	0=1,4
+gsu	a.$	aa\ud83d\ude00	3	0=1,4
+i	a\\b$	ba	1	0=1,2
+u	..$	a\ud83d\ude00\ud83d\ude00	4	0=1,5
+u	.$	\ud83d\ude00\ud83d\ude00	2	0=2,4
+u	\\udc00$	\ud800\udc00	1	0=null
+g	abc	xabcx	-	0=1,4 1=1,4 2=null 3=null 4=null 5=null
+y	abc	xabcx	-	0=null 1=1,4 2=null 3=null 4=null 5=null
+g	abc	ab	-	0=null 1=null 2=null
+y	abc	ab	-	0=null 1=null 2=null
+g	abc	abcabc	-	0=0,3 1=3,6 2=3,6 3=3,6 4=null 5=null 6=null
+y	abc	abcabc	-	0=0,3 1=null 2=null 3=3,6 4=null 5=null 6=null
+g	a|ab|abc	abc	-	0=0,1 1=null 2=null 3=null
+y	a|ab|abc	abc	-	0=0,1 1=null 2=null 3=null
+g	a|ab|abc	xab	-	0=1,2 1=1,2 2=null 3=null
+y	a|ab|abc	xab	-	0=null 1=1,2 2=null 3=null
+g	foo|bar	xbarfoo	-	0=1,4 1=1,4 2=4,7 3=4,7 4=4,7 5=null 6=null 7=null
+y	foo|bar	xbarfoo	-	0=null 1=1,4 2=null 3=null 4=4,7 5=null 6=null 7=null
+g	foo|bar	fo	-	0=null 1=null 2=null
+y	foo|bar	fo	-	0=null 1=null 2=null
+g	a*		-	0=0,0
+y	a*		-	0=0,0
+g	a*	aaa	-	0=0,3 1=1,3 2=2,3 3=3,3
+y	a*	aaa	-	0=0,3 1=1,3 2=2,3 3=3,3
+g	a*	baa	-	0=0,0 1=1,3 2=2,3 3=3,3
+y	a*	baa	-	0=0,0 1=1,3 2=2,3 3=3,3
+g	a+?b	aaab	-	0=0,4 1=1,4 2=2,4 3=null 4=null
+y	a+?b	aaab	-	0=0,4 1=1,4 2=2,4 3=null 4=null
+g	a+?b	b	-	0=null 1=null
+y	a+?b	b	-	0=null 1=null
+g	a{2,3}	a	-	0=null 1=null
+y	a{2,3}	a	-	0=null 1=null
+g	a{2,3}	aaaa	-	0=0,3 1=1,4 2=2,4 3=null 4=null
+y	a{2,3}	aaaa	-	0=0,3 1=1,4 2=2,4 3=null 4=null
+g	a{2,3}	xaax	-	0=1,3 1=1,3 2=null 3=null 4=null
+y	a{2,3}	xaax	-	0=null 1=1,3 2=null 3=null 4=null
+g	a{2,}?	aaaa	-	0=0,2 1=1,3 2=2,4 3=null 4=null
+y	a{2,}?	aaaa	-	0=0,2 1=1,3 2=2,4 3=null 4=null
+g	a{3,6}b	aab	-	0=null 1=null 2=null 3=null
+y	a{3,6}b	aab	-	0=null 1=null 2=null 3=null
+g	a{3,6}b	aaaaaaab	-	0=1,8 1=1,8 2=2,8 3=3,8 4=4,8 5=null 6=null 7=null 8=null
+y	a{3,6}b	aaaaaaab	-	0=null 1=1,8 2=2,8 3=3,8 4=4,8 5=null 6=null 7=null 8=null
+g	a{3,6}b	aaab	-	0=0,4 1=null 2=null 3=null 4=null
+y	a{3,6}b	aaab	-	0=0,4 1=null 2=null 3=null 4=null
+g	(?:ab){2}	abab	-	0=0,4 1=null 2=null 3=null 4=null
+y	(?:ab){2}	abab	-	0=0,4 1=null 2=null 3=null 4=null
+g	(?:ab){2}	ababab	-	0=0,4 1=2,6 2=2,6 3=null 4=null 5=null 6=null
+y	(?:ab){2}	ababab	-	0=0,4 1=null 2=2,6 3=null 4=null 5=null 6=null
+g	(?:ab){2}	aba	-	0=null 1=null 2=null 3=null
+y	(?:ab){2}	aba	-	0=null 1=null 2=null 3=null
+g	(a|b)*c	ababc	-	0=0,5;3,4 1=1,5;3,4 2=2,5;3,4 3=3,5;3,4 4=4,5;- 5=null
+y	(a|b)*c	ababc	-	0=0,5;3,4 1=1,5;3,4 2=2,5;3,4 3=3,5;3,4 4=4,5;- 5=null
+g	(a|b)*c	c	-	0=0,1;- 1=null
+y	(a|b)*c	c	-	0=0,1;- 1=null
+g	(a|b)*c	abx	-	0=null 1=null 2=null 3=null
+y	(a|b)*c	abx	-	0=null 1=null 2=null 3=null
+g	(a*)*b	aaab	-	0=0,4;0,3 1=1,4;1,3 2=2,4;2,3 3=3,4;- 4=null
+y	(a*)*b	aaab	-	0=0,4;0,3 1=1,4;1,3 2=2,4;2,3 3=3,4;- 4=null
+g	(a*)*b	b	-	0=0,1;- 1=null
+y	(a*)*b	b	-	0=0,1;- 1=null
+g	(a?)*?b	aab	-	0=0,3;1,2 1=1,3;1,2 2=2,3;- 3=null
+y	(a?)*?b	aab	-	0=0,3;1,2 1=1,3;1,2 2=2,3;- 3=null
+g	(?:a|())*	aa	-	0=0,2;- 1=1,2;- 2=2,2;-
+y	(?:a|())*	aa	-	0=0,2;- 1=1,2;- 2=2,2;-
+g	(?:a|())*		-	0=0,0;-
+y	(?:a|())*		-	0=0,0;-
+g	(a){0}b	ab	-	0=1,2;- 1=1,2;- 2=null
+y	(a){0}b	ab	-	0=null 1=1,2;- 2=null
+g	(a)|b	b	-	0=0,1;- 1=null
+y	(a)|b	b	-	0=0,1;- 1=null
+g	(a)|b	a	-	0=0,1;0,1 1=null
+y	(a)|b	a	-	0=0,1;0,1 1=null
+g	(?:)*	x	-	0=0,0 1=1,1
+y	(?:)*	x	-	0=0,0 1=1,1
+g	(?:a*)*	aa	-	0=0,2 1=1,2 2=2,2
+y	(?:a*)*	aa	-	0=0,2 1=1,2 2=2,2
+g	(?:a?){2,5}b	ab	-	0=0,2 1=1,2 2=null
+y	(?:a?){2,5}b	ab	-	0=0,2 1=1,2 2=null
+g	(?:a?){2,5}b	b	-	0=0,1 1=null
+y	(?:a?){2,5}b	b	-	0=0,1 1=null
+g	(?:a?){2,5}b	aaaaab	-	0=0,6 1=1,6 2=2,6 3=3,6 4=4,6 5=5,6 6=null
+y	(?:a?){2,5}b	aaaaab	-	0=0,6 1=1,6 2=2,6 3=3,6 4=4,6 5=5,6 6=null
+g	(a|)+b	aab	-	0=0,3;1,2 1=1,3;1,2 2=2,3;2,2 3=null
+y	(a|)+b	aab	-	0=0,3;1,2 1=1,3;1,2 2=2,3;2,2 3=null
+g	(a|)+b	b	-	0=0,1;0,0 1=null
+y	(a|)+b	b	-	0=0,1;0,0 1=null
+g	(?:(a)|b)+	ab	-	0=0,2;- 1=1,2;- 2=null
+y	(?:(a)|b)+	ab	-	0=0,2;- 1=1,2;- 2=null
+g	(?:(a)|b)+	ba	-	0=0,2;1,2 1=1,2;1,2 2=null
+y	(?:(a)|b)+	ba	-	0=0,2;1,2 1=1,2;1,2 2=null
+g	(z)((a+)?(b+)?(c))*	zaacbbbcac	-	0=0,10;0,1;8,10;8,9;-;9,10 1=null 2=null 3=null 4=null 5=null 6=null 7=null 8=null 9=null 10=null
+y	(z)((a+)?(b+)?(c))*	zaacbbbcac	-	0=0,10;0,1;8,10;8,9;-;9,10 1=null 2=null 3=null 4=null 5=null 6=null 7=null 8=null 9=null 10=null
+g	(a)\\1	aa	-	0=0,2;0,1 1=null 2=null
+y	(a)\\1	aa	-	0=0,2;0,1 1=null 2=null
+g	(a)\\1	aA	-	0=null 1=null 2=null
+y	(a)\\1	aA	-	0=null 1=null 2=null
+ig	(a)\\1	aA	-	0=0,2;0,1 1=null 2=null
+iy	(a)\\1	aA	-	0=0,2;0,1 1=null 2=null
+g	(a+)b\\1	aabaa	-	0=0,5;0,2 1=1,4;1,2 2=null 3=null 4=null 5=null
+y	(a+)b\\1	aabaa	-	0=0,5;0,2 1=1,4;1,2 2=null 3=null 4=null 5=null
+g	(a+)b\\1	aaba	-	0=1,4;1,2 1=1,4;1,2 2=null 3=null 4=null
+y	(a+)b\\1	aaba	-	0=null 1=1,4;1,2 2=null 3=null 4=null
+g	\\1(a)	a	-	0=0,1;0,1 1=null
+y	\\1(a)	a	-	0=0,1;0,1 1=null
+g	(?<n>x)\\k<n>	xx	-	0=0,2;0,1 1=null 2=null
+y	(?<n>x)\\k<n>	xx	-	0=0,2;0,1 1=null 2=null
+g	(?<n>x)\\k<n>	x	-	0=null 1=null
+y	(?<n>x)\\k<n>	x	-	0=null 1=null
+g	(a)|\\1b	b	-	0=0,1;- 1=null
+y	(a)|\\1b	b	-	0=0,1;- 1=null
+ig	(\\u017f)\\1	\u017Fs	-	0=null 1=null 2=null
+iy	(\\u017f)\\1	\u017Fs	-	0=null 1=null 2=null
+ig	(\\u017f)\\1	\u017F\u017F	-	0=0,2;0,1 1=null 2=null
+iy	(\\u017f)\\1	\u017F\u017F	-	0=0,2;0,1 1=null 2=null
+iug	(\\u017f)\\1	\u017Fs	-	0=0,2;0,1 1=null 2=null
+iuy	(\\u017f)\\1	\u017Fs	-	0=0,2;0,1 1=null 2=null
+iug	(\\u017f)\\1	\u017FS	-	0=0,2;0,1 1=null 2=null
+iuy	(\\u017f)\\1	\u017FS	-	0=0,2;0,1 1=null 2=null
+iug	(.)\\1	\uD83D\uDE00\uD83D\uDE00	-	0=0,4;0,2 1=0,4;0,2 2=null 3=null 4=null
+iuy	(.)\\1	\uD83D\uDE00\uD83D\uDE00	-	0=0,4;0,2 1=0,4;0,2 2=null 3=null 4=null
+iug	(.)\\1	xX	-	0=0,2;0,1 1=null 2=null
+iuy	(.)\\1	xX	-	0=0,2;0,1 1=null 2=null
+ig	(\\xe9)\\1	\u00E9\u00C9	-	0=0,2;0,1 1=null 2=null
+iy	(\\xe9)\\1	\u00E9\u00C9	-	0=0,2;0,1 1=null 2=null
+ig	(\\xe9)\\1	\u00F7\u00D7	-	0=null 1=null 2=null
+iy	(\\xe9)\\1	\u00F7\u00D7	-	0=null 1=null 2=null
+g	(?=(a+))a*b\\1	baaabac	-	0=3,6;3,4 1=3,6;3,4 2=3,6;3,4 3=3,6;3,4 4=null 5=null 6=null 7=null
+y	(?=(a+))a*b\\1	baaabac	-	0=null 1=null 2=null 3=3,6;3,4 4=null 5=null 6=null 7=null
+g	(?!a)\\w	ab	-	0=1,2 1=1,2 2=null
+y	(?!a)\\w	ab	-	0=null 1=1,2 2=null
+g	a(?=b)	ac ab	-	0=3,4 1=3,4 2=3,4 3=3,4 4=null 5=null
+y	a(?=b)	ac ab	-	0=null 1=null 2=null 3=3,4 4=null 5=null
+g	(?=(a))?a	a	-	0=0,1;- 1=null
+y	(?=(a))?a	a	-	0=0,1;- 1=null
+g	(?<=\\$)\\d+	$42	-	0=1,3 1=1,3 2=null 3=null
+y	(?<=\\$)\\d+	$42	-	0=null 1=1,3 2=null 3=null
+g	(?<=\\$)\\d+	42	-	0=null 1=null 2=null
+y	(?<=\\$)\\d+	42	-	0=null 1=null 2=null
+g	(?<!a)b	ab cb	-	0=4,5 1=4,5 2=4,5 3=4,5 4=4,5 5=null
+y	(?<!a)b	ab cb	-	0=null 1=null 2=null 3=null 4=4,5 5=null
+g	(?<=(\\d+)(\\d+))$	1053	-	0=4,4;0,1;1,4 1=4,4;0,1;1,4 2=4,4;0,1;1,4 3=4,4;0,1;1,4 4=4,4;0,1;1,4
+y	(?<=(\\d+)(\\d+))$	1053	-	0=null 1=null 2=null 3=null 4=4,4;0,1;1,4
+g	(?<=\\1(a))b	aab	-	0=2,3;1,2 1=2,3;1,2 2=2,3;1,2 3=null
+y	(?<=\\1(a))b	aab	-	0=null 1=null 2=2,3;1,2 3=null
+g	(?<=\\1(a))b	ab	-	0=null 1=null 2=null
+y	(?<=\\1(a))b	ab	-	0=null 1=null 2=null
+g	(?<=a+)b	aaab	-	0=3,4 1=3,4 2=3,4 3=3,4 4=null
+y	(?<=a+)b	aaab	-	0=null 1=null 2=null 3=3,4 4=null
+g	(?<=a+)b	b	-	0=null 1=null
+y	(?<=a+)b	b	-	0=null 1=null
+g	(?<=^a*)b	aab	-	0=2,3 1=2,3 2=2,3 3=null
+y	(?<=^a*)b	aab	-	0=null 1=null 2=2,3 3=null
+g	(?<=^a*)b	cab	-	0=null 1=null 2=null 3=null
+y	(?<=^a*)b	cab	-	0=null 1=null 2=null 3=null
+g	(?<=(?<!b)a)c	bac	-	0=null 1=null 2=null 3=null
+y	(?<=(?<!b)a)c	bac	-	0=null 1=null 2=null 3=null
+g	(?<=(?<!b)a)c	aac	-	0=2,3 1=2,3 2=2,3 3=null
+y	(?<=(?<!b)a)c	aac	-	0=null 1=null 2=2,3 3=null
+g	^abc$	abc	-	0=0,3 1=null 2=null 3=null
+y	^abc$	abc	-	0=0,3 1=null 2=null 3=null
+g	^abc$	abcd	-	0=null 1=null 2=null 3=null 4=null
+y	^abc$	abcd	-	0=null 1=null 2=null 3=null 4=null
+mg	abc$	abc\u000Adef	-	0=0,3 1=null 2=null 3=null 4=null 5=null 6=null 7=null
+my	abc$	abc\u000Adef	-	0=0,3 1=null 2=null 3=null 4=null 5=null 6=null 7=null
+mg	abc$	abcd	-	0=null 1=null 2=null 3=null 4=null
+my	abc$	abcd	-	0=null 1=null 2=null 3=null 4=null
+mg	^def	abc\u000Adef	-	0=4,7 1=4,7 2=4,7 3=4,7 4=4,7 5=null 6=null 7=null
+my	^def	abc\u000Adef	-	0=null 1=null 2=null 3=null 4=4,7 5=null 6=null 7=null
+mg	^def	abc\u000D\u000Adef	-	0=5,8 1=5,8 2=5,8 3=5,8 4=5,8 5=5,8 6=null 7=null 8=null
+my	^def	abc\u000D\u000Adef	-	0=null 1=null 2=null 3=null 4=null 5=5,8 6=null 7=null 8=null
+mg	^def	a\u2028def	-	0=2,5 1=2,5 2=2,5 3=null 4=null 5=null
+my	^def	a\u2028def	-	0=null 1=null 2=2,5 3=null 4=null 5=null
+g	\\bfoo\\b	a foo b	-	0=2,5 1=2,5 2=2,5 3=null 4=null 5=null 6=null 7=null
+y	\\bfoo\\b	a foo b	-	0=null 1=null 2=2,5 3=null 4=null 5=null 6=null 7=null
+g	\\bfoo\\b	afoo	-	0=null 1=null 2=null 3=null 4=null
+y	\\bfoo\\b	afoo	-	0=null 1=null 2=null 3=null 4=null
+g	\\Bo	foo	-	0=1,2 1=1,2 2=2,3 3=null
+y	\\Bo	foo	-	0=null 1=1,2 2=2,3 3=null
+g	\\Bo	o	-	0=null 1=null
+y	\\Bo	o	-	0=null 1=null
+g	x^|y	xy	-	0=1,2 1=1,2 2=null
+y	x^|y	xy	-	0=null 1=1,2 2=null
+g	$	abc	-	0=3,3 1=3,3 2=3,3 3=3,3
+y	$	abc	-	0=null 1=null 2=null 3=3,3
+g	[a-z]+	12abc3	-	0=2,5 1=2,5 2=2,5 3=3,5 4=4,5 5=null 6=null
+y	[a-z]+	12abc3	-	0=null 1=null 2=2,5 3=3,5 4=4,5 5=null 6=null
+g	[^a-z]+	ab12c	-	0=2,4 1=2,4 2=2,4 3=3,4 4=null 5=null
+y	[^a-z]+	ab12c	-	0=null 1=null 2=2,4 3=3,4 4=null 5=null
+g	\\d\\s\\w	x1 _	-	0=1,4 1=1,4 2=null 3=null 4=null
+y	\\d\\s\\w	x1 _	-	0=null 1=1,4 2=null 3=null 4=null
+g	\\d\\s\\w	1\u0009a	-	0=0,3 1=null 2=null 3=null
+y	\\d\\s\\w	1\u0009a	-	0=0,3 1=null 2=null 3=null
+g	.	\u000A\u000D.	-	0=2,3 1=2,3 2=2,3 3=null
+y	.	\u000A\u000D.	-	0=null 1=null 2=2,3 3=null
+g	.	\u2028a	-	0=1,2 1=1,2 2=null
+y	.	\u2028a	-	0=null 1=1,2 2=null
+sg	.	\u000A	-	0=0,1 1=null
+sy	.	\u000A	-	0=0,1 1=null
+g	[\\s\\S]+	a\u000Ab	-	0=0,3 1=1,3 2=2,3 3=null
+y	[\\s\\S]+	a\u000Ab	-	0=0,3 1=1,3 2=2,3 3=null
+g	\\W	ab-	-	0=2,3 1=2,3 2=2,3 3=null
+y	\\W	ab-	-	0=null 1=null 2=2,3 3=null
+g	[^]	\u000A	-	0=0,1 1=null
+y	[^]	\u000A	-	0=0,1 1=null
+ig	ABC	xabc	-	0=1,4 1=1,4 2=null 3=null 4=null
+iy	ABC	xabc	-	0=null 1=1,4 2=null 3=null 4=null
+ig	ABC	AbC	-	0=0,3 1=null 2=null 3=null
+iy	ABC	AbC	-	0=0,3 1=null 2=null 3=null
+ig	[a-z]+	12ABc	-	0=2,5 1=2,5 2=2,5 3=3,5 4=4,5 5=null
+iy	[a-z]+	12ABc	-	0=null 1=null 2=2,5 3=3,5 4=4,5 5=null
+ig	\\u212a	k	-	0=null 1=null
+iy	\\u212a	k	-	0=null 1=null
+ig	\\u212a	K	-	0=null 1=null
+iy	\\u212a	K	-	0=null 1=null
+ig	\\u212a	\u212A	-	0=0,1 1=null
+iy	\\u212a	\u212A	-	0=0,1 1=null
+iug	\\u212a	k	-	0=0,1 1=null
+iuy	\\u212a	k	-	0=0,1 1=null
+iug	\\u212a	K	-	0=0,1 1=null
+iuy	\\u212a	K	-	0=0,1 1=null
+ig	\\u017f	s	-	0=null 1=null
+iy	\\u017f	s	-	0=null 1=null
+ig	\\u017f	S	-	0=null 1=null
+iy	\\u017f	S	-	0=null 1=null
+iug	\\u017f	s	-	0=0,1 1=null
+iuy	\\u017f	s	-	0=0,1 1=null
+iug	\\u017f	S	-	0=0,1 1=null
+iuy	\\u017f	S	-	0=0,1 1=null
+iug	[^k]	k\u212A	-	0=null 1=null 2=null
+iuy	[^k]	k\u212A	-	0=null 1=null 2=null
+iug	[^k]	Kx	-	0=1,2 1=1,2 2=null
+iuy	[^k]	Kx	-	0=null 1=1,2 2=null
+iug	\\w	\u017F	-	0=0,1 1=null
+iuy	\\w	\u017F	-	0=0,1 1=null
+iug	\\w	\u212A	-	0=0,1 1=null
+iuy	\\w	\u212A	-	0=0,1 1=null
+iug	\\W	\u017F	-	0=null 1=null
+iuy	\\W	\u017F	-	0=null 1=null
+iug	\\W	\u212A.	-	0=1,2 1=1,2 2=null
+iuy	\\W	\u212A.	-	0=null 1=1,2 2=null
+iug	\\b	\u017F	-	0=0,0 1=1,1
+iuy	\\b	\u017F	-	0=0,0 1=1,1
+iug	\\b	 \u212A	-	0=1,1 1=1,1 2=2,2
+iuy	\\b	 \u212A	-	0=null 1=1,1 2=2,2
+ug	.	\uD83D\uDE00	-	0=0,2 1=0,2 2=null
+uy	.	\uD83D\uDE00	-	0=0,2 1=0,2 2=null
+ug	.	\uDC00	-	0=0,1 1=null
+uy	.	\uDC00	-	0=0,1 1=null
+ug	^.$	\uD83D\uDE00	-	0=0,2 1=0,2 2=null
+uy	^.$	\uD83D\uDE00	-	0=0,2 1=0,2 2=null
+ug	^.$	\uD83D\uDE00x	-	0=null 1=null 2=null 3=null
+uy	^.$	\uD83D\uDE00x	-	0=null 1=null 2=null 3=null
+g	^.$	\uD83D\uDE00	-	0=null 1=null 2=null
+y	^.$	\uD83D\uDE00	-	0=null 1=null 2=null
+ug	\\ud83d	\uD83D\uDE00	-	0=null 1=null 2=null
+uy	\\ud83d	\uD83D\uDE00	-	0=null 1=null 2=null
+ug	\\ud83d	\uD83D	-	0=0,1 1=null
+uy	\\ud83d	\uD83D	-	0=0,1 1=null
+ug	\\udc00	\uD800\uDC00	-	0=null 1=null 2=null
+uy	\\udc00	\uD800\uDC00	-	0=null 1=null 2=null
+ug	\\udc00	\uDC00	-	0=0,1 1=null
+uy	\\udc00	\uDC00	-	0=0,1 1=null
+g	\\ud83d	\uD83D\uDE00	-	0=0,1 1=null 2=null
+y	\\ud83d	\uD83D\uDE00	-	0=0,1 1=null 2=null
+ug	[\\ud83d\\ude00-\\ud83d\\ude4f]	a\uD83D\uDE03	-	0=1,3 1=1,3 2=1,3 3=null
+uy	[\\ud83d\\ude00-\\ud83d\\ude4f]	a\uD83D\uDE03	-	0=null 1=1,3 2=1,3 3=null
+ug	[\\ud83d\\ude00-\\ud83d\\ude4f]	\uD83D	-	0=null 1=null
+uy	[\\ud83d\\ude00-\\ud83d\\ude4f]	\uD83D	-	0=null 1=null
+ug	\\p{L}+	12\u00E9t\u00E9\u4E2D	-	0=2,6 1=2,6 2=2,6 3=3,6 4=4,6 5=5,6 6=null
+uy	\\p{L}+	12\u00E9t\u00E9\u4E2D	-	0=null 1=null 2=2,6 3=3,6 4=4,6 5=5,6 6=null
+ug	\\p{L}+	\uD835\uDC00	-	0=0,2 1=0,2 2=null
+uy	\\p{L}+	\uD835\uDC00	-	0=0,2 1=0,2 2=null
+ug	\\P{L}	ab\uD83D\uDE00	-	0=2,4 1=2,4 2=2,4 3=2,4 4=null
+uy	\\P{L}	ab\uD83D\uDE00	-	0=null 1=null 2=2,4 3=2,4 4=null
+ug	[^a]	a\uD83D\uDE00	-	0=1,3 1=1,3 2=1,3 3=null
+uy	[^a]	a\uD83D\uDE00	-	0=null 1=1,3 2=1,3 3=null
+ug	\\u{1F600}	x\uD83D\uDE00	-	0=1,3 1=1,3 2=1,3 3=null
+uy	\\u{1F600}	x\uD83D\uDE00	-	0=null 1=1,3 2=1,3 3=null
+ug	a.c	a\uD800c	-	0=0,3 1=null 2=null 3=null
+uy	a.c	a\uD800c	-	0=0,3 1=null 2=null 3=null
+ug	a.c	a\uDC00\uD800c	-	0=null 1=null 2=null 3=null 4=null
+uy	a.c	a\uDC00\uD800c	-	0=null 1=null 2=null 3=null 4=null
+vg	[\\p{L}--[a-z]]+	abcD\u00E9f	-	0=3,5 1=3,5 2=3,5 3=3,5 4=4,5 5=null 6=null
+vy	[\\p{L}--[a-z]]+	abcD\u00E9f	-	0=null 1=null 2=null 3=3,5 4=4,5 5=null 6=null
+vg	[[a-z]&&[aeiou]]+	xyzaeb	-	0=3,5 1=3,5 2=3,5 3=3,5 4=4,5 5=null 6=null
+vy	[[a-z]&&[aeiou]]+	xyzaeb	-	0=null 1=null 2=null 3=3,5 4=4,5 5=null 6=null
+vg	[\\q{abc|d}]	xxabc	-	0=2,5 1=2,5 2=2,5 3=null 4=null 5=null
+vy	[\\q{abc|d}]	xxabc	-	0=null 1=null 2=2,5 3=null 4=null 5=null
+vg	[\\q{abc|d}]	d	-	0=0,1 1=null
+vy	[\\q{abc|d}]	d	-	0=0,1 1=null
+vg	[\\q{abc|ab|a}]x	abx	-	0=0,3 1=null 2=null 3=null
+vy	[\\q{abc|ab|a}]x	abx	-	0=0,3 1=null 2=null 3=null
+vg	[\\q{abc|ab|a}]x	abcx	-	0=0,4 1=null 2=null 3=null 4=null
+vy	[\\q{abc|ab|a}]x	abcx	-	0=0,4 1=null 2=null 3=null 4=null
+vg	\\p{RGI_Emoji}	a\uD83D\uDC4D\uD83C\uDFFD	-	0=1,5 1=1,5 2=1,5 3=3,5 4=3,5 5=null
+vy	\\p{RGI_Emoji}	a\uD83D\uDC4D\uD83C\uDFFD	-	0=null 1=1,5 2=1,5 3=3,5 4=3,5 5=null
+yg	b	ab	-	0=null 1=1,2 2=null
+y	b	ab	-	0=null 1=1,2 2=null
+yg	a	ab	-	0=0,1 1=null 2=null
+y	a	ab	-	0=0,1 1=null 2=null
+g	(?i:a)b	Ab	-	0=0,2 1=null 2=null
+y	(?i:a)b	Ab	-	0=0,2 1=null 2=null
+g	(?i:a)b	AB	-	0=null 1=null 2=null
+y	(?i:a)b	AB	-	0=null 1=null 2=null
+ig	a(?-i:b)	AB	-	0=null 1=null 2=null
+iy	a(?-i:b)	AB	-	0=null 1=null 2=null
+ig	a(?-i:b)	Ab	-	0=0,2 1=null 2=null
+iy	a(?-i:b)	Ab	-	0=0,2 1=null 2=null
+ig	\\xe9	\u00C9	-	0=0,1 1=null
+iy	\\xe9	\u00C9	-	0=0,1 1=null
+ig	\\xff	\u0178	-	0=0,1 1=null
+iy	\\xff	\u0178	-	0=0,1 1=null
+ig	\\xff	\u00FF	-	0=0,1 1=null
+iy	\\xff	\u00FF	-	0=0,1 1=null
+ig	\\xb5	\u039C	-	0=0,1 1=null
+iy	\\xb5	\u039C	-	0=0,1 1=null
+ig	\\xb5	\u03BC	-	0=0,1 1=null
+iy	\\xb5	\u03BC	-	0=0,1 1=null
+ig	\\xb5	\u00B5	-	0=0,1 1=null
+iy	\\xb5	\u00B5	-	0=0,1 1=null
+g	\\u0100	\u00FF	-	0=null 1=null
+y	\\u0100	\u00FF	-	0=null 1=null
+g	\\u0100	\u0100	-	0=0,1 1=null
+y	\\u0100	\u0100	-	0=0,1 1=null
+g	x*y+$	xxyy	-	0=0,4 1=1,4 2=2,4 3=3,4 4=null
+y	x*y+$	xxyy	-	0=0,4 1=1,4 2=2,4 3=3,4 4=null
+g	x*y+$	xy x	-	0=null 1=null 2=null 3=null 4=null
+y	x*y+$	xy x	-	0=null 1=null 2=null 3=null 4=null
+mg	$	a\u000D\u000Ab	-	0=1,1 1=1,1 2=2,2 3=4,4 4=4,4
+my	$	a\u000D\u000Ab	-	0=null 1=1,1 2=2,2 3=null 4=4,4
+mg	a$|b	a\u2028	-	0=0,1 1=null 2=null
+my	a$|b	a\u2028	-	0=0,1 1=null 2=null
+mg	a$|b	a\u2029	-	0=0,1 1=null 2=null
+my	a$|b	a\u2029	-	0=0,1 1=null 2=null
+g	(?:a|b)+?c|.	abc	-	0=0,3 1=1,3 2=2,3 3=null
+y	(?:a|b)+?c|.	abc	-	0=0,3 1=1,3 2=2,3 3=null
+g	(?:a|b)+?c|.	z	-	0=0,1 1=null
+y	(?:a|b)+?c|.	z	-	0=0,1 1=null
+g	(\\d{3})-(\\d{4})	call 555-1234 now	-	0=5,13;5,8;9,13 1=5,13;5,8;9,13 2=5,13;5,8;9,13 3=5,13;5,8;9,13 4=5,13;5,8;9,13 5=5,13;5,8;9,13 6=null 7=null 8=null 9=null 10=null 11=null 12=null 13=null 14=null 15=null 16=null 17=null
+y	(\\d{3})-(\\d{4})	call 555-1234 now	-	0=null 1=null 2=null 3=null 4=null 5=5,13;5,8;9,13 6=null 7=null 8=null 9=null 10=null 11=null 12=null 13=null 14=null 15=null 16=null 17=null
+g	((a)|(b))+	ab	-	0=0,2;1,2;-;1,2 1=1,2;1,2;-;1,2 2=null
+y	((a)|(b))+	ab	-	0=0,2;1,2;-;1,2 1=1,2;1,2;-;1,2 2=null
+g	((a)|(b))+	ba	-	0=0,2;1,2;1,2;- 1=1,2;1,2;1,2;- 2=null
+y	((a)|(b))+	ba	-	0=0,2;1,2;1,2;- 1=1,2;1,2;1,2;- 2=null
+g	(a)?(?:b\\1)?	b	-	0=0,1;- 1=1,1;-
+y	(a)?(?:b\\1)?	b	-	0=0,1;- 1=1,1;-
+g	(a)?(?:b\\1)?	ab	-	0=0,1;0,1 1=1,2;- 2=2,2;-
+y	(a)?(?:b\\1)?	ab	-	0=0,1;0,1 1=1,2;- 2=2,2;-
+g	(?!(a))\\1b	b	-	0=0,1;- 1=null
+y	(?!(a))\\1b	b	-	0=0,1;- 1=null
+g	(?=a){2}a	a	-	0=0,1 1=null
+y	(?=a){2}a	a	-	0=0,1 1=null
+g	(?:(?=a))*a	a	-	0=0,1 1=null
+y	(?:(?=a))*a	a	-	0=0,1 1=null
+g	(?:x|y|z|a|b|c|d|e|f|g)+	__dex	-	0=2,5 1=2,5 2=2,5 3=3,5 4=4,5 5=null
+y	(?:x|y|z|a|b|c|d|e|f|g)+	__dex	-	0=null 1=null 2=2,5 3=3,5 4=4,5 5=null
+g	[xyz]{2}|ab|abc	abc	-	0=0,2 1=null 2=null 3=null
+y	[xyz]{2}|ab|abc	abc	-	0=0,2 1=null 2=null 3=null
+g	[xyz]{2}|ab|abc	zy	-	0=0,2 1=null 2=null
+y	[xyz]{2}|ab|abc	zy	-	0=0,2 1=null 2=null
+g	\\0	\u0000	-	0=0,1 1=null
+y	\\0	\u0000	-	0=0,1 1=null
+g	\\cJ	\u000A	-	0=0,1 1=null
+y	\\cJ	\u000A	-	0=0,1 1=null
+g	[\\b]	\u0008	-	0=0,1 1=null
+y	[\\b]	\u0008	-	0=0,1 1=null
+g	[a-c\\d]+	--1a2c3	-	0=2,7 1=2,7 2=2,7 3=3,7 4=4,7 5=5,7 6=6,7 7=null
+y	[a-c\\d]+	--1a2c3	-	0=null 1=null 2=2,7 3=3,7 4=4,7 5=5,7 6=6,7 7=null
+g	(?:ab|cd)*?e	abcde	-	0=0,5 1=2,5 2=2,5 3=4,5 4=4,5 5=null
+y	(?:ab|cd)*?e	abcde	-	0=0,5 1=null 2=2,5 3=null 4=4,5 5=null
+g	a{0}	a	-	0=0,0 1=1,1
+y	a{0}	a	-	0=0,0 1=1,1
+g	(?:a{2}){2,}	aaaaaaa	-	0=0,6 1=1,7 2=2,6 3=3,7 4=null 5=null 6=null 7=null
+y	(?:a{2}){2,}	aaaaaaa	-	0=0,6 1=1,7 2=2,6 3=3,7 4=null 5=null 6=null 7=null
+g	^(?:a+)+$	aaaaaaaaaaaaaaaaaaaa	-	0=0,20 1=null 2=null 3=null 4=null 5=null 6=null 7=null 8=null 9=null 10=null 11=null 12=null 13=null 14=null 15=null 16=null 17=null 18=null 19=null 20=null
+y	^(?:a+)+$	aaaaaaaaaaaaaaaaaaaa	-	0=0,20 1=null 2=null 3=null 4=null 5=null 6=null 7=null 8=null 9=null 10=null 11=null 12=null 13=null 14=null 15=null 16=null 17=null 18=null 19=null 20=null
+ig	[\\u0100-\\u01ff]	\u0101	-	0=0,1 1=null
+iy	[\\u0100-\\u01ff]	\u0101	-	0=0,1 1=null
+ig	[\\u0100-\\u01ff]	A	-	0=null 1=null
+iy	[\\u0100-\\u01ff]	A	-	0=null 1=null
+iug	\\u0390	\u1FD3	-	0=0,1 1=null
+iuy	\\u0390	\u1FD3	-	0=0,1 1=null
+ig	\\u0390	\u1FD3	-	0=null 1=null
+iy	\\u0390	\u1FD3	-	0=null 1=null
+ig	\\u1e9e	\u00DF	-	0=null 1=null
+iy	\\u1e9e	\u00DF	-	0=null 1=null
+iug	\\u1e9e	\u00DF	-	0=0,1 1=null
+iuy	\\u1e9e	\u00DF	-	0=0,1 1=null
