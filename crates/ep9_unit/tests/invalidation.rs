@@ -240,6 +240,9 @@ fn hit_equals_compile_on_the_corpus() {
     );
     assert!(units >= 1000, "{units} units");
     assert_eq!((s.hit, s.store, s.drop()), (units as u64, units as u64, 0));
+    // The entries are about 12 MB: remove the root (`<root>/cc1/<build>`) after a pass.
+    let root = cache.dir().ancestors().nth(2).expect("the cache root");
+    std::fs::remove_dir_all(root).expect("the corpus cache root is removed");
 }
 
 // ---- Rows I ----------------------------------------------------------------------------------
