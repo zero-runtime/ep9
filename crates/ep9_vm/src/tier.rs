@@ -526,8 +526,10 @@ pub enum Family {
     Access,
 }
 
-/// The family of `op`, or `None` (the opcode has no family entry). One list for the entries
-/// and for the T1 translator, so both name the same opcodes.
+/// The family of `op`, or `None` (the opcode has no family entry).
+/// The family entries test it (`native::step_entry`). The T1 translator has its own class table
+/// with no wildcard arm (rule T-1); a test there compares that table with this list. `None` is
+/// the safe value: class S (`step1`) is correct for every opcode.
 pub const fn family_of(op: ep9_bytecode::Opcode) -> Option<Family> {
     use ep9_bytecode::Opcode as O;
     match op {

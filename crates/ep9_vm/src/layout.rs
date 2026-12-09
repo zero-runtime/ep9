@@ -556,6 +556,12 @@ pub const HEAP_TLAB_LIMIT: usize = ep9_heap::Heap::TLAB_LIMIT_OFFSET;
 /// While a step entry runs, the return pc of frame `fp` is the `Exit` stub (the entry-frame
 /// form), so no step goes to a frame below `fp`. `run_t0`, `record_call` and `poll_loop` keep
 /// the old rule: 0 only with a pending exception.
+///
+/// The family entries (18, 19) take the `step1` form `(cx, fp, off, acc)`: the entry reads the
+/// instruction at `off`, as `call_any` and `load_global` do, and T1 code passes no operand (its
+/// registers are in the frame, the S4 design §4 as built). The fixed facts of an entry are its
+/// index, offset and type (H13). The member list of a family (`tier::family_of`) is not one:
+/// it can grow. The body behind an entry can change, for example to the arms of its family.
 #[repr(C)]
 #[derive(Debug)]
 pub struct RuntimeTableTail {
