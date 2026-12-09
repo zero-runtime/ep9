@@ -180,7 +180,7 @@ fn make(rt: &Runtime, fi: &FunctionInfo) {
     let slot = unit_slot(unit, id).expect("one feedback slot per unit function");
     // E3: a store into a root takes no barrier.
     slot.init(c.to_value());
-    link(fi, slot, c.to_value().to_bits());
+    made(rt, fi, slot, c.to_value().to_bits());
 }
 
 #[inline(always)]
@@ -291,4 +291,15 @@ fn link(fi: &FunctionInfo, slot: &Slot, v: u64) {
     debug_assert_eq!(slot.bits(), v);
     fi.feedback.set(slot);
     fi.vector.set(v);
+}
+
+// ---- T1 stage S4a: the VectorMade sample (at the file end, so no line above moves) ----
+
+/// The end of [`make`]: [`link`], then the tier sample `HotReason::VectorMade` of `fi` (one null
+/// test with no tier hooks; `tier.rs`). After the link, so the hook sees the vector, and the new
+/// cell is in its unit slot (a root).
+#[inline(always)]
+fn made(rt: &Runtime, fi: &FunctionInfo, slot: &Slot, v: u64) {
+    link(fi, slot, v);
+    crate::tier::sample(rt, fi, crate::tier::HotReason::VectorMade);
 }

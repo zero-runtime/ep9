@@ -1,0 +1,722 @@
+//! T1 stage S4a (the S4 design §3 and §18 PR 1): the tier hooks (`tier.rs`), their seat in
+//! `ExecOptions`, the 4 cold sample points, the tier slot of the isolate, and the VM_LAYOUT 2
+//! words (`tier::CxWords`, `layout::CX_*`, `FI_VECTOR`, `FI_CONSTS`, `HEAP_*`).
+//!
+//! | design test | here |
+//! |---|---|
+//! | the R14 grep row | [`r14_the_jit_gate_lines_are_the_3_of_exec_rs`] |
+//! | layout pins (the `layout5` form) | [`vm_layout_2_appends_and_moves_nothing`], [`the_cx_words_hold_the_heap_and_the_runtime_table`] |
+//! | a counting hook table sees each sample with its reason, frame and offset | [`a_counting_table_sees_each_sample`], [`first_entry_samples_each_entry_from_rust`] |
+//! | no hook = the same FactSnapshot | [`a_counting_table_changes_no_fact`] |
+//! | the state slot drops 1 time with the isolate | [`the_state_slot_drops_once_with_the_isolate`] |
+//! | `FirstEntry` gives `Cx` threshold 0 | [`first_entry_gives_threshold_0`] |
+//! | the setter | [`the_setter_compares_the_table_address_and_the_start`], [`a_jitless_isolate_takes_no_tier_hooks`] |
+//! | the rules (vector, refusal, install) | [`a_function_with_no_vector_is_not_offered`], [`a_refusal_resets_the_hotness`], [`install_marks_the_word_and_a_refusal_changes_nothing`] |
+//!
+//! The hook tests need the jit preset (a jitless isolate takes no table), so they run only
+//! in a build with the `jit` feature; the others run in every build. The hooks write to
+//! thread locals: each test runs its isolates on its own thread (`on_big_stack`).
+
+use core::cell::{Cell, RefCell};
+use core::mem::{offset_of, size_of};
+use std::path::Path;
+
+use ep9_bytecode::{FunctionId, Opcode, VerifiedUnit, decode_at};
+
+use super::ic::int;
+use super::{Asm, config, meta, on_big_stack, unit};
+use crate::abi::export_facts;
+use crate::dispatch::DispatchKind;
+use crate::frame::{UNDEFINED, native_ptr, slot};
+use crate::interp::Cx;
+use crate::layout;
+use crate::tier::{
+    FunctionRef, HotReason, InstallError, InstallRefused, TierCx, TierHooks, TierStart, TierState,
+    TierWord,
+};
+use crate::unit::FunctionInfo;
+use crate::versions;
+use crate::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, IsolateError, Preset, Value};
+
+// ---- the hook tables -----------------------------------------------------------------------
+
+/// What a hook does besides the count (the test sets it before a run).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// Count only.
+    Count,
+    /// Refuse each function at its first `LoopPoll`, with cause 5.
+    Refuse,
+    /// At the first `LoopPoll`: a refused install (kind Opt), then an install of [`FAKE`].
+    Install,
+}
+
+/// One `on_hot` call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seen {
+    reason: HotReason,
+    function: u32,
+    /// The id of the function of the frame at `TierCx::frame` (None: no frame).
+    frame_fn: Option<u32>,
+    frame: usize,
+    offset: u32,
+    /// The opcode at `offset` in the bytecode of the frame's function.
+    opcode: Option<Opcode>,
+    word: TierWord,
+    has_vector: bool,
+    /// The state slot was full before this call.
+    slot_full: bool,
+}
+
+/// What [`Mode::Install`] got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Installed {
+    refused: Result<(), InstallRefused>,
+    word_after_refusal: TierWord,
+    word_before: TierWord,
+    entry_function: usize,
+    function: usize,
+    entry_start: usize,
+    word_after: TierWord,
+}
+
+thread_local! {
+    static MODE: Cell<Mode> = const { Cell::new(Mode::Count) };
+    static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+    static INSTALLED: Cell<Option<Installed>> = const { Cell::new(None) };
+    /// [`Tally`] drops and the count of the last one dropped.
+    static DROPS: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+}
+
+/// The tier manager's state in the slot: the `on_hot` calls it saw.
+struct Tally(u32);
+
+impl Drop for Tally {
+    fn drop(&mut self) {
+        DROPS.with(|d| d.set((d.get().0 + 1, self.0)));
+    }
+}
+
+/// A range no registry entry holds: the bytes of this static (never run).
+static FAKE: [u8; 16] = [0; 16];
+
+fn fake() -> core::ops::Range<usize> {
+    let a = FAKE.as_ptr().addr();
+    a..a + FAKE.len()
+}
+
+/// The function of the frame `fp` (a live frame of the sample).
+fn frame_info<'a>(fp: usize) -> Option<&'a FunctionInfo> {
+    (fp != 0).then(|| {
+        // SAFETY: `TierCx::frame` is the live top frame while the hook runs; header slot
+        // FUNCTION_INFO holds its FunctionInfo, which lives as long as the isolate.
+        unsafe { &*native_ptr::<FunctionInfo>(*(fp as *const u64).offset(slot::FUNCTION_INFO)) }
+    })
+}
+
+fn count_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason) {
+    let st = cx.state();
+    let slot_full = st.is_some();
+    let tally = st.get_or_insert_with(|| Box::new(Tally(0)));
+    tally.downcast_mut::<Tally>().expect("the test's state").0 += 1;
+    let ffi = frame_info(cx.frame());
+    let opcode = ffi.and_then(|fi| {
+        // SAFETY: a bytecode function's code is `code_len` bytes its unit owns.
+        let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+        decode_at(code, cx.offset()).ok().map(|i| i.opcode)
+    });
+    SEEN.with(|s| {
+        s.borrow_mut().push(Seen {
+            reason,
+            function: f.function_id(),
+            frame_fn: ffi.map(|fi| fi.function_id),
+            frame: cx.frame(),
+            offset: cx.offset(),
+            opcode,
+            word: f.tier(),
+            has_vector: f.has_vector(),
+            slot_full,
+        });
+    });
+    match MODE.with(Cell::get) {
+        Mode::Count => {}
+        Mode::Refuse if reason == HotReason::LoopPoll => cx.refuse(f, 5),
+        Mode::Install if reason == HotReason::LoopPoll && INSTALLED.with(Cell::get).is_none() => {
+            let word_before = f.tier();
+            // SAFETY: refused before the word, the registry or the slot changes (kind Opt).
+            let refused = unsafe { cx.install(f, DispatchKind::Opt, fake()) }.map(|_| ());
+            let word_after_refusal = f.tier();
+            // SAFETY: the test never enters the code: it uninstalls it before the next call
+            // of the function (the running frame stays on T0).
+            let e = unsafe { cx.install(f, DispatchKind::Baseline, fake()) }.expect("installed");
+            INSTALLED.with(|i| {
+                i.set(Some(Installed {
+                    refused,
+                    word_after_refusal,
+                    word_before,
+                    entry_function: e.function,
+                    function: f.id(),
+                    entry_start: e.start,
+                    word_after: f.tier(),
+                }));
+            });
+        }
+        Mode::Refuse | Mode::Install => {}
+    }
+}
+
+fn no_osr(_: &mut TierCx<'_>, _: FunctionRef<'_>, _: u32) -> usize {
+    0
+}
+
+fn no_invalidate(_: &mut TierCx<'_>, _: crate::dispatch::CodeEntry) {}
+
+static COUNT: TierHooks = TierHooks {
+    on_hot: count_hot,
+    on_osr: no_osr,
+    on_invalidate: no_invalidate,
+};
+
+/// A second table with other hooks (another address).
+static OTHER: TierHooks = TierHooks {
+    on_hot: |_, _, _| {},
+    on_osr: no_osr,
+    on_invalidate: no_invalidate,
+};
+
+/// Clears the thread's record and sets the mode.
+fn reset(mode: Mode) {
+    MODE.with(|m| m.set(mode));
+    SEEN.with(|s| s.borrow_mut().clear());
+    INSTALLED.with(|i| i.set(None));
+    DROPS.with(|d| d.set((0, 0)));
+}
+
+fn seen() -> Vec<Seen> {
+    SEEN.with(|s| s.borrow().clone())
+}
+
+// ---- the program -----------------------------------------------------------------------------
+
+/// The script (function 0) defines `f` (1): `let i = 0; while (i < 3) i++; return i;`, `g`
+/// (2): `return h();` and `h` (3): `return 7;`.
+fn program() -> VerifiedUnit {
+    let mut f = Asm::new(meta("f", 0, 0, 0, 0));
+    let i = f.b.new_register();
+    f.b.lda_zero().star(i);
+    let head = f.b.bound_label();
+    let exit = f.b.new_label();
+    f.b.lda_smi(3).test_less_than(i, f.cmp).jump_if_false(exit);
+    f.b.ldar(i).inc(f.bin).star(i).jump_loop(head, 0, f.loop_);
+    f.b.bind(exit);
+    f.b.ldar(i).return_();
+    let mut g = Asm::new(meta("g", 0, 0, 0, 0));
+    g.lda_global("h");
+    let r = g.f;
+    g.b.star(r).call_undefined_receiver0(r, g.call).return_();
+    let mut h = Asm::new(meta("h", 0, 0, 0, 0));
+    h.b.lda_smi(7).return_();
+    let mut sc = Asm::script(0);
+    for (k, name) in ["f", "g", "h"].into_iter().enumerate() {
+        let c = sc.b.function_constant(FunctionId(k as u32 + 1));
+        sc.b.create_closure(c, sc.closure, 0);
+        sc.sta_global(name);
+    }
+    sc.b.lda_undefined().return_();
+    unit("", vec![sc.finish(), f.finish(), g.finish(), h.finish()])
+}
+
+/// A new isolate with `exec` that ran [`program`].
+fn loaded(c: IsolateConfig, exec: ExecOptions) -> Isolate {
+    let mut iso = Isolate::new_with(c, exec).expect("an isolate");
+    iso.run_raw(program(), "tier.js").expect("the script runs");
+    iso
+}
+
+/// Calls the global `name` with the budget set to `budget` first (None: as it is). With 1 the
+/// entry from Rust takes the last unit (its own poll comes before the unit), so the first
+/// unit taker in the function polls: its first `JumpLoop` or its first call.
+fn call(iso: &mut Isolate, name: &str, budget: Option<i64>) -> Value {
+    if let Some(b) = budget {
+        iso.cx.budget = b;
+    }
+    let f = iso.global_raw(name).expect("a global");
+    iso.call_raw(f, Value::UNDEFINED, &[]).expect("no throw")
+}
+
+/// The FunctionInfo of function `id` of the last unit.
+fn info(iso: &Isolate, id: usize) -> &FunctionInfo {
+    let units = iso.rt.units.borrow();
+    let fi: *const FunctionInfo = &units.last().expect("a unit").infos[id];
+    drop(units);
+    // SAFETY: `Runtime::units` only grows and each unit's infos live as long as the isolate.
+    unsafe { &*fi }
+}
+
+fn word(iso: &Isolate, id: usize) -> TierWord {
+    // The word is private to `tier.rs`; a FunctionRef reads it.
+    FunctionRef::of(info(iso, id)).tier()
+}
+
+/// The runs that need the jit preset (a jitless isolate takes no table).
+fn jit_runs() -> bool {
+    Preset::JIT.available()
+}
+
+/// Dispatch x GC stress.
+fn each_config() -> impl Iterator<Item = (IsolateConfig, String)> {
+    Dispatch::ALL.iter().flat_map(|&d| {
+        [false, true]
+            .into_iter()
+            .map(move |s| (config(d, s), format!("{} stress={s}", d.name())))
+    })
+}
+
+// ---- R14 and the layout ------------------------------------------------------------------
+
+/// H38 R14: T1 code is in every build. The `jit` gate lines of `ep9_vm` (outside its tests)
+/// are the 3 of `exec.rs` (the preset check, the default preset, the build info); `tier.rs`
+/// has no cfg at all.
+#[test]
+fn r14_the_jit_gate_lines_are_the_3_of_exec_rs() {
+    fn walk(dir: &Path, out: &mut Vec<(String, usize)>) {
+        for e in std::fs::read_dir(dir).expect("src") {
+            let p = e.expect("an entry").path();
+            if p.is_dir() {
+                if p.file_name().is_some_and(|n| n != "tests") {
+                    walk(&p, out);
+                }
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                let text = std::fs::read_to_string(&p).expect("a source file");
+                for (n, l) in text.lines().enumerate() {
+                    if l.contains("feature = \"jit\"") {
+                        out.push((p.display().to_string(), n + 1));
+                    }
+                }
+            }
+        }
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut rows = Vec::new();
+    walk(&src, &mut rows);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(rows.iter().all(|(p, _)| p.ends_with("exec.rs")), "{rows:?}");
+    let tier = std::fs::read_to_string(src.join("tier.rs")).expect("tier.rs");
+    assert!(!tier.contains("cfg"), "tier.rs has a cfg");
+}
+
+/// The layout5 form: VM_LAYOUT 2 appends its words after every VM_LAYOUT 1 offset. The `Cx`
+/// words start at the old end of `Cx` (2144), the vector word stays at 168 and the tier word
+/// is the new last FunctionInfo field.
+#[test]
+fn vm_layout_2_appends_and_moves_nothing() {
+    const MOVED: &str = "a VM_LAYOUT 2 offset moved: bump VM_LAYOUT_VERSION";
+    assert_eq!(versions::VM_LAYOUT_VERSION, 2, "{MOVED}");
+    let cx = [
+        layout::CX_OUT_ACC,
+        layout::CX_HEAP,
+        layout::CX_TIER_OPS,
+        layout::CX_RT_INLINE,
+        layout::RT_INLINE_CAP,
+    ];
+    assert_eq!(cx, [2144, 2152, 2160, 2192, 128], "{MOVED}");
+    assert_eq!(layout::CX_UNIT_DATA + 8, layout::CX_OUT_ACC, "{MOVED}");
+    assert_eq!(
+        size_of::<Cx>(),
+        layout::CX_RT_INLINE + 8 * layout::RT_INLINE_CAP
+    );
+    let fi = [layout::FI_VECTOR, layout::FI_CONSTS];
+    assert_eq!(fi, [168, 48], "{MOVED}");
+    assert_eq!(offset_of!(FunctionInfo, tier), 176, "{MOVED}");
+    assert_eq!(size_of::<FunctionInfo>(), 184);
+    let heap = [
+        layout::HEAP_BARRIER_THRESHOLD,
+        layout::HEAP_TLAB_CURSOR,
+        layout::HEAP_TLAB_LIMIT,
+    ];
+    assert_eq!(heap, [0, 8, 16], "{MOVED}");
+    // The inline table holds the whole process table.
+    assert!(size_of::<crate::layout::RuntimeTable>() <= 8 * layout::RT_INLINE_CAP);
+}
+
+/// `Cx` words of a new isolate: the heap's address, the process RuntimeTable word by word,
+/// UNDEFINED in `out_acc`, 0 counters.
+#[test]
+fn the_cx_words_hold_the_heap_and_the_runtime_table() {
+    let iso = Isolate::new_with(IsolateConfig::default(), ExecOptions::jitless()).unwrap();
+    let w = &iso.cx.tier;
+    assert_eq!(w.heap, core::ptr::from_ref(&iso.rt.heap).cast());
+    assert_eq!((w.out_acc, w.tier_ops), (UNDEFINED, [0; 4]));
+    let n = size_of::<crate::layout::RuntimeTable>() / 8;
+    let table: *const crate::layout::RuntimeTable = &crate::native::RUNTIME_TABLE;
+    // SAFETY: the table is `repr(C)` function pointers, one word each.
+    let words = unsafe { core::slice::from_raw_parts(table.cast::<usize>(), n) };
+    assert_eq!(&w.rt_inline[..n], words);
+    assert!(w.rt_inline[n..].iter().all(|&x| x == 0));
+    // Through the exports, as T1 code reads them.
+    let base = core::ptr::from_ref::<Cx>(&iso.cx).cast::<u8>();
+    // SAFETY: the offsets are fields of the live `Cx`.
+    unsafe {
+        assert_eq!(*base.add(layout::CX_HEAP).cast::<*const u8>(), w.heap);
+        let rt1 = *base.add(layout::CX_RT_INLINE + 8).cast::<usize>();
+        assert_eq!(rt1, words[1]);
+    }
+}
+
+// ---- the setter ------------------------------------------------------------------------------
+
+/// The seat recipe of `FuzzHooks`: equal by the table's address and the start; every preset
+/// starts with no table; the setter keeps the preset, the feedback mode and the policy.
+#[test]
+fn the_setter_compares_the_table_address_and_the_start() {
+    use TierStart::{FirstEntry, Sampled};
+    for base in [
+        ExecOptions::jit(),
+        ExecOptions::jitless(),
+        ExecOptions::default(),
+    ] {
+        assert_eq!(base.tier_table().map(core::ptr::from_ref), None);
+        assert_eq!(base.tier_start(), Sampled);
+        let a = base.tier_hooks(&COUNT, Sampled);
+        assert_eq!(a, base.tier_hooks(&COUNT, Sampled));
+        assert_ne!(a, base.tier_hooks(&OTHER, Sampled));
+        assert_ne!(a, base.tier_hooks(&COUNT, FirstEntry));
+        assert_ne!(a, base);
+        assert!(core::ptr::eq(a.tier_table().unwrap(), &COUNT));
+        assert_eq!(base.tier_hooks(&COUNT, FirstEntry).tier_start(), FirstEntry);
+        assert_eq!(
+            (a.preset(), a.feedback_mode(), a.policy()),
+            (base.preset(), base.feedback_mode(), base.policy())
+        );
+        // The last setter wins; the feedback setter keeps the seat.
+        assert_eq!(
+            a.tier_hooks(&OTHER, FirstEntry),
+            base.tier_hooks(&OTHER, FirstEntry)
+        );
+        assert_eq!(
+            a.feedback(Feedback::ICS_ONLY)
+                .tier_table()
+                .map(core::ptr::from_ref),
+            Some(core::ptr::from_ref(&COUNT))
+        );
+        // The threshold: 0 only with a table and FirstEntry.
+        assert_eq!(base.feedback_threshold(8), 8);
+        assert_eq!(a.feedback_threshold(8), 8);
+        assert_eq!(base.tier_hooks(&COUNT, FirstEntry).feedback_threshold(8), 0);
+    }
+    assert_eq!(TierStart::default(), Sampled);
+}
+
+/// A jitless isolate takes no tier hooks: `IsolateError::Config`, never a silent drop (M-R6).
+/// Without the `jit` feature the jit preset is refused first, with or without hooks.
+#[test]
+fn a_jitless_isolate_takes_no_tier_hooks() {
+    for start in [TierStart::Sampled, TierStart::FirstEntry] {
+        let r = Isolate::new_with(
+            IsolateConfig::default(),
+            ExecOptions::jitless().tier_hooks(&COUNT, start),
+        );
+        match r {
+            Err(IsolateError::Config(m)) => assert!(m.contains("jit preset"), "{m}"),
+            Err(e) => panic!("another error: {e}"),
+            Ok(_) => panic!("a jitless isolate took tier hooks"),
+        }
+        let r = Isolate::new_with(
+            IsolateConfig::default(),
+            ExecOptions::jit().tier_hooks(&COUNT, start),
+        );
+        assert_eq!(r.is_ok(), jit_runs(), "{start:?}");
+    }
+}
+
+/// `TierStart::FirstEntry` gives the isolate's `Cx` threshold 0, whatever the config says;
+/// `Sampled` keeps the config's.
+#[test]
+fn first_entry_gives_threshold_0() {
+    if !jit_runs() {
+        return;
+    }
+    let c = IsolateConfig::default();
+    assert_ne!(c.feedback_threshold, 0);
+    let first = ExecOptions::jit().tier_hooks(&COUNT, TierStart::FirstEntry);
+    let iso = Isolate::new_with(c.clone(), first).unwrap();
+    assert_eq!(iso.cx.feedback_threshold, 0);
+    assert_eq!(iso.rt.exec.get(), first);
+    let sampled = ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled);
+    let iso = Isolate::new_with(c.clone(), sampled).unwrap();
+    assert_eq!(iso.cx.feedback_threshold, c.feedback_threshold);
+    let none = Isolate::new_with(c.clone(), ExecOptions::jit()).unwrap();
+    assert_eq!(none.cx.feedback_threshold, c.feedback_threshold);
+}
+
+// ---- the samples -----------------------------------------------------------------------------
+
+/// The script runs, then `f` (its `JumpLoop` polls) and `g` (its call of `h` polls), each
+/// with budget 1 ([`call`]) and as a first call (no vector before). Returns the isolate.
+fn sampled_run(c: IsolateConfig, exec: ExecOptions) -> Isolate {
+    let mut iso = loaded(c, exec);
+    assert_eq!(call(&mut iso, "f", Some(1)).to_bits(), int(3));
+    assert_eq!(call(&mut iso, "g", Some(1)).to_bits(), int(7));
+    iso
+}
+
+/// `Sampled`: the 3 sample points of a T0 run, each with its reason, the function, the frame
+/// that polled (the frame's own function) and the offset of its instruction. The hotness
+/// counts the polls; a vector made at a poll is seen before the poll's sample.
+#[test]
+fn a_counting_table_sees_each_sample() {
+    if !jit_runs() {
+        return;
+    }
+    for (c, label) in each_config() {
+        let got = on_big_stack(move || {
+            reset(Mode::Count);
+            let iso = sampled_run(c, ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled));
+            let s = seen();
+            let words = [word(&iso, 1), word(&iso, 2), word(&iso, 3)];
+            drop(iso);
+            (s, words)
+        });
+        let (s, words) = got;
+        let key: Vec<_> = s
+            .iter()
+            .map(|e| (e.reason, e.function, e.frame_fn, e.opcode))
+            .collect();
+        use HotReason::*;
+        use Opcode::{CallUndefinedReceiver0 as Call0, JumpLoop};
+        let first = s.first().and_then(|e| e.opcode);
+        assert_eq!(
+            key,
+            [
+                (VectorMade, 0, Some(0), first),
+                (VectorMade, 1, Some(1), Some(JumpLoop)),
+                (LoopPoll, 1, Some(1), Some(JumpLoop)),
+                (VectorMade, 2, Some(2), Some(Call0)),
+                (CallPoll, 2, Some(2), Some(Call0)),
+            ],
+            "{label}"
+        );
+        assert_eq!(s[0].offset, 0, "{label}: the script's entry");
+        // One poll: the vector and the poll's sample name the same frame and offset.
+        for (a, b) in [(1, 2), (3, 4)] {
+            assert_eq!(
+                (s[a].frame, s[a].offset),
+                (s[b].frame, s[b].offset),
+                "{label}"
+            );
+        }
+        assert!(
+            s.iter().all(|e| e.frame != 0 && e.has_vector),
+            "{label}: {s:?}"
+        );
+        // The hotness counts the polls (the word the hook sees is after the bump).
+        let hot: Vec<_> = s.iter().map(|e| e.word.hotness()).collect();
+        assert_eq!(hot, [0, 0, 1, 0, 1], "{label}");
+        assert!(
+            s.iter().all(|e| e.word.state() == TierState::Idle),
+            "{label}"
+        );
+        assert_eq!(words.map(TierWord::hotness), [1, 1, 0], "{label}");
+        // The slot: empty at the first call, full later.
+        let full: Vec<_> = s.iter().map(|e| e.slot_full).collect();
+        assert_eq!(full, [false, true, true, true, true], "{label}");
+    }
+}
+
+/// `FirstEntry`: each entry from Rust of a function with no vector makes the vector (the
+/// threshold is 0) and then samples `Forced` at offset 0 of the new frame. A vector made at a
+/// T0 call names the caller's frame and its call.
+#[test]
+fn first_entry_samples_each_entry_from_rust() {
+    if !jit_runs() {
+        return;
+    }
+    for (c, label) in each_config() {
+        let s = on_big_stack(move || {
+            reset(Mode::Count);
+            let mut iso = loaded(
+                c,
+                ExecOptions::jit().tier_hooks(&COUNT, TierStart::FirstEntry),
+            );
+            for name in ["f", "g", "f"] {
+                call(&mut iso, name, None);
+            }
+            seen()
+        });
+        use HotReason::*;
+        let key: Vec<_> = s
+            .iter()
+            .map(|e| (e.reason, e.function, e.frame_fn))
+            .collect();
+        assert_eq!(
+            key,
+            [
+                (VectorMade, 0, Some(0)),
+                (Forced, 0, Some(0)),
+                (VectorMade, 1, Some(1)),
+                (Forced, 1, Some(1)),
+                (VectorMade, 2, Some(2)),
+                (Forced, 2, Some(2)),
+                (VectorMade, 3, Some(2)),
+            ],
+            "{label}: the second call of f has a vector, so no entry sample"
+        );
+        let entry_offsets: Vec<_> = s.iter().take(6).map(|e| e.offset).collect();
+        assert_eq!(entry_offsets, [0; 6], "{label}");
+        assert_eq!(
+            s[6].opcode,
+            Some(Opcode::CallUndefinedReceiver0),
+            "{label}: h's vector at g's call"
+        );
+        assert_eq!(s[6].frame, s[5].frame, "{label}: g's frame");
+    }
+}
+
+/// No table and a counting table give the same facts (the samples change no feedback).
+#[test]
+fn a_counting_table_changes_no_fact() {
+    if !jit_runs() {
+        return;
+    }
+    for (c, label) in each_config() {
+        let (none, counted, n) = on_big_stack(move || {
+            reset(Mode::Count);
+            let snap = |exec| {
+                let iso = sampled_run(c.clone(), exec);
+                let hash = program().content_hash();
+                export_facts(&iso, &hash)
+                    .expect("the unit is loaded")
+                    .encode()
+            };
+            let none = snap(ExecOptions::jit());
+            assert!(seen().is_empty());
+            let counted = snap(ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled));
+            (none, counted, seen().len())
+        });
+        assert_eq!(n, 5, "{label}: the hooks ran");
+        assert_eq!(none, counted, "{label}");
+    }
+}
+
+/// The slot is empty until a hook fills it, keeps its value between samples, and drops 1
+/// time, with the isolate. An isolate with no table keeps it empty.
+#[test]
+fn the_state_slot_drops_once_with_the_isolate() {
+    if !jit_runs() {
+        return;
+    }
+    let (drops, empty) = on_big_stack(|| {
+        reset(Mode::Count);
+        let c = config(Dispatch::Sibling, false);
+        let iso = sampled_run(
+            c.clone(),
+            ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled),
+        );
+        assert_eq!(DROPS.with(Cell::get), (0, 0), "dropped before the isolate");
+        drop(iso);
+        let drops = DROPS.with(Cell::get);
+        let iso = sampled_run(c, ExecOptions::jit());
+        let state = iso.rt.tier_state.take();
+        (drops, state.is_none())
+    });
+    assert_eq!(drops, (1, 5), "1 drop, after the 5 samples");
+    assert!(empty);
+}
+
+// ---- the rules -------------------------------------------------------------------------------
+
+/// T1 compiles only a function with a vector (H38 R10): with no vector the polls count the
+/// hotness, but the table sees nothing.
+#[test]
+fn a_function_with_no_vector_is_not_offered() {
+    if !jit_runs() {
+        return;
+    }
+    let (s, words) = on_big_stack(|| {
+        reset(Mode::Count);
+        let c = IsolateConfig {
+            feedback_threshold: u32::MAX,
+            ..config(Dispatch::Sibling, false)
+        };
+        let iso = sampled_run(c, ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled));
+        let w = [word(&iso, 1), word(&iso, 2)];
+        assert!(!FunctionRef::of(info(&iso, 1)).has_vector());
+        (seen(), w)
+    });
+    assert_eq!(s, []);
+    assert_eq!(words.map(TierWord::hotness), [1, 1]);
+}
+
+/// A refusal sets the state and the cause and resets the hotness (MC-w27-9): the next poll
+/// counts from 0 and the table still sees the function.
+#[test]
+fn a_refusal_resets_the_hotness() {
+    if !jit_runs() {
+        return;
+    }
+    let (s, w) = on_big_stack(|| {
+        reset(Mode::Refuse);
+        let mut iso = sampled_run(
+            config(Dispatch::Sibling, false),
+            ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled),
+        );
+        let after_first = word(&iso, 1);
+        call(&mut iso, "f", Some(1));
+        (seen(), [after_first, word(&iso, 1)])
+    });
+    assert_eq!(
+        (w[0].state(), w[0].cause(), w[0].hotness()),
+        (TierState::Refused, 5, 0)
+    );
+    let polls: Vec<_> = s
+        .iter()
+        .filter(|e| e.reason == HotReason::LoopPoll)
+        .map(|e| (e.word.state(), e.word.cause(), e.word.hotness()))
+        .collect();
+    assert_eq!(
+        polls,
+        [(TierState::Idle, 0, 1), (TierState::Refused, 5, 1)],
+        "the second poll counts from 0"
+    );
+    assert_eq!((w[1].state(), w[1].hotness()), (TierState::Refused, 0));
+}
+
+/// `TierCx::install`: a refusal of `install_code` leaves the word as it was; an install says
+/// `Installed` in the word and gives the registry entry of the function; an installed
+/// function is not offered again (its polls still count).
+#[test]
+fn install_marks_the_word_and_a_refusal_changes_nothing() {
+    if !jit_runs() {
+        return;
+    }
+    let (got, s, w, unin) = on_big_stack(|| {
+        reset(Mode::Install);
+        let mut iso = sampled_run(
+            config(Dispatch::Sibling, false),
+            ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled),
+        );
+        let got = INSTALLED.with(Cell::get).expect("the hook installed");
+        // Back on T0 before the next call (the fake code is never entered).
+        let unin = crate::native::uninstall_code(&iso.rt, info(&iso, 1)).map(|e| e.start);
+        call(&mut iso, "f", Some(1));
+        (got, seen(), word(&iso, 1), unin)
+    });
+    assert_eq!(
+        got.refused,
+        Err(InstallRefused::Install(InstallError::Kind(
+            DispatchKind::Opt
+        )))
+    );
+    assert_eq!(got.word_after_refusal, got.word_before);
+    assert_eq!(got.word_before.state(), TierState::Idle);
+    assert_eq!(got.word_after.state(), TierState::Installed);
+    assert_eq!(got.word_after.hotness(), got.word_before.hotness());
+    assert_eq!(
+        (got.entry_function, got.entry_start),
+        (got.function, fake().start)
+    );
+    assert_eq!(unin, Ok(fake().start));
+    let loop_polls = s.iter().filter(|e| e.reason == HotReason::LoopPoll).count();
+    assert_eq!(loop_polls, 1, "the installed function is not offered again");
+    assert_eq!((w.state(), w.hotness()), (TierState::Installed, 2));
+}

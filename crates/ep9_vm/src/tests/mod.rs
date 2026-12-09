@@ -388,3 +388,6 @@ mod json_parse;
 
 // RX-GLUE-FAST: the RegExp glue (regexp.rs, abi/regexp.rs part 2). At the file end.
 mod regexp_glue;
+
+// T1 stage S4a: the tier hooks and the VM_LAYOUT 2 words (tier.rs). At the file end.
+mod tier;
