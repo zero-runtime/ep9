@@ -49,7 +49,7 @@ pub struct Counts {
 /// or after [`Held::put_back`] unwinds out of the VM's sample call, which holds the state out
 /// of the slot for the hook call, so the state drops while the isolate lives and a dispatch
 /// slot may name code in its space; an embedder can catch the panic and call that code. Only a
-/// build that unwinds gets there (test builds; the release profile aborts, H23).
+/// build that unwinds gets there (debug and test builds; the release profile aborts, H23).
 #[derive(Debug)]
 pub struct IsolateTier {
     /// Dropped by `Drop for IsolateTier` only when the thread does not panic.

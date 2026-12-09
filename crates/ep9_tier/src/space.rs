@@ -35,9 +35,10 @@
 //! - **Drop order.** The space owns every unwind registration, in a field declared before the
 //!   code memory, so each registration drops before the memory (`ep9_platform` contract of
 //!   `EhFrameRegistration::register` and `FunctionTableRegistration::register`); the memory
-//!   (`OwnedCodeMemory`) decommits, then gives the chunk's pages back to the range. Drop the
-//!   space only when no thread runs or walks its code: the isolate's tier state holds it, and
-//!   drops with the isolate. T1 v1 never frees code (H38-Q4).
+//!   (`OwnedCodeMemory`) releases the pages (a decommit, or on `MapJit` a free hint only), then
+//!   gives the chunk's pages back to the range. Drop the space only when no thread runs or
+//!   walks its code: the isolate's tier state holds it, and drops with the isolate. T1 v1 never
+//!   frees code (H38-Q4).
 //! - **Unwind info.** On unix one `.eh_frame` section per object (CIE of the host and one FDE
 //!   for the text), so the spans of 2 registrations never overlap. On Windows x64 the
 //!   UNWIND_INFO bytes lie inside the object, after the text at a 4-byte boundary, and one
