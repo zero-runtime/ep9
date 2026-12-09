@@ -609,3 +609,10 @@ history	H14-frames-and-dispatch.md	`:229`	| 3 Verifier (M17-P2 amendment: the 20
 # the H14 row 1 Reviewer of the M17-P2 set read VM_LAYOUT_VERSION 1 at c70f2acf, so the row keeps the line of its commit.
 pin	H17-object-layout.md	crates/ep9_vm/src/versions.rs:109-118	crates/ep9_vm/src/versions.rs	^/// The VM layout \(C-18, doc 13 C-18	0	^pub const VM_LAYOUT_VERSION: u32 = 	0
 history	H14-frames-and-dispatch.md	crates/ep9_vm/src/versions.rs:118	| 1 Reviewer (M17-P2 amendment: the 2026-12-05 fill row, car 3 NL-1, the FunctionInfo vector word)	c70f2acf	^pub const VM_LAYOUT_VERSION: u32 = 1;$
+# T1 stage S4b PR 4a: the RuntimeTable literal of native.rs gets its `tail` field (entries 14-19), so its `};` and the
+# `cfg` line after it move down 1. The 3 rows that cite them are dated (a 2026-11-08 note and 2 change-log rows): each keeps
+# the lines of the commit that last set the cites.
+history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:93-108	[Note 2026-11-08, M7-P3 integration fixer (clarify; MODES-CHECK-w33 MCV-w33-1)	9e455b2b	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$
+history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:93-108	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the RuntimeTable list note	9e455b2b	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$
+history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:109	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the RuntimeTable list note	9e455b2b	^#\[cfg\(feature = "spike-native"\)\]$
+history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/native.rs:93-108	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the Failed deopt note	140871c65	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$
