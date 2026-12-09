@@ -178,3 +178,17 @@ fn write_unit_refuses_a_source_that_is_not_the_units() {
         write_unit(&unit, TEXT, &host).unwrap()
     );
 }
+
+/// Eval code is never in a bytecode unit (row I9).
+#[test]
+fn write_unit_refuses_an_eval_unit() {
+    let host = test_host();
+    let text = "var e = 1;\ne + 1;\n";
+    let unit = ep9_frontend::compile_eval(
+        text,
+        &ep9_bytecode::EvalContext::default(),
+        ep9_frontend::CompileOptions::default(),
+    )
+    .expect("compiles");
+    assert_eq!(write_unit(&unit, text, &host), Err(WriteError::EvalCode));
+}

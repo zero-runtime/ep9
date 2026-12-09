@@ -20,8 +20,8 @@
 
 use core::fmt;
 
-use ep9_bytecode::CompiledUnit;
 use ep9_bytecode::sha256::sha256;
+use ep9_bytecode::{CodeKind, CompiledUnit};
 
 use crate::cache::{MAX_UNIT_LEN, stored_unit_bytes, unit_size_bound, unit_source_flags};
 use crate::check::content_hash;
@@ -61,6 +61,8 @@ pub enum WriteError {
     TooLarge,
     /// The unit and the source do not agree (what differs).
     Disagree(&'static str),
+    /// An eval unit (row I9: eval code is never in a unit).
+    EvalCode,
 }
 
 impl fmt::Display for WriteError {
@@ -78,6 +80,7 @@ impl fmt::Display for WriteError {
             Self::ExtensionAlign(a) => write!(f, "extension alignment 2^{a}"),
             Self::TooLarge => f.write_str("the unit is too large"),
             Self::Disagree(what) => write!(f, "the unit and its source do not agree: {what}"),
+            Self::EvalCode => f.write_str("eval code is never in a bytecode unit"),
         }
     }
 }
@@ -216,13 +219,16 @@ pub fn write_container(
 
 /// The bytecode unit of `unit`, compiled from `source` (a1-design.md 4.3): a `bytecode`
 /// section (the unit with no source inside and `host`'s build id) and a `source` section,
-/// under [`a1_header`]. Refuses a unit whose source length, source hash or embedded source is
-/// not `source`, and a unit over the size limit.
+/// under [`a1_header`]. Refuses an eval unit, a unit whose source length, source hash or
+/// embedded source is not `source`, and a unit over the size limit.
 pub fn write_unit(
     unit: &CompiledUnit,
     source: &str,
     host: &HostInfo,
 ) -> Result<Vec<u8>, WriteError> {
+    if unit.header.code_kind == CodeKind::Eval {
+        return Err(WriteError::EvalCode);
+    }
     if unit.header.source_len as usize != source.len() {
         return Err(WriteError::Disagree("source length"));
     }

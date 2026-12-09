@@ -230,6 +230,31 @@ fn fits_text_is_the_hit_rule() {
     assert!(bunit::fits_text(&unit, directive, strict));
 }
 
+/// Eval code is never in a bytecode unit (row I9): a unit with the eval code kind is a load
+/// error on this build and on another build (no SOURCE outcome with eval flags).
+#[test]
+fn an_eval_unit_is_a_load_error() {
+    let host = test_host();
+    let text = "var e = 1;\ne + 1;\n";
+    let unit = ep9_frontend::compile_eval(
+        text,
+        &ep9_bytecode::EvalContext::default(),
+        ep9_frontend::CompileOptions::default(),
+    )
+    .expect("compiles");
+    assert_eq!(unit.header.code_kind, ep9_bytecode::CodeKind::Eval);
+    for build in [host.engine_build_id, *b"another-build-id"] {
+        let mut t = bytecode_unit(&unit, text, &host);
+        t.header.engine_build_id = build;
+        let bytes = t.encode();
+        let opened = bunit::open(&bytes, &host);
+        assert!(
+            matches!(opened, Opened::LoadError(OpenError::EvalCode)),
+            "{opened:?}"
+        );
+    }
+}
+
 /// `open` never panics on a cut unit and gives a load error for each length below the whole.
 #[test]
 fn every_prefix_is_a_load_error() {

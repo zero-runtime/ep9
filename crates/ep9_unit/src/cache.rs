@@ -87,10 +87,16 @@
 //!
 //! The store floor [`DEFAULT_MIN_LEN`] (4,096 B) and the cap [`DEFAULT_MAX_BYTES`] (512 MiB) are
 //! guesses (G) until the G13 bench rows C and D measure the read and store costs.
+//!
+//! Trust: the cache trusts each file under its root. The checks prove the text and the
+//! build, not who wrote the bytecode, so the root must be a directory that only this user can
+//! write (the [`user_cache_root`] default is one). The cache makes its directories 0o700 and its
+//! entries 0o600 (Unix), a lookup reads only a regular file of entry size, and the sweep
+//! follows no link. Whether a root that other users can write is allowed is the binary's call.
 
 use core::fmt;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -124,8 +130,11 @@ pub const DEFAULT_MAX_BYTES: u64 = 512 << 20;
 pub const DEFAULT_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// The largest unit an entry holds: `CompiledUnit::to_bytes` panics above `u32::MAX` bytes.
 pub const MAX_UNIT_LEN: u64 = u32::MAX as u64;
-/// A temp file of a writer that stopped: the sweep removes it after this long.
+/// A temp file of a writer that stopped: the sweep removes it after this long. A younger temp
+/// file is never removed: its writer may still rename it.
 const TEMP_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+/// The temp names a store tries when a name exists (another writer's file: never removed).
+const TEMP_TRIES: u32 = 64;
 
 /// The requested flag bits a key may hold: the unit flag bits of the goal, strict and the TS
 /// bits ([`crate::SOURCE_FLAGS_DEFINED`]).
@@ -734,7 +743,10 @@ fn read_entry_timed(
 }
 
 /// Whether `unit` is the compile of the text that `key` names (code kind, flags, source
-/// length and hash): [`Cache::store`] stores only such a unit.
+/// length and hash): [`Cache::store`] stores only such a unit. Two caller bugs pass it: the
+/// kinds `Script`, `Completion` and `CommonJs` give one code kind, and a strict compile fits a
+/// sloppy key (a directive makes a strict unit too). So the caller makes the key and the
+/// compile from one [`Request`].
 pub fn unit_fits_key(unit: &CompiledUnit, key: &Key) -> bool {
     unit.header.code_kind == key.kind.code_kind()
         && flags_fit(unit_source_flags(&unit.header), key.flags)
@@ -825,7 +837,8 @@ pub struct Config {
     pub max_bytes: u64,
     /// A build directory that no store wrote to for this long is removed.
     pub max_age: Duration,
-    /// The largest unit an entry holds (at most [`MAX_UNIT_LEN`]).
+    /// The largest unit an entry holds (at most [`MAX_UNIT_LEN`], and at most `max_bytes`
+    /// less the envelope: an entry over the cap would go in the sweep of its own store).
     pub max_unit_len: u64,
 }
 
@@ -887,7 +900,10 @@ pub fn open_with_id_text(config: Config, id_text: &str) -> Result<Cache, Off> {
         min_len: config.min_len,
         max_bytes: config.max_bytes,
         max_age: config.max_age,
-        max_unit_len: config.max_unit_len.min(MAX_UNIT_LEN),
+        max_unit_len: config
+            .max_unit_len
+            .min(MAX_UNIT_LEN)
+            .min(config.max_bytes.saturating_sub(ENTRY_HEADER_SIZE as u64)),
         off: AtomicBool::new(false),
         swept: AtomicBool::new(false),
         counts: Counts::default(),
@@ -974,7 +990,7 @@ pub struct Swept {
     pub builds: u64,
     /// Files removed for the size cap or as old temp files.
     pub files: u64,
-    /// The bytes of entry and temp files left.
+    /// The bytes of the entry files left (a temp file younger than an hour is not counted).
     pub bytes: u64,
 }
 
@@ -1124,14 +1140,15 @@ impl Cache {
             return Lookup::Miss;
         }
         let path = self.entry_path(key);
-        // No file, or one that cannot be read: a miss. If the directory cannot be written
-        // either, the store after it turns the cache off.
-        let Ok(bytes) = fs::read(&path) else {
+        // No regular file, or one that cannot be read: a miss. If the directory cannot be
+        // written either, the store after it turns the cache off.
+        let max = ENTRY_HEADER_SIZE as u64 + self.max_unit_len;
+        let Some(bytes) = read_entry_file(&path, max) else {
             bump(&self.counts.miss);
             return Lookup::Miss;
         };
         let mut times = Times::default();
-        let read = read_entry_timed(&bytes, key, &self.build_id, text, &mut times);
+        let read = bytes.and_then(|b| read_entry_timed(&b, key, &self.build_id, text, &mut times));
         add_time(&self.counts.decode_ns, times.decode);
         add_time(&self.counts.verify_ns, times.verify);
         match read {
@@ -1141,6 +1158,9 @@ impl Cache {
             }
             Err(reason) => {
                 // A read-only directory keeps the file; the store after it turns the cache off.
+                // The remove is by name: when another process renamed a good entry in place
+                // after the read, that entry goes too (one more compile later, never a wrong
+                // unit; std has no remove-if-same-file).
                 let _ = fs::remove_file(&path);
                 bump(&self.counts.drops[reason as usize]);
                 Lookup::Drop(reason)
@@ -1184,15 +1204,28 @@ impl Cache {
     fn write(&self, key: &Key, bytes: &[u8]) -> io::Result<()> {
         let path = self.entry_path(key);
         let dir = path.parent().expect("an entry path has a directory");
-        fs::create_dir_all(dir)?;
-        let temp = dir.join(format!(
-            "{}.{}.{}.tmp",
-            key.hex(),
-            std::process::id(),
-            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-        ));
-        // The file is closed at the end of the closure, before the rename.
-        let written = fs::File::create_new(&temp).and_then(|mut f| f.write_all(bytes));
+        create_private_dir_all(dir)?;
+        let mut tries = 0;
+        let (temp, mut file) = loop {
+            let temp = dir.join(format!(
+                "{}.{}.{}.tmp",
+                key.hex(),
+                std::process::id(),
+                NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+            ));
+            match create_private_file(&temp) {
+                Ok(f) => break (temp, f),
+                // Another writer's file (a writer in another pid space, or one that stopped
+                // and whose pid came back): never removed; the next name.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < TEMP_TRIES => {
+                    tries += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        // The file is closed before the rename.
+        let written = file.write_all(bytes);
+        drop(file);
         if let Err(e) = written {
             let _ = fs::remove_file(&temp);
             return Err(e);
@@ -1212,18 +1245,21 @@ impl Cache {
     /// Removes the build directories (other than this build's) that no store wrote to for
     /// [`Config::max_age`] before `now` (the newest entry or temp file; with none, the
     /// directory times), temp files older than an hour, and then the oldest entries until the
-    /// cache is at most [`Config::max_bytes`]. Only build directories of 32 hex digits are
+    /// entries are at most [`Config::max_bytes`]. Only build directories of 32 hex digits are
     /// looked at, and in them only the 2-hex subdirectories. An old build directory is removed
-    /// whole; in the other build directories only `*.ep9cc` and `*.tmp` files are removed.
-    /// Best effort: a file that cannot be read or removed is passed over.
+    /// whole; in the other build directories only `*.ep9cc` and `*.tmp` files are removed. No
+    /// link is followed: a linked `cc1` stops the sweep, and a linked directory or file is
+    /// passed over. Best effort: a file that cannot be read or removed is passed over.
     /// [`Cache::store`] calls it once.
     pub fn sweep(&self, now: SystemTime) -> Swept {
         let mut out = Swept::default();
+        if !fs::symlink_metadata(&self.root).is_ok_and(|m| m.is_dir()) {
+            return out;
+        }
         let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
         let age = |t: SystemTime| now.duration_since(t).unwrap_or_default();
-        for build in read_dir_names(&self.root) {
-            let (name, path) = build;
-            if !is_hex(&name, 32) || !path.is_dir() {
+        for (name, path, kind) in read_dir_names(&self.root) {
+            if !is_hex(&name, 32) || !kind.is_dir() {
                 continue;
             }
             // The newest file is the last store; a directory with no file (all dropped, or
@@ -1231,20 +1267,20 @@ impl Cache {
             let mut dir_time = mtime(&path);
             let mut newest = None;
             let mut mine = Vec::new();
-            for (sub_name, sub) in read_dir_names(&path) {
-                if !is_hex(&sub_name, 2) || !sub.is_dir() {
+            for (sub_name, sub, kind) in read_dir_names(&path) {
+                if !is_hex(&sub_name, 2) || !kind.is_dir() {
                     continue;
                 }
                 dir_time = dir_time.max(mtime(&sub));
-                for (file_name, file) in read_dir_names(&sub) {
-                    let Ok(md) = fs::metadata(&file) else {
-                        continue;
-                    };
+                for (file_name, file, kind) in read_dir_names(&sub) {
                     let entry = file_name.ends_with(&format!(".{ENTRY_EXTENSION}"));
                     let temp = file_name.ends_with(".tmp");
-                    if !md.is_file() || !(entry || temp) {
+                    if !kind.is_file() || !(entry || temp) {
                         continue;
                     }
+                    let Ok(md) = fs::symlink_metadata(&file) else {
+                        continue;
+                    };
                     let m = md.modified().unwrap_or(now);
                     if temp && age(m) > TEMP_MAX_AGE {
                         if fs::remove_file(&file).is_ok() {
@@ -1253,7 +1289,10 @@ impl Cache {
                         continue;
                     }
                     newest = newest.max(Some(m));
-                    mine.push((m, md.len(), file));
+                    // A young temp file keeps its build directory; the size pass leaves it.
+                    if entry {
+                        mine.push((m, md.len(), file));
+                    }
                 }
             }
             if path != self.dir && age(newest.unwrap_or(dir_time)) > self.max_age {
@@ -1309,15 +1348,73 @@ impl Cache {
     }
 }
 
-/// The (file name, path) of each entry of `dir` with a UTF-8 name; nothing when it cannot be
-/// read.
-fn read_dir_names(dir: &Path) -> Vec<(String, PathBuf)> {
+/// The (file name, path, file type) of each entry of `dir` with a UTF-8 name; nothing when it
+/// cannot be read. The file type is the entry's own: a link is a link, not its target.
+fn read_dir_names(dir: &Path) -> Vec<(String, PathBuf, fs::FileType)> {
     let Ok(rd) = fs::read_dir(dir) else {
         return Vec::new();
     };
     rd.flatten()
-        .filter_map(|e| Some((e.file_name().into_string().ok()?, e.path())))
+        .filter_map(|e| {
+            Some((
+                e.file_name().into_string().ok()?,
+                e.path(),
+                e.file_type().ok()?,
+            ))
+        })
         .collect()
+}
+
+/// The bytes of the entry file at `path`, read only when it is a regular file of at most `max`
+/// bytes. `None` (a miss) when there is no regular file (none, a directory, a FIFO, a device:
+/// a read could block or never end) or it cannot be read; `Some(Err(Length))` (a drop) for a
+/// longer file, unread.
+fn read_entry_file(path: &Path, max: u64) -> Option<Result<Vec<u8>, DropReason>> {
+    // Before the open: the open of a FIFO blocks until a writer opens it.
+    let md = fs::metadata(path).ok()?;
+    if !md.is_file() {
+        return None;
+    }
+    if md.len() > max {
+        return Some(Err(DropReason::Length));
+    }
+    let file = fs::File::open(path).ok()?;
+    // The file that is open: another writer may have renamed a file in place since.
+    let md = file.metadata().ok()?;
+    if !md.is_file() {
+        return None;
+    }
+    if md.len() > max {
+        return Some(Err(DropReason::Length));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(md.len()).unwrap_or(0));
+    file.take(max.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > max {
+        return Some(Err(DropReason::Length));
+    }
+    Some(Ok(bytes))
+}
+
+/// `fs::create_dir_all` with mode 0o700 for each directory it makes (Unix): an entry holds the
+/// string literals of the user's source.
+fn create_private_dir_all(dir: &Path) -> io::Result<()> {
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(dir)
+}
+
+/// A new file at `path` (never an existing one, never through a link at `path`), with mode
+/// 0o600 (Unix).
+fn create_private_file(path: &Path) -> io::Result<fs::File> {
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path)
 }
 
 /// The modification time of `path`, or the epoch when it cannot be read.

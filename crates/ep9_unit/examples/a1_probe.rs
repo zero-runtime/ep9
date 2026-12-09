@@ -150,7 +150,11 @@ fn probe(path: &str, text: &str, runs: usize) {
     let (v_min, v_med) = (times[0], times[runs / 2]);
     let entry = encode_entry(&key, &bytes);
     let file = std::env::temp_dir().join(format!("ep9-a1-probe-{}.ep9cc", std::process::id()));
-    std::fs::write(&file, &entry).expect("the entry file is written");
+    // A new file only: in a shared temp dir a planted name (a link) is an error, never written
+    // through.
+    std::fs::File::create_new(&file)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, &entry))
+        .expect("a new entry file is written");
     let (f_min, f_med, read) = time(runs, || std::fs::read(&file).expect("the entry file"));
     let _ = std::fs::remove_file(&file);
     assert!(read == entry);

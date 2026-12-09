@@ -6,6 +6,8 @@
 //!  open(bytes, host)
 //!    verdict(bytes, host)                                   (crate::check, S4 steps 1-4)
 //!      LoadError ----------------------------------------> LoadError (no section is used)
+//!      header source flags name eval code ---------------> LoadError (row I9: eval code is
+//!                                                          never in a unit)
 //!      BuildId | bytecode ABI ---------------------------> Source: the source section and the
 //!                                                          header source flags, for the compiler
 //!      Load, or a step-4 difference:
@@ -35,8 +37,8 @@ use core::fmt;
 
 use ep9_bytecode::sha256::sha256;
 use ep9_bytecode::{
-    CompiledUnit, LoadError, VerifiedUnit, VerifyError, VerifyErrorKind, decode_unit, peek_header,
-    verify,
+    CodeKind, CompiledUnit, LoadError, VerifiedUnit, VerifyError, VerifyErrorKind, decode_unit,
+    peek_header, unit_flags, verify,
 };
 
 use crate::cache::{flags_fit, unit_source_flags};
@@ -58,6 +60,8 @@ pub enum OpenError {
     Verify(VerifyError),
     /// The source section is not UTF-8.
     SourceUtf8,
+    /// The header source flags name the eval code kind (row I9: never in a unit).
+    EvalCode,
 }
 
 impl fmt::Display for OpenError {
@@ -68,6 +72,7 @@ impl fmt::Display for OpenError {
             Self::Bytecode(e) => write!(f, "bytecode section: {e}"),
             Self::Verify(e) => write!(f, "bytecode section: verification failed: {e}"),
             Self::SourceUtf8 => f.write_str("the source section is not UTF-8"),
+            Self::EvalCode => f.write_str("eval code is never in a bytecode unit"),
         }
     }
 }
@@ -144,6 +149,10 @@ pub fn open<'a>(bytes: &'a [u8], host: &HostInfo) -> Opened<'a> {
             _ => Opened::LoadError(OpenError::Disagree("no sections")),
         };
     };
+    // Before any outcome: a SOURCE outcome would hand eval flags to the compiler.
+    if header.source_flags & unit_flags::CODE_KIND_MASK == CodeKind::Eval as u32 {
+        return Opened::LoadError(OpenError::EvalCode);
+    }
     let section = |k: SectionKind| sections.get(k).map(|r| &bytes[r]);
     // Step 1 makes both required sections present.
     let (Some(code), Some(source)) = (section(SectionKind::Bytecode), section(SectionKind::Source))

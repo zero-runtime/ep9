@@ -427,6 +427,233 @@ fn the_first_store_sweeps() {
     assert!(!old.dir().exists(), "the first store swept");
 }
 
+/// The sweep never follows a link: a linked build directory, a linked 2-hex directory and a
+/// linked `cc1` are passed over, so no file outside the cache tree is removed.
+#[cfg(unix)]
+#[test]
+fn the_sweep_never_follows_links() {
+    use std::os::unix::fs::symlink;
+
+    let base = fresh_dir("sweep-links");
+    let now = SystemTime::now();
+    let later = now + Duration::from_secs(365 * 24 * 3600);
+    let two_hours_ago = now - Duration::from_secs(7200);
+    // Outside the cache: a 2-hex directory with an old temp file and an entry.
+    let outside = base.join("outside");
+    let outside_ab = outside.join("ab");
+    fs::create_dir_all(&outside_ab).unwrap();
+    let old_temp = outside_ab.join("x.tmp");
+    let entry = outside_ab.join("y.ep9cc");
+    fs::write(&old_temp, b"keep").unwrap();
+    fs::write(&entry, b"keep").unwrap();
+    set_mtime(&old_temp, two_hours_ago);
+    let root = base.join("root");
+    let cache = open_in(&root, &default_id_text());
+    let text = program(30, 100);
+    let key = cache.key(&script(&text));
+    assert_eq!(
+        cache.store(&key, &compile(&script(&text)).unwrap()),
+        Stored::Written
+    );
+    // A linked build directory, and a linked 2-hex directory in this build's directory.
+    symlink(&outside, root.join("cc1").join("f".repeat(32))).unwrap();
+    symlink(&outside_ab, cache.dir().join("cd")).unwrap();
+    let mut c = config(&root);
+    c.max_bytes = 0;
+    let capped = open_with_id_text(c, &default_id_text()).unwrap();
+    let s = capped.sweep(later);
+    assert!(old_temp.exists() && entry.exists(), "{s:?}");
+    assert!(!cache.entry_path(&key).exists(), "this build's entry goes");
+    assert_eq!((s.files, s.bytes), (1, 0));
+
+    // A root whose `cc1` is a link: no sweep at all.
+    let outside2 = base.join("outside2");
+    let build2 = outside2.join("0".repeat(32));
+    fs::create_dir_all(build2.join("ab")).unwrap();
+    let z = build2.join("ab").join("z.tmp");
+    fs::write(&z, b"keep").unwrap();
+    set_mtime(&z, two_hours_ago);
+    let root2 = base.join("root2");
+    fs::create_dir_all(&root2).unwrap();
+    symlink(&outside2, root2.join("cc1")).unwrap();
+    let mut c = config(&root2);
+    c.max_bytes = 0;
+    let linked = open_with_id_text(c, &default_id_text()).unwrap();
+    assert_eq!(linked.sweep(later), Swept::default());
+    assert!(z.exists() && build2.exists());
+}
+
+/// The size pass never removes a temp file younger than an hour: its writer may still rename
+/// it.
+#[test]
+fn the_sweep_keeps_young_temp_files() {
+    let root = fresh_dir("sweep-young-temp");
+    let cache = open_in(&root, &default_id_text());
+    let text = program(31, 100);
+    let key = cache.key(&script(&text));
+    assert_eq!(
+        cache.store(&key, &compile(&script(&text)).unwrap()),
+        Stored::Written
+    );
+    let path = cache.entry_path(&key);
+    let temp = path.with_extension("7.8.tmp");
+    fs::write(&temp, vec![0u8; 4096]).unwrap();
+    let mut c = config(&root);
+    c.max_bytes = 0;
+    let capped = open_with_id_text(c, &default_id_text()).unwrap();
+    let s = capped.sweep(SystemTime::now());
+    assert!(!path.exists(), "the entry goes");
+    assert!(temp.exists(), "a young temp file stays");
+    assert_eq!((s.files, s.bytes), (1, 0));
+}
+
+/// An entry that cannot fit under the size cap is not stored: else the sweep of the first
+/// store would remove it right after the store gave `Written`.
+#[test]
+fn an_entry_larger_than_the_cap_is_not_stored() {
+    let root = fresh_dir("cap-entry");
+    let text = program(32, 2000);
+    let req = script(&text);
+    let unit = compile(&req).unwrap();
+    let bound = unit_size_bound(&unit);
+    let header = ENTRY_HEADER_SIZE as u64;
+    for max_bytes in [100, bound + header - 1] {
+        let mut c = config(&root);
+        c.max_bytes = max_bytes;
+        let small = open_with_id_text(c, &default_id_text()).unwrap();
+        let key = small.key(&req);
+        assert_eq!(
+            small.store(&key, &unit),
+            Stored::Skipped(Skip::Size),
+            "cap {max_bytes}"
+        );
+        assert!(!small.entry_path(&key).exists());
+    }
+    let mut c = config(&root);
+    c.max_bytes = bound + header;
+    let fits = open_with_id_text(c, &default_id_text()).unwrap();
+    let key = fits.key(&req);
+    assert_eq!(fits.store(&key, &unit), Stored::Written);
+    assert!(fits.entry_path(&key).exists(), "the sweep keeps it");
+}
+
+/// A store never removes a temp file that it did not make. On a name that exists (a writer in
+/// another pid space, or a stopped writer whose pid came back) it takes the next name.
+#[test]
+fn a_store_never_removes_a_temp_file_it_did_not_make() {
+    let cache = open("temp-clash");
+    let text = program(33, 100);
+    let req = script(&text);
+    let key = cache.key(&req);
+    let dir = cache.entry_path(&key).parent().unwrap().to_path_buf();
+    fs::create_dir_all(&dir).unwrap();
+    // The first 48 temp names of this process for this key: the counter is process-wide, and
+    // this test binary makes fewer stores than that.
+    let pid = std::process::id();
+    let planted: Vec<_> = (0..48)
+        .map(|n| dir.join(format!("{}.{pid}.{n}.tmp", key.hex())))
+        .collect();
+    for p in &planted {
+        fs::write(p, b"another writer").unwrap();
+    }
+    assert_eq!(cache.store(&key, &compile(&req).unwrap()), Stored::Written);
+    for p in &planted {
+        assert_eq!(fs::read(p).unwrap(), b"another writer", "{}", p.display());
+    }
+    assert!(matches!(cache.lookup(&key, &text), Lookup::Hit(_)));
+}
+
+/// The cache makes its directories with mode 0o700 and its entries with mode 0o600: an entry
+/// holds the string literals of the user's source.
+#[cfg(unix)]
+#[test]
+fn new_cache_dirs_and_entries_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = fresh_dir("private");
+    let cache = open_in(&root, &default_id_text());
+    let text = program(34, 100);
+    let key = cache.key(&script(&text));
+    assert_eq!(
+        cache.store(&key, &compile(&script(&text)).unwrap()),
+        Stored::Written
+    );
+    let path = cache.entry_path(&key);
+    let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let dirs = [
+        root.join("cc1"),
+        cache.dir().to_path_buf(),
+        path.parent().unwrap().to_path_buf(),
+    ];
+    for d in &dirs {
+        assert_eq!(mode(d) & 0o077, 0, "{}: {:o}", d.display(), mode(d));
+    }
+    assert_eq!(mode(&path) & 0o077, 0, "{:o}", mode(&path));
+}
+
+/// A lookup never reads a file longer than an entry can be: it drops it by length.
+#[test]
+fn a_lookup_drops_a_file_over_the_entry_size_unread() {
+    let root = fresh_dir("oversize");
+    let mut c = config(&root);
+    c.max_unit_len = 4096;
+    let cache = open_with_id_text(c, &default_id_text()).unwrap();
+    let text = program(35, 100);
+    let key = cache.key(&script(&text));
+    let path = cache.entry_path(&key);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // A sparse file one byte over the largest entry (the envelope and 4,096 bytes).
+    let f = fs::File::create(&path).unwrap();
+    f.set_len(ENTRY_HEADER_SIZE as u64 + 4096 + 1).unwrap();
+    drop(f);
+    assert!(matches!(
+        cache.lookup(&key, &text),
+        Lookup::Drop(DropReason::Length)
+    ));
+    assert!(!path.exists());
+}
+
+/// A lookup reads only a regular file: a FIFO, or a link to a device, at the entry path is a
+/// miss at once (a read would block, or never end). The store after it puts the entry in its
+/// place.
+#[cfg(unix)]
+#[test]
+fn a_lookup_of_a_fifo_or_a_device_is_a_miss() {
+    use std::sync::{Arc, mpsc};
+
+    let cache = Arc::new(open("fifo"));
+    let text = program(36, 100);
+    let req = script(&text);
+    let key = cache.key(&req);
+    let unit = compile(&req).unwrap();
+    let path = cache.entry_path(&key);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let fifo = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .is_ok_and(|s| s.success());
+    if fifo {
+        // No writer ever opens the FIFO: a read of it would block for ever.
+        let (tx, rx) = mpsc::channel();
+        let (c, t) = (Arc::clone(&cache), text.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(matches!(c.lookup(&key, &t), Lookup::Miss));
+        });
+        let miss = rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the lookup of a FIFO blocked");
+        assert!(miss, "a FIFO is a miss");
+        fs::remove_file(&path).unwrap();
+    } else {
+        eprintln!("no mkfifo here: the FIFO part is skipped");
+    }
+    std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+    assert!(matches!(cache.lookup(&key, &text), Lookup::Miss));
+    assert_eq!(cache.store(&key, &unit), Stored::Written);
+    assert!(fs::symlink_metadata(&path).unwrap().is_file());
+    assert!(matches!(cache.lookup(&key, &text), Lookup::Hit(_)));
+}
+
 #[test]
 fn the_user_cache_root_is_absolute() {
     if let Some(p) = user_cache_root() {
