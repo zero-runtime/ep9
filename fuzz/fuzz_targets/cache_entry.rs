@@ -19,7 +19,7 @@
 //! crash = a panic or an abort anywhere, or an Ok unit that breaks the rule above
 //! ```
 //!
-//! The target never enables the `aot` feature of ep9_unit (dep-guards check 10).
+//! The target never enables the `aot` feature of ep9_unit (the unit writer, H27), as unit_loader.
 #![no_main]
 
 use ep9_bytecode::{ABI_VERSION, HEADER_SIZE, compute_content_hash, header_offsets, unit_flags};
