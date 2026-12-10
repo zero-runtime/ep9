@@ -40,6 +40,7 @@
 //! the isolate register (`layout::CX_OUT_ACC`, `CX_HEAP`, `CX_TIER_OPS`, `CX_RT_INLINE`).
 
 use core::any::Any;
+use core::cell::Cell;
 use core::ops::Range;
 
 use ep9_heap::Heap;
@@ -311,6 +312,10 @@ pub struct TierCx<'t> {
     frame: usize,
     offset: u32,
     state: &'t mut Option<Box<dyn Any>>,
+    /// The pending mark of the hook call: the FunctionInfo address of the function whose
+    /// [`Registered`] is not committed or dropped yet, 0 if none. [`TierCx::register`] refuses
+    /// while it is set; [`TierCx::refuse`] does not clear it.
+    pending: &'t Cell<usize>,
 }
 
 impl TierCx<'_> {
@@ -380,7 +385,10 @@ impl<'t> TierCx<'t> {
     /// [`Registered::commit`] writes it, last (H38 D6, R4); between the 2 steps the tier
     /// manager writes its profiler records. A refusal changes nothing. Refused also when the
     /// word says `Installed` (`Install(AlreadyNative)`): a registration that is not committed
-    /// yet leaves the slot on T0, so the slot test of `install_code` cannot see it.
+    /// yet leaves the slot on T0, so the slot test of `install_code` cannot see it. And
+    /// refused (`Install(AlreadyNative)`) while a registration of this hook call is not
+    /// committed or dropped (the pending mark): one registration is pending at a time, and a
+    /// [`TierCx::refuse`] between the 2 steps, which writes the word, does not open the guard.
     ///
     /// # Safety
     /// As [`TierCx::install`].
@@ -400,6 +408,9 @@ impl<'t> TierCx<'t> {
         if fi.feedback.get().is_null() {
             return Err(InstallRefused::NoVector);
         }
+        if self.pending.get() != 0 {
+            return Err(InstallRefused::Install(InstallError::AlreadyNative));
+        }
         let word = fi.tier.get();
         if TierWord(word).state() == TierState::Installed {
             return Err(InstallRefused::Install(InstallError::AlreadyNative));
@@ -408,13 +419,17 @@ impl<'t> TierCx<'t> {
             .set(TierWord(word).with_state(TierState::Installed).0);
         // SAFETY: the caller's contract.
         match unsafe { crate::native::register_code(self.rt, fi, kind, code) } {
-            Ok(entry) => Ok(Registered {
-                rt: self.rt,
-                fi,
-                entry,
-                word,
-                live: true,
-            }),
+            Ok(entry) => {
+                self.pending.set(f.id());
+                Ok(Registered {
+                    rt: self.rt,
+                    fi,
+                    entry,
+                    word,
+                    live: true,
+                    pending: self.pending,
+                })
+            }
             Err(e) => {
                 fi.tier.set(word);
                 Err(InstallRefused::Install(e))
@@ -426,7 +441,9 @@ impl<'t> TierCx<'t> {
 /// A registry entry whose slot is not written yet ([`TierCx::register`]): the seat of the
 /// D6 profiler step (H38 D6). [`Registered::commit`] writes the slot, the last publish step
 /// (R4). A drop with no commit takes the registry entry back and puts the tier word back, so
-/// no entry without a slot outlives the hook. It holds no borrow of the [`TierCx`].
+/// no entry without a slot outlives the hook. It holds no borrow of the [`TierCx`]; it
+/// shares the pending mark of the hook call with it, so while it lives each
+/// [`TierCx::register`] is refused, and the commit or the drop clears the mark.
 #[must_use = "commit writes the slot; a drop takes the registry entry back"]
 pub struct Registered<'r> {
     rt: &'r Runtime,
@@ -436,6 +453,8 @@ pub struct Registered<'r> {
     word: u32,
     /// Not committed yet.
     live: bool,
+    /// The pending mark of the hook call ([`TierCx`]): set while this token is live.
+    pending: &'r Cell<usize>,
 }
 
 impl Registered<'_> {
@@ -449,17 +468,19 @@ impl Registered<'_> {
     pub fn commit(mut self) -> CodeEntry {
         self.fi.slot.install(self.entry.kind, self.entry.start);
         self.live = false;
+        self.pending.set(0);
         self.entry
     }
 }
 
 impl Drop for Registered<'_> {
-    /// Not committed: takes the registry entry back and puts the tier word back. No deopt
-    /// record of the code exists yet, so there is none to remove.
+    /// Not committed: takes the registry entry back, puts the tier word back and clears the
+    /// pending mark. No deopt record of the code exists yet, so there is none to remove.
     fn drop(&mut self) {
         if self.live {
             self.rt.registry.borrow_mut().unregister(self.entry.start);
             self.fi.tier.set(self.word);
+            self.pending.set(0);
         }
     }
 }
@@ -533,11 +554,13 @@ fn sample_slow(rt: &Runtime, table: &'static TierHooks, fi: &FunctionInfo, reaso
         (fp.addr(), int32_of(off) as u32)
     };
     let mut state = rt.tier_state.take();
+    let pending = Cell::new(0);
     let mut cx = TierCx {
         rt,
         frame,
         offset,
         state: &mut state,
+        pending: &pending,
     };
     (table.on_hot)(&mut cx, FunctionRef::of(fi), reason);
     rt.tier_state.set(state);

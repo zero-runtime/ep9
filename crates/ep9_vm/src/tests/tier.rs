@@ -12,7 +12,7 @@
 //! | `FirstEntry` gives `Cx` threshold 0 | [`first_entry_gives_threshold_0`] |
 //! | the setter | [`the_setter_compares_the_table_address_and_the_start`], [`a_jitless_isolate_takes_no_tier_hooks`] |
 //! | the rules (vector, refusal, install) | [`a_function_with_no_vector_is_not_offered`], [`a_refusal_resets_the_hotness`], [`install_marks_the_word_and_a_refusal_changes_nothing`] |
-//! | T1 PR 3: the D6 profiler seat (`TierCx::register`, `Registered::commit`) | [`register_adds_the_entry_and_leaves_the_slot`], [`a_dropped_registration_takes_the_entry_back`], [`a_pending_function_is_not_registered_twice`], [`register_refuses_as_install_does`] |
+//! | T1 PR 3: the D6 profiler seat (`TierCx::register`, `Registered::commit`) | [`register_adds_the_entry_and_leaves_the_slot`], [`a_dropped_registration_takes_the_entry_back`], [`a_pending_function_is_not_registered_twice`], [`a_refusal_while_pending_does_not_allow_a_second_registration`], [`a_commit_clears_the_pending_mark`], [`register_refuses_as_install_does`] |
 //!
 //! The hook tests need the jit preset (a jitless isolate takes no table), so they run only
 //! in a build with the `jit` feature; the others run in every build. The hooks write to
@@ -64,6 +64,12 @@ enum Seat {
     Drop,
     /// `register`, then `register` with another range, then both drop.
     Twice,
+    /// `register`, `refuse`, then `register` with another range (Codex r1 F2): a `refuse`
+    /// while a registration is pending.
+    RefuseBetween,
+    /// `register`, `commit`, `uninstall_code`, `refuse`, then `register` again: the commit
+    /// clears the pending mark.
+    AfterCommit,
     /// The refusals: a function with no vector, kind Opt, an empty range.
     Refusals,
 }
@@ -220,6 +226,62 @@ fn seat_steps(cx: &mut TierCx<'_>, f: FunctionRef<'_>, seat: Seat) {
             log("register again", kept(&r2));
             drop(r2);
             drop(r1);
+            log("drop", None);
+        }
+        Seat::RefuseBetween => {
+            // SAFETY: the fake code is never entered: if both steps pass, the arm puts f back
+            // on T0 before the hook returns, and the running frame of f stays on T0.
+            let r1 = unsafe { cx.register(f, base, fake()) };
+            log("register", kept(&r1));
+            cx.refuse(f, 7);
+            log("refuse", None);
+            // SAFETY: as above.
+            let r2 = unsafe { cx.register(f, base, fake2()) };
+            log("register again", kept(&r2));
+            match (r1, r2) {
+                (Ok(r1), Ok(r2)) => {
+                    // 2 live tokens of f: the slot names the second code, and the
+                    // uninstall removes only the entry that the slot names.
+                    r1.commit();
+                    r2.commit();
+                    log("commit both", None);
+                    let back = crate::native::uninstall_code(rt, fi);
+                    log("uninstall", Some(back.map_err(InstallRefused::Install)));
+                    // Take out the entry that no slot names, so that the run ends clean.
+                    let orphan = rt.registry.borrow_mut().unregister(fake().start);
+                    let step = if orphan.is_some() {
+                        "orphan"
+                    } else {
+                        "no orphan"
+                    };
+                    log(step, None);
+                }
+                (r1, r2) => {
+                    drop(r2);
+                    drop(r1);
+                    log("drop", None);
+                }
+            }
+        }
+        Seat::AfterCommit => {
+            // SAFETY: the fake code is never entered: the arm puts f back on T0 before the
+            // hook returns, and the running frame of f stays on T0.
+            let r = unsafe { cx.register(f, base, fake()) };
+            log("register", kept(&r));
+            if let Ok(r) = r {
+                r.commit();
+                let back = crate::native::uninstall_code(rt, fi);
+                log(
+                    "commit, uninstall",
+                    Some(back.map_err(InstallRefused::Install)),
+                );
+            }
+            cx.refuse(f, 7);
+            log("refuse", None);
+            // SAFETY: no commit: the slot never names the fake code.
+            let r = unsafe { cx.register(f, base, fake()) };
+            log("register again", kept(&r));
+            drop(r);
             log("drop", None);
         }
         Seat::Refusals => {
@@ -987,6 +1049,78 @@ fn a_pending_function_is_not_registered_twice() {
         "the refusal keeps the pending word"
     );
     assert_eq!(dropped.f, before.f);
+}
+
+/// A `refuse` while a `Registered` of the function lives does not open the guard (Codex r1
+/// F2): the word says `Refused`, but the pending mark refuses a second `register`, so 2
+/// commits cannot leave a registry entry that no slot names. The drop puts the registry, the
+/// slot and the word back.
+#[test]
+fn a_refusal_while_pending_does_not_allow_a_second_registration() {
+    if !jit_runs() {
+        return;
+    }
+    let (steps, id) = seat_run(Seat::RefuseBetween);
+    let names: Vec<_> = steps.iter().map(|s| s.step).collect();
+    let before = steps[0];
+    assert_eq!(steps[1].result, Some(Ok(fake_entry(id))));
+    assert_eq!(
+        steps[2].f.word.state(),
+        TierState::Refused,
+        "refuse writes the word"
+    );
+    assert_eq!(
+        steps[3].result,
+        Some(Err(InstallRefused::Install(InstallError::AlreadyNative))),
+        "the second register of a pending function: {steps:#?}"
+    );
+    assert_eq!(steps[3].f.len, before.f.len + 1, "1 entry only");
+    assert_eq!(
+        steps[3].f.word, steps[2].f.word,
+        "the refusal writes no word"
+    );
+    assert_eq!(
+        names,
+        ["before", "register", "refuse", "register again", "drop"]
+    );
+    assert_eq!(
+        steps[4].f, before.f,
+        "the drop puts the registry, the slot and the word back"
+    );
+}
+
+/// `commit` clears the pending mark: after a commit (then `uninstall_code` and a `refuse`, so
+/// that the slot and the word let it through), a second `register` in the same hook passes.
+#[test]
+fn a_commit_clears_the_pending_mark() {
+    if !jit_runs() {
+        return;
+    }
+    let (steps, id) = seat_run(Seat::AfterCommit);
+    let got: Vec<_> = steps.iter().map(|s| (s.step, s.result)).collect();
+    let want = Some(Ok(fake_entry(id)));
+    assert_eq!(
+        got,
+        [
+            ("before", None),
+            ("register", want),
+            ("commit, uninstall", want),
+            ("refuse", None),
+            ("register again", want),
+            ("drop", None),
+        ]
+    );
+    let (before, dropped) = (steps[0], steps[5]);
+    assert_eq!(
+        (
+            dropped.f.entry,
+            dropped.f.len,
+            dropped.f.slot,
+            dropped.f.slot_entry
+        ),
+        (None, before.f.len, before.f.slot, before.f.slot_entry),
+        "no entry stays, the slot is on T0"
+    );
 }
 
 /// `register` refuses as `install` does (one check list): no vector, kind Opt, an empty
