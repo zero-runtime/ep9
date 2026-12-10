@@ -1027,8 +1027,9 @@ fn a_dropped_registration_takes_the_entry_back() {
     }
 }
 
-/// Between `register` and `commit` the slot is still on T0; the word guard (rule S-3) refuses
-/// a second `register` of the function, so the registry gets 1 entry only.
+/// Between `register` and `commit` the slot is still on T0; the pending mark (Codex r1 F2)
+/// refuses a second `register` in the same hook call, before the word guard (rule S-3) is
+/// read, so the registry gets 1 entry only.
 #[test]
 fn a_pending_function_is_not_registered_twice() {
     if !jit_runs() {
