@@ -546,16 +546,16 @@ impl JitDumpFile {
     /// the path fails, it can fail with the error of that lookup (for example
     /// `PermissionDenied`). Removing a file that is left is the caller's choice.
     ///
-    /// The check and the removal each look up the whole path again, and POSIX has no removal
-    /// of a file by its own descriptor. So in the short window between them, another entry
-    /// can take the place of the new file: through a writer of `dir`, through an actor that
-    /// can move or replace a directory that the path goes through (`dir` or a directory
-    /// above it), or, if `dir` is relative, through a change of the working directory (any
-    /// thread). Then the cleanup removes that entry, the new file stays, and the text still
-    /// says that the new file is removed. So use an absolute path in which no other user can
-    /// write `dir` or move or replace a directory of the path, and one writer per process
-    /// (module doc). Steps on one descriptor of `dir` (`openat`, `fstatat`, `unlinkat`)
-    /// would leave only the window of a writer of `dir`; they are not built.
+    /// The check and the removal each look up the whole path again (POSIX has no removal by
+    /// descriptor). In the window between them, another entry can take the place of the new
+    /// file; then the cleanup removes that entry, not the new file, and the text still says the
+    /// new file is removed. Through a writer of `dir`, the new file stays if moved and is gone
+    /// if removed or replaced. Through an actor that can move or replace a directory of the
+    /// path (`dir` or one above it), or a change of the working directory (any thread) for a
+    /// relative `dir`, the new file stays in its directory. So use an absolute path in which no
+    /// other user can write `dir` or move or replace a directory of the path, and one writer
+    /// per process (module doc). Steps on one descriptor of `dir` (`openat`, `fstatat`,
+    /// `unlinkat`) would leave only the window of a writer of `dir`; they are not built.
     pub fn create_in(dir: &Path) -> io::Result<JitDumpFile> {
         let elf_mach = host_elf_mach().ok_or_else(|| {
             io::Error::new(io::ErrorKind::Unsupported, "no jitdump ELF machine here")
