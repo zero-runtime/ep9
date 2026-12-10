@@ -12,7 +12,7 @@ members = ["crates/*", "tools/*"]
 # - spikes: throwaway code, each spike has its own empty [workspace].
 # - tools/calprobe (a copy of this lock; the icu_calendar runtime probe, INTL-I1-D2, run at each
 #   icu_calendar bump) and tools/cldr-tables (the CLDR side tables, INTL-V2-D5): own [workspace].
-exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables", "crates/ep9_rt", "tools/hint-set", "crates/ep9_inspector", "tools/cdp"]
+exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables", "crates/ep9_rt", "tools/hint-set", "crates/ep9_inspector", "tools/cdp", "crates/ep9c"]
 
 [workspace.package]
 version = "0.0.0"
@@ -126,3 +126,9 @@ oxc_parser = { path = "third_party/oxc/crates/oxc_parser" }
 # own Cargo.lock (a subset of this lock) until the join (stage 6), so this lock and the ep9 graph
 # do not change. It copies [profile.release], [profile.dev-opt] and [patch.crates-io] of this
 # file; .github/scripts/rt-guards.mjs keeps the copies and the lock versions equal.
+#
+# crates/ep9c (lane L6 A1, PR-B; H27-Q1) is in `exclude` too, in the same form: its own [workspace]
+# and Cargo.lock (every package of it is in this lock with the same version, source and checksum)
+# until it joins this workspace (RT stage 6, or A3 when it needs ep9_baseline). It copies the 2
+# profile tables and the [patch.crates-io] lines of the forks in its graph; rt-guards.mjs keeps
+# them equal (A1 row E9: the engine build id names no lock).

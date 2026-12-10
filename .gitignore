@@ -22,3 +22,8 @@
 # crates/ep9_inspector: its own workspace (lane L4 item C2-a); CI and the VM queue build it with
 # --target-dir target.
 /crates/ep9_inspector/target/
+
+# crates/ep9c: its own workspace (lane L6 A1, PR-B); CI, the VM queue and the G13 build build it
+# with --target-dir target. A crates/ep9c/target/ that git sees would make the freshness line
+# `dirty` for ep9 and ep9c (the line counts untracked files under crates).
+/crates/ep9c/target/
