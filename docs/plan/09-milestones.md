@@ -1,13 +1,13 @@
 # ep9 plan: milestones, lanes and staffing
 
-- Four lanes run in parallel: CORE (VM, GC, JIT), SPEC (compliance agents), RT (runtime) and the new AOT lane. CORE is the critical path.
-- M2 stays the hard gate. No JIT tier that runs JS starts before T0 reaches V8-jitless parity.
+- Four lanes run in parallel: CORE (VM, GC, JIT), SPEC (compliance agents), RT (runtime) and the new AOT lane. CORE is the critical path. [2026-12-13: these 4 are the plan lanes. The working lanes since row FWD-MAIN are L0-L9 (rows FWD-MAIN, R37-LANES); section 9.2.]
+- M2 stays the hard gate. No JIT tier that runs JS starts before T0 reaches V8-jitless parity. [2026-12-13, decisions-log R37-ROADMAP, at the line end so no line moves: M2 closed on 2026-12-03 (tag `m2-exit`; rows XR1-READ and M2X-READ). T1 work that runs JS is unlocked by row T1-UNLOCK. The main line is M3 + M4 + M5 in lanes (row FWD-MAIN). Status: section 9.]
 - The dual-mode contracts (A0) cost about 1-2 PM (est.) inside M0 and M1. After M1 exit, no H row is rewritten (G8, G11).
 - The AOT lane builds A1h and A2 after M1 exit, A1 in M4, A3 with M5 and A4 with M7. It never gates M2, M5 or M7. It gates the M0 and M1 exits only through two time-boxed A0 spikes.
 - v1 (M8) ships JIT mode, A1 artifacts and AOT-jitless mode. Baseline-AOT, optimized-AOT, hybrid mode and HINTED facts each ship only if their kill rule passes (K-A3, K-A4J, K-A4P, K-A4H).
 - Team (D3): AI agents led by an orchestrator agent; the owner reviews at will. Total M0-M8 effort is about 285-524 PM (est.), a size of work. The calendar months in §6 are human-team figures and do not apply.
 
-IDs used here: lanes CORE, SPEC, RT, AOT; M0-M10, M1a, M5c; A0, A1h, A1, A2, A3, A4, A5; H1-H37; G1-G15; D1-D21; SP-GC, SP-VA, SP-Value, SP-Dispatch, SP-JIT-mem, Spike B, SP-Unit, Spike C, SP-Facts, SP-tsrs-win, SP-tsrs, SP-HintPrecision, SP-TypedBound, SP-RegionCoverage, SP-RegionBound; FV1-FV3; VERIFIED; K-A3, K-A4J, K-A4P, K-A4H, K-A5pre, K-A5, K-A5v-cov, K-A5v-bound, K-A5v; T0-T3; S0-S4; RX0-RX2; P1-P5; L1; HINT-SET, TYPED-KERNELS, SHORT-RUN, JITLESS-SET, STARTUP-SET, SIZE-REPORT; RK22, RK28, RK43.
+IDs used here: lanes CORE, SPEC, RT, AOT; M0-M10, M1a, M5c; A0, A1h, A1, A2, A3, A4, A5; H1-H37; G1-G15; D1-D21; SP-GC, SP-VA, SP-Value, SP-Dispatch, SP-JIT-mem, Spike B, SP-Unit, Spike C, SP-Facts, SP-tsrs-win, SP-tsrs, SP-HintPrecision, SP-TypedBound, SP-RegionCoverage, SP-RegionBound; FV1-FV3; VERIFIED; K-A3, K-A4J, K-A4P, K-A4H, K-A5pre, K-A5, K-A5v-cov, K-A5v-bound, K-A5v; T0-T3; S0-S4; RX0-RX2; P1-P5; L1; HINT-SET, TYPED-KERNELS, SHORT-RUN, JITLESS-SET, STARTUP-SET, SIZE-REPORT; RK22, RK28, RK43. [2026-12-13: the ADR list is H1-H40 now (H38 Accepted; H39 and H40 Draft). Section 9 also uses GR-n, TL-138, CF-1 to CF-7, TC-1 to TC-10 and the working lanes L0-L9. A working lane is written "lane L1"; "L1" alone stays the lazy-compile stage.]
 
 Evidence tags: [R05] [R06] [R07] [R08] [R09] [R10] [R11] [R12] [R13] [R14] [R15] [R16] [R17] [R18] [P1] [T262] [TSRS]. Paths are in the table at the end.
 
@@ -98,7 +98,7 @@ All exit items of a milestone must hold. All 4 targets are tier-1 from week 1, W
   9. H29-H34 frozen.
   10. SP-Facts green: the Spike C IR uses the fact lattice and ref nodes. Its deopt metadata is position-independent. One kernel compiled from a PROFILED FactSnapshot file gives identical output at ≥ 90% of live-feedback speed (est.). After the time box, a speed-only miss is recorded, not blocking (§4).
 
-**M2. Interpreter parity (hard gate; unchanged)**
+**M2. Interpreter parity (hard gate; unchanged)** [2026-12-13: closed. Engine line read of record: row XR1-READ (2026-12-01, tag `m17-p0`). Exit read: row M2X-READ (2026-12-03), all 4 columns exit 0; the linux-x64 and win-x64 cells read "MARGINAL (no gate host): AGREE above", and jit TS reads "by option R: profiling cost within 3% of the jitless build" (rows RD-4, RD-10). Tag `m2-exit`.]
 - Scope: dispatch tuning. Wider IC coverage (proto chains, accessors, globals, arrays, strings). Human fast paths for hot builtins, each with a differential test. RX1 irregexp bytecode port starts. GC S2a. Allocation fast path.
 - Exit:
   1. Octane-7 ≥ 1.33x QuickJS.
@@ -112,7 +112,7 @@ All exit items of a milestone must hold. All 4 targets are tier-1 from week 1, W
   9. P1, P2 and P4 checked.
   10. Gates 1-3 hold with all H16/H29 profiling on. [2026-11-30, decisions-log RD-4 (option R; the text of row M11-PRE-OPTION-R, no word changed): "item 10 on linux-x64 reads the same-round bound t(jit)/t(jitless) ≤ 1.03 on both boxes (TS, the Path B rounds), and it is read only after the jitless cell passes item 3 as written." As RD-4 reads it: "both boxes" are both sessions on ep9-x64; the pass needs the whole interval ≤ 1.030 in both sessions ([10-quality](./10-quality.md) §3, Verdict); the jit-build reading of item 3 (V12-D6) is the same cell and takes the same form. Gates 1 and 2 in the jit build and gates 1-3 in the jitless build stay as written. The status words of this cell are "by option R: profiling cost within 3% of the jitless build". The jit TS ratio to node --jitless is printed in every read and is not a parity claim. Reader: `cargo xtask m2-exit --line-r`.]
 
-**M3. Compliance complete (agents; unchanged)**
+**M3. Compliance complete (agents; unchanged)** [2026-12-13, decisions-log R37-ROADMAP: the exit read is of one head. Its head, item forms and ticket come by their own decisions-log rows, before the data. Plan: research 37 section 4.]
 - Scope: all ES2026 and ES2027-so-far builtins. Annex B. Modules (rest). Proxy and Reflect (rest of their test262 directories; core in M1). TypedArrays. SAB, Atomics, agents. WeakRef/FinReg (rest; core with the GC from S0, 03 §5 and 06 §5). ERM. Iterator helpers. Intl. Temporal. Date. BigInt (dashu).
 - Exit:
   1. test262 full suite ≥ 97.5% per file, by the G1 rule (V8: 97.69%).
@@ -412,3 +412,71 @@ Status of these items after M3-P4 (2026-10-26; decisions-log §12-§13):
 | [P1] | Plan v1 local probe (session-local); re-checked by the named M0 spike (SP-Value, SP-Dispatch) |
 | [T262] | `third_party/test262` at `test262.commit` |
 | [TSRS] | `third_party/tsrs` at `tsrs.commit` |
+
+## 9. Roadmap status (research 37; appended at the file end so no line moves)
+
+This section is status. It changes no exit line. A gate change needs the owner's own words (decisions-log row RD-12) and a dated row. The live state (heads, aims, open routes) is not here: it is in the decisions log, the routes board and the cycle report (row RD-9). The order of work, with its aims, is in [research 37](../research/37-roadmap-r37.md).
+
+### 9.1 Milestones
+
+| Milestone | State | Record |
+|---|---|---|
+| M0 | closed 2026-10-26 | tag `m0-exit` |
+| M1 | closed 2026-11-06 | tag `m1-exit` |
+| M2 | closed 2026-12-03 | tag `m2-exit`; rows XR1-READ (the engine line) and M2X-READ (the exit read). The linux-x64 and win-x64 cells read "MARGINAL (no gate host): AGREE above"; jit TS reads "by option R: profiling cost within 3% of the jitless build" |
+| M3, M4, M5 | open; built in parallel lanes | row FWD-MAIN. T1 work that runs JS: row T1-UNLOCK. The M3 exit read is of one head; its forms come by their own rows |
+| M6 to M10 | not started | §2.2 |
+
+### 9.2 Working lanes (rows FWD-MAIN and R37-LANES)
+
+| Lane | Goal line |
+|---|---|
+| L0 | records, rows, routes |
+| L2 | gate reads, exit readers, pins |
+| lane L1 | the V8 13.8 levers (§9.3) |
+| L3 | M5: the baseline tier T1 |
+| L4 | M4 exit 2, 5, 6, 7 (the CORE-owned items) |
+| L5 | M4 exit 1, 3, 4 (the runtime) |
+| L6 | M4 exit 8 (A1), then A3 |
+| L7 | M3 exit; conformance |
+| L8 | the S2b gate |
+| L9 | the RX1 gate, then RX2 |
+
+The 4 lanes of §1 are the plan lanes. The working lanes are how the agents are split. The pause order is in the 2 rows. "L1" with no word "lane" stays the lazy-compile stage of [01-front-end](./01-front-end.md) §8.
+
+### 9.3 The V8 13.8 bar (row R37-PIN-RULE)
+
+- TL-138 is the ratio of ep9 to d8 13.8.258.54 `--jitless` on the JetStream 3 M2 list (`expectations/jetstream-m2.txt`), in both builds. It is a tracked line. It is not a gate.
+- No comparator of an exit line changes. A gate cell moves to that d8 only by a later row that quotes the owner's own words for that line.
+- How a speed lever is read: rows FWD-MERGE and R37-LEVER-READ.
+
+### 9.4 Contracts with work due before a freeze gate (CF list)
+
+Freeze gates are those of [adr/README](../adr/README.md) §3.4.
+
+| ID | Contract | Freeze gate | Work due before it |
+|---|---|---|---|
+| CF-1 | H35-Q9, the unit-data slot rule | A3 gate | a decision row with a test that loads 64 or more native units into one isolate |
+| CF-2 | The lazy-deopt form (H29, H31) | A3 gate; A4 gates | one measure of the after-call read in T1 code, in M5; the decision in the T2 design ADR at M7 start |
+| CF-3 | H37 Schema v0: the join key for bundles (H37-Q7) | A4 start | one text row with the 3 join forms |
+| CF-4 | H33 baseline-AOT IC cells; H08 cell fill | A3 gate | a count of IC-cell fills at unit start on STARTUP-SET |
+| CF-5 | H35 names and one reserved section kind | A3 gate | on the A3 list |
+| CF-6 | H01 and H23 depth layers | none; only if the one-check lever is taken | a measure, then an owner call |
+| CF-7 | H03 lowering table, H13 snapshot build, H19 external strings | M4 exit | each part built, or a dated pre-freeze row that moves its freeze point |
+
+### 9.5 Toolchain track (TC list)
+
+Only the owner posts (D12; [12-governance](./12-governance.md) §5). No work waits on a post.
+
+| ID | Item |
+|---|---|
+| TC-1 | oxc parser depth limit: the ready check of the recursion-check draft |
+| TC-2 | oxc eval parse options and `Function()` parse: the ready check on the current pin |
+| TC-3 | Lazy compile of eval code (ep9 only; no oxc API) |
+| TC-4 | Preparse: part 1 in ep9; part 2 a draft for oxc |
+| TC-5 | A1 units from Rolldown chunks, after `ep9c build --bytecode` |
+| TC-6 | Hint join for bundles (CF-3) |
+| TC-7 | PGO on built output, with a Vite build wrapper, after A3 |
+| TC-8 | Closed-world memo; due M7 exit |
+| TC-9 | Perf lint patterns for the oxc linter; low value |
+| TC-10 | Unit shape section, after the CF-4 count |
