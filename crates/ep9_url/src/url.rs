@@ -39,6 +39,25 @@
 //! bound: [`OMITTED`] (`u32::MAX`) marks a missing part, so an offset stops one below it. A
 //! parse that sets `too_long` ends as `Err` (U1c); a setter restores its snapshot (U3).
 //!
+//! A shift that fails leaves its offset where it was, so a break can leave the offsets of an
+//! edit moved in part (a later one behind an earlier one). Two sub-rules keep them from being
+//! read in that state:
+//!
+//! ```text
+//!  a broken flow     every edit that changes the buffer or an offset returns at once
+//!                    (add_authority_slashes_if_needed returns false), so neither changes
+//!                    between the break and the end of the parse or setter
+//!  insert, then read an edit whose next buffer change reads the offsets that its insert
+//!                    moves checks every move first (Flow::fits): the "/." of
+//!                    update_base_pathname, the "//" of add_authority_slashes_if_needed (its
+//!                    6 callers stop on false); when one does not fit, the URL stays as it was
+//! ```
+//!
+//! ada has neither: it checks no offset inside an edit (its `uint32_t` offsets wrap past
+//! 4 GiB), and compares `buffer.size()` with `get_max_input_length()` only at the end of a
+//! setter (then restores its snapshot) and at the exits of the parser. Those checks of
+//! `max_len` port 1:1 (U1c, U3); `max_offset` is the extra bound of the `u32` offsets.
+//!
 //! The C++ forms and their Rust forms (R38 section 4.3):
 //!
 //! ```text
@@ -93,7 +112,8 @@ pub(crate) const MAX_OFFSET: u32 = OMITTED - 1;
 #[derive(Debug)]
 pub(crate) struct Flow {
     /// An offset left `0 ..= max_offset` (an href past 4 GiB, or a port bug). The parse ends as
-    /// `Err` (U1c), a setter restores its snapshot (U3); until then the offsets are not used.
+    /// `Err` (U1c), a setter restores its snapshot (U3); until then every edit returns at once,
+    /// so the offsets are not used.
     pub(crate) too_long: bool,
     /// The hard bound of an offset: [`MAX_OFFSET`], or a small bound in the unit tests (no test
     /// input can reach 4 GiB).
@@ -117,25 +137,43 @@ impl Flow {
             max_offset,
         }
     }
+
+    /// Whether every offset of `offsets` can move by `delta` (rule P-3). An edit that inserts
+    /// bytes and then reads the offsets the insert moves asks this before the insert: when an
+    /// offset cannot move, `too_long` is set and the edit returns with the URL as it was, so no
+    /// later buffer change of the edit reads offsets that moved only in part.
+    pub(crate) fn fits(&mut self, offsets: &[u32], delta: i64) -> bool {
+        let max_offset = self.max_offset;
+        let fits = offsets
+            .iter()
+            .all(|&offset| checked_move(offset, delta, max_offset).is_some());
+        if !fits {
+            self.too_long = true;
+        }
+        fits
+    }
+}
+
+/// `offset + delta` when the result is in `0 ..= max_offset`, else `None`. [`OMITTED`] stays
+/// [`OMITTED`].
+fn checked_move(offset: u32, delta: i64, max_offset: u32) -> Option<u32> {
+    if offset == OMITTED {
+        return Some(OMITTED);
+    }
+    i64::from(offset)
+        .checked_add(delta)
+        .and_then(|t| u32::try_from(t).ok())
+        .filter(|&t| t <= max_offset)
 }
 
 /// `offset + delta`, the one form of an offset change (R38 rule P-1). [`OMITTED`] stays
 /// [`OMITTED`]. A result outside `0 ..= max_offset` sets `flow.too_long` and gives `offset`
 /// back unchanged.
 pub(crate) fn moved(offset: u32, delta: i64, flow: &mut Flow) -> u32 {
-    if offset == OMITTED {
-        return OMITTED;
-    }
-    match i64::from(offset)
-        .checked_add(delta)
-        .and_then(|t| u32::try_from(t).ok())
-    {
-        Some(t) if t <= flow.max_offset => t,
-        _ => {
-            flow.too_long = true;
-            offset
-        }
-    }
+    checked_move(offset, delta, flow.max_offset).unwrap_or_else(|| {
+        flow.too_long = true;
+        offset
+    })
 }
 
 /// Adds `delta` to the offset `offset` in place: the shift helper of R38 rule P-1 (`moved`).
@@ -612,6 +650,9 @@ impl Url {
         base: &UrlComponents,
         flow: &mut Flow,
     ) {
+        if flow.too_long {
+            return;
+        }
         let mut input = helpers::substring(base_buffer, ix(base.protocol_end), ix(base.host_start));
         let input_starts_with_dash = input.starts_with(b"//");
         let protocol_end = self.components.protocol_end;
@@ -660,6 +701,9 @@ impl Url {
     /// `update_unencoded_base_hash` (`url_aggregator-inl.h:85-106`).
     pub(crate) fn update_unencoded_base_hash(&mut self, input: &[u8], flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         if self.components.hash_start != OMITTED {
             self.buffer.truncate(ix(self.components.hash_start));
         }
@@ -682,7 +726,9 @@ impl Url {
     pub(crate) fn update_base_hostname(&mut self, input: &[u8], flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
         // Needed for a URL like `foo://`.
-        self.add_authority_slashes_if_needed(flow);
+        if !self.add_authority_slashes_if_needed(flow) {
+            return;
+        }
 
         let c = self.components;
         let has_credentials = u64::from(c.protocol_end) + 2 < u64::from(c.host_start);
@@ -701,6 +747,9 @@ impl Url {
     /// (`url_aggregator-inl.h:176-213`).
     pub(crate) fn update_base_search(&mut self, input: &[u8], flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         if input.is_empty() {
             self.clear_search_in(flow);
             return;
@@ -749,6 +798,9 @@ impl Url {
         flow: &mut Flow,
     ) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         let c = self.components;
         if c.hash_start == OMITTED {
             if c.search_start == OMITTED {
@@ -787,6 +839,9 @@ impl Url {
     /// (`url_aggregator-inl.h:267-304`).
     pub(crate) fn update_base_pathname(&mut self, input: &[u8], flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         let begins_with_dashdash = input.starts_with(b"//");
         if !begins_with_dashdash && self.has_dash_dot() {
             // The "/." must go.
@@ -801,7 +856,13 @@ impl Url {
             // The URL Standard: if url's host is null, url does not have an opaque path, and
             // url's path's size is greater than 1 (and path[0] is the empty string), then
             // append "/." to the output.
-            self.insert_at(ix(self.components.pathname_start), b"/.");
+            let c = self.components;
+            // P-3: the "/." moves 3 offsets that the replace below reads; when one cannot
+            // move, nothing changes (ada adds with no check).
+            if !flow.fits(&[c.pathname_start, c.search_start, c.hash_start], 2) {
+                return;
+            }
+            self.insert_at(ix(c.pathname_start), b"/.");
             self.shift_from_pathname(2, flow);
         }
 
@@ -818,6 +879,9 @@ impl Url {
     /// (`url_aggregator-inl.h:306-337`, with its development check).
     pub(crate) fn append_base_pathname(&mut self, input: &[u8], flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         #[cfg(debug_assertions)]
         let path_expected = [self.get_pathname(), input].concat();
         let ending_index = self.pathname_end();
@@ -835,7 +899,9 @@ impl Url {
     /// credentials are left): ada `update_base_username` (`url_aggregator-inl.h:339-375`).
     pub(crate) fn update_base_username(&mut self, input: &[u8], flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
-        self.add_authority_slashes_if_needed(flow);
+        if !self.add_authority_slashes_if_needed(flow) {
+            return;
+        }
 
         let has_password = self.has_non_empty_password();
         let c = self.components;
@@ -864,9 +930,14 @@ impl Url {
     /// (`url_aggregator-inl.h:377-419`, with its development check).
     pub(crate) fn append_base_username(&mut self, input: &[u8], flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         #[cfg(debug_assertions)]
         let username_expected = [self.get_username(), input].concat();
-        self.add_authority_slashes_if_needed(flow);
+        if !self.add_authority_slashes_if_needed(flow) {
+            return;
+        }
 
         // An empty input changes nothing.
         if input.is_empty() {
@@ -896,6 +967,9 @@ impl Url {
     /// (`url_aggregator-inl.h:421-439`).
     pub(crate) fn clear_password(&mut self, flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         if !self.has_password() {
             return;
         }
@@ -911,7 +985,9 @@ impl Url {
     /// `update_base_password` (`url_aggregator-inl.h:441-491`).
     pub(crate) fn update_base_password(&mut self, input: &[u8], flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
-        self.add_authority_slashes_if_needed(flow);
+        if !self.add_authority_slashes_if_needed(flow) {
+            return;
+        }
 
         // ada: "TODO: Optimization opportunity. Merge the following removal functions."
         if input.is_empty() {
@@ -949,9 +1025,14 @@ impl Url {
     /// `append_base_password` (`url_aggregator-inl.h:493-543`, with its development check).
     pub(crate) fn append_base_password(&mut self, input: &[u8], flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         #[cfg(debug_assertions)]
         let password_expected = [self.get_password(), input].concat();
-        self.add_authority_slashes_if_needed(flow);
+        if !self.add_authority_slashes_if_needed(flow) {
+            return;
+        }
 
         // An empty input changes nothing.
         if input.is_empty() {
@@ -987,6 +1068,9 @@ impl Url {
     /// (`url_aggregator-inl.h:545-573`).
     pub(crate) fn update_base_port(&mut self, input: u32, flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         if input == OMITTED {
             self.clear_port_in(flow);
             return;
@@ -1011,6 +1095,9 @@ impl Url {
     /// the caller. The public [`Url::clear_port`] runs it with a fresh flow.
     pub(crate) fn clear_port_in(&mut self, flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         let c = self.components;
         if c.port == OMITTED {
             return;
@@ -1027,6 +1114,9 @@ impl Url {
     /// runs it with a fresh flow.
     pub(crate) fn clear_search_in(&mut self, flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         let c = self.components;
         if c.search_start == OMITTED {
             return;
@@ -1053,6 +1143,9 @@ impl Url {
     /// [`Url::clear_hash`] runs it with a fresh flow.
     pub(crate) fn clear_hash_in(&mut self, flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         if self.components.hash_start == OMITTED {
             return;
         }
@@ -1070,6 +1163,9 @@ impl Url {
     /// (`url_aggregator-inl.h:641-674`, with its development check).
     pub(crate) fn clear_pathname(&mut self, flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         let pathname_start = self.components.pathname_start;
         let ending_index = self.pathname_end();
         let mut difference = len_i64(ending_index) - i64::from(pathname_start);
@@ -1096,6 +1192,9 @@ impl Url {
     /// (`url_aggregator-inl.h:676-711`, with its development checks).
     pub(crate) fn clear_hostname(&mut self, flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         if !self.has_authority() {
             return;
         }
@@ -1129,14 +1228,35 @@ impl Url {
     /// Inserts `//` after the scheme when there is no authority: ada
     /// `add_authority_slashes_if_needed` (`url_aggregator-inl.h:749-773`). The protocol
     /// setter writes only `scheme:`; the `//` comes with a host.
-    pub(crate) fn add_authority_slashes_if_needed(&mut self, flow: &mut Flow) {
+    ///
+    /// Returns whether the URL has its `//` (ada returns nothing). P-3: on a broken flow, or
+    /// when one of the 6 offsets after the scheme cannot move by 2 (then `flow.too_long` is
+    /// set), nothing changes and it returns false; each caller then returns too, because its
+    /// next buffer change reads the offsets of the `//`.
+    pub(crate) fn add_authority_slashes_if_needed(&mut self, flow: &mut Flow) -> bool {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
-        if self.has_authority() {
-            return;
+        if flow.too_long {
+            return false;
         }
-        self.insert_at(ix(self.components.protocol_end), b"//");
+        if self.has_authority() {
+            return true;
+        }
+        let c = self.components;
+        let after_scheme = [
+            c.username_end,
+            c.host_start,
+            c.host_end,
+            c.pathname_start,
+            c.search_start,
+            c.hash_start,
+        ];
+        if !flow.fits(&after_scheme, 2) {
+            return false;
+        }
+        self.insert_at(ix(c.protocol_end), b"//");
         self.apply_shifted_non_scheme_offsets(2, flow);
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        true
     }
 
     /// Reserves room for a buffer of `capacity` bytes: ada `reserve`
@@ -1150,6 +1270,9 @@ impl Url {
     /// Makes the scheme `file:`: ada `set_protocol_as_file` (`url_aggregator-inl.h:901-929`).
     pub(crate) fn set_protocol_as_file(&mut self, flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         self.scheme_type = SchemeType::File;
         let protocol_end = self.components.protocol_end;
         // ada: "next line could overflow but unsigned arithmetic has well-defined overflows";
@@ -1179,8 +1302,10 @@ impl Url {
                 if self.has_hostname() {
                     self.clear_hostname(flow);
                 } else if self.has_dash_dot() {
-                    self.add_authority_slashes_if_needed(flow);
-                    self.delete_dash_dot(flow);
+                    // P-3: with no room for the "//", the "/." stays too.
+                    if self.add_authority_slashes_if_needed(flow) {
+                        self.delete_dash_dot(flow);
+                    }
                 }
                 return;
             }
@@ -1193,6 +1318,9 @@ impl Url {
     /// 1542-1556`).
     pub(crate) fn delete_dash_dot(&mut self, flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         debug_assert!(flow.too_long || self.has_dash_dot());
         let host_end = self.components.host_end;
         self.erase_range(ix(host_end), ix_add(host_end, 2));
@@ -1206,6 +1334,9 @@ impl Url {
     /// ada `helpers::strip_trailing_spaces_from_opaque_path` (`src/helpers.cpp:1029-1041`,
     /// declared at `include/ada/helpers.h:151-152`).
     pub(crate) fn strip_trailing_spaces_from_opaque_path(&mut self, flow: &mut Flow) {
+        if flow.too_long {
+            return;
+        }
         if !self.has_opaque_path || self.has_hash() || self.has_search() {
             return;
         }
@@ -1309,6 +1440,9 @@ impl Url {
     /// (`url_aggregator.cpp:149-168`).
     pub(crate) fn copy_scheme(&mut self, u: &Url, flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         // ada: "next line could overflow but unsigned arithmetic has well-defined overflows";
         // here an i64 (rule P-1).
         let new_difference =
@@ -1335,6 +1469,9 @@ impl Url {
         flow: &mut Flow,
     ) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         debug_assert!(new_scheme_with_colon.last() == Some(&b':'));
         // ada: "next line could overflow but unsigned arithmetic has well-defined overflows";
         // here an i64 (rule P-1).
@@ -1359,6 +1496,9 @@ impl Url {
     /// (`url_aggregator.cpp:194-214`).
     pub(crate) fn set_scheme(&mut self, new_scheme: &[u8], flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
         debug_assert!(new_scheme.last() != Some(&b':'));
         // ada: "next line could overflow but unsigned arithmetic has well-defined overflows";
         // here an i64 (rule P-1).
@@ -1435,6 +1575,9 @@ impl Url {
         const BACKSLASH_CHAR: u8 = 2;
         const DOT_CHAR: u8 = 4;
         const PERCENT_CHAR: u8 = 8;
+        if flow.too_long {
+            return;
+        }
         let accumulator = checkers::path_signature(input);
         let t = self.scheme_type;
         let special = t != SchemeType::NotSpecial;
@@ -3386,9 +3529,9 @@ mod tests {
         assert_eq!(u, no_authority());
         // add_authority_slashes_if_needed
         let mut u = no_authority();
-        run(&mut u, |u, f| u.add_authority_slashes_if_needed(f));
+        run(&mut u, |u, f| assert!(u.add_authority_slashes_if_needed(f)));
         check(&u, "foo:///path", ["foo:", "", "", "", "", "/path", "", ""]);
-        run(&mut u, |u, f| u.add_authority_slashes_if_needed(f));
+        run(&mut u, |u, f| assert!(u.add_authority_slashes_if_needed(f)));
         assert_eq!(u.href(), "foo:///path");
     }
 
@@ -3660,7 +3803,7 @@ mod tests {
     }
 
     /// R38 rule P-3 with a small hard bound: an edit that moves an offset past it breaks the
-    /// flow; an edit that shrinks does not; edits after a break do not panic.
+    /// flow; an edit that shrinks does not; edits after a break return at once.
     #[test]
     fn p3_small_hard_bound() {
         let base = http(); // 19 bytes, pathname_start 18
@@ -3672,7 +3815,8 @@ mod tests {
         assert!(!flow.too_long, "host_end and pathname_start 20 = the bound");
         u.update_base_hostname(b"example.org.xy", &mut flow);
         assert!(flow.too_long, "host_end 21 > 20");
-        // The chain goes on with no panic (the debug checks are off for a broken flow).
+        // The chain goes on with no panic and no change.
+        let broken = u.clone();
         u.update_base_search(b"q", &mut flow);
         u.update_unencoded_base_hash(b"h", &mut flow);
         u.update_base_port(8080, &mut flow);
@@ -3683,6 +3827,7 @@ mod tests {
         u.clear_hash_in(&mut flow);
         u.clear_pathname(&mut flow);
         assert!(flow.too_long);
+        assert_eq!(u, broken);
         // A shrink under the bound.
         let mut u = base.clone();
         let mut flow = Flow::with_max_offset(19);
@@ -3703,6 +3848,341 @@ mod tests {
         let mut flow = Flow::with_max_offset(18);
         u.set_scheme(b"https", &mut flow);
         assert!(flow.too_long, "pathname_start 19 > 18");
+    }
+
+    /// R38 rule P-3 and an insert that moves several offsets before a later buffer change of
+    /// the same edit: every move is checked before the insert. When one does not fit, the flow
+    /// breaks and the URL is left as it was; the edit never splices with offsets out of step.
+    #[test]
+    fn p3_insert_checks_its_moves_first() {
+        type Edit = fn(&mut Url, &mut Flow);
+        // update_base_pathname: "//p" in "foo:/?" needs "/." (pathname_start 4 -> 6, search_start
+        // 5 -> 7). The bound 6 holds the first move, not the second.
+        let base = mk(
+            "foo:/?",
+            [4, 4, 4, 4, OM, 4, 5, OM],
+            SchemeType::NotSpecial,
+            false,
+        );
+        let path_edits: [(&str, Edit); 3] = [
+            ("update_base_pathname", |u, f| {
+                u.update_base_pathname(b"//p", f)
+            }),
+            ("consume_prepared_path", |u, f| {
+                u.consume_prepared_path(b"p", f)
+            }),
+            ("parse_path", |u, f| u.parse_path(b"/p", f)),
+        ];
+        for (what, edit) in path_edits {
+            let mut u = base.clone();
+            let mut flow = Flow::with_max_offset(6);
+            edit(&mut u, &mut flow);
+            assert!(flow.too_long, "{what}: search_start 7 > 6");
+            assert_eq!(u, base, "{what}: the URL is kept\n{}", u.to_diagram());
+            // With room for the result ("foo:/.//p?", search_start 9) the edit is done.
+            let mut u = base.clone();
+            let mut flow = Flow::with_max_offset(9);
+            edit(&mut u, &mut flow);
+            assert!(!flow.too_long, "{what}");
+            check(&u, "foo:/.//p?", ["foo:", "", "", "", "", "//p", "", ""]);
+        }
+
+        // add_authority_slashes_if_needed: the "//" moves the 6 offsets after the scheme (4 -> 6
+        // in "foo:/path"). Each edit that adds it stops when it does not fit.
+        let auth_edits: [(&str, Edit); 9] = [
+            ("add_authority_slashes_if_needed", |u, f| {
+                assert!(!u.add_authority_slashes_if_needed(f));
+            }),
+            ("update_base_username", |u, f| {
+                u.update_base_username(b"u", f)
+            }),
+            ("update_base_username (empty)", |u, f| {
+                u.update_base_username(b"", f)
+            }),
+            ("append_base_username", |u, f| {
+                u.append_base_username(b"u", f)
+            }),
+            ("update_base_password", |u, f| {
+                u.update_base_password(b"p", f)
+            }),
+            ("update_base_password (empty)", |u, f| {
+                u.update_base_password(b"", f)
+            }),
+            ("append_base_password", |u, f| {
+                u.append_base_password(b"p", f)
+            }),
+            ("update_base_hostname", |u, f| {
+                u.update_base_hostname(b"h", f)
+            }),
+            ("update_host_to_base_host", |u, f| {
+                u.update_host_to_base_host(b"h", f)
+            }),
+        ];
+        for (what, edit) in auth_edits {
+            for bound in [4, 5] {
+                let mut u = no_authority();
+                let mut flow = Flow::with_max_offset(bound);
+                edit(&mut u, &mut flow);
+                assert!(flow.too_long, "{what}: 6 > {bound}");
+                assert_eq!(
+                    u,
+                    no_authority(),
+                    "{what}: the URL is kept\n{}",
+                    u.to_diagram()
+                );
+            }
+        }
+        // A URL with "/." and no host: the "//" (pathname_start 11 -> 13) comes before the "/."
+        // goes; neither happens with the bound 12.
+        let mut u = dash_dot();
+        let mut flow = Flow::with_max_offset(12);
+        u.update_host_to_base_host(b"", &mut flow);
+        assert!(flow.too_long, "pathname_start 13 > 12");
+        assert_eq!(u, dash_dot(), "{}", u.to_diagram());
+        let mut u = dash_dot();
+        let mut flow = Flow::with_max_offset(13);
+        u.update_host_to_base_host(b"", &mut flow);
+        assert!(!flow.too_long);
+        check(
+            &u,
+            "non-spec:////p",
+            ["non-spec:", "", "", "", "", "//p", "", ""],
+        );
+    }
+
+    /// R38 rule P-3 at every small bound: each edit of each fixture gives the URL it gives
+    /// with no bound, or breaks the flow. After a break, every edit returns at once (the buffer
+    /// and the offsets stay), so the offsets that a break moved in part are never read.
+    ///
+    /// ```text
+    ///  fixture x edit --(no bound)--> want
+    ///  fixture x edit --(bound b)---> want, or a break --> each edit again: no change
+    /// ```
+    #[test]
+    fn p3_every_bound_matches_or_breaks() {
+        type Edit = fn(&mut Url, &mut Flow);
+        // Each edit runs only where ada calls it (the guard in front of it).
+        let edits: [(&str, Edit); 37] = [
+            ("update_unencoded_base_hash", |u, f| {
+                u.update_unencoded_base_hash(b"fr ag", f);
+            }),
+            ("update_base_search", |u, f| {
+                u.update_base_search(b"?q=1", f)
+            }),
+            ("update_base_search_encoded", |u, f| {
+                u.update_base_search_encoded(b"a b", &character_sets::QUERY_PERCENT_ENCODE, f);
+            }),
+            ("clear_search_in", |u, f| u.clear_search_in(f)),
+            ("clear_hash_in", |u, f| u.clear_hash_in(f)),
+            ("update_base_pathname", |u, f| {
+                if !u.has_opaque_path {
+                    u.update_base_pathname(b"/a/b", f);
+                }
+            }),
+            ("update_base_pathname (//)", |u, f| {
+                if !u.has_opaque_path {
+                    u.update_base_pathname(b"//p", f);
+                }
+            }),
+            ("append_base_pathname", |u, f| {
+                if !u.has_opaque_path {
+                    u.append_base_pathname(b"/x", f);
+                }
+            }),
+            ("clear_pathname", |u, f| u.clear_pathname(f)),
+            ("parse_path", |u, f| {
+                if !u.has_opaque_path {
+                    u.parse_path(b"/a/../b/./c d", f);
+                }
+            }),
+            ("consume_prepared_path", |u, f| {
+                if !u.has_opaque_path {
+                    u.consume_prepared_path(b"x//y", f);
+                }
+            }),
+            ("strip_trailing_spaces_from_opaque_path", |u, f| {
+                u.strip_trailing_spaces_from_opaque_path(f);
+            }),
+            ("delete_dash_dot", |u, f| {
+                if u.has_dash_dot() {
+                    u.delete_dash_dot(f);
+                }
+            }),
+            ("add_authority_slashes_if_needed", |u, f| {
+                if !u.has_opaque_path {
+                    u.add_authority_slashes_if_needed(f);
+                }
+            }),
+            ("update_base_hostname", |u, f| {
+                if !u.has_opaque_path {
+                    u.update_base_hostname(b"example.org", f);
+                }
+            }),
+            ("update_host_to_base_host", |u, f| {
+                if !u.has_opaque_path {
+                    u.update_host_to_base_host(b"h", f);
+                }
+            }),
+            ("update_host_to_base_host (empty)", |u, f| {
+                if !u.has_opaque_path && !u.has_credentials() && !u.has_port() {
+                    u.update_host_to_base_host(b"", f);
+                }
+            }),
+            ("clear_hostname", |u, f| {
+                if !u.is_special() && !u.has_credentials() && !u.has_port() {
+                    u.clear_hostname(f);
+                }
+            }),
+            ("parse_host (domain)", |u, f| {
+                if !u.has_opaque_path {
+                    u.parse_host(b"example.com", f).unwrap();
+                }
+            }),
+            ("parse_host (IPv6)", |u, f| {
+                if !u.has_opaque_path {
+                    u.parse_host(b"[1:0::2]", f).unwrap();
+                }
+            }),
+            ("update_base_username", |u, f| {
+                if !u.has_opaque_path && !u.cannot_have_credentials_or_port() {
+                    u.update_base_username(b"user", f);
+                }
+            }),
+            ("update_base_username (empty)", |u, f| {
+                if !u.has_opaque_path && !u.cannot_have_credentials_or_port() {
+                    u.update_base_username(b"", f);
+                }
+            }),
+            ("append_base_username", |u, f| {
+                if !u.has_opaque_path && !u.cannot_have_credentials_or_port() {
+                    u.append_base_username(b"u@", f);
+                }
+            }),
+            ("update_base_password", |u, f| {
+                if !u.has_opaque_path && !u.cannot_have_credentials_or_port() {
+                    u.update_base_password(b"pw", f);
+                }
+            }),
+            ("update_base_password (empty)", |u, f| {
+                if !u.has_opaque_path && !u.cannot_have_credentials_or_port() {
+                    u.update_base_password(b"", f);
+                }
+            }),
+            ("append_base_password", |u, f| {
+                if !u.has_opaque_path && !u.cannot_have_credentials_or_port() {
+                    u.append_base_password(b"p", f);
+                }
+            }),
+            ("clear_password", |u, f| u.clear_password(f)),
+            ("update_base_authority", |u, f| {
+                if u.components.host_start == u.components.protocol_end
+                    && !u.has_opaque_path
+                    && !u.has_search()
+                    && !u.has_hash()
+                {
+                    let base = full();
+                    u.update_base_authority(&base.buffer, &base.components, f);
+                }
+            }),
+            ("update_base_port", |u, f| {
+                if !u.cannot_have_credentials_or_port() {
+                    u.update_base_port(8080, f);
+                }
+            }),
+            ("parse_port", |u, f| {
+                if !u.cannot_have_credentials_or_port() {
+                    u.parse_port(b"65535", true, f).unwrap();
+                }
+            }),
+            ("clear_port_in", |u, f| u.clear_port_in(f)),
+            ("parse_scheme_with_colon<true>", |u, f| {
+                u.parse_scheme_with_colon::<true>(b"WSS:", f);
+            }),
+            ("parse_scheme_with_colon<false>", |u, f| {
+                u.parse_scheme_with_colon::<false>(b"abcdefgh:", f);
+            }),
+            ("set_scheme", |u, f| u.set_scheme(b"a", f)),
+            ("set_scheme_from_view_with_colon", |u, f| {
+                u.set_scheme_from_view_with_colon(b"abcdefghij:", f);
+            }),
+            ("copy_scheme", |u, f| u.copy_scheme(&http(), f)),
+            ("set_protocol_as_file", |u, f| u.set_protocol_as_file(f)),
+        ];
+        let f1 = || {
+            mk(
+                "foo:/?",
+                [4, 4, 4, 4, OM, 4, 5, OM],
+                SchemeType::NotSpecial,
+                false,
+            )
+        };
+        let fixtures: [fn() -> Url; 23] = [
+            full,
+            http,
+            foo,
+            no_authority,
+            opaque,
+            dash_dot,
+            file,
+            user_only,
+            password_only,
+            with_port,
+            search_only,
+            hash_only,
+            empty_host,
+            scheme_only,
+            empty_query_hash,
+            host_only,
+            foo_host,
+            file_empty,
+            authority_start,
+            opaque_spaces,
+            port_443,
+            foo_credentials,
+            f1,
+        ];
+        let top = |u: &Url| {
+            let c = &u.components;
+            [c.pathname_start, c.search_start, c.hash_start]
+                .into_iter()
+                .filter(|&o| o != OM)
+                .max()
+                .unwrap()
+        };
+        let mut breaks = 0;
+        for fixture in fixtures {
+            let base = fixture();
+            for (what, edit) in edits {
+                let mut want = base.clone();
+                let mut flow = Flow::new();
+                edit(&mut want, &mut flow);
+                assert!(!flow.too_long, "{what}");
+                let last = u32::try_from(base.buffer.len().max(want.buffer.len())).unwrap() + 2;
+                for bound in top(&base)..=last {
+                    let mut u = base.clone();
+                    let mut flow = Flow::with_max_offset(bound);
+                    edit(&mut u, &mut flow);
+                    if !flow.too_long {
+                        assert_eq!(u, want, "{what}, bound {bound}\n{}", u.to_diagram());
+                        continue;
+                    }
+                    assert!(bound < last, "{what}: a break at the bound {bound}");
+                    breaks += 1;
+                    for (next, again) in edits {
+                        let mut v = u.clone();
+                        let mut broken = Flow::with_max_offset(bound);
+                        broken.too_long = true;
+                        again(&mut v, &mut broken);
+                        assert!(
+                            v.buffer == u.buffer && v.components == u.components,
+                            "{what}, bound {bound}, then {next}: {}",
+                            v.href()
+                        );
+                    }
+                }
+            }
+        }
+        assert!(breaks > 1000, "{breaks} breaks");
     }
 
     #[test]

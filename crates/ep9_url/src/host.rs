@@ -443,9 +443,11 @@ impl Url {
             return Err(ParseError::Invalid); // ada :1344
         }
 
-        // Serialize once; no edit when the host is already the serialization.
+        // Serialize once; no edit when the host is already the serialization. P-3: a broken
+        // flow does not read the host (its offsets may have moved in part); the edit then
+        // returns at once.
         let serialized = serializers::ipv6(&address);
-        if self.get_hostname() != serialized.as_bytes() {
+        if flow.too_long || self.get_hostname() != serialized.as_bytes() {
             self.update_base_hostname(serialized.as_bytes(), flow);
         }
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
