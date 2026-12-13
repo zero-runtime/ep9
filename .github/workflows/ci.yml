@@ -36,8 +36,7 @@
 #                      (kernels.mjs --check) as an artifact
 #   atomgate ......... the atom-key gate (G2, debug exec)            (Linux x64)
 #   miri ............. Miri on ep9_value, ep9_heap, ep9_math and ep9_platform --lib shared_mem waiters (Linux x64)
-#   dep-guards ....... cargo tree/metadata guards; deny; cldr-tables (Linux x64)
-#                      and the ep9_url IDNA tables (gen-idna-tables.py --check)
+#   dep-guards ....... cargo tree/metadata guards; deny; cldr-tables; ep9_url IDNA tables (gen-idna-tables.py --check) (Linux x64)
 #   perf-ci-v0 ....... cachegrind instruction counts of 7 workloads  (Linux x64)
 #                      as one JSON artifact and a step summary
 #   sp-tsrs-win ...... tsrs_cli on Windows: recorded, not blocking   (Windows x64)
