@@ -173,16 +173,22 @@ mod tests {
     /// The per-package rule of one cell (H27 Rules: per package, never `--workspace`). Every set
     /// but `ep9c` names its package with `-p`, as the 9 cells of the first 3 sets always did. The
     /// set `ep9c` (its own workspace of one package, H27-Q4) names one manifest, exactly
-    /// `crates/ep9c/Cargo.toml`, and no `-p`. No cell has `--workspace` or `--all`.
+    /// `crates/ep9c/Cargo.toml` (the short form `-m` counts as a manifest too), and no `-p` in
+    /// any form cargo reads as a package selector: `-p X`, `-pX`, `-p=X`, `--package X` or
+    /// `--package=X`. No cell has `--workspace` or `--all`.
     fn one_package(set: &str, a: &[String]) -> bool {
         let package = if set == "ep9c" {
-            let manifests = a.iter().filter(|s| s.starts_with("--manifest-path"));
+            let manifests = a
+                .iter()
+                .filter(|s| s.starts_with("--manifest-path") || s.starts_with("-m"));
             let at = a.iter().position(|s| s == "--manifest-path");
             manifests.count() == 1
                 && at
                     .and_then(|i| a.get(i + 1))
                     .is_some_and(|p| p == "crates/ep9c/Cargo.toml")
-                && !a.contains(&"-p".to_string())
+                && !a
+                    .iter()
+                    .any(|s| s.starts_with("-p") || s.starts_with("--package"))
         } else {
             a.contains(&"-p".to_string())
         };
@@ -209,8 +215,8 @@ mod tests {
 
     /// `--manifest-path` is a one-package form only in the set `ep9c`, and only with its own
     /// manifest: the `ep9c` cell fails in another set, and in the set `ep9c` another manifest
-    /// (the root one builds every member), a second manifest, `-p`, `--workspace` or `--all`
-    /// fails.
+    /// (the root one builds every member), a second manifest (also `-m`), `-p` in any form (also
+    /// `--package`), `--workspace` or `--all` fails.
     #[test]
     fn a_manifest_path_cell_outside_the_ep9c_set_fails() {
         let ep9c = cargo_args("ep9c", "build", None);
@@ -222,10 +228,26 @@ mod tests {
         assert!(!one_package("ep9c", &root));
         let root_eq = args(&["build", "--locked", "--manifest-path=Cargo.toml"]);
         assert!(!one_package("ep9c", &root_eq));
-        for extra in ["--manifest-path=Cargo.toml", "-p", "--workspace", "--all"] {
+        for extra in [
+            "--manifest-path=Cargo.toml",
+            "-m",
+            "-mCargo.toml",
+            "-p",
+            "-pep9c",
+            "-p=ep9c",
+            "--package",
+            "--package=ep9c",
+            "--workspace",
+            "--all",
+        ] {
             let mut b = ep9c.clone();
             b.push(extra.to_string());
             assert!(!one_package("ep9c", &b), "{extra}");
+        }
+        for extra in [["--package", "ep9c"], ["-p", "ep9c"], ["-m", "Cargo.toml"]] {
+            let mut b = ep9c.clone();
+            b.extend(args(&extra));
+            assert!(!one_package("ep9c", &b), "{extra:?}");
         }
         let ws = args(&["build", "--locked", "-p", "ep9_cli", "--workspace"]);
         assert!(!one_package("default", &ws));
@@ -235,6 +257,10 @@ mod tests {
     /// (its default features are `aot`, H27-Q1); the dry run prints those commands.
     #[test]
     fn the_ep9c_set_builds_its_manifest_into_the_root_target_dir() {
+        assert_eq!(
+            cargo_args("ep9c", "build", None).join(" "),
+            "build --locked --manifest-path crates/ep9c/Cargo.toml --target-dir target"
+        );
         assert_eq!(
             cargo_args("ep9c", "test", None).join(" "),
             "test --locked --manifest-path crates/ep9c/Cargo.toml --target-dir target"
