@@ -1,10 +1,11 @@
 // node --test tools/url-ref/compare.test.mjs
-// The K classifier (compare.mjs) on small cases: the line forms, the host and Punycode helpers, the
-// 2 Unicode tests on a few lines in the form of the Unicode 17.0.0 files (written here, not the
-// files), rule 1 (a K feature counts only when the port equals ada, or a host holds an unassigned
-// code point and explains the first divergence), the port against ada when node agrees, each K
-// row of a level 1 case, the summary, and the command line (exit 0, 1, 2; no case bytes without
-// --show). Not a CI step (R38 section 9.4 keeps tools/url-ref out of CI).
+// The K classifier (compare.mjs) on small cases: the line forms (urldiff, ada_ref, node_ref), the
+// host and Punycode helpers, the 2 Unicode tests on a few lines in the form of the Unicode 17.0.0
+// files (written here, not the files), rule 1 (a K feature counts only when the port equals ada,
+// or a host holds an unassigned code point and explains the first divergence, or --rucd names
+// the case), the port against ada when node agrees, each K row of a level 1 case, the summary,
+// and the command line (exit 0, 1, 2; no case bytes without --show). Not a CI step (R38 section
+// 9.4 keeps tools/url-ref out of CI).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -71,28 +72,67 @@ const UCD = ucdFrom(UNICODE_DATA, DERIVED_BIDI_CLASS);
 const ok = (href, extra = {}) => ({ href, ...extra });
 const c = (input, base = null, setters = []) => ({ input, base, setters });
 
-test("the result lines: fail, an href and 9 numbers (a space in the href), JSON", () => {
+test("the result lines: fail, ok + an href and 9 numbers (a space in the href), the setter results, JSON", () => {
   assert.equal(parseResult("fail"), null);
-  assert.deepEqual(parseResult("https://example.com/ 6 8 8 19 4294967295 19 4294967295 4294967295 2"), {
+  assert.deepEqual(parseResult("ok https://example.com/ 6 8 8 19 4294967295 19 4294967295 4294967295 2"), {
     href: "https://example.com/",
     numbers: [6, 8, 8, 19, 4294967295, 19, 4294967295, 4294967295, 2],
   });
-  assert.deepEqual(parseResult("data:,a 1 2 5 5 5 5 4294967295 5 4294967295 4294967295 0"), {
+  assert.deepEqual(parseResult("ok data:,a 1 2 5 5 5 5 4294967295 5 4294967295 4294967295 0"), {
     href: "data:,a 1 2",
     numbers: [5, 5, 5, 5, 4294967295, 5, 4294967295, 4294967295, 0],
   });
+  // The setters mode of urldiff and ada_ref: one character per setter, also none.
+  assert.deepEqual(parseResult("ok sc:x 3 3 3 3 4294967295 3 4294967295 4294967295 0 [tf-]"), {
+    href: "sc:x",
+    numbers: [3, 3, 3, 3, 4294967295, 3, 4294967295, 4294967295, 0],
+    results: [true, false, null],
+  });
+  assert.deepEqual(parseResult("ok data:a [b] 5 5 5 5 4294967295 5 4294967295 4294967295 1 []"), {
+    href: "data:a [b]",
+    numbers: [5, 5, 5, 5, 4294967295, 5, 4294967295, 4294967295, 1],
+    results: [],
+  });
+  // node_ref: JSON with the href only.
+  assert.deepEqual(parseResult('{"href":"sc:x"}'), { href: "sc:x" });
   assert.deepEqual(parseResult('{"href":"sc:x","results":[true,false,null]}'), { href: "sc:x", results: [true, false, null] });
-  for (const bad of ["", "https://example.com/", "https://e/ 1 2 3 4 5 6 7 8 x", "{nope", '{"href":1}', '{"href":"a:","numbers":[1]}', '{"href":"a:","results":[1]}']) {
+  for (const bad of [
+    "",
+    "ok https://example.com/",
+    "https://example.com/ 6 8 8 19 4294967295 19 4294967295 4294967295 2",
+    "ok https://e/ 1 2 3 4 5 6 7 8 x",
+    "ok https://e/ 1 2 3 4 5 6 7 8 9 [x]",
+    "ok [t]",
+    "{nope",
+    '{"href":1}',
+    '{"href":"a:","numbers":[1]}',
+    '{"href":"a:","results":[1]}',
+  ]) {
     assert.throws(() => parseResult(bad), FormatError, JSON.stringify(bad));
   }
 });
 
-test("the case lines: a string, an object with a base and setters", () => {
+test("the case lines: a string, [input, base], an object with a base and setters", () => {
   assert.deepEqual(parseCase('"http://a"'), c("http://a"));
+  assert.deepEqual(parseCase('["/x","http://b/"]'), c("/x", "http://b/"));
   assert.deepEqual(parseCase('{"input":"x","base":"http://b/","setters":[["host","h"],["hash",""]]}'), c("x", "http://b/", [["host", "h"], ["hash", ""]]));
   // A lone surrogate survives the JSON reader.
   assert.equal(parseCase('"\\ud800"').input, "\ud800");
-  for (const bad of ["x", "1", "null", "[1]", '{"base":"a"}', '{"input":"a","base":1}', '{"input":"a","setters":[["nope","v"]]}', '{"input":"a","setters":{}}']) {
+  for (const bad of [
+    "x",
+    "1",
+    "null",
+    "[1]",
+    '["a"]',
+    '["a","b","c"]',
+    '["a",null]',
+    '{"base":"a"}',
+    '{"input":"a","base":1}',
+    '{"input":"a","setters":[["nope","v"]]}',
+    '{"input":"a","setters":{}}',
+    // A limit is not a level 1 case (node has none).
+    '{"input":"a","limit":60,"setters":[]}',
+  ]) {
     assert.throws(() => parseCase(bad), FormatError, bad);
   }
 });
@@ -236,6 +276,58 @@ test("the host rows: the host must explain the first divergence of the port and 
   });
 });
 
+test("--rucd: the replay of run (b) explains port != ada, so rule 1 holds; its lines are checked", () => {
+  // U+00DF (assigned): the port and ada differ, no waiver. With --rucd the case is equal when
+  // node agrees with the port, and a K row (K6) when node differs.
+  const port = ok("https://xn--zca/");
+  const ada = ok("https://ss/");
+  assert.deepEqual(classify(c("x"), port, port, ada, UCD), { cls: "unexplained", reason: "port != ada" });
+  assert.equal(classify(c("x"), port, port, ada, UCD, true).cls, "equal");
+  assert.deepEqual(classify(c("x"), port, ok("https://xn--9ca/"), ada, UCD, true), { cls: "K6", reason: "port = ada by R-UCD" });
+  // node gives ada's result: the class R-UCD, whatever the hosts (here ASCII, after a setter).
+  assert.deepEqual(classify(c("x"), null, ada, ada, UCD, true), { cls: "R-UCD", reason: "node = ada" });
+  assert.deepEqual(classify(c("x"), ok("https://a/"), ok("https://b/"), ok("https://b/", { numbers: [6, 8, 8, 9, 4294967295, 9, 4294967295, 4294967295, 2] }), UCD, true), {
+    cls: "R-UCD",
+    reason: "node = ada",
+  });
+  // Without --rucd the same case is unexplained (port != ada).
+  assert.deepEqual(classify(c("x"), null, ada, ada, UCD), { cls: "unexplained", reason: "port != ada" });
+  // An ASCII difference with node (node != ada) still has no K row.
+  assert.deepEqual(classify(c("x"), ok("https://a/"), ok("https://a/x"), ok("https://b/"), UCD, true), { cls: "unexplained", reason: "no K row" });
+  const files = {
+    cases: '"https://\u00df/"\n"https://a/"\n',
+    port: '{"href":"https://xn--zca/"}\n{"href":"https://a/"}\n',
+    node: '{"href":"https://xn--zca/"}\n{"href":"https://a/"}\n',
+    ada: '{"href":"https://ss/"}\n{"href":"https://a/"}\n',
+  };
+  assert.equal(compare(files, UCD).unexplained, 1);
+  const { lines, unexplained } = compare({ ...files, rucd: "1\n" }, UCD);
+  assert.equal(unexplained, 0);
+  assert.ok(lines.includes("R-UCD 0 (node = ada; --rucd names 1 cases: port != ada, explained by the replay of run (b))"));
+  for (const bad of ["2\n", "3\n", "0\n", "x\n", "1\n1\n"]) {
+    assert.throws(() => compare({ ...files, rucd: bad }, UCD), FormatError, bad);
+  }
+});
+
+test("node form: node's binding parses the href again before each setter", () => {
+  // The chain of the run (U3): host "localhost", then protocol "file", then protocol "https".
+  // ada and the port keep "https://localhost/x"; node takes "file:" (its file URL keeps the host
+  // "localhost") and then parses "file://localhost/x" again ("file:///x": an empty host), so
+  // the last protocol setter refuses and the href stays "file://localhost/x".
+  const chain = c("https://a/x", null, [["host", "localhost"], ["protocol", "file"], ["protocol", "https"]]);
+  const port = ok("https://localhost/x", { results: [true, true, true] });
+  const node = ok("file://localhost/x");
+  const formed = ok("file://localhost/x", { results: [true, true, false] });
+  assert.deepEqual(classify(chain, port, node, port, UCD), { cls: "unexplained", reason: "no K row" });
+  assert.deepEqual(classify(chain, port, node, port, UCD, false, { port: formed, ada: formed }), { cls: "node form", reason: "port = ada" });
+  // The port and ada must agree in node's form too, and give node's result.
+  const other = ok("file://localhost/x", { results: [true, true, true] });
+  assert.equal(classify(chain, port, node, port, UCD, false, { port: formed, ada: other }).cls, "unexplained");
+  assert.equal(classify(chain, port, node, port, UCD, false, { port: port, ada: port }).cls, "unexplained");
+  // port != ada is not hidden by node's form.
+  assert.deepEqual(classify(chain, port, node, ok("https://b/x"), UCD, false, { port: formed, ada: formed }), { cls: "unexplained", reason: "port != ada" });
+});
+
 test("rule 1, its second branch: a host with a code point that Unicode 17 does not assign", () => {
   // U+A000 (xn--wl7a) is not in the fixture's UnicodeData lines: "unassigned" here. The port
   // differs from ada, and the branch makes the case a K row (a non-ASCII host: K6).
@@ -325,7 +417,7 @@ test("the summary: counts, reasons, no case bytes without show", () => {
   // The 3 line forms mixed; a file may end with a newline or not.
   const files = {
     cases: '"https://a/secret-path"\n"https://1.\\u0627/"\n{"input":"https://b/other-secret"}\n',
-    port: 'https://a/secret-path 6 8 8 9 4294967295 9 4294967295 4294967295 2\nfail\n{"href":"https://b/other-secret"}\n',
+    port: 'ok https://a/secret-path 6 8 8 9 4294967295 9 4294967295 4294967295 2\nfail\n{"href":"https://b/other-secret"}\n',
     node: '{"href":"https://a/secret-path"}\n{"href":"https://1.xn--mgb/"}\n{"href":"https://b/x"}',
     ada: '{"href":"https://a/secret-path"}\nfail\n{"href":"https://b/y"}',
   };
@@ -339,6 +431,8 @@ test("the summary: counts, reasons, no case bytes without show", () => {
     "K4 0",
     "K5 0",
     "K6 0",
+    "R-UCD 0 (node = ada; --rucd names 0 cases: port != ada, explained by the replay of run (b))",
+    "node form 0 (port = ada; in node's form the port and ada give node's result; not run)",
     "unexplained 1 (port != ada 1, no ada result 0, no K row 0)",
     "#2 K1 (port = ada)",
     "#3 unexplained (port != ada)",
@@ -364,7 +458,7 @@ test("the command line: exit 0, 1 and 2", () => {
     writeFileSync(path.join(ucdDir, "DerivedBidiClass.txt"), DERIVED_BIDI_CLASS);
     assert.ok(loadUcd(ucdDir).rtl(0x627));
     const cases = write("cases.jsonl", '"https://a/secret-path"\n');
-    const same = write("same.out", "https://a/secret-path 6 8 8 9 4294967295 9 4294967295 4294967295 2\n");
+    const same = write("same.out", "ok https://a/secret-path 6 8 8 9 4294967295 9 4294967295 4294967295 2\n");
     const other = write("other.out", '{"href":"https://a/other"}\n');
     const run = (...args) => spawnSync(process.execPath, [COMPARE, ...args], { encoding: "utf8" });
     const base = ["--cases", cases, "--port", same, "--ucd", ucdDir];
@@ -385,12 +479,24 @@ test("the command line: exit 0, 1 and 2", () => {
     assert.equal(run(...base, "--node", same, "--ada", same, "--extra").status, 2);
     // A --ucd folder without the 2 files.
     assert.equal(run("--cases", cases, "--port", same, "--node", same, "--ada", same, "--ucd", dir).status, 2);
+    // --rucd: case 1 differs from ada, the replay explains it, node agrees with the port: equal.
+    const rucd = write("rucd.txt", "1\n");
+    r = run(...base, "--node", same, "--ada", other, "--rucd", rucd);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^compare: 1 cases: 1 equal, 0 differ\nK1 0\n(?:K\d 0\n){5}R-UCD 0 \(node = ada; --rucd names 1 cases/);
+    // A --rucd line that names a case with port = ada.
+    assert.equal(run(...base, "--node", same, "--ada", same, "--rucd", rucd).status, 2);
+    // node form: port = ada, node differs; in node's form both give node's result.
+    r = run(...base, "--node", other, "--ada", same, "--port-node-form", other, "--ada-node-form", other);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /\nnode form 1 \(port = ada; in node's form the port and ada give node's result\)\n/);
+    assert.equal(run(...base, "--node", other, "--ada", same, "--port-node-form", other).status, 2);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("the arguments: each once, all 5 given", () => {
+test("the arguments: each once, all 5 given, --rucd and the node form files may be", () => {
   assert.deepEqual(parseArgs(["--cases", "c", "--port", "p", "--node", "n", "--ada", "a", "--ucd", "u", "--show"]), {
     cases: "c",
     port: "p",
@@ -399,6 +505,9 @@ test("the arguments: each once, all 5 given", () => {
     ucd: "u",
     show: true,
   });
+  assert.equal(parseArgs(["--cases", "c", "--port", "p", "--node", "n", "--ada", "a", "--ucd", "u", "--rucd", "r"]).rucd, "r");
+  assert.equal(parseArgs(["--cases", "c", "--port", "p", "--node", "n", "--ada", "a", "--ucd", "u", "--ada-node-form", "f"])["ada-node-form"], "f");
+  assert.throws(() => parseArgs(["--rucd", "r", "--rucd", "s"]), FormatError);
   assert.throws(() => parseArgs(["--cases", "c", "--cases", "d"]), FormatError);
   assert.throws(() => parseArgs(["--cases"]), FormatError);
   assert.throws(() => parseArgs(["--cases", "c", "--port", "p", "--node", "n", "--ada", "a"]), /--ucd is missing/);

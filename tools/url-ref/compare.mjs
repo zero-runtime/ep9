@@ -14,6 +14,22 @@
 //     does not assign
 //   port != node, rule 1 does not hold                    -> unexplained (port != ada)
 //
+// "The port equals ada" also holds for a case that --rucd names: the port and ada differ, and
+// the replay of run (b) (tools/url-ref/run-b.py, run-chains.py: rule R-UCD of R38 section 6.3,
+// both directions) shows that the table data of Unicode 17 and of ada's Unicode 18 make all of
+// the difference. R38's rule 1 has only the "unassigned" branch for this; the replay also takes
+// the 3 code points whose Bidi_Class moved (U+1B3A, U+1B3C, U+1B42), as run (b) does since U2.
+// Such a case where node gives ada's result is the class R-UCD, not a K row: node's ada 4.0.0
+// acts as ada v4.1.1 there, so the port differs from node only as it differs from ada (by the
+// table data). The K rows are tried when node differs from ada too.
+//
+// The class "node form" (setter chains): node's URL setters do not call ada's setters on one
+// URL; the binding (node v26.14.0 src/node_url.cc:482-565) parses the href again before each
+// setter, and the URL takes the result only when the setter gives true (search and hash:
+// always). A case is "node form" when port = ada (or R-UCD), and the port and ada in that form
+// (--port-node-form: urldiff setters --reparse; --ada-node-form: ada_ref setters --reparse)
+// give the same result, which is node's.
+//
 // The waiver (rule 1, its second branch) holds for a difference of 2 sides when a host of a side
 // (port, node or ada) holds a code point that Unicode 17 does not assign, and the host can explain
 // the first divergence of the 2 sides: one side fails (the parse), or the first setter whose
@@ -46,31 +62,42 @@
 // points, DerivedBidiClass.txt for R, AL and AN, with its @missing defaults): the folder that
 // crates/ep9_url/data/fetch-ucd.sh fills (phase U2).
 //
-// Input (R38 section 9.4: tools/url-ref and crates/ep9_url/examples/urldiff.rs come with U2):
+// Input: the line protocol of crates/ep9_url/examples/urldiff.rs (the port), tools/url-ref/
+// ada_ref.c (ada C++ v4.1.1) and tools/url-ref/node_ref.mjs (node's `new URL`):
 //
-//   --cases  one JSON value per line, the input file of the 3 programs: a string (the input), or
-//            {"input": s, "base": s or null, "setters": [[name, value], ...]} (a setter chain on
-//            the URL that input and base give; name = href, protocol, username, password, host,
-//            hostname, port, pathname, search or hash)
+//   --cases  the input file of the 3 programs, one JSON value per line: a string (the input), an
+//            array [input, base] (url mode), or {"input": s, "base": s or null, "setters":
+//            [[name, value], ...]} (setters mode: a setter chain on the URL that input and base
+//            give; name = href, protocol, username, password, host, hostname, port, pathname,
+//            search or hash). A "limit" member is not a level 1 case (node has no limit: R38
+//            section 2.3) and stops the run
 //   --port, --node, --ada   one line per case, in the same order:
-//            fail                       the parse failed
-//            <href> <9 numbers>         the href and the 9 numbers of the protocol (the href
-//                                       can hold a space in an opaque path: the last 9 words
-//                                       are the numbers)
+//            fail                               the parse failed
+//            ok <href> <9 numbers>              url mode of urldiff and ada_ref: the href and the
+//                                               9 numbers (the href can hold a space in an opaque
+//                                               path: the 9 numbers are the last 9 words)
+//            ok <href> <9 numbers> [<results>]  setters mode: one character per setter, t
+//                                               (true), f (false) or - (search and hash give
+//                                               nothing)
 //            {"href": s, "numbers": [9 numbers], "results": [true/false/null, ...]}
-//                                       the same as JSON; "results" = what each setter gave
-//                                       (null for search and hash); numbers and results are
-//                                       optional
+//                                               the same as JSON; numbers and results are
+//                                               optional (node_ref gives {"href": s}: node's URL
+//                                               gives no offsets and its setters no result)
+//   --rucd   (optional) one case line number per line: the cases where the port and ada differ
+//            and the replay of run (b) explains it (above)
+//   --port-node-form, --ada-node-form   (optional, both or neither) the port and ada answers in
+//            node's form (above), one line per case
 //   Two results are equal when both fail, or the hrefs are equal and so are the numbers and the
-//   results that both sides give (node's `new URL` gives no offsets).
+//   results that both sides give.
 //
-// Output: one summary line, one line per class (each K row, also at 0), the unexplained count with
-// its 3 reasons, then one line per case that differs: "#<line> <class> (<reason>)". No byte of a
+// Output: one summary line, one line per class (each K row, R-UCD and node form, also at 0; the
+// R-UCD line also counts the --rucd cases), the unexplained count with its 3 reasons, then one
+// line per case that differs: "#<line> <class> (<reason>)". No byte of a
 // case is printed (the corpora of the fuzz targets go through this tool, and the fuzz rule of
 // fuzz/README.md holds: no input bytes leave the run); --show adds each case and its 3 results.
 //
 //   node tools/url-ref/compare.mjs --cases c.jsonl --port p.out --node n.out --ada a.out \
-//     --ucd <dir> [--show]
+//     --ucd <dir> [--rucd r.txt] [--port-node-form pf.out --ada-node-form af.out] [--show]
 //   node --test tools/url-ref/compare.test.mjs          (the tests; not a CI step: R38 section 9.4
 //                                                         keeps tools/url-ref out of CI)
 //
@@ -106,8 +133,17 @@ export function parseCase(line, where = "case") {
   if (typeof value === "string") {
     return { input: value, base: null, setters: [] };
   }
-  if (value === null || typeof value !== "object" || Array.isArray(value) || typeof value.input !== "string") {
-    throw new FormatError(`${where}: neither a string nor an object with an input string`);
+  if (Array.isArray(value)) {
+    if (value.length !== 2 || value.some((v) => typeof v !== "string")) {
+      throw new FormatError(`${where}: an array that is not [input, base]`);
+    }
+    return { input: value[0], base: value[1], setters: [] };
+  }
+  if (value === null || typeof value !== "object" || typeof value.input !== "string") {
+    throw new FormatError(`${where}: neither a string, nor [input, base], nor an object with an input string`);
+  }
+  if (value.limit !== undefined) {
+    throw new FormatError(`${where}: a limit (node has none: not a level 1 case)`);
   }
   const base = value.base ?? null;
   if (base !== null && typeof base !== "string") {
@@ -124,6 +160,9 @@ export function parseCase(line, where = "case") {
   }
   return { input: value.input, base, setters };
 }
+
+/** The setter results of a "[...]" word: t true, f false, - null. */
+const RESULT_CHARS = { t: true, f: false, "-": null };
 
 /** One result line as null (fail) or {href, numbers?, results?} (header). */
 export function parseResult(line, where = "result") {
@@ -155,15 +194,28 @@ export function parseResult(line, where = "result") {
     }
     return out;
   }
-  const words = line.split(" ");
+  if (!line.startsWith("ok ")) {
+    throw new FormatError(`${where}: neither fail, nor "ok <href> <9 numbers>", nor JSON`);
+  }
+  const words = line.slice(3).split(" ");
+  let results;
+  const last = words[words.length - 1];
+  if (/^\[[tf-]*\]$/.test(last)) {
+    results = [...last.slice(1, -1)].map((ch) => RESULT_CHARS[ch]);
+    words.pop();
+  }
   if (words.length < 10) {
-    throw new FormatError(`${where}: neither fail, nor an href and 9 numbers, nor JSON`);
+    throw new FormatError(`${where}: "ok" and fewer than an href and 9 numbers`);
   }
   const numbers = words.slice(-9).map((w) => (/^\d+$/.test(w) ? Number(w) : NaN));
   if (!isNumbers(numbers)) {
-    throw new FormatError(`${where}: the last 9 words are not whole numbers`);
+    throw new FormatError(`${where}: the 9 words before the end are not whole numbers`);
   }
-  return { href: words.slice(0, -9).join(" "), numbers };
+  const out = { href: words.slice(0, -9).join(" "), numbers };
+  if (results !== undefined) {
+    out.results = results;
+  }
+  return out;
 }
 
 function isNumbers(list) {
@@ -435,11 +487,13 @@ function k4Results(c, port, node) {
 }
 
 /**
- * The class of one case: {cls: "equal" | "K1" .. "K6" | "unexplained", reason}. `ada` is
- * undefined when the run has no ada result for the case. `ucd` is the value of ucdFrom.
+ * The class of one case: {cls: "equal" | "K1" .. "K6" | "R-UCD" | "node form" | "unexplained",
+ * reason}. `ada` is undefined when the run has no ada result for the case. `ucd` is the value of
+ * ucdFrom. `rucd`: the case is one that --rucd names (the replay of run (b) explains port !=
+ * ada). `form`: {port, ada}, the results in node's form (header), or undefined.
  */
-export function classify(c, port, node, ada, ucd) {
-  const portIsAda = ada !== undefined && sameResult(port, ada);
+export function classify(c, port, node, ada, ucd, rucd = false, form = undefined) {
+  const portIsAda = ada !== undefined && (sameResult(port, ada) || rucd);
   const unassigned = [port, node, ada]
     .filter((r) => r !== undefined)
     .map(hostText)
@@ -452,9 +506,15 @@ export function classify(c, port, node, ada, ucd) {
     }
     return { cls: "unexplained", reason: "port != ada" };
   }
+  if (rucd && sameResult(node, ada)) {
+    return { cls: "R-UCD", reason: "node = ada" };
+  }
   let reason;
   if (portIsAda) {
-    reason = "port = ada";
+    reason = rucd ? "port = ada by R-UCD" : "port = ada";
+    if (form !== undefined && sameResult(form.port, form.ada) && sameResult(form.port, node)) {
+      return { cls: "node form", reason };
+    }
   } else if (waived(port, node) && (ada === undefined || waived(port, ada))) {
     reason = "unassigned in Unicode 17";
   } else {
@@ -493,24 +553,48 @@ function linesOf(text) {
 }
 
 /**
- * The classifier on the texts of the 4 files: {lines, unexplained}. `files` = {cases, port, node,
- * ada} (texts); `show` adds each case that differs and its 3 results.
+ * The classifier on the texts of the files: {lines, unexplained}. `files` = {cases, port, node,
+ * ada, rucd, portNodeForm, adaNodeForm} (texts; the last 3 may be left out, the last 2 both or
+ * neither); `show` adds each case that differs and its 3 results.
  */
 export function compare(files, ucd, show = false) {
   const cases = linesOf(files.cases).map((l, i) => parseCase(l, `cases line ${i + 1}`));
   const results = {};
-  for (const side of ["port", "node", "ada"]) {
+  const hasForm = files.portNodeForm !== undefined;
+  if (hasForm !== (files.adaNodeForm !== undefined)) {
+    throw new FormatError("usage: --port-node-form and --ada-node-form go together");
+  }
+  const sides = [
+    ["port", "port"],
+    ["node", "node"],
+    ["ada", "ada"],
+    ...(hasForm ? [["portNodeForm", "port-node-form"], ["adaNodeForm", "ada-node-form"]] : []),
+  ];
+  for (const [side, flag] of sides) {
     const lines = linesOf(files[side]);
     if (lines.length !== cases.length) {
-      throw new FormatError(`--${side}: ${lines.length} lines for ${cases.length} cases`);
+      throw new FormatError(`--${flag}: ${lines.length} lines for ${cases.length} cases`);
     }
-    results[side] = lines.map((l, i) => parseResult(l, `${side} line ${i + 1}`));
+    results[side] = lines.map((l, i) => parseResult(l, `${flag} line ${i + 1}`));
   }
-  const counts = Object.fromEntries(["equal", ...K_ROWS, "unexplained"].map((k) => [k, 0]));
+  // The --rucd cases: each a case line where the port and ada differ.
+  const rucd = new Set();
+  for (const [i, l] of linesOf(files.rucd ?? "").entries()) {
+    const n = /^[1-9]\d*$/.test(l) ? Number(l) : NaN;
+    if (!(n <= cases.length) || rucd.has(n)) {
+      throw new FormatError(`--rucd line ${i + 1}: not a case line number, or named twice`);
+    }
+    if (sameResult(results.port[n - 1], results.ada[n - 1])) {
+      throw new FormatError(`--rucd line ${i + 1}: case ${n} has port = ada`);
+    }
+    rucd.add(n);
+  }
+  const counts = Object.fromEntries(["equal", ...K_ROWS, "R-UCD", "node form", "unexplained"].map((k) => [k, 0]));
   const reasons = Object.fromEntries(REASONS.map((r) => [r, 0]));
   const differ = [];
   cases.forEach((c, i) => {
-    const got = classify(c, results.port[i], results.node[i], results.ada[i], ucd);
+    const form = hasForm ? { port: results.portNodeForm[i], ada: results.adaNodeForm[i] } : undefined;
+    const got = classify(c, results.port[i], results.node[i], results.ada[i], ucd, rucd.has(i + 1), form);
     counts[got.cls]++;
     if (got.cls === "equal") return;
     if (got.cls === "unexplained") reasons[got.reason]++;
@@ -525,21 +609,25 @@ export function compare(files, ucd, show = false) {
   const lines = [
     `compare: ${cases.length} cases: ${counts.equal} equal, ${cases.length - counts.equal} differ`,
     ...K_ROWS.map((k) => `${k} ${counts[k]}`),
+    `R-UCD ${counts["R-UCD"]} (node = ada; --rucd names ${rucd.size} cases: port != ada, explained by the replay of run (b))`,
+    `node form ${counts["node form"]} (port = ada; in node's form the port and ada give node's result${hasForm ? "" : "; not run"})`,
     `unexplained ${counts.unexplained} (${REASONS.map((r) => `${r} ${reasons[r]}`).join(", ")})`,
     ...differ,
   ];
   return { lines, unexplained: counts.unexplained };
 }
 
-/** The command line (header) as {cases, port, node, ada, ucd, show}. */
+/** The command line (header) as {cases, port, node, ada, ucd, rucd?, port-node-form?,
+ * ada-node-form?, show}. */
 export function parseArgs(argv) {
   const out = { show: false };
   const names = ["cases", "port", "node", "ada", "ucd"];
+  const optional = ["rucd", "port-node-form", "ada-node-form"];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--show") {
       out.show = true;
-    } else if (a.startsWith("--") && names.includes(a.slice(2)) && i + 1 < argv.length && out[a.slice(2)] === undefined) {
+    } else if (a.startsWith("--") && [...names, ...optional].includes(a.slice(2)) && i + 1 < argv.length && out[a.slice(2)] === undefined) {
       out[a.slice(2)] = argv[++i];
     } else {
       throw new FormatError(`usage: an unknown or repeated argument ${JSON.stringify(a)}`);
@@ -557,6 +645,15 @@ function main() {
     const args = parseArgs(process.argv.slice(2));
     const read = (p) => readFileSync(p, "utf8");
     const files = { cases: read(args.cases), port: read(args.port), node: read(args.node), ada: read(args.ada) };
+    if (args.rucd !== undefined) {
+      files.rucd = read(args.rucd);
+    }
+    if (args["port-node-form"] !== undefined) {
+      files.portNodeForm = read(args["port-node-form"]);
+    }
+    if (args["ada-node-form"] !== undefined) {
+      files.adaNodeForm = read(args["ada-node-form"]);
+    }
     result = compare(files, loadUcd(args.ucd), args.show);
   } catch (e) {
     process.stderr.write(`compare.mjs: ${e.message}\n`);
