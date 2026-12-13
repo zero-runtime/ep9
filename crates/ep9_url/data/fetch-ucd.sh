@@ -14,10 +14,23 @@
 # Unicode 17.0.0 files of ep9_url" of the release leg, whose folder the IdnaTestV2.txt run of the
 # ep9_url tests reads (EP9_URL_UCD_DIR).
 #
-#   crates/ep9_url/data/fetch-ucd.sh <dir>
+# Time limits, so a stalled download cannot use up the CI job before the retry of the step: each
+# curl try connects in 10 s, stops after 15 s below 1 KiB/s, and ends in 60 s; curl tries a file
+# up to 4 times; no try starts after the run's limit, $FETCH_UCD_SECONDS (default 120). So a run
+# ends in about 180 s at most, and a CI step (a run, 20 s, a second run) in about 6.5 min, inside
+# the 15 min of the dependency-guards job and the 30 min of the release leg. A normal run takes a
+# few seconds (7 files, 6.5 MB).
+#
+#   [FETCH_UCD_SECONDS=<s>] crates/ep9_url/data/fetch-ucd.sh <dir>
 set -euo pipefail
 [ "$#" -eq 1 ] || { echo "usage: fetch-ucd.sh <dir>" >&2; exit 2; }
 dir="$1"
+limit="${FETCH_UCD_SECONDS:-120}"
+case "$limit" in
+  '' | *[!0-9]*) echo "fetch-ucd.sh: FETCH_UCD_SECONDS=$limit is not a whole number of seconds" >&2; exit 2 ;;
+esac
+limit=$((10#$limit))
+SECONDS=0
 base=https://www.unicode.org/Public/17.0.0
 # <path under $base> <sha256>
 FILES=(
@@ -44,8 +57,14 @@ for entry in "${FILES[@]}"; do
   if [ -f "$dir/$name" ] && [ "$(sha256 "$dir/$name")" = "$want" ]; then
     continue
   fi
+  left=$((limit - SECONDS))
+  if [ "$left" -le 0 ]; then
+    echo "fetch-ucd.sh: the run's limit of $limit s is used up before $base/$path" >&2
+    exit 1
+  fi
   rm -f "$dir/$name" "$dir/$name.part"
-  curl -sSfL --retry 3 -o "$dir/$name.part" "$base/$path"
+  curl -sSfL --connect-timeout 10 --speed-limit 1024 --speed-time 15 --max-time 60 \
+    --retry 3 --retry-max-time "$left" -o "$dir/$name.part" "$base/$path"
   got="$(sha256 "$dir/$name.part")"
   if [ "$got" != "$want" ]; then
     rm -f "$dir/$name.part"

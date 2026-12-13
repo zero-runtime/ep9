@@ -59,6 +59,7 @@ Inputs
   decomposition (flags, full decomposition): 0 code points differ
   Joining_Type: 0 code points differ
   composition (the pairs of each starter): 0 code points differ
+  composition pair order (the generated second code points of each starter strictly increase), every code point: 0 starters out of order
 
 3. For information: the v4.0.0 blob against the generated Unicode 17 tables
    (R38 class K6: the sections of the data in node's ada 4.0.0 that are older than

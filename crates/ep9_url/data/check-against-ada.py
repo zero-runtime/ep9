@@ -22,6 +22,8 @@ generator: the committed file is what is checked). Then, per code point, with ad
         Joining_Type                                                   every code point assigned
                                                                        in UCD 17
     the raw arrays of each section are compared too (equal or not, for information).
+    the order of the generated composition pairs: the second code points of each starter
+    strictly increase (the runtime binary-searches them; the compare above sorts them)
 
 Each difference is printed with its explanation. The script reads the UCD files with its own
 parser (not the generator's) and checks that the generated value is the UCD value: then the
@@ -111,12 +113,16 @@ class Tables:
         s = self.s
         return s["ccc_block"][s["ccc_index"][cp >> 8] * self.ccols + (cp & 255)]
 
-    def compositions(self, cp):
+    def composition_pairs(self, cp):
+        """The (second, composite) pairs of the starter cp, in table order."""
         s = self.s
         base = s["composition_index"][cp >> 8] * self.kcols + (cp & 255)
         a, b = s["composition_block"][base], s["composition_block"][base + 1]
         d = s["composition_data"][a:b]
-        return {d[i]: d[i + 1] for i in range(0, len(d), 2)}
+        return [(d[i], d[i + 1]) for i in range(0, len(d), 2)]
+
+    def compositions(self, cp):
+        return dict(self.composition_pairs(cp))
 
     @staticmethod
     def _in(flat, cp):
@@ -408,6 +414,22 @@ def compare(title, cps, ours, theirs, ucd_value, ucd, fmt=str, limit=40):
     return diffs
 
 
+def pair_order(title, t):
+    """Counts the starters whose second code points do not strictly increase (unsorted or
+    repeated): ada's compose and normalize.rs search_pairs binary-search them."""
+    global unexplained
+    bad = []
+    for cp in range(TOP):
+        seconds = [s for s, _ in t.composition_pairs(cp)]
+        if any(a >= b for a, b in zip(seconds, seconds[1:])):
+            bad.append(cp)
+    unexplained += len(bad)
+    out(f"  {title}: {len(bad)} starters out of order" + (" (GENERATOR BUG)" if bad else ""))
+    for cp in bad[:40]:
+        out(f"    {u(cp)}: {fmt_pairs(t.composition_pairs(cp))}")
+    return bad
+
+
 def raw_line(name, ours, theirs):
     same = ours == theirs
     out(f"    {name:<22} {'equal' if same else 'differs'}  "
@@ -494,6 +516,9 @@ def main():
             ucd_pairs.setdefault(one[0], []).append((one[1], c))
     compare("composition (the pairs of each starter)", assigned, pairs17(gen), pairs17(a411),
             lambda cp: tuple(sorted(ucd_pairs.get(cp, []))), ucd, fmt_pairs)
+    # The compare above sorts the pairs, so it cannot see their order; the runtime needs it.
+    pair_order("composition pair order (the generated second code points of each starter "
+               "strictly increase), every code point", gen)
     out()
 
     out("3. For information: the v4.0.0 blob against the generated Unicode 17 tables")

@@ -260,6 +260,29 @@ mod tests {
         assert_eq!(compose(0x41, 0x41), None);
     }
 
+    /// The pairs of each starter are in strictly increasing order of the second code point:
+    /// `normalize.rs` binary-searches them (`search_pairs`, ada's search in `compose` and
+    /// `has_composition`). A test here, not a const assert in `tables.rs`: that file is the
+    /// generator's output, and `--check` passes a file that a broken generator wrote.
+    #[test]
+    fn composition_pairs_ascend() {
+        let mut starters = 0;
+        for (r, row) in COMPOSITION_BLOCK.iter().enumerate() {
+            for (c, w) in row.windows(2).enumerate() {
+                let data = &COMPOSITION_DATA[usize::from(w[0])..usize::from(w[1])];
+                let (pairs, rest) = data.as_chunks::<2>();
+                assert!(rest.is_empty(), "row {r} column {c}: half a pair");
+                starters += usize::from(!pairs.is_empty());
+                assert!(
+                    pairs.windows(2).all(|p| p[0][0] < p[1][0]),
+                    "row {r} column {c}: the second code points do not strictly increase: \
+                     {pairs:X?}"
+                );
+            }
+        }
+        assert!(starters > 0);
+    }
+
     #[test]
     fn identifier_and_validity_spot_checks() {
         assert!(in_ranges(ID_START, u32::from('A')));
