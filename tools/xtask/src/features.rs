@@ -173,9 +173,12 @@ mod tests {
     /// The per-package rule of one cell (H27 Rules: per package, never `--workspace`). Every set
     /// but `ep9c` names its package with `-p`, as the 9 cells of the first 3 sets always did. The
     /// set `ep9c` (its own workspace of one package, H27-Q4) names one manifest, exactly
-    /// `crates/ep9c/Cargo.toml` (the short form `-m` counts as a manifest too), and no `-p` in
-    /// any form cargo reads as a package selector: `-p X`, `-pX`, `-p=X`, `--package X` or
-    /// `--package=X`. No cell has `--workspace` or `--all`.
+    /// `crates/ep9c/Cargo.toml` (a token that begins with `--manifest-path` or `-m` counts as
+    /// one), and no token that begins with `-p` or `--package` (`-p`, `-p<pkg>`, `-p=<pkg>`,
+    /// `--package`, `--package=<pkg>`). The rule does not look inside a short cluster such as
+    /// `-qp <pkg>`, but the 3 `ep9c` cells (build, test, clippy) are pinned in full
+    /// (`the_ep9c_set_builds_its_manifest_into_the_root_target_dir`), so any other added token
+    /// fails that pin. No cell has `--workspace` or `--all`.
     fn one_package(set: &str, a: &[String]) -> bool {
         let package = if set == "ep9c" {
             let manifests = a
@@ -215,8 +218,13 @@ mod tests {
 
     /// `--manifest-path` is a one-package form only in the set `ep9c`, and only with its own
     /// manifest: the `ep9c` cell fails in another set, and in the set `ep9c` another manifest
-    /// (the root one builds every member), a second manifest (also `-m`), `-p` in any form (also
-    /// `--package`), `--workspace` or `--all` fails.
+    /// (the root one builds every member), a second manifest (a token that begins with
+    /// `--manifest-path` or `-m` counts as one), a token that begins with `-p` or `--package`
+    /// (`-p`, `-p<pkg>`, `-p=<pkg>`, `--package`, `--package=<pkg>`), `--workspace` or `--all`
+    /// fails. The rule does not look inside a short cluster such as `-qp <pkg>`, but the 3 `ep9c`
+    /// cells (build, test, clippy) are pinned in full
+    /// (`the_ep9c_set_builds_its_manifest_into_the_root_target_dir`), so any other added token
+    /// fails that pin.
     #[test]
     fn a_manifest_path_cell_outside_the_ep9c_set_fails() {
         let ep9c = cargo_args("ep9c", "build", None);
