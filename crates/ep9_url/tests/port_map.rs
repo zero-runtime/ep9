@@ -6,13 +6,17 @@
 //!       │
 //!       ├──► the pin of third_party/ada-url.commit is named in PORT.md
 //!       │
+//!       ├──► src/**/*.rs: each file in a module cell; each `Ported` line of its header names
+//!       │    the pin, the tag and a row that names the file and is not `planned`, then the
+//!       │    licence line; each `ported` row is named by a `Ported` line of one of its files
+//!       │
 //!       └──► third_party/ada-url/{include,src}: the same file list; per file the line count
 //!            (wc -l) and the git blob hash (SHA-1 of "blob <len>\0" + the bytes)
 //! ```
 //!
 //! CI syncs the checkout and sets `EP9_URL_REQUIRE_ADA=1`: there a missing checkout fails. A local
 //! run without it prints a skip line.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The phases of R38 section 12.1, in order.
@@ -22,6 +26,16 @@ const PHASES: [&str; 14] = [
 
 /// The files of ada's `include/` and `src/` at the pin (R38 section 2.2: 62 files).
 const ADA_FILES: usize = 62;
+
+/// The tag of the pin (PORT.md: "tag v4.1.1, commit <pin>").
+const TAG: &str = "v4.1.1";
+
+/// The licence line after the `Ported` lines of a file header (PORT.md rule 1).
+const LICENCE_LINE: &str = "// ada-url is MIT OR Apache-2.0; ep9 takes the MIT side: the text is in \
+                            THIRD-PARTY-LICENSE (entry \"ada-url (MIT)\").";
+
+/// The first line of the module of the `new` row (PORT.md rule 1).
+const EP9_LINE: &str = "// ep9 code, not ported from ada-url";
 
 /// One row of the port map.
 #[derive(Debug)]
@@ -138,7 +152,141 @@ fn port_map_rows_are_well_formed() {
         for phase in r.phase.split("; ") {
             assert!(PHASES.contains(&phase), "{what}: phase {phase}");
         }
-        assert!(matches!(r.status.as_str(), "planned" | "ported"), "{what}");
+        let phases: Vec<&str> = r.phase.split("; ").collect();
+        match r.status.as_str() {
+            "planned" | "ported" => {}
+            other => {
+                // `ported: U1a` lists the first phases of the row, not all of them.
+                let done: Vec<&str> = other
+                    .strip_prefix("ported: ")
+                    .unwrap_or_else(|| panic!("{what}: status {other}"))
+                    .split("; ")
+                    .collect();
+                assert!(
+                    done.len() < phases.len() && phases.starts_with(&done),
+                    "{what}: the phases of the status are the first phases of the row"
+                );
+            }
+        }
+    }
+}
+
+/// The module paths of a module cell (`` `a.rs`; `b/*.rs` `` -> `a.rs`, `b/*.rs`).
+fn modules(r: &Row) -> Vec<String> {
+    r.module.split(';').map(plain).collect()
+}
+
+/// Whether a module cell entry names the file `rel` (a path under `src/`); `dir/*.rs` names
+/// every file of `dir`.
+fn names(entry: &str, rel: &str) -> bool {
+    match entry.strip_suffix("*.rs") {
+        Some(dir) => rel.starts_with(dir) && rel.ends_with(".rs"),
+        None => entry == rel,
+    }
+}
+
+/// The ada paths of the `Ported` lines at the top of a file, and the line after them.
+fn header(text: &str, pin: &str) -> (Vec<String>, Option<String>) {
+    let mut paths = Vec::new();
+    let mut lines = text.lines();
+    let mut after = None;
+    for line in lines.by_ref() {
+        match line.strip_prefix("// Ported for ep9 from ada-url ") {
+            Some(rest) => {
+                let tail = format!(" at {pin} ({TAG}).");
+                let path = rest
+                    .strip_suffix(&tail)
+                    .unwrap_or_else(|| panic!("the Ported line names the pin and the tag: {line}"));
+                paths.push(path.to_string());
+            }
+            None => {
+                after = Some(line.to_string());
+                break;
+            }
+        }
+    }
+    (paths, after)
+}
+
+#[test]
+fn ported_files_name_the_pin() {
+    let pin = pin();
+    let text = read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("PORT.md"));
+    assert!(
+        text.contains(&format!("tag {TAG}, commit {pin}")),
+        "PORT.md names the tag {TAG} with the pin"
+    );
+    let rows = rows();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = BTreeSet::new();
+    walk(&src, &src, &mut files);
+    files.retain(|f| f.ends_with(".rs"));
+    // The ada paths each file's header names.
+    let mut named: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for rel in &files {
+        let rows_of_file: Vec<&Row> = rows
+            .iter()
+            .filter(|r| modules(r).iter().any(|m| names(m, rel)))
+            .collect();
+        assert!(
+            !rows_of_file.is_empty(),
+            "src/{rel} is named in a PORT.md module cell"
+        );
+        let body = read(&src.join(rel));
+        let (paths, after) = header(&body, &pin);
+        if !paths.is_empty() {
+            assert_eq!(
+                after.as_deref(),
+                Some(LICENCE_LINE),
+                "src/{rel}: the licence line"
+            );
+        }
+        let want: BTreeSet<String> = rows_of_file
+            .iter()
+            .filter(|r| r.status.starts_with("ported"))
+            .filter_map(|r| r.ada.clone())
+            .collect();
+        let have: BTreeSet<String> = paths.iter().cloned().collect();
+        assert_eq!(have.len(), paths.len(), "src/{rel}: no ada path twice");
+        // A file names each ported ada file whose row names it; a row of several files is
+        // named by at least one of them (checked below), so `have` may hold fewer.
+        for path in &have {
+            let row = rows
+                .iter()
+                .find(|r| r.ada.as_deref() == Some(path.as_str()))
+                .unwrap_or_else(|| panic!("src/{rel}: {path} is a PORT.md row"));
+            assert!(
+                matches!(row.state.as_str(), "in" | "part"),
+                "src/{rel}: {path} is ported"
+            );
+            assert!(
+                want.contains(path),
+                "src/{rel}: the row of {path} names the file and is not planned"
+            );
+        }
+        if rows_of_file.iter().any(|r| r.state == "new") {
+            assert!(paths.is_empty(), "src/{rel}: ep9 code names no ada file");
+            assert!(
+                body.starts_with(EP9_LINE),
+                "src/{rel} starts with the ep9 line"
+            );
+        }
+        named.insert(rel.clone(), paths);
+    }
+    // The rows with Rust code: not `planned`, not out (`-`).
+    for r in rows.iter().filter(|r| r.status.starts_with("ported")) {
+        let mods = modules(r);
+        let files_of_row: Vec<&String> = files
+            .iter()
+            .filter(|f| mods.iter().any(|m| names(m, f)))
+            .collect();
+        match &r.ada {
+            Some(path) => assert!(
+                files_of_row.iter().any(|f| named[*f].contains(path)),
+                "{path}: a file of its module cell names it in its header"
+            ),
+            None => assert!(!files_of_row.is_empty(), "{r:?}: its module exists"),
+        }
     }
 }
 

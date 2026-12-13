@@ -13,23 +13,31 @@
   section 2.2; new = ep9 code that is not in ada); the Rust module in `crates/ep9_url/src/`; the
   phase; the status; a note. It started as a copy of R38's port table
   ([port-table.tsv](../../docs/research/artifacts/ada-port/port-table.tsv)).
-- **Status.** `planned`: no Rust code yet. `ported`: the phase that ports the file merged (a file of
-  2 phases is `ported` when the last one merged). `-`: out. Each phase PR sets the status of its
-  rows.
+- **Status.** `planned`: no Rust code yet. `ported`: every phase of the row merged. `ported: U1a`
+  (a list of phases): a row of several phases, with the parts of the listed phases merged (the
+  first phases of the row, in order). `-`: out. Each phase PR sets the status of its rows.
 - **The check.** `tests/port_map.rs` reads this table: every row names a known phase and a state,
-  and the table names the pin of `third_party/ada-url.commit`. When the checkout is there (CI syncs
-  it and sets `EP9_URL_REQUIRE_ADA=1`, so a missing checkout fails there; a local run without it
-  prints a skip line), the file list of `include/` and `src/`, each line count and each blob hash
-  must equal the table.
+  and the table names the pin of `third_party/ada-url.commit`. It also reads the files of `src/`:
+  each file is named in the module column; each `Ported` line of a file header (rule 1) names the
+  pin, the tag and a row that names the file and is not `planned`; each row that is `ported` (or
+  `ported: ...`) is named by a `Ported` line of one of its files; the module of the `new` row
+  starts with the ep9 line. When the checkout is there (CI syncs it and sets
+  `EP9_URL_REQUIRE_ADA=1`, so a missing checkout fails there; a local run without it prints a skip
+  line), the file list of `include/` and `src/`, each line count and each blob hash must equal the
+  table.
 
 ## Rules of the port (R38 sections 3, 4.3, 6.2, 11)
 
-1. **File header.** Each ported file starts with these 2 lines (the path is the ada file):
+1. **File header.** Each ported file starts with these lines: one `Ported` line per ada file it
+   ports (the path is the ada file), then the licence line:
 
    ```text
    // Ported for ep9 from ada-url <path> at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
    // ada-url is MIT OR Apache-2.0; ep9 takes the MIT side: the text is in THIRD-PARTY-LICENSE (entry "ada-url (MIT)").
    ```
+
+   The module of the `new` row (code that is not in ada) starts with
+   `// ep9 code, not ported from ada-url` instead.
 
 2. **One module, one ada file**, where the table says so. Function names keep ada's names in snake
    case. Each function doc names the ada function and the line it comes from.
@@ -51,35 +59,35 @@
 | `include/ada.h` | 69 | e1eed1d41dbbf0f11ee513720d19fbb37fcbefd2 | out | - | - | - | umbrella header |
 | `include/ada/ada_idna.h` | 209 | 4e3d1476ffd3efbf4dba1d5f5c28704923f231ff | in | `idna/mod.rs` | U2 | planned | the IDNA public functions |
 | `include/ada/ada_version.h` | 20 | c1d0a564f166ba4012ba67350f064e2ef7f8f9a7 | out | - | - | - | version constants; PORT.md names the tag |
-| `include/ada/character_sets-inl.h` | 523 | 501fe447a8d5b611a4609a379cfbd8e7c68830e4 | in | `character_sets.rs` | U1a | planned | 7 encode-set bitmaps, the %XX table |
-| `include/ada/character_sets.h` | 24 | c4ed903874e90080886c52fc3ef3cb2af5f5955f | in | `character_sets.rs` | U1a | planned | - |
-| `include/ada/checkers-inl.h` | 252 | 6a3a654fc04d69c7dc150c8ab951c06f3988a4e0 | in | `checkers.rs` | U1a | planned | no AVX-512 body |
-| `include/ada/checkers.h` | 132 | 87ca75a16f9476d7a0cb9a11d55a9f7e0c9a4af2 | in | `checkers.rs` | U1a | planned | - |
+| `include/ada/character_sets-inl.h` | 523 | 501fe447a8d5b611a4609a379cfbd8e7c68830e4 | in | `character_sets.rs` | U1a | ported | 7 encode-set bitmaps, the %XX table |
+| `include/ada/character_sets.h` | 24 | c4ed903874e90080886c52fc3ef3cb2af5f5955f | in | `character_sets.rs` | U1a | ported | - |
+| `include/ada/checkers-inl.h` | 252 | 6a3a654fc04d69c7dc150c8ab951c06f3988a4e0 | in | `checkers.rs` | U1a | ported | no AVX-512 body |
+| `include/ada/checkers.h` | 132 | 87ca75a16f9476d7a0cb9a11d55a9f7e0c9a4af2 | in | `checkers.rs` | U1a | ported | - |
 | `include/ada/common_defs.h` | 300 | 68e9bb775c082ebb30479931ecf52d1d6190deb7 | out | - | - | - | compiler macros |
 | `include/ada/encoding_type.h` | 41 | 530a733fe1c85bd94df187276020889a0b99cbe7 | out | - | - | - | the port takes UTF-8 bytes only |
-| `include/ada/errors.h` | 20 | 79703f0a659180d8dddfab7d463b1c7db095cde6 | in | `error.rs` | U1a | planned | ParseError |
+| `include/ada/errors.h` | 20 | 79703f0a659180d8dddfab7d463b1c7db095cde6 | in | `error.rs` | U1a | ported | ParseError |
 | `include/ada/expected.h` | 2511 | f85aa053d50072ef9cc1db232a5fe42799164497 | out | - | - | - | tl::expected; Rust has Result |
-| `include/ada/helpers.h` | 237 | 5252f8def2bd2ca2aa82493c355661f0dce2b2e6 | in | `helpers.rs` | U1a | planned | - |
+| `include/ada/helpers.h` | 237 | 5252f8def2bd2ca2aa82493c355661f0dce2b2e6 | in | `helpers.rs`; `url.rs` | U1a; U1b | ported: U1a | the declaration of strip_trailing_spaces_from_opaque_path goes with the URL type (U1b); overlaps and concat are not ported (Rust borrows; slice concat) |
 | `include/ada/implementation-inl.h` | 124 | 03e94dc4b7dec65fc0ebcb43b53364f80d664d8b | in | `lib.rs` | U1c | planned | - |
 | `include/ada/implementation.h` | 234 | 4f6ddb848d56b9077900cd305974ffb1a8bba60b | in | `lib.rs` | U1c | planned | parse, can_parse, href_from_file, the length limit as Options |
 | `include/ada/log.h` | 45 | c05526ae83148405b18d4e59fa6070ac1c5408f1 | out | - | - | - | no logging |
 | `include/ada/parser-inl.h` | 282 | 6f1d915a92e1d513252bb7481fc32856607d960a | in | `pattern/parser.rs` | U6a | planned | the URLPattern parser template |
 | `include/ada/parser.h` | 104 | f24130f21ce95f7444930e86ccf4d17f41b2bb0e | in | `parser.rs` | U1c | planned | - |
-| `include/ada/scheme-inl.h` | 128 | e5332647594eb2a6f98721f4b572301d1da96e93 | in | `scheme.rs` | U1a | planned | SchemeType, the perfect hash, default ports |
-| `include/ada/scheme.h` | 86 | df9e95dc2a15670c402d1c7384711a468f9ec50f | in | `scheme.rs` | U1a | planned | - |
-| `include/ada/serializers.h` | 58 | c3f21e3af3c1a135fbbbc9c422a406d98d78aec4 | in | `serializers.rs` | U1a | planned | - |
+| `include/ada/scheme-inl.h` | 128 | e5332647594eb2a6f98721f4b572301d1da96e93 | in | `scheme.rs` | U1a | ported | SchemeType, the perfect hash, default ports |
+| `include/ada/scheme.h` | 86 | df9e95dc2a15670c402d1c7384711a468f9ec50f | in | `scheme.rs` | U1a | ported | - |
+| `include/ada/serializers.h` | 58 | c3f21e3af3c1a135fbbbc9c422a406d98d78aec4 | in | `serializers.rs` | U1a | ported | - |
 | `include/ada/state.h` | 138 | 7e758824c9e5a7338381233e7f0e3d9681cd5cc7 | in | `state.rs` | U1b | planned | - |
-| `include/ada/unicode-inl.h` | 55 | 6811c1627bfda4ff27f54aa983d4a4dbdd53f096 | in | `unicode.rs` | U1a | planned | - |
-| `include/ada/unicode.h` | 253 | d22028e4135d4c252b599187ab574a8c04c24f8e | in | `unicode.rs` | U1a | planned | - |
+| `include/ada/unicode-inl.h` | 55 | 6811c1627bfda4ff27f54aa983d4a4dbdd53f096 | in | `unicode.rs` | U1a | ported | - |
+| `include/ada/unicode.h` | 253 | d22028e4135d4c252b599187ab574a8c04c24f8e | in | `unicode.rs` | U1a; U2 | ported: U1a | the declaration of to_ascii comes with it (U2) |
 | `include/ada/url-inl.h` | 359 | d4abebd09b1d7e46d224d91d75b4fc06ca74b088 | out | - | - | - | the ada::url type |
 | `include/ada/url.h` | 518 | b9d787f639491d07fe160806d5dfc35f0acab8aa | out | - | - | - | the ada::url type |
 | `include/ada/url_aggregator-inl.h` | 1143 | 3f8333b50989e2d5063da3a24e70cf42d573b3b2 | in | `url.rs` | U1b | planned | getters, buffer edits, the offset shift helper |
 | `include/ada/url_aggregator.h` | 465 | b665265c9d4b14498e5cbf93c30f007dbe6183c5 | in | `url.rs` | U1b | planned | the struct |
 | `include/ada/url_base-inl.h` | 36 | 979602af21b569e3ca8fb73353e95b9738fbdedf | in | `url.rs` | U1b | planned | folded: one type, no virtual base |
 | `include/ada/url_base.h` | 148 | 3880596d8c1fd6e608c2036fb117e39535d90f13 | in | `url.rs` | U1b | planned | folded: one type, no virtual base |
-| `include/ada/url_components-inl.h` | 86 | 18e2dc7cbacb300e3b05fc825061f09575effe0d | in | `components.rs` | U1a | planned | - |
-| `include/ada/url_components.h` | 95 | 84bef80853fab6011a6fbae4a8de938650de5d1c | in | `components.rs` | U1a | planned | 8 offsets |
-| `include/ada/url_ip-inl.h` | 294 | af0525121b5aa7a2ab3f72cb8756231673019e55 | in | `ip.rs` | U1a | planned | no AVX-512 body |
+| `include/ada/url_components-inl.h` | 86 | 18e2dc7cbacb300e3b05fc825061f09575effe0d | in | `components.rs` | U1a | ported | - |
+| `include/ada/url_components.h` | 95 | 84bef80853fab6011a6fbae4a8de938650de5d1c | in | `components.rs` | U1a | ported | 8 offsets |
+| `include/ada/url_ip-inl.h` | 294 | af0525121b5aa7a2ab3f72cb8756231673019e55 | in | `ip.rs` | U1a | ported | no AVX-512 body |
 | `include/ada/url_pattern-inl.h` | 737 | aa095e295fb62c54ba1e05c3098bea94e5b3f163 | in | `pattern/component.rs`; `pattern/mod.rs` | U6b | planned | - |
 | `include/ada/url_pattern.h` | 452 | 9b99691b4fd50101b917ee0b43275a0d0fd9361a | in | `pattern/mod.rs` | U6b | planned | - |
 | `include/ada/url_pattern_helpers-inl.h` | 1156 | 0e4f5257c3995171ff5ecd29413113ace18c9bc1 | in | `pattern/tokenizer.rs`; `pattern/parser.rs` | U6a | planned | - |
@@ -95,19 +103,19 @@
 | `src/ada.cpp` | 24 | 784274734b0b02da2f215ddd47ff2ee55e3479d2 | out | - | - | - | amalgamation unit |
 | `src/ada_c.cpp` | 791 | 43232d125b96deaa45c34f90f3b75eea748afa1c | out | - | - | - | C API |
 | `src/ada_idna.cpp` | 7012 | ae2774a0d176e3d975f7d4158827ebff30f79327 | part | `idna/*.rs` | U2 | planned | logic in; the table blob, the inflater and the atomic table init are out; tables are generated in the repo |
-| `src/checkers.cpp` | 124 | fc00c213ed636a5489cd629255eba492b3a91b2f | in | `checkers.rs` | U1a | planned | - |
-| `src/helpers.cpp` | 1093 | e8c43094604f9184c7574d1cc8dda03efa0a4623 | in | `helpers.rs`; `simd/delim.rs` | U1a; U5b | planned | scalar and table bodies first; the SIMD bodies in U5b |
+| `src/checkers.cpp` | 124 | fc00c213ed636a5489cd629255eba492b3a91b2f | in | `checkers.rs` | U1a | ported | - |
+| `src/helpers.cpp` | 1093 | e8c43094604f9184c7574d1cc8dda03efa0a4623 | in | `helpers.rs`; `state.rs`; `url.rs`; `simd/delim.rs` | U1a; U1b; U5b | ported: U1a | U1a: the scalar and table bodies; U1b: get_state and to_string(state) with state.rs, strip_trailing_spaces_from_opaque_path with url.rs; U5b: the SIMD bodies of the 2 host-delimiter scans; overlaps is not ported |
 | `src/implementation.cpp` | 552 | 1a56482ef3176c00861ef5e4ce67aa58f2f06516 | in | `lib.rs`; `fast.rs` | U1c; U3; U5a | planned | href_from_file and the limit in U3; the can_parse fast paths in U5a |
 | `src/parser.cpp` | 2897 | d69f514d90a09b375b5f345015dff4d545d0cdcf | in | `parser.rs`; `fast.rs`; `simd/scan.rs` | U1c; U5a; U5b | planned | lines 1840-2897 = parse_url_impl (U1c); lines 1-1839 = class tables, scanners, 3 fast paths (U5a, U5b) |
-| `src/serializers.cpp` | 136 | b1b207f72df071423ce81d53eed4bb670b415877 | in | `serializers.rs` | U1a | planned | - |
-| `src/unicode.cpp` | 717 | 453978abab8bf07816cba29b3dc5606614893839 | in | `unicode.rs`; `simd/tabs.rs` | U1a; U5b | planned | the scalar bodies first; the tab scan SIMD bodies in U5b |
+| `src/serializers.cpp` | 136 | b1b207f72df071423ce81d53eed4bb670b415877 | in | `serializers.rs` | U1a | ported | - |
+| `src/unicode.cpp` | 717 | 453978abab8bf07816cba29b3dc5606614893839 | in | `unicode.rs`; `simd/tabs.rs` | U1a; U2; U5b | ported: U1a | U1a: the scalar and SWAR bodies; U2: to_ascii (it calls the IDNA step); U5b: the tab scan SIMD bodies |
 | `src/unicode_percent_encode.cpp` | 313 | ac98b17bc27f02e1251f38243a205b0e4ec4c12b | in | `simd/pct.rs` | U5b | planned | the scalar percent_encode is in unicode.rs (U1a) |
 | `src/url.cpp` | 931 | 3a2d6b9925de59a15451b862918b54d14deeeed0 | out | - | - | - | the ada::url type |
 | `src/url_aggregator.cpp` | 1732 | 17dbbac08dda6f329f99031ef869a4d0e105d1bf | in | `host.rs`; `setters.rs`; `url.rs` | U1b; U3 | planned | parse_host, IPv4, IPv6, opaque host in U1b; the 10 setters in U3 |
-| `src/url_components.cpp` | 50 | c6f95b624a74207ddc1c10cb10a943d561b6d062 | in | `components.rs` | U1a | planned | check_offset_consistency = validate() |
+| `src/url_components.cpp` | 50 | c6f95b624a74207ddc1c10cb10a943d561b6d062 | in | `components.rs` | U1a | ported | check_offset_consistency = validate() |
 | `src/url_pattern.cpp` | 383 | 9b45c80836d2967aa6598933565afa5b20f4f675 | in | `pattern/mod.rs` | U6b | planned | - |
 | `src/url_pattern_helpers.cpp` | 1261 | a6f056019bf110b8b7c471119c211a15f8e5a28a | in | `pattern/canonicalize.rs`; `pattern/tokenizer.rs` | U6a; U6b | planned | - |
 | `src/url_pattern_list.cpp` | 1152 | fc6db30ffcd4671e05124f2fb72c72627ac3299d | out | - | - | - | url_pattern_list |
 | `src/url_pattern_list_compiler.h` | 141 | d89755d37c30096d92bb3b797722c04e3757ee5e | out | - | - | - | url_pattern_list |
 | `src/url_pattern_regex.cpp` | 87 | 42321eb8275f65a66cc4b8ee3154e7533199788a | out | - | - | - | the std regex provider |
-| (not in ada) | - | - | new | `transcode.rs` | U1a | planned | Latin-1 and UTF-16 to UTF-8, for the VM string boundary |
+| (not in ada) | - | - | new | `transcode.rs` | U1a | ported | Latin-1 and UTF-16 to UTF-8, for the VM string boundary |
