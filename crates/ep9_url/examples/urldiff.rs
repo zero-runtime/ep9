@@ -27,14 +27,17 @@
 //!               host_start, host_end, port, pathname_start, search_start, hash_start (an
 //!               omitted one is 4294967295) and the scheme type (ada's values)
 //!  setters      "fail" (the base or the input does not parse), or the url line of the URL
-//!               after the chain and one word more: "[" + one character per setter + "]",
-//!               t (it gave true), f (false) or - (search and hash give nothing)
+//!               before the first setter, then for each setter a tab, one character and the
+//!               url words of the URL after it: "ok <href> <9 numbers>\t<r> <href> <9
+//!               numbers>...", r = t (it gave true), f (false) or - (search and hash give
+//!               nothing); an href never holds a tab (the parser drops tabs, and the
+//!               serializer percent-encodes the other C0 controls)
 //!  --reparse    setters mode in node's form (node v26.14.0 src/node_url.cc:482-565, the
 //!               binding of the URL setters): each setter runs on the href parsed again (no
 //!               base, the same limit), and the URL takes that result only when the setter
 //!               gives true (search and hash: always); on an href that does not parse again a
 //!               setter gives false (search and hash: -) and the URL stays (for compare.mjs
-//!               --port-node-form)
+//!               --port-node-form); the same answer form
 //!  to-ascii     idna::to_ascii, ada's string form: the result, or "" for a failure
 //!  to-unicode   idna::to_unicode
 //!               both printed in quotes; a byte outside 0x21..=0x7E, '"' and '\' as \xHH
@@ -266,51 +269,55 @@ fn chain_answer(chain: &Chain, reparse: bool) -> String {
     let Ok(mut url) = parse_with(&chain.input, base.as_ref(), &options) else {
         return "fail".to_string();
     };
-    let mut results = String::new();
+    // The URL before the first setter, then the URL after each setter (module docs).
+    let mut out = format!("ok {}", url_words(&url));
     for (which, value) in &chain.setters {
-        // node's form: the setter runs on the href parsed again; the URL takes the result only
-        // when the setter gives true (search and hash always), else it stays as it was.
-        let mut again = None;
-        if reparse {
+        let given = if reparse {
+            // node's form: the setter runs on the href parsed again; the URL takes the result
+            // only when the setter gives true (search and hash always), else it stays as it was.
             match parse_with(url.as_bytes(), None, &options) {
-                Ok(parsed) => again = Some(parsed),
-                Err(_) => {
-                    results.push(if *which >= 8 { '-' } else { 'f' });
-                    continue;
+                Ok(mut again) => {
+                    let given = run_setter(&mut again, *which, value);
+                    if given != Some(false) {
+                        url = again;
+                    }
+                    given
                 }
+                Err(_) => (*which < 8).then_some(false),
             }
-        }
-        let target = again.as_mut().unwrap_or(&mut url);
-        let given = match SETTERS.get(*which).copied().unwrap_or_default() {
-            "href" => Some(target.set_href(value)),
-            "protocol" => Some(target.set_protocol(value)),
-            "username" => Some(target.set_username(value)),
-            "password" => Some(target.set_password(value)),
-            "host" => Some(target.set_host(value)),
-            "hostname" => Some(target.set_hostname(value)),
-            "port" => Some(target.set_port(value)),
-            "pathname" => Some(target.set_pathname(value)),
-            "search" => {
-                target.set_search(value);
-                None
-            }
-            _ => {
-                target.set_hash(value);
-                None
-            }
+        } else {
+            run_setter(&mut url, *which, value)
         };
-        if let Some(parsed) = again
-            && given != Some(false)
-        {
-            url = parsed;
-        }
-        results.push(match given {
+        let mark = match given {
             Some(true) => 't',
             Some(false) => 'f',
             None => '-',
-        });
+        };
+        out.push_str(&format!("\t{mark} {}", url_words(&url)));
     }
-    format!("ok {} [{results}]", url_words(&url))
+    out
+}
+
+/// One setter on a URL: what it gives (search and hash give nothing: `None`).
+fn run_setter(url: &mut Url, which: usize, value: &[u8]) -> Option<bool> {
+    match SETTERS.get(which).copied().unwrap_or_default() {
+        "href" => Some(url.set_href(value)),
+        "protocol" => Some(url.set_protocol(value)),
+        "username" => Some(url.set_username(value)),
+        "password" => Some(url.set_password(value)),
+        "host" => Some(url.set_host(value)),
+        "hostname" => Some(url.set_hostname(value)),
+        "port" => Some(url.set_port(value)),
+        "pathname" => Some(url.set_pathname(value)),
+        "search" => {
+            url.set_search(value);
+            None
+        }
+        _ => {
+            url.set_hash(value);
+            None
+        }
+    }
 }
 
 /// The hex line of a setter chain for ada_ref (module docs).

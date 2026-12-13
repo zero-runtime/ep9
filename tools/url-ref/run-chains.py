@@ -23,37 +23,50 @@ The chains (each a line of urldiff's setters mode: {"input", "base", "limit", "s
            with 1 or 2 of run-b.py's FRAGMENTS put in; 1 in 10 chains has a length limit
            (16 to 512)
 Run (b): one urldiff and one ada_ref process (the same bytes on both sides, through urldiff
-setters --hex); a line that differs is a mismatch. It is explained (rule R-UCD, R38 section
-6.3) only by the replay of run-b.py, both directions, over every IDNA input of the chain:
+setters --hex). An answer holds the URL before the first setter and the URL and the result
+after each setter (urldiff's module docs), so a line that differs is a difference at some
+step: a mismatch. It is explained (rule R-UCD, R38 section 6.3) only by the replay of
+run-b.py, both directions, over the IDNA inputs of the chain on the path of one side:
   the host of the input and of the base (url_host_span: a special scheme with no base or
   another base scheme takes any number of slashes; file: 2 slashes, and '@' and ':' are host
   code points), the host of each href value, and the host part of each host and hostname value
-  while the URL is special (the scheme of the start, then of each href or protocol value that
-  the side took): cut at '#', then at '/', '?', '\\' or (not for file) a ':' outside brackets,
-  tabs and newlines out, percent-decoded.
-  Each changed code point of these is swapped for its twin in all of them (the same twin
-  everywhere; run-b.py's twin rule, its text, escape and ACE label swap); the port runs with
-  ada's twins, ada with the port's twins; the answer gets the twins back in the host of the
-  final href only (the offsets after it move; the setter results stay as they are) and must
-  equal the other side's answer. Every other mismatch is unexplained.
-  A step drop: a changed code point with no twin (a code point that the other table set maps
-  to a letter, such as U+058B) that only setter values hold. Both sides run the chain again
-  without those setters; when each side gives its answer without the results of those setters
-  (so on both sides they left the URL as it was), the replay runs on that shorter chain.
+  where that side's URL before the step is special (its answer gives the scheme at each step;
+  a side that fails the start runs no setter): cut at '#', then at '/', '?', '\\' or (not for
+  file) a ':' outside brackets, tabs and newlines out, percent-decoded.
+  The port runs with ada's twins on ada's path (each changed code point of ada's IDNA inputs
+  swapped for its twin with ada's data, the same twin everywhere; run-b.py's twin rule, its
+  text, escape and ACE label swap) and must give ada's answer; ada runs with the port's twins
+  on the port's path and must give the port's answer. Before the compare the twins go back in
+  the host of the href of each step (the offsets after it move; the setter results stay as
+  they are). Every other mismatch is unexplained.
+  A changed code point that a replay cannot swap (it has no twin, such as U+058B, which ada's
+  data map to a letter; or it is in an ACE label that the swap does not reach) stays as it is
+  in that replay: when both replays still give the other side's answer, at every step, its
+  data made no difference in that chain. A replay that swaps nothing explains nothing.
+  A chain with a length limit: when both sides give the same answers without the limit (it
+  changes no step on either side), the replay runs on the chain without it. Else the replay
+  keeps the limit and must keep every length: the twin is the nearest code point with the same
+  UTF-8 length (so an ACE label keeps its length more often), each swapped text keeps its
+  UTF-8 length, and each step of a replay answer has the href length of that step in the other
+  side's answer.
 Run (a) level 1 (--node): the cases are run-b.py's url corpus (its domains as "https://" + d +
 "/x", then the urltestdata cases; --seeded and --seed as there) and the chains that have no
 limit (node has none). Each goes through urldiff, ada_ref and node_ref.mjs; the port/ada
 mismatches get run-b.py's replay (url mode) or the chain replay above, and the ones it explains
-are the --rucd lines of compare.mjs (rule 1). The chains also go through urldiff and ada_ref
-in node's form (setters --reparse: compare.mjs --port-node-form, --ada-node-form). compare.mjs
-then classifies each case (R-UCD, node form, K rows, "unexplained"); its output goes into
-report.txt.
+are the --rucd lines of compare.mjs (rule 1): the case line and the SHA-256 of the 2 answers
+the replay explained (compare.mjs checks it against its --port and --ada lines). The chains
+also go through urldiff and ada_ref in node's form (setters --reparse: compare.mjs
+--port-node-form, --ada-node-form). compare.mjs then classifies each case (R-UCD, node form, K
+rows, "unexplained"); its output goes into report.txt.
 
 Before the inputs, CHAIN_SELF_TEST runs through the same code with both tools (--self-test runs
-only that): port answers changed on purpose (a setter result, an offset after the host, a
-changed code point only in a path or in an opaque host, a step drop that changes an answer)
-must stay unexplained, true R-UCD chains (one with a step drop) must be explained.
-Writes <out>/chains.jsonl, chains.port, chains.ada, the drop and replay files, <out>/a-*.{jsonl,
+only that): port answers changed on purpose (a setter result, an offset after the host, the
+URL after a middle setter, a changed code point only in a path or in an opaque host, a code
+point with no twin that changes an answer, the result of a step with such a code point) must
+stay unexplained, true R-UCD chains (one with a code point with no twin, one where an href
+value moves only ada's URL from an opaque host to a special one, one where a length limit
+changes ada's answer, one where it changes neither answer) must be explained.
+Writes <out>/chains.jsonl, chains.port, chains.ada, the free and replay files, <out>/a-*.{jsonl,
 port,ada,node,rucd} and a-chains.{port,ada}-node-form (with --node), <out>/self-test/ and
 <out>/report.txt; prints the summary. Exit 0
 when the self-test passes, no mismatch of (b) is unexplained and (with --node) compare.mjs finds
@@ -61,6 +74,8 @@ no unexplained case; 1 otherwise; 2 for a usage error.
 """
 
 import argparse
+import bisect
+import hashlib
 import importlib.util
 import json
 import os
@@ -84,8 +99,9 @@ LIMITS = (16, 24, 32, 48, 64, 96, 128, 192, 256, 512)
 HOST_SPECIAL = ("ftp", "http", "https", "ws", "wss", "file")  # a host setter value goes to IDNA
 
 # The chain classifier self-test: (chain, the port answer, explained?). The port answer is
-# "real" (the port's), "path+1" (the port's, pathname_start + 1), "flip" (the port's, its first
-# setter result t <-> f) or a literal answer line.
+# "real" (the port's), "path+1" (the port's, pathname_start + 1 in the URL after the chain),
+# "flip" (the port's, its first setter result t <-> f), "mid" (the port's, the last character
+# of the href before the last setter made "z") or a literal answer line.
 CHAIN_SELF_TEST = [
     # A host setter value with a code point of Unicode 18 (U+3E8AC): the port refuses it.
     ({"input": "https://a.example/x", "setters": [["hostname", "\U0003e8ac.example"]]},
@@ -107,13 +123,44 @@ CHAIN_SELF_TEST = [
     ({"input": "foo://a/", "setters": [["host", "\U0003e8ac"]]}, "path+1", False),
     # A port answer that changes the path too, with a real R-UCD cause.
     ({"input": "https://a.example/x", "setters": [["hostname", "\U0003e8ac.example"]]},
-     "ok https://xn--t92s.example/y 6 8 8 24 4294967295 24 4294967295 4294967295 2 [t]", False),
-    # A step drop: U+058B (in ada's data a letter mapped to U+056B, with no twin) is only in an
-    # ACE label of a host that both sides refuse ('@'); without that step the replay explains
-    # U+3E8AC. Then U+058B in a host that ada takes and the port refuses: no drop.
+     "ok https://a.example/x 6 8 8 17 4294967295 17 4294967295 4294967295 2\t"
+     "t https://xn--t92s.example/y 6 8 8 24 4294967295 24 4294967295 4294967295 2", False),
+    # U+058B (in ada's data a letter mapped to U+056B, with no twin) is only in an ACE label of
+    # a host that both sides refuse ('@'): it stays as it is, and the replay explains U+3E8AC.
+    # Then U+058B in a host that ada takes and the port refuses.
     ({"input": "https://a/", "setters": [["hostname", "xn--s@s--qjf"], ["host", "\U0003e8ac"]]},
      "real", True),
     ({"input": "https://a/", "setters": [["host", "\u058b"], ["search", "q"]]}, "real", False),
+    # The same with the port's result of the step with U+058B flipped.
+    ({"input": "https://a/", "setters": [["hostname", "xn--s@s--qjf"], ["host", "\U0003e8ac"]]},
+     "flip", False),
+    # A real R-UCD chain, then the same with a wrong query after the first search that the
+    # second search writes over (only the URL after that step shows it).
+    ({"input": "https://a/", "setters": [["host", "אᭂ"], ["search", "a"], ["search", "b"]]},
+     "real", True),
+    ({"input": "https://a/", "setters": [["host", "אᭂ"], ["search", "a"], ["search", "b"]]},
+     "mid", False),
+    # The href value takes ada's URL from an opaque host to a special one (U+3E8AC: the port
+    # refuses it), so the host value after it is an IDNA input on ada's path only (U+1B42).
+    # Then an offset after the host off by one.
+    ({"input": "foo://a/", "setters": [["href", "https://\U0003e8ac/"], ["host", "אᭂ"]]},
+     "real", True),
+    ({"input": "foo://a/", "setters": [["href", "https://\U0003e8ac/"], ["host", "אᭂ"]]},
+     "path+1", False),
+    # Under a limit (41; the href after the hash would be 42 bytes): ada takes the host
+    # (xn--xn--jc05f.example) and refuses the hash, so the limit changes ada's answer. The twin
+    # U+10000 makes the ACE label 1 byte shorter (the hash would fit); the nearest twin keeps
+    # its length.
+    ({"input": "https://a/x", "limit": 41, "setters": [["hostname", "xn-\U0003e8ac.example"],
+                                                       ["hash", "abcdefghij"], ["hash", ""]]},
+     "real", True),
+    ({"input": "https://a/x", "limit": 41, "setters": [["hostname", "xn-\U0003e8ac.example"],
+                                                       ["hash", "abcdefghij"], ["hash", ""]]},
+     "mid", False),
+    # The same under the limit 512, which changes neither answer: the replay runs without it.
+    ({"input": "https://a/x", "limit": 512, "setters": [["hostname", "xn-\U0003e8ac.example"],
+                                                        ["hash", "abcdefghij"], ["hash", ""]]},
+     "real", True),
 ]
 
 
@@ -206,47 +253,58 @@ def value_host_span(text, file):
     return None if stop == 0 else (clean, 0, stop, where)
 
 
-def results_of(answer):
-    """The setter results word of an answer ("tf-"), or None for "fail"."""
+def states_of(answer):
+    """The states of a setters-mode answer (urldiff's module docs): [(r, the url line of the
+    URL)], the URL before the first setter first (r None), then the URL after each setter (r =
+    t, f or -); [] for "fail"."""
     if not answer.startswith("ok "):
-        return None
-    return answer.rsplit(" ", 1)[1][1:-1]
+        return []
+    parts = answer[3:].split("\t")
+    return [(None, "ok " + parts[0])] + [(part[0], "ok " + part[2:]) for part in parts[1:]]
 
 
-def pieces(item, port, ada):
-    """The IDNA inputs of a chain: [(key, span)], key = "input", "base" or the step index; span
-    in the form of run-b.py's host_span. port and ada are the 2 answers (for the results of the
-    href steps)."""
+def answer_of(states):
+    """The answer line of a list of states (the form of states_of)."""
+    if not states:
+        return "fail"
+    return states[0][1] + "".join(f"\t{r} {line[3:]}" for r, line in states[1:])
+
+
+def scheme_at(line):
+    """The scheme of the href of a url line ("ok <href> <9 numbers>"; serialized: lower case)."""
+    return line[3:].split(":", 1)[0]
+
+
+def pieces(item, answer):
+    """The IDNA inputs of a chain on the path of one side: [(key, text, span)], key = "input",
+    "base" or the step index; span in the form of run-b.py's host_span. answer is that side's
+    answer: a host or hostname value is an IDNA input where the side's URL before that step is
+    special (module docs); a side that fails the start runs no setter."""
     out = []
     text = rb.utf8_lossy(item["input"]).decode("utf-8")
     base = None if item.get("base") is None else rb.utf8_lossy(item["base"]).decode("utf-8")
     span = url_host_span(text, base)
-    start_scheme = scheme_of(text)
     if span is not None:
         out.append(("input", text, span))
     bspan = None if base is None else url_host_span(base, None)
     if bspan is not None:
         out.append(("base", base, bspan))
-    if start_scheme is None and base is not None:
-        start_scheme = scheme_of(base)
-    scheme = start_scheme
-    took = results_of(port) or results_of(ada) or ""
-    for i, (name, value) in enumerate(item["setters"]):
+    states = states_of(answer)
+    if states and len(states) != len(item["setters"]) + 1:
+        sys.exit(f"an answer with {len(states) - 1} setters for a chain of "
+                 f"{len(item['setters'])}: {answer}")
+    for i, (name, value) in enumerate(item["setters"] if states else []):
         value = rb.utf8_lossy(value).decode("utf-8")
         if name == "href":
             vspan = url_host_span(value, None)
             if vspan is not None:
                 out.append((i, value, vspan))
-            if took[i:i + 1] == "t":
-                scheme = scheme_of(value)
-        elif name == "protocol" and took[i:i + 1] == "t" and scheme in HOST_SPECIAL:
-            new_scheme = scheme_of(value + ":")
-            if new_scheme in HOST_SPECIAL:
-                scheme = new_scheme  # a special scheme changes only to another special one
-        elif name in ("host", "hostname") and scheme in HOST_SPECIAL:
-            vspan = value_host_span(value, scheme == "file")
-            if vspan is not None:
-                out.append((i, value, vspan))
+        elif name in ("host", "hostname"):
+            scheme = scheme_at(states[i][1])
+            if scheme in HOST_SPECIAL:
+                vspan = value_host_span(value, scheme == "file")
+                if vspan is not None:
+                    out.append((i, value, vspan))
     return out
 
 
@@ -255,133 +313,178 @@ def all_texts(item):
     return [rb.utf8_lossy(t).decode("utf-8") for t in texts + [v for _, v in item["setters"]]]
 
 
-def plan_chain(sets, item, port, ada, allow_drop=True):
+class NearTwins:
+    """The twins of a chain with a length limit (module docs): the rules of run-b.py's
+    TableSets.twin, the same UTF-8 length only, the nearest code point first."""
+
+    def __init__(self, sets):
+        self.sets = sets
+        self.exact, self.loose = {}, {}  # (data, UTF-8 length) -> code points, in order
+        port = sets.sides["port"]
+        for cp in range(0x110000):
+            if 0xD800 <= cp <= 0xDFFF or cp in sets.differ or cp in sets.firsts:
+                continue
+            d = rb.data(port, cp)  # = ada's: cp is not in sets.differ
+            if d[0] in rb.SIMPLE and d[4] == (0, ()) and not d[5]:
+                size = rb.utf8_len(cp)
+                self.exact.setdefault((d, size), []).append(cp)
+                self.loose.setdefault((d[:6], size), []).append(cp)
+
+    def twin(self, side, cp, seen, avoid, zwnj):
+        want = list(rb.data(self.sets.sides[side], cp))
+        if want[0] not in rb.SIMPLE or want[4] != (0, ()) or \
+                self.sets.firsts.get(cp, set()) & seen:
+            return None
+        if want[5]:
+            if {second for second, _ in want[5]} & seen:
+                return None
+            want[5] = ()
+        size = rb.utf8_len(cp)
+        tries = [(self.exact, tuple(want))] + ([] if zwnj else [(self.loose, tuple(want[:6]))])
+        for table, key in tries:
+            pool = table.get((key, size), [])
+            hi = bisect.bisect_left(pool, cp)
+            lo = hi - 1
+            while lo >= 0 or hi < len(pool):
+                if hi >= len(pool) or (lo >= 0 and cp - pool[lo] <= pool[hi] - cp):
+                    t, lo = pool[lo], lo - 1
+                else:
+                    t, hi = pool[hi], hi + 1
+                if t not in avoid:
+                    return t
+        return None
+
+
+def plan_chain(sets, near, item, port, ada):
     """The 2 replay chains of one mismatch with their swap-back maps, or the reason it cannot
-    be explained (module docs), or ("drop", the setter steps, the reason) when a changed code
-    point has no twin and only setter values hold it (classify_chains tries the chain without
-    those steps)."""
-    found = pieces(item, port, ada)
-    seen, labels, holds = set(), [], []
-    for _, _, (clean, start, stop, _) in found:
-        idna_input = rb.idna_host(clean[start:stop])
-        part = sets.labels(idna_input)
-        labels += part
-        holds.append(set(map(ord, idna_input)).union(*part))
-        seen |= holds[-1]
-    cause = seen & sets.differ
-    if not cause:
+    be explained (module docs). The port runs on ada's path with ada's twins, ada on the port's
+    path with the port's twins; a changed code point with no twin stays as it is. near() gives
+    the NearTwins of a chain with a limit."""
+    found = {"port": pieces(item, port), "ada": pieces(item, ada)}
+    seen, labels, holds = set(), [], {}
+    for side, part in found.items():
+        holds[side] = []
+        for key, _, (clean, start, stop, _) in part:
+            idna_input = rb.idna_host(clean[start:stop])
+            got = sets.labels(idna_input)
+            labels += got
+            holds[side].append(set(map(ord, idna_input)).union(*got))
+            seen |= holds[side][-1]
+    causes = {side: set().union(*holds[side]) & sets.differ for side in found}
+    if not causes["port"] | causes["ada"]:
         return "no changed code point in an IDNA input of the chain"
     avoid = set(seen)
     for t in all_texts(item):
         avoid |= sets.involved(t) | sets.involved(t, True) | set(map(ord, rb.idna_host(t)))
-    plan = {"cause": cause}
+    limited = item.get("limit") is not None
+    twin = near().twin if limited else sets.twin
+    plan = {"cause": set(), "kept": [], "limited": limited}
     for runner, side in (("port", "ada"), ("ada", "port")):
-        swap = {}
-        for cp in sorted(cause):
+        swap, kept = {}, set()
+        for cp in sorted(causes[side]):
             zwnj = any(cp in label and 0x200C in label for label in labels)
-            t = sets.twin(side, cp, seen, avoid | set(map(ord, swap.values())), zwnj)
+            t = twin(side, cp, seen, avoid | set(map(ord, swap.values())), zwnj)
             if t is None:
-                why = f"no twin with the {side} data of U+{cp:04X}"
-                steps = {key for (key, _, _), h in zip(found, holds) if cp in h}
-                if allow_drop and all(isinstance(k, int) for k in steps):
-                    return ("drop", sorted(steps), why)
-                return why
-            swap[chr(cp)] = chr(t)
+                kept.add(cp)
+            else:
+                swap[chr(cp)] = chr(t)
         back_label = {}
         new = dict(item)
         new["input"] = rb.utf8_lossy(item["input"]).decode("utf-8")
         if item.get("base") is not None:
             new["base"] = rb.utf8_lossy(item["base"]).decode("utf-8")
         steps = [[n, rb.utf8_lossy(v).decode("utf-8")] for n, v in item["setters"]]
-        for key, text, (clean, start, stop, where) in found:
+        for key, text, (clean, start, stop, where) in found[side]:
             new_host = rb.swap_host(sets, clean[start:stop], swap, back_label)
-            if new_host is None or sets.involved(rb.idna_host(new_host)) & sets.differ:
-                return "a changed code point in a form the replay cannot swap"
+            if new_host is None:
+                return "an ACE label that the swap cannot encode"
+            kept |= sets.involved(rb.idna_host(new_host)) & sets.differ
             spliced = text[:where[start]] + new_host + text[where[stop - 1] + 1:]
+            if limited and len(spliced.encode("utf-8")) != len(text.encode("utf-8")):
+                return "under the limit the swap changes the length of a text"
             if key in ("input", "base"):
                 new[key] = spliced
             else:
                 steps[key][1] = spliced
         new["setters"] = steps
         plan[runner] = (new, {b: a for a, b in swap.items()}, back_label)
+        plan["cause"] |= set(map(ord, swap)) - kept
+        plan["kept"] += [f"U+{cp:04X} in the {runner} replay" for cp in sorted(kept)]
+    if not plan["cause"]:
+        return "the replay can swap no changed code point (" + ", ".join(plan["kept"]) + ")"
     return plan
 
 
 def unswap_chain(answer, back_cp, back_label):
-    """A setters-mode answer with the twins swapped back in the host of its href (run-b.py's
-    url mode); the results word stays."""
-    if not answer.startswith("ok "):
-        return answer
-    head, word = answer.rsplit(" ", 1)
-    return rb.unswap_answer("url", head, back_cp, back_label) + " " + word
+    """A setters-mode answer with the twins swapped back in the host of the href of each state
+    (run-b.py's url mode); the setter results stay."""
+    return answer_of([(r, rb.unswap_answer("url", line, back_cp, back_label))
+                      for r, line in states_of(answer)])
 
 
-def drop_steps(item, steps):
-    """The chain without the setter steps of the list."""
-    new = dict(item)
-    new["setters"] = [step for i, step in enumerate(item["setters"]) if i not in steps]
-    return new
-
-
-def drop_results(answer, steps):
-    """An answer without the results of the setter steps of the list ("fail" stays)."""
-    if not answer.startswith("ok "):
-        return answer
-    head, word = answer.rsplit(" ", 1)
-    return head + " [" + "".join(ch for i, ch in enumerate(word[1:-1]) if i not in steps) + "]"
+def href_lengths(answer):
+    """The length of the href of each state of an answer."""
+    return [len(line[3:].rsplit(" ", 9)[0]) for _, line in states_of(answer)]
 
 
 def classify_chains(sets, run, rows, stem):
     """The verdict of each mismatch (chain, port answer, ada answer): (the changed code points,
     why) for an explained one, (None, why) for an unexplained one. run is the run function of
-    tools (setters mode; the files are <stem>-drop-<side> and <stem>-replay-<side>).
+    tools (setters mode; the files are <stem>-free-<side> and <stem>-replay-<side>)."""
+    near = []
 
-    A step drop: when a changed code point has no twin and only setter values hold it, the
-    chain runs again on both sides without those steps. When each side then gives its answer
-    without the results of those steps (so each of them left the URL as it was, or the start
-    failed), the replay runs on that shorter chain. A step that leaves both URLs as they were
-    has no part in the difference."""
-    plans = [plan_chain(sets, item, port, ada) for item, port, ada in rows]
-    against = [(port, ada) for _, port, ada in rows]
-    drops = [k for k, p in enumerate(plans) if isinstance(p, tuple)]
-    if drops:
-        shorter = [drop_steps(rows[k][0], plans[k][1]) for k in drops]
-        port_s = run("port", "setters", shorter, f"{stem}-drop-port")
-        ada_s = run("ada", "setters", shorter, f"{stem}-drop-ada")
-        for k, item, x, y in zip(drops, shorter, port_s, ada_s):
-            steps, why = plans[k][1], plans[k][2]
-            if x != drop_results(rows[k][1], steps) or y != drop_results(rows[k][2], steps):
-                plans[k] = why + f" (without steps {steps} an answer changes)"
-                continue
-            sub = plan_chain(sets, item, x, y, allow_drop=False)
-            if isinstance(sub, dict):
-                sub["dropped"] = steps
-                against[k] = (x, y)
-            plans[k] = sub if isinstance(sub, dict) else why + f"; without steps {steps}: {sub}"
+    def near_twins():
+        if not near:
+            near.append(NearTwins(sets))
+        return near[0]
+
+    # A chain with a limit that changes neither answer: the replay runs without the limit.
+    limited = [k for k, (item, _, _) in enumerate(rows) if item.get("limit") is not None]
+    free = [{key: v for key, v in rows[k][0].items() if key != "limit"} for k in limited]
+    chains = [item for item, _, _ in rows]
+    if limited:
+        port_free = run("port", "setters", free, f"{stem}-free-port")
+        ada_free = run("ada", "setters", free, f"{stem}-free-ada")
+        for k, item, x, y in zip(limited, free, port_free, ada_free):
+            if x == rows[k][1] and y == rows[k][2]:
+                chains[k] = item
+    plans = [plan_chain(sets, near_twins, item, port, ada)
+             for item, (_, port, ada) in zip(chains, rows)]
     answers = {}
     for side in ("port", "ada"):
         items = [p[side][0] for p in plans if isinstance(p, dict)]
         answers[side] = iter(run(side, "setters", items, f"{stem}-replay-{side}")
                              if items else [])
     out = []
-    for (port, ada), plan in zip(against, plans):
+    for (item, port, ada), chain, plan in zip(rows, chains, plans):
+        free = " (without the limit: it changes neither answer)" if chain is not item else ""
         if not isinstance(plan, dict):
             out.append((None, "unexplained: " + plan))
             continue
-        port_with_ada_data = unswap_chain(next(answers["port"]), *plan["port"][1:])
-        ada_with_port_data = unswap_chain(next(answers["ada"]), *plan["ada"][1:])
+        raw_port, raw_ada = next(answers["port"]), next(answers["ada"])
+        port_with_ada_data = unswap_chain(raw_port, *plan["port"][1:])
+        ada_with_port_data = unswap_chain(raw_ada, *plan["ada"][1:])
         cps = " ".join(f"U+{cp:04X}" for cp in sorted(plan["cause"]))
         if port_with_ada_data != ada:
             out.append((None, f"unexplained: {cps}: with ada's twins the port gives "
-                              f"{port_with_ada_data}"))
+                              f"{json.dumps(port_with_ada_data)}"))
         elif ada_with_port_data != port:
             out.append((None, f"unexplained: {cps}: with the port's twins ada gives "
-                              f"{ada_with_port_data}"))
+                              f"{json.dumps(ada_with_port_data)}"))
+        elif plan["limited"] and (href_lengths(raw_port) != href_lengths(ada)
+                                  or href_lengths(raw_ada) != href_lengths(port)):
+            out.append((None, f"unexplained: {cps}: under the limit a twin changes the length "
+                              "of an href"))
         else:
-            dropped = f" (steps {plan['dropped']} dropped: no change on either side)" \
-                if "dropped" in plan else ""
-            out.append((plan["cause"], "R-UCD: " + cps + dropped))
+            kept = ", ".join(plan["kept"])
+            out.append((plan["cause"], "R-UCD: " + cps + (f" (as it is: {kept})" if kept else "")
+                        + free))
     return out
+
+
+def proof(port, ada):
+    """The digest of a --rucd line of compare.mjs: SHA-256 of the 2 answer lines."""
+    return hashlib.sha256(f"{port}\n{ada}".encode("utf-8")).hexdigest()
 
 
 def tools(args, out_dir):
@@ -428,15 +531,22 @@ def self_test(args, sets):
     real_ada = run("ada", "setters", items, "chains")
     rows = []
     for (item, how, _), port, ada in zip(CHAIN_SELF_TEST, real_port, real_ada):
-        if how == "path+1" and port.startswith("ok "):
-            head, word = port.rsplit(" ", 1)
-            fields = head[3:].rsplit(" ", 9)
+        states = states_of(port)
+        if how == "path+1" and states:
+            r, line = states[-1]
+            fields = line[3:].rsplit(" ", 9)
             fields[6] = str(int(fields[6]) + 1)
-            port = "ok " + " ".join(fields) + " " + word
-        elif how == "flip" and port.startswith("ok "):
-            head, word = port.rsplit(" ", 1)
-            port = head + " [" + {"t": "f", "f": "t"}.get(word[1], word[1]) + word[2:]
-        elif how not in ("real", "path+1", "flip"):
+            states[-1] = (r, "ok " + " ".join(fields))
+        elif how == "flip" and len(states) > 1:
+            states[1] = ({"t": "f", "f": "t"}.get(states[1][0], states[1][0]), states[1][1])
+        elif how == "mid" and len(states) > 2:
+            r, line = states[-2]
+            fields = line[3:].rsplit(" ", 9)
+            fields[0] = fields[0][:-1] + "z"
+            states[-2] = (r, "ok " + " ".join(fields))
+        if how in ("path+1", "flip", "mid"):
+            port = answer_of(states)
+        elif how != "real":
             port = how
         rows.append((item, port, ada))
     lines, failed = [], 0
@@ -444,8 +554,8 @@ def self_test(args, sets):
     for case, row, (cause, why) in zip(CHAIN_SELF_TEST, rows, verdicts):
         good = row[1] != row[2] and (cause is not None) == case[2]
         failed += not good
-        lines.append(f"  {'ok  ' if good else 'FAIL'} {json.dumps(case[0])} port {row[1]} "
-                     f"ada {row[2]}: {why}")
+        lines.append(f"  {'ok  ' if good else 'FAIL'} {json.dumps(case[0])} port "
+                     f"{json.dumps(row[1])} ada {json.dumps(row[2])}: {why}")
     lines.insert(0, f"chain classifier self-test: {len(CHAIN_SELF_TEST) - failed} of "
                     f"{len(CHAIN_SELF_TEST)} cases as expected")
     return lines, failed
@@ -517,13 +627,14 @@ def build_chains(args, run, domains, url_cases, wpt):
 
 
 def compare_run(args, run, stem, mode, items, rucd, raw=False, form=False):
-    """Run (a) on one corpus: writes the node answers and the --rucd file (the port and ada
-    answers are there; with form also their answers in node's form), runs compare.mjs; gives
-    (its output lines, its exit status)."""
+    """Run (a) on one corpus: writes the node answers and the --rucd file (rucd: the case line
+    -> proof() of the 2 answers the replay explained; the port and ada answers are there; with
+    form also their answers in node's form), runs compare.mjs; gives (its output lines, its
+    exit status)."""
     run("node", mode, items, stem, raw)
     out_dir = args.out
     with open(os.path.join(out_dir, stem + ".rucd"), "w", encoding="ascii") as f:
-        f.write("".join(f"{n}\n" for n in sorted(rucd)))
+        f.write("".join(f"{n} {rucd[n]}\n" for n in sorted(rucd)))
     files = {side: os.path.join(out_dir, f"{stem}.{side}") for side in ("port", "node", "ada")}
     command = [args.node, os.path.join(HERE, "compare.mjs"),
                "--cases", os.path.join(out_dir, stem + ".jsonl"),
@@ -598,8 +709,9 @@ def main():
     report.append(f"code points that explain a mismatch ({len(explaining)}): "
                   + " ".join(f"U+{cp:04X}" for cp in sorted(explaining)))
     status = 1 if unexplained else 0
-    details = [f"chains\t#{r[3] + 1}\t{json.dumps(r[0])}\tport {r[1]}\tada {r[2]}\t{why}"
-               for r, (_, why) in zip(rows, verdicts)]
+    # The answers of a chain hold tabs: as JSON strings.
+    details = [f"chains\t#{r[3] + 1}\t{json.dumps(r[0])}\tport {json.dumps(r[1])}\tada "
+               f"{json.dumps(r[2])}\t{why}" for r, (_, why) in zip(rows, verdicts)]
 
     if args.node:
         version = subprocess.run([args.node, "-p", "process.version + ' (ada ' + "
@@ -615,7 +727,8 @@ def main():
                     enumerate(zip(url_items, a_port, a_ada)) if x != y]
         url_verdicts = rb.classify(sets, rb.replays(lambda side, mode, items, stem: run(
             side, mode, items, "a-" + stem)), "url", [r[:3] for r in url_rows])
-        url_rucd = {r[3] + 1 for r, (cause, _) in zip(url_rows, url_verdicts) if cause}
+        url_rucd = {r[3] + 1: proof(r[1], r[2]) for r, (cause, _) in zip(url_rows, url_verdicts)
+                    if cause}
         url_bad = len(url_rows) - len(url_rucd)
         report.append(f"url corpus: {len(url_items)} cases; port != ada: {len(url_rows)} "
                       f"({len(url_rucd)} explained by R-UCD, {url_bad} unexplained)")
@@ -627,7 +740,7 @@ def main():
         # The chains without a limit, with the verdicts of (b).
         keep = [i for i, c in enumerate(chains) if '"limit"' not in c]
         index = {i: n + 1 for n, i in enumerate(keep)}
-        chain_rucd = {index[r[3]] for r, (cause, _) in zip(rows, verdicts)
+        chain_rucd = {index[r[3]]: proof(r[1], r[2]) for r, (cause, _) in zip(rows, verdicts)
                       if cause and r[3] in index}
         kept = [chains[i] for i in keep]
         run("port", "setters", kept, "a-chains", True)

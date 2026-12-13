@@ -20,15 +20,16 @@
  *   url          "ok <href> <9 numbers>" or "fail": ada_parse / ada_parse_with_base,
  *                ada_is_valid, ada_get_href, ada_get_components (8 numbers; an omitted one is
  *                4294967295) and ada_get_scheme_type
- *   setters      "fail" (the base or the input does not parse), or the url line after the
- *                chain and "[" + one character per setter + "]": t (true), f (false) or -
- *                (ada_set_search and ada_set_hash give nothing). The limit is
+ *   setters      "fail" (the base or the input does not parse), or the url line before the
+ *                first setter, then for each setter a tab, one character and the url words
+ *                after it: "ok <href> <9 numbers>\t<r> <href> <9 numbers>...", r = t (true), f
+ *                (false) or - (ada_set_search and ada_set_hash give nothing). The limit is
  *                ada_set_max_input_length for that line (then back to UINT32_MAX, ada's
  *                default)
  *   --reparse    setters in node's form (urldiff setters --reparse): each setter runs on
  *                ada_parse of the href; the URL takes that result only when the setter gives
  *                true (search and hash: always); on an href that does not parse again a setter
- *                gives f (search and hash: -) and the URL stays
+ *                gives f (search and hash: -) and the URL stays; the same answer form
  *   to-ascii     ada_idna_to_ascii (the result, or "" for a failure)
  *   to-unicode   ada_idna_to_unicode
  *                both printed in quotes; a byte outside 0x21..0x7E, '"' and '\' as \xHH
@@ -82,11 +83,11 @@ static void put_quoted(const char* p, size_t n) {
   putchar('\n');
 }
 
-/* "ok <href> <9 numbers>" of a valid URL, without the newline. */
-static void put_url(ada_url url) {
+/* "<href> <9 numbers>" of a valid URL, without "ok " and the newline. */
+static void put_url_words(ada_url url) {
   ada_string href = ada_get_href(url);
   const ada_url_components* c = ada_get_components(url);
-  printf("ok %.*s %u %u %u %u %u %u %u %u %u", (int)href.length, href.data,
+  printf("%.*s %u %u %u %u %u %u %u %u %u", (int)href.length, href.data,
          (unsigned)c->protocol_end, (unsigned)c->username_end, (unsigned)c->host_start,
          (unsigned)c->host_end, (unsigned)c->port, (unsigned)c->pathname_start,
          (unsigned)c->search_start, (unsigned)c->hash_start,
@@ -100,7 +101,8 @@ static void answer_url(const char* input, size_t input_len, const char* base,
   if (!ada_is_valid(url)) {
     puts("fail");
   } else {
-    put_url(url);
+    fputs("ok ", stdout);
+    put_url_words(url);
     putchar('\n');
   }
   ada_free(url);
@@ -196,7 +198,7 @@ static int answer_setters(const char* line, size_t len, int reparse) {
   const char* at = line;
   const char* end = line + len;
   const char *w_input, *w_base, *w_limit, *w, *hex;
-  size_t l_input, l_base, l_limit, l, hex_len, n_input, n_base = 0, count = 0;
+  size_t l_input, l_base, l_limit, l, hex_len, n_input, n_base = 0;
   int which;
   if (next_word(&at, end, &w_input, &l_input) != 0 || next_word(&at, end, &w_base, &l_base) != 0 ||
       next_word(&at, end, &w_limit, &l_limit) != 0) {
@@ -214,17 +216,15 @@ static int answer_setters(const char* line, size_t len, int reparse) {
     limit = (uint32_t)v;
   }
   /* Check every step before any call. */
-  for (const char* p = at; next_word(&p, end, &w, &l) == 0; count++) {
+  for (const char* p = at; next_word(&p, end, &w, &l) == 0;) {
     if (read_step(w, l, &which, &hex, &hex_len) != 0) return -1;
   }
   int has_base = !(l_base == 1 && w_base[0] == '-');
   char* input = unhex_word(w_input, l_input, &n_input);
   char* base = has_base ? unhex_word(w_base, l_base, &n_base) : NULL;
-  char* results = malloc(count + 1);
-  if (input == NULL || (has_base && base == NULL) || results == NULL) {
+  if (input == NULL || (has_base && base == NULL)) {
     free(input);
     free(base);
-    free(results);
     return -1;
   }
   ada_set_max_input_length(limit);
@@ -235,8 +235,10 @@ static int answer_setters(const char* line, size_t len, int reparse) {
   if (!ada_is_valid(url)) {
     puts("fail");
   } else {
-    size_t i = 0;
-    for (const char* p = at; next_word(&p, end, &w, &l) == 0; i++) {
+    /* The URL before the first setter, then the URL after each setter (header). */
+    fputs("ok ", stdout);
+    put_url_words(url);
+    for (const char* p = at; next_word(&p, end, &w, &l) == 0;) {
       size_t n;
       (void)read_step(w, l, &which, &hex, &hex_len); /* checked above */
       char* value = unhex_word(hex, hex_len, &n);
@@ -244,15 +246,14 @@ static int answer_setters(const char* line, size_t len, int reparse) {
         fprintf(stderr, "ada_ref: out of memory\n");
         exit(2);
       }
-      results[i] = reparse ? run_step_reparsed(&url, which, value, n)
-                           : run_step(url, which, value, n);
+      char result = reparse ? run_step_reparsed(&url, which, value, n)
+                            : run_step(url, which, value, n);
       free(value);
+      printf("\t%c ", result);
+      put_url_words(url);
     }
-    results[i] = '\0';
-    put_url(url);
-    printf(" [%s]\n", results);
+    putchar('\n');
   }
-  free(results);
   ada_free(url);
   ada_set_max_input_length(UINT32_MAX);
   return 0;

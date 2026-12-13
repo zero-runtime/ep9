@@ -5,23 +5,22 @@
 // R38 section 2.3; every other difference is a bug in the port. This tool reads one run of the
 // 3 programs on one corpus and puts each case in a class:
 //
-//   port = node, and port = ada (or the waiver below)    -> equal
+//   port = node, and port = ada                           -> equal
 //   port = node, port != ada                              -> unexplained (port != ada): node
 //                                                            agreeing does not hide what ada shows
-//   port != node, and rule 1 holds:                       -> the K row that the case shows,
-//     the port equals ada C++ v4.1.1 on the case,            or "unexplained (no K row)"
-//     or the waiver: a host has a code point Unicode 17
-//     does not assign
+//   port != node, and rule 1 holds (the port equals ada   -> the K row that the case shows,
+//     C++ v4.1.1 on the case)                                or "unexplained (no K row)"
 //   port != node, rule 1 does not hold                    -> unexplained (port != ada)
 //
-// "The port equals ada" also holds for a case that --rucd names: the port and ada differ, and
-// the replay of run (b) (tools/url-ref/run-b.py, run-chains.py: rule R-UCD of R38 section 6.3,
-// both directions) shows that the table data of Unicode 17 and of ada's Unicode 18 make all of
-// the difference. R38's rule 1 has only the "unassigned" branch for this; the replay also takes
-// the 3 code points whose Bidi_Class moved (U+1B3A, U+1B3C, U+1B42), as run (b) does since U2.
-// Such a case where node gives ada's result is the class R-UCD, not a K row: node's ada 4.0.0
-// acts as ada v4.1.1 there, so the port differs from node only as it differs from ada (by the
-// table data). The K rows are tried when node differs from ada too.
+// "The port equals ada" also holds for a case that --rucd names with the digest of its port and
+// ada lines: the port and ada differ, and the replay of run (b) (tools/url-ref/run-b.py,
+// run-chains.py: rule R-UCD of R38 section 6.3, both directions) showed on those 2 answers that
+// the table data of Unicode 17 and of ada's Unicode 18 make all of the difference. Nothing else
+// explains a port/ada difference (R38's rule 1 also names a host with a code point that Unicode
+// 17 does not assign; that alone proves nothing, so this tool does not take it). Such a case
+// where node gives ada's result is the class R-UCD, not a K row: node's ada 4.0.0 acts as ada
+// v4.1.1 there, so the port differs from node only as it differs from ada (by the table data).
+// The K rows are tried when node differs from ada too.
 //
 // The class "node form" (setter chains): node's URL setters do not call ada's setters on one
 // URL; the binding (node v26.14.0 src/node_url.cc:482-565) parses the href again before each
@@ -30,20 +29,19 @@
 // (--port-node-form: urldiff setters --reparse; --ada-node-form: ada_ref setters --reparse)
 // give the same result, which is node's.
 //
-// The waiver (rule 1, its second branch) holds for a difference of 2 sides when a host of a side
-// (port, node or ada) holds a code point that Unicode 17 does not assign, and the host can explain
-// the first divergence of the 2 sides: one side fails (the parse), or the first setter whose
-// results both sides give and differ is href, host or hostname, or (no such setter) the 2 hosts
-// differ. For port != node it must hold for port and node, and for port and ada when ada differs.
+// A setter chain gives the URL before the first setter (state 0) and the URL after each setter
+// (state i after setter i - 1) on each side. The first divergence of 2 sides that parse is the
+// first state where they differ (the href, and the numbers and setter result when both give
+// them); in url mode the one URL is state 0.
 //
 // The K rows a case can show at level 1 (URL parse and setter chains), first match wins:
 //
 //   K4  the input is parsed against a file: base and reaches the file state with a Windows drive
 //       letter: "file:" and a drive letter ("file:C:/x", "file:c|"), or a letter and "|" ("C|/x";
-//       a letter and ":" start a scheme, so "C:/x" is the URL "c:/x" whatever the base). The case
-//       has setters, both sides parse, and when both give setter results, the first that differ is
-//       a pathname, host or hostname setter that node refuses (node sets has_opaque_path, so these
-//       setters refuse; a parse alone shows no difference)
+//       a letter and ":" start a scheme, so "C:/x" is the URL "c:/x" whatever the base). Both
+//       sides parse to the same state 0, and the first divergence is after a pathname, host or
+//       hostname setter that node refused (its href stays the one before) and the port applied
+//       (its href changes): node sets has_opaque_path, so these setters refuse
 //   K5  the port parses, node fails, and the port's host is longer than 16,384 bytes
 //   K1  the port fails, node parses, and node's host (its xn-- labels decoded) is a Bidi domain
 //       (a label holds a code point of Bidi_Class R, AL or AN) with a label that holds none
@@ -53,13 +51,14 @@
 //   K6  a host of a side that parses holds a code point above U+007F (the stale v4.0.0 tables)
 //   K7  URLPattern: not a level 1 case (block C, route URL-K7)
 //
-// K1, K2, K3, K5 and K6 are host rows: each needs the host to explain the first divergence of the
-// port and node (the test of the waiver). Rule 1 is checked first, so a port bug in CheckBidi or
-// ContextJ cannot hide as K1 or K2 (critic FIDELITY-1). The hosts are read from the hrefs of the
-// sides that parse. Only the host of a special URL went through domain-to-ASCII, so only its xn--
-// labels are decoded; an opaque host (a URL that is not special) is ASCII as it stands. The code
-// point tests use the Unicode 17.0.0 files of --ucd (UnicodeData.txt for the assigned code
-// points, DerivedBidiClass.txt for R, AL and AN, with its @missing defaults): the folder that
+// K1, K2, K3, K5 and K6 are host rows: the host must explain the first divergence of the port
+// and node. A side fails (then the hosts are those of state 0, the parse), or the first
+// divergence is at state 0 or after an href, host or hostname setter, and the 2 hosts of that
+// state differ; the rows read the hosts of that state. Rule 1 is checked first, so a port bug
+// in CheckBidi or ContextJ cannot hide as K1 or K2 (critic FIDELITY-1). Only the host of a
+// special URL went through domain-to-ASCII, so only its xn-- labels are decoded; an opaque host
+// (a URL that is not special) is ASCII as it stands. K1 reads Bidi_Class from the Unicode
+// 17.0.0 DerivedBidiClass.txt of --ucd (with its @missing defaults): the folder that
 // crates/ep9_url/data/fetch-ucd.sh fills (phase U2).
 //
 // Input: the line protocol of crates/ep9_url/examples/urldiff.rs (the port), tools/url-ref/
@@ -76,19 +75,24 @@
 //            ok <href> <9 numbers>              url mode of urldiff and ada_ref: the href and the
 //                                               9 numbers (the href can hold a space in an opaque
 //                                               path: the 9 numbers are the last 9 words)
-//            ok <href> <9 numbers> [<results>]  setters mode: one character per setter, t
-//                                               (true), f (false) or - (search and hash give
-//                                               nothing)
-//            {"href": s, "numbers": [9 numbers], "results": [true/false/null, ...]}
-//                                               the same as JSON; numbers and results are
-//                                               optional (node_ref gives {"href": s}: node's URL
-//                                               gives no offsets and its setters no result)
-//   --rucd   (optional) one case line number per line: the cases where the port and ada differ
-//            and the replay of run (b) explains it (above)
+//            ok <href> <9 numbers>\t<r> <href> <9 numbers>...
+//                                               setters mode: state 0, then for each setter a tab,
+//                                               its result r (t true, f false, - for search and
+//                                               hash: they give nothing) and the state after it (an
+//                                               href holds no tab)
+//            {"href": s, "numbers": [9 numbers], "results": [true/false/null, ...], "steps":
+//            [s0, s1, ...]}                     the same as JSON; numbers, results and steps (the
+//                                               href of each state; the last is href) are optional
+//                                               (node_ref gives {"href": s}, and in setters mode
+//                                               {"href": s, "steps": [...]}: node's URL gives no
+//                                               offsets and its setters no result)
+//   --rucd   (optional) one line per case where the port and ada differ and the replay of run (b)
+//            explains it (above): "<case line> <SHA-256 of the port line, a newline and the ada
+//            line, in lower case hex>"; a digest of other lines stops the run
 //   --port-node-form, --ada-node-form   (optional, both or neither) the port and ada answers in
 //            node's form (above), one line per case
-//   Two results are equal when both fail, or the hrefs are equal and so are the numbers and the
-//   results that both sides give.
+//   Two results are equal when both fail, or the hrefs are equal and so are the numbers, the
+//   results and the states (each href, and the numbers when both give them) that both sides give.
 //
 // Output: one summary line, one line per class (each K row, R-UCD and node form, also at 0; the
 // R-UCD line also counts the --rucd cases), the unexplained count with its 3 reasons, then one
@@ -103,6 +107,7 @@
 //
 // Exit status: 0 no case is unexplained (the line of R38 section 9.4: 0 unexplained); 1 a case is
 // unexplained; 2 usage error or a line that is not in the form above.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -161,10 +166,21 @@ export function parseCase(line, where = "case") {
   return { input: value.input, base, setters };
 }
 
-/** The setter results of a "[...]" word: t true, f false, - null. */
+/** The setter result of a state word: t true, f false, - null. */
 const RESULT_CHARS = { t: true, f: false, "-": null };
 
-/** One result line as null (fail) or {href, numbers?, results?} (header). */
+/** "<href> <9 numbers>" as {href, numbers}, or null when it is not in that form. */
+function hrefAndNumbers(text) {
+  const words = text.split(" ");
+  if (words.length < 10) {
+    return null;
+  }
+  const numbers = words.slice(-9).map((w) => (/^\d+$/.test(w) ? Number(w) : NaN));
+  return isNumbers(numbers) ? { href: words.slice(0, -9).join(" "), numbers } : null;
+}
+
+/** One result line as null (fail) or {href, numbers?, results?, steps?} (header); steps are the
+ * states, each {href, numbers?}. */
 export function parseResult(line, where = "result") {
   if (line === "fail") {
     return null;
@@ -192,30 +208,41 @@ export function parseResult(line, where = "result") {
       }
       out.results = value.results;
     }
+    if (value.steps !== undefined) {
+      const steps = value.steps;
+      if (!Array.isArray(steps) || steps.length === 0 || steps.some((h) => typeof h !== "string") || steps[steps.length - 1] !== value.href) {
+        throw new FormatError(`${where}: steps is not a list of hrefs that ends with the href`);
+      }
+      if (out.results !== undefined && out.results.length !== steps.length - 1) {
+        throw new FormatError(`${where}: results and steps do not go together`);
+      }
+      out.steps = steps.map((href) => ({ href }));
+    }
     return out;
   }
   if (!line.startsWith("ok ")) {
     throw new FormatError(`${where}: neither fail, nor "ok <href> <9 numbers>", nor JSON`);
   }
-  const words = line.slice(3).split(" ");
-  let results;
-  const last = words[words.length - 1];
-  if (/^\[[tf-]*\]$/.test(last)) {
-    results = [...last.slice(1, -1)].map((ch) => RESULT_CHARS[ch]);
-    words.pop();
+  const parts = line.slice(3).split("\t");
+  const first = hrefAndNumbers(parts[0]);
+  if (first === null) {
+    throw new FormatError(`${where}: "ok" and not an href and 9 numbers`);
   }
-  if (words.length < 10) {
-    throw new FormatError(`${where}: "ok" and fewer than an href and 9 numbers`);
+  if (parts.length === 1) {
+    return first;
   }
-  const numbers = words.slice(-9).map((w) => (/^\d+$/.test(w) ? Number(w) : NaN));
-  if (!isNumbers(numbers)) {
-    throw new FormatError(`${where}: the 9 words before the end are not whole numbers`);
+  const steps = [first];
+  const results = [];
+  for (const part of parts.slice(1)) {
+    const state = /^[tf-] /.test(part) ? hrefAndNumbers(part.slice(2)) : null;
+    if (state === null) {
+      throw new FormatError(`${where}: a state that is not "<t, f or -> <href> <9 numbers>"`);
+    }
+    results.push(RESULT_CHARS[part[0]]);
+    steps.push(state);
   }
-  const out = { href: words.slice(0, -9).join(" "), numbers };
-  if (results !== undefined) {
-    out.results = results;
-  }
-  return out;
+  const last = steps[steps.length - 1];
+  return { href: last.href, numbers: last.numbers, results, steps };
 }
 
 function isNumbers(list) {
@@ -236,7 +263,44 @@ export function sameResult(a, b) {
   if (a.results && b.results && (a.results.length !== b.results.length || a.results.some((r, i) => r !== b.results[i]))) {
     return false;
   }
+  if (a.steps && b.steps && (a.steps.length !== b.steps.length || a.steps.some((s, i) => !sameState(s, b.steps[i])))) {
+    return false;
+  }
   return true;
+}
+
+/** Whether 2 states are equal: the hrefs, and the numbers when both give them. */
+function sameState(a, b) {
+  return a.href === b.href && !(a.numbers && b.numbers && a.numbers.some((n, i) => n !== b.numbers[i]));
+}
+
+/** The states of a result that parses: its steps, or (url mode) the one URL. */
+function statesOf(r) {
+  return r.steps ?? [r];
+}
+
+/** Whether 2 results that parse both give states, as many on each side. */
+function staged(a, b) {
+  return a.steps !== undefined && b.steps !== undefined && a.steps.length === b.steps.length;
+}
+
+/**
+ * The first divergence of 2 results that parse (header): the index of the first state where
+ * they differ (the href, the numbers when both give them, and from state 1 on the result of the
+ * setter before it when both give it), or -1. When a side gives no states (url mode), the 2
+ * URLs are compared as state 0.
+ */
+export function firstDivergence(a, b) {
+  if (!staged(a, b)) {
+    return sameState(a, b) ? -1 : 0;
+  }
+  for (let i = 0; i < a.steps.length; i++) {
+    const results = i > 0 && a.results && b.results && a.results[i - 1] !== b.results[i - 1];
+    if (!sameState(a.steps[i], b.steps[i]) || results) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 /**
@@ -333,15 +397,15 @@ export function punycodeDecode(input) {
 const SPECIAL = new Set(["http", "https", "ws", "wss", "ftp", "file"]);
 
 /**
- * The host of a result as the classifier reads it (header), or null when the side fails or the
+ * The host of a state as the classifier reads it (header), or null when the side fails or the
  * href has no host: a special URL's host with its xn-- labels decoded, an opaque host as it is.
  */
-function hostText(result) {
-  const host = result === null ? null : hostOf(result.href);
+function hostText(state) {
+  const host = state === null ? null : hostOf(state.href);
   if (host === null) {
     return null;
   }
-  const scheme = result.href.slice(0, result.href.indexOf(":")).toLowerCase();
+  const scheme = state.href.slice(0, state.href.indexOf(":")).toLowerCase();
   return SPECIAL.has(scheme) ? toUnicodeHost(host) : host;
 }
 
@@ -361,30 +425,10 @@ export function toUnicodeHost(host) {
 const RTL_CLASSES = new Set(["R", "AL", "AN", "Right_To_Left", "Arabic_Letter", "Arabic_Number"]);
 
 /**
- * The 2 Unicode tests of the classifier from the text of UnicodeData.txt and of
- * DerivedBidiClass.txt (Unicode 17.0.0): assigned(cp), whether the code point is assigned (in
- * UnicodeData.txt, the First/Last ranges included), and rtl(cp), whether its Bidi_Class is R, AL or
- * AN (the @missing defaults first, then the lines).
+ * The Unicode test of the classifier from the text of DerivedBidiClass.txt (Unicode 17.0.0):
+ * rtl(cp), whether its Bidi_Class is R, AL or AN (the @missing defaults first, then the lines).
  */
-export function ucdFrom(unicodeData, derivedBidiClass) {
-  const assigned = new Uint8Array(0x110000);
-  let first = -1;
-  for (const line of unicodeData.split("\n")) {
-    if (line.trim() === "") continue;
-    const fields = line.split(";");
-    const cp = parseInt(fields[0], 16);
-    if (!(cp >= 0 && cp <= 0x10ffff) || fields.length < 2) {
-      throw new FormatError("UnicodeData.txt: a line that is not code point;name;...");
-    }
-    if (fields[1].endsWith(", First>")) {
-      first = cp;
-    } else if (fields[1].endsWith(", Last>") && first >= 0) {
-      assigned.fill(1, first, cp + 1);
-      first = -1;
-    } else {
-      assigned[cp] = 1;
-    }
-  }
+export function ucdFrom(derivedBidiClass) {
   const rtl = new Uint8Array(0x110000);
   const lines = [];
   for (const line of derivedBidiClass.split("\n")) {
@@ -406,13 +450,12 @@ export function ucdFrom(unicodeData, derivedBidiClass) {
     const lo = parseInt(m[1], 16);
     rtl.fill(RTL_CLASSES.has(m[3]) ? 1 : 0, lo, parseInt(m[2] ?? m[1], 16) + 1);
   }
-  return { assigned: (cp) => assigned[cp] === 1, rtl: (cp) => rtl[cp] === 1 };
+  return { rtl: (cp) => rtl[cp] === 1 };
 }
 
-/** ucdFrom on the 2 files of a folder of crates/ep9_url/data/fetch-ucd.sh. */
+/** ucdFrom on the DerivedBidiClass.txt of a folder of crates/ep9_url/data/fetch-ucd.sh. */
 export function loadUcd(dir) {
-  const read = (name) => readFileSync(path.join(dir, name), "utf8");
-  return ucdFrom(read("UnicodeData.txt"), read("DerivedBidiClass.txt"));
+  return ucdFrom(readFileSync(path.join(dir, "DerivedBidiClass.txt"), "utf8"));
 }
 
 function codePoints(s) {
@@ -450,84 +493,59 @@ function k4Case(c) {
   return input[1] === "|" && startsWithDriveLetter(input);
 }
 
-/** The index of the first setter whose results both sides give and differ, or -1. */
-function firstResultDiff(a, b) {
-  if (!a.results || !b.results) {
-    return -1;
-  }
-  const n = Math.min(a.results.length, b.results.length);
-  for (let i = 0; i < n; i++) {
-    if (a.results[i] !== b.results[i]) return i;
-  }
-  return -1;
-}
+/** The setters after which a first divergence is K4's (header). */
+const K4_SETTERS = ["pathname", "host", "hostname"];
 
-/** Whether the host can explain the first divergence of 2 sides that differ (header). */
-function hostExplains(c, a, b) {
-  if (a === null || b === null) {
-    return true;
-  }
-  const i = firstResultDiff(a, b);
-  if (i >= 0) {
-    return ["href", "host", "hostname"].includes(c.setters[i]?.[0]);
-  }
-  return hostOf(a.href) !== hostOf(b.href);
-}
-
-/** K4's result test (header): both parse, and node refused the first setter that differs. */
-function k4Results(c, port, node) {
-  if (port === null || node === null) {
-    return false;
-  }
-  if (!port.results || !node.results) {
-    return true;
-  }
-  const i = firstResultDiff(port, node);
-  return i >= 0 && ["pathname", "host", "hostname"].includes(c.setters[i]?.[0]) && node.results[i] === false;
-}
+/** The setters after which the host can explain a first divergence (header). */
+const HOST_SETTERS = ["href", "host", "hostname"];
 
 /**
  * The class of one case: {cls: "equal" | "K1" .. "K6" | "R-UCD" | "node form" | "unexplained",
  * reason}. `ada` is undefined when the run has no ada result for the case. `ucd` is the value of
  * ucdFrom. `rucd`: the case is one that --rucd names (the replay of run (b) explains port !=
- * ada). `form`: {port, ada}, the results in node's form (header), or undefined.
+ * ada on these answers). `form`: {port, ada}, the results in node's form (header), or undefined.
  */
 export function classify(c, port, node, ada, ucd, rucd = false, form = undefined) {
   const portIsAda = ada !== undefined && (sameResult(port, ada) || rucd);
-  const unassigned = [port, node, ada]
-    .filter((r) => r !== undefined)
-    .map(hostText)
-    .some((h) => h !== null && codePoints(h).some((cp) => cp > 0x7f && !ucd.assigned(cp)));
-  // The waiver of the header for the difference of 2 sides.
-  const waived = (a, b) => unassigned && hostExplains(c, a, b);
   if (sameResult(port, node)) {
-    if (ada === undefined || portIsAda || waived(port, ada)) {
-      return { cls: "equal", reason: "" };
-    }
-    return { cls: "unexplained", reason: "port != ada" };
+    return ada === undefined || portIsAda ? { cls: "equal", reason: "" } : { cls: "unexplained", reason: "port != ada" };
   }
   if (rucd && sameResult(node, ada)) {
     return { cls: "R-UCD", reason: "node = ada" };
   }
-  let reason;
-  if (portIsAda) {
-    reason = rucd ? "port = ada by R-UCD" : "port = ada";
-    if (form !== undefined && sameResult(form.port, form.ada) && sameResult(form.port, node)) {
-      return { cls: "node form", reason };
-    }
-  } else if (waived(port, node) && (ada === undefined || waived(port, ada))) {
-    reason = "unassigned in Unicode 17";
-  } else {
+  if (!portIsAda) {
     return { cls: "unexplained", reason: ada === undefined ? "no ada result" : "port != ada" };
   }
-  const portHost = port === null ? null : hostOf(port.href);
-  const nodeHost = node === null ? null : hostOf(node.href);
-  const nodeText = hostText(node);
-  const hosts = [hostText(port), nodeText].filter((h) => h !== null);
-  // The host rows need the host to explain the first divergence of the port and node.
-  const hostRow = hostExplains(c, port, node);
+  const reason = rucd ? "port = ada by R-UCD" : "port = ada";
+  if (form !== undefined && sameResult(form.port, form.ada) && sameResult(form.port, node)) {
+    return { cls: "node form", reason };
+  }
+  // The first divergence of the port and node, and the 2 states there (header); when a side
+  // fails, the parse (state 0) of the other.
+  const both = port !== null && node !== null;
+  const at = both ? firstDivergence(port, node) : 0;
+  const stateOf = (r) => {
+    if (r === null) return null;
+    if (!both) return statesOf(r)[0];
+    return staged(port, node) ? r.steps[Math.max(at, 0)] : r;
+  };
+  const p = stateOf(port);
+  const n = stateOf(node);
+  const setter = at > 0 ? c.setters[at - 1]?.[0] : undefined;
+  const portHost = p === null ? null : hostOf(p.href);
+  const nodeHost = n === null ? null : hostOf(n.href);
+  const nodeText = hostText(n);
+  const hosts = [hostText(p), nodeText].filter((h) => h !== null);
+  const hostRow = !both || ((at === 0 || HOST_SETTERS.includes(setter)) && portHost !== nodeHost);
+  const k4 =
+    both &&
+    staged(port, node) &&
+    at > 0 &&
+    K4_SETTERS.includes(setter) &&
+    node.steps[at].href === node.steps[at - 1].href &&
+    port.steps[at].href !== port.steps[at - 1].href;
   let cls = null;
-  if (k4Case(c) && k4Results(c, port, node)) {
+  if (k4Case(c) && k4) {
     cls = "K4";
   } else if (!hostRow) {
     cls = null;
@@ -537,7 +555,7 @@ export function classify(c, port, node, ada, ucd, rucd = false, form = undefined
     cls = "K1";
   } else if (hosts.some((h) => /[\u200c\u200d]/.test(h))) {
     cls = "K2";
-  } else if (port !== null && nodeText !== null && portHost !== nodeHost && nodeText.normalize("NFC") !== nodeText) {
+  } else if (both && nodeText !== null && portHost !== nodeHost && nodeText.normalize("NFC") !== nodeText) {
     cls = "K3";
   } else if (hosts.some((h) => /[^\u0000-\u007f]/u.test(h))) {
     cls = "K6";
@@ -570,22 +588,36 @@ export function compare(files, ucd, show = false) {
     ["ada", "ada"],
     ...(hasForm ? [["portNodeForm", "port-node-form"], ["adaNodeForm", "ada-node-form"]] : []),
   ];
+  const raw = {};
   for (const [side, flag] of sides) {
     const lines = linesOf(files[side]);
     if (lines.length !== cases.length) {
       throw new FormatError(`--${flag}: ${lines.length} lines for ${cases.length} cases`);
     }
-    results[side] = lines.map((l, i) => parseResult(l, `${flag} line ${i + 1}`));
+    raw[side] = lines;
+    results[side] = lines.map((l, i) => {
+      const r = parseResult(l, `${flag} line ${i + 1}`);
+      // A chain answer gives a state for the parse and one per setter, or none (url mode).
+      if (r !== null && r.steps !== undefined && r.steps.length !== cases[i].setters.length + 1) {
+        throw new FormatError(`${flag} line ${i + 1}: ${r.steps.length} states for ${cases[i].setters.length} setters`);
+      }
+      return r;
+    });
   }
-  // The --rucd cases: each a case line where the port and ada differ.
+  // The --rucd cases: each a case line where the port and ada differ, with the digest of the 2
+  // lines that the replay explained.
   const rucd = new Set();
   for (const [i, l] of linesOf(files.rucd ?? "").entries()) {
-    const n = /^[1-9]\d*$/.test(l) ? Number(l) : NaN;
+    const m = /^([1-9]\d*) ([0-9a-f]{64})$/.exec(l);
+    const n = m ? Number(m[1]) : NaN;
     if (!(n <= cases.length) || rucd.has(n)) {
-      throw new FormatError(`--rucd line ${i + 1}: not a case line number, or named twice`);
+      throw new FormatError(`--rucd line ${i + 1}: not "<case line> <digest>", or a case named twice`);
     }
     if (sameResult(results.port[n - 1], results.ada[n - 1])) {
       throw new FormatError(`--rucd line ${i + 1}: case ${n} has port = ada`);
+    }
+    if (createHash("sha256").update(`${raw.port[n - 1]}\n${raw.ada[n - 1]}`).digest("hex") !== m[2]) {
+      throw new FormatError(`--rucd line ${i + 1}: the replay of case ${n} explained other answers`);
     }
     rucd.add(n);
   }

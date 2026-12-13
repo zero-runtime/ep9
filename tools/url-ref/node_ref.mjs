@@ -15,10 +15,12 @@
 //                "limit" member stops the run: node has no length limit (R38 section 2.3)
 //                JSON.parse keeps a lone surrogate (\uD800); `new URL` and the setters take
 //                USVString, so it becomes U+FFFD there, as urldiff's transcoder makes it
-//   answer       "fail" (`new URL` throws: the input, or the base), or {"href": s} (JSON):
-//                the href after the chain. node's URL gives no offsets and its setters give
-//                no result (a setter that fails leaves the URL as it was; only href throws, and
-//                the chain goes on), so the line has no "numbers" and no "results"
+//   answer       "fail" (`new URL` throws: the input, or the base), or JSON: url mode
+//                {"href": s}; setters mode {"href": s, "steps": [s0, s1, ...]}, the href after
+//                the chain and the href before the first setter (s0) and after each setter.
+//                node's URL gives no offsets and its setters give no result (a setter that
+//                fails leaves the URL as it was; only href throws, and the chain goes on), so
+//                the line has no "numbers" and no "results"
 //
 // A line that is not in the form of its mode stops the run (exit 2, its line number on stderr).
 import { readFileSync } from "node:fs";
@@ -74,14 +76,17 @@ function settersLine(value) {
   if (url === "fail") {
     return url;
   }
+  // The href before the first setter, then the href after each setter.
+  const hrefs = [url.href];
   for (const [name, v] of steps) {
     try {
       url[name] = v;
     } catch {
       // Only href throws (an input that does not parse); the URL stays as it was.
     }
+    hrefs.push(url.href);
   }
-  return JSON.stringify({ href: url.href });
+  return JSON.stringify({ href: url.href, steps: hrefs });
 }
 
 function main() {
