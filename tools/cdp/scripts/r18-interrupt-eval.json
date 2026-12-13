@@ -1,18 +1,18 @@
 {
   "name": "r18-interrupt-eval",
   "target": "../fixtures/r18-interrupt-eval.js",
-  "note": "M4 exit 5, R18 interrupt-poll probe (docs/research/18-sound-regions.md, interrupt-probe2.mjs; H24: while a session is connected every interrupt poll is a heap effect point). No Debugger.enable and no pause: a Runtime.evaluate reply can come only from an interrupt poll. A read can also land in the end of the loop log call, before the loop (CI, macos-arm64, 2026-12-13: then the write landed there too and the loop never ran with the old value). So step 4 reads box.n until it is above 0: the loop has then run with the old value. Step 5 is sent after that reply, so the write lands at a back edge of the call-free loop. The loop must have run with the old value (ran) and then see the new type.",
+  "note": "M4 exit 5, R18 interrupt-poll probe (docs/research/18-sound-regions.md, interrupt-probe2.mjs; H24: while a session is connected every interrupt poll is a heap effect point). No Debugger.enable and no pause: a Runtime.evaluate reply can come only from an interrupt poll. A read can also land in the end of the loop log call, before the loop (CI, macos-arm64, 2026-12-13: then the write landed there too and the loop never ran with the old value). So step 4 reads count.n until it is above 0: the loop has then run with the old value. Step 5 is sent after that reply, so the write lands at a back edge of the call-free loop. The loop must have run with the old value (ran) and then see the new type. The loop stores only to another object (count.n, never box), so a tier that keeps the facts of box across that plain store (R5 does not list a plain store as an effect point) can see the write only through the poll rule; a tier that drops all heap facts at any store would reload box.v anyway, and the transcript does not show at which poll the write ran: both are left to the ep9 --force-tier runs of M4 exit 5.",
   "steps": [
     { "send": "Runtime.enable", "check": [] },
     { "send": "Runtime.runIfWaitingForDebugger", "check": [] },
     { "wait": "Runtime.consoleAPICalled", "where": { "args.0.value": "loop" }, "check": ["type", "args.*.value"] },
     {
       "send": "Runtime.evaluate",
-      "params": { "expression": "globalThis.box.n > 0" },
+      "params": { "expression": "globalThis.count.n > 0" },
       "until": { "result.value": true },
       "tries": 1000,
       "check": ["result.type", "result.value"],
-      "note": "a read, sent again (at most 1000 times) until it gives true: box.n > 0 is stored only after a check of the loop saw a number. Mac, node 24.22.1: 1 send in 100 of 100 runs; with a 30 ms busy end of the loop log call, 142 to 329 sends in 53 runs"
+      "note": "a read, sent again (at most 1000 times) until it gives true: count.n > 0 is stored only after a check of the loop saw a number. Mac, node 24.22.1: 1 send in 100 of 100 runs; with a 30 ms busy end of the loop log call, 241 to 391 sends in 50 runs"
     },
     {
       "send": "Runtime.evaluate",

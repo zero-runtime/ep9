@@ -17,11 +17,11 @@
 // --print    print each transcript line on stdout.
 // --bless    write the golden from this run. Only with the default launch on node 24.22.1.
 //
-// Deadlines: each step (each send of a step with "until"), the "Debugger listening" line, the
-// WebSocket connection and the exit after the session have STEP_TIMEOUT_MS (a step can set its
-// own). A step with "until" sends at most "tries" times (UNTIL_TRIES). On a failure the endpoint
-// gets SIGTERM, then SIGKILL after KILL_GRACE_MS, and the harness lets go of it, so a stuck
-// endpoint cannot keep the harness running.
+// Deadlines: each step (all the sends of a step with "until" together), the "Debugger listening"
+// line, the WebSocket connection and the exit after the session have STEP_TIMEOUT_MS (a step can
+// set its own). A step with "until" sends at most "tries" times (UNTIL_TRIES). On a failure the
+// endpoint gets SIGTERM, then SIGKILL after KILL_GRACE_MS, and the harness lets go of it, so a
+// stuck endpoint cannot keep the harness running.
 //
 // Exit 0: every script matched its golden (or was blessed). 1: a script failed or differed.
 // 2: a usage error or a bad script file.
@@ -38,8 +38,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 /** The node version whose transcripts are the goldens (ci.yml setup-node pin). */
 export const REFERENCE_NODE = "v24.22.1";
 /**
- * Time for one step (a reply or an event), for the "Debugger listening" line, for the WebSocket
- * connection, and for the target to exit after the session.
+ * Time for one step (a reply, an event, or all the sends of a step with "until"), for the
+ * "Debugger listening" line, for the WebSocket connection, and for the target to exit after the
+ * session.
  */
 export const STEP_TIMEOUT_MS = 20000;
 /** Time for the endpoint to exit after SIGTERM, and again after SIGKILL. */
@@ -88,8 +89,9 @@ export function checkScript(doc, file) {
     if ("where" in s && kinds[0] !== "wait") fail(`${at}: "where" is for "wait" only`);
     if ("until" in s) {
       if (kinds[0] !== "send") fail(`${at}: "until" is for "send" only`);
+      // A saved value can be a value in "until", not all of it: then the paths stay as written.
       const u = s.until;
-      if (u === null || typeof u !== "object" || Array.isArray(u) || Object.keys(u).length === 0) fail(`${at}: "until" must be a non-empty object of paths`);
+      if (u === null || typeof u !== "object" || Array.isArray(u) || isRef(u) || Object.keys(u).length === 0) fail(`${at}: "until" must be a non-empty object of paths (a saved value can only be a value in it)`);
       for (const p of Object.keys(u)) if (p.split(".").some((x) => x === "")) fail(`${at}: bad path "${p}" in "until"`);
     }
     if ("tries" in s) {
@@ -517,15 +519,27 @@ export async function runScript(script, command, limits = {}) {
       try {
         if ("send" in step) {
           // With "until", the same command is sent again (no wait between sends) until a reply
-          // has the values of "until", at most "tries" times. Only that reply is kept.
+          // has the values of "until", at most "tries" times, and all the sends share the step
+          // deadline (a send after the first gets only the time that is left). Only that reply
+          // is kept. Only the values of "until" are substituted, so its paths stay.
           const params = substitute(step.params ?? {}, env);
-          const until = "until" in step ? substitute(step.until, env) : null;
+          const until = "until" in step ? Object.fromEntries(Object.entries(step.until).map(([p, v]) => [p, substitute(v, env)])) : null;
           const tries = until ? (step.tries ?? UNTIL_TRIES) : 1;
+          const deadline = Date.now() + stepMs;
           let reply;
           for (let t = 1; ; t++) {
-            const sent = conn.send(method, params, stepMs);
+            // From send 2 on, `reply` is the reply of the send before.
+            const last = () => `; last reply ${canon(seen(reply, until))}`;
+            const left = t === 1 ? stepMs : deadline - Date.now();
+            if (left <= 0) throw new Error(`"until" ${canon(until)} did not hold in ${stepMs} ms (${t - 1} tries)${last()}`);
+            const sent = conn.send(method, params, left);
             if (t === 1) since = sent.seq;
-            reply = await sent.reply;
+            try {
+              reply = await sent.reply;
+            } catch (e) {
+              if (t === 1) throw e;
+              throw new Error(`${e.message} at send ${t} of "until" ${canon(until)} (${stepMs} ms for all its sends)${last()}`);
+            }
             if (!until || holds(reply, until)) break;
             if (t >= tries) throw new Error(`"until" ${canon(until)} did not hold in ${tries} tries; last reply ${canon(seen(reply, until))}`);
           }

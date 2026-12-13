@@ -1,7 +1,8 @@
 // node --test tools/cdp/cdp.test.mjs: the logic of cdp.mjs (script checks, references,
 // normalization, check paths, variants, usage errors, the entry through a symlink, "until"), its
-// deadlines with two stuck endpoints, and a live "until" step on node. The live run of the scripts against the node goldens is
-// the Rust test crates/ep9_inspector/tests/cdp_harness.rs.
+// deadlines with two stuck endpoints, and live "until" steps on node (one deadline for all the
+// sends of a step). The live run of the scripts against the node goldens is the Rust test
+// crates/ep9_inspector/tests/cdp_harness.rs.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -95,6 +96,19 @@ test("until holds only on a reply with no error and the named values; seen names
   assert.deepEqual(seen({ result: { result: { value: false } } }, until), { "result.value": false });
   assert.deepEqual(seen({ result: {} }, until), { "result.value": "<missing>" });
   assert.deepEqual(seen({ error: { code: -32000, message: "x" } }, until), { error: { code: -32000 } });
+});
+
+test("until is an object of paths: a value that is not one, or a saved value as all of it, is a usage error", () => {
+  // A saved value as all of "until" could resolve to any of these (false or null kept the first
+  // reply, even an error; true, 5 or {} had no path, so any reply passed). Each is refused when
+  // the script is read, before any send, and so is the same value written in the script.
+  const save = { send: "Runtime.evaluate", save: "p" };
+  for (const until of [false, null, 0, true, 5, "ab", [], {}, { $: "p.x" }, { $: "p" }]) {
+    bad([save, { send: "Runtime.evaluate", until }], /"until" must be a non-empty object of paths \(a saved value can only be a value in it\)/);
+  }
+  // A saved value as a value in "until" is fine, and the paths stay as written.
+  const s = ok([save, { send: "Runtime.evaluate", until: { "result.value": { $: "p.x" }, "result.type": "boolean" } }]);
+  assert.deepEqual(refs(s.steps[1].until), ["p.x"]);
 });
 
 test("ids become tokens by first use, the same id the same token; the dir reads <dir>", () => {
@@ -258,4 +272,33 @@ test("an until step that never holds fails after its tries, names what the last 
     (e) => e.message === 'step 4 (send Runtime.evaluate): "until" {"result.value":99} did not hold in 3 tries; last reply {"result.value":3}',
   );
   assertGone(Number(readFileSync(path.join(dir, "pid"), "utf8")));
+});
+
+test("an until step has one deadline for all its sends: a send after the first gets only the time left", async (t) => {
+  const dir = tempDir(t);
+  writeFileSync(path.join(dir, "idle.js"), "");
+  // Each reply comes about 250 ms after its send (the evaluation spins), and it never holds. With
+  // a deadline per send, 50 tries took 50 x 250 ms = 12.5 s; with one 600 ms deadline for the
+  // step, it ends at send 2 or 3. The value 1 comes from a saved value: only values are replaced.
+  const steps = [
+    { send: "Runtime.enable", check: [] },
+    { send: "Runtime.evaluate", params: { expression: "1" }, save: "one", check: [] },
+    {
+      send: "Runtime.evaluate",
+      params: { expression: "{ const e = Date.now() + 250; while (Date.now() < e); 0 }" },
+      until: { "result.value": { $: "one.result.value" } },
+      tries: 50,
+      timeout: 600,
+    },
+  ];
+  const script = checkScript({ name: "t", target: "idle.js", steps }, path.join(dir, "t.json"));
+  const t0 = Date.now();
+  // Send 2 or 3 gets no reply in the time left (or, on a slow machine, send 1 in 600 ms).
+  const until = '"until" \\{"result\\.value":1\\}';
+  const late = `no reply in \\d+ ms at send \\d+ of ${until} \\(600 ms for all its sends\\); last reply \\{"result\\.value":0\\}`;
+  const expired = `${until} did not hold in 600 ms \\(\\d+ tries\\); last reply \\{"result\\.value":0\\}`;
+  const re = new RegExp(`^step 3 \\(send Runtime\\.evaluate\\): (${late}|${expired}|no reply in 600 ms)$`);
+  await assert.rejects(runScript(script, [process.execPath, "--inspect-brk=0", "{target}"], { grace: 500 }), (e) => re.test(e.message) || assert.fail(e.message));
+  const took = Date.now() - t0;
+  assert.ok(took < 8000, `the run took ${took} ms`);
 });
