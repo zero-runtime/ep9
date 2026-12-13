@@ -290,8 +290,8 @@ fn print<'s>(
 /// `$262.evalScript(source)` (INTERPRETING.md): ParseScript and ScriptEvaluation of
 /// ToString(source) in the current realm, through `Cx::evaluate_script` (the compiler hook
 /// `compile_script`; an early error throws a SyntaxError of this realm). It returns the Script
-/// completion value (§16.1.6; the hook compiles with `compile_script_with_completion`). Source
-/// text with a lone surrogate throws the v0 not-implemented error (it cannot be `&str`).
+/// completion value (§16.1.6; the hook compiles with `compile_script_with_completion`). Text
+/// with a lone surrogate (not a `&str`) goes through [`eval_script_lone`] (SHIM-TOSTRING).
 fn eval_script<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -304,7 +304,7 @@ fn eval_script<'s>(
         .map(|i| cx.code_unit_at(flat, i).unwrap_or(0))
         .collect();
     let Ok(text) = String::from_utf16(&units) else {
-        return Err(cx.not_implemented("$262.evalScript of source text with a lone surrogate"));
+        return eval_script_lone(cx, &units);
     };
     cx.evaluate_script(&text, "evalScript")
 }
@@ -2059,6 +2059,35 @@ fn settle_async_waiters(
     Ok(())
 }
 
+/// `$262.evalScript` of source text with a lone surrogate (SHIM-TOSTRING; H05-Q3), which no
+/// `&str` can hold, so `Cx::evaluate_script` cannot take it. The runner compiles its shim text
+/// (`ep9_frontend::eval_source_text`) with `ep9_frontend::compile_shim_script_with_completion`,
+/// which decodes it as eval code is decoded (07-runtime.md §7: fine in a comment and in a
+/// string, template or regex literal, whose value keeps the real code units; a SyntaxError
+/// elsewhere), and runs the unit with `Cx::run_script`: no context, `this` = the global object,
+/// the completion value, as `Cx::evaluate_script`. A compile failure throws the error that the
+/// VM throws for it (`hook_failure`, then the table of `abi/script.rs`). Before, this text threw
+/// the v0 not-implemented error.
+///
+/// Limit: `Cx::run_script` keeps no lone-surrogate list (`LoadedUnit::lone`; a new `Cx` form
+/// would be an H20 part-2 append), so `Function.prototype.toString` of a function made by this
+/// code shows U+FFFD where the text had a lone surrogate. No test262 file reads it.
+fn eval_script_lone<'s>(cx: &mut Cx<'s>, units: &[u16]) -> JsResult<Local<'s>> {
+    let shim = ep9_frontend::eval_source_text(units);
+    match ep9_frontend::compile_shim_script_with_completion(&shim, Strictness::Sloppy) {
+        Ok(unit) => cx.run_script(unit, "evalScript"),
+        Err(e) => Err(match hook_failure(e) {
+            CompileFailure::Syntax(m) => cx.throw_error(ep9_vm::ErrorKind::SyntaxError, &m),
+            CompileFailure::Range(m) => cx.throw_error(ep9_vm::ErrorKind::RangeError, &m),
+            CompileFailure::Unsupported(f) => cx.not_implemented(&format!("unsupported: {f}")),
+            CompileFailure::Internal(m) => cx.throw_error(
+                ep9_vm::ErrorKind::Error,
+                &format!("ep9 internal error: {m}"),
+            ),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2343,6 +2372,28 @@ mod tests {
         let (out, error) = run_in_root("evalscript-completion", &[], script);
         let want = "2\nundefined 1\nundefined 3\n5 6 7\n8 10\ns function\n-1\n\
             true boom\ntrue\n12\n";
+        assert_eq!((out.as_str(), error.as_str()), (want, ""));
+    }
+
+    /// `$262.evalScript` of a text with a lone surrogate (SHIM-TOSTRING; before, the v0
+    /// not-implemented error): fine in a comment; string, template, `String.raw` and regex
+    /// values keep the code units; outside literals a SyntaxError of this realm; the
+    /// completion value and a global var hold the units; a real U+FDD0 next to one stays.
+    #[test]
+    fn eval_script_keeps_lone_surrogates() {
+        let script = r#"var ev = __ep9_eval_script;
+var D800 = String.fromCharCode(0xD800), DC38 = String.fromCharCode(0xDC38);
+function hex(s) { var o = []; for (var i = 0; i < s.length; i++) o.push(s.charCodeAt(i).toString(16)); return o.join(' '); }
+print(ev('1 // ' + D800), ev('/*' + DC38 + '*/ 2'));
+print(hex(ev("'a" + D800 + "'")), hex(ev('`' + DC38 + '`')), hex(ev('String.raw`\\' + D800 + '`')));
+print(hex(ev('/' + D800 + '/').source), ev('/\\uD83D' + DC38 + '/u').test('\uD83D\uDC38'));
+try { ev('var x' + D800); print('no throw'); } catch (e) { print(e instanceof SyntaxError, e.constructor === SyntaxError); }
+print(ev('var g1 = "' + D800 + '"; 5'), hex(g1));
+print(hex(ev("'\uFDD0' + '" + DC38 + "'")), hex(ev("'" + String.fromCharCode(0xFDD0) + "d800" + D800 + "'")));
+"#;
+        let (out, error) = run_in_root("evalscript-lone", &[], script);
+        let want = "1 2\n61 d800 dc38 5c d800\nd800 false\ntrue true\n5 d800\n\
+            fdd0 dc38 fdd0 64 38 30 30 d800\n";
         assert_eq!((out.as_str(), error.as_str()), (want, ""));
     }
 }
