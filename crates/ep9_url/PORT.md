@@ -68,11 +68,11 @@
 | `include/ada/errors.h` | 20 | 79703f0a659180d8dddfab7d463b1c7db095cde6 | in | `error.rs` | U1a | ported | ParseError |
 | `include/ada/expected.h` | 2511 | f85aa053d50072ef9cc1db232a5fe42799164497 | out | - | - | - | tl::expected; Rust has Result |
 | `include/ada/helpers.h` | 237 | 5252f8def2bd2ca2aa82493c355661f0dce2b2e6 | in | `helpers.rs`; `url.rs` | U1a; U1b | ported | the declaration of strip_trailing_spaces_from_opaque_path goes with the URL type (U1b: a method of `Url`); overlaps and concat are not ported (Rust borrows; slice concat) |
-| `include/ada/implementation-inl.h` | 124 | 03e94dc4b7dec65fc0ebcb43b53364f80d664d8b | in | `lib.rs` | U1c | planned | - |
-| `include/ada/implementation.h` | 234 | 4f6ddb848d56b9077900cd305974ffb1a8bba60b | in | `lib.rs` | U1c | planned | parse, can_parse, href_from_file, the length limit as Options |
+| `include/ada/implementation-inl.h` | 124 | 03e94dc4b7dec65fc0ebcb43b53364f80d664d8b | part | `pattern/mod.rs` | U6b | planned | URLPattern code only: parse_url_pattern (U6b); the 2 parse_url_pattern_list overloads are out (url_pattern_list) |
+| `include/ada/implementation.h` | 234 | 4f6ddb848d56b9077900cd305974ffb1a8bba60b | in | `lib.rs`; `pattern/mod.rs` | U1c; U3; U6b | ported: U1c | parse, can_parse, the length limit as Options (U1c); href_from_file (U3); parse_url_pattern (U6b) |
 | `include/ada/log.h` | 45 | c05526ae83148405b18d4e59fa6070ac1c5408f1 | out | - | - | - | no logging |
 | `include/ada/parser-inl.h` | 282 | 6f1d915a92e1d513252bb7481fc32856607d960a | in | `pattern/parser.rs` | U6a | planned | the URLPattern parser template |
-| `include/ada/parser.h` | 104 | f24130f21ce95f7444930e86ccf4d17f41b2bb0e | in | `parser.rs` | U1c | planned | - |
+| `include/ada/parser.h` | 104 | f24130f21ce95f7444930e86ccf4d17f41b2bb0e | in | `parser.rs` | U1c | ported | parse_url, parse_url_impl; the fast-path and parse_url_pattern_impl declarations go with their code (fast.rs U5a, pattern/parser.rs U6a) |
 | `include/ada/scheme-inl.h` | 128 | e5332647594eb2a6f98721f4b572301d1da96e93 | in | `scheme.rs` | U1a | ported | SchemeType, the perfect hash, default ports |
 | `include/ada/scheme.h` | 86 | df9e95dc2a15670c402d1c7384711a468f9ec50f | in | `scheme.rs` | U1a | ported | - |
 | `include/ada/serializers.h` | 58 | c3f21e3af3c1a135fbbbc9c422a406d98d78aec4 | in | `serializers.rs` | U1a | ported | - |
@@ -105,8 +105,8 @@
 | `src/ada_idna.cpp` | 7012 | ae2774a0d176e3d975f7d4158827ebff30f79327 | part | `host.rs`; `idna/*.rs` | U1b; U2 | ported: U1b | U1b: the ASCII branch of to_ascii in `host.rs` (is_ascii, from_ascii_to_ascii; ascii_map is unicode::to_lower_ascii, the same step): an ASCII host is lowercased; a host with a byte at or above 0x80 after the decode fails until U2 (R38 sections 3 and 9.6); U2: the logic in `idna/` (the table blob, the inflater and the atomic table init are out; tables are generated in the repo), and the call that replaces that failure |
 | `src/checkers.cpp` | 124 | fc00c213ed636a5489cd629255eba492b3a91b2f | in | `checkers.rs` | U1a | ported | - |
 | `src/helpers.cpp` | 1093 | e8c43094604f9184c7574d1cc8dda03efa0a4623 | in | `helpers.rs`; `state.rs`; `url.rs`; `simd/delim.rs` | U1a; U1b; U5b | ported: U1a; U1b | U1a: the scalar and table bodies; U1b: get_state and to_string(state) with state.rs, strip_trailing_spaces_from_opaque_path with url.rs; U5b: the SIMD bodies of the 2 host-delimiter scans; overlaps is not ported |
-| `src/implementation.cpp` | 552 | 1a56482ef3176c00861ef5e4ce67aa58f2f06516 | in | `lib.rs`; `fast.rs` | U1c; U3; U5a | planned | href_from_file and the limit in U3; the can_parse fast paths in U5a |
-| `src/parser.cpp` | 2897 | d69f514d90a09b375b5f345015dff4d545d0cdcf | in | `parser.rs`; `fast.rs`; `simd/scan.rs` | U1c; U5a; U5b | planned | lines 1840-2897 = parse_url_impl (U1c); lines 1-1839 = class tables, scanners, 3 fast paths (U5a, U5b) |
+| `src/implementation.cpp` | 552 | 1a56482ef3176c00861ef5e4ce67aa58f2f06516 | in | `lib.rs`; `fast.rs` | U1c; U3; U5a | ported: U1c | parse, can_parse and the limit as Options (U1c); href_from_file (U3); the can_parse fast fronts (U5a) |
+| `src/parser.cpp` | 2897 | d69f514d90a09b375b5f345015dff4d545d0cdcf | in | `parser.rs`; `fast.rs`; `simd/scan.rs` | U1c; U5a; U5b | ported: U1c | lines 1840-2897 = parse_url_impl (U1c); lines 1-1839 = class tables, scanners, 3 fast paths (U5a, U5b) |
 | `src/serializers.cpp` | 136 | b1b207f72df071423ce81d53eed4bb670b415877 | in | `serializers.rs` | U1a | ported | - |
 | `src/unicode.cpp` | 717 | 453978abab8bf07816cba29b3dc5606614893839 | in | `unicode.rs`; `host.rs`; `simd/tabs.rs` | U1a; U1b; U5b | ported: U1a; U1b | U1a: the scalar and SWAR bodies; U1b: to_ascii in `host.rs` (R38 section 3; its IDNA step for a non-ASCII host is the `src/ada_idna.cpp` row, U2); U5b: the tab scan SIMD bodies |
 | `src/unicode_percent_encode.cpp` | 313 | ac98b17bc27f02e1251f38243a205b0e4ec4c12b | in | `simd/pct.rs` | U5b | planned | the scalar percent_encode is in unicode.rs (U1a) |

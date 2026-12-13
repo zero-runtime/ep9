@@ -1947,6 +1947,12 @@ impl Url {
     pub fn has_search(&self) -> bool {
         self.components.search_start != OMITTED
     }
+
+    /// Whether the path is opaque, as in `mailto:x` (no `/` after the scheme): ada's public
+    /// field `url_base::has_opaque_path` (`url_base.h:64`), which node reads.
+    pub fn has_opaque_path(&self) -> bool {
+        self.has_opaque_path
+    }
 }
 
 /// ada `url_aggregator::to_string` (`url_aggregator.cpp:1024-1115`): a JSON-like text of the

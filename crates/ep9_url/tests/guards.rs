@@ -1,8 +1,8 @@
 //! The text guards of R38 rule P-1 on the files that edit the offsets of a URL, and the marks
-//! of rule P-2 in the host parser.
+//! of rule P-2 in the host parser and the parser.
 //!
 //! ```text
-//!  src/url.rs, src/host.rs (code lines; `//` comment lines are skipped)
+//!  src/url.rs, src/host.rs, src/parser.rs (code lines; `//` comment lines are skipped)
 //!       ├──► no `saturating_` and no `wrapping_` operation: a shift that leaves
 //!       │    0 ..= max_offset sets Flow::too_long instead (url::shift)
 //!       └──► no `+` or `-` (and no `+=` or `-=`) right after an offset name: an offset
@@ -13,14 +13,19 @@
 //!  src/host.rs ──► each ada line that writes `is_valid` (R38 rule P-2) is named: the 26
 //!                  `return is_valid = false` lines at their `Err`, the 5 other lines in a
 //!                  comment
+//!
+//!  src/parser.rs ─► the same for parse_url_impl (parser.cpp): the 5 `is_valid = false` lines
+//!                   that the port keeps at their `Err`, the 4 `return url` lines after a
+//!                   failed call at the call's `?`, and the base check in a comment
 //! ```
 //!
-//! `parser.rs` (U1c) and `setters.rs` (U3) join the list as they land.
+//! `setters.rs` (U3) joins the list when it lands.
 
 /// The files under the guard, with their names for the messages.
-const FILES: [(&str, &str); 2] = [
+const FILES: [(&str, &str); 3] = [
     ("src/url.rs", include_str!("../src/url.rs")),
     ("src/host.rs", include_str!("../src/host.rs")),
+    ("src/parser.rs", include_str!("../src/parser.rs")),
 ];
 
 /// The `return is_valid = false` lines of ada's `url_aggregator.cpp` in the host parser
@@ -34,6 +39,23 @@ const P2_ERR_LINES: [u32; 26] = [
 /// The other lines of the host parser that write `is_valid`: `is_valid = true` on 4 fast
 /// paths, and `is_valid = to_ascii(...)`.
 const P2_SET_LINES: [u32; 5] = [594, 617, 629, 649, 660];
+
+/// The `is_valid = false` lines of ada's `parse_url_impl` (`parser.cpp:1840-2863`) that the
+/// port keeps: the limit at the exits (`:1875`), the input length (`:1890`), the no scheme
+/// state (`:2100`), the authority state (`:2249`) and the host state (`:2513`). Not here:
+/// `:1879` (the `ada::url` form, R38 D-2) and `:1931`, `:1941` (the fast entries, U5a).
+const P2_PARSER_ERR_LINES: [u32; 5] = [1875, 1890, 2100, 2249, 2513];
+
+/// The `return url` lines after a call that failed (the host parser at `:2496`, `:2522`,
+/// `:2749`; the port parser at `:2577`), each at the `?` of the call, and the base check
+/// `url.is_valid &= base_url->is_valid` (`:1896`), which a `Url` makes always true.
+const P2_PARSER_CALL_MARKS: [&str; 5] = [
+    "?; // ada :2495-2497",
+    "?; // ada :2521-2523",
+    "?; // ada :2748-2750",
+    "?; // ada :2575-2578",
+    "ada :1895-1897",
+];
 
 /// The 7 offsets of `UrlComponents` (the port is a number, not an offset).
 const OFFSETS: [&str; 7] = [
@@ -116,6 +138,29 @@ fn p2_marks_in_the_host_parser() {
     assert!(
         missing.is_empty(),
         "rule P-2: each ada line that writes is_valid is named once in src/host.rs:\n{}",
+        missing.join("\n")
+    );
+}
+
+#[test]
+fn p2_marks_in_the_parser() {
+    let parser = include_str!("../src/parser.rs");
+    let mut missing = Vec::new();
+    for n in P2_PARSER_ERR_LINES {
+        let mark = format!("return Err(ParseError::Invalid); // ada :{n}");
+        if parser.matches(&mark).count() != 1 {
+            missing.push(mark);
+        }
+    }
+    for mark in P2_PARSER_CALL_MARKS {
+        if parser.matches(mark).count() != 1 {
+            missing.push(mark.to_string());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "rule P-2: each ada line of parse_url_impl that writes or reads is_valid is named once \
+         in src/parser.rs:\n{}",
         missing.join("\n")
     );
 }

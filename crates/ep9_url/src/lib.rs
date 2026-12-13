@@ -1,3 +1,7 @@
+// Ported for ep9 from ada-url include/ada/implementation.h at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
+// Ported for ep9 from ada-url src/implementation.cpp at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
+// ada-url is MIT OR Apache-2.0; ep9 takes the MIT side: the text is in THIRD-PARTY-LICENSE (entry "ada-url (MIT)").
+
 //! The WHATWG URL parser of ep9: a Rust port of ada-url (DL URL-ADA-PORT, URL-PORT-BASE,
 //! URL-CRATE; the plan is `docs/research/38-ada-url-port.md`, R38).
 //!
@@ -44,13 +48,18 @@
 //!                    parse_ipv6, parse_opaque_host); to_ascii of          of a non-ASCII host:
 //!                    include/ada/unicode.h, src/unicode.cpp; its ASCII    U2)
 //!                    branch of src/ada_idna.cpp
+//!  parser            include/ada/parser.h, src/parser.cpp:1840-2897       U1c (the fast entries
+//!                    (parse_url_impl, both store_values forms)            of :1-1839: U5a)
+//!  (this file)       include/ada/implementation.h, src/implementation.cpp U1c (href_from_file:
+//!                    (parse, can_parse; the limit as Options)             U3; the can_parse
+//!                                                                         fast fronts: U5a)
 //! ```
 //!
-//! Until the callers land (the parser in U1c, the setters in U3), the crate items have no
+//! The parser (U1c) is the first caller of the crate items from the public API. The items
+//! whose callers come later (the setters in U3, URLPattern in U6) or are not ported have no
 //! user outside their unit tests, so each module with such items carries an `expect` of
 //! `dead_code` outside `cfg(test)`. The expectation fails the build when a module has no
-//! unused item left, so it is removed as the callers arrive. The host parser (U1b) calls the
-//! leaf modules, but it has no caller before the parser either, so their items stay unused.
+//! unused item left, so it is removed as the callers arrive.
 //!
 //! The rules of every module (R38 sections 4.3, 4.4):
 //!
@@ -78,17 +87,10 @@
     not(test),
     expect(
         dead_code,
-        reason = "U1a: the users (unicode, helpers) have no caller before U1b"
+        reason = "U1c: the form-urlencoded set has no caller: url_search_params is not ported (R38 D-2)"
     )
 )]
 mod character_sets;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "U1a: the callers (host.rs, U1b) have no caller before the parser (U1c)"
-    )
-)]
 mod checkers;
 mod components;
 mod error;
@@ -96,42 +98,28 @@ mod error;
     not(test),
     expect(
         dead_code,
-        reason = "U1a: the callers land in U1b (url, host), U1c and U3"
+        reason = "U1c: parse_prepared_path has its caller in U3 (href_from_file)"
     )
 )]
 mod helpers;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "U1b: the caller (the parser) lands in U1c")
-)]
 mod host;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "U1a: the callers (parse_ipv4, parse_ipv6 in host.rs, U1b) have no caller before the parser (U1c)"
-    )
-)]
 mod ip;
+mod parser;
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "U1a: the callers land in U1b (url, host) and U1c (parser)"
+        reason = "U1c: get_special_port by name and its table have their caller in U6a (URLPattern)"
     )
 )]
 mod scheme;
+mod serializers;
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "U1a: the callers (parse_ipv4, parse_ipv6 in host.rs, U1b) have no caller before the parser (U1c)"
+        reason = "U1c: no state enters ada's FRAGMENT state (the parser cuts the fragment off first)"
     )
-)]
-mod serializers;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "U1b: the caller (the parser) lands in U1c")
 )]
 mod state;
 pub mod transcode;
@@ -139,7 +127,7 @@ pub mod transcode;
     not(test),
     expect(
         dead_code,
-        reason = "U1a: the callers land in U1b (url, host) and U1c (parser)"
+        reason = "U1c: the items left have callers in U3 (setters), U6 (URLPattern) or none (url_search_params: R38 D-2)"
     )
 )]
 mod unicode;
@@ -147,7 +135,7 @@ mod unicode;
     not(test),
     expect(
         dead_code,
-        reason = "U1b: the callers of the buffer edits are host.rs (no caller before U1c), the parser (U1c) and the setters (U3)"
+        reason = "U1c: the items left (the setter edits, parse_path, the rollback test) have their callers in U3"
     )
 )]
 mod url;
@@ -157,17 +145,112 @@ pub use error::ParseError;
 pub use scheme::SchemeType;
 pub use url::Url;
 
+/// The options of a parse: ada's one process-wide setting, the length limit of
+/// `set_max_input_length` / `get_max_input_length` (`implementation.h`,
+/// `implementation.cpp:23-32`), as a value that each call takes (R38 section 4.5, D-15). A
+/// [`Url`] keeps the limit it was parsed with ([`Url::max_input_length`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Options {
+    /// The longest input, and the longest href, that a parse accepts, in bytes: a parse whose
+    /// input or whose result is longer fails. ada's default is `u32::MAX`.
+    pub max_input_length: u32,
+}
+
+impl Default for Options {
+    /// ada's default limit: `u32::MAX` (`implementation.cpp:23-24`).
+    fn default() -> Options {
+        Options {
+            max_input_length: u32::MAX,
+        }
+    }
+}
+
+/// Parses `input` (UTF-8 bytes) as a URL, against `base` when it is given, with the default
+/// [`Options`]: ada `ada::parse<url_aggregator>` (`implementation.cpp:407-415`).
+///
+/// ```
+/// let base = ep9_url::parse(b"https://example.com/dir/", None).unwrap();
+/// let url = ep9_url::parse(b"../other/page?q#h", Some(&base)).unwrap();
+/// assert_eq!(url.href(), "https://example.com/other/page?q#h");
+/// assert_eq!(url.pathname(), "/other/page");
+/// assert!(ep9_url::parse(b"page", None).is_err());
+/// ```
+pub fn parse(input: &[u8], base: Option<&Url>) -> Result<Url, ParseError> {
+    parse_with(input, base, &Options::default())
+}
+
+/// [`parse`] with the given [`Options`]: the input and the href must each fit in
+/// `options.max_input_length` bytes (ada's limit, R38 rule P-3).
+pub fn parse_with(input: &[u8], base: Option<&Url>, options: &Options) -> Result<Url, ParseError> {
+    parser::parse_url_impl::<true>(input, base, options.max_input_length)
+}
+
+/// Whether `input` parses as a URL against the URL `base` (a text, parsed first when given),
+/// with the default [`Options`]: ada `ada::can_parse` (`implementation.cpp:457-537`), the
+/// `URL.canParse` of the URL Standard. It equals `parse` of the 2 texts succeeding, but it
+/// skips the work that cannot fail (module `parser`, `STORE_VALUES`).
+///
+/// ```
+/// assert!(ep9_url::can_parse(b"https://example.com", None));
+/// assert!(ep9_url::can_parse(b"/a", Some(b"https://example.com")));
+/// assert!(!ep9_url::can_parse(b"/a", Some(b"not a url")));
+/// ```
+pub fn can_parse(input: &[u8], base: Option<&[u8]>) -> bool {
+    can_parse_with(input, base, &Options::default())
+}
+
+/// [`can_parse`] with the given [`Options`].
+///
+/// ```text
+///  input or base longer than the limit                    -> false
+///  input + base <= limit / 5: the validation-only parses  (an href grows at most 4.5 times:
+///    (the base first; it fails -> false)                    3 for percent-encoding, 4.5 for
+///                                                           an IDNA label, so it fits)
+///  else: the full parses, so the href length is checked
+/// ```
+pub fn can_parse_with(input: &[u8], base: Option<&[u8]>, options: &Options) -> bool {
+    // U5a: the fast fronts for a call with no base (try_can_parse_clean_http,
+    // try_can_parse_absolute_fast; implementation.cpp:467-489) go here. Each gives the result
+    // of the general path below, or none.
+    let max_length = options.max_input_length;
+    if input.len() as u64 > u64::from(max_length) {
+        return false;
+    }
+    if base.is_some_and(|base| base.len() as u64 > u64::from(max_length)) {
+        return false;
+    }
+
+    // The sum of the 2 lengths bounds the href of a relative URL (u64: it cannot wrap).
+    let combined = input.len() as u64 + base.map_or(0, |base| base.len() as u64);
+    if combined <= u64::from(max_length) / 5 {
+        // Validation-only: no buffer for the path, the query or the fragment; the host is
+        // still parsed in full.
+        return can_parse_impl::<false>(input, base, max_length);
+    }
+    // Near the limit: the full parses, so the length of the href is checked as parse does.
+    can_parse_impl::<true>(input, base, max_length)
+}
+
+/// The base, then the input, with one `STORE_VALUES` form (`implementation.cpp:505-536`).
+fn can_parse_impl<const STORE_VALUES: bool>(
+    input: &[u8],
+    base: Option<&[u8]>,
+    max_length: u32,
+) -> bool {
+    let base_url = match base {
+        Some(base) => match parser::parse_url_impl::<STORE_VALUES>(base, None, max_length) {
+            Ok(base_url) => Some(base_url),
+            Err(_) => return false,
+        },
+        None => None,
+    };
+    parser::parse_url_impl::<STORE_VALUES>(input, base_url.as_ref(), max_length).is_ok()
+}
+
 /// The byte tables of the crate (R38 section 4.4). The crate denies `clippy::indexing_slicing`;
 /// `at` is the one helper that indexes (a `u8` index into a 256-entry table cannot fail), and
 /// no other code outside the tests does. `build!` and `has` fill the `const` tables with no
 /// index (a `const fn` cannot call `get_mut`).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "U1a: the users (the leaf tables) have no caller before U1b"
-    )
-)]
 mod tables {
     /// `table[i]` for a 256-entry table.
     #[inline(always)]
