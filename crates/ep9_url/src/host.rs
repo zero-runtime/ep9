@@ -470,9 +470,11 @@ impl Url {
             return Err(ParseError::Invalid); // ada :1344
         }
 
-        // Serialize once; no edit when the host is already the serialization.
+        // Serialize once; no edit when the host is already the serialization. P-3: a broken
+        // flow does not read the host (its offsets may have moved in part); the edit then
+        // returns at once.
         let serialized = serializers::ipv6(&address);
-        if self.get_hostname() != serialized.as_bytes() {
+        if flow.too_long || self.get_hostname() != serialized.as_bytes() {
             self.update_base_hostname(serialized.as_bytes(), flow);
         }
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
@@ -564,7 +566,7 @@ mod tests {
     }
     fn https_full() -> Url {
         mk(
-            "https://u:p@old.example:8080/p?q#f",
+            "https://u:p@old.invalid:8080/p?q#f",
             [6, 9, 11, 23, 8080, 28, 30, 32],
             SchemeType::Https,
         )
@@ -683,7 +685,7 @@ mod tests {
             rest(&https_full()),
             ["https:", "u", "p", "8080", "/p", "?q", "#f"].map(String::from)
         );
-        assert_eq!(https_full().hostname(), "old.example");
+        assert_eq!(https_full().hostname(), "old.invalid");
         assert_eq!(ws_credentials().hostname(), "");
         assert_eq!(foo_full().hostname(), "old");
     }
