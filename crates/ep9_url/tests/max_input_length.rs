@@ -19,7 +19,7 @@
 //!  parse_fragment_normalized_exceeds_limit
 //!  can_parse_matches_parse_for_idna_expansion (U2: the host goes through IDNA to grow)
 //!  parse_with_base_normalized_exceeds_limit
-//!  the 16 setter tests (U3)
+//!  the 16 setter tests (U3), and the pair of the IDNA one under a larger limit
 //!  href_from_file (3, as href_from_file_with)
 //! ```
 
@@ -320,13 +320,22 @@ fn url_unchanged_after_rejected_set() {
     assert_eq!(result, original);
 }
 
+/// U+321E U+33AF U+3319 U+337F: 12 bytes of input (ada's value in
+/// set_hostname_idna_expansion_respects_limit).
+const IDNA_GROWS: &[u8] = b"\xe3\x88\x9e\xe3\x8e\xaf\xe3\x8c\x99\xe3\x8d\xbf";
+
+/// The host that domain to ASCII makes of `IDNA_GROWS`: 54 bytes (ada's comment says 51), so
+/// on `ws://a/` the href is 60 bytes.
+const IDNA_GROWN: &str = "xn--()rads2-gf0d970k4gaujxd1f9118by94bup4avx4d1i7qo9jc";
+
 #[test]
 fn set_hostname_idna_expansion_respects_limit() {
     // Domain to ASCII can grow a host by more than 3x its input (U+337F, 3 bytes, becomes the
     // 17-byte label "xn--6oqv20b1zgzxr"). A host setter whose result does not fit the limit
     // must fail and leave the URL unchanged, however much IDNA grew it. ada parses with 1024
-    // and then sets 59; here the URL is parsed with 59. Until U2 the IDNA step refuses the
-    // host, so the setters give false for that reason.
+    // and then sets 59; here the URL is parsed with 59. The IDNA step accepts the value: the
+    // href would be 60 bytes, one over the limit (set_hostname_idna_expansion_fits_a_larger_limit
+    // is the same call under 60, where both setters give true).
     let mut url = parse_with(
         b"ws:a",
         None,
@@ -336,13 +345,35 @@ fn set_hostname_idna_expansion_respects_limit() {
     )
     .unwrap();
     let before = url.clone();
-    // U+321E U+33AF U+3319 U+337F: 12 bytes of input, 51 bytes of host.
-    let ok = url.set_hostname(b"\xe3\x88\x9e\xe3\x8e\xaf\xe3\x8c\x99\xe3\x8d\xbf");
-    let ok_host = url.set_host(b"\xe3\x88\x9e\xe3\x8e\xaf\xe3\x8c\x99\xe3\x8d\xbf");
+    let ok = url.set_hostname(IDNA_GROWS);
+    let ok_host = url.set_host(IDNA_GROWS);
     assert!(!ok);
     assert!(!ok_host);
     assert_eq!(url.href(), before.href());
     assert_eq!(url, before);
+}
+
+#[test]
+fn set_hostname_idna_expansion_fits_a_larger_limit() {
+    // Not in ada: the pair of set_hostname_idna_expansion_respects_limit. The same URL and value
+    // under a limit of 60, which the grown href fits exactly: both setters give true and write
+    // the IDNA result. So under 59 the IDNA step ran and grew the host, and the limit check
+    // after it took the URL back.
+    let limit = Options {
+        max_input_length: 60,
+    };
+    let want = format!("ws://{IDNA_GROWN}/");
+    assert_eq!(want.len(), 60);
+    let mut url = parse_with(b"ws:a", None, &limit).unwrap();
+    assert!(url.set_hostname(IDNA_GROWS));
+    assert_eq!(url.hostname(), IDNA_GROWN);
+    assert_eq!(url.href(), want);
+    assert!(url.validate());
+    let mut url = parse_with(b"ws:a", None, &limit).unwrap();
+    assert!(url.set_host(IDNA_GROWS));
+    assert_eq!(url.host(), IDNA_GROWN);
+    assert_eq!(url.href(), want);
+    assert!(url.validate());
 }
 
 #[test]
