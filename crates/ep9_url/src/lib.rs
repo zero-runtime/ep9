@@ -44,6 +44,8 @@
 //!                    parse_ipv6, parse_opaque_host); to_ascii of          of a non-ASCII host:
 //!                    include/ada/unicode.h, src/unicode.cpp; its ASCII    U2)
 //!                    branch of src/ada_idna.cpp
+//!  idna              src/ada_idna.cpp, include/ada/ada_idna.h; tables     U2 (the tables:
+//!                    generated from Unicode 17.0.0 in ada's layout        pass 1)
 //! ```
 //!
 //! Until the callers land (the parser in U1c, the setters in U3), the crate items have no
@@ -105,6 +107,7 @@ mod helpers;
     expect(dead_code, reason = "U1b: the caller (the parser) lands in U1c")
 )]
 mod host;
+pub mod idna;
 #[cfg_attr(
     not(test),
     expect(

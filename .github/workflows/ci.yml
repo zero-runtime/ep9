@@ -37,6 +37,7 @@
 #   atomgate ......... the atom-key gate (G2, debug exec)            (Linux x64)
 #   miri ............. Miri on ep9_value, ep9_heap, ep9_math and ep9_platform --lib shared_mem waiters (Linux x64)
 #   dep-guards ....... cargo tree/metadata guards; deny; cldr-tables (Linux x64)
+#                      and the ep9_url IDNA tables (gen-idna-tables.py --check)
 #   perf-ci-v0 ....... cachegrind instruction counts of 7 workloads  (Linux x64)
 #                      as one JSON artifact and a step summary
 #   sp-tsrs-win ...... tsrs_cli on Windows: recorded, not blocking   (Windows x64)
@@ -1081,6 +1082,14 @@ jobs:
           { tools/cldr-tables/sync-cldr-json.sh || { echo "::warning::sync-cldr-json.sh failed; one retry in 20 s"; sleep 20; tools/cldr-tables/sync-cldr-json.sh; }; } &&
             cargo run --locked --manifest-path tools/cldr-tables/Cargo.toml -- --check &&
             cargo test --locked --manifest-path tools/cldr-tables/Cargo.toml
+      # The IDNA tables of crates/ep9_url (docs/research/38-ada-url-port.md section 6.2): the
+      # pinned Unicode 17.0.0 files (a public read of unicode.org; fetch-ucd.sh checks each
+      # sha256), then the committed crates/ep9_url/src/idna/tables.rs against the generator
+      # (--check: byte for byte). Python standard library only, no build.
+      - name: ep9_url IDNA tables check
+        run: |
+          { crates/ep9_url/data/fetch-ucd.sh "$RUNNER_TEMP/ucd" || { echo "::warning::fetch-ucd.sh failed; one retry in 20 s"; sleep 20; crates/ep9_url/data/fetch-ucd.sh "$RUNNER_TEMP/ucd"; }; } &&
+            python3 -I crates/ep9_url/data/gen-idna-tables.py "$RUNNER_TEMP/ucd" --check
 
   # perf CI v0 (docs/plan/10-quality.md section 2; tools/bench/README.md "perf CI v0"): the
   # instructions of t0-loop, t0-branchy, t0-call, t0-prop, ci-v0 and the generated v8-v7

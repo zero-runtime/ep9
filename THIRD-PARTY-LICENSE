@@ -462,6 +462,22 @@ Derived:  crates/ep9_rx1/src/unicode_tables.rs (the General_Category and Script 
             emoji-data.txt                2cb2bb9455cda83e8481541ecf5b6dfda66a3bb89efa3fa7c5297eccf607b72b
             emoji-sequences.txt           12cc8267dc33cbd11ed32bcf6fc5dc2ad9c7a77bae1bdfba2f41b1b9b3ead8dd
             emoji-zwj-sequences.txt       5b25441daed2322b068c5e70cda522946a4f0274df864445a1965a92e5fc5cad
+          crates/ep9_url/src/idna/tables.rs (the IDNA tables of the URL parser: the
+          UTS 46 mapping, the NFC tables, ID_Start and ID_Continue, the combining
+          marks, Bidi_Class and Joining_Type, in the table layout of ada-url),
+          made by crates/ep9_url/data/gen-idna-tables.py from Unicode 17.0.0
+          (https://www.unicode.org/Public/17.0.0/: idna/, ucd/ and ucd/extracted/;
+          crates/ep9_url/data/fetch-ucd.sh fetches them) (R38 phase U2). Data, not
+          code. sha256 of the inputs:
+            IdnaMappingTable.txt          87f05505dc026fdb2bff16132bdc68a8014675836882a9a2b1844540ad3be382
+            UnicodeData.txt               2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c
+            DerivedNormalizationProps.txt 71fd6a206a2c0cdd41feb6b7f656aa31091db45e9cedc926985d718397f9e488
+            DerivedCoreProperties.txt     24c7fed1195c482faaefd5c1e7eb821c5ee1fb6de07ecdbaa64b56a99da22c08
+            DerivedBidiClass.txt          4867b4b7f0731ed1bfcd34cc6251211ff1542541fce0734b6fbda139ee80b3a4
+            DerivedJoiningType.txt        f39ebe974825d6736aee15582250307aa532b2cfab3caf3f86bd23fddc9c5c4d
+          and of the test data that the crates/ep9_url tests read (fetched by the
+          same script; not in the repo, not shipped):
+            IdnaTestV2.txt                beb5d0be20e896189b03209a82fdc34f06351502bbd4b8e2523583fc2954d9cf
 Copyright: Unicode, Inc. The Unicode License v3 applies; its text is in the ICU
           time-zone data entry above.
 
@@ -733,6 +749,9 @@ Ported:   crates/ep9_url (the URL parser of ep9; docs/research/38-ada-url-port.m
           header. The ported test cases name the ada test file they come from.
           ada's test data (tests/wpt) is read from the git-ignored checkout
           third_party/ada-url (scripts/sync-ada-url.sh) and is not copied.
+          The IDNA tables (crates/ep9_url/src/idna/tables.rs) have ada's table
+          layout, but their data is generated from Unicode files (entry "Unicode
+          Character Database"), not copied from ada's table blob.
 Copyright: ada-url's LICENSE-MIT: "Copyright 2023 Yagiz Nizipli and Daniel Lemire".
           ada-url is licensed under MIT OR Apache-2.0. ep9 takes the MIT side.
 
