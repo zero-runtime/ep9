@@ -192,7 +192,7 @@ fn check_part(text: &str, part: Part) -> Result<(), CodegenError> {
 
 /// [`crate::parse`] of the sloppy script `text`, with the shim's regex check between the parse
 /// and its error check (as `eval.rs` `on_worker`). With no lone surrogate it is the same.
-fn parse_part<'a>(
+pub(crate) fn parse_part<'a>(
     allocator: &'a Allocator,
     text: &'a str,
     shim: &crate::surrogate::Shim,
