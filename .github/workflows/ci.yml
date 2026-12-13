@@ -1751,8 +1751,8 @@ jobs:
   #               the cold.mjs tests
   #   jitless ... clippy and cargo test with --no-default-features
   #   release ... cargo test --release; ep9_inspector (fmt, clippy, rustdoc, tests in debug and
-  #               release); ep9_url (the ada-url sync, fmt, clippy, rustdoc, tests in debug and
-  #               release; 2 wasm32 builds on linux-x64)
+  #               release); ep9_url (the ada-url sync, the Unicode 17.0.0 files, fmt, clippy,
+  #               rustdoc, tests in debug and release; 2 wasm32 builds on linux-x64)
   # Why: in run 47824949498 the debug e2e test programs_pass_under_gc_stress took 4175 s on
   # windows-x64 (M), and the one job ran it twice (default features, then --no-default-features),
   # so rt (windows-x64) hit its 150 min timeout. Every leg has all the set-up steps (node too: the
@@ -1868,10 +1868,23 @@ jobs:
             sleep 20
             bash scripts/sync-ada-url.sh
           }
+      # The pinned Unicode 17.0.0 files (fetch-ucd.sh checks each sha256; the same fetch as the
+      # "ep9_url IDNA tables check" step of the dependency-guards job) for the IdnaTestV2.txt run
+      # of the ep9_url tests (R38 section 9.2, oracle 2), read through EP9_URL_UCD_DIR; with
+      # EP9_URL_REQUIRE_ADA=1 a missing file fails that test. One retry, as the sync above.
+      - name: Fetch the Unicode 17.0.0 files of ep9_url
+        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        run: |
+          bash crates/ep9_url/data/fetch-ucd.sh "$RUNNER_TEMP/ucd" || {
+            echo "::warning::fetch-ucd.sh failed; one retry in 20 s"
+            sleep 20
+            bash crates/ep9_url/data/fetch-ucd.sh "$RUNNER_TEMP/ucd"
+          }
       - name: ep9_url (fmt, clippy, rustdoc, tests in debug and release)
         if: ${{ !cancelled() && matrix.leg == 'release' }}
         env:
           EP9_URL_REQUIRE_ADA: '1'
+          EP9_URL_UCD_DIR: ${{ runner.temp }}/ucd
         run: |
           cargo fmt --manifest-path crates/ep9_url/Cargo.toml --check
           cargo clippy --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --all-targets -- -D warnings

@@ -1,0 +1,72 @@
+// ep9 code, not ported from ada-url (R38 section 9.2: the IDNA data tests of phase U2).
+
+//! The L1 data tests of the IDNA step (R38 section 9.2, phase U2 pass 1), on data files that are
+//! not in the repo:
+//!
+//! ```text
+//!  idna_test_v2.rs      the direct form of ada's IdnaTestV2 test
+//!                       (tests/wpt_url_tests.cpp:73-107): ada's unicode::to_ascii on each case of
+//!                         the Unicode 17 IdnaTestV2.json (the node-test pin, node v24.22.1)
+//!                         the Unicode 18 IdnaTestV2.json of ada v4.1.1 (a skip rule, counted)
+//!                         IdnaTestV2-removed.json of ada v4.1.1 (all fail)
+//!  idna_test_v2_txt.rs  IdnaTestV2.txt at Unicode 17.0.0 (oracle 2): the B1-B6 and C1, C2
+//!                       lines that the JSON files do not have; idna::to_ascii and to_unicode
+//! ```
+//!
+//! **Why these are crate unit tests.** `src/idna/mod.rs` compiles this folder into the crate's
+//! unit tests (`#[cfg(test)]` and `#[path]`): the direct form calls the steps around the IDNA
+//! step in ada's `unicode::to_ascii` (the percent-decode and the forbidden domain code point
+//! check of `unicode.rs`, crate-private), and the skip rule of the Unicode 18 file reads the
+//! Bidi_Class table. Until U2 pass 2 the host parser keeps the U1b boundary for a non-ASCII
+//! host, so the direct form builds ada's `unicode::to_ascii` here from the same steps. Cargo
+//! builds no integration test from a subfolder of `tests/` with no `main.rs`.
+//!
+//! **The JSON reader** is `tests/support/json.rs` of phase U1c (strings as UTF-16 units, so the
+//! escape `\uD800` survives), the same file byte for byte; the inputs go through
+//! `transcode::utf16_to_utf8_lossy`, as a JS string reaches the parser.
+//!
+//! **Missing data.** A local run without a file prints a skip line. With `EP9_URL_REQUIRE_ADA=1`
+//! (CI) a missing ada checkout file or a missing `IdnaTestV2.txt` (`EP9_URL_UCD_DIR`, filled by
+//! `data/fetch-ucd.sh`) fails; the node-test pin file is read when the checkout is there (the
+//! pin has no sync script yet: route NODE-TEST-PIN).
+
+use std::path::{Path, PathBuf};
+
+use crate::transcode;
+
+#[path = "../support/json.rs"]
+mod json;
+
+mod idna_test_v2;
+mod idna_test_v2_txt;
+
+/// Whether CI asks for every data file (`EP9_URL_REQUIRE_ADA=1`).
+fn required() -> bool {
+    std::env::var("EP9_URL_REQUIRE_ADA").is_ok_and(|v| v == "1")
+}
+
+/// The repo root.
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The file `path`, or `None` after a skip line for `test` when it is not there; with
+/// `must` it panics instead.
+fn data_file(test: &str, path: &Path, must: bool, how: &str) -> Option<Vec<u8>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) => {
+            assert!(!must, "{test}: read {}: {e} ({how})", path.display());
+            println!("{test}: skipped (no {}; {how})", path.display());
+            None
+        }
+    }
+}
+
+/// UTF-16 units as UTF-8: `transcode::utf16_to_utf8_lossy` (a lone surrogate becomes U+FFFD),
+/// the path of a JS string (R38 section 5.1).
+fn utf8(units: &[u16]) -> Vec<u8> {
+    let mut out = Vec::new();
+    transcode::utf16_to_utf8_lossy(units, &mut out);
+    out
+}

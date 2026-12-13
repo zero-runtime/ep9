@@ -9,8 +9,10 @@
 # "Unicode Character Database") and the 6 input lines in the header of
 # crates/ep9_url/src/idna/tables.rs (crates/ep9_url/tests/idna_pins.rs keeps the 3 equal).
 # UnicodeData.txt, DerivedNormalizationProps.txt and DerivedCoreProperties.txt are the files that
-# crates/ep9_rx1 pins too (the same sha256). CI: the "ep9_url IDNA tables check" step of the
-# dependency-guards job (.github/workflows/ci.yml), with one retry.
+# crates/ep9_rx1 pins too (the same sha256). CI (.github/workflows/ci.yml), each with one retry:
+# the "ep9_url IDNA tables check" step of the dependency-guards job, and the step "Fetch the
+# Unicode 17.0.0 files of ep9_url" of the release leg, whose folder the IdnaTestV2.txt run of the
+# ep9_url tests reads (EP9_URL_UCD_DIR).
 #
 #   crates/ep9_url/data/fetch-ucd.sh <dir>
 set -euo pipefail

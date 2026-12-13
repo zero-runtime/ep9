@@ -45,6 +45,9 @@
 //!
 //! The host parser (`host.rs`) still fails a host with a byte at or above 0x80 after the
 //! percent-decode (the U1b boundary); U2 pass 2 replaces that with a call of [`to_ascii()`].
+//!
+//! The data tests (R38 section 9.2: the direct form of ada's `IdnaTestV2.json` run, and the
+//! `IdnaTestV2.txt` run) are in `tests/idna/`, built into the unit tests of this module.
 
 // rustfmt keeps out of the generated file: the generator writes its own layout, and
 // `gen-idna-tables.py --check` compares the file byte for byte.
@@ -93,6 +96,20 @@ impl fmt::Display for IdnaError {
 }
 
 impl std::error::Error for IdnaError {}
+
+/// The L1 data tests of the IDNA step (R38 section 9.2), in `tests/idna/`: crate unit tests,
+/// so the direct form can call the crate's percent-decode and forbidden-code-point check (the
+/// steps around the IDNA step in ada's `unicode::to_ascii`).
+#[cfg(test)]
+#[path = "../../tests/idna/mod.rs"]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a failed check panics"
+)]
+mod data;
 
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
