@@ -324,7 +324,7 @@ fn lone_surrogates_in_eval_and_function_source_give_their_code_units() {
     assert_eq!(
         run_both(
             r#"var D800 = String.fromCharCode(0xD800), DC38 = String.fromCharCode(0xDC38);
-var DBFF = String.fromCharCode(0xDBFF), FFFD = '�', FDD0 = '﷐', PAIR = '😀';
+var DBFF = String.fromCharCode(0xDBFF), FFFD = '\uFFFD', FDD0 = '\uFDD0', PAIR = '😀';
 var src = '(function f(a) { // ' + D800 + '\n  var s = "' + DC38 + '", t = `' + DBFF + '${a}`, r = /' + D800 + '/;\n  /* ' + FFFD + FDD0 + 'd800 ' + PAIR + ' */ return s + t + r.source; })';
 var f = eval(src);
 print(f.toString() === src.slice(1, -1), f('-') === DC38 + DBFF + '-' + D800);
@@ -344,6 +344,8 @@ var G = Object.getPrototypeOf(function* () {}).constructor;
 print(G('yield "' + D800 + '"').toString() === 'function* anonymous(\n) {\nyield "' + D800 + '"\n}');
 var AF = Object.getPrototypeOf(async function () {}).constructor;
 print(AF('x', 'return "' + DBFF + '"').toString() === 'async function anonymous(x\n) {\nreturn "' + DBFF + '"\n}');
+var AG = Object.getPrototypeOf(async function* () {}).constructor;
+print(AG('a', 'yield "' + DC38 + '"').toString() === 'async function* anonymous(a\n) {\nyield "' + DC38 + '"\n}');
 var same = [];
 for (var i = 0; i < 3; i++) {
   same.push(eval(src).toString() === src.slice(1, -1));
@@ -362,6 +364,7 @@ print(plain.toString() === 'function p() { return "' + FFFD + FDD0 + '"; }');"#
             "true true",
             "true true",
             "true true",
+            "true",
             "true",
             "true",
             "true true true true true true",

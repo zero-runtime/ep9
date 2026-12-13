@@ -1704,8 +1704,8 @@ impl<'s> Cx<'s> {
     /// wrote: ep9_frontend writes the `[[SourceText]]` (§10.2) of every function kind (its
     /// BytecodeGen G12: a method from its key, a class constructor as its class, and the
     /// `Function` constructor's function with `anonymous`). (SHIM-TOSTRING; H05-Q3) For eval
-    /// or `Function()` code made from a JS string with a lone surrogate, the copy has that
-    /// code unit where the unit's decoded source has its U+FFFD (`LoadedUnit::lone`).
+    /// or `Function()` code from a JS string with a lone surrogate, whose unit source is that
+    /// string decoded, the copy has that code unit at its U+FFFD (`LoadedUnit::lone`).
     pub fn function_source_text(
         &mut self,
         f: impl Into<Local<'s>>,

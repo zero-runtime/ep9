@@ -111,8 +111,8 @@ pub(crate) struct LoadedUnit {
     /// The ScriptOrModule of a `CodeKind::Eval` unit (eval code, `Function()`) for `import()` in
     /// it and its functions (`module::EvalReferrer`); set before the push. Else `None`.
     pub script_or_module: Option<crate::module::EvalReferrer>,
-    /// The lone surrogates of eval or `Function()` source ([`LoneUnit`]; `Cx::load_kept`).
-    pub lone: OnceCell<Box<[LoneUnit]>>,
+    /// Lone surrogates of eval or `Function()` source ([`LoneUnit`]); set after the push.
+    pub lone: OnceCell<std::rc::Rc<[LoneUnit]>>,
     strings: Box<[Slot]>,
     consts: Box<[Box<[Slot]>]>,
     roots: Vec<RootId>,
@@ -281,7 +281,8 @@ impl LoadedUnit {
 /// (SHIM-TOSTRING; 07-runtime.md §7, the VM part; H05-Q3) One lone surrogate of the JS string
 /// that an eval or `Function()` unit was compiled from: the unit source (the decoded text, H05
 /// A2) has U+FFFD at the byte offset `at`, where the string had the code unit `unit`.
-/// `Cx::load_kept` keeps the list in [`LoadedUnit::lone`] (`abi/script.rs` `lone_units`);
+/// `Cx::load_kept` keeps the list in [`LoadedUnit::lone`] (`abi/script.rs` `lone_units`), set
+/// once right after the push; the units of eval-cache hits share the list of the kept unit.
 /// `Cx::function_source_text` puts the code units back ([`with_lone_units`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LoneUnit {

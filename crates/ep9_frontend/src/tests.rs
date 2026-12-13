@@ -617,12 +617,12 @@ fn fffd_offsets(text: &str) -> Vec<usize> {
     text.match_indices('\u{FFFD}').map(|(i, _)| i).collect()
 }
 
-/// The order rule that the VM's toString of eval and `Function()` code relies on (surrogate.rs
-/// S4; SHIM-TOSTRING, `ep9_vm` `abi/script.rs` `lone_units`): the unit source is the WTF-16
-/// text with U+FFFD for each lone surrogate, so its k-th U+FFFD is the k-th lone surrogate or
-/// real U+FFFD of the text; a real U+FDD0, a pair and other text add none, and the
-/// `Function()` wrapper text adds none (it is ASCII). Lone surrogates in comments, strings,
-/// templates and a regex.
+/// The unit source that the VM's toString of eval and `Function()` code needs (surrogate.rs
+/// S4; SHIM-TOSTRING, `ep9_vm` `abi/script.rs` `lone_units` walks it against the shim text):
+/// the WTF-16 text with U+FFFD for each lone surrogate (for `Function()` in the wrapper text
+/// (c)), so its k-th U+FFFD is the k-th lone surrogate or real U+FFFD of the text; a real
+/// U+FDD0, a pair and other text add none, and the wrapper adds none (it is ASCII). Lone
+/// surrogates in comments, strings, templates and a regex.
 #[test]
 fn shim_unit_source_has_fffd_at_each_lone_surrogate_in_order() {
     let eval_parts = [
