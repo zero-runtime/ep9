@@ -78,7 +78,7 @@
 | `include/ada/serializers.h` | 58 | c3f21e3af3c1a135fbbbc9c422a406d98d78aec4 | in | `serializers.rs` | U1a | ported | - |
 | `include/ada/state.h` | 138 | 7e758824c9e5a7338381233e7f0e3d9681cd5cc7 | in | `state.rs` | U1b | ported | - |
 | `include/ada/unicode-inl.h` | 55 | 6811c1627bfda4ff27f54aa983d4a4dbdd53f096 | in | `unicode.rs` | U1a | ported | - |
-| `include/ada/unicode.h` | 253 | d22028e4135d4c252b599187ab574a8c04c24f8e | in | `unicode.rs` | U1a; U2 | ported: U1a | the declaration of to_ascii comes with it (U2) |
+| `include/ada/unicode.h` | 253 | d22028e4135d4c252b599187ab574a8c04c24f8e | in | `unicode.rs`; `host.rs` | U1a; U1b | ported | U1b: the declaration of to_ascii goes with its body in `host.rs` |
 | `include/ada/url-inl.h` | 359 | d4abebd09b1d7e46d224d91d75b4fc06ca74b088 | out | - | - | - | the ada::url type |
 | `include/ada/url.h` | 518 | b9d787f639491d07fe160806d5dfc35f0acab8aa | out | - | - | - | the ada::url type |
 | `include/ada/url_aggregator-inl.h` | 1143 | 3f8333b50989e2d5063da3a24e70cf42d573b3b2 | in | `url.rs` | U1b | ported | getters, buffer edits, the offset shift helper; the development checks are `debug_assert!` |
@@ -102,16 +102,16 @@
 | `src/CMakeLists.txt` | 90 | c292a87f5c5f3ddb623357f2900037e0e8e15f86 | out | - | - | - | build file |
 | `src/ada.cpp` | 24 | 784274734b0b02da2f215ddd47ff2ee55e3479d2 | out | - | - | - | amalgamation unit |
 | `src/ada_c.cpp` | 791 | 43232d125b96deaa45c34f90f3b75eea748afa1c | out | - | - | - | C API |
-| `src/ada_idna.cpp` | 7012 | ae2774a0d176e3d975f7d4158827ebff30f79327 | part | `idna/*.rs` | U2 | planned | logic in; the table blob, the inflater and the atomic table init are out; tables are generated in the repo |
+| `src/ada_idna.cpp` | 7012 | ae2774a0d176e3d975f7d4158827ebff30f79327 | part | `host.rs`; `idna/*.rs` | U1b; U2 | ported: U1b | U1b: the ASCII branch of to_ascii in `host.rs` (is_ascii, from_ascii_to_ascii; ascii_map is unicode::to_lower_ascii, the same step): an ASCII host is lowercased; a host with a byte at or above 0x80 after the decode fails until U2 (R38 sections 3 and 9.6); U2: the logic in `idna/` (the table blob, the inflater and the atomic table init are out; tables are generated in the repo), and the call that replaces that failure |
 | `src/checkers.cpp` | 124 | fc00c213ed636a5489cd629255eba492b3a91b2f | in | `checkers.rs` | U1a | ported | - |
 | `src/helpers.cpp` | 1093 | e8c43094604f9184c7574d1cc8dda03efa0a4623 | in | `helpers.rs`; `state.rs`; `url.rs`; `simd/delim.rs` | U1a; U1b; U5b | ported: U1a; U1b | U1a: the scalar and table bodies; U1b: get_state and to_string(state) with state.rs, strip_trailing_spaces_from_opaque_path with url.rs; U5b: the SIMD bodies of the 2 host-delimiter scans; overlaps is not ported |
 | `src/implementation.cpp` | 552 | 1a56482ef3176c00861ef5e4ce67aa58f2f06516 | in | `lib.rs`; `fast.rs` | U1c; U3; U5a | planned | href_from_file and the limit in U3; the can_parse fast paths in U5a |
 | `src/parser.cpp` | 2897 | d69f514d90a09b375b5f345015dff4d545d0cdcf | in | `parser.rs`; `fast.rs`; `simd/scan.rs` | U1c; U5a; U5b | planned | lines 1840-2897 = parse_url_impl (U1c); lines 1-1839 = class tables, scanners, 3 fast paths (U5a, U5b) |
 | `src/serializers.cpp` | 136 | b1b207f72df071423ce81d53eed4bb670b415877 | in | `serializers.rs` | U1a | ported | - |
-| `src/unicode.cpp` | 717 | 453978abab8bf07816cba29b3dc5606614893839 | in | `unicode.rs`; `simd/tabs.rs` | U1a; U2; U5b | ported: U1a | U1a: the scalar and SWAR bodies; U2: to_ascii (it calls the IDNA step); U5b: the tab scan SIMD bodies |
+| `src/unicode.cpp` | 717 | 453978abab8bf07816cba29b3dc5606614893839 | in | `unicode.rs`; `host.rs`; `simd/tabs.rs` | U1a; U1b; U5b | ported: U1a; U1b | U1a: the scalar and SWAR bodies; U1b: to_ascii in `host.rs` (R38 section 3; its IDNA step for a non-ASCII host is the `src/ada_idna.cpp` row, U2); U5b: the tab scan SIMD bodies |
 | `src/unicode_percent_encode.cpp` | 313 | ac98b17bc27f02e1251f38243a205b0e4ec4c12b | in | `simd/pct.rs` | U5b | planned | the scalar percent_encode is in unicode.rs (U1a) |
 | `src/url.cpp` | 931 | 3a2d6b9925de59a15451b862918b54d14deeeed0 | out | - | - | - | the ada::url type |
-| `src/url_aggregator.cpp` | 1732 | 17dbbac08dda6f329f99031ef869a4d0e105d1bf | in | `host.rs`; `setters.rs`; `url.rs` | U1b; U3 | ported: U1b | U1b: the scheme and path edits, the getters, to_string, to_diagram in `url.rs`; parse_host, IPv4, IPv6, opaque host in `host.rs` (the second pass of U1b); the 10 setters in U3 |
+| `src/url_aggregator.cpp` | 1732 | 17dbbac08dda6f329f99031ef869a4d0e105d1bf | in | `host.rs`; `setters.rs`; `url.rs` | U1b; U3 | ported: U1b | U1b: the scheme and path edits, the getters, to_string, to_diagram in `url.rs`; parse_host, parse_ipv4, parse_ipv6 (not its AVX-512 block), parse_opaque_host in `host.rs`; U3: the 10 setters, set_host_or_hostname and get_origin |
 | `src/url_components.cpp` | 50 | c6f95b624a74207ddc1c10cb10a943d561b6d062 | in | `components.rs` | U1a | ported | check_offset_consistency = validate() |
 | `src/url_pattern.cpp` | 383 | 9b45c80836d2967aa6598933565afa5b20f4f675 | in | `pattern/mod.rs` | U6b | planned | - |
 | `src/url_pattern_helpers.cpp` | 1261 | a6f056019bf110b8b7c471119c211a15f8e5a28a | in | `pattern/canonicalize.rs`; `pattern/tokenizer.rs` | U6a; U6b | planned | - |
