@@ -1,6 +1,6 @@
 # ep9 fuzz targets
 
-10 cargo-fuzz targets (front end, the front end on a small worker, regexp, unit loader, A1, URL), in their own
+11 cargo-fuzz targets (front end, the front end on a small worker, regexp, unit loader, A1, URL), in their own
 workspace on the nightly of `rust-toolchain.toml` (the root `Cargo.toml` excludes `fuzz`). Plan:
 docs/plan/10-quality.md section 4 ("Front end (source -> verified bytecode)": no panics, no aborts,
 the bytecode verifier passes); budget 24 CPU-h at M1 (plan v9 V9-D24).
@@ -218,10 +218,10 @@ seeds yet. Neither enables the `aot` feature of ep9_unit.
 ## URL targets (seed replay only)
 
 The URL parser `crates/ep9_url`, the ada-url port (docs/research/38-ada-url-port.md section 9.5,
-phase U1c). Each mirrors a file of ada-url's `fuzz/` at v4.1.1 in its own code (no ada code is
+phases U1c and U2). Each mirrors a file of ada-url's `fuzz/` at v4.1.1 in its own code (no ada code is
 copied). `fuzz-smoke` builds them and replays their seeds (`FUZZ_REPLAY` of ci.yml: `-runs=0`, no
-mutation); they are not in `FUZZ_SMOKE` and not in the `fuzz.yml` matrix. `url_parse` joins
-`FUZZ_SMOKE` only after its first clean mutation run, an uncounted VM run of the orchestrator
+mutation); they are not in `FUZZ_SMOKE` and not in the `fuzz.yml` matrix. `url_parse` and `url_idna`
+join `FUZZ_SMOKE` only after a first clean mutation run, an uncounted VM run of the orchestrator
 (route URL-FUZZ-FIRST; R38 section 9.5 rules 2 to 4); `url_transcode` is month-end only.
 `run.sh` gives every `url_*` target `dict/url.dict` (own entries, from the code point sets of the
 URL Standard). Their seeds in `seeds/<target>/` are own URLs, not WPT copies. The crate test
@@ -231,3 +231,4 @@ URL Standard). Their seeds in `seeds/<target>/` are own URLs, not WPT copies. Th
 |---|---|---|
 | `url_parse` | `ep9_url::parse_with` and `can_parse_with`, the mirror of ada's `parse.cc` (its parse part) and of the parse part of `max_length.cc`: the input alone, against the base, against a fixed base, and (bit 2) the base text again against that result. Each parse: `can_parse_with` equals the parses succeeding. Each URL: an ASCII href (I-1), `validate()` (I-2), the href fits the limit, the getters rebuild the href, the href parses again to itself (see the target's doc) | byte 0: flags (bit 0: the rest is `input NUL base`; bit 1: bytes 1-2 are the length limit, u16 LE; bit 2: the chain), then the text |
 | `url_transcode` | `ep9_url::transcode::latin1_to_utf8` against a char loop and `utf16_to_utf8_lossy` against `String::from_utf16_lossy` (the part of ada's `unicode.cc` the port has in its own form); each appends, and grows no buffer that has room; the output then goes through `ep9_url::parse` | the bytes, read as Latin-1 and as UTF-16 LE units (an odd last byte is not read) |
+| `url_idna` | `ep9_url::idna::to_ascii` and `to_unicode`, the mirror of ada's `idna.cc` on the port's public IDNA API: an ASCII result that is a fixed point of `to_ascii`; for a non-ASCII input, `to_ascii(to_unicode(result))` = the result (the Punycode labels decode and encode back); `to_unicode` twice = once; the URL form `https://` + input + `/x`: an ASCII href, `validate()` (see the target's doc) | the bytes, the domain (to `to_unicode` as UTF-8, or their lossy UTF-8 form) |
