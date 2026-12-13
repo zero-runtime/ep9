@@ -10,10 +10,14 @@
 //! input: the bytes, the domain (any bytes; to_unicode takes them when they are UTF-8, and
 //!        their lossy UTF-8 form too)
 //! to_ascii(d) = Ok(a):  a is ASCII; to_ascii(a) = a (a fixed point: ada's "IDNA stability")
-//!   d not ASCII:        to_ascii(to_unicode(a)) = a: each Punycode label of a decodes, and the
-//!                       decode encodes back to it, so encode then decode gives the input (an
-//!                       ASCII d is only lowercased, with no Punycode check, so its "xn--"
-//!                       labels need not decode)
+//!   d not ASCII:        each "xn--" label l of a decodes: to_unicode(l) != l; and
+//!                       to_ascii(to_unicode(l)) = l when to_unicode(l) fits BOUND;
+//!                       to_ascii(to_unicode(a)) = a when to_unicode(a) fits BOUND. So encode
+//!                       then decode gives the input (an ASCII d is only lowercased, with no
+//!                       Punycode check, so its "xn--" labels need not decode). A decode can be
+//!                       longer than BOUND, which to_ascii rejects, as ada does: 1,000 x U+3316
+//!                       is 3,000 bytes, its ACE label 6,028, the decode 18,000 (the seed
+//!                       map-expands-past-bound)
 //! to_unicode(t):        no panic (it never fails); to_unicode(to_unicode(t)) = to_unicode(t)
 //!                       (ada's "to_unicode stability")
 //! the URL form:         parse("https://" + d + "/x"): on a success the href is ASCII and
@@ -37,11 +41,7 @@ fuzz_target!(|data: &[u8]| {
             "to_ascii of its own result is not a fixed point"
         );
         if !data.is_ascii() {
-            let unicode = to_unicode(&ascii);
-            assert!(
-                to_ascii(unicode.as_bytes()).as_deref() == Ok(ascii.as_str()),
-                "to_ascii(to_unicode(a)) is not a"
-            );
+            round_trip(&ascii);
         }
     }
 
@@ -57,6 +57,39 @@ fuzz_target!(|data: &[u8]| {
         assert!(u.validate(), "validate() is false (I-2)");
     }
 });
+
+/// The longest non-ASCII input of `to_ascii` and the longest input of `to_unicode`, in UTF-8
+/// bytes: the crate's `MAX_DOMAIN_INPUT_BYTES` (ada `max_domain_input_bytes`), crate-private,
+/// so written out here.
+const BOUND: usize = 16_384;
+
+/// Decode then encode gives the ASCII result `ascii` of a non-ASCII input back (the target's
+/// doc): per "xn--" label, and for the whole domain, where the decode fits [`BOUND`].
+fn round_trip(ascii: &str) {
+    for label in ascii.split('.') {
+        if !label.starts_with("xn--") || label.len() > BOUND {
+            continue;
+        }
+        let decoded = to_unicode(label);
+        assert!(
+            decoded != label,
+            "an xn-- label of to_ascii's result does not decode"
+        );
+        if decoded.len() <= BOUND {
+            assert!(
+                to_ascii(decoded.as_bytes()).as_deref() == Ok(label),
+                "to_ascii(to_unicode(l)) is not l for a label l"
+            );
+        }
+    }
+    let unicode = to_unicode(ascii);
+    if unicode.len() <= BOUND {
+        assert!(
+            to_ascii(unicode.as_bytes()).as_deref() == Ok(ascii),
+            "to_ascii(to_unicode(a)) is not a"
+        );
+    }
+}
 
 /// ada's "to_unicode stability": a second to_unicode changes nothing.
 fn stable(text: &str) {

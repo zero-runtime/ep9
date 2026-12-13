@@ -44,14 +44,35 @@ python3 -I tools/url-ref/run-b.py --urldiff crates/ep9_url/target/release/exampl
 
 `<Unicode 17.0.0 dir>` holds the files of crates/ep9_url/data/fetch-ucd.sh (run-b.py reads its
 IdnaTestV2.txt). The script writes `<out>/report.txt` (every mismatch with its cause) and the
-inputs and answers of each mode; it exits 0 when no mismatch is unexplained.
+inputs and answers of each mode and of the replays; it exits 0 when its self-test passes and no
+mismatch is unexplained.
 
 Rule R-UCD (section 6.3): the port's tables are Unicode 17.0.0, ada v4.1.1's are Unicode 18. A
-mismatch is explained when the input, its percent-decode, an answer or a decoded ACE label of
-these holds a code point whose IDNA data differ between the 2 table sets. run-b.py finds those
-code points with the readers of crates/ep9_url/data/check-against-ada.py (the U2 table check):
-13,010, that is the 13,007 that UCD 17 does not assign and U+1B3A, U+1B3C, U+1B42 (Bidi_Class
-NSM in Unicode 17, L in ada's data).
+changed code point is one whose IDNA data differ between the 2 table sets. run-b.py finds them
+with the readers of crates/ep9_url/data/check-against-ada.py (the U2 table check): 13,010, that
+is the 13,007 that UCD 17 does not assign and U+1B3A, U+1B3C, U+1B42 (Bidi_Class NSM in Unicode
+17, L in ada's data). A mismatch is explained only when both of these hold (the script's doc
+has the details):
+
+```text
+1. the IDNA input holds a changed code point     to-ascii, to-unicode: the domain; url: the host
+                                                 that the URL parser cuts out, percent-decoded;
+                                                 with its map step, decoded ACE labels and
+                                                 decompositions; never the answers or the rest
+                                                 of the URL
+2. the replay gives both answers                 each changed code point swapped for a twin (a
+                                                 code point with the same data in both table
+                                                 sets): the port with ada's twins gives ada's
+                                                 answer, ada with the port's twins gives the
+                                                 port's answer, after the twins are swapped back
+                                                 (in url mode only in the host of the href; the
+                                                 offsets after it move by its change in length)
+```
+
+Every run starts with a classifier self-test (`--self-test` runs only that): a changed code
+point only in the path with an offset off by one, an ACE label that decodes to a changed code
+point that is not in the input, and a broken ACE label for an input that holds one must stay
+unexplained; true R-UCD cases must be explained.
 
 ## The U2 run
 
@@ -63,13 +84,19 @@ domains          909,750 (8,289 from the data files, 901,461 new from the mutati
                  (Unicode 18), IdnaTestV2-removed.json, toascii.json, IdnaTestV2.txt, the
                  hosts of the 4 urltestdata files
 urltestdata      935 cases (url mode, with their base)
+self-test        12 of 12 cases as expected
 
-mode         inputs    mismatches   explained (R-UCD)   unexplained
-to-ascii     909,750        2,310               2,310             0
-to-unicode   909,750        1,223               1,223             0
-url          910,685        2,014               2,014             0
+mode         inputs    mismatches   explained (R-UCD, replay)   unexplained
+to-ascii     909,750        2,310                       2,310             0
+to-unicode   909,750        1,223                       1,223             0
+url          910,685        2,014                       2,014             0
 
 in the data files: 24 mismatches, all at U+3E8AC, U+3F8CD or U+3F02B (code points of
 Unicode 18); the urltestdata cases: 0
 explained only by U+1B3A, U+1B3C or U+1B42 (code points assigned in UCD 17): 160
 ```
+
+The same run with a port side broken on purpose (the url answers whose changed code point is
+only after the host get pathname_start + 1; the to-ascii answers of inputs with U+1B42 get a
+changed last ACE digit): 684 unexplained, every changed answer (the classifier of the first
+U2 run counted all of them as explained).
