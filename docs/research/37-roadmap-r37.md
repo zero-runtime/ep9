@@ -36,7 +36,7 @@ The 3 close dates are M (tags `m0-exit`, `m1-exit`, `m2-exit`; DL 7003 for M2).
 |---|---|---|
 | RM-1 | M2 is closed. The main line stays M3 + M4 + M5 in lanes (FWD-MAIN, DL 7028). No milestone gets a new number. No exit line changes a word | 3 |
 | RM-2 | The M3 exit read is of one quiet head, M3H. It needs 4 fresh M2 exit reports. A ticket row and the form rows land before the data. Aim for the read row: 2027-01-06 (G) | 4 |
-| RM-3 | Lazy compile for eval and `Function()` code has its own order row. By default it merges after the M3H tag. So the top lever does not wait for an M3 slip, and M3H holds no new class E default | 5.6 |
+| RM-3 | Lazy compile for eval and `Function()` code has its own order row. It goes ON in a head of the M3 exit read (a) or at the first slot after the M3 exit read row (b), never between a tag and the read row. By the size it is not in M3H; aim 01-08 (G). A read that slips to a new head can take the lever into that head | 5.6 |
 | RM-4 | The pin rule: this roadmap moves no gate comparator. Closed lines, GR-n and every open exit line keep the comparator of today | 5.1 |
 | RM-5 | The V8 13.8 bar is a tracked line, TL-138. It is not a gate until the owner says a number | 5.1 |
 | RM-6 | Lane L1 (free since car 3) is the standing lever lane. Lane L9 has 1 fixed implementer until the RX switch. Lane L3 keeps its budget | 6 |
@@ -156,7 +156,7 @@ The 1 item that is true: the H35-Q9 unit-data slot rule (F20). The slot is a fie
 | 2 | After A1 the full-text passes stay: about 31 ms of 113 ms per eval on the Mac (M: AA:439). Of them, 19 ms are ep9's own passes and 11.6 ms are in the 2 oxc crates (D from M: AA:387-391) | The pools are split: step 4 holds the 7 ms scope pass (D), A8 holds 12 ms (D), the oxc preparse ask holds 11.6 ms (D). Section 5.4 |
 | 3 | R35 rank 4, A8 DEPTH-ONE-CHECK (+1.99%, D from G factors; M: R35:372), is in no review list | Step 3, behind a measure and owner item OW-3; contract CF-6 (2 Frozen rewrites, G8 +2) |
 | 4 | The lanes that hold R35 ranks 1 and 3 had 2.0 of 14.0 M tokens a day and paused 3rd and 2nd; the built-in levers had no lane (M via V: FP:143-144; DL 7028) | Lane L1 becomes the lever lane; L9 gets 1 fixed seat; a new pause order (section 6; row R37-LANES) |
-| 5 | "L1 lazy default ON waits for the M3 exit read" makes the M3 read a hidden gate for the top lever (M via V: FP:100) | The eval path gets its own order row (section 5.6; row R37-EVAL-LAZY-ORDER). Note: the rule is also in DL 7029, the Order clause (M); the verifier found it only in FP |
+| 5 | "L1 lazy default ON waits for the M3 exit read" makes the M3 read a hidden gate for the top lever (M via V: FP:100) | The eval path gets its own order row (section 5.6; row R37-EVAL-LAZY-ORDER): into a read head, or the first slot after the read row. Note: the rule is also in DL 7029, the Order clause (M); the verifier found it only in FP |
 | 6 | A d8 13.8 pin with pointer compression and PGO can drop lines that hold today (G, M: R35:573) | The pin moves no gate cell; TL-138 is a tracked line (section 5.1; row R37-PIN-RULE). This replaces the verifier's input to move open lines to the pin (verify.md:209) |
 | 7 | H31:138 already makes compiled code read a static fuse again after each call; that part freezes at the A3 gate (M: H31:138) | T1 and A3 are shadow-stack safe by a written rule. The swap-or-check choice is open only for T2 and A4 (CF-2) |
 
@@ -238,9 +238,9 @@ No M3 exit read row is in the log (M: a search; the newest M3 row is DL 7034). T
 | 1 test262 >= 97.5% per file | 99.07% (D) | nothing |
 | 2 intl402 >= the SpiderMonkey rate on the same test262 commit; Temporal >= 97% | passes at the pin (M, FP M3 map) | the SpiderMonkey rate was read at test262 e4fbf57, not at the pin d53ebc8b (M, the routes board) |
 | 3 every M2 gate still green | linux-x64 holds at GR-9 (M: DL 7103); the Mac and Windows cells were last read on 2026-12-03 at `m17-p0` (M: DL 7001, 7002); **0 of 4 m2-exit reports exist at any head of today (D)** | 4 fresh reports at M3H |
-| 4 nightly GC-stress test262: 0 new failures | no nightly job; `GC_FORM_ROWS` is empty, so the cell reads OPEN (M: MX:126) | a form row, a 1-line reader change, the run at M3H |
+| 4 nightly GC-stress test262: 0 new failures | no nightly job; `GC_FORM_ROWS` is empty, so the cell reads OPEN (M: MX:126) | a form row, a reader PR, the nightly runs to M3H, the run at M3H |
 | 5 Fuzzilli 2,000 CPU-h, 0 unique crashes | 521.17 counted CPU-h at head cfdec3e7 (D: 521.1653, M: DL 7000) | finding 1 |
-| 6 all lone-surrogate eval cases pass | the 11 test262 files pass (M, FP M3 map) | a scope row |
+| 6 all lone-surrogate eval cases pass | the 11 test262 files pass (M, FP M3 map) | route SHIM-TOSTRING (open, due M3; M: DL 4646, 4657); a scope row |
 | + test262-full, FASTDIFF, Spike C | moved to this read (M: DL 7028 item (3)) | run at M3H |
 
 **Finding 1 (item 5; D from M code).** A fuzz record counts only if it is fresh: its commit is HEAD, or an ancestor with no change in 10 paths; the first path is `crates` (M: M2X:229-240, :293). `crates` changed after cfdec3e7: 287 commits (M: `git log cfdec3e7..069903f5 -- crates`). So the reader counts 0 of the 521.17 hours at any head of today (D; the reader was not run). 2,000 CPU-h are left, not "about 1,479" (the routes board). At 31.6 CPU-h per wall hour (D: 521.17 CPU-h in 59,400 s = 16.5 h, M: DL 7000), that is about 63 h of ep9-x64 alone (D).
@@ -249,7 +249,7 @@ No M3 exit read row is in the log (M: a search; the newest M3 row is DL 7034). T
 
 ### 3.3 The M4 exit state
 
-2 of 14 cells are done (M, FP M4 map). The table is in [m4-exit-state.md](artifacts/roadmap-r37/m4-exit-state.md). 3 parts freeze at M4 exit: the H03 lowering table, the H13 snapshot build and H19 "external strings" (M: AR:88-89, :107; H19:7). TS lowering and external strings are not built (M). H40 is Draft (M: H40:26).
+2 of 14 cells are done (M, FP M4 map). The table is in [m4-exit-state.md](artifacts/roadmap-r37/m4-exit-state.md), with the comparator of each item. 3 parts freeze at M4 exit: the H03 lowering table, the H13 snapshot build and H19 "external strings" (M: AR:88-89, :107; H19:7). TS lowering and external strings are not built (M). H40 is Draft (M: H40:26).
 
 ### 3.4 The milestone map M3..M10
 
@@ -292,20 +292,20 @@ Full text: [m3-exit-plan.md](artifacts/roadmap-r37/m3-exit-plan.md) section 3.
 
 A crash file in the 12-28 night: fix it, then wait for the next clean night. The tag moves; no counted hour is lost.
 
-**The 4 columns of item 3.** One fresh m2-exit report per target at M3H, in the M2X-TICKET form (M: DL 6979):
+**The 4 columns of item 3.** One fresh m2-exit report per target at M3H, in the M2X-TICKET form (M: DL 6979); win-x64 as amended by M2X-WINVM-PRE (M: DL 6997):
 
 ```text
  linux-x64   4 Path B sessions (2 in the GR form + 2 in the exit-read form) + the exit-inputs run   ep9-x64 alone, about 2.8 box-h (D)
  mac-a64     the GW13 quiet window, both builds, on the same binaries (M: DL 6998)                 the owner's Mac, nights 12-29 .. 01-02 (OW-11)
  linux-a64   the m2-exit column inputs (speed cells and the d8 half of the cap are N/A, M: M2X:30, :41)   ep9-arm64, about 2 h (G)
- win-x64     2 sessions, each its own VM start; the pair compares against the Linux x64 Path B     the Windows VM in the fuzz hours; deallocated after, never deleted
- all         --exec and the GC shards from the CI run of M3H; FASTDIFF, Spike C; the P-gates form; the fuzz record
+ win-x64     2 VM sessions, each its own VM start; the 2-box form of DL 6997: --pathb only, no --linux-pathb; I1 apart   the Windows VM in the fuzz hours; deallocated after, never deleted
+ all         --exec and the GC shards from the dispatch run of ci.yml on the M3H tag (a tag push starts no run, M: ci.yml:95-104); FASTDIFF, Spike C; the P-gates form; the fuzz record
  read        cargo xtask m2-exit in 4 columns, then cargo xtask m3-exit, on ep9-arm64                1 day (G)
 ```
 
-**The rows before the data (rule 96).** M3X-FORM-2 (item 2: the SpiderMonkey rate at the pin d53ebc8b, because the line says "on the same test262 commit", M: P09:119), M3X-GC-FORM with a 1-line reader PR for `GC_FORM_ROWS` (item 4: the CI GC-stress shards of every line push to M3H, plus the M3H tag run; a new failure must be closed before the tag; "No gate line moves"), M3X-ITEM6 (item 6 = the 11 lone-surrogate eval files of test262, M: MX:30, P09:123; route SHIM-TOSTRING to M4), M3X-FUZZ-PRE (item 5 by the tool as built), M3X-TICKET (the inputs, PASS = every cell PASS, the read root, the slip rule), M3X-MAC-PRE and M3X-WINVM-PRE. Due 12-22 for the form rows, at the tag for the others (G). The orchestrator writes them; the names are proposals.
+**The rows before the data (rule 96).** M3X-FORM-2 (item 2: the SpiderMonkey rate at the pin d53ebc8b, because the line says "on the same test262 commit", M: P09:119), M3X-GC-FORM with a reader PR (item 4, the strict form of P09:121: a GC-stress run by `workflow_dispatch` of `ci.yml` on the line head each night from the row to M3H, plus the dispatch run on the M3H tag as the reader input; a series file with 1 line per night; the reader PR adds the row id to `GC_FORM_ROWS` and a series check; a new failure must be closed before the tag; "No gate line moves"; the soft form is OW-12), M3X-ITEM6 (item 6 = the 11 lone-surrogate eval files of test262, M: MX:30, P09:123, and route SHIM-TOSTRING, fixed in M3H; the 11-files-only form is OW-12), M3X-FUZZ-PRE (item 5 by the tool as built), M3X-TICKET (the inputs, PASS = every cell PASS, the read root, the slip rule), M3X-MAC-PRE and M3X-WINVM-PRE. Due 12-22 for the form rows, at the tag for the others (G). The orchestrator writes them; the names are proposals.
 
-**The read root.** Default: no hold of the line. The read runs in a records branch cut at M3H that takes only free paths (`docs`, `tools/xtask`; M: DL 6979). The tag `m3-exit` names that branch head; the branch then merges into the line. Why: a hold from 12-29 to the read would stop T1 and eval lazy for a week (D). Fall-back: the M2 form (a hold and a fast-forward).
+**The read root.** Default: no hold of the line. The read runs in a records branch cut at M3H that takes only free paths (`docs`, `tools/xtask`; M: DL 6979). The tag `m3-exit` names that branch head; the branch then merges into the line. Why: a hold from 12-29 to the read would stop every on-list merge (the T1 slot, DEPS-BUMP-5) for a week (D). Class E ON and T1 ON stay OFF on the line until the read row (FWD-MERGE; row R37-EVAL-LAZY-ORDER). The read row names the line head of its day and each on-list merge after M3H with its gate word; the PASS is of M3H. Fall-back: the M2 form (a hold and a fast-forward).
 
 **The slip rule (in M3X-TICKET, before the data).**
 
@@ -318,11 +318,11 @@ A crash file in the 12-28 night: fix it, then wait for the next clean night. The
                                           No softer form (RD-12)
  one input fails for a host reason        only that input runs again, at M3H                        hours
  an M3 item fails on engine code          the read fails at M3H; new head; all inputs again          as line 1
- no read row by 2027-01-19                the orchestrator writes an order row for the RX switch     1 row
-                                          in the R37-EVAL-LAZY-ORDER form (class E, own read)
+ no read row by 2027-01-19                the orchestrator writes an order row for the RX switch:    1 row
+                                          form (a) of R37-EVAL-LAZY-ORDER (into a new read head, all inputs again), else it waits (b)
 ```
 
-Aim: 2027-01-06 (G), if the fuzz and every column are valid on the first try.
+Aim: 2027-01-06 (G), if the fuzz and every column are valid on the first try, and the SHIM-TOSTRING fix is merged by the 12-22 slot.
 
 ## 5. The V8 13.8 `--jitless` speed track
 
@@ -339,7 +339,7 @@ Full text: [pin-rule.md](artifacts/roadmap-r37/pin-rule.md). Row: R37-PIN-RULE.
  M2 exit 1-10 (closed)                                node 24.22 --jitless; QuickJS;    stays for ever; a pin result does not open M2 again
                                                       d8 15.8.24 (the 1.8 cap)
  GR-n lines A and R, the 4 caps; M3 exit 3            the same                          stays
- M4 exit 1, 2, 3                                      plain node 24.22.1 (DL 7056)      stays; no pin cell
+ M4 exit 1, 3 (2 and 8a compare ep9 with ep9)         plain node; 3: 24.22.1 (DL 7056)  stays; no pin cell
  M5 exit 1 (Octane-7, TS seconds); M7 exit 1, 2       QuickJS, seconds                  stays; no pin cell
  M5 exit 4 RX1 gate; M5 exit 6 M2 debt; FV1; JITLESS  node 24.22 --jitless              stays; the pin cell is printed beside
  K-A3, K-A4J (P05:378-379)                            ep9 T0, baseline-AOT              no V8 term: nothing to move
@@ -371,7 +371,7 @@ Gains are R35's: the change of the 34-workload geomean against node 24.22, D fro
 |---|---|---|---|---|---|---|
 | 0a | G10 pin: 4 d8 builds, the 5-cell run | not a lever | 1 agent-day + about 1 VM day | L2 | rows V8-138-2X2-PREREG, then -READ; moves no gate | builds 12-15; sessions 12-16 night; read 12-17 |
 | 0b | One untimed measure round on ep9-x64: profiles of the 12 workloads with none (R35 Q5) and the V8 areas no note covers; new profiles of the doxbee pair, OfflineAssembler and multi (Q6); the megamorphic counters; R36 S1; step 0 of R36 C1 (the no-Proxy run) | sizes the +13.5% bound (D, M: R35:58) | 1-2 agent-days | lane L1 writes, L2 runs | no merge; a note in `docs/measurements/` | 12-17 .. 12-19 |
-| 1 | A1 EVAL-LAZY: eval and `Function()` | +8.94% | 10-16 agent-days | lane L1, seat A (front end) + seat B (VM side, 3-5 agent-days) | class E, its own read (5.6) | prototype 12-19; merge slot 01-05 |
+| 1 | A1 EVAL-LAZY: eval and `Function()` | +8.94% | 10-16 agent-days | lane L1, seat A (front end) + seat B (VM side, 3-5 agent-days) | class E, its own read (5.6) | prototype 12-19; merge slot 01-08, the first slot after the M3 exit read row |
 | 2 | R35 C11, RX1 step 5 (the interpreter, the backend, the ep9_vm edge), then the RX switch | +2.41% | 6-10 agent-days | L9, 1 fixed seat | step 5 code: on list (M: `ep9_rx1` `lib.rs:18`); H0 if the switch is OFF and R-C reads 0. The switch: class E, its own read; the RX1 gate cell on node 24.22 `--jitless`, the pin cell beside | code 12-25 or 01-05; switch 01-12 |
 | 5 | E8 PRIVATE-NAME-IC (= R36 P1) | +1.20% | 3-5 agent-days | lane L1, seat B | an H16 fill row + a design note; class E if R-C 0, else class C in the GUARD form (5.5) | 01-15 |
 | 6 | The S and S-M levers of R35 ranks 7-42, in R35's order: A7, B1, E1 (= R36 C1, after 0b), D1 (after the 0a read), B2, E3, F2, F1, D2, F3, and the RX levers C3 and C6 of R35 | +0.48% .. +0.17% each | 12 levers x 1-3 agent-days | lane L1 seat B; L9 (the 2 RX levers) and L8 (F1-F3) after the RX switch | sets of 3-4, each with its own amend row before its read (5.5) | batch 1 (B1, B2, D2) 12-22 if a read is free, else 01-12 |
@@ -435,11 +435,11 @@ Full text: [eval-lazy-order.md](artifacts/roadmap-r37/eval-lazy-order.md). Row: 
  => the top lever would wait for a read that does not test its speed, and for each slip of that read.
 ```
 
-- The eval and `Function()` path may go ON before the M3 exit read row, by its own class E read. Realm scripts and modules stay eager (M: AA:447).
-- It is in M3H only if it merged at the 12-22 slot or before. The size says it will not, so it merges after the M3H tag (aim 01-05, G).
+- The eval and `Function()` path goes ON by its own class E read in 1 of 2 ways: (a) in a head of the M3 exit read, merged by the last class E slot of that head; (b) at the first batch slot after the M3 exit read row. It stays OFF on the line between the tag of a read head and the read row. Realm scripts and modules stay eager (M: AA:447).
+- For M3H, (a) means a merge at the 12-22 slot or before. The size says it will not make that, so (b): aim 01-08 (G), 3 days after the first design (01-05).
 - A prototype comes first (2 agent-days, G). The line is fixed now: first-inspector-code-load reads at least 2.0 times its ratio of today (0.088 -> at least 0.176, D from M: AA:439). Below the line, the lever is sized again.
 - H04 is Frozen (M: H04:5). A design note comes first, with no ADR change. The H04 rows (Q1, Q2, Q4, and the Rules row "Every function of a unit has bytecode" if the check changes, M: H04:49, :78, :100) land in the A1 PR with their gate output, and stand in the G8 cap row of that cycle first: high reading 0 / +4 (D).
-- A lazy-path failure of an M3 item fails the read at that head; the next read needs a new head and all inputs again (D).
+- A lazy-path failure of an M3 item at a head that holds the merge fails the read at that head; the next read needs a new head and all inputs again (D).
 - Lazy compile for scripts and modules, S2b ON and T1 ON still wait for the M3 exit read. When scripts get their turn, their read prints Babylon, cdjs and mobx-startup, eager against lazy (M: AA:447; R35:623). OW-15 holds the default: scripts stay eager.
 
 ## 6. Lanes, seats, slots, VM hours (RM-6)
@@ -461,7 +461,7 @@ Lane L3 keeps 3.5, because "T1 is the only path to the M5 line" (M: DL 7028).
 ### 6.2 Seats
 
 ```text
-                     until eval lazy merges (aim 01-05)         after it                          after the RX switch (aim 01-12)
+                     until eval lazy merges (aim 01-08)         after it                          after the RX switch (aim 01-12)
  L3 (T1)             2                                          2                                 2
  lane L1 seat A      A1 front end                               -> L4: lazy for scripts, step 4   step 4, the A8 measure
  lane L1 seat B      A1 VM side, then F5, batch 1, E8           levers                            levers
@@ -480,7 +480,7 @@ At most 6 implementers at once (G, FP:148). The cost: L4, L5 and L6 share 1 seat
 
 ### 6.4 The slot map
 
-Batch slots are Tue + Fri (M: DL 7029). One read holds the line for about 5 h (D from M: M6-ORCH-2766, M6-ORCH-2801), so a slot day takes at most 2 reads (G). The full map is in lanes.md section 5. Read demand from 12-15 to 01-15 is 13 reads in 10 slots (D). The key slots: 12-22 is the last slot for class E or C into M3H; 12-29 takes docs and tools only, then the M3H tag; 01-05 takes eval lazy alone; 01-12 takes the RX switch alone. Lane L3 loses 3 slots for class C merges (12-25, 12-29, 01-01), so the M5a aim moves by about 1 week, to 01-23 .. 02-20 (G).
+Batch slots are Tue + Fri (M: DL 7029). One read holds the line for about 5 h (D from M: M6-ORCH-2766, M6-ORCH-2801), so a slot day takes at most 2 reads (G). The full map is in lanes.md section 5. Read demand from 12-15 to 01-15 is 13 reads in 10 slots (D). The key slots: 12-22 is the last slot for class E or C into M3H; 12-29 takes docs and tools only, then the M3H tag; 01-08 takes eval lazy alone, after the M3 exit read row; 01-12 takes the RX switch alone. Lane L3 loses 3 slots for class C merges (12-25, 12-29, 01-01), so the M5a aim moves by about 1 week, to 01-23 .. 02-20 (G).
 
 ### 6.5 VM hours
 
@@ -507,7 +507,7 @@ R37-LANES amends DL 7028 item (4) only: the lane L1 id, the move of the eval pat
 | CF-4 | H33 baseline-AOT IC cell map; the H08 words "the first execution fills the cell" (M via V: H08:36) | A3 gate | Count IC-cell fills at unit start on STARTUP-SET. Only if they cost: a unit shape section (an H35 append) and an H08 row at high reading 0 / +1 (a kind in dispute is rewrite, M: AR:79) | L6 | the K-A3 pre-check, or the first baseline-AOT unit |
 | CF-5 | H35: the "bubble" name, a reserved kind for the inlinee-to-inliner index, one registry for `codegen_flags` | A3 gate | Already routed (LRN-04, LRN-05; M via V: R19:159-160). Keep on the A3 list | L6 | A3 |
 | CF-6 | H01 B2 / B3 and H23 (Frozen): the depth layers | no gate; only if R35 A8 is taken | A measure after step 1. A yes is 2 Frozen rewrites (G8 +2) and owner item OW-3 | lane L1 seat A measures; the owner decides | after 01-05 |
-| CF-7 | The 3 parts that freeze at M4 exit: the H03 lowering table, the H13 snapshot build, H19 "external strings" | M4 exit (M: AR:88-89, :107; H19:7) | 2 weeks before the M4 exit read: each part is built, or a dated pre-freeze row moves its freeze point (the H24 precedent in AR; not G8) | L4 + L5 | the M4 exit read minus 2 weeks |
+| CF-7 | The 3 parts that freeze at M4 exit: the H03 lowering table, the H13 snapshot build, H19 "external strings" | M4 exit (M: AR:88-89, :107; H19:7) | 2 weeks before the M4 exit read: each part is built, or its freeze point moves by the Accepted-state path (M: AR:65, :68, :84): a rewrite row in the ADR Freeze table and Change-log, a review record with data, an approval by a role that did not write it, the AR section 3.4 cell note, and a DL row (the H24 form of 2026-11-11, M: H24:131-132, AR:91; pre-freeze churn, not G8). A DL row alone moves no freeze point. The M4 exit lines stay | L4 + L5 | the M4 exit read minus 2 weeks |
 
 No change before any gate for the report's other asks: H01, H05, H08 and the H30 model (M via V: verify.md:120). New H35 sections and flag bits are appends with no freeze point (M: H35:119, :196).
 
@@ -555,7 +555,7 @@ Rules (M: `docs/plan/12-governance.md` section 5; P11:98; `docs/upstream/README.
 |---|---|---|---|---|
 | TC-1 | oxc depth limit | The text that fits the open oxc PR #28929 is `docs/upstream/oxc-parser-recursion-check.md`; its status is "draft (2026-11-25)" (M: its line 6). Step (a): a second agent runs its repro on oxc 0.160.0 and on upstream main, and reads the PR state again (the last read is of 2026-11-24, M: its "Upstream state"). Step (b): then "ready to post" in the status. With no post, patch 0002 stays | If the PR merges with its fixed private limit of 256 and reaches the pin by a bump: ep9 patches the new check out, or rejects programs above 256 levels that node accepts (D) | step (a) in the week of 12-14 |
 | TC-2 | oxc eval options (#11793); the `Function()` parse | The 2 drafts are "ready (2026-10-21)" on oxc 0.155.0 (M: `docs/upstream/README.md:6`, :19). The pin is 0.160.0 now (M via V: `Cargo.toml`). Run the ready check again on the pin, then name them in the status | oxc review. Speed 0; less upkeep (D) | after TC-1 |
-| TC-3 | Lazy compile of eval code | all of it (step 1) | none | 01-05 |
+| TC-3 | Lazy compile of eval code | all of it (step 1) | none | 01-08 |
 | TC-4 | Preparse | part 1 in ep9 (step 4); 1 new draft for part 2 | oxc: a preparse mode or a re-enter-at-offset parse (M: P01:182). Bound 11.6 of 31 ms (D). Fall-back: an own preparser only after a P3 or P5 trip (M: P01:170, :172) | after step 4 shows the rest |
 | TC-5 | A1 units from Rolldown chunks | after `ep9c build --bytecode` (M4 exit 8): a plugin on a public bundle hook (M via V) | none | with A1 |
 | TC-6 | Hint join for bundles | the H37-Q7 text (CF-3); SP-RegionCoverage with the shipped-bundle variant | oxc: an origin table kept by its passes; Rolldown: keep it through link and scope hoisting. Months of work there (G) | text before M7 start |
@@ -585,7 +585,7 @@ Two more drafts wait with no date: `oxc-let-as-label` and the dropped `oxc-stric
 | Hybrid re-tier policy (LRN-01, -02, -03) | the A4 gate and K-A4P; 1 T1 SHORT-RUN data point at the M5a read | P13:750-751 |
 | A8 build (step 3) | the owner's yes on OW-3 after the measure | H01, H23 |
 | Lazy compile for scripts and modules; S2b ON | the M3 exit read, then each by its own class E read | DL 7029 |
-| The RX switch before the M3 exit read | no M3 exit read row by 2027-01-19 (G) | section 4 |
+| The RX switch into a new read head (form (a), 5.6) | no M3 exit read row by 2027-01-19 (G) | section 4 |
 | A softer M3 form (item 2 at e4fbf57; item 5 as a sum over heads; item 3 by GR-n alone) | only the owner's words (RD-12) | DL 6962 |
 | A pin on the Mac or on Windows | an owner word that moves a line that is hard there | section 5.1 |
 | 3 plan drift notes (P04:53 T1 frames; P04:144 and P06:160 dynasmrt) | the next records batch (route R37-DOC-DRIFT). True fixes, but not roadmap | verify.md:66, :208 |
@@ -607,12 +607,12 @@ Form (M: AR:67; `docs/plan/12-governance.md` section 5): each item goes into the
 | OW-9 | Seats and tokens: the 13.8 levers against M4 runtime work | the split of section 6 (the M4 exit aim 2027-03, G) | now |
 | OW-10 | Is TL-138 a gate with a number? | no: a tracked line. A number can be set after PERF-4 | after 01-18 |
 | OW-11 | The Mac gate window for M3 item 3 (night hours, 12-29 .. 01-02) | run it, under the owner words of 2026-12-02 for the M2 window (M: DL 6998). That those words stand for a new window is G. If struck: the mac-a64 column reads NOT-RUN and the M3 exit stays OPEN | 12-29 |
-| OW-12 | Readings of M3 exit item 4 (the CI shards of each line push + the M3H run, in place of a nightly job) and item 6 (the 11 test262 files; SHIM-TOSTRING moves to M4) | as written in section 4; "No gate line moves" | 12-22 |
+| OW-12 | Softer readings of M3 exit item 4 (the CI shards of each PR into the line, in place of a nightly run) and item 6 (the 11 test262 files only; SHIM-TOSTRING due M4) | **The strict readings of section 4 stand:** a nightly GC-stress run by dispatch from the form row to M3H; SHIM-TOSTRING fixed in M3H. A softer reading is used only by the owner's own words for that item (RD-12). Cost of strict: about 8 dispatch runs (D); 1 engine fix by the 12-22 slot, or the M3H tag moves (G) | 12-22 |
 | OW-13 | N6 (8-byte slots) | stays; data from the 0a run is shown if it speaks to it | after 12-17 |
 | OW-14 | A second counted fuzz campaign in the same month-end window after a crash fix | yes, one, if it starts by 01-09 | only on a crash |
 | OW-15 | Lazy compile for realm scripts if it lowers TL-138 | scripts stay eager by default; M4 exit 7 reads lazy by a switch | at its class E read |
 
-Decided here, not owner items (technical; each is logged in a row or in this report): the strict item 2 and item 5 forms; the quiet-head rule; the RX switch after the M3 exit read; the Path B script form; the 5 cells; the pin on x64 with one arm64 try; the seat map.
+Decided here, not owner items (technical; each is logged in a row or in this report): the strict forms of items 2, 4, 5 and 6 (a softer item 4 or item 6 form is OW-12); the quiet-head rule; the RX switch after the M3 exit read; the Path B script form; the 5 cells; the pin on x64 with one arm64 try; the seat map.
 
 ## 11. The near calendar (aims, G)
 
@@ -626,15 +626,15 @@ All times +0800. Every date after 12-15 is an aim (G). The full table is in [cal
  12-18 Fri  slot 2: the H0 batch of the lanes (T1 S4b if READY)
  12-19 Sat  the A1 prototype number against its line. The 0b note
  12-21 Mon  G8-CAP-C4. Night: the cycle-3 health fuzz
- 12-22 Tue  slot 3: DEPS-BUMP-4; the T1 CALL car or lever batch 1. LAST slot for class E or C into M3H. M3 form rows due
+ 12-22 Tue  slot 3: DEPS-BUMP-4; the T1 CALL car or lever batch 1. LAST slot for class E or C into M3H. M3 form rows due; the nightly GC-stress dispatch starts
  12-25 Fri  slot 4: H0 and off-list merges only
  12-28 Mon  G8-CAP-C5. Night: the cycle-4 health fuzz on the line head
  12-29 Tue  slot 5: docs and tools only. Clean night -> tag M3H; the M3X rows. Night: the counted fuzz starts (about 63 h, D)
- 12-30..01-02  the fuzz; the tag CI run; FASTDIFF, Spike C, test262-full; 2 Windows sessions; the Mac window; then 4 Path B sessions
+ 12-30..01-02  the fuzz; the CI run on the tag, by dispatch; FASTDIFF, Spike C, test262-full; 2 Windows sessions (the 2-box form, DL 6997); the Mac window; then 4 Path B sessions
  01-03..01-05  xtask m2-exit in 4 columns, then xtask m3-exit, in the records branch. G8-CAP-C6
- 01-05 Tue  slot 7: DEPS-BUMP-5; eval lazy ON (class E, alone). PERF3-PREREG, then PERF-3: the first TL-138 cell with the lever
- 01-06 Wed  the M3 exit read row (aim)
- 01-08 Fri  slot 8: UNICODE18-MOVE; the T1 slot; F5; the A8 measure
+ 01-05 Tue  slot 7: DEPS-BUMP-5; UNICODE18-MOVE if READY. No class E ON before the read row
+ 01-06 Wed  the M3 exit read row (aim). From here: eval lazy at the next slot
+ 01-08 Fri  slot 8: eval lazy ON (class E, alone, its own read; only if the read row is in the log); the T1 slot; F5; the A8 measure. PERF3-PREREG, then PERF-3: the first TL-138 cell with the lever
  01-11 Mon  G8-CAP-C7
  01-12 Tue  slot 9: the RX switch (class E, alone); lever batch 2
  01-15 Fri  slot 10: E8; the T1 slot
@@ -656,22 +656,22 @@ After that: the step 4 design note and build; the M5a read (aim 01-23 .. 02-20, 
 | 12-17 | V8-138-2X2-READ; the owner status with OW-8, OW-11, OW-12 | read; statements | 0 |
 | by 12-21, 12-28, 01-04, 01-11 | G8-CAP-C4, -C5, -C6, -C7 with the lines of 7.3 | cap rows | cap rows |
 | 12-21, 12-28, 01-04 nights | the cycle health fuzz rows (the FUZZ-H-C2 form) | uncounted fuzz | 0 |
-| by 12-22 | M3X-FORM-2, M3X-GC-FORM (+ the 1-line reader PR), M3X-ITEM6; route SHIM-TOSTRING re-dued to M4 | decision rows; 1 code PR | 0 |
+| by 12-22 | M3X-FORM-2, M3X-GC-FORM (+ the reader PR with the series check), M3X-ITEM6; the SHIM-TOSTRING fix PR (the route stays due M3) | decision rows; 2 code PRs | 0 |
 | before each lever set | 1 amend row per set, in the W8-LEVERS-BATCH form | amend | 0 |
 | 12-29 | tag M3H; M3X-TICKET, M3X-FUZZ-PRE, M3X-MAC-PRE, M3X-WINVM-PRE | pre-registration | 0 |
 | 01-01 .. 01-06 | the fuzz read row; the Mac and Windows read rows; the M3 exit read row; tag `m3-exit` | reads | 0 |
 | with the eval-lazy PR | H04 rows Q1, Q2, Q4 (+ the Rules row if the verifier check changes) with gate output; the H14 slot-kind append row and its ledger entry; H02 if the unit form changes | ADR fill / rewrite / append | H04 0 / +4; H02 0 / +1 |
 | at each PERF-n | PERF3-PREREG / -READ, PERF4-PREREG / -READ (the PERF1 form; TL-138 cells) | read | 0 |
-| 01-08 | the H26 Unicode 18 move | Frozen rewrite | +1 |
+| 01-05 if READY, else the first free read | the H26 Unicode 18 move | Frozen rewrite | +1 |
 | with E8 | an H16 fill row + a design note | ADR fill | 0 / +1 |
 | before step 4 | a design note; the H01 B1 / B4 kind review; a dated note on P01 section 8 | fill or rewrite by the review | 0 / +1 |
 | only on an owner yes (OW-3) | H01 B2 / B3 and H23 for A8 (CF-6) | Frozen rewrites | +2 |
 | M5, T1 S5b / S6 | the CF-2 measure note; at M7 start maybe H29 "swap only" and H31 | Frozen rewrites if the check form wins | +2 |
 | the K-A3 pre-check or the first baseline-AOT unit | the H35-Q9 decision row (CF-1); an H35 append and an H08 row only if CF-4 costs | pre-freeze fill; append; H08 in dispute | 0; 0; 0 / +1 |
 | M7 start | the H37-Q7 text row (CF-3); route MC-w28-9.2 moved to the T2 design ADR; the JIT-mode comparators decided again | fill (pre-freeze) | 0 |
-| the M4 exit read minus 2 weeks | CF-7: the H03, H13, H19 parts built, or pre-freeze rows that move their freeze points | pre-freeze | 0 |
+| the M4 exit read minus 2 weeks | CF-7: the H03, H13, H19 parts built, or reviewed Accepted-state rewrites of their Freeze fields (the H24 form) | pre-freeze rewrite + review record | 0 |
 | the next records batch | route R37-DOC-DRIFT: the P04:53, P04:144, P06:160 notes | plan in-line notes | 0 |
-| the routes board | new: CF-1 .. CF-7, TC-1 .. TC-10, steps 0b, 4, 6 ([routes-new.tsv](artifacts/roadmap-r37/routes-new.tsv)); re-due: V8-138-PIN (hosts), R35-A1-EVAL-LAZY (lane L1, slot 01-05), R36-P1-PRIVATE-IC, R36-C1-HOLE-FUSE, R36-S1-DICT-MEASURE (step 0b), M3X-OPEN-ITEMS (section 4), SHIM-TOSTRING (M4), MC-w28-9.2 (T2 ADR) | board | - |
+| the routes board | new: CF-1 .. CF-7, TC-1 .. TC-10, steps 0b, 4, 6 ([routes-new.tsv](artifacts/roadmap-r37/routes-new.tsv)); re-due: V8-138-PIN (hosts), R35-A1-EVAL-LAZY (lane L1, slot 01-08), R36-P1-PRIVATE-IC, R36-C1-HOLE-FUSE, R36-S1-DICT-MEASURE (step 0b), M3X-OPEN-ITEMS (section 4), MC-w28-9.2 (T2 ADR); SHIM-TOSTRING stays due M3 (OW-12) | board | - |
 
 ## 13. Limits
 

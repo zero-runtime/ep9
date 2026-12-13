@@ -1,4 +1,4 @@
-# R37 eval-lazy order: lazy compile of eval code before the M3 exit read
+# R37 eval-lazy order: lazy compile of eval code and the M3 exit read
 
 - Evidence file of decisions-log row R37-EVAL-LAZY-ORDER. Part of [R37](../../37-roadmap-r37.md) section 5.6.
 - Date 2026-12-13. ep9 at `origin/m2/m16` = 069903f5. Nothing was built or run for this file.
@@ -19,16 +19,16 @@ Note: the verify file found the order rule only in the forward plan (verify.md:1
 
 ## 2. The decision
 
-The eval and `Function()` path of L1 lazy compile may go ON by default before the M3 exit read row, by its own class E read. By default it is NOT in M3H.
+The eval and `Function()` path of L1 lazy compile goes ON by default, by its own class E read, in 1 of 2 ways. (a) In a head of the M3 exit read: merged by the last class E slot of that head (12-22 for M3H), so its health fuzz night and all M3 inputs see it. (b) At the first batch slot after the M3 exit read row (FWD-MERGE as written). From the tag of a read head to the read row it stays OFF on the line. By the size (below) it is not in M3H, so the plan is (b).
 
 | Term | Value |
 |---|---|
 | What goes ON | Lazy compile of eval code and `Function()` code only. Realm scripts and modules stay eager (M: AA:447) |
-| In M3H or not | In M3H only if it merged at the 12-22 batch slot or before; then the 12-28 health fuzz night sees it. Else it merges after the M3H tag. The size (below) says: after. So M3H holds no new class E default |
+| In M3H or not | In M3H only if it merged at the 12-22 batch slot or before (form (a)); then the 12-28 health fuzz night and all M3 inputs see it. Else by (b): the first slot after the M3 exit read row, aim 01-08 (G). The size (below) says: (b). So M3H holds no new class E default. Why not between the M3H tag and the read row: the read is of M3H alone (a records branch), so no M3 input would see the lazy path; the merge's own evidence is GR-n, its PR CI and the H04 on/off test262 output, with no fuzz (D) |
 | Read | Class E: 1 merge = 1 gate read (GR-n: both builds, lines A and R, the 4 caps), node 24.22 `--jitless`; in a batch slot, in ledger order. The slot kind byte is an H14 append (M: H04:78; DL 7029 "Append ledger") |
 | If R-C shows a changed handler | Class C under row R37-LEVER-READ |
 | Revert | The RD-3 revert line and a revert commit, as written (M: DL 6953) |
-| A failure of an M3 item on the lazy path | The read fails at that head. The next read is of a new head with all inputs again. There is no "read that item again" |
+| A failure of an M3 item on the lazy path (only when a read head holds the merge) | The read fails at that head. The next read is of a new head with all inputs again. There is no "read that item again" |
 | Size | 10-16 agent-days (G). The forward plan sizes lazy compile for scripts alone at 8-14 agent-days (M, the forward plan M4 map). `lazy.rs` is a frame: "the lazy path is not" built (M: `crates/ep9_frontend/src/lazy.rs:1-2`) |
 | Size check first | A prototype on the VM, 2 agent-days (G), result by 12-19 (G). **Line fixed now:** first-inspector-code-load reads at least 2.0 times its ratio of today (0.088 -> at least 0.176, D from the 0.088 of M: AA:439). R35's D number is about 0.30 (M: AA:439). Below the line: the lever is sized again before any on-list code |
 | Order with the oxc bump | DEPS-BUMP-4 (12-22) first, then the A1 base (the branch is front-end code on the oxc AST, D) |
@@ -43,4 +43,4 @@ The eval and `Function()` path of L1 lazy compile may go ON by default before th
 
 - An M3 exit item that fails on the lazy path fails the read at M3H. The next read needs a new head and all inputs again (R37 section 4).
 - All inputs again cost 2,000 counted fuzz CPU-h (M: `docs/plan/09-milestones.md:122`). At 31.6 CPU-h per wall hour (D: 521.17 CPU-h in 59,400 s, M: DL 7000) that is about 63 h of ep9-x64 alone (D).
-- So the default keeps the eval-lazy merge out of M3H. It lands at the 01-05 slot (G), after the M3H tag.
+- So the default keeps the eval-lazy merge out of M3H. It lands at the first slot after the M3 exit read row: aim 01-08 (G), 1 slot (3 days) after the first design (01-05). On a slip with a new read head the orchestrator picks by a row: into that head by (a), or after the read row by (b). On a slip with no new head the lever waits with the read row.

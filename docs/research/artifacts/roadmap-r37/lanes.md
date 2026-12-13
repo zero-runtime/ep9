@@ -38,7 +38,7 @@ The token split is G. It stays in this file and in R37, as it was in FP only.
 ## 3. Seats (at most 6 implementers at once; FP:148, G)
 
 ```text
-                     until eval lazy merges (aim 01-05)         after it                          after the RX switch (aim 01-12)
+                     until eval lazy merges (aim 01-08)         after it                          after the RX switch (aim 01-12)
  L3 (T1)             2                                          2                                 2
  lane L1 seat A      A1 front end (lazy.rs, eval, bytecodegen)  -> L4: lazy for scripts (C3-b),   step 4, the A8 measure
                                                                    then step 4
@@ -75,8 +75,8 @@ Batch slots are Tue + Fri (M: DL 7029). One read holds the line for about 5 h (D
 | 12-25 Fri | the H0 batch | - | H0 parts only | class E, class C |
 | 12-29 Tue | none: merges of docs and tools only, no path of the freshness lists (M: `tools/xtask/src/m3_exit.rs:130-146`); then the tag of the M3 exit head | - | - | every merge under `crates` |
 | 01-01 Fri | none (ep9-x64 runs the fuzz) | - | - | every on-list merge |
-| 01-05 Tue | DEPS-BUMP-5 | eval lazy (class E, alone) | - | - |
-| 01-08 Fri | UNICODE18-MOVE (an H26 rewrite, the test262 bump) | the T1 slot: the CALL car if it missed 12-22, or S6 parts | yes | - |
+| 01-05 Tue | DEPS-BUMP-5 | UNICODE18-MOVE (an H26 rewrite, the test262 bump) if READY; if it misses, the first free read | - | class E ON, T1 ON (FWD-MERGE: before the M3 exit read row) |
+| 01-08 Fri | eval lazy (class E, alone; after the M3 exit read row) | the T1 slot: the CALL car if it missed 12-22, or S6 parts | yes | - |
 | 01-12 Tue | the RX switch (class E, alone) | lever batch 2 | - | - |
 | 01-15 Fri | E8 | the T1 slot | yes | - |
 

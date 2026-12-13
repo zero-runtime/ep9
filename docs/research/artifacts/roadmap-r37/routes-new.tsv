@@ -5,10 +5,10 @@ CF-3	with the 8e run; last day M7 start (G)	L6	H37 Schema v0 (the key): row H37-
 CF-4	the K-A3 pre-check, or the first baseline-AOT unit (G)	L6	H33 baseline-AOT IC cell map; the H08 words on the first fill of a cell. Count IC-cell fills at unit start on STARTUP-SET. Only if they cost: a unit shape section (an H35 append) and an H08 row at high reading 0 / +1
 CF-5	A3 (G)	L6	H35: the bubble name, a reserved kind for the inlinee-to-inliner index, one registry for codegen_flags. Already routed (LRN-04, LRN-05); keep on the A3 list
 CF-6	after 01-05 (G)	lane L1 seat A measures; the owner decides	H01 B2 / B3 and H23 (Frozen) depth layers; only if R35 A8 is taken. A measure after step 1. A yes is 2 Frozen rewrites (G8 +2) and owner item OW-3
-CF-7	the M4 exit read minus 2 weeks (G)	L4 + L5	The 3 parts that freeze at M4 exit: the H03 lowering table, the H13 snapshot build, H19 external strings. Each part is built, or a dated pre-freeze row moves its freeze point
+CF-7	the M4 exit read minus 2 weeks (G)	L4 + L5	The 3 parts that freeze at M4 exit: the H03 lowering table, the H13 snapshot build, H19 external strings. Each part is built, or its freeze point moves by a reviewed Accepted-state rewrite with data, the AR section 3.4 note and a DL row; a DL row alone moves none
 TC-1	step (a) in the week of 12-14 (G)	lane L1	oxc depth limit: a second agent runs the repro of docs/upstream/oxc-parser-recursion-check.md on oxc 0.160.0 and on upstream main and reads the PR state again; step (b): ready to post in the status. With no post, patch 0002 stays
 TC-2	after TC-1 (G)	lane L1	oxc eval parse options (#11793) and the Function() parse: the 2 ready drafts get the ready check again on the pin 0.160.0, then are named in the status
-TC-3	01-05 (G)	lane L1	Lazy compile of eval code: all of it in ep9 (step 1); no oxc API
+TC-3	01-08 (G)	lane L1	Lazy compile of eval code: all of it in ep9 (step 1); no oxc API
 TC-4	after step 4 shows the rest (G)	lane L1 seat A	Preparse: part 1 in ep9 (step 4); 1 new draft in docs/upstream/ for part 2 (an oxc preparse mode or a re-enter-at-offset parse)
 TC-5	with A1 (G)	L6	A1 units from Rolldown chunks: a plugin on a public bundle hook, after ep9c build --bytecode (M4 exit 8)
 TC-6	text before M7 start (G)	L6	Hint join for bundles: the H37-Q7 text (CF-3); SP-RegionCoverage with the shipped-bundle variant
@@ -18,7 +18,7 @@ TC-9	any time; low value (G)	lane L1	Perf lint: ep9 gives the pattern list (R36 
 TC-10	after the CF-4 count (G)	L6	Unit shape section: seed it in ep9c from the PROFILED FactSnapshot and the H37 classes table
 STEP-0a	builds 12-15; sessions 12-16 night; read 12-17 (G)	L2	G10 pin: 4 d8 builds and the 5-cell run; rows V8-138-2X2-PREREG then V8-138-2X2-READ; moves no gate
 STEP-0b	12-17 .. 12-19 (G)	lane L1 writes the job; L2 runs it	One untimed measure round on ep9-x64: profiles of the 12 workloads with none (R35 Q5); the V8 areas no note covers; new profiles of the doxbee pair, OfflineAssembler and multi (Q6); the megamorphic counters; R36 S1; R36 C1 step 0; a note in docs/measurements/
-STEP-1	prototype 12-19; merge slot 01-05 (G)	lane L1 seats A and B	A1 EVAL-LAZY: eval and Function(); +8.94% (D from G factors, R35); 10-16 agent-days (G); class E, own read; row R37-EVAL-LAZY-ORDER
+STEP-1	prototype 12-19; merge slot 01-08, the first slot after the M3 exit read row (G)	lane L1 seats A and B	A1 EVAL-LAZY: eval and Function(); +8.94% (D from G factors, R35); 10-16 agent-days (G); class E, own read; row R37-EVAL-LAZY-ORDER
 STEP-2	code 12-25 or 01-05; switch 01-12 (G)	L9, 1 fixed seat	C11 RX1 step 5, then the RX switch; +2.41% (D from G factors, R35); the switch is class E with its own read; the RX1 gate cell stays on node 24.22 --jitless, the pin cell beside
 STEP-3	measure after 01-05 (G)	lane L1 seat A	A8 DEPTH-ONE-CHECK; +1.99% (D from G factors, R35); needs CF-6 and owner item OW-3; no build before a yes
 STEP-4	after 01-15 (G)	lane L1 seat A	A2 PREPARSE part 1: a lazy scope pass for inner function bodies; every early-error check stays eager; first a design note and a kind review against H01 B1 and B4
@@ -37,7 +37,7 @@ OW-8	after 12-17 (G)	owner	Do gate cells of open --jitless lines move to the 13.
 OW-9	now (G)	owner	Seats and tokens: the 13.8 levers against M4 runtime work. Default: the split of lanes.md; M4 exit aim 2027-03 (G)
 OW-10	after 01-18 (G)	owner	Is TL-138 a gate with a number? Default: no, a tracked line; a number can be set after PERF-4
 OW-11	12-29 (G)	owner	The Mac gate window for M3 item 3 (night hours 12-29 .. 01-02). Default: run it under the owner words of 2026-12-02 (DL 6998); if struck, the mac-a64 column reads NOT-RUN and M3 stays open
-OW-12	12-22 (G)	owner	Readings of M3 exit item 4 (CI shards of each line push + the M3H run) and item 6 (the 11 test262 files; SHIM-TOSTRING moves to M4). Default: as written; no gate line moves
+OW-12	12-22 (G)	owner	Softer readings of M3 exit item 4 (CI shards of each PR into the line, in place of a nightly run) and item 6 (the 11 test262 files only; SHIM-TOSTRING due M4). Default: the strict readings stand (a nightly GC-stress run by dispatch from the form row to M3H; SHIM-TOSTRING fixed in M3H); a softer reading only by the owner's own words for that item (RD-12)
 OW-13	after 12-17 (G)	owner	N6 (8-byte slots). Default: stays; data from the 2x2 is shown if it speaks to it
 OW-14	only on a crash (G)	owner	A second counted fuzz campaign in the same month-end window after a crash fix. Default: yes, one, if it starts by 01-09
 OW-15	at its class E read (G)	owner	Lazy compile for realm scripts if it lowers TL-138. Default: scripts stay eager; M4 exit 7 reads lazy by a switch

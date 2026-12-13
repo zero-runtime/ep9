@@ -25,7 +25,7 @@
  M2 exit 1-10 (closed)                              node 24.22 --jitless; QuickJS;    stays, for ever. A pin result does not open M2 again
                                                     d8 15.8.24 (the 1.8 cap)
  GR-n lines A and R, the 4 caps; M3 exit 3          the same                          stays
- M4 exit 1, 2, 3                                    plain node 24.22.1 (DL 7056)      stays; no pin cell (d8 has no node runtime)
+ M4 exit 1, 3 (2 and 8a compare ep9 with ep9)       plain node; 3: 24.22.1 (DL 7056)  stays; no pin cell (d8 has no node runtime)
  M5 exit 1 (Octane-7, TS seconds)                   QuickJS, seconds                  stays; no pin cell
  M5 exit 4 RX1 gate (P09:146); M5 exit 6 M2 debt    node 24.22 --jitless              stays; the pin cell is printed beside
  FV1 (P05:134) and JITLESS-SET lines with a         node 24.22 --jitless              stays; the pin cell is printed beside; owner item

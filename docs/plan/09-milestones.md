@@ -462,7 +462,7 @@ Freeze gates are those of [adr/README](../adr/README.md) §3.4.
 | CF-4 | H33 baseline-AOT IC cells; H08 cell fill | A3 gate | a count of IC-cell fills at unit start on STARTUP-SET |
 | CF-5 | H35 names and one reserved section kind | A3 gate | on the A3 list |
 | CF-6 | H01 and H23 depth layers | none; only if the one-check lever is taken | a measure, then an owner call |
-| CF-7 | H03 lowering table, H13 snapshot build, H19 external strings | M4 exit | each part built, or a dated pre-freeze row that moves its freeze point |
+| CF-7 | H03 lowering table, H13 snapshot build, H19 external strings | M4 exit | each part built; or, before its freeze point, a reviewed Accepted-state rewrite of the ADR Freeze table with data ([adr/README](../adr/README.md) §3.2, §3.4: a review record; an approval by a role that did not write it), with the matching §3.4 cell note and a decisions-log row. A decisions-log row alone moves no freeze point. The M4 exit lines stay |
 
 ### 9.5 Toolchain track (TC list)
 
