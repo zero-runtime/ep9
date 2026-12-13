@@ -115,6 +115,12 @@ impl EvalSite {
 pub(crate) struct Compiled<'a> {
     pub unit: VerifiedUnit,
     pub keep: Option<Key<'a>>,
+    /// (SHIM-TOSTRING) The lone surrogates of the unit's source for [`LoadedUnit::lone`]
+    /// (`abi/script.rs` `lone_units`): empty unless the text held one. Not part of the key or
+    /// the entry: a hit computes it again from the same text and the copy of the same unit.
+    ///
+    /// [`LoadedUnit::lone`]: crate::unit::LoadedUnit::lone
+    pub lone: Box<[crate::unit::LoneUnit]>,
 }
 
 /// The (unit index, function id) of the running closure `function` of a direct eval, or
