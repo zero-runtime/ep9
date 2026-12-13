@@ -7,8 +7,9 @@
 //! ```text
 //!  json.rs           the JSON reader: strings as UTF-16 units (a lone surrogate survives)
 //!  wpt_url_tests.rs  urltestdata.json, urltestdata-javascript-only.json and ada's 2 extra
-//!                    files: href and the 9 getters, or the failure; the IDNA cases are skipped
-//!                    (U2). verifydnslength_tests.json: has_valid_domain
+//!                    files: href and the 9 getters, or the failure; an expected success that
+//!                    the IDNA step blocks is skipped (U2), with pinned counts.
+//!                    verifydnslength_tests.json: has_valid_domain
 //!  mutation.rs       200,000 inputs mutated from the WPT inputs with a fixed seed
 //! ```
 //!

@@ -19,7 +19,21 @@
 //!            success: the href is ASCII (I-1), validate() (I-2), the href fits the limit,
 //!            the Url keeps the limit, the getters rebuild the href, and the href parses
 //!            again (same limit, no base) to the same href
+//!  a failure one line: the seed, the index, the limit and the name of the check (a panic:
+//!            "no panic" and its source place); no byte of the case
 //! ```
+//!
+//! **No case bytes in the log.** The repo is public, and CI runs this test: a failing case
+//! stays off the job log, as a fuzz crash input does (`fuzz/README.md`, "No input bytes leave
+//! the run"). A panic in a case is caught, and the panic hook prints nothing for it on this
+//! thread (its message can hold the case, as the `to_diagram` of a `debug_assert!` does). The
+//! seed and the index find the case again. A local run with `EP9_URL_SHOW_CASES=1` adds the
+//! input, the base and the details to each line, and lets the panic message print; CI never
+//! sets it.
+
+use std::cell::{Cell, RefCell};
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::Once;
 
 use super::{URLTESTDATA_FILES, urltestdata_cases, wpt_dir};
 use crate::host::idna_step;
@@ -230,15 +244,37 @@ fn rebuild(url: &Url) -> String {
     s
 }
 
+/// A check that failed: its name, which the log line shows, and the details, which can hold
+/// bytes of the case and show only with `EP9_URL_SHOW_CASES=1` (module docs).
+#[derive(Debug)]
+struct Failure {
+    /// The check (no byte of the case).
+    check: String,
+    /// What the check saw (bytes of the case).
+    detail: String,
+}
+
+impl Failure {
+    fn new(check: &str, detail: String) -> Failure {
+        Failure {
+            check: check.to_string(),
+            detail,
+        }
+    }
+}
+
 /// The checks of one input (module docs); `Ok(true)` when it parsed.
-fn check(input: &[u8], base: Option<&[u8]>, options: &Options) -> Result<bool, String> {
+fn check(input: &[u8], base: Option<&[u8]>, options: &Options) -> Result<bool, Failure> {
     let base_url = match base {
         None => None,
         Some(text) => match parse_with(text, None, options) {
             Ok(url) => Some(url),
             Err(_) => {
                 if can_parse_with(input, base, options) {
-                    return Err("can_parse is true, and the base does not parse".into());
+                    return Err(Failure::new(
+                        "can_parse is false when the base fails",
+                        String::new(),
+                    ));
                 }
                 return Ok(false);
             }
@@ -247,42 +283,141 @@ fn check(input: &[u8], base: Option<&[u8]>, options: &Options) -> Result<bool, S
     let got = parse_with(input, base_url.as_ref(), options);
     let can = can_parse_with(input, base, options);
     if can != got.is_ok() {
-        return Err(format!("can_parse is {can}, parse is {}", got.is_ok()));
+        return Err(Failure::new(
+            "can_parse equals parse",
+            format!("can_parse is {can}, parse is {}", got.is_ok()),
+        ));
     }
     let Ok(url) = got else {
         return Ok(false);
     };
     if !url.as_bytes().is_ascii() {
-        return Err(format!(
-            "the href is not ASCII: {:?}",
-            url.as_bytes().escape_ascii()
+        return Err(Failure::new(
+            "the href is ASCII (I-1)",
+            format!("{:?}", url.as_bytes().escape_ascii()),
         ));
     }
     if !url.validate() {
-        return Err(format!("validate() is false:\n{}", url.to_diagram()));
+        return Err(Failure::new("validate() (I-2)", url.to_diagram()));
     }
     if url.as_bytes().len() as u64 > u64::from(options.max_input_length) {
-        return Err(format!("the href {:?} passes the limit", url.href()));
+        return Err(Failure::new(
+            "the href fits the limit",
+            format!("{:?}", url.href()),
+        ));
     }
     if url.max_input_length() != options.max_input_length {
-        return Err("the Url does not keep the limit".into());
+        return Err(Failure::new("the Url keeps the limit", String::new()));
     }
     let rebuilt = rebuild(&url);
     if rebuilt != url.href() {
-        return Err(format!(
-            "the getters rebuild {rebuilt:?}, not {:?}",
-            url.href()
+        return Err(Failure::new(
+            "the getters rebuild the href",
+            format!("{rebuilt:?}, not {:?}", url.href()),
         ));
     }
     match parse_with(url.as_bytes(), None, options) {
         Ok(again) if again.href() == url.href() => Ok(true),
-        Ok(again) => Err(format!(
-            "the href {:?} parses again to {:?}",
-            url.href(),
-            again.href()
+        Ok(again) => Err(Failure::new(
+            "the href parses again to itself",
+            format!("{:?} parses again to {:?}", url.href(), again.href()),
         )),
-        Err(_) => Err(format!("the href {:?} does not parse again", url.href())),
+        Err(_) => Err(Failure::new(
+            "the href parses again to itself",
+            format!("{:?} does not parse again", url.href()),
+        )),
     }
+}
+
+thread_local! {
+    /// Whether the panic hook stays quiet for a panic on this thread (module docs).
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+    /// The source place of the last quiet panic on this thread.
+    static QUIET_PLACE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Runs the checks of one case; a panic becomes the failure "no panic" with its source place.
+/// With `quiet`, the panic hook prints nothing for a panic on this thread (its message can
+/// hold the case); a panic on any other thread goes to the hook that was there before.
+fn run_checks(
+    quiet: bool,
+    checks: impl FnOnce() -> Result<bool, Failure>,
+) -> Result<bool, Failure> {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let before = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            if QUIET.with(Cell::get) {
+                let place = info.location().map(ToString::to_string);
+                QUIET_PLACE.with(|p| *p.borrow_mut() = place);
+            } else {
+                before(info);
+            }
+        }));
+    });
+    QUIET.with(|q| q.set(quiet));
+    let result = panic::catch_unwind(AssertUnwindSafe(checks));
+    QUIET.with(|q| q.set(false));
+    result.unwrap_or_else(|_| {
+        let place = QUIET_PLACE.with(|p| p.borrow_mut().take());
+        Err(Failure::new(
+            &format!(
+                "no panic (at {})",
+                place.as_deref().unwrap_or("the place above")
+            ),
+            String::new(),
+        ))
+    })
+}
+
+/// The log line of a failed case (module docs): the seed, the index, the limit and the check;
+/// with `shown` (`EP9_URL_SHOW_CASES=1`) also the input, the base and the details.
+fn failure_line(
+    i: usize,
+    limit: u32,
+    failure: &Failure,
+    shown: Option<(&[u8], Option<&[u8]>)>,
+) -> String {
+    let mut line = format!("seed {SEED:#x} #{i} limit {limit}: {}", failure.check);
+    if let Some((input, base)) = shown {
+        line.push_str(&format!(
+            "\n  input {:?} base {:?}\n  {}",
+            input.escape_ascii().to_string(),
+            base.map(|b| b.escape_ascii().to_string()),
+            failure.detail
+        ));
+    }
+    line
+}
+
+/// A failed case shows as the seed, the index, the limit and the check, with no byte of the
+/// case, also for a panic whose message holds them; `EP9_URL_SHOW_CASES=1` adds them.
+#[test]
+fn failure_lines_hold_no_case_bytes() {
+    let input = b"http://192.0.2.7/case-bytes";
+    let base = Some(&b"http://example.com/base-bytes"[..]);
+    let panicked = run_checks(true, || panic!("{}", String::from_utf8_lossy(input))).unwrap_err();
+    assert!(panicked.check.starts_with("no panic (at "), "{panicked:?}");
+    assert!(panicked.check.contains("mutation.rs:"), "{panicked:?}");
+    let failed = Failure::new(
+        "validate() (I-2)",
+        "http://192.0.2.7/case-bytes".to_string(),
+    );
+    for failure in [&panicked, &failed] {
+        let line = failure_line(7, 99, failure, None);
+        assert!(
+            line.starts_with(&format!("seed {SEED:#x} #7 limit 99: {}", failure.check)),
+            "{line}"
+        );
+        assert!(!line.contains("bytes"), "{line}");
+        let shown = failure_line(7, 99, failure, Some((input, base)));
+        assert!(
+            shown.contains("case-bytes") && shown.contains("base-bytes"),
+            "{shown}"
+        );
+    }
+    // A check that passes gives its value back.
+    assert!(matches!(run_checks(true, || Ok(true)), Ok(true)));
 }
 
 #[test]
@@ -310,6 +445,7 @@ fn seeded_mutations() {
         bases.len()
     );
 
+    let show = std::env::var("EP9_URL_SHOW_CASES").is_ok_and(|v| v == "1");
     let mut rng = Rng(SEED);
     let (mut parsed, mut limited, mut idna) = (0usize, 0usize, 0usize);
     let mut failures = Vec::new();
@@ -325,14 +461,14 @@ fn seeded_mutations() {
             Options::default()
         };
         idna_step::take();
-        match check(&input, base, &options) {
+        match run_checks(!show, || check(&input, base, &options)) {
             Ok(true) => parsed += 1,
             Ok(false) => {}
-            Err(why) => failures.push(format!(
-                "#{i} {:?} base {:?} limit {}: {why}",
-                input.escape_ascii().to_string(),
-                base.map(|b| b.escape_ascii().to_string()),
-                options.max_input_length
+            Err(failure) => failures.push(failure_line(
+                i,
+                options.max_input_length,
+                &failure,
+                show.then_some((input.as_slice(), base)),
             )),
         }
         if idna_step::take() > 0 {

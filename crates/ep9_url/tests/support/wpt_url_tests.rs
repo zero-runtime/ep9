@@ -23,28 +23,45 @@
 //!                  Not checked: origin (U3, get_origin; ada checks it when the key is there)
 //!   ep9 checks     can_parse(input, base) equals the parses succeeding; the href of a
 //!                  success parses again to itself
-//!  skipped         the case's parses reached the IDNA step of phase U2 (host.rs idna_step):
-//!                  a host whose bytes after percent-decoding hold one at or above 0x80 (R38
-//!                  section 9.6); the count is printed per file
+//!  skipped         a case that expects a success, whose parse that failed (of the base or
+//!                  of the input) reached the IDNA step of phase U2 in that call (host.rs
+//!                  idna_step): a host whose bytes after percent-decoding hold one at or above
+//!                  0x80 (R38 section 9.6), which fails until U2. The can_parse check and the
+//!                  check of a case that expects a failure always run
 //! ```
 //!
-//! Each file must have the case count of the pin (module `support`, `URLTESTDATA_FILES`).
-//! Every failure is listed before the test fails.
+//! Each file must have the case count of the pin (module `support`, `URLTESTDATA_FILES`) and
+//! the 2 IDNA counts of the pin (`IDNA_COUNTS`: the skipped cases, and the checked cases whose
+//! parse reached the IDNA step); the counts are printed per file. Every failure is listed
+//! before the test fails.
 
 use super::json::{self, Json};
-use super::{Case, URLTESTDATA_FILES, read_array, urltestdata_cases, utf8, wpt_dir};
+use super::{Case, Expected, URLTESTDATA_FILES, read_array, urltestdata_cases, utf8, wpt_dir};
 use crate::host::idna_step;
-use crate::{OMITTED, Url, can_parse, parse};
+use crate::{OMITTED, ParseError, Url, can_parse, parse};
+
+/// The IDNA counts of each urltestdata file at the pin, in the order of `URLTESTDATA_FILES`:
+/// the cases skipped (they expect a success that the IDNA step of U2 blocks), and the cases
+/// checked whose parse reached that step (they expect a failure). A count that moves is a new
+/// pin or a change of the host boundary (say, a byte of another component that reaches the
+/// host parser); U2 makes the first count 0.
+const IDNA_COUNTS: [(&str, usize, usize); 4] = [
+    ("urltestdata.json", 13, 19),
+    ("urltestdata-javascript-only.json", 0, 0),
+    ("ada_extra_urltestdata.json", 1, 0),
+    ("ada_long_urltestdata.json", 1, 0),
+];
 
 /// The counts of one file.
 #[derive(Default)]
 struct Tally {
     cases: usize,
     pass: usize,
-    /// The cases whose parses reached the IDNA step of U2.
+    /// Of the passes, those whose parse reached the IDNA step of U2 (a case that expects a
+    /// failure: all its checks ran).
+    pass_idna: usize,
+    /// The cases that expect a success that the IDNA step of U2 blocks.
     skipped: usize,
-    /// Of the skipped cases, those that expect a failure.
-    skipped_failure: usize,
     fail: usize,
 }
 
@@ -52,18 +69,36 @@ impl Tally {
     fn add(&mut self, other: &Tally) {
         self.cases += other.cases;
         self.pass += other.pass;
+        self.pass_idna += other.pass_idna;
         self.skipped += other.skipped;
-        self.skipped_failure += other.skipped_failure;
         self.fail += other.fail;
     }
 
     fn line(&self, name: &str) -> String {
         format!(
-            "{name}: {} cases: {} pass, {} skipped (IDNA, phase U2: a host byte at or above 0x80 \
-             after percent-decoding; {} of them expect a failure), {} fail",
-            self.cases, self.pass, self.skipped, self.skipped_failure, self.fail
+            "{name}: {} cases: {} pass ({} of them reach the IDNA step of U2 and expect a \
+             failure), {} skipped (IDNA, phase U2: an expected success whose host has a byte at \
+             or above 0x80 after percent-decoding), {} fail",
+            self.cases, self.pass, self.pass_idna, self.skipped, self.fail
         )
     }
+}
+
+/// How a case ended when no check failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// Every check ran and passed; `idna`: a parse of the case reached the IDNA step of U2.
+    Pass { idna: bool },
+    /// The case expects a success, and the parse that failed (of the base or of the input)
+    /// reached the IDNA step of U2 in that call; the can_parse check ran and passed.
+    BlockedByIdna,
+}
+
+/// `parse(input, base)`, and whether that call reached the IDNA step of U2.
+fn parse_idna(input: &[u8], base: Option<&Url>) -> (Result<Url, ParseError>, bool) {
+    idna_step::take();
+    let got = parse(input, base);
+    (got, idna_step::take() > 0)
 }
 
 #[test]
@@ -73,7 +108,10 @@ fn urltestdata() {
     };
     let mut failures = Vec::new();
     let mut total = Tally::default();
-    for (file, count) in URLTESTDATA_FILES {
+    for ((file, count), (idna_file, skipped, pass_idna)) in
+        URLTESTDATA_FILES.into_iter().zip(IDNA_COUNTS)
+    {
+        assert_eq!(file, idna_file, "IDNA_COUNTS follows URLTESTDATA_FILES");
         let cases = urltestdata_cases(&dir, file);
         assert_eq!(cases.len(), count, "{file}: the case count at the pin");
         let mut tally = Tally {
@@ -81,17 +119,12 @@ fn urltestdata() {
             ..Tally::default()
         };
         for case in &cases {
-            idna_step::take();
-            let result = run(case);
-            if idna_step::take() > 0 {
-                tally.skipped += 1;
-                if case.failure {
-                    tally.skipped_failure += 1;
+            match run(case) {
+                Ok(Outcome::Pass { idna }) => {
+                    tally.pass += 1;
+                    tally.pass_idna += usize::from(idna);
                 }
-                continue;
-            }
-            match result {
-                Ok(()) => tally.pass += 1,
+                Ok(Outcome::BlockedByIdna) => tally.skipped += 1,
                 Err(why) => {
                     tally.fail += 1;
                     failures.push(format!(
@@ -103,6 +136,13 @@ fn urltestdata() {
             }
         }
         println!("{}", tally.line(file));
+        if (tally.skipped, tally.pass_idna) != (skipped, pass_idna) {
+            failures.push(format!(
+                "{file}: {} skipped and {} checked cases reach the IDNA step; the pin says {skipped} \
+                 and {pass_idna} (IDNA_COUNTS)",
+                tally.skipped, tally.pass_idna
+            ));
+        }
         total.add(&tally);
     }
     println!("{}", total.line("urltestdata, all 4 files"));
@@ -112,6 +152,64 @@ fn urltestdata() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+/// The skip rule on cases made here (no data folder needed): a case that expects a failure is
+/// checked when its parse, or its base's, reaches the IDNA step of U2; only an expected success
+/// that the step blocks in the parse that failed is skipped. A non-ASCII byte outside the host
+/// does not reach the step.
+#[test]
+fn idna_skip_rule() {
+    let case = |input: &str, base: Option<&str>, failure: bool| Case {
+        index: 0,
+        input: input.as_bytes().to_vec(),
+        base: base.map(|b| b.as_bytes().to_vec()),
+        failure,
+        expected: (!failure).then(|| Expected {
+            href: input.as_bytes().to_vec(),
+            protocol: Vec::new(),
+            username: Vec::new(),
+            password: Vec::new(),
+            host: Vec::new(),
+            hostname: Vec::new(),
+            port: Vec::new(),
+            pathname: Vec::new(),
+            search: Vec::new(),
+            hash: Vec::new(),
+        }),
+    };
+    let idna_host = "http://\u{e9}.example/";
+    let pass_idna = Ok(Outcome::Pass { idna: true });
+    for (input, base, failure, want) in [
+        (idna_host, None, true, pass_idna.clone()),
+        (idna_host, None, false, Ok(Outcome::BlockedByIdna)),
+        (
+            idna_host,
+            Some("http://example.com/"),
+            false,
+            Ok(Outcome::BlockedByIdna),
+        ),
+        ("/x", Some(idna_host), true, pass_idna.clone()),
+        ("/x", Some(idna_host), false, Ok(Outcome::BlockedByIdna)),
+        (
+            "http://example.com/",
+            None,
+            true,
+            Err("parses to \"http://example.com/\"; the case expects a failure".to_string()),
+        ),
+        (
+            "http://example.com/\u{e9}",
+            None,
+            true,
+            Err("parses to \"http://example.com/%C3%A9\"; the case expects a failure".to_string()),
+        ),
+    ] {
+        assert_eq!(
+            run(&case(input, base, failure)),
+            want,
+            "{input:?} {base:?} {failure}"
+        );
+    }
 }
 
 /// The 8 offsets cut the href into the getters: ada's test `url_components`
@@ -191,38 +289,46 @@ fn components_slice_the_href(url: &Url) -> Result<(), String> {
 }
 
 /// One case (module docs): `Err` names the first check that failed.
-fn run(case: &Case) -> Result<(), String> {
+fn run(case: &Case) -> Result<Outcome, String> {
     let lossy = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    let base = match &case.base {
-        None => None,
-        Some(text) => match parse(text, None) {
-            Ok(url) => Some(url),
-            // ada: the failure was expected, so `continue` (:365-377).
-            Err(_) if case.failure => {
-                if can_parse(&case.input, Some(text)) {
+    let can = can_parse(&case.input, case.base.as_deref());
+    let (base, base_idna) = match &case.base {
+        None => (None, false),
+        Some(text) => match parse_idna(text, None) {
+            (Ok(url), idna) => (Some(url), idna),
+            (Err(_), idna) => {
+                if can {
                     return Err("can_parse is true, and the base does not parse".into());
                 }
-                return Ok(());
+                return if case.failure {
+                    // ada: the failure was expected, so `continue` (:365-377).
+                    Ok(Outcome::Pass { idna })
+                } else if idna {
+                    Ok(Outcome::BlockedByIdna)
+                } else {
+                    Err(format!("the base {:?} does not parse", lossy(text)))
+                };
             }
-            Err(_) => return Err(format!("the base {:?} does not parse", lossy(text))),
         },
     };
-    let got = parse(&case.input, base.as_ref());
-    let can = can_parse(&case.input, case.base.as_deref());
+    let (got, input_idna) = parse_idna(&case.input, base.as_ref());
+    let idna = base_idna || input_idna;
     if can != got.is_ok() {
         return Err(format!("can_parse is {can}, parse is {}", got.is_ok()));
     }
     if case.failure {
         return match got {
-            Err(_) => Ok(()),
+            Err(_) => Ok(Outcome::Pass { idna }),
             Ok(url) => Err(format!(
                 "parses to {:?}; the case expects a failure",
                 url.href()
             )),
         };
     }
-    let Ok(url) = got else {
-        return Err("does not parse".into());
+    let url = match got {
+        Ok(url) => url,
+        Err(_) if input_idna => return Ok(Outcome::BlockedByIdna),
+        Err(_) => return Err("does not parse".into()),
     };
     let Some(want) = &case.expected else {
         return Err("the case has no href".into());
@@ -267,7 +373,7 @@ fn run(case: &Case) -> Result<(), String> {
     }
     // ep9: the href parses again to itself.
     match parse(url.as_bytes(), None) {
-        Ok(again) if again.href() == url.href() => Ok(()),
+        Ok(again) if again.href() == url.href() => Ok(Outcome::Pass { idna }),
         Ok(again) => Err(format!(
             "the href {:?} parses again to {:?}",
             url.href(),

@@ -58,7 +58,9 @@
 //! `parser.cpp:2888-2891`) is `parse_url_impl::<true>`; `lib.rs` calls that.
 //!
 //! The reserve size is ada's formula, not R38's `checked_next_power_of_two` (the two differ
-//! for a power of two: ada reserves the next one up). The size changes no result.
+//! for a power of two: ada reserves the next one up). The size changes no result, so a size the
+//! target cannot give (2 GiB on wasm32, for an input of 1 GiB or more) is skipped
+//! (`Url::reserve`), not a panic.
 
 use std::borrow::Cow;
 
