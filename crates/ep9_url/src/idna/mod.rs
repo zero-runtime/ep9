@@ -1,36 +1,106 @@
+// Ported for ep9 from ada-url include/ada/ada_idna.h at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
+// Ported for ep9 from ada-url src/ada_idna.cpp at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
+// ada-url is MIT OR Apache-2.0; ep9 takes the MIT side: the text is in THIRD-PARTY-LICENSE (entry "ada-url (MIT)").
+
 //! IDNA: the step of the host parser that maps a non-ASCII domain to ASCII (UTS 46 with the
 //! flags of the URL Standard), the port of ada's `ada_idna` (R38 sections 3 and 6, phase U2).
+//! ada's IDNA code is the amalgamation of the ada-url/idna project in 2 files: the header
+//! `include/ada/ada_idna.h` (the functions, this module's public API) and `src/ada_idna.cpp`
+//! (the code, one module per file of the amalgamation).
 //!
 //! ```text
-//!  module   ada source (v4.1.1)                                       state
-//!  tables   src/ada_idna.cpp: the sections of the table blob and the  generated from Unicode
-//!           constants of mapping_tables.cpp, as Rust statics          17.0.0 (data/gen-idna-
-//!                                                                     tables.py); not ada's data
-//!  the logic: map, normalize, punycode, validity, to_ascii,           U2, next
-//!           to_unicode, identifier (src/ada_idna.cpp, ada_idna.h)
+//!  module               ada source (v4.1.1, src/ada_idna.cpp)    what
+//!  unicode_transcoding  unicode_transcoding.cpp  :3-206           UTF-8 <-> code points
+//!  map                  mapping.cpp              :207-5297        the UTS 46 map step
+//!  normalize            normalization.cpp        :5298-5762       NFC, with is_already_nfc
+//!  punycode             punycode.cpp             :5763-6030       Punycode both ways
+//!  validity             validity.cpp             :6031-6355       check_label: combining mark,
+//!                                                                 ContextJ, CheckBidi
+//!  to_ascii             to_ascii.cpp             :6356-6703       to_ascii (+ the 16,384 bound)
+//!  to_unicode           to_unicode.cpp           :6704-6934       to_unicode
+//!  identifier           identifier.cpp           :6935-7011       URLPattern name code points
+//!  tables               the table blob and the constants of     generated from Unicode
+//!                       mapping_tables.cpp, as Rust statics      17.0.0 (data/gen-idna-
+//!                                                                 tables.py); not ada's data
 //! ```
+//!
+//! ```text
+//!  to_ascii(domain bytes)                 to_unicode(domain)
+//!   ASCII? -> lowercase                    per label: "xn--" + ASCII -> punycode_to_utf32,
+//!   utf8_to_utf32 -> map -> normalize        map, normalize, check_label; else as it is
+//!   per label: check_label, utf32_to_punycode
+//! ```
+//!
+//! A code point is a `u32`, as ada's `char32_t` (R38 section 4.5): a Punycode decode can give
+//! a surrogate or a value above U+10FFFF, and the map step rejects it.
 //!
 //! The tables have ada's layout, so the lookup code ports line for line, but their data comes
 //! from the pinned Unicode files: rule R-UCD (R38 section 6.3) sets the version
 //! ([`UNICODE_VERSION`]) to the one of `IdnaTestV2.json` at the WPT pin, not the engine's.
 //! `data/check-against-ada.py` compared them with ada's table blobs once
 //! (`docs/research/artifacts/ada-port/u2-table-check.txt`); the CI step "ep9_url IDNA tables
-//! check" (the dependency-guards job) runs the generator with `--check` on every change.
+//! check" (the dependency-guards job) runs the generator with `--check` on every change. The
+//! tables are statics, so ada's lazy table init (`ensure_tables`, the inflater, the CRC check)
+//! is not ported, and none of the functions has a "tables missing" failure.
+//!
+//! The host parser (`host.rs`) still fails a host with a byte at or above 0x80 after the
+//! percent-decode (the U1b boundary); U2 pass 2 replaces that with a call of [`to_ascii()`].
 
 // rustfmt keeps out of the generated file: the generator writes its own layout, and
-// `gen-idna-tables.py --check` compares the file byte for byte. Every item of it is read by
-// its const asserts, so it has no unused item before the logic lands.
+// `gen-idna-tables.py --check` compares the file byte for byte.
 #[rustfmt::skip]
 mod tables;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "U2: the caller (the URLPattern tokenizer) lands in U6a"
+    )
+)]
+mod identifier;
+mod map;
+mod normalize;
+mod punycode;
+mod to_ascii;
+mod to_unicode;
+mod unicode_transcoding;
+mod validity;
+
+use core::fmt;
+
 pub use tables::UNICODE_VERSION;
+pub use to_ascii::to_ascii;
+pub use to_unicode::to_unicode;
+
+/// A domain that [`to_ascii()`] rejects. ada's `to_ascii` returns an empty string (or `false`)
+/// instead (`include/ada/ada_idna.h`, `to_ascii`); R38 section 4.3 makes it a `Result` with one
+/// unit value, the form of [`ParseError`](crate::ParseError).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum IdnaError {
+    /// The domain is not valid by UTS 46 with the flags of the URL Standard, or it is not
+    /// UTF-8, or it is a non-ASCII domain longer than 16,384 bytes.
+    Invalid,
+}
+
+impl fmt::Display for IdnaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IdnaError::Invalid => f.write_str("Invalid domain"),
+        }
+    }
+}
+
+impl std::error::Error for IdnaError {}
 
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
     //! Spot checks of each table section through ada's lookup rules (test copies of the
-    //! lookups; the logic of U2 ports ada's own). The full proof of the data is the
-    //! check against ada's blobs; these cases guard the layout facts the lookups rely on.
+    //! lookups, written apart from the ported ones in map.rs, normalize.rs and validity.rs).
+    //! The full proof of the data is the check against ada's blobs; these cases guard the
+    //! layout facts the lookups rely on.
     use super::tables::*;
 
     /// ada's `idna_lookup` (`src/ada_idna.cpp:5158-5176`).
@@ -101,9 +171,17 @@ mod tests {
     }
 
     #[test]
+    fn idna_error() {
+        assert!(size_of::<super::IdnaError>() <= 1);
+        assert_eq!(super::IdnaError::Invalid.to_string(), "Invalid domain");
+        let e: &dyn std::error::Error = &super::IdnaError::Invalid;
+        assert!(e.source().is_none());
+    }
+
+    #[test]
     fn unicode_version_is_17() {
         // Rule R-UCD: the version of IdnaTestV2.json at the WPT pin (node v24.22.1).
-        assert_eq!(UNICODE_VERSION, (17, 0, 0));
+        assert_eq!(super::UNICODE_VERSION, (17, 0, 0));
     }
 
     #[test]
