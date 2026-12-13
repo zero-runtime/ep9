@@ -539,11 +539,12 @@ fn ipv6_serialization_lengths_and_zero_runs() {
 
 #[test]
 fn nodejs_undici_2971() {
-    let base_url = ok("https://non-ascii-location-header.sys.workers.dev/redirect");
+    // ada's base host is a real site; an example host stands in for it here.
+    let base_url = ok("https://non-ascii-location-header.example.com/redirect");
     let out = with_base("/\u{c548}\u{b155}", &base_url).unwrap();
     assert_eq!(
         out.href(),
-        "https://non-ascii-location-header.sys.workers.dev/%EC%95%88%EB%85%95"
+        "https://non-ascii-location-header.example.com/%EC%95%88%EB%85%95"
     );
 }
 
