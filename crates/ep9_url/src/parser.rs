@@ -1513,7 +1513,7 @@ mod tests {
     fn p3_small_hard_bound() {
         // Rule P-3: an offset past the hard bound ends the parse as Err. A flow with a small
         // bound stands for the 4 GiB edge (no test input can reach it).
-        let input = b"http://user:pass@host.example/path?query#frag";
+        let input = b"http://user:pass@host.invalid/path?query#frag";
         let ok = parse_url_with_flow::<true>(input, None, u32::MAX, Flow::new()).unwrap();
         // The largest offset of the result is the start of the hash (40); no offset holds the
         // href length.
@@ -1530,9 +1530,9 @@ mod tests {
         let at = parse_url_with_flow::<true>(input, None, u32::MAX, Flow::with_max_offset(top));
         assert_eq!(at.unwrap().href(), ok.href());
         // The validation-only form stores no credentials and stops before the path: its
-        // href is "http://host.example", its largest offset the path start (19).
+        // href is "http://host.invalid", its largest offset the path start (19).
         let fast = parse_url_with_flow::<false>(input, None, u32::MAX, Flow::new()).unwrap();
-        assert_eq!(fast.href(), "http://host.example");
+        assert_eq!(fast.href(), "http://host.invalid");
         let top = fast.components.pathname_start;
         assert_eq!(top, 19);
         assert!(
@@ -1543,7 +1543,7 @@ mod tests {
             parse_url_with_flow::<false>(input, None, u32::MAX, Flow::with_max_offset(top)).is_ok()
         );
         // With a base: the copies of the base go through the flow too.
-        let base = parse("http://u:p@h.example:81/a/b/c?q", None).unwrap();
+        let base = parse("http://u:p@h.invalid:81/a/b/c?q", None).unwrap();
         for input in [&b"d"[..], b"", b"?x", b"/x"] {
             assert!(
                 parse_url_with_flow::<true>(input, Some(&base), u32::MAX, Flow::with_max_offset(8))

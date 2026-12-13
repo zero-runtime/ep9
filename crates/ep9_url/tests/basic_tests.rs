@@ -823,10 +823,10 @@ fn simple_absolute_fast_path_edges() {
     let url = ok("https://www.example.com/@someone/video/7133277734310038830");
     assert_eq!(url.hostname(), "www.example.com");
     assert_eq!(url.pathname(), "/@someone/video/7133277734310038830");
-    let url = ok("https://user:pass@www.example.com:8080/path/to/resource?foo=bar#s");
+    let url = ok("https://user:pass@www.example.invalid:8080/path/to/resource?foo=bar#s");
     assert_eq!(url.username(), "user");
     assert_eq!(url.password(), "pass");
-    assert_eq!(url.hostname(), "www.example.com");
+    assert_eq!(url.hostname(), "www.example.invalid");
     assert_eq!(url.port(), "8080");
     // U3: the set_href step.
     // 8-byte scheme match + 32-byte host window (BBC-style CDN hosts).
@@ -941,7 +941,7 @@ fn neon_scans_ignore_flush_to_zero() {
     // one anywhere must not change the result.
     for base in [
         "http://abc.de/fg?hijklm",
-        "https://user:pass@www.example.com:8080/path/to/file?query#fragment",
+        "https://user:pass@www.example.invalid:8080/path/to/file?query#fragment",
         "foo://example.com/path/to/file?query#fragment",
     ] {
         let expected = ok(base);
