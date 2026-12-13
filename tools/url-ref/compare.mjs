@@ -5,17 +5,29 @@
 // R38 section 2.3; every other difference is a bug in the port. This tool reads one run of the
 // 3 programs on one corpus and puts each case in a class:
 //
-//   port = node                                           -> equal
+//   port = node, and port = ada (or the waiver below)    -> equal
+//   port = node, port != ada                              -> unexplained (port != ada): node
+//                                                            agreeing does not hide what ada shows
 //   port != node, and rule 1 holds:                       -> the K row that the case shows,
 //     the port equals ada C++ v4.1.1 on the case,            or "unexplained (no K row)"
-//     or a host has a code point Unicode 17 does not assign
+//     or the waiver: a host has a code point Unicode 17
+//     does not assign
 //   port != node, rule 1 does not hold                    -> unexplained (port != ada)
+//
+// The waiver (rule 1, its second branch) holds for a difference of 2 sides when a host of a side
+// (port, node or ada) holds a code point that Unicode 17 does not assign, and the host can explain
+// the first divergence of the 2 sides: one side fails (the parse), or the first setter whose
+// results both sides give and differ is href, host or hostname, or (no such setter) the 2 hosts
+// differ. For port != node it must hold for port and node, and for port and ada when ada differs.
 //
 // The K rows a case can show at level 1 (URL parse and setter chains), first match wins:
 //
-//   K4  the input is parsed against a file: base, starts (after an optional "file:") with a
-//       Windows drive letter, and the case has setters (node sets has_opaque_path, so a later
-//       setter refuses; a parse alone shows no difference)
+//   K4  the input is parsed against a file: base and reaches the file state with a Windows drive
+//       letter: "file:" and a drive letter ("file:C:/x", "file:c|"), or a letter and "|" ("C|/x";
+//       a letter and ":" start a scheme, so "C:/x" is the URL "c:/x" whatever the base). The case
+//       has setters, both sides parse, and when both give setter results, the first that differ is
+//       a pathname, host or hostname setter that node refuses (node sets has_opaque_path, so these
+//       setters refuse; a parse alone shows no difference)
 //   K5  the port parses, node fails, and the port's host is longer than 16,384 bytes
 //   K1  the port fails, node parses, and node's host (its xn-- labels decoded) is a Bidi domain
 //       (a label holds a code point of Bidi_Class R, AL or AN) with a label that holds none
@@ -25,10 +37,13 @@
 //   K6  a host of a side that parses holds a code point above U+007F (the stale v4.0.0 tables)
 //   K7  URLPattern: not a level 1 case (block C, route URL-K7)
 //
-// Rule 1 is checked first, so a port bug in CheckBidi or ContextJ cannot hide as K1 or K2 (critic
-// FIDELITY-1). The hosts are read from the hrefs of the sides that parse; the code point tests use
-// the Unicode 17.0.0 files of --ucd (UnicodeData.txt for the assigned code points,
-// DerivedBidiClass.txt for R, AL and AN, with its @missing defaults): the folder that
+// K1, K2, K3, K5 and K6 are host rows: each needs the host to explain the first divergence of the
+// port and node (the test of the waiver). Rule 1 is checked first, so a port bug in CheckBidi or
+// ContextJ cannot hide as K1 or K2 (critic FIDELITY-1). The hosts are read from the hrefs of the
+// sides that parse. Only the host of a special URL went through domain-to-ASCII, so only its xn--
+// labels are decoded; an opaque host (a URL that is not special) is ASCII as it stands. The code
+// point tests use the Unicode 17.0.0 files of --ucd (UnicodeData.txt for the assigned code
+// points, DerivedBidiClass.txt for R, AL and AN, with its @missing defaults): the folder that
 // crates/ep9_url/data/fetch-ucd.sh fills (phase U2).
 //
 // Input (R38 section 9.4: tools/url-ref and crates/ep9_url/examples/urldiff.rs come with U2):
@@ -262,6 +277,22 @@ export function punycodeDecode(input) {
   return String.fromCodePoint(...out);
 }
 
+/** The special schemes of the URL Standard: their hosts go through domain-to-ASCII. */
+const SPECIAL = new Set(["http", "https", "ws", "wss", "ftp", "file"]);
+
+/**
+ * The host of a result as the classifier reads it (header), or null when the side fails or the
+ * href has no host: a special URL's host with its xn-- labels decoded, an opaque host as it is.
+ */
+function hostText(result) {
+  const host = result === null ? null : hostOf(result.href);
+  if (host === null) {
+    return null;
+  }
+  const scheme = result.href.slice(0, result.href.indexOf(":")).toLowerCase();
+  return SPECIAL.has(scheme) ? toUnicodeHost(host) : host;
+}
+
 /** A host with each "xn--" label decoded (a label that does not decode stays as it is). */
 export function toUnicodeHost(host) {
   return host
@@ -359,7 +390,48 @@ function k4Case(c) {
     return false;
   }
   const input = prepared(c.input);
-  return startsWithDriveLetter(/^file:/i.test(input) ? input.slice(5) : input);
+  if (/^file:/i.test(input)) {
+    return startsWithDriveLetter(input.slice(5));
+  }
+  // No "file:": a letter and ":" start a scheme (the scheme state), so only "|" reaches the file
+  // state of the base.
+  return input[1] === "|" && startsWithDriveLetter(input);
+}
+
+/** The index of the first setter whose results both sides give and differ, or -1. */
+function firstResultDiff(a, b) {
+  if (!a.results || !b.results) {
+    return -1;
+  }
+  const n = Math.min(a.results.length, b.results.length);
+  for (let i = 0; i < n; i++) {
+    if (a.results[i] !== b.results[i]) return i;
+  }
+  return -1;
+}
+
+/** Whether the host can explain the first divergence of 2 sides that differ (header). */
+function hostExplains(c, a, b) {
+  if (a === null || b === null) {
+    return true;
+  }
+  const i = firstResultDiff(a, b);
+  if (i >= 0) {
+    return ["href", "host", "hostname"].includes(c.setters[i]?.[0]);
+  }
+  return hostOf(a.href) !== hostOf(b.href);
+}
+
+/** K4's result test (header): both parse, and node refused the first setter that differs. */
+function k4Results(c, port, node) {
+  if (port === null || node === null) {
+    return false;
+  }
+  if (!port.results || !node.results) {
+    return true;
+  }
+  const i = firstResultDiff(port, node);
+  return i >= 0 && ["pathname", "host", "hostname"].includes(c.setters[i]?.[0]) && node.results[i] === false;
 }
 
 /**
@@ -367,24 +439,38 @@ function k4Case(c) {
  * undefined when the run has no ada result for the case. `ucd` is the value of ucdFrom.
  */
 export function classify(c, port, node, ada, ucd) {
+  const portIsAda = ada !== undefined && sameResult(port, ada);
+  const unassigned = [port, node, ada]
+    .filter((r) => r !== undefined)
+    .map(hostText)
+    .some((h) => h !== null && codePoints(h).some((cp) => cp > 0x7f && !ucd.assigned(cp)));
+  // The waiver of the header for the difference of 2 sides.
+  const waived = (a, b) => unassigned && hostExplains(c, a, b);
   if (sameResult(port, node)) {
-    return { cls: "equal", reason: "" };
+    if (ada === undefined || portIsAda || waived(port, ada)) {
+      return { cls: "equal", reason: "" };
+    }
+    return { cls: "unexplained", reason: "port != ada" };
   }
-  const portHost = port === null ? null : hostOf(port.href);
-  const nodeHost = node === null ? null : hostOf(node.href);
-  const hosts = [portHost, nodeHost].filter((h) => h !== null).map(toUnicodeHost);
   let reason;
-  if (ada !== undefined && sameResult(port, ada)) {
+  if (portIsAda) {
     reason = "port = ada";
-  } else if (hosts.some((h) => codePoints(h).some((cp) => cp > 0x7f && !ucd.assigned(cp)))) {
+  } else if (waived(port, node) && (ada === undefined || waived(port, ada))) {
     reason = "unassigned in Unicode 17";
   } else {
     return { cls: "unexplained", reason: ada === undefined ? "no ada result" : "port != ada" };
   }
-  const nodeText = nodeHost === null ? null : toUnicodeHost(nodeHost);
+  const portHost = port === null ? null : hostOf(port.href);
+  const nodeHost = node === null ? null : hostOf(node.href);
+  const nodeText = hostText(node);
+  const hosts = [hostText(port), nodeText].filter((h) => h !== null);
+  // The host rows need the host to explain the first divergence of the port and node.
+  const hostRow = hostExplains(c, port, node);
   let cls = null;
-  if (k4Case(c)) {
+  if (k4Case(c) && k4Results(c, port, node)) {
     cls = "K4";
+  } else if (!hostRow) {
+    cls = null;
   } else if (port !== null && node === null && portHost !== null && portHost.length > K5_LIMIT) {
     cls = "K5";
   } else if (port === null && nodeText !== null && bidiDomainWithLtrLabel(nodeText, ucd)) {

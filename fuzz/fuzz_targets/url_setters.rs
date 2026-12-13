@@ -22,13 +22,17 @@
 //!            bit 7: each byte 0x01 of the value becomes 0x00 (so a value can hold a NUL)
 //!   the rest = the value
 //! each step:  a setter that gives false leaves the URL equal to its clone (rule P-2);
-//!             set_href gives can_parse_with(value) with the URL's limit; a clear method
-//!             clears its part (ada's checks after clear_port, clear_search, clear_hash)
+//!             set_href gives can_parse_with(value) with the URL's limit, and when it gives
+//!             true the URL equals parse_with(value) (ada :541); a clear method clears its part
+//!             (ada's checks after clear_port, clear_search, clear_hash); on a file URL, a host
+//!             setter that gives true leaves no host "localhost" (ada :865-869) and set_pathname
+//!             no first drive letter with "|" (ada :1704-1714)
 //! each URL:   the href is ASCII (I-1); validate() (I-2); the href fits the limit, and the URL
 //!             keeps the limit it started with; the getters rebuild the href; the href parses
 //!             again (the same limit) to the same URL (rule P-2; not the host type, and a file
-//!             URL with the host localhost parses to its href without it: see rules); to_string,
-//!             to_diagram, components and the has_* tests run
+//!             URL that the protocol setter made parses to its href with the host "localhost"
+//!             made empty and a first drive letter "C|" written "C:": see file_reparse_href);
+//!             to_string, to_diagram, components and the has_* tests run
 //! origin:     ASCII; "null", or an origin that parses to a URL with the same origin
 //! href_from_file: a result is ASCII, fits the limit and parses (the same limit) to itself
 //! crash = a panic or an abort anywhere, or a URL or a step that breaks a rule above
@@ -125,6 +129,11 @@ fn step(url: &mut Url, op: u8, value: &[u8], options: &Options) {
                 parsed == can_parse_with(value, None, options),
                 "set_href and can_parse differ"
             );
+            // ada :541: on success the URL is the parse of the value (the same limit).
+            assert!(
+                !parsed || parse_with(value, None, options).is_ok_and(|direct| *url == direct),
+                "set_href gave true and the URL is not the parse of the value"
+            );
             Some(parsed)
         }
         1 => Some(url.set_protocol(value)),
@@ -181,6 +190,22 @@ fn step(url: &mut Url, op: u8, value: &[u8], options: &Options) {
             "a setter gave false and changed the URL (P-2)"
         );
     }
+    if returned == Some(true) && url.protocol() == "file:" {
+        // The 2 forms that file_reparse_href lets a parse change come only from the protocol
+        // setter: the host setters make "localhost" empty (ada :865-869) and set_pathname
+        // writes a first drive letter with ":" (ada :1704-1714).
+        match op {
+            4 | 5 => assert!(
+                url.hostname() != "localhost",
+                "a host setter left the host localhost on a file URL"
+            ),
+            7 => assert!(
+                !bar_drive_letter(url.pathname()),
+                "set_pathname left a drive letter with | on a file URL"
+            ),
+            _ => {}
+        }
+    }
     rules(url, options);
 }
 
@@ -201,16 +226,12 @@ fn rules(url: &Url, options: &Options) {
     let Ok(again) = parse_with(href, None, options) else {
         panic!("the href does not parse again");
     };
-    if url.protocol() == "file:" && url.hostname() == "localhost" {
-        // A file URL with the host "localhost" comes only from the protocol setter, which
-        // keeps the host (the URL Standard's scheme state with a state override; ada
-        // parse_scheme_with_colon). A parse makes that host empty, so the href parses again
-        // to the href with no "localhost" (the triage of the module docs: the same result in
-        // ada keeps the port and weakens the check).
-        let rest = &href[b"file://localhost".len()..];
+    if let Some(expected) = file_reparse_href(url) {
+        // A file URL that the protocol setter made (the triage of the module docs: the same
+        // result in ada keeps the port and weakens the check for that class).
         assert!(
-            again.as_bytes() == [b"file://".as_slice(), rest].concat(),
-            "a file URL with the host localhost parses again to another href"
+            again.href() == expected,
+            "a file URL from the protocol setter parses again to another href"
         );
     } else {
         // The same URL: every part but the host type, which is not public. A domain or an
@@ -238,6 +259,50 @@ fn rules(url: &Url, options: &Options) {
     );
     let _ = (url.has_non_empty_username(), url.has_non_empty_password());
     let _ = (url.scheme_type(), url.port());
+}
+
+/// Whether the first segment of a pathname is a Windows drive letter with "|": a letter and
+/// "|", then the end or "/". A parse of a file URL writes it with ":" (ada
+/// url_aggregator.cpp:1704-1714, the path state of the URL Standard).
+fn bar_drive_letter(pathname: &str) -> bool {
+    matches!(pathname.as_bytes(), [b'/', letter, b'|', rest @ ..]
+        if letter.is_ascii_alphabetic() && matches!(rest.first(), None | Some(b'/')))
+}
+
+/// The href that a parse gives for a file URL with the host "localhost" or a first drive
+/// letter with "|", or None for any other URL. Only the protocol setter makes such a URL: it
+/// changes the scheme and keeps the host and the path (the scheme state with a state override
+/// of the URL Standard; ada parse_scheme_with_colon, url_aggregator.cpp:44-125), so
+/// `http://localhost/C|/a` becomes `file://localhost/C|/a`. A parse makes the host "localhost"
+/// empty and writes the drive letter with ":": `file:///C:/a`. A file URL has no credentials
+/// and no port, so its href is `file://`, the host, the pathname, then the query and the
+/// fragment.
+fn file_reparse_href(url: &Url) -> Option<String> {
+    let (localhost, path) = (url.hostname() == "localhost", url.pathname());
+    let drive = bar_drive_letter(path);
+    if url.protocol() != "file:" || !(localhost || drive) {
+        return None;
+    }
+    let rest = url
+        .href()
+        .strip_prefix("file://")
+        .and_then(|r| r.strip_prefix(url.host()))
+        .and_then(|r| r.strip_prefix(path))
+        .expect("a file href is file://, the host, the pathname, then the rest");
+    let mut out = String::from("file://");
+    if !localhost {
+        out.push_str(url.host());
+    }
+    if drive {
+        // ASCII: the href is ASCII (I-1, checked first).
+        out.push_str(&path[..2]);
+        out.push(':');
+        out.push_str(&path[3..]);
+    } else {
+        out.push_str(path);
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 /// The origin of the URL (module docs).

@@ -511,13 +511,17 @@ fn seeded_mutations() {
 ///            to 8 steps: an op of OPS (the op byte of url_setters) with a value, or a value
 ///            after the mutator
 ///  checks    those of url_setters: a setter that gives false leaves the URL equal to its
-///            clone (rule P-2); set_href equals can_parse_with (the URL's limit); a clear
-///            method clears its part; after each step the href is ASCII (I-1), validate()
-///            (I-2), the href fits the limit, the URL keeps its limit, the getters rebuild the
-///            href, and the href parses again (the same limit) to the same URL (rule P-2; not
-///            the host type, and a file URL with the host localhost parses again to its href
-///            without it: see `rules`); origin() is "null" or parses to the same origin; an
-///            href_from_file result is ASCII, fits the limit and parses to itself
+///            clone (rule P-2); set_href equals can_parse_with (the URL's limit), and when it
+///            gives true the URL equals parse_with of the value; a clear method clears its
+///            part; on a file URL a host setter that gives true leaves no host "localhost" and
+///            set_pathname no first drive letter with "|"; after each step the href is ASCII
+///            (I-1), validate() (I-2), the href fits the limit, the URL keeps its limit, the
+///            getters rebuild the href, and the href parses again (the same limit) to the same
+///            URL (rule P-2; not the host type, and a file URL that the protocol setter made
+///            parses again to its href with the host "localhost" made empty and a first drive
+///            letter "C|" written "C:": see `file_reparse_href`); origin() is "null" or parses
+///            to the same origin; an href_from_file result is ASCII, fits the limit and parses
+///            to itself
 ///  a failure one line: the seed, the chain, the step and the op, and the name of the check
 /// ```
 mod setter_chains {
@@ -588,14 +592,10 @@ mod setter_chains {
                 format!("{:?} does not parse again", url.href()),
             ));
         };
-        // A file URL with the host "localhost" comes only from the protocol setter, which keeps
-        // the host (the URL Standard's scheme state with a state override; ada
-        // parse_scheme_with_colon, url_aggregator.cpp:44-125). A parse makes that host empty,
-        // so the href parses again to the href with no "localhost" (R38 section 9.5, the triage
-        // of the 2 checks: the same result in ada keeps the port and weakens the check).
-        if url.protocol() == "file:" && url.hostname() == "localhost" {
-            let rest = href.get(b"file://localhost".len()..).unwrap_or_default();
-            if again.as_bytes() == [b"file://".as_slice(), rest].concat() {
+        // A file URL that the protocol setter made (R38 section 9.5, the triage of the 2 checks:
+        // the same result in ada keeps the port and weakens the check for that class).
+        if let Some(expected) = file_reparse_href(url) {
+            if again.href() == expected {
                 return Ok(());
             }
         } else {
@@ -617,6 +617,49 @@ mod setter_chains {
         ))
     }
 
+    /// Whether the first segment of a pathname is a Windows drive letter with "|": a letter and
+    /// "|", then the end or "/". A parse of a file URL writes it with ":" (ada
+    /// url_aggregator.cpp:1704-1714, the path state of the URL Standard).
+    fn bar_drive_letter(pathname: &str) -> bool {
+        matches!(pathname.as_bytes(), [b'/', letter, b'|', rest @ ..]
+            if letter.is_ascii_alphabetic() && matches!(rest.first(), None | Some(b'/')))
+    }
+
+    /// The href that a parse gives for a file URL with the host "localhost" or a first drive
+    /// letter with "|", or None for any other URL. Only the protocol setter makes such a URL:
+    /// it changes the scheme and keeps the host and the path (the scheme state with a state
+    /// override of the URL Standard; ada parse_scheme_with_colon, url_aggregator.cpp:44-125),
+    /// so `http://localhost/C|/a` becomes `file://localhost/C|/a`. A parse makes the host
+    /// "localhost" empty and writes the drive letter with ":": `file:///C:/a`. A file URL has
+    /// no credentials and no port, so its href is `file://`, the host, the pathname, then the
+    /// query and the fragment (None when it is not: the full check then reports the URL).
+    fn file_reparse_href(url: &Url) -> Option<String> {
+        let (localhost, path) = (url.hostname() == "localhost", url.pathname());
+        let drive = bar_drive_letter(path);
+        if url.protocol() != "file:" || !(localhost || drive) {
+            return None;
+        }
+        let rest = url
+            .href()
+            .strip_prefix("file://")?
+            .strip_prefix(url.host())?
+            .strip_prefix(path)?;
+        let mut out = String::from("file://");
+        if !localhost {
+            out.push_str(url.host());
+        }
+        match (drive, path.get(..2), path.get(3..)) {
+            (true, Some(head), Some(tail)) => {
+                out.push_str(head);
+                out.push(':');
+                out.push_str(tail);
+            }
+            _ => out.push_str(path),
+        }
+        out.push_str(rest);
+        Some(out)
+    }
+
     /// One step: the op `op` (OPS) with `value`, then its checks. `Ok(true)` when a setter gave
     /// false.
     fn step(url: &mut Url, op: usize, value: &[u8], options: &Options) -> Result<bool, Failure> {
@@ -628,6 +671,13 @@ mod setter_chains {
                     return Err(Failure::new(
                         "set_href equals can_parse",
                         format!("set_href gives {parsed}"),
+                    ));
+                }
+                // ada :541: on success the URL is the parse of the value (the same limit).
+                if parsed && !parse_with(value, None, options).is_ok_and(|direct| *url == direct) {
+                    return Err(Failure::new(
+                        "a set_href that gives true equals a parse of the value",
+                        format!("{:?} -> {:?}", before.href(), url.href()),
                     ));
                 }
                 Some(parsed)
@@ -682,6 +732,23 @@ mod setter_chains {
                 "a setter that gives false leaves the URL as it was (P-2)",
                 format!("{:?} -> {:?}", before.href(), url.href()),
             ));
+        }
+        // The 2 forms that file_reparse_href lets a parse change come only from the protocol
+        // setter: the host setters make "localhost" empty (ada :865-869) and set_pathname
+        // writes a first drive letter with ":" (ada :1704-1714).
+        if returned == Some(true) && url.protocol() == "file:" {
+            if matches!(op, 4 | 5) && url.hostname() == "localhost" {
+                return Err(Failure::new(
+                    "a host setter on a file URL leaves no host localhost",
+                    format!("{:?} -> {:?}", before.href(), url.href()),
+                ));
+            }
+            if op == 7 && bar_drive_letter(url.pathname()) {
+                return Err(Failure::new(
+                    "set_pathname on a file URL leaves no drive letter with |",
+                    format!("{:?} -> {:?}", before.href(), url.href()),
+                ));
+            }
         }
         rules(url, options)?;
         Ok(returned == Some(false))
@@ -748,6 +815,53 @@ mod setter_chains {
                     }
                 }
             }
+        }
+    }
+
+    /// The protocol setter into `file` keeps the host and the path, as ada does; the checks
+    /// take the 2 forms that a parse changes (`file_reparse_href`), and the host setters and
+    /// set_pathname then give the forms a parse gives. Each step of each chain passes every
+    /// check; the hrefs are pinned.
+    #[test]
+    fn protocol_change_to_file() {
+        /// The steps of a chain: (the op of OPS, the value).
+        type Steps = &'static [(usize, &'static str)];
+        let options = Options::default();
+        // (start, steps, the href after the last step)
+        let chains: [(&str, Steps, &str); 6] = [
+            ("http://x/C|/a", &[(1, "file")], "file://x/C|/a"),
+            ("ws://x/c|", &[(1, "file")], "file://x/c|"),
+            ("https://localhost/", &[(1, "file")], "file://localhost/"),
+            (
+                "http://localhost/C|/a?q#f",
+                &[(1, "file"), (8, "r")],
+                "file://localhost/C|/a?r#f",
+            ),
+            (
+                "http://x/C|/a",
+                &[(1, "file"), (5, "LOCALHOST"), (7, "/C|/b")],
+                "file:///C:/b",
+            ),
+            (
+                "http://localhost/C|/a",
+                &[(1, "file"), (4, "h"), (1, "http")],
+                "http://h/C|/a",
+            ),
+        ];
+        for (start, steps, end) in chains {
+            let mut url = parse(start.as_bytes(), None).unwrap();
+            for &(op, value) in steps {
+                match step(&mut url, op, value.as_bytes(), &options) {
+                    Ok(refused) => assert!(!refused, "{start}: {} {value} gave false", OPS[op]),
+                    Err(failure) => {
+                        panic!(
+                            "{start}: {} {value}: {}\n{}",
+                            OPS[op], failure.check, failure.detail
+                        )
+                    }
+                }
+            }
+            assert_eq!(url.href(), end, "{start}");
         }
     }
 

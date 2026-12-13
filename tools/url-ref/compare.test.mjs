@@ -2,8 +2,9 @@
 // The K classifier (compare.mjs) on small cases: the line forms, the host and Punycode helpers, the
 // 2 Unicode tests on a few lines in the form of the Unicode 17.0.0 files (written here, not the
 // files), rule 1 (a K feature counts only when the port equals ada, or a host holds an unassigned
-// code point), each K row of a level 1 case, the summary, and the command line (exit 0, 1, 2; no
-// case bytes without --show). Not a CI step (R38 section 9.4 keeps tools/url-ref out of CI).
+// code point and explains the first divergence), the port against ada when node agrees, each K
+// row of a level 1 case, the summary, and the command line (exit 0, 1, 2; no case bytes without
+// --show). Not a CI step (R38 section 9.4 keeps tools/url-ref out of CI).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -155,6 +156,86 @@ test("equal, and rule 1: a K feature counts only when the port equals ada", () =
   assert.deepEqual(classify(c("http://a/"), ok("http://a/"), ok("http://a/x"), ok("http://a/y"), UCD), { cls: "unexplained", reason: "port != ada" });
 });
 
+test("port = node is no reason to skip ada: the fields both give are compared", () => {
+  const port = ok("https://a/p", { numbers: [6, 8, 8, 9, 4294967295, 9, 4294967295, 4294967295, 2] });
+  const node = ok("https://a/p");
+  // ada fails: a port bug that node does not show.
+  assert.deepEqual(classify(c("https://a/p"), port, node, null, UCD), { cls: "unexplained", reason: "port != ada" });
+  // node gives no numbers; ada's differ from the port's.
+  const adaOther = ok("https://a/p", { numbers: [6, 8, 8, 9, 4294967295, 10, 4294967295, 4294967295, 2] });
+  assert.deepEqual(classify(c("https://a/p"), port, node, adaOther, UCD), { cls: "unexplained", reason: "port != ada" });
+  // Setter results that node does not give.
+  const p = ok("https://a/", { results: [true] });
+  assert.deepEqual(classify(c("https://a/", null, [["port", "1"]]), p, ok("https://a/"), ok("https://a/", { results: [false] }), UCD), {
+    cls: "unexplained",
+    reason: "port != ada",
+  });
+  assert.equal(classify(c("https://a/p"), port, node, ok("https://a/p"), UCD).cls, "equal");
+  // The waiver: an unassigned code point in the host, and ada fails (the parse), or ada's host
+  // holds it (any side's host shows the input's host).
+  assert.equal(classify(c("x"), ok("https://xn--wl7a/"), ok("https://xn--wl7a/"), null, UCD).cls, "equal");
+  assert.equal(classify(c("x"), ok("https://a/"), ok("https://a/"), ok("https://xn--wl7a/"), UCD).cls, "equal");
+});
+
+test("the waiver: the host must explain the first divergence, and only a special host is decoded", () => {
+  // An opaque host is ASCII: xn--zva is not U+0378 there. A pathname bug of the port stays
+  // unexplained.
+  assert.equal(toUnicodeHost("xn--zva"), "\u0378");
+  const chain = [["pathname", "/b"]];
+  const ada = ok("foo://xn--zva/b", { results: [true] });
+  assert.deepEqual(classify(c("foo://xn--zva/a", null, chain), ok("foo://xn--zva/a", { results: [true] }), ada, ada, UCD), {
+    cls: "unexplained",
+    reason: "port != ada",
+  });
+  // Opaque hosts that differ (the host explains the divergence): still not decoded, no waiver.
+  assert.deepEqual(classify(c("x"), ok("foo://xn--zva/"), ok("foo://a/"), ok("foo://a/"), UCD), { cls: "unexplained", reason: "port != ada" });
+  // A special host with an unassigned code point, the same on all sides: the first divergence is
+  // the path, so the host does not explain it.
+  const adaS = ok("https://xn--wl7a/b", { results: [true] });
+  assert.deepEqual(classify(c("x", null, chain), ok("https://xn--wl7a/a", { results: [true] }), adaS, adaS, UCD), {
+    cls: "unexplained",
+    reason: "port != ada",
+  });
+  assert.deepEqual(classify(c("x"), ok("https://xn--wl7a/a"), ok("https://xn--wl7a/b"), ok("https://xn--wl7a/b"), UCD), {
+    cls: "unexplained",
+    reason: "port != ada",
+  });
+  // The first setter that differs sets the host: the waiver holds.
+  const hostChain = [["host", "h"], ["pathname", "/b"]];
+  const nodeH = ok("https://xn--wl7a/b", { results: [true, true] });
+  assert.deepEqual(classify(c("https://a/", null, hostChain), ok("https://a/b", { results: [false, true] }), nodeH, nodeH, UCD), {
+    cls: "K6",
+    reason: "unassigned in Unicode 17",
+  });
+  // The host explains port != node, but not port != ada (equal results and hosts): no waiver.
+  assert.deepEqual(classify(c("https://a/", null, hostChain), ok("https://a/b", { results: [false, true] }), nodeH, ok("https://a/c", { results: [false, true] }), UCD), {
+    cls: "unexplained",
+    reason: "port != ada",
+  });
+  // A pathname setter differs first: no waiver.
+  assert.deepEqual(
+    classify(c("https://a/", null, [["pathname", "/b"], ["host", "h"]]), ok("https://a/", { results: [false, true] }), ok("https://xn--wl7a/b", { results: [true, true] }), nodeH, UCD),
+    { cls: "unexplained", reason: "port != ada" },
+  );
+});
+
+test("the host rows: the host must explain the first divergence of the port and node", () => {
+  // port = ada; the hosts are equal and non-ASCII, the paths differ: no K row (not K6).
+  const port = ok("https://xn--zca/a");
+  assert.deepEqual(classify(c("x"), port, ok("https://xn--zca/b"), port, UCD), { cls: "unexplained", reason: "no K row" });
+  // Opaque hosts that differ: ASCII as they stand, so no K6.
+  const opaque = ok("foo://xn--zca/");
+  assert.deepEqual(classify(c("x"), opaque, ok("foo://xn--9ca/"), opaque, UCD), { cls: "unexplained", reason: "no K row" });
+  // The same hosts in a special URL: K6.
+  assert.equal(classify(c("x"), ok("https://xn--zca/"), ok("https://xn--9ca/"), ok("https://xn--zca/"), UCD).cls, "K6");
+  // K2 needs it too: a joiner in both hosts, and a pathname setter differs first.
+  const p = ok("https://xn--ab-j1t/a", { results: [true] });
+  assert.deepEqual(classify(c("x", null, [["pathname", "/a"]]), p, ok("https://xn--ab-j1t/", { results: [false] }), p, UCD), {
+    cls: "unexplained",
+    reason: "no K row",
+  });
+});
+
 test("rule 1, its second branch: a host with a code point that Unicode 17 does not assign", () => {
   // U+A000 (xn--wl7a) is not in the fixture's UnicodeData lines: "unassigned" here. The port
   // differs from ada, and the branch makes the case a K row (a non-ASCII host: K6).
@@ -201,14 +282,27 @@ test("K3: both parse, and node's host is not NFC", () => {
 test("K4: a drive letter against a file: base, then a setter", () => {
   const port = ok("file:///C:/y");
   const node = ok("file:///C:/x");
-  for (const input of ["C:/x", "c|", " \tC|\\x", "file:C:/x", "FILE:c:"]) {
+  for (const input of ["C|/x", "c|", " \tC|\\x", "file:C:/x", "FILE:c:", "file:c|"]) {
     assert.equal(classify(c(input, "file:///a/b", [["pathname", "y"]]), port, node, port, UCD).cls, "K4", input);
   }
+  // A letter and ":" with no "file:" is a scheme: "C:/x" is the URL "c:/x", not K4.
+  for (const input of ["C:/x", "c:", " C:\\x"]) {
+    assert.equal(classify(c(input, "file:///a/b", [["pathname", "y"]]), port, node, port, UCD).cls, "unexplained", input);
+  }
   // No setter, no file: base, or no drive letter: not K4 (ASCII hosts: no K row).
-  assert.equal(classify(c("C:/x", "file:///a/b"), port, node, port, UCD).cls, "unexplained");
-  assert.equal(classify(c("C:/x", "http://a/", [["pathname", "y"]]), port, node, port, UCD).cls, "unexplained");
-  assert.equal(classify(c("C:x/y", "file:///a/b", [["pathname", "y"]]), port, node, port, UCD).cls, "unexplained");
+  assert.equal(classify(c("C|/x", "file:///a/b"), port, node, port, UCD).cls, "unexplained");
+  assert.equal(classify(c("C|/x", "http://a/", [["pathname", "y"]]), port, node, port, UCD).cls, "unexplained");
+  assert.equal(classify(c("C|x/y", "file:///a/b", [["pathname", "y"]]), port, node, port, UCD).cls, "unexplained");
   assert.equal(classify(c("CD:/x", "file:///a/b", [["pathname", "y"]]), port, node, port, UCD).cls, "unexplained");
+  // The results: a side that fails, or a first difference that node did not refuse, is not K4.
+  const k4 = (setters, p, n) => classify(c("C|/x", "file:///a/b", setters), p, n, p, UCD).cls;
+  assert.equal(k4([["pathname", "y"]], null, node), "unexplained");
+  assert.equal(k4([["pathname", "y"]], ok("file:///C:/y", { results: [true] }), ok("file:///C:/x", { results: [false] })), "K4");
+  assert.equal(k4([["hostname", "h"]], ok("file://h/C:/x", { results: [true] }), ok("file:///C:/x", { results: [false] })), "K4");
+  assert.equal(k4([["search", "q"], ["pathname", "y"]], ok("file:///C:/y?q", { results: [null, true] }), ok("file:///C:/x", { results: [null, false] })), "K4");
+  assert.equal(k4([["port", "1"]], ok("file:///C:/x", { results: [true] }), ok("file:///C:/y", { results: [false] })), "unexplained");
+  assert.equal(k4([["pathname", "y"]], ok("file:///C:/x", { results: [false] }), ok("file:///C:/y", { results: [true] })), "unexplained");
+  assert.equal(k4([["pathname", "y"]], ok("file:///C:/y", { results: [true] }), ok("file:///C:/x", { results: [true] })), "unexplained");
 });
 
 test("K5: the port parses an ASCII host longer than 16,384 bytes, node fails", () => {
@@ -233,7 +327,7 @@ test("the summary: counts, reasons, no case bytes without show", () => {
     cases: '"https://a/secret-path"\n"https://1.\\u0627/"\n{"input":"https://b/other-secret"}\n',
     port: 'https://a/secret-path 6 8 8 9 4294967295 9 4294967295 4294967295 2\nfail\n{"href":"https://b/other-secret"}\n',
     node: '{"href":"https://a/secret-path"}\n{"href":"https://1.xn--mgb/"}\n{"href":"https://b/x"}',
-    ada: 'fail\nfail\n{"href":"https://b/y"}',
+    ada: '{"href":"https://a/secret-path"}\nfail\n{"href":"https://b/y"}',
   };
   const { lines, unexplained } = compare(files, UCD);
   assert.equal(unexplained, 1);
