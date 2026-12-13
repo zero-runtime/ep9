@@ -1,19 +1,23 @@
 // Ported for ep9 from ada-url tests/basic_tests.cpp at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
 // ada-url is MIT OR Apache-2.0; ep9 takes the MIT side: the text is in THIRD-PARTY-LICENSE (entry "ada-url (MIT)").
 
-//! The tests of ada's `tests/basic_tests.cpp` that need no IDNA, on the public API: the parser,
-//! `can_parse` and the getters (R38 phase U1c), and the setters, `set_href` and `origin` (ada
+//! The tests of ada's `tests/basic_tests.cpp` on the public API: the parser, `can_parse` and the
+//! getters (R38 phase U1c), the IDNA tests (U2), and the setters, `set_href` and `origin` (ada
 //! `get_origin`; phase U3). Each test keeps its ada name; ada's `TYPED_TEST` runs `ada::url` and
 //! `ada::url_aggregator`, and the port has the second only (R38 D-2).
 //!
 //! ```text
 //!  ported here, whole                         left for a later phase (the part)
-//!  parse + getters + can_parse (U1c)          U2   IDNA: host_nfc_reorders_precomposed_starter,
-//!  setters + set_href + origin (U3)                nodejs_51593, idna_bidi_*
-//!                                             U5a  try_parse_simple_absolute_ada_url
-//!  host_type, get_href_size: unit tests       out  ada::url only (ada_url_get_href_assembly,
-//!  in src/parser.rs and src/setters.rs             the ada::url halves), URLPattern (U6),
-//!  (crate-private)                                 the unicode and checkers unit tests (U1a)
+//!  U1c  parse + getters + can_parse           U5a  try_parse_simple_absolute_ada_url
+//!  U2   the IDNA tests: host_nfc_reorders_    out  ada::url only (ada_url_get_href_assembly,
+//!       precomposed_starter, nodejs_51593,         the ada::url halves), URLPattern (U6),
+//!       idna_mixed_label_xn_prefix_                the unicode and checkers unit tests (U1a)
+//!       regression (an ada::url test; here
+//!       on the one URL type), idna_bidi_*
+//!  U3   setters + set_href + origin
+//!  host_type, get_href_size: unit tests
+//!  in src/parser.rs and src/setters.rs
+//!  (crate-private)
 //! ```
 //!
 //! Hosts: where ada's test URL has a username or a password, its host is ada's when that is
@@ -192,6 +196,19 @@ fn file_shorten_path_normalized_drive_letter_only() {
 }
 
 #[test]
+fn host_nfc_reorders_precomposed_starter() {
+    // A precomposed starter followed by a combining mark of lower combining class is not in
+    // NFC: normalization decomposes the starter and reorders the marks. %C3%A1%CC%A3 is U+00E1
+    // (a + acute, class 230) then U+0323 (dot below, class 220); NFC is U+1EA1 (a + dot below)
+    // with the acute floating -> xn--lsa752l.
+    assert_eq!(ok("http://%C3%A1%CC%A3/").hostname(), "xn--lsa752l");
+    assert_eq!(
+        ok("https://%C5%9A%CC%A7.example/").hostname(),
+        "xn--nga05f.example"
+    );
+}
+
+#[test]
 fn nodejs1() {
     let base = ok("http://other.com/");
     assert!(with_base("http://GOOgoo.com", &base).is_ok());
@@ -346,8 +363,7 @@ fn can_parse_consistency_clean_http_frontend() {
 #[test]
 fn can_parse_consistency_extra_slashes() {
     // Regression: extra slashes after "://" are consumed by SPECIAL_AUTHORITY_IGNORE_SLASHES in
-    // the full parser. The second input has a host that is not ASCII: until U2 (IDNA) both
-    // calls refuse it, so only the agreement is checked, as in ada.
+    // the full parser. The second input has a host that is not ASCII (the IDNA step).
     for input in [
         "ws://////////00s:",
         "ws:///\u{320c}\u{3208}",
@@ -485,6 +501,14 @@ fn node_issue_48254() {
 #[test]
 fn nodejs_51514() {
     assert!(try_parse("http://1.1.1.256").is_err());
+}
+
+#[test]
+fn nodejs_51593() {
+    assert_eq!(
+        ok("http://\u{200b}123.123.123.123").href(),
+        "http://123.123.123.123/"
+    );
 }
 
 #[test]
@@ -648,6 +672,23 @@ fn empty_query_base_consistency() {
 }
 
 #[test]
+fn idna_mixed_label_xn_prefix_regression() {
+    // ada runs this on ada::url only (TEST, not TYPED_TEST); here on the one URL type. A mixed
+    // label whose ASCII part spells "xn--" must not be refused by the Punycode decode, and the
+    // href parses again to itself. (ada's comment names the label "xn--xn---ue6f785fgsonh6a";
+    // U+33FF and U+33FD map first, so the host is "xn--gal30xn---p55s". ep9 checks that href
+    // too: ada C++ v4.1.1 gives the same in run (b) of tools/url-ref.)
+    let r = ok("http://\u{33ff}\u{33fd}xn--./");
+    let href = r.href();
+    assert_eq!(href, "http://xn--gal30xn---p55s./");
+    assert_eq!(
+        ok(href).href(),
+        href,
+        "href must be idempotent after re-parse"
+    );
+}
+
+#[test]
 fn simple_absolute_fast_path() {
     // The parse parts (ada's url / url_aggregator comparison loop is out).
     let url = ok("https://www.google.com/imghp?hl=en&tab=wi");
@@ -746,6 +787,20 @@ fn simple_absolute_fast_path() {
     let url = ok("ftp://ftp.example.com/file");
     assert_eq!(url.protocol(), "ftp:");
     assert_eq!(url.href(), "ftp://ftp.example.com/file");
+}
+
+#[test]
+fn idna_bidi_domain_rejects_ascii_labels_that_break_rfc5893() {
+    // https://github.com/ada-url/ada/issues/1277
+    // RFC 5893 applies to every label in a Bidi domain, including ASCII ones.
+    for s in [&b"http://1.\xd8\xa7/"[..], b"http://\xd8\xa7.1a/"] {
+        assert!(try_parse(s).is_err(), "{}", s.escape_ascii());
+    }
+    // An LTR label that satisfies rules 1, 5 and 6 is still allowed.
+    assert_eq!(
+        ok(b"http://example.\xd8\xa7/").hostname(),
+        "example.xn--mgb"
+    );
 }
 
 #[test]

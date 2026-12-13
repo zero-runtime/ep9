@@ -1,25 +1,25 @@
 // Ported for ep9 from ada-url tests/max_input_length.cpp at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
 // ada-url is MIT OR Apache-2.0; ep9 takes the MIT side: the text is in THIRD-PARTY-LICENSE (entry "ada-url (MIT)").
 
-//! The tests of ada's `tests/max_input_length.cpp` (rule P-3): parse and `can_parse` (R38 phase
-//! U1c), the setters and `href_from_file` (phase U3). ada sets one process-wide limit
+//! The tests of ada's `tests/max_input_length.cpp` (rule P-3): parse and `can_parse` (R38 phases
+//! U1c and U2), the setters and `href_from_file` (phase U3). ada sets one process-wide limit
 //! (`set_max_input_length(1024)` in `SetUp`); here each parse takes [`Options`] with that
 //! limit, and a URL keeps the limit it was parsed with, which its setters read. Where ada
 //! changes the global limit after the parse (to 59 or 25), the URL here is parsed with that
 //! limit (its href fits it).
 //!
 //! ```text
-//!  ported here                                left for a later phase
-//!  get_set_round_trip (as Options)            U2   can_parse_matches_parse_for_idna_expansion
-//!  parse_rejects_overlength                        (the host must go through IDNA to grow)
-//!  parse_accepts_under_limit                  out  url_search_params (3)
+//!  ported here                                left out
+//!  get_set_round_trip (as Options)            url_search_params (3, R38 D-2)
+//!  parse_rejects_overlength
+//!  parse_accepts_under_limit
 //!  parse_normalized_exceeds_limit
 //!  parse_normalized_just_under_limit
 //!  parse_query_normalized_exceeds_limit
 //!  parse_fragment_normalized_exceeds_limit
+//!  can_parse_matches_parse_for_idna_expansion (U2: the host goes through IDNA to grow)
 //!  parse_with_base_normalized_exceeds_limit
-//!  the 16 setter tests (U3; set_hostname_idna_expansion_respects_limit passes through the
-//!    IDNA step of U2, which refuses the host until then)
+//!  the 16 setter tests (U3)
 //!  href_from_file (3, as href_from_file_with)
 //! ```
 
@@ -104,6 +104,23 @@ fn parse_fragment_normalized_exceeds_limit() {
     assert!(input.len() <= SMALL_LIMIT as usize);
     assert!(parse_with(input.as_bytes(), None, &SMALL).is_err());
     assert!(!can_parse_with(input.as_bytes(), None, &SMALL));
+}
+
+#[test]
+fn can_parse_matches_parse_for_idna_expansion() {
+    // IDNA expands a host by more than the 3x that percent-encoding gives: U+337F is 3 UTF-8
+    // bytes and becomes the 17-byte "xn--6oqv20b1zgzxr", so a dotted host keeps 4.5x once the
+    // label separator is amortized. 60 labels: input = 5 + 60*3 + 59 + 1 = 245 bytes, well under
+    // the limit. Normalized = 5 + 60*17 + 59 + 1 = 1085 bytes > 1024.
+    let host = vec!["\u{337f}"; 60].join(".");
+    let input = format!("ws://{host}/");
+    assert!(input.len() <= SMALL_LIMIT as usize);
+    assert!(parse_with(input.as_bytes(), None, &SMALL).is_err());
+    assert!(!can_parse_with(input.as_bytes(), None, &SMALL));
+    // Not in ada: with no limit the host is the 60 labels (the growth is the IDNA step's).
+    let url = ep9_url::parse(input.as_bytes(), None).unwrap();
+    assert_eq!(url.hostname(), vec!["xn--6oqv20b1zgzxr"; 60].join("."));
+    assert_eq!(url.href().len(), 1085);
 }
 
 #[test]

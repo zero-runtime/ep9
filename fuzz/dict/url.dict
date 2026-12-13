@@ -1,7 +1,8 @@
-# libFuzzer dictionary for the URL targets of ep9_url (url_parse, url_transcode, url_setters; R38
-# section 9.5). Own entries, written from the code point sets and the parser states of the URL
-# Standard (https://url.spec.whatwg.org/) and from the input form of url_setters; ada-url's
-# fuzz/url.dict is not copied. run.sh gives this file to every url_* target.
+# libFuzzer dictionary for the URL targets of ep9_url (url_parse, url_transcode, url_idna,
+# url_setters; R38 section 9.5). Own entries, written from the code point sets and the parser
+# states of the URL Standard (https://url.spec.whatwg.org/), the rule classes of UTS 46 and RFC
+# 5892/5893 (the IDNA section) and the input form of url_setters; ada-url's fuzz/url.dict is not
+# copied. run.sh gives this file to every url_* target.
 
 # ---- Schemes: the 6 special schemes, then others ----
 "http:"
@@ -136,6 +137,25 @@
 "\xff"
 "\x80"
 "\xed\xa0\x80"
+
+# ---- IDNA (url_idna): the 2 joiners, a virama, Bidi classes R, AL, AN, EN, combining marks,
+# a deviation character, a Unicode 18 code point (not assigned in the Unicode 17 tables),
+# Punycode labels ----
+"\xe2\x80\x8c"
+"\xe2\x80\x8d"
+"\xe0\xb7\x8a"
+"\xd7\x90"
+"\xd8\xa7"
+"\xd9\xa1"
+"\xdb\xb1"
+"\xcc\x81"
+"\xcc\xb8"
+"\xc3\x9f"
+"\xf0\xbe\xa2\xac"
+"xn--zca"
+"xn--a"
+"xn--9ca"
+"-."
 
 # ---- UTF-16 units (url_transcode reads the input as UTF-16 LE too) ----
 "\x00\xd8"

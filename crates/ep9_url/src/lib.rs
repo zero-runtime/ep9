@@ -46,15 +46,17 @@
 //!                    strip of include/ada/helpers.h, src/helpers.cpp
 //!  setters           src/url_aggregator.cpp (the 10 setters,              U3
 //!                    set_host_or_hostname, get_origin)
-//!  host              src/url_aggregator.cpp (parse_host, parse_ipv4,      U1b (the IDNA step
-//!                    parse_ipv6, parse_opaque_host); to_ascii of          of a non-ASCII host:
-//!                    include/ada/unicode.h, src/unicode.cpp; its ASCII    U2)
-//!                    branch of src/ada_idna.cpp
+//!  host              src/url_aggregator.cpp (parse_host, parse_ipv4,      U1b; U2 (the call of
+//!                    parse_ipv6, parse_opaque_host); to_ascii of          the IDNA step for a
+//!                    include/ada/unicode.h, src/unicode.cpp (the IDNA     non-ASCII host)
+//!                    step itself: idna)
 //!  parser            include/ada/parser.h, src/parser.cpp:1840-2897       U1c (the fast entries
 //!                    (parse_url_impl, both store_values forms)            of :1-1839: U5a)
 //!  (this file)       include/ada/implementation.h, src/implementation.cpp U1c, U3 (the can_parse
 //!                    (parse, can_parse; the limit as Options;             fast fronts: U5a)
 //!                    href_from_file: U3)
+//!  idna              src/ada_idna.cpp, include/ada/ada_idna.h; tables     U2
+//!                    generated from Unicode 17.0.0 in ada's layout
 //! ```
 //!
 //! The parser (U1c) and the setters (U3) are the callers of the crate items from the public
@@ -98,6 +100,7 @@ mod components;
 mod error;
 mod helpers;
 mod host;
+pub mod idna;
 mod ip;
 mod parser;
 #[cfg_attr(

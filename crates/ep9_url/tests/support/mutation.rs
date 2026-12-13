@@ -40,7 +40,6 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Once;
 
 use super::{URLTESTDATA_FILES, urltestdata_cases, wpt_dir};
-use crate::host::idna_step;
 use crate::{Options, Url, can_parse_with, parse, parse_with};
 
 /// The number of inputs (R38 section 9.5: 200,000).
@@ -451,7 +450,7 @@ fn seeded_mutations() {
 
     let show = std::env::var("EP9_URL_SHOW_CASES").is_ok_and(|v| v == "1");
     let mut rng = Rng(SEED);
-    let (mut parsed, mut limited, mut idna) = (0usize, 0usize, 0usize);
+    let (mut parsed, mut limited) = (0usize, 0usize);
     let mut failures = Vec::new();
     for i in 0..INPUTS {
         let input = mutate(&mut rng, &corpus);
@@ -464,7 +463,6 @@ fn seeded_mutations() {
         } else {
             Options::default()
         };
-        idna_step::take();
         match run_checks(!show, || check(&input, base, &options)) {
             Ok(true) => parsed += 1,
             Ok(false) => {}
@@ -475,16 +473,13 @@ fn seeded_mutations() {
                 show.then_some((input.as_slice(), base)),
             )),
         }
-        if idna_step::take() > 0 {
-            idna += 1;
-        }
         if failures.len() >= 20 {
             break;
         }
     }
     println!(
         "seeded_mutations: {INPUTS} inputs from {} corpus texts and {} bases: {parsed} parse, \
-         {limited} with a limit, {idna} reach the IDNA step (U2), {} fail",
+         {limited} with a limit, {} fail",
         corpus.len(),
         bases.len(),
         failures.len()
