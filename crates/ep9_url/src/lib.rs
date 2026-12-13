@@ -36,12 +36,16 @@
 //!  ip                include/ada/url_ip-inl.h                             U1a (no AVX-512 body)
 //!  serializers       include/ada/serializers.h, src/serializers.cpp       U1a
 //!  transcode         not in ada: Latin-1 and UTF-16 to UTF-8 (the VM string boundary)   U1a
+//!  state             include/ada/state.h; get_state of src/helpers.cpp    U1b
+//!  url               include/ada/url_base.h, -inl.h, url_aggregator.h,    U1b (host: host.rs,
+//!                    -inl.h, src/url_aggregator.cpp; the opaque-path      U1b; setters: U3)
+//!                    strip of include/ada/helpers.h, src/helpers.cpp
 //! ```
 //!
-//! Until the callers land (the URL type and the host parser in U1b, the parser in U1c), the
-//! leaf items have no user outside their unit tests, so each leaf module carries an `expect`
-//! of `dead_code` outside `cfg(test)`. The expectation fails the build when a module has no
-//! unused item left, so it is removed as the callers arrive.
+//! Until the callers land (the host parser in U1b, the parser in U1c, the setters in U3),
+//! the crate items have no user outside their unit tests, so each module with such items
+//! carries an `expect` of `dead_code` outside `cfg(test)`. The expectation fails the build
+//! when a module has no unused item left, so it is removed as the callers arrive.
 //!
 //! The rules of every module (R38 sections 4.3, 4.4):
 //!
@@ -81,10 +85,6 @@ mod character_sets;
     )
 )]
 mod checkers;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "U1a: the caller (Url::validate) lands in U1b")
-)]
 mod components;
 mod error;
 #[cfg_attr(
@@ -119,6 +119,11 @@ mod scheme;
     )
 )]
 mod serializers;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "U1b: the caller (the parser) lands in U1c")
+)]
+mod state;
 pub mod transcode;
 #[cfg_attr(
     not(test),
@@ -128,10 +133,19 @@ pub mod transcode;
     )
 )]
 mod unicode;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "U1b: the callers of the buffer edits land in U1b (host), U1c (parser) and U3 (setters)"
+    )
+)]
+mod url;
 
 pub use components::{OMITTED, UrlComponents};
 pub use error::ParseError;
 pub use scheme::SchemeType;
+pub use url::Url;
 
 /// The byte tables of the crate (R38 section 4.4). The crate denies `clippy::indexing_slicing`;
 /// `at` is the one helper that indexes (a `u8` index into a 256-entry table cannot fail), and
