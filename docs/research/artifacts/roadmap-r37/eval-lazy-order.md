@@ -41,6 +41,6 @@ The eval and `Function()` path of L1 lazy compile goes ON by default, by its own
 
 ## 3. The cost of a lazy-path failure (D)
 
-- An M3 exit item that fails on the lazy path fails the read at M3H. The next read needs a new head and all inputs again (R37 section 4).
+- An M3 exit item that fails on the lazy path fails the read at M3H (form (a) only). The next read needs a new head and all inputs again (R37 section 4).
 - All inputs again cost 2,000 counted fuzz CPU-h (M: `docs/plan/09-milestones.md:122`). At 31.6 CPU-h per wall hour (D: 521.17 CPU-h in 59,400 s, M: DL 7000) that is about 63 h of ep9-x64 alone (D).
 - So the default keeps the eval-lazy merge out of M3H. It lands at the first slot after the M3 exit read row: aim 01-08 (G), 1 slot (3 days) after the first design (01-05). On a slip with a new read head the orchestrator picks by a row: into that head by (a), or after the read row by (b). On a slip with no new head the lever waits with the read row.

@@ -70,16 +70,16 @@ Batch slots are Tue + Fri (M: DL 7029). One read holds the line for about 5 h (D
 | Slot | Read 1 | Read 2 (only if READY) | T1 (lane L3) | Not allowed |
 |---|---|---|---|---|
 | 12-15 Tue | the H0 batch (T1-PERF, PR 3, PR 4a, `ep9c` PR #73, MOD-P1, the CDP fix PR #74): GR-10 | - | PR 3, PR 4a, T1-PERF | - |
-| 12-18 Fri | the H0 batch of the lanes | - | S4b if READY; the CALL car base is cut after the read | - |
-| 12-22 Tue | DEPS-BUMP-4 (oxc first) | 1st the T1 CALL car; 2nd lever batch 1 (its own amend row) | the CALL car verdict merge | after this slot: no class E or class C merge into the M3 exit head |
+| 12-18 Fri | the H0 batch of the lanes; the SHIM-TOSTRING fix (M3 item 6) rides it if it is H0 (R-C 0, no engine effect) and needs no H05 row | the SHIM-TOSTRING fix if it is class E and needs no H05 row (its own read) | S4b if READY; the CALL car base is cut after the read | - |
+| 12-22 Tue | DEPS-BUMP-4 (oxc first) | 1st the SHIM-TOSTRING fix if it missed 12-18 or needs an H05 row (a miss of 12-22 moves the M3H tag); 2nd the T1 CALL car (else it takes the T1 slot of 01-05); 3rd lever batch 1 (its own amend row) | the CALL car verdict merge | after this slot: no class E or class C merge into the M3 exit head |
 | 12-25 Fri | the H0 batch | - | H0 parts only | class E, class C |
 | 12-29 Tue | none: merges of docs and tools only, no path of the freshness lists (M: `tools/xtask/src/m3_exit.rs:130-146`); then the tag of the M3 exit head | - | - | every merge under `crates` |
 | 01-01 Fri | none (ep9-x64 runs the fuzz) | - | - | every on-list merge |
-| 01-05 Tue | DEPS-BUMP-5 | UNICODE18-MOVE (an H26 rewrite, the test262 bump) if READY; if it misses, the first free read | - | class E ON, T1 ON (FWD-MERGE: before the M3 exit read row) |
-| 01-08 Fri | eval lazy (class E, alone; after the M3 exit read row) | the T1 slot: the CALL car if it missed 12-22, or S6 parts | yes | - |
+| 01-05 Tue | DEPS-BUMP-5 | the T1 slot: the CALL car if it missed 12-22, or S6 parts (class C; the producer stays OFF) | yes | before the M3 exit read row: class E ON, T1 ON (FWD-MERGE); the test262 bump (R37 section 4: a head cut after it needs a new item 2 form row) |
+| 01-08 Fri | eval lazy (class E, alone; after the M3 exit read row) | UNICODE18-MOVE (an H26 rewrite, the test262 bump) if READY, after the M3 exit read row; if it misses, the next free read after the read row, and the RX switch waits for it | - | - |
 | 01-12 Tue | the RX switch (class E, alone) | lever batch 2 | - | - |
 | 01-15 Fri | E8 | the T1 slot | yes | - |
 
-- Read demand from 12-15 to 01-15 is 13 reads in 10 slots (D, from the table). Without the map, T1 had no named slot after 12-15.
+- Read demand from 12-15 to 01-15 is 13 reads in 10 slots (D, from the table). The SHIM-TOSTRING fix adds 0 reads in the 12-18 H0 batch or in read 2 of 12-22 (the CALL car then takes the T1 slot of 01-05), and 1 in read 2 of 12-18 (D). Without the map, T1 had no named slot after 12-15.
 - **M5a (G).** Lane L3 keeps its tokens and seats. It loses the 12-25, 12-29 and 01-01 slots for class C merges. The M5a aim moves from FP's "6-10 weeks" from 12-05 (01-16 .. 02-13, D) by about 1 week, to 01-23 .. 02-20 (G).
 - Every date in this file is an aim (G). A missed aim moves no gate.
