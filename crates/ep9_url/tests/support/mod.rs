@@ -7,9 +7,11 @@
 //! ```text
 //!  json.rs           the JSON reader: strings as UTF-16 units (a lone surrogate survives)
 //!  wpt_url_tests.rs  urltestdata.json, urltestdata-javascript-only.json and ada's 2 extra
-//!                    files: href and the 9 getters, or the failure; an expected success that
-//!                    the IDNA step blocks is skipped (U2), with pinned counts.
-//!                    verifydnslength_tests.json: has_valid_domain
+//!                    files: href, the 9 getters and the origin, or the failure; an expected
+//!                    success that the IDNA step blocks is skipped (U2), with pinned counts.
+//!                    setters_tests.json and ada's extra file (U3): each setter, then every
+//!                    expected getter; the same skip rule. verifydnslength_tests.json:
+//!                    has_valid_domain
 //!  mutation.rs       200,000 inputs mutated from the WPT inputs with a fixed seed
 //! ```
 //!
@@ -17,8 +19,8 @@
 //! tests (`#[cfg(test)]` and `#[path]`), not as an integration test: the skip rule of the
 //! urltestdata run reads a test-only count in `src/host.rs` (`idna_step`, the IDNA boundary of
 //! phase U2), which an integration test cannot see. The tests call only the public API
-//! (`parse`, `parse_with`, `can_parse`, `can_parse_with`, the getters, `validate`) and the
-//! public `transcode`. Cargo builds no integration test from a subfolder of `tests/` with no
+//! (`parse`, `parse_with`, `can_parse`, `can_parse_with`, the getters, the setters, `origin`,
+//! `validate`) and the public `transcode`. Cargo builds no integration test from a subfolder of `tests/` with no
 //! `main.rs`, so this folder is built once.
 //!
 //! **A missing data folder.** A local run without the checkout prints a skip line. CI syncs the
@@ -82,8 +84,7 @@ struct Expected {
     hash: Vec<u8>,
 }
 
-/// One case of a urltestdata file. `origin` (U3, `get_origin`), `relativeTo`, `searchParams`
-/// and `comment` are not read.
+/// One case of a urltestdata file. `relativeTo`, `searchParams` and `comment` are not read.
 #[derive(Debug)]
 struct Case {
     /// The index of the object in the file's array (comments count too).
@@ -96,14 +97,23 @@ struct Case {
     failure: bool,
     /// The values a success has; `None` when the case has no href (a failure case).
     expected: Option<Expected>,
+    /// The origin of a success, when the case has the key (ada checks it then, as WPT's
+    /// `url-origin.any.js`).
+    origin: Option<Vec<u8>>,
+}
+
+/// The JSON value of the data file `file` of `dir`. Panics on a file that is missing or is not
+/// JSON.
+fn read_json(dir: &Path, file: &str) -> json::Json {
+    let path = dir.join(file);
+    let text = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    json::parse(&text).unwrap_or_else(|e| panic!("{file}: {e}"))
 }
 
 /// The JSON array of the data file `file` of `dir`. Panics on a file that is missing or is not
 /// a JSON array.
 fn read_array(dir: &Path, file: &str) -> Vec<json::Json> {
-    let path = dir.join(file);
-    let text = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    match json::parse(&text).unwrap_or_else(|e| panic!("{file}: {e}")) {
+    match read_json(dir, file) {
         json::Json::Array(items) => items,
         _ => panic!("{file}: not an array"),
     }
@@ -155,6 +165,7 @@ fn urltestdata_cases(dir: &Path, file: &str) -> Vec<Case> {
             base: text("base"),
             failure,
             expected,
+            origin: text("origin"),
         });
     }
     cases

@@ -1,8 +1,10 @@
-//! The text guards of R38 rule P-1 on the files that edit the offsets of a URL, and the marks
-//! of rule P-2 in the host parser and the parser.
+//! The text guards of R38 rule P-1 on the files that edit the offsets of a URL, the marks of
+//! rule P-2 in the host parser, the parser and the setters, and the limit marks of rule P-3 in
+//! the setters.
 //!
 //! ```text
-//!  src/url.rs, src/host.rs, src/parser.rs (code lines; `//` comment lines are skipped)
+//!  src/url.rs, src/host.rs, src/parser.rs, src/setters.rs (code lines; `//` comment lines
+//!  are skipped)
 //!       ├──► no `saturating_` and no `wrapping_` operation: a shift that leaves
 //!       │    0 ..= max_offset sets Flow::too_long instead (url::shift)
 //!       └──► no `+` or `-` (and no `+=` or `-=`) right after an offset name: an offset
@@ -17,16 +19,30 @@
 //!  src/parser.rs ─► the same for parse_url_impl (parser.cpp): the 5 `is_valid = false` lines
 //!                   that the port keeps at their `Err`, the 4 `return url` lines after a
 //!                   failed call at the call's `?`, and the base check in a comment
-//! ```
 //!
-//! `setters.rs` (U3) joins the list when it lands.
+//!  src/setters.rs ─► the 4 ada lines of the setters that write `is_valid` (R38 rule P-2),
+//!                    each in a comment; the 9 limit checks of the setters (rule P-3), each
+//!                    named once
+//! ```
 
 /// The files under the guard, with their names for the messages.
-const FILES: [(&str, &str); 3] = [
+const FILES: [(&str, &str); 4] = [
     ("src/url.rs", include_str!("../src/url.rs")),
     ("src/host.rs", include_str!("../src/host.rs")),
     ("src/parser.rs", include_str!("../src/parser.rs")),
+    ("src/setters.rs", include_str!("../src/setters.rs")),
 ];
+
+/// The lines of ada's setters (`url_aggregator.cpp`) that write `is_valid`: the reset after a
+/// failed `parse_port` in `set_port` (`:361`), and in `set_host_or_hostname` the copy
+/// `was_valid` (`:701`), its restore (`:729`) and the reset after the port (`:801`).
+const P2_SETTER_LINES: [u32; 4] = [361, 701, 729, 801];
+
+/// The limit checks of ada's setters (`buffer.size() > ada::get_max_input_length()`): in
+/// `set_protocol`, `set_username`, `set_password`, `set_port`, `set_pathname`, `set_search`,
+/// `set_hash`, `set_href` and the `check_url_size` of `set_host_or_hostname`. The 10th,
+/// `:220`, is `needs_rollback_snapshot` in `url.rs`.
+const P3_SETTER_LINES: [u32; 9] = [250, 282, 313, 365, 398, 481, 520, 536, 750];
 
 /// The `return is_valid = false` lines of ada's `url_aggregator.cpp` in the host parser
 /// (`parse_host`, `parse_ipv4`, `parse_ipv6`, `parse_opaque_host`), without the one in the
@@ -161,6 +177,30 @@ fn p2_marks_in_the_parser() {
         missing.is_empty(),
         "rule P-2: each ada line of parse_url_impl that writes or reads is_valid is named once \
          in src/parser.rs:\n{}",
+        missing.join("\n")
+    );
+}
+
+#[test]
+fn p2_and_p3_marks_in_the_setters() {
+    let setters = include_str!("../src/setters.rs");
+    let mut missing = Vec::new();
+    for n in P2_SETTER_LINES {
+        let mark = format!("(:{n})");
+        if !setters.contains(&mark) {
+            missing.push(mark);
+        }
+    }
+    for n in P3_SETTER_LINES {
+        let mark = format!("P-3: ada :{n}");
+        if setters.matches(&mark).count() != 1 {
+            missing.push(mark);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "rules P-2 and P-3: each ada line of the setters that writes is_valid is named, and \
+         each limit check once, in src/setters.rs:\n{}",
         missing.join("\n")
     );
 }

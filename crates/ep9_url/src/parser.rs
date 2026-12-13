@@ -1439,7 +1439,7 @@ mod tests {
         // ada basic_tests get_href_size_matches_get_href and the parse-only get_href_size_*
         // tests (no_port, no_credentials, empty_components before its setters,
         // non_special_scheme, percent_encoded, opaque_path, password_no_password); the setter
-        // ones are U3.
+        // ones are in setters.rs.
         for input in [
             "https://www.google.com/",
             "https://user:pass@example.com:8080/path?query=1#hash",

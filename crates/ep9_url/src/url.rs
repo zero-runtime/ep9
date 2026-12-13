@@ -152,6 +152,16 @@ impl Flow {
         }
         fits
     }
+
+    /// Whether a setter that writes `input_len` bytes of input into a URL of `buffer_len` bytes
+    /// can move an offset past the hard bound (R38 rule P-3): ada's growth bound of
+    /// `needs_rollback_snapshot` (3 bytes per input byte for percent-encoding, 16 delimiter
+    /// bytes; `url_aggregator.cpp:216-221`) against `max_offset` instead of the length limit.
+    /// A setter takes its snapshot when this is true too, so a broken flow always has one to
+    /// restore. The sum is a `u128`, so it cannot wrap.
+    pub(crate) fn may_pass(&self, buffer_len: usize, input_len: usize) -> bool {
+        buffer_len as u128 + input_len as u128 * 3 + 16 > u128::from(self.max_offset)
+    }
 }
 
 /// `offset + delta` when the result is in `0 ..= max_offset`, else `None`. [`OMITTED`] stays
@@ -205,7 +215,7 @@ fn delta(new_len: usize, old_len: usize) -> i64 {
 }
 
 /// An offset as a buffer index (a `u32` fits in the `usize` of every ep9 target).
-const fn ix(offset: u32) -> usize {
+pub(crate) const fn ix(offset: u32) -> usize {
     offset as usize
 }
 
@@ -329,7 +339,7 @@ impl Url {
     }
 
     /// Inserts `bytes` at `at` (clamped to the end): ada `buffer.insert(at, bytes)`.
-    fn insert_at(&mut self, at: usize, bytes: &[u8]) {
+    pub(crate) fn insert_at(&mut self, at: usize, bytes: &[u8]) {
         let at = at.min(self.buffer.len());
         self.buffer.splice(at..at, bytes.iter().copied());
     }
@@ -623,7 +633,7 @@ impl Url {
     }
 
     /// Adds `delta` to `pathname_start` and the offsets after it.
-    fn shift_from_pathname(&mut self, delta: i64, flow: &mut Flow) {
+    pub(crate) fn shift_from_pathname(&mut self, delta: i64, flow: &mut Flow) {
         let c = &mut self.components;
         shift(&mut c.pathname_start, delta, flow);
         shift(&mut c.search_start, delta, flow);
@@ -1941,7 +1951,7 @@ impl Url {
     }
 }
 
-// The public API of R38 section 4.5 (the setters and the origin come in U3).
+// The public API of R38 section 4.5 (the setters and the origin are in `setters.rs`).
 impl Url {
     /// The href, ASCII bytes (no pass): ada `get_href` (`url_aggregator-inl.h:852-856`).
     pub fn as_bytes(&self) -> &[u8] {
