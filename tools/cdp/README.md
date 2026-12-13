@@ -18,10 +18,10 @@ directory in `exclude`.
 | Path | What |
 |---|---|
 | `cdp.mjs` | The harness (CLI and library) |
-| `cdp.test.mjs` | `node --test`: the script checks, references, normalization, check paths, variants |
+| `cdp.test.mjs` | `node --test`: the script checks, references, normalization, check paths, variants, `until` |
 | `scripts/session.json` | Exit 5: attach, a breakpoint, step in, over and out, scopes, eval on a frame, console eval |
 | `scripts/r18-local-write.json` | Exit 5, R18 probes B28 (`let`) and B28c (`const`): debugger writes to strict locals of frame 0 (T0 by H24) and frame 1 (any tier) |
-| `scripts/r18-interrupt-eval.json` | Exit 5, R18 interrupt-poll probe: `Runtime.evaluate` lands at a back edge of a call-free loop that has run with the old value, and the loop sees the new value |
+| `scripts/r18-interrupt-eval.json` | Exit 5, R18 interrupt-poll probe: `Runtime.evaluate` lands at a back edge of a call-free loop that has run with the old value (an `until` read waits for the count that the loop stores), and the loop sees the new value |
 | `scripts/*.golden.jsonl` | The node 24.22.1 transcripts |
 | `fixtures/*.js` | The target programs |
 
@@ -42,10 +42,10 @@ node tools/cdp/cdp.mjs run --launch "target/release/ep9 --force-tier=opt --inspe
 Exit 0: every script matched (or was blessed). 1: a script failed or differed (the first
 different line is printed). 2: a usage error or a bad script file.
 
-Deadlines: each step (20 s, or the step's `timeout`), the "Debugger listening" line, the
-WebSocket connection and the exit after the session. On a failure the endpoint gets SIGTERM,
-then SIGKILL after 5 s, and the harness lets go of it: a stuck endpoint gives exit 1, not a
-hang.
+Deadlines: each step (20 s, or the step's `timeout`; for an `until` step, each send), the
+"Debugger listening" line, the WebSocket connection and the exit after the session. On a failure
+the endpoint gets SIGTERM, then SIGKILL after 5 s, and the harness lets go of it: a stuck
+endpoint gives exit 1, not a hang.
 
 ## The endpoint contract (for W9)
 
@@ -62,12 +62,17 @@ A script is a JSON object: `name` ([a-z0-9-]+), `target` (path relative to the s
 optional `note` and `exit_variant`. A step is one of:
 
 - `{"send": "Domain.method", "params": {...}}`: send a command and wait for its reply.
+- `{"send": "Domain.method", "params": {...}, "until": {"dotted.path": value}, "tries": n}`:
+  send the command again, with no wait between sends, until a reply has no error and its result
+  has those values; at most `tries` sends (default 1000). Only that reply goes in the
+  transcript. When no reply has the values, the step fails and names what the last reply had.
 - `{"wait": "Domain.event", "where": {"dotted.path": value}}`: wait for the first unused event
-  of that method that arrived after the last `send` was sent, and whose params have those values.
+  of that method that arrived after the last `send` was sent (the first send of an `until` step),
+  and whose params have those values.
 
 Optional step keys: `check` (the parts to keep, below), `save` (a name for the reply result or
 the event params), `variant` (below), `note`, `timeout` (ms, default 20000). A value
-`{"$": "name.dotted.path"}` in `params` or `where` is a saved value; `target.url` and
+`{"$": "name.dotted.path"}` in `params`, `where` or `until` is a saved value; `target.url` and
 `target.path` are always there.
 
 ## Transcript rules

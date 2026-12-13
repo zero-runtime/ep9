@@ -17,8 +17,9 @@
 // --print    print each transcript line on stdout.
 // --bless    write the golden from this run. Only with the default launch on node 24.22.1.
 //
-// Deadlines: each step, the "Debugger listening" line, the WebSocket connection and the exit
-// after the session have STEP_TIMEOUT_MS (a step can set its own). On a failure the endpoint
+// Deadlines: each step (each send of a step with "until"), the "Debugger listening" line, the
+// WebSocket connection and the exit after the session have STEP_TIMEOUT_MS (a step can set its
+// own). A step with "until" sends at most "tries" times (UNTIL_TRIES). On a failure the endpoint
 // gets SIGTERM, then SIGKILL after KILL_GRACE_MS, and the harness lets go of it, so a stuck
 // endpoint cannot keep the harness running.
 //
@@ -43,8 +44,10 @@ export const REFERENCE_NODE = "v24.22.1";
 export const STEP_TIMEOUT_MS = 20000;
 /** Time for the endpoint to exit after SIGTERM, and again after SIGKILL. */
 export const KILL_GRACE_MS = 5000;
+/** The most sends of a step with "until" when the step gives no "tries". */
+export const UNTIL_TRIES = 1000;
 
-const STEP_KEYS = new Set(["send", "wait", "params", "where", "check", "save", "variant", "note", "timeout"]);
+const STEP_KEYS = new Set(["send", "wait", "params", "where", "until", "tries", "check", "save", "variant", "note", "timeout"]);
 const TOP_KEYS = new Set(["name", "target", "note", "steps", "exit_variant"]);
 
 /** A bad script file or bad arguments (exit 2). */
@@ -83,6 +86,16 @@ export function checkScript(doc, file) {
     if (typeof method !== "string" || !/^[A-Z][A-Za-z]+\.[a-zA-Z]+$/.test(method)) fail(`${at}: bad method "${method}"`);
     if ("params" in s && kinds[0] !== "send") fail(`${at}: "params" is for "send" only`);
     if ("where" in s && kinds[0] !== "wait") fail(`${at}: "where" is for "wait" only`);
+    if ("until" in s) {
+      if (kinds[0] !== "send") fail(`${at}: "until" is for "send" only`);
+      const u = s.until;
+      if (u === null || typeof u !== "object" || Array.isArray(u) || Object.keys(u).length === 0) fail(`${at}: "until" must be a non-empty object of paths`);
+      for (const p of Object.keys(u)) if (p.split(".").some((x) => x === "")) fail(`${at}: bad path "${p}" in "until"`);
+    }
+    if ("tries" in s) {
+      if (!("until" in s)) fail(`${at}: "tries" is for a step with "until" only`);
+      if (!(Number.isInteger(s.tries) && s.tries > 0)) fail(`${at}: "tries" must be a positive integer`);
+    }
     if ("check" in s) {
       if (!Array.isArray(s.check) || !s.check.every((p) => typeof p === "string" && p !== "")) fail(`${at}: "check" must be an array of paths`);
       paths(s.check, at);
@@ -93,7 +106,7 @@ export function checkScript(doc, file) {
     }
     if ("variant" in s) checkVariant(s.variant, at);
     if ("timeout" in s && !(Number.isInteger(s.timeout) && s.timeout > 0)) fail(`${at}: "timeout" must be a positive integer (ms)`);
-    for (const ref of refs(s.params).concat(refs(s.where))) {
+    for (const ref of refs(s.params).concat(refs(s.where), refs(s.until))) {
       const name = ref.split(".")[0];
       if (!saved.has(name) || (name === s.save && name !== "target")) fail(`${at}: reference "${ref}" names no earlier "save"`);
     }
@@ -452,6 +465,25 @@ export function matches(params, where) {
   });
 }
 
+/** True when a reply has no error and each dotted path of `until` has an equal value in its result. */
+export function holds(reply, until) {
+  return !reply.error && matches(reply.result ?? {}, until);
+}
+
+/** What a reply has at the paths of `until` ("<missing>" for a path it lacks), or its error code. */
+export function seen(reply, until) {
+  if (reply.error) return { error: { code: reply.error.code } };
+  return Object.fromEntries(
+    Object.keys(until).map((p) => {
+      try {
+        return [p, lookup(reply.result ?? {}, p)];
+      } catch {
+        return [p, "<missing>"];
+      }
+    }),
+  );
+}
+
 /**
  * Runs one script against a launched endpoint. Returns the transcript (array of entries). A
  * step that cannot finish throws an Error whose message names the step; the endpoint is ended
@@ -484,9 +516,19 @@ export async function runScript(script, command, limits = {}) {
       const method = step.send ?? step.wait;
       try {
         if ("send" in step) {
-          const sent = conn.send(method, substitute(step.params ?? {}, env), stepMs);
-          since = sent.seq;
-          const reply = await sent.reply;
+          // With "until", the same command is sent again (no wait between sends) until a reply
+          // has the values of "until", at most "tries" times. Only that reply is kept.
+          const params = substitute(step.params ?? {}, env);
+          const until = "until" in step ? substitute(step.until, env) : null;
+          const tries = until ? (step.tries ?? UNTIL_TRIES) : 1;
+          let reply;
+          for (let t = 1; ; t++) {
+            const sent = conn.send(method, params, stepMs);
+            if (t === 1) since = sent.seq;
+            reply = await sent.reply;
+            if (!until || holds(reply, until)) break;
+            if (t >= tries) throw new Error(`"until" ${canon(until)} did not hold in ${tries} tries; last reply ${canon(seen(reply, until))}`);
+          }
           if (step.save) env[step.save] = reply.error ? { error: reply.error } : reply.result;
           transcript.push(replyEntry(i, method, reply, step, norm));
         } else {

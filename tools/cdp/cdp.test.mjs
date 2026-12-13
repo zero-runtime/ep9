@@ -1,6 +1,6 @@
 // node --test tools/cdp/cdp.test.mjs: the logic of cdp.mjs (script checks, references,
-// normalization, check paths, variants, usage errors, the entry through a symlink) and its
-// deadlines with two stuck endpoints. The live run of the scripts against the node goldens is
+// normalization, check paths, variants, usage errors, the entry through a symlink, "until"), its
+// deadlines with two stuck endpoints, and a live "until" step on node. The live run of the scripts against the node goldens is
 // the Rust test crates/ep9_inspector/tests/cdp_harness.rs.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -10,7 +10,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { canon, checkScript, compare, lookup, main, matches, Normalizer, paths, project, refs, runScript, substitute, UsageError } from "./cdp.mjs";
+import { canon, checkScript, compare, holds, lookup, main, matches, Normalizer, paths, project, refs, runScript, seen, substitute, UNTIL_TRIES, UsageError } from "./cdp.mjs";
 
 /** A new temp dir, removed after the test. */
 function tempDir(t) {
@@ -53,6 +53,14 @@ test("each bad script form is refused with its reason", () => {
   bad([{ send: "Runtime.enable", variant: {} }], /named entries/);
   bad([{ send: "Runtime.enable", variant: { Bad: {} } }], /variant name/);
   bad([{ send: "Runtime.enable", timeout: 0 }], /positive integer/);
+  bad([{ wait: "Debugger.paused", until: { a: 1 } }], /"until" is for "send"/);
+  bad([{ send: "Runtime.evaluate", until: {} }], /"until" must be a non-empty object/);
+  bad([{ send: "Runtime.evaluate", until: [1] }], /"until" must be a non-empty object/);
+  bad([{ send: "Runtime.evaluate", until: { "a..b": 1 } }], /bad path "a\.\.b" in "until"/);
+  bad([{ send: "Runtime.evaluate", tries: 3 }], /"tries" is for a step with "until"/);
+  bad([{ send: "Runtime.evaluate", until: { a: 1 }, tries: 0 }], /"tries" must be a positive integer/);
+  bad([{ send: "Runtime.evaluate", until: { a: 1 }, tries: 1.5 }], /"tries" must be a positive integer/);
+  bad([{ send: "Runtime.evaluate", until: { a: { $: "p.x" } } }], /names no earlier "save"/);
   assert.throws(() => checkScript({ name: "t", target: "x.js", steps: [{ send: "Runtime.enable" }], extra: 1 }, "t.json"), /unknown key "extra"/);
   assert.throws(() => checkScript({ name: "T", target: "x.js", steps: [{ send: "Runtime.enable" }] }, "t.json"), /"name"/);
 });
@@ -69,6 +77,24 @@ test("references read saved values; target is always there", () => {
   assert.equal(matches({ args: [{ value: "loop" }] }, { "args.0.value": "loop" }), true);
   assert.equal(matches({ args: [{ value: "x" }] }, { "args.0.value": "loop" }), false);
   assert.equal(matches({}, { "args.0.value": "loop" }), false);
+});
+
+test("until holds only on a reply with no error and the named values; seen names what the reply had", () => {
+  const s = ok([
+    { send: "Runtime.enable", save: "p" },
+    { send: "Runtime.evaluate", until: { "result.value": { $: "p.v" } }, tries: 2 },
+    { send: "Runtime.evaluate", until: { "result.value": true } },
+  ]);
+  assert.equal(s.steps[1].tries, 2);
+  assert.equal(UNTIL_TRIES, 1000);
+  const until = { "result.value": true };
+  assert.equal(holds({ result: { result: { type: "boolean", value: true } } }, until), true);
+  assert.equal(holds({ result: { result: { type: "boolean", value: false } } }, until), false);
+  assert.equal(holds({ result: {} }, until), false);
+  assert.equal(holds({ error: { code: -32000, message: "x" } }, until), false);
+  assert.deepEqual(seen({ result: { result: { value: false } } }, until), { "result.value": false });
+  assert.deepEqual(seen({ result: {} }, until), { "result.value": "<missing>" });
+  assert.deepEqual(seen({ error: { code: -32000, message: "x" } }, until), { error: { code: -32000 } });
 });
 
 test("ids become tokens by first use, the same id the same token; the dir reads <dir>", () => {
@@ -187,4 +213,49 @@ test("cdp.mjs runs through a symlink: a usage error exits 2", (t) => {
   const r = spawnSync(process.execPath, [link, "run", "--nope", "x.json"], { encoding: "utf8" });
   assert.equal(r.status, 2, r.stdout + r.stderr);
   assert.match(r.stderr, /unknown option --nope/);
+});
+
+// Each send adds 1 to a global, so the value of a reply is its send number. node serves
+// Runtime.evaluate while the target waits for Runtime.runIfWaitingForDebugger, and in its event loop.
+const COUNT = { send: "Runtime.evaluate", params: { expression: "globalThis.c = (globalThis.c ?? 0) + 1" }, check: ["result.value"] };
+
+test("an until step sends again until a reply has the values, and keeps that reply only", async (t) => {
+  const dir = tempDir(t);
+  writeFileSync(path.join(dir, "idle.js"), "");
+  const steps = [
+    { send: "Runtime.enable", check: [] },
+    { ...COUNT, until: { "result.value": 3 }, tries: 5 },
+    { send: "Runtime.evaluate", params: { expression: "globalThis.c" }, check: ["result.value"], note: "3: the step stopped at its first match" },
+    { send: "Runtime.runIfWaitingForDebugger", check: [] },
+  ];
+  const script = checkScript({ name: "t", target: "idle.js", steps }, path.join(dir, "t.json"));
+  const transcript = await runScript(script, [process.execPath, "--inspect-brk=0", "{target}"]);
+  assert.deepEqual(transcript, [
+    { i: 1, send: "Runtime.enable", result: {} },
+    { i: 2, send: "Runtime.evaluate", result: { result: { value: 3 } } },
+    { i: 3, send: "Runtime.evaluate", result: { result: { value: 3 } } },
+    { i: 4, send: "Runtime.runIfWaitingForDebugger", result: {} },
+    { exit: 0, stdout: "" },
+  ]);
+});
+
+test("an until step that never holds fails after its tries, names what the last reply had, and ends the target", async (t) => {
+  const dir = tempDir(t);
+  // The target writes its pid, says "ready" and stays alive (a timer), so only the harness ends it.
+  writeFileSync(
+    path.join(dir, "alive.js"),
+    [`require("node:fs").writeFileSync(${JSON.stringify(path.join(dir, "pid"))}, String(process.pid));`, 'console.log("ready");', "setInterval(() => {}, 1000);"].join("\n"),
+  );
+  const steps = [
+    { send: "Runtime.enable", check: [] },
+    { send: "Runtime.runIfWaitingForDebugger", check: [] },
+    { wait: "Runtime.consoleAPICalled" },
+    { ...COUNT, until: { "result.value": 99 }, tries: 3 },
+  ];
+  const script = checkScript({ name: "t", target: "alive.js", steps }, path.join(dir, "t.json"));
+  await assert.rejects(
+    runScript(script, [process.execPath, "--inspect-brk=0", "{target}"], { grace: 500 }),
+    (e) => e.message === 'step 4 (send Runtime.evaluate): "until" {"result.value":99} did not hold in 3 tries; last reply {"result.value":3}',
+  );
+  assertGone(Number(readFileSync(path.join(dir, "pid"), "utf8")));
 });
