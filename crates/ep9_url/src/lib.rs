@@ -140,6 +140,20 @@ mod unicode;
 )]
 mod url;
 
+/// The L1 data tests and the seeded mutation test of R38 sections 9.2 and 9.5 (phase U1c), in
+/// `tests/support/`: crate unit tests, so the urltestdata run can read the IDNA count of
+/// `host.rs` (its skip rule; `tests/support/mod.rs` says why).
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a failed check panics"
+)]
+mod l1;
+
 pub use components::{OMITTED, UrlComponents};
 pub use error::ParseError;
 pub use scheme::SchemeType;

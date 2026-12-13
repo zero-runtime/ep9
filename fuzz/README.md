@@ -1,6 +1,6 @@
 # ep9 fuzz targets
 
-8 cargo-fuzz targets (front end, the front end on a small worker, regexp, unit loader, A1), in their own
+10 cargo-fuzz targets (front end, the front end on a small worker, regexp, unit loader, A1, URL), in their own
 workspace on the nightly of `rust-toolchain.toml` (the root `Cargo.toml` excludes `fuzz`). Plan:
 docs/plan/10-quality.md section 4 ("Front end (source -> verified bytecode)": no panics, no aborts,
 the bytecode verifier passes); budget 24 CPU-h at M1 (plan v9 V9-D24).
@@ -214,3 +214,20 @@ seeds yet. Neither enables the `aot` feature of ep9_unit.
 |---|---|---|
 | `cache_entry` | `ep9_unit::cache::read_entry` (A1 code cache steps 1-7, no file I/O); on `Ok` the unit fits the key and the text, and a store of it reads back to an equal unit (see the target's doc) | byte 0: mode (bits 0-1 kind, bit 2 strict, bit 3 the TypeScript bit, bit 7 fix-up form), bytes 1-2: text length (u16 LE), the text, then the entry (raw form) or the CompiledUnit bytes (fix-up form: the target writes the build id, the unit content hash and the envelope) |
 | `bunit_open` | `ep9_unit::bunit::open` against `ep9_unit::check` on `HostInfo::current()` (the outcome table of the target's doc) | byte 0: mode (bit 0 fix-up form: the target writes this host's build id into the header and into the bytecode section's unit, the unit content hash and the container content hash), then the container |
+
+## URL targets (seed replay only)
+
+The URL parser `crates/ep9_url`, the ada-url port (docs/research/38-ada-url-port.md section 9.5,
+phase U1c). Each mirrors a file of ada-url's `fuzz/` at v4.1.1 in its own code (no ada code is
+copied). `fuzz-smoke` builds them and replays their seeds (`FUZZ_REPLAY` of ci.yml: `-runs=0`, no
+mutation); they are not in `FUZZ_SMOKE` and not in the `fuzz.yml` matrix. `url_parse` joins
+`FUZZ_SMOKE` only after its first clean mutation run, an uncounted VM run of the orchestrator
+(route URL-FUZZ-FIRST; R38 section 9.5 rules 2 to 4); `url_transcode` is month-end only.
+`run.sh` gives every `url_*` target `dict/url.dict` (own entries, from the code point sets of the
+URL Standard). Their seeds in `seeds/<target>/` are own URLs, not WPT copies. The crate test
+`tests/support/mutation.rs` runs the checks of `url_parse` on 200,000 seeded inputs.
+
+| Target | Entry | Input form |
+|---|---|---|
+| `url_parse` | `ep9_url::parse_with` and `can_parse_with`, the mirror of ada's `parse.cc` (its parse part) and of the parse part of `max_length.cc`: the input alone, against the base, against a fixed base, and (bit 2) the base text again against that result. Each parse: `can_parse_with` equals the parses succeeding. Each URL: an ASCII href (I-1), `validate()` (I-2), the href fits the limit, the getters rebuild the href, the href parses again to itself (see the target's doc) | byte 0: flags (bit 0: the rest is `input NUL base`; bit 1: bytes 1-2 are the length limit, u16 LE; bit 2: the chain), then the text |
+| `url_transcode` | `ep9_url::transcode::latin1_to_utf8` against a char loop and `utf16_to_utf8_lossy` against `String::from_utf16_lossy` (the part of ada's `unicode.cc` the port has in its own form); each appends, and grows no buffer that has room; the output then goes through `ep9_url::parse` | the bytes, read as Latin-1 and as UTF-16 LE units (an odd last byte is not read) |

@@ -52,6 +52,27 @@
    table data, T test data); one bump PR moves the pin and this table, after the L and T commits
    are done.
 
+## The ada test files
+
+R38 section 9.2: the cases of ada's gtest files (311 test macros at the pin) that need no
+`ada::url`, no C API, no search params and no pattern list are ported as Rust tests. The test
+data of `tests/wpt` is read from the checkout, never copied. `tests/port_map.rs` does not read
+this table. Test macros = the `TEST`, `TYPED_TEST` and `TEST_F` lines of the file.
+
+| ada test file (v4.1.1) | Lines | Test macros | Rust test | Status |
+|---|---|---|---|---|
+| `tests/ada_c.cpp` | 679 | 20 | - | out: the C API (R38 section 2.2) |
+| `tests/basic_fuzzer.cpp` | 442 | 0 | `fuzz/fuzz_targets/url_setters.rs` | planned: U3 (R38 section 9.5) |
+| `tests/basic_tests.cpp` | 2484 | 123 | `tests/basic_tests.rs` | part, U1c: the tests of parse, can_parse and the getters (whole, or up to the first setter or get_origin call); the IDNA tests U2; the setters and get_origin U3; try_parse_simple_absolute_ada_url U5a; the `ada::url` halves out (R38 D-2) |
+| `tests/from_file_tests.cpp` | 18 | 1 | - | planned: U3 (href_from_file) |
+| `tests/max_input_length.cpp` | 380 | 31 | `tests/max_input_length.rs` | part, U1c: the parse and can_parse tests; the setter tests U3; can_parse_matches_parse_for_idna_expansion U2 |
+| `tests/max_length_fuzzer.cpp` | 236 | 0 | `fuzz/fuzz_targets/url_parse.rs` (a limit) | part, U1c: the parse part (an href never passes the limit); the setter part U3 (`url_setters`) |
+| `tests/url_components.cpp` | 149 | 1 | `tests/support/wpt_url_tests.rs` | ported, U1c: the 8 offsets cut the href into the getters, on each urltestdata success (on the one URL type; ada runs it on `ada::url`) |
+| `tests/url_pattern_list_tests.cpp` | 1995 | 55 | - | out: url_pattern_list |
+| `tests/url_search_params.cpp` | 598 | 38 | - | out: url_search_params (R38 D-2) |
+| `tests/wpt_url_tests.cpp` | 496 | 6 | `tests/support/wpt_url_tests.rs` | part, U1c: urltestdata_encoding (on urltestdata.json, urltestdata-javascript-only.json and ada's 2 extra files; the IDNA cases skipped and counted until U2) and verify_dns_length (R38 section 9.2 names its file and no phase; on the one URL type); idna_test_v2_to_ascii and toascii_encoding U2; setters_tests_encoding U3; percent_encoding out (R38 section 9.2) |
+| `tests/wpt_urlpattern_tests.cpp` | 1756 | 36 | - | planned: U6b, U6c |
+
 ## The port map
 
 | ada file (v4.1.1) | Lines | Blob at the pin | State | Rust module (`src/`) | Phase | Status | Note |
