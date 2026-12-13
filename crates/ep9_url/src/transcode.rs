@@ -12,7 +12,7 @@
 //!
 //! node gets the same bytes from V8 (`Utf8Value`: a lone surrogate becomes U+FFFD; R38 section
 //! 5.1). Both functions append to `out`, so a caller can keep one buffer and clear it between
-//! uses; neither allocates when `out` already has room.
+//! uses; each reserves its exact output size, so neither allocates when `out` already has room.
 
 /// Appends the UTF-8 form of Latin-1 text: a byte below 0x80 is copied, a byte at or above 0x80
 /// (U+0080 ..= U+00FF) becomes 2 bytes.
@@ -33,10 +33,15 @@ pub fn latin1_to_utf8(bytes: &[u8], out: &mut Vec<u8>) {
 
 /// Appends the UTF-8 form of UTF-16 text; each lone surrogate (a high one with no low one after
 /// it, or a low one with no high one before it) becomes U+FFFD.
+///
+/// It reserves the exact output size first (ada's form: `utf8_length_from_utf32`, then a resize
+/// to that size, ada `src/ada_idna.cpp:129-140` and `6889-6892`), so `out` grows only when its
+/// spare room is short of the output. ep9 strings stop at 2^29 - 24 units (`MAX_STRING_LENGTH`
+/// of `ep9_vm`), at most 3 bytes each, so the output of a VM string fits a 32-bit `Vec` too.
 pub fn utf16_to_utf8_lossy(units: &[u16], out: &mut Vec<u8>) {
     let ascii = units.iter().position(|&u| u >= 0x80).unwrap_or(units.len());
     let (head, rest) = units.split_at(ascii);
-    out.reserve(units.len() + rest.len() * 2);
+    out.reserve(head.len() + utf16_lossy_utf8_len(rest));
     // Every unit of the head is below 0x80: one byte each.
     out.extend(head.iter().map(|&u| u as u8));
     for r in char::decode_utf16(rest.iter().copied()) {
@@ -44,6 +49,29 @@ pub fn utf16_to_utf8_lossy(units: &[u16], out: &mut Vec<u8>) {
         let mut buf = [0u8; 4];
         out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
     }
+}
+
+/// The number of bytes that `utf16_to_utf8_lossy` appends for `units`.
+fn utf16_lossy_utf8_len(units: &[u16]) -> usize {
+    let (mut from_0x80, mut from_0x800, mut pairs) = (0, 0, 0);
+    let mut after_high = false;
+    for &u in units {
+        from_0x80 += usize::from(u >= 0x80);
+        from_0x800 += usize::from(u >= 0x800);
+        // A high surrogate and the low one right after it are one pair (char::decode_utf16).
+        pairs += usize::from(after_high && (0xDC00..=0xDFFF).contains(&u));
+        after_high = (0xD800..=0xDBFF).contains(&u);
+    }
+    utf8_len(units.len(), from_0x80, from_0x800, pairs)
+}
+
+/// The UTF-8 size rule of `utf16_to_utf8_lossy` on unit counts (ada's `utf8_length_from_utf32`
+/// for UTF-16 units): 1 byte per unit, 1 more per unit at or above 0x80, 1 more per unit at or
+/// above 0x800, so a surrogate counts 3 (a lone one becomes U+FFFD, 3 bytes), and 2 less per
+/// surrogate pair (2 units, one char of 4 bytes). From a slice it cannot overflow: a `[u16]`
+/// holds at most `isize::MAX / 2` units, so the sum is at most 1.5 times `isize::MAX`.
+const fn utf8_len(units: usize, from_0x80: usize, from_0x800: usize, pairs: usize) -> usize {
+    units + from_0x80 + from_0x800 - 2 * pairs
 }
 
 #[cfg(test)]
@@ -71,9 +99,11 @@ mod tests {
         out
     }
 
+    /// Also checks the size rule: every UTF-16 test checks the reserved size against the output.
     fn utf16(units: &[u16]) -> Vec<u8> {
         let mut out = Vec::new();
         utf16_to_utf8_lossy(units, &mut out);
+        assert_eq!(utf16_lossy_utf8_len(units), out.len(), "{units:x?}");
         out
     }
 
@@ -173,6 +203,61 @@ mod tests {
                 .collect();
             assert_eq!(out, chars.into_bytes());
         }
+    }
+
+    /// The size rule at the 32-bit limit (wasm32: a `Vec<u8>` holds at most `i32::MAX` bytes),
+    /// on counts, so no giant buffer: the review's input (768 Mi units, U+0080 then ASCII) needs
+    /// 768 Mi + 1 bytes, which fits; the old rule (3 bytes per unit from the first non-ASCII
+    /// one) asked for 2304 Mi, which does not. The longest VM string fits in every form.
+    #[test]
+    fn size_rule_at_the_32_bit_limit() {
+        let limit = i32::MAX as usize;
+        let n: usize = 768 << 20;
+        assert_eq!(utf8_len(n, 1, 0, 0), n + 1);
+        assert!(utf8_len(n, 1, 0, 0) <= limit);
+        assert!(3 * n > limit);
+        let max: usize = (1 << 29) - 24;
+        assert_eq!(utf8_len(max, max, max, 0), 3 * max);
+        assert!(utf8_len(max, max, max, 0) <= limit);
+        assert_eq!(utf8_len(max, max, max, max / 2), 2 * max);
+        assert_eq!(utf8_len(max, max, 0, 0), 2 * max);
+        assert_eq!(utf8_len(max, 0, 0, 0), max);
+        // The same counts, read from small slices by utf16_lossy_utf8_len.
+        assert_eq!(
+            utf16_lossy_utf8_len(&[0x80, 0x61, 0x61]),
+            utf8_len(3, 1, 0, 0)
+        );
+        assert_eq!(
+            utf16_lossy_utf8_len(&[0xD83D, 0xDE00, 0xD83D, 0x4E2D]),
+            utf8_len(4, 4, 4, 1)
+        );
+        assert_eq!(utf16_lossy_utf8_len(&[]), 0);
+    }
+
+    /// A buffer with room for the whole output does not grow (the module doc's promise): the
+    /// review's shape (one U+0080, then ASCII) in small, then the same buffer reused for a pair, a
+    /// lone surrogate and Latin-1.
+    #[test]
+    fn a_buffer_with_room_does_not_grow() {
+        let mut out = Vec::with_capacity(5);
+        let (ptr, cap) = (out.as_ptr(), out.capacity());
+        utf16_to_utf8_lossy(&[0x80, 0x61, 0x62, 0x63], &mut out);
+        assert_eq!(out, "\u{80}abc".as_bytes());
+        assert_eq!((out.as_ptr(), out.capacity()), (ptr, cap));
+        out.clear();
+        utf16_to_utf8_lossy(&[0xD83D, 0xDE00, 0x41], &mut out);
+        assert_eq!(out, "😀A".as_bytes());
+        out.clear();
+        utf16_to_utf8_lossy(&[0x41, 0xDC00, 0x42], &mut out);
+        assert_eq!(out, "A\u{FFFD}B".as_bytes());
+        out.clear();
+        latin1_to_utf8(b"\xe9abc", &mut out);
+        assert_eq!(out, "éabc".as_bytes());
+        assert_eq!((out.as_ptr(), out.capacity()), (ptr, cap));
+        // One byte short: the buffer grows and still gets the whole output.
+        let mut short = Vec::with_capacity(4);
+        utf16_to_utf8_lossy(&[0x80, 0x61, 0x62, 0x63], &mut short);
+        assert_eq!(short, "\u{80}abc".as_bytes());
     }
 
     #[test]

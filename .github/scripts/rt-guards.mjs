@@ -38,10 +38,11 @@
 //   URLCRATE    crates/ep9_url (the ada-url port; DL URL-CRATE, research 38 section 4.1) is its
 //               own workspace too, with 0 dependencies: its Cargo.toml has no dependency table
 //               or key of any kind ([dependencies], [dev-dependencies], [build-dependencies],
-//               [workspace.dependencies], dotted keys) and no [target.*] table, and its
-//               [profile.release] and [profile.dev-opt] equal the root ones, key by key, with no
-//               other [profile.*] table (the PROFILE rule). dep-guards.sh checks 31 and 32 take
-//               over when it becomes a root member (the join)
+//               [workspace.dependencies], dotted keys) and no [target.*] table, every table and
+//               key name is plain (bare keys and dots: no quote, escape or space around a dot),
+//               and its [profile.release] and [profile.dev-opt] equal the root ones, key by key,
+//               with no other [profile.*] table (the PROFILE rule). dep-guards.sh check 32 keeps
+//               root members off it now; checks 31 and 32 read it as a root member after the join
 //
 // Every Rust check reads code outside comments (strings stay); TOML checks read outside comments.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -563,18 +564,31 @@ export const CHECKS = {
   URLCRATE(input) {
     const tables = parseToml(input.urlToml);
     const errs = [];
-    // A dependency table by its header (quotes removed) or by the full dotted path of a key, as
-    // in DEPS; here [dependencies] itself is not allowed either, and no [target.*] table at all.
+    // Every table and key name is plain: bare keys joined by dots, with no quote, escape or
+    // space around a dot. TOML drops those spaces and reads those escapes, so for any other
+    // spelling the text is not the key path: `[target . 'cfg(unix)' . dev-dependencies]` and
+    // `["dev-dependencie\u0073"]` are dependency tables to cargo. On a plain name the text is
+    // the path, and the tests below read it: a dependency table by its header or by the full
+    // dotted path of a key, as in DEPS; here [dependencies] itself is not allowed either, and
+    // no [target.*] table at all. (parseToml drops the quotes around a key; what is left must be
+    // plain too.)
+    const plain = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
     const depPath = /(^|\.)((dev|build)[-_])?dependencies(\.|$)/;
-    const unquote = (s) => s.replace(/["']/g, '');
     for (const t of tables) {
-      const name = unquote(t.name);
-      if (depPath.test(name) || /^target(\.|$)/.test(name)) {
+      if (t.name !== '' && !plain.test(t.name)) {
+        errs.push(`[${t.name}] is not a plain dotted name (${URL_CRATE}: bare keys only, no quote, escape or space around a dot)`);
+        continue;
+      }
+      if (depPath.test(t.name) || /^target(\.|$)/.test(t.name)) {
         errs.push(`[${t.name}] (${URL_CRATE} has no dependency or target table)`);
         continue;
       }
       for (const k of t.entries.keys()) {
-        const path = [name, unquote(k)].filter(Boolean).join('.');
+        if (!plain.test(k)) {
+          errs.push(`key ${show(k)} ${t.name ? `in [${t.name}]` : 'at the top'} is not a plain dotted name (${URL_CRATE}: bare keys only)`);
+          continue;
+        }
+        const path = [t.name, k].filter(Boolean).join('.');
         if (depPath.test(path) || /^target(\.|$)/.test(path)) errs.push(`${path} (${URL_CRATE} has no dependency or target key)`);
       }
     }
@@ -657,6 +671,13 @@ const MUTANTS = [
   ['URLCRATE', 'urlToml', sub('codegen-units = 1', 'codegen-units = 2'), 'a release profile off the root'],
   ['URLCRATE', 'urlToml', sub('incremental = true', 'incremental = false'), 'a dev-opt profile off the root'],
   ['URLCRATE', 'urlToml', add('[profile.dev]\nopt-level = 1'), 'a [profile.dev] table'],
+  // TOML drops the spaces around a dot and reads the escapes of a quoted name: each of these is a
+  // table or key that cargo reads, but its text hides it from a test on the raw name.
+  ['URLCRATE', 'urlToml', add("[target . 'cfg(unix)' . dev-dependencies]\nlibc = \"0.2\""), 'a target dev-dependency, spaces around the dots'],
+  ['URLCRATE', 'urlToml', add('[dependencies . libc]\nversion = "0.2"'), 'a dependency table, spaces around the dot'],
+  ['URLCRATE', 'urlToml', add('["dev-dependencie\\u0073"]\nproptest = "1"'), 'a dev-dependency header with an escape'],
+  ['URLCRATE', 'urlToml', pre('"dev-dependencie\\u0073" = { proptest = "1" }'), 'a top-level dev-dependency key with an escape'],
+  ['URLCRATE', 'urlToml', add('[profile . dev]\nopt-level = 1'), 'a [profile.dev] table, spaces around the dot'],
 ];
 
 /** Code in a comment is not code: each of these must leave every check passing. */

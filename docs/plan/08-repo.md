@@ -205,7 +205,7 @@ echo "ep9-typecheck: $tc/target/release/ep9-typecheck"
 |---|---|---|
 | Unicode pin | `cargo tree -i unicode-id-start` in the root workspace shows only ≥ 1.5.0 (Unicode 17) | [R02] |
 | No tsrs in the engine | `cargo tree -i tsrs_core` is empty for the whole root workspace | [R09][R13] |
-| `ep9_hints` | 0 normal and build dependencies [2026-12-13, R38 phase U1a (DL URL-CRATE; in the cell so no line moves): `ep9_url` too: 0 dependencies of any kind. While it is its own workspace, `.github/scripts/rt-guards.mjs` URLCRATE checks its manifest (no dependency or target table; the 2 profile tables equal the root ones); dep-guards checks 31 (0 normal and build dependencies) and 32 (only `ep9_rt` depends on it) read it once it is a root member] | [R13] |
+| `ep9_hints` | 0 normal and build dependencies [2026-12-13, R38 phase U1a (DL URL-CRATE; in the cell so no line moves): `ep9_url` too: 0 dependencies of any kind. While it is its own workspace, `.github/scripts/rt-guards.mjs` URLCRATE checks its manifest (no dependency or target table; the 2 profile tables equal the root ones); dep-guards check 31 (0 normal and build dependencies) reads it once it is a root member, and check 32 (only `ep9_rt` depends on it) reads the root members' edges to it now: none before the join] | [R13] |
 | ep9-typecheck lock | Every package in its Cargo.lock has the same version as in tsrs's lock. Only `ep9-typecheck` and `ep9_hints` are new | [R09] |
 | Jitless build | The shipped jitless `ep9` has no `jit` feature and no `ep9_masm`, `ep9_baseline` or `ep9_opt`. The `aot`-only test build is exempt | H27 |
 | `object` crate | Exact `=` pin; version chosen at A2 | H35 |
