@@ -5,7 +5,8 @@
 //! (`scripts/sync-ada-url.sh`; no data file is copied into the repo).
 //!
 //! ```text
-//!  json.rs           the JSON reader: strings as UTF-16 units (a lone surrogate survives)
+//!  json.rs           the JSON reader: strings as UTF-16 units (a lone surrogate survives);
+//!                    the IDNA data tests of phase U2 (`tests/idna`) use this module too
 //!  wpt_url_tests.rs  urltestdata.json, urltestdata-javascript-only.json and ada's 2 extra
 //!                    files: href and the 9 getters, or the failure; an expected success that
 //!                    the IDNA step blocks is skipped (U2), with pinned counts.
@@ -29,7 +30,7 @@ use std::path::{Path, PathBuf};
 
 use crate::transcode;
 
-mod json;
+pub(crate) mod json;
 mod mutation;
 mod wpt_url_tests;
 

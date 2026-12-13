@@ -24,9 +24,10 @@
 //! host, so the direct form builds ada's `unicode::to_ascii` here from the same steps. Cargo
 //! builds no integration test from a subfolder of `tests/` with no `main.rs`.
 //!
-//! **The JSON reader** is `tests/support/json.rs` of phase U1c (strings as UTF-16 units, so the
-//! escape `\uD800` survives), the same file byte for byte; the inputs go through
-//! `transcode::utf16_to_utf8_lossy`, as a JS string reaches the parser.
+//! **The JSON reader** is the module `json` of the U1c data tests (`tests/support/json.rs`,
+//! compiled once, in `tests/support/mod.rs`): strings as UTF-16 units, so the escape `\uD800`
+//! survives; the inputs go through `transcode::utf16_to_utf8_lossy`, as a JS string reaches
+//! the parser.
 //!
 //! **Missing data.** A local run without a file prints a skip line. With `EP9_URL_REQUIRE_ADA=1`
 //! (CI) a missing ada checkout file or a missing `IdnaTestV2.txt` (`EP9_URL_UCD_DIR`, filled by
@@ -35,10 +36,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::l1::json;
 use crate::transcode;
-
-#[path = "../support/json.rs"]
-mod json;
 
 mod idna_test_v2;
 mod idna_test_v2_txt;
