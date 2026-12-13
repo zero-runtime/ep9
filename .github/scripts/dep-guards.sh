@@ -585,4 +585,22 @@ else
   if [ -z "$hits30" ]; then ok "(30) crates/ep9_baseline names no ep9_bytecode and has no feature gate"; else bad "(30) crates/ep9_baseline names ep9_bytecode or has a feature gate (H38 R5, R7): $hits30"; fi
 fi
 
+# 31) ep9_url (the ada-url port; DL URL-CRATE, research 38 section 4.1) has 0 normal and build
+#     dependencies. Until the join (lane L5 stage 6) it is its own workspace: the root Cargo.toml
+#     lists crates/ep9_url in `exclude`, so it is no root member and this passes with the "does
+#     not exist yet" note. Until then .github/scripts/rt-guards.mjs URLCRATE keeps its manifest
+#     free of dependency and target tables on every PR.
+deps_within 31 ep9_url
+
+# 32) ep9_url is reached only from ep9_rt (DL URL-CRATE; the check 22 form): no other root
+#     workspace member has an edge to it, of any kind (normal, build or dev). Before the join no
+#     root member may depend on it; it is no root member then, so this passes with the "does not
+#     exist yet" note, as check 31. Control: check 14's query on its sample graph (above).
+if ! member_exists ep9_url; then
+  ok "(32) ep9_url does not exist yet"
+else
+  users="$(dependents_of ep9_url "$meta" | paste -sd ' ' -)"
+  if [ "$users" = ep9_rt ] || [ -z "$users" ]; then ok "(32) ep9_url has no dependent but ep9_rt (${users:-none yet})"; else bad "(32) ep9_url must have ep9_rt as its only dependent; it has: $users"; fi
+fi
+
 exit "$fail"
