@@ -220,6 +220,18 @@ fn span(start: u32, end: u32) -> i64 {
     i64::from(end) - i64::from(start)
 }
 
+/// Room for a `buffer` of `capacity` bytes when the target can give it; else no change. The
+/// parser's size is a hint that changes no result, and it can pass what the href needs: up to
+/// twice the input. On a 32-bit target (wasm32) a `Vec` holds at most `isize::MAX` bytes, and
+/// the hint for an input of 1 GiB or more is 2 GiB, so `Vec::reserve` would panic there for an
+/// input whose href fits. `try_reserve` skips such a size (and an allocation that fails); the
+/// buffer then grows as the parse appends.
+fn reserve_hint(buffer: &mut Vec<u8>, capacity: usize) {
+    if let Some(more) = capacity.checked_sub(buffer.len()) {
+        let _ = buffer.try_reserve(more);
+    }
+}
+
 /// A slice of the ASCII href as `&str` (invariant I-1; `from_utf8` is one ASCII pass).
 fn ascii(bytes: &[u8]) -> &str {
     debug_assert!(bytes.is_ascii(), "invariant I-1: the href is ASCII");
@@ -1260,11 +1272,10 @@ impl Url {
     }
 
     /// Reserves room for a buffer of `capacity` bytes: ada `reserve`
-    /// (`url_aggregator-inl.h:775-777`, `std::string::reserve(capacity)`).
+    /// (`url_aggregator-inl.h:775-777`, `std::string::reserve(capacity)`), through
+    /// [`reserve_hint`]: the size is a hint, so a size the target cannot give is skipped.
     pub(crate) fn reserve(&mut self, capacity: u32) {
-        if let Some(more) = ix(capacity).checked_sub(self.buffer.len()) {
-            self.buffer.reserve(more);
-        }
+        reserve_hint(&mut self.buffer, ix(capacity));
     }
 
     /// Makes the scheme `file:`: ada `set_protocol_as_file` (`url_aggregator-inl.h:901-929`).
@@ -2089,6 +2100,12 @@ impl Url {
     /// (`url_aggregator-inl.h:718-721`).
     pub fn has_search(&self) -> bool {
         self.components.search_start != OMITTED
+    }
+
+    /// Whether the path is opaque, as in `mailto:x` (no `/` after the scheme): ada's public
+    /// field `url_base::has_opaque_path` (`url_base.h:64`), which node reads.
+    pub fn has_opaque_path(&self) -> bool {
+        self.has_opaque_path
     }
 }
 
@@ -2963,6 +2980,25 @@ mod tests {
         assert!(u.buffer.capacity() >= 100);
         u.reserve(1);
         assert_eq!(u.buffer, b"xyb");
+    }
+
+    /// The reserve is a hint: a size past what a `Vec` can hold (`isize::MAX` bytes; on wasm32
+    /// the parser's size for an input of 1 GiB or more) leaves the buffer as it was, with no
+    /// panic. The sizes past `isize::MAX` stand for the wasm32 case on any target, and
+    /// `try_reserve` refuses them before it allocates.
+    #[test]
+    fn reserve_hint_past_the_target_limit() {
+        let mut buffer = b"xyb".to_vec();
+        let capacity = buffer.capacity();
+        for size in [usize::MAX, isize::MAX.unsigned_abs() + 1] {
+            reserve_hint(&mut buffer, size);
+            assert_eq!(buffer, b"xyb", "{size}");
+            assert_eq!(buffer.capacity(), capacity, "{size}");
+        }
+        reserve_hint(&mut buffer, 64);
+        assert!(buffer.capacity() >= 64);
+        reserve_hint(&mut buffer, 1);
+        assert_eq!(buffer, b"xyb");
     }
 
     #[test]

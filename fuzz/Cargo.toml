@@ -23,6 +23,7 @@ ep9_frontend = { path = "../crates/ep9_frontend" }
 ep9_regexp = { path = "../crates/ep9_regexp" }
 ep9_rx1 = { path = "../crates/ep9_rx1" }
 ep9_unit = { path = "../crates/ep9_unit" }
+ep9_url = { path = "../crates/ep9_url" }
 ep9_vm = { path = "../crates/ep9_vm" }
 
 [features]
@@ -85,6 +86,23 @@ bench = false
 [[bin]]
 name = "bunit_open"
 path = "fuzz_targets/bunit_open.rs"
+test = false
+doc = false
+bench = false
+
+# The URL parser ep9_url (the ada-url port; research 38 section 9.5, phase U1c). CI builds
+# both and replays their seeds (-runs=0); neither is in FUZZ_SMOKE: url_parse joins it only
+# after its first clean mutation run (route URL-FUZZ-FIRST), url_transcode is month-end only.
+[[bin]]
+name = "url_parse"
+path = "fuzz_targets/url_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "url_transcode"
+path = "fuzz_targets/url_transcode.rs"
 test = false
 doc = false
 bench = false

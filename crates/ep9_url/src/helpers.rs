@@ -70,15 +70,44 @@ pub(crate) fn prune_hash<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
 /// The first index at or after `from` of `byte` in `view` (ada `find(byte, from)`).
 pub(crate) fn find_byte_from(view: &[u8], byte: u8, from: usize) -> Option<usize> {
     let rest = view.get(from..)?;
-    rest.iter().position(|&c| c == byte).map(|i| i + from)
+    let found = rest.iter().position(|&c| c == byte);
+    #[cfg(test)]
+    scan_count::add(found.map_or(rest.len(), |i| i + 1));
+    found.map(|i| i + from)
+}
+
+/// The bytes that [`find_byte_from`] read on this test thread (test builds only): the cost
+/// test of the path shortening reads it.
+#[cfg(test)]
+pub(crate) mod scan_count {
+    use std::cell::Cell;
+
+    thread_local! {
+        static BYTES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// `n` more bytes read.
+    pub(crate) fn add(n: usize) {
+        BYTES.with(|b| b.set(b.get() + n));
+    }
+
+    /// The count since the last call, and a new start.
+    pub(crate) fn take() -> usize {
+        BYTES.with(|b| b.replace(0))
+    }
 }
 
 /// Whether ada's "path's size is 1 and `path[0]` is a normalized Windows drive letter" holds for
 /// a `file` path in its `/seg/seg` form (`helpers.cpp:113-119, 135-141`).
+///
+/// ada first looks for a second `/` (`path.find('/', 1)`), then tests the 2 bytes after the
+/// first: a letter and `:`. Both hold exactly when the path has 3 bytes and those 2 are a letter
+/// and `:` (neither is a `/`), so the port tests the length, with the same result for every
+/// path. ada's scan reads the whole first segment on each call, and a `..` segment calls this
+/// once: a long first segment under many `..` segments costs the length times the count.
 fn is_single_drive_letter(path: &[u8], t: SchemeType) -> bool {
     t == SchemeType::File
-        && !path.is_empty()
-        && find_byte_from(path, b'/', 1).is_none()
+        && path.len() == 3
         && checkers::is_normalized_windows_drive_letter(substring_from(path, 1))
 }
 
@@ -546,6 +575,77 @@ mod tests {
             assert_eq!(shorten_path_view(&mut view, t), removed, "{path:?} {t:?}");
             assert_eq!(view, after.as_bytes(), "{path:?} {t:?}");
         }
+    }
+
+    /// ada's form of the drive-letter test (`helpers.cpp:113-119`: `path.find('/', 1)`, then
+    /// the 2 bytes after the first), the reference of `is_single_drive_letter`.
+    fn is_single_drive_letter_ada(path: &[u8], t: SchemeType) -> bool {
+        t == SchemeType::File
+            && !path.is_empty()
+            && find_byte_from(path, b'/', 1).is_none()
+            && checkers::is_normalized_windows_drive_letter(substring_from(path, 1))
+    }
+
+    /// The length test gives ada's result for every path of 0 to 6 bytes over the bytes that
+    /// matter (`/`, letters, `:`, `|`, a digit, a byte at or above 0x80), and every scheme type.
+    #[test]
+    fn single_drive_letter_equals_ada_form() {
+        const BYTES: [u8; 7] = [b'/', b'a', b'Z', b':', b'|', b'1', 0xC3];
+        const TYPES: [SchemeType; 7] = [
+            SchemeType::Http,
+            SchemeType::NotSpecial,
+            SchemeType::Https,
+            SchemeType::Ws,
+            SchemeType::Ftp,
+            SchemeType::Wss,
+            SchemeType::File,
+        ];
+        let (mut paths, mut held) = (0usize, 0usize);
+        let mut path = Vec::new();
+        for len in 0..=6u32 {
+            for n in 0..BYTES.len().pow(len) {
+                path.clear();
+                let mut k = n;
+                for _ in 0..len {
+                    path.push(BYTES[k % BYTES.len()]);
+                    k /= BYTES.len();
+                }
+                for t in TYPES {
+                    let want = is_single_drive_letter_ada(&path, t);
+                    assert_eq!(is_single_drive_letter(&path, t), want, "{path:?} {t:?}");
+                    held += usize::from(want);
+                }
+                paths += 1;
+            }
+        }
+        // 7^0 + 7^1 + ... + 7^6 paths; "?a:" and "?Z:" for each of the 7 first bytes hold.
+        assert_eq!((paths, held), (137_257, 14));
+    }
+
+    /// A `file` path with a long first segment and many `..` segments, each under a short
+    /// segment, scans each byte a bounded number of times: the drive-letter test of each `..`
+    /// no longer scans the first segment (ada's `path.find('/', 1)`). The count is of the
+    /// bytes that `find_byte_from` reads, so it does not depend on the machine.
+    #[test]
+    fn file_dot_dot_segments_scan_once() {
+        const FIRST: usize = 4096;
+        const DOT_DOTS: usize = 2048;
+        let mut input = b"file:///".to_vec();
+        input.extend(std::iter::repeat_n(b'a', FIRST));
+        for _ in 0..DOT_DOTS {
+            input.extend_from_slice(b"/x/..");
+        }
+        scan_count::take();
+        let url = crate::parse(&input, None).unwrap();
+        let scanned = scan_count::take();
+        assert_eq!(url.pathname().len(), FIRST + 2);
+        assert!(url.pathname().ends_with("a/"));
+        // ada's form reads the first segment once per `..`: about FIRST * DOT_DOTS bytes.
+        assert!(
+            scanned <= input.len(),
+            "{scanned} bytes read for an input of {}",
+            input.len()
+        );
     }
 
     #[test]

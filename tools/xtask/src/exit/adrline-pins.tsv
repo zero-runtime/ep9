@@ -609,3 +609,7 @@ history	H14-frames-and-dispatch.md	`:229`	| 3 Verifier (M17-P2 amendment: the 20
 # the H14 row 1 Reviewer of the M17-P2 set read VM_LAYOUT_VERSION 1 at c70f2acf, so the row keeps the line of its commit.
 pin	H17-object-layout.md	crates/ep9_vm/src/versions.rs:109-118	crates/ep9_vm/src/versions.rs	^/// The VM layout \(C-18, doc 13 C-18	0	^pub const VM_LAYOUT_VERSION: u32 = 	0
 history	H14-frames-and-dispatch.md	crates/ep9_vm/src/versions.rs:118	| 1 Reviewer (M17-P2 amendment: the 2026-12-05 fill row, car 3 NL-1, the FunctionInfo vector word)	c70f2acf	^pub const VM_LAYOUT_VERSION: u32 = 1;$
+# U1c gate fix (ADRLINE after the U1c fuzz-smoke seed replay step, +11 ci.yml lines): the moved H15 token ci.yml:1402
+# equals an older H15 token of another ci.yml line (cb5704ca, until 51895a7e), so the diff map would read it from there:
+# it is pinned to its line at HEAD (the TA-1 fixer form).
+pin	H15-interpreter-dispatch.md	.github/workflows/ci.yml:1402	.github/workflows/ci.yml	^          path\: bench/base$	0

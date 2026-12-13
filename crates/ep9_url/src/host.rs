@@ -106,8 +106,35 @@ fn idna_to_ascii(ut8_string: &[u8]) -> Option<Vec<u8>> {
     if ut8_string.is_ascii() {
         return Some(from_ascii_to_ascii(ut8_string));
     }
+    // The skip rule of the U1c urltestdata run: a host that gets here (U2 removes it).
+    #[cfg(test)]
+    idna_step::reached();
     // U2: the call of idna::to_ascii (ada_idna.cpp:6567-6692) replaces this line.
     None
+}
+
+/// The skip rule of the urltestdata run of U1c (`tests/support/wpt_url_tests.rs`, R38 section
+/// 9.6): a count, per test thread, of the hosts that reached the IDNA step of phase U2 (a host
+/// whose bytes after percent-decoding hold one at or above 0x80; [`idna_to_ascii`] fails it
+/// until U2). A case whose parse moved the count is skipped. Test builds only; U2 removes it
+/// with the failure it counts.
+#[cfg(test)]
+pub(crate) mod idna_step {
+    use std::cell::Cell;
+
+    thread_local! {
+        static REACHED: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// One host reached the IDNA step.
+    pub(crate) fn reached() {
+        REACHED.with(|n| n.set(n.get() + 1));
+    }
+
+    /// The count since the last call, and a new start.
+    pub(crate) fn take() -> u32 {
+        REACHED.with(|n| n.replace(0))
+    }
 }
 
 /// An ASCII domain, lowercased: ada `from_ascii_to_ascii` (`ada_idna.cpp:6490-6493`). ada
@@ -539,7 +566,7 @@ mod tests {
     }
     fn https_full() -> Url {
         mk(
-            "https://u:p@old.example:8080/p?q#f",
+            "https://u:p@old.invalid:8080/p?q#f",
             [6, 9, 11, 23, 8080, 28, 30, 32],
             SchemeType::Https,
         )
@@ -658,7 +685,7 @@ mod tests {
             rest(&https_full()),
             ["https:", "u", "p", "8080", "/p", "?q", "#f"].map(String::from)
         );
-        assert_eq!(https_full().hostname(), "old.example");
+        assert_eq!(https_full().hostname(), "old.invalid");
         assert_eq!(ws_credentials().hostname(), "");
         assert_eq!(foo_full().hostname(), "old");
     }

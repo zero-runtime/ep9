@@ -56,6 +56,27 @@
    table data, T test data); one bump PR moves the pin and this table, after the L and T commits
    are done.
 
+## The ada test files
+
+R38 section 9.2: the cases of ada's gtest files (311 test macros at the pin) that need no
+`ada::url`, no C API, no search params and no pattern list are ported as Rust tests. The test
+data of `tests/wpt` is read from the checkout, never copied. `tests/port_map.rs` does not read
+this table. Test macros = the `TEST`, `TYPED_TEST` and `TEST_F` lines of the file.
+
+| ada test file (v4.1.1) | Lines | Test macros | Rust test | Status |
+|---|---|---|---|---|
+| `tests/ada_c.cpp` | 679 | 20 | - | out: the C API (R38 section 2.2) |
+| `tests/basic_fuzzer.cpp` | 442 | 0 | `fuzz/fuzz_targets/url_setters.rs` | planned: U3 (R38 section 9.5) |
+| `tests/basic_tests.cpp` | 2484 | 123 | `tests/basic_tests.rs` | part, U1c: the tests of parse, can_parse and the getters (whole, or up to the first setter or get_origin call); the IDNA tests U2; the setters and get_origin U3; try_parse_simple_absolute_ada_url U5a; the `ada::url` halves out (R38 D-2) |
+| `tests/from_file_tests.cpp` | 18 | 1 | - | planned: U3 (href_from_file) |
+| `tests/max_input_length.cpp` | 380 | 31 | `tests/max_input_length.rs` | part, U1c: the parse and can_parse tests; the setter tests U3; can_parse_matches_parse_for_idna_expansion U2 |
+| `tests/max_length_fuzzer.cpp` | 236 | 0 | `fuzz/fuzz_targets/url_parse.rs` (a limit) | part, U1c: the parse part (an href never passes the limit); the setter part U3 (`url_setters`) |
+| `tests/url_components.cpp` | 149 | 1 | `tests/support/wpt_url_tests.rs` | ported, U1c: the 8 offsets cut the href into the getters, on each urltestdata success (on the one URL type; ada runs it on `ada::url`) |
+| `tests/url_pattern_list_tests.cpp` | 1995 | 55 | - | out: url_pattern_list |
+| `tests/url_search_params.cpp` | 598 | 38 | - | out: url_search_params (R38 D-2) |
+| `tests/wpt_url_tests.cpp` | 496 | 6 | `tests/support/wpt_url_tests.rs` | part, U1c: urltestdata_encoding (on urltestdata.json, urltestdata-javascript-only.json and ada's 2 extra files; until U2 an expected success that the IDNA step blocks is skipped, with pinned counts) and verify_dns_length (R38 section 9.2 names its file and no phase; on the one URL type); idna_test_v2_to_ascii and toascii_encoding U2; setters_tests_encoding U3; percent_encoding out (R38 section 9.2) |
+| `tests/wpt_urlpattern_tests.cpp` | 1756 | 36 | - | planned: U6b, U6c |
+
 ## The port map
 
 | ada file (v4.1.1) | Lines | Blob at the pin | State | Rust module (`src/`) | Phase | Status | Note |
@@ -72,11 +93,11 @@
 | `include/ada/errors.h` | 20 | 79703f0a659180d8dddfab7d463b1c7db095cde6 | in | `error.rs` | U1a | ported | ParseError |
 | `include/ada/expected.h` | 2511 | f85aa053d50072ef9cc1db232a5fe42799164497 | out | - | - | - | tl::expected; Rust has Result |
 | `include/ada/helpers.h` | 237 | 5252f8def2bd2ca2aa82493c355661f0dce2b2e6 | in | `helpers.rs`; `url.rs` | U1a; U1b | ported | the declaration of strip_trailing_spaces_from_opaque_path goes with the URL type (U1b: a method of `Url`); overlaps and concat are not ported (Rust borrows; slice concat) |
-| `include/ada/implementation-inl.h` | 124 | 03e94dc4b7dec65fc0ebcb43b53364f80d664d8b | in | `lib.rs` | U1c | planned | - |
-| `include/ada/implementation.h` | 234 | 4f6ddb848d56b9077900cd305974ffb1a8bba60b | in | `lib.rs` | U1c | planned | parse, can_parse, href_from_file, the length limit as Options |
+| `include/ada/implementation-inl.h` | 124 | 03e94dc4b7dec65fc0ebcb43b53364f80d664d8b | part | `pattern/mod.rs` | U6b | planned | URLPattern code only: parse_url_pattern (U6b); the 2 parse_url_pattern_list overloads are out (url_pattern_list) |
+| `include/ada/implementation.h` | 234 | 4f6ddb848d56b9077900cd305974ffb1a8bba60b | in | `lib.rs`; `pattern/mod.rs` | U1c; U3; U6b | ported: U1c | parse, can_parse, the length limit as Options (U1c); href_from_file (U3); parse_url_pattern (U6b) |
 | `include/ada/log.h` | 45 | c05526ae83148405b18d4e59fa6070ac1c5408f1 | out | - | - | - | no logging |
 | `include/ada/parser-inl.h` | 282 | 6f1d915a92e1d513252bb7481fc32856607d960a | in | `pattern/parser.rs` | U6a | planned | the URLPattern parser template |
-| `include/ada/parser.h` | 104 | f24130f21ce95f7444930e86ccf4d17f41b2bb0e | in | `parser.rs` | U1c | planned | - |
+| `include/ada/parser.h` | 104 | f24130f21ce95f7444930e86ccf4d17f41b2bb0e | in | `parser.rs` | U1c | ported | parse_url, parse_url_impl; the fast-path and parse_url_pattern_impl declarations go with their code (fast.rs U5a, pattern/parser.rs U6a) |
 | `include/ada/scheme-inl.h` | 128 | e5332647594eb2a6f98721f4b572301d1da96e93 | in | `scheme.rs` | U1a | ported | SchemeType, the perfect hash, default ports |
 | `include/ada/scheme.h` | 86 | df9e95dc2a15670c402d1c7384711a468f9ec50f | in | `scheme.rs` | U1a | ported | - |
 | `include/ada/serializers.h` | 58 | c3f21e3af3c1a135fbbbc9c422a406d98d78aec4 | in | `serializers.rs` | U1a | ported | - |
@@ -109,8 +130,8 @@
 | `src/ada_idna.cpp` | 7012 | ae2774a0d176e3d975f7d4158827ebff30f79327 | part | `host.rs`; `idna/*.rs` | U1b; U2 | ported: U1b | U1b: the ASCII branch of to_ascii in `host.rs` (is_ascii, from_ascii_to_ascii; ascii_map is unicode::to_lower_ascii, the same step): an ASCII host is lowercased; a host with a byte at or above 0x80 after the decode fails until U2 (R38 sections 3 and 9.6); U2: the logic in `idna/` (the table blob, the inflater and the atomic table init are out; tables are generated in the repo), and the call that replaces that failure; U2 pass 1: the tables, `idna/tables.rs` (generated by `data/gen-idna-tables.py` from Unicode 17.0.0 in ada's layout; the layout constants and the 2 value enums of `validity.cpp` are generated with them), and the logic, one module per file of the amalgamation: `unicode_transcoding.rs`, `map.rs`, `normalize.rs`, `punycode.rs`, `validity.rs`, `to_ascii.rs`, `to_unicode.rs`, `identifier.rs` (not ported: the copy of contains_forbidden_domain_code_point in to_ascii.cpp, which has no caller, the 1-argument map and the simdutf branches); U2 pass 2: the call in `host.rs` |
 | `src/checkers.cpp` | 124 | fc00c213ed636a5489cd629255eba492b3a91b2f | in | `checkers.rs` | U1a | ported | - |
 | `src/helpers.cpp` | 1093 | e8c43094604f9184c7574d1cc8dda03efa0a4623 | in | `helpers.rs`; `state.rs`; `url.rs`; `simd/delim.rs` | U1a; U1b; U5b | ported: U1a; U1b | U1a: the scalar and table bodies; U1b: get_state and to_string(state) with state.rs, strip_trailing_spaces_from_opaque_path with url.rs; U5b: the SIMD bodies of the 2 host-delimiter scans; overlaps is not ported |
-| `src/implementation.cpp` | 552 | 1a56482ef3176c00861ef5e4ce67aa58f2f06516 | in | `lib.rs`; `fast.rs` | U1c; U3; U5a | planned | href_from_file and the limit in U3; the can_parse fast paths in U5a |
-| `src/parser.cpp` | 2897 | d69f514d90a09b375b5f345015dff4d545d0cdcf | in | `parser.rs`; `fast.rs`; `simd/scan.rs` | U1c; U5a; U5b | planned | lines 1840-2897 = parse_url_impl (U1c); lines 1-1839 = class tables, scanners, 3 fast paths (U5a, U5b) |
+| `src/implementation.cpp` | 552 | 1a56482ef3176c00861ef5e4ce67aa58f2f06516 | in | `lib.rs`; `fast.rs` | U1c; U3; U5a | ported: U1c | parse, can_parse and the limit as Options (U1c); href_from_file (U3); the can_parse fast fronts (U5a) |
+| `src/parser.cpp` | 2897 | d69f514d90a09b375b5f345015dff4d545d0cdcf | in | `parser.rs`; `fast.rs`; `simd/scan.rs` | U1c; U5a; U5b | ported: U1c | lines 1840-2897 = parse_url_impl (U1c); lines 1-1839 = class tables, scanners, 3 fast paths (U5a, U5b) |
 | `src/serializers.cpp` | 136 | b1b207f72df071423ce81d53eed4bb670b415877 | in | `serializers.rs` | U1a | ported | - |
 | `src/unicode.cpp` | 717 | 453978abab8bf07816cba29b3dc5606614893839 | in | `unicode.rs`; `host.rs`; `simd/tabs.rs` | U1a; U1b; U5b | ported: U1a; U1b | U1a: the scalar and SWAR bodies; U1b: to_ascii in `host.rs` (R38 section 3; its IDNA step for a non-ASCII host is the `src/ada_idna.cpp` row, U2); U5b: the tab scan SIMD bodies |
 | `src/unicode_percent_encode.cpp` | 313 | ac98b17bc27f02e1251f38243a205b0e4ec4c12b | in | `simd/pct.rs` | U5b | planned | the scalar percent_encode is in unicode.rs (U1a) |
