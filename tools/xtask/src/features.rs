@@ -170,6 +170,25 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
+    /// The per-package rule of one cell (H27 Rules: per package, never `--workspace`). Every set
+    /// but `ep9c` names its package with `-p`, as the 9 cells of the first 3 sets always did. The
+    /// set `ep9c` (its own workspace of one package, H27-Q4) names one manifest, exactly
+    /// `crates/ep9c/Cargo.toml`, and no `-p`. No cell has `--workspace` or `--all`.
+    fn one_package(set: &str, a: &[String]) -> bool {
+        let package = if set == "ep9c" {
+            let manifests = a.iter().filter(|s| s.starts_with("--manifest-path"));
+            let at = a.iter().position(|s| s == "--manifest-path");
+            manifests.count() == 1
+                && at
+                    .and_then(|i| a.get(i + 1))
+                    .is_some_and(|p| p == "crates/ep9c/Cargo.toml")
+                && !a.contains(&"-p".to_string())
+        } else {
+            a.contains(&"-p".to_string())
+        };
+        package && !a.iter().any(|s| s == "--workspace" || s == "--all")
+    }
+
     #[test]
     fn default_run_is_twelve_cells_per_package_never_workspace() {
         let o = parse_opts(&[]).unwrap();
@@ -182,14 +201,34 @@ mod tests {
                 n += 1;
                 assert_eq!(a[0], *step);
                 assert!(a.contains(&"--locked".to_string()));
-                // One package: `-p`, or the manifest of a one-package workspace (ep9c).
-                assert!(
-                    a.contains(&"-p".to_string()) || a.contains(&"--manifest-path".to_string())
-                );
-                assert!(!a.iter().any(|s| s == "--workspace" || s == "--all"));
+                assert!(one_package(set, &a), "{set} {step}: {a:?}");
             }
         }
         assert_eq!(n, 12);
+    }
+
+    /// `--manifest-path` is a one-package form only in the set `ep9c`, and only with its own
+    /// manifest: the `ep9c` cell fails in another set, and in the set `ep9c` another manifest
+    /// (the root one builds every member), a second manifest, `-p`, `--workspace` or `--all`
+    /// fails.
+    #[test]
+    fn a_manifest_path_cell_outside_the_ep9c_set_fails() {
+        let ep9c = cargo_args("ep9c", "build", None);
+        assert!(one_package("ep9c", &ep9c));
+        for set in ["default", "jitless", "aot"] {
+            assert!(!one_package(set, &ep9c), "{set}");
+        }
+        let root = args(&["build", "--locked", "--manifest-path", "Cargo.toml"]);
+        assert!(!one_package("ep9c", &root));
+        let root_eq = args(&["build", "--locked", "--manifest-path=Cargo.toml"]);
+        assert!(!one_package("ep9c", &root_eq));
+        for extra in ["--manifest-path=Cargo.toml", "-p", "--workspace", "--all"] {
+            let mut b = ep9c.clone();
+            b.push(extra.to_string());
+            assert!(!one_package("ep9c", &b), "{extra}");
+        }
+        let ws = args(&["build", "--locked", "-p", "ep9_cli", "--workspace"]);
+        assert!(!one_package("default", &ws));
     }
 
     /// The fourth set (A1 PR-B): the ep9c manifest, the root target dir, and no feature flag
