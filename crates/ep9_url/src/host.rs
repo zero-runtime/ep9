@@ -1,12 +1,11 @@
 // Ported for ep9 from ada-url src/url_aggregator.cpp at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
 // Ported for ep9 from ada-url include/ada/unicode.h at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
 // Ported for ep9 from ada-url src/unicode.cpp at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
-// Ported for ep9 from ada-url src/ada_idna.cpp at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
 // ada-url is MIT OR Apache-2.0; ep9 takes the MIT side: the text is in THIRD-PARTY-LICENSE (entry "ada-url (MIT)").
 
 //! The host parser of the URL type: ada's `url_aggregator::parse_host`, `parse_ipv4`,
-//! `parse_ipv6` and `parse_opaque_host` (`url_aggregator.cpp:547-683, 1131-1383`), and the
-//! ASCII half of `to_ascii` (R38 section 3).
+//! `parse_ipv6` and `parse_opaque_host` (`url_aggregator.cpp:547-683, 1131-1383`), and
+//! `unicode::to_ascii`, the domain to ASCII step around the IDNA module (R38 section 3).
 //!
 //! ```text
 //!  parse_host(input)                                         url_aggregator.cpp:547-683
@@ -17,9 +16,9 @@
 //!   no forbidden byte, no "xn-"              -> lowered; ends in a number -> parse_ipv4
 //!   a '%'; the decoded bytes: the same test  -> the same, on the decoded bytes
 //!   else  to_ascii(input)                                     unicode.cpp:678-694
-//!           percent-decode; all ASCII -> lowercase            ada_idna.cpp:6490-6566
-//!                           else      -> the IDNA step (phase U2); until U2: Err
-//!           a forbidden domain byte   -> Err
+//!           percent-decode; idna::to_ascii                    ada_idna.cpp:6558-6701
+//!             (all ASCII -> lowercase; else UTS 46 ToASCII, a failure -> Err)
+//!           an empty result, a forbidden domain byte -> Err
 //!         ends in a number -> parse_ipv4(the result)          :1131-1208
 //!         else             -> the host
 //! ```
@@ -39,14 +38,11 @@
 //! it as it was, as in ada (only the parser's start sets ada's `DEFAULT`, `parser.cpp:1150,
 //! 1537`). A test pins this.
 //!
-//! **The IDNA boundary (phase U2).** ada's `unicode::to_ascii` percent-decodes the host and
-//! calls `ada::idna::to_ascii`. That function lowercases an all-ASCII input and returns it
-//! (`from_ascii_to_ascii`, also for an `xn--` label: at v4.1.1 ada checks no Punycode in an
-//! ASCII input); it maps, normalizes and Punycode-encodes every other input. U1b ports the
-//! first branch here ([`idna_to_ascii`]). The second needs the IDNA tables of U2, so until U2
-//! lands a host whose bytes after percent-decoding hold one at or above 0x80 fails with `Err`.
-//! The urltestdata run of U1c skips those cases and prints their count (R38 section 9.6). U2
-//! replaces the `None` of [`idna_to_ascii`] with the call of its `idna::to_ascii`.
+//! **The IDNA step.** ada's `unicode::to_ascii` percent-decodes the host and calls
+//! `ada::idna::to_ascii` ([`crate::idna`], phase U2). That function lowercases an all-ASCII
+//! input and returns it (`from_ascii_to_ascii`, also for an `xn--` label: at v4.1.1 ada checks
+//! no Punycode in an ASCII input); it maps, normalizes, checks and Punycode-encodes every other
+//! input, and fails it with "" (U1b had a failure here until U2; U2 put the call in).
 //!
 //! Not ported: ada's AVX-512 IPv6 kernel (`url_aggregator.cpp:1218-1232`; R38 section 2.2), its
 //! `ada_log` lines, and the `get_hostname()` start value of `to_ascii`'s out argument (`:659`;
@@ -57,6 +53,7 @@ use std::borrow::Cow;
 use crate::character_sets;
 use crate::checkers;
 use crate::error::ParseError;
+use crate::idna;
 use crate::ip;
 use crate::serializers;
 use crate::unicode;
@@ -75,10 +72,10 @@ fn find_percent(input: &[u8]) -> Option<usize> {
 }
 
 /// A domain to ASCII: percent-decodes `plain` (from `first_percent`, the index of its first
-/// `%`; `None` for no `%`), runs the IDNA step, and refuses an empty result or one with a
-/// forbidden domain code point. Returns the ASCII host, or `None` for a failure. ada
-/// `unicode::to_ascii` (`unicode.cpp:678-694`, declared at `unicode.h:27-69`); ada writes the
-/// host into an out argument and returns `bool`. ada's input is a non-empty host
+/// `%`; `None` for no `%`), runs the IDNA step ([`idna::to_ascii_into`]), and refuses an empty
+/// result or one with a forbidden domain code point. Returns the ASCII host, or `None` for a
+/// failure. ada `unicode::to_ascii` (`unicode.cpp:678-694`, declared at `unicode.h:27-69`); ada
+/// writes the host into an out argument and returns `bool`. ada's input is a non-empty host
 /// (`parse_host` refuses an empty one first).
 pub(crate) fn to_ascii(plain: &[u8], first_percent: Option<usize>) -> Option<Vec<u8>> {
     // ada: a std::string that owns the decoded bytes and a view that points at it or at plain.
@@ -87,63 +84,14 @@ pub(crate) fn to_ascii(plain: &[u8], first_percent: Option<usize>) -> Option<Vec
         None => Cow::Borrowed(plain),
     };
     // ada::idna::to_ascii(std::string_view) gives "" on a failure (ada_idna.cpp:6695-6701).
-    let idna_ascii = idna_to_ascii(&input).unwrap_or_default();
+    let mut idna_ascii = Vec::new();
+    if !idna::to_ascii_into(&input, &mut idna_ascii) {
+        idna_ascii.clear();
+    }
     if idna_ascii.is_empty() || unicode::contains_forbidden_domain_code_point(&idna_ascii) {
         return None;
     }
     Some(idna_ascii)
-}
-
-/// The IDNA step of [`to_ascii`]: ada `ada::idna::to_ascii(std::string_view, std::string&)`
-/// (`ada_idna.cpp:6558-6693`), its first branch: an all-ASCII input (`is_ascii`,
-/// `ada_idna.cpp:6453-6460`, is `<[u8]>::is_ascii`) comes back lowercased, with no length
-/// bound and no other check (`from_ascii_to_ascii`, `ada_idna.cpp:6490-6493`).
-///
-/// Every other input is the IDNA step of phase U2 (the length bound of 16,384 bytes, UTF-8 to
-/// code points, the map, NFC, the Bidi and label checks, Punycode). Until U2 lands this returns
-/// `None` for it: a failure (module docs, "The IDNA boundary").
-fn idna_to_ascii(ut8_string: &[u8]) -> Option<Vec<u8>> {
-    if ut8_string.is_ascii() {
-        return Some(from_ascii_to_ascii(ut8_string));
-    }
-    // The skip rule of the U1c urltestdata run: a host that gets here (U2 removes it).
-    #[cfg(test)]
-    idna_step::reached();
-    // U2: the call of idna::to_ascii (ada_idna.cpp:6567-6692) replaces this line.
-    None
-}
-
-/// The skip rule of the urltestdata run of U1c (`tests/support/wpt_url_tests.rs`, R38 section
-/// 9.6): a count, per test thread, of the hosts that reached the IDNA step of phase U2 (a host
-/// whose bytes after percent-decoding hold one at or above 0x80; [`idna_to_ascii`] fails it
-/// until U2). A case whose parse moved the count is skipped. Test builds only; U2 removes it
-/// with the failure it counts.
-#[cfg(test)]
-pub(crate) mod idna_step {
-    use std::cell::Cell;
-
-    thread_local! {
-        static REACHED: Cell<u32> = const { Cell::new(0) };
-    }
-
-    /// One host reached the IDNA step.
-    pub(crate) fn reached() {
-        REACHED.with(|n| n.set(n.get() + 1));
-    }
-
-    /// The count since the last call, and a new start.
-    pub(crate) fn take() -> u32 {
-        REACHED.with(|n| n.replace(0))
-    }
-}
-
-/// An ASCII domain, lowercased: ada `from_ascii_to_ascii` (`ada_idna.cpp:6490-6493`). ada
-/// lowers with `ascii_map` (`ada_idna.cpp:5219-5242`), the same 8-byte step with the same 3
-/// constants as `unicode::to_lower_ascii` (`unicode.cpp:45-69`), so that function is called.
-fn from_ascii_to_ascii(ut8_string: &[u8]) -> Vec<u8> {
-    let mut out = ut8_string.to_vec();
-    unicode::to_lower_ascii(&mut out);
-    out
 }
 
 // The host parser (url_aggregator.cpp). Each one takes the flow of its parse or setter.
@@ -751,12 +699,34 @@ mod tests {
             (b"a:b", None, D),
             (b"a@b", None, D),
             (b"a\tb", None, D),
-            // A byte at or above 0x80 after the decode: the IDNA step of U2 (until U2: Err).
-            (b"\xc3\xa9", None, D),
-            (b"%C3%A9", None, D),
-            (b"a.\xe2\x98\x83", None, D),
+            // A byte at or above 0x80 after the decode: the IDNA step (crate::idna), raw or
+            // escaped; its result is then a domain or an IPv4 address.
+            (b"\xc3\xa9", Some("xn--9ca"), D),
+            (b"%C3%A9", Some("xn--9ca"), D),
+            (b"a.\xe2\x98\x83", Some("a.xn--n3h"), D),
+            (b"B\xc3\xbccher.DE", Some("xn--bcher-kva.de"), D),
+            (b"a\xe3\x80\x82b", Some("a.b"), D),
+            (
+                b"\xef\xbc\x91\xef\xbc\x92\xef\xbc\x97.0.0.1",
+                Some("127.0.0.1"),
+                V4,
+            ),
+            (
+                b"\xef\xbc\x90\xef\xbd\x98\xef\xbc\x97\xef\xbc\xa6.1",
+                Some("127.0.0.1"),
+                V4,
+            ),
+            (b"\xef\xbc\x91.2.3.256", None, D),
+            // ... and its failures: an IDNA failure, bad UTF-8, an empty result, a forbidden
+            // code point in the result (U+FF05 maps to '%', U+2A74 to "::=").
             (b"xn--a.%C3%9F", None, D),
+            (b"xn--te\xc5\xa1la", None, D),
+            (b"\xe2\x80\x8d.example", None, D),
             (b"\x80", None, D),
+            (b"%C3", None, D),
+            (b"\xc2\xad", None, D),
+            (b"a\xef\xbc\x85b", None, D),
+            (b"a\xe2\xa9\xb4b", None, D),
         ];
         for &(input, want, t) in rows {
             check(true, input, want, t);
@@ -983,10 +953,10 @@ mod tests {
         assert_eq!(u.href(), "foo://h/p");
     }
 
-    /// The ASCII half of `to_ascii` (`unicode.cpp:678-694` with ada's IDNA step for an ASCII
-    /// input).
+    /// `to_ascii` (`unicode.cpp:678-694`): the percent-decode, the IDNA step (an ASCII input
+    /// is only lowercased) and the checks after it.
     #[test]
-    fn to_ascii_ascii_half() {
+    fn to_ascii_cases() {
         let ok = |input: &[u8], want: &[u8]| {
             assert_eq!(
                 to_ascii(input, find_percent(input)).as_deref(),
@@ -1015,20 +985,37 @@ mod tests {
         // Longer than ada's 16,384-byte bound of a non-ASCII input: an ASCII input has none.
         let long = vec![b'A'; 20_000];
         ok(&long, &vec![b'a'; 20_000]);
-        // An empty result, a forbidden code point, a byte at or above 0x80 (U2).
+        // A byte at or above 0x80 after the decode: the IDNA step.
+        ok(b"\xc3\xa9", b"xn--9ca");
+        ok(b"%C3%A9", b"xn--9ca");
+        ok(b"%c3%a9.%41", b"xn--9ca.a");
+        ok(b"Fa\xc3\x9f.de", b"xn--fa-hia.de");
+        ok(b"\xef\xbc\xa1.b", b"a.b");
+        // Non-ASCII, at the 16,384-byte bound of a non-ASCII input and over it.
+        let mut at_bound = vec![b'a'; 16_384 - 2];
+        at_bound.extend_from_slice("\u{e9}".as_bytes());
+        assert!(to_ascii(&at_bound, None).is_some());
+        at_bound.insert(0, b'a');
+        fails(&at_bound);
+        // An empty result, a forbidden code point (raw, decoded, or made by the IDNA map), an
+        // IDNA failure, bad UTF-8.
         fails(b"");
         fails(b"a b");
         fails(b"%2F");
         fails(b"%25");
         fails(b"a%");
         fails(b"\x7f");
-        fails(b"\xc3\xa9");
-        fails(b"%C3%A9");
+        fails(b"\xc2\xad");
+        fails(b"%C2%AD");
+        fails(b"\xef\xbc\x85");
+        fails(b"a\xc2\xa0b");
+        fails(b"\xe2\x80\x8d.example");
+        fails(b"xn--a.\xc3\x9f");
+        fails(b"\xff");
+        fails(b"%FF");
         // The decode starts at first_percent: a '%' before it is not decoded.
         assert_eq!(to_ascii(b"%41%42", Some(3)), None);
         assert_eq!(to_ascii(b"ab%43", Some(2)).as_deref(), Some(&b"abc"[..]));
-        assert_eq!(idna_to_ascii(b"MiXeD"), Some(b"mixed".to_vec()));
-        assert_eq!(idna_to_ascii(b"\xff"), None);
         assert!(no_xn_dash(b"a-b") && no_xn_dash(b"xn") && !no_xn_dash(b"a.xn-"));
     }
 
@@ -1204,8 +1191,9 @@ mod tests {
     /// parsing", "IPv4 parser", "IPv6 parser", "opaque-host parser", "host serializer"),
     /// written from the standard, not from ada. 3 choices follow ada v4.1.1, the oracle of the
     /// port: domain to ASCII of an all-ASCII domain is its ASCII lowercase (ada
-    /// `from_ascii_to_ascii`); a domain with a byte at or above 0x80 after the decode is the
-    /// IDNA step of U2, a failure until U2 lands; an empty input fails (ada :553).
+    /// `from_ascii_to_ascii`); a domain with a byte at or above 0x80 after the decode goes
+    /// through UTS 46 ToASCII, which the model takes from `crate::idna` (the IDNA data tests
+    /// check that step); an empty input fails (ada :553).
     mod model {
         use crate::url::HostType;
 
@@ -1225,11 +1213,12 @@ mod tests {
                 return opaque(input).map(|h| (h, HostType::Default));
             }
             let domain = percent_decode(input);
-            if !domain.is_ascii() {
-                return None;
-            }
-            let ascii = domain.to_ascii_lowercase();
-            if ascii.iter().any(|&c| forbidden_domain(c)) {
+            let ascii = if domain.is_ascii() {
+                domain.to_ascii_lowercase()
+            } else {
+                crate::idna::to_ascii(&domain).ok()?.into_bytes()
+            };
+            if ascii.is_empty() || ascii.iter().any(|&c| forbidden_domain(c)) {
                 return None;
             }
             if ends_in_a_number(&ascii) {

@@ -8,19 +8,19 @@
 //!  json.rs           the JSON reader: strings as UTF-16 units (a lone surrogate survives);
 //!                    the IDNA data tests of phase U2 (`tests/idna`) use this module too
 //!  wpt_url_tests.rs  urltestdata.json, urltestdata-javascript-only.json and ada's 2 extra
-//!                    files: href and the 9 getters, or the failure; an expected success that
-//!                    the IDNA step blocks is skipped (U2), with pinned counts.
+//!                    files: href and the 9 getters, or the failure (every case).
 //!                    verifydnslength_tests.json: has_valid_domain
 //!  mutation.rs       200,000 inputs mutated from the WPT inputs with a fixed seed
 //! ```
 //!
 //! **Why these are crate unit tests.** `src/lib.rs` compiles this folder into the crate's unit
-//! tests (`#[cfg(test)]` and `#[path]`), not as an integration test: the skip rule of the
-//! urltestdata run reads a test-only count in `src/host.rs` (`idna_step`, the IDNA boundary of
-//! phase U2), which an integration test cannot see. The tests call only the public API
-//! (`parse`, `parse_with`, `can_parse`, `can_parse_with`, the getters, `validate`) and the
-//! public `transcode`. Cargo builds no integration test from a subfolder of `tests/` with no
-//! `main.rs`, so this folder is built once.
+//! tests (`#[cfg(test)]` and `#[path]`), not as an integration test: the IDNA data tests of
+//! `tests/idna` (unit tests of `src/idna/mod.rs`, which read crate-private steps) share the JSON
+//! reader of this folder. (In U1c the skip rule of the urltestdata run also read a test-only
+//! count in `src/host.rs`; U2 removed it with the IDNA boundary it counted.) The tests here call
+//! only the public API (`parse`, `parse_with`, `can_parse`, `can_parse_with`, the getters,
+//! `validate`) and the public `transcode`. Cargo builds no integration test from a subfolder of
+//! `tests/` with no `main.rs`, so this folder is built once.
 //!
 //! **A missing data folder.** A local run without the checkout prints a skip line. CI syncs the
 //! checkout and sets `EP9_URL_REQUIRE_ADA=1`: there a missing folder or file fails (the form of

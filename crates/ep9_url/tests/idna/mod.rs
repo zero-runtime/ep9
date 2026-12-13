@@ -1,15 +1,18 @@
 // ep9 code, not ported from ada-url (R38 section 9.2: the IDNA data tests of phase U2).
 
-//! The L1 data tests of the IDNA step (R38 section 9.2, phase U2 pass 1), on data files that are
-//! not in the repo:
+//! The L1 data tests of the IDNA step (R38 section 9.2, phase U2), on data files that are not in
+//! the repo:
 //!
 //! ```text
-//!  idna_test_v2.rs      the direct form of ada's IdnaTestV2 test
-//!                       (tests/wpt_url_tests.cpp:73-107): ada's unicode::to_ascii on each case of
-//!                         the Unicode 17 IdnaTestV2.json (the node-test pin, node v24.22.1)
-//!                         the Unicode 18 IdnaTestV2.json of ada v4.1.1 (its 7 successes with a
-//!                         code point that Unicode 17 does not assign must fail: named, counted)
-//!                         IdnaTestV2-removed.json of ada v4.1.1 (all fail)
+//!  idna_test_v2.rs      IdnaTestV2.json (Unicode 17, the node-test pin, node v24.22.1; and the
+//!                       Unicode 18 file of ada v4.1.1, whose 7 successes with a code point that
+//!                       Unicode 17 does not assign must fail: named, counted) and
+//!                       IdnaTestV2-removed.json, in 2 forms:
+//!                         direct  ada's test idna_test_v2_to_ascii (tests/wpt_url_tests.cpp:
+//!                                 73-107): the host parser's to_ascii (unicode::to_ascii)
+//!                         WPT     IdnaTestV2.any.js: parse("https://" + input + "/x")
+//!  toascii.rs           toascii.json: ada's test toascii_encoding (its parse part) and the URL
+//!                       rows of toascii.window.js (the setter rows: U3)
 //!  idna_test_v2_txt.rs  IdnaTestV2.txt at Unicode 17.0.0 (oracle 2): the B1-B6 and C1, C2
 //!                       lines that the JSON files do not have; idna::to_ascii and to_unicode
 //!                       (to_unicode on the expected ToASCII output, and on an ASCII source as
@@ -17,12 +20,10 @@
 //! ```
 //!
 //! **Why these are crate unit tests.** `src/idna/mod.rs` compiles this folder into the crate's
-//! unit tests (`#[cfg(test)]` and `#[path]`): the direct form calls the steps around the IDNA
-//! step in ada's `unicode::to_ascii` (the percent-decode and the forbidden domain code point
-//! check of `unicode.rs`, crate-private), and the rule of the Unicode 18 file reads the
-//! Bidi_Class table. Until U2 pass 2 the host parser keeps the U1b boundary for a non-ASCII
-//! host, so the direct form builds ada's `unicode::to_ascii` here from the same steps. Cargo
-//! builds no integration test from a subfolder of `tests/` with no `main.rs`.
+//! unit tests (`#[cfg(test)]` and `#[path]`): the direct form calls the host parser's
+//! `to_ascii` (crate-private, the steps around the IDNA step in ada's `unicode::to_ascii`), and
+//! the rule of the Unicode 18 file reads the Bidi_Class table. Cargo builds no integration test
+//! from a subfolder of `tests/` with no `main.rs`.
 //!
 //! **The JSON reader** is the module `json` of the U1c data tests (`tests/support/json.rs`,
 //! compiled once, in `tests/support/mod.rs`): strings as UTF-16 units, so the escape `\uD800`
@@ -41,6 +42,7 @@ use crate::transcode;
 
 mod idna_test_v2;
 mod idna_test_v2_txt;
+mod toascii;
 
 /// Whether CI asks for every data file (`EP9_URL_REQUIRE_ADA=1`).
 fn required() -> bool {

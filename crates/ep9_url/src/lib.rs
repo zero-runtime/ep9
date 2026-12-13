@@ -44,17 +44,17 @@
 //!  url               include/ada/url_base.h, -inl.h, url_aggregator.h,    U1b (host: host.rs,
 //!                    -inl.h, src/url_aggregator.cpp; the opaque-path      U1b; setters: U3)
 //!                    strip of include/ada/helpers.h, src/helpers.cpp
-//!  host              src/url_aggregator.cpp (parse_host, parse_ipv4,      U1b (the IDNA step
-//!                    parse_ipv6, parse_opaque_host); to_ascii of          of a non-ASCII host:
-//!                    include/ada/unicode.h, src/unicode.cpp; its ASCII    U2)
-//!                    branch of src/ada_idna.cpp
+//!  host              src/url_aggregator.cpp (parse_host, parse_ipv4,      U1b; U2 (the call of
+//!                    parse_ipv6, parse_opaque_host); to_ascii of          the IDNA step for a
+//!                    include/ada/unicode.h, src/unicode.cpp (the IDNA     non-ASCII host)
+//!                    step itself: idna)
 //!  parser            include/ada/parser.h, src/parser.cpp:1840-2897       U1c (the fast entries
 //!                    (parse_url_impl, both store_values forms)            of :1-1839: U5a)
 //!  (this file)       include/ada/implementation.h, src/implementation.cpp U1c (href_from_file:
 //!                    (parse, can_parse; the limit as Options)             U3; the can_parse
 //!                                                                         fast fronts: U5a)
-//!  idna              src/ada_idna.cpp, include/ada/ada_idna.h; tables     U2 (the tables:
-//!                    generated from Unicode 17.0.0 in ada's layout        pass 1)
+//!  idna              src/ada_idna.cpp, include/ada/ada_idna.h; tables     U2
+//!                    generated from Unicode 17.0.0 in ada's layout
 //! ```
 //!
 //! The parser (U1c) is the first caller of the crate items from the public API. The items

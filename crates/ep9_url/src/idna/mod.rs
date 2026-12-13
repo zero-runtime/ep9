@@ -43,11 +43,13 @@
 //! tables are statics, so ada's lazy table init (`ensure_tables`, the inflater, the CRC check)
 //! is not ported, and none of the functions has a "tables missing" failure.
 //!
-//! The host parser (`host.rs`) still fails a host with a byte at or above 0x80 after the
-//! percent-decode (the U1b boundary); U2 pass 2 replaces that with a call of [`to_ascii()`].
+//! The host parser calls this step for a host that its fast paths do not take: `host.rs`
+//! `to_ascii` (ada's `unicode::to_ascii`) percent-decodes the host, calls the body of
+//! [`to_ascii()`], and refuses an empty result or a forbidden domain code point.
 //!
-//! The data tests (R38 section 9.2: the direct form of ada's `IdnaTestV2.json` run, and the
-//! `IdnaTestV2.txt` run) are in `tests/idna/`, built into the unit tests of this module.
+//! The data tests (R38 section 9.2: `IdnaTestV2.json` and `IdnaTestV2-removed.json` in 2 forms,
+//! ada's direct call and the WPT form `new URL("https://" + input + "/x")`; `toascii.json`;
+//! the `IdnaTestV2.txt` run) are in `tests/idna/`, built into the unit tests of this module.
 
 // rustfmt keeps out of the generated file: the generator writes its own layout, and
 // `gen-idna-tables.py --check` compares the file byte for byte.
@@ -74,6 +76,7 @@ use core::fmt;
 
 pub use tables::UNICODE_VERSION;
 pub use to_ascii::to_ascii;
+pub(crate) use to_ascii::to_ascii_into;
 pub use to_unicode::to_unicode;
 
 /// A domain that [`to_ascii()`] rejects. ada's `to_ascii` returns an empty string (or `false`)
