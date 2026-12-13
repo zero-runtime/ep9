@@ -146,7 +146,7 @@ and 9,016 lines; M: a script over `git ls-tree -r v4.1.1 include src`, run now).
 | Percent-encode sets (7 bitmaps), `percent_encode`, `percent_decode` | in | | M |
 | IDNA: `to_ascii`, `to_unicode`, map, NFC, punycode, label checks, identifier tables | in (logic) | tables are generated, section 6 | D |
 | The v4.1.1 fast paths and scanners | in, block B | speed only; each gets a "fast = general" test | D |
-| URLPattern (`url_pattern*`, `parser-inl.h`), 4,949 lines (D: sum of 10 M counts) | in, block C | node has a global `URLPattern`. Not in M4 exit 4 | M |
+| URLPattern (`url_pattern*`, `parser-inl.h`), 4,862 lines (D: sum of 9 M counts; the std regex provider, 87 lines, is out) | in, block C | node has a global `URLPattern`. Not in M4 exit 4 | M |
 | `ada::url` (1,808 lines) | out | node uses it only in `format` and `domainTo*` (`n26 src/node_url.cc:237, 264, 386`); both are done on the one type (section 8.1) | D |
 | `url_search_params` (575 lines) | out | node does not use it; ep9 has node's JS port (`e9 crates/ep9_rt/src/web/lib/url.js`) | M |
 | `url_pattern_list` (2,443 lines) | out | ada-only, not a web standard, not in v4.0.0 | M |
@@ -252,7 +252,7 @@ are G.
 | `src/parser.cpp:1-1839` | 1,839 | `fast.rs` (class tables, scalar scanners, 3 fast paths), `simd/scan.rs` | U5a, U5b |
 | `src/unicode_percent_encode.cpp` | 313 | `simd/pct.rs` | U5b |
 | the SIMD parts of `src/unicode.cpp`, `src/helpers.cpp` | (inside the counts above) | `simd/tabs.rs`, `simd/delim.rs`, `simd/mod.rs` (test, tables, force, report) | U5b |
-| the 10 pattern files | 4,949 (D) | `pattern/` : `init.rs`, `tokenizer.rs`, `parser.rs` (U6a); `mod.rs`, `component.rs`, `canonicalize.rs`, `regex.rs` (U6b) | U6a, U6b |
+| the 9 pattern files (8 in, 1 part) | 4,862 (D) | `pattern/` : `init.rs`, `tokenizer.rs`, `parser.rs` (U6a); `mod.rs`, `component.rs`, `canonicalize.rs`, `regex.rs` (U6b) | U6a, U6b |
 
 Size of the Rust port (G): core 4,500 lines, setters 1,200, IDNA logic 2,200 (+ a 700-line Python
 generator and a 150-line check script), fast paths 1,500, SIMD 1,200, URLPattern 3,500, tests 6,000
