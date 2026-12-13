@@ -1,0 +1,311 @@
+// node --test tools/url-ref/compare.test.mjs
+// The K classifier (compare.mjs) on small cases: the line forms, the host and Punycode helpers, the
+// 2 Unicode tests on a few lines in the form of the Unicode 17.0.0 files (written here, not the
+// files), rule 1 (a K feature counts only when the port equals ada, or a host holds an unassigned
+// code point), each K row of a level 1 case, the summary, and the command line (exit 0, 1, 2; no
+// case bytes without --show). Not a CI step (R38 section 9.4 keeps tools/url-ref out of CI).
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  classify,
+  compare,
+  FormatError,
+  hostOf,
+  K5_LIMIT,
+  loadUcd,
+  parseArgs,
+  parseCase,
+  parseResult,
+  punycodeDecode,
+  sameResult,
+  toUnicodeHost,
+  ucdFrom,
+} from "./compare.mjs";
+
+const COMPARE = path.join(path.dirname(fileURLToPath(import.meta.url)), "compare.mjs");
+
+// A few lines in the form of UnicodeData.txt (code point; name; category; ...).
+const UNICODE_DATA = [
+  "0030;DIGIT ZERO;Nd;0;EN;;0;0;0;N;;;;;",
+  "0031;DIGIT ONE;Nd;0;EN;;1;1;1;N;;;;;",
+  "0041;LATIN CAPITAL LETTER A;Lu;0;L;;;;;N;;;;0061;",
+  "0061;LATIN SMALL LETTER A;Ll;0;L;;;;;N;;;0041;;0041",
+  "0062;LATIN SMALL LETTER B;Ll;0;L;;;;;N;;;0042;;0042",
+  "0065;LATIN SMALL LETTER E;Ll;0;L;;;;;N;;;0045;;0045",
+  "00DF;LATIN SMALL LETTER SHARP S;Ll;0;L;;;;;N;;;;;",
+  "00E9;LATIN SMALL LETTER E WITH ACUTE;Ll;0;L;0065 0301;;;;N;;;00C9;;00C9",
+  "0301;COMBINING ACUTE ACCENT;Mn;230;NSM;;;;;N;;;;;",
+  "05D0;HEBREW LETTER ALEF;Lo;0;R;;;;;N;;;;;",
+  "0627;ARABIC LETTER ALEF;Lo;0;AL;;;;;N;;;;;",
+  "0661;ARABIC-INDIC DIGIT ONE;Nd;0;AN;;1;1;1;N;;;;;",
+  "200C;ZERO WIDTH NON-JOINER;Cf;0;BN;;;;;N;;;;;",
+  "4E00;<CJK Ideograph, First>;Lo;0;L;;;;;N;;;;;",
+  "9FFF;<CJK Ideograph, Last>;Lo;0;L;;;;;N;;;;;",
+  "",
+].join("\n");
+
+// A few lines in the form of DerivedBidiClass.txt: the @missing defaults (long names), then lines
+// (short names).
+const DERIVED_BIDI_CLASS = [
+  "# DerivedBidiClass-17.0.0.txt",
+  "# @missing: 0000..10FFFF; Left_To_Right",
+  "# @missing: 0590..05FF; Right_To_Left",
+  "# @missing: 0600..07BF; Arabic_Letter",
+  "0030..0039    ; EN # Nd  [10] DIGIT ZERO..DIGIT NINE",
+  "0301          ; NSM # Mn       COMBINING ACUTE ACCENT",
+  "0591..05BD    ; NSM # Mn  [45] HEBREW ACCENT ETNAHTA..HEBREW POINT METEG",
+  "0661          ; AN # Nd       ARABIC-INDIC DIGIT ONE",
+  "200C          ; BN # Cf       ZERO WIDTH NON-JOINER",
+  "",
+].join("\n");
+
+const UCD = ucdFrom(UNICODE_DATA, DERIVED_BIDI_CLASS);
+
+const ok = (href, extra = {}) => ({ href, ...extra });
+const c = (input, base = null, setters = []) => ({ input, base, setters });
+
+test("the result lines: fail, an href and 9 numbers (a space in the href), JSON", () => {
+  assert.equal(parseResult("fail"), null);
+  assert.deepEqual(parseResult("https://example.com/ 6 8 8 19 4294967295 19 4294967295 4294967295 2"), {
+    href: "https://example.com/",
+    numbers: [6, 8, 8, 19, 4294967295, 19, 4294967295, 4294967295, 2],
+  });
+  assert.deepEqual(parseResult("data:,a 1 2 5 5 5 5 4294967295 5 4294967295 4294967295 0"), {
+    href: "data:,a 1 2",
+    numbers: [5, 5, 5, 5, 4294967295, 5, 4294967295, 4294967295, 0],
+  });
+  assert.deepEqual(parseResult('{"href":"sc:x","results":[true,false,null]}'), { href: "sc:x", results: [true, false, null] });
+  for (const bad of ["", "https://example.com/", "https://e/ 1 2 3 4 5 6 7 8 x", "{nope", '{"href":1}', '{"href":"a:","numbers":[1]}', '{"href":"a:","results":[1]}']) {
+    assert.throws(() => parseResult(bad), FormatError, JSON.stringify(bad));
+  }
+});
+
+test("the case lines: a string, an object with a base and setters", () => {
+  assert.deepEqual(parseCase('"http://a"'), c("http://a"));
+  assert.deepEqual(parseCase('{"input":"x","base":"http://b/","setters":[["host","h"],["hash",""]]}'), c("x", "http://b/", [["host", "h"], ["hash", ""]]));
+  // A lone surrogate survives the JSON reader.
+  assert.equal(parseCase('"\\ud800"').input, "\ud800");
+  for (const bad of ["x", "1", "null", "[1]", '{"base":"a"}', '{"input":"a","base":1}', '{"input":"a","setters":[["nope","v"]]}', '{"input":"a","setters":{}}']) {
+    assert.throws(() => parseCase(bad), FormatError, bad);
+  }
+});
+
+test("equal results: the href, and the numbers and setter results that both give", () => {
+  assert.ok(sameResult(null, null));
+  assert.ok(!sameResult(null, ok("a:")));
+  assert.ok(sameResult(ok("a:", { numbers: [1, 2, 3, 4, 5, 6, 7, 8, 9] }), ok("a:")));
+  assert.ok(!sameResult(ok("a:", { numbers: [1, 2, 3, 4, 5, 6, 7, 8, 9] }), ok("a:", { numbers: [1, 2, 3, 4, 5, 6, 7, 8, 0] })));
+  assert.ok(!sameResult(ok("a:", { results: [true] }), ok("a:", { results: [false] })));
+  assert.ok(!sameResult(ok("a:", { results: [true] }), ok("a:", { results: [true, true] })));
+  assert.ok(!sameResult(ok("a:"), ok("b:")));
+});
+
+test("the host of an href", () => {
+  assert.equal(hostOf("https://example.com/a"), "example.com");
+  assert.equal(hostOf("https://u:p@host.invalid:8080/a?b#c"), "host.invalid");
+  assert.equal(hostOf("http://[::1]:80/"), "[::1]");
+  assert.equal(hostOf("file:///C:/x"), "");
+  assert.equal(hostOf("sc://h?q"), "h");
+  assert.equal(hostOf("sc://h#f"), "h");
+  assert.equal(hostOf("sc:/.//p"), null);
+  assert.equal(hostOf("mailto:x"), null);
+});
+
+test("Punycode: RFC 3492 sample A, short labels, the invalid forms", () => {
+  assert.equal(punycodeDecode("egbpdaj6bu4bxfgehfvwxn"), "\u0644\u064a\u0647\u0645\u0627\u0628\u062a\u0643\u0644\u0645\u0648\u0634\u0639\u0631\u0628\u064a\u061f");
+  assert.equal(punycodeDecode("mgb"), "\u0627");
+  assert.equal(punycodeDecode("zca"), "\u00df");
+  assert.equal(punycodeDecode("ab-j1t"), "a\u200cb");
+  assert.equal(punycodeDecode("e-xbb"), "e\u0301");
+  assert.equal(punycodeDecode("1-zmc"), "1\u0627");
+  assert.equal(punycodeDecode("e28h"), "\u{1f600}");
+  assert.equal(punycodeDecode("a-"), "a");
+  assert.equal(punycodeDecode(""), "");
+  for (const bad of ["-", "-a", "999999999999", "a\u00e9", "!"]) {
+    assert.equal(punycodeDecode(bad), null, bad);
+  }
+  assert.equal(toUnicodeHost("1.xn--mgb.XN--zca.xn--!.example"), "1.\u0627.\u00df.xn--!.example");
+});
+
+test("the Unicode tests: assigned (First/Last ranges), R/AL/AN with the @missing defaults", () => {
+  assert.ok(UCD.assigned(0x41) && UCD.assigned(0x4e00) && UCD.assigned(0x5000) && UCD.assigned(0x9fff));
+  assert.ok(!UCD.assigned(0x42) && !UCD.assigned(0xa000) && !UCD.assigned(0x10ffff));
+  assert.ok(UCD.rtl(0x627) && UCD.rtl(0x661) && UCD.rtl(0x5d0) && UCD.rtl(0x5ff) && UCD.rtl(0x7bf));
+  assert.ok(!UCD.rtl(0x41) && !UCD.rtl(0x31) && !UCD.rtl(0x5a0) && !UCD.rtl(0x7c0) && !UCD.rtl(0x200c));
+  assert.throws(() => ucdFrom("nope", ""), FormatError);
+  assert.throws(() => ucdFrom("", "0041 L"), FormatError);
+});
+
+test("equal, and rule 1: a K feature counts only when the port equals ada", () => {
+  assert.equal(classify(c("x"), null, null, null, UCD).cls, "equal");
+  assert.equal(classify(c("x"), ok("a:"), ok("a:"), undefined, UCD).cls, "equal");
+  // K1's feature, and ada = node (so the port differs from ada): a port bug, not K1.
+  const node = ok("https://1.xn--mgb/");
+  assert.deepEqual(classify(c("https://1.\u0627/"), null, node, node, UCD), { cls: "unexplained", reason: "port != ada" });
+  assert.deepEqual(classify(c("https://1.\u0627/"), null, node, null, UCD), { cls: "K1", reason: "port = ada" });
+  assert.deepEqual(classify(c("https://1.\u0627/"), null, node, undefined, UCD), { cls: "unexplained", reason: "no ada result" });
+  // An ASCII difference has no K row even when the port equals ada.
+  assert.deepEqual(classify(c("http://a/"), ok("http://a/"), ok("http://a/x"), ok("http://a/"), UCD), { cls: "unexplained", reason: "no K row" });
+  assert.deepEqual(classify(c("http://a/"), ok("http://a/"), ok("http://a/x"), ok("http://a/y"), UCD), { cls: "unexplained", reason: "port != ada" });
+});
+
+test("rule 1, its second branch: a host with a code point that Unicode 17 does not assign", () => {
+  // U+A000 (xn--wl7a) is not in the fixture's UnicodeData lines: "unassigned" here. The port
+  // differs from ada, and the branch makes the case a K row (a non-ASCII host: K6).
+  assert.equal(toUnicodeHost("xn--wl7a"), "\ua000");
+  assert.deepEqual(classify(c("x"), ok("https://xn--zca/"), ok("https://xn--wl7a/"), ok("https://other/"), UCD), {
+    cls: "K6",
+    reason: "unassigned in Unicode 17",
+  });
+  assert.deepEqual(classify(c("x"), null, ok("https://xn--wl7a/"), ok("https://xn--wl7a/"), UCD), {
+    cls: "K6",
+    reason: "unassigned in Unicode 17",
+  });
+  // A host whose code points are all assigned: the branch does not hold.
+  assert.deepEqual(classify(c("x"), ok("https://xn--zca/"), ok("https://xn--9ca/"), ok("https://other/"), UCD), { cls: "unexplained", reason: "port != ada" });
+  // An ASCII host is never "unassigned", whatever the lines hold (U+0042 is not in them).
+  assert.deepEqual(classify(c("x"), ok("https://b/"), ok("https://bb/"), ok("https://other/"), UCD), { cls: "unexplained", reason: "port != ada" });
+});
+
+test("K1: node parses a Bidi domain with a label that holds no R, AL or AN; the port fails", () => {
+  assert.equal(classify(c("x"), null, ok("https://1.xn--mgb/"), null, UCD).cls, "K1");
+  assert.equal(classify(c("x"), null, ok("https://a.xn--4db/"), null, UCD).cls, "K1");
+  // A label with an AN digit (U+0661, xn--9hb) makes a Bidi domain too.
+  assert.equal(toUnicodeHost("xn--9hb"), "\u0661");
+  assert.equal(classify(c("x"), null, ok("https://a.xn--9hb/"), null, UCD).cls, "K1");
+  // Every label holds an R or AL code point: not K1 (a non-ASCII host: K6).
+  assert.equal(classify(c("x"), null, ok("https://xn--mgb.xn--4db/"), null, UCD).cls, "K6");
+  // The port parses and node fails: not K1.
+  assert.equal(classify(c("x"), ok("https://1.xn--mgb/"), null, ok("https://1.xn--mgb/"), UCD).cls, "K6");
+});
+
+test("K2: a host with U+200C or U+200D", () => {
+  assert.equal(classify(c("x"), null, ok("https://xn--ab-j1t/"), null, UCD).cls, "K2");
+  assert.equal(toUnicodeHost("xn--ab-m1t"), "a\u200db");
+  assert.equal(classify(c("x"), null, ok("https://xn--ab-m1t/"), null, UCD).cls, "K2");
+  assert.equal(classify(c("x"), ok("https://xn--ab-j1t/"), null, ok("https://xn--ab-j1t/"), UCD).cls, "K2");
+});
+
+test("K3: both parse, and node's host is not NFC", () => {
+  assert.equal(classify(c("x"), ok("https://xn--9ca/"), ok("https://xn--e-xbb/"), ok("https://xn--9ca/"), UCD).cls, "K3");
+  // node's host is NFC: not K3 (a non-ASCII host: K6).
+  assert.equal(classify(c("x"), ok("https://xn--e-xbb/"), ok("https://xn--9ca/"), ok("https://xn--e-xbb/"), UCD).cls, "K6");
+});
+
+test("K4: a drive letter against a file: base, then a setter", () => {
+  const port = ok("file:///C:/y");
+  const node = ok("file:///C:/x");
+  for (const input of ["C:/x", "c|", " \tC|\\x", "file:C:/x", "FILE:c:"]) {
+    assert.equal(classify(c(input, "file:///a/b", [["pathname", "y"]]), port, node, port, UCD).cls, "K4", input);
+  }
+  // No setter, no file: base, or no drive letter: not K4 (ASCII hosts: no K row).
+  assert.equal(classify(c("C:/x", "file:///a/b"), port, node, port, UCD).cls, "unexplained");
+  assert.equal(classify(c("C:/x", "http://a/", [["pathname", "y"]]), port, node, port, UCD).cls, "unexplained");
+  assert.equal(classify(c("C:x/y", "file:///a/b", [["pathname", "y"]]), port, node, port, UCD).cls, "unexplained");
+  assert.equal(classify(c("CD:/x", "file:///a/b", [["pathname", "y"]]), port, node, port, UCD).cls, "unexplained");
+});
+
+test("K5: the port parses an ASCII host longer than 16,384 bytes, node fails", () => {
+  const long = ok(`https://${"a".repeat(K5_LIMIT + 1)}/`);
+  assert.equal(classify(c("x"), long, null, long, UCD).cls, "K5");
+  const edge = ok(`https://${"a".repeat(K5_LIMIT)}/`);
+  assert.deepEqual(classify(c("x"), edge, null, edge, UCD), { cls: "unexplained", reason: "no K row" });
+  // node parses and the port fails: not K5.
+  assert.equal(classify(c("x"), null, long, null, UCD).cls, "unexplained");
+});
+
+test("K6: another non-ASCII host; setter results count as a difference", () => {
+  assert.equal(classify(c("x"), null, ok("https://xn--zca/"), null, UCD).cls, "K6");
+  const p = ok("https://xn--zca/", { results: [false] });
+  const n = ok("https://xn--zca/", { results: [true] });
+  assert.equal(classify(c("x", null, [["host", "\u00df"]]), p, n, p, UCD).cls, "K6");
+});
+
+test("the summary: counts, reasons, no case bytes without show", () => {
+  // The 3 line forms mixed; a file may end with a newline or not.
+  const files = {
+    cases: '"https://a/secret-path"\n"https://1.\\u0627/"\n{"input":"https://b/other-secret"}\n',
+    port: 'https://a/secret-path 6 8 8 9 4294967295 9 4294967295 4294967295 2\nfail\n{"href":"https://b/other-secret"}\n',
+    node: '{"href":"https://a/secret-path"}\n{"href":"https://1.xn--mgb/"}\n{"href":"https://b/x"}',
+    ada: 'fail\nfail\n{"href":"https://b/y"}',
+  };
+  const { lines, unexplained } = compare(files, UCD);
+  assert.equal(unexplained, 1);
+  assert.deepEqual(lines, [
+    "compare: 3 cases: 1 equal, 2 differ",
+    "K1 1",
+    "K2 0",
+    "K3 0",
+    "K4 0",
+    "K5 0",
+    "K6 0",
+    "unexplained 1 (port != ada 1, no ada result 0, no K row 0)",
+    "#2 K1 (port = ada)",
+    "#3 unexplained (port != ada)",
+  ]);
+  assert.ok(!lines.join("\n").includes("secret"));
+  const shown = compare(files, UCD, true).lines.join("\n");
+  assert.ok(shown.includes("other-secret") && shown.includes("\u0627"));
+  // A side with another line count is a format error.
+  assert.throws(() => compare({ ...files, ada: "fail\n" }, UCD), /--ada: 1 lines for 3 cases/);
+});
+
+test("the command line: exit 0, 1 and 2", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "url-ref-compare-"));
+  try {
+    const write = (name, text) => {
+      const p = path.join(dir, name);
+      writeFileSync(p, text);
+      return p;
+    };
+    // loadUcd reads the 2 files of a folder.
+    const ucdDir = mkdtempSync(path.join(dir, "ucd-"));
+    writeFileSync(path.join(ucdDir, "UnicodeData.txt"), UNICODE_DATA);
+    writeFileSync(path.join(ucdDir, "DerivedBidiClass.txt"), DERIVED_BIDI_CLASS);
+    assert.ok(loadUcd(ucdDir).rtl(0x627));
+    const cases = write("cases.jsonl", '"https://a/secret-path"\n');
+    const same = write("same.out", "https://a/secret-path 6 8 8 9 4294967295 9 4294967295 4294967295 2\n");
+    const other = write("other.out", '{"href":"https://a/other"}\n');
+    const run = (...args) => spawnSync(process.execPath, [COMPARE, ...args], { encoding: "utf8" });
+    const base = ["--cases", cases, "--port", same, "--ucd", ucdDir];
+
+    let r = run(...base, "--node", same, "--ada", same);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^compare: 1 cases: 1 equal, 0 differ\n/);
+
+    r = run(...base, "--node", other, "--ada", other);
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stdout, /#1 unexplained \(port != ada\)/);
+    assert.ok(!r.stdout.includes("secret"));
+    r = run(...base, "--node", other, "--ada", other, "--show");
+    assert.ok(r.stdout.includes("secret-path"));
+
+    assert.equal(run(...base, "--node", same).status, 2);
+    assert.equal(run(...base, "--node", same, "--ada", write("bad.out", "nope\n")).status, 2);
+    assert.equal(run(...base, "--node", same, "--ada", same, "--extra").status, 2);
+    // A --ucd folder without the 2 files.
+    assert.equal(run("--cases", cases, "--port", same, "--node", same, "--ada", same, "--ucd", dir).status, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the arguments: each once, all 5 given", () => {
+  assert.deepEqual(parseArgs(["--cases", "c", "--port", "p", "--node", "n", "--ada", "a", "--ucd", "u", "--show"]), {
+    cases: "c",
+    port: "p",
+    node: "n",
+    ada: "a",
+    ucd: "u",
+    show: true,
+  });
+  assert.throws(() => parseArgs(["--cases", "c", "--cases", "d"]), FormatError);
+  assert.throws(() => parseArgs(["--cases"]), FormatError);
+  assert.throws(() => parseArgs(["--cases", "c", "--port", "p", "--node", "n", "--ada", "a"]), /--ucd is missing/);
+});

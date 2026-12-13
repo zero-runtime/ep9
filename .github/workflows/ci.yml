@@ -1197,9 +1197,9 @@ jobs:
       # <target>=<seconds of mutation>, one per target.
       FUZZ_SMOKE: frontend_compile=60 function_ctor=60 eval_context=60 regexp=60 unit_loader=60
       # Targets that are built and replayed on their seeds only (-runs=0, no mutation): the URL
-      # targets of research 38 section 9.5. url_parse joins FUZZ_SMOKE only after its first
-      # clean mutation run (route URL-FUZZ-FIRST); url_transcode is month-end only.
-      FUZZ_REPLAY: url_parse url_transcode
+      # targets of research 38 section 9.5. url_parse and url_setters join FUZZ_SMOKE only after
+      # their first clean mutation run (route URL-FUZZ-FIRST); url_transcode is month-end only.
+      FUZZ_REPLAY: url_parse url_transcode url_setters
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The +toolchain of fuzz/rust-toolchain.toml (the Miri pin); the root stable pin builds

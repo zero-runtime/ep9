@@ -12,7 +12,8 @@
 //!                    setters_tests.json and ada's extra file (U3): each setter, then every
 //!                    expected getter; the same skip rule. verifydnslength_tests.json:
 //!                    has_valid_domain
-//!  mutation.rs       200,000 inputs mutated from the WPT inputs with a fixed seed
+//!  mutation.rs       200,000 inputs mutated from the WPT inputs with a fixed seed; 100,000
+//!                    setter chains with the checks of the fuzz target url_setters (U3)
 //! ```
 //!
 //! **Why these are crate unit tests.** `src/lib.rs` compiles this folder into the crate's unit
