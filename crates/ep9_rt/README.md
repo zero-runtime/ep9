@@ -41,6 +41,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 | M4 W7 P1 ENC | TextEncoder, TextDecoder (src/web/) | no |
 | M4 W7 P4a USP | URLSearchParams (src/web/url.rs, lib/url.js) | no |
 | R38 U4 URL | URL (src/web/url.rs, lib/url.js, on the ada-url port crates/ep9_url) | no |
+| R38 U4b node:url | `node:url`, its WHATWG part (src/web/url.rs, lib/url.js) | no |
 
 ## Stage 1 rules
 
@@ -132,13 +133,12 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 - The e2e copies of node's `test-whatwg-url-*` files that need no `node:url` (28 files in
   `tests/e2e/web/`: 26 of the node-test pin and the 2 node v26 files of piece P4a), each with
   its "Rows out" comment, and ep9's own `url_*.js` programs. The 3 files of the pin that load
-  `node:url` (`-canparse`, `-invalidthis`, `-properties`) wait for phase U4b. The WPT data rows
+  `node:url` came with phase U4b (below). The WPT data rows
   (`urltestdata.json`, `setters_tests.json`) run in `crates/ep9_url`'s tests: the rt job has no
   node-test checkout. The 269 failure rows of `urltestdata.json` also run through the JS
   constructor, as in node's `-custom-parsing` (a copy of the rows:
   `tests/e2e/web/usp/urltestdata-failures.js`).
-- Gap: `URL.createObjectURL` and `URL.revokeObjectURL` (they need Blob), and the `node:url`
-  module with its 2 path forms of the constructor (phase U4b).
+- Gap: `URL.createObjectURL` and `URL.revokeObjectURL` (they need Blob).
 - Gap (engine texts): for a set of a property with only a getter, V8 names a URL receiver
   `[object URL]` and ep9_vm `#<Object>`; for a private member read on `undefined` or `null`,
   V8 names the class and ep9_vm writes `#<brand>`. The e2e copy of
@@ -148,6 +148,74 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   release, Mac, both binaries in one run), and the boot under `--gc-stress` 4.18 s -> 5.14 s
   (5 runs; M, debug, Mac). The URL-STARTUP gate of research 38 section 8.4 reads the gc-stress
   leg on the VM.
+
+## node:url (research 38 phase U4b)
+
+- `require('url')`, `require('node:url')` and `import 'node:url'` give one object, made at the
+  first use from the record of `lib/url.js` (`src/node/mod.rs`): `URL`, `URLSearchParams`,
+  `domainToASCII`, `domainToUnicode`, `pathToFileURL`, `fileURLToPath` and `urlToHttpOptions`,
+  data properties in node's order. `URL` and `URLSearchParams` are the classes of the globals
+  even after user code wrote the globals. `lib/url.js` ports the 5 functions from node v24.22.1
+  (`lib/url.js`, `lib/internal/url.js`) with node's error codes, and the 2 path forms of the
+  constructor; 4 more host functions of `src/web/url.rs` port node's binding
+  (`src/node_url.cc`):
+
+  ```text
+  domainToASCII(d)   ─► n.domainToASCII(`${d}`)   ─► "ws://x" + the hostname setter ─► hostname | ""
+  domainToUnicode(d) ─► n.domainToUnicode(`${d}`) ─► the same, then idna::to_unicode
+  pathToFileURL(p)   ─► path.posix/win32.resolve, a UNC host ─► new URL(p, {windows}) ─►
+                        n.pathToFileURL(p, windows, host, out) ─► href | undefined | false
+                        ("file://" + p with node's table of 15 escaped ASCII bytes, parsed,
+                        then the host set; undefined: the path does not parse, false: the host)
+  getURLOrigin(s)    ─► n.getOrigin(s) ─► origin | undefined (lib/url.js throws ERR_INVALID_URL)
+  ```
+
+  `getURLOrigin` is a record entry, not an export (node's one caller is `http2`).
+- Errors as node: `ERR_INVALID_ARG_TYPE`, `ERR_INVALID_ARG_VALUE` (a UNC path with no server
+  or no share), `ERR_INVALID_URL` (a UNC host that does not parse: `input` and `base`),
+  `ERR_INVALID_URL_SCHEME`, `ERR_INVALID_FILE_URL_HOST` (with the platform name),
+  `ERR_INVALID_FILE_URL_PATH` (with `input`), `ERR_MISSING_ARGS`.
+- `n.platform` is `process.platform`: the default of `{ windows }`. The path step calls
+  `path.posix.resolve` and `path.win32.resolve` of `src/node/path.rs` itself (node reads them
+  from the path module at each call, so a patch of that module changes node's step, not ep9's).
+- e2e: the 3 `test-whatwg-url-*` files of the pin that load `node:url` (`-canparse`,
+  `-invalidthis`, `-properties`) and 5 of the 15 `test-url-*` files of the pin, each with its
+  "Rows out" comment; ep9's own `url_node_*` programs (domains, file paths, `urlToHttpOptions`,
+  the module object, `import`, `getURLOrigin`); the row of all 16-bit chars of
+  `test-url-pathtofileurl.js` in `tests/plain/url_path_all_chars.js` (too slow under
+  `--gc-stress`). The `test-url-*` files of the pin:
+
+  | File | In? | Why |
+  |---|---|---|
+  | test-url-domain-ascii-unicode.js | in | domainToASCII, domainToUnicode (the ASCII part of 5 domains is `example`) |
+  | test-url-fileurltopath.js | in | fileURLToPath |
+  | test-url-invalid-file-url-path-input.js | in | fileURLToPath |
+  | test-url-pathtofileurl.js | in | pathToFileURL (one row in `tests/plain/`) |
+  | test-url-urltooptions.js | in | urlToHttpOptions (the host is `foo.bar.invalid`) |
+  | test-url-format.js | out | `url.format` (legacy: route NODE-URL) |
+  | test-url-format-invalid-input.js | out | `url.format` |
+  | test-url-format-whatwg.js | out | `url.format` of a URL with its 4 flags (NODE-URL) |
+  | test-url-is-url-internal.js | out | node's internal `isURL` on `url.parse` objects |
+  | test-url-parse-deprecation.js | out | `url.parse` |
+  | test-url-parse-format.js | out | `url.parse`, `url.format` |
+  | test-url-parse-invalid-input.js | out | `url.parse` |
+  | test-url-parse-query.js | out | `url.parse` |
+  | test-url-relative.js | out | `url.resolve`, `url.resolveObject` |
+  | test-url-revokeobjecturl.js | out | `URL.revokeObjectURL` (Blob) |
+
+- Differential run (a) level 2 (`tools/url-ref/level2.js` and `run-level2.py`, research 38
+  section 9.4): one script on ep9rt and on node v26.13.1 on the Mac, on the corpora of run (a)
+  level 1: 910,675 URLs (`new URL`, `canParse`, the 11 getters), 180,124 setter chains and
+  909,740 domains (`domainToASCII`, `domainToUnicode`). Differ: 2,035, 1,800 and 2,560, each
+  explained by the rule R-UCD replay; 0 unexplained; ep9rt gave the port's answer on every
+  case (`tools/url-ref/README.md`).
+- Gap: the legacy part of `node:url` (`url.parse`, `url.format`, `url.resolve`,
+  `url.resolveObject`, `url.Url`: route NODE-URL), `url.URLPattern` (phase U6c),
+  `url.fileURLToPathBuffer` (ep9rt has no Buffer).
+- Startup (U4b): the bootstrap compiles `lib/url.js` (about 85 KB, was 70 KB): `ep9rt -e 0`
+  6.27 ms -> 6.79 ms, the median of 300 runs (hyperfine -N; 69.9 M -> 74.7 M instructions,
+  peak RSS 11.6 MiB -> 12.4 MiB; M, release, Mac, both binaries in one run), and the boot under
+  `--gc-stress` 5.15 s -> 5.51 s (the median of 5 runs; M, debug, Mac).
 
 ## Stage 2 rules
 

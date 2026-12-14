@@ -1,0 +1,126 @@
+-- fileURLToPath, posix
+"file:///a/b" "/a/b"
+"file:///a%20b/c%2fd" TypeError ERR_INVALID_FILE_URL_PATH "File URL path must not include encoded / characters" [code,input] input URL file:///a%20b/c%2fd
+"file:///a%2Fb" TypeError ERR_INVALID_FILE_URL_PATH "File URL path must not include encoded / characters" [code,input] input URL file:///a%2Fb
+"file:///a%5Cb" "/a\\b"
+"file:///a%5cb" "/a\\b"
+"file:///%C3%A9" "/\u00e9"
+"file:///a%ZZ" URIError undefined "URI malformed" []
+"file:///a%" URIError undefined "URI malformed" []
+"file:///a?q#h" "/a"
+"file://localhost/a" "/a"
+"file://host/a" TypeError ERR_INVALID_FILE_URL_HOST "File URL host must be \"localhost\" or empty on <platform>" [code]
+"file:///C:/a" "/C:/a"
+"file:" "/"
+"FILE:///A" "/A"
+"https://a/b" TypeError ERR_INVALID_URL_SCHEME "The URL must be of scheme file" [code]
+"not a url" TypeError ERR_INVALID_URL "Invalid URL" [code,input] input "not a url"
+"file:///a/../b" "/b"
+-- fileURLToPath, windows
+"file:///C:/a/b" "C:\\a\\b"
+"file:///c:/a%20b" "c:\\a b"
+"file:///C:/a%2Fb" TypeError ERR_INVALID_FILE_URL_PATH "File URL path must not include encoded \\ or / characters" [code,input] input URL file:///C:/a%2Fb
+"file:///C:/a%5cb" TypeError ERR_INVALID_FILE_URL_PATH "File URL path must not include encoded \\ or / characters" [code,input] input URL file:///C:/a%5cb
+"file:///C|/a" "C:\\a"
+"file:///a/b" TypeError ERR_INVALID_FILE_URL_PATH "File URL path must be absolute" [code,input] input URL file:///a/b
+"file:///1:/a" TypeError ERR_INVALID_FILE_URL_PATH "File URL path must be absolute" [code,input] input URL file:///1:/a
+"file:///C" TypeError ERR_INVALID_FILE_URL_PATH "File URL path must be absolute" [code,input] input URL file:///C
+"file://host/share/a%20b" "\\\\host\\share\\a b"
+"file://xn--d-iga7r/share/x" "\\\\\u0131\u00edd\\share\\x"
+"file://127.0.0.1/s" "\\\\127.0.0.1\\s"
+"file://[::1]/s" "\\\\[::1]\\s"
+"file://localhost/C:/a" "C:\\a"
+"file:///C:/%C3%A9" "C:\\\u00e9"
+"file:///C:/a%ZZ" URIError undefined "URI malformed" []
+-- fileURLToPath, arguments
+null TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string or an instance of URL. Received null" [code]
+undefined TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string or an instance of URL. Received undefined" [code]
+number TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string or an instance of URL. Received type number (1)" [code]
+object TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string or an instance of URL. Received an instance of Object" [code]
+true TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string or an instance of URL. Received type boolean (true)" [code]
+symbol TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string or an instance of URL. Received type symbol (Symbol(s))" [code]
+array TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string or an instance of URL. Received an instance of Array" [code]
+function TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string or an instance of URL. Received function f" [code]
+legacy TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string or an instance of URL. Received an instance of Object" [code]
+URL "/x/y"
+subclass "/x/y z"
+shape "/p q"
+shape, other scheme TypeError ERR_INVALID_URL_SCHEME "The URL must be of scheme file" [code]
+shape, empty href TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string or an instance of URL. Received an instance of Object" [code]
+options "/a" "C:\\a"
+-- pathToFileURL, posix
+"/a/b" URL "file:///a/b"
+"/a/b/" URL "file:///a/b/"
+"/a//b" URL "file:///a/b"
+"/a/./b/../c" URL "file:///a/c"
+"/a/b/." URL "file:///a/b"
+"/a/b/.." URL "file:///a"
+"/" URL "file:///"
+"//" URL "file:///"
+"/%" URL "file:///%25"
+"/~" URL "file:///%7E"
+"/a b" URL "file:///a%20b"
+"/a#b?c" URL "file:///a%23b%3Fc"
+"/a\\b" URL "file:///a%5Cb"
+"/a[b]c^d|e" URL "file:///a%5Bb%5Dc%5Ed%7Ce"
+"/a\"b" URL "file:///a%22b"
+"/a\tb\nc\rd" URL "file:///a%09b%0Ac%0Dd"
+"/a\u0000b" URL "file:///a%00b"
+"/a\u0001b" URL "file:///a%01b"
+"/a\u007fb" URL "file:///a%7Fb"
+"/a\u0001" URL "file:///a"
+"/a\u001f" URL "file:///a"
+"/a " URL "file:///a%20"
+"/\u00e9" URL "file:///%C3%A9"
+"/\u20ac" URL "file:///%E2%82%AC"
+"/\ud83d\ude80" URL "file:///%F0%9F%9A%80"
+"/a\ud800b" URL "file:///a%EF%BF%BDb"
+"/\udc00" URL "file:///%EF%BF%BD"
+"/a:b" URL "file:///a:b"
+"/a;b=c&d" URL "file:///a;b=c&d"
+"/a'b(c)d*e+f,g$h!i@j" URL "file:///a'b(c)d*e+f,g$h!i@j"
+"/a{b}c<d>e`f" URL "file:///a%7Bb%7Dc%3Cd%3Ee%60f"
+-- pathToFileURL, windows
+"C:\\a\\b" URL "file:///C:/a/b"
+"c:\\a b\\" URL "file:///c:/a%20b/"
+"C:/a/b" URL "file:///C:/a/b"
+"C:\\a\\..\\b" URL "file:///C:/b"
+"C:\\a%b" URL "file:///C:/a%25b"
+"C:\\a~b" URL "file:///C:/a%7Eb"
+"C:\\a#b" URL "file:///C:/a%23b"
+"C:\\" URL "file:///C://"
+"\\\\srv\\share\\a b" URL "file://srv/share/a%20b"
+"\\\\SRV\\Share\\x" URL "file://srv/Share/x"
+"\\\\?\\C:\\a\\b" URL "file:///C:/a/b"
+"\\\\?\\UNC\\srv\\share\\x" URL "file://srv/share/x"
+"\\\\localhost\\share\\x" URL "file:///share/x"
+"\\\\127.0.0.1\\x" URL "file://127.0.0.1/x"
+"\\\\0x7f.1\\x" URL "file://127.0.0.1/x"
+"\\\\\u0131\u00edd\\x" URL "file://xn--d-iga7r/x"
+"\\\\xn--d-iga7r\\x" URL "file://xn--d-iga7r/x"
+"\\\\a b\\x" TypeError ERR_INVALID_URL "Invalid URL" [code,input,base] input "\\x" base "a b"
+"\\\\a:1\\x" TypeError ERR_INVALID_URL "Invalid URL" [code,input,base] input "\\x" base "a:1"
+"\\\\a%41\\x" URL "file://aa/x"
+"\\\\a%zz\\x" TypeError ERR_INVALID_URL "Invalid URL" [code,input,base] input "\\x" base "a%zz"
+"\\\\[::1]\\x" URL "file://[::1]/x"
+"\\\\a#b\\x" URL "file://a/x"
+"\\\\host" TypeError ERR_INVALID_ARG_VALUE "The argument 'path' Missing UNC resource path. Received '\\\\\\\\host'" [code]
+"\\\\\\no-server" TypeError ERR_INVALID_ARG_VALUE "The argument 'path' Empty UNC servername. Received '\\\\\\\\\\\\no-server'" [code]
+"\\\\?\\UNC\\\\x" URL "file:///x"
+"\\\\?\\UNC\\srv" TypeError ERR_INVALID_ARG_VALUE "The argument 'path' Missing UNC resource path. Received '\\\\\\\\?\\\\UNC\\\\srv'" [code]
+"\\\\" TypeError ERR_INVALID_ARG_VALUE "The argument 'path' Missing UNC resource path. Received '\\\\\\\\'" [code]
+"\\\\.\\pipe\\x" URL "file://./pipe/x"
+-- pathToFileURL, arguments
+undefined TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string. Received undefined" [code]
+null TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string. Received null" [code]
+number TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string. Received type number (42)" [code]
+bigint TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string. Received type bigint (42n)" [code]
+symbol TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string. Received type symbol (Symbol(s))" [code]
+object TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string. Received an instance of Object" [code]
+array TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string. Received an instance of Array" [code]
+String object TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string. Received an instance of String" [code]
+toPrimitive TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string. Received an instance of Object" [code]
+length 2 1
+options URL "file:///a" URL "file:///C:/a"
+a URL true true /a%20b 0
+relative true true true true true
