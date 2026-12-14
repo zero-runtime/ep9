@@ -35,7 +35,10 @@
 //!
 //! One entry is one parse, as ada's `ada_parse`; an entry with a base parses the base and then
 //! the input against it, as ada's `ada_parse_with_base` (a base that does not parse fails the
-//! entry). A line that is not in its form stops the run (exit 2, its line number on stderr).
+//! entry). Each entry's result goes into one heap object (one `Box`, under `black_box`), for a
+//! failure too, as `ada_parse` puts it in `new ada::result` and `ada_free` deletes it: the S-A
+//! loops on both sides hold one heap result object per entry (ada's C API form). A line that
+//! is not in its form stops the run (exit 2, its line number on stderr).
 #![forbid(unsafe_code)]
 
 use std::hint::black_box;
@@ -344,8 +347,9 @@ fn run(args: &[String]) -> Result<(), String> {
     for _ in 0..warmup {
         same(pass(&entries), check)?;
     }
-    let start = Instant::now();
+    // Allocated before the timer, as ada_ref.c allocates its sums before now_ns().
     let mut sums = Vec::with_capacity(usize::try_from(passes).unwrap_or(0));
+    let start = Instant::now();
     for _ in 0..passes {
         sums.push(pass(&entries));
     }
@@ -405,14 +409,17 @@ fn unhex(word: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// One entry: `Some(href length)` when it parses (module docs).
+/// One entry: `Some(href length)` when it parses (module docs). The result, a failure too, is
+/// put in one `Box` under `black_box` and freed at the end: the `new ada::result` and
+/// `ada_free` of ada's C API, so both S-A loops do the same work per entry.
 fn parse_entry(e: &Entry) -> Option<usize> {
     let url = match &e.base {
         None => ep9_url::parse(black_box(&e.input), None),
         Some(base) => ep9_url::parse(black_box(base), None)
             .and_then(|base| ep9_url::parse(black_box(&e.input), Some(&base))),
     };
-    black_box(url).ok().map(|url| url.as_bytes().len())
+    let url = black_box(Box::new(url));
+    url.as_ref().as_ref().ok().map(|url| url.as_bytes().len())
 }
 
 /// One pass over the set: the entries that parse and the bytes of their hrefs.

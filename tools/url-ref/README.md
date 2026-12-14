@@ -322,7 +322,8 @@ The data sets (R38 section 10.2), written by `urlbench sets` into the job's work
  speed.mjs sblist  url-new.js dump on node and on ep9rt over the ds1 lines: the S-B list keeps the
                    lines that both parse to the same href; the dropped lines are counted
  speed.mjs cells   url-new.js in paired rounds: S-B (ep9rt, node --jitless, node; mode href) and
-                   the boundary workloads (ep9rt; modes loop, canparse, new, href); every run must
+                   the boundary workloads (ep9rt; modes loop, canparse, new, href: end-to-end
+                   URL-class timings, the steps are API differences); every run must
                    print the expected line of its mode (node's check run; the --expect-stdout
                    rule of ep9-bench), else the cell is refused and has no number
  speed.mjs summary every number with its interval, the comparator versions and the label
@@ -337,14 +338,26 @@ Where the code and research 38 differ (the code is followed):
 - The 4 boundary workloads of R38 section 10.3 are (1) a host function that returns its argument,
   (2) + flatten, view and the ASCII scan, (3) + `ep9_url::parse`, (4) + the href string and the 9
   numbers. ep9_rt has no host function for (1) or (2): the URL class has parse, canParse and
-  update only. The read uses the 4 steps that the URL class gives, on one host: loop (the JS loop
-  and the list), canparse (the host call, flatten, view, scan and the parse without an href), new
-  (the full parse, the href string, the 9 numbers and the URL object) and href (the getter: S-B).
-  The R38 split of the host call from the string view stays open.
-- `ada_parse` of ada's C API (the only API a C reference can call: plan 11 D9) allocates its
-  result object (`new ada::result`), one heap allocation per parse more than `ada::parse` of the
-  C++ API, which node calls. So ada's S-A time holds that allocation, and its S-C count is one
-  above the C++ API's; the summary says so next to the numbers.
+  update only. So the read takes the 4 workloads that the URL class gives, on one host, as
+  end-to-end URL-class timings: loop (`sum += s.length`: the JS loop and the list), canparse
+  (`URL.canParse(s)`), new (`new URL(s)`) and href (`new URL(s).href` with the checksum: S-B). The
+  steps between them are API differences, not R38's component costs: canparse - loop (call +
+  view + can_parse: the JS wrapper, the host call, flatten, the view and the check path, which
+  makes no href buffer and is not a full parse), new - canparse (parse - can_parse + 9 numbers +
+  href string + URL object), href - new (getter + checksum). The R38 split of the host call from
+  the string view, and of the parse from the href string, stays open.
+- `ada_parse` of ada's C API (the only API a C reference can call: plan 11 D9) puts its result
+  in a heap object (`new ada::result`, freed by `ada_free`), for a failure too: one heap
+  allocation per entry more than `ada::parse` of the C++ API, which node calls (by value).
+  `urlbench` mirrors it: each entry's result goes into one `Box` under `black_box`, so both S-A
+  loops hold one heap result object per entry and do the same work. The shared cost pulls each
+  S-A ratio toward 1.00 (a ratio of 1.00 stays 1.00; no ratio crosses it); the summary says so
+  next to the S-A ratios. In S-C each side's blocks include that object: the parse's own count
+  is blocks - 1.
+- An S-A word needs equal work: when the 2 sides give other ok/hrefbytes on a set in any
+  measured sample, the word is "no word (outputs differ on <set>: <a> vs <b>)". A refused or
+  failed cell, or one without every measured round, has no number (no ns per URL, no ratio, no
+  step).
 - The `[profile.release]` copy in `crates/ep9_url/Cargo.toml` and its rt-guards URLCRATE check are
   in the tree since phase U1a (R38 section 4.1 places them there); U5c uses them as they are.
 
