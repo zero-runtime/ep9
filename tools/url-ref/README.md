@@ -277,8 +277,8 @@ Research 38 section 10: aims, not gate lines. No rented cloud box is a gate host
 is "provisional (no gate host)", has its interval and names its comparator. The hosts are ep9-x64
 and ep9-arm64 (the orchestrator's VM job, never inside a gate window); a number taken on the Mac
 is a smoke run and is never a reading. The read row of the decisions log is written from the VM
-summary; the prereg row (URL-SPEED-PREREG) fixes the job, the sets, the comparators, the rounds
-and the rule before any data.
+summary; the prereg row (URL-SPEED-PREREG-2; it replaces URL-SPEED-PREREG, whose job never ran)
+fixes the job, the sets, the comparators, the rounds and the rule before any data.
 
 ```text
  S-A  ep9_url::parse time per URL / ada C++ 4.0.0 time per URL (the ada inside node)
