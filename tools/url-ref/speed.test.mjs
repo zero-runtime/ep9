@@ -149,6 +149,30 @@ test("S-A: no word when the 2 sides' ok/hrefbytes differ on a set (checked first
   assert.equal(analyzeSa(warm, "ada-4.0.0").word, "aim met");
 });
 
+test("S-A CHECK: read from every measured sample, as the word; a later mismatch is not equal (values, rounds)", () => {
+  const sa = fakeSa({ ds1: 0.9, ds2: 0.95 });
+  // Round 20 of 1-31 (round 0 is the warm-up), not the first measured sample.
+  sa.samples.find((s) => s.round === 20 && s.set === "ds2" && s.side === "ada-4.0.0").hrefbytes = 91;
+  const { text, json } = summarize({ sa });
+  const check = text.slice(text.indexOf("\nCHECK:")).split("\n");
+  const line = (id) => check.find((l) => l.startsWith(`  ${id}  `));
+  assert.equal(line("ds1"), "  ds1  ep9_url 10/90; ada-4.0.0 10/90; ada-4.1.1 10/90  (equal)");
+  assert.doesNotMatch(line("ds2"), /\(equal\)/);
+  assert.match(line("ds2"), /NOT equal/);
+  assert.match(line("ds2"), /ada-4\.0\.0 10\/90 in rounds 1-19,21-31, 10\/91 in round 20;/);
+  assert.match(line("ds2"), /ep9_url 10\/90 in rounds 1-31;/);
+  // The same comparison drives the word: no word against ada-4.0.0, a word against ada-4.1.1.
+  assert.equal(json.sa["ada-4.0.0"].word, "no word (outputs differ on ds2: 10/90 vs 10/90,10/91)");
+  assert.equal(json.sa["ada-4.1.1"].word, "aim not met"); // a word (the fake 4.1.1 is faster)
+  assert.deepEqual([json.sa_check.ds1.equal, json.sa_check.ds2.equal], [true, false]);
+  assert.deepEqual(json.sa_check.ds2.sides["ada-4.0.0"].map((o) => [o.value, o.rounds.length]), [["10/90", 30], ["10/91", 1]]);
+  // A side with one value that the other sides do not give: every round is named.
+  const other = fakeSa({ ds1: 0.9 });
+  for (const s of other.samples) if (s.side === "ep9_url") s.ok = 9;
+  const t = summarize({ sa: other }).text;
+  assert.match(t, /^ {2}ds1 {2}ep9_url 9\/90 in rounds 1-31; ada-4\.0\.0 10\/90 in rounds 1-31; ada-4\.1\.1 10\/90 in rounds 1-31 {2}\(NOT equal/m);
+});
+
 /** A made-up cells run: ns per URL per engine and mode, with a small spread. */
 function fakeCells(base, modes, rounds = 15) {
   const samples = [];
@@ -199,7 +223,13 @@ test("summary: the label on every reading, the words, the S-C note", () => {
   assert.match(text, /aim: at most 1\.00 \(G\); word: aim not met/);
   assert.match(text, /REFUSED node href: round 3/);
   assert.match(text, /^ {2}ns per URL: ep9rt [\d.]+ \[[^\]]+\]; node-jitless [\d.]+ \[[^\]]+\]$/m); // no number for the refused cell
-  assert.equal(text.match(/^ {2}note: both loops hold one heap result object per entry \(ada's C API form: .*\); this shared cost pulls each ratio toward 1\.00$/gm).length, 2);
+  // The S-A harness note, in each S-A block: each side's work per entry, then the sentence; no
+  // claim on the direction of the ratio.
+  assert.equal(text.match(/^ {2}harness work per entry of each timed loop \(ada: tools\/url-ref\/ada_ref\.c bench_pass .*; ep9_url: crates\/ep9_url\/examples\/urlbench\.rs parse_entry\):$/gm).length, 2);
+  assert.equal(text.match(/^ {4}ada {6}ada_parse = one new ada::result .*ada_parse_with_base: .*then ada_is_valid, ada_get_href \(checks valid again\), ada_free = delete; .*$/gm).length, 2);
+  assert.equal(text.match(/^ {4}ep9_url {2}ep9_url::parse\(input\) by value; with a base, .*one Box::new\(result\) under black_box .*one Result read .*the drop of the Box$/gm).length, 2);
+  assert.equal(text.match(/^ {2}harness work is close, not equal; the C side makes 2 more API calls per entry \(ada_is_valid, ada_get_href; .*\); the read row states it$/gm).length, 2);
+  assert.doesNotMatch(text, /toward 1\.00|shared cost/);
   assert.match(text, /new ada::result/);
   assert.match(text, /each side's blocks include the result object of each entry .*: the parse's own count is blocks - 1;/);
   assert.match(text, /^boundary workloads: end-to-end URL-class timings \(ep9rt/m);

@@ -349,15 +349,29 @@ Where the code and research 38 differ (the code is followed):
 - `ada_parse` of ada's C API (the only API a C reference can call: plan 11 D9) puts its result
   in a heap object (`new ada::result`, freed by `ada_free`), for a failure too: one heap
   allocation per entry more than `ada::parse` of the C++ API, which node calls (by value).
-  `urlbench` mirrors it: each entry's result goes into one `Box` under `black_box`, so both S-A
-  loops hold one heap result object per entry and do the same work. The shared cost pulls each
-  S-A ratio toward 1.00 (a ratio of 1.00 stays 1.00; no ratio crosses it); the summary says so
-  next to the S-A ratios. In S-C each side's blocks include that object: the parse's own count
-  is blocks - 1.
+  `urlbench` mirrors it: each entry's result goes into one `Box` under `black_box`. The harness
+  work per entry of the 2 timed loops (the summary prints it next to the S-A ratios):
+  - C (`ada_ref.c` bench_pass, through `src/ada_c.cpp`; the 5 functions are the same in ada
+    4.0.0 and 4.1.1): `ada_parse` = one `new ada::result` (C++17: allocated before the parse)
+    holding `ada::parse(input)`; an entry with a base: `ada_parse_with_base` = `ada::parse(base)`
+    by value, then one `new ada::result` holding `ada::parse(input, &base)` (a failed base: one
+    `new ada::result` copy of it), the base freed on return; then `ada_is_valid`, `ada_get_href`
+    (it checks validity again) and `ada_free` (= `delete`). `ada.o` and `ada_ref.o` are built
+    apart (no LTO), so each of these calls is a real call.
+  - Rust (`urlbench.rs` parse_entry): `ep9_url::parse(input)` by value; an entry with a base:
+    `ep9_url::parse(base)`, then `ep9_url::parse(input, Some(&base))` (a failed base: its `Err`),
+    the base dropped before the Box; then one `Box::new(result)` under `black_box` (after the
+    parse: the result is moved in), one read of the `Result` (ok, and the href length from
+    `as_bytes`), the drop of the Box.
+
+  Harness work is close, not equal; the C side makes 2 more API calls per entry (`ada_is_valid`,
+  `ada_get_href`; Rust reads the `Result` once); the read row states it. In S-C each side's
+  blocks include the result object: the parse's own count is blocks - 1.
 - An S-A word needs equal work: when the 2 sides give other ok/hrefbytes on a set in any
-  measured sample, the word is "no word (outputs differ on <set>: <a> vs <b>)". A refused or
-  failed cell, or one without every measured round, has no number (no ns per URL, no ratio, no
-  step).
+  measured sample, the word is "no word (outputs differ on <set>: <a> vs <b>)". The CHECK block
+  reads the same all-sample comparison over every side: "(equal)" only when every measured
+  sample of every side gives one value; else each value with its rounds. A refused or failed
+  cell, or one without every measured round, has no number (no ns per URL, no ratio, no step).
 - The `[profile.release]` copy in `crates/ep9_url/Cargo.toml` and its rt-guards URLCRATE check are
   in the tree since phase U1a (R38 section 4.1 places them there); U5c uses them as they are.
 
