@@ -263,7 +263,7 @@ history	13-execution-modes.md	spikes/spike-c/src/vm_layout.rs:460-463	**The set 
 # the drift map would read them from that older commit, so each is pinned to its line at HEAD. The H16
 # F-R7 pin of facts_export.rs:86-100 is gone: the doc now cites 96-110 (its FIX value). H20:66 names
 # builtins.rs:1024 by its full path (the bare `:1024` was an older H20 token of abi/mod.rs).
-pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1185	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinDef \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1199	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinDef \{	0
 pin	H22-isolates-and-realms.md	crates/ep9_vm/src/runtime.rs:184	crates/ep9_vm/src/runtime.rs	^pub\(crate\) struct Shared \{	0
 pin	13-execution-modes.md	crates/ep9_vm/src/ic.rs:606	crates/ep9_vm/src/ic.rs	if rd\_i32\(hcell\, hc\:\:KIND\) \!\= hk\:\:ADD	0
 # spec-int merge (spec-temporal on m1m6/p5, 2026-11-05): dated record and Change-log rows keep the line of the
@@ -404,10 +404,10 @@ pin	H13-snapshot-stable-indices.md	docs/adr/README.md:144	docs/adr/README.md	^\|
 history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/realm.rs:266	4 Data (M7-P0 amendment: the 2026-11-06 fill row, AOT0, the C-18 root-slot form)	0fd056e4	^pub\(crate\) fn switch\(
 # M7-P1 fixer r2b: the 4 H20:64-66 builtins.rs refs came in the merge 385e6560 (git log -S does not read a
 # merge), and 978 and 1058 are older H20 tokens of other lines: each is pinned to its line at HEAD.
-pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1410	crates/ep9_vm/src/builtins.rs	^pub struct PropDef \{	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1490	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinModule \{	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1569	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinTable \{	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1621	crates/ep9_vm/src/builtins.rs	^pub fn check_tables\(	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1424	crates/ep9_vm/src/builtins.rs	^pub struct PropDef \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1504	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinModule \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1583	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinTable \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1635	crates/ep9_vm/src/builtins.rs	^pub fn check_tables\(	0
 # M7-P3 A2-ENTRY (C-10): `mod native` and `Cx::runtime_table` are no longer behind `spike-native`;
 # these rows say where 18492a40 (tag m7-p2) put the lines they name.
 history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/lib.rs:102-103	| Failed deopt (2026-10-29) |	18492a40	^#\[cfg\(feature \= \"spike\-native\"\)\]$
@@ -609,3 +609,19 @@ history	H14-frames-and-dispatch.md	`:229`	| 3 Verifier (M17-P2 amendment: the 20
 # the H14 row 1 Reviewer of the M17-P2 set read VM_LAYOUT_VERSION 1 at c70f2acf, so the row keeps the line of its commit.
 pin	H17-object-layout.md	crates/ep9_vm/src/versions.rs:109-118	crates/ep9_vm/src/versions.rs	^/// The VM layout \(C-18, doc 13 C-18	0	^pub const VM_LAYOUT_VERSION: u32 = 	0
 history	H14-frames-and-dispatch.md	crates/ep9_vm/src/versions.rs:118	| 1 Reviewer (M17-P2 amendment: the 2026-12-05 fill row, car 3 NL-1, the FunctionInfo vector word)	c70f2acf	^pub const VM_LAYOUT_VERSION: u32 = 1;$
+# T1 PR 3 (seam S-1): the code space and its tests moved from crates/ep9_baseline to crates/ep9_tier, so the
+# review rows that read the old files keep the numbers of the commit they read (H28: the T1-INFRA rewrite set of
+# 2026-12-03 at 45008b66 and 813bd423; H38: the older-sets row 3 Verifier, "M at b85ac870").
+history	H28-platform-layer.md	crates/ep9_baseline/src/space.rs:260	| 4 Data (T1-INFRA amendment: the 2026-12-03 rewrite row	45008b66	self\.space\.mem\.open_write\(self\.offset, self\.obj_len\)
+history	H28-platform-layer.md	crates/ep9_baseline/src/space.rs:260	| 1b Second reviewer (T1-INFRA amendment: the 2026-12-03 rewrite row	45008b66	self\.space\.mem\.open_write\(self\.offset, self\.obj_len\)
+history	H28-platform-layer.md	crates/ep9_baseline/tests/space.rs:221-225	| 1b Second reviewer (T1-INFRA amendment: the 2026-12-03 rewrite row	813bd423	let wx = stderr\.contains\("child: jit write protect supported = 1"\);
+history	H38-baseline-tier-t1.md	crates/ep9_baseline/src/space.rs:326-330	| 3 Verifier (H38 Accept PR, lane L3, older sets: the 2026-12-01 fill row, I2 and I4 built, I3 v0 code)	b85ac870	^    pub fn publish\(self, sink: &mut dyn PublishSink, name: &str\)
+history	H38-baseline-tier-t1.md	crates/ep9_baseline/tests/space.rs:80-110	| 3 Verifier (H38 Accept PR, lane L3, older sets: the 2026-12-01 fill row, I2 and I4 built, I3 v0 code)	b85ac870	^/// A sink whose registry step fails
+history	H38-baseline-tier-t1.md	crates/ep9_baseline/src/space.rs:126-129	| 3 Verifier (H38 Accept PR, lane L3, older sets: the 2026-12-01 fill row, I2 and I4 built, I3 v0 code)	b85ac870	^    fn profiler\(&mut self, code: Range<usize>, name: &str\)
+# T1 stage S4b PR 4a: the RuntimeTable literal of native.rs gets its `tail` field (entries 14-19), so its `};` and the
+# `cfg` line after it move down 1. The 3 rows that cite them are dated (a 2026-11-08 note and 2 change-log rows): each keeps
+# the lines of the commit that last set the cites.
+history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:93-108	[Note 2026-11-08, M7-P3 integration fixer (clarify; MODES-CHECK-w33 MCV-w33-1)	9e455b2b	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$
+history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:93-108	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the RuntimeTable list note	9e455b2b	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$
+history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:109	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the RuntimeTable list note	9e455b2b	^#\[cfg\(feature = "spike-native"\)\]$
+history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/native.rs:93-108	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the Failed deopt note	140871c65	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$

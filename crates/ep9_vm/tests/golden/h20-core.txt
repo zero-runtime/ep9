@@ -855,7 +855,10 @@ embed (not core): #[derive(Debug)] pub struct TierHooks { one line per pub field
 embed (not core): TierHooks field 00: pub on_hot: fn(&mut TierCx<'_>, FunctionRef<'_>, HotReason)
 embed (not core): TierHooks field 01: pub on_osr: fn(&mut TierCx<'_>, FunctionRef<'_>, u32) -> usize
 embed (not core): TierHooks field 02: pub on_invalidate: fn(&mut TierCx<'_>, CodeEntry)
+embed (not core): impl Drop for Registered<'_> { fn drop(&mut self) }
 embed (not core): impl ExecOptions :: pub const fn tier_hooks(self, &'static tier::TierHooks, tier::TierStart) -> ExecOptions
+embed (not core): impl Registered<'_> :: pub fn commit(mut self) -> CodeEntry
+embed (not core): impl Registered<'_> :: pub fn entry(&self) -> CodeEntry
 embed (not core): impl TierCx<'_> :: pub fn frame(&self) -> usize
 embed (not core): impl TierCx<'_> :: pub fn offset(&self) -> u32
 embed (not core): impl TierCx<'_> :: pub fn refuse(&mut self, FunctionRef<'_>, u8)
@@ -865,6 +868,7 @@ embed (not core): impl TierWord :: pub const fn cause(self) -> u8
 embed (not core): impl TierWord :: pub const fn hotness(self) -> u32
 embed (not core): impl TierWord :: pub const fn state(self) -> TierState
 embed (not core): impl core::fmt::Debug for FunctionRef<'_> { fn fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result }
+embed (not core): impl core::fmt::Debug for Registered<'_> { fn fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result }
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn bytecode(self) -> &'t [u8]
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn calls(self) -> u32
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn flags(self) -> u32
@@ -875,6 +879,7 @@ embed (not core): impl<'t> FunctionRef<'t> :: pub fn id(self) -> usize
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn parameter_count(self) -> u32
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn register_count(self) -> u32
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn tier(self) -> TierWord
+embed (not core): impl<'t> TierCx<'t> :: pub unsafe fn register<'r>(&mut self, FunctionRef<'r>, DispatchKind, Range<usize>) -> Result<Registered<'r>, InstallRefused> where 't: 'r
 embed (not core): pub const CAUSE_MAX: u8
 embed (not core): pub const CX_HEAP: usize
 embed (not core): pub const CX_OUT_ACC: usize
@@ -887,6 +892,28 @@ embed (not core): pub const HEAP_TLAB_CURSOR: usize
 embed (not core): pub const HEAP_TLAB_LIMIT: usize
 embed (not core): pub const HOTNESS_MAX: u32
 embed (not core): pub const RT_INLINE_CAP: usize
+embed (not core): pub struct Registered<'r> { .. }
 embed (not core): pub struct TierCx<'t> { .. }
 path: ep9_vm::tier = #[doc(hidden)] pub mod tier
 path: ep9_vm::tier::InstallError = native::InstallError
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum Family { Number, Access }
+embed (not core): #[repr(C)] #[derive(Debug)] pub struct RuntimeTableTail { one line per pub field }
+embed (not core): RuntimeTable field 14: pub tail: RuntimeTableTail
+embed (not core): RuntimeTableTail field 00: pub step1: RtFn1
+embed (not core): RuntimeTableTail field 01: pub run_t0: RtFn1
+embed (not core): RuntimeTableTail field 02: pub record_call: RtFn1
+embed (not core): RuntimeTableTail field 03: pub poll_loop: RtFn1
+embed (not core): RuntimeTableTail field 04: pub family_number: RtFn1
+embed (not core): RuntimeTableTail field 05: pub family_access: RtFn1
+embed (not core): pub const OPS_F: usize
+embed (not core): pub const OPS_I: usize
+embed (not core): pub const OPS_S: usize
+embed (not core): pub const OPS_T0: usize
+embed (not core): pub const RT_FAMILY_ACCESS: usize
+embed (not core): pub const RT_FAMILY_NUMBER: usize
+embed (not core): pub const RT_POLL_LOOP: usize
+embed (not core): pub const RT_RECORD_CALL: usize
+embed (not core): pub const RT_RUN_T0: usize
+embed (not core): pub const RT_STEP1: usize
+embed (not core): pub const STATS: bool
+embed (not core): pub const fn family_of(ep9_bytecode::Opcode) -> Option<Family>

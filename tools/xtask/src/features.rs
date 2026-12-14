@@ -7,6 +7,14 @@
 //! | default (`jit`) | `-p ep9_cli` |
 //! | jitless | `-p ep9_cli --no-default-features` |
 //! | aot | `-p ep9_unit --features aot` |
+//! | ep9c | `--manifest-path crates/ep9c/Cargo.toml --target-dir target` |
+//!
+//! `ep9c` (A1 PR-B; a1-design.md 4.2, route A2-H27Q4) is its own workspace with `aot` on by
+//! default, so its set names its manifest and the root target dir (the freshness line counts
+//! every untracked file under `crates` that git does not ignore; with this and the `.gitignore`
+//! line, no `crates/ep9c/target/` makes the line dirty). The `aot` set stays: the `ep9c`
+//! workspace does not run the `ep9_unit` tests, and the `aot`-only tests of `ep9_unit` have no
+//! other CI run. 4 sets x 3 steps = 12 cells.
 //!
 //! Each set runs `cargo build`, `cargo clippy --all-targets -- -D warnings` and `cargo test`,
 //! all with `--locked`. Every command runs even after a failure, so one run shows every broken
@@ -18,17 +26,27 @@ use std::process::Command;
 
 const USAGE: &str = "\
 usage: cargo xtask feature-matrix [options]
-  --set NAME        default, jitless or aot; repeat for more (default: all three)
+  --set NAME        default, jitless, aot or ep9c; repeat for more (default: all four)
   --step NAME       build, clippy or test; repeat for more (default: all three)
   --target TRIPLE   pass --target to every command (a cross target allows build and clippy
                     only, since its tests cannot run here)
   --dry-run         print the commands, run nothing";
 
-/// The feature sets: name and the package flags.
-pub(crate) const SETS: [(&str, &[&str]); 3] = [
+/// The feature sets: name and the package flags (`ep9c`: its own workspace, built into the root
+/// target dir).
+pub(crate) const SETS: [(&str, &[&str]); 4] = [
     ("default", &["-p", "ep9_cli"]),
     ("jitless", &["-p", "ep9_cli", "--no-default-features"]),
     ("aot", &["-p", "ep9_unit", "--features", "aot"]),
+    (
+        "ep9c",
+        &[
+            "--manifest-path",
+            "crates/ep9c/Cargo.toml",
+            "--target-dir",
+            "target",
+        ],
+    ),
 ];
 
 /// The steps, in run order.
@@ -152,10 +170,38 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
+    /// The per-package rule of one cell (H27 Rules: per package, never `--workspace`). Every set
+    /// but `ep9c` names its package with `-p`, as the 9 cells of the first 3 sets always did. The
+    /// set `ep9c` (its own workspace of one package, H27-Q4) names one manifest, exactly
+    /// `crates/ep9c/Cargo.toml` (a token that begins with `--manifest-path` or `-m` counts as
+    /// one), and no token that begins with `-p` or `--package` (`-p`, `-p<pkg>`, `-p=<pkg>`,
+    /// `--package`, `--package=<pkg>`). The rule does not look inside a short cluster such as
+    /// `-qp <pkg>`, but the 3 `ep9c` cells (build, test, clippy) are pinned in full
+    /// (`the_ep9c_set_builds_its_manifest_into_the_root_target_dir`), so any other added token
+    /// fails that pin. No cell has `--workspace` or `--all`.
+    fn one_package(set: &str, a: &[String]) -> bool {
+        let package = if set == "ep9c" {
+            let manifests = a
+                .iter()
+                .filter(|s| s.starts_with("--manifest-path") || s.starts_with("-m"));
+            let at = a.iter().position(|s| s == "--manifest-path");
+            manifests.count() == 1
+                && at
+                    .and_then(|i| a.get(i + 1))
+                    .is_some_and(|p| p == "crates/ep9c/Cargo.toml")
+                && !a
+                    .iter()
+                    .any(|s| s.starts_with("-p") || s.starts_with("--package"))
+        } else {
+            a.contains(&"-p".to_string())
+        };
+        package && !a.iter().any(|s| s == "--workspace" || s == "--all")
+    }
+
     #[test]
-    fn default_run_is_nine_cells_per_package_never_workspace() {
+    fn default_run_is_twelve_cells_per_package_never_workspace() {
         let o = parse_opts(&[]).unwrap();
-        assert_eq!(o.sets, ["default", "jitless", "aot"]);
+        assert_eq!(o.sets, ["default", "jitless", "aot", "ep9c"]);
         assert_eq!(o.steps, ["build", "clippy", "test"]);
         let mut n = 0;
         for set in &o.sets {
@@ -164,11 +210,86 @@ mod tests {
                 n += 1;
                 assert_eq!(a[0], *step);
                 assert!(a.contains(&"--locked".to_string()));
-                assert!(a.contains(&"-p".to_string()));
-                assert!(!a.iter().any(|s| s == "--workspace" || s == "--all"));
+                assert!(one_package(set, &a), "{set} {step}: {a:?}");
             }
         }
-        assert_eq!(n, 9);
+        assert_eq!(n, 12);
+    }
+
+    /// `--manifest-path` is a one-package form only in the set `ep9c`, and only with its own
+    /// manifest: the `ep9c` cell fails in another set, and in the set `ep9c` another manifest
+    /// (the root one builds every member), a second manifest (a token that begins with
+    /// `--manifest-path` or `-m` counts as one), a token that begins with `-p` or `--package`
+    /// (`-p`, `-p<pkg>`, `-p=<pkg>`, `--package`, `--package=<pkg>`), `--workspace` or `--all`
+    /// fails. The rule does not look inside a short cluster such as `-qp <pkg>`, but the 3 `ep9c`
+    /// cells (build, test, clippy) are pinned in full
+    /// (`the_ep9c_set_builds_its_manifest_into_the_root_target_dir`), so any other added token
+    /// fails that pin.
+    #[test]
+    fn a_manifest_path_cell_outside_the_ep9c_set_fails() {
+        let ep9c = cargo_args("ep9c", "build", None);
+        assert!(one_package("ep9c", &ep9c));
+        for set in ["default", "jitless", "aot"] {
+            assert!(!one_package(set, &ep9c), "{set}");
+        }
+        let root = args(&["build", "--locked", "--manifest-path", "Cargo.toml"]);
+        assert!(!one_package("ep9c", &root));
+        let root_eq = args(&["build", "--locked", "--manifest-path=Cargo.toml"]);
+        assert!(!one_package("ep9c", &root_eq));
+        for extra in [
+            "--manifest-path=Cargo.toml",
+            "-m",
+            "-mCargo.toml",
+            "-p",
+            "-pep9c",
+            "-p=ep9c",
+            "--package",
+            "--package=ep9c",
+            "--workspace",
+            "--all",
+        ] {
+            let mut b = ep9c.clone();
+            b.push(extra.to_string());
+            assert!(!one_package("ep9c", &b), "{extra}");
+        }
+        for extra in [["--package", "ep9c"], ["-p", "ep9c"], ["-m", "Cargo.toml"]] {
+            let mut b = ep9c.clone();
+            b.extend(args(&extra));
+            assert!(!one_package("ep9c", &b), "{extra:?}");
+        }
+        let ws = args(&["build", "--locked", "-p", "ep9_cli", "--workspace"]);
+        assert!(!one_package("default", &ws));
+    }
+
+    /// The fourth set (A1 PR-B): the ep9c manifest, the root target dir, and no feature flag
+    /// (its default features are `aot`, H27-Q1); the dry run prints those commands.
+    #[test]
+    fn the_ep9c_set_builds_its_manifest_into_the_root_target_dir() {
+        assert_eq!(
+            cargo_args("ep9c", "build", None).join(" "),
+            "build --locked --manifest-path crates/ep9c/Cargo.toml --target-dir target"
+        );
+        assert_eq!(
+            cargo_args("ep9c", "test", None).join(" "),
+            "test --locked --manifest-path crates/ep9c/Cargo.toml --target-dir target"
+        );
+        assert_eq!(
+            cargo_args("ep9c", "clippy", None).join(" "),
+            "clippy --locked --manifest-path crates/ep9c/Cargo.toml --target-dir target \
+             --all-targets -- -D warnings"
+        );
+        let o = parse_opts(&args(&["--set", "ep9c", "--dry-run"])).unwrap();
+        assert_eq!(o.sets, ["ep9c"]);
+        for step in STEPS {
+            let a = cargo_args("ep9c", step, None);
+            let at = a
+                .iter()
+                .position(|s| s == "--target-dir")
+                .expect("--target-dir");
+            assert_eq!(a[at + 1], "target");
+            assert!(!a.iter().any(|s| s.starts_with("--features") || s == "-p"));
+        }
+        assert_eq!(main(&args(&["--set", "ep9c", "--dry-run"])), Ok(true));
     }
 
     #[test]

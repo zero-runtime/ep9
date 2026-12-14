@@ -365,6 +365,69 @@ fn an_ff_00_file_name_is_read() {
     assert!(refused(&b).contains("FF 00"));
 }
 
+/// Many `FF 00` entries after one long file name share that name (route T1-PERF-FF00-MEM):
+/// each repeat is a clone of the first entry's `Arc`, not a copy of the name, so the reader's
+/// memory stays linear in the input (a copy per repeat grew with the square of the record
+/// size). The bytes are made by hand, as in `an_ff_00_file_name_is_read`.
+#[test]
+fn ff_00_repeats_share_one_name() {
+    const REPEATS: usize = 2000;
+    let name = "n".repeat(4096);
+    let mut r = Vec::new();
+    r.extend((RecordId::DebugInfo as u32).to_ne_bytes());
+    r.extend(0u32.to_ne_bytes()); // total_size, set below
+    r.extend(0u64.to_ne_bytes());
+    r.extend(0x10u64.to_ne_bytes());
+    r.extend((1 + REPEATS as u64).to_ne_bytes());
+    r.extend(0x10u64.to_ne_bytes());
+    r.extend(1u32.to_ne_bytes());
+    r.extend(0u32.to_ne_bytes());
+    r.extend(name.as_bytes());
+    r.push(0);
+    for i in 0..REPEATS as u64 {
+        r.extend((0x14 + 4 * i).to_ne_bytes());
+        r.extend((2 + i as u32).to_ne_bytes());
+        r.extend(0u32.to_ne_bytes());
+        r.extend([0xFF, 0]);
+    }
+    r.resize(r.len().next_multiple_of(8), 0);
+    let n = u32::try_from(r.len()).unwrap();
+    r[4..8].copy_from_slice(&n.to_ne_bytes());
+    let mut b = JitDump::new(
+        Vec::new(),
+        &DumpHeader {
+            elf_mach: EM_AARCH64,
+            pid: 1,
+            timestamp: 0,
+        },
+    )
+    .unwrap()
+    .into_inner_for_test();
+    b.extend(r);
+    let (_, recs) = read_jitdump(&b).unwrap();
+    let [ReadRecord::DebugInfo { entries, .. }] = &recs[..] else {
+        panic!("not one DEBUG_INFO record: {} records", recs.len());
+    };
+    assert_eq!(entries.len(), 1 + REPEATS);
+    let first = &entries[0].3;
+    assert_eq!(
+        (entries[0].0, entries[0].1, &**first),
+        (0x10, 1, name.as_str())
+    );
+    for (i, e) in entries.iter().enumerate().skip(1) {
+        assert!(
+            Arc::ptr_eq(&e.3, first),
+            "entry {i} has its own copy of the name"
+        );
+        assert_eq!(
+            (e.0, e.1, e.2),
+            (0x14 + 4 * (i as u64 - 1), 1 + i as u32, 0)
+        );
+    }
+    // One allocation for the name: the first entry and each repeat hold it.
+    assert_eq!(Arc::strong_count(first), 1 + REPEATS);
+}
+
 /// perf gives a DEBUG_INFO to the next CODE_LOAD whatever its address, so the pair is one
 /// write: a writer that counts `write` calls sees 1 call for the 2 records, the DEBUG_INFO
 /// `code_addr` is the code address, and the records read back in that order.
@@ -415,7 +478,7 @@ fn the_debug_info_and_its_code_load_are_one_write() {
             ReadRecord::DebugInfo { addr: 0x9000, entries, .. },
             ReadRecord::CodeLoad { addr: 0x9000, index: 0, .. },
             ReadRecord::CodeLoad { addr: 0x9000, index: 1, .. },
-        ] if entries == &[(0x9004, 4, 0, "b.js".to_owned())]),
+        ] if entries == &[(0x9004, 4, 0, Arc::from("b.js"))]),
         "{recs:?}"
     );
 }
@@ -622,6 +685,112 @@ fn an_existing_file_at_the_path_is_refused() {
     assert_eq!(recs.len(), 2);
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_dir_all(&dir2).unwrap();
+}
+
+/// Plants a failure of the next `JitDumpFile::start` on this thread (the test hook
+/// `START_FAILS`).
+#[cfg(unix)]
+fn fail_next_start(f: impl FnOnce(&Path) -> io::Error + 'static) {
+    START_FAILS.set(Some(Box::new(f)));
+}
+
+/// Nothing, not even a link, is at `p`.
+#[cfg(unix)]
+fn nothing_at(p: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// The failure path of `JitDumpFile::create_in` (route T1-PERF-CLEANUP), through the test hook
+/// that makes `start` fail after the new file is made. Each time the error keeps the kind of
+/// the failure, and its text says what the cleanup did. (1) The new file is removed, and the
+/// same call then works. (2) A file put at the path before the cleanup is kept. (3) A file
+/// that is gone before the cleanup: nothing is removed. (4) A removal that fails (the
+/// directory has no write access) leaves the file, and the next `create_in` gives
+/// `AlreadyExists`.
+#[cfg(unix)]
+#[test]
+fn a_failed_start_removes_only_the_file_it_made() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("startfail");
+    let path = jitdump_path(&dir, std::process::id());
+
+    // (1) The new file (empty, made by this call) is removed.
+    fail_next_start(|p| {
+        let m = std::fs::symlink_metadata(p).expect("the new file is at the path");
+        assert!(m.is_file() && m.len() == 0, "{m:?}");
+        io::Error::new(io::ErrorKind::PermissionDenied, "planted map failure")
+    });
+    let e = JitDumpFile::create_in(&dir).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    let text = e.to_string();
+    assert!(
+        text.starts_with("planted map failure; cleanup of "),
+        "{text}"
+    );
+    assert!(text.ends_with(": the new file is removed"), "{text}");
+    assert!(nothing_at(&path), "the new file is gone");
+    // The negative control: with no planted failure the same call makes a whole file.
+    let f = JitDumpFile::create_in(&dir).unwrap();
+    f.close().unwrap();
+    read_jitdump(&std::fs::read(&path).unwrap()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    // (2) Another file is put at the path before the cleanup: it is kept.
+    fail_next_start(|p| {
+        std::fs::remove_file(p).unwrap();
+        std::fs::write(p, b"another").unwrap();
+        io::Error::other("planted header failure")
+    });
+    let e = JitDumpFile::create_in(&dir).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::Other);
+    assert!(
+        e.to_string()
+            .ends_with(": not removed: another file is at the path now"),
+        "{e}"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"another",
+        "the other file is kept"
+    );
+    std::fs::remove_file(&path).unwrap();
+
+    // (3) The new file is gone before the cleanup.
+    fail_next_start(|p| {
+        std::fs::remove_file(p).unwrap();
+        io::Error::other("planted")
+    });
+    let e = JitDumpFile::create_in(&dir).unwrap_err();
+    assert!(
+        e.to_string().ends_with(": the new file is gone already"),
+        "{e}"
+    );
+    assert!(nothing_at(&path));
+
+    // (4) The removal fails: the directory has no write access when the cleanup runs.
+    fail_next_start(|p| {
+        let d = p.parent().unwrap();
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o500)).unwrap();
+        io::Error::other("planted")
+    });
+    let e = JitDumpFile::create_in(&dir).unwrap_err();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if e.to_string().ends_with(": the new file is removed") {
+        // root, or a file system with no mode checks: the mode did not stop the removal.
+        eprintln!("the directory mode did not stop the removal: case (4) not checked here");
+        assert!(nothing_at(&path));
+    } else {
+        assert!(
+            e.to_string()
+                .contains(": the new file is left: its removal failed ("),
+            "{e}"
+        );
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_file(), "left");
+        let again = JitDumpFile::create_in(&dir).unwrap_err();
+        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+        std::fs::remove_file(&path).unwrap();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A symbolic link at the path is refused (O_NOFOLLOW): the file is not written through it.

@@ -179,11 +179,11 @@ else
 fi
 
 # 11) The ep9_vm features `spike-native` (Spike B's native entry) and `ic-stats` (IC counters)
-#     and `fastdiff-hits` (FASTDIFF hit counts) are never in the ep9 graph, default or jitless (plan
-#     M0 month 2, rule 11; H27). Control: `-p ep9_vm --features spike-native,ic-stats,fastdiff-hits`.
+#     and `fastdiff-hits` (FASTDIFF hit counts) and `tier-stats` (T1 report counts) are never in
+#     the ep9 graph, default or jitless (plan M0 month 2, rule 11; H27). Control: -p ep9_vm, all 4.
 if grep -q "ep9_cli" <<< "$members" && member_exists ep9_vm; then
-  for feat in spike-native ic-stats fastdiff-hits; do
-    feature_check 11 ep9_vm "$feat" on "control: -p ep9_vm --features spike-native,ic-stats,fastdiff-hits" -p ep9_vm --features spike-native,ic-stats,fastdiff-hits
+  for feat in spike-native ic-stats fastdiff-hits tier-stats; do
+    feature_check 11 ep9_vm "$feat" on "control: -p ep9_vm --features spike-native,ic-stats,fastdiff-hits,tier-stats" -p ep9_vm --features spike-native,ic-stats,fastdiff-hits,tier-stats
     feature_check 11 ep9_vm "$feat" off "the default ep9 (-p ep9_cli)" -p ep9_cli
     feature_check 11 ep9_vm "$feat" off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
   done
@@ -559,19 +559,24 @@ if [ "${CI:-}" = true ]; then
 fi
 bash tools/ep9-typecheck/lock-guard.sh || fail=1
 
-# 28) ep9_baseline (H38 R7) has normal and build dependencies within ep9_masm and ep9_platform:
-#     no edge to ep9_bytecode until the unlock row (engine line, DL RD-6; or DEBT-5b, DL RD-5).
-#     ep9_vm is allowed by R7, but the crate uses it as a dev-dependency only.
-deps_within 28 ep9_baseline ep9_masm ep9_platform
+# 28) ep9_baseline (H38 R7) has normal and build dependencies within ep9_masm: no edge to
+#     ep9_bytecode until the unlock row (engine line, DL RD-6; or DEBT-5b, DL RD-5). Since T1
+#     PR 3 (seam S-1, the T1 S4 design section 12) it is the translator only: the code space
+#     moved to ep9_tier, so it has no ep9_platform edge (the translator places no code).
+deps_within 28 ep9_baseline ep9_masm
 
-# 29) No workspace member depends on ep9_baseline, of any edge kind (H38 R7: no binary links
-#     it until the unlock row). Control: check 14's query on its sample graph (above).
-if ! member_exists ep9_baseline; then
-  ok "(29) ep9_baseline does not exist yet"
-else
-  users="$(dependents_of ep9_baseline "$meta" | paste -sd ' ' -)"
-  if [ -z "$users" ]; then ok "(29) no workspace member depends on ep9_baseline"; else bad "(29) ep9_baseline must have no dependent; it has: $users"; fi
-fi
+# 29) No workspace member depends on ep9_baseline or on ep9_tier, of any edge kind (H38 R7: no
+#     binary links the T1 code until the unlock row; since T1 PR 3 the code space and the
+#     publish into the VM are in ep9_tier). Control: check 14's query on its sample graph
+#     (above).
+for c in ep9_baseline ep9_tier; do
+  if ! member_exists "$c"; then
+    ok "(29) $c does not exist yet"
+  else
+    users="$(dependents_of "$c" "$meta" | paste -sd ' ' -)"
+    if [ -z "$users" ]; then ok "(29) no workspace member depends on $c"; else bad "(29) $c must have no dependent; it has: $users"; fi
+  fi
+done
 
 # 30) The source of ep9_baseline names no ep9_bytecode path (H38 R7) and has no feature gate
 #     (H38 R5: the finalizer call of A3 is the one allowed gate; it is not built yet): no

@@ -17,3 +17,9 @@
      11      88  load_global  RtFn0
      12      96  alloc_site  RtFn2
      13     104  clone_widen  RtFn3
+     14     112  step1  RtFn1
+     15     120  run_t0  RtFn1
+     16     128  record_call  RtFn1
+     17     136  poll_loop  RtFn1
+     18     144  family_number  RtFn1
+     19     152  family_access  RtFn1

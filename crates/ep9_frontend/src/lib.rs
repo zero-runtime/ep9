@@ -51,7 +51,7 @@ pub use bytecodegen::{
     compile_module, compile_script, compile_script_with_completion,
 };
 pub use depth::{AST_CAP, DepthLayer, PRESCAN_CAP};
-pub use eval::compile_eval;
+pub use eval::{compile_eval, compile_shim_script_with_completion};
 pub use function_ctor::compile_function_ctor;
 pub use position::{LineMap, Position};
 pub use scope::ScopeAnalysis;
