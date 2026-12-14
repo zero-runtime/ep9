@@ -21,7 +21,9 @@
 //! - U1a (here): the scalar and SWAR bodies, as ada builds them on a target with no SIMD (the
 //!   `#else` branch of `has_tabs_or_newline`, `unicode.cpp:229-256`). R38 section 4.4 allows
 //!   only scalar and SWAR code before U5b.
-//! - U2: `to_ascii` (`unicode.cpp:678-694`): it calls the IDNA step (`idna/`).
+//! - U1b: `to_ascii` (`unicode.cpp:678-694`) is in `host.rs` (R38 section 3: the host module
+//!   holds the ASCII half of `to_ascii`); its IDNA step for a non-ASCII host is phase U2
+//!   (`idna/`).
 //! - U5b: the SIMD bodies of `has_tabs_or_newline` (`unicode.cpp:70-227`, `simd/tabs.rs`) and of
 //!   `percent_encode_suffix` (`src/unicode_percent_encode.cpp`, `simd/pct.rs`). ada calls the
 //!   suffix encoder when 48 or more bytes are left; its scalar body is the byte loop that

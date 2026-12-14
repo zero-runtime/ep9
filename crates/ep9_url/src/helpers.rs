@@ -21,9 +21,9 @@
 //!
 //! - U1a (here): the functions above, with the table body of the 2 host-delimiter scans (ada's
 //!   body for a target with no SIMD, `helpers.cpp:498-519, 747-767`).
-//! - U1b: `get_state` and `to_string(ada::state)` (`helpers.cpp:48-93, 1088-1091`) go with
-//!   `state.rs`; `strip_trailing_spaces_from_opaque_path` (`helpers.cpp:1029-1041`) goes with
-//!   the URL type in `url.rs` (both need a type of U1b).
+//! - U1b, in `state.rs` and `url.rs`: `get_state` and `to_string(ada::state)`
+//!   (`helpers.cpp:48-93, 1088-1091`); `strip_trailing_spaces_from_opaque_path`
+//!   (`helpers.cpp:1029-1041`), a method of `Url` (both need a type of U1b).
 //! - U5b: the SIMD bodies of the 2 host-delimiter scans (`helpers.cpp:241-497, 520-746`,
 //!   `simd/delim.rs`), with `trailing_zeroes` and the NEON mask helpers (`helpers.cpp:180-236`).
 //!
@@ -68,7 +68,7 @@ pub(crate) fn prune_hash<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
 }
 
 /// The first index at or after `from` of `byte` in `view` (ada `find(byte, from)`).
-fn find_byte_from(view: &[u8], byte: u8, from: usize) -> Option<usize> {
+pub(crate) fn find_byte_from(view: &[u8], byte: u8, from: usize) -> Option<usize> {
     let rest = view.get(from..)?;
     rest.iter().position(|&c| c == byte).map(|i| i + from)
 }

@@ -28,7 +28,7 @@
 //!  scheme            include/ada/scheme.h, -inl.h                         U1a
 //!  components        include/ada/url_components.h, -inl.h, src/url_components.cpp   U1a
 //!  checkers          include/ada/checkers.h, -inl.h, src/checkers.cpp     U1a (no AVX-512 body)
-//!  unicode           include/ada/unicode.h, -inl.h, src/unicode.cpp       U1a (to_ascii: U2;
+//!  unicode           include/ada/unicode.h, -inl.h, src/unicode.cpp       U1a (to_ascii: host;
 //!                                                                         SIMD bodies: U5b)
 //!  helpers           include/ada/helpers.h, src/helpers.cpp               U1a (the state names
 //!                                                                         and the opaque-path
@@ -36,12 +36,21 @@
 //!  ip                include/ada/url_ip-inl.h                             U1a (no AVX-512 body)
 //!  serializers       include/ada/serializers.h, src/serializers.cpp       U1a
 //!  transcode         not in ada: Latin-1 and UTF-16 to UTF-8 (the VM string boundary)   U1a
+//!  state             include/ada/state.h; get_state of src/helpers.cpp    U1b
+//!  url               include/ada/url_base.h, -inl.h, url_aggregator.h,    U1b (host: host.rs,
+//!                    -inl.h, src/url_aggregator.cpp; the opaque-path      U1b; setters: U3)
+//!                    strip of include/ada/helpers.h, src/helpers.cpp
+//!  host              src/url_aggregator.cpp (parse_host, parse_ipv4,      U1b (the IDNA step
+//!                    parse_ipv6, parse_opaque_host); to_ascii of          of a non-ASCII host:
+//!                    include/ada/unicode.h, src/unicode.cpp; its ASCII    U2)
+//!                    branch of src/ada_idna.cpp
 //! ```
 //!
-//! Until the callers land (the URL type and the host parser in U1b, the parser in U1c), the
-//! leaf items have no user outside their unit tests, so each leaf module carries an `expect`
-//! of `dead_code` outside `cfg(test)`. The expectation fails the build when a module has no
-//! unused item left, so it is removed as the callers arrive.
+//! Until the callers land (the parser in U1c, the setters in U3), the crate items have no
+//! user outside their unit tests, so each module with such items carries an `expect` of
+//! `dead_code` outside `cfg(test)`. The expectation fails the build when a module has no
+//! unused item left, so it is removed as the callers arrive. The host parser (U1b) calls the
+//! leaf modules, but it has no caller before the parser either, so their items stay unused.
 //!
 //! The rules of every module (R38 sections 4.3, 4.4):
 //!
@@ -77,14 +86,10 @@ mod character_sets;
     not(test),
     expect(
         dead_code,
-        reason = "U1a: the callers land in U1b (host) and U1c (parser)"
+        reason = "U1a: the callers (host.rs, U1b) have no caller before the parser (U1c)"
     )
 )]
 mod checkers;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "U1a: the caller (Url::validate) lands in U1b")
-)]
 mod components;
 mod error;
 #[cfg_attr(
@@ -97,9 +102,14 @@ mod error;
 mod helpers;
 #[cfg_attr(
     not(test),
+    expect(dead_code, reason = "U1b: the caller (the parser) lands in U1c")
+)]
+mod host;
+#[cfg_attr(
+    not(test),
     expect(
         dead_code,
-        reason = "U1a: the callers (parse_ipv4, parse_ipv6) land in U1b"
+        reason = "U1a: the callers (parse_ipv4, parse_ipv6 in host.rs, U1b) have no caller before the parser (U1c)"
     )
 )]
 mod ip;
@@ -115,10 +125,15 @@ mod scheme;
     not(test),
     expect(
         dead_code,
-        reason = "U1a: the callers (parse_ipv4, parse_ipv6) land in U1b"
+        reason = "U1a: the callers (parse_ipv4, parse_ipv6 in host.rs, U1b) have no caller before the parser (U1c)"
     )
 )]
 mod serializers;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "U1b: the caller (the parser) lands in U1c")
+)]
+mod state;
 pub mod transcode;
 #[cfg_attr(
     not(test),
@@ -128,10 +143,19 @@ pub mod transcode;
     )
 )]
 mod unicode;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "U1b: the callers of the buffer edits are host.rs (no caller before U1c), the parser (U1c) and the setters (U3)"
+    )
+)]
+mod url;
 
 pub use components::{OMITTED, UrlComponents};
 pub use error::ParseError;
 pub use scheme::SchemeType;
+pub use url::Url;
 
 /// The byte tables of the crate (R38 section 4.4). The crate denies `clippy::indexing_slicing`;
 /// `at` is the one helper that indexes (a `u8` index into a 256-entry table cannot fail), and
