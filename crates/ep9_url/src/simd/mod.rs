@@ -534,9 +534,9 @@ pub(crate) mod tests {
     /// that this CPU and build can run, or with `EP9_SIMD` set only the body of the pick (the
     /// VM job forces each by name, the scalar twin too). Under Miri, not the bodies that Miri
     /// cannot run ([`miri_cannot_run`]). Under Miri the run-time test sees only the features
-    /// of the build (std_detect), so the CI miri job runs 2 lines: x86-64 built with +ssse3
-    /// (the sse2 and ssse3 bodies: 13 unsafe arms) and the aarch64 target (the neon bodies but
-    /// url-pct's: 6 arms), 19 of the 20.
+    /// of the build (std_detect), so the CI miri job runs 3 times: plain x86-64 (the sse2 arms
+    /// without ssse3), x86-64 built with +ssse3 (the sse2 and ssse3 bodies: 13 unsafe arms) and
+    /// the aarch64 target (the neon bodies but url-pct's: 6 arms), 19 of the 20.
     pub(crate) fn bodies_under_test(table: Table) -> Vec<Picked> {
         if std::env::var_os("EP9_SIMD").is_some() {
             return vec![pick(table)];
