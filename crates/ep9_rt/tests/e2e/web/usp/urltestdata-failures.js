@@ -5,8 +5,9 @@
 // 3-Clause BSD License (THIRD-PARTY-LICENSE, "web-platform-tests").
 // ep9: only the 269 rows with "failure": true, in the file's order, with the keys that node's
 // test reads (input, base, failure). The rows are ASCII (\u escapes). Each .com host other
-// than example.com ends in .example here, and the 2 hosts inside [ ] are example.com and
-// www.example.com; each row still fails in node and in ep9.
+// than example.com ends in .example here, and the 2 hosts inside [ ] are test.example and
+// www.example.com (each starts with a letter that is not a hex digit, as in the original, so
+// the IPv6 parse fails at the same step); each row still fails in node and in ep9.
 'use strict';
 
 module.exports = [
@@ -61,7 +62,7 @@ module.exports = [
   { input: "http://192.168.0.1 hello", base: "http://other.example/", failure: true },
   { input: "https://x x:12", base: null, failure: true },
   { input: "http://[www.example.com]/", base: null, failure: true },
-  { input: "http://[example.com]", base: "http://other.example/", failure: true },
+  { input: "http://[test.example]", base: "http://other.example/", failure: true },
   { input: "http://[::1.2.3.4x]", base: "http://other.example/", failure: true },
   { input: "http://[::1.2.3.]", base: "http://other.example/", failure: true },
   { input: "http://[::1.2.]", base: "http://other.example/", failure: true },
