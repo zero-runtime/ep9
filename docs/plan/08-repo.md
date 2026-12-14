@@ -38,7 +38,7 @@ ep9/
 ├─ scripts/
 │  ├─ sync-lib.sh        # shared: fetch pin, reset, apply patches in order, write stamp
 │  ├─ sync-tsrs.sh       # sync-lib + build tsrs_cli + build tools/ep9-typecheck            (changed)
-│  └─ sync-{oxc,regress,test262,bench,shells,node-tests,wpt}.sh   # sync-bench.sh syncs the 3 bench-* pins
+│  └─ sync-{oxc,regress,test262,bench,shells,node-tests,wpt}.sh   # sync-bench.sh syncs the 3 bench-* pins [2026-12-14, research 38 phase U5c: and a 4th, bench-url-dataset.commit (ada-url/url-dataset, out.txt = the data set DS1 of the URL speed read; read from its git-ignored checkout, never copied)]
 ├─ crates/               # section 2
 ├─ tools/
 │  ├─ test262/ bench/ difftest/ nodecompat/ xtask/   # root workspace members
