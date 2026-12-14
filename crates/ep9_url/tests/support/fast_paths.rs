@@ -23,11 +23,13 @@
 //!                               the fast and the general path, with ada's invariants
 //!  corpus_file                  EP9_URL_FAST_CORPUS: the url.jsonl of a differential run (b)
 //!                               (tools/url-ref/run-b.py); a skip line when it is not set
+//!  can_parse_over_the_limit     an input over the limit gives false with no front run (the
+//!                               front counter of lib.rs, a cfg(test) thread local)
 //!
 //!  the compare of one input     parse (the fast entries on) = the general parser alone: both
 //!                               fail, or the href, the 8 offsets, the scheme type, the opaque
-//!                               path flag, the limit and the host type are equal (the host
-//!                               type of a relative hit may be the base's: fast.rs docs);
+//!                               path flag, the limit and the host type are equal, and the 2
+//!                               are equal as a whole Url (==);
 //!                               the fast path called alone, with no gate: a hit is valid and
 //!                               ASCII and equals the general result (or the general parse
 //!                               fails at the limit and the hit is over it)
@@ -51,7 +53,7 @@ use std::path::Path;
 use super::json::{self, Json};
 use super::mutation::{Failure, Rng, mutate, run_checks};
 use super::{read_json, urltestdata_cases, utf8, wpt_dir};
-use crate::url::{Flow, HostType};
+use crate::url::Flow;
 use crate::{Options, Url, can_parse_with, fast, parse, parse_with, parser};
 
 /// The seed of the seeded test (not the seed of mutation.rs: other inputs).
@@ -103,8 +105,8 @@ struct Counts {
 }
 
 /// Fast = general for one URL: the href, the offsets, the scheme type, the opaque path flag,
-/// the limit, the host type (module docs: a relative hit may keep the base's).
-fn same_url(fast: &Url, general: &Url, base: Option<&Url>) -> Result<(), Failure> {
+/// the limit, the host type, then the whole `Url` (`==`).
+fn same_url(fast: &Url, general: &Url) -> Result<(), Failure> {
     let detail = || {
         format!(
             "fast:\n{}\ngeneral:\n{}",
@@ -128,11 +130,10 @@ fn same_url(fast: &Url, general: &Url, base: Option<&Url>) -> Result<(), Failure
         return Err(Failure::new("the limit of the Url", detail()));
     }
     if fast.host_type != general.host_type {
-        let base_kept = base.is_some_and(|b| fast.host_type == b.host_type)
-            && general.host_type == HostType::Default;
-        if !base_kept {
-            return Err(Failure::new("the host type", detail()));
-        }
+        return Err(Failure::new("the host type", detail()));
+    }
+    if fast != general {
+        return Err(Failure::new("the whole Url (==)", detail()));
     }
     Ok(())
 }
@@ -143,7 +144,7 @@ fn compare(input: &[u8], base: Option<&Url>, max: u32, counts: &mut Counts) -> R
     let general = parser::parse_url_body::<true, false>(input, base, max, Flow::new());
     let full = parser::parse_url_impl::<true>(input, base, max);
     match (&full, &general) {
-        (Ok(f), Ok(g)) => same_url(f, g, base)?,
+        (Ok(f), Ok(g)) => same_url(f, g)?,
         (Err(_), Err(_)) => {}
         (f, g) => {
             return Err(Failure::new(
@@ -172,7 +173,7 @@ fn compare(input: &[u8], base: Option<&Url>, max: u32, counts: &mut Counts) -> R
         return Err(Failure::new("a hit is ASCII and valid", hit.to_diagram()));
     }
     match &general {
-        Ok(general) => same_url(&hit, general, base),
+        Ok(general) => same_url(&hit, general),
         Err(_) if hit.buffer.len() as u64 > u64::from(max) => Ok(()),
         Err(_) => Err(Failure::new(
             "a hit where the general parser fails",
@@ -643,6 +644,32 @@ fn simple_absolute_fuzz_and_roller() {
     assert!(checked > 20_000, "{checked}");
     assert!(valid > 45_000, "{valid}");
     assert!(counts.absolute_hits > 30_000, "{counts:?}");
+}
+
+/// `can_parse_with` checks the input length before the fronts (fast.rs docs), so a front does
+/// not scan an input over the limit; the answer is false either way.
+#[test]
+fn can_parse_over_the_limit() {
+    let options = Options {
+        max_input_length: 64,
+    };
+    let long_host = [b"http://".as_slice(), &[b'a'; 4096]].concat();
+    let spaces = vec![b' '; 4096];
+    let at_limit = [b"http://".as_slice(), &[b'a'; 56], b"/"].concat();
+    let over_limit = [b"http://".as_slice(), &[b'a'; 57], b"/"].concat();
+    for input in [&long_host, &spaces, &over_limit] {
+        let runs = crate::front_runs();
+        assert!(!can_parse_with(input, None, &options), "{}", input.len());
+        assert_eq!(crate::front_runs(), runs, "a front ran: {}", input.len());
+    }
+    // A front decides the 2 URLs (it scans each to its end), so only the order of the checks
+    // keeps it off them.
+    assert_eq!(crate::can_parse_front(&over_limit), Some(true));
+    assert!(crate::can_parse_front(&long_host).is_some());
+    // At the limit the fronts run (and the counter counts them).
+    let runs = crate::front_runs();
+    assert!(can_parse_with(&at_limit, None, &options));
+    assert_eq!(crate::front_runs(), runs + 1);
 }
 
 /// The url.jsonl of a differential run (b) (`EP9_URL_FAST_CORPUS`): each line a JSON string

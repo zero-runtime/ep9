@@ -1574,12 +1574,29 @@ mod tests {
     #[test]
     fn fast_entries_are_wired() {
         // The parse that stores values runs the fast entries (ada :1902-1946); the 2 results
-        // that show it. A relative hit keeps the base's host type (fast.rs docs), where the
-        // general parser leaves the default.
-        let base = parse("http://1.2.3.4/a/b", None).unwrap();
-        assert_eq!(parse("c", Some(&base)).unwrap().host_type, HostType::Ipv4);
+        // that show it. A relative hit holds the part of the base it keeps and the input
+        // (fast.rs docs); the general parser reserves more first. The 2 are equal as URLs:
+        // the host type of a hit is the default, as the general parser leaves it (ada's fast
+        // path keeps the base's).
+        let base_text = "http://1.2.3.4/a/b";
+        let base = parse(base_text, None).unwrap();
+        let hit = parse("c", Some(&base)).unwrap();
+        assert_eq!(hit.buffer.capacity(), base_text.len() + "c".len() + 1);
         let general = parse_url_body::<true, false>(b"c", Some(&base), u32::MAX, Flow::new());
-        assert_eq!(general.unwrap().host_type, HostType::Default);
+        let general = general.unwrap();
+        assert_ne!(general.buffer.capacity(), hit.buffer.capacity());
+        assert_eq!(hit.host_type, HostType::Default);
+        assert_eq!(hit, general);
+        // So 2 spellings of one URL, one on a fast path and one not, are equal URLs.
+        for base_text in ["http://1.2.3.4/a/b?q#h", "http://[::1]/a/b?q#h"] {
+            let base = parse(base_text, None).unwrap();
+            for (fast, slow) in [("c", "./c"), ("/c", "/./c"), ("?c", "?c\t"), ("#c", "#c\t")] {
+                let fast = parse(fast, Some(&base)).unwrap();
+                let slow = parse(slow, Some(&base)).unwrap();
+                assert_eq!(fast.href(), slow.href(), "{base_text}");
+                assert_eq!(fast, slow, "{base_text}");
+            }
+        }
         // An absolute hit holds a copy of the input; the general parser reserves the next
         // power of two of the input length first (ada :1966-1983).
         let input = b"https://example.com/a";

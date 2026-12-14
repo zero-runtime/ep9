@@ -221,18 +221,27 @@ pub fn can_parse(input: &[u8], base: Option<&[u8]>) -> bool {
 /// [`can_parse`] with the given [`Options`].
 ///
 /// ```text
+///  input longer than the limit                            -> false (before the fronts, so
+///                                                           they do not scan it; ada checks
+///                                                           after them: same result)
 ///  no base: the 2 fast fronts (module fast)               a front that decides:
 ///    try_can_parse_clean_http, then                         false -> false
 ///    try_can_parse_absolute_fast                            true: input <= limit / 5 -> true;
-///                                                           input > limit -> false; else the
-///                                                           full parse
-///  input or base longer than the limit                    -> false
+///                                                           else the full parse
+///  base longer than the limit                             -> false
 ///  input + base <= limit / 5: the validation-only parses  (an href grows at most 4.5 times:
 ///    (the base first; it fails -> false)                    3 for percent-encoding, 4.5 for
 ///                                                           an IDNA label, so it fits)
 ///  else: the full parses, so the href length is checked
 /// ```
 pub fn can_parse_with(input: &[u8], base: Option<&[u8]>, options: &Options) -> bool {
+    let max_length = options.max_input_length;
+    // ada checks this after its fronts (:491-494, to read its global limit only when it needs
+    // it); here the limit is at hand, and the fronts would scan the whole input. Every path
+    // gives false for such an input, so the result is the same.
+    if input.len() as u64 > u64::from(max_length) {
+        return false;
+    }
     // Hot path first: absolute special URLs, no base (ada :467-489). A front gives the result
     // of the general path below, or none.
     if base.is_none()
@@ -242,22 +251,33 @@ pub fn can_parse_with(input: &[u8], base: Option<&[u8]>, options: &Options) -> b
             return false;
         }
         // size <= max/5: the normalized href cannot pass the limit (4.5 times at most).
-        let max_length = options.max_input_length;
         if input.len() as u64 <= u64::from(max_length) / 5 {
             return true;
         }
-        if input.len() as u64 > u64::from(max_length) {
-            return false;
-        }
         return parser::parse_url_impl::<true>(input, None, max_length).is_ok();
     }
-    can_parse_general(input, base, options.max_input_length)
+    can_parse_general(input, base, max_length)
 }
 
 /// The 2 `can_parse` fronts in ada's order: `try_can_parse_clean_http`, then
 /// `try_can_parse_absolute_fast` when the first gives none (`implementation.cpp:468-471`).
 fn can_parse_front(input: &[u8]) -> Option<bool> {
+    #[cfg(test)]
+    FRONT_RUNS.with(|runs| runs.set(runs.get() + 1));
     fast::try_can_parse_clean_http(input).or_else(|| fast::try_can_parse_absolute_fast(input))
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The calls of [`can_parse_front`] on this thread, for a test that an input over the
+    /// limit is not scanned (tests/support/fast_paths.rs).
+    static FRONT_RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The calls of [`can_parse_front`] on this thread so far (test only).
+#[cfg(test)]
+fn front_runs() -> u64 {
+    FRONT_RUNS.with(std::cell::Cell::get)
 }
 
 /// The general `can_parse` (`implementation.cpp:491-536`): what [`can_parse_with`] does when

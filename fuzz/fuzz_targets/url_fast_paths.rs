@@ -15,9 +15,8 @@
 //!   flags bit 2: the candidate and the raw input also against the 3 fixed BASES, and the raw
 //!   input with no prefix against them (the relative fast path)
 //! each input (the candidate, the raw input, the 22 anchors of ada):
-//!   parse_with = fuzz_parse_general: both fail, or the same URL (with no base: equal, the
-//!     host type and the limit too; with a base: the href, the 8 offsets, the scheme type,
-//!     the opaque path flag and the limit: the host type of a relative hit may be the base's)
+//!   parse_with = fuzz_parse_general: both fail, or the same URL (equal as a whole Url: the
+//!     href, the 8 offsets, the scheme type, the host type, the opaque path flag, the limit)
 //!   fuzz_fast_entry, the fast path alone with no gate: a hit is valid and ASCII and equals
 //!     the general result
 //!   a URL: the href parses again to itself; set_href of its href on a clone gives true and
@@ -121,8 +120,9 @@ const ANCHORS: [&str; 22] = [
     "http://0xffffffff.",
 ];
 
-/// The bases of the relative fast path: a path and a query and a fragment, an IPv4 host (the
-/// host type of a hit is the base's), a path that ends in a slash.
+/// The bases of the relative fast path: a path and a query and a fragment, an IPv4 host (a
+/// hit has the default host type, as the general parser gives it), a path that ends in a
+/// slash.
 const BASES: [&str; 3] = [
     "https://example.com/a/b/c?query#hash",
     "http://1.2.3.4/a/b",
@@ -211,7 +211,7 @@ fn one(input: &[u8], base: Option<&Url>, options: &Options) {
     let got = parse_with(input, base, options);
     let general = options.fuzz_parse_general(input, base);
     match (&got, &general) {
-        (Ok(fast), Ok(general)) => same(fast, general, base.is_some()),
+        (Ok(fast), Ok(general)) => same(fast, general),
         (Err(ParseError::Invalid), Err(ParseError::Invalid)) => {}
         _ => panic!("parse and the general parser differ (Ok or Err)"),
     }
@@ -219,7 +219,7 @@ fn one(input: &[u8], base: Option<&Url>, options: &Options) {
         assert!(hit.as_bytes().is_ascii(), "a hit is not ASCII");
         assert!(hit.validate(), "a hit is not valid");
         match &general {
-            Ok(general) => same(&hit, general, base.is_some()),
+            Ok(general) => same(&hit, general),
             Err(_) => panic!("a fast path hit where the general parser fails"),
         }
     }
@@ -240,29 +240,9 @@ fn one(input: &[u8], base: Option<&Url>, options: &Options) {
 }
 
 /// Fast = general for one URL (module docs).
-fn same(fast: &Url, general: &Url, relative: bool) {
-    if !relative {
-        assert!(
-            fast == general,
-            "a fast path URL differs from the general one"
-        );
-        return;
-    }
-    assert!(fast.href() == general.href(), "the href differs");
+fn same(fast: &Url, general: &Url) {
     assert!(
-        fast.components() == general.components(),
-        "the offsets differ"
-    );
-    assert!(
-        fast.scheme_type() == general.scheme_type(),
-        "the scheme type differs"
-    );
-    assert!(
-        fast.has_opaque_path() == general.has_opaque_path(),
-        "the opaque path flag differs"
-    );
-    assert!(
-        fast.max_input_length() == general.max_input_length(),
-        "the limit differs"
+        fast == general,
+        "a fast path URL differs from the general one"
     );
 }

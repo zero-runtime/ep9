@@ -57,12 +57,25 @@
 //! `simple_absolute_fuzz` and `simple_absolute_roller_fuzz`), and the fuzz targets
 //! `url_fast_paths` and `url_can_parse`.
 //!
-//! **One difference that ada has, and the port keeps.** A relative hit starts from a copy of
-//! the base (ada `out = base`), so it keeps the base's host type; the general parser copies
-//! the host with `update_host_to_base_host`, which leaves the host type at its default. For a
-//! base with an IPv4 or IPv6 host the 2 paths give the same href and offsets and another host
-//! type. The port has no public reader of the host type (no setter reads it either), so no
-//! result differs; the tests allow this one field to differ in this one case.
+//! **Where the port differs from ada.** ada's relative fast path starts from a whole copy of
+//! the base (`out = base`, `parser.cpp:1765`), then clears what the input replaces. The port
+//! does 2 things another way, so that a hit equals the general result as a whole `Url` (its
+//! derived `PartialEq` reads every field):
+//!
+//! ```text
+//!  the host type   ada's copy keeps the base's (IPv4, IPv6); ada's general path copies the
+//!                  host with update_host_to_base_host, which leaves the default. ada's 2 paths
+//!                  differ there (ada_get_host_type shows it); the port's hit takes the default,
+//!                  as its general path does
+//!  the buffer      ada's copy holds the whole base (clear_hash and clear_search resize, never
+//!                  shrink); the port copies only the part of the base that the result keeps,
+//!                  so a hit does not hold the base's query and fragment (or, for "/p", its
+//!                  path). The bytes and the offsets are the same
+//! ```
+//!
+//! `can_parse_with` checks the input length before the fronts (ada runs its fronts first, so
+//! that it reads its global limit only when it needs it; the port's limit is a field of
+//! `Options`): the result is the same, and an input over the limit is not scanned.
 //!
 //! The C++ forms and their Rust forms:
 //!
@@ -88,7 +101,7 @@ use crate::components::{OMITTED, UrlComponents};
 use crate::scheme::{self, SchemeType};
 use crate::tables;
 use crate::unicode;
-use crate::url::{Flow, HostType, Url, offset_of};
+use crate::url::{Flow, HostType, Url, ix, offset_of};
 
 /// The class of a byte of a plain host: 0 a host byte, 1 a host delimiter (`/ ? # :`), 2
 /// reject (a C0 control, space, a byte at or above 0x7F, `< > @ [ \ ] ^ | %`). ada
@@ -950,19 +963,48 @@ pub(crate) fn try_parse_simple_relative(
         return None;
     }
 
-    // ada: out = base (the URL's own limit is the limit of this parse: R38 D-15).
-    let mut out = base.clone();
-    out.max_len = max_len;
-    out.has_opaque_path = false;
+    // ada: out = base, then clear_hash and clear_search for "/p", "p" and "?q" (module docs,
+    // "Where the port differs from ada"). The port copies only the part of the base that the
+    // result keeps, with the same bytes and offsets: the scheme and the authority for "/p",
+    // the path too for "p" and "?q", the query too for "#f". The host type is the default
+    // (the general parser's), and the limit is the limit of this parse (R38 D-15).
+    let bc = base.components;
+    let base_hash_start = if bc.hash_start == OMITTED {
+        base.buffer.len()
+    } else {
+        ix(bc.hash_start)
+    };
+    let base_path_end = if bc.search_start == OMITTED {
+        base_hash_start
+    } else {
+        ix(bc.search_start)
+    };
+    let (keep, kept_search_start) = match first {
+        b'#' => (base_hash_start, bc.search_start),
+        b'/' => (ix(bc.pathname_start), OMITTED),
+        _ => (base_path_end, OMITTED),
+    };
+    // The result fits with no regrowth: the kept part and the input (the path of "p" is a
+    // part of the base path and the input), and 1 byte to spare.
+    let mut buffer = Vec::with_capacity(keep + len + 1);
+    buffer.extend_from_slice(base.buffer.get(..keep)?);
+    let mut out = Url {
+        buffer,
+        components: UrlComponents {
+            search_start: kept_search_start,
+            hash_start: OMITTED,
+            ..bc
+        },
+        max_len,
+        scheme_type: base.scheme_type,
+        host_type: HostType::Default,
+        has_opaque_path: false,
+    };
 
     let q_end = hash_start.unwrap_or(len);
     let query = query_start.map(|q| input.get(q + 1..q_end).unwrap_or_default());
     let hash = hash_start.map(|h| input.get(h + 1..).unwrap_or_default());
 
-    if first == b'/' || first == b'?' || path_relative {
-        out.clear_hash_in(&mut flow);
-        out.clear_search_in(&mut flow);
-    }
     if first == b'/' {
         out.update_base_pathname(input.get(path_start..path_end)?, &mut flow);
     } else if path_relative {
@@ -1339,27 +1381,22 @@ mod tests {
     }
 
     /// A hit equals the general parse: the href, the offsets, the scheme type, the opaque
-    /// path flag, the limit and the host type (module docs: a relative hit keeps the base's).
-    fn assert_same(fast: &Url, general: &Url, base: Option<&Url>) {
+    /// path flag, the limit and the host type, then the whole `Url` (`==`).
+    fn assert_same(fast: &Url, general: &Url) {
         assert_eq!(fast.href(), general.href());
         assert_eq!(fast.components, general.components, "{}", fast.href());
         assert_eq!(fast.scheme_type, general.scheme_type);
         assert_eq!(fast.has_opaque_path, general.has_opaque_path);
         assert_eq!(fast.max_len, general.max_len);
-        match base {
-            Some(base) if fast.host_type != general.host_type => {
-                assert_eq!(fast.host_type, base.host_type);
-                assert_eq!(general.host_type, HostType::Default);
-            }
-            _ => assert_eq!(fast.host_type, general.host_type),
-        }
+        assert_eq!(fast.host_type, general.host_type, "{}", fast.href());
+        assert!(fast == general, "{}", fast.href());
     }
 
     /// The absolute fast path takes `input` and gives the general result.
     fn hits(input: &str) -> Url {
         let fast = absolute(input).unwrap_or_else(|| panic!("no hit: {input:?}"));
         let general = general(input.as_bytes(), None).unwrap();
-        assert_same(&fast, &general, None);
+        assert_same(&fast, &general);
         fast
     }
 
@@ -1373,7 +1410,7 @@ mod tests {
         let base_url = general(base.as_bytes(), None).unwrap();
         let fast = relative(input, base).unwrap_or_else(|| panic!("no hit: {input:?}"));
         let general = general(input.as_bytes(), Some(&base_url)).unwrap();
-        assert_same(&fast, &general, Some(&base_url));
+        assert_same(&fast, &general);
         fast
     }
 
@@ -1862,20 +1899,55 @@ mod tests {
                 rel_hits(input, base);
             }
         }
-        // The host type: the general parser leaves it at its default, the fast path keeps the
-        // base's (module docs).
-        for base in ["http://1.2.3.4/a", "http://[::1]/a"] {
+        // The host type: the general parser leaves it at its default, and so does a hit (not
+        // ada's fast path, which keeps the base's: module docs). Each kind of input.
+        for base in ["http://1.2.3.4/a/b?q#h", "http://[::1]/a/b?q#h"] {
             let base_url = general(base.as_bytes(), None).unwrap();
             assert_ne!(base_url.host_type, HostType::Default);
-            let fast = rel_hits("b", base);
-            assert_eq!(fast.host_type, base_url.host_type);
-            let general = general(b"b", Some(&base_url)).unwrap();
-            assert_eq!(general.host_type, HostType::Default);
+            for input in ["c", "/c", "?c", "#c", "c?d#e"] {
+                let fast = rel_hits(input, base);
+                assert_eq!(fast.host_type, HostType::Default, "{input:?} {base:?}");
+            }
         }
         // The limit of the parse, not the base's.
         let base_url = general(b"http://h/a", None).unwrap();
         let fast = try_parse_simple_relative(b"b", &base_url, 100, Flow::new()).unwrap();
         assert_eq!(fast.max_len, 100);
+    }
+
+    #[test]
+    fn a_relative_hit_holds_only_what_it_keeps() {
+        // A hit copies only the part of the base that the result keeps (module docs): not
+        // the base's query and fragment, and for "/p" not its path either. The base: a
+        // 1,000-byte path, query and fragment.
+        let n = 1000;
+        let base = format!(
+            "http://h/{}?{}#{}",
+            "p".repeat(n - 1),
+            "q".repeat(n),
+            "f".repeat(n)
+        );
+        let base_url = general(base.as_bytes(), None).unwrap();
+        let path_end = "http://h".len() + n;
+        let hash_start = path_end + 1 + n;
+        assert_eq!(ix(base_url.components.search_start), path_end);
+        assert_eq!(ix(base_url.components.hash_start), hash_start);
+        // (input, the bytes of the base the result keeps)
+        for (input, kept) in [
+            ("/x", "http://h".len()),
+            ("x", path_end),
+            ("x?y#z", path_end),
+            ("?y", path_end),
+            ("?y#z", path_end),
+            ("#z", hash_start),
+        ] {
+            let fast = rel_hits(input, &base);
+            let held = fast.buffer.capacity();
+            assert!(
+                held <= kept + input.len() + 1,
+                "{input:?}: holds {held} bytes, keeps {kept} of the base"
+            );
+        }
     }
 
     #[test]
