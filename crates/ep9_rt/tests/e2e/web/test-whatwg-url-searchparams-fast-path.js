@@ -1,5 +1,5 @@
 // Ported from node v26.14.0 test/parallel/test-whatwg-url-searchparams-fast-path.js (MIT; THIRD-PARTY-LICENSE, "Node.js").
-// ep9: the require paths (tests/e2e/web/usp/); the last block (url.searchParams: map M4 W7 piece P4b) is out.
+// ep9: the require paths (tests/e2e/web/usp/). Rows out: none.
 'use strict';
 
 // Tests for the URLSearchParams parse / serialize / toUSVString fast paths.
@@ -106,4 +106,13 @@ const assert = require('./usp/assert');
     ['xyzzy', '%©ud'],
   ]);
   assert.strictEqual(params.toString(), 'foo=%25%C2%A9ar&baz=%25A%C2%A9uux&xyzzy=%25%C2%A9ud');
+}
+
+{
+  const url = new URL('https://example.org/?foo=bar');
+  const params = url.searchParams;
+  assert.strictEqual(params.toString(), 'foo=bar');
+  params.append('baz', 'quux');
+  assert.strictEqual(url.search, '?foo=bar&baz=quux');
+  assert.strictEqual(params.toString(), 'foo=bar&baz=quux');
 }

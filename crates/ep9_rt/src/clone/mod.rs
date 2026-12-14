@@ -30,6 +30,9 @@
 //! | `r` | Error | the 6 native kinds, message, stack, cause |
 //! | `\` 1 | DOMException | ep9's form: kind 1, an index; name, message, stack after the value |
 //!
+//! A URL and a URLSearchParams are refused with node's text "Cannot clone object of unsupported
+//! type." (node marks both as not cloneable; `web::is_uncloneable`).
+//!
 //! Not in the subset: the other host objects of node (MessagePort, Blob, ...), WebAssembly
 //! values, shared structs. A value that needs an API outside the public embedding API is
 //! listed in `README.md` (route W6-HOOKS).
@@ -87,6 +90,10 @@ pub(crate) struct Wire {
 pub(crate) fn cannot_clone(desc: &str) -> String {
     format!("{desc} could not be cloned.")
 }
+
+/// node's message for a host object that it does not clone (`clone_unsupported_type_str`): a
+/// URL and a URLSearchParams (`markTransferMode(this, false, false)`).
+pub(crate) const UNSUPPORTED_TYPE: &str = "Cannot clone object of unsupported type.";
 
 /// V8's message for a detached ArrayBuffer (`kDataCloneErrorDetachedArrayBuffer`).
 pub(crate) const DETACHED: &str = "An ArrayBuffer is detached and could not be cloned.";

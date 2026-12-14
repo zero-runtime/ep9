@@ -1,0 +1,80 @@
+protocol "http://example.com/" "https" -> https://example.com/
+protocol "http://example.com/" "ftp:" -> ftp://example.com/
+protocol "http://example.com/" "ws://x" -> ws://example.com/
+protocol "http://example.com/" "foo" -> http://example.com/
+protocol "http://example.com/" "1bad" -> http://example.com/
+protocol "http://example.com/" "" -> http://example.com/
+protocol "http://example.com/" "HTTP" -> http://example.com/
+protocol "foo://host/" "http" -> foo://host/
+protocol "foo://host/" "bar" -> bar://host/
+protocol "http://user@example.com:8080/" "file" -> http://user@example.com:8080/
+protocol "file:///x" "http" -> file:///x
+username "http://example.com/" "me" -> http://me@example.com/
+username "http://example.com/" "a b@c:d" -> http://a%20b%40c%3Ad@example.com/
+username "http://example.com/" "" -> http://example.com/
+username "http://example.com/" "é" -> http://%C3%A9@example.com/
+username "file:///x" "me" -> file:///x
+username "mailto:x" "me" -> mailto:x
+password "http://u@example.com/" "pw" -> http://u:pw@example.com/
+password "http://u@example.com/" "a:b" -> http://u:a%3Ab@example.com/
+password "http://u@example.com/" "" -> http://u@example.com/
+host "http://example.com/" "example.org:99" -> http://example.org:99/
+host "http://example.com/" "EXAMPLE.net" -> http://example.net/
+host "http://example.com/" "[::1]:1" -> http://[::1]:1/
+host "http://example.com/" "bad host" -> http://example.com/
+host "http://example.com/" "h:x" -> http://h/
+host "http://example.com/" "" -> http://example.com/
+host "http://example.com/" "你好.example" -> http://xn--6qq79v.example/
+host "file:///x" "server" -> file://server/x
+host "file:///x" "localhost" -> file:///x
+host "foo://h/p" "other:5" -> foo://other:5/p
+host "foo://h/p" "" -> foo:///p
+hostname "http://example.com:8080/" "example.org" -> http://example.org:8080/
+hostname "http://example.com:8080/" "example.org:99" -> http://example.com:8080/
+hostname "http://example.com:8080/" "1.2.3.4" -> http://1.2.3.4:8080/
+hostname "http://example.com:8080/" "[::1]" -> http://[::1]:8080/
+hostname "http://example.com:8080/" "" -> http://example.com:8080/
+hostname "mailto:x" "example.com" -> mailto:x
+port "http://example.com:8080/" "81" -> http://example.com:81/
+port "http://example.com:8080/" "80" -> http://example.com/
+port "http://example.com:8080/" "8080abc" -> http://example.com:8080/
+port "http://example.com:8080/" "" -> http://example.com/
+port "http://example.com:8080/" "65536" -> http://example.com:8080/
+port "http://example.com:8080/" "x" -> http://example.com:8080/
+port "http://example.com:8080/" "-1" -> http://example.com:8080/
+port "http://example.com:8080/" " 9" -> http://example.com:8080/
+port "file:///x" "1" -> file:///x
+port "foo://h/" "1" -> foo://h:1/
+pathname "http://example.com/a" "b/c" -> http://example.com/b/c
+pathname "http://example.com/a" "/x y" -> http://example.com/x%20y
+pathname "http://example.com/a" "/../.." -> http://example.com/
+pathname "http://example.com/a" "" -> http://example.com/
+pathname "http://example.com/a" "/%2e/q" -> http://example.com/q
+pathname "http://example.com/a" "\\back" -> http://example.com/back
+pathname "mailto:x" "/y" -> mailto:x
+pathname "foo://h/a" "b" -> foo://h/b
+pathname "foo://h/a" "" -> foo://h
+pathname "file:///C:/a" "/D:/b" -> file:///D:/b
+pathname "file:///C:/a" "x" -> file:///x
+search "http://example.com/?a#h" "b=1" -> http://example.com/?b=1#h
+search "http://example.com/?a#h" "?c=2" -> http://example.com/?c=2#h
+search "http://example.com/?a#h" "??d" -> http://example.com/??d#h
+search "http://example.com/?a#h" "" -> http://example.com/#h
+search "http://example.com/?a#h" "sp ace" -> http://example.com/?sp%20ace#h
+search "http://example.com/?a#h" "e#f" -> http://example.com/?e%23f#h
+search "http://example.com/?a#h" "é" -> http://example.com/?%C3%A9#h
+search "mailto:x" "q" -> mailto:x?q
+hash "http://example.com/#a" "b" -> http://example.com/#b
+hash "http://example.com/#a" "#c" -> http://example.com/#c
+hash "http://example.com/#a" "" -> http://example.com/
+hash "http://example.com/#a" "sp ace" -> http://example.com/#sp%20ace
+hash "http://example.com/#a" "#é" -> http://example.com/#%C3%A9
+hash "http://example.com/#a" "##" -> http://example.com/##
+hash "mailto:x" "h" -> mailto:x#h
+href "http://example.com/" "https://example.org/x?y#z" -> https://example.org/x?y#z
+href "http://example.com/" "foo:bar" -> foo:bar
+href "http://example.com/" "file:///f" -> file:///f
+http://example.com:8081/obj?null#undefined
+http://0@example.com/obj?null#undefined
+true http://example.com:1/
+http://example.com/%EF%BF%BD?%EF%BF%BD#%EF%BF%BD

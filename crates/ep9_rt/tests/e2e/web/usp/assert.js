@@ -1,12 +1,14 @@
 // A copy of tests/e2e/web/lib/assert.js of the lane branch m2m16/w6-evt (not on this base; the
-// lane merge can keep one copy). Used by the ported node URLSearchParams tests of map M4 W7 P4a.
+// lane merge can keep one copy). Used by the ported node URLSearchParams tests of map M4 W7 P4a
+// and the ported node URL tests of research 38 phase U4 (the URL rule was added for them).
 // A small node:assert for the ported node tests (ep9rt has no node:assert yet): ok, equal,
 // strictEqual, notStrictEqual, deepStrictEqual, notDeepStrictEqual, throws, doesNotThrow,
 // rejects, match, fail, ifError. The checks follow node's rules for the values these tests use
 // (deepStrictEqual: Object.is for primitives, the same prototype, own enumerable string and
-// symbol keys, Map and Set entries, Date and RegExp values; throws with a class, a RegExp, a
-// function or an object of expected properties). It runs the same in node and in ep9rt (the
-// e2e .out is node's); a failure throws an AssertionError, so the run ends with exit 1.
+// symbol keys, Map and Set entries, Date and RegExp values, the href of 2 URLs as node's isURL
+// rule; throws with a class, a RegExp, a function or an object of expected properties). It runs
+// the same in node and in ep9rt (the e2e .out is node's); a failure throws an AssertionError, so
+// the run ends with exit 1.
 'use strict';
 
 class AssertionError extends Error {
@@ -57,6 +59,11 @@ function ownKeys(o) {
   return Reflect.ownKeys(o).filter((k) => Object.prototype.propertyIsEnumerable.call(o, k));
 }
 
+// node's isURL (lib/internal/url.js), the test of its deep-equal rule for URLs.
+function isURL(v) {
+  return Boolean(v?.href && v.protocol && v.auth === undefined && v.path === undefined);
+}
+
 function isDeepStrictEqual(a, b, seen = new Map()) {
   if (Object.is(a, b)) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) {
@@ -69,6 +76,7 @@ function isDeepStrictEqual(a, b, seen = new Map()) {
   if (a instanceof Date && a.getTime() !== b.getTime()) return false;
   if (a instanceof RegExp && (a.source !== b.source || a.flags !== b.flags)) return false;
   if (a instanceof Error && (a.message !== b.message || a.name !== b.name)) return false;
+  if (isURL(a) && (!isURL(b) || a.href !== b.href)) return false;
   if (Array.isArray(a) && a.length !== b.length) return false;
   if (a instanceof Map) {
     if (a.size !== b.size) return false;
