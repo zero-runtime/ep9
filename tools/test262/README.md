@@ -82,7 +82,7 @@ parent (exec)                         worker processes (exec-worker), one per th
 |---|---|
 | Test set | Every `*.js` under `test/` (annexB, built-ins, harness, intl402, language, staging), except `*_FIXTURE*` |
 | Runs | As for `parse`: `module`, `raw`, `onlyStrict` (`"use strict";\n` prefix), `noStrict`, else sloppy and strict |
-| Harness | A `$262` prelude (`global`, `gc`), then `assert.js`, `sta.js`, `doneprintHandle.js` for `async`, then `includes`, each a separate sloppy script in the same isolate. `raw` tests get none of them |
+| Harness | A `$262` prelude (`global`, `gc`), then `assert.js`, `sta.js`, `doneprintHandle.js` for `async`, then `includes`, each a separate sloppy script in the same isolate. `raw` tests get none of them [2026-12-15: the prelude sets `global`, `gc`, `evalScript` and `createRealm` (`exec::PRELUDE`), then `detachArrayBuffer`, `AbstractModuleSource` (MOD-P1, PR #92) and `agent` (`agent.rs`)] |
 | Isolate | A new one per run. `print` collects output for async tests |
 | `negative.phase: parse` | Passes if compile gives an early SyntaxError of `negative.type`. A v0 "unsupported" error does not count |
 | `negative.phase: runtime` | Passes if the uncaught exception is an object whose `constructor.name` is `negative.type` (INTERPRETING.md). The text does not count: a thrown string `"TypeError: x"` fails a `TypeError` test |
