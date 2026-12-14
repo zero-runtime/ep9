@@ -25,3 +25,12 @@ print(String(new URL('http://example.com/str')), `${new URLSearchParams('t=1')}`
 const custom = Symbol.for('nodejs.util.inspect.custom');
 print(typeof URL.prototype[custom], URL.prototype[custom].length,
   URLSearchParams.prototype[custom].length, Object.getOwnPropertyDescriptor(URL.prototype, custom).enumerable);
+// A direct call of the methods (review r1): node's methods call their own util.inspect, so 2
+// arguments give the text, and a third argument is never called (with showHidden too).
+const d = new URL('http://example.com/d?k=v');
+print(d[custom](2, {}));
+let called = 0;
+const notCalled = () => { called++; return 'fn'; };
+print(d[custom](2, {}, notCalled) === d[custom](2, {}), called);
+print(d[custom](2, { showHidden: true }, notCalled), called);
+print(d.searchParams[custom](2, {}), d.searchParams.keys()[custom](2, {}, notCalled), called);

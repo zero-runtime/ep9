@@ -126,18 +126,19 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   `isURL(v)` (node's `isURLInstance`) and `isURLSearchParams(v)` are the brand checks
   (`src/clone/write.rs`; `tests/e2e/web/url_clone.js`).
 - `util.inspect` and `console.log` give node's text for a URL, a URLSearchParams and its
-  iterators (node's `[util.inspect.custom]` methods).
+  iterators (node's `[util.inspect.custom]` methods). As in node, the methods call their own
+  `util.inspect` (`n.inspect`), so a direct call with 2 arguments gives the text and a third
+  argument is not called (`tests/e2e/web/url_inspect.js`).
 - The e2e copies of node's `test-whatwg-url-*` files that need no `node:url` (28 files in
   `tests/e2e/web/`: 26 of the node-test pin and the 2 node v26 files of piece P4a), each with
   its "Rows out" comment, and ep9's own `url_*.js` programs. The 3 files of the pin that load
   `node:url` (`-canparse`, `-invalidthis`, `-properties`) wait for phase U4b. The WPT data rows
   (`urltestdata.json`, `setters_tests.json`) run in `crates/ep9_url`'s tests: the rt job has no
-  node-test checkout.
+  node-test checkout. The 269 failure rows of `urltestdata.json` also run through the JS
+  constructor, as in node's `-custom-parsing` (a copy of the rows:
+  `tests/e2e/web/usp/urltestdata-failures.js`).
 - Gap: `URL.createObjectURL` and `URL.revokeObjectURL` (they need Blob), and the `node:url`
   module with its 2 path forms of the constructor (phase U4b).
-- Gap: the `[util.inspect.custom]` methods call the `util.inspect` that the caller passes as
-  their third argument (node's `util.inspect` passes it); node's call their own. A direct call
-  with 2 arguments throws a TypeError in ep9.
 - Gap (engine texts): for a set of a property with only a getter, V8 names a URL receiver
   `[object URL]` and ep9_vm `#<Object>`; for a private member read on `undefined` or `null`,
   V8 names the class and ep9_vm writes `#<brand>`. The e2e copy of

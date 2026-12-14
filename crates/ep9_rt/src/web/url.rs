@@ -7,8 +7,10 @@
 //! the `lib/internal/querystring.js` and `lib/querystring.js` helpers it uses; MIT:
 //! `THIRD-PARTY-LICENSE`). The host functions here are a port of the `Parse`, `CanParse` and
 //! `Update` steps of node's `src/node_url.cc` (MIT); they run no JS and throw nothing for a bad
-//! URL: the JS throws node's error (research 38 section 8.1). The file runs once, at the
-//! bootstrap; its record stays in `K.mods["ep9:url"]`:
+//! URL: the JS throws node's error (research 38 section 8.1). A 4th entry, `n.inspect`, is the
+//! builtin of `util.inspect` (`node/util.rs`): the custom inspect methods call it, as node's call
+//! their own `inspect`, not one that a caller passes. The file runs once, at the bootstrap; its
+//! record stays in `K.mods["ep9:url"]`:
 //!
 //! | Key | What |
 //! |---|---|
@@ -26,6 +28,7 @@
 //!              url.x = v ─► n.update(href, action, v, out) ─► href | false
 //!                      (actions: 0 protocol, 1 host, 2 hostname, 3 port, 4 username,
 //!                       5 password, 6 pathname, 7 search, 8 hash, 9 href)
+//!              x[util.inspect.custom](depth, opts) ─► n.inspect(obj, opts) (util.inspect)
 //!  out: the array of 9 numbers that lib/url.js keeps in its closure (node's urlComponents, a
 //!       Uint32Array there; a plain array was the fastest of 3 forms, lib/url.js):
 //!       protocol_end, username_end, host_start, host_end, port, pathname_start,
@@ -71,10 +74,11 @@ const COMPONENTS: usize = 9;
 const SCRATCH_KEEP: usize = 64 * 1024;
 
 /// The host functions of `lib/url.js`: name, `length`, function.
-const TABLE: [(&str, u32, HostFn); 3] = [
+const TABLE: [(&str, u32, HostFn); 4] = [
     ("parse", 3, host_parse),
     ("canParse", 2, host_can_parse),
     ("update", 4, host_update),
+    ("inspect", 2, crate::node::util_inspect),
 ];
 
 /// Runs `lib/url.js` with its host functions, keeps its record and defines the globals `URL`

@@ -575,8 +575,9 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           helpers (usp/wpt.js is ep9's own small stand-in for node's
           test/common/wpt.js; usp/url-tests-additional.js and
           usp/url-setter-tests-additional.js are node's test/fixtures files of
-          those names); a file comment names the rows taken out and the hosts
-          that are .example hosts here.
+          those names; usp/urltestdata-failures.js is WPT data, entry
+          "web-platform-tests"); a file comment names the rows taken out and the
+          hosts that are .example hosts here.
           crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           stage 3), from lib/events.js. Checked against tag v24.22.1 (the e2e
           reference node); the port has no recorded source commit (the file
@@ -792,6 +793,53 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+----------------------------------------------------------------------
+
+web-platform-tests (BSD-3-Clause)
+---------------------------------
+
+Project:  web-platform-tests, the web-platform-tests/wpt repository on GitHub
+          (node keeps a copy in test/fixtures/wpt)
+Copied:   crates/ep9_rt/tests/e2e/web/usp/urltestdata-failures.js (research 38
+          phase U4, review r1): the 269 rows with "failure": true of
+          url/resources/urltestdata.json at
+          c23755a1449cc9c5a9131378c13ecf073c0885c6 (the url commit of node
+          v24.22.1's test/fixtures/wpt/versions.json; read from the
+          third_party/node-test pin), with their input and base only. Each .com
+          host other than example.com ends in .example; the file comment names
+          the changes. The e2e copy of node's test-whatwg-url-custom-parsing.js
+          reads it.
+Copyright: "Copyright © web-platform-tests contributors" (wpt's LICENSE.md).
+
+wpt's LICENSE.md:
+
+----------------------------------------------------------------------
+# The 3-Clause BSD License
+
+Copyright © web-platform-tests contributors
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ----------------------------------------------------------------------
 
 Planned entries (added by the PR that ports the code; not in the tree yet)

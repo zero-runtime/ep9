@@ -47,7 +47,8 @@
 //   urlComponents) and throw nothing for a bad URL: node's binding throws ERR_INVALID_URL from
 //   C++ (a plain TypeError with the own properties code, input and base; the input and the base
 //   are well-formed, as node makes them from UTF-8), so invalidURLFromBinding() below makes that
-//   error here, after the call.
+//   error here, after the call. `n` also holds n.inspect, the builtin of util.inspect
+//   (node/util.rs; node: require('internal/util/inspect').inspect).
 // - The hooks of node's static blocks (setURLSearchParamsContext, getURLSearchParamsList,
 //   setURLSearchParams, setURLSearchParamsModified) and the private symbol kParseURLSymbol stay
 //   inside this function: user code can reach K.mods (debt KEEP-SYM), so the record has no
@@ -55,10 +56,6 @@
 // - No markTransferMode: the record's isURL(v) (node's isURLInstance, a brand check) and
 //   isURLSearchParams(v) are the brand checks of the structuredClone refusal (clone/write.rs;
 //   node: DataCloneError "Cannot clone object of unsupported type.").
-// - The [util.inspect.custom] methods call the util.inspect that the caller passes as their
-//   third argument (node/inspect.rs passes it, as node does); node calls its own util.inspect.
-//   So a direct call of one of these methods with 2 arguments throws a TypeError here (node
-//   gives the text).
 // - Not here (research 38 section 8.4): the node:url exports and their 2 path symbols of the
 //   constructor (pathToFileURL, fileURLToPath, domainToASCII, domainToUnicode,
 //   urlToHttpOptions: phase U4b), URL.createObjectURL and URL.revokeObjectURL (they need Blob).
@@ -151,6 +148,8 @@
   const IteratorPrototype = ObjectGetPrototypeOf(ObjectGetPrototypeOf([][SymbolIterator]()));
   // util.inspect.custom (node: SymbolFor('nodejs.util.inspect.custom')).
   const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom');
+  // util.inspect (node: require('internal/util/inspect').inspect).
+  const inspect = n.inspect;
   const call = Function.prototype.call.bind(Function.prototype.call);
 
   // The steps of Array.prototype.push where node pushes (no method lookup): LengthOfArrayLike,
@@ -835,12 +834,9 @@
       };
     }
 
-    // ep9: `inspect` is the util.inspect that the caller passes as the third argument (node: its
-    // own util.inspect); not a parameter, so the method's length is node's 2.
     [customInspectSymbol](recurseTimes, ctx) {
       if (!this || typeof this !== 'object' || !(#target in this))
         throw new ERR_INVALID_THIS('URLSearchParamsIterator');
-      const inspect = arguments[2];
 
       if (typeof recurseTimes === 'number' && recurseTimes < 0)
         return ctx.stylize('[Object]', 'special');
@@ -999,12 +995,9 @@
       }
     }
 
-    // ep9: `inspect` is the util.inspect that the caller passes as the third argument (node: its
-    // own util.inspect); not a parameter, so the method's length is node's 2.
     [customInspectSymbol](recurseTimes, ctx) {
       if (typeof this !== 'object' || this === null || !(#searchParams in this))
         throw new ERR_INVALID_THIS('URLSearchParams');
-      const inspect = arguments[2];
 
       if (typeof recurseTimes === 'number' && recurseTimes < 0)
         return ctx.stylize('[Object]', 'special');
@@ -1414,13 +1407,10 @@
       return parsedURLObject.href ? parsedURLObject : null;
     }
 
-    // ep9: `inspect` is the util.inspect that the caller passes as the third argument (node: its
-    // own util.inspect); not a parameter, so the method's length is node's 2.
     [customInspectSymbol](depth, opts) {
       if (typeof depth === 'number' && depth < 0)
         return this;
 
-      const inspect = arguments[2];
       const constructor = getConstructorOf(this) || URL;
       const obj = { __proto__: { constructor } };
 
