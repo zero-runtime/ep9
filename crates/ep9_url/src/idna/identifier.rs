@@ -4,7 +4,8 @@
 //! The valid name code points of URLPattern
 //! (<https://urlpattern.spec.whatwg.org/#is-a-valid-name-code-point>): ada's `identifier.cpp`,
 //! a part of the amalgamated `src/ada_idna.cpp` (`:6935-7011`, declared at `:6753`). Its
-//! caller is the URLPattern tokenizer (phase U6a).
+//! callers are the URLPattern tokenizer (phase U6a) and the pattern string generator of the
+//! component compile (phase U6b).
 //!
 //! ```text
 //!  valid_name_code_point(cp, first)

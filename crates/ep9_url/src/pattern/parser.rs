@@ -1,9 +1,11 @@
+// Ported for ep9 from ada-url include/ada/parser-inl.h at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
 // Ported for ep9 from ada-url include/ada/url_pattern_helpers-inl.h at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
 // Ported for ep9 from ada-url include/ada/url_pattern_helpers.h at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
 // Ported for ep9 from ada-url src/url_pattern_helpers.cpp at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
 // ada-url is MIT OR Apache-2.0; ep9 takes the MIT side: the text is in THIRD-PARTY-LICENSE (entry "ada-url (MIT)").
 
-//! The 2 URLPattern parsers, on the token list of `tokenizer.rs`:
+//! The 2 URLPattern parsers, on the token list of `tokenizer.rs`, and the constructor of a
+//! URLPattern that runs them (`parse_url_pattern_impl`, ada `parser-inl.h`):
 //!
 //! ```text
 //!  parse_pattern_string(pattern, options, encoding callback)       the pattern parser
@@ -13,6 +15,9 @@
 //!    tokenize(lenient) -> a state machine over the tokens          parser (spec "parse a
 //!    (init, protocol, authority, username, password, hostname,      constructor string")
 //!    port, pathname, search, hash, done) -> URLPatternInit
+//!  parse_url_pattern_impl(provider, string or init, base, options)  the URLPattern
+//!    the constructor string parser (a string), process "pattern",   constructor (spec
+//!    "*" for each missing field, 8 component compiles                "create")
 //! ```
 //!
 //! ada sources: `url_pattern_parser` (`url_pattern_helpers.h:72-114`, methods
@@ -30,9 +35,10 @@
 //! (`component.rs`, `canonicalize.rs`). So the port's parser takes that step as an argument: a
 //! function of the protocol string that gives the flag, or the compile's error (a type error,
 //! or from v4.1.1 an error of the regex engine that passes through, ada #1309). U6b's
-//! `parse_url_pattern_impl` passes the compile and the test; the U6a tests pass the answers of
-//! ada (the goldens of `tests/support/pattern_syntax.rs`). The parser asks it once at most,
-//! with the input up to the first protocol suffix (`:`).
+//! `parse_url_pattern_impl` passes the compile and the test (that protocol component is dropped
+//! after the test, R38 section 7, decision 2); the U6a tests pass the answers of ada (the
+//! goldens of `tests/support/pattern_syntax.rs`). The parser asks it once at most, with the
+//! input up to the first protocol suffix (`:`).
 //!
 //! **No panic.** ada indexes `token_list[token_index]` directly in 4 places
 //! (`is_search_prefix`, `is_group_open`, `is_group_close`, `make_component_string`) and
@@ -44,12 +50,21 @@
 
 use std::collections::HashSet;
 
-use super::init::UrlPatternInit;
+use super::canonicalize::{
+    canonicalize_hash, canonicalize_hostname, canonicalize_ipv6_hostname,
+    canonicalize_opaque_pathname, canonicalize_password, canonicalize_pathname, canonicalize_port,
+    canonicalize_protocol, canonicalize_search, canonicalize_username, is_ipv6_address,
+};
+use super::component::{UrlPatternComponent, protocol_component_matches_special_scheme};
+use super::init::{ProcessType, UrlPatternInit};
+use super::regex::RegexProvider;
 use super::tokenizer::{Token, TokenPolicy, TokenType, tokenize};
 use super::{
-    UrlPatternCompileComponentOptions, UrlPatternPart, UrlPatternPartModifier, UrlPatternPartType,
+    UrlPattern, UrlPatternCompileComponentOptions, UrlPatternError, UrlPatternInput,
+    UrlPatternOptions, UrlPatternPart, UrlPatternPartModifier, UrlPatternPartType,
 };
 use crate::error::ParseError;
+use crate::scheme;
 
 /// The pattern parser (<https://urlpattern.spec.whatwg.org/#pattern-parser>): ada
 /// `url_pattern_parser<F>` (`url_pattern_helpers.h:72-114`). `F` is the encoding callback,
@@ -932,6 +947,174 @@ impl<'a> ConstructorStringParser<'a> {
         }
         Ok(())
     }
+}
+
+/// <https://urlpattern.spec.whatwg.org/#url-pattern-create>: ada `parse_url_pattern_impl`
+/// (`parser-inl.h:20-277`). A string goes through the constructor string parser (its special
+/// scheme test compiles the protocol and drops it), and needs a protocol or a base URL; an init
+/// takes no base URL. Then "process a URLPatternInit" as "pattern", `*` for each field that
+/// does not exist, the default port of a special protocol cut, and the 8 compiles in the URL
+/// order, each with its canonicalizer and options.
+///
+/// # Errors
+///
+/// ada's type error ([`UrlPatternError::Type`]), or an error of the provider as it is.
+pub(crate) fn parse_url_pattern_impl<R: RegexProvider>(
+    provider: &mut R,
+    input: UrlPatternInput<'_>,
+    base_url: Option<&[u8]>,
+    options: Option<&UrlPatternOptions>,
+) -> Result<UrlPattern<R>, UrlPatternError<R::Error>> {
+    type O = UrlPatternCompileComponentOptions;
+
+    // Let processedInit be the result of process a URLPatternInit given init, "pattern", and
+    // 8 nulls. Let init be null; if input is a scalar value string then:
+    let processed_init = match input {
+        UrlPatternInput::String(text) => {
+            // Set init to the result of running parse a constructor string given input. The
+            // special scheme test compiles a component given the protocol string,
+            // canonicalize a protocol, and the default options (ada
+            // compute_protocol_matches_special_scheme_flag, url_pattern_helpers-inl.h:
+            // 873-899); the component goes when the test ends.
+            let mut init = ConstructorStringParser::parse(text, |protocol_string| {
+                let protocol_component = UrlPatternComponent::compile(
+                    &mut *provider,
+                    protocol_string,
+                    &mut canonicalize_protocol,
+                    &O::DEFAULT,
+                )?;
+                protocol_component_matches_special_scheme(&mut *provider, &protocol_component)
+                    .map_err(UrlPatternError::Regex)
+            })?;
+            // If baseURL is null and init["protocol"] does not exist, then throw a TypeError.
+            if base_url.is_none() && init.protocol.is_none() {
+                return Err(UrlPatternError::Type);
+            }
+            // If baseURL is not null, set init["baseURL"] to baseURL.
+            if let Some(base) = base_url {
+                init.base_url = Some(base.to_vec());
+            }
+            UrlPatternInit::process(&init, ProcessType::Pattern, [None; 8])?
+        }
+        UrlPatternInput::Init(init) => {
+            // If baseURL is not null, then throw a TypeError.
+            if base_url.is_some() {
+                return Err(UrlPatternError::Type);
+            }
+            UrlPatternInit::process(init, ProcessType::Pattern, [None; 8])?
+        }
+    };
+
+    // For each component name: if processedInit[componentName] does not exist, set it to
+    // "*".
+    let field = |value: Option<Vec<u8>>| value.unwrap_or_else(|| b"*".to_vec());
+    let protocol = field(processed_init.protocol);
+    let username = field(processed_init.username);
+    let password = field(processed_init.password);
+    let hostname = field(processed_init.hostname);
+    let mut port = field(processed_init.port);
+    let pathname = field(processed_init.pathname);
+    let search = field(processed_init.search);
+    let hash = field(processed_init.hash);
+
+    // If processedInit["protocol"] is a special scheme and processedInit["port"] is its
+    // default port in radix-10 ASCII digits, set processedInit["port"] to the empty string.
+    // file has no default port: get_special_port gives 0 for it, which a port "0" must not
+    // match (ada #1215).
+    if scheme::is_special(&protocol) {
+        let default_port = scheme::get_special_port(&protocol);
+        if default_port != 0 && default_port.to_string().as_bytes() == port.as_slice() {
+            port.clear();
+        }
+    }
+
+    // The protocol, username and password components: their canonicalizers, default options.
+    let protocol_component =
+        UrlPatternComponent::compile(provider, &protocol, &mut canonicalize_protocol, &O::DEFAULT)?;
+    let username_component =
+        UrlPatternComponent::compile(provider, &username, &mut canonicalize_username, &O::DEFAULT)?;
+    let password_component =
+        UrlPatternComponent::compile(provider, &password, &mut canonicalize_password, &O::DEFAULT)?;
+
+    // The hostname component: an IPv6 pattern canonicalizes as an IPv6 hostname, with the
+    // default options as ada (the spec says the hostname options); any other with the
+    // hostname options.
+    let hostname_component = if is_ipv6_address(&hostname) {
+        UrlPatternComponent::compile(
+            provider,
+            &hostname,
+            &mut canonicalize_ipv6_hostname,
+            &O::DEFAULT,
+        )?
+    } else {
+        UrlPatternComponent::compile(
+            provider,
+            &hostname,
+            &mut canonicalize_hostname,
+            &O::HOSTNAME,
+        )?
+    };
+
+    // The port component: canonicalize a port, default options.
+    let port_component =
+        UrlPatternComponent::compile(provider, &port, &mut canonicalize_port, &O::DEFAULT)?;
+
+    // Let compileOptions be a copy of the default options with the ignore case property set to
+    // options["ignoreCase"]; the pattern records the option only when it is given.
+    let mut compile_options = O::DEFAULT;
+    let mut ignore_case = false;
+    if let Some(options) = options {
+        compile_options.ignore_case = options.ignore_case;
+        ignore_case = options.ignore_case;
+    }
+
+    // The pathname component: a protocol component that matches a special scheme gives a
+    // pathname with the pathname options (and ignore case); any other an opaque pathname with
+    // compileOptions.
+    let pathname_component =
+        if protocol_component_matches_special_scheme(provider, &protocol_component)
+            .map_err(UrlPatternError::Regex)?
+        {
+            let mut path_compile_options = O::PATHNAME;
+            if let Some(options) = options {
+                path_compile_options.ignore_case = options.ignore_case;
+            }
+            UrlPatternComponent::compile(
+                provider,
+                &pathname,
+                &mut canonicalize_pathname,
+                &path_compile_options,
+            )?
+        } else {
+            UrlPatternComponent::compile(
+                provider,
+                &pathname,
+                &mut canonicalize_opaque_pathname,
+                &compile_options,
+            )?
+        };
+
+    // The search and hash components: their canonicalizers, compileOptions.
+    let search_component = UrlPatternComponent::compile(
+        provider,
+        &search,
+        &mut canonicalize_search,
+        &compile_options,
+    )?;
+    let hash_component =
+        UrlPatternComponent::compile(provider, &hash, &mut canonicalize_hash, &compile_options)?;
+
+    Ok(UrlPattern {
+        protocol_component,
+        username_component,
+        password_component,
+        hostname_component,
+        port_component,
+        pathname_component,
+        search_component,
+        hash_component,
+        ignore_case,
+    })
 }
 
 #[cfg(test)]

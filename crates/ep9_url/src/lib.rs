@@ -114,21 +114,7 @@ mod host;
 pub mod idna;
 mod ip;
 mod parser;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "U6a: the URLPattern syntax layer (tokenizer, parsers, init) has its callers in U6b (the component compile, parse_url_pattern_impl); the tests call it now"
-    )
-)]
-mod pattern;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "U1c: get_special_port by name and its table have their caller in U6b (URLPattern: parse_url_pattern_impl, canonicalize_port_with_protocol)"
-    )
-)]
+pub mod pattern;
 mod scheme;
 mod serializers;
 mod setters;
