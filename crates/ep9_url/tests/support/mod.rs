@@ -14,6 +14,9 @@
 //!                    has_valid_domain
 //!  mutation.rs       200,000 inputs mutated from the WPT inputs with a fixed seed; 100,000
 //!                    setter chains with the checks of the fuzz target url_setters (U3)
+//!  fast_paths.rs     fast = general (U5a): every L1 data string, seeded inputs and ada's
+//!                    simple_absolute_fuzz and roller through each fast path and the general
+//!                    parser; the can_parse fronts against the validation-only parse
 //! ```
 //!
 //! **Why these are crate unit tests.** `src/lib.rs` compiles this folder into the crate's unit
@@ -22,7 +25,9 @@
 //! reader of this folder. (In U1c the skip rule of the urltestdata run also read a test-only
 //! count in `src/host.rs`; U2 removed it with the IDNA boundary it counted.) The tests here call
 //! only the public API (`parse`, `parse_with`, `can_parse`, `can_parse_with`, the getters, the
-//! setters, `origin`, `href_from_file`, `validate`) and the public `transcode`. Cargo builds no
+//! setters, `origin`, `href_from_file`, `validate`) and the public `transcode`, but for
+//! `fast_paths.rs`: it compares the crate-private fast paths with the general parser alone,
+//! which no public item gives (its module docs). Cargo builds no
 //! integration test from a subfolder of `tests/` with no `main.rs`, so this folder is built
 //! once.
 //!
@@ -34,6 +39,7 @@ use std::path::{Path, PathBuf};
 
 use crate::transcode;
 
+mod fast_paths;
 pub(crate) mod json;
 mod mutation;
 mod wpt_url_tests;

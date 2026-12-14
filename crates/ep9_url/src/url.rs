@@ -138,6 +138,16 @@ impl Flow {
         }
     }
 
+    /// A new flow with the bound of this one. The fast entries of the parser (`fast.rs`,
+    /// phase U5a) run on it: an offset past the bound there declines the fast path, and the
+    /// general parser runs on this flow, which is not broken.
+    pub(crate) const fn same_bound(&self) -> Flow {
+        Flow {
+            too_long: false,
+            max_offset: self.max_offset,
+        }
+    }
+
     /// Whether every offset of `offsets` can move by `delta` (rule P-3). An edit that inserts
     /// bytes and then reads the offsets the insert moves asks this before the insert: when an
     /// offset cannot move, `too_long` is set and the edit returns with the URL as it was, so no
