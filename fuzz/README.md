@@ -1,6 +1,6 @@
 # ep9 fuzz targets
 
-15 cargo-fuzz targets (front end, the front end on a small worker, regexp, unit loader, A1, URL), in their own
+16 cargo-fuzz targets (front end, the front end on a small worker, regexp, unit loader, A1, URL), in their own
 workspace on the nightly of `rust-toolchain.toml` (the root `Cargo.toml` excludes `fuzz`). Plan:
 docs/plan/10-quality.md section 4 ("Front end (source -> verified bytecode)": no panics, no aborts,
 the bytecode verifier passes); budget 24 CPU-h at M1 (plan v9 V9-D24).
@@ -218,19 +218,21 @@ seeds yet. Neither enables the `aot` feature of ep9_unit.
 ## URL targets (seed replay only)
 
 The URL parser `crates/ep9_url`, the ada-url port (docs/research/38-ada-url-port.md section 9.5,
-phases U1c, U2, U3, U5a and U5b). Each but `url_simd` (ep9's own rule) mirrors a file of ada-url's
+phases U1c, U2, U3, U5a, U5b and U6b). Each but `url_simd` (ep9's own rule) mirrors a file of ada-url's
 `fuzz/` at v4.1.1 in its own code (no ada code is copied). `fuzz-smoke` builds them and replays
 their seeds (`FUZZ_REPLAY` of ci.yml: `-runs=0`, no mutation); they are not in `FUZZ_SMOKE` and not
 in the `fuzz.yml` matrix. `url_parse`, `url_idna` and `url_setters` join `FUZZ_SMOKE` only after a
 first clean mutation run, an uncounted VM run of the orchestrator (route URL-FUZZ-FIRST; R38 section
-9.5 rules 2 to 4); `url_transcode`, `url_can_parse`, `url_fast_paths` and `url_simd` are month-end
-only. `run.sh` gives every `url_*` target `dict/url.dict` (own entries, from the code point sets of
+9.5 rules 2 to 4); `url_transcode`, `url_can_parse`, `url_fast_paths`, `url_simd` and `url_pattern` are
+month-end only. `run.sh` gives every `url_*` target `dict/url.dict` (own entries, from the code point sets of
 the URL Standard, and the step starts of `url_setters`). Their seeds in `seeds/<target>/` are own
 inputs, not WPT copies. The crate test `tests/support/mutation.rs` runs the checks of `url_parse` on
 200,000 seeded inputs and those of `url_setters` on 100,000 seeded setter chains;
 `tests/support/fast_paths.rs` runs the compares of `url_fast_paths` and `url_can_parse` on the L1
 data, 200,000 seeded inputs and ada's simple-absolute fuzzers; the SIMD twin tests (parts 1 and 2 in
-`src/simd/mod.rs`, part 3 in `tests/support/simd_twin.rs`) run the compare of `url_simd`. The 2 U5a
+`src/simd/mod.rs`, part 3 in `tests/support/simd_twin.rs`) run the compare of `url_simd`; the U6b
+goldens (`tests/support/pattern_compile.rs`) run `exec` and `test` of `url_pattern` with a provider
+that runs no regex, against ada. The 2 U5a
 targets call 4 hidden `Options` methods that only a `cargo fuzz build` has (`cfg(fuzzing)`): the
 general parser and the general `can_parse` with no fast path, and each fast path alone; `url_simd`
 calls the hidden `ep9_url::simd::fuzz_twin` (the same build only).
@@ -244,3 +246,4 @@ calls the hidden `ep9_url::simd::fuzz_twin` (the same build only).
 | `url_can_parse` | `ep9_url::can_parse_with` and its 2 fast fronts, the mirror of ada's `can_parse.cc`: each front that decides equals the general `can_parse` with no base (the validation-only parse) and `parse`; `can_parse_with` of the source, and of the source against the base, equals the general `can_parse` and the parses (the base first), with the default limit and the given one; the empty string; `can_parse` of an href is true and the href parses again to itself | byte 0: flags (bit 0: bytes 1-2 are the length limit, u16 LE), then `source NUL base` (no NUL: no base) |
 | `url_fast_paths` | the simple absolute and relative fast paths of `ep9_url` (`src/fast.rs`), the mirror of ada's `simple_absolute.cc`: a candidate from ada's lists, the raw bytes after `http://` or `https://`, ada's 22 anchors; `parse_with` equals the general parser (both fail, or the same URL), a fast path alone (no gate) gives a valid ASCII URL equal to the general one or declines; each URL parses again to itself and `set_href` of its href keeps it | bytes 0-4: the list index of the scheme, host, path, query and fragment; byte 5: flags (bit 0: an insert of a length byte mod 25, a position byte and the bytes; bit 1: a position byte and a byte to set; bit 2: also against 3 fixed bases, and the raw input with no prefix against them: the relative fast path); the rest: the raw input (at most 512 bytes) |
 | `url_simd` | the SIMD bodies of `ep9_url` (`src/simd/`, phase U5b; ep9's own rule): every body of the 4 tables (url-tabs, url-delim, url-scan, url-pct) that the CPU and the build can run, each function against its scalar twin: the index, the flags or the bytes, exactly (the compare of the crate's twin tests) | bytes 0-1: the start (u16 LE, mod the length of the rest + 1); the rest: the bytes to scan (at most 8,192) |
+| `url_pattern` | `ep9_url::pattern` (phase U6b): `UrlPattern::new`, `exec`, `test`, `test_components` and `match`, the mirror of ada's `url_pattern.cc` with a regex provider that runs no regex (a hash of the source and the input decides a match): 2 pattern strings (one from the input) alone, with a base and with the options; 4 inits (one member with a base, all members, a baseURL member, a subset); for each pattern the getters, and `exec` and `test` on a test input (alone, with a base, as an init pathname), which must agree; each regex source and component input is ASCII | byte 0: flags (bit 0: ignore case; bits 1-3: the member of the one-member init), byte 1: the subset mask, then 26 pieces cut at NUL, each byte mod 128 (see the target's doc) |
