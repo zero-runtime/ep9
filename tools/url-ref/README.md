@@ -232,3 +232,33 @@ replay under the limit cannot keep every length; the port answers them as at the
 `cargo test` in crates/ep9_url with `EP9_URL_FAST_CORPUS=<out>/url.jsonl` runs the compares of
 `tests/support/fast_paths.rs` (each fast path against the general parser) on the url corpus:
 910,685 lines, 0 failures.
+
+## The U5b run (the SIMD bodies)
+
+The port with the SIMD bodies of phase U5b (`src/simd/`) against the same ada build, on the same
+inputs, once per body: `EP9_SIMD` forces a body for every table that has it (urldiff passes the
+environment on; `urldiff --simd-report` prints the line that proves the force). ada runs its own
+SIMD bodies (the NEON ones on this host).
+
+```text
+macOS arm64, urldiff release, each run with EP9_SIMD set:
+EP9_SIMD   SIMD-REPORT-URL (after target=aarch64 sse2=no ssse3=no neon=yes simd128=no)
+neon       url-tabs=neon   url-delim=neon   url-scan=neon   url-pct=neon
+swar       url-tabs=swar   url-delim=neon   url-scan=neon   url-pct=neon
+scalar     url-tabs=scalar url-delim=scalar url-scan=scalar url-pct=scalar
+
+run (b), IDNA inputs (the U2 corpus), each of the 3: the counts of the U5a run
+mode         inputs    mismatches   explained (R-UCD, replay)   unexplained
+to-ascii     909,750        2,310                       2,310             0
+to-unicode   909,750        1,223                       1,223             0
+url          910,685        2,014                       2,014             0
+
+run (b), setter chains (run-chains.py with this checkout, as in the U5a run), each of the 3:
+200,302 chains, 1,853 mismatches, 1,850 explained by R-UCD, 3 not explained (the 3 chains of
+the U5a run, which the U4 head answers the same way)
+```
+
+With each of the 3 bodies the port writes the same bytes: the `.port` answer files of the 3
+run-b.py runs are equal to each other and to those of the U5a run, and so are the 3
+`chains.port` files. The x86-64 bodies (sse2, ssse3) are run on the x64 VM by the orchestrator
+(the U5b VM job: the twin tests at 1,000,000 buffers and this run, each body forced).
