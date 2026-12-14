@@ -49,6 +49,10 @@ mod stack;
 mod util;
 pub(crate) mod vm;
 
+/// The builtin of `util.inspect` for `web/lib/url.js` (its `n.inspect`: node's URL code calls its
+/// own `inspect`, not one that a caller passes).
+pub(crate) use util::util_inspect;
+
 use std::rc::Rc;
 
 use ep9_frontend::Strictness;

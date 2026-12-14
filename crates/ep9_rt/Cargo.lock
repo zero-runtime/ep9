@@ -252,6 +252,7 @@ dependencies = [
  "ep9_bytecode",
  "ep9_frontend",
  "ep9_heap",
+ "ep9_url",
  "ep9_vm",
  "oxc_resolver",
 ]
@@ -266,6 +267,10 @@ dependencies = [
  "timezone_provider",
  "zoneinfo64",
 ]
+
+[[package]]
+name = "ep9_url"
+version = "0.0.0"
 
 [[package]]
 name = "ep9_value"

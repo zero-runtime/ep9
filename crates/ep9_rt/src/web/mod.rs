@@ -1,7 +1,8 @@
 //! The web globals of map M4 W7 that `ep9_rt` makes at the bootstrap. Piece P1 ENC:
 //! `TextEncoder` and `TextDecoder` (UTF-8, UTF-16LE, UTF-16BE; the full WHATWG label table).
-//! Piece P4a USP: `URLSearchParams` (`url.rs`: lib/url.js, a port of the URLSearchParams part of
-//! node's lib/internal/url.js, MIT; the record `K.mods["ep9:url"]`; a data property as node's).
+//! Piece P4a USP and research 38 phase U4: `URLSearchParams` and `URL` (`url.rs`: lib/url.js, a
+//! port of the URL part of node's lib/internal/url.js, MIT, on 3 host functions over the
+//! `ep9_url` crate; the record `K.mods["ep9:url"]`; data properties as node's).
 //!
 //! ```text
 //!  bootstrap (globals.rs) ─► install ─► encoding::make: lib/encoding.js (a port of node's
@@ -9,8 +10,13 @@
 //!      K.mods["ep9:encoding"] = { TextEncoder, TextDecoder, getEncodingFromLabel }
 //!    ─► globalThis.TextEncoder, .TextDecoder: data properties (writable, not enumerable,
 //!       configurable), as node's (owner call OC-W6: no lazy accessor)
+//!    ─► url::install: lib/url.js called with n = { parse, canParse, update } (url.rs, over
+//!       ep9_url) ─► K.mods["ep9:url"] = { URL, URLSearchParams, isURL, isURLSearchParams }
+//!    ─► globalThis.URL, .URLSearchParams: data properties, as above
 //!  codec.rs      the UTF-8 and UTF-16 steps of the Encoding Standard (plain Rust, std only)
 //!  encoding.rs   the label table, the byte moves between JS buffers and the codecs
+//!  url.rs        the 3 host functions of lib/url.js, its string boundary, the brand check of
+//!                the structuredClone refusal (is_uncloneable)
 //! ```
 //!
 //! A label of another encoding of the table (a single-byte or a CJK one, `replacement`,
@@ -27,6 +33,8 @@
 mod codec;
 mod encoding;
 mod url;
+
+pub(crate) use url::is_uncloneable;
 
 use ep9_vm::{Cx, JsObject, JsResult, Local, PropertyDescriptor};
 

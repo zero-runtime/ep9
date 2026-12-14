@@ -1,11 +1,13 @@
 # crates/ep9_rt/lock-extra.txt: the packages of crates/ep9_rt/Cargo.lock that the root Cargo.lock
-# does not have (lane L5 stage 2: oxc_resolver 11.24.3 and its graph; design section 11, S2 row).
+# does not have (lane L5 stage 2: oxc_resolver 11.24.3 and its graph; design section 11, S2 row;
+# research 38 phase U4: ep9_url, its own workspace until the join, DL URL-CRATE).
 # One "<name> <version>" per line. rt-guards.mjs LOCK: each package of the ep9_rt lock is in the
 # root lock with the same source and checksum, or on this list; each line here is in the ep9_rt
 # lock and not in the root lock. The join (stage 6) moves them into the root lock.
 arrayvec 0.7.9
 crossbeam-utils 0.8.23
 dashmap 6.2.1
+ep9_url 0.0.0
 equivalent 1.0.3
 errno 0.3.15
 fast-glob 1.1.2

@@ -1,5 +1,5 @@
 // Ported from node v26.14.0 test/parallel/test-whatwg-url-custom-searchparams-delete.js (MIT; THIRD-PARTY-LICENSE, "Node.js").
-// ep9: the require paths (tests/e2e/web/usp/); the block of nodejs/node#10480 (it needs URL: map M4 W7 piece P4b) is out.
+// ep9: the require paths (tests/e2e/web/usp/). Rows out: none.
 'use strict';
 
 // Tests below are not from WPT.
@@ -32,4 +32,16 @@ const assert = require('./usp/assert');
   assert.throws(() => params.delete(obj), /^Error: toString$/);
   assert.throws(() => params.delete(sym),
                 /^TypeError: Cannot convert a Symbol value to a string$/);
+}
+
+// https://github.com/nodejs/node/issues/10480
+// Emptying searchParams should correctly update url's query
+{
+  const url = new URL('http://domain?var=1&var=2&var=3');
+  for (const param of url.searchParams.keys()) {
+    url.searchParams.delete(param);
+  }
+  assert.strictEqual(url.searchParams.toString(), '');
+  assert.strictEqual(url.search, '');
+  assert.strictEqual(url.href, 'http://domain/');
 }
