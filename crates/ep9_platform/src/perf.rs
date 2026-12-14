@@ -48,6 +48,7 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The jitdump magic word (`'JiTD'`), written in host byte order.
 pub const JITDUMP_MAGIC: u32 = 0x4A69_5444;
@@ -481,14 +482,80 @@ pub struct JitDumpFile {
     _marker: Marker,
 }
 
+/// Test only: a planted failure of `JitDumpFile::start` (see `START_FAILS`).
+#[cfg(all(unix, test))]
+type StartFail = Box<dyn FnOnce(&Path) -> io::Error>;
+
+#[cfg(all(unix, test))]
+thread_local! {
+    /// Test only: when set, the next `JitDumpFile::start` on this thread fails with the error
+    /// that the closure gives, before its own steps (no file system here makes the marker
+    /// map or the header write fail on demand). The closure gets the path, so a test can put
+    /// another file there before the cleanup of `create_in` runs.
+    static START_FAILS: std::cell::RefCell<Option<StartFail>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The device and inode of `m`: they name one file on unix.
+#[cfg(unix)]
+fn file_id(m: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (m.dev(), m.ino())
+}
+
+/// The cleanup of a failed [`JitDumpFile::create_in`]: removes `path` only if it is still the
+/// file that the call made (`made`: the device and inode from the new descriptor, which is
+/// still open). Gives what its lookups of the path found, for the error text; in the window
+/// that the `create_in` doc names, the removal can find another entry than the check.
+#[cfg(unix)]
+fn remove_if_made(path: &Path, made: io::Result<(u64, u64)>) -> String {
+    let made = match made {
+        Ok(id) => id,
+        Err(e) => {
+            return format!(
+                "the new file is not removed: its device and inode could not be read ({e})"
+            );
+        }
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if file_id(&m) == made => match std::fs::remove_file(path) {
+            Ok(()) => "the new file is removed".to_owned(),
+            Err(e) => format!("the new file is left: its removal failed ({e})"),
+        },
+        Ok(_) => "not removed: another file is at the path now".to_owned(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => "the new file is gone already".to_owned(),
+        Err(e) => format!("not removed: the check of the path failed ({e})"),
+    }
+}
+
 #[cfg(unix)]
 impl JitDumpFile {
     /// Creates the new file `<dir>/jit-<pid>.dump` (mode 0600), writes the header and, on
     /// Linux, maps the marker page. `AlreadyExists` if anything is at the path (a file, a
     /// link): nothing there is opened or changed. `Unsupported` on a target with no
     /// [`host_elf_mach`]. The marker map fails (and so this call) in a directory on a
-    /// `noexec` mount: `perf record` could not see the file there. If the marker map or the
-    /// header write fails, the new file is removed again.
+    /// `noexec` mount: `perf record` could not see the file there.
+    ///
+    /// If the marker map or the header write fails, the error has the kind of that failure
+    /// and its text says what the cleanup found at the path. The cleanup removes the path
+    /// only if it is still the file that this call made: the device and inode of the new
+    /// descriptor, read again at the path (no link follow) while the descriptor is open, so
+    /// no other file can have them. Else nothing is removed, and the text says why (the file
+    /// is gone already, another file is at the path, a check failed, or the removal failed).
+    /// After a failed check, the cleanup does not know if a file is at the path. While an
+    /// entry is at the path, the next `create_in` fails with `AlreadyExists`; if a lookup of
+    /// the path fails, it can fail with the error of that lookup (for example
+    /// `PermissionDenied`). Removing a file that is left is the caller's choice.
+    ///
+    /// The check and the removal each look up the whole path again (POSIX has no removal by
+    /// descriptor). In the window between them, another entry can take the place of the new
+    /// file; then the cleanup removes that entry, not the new file, and the text still says the
+    /// new file is removed. Through a writer of `dir`, the new file stays if moved and is gone
+    /// if removed or replaced. Through an actor that can move or replace a directory of the
+    /// path (`dir` or one above it), or a change of the working directory (any thread) for a
+    /// relative `dir`, the new file stays in its directory. So use an absolute path in which no
+    /// other user can write `dir` or move or replace a directory of the path, and one writer
+    /// per process (module doc). Steps on one descriptor of `dir` (`openat`, `fstatat`,
+    /// `unlinkat`) would leave only the window of a writer of `dir`; they are not built.
     pub fn create_in(dir: &Path) -> io::Result<JitDumpFile> {
         let elf_mach = host_elf_mach().ok_or_else(|| {
             io::Error::new(io::ErrorKind::Unsupported, "no jitdump ELF machine here")
@@ -496,28 +563,53 @@ impl JitDumpFile {
         let pid = std::process::id();
         let path = jitdump_path(dir, pid);
         let file = create(&path, true)?;
-        let made = Self::start(file, &path, elf_mach, pid);
-        if made.is_err() {
-            // This call made the file (O_EXCL), so it removes only its own file.
-            let _ = std::fs::remove_file(&path);
-        }
-        made
+        // The device and inode of the new file, from its descriptor (not from the path).
+        let made = file.metadata().map(|m| file_id(&m));
+        Self::start(file, &path, elf_mach, pid).map_err(|(e, file)| {
+            // `file` is still open, so its inode cannot go to another file before the check.
+            let cleanup = remove_if_made(&path, made);
+            drop(file);
+            io::Error::new(
+                e.kind(),
+                format!("{e}; cleanup of {}: {cleanup}", path.display()),
+            )
+        })
     }
 
-    /// The marker map and the header of the new file `file` at `path`.
-    fn start(file: File, path: &Path, elf_mach: u32, pid: u32) -> io::Result<JitDumpFile> {
+    /// The marker map and the header of the new file `file` at `path`. On a failure it gives
+    /// `file` back, still open, for the cleanup in `create_in`.
+    fn start(
+        file: File,
+        path: &Path,
+        elf_mach: u32,
+        pid: u32,
+    ) -> Result<JitDumpFile, (io::Error, File)> {
+        #[cfg(test)]
+        if let Some(fail) = START_FAILS.with_borrow_mut(Option::take) {
+            return Err((fail(path), file));
+        }
         #[cfg(target_os = "linux")]
-        let marker = Marker::map(&file)?;
-        let dump = JitDump::new(
-            file,
-            &DumpHeader {
-                elf_mach,
-                pid,
-                timestamp: monotonic_ns(),
-            },
-        )?;
+        let marker = match Marker::map(&file) {
+            Ok(m) => m,
+            Err(e) => return Err((e, file)),
+        };
+        let h = DumpHeader {
+            elf_mach,
+            pid,
+            timestamp: monotonic_ns(),
+        };
+        // The header goes out through `&File`, so `file` is still here if the write fails.
+        if let Err(e) = JitDump::new(&file, &h).map(drop) {
+            return Err((e, file));
+        }
         Ok(JitDumpFile {
-            dump,
+            // The state that `JitDump::new` gives after the header.
+            dump: JitDump {
+                out: file,
+                pid,
+                next_index: 0,
+                failed: false,
+            },
             path: path.to_path_buf(),
             #[cfg(target_os = "linux")]
             _marker: marker,
@@ -611,8 +703,9 @@ pub enum ReadRecord {
         timestamp: u64,
         /// `code_addr`.
         addr: u64,
-        /// The entries: address, line, discriminator, file name.
-        entries: Vec<(u64, u32, u32, String)>,
+        /// The entries: address, line, discriminator, file name. An `FF 00` entry shares the
+        /// file name of the entry before (one allocation, not a copy).
+        entries: Vec<(u64, u32, u32, Arc<str>)>,
     },
     /// The CODE_CLOSE record.
     CodeClose {
@@ -651,7 +744,7 @@ impl<'a> Cur<'a> {
     fn u64(&mut self) -> io::Result<u64> {
         Ok(u64::from_ne_bytes(self.take(8)?.try_into().unwrap()))
     }
-    fn cstr(&mut self) -> io::Result<String> {
+    fn cstr(&mut self) -> io::Result<&'a str> {
         let rest = &self.b[self.at..];
         let n = rest
             .iter()
@@ -659,7 +752,7 @@ impl<'a> Cur<'a> {
             .ok_or_else(|| bad("a name with no NUL in its record"))?;
         let s = std::str::from_utf8(&rest[..n]).map_err(|_| bad("a name that is not UTF-8"))?;
         self.at += n + 1;
-        Ok(s.to_owned())
+        Ok(s)
     }
 }
 
@@ -668,7 +761,8 @@ impl<'a> Cur<'a> {
 /// CODE_LOAD whose name, NUL and `code_size` bytes end exactly at its end, a DEBUG_INFO whose
 /// `entry_count` entries fit in it, an empty CODE_CLOSE, and nothing after CODE_CLOSE. A
 /// DEBUG_INFO file name `FF 00` (perf: the same file as the entry before; ep9 never writes
-/// it) is read as the file name of the entry before in the same record.
+/// it) is read as the file name of the entry before in the same record: the entries share
+/// that one name (an `Arc<str>`), so memory stays linear in the input.
 /// `InvalidData` names the first fault.
 pub fn read_jitdump(bytes: &[u8]) -> io::Result<(ReadHeader, Vec<ReadRecord>)> {
     let mut c = Cur { b: bytes, at: 0 };
@@ -722,7 +816,7 @@ pub fn read_jitdump(bytes: &[u8]) -> io::Result<(ReadHeader, Vec<ReadRecord>)> {
                 let addr = r.u64()?;
                 let code_size = r.u64()?;
                 let index = r.u64()?;
-                let name = r.cstr()?;
+                let name = r.cstr()?.to_owned();
                 let n = usize::try_from(code_size).map_err(|_| bad("a code size too large"))?;
                 if end - r.at != n {
                     return Err(bad("CODE_LOAD code bytes do not end the record"));
@@ -742,20 +836,22 @@ pub fn read_jitdump(bytes: &[u8]) -> io::Result<(ReadHeader, Vec<ReadRecord>)> {
             2 => {
                 let addr = r.u64()?;
                 let count = r.u64()?;
-                let mut entries: Vec<(u64, u32, u32, String)> = Vec::new();
+                let mut entries: Vec<(u64, u32, u32, Arc<str>)> = Vec::new();
                 for _ in 0..count {
                     let a = r.u64()?;
                     let line = r.u32()?;
                     let discrim = r.u32()?;
-                    // `FF 00`: the file name of the entry before (perf jitdump.h).
+                    // `FF 00`: the file name of the entry before (perf jitdump.h). The entry
+                    // shares that name (an `Arc` clone): a copy per repeat would make memory
+                    // grow with the square of the record size.
                     let file = if r.b[r.at..].starts_with(&[0xFF, 0]) {
                         r.at += 2;
                         entries
                             .last()
-                            .map(|e| e.3.clone())
+                            .map(|e| Arc::clone(&e.3))
                             .ok_or_else(|| bad("a repeated file name (FF 00) in the first entry"))?
                     } else {
-                        r.cstr()?
+                        Arc::from(r.cstr()?)
                     };
                     entries.push((a, line, discrim, file));
                 }
