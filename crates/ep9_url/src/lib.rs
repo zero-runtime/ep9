@@ -64,6 +64,9 @@
 //!                    src/helpers.cpp (simd/delim), src/parser.cpp         in ada; the pick, the
 //!                    (simd/scan), src/unicode_percent_encode.cpp          force, the report)
 //!                    (simd/pct)
+//!  pattern           URLPattern: the url_pattern files of include/ada/    U6a (tokenizer, the 2
+//!                    and src/ but url_pattern_list, parser-inl.h          parsers, the init
+//!                    (pattern/mod.rs names the files of each module)      record); U6b (the rest)
 //! ```
 //!
 //! The parser (U1c) and the setters (U3) are the callers of the crate items from the public
@@ -115,7 +118,15 @@ mod parser;
     not(test),
     expect(
         dead_code,
-        reason = "U1c: get_special_port by name and its table have their caller in U6a (URLPattern)"
+        reason = "U6a: the URLPattern syntax layer (tokenizer, parsers, init) has its callers in U6b (the component compile, parse_url_pattern_impl); the tests call it now"
+    )
+)]
+mod pattern;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "U1c: get_special_port by name and its table have their caller in U6b (URLPattern: parse_url_pattern_impl, canonicalize_port_with_protocol)"
     )
 )]
 mod scheme;

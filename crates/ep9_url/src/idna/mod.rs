@@ -60,7 +60,7 @@ mod tables;
     not(test),
     expect(
         dead_code,
-        reason = "U2: the caller (the URLPattern tokenizer) lands in U6a"
+        reason = "U2: the caller, the URLPattern tokenizer (U6a), has its own callers in U6b"
     )
 )]
 mod identifier;
@@ -74,6 +74,7 @@ mod validity;
 
 use core::fmt;
 
+pub(crate) use identifier::valid_name_code_point;
 pub use tables::UNICODE_VERSION;
 pub use to_ascii::to_ascii;
 pub(crate) use to_ascii::to_ascii_into;
