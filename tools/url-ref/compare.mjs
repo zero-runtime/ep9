@@ -49,7 +49,8 @@
 //   K2  a host of a side that parses holds U+200C or U+200D (ContextJ)
 //   K3  both parse to other hosts, and node's host (decoded) is not NFC (node's NFC quick check)
 //   K6  a host of a side that parses holds a code point above U+007F (the stale v4.0.0 tables)
-//   K7  URLPattern: not a level 1 case (block C, route URL-K7)
+//   K7  URLPattern: not a level 1 case (block C, route URL-K7); its 6 lines are in
+//       crates/ep9_url/PORT.md, "The K7 lines"
 //
 // K1, K2, K3, K5 and K6 are host rows: the host must explain the first divergence of the port
 // and node. A side fails (then the hosts are those of state 0, the parse), or the first

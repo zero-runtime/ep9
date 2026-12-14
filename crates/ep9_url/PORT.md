@@ -77,6 +77,26 @@ this table. Test macros = the `TEST`, `TYPED_TEST` and `TEST_F` lines of the fil
 | `tests/wpt_url_tests.cpp` | 496 | 6 | `tests/support/wpt_url_tests.rs`; `tests/idna/idna_test_v2.rs`; `tests/idna/toascii.rs` | part, U1c; U2; U3: urltestdata_encoding (U1c: on urltestdata.json, urltestdata-javascript-only.json and ada's 2 extra files; every case runs from U2, when the skip of the IDNA cases went; U3: its origin check) and verify_dns_length (U1c; R38 section 9.2 names its file and no phase; on the one URL type); idna_test_v2_to_ascii (U2) in its direct form (ada's unicode::to_ascii on each case of IdnaTestV2.json and IdnaTestV2-removed.json, no URL), and in the WPT form, which ada does not run (`new URL("https://" + input + "/x")`, as node's IdnaTestV2.any.js; `tests/idna/idna_test_v2.rs`); toascii_encoding (`tests/idna/toascii.rs`; U2: the parse rows; U3: the host and hostname setter rows, in ada's form and in the form of toascii.window.js); setters_tests_encoding (U3: on setters_tests.json and ada's extra file, every expected getter; all 284 and 18 cases run, none skipped); percent_encoding out (R38 section 9.2) |
 | `tests/wpt_urlpattern_tests.cpp` | 1756 | 36 | - | planned: U6b, U6c |
 
+## The K7 lines
+
+Class K7 of the node difference ledger (R38 section 2.3; route URL-K7, O-7): the 6 changes of
+ada's v4.1 cycle that change a URLPattern result. Route URL-K7 names the ledger of R38 for these
+lines; R38 is the plan and is not edited, so they are written here (the K7 line of the
+classifier header in `tools/url-ref/compare.mjs` points here). Read from the 6 diffs (the ada
+checkout, `git log v4.0.0..v4.1.1`), then measured once on probes of each class: node v24.22.2
+(it reports ada 4.0.0) against ada C++ v4.0.0 and v4.1.1, each built from its tag with the std
+regex provider. node and ada 4.0.0 gave the same result on every probe. The port follows
+v4.1.1. No line is in the code of U6a; each is in a part of U6b (last column).
+
+| PR | Input class | node (ada 4.0.0) | Port (ada 4.1.1) | Port code |
+|---|---|---|---|---|
+| #1215 | protocol `file` with port `0` (`{protocol: "file", port: "0"}`, or the string `file://example.com:0/`) | the port component is `""` (0 taken as a default port); `test("file:///a")` is true | the port stays `"0"`; `test("file:///a")` is false. On both: `http` with port `0` keeps `"0"`; 80 (http), 443 (https) and 21 (ftp) become `""` | U6b: parse_url_pattern_impl (parser-inl.h), the default port step |
+| #1312 | a string input with no base URL that does not parse alone (a path, or not a URL) | `{pathname: "/user/:id"}`: `test("/user/1")` is true and exec gives a result; `{pathname: "/admin/*"}`: `test("/admin/x")` is true; `new URLPattern("*://*")`: `test("not a url")` is true | false for each test, and exec gives null; with the base `https://example.com` both sides give true | U6b: url_pattern::match (url_pattern-inl.h) |
+| #1313 | a special scheme pathname with an escaped backslash (`{protocol: "https", hostname: "h", pathname: "/a\\b"}`; also ftp, and `/a/..\\b`) | the pathname stays `/a\\b` (`/a/..\\b`); `test("https://h/a/b")` is false | `/a/b` (`/b`): the pathname is canonicalized on a special dummy URL, so `test` is true. On both: `/a/../b` gives `/b` | U6b: canonicalize_pathname (url_pattern_helpers.cpp) |
+| #1329 | a group whose prefix is longer than `/` (`{/9*}`, `/a{/9*}?`, `/a{/ab:id}?`) | the pathname property drops the braces (`/9*`, `/a/9*?`, `/a/ab:id?`), so a pattern made from it matches other URLs (`/a{/9*}?` on `https://example.com/a`: false; `/a{/ab:id}?` on `.../a`: false, on `.../a/ab`: true) | the braces stay, and the pattern made from the property matches as the first. The first pattern's results are the same on both | U6b: generate_pattern_string (url_pattern_helpers.cpp) |
+| #1351 | (a) protocol `\:` or `\:?`; (b) an opaque pathname that starts with `//` (`{protocol: "foo", pathname: "//x/y"}`, `//x/../y`); (c) a `'` in a search (`q='x'`) | (a) TypeError (undefined behaviour in the C++ of 4.0.0; node threw); (b) `/y`; (c) the search stays `q='x'`, and `test("https://h/?q='x'")` is false | (a) TypeError: no visible change; (b) the pathname as given; (c) `q=%27x%27`, and `test` is true | U6b: canonicalize_protocol, canonicalize_opaque_pathname, canonicalize_search (url_pattern_helpers.cpp) |
+| #1309 | an error of the regex engine in exec or test (ada's test: a pathname group that repeats an alternation, on `/` and 10,000,000 `a` then `X`) | test and exec throw a RangeError ("Maximum call stack size exceeded"): node's regex provider gives no match with the V8 exception pending | the provider's error passes out of test and exec (R38 section 7, item 2): the same class shows when the ep9 RegExp raises; it depends on the engine, so U6c checks it | U6b: the regex provider and fast_test (url_pattern_regex.h, url_pattern-inl.h) |
+
 ## The port map
 
 | ada file (v4.1.1) | Lines | Blob at the pin | State | Rust module (`src/`) | Phase | Status | Note |
