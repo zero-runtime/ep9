@@ -1574,17 +1574,18 @@ mod tests {
     #[test]
     fn fast_entries_are_wired() {
         // The parse that stores values runs the fast entries (ada :1902-1946); the 2 results
-        // that show it. A relative hit holds the part of the base it keeps and the input
-        // (fast.rs docs); the general parser reserves more first. The 2 are equal as URLs:
-        // the host type of a hit is the default, as the general parser leaves it (ada's fast
-        // path keeps the base's).
-        let base_text = "http://1.2.3.4/a/b";
-        let base = parse(base_text, None).unwrap();
+        // that show it. A relative hit holds the part of the base it keeps and the input, in
+        // a buffer with room for the result and no more (fast.rs RelativeKeep; an upper
+        // bound, as the reserve gives at least what it asks); the general parser reserves
+        // more first. The 2 are equal as URLs: the host type of a hit is the default, as the
+        // general parser leaves it (ada's fast path keeps the base's).
+        let base = parse("http://1.2.3.4/a/b", None).unwrap();
         let hit = parse("c", Some(&base)).unwrap();
-        assert_eq!(hit.buffer.capacity(), base_text.len() + "c".len() + 1);
+        assert_eq!(hit.href(), "http://1.2.3.4/a/c");
+        assert!(hit.buffer.capacity() <= hit.href().len());
         let general = parse_url_body::<true, false>(b"c", Some(&base), u32::MAX, Flow::new());
         let general = general.unwrap();
-        assert_ne!(general.buffer.capacity(), hit.buffer.capacity());
+        assert!(general.buffer.capacity() > hit.href().len());
         assert_eq!(hit.host_type, HostType::Default);
         assert_eq!(hit, general);
         // So 2 spellings of one URL, one on a fast path and one not, are equal URLs.

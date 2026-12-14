@@ -70,7 +70,9 @@
 //!  the buffer      ada's copy holds the whole base (clear_hash and clear_search resize, never
 //!                  shrink); the port copies only the part of the base that the result keeps,
 //!                  so a hit does not hold the base's query and fragment (or, for "/p", its
-//!                  path). The bytes and the offsets are the same
+//!                  path; for "p", the last segment of its path), into a buffer with room for
+//!                  the result and no more (a fallible reserve: a size the target cannot give
+//!                  declines). The bytes and the offsets are the same
 //! ```
 //!
 //! `can_parse_with` checks the input length before the fronts (ada runs its fronts first, so
@@ -965,33 +967,24 @@ pub(crate) fn try_parse_simple_relative(
 
     // ada: out = base, then clear_hash and clear_search for "/p", "p" and "?q" (module docs,
     // "Where the port differs from ada"). The port copies only the part of the base that the
-    // result keeps, with the same bytes and offsets: the scheme and the authority for "/p",
-    // the path too for "p" and "?q", the query too for "#f". The host type is the default
-    // (the general parser's), and the limit is the limit of this parse (R38 D-15).
+    // result keeps, with the same bytes and offsets (RelativeKeep), into a buffer that has
+    // room for the result and no more. The host type is the default (the general parser's),
+    // and the limit is the limit of this parse (R38 D-15).
     let bc = base.components;
-    let base_hash_start = if bc.hash_start == OMITTED {
-        base.buffer.len()
-    } else {
-        ix(bc.hash_start)
-    };
-    let base_path_end = if bc.search_start == OMITTED {
-        base_hash_start
-    } else {
-        ix(bc.search_start)
-    };
-    let (keep, kept_search_start) = match first {
-        b'#' => (base_hash_start, bc.search_start),
-        b'/' => (ix(bc.pathname_start), OMITTED),
-        _ => (base_path_end, OMITTED),
-    };
-    // The result fits with no regrowth: the kept part and the input (the path of "p" is a
-    // part of the base path and the input), and 1 byte to spare.
-    let mut buffer = Vec::with_capacity(keep + len + 1);
-    buffer.extend_from_slice(base.buffer.get(..keep)?);
+    let kept = RelativeKeep::of(base, first);
+    let mut buffer = buffer_for(kept.size(len)?)?;
+    buffer.extend_from_slice(base.buffer.get(..kept.keep)?);
+    if kept.slash {
+        buffer.push(b'/');
+    }
     let mut out = Url {
         buffer,
         components: UrlComponents {
-            search_start: kept_search_start,
+            search_start: if first == b'#' {
+                bc.search_start
+            } else {
+                OMITTED
+            },
             hash_start: OMITTED,
             ..bc
         },
@@ -1008,16 +1001,11 @@ pub(crate) fn try_parse_simple_relative(
     if first == b'/' {
         out.update_base_pathname(input.get(path_start..path_end)?, &mut flow);
     } else if path_relative {
-        let base_path = out.get_pathname();
-        let prefix: &[u8] = match base_path.iter().rposition(|&c| c == b'/') {
-            None => b"/",
-            Some(slash) => base_path.get(..=slash).unwrap_or_default(),
-        };
-        let rel = input.get(path_start..path_end)?;
-        let mut new_path = Vec::with_capacity(prefix.len() + rel.len());
-        new_path.extend_from_slice(prefix);
-        new_path.extend_from_slice(rel);
-        out.update_base_pathname(&new_path, &mut flow);
+        // ada: update_base_pathname(prefix + rel), where prefix is the base path up to its
+        // last '/' (or "/" when it has none). The buffer holds the prefix now, so the input
+        // segment goes after it. The 2 forms give the same bytes and offsets: the base has a
+        // host (special, not file), so update_base_pathname neither adds nor removes a "/.".
+        out.append_base_pathname(input.get(path_start..path_end)?, &mut flow);
     }
     if let Some(query) = query {
         // Not update_base_search: it strips a leading '?' and would collapse "??a=b" into
@@ -1045,6 +1033,75 @@ pub(crate) fn try_parse_simple_relative(
         return None;
     }
     hit(out, &flow)
+}
+
+/// The start of a relative hit's buffer: `base.buffer[..keep]`, then a `/` when `slash`. The
+/// input follows, copied as it is (every byte of a hit is copyable).
+///
+/// ```text
+///  input  keep, in base "http://h/a/b?q#f"           the kept prefix    result
+///  "/p"   the pathname start                         "http://h"         "http://h/p"
+///  "p"    after the last '/' of the base path        "http://h/a/"      "http://h/a/p"
+///  "?q"   the end of the path                        "http://h/a/b"     "http://h/a/b?q"
+///  "#f"   the hash start (the query stays)           "http://h/a/b?q"   "http://h/a/b?q#f"
+/// ```
+///
+/// For `p`, the last segment of the base path is not copied: the result drops it. A base
+/// path with no `/` (not one that the parser makes for a special URL) keeps up to the
+/// pathname start, and `slash` adds the `/`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RelativeKeep {
+    /// The length of the base prefix that the result keeps.
+    keep: usize,
+    /// A `/` after the prefix (ada's prefix `"/"` for a base path with no `/`).
+    slash: bool,
+}
+
+impl RelativeKeep {
+    /// What a relative input whose first byte is `first` keeps of `base`. Only a path-relative
+    /// input reads the base path (for its last `/`).
+    fn of(base: &Url, first: u8) -> RelativeKeep {
+        let c = base.components;
+        let hash_start = if c.hash_start == OMITTED {
+            base.buffer.len()
+        } else {
+            ix(c.hash_start)
+        };
+        let path_end = if c.search_start == OMITTED {
+            hash_start
+        } else {
+            ix(c.search_start)
+        };
+        let pathname_start = ix(c.pathname_start);
+        let (keep, slash) = match first {
+            b'#' => (hash_start, false),
+            b'/' => (pathname_start, false),
+            b'?' => (path_end, false),
+            _ => match base.get_pathname().iter().rposition(|&b| b == b'/') {
+                Some(last) => (pathname_start + last + 1, false),
+                None => (pathname_start, true),
+            },
+        };
+        RelativeKeep { keep, slash }
+    }
+
+    /// The length of the result for an input of `len` bytes: the kept prefix, the `/`, the
+    /// input. `None` when the sum does not fit in a `usize`.
+    fn size(self, len: usize) -> Option<usize> {
+        self.keep
+            .checked_add(usize::from(self.slash))?
+            .checked_add(len)
+    }
+}
+
+/// An empty buffer with room for `size` bytes, or `None` when the target cannot give it. The
+/// size comes from the input and the base, and a `Vec` holds at most `isize::MAX` bytes (2 GiB
+/// on wasm32), where `Vec::with_capacity` panics. `try_reserve_exact` refuses such a size (or
+/// a failed allocation) instead; `None` declines the fast path, and the general parser runs.
+fn buffer_for(size: usize) -> Option<Vec<u8>> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(size).ok()?;
+    Some(buffer)
 }
 
 /// 1 for a byte of a clean HTTP host: `a-z 0-9 - . _ ~`. ada `clean_http_host_byte`
@@ -1917,37 +1974,103 @@ mod tests {
 
     #[test]
     fn a_relative_hit_holds_only_what_it_keeps() {
-        // A hit copies only the part of the base that the result keeps (module docs): not
-        // the base's query and fragment, and for "/p" not its path either. The base: a
-        // 1,000-byte path, query and fragment.
+        // A hit copies only the part of the base that the result keeps (RelativeKeep): not
+        // the base's query and fragment, for "/p" not its path, and for "p" not the last
+        // segment of its path. The bases: a 1,000-byte path (one segment of 999 bytes, or a
+        // directory and a segment of 999 bytes), query and fragment.
         let n = 1000;
-        let base = format!(
-            "http://h/{}?{}#{}",
-            "p".repeat(n - 1),
-            "q".repeat(n),
-            "f".repeat(n)
-        );
-        let base_url = general(base.as_bytes(), None).unwrap();
-        let path_end = "http://h".len() + n;
-        let hash_start = path_end + 1 + n;
-        assert_eq!(ix(base_url.components.search_start), path_end);
-        assert_eq!(ix(base_url.components.hash_start), hash_start);
-        // (input, the bytes of the base the result keeps)
-        for (input, kept) in [
-            ("/x", "http://h".len()),
-            ("x", path_end),
-            ("x?y#z", path_end),
-            ("?y", path_end),
-            ("?y#z", path_end),
-            ("#z", hash_start),
-        ] {
-            let fast = rel_hits(input, &base);
-            let held = fast.buffer.capacity();
-            assert!(
-                held <= kept + input.len() + 1,
-                "{input:?}: holds {held} bytes, keeps {kept} of the base"
-            );
+        let tail = format!("?{}#{}", "q".repeat(n), "f".repeat(n));
+        for dir in ["/", "/d/"] {
+            let segment = "p".repeat(n - dir.len());
+            let base = format!("http://h{dir}{segment}{tail}");
+            let base_url = general(base.as_bytes(), None).unwrap();
+            let dir_end = "http://h".len() + dir.len();
+            let path_end = "http://h".len() + n;
+            let hash_start = path_end + 1 + n;
+            assert_eq!(ix(base_url.components.search_start), path_end);
+            assert_eq!(ix(base_url.components.hash_start), hash_start);
+            // (input, the bytes of the base the result keeps)
+            for (input, kept) in [
+                ("/x", "http://h".len()),
+                ("x", dir_end),
+                ("x?y#z", dir_end),
+                ("?y", path_end),
+                ("?y#z", path_end),
+                ("#z", hash_start),
+            ] {
+                let fast = rel_hits(input, &base);
+                let first = input.as_bytes().first().copied().unwrap();
+                let plan = RelativeKeep::of(&base_url, first);
+                assert_eq!((plan.keep, plan.slash), (kept, false), "{input:?}");
+                // The planned size is the length of the result, and the buffer has room for it
+                // and no more (an upper bound: the reserve gives at least what it asks).
+                assert_eq!(plan.size(input.len()), Some(fast.href().len()), "{input:?}");
+                let held = fast.buffer.capacity();
+                assert!(
+                    held <= kept + input.len(),
+                    "{input:?}: holds {held} bytes, keeps {kept} of the base"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn the_relative_size_is_the_result_size() {
+        // The size a path-relative hit reserves does not count the base segment that it drops:
+        // the keep is the same for a last segment of any length. So the 32-bit case below is
+        // a test of the size alone, with no gigabyte allocated.
+        let dir = "http://h/d/";
+        for k in [1, 100, 10_000] {
+            let base = general(format!("{dir}{}?q#f", "s".repeat(k)).as_bytes(), None).unwrap();
+            let plan = RelativeKeep::of(&base, b'x');
+            assert_eq!((plan.keep, plan.slash), (dir.len(), false), "{k}");
+        }
+        // So a base with a 1 GiB last segment and a 1 GiB input plan a buffer of about 1 GiB,
+        // within the `isize::MAX` of wasm32. The r1 reserve (the whole base path, the input
+        // and 1) asked more than 2 GiB there and panicked in `with_capacity`.
+        const GIB: usize = 1 << 30;
+        let wasm32_max = i32::MAX.unsigned_abs() as usize;
+        let kept = |keep, slash| RelativeKeep { keep, slash };
+        let size = kept(dir.len(), false).size(GIB).unwrap();
+        assert_eq!(size, dir.len() + GIB);
+        assert!(size <= wasm32_max);
+        assert!((dir.len() + GIB) + GIB + 1 > wasm32_max);
+        // Each kind of input, against one base.
+        let base = general(b"http://h/a/b?q#f", None).unwrap();
+        for (first, keep) in [(b'/', 8), (b'x', 11), (b'?', 12), (b'#', 14)] {
+            let plan = RelativeKeep::of(&base, first);
+            assert_eq!((plan.keep, plan.slash), (keep, false), "{first}");
+            assert_eq!(plan.size(3), Some(keep + 3));
+        }
+        // A base path with no '/' (the parser does not make one for a special URL): the
+        // result path is "/" and the input, so the size counts the '/'.
+        let mut bare = general(b"http://h/", None).unwrap();
+        bare.buffer.truncate("http://h".len());
+        assert_eq!(bare.get_pathname(), b"");
+        let plan = RelativeKeep::of(&bare, b'x');
+        assert_eq!((plan.keep, plan.slash), (8, true));
+        assert_eq!(plan.size(1), Some("http://h/x".len()));
+        let fast = try_parse_simple_relative(b"x", &bare, u32::MAX, Flow::new()).unwrap();
+        assert_eq!(fast.href(), "http://h/x");
+        assert!(fast.buffer.capacity() <= "http://h/x".len());
+        // The sum is checked: no wrap.
+        assert_eq!(kept(usize::MAX, false).size(0), Some(usize::MAX));
+        assert_eq!(kept(usize::MAX, false).size(1), None);
+        assert_eq!(kept(usize::MAX, true).size(0), None);
+        assert_eq!(kept(usize::MAX - 1, true).size(0), Some(usize::MAX));
+        assert_eq!(kept(0, false).size(usize::MAX), Some(usize::MAX));
+    }
+
+    #[test]
+    fn a_size_the_target_cannot_give_declines() {
+        // Sizes past `isize::MAX` stand for the wasm32 case on any target: `try_reserve_exact`
+        // refuses them before it allocates, and the fast path declines (no panic).
+        for size in [usize::MAX, isize::MAX.unsigned_abs() + 1] {
+            assert!(buffer_for(size).is_none(), "{size}");
+        }
+        let buffer = buffer_for(64).unwrap();
+        assert!(buffer.is_empty() && buffer.capacity() >= 64);
+        assert!(buffer_for(0).unwrap().is_empty());
     }
 
     #[test]
