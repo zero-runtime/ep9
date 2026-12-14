@@ -29,9 +29,15 @@
 //! a byte offset into the input, and its value a sub-slice of the input.
 //!
 //! **No panic.** ada asserts that each decode starts inside the input
-//! (`url_pattern_helpers-inl.h:356`); each caller in `tokenize` checks it first. The port reads
-//! the byte with `.get()`, and a decode past the end (no caller makes one) is an invalid code
-//! point of value 0 that moves on by one byte.
+//! (`url_pattern_helpers-inl.h:356`; the assert is on only with `ADA_DEVELOPMENT_CHECKS`). The
+//! `index == len - 1` guards of the 3 branches that read one more code point (`\`, and `\` or
+//! `(` in a regexp) count a 1-byte code point, so an overlong `\` or `(` as the last code point
+//! (`/a` then `E0 81 9C`) makes a decode at `len`. ada then reads `input[size()]`: it aborts
+//! (`out_of_range`) on a trailing `\`, and on a trailing `(` in a regexp it reads the byte after
+//! the input (the NUL of a `std::string`). The port reads the byte with `.get()`: a decode at
+//! or past the end is an invalid code point of value 0 that moves on by one byte. So the port
+//! never panics, its lenient tokens there are not ada's, and the end token's index can be
+//! `len + 1` (test `overlong_last_code_point`). Valid UTF-8 never gets here.
 
 use crate::error::ParseError;
 use crate::idna::valid_name_code_point;
@@ -215,7 +221,9 @@ impl<'a> Tokenizer<'a> {
     /// bytes from `value_position`, and sets the index to `next_position`
     /// (<https://urlpattern.spec.whatwg.org/#add-a-token>): ada `Tokenizer::add_token`
     /// (`url_pattern_helpers-inl.h:444-460`). ada takes the value with `substr`, which clamps
-    /// the length to the input; the slice clamps the same way (the callers stay inside it).
+    /// the length to the input; the slice clamps the same way (the callers stay inside it,
+    /// but on the overlong input of the module docs: there the value position can be `len`
+    /// and the value is empty).
     fn add_token(
         &mut self,
         token_type: TokenType,
@@ -748,12 +756,56 @@ mod tests {
             show(b":\xed\xa0\x80", TokenPolicy::Lenient),
             "INVALID_CHAR:0\":\" CHAR:1\"\\xed\\xa0\\x80\" END:4\"\""
         );
-        // A decode past the end (no caller of the port makes one): invalid, one byte on.
+        // A decode at or past the end (the overlong input of the module docs makes one, test
+        // `overlong_last_code_point`): invalid, one byte on.
         let mut t = Tokenizer::new(b"a", TokenPolicy::Lenient);
         t.seek_and_get_next_code_point(1);
         assert!(t.had_invalid_code_point());
         assert_eq!((t.code_point, t.next_index), (0, 2));
         t.seek_and_get_next_code_point(usize::MAX);
         assert_eq!(t.next_index, usize::MAX);
+    }
+
+    /// An overlong `\` or `(` as the last code point (module docs, "No panic"): the guard
+    /// `index == len - 1` counts one byte, so the next decode is at `len`. The strict policy
+    /// fails; the lenient one gives an empty invalid-char and an end token at `len + 1`. ada
+    /// v4.1.1 reads past the input here (the probes of the ada driver): on a trailing `\` it
+    /// aborts (on `(a` + an overlong `\` its strict tokenize fails first, as here); on `(a` + an
+    /// overlong `(` its strict tokenize fails, and its lenient one gives `INVALID_CHAR:0"("
+    /// CHAR:1"a" INVALID_CHAR:2"\xe0\x80\xa8" END:5""`. So these lines pin the port, not ada.
+    /// An overlong `\` before the last code point stays inside the input and gives ada's tokens.
+    #[test]
+    fn overlong_last_code_point() {
+        let l = TokenPolicy::Lenient;
+        let cases: &[(&[u8], &str)] = &[
+            // `/a` + an overlong 3-byte `\` (E0 81 9C), then a 4-byte one (F0 80 81 9C).
+            (
+                b"/a\xe0\x81\x9c",
+                "CHAR:0\"/\" CHAR:1\"a\" INVALID_CHAR:2\"\" END:6\"\"",
+            ),
+            (
+                b"/a\xf0\x80\x81\x9c",
+                "CHAR:0\"/\" CHAR:1\"a\" INVALID_CHAR:2\"\" END:7\"\"",
+            ),
+            // `(a` + an overlong `\` (the regexp's `\` branch), then `(` (its `(` branch).
+            (b"(a\xe0\x81\x9c", "INVALID_CHAR:0\"\" END:6\"\""),
+            (b"(a\xe0\x80\xa8", "INVALID_CHAR:0\"\" END:6\"\""),
+        ];
+        for &(input, lenient) in cases {
+            let what = input.escape_ascii().to_string();
+            assert_eq!(
+                tokenize(input, TokenPolicy::Strict),
+                Err(ParseError::Invalid),
+                "{what}"
+            );
+            assert_eq!(show(input, l), lenient, "{what}");
+            let tokens = tokenize(input, l).unwrap();
+            assert_eq!(tokens.last().unwrap().index, input.len() + 1, "{what}");
+        }
+        // Not last: the escaped-char of ada (`ESCAPED_CHAR:2"b" END:6""` from the ada driver).
+        assert_eq!(
+            show(b"/a\xe0\x81\x9cb", l),
+            "CHAR:0\"/\" CHAR:1\"a\" ESCAPED_CHAR:2\"b\" END:6\"\""
+        );
     }
 }
