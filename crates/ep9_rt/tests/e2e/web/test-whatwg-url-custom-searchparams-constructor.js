@@ -1,5 +1,7 @@
 // Ported from node v26.14.0 test/parallel/test-whatwg-url-custom-searchparams-constructor.js (MIT; THIRD-PARTY-LICENSE, "Node.js").
-// ep9: the require paths (tests/e2e/web/usp/).
+// ep9: the require paths (tests/e2e/web/usp/). Rows out: none.
+// The block of a malformed key that collides (node v26.14.0; not in the copy of node v24.22.1)
+// gives the same result in node v24.22.1.
 'use strict';
 
 // Tests below are not from WPT.

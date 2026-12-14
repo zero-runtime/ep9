@@ -1,0 +1,6 @@
+default true
+classes true true true
+functions true true true true true
+namespace true
+round trip true true true
+domain xn--zca.example ::1

@@ -585,4 +585,52 @@ else
   if [ -z "$hits30" ]; then ok "(30) crates/ep9_baseline names no ep9_bytecode and has no feature gate"; else bad "(30) crates/ep9_baseline names ep9_bytecode or has a feature gate (H38 R5, R7): $hits30"; fi
 fi
 
+# 31) ep9_url (the ada-url port; DL URL-CRATE, research 38 section 4.1) has 0 normal and build
+#     dependencies. Until the join (lane L5 stage 6) it is its own workspace: the root Cargo.toml
+#     lists crates/ep9_url in `exclude`, so it is no root member and this passes with the "does
+#     not exist yet" note. Until then .github/scripts/rt-guards.mjs URLCRATE keeps its manifest
+#     free of dependency and target tables on every PR.
+deps_within 31 ep9_url
+
+# 32) ep9_url is reached only from ep9_rt (DL URL-CRATE; the check 22 form): no other root
+#     workspace member has an edge to it, of any kind (normal, build or dev). Before the join no
+#     root member may depend on it at all. It is no root member then (the root Cargo.toml lists
+#     it in `exclude`), but a root member can still name it as a path dependency, and the
+#     metadata then lists that edge, so the edges are read whether or not ep9_url is a member.
+#     Controls: sample graphs with ep9_url excluded (an edge must fail, none must pass) and with
+#     ep9_url a member (only ep9_rt may pass).
+# url_users_err <metadata json>: empty if check 32 holds for the graph, else the reason.
+url_users_err() {
+  local users
+  users="$(dependents_of ep9_url "$1" | paste -sd ' ' -)"
+  if jq -e '.workspace_members as $m | .packages[] | select(.name == "ep9_url" and (.id as $id | $m | index($id)))' <<< "$1" > /dev/null; then
+    if [ -n "$users" ] && [ "$users" != ep9_rt ]; then echo "ep9_url must have ep9_rt as its only dependent; it has: $users"; fi
+  elif [ -n "$users" ]; then
+    echo "ep9_url is no root member yet (exclude, until the join), so no root member may depend on it; it has: $users"
+  fi
+}
+u_out='{"id":"u","name":"ep9_url","dependencies":[]}'
+u_b='{"id":"b","name":"ep9_builtins","dependencies":[{"name":"ep9_url","kind":"dev"}]}'
+u_r='{"id":"r","name":"ep9_rt","dependencies":[{"name":"ep9_url","kind":null}]}'
+u_v='{"id":"v","name":"ep9_vm","dependencies":[]}'
+if [ -z "$(url_users_err "{\"workspace_members\":[\"b\",\"v\"],\"packages\":[$u_b,$u_v,$u_out]}")" ]; then
+  bad "(32) control: an edge from a root member to the excluded ep9_url passes"
+elif [ -n "$(url_users_err "{\"workspace_members\":[\"v\"],\"packages\":[$u_v,$u_out]}")" ]; then
+  bad "(32) control: no edge to the excluded ep9_url fails"
+elif [ -n "$(url_users_err "{\"workspace_members\":[\"r\",\"u\",\"v\"],\"packages\":[$u_r,$u_out,$u_v]}")" ]; then
+  bad "(32) control: ep9_rt -> ep9_url fails after the join"
+elif [ -z "$(url_users_err "{\"workspace_members\":[\"b\",\"r\",\"u\"],\"packages\":[$u_b,$u_r,$u_out]}")" ]; then
+  bad "(32) control: ep9_builtins -> ep9_url passes after the join"
+else
+  err32="$(url_users_err "$meta")"
+  if [ -n "$err32" ]; then
+    bad "(32) $err32"
+  elif member_exists ep9_url; then
+    users="$(dependents_of ep9_url "$meta" | paste -sd ' ' -)"
+    ok "(32) ep9_url has no dependent but ep9_rt (${users:-none yet})"
+  else
+    ok "(32) ep9_url is no root member yet, and no root member depends on it"
+  fi
+fi
+
 exit "$fail"
