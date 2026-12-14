@@ -28,6 +28,9 @@ tools/url-ref/run-b.py               run (b) on the IDNA inputs (phase U2): the 
 tools/url-ref/run-chains.py          run (b) on setter chains and run (a) level 1 (phase U3)
 tools/url-ref/compare.mjs            the K classifier of run (a); compare.test.mjs its tests
                                      (node --test tools/url-ref/compare.test.mjs)
+tools/url-ref/level2.js              run (a) level 2 (phase U4b): one script for ep9rt and
+                                     node; url, setters and domains mode (below)
+tools/url-ref/run-level2.py          run (a) level 2: both runtimes, both tools, the classifier
 ```
 
 The 9 numbers are the 8 offsets of ada's url_components (an omitted one is 4294967295) and the
@@ -201,3 +204,71 @@ one byte more (a later search can write over it)
 the host and hostname setters refuse a non-ASCII        14,163           14,156 (7 now equal
 value of even length                                                      ada: no mismatch)
 ```
+
+## Run (a) level 2: ep9rt against node (phase U4b)
+
+`level2.js` runs on ep9rt and on node (`<runtime> tools/url-ref/level2.js <mode> <in.jsonl>`)
+and prints one JSON answer per input line:
+
+```text
+url       [canParse, href, origin, protocol, username, password, host, hostname, port,
+          pathname, search, hash], or [canParse, "fail", name, code, message, input, base]
+          (the exception of new URL)
+setters   {"steps": [the href before the first setter and after each], "throws": [null or
+          [name, code] for each setter], "getters": [...]}
+domains   [domainToASCII(d), domainToUnicode(d)] (node:url)
+```
+
+```sh
+python3 -I tools/url-ref/run-level2.py --ep9rt <ep9rt, release> --node <node binary> \
+    --urldiff crates/ep9_url/target/release/examples/urldiff --ada-ref "$S/ada_ref" \
+    --repo . --level1 "$S/chains-run" --out "$S/level2-run"
+```
+
+The inputs are the corpora of run (a) level 1 (`a-url.jsonl` and `a-chains.jsonl` of
+run-chains.py `--node`; the domains are the leading `"https://" + d + "/x"` lines of
+`a-url.jsonl`). urldiff and ada_ref run on the same inputs in the forms of node's binding (url
+mode; setters, raw and `--reparse`; for a domain the chain `{"input": "ws://x", "setters":
+[["hostname", d]]}` and to-unicode of each domainToASCII result). The rules (the module docs of
+run-level2.py):
+
+```text
+rule 1   every case: ep9rt gives the port's answer (the href or "fail"; each step in node's
+         form; the hostname of the chain and to-unicode of it), the last step is the href
+         getter, canParse agrees with new URL on both runtimes, and the getters of each
+         runtime's URL are the ones node's URL class slices from its reference's url line
+         (ep9rt: the port, node: ada) when the hrefs are the same; else unexplained
+rule 2   ep9rt != node is explained (R-UCD) only when node gives ada's answer, the port and
+         ada differ on it, and the replay of run-b.py (url, to-unicode) or of run-chains.py
+         (the chain) explains that difference; the same href (or the same 2 domain results)
+         with another getter, canParse, exception of new URL or setter exception is
+         unexplained
+```
+
+A self-test runs first: planted answers (a getter, canParse, an href on an R-UCD case, a step of
+an R-UCD chain, a getter after a chain, a getter of either runtime on an R-UCD case or after an
+R-UCD chain, the exception of new URL, the exception of an href setter, a domainToUnicode, a
+node answer) must stay unexplained, and the real R-UCD and equal cases must be explained and
+equal.
+
+## The U4b run
+
+On macOS arm64: ep9rt (release) of the U4b branch, node v26.13.1 (Homebrew, ada 4.0.0), urldiff
+and ada_ref of this tree (Apple clang), the corpora of the U3 run.
+
+```text
+corpus     cases     equal (rule 1 holds)   differ   R-UCD   unexplained
+url       910,675           908,640          2,035   2,035             0
+setters   180,124           178,324          1,800   1,800             0
+domains   909,740           907,180          2,560   2,560             0
+self-test 21 of 21 cases as expected
+```
+
+The url and setters cases that differ are the R-UCD cases of run (a) level 1 (the 1 chain of
+the node form there is equal here: lib/url.js ports node's binding). Of the 2,560 domains, 2,012
+differ in domainToASCII (each also needs the to-unicode replay where the 2 sides' to-unicode
+differ) and 548 only in domainToUnicode (an ACE label that decodes to a changed code point).
+The getters were checked on 203,892 ep9rt URLs and 205,801 node URLs of the url corpus and on
+179,150 and 180,124 chains; the 704,811 url cases where both runtimes throw give the same
+exception (TypeError ERR_INVALID_URL, the same message, input and base), and no chain with the
+same steps has other setter exceptions. The whole run took 44 s.

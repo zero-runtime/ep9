@@ -546,10 +546,14 @@ Node.js (MIT)
 
 Project:  Node.js, the nodejs/node repository on GitHub
 Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
-          URL of ep9_rt, map M4 W7 piece P4a USP and research 38 phase U4),
-          from lib/internal/url.js (the URLSearchParams part, then the URL
-          class: URLContext, URL, its getters, setters, searchParams link and
-          custom inspect methods), lib/internal/querystring.js (encodeStr and
+          URL of ep9_rt, map M4 W7 piece P4a USP and research 38 phase U4, and
+          the WHATWG part of node:url, phase U4b), from lib/internal/url.js (the
+          URLSearchParams part, then the URL class: URLContext, URL, its
+          getters, setters, searchParams link and custom inspect methods; then
+          the 2 path forms of the constructor, domainToASCII, domainToUnicode,
+          fileURLToPath, pathToFileURL, urlToHttpOptions and getURLOrigin),
+          lib/url.js (the export list of its WHATWG part),
+          lib/internal/querystring.js (encodeStr and
           its tables), lib/querystring.js (unescapeBuffer, unhexTable), with the
           parts of lib/internal/errors.js, lib/internal/validators.js and
           lib/internal/util.js that it uses. Read from the sources in the node
@@ -562,7 +566,8 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           v24.22.1) over the ep9_url crate: the 9 numbers of a URL written to
           the caller's Uint32Array, the input string given back when it is the
           href, the update action numbers; the error of ThrowInvalidURL is made
-          in lib/url.js.
+          in lib/url.js. Phase U4b: the steps of PathToFileURL (with the table
+          of EncodePathChars), DomainToASCII, DomainToUnicode and GetOrigin.
           crates/ep9_rt/tests/e2e/web/test-whatwg-url-*searchparams*.js: node's
           tests of test/parallel at v26.14.0 (193c052e), with the requires
           changed to the helpers of tests/e2e/web/usp/ (common.js and assert.js
@@ -578,6 +583,12 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           those names; usp/urltestdata-failures.js is WPT data, entry
           "web-platform-tests"); a file comment names the rows taken out and the
           hosts that are .example hosts here.
+          crates/ep9_rt/tests/e2e/web/test-url-*.js and
+          crates/ep9_rt/tests/plain/url_path_all_chars.js (research 38 phase
+          U4b): node's tests of test/parallel at v24.22.1 (the same pin and
+          helpers; usp/test.js is ep9's own small stand-in for node:test's
+          test()); a file comment names the rows taken out and the hosts that
+          are example hosts here.
           crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           stage 3), from lib/events.js. Checked against tag v24.22.1 (the e2e
           reference node); the port has no recorded source commit (the file
