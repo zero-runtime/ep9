@@ -101,19 +101,18 @@ pub(crate) struct LoadedUnit {
     pub context_scopes: Box<[ContextScope]>,
     /// Per-function feedback (H16; `feedback.rs`).
     pub feedback: UnitFeedback,
-    /// The receiver flags of direct eval code ([`EvalReceiver`]); set before the unit is
-    /// pushed to `Runtime::units`.
+    /// The receiver flags of direct eval code ([`EvalReceiver`]); set before the unit is pushed.
     pub eval_receiver: EvalReceiver,
-    /// (CX2-E9-1) The caller's private names of direct eval code ([`EvalPrivateName`]); empty
-    /// for every other unit. Set before the unit is pushed to `Runtime::units`.
+    /// (CX2-E9-1) The caller's private names of direct eval code ([`EvalPrivateName`]), or empty.
     pub eval_private: Box<[EvalPrivateName]>,
     /// The [`EvalPrologue`] of function 0, decoded at its first `DeclareEval*` call. Every
     /// eval loads a new unit, so a run decodes its prologue once, not once per call.
     pub eval_prologue: OnceCell<EvalPrologue>,
-    /// The ScriptOrModule of a `CodeKind::Eval` unit (eval code, a `Function()` body) for
-    /// `import()` in it and in the functions it makes (`module::EvalReferrer`); set before
-    /// the unit is pushed to `Runtime::units`. `None` for other units.
+    /// The ScriptOrModule of a `CodeKind::Eval` unit (eval code, `Function()`) for `import()` in
+    /// it and its functions (`module::EvalReferrer`); set before the push. Else `None`.
     pub script_or_module: Option<crate::module::EvalReferrer>,
+    /// Lone surrogates of eval or `Function()` source ([`LoneUnit`]); set after the push.
+    pub lone: OnceCell<std::rc::Rc<[LoneUnit]>>,
     strings: Box<[Slot]>,
     consts: Box<[Box<[Slot]>]>,
     roots: Vec<RootId>,
@@ -144,6 +143,7 @@ impl LoadedUnit {
             eval_private: Box::new([]),
             eval_prologue: OnceCell::new(),
             script_or_module: None,
+            lone: OnceCell::new(),
             lines: OnceCell::new(),
         });
         // SAFETY: the slices live in boxes that the LoadedUnit owns. LoadedUnit has no Drop and
@@ -276,4 +276,52 @@ impl LoadedUnit {
     pub fn line_table_bytes(&self) -> usize {
         self.lines.get().map_or(0, LineTable::heap_bytes)
     }
+}
+
+/// (SHIM-TOSTRING; 07-runtime.md §7, the VM part; H05-Q3) One lone surrogate of the JS string
+/// that an eval or `Function()` unit was compiled from: the unit source (the decoded text, H05
+/// A2) has U+FFFD at the byte offset `at`, where the string had the code unit `unit`.
+/// `Cx::load_kept` keeps the list in [`LoadedUnit::lone`] (`abi/script.rs` `lone_units`), set
+/// once right after the push; the units of eval-cache hits share the list of the kept unit.
+/// `Cx::function_source_text` puts the code units back ([`with_lone_units`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LoneUnit {
+    pub at: u32,
+    pub unit: u16,
+}
+
+impl LoadedUnit {
+    /// The kept lone surrogates with `start <= at < end` ([`LoneUnit`]): none for a unit that
+    /// keeps no list (every unit but eval or `Function()` code from a string with one).
+    pub fn lone_within(&self, start: u32, end: u32) -> &[LoneUnit] {
+        lone_in(self.lone.get().map_or(&[], |l| &l[..]), start, end)
+    }
+}
+
+/// The part of `lone` (sorted by `at`) with `start <= at < end`.
+pub(crate) fn lone_in(lone: &[LoneUnit], start: u32, end: u32) -> &[LoneUnit] {
+    let a = lone.partition_point(|l| l.at < start);
+    let b = lone.partition_point(|l| l.at < end);
+    &lone[a..b]
+}
+
+/// The UTF-16 code units of `text`, the bytes from `start` on of a unit source, with the code
+/// unit of each of `lone` (sorted by `at`) where the text has its U+FFFD. An entry that does
+/// not name a U+FFFD of the text changes nothing.
+pub(crate) fn with_lone_units(text: &str, start: u32, lone: &[LoneUnit]) -> Vec<u16> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut next = lone.iter().peekable();
+    let mut buf = [0u16; 2];
+    for (i, c) in text.char_indices() {
+        let at = start as usize + i;
+        while next.next_if(|l| (l.at as usize) < at).is_some() {}
+        if c == char::REPLACEMENT_CHARACTER
+            && let Some(l) = next.next_if(|l| l.at as usize == at)
+        {
+            out.push(l.unit);
+        } else {
+            out.extend_from_slice(c.encode_utf16(&mut buf));
+        }
+    }
+    out
 }

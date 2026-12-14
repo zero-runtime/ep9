@@ -1057,3 +1057,162 @@ fn the_eval_cache_copies_a_key_only_to_keep_it() {
         }
     }
 }
+
+// ---- the lone surrogates of eval source (SHIM-TOSTRING, `abi/script.rs` `lone_units`) -------
+
+thread_local! {
+    /// The calls of [`LONE`]'s eval hook on this thread.
+    static LONE_COMPILES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// An eval unit over `src` whose function 0 returns a closure of function 1, `f`, over the
+/// source bytes from the first `function` to the `}` of the first `})`.
+fn closure_eval_unit(src: &str) -> VerifiedUnit {
+    let (start, end) = (super::pos(src, "function"), super::pos(src, "})") + 1);
+    let mut s = eval_entry();
+    let k = s.b.function_constant(FunctionId(1));
+    s.b.create_closure(k, s.closure, 0);
+    s.b.return_();
+    let mut f = Asm::new(meta("f", 0, 0, start, end));
+    f.b.lda_undefined().return_();
+    let mut u = UnitBuilder::new(src, eval_opts());
+    u.set_function(FunctionId(0), s.finish());
+    u.set_function(FunctionId(1), f.finish());
+    u.finish().unwrap()
+}
+
+/// An eval hook that does not decode the shim text (Codex r1 C1): the unit source is the
+/// shim text as it is, plus a comment with a U+FFFD at its end, so the source has as many
+/// U+FFFD as the text has lone surrogates and real U+FFFD.
+fn raw_eval(source: &str, _ctx: &EvalContext) -> CompileResult {
+    Ok(closure_eval_unit(&format!("{source}/*\u{FFFD}*/")))
+}
+
+/// An eval hook that decodes the shim text as ep9_frontend does (U+FDD0 U+FDD0 is U+FDD0,
+/// U+FDD0 and 4 hex digits a U+FFFD), and counts its calls.
+fn decoding_eval(source: &str, _ctx: &EvalContext) -> CompileResult {
+    LONE_COMPILES.with(|c| c.set(c.get() + 1));
+    let mut src = String::new();
+    let mut it = source.chars();
+    while let Some(c) = it.next() {
+        if c != '\u{FDD0}' {
+            src.push(c);
+        } else if it.clone().next() == Some('\u{FDD0}') {
+            it.next();
+            src.push(c);
+        } else {
+            it.nth(3);
+            src.push('\u{FFFD}');
+        }
+    }
+    Ok(closure_eval_unit(&src))
+}
+
+static RAW: CompilerHooks = CompilerHooks {
+    compile_eval: raw_eval,
+    compile_function: hook_function,
+    compile_script: hook_script,
+};
+
+static LONE: CompilerHooks = CompilerHooks {
+    compile_eval: decoding_eval,
+    compile_function: hook_function,
+    compile_script: hook_script,
+};
+
+/// The UTF-16 code units of `text` with `lone` (a lone surrogate) at each `#`.
+fn units_with(text: &str, lone: u16) -> Vec<u16> {
+    text.encode_utf16()
+        .map(|u| if u == u16::from(b'#') { lone } else { u })
+        .collect()
+}
+
+/// What [`eval_lone`] saw: the code units of each toString, the data addresses of the lists,
+/// and the calls of [`LONE`]'s eval hook.
+type LoneRun = (Vec<Vec<u16>>, Vec<usize>, u32);
+
+/// `%eval%` of the WTF-16 `units` `n` times: the code units of the toString of each result
+/// (`Cx::function_source_text`), the data addresses of the lone-surrogate lists of the loaded
+/// units that keep one (`LoadedUnit::lone`), and the calls of [`LONE`]'s eval hook (counted
+/// on the thread of the run).
+fn eval_lone(
+    hooks: &'static CompilerHooks,
+    d: Dispatch,
+    stress: bool,
+    units: Vec<u16>,
+    n: usize,
+) -> LoneRun {
+    on_big_stack(move || {
+        LONE_COMPILES.with(|c| c.set(0));
+        let mut iso = super::isolate(IsolateConfig {
+            compiler: Some(hooks),
+            ..config(d, stress)
+        });
+        let r = iso.with_cx(|cx| {
+            let g = cx.global();
+            let eval = cx.get(g, "eval")?;
+            let text = cx.new_string_utf16(&units)?;
+            let mut out = Vec::new();
+            for _ in 0..n {
+                let f = cx.call(eval, g, &[text.into()])?;
+                let s = cx.function_source_text(f)?.expect("embedded");
+                let flat = cx.flatten(s)?;
+                let len = cx.string_len(s);
+                out.push((0..len).filter_map(|i| cx.code_unit_at(flat, i)).collect());
+            }
+            let lists = cx
+                .inner()
+                .rt()
+                .units
+                .borrow()
+                .iter()
+                .filter_map(|u| u.lone.get().map(|l| l.as_ptr() as usize))
+                .collect();
+            Ok((out, lists))
+        });
+        iso.collect_garbage();
+        iso.verify_heap().unwrap();
+        let (out, lists) = r.unwrap();
+        (out, lists, LONE_COMPILES.with(|c| c.get()))
+    })
+}
+
+/// Codex r1 C1: a hook that does not decode can give a unit source with as many U+FFFD as the
+/// text has marks (a lone surrogate in a comment, a real U+FFFD in a string, and a U+FFFD the
+/// hook adds). The VM keeps a list only when the unit source is the decoded text, so the real
+/// U+FFFD of the string stays U+FFFD in toString (counting would give it the lone unit).
+#[test]
+fn a_hook_that_does_not_decode_keeps_no_lone_list() {
+    let text = "// #\n(function f() { return '\u{FFFD}'; })";
+    let want: Vec<u16> = "function f() { return '\u{FFFD}'; }"
+        .encode_utf16()
+        .collect();
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let label = format!("{} stress={stress}", d.name());
+            let r = eval_lone(&RAW, d, stress, units_with(text, 0xD800), 1);
+            assert_eq!(r, (vec![want.clone()], vec![], 0), "{label}");
+        }
+    }
+}
+
+/// Codex r1 C2: hits of the eval cache share the lone-surrogate list of the kept unit (one
+/// list for 3 evals of one text, one hook call), and each toString gives the code unit.
+#[test]
+fn eval_cache_hits_share_one_lone_list() {
+    let text = "(function f() { return '#'; })";
+    let want = units_with("function f() { return '#'; }", 0xDC38);
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let label = format!("{} stress={stress}", d.name());
+            let (out, lists, compiles) = eval_lone(&LONE, d, stress, units_with(text, 0xDC38), 3);
+            assert_eq!(out, vec![want.clone(); 3], "{label}");
+            assert_eq!(lists.len(), 3, "{label}: 3 units keep a list");
+            assert!(
+                lists.iter().all(|&p| p == lists[0]),
+                "{label}: one list {lists:?}"
+            );
+            assert_eq!(compiles, 1, "{label}: 2 hits");
+        }
+    }
+}

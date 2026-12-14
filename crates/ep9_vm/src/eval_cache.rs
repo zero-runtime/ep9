@@ -115,6 +115,12 @@ impl EvalSite {
 pub(crate) struct Compiled<'a> {
     pub unit: VerifiedUnit,
     pub keep: Option<Key<'a>>,
+    /// (SHIM-TOSTRING) The lone surrogates of the unit's source for [`LoadedUnit::lone`]
+    /// (`abi/script.rs` `lone_units`): `None` unless the text held one. Not part of the key:
+    /// a hit shares the list of the kept unit ([`get`]), which the same text gave.
+    ///
+    /// [`LoadedUnit::lone`]: crate::unit::LoadedUnit::lone
+    pub lone: Option<Rc<[crate::unit::LoneUnit]>>,
 }
 
 /// The (unit index, function id) of the running closure `function` of a direct eval, or
@@ -532,15 +538,19 @@ fn get_or_make(rt: &Runtime) -> Rc<RefCell<EvalCache>> {
     cache
 }
 
-/// A copy of the unit kept for `key`, or `None`. Not a GC point.
-pub(crate) fn get(rt: &Runtime, key: &Key<'_>) -> Option<VerifiedUnit> {
+/// A copy of the unit kept for `key`, with the kept unit's lone-surrogate list
+/// (`LoadedUnit::lone`, SHIM-TOSTRING; shared, not copied), or `None`. Not a GC point.
+pub(crate) fn get(
+    rt: &Runtime,
+    key: &Key<'_>,
+) -> Option<(VerifiedUnit, Option<Rc<[crate::unit::LoneUnit]>>)> {
     let cache = existing(rt)?;
     let unit = cache.borrow_mut().find(key)?;
     let units = rt.units.borrow();
     // Always there: `Runtime::units` only grows (see the module doc).
     let u = units.get(unit as usize)?;
     debug_assert_eq!(u.index, unit);
-    Some(u.unit.clone())
+    Some((u.unit.clone(), u.lone.get().cloned()))
 }
 
 /// Keeps `key` -> the unit at `unit` in `Runtime::units` (after its load): the cache copies
