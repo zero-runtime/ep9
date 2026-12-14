@@ -85,3 +85,48 @@ http://example.com/s
 URLSearchParams { 'c' => '1' }
 http://example.com/str t=1
 function 2 2 false
+URL {
+  href: 'http://example.com/d?k=v',
+  origin: 'http://example.com',
+  protocol: 'http:',
+  username: '',
+  password: '',
+  host: 'example.com',
+  hostname: 'example.com',
+  port: '',
+  pathname: '/d',
+  search: '?k=v',
+  searchParams: URLSearchParams { 'k' => 'v' },
+  hash: ''
+}
+true 0
+URL {
+  href: 'http://example.com/d?k=v',
+  origin: 'http://example.com',
+  protocol: 'http:',
+  username: '',
+  password: '',
+  host: 'example.com',
+  hostname: 'example.com',
+  port: '',
+  pathname: '/d',
+  search: '?k=v',
+  searchParams: URLSearchParams { 'k' => 'v' },
+  hash: '',
+  Symbol(context): URLContext {
+    href: 'http://example.com/d?k=v',
+    protocol_end: 5,
+    username_end: 7,
+    host_start: 7,
+    host_end: 18,
+    pathname_start: 18,
+    search_start: 20,
+    hash_start: 4294967295,
+    port: 4294967295,
+    scheme_type: 0,
+    [hasPort]: [Getter],
+    [hasSearch]: [Getter],
+    [hasHash]: [Getter]
+  }
+} 0
+URLSearchParams { 'k' => 'v' } URLSearchParams Iterator { 'k' } 0

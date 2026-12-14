@@ -31,12 +31,14 @@
 //!                    named once
 //!
 //!  src/**/*.rs (phase U5b, R38 D-5 and rule U-1) ──► `unsafe` only in the 4 body files of
-//!       src/simd/, only as `Body::X => unsafe { path(..) },` under a `// SAFETY:` comment that
-//!       names the run-time test of X's feature, at most 26 such calls (R38 section 4.4); no
-//!       `unsafe fn` / `impl` / `trait` / `extern`, no raw pointer in src/simd/;
-//!       `#[target_feature]` only in src/simd/; src/lib.rs is `#![deny(unsafe_code)]` with one
+//!       src/simd/, only as `Body::X => unsafe { x86::body(a, b) },` (`neon::` for Neon; the
+//!       arguments plain names) under a `// SAFETY:` comment that names the run-time test of
+//!       X's feature, at most 26 such calls (R38 section 4.4); no `unsafe fn` / `impl` /
+//!       `trait` / `extern`, no `static mut`, no raw pointer in src/simd/; `#[target_feature]`
+//!       only in src/simd/; src/lib.rs is `#![deny(unsafe_code)]` with one
 //!       `allow(unsafe_code)`, on `pub mod simd;`; each wasm `mod` and each call of a simd128 body
-//!       (`Body::Simd128 => wasm::..`) only under the simd128 cfg
+//!       (`Body::Simd128 => wasm::..`) only under the simd128 cfg; `Picked` (its field private)
+//!       and the 4 pick slots only in the private module `key` of src/simd/mod.rs
 //! ```
 
 /// The files under the guard, with their names for the messages.
@@ -326,16 +328,51 @@ fn has_unsafe_word(line: &str) -> bool {
     })
 }
 
-/// The run-time test that the `// SAFETY:` comment of a `Body::X` arm must name.
-fn safety_test_of(arm: &str) -> Option<&'static str> {
+/// The run-time test that the `// SAFETY:` comment of a `Body::X` arm must name, and the
+/// module of the file that holds the arm's bodies.
+fn arm_of(arm: &str) -> Option<(&'static str, &'static str)> {
     [
-        ("Body::Sse2 =>", r#"is_x86_feature_detected!("sse2")"#),
-        ("Body::Ssse3 =>", r#"is_x86_feature_detected!("ssse3")"#),
-        ("Body::Neon =>", r#"is_aarch64_feature_detected!("neon")"#),
+        (
+            "Body::Sse2 =>",
+            r#"is_x86_feature_detected!("sse2")"#,
+            "x86",
+        ),
+        (
+            "Body::Ssse3 =>",
+            r#"is_x86_feature_detected!("ssse3")"#,
+            "x86",
+        ),
+        (
+            "Body::Neon =>",
+            r#"is_aarch64_feature_detected!("neon")"#,
+            "neon",
+        ),
     ]
     .into_iter()
-    .find(|(a, _)| arm.trim_start().starts_with(a))
-    .map(|(_, t)| t)
+    .find(|(a, _, _)| arm.trim_start().starts_with(a))
+    .map(|(_, t, m)| (t, m))
+}
+
+/// Whether the `unsafe` block of arm `line` is one call `<module>::<body>(<names>)`: the body
+/// of the file's `module`, its arguments plain names (letters, digits, `_`, `,`, spaces).
+/// So no second unsafe operation rides in the block: not a call of another function
+/// (`core::mem::zeroed()`, `str::from_utf8_unchecked(..)`), not a pointer read
+/// (`(&raw const X).read()`); a name that is a `static mut` is not allowed in the crate.
+fn is_the_one_call(line: &str, module: &str) -> bool {
+    let name = |s: &str, more: &[char]| {
+        s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || more.contains(&c))
+    };
+    line.trim_end()
+        .split_once("=> unsafe { ")
+        .and_then(|(_, call)| call.strip_suffix(") },"))
+        .and_then(|call| call.split_once('('))
+        .is_some_and(|(path, args)| {
+            path.strip_prefix(module)
+                .and_then(|p| p.strip_prefix("::"))
+                .is_some_and(|body| !body.is_empty() && name(body, &[]))
+                && name(args, &[',', ' '])
+        })
 }
 
 /// The rule U-1 findings of one file (the checks of [`unsafe_only_in_the_one_form`]), and the
@@ -368,6 +405,16 @@ fn unsafe_findings(name: &str, text: &str) -> (Vec<String>, usize) {
         if line.contains("#[target_feature") && !name.starts_with("src/simd/") {
             found.push(format!("{name}:{n}: #[target_feature] outside src/simd/"));
         }
+        if line
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|w| w == ["static", "mut"])
+        {
+            found.push(format!(
+                "{name}:{n}: a static mut (a read of one by its name is an unsafe operation)"
+            ));
+        }
         if !has_unsafe_word(line) {
             continue;
         }
@@ -377,21 +424,15 @@ fn unsafe_findings(name: &str, text: &str) -> (Vec<String>, usize) {
             ));
             continue;
         }
-        let Some(test) = safety_test_of(line) else {
+        let Some((test, module)) = arm_of(line) else {
             found.push(format!(
                 "{name}:{n}: unsafe not in a `Body::X => unsafe {{` arm"
             ));
             continue;
         };
-        let rest = line.split("=> unsafe { ").nth(1).unwrap_or_default();
-        let path_call = rest.split('(').next().is_some_and(|p| {
-            !p.is_empty()
-                && p.chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == ':')
-        });
-        if !path_call || !line.trim_end().ends_with(") },") {
+        if !is_the_one_call(line, module) {
             found.push(format!(
-                "{name}:{n}: not the form `Body::X => unsafe {{ path(..) }},`"
+                "{name}:{n}: not the form `Body::X => unsafe {{ {module}::body(names) }},`"
             ));
         }
         // The comment above the arm, past its #[cfg] line, names the test.
@@ -497,6 +538,76 @@ fn the_crate_denies_unsafe_code_but_in_simd() {
     assert_eq!(code.get(end + 1).map(|l| l.trim()), Some("pub mod simd;"));
 }
 
+/// The items of the private module `key` of src/simd/mod.rs (review r1 of U5b): `Picked` with
+/// its field private and the 4 pick slots.
+const KEY_ITEMS: [&str; 5] = [
+    "    pub(crate) struct Picked(Body);",
+    "    static TABS: AtomicU8 = AtomicU8::new(0);",
+    "    static DELIM: AtomicU8 = AtomicU8::new(0);",
+    "    static SCAN: AtomicU8 = AtomicU8::new(0);",
+    "    static PCT: AtomicU8 = AtomicU8::new(0);",
+];
+
+/// The key findings of src/simd/mod.rs: each of [`KEY_ITEMS`] once, inside `mod key {` (not
+/// `pub`, at the left edge, up to its first `}` line at the left edge), and no other `Picked(`
+/// or pick slot in the file.
+fn key_findings(text: &str) -> Vec<String> {
+    let code: Vec<&str> = code_lines(text).map(|(_, l)| l).collect();
+    let Some(start) = code.iter().position(|l| *l == "mod key {") else {
+        return vec!["src/simd/mod.rs: no private `mod key {`".to_string()];
+    };
+    let end = code[start..]
+        .iter()
+        .position(|l| *l == "}")
+        .map_or(code.len(), |k| start + k);
+    let mut found = Vec::new();
+    for item in KEY_ITEMS {
+        let inside = code[start..end].iter().filter(|l| **l == item).count();
+        let all = code.iter().filter(|l| l.trim() == item.trim()).count();
+        if inside != 1 || all != 1 {
+            found.push(format!(
+                "src/simd/mod.rs: `{}` not once in mod key",
+                item.trim()
+            ));
+        }
+    }
+    for (k, line) in code.iter().enumerate() {
+        let outside = k < start || k >= end;
+        let slot = ["TABS", "DELIM", "SCAN", "PCT"]
+            .iter()
+            .any(|s| line.contains(&format!("static {s}")));
+        if outside && (line.contains("Picked(") || slot) {
+            found.push(format!(
+                "src/simd/mod.rs: a Picked or a pick slot outside mod key: {}",
+                line.trim()
+            ));
+        }
+    }
+    found
+}
+
+/// Rule U-1: only `key` makes a `Picked` (the compiler holds it while the field is private to
+/// `key`), so each SAFETY line's "a Picked of X exists only after the test of X" holds.
+#[test]
+fn only_simd_key_makes_a_picked() {
+    let files = src_files();
+    let (_, text) = files
+        .iter()
+        .find(|(n, _)| n == "src/simd/mod.rs")
+        .expect("src/simd/mod.rs");
+    let found = key_findings(text);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    // The guard finds what it is meant to find.
+    let open = text.replace("struct Picked(Body);", "struct Picked(pub(super) Body);");
+    assert_eq!(key_findings(&open).len(), 1);
+    let public = text.replace("\nmod key {\n", "\npub(crate) mod key {\n");
+    assert_eq!(key_findings(&public).len(), 1);
+    let out = format!("{text}\nfn f() -> Picked {{ Picked(Body::Ssse3) }}\n");
+    assert_eq!(key_findings(&out).len(), 1);
+    let slot = format!("{text}\nstatic SCAN: AtomicU8 = AtomicU8::new(0);\n");
+    assert_eq!(key_findings(&slot).len(), 2);
+}
+
 /// The U-1 guard finds what it is meant to find.
 #[test]
 fn the_unsafe_guard_matches_its_forms() {
@@ -519,6 +630,49 @@ fn the_unsafe_guard_matches_its_forms() {
     assert_eq!(unsafe_findings("src/simd/delim.rs", &block).0.len(), 1);
     let bare = "    Body::Neon => unsafe { neon::find(f) },\n";
     assert_eq!(unsafe_findings("src/simd/delim.rs", bare).0.len(), 1);
+    // A second unsafe operation in the one block, or a call that is not a body of the file's
+    // module (review r1 of U5b): each is not the form.
+    for call in [
+        "neon::find(f, core::mem::zeroed(), location)",
+        "neon::find(f, view, core::hint::unreachable_unchecked())",
+        "neon::find(f, core::str::from_utf8_unchecked(view), location)",
+        "neon::find(f, view, (&raw const LOC).read())",
+        "neon::find(f, view, std::ptr::null::<u8>().read() as usize)",
+        "neon::find(f, view, location); core::hint::unreachable_unchecked()",
+        "core::hint::unreachable_unchecked()",
+        "x86::find_sse2(f, view, location)",
+        "neon::find (f, view, location)",
+        "neon::(f, view, location)",
+    ] {
+        let line = good.replace("neon::find(f, view, location)", call);
+        let (found, calls) = unsafe_findings("src/simd/delim.rs", &line);
+        assert_eq!(calls, 1, "{call}");
+        assert_eq!(found.len(), 1, "{call}: {found:?}");
+        assert!(
+            found[0].contains(": not the form `Body::X"),
+            "{call}: {found:?}"
+        );
+    }
+    let x86 = good
+        .replace("Body::Neon", "Body::Sse2")
+        .replace(
+            "aarch64_feature_detected!(\"neon\")",
+            "x86_feature_detected!(\"sse2\")",
+        )
+        .replace("neon::find(", "x86::find_sse2(");
+    assert_eq!(unsafe_findings("src/simd/delim.rs", &x86), (vec![], 1));
+    assert_eq!(
+        unsafe_findings("src/lib.rs", "pub static mut X: u8 = 0;\n")
+            .0
+            .len(),
+        1
+    );
+    assert_eq!(
+        unsafe_findings("src/simd/scan.rs", "    static  mut X: u8 = 0;\n")
+            .0
+            .len(),
+        1
+    );
     assert_eq!(
         unsafe_findings("src/simd/pct.rs", "unsafe fn f() {}\n")
             .0
