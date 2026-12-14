@@ -25,6 +25,7 @@
 | `read-ada-idna-pattern.md` | RB | Reader B: ada's IDNA (the pipeline, the table layout and sizes, a check of the Unicode version of each table section), ada's `url_search_params`, URLPattern and its regex provider, and ada's test, fuzz and benchmark data (517 lines, M) |
 | `read-ep9.md` | RC | Reader C, the ep9 side: what `ep9_rt` has, what node's `internalBinding('url')` gives, the string forms, the repo rules for a new crate, the SIMD and licence rules, the gates and tests, the ADR and records, the roadmap draft (267 lines, M) |
 | `port-table.tsv` | PT | Every file of `include/` and `src/` of ada at v4.1.1: path, line count, git blob hash at the pin, state (in, part, out), Rust module, phase, note. 1 comment line, 1 header line, 62 file rows, 1 "not in ada" row (M) |
+| `u2-table-check.txt` | - | Phase U2, not of the round: the output of `crates/ep9_url/data/check-against-ada.py` (R38 section 6.2). The generated IDNA tables (Unicode 17.0.0) against ada's table blobs: v4.0.0 equal in the mapping and identifier sections; v4.1.1 differs in 3 Bidi_Class values, where the generated value is the UCD 17 value (M) |
 
 ## Reader lines that R38 changes
 

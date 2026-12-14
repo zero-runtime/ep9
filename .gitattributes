@@ -39,3 +39,7 @@
 
 # Recorded measurement data: collapsed in PR diffs on GitHub, still diffable.
 docs/measurements/*.json linguist-generated=true
+
+# The generated IDNA tables of crates/ep9_url (crates/ep9_url/data/gen-idna-tables.py; the CI step
+# "ep9_url IDNA tables check" compares them with the generator): collapsed in PR diffs.
+crates/ep9_url/src/idna/tables.rs linguist-generated=true

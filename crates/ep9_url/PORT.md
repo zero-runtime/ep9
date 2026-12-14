@@ -44,6 +44,10 @@
 3. **No credit line and no person handle** of an ada comment is copied.
 4. **No numeric constant of the ada table headers is copied by hand.** The IDNA table generator
    (phase U2) writes every table-derived constant; table sizes are `.len()` of the statics.
+   `data/gen-idna-tables.py` writes `src/idna/tables.rs` (ada's layout, data from the Unicode
+   files that `data/fetch-ucd.sh` fetches and checks); the CI step "ep9_url IDNA tables check"
+   runs it with `--check`; `data/check-against-ada.py` compared its output with ada's table
+   blobs once ([u2-table-check.txt](../../docs/research/artifacts/ada-port/u2-table-check.txt)).
 5. **The 3 port rules** of R38 section 4.3: P-1 (an offset shift is an `i64` through one helper),
    P-2 (each ada function that writes `is_valid` returns a `Result` or a `bool`), P-3 (the length
    limit is kept in the `Url`; the 4 GiB edge sets a flag).
@@ -63,14 +67,14 @@ this table. Test macros = the `TEST`, `TYPED_TEST` and `TEST_F` lines of the fil
 |---|---|---|---|---|
 | `tests/ada_c.cpp` | 679 | 20 | - | out: the C API (R38 section 2.2) |
 | `tests/basic_fuzzer.cpp` | 442 | 0 | `fuzz/fuzz_targets/url_setters.rs` | planned: U3 (R38 section 9.5) |
-| `tests/basic_tests.cpp` | 2484 | 123 | `tests/basic_tests.rs` | part, U1c: the tests of parse, can_parse and the getters (whole, or up to the first setter or get_origin call); the IDNA tests U2; the setters and get_origin U3; try_parse_simple_absolute_ada_url U5a; the `ada::url` halves out (R38 D-2) |
+| `tests/basic_tests.cpp` | 2484 | 123 | `tests/basic_tests.rs` | part, U1c: the tests of parse, can_parse and the getters (whole, or up to the first setter or get_origin call); U2: the 4 IDNA tests (host_nfc_reorders_precomposed_starter, nodejs_51593, idna_mixed_label_xn_prefix_regression, a `TEST` on `ada::url` run on the one URL type, and idna_bidi_domain_rejects_ascii_labels_that_break_rfc5893); the setters and get_origin U3; try_parse_simple_absolute_ada_url U5a; the `ada::url` halves out (R38 D-2) |
 | `tests/from_file_tests.cpp` | 18 | 1 | - | planned: U3 (href_from_file) |
-| `tests/max_input_length.cpp` | 380 | 31 | `tests/max_input_length.rs` | part, U1c: the parse and can_parse tests; the setter tests U3; can_parse_matches_parse_for_idna_expansion U2 |
+| `tests/max_input_length.cpp` | 380 | 31 | `tests/max_input_length.rs` | part, U1c: the parse and can_parse tests; U2: can_parse_matches_parse_for_idna_expansion; the setter tests U3 |
 | `tests/max_length_fuzzer.cpp` | 236 | 0 | `fuzz/fuzz_targets/url_parse.rs` (a limit) | part, U1c: the parse part (an href never passes the limit); the setter part U3 (`url_setters`) |
 | `tests/url_components.cpp` | 149 | 1 | `tests/support/wpt_url_tests.rs` | ported, U1c: the 8 offsets cut the href into the getters, on each urltestdata success (on the one URL type; ada runs it on `ada::url`) |
 | `tests/url_pattern_list_tests.cpp` | 1995 | 55 | - | out: url_pattern_list |
 | `tests/url_search_params.cpp` | 598 | 38 | - | out: url_search_params (R38 D-2) |
-| `tests/wpt_url_tests.cpp` | 496 | 6 | `tests/support/wpt_url_tests.rs` | part, U1c: urltestdata_encoding (on urltestdata.json, urltestdata-javascript-only.json and ada's 2 extra files; until U2 an expected success that the IDNA step blocks is skipped, with pinned counts) and verify_dns_length (R38 section 9.2 names its file and no phase; on the one URL type); idna_test_v2_to_ascii and toascii_encoding U2; setters_tests_encoding U3; percent_encoding out (R38 section 9.2) |
+| `tests/wpt_url_tests.cpp` | 496 | 6 | `tests/support/wpt_url_tests.rs`; `tests/idna/idna_test_v2.rs`; `tests/idna/toascii.rs` | part, U1c: urltestdata_encoding (on urltestdata.json, urltestdata-javascript-only.json and ada's 2 extra files; every case runs from U2, when the skip of the IDNA cases went) and verify_dns_length (R38 section 9.2 names its file and no phase; on the one URL type); U2: idna_test_v2_to_ascii in its direct form (ada's unicode::to_ascii on each case of IdnaTestV2.json and IdnaTestV2-removed.json, no URL), and in the WPT form, which ada does not run (`new URL("https://" + input + "/x")`, as node's IdnaTestV2.any.js; `tests/idna/idna_test_v2.rs`); toascii_encoding without its setter rows (`tests/idna/toascii.rs`; the setter rows U3); setters_tests_encoding U3; percent_encoding out (R38 section 9.2) |
 | `tests/wpt_urlpattern_tests.cpp` | 1756 | 36 | - | planned: U6b, U6c |
 
 ## The port map
@@ -78,7 +82,7 @@ this table. Test macros = the `TEST`, `TYPED_TEST` and `TEST_F` lines of the fil
 | ada file (v4.1.1) | Lines | Blob at the pin | State | Rust module (`src/`) | Phase | Status | Note |
 |---|---|---|---|---|---|---|---|
 | `include/ada.h` | 69 | e1eed1d41dbbf0f11ee513720d19fbb37fcbefd2 | out | - | - | - | umbrella header |
-| `include/ada/ada_idna.h` | 209 | 4e3d1476ffd3efbf4dba1d5f5c28704923f231ff | in | `idna/mod.rs` | U2 | planned | the IDNA public functions |
+| `include/ada/ada_idna.h` | 209 | 4e3d1476ffd3efbf4dba1d5f5c28704923f231ff | in | `idna/mod.rs` | U2 | ported | the IDNA public functions: `to_ascii` and `to_unicode` (R38 section 4.5: `to_ascii(&[u8]) -> Result<String, IdnaError>`, `to_unicode(&str) -> String`); the other declarations are crate-private in the modules of the `src/ada_idna.cpp` row; `is_label_valid` and `verify_punycode` have no caller in ada either |
 | `include/ada/ada_version.h` | 20 | c1d0a564f166ba4012ba67350f064e2ef7f8f9a7 | out | - | - | - | version constants; PORT.md names the tag |
 | `include/ada/character_sets-inl.h` | 523 | 501fe447a8d5b611a4609a379cfbd8e7c68830e4 | in | `character_sets.rs` | U1a | ported | 7 encode-set bitmaps, the %XX table |
 | `include/ada/character_sets.h` | 24 | c4ed903874e90080886c52fc3ef3cb2af5f5955f | in | `character_sets.rs` | U1a | ported | - |
@@ -123,13 +127,13 @@ this table. Test macros = the `TEST`, `TYPED_TEST` and `TEST_F` lines of the fil
 | `src/CMakeLists.txt` | 90 | c292a87f5c5f3ddb623357f2900037e0e8e15f86 | out | - | - | - | build file |
 | `src/ada.cpp` | 24 | 784274734b0b02da2f215ddd47ff2ee55e3479d2 | out | - | - | - | amalgamation unit |
 | `src/ada_c.cpp` | 791 | 43232d125b96deaa45c34f90f3b75eea748afa1c | out | - | - | - | C API |
-| `src/ada_idna.cpp` | 7012 | ae2774a0d176e3d975f7d4158827ebff30f79327 | part | `host.rs`; `idna/*.rs` | U1b; U2 | ported: U1b | U1b: the ASCII branch of to_ascii in `host.rs` (is_ascii, from_ascii_to_ascii; ascii_map is unicode::to_lower_ascii, the same step): an ASCII host is lowercased; a host with a byte at or above 0x80 after the decode fails until U2 (R38 sections 3 and 9.6); U2: the logic in `idna/` (the table blob, the inflater and the atomic table init are out; tables are generated in the repo), and the call that replaces that failure |
+| `src/ada_idna.cpp` | 7012 | ae2774a0d176e3d975f7d4158827ebff30f79327 | part | `idna/*.rs` | U1b; U2 | ported | U1b: the ASCII branch of to_ascii in `host.rs` (is_ascii, from_ascii_to_ascii), with a failure for a host with a byte at or above 0x80 after the decode (R38 sections 3 and 9.6); U2: the logic in `idna/` (the table blob, the inflater and the atomic table init are out; tables are generated in the repo): the tables, `idna/tables.rs` (generated by `data/gen-idna-tables.py` from Unicode 17.0.0 in ada's layout; the layout constants and the 2 value enums of `validity.cpp` are generated with them), and one module per file of the amalgamation: `unicode_transcoding.rs`, `map.rs`, `normalize.rs`, `punycode.rs`, `validity.rs`, `to_ascii.rs` (with the ASCII branch, which left `host.rs`), `to_unicode.rs`, `identifier.rs` (not ported: the copy of contains_forbidden_domain_code_point in to_ascii.cpp, which has no caller, the 1-argument map and the simdutf branches); `host.rs` calls `idna::to_ascii_into` where U1b failed |
 | `src/checkers.cpp` | 124 | fc00c213ed636a5489cd629255eba492b3a91b2f | in | `checkers.rs` | U1a | ported | - |
 | `src/helpers.cpp` | 1093 | e8c43094604f9184c7574d1cc8dda03efa0a4623 | in | `helpers.rs`; `state.rs`; `url.rs`; `simd/delim.rs` | U1a; U1b; U5b | ported: U1a; U1b | U1a: the scalar and table bodies; U1b: get_state and to_string(state) with state.rs, strip_trailing_spaces_from_opaque_path with url.rs; U5b: the SIMD bodies of the 2 host-delimiter scans; overlaps is not ported |
 | `src/implementation.cpp` | 552 | 1a56482ef3176c00861ef5e4ce67aa58f2f06516 | in | `lib.rs`; `fast.rs` | U1c; U3; U5a | ported: U1c | parse, can_parse and the limit as Options (U1c); href_from_file (U3); the can_parse fast fronts (U5a) |
 | `src/parser.cpp` | 2897 | d69f514d90a09b375b5f345015dff4d545d0cdcf | in | `parser.rs`; `fast.rs`; `simd/scan.rs` | U1c; U5a; U5b | ported: U1c | lines 1840-2897 = parse_url_impl (U1c); lines 1-1839 = class tables, scanners, 3 fast paths (U5a, U5b) |
 | `src/serializers.cpp` | 136 | b1b207f72df071423ce81d53eed4bb670b415877 | in | `serializers.rs` | U1a | ported | - |
-| `src/unicode.cpp` | 717 | 453978abab8bf07816cba29b3dc5606614893839 | in | `unicode.rs`; `host.rs`; `simd/tabs.rs` | U1a; U1b; U5b | ported: U1a; U1b | U1a: the scalar and SWAR bodies; U1b: to_ascii in `host.rs` (R38 section 3; its IDNA step for a non-ASCII host is the `src/ada_idna.cpp` row, U2); U5b: the tab scan SIMD bodies |
+| `src/unicode.cpp` | 717 | 453978abab8bf07816cba29b3dc5606614893839 | in | `unicode.rs`; `host.rs`; `simd/tabs.rs` | U1a; U1b; U5b | ported: U1a; U1b | U1a: the scalar and SWAR bodies; U1b: to_ascii in `host.rs` (R38 section 3; its IDNA step, `ada::idna::to_ascii`, is the `src/ada_idna.cpp` row: U2 put the call in); U5b: the tab scan SIMD bodies |
 | `src/unicode_percent_encode.cpp` | 313 | ac98b17bc27f02e1251f38243a205b0e4ec4c12b | in | `simd/pct.rs` | U5b | planned | the scalar percent_encode is in unicode.rs (U1a) |
 | `src/url.cpp` | 931 | 3a2d6b9925de59a15451b862918b54d14deeeed0 | out | - | - | - | the ada::url type |
 | `src/url_aggregator.cpp` | 1732 | 17dbbac08dda6f329f99031ef869a4d0e105d1bf | in | `host.rs`; `setters.rs`; `url.rs` | U1b; U3 | ported: U1b | U1b: the scheme and path edits, the getters, to_string, to_diagram in `url.rs`; parse_host, parse_ipv4, parse_ipv6 (not its AVX-512 block), parse_opaque_host in `host.rs`; U3: the 10 setters, set_host_or_hostname and get_origin |
