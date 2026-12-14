@@ -29,6 +29,9 @@ tools/url-ref/run-b.py               run (b) on the IDNA inputs (phase U2): the 
 tools/url-ref/run-chains.py          run (b) on setter chains and run (a) level 1 (phase U3)
 tools/url-ref/compare.mjs            the K classifier of run (a); compare.test.mjs its tests
                                      (node --test tools/url-ref/compare.test.mjs)
+tools/url-ref/level2.js              run (a) level 2 (phase U4b): one script for ep9rt and
+                                     node; url, setters and domains mode (below)
+tools/url-ref/run-level2.py          run (a) level 2: both runtimes, both tools, the classifier
 crates/ep9_url/examples/urlbench.rs  the speed read, port side (phase U5c): urlbench sets writes
                                      the data sets, urlbench run times ep9_url::parse on a set
 ada_ref bench                        the same loop on ada's C API
@@ -210,6 +213,74 @@ the host and hostname setters refuse a non-ASCII        14,163           14,156 
 value of even length                                                      ada: no mismatch)
 ```
 
+## Run (a) level 2: ep9rt against node (phase U4b)
+
+`level2.js` runs on ep9rt and on node (`<runtime> tools/url-ref/level2.js <mode> <in.jsonl>`)
+and prints one JSON answer per input line:
+
+```text
+url       [canParse, href, origin, protocol, username, password, host, hostname, port,
+          pathname, search, hash], or [canParse, "fail", name, code, message, input, base]
+          (the exception of new URL)
+setters   {"steps": [the href before the first setter and after each], "throws": [null or
+          [name, code] for each setter], "getters": [...]}
+domains   [domainToASCII(d), domainToUnicode(d)] (node:url)
+```
+
+```sh
+python3 -I tools/url-ref/run-level2.py --ep9rt <ep9rt, release> --node <node binary> \
+    --urldiff crates/ep9_url/target/release/examples/urldiff --ada-ref "$S/ada_ref" \
+    --repo . --level1 "$S/chains-run" --out "$S/level2-run"
+```
+
+The inputs are the corpora of run (a) level 1 (`a-url.jsonl` and `a-chains.jsonl` of
+run-chains.py `--node`; the domains are the leading `"https://" + d + "/x"` lines of
+`a-url.jsonl`). urldiff and ada_ref run on the same inputs in the forms of node's binding (url
+mode; setters, raw and `--reparse`; for a domain the chain `{"input": "ws://x", "setters":
+[["hostname", d]]}` and to-unicode of each domainToASCII result). The rules (the module docs of
+run-level2.py):
+
+```text
+rule 1   every case: ep9rt gives the port's answer (the href or "fail"; each step in node's
+         form; the hostname of the chain and to-unicode of it), the last step is the href
+         getter, canParse agrees with new URL on both runtimes, and the getters of each
+         runtime's URL are the ones node's URL class slices from its reference's url line
+         (ep9rt: the port, node: ada) when the hrefs are the same; else unexplained
+rule 2   ep9rt != node is explained (R-UCD) only when node gives ada's answer, the port and
+         ada differ on it, and the replay of run-b.py (url, to-unicode) or of run-chains.py
+         (the chain) explains that difference; the same href (or the same 2 domain results)
+         with another getter, canParse, exception of new URL or setter exception is
+         unexplained
+```
+
+A self-test runs first: planted answers (a getter, canParse, an href on an R-UCD case, a step of
+an R-UCD chain, a getter after a chain, a getter of either runtime on an R-UCD case or after an
+R-UCD chain, the exception of new URL, the exception of an href setter, a domainToUnicode, a
+node answer) must stay unexplained, and the real R-UCD and equal cases must be explained and
+equal.
+
+## The U4b run
+
+On macOS arm64: ep9rt (release) of the U4b branch, node v26.13.1 (Homebrew, ada 4.0.0), urldiff
+and ada_ref of this tree (Apple clang), the corpora of the U3 run.
+
+```text
+corpus     cases     equal (rule 1 holds)   differ   R-UCD   unexplained
+url       910,675           908,640          2,035   2,035             0
+setters   180,124           178,324          1,800   1,800             0
+domains   909,740           907,180          2,560   2,560             0
+self-test 21 of 21 cases as expected
+```
+
+The url and setters cases that differ are the R-UCD cases of run (a) level 1 (the 1 chain of
+the node form there is equal here: lib/url.js ports node's binding). Of the 2,560 domains, 2,012
+differ in domainToASCII (each also needs the to-unicode replay where the 2 sides' to-unicode
+differ) and 548 only in domainToUnicode (an ACE label that decodes to a changed code point).
+The getters were checked on 203,892 ep9rt URLs and 205,801 node URLs of the url corpus and on
+179,150 and 180,124 chains; the 704,811 url cases where both runtimes throw give the same
+exception (TypeError ERR_INVALID_URL, the same message, input and base), and no chain with the
+same steps has other setter exceptions. The whole run took 44 s.
+
 ## The U5a run (the fast paths)
 
 The port with the fast paths of phase U5a (`src/fast.rs`) against the same ada build, on the same
@@ -277,8 +348,8 @@ Research 38 section 10: aims, not gate lines. No rented cloud box is a gate host
 is "provisional (no gate host)", has its interval and names its comparator. The hosts are ep9-x64
 and ep9-arm64 (the orchestrator's VM job, never inside a gate window); a number taken on the Mac
 is a smoke run and is never a reading. The read row of the decisions log is written from the VM
-summary; the prereg row (URL-SPEED-PREREG) fixes the job, the sets, the comparators, the rounds
-and the rule before any data.
+summary; the prereg row (URL-SPEED-PREREG-2; it replaces URL-SPEED-PREREG, whose job never ran)
+fixes the job, the sets, the comparators, the rounds and the rule before any data.
 
 ```text
  S-A  ep9_url::parse time per URL / ada C++ 4.0.0 time per URL (the ada inside node)
@@ -322,7 +393,8 @@ The data sets (R38 section 10.2), written by `urlbench sets` into the job's work
  speed.mjs sblist  url-new.js dump on node and on ep9rt over the ds1 lines: the S-B list keeps the
                    lines that both parse to the same href; the dropped lines are counted
  speed.mjs cells   url-new.js in paired rounds: S-B (ep9rt, node --jitless, node; mode href) and
-                   the boundary workloads (ep9rt; modes loop, canparse, new, href); every run must
+                   the boundary workloads (ep9rt; modes loop, canparse, new, href: end-to-end
+                   URL-class timings, the steps are API differences); every run must
                    print the expected line of its mode (node's check run; the --expect-stdout
                    rule of ep9-bench), else the cell is refused and has no number
  speed.mjs summary every number with its interval, the comparator versions and the label
@@ -337,14 +409,40 @@ Where the code and research 38 differ (the code is followed):
 - The 4 boundary workloads of R38 section 10.3 are (1) a host function that returns its argument,
   (2) + flatten, view and the ASCII scan, (3) + `ep9_url::parse`, (4) + the href string and the 9
   numbers. ep9_rt has no host function for (1) or (2): the URL class has parse, canParse and
-  update only. The read uses the 4 steps that the URL class gives, on one host: loop (the JS loop
-  and the list), canparse (the host call, flatten, view, scan and the parse without an href), new
-  (the full parse, the href string, the 9 numbers and the URL object) and href (the getter: S-B).
-  The R38 split of the host call from the string view stays open.
-- `ada_parse` of ada's C API (the only API a C reference can call: plan 11 D9) allocates its
-  result object (`new ada::result`), one heap allocation per parse more than `ada::parse` of the
-  C++ API, which node calls. So ada's S-A time holds that allocation, and its S-C count is one
-  above the C++ API's; the summary says so next to the numbers.
+  update only. So the read takes the 4 workloads that the URL class gives, on one host, as
+  end-to-end URL-class timings: loop (`sum += s.length`: the JS loop and the list), canparse
+  (`URL.canParse(s)`), new (`new URL(s)`) and href (`new URL(s).href` with the checksum: S-B). The
+  steps between them are API differences, not R38's component costs: canparse - loop (call +
+  view + can_parse: the JS wrapper, the host call, flatten, the view and the check path, which
+  makes no href buffer and is not a full parse), new - canparse (parse - can_parse + 9 numbers +
+  href string + URL object), href - new (getter + checksum). The R38 split of the host call from
+  the string view, and of the parse from the href string, stays open.
+- `ada_parse` of ada's C API (the only API a C reference can call: plan 11 D9) puts its result
+  in a heap object (`new ada::result`, freed by `ada_free`), for a failure too: one heap
+  allocation per entry more than `ada::parse` of the C++ API, which node calls (by value).
+  `urlbench` mirrors it: each entry's result goes into one `Box` under `black_box`. The harness
+  work per entry of the 2 timed loops (the summary prints it next to the S-A ratios):
+  - C (`ada_ref.c` bench_pass, through `src/ada_c.cpp`; the 5 functions are the same in ada
+    4.0.0 and 4.1.1): `ada_parse` = one `new ada::result` (C++17: allocated before the parse)
+    holding `ada::parse(input)`; an entry with a base: `ada_parse_with_base` = `ada::parse(base)`
+    by value, then one `new ada::result` holding `ada::parse(input, &base)` (a failed base: one
+    `new ada::result` copy of it), the base freed on return; then `ada_is_valid`, `ada_get_href`
+    (it checks validity again) and `ada_free` (= `delete`). `ada.o` and `ada_ref.o` are built
+    apart (no LTO), so each of these calls is a real call.
+  - Rust (`urlbench.rs` parse_entry): `ep9_url::parse(input)` by value; an entry with a base:
+    `ep9_url::parse(base)`, then `ep9_url::parse(input, Some(&base))` (a failed base: its `Err`),
+    the base dropped before the Box; then one `Box::new(result)` under `black_box` (after the
+    parse: the result is moved in), one read of the `Result` (ok, and the href length from
+    `as_bytes`), the drop of the Box.
+
+  Harness work is close, not equal; the C side makes 2 more API calls per entry (`ada_is_valid`,
+  `ada_get_href`; Rust reads the `Result` once); the read row states it. In S-C each side's
+  blocks include the result object: the parse's own count is blocks - 1.
+- An S-A word needs equal work: when the 2 sides give other ok/hrefbytes on a set in any
+  measured sample, the word is "no word (outputs differ on <set>: <a> vs <b>)". The CHECK block
+  reads the same all-sample comparison over every side: "(equal)" only when every measured
+  sample of every side gives one value; else each value with its rounds. A refused or failed
+  cell, or one without every measured round, has no number (no ns per URL, no ratio, no step).
 - The `[profile.release]` copy in `crates/ep9_url/Cargo.toml` and its rt-guards URLCRATE check are
   in the tree since phase U1a (R38 section 4.1 places them there); U5c uses them as they are.
 

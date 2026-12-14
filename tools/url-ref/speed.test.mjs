@@ -19,6 +19,7 @@ import {
   cmdSa,
   dhatTotals,
   LABEL,
+  MODES,
   normalize,
   parseArgs,
   parseBenchLine,
@@ -125,6 +126,53 @@ test("S-A: the paired ratios per set, the per-round geomean, the words", () => {
   assert.equal(aimWord(v("marginal")), "marginal (the interval contains the aim line)");
 });
 
+test("S-A: no word when the 2 sides' ok/hrefbytes differ on a set (checked first)", () => {
+  const sa = fakeSa({ ds1: 0.9, ds2: 0.95 });
+  for (const s of sa.samples) if (s.set === "ds2" && s.side === "ep9_url") s.ok = 9;
+  const a = analyzeSa(sa, "ada-4.0.0");
+  assert.equal(a.word, "no word (outputs differ on ds2: 9/90 vs 10/90)");
+  assert.deepEqual(a.sets.map((s) => s.outputs_differ), [false, true]);
+  assert.match(summarize({ sa }).text, /^ {2}word: no word \(outputs differ on ds2: 9\/90 vs 10\/90\) /m);
+  // One measured sample of one comparator differs: no word for that comparator only.
+  const one = fakeSa({ ds1: 0.9 });
+  one.samples.find((s) => !s.warmup && s.side === "ada-4.1.1").hrefbytes = 91;
+  assert.equal(analyzeSa(one, "ada-4.0.0").word, "aim met");
+  assert.equal(analyzeSa(one, "ada-4.1.1").word, "no word (outputs differ on ds1: 10/90 vs 10/91,10/90)");
+  // Before the void rule; a warm-up sample is not read.
+  const noisy = fakeSa({ ds1: 0.9 });
+  for (const s of noisy.samples) if (s.side === "ep9_url" && s.round % 2) s.ns *= 1.5;
+  assert.match(analyzeSa(noisy, "ada-4.0.0").word, /^no word \(void/);
+  for (const s of noisy.samples) if (s.side === "ep9_url") s.hrefbytes = 80;
+  assert.equal(analyzeSa(noisy, "ada-4.0.0").word, "no word (outputs differ on ds1: 10/80 vs 10/90)");
+  const warm = fakeSa({ ds1: 0.9 });
+  warm.samples.find((s) => s.warmup && s.side === "ep9_url").ok = 1;
+  assert.equal(analyzeSa(warm, "ada-4.0.0").word, "aim met");
+});
+
+test("S-A CHECK: read from every measured sample, as the word; a later mismatch is not equal (values, rounds)", () => {
+  const sa = fakeSa({ ds1: 0.9, ds2: 0.95 });
+  // Round 20 of 1-31 (round 0 is the warm-up), not the first measured sample.
+  sa.samples.find((s) => s.round === 20 && s.set === "ds2" && s.side === "ada-4.0.0").hrefbytes = 91;
+  const { text, json } = summarize({ sa });
+  const check = text.slice(text.indexOf("\nCHECK:")).split("\n");
+  const line = (id) => check.find((l) => l.startsWith(`  ${id}  `));
+  assert.equal(line("ds1"), "  ds1  ep9_url 10/90; ada-4.0.0 10/90; ada-4.1.1 10/90  (equal)");
+  assert.doesNotMatch(line("ds2"), /\(equal\)/);
+  assert.match(line("ds2"), /NOT equal/);
+  assert.match(line("ds2"), /ada-4\.0\.0 10\/90 in rounds 1-19,21-31, 10\/91 in round 20;/);
+  assert.match(line("ds2"), /ep9_url 10\/90 in rounds 1-31;/);
+  // The same comparison drives the word: no word against ada-4.0.0, a word against ada-4.1.1.
+  assert.equal(json.sa["ada-4.0.0"].word, "no word (outputs differ on ds2: 10/90 vs 10/90,10/91)");
+  assert.equal(json.sa["ada-4.1.1"].word, "aim not met"); // a word (the fake 4.1.1 is faster)
+  assert.deepEqual([json.sa_check.ds1.equal, json.sa_check.ds2.equal], [true, false]);
+  assert.deepEqual(json.sa_check.ds2.sides["ada-4.0.0"].map((o) => [o.value, o.rounds.length]), [["10/90", 30], ["10/91", 1]]);
+  // A side with one value that the other sides do not give: every round is named.
+  const other = fakeSa({ ds1: 0.9 });
+  for (const s of other.samples) if (s.side === "ep9_url") s.ok = 9;
+  const t = summarize({ sa: other }).text;
+  assert.match(t, /^ {2}ds1 {2}ep9_url 9\/90 in rounds 1-31; ada-4\.0\.0 10\/90 in rounds 1-31; ada-4\.1\.1 10\/90 in rounds 1-31 {2}\(NOT equal/m);
+});
+
 /** A made-up cells run: ns per URL per engine and mode, with a small spread. */
 function fakeCells(base, modes, rounds = 15) {
   const samples = [];
@@ -147,6 +195,15 @@ test("cells: the S-B ratios and the boundary steps", () => {
   assert.deepEqual(s.map((x) => `${x.from}>${x.to}`), ["loop>canparse", "canparse>new", "new>href"]);
   assert.ok(Math.abs(s[0].median - 190 * 1.001) < 1e-6);
   assert.ok(s[0].interval);
+  // A refused or failed cell, or one without every measured round, has no number.
+  const cut = fakeCells({ ep9rt: { href: 600 }, "node-jitless": { href: 400 }, node: { href: 120 } }, ["href"]);
+  cut.refused = { "node-jitless href": "round 15: printed x" };
+  cut.samples = cut.samples.filter((x) => !(x.engine === "node" && x.round === 15));
+  const c = analyzeCells(cut, { subject: "ep9rt", mode: "href" });
+  assert.deepEqual(c.perCell.map((x) => x.engine), ["ep9rt"]);
+  assert.equal(c.ratios.length, 0);
+  bw.failed = { "ep9rt new": "round 2: exit 1" };
+  assert.deepEqual(analyzeCells(bw, { stepEngine: "ep9rt" }).steps.map((x) => `${x.from}>${x.to}`), ["loop>canparse"]);
 });
 
 test("summary: the label on every reading, the words, the S-C note", () => {
@@ -156,7 +213,8 @@ test("summary: the label on every reading, the words, the S-C note", () => {
   const sblist = { urls: 5, kept: 4, dropped: { fail_node: 1, fail_ep9rt_only: 0, differ: 0 } };
   const sb = fakeCells({ ep9rt: { href: 600 }, "node-jitless": { href: 400 }, node: { href: 120 } }, ["href"]);
   sb.refused = { "node href": "round 3: printed x" };
-  const { text, json } = summarize({ meta: ["head: abc"], sa, ir, dhat, sblist, sb });
+  const bw = fakeCells({ ep9rt: { loop: 10, canparse: 200, new: 500, href: 560 } }, MODES);
+  const { text, json } = summarize({ meta: ["head: abc"], sa, ir, dhat, sblist, sb, bw });
   assert.match(text, /^URL-SPEED summary: .*provisional \(no gate host\)\.$/m);
   assert.match(text, /^head: abc$/m);
   assert.match(text, /^ {2}word: aim met \(provisional \(no gate host\)\)$/m);
@@ -164,7 +222,19 @@ test("summary: the label on every reading, the words, the S-C note", () => {
   assert.match(text, /S-B list: 4 of the 5 DS1 lines/);
   assert.match(text, /aim: at most 1\.00 \(G\); word: aim not met/);
   assert.match(text, /REFUSED node href: round 3/);
+  assert.match(text, /^ {2}ns per URL: ep9rt [\d.]+ \[[^\]]+\]; node-jitless [\d.]+ \[[^\]]+\]$/m); // no number for the refused cell
+  // The S-A harness note, in each S-A block: each side's work per entry, then the sentence; no
+  // claim on the direction of the ratio.
+  assert.equal(text.match(/^ {2}harness work per entry of each timed loop \(ada: tools\/url-ref\/ada_ref\.c bench_pass .*; ep9_url: crates\/ep9_url\/examples\/urlbench\.rs parse_entry\):$/gm).length, 2);
+  assert.equal(text.match(/^ {4}ada {6}ada_parse = one new ada::result .*ada_parse_with_base: .*then ada_is_valid, ada_get_href \(checks valid again\), ada_free = delete; .*$/gm).length, 2);
+  assert.equal(text.match(/^ {4}ep9_url {2}ep9_url::parse\(input\) by value; with a base, .*one Box::new\(result\) under black_box .*one Result read .*the drop of the Box$/gm).length, 2);
+  assert.equal(text.match(/^ {2}harness work is close, not equal; the C side makes 2 more API calls per entry \(ada_is_valid, ada_get_href; .*\); the read row states it$/gm).length, 2);
+  assert.doesNotMatch(text, /toward 1\.00|shared cost/);
   assert.match(text, /new ada::result/);
+  assert.match(text, /each side's blocks include the result object of each entry .*: the parse's own count is blocks - 1;/);
+  assert.match(text, /^boundary workloads: end-to-end URL-class timings \(ep9rt/m);
+  assert.match(text, /^ {2}the steps are API differences, not R38 10\.3's component costs/m);
+  assert.match(text, /^ {2}steps: canparse - loop \(call \+ view \+ can_parse\) [\d.]+ \[[^\]]+\]; new - canparse \(parse - can_parse \+ 9 numbers \+ href string \+ URL object\) [\d.]+ \[[^\]]+\]; href - new \(getter \+ checksum\) [\d.]+ \[[^\]]+\]$/m);
   assert.match(text, /\(equal\)/);
   assert.equal(json.label, LABEL);
 });
@@ -227,24 +297,25 @@ test("sa end to end: the warm-up round flag, the ratios of the fake sides", () =
   assert.ok(Math.abs(analyzeSa(sa, "ada-4.1.1").geomean.median - 1.125) < 1e-12);
 });
 
-test("cells end to end: a cell that prints another line later is refused, a failing cell has no number", () => {
-  const list = path.join(dir, "list.txt");
-  writeFileSync(list, "u1\nu2\n");
-  // A fake url-new.js engine: prints the right line, but its 4th run and later print sum=0
-  // when it is "late"; "bad" always exits 1.
-  const engine = `
+// A fake url-new.js engine: prints the right line, but its 4th run and later print sum=0 when it
+// is "late", its 8th run and later when it is "last"; "bad" always exits 1.
+const FAKE_URLNEW = `
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 const [kind, count, , , mode, passes] = process.argv.slice(2);
 const n = existsSync(count) ? Number(readFileSync(count, "utf8")) + 1 : 1;
 writeFileSync(count, String(n));
 if (kind === "bad") process.exit(1);
-const sum = kind === "late" && n >= 4 ? 0 : 7;
+const sum = n >= ({ late: 4, last: 8 }[kind] ?? Infinity) ? 0 : 7;
 console.log(\`url-new mode=\${mode} urls=2 passes=\${passes} sum=\${sum} mix=0\`);
 console.error("url-new ns=" + 1000 * (kind === "ok" ? 2 : 3));
 `;
-  const ok = tool("eng-ok", engine, "ok", path.join(dir, "n-ok"));
-  const late = tool("eng-late", engine, "late", path.join(dir, "n-late"));
-  const bad = tool("eng-bad", engine, "bad", path.join(dir, "n-bad"));
+
+test("cells end to end: a cell that prints another line later is refused, a failing cell has no number", () => {
+  const list = path.join(dir, "list.txt");
+  writeFileSync(list, "u1\nu2\n");
+  const ok = tool("eng-ok", FAKE_URLNEW, "ok", path.join(dir, "n-ok"));
+  const late = tool("eng-late", FAKE_URLNEW, "late", path.join(dir, "n-late"));
+  const bad = tool("eng-bad", FAKE_URLNEW, "bad", path.join(dir, "n-bad"));
   const r = cmdCells({ list, script: "url-new.js", engine: [`ep9rt=${late}`, `node=${ok}`, `x=${bad}`], modes: ["href"], expectFrom: "node", rounds: 6, warmupRounds: 1, passes: 2, work: path.join(dir, "cells") });
   assert.equal(readFileSync(path.join(dir, "cells", "expected-href.txt"), "utf8"), "url-new mode=href urls=2 passes=2 sum=7 mix=0\n");
   assert.match(r.refused["ep9rt href"], /^round 3: printed/);
@@ -252,6 +323,25 @@ console.error("url-new ns=" + 1000 * (kind === "ok" ? 2 : 3));
   assert.equal(r.samples.filter((s) => s.engine === "ep9rt").length, 2); // the runs before round 3
   assert.equal(r.samples.filter((s) => s.engine === "node").length, 7);
   assert.equal(analyzeCells(r, { subject: "ep9rt", mode: "href" }).ratios.length, 0);
+});
+
+test("cells end to end: a mismatch in the last measured round leaves the cell with no number", () => {
+  const list = path.join(dir, "list-last.txt");
+  writeFileSync(list, "u1\nu2\n");
+  // Runs of "last": the check run (1), then rounds 1-7 (2-8): round 7, the last measured one,
+  // prints sum=0 (rounds + 2 = 8).
+  const last = tool("eng-last", FAKE_URLNEW, "last", path.join(dir, "n-last"));
+  const ok = tool("eng-ok2", FAKE_URLNEW, "ok", path.join(dir, "n-ok2"));
+  const r = cmdCells({ list, script: "url-new.js", engine: [`ep9rt=${last}`, `node=${ok}`], modes: ["href"], expectFrom: "node", rounds: 6, warmupRounds: 1, passes: 2, work: path.join(dir, "cells-last") });
+  assert.match(r.refused["ep9rt href"], /^round 7: printed/);
+  assert.equal(r.samples.filter((s) => s.engine === "ep9rt" && !s.warmup).length, 5); // the 5 rounds before
+  const a = analyzeCells(r, { subject: "ep9rt", mode: "href" });
+  assert.deepEqual(a.perCell.map((c) => c.engine), ["node"]);
+  assert.equal(a.ratios.length, 0);
+  const text = summarize({ sb: r }).text;
+  assert.match(text, /^ {2}ns per URL: node 500\.0 \[500\.0-500\.0\]$/m); // 2000 ns / (2 passes x 2 URLs)
+  assert.doesNotMatch(text, /ns per URL: .*ep9rt/);
+  assert.match(text, /^ {2}REFUSED ep9rt href: round 7: printed/m);
 });
 
 test("counts end to end: (count at 2a - count at a) / (a x entries) with a fake valgrind", async () => {

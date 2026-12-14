@@ -1008,10 +1008,9 @@ jobs:
           esac
 
   # Miri on the unsafe code of ep9_value, ep9_heap, ep9_math and ep9_url (docs/plan/10-quality.md
-  # section 5, sanitizers; ep9_math: the FMA dispatch in exact.rs; ep9_url: the SIMD body calls of
-  # src/simd/, R38 section 9.5). The plan runs it nightly; it runs on every PR until the nightly
-  # trigger lands. The crates skip what Miri cannot run (the conservative stack scan) and the slow
-  # tests (cfg_attr(miri, ignore)). The nightly is the pinned one of the become feature.
+  # section 5, sanitizers; ep9_math: the FMA dispatch in exact.rs). The plan runs it nightly; on
+  # every PR until then. The crates skip what Miri cannot run (the conservative stack scan) and the
+  # slow tests (cfg_attr(miri, ignore)). The nightly is the pinned one of the become feature.
   miri:
     name: Miri (linux-x64)
     needs: scope
@@ -1037,7 +1036,8 @@ jobs:
         run: bash scripts/sync-oxc.sh
       - run: cargo "+$MIRI_TOOLCHAIN" miri setup
       - run: cargo "+$MIRI_TOOLCHAIN" miri test --locked -p ep9_value -p ep9_heap -p ep9_math
-      - run: cargo "+$MIRI_TOOLCHAIN" miri test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --lib -- 'simd::'
+      # R38 section 9.5: plain = SSE2 arms without SSSE3; +ssse3 = SSSE3 arms; aarch64 = NEON arms.
+      - run: cargo "+$MIRI_TOOLCHAIN" miri test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --lib -- 'simd::' && RUSTFLAGS="-C target-feature=+ssse3" cargo "+$MIRI_TOOLCHAIN" miri test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target/miri-url-ssse3 --lib -- 'simd::' && cargo "+$MIRI_TOOLCHAIN" miri test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --target aarch64-unknown-linux-gnu --lib -- 'simd::'
       # The shared-memory accessors and the waiter list of ep9_platform (TypedArray TA-4,
       # V13-D8): their cfg(miri) path is the Rust atomics; the asm path and the mixed-width test
       # run in the other jobs. The filter keeps the OS tests of the crate out (mmap, signals).

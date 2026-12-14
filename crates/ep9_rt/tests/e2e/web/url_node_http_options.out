@@ -1,0 +1,32 @@
+"http://user:pass@a.invalid:8080/a/b?c=d#e" true protocol="http:" hostname="a.invalid" hash="#e" search="?c=d" pathname="/a/b" path="/a/b?c=d" href="http://user:pass@a.invalid:8080/a/b?c=d#e" port=8080 auth="user:pass"
+"https://example.com" true protocol="https:" hostname="example.com" hash="" search="" pathname="/" path="/" href="https://example.com/"
+"http://[::1]:21/" true protocol="http:" hostname="::1" hash="" search="" pathname="/" path="/" href="http://[::1]:21/" port=21
+"http://[::ffff:1.2.3.4]/x" true protocol="http:" hostname="::ffff:102:304" hash="" search="" pathname="/x" path="/x" href="http://[::ffff:102:304]/x"
+"http://u%C3%A9:p%20w@a.invalid/" true protocol="http:" hostname="a.invalid" hash="" search="" pathname="/" path="/" href="http://u%C3%A9:p%20w@a.invalid/" auth="u\u00e9:p w"
+"http://:p@a.invalid/" true protocol="http:" hostname="a.invalid" hash="" search="" pathname="/" path="/" href="http://:p@a.invalid/" auth=":p"
+"http://u@a.invalid/" true protocol="http:" hostname="a.invalid" hash="" search="" pathname="/" path="/" href="http://u@a.invalid/" auth="u:"
+"http://example.com:0/" true protocol="http:" hostname="example.com" hash="" search="" pathname="/" path="/" href="http://example.com:0/" port=0
+"file:///a/b" true protocol="file:" hostname="" hash="" search="" pathname="/a/b" path="/a/b" href="file:///a/b"
+"mailto:x@example.com" true protocol="mailto:" hostname="" hash="" search="" pathname="x@example.com" path="x@example.com" href="mailto:x@example.com"
+"blob:https://example.com/id" true protocol="blob:" hostname="" hash="" search="" pathname="https://example.com/id" path="https://example.com/id" href="blob:https://example.com/id"
+"http://example.com/?" true protocol="http:" hostname="example.com" hash="" search="" pathname="/" path="/" href="http://example.com/?"
+"http://example.com/#" true protocol="http:" hostname="example.com" hash="" search="" pathname="/" path="/" href="http://example.com/#"
+"ws://example.com/p?q" true protocol="ws:" hostname="example.com" hash="" search="?q" pathname="/p" path="/p?q" href="ws://example.com/p?q"
+"http://\u0131\u00edd.example/" true protocol="http:" hostname="xn--d-iga7r.example" hash="" search="" pathname="/" path="/" href="http://xn--d-iga7r.example/"
+extended extra=1 hostname2="x" protocol="http:" hostname="example.com" hash="" search="" pathname="/p" path="/p" href="http://example.com/p"
+symbol key 1 protocol="p:" hostname=undefined hash=undefined search=undefined pathname=undefined path="" href=undefined port=NaN Symbol(s)=1
+object hostname="x" port=80 username="a" password="" pathname="/p" search="?s" protocol=undefined hash=undefined path="/p?s" href=undefined auth="a:"
+object, no port protocol=undefined hostname=undefined hash=undefined search=undefined pathname=undefined path="" href=undefined port=NaN
+array protocol=undefined hostname=undefined hash=undefined search=undefined pathname=undefined path="" href=undefined port=NaN
+function protocol=undefined hostname=undefined hash=undefined search=undefined pathname=undefined path="" href=undefined port=NaN
+port strings 8 NaN 0
+reads hostname,pathname,port,username,password,search,protocol,hash,href
+bad escape URIError URI malformed
+null TypeError ERR_INVALID_ARG_TYPE "The \"url\" argument must be of type object. Received null"
+undefined TypeError ERR_INVALID_ARG_TYPE "The \"url\" argument must be of type object. Received undefined"
+string TypeError ERR_INVALID_ARG_TYPE "The \"url\" argument must be of type object. Received type string ('http://127.0.0.1')"
+number TypeError ERR_INVALID_ARG_TYPE "The \"url\" argument must be of type object. Received type number (1)"
+true TypeError ERR_INVALID_ARG_TYPE "The \"url\" argument must be of type object. Received type boolean (true)"
+symbol TypeError ERR_INVALID_ARG_TYPE "The \"url\" argument must be of type object. Received type symbol (Symbol(x))"
+bigint TypeError ERR_INVALID_ARG_TYPE "The \"url\" argument must be of type object. Received type bigint (1n)"
+length 1 urlToHttpOptions

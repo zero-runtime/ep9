@@ -67,9 +67,10 @@ pub(crate) fn percent_encode_to_scalar(p: &[u8], character_set: &[u8; 32], out: 
 }
 
 /// ada `percent_encode_to_wide` (`unicode_percent_encode.cpp:278-291`): room for the worst
-/// case (every byte `%XX`), then body `b`. Any length (the 48-byte rule is the caller's).
+/// case (every byte `%XX`, [`reserve_worst`]), then body `b`. Any length (the 48-byte rule is
+/// the caller's).
 fn percent_encode_to_wide(b: Picked, p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
-    out.reserve(p.len().checked_mul(3).unwrap_or(p.len()));
+    reserve_worst(out, p.len());
     match b.body() {
         // SAFETY: a Picked of Ssse3 exists only after is_x86_feature_detected!("ssse3") gave
         // true (Picked::new); the body has #[target_feature(enable = "ssse3")].
@@ -83,6 +84,16 @@ fn percent_encode_to_wide(b: Picked, p: &[u8], character_set: &[u8; 32], out: &m
         Body::Simd128 => wasm::percent_encode_to(p, character_set, out),
         _ => percent_encode_to_scalar(p, character_set, out),
     }
+}
+
+/// Room in `out` for `n` more bytes all encoded (`3 * n`), when the target can give it; else no
+/// change. ada reserves it (`unicode_percent_encode.cpp:281`); here it is a hint that changes
+/// no result, as `url.rs` `reserve_hint`. On wasm32 a `Vec` holds at most `isize::MAX` bytes
+/// (2 GiB - 1), so `3 * n` passes it for a rest of about 683 MiB, where the result itself
+/// (about `n` bytes when few bytes are encoded) fits, and `Vec::reserve` would panic (an abort
+/// in a release build). `try_reserve` skips such a size; `out` then grows as the body appends.
+fn reserve_worst(out: &mut Vec<u8>, n: usize) {
+    let _ = out.try_reserve(n.saturating_mul(3));
 }
 
 /// Appends one window `p` whose set bits in `mask` mark the bytes to encode: ada
@@ -401,5 +412,32 @@ mod wasm {
         } else {
             encode_mask_window(w, mask, out);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reserve_worst;
+
+    /// The worst-case room is a hint: a size past what a `Vec` can hold (`isize::MAX` bytes; on
+    /// wasm32 `3 * n` for a rest of about 683 MiB or more) leaves `out` as it was, with no
+    /// panic. The sizes past `isize::MAX` stand for the wasm32 case on any target, and
+    /// `try_reserve` refuses them before it allocates (`Vec::reserve` panics on them).
+    #[test]
+    fn reserve_worst_past_the_target_limit() {
+        let mut out = b"x%".to_vec();
+        let capacity = out.capacity();
+        for n in [
+            isize::MAX.unsigned_abs() / 3 + 1,
+            usize::MAX / 3 + 1,
+            usize::MAX,
+        ] {
+            reserve_worst(&mut out, n);
+            assert_eq!(out, b"x%", "{n}");
+            assert_eq!(out.capacity(), capacity, "{n}");
+        }
+        reserve_worst(&mut out, 100);
+        assert!(out.capacity() >= 2 + 300);
+        assert_eq!(out, b"x%");
     }
 }

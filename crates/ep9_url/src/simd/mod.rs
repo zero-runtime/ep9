@@ -37,20 +37,22 @@
 //! `#[target_feature]` body (a safe function that only code with the same feature may call
 //! without `unsafe`) from its dispatcher. A body is called only through a `Picked`, and a
 //! `Picked` of a body exists only after the run-time test of that body's feature gave true
-//! (`Picked::new`; the slots of `pick` hold only such bodies). Each `unsafe` block names
-//! that test in its `// SAFETY:` line. There is no raw pointer: a vector is made from 2
-//! little-endian `u64` words of a 16-byte window that `get` cut from the slice (the `load`
-//! helpers below), so no body reads past the end of its input; a window that `get` cannot
-//! give (never, by the loop bounds) makes the body return the scalar answer.
+//! (`Picked::new`; the slots of `pick` hold only such bodies; the private module `key` holds
+//! the field and the slots, so the compiler keeps any other code from making one). Each
+//! `unsafe` block names that test in its `// SAFETY:` line. There is no raw pointer: a vector
+//! is made from 2 little-endian `u64` words of a 16-byte window that `get` cut from the slice
+//! (the `load` helpers below), so no body reads past the end of its input; a window that
+//! `get` cannot give (never, by the loop bounds) makes the body return the scalar answer.
 //! `tests/guards.rs` holds these rules on the text of the crate.
 //!
 //! **The twin tests (R38 section 5.2).** For every body that the host can run (with
 //! `EP9_SIMD` set: only the body of the pick, so a VM job can force each body by name), each
 //! function of its table against the scalar twin, the index and the flags or the bytes
-//! exactly: part 1 every byte value at every position 0-64 of buffers of length 0-80; part 2
-//! seeded buffers of length 0-4,096 with the stop bytes of the table placed at random (20,000
-//! per body; `EP9_URL_SIMD_TWIN_N` sets the count, 1,000,000 on the VM job; 200 under Miri);
-//! part 3 every string of the L1 data files (`tests/support/simd_twin.rs`). The fuzz target
+//! exactly: part 1 every byte value at every position 0-64 of buffers of length 0-80 (and
+//! the pair "/." ending at each position, alone and with a '#' last); part 2 seeded buffers
+//! of length 0-4,096 with the stop bytes of the table placed at random (20,000 per body;
+//! `EP9_URL_SIMD_TWIN_N` sets the count, 1,000,000 on the VM job; 200 under Miri); part 3
+//! every string of the L1 data files (`tests/support/simd_twin.rs`). The fuzz target
 //! `url_simd` runs the same compare (`fuzz_twin`, a `cargo fuzz build` only).
 //!
 //! The tables live here and not in the hub of `ep9_platform` (R38 section 5.2: `ep9_url` has
@@ -71,8 +73,6 @@
         reason = "a target with no vector body (wasm32 with simd128 off, others): the scalar twins run, the shared vector code has no caller"
     )
 )]
-
-use core::sync::atomic::{AtomicU8, Ordering};
 
 pub(crate) mod delim;
 pub(crate) mod pct;
@@ -244,63 +244,77 @@ impl Table {
             Table::Pct => &[Body::Ssse3, Body::Neon, Body::Simd128, Body::Scalar],
         }
     }
+}
 
-    /// The pick slot of the table.
-    fn slot(self) -> &'static AtomicU8 {
-        match self {
+pub(crate) use key::{Picked, pick};
+
+/// The key to the SIMD bodies (rule U-1): [`Picked`], whose field only this module can read or
+/// write, and the 4 pick slots, which only this module can store to. So a `Picked` of a body
+/// comes only from [`Picked::new`] (its run-time test gave true), from [`Picked::SCALAR`] or
+/// from a slot that only [`pick`] fills with such a body; the sibling modules of the bodies
+/// (`tabs`, `delim`, `scan`, `pct`) and the rest of `simd` cannot make one (the compiler holds
+/// it, as the field is private to `key`).
+mod key {
+    use core::sync::atomic::{AtomicU8, Ordering};
+
+    use super::{Body, Table, choose};
+
+    /// A body whose run-time test gave true: the only key to a SIMD body (module docs, rule U-1).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct Picked(Body);
+
+    impl Picked {
+        /// The scalar body (it has no test).
+        pub(crate) const SCALAR: Picked = Picked(Body::Scalar);
+
+        /// `body`, if its run-time test gives true on this CPU and build.
+        pub(crate) fn new(body: Body) -> Option<Picked> {
+            body.available().then_some(Picked(body))
+        }
+
+        /// The body.
+        pub(crate) const fn body(self) -> Body {
+            self.0
+        }
+    }
+
+    /// The picked body of each table (`Body as u8`), 0 before the first pick. Only
+    /// [`pick_slow`] writes them, and only with the body of a [`Picked`].
+    static TABS: AtomicU8 = AtomicU8::new(0);
+    static DELIM: AtomicU8 = AtomicU8::new(0);
+    static SCAN: AtomicU8 = AtomicU8::new(0);
+    static PCT: AtomicU8 = AtomicU8::new(0);
+
+    /// The pick slot of `table`.
+    fn slot(table: Table) -> &'static AtomicU8 {
+        match table {
             Table::Tabs => &TABS,
             Table::Delim => &DELIM,
             Table::Scan => &SCAN,
             Table::Pct => &PCT,
         }
     }
-}
 
-/// A body whose run-time test gave true: the only key to a SIMD body (module docs, rule U-1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Picked(Body);
-
-impl Picked {
-    /// The scalar body (it has no test).
-    pub(crate) const SCALAR: Picked = Picked(Body::Scalar);
-
-    /// `body`, if its run-time test gives true on this CPU and build.
-    pub(crate) fn new(body: Body) -> Option<Picked> {
-        body.available().then_some(Picked(body))
+    /// The body of `table` for this process: picked at the first use from the tests and from
+    /// `EP9_SIMD` (module docs), then read from the table's slot.
+    #[inline]
+    pub(crate) fn pick(table: Table) -> Picked {
+        match Body::from_slot(slot(table).load(Ordering::Relaxed)) {
+            // The slot holds only the body of a Picked (pick_slow).
+            Some(body) => Picked(body),
+            None => pick_slow(table),
+        }
     }
 
-    /// The body.
-    pub(crate) const fn body(self) -> Body {
-        self.0
+    /// The first pick of `table` (2 threads may both pick; they store the same value).
+    #[cold]
+    #[inline(never)]
+    fn pick_slow(table: Table) -> Picked {
+        let simd = std::env::var("EP9_SIMD").ok();
+        let picked = choose(table, simd.as_deref());
+        slot(table).store(picked.0 as u8, Ordering::Relaxed);
+        picked
     }
-}
-
-/// The picked body of each table (`Body as u8`), 0 before the first pick. Only [`pick_slow`]
-/// writes them, and only with the body of a [`Picked`].
-static TABS: AtomicU8 = AtomicU8::new(0);
-static DELIM: AtomicU8 = AtomicU8::new(0);
-static SCAN: AtomicU8 = AtomicU8::new(0);
-static PCT: AtomicU8 = AtomicU8::new(0);
-
-/// The body of `table` for this process: picked at the first use from the tests and from
-/// `EP9_SIMD` (module docs), then read from the table's slot.
-#[inline]
-pub(crate) fn pick(table: Table) -> Picked {
-    match Body::from_slot(table.slot().load(Ordering::Relaxed)) {
-        // The slot holds only the body of a Picked (pick_slow).
-        Some(body) => Picked(body),
-        None => pick_slow(table),
-    }
-}
-
-/// The first pick of `table` (2 threads may both pick; they store the same value).
-#[cold]
-#[inline(never)]
-fn pick_slow(table: Table) -> Picked {
-    let simd = std::env::var("EP9_SIMD").ok();
-    let picked = choose(table, simd.as_deref());
-    table.slot().store(picked.0 as u8, Ordering::Relaxed);
-    picked
 }
 
 /// The body of `table` for the `EP9_SIMD` value `simd`: the forced body if its test gives
@@ -519,7 +533,10 @@ pub(crate) mod tests {
     /// The bodies of `table` that the twin tests run: every body but the scalar twin itself
     /// that this CPU and build can run, or with `EP9_SIMD` set only the body of the pick (the
     /// VM job forces each by name, the scalar twin too). Under Miri, not the bodies that Miri
-    /// cannot run ([`miri_cannot_run`]).
+    /// cannot run ([`miri_cannot_run`]). Under Miri the run-time test sees only the features
+    /// of the build (std_detect), so the CI miri job runs 3 times: plain x86-64 (the sse2 arms
+    /// without ssse3), x86-64 built with +ssse3 (the sse2 and ssse3 bodies: 13 unsafe arms) and
+    /// the aarch64 target (the neon bodies but url-pct's: 6 arms), 19 of the 20.
     pub(crate) fn bodies_under_test(table: Table) -> Vec<Picked> {
         if std::env::var_os("EP9_SIMD").is_some() {
             return vec![pick(table)];
@@ -592,11 +609,12 @@ pub(crate) mod tests {
     const CLEAN: &[u8] = b"ab.Xx-9z";
 
     /// Twin part 1 (R38 section 5.2): every byte value at every position 0-64 of buffers of
-    /// length 0-80 of clean bytes, from start 0, and from start 7 for url-delim and url-scan
-    /// (the scanners start after "http://"; url-tabs and url-pct read `input[start..]`, a
-    /// shorter buffer of this part). Under Miri (an interpreter: minutes, not seconds): the
-    /// lengths 15-17, 32, 33 and 48, the positions at the window and word edges, the stop
-    /// bytes and 6 others.
+    /// length 0-80 of clean bytes, and at each position the pair "/." ending there, alone and
+    /// with a '#' last; from start 0, and from start 7 for url-delim and url-scan (the
+    /// scanners start after "http://"; url-tabs and url-pct read `input[start..]`, a shorter
+    /// buffer of this part). Under Miri (an interpreter: minutes, not seconds): the lengths
+    /// 15-17, 32, 33 and 48, the positions at the window and word edges, the stop bytes and 6
+    /// others.
     #[test]
     fn twin_part1_exhaustive_small() {
         print_report("twin_part1_exhaustive_small");
@@ -621,15 +639,31 @@ pub(crate) mod tests {
             } else {
                 (0..len.min(65)).collect()
             };
+            let mut check = |buf: &[u8]| {
+                check_all("twin part 1", case, buf, 0);
+                if len > 7 {
+                    check_tables(&[Table::Delim, Table::Scan], "twin part 1", case, buf, 7);
+                }
+                case += 1;
+            };
             for pos in positions {
                 for &v in &values {
                     let mut buf = base.clone();
                     buf[pos] = v;
-                    check_all("twin part 1", case, &buf, 0);
-                    if len > 7 {
-                        check_tables(&[Table::Delim, Table::Scan], "twin part 1", case, &buf, 7);
+                    check(&buf);
+                }
+                // 2 bytes and a stop that one changed byte never puts together: "/." ending at
+                // pos (a dot segment across a window edge, or from the last lane into the
+                // tail), alone and with a '#' at the end (the stop of a tail window past it).
+                if pos >= 1 {
+                    let mut buf = base.clone();
+                    buf[pos - 1] = b'/';
+                    buf[pos] = b'.';
+                    check(&buf);
+                    if len - 1 > pos {
+                        buf[len - 1] = b'#';
+                        check(&buf);
                     }
-                    case += 1;
                 }
             }
         }

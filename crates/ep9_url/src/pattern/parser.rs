@@ -733,8 +733,9 @@ impl<'a> ConstructorStringParser<'a> {
     /// Whether the token at `index` is a char, escaped-char or invalid-char whose value starts
     /// with `value` (<https://urlpattern.spec.whatwg.org/#is-a-non-special-pattern-char>): ada
     /// `is_non_special_pattern_char` (`url_pattern_helpers-inl.h:100-124`). As ada, only the
-    /// first byte of the value is compared, and an empty value is not compared (every token
-    /// of these 3 types has a value; ada's "TODO" names it).
+    /// first byte of the value is compared, and an empty value is not compared (a token of
+    /// these 3 types has a value, but on the overlong input of the tokenizer module docs: there
+    /// an empty invalid-char passes the test for any `value`; ada's "TODO" names it).
     fn is_non_special_pattern_char(&self, index: usize, value: u8) -> bool {
         let Some(token) = self.get_safe_token(index) else {
             return false;
@@ -1435,6 +1436,38 @@ mod tests {
             Err::<bool, ParseError>(ParseError::Invalid)
         });
         assert_eq!(failed, Err(ParseError::Invalid));
+    }
+
+    /// The overlong input of the tokenizer module docs (`/a` + an overlong `\`, E0 81 9C): the
+    /// lenient tokens are `/`, `a`, an empty invalid-char and the end, and the empty
+    /// invalid-char passes the protocol suffix test (`is_non_special_pattern_char` skips an
+    /// empty value), so `/a` becomes the protocol. ada aborts on this input (tokenizer test
+    /// `overlong_last_code_point`); these lines pin the port.
+    #[test]
+    fn constructor_string_overlong_last_code_point() {
+        for special in [false, true] {
+            let mut asked = Vec::new();
+            let got = ConstructorStringParser::parse(b"/a\xe0\x81\x9c", |protocol: &[u8]| {
+                asked.push(protocol.to_vec());
+                Ok::<bool, ParseError>(special)
+            });
+            let pathname = if special { None } else { Some("") };
+            assert_eq!(
+                got.unwrap(),
+                init([
+                    Some("/a"),
+                    None,
+                    None,
+                    Some(""),
+                    Some(""),
+                    pathname,
+                    None,
+                    None
+                ]),
+                "special {special}"
+            );
+            assert_eq!(asked, [b"/a".to_vec()]);
+        }
     }
 
     /// ada `constructor_string_unterminated_group` (`wpt_urlpattern_tests.cpp:758-776`), in

@@ -27,41 +27,53 @@
 // URLSearchParams: constructor, size, append, delete, get, getAll, has, set, sort, entries,
 // forEach, keys, values, toString, [util.inspect.custom], @@iterator, @@toStringTag),
 // toUSVString, unescapeFormComponent, hasPercentHex, decodeFormComponent, parseParams,
-// noEscape, paramHexTable, serializeParams and merge; with encodeStr, hexTable and isHexTable of
+// noEscape, paramHexTable, serializeParams and merge, and the functions of node:url (research
+// 38 phase U4b: isURL, domainToASCII, domainToUnicode, urlToHttpOptions, getPathFromURLWin32,
+// getPathFromURLPosix, fileURLToPath, pathToFileURL with the pathToFileURL wrapper of
+// lib/url.js, getURLOrigin); with encodeStr, hexTable and isHexTable of
 // lib/internal/querystring.js, unescapeBuffer and unhexTable of lib/querystring.js, and the
 // parts of lib/internal/errors.js (makeNodeErrorWithCode, ERR_ARG_NOT_ITERABLE,
-// ERR_INVALID_ARG_TYPE with kTypes, classRegExp and formatList, ERR_INVALID_THIS,
-// ERR_INVALID_TUPLE, ERR_INVALID_URI, ERR_INVALID_URL, ERR_MISSING_ARGS,
-// determineSpecificType), lib/internal/validators.js (validateFunction) and lib/internal/util.js
-// (kEnumerableProperty, getConstructorOf, removeColors) that it uses; the error that
-// src/node_url.cc throws for a bad URL (ThrowInvalidURL) is made here. Read from the sources in
-// the node v24.22.1 binary (the e2e reference node); the URL class is the same in node
-// v26.14.0's lib/internal/url.js. Node.js is MIT: the text is in THIRD-PARTY-LICENSE (the
+// ERR_INVALID_ARG_TYPE with kTypes, classRegExp and formatList, ERR_INVALID_ARG_VALUE,
+// ERR_INVALID_FILE_URL_HOST, ERR_INVALID_FILE_URL_PATH, ERR_INVALID_THIS, ERR_INVALID_TUPLE,
+// ERR_INVALID_URI, ERR_INVALID_URL, ERR_INVALID_URL_SCHEME, ERR_MISSING_ARGS,
+// determineSpecificType), lib/internal/validators.js (validateFunction, validateString,
+// validateObject with kValidateObjectAllowObjects) and lib/internal/util.js
+// (kEnumerableProperty, kEmptyObject, getConstructorOf, removeColors) that it uses; the errors
+// that src/node_url.cc throws for a bad URL (ThrowInvalidURL; THROW_ERR_INVALID_URL of
+// GetOrigin) are made here. Read from the sources in the node v24.22.1 binary (the e2e
+// reference node); the URL class and the node:url functions are the same in node v26.14.0's
+// lib/internal/url.js and lib/url.js. Node.js is MIT: the text is in THIRD-PARTY-LICENSE (the
 // "Node.js" entry).
 //
 // ep9 changes:
-// - node's binding (internalBinding('url')) is the object `n` of 3 host functions over the
+// - node's binding (internalBinding('url')) is the object `n` of 7 host functions over the
 //   ep9_url crate (web/url.rs; research 38 section 8.1): n.parse(input, base, out),
-//   n.canParse(input, base), n.update(href, action, value, out). They write the 9 numbers of a
-//   URL to the array `out` that this function keeps (node's binding keeps a Uint32Array,
-//   urlComponents) and throw nothing for a bad URL: node's binding throws ERR_INVALID_URL from
-//   C++ (a plain TypeError with the own properties code, input and base; the input and the base
-//   are well-formed, as node makes them from UTF-8), so invalidURLFromBinding() below makes that
-//   error here, after the call.
+//   n.canParse(input, base), n.update(href, action, value, out), n.pathToFileURL(path,
+//   windows, hostname, out), n.domainToASCII(domain), n.domainToUnicode(domain),
+//   n.getOrigin(input). parse, update and pathToFileURL write the 9 numbers of a URL to the
+//   array `out` that this function keeps (node's binding keeps a Uint32Array, urlComponents).
+//   None throws for a bad URL: node's binding throws ERR_INVALID_URL from C++ (a plain
+//   TypeError with the own properties code, input and base; the input and the base are
+//   well-formed, as node makes them from UTF-8), so invalidURLFromBinding() below makes that
+//   error here, after the call (n.pathToFileURL gives undefined for a path that does not parse
+//   and false for a UNC host that does not: node's error has the host as base only then; and
+//   invalidURLOfGetOrigin() for n.getOrigin). `n` also holds n.inspect, the builtin of
+//   util.inspect (node/util.rs; node: require('internal/util/inspect').inspect), n.resolvePosix
+//   and n.resolveWin32, the builtins of path.posix.resolve and path.win32.resolve
+//   (node/path.rs; node: require('path')), and n.platform, node's process.platform (node:
+//   internal/process/per_thread platform, and isWindows of internal/util).
 // - The hooks of node's static blocks (setURLSearchParamsContext, getURLSearchParamsList,
-//   setURLSearchParams, setURLSearchParamsModified) and the private symbol kParseURLSymbol stay
-//   inside this function: user code can reach K.mods (debt KEEP-SYM), so the record has no
-//   function that reads or changes the state of an instance.
+//   setURLSearchParams, setURLSearchParamsModified) and the private symbols kParseURLSymbol,
+//   kCreateURLFromPosixPathSymbol and kCreateURLFromWindowsPathSymbol stay inside this
+//   function: user code can reach K.mods (debt KEEP-SYM), so the record has no function that
+//   reads or changes the state of an instance (the node:url functions in it use the public
+//   getters and the public constructor forms only).
 // - No markTransferMode: the record's isURL(v) (node's isURLInstance, a brand check) and
 //   isURLSearchParams(v) are the brand checks of the structuredClone refusal (clone/write.rs;
 //   node: DataCloneError "Cannot clone object of unsupported type.").
-// - The [util.inspect.custom] methods call the util.inspect that the caller passes as their
-//   third argument (node/inspect.rs passes it, as node does); node calls its own util.inspect.
-//   So a direct call of one of these methods with 2 arguments throws a TypeError here (node
-//   gives the text).
-// - Not here (research 38 section 8.4): the node:url exports and their 2 path symbols of the
-//   constructor (pathToFileURL, fileURLToPath, domainToASCII, domainToUnicode,
-//   urlToHttpOptions: phase U4b), URL.createObjectURL and URL.revokeObjectURL (they need Blob).
+// - Not here (research 38 section 8.4): URL.createObjectURL and URL.revokeObjectURL (they need
+//   Blob); of node:url, fileURLToPathBuffer (it gives a Buffer) and the legacy part of
+//   lib/url.js (Url, parse, resolve, resolveObject, format: route NODE-URL).
 // - unescapeBuffer writes its bytes to a Uint8Array and decodes them here as UTF-8 (node:
 //   Buffer#toString, one U+FFFD per maximal subpart, as the WHATWG decoder). As in node, a code
 //   unit above 0xFF that is not part of a %XX sequence keeps only its low 8 bits in this path
@@ -94,9 +106,11 @@
 //   that an index setter on a prototype can see (tables() below).
 // - The file is one function expression.
 //
-// The completion value is a function (n) -> { URL, URLSearchParams, isURL, isURLSearchParams };
+// The completion value is a function (n) -> { URL, URLSearchParams, isURL, isURLSearchParams,
+// domainToASCII, domainToUnicode, fileURLToPath, pathToFileURL, urlToHttpOptions, getURLOrigin };
 // web/url.rs calls it at the bootstrap with its host functions and keeps the record in
-// K.mods["ep9:url"].
+// K.mods["ep9:url"]; the first load of node:url copies 7 of its entries (web/url.rs
+// make_node_url).
 (function (n) {
   'use strict';
 
@@ -116,6 +130,7 @@
   const MapCtor = Map;
   const MapPrototypeGet = Map.prototype.get;
   const MapPrototypeSet = Map.prototype.set;
+  const NumberCtor = Number;
   const NumberPrototypeToString = Number.prototype.toString;
   const ObjectDefineProperties = Object.defineProperties;
   const ObjectDefineProperty = Object.defineProperty;
@@ -129,13 +144,16 @@
   const ReflectOwnKeys = Reflect.ownKeys;
   const StringCtor = String;
   const StringFromCharCode = String.fromCharCode;
+  const StringPrototypeCharAt = String.prototype.charAt;
   const StringPrototypeCharCodeAt = String.prototype.charCodeAt;
+  const StringPrototypeCodePointAt = String.prototype.codePointAt;
   const StringPrototypeEndsWith = String.prototype.endsWith;
   const StringPrototypeIncludes = String.prototype.includes;
   const StringPrototypeIndexOf = String.prototype.indexOf;
   const StringPrototypeReplace = String.prototype.replace;
   const StringPrototypeReplaceAll = String.prototype.replaceAll;
   const StringPrototypeSlice = String.prototype.slice;
+  const StringPrototypeStartsWith = String.prototype.startsWith;
   const StringPrototypeToLowerCase = String.prototype.toLowerCase;
   const StringPrototypeToUpperCase = String.prototype.toUpperCase;
   const StringPrototypeToWellFormed = String.prototype.toWellFormed;
@@ -151,6 +169,11 @@
   const IteratorPrototype = ObjectGetPrototypeOf(ObjectGetPrototypeOf([][SymbolIterator]()));
   // util.inspect.custom (node: SymbolFor('nodejs.util.inspect.custom')).
   const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom');
+  // util.inspect (node: require('internal/util/inspect').inspect).
+  const inspect = n.inspect;
+  // node's isWindows (internal/util: process.platform === 'win32') and path.sep of the platform.
+  const isWindows = n.platform === 'win32';
+  const pathSep = isWindows ? '\\' : '/';
   const call = Function.prototype.call.bind(Function.prototype.call);
 
   // The steps of Array.prototype.push where node pushes (no method lookup): LengthOfArrayLike,
@@ -196,6 +219,8 @@
   const kEnumerableProperty = { __proto__: null };
   kEnumerableProperty.enumerable = true;
   ObjectFreeze(kEnumerableProperty);
+
+  const kEmptyObject = ObjectFreeze({ __proto__: null });
 
   const colorRegExp = /\u001b\[\d\d?m/g; // eslint-disable-line no-control-regex
 
@@ -419,6 +444,35 @@
     return 'Invalid URL';
   }, true);
 
+  // node's ERR_INVALID_ARG_VALUE (TypeError; a function message): util.inspect of the value, cut
+  // at 128 characters.
+  const ERR_INVALID_ARG_VALUE = makeNodeErrorWithCode(TypeErrorCtor, 'ERR_INVALID_ARG_VALUE', (name, value, reason = 'is invalid') => {
+    let inspected = inspect(value);
+    if (inspected.length > 128) {
+      inspected = `${call(StringPrototypeSlice, inspected, 0, 128)}...`;
+    }
+    const type = call(StringPrototypeIncludes, name, '.') ? 'property' : 'argument';
+    return `The ${type} '${name}' ${reason}. Received ${inspected}`;
+  }, true);
+  // node's 'File URL host must be "localhost" or empty on %s' (a text message: util.format of
+  // the platform name, a string).
+  const ERR_INVALID_FILE_URL_HOST = makeNodeErrorWithCode(TypeErrorCtor, 'ERR_INVALID_FILE_URL_HOST',
+    (platform) => `File URL host must be "localhost" or empty on ${platform}`);
+  const ERR_INVALID_FILE_URL_PATH = makeNodeErrorWithCode(TypeErrorCtor, 'ERR_INVALID_FILE_URL_PATH', function (reason, input) {
+    this.input = input;
+    return `File URL path ${reason}`;
+  }, true);
+  // node asserts that `expected` has 1 or 2 names; this file passes one.
+  const ERR_INVALID_URL_SCHEME = makeNodeErrorWithCode(TypeErrorCtor, 'ERR_INVALID_URL_SCHEME', (expected) => {
+    if (typeof expected === 'string') {
+      expected = [expected];
+    }
+    const res = expected.length === 2 ?
+      `one of scheme ${expected[0]} or ${expected[1]}` :
+      `of scheme ${expected[0]}`;
+    return `The URL must be ${res}`;
+  }, true);
+
   // The error of node's binding for a URL or a base that does not parse (ThrowInvalidURL of
   // src/node_url.cc): a plain TypeError "Invalid URL" (V8's Exception::TypeError), then the own
   // properties code, input and, when the base is a string, base, each written by a [[Set]] (V8's
@@ -434,10 +488,30 @@
     return err;
   }
 
+  // The error of node's binding GetOrigin for an input that does not parse (THROW_ERR_INVALID_URL
+  // of src/node_errors.h): a plain TypeError "Invalid URL" with an own `code` (a [[Set]]).
+  function invalidURLOfGetOrigin() {
+    const err = new TypeErrorCtor('Invalid URL');
+    err.code = 'ERR_INVALID_URL';
+    return err;
+  }
+
   // ---- lib/internal/validators.js ----
 
   function validateFunction(value, name) {
     if (typeof value !== 'function') throw new ERR_INVALID_ARG_TYPE(name, 'Function', value);
+  }
+
+  function validateString(value, name) {
+    if (typeof value !== 'string') throw new ERR_INVALID_ARG_TYPE(name, 'string', value);
+  }
+
+  // node's validateObject(value, name, kValidateObjectAllowObjects): an object, an array or a
+  // function; not null.
+  function validateObjectAllowObjects(value, name) {
+    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
+      throw new ERR_INVALID_ARG_TYPE(name, 'Object', value);
+    }
   }
 
   // ---- lib/internal/querystring.js ----
@@ -835,12 +909,9 @@
       };
     }
 
-    // ep9: `inspect` is the util.inspect that the caller passes as the third argument (node: its
-    // own util.inspect); not a parameter, so the method's length is node's 2.
     [customInspectSymbol](recurseTimes, ctx) {
       if (!this || typeof this !== 'object' || !(#target in this))
         throw new ERR_INVALID_THIS('URLSearchParamsIterator');
-      const inspect = arguments[2];
 
       if (typeof recurseTimes === 'number' && recurseTimes < 0)
         return ctx.stylize('[Object]', 'special');
@@ -999,12 +1070,9 @@
       }
     }
 
-    // ep9: `inspect` is the util.inspect that the caller passes as the third argument (node: its
-    // own util.inspect); not a parameter, so the method's length is node's 2.
     [customInspectSymbol](recurseTimes, ctx) {
       if (typeof this !== 'object' || this === null || !(#searchParams in this))
         throw new ERR_INVALID_THIS('URLSearchParams');
-      const inspect = arguments[2];
 
       if (typeof recurseTimes === 'number' && recurseTimes < 0)
         return ctx.stylize('[Object]', 'special');
@@ -1350,12 +1418,33 @@
     },
   });
 
+  /**
+   * node: "Checks if a value has the shape of a WHATWG URL object.
+   *
+   * Using a symbol or instanceof would not be able to recognize URL objects coming from other
+   * implementations (e.g. in Electron), so instead we are checking some well known properties
+   * for a lack of a better test.
+   *
+   * We use `href` and `protocol` as they are the only properties that are easy to retrieve and
+   * calculate due to the lazy nature of the getters.
+   *
+   * We check for `auth` and `path` attribute to distinguish legacy url instance with WHATWG URL
+   * instance."
+   * ep9: !! for node's Boolean() (the same conversion; no call).
+   * @param {*} self
+   * @returns {self is URL}
+   */
+  function isURL(self) {
+    return !!(self?.href && self.protocol && self.auth === undefined && self.path === undefined);
+  }
+
   // node: "A unique symbol used as a private identifier to safely invoke the URL constructor with
   // a special parsing behavior. When passed as the third argument to the URL constructor, it
   // signals that the constructor should not throw an exception for invalid URL inputs."
-  // ep9: node's kCreateURLFromPosixPathSymbol and kCreateURLFromWindowsPathSymbol (the
-  // pathToFileURL forms of the constructor) come with the node:url exports (phase U4b).
+  // The 2 others are the pathToFileURL forms of the constructor (the input is a resolved path).
   const kParseURLSymbol = SymbolCtor('kParseURL');
+  const kCreateURLFromPosixPathSymbol = SymbolCtor('kCreateURLFromPosixPath');
+  const kCreateURLFromWindowsPathSymbol = SymbolCtor('kCreateURLFromWindowsPath');
 
   class URL {
     #context;
@@ -1393,11 +1482,30 @@
         base = `${base}`;
       }
 
-      // node: raiseException is false only for kParseURLSymbol (URL.parse).
-      const raiseException = arguments.length < 3 || parseSymbol !== kParseURLSymbol;
-      const href = n.parse(input, base, urlComponents);
-      if (href === undefined && raiseException) {
-        throw invalidURLFromBinding(input, base);
+      let href;
+      if (arguments.length < 3) {
+        href = n.parse(input, base, urlComponents);
+        if (href === undefined) {
+          throw invalidURLFromBinding(input, base);
+        }
+      } else {
+        const raiseException = parseSymbol !== kParseURLSymbol;
+        const interpretAsWindowsPath = parseSymbol === kCreateURLFromWindowsPathSymbol;
+        const pathToFileURL = interpretAsWindowsPath || (parseSymbol === kCreateURLFromPosixPathSymbol);
+        if (pathToFileURL) {
+          // node's binding PathToFileURL throws ERR_INVALID_URL from C++: with the UNC host as
+          // `base` when the host does not parse (n gives false), with no base when the encoded
+          // path does not parse (n gives undefined).
+          href = n.pathToFileURL(input, interpretAsWindowsPath, base, urlComponents);
+          if (typeof href !== 'string') {
+            throw invalidURLFromBinding(input, href === false ? base : undefined);
+          }
+        } else {
+          href = n.parse(input, base, urlComponents);
+          if (href === undefined && raiseException) {
+            throw invalidURLFromBinding(input, base);
+          }
+        }
       }
 
       // node: "Delay context allocation until parse finishes so invalid URLs that throw do not
@@ -1414,13 +1522,10 @@
       return parsedURLObject.href ? parsedURLObject : null;
     }
 
-    // ep9: `inspect` is the util.inspect that the caller passes as the third argument (node: its
-    // own util.inspect); not a parameter, so the method's length is node's 2.
     [customInspectSymbol](depth, opts) {
       if (typeof depth === 'number' && depth < 0)
         return this;
 
-      const inspect = arguments[2];
       const constructor = getConstructorOf(this) || URL;
       const obj = { __proto__: { constructor } };
 
@@ -1917,13 +2022,216 @@
     while (r < sizeRight) out[o++] = rBuffer[r++];
   }
 
-  // The 2 classes and their brand checks: the hooks of the static blocks stay in this function
-  // (user code can reach K.mods).
+  // ---- the node:url functions (lib/internal/url.js; research 38 phase U4b) ----
+
+  function domainToASCII(domain) {
+    if (arguments.length < 1) {
+      throw new ERR_MISSING_ARGS('domain');
+    }
+
+    // node: "StringPrototypeToWellFormed is not needed."
+    return n.domainToASCII(`${domain}`);
+  }
+
+  function domainToUnicode(domain) {
+    if (arguments.length < 1) {
+      throw new ERR_MISSING_ARGS('domain');
+    }
+
+    // node: "StringPrototypeToWellFormed is not needed."
+    return n.domainToUnicode(`${domain}`);
+  }
+
+  /**
+   * node: "Utility function that converts a URL object into an ordinary options object as
+   * expected by the `http.request` and `https.request` APIs."
+   * @param {URL} url
+   * @returns {Record<string, unknown>}
+   */
+  function urlToHttpOptions(url) {
+    validateObjectAllowObjects(url, 'url');
+    const { hostname, pathname, port, username, password, search } = url;
+    const options = {
+      __proto__: null,
+      ...url, // node: "In case the url object was extended by the user."
+      protocol: url.protocol,
+      hostname: hostname && hostname[0] === '[' ?
+        call(StringPrototypeSlice, hostname, 1, -1) :
+        hostname,
+      hash: url.hash,
+      search: search,
+      pathname: pathname,
+      path: `${pathname || ''}${search || ''}`,
+      href: url.href,
+    };
+    if (port !== '') {
+      options.port = NumberCtor(port);
+    }
+    if (username || password) {
+      options.auth = `${decodeURIComponentFn(username)}:${decodeURIComponentFn(password)}`;
+    }
+    return options;
+  }
+
+  const kCharLowercaseA = 97; // node's CHAR_LOWERCASE_A (internal/constants)
+  const kCharLowercaseZ = 122; // CHAR_LOWERCASE_Z
+  const kCharForwardSlash = 47; // CHAR_FORWARD_SLASH
+  const kCharBackwardSlash = 92; // CHAR_BACKWARD_SLASH
+
+  function getPathFromURLWin32(url) {
+    const hostname = url.hostname;
+    let pathname = url.pathname;
+    // ep9: i for node's n (n is the host object in this file).
+    for (let i = 0; i < pathname.length; i++) {
+      if (pathname[i] === '%') {
+        const third = call(StringPrototypeCodePointAt, pathname, i + 2) | 0x20;
+        if ((pathname[i + 1] === '2' && third === 102) || // 2f 2F /
+            (pathname[i + 1] === '5' && third === 99)) { // 5c 5C \
+          throw new ERR_INVALID_FILE_URL_PATH(
+            'must not include encoded \\ or / characters', url,
+          );
+        }
+      }
+    }
+    // node: SideEffectFreeRegExpPrototypeSymbolReplace(/\//g, pathname, '\\'); ep9: replaceAll
+    // with a string pattern (the same result, no RegExp).
+    pathname = call(StringPrototypeReplaceAll, pathname, '/', '\\');
+    // node: "Fast-path: if there is no percent-encoding, avoid decodeURIComponent."
+    if (call(StringPrototypeIncludes, pathname, '%')) {
+      pathname = decodeURIComponentFn(pathname);
+    }
+    if (hostname !== '') {
+      // node: "If hostname is set, then we have a UNC path. Pass the hostname through
+      // domainToUnicode just in case it is an IDN using punycode encoding. We do not need to
+      // worry about percent encoding because the URL parser will have already taken care of
+      // that for us. Note that this only causes IDNs with an appropriate `xn--` prefix to be
+      // decoded."
+      return `\\\\${domainToUnicode(hostname)}${pathname}`;
+    }
+    // node: "Otherwise, it's a local path that requires a drive letter"
+    const letter = call(StringPrototypeCodePointAt, pathname, 1) | 0x20;
+    const sep = call(StringPrototypeCharAt, pathname, 2);
+    if (letter < kCharLowercaseA || letter > kCharLowercaseZ || // a..z A..Z
+        (sep !== ':')) {
+      throw new ERR_INVALID_FILE_URL_PATH('must be absolute', url);
+    }
+    return call(StringPrototypeSlice, pathname, 1);
+  }
+
+  function getPathFromURLPosix(url) {
+    if (url.hostname !== '') {
+      throw new ERR_INVALID_FILE_URL_HOST(n.platform);
+    }
+    const pathname = url.pathname;
+    for (let i = 0; i < pathname.length; i++) {
+      if (pathname[i] === '%') {
+        const third = call(StringPrototypeCodePointAt, pathname, i + 2) | 0x20;
+        if (pathname[i + 1] === '2' && third === 102) {
+          throw new ERR_INVALID_FILE_URL_PATH(
+            'must not include encoded / characters',
+            url,
+          );
+        }
+      }
+    }
+    // node: "Fast-path: if there is no percent-encoding, avoid decodeURIComponent."
+    return call(StringPrototypeIncludes, pathname, '%') ? decodeURIComponentFn(pathname) : pathname;
+  }
+
+  function fileURLToPath(path, options = kEmptyObject) {
+    const windows = options?.windows;
+    if (typeof path === 'string') {
+      path = new URL(path);
+    } else if (!isURL(path)) {
+      throw new ERR_INVALID_ARG_TYPE('path', ['string', 'URL'], path);
+    }
+    if (path.protocol !== 'file:') {
+      throw new ERR_INVALID_URL_SCHEME('file');
+    }
+    return (windows ?? isWindows) ? getPathFromURLWin32(path) : getPathFromURLPosix(path);
+  }
+
+  // The pathToFileURL of node's lib/internal/url.js. ep9: path.win32.resolve and
+  // path.posix.resolve are the builtins n.resolveWin32 and n.resolvePosix (node reads them from
+  // its path module at each call, so a patch of that module changes node's result and not
+  // ep9's); path.sep is the one of the platform, as node's.
+  function pathToFileURLOfPath(filepath, options = kEmptyObject) {
+    const windows = options?.windows ?? isWindows;
+    const isUNC = windows && call(StringPrototypeStartsWith, filepath, '\\\\');
+    let resolved = isUNC ?
+      filepath :
+      (windows ? n.resolveWin32(filepath) : n.resolvePosix(filepath));
+    if (isUNC || (windows && call(StringPrototypeStartsWith, resolved, '\\\\'))) {
+      // node: "UNC path format: \\server\share\resource. Handle extended UNC path and standard
+      // UNC path. "\\?\UNC\" path prefix should be ignored."
+      const isExtendedUNC = call(StringPrototypeStartsWith, resolved, '\\\\?\\UNC\\');
+      const prefixLength = isExtendedUNC ? 8 : 2;
+      const hostnameEndIndex = call(StringPrototypeIndexOf, resolved, '\\', prefixLength);
+      if (hostnameEndIndex === -1) {
+        throw new ERR_INVALID_ARG_VALUE(
+          'path',
+          resolved,
+          'Missing UNC resource path',
+        );
+      }
+      if (hostnameEndIndex === 2) {
+        throw new ERR_INVALID_ARG_VALUE(
+          'path',
+          resolved,
+          'Empty UNC servername',
+        );
+      }
+      const hostname = call(StringPrototypeSlice, resolved, prefixLength, hostnameEndIndex);
+      return new URL(call(StringPrototypeSlice, resolved, hostnameEndIndex), hostname, kCreateURLFromWindowsPathSymbol);
+    }
+    // node: "path.resolve strips trailing slashes so we must add them back"
+    const filePathLast = call(StringPrototypeCharCodeAt, filepath, filepath.length - 1);
+    if ((filePathLast === kCharForwardSlash ||
+         ((windows ?? isWindows) && filePathLast === kCharBackwardSlash)) &&
+        resolved[resolved.length - 1] !== pathSep) {
+      resolved += '/';
+    }
+
+    return new URL(resolved, undefined, windows ? kCreateURLFromWindowsPathSymbol : kCreateURLFromPosixPathSymbol);
+  }
+
+  // node's pathToFileURL of lib/url.js (the export): "When used internally, we are not obligated
+  // to associate TypeError with this function, so non-strings can be rejected by underlying
+  // implementation. Public API has to validate input and throw appropriate error."
+  function pathToFileURL(path, options) {
+    validateString(path, 'path');
+
+    return pathToFileURLOfPath(path, options);
+  }
+
+  /**
+   * node: "This util takes a string containing a URL and return the URL origin, its meant to
+   * avoid calls to `new URL` constructor." (node's one caller: lib/internal/http2/core.js.)
+   * @param {string} url
+   * @returns {URL['origin']}
+   */
+  function getURLOrigin(url) {
+    const origin = n.getOrigin(url);
+    if (origin === undefined) {
+      throw invalidURLOfGetOrigin();
+    }
+    return origin;
+  }
+
+  // The 2 classes, their brand checks and the node:url functions (web/url.rs make_node_url
+  // copies them into the node:url object). The hooks of the static blocks and the private
+  // symbols of the constructor stay in this function (user code can reach K.mods).
   return {
     __proto__: null,
     URL,
     URLSearchParams,
     isURL: isURLInstance,
     isURLSearchParams,
+    domainToASCII,
+    domainToUnicode,
+    fileURLToPath,
+    pathToFileURL,
+    urlToHttpOptions,
+    getURLOrigin,
   };
 });
