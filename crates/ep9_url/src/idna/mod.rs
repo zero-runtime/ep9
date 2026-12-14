@@ -56,13 +56,6 @@
 #[rustfmt::skip]
 mod tables;
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "U2: the caller, the URLPattern tokenizer (U6a), has its own callers in U6b"
-    )
-)]
 mod identifier;
 mod map;
 mod normalize;
