@@ -1,8 +1,8 @@
 # ep9
 
-ep9 is a JavaScript and TypeScript engine in Rust. One engine runs in three modes: JIT, AOT-jitless and hybrid. The parser is oxc. tsrs runs only as an external type checker and is never in the engine graph.
+ep9 is a JavaScript and TypeScript engine in Rust. It is designed as one engine with three modes: JIT, AOT-jitless and hybrid. Today the interpreter (T0) runs all JS code. For the baseline tier T1, the internal crate `crates/ep9_tier` holds the code space and the stub tests, the translator crate `crates/ep9_baseline` is empty until the S4b translator PR, and no binary links either crate yet. The parser is oxc. tsrs runs only as an external type checker and is never in the engine graph.
 
-Status (2026-12-13): milestones M0, M1 and M2 are closed (tags `m0-exit`, `m1-exit`, `m2-exit`). The main line builds M3 (compliance), M4 (runtime alpha + A1) and M5 (baseline JIT) in parallel lanes. The plan is in [docs/PLAN.md](docs/PLAN.md); the details are in [docs/plan/](docs/plan/); the roadmap status is in [docs/plan/09-milestones.md](docs/plan/09-milestones.md) section 9.
+Status (2026-12-15): milestones M0, M1 and M2 are closed (tags `m0-exit`, `m1-exit`, `m2-exit`). The newest phase tag is `m17-p9` (9ee85257, 2026-12-15; tag CI 80 of 80 jobs green). Its gate read GR-10 gives LINE A HOLDS (row GR10-READ). The main line builds M3 (compliance), M4 (runtime alpha + A1) and M5 (baseline JIT) in parallel lanes. The plan is in [docs/PLAN.md](docs/PLAN.md); the details are in [docs/plan/](docs/plan/); the roadmap status is in [docs/plan/09-milestones.md](docs/plan/09-milestones.md) section 9; the newest measured data is in [Data pack 2](docs/measurements/2026-12-15-data-pack-2.md).
 
 ## Build
 
@@ -20,6 +20,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 The sync scripts work from any directory. A second run with the same pin and patches does not fetch again. `cargo build --profile dev-opt` gives optimized builds without fat LTO, for fast local work.
+
+The runtime (`crates/ep9_rt`, binary `ep9rt`), the inspector (`crates/ep9_inspector`), the URL parser (`crates/ep9_url`) and the AOT build tool (`crates/ep9c`, binary `ep9c`, stage 1 of A1) are their own Cargo workspaces, so `--workspace` does not build them. Test each one with `cargo test --manifest-path crates/<name>/Cargo.toml --locked --target-dir target`; [crates/ep9_rt/README.md](crates/ep9_rt/README.md) gives the runtime commands. The `ep9_url` tests read the ada-url checkout: run `bash scripts/sync-ada-url.sh` first, or those tests print a skip line.
 
 ## License
 

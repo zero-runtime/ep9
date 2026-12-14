@@ -357,8 +357,8 @@ Status of these items after M3-P4 (2026-10-26; decisions-log §12-§13):
 | Realms, `$262`, interrupts, intrinsics | Built: N realms per isolate (REALM cells, the realm switch at cross-realm calls), `$262.createRealm`; the interrupt budget at calls and loop back edges (H23); a promise reaction job runs in the realm of its handler (H22-Q10) |
 | Spike B + SP-Unit | Spike B: placement (b) passed in gate window 2; x86-64 (b) built in M3-P0. SP-Unit: GO on 4 targets (M3-P2). §4 and [spike review 2](../measurements/2026-10-26-m0-spike-review.md) |
 | ADRs H4, H13, H24, H25; drafts of H29-H34 | H4, H13, H24 and H25 Accepted. H29-H34 are Draft (H29 and H30 need only Draft at M0; H31-H34 freeze at M1 exit) |
-| Freeze the builtin ABI (H20) | M3-P3 wrote the H20 Freeze table, the R5 test with two realms and the core golden (a tripwire). M3-P4 wrote review rows 1, 2 (Codex) and 4 of H20. H20 is Draft; row 3 and the Accept and Freeze steps are M3-P5 (plan v8) |
-| Run the M0 exit gates | The GATES-2 dry run ran at M3-P3 (below). The exit run is M3-P5 |
+| Freeze the builtin ABI (H20) | M3-P3 wrote the H20 Freeze table, the R5 test with two realms and the core golden (a tripwire). M3-P4 wrote review rows 1, 2 (Codex) and 4 of H20. H20 is Draft; row 3 and the Accept and Freeze steps are M3-P5 (plan v8) [2026-12-14: M3-P5 accepted H20 and froze its core at the M0 exit (tag `m0-exit`)] |
+| Run the M0 exit gates | The GATES-2 dry run ran at M3-P3 (below). The exit run is M3-P5 [2026-12-14: the exit run ran at M3-P5 (tag `m0-exit`, 2026-10-26). Item 5 stays OPEN on one named cell only: SP-Dispatch condition 2 on AMD EPYC 7763. Report: [2026-10-26 M0 milestone report](../measurements/2026-10-26-m0-milestone-report.md)] |
 
 **M0 exit check and status** (the exit items are in §2.2):
 
@@ -367,7 +367,7 @@ Status of these items after M3-P4 (2026-10-26; decisions-log §12-§13):
   - item 4 (host columns): perf run 3 passes the canary (richards 1.504x, deltablue 1.636x QuickJS, gate window 3), but it ran at `88dacff`, not this tree. Gate window 4 on the exit tree closes it (M3-P5);
   - item 5: SP-Dispatch condition 2 is open on AMD EPYC 7763 (Zen 3). The orchestrator applied the V8-A19 rule: branch 3, the gate stays (M3-P3-V8A19). Every other spike is GO, and SP-tsrs-win is recorded ([spike review 2](../measurements/2026-10-26-m0-spike-review.md));
   - item 9: at `63f115a`, 26 of 28 rows due at M0 were merged (not H16 and H20). M3-P4 accepted H16, so 27 of 28 are merged and only H20 is open: it is Draft (review rows 1, 2 and 4 written) and not Frozen. 25 ADRs are Accepted.
-- Built in M0 months 2-3 ahead of the milestone that names it (decisions-log §12-§13): generators, async functions, async generators and `for await` (M1 scope); N realms per isolate and `$262.createRealm` (M1 "Realms"); ES modules with a loader API, `import()` and top-level await (M3 "Modules (rest)"; import defer and source-phase imports are not built; JSON modules and text modules came in M7-P4 SPEC-BUILTINS4 through the host text hook); Date (M3; the legacy Date.parse forms and ECMA-402 `toLocale*String` stay); JSON, Map, Set, WeakMap and WeakSet (the WeakMap ephemeron fixpoint comes in M1 with WeakRef). Also built: the facts exporter `ep9_vm::abi::export_facts` (FeedbackVector to FactSnapshot, H16-Q5; the `.ep9prof` container is H16-Q5b, A3) and `ep9 --facts-out <file>`, which writes the FactSnapshot of the main unit of a run (M3-P4); E6, E9 and D3d in direct eval code (M3-P4, above); and only the scoped embedder forms (`Isolate::with_cx`, `Isolate::with_module_host`; the raw `Isolate::{run_script, call, global, display}` are removed). test262 after M3-P4 (x86-64 Linux sandbox): all files 35,540 / 53,616, `language/` 22,819 / 23,726 (at `63f115a`: 35,323 and 22,607); under GC-stress 35,505 / 53,572 (44 skipped).
+- Built in M0 months 2-3 ahead of the milestone that names it (decisions-log §12-§13): generators, async functions, async generators and `for await` (M1 scope); N realms per isolate and `$262.createRealm` (M1 "Realms"); ES modules with a loader API, `import()` and top-level await (M3 "Modules (rest)"; import defer and source-phase imports are not built; JSON modules and text modules came in M7-P4 SPEC-BUILTINS4 through the host text hook); Date (M3; the legacy Date.parse forms and ECMA-402 `toLocale*String` stay); JSON, Map, Set, WeakMap and WeakSet (the WeakMap ephemeron fixpoint comes in M1 with WeakRef). Also built: the facts exporter `ep9_vm::abi::export_facts` (FeedbackVector to FactSnapshot, H16-Q5; the `.ep9prof` container is H16-Q5b, A3) and `ep9 --facts-out <file>`, which writes the FactSnapshot of the main unit of a run (M3-P4); E6, E9 and D3d in direct eval code (M3-P4, above); and only the scoped embedder forms (`Isolate::with_cx`, `Isolate::with_module_host`; the raw `Isolate::{run_script, call, global, display}` are removed). test262 after M3-P4 (x86-64 Linux sandbox): all files 35,540 / 53,616, `language/` 22,819 / 23,726 (at `63f115a`: 35,323 and 22,607); under GC-stress 35,505 / 53,572 (44 skipped). [2026-12-15: MOD-P1 (PR #92, merge `b878da01`, row LANE-MERGES-13) adds `%AbstractModuleSource%` and its prototype (builtins block 48) and the test262 hook `$262.AbstractModuleSource`; 8 test262 files pass. The `import source` and `import defer` forms are still not built: bytecodegen refuses `import.source()` and `import.defer()` and records no import phase (`crates/ep9_frontend/src/bytecodegen/module.rs`), and the exec files still list the `source-phase-import` and `import-defer` tests.]
 
 ---
 
@@ -433,7 +433,7 @@ This section is status. It changes no exit line. A gate change needs the owner's
 |---|---|
 | L0 | records, rows, routes |
 | L2 | gate reads, exit readers, pins |
-| lane L1 | the V8 13.8 levers (§9.3) |
+| lane L1 | the V8 13.8 levers (§9.3) [2026-12-14: and the eval and `Function()` path of L1 lazy compile (rows R37-LANES, R37-EVAL-LAZY-ORDER)] |
 | L3 | M5: the baseline tier T1 |
 | L4 | M4 exit 2, 5, 6, 7 (the CORE-owned items) |
 | L5 | M4 exit 1, 3, 4 (the runtime) |
@@ -480,3 +480,11 @@ Only the owner posts (D12; [12-governance](./12-governance.md) §5). No work wai
 | TC-8 | Closed-world memo; due M7 exit |
 | TC-9 | Perf lint patterns for the oxc linter; low value |
 | TC-10 | Unit shape section, after the CF-4 count |
+
+### 9.6 The URL parser (research 38; appended 2026-12-14 at the file end so no line moves)
+
+- The WHATWG URL parser is `crates/ep9_url`, a Rust port of ada-url v4.1.1 (rows URL-ADA-PORT, URL-PORT-BASE, URL-CRATE). It is M4 exit 4 work, in lane L5 (§9.2).
+- Blocks A (to the URL class), B (speed) and C (URLPattern), phases U1a to U6c, merged into the line on 2026-12-14 (row LANE-MERGES-12). `ep9_rt` holds the URL class, the WHATWG part of `node:url` and URLPattern.
+- The first fuzz run of `url_parse`, `url_idna` and `url_setters` was clean (row URL-FUZZ-FIRST-READ). The speed read is row URL-SPEED-READ. Each number of these runs is provisional (no gate host).
+- The M4 exit 4 read (WPT `url` and `encoding`) has no read row yet.
+- Row URL-PORT-BASE: the port takes the M4 seat first, so RT S5, S6 and lanes L4 and L6 move later (about 5-7 weeks, G). Route ARCH-PERF-TOOLCHAIN starts when block B merges; block B merged with phase U5c.

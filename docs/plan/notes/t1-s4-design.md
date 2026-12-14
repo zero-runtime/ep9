@@ -1,6 +1,6 @@
 # T1-S4D: the S4 design of the baseline tier T1 (lane L3)
 
-Status: a plan note (a design, not an ADR), copied from the design round of 2026-12-08 (round 3). DL row T1-S4D. In the copy only the cites of round files changed: the files that are not in the repo keep their scratch short form `S/...`.
+Status: a plan note (a design, not an ADR), copied from the design round of 2026-12-08 (round 3). DL row T1-S4D. In the copy only the cites of round files changed: the files that are not in the repo keep their scratch short form `S/...`. [2026-12-15: section 18 PRs merged so far: 1 S4a (PR #71, merge `0702ee8e`) and 2 the H38 Accept (PR #72, merge `29a08e39`), both row LANE-MERGES-11; 3 `ep9_tier` and the S-1 move (PR #94, merge `d3b71b23`) and 4a the S4b VM part (PR #96, merge `841aa865`: RuntimeTable entries 14-19), both in the 12-15 batch (row LANE-MERGES-13; class H0 by row T1-S4B-CALLS). PR 4 (the S4b translator) is not merged, so no T1 code runs yet (row MODES-CHECK-w72).]
 
 Date 2026-12-08. Base: line head b4224644. Scope: plan row PL:192, 12 items plus the base.
 Marks: **M** = read or measured, **D** = derived, **G** = guess. Evidence detail: `S/m2/m16/fwd/w8/t1s4d/notes.md`. Round 2: the check findings are fixed here; `S/m2/m16/fwd/w8/t1s4d/fix-log.md` has the list. Round 3: the findings N-1 to N-7 of `S/m2/m16/fwd/w8/t1s4d/check2.md` are fixed here (same log).

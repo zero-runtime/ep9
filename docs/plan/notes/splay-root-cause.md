@@ -1,6 +1,6 @@
 # Splay root-cause draft (GCPAR3, M7-P3)
 
-Status: draft note, not an ADR. Plan v12 §10 lever Q1 (GCPAR3; decisions-log M7-PLAN-D10, M7-PLAN-D11). The parity-debt rule ([../09-milestones.md](../09-milestones.md) §5, item 1) asks for a root-cause ADR only if splay is below 0.8x node --jitless at M2 exit. This note names the missing mechanism in that form, so that the ADR (if one is needed) starts from data. All numbers are reports, not gate readings (a loaded Mac, or a box that is not a gate host).
+Status: draft note, not an ADR. Plan v12 §10 lever Q1 (GCPAR3; decisions-log M7-PLAN-D10, M7-PLAN-D11). The parity-debt rule ([../09-milestones.md](../09-milestones.md) §5, item 1) asks for a root-cause ADR only if splay is below 0.8x node --jitless at M2 exit. This note names the missing mechanism in that form, so that the ADR (if one is needed) starts from data. All numbers are reports, not gate readings (a loaded Mac, or a box that is not a gate host). [2026-12-14: M2 exit item 6 (splay ≥ 1.0x node --jitless) reads PASS on mac-a64 and linux-a64 and "MARGINAL (no gate host): AGREE above" on linux-x64 and win-x64 (row M2X-READ). So no splay root-cause ADR is due; this note is a record.]
 
 ## 1. Readings
 

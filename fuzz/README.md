@@ -50,7 +50,7 @@ crash = a panic or an abort anywhere (also on the front-end worker thread), an I
 | Place | May go out | Never goes out |
 |---|---|---|
 | GitHub job log, step summary, artifact | counts, SHA-256, `stat::` numbers, the `ep9-fuzz/v1` record, sealed crash files (`.p7m`, 7 days) | plain crash files, corpus, fuzzer log |
-| Cloudflare fuzz box | everything stays on the box | - |
+| Cloudflare fuzz box [2026-12-14: now the Azure fuzz VMs ep9-x64 and ep9-arm64 (rows M15-FUZZ-H, M16-FUZZ-H); crash files are sealed on the VM] | everything stays on the box | - |
 | Repo | counted records (hashes only, at M1 exit); a regression test only in the fix commit, once the fix is public | raw crash inputs before the fix; Fuzzilli logs |
 | PR text, commit message, decisions log, review focus text | hashes and triage group ids | program text of a crash |
 - **The Mac builds and replays only** (plan v9 rule 23, V9-A6): `run.sh build` and
@@ -79,7 +79,7 @@ V10-D26): the same commit, the same seed corpus and the libFuzzer seed that run.
 (`INFO: Seed: <n>`) replay a single-process run; the SHA-256 tells when the same input is
 found. Since M8-P2 the input also leaves the job sealed (below), so a one-input replay needs no
 re-run. The fix gets a regression test in the crate; the input goes into the repo only once the
-fix is public.
+fix is public. [2026-12-14: a fuzz box is now an Azure fuzz VM, ep9-x64 or ep9-arm64.]
 
 ### Sealed crash files (route FUZZ-CRASH-SEAL; decisions log M6-ORCH-544)
 
@@ -117,7 +117,7 @@ bash fuzz/scripts/run.sh <target> <seconds> fuzz/corpus/<target> fuzz/seeds/<tar
 
 The crash file stays on the box (`fuzz/artifacts/<target>/`); only its SHA-256 and the triage
 notes leave it. Fetch the file to the private scratchpad (never the repo or a public log) only
-to debug the fix, then destroy the box.
+to debug the fix, then destroy the box. [2026-12-14: the fuzz runs moved from the Cloudflare boxes to the Azure VMs ep9-x64 and ep9-arm64 (rows M15-FUZZ-H, M16-FUZZ-H). Read "box" here as such a VM, and stop the VM after the work.]
 
 ## Records (`ep9-fuzz/v1`)
 
@@ -180,7 +180,7 @@ bash infra/fuzz/build-ep9.sh --jitless        # the jitless ep9
 printf '42\nthrow 1\n' | <REPRLRun> <ep9> --reprl     # REPRLRun's own tests, then status 0 and 256
 cargo test --locked -p ep9_cli reprl         # the fake-parent test (200 scripts, crashes, OOM,
                                              # gc kinds under each preset, the settings)
-# infra/fuzz image only (Cloudflare, the orchestrator; never the Mac). Build the image with the
+# infra/fuzz image only (Cloudflare, the orchestrator; never the Mac). [2026-12-14: the venue is now the Azure VMs ep9-x64 and ep9-arm64; rows M15-FUZZ-H, M16-FUZZ-H] Build the image with the
 # EP9_SOURCE_COMMIT and EP9_SOURCE_DIRTY build args (infra/fuzz/Dockerfile header):
 FUZZ_BOX=b1 FUZZ_SESSION=s1 infra/fuzz/run.sh 10 /work/fuzz-out   # exit 0: Fuzzilli exit 0,
                                              # coverage grew; hashes only; /work/fuzz-out/record.json
@@ -199,7 +199,7 @@ Fuzzilli session (`infra/fuzz/run.sh`) names the effective preset as `preset`: t
 `run.sh` with exit 2. Fuzz hooks of
 later features (fuse pop, tier-up, deopt) go in the per-isolate seat of `ep9_vm`'s
 `ExecOptions`, never in a static (MODES-CHECK-w16 O7, V10-D27). A mutation run is an orchestrator run on Cloudflare `infra/fuzz` (at
-most 4 boxes), asked for by a request file (plan v9 rule 17, V9-A6, V9-D24). Crash files and the
+most 4 boxes), asked for by a request file (plan v9 rule 17, V9-A6, V9-D24). [2026-12-14: since month 15 a mutation run is an orchestrator job on the Azure VMs ep9-x64 and ep9-arm64, with its decisions-log row first (rows M15-FUZZ-H, M16-PLAN-D17); crash files are sealed on the VM.] Crash files and the
 Fuzzilli log hold program text: they stay on the box or in the scratchpad, never in the repo
 or a public log (rule 14).
 
@@ -235,7 +235,7 @@ goldens (`tests/support/pattern_compile.rs`) run `exec` and `test` of `url_patte
 that runs no regex, against ada. The 2 U5a
 targets call 4 hidden `Options` methods that only a `cargo fuzz build` has (`cfg(fuzzing)`): the
 general parser and the general `can_parse` with no fast path, and each fast path alone; `url_simd`
-calls the hidden `ep9_url::simd::fuzz_twin` (the same build only).
+calls the hidden `ep9_url::simd::fuzz_twin` (the same build only). [2026-12-14: the first mutation run of `url_parse`, `url_idna` and `url_setters` was clean (row URL-FUZZ-FIRST-READ: 3 of 3 targets, 0 crashes), so they may join `FUZZ_SMOKE`. Until a PR adds them (and reads the job time again), CI replays their seeds only.]
 
 | Target | Entry | Input form |
 |---|---|---|

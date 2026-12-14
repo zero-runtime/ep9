@@ -4,7 +4,7 @@ ep9 builds oxc_parser 0.158.0 from a git checkout of oxc with ep9's patches on t
 form as the regress and icu4x forks (third_party/patches/regress/README.md,
 third_party/patches/icu4x/README.md; vendor by hash; docs/plan/01-front-end.md section 7,
 docs/plan/08-repo.md sections 1 and 5). Only oxc_parser comes from the checkout; every other oxc
-crate (oxc_ast, oxc_allocator, oxc_span, oxc_semantic, ...) comes from crates.io.
+crate (oxc_ast, oxc_allocator, oxc_span, oxc_semantic, ...) comes from crates.io. [2026-12-14: since DEPS-BUMP-3 ep9 builds oxc_parser 0.160.0 from the pin 87e38f32 with the patches of the pin folder (`87e38f3270b00341695e02e8aaf681e9e985e4a3/README.md`); the 2 patch files of this folder are the 0.158.0 set, kept and not applied.]
 
 ```text
 third_party/oxc.commit              upstream commit (the vcs commit of the crates.io             tracked, orchestrator moves it

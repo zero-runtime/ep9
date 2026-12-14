@@ -6,7 +6,7 @@ Committed expectations and pinned benchmark lists ([08-repo](../docs/plan/08-rep
 | File | What | Written by |
 |---|---|---|
 | `test262-parse.<target>.txt` | Parse-only test262 results per target: the failing paths. 5 files (the 4 tier-1 targets and `x86_64-apple-darwin`); each lists the same 7 annexB paths. CI checks the 4 tier-1 files; no run reads the `x86_64-apple-darwin` file now (no local x64 run, decision M3-PLAN-D51) | `cargo run --release -p ep9_test262 -- parse --update-expectations` |
-| `test262.<target>.<mode>.txt` | Full test262 results per target and mode: the failing paths. `<mode>` = the `--force-mode` value (`jit` only, until A3). One file per tier-1 target; see [test262 exec files](#test262-exec-files) | `cargo run --release -p ep9_test262 -- exec --update-expectations` |
+| `test262.<target>.<mode>.txt` | Full test262 results per target and mode: the failing paths. `<mode>` is `jit`, the only file mode until A3; every `--preset` and `--feedback` mode compares with this one file (there is no `--force-mode` flag). One file per tier-1 target; see [test262 exec files](#test262-exec-files) | `cargo run --release -p ep9_test262 -- exec --update-expectations` |
 | `test262-gc-skip.txt` | The tests that a GC-stress run neither runs nor counts (`--skip-list`): each runs past the 60 s timeout under GC-stress. Its header says why each one is there; see [GC-stress skip list](#gc-stress-skip-list) | by hand, with a decision row |
 | `jetstream-m7.txt` | JetStream 3 M7 list (G4, M7 exit 3) | `node tools/bench/jetstream/lists.mjs` |
 | `jetstream-m2.txt` | JetStream 3 M2 list (M2 exit 7) | `node tools/bench/jetstream/lists.mjs` |
@@ -15,7 +15,7 @@ Committed expectations and pinned benchmark lists ([08-repo](../docs/plan/08-rep
 | `short-run.txt` | SHORT-RUN | by hand |
 | `hint-set.txt` | HINT-SET | by hand |
 | `typed-kernels.txt` | TYPED-KERNELS | by hand |
-| `bytecode-corpus.digest` | The G1 corpus digest: SHA-256 over the sorted (path under `third_party/`, mode, unit hash) lines of every unit that BytecodeGen compiles from test262 and the 3 bench pins. Every host and target, debug and release, must give it (CI job `test262`). It changes only with an ABI bump or a codegen change, each with a BCG-CORPUS row in `docs/decisions-log.md`. Orchestrator-only after M2-P0. After M3-P4: BCG-CORPUS-14 (`17dc1f9c…7531`; the E9 kind marker slots changed the units of classes that hold a direct eval). Before it: BCG-CORPUS-13 (`ed74e92f…1c2a`, 94,502 units; M3-P3) | `EP9_BLESS_CORPUS=1 cargo test -p ep9_frontend --release --locked --lib bytecodegen::corpus -- --ignored` |
+| `bytecode-corpus.digest` | The G1 corpus digest: SHA-256 over the sorted (path under `third_party/`, mode, unit hash) lines of every unit that BytecodeGen compiles from test262 and the 3 bench pins. Every host and target, debug and release, must give it (CI job `test262`). It changes only with an ABI bump or a codegen change, each with a BCG-CORPUS row in `docs/decisions-log.md`. Orchestrator-only after M2-P0. Now: BCG-CORPUS-22 (`103adb49…9c02`, 94,805 units; M3C-3, PR #53, 2026-12-09); the 12-15 batch kept it (row LANE-MERGES-13). Before it: BCG-CORPUS-21 (`245e1b51…686f`, 94,791 units; M3C-2, PR #43) | `EP9_BLESS_CORPUS=1 cargo test -p ep9_frontend --release --locked --lib bytecodegen::corpus -- --ignored` |
 | `fp-check-allow.toml` | Exceptions for `cargo xtask fp-check` (H36): a banned libm symbol allowed in one function, with a reopen condition. More than 5 entries reopens H36. Format in the file header | by hand |
 | `a1-invalidation.txt` | The A1 invalidation list (a1-design.md section 6): one row per change that must make a code cache entry or a bytecode unit stale or a load error, with its outcome, its test and where the test runs. The ep9_unit test `a1_list_and_tests_agree` (`crates/ep9_unit/tests/invalidation.rs`) fails when a row that names `ep9_unit` has no `inv_` test or such a test has no row. Format in the file header | by hand |
 | `adr-trailer-exceptions.txt` | Commits that touch an H-row crate without an `ADR:` trailer, one line `<sha> <ADR ids> <decisions-log row>` (plan v9 rule 26); `cargo xtask adr-lint --trailers-only` reads it from the work tree. Made at M4-P1 for 2 merge commits (decision M4-P1-TRAILER). Format in the file header | the orchestrator, append only |
@@ -42,16 +42,16 @@ CI (job `test262`) runs `exec` on each tier-1 runner and compares with the file 
 target. A difference exits 1. An infrastructure error (panic, timeout, worker crash) exits 2.
 Both fail the job.
 
-| Target | Failing files after the M4-P2 merge | Source of the last update |
+| Target | Failing files after the MOD-P1 merge (2026-12-14) | Source of the last update |
 |---|---|---|
-| `aarch64-apple-darwin` | 17,910 | the M4-P2 merge expectations commit `7c692cb`: 111 paths out (STR2, RX0A, GC2 and the other M4-P2 roles); the x86-64 sandbox exec run listed them as "listed but passing", with 0 new failures. Before it, M4-P1 `344f6ed` took 55 paths out (MATH1): 18,076 -> 18,021 |
-| `x86_64-unknown-linux-gnu` | 17,910 | the same commit; same body |
-| `aarch64-unknown-linux-gnu` | 17,910 | the same commit; same body |
-| `x86_64-pc-windows-msvc` | 17,910 | the same commit; same body |
+| `aarch64-apple-darwin` | 489 | the MOD-P1 commit `c3ec61af` (PR #92; in the line by the merge `b878da01`, the first merge of the 12-15 batch, row LANE-MERGES-13): the 8 `test/built-ins/AbstractModuleSource` paths out, 497 -> 489. 497 was the count at tag `m17-p8` (`49327efa`) and at the line head `e1cf8a49`. Each earlier update has its commit and count in the decisions log; the M4-P2 merge `7c692cb` (17,910) is the last one that this table showed before |
+| `x86_64-unknown-linux-gnu` | 489 | the same commit; same body |
+| `aarch64-unknown-linux-gnu` | 489 | the same commit; same body |
+| `x86_64-pc-windows-msvc` | 489 | the same commit; same body |
 
-- At test262 d53ebc8b the 4 files list the same paths. Only the header line differs. Each file
-  has 3 header lines, so 17,913 lines in all.
-- The count of failing files (`aarch64-apple-darwin`) at each phase head:
+- At test262 d53ebc8b the 4 files list the same paths. Only the first line (the target) differs. Each file
+  has 3 header lines and 1 comment line at the end (the INTL-W2 note), so 493 lines in all.
+- The count of failing files (`aarch64-apple-darwin`) at each phase head (after the M4-P2 merge only the exit tags, the newest tag and the newest change; `git show <tag>:expectations/test262.aarch64-apple-darwin.jit.txt` gives the list at any other tag):
 
   | Head | Failing files | Head | Failing files |
   |---|---|---|---|
@@ -63,6 +63,8 @@ Both fail the job.
   | m2-p4 (`c39f782`) | 27,325 | M3-P4 (tag `m3-p4`) | 18,076 |
   | M3-P5 (tag `m0-exit`, `d7cc797`) | 18,076 | M4-P0 (tag `m4-p0`, `fc6ac78`) | 18,076 |
   | M4-P1 (tag `m4-p1`, `2a20857`) | 18,021 | M4-P2 merge (`7c692cb`) | 17,910 |
+  | M1 exit (tag `m1-exit`, `3bdaf59e`) | 14,190 | M2 exit (tag `m2-exit`, `d580e09e`) | 547 |
+  | tag `m17-p8` (`49327efa`) | 497 | MOD-P1 merge (`b878da01`) | 489 |
 
 - When CI shows a difference on one target only, that is a platform difference: find the cause
   before you change the file of that target. A failed job uploads `test262-exec-<runner>`
@@ -83,7 +85,10 @@ Each exec run compares with `test262.<host-triple>.jit.txt`; the parse run compa
 | `test262`: test262 exec | `exec --json test262-exec.json` (20 s soft timeout per run, the default) | 4 | exit 1 on a change, exit 2 on an infrastructure error |
 | `test262`: eager feedback | `exec --feedback-threshold 0 --json test262-exec-eager.json` | 4 | the same file: the result must not depend on the threshold |
 | `test262`: corpus digest (release; debug) | `cargo test -p ep9_frontend [--release] --locked --lib bytecodegen::corpus -- --ignored --nocapture` | 4 (debug: not windows-x64) | the digest must equal `bytecode-corpus.digest` |
-| `test262`: atom-key gate (debug) | `EP9_ASSERT_ATOM_KEYS=1 target/debug/ep9-test262 exec --timeout 300` | linux-x64 | needs 0 infrastructure errors; exit 1 (a set difference) is only a warning |
+| `test262`: RX1 parse equality | `cargo test --locked -p ep9_rx1 --test parse_equality -- --ignored` | 4 | RX1 parses each regexp of the test262 RegExp sources as RX0 does, with the named list of known differences |
+| `test262`: no-jit build (jitless, ics_only) | `exec --preset jitless --json test262-exec-jitless.json` (the runner built with `--no-default-features`) | linux-x64 | the same file: the result must not depend on the preset |
+| `test262`: GC-stress (S1, major GCs only) + eager feedback | `exec --gc-stress 1 --feedback-threshold 0 --timeout 60 --skip-list expectations/test262-gc-skip.txt --json test262-exec-gc-major.json <8 prefixes>`, with `EP9_GC_GENERATIONAL=1` and `EP9_GC_STRESS_MAJOR_EVERY=1` | 4 | a run with prefixes compares only the tests it ran |
+| `atomgate`: test262 exec, atom-key gate (debug) | `EP9_ASSERT_ATOM_KEYS=1 target/debug/ep9-test262 exec --timeout 300` | linux-x64 | needs 0 infrastructure errors; exit 1 (a set difference) is only a warning |
 | `test262-gc`: GC-stress + eager feedback | `exec --gc-stress 1 --feedback-threshold 0 --timeout 60 --skip-list expectations/test262-gc-skip.txt --json test262-exec-gc.json <prefixes>` | 4, 6 shards each (24 jobs) | `cargo xtask m0-exit --gc-shard k/6` prints the path prefixes of shard k; a run with prefixes compares only the tests it ran |
 
 The `test262` job uploads `m0-exit-inputs-<target>` (the parse, exec and eager JSON, the corpus
@@ -97,7 +102,7 @@ against the exec file without the skip list; item 12 reads the corpus logs.
 
 ## GC-stress skip list
 
-`test262-gc-skip.txt` lists 44 paths after M3-P4 (the same 44 at the M4-P2 merge). Under `--gc-stress 1 --timeout 60` (a
+`test262-gc-skip.txt` lists 70 paths at the line head of 2026-12-14 (44 after M3-P4 and at the M4-P2 merge; the file header gives the count per phase). Under `--gc-stress 1 --timeout 60` (a
 collection before every allocation, the heap verifier after each) each one runs past the timeout,
 or can on a busy host. A timeout is an infrastructure error (exit 2), so without the list the
 GC-stress run could never pass.
@@ -107,10 +112,10 @@ Rules:
   test is neither run nor counted, and the expectation compare ignores it.
 - A path goes on the list only with a decision row that gives its time alone under GC-stress
   and its result without GC-stress. The header of the file repeats the reason.
-- 9 of the 44 also fail without GC-stress (they are in every exec file): S7.4_A5.js, S7.4_A6.js,
-  the 5 `tco-*` tests, `sm/Date/two-digit-years.js` and `sm/Proxy/ownkeys-linear.js`. The other
-  35 pass without GC-stress; m0-exit item 6 names them in its evidence and they do not fail the
-  item (M2-P2-M0EXIT-GCSKIP).
+- 6 of the 70 also fail without GC-stress (they are in every exec file): the 5 `tco-*` tests
+  and `sm/Date/two-digit-years.js`. S7.4_A5.js, S7.4_A6.js and `sm/Proxy/ownkeys-linear.js` pass
+  without GC-stress since M7-P2. The others pass without GC-stress; m0-exit item 6 names them in
+  its evidence and they do not fail the item (M2-P2-M0EXIT-GCSKIP).
 - A fix that makes a test fast enough under GC-stress takes its path off the list again, with a
   row.
 
@@ -128,6 +133,8 @@ The decision rows, in order:
 | M3-P3-GCSKIP-WIN | `sm/Function/has-instance-jitted.js` | 44 | both runs past 60 s on the windows-x64 GC shard 2/6; 19.3 s alone on mac a64. Why Windows is more than 6x slower is an M3-P4 FIXES item |
 | M3-P4-GCSKIP-WIN | none; `has-instance-jitted.js` stays | 44 | the M3-P4 FIXES check: the test is CPU-bound (132,107 full collections, each with a heap verify; 214 G instructions, 10.3 s on mac a64; 45 page commits, 0 decommits). No cost that only Windows has was found; on the GC shards the windows-x64 runner takes about 1.4x the time of Linux and 2x the time of macOS. A faster GC-stress heap verify is an M1 item |
 
+Later rows (M4-P3, B0, M7-P2, INTL W2 to W4, TA sync 1, TA-3, TA-4) took the list to 70 paths. The header of `test262-gc-skip.txt` gives the count per phase and the reasons; the decisions log has the rows.
+
 ## Change log
 
 | Date | Change |
@@ -139,3 +146,5 @@ The decision rows, in order:
 | 2026-10-25 | Text update for month 3 (M3-P4 DOCS; no expectation file changed): the GC skip-list row and section with its decision rows, who writes the files, the failing-file count per phase head, how CI and `cargo xtask m0-exit` use the files, the 5 parse files and the current corpus digest |
 | 2026-10-26 | Text update after M3-P4 (M3-P4 DOCS step 2; no expectation file changed by this row): 18,076 failing files on all 4 targets (217 paths out), the M3-P4 row of the history, BCG-CORPUS-14, and the M3-P4-GCSKIP-WIN row (the skip list stays at 44) |
 | 2026-10-27 | Text update after the M4-P2 merge (the M4-P2 Codex-fix docs agent; no expectation file changed by this row): the exec-file table and the phase-head history were stale at 18,076; recounted from the 4 jit files at `7b954ac`: 17,910 failing paths in each (17,913 lines with the 3 header lines; the 4 path sets are equal), after M4-P1 `344f6ed` (55 out) and the M4-P2 merge `7c692cb` (111 out). New history rows for M3-P5, M4-P0, M4-P1 and the M4-P2 merge. The parse files (7 paths each) and the GC skip list (44) are unchanged |
+| 2026-12-14 | Text update (docs resync; no expectation file changed by this row): the `<mode>` sentence (`--preset`; there is no `--force-mode`), the GC skip list at 70 paths with 6 that also fail without GC-stress, 3 more `test262` job steps in the CI table, and the atom-key gate in the `atomgate` job. The exec-file counts and the digest line are not changed here: they wait for the next line head |
+| 2026-12-15 | Text update (docs resync, pass 2; no expectation file changed by this row): the exec-file table at 489 failing paths per target, recounted from the 4 jit files at `5b434b8c` (493 lines each: 3 header lines, 489 paths, 1 comment line; the 4 path sets are equal), after the MOD-P1 commit `c3ec61af` (8 paths out; merge `b878da01`); 2 rows in the phase-head history (`m1-exit`, `m2-exit`, `m17-p8` and the MOD-P1 merge); the digest line at BCG-CORPUS-22 (`103adb49`), which the 12-15 batch kept |

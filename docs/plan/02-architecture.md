@@ -54,7 +54,7 @@ Path (a) runs in every mode. Path (b) runs at build time inside `ep9c`. Both pat
    |                                                         | lone-surrogate shim
    v                                                         v
 +== FRONT END  ep9_frontend (only oxc importer; sized-stack worker thread) ==============================+
-| oxc_parser =0.155.0 + oxc_semantic + regex (100% early errors) | 3-layer depth guard | scope pass      |
+| oxc_parser =0.155.0 + oxc_semantic + regex (100% early errors) | 3-layer depth guard | scope pass      | [2026-12-14: the oxc pin is =0.160.0 since DEPS-BUMP-3]
 | hint join on the pre-lowering AST <-- .ep9h (optional, H37) | TS lowering in BytecodeGen (H3)          |
 | BytecodeGen: deterministic, hashed, stable function ids (H2) -> CompiledUnit (GC-free)                 |
 +==================================================+=====================================================+

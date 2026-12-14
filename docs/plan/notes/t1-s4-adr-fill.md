@@ -4,7 +4,7 @@ Status: a plan note, the input of the H38 and H34 ADR PRs of lane L3 (no ADR fil
 
 From `t1-s4-design.md` (DS). Read at head b4224644. Marks: M, D, G as in DS. Round 2: rows A-1, A-2, A-4, A-8 to A-10, B-1 to B-3, B-8, B-10, C-1, C-4, C-5 changed and B-12, C-6 are new (`S/m2/m16/fwd/w8/t1s4d/fix-log.md`). Round 3: row A-1 changed (check 2, N-2).
 Kind = clarify, fill or rewrite by `docs/adr/README.md` section 3.3. "Accept step" = the change needs the orchestrator + a review record (README 3.2), or it is part of the H38 Accept.
-H38 is Draft today (M: H38 header; DL:7023 "H38 stays Draft"). Its T1 body rules freeze at M5 exit (M: H38:196-199), so no H38 row below is a G8 spend (D).
+H38 is Draft today (M: H38 header; DL:7023 "H38 stays Draft"). Its T1 body rules freeze at M5 exit (M: H38:196-199), so no H38 row below is a G8 spend (D). [2026-12-14: H38 is Accepted since 2026-12-09; the Accept merge is 29a08e39 (row LANE-MERGES-11).]
 
 ## 1. The Accept (AR B14)
 
