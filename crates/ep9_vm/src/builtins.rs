@@ -460,11 +460,17 @@ pub enum IntrinsicId {
     /// `ep9_builtins` typed_array_proto, block 42, in the lazy group of `ArrayBuffer`): only the
     /// identity guard of the TypedArray spread fast path (`interp/slow/iter.rs`).
     TypedArrayPrototypeValues,
+    // ---- MOD-P1 source phase imports (H20 part 2, H13 "index ids (append-only)") ----
+    /// `%AbstractModuleSource%` (proposal-source-phase-imports `sec-%abstractmodulesource%`; made
+    /// by `ep9_builtins` module_source, block 48; no global property names it).
+    AbstractModuleSource,
+    /// `%AbstractModuleSource.prototype%` (an ordinary object; `ep9_builtins` module_source).
+    AbstractModuleSourcePrototype,
 }
 
 impl IntrinsicId {
     /// Every id, in id order.
-    pub const ALL: [IntrinsicId; 164] = [
+    pub const ALL: [IntrinsicId; 166] = [
         IntrinsicId::ObjectPrototype,
         IntrinsicId::FunctionPrototype,
         IntrinsicId::ArrayPrototype,
@@ -629,6 +635,8 @@ impl IntrinsicId {
         IntrinsicId::IntlTemporalToLocaleString,
         IntrinsicId::ArrayPrototypeToString,
         IntrinsicId::TypedArrayPrototypeValues,
+        IntrinsicId::AbstractModuleSource,
+        IntrinsicId::AbstractModuleSourcePrototype,
     ];
 
     /// The spec name (`%Object.prototype%`); `globalThis` for the global object; `[[RealmFuses]]`
@@ -799,6 +807,8 @@ impl IntrinsicId {
             IntrinsicId::IntlTemporalToLocaleString => "%IntlTemporalToLocaleString%",
             IntrinsicId::ArrayPrototypeToString => "%Array.prototype.toString%",
             IntrinsicId::TypedArrayPrototypeValues => "%TypedArray.prototype.values%",
+            IntrinsicId::AbstractModuleSource => "%AbstractModuleSource%",
+            IntrinsicId::AbstractModuleSourcePrototype => "%AbstractModuleSource.prototype%",
         }
     }
 
@@ -969,7 +979,9 @@ impl IntrinsicId {
             | IntrinsicId::IntlFallbackSymbolHolder
             | IntrinsicId::IntlTemporalToLocaleString
             | IntrinsicId::ArrayPrototypeToString
-            | IntrinsicId::TypedArrayPrototypeValues => return None,
+            | IntrinsicId::TypedArrayPrototypeValues
+            | IntrinsicId::AbstractModuleSource
+            | IntrinsicId::AbstractModuleSourcePrototype => return None,
         })
     }
 
@@ -1108,6 +1120,8 @@ impl IntrinsicId {
             IntrinsicId::IntlTemporalToLocaleString => Some(128),
             IntrinsicId::ArrayPrototypeToString => Some(129),
             IntrinsicId::TypedArrayPrototypeValues => Some(130),
+            IntrinsicId::AbstractModuleSource => Some(131),
+            IntrinsicId::AbstractModuleSourcePrototype => Some(132),
             _ => None,
         }
     }
@@ -1789,7 +1803,7 @@ fn data_def(m: &BuiltinModule, i: u16) -> Result<(), String> {
 // ---- per-isolate state ------------------------------------------------------------------------
 
 /// The number of intrinsics held in builtin state slots ([`IntrinsicId::slot`]).
-const INTRINSIC_SLOTS: usize = 131;
+const INTRINSIC_SLOTS: usize = 133;
 
 /// Per-isolate builtin state (`Runtime::builtins`): one entry per installed module, and the
 /// intrinsics without a runtime root.

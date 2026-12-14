@@ -125,6 +125,9 @@ fn modules_have_fixed_blocks_in_a_fixed_order() {
     // blocks 39-44; INTL sync m8-p5).
     assert_eq!(ep9_intl::date_time_format::BLOCK, 45);
     assert_eq!(ep9_intl::duration_format::BLOCK, 46);
+    // INTL W5: intl_internal; MOD-P1: module_source (%AbstractModuleSource%).
+    assert_eq!(ep9_intl::intl_internal::BLOCK, 47);
+    assert_eq!(ep9_builtins::module_source::BLOCK, 48);
 }
 
 #[test]

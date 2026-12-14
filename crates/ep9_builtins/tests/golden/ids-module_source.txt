@@ -1,0 +1,5 @@
+# ep9 builtin ids: module module_source, block 48. Append-only (H20, W4-BUILTIN-IDS): never
+# reorder, remove or reuse a line; `EP9_BLESS=1` rewrites this file after a review.
+# id     block.index  kind         length  name  (installed as)
+0x6000   48.0         constructor  0       "AbstractModuleSource"  (%AbstractModuleSource%)
+0x6001   48.1         getter       0       "[Symbol.toStringTag]"  (%AbstractModuleSource.prototype%.[Symbol.toStringTag] --c)

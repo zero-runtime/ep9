@@ -24,8 +24,10 @@
 //!          39            40         41           42                 43      44
 //!          ep9_intl::MODULES (W4, after the TA blocks): date_time_format, duration_format,
 //!                                                       45                46
-//!          ep9_intl::intl_internal (W5; no props, in no lazy group)]
+//!          ep9_intl::intl_internal (W5; no props, in no lazy group),
 //!          47
+//!          module_source (MOD-P1; no global key, in no lazy group)]
+//!          48
 //!          (M4-P0: 15-17 empty until M4-P4 PROXY1, M4-P2 RX0A / M4-P3 REGEXP1, M4-P4 WEAKREF)
 //! each module: BLOCK, DEFS (id = BLOCK.i, append-only), INTRINSICS, PROPS, MODULE
 //! IsolateConfig { builtins: Some(&ep9_builtins::TABLE), .. }: realm init installs the VM's
@@ -65,6 +67,8 @@ pub mod data_view;
 pub mod typed_array;
 // TypedArray TA-4 TA-ATOMICS: block 44.
 pub mod atomics;
+// MOD-P1 (source phase imports): block 48.
+pub mod module_source;
 
 use ep9_vm::{BuiltinModule, BuiltinTable};
 
@@ -137,6 +141,9 @@ pub const MODULES: &[BuiltinModule] = &[
     // function of the Temporal toLocaleString methods. Block 47; not in ep9_intl::MODULES: it
     // has no props, so it joins no lazy group and realm init makes it (INTL-I1 §1.4, §4.6).
     ep9_intl::intl_internal::MODULE,
+    // MOD-P1 (source phase imports): %AbstractModuleSource% and its prototype. Block 48; no
+    // global key (test262 reads it as `$262.AbstractModuleSource`), so realm init makes it.
+    module_source::MODULE,
 ];
 
 /// The engine's builtin table: `IsolateConfig { builtins: Some(&ep9_builtins::TABLE), .. }`.
