@@ -1,0 +1,104 @@
+URL value function w true e false c true
+function URL 1 false
+length | name | prototype | parse | canParse
+parse value function w true e true c true
+canParse value function w true e true c true
+1 1 parse canParse
+constructor | toString | href | origin | protocol | username | password | host | hostname | port | pathname | search | searchParams | hash | toJSON
+constructor value function w true e false c true
+toString value function w true e true c true
+href get get href set set href w undefined e true c true
+origin get get origin set undefined w undefined e true c true
+protocol get get protocol set set protocol w undefined e true c true
+username get get username set set username w undefined e true c true
+password get get password set set password w undefined e true c true
+host get get host set set host w undefined e true c true
+hostname get get hostname set set hostname w undefined e true c true
+port get get port set set port w undefined e true c true
+pathname get get pathname set set pathname w undefined e true c true
+search get get search set set search w undefined e true c true
+searchParams get get searchParams set undefined w undefined e true c true
+hash get get hash set set hash w undefined e true c true
+toJSON value function w true e true c true
+Symbol(Symbol.toStringTag) value string w false e false c true
+for-in: toString href origin protocol username password host hostname port pathname search searchParams hash toJSON
+href="https://user:pass@example.com:8080/p/a/t/h?query=string#hash" origin="https://example.com:8080" protocol="https:" username="user" password="pass" host="example.com:8080" hostname="example.com" port="8080" pathname="/p/a/t/h" search="?query=string" hash="#hash"
+  string true true {"u":"https://user:pass@example.com:8080/p/a/t/h?query=string#hash"}
+href="http://example.com/b/c" origin="http://example.com" protocol="http:" username="" password="" host="example.com" hostname="example.com" port="" pathname="/b/c" search="" hash=""
+  string true true {"u":"http://example.com/b/c"}
+href="http://example.org/a/d?x#y" origin="http://example.org" protocol="http:" username="" password="" host="example.org" hostname="example.org" port="" pathname="/a/d" search="?x" hash="#y"
+  string true true {"u":"http://example.org/a/d?x#y"}
+href="https://example.net/x" origin="https://example.net" protocol="https:" username="" password="" host="example.net" hostname="example.net" port="" pathname="/x" search="" hash=""
+  string true true {"u":"https://example.net/x"}
+href="http://example.org/path?q" origin="http://example.org" protocol="http:" username="" password="" host="example.org" hostname="example.org" port="" pathname="/path" search="?q" hash=""
+  string true true {"u":"http://example.org/path?q"}
+href="http://example.org/path?s#only" origin="http://example.org" protocol="http:" username="" password="" host="example.org" hostname="example.org" port="" pathname="/path" search="?s" hash="#only"
+  string true true {"u":"http://example.org/path?s#only"}
+href="http://192.168.0.1:65535/" origin="http://192.168.0.1:65535" protocol="http:" username="" password="" host="192.168.0.1:65535" hostname="192.168.0.1" port="65535" pathname="/" search="" hash=""
+  string true true {"u":"http://192.168.0.1:65535/"}
+href="http://127.0.0.1/" origin="http://127.0.0.1" protocol="http:" username="" password="" host="127.0.0.1" hostname="127.0.0.1" port="" pathname="/" search="" hash=""
+  string true true {"u":"http://127.0.0.1/"}
+href="http://[::ffff:7f00:1]:81/" origin="http://[::ffff:7f00:1]:81" protocol="http:" username="" password="" host="[::ffff:7f00:1]:81" hostname="[::ffff:7f00:1]" port="81" pathname="/" search="" hash=""
+  string true true {"u":"http://[::ffff:7f00:1]:81/"}
+href="http://[2001:db8::1]/" origin="http://[2001:db8::1]" protocol="http:" username="" password="" host="[2001:db8::1]" hostname="[2001:db8::1]" port="" pathname="/" search="" hash=""
+  string true true {"u":"http://[2001:db8::1]/"}
+href="file:///C:/y" origin="null" protocol="file:" username="" password="" host="" hostname="" port="" pathname="/C:/y" search="" hash=""
+  string true true {"u":"file:///C:/y"}
+href="file://host/share/file.txt" origin="null" protocol="file:" username="" password="" host="host" hostname="host" port="" pathname="/share/file.txt" search="" hash=""
+  string true true {"u":"file://host/share/file.txt"}
+href="mailto:someone@example.com?subject=hi" origin="null" protocol="mailto:" username="" password="" host="" hostname="" port="" pathname="someone@example.com" search="?subject=hi" hash=""
+  string true true {"u":"mailto:someone@example.com?subject=hi"}
+href="javascript:alert(1)" origin="null" protocol="javascript:" username="" password="" host="" hostname="" port="" pathname="alert(1)" search="" hash=""
+  string true true {"u":"javascript:alert(1)"}
+href="data:text/plain,hello world" origin="null" protocol="data:" username="" password="" host="" hostname="" port="" pathname="text/plain,hello world" search="" hash=""
+  string true true {"u":"data:text/plain,hello world"}
+href="blob:https://example.com:443/uuid" origin="https://example.com" protocol="blob:" username="" password="" host="" hostname="" port="" pathname="https://example.com:443/uuid" search="" hash=""
+  string true true {"u":"blob:https://example.com:443/uuid"}
+href="blob:ftp://example.com/uuid" origin="null" protocol="blob:" username="" password="" host="" hostname="" port="" pathname="ftp://example.com/uuid" search="" hash=""
+  string true true {"u":"blob:ftp://example.com/uuid"}
+href="blob:not a url" origin="null" protocol="blob:" username="" password="" host="" hostname="" port="" pathname="not a url" search="" hash=""
+  string true true {"u":"blob:not a url"}
+href="ws://example.com/chat" origin="ws://example.com" protocol="ws:" username="" password="" host="example.com" hostname="example.com" port="" pathname="/chat" search="" hash=""
+  string true true {"u":"ws://example.com/chat"}
+href="wss://example.com/chat" origin="wss://example.com" protocol="wss:" username="" password="" host="example.com" hostname="example.com" port="" pathname="/chat" search="" hash=""
+  string true true {"u":"wss://example.com/chat"}
+href="ftp://example.com/f" origin="ftp://example.com" protocol="ftp:" username="" password="" host="example.com" hostname="example.com" port="" pathname="/f" search="" hash=""
+  string true true {"u":"ftp://example.com/f"}
+href="non-special://user@host:1/p?q#f" origin="null" protocol="non-special:" username="user" password="" host="host:1" hostname="host" port="1" pathname="/p" search="?q" hash="#f"
+  string true true {"u":"non-special://user@host:1/p?q#f"}
+href="non-special:/p/r" origin="null" protocol="non-special:" username="" password="" host="" hostname="" port="" pathname="/p/r" search="" hash=""
+  string true true {"u":"non-special:/p/r"}
+href="http://xn--xample-9ua.com/caf%C3%A9?%C3%A9#%C3%A9" origin="http://xn--xample-9ua.com" protocol="http:" username="" password="" host="xn--xample-9ua.com" hostname="xn--xample-9ua.com" port="" pathname="/caf%C3%A9" search="?%C3%A9" hash="#%C3%A9"
+  string true true {"u":"http://xn--xample-9ua.com/caf%C3%A9?%C3%A9#%C3%A9"}
+href="http://xn--6qq79v.example/%E4%BD%A0" origin="http://xn--6qq79v.example" protocol="http:" username="" password="" host="xn--6qq79v.example" hostname="xn--6qq79v.example" port="" pathname="/%E4%BD%A0" search="" hash=""
+  string true true {"u":"http://xn--6qq79v.example/%E4%BD%A0"}
+href="https://example.com/%EF%BF%BDx" origin="https://example.com" protocol="https:" username="" password="" host="example.com" hostname="example.com" port="" pathname="/%EF%BF%BDx" search="" hash=""
+  string true true {"u":"https://example.com/%EF%BF%BDx"}
+href="https://example.com/a%20b?c%20d#e%20f" origin="https://example.com" protocol="https:" username="" password="" host="example.com" hostname="example.com" port="" pathname="/a%20b" search="?c%20d" hash="#e%20f"
+  string true true {"u":"https://example.com/a%20b?c%20d#e%20f"}
+href="http://example.com/trim" origin="http://example.com" protocol="http:" username="" password="" host="example.com" hostname="example.com" port="" pathname="/trim" search="" hash=""
+  string true true {"u":"http://example.com/trim"}
+href="http://example.com/" origin="http://example.com" protocol="http:" username="" password="" host="example.com" hostname="example.com" port="" pathname="/" search="" hash=""
+  string true true {"u":"http://example.com/"}
+href="http://example.com:0/" origin="http://example.com:0" protocol="http:" username="" password="" host="example.com:0" hostname="example.com" port="0" pathname="/" search="" hash=""
+  string true true {"u":"http://example.com:0/"}
+href="https://xn--nxasmq6b.example/" origin="https://xn--nxasmq6b.example" protocol="https:" username="" password="" host="xn--nxasmq6b.example" hostname="xn--nxasmq6b.example" port="" pathname="/" search="" hash=""
+  string true true {"u":"https://xn--nxasmq6b.example/"}
+href="http://example.com/obj" origin="http://example.com" protocol="http:" username="" password="" host="example.com" hostname="example.com" port="" pathname="/obj" search="" hash=""
+href="http://example.com/base/x" origin="http://example.com" protocol="http:" username="" password="" host="example.com" hostname="example.com" port="" pathname="/base/x" search="" hash=""
+href="http://example.com/u" origin="http://example.com" protocol="http:" username="" password="" host="example.com" hostname="example.com" port="" pathname="/u" search="" hash=""
+href="http://example.com/rel" origin="http://example.com" protocol="http:" username="" password="" host="example.com" hostname="example.com" port="" pathname="/rel" search="" hash=""
+href="http://example.com/" origin="http://example.com" protocol="http:" username="" password="" host="example.com" hostname="example.com" port="" pathname="/" search="" hash=""
+"http://a/" undefined http://a/ true true
+"/x" undefined null false true
+"/x" "http://a/" http://a/x true true
+"x" "bad" null false true
+"" "http://a/b" http://a/b true true
+"http://exa mple/" undefined null false true
+1 undefined null false true
+1 "http://a/" http://a/1 true true
+null "http://a/" http://a/null true true
+"http://a/" undefined http://a/ true true
+false false true
+true true http://example.com/m extra [object URL]
+false true http://example.com/p

@@ -576,7 +576,7 @@ fn the_feedback_mode_is_written_once() {
         assert_eq!(exec::feedback_mode(&iso.rt), first);
         assert_eq!(exec::records(&iso.rt), first == Feedback::FULL);
         let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            exec::install(&iso.rt, ExecOptions::jitless().feedback(second));
+            let _ = exec::install(&iso.rt, ExecOptions::jitless().feedback(second));
         }));
         let msg = again.expect_err("a second write of the options panics");
         let msg = msg

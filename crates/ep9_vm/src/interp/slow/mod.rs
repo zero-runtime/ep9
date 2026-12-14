@@ -163,7 +163,7 @@ pub(crate) fn interrupt_at(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
     if r != 0 {
         feedback::ensure(cx.rt(), cx.feedback_threshold, info(fp));
     }
-    r
+    crate::tier::poll(cx.rt(), info(fp), r, crate::tier::HotReason::LoopPoll)
 }
 
 /// An entry from Rust (`interp::run`) at the first instruction of a function that has no
@@ -183,6 +183,8 @@ pub(crate) fn count_entry(cx: &mut Cx, fp: *mut u64, pc: *const u8) {
     } else {
         feedback::count_call(cx.rt(), cx.feedback_threshold, fi);
     }
+    // T1 S4a: under `TierStart::FirstEntry` the tier hooks see the entry (`HotReason::Forced`).
+    crate::tier::entry(cx.rt(), fi);
 }
 
 /// Throws the "not implemented" error of v0.

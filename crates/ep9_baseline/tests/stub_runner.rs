@@ -10,7 +10,7 @@
 //! | `the_stub_has_the_same_bytes_in_two_code_spaces` | R3 |
 //! | `publish_adds_a_baseline_registry_entry_and_writes_the_slot_last` | the registry (kind Baseline) and the slot (D6) |
 //!
-//! "The jitdump file parses" is I2b (in `ep9_platform`, the S2 window; H38 R16), not here.
+//! "The jitdump file parses" (I2b, the `ep9_platform::perf` writers) is in `tests/space.rs`.
 #![cfg(any(
     all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
     all(windows, target_arch = "x86_64")

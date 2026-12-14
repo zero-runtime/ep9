@@ -1,0 +1,490 @@
+//! The tier hooks (T1 stage S4a; H38 R14, the S4 design §3): how a tier manager outside
+//! `ep9_vm` hears that a function is hot and installs code for it. In every build, with no
+//! feature gate (R14): `ep9_vm` cannot link a compiler, so the compiler side comes in as a
+//! `&'static` table of `fn` pointers in [`ExecOptions`](crate::ExecOptions) (doc 13 seam S-2,
+//! the `CompilerHooks` pattern). `ep9_vm` names no type of the tier crate.
+//!
+//! ```text
+//! ExecOptions::tier_hooks(&TABLE, start) ──> Isolate::new_with ──> Runtime::exec (the table)
+//!                                                               └─> Cx::feedback_threshold
+//!                                                                   (0 with TierStart::FirstEntry)
+//! cold sample points (no `ep9h__` handler symbol):
+//!   slow::interrupt_at   after feedback::ensure     HotReason::LoopPoll
+//!   slow::call           the call poll, after ensure HotReason::CallPoll
+//!   feedback::make       the vector is linked        HotReason::VectorMade
+//!   slow::count_entry    TierStart::FirstEntry only  HotReason::Forced
+//!        │ no table: 1 null test, nothing else
+//!        v
+//!   on_hot(&mut TierCx, FunctionRef, reason) ── TierCx::install ──> native::install_code
+//!                                            └─ TierCx::refuse, TierCx::state (the isolate slot)
+//! ```
+//!
+//! | Rule (S4 design §3) | Where |
+//! |---|---|
+//! | No table: each sample is 1 null test in cold code | `sample` |
+//! | A jitless isolate installs no table (doc 13 §3.4 S-2 note) | `exec::install` refuses it |
+//! | T1 compiles only a function with a vector (H38 R10) | the sample skips one without; [`TierCx::install`] refuses it |
+//! | No compile while a breakpoint needs T0 | the same two places (the code set's breakpoint bit) |
+//! | Hotness resets after a refusal; the cause stays (MC-w27-9) | [`TierCx::refuse`] |
+//! | The slot write is the last publish step (R4) | [`TierCx::install`]: the tier word first, then `install_code` (registry, then slot) |
+//!
+//! The per-function state is the end field `FunctionInfo::tier` ([`TierWord`]). The
+//! per-isolate state is one opaque slot, `Runtime::tier_state`, reached only through
+//! [`TierCx::state`]: empty until the tier manager fills it, and dropped with the isolate,
+//! after `Cx`, when no code of the isolate runs. v1 compiles on the isolate's own thread, so
+//! there is no queue state (H38:54).
+//!
+//! Also here: `CxWords`, the last `Cx` field (VM_LAYOUT 2): the words T1 code reads through
+//! the isolate register (`layout::CX_OUT_ACC`, `CX_HEAP`, `CX_TIER_OPS`, `CX_RT_INLINE`).
+
+use core::any::Any;
+use core::ops::Range;
+
+use ep9_heap::Heap;
+
+use crate::dispatch::{CodeEntry, DispatchKind};
+use crate::frame::{UNDEFINED, int32_of, slot};
+use crate::layout::RuntimeTable;
+use crate::runtime::Runtime;
+use crate::unit::FunctionInfo;
+
+pub use crate::native::InstallError;
+
+/// The hook table of a tier manager (doc 13 seam S-2). `fn` pointers with no captured state:
+/// the per-run state lives in the isolate ([`TierCx::state`]). Each hook runs on the isolate's
+/// thread, inside a cold sample point, with the running frame recorded; it may not run JS (a
+/// [`TierCx`] gives no way to).
+#[derive(Debug)]
+pub struct TierHooks {
+    /// A function is hot, or got its vector, or is entered under [`TierStart::FirstEntry`].
+    pub on_hot: fn(&mut TierCx<'_>, FunctionRef<'_>, HotReason),
+    /// The loop at bytecode offset `u32` of a T0 frame is hot: the pc of the T1 loop entry, or
+    /// 0 to stay in T0. No caller yet: the `JumpLoop` hook is stage S5a.
+    pub on_osr: fn(&mut TierCx<'_>, FunctionRef<'_>, u32) -> usize,
+    /// The code `CodeEntry` is no longer valid (a deopt or a fuse). No caller yet.
+    pub on_invalidate: fn(&mut TierCx<'_>, CodeEntry),
+}
+
+/// Why a sample calls [`TierHooks::on_hot`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HotReason {
+    /// The budget poll at a `JumpLoop` (`slow::interrupt_at`), after the frame's function got
+    /// its vector.
+    LoopPoll,
+    /// The budget poll at a call (`slow::call`), for the caller, after it got its vector.
+    CallPoll,
+    /// The function just got its feedback vector (`feedback::make`).
+    VectorMade,
+    /// An entry from Rust of a function under [`TierStart::FirstEntry`] (`slow::count_entry`).
+    Forced,
+}
+
+/// When the tier manager starts to compile (S4 design §10).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TierStart {
+    /// The default: the samples count hotness and the tier manager picks the functions.
+    #[default]
+    Sampled,
+    /// The forced tier (`--force-tier=baseline`): the isolate's feedback threshold is 0, so
+    /// each function gets its vector at its first call, and an entry from Rust samples with
+    /// [`HotReason::Forced`].
+    FirstEntry,
+}
+
+/// The tier hooks of [`ExecOptions`](crate::ExecOptions): a `&'static` table (equal by its
+/// address) and a [`TierStart`]. `repr(packed)` so that the field sits after the options'
+/// one-byte fields and moves none of them: T0 handlers read the feedback mode byte at a fixed
+/// offset of `Runtime::exec` (`profile::records`), and a moved byte would change them.
+#[derive(Clone, Copy)]
+#[repr(C, packed)]
+pub(crate) struct TierSeat {
+    table: Option<&'static TierHooks>,
+    /// [`TierStart`] as a byte (no niche, so the seat keeps its place in the options).
+    start: u8,
+}
+
+impl TierSeat {
+    /// No table: every preset constructor starts with it.
+    pub(crate) const NONE: TierSeat = TierSeat {
+        table: None,
+        start: 0,
+    };
+
+    pub(crate) const fn new(table: &'static TierHooks, start: TierStart) -> TierSeat {
+        TierSeat {
+            table: Some(table),
+            start: start as u8,
+        }
+    }
+
+    /// The table, if one is set.
+    #[inline(always)]
+    pub(crate) const fn table(self) -> Option<&'static TierHooks> {
+        self.table
+    }
+
+    pub(crate) const fn start(self) -> TierStart {
+        if self.start == TierStart::FirstEntry as u8 {
+            TierStart::FirstEntry
+        } else {
+            TierStart::Sampled
+        }
+    }
+}
+
+impl PartialEq for TierSeat {
+    /// The same table (by address) and the same start.
+    fn eq(&self, other: &TierSeat) -> bool {
+        let (a, b) = (self.table, other.table);
+        let same = match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => core::ptr::eq(a, b),
+            _ => false,
+        };
+        same && self.start() == other.start()
+    }
+}
+
+impl Eq for TierSeat {}
+
+impl core::fmt::Debug for TierSeat {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let table = self.table.map(core::ptr::from_ref);
+        f.debug_struct("TierSeat")
+            .field("table", &table)
+            .field("start", &self.start())
+            .finish()
+    }
+}
+
+/// The tier word of a function (`FunctionInfo::tier`): bits 0-23 the hotness (the polls
+/// that sampled the function; it saturates), bits 24-25 the state, bits 26-31 the cause of
+/// the last refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TierWord(u32);
+
+/// The highest hotness: it saturates there.
+pub const HOTNESS_MAX: u32 = (1 << 24) - 1;
+/// The highest refusal cause (6 bits).
+pub const CAUSE_MAX: u8 = 63;
+
+const STATE_SHIFT: u32 = 24;
+const CAUSE_SHIFT: u32 = 26;
+
+/// The tier state of a function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TierState {
+    /// No tier code, no refusal.
+    Idle,
+    /// [`TierCx::install`] installed code for it.
+    Installed,
+    /// The tier manager refused it ([`TierCx::refuse`]); the cause is in the word.
+    Refused,
+}
+
+impl TierWord {
+    /// The hotness.
+    pub const fn hotness(self) -> u32 {
+        self.0 & HOTNESS_MAX
+    }
+
+    /// The state.
+    pub const fn state(self) -> TierState {
+        match (self.0 >> STATE_SHIFT) & 3 {
+            1 => TierState::Installed,
+            2 => TierState::Refused,
+            _ => TierState::Idle,
+        }
+    }
+
+    /// The cause of the last refusal (0 if none).
+    pub const fn cause(self) -> u8 {
+        (self.0 >> CAUSE_SHIFT) as u8
+    }
+
+    const fn with_state(self, s: TierState) -> TierWord {
+        let bits = match s {
+            TierState::Idle => 0,
+            TierState::Installed => 1,
+            TierState::Refused => 2,
+        };
+        TierWord((self.0 & !(3 << STATE_SHIFT)) | (bits << STATE_SHIFT))
+    }
+}
+
+/// A function the tier manager sees: a read-only view of one bytecode function of the
+/// isolate, for the length of a hook call.
+#[derive(Clone, Copy)]
+pub struct FunctionRef<'t> {
+    fi: &'t FunctionInfo,
+}
+
+impl<'t> FunctionRef<'t> {
+    /// The view of `fi` (a sample's function).
+    pub(crate) const fn of(fi: &'t FunctionInfo) -> FunctionRef<'t> {
+        FunctionRef { fi }
+    }
+
+    /// The function's verified bytecode.
+    pub fn bytecode(self) -> &'t [u8] {
+        // SAFETY: a sample names a bytecode function (`sample`); its code is `code_len`
+        // bytes that its loaded unit owns, and units live until the isolate drops.
+        unsafe { core::slice::from_raw_parts(self.fi.code, self.fi.code_len as usize) }
+    }
+
+    /// The function's id in its unit (0: the unit's entry code).
+    pub fn function_id(self) -> u32 {
+        self.fi.function_id
+    }
+
+    /// Registers of its frame.
+    pub fn register_count(self) -> u32 {
+        self.fi.register_count
+    }
+
+    /// Declared parameters.
+    pub fn parameter_count(self) -> u32 {
+        self.fi.parameter_count
+    }
+
+    /// The FunctionInfo flag bits (H14: 1 strict, 2 constructor, 4 bytecode, 32 arrow, 64
+    /// class constructor, 128 derived, 256 generator, 512 async, 1024 async generator).
+    pub fn flags(self) -> u32 {
+        self.fi.flags
+    }
+
+    /// Calls counted while it had no vector (`FunctionInfo::invocations`).
+    pub fn calls(self) -> u32 {
+        self.fi.invocations.get()
+    }
+
+    /// Its tier word: hotness, state and refusal cause.
+    pub fn tier(self) -> TierWord {
+        TierWord(self.fi.tier.get())
+    }
+
+    /// Its handler table (try, catch and finally ranges).
+    pub fn handlers(self) -> &'t [ep9_bytecode::Handler] {
+        self.fi.loaded_unit().map_or(&[], |u| {
+            &u.unit.functions[self.fi.function_id as usize].handlers[..]
+        })
+    }
+
+    /// True if it has a feedback vector.
+    pub fn has_vector(self) -> bool {
+        !self.fi.feedback.get().is_null()
+    }
+
+    /// The address of its FunctionInfo: the id of [`CodeEntry::function`] (to compare, never
+    /// to read).
+    pub fn id(self) -> usize {
+        core::ptr::from_ref(self.fi).addr()
+    }
+}
+
+impl core::fmt::Debug for FunctionRef<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FunctionRef")
+            .field("function_id", &self.fi.function_id)
+            .field("name", &self.fi.name)
+            .finish()
+    }
+}
+
+/// Why [`TierCx::install`] refused: before the tier word, the registry or the slot changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallRefused {
+    /// A breakpoint needs T0 for the function (its code set has one).
+    Breakpoint,
+    /// The function has no feedback vector (H38 R10).
+    NoVector,
+    /// `native::install_code` refused.
+    Install(InstallError),
+}
+
+/// What a hook may do: the narrow view of the isolate (S4 design §3). It names the running
+/// frame only as an id and gives no way to run JS or allocate on the JS heap.
+pub struct TierCx<'t> {
+    rt: &'t Runtime,
+    frame: usize,
+    offset: u32,
+    state: &'t mut Option<Box<dyn Any>>,
+}
+
+impl TierCx<'_> {
+    /// The address of the running frame at the sample (the frame `Runtime::enter` recorded:
+    /// the polling frame, the caller at a call, the new frame at an entry): an id to compare,
+    /// never to read. 0 if none.
+    pub fn frame(&self) -> usize {
+        self.frame
+    }
+
+    /// The bytecode offset of the sample in [`TierCx::frame`] (its header slot 7).
+    pub fn offset(&self) -> u32 {
+        self.offset
+    }
+
+    /// The isolate's tier slot: empty until the tier manager fills it; it drops with the
+    /// isolate.
+    pub fn state(&mut self) -> &mut Option<Box<dyn Any>> {
+        self.state
+    }
+
+    /// Installs the code `code` of kind `kind` for `f` (`native::install_code`: the registry
+    /// entry, then the slot write, last). The tier word says `Installed` before the slot
+    /// changes; a refusal leaves it as it was.
+    ///
+    /// # Safety
+    /// As `native::install_code`: `code.start` is the entry of a function with the
+    /// `NativeEntry` ABI that runs the bytecode of `f` and follows the `RuntimeTable` rules,
+    /// and the code stays mapped and unchanged until it is uninstalled or the isolate drops.
+    pub unsafe fn install(
+        &mut self,
+        f: FunctionRef<'_>,
+        kind: DispatchKind,
+        code: Range<usize>,
+    ) -> Result<CodeEntry, InstallRefused> {
+        let fi = f.fi;
+        if breakpoint(fi) {
+            return Err(InstallRefused::Breakpoint);
+        }
+        if fi.feedback.get().is_null() {
+            return Err(InstallRefused::NoVector);
+        }
+        let word = fi.tier.get();
+        fi.tier
+            .set(TierWord(word).with_state(TierState::Installed).0);
+        // SAFETY: the caller's contract.
+        let r = unsafe { crate::native::install_code(self.rt, fi, kind, code) };
+        if r.is_err() {
+            fi.tier.set(word);
+        }
+        r.map_err(InstallRefused::Install)
+    }
+
+    /// Refuses `f` with the cause `cause` (the tier manager's number, at most [`CAUSE_MAX`]):
+    /// the word says `Refused` with that cause, and the hotness starts again from 0, so a
+    /// hot trigger does not retry it at once (MC-w27-9).
+    pub fn refuse(&mut self, f: FunctionRef<'_>, cause: u8) {
+        let cause = u32::from(cause.min(CAUSE_MAX));
+        f.fi.tier.set(
+            TierWord(cause << CAUSE_SHIFT)
+                .with_state(TierState::Refused)
+                .0,
+        );
+    }
+}
+
+/// True if a breakpoint needs T0 for `fi` (its unit code set has the bit, H24-Q3).
+fn breakpoint(fi: &FunctionInfo) -> bool {
+    fi.code_set.get().is_some_and(|u| u.set.breakpoint)
+}
+
+/// A sample of `fi` for `reason`: the 1 null test, then [`sample_slow`]. The caller is a cold
+/// sample point that recorded its frame (`Runtime::enter`); every Value it still needs is in
+/// a frame, a root or a Rust local (a hook allocates no JS cell, so this is no GC point).
+#[inline(always)]
+pub(crate) fn sample(rt: &Runtime, fi: &FunctionInfo, reason: HotReason) {
+    if let Some(table) = rt.exec.get().tier_table() {
+        sample_slow(rt, table, fi, reason);
+    }
+}
+
+/// The sample of a budget poll whose result is `r` (0: the isolate terminates, no sample),
+/// for the function `fi` of the polling frame. Gives `r` back.
+#[inline(always)]
+pub(crate) fn poll(rt: &Runtime, fi: &FunctionInfo, r: u64, reason: HotReason) -> u64 {
+    if r != 0 {
+        sample(rt, fi, reason);
+    }
+    r
+}
+
+/// The sample of an entry from Rust of `fi` (`slow::count_entry`): [`HotReason::Forced`],
+/// only under [`TierStart::FirstEntry`].
+#[inline(always)]
+pub(crate) fn entry(rt: &Runtime, fi: &FunctionInfo) {
+    let exec = rt.exec.get();
+    if let Some(table) = exec.tier_table()
+        && exec.tier_start() == TierStart::FirstEntry
+    {
+        sample_slow(rt, table, fi, HotReason::Forced);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn sample_slow(rt: &Runtime, table: &'static TierHooks, fi: &FunctionInfo, reason: HotReason) {
+    if !fi.is_bytecode() || fi.host.is_some() || fi.code.is_null() {
+        return;
+    }
+    let mut word = TierWord(fi.tier.get());
+    if matches!(reason, HotReason::LoopPoll | HotReason::CallPoll) {
+        word = TierWord((word.0 & !HOTNESS_MAX) | (word.hotness() + 1).min(HOTNESS_MAX));
+        fi.tier.set(word.0);
+    }
+    if word.state() == TierState::Installed || fi.feedback.get().is_null() || breakpoint(fi) {
+        return;
+    }
+    let fp = rt.stack().fp();
+    let (frame, offset) = if fp.is_null() {
+        (0, 0)
+    } else {
+        // SAFETY: the recorded top frame is live; header slot 7 holds its int32 offset.
+        let off = unsafe { *fp.offset(slot::BYTECODE_OFFSET) };
+        (fp.addr(), int32_of(off) as u32)
+    };
+    let mut state = rt.tier_state.take();
+    let mut cx = TierCx {
+        rt,
+        frame,
+        offset,
+        state: &mut state,
+    };
+    (table.on_hot)(&mut cx, FunctionRef::of(fi), reason);
+    rt.tier_state.set(state);
+}
+
+/// The entries of the inline RuntimeTable copy in `Cx` (`CxWords::rt_inline`): room for
+/// appends (S4 design §2: 128 words, 1 KiB per isolate).
+pub const RT_INLINE_CAP: usize = 128;
+
+const RT_ENTRIES: usize = size_of::<RuntimeTable>() / size_of::<usize>();
+const _: () = assert!(RT_ENTRIES <= RT_INLINE_CAP);
+const _: () = assert!(size_of::<RuntimeTable>() == RT_ENTRIES * size_of::<usize>());
+
+/// The last field of `Cx` (VM_LAYOUT 2, S4 design §11 row 1): the words that T1 code reads
+/// through the isolate register. `repr(C)`; T0 reads none of them.
+#[repr(C)]
+pub(crate) struct CxWords {
+    /// The accumulator of the next T0 state, when an entry gives one back next to
+    /// `Cx::out_fp` and `Cx::out_pc` (stage S4b). Value bits; UNDEFINED until then.
+    pub out_acc: u64,
+    /// The isolate heap's hot block (`ep9_heap::Heap` at offset 0): the barrier threshold,
+    /// the TLAB cursor and limit at `layout::HEAP_*`.
+    pub heap: *const u8,
+    /// 4 counters that T1 code adds to when its compile request asks (S4 design §10).
+    pub tier_ops: [u64; 4],
+    /// A copy of the process RuntimeTable (`native::RUNTIME_TABLE`), entry `i` at word `i`, so
+    /// a table call is 1 load from the isolate register (S4 design §2, K4). Made once, with
+    /// the `Cx`; nothing writes it later. Words past the table are 0.
+    pub rt_inline: [usize; RT_INLINE_CAP],
+}
+
+impl CxWords {
+    /// The words of a new `Cx` whose isolate heap is `heap`.
+    pub(crate) fn new(heap: &Heap) -> CxWords {
+        let mut rt_inline = [0usize; RT_INLINE_CAP];
+        let table: *const RuntimeTable = &crate::native::RUNTIME_TABLE;
+        // SAFETY: `RuntimeTable` is `repr(C)` and holds `RT_ENTRIES` function pointers (the
+        // asserts above), each one word, so it reads as that many `usize` words.
+        let words = unsafe { core::slice::from_raw_parts(table.cast::<usize>(), RT_ENTRIES) };
+        rt_inline[..RT_ENTRIES].copy_from_slice(words);
+        CxWords {
+            out_acc: UNDEFINED,
+            heap: core::ptr::from_ref(heap).cast(),
+            tier_ops: [0; 4],
+            rt_inline,
+        }
+    }
+}
