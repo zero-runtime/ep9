@@ -1,5 +1,5 @@
 // Ported from node v26.14.0 test/parallel/test-whatwg-url-custom-searchparams-sort.js (MIT; THIRD-PARTY-LICENSE, "Node.js").
-// ep9: the require paths (tests/e2e/web/usp/); the "URL parse and sort" tests (they need URL: map M4 W7 piece P4b) are out.
+// ep9: the require paths (tests/e2e/web/usp/). Rows out: none.
 'use strict';
 
 // Tests below are not from WPT.
@@ -39,4 +39,15 @@ tests.forEach((val) => {
       i++;
     }
   }, `Parse and sort: ${val.input}`);
+
+  test(() => {
+    const url = new URL(`?${val.input}`, 'https://example/');
+    url.searchParams.sort();
+    const params = new URLSearchParams(url.search);
+    let i = 0;
+    for (const param of params) {
+      assert_array_equals(param, val.output[i]);
+      i++;
+    }
+  }, `URL parse and sort: ${val.input}`);
 });

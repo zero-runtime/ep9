@@ -1,0 +1,23 @@
+true true 2 a=1&b=2
+https://example.com/p?a=1&b=2&c=3+4#h
+?a=1&b=2&c=3+4 https://example.com/p?a=1&b=2&c=3+4#h https://example.com/p?a=1&b=2&c=3+4#h
+https://example.com/p?b=2&c=3+4#new
+https://example.com/q?b=%7Ex&c=3+4#new
+2 9,8 https://example.com/q?z=9&z=8#new
+v 1 http://example.org/?k=v
+0 "" http://example.org/
+http://example.org/?e=
+"" http://example.org/
+http://example.com/? "" 0
+http://example.com/
+http://example.com/?#h ""
+http://example.com/?x=y#h
+http://example.com/#keep  #keep
+http://example.com/?n=1#keep
+?foo=~bar&sp%20ace=1
+?foo=%7Ebar&sp+ace=1 https://example.org/?foo=%7Ebar&sp+ace=1
+mailto:someone@example.com?subject=hi&body=a+b
+foo://host/path?x=2
+http://example.org/ only=copy
+http://example.com/?p=1&p=2
+0 0

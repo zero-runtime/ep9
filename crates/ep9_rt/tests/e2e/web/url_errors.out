@@ -1,0 +1,124 @@
+bad TypeError: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="not a url" base=undefined
+  own message,code,input keys code,input TypeError true true true false true false
+bad base TypeError: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="x" base="not a base"
+  own message,code,input,base keys code,input,base TypeError true true true false true true
+null base TypeError: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="http://a/" base="null"
+  own message,code,input,base keys code,input,base TypeError true true true false true true
+undefined base TypeError: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="bad" base=undefined
+  own message,code,input keys code,input TypeError true true true false true false
+object base TypeError: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="bad" base="still bad"
+  own message,code,input,base keys code,input,base TypeError true true true false true true
+empty TypeError: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="" base=undefined
+  own message,code,input keys code,input TypeError true true true false true false
+lone surrogate TypeError: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="http://[�" base=undefined
+  own message,code,input keys code,input TypeError true true true false true false
+lone surrogate base TypeError: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="x" base="b�"
+  own message,code,input,base keys code,input,base TypeError true true true false true true
+host TypeError: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="http://exa mple.com/" base=undefined
+  own message,code,input keys code,input TypeError true true true false true false
+port TypeError: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="http://example.com:99999/" base=undefined
+  own message,code,input keys code,input TypeError true true true false true false
+ipv6 TypeError: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="http://[::1/" base=undefined
+  own message,code,input keys code,input TypeError true true true false true false
+no args TypeError [ERR_MISSING_ARGS]: The "url" argument must be specified name="TypeError" code="ERR_MISSING_ARGS" message="The \"url\" argument must be specified" input=undefined base=undefined
+  own code,message keys code TypeError true false true false false false
+parse no args TypeError [ERR_MISSING_ARGS]: The "url" argument must be specified name="TypeError" code="ERR_MISSING_ARGS" message="The \"url\" argument must be specified" input=undefined base=undefined
+  own code,message keys code TypeError true false true false false false
+canParse no args TypeError [ERR_MISSING_ARGS]: The "url" argument must be specified name="TypeError" code="ERR_MISSING_ARGS" message="The \"url\" argument must be specified" input=undefined base=undefined
+  own code,message keys code TypeError true false true false false false
+symbol TypeError: Cannot convert a Symbol value to a string name="TypeError" code=undefined message="Cannot convert a Symbol value to a string" input=undefined base=undefined
+  own message keys  TypeError true true true false false false
+symbol base TypeError: Cannot convert a Symbol value to a string name="TypeError" code=undefined message="Cannot convert a Symbol value to a string" input=undefined base=undefined
+  own message keys  TypeError true true true false false false
+throwing toString RangeError: mine name="RangeError" code=undefined message="mine" input=undefined base=undefined
+  own message keys  TypeError false false false false false false
+set href TypeError [ERR_INVALID_URL]: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="not a url" base=undefined
+  own code,input,message keys code,input TypeError true false true false true false
+  after http://example.com/path?q=1#h
+set href empty TypeError [ERR_INVALID_URL]: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="" base=undefined
+  own code,input,message keys code,input TypeError true false true false true false
+set href lone surrogate TypeError [ERR_INVALID_URL]: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="\ud800" base=undefined
+  own code,input,message keys code,input TypeError true false true false true false
+set href relative TypeError [ERR_INVALID_URL]: Invalid URL name="TypeError" code="ERR_INVALID_URL" message="Invalid URL" input="/x" base=undefined
+  own code,input,message keys code,input TypeError true false true false true false
+set href symbol TypeError: Cannot convert a Symbol value to a string name="TypeError" code=undefined message="Cannot convert a Symbol value to a string" input=undefined base=undefined
+  own message keys  TypeError true true true false false false
+  after http://example.com/path?q=1#h
+href error true false string {"value":"Invalid URL","writable":true,"enumerable":false,"configurable":true}
+href error keeps the input true
+binding error makes the input well-formed true
+toString call TypeError Receiver must be an instance of class URL
+href get TypeError Receiver must be an instance of class URL
+href set TypeError Cannot read private member #context from an object whose class did not declare it
+origin get TypeError Cannot read private member #context from an object whose class did not declare it
+protocol get TypeError Cannot read private member #context from an object whose class did not declare it
+protocol set TypeError Cannot read private member #context from an object whose class did not declare it
+username get TypeError Cannot read private member #context from an object whose class did not declare it
+username set TypeError Cannot read private member #context from an object whose class did not declare it
+password get TypeError Cannot read private member #context from an object whose class did not declare it
+password set TypeError Cannot read private member #context from an object whose class did not declare it
+host get TypeError Cannot read private member #context from an object whose class did not declare it
+host set TypeError Cannot read private member #context from an object whose class did not declare it
+hostname get TypeError Cannot read private member #context from an object whose class did not declare it
+hostname set TypeError Cannot read private member #context from an object whose class did not declare it
+port get TypeError Cannot read private member #context from an object whose class did not declare it
+port set TypeError Cannot read private member #context from an object whose class did not declare it
+pathname get TypeError Cannot read private member #context from an object whose class did not declare it
+pathname set TypeError Cannot read private member #context from an object whose class did not declare it
+search get TypeError Receiver must be an instance of class URL
+search set TypeError Cannot read private member #context from an object whose class did not declare it
+searchParams get TypeError Cannot read private member #searchParams from an object whose class did not declare it
+hash get TypeError Cannot read private member #context from an object whose class did not declare it
+hash set TypeError Cannot read private member #context from an object whose class did not declare it
+toJSON call TypeError Receiver must be an instance of class URL
+toString call TypeError Receiver must be an instance of class URL
+href get TypeError Receiver must be an instance of class URL
+href set TypeError Cannot read private member #context from an object whose class did not declare it
+origin get TypeError Cannot read private member #context from an object whose class did not declare it
+protocol get TypeError Cannot read private member #context from an object whose class did not declare it
+protocol set TypeError Cannot read private member #context from an object whose class did not declare it
+username get TypeError Cannot read private member #context from an object whose class did not declare it
+username set TypeError Cannot read private member #context from an object whose class did not declare it
+password get TypeError Cannot read private member #context from an object whose class did not declare it
+password set TypeError Cannot read private member #context from an object whose class did not declare it
+host get TypeError Cannot read private member #context from an object whose class did not declare it
+host set TypeError Cannot read private member #context from an object whose class did not declare it
+hostname get TypeError Cannot read private member #context from an object whose class did not declare it
+hostname set TypeError Cannot read private member #context from an object whose class did not declare it
+port get TypeError Cannot read private member #context from an object whose class did not declare it
+port set TypeError Cannot read private member #context from an object whose class did not declare it
+pathname get TypeError Cannot read private member #context from an object whose class did not declare it
+pathname set TypeError Cannot read private member #context from an object whose class did not declare it
+search get TypeError Receiver must be an instance of class URL
+search set TypeError Cannot read private member #context from an object whose class did not declare it
+searchParams get TypeError Cannot read private member #searchParams from an object whose class did not declare it
+hash get TypeError Cannot read private member #context from an object whose class did not declare it
+hash set TypeError Cannot read private member #context from an object whose class did not declare it
+toJSON call TypeError Receiver must be an instance of class URL
+toString call TypeError Receiver must be an instance of class URL
+href get TypeError Receiver must be an instance of class URL
+href set TypeError Cannot read private member #context from an object whose class did not declare it
+origin get TypeError Cannot read private member #context from an object whose class did not declare it
+protocol get TypeError Cannot read private member #context from an object whose class did not declare it
+protocol set TypeError Cannot read private member #context from an object whose class did not declare it
+username get TypeError Cannot read private member #context from an object whose class did not declare it
+username set TypeError Cannot read private member #context from an object whose class did not declare it
+password get TypeError Cannot read private member #context from an object whose class did not declare it
+password set TypeError Cannot read private member #context from an object whose class did not declare it
+host get TypeError Cannot read private member #context from an object whose class did not declare it
+host set TypeError Cannot read private member #context from an object whose class did not declare it
+hostname get TypeError Cannot read private member #context from an object whose class did not declare it
+hostname set TypeError Cannot read private member #context from an object whose class did not declare it
+port get TypeError Cannot read private member #context from an object whose class did not declare it
+port set TypeError Cannot read private member #context from an object whose class did not declare it
+pathname get TypeError Cannot read private member #context from an object whose class did not declare it
+pathname set TypeError Cannot read private member #context from an object whose class did not declare it
+search get TypeError Receiver must be an instance of class URL
+search set TypeError Cannot read private member #context from an object whose class did not declare it
+searchParams get TypeError Cannot read private member #searchParams from an object whose class did not declare it
+hash get TypeError Cannot read private member #context from an object whose class did not declare it
+hash set TypeError Cannot read private member #context from an object whose class did not declare it
+toJSON call TypeError Receiver must be an instance of class URL
+href get on 1 TypeError Receiver must be an instance of class URL
+href get on http://a/ TypeError Receiver must be an instance of class URL
+call TypeError Class constructor URL cannot be invoked without 'new'

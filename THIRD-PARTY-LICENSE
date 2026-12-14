@@ -545,22 +545,38 @@ Node.js (MIT)
 -------------
 
 Project:  Node.js, the nodejs/node repository on GitHub
-Ported:   crates/ep9_rt/src/web/lib/url.js (the global URLSearchParams of
-          ep9_rt, map M4 W7 piece P4a USP), from lib/internal/url.js (the
-          URLSearchParams part), lib/internal/querystring.js (encodeStr and its
-          tables), lib/querystring.js (unescapeBuffer, unhexTable), with the
+Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
+          URL of ep9_rt, map M4 W7 piece P4a USP and research 38 phase U4),
+          from lib/internal/url.js (the URLSearchParams part, then the URL
+          class: URLContext, URL, its getters, setters, searchParams link and
+          custom inspect methods), lib/internal/querystring.js (encodeStr and
+          its tables), lib/querystring.js (unescapeBuffer, unhexTable), with the
           parts of lib/internal/errors.js, lib/internal/validators.js and
           lib/internal/util.js that it uses. Read from the sources in the node
           v24.22.1 binary; the e2e programs check the results of v24.22.1. No
           recorded source commit (the file comment names the parts that
           differ). The file keeps the "Copyright Joyent, Inc. and other Node
           contributors." header of lib/querystring.js at its top.
+          crates/ep9_rt/src/web/url.rs (research 38 phase U4): the steps of the
+          Parse, CanParse and Update functions of src/node_url.cc (node
+          v24.22.1) over the ep9_url crate: the 9 numbers of a URL written to
+          the caller's Uint32Array, the input string given back when it is the
+          href, the update action numbers; the error of ThrowInvalidURL is made
+          in lib/url.js.
           crates/ep9_rt/tests/e2e/web/test-whatwg-url-*searchparams*.js: node's
           tests of test/parallel at v26.14.0 (193c052e), with the requires
           changed to the helpers of tests/e2e/web/usp/ (common.js and assert.js
           as in the W6 EVT piece; url-searchparams.js is node's
           test/fixtures/url-searchparams.js); a file comment names the parts
           taken out.
+          crates/ep9_rt/tests/e2e/web/test-whatwg-url-*.js (the others, research
+          38 phase U4): node's tests of test/parallel at v24.22.1 (the
+          third_party/node-test pin), with the requires changed to the same
+          helpers (usp/wpt.js is ep9's own small stand-in for node's
+          test/common/wpt.js; usp/url-tests-additional.js and
+          usp/url-setter-tests-additional.js are node's test/fixtures files of
+          those names); a file comment names the rows taken out and the hosts
+          that are .example hosts here.
           crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           stage 3), from lib/events.js. Checked against tag v24.22.1 (the e2e
           reference node); the port has no recorded source commit (the file

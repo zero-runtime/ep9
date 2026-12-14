@@ -40,6 +40,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 | M4 W6 P2 EVT | EventTarget, Event, CustomEvent, MessageEvent (src/node/event_target.rs) | no |
 | M4 W7 P1 ENC | TextEncoder, TextDecoder (src/web/) | no |
 | M4 W7 P4a USP | URLSearchParams (src/web/url.rs, lib/url.js) | no |
+| R38 U4 URL | URL (src/web/url.rs, lib/url.js, on the ada-url port crates/ep9_url) | no |
 
 ## Stage 1 rules
 
@@ -79,21 +80,71 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   there; the e2e reference is v24.22.1). The UTF-8
   step of the byte path (node: C++) uses an array with no prototype. The error builders pass
   their arguments with no array iterator, as node's do (`tests/e2e/web/usp_late_patches.js`).
-- No `URL` yet (piece P4b), so no `url.searchParams`. The hooks of node's static blocks (the
-  list and the URL context of an instance) stay inside `lib/url.js`, not in the record: user
-  code can reach `K` (debt KEEP-SYM; `tests/e2e/web/usp_record.js`).
-- Gap (M): `console.log` of a URLSearchParams or of its iterator does not give node's text (no
-  `util.inspect.custom` methods; node:util is another piece).
+- The hooks of node's static blocks (the list and the URL context of an instance) stay inside
+  `lib/url.js`, not in the record: user code can reach `K` (debt KEEP-SYM;
+  `tests/e2e/web/usp_record.js`). `url.searchParams` and the custom inspect methods came with
+  `URL` (below).
 - Gap (M, RT-PRIMORDIALS): node's `ERR_INVALID_ARG_TYPE` runs the array iterator over its
   expected types (a `for...of`), so after a patch of `%ArrayIteratorPrototype%.next` or
   `Array.prototype[Symbol.iterator]`, `forEach(1)` throws the patch's Error in node v24.22.1;
   ep9 keeps `ERR_INVALID_ARG_TYPE` (an index loop, no user code).
-- Gap: node's `structuredClone` refuses a URLSearchParams (`DataCloneError`). The record's
-  `isURLSearchParams(v)` is the brand check for that refusal; ep9 has no `structuredClone` at
-  this base (piece P1 CLONE adds it).
-- Startup: the bootstrap compiles the file (about 46 KB): `ep9rt -e 0` 2.5 ms -> 4.5 ms, the
-  median of 300 runs (M, release, Mac). Its 5 tables and the error classes are made at their
-  first use.
+- Startup (piece P4a): the bootstrap compiles the file (about 46 KB then): `ep9rt -e 0` 2.5 ms
+  -> 4.5 ms, the median of 300 runs (M, release, Mac). Its 5 tables and the error classes are
+  made at their first use.
+
+## URL (research 38 phase U4)
+
+- A global from the bootstrap, a data property as node's (owner call OC-W6). `lib/url.js` adds
+  the URL class of node v24.22.1's `lib/internal/url.js`: the state is in JS (the href and 9
+  numbers in a `URLContext`), the getters slice the href, and the constructor, `URL.parse`,
+  `URL.canParse` and the setters call 3 host functions of `src/web/url.rs` over `crates/ep9_url`
+  (the port of ada-url v4.1.1; node v24.22.1 has ada 4.0.0):
+
+  ```text
+  new URL(input, base) ─► n.parse(input, base, out) ─► href | undefined (lib/url.js throws)
+  URL.canParse(input, base) ─► n.canParse(input, base) ─► bool
+  url.x = v ─► n.update(href, action, v, out) ─► href | false (the URL stays)
+  out: the array of 9 numbers that lib/url.js keeps (node's urlComponents, a Uint32Array)
+  ```
+
+  A host function throws nothing for a URL that does not parse; it writes the 9 numbers to
+  `out` and gives back the input string itself when the href equals it (node's flow). A
+  Latin-1 or ASCII string goes to ep9_url with no copy; a UTF-16 string becomes UTF-8 in a
+  scratch buffer (a lone surrogate is U+FFFD, as node's `Utf8Value`).
+- Errors as node v24.22.1: the constructor's error is node's binding error, a plain TypeError
+  "Invalid URL" with the own properties `code` (`ERR_INVALID_URL`), `input` and, with a base,
+  `base` (both well-formed, as node makes them from UTF-8); the href setter throws node's
+  `ERR_INVALID_URL` NodeError (`input` kept as given); no argument is `ERR_MISSING_ARGS`
+  (node's form for a function message: `code`, then `message`). node's URL has no
+  `ERR_INVALID_THIS`: a wrong receiver gets the engine's TypeError of a private member
+  (`tests/e2e/web/url_errors.js`).
+- `url.searchParams` is made at its first read and is the same object after. A change of the
+  list reaches the URL at its next read (node's lazy step); a write of `href` or `search` gives
+  the list the new search (`tests/e2e/web/url_search_params.js`).
+- `structuredClone` refuses a URL and a URLSearchParams, also inside another value, with node's
+  `DataCloneError` "Cannot clone object of unsupported type." (code 25). The record's
+  `isURL(v)` (node's `isURLInstance`) and `isURLSearchParams(v)` are the brand checks
+  (`src/clone/write.rs`; `tests/e2e/web/url_clone.js`).
+- `util.inspect` and `console.log` give node's text for a URL, a URLSearchParams and its
+  iterators (node's `[util.inspect.custom]` methods).
+- The e2e copies of node's `test-whatwg-url-*` files that need no `node:url` (28 files in
+  `tests/e2e/web/`), each with its "Rows out" comment, and ep9's own `url_*.js` programs. The
+  WPT data rows (`urltestdata.json`, `setters_tests.json`) run in `crates/ep9_url`'s tests: the
+  rt job has no node-test checkout.
+- Gap: `URL.createObjectURL` and `URL.revokeObjectURL` (they need Blob), and the `node:url`
+  module with its 2 path forms of the constructor (phase U4b).
+- Gap: the `[util.inspect.custom]` methods call the `util.inspect` that the caller passes as
+  their third argument (node's `util.inspect` passes it); node's call their own. A direct call
+  with 2 arguments throws a TypeError in ep9.
+- Gap (engine texts): for a set of a property with only a getter, V8 names a URL receiver
+  `[object URL]` and ep9_vm `#<Object>`; for a private member read on `undefined` or `null`,
+  V8 names the class and ep9_vm writes `#<brand>`. The e2e copy of
+  `test-whatwg-url-custom-properties.js` matches the rest of the text.
+- Startup (U4): the bootstrap compiles `lib/url.js` (about 71 KB, was 46.6 KB): `ep9rt -e 0`
+  5.60 ms -> 6.39 ms, the median of 300 runs (hyperfine -N; 60.1 M -> 70.2 M instructions; M,
+  release, Mac, both binaries in one run), and the boot under `--gc-stress` 4.18 s -> 5.14 s
+  (5 runs; M, debug, Mac). The URL-STARTUP gate of research 38 section 8.4 reads the gc-stress
+  leg on the VM.
 
 ## Stage 2 rules
 

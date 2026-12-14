@@ -12,14 +12,16 @@
 //
 //   LOCK        every [[package]] of crates/ep9_rt/Cargo.lock but ep9_rt is in the root lock with
 //               the same name, version, source and checksum, or named in crates/ep9_rt/lock-extra.txt
-//               (stage 2: the oxc_resolver graph); each line of that list is in the ep9_rt lock and
-//               not in the root lock; the same lock `version`
+//               (stage 2: the oxc_resolver graph; research 38 phase U4: ep9_url, its own workspace);
+//               each line of that list is in the ep9_rt lock and not in the root lock; the same lock
+//               `version`
 //   PROFILE     [profile.release] and [profile.dev-opt] equal to the root ones, key by key; no
 //               other [profile.*] table
 //   PATCH       [patch.crates-io] has the root's keys, each a path "../../" + the root path
 //   DEPS        dependencies: only path entries to ep9_builtins, ep9_bytecode, ep9_frontend,
-//               ep9_heap, ep9_vm (H40 rule A-2) and the exact registry pin oxc_resolver = "=11.24.3"
-//               (plan 07:20; stage 2), no feature list, no build-, dev- or target dependencies
+//               ep9_heap, ep9_vm and ep9_url (H40 rule A-2: "the 5 engine crates and ep9_url", DL
+//               URL-CRATE) and the exact registry pin oxc_resolver = "=11.24.3" (plan 07:20; stage
+//               2), no feature list, no build-, dev- or target dependencies
 //   EXCLUDE     the root [workspace] exclude has "crates/ep9_rt"
 //   FORBID      #![forbid(unsafe_code)] in src/lib.rs and src/bin/ep9rt.rs (a bin is its own
 //               crate root); no `unsafe` in src or tests
@@ -32,7 +34,7 @@
 //   VALUE       no type name Value in src (gc-lint does not see a raw Value; H40 rule 3)
 //   VEC         in turn.rs, keep.rs, globals.rs, module/cjs.rs, the node/ files that hold JS values
 //               (all but node/path.rs), clone/ (but its tests) and web/ (TextEncoder, TextDecoder,
-//               URLSearchParams; all but web/codec.rs) every Vec names its element type on its
+//               URLSearchParams, URL; all but web/codec.rs) every Vec names its element type on its
 //               line, not _, Local or Value, and every .collect has a turbofish (the gc-lint gap)
 //   DEAD        no allow(dead_code) in src (an item for a later stage has expect(dead_code))
 //   URLCRATE    crates/ep9_url (the ada-url port; DL URL-CRATE, research 38 section 4.1) is its
@@ -52,7 +54,8 @@ import { fileURLToPath } from 'node:url';
 const RT = 'crates/ep9_rt';
 // The ada-url port (DL URL-CRATE): its own workspace until the join, 0 dependencies.
 const URL_CRATE = 'crates/ep9_url';
-const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm'];
+// H40 rule A-2 and DL URL-CRATE: the 5 engine crates and ep9_url (the URL class of research 38 phase U4).
+const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url'];
 // The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20).
 const REGISTRY_DEPS = { oxc_resolver: '=11.24.3' };
 const PROFILES = ['profile.release', 'profile.dev-opt'];
@@ -631,6 +634,7 @@ const MUTANTS = [
   ['LOCK', 'rtLock', sub(/\nversion = (\d+)\n/, '\nversion = 99\n'), 'another lock version'],
   ['LOCK', 'lockExtra', sub(/^oxc_resolver .*$/m, ''), 'a new package off the list'],
   ['LOCK', 'lockExtra', add('serde 1.0.0'), 'a list line that is not in the lock'],
+  ['LOCK', 'lockExtra', sub(/^ep9_url .*$/m, ''), 'ep9_url off the list'],
   ['PROFILE', 'rtToml', sub('codegen-units = 1', 'codegen-units = 2'), 'codegen-units 2'],
   ['PROFILE', 'rtToml', add('[profile.dev]\nopt-level = 1'), 'a [profile.dev] table'],
   ['PATCH', 'rtToml', sub('path = "../../third_party/regress"', 'path = "../third_party/regress"'), 'a wrong patch path'],
@@ -638,6 +642,9 @@ const MUTANTS = [
   ['DEPS', 'rtToml', sub('oxc_resolver = "=11.24.3"', 'oxc_resolver = "11.24.3"'), 'a pin that is not exact'],
   ['DEPS', 'rtToml', sub('oxc_resolver = "=11.24.3"', 'oxc_resolver = { version = "=11.24.3", features = ["yarn_pnp"] }'), 'a resolver feature list'],
   ['DEPS', 'rtToml', sub('ep9_vm = { path = "../ep9_vm" }', 'ep9_vm = { path = "../ep9_vm", features = ["jit"] }'), 'a feature list'],
+  ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = { path = "../ep9_url", features = ["std"] }'), 'an ep9_url feature list'],
+  ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = { path = "../../crates/ep9_url" }'), 'an ep9_url path that is not ../ep9_url'],
+  ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = "0.0.0"'), 'ep9_url from the registry'],
   ['DEPS', 'rtToml', add('[dev-dependencies]\ntempfile = "3"'), 'a dev-dependency'],
   ['DEPS', 'rtToml', pre('dev-dependencies = { tempfile = "3" }'), 'a top-level inline dev-dependency'],
   ['DEPS', 'rtToml', add("[target.'cfg(unix)']\ndependencies = { tempfile = \"3\" }"), 'an inline target dependency'],
