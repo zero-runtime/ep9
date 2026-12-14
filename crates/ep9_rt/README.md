@@ -241,13 +241,17 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   instance keeps the id and the JS array of its RegExp objects in private fields, and a
   FinalizationRegistry frees the slab entry after a GC collected the instance (RK-13: memory of
   a pattern stays until that callback runs; route URLPATTERN-HOSTDATA moves the state to HH-8).
-  The RegExp objects have a null prototype and never reach user code (decision 3).
+  A private field on the global object keeps the registry (user code can drop every holder of
+  the class, and a dead registry runs no callback), and a constructor that throws after the slab
+  add (a RangeError at the stack edge) frees its entry at once. The RegExp objects have a null
+  prototype and never reach user code (decision 3).
 - The result of `exec` is node's: a null prototype, the keys in node's order, `{ groups, input }`
   per component (`groups` has a new `{}` as its prototype), `inputs` as given. structuredClone
   refuses an instance (`isURLPattern` of the record; node: a BaseObject with no clone step).
 - Tests: node's 3 `test-urlpattern*.js` files of the pin (each with its "Rows out" comment; no
-  input of a K7 class), ep9's own `url_pattern.js`, and the 2 small WPT urlpattern files that
-  node runs (`wpt-urlpattern-*.js`, with `usp/testharness.js`), plain and gc-stress. The 369
+  input of a K7 class), ep9's own `url_pattern.js` and `url_pattern_args.js` (an argument that
+  is not given is not read), and the 2 small WPT urlpattern files that node runs
+  (`wpt-urlpattern-*.js`, with `usp/testharness.js`), plain and gc-stress. The 369
   cases of `urlpatterntestdata.json` (the ada-url checkout) run in `tests/urlpattern.rs`
   (`tests/urlpattern/data.js`, a copy of WPT's checks) in ep9rt, with node checking the same
   cases, and every 37th case under `--gc-stress` (a full gc-stress run: all 369 pass, about 18
@@ -256,13 +260,25 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   testharness.js (`tests/urlpattern/wpt.js`, node's worker.js steps): 2, 1, 370 and 370 tests
   pass. The cases of ada's tests that need real match results are unit tests of
   `web/url_pattern.rs`.
-- Differences from node: the keys of a `groups` object with 2 or more names are in the order of
-  the group names (node's come from a C++ `unordered_map`); a patch of `RegExp.prototype.exec`
-  takes no part (node's RegExp objects call it; decision 3); ep9's RegExp engine has no
-  backtrack limit, so the probe of the K7 line #1309 gives `false` and `null` where node throws
-  a RangeError (`crates/ep9_url/PORT.md`, "The K7 lines"); a getter called with `new` throws (in
-  node it makes an object); the class and its getters have no own `arguments` and `caller`. The
-  K7 lines (ada v4.1 changes that node 24.22.1, with ada 4.0.0, does not have) hold here too.
+- Differences from node (the K7 lines, ada v4.1 changes that node 24.22.1 with ada 4.0.0 does
+  not have, hold here too):
+  - the keys of a `groups` object with 2 or more names are in the order of the group names
+    (node's come from a C++ `unordered_map`);
+  - a patch of `RegExp.prototype.exec` takes no part (node's RegExp objects call it; decision
+    3), and a match leaves the legacy RegExp statics as they were (`RegExp.$1` to `$9`,
+    `lastMatch`, `input`, `leftContext`, ...; node's matches set them);
+  - ep9's RegExp engine has no backtrack limit, so the probe of the K7 line #1309 gives `false`
+    and `null` where node throws a RangeError (`crates/ep9_url/PORT.md`, "The K7 lines"); its
+    backtrack memory has no cap either, so that probe takes about 1.25 GB per match (2.47 GB
+    peak RSS for its test and exec; node: 241 MB; release, Mac). A match has no time limit, as
+    in node;
+  - a regexp group with more than 254 levels of groups nested in it (253 in `pathname`) is
+    `ERR_INVALID_URL_PATTERN`: the engine takes 255 nested groups, and the source that ada
+    makes adds levels (node takes far deeper);
+  - `Function.prototype.toString` of the class, its getters, `exec` and `test` gives their JS
+    source (node's are C++ functions: `[native code]`);
+  - a getter called with `new` throws (in node it makes an object); the class and its getters
+    have no own `arguments` and `caller`.
 - Startup (U6c): the bootstrap compiles `lib/url_pattern.js` (about 7 KB): `ep9rt -e 0` 6.47 ms
   -> 6.77 ms, the median of 300 runs (hyperfine -N; 74.8 M -> 77.9 M instructions; M, release,
   Mac, both binaries in one run; the base binary is this tree with the URLPattern install taken

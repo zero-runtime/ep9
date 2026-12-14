@@ -29,7 +29,10 @@
 //! the JS array of its RegExp objects in private fields. Rust keeps no JS value: the regex handle
 //! of a stored pattern is an index into that array, and each call gets the array from the JS
 //! (H40 rules 3 and 4). A slab entry goes when the registry's callback runs, after a GC has
-//! collected the instance (research 38 RK-13; route URLPATTERN-HOSTDATA moves the state to HH-8).
+//! collected the instance (research 38 RK-13; route URLPATTERN-HOSTDATA moves the state to HH-8),
+//! or at once when the constructor throws after `n.make` (its catch calls `n.free`). A private
+//! field on the global object keeps the registry, so it lives as long as the runtime (a dead
+//! registry runs no callback).
 //!
 //! **The provider type.** [`Engine`] holds the `&mut Cx` of one call, so a pattern made with it
 //! cannot be stored. The slab holds `UrlPattern<Stored>`: [`Stored`] has the same regex handles
@@ -608,7 +611,8 @@ fn host_get<'s>(
     }
 }
 
-/// `n.free(id)`: the registry callback of a collected instance: its slab entry goes.
+/// `n.free(id)`: the registry callback of a collected instance, and the catch of a constructor
+/// that throws after `n.make`: the slab entry goes.
 fn host_free<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,

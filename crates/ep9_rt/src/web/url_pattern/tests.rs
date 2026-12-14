@@ -52,8 +52,19 @@ fn run_code<T: Send + 'static>(
     before: impl FnOnce(&mut Runtime, Arc<Mutex<Vec<u8>>>) + Send + 'static,
     after: impl FnOnce(&mut Runtime) -> T + Send + 'static,
 ) -> (String, Option<(u8, T)>) {
+    run_code_with(code, false, before, after)
+}
+
+/// [`run_code`], and with `gc_stress` the heap of `ep9rt --gc-stress` (a collection before
+/// every allocation, the heap verifier after each one).
+fn run_code_with<T: Send + 'static>(
+    code: &str,
+    gc_stress: bool,
+    before: impl FnOnce(&mut Runtime, Arc<Mutex<Vec<u8>>>) + Send + 'static,
+    after: impl FnOnce(&mut Runtime) -> T + Send + 'static,
+) -> (String, Option<(u8, T)>) {
     let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-    let opts = RuntimeOptions {
+    let mut opts = RuntimeOptions {
         entry: Entry::Eval {
             code: code.to_string(),
             kind: EntryKind::Auto,
@@ -62,6 +73,10 @@ fn run_code<T: Send + 'static>(
         clock: ClockKind::Test,
         ..RuntimeOptions::default()
     };
+    if gc_stress {
+        opts.heap.gc_stress = 1;
+        opts.heap.verify_after_gc = true;
+    }
     let out = Arc::clone(&buf);
     let joined = std::thread::Builder::new()
         .stack_size(64 << 20)
@@ -549,4 +564,103 @@ fn slab_entries_of_collected_instances_are_freed() {
     if !cfg!(debug_assertions) {
         assert!(live < 20, "{live} of 201 entries live");
     }
+}
+
+/// Review round 1 (C-F1): a constructor that throws after `n.make` returned (a RangeError at the
+/// stack edge, in `State` or in the register call) frees the slab entry that it made. The
+/// program keeps every instance that it made, so no GC frees an entry, and the slab must hold
+/// exactly those (as built, each descent left one entry that no registry cell named, never
+/// freed). The second number proves that a throw came after `n.make`: the init getter ran, and
+/// no later step of `n.make` throws a RangeError (a refused regex is `ERR_INVALID_URL_PATTERN`).
+#[test]
+fn slab_a_throw_after_make_frees_the_entry() {
+    let code = "'use strict';\n\
+        let ran = false, budget = 0, n = 0, m = 0;\n\
+        const kept = [], errs = [];\n\
+        const init = { get pathname() { ran = true; return '/a/:x'; } };\n\
+        function attempt() {\n\
+          ran = false;\n\
+          try { const p = new URLPattern(init); kept[n++] = p; } catch (e) { if (ran) errs[m++] = e; }\n\
+        }\n\
+        function down() { try { down(); } catch (e) {} if (budget > 0) { budget--; attempt(); } }\n\
+        for (let i = 0; i < 4; i++) { budget = 16; down(); }\n\
+        print(n, errs.filter((e) => e instanceof RangeError).length);\n";
+    let (out, joined) = run_code(code, |_, _| (), |rt| rt.shared().patterns.borrow().live());
+    let Some((status, live)) = joined else {
+        panic!("no run: {out}");
+    };
+    assert_eq!(status, 0, "{out}");
+    let mut words = out.split_whitespace().map(str::parse::<usize>);
+    let (Some(Ok(kept)), Some(Ok(late))) = (words.next(), words.next()) else {
+        panic!("output: {out}");
+    };
+    assert!(kept > 0 && late > 0, "no throw after n.make: {out}");
+    assert_eq!(
+        live,
+        kept,
+        "{} slab entries with no instance",
+        live.saturating_sub(kept)
+    );
+}
+
+/// Review round 1 (R2-3b): the registry lives as long as the runtime. Held by the class closure
+/// only, it died together with the last instances once user code had dropped every holder of
+/// the class (the global and the 2 entries of the record `K.mods["ep9:url"]`; `node:url` is not
+/// loaded), and a dead registry runs no callback: every entry stayed. The global is set to
+/// undefined before its delete: a delete alone of a global property still keeps its old value
+/// alive in this engine (seen here: the registry then lived on). The `n` instances must die in
+/// the GC that finds the class dead:
+///
+/// - plain: they are dropped at once, and no GC runs before the class goes;
+/// - gc-stress (a GC before every allocation): an array keeps them until the class goes. A
+///   debug build keeps that array (the objects that its larger native frames still name: the
+///   conservative scan, the rule of `slab_entries_of_collected_instances_are_freed`), so the
+///   count is checked in release builds only there.
+///
+/// As built, the release build fails both (all entries live); a debug build can keep the class
+/// itself through the same scan, so the plain case passes there either way.
+fn entries_freed_with_no_holder_of_the_class(n: usize, gc_stress: bool) {
+    let make = if gc_stress {
+        format!(
+            "let all = [];\n\
+            for (let i = 0; i < {n}; i++) all[i] = new P({{ pathname: '/p' + i + '/:x' }});\n\
+            all = undefined;\n"
+        )
+    } else {
+        format!("for (let i = 0; i < {n}; i++) new P({{ pathname: '/p' + i + '/:x' }});\n")
+    };
+    let code = format!(
+        "'use strict';\n\
+        const K = globalThis[Symbol.for('ep9.rt')];\n\
+        const rec = K.mods['ep9:url'];\n\
+        let P = URLPattern;\n\
+        globalThis.URLPattern = undefined;\n\
+        print(delete globalThis.URLPattern, delete rec.URLPattern, delete rec.isURLPattern, 'node:url' in K.mods);\n\
+        {make}\
+        P = undefined;\n\
+        setTimeout(() => {{ gc(); setTimeout(() => {{ gc(); setTimeout(() => print('done'), 1); }}, 1); }}, 1);\n"
+    );
+    let (out, joined) = run_code_with(
+        &code,
+        gc_stress,
+        |_, _| (),
+        |rt| rt.shared().patterns.borrow().live(),
+    );
+    let Some((status, live)) = joined else {
+        panic!("no run: {out}");
+    };
+    assert_eq!((status, out.as_str()), (0, "true true true false\ndone\n"));
+    if !gc_stress || !cfg!(debug_assertions) {
+        assert!(live * 10 <= n, "{live} of {n} entries live");
+    }
+}
+
+#[test]
+fn slab_entries_freed_with_no_holder_of_the_class() {
+    entries_freed_with_no_holder_of_the_class(100, false);
+}
+
+#[test]
+fn slab_entries_freed_with_no_holder_of_the_class_gc_stress() {
+    entries_freed_with_no_holder_of_the_class(10, true);
 }

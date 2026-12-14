@@ -11,7 +11,8 @@
 //                                the argument forms and its 4 error codes are in Rust)
 //                              ─► the instance gets #id and #regexps (the RegExp objects of the
 //                                pattern; Rust gives each its index there), and the registry
-//                                frees the slab entry once the instance is collected
+//                                frees the slab entry once the instance is collected (a throw
+//                                before the register frees it at once)
 //   p.exec(a, b), p.test(a, b) ─► n.exec / n.test(#id, #regexps, arguments.length, a, b)
 //   the 8 component getters, hasRegExpGroups ─► n.get(#id, 0..8)
 //
@@ -21,6 +22,10 @@
 //   and Reflect.construct work as in node.
 // - The brand check of each method and getter is node's signature check: a receiver that is not
 //   a URLPattern throws V8's TypeError "Illegal invocation" (no code).
+// - The arguments are formal parameters with defaults, and arguments.length gives the count:
+//   node's C++ reads args[i], so an argument that is not given is undefined and no index
+//   accessor on Object.prototype runs (arguments[i] past the end would read it). A default on
+//   the first parameter keeps `length` 0, as node's.
 // - The prototype is node's: the 8 getters, hasRegExpGroups (accessors: enumerable, not
 //   configurable, no setter, name ''), exec and test (enumerable, writable, configurable; not
 //   constructors), then constructor and @@toStringTag 'URLPattern' (not writable, not
@@ -58,6 +63,17 @@
     return o;
   }
 
+  // A dead registry runs no callback, and user code can drop every holder of this closure (the
+  // global, the entries of K.mods["ep9:url"] and K.mods["node:url"]): the registry would then
+  // die with the last instances and their slab entries would stay. A private field on the
+  // global object, which lives as long as the runtime, keeps it; user code cannot read or
+  // delete the field (and must never get the registry: a register(o, id) of a live id would
+  // later free a live pattern).
+  class RegistryHolder extends Stamp {
+    #registry = registry;
+  }
+  new RegistryHolder(globalThis);
+
   class State extends Stamp {
     #id;
     #regexps;
@@ -92,7 +108,7 @@
     }
   }
 
-  function URLPattern() {
+  function URLPattern(input = undefined, baseURL = undefined, options = undefined) {
     if (new.target === undefined) {
       // node's THROW_ERR_CONSTRUCT_CALL_REQUIRED: a TypeError, then its own `code` (a [[Set]],
       // as V8's Object::Set).
@@ -101,9 +117,18 @@
       throw err;
     }
     const regexps = [];
-    const id = n.make(regexps, arguments.length, arguments[0], arguments[1], arguments[2]);
-    new State(this, id, regexps);
-    call(FinalizationRegistryPrototypeRegister, registry, this, id);
+    const id = n.make(regexps, arguments.length, input, baseURL, options);
+    try {
+      new State(this, id, regexps);
+      call(FinalizationRegistryPrototypeRegister, registry, this, id);
+    } catch (e) {
+      // A throw here (a RangeError at the stack edge, in State or in the call of register) comes
+      // before register links a cell, so no callback would ever free the entry. `this` never
+      // reached user code, so the entry can go now. n.free runs from this frame, where n.make
+      // has just run. A termination runs no catch (the entry then stays: memory only).
+      n.free(id);
+      throw e;
+    }
   }
 
   // The getters (name '', length 0) and the 2 methods (no prototype, not constructors).
@@ -121,11 +146,11 @@
   const names = ['protocol', 'username', 'password', 'hostname', 'port', 'pathname', 'search', 'hash',
     'hasRegExpGroups'];
   const methods = {
-    exec() {
-      return State.exec(this, arguments.length, arguments[0], arguments[1]);
+    exec(input = undefined, baseURL = undefined) {
+      return State.exec(this, arguments.length, input, baseURL);
     },
-    test() {
-      return State.test(this, arguments.length, arguments[0], arguments[1]);
+    test(input = undefined, baseURL = undefined) {
+      return State.test(this, arguments.length, input, baseURL);
     },
   };
 
