@@ -41,6 +41,9 @@
 //!  to-ascii     idna::to_ascii, ada's string form: the result, or "" for a failure
 //!  to-unicode   idna::to_unicode
 //!               both printed in quotes; a byte outside 0x21..=0x7E, '"' and '\' as \xHH
+//!  --simd-report  print ep9_url::simd::report() (the body of each SIMD table that this
+//!               process picks, after EP9_SIMD) and stop: run (b) with each body forced
+//!               keeps the line (tools/url-ref/README.md)
 //! ```
 //!
 //! A line that is not one of these forms stops the run (exit 2, its line number on stderr).
@@ -63,8 +66,7 @@ mod json;
 
 use json::Json;
 
-const USAGE: &str =
-    "usage: urldiff [url | setters | to-ascii | to-unicode] [--hex] [--reparse] < JSON lines";
+const USAGE: &str = "usage: urldiff [url | setters | to-ascii | to-unicode] [--hex] [--reparse] < JSON lines | urldiff --simd-report";
 
 /// The setters of a chain: the URL Standard attributes with a setter.
 const SETTERS: [&str; 10] = [
@@ -108,6 +110,10 @@ fn main() -> ExitCode {
             "to-unicode" => mode = Mode::ToUnicode,
             "--hex" => hex = true,
             "--reparse" => reparse = true,
+            "--simd-report" => {
+                println!("{}", ep9_url::simd::report());
+                return ExitCode::SUCCESS;
+            }
             _ => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);

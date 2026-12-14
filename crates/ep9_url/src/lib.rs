@@ -60,6 +60,10 @@
 //!                    href_from_file: U3)                                  fronts: U5a)
 //!  idna              src/ada_idna.cpp, include/ada/ada_idna.h; tables     U2
 //!                    generated from Unicode 17.0.0 in ada's layout
+//!  simd              the SIMD bodies of src/unicode.cpp (simd/tabs),      U5b (simd/mod.rs: not
+//!                    src/helpers.cpp (simd/delim), src/parser.cpp         in ada; the pick, the
+//!                    (simd/scan), src/unicode_percent_encode.cpp          force, the report)
+//!                    (simd/pct)
 //! ```
 //!
 //! The parser (U1c) and the setters (U3) are the callers of the crate items from the public
@@ -70,15 +74,15 @@
 //!
 //! The rules of every module (R38 sections 4.3, 4.4):
 //!
-//! - `#![forbid(unsafe_code)]` until phase U5b (SIMD). Then `deny`, with `unsafe` only in the
-//!   module `simd`, for one form: the call of a `#[target_feature]` body after the run-time test
-//!   of its feature.
+//! - `#![deny(unsafe_code)]` (phase U5b; `forbid` before it), with `unsafe` allowed only in the
+//!   module [`simd`], for one form: the call of a `#[target_feature]` body after the run-time
+//!   test of its feature (rule U-1; `tests/guards.rs` holds the form).
 //! - A URL is user input, and a release build aborts on a panic (H23). So the crate denies the
 //!   lint set of `ep9_rt`'s `web/` (`unwrap_used`, `expect_used`, `indexing_slicing`, `panic`,
 //!   `unreachable`): slices use `.get()`.
 //! - The 2 workspace lints of the root `Cargo.toml` (`unsafe_op_in_unsafe_fn`,
 //!   `undocumented_unsafe_blocks`) do not reach an own workspace, so they are set here.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![deny(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(clippy::undocumented_unsafe_blocks)]
@@ -117,6 +121,11 @@ mod parser;
 mod scheme;
 mod serializers;
 mod setters;
+#[allow(
+    unsafe_code,
+    reason = "R38 D-5, rule U-1: the SIMD bodies (the call of a target-feature body after the run-time test of its feature)"
+)]
+pub mod simd;
 #[cfg_attr(
     not(test),
     expect(

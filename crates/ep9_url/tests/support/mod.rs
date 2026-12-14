@@ -17,6 +17,8 @@
 //!  fast_paths.rs     fast = general (U5a): every L1 data string, seeded inputs and ada's
 //!                    simple_absolute_fuzz and roller through each fast path and the general
 //!                    parser; the can_parse fronts against the validation-only parse
+//!  simd_twin.rs      part 3 of the SIMD twin test (U5b): every L1 data string through every
+//!                    SIMD body against its scalar twin
 //! ```
 //!
 //! **Why these are crate unit tests.** `src/lib.rs` compiles this folder into the crate's unit
@@ -26,8 +28,9 @@
 //! count in `src/host.rs`; U2 removed it with the IDNA boundary it counted.) The tests here call
 //! only the public API (`parse`, `parse_with`, `can_parse`, `can_parse_with`, the getters, the
 //! setters, `origin`, `href_from_file`, `validate`) and the public `transcode`, but for
-//! `fast_paths.rs`: it compares the crate-private fast paths with the general parser alone,
-//! which no public item gives (its module docs). Cargo builds no
+//! `fast_paths.rs` and `simd_twin.rs`: they compare the crate-private fast paths with the general
+//! parser alone, and the crate-private SIMD bodies with their scalar twins, which no public item
+//! gives (their module docs). Cargo builds no
 //! integration test from a subfolder of `tests/` with no `main.rs`, so this folder is built
 //! once.
 //!
@@ -42,6 +45,7 @@ use crate::transcode;
 mod fast_paths;
 pub(crate) mod json;
 mod mutation;
+mod simd_twin;
 mod wpt_url_tests;
 
 /// The urltestdata files of the pin, with their case counts (the objects of the array): the 2

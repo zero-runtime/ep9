@@ -25,7 +25,9 @@
 //!   (`helpers.cpp:48-93, 1088-1091`); `strip_trailing_spaces_from_opaque_path`
 //!   (`helpers.cpp:1029-1041`), a method of `Url` (both need a type of U1b).
 //! - U5b: the SIMD bodies of the 2 host-delimiter scans (`helpers.cpp:241-497, 520-746`,
-//!   `simd/delim.rs`), with `trailing_zeroes` and the NEON mask helpers (`helpers.cpp:180-236`).
+//!   `simd/delim.rs`, table url-delim), with `trailing_zeroes` and the NEON mask helpers
+//!   (`helpers.cpp:180-236`). The 2 finders here call the body of the table; the table loops
+//!   are their scalar twins (`*_scalar`).
 //!
 //! Not ported: `overlaps` (`helpers.cpp:1021-1027`): an input cannot alias the buffer it
 //! changes under Rust borrows (R38 section 4.3); `concat` and `inner_concat`
@@ -34,6 +36,7 @@
 use crate::character_sets;
 use crate::checkers;
 use crate::scheme::SchemeType;
+use crate::simd;
 use crate::tables;
 use crate::unicode;
 
@@ -216,14 +219,26 @@ fn find_in_table(view: &[u8], location: usize, table: &[u8; 256]) -> usize {
 }
 
 /// The next `: / \ ? [` at or after `location`, or `view.len()`: ada
-/// `find_next_host_delimiter_special`, the table body (`helpers.cpp:509-518`).
+/// `find_next_host_delimiter_special` (`helpers.cpp:238-519`), with the body of table
+/// url-delim (`simd::delim`).
 pub(crate) fn find_next_host_delimiter_special(view: &[u8], location: usize) -> usize {
+    simd::delim::find_next_host_delimiter_special(view, location)
+}
+
+/// The scalar twin of [`find_next_host_delimiter_special`]: ada's table body
+/// (`helpers.cpp:509-518`).
+pub(crate) fn find_next_host_delimiter_special_scalar(view: &[u8], location: usize) -> usize {
     find_in_table(view, location, &SPECIAL_HOST_DELIMITERS)
 }
 
-/// The next `: / ? [` at or after `location`, or `view.len()`: ada `find_next_host_delimiter`,
-/// the table body (`helpers.cpp:757-766`).
+/// The next `: / ? [` at or after `location`, or `view.len()`: ada `find_next_host_delimiter`
+/// (`helpers.cpp:520-767`), with the body of table url-delim (`simd::delim`).
 pub(crate) fn find_next_host_delimiter(view: &[u8], location: usize) -> usize {
+    simd::delim::find_next_host_delimiter(view, location)
+}
+
+/// The scalar twin of [`find_next_host_delimiter`]: ada's table body (`helpers.cpp:757-766`).
+pub(crate) fn find_next_host_delimiter_scalar(view: &[u8], location: usize) -> usize {
     find_in_table(view, location, &HOST_DELIMITERS)
 }
 

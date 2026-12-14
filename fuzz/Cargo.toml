@@ -90,10 +90,10 @@ test = false
 doc = false
 bench = false
 
-# The URL parser ep9_url (the ada-url port; research 38 section 9.5, phases U1c, U2, U3 and
-# U5a). CI builds the 6 and replays their seeds (-runs=0); none is in FUZZ_SMOKE: url_parse,
+# The URL parser ep9_url (the ada-url port; research 38 section 9.5, phases U1c, U2, U3, U5a
+# and U5b). CI builds the 7 and replays their seeds (-runs=0); none is in FUZZ_SMOKE: url_parse,
 # url_idna and url_setters join it only after a first clean mutation run (route
-# URL-FUZZ-FIRST); url_transcode, url_can_parse and url_fast_paths are month-end only.
+# URL-FUZZ-FIRST); url_transcode, url_can_parse, url_fast_paths and url_simd are month-end only.
 [[bin]]
 name = "url_parse"
 path = "fuzz_targets/url_parse.rs"
@@ -132,6 +132,13 @@ bench = false
 [[bin]]
 name = "url_fast_paths"
 path = "fuzz_targets/url_fast_paths.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "url_simd"
+path = "fuzz_targets/url_simd.rs"
 test = false
 doc = false
 bench = false
