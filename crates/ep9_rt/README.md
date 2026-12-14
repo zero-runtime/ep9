@@ -128,9 +128,11 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 - `util.inspect` and `console.log` give node's text for a URL, a URLSearchParams and its
   iterators (node's `[util.inspect.custom]` methods).
 - The e2e copies of node's `test-whatwg-url-*` files that need no `node:url` (28 files in
-  `tests/e2e/web/`), each with its "Rows out" comment, and ep9's own `url_*.js` programs. The
-  WPT data rows (`urltestdata.json`, `setters_tests.json`) run in `crates/ep9_url`'s tests: the
-  rt job has no node-test checkout.
+  `tests/e2e/web/`: 26 of the node-test pin and the 2 node v26 files of piece P4a), each with
+  its "Rows out" comment, and ep9's own `url_*.js` programs. The 3 files of the pin that load
+  `node:url` (`-canparse`, `-invalidthis`, `-properties`) wait for phase U4b. The WPT data rows
+  (`urltestdata.json`, `setters_tests.json`) run in `crates/ep9_url`'s tests: the rt job has no
+  node-test checkout.
 - Gap: `URL.createObjectURL` and `URL.revokeObjectURL` (they need Blob), and the `node:url`
   module with its 2 path forms of the constructor (phase U4b).
 - Gap: the `[util.inspect.custom]` methods call the `util.inspect` that the caller passes as
