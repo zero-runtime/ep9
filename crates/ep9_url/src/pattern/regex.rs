@@ -58,7 +58,9 @@
 /// decision 3).
 ///
 /// **Handles.** A regex is the provider's handle: the provider that made a pattern is the one
-/// to pass to its `exec`, `test` and `match`.
+/// to pass to its `exec`, `test` and `match`, or one that reads the same handles
+/// ([`UrlPattern::with_provider`](super::UrlPattern::with_provider): the provider of `ep9_rt`
+/// holds the engine context of one call, so its pattern is stored under a tag type).
 pub trait RegexProvider {
     /// A compiled regular expression: ada `regex_type`.
     type Regex;

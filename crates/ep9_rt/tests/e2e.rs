@@ -31,8 +31,8 @@
 //! exit status and stderr directives (ep9rt adds the timer globals, the keep table, the lazy
 //! globals `process` and `console`, the lazy web globals of map M4 W6, such as `EventTarget`
 //! (`node/event_target.rs`), the V8 stack shim's 3 properties of `Error` (`node/stack.rs`) and
-//! the web globals of map M4 W7 (`web/`: `TextEncoder`, `TextDecoder`, `URLSearchParams`, `URL`)
-//! to the ep9 CLI's globals, and nothing else).
+//! the web globals of map M4 W7 and research 38 (`web/`: `TextEncoder`, `TextDecoder`,
+//! `URLSearchParams`, `URL`, `URLPattern`) to the ep9 CLI's globals, and nothing else).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -269,7 +269,7 @@ fn programs_pass_under_gc_stress() {
 
 /// T1.6: the ep9 CLI's programs through ep9rt. ep9rt also makes the web globals of map M4 W7
 /// at the bootstrap, as data properties (`web/`: `TextEncoder`, `TextDecoder`, `URLSearchParams`,
-/// `URL`); no CLI program reads them.
+/// `URL`, `URLPattern`); no CLI program reads them.
 #[test]
 fn ep9_cli_programs_give_the_same_results() {
     let files = cli_programs();

@@ -24,6 +24,8 @@
 //! | `isURLSearchParams(v)` | the brand check of a URLSearchParams (structuredClone refuses it) |
 //! | `domainToASCII`, `domainToUnicode`, `fileURLToPath`, `pathToFileURL`, `urlToHttpOptions` | the functions of `node:url` ([`make_node_url`] copies them) |
 //! | `getURLOrigin(s)` | node's internal `getURLOrigin` (its one caller is `node:http2`, not built yet) |
+//! | `URLPattern` | the class (the global; phase U6c: `url_pattern.rs` adds it after this file ran) |
+//! | `isURLPattern(v)` | the brand check of a URLPattern (phase U6c, `url_pattern.rs`; structuredClone refuses it) |
 //!
 //! The hooks of node's static blocks (the list and the URL context of a URLSearchParams, the
 //! "modified" mark of a URL) and the 3 private symbols of the URL constructor are not in the
@@ -48,8 +50,9 @@
 //!       Uint32Array there; a plain array was the fastest of 3 forms, lib/url.js):
 //!       protocol_end, username_end, host_start, host_end, port, pathname_start,
 //!       search_start, hash_start, scheme_type (ada's numbers; 4294967295 = omitted)
-//!  require("node:url") ─► make_node_url ─► { URL, URLSearchParams, domainToASCII,
-//!       domainToUnicode, pathToFileURL, fileURLToPath, urlToHttpOptions } (node's order)
+//!  require("node:url") ─► make_node_url ─► { URL, URLPattern, URLSearchParams,
+//!       domainToASCII, domainToUnicode, pathToFileURL, fileURLToPath, urlToHttpOptions }
+//!       (node's order)
 //!
 //!  string in (research 38 section 5.1):  flatten (a GC point, before the view) ─► view
 //!     Latin-1 and ASCII ─► ep9_url gets the view (0 copies)
@@ -105,12 +108,13 @@ const TABLE: [(&str, u32, HostFn); 10] = [
 ];
 
 /// The exports of `node:url` (research 38 phase U4b), in the order of node's `module.exports`
-/// (`lib/url.js` of node v24.22.1), each the record entry of the same name. node's other
-/// exports are not here: the legacy part `Url`, `parse`, `resolve`, `resolveObject`, `format`
-/// (route NODE-URL), `URLPattern` (phase U6c) and `fileURLToPathBuffer` (it gives a `Buffer`,
-/// which `ep9_rt` does not have yet).
+/// (`lib/url.js` of node v24.22.1), each the record entry of the same name (`URLPattern`, phase
+/// U6c: `url_pattern.rs` adds it to the record). node's other exports are not here: the legacy
+/// part `Url`, `parse`, `resolve`, `resolveObject`, `format` (route NODE-URL) and
+/// `fileURLToPathBuffer` (it gives a `Buffer`, which `ep9_rt` does not have yet).
 pub(crate) const NODE_URL: &[&str] = &[
     "URL",
+    "URLPattern",
     "URLSearchParams",
     "domainToASCII",
     "domainToUnicode",
@@ -146,10 +150,11 @@ pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
     Ok(())
 }
 
-/// Whether `v` is a URL or a URLSearchParams of this runtime (the brand checks of the record):
-/// node marks both as not cloneable (`markTransferMode(this, false, false)`), so
-/// structuredClone refuses them. The record is read from `K` (user code can write it): a broken
-/// entry is a `TypeError`.
+/// Whether `v` is a URL, a URLSearchParams or a URLPattern of this runtime (the brand checks of
+/// the record): node marks the first 2 as not cloneable (`markTransferMode(this, false,
+/// false)`), and its URLPattern is a C++ BaseObject with no clone step, so structuredClone
+/// refuses them. The record is read from `K` (user code can write it): a broken entry is a
+/// `TypeError`.
 pub(crate) fn is_uncloneable<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -158,7 +163,7 @@ pub(crate) fn is_uncloneable<'s>(
     let Some(record) = keep::mods_get(cx, k, RECORD)?.and_then(|r| r.as_object()) else {
         return Err(broken_record(cx));
     };
-    for check in ["isURL", "isURLSearchParams"] {
+    for check in ["isURL", "isURLSearchParams", "isURLPattern"] {
         let f = cx.get(record, check)?;
         if !cx.is_callable(f) {
             return Err(broken_record(cx));
