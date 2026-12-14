@@ -411,7 +411,8 @@ fn unhex(word: &str) -> Option<Vec<u8>> {
 
 /// One entry: `Some(href length)` when it parses (module docs). The result, a failure too, is
 /// put in one `Box` under `black_box` and freed at the end: the `new ada::result` and
-/// `ada_free` of ada's C API, so both S-A loops do the same work per entry.
+/// `ada_free` of ada's C API. Harness work is close, not equal: the C side makes 2 more API
+/// calls per entry (`ada_is_valid`, `ada_get_href`); this side reads the `Result` once.
 fn parse_entry(e: &Entry) -> Option<usize> {
     let url = match &e.base {
         None => ep9_url::parse(black_box(&e.input), None),
