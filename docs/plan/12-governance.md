@@ -209,3 +209,9 @@ Draft template (fields): project and ref; status; ep9 need (milestone, gate, due
 | pxfm licence and missing provenance notes | `~/.cargo/registry/src/*/pxfm-0.1.30/Cargo.toml:38`; no "core-math" or "llvm" in its `src/` (grep, 2026-10-20) |
 | oxc issues | https://github.com/oxc-project/oxc/issues/11793, https://github.com/oxc-project/oxc/issues/21953 |
 | oxc 0.155.0 ParseOptions | `~/.cargo/registry/src/*/oxc_parser-0.155.0/src/lib.rs:222-270` (fields: parse_regular_expression, allow_return_outside_function, preserve_parens, allow_v8_intrinsics, enable_ident_hashes) |
+
+**Note (2026-12-13, R38 phase U1a; DL URL-ADA-PORT, URL-CRATE): the §1.3 duty of the ada-url port.** The crate of the port is in the tree from this phase on. Its duty is a note here, after the last cited line of the file, and not a §1.3 row: a row there would move the cited lines below it (R38 section 11). The columns are those of the §1.3 table.
+
+| Planned code | From | Licence | In the source | In shipped binaries |
+|---|---|---|---|---|
+| ada-url port (`crates/ep9_url`, the WHATWG URL parser; `crates/ep9_url/PORT.md` maps every ada file) | ada-url v4.1.1 (`third_party/ada-url.commit`) | MIT OR Apache-2.0; ep9 takes the MIT side | The 2 header lines per ported file (they name the ada path, the commit and the entry); entry "ada-url (MIT)" in `THIRD-PARTY-LICENSE` with ada's `LICENSE-MIT`, the one place of its copyright line | Include the MIT notice in the release notices |

@@ -1742,7 +1742,8 @@ jobs:
   #               the cold.mjs tests
   #   jitless ... clippy and cargo test with --no-default-features
   #   release ... cargo test --release; ep9_inspector (fmt, clippy, rustdoc, tests in debug and
-  #               release)
+  #               release); ep9_url (the ada-url sync, fmt, clippy, rustdoc, tests in debug and
+  #               release; 2 wasm32 builds on linux-x64)
   # Why: in run 47824949498 the debug e2e test programs_pass_under_gc_stress took 4175 s on
   # windows-x64 (M), and the one job ran it twice (default features, then --no-default-features),
   # so rt (windows-x64) hit its 150 min timeout. Every leg has all the set-up steps (node too: the
@@ -1837,3 +1838,45 @@ jobs:
           cargo rustdoc --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
           cargo test --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target
           cargo test --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target --release
+      # crates/ep9_url (the ada-url port; research 38, DL URL-CRATE): its own workspace with 0
+      # dependencies, as ep9_inspector, so the root Cargo.lock does not change. Its tests read the
+      # git-ignored checkout third_party/ada-url (scripts/sync-ada-url.sh, pin
+      # third_party/ada-url.commit), keyed by the pin as the test262 checkout; with
+      # EP9_URL_REQUIRE_ADA=1 a missing checkout fails the tests (a local run prints a skip line).
+      # The leg time is read again on the first run with these steps (rule 25; the release leg
+      # limit above is 30 min).
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        with:
+          path: third_party/ada-url
+          key: ada-url-${{ runner.os }}-${{ hashFiles('third_party/ada-url.commit', 'third_party/patches/ada-url/**') }}
+      # One retry: the fetch is the only network step (a failed fetch leaves no stamp).
+      - name: Sync third_party/ada-url
+        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        run: |
+          bash scripts/sync-ada-url.sh || {
+            echo "::warning::scripts/sync-ada-url.sh failed; one retry in 20 s"
+            sleep 20
+            bash scripts/sync-ada-url.sh
+          }
+      - name: ep9_url (fmt, clippy, rustdoc, tests in debug and release)
+        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        env:
+          EP9_URL_REQUIRE_ADA: '1'
+        run: |
+          cargo fmt --manifest-path crates/ep9_url/Cargo.toml --check
+          cargo clippy --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --all-targets -- -D warnings
+          cargo rustdoc --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
+          cargo test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target
+          cargo test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --release
+      # R38 section 5.2: the crate builds for wasm32, with simd128 off and on (the simd128 bodies
+      # come in phase U5b; the 2 builds hold from the start). Their own target dirs, so the
+      # RUSTFLAGS of a build do not touch the leg's cache.
+      - name: ep9_url wasm32 builds (simd128 off and on)
+        if: ${{ !cancelled() && matrix.leg == 'release' && matrix.target.name == 'linux-x64' }}
+        run: |
+          rustup target add wasm32-unknown-unknown
+          for tf in -simd128 +simd128; do
+            CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=$tf" \
+              cargo build --manifest-path crates/ep9_url/Cargo.toml --locked --target wasm32-unknown-unknown --target-dir "$RUNNER_TEMP/url-wasm$tf"
+          done

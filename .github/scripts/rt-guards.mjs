@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // rt-guards.mjs: the rules of crates/ep9_rt (lane L5 stage 1; H40) that cargo, clippy and gc-lint
-// do not check. File reads only: no cargo, no network.
+// do not check, and the manifest rule of crates/ep9_url (URLCRATE, below). File reads only: no
+// cargo, no network.
 //
 //   node .github/scripts/rt-guards.mjs [--root <repo>]    the checks; exit 0 if all pass, else 1
 //   node .github/scripts/rt-guards.mjs --self-test        each check against its mutants; exit 0/1
@@ -34,6 +35,14 @@
 //               URLSearchParams; all but web/codec.rs) every Vec names its element type on its
 //               line, not _, Local or Value, and every .collect has a turbofish (the gc-lint gap)
 //   DEAD        no allow(dead_code) in src (an item for a later stage has expect(dead_code))
+//   URLCRATE    crates/ep9_url (the ada-url port; DL URL-CRATE, research 38 section 4.1) is its
+//               own workspace too, with 0 dependencies: its Cargo.toml has no dependency table
+//               or key of any kind ([dependencies], [dev-dependencies], [build-dependencies],
+//               [workspace.dependencies], dotted keys) and no [target.*] table, every table and
+//               key name is plain (bare keys and dots: no quote, escape or space around a dot),
+//               and its [profile.release] and [profile.dev-opt] equal the root ones, key by key,
+//               with no other [profile.*] table (the PROFILE rule). dep-guards.sh check 32 keeps
+//               root members off it now; checks 31 and 32 read it as a root member after the join
 //
 // Every Rust check reads code outside comments (strings stay); TOML checks read outside comments.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -41,6 +50,8 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const RT = 'crates/ep9_rt';
+// The ada-url port (DL URL-CRATE): its own workspace until the join, 0 dependencies.
+const URL_CRATE = 'crates/ep9_url';
 const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm'];
 // The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20).
 const REGISTRY_DEPS = { oxc_resolver: '=11.24.3' };
@@ -276,6 +287,7 @@ export function load(root) {
   return {
     rootToml: read('Cargo.toml'),
     rtToml: read(`${RT}/Cargo.toml`),
+    urlToml: read(`${URL_CRATE}/Cargo.toml`),
     rootLock: read('Cargo.lock'),
     rtLock: read(`${RT}/Cargo.lock`),
     lockExtra: read(`${RT}/lock-extra.txt`),
@@ -318,6 +330,34 @@ function lockPackages(text) {
   return { version, packages };
 }
 
+/** The PROFILE rule for the manifest `toml` of `who`: [profile.release] and [profile.dev-opt]
+ * equal to the root ones, key by key, and no other [profile.*] table. */
+function profileErrs(rootToml, toml, who) {
+  const root = parseToml(rootToml);
+  const own = parseToml(toml);
+  const errs = [];
+  for (const t of own) {
+    if (/^profile(\.|$)/.test(t.name) && !PROFILES.includes(t.name)) {
+      errs.push(`[${t.name}] is not a root copy`);
+    }
+  }
+  for (const name of PROFILES) {
+    const a = table(root, name);
+    const b = table(own, name);
+    if (!a || !b) {
+      errs.push(`[${name}] is missing (root ${!!a}, ${who} ${!!b})`);
+      continue;
+    }
+    const keys = new Set([...a.entries.keys(), ...b.entries.keys()]);
+    for (const k of keys) {
+      if (show(a.entries.get(k)) !== show(b.entries.get(k))) {
+        errs.push(`[${name}] ${k}: ${show(b.entries.get(k))}, root ${show(a.entries.get(k))}`);
+      }
+    }
+  }
+  return errs;
+}
+
 export const CHECKS = {
   LOCK(input) {
     const root = lockPackages(input.rootLock);
@@ -356,29 +396,7 @@ export const CHECKS = {
   },
 
   PROFILE(input) {
-    const root = parseToml(input.rootToml);
-    const rt = parseToml(input.rtToml);
-    const errs = [];
-    for (const t of rt) {
-      if (/^profile(\.|$)/.test(t.name) && !PROFILES.includes(t.name)) {
-        errs.push(`[${t.name}] is not a root copy`);
-      }
-    }
-    for (const name of PROFILES) {
-      const a = table(root, name);
-      const b = table(rt, name);
-      if (!a || !b) {
-        errs.push(`[${name}] is missing (root ${!!a}, ep9_rt ${!!b})`);
-        continue;
-      }
-      const keys = new Set([...a.entries.keys(), ...b.entries.keys()]);
-      for (const k of keys) {
-        if (show(a.entries.get(k)) !== show(b.entries.get(k))) {
-          errs.push(`[${name}] ${k}: ${show(b.entries.get(k))}, root ${show(a.entries.get(k))}`);
-        }
-      }
-    }
-    return { errs, note: PROFILES.join(', ') };
+    return { errs: profileErrs(input.rootToml, input.rtToml, 'ep9_rt'), note: PROFILES.join(', ') };
   },
 
   PATCH(input) {
@@ -542,6 +560,41 @@ export const CHECKS = {
       errs: hits(input, `${RT}/src/`, /allow\s*\(\s*dead_code\b/).map((at) => `allow(dead_code) at ${at}`),
     };
   },
+
+  URLCRATE(input) {
+    const tables = parseToml(input.urlToml);
+    const errs = [];
+    // Every table and key name is plain: bare keys joined by dots, with no quote, escape or
+    // space around a dot. TOML drops those spaces and reads those escapes, so for any other
+    // spelling the text is not the key path: `[target . 'cfg(unix)' . dev-dependencies]` and
+    // `["dev-dependencie\u0073"]` are dependency tables to cargo. On a plain name the text is
+    // the path, and the tests below read it: a dependency table by its header or by the full
+    // dotted path of a key, as in DEPS; here [dependencies] itself is not allowed either, and
+    // no [target.*] table at all. (parseToml drops the quotes around a key; what is left must be
+    // plain too.)
+    const plain = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
+    const depPath = /(^|\.)((dev|build)[-_])?dependencies(\.|$)/;
+    for (const t of tables) {
+      if (t.name !== '' && !plain.test(t.name)) {
+        errs.push(`[${t.name}] is not a plain dotted name (${URL_CRATE}: bare keys only, no quote, escape or space around a dot)`);
+        continue;
+      }
+      if (depPath.test(t.name) || /^target(\.|$)/.test(t.name)) {
+        errs.push(`[${t.name}] (${URL_CRATE} has no dependency or target table)`);
+        continue;
+      }
+      for (const k of t.entries.keys()) {
+        if (!plain.test(k)) {
+          errs.push(`key ${show(k)} ${t.name ? `in [${t.name}]` : 'at the top'} is not a plain dotted name (${URL_CRATE}: bare keys only)`);
+          continue;
+        }
+        const path = [t.name, k].filter(Boolean).join('.');
+        if (depPath.test(path) || /^target(\.|$)/.test(path)) errs.push(`${path} (${URL_CRATE} has no dependency or target key)`);
+      }
+    }
+    errs.push(...profileErrs(input.rootToml, input.urlToml, 'ep9_url'));
+    return { errs, note: `${URL_CRATE}: 0 dependencies; ${PROFILES.join(', ')}` };
+  },
 };
 
 export function runChecks(input) {
@@ -608,6 +661,23 @@ const MUTANTS = [
   ['VEC', `${RT}/src/node/inspect.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in node/inspect.rs"],
   ['VEC', `${RT}/src/clone/write.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in clone/write.rs"],
   ['DEAD', `${RT}/src/state.rs`, add('#[allow(dead_code)]\nfn z() {}'), 'allow(dead_code)'],
+  ['URLCRATE', 'urlToml', sub('\n[workspace]\n', '\n[workspace]\n\n[dependencies]\nidna = "1"\n'), 'a dependency'],
+  ['URLCRATE', 'urlToml', sub('\n[workspace]\n', '\n[workspace]\n\n[dependencies]\n'), 'an empty [dependencies] table'],
+  ['URLCRATE', 'urlToml', add('[dev-dependencies]\nproptest = "1"'), 'a dev-dependency'],
+  ['URLCRATE', 'urlToml', add('[build-dependencies]\ncc = "1"'), 'a build-dependency'],
+  ['URLCRATE', 'urlToml', add("[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\""), 'a target dependency'],
+  ['URLCRATE', 'urlToml', pre('dependencies.url = "2"'), 'a top-level dotted dependency key'],
+  ['URLCRATE', 'urlToml', sub('\n[workspace]\n', '\n[workspace]\ndependencies = { url = "2" }\n'), 'a workspace dependency key'],
+  ['URLCRATE', 'urlToml', sub('codegen-units = 1', 'codegen-units = 2'), 'a release profile off the root'],
+  ['URLCRATE', 'urlToml', sub('incremental = true', 'incremental = false'), 'a dev-opt profile off the root'],
+  ['URLCRATE', 'urlToml', add('[profile.dev]\nopt-level = 1'), 'a [profile.dev] table'],
+  // TOML drops the spaces around a dot and reads the escapes of a quoted name: each of these is a
+  // table or key that cargo reads, but its text hides it from a test on the raw name.
+  ['URLCRATE', 'urlToml', add("[target . 'cfg(unix)' . dev-dependencies]\nlibc = \"0.2\""), 'a target dev-dependency, spaces around the dots'],
+  ['URLCRATE', 'urlToml', add('[dependencies . libc]\nversion = "0.2"'), 'a dependency table, spaces around the dot'],
+  ['URLCRATE', 'urlToml', add('["dev-dependencie\\u0073"]\nproptest = "1"'), 'a dev-dependency header with an escape'],
+  ['URLCRATE', 'urlToml', pre('"dev-dependencie\\u0073" = { proptest = "1" }'), 'a top-level dev-dependency key with an escape'],
+  ['URLCRATE', 'urlToml', add('[profile . dev]\nopt-level = 1'), 'a [profile.dev] table, spaces around the dot'],
 ];
 
 /** Code in a comment is not code: each of these must leave every check passing. */
