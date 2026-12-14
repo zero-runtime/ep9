@@ -137,11 +137,12 @@ const PIECES: &[&[u8]] = &[
     b"+",
 ];
 
-/// A deterministic generator (plain xorshift64, the form of the parser's unit tests).
-struct Rng(u64);
+/// A deterministic generator (plain xorshift64, the form of the parser's unit tests). The
+/// fast = general test (`fast_paths.rs`) uses it too, with its own seed.
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -149,13 +150,13 @@ impl Rng {
     }
 
     /// A number in `0..n` (`n > 0`).
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 }
 
 /// One mutated input (module docs).
-fn mutate(rng: &mut Rng, corpus: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn mutate(rng: &mut Rng, corpus: &[Vec<u8>]) -> Vec<u8> {
     let mut s = corpus[rng.below(corpus.len())].clone();
     for _ in 0..1 + rng.below(4) {
         let len = s.len();
@@ -250,15 +251,15 @@ fn rebuild(url: &Url) -> String {
 /// A check that failed: its name, which the log line shows, and the details, which can hold
 /// bytes of the case and show only with `EP9_URL_SHOW_CASES=1` (module docs).
 #[derive(Debug)]
-struct Failure {
+pub(super) struct Failure {
     /// The check (no byte of the case).
-    check: String,
+    pub(super) check: String,
     /// What the check saw (bytes of the case).
-    detail: String,
+    pub(super) detail: String,
 }
 
 impl Failure {
-    fn new(check: &str, detail: String) -> Failure {
+    pub(super) fn new(check: &str, detail: String) -> Failure {
         Failure {
             check: check.to_string(),
             detail,
@@ -342,10 +343,10 @@ thread_local! {
 /// Runs the checks of one case; a panic becomes the failure "no panic" with its source place.
 /// With `quiet`, the panic hook prints nothing for a panic on this thread (its message can
 /// hold the case); a panic on any other thread goes to the hook that was there before.
-fn run_checks(
+pub(super) fn run_checks<T>(
     quiet: bool,
-    checks: impl FnOnce() -> Result<bool, Failure>,
-) -> Result<bool, Failure> {
+    checks: impl FnOnce() -> Result<T, Failure>,
+) -> Result<T, Failure> {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
         let before = panic::take_hook();
@@ -399,7 +400,8 @@ fn failure_line(
 fn failure_lines_hold_no_case_bytes() {
     let input = b"http://192.0.2.7/case-bytes";
     let base = Some(&b"http://example.com/base-bytes"[..]);
-    let panicked = run_checks(true, || panic!("{}", String::from_utf8_lossy(input))).unwrap_err();
+    let panicked =
+        run_checks::<bool>(true, || panic!("{}", String::from_utf8_lossy(input))).unwrap_err();
     assert!(panicked.check.starts_with("no panic (at "), "{panicked:?}");
     assert!(panicked.check.contains("mutation.rs:"), "{panicked:?}");
     let failed = Failure::new(

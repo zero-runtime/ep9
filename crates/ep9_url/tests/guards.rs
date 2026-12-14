@@ -1,6 +1,6 @@
 //! The text guards of R38 rule P-1 on the files that edit the offsets of a URL, the marks of
 //! rule P-2 in the host parser, the parser and the setters, and the limit marks of rule P-3 in
-//! the setters.
+//! the setters and the fast paths.
 //!
 //! ```text
 //!  src/url.rs, src/host.rs, src/parser.rs, src/setters.rs (code lines; `//` comment lines
@@ -12,11 +12,17 @@
 //!            is written on a widened value (`u64::from(offset) + k`, `ix_add`), which
 //!            puts a `)` between the name and the operator
 //!
+//!  src/fast.rs (the fast paths, U5a) ──► no `saturating_` and no `wrapping_` operation;
+//!       its offsets are written only by hit_components (each of the 7 through offset_of)
+//!       and one `components.search_start = offset_of(..)` (rule P-3: a position past the
+//!       bound breaks the flow). Its `usize` positions in the input carry ada's names
+//!       (host_end, ...), so the `+` / `-` guard above does not fit it.
+//!
 //!  src/host.rs ──► each ada line that writes `is_valid` (R38 rule P-2) is named: the 26
 //!                  `return is_valid = false` lines at their `Err`, the 5 other lines in a
 //!                  comment
 //!
-//!  src/parser.rs ─► the same for parse_url_impl (parser.cpp): the 5 `is_valid = false` lines
+//!  src/parser.rs ─► the same for parse_url_impl (parser.cpp): the 6 `is_valid = false` lines
 //!                   that the port keeps at their `Err`, the 4 `return url` lines after a
 //!                   failed call at the call's `?`, and the base check in a comment
 //!
@@ -32,6 +38,9 @@ const FILES: [(&str, &str); 4] = [
     ("src/parser.rs", include_str!("../src/parser.rs")),
     ("src/setters.rs", include_str!("../src/setters.rs")),
 ];
+
+/// The fast paths (phase U5a), under the guards of their own (module docs).
+const FAST: (&str, &str) = ("src/fast.rs", include_str!("../src/fast.rs"));
 
 /// The lines of ada's setters (`url_aggregator.cpp`) that write `is_valid`: the reset after a
 /// failed `parse_port` in `set_port` (`:361`), and in `set_host_or_hostname` the copy
@@ -57,10 +66,11 @@ const P2_ERR_LINES: [u32; 26] = [
 const P2_SET_LINES: [u32; 5] = [594, 617, 629, 649, 660];
 
 /// The `is_valid = false` lines of ada's `parse_url_impl` (`parser.cpp:1840-2863`) that the
-/// port keeps: the limit at the exits (`:1875`), the input length (`:1890`), the no scheme
-/// state (`:2100`), the authority state (`:2249`) and the host state (`:2513`). Not here:
-/// `:1879` (the `ada::url` form, R38 D-2) and `:1931`, `:1941` (the fast entries, U5a).
-const P2_PARSER_ERR_LINES: [u32; 5] = [1875, 1890, 2100, 2249, 2513];
+/// port keeps: the limit at the exits (`:1875`), the input length (`:1890`), the limit of a
+/// fast entry's hit (`:1931`, U5a), the no scheme state (`:2100`), the authority state
+/// (`:2249`) and the host state (`:2513`). Not here: `:1879` and `:1941` (the `ada::url`
+/// form, R38 D-2).
+const P2_PARSER_ERR_LINES: [u32; 6] = [1875, 1890, 1931, 2100, 2249, 2513];
 
 /// The `return url` lines after a call that failed (the host parser at `:2496`, `:2522`,
 /// `:2749`; the port parser at `:2577`), each at the `?` of the call, and the base check
@@ -96,7 +106,7 @@ fn code_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 #[test]
 fn no_saturating_or_wrapping_arithmetic() {
     let mut found = Vec::new();
-    for (name, text) in FILES {
+    for (name, text) in FILES.into_iter().chain([FAST]) {
         for (n, line) in code_lines(text) {
             if line.contains("saturating_") || line.contains("wrapping_") {
                 found.push(format!("{name}:{n}: {}", line.trim()));
@@ -131,6 +141,41 @@ fn no_raw_offset_arithmetic() {
         found.is_empty(),
         "rule P-1: no `+`, `-`, `+=` or `-=` on an offset (url::shift changes it; a read of \
          offset + k widens first):\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn fast_paths_write_offsets_through_offset_of() {
+    let (name, fast) = FAST;
+    let mut found = Vec::new();
+    for (n, line) in code_lines(fast) {
+        let writes = (line.contains("components.") && line.contains(" = "))
+            || line.contains("components = ");
+        if writes
+            && !line.contains(".components = hit_components(")
+            && !line.contains(".components.search_start = offset_of(")
+        {
+            found.push(format!("{name}:{n}: {}", line.trim()));
+        }
+    }
+    let body = fast
+        .split("fn hit_components(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .unwrap_or_default();
+    for offset in OFFSETS {
+        let direct = format!("{offset}: offset_of(at.");
+        let omitted = format!("{offset}: at.{offset}.map_or(OMITTED, |p| offset_of(p, flow))");
+        if !body.contains(&direct) && !body.contains(&omitted) {
+            found.push(format!(
+                "{name}: hit_components does not write {offset} by offset_of"
+            ));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "rule P-3: the fast paths write an offset only through offset_of:\n{}",
         found.join("\n")
     );
 }

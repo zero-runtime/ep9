@@ -9,7 +9,8 @@
 //! ```text
 //!  parse_url_impl::<STORE_VALUES>(input, base, limit)               parser.cpp:1840-2863
 //!   input longer than the limit                    -> Err            :1886-1891
-//!   (U5a: the simple absolute and relative fast entries, :1902-1946)
+//!   STORE_VALUES: the simple absolute and relative fast entries      :1902-1946
+//!     (fast_entry, fast.rs); a hit: its href against the limit, the URL out
 //!   tabs and newlines out (a copy only when there is one)            :1950-1960
 //!   C0 controls and spaces off both ends                             :1964
 //!   STORE_VALUES: reserve the next power of two of the input length  :1966-1983
@@ -51,10 +52,12 @@
 //!  ada_log, ADA_ASSERT_TRUE(validate())        none; debug_assert!
 //! ```
 //!
-//! Not here: the simple absolute and relative fast entries and their scanners
-//! (`parser.cpp:1-1839` and the call at `:1902-1946`) are phase U5a (`fast.rs`, R38 section
-//! 3); each must give the result of this general parser. The `ada::url` form of the template
-//! (`result_type_is_ada_url`) is out (R38 D-2). `parse_url` (`parser.h:59`,
+//! Not here: the simple absolute and relative fast paths and their scanners
+//! (`parser.cpp:1-1839`) are in `fast.rs` (phase U5a, R38 section 3); this file has their
+//! call (`:1902-1946`, [`fast_entry`]). Each gives the result of the general parser below, or
+//! declines. [`parse_url_body`] with `FAST_ENTRIES = false` is the general parser alone: the
+//! tests and the fuzz target `url_fast_paths` compare the 2. The `ada::url` form of the
+//! template (`result_type_is_ada_url`) is out (R38 D-2). `parse_url` (`parser.h:59`,
 //! `parser.cpp:2888-2891`) is `parse_url_impl::<true>`; `lib.rs` calls that.
 //!
 //! The reserve size is ada's formula, not R38's `checked_next_power_of_two` (the two differ
@@ -67,6 +70,7 @@ use std::borrow::Cow;
 use crate::character_sets;
 use crate::checkers;
 use crate::error::ParseError;
+use crate::fast;
 use crate::helpers;
 use crate::scheme::SchemeType;
 use crate::state::State;
@@ -122,6 +126,53 @@ pub(crate) fn parse_url_with_flow<const STORE_VALUES: bool>(
     user_input: &[u8],
     base_url: Option<&Url>,
     max_input_length: u32,
+    flow: Flow,
+) -> Result<Url, ParseError> {
+    parse_url_body::<STORE_VALUES, true>(user_input, base_url, max_input_length, flow)
+}
+
+/// The fast entry of a parse that stores values: ada `parser.cpp:1902-1926`. With no base the
+/// simple absolute path runs when the host is not an IP literal and no `@` comes before the
+/// first `/ ? #` (ada skips the call for those, so IPv4, IPv6 and credentials do not pay for a
+/// miss); with a base the simple relative path runs. `None` is a miss. The fast paths run on a
+/// new flow with the bound of the parse: a break there is a miss, and `flow` stays as it is.
+fn fast_entry(
+    user_input: &[u8],
+    base_url: Option<&Url>,
+    max_input_length: u32,
+    flow: &Flow,
+) -> Option<Url> {
+    let Some(base_url) = base_url else {
+        let p = user_input;
+        let n = p.len();
+        let host_start = if n >= 8 && p.get(4..7) == Some(b"://") {
+            7
+        } else if n >= 9 && p.get(5..8) == Some(b"://") {
+            8
+        } else {
+            0
+        };
+        let host_first = if host_start != 0 {
+            p.get(host_start).copied()
+        } else {
+            None
+        };
+        let skip_ip = host_first.is_some_and(|c| c == b'[' || c.is_ascii_digit());
+        if skip_ip || (host_start != 0 && fast::authority_has_at(p, host_start)) {
+            return None;
+        }
+        return fast::try_parse_simple_absolute(user_input, max_input_length, flow.same_bound());
+    };
+    fast::try_parse_simple_relative(user_input, base_url, max_input_length, flow.same_bound())
+}
+
+/// The body of the parser: [`parse_url_with_flow`] with `FAST_ENTRIES = true` (ada's code);
+/// with `false`, the general parser alone (no fast entry), which the tests of `fast.rs` and
+/// the fuzz target `url_fast_paths` compare with the fast paths.
+pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>(
+    user_input: &[u8],
+    base_url: Option<&Url>,
+    max_input_length: u32,
     mut flow: Flow,
 ) -> Result<Url, ParseError> {
     let mut url = Url::new(max_input_length);
@@ -133,7 +184,18 @@ pub(crate) fn parse_url_with_flow<const STORE_VALUES: bool>(
     }
     // ada :1895-1897 `url.is_valid &= base_url->is_valid`: a Url is always a URL that parsed.
 
-    // U5a: the simple absolute and relative fast entries (parser.cpp:1902-1946) go here.
+    // Simple absolute / relative fast paths (before the tab and newline scan).
+    if STORE_VALUES
+        && FAST_ENTRIES
+        && let Some(url) = fast_entry(user_input, base_url, max_input_length, &flow)
+    {
+        if url.buffer.len() as u64 > u64::from(max_input_length) {
+            return Err(ParseError::Invalid); // ada :1931
+        }
+        debug_assert!(url.validate(), "{}", url.to_diagram());
+        debug_assert!(url.buffer.is_ascii(), "invariant I-1: {}", url.to_diagram());
+        return Ok(url);
+    }
 
     let mut state = State::SchemeStart;
 
@@ -1507,6 +1569,36 @@ mod tests {
         assert!(parse_url_impl::<false>(input, None, 8).is_err());
         // An input with spaces that trim off still counts them.
         assert!(parse_url_impl::<true>(b" http://h/ ", None, 10).is_err());
+    }
+
+    #[test]
+    fn fast_entries_are_wired() {
+        // The parse that stores values runs the fast entries (ada :1902-1946); the 2 results
+        // that show it. A relative hit keeps the base's host type (fast.rs docs), where the
+        // general parser leaves the default.
+        let base = parse("http://1.2.3.4/a/b", None).unwrap();
+        assert_eq!(parse("c", Some(&base)).unwrap().host_type, HostType::Ipv4);
+        let general = parse_url_body::<true, false>(b"c", Some(&base), u32::MAX, Flow::new());
+        assert_eq!(general.unwrap().host_type, HostType::Default);
+        // An absolute hit holds a copy of the input; the general parser reserves the next
+        // power of two of the input length first (ada :1966-1983).
+        let input = b"https://example.com/a";
+        let hit = parse_url_impl::<true>(input, None, u32::MAX).unwrap();
+        assert_eq!(hit.buffer.capacity(), input.len());
+        let general = parse_url_body::<true, false>(input, None, u32::MAX, Flow::new()).unwrap();
+        assert_eq!(general.buffer.capacity(), 32);
+        assert_eq!(hit, general);
+        // The validation-only form has no fast entry (ada: `if constexpr (store_values)`).
+        let checked = parse_url_impl::<false>(input, None, u32::MAX).unwrap();
+        assert_eq!(checked.href(), "https://example.com");
+        // The gate: the host start after "????://" or "?????://", no IP literal, no '@'
+        // before the first / ? #.
+        let gate = |s: &str| fast_entry(s.as_bytes(), None, u32::MAX, &Flow::new()).is_some();
+        assert!(gate("wss://h/") && gate("http://h/") && gate("https://h/u@x"));
+        assert!(!gate("http://1.2.3.4/") && !gate("http://[::1]/") && !gate("http://u@h/"));
+        // A hit over the limit fails at :1931, with no general parse after it.
+        assert!(parse_url_impl::<true>(b"http://h", None, 8).is_err());
+        assert!(parse_url_impl::<true>(b"http://h", None, 9).is_ok());
     }
 
     #[test]

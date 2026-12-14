@@ -7,13 +7,13 @@
 //! `ada::url_aggregator`, and the port has the second only (R38 D-2).
 //!
 //! ```text
-//!  ported here, whole                         left for a later phase (the part)
-//!  U1c  parse + getters + can_parse           U5a  try_parse_simple_absolute_ada_url
-//!  U2   the IDNA tests: host_nfc_reorders_    out  ada::url only (ada_url_get_href_assembly,
-//!       precomposed_starter, nodejs_51593,         the ada::url halves), URLPattern (U6),
-//!       idna_mixed_label_xn_prefix_                the unicode and checkers unit tests (U1a)
-//!       regression (an ada::url test; here
-//!       on the one URL type), idna_bidi_*
+//!  ported here, whole                         not here
+//!  U1c  parse + getters + can_parse           U5a  try_parse_simple_absolute_ada_url: a unit
+//!  U2   the IDNA tests: host_nfc_reorders_         test in src/fast.rs (it calls the fast
+//!       precomposed_starter, nodejs_51593,         path, which is crate-private)
+//!       idna_mixed_label_xn_prefix_           out  ada::url only (ada_url_get_href_assembly,
+//!       regression (an ada::url test; here         the ada::url halves), URLPattern (U6),
+//!       on the one URL type), idna_bidi_*          the unicode and checkers unit tests (U1a)
 //!  U3   setters + set_href + origin
 //!  host_type, get_href_size: unit tests
 //!  in src/parser.rs and src/setters.rs

@@ -50,11 +50,14 @@
 //!                    parse_ipv6, parse_opaque_host); to_ascii of          the IDNA step for a
 //!                    include/ada/unicode.h, src/unicode.cpp (the IDNA     non-ASCII host)
 //!                    step itself: idna)
-//!  parser            include/ada/parser.h, src/parser.cpp:1840-2897       U1c (the fast entries
-//!                    (parse_url_impl, both store_values forms)            of :1-1839: U5a)
-//!  (this file)       include/ada/implementation.h, src/implementation.cpp U1c, U3 (the can_parse
-//!                    (parse, can_parse; the limit as Options;             fast fronts: U5a)
-//!                    href_from_file: U3)
+//!  parser            include/ada/parser.h, src/parser.cpp:1840-2897       U1c (the call of the
+//!                    (parse_url_impl, both store_values forms)            fast entries: U5a)
+//!  fast              src/parser.cpp:1-1839 (the class tables, the scalar  U5a (the SIMD bodies:
+//!                    scanners, the 3 fast paths; parser.h:79-95); the     U5b)
+//!                    can_parse fronts of src/implementation.cpp:35-397
+//!  (this file)       include/ada/implementation.h, src/implementation.cpp U1c, U3 (the call of
+//!                    (parse, can_parse; the limit as Options;             the can_parse fast
+//!                    href_from_file: U3)                                  fronts: U5a)
 //!  idna              src/ada_idna.cpp, include/ada/ada_idna.h; tables     U2
 //!                    generated from Unicode 17.0.0 in ada's layout
 //! ```
@@ -98,6 +101,7 @@ mod character_sets;
 mod checkers;
 mod components;
 mod error;
+mod fast;
 mod helpers;
 mod host;
 pub mod idna;
@@ -217,6 +221,11 @@ pub fn can_parse(input: &[u8], base: Option<&[u8]>) -> bool {
 /// [`can_parse`] with the given [`Options`].
 ///
 /// ```text
+///  no base: the 2 fast fronts (module fast)               a front that decides:
+///    try_can_parse_clean_http, then                         false -> false
+///    try_can_parse_absolute_fast                            true: input <= limit / 5 -> true;
+///                                                           input > limit -> false; else the
+///                                                           full parse
 ///  input or base longer than the limit                    -> false
 ///  input + base <= limit / 5: the validation-only parses  (an href grows at most 4.5 times:
 ///    (the base first; it fails -> false)                    3 for percent-encoding, 4.5 for
@@ -224,10 +233,36 @@ pub fn can_parse(input: &[u8], base: Option<&[u8]>) -> bool {
 ///  else: the full parses, so the href length is checked
 /// ```
 pub fn can_parse_with(input: &[u8], base: Option<&[u8]>, options: &Options) -> bool {
-    // U5a: the fast fronts for a call with no base (try_can_parse_clean_http,
-    // try_can_parse_absolute_fast; implementation.cpp:467-489) go here. Each gives the result
+    // Hot path first: absolute special URLs, no base (ada :467-489). A front gives the result
     // of the general path below, or none.
-    let max_length = options.max_input_length;
+    if base.is_none()
+        && let Some(r) = can_parse_front(input)
+    {
+        if !r {
+            return false;
+        }
+        // size <= max/5: the normalized href cannot pass the limit (4.5 times at most).
+        let max_length = options.max_input_length;
+        if input.len() as u64 <= u64::from(max_length) / 5 {
+            return true;
+        }
+        if input.len() as u64 > u64::from(max_length) {
+            return false;
+        }
+        return parser::parse_url_impl::<true>(input, None, max_length).is_ok();
+    }
+    can_parse_general(input, base, options.max_input_length)
+}
+
+/// The 2 `can_parse` fronts in ada's order: `try_can_parse_clean_http`, then
+/// `try_can_parse_absolute_fast` when the first gives none (`implementation.cpp:468-471`).
+fn can_parse_front(input: &[u8]) -> Option<bool> {
+    fast::try_can_parse_clean_http(input).or_else(|| fast::try_can_parse_absolute_fast(input))
+}
+
+/// The general `can_parse` (`implementation.cpp:491-536`): what [`can_parse_with`] does when
+/// no front decides, and what each front must equal.
+fn can_parse_general(input: &[u8], base: Option<&[u8]>, max_length: u32) -> bool {
     if input.len() as u64 > u64::from(max_length) {
         return false;
     }
@@ -296,6 +331,63 @@ pub fn href_from_file_with(input: &[u8], options: &Options) -> Option<Vec<u8>> {
         return None; // ada :451-453
     }
     Some(result)
+}
+
+// The hooks of the fuzz targets `url_fast_paths` and `url_can_parse` (R38 section 9.5, phase
+// U5a): the general parser and `can_parse` with no fast path, and each fast path alone, so a
+// target can compare the 2. Only `cargo fuzz build` sets `cfg(fuzzing)`; every other build has
+// this impl block empty, so no public item changes. The `allow` is on the impl block (the form
+// of ep9_frontend's `fuzz_compile_small_stack`): no check-cfg list names `fuzzing`.
+#[allow(
+    unexpected_cfgs,
+    reason = "cfg(fuzzing) comes only from cargo fuzz build"
+)]
+impl Options {
+    /// [`parse_with`] with no fast entry: the general parser alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`parse_with`].
+    #[cfg(fuzzing)]
+    #[doc(hidden)]
+    pub fn fuzz_parse_general(&self, input: &[u8], base: Option<&Url>) -> Result<Url, ParseError> {
+        parser::parse_url_body::<true, false>(input, base, self.max_input_length, url::Flow::new())
+    }
+
+    /// The fast entry of [`parse_with`] alone (the simple absolute path with no base, the
+    /// simple relative path with one): `None` when it declines. A hit is the URL before the
+    /// limit check of the parse (`ada :1931`).
+    #[cfg(fuzzing)]
+    #[doc(hidden)]
+    pub fn fuzz_fast_entry(&self, input: &[u8], base: Option<&Url>) -> Option<Url> {
+        match base {
+            None => fast::try_parse_simple_absolute(input, self.max_input_length, url::Flow::new()),
+            Some(base) => fast::try_parse_simple_relative(
+                input,
+                base,
+                self.max_input_length,
+                url::Flow::new(),
+            ),
+        }
+    }
+
+    /// The 2 `can_parse` fronts, each alone: `try_can_parse_clean_http`,
+    /// `try_can_parse_absolute_fast`.
+    #[cfg(fuzzing)]
+    #[doc(hidden)]
+    pub fn fuzz_can_parse_fronts(input: &[u8]) -> [Option<bool>; 2] {
+        [
+            fast::try_can_parse_clean_http(input),
+            fast::try_can_parse_absolute_fast(input),
+        ]
+    }
+
+    /// [`can_parse_with`] with no front: the general `can_parse`.
+    #[cfg(fuzzing)]
+    #[doc(hidden)]
+    pub fn fuzz_can_parse_general(&self, input: &[u8], base: Option<&[u8]>) -> bool {
+        can_parse_general(input, base, self.max_input_length)
+    }
 }
 
 /// The base, then the input, with one `STORE_VALUES` form (`implementation.cpp:505-536`).
