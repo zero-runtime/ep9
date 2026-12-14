@@ -357,8 +357,8 @@ Status of these items after M3-P4 (2026-10-26; decisions-log §12-§13):
 | Realms, `$262`, interrupts, intrinsics | Built: N realms per isolate (REALM cells, the realm switch at cross-realm calls), `$262.createRealm`; the interrupt budget at calls and loop back edges (H23); a promise reaction job runs in the realm of its handler (H22-Q10) |
 | Spike B + SP-Unit | Spike B: placement (b) passed in gate window 2; x86-64 (b) built in M3-P0. SP-Unit: GO on 4 targets (M3-P2). §4 and [spike review 2](../measurements/2026-10-26-m0-spike-review.md) |
 | ADRs H4, H13, H24, H25; drafts of H29-H34 | H4, H13, H24 and H25 Accepted. H29-H34 are Draft (H29 and H30 need only Draft at M0; H31-H34 freeze at M1 exit) |
-| Freeze the builtin ABI (H20) | M3-P3 wrote the H20 Freeze table, the R5 test with two realms and the core golden (a tripwire). M3-P4 wrote review rows 1, 2 (Codex) and 4 of H20. H20 is Draft; row 3 and the Accept and Freeze steps are M3-P5 (plan v8) |
-| Run the M0 exit gates | The GATES-2 dry run ran at M3-P3 (below). The exit run is M3-P5 |
+| Freeze the builtin ABI (H20) | M3-P3 wrote the H20 Freeze table, the R5 test with two realms and the core golden (a tripwire). M3-P4 wrote review rows 1, 2 (Codex) and 4 of H20. H20 is Draft; row 3 and the Accept and Freeze steps are M3-P5 (plan v8) [2026-12-14: M3-P5 accepted H20 and froze its core at the M0 exit (tag `m0-exit`)] |
+| Run the M0 exit gates | The GATES-2 dry run ran at M3-P3 (below). The exit run is M3-P5 [2026-12-14: the exit run ran at M3-P5 (tag `m0-exit`, 2026-10-26). Item 5 stays OPEN on one named cell only: SP-Dispatch condition 2 on AMD EPYC 7763. Report: [2026-10-26 M0 milestone report](../measurements/2026-10-26-m0-milestone-report.md)] |
 
 **M0 exit check and status** (the exit items are in §2.2):
 
@@ -433,7 +433,7 @@ This section is status. It changes no exit line. A gate change needs the owner's
 |---|---|
 | L0 | records, rows, routes |
 | L2 | gate reads, exit readers, pins |
-| lane L1 | the V8 13.8 levers (§9.3) |
+| lane L1 | the V8 13.8 levers (§9.3) [2026-12-14: and the eval and `Function()` path of L1 lazy compile (rows R37-LANES, R37-EVAL-LAZY-ORDER)] |
 | L3 | M5: the baseline tier T1 |
 | L4 | M4 exit 2, 5, 6, 7 (the CORE-owned items) |
 | L5 | M4 exit 1, 3, 4 (the runtime) |
@@ -480,3 +480,11 @@ Only the owner posts (D12; [12-governance](./12-governance.md) §5). No work wai
 | TC-8 | Closed-world memo; due M7 exit |
 | TC-9 | Perf lint patterns for the oxc linter; low value |
 | TC-10 | Unit shape section, after the CF-4 count |
+
+### 9.6 The URL parser (research 38; appended 2026-12-14 at the file end so no line moves)
+
+- The WHATWG URL parser is `crates/ep9_url`, a Rust port of ada-url v4.1.1 (rows URL-ADA-PORT, URL-PORT-BASE, URL-CRATE). It is M4 exit 4 work, in lane L5 (§9.2).
+- Blocks A (to the URL class), B (speed) and C (URLPattern), phases U1a to U6c, merged into the line on 2026-12-14 (row LANE-MERGES-12). `ep9_rt` holds the URL class, the WHATWG part of `node:url` and URLPattern.
+- The first fuzz run of `url_parse`, `url_idna` and `url_setters` was clean (row URL-FUZZ-FIRST-READ). The speed read is row URL-SPEED-READ. Each number of these runs is provisional (no gate host).
+- The M4 exit 4 read (WPT `url` and `encoding`) has no read row yet.
+- Row URL-PORT-BASE: the port takes the M4 seat first, so RT S5, S6 and lanes L4 and L6 move later (about 5-7 weeks, G). Route ARCH-PERF-TOOLCHAIN starts when block B merges; block B merged with phase U5c.

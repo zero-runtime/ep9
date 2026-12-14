@@ -129,14 +129,14 @@ The GC side of word0 (gc_state, kind, forwarding in S3) is owned by [03-gc.md](.
 
 | Subsystem | Choice | Crate / version | Effort (PM) | When | Agent fit |
 |---|---|---|---|---|---|
-| Parser and early errors | Reuse | oxc_parser, oxc_semantic, oxc_regular_expression `=0.155.0` | 1-2 adapter + 0.5-1 upstream | M0 | Medium |
+| Parser and early errors | Reuse | oxc_parser, oxc_semantic, oxc_regular_expression `=0.155.0` [2026-12-14: `=0.160.0` since DEPS-BUMP-3] | 1-2 adapter + 0.5-1 upstream | M0 | Medium |
 | Scope pass, `CompiledUnit`, BytecodeGen, depth guard | Build | n/a | 4-8 | M0-M1 | Low (human-owned) |
-| TS execution (changed) | Build in BytecodeGen (H3). oxc_transformer `=0.155.0` only for legacy decorators (D4); those files get no hints | n/a | 0.5-1.5 (est.) | M4; header fields M0 wk3 | Medium |
+| TS execution (changed) | Build in BytecodeGen (H3). oxc_transformer `=0.155.0` only for legacy decorators (D4); those files get no hints [2026-12-14: the oxc pin is `=0.160.0`; oxc_transformer is not a dependency yet] | n/a | 0.5-1.5 (est.) | M4; header fields M0 wk3 | Medium |
 | TS type checking (changed) | Reuse out of process: tsrs CLI for `ep9 check` (unix; Windows after SP-tsrs-win), plus the `ep9-typecheck` oracle | tsrs at `tsrs.commit` | 0.25 (+0.25 SP-tsrs-win); oracle 1-2 in A1h (AOT lane) | M4; A1h by M4 exit | Medium (oracle) |
 | RegExp RX0 | Fork | regress 0.12.0 fork: Latin-1 cursor, interrupt hook, backtrack budget | 0.5-1 | M1 | High |
 | RegExp RX1 | Port | irregexp parser, compiler, bytecode interpreter (BSD-3). Top RegExp tier in AOT-jitless mode | 4-8 | M2-M5 | High (test262 + node diff) |
 | RegExp RX2 | Port | irregexp native backend on `ep9_masm`; needs runtime codegen (JIT build only) | 2-4 | M5 | Medium |
-| Intl | Reuse | icu 2.3.x baked data + icu_experimental 0.6.0 | 9-15 (less with agents) | M3 | High |
+| Intl | Reuse | icu 2.3.x baked data + icu_experimental 0.6.0 [2026-12-14: 2.4.0 and icu_experimental 0.7.0 since INTL W2-0, row INTL-V2-D4] | 9-15 (less with agents) | M3 | High |
 | Temporal | Reuse | temporal_rs 0.2.6 + timezone_provider (zoneinfo64, ICU tzdata in `crates/ep9_temporal/data`) | 1-3 glue (Boa glue is 11.7k lines) | M3 | High |
 | Date | Build | Own code + port of V8's legacy date parser. Same tz provider as Temporal | 1-2 | M3 | High |
 | Number to string | Reuse | dragonbox_ecma 0.1.12 (in oxc's graph until oxc 0.157.0, which uses zmij_ecma 1.0.23; 2026-11-09, M7-P4 OXCBUMP). ryu-js 1.0.3 as the alternative | < 0.25 | M1 | High |
@@ -146,7 +146,7 @@ The GC side of word0 (gc_state, kind, forwarding in S3) is owned by [03-gc.md](.
 | Math (libm-class) | Port | CORE-MATH algorithms in `ep9_math`, seed pxfm 0.1.30 | 1-1.25 | M0 wk3-M1 | High (oracle tests) |
 | Math.sumPrecise | Reuse | xsum 0.1.6 | small | M3 | High |
 | BigInt | Reuse, then port | dashu 0.6.2, then V8 src/bigint (about 200 KB) on GC digit arrays | 0.5; 1.5-2 | M3; M8 | High |
-| Unicode properties, case, normalization | Reuse | icu_properties, icu_casemap, icu_normalizer 2.3 + own Latin-1 tables | 0.5 | M1 | High |
+| Unicode properties, case, normalization | Reuse | icu_properties, icu_casemap, icu_normalizer 2.3 + own Latin-1 tables [2026-12-14: the ICU4X pins are 2.4.0] | 0.5 | M1 | High |
 | Strings | Build | n/a | 2-4 | M1 | Low |
 | SharedArrayBuffer, Atomics, agents | Build | ecmascript_atomics 0.2.3 approach (inline asm). If vendored, keep its MPL-2.0 files separate | 2-3 | M3 | Medium |
 | WeakRef, FinalizationRegistry, WeakMap | Build in the GC | n/a | in GC effort | M0-M1 | Low |
@@ -157,8 +157,8 @@ The GC side of word0 (gc_state, kind, forwarding in S3) is owned by [03-gc.md](.
 | Modules (cyclic, TLA, JSON/text, defer, source phase) | Build | n/a | 2-3 | M1-M3 | Medium |
 | ValueSerializer (structuredClone, workers) | Build | n/a | 1-1.5 | M4 | Medium |
 | Stack traces + V8 API (captureStackTrace, prepareStackTrace, stackTraceLimit) | Build | n/a | 1-2 | M1-M4 | Medium |
-| Machine-code encoder | Reuse, then build | dynasmrt 5.1.0, then own encoders. One instruction stream for JIT and unit code (H34) | in M5 | M5 | Low |
-| AOT unit writer (new) | Reuse | `object` crate, exact `=` pin chosen at A2, behind `aot` | part of A2 (4-8) | A2, due M5 start | Low |
+| Machine-code encoder | Reuse, then build | dynasmrt 5.1.0, then own encoders. One instruction stream for JIT and unit code (H34) [2026-12-14, H38 D9 (Accepted): an own encoder in `ep9_masm` from T1 on, with 0 dependencies; dynasmrt is not used] | in M5 | M5 | Low |
+| AOT unit writer (new) | Reuse | `object` crate, exact `=` pin chosen at A2, behind `aot` [2026-12-14, row M8-P3-D5: A2-OBJ built an own writer, `ep9_unit::obj::write_object` (feature `aot`), with no new dependency; the `object` crate is not used] | part of A2 (4-8) | A2, due M5 start | Low |
 | AOT unit loader (new) | Build | `ep9_unit` loader (map, verify, register, resolve, fallback) | part of A2 (4-8) | A2, due M5 start | Low (unsafe, human-owned) |
 | Hint table schema (new) | Build | `ep9_hints`, zero dependencies (H37) | part of A1h (1-2) | v0 by M4 exit; frozen at A4 start | Medium |
 | FactSnapshot and PGO profile format (new) | Build | `ep9_facts`: FactSnapshot schema (= feedback schema, H16), `.ep9prof`, HINTED entries | part of A0 and A3 | Schema frozen M1 exit; `.ep9prof` in A3 | Medium |

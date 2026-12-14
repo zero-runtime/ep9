@@ -2,7 +2,7 @@
 
 Status: a plan note (a design, not an ADR), copied from the design round of 2026-12-08 (round 3). DL row A1-D. In the copy only the cites of round files changed: the files that are not in the repo keep their scratch short form `S/...`.
 
-Lane L6 (AOT). Plan row: S/m2/m16/fwd/plan.md:194. Written 2026-12-08. Status: a design. Nothing here ran.
+Lane L6 (AOT). Plan row: S/m2/m16/fwd/plan.md:194. Written 2026-12-08. Status: a design. Nothing here ran. [2026-12-14: PR-A is built (code cache, unit writer, unit open, invalidation list): PR #70, merge 23e9f594 (row LANE-MERGES-11).]
 Round 2 (2026-12-08): the fixes F1-F8 of `S/m2/m16/fwd/w8/a1d/check.md` are in; `S/m2/m16/fwd/w8/a1d/fix-log.md` lists each one.
 Round 3 (2026-12-08): the fixes N1-N6 of `S/m2/m16/fwd/w8/a1d/check2.md` are in; the same fix log, part "round 3".
 Marks: M = read now (file:line), D = derived from M, G = guess. Repo = the line head b4224644.
