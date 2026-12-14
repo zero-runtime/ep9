@@ -157,7 +157,7 @@ The GC side of word0 (gc_state, kind, forwarding in S3) is owned by [03-gc.md](.
 | Modules (cyclic, TLA, JSON/text, defer, source phase) | Build | n/a | 2-3 | M1-M3 | Medium |
 | ValueSerializer (structuredClone, workers) | Build | n/a | 1-1.5 | M4 | Medium |
 | Stack traces + V8 API (captureStackTrace, prepareStackTrace, stackTraceLimit) | Build | n/a | 1-2 | M1-M4 | Medium |
-| Machine-code encoder | Reuse, then build | dynasmrt 5.1.0, then own encoders. One instruction stream for JIT and unit code (H34) [2026-12-14, H38 D9 (Accepted): an own encoder in `ep9_masm` from T1 on, with 0 dependencies; dynasmrt is not used] | in M5 | M5 | Low |
+| Machine-code encoder | Reuse, then build | dynasmrt 5.1.0, then own encoders. One instruction stream for JIT and unit code (H34) | in M5 | M5 | Low |
 | AOT unit writer (new) | Reuse | `object` crate, exact `=` pin chosen at A2, behind `aot` [2026-12-14, row M8-P3-D5: A2-OBJ built an own writer, `ep9_unit::obj::write_object` (feature `aot`), with no new dependency; the `object` crate is not used] | part of A2 (4-8) | A2, due M5 start | Low |
 | AOT unit loader (new) | Build | `ep9_unit` loader (map, verify, register, resolve, fallback) | part of A2 (4-8) | A2, due M5 start | Low (unsafe, human-owned) |
 | Hint table schema (new) | Build | `ep9_hints`, zero dependencies (H37) | part of A1h (1-2) | v0 by M4 exit; frozen at A4 start | Medium |
@@ -165,7 +165,7 @@ The GC side of word0 (gc_state, kind, forwarding in S3) is owned by [03-gc.md](.
 | test262 harness | Build | n/a (+ `--force-mode`, [10-quality.md](./10-quality.md)) | 0.5-1 | M0 | Medium |
 | TC39 decorators, ShadowRealm, immutable ArrayBuffer | Skip | n/a | 0 | n/a | n/a |
 
-- Effort figures for spec subsystems come from [R08]. AOT rows use the A-stage budgets in [05-aot.md](./05-aot.md); they are not split further.
+- Effort figures for spec subsystems come from [R08]. AOT rows use the A-stage budgets in [05-aot.md](./05-aot.md); they are not split further. [2026-12-14, for the "Machine-code encoder" row, H38 D9 (Accepted): ep9 builds an own encoder in `ep9_masm` from T1 on, with 0 dependencies; dynasmrt is not used.]
 - "Agent fit: High" means the work has a strong oracle: test262, or a diff against node or V8 tables. AI agents speed such work up a lot. JIT, GC, IC and unit-loader work speed up little [R07].
 - The ep9-typecheck facts (99.94% join, 0.87 s for 18 MB) are in [01-front-end.md](./01-front-end.md) and [05-aot.md](./05-aot.md) [R13].
 

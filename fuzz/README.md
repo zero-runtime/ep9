@@ -199,9 +199,9 @@ Fuzzilli session (`infra/fuzz/run.sh`) names the effective preset as `preset`: t
 `run.sh` with exit 2. Fuzz hooks of
 later features (fuse pop, tier-up, deopt) go in the per-isolate seat of `ep9_vm`'s
 `ExecOptions`, never in a static (MODES-CHECK-w16 O7, V10-D27). A mutation run is an orchestrator run on Cloudflare `infra/fuzz` (at
-most 4 boxes), asked for by a request file (plan v9 rule 17, V9-A6, V9-D24). Crash files and the
+most 4 boxes), asked for by a request file (plan v9 rule 17, V9-A6, V9-D24). [2026-12-14: since month 15 a mutation run is an orchestrator job on the Azure VMs ep9-x64 and ep9-arm64, with its decisions-log row first (rows M15-FUZZ-H, M16-PLAN-D17); crash files are sealed on the VM.] Crash files and the
 Fuzzilli log hold program text: they stay on the box or in the scratchpad, never in the repo
-or a public log (rule 14). [2026-12-14: since month 15 a mutation run is an orchestrator job on the Azure VMs ep9-x64 and ep9-arm64, with its decisions-log row first (rows M15-FUZZ-H, M16-PLAN-D17); crash files are sealed on the VM.]
+or a public log (rule 14).
 
 ## A1 targets (month-end fuzz only)
 
