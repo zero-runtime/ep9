@@ -38,7 +38,7 @@ ep9/
 ├─ scripts/
 │  ├─ sync-lib.sh        # shared: fetch pin, reset, apply patches in order, write stamp
 │  ├─ sync-tsrs.sh       # sync-lib + build tsrs_cli + build tools/ep9-typecheck            (changed)
-│  └─ sync-{oxc,regress,test262,bench,shells,node-tests,wpt}.sh   # sync-bench.sh syncs the 3 bench-* pins
+│  └─ sync-{oxc,regress,test262,bench,shells,node-tests,wpt}.sh   # sync-bench.sh syncs the 3 bench-* pins [2026-12-14, research 38 phase U5c: and a 4th, bench-url-dataset.commit (ada-url/url-dataset, out.txt = the data set DS1 of the URL speed read; read from its git-ignored checkout, never copied)]
 ├─ crates/               # section 2
 ├─ tools/
 │  ├─ test262/ bench/ difftest/ nodecompat/ xtask/   # root workspace members
@@ -84,7 +84,7 @@ The 4 new expectation files pin HINT-SET, TYPED-KERNELS, SHORT-RUN and JITLESS-S
 | `ep9_opt` (was `ep9_jit_opt`) | T2 (later T3) IR, fact model (H30), passes, regalloc, deopt-metadata emission, OSR; JIT emit and optimized-AOT emit. No deoptimizer runtime | yes | `jit` or `aot` | x | - | x | - |
 | `ep9_aot` (new) | AOT driver: module graph, `.ep9prof` and `.ep9h` loading, hot-set selection, FactSnapshot assembly; calls `ep9_baseline`/`ep9_opt`; writes units through `ep9_unit` | no | `aot` | - | - | x | - |
 | `ep9` | Unstable embedding facade; + unit loading API | minimal | default | x | x | - | - |
-| `ep9_runtime` | Event loop, module loader (ESM/CJS/TS), workers, web APIs | no | default | x | x | - | - |
+| `ep9_runtime` | Event loop, module loader (ESM/CJS/TS), workers, web APIs [2026-12-13, R38 phase U1a (DL URL-ADA-PORT, URL-CRATE; in the cell so no line moves): the WHATWG URL parser of the web APIs is the new crate `ep9_url` (`crates/ep9_url`), a Rust port of ada-url v4.1.1: its own workspace with 0 dependencies, `#![forbid(unsafe_code)]` until the SIMD phase U5b; `ep9_rt` (the built form of this row) depends on it from phase U4, and it becomes a root member with `ep9_rt` at the join. Its port map is `crates/ep9_url/PORT.md`] | no | default | x | x | - | - |
 | `ep9_node` | `node:*` modules, Buffer, V8 stack API | no | default | x | x | - | - |
 | `ep9_inspector` | CDP server, sampling profiler, heap-snapshot writer | no | default | x | x | - | - |
 | `ep9_napi` | Node-API C ABI (D4); stack walks cover AOT frames | yes (FFI) | default | x | x | - | - |
@@ -205,7 +205,7 @@ echo "ep9-typecheck: $tc/target/release/ep9-typecheck"
 |---|---|---|
 | Unicode pin | `cargo tree -i unicode-id-start` in the root workspace shows only ≥ 1.5.0 (Unicode 17) | [R02] |
 | No tsrs in the engine | `cargo tree -i tsrs_core` is empty for the whole root workspace | [R09][R13] |
-| `ep9_hints` | 0 normal and build dependencies | [R13] |
+| `ep9_hints` | 0 normal and build dependencies [2026-12-13, R38 phase U1a (DL URL-CRATE; in the cell so no line moves): `ep9_url` too: 0 dependencies of any kind. While it is its own workspace, `.github/scripts/rt-guards.mjs` URLCRATE checks its manifest (no dependency or target table; the 2 profile tables equal the root ones); dep-guards check 31 (0 normal and build dependencies) reads it once it is a root member, and check 32 (only `ep9_rt` depends on it) reads the root members' edges to it now: none before the join] | [R13] |
 | ep9-typecheck lock | Every package in its Cargo.lock has the same version as in tsrs's lock. Only `ep9-typecheck` and `ep9_hints` are new | [R09] |
 | Jitless build | The shipped jitless `ep9` has no `jit` feature and no `ep9_masm`, `ep9_baseline` or `ep9_opt`. The `aot`-only test build is exempt | H27 |
 | `object` crate | Exact `=` pin; version chosen at A2 | H35 |

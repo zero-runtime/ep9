@@ -40,6 +40,9 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 | M4 W6 P2 EVT | EventTarget, Event, CustomEvent, MessageEvent (src/node/event_target.rs) | no |
 | M4 W7 P1 ENC | TextEncoder, TextDecoder (src/web/) | no |
 | M4 W7 P4a USP | URLSearchParams (src/web/url.rs, lib/url.js) | no |
+| R38 U4 URL | URL (src/web/url.rs, lib/url.js, on the ada-url port crates/ep9_url) | no |
+| R38 U4b node:url | `node:url`, its WHATWG part (src/web/url.rs, lib/url.js) | no |
+| R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) | no |
 
 ## Stage 1 rules
 
@@ -79,21 +82,207 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   there; the e2e reference is v24.22.1). The UTF-8
   step of the byte path (node: C++) uses an array with no prototype. The error builders pass
   their arguments with no array iterator, as node's do (`tests/e2e/web/usp_late_patches.js`).
-- No `URL` yet (piece P4b), so no `url.searchParams`. The hooks of node's static blocks (the
-  list and the URL context of an instance) stay inside `lib/url.js`, not in the record: user
-  code can reach `K` (debt KEEP-SYM; `tests/e2e/web/usp_record.js`).
-- Gap (M): `console.log` of a URLSearchParams or of its iterator does not give node's text (no
-  `util.inspect.custom` methods; node:util is another piece).
+- The hooks of node's static blocks (the list and the URL context of an instance) stay inside
+  `lib/url.js`, not in the record: user code can reach `K` (debt KEEP-SYM;
+  `tests/e2e/web/usp_record.js`). `url.searchParams` and the custom inspect methods came with
+  `URL` (below).
 - Gap (M, RT-PRIMORDIALS): node's `ERR_INVALID_ARG_TYPE` runs the array iterator over its
   expected types (a `for...of`), so after a patch of `%ArrayIteratorPrototype%.next` or
   `Array.prototype[Symbol.iterator]`, `forEach(1)` throws the patch's Error in node v24.22.1;
   ep9 keeps `ERR_INVALID_ARG_TYPE` (an index loop, no user code).
-- Gap: node's `structuredClone` refuses a URLSearchParams (`DataCloneError`). The record's
-  `isURLSearchParams(v)` is the brand check for that refusal; ep9 has no `structuredClone` at
-  this base (piece P1 CLONE adds it).
-- Startup: the bootstrap compiles the file (about 46 KB): `ep9rt -e 0` 2.5 ms -> 4.5 ms, the
-  median of 300 runs (M, release, Mac). Its 5 tables and the error classes are made at their
-  first use.
+- Startup (piece P4a): the bootstrap compiles the file (about 46 KB then): `ep9rt -e 0` 2.5 ms
+  -> 4.5 ms, the median of 300 runs (M, release, Mac). Its 5 tables and the error classes are
+  made at their first use.
+
+## URL (research 38 phase U4)
+
+- A global from the bootstrap, a data property as node's (owner call OC-W6). `lib/url.js` adds
+  the URL class of node v24.22.1's `lib/internal/url.js`: the state is in JS (the href and 9
+  numbers in a `URLContext`), the getters slice the href, and the constructor, `URL.parse`,
+  `URL.canParse` and the setters call 3 host functions of `src/web/url.rs` over `crates/ep9_url`
+  (the port of ada-url v4.1.1; node v24.22.1 has ada 4.0.0):
+
+  ```text
+  new URL(input, base) ─► n.parse(input, base, out) ─► href | undefined (lib/url.js throws)
+  URL.canParse(input, base) ─► n.canParse(input, base) ─► bool
+  url.x = v ─► n.update(href, action, v, out) ─► href | false (the URL stays)
+  out: the array of 9 numbers that lib/url.js keeps (node's urlComponents, a Uint32Array)
+  ```
+
+  A host function throws nothing for a URL that does not parse; it writes the 9 numbers to
+  `out` and gives back the input string itself when the href equals it (node's flow). A
+  Latin-1 or ASCII string goes to ep9_url with no copy; a UTF-16 string becomes UTF-8 in a
+  scratch buffer (a lone surrogate is U+FFFD, as node's `Utf8Value`).
+- Errors as node v24.22.1: the constructor's error is node's binding error, a plain TypeError
+  "Invalid URL" with the own properties `code` (`ERR_INVALID_URL`), `input` and, with a base,
+  `base` (both well-formed, as node makes them from UTF-8); the href setter throws node's
+  `ERR_INVALID_URL` NodeError (`input` kept as given); no argument is `ERR_MISSING_ARGS`
+  (node's form for a function message: `code`, then `message`). node's URL has no
+  `ERR_INVALID_THIS`: a wrong receiver gets the engine's TypeError of a private member
+  (`tests/e2e/web/url_errors.js`).
+- `url.searchParams` is made at its first read and is the same object after. A change of the
+  list reaches the URL at its next read (node's lazy step); a write of `href` or `search` gives
+  the list the new search (`tests/e2e/web/url_search_params.js`).
+- `structuredClone` refuses a URL and a URLSearchParams, also inside another value, with node's
+  `DataCloneError` "Cannot clone object of unsupported type." (code 25). The record's
+  `isURL(v)` (node's `isURLInstance`) and `isURLSearchParams(v)` are the brand checks
+  (`src/clone/write.rs`; `tests/e2e/web/url_clone.js`).
+- `util.inspect` and `console.log` give node's text for a URL, a URLSearchParams and its
+  iterators (node's `[util.inspect.custom]` methods). As in node, the methods call their own
+  `util.inspect` (`n.inspect`), so a direct call with 2 arguments gives the text and a third
+  argument is not called (`tests/e2e/web/url_inspect.js`).
+- The e2e copies of node's `test-whatwg-url-*` files that need no `node:url` (28 files in
+  `tests/e2e/web/`: 26 of the node-test pin and the 2 node v26 files of piece P4a), each with
+  its "Rows out" comment, and ep9's own `url_*.js` programs. The 3 files of the pin that load
+  `node:url` came with phase U4b (below). The WPT data rows
+  (`urltestdata.json`, `setters_tests.json`) run in `crates/ep9_url`'s tests: the rt job has no
+  node-test checkout. The 269 failure rows of `urltestdata.json` also run through the JS
+  constructor, as in node's `-custom-parsing` (a copy of the rows:
+  `tests/e2e/web/usp/urltestdata-failures.js`).
+- Gap: `URL.createObjectURL` and `URL.revokeObjectURL` (they need Blob).
+- Gap (engine texts): for a set of a property with only a getter, V8 names a URL receiver
+  `[object URL]` and ep9_vm `#<Object>`; for a private member read on `undefined` or `null`,
+  V8 names the class and ep9_vm writes `#<brand>`. The e2e copy of
+  `test-whatwg-url-custom-properties.js` matches the rest of the text.
+- Startup (U4): the bootstrap compiles `lib/url.js` (about 71 KB, was 46.6 KB): `ep9rt -e 0`
+  5.60 ms -> 6.39 ms, the median of 300 runs (hyperfine -N; 60.1 M -> 70.2 M instructions; M,
+  release, Mac, both binaries in one run), and the boot under `--gc-stress` 4.18 s -> 5.14 s
+  (5 runs; M, debug, Mac). The URL-STARTUP gate of research 38 section 8.4 reads the gc-stress
+  leg on the VM.
+
+## node:url (research 38 phase U4b)
+
+- `require('url')`, `require('node:url')` and `import 'node:url'` give one object, made at the
+  first use from the record of `lib/url.js` (`src/node/mod.rs`): `URL`, `URLSearchParams`,
+  `domainToASCII`, `domainToUnicode`, `pathToFileURL`, `fileURLToPath` and `urlToHttpOptions`,
+  data properties in node's order. `URL` and `URLSearchParams` are the classes of the globals
+  even after user code wrote the globals. `lib/url.js` ports the 5 functions from node v24.22.1
+  (`lib/url.js`, `lib/internal/url.js`) with node's error codes, and the 2 path forms of the
+  constructor; 4 more host functions of `src/web/url.rs` port node's binding
+  (`src/node_url.cc`):
+
+  ```text
+  domainToASCII(d)   ─► n.domainToASCII(`${d}`)   ─► "ws://x" + the hostname setter ─► hostname | ""
+  domainToUnicode(d) ─► n.domainToUnicode(`${d}`) ─► the same, then idna::to_unicode
+  pathToFileURL(p)   ─► path.posix/win32.resolve, a UNC host ─► new URL(p, {windows}) ─►
+                        n.pathToFileURL(p, windows, host, out) ─► href | undefined | false
+                        ("file://" + p with node's table of 15 escaped ASCII bytes, parsed,
+                        then the host set; undefined: the path does not parse, false: the host)
+  getURLOrigin(s)    ─► n.getOrigin(s) ─► origin | undefined (lib/url.js throws ERR_INVALID_URL)
+  ```
+
+  `getURLOrigin` is a record entry, not an export (node's one caller is `http2`).
+- Errors as node: `ERR_INVALID_ARG_TYPE`, `ERR_INVALID_ARG_VALUE` (a UNC path with no server
+  or no share), `ERR_INVALID_URL` (a UNC host that does not parse: `input` and `base`),
+  `ERR_INVALID_URL_SCHEME`, `ERR_INVALID_FILE_URL_HOST` (with the platform name),
+  `ERR_INVALID_FILE_URL_PATH` (with `input`), `ERR_MISSING_ARGS`.
+- `n.platform` is `process.platform`: the default of `{ windows }`. The path step calls
+  `path.posix.resolve` and `path.win32.resolve` of `src/node/path.rs` itself (node reads them
+  from the path module at each call, so a patch of that module changes node's step, not ep9's).
+- e2e: the 3 `test-whatwg-url-*` files of the pin that load `node:url` (`-canparse`,
+  `-invalidthis`, `-properties`) and 5 of the 15 `test-url-*` files of the pin, each with its
+  "Rows out" comment; ep9's own `url_node_*` programs (domains, file paths, `urlToHttpOptions`,
+  the module object, `import`, `getURLOrigin`); the row of all 16-bit chars of
+  `test-url-pathtofileurl.js` in `tests/plain/url_path_all_chars.js` (too slow under
+  `--gc-stress`). The `test-url-*` files of the pin:
+
+  | File | In? | Why |
+  |---|---|---|
+  | test-url-domain-ascii-unicode.js | in | domainToASCII, domainToUnicode (the ASCII part of 5 domains is `example`) |
+  | test-url-fileurltopath.js | in | fileURLToPath |
+  | test-url-invalid-file-url-path-input.js | in | fileURLToPath |
+  | test-url-pathtofileurl.js | in | pathToFileURL (one row in `tests/plain/`) |
+  | test-url-urltooptions.js | in | urlToHttpOptions (the host is `foo.bar.invalid`) |
+  | test-url-format.js | out | `url.format` (legacy: route NODE-URL) |
+  | test-url-format-invalid-input.js | out | `url.format` |
+  | test-url-format-whatwg.js | out | `url.format` of a URL with its 4 flags (NODE-URL) |
+  | test-url-is-url-internal.js | out | node's internal `isURL` on `url.parse` objects |
+  | test-url-parse-deprecation.js | out | `url.parse` |
+  | test-url-parse-format.js | out | `url.parse`, `url.format` |
+  | test-url-parse-invalid-input.js | out | `url.parse` |
+  | test-url-parse-query.js | out | `url.parse` |
+  | test-url-relative.js | out | `url.resolve`, `url.resolveObject` |
+  | test-url-revokeobjecturl.js | out | `URL.revokeObjectURL` (Blob) |
+
+- Differential run (a) level 2 (`tools/url-ref/level2.js` and `run-level2.py`, research 38
+  section 9.4): one script on ep9rt and on node v26.13.1 on the Mac, on the corpora of run (a)
+  level 1: 910,675 URLs (`new URL`, `canParse`, the 11 getters), 180,124 setter chains and
+  909,740 domains (`domainToASCII`, `domainToUnicode`). Differ: 2,035, 1,800 and 2,560, each
+  explained by the rule R-UCD replay; 0 unexplained; ep9rt gave the port's answer on every
+  case (`tools/url-ref/README.md`).
+- Gap: the legacy part of `node:url` (`url.parse`, `url.format`, `url.resolve`,
+  `url.resolveObject`, `url.Url`: route NODE-URL), `url.fileURLToPathBuffer` (ep9rt has no
+  Buffer). `url.URLPattern` came with phase U6c (below).
+- Startup (U4b): the bootstrap compiles `lib/url.js` (about 85 KB, was 70 KB): `ep9rt -e 0`
+  6.27 ms -> 6.79 ms, the median of 300 runs (hyperfine -N; 69.9 M -> 74.7 M instructions,
+  peak RSS 11.6 MiB -> 12.4 MiB; M, release, Mac, both binaries in one run), and the boot under
+  `--gc-stress` 5.15 s -> 5.51 s (the median of 5 runs; M, debug, Mac).
+
+## URLPattern (research 38 phase U6c)
+
+- A global from the bootstrap, a data property as node's (owner call OC-W6), and an export of
+  `node:url` (after `URL`, node's order). `lib/url_pattern.js` has the class shape of node
+  v24.22.1 (`src/node_url_pattern.cc`): the 8 component getters and `hasRegExpGroups`
+  (enumerable accessors, not configurable), `exec` and `test`, `@@toStringTag`, `length` 0. The
+  host functions of `src/web/url_pattern.rs` port node's argument forms and its 4 error codes
+  (`ERR_CONSTRUCT_CALL_REQUIRED`, `ERR_INVALID_ARG_TYPE`, `ERR_INVALID_URL_PATTERN`,
+  `ERR_OPERATION_FAILED`: TypeErrors with an own `code`), over the URLPattern port of
+  `crates/ep9_url` (ada-url v4.1.1):
+
+  ```text
+  new URLPattern(a, b, c) ─► n.make(regexps, argc, a, b, c) ─► UrlPattern::new(Engine) ─► id
+     Engine (the regex provider): Cx::regexp_create(null, source, "vs" | "vis") ─► regexps[i]
+  p.exec(a, b), p.test(a, b) ─► n.exec / n.test(id, regexps, argc, a, b) ─► Cx::regexp_exec
+  getters ─► n.get(id, 0..8)       a collected instance ─► FinalizationRegistry ─► n.free(id)
+  ```
+
+- State (research 38 section 7, decision 4): HH-8, the host data slot, is not built, so a
+  pattern lives in a slab of the runtime (`Shared::patterns`, Rust data by id, rule G-8); the
+  instance keeps the id and the JS array of its RegExp objects in private fields, and a
+  FinalizationRegistry frees the slab entry after a GC collected the instance (RK-13: memory of
+  a pattern stays until that callback runs; route URLPATTERN-HOSTDATA moves the state to HH-8).
+  A private field on the global object keeps the registry (user code can drop every holder of
+  the class, and a dead registry runs no callback), and a constructor that throws after the slab
+  add (a RangeError at the stack edge) frees its entry at once. The RegExp objects have a null
+  prototype and never reach user code (decision 3).
+- The result of `exec` is node's: a null prototype, the keys in node's order, `{ groups, input }`
+  per component (`groups` has a new `{}` as its prototype), `inputs` as given. structuredClone
+  refuses an instance (`isURLPattern` of the record; node: a BaseObject with no clone step).
+- Tests: node's 3 `test-urlpattern*.js` files of the pin (each with its "Rows out" comment; no
+  input of a K7 class), ep9's own `url_pattern.js` and `url_pattern_args.js` (an argument that
+  is not given is not read), and the 2 small WPT urlpattern files that node runs
+  (`wpt-urlpattern-*.js`, with `usp/testharness.js`), plain and gc-stress. The 369
+  cases of `urlpatterntestdata.json` (the ada-url checkout) run in `tests/urlpattern.rs`
+  (`tests/urlpattern/data.js`, a copy of WPT's checks) in ep9rt, with node checking the same
+  cases, and every 37th case under `--gc-stress` (a full gc-stress run: all 369 pass, about 18
+  min in a debug build); CI runs it in the release leg after its ada-url sync. With the
+  node-test checkout, the test also runs the 4 WPT urlpattern files that node runs with WPT's own
+  testharness.js (`tests/urlpattern/wpt.js`, node's worker.js steps): 2, 1, 370 and 370 tests
+  pass. The cases of ada's tests that need real match results are unit tests of
+  `web/url_pattern.rs`.
+- Differences from node (the K7 lines, ada v4.1 changes that node 24.22.1 with ada 4.0.0 does
+  not have, hold here too):
+  - the keys of a `groups` object with 2 or more names are in the order of the group names
+    (node's come from a C++ `unordered_map`);
+  - a patch of `RegExp.prototype.exec` takes no part (node's RegExp objects call it; decision
+    3), and a match leaves the legacy RegExp statics as they were (`RegExp.$1` to `$9`,
+    `lastMatch`, `input`, `leftContext`, ...; node's matches set them);
+  - ep9's RegExp engine has no backtrack limit, so the probe of the K7 line #1309 gives `false`
+    and `null` where node throws a RangeError (`crates/ep9_url/PORT.md`, "The K7 lines"); its
+    backtrack memory has no cap either, so that probe takes about 1.25 GB per match (2.47 GB
+    peak RSS for its test and exec; node: 241 MB; release, Mac). A match has no time limit, as
+    in node;
+  - a regexp group with more than 254 levels of groups nested in it (253 in `pathname`) is
+    `ERR_INVALID_URL_PATTERN`: the engine takes 255 nested groups, and the source that ada
+    makes adds levels (node takes far deeper);
+  - `Function.prototype.toString` of the class, its getters, `exec` and `test` gives their JS
+    source (node's are C++ functions: `[native code]`);
+  - a getter called with `new` throws (in node it makes an object); the class and its getters
+    have no own `arguments` and `caller`.
+- Startup (U6c): the bootstrap compiles `lib/url_pattern.js` (about 7 KB): `ep9rt -e 0` 6.47 ms
+  -> 6.77 ms, the median of 300 runs (hyperfine -N; 74.8 M -> 77.9 M instructions; M, release,
+  Mac, both binaries in one run; the base binary is this tree with the URLPattern install taken
+  out), and the boot under `--gc-stress` 5.39 s -> 5.90 s (the median of 5 runs; M, debug, Mac).
 
 ## Stage 2 rules
 

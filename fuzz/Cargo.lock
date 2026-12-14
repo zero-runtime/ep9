@@ -125,6 +125,7 @@ dependencies = [
  "ep9_regexp",
  "ep9_rx1",
  "ep9_unit",
+ "ep9_url",
  "ep9_vm",
  "libfuzzer-sys",
 ]
@@ -208,6 +209,10 @@ dependencies = [
  "ep9_value",
  "ep9_vm",
 ]
+
+[[package]]
+name = "ep9_url"
+version = "0.0.0"
 
 [[package]]
 name = "ep9_value"

@@ -1,5 +1,7 @@
 // Ported from node v26.14.0 test/parallel/test-whatwg-url-searchparams-percent-scan.js (MIT; THIRD-PARTY-LICENSE, "Node.js").
-// ep9: the require paths (tests/e2e/web/usp/); the 2 url.searchParams lines in the loop (map M4 W7 piece P4b) are out.
+// ep9: the require paths (tests/e2e/web/usp/). Rows out: none.
+// Not in node v24.22.1 (the e2e reference node): the node v26 copy, run by node v24.22.1 as
+// is (the URL and URLSearchParams code that it reaches gives the same results there).
 'use strict';
 
 require('./usp/common');
@@ -26,6 +28,8 @@ for (const prefix of ['', 'k'.repeat(32), 'k'.repeat(1024), 'k+'.repeat(64)]) {
         decoded + decodedPrefix : decodedPrefix + decoded;
       const query = `${input}=${input}`;
       assert.deepStrictEqual([...new URLSearchParams(query)], [[expected, expected]]);
+      const url = new URL(`https://example.org/?${query}`);
+      assert.deepStrictEqual([...url.searchParams], [[expected, expected]]);
     }
   }
 }

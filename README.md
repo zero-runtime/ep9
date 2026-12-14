@@ -2,7 +2,7 @@
 
 ep9 is a JavaScript and TypeScript engine in Rust. One engine runs in three modes: JIT, AOT-jitless and hybrid. The parser is oxc. tsrs runs only as an external type checker and is never in the engine graph.
 
-Status: milestone M0 (contracts, spikes, skeleton). The plan is in [docs/PLAN.md](docs/PLAN.md); the details are in [docs/plan/](docs/plan/).
+Status (2026-12-13): milestones M0, M1 and M2 are closed (tags `m0-exit`, `m1-exit`, `m2-exit`). The main line builds M3 (compliance), M4 (runtime alpha + A1) and M5 (baseline JIT) in parallel lanes. The plan is in [docs/PLAN.md](docs/PLAN.md); the details are in [docs/plan/](docs/plan/); the roadmap status is in [docs/plan/09-milestones.md](docs/plan/09-milestones.md) section 9.
 
 ## Build
 
