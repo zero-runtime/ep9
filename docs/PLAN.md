@@ -214,7 +214,7 @@ Rules: no JIT tier code runs JS before M2. Unit machinery (A2) may start after M
 |---|---|---|---|---|---|
 | M0 | Contracts, spikes, skeleton | A0 part 1 | Spikes green incl. SP-Unit on 4 targets; identical bytecode hashes | 12.5-19 | all |
 | M1 | Perf vertical slice (M1a checkpoint) | A0 part 2 | Octane-7 ≥ 1.0x QuickJS; Spike C + SP-Facts green; H29-H34 frozen | 12.5-22 | CORE |
-| M2 | Interpreter parity (hard gate) | - | Octane-7 ≥ 1.33x QuickJS; v8-v7 ≥ 1.0x node --jitless; TS ≤ 2.8 s | 14-28 | CORE |
+| M2 | Interpreter parity (hard gate) [2026-12-13: closed 2026-12-03, tag `m2-exit`; status in plan/09 section 9] | - | Octane-7 ≥ 1.33x QuickJS; v8-v7 ≥ 1.0x node --jitless; TS ≤ 2.8 s | 14-28 | CORE |
 | M3 | Compliance complete | - | test262 ≥ 97.5% per file | 22-42 | SPEC |
 | M4 | Runtime alpha | A1; A1h due | Unit load ≥ 2x (G13); `ep9 -e 0` ≤ 1.0x node; join ≥ 99.5% (all est.) | 18-36 (+AOT 2-4) | RT |
 | M5 | Baseline JIT + GC S2b | A2 due at start; A3 built | Octane-7 ≥ 3.5x QuickJS; TS ≤ 1.1 s; A3 gate if D16 = yes; K-A3 pre-check recorded | 26-52 | CORE |

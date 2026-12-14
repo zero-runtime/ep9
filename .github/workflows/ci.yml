@@ -35,8 +35,8 @@
 #   bench-run ........ M1 exit item 1: the 15 kernels on ep9 vs node (4 targets)
 #                      (kernels.mjs --check) as an artifact
 #   atomgate ......... the atom-key gate (G2, debug exec)            (Linux x64)
-#   miri ............. Miri on ep9_value, ep9_heap, ep9_math and ep9_platform --lib shared_mem waiters (Linux x64)
-#   dep-guards ....... cargo tree/metadata guards; deny; cldr-tables (Linux x64)
+#   miri ............. Miri on ep9_value, ep9_heap, ep9_math, ep9_platform --lib shared_mem waiters, ep9_url --lib simd:: (Linux x64)
+#   dep-guards ....... cargo tree/metadata guards; deny; cldr-tables; ep9_url IDNA tables (gen-idna-tables.py --check) (Linux x64)
 #   perf-ci-v0 ....... cachegrind instruction counts of 7 workloads  (Linux x64)
 #                      as one JSON artifact and a step summary
 #   sp-tsrs-win ...... tsrs_cli on Windows: recorded, not blocking   (Windows x64)
@@ -1007,11 +1007,10 @@ jobs:
             *) echo "::error::atom-key gate: the debug exec run exited $rc:$line"; exit 1 ;;
           esac
 
-  # Miri on the unsafe code of ep9_value, ep9_heap and ep9_math (docs/plan/10-quality.md
-  # section 5, sanitizers; ep9_math: the FMA dispatch in exact.rs). The plan runs it nightly; it
-  # runs on every PR until the nightly trigger lands. The crates skip what Miri cannot run (the
-  # conservative stack scan) and the slow tests (cfg_attr(miri, ignore)). The nightly is the
-  # pinned one of the become feature.
+  # Miri on the unsafe code of ep9_value, ep9_heap, ep9_math and ep9_url (docs/plan/10-quality.md
+  # section 5, sanitizers; ep9_math: the FMA dispatch in exact.rs). The plan runs it nightly; on
+  # every PR until then. The crates skip what Miri cannot run (the conservative stack scan) and the
+  # slow tests (cfg_attr(miri, ignore)). The nightly is the pinned one of the become feature.
   miri:
     name: Miri (linux-x64)
     needs: scope
@@ -1037,6 +1036,8 @@ jobs:
         run: bash scripts/sync-oxc.sh
       - run: cargo "+$MIRI_TOOLCHAIN" miri setup
       - run: cargo "+$MIRI_TOOLCHAIN" miri test --locked -p ep9_value -p ep9_heap -p ep9_math
+      # R38 section 9.5: plain = SSE2 arms without SSSE3; +ssse3 = SSSE3 arms; aarch64 = NEON arms.
+      - run: cargo "+$MIRI_TOOLCHAIN" miri test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --lib -- 'simd::' && RUSTFLAGS="-C target-feature=+ssse3" cargo "+$MIRI_TOOLCHAIN" miri test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target/miri-url-ssse3 --lib -- 'simd::' && cargo "+$MIRI_TOOLCHAIN" miri test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --target aarch64-unknown-linux-gnu --lib -- 'simd::'
       # The shared-memory accessors and the waiter list of ep9_platform (TypedArray TA-4,
       # V13-D8): their cfg(miri) path is the Rust atomics; the asm path and the mixed-width test
       # run in the other jobs. The filter keeps the OS tests of the crate out (mmap, signals).
@@ -1081,6 +1082,13 @@ jobs:
           { tools/cldr-tables/sync-cldr-json.sh || { echo "::warning::sync-cldr-json.sh failed; one retry in 20 s"; sleep 20; tools/cldr-tables/sync-cldr-json.sh; }; } &&
             cargo run --locked --manifest-path tools/cldr-tables/Cargo.toml -- --check &&
             cargo test --locked --manifest-path tools/cldr-tables/Cargo.toml
+      # The IDNA tables of crates/ep9_url (R38 section 6.2): the pinned Unicode 17.0.0 files (a
+      # public read of unicode.org; fetch-ucd.sh checks each sha256), then the committed
+      # src/idna/tables.rs against the generator (--check: byte for byte). Python stdlib only.
+      - name: ep9_url IDNA tables check
+        run: |
+          { crates/ep9_url/data/fetch-ucd.sh "$RUNNER_TEMP/ucd" || { echo "::warning::fetch-ucd.sh failed; one retry in 20 s"; sleep 20; crates/ep9_url/data/fetch-ucd.sh "$RUNNER_TEMP/ucd"; }; } &&
+            python3 -I crates/ep9_url/data/gen-idna-tables.py "$RUNNER_TEMP/ucd" --check
 
   # perf CI v0 (docs/plan/10-quality.md section 2; tools/bench/README.md "perf CI v0"): the
   # instructions of t0-loop, t0-branchy, t0-call, t0-prop, ci-v0 and the generated v8-v7
@@ -1196,6 +1204,10 @@ jobs:
       CARGO_FUZZ_VERSION: 0.12.0
       # <target>=<seconds of mutation>, one per target.
       FUZZ_SMOKE: frontend_compile=60 function_ctor=60 eval_context=60 regexp=60 unit_loader=60
+      # Targets that are built and replayed on their seeds only (-runs=0, no mutation): the URL
+      # targets of research 38 section 9.5. url_parse, url_idna and url_setters join FUZZ_SMOKE
+      # only after a first clean mutation run (route URL-FUZZ-FIRST); the other 5 are month-end only.
+      FUZZ_REPLAY: url_parse url_transcode url_idna url_setters url_can_parse url_fast_paths url_simd url_pattern
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The +toolchain of fuzz/rust-toolchain.toml (the Miri pin); the root stable pin builds
@@ -1223,6 +1235,13 @@ jobs:
         run: bash fuzz/scripts/self-test.sh
       - name: Build the targets
         run: bash fuzz/scripts/run.sh build
+      - name: Seed replay (no mutation)
+        run: |
+          rc=0
+          for t in $FUZZ_REPLAY; do
+            bash fuzz/scripts/run.sh "$t" replay "fuzz/corpus/$t" "fuzz/seeds/$t" || rc=1
+          done
+          exit "$rc"
       - name: Fuzz smoke
         run: |
           rc=0
@@ -1742,7 +1761,8 @@ jobs:
   #               the cold.mjs tests
   #   jitless ... clippy and cargo test with --no-default-features
   #   release ... cargo test --release; ep9_inspector (fmt, clippy, rustdoc, tests in debug and
-  #               release)
+  #               release); ep9_url (the ada-url sync, the Unicode 17.0.0 files, fmt, clippy,
+  #               rustdoc, tests in debug and release; 2 wasm32 builds and twin tests on linux-x64)
   # Why: in run 47824949498 the debug e2e test programs_pass_under_gc_stress took 4175 s on
   # windows-x64 (M), and the one job ran it twice (default features, then --no-default-features),
   # so rt (windows-x64) hit its 150 min timeout. Every leg has all the set-up steps (node too: the
@@ -1837,3 +1857,73 @@ jobs:
           cargo rustdoc --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
           cargo test --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target
           cargo test --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target --release
+      # crates/ep9_url (the ada-url port; research 38, DL URL-CRATE): its own workspace with 0
+      # dependencies, as ep9_inspector, so the root Cargo.lock does not change. Its tests read the
+      # git-ignored checkout third_party/ada-url (scripts/sync-ada-url.sh, pin
+      # third_party/ada-url.commit), keyed by the pin as the test262 checkout; with
+      # EP9_URL_REQUIRE_ADA=1 a missing checkout fails the tests (a local run prints a skip line).
+      # The leg time is read again on the first run with these steps (rule 25; the release leg
+      # limit above is 30 min).
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        with:
+          path: third_party/ada-url
+          key: ada-url-${{ runner.os }}-${{ hashFiles('third_party/ada-url.commit', 'third_party/patches/ada-url/**') }}
+      # One retry: the fetch is the only network step (a failed fetch leaves no stamp).
+      - name: Sync third_party/ada-url
+        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        run: |
+          bash scripts/sync-ada-url.sh || {
+            echo "::warning::scripts/sync-ada-url.sh failed; one retry in 20 s"
+            sleep 20
+            bash scripts/sync-ada-url.sh
+          }
+      # The pinned Unicode 17.0.0 files (fetch-ucd.sh checks each sha256; the same fetch as the
+      # "ep9_url IDNA tables check" step of the dependency-guards job) for the IdnaTestV2.txt run
+      # of the ep9_url tests (R38 section 9.2, oracle 2), read through EP9_URL_UCD_DIR; with
+      # EP9_URL_REQUIRE_ADA=1 a missing file fails that test. One retry, as the sync above.
+      - name: Fetch the Unicode 17.0.0 files of ep9_url
+        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        run: |
+          bash crates/ep9_url/data/fetch-ucd.sh "$RUNNER_TEMP/ucd" || {
+            echo "::warning::fetch-ucd.sh failed; one retry in 20 s"
+            sleep 20
+            bash crates/ep9_url/data/fetch-ucd.sh "$RUNNER_TEMP/ucd"
+          }
+      - name: ep9_url (fmt, clippy, rustdoc, tests in debug and release)
+        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        env:
+          EP9_URL_REQUIRE_ADA: '1'
+          EP9_URL_UCD_DIR: ${{ runner.temp }}/ucd
+        run: |
+          cargo fmt --manifest-path crates/ep9_url/Cargo.toml --check
+          cargo clippy --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --all-targets -- -D warnings
+          cargo rustdoc --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
+          cargo test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target
+          cargo test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --release
+      # R38 phase U6c: the 369 cases of urlpatterntestdata.json (the ada-url checkout synced
+      # above) on the URLPattern of ep9rt, with node 24.22.1 checking the same cases, and every
+      # 37th case under --gc-stress (crates/ep9_rt/tests/urlpattern.rs). The release cargo test
+      # of ep9_rt above ran before the sync, so its run of this test printed a skip line.
+      - name: ep9_rt URLPattern data (the 369 cases, release)
+        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        env:
+          EP9_URL_REQUIRE_ADA: '1'
+        run: cargo test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --release --test urlpattern
+      # R38 section 5.2: the crate builds for wasm32, with simd128 off and on, and the SIMD twin
+      # tests of src/simd/ (phase U5b; parts 1 and 2) run there: cargo test --target wasm32-wasip1
+      # under the node:wasi runner crates/ep9_url/data/wasi-run.mjs (the node of this job). With
+      # simd128 on they test the simd128 bodies; off, a_build_without_simd128_runs_no_simd128_body
+      # holds that the build picks none. Their own target dirs, so the RUSTFLAGS of a build do not
+      # touch the leg's cache.
+      - name: ep9_url wasm32 builds and twin tests (simd128 off and on)
+        if: ${{ !cancelled() && matrix.leg == 'release' && matrix.target.name == 'linux-x64' }}
+        run: |
+          rustup target add wasm32-unknown-unknown wasm32-wasip1
+          for tf in -simd128 +simd128; do
+            CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=$tf" \
+              cargo build --manifest-path crates/ep9_url/Cargo.toml --locked --target wasm32-unknown-unknown --target-dir "$RUNNER_TEMP/url-wasm$tf"
+            CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-C target-feature=$tf" \
+            CARGO_TARGET_WASM32_WASIP1_RUNNER="node $GITHUB_WORKSPACE/crates/ep9_url/data/wasi-run.mjs" \
+              cargo test --manifest-path crates/ep9_url/Cargo.toml --locked --target wasm32-wasip1 --target-dir "$RUNNER_TEMP/url-wasi$tf" --release --lib -- simd::
+          done

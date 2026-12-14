@@ -3,4 +3,12 @@ setURLSearchParamsContext undefined
 setURLSearchParams undefined
 setURLSearchParamsModified undefined
 onModified undefined
+getURLHref undefined
+isURLInstance undefined
+updateUrl undefined
+urlComponents undefined
+kParseURLSymbol undefined
+kCreateURLFromPosixPathSymbol undefined
+kCreateURLFromWindowsPathSymbol undefined
+URLParse undefined
 other keys: 0

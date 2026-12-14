@@ -1,0 +1,72 @@
+check-against-ada.py: the generated IDNA tables against ada-url's table blobs
+(R38 section 6.2, "Trust in the generated file"; a run of phase U2)
+
+Inputs
+  crates/ep9_url/src/idna/tables.rs  sha256 9a5f3dd006c393e75e2bdf785c2a35a235e7e59b8847812292900d00fd03afa5  (UNICODE_VERSION 17.0.0)
+  ada v4.0.0 src/ada_idna.cpp  git blob 5639fb74f8d96a047c640835440f2340418bf675  (tables say IDNA 17.0.0)
+    blob 62377 B raw DEFLATE -> 224608 B, CRC-32 0x6F4A6B2E: equal to the source constants
+  ada v4.1.1 src/ada_idna.cpp  git blob ae2774a0d176e3d975f7d4158827ebff30f79327  (tables say IDNA 18.0.0)
+    blob 65331 B raw DEFLATE -> 216077 B, CRC-32 0xC16EA7DE: equal to the source constants
+  UnicodeData.txt                sha256 2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c  (read by this script's own parser)
+  IdnaMappingTable.txt           sha256 87f05505dc026fdb2bff16132bdc68a8014675836882a9a2b1844540ad3be382  (read by this script's own parser)
+  DerivedNormalizationProps.txt  sha256 71fd6a206a2c0cdd41feb6b7f656aa31091db45e9cedc926985d718397f9e488  (read by this script's own parser)
+  DerivedCoreProperties.txt      sha256 24c7fed1195c482faaefd5c1e7eb821c5ee1fb6de07ecdbaa64b56a99da22c08  (read by this script's own parser)
+  DerivedJoiningType.txt         sha256 f39ebe974825d6736aee15582250307aa532b2cfab3caf3f86bd23fddc9c5c4d  (read by this script's own parser)
+  code points assigned in UCD 17.0.0 (UnicodeData.txt, ranges filled): 299382
+
+1. Against the v4.0.0 blob, every code point U+0000..U+10FFFF
+   (ada v4.0.0 says IDNA 17.0.0: its mapping and identifier sections are Unicode 17)
+  raw arrays:
+    idna_stage1            equal  (generated 3282, ada 3282)
+    idna_stage2            equal  (generated 11456, ada 11456)
+    idna_bool_blocks       equal  (generated 225, ada 225)
+    idna_utf8_mappings     equal  (generated 17383, ada 17383)
+    id_start_flat          equal  (generated 1552, ada 1552)
+    id_continue_flat       equal  (generated 2836, ada 2836)
+    IDNA_LOW_RANGE_END     generated 0x33480, ada v4.0.0 0x33480, ada v4.1.1 0x3FC40
+    high ignored run       generated U+E0100..U+E01EF, ada v4.0.0 U+E0100..U+E01EF
+  per code point:
+  mapping (status, mapping string): 0 code points differ
+  ID_Start: 0 code points differ
+  ID_Continue: 0 code points differ
+
+2. Against the v4.1.1 blob, the 299382 code points assigned in UCD 17.0.0
+   (ada v4.1.1 says IDNA 18.0.0: a difference is a property that Unicode 18 changed, if
+   the generated value is the UCD 17 value)
+  raw arrays (they differ where Unicode 18 added code points):
+    combining_flat         differs  (generated 654, ada 666)
+    dir_start              differs  (generated 1593, ada 1608)
+    dir_final              differs  (generated 1593, ada 1608)
+    dir_value              differs  (generated 1593, ada 1608)
+    ccc_index              equal  (generated 4352, ada 4352)
+    ccc_block              differs  (generated 17664, ada 17664)
+    decomposition_index    differs  (generated 4352, ada 4352)
+    decomposition_block    differs  (generated 17476, ada 17990)
+    decomposition_data     differs  (generated 9183, ada 9255)
+    composition_index      equal  (generated 4352, ada 4352)
+    composition_block      equal  (generated 6939, ada 6939)
+    composition_data       equal  (generated 1923, ada 1923)
+    joining_start          differs  (generated 529, ada 533)
+    joining_final          differs  (generated 529, ada 533)
+    joining_value          differs  (generated 529, ada 533)
+  per code point:
+  combining mark (gc M): 0 code points differ
+  Bidi_Class: 3 code points differ
+    U+1B3A BALINESE VOWEL SIGN RA REPA: generated NSM, ada L (generated = the UCD value)
+    U+1B3C BALINESE VOWEL SIGN LA LENGA: generated NSM, ada L (generated = the UCD value)
+    U+1B42 BALINESE VOWEL SIGN PEPET: generated NSM, ada L (generated = the UCD value)
+  Canonical_Combining_Class: 0 code points differ
+  decomposition (flags, full decomposition): 0 code points differ
+  Joining_Type: 0 code points differ
+  composition (the pairs of each starter): 0 code points differ
+  composition pair order (the generated second code points of each starter strictly increase), every code point: 0 starters out of order
+
+3. For information: the v4.0.0 blob against the generated Unicode 17 tables
+   (R38 class K6: the sections of the data in node's ada 4.0.0 that are older than
+   Unicode 17; code points assigned in UCD 17.0.0)
+  combining marks missing in v4.0.0: 248 (in v4.0.0 and not generated: 0)
+  Bidi_Class NONE in v4.0.0: 15942; other Bidi_Class differences: 7
+  CCC 0 in v4.0.0, not 0 generated: 46; other CCC differences: 0
+  canonical decomposition missing in v4.0.0: 20; other decomposition differences: 0
+
+Unexplained differences: 0

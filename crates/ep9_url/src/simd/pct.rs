@@ -1,0 +1,443 @@
+// Ported for ep9 from ada-url src/unicode_percent_encode.cpp at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
+// ada-url is MIT OR Apache-2.0; ep9 takes the MIT side: the text is in THIRD-PARTY-LICENSE (entry "ada-url (MIT)").
+
+//! Table url-pct (R38 section 5.2): ada's `percent_encode_suffix`, the rest of a
+//! percent-encode from its first byte to encode when 48 or more bytes are left
+//! (`unicode_percent_encode.cpp`; the callers are the 2 `percent_encode` forms of
+//! `unicode.rs` that ada sends to it, `unicode.cpp:621-623, 702-704`).
+//!
+//! ```text
+//!  body      ada                                   form
+//!  scalar    :80-90 percent_encode_to_scalar       the bitmap loop (bit_at): the twin
+//!  ssse3     :92-173                               the 32-byte set as 2 pshufb tables by
+//!                                                  bits 3-6 of each byte, the half by bit 7,
+//!                                                  the bit by a pshufb of 1 << (b & 7)
+//!  neon      :175-240                              vqtbl2q_u8 of the set by b >> 3, vshlq_u8
+//!                                                  for the bit; vmaxvq_u32 for "clean"
+//!  simd128   new (ada has no wasm body)            the SSSE3 form with u8x16_swizzle (NEON's
+//!                                                  32-byte lookup has no one wasm instruction)
+//!
+//!  each vector body: pairs of 16-byte windows while 32 bytes are left (a clean pair is one
+//!  copy), one more window when 16 are left, then the scalar loop; in a window with bytes to
+//!  encode, encode_mask_window copies each clean run and writes %XX for each marked byte
+//! ```
+//!
+//! ada's x86-64 SSSE3 body runs after a run-time test (`__builtin_cpu_supports("ssse3")`);
+//! with no SSSE3 the scalar loop runs (there is no SSE2 body). Here every body is a pick of
+//! the table (`simd::pick`), as for the other 3 tables.
+
+use super::{Body, Picked, Table, pick};
+use crate::character_sets::{self, bit_at};
+use crate::tables;
+
+/// ada `kPercentEncodeSimdMin` (`unicode_percent_encode.cpp:276`): under 48 bytes the scalar
+/// loop costs less than the table set-up.
+pub(crate) const PERCENT_ENCODE_SIMD_MIN: usize = 48;
+
+/// Appends `p` to `out` with each byte of `character_set` as `%XX`: ada
+/// `percent_encode_suffix` (`unicode_percent_encode.cpp:296-311`), with the body of table
+/// url-pct for this process.
+pub(crate) fn percent_encode_suffix(p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
+    percent_encode_suffix_with(pick(Table::Pct), p, character_set, out);
+}
+
+/// [`percent_encode_suffix`] with body `b`.
+pub(crate) fn percent_encode_suffix_with(
+    b: Picked,
+    p: &[u8],
+    character_set: &[u8; 32],
+    out: &mut Vec<u8>,
+) {
+    if b.body() != Body::Scalar && p.len() >= PERCENT_ENCODE_SIMD_MIN {
+        percent_encode_to_wide(b, p, character_set, out);
+        return;
+    }
+    percent_encode_to_scalar(p, character_set, out);
+}
+
+/// The scalar twin: ada `percent_encode_to_scalar` (`unicode_percent_encode.cpp:80-90`).
+pub(crate) fn percent_encode_to_scalar(p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
+    for &c in p {
+        if bit_at(character_set, c) {
+            out.extend_from_slice(&tables::at(&character_sets::HEX, c));
+        } else {
+            out.push(c);
+        }
+    }
+}
+
+/// ada `percent_encode_to_wide` (`unicode_percent_encode.cpp:278-291`): room for the worst
+/// case (every byte `%XX`, [`reserve_worst`]), then body `b`. Any length (the 48-byte rule is
+/// the caller's).
+fn percent_encode_to_wide(b: Picked, p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
+    reserve_worst(out, p.len());
+    match b.body() {
+        // SAFETY: a Picked of Ssse3 exists only after is_x86_feature_detected!("ssse3") gave
+        // true (Picked::new); the body has #[target_feature(enable = "ssse3")].
+        #[cfg(target_arch = "x86_64")]
+        Body::Ssse3 => unsafe { x86::percent_encode_to_ssse3(p, character_set, out) },
+        // SAFETY: a Picked of Neon exists only after is_aarch64_feature_detected!("neon") gave
+        // true (Picked::new); the body has #[target_feature(enable = "neon")].
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        Body::Neon => unsafe { neon::percent_encode_to_neon(p, character_set, out) },
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Body::Simd128 => wasm::percent_encode_to(p, character_set, out),
+        _ => percent_encode_to_scalar(p, character_set, out),
+    }
+}
+
+/// Room in `out` for `n` more bytes all encoded (`3 * n`), when the target can give it; else no
+/// change. ada reserves it (`unicode_percent_encode.cpp:281`); here it is a hint that changes
+/// no result, as `url.rs` `reserve_hint`. On wasm32 a `Vec` holds at most `isize::MAX` bytes
+/// (2 GiB - 1), so `3 * n` passes it for a rest of about 683 MiB, where the result itself
+/// (about `n` bytes when few bytes are encoded) fits, and `Vec::reserve` would panic (an abort
+/// in a release build). `try_reserve` skips such a size; `out` then grows as the body appends.
+fn reserve_worst(out: &mut Vec<u8>, n: usize) {
+    let _ = out.try_reserve(n.saturating_mul(3));
+}
+
+/// Appends one window `p` whose set bits in `mask` mark the bytes to encode: ada
+/// `encode_mask_window` (`unicode_percent_encode.cpp:59-77`).
+fn encode_mask_window(p: &[u8], mask: u32, out: &mut Vec<u8>) {
+    let mut bits = u64::from(mask);
+    let mut off = 0usize;
+    while bits != 0 {
+        let zero_run = (bits as u32).trailing_zeros() as usize;
+        out.extend_from_slice(p.get(off..off + zero_run).unwrap_or_default());
+        off += zero_run;
+        if let Some(&c) = p.get(off) {
+            out.extend_from_slice(&tables::at(&character_sets::HEX, c));
+        }
+        off += 1;
+        bits >>= zero_run + 1;
+    }
+    if off < p.len() {
+        out.extend_from_slice(p.get(off..).unwrap_or_default());
+    }
+}
+
+/// The encode sets of `character_sets.rs`, for the twin compare: the 6 of the parser and the
+/// setters, and in the tests the form-urlencoded set too (it has no caller outside the tests,
+/// R38 D-2; a fuzz build leaves it out, so the dead-code expectation of `character_sets` holds).
+#[cfg(any(test, fuzzing))]
+fn sets() -> Vec<&'static [u8; 32]> {
+    #[cfg_attr(not(test), allow(unused_mut, reason = "the 7th set is test-only"))]
+    let mut sets: Vec<&'static [u8; 32]> = vec![
+        &character_sets::C0_CONTROL_PERCENT_ENCODE,
+        &character_sets::SPECIAL_QUERY_PERCENT_ENCODE,
+        &character_sets::QUERY_PERCENT_ENCODE,
+        &character_sets::FRAGMENT_PERCENT_ENCODE,
+        &character_sets::USERINFO_PERCENT_ENCODE,
+        &character_sets::PATH_PERCENT_ENCODE,
+    ];
+    #[cfg(test)]
+    sets.push(&character_sets::WWW_FORM_URLENCODED_PERCENT_ENCODE);
+    sets
+}
+
+/// The twin compare of body `b` on `input[start..]` (`simd::twin`): for each set of [`sets`],
+/// the wide body at any length and `percent_encode_suffix` (from 48 bytes) against the scalar
+/// loop, each appended to a buffer that already holds bytes.
+#[cfg(any(test, fuzzing))]
+pub(crate) fn twin(b: Picked, input: &[u8], start: usize) -> Result<(), &'static str> {
+    let s = input.get(start..).unwrap_or_default();
+    let mut want = b"x%".to_vec();
+    let mut have = Vec::new();
+    for set in sets() {
+        want.truncate(2);
+        percent_encode_to_scalar(s, set, &mut want);
+        have.clear();
+        have.extend_from_slice(b"x%");
+        percent_encode_to_wide(b, s, set, &mut have);
+        if have != want {
+            return Err("percent_encode_to_wide");
+        }
+        // Under 48 bytes the suffix is the scalar loop itself.
+        if s.len() >= PERCENT_ENCODE_SIMD_MIN {
+            have.truncate(2);
+            percent_encode_suffix_with(b, s, set, &mut have);
+            if have != want {
+                return Err("percent_encode_suffix");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The x86-64 body.
+#[cfg(target_arch = "x86_64")]
+mod x86 {
+    use core::arch::x86_64::{
+        __m128i, _mm_and_si128, _mm_andnot_si128, _mm_cmpeq_epi8, _mm_cmpgt_epi8,
+        _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8, _mm_setr_epi8, _mm_setzero_si128,
+        _mm_shuffle_epi8, _mm_srli_epi16,
+    };
+
+    use super::super::x86::load;
+    use super::{encode_mask_window, percent_encode_to_scalar};
+
+    /// ada `ssse3_percent_tables` (`unicode_percent_encode.cpp:96-118`).
+    #[derive(Clone, Copy)]
+    struct Tables {
+        cs_lo: __m128i,
+        cs_hi: __m128i,
+        pow2: __m128i,
+        mask_0f: __m128i,
+        mask_07: __m128i,
+        zero: __m128i,
+    }
+
+    /// The mask of the bytes of `word` in the set: ada `ssse3_percent_mask`
+    /// (`unicode_percent_encode.cpp:120-133`). `bit_at(cs, b)` is `cs[b >> 3] & (1 << (b &
+    /// 7))`: pshufb by bits 3-6 reads a byte of each 16-byte half of the set, bit 7 (a
+    /// negative byte) picks the half, a pshufb of the powers of 2 by `b & 7` gives the bit.
+    #[target_feature(enable = "ssse3")]
+    #[inline]
+    fn mask(word: __m128i, t: Tables) -> u32 {
+        let idx = _mm_and_si128(_mm_srli_epi16::<3>(word), t.mask_0f);
+        let lo = _mm_shuffle_epi8(t.cs_lo, idx);
+        let hi = _mm_shuffle_epi8(t.cs_hi, idx);
+        let high_byte = _mm_cmpgt_epi8(t.zero, word);
+        let cs_byte = _mm_or_si128(
+            _mm_and_si128(hi, high_byte),
+            _mm_andnot_si128(high_byte, lo),
+        );
+        let bits = _mm_shuffle_epi8(t.pow2, _mm_and_si128(word, t.mask_07));
+        let hits = _mm_and_si128(cs_byte, bits);
+        (_mm_movemask_epi8(_mm_cmpeq_epi8(hits, t.zero)) as u32 ^ 0xFFFF) & 0xFFFF
+    }
+
+    /// SSSE3: ada `percent_encode_to_ssse3` (`unicode_percent_encode.cpp:135-172`).
+    #[target_feature(enable = "ssse3")]
+    pub(super) fn percent_encode_to_ssse3(p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
+        let (Some(cs_lo), Some(cs_hi)) = (load(character_set, 0), load(character_set, 16)) else {
+            return percent_encode_to_scalar(p, character_set, out);
+        };
+        let t = Tables {
+            cs_lo,
+            cs_hi,
+            // 1 << (0..7), twice, so a pshufb by b & 7 works in every lane.
+            pow2: _mm_setr_epi8(1, 2, 4, 8, 16, 32, 64, -128, 1, 2, 4, 8, 16, 32, 64, -128),
+            mask_0f: _mm_set1_epi8(0x0f),
+            mask_07: _mm_set1_epi8(0x07),
+            zero: _mm_setzero_si128(),
+        };
+        let n = p.len();
+        let mut at = 0;
+        while at + 32 <= n {
+            let (Some(word0), Some(word1)) = (load(p, at), load(p, at + 16)) else {
+                break;
+            };
+            let mask0 = mask(word0, t);
+            let mask1 = mask(word1, t);
+            if mask0 | mask1 == 0 {
+                out.extend_from_slice(p.get(at..at + 32).unwrap_or_default());
+            } else {
+                window(p, at, mask0, out);
+                window(p, at + 16, mask1, out);
+            }
+            at += 32;
+        }
+        if at + 16 <= n
+            && let Some(word) = load(p, at)
+        {
+            window(p, at, mask(word, t), out);
+            at += 16;
+        }
+        percent_encode_to_scalar(p.get(at..).unwrap_or_default(), character_set, out);
+    }
+
+    /// The window of `p` at `at` with its mask: a copy when clean, else
+    /// `encode_mask_window`.
+    fn window(p: &[u8], at: usize, mask: u32, out: &mut Vec<u8>) {
+        let w = p.get(at..at + 16).unwrap_or_default();
+        if mask == 0 {
+            out.extend_from_slice(w);
+        } else {
+            encode_mask_window(w, mask, out);
+        }
+    }
+}
+
+/// The aarch64 body.
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+mod neon {
+    use core::arch::aarch64::{
+        uint8x16_t, uint8x16x2_t, vaddv_u8, vandq_u8, vcgtq_u8, vdupq_n_u8, vget_high_u8,
+        vget_low_u8, vmaxvq_u32, vqtbl2q_u8, vreinterpretq_s8_u8, vreinterpretq_u32_u8, vshlq_u8,
+        vshrq_n_u8,
+    };
+
+    use super::super::neon::{load, table};
+    use super::{encode_mask_window, percent_encode_to_scalar};
+
+    /// ada `neon_percent_hits` (`unicode_percent_encode.cpp:184-190`): the set byte of each
+    /// input byte (`vqtbl2q_u8` of the 32-byte set by `b >> 3`) ANDed with `1 << (b & 7)`.
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn hits(word: uint8x16_t, set: uint8x16x2_t) -> uint8x16_t {
+        let cs_bytes = vqtbl2q_u8(set, vshrq_n_u8::<3>(word));
+        let bit_mask = vshlq_u8(
+            vdupq_n_u8(1),
+            vreinterpretq_s8_u8(vandq_u8(word, vdupq_n_u8(7))),
+        );
+        vandq_u8(cs_bytes, bit_mask)
+    }
+
+    /// Whether no lane of `hits` is set (ada: `vmaxvq_u32(...) == 0`).
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn clean(hits: uint8x16_t) -> bool {
+        vmaxvq_u32(vreinterpretq_u32_u8(hits)) == 0
+    }
+
+    /// The 16-bit lane mask of `hits`: ada `neon_percent_mask`
+    /// (`unicode_percent_encode.cpp:192-199`).
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn mask(hits: uint8x16_t) -> u32 {
+        let cmp = vcgtq_u8(hits, vdupq_n_u8(0));
+        let bit = table(&[1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128]);
+        let masked = vandq_u8(cmp, bit);
+        u32::from(vaddv_u8(vget_low_u8(masked))) | (u32::from(vaddv_u8(vget_high_u8(masked))) << 8)
+    }
+
+    /// NEON: ada `percent_encode_to_neon` (`unicode_percent_encode.cpp:201-239`).
+    #[target_feature(enable = "neon")]
+    pub(super) fn percent_encode_to_neon(p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
+        let (Some(lo), Some(hi)) = (load(character_set, 0), load(character_set, 16)) else {
+            return percent_encode_to_scalar(p, character_set, out);
+        };
+        let set = uint8x16x2_t(lo, hi);
+        let n = p.len();
+        let mut at = 0;
+        while at + 32 <= n {
+            let (Some(word0), Some(word1)) = (load(p, at), load(p, at + 16)) else {
+                break;
+            };
+            let hits0 = hits(word0, set);
+            let hits1 = hits(word1, set);
+            let clean0 = clean(hits0);
+            let clean1 = clean(hits1);
+            if clean0 && clean1 {
+                out.extend_from_slice(p.get(at..at + 32).unwrap_or_default());
+            } else {
+                window(p, at, (!clean0).then(|| mask(hits0)), out);
+                window(p, at + 16, (!clean1).then(|| mask(hits1)), out);
+            }
+            at += 32;
+        }
+        if at + 16 <= n
+            && let Some(word) = load(p, at)
+        {
+            let h = hits(word, set);
+            window(p, at, (!clean(h)).then(|| mask(h)), out);
+            at += 16;
+        }
+        percent_encode_to_scalar(p.get(at..).unwrap_or_default(), character_set, out);
+    }
+
+    /// The window of `p` at `at`: a copy when clean (`None`), else `encode_mask_window`.
+    fn window(p: &[u8], at: usize, mask: Option<u32>, out: &mut Vec<u8>) {
+        let w = p.get(at..at + 16).unwrap_or_default();
+        match mask {
+            None => out.extend_from_slice(w),
+            Some(m) => encode_mask_window(w, m, out),
+        }
+    }
+}
+
+/// The wasm32 simd128 body (new ep9 code; declared only in a build with simd128 on).
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm {
+    use core::arch::wasm32::{
+        i8x16_lt, u8x16_bitmask, u8x16_ne, u8x16_shr, u8x16_splat, u8x16_swizzle, v128, v128_and,
+        v128_bitselect,
+    };
+
+    use super::super::wasm::{load, table};
+    use super::{encode_mask_window, percent_encode_to_scalar};
+
+    /// The mask of the bytes of `word` in the set (the form of ada's `ssse3_percent_mask`):
+    /// a swizzle of each half of the set by bits 3-6, the half by the sign of the byte, the
+    /// bit by a swizzle of the powers of 2 by `b & 7`.
+    #[inline]
+    fn mask(word: v128, cs_lo: v128, cs_hi: v128, pow2: v128) -> u32 {
+        let idx = v128_and(u8x16_shr(word, 3), u8x16_splat(0x0f));
+        let lo = u8x16_swizzle(cs_lo, idx);
+        let hi = u8x16_swizzle(cs_hi, idx);
+        let zero = u8x16_splat(0);
+        let cs_byte = v128_bitselect(hi, lo, i8x16_lt(word, zero));
+        let bits = u8x16_swizzle(pow2, v128_and(word, u8x16_splat(7)));
+        u32::from(u8x16_bitmask(u8x16_ne(v128_and(cs_byte, bits), zero)))
+    }
+
+    /// simd128: the SSSE3 form of ada's `percent_encode_to_ssse3`.
+    pub(super) fn percent_encode_to(p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
+        let (Some(cs_lo), Some(cs_hi)) = (load(character_set, 0), load(character_set, 16)) else {
+            return percent_encode_to_scalar(p, character_set, out);
+        };
+        let pow2 = table(&[1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128]);
+        let n = p.len();
+        let mut at = 0;
+        while at + 32 <= n {
+            let (Some(word0), Some(word1)) = (load(p, at), load(p, at + 16)) else {
+                break;
+            };
+            let mask0 = mask(word0, cs_lo, cs_hi, pow2);
+            let mask1 = mask(word1, cs_lo, cs_hi, pow2);
+            if mask0 | mask1 == 0 {
+                out.extend_from_slice(p.get(at..at + 32).unwrap_or_default());
+            } else {
+                window(p, at, mask0, out);
+                window(p, at + 16, mask1, out);
+            }
+            at += 32;
+        }
+        if at + 16 <= n
+            && let Some(word) = load(p, at)
+        {
+            window(p, at, mask(word, cs_lo, cs_hi, pow2), out);
+            at += 16;
+        }
+        percent_encode_to_scalar(p.get(at..).unwrap_or_default(), character_set, out);
+    }
+
+    /// The window of `p` at `at` with its mask: a copy when clean, else
+    /// `encode_mask_window`.
+    fn window(p: &[u8], at: usize, mask: u32, out: &mut Vec<u8>) {
+        let w = p.get(at..at + 16).unwrap_or_default();
+        if mask == 0 {
+            out.extend_from_slice(w);
+        } else {
+            encode_mask_window(w, mask, out);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reserve_worst;
+
+    /// The worst-case room is a hint: a size past what a `Vec` can hold (`isize::MAX` bytes; on
+    /// wasm32 `3 * n` for a rest of about 683 MiB or more) leaves `out` as it was, with no
+    /// panic. The sizes past `isize::MAX` stand for the wasm32 case on any target, and
+    /// `try_reserve` refuses them before it allocates (`Vec::reserve` panics on them).
+    #[test]
+    fn reserve_worst_past_the_target_limit() {
+        let mut out = b"x%".to_vec();
+        let capacity = out.capacity();
+        for n in [
+            isize::MAX.unsigned_abs() / 3 + 1,
+            usize::MAX / 3 + 1,
+            usize::MAX,
+        ] {
+            reserve_worst(&mut out, n);
+            assert_eq!(out, b"x%", "{n}");
+            assert_eq!(out.capacity(), capacity, "{n}");
+        }
+        reserve_worst(&mut out, 100);
+        assert!(out.capacity() >= 2 + 300);
+        assert_eq!(out, b"x%");
+    }
+}

@@ -1,8 +1,9 @@
 // URLSearchParams is a global from the start (map M4 W7 piece P4a USP): a data property as
 // node's (writable, not enumerable, configurable), a class with node's prototype shape (the
 // string keys in order, enumerable methods and the size getter, @@iterator === entries,
-// @@toStringTag) and node's iterator objects. The custom inspect methods of node are another
-// piece, so the symbol rows leave Symbol(nodejs.util.inspect.custom) out.
+// @@toStringTag) and node's iterator objects. The symbol rows leave
+// Symbol(nodejs.util.inspect.custom) out (test-whatwg-url-custom-searchparams-inspect.js and
+// url_inspect.js read the custom inspect methods).
 const show = (o, k) => {
   const d = Object.getOwnPropertyDescriptor(o, k);
   const kind = 'value' in d ? `value ${typeof d.value}` : `get ${d.get && d.get.name} set ${d.set}`;

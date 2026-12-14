@@ -1,0 +1,8 @@
+test invalid arguments
+test input must be a file URL
+test fileURLToPath with host
+test fileURLToPath with windows path
+test fileURLToPath with posix path
+test options is null
+test defaultTestCases
+common: 0 mustCall checks passed
