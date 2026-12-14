@@ -75,7 +75,7 @@ this table. Test macros = the `TEST`, `TYPED_TEST` and `TEST_F` lines of the fil
 | `tests/url_pattern_list_tests.cpp` | 1995 | 55 | - | out: url_pattern_list |
 | `tests/url_search_params.cpp` | 598 | 38 | - | out: url_search_params (R38 D-2) |
 | `tests/wpt_url_tests.cpp` | 496 | 6 | `tests/support/wpt_url_tests.rs`; `tests/idna/idna_test_v2.rs`; `tests/idna/toascii.rs` | part, U1c; U2; U3: urltestdata_encoding (U1c: on urltestdata.json, urltestdata-javascript-only.json and ada's 2 extra files; every case runs from U2, when the skip of the IDNA cases went; U3: its origin check) and verify_dns_length (U1c; R38 section 9.2 names its file and no phase; on the one URL type); idna_test_v2_to_ascii (U2) in its direct form (ada's unicode::to_ascii on each case of IdnaTestV2.json and IdnaTestV2-removed.json, no URL), and in the WPT form, which ada does not run (`new URL("https://" + input + "/x")`, as node's IdnaTestV2.any.js; `tests/idna/idna_test_v2.rs`); toascii_encoding (`tests/idna/toascii.rs`; U2: the parse rows; U3: the host and hostname setter rows, in ada's form and in the form of toascii.window.js); setters_tests_encoding (U3: on setters_tests.json and ada's extra file, every expected getter; all 284 and 18 cases run, none skipped); percent_encoding out (R38 section 9.2) |
-| `tests/wpt_urlpattern_tests.cpp` | 1756 | 36 | - | planned: U6b, U6c |
+| `tests/wpt_urlpattern_tests.cpp` | 1756 | 36 | `src/pattern/tokenizer.rs` and `src/pattern/parser.rs` (unit tests); `tests/support/pattern_syntax.rs` | part, U6a; U6b; U6c: parser_tokenize_basic_tests, parser_tokenize_malformed_utf8_progress, tokenizer_advances_after_invalid_utf8_byte and malformed_utf8_large_payload_no_nonprogress (U6a, unit tests of `tokenizer.rs`); parse_pattern_string_basic_tests (U6a, `parser.rs`: an encoding callback that keeps the value in place of canonicalize_protocol, which is U6b's); constructor_string_unterminated_group (U6a, `parser.rs`, in the form U6a can run: the constructor result keeps the `{` and the pattern parser refuses that component; the whole test with parse_url_pattern in U6b); the strings of these tests and the pattern strings of nested_parens_patterns_rejected, grouped_part_keeps_braces_*, protocol_bare_colon_is_rejected, opaque_pathname_keeps_leading_slashes, special_scheme_pathname_converts_backslash and string_input_without_base_must_parse_alone (`user` for its plural: the repo text avoids the form of a local home path) are inputs of the U6a goldens, with those of urlpattern_test_data (section "The U6a goldens"); the tests themselves: U6b, U6c |
 
 ## The K7 lines
 
@@ -96,6 +96,27 @@ v4.1.1. No line is in the code of U6a; each is in a part of U6b (last column).
 | #1329 | a group whose prefix is longer than `/` (`{/9*}`, `/a{/9*}?`, `/a{/ab:id}?`) | the pathname property drops the braces (`/9*`, `/a/9*?`, `/a/ab:id?`), so a pattern made from it matches other URLs (`/a{/9*}?` on `https://example.com/a`: false; `/a{/ab:id}?` on `.../a`: false, on `.../a/ab`: true) | the braces stay, and the pattern made from the property matches as the first. The first pattern's results are the same on both | U6b: generate_pattern_string (url_pattern_helpers.cpp) |
 | #1351 | (a) protocol `\:` or `\:?`; (b) an opaque pathname that starts with `//` (`{protocol: "foo", pathname: "//x/y"}`, `//x/../y`); (c) a `'` in a search (`q='x'`) | (a) TypeError (undefined behaviour in the C++ of 4.0.0; node threw); (b) `/y`; (c) the search stays `q='x'`, and `test("https://h/?q='x'")` is false | (a) TypeError: no visible change; (b) the pathname as given; (c) `q=%27x%27`, and `test` is true | U6b: canonicalize_protocol, canonicalize_opaque_pathname, canonicalize_search (url_pattern_helpers.cpp) |
 | #1309 | an error of the regex engine in exec or test (ada's test: a pathname group that repeats an alternation, on `/` and 10,000,000 `a` then `X`) | test and exec throw a RangeError ("Maximum call stack size exceeded"): node's regex provider gives no match with the V8 exception pending | the provider's error passes out of test and exec (R38 section 7, item 2): the same class shows when the ep9 RegExp raises; it depends on the engine, so U6c checks it | U6b: the regex provider and fast_test (url_pattern_regex.h, url_pattern-inl.h) |
+
+## The U6a goldens
+
+`tests/support/pattern_syntax.rs` (a crate unit test, as the L1 tests) checks the tokenizer and
+the 2 parsers of U6a against `tests/support/pattern_syntax.golden`: ada v4.1.1's token lists,
+part lists, constructor results and special scheme answers for the pattern strings of
+`urlpatterntestdata.json` (read from the checkout), the strings of the test's `EXTRA` list and
+the components of their constructor results (3,801 lines at U6a). The text of a line of the data
+file is a hash, so the golden holds none of its strings. The golden comes from a driver on ada
+v4.1.1 (C++ with the std regex provider, built from the tag outside the repo: no C++ in the
+repo, plan 11 D9):
+
+1. `EP9_URL_PATTERN_GOLDEN_LIST=<file>` on the test `pattern_syntax_goldens` writes the input
+   list (`key`, `s` or `c`, the hex of the input) and checks nothing.
+2. The driver prints `key kind text` lines: for each input, `tokenize` (strict, lenient) and
+   `parse_pattern_string` (the 3 option sets, an encoding callback that keeps the value); for a
+   constructor string (`c`) also `constructor_string_parser::parse` with the lines of each
+   component of its result, and for each `:` of the lenient token list (a char, escaped-char or
+   invalid-char token) `url_pattern_component::compile` (canonicalize_protocol, the default
+   options) and `protocol_component_matches_special_scheme` on the input before it.
+3. The text of each `w` line but `ask` becomes `#` and its FNV-1a 64 hash.
 
 ## The port map
 
