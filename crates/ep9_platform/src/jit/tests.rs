@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::io;
 use std::sync::Barrier;
 
-use super::{CodeMemory, WxMode};
+use super::{CodeMemory, OwnedCodeMemory, WxMode};
 use crate::unwind;
 use crate::va::{
     CAGE_LIMIT, Cage, CageConfig, CodeChunk, CodeRange, CodeRangeConfig, DEFAULT_CODE_RANGE_SIZE,
@@ -766,7 +766,7 @@ fn run_in_open_window_child() {
 }
 
 /// W^X, second half (the first half: [`a_host_without_map_jit_wx_keeps_w_xor_x`] and the
-/// `ep9_baseline` R4 test): running code while a write window over it is open faults. Two
+/// `ep9_tier` R4 test): running code while a write window over it is open faults. Two
 /// children: `host`, the default commit on this host's process code range (`MapJit` on a host
 /// with per-thread `MAP_JIT` W^X; `Protect` on the plain range of a host without it, such as a
 /// macOS VM), and `sim`, a child that acts as a host without per-thread `MAP_JIT` W^X
@@ -825,4 +825,67 @@ fn running_code_in_an_open_window_faults() {
             out.status
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The owning commit (`OwnedCodeMemory`; the T1 S4 design, section 12). Each test takes a code
+// range of its own, so no other test takes or gives back pages of it meanwhile.
+
+fn private_range() -> CodeRange {
+    CodeRange::reserve(&CodeRangeConfig {
+        size: 1 << 20,
+        ..CodeRangeConfig::default()
+    })
+    .expect("reserve a private code range")
+}
+
+/// Two owned commits run code in disjoint pages, with the mode of the safe entry
+/// (`CodeChunk::commit`), and each drop gives the pages of its chunk back to the range.
+#[test]
+fn an_owned_commit_runs_code_and_gives_the_pages_back() {
+    let range = private_range();
+    let ps = page_size();
+    let free = range.free_bytes();
+    let mut a = OwnedCodeMemory::commit(range.alloc(ps).unwrap(), WxMode::DEFAULT).expect("a");
+    let mut b = OwnedCodeMemory::commit(range.alloc(2 * ps).unwrap(), WxMode::DEFAULT).expect("b");
+    assert_eq!(range.free_bytes(), free - 3 * ps);
+    // `CodeChunk::commit` gives MapJit on a MAP_JIT range and Protect on a plain one.
+    let want = if range.is_map_jit() {
+        WxMode::MapJit
+    } else {
+        WxMode::Protect
+    };
+    assert_eq!((a.memory().mode(), b.memory().mode()), (want, want));
+    for (m, v) in [(&mut a, 7u16), (&mut b, 8)] {
+        assert_eq!(m.memory().exec_base(), m.chunk().base());
+        assert_eq!(m.memory().len(), m.chunk().len());
+        let code = ret_const(v);
+        let mut w = m.open_write(0, code.len()).expect("open a write window");
+        w.bytes().copy_from_slice(&code);
+        w.close().expect("close the write window");
+        // SAFETY: offset 0 holds a ret_const function, written and closed just now.
+        assert_eq!(unsafe { call0(m.memory().exec_addr(0)) }, u64::from(v));
+    }
+    let (x, y) = (a.chunk().addr_range(), b.chunk().addr_range());
+    assert!(x.end <= y.start || y.end <= x.start, "{x:x?} {y:x?}");
+    drop(a);
+    assert_eq!(range.free_bytes(), free - 2 * ps);
+    drop(b);
+    assert_eq!(range.free_bytes(), free);
+}
+
+/// A refused owned commit drops the chunk, so its pages go back to the range.
+#[test]
+fn a_refused_owned_commit_gives_the_pages_back() {
+    let range = private_range();
+    let free = range.free_bytes();
+    // DualMap is Linux only and MapJit macOS arm64 only, so every host lacks one of them.
+    let mode = [WxMode::DualMap, WxMode::MapJit]
+        .into_iter()
+        .find(|m| !WxMode::available().contains(m))
+        .expect("a mode this host lacks");
+    let e = OwnedCodeMemory::commit(range.alloc(page_size()).unwrap(), mode)
+        .expect_err("a mode this host lacks");
+    assert_eq!(e.kind(), io::ErrorKind::Unsupported, "{mode}");
+    assert_eq!(range.free_bytes(), free);
 }
