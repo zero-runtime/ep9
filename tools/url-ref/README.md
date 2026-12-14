@@ -348,8 +348,9 @@ Research 38 section 10: aims, not gate lines. No rented cloud box is a gate host
 is "provisional (no gate host)", has its interval and names its comparator. The hosts are ep9-x64
 and ep9-arm64 (the orchestrator's VM job, never inside a gate window); a number taken on the Mac
 is a smoke run and is never a reading. The read row of the decisions log is written from the VM
-summary; the prereg row (URL-SPEED-PREREG-2; it replaces URL-SPEED-PREREG, whose job never ran)
-fixes the job, the sets, the comparators, the rounds and the rule before any data.
+summary; the prereg row (URL-SPEED-PREREG-3; it replaces URL-SPEED-PREREG-2 and URL-SPEED-PREREG,
+whose jobs never ran) fixes the job, the sets, the comparators, the rounds and the rule before any
+data. The read is in the next section.
 
 ```text
  S-A  ep9_url::parse time per URL / ada C++ 4.0.0 time per URL (the ada inside node)
@@ -449,3 +450,91 @@ Where the code and research 38 differ (the code is followed):
 The licence of url-dataset, read at the pin: MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE_APACHE`;
 `package.json` "MIT"). The data is not copied into the repo, so `THIRD-PARTY-LICENSE` has no
 entry for it.
+
+## The U5c read (row URL-SPEED-READ)
+
+The job of row URL-SPEED-PREREG-3 (`vm-speed-job.sh`, sha256
+fbeedd42c703e4d3b4e25b1a9c6ec381479e78a3a34fabbb41b6e20cb62389ff) ran once on ep9-x64
+(AMD EPYC 9V45, 32 cpus) and once on ep9-arm64 (Neoverse-N2, 16 cpus), both at head
+a17c4986143d6df2dd3301825506213c568e1637, both `URL-SPEED DONE rc=0`, and the CHECK block is
+`(equal)` on every set. Every number below: provisional (no gate host). The words are those the
+summary printed; the aims are words, never a gate. Harness work is close, not equal: the C side
+makes 2 more API calls per entry (the lists above). `urlbench.rs` changed after that head (its
+`parse_entry` doc comment), so the PREREG-3 job refuses the later heads (rc 2): a new read needs a
+new job and a new prereg row.
+
+```text
+ host     ep9-x64                            ep9-arm64
+ S-A ep9_url / ada 4.0.0 (the aim): median [95% interval], IQR, side of 1.10 (geomean: 1.00)
+  ds1      0.7045 [0.6992-0.7135] 2.6% below  0.6980 [0.6972-0.6994] 0.5% below
+  ds2      0.9528 [0.9505-0.9560] 0.8% below  1.1123 [1.1104-1.1137] 0.4% above
+  ds3      0.5022 [0.4945-0.5059] 2.7% below  0.5599 [0.5588-0.5616] 0.7% below
+  ds4      0.9669 [0.9624-0.9709] 1.2% below  0.8925 [0.8884-0.8960] 1.0% below
+  geomean  0.7559 [0.7524-0.7588] 1.0% below  0.7893 [0.7884-0.7901] 0.3% below
+  word     aim met                            aim not met
+ S-A ep9_url / ada 4.1.1 (also reported): the same form
+  ds1      1.1830 [1.1722-1.1946] 2.4% above  1.1021 [1.0993-1.1045] 0.6% marginal
+  ds2      1.0217 [1.0173-1.0238] 0.9% below  1.1327 [1.1304-1.1353] 0.6% above
+  ds3      1.2615 [1.2511-1.2755] 2.6% above  1.0601 [1.0581-1.0642] 0.8% below
+  ds4      1.2572 [1.2522-1.2672] 1.6% above  1.1793 [1.1744-1.1822] 0.8% above
+  geomean  1.1775 [1.1695-1.1819] 1.1% above  1.1173 [1.1161-1.1193] 0.3% above
+  word     aim not met                        aim not met
+ S-A ns per entry (median): ep9_url, ada 4.0.0, ada 4.1.1
+  ds1      68.0, 96.6, 57.6                   106.6, 152.7, 96.8
+  ds2      151.7, 158.8, 148.3                299.9, 269.7, 265.0
+  ds3      52.5, 105.0, 41.6                  97.9, 174.8, 92.5
+  ds4      91.4, 94.7, 72.5                   154.0, 172.7, 130.8
+ Ir per entry (cachegrind): ep9_url, ada 4.0.0, ada 4.1.1
+  ds1      1304.8, 1874.8, 1094.8             1177.0, 1969.3, 1074.8
+  ds2      3340.8, 2813.3, 2778.7             3229.6, 2862.9, 2773.3
+  ds3      1325.0, 2279.4, 1123.3             1181.3, 2354.4, 1096.4
+  ds4      1992.5, 2152.4, 1601.2             1879.6, 2242.3, 1582.9
+ Ir ratio: ep9_url / ada 4.0.0, ep9_url / ada 4.1.1
+  ds1      0.6960, 1.1918                     0.5977, 1.0951
+  ds2      1.1875, 1.2023                     1.1281, 1.1646
+  ds3      0.5813, 1.1795                     0.5017, 1.0774
+  ds4      0.9257, 1.2444                     0.8383, 1.1875
+ S-B ep9rt / node, new URL(s).href over 99,999 of the 100,025 DS1 lines
+  / node --jitless (the aim): median [95% interval], IQR, side of 1.00
+           1.4922 [1.4853-1.5090] 1.7% above  1.1999 [1.1966-1.2109] 1.4% above
+  / node (also reported)
+           3.8918 [3.8544-3.9239] 2.4% above  3.1020 [3.0925-3.1125] 1.1% above
+  word     aim not met                        aim not met
+ S-B ns per URL: ep9rt, node --jitless, node
+           981.3, 655.6, 252.1                1310.6, 1090.4, 422.1
+ boundary (ep9rt, ns per URL, median [95% interval])
+  loop     8.8 [8.7-9.0]                      17.4 [16.9-18.4]
+  canparse 151.3 [149.6-153.5]                250.1 [247.2-252.7]
+  new      785.6 [781.1-790.9]                1052.0 [1048.8-1055.7]
+  href     983.6 [978.0-987.7]                1319.3 [1314.4-1323.8]
+  canparse - loop  142.3 [140.8-144.8]        233.6 [229.0-235.6]
+  new - canparse   633.1 [628.9-638.5]        802.5 [799.5-805.7]
+  href - new       199.5 [190.8-205.0]        264.8 [261.4-273.8]
+ S-C heap blocks per entry (DHAT; the same on both hosts): ep9_url, ada 4.0.0, ada 4.1.1
+  ds1      2.054, 2.018, 2.031
+  ds2      4.756, 2.538, 2.524
+  ds3      2.000, 2.000, 2.000
+  ds4      2.636, 2.091, 2.091
+```
+
+S-C has no word in the summary. The read: each count holds the result object, so a parse makes
+blocks - 1 (ds3 and ds4 have no base). ds3: 1.000 per parse, as ada: met. ds4: 1.636 per parse (29
+blocks per pass of 11 entries), ada 1.091 (23): not met.
+
+The gaps and their next levers (D, from this data only):
+
+- S-A on ep9-arm64 (ds2 above 1.10), S-C on ds4, and S-A against ada 4.1.1 on both hosts: the
+  port's own work in `ep9_url::parse`. On ds2 the port makes 4.756 heap blocks per entry against
+  ada 4.0.0's 2.538, and 1.19 (x64) and 1.13 (arm64) times its Ir per entry; against ada 4.1.1 the
+  port's Ir per entry is 1.08 to 1.24 times, on every set and host. New route URL-PARSE-SPEED
+  (owner L5 lane): fewer heap blocks on the ds2 and ds4 paths, fewer instructions per entry.
+- S-B on both hosts: the gap to node --jitless (325.7 ns per URL on x64, 220.2 on arm64) is larger
+  than the whole S-A parse time of ds1 on the same host (68.0, 106.6 ns). The parse is 7.0% (x64)
+  and 8.2% (arm64) of the URL-class time (href - loop), so about 93% and 92% of that time is
+  outside `ep9_url::parse`, most of it in new - canparse. With a parse of 0 ns, ep9rt / node
+  --jitless would still be 1.39 (x64) and 1.10 (arm64). The lever is the boundary: route
+  ARCH-PERF-TOOLCHAIN (the perf architecture round that the U5c merge starts, R38 D-16).
+- The 2 levers that R38 takes only if the read shows them: URL-VM-LATIN1 (section 5.1, the 2 extra
+  passes of the href string) and the IDNA stack arrays (section 10.4, "only if S-A shows it").
+  This read does not show either one apart: the href string is inside new - canparse with the 9
+  numbers and the URL object, and the ds2 counts are not split by entry kind.
