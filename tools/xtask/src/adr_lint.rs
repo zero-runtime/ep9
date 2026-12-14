@@ -1858,6 +1858,42 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A history pin skips `in_repo` only when the cited path is a file at the pin's commit: a
+    /// path field cannot vouch for a cited path that the repo never held (the token stays
+    /// external and the row is an unused history pin).
+    #[test]
+    fn a_history_pin_does_not_vouch_for_a_path_that_never_existed() {
+        let root =
+            std::env::temp_dir().join(format!("ep9-adr-lint-{}-history-never", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "line"]);
+        const REAL: &str = "crates/ep9_x/src/real.rs";
+        let c = commit(&root, &[(REAL, "// x\nfn real() {}\n")], "real");
+        let pins = format!(
+            "history\tH1-x.md\tvendor/gone.rs:2\t| 3 Verifier (old set)\t{c}\t^fn real\\(\\)\t{REAL}\n"
+        );
+        let doc = "| 3 Verifier (old set) | vendor/gone.rs:2 |\n";
+        commit(
+            &root,
+            &[("docs/adr/H1-x.md", doc), (drift::PINS_FILE, &pins)],
+            "doc",
+        );
+        let d = drift::drift(&root).unwrap();
+        assert!(
+            !d.pass()
+                && d.history == 0
+                && d.external == 1
+                && d.lines
+                    .iter()
+                    .any(|l| l.starts_with("UNFIXABLE UNUSED HISTORY PIN")),
+            "{}\n{:?}",
+            d.summary(),
+            d.lines
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn a_moved_line_is_drift() {
         let (root, base, _) = full_repo("drift");
