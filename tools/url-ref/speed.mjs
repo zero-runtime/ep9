@@ -37,8 +37,10 @@
 // summary. Every number with its interval and the label "provisional (no gate host)": per set the
 // median of the paired ratios t(ep9_url) / t(ada) with the order-statistic 95% interval and the
 // IQR void rule (stats.mjs verdict) against 1.10; the per-round geomean of the sets (the
-// tools/bench/cross/exit2.mjs form) against 1.00; S-B t(ep9rt) / t(node --jitless) against 1.00
-// and t(ep9rt) / t(node); the boundary steps; the counts. The aims are words, never a gate.
+// tools/bench/cross/exit2.mjs form) against 1.00 (no S-A word when the 2 sides' ok/hrefbytes
+// differ on a set); S-B t(ep9rt) / t(node --jitless) against 1.00 and t(ep9rt) / t(node); the
+// boundary workloads (end-to-end URL-class timings; the steps are API differences); the counts.
+// The aims are words, never a gate.
 //
 // Exit status: 0 done; 1 a run failed or was refused (the JSON is still written when it can be);
 // 2 usage error. Tests: node --test tools/url-ref/speed.test.mjs
@@ -59,6 +61,13 @@ export const SA_SET_LINE = 1.1;
 export const AIM_LINE = 1.0;
 /** The boundary modes of url-new.js, in step order. */
 export const MODES = ["loop", "canparse", "new", "href"];
+/** What each boundary step (the later mode - the earlier one) holds: an API difference, not a
+ * component cost of R38 section 10.3 (url-new.js header). */
+export const STEP_WHAT = {
+  "loop>canparse": "call + view + can_parse",
+  "canparse>new": "parse - can_parse + 9 numbers + href string + URL object",
+  "new>href": "getter + checksum",
+};
 
 export class UsageError extends Error {}
 
@@ -414,18 +423,65 @@ export function medianInterval(xs) {
   return { n: s.length, median: median(s), interval: ranks && [s[ranks[0] - 1], s[ranks[1] - 1]] };
 }
 
-/** The S-A reading of an sa run against one comparator side. */
+/** The outputs of an sa run: per set and side, each distinct ok/hrefbytes over every measured
+ * sample (`value`, "<ok>/<hrefbytes>") with its rounds (the round field of the samples), in
+ * round order. The S-A word guard (analyzeSa) and the CHECK block read only this. */
+export function saOutputs(sa) {
+  const out = {};
+  for (const set of sa.sets) {
+    out[set.id] = {};
+    for (const side of sa.sides) {
+      const by = new Map();
+      for (const s of sa.samples.filter((x) => !x.warmup && x.set === set.id && x.side === side).sort((a, b) => a.round - b.round)) {
+        const value = `${s.ok}/${s.hrefbytes}`;
+        if (!by.has(value)) by.set(value, []);
+        by.get(value).push(s.round);
+      }
+      out[set.id][side] = [...by].map(([value, rounds]) => ({ value, rounds }));
+    }
+  }
+  return out;
+}
+
+/** True when `sides` do not all give one and the same ok/hrefbytes in every measured sample of
+ * the set (a side with no measured sample differs too). */
+export function outputsDiffer(outs, setId, sides) {
+  const values = new Set(sides.flatMap((side) => outs[setId][side].map((o) => o.value)));
+  return values.size !== 1 || sides.some((side) => outs[setId][side].length === 0);
+}
+
+/** Rounds as runs: [1, 2, 3, 5] -> "rounds 1-3,5"; [5] -> "round 5". */
+export function roundsText(rounds) {
+  const runs = [];
+  for (const r of rounds) {
+    const last = runs[runs.length - 1];
+    if (last && r === last[1] + 1) last[1] = r;
+    else runs.push([r, r]);
+  }
+  const text = runs.map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`)).join(",");
+  return `${rounds.length === 1 ? "round" : "rounds"} ${text}`;
+}
+
+/** The S-A reading of an sa run against one comparator side. A ratio is a same-work ratio only
+ * when both sides give one equal ok/hrefbytes over every measured sample of the set (saOutputs,
+ * outputsDiffer); else the set has outputs_differ and the word is "no word (outputs differ on
+ * <set>: <a> vs <b>)", checked before the other rules of saWord. */
 export function analyzeSa(sa, comparator) {
+  const outs = saOutputs(sa);
   const per = sa.sets.map((set) => {
     const t = (side) => series(sa.samples, (s) => s.set === set.id && s.side === side, (s) => s.ns / (s.passes * s.urls));
     const ep9 = t("ep9_url");
     const ada = t(comparator);
     if (ep9.length !== sa.rounds || ada.length !== sa.rounds) throw new Error(`analyzeSa: ${set.id} has ${ep9.length} and ${ada.length} of ${sa.rounds} rounds`);
-    return { set: set.id, ratios: ep9.map((x, r) => x / ada[r]), v: verdict(ep9.map((x, r) => x / ada[r]), SA_SET_LINE) };
+    const [a, b] = ["ep9_url", comparator].map((side) => outs[set.id][side].map((o) => o.value));
+    const differ = outputsDiffer(outs, set.id, ["ep9_url", comparator]);
+    return { set: set.id, ratios: ep9.map((x, r) => x / ada[r]), v: verdict(ep9.map((x, r) => x / ada[r]), SA_SET_LINE), differ: differ ? `${a.join(",")} vs ${b.join(",")}` : null };
   });
   const perRound = per[0].ratios.map((_, r) => geomean(per.map((p) => p.ratios[r])));
   const geo = verdict(perRound, AIM_LINE);
-  return { comparator, sets: per.map(({ set, v }) => ({ set, ...v })), geomean: geo, geomean_of_medians: geomean(per.map((p) => p.v.median)), word: saWord(geo, per.map((p) => p.v)) };
+  const differ = per.filter((p) => p.differ).map((p) => `${p.set}: ${p.differ}`);
+  const word = differ.length ? `no word (outputs differ on ${differ.join("; ")})` : saWord(geo, per.map((p) => p.v));
+  return { comparator, sets: per.map(({ set, v, differ: d }) => ({ set, ...v, outputs_differ: d !== null })), geomean: geo, geomean_of_medians: geomean(per.map((p) => p.v.median)), word };
 }
 
 /** The S-A word: met when the geomean is below 1.00 and every set below 1.10 (whole intervals). */
@@ -445,7 +501,7 @@ export function aimWord(v) {
   return v.side === "below" ? "aim met" : v.side === "above" ? "aim not met" : "marginal (the interval contains the aim line)";
 }
 
-/** Medians per side and set: ns per URL and per byte, and the check values. */
+/** Medians per side and set: ns per URL and per byte (the check values: saOutputs). */
 export function saTimes(sa) {
   const out = {};
   for (const set of sa.sets) {
@@ -455,23 +511,38 @@ export function saTimes(sa) {
       out[set.id][side] = {
         ns_per_url: median(xs.map((s) => s.ns / (s.passes * s.urls))),
         ns_per_byte: median(xs.map((s) => s.ns / (s.passes * s.bytes))),
-        ok: xs[0]?.ok,
-        hrefbytes: xs[0]?.hrefbytes,
       };
     }
   }
   return out;
 }
 
+/** The harness work per entry of the 2 S-A loops (the S-A note of the summary): the C loop
+ * (tools/url-ref/ada_ref.c bench_pass, through src/ada_c.cpp of ada 4.0.0 and 4.1.1, where these
+ * 5 functions are the same) and the Rust loop (crates/ep9_url/examples/urlbench.rs parse_entry). */
+export const SA_HARNESS = [
+  "  harness work per entry of each timed loop (ada: tools/url-ref/ada_ref.c bench_pass over ada's C API, src/ada_c.cpp; ep9_url: crates/ep9_url/examples/urlbench.rs parse_entry):",
+  "    ada      ada_parse = one new ada::result (C++17: allocated before the parse) holding ada::parse(input); with a base, ada_parse_with_base: ada::parse(base) by value, then one new ada::result holding ada::parse(input, &base) (a failed base: one new ada::result copy of it), the base freed on return; then ada_is_valid, ada_get_href (checks valid again), ada_free = delete; ada.o and ada_ref.o built apart (no LTO): each call is a real call",
+  "    ep9_url  ep9_url::parse(input) by value; with a base, ep9_url::parse(base), then ep9_url::parse(input, Some(&base)) (a failed base: its Err), the base dropped before the Box; then one Box::new(result) under black_box (after the parse: the result is moved in), one Result read (ok, and the href length from as_bytes), the drop of the Box",
+  "  harness work is close, not equal; the C side makes 2 more API calls per entry (ada_is_valid, ada_get_href; ep9_url reads the Result once); the read row states it",
+];
+
 /** The cells reading: ns per URL per cell, the ratios of `subject` to each other engine in
- * `mode`, and the boundary steps of `stepEngine` (ns per URL; consecutive MODES). */
+ * `mode`, and the boundary steps of `stepEngine` (ns per URL; consecutive MODES). A cell that
+ * is refused or failed, or that has not every measured round, has no number: it is in none of
+ * the 3 (the header's rule). */
 export function analyzeCells(cells, { subject, mode, stepEngine } = {}) {
-  const t = (engine, m) => series(cells.samples, (s) => s.engine === engine && s.mode === m, (s) => s.ns / (cells.passes * cells.urls));
+  const t = (engine, m) => {
+    const key = `${engine} ${m}`;
+    if (key in (cells.refused ?? {}) || key in (cells.failed ?? {})) return null;
+    const xs = series(cells.samples, (s) => s.engine === engine && s.mode === m, (s) => s.ns / (cells.passes * cells.urls));
+    return xs.length === cells.rounds ? xs : null;
+  };
   const perCell = [];
   for (const e of cells.engines) {
     for (const m of cells.modes) {
       const xs = t(e.name, m);
-      if (xs.length) perCell.push({ engine: e.name, mode: m, ns_per_url: medianInterval(xs) });
+      if (xs) perCell.push({ engine: e.name, mode: m, ns_per_url: medianInterval(xs) });
     }
   }
   const ratios = [];
@@ -480,7 +551,7 @@ export function analyzeCells(cells, { subject, mode, stepEngine } = {}) {
     for (const e of cells.engines) {
       if (e.name === subject) continue;
       const b = t(e.name, mode);
-      if (a.length === cells.rounds && b.length === cells.rounds) ratios.push({ comparator: e.name, ...verdict(a.map((x, r) => x / b[r]), AIM_LINE) });
+      if (a && b) ratios.push({ comparator: e.name, ...verdict(a.map((x, r) => x / b[r]), AIM_LINE) });
     }
   }
   const steps = [];
@@ -489,7 +560,7 @@ export function analyzeCells(cells, { subject, mode, stepEngine } = {}) {
     for (let i = 1; i < ms.length; i++) {
       const hi = t(stepEngine, ms[i]);
       const lo = t(stepEngine, ms[i - 1]);
-      if (hi.length === cells.rounds && lo.length === cells.rounds) steps.push({ from: ms[i - 1], to: ms[i], ...medianInterval(hi.map((x, r) => x - lo[r])) });
+      if (hi && lo) steps.push({ from: ms[i - 1], to: ms[i], ...medianInterval(hi.map((x, r) => x - lo[r])) });
     }
   }
   return { perCell, ratios, steps };
@@ -518,6 +589,7 @@ export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw }) {
       const head = comparator === sa.sides[1] ? "S-A" : "S-A also";
       L.push("", `${head}  ep9_url::parse time per URL / ${comparator} time per URL: ${sa.rounds} paired rounds (+${sa.warmup_rounds} warm-up), median [95% interval], IQR (${LABEL})`);
       if (head === "S-A") L.push(`  aim: geomean over the data sets at most ${AIM_LINE.toFixed(2)}, no set above ${SA_SET_LINE.toFixed(2)} (G)`);
+      L.push(...SA_HARNESS);
       for (const s of a.sets) L.push(`  ${s.set}  ${ratioText(s)}  side of ${SA_SET_LINE.toFixed(2)}: ${s.side}`);
       L.push(`  geomean (per round, ${a.sets.length} sets)  ${ratioText(a.geomean)}  side of ${AIM_LINE.toFixed(2)}: ${a.geomean.side}; geomean of the set medians ${f4(a.geomean_of_medians)}`);
       L.push(`  word: ${a.word} (${LABEL})`);
@@ -526,11 +598,19 @@ export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw }) {
     for (const set of sa.sets) L.push(`  ${set.id}  ${sa.sides.map((side) => `${side} ${f1(times[set.id][side].ns_per_url)} ns, ${f3(times[set.id][side].ns_per_byte)} ns/B`).join("; ")}`);
     const simd = [...new Set(sa.samples.map((s) => s.simd).filter(Boolean))];
     L.push(`  ep9_url SIMD: ${simd.join(" | ") || "no report line"}`);
-    L.push("", "CHECK: the entries that parse and the bytes of their hrefs, per set (ok/hrefbytes)");
+    // The same all-sample comparison as the S-A word (saOutputs, outputsDiffer), over every side.
+    const outs = saOutputs(sa);
+    json.sa_check = {};
+    L.push("", "CHECK: the entries that parse and the bytes of their hrefs (ok/hrefbytes), per set and side, over every measured sample; when not equal, each value with its rounds (the round field of sa.json)");
     for (const set of sa.sets) {
-      const v = sa.sides.map((side) => `${side} ${times[set.id][side].ok}/${times[set.id][side].hrefbytes}`);
-      const same = new Set(sa.sides.map((side) => `${times[set.id][side].ok}/${times[set.id][side].hrefbytes}`)).size === 1;
-      L.push(`  ${set.id}  ${v.join("; ")}${same ? "  (equal)" : "  (NOT equal: a side parses other entries; read the per-side counts)"}`);
+      const differ = outputsDiffer(outs, set.id, sa.sides);
+      json.sa_check[set.id] = { equal: !differ, sides: outs[set.id] };
+      const sideText = (side) => {
+        const os = outs[set.id][side];
+        if (os.length === 0) return `${side} no measured sample`;
+        return `${side} ${differ ? os.map((o) => `${o.value} in ${roundsText(o.rounds)}`).join(", ") : os[0].value}`;
+      };
+      L.push(`  ${set.id}  ${sa.sides.map(sideText).join("; ")}${differ ? "  (NOT equal: a side parses other entries or gives other hrefs in a measured sample; read the per-side values)" : "  (equal)"}`);
     }
   }
   if (ir) {
@@ -563,9 +643,10 @@ export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw }) {
   if (bw) {
     const a = analyzeCells(bw, { stepEngine: "ep9rt" });
     json.bw = a;
-    L.push("", `boundary workloads (ep9rt, the S-B list, ${bw.rounds} rounds; ns per URL, median [95% interval]; ${LABEL})`);
+    L.push("", `boundary workloads: end-to-end URL-class timings (ep9rt, the S-B list, ${bw.rounds} rounds; ns per URL, median [95% interval]; ${LABEL})`);
     L.push(`  ${a.perCell.map((c) => `${c.mode} ${f1(c.ns_per_url.median)} ${iv(c.ns_per_url, f1)}`).join("; ")}`);
-    L.push(`  steps: ${a.steps.map((s) => `${s.to} - ${s.from} ${f1(s.median)} ${iv(s, f1)}`).join("; ")}`);
+    L.push("  the steps are API differences, not R38 10.3's component costs (its steps 1 and 2 have no host function in ep9_rt)");
+    L.push(`  steps: ${a.steps.map((s) => `${s.to} - ${s.from} (${STEP_WHAT[`${s.from}>${s.to}`] ?? "an API difference"}) ${f1(s.median)} ${iv(s, f1)}`).join("; ")}`);
     for (const [k, why] of Object.entries(bw.refused)) L.push(`  REFUSED ${k}: ${why}`);
     for (const [k, why] of Object.entries(bw.failed)) L.push(`  FAILED ${k}: ${why}`);
   }
@@ -577,7 +658,7 @@ export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw }) {
       const rows = dhat.rows.filter((r) => r.set === set);
       L.push(`  ${set}  ${rows.map((r) => `${r.side} ${f3(r.blocks_per_entry)} blocks, ${f1(r.bytes_per_entry)} B`).join("; ")}`);
     }
-    L.push("  note: ada_parse of ada's C API allocates its result object (new ada::result): 1 heap allocation per parse more than ada::parse of the C++ API, which node calls; an entry with a base parses 2 URLs");
+    L.push("  note: each side's blocks include the result object of each entry (ada_parse of ada's C API: new ada::result; urlbench mirrors it with one Box): the parse's own count is blocks - 1; ada::parse of the C++ API, which node calls, has no such object; an entry with a base parses 2 URLs");
   }
   return { text: L.join("\n") + "\n", json };
 }

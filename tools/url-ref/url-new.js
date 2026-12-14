@@ -6,15 +6,18 @@
 //
 //   <list>   one URL per line, UTF-8; empty lines are skipped (the list of speed.mjs sblist: the
 //            DS1 lines of urlbench sets that node and ep9rt both parse to the same href)
-//   <mode>   the loop body for each URL s. S-B is href; the 4 modes are the boundary workloads
-//            that the URL class gives (R38 section 10.3; tools/url-ref/README.md says which of
-//            R38's 4 steps they are):
+//   <mode>   the loop body for each URL s. S-B is href; the 4 modes are the boundary workloads:
+//            end-to-end URL-class timings. A step (a mode - the one before it) is an API
+//            difference, not one of the component costs of R38 section 10.3 (ep9_rt has no host
+//            function for its steps 1 and 2; tools/url-ref/README.md):
 //              loop      sum += s.length               the loop and the list, no URL work
-//              canparse  URL.canParse(s)               + the host call, the string view and
-//                                                      scan, the parse without an href
-//              new       new URL(s)                    + the full parse, the href string, the 9
-//                                                      numbers and the URL object
-//              href      new URL(s).href               + the href getter: aim S-B
+//              canparse  URL.canParse(s)               + the call (JS wrapper, host call), the
+//                                                      view and can_parse (the check path, no
+//                                                      href buffer: not a full parse)
+//              new       new URL(s)                    + parse - can_parse, the 9 numbers, the
+//                                                      href string and the URL object
+//              href      new URL(s).href               + the getter and the checksum (sum +=
+//                                                      length, mix): aim S-B
 //   <passes> timed passes, after one untimed pass that gives the check values; every pass must
 //            give them again (so no engine can drop the loop body)
 //
