@@ -2,7 +2,7 @@
 
 ep9 is a JavaScript and TypeScript engine in Rust. It is designed as one engine with three modes: JIT, AOT-jitless and hybrid. Today the interpreter (T0) runs all JS code. For the baseline tier T1, the internal crate `crates/ep9_tier` holds the code space and the stub tests, the translator crate `crates/ep9_baseline` is empty until the S4b translator PR, and no binary links either crate yet. The parser is oxc. tsrs runs only as an external type checker and is never in the engine graph.
 
-Status (2026-12-15): milestones M0, M1 and M2 are closed (tags `m0-exit`, `m1-exit`, `m2-exit`). The newest phase tag is `m17-p9` (9ee85257, 2026-12-15; tag CI 80 of 80 jobs green). Its gate read GR-10 gives {{GR10-WORD}} (row GR10-READ). The main line builds M3 (compliance), M4 (runtime alpha + A1) and M5 (baseline JIT) in parallel lanes. The plan is in [docs/PLAN.md](docs/PLAN.md); the details are in [docs/plan/](docs/plan/); the roadmap status is in [docs/plan/09-milestones.md](docs/plan/09-milestones.md) section 9; the newest measured data is in [Data pack 2](docs/measurements/2026-12-15-data-pack-2.md).
+Status (2026-12-15): milestones M0, M1 and M2 are closed (tags `m0-exit`, `m1-exit`, `m2-exit`). The newest phase tag is `m17-p9` (9ee85257, 2026-12-15; tag CI 80 of 80 jobs green). Its gate read GR-10 gives LINE A HOLDS (row GR10-READ). The main line builds M3 (compliance), M4 (runtime alpha + A1) and M5 (baseline JIT) in parallel lanes. The plan is in [docs/PLAN.md](docs/PLAN.md); the details are in [docs/plan/](docs/plan/); the roadmap status is in [docs/plan/09-milestones.md](docs/plan/09-milestones.md) section 9; the newest measured data is in [Data pack 2](docs/measurements/2026-12-15-data-pack-2.md).
 
 ## Build
 
