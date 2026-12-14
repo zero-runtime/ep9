@@ -135,7 +135,7 @@ Measurement rules:
 - **CPU next to wall time.** SHORT-RUN reports user + system CPU too. V8 spent 1.58 s of background compile CPU inside a 1.62 s tsc run [R15].
 - **Latency.** SHORT-RUN reports, per mode, the per-iteration max and p99 divided by the median, and the deopt count. D15 (a) claims predictable latency only where this metric shows it. It goes into the G15 report.
 - **Same source.** V8 runs the typed ports with types stripped, in the same structure. On the original raytracer source V8 is 2.2x slower (213 vs 96 ms) [R15].
-- **Named comparator.** "V8 full" = node 24.22 default. "V8 full, cached" = the same with a warm `NODE_COMPILE_CACHE` (FV2). "Maglev cap" = node --max-opt=2. "jitless" = node --jitless. Every gate result names one of these. node's compile cache alone loads typescript.js 2.0x faster [R10][R17].
+- **Named comparator.** "V8 full" = node 24.22 default. "V8 full, cached" = the same with a warm `NODE_COMPILE_CACHE` (FV2). "Maglev cap" = node --max-opt=2. "jitless" = node --jitless. Every gate result names one of these. node's compile cache alone loads typescript.js 2.0x faster [R10][R17]. [2026-12-13, decisions-log R37-PIN-RULE: no comparator of this list changes. The V8 13.8 bar is a tracked line (TL-138) against d8 13.8.258.54 `--jitless`; it is printed beside and gates nothing. Every speed number names its V8 version.]
 - **Noise.** Research cells carry ±10-20% on shared machines [R11][R15]. Week-1 cells ran at load 10-70, with single-workload spreads up to 97%. The speed-gate rule below decides how a gate is measured. One cell never decides a gate alone.
 
 **Speed-gate rule (decision PERF-NOISE, 2026-10-20).**
