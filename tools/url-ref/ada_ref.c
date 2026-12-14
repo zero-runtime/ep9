@@ -11,18 +11,30 @@
  * build made outside the repo tree from the git-ignored checkout (route URL-REF-ADA; the build
  * lines are in README.md). Nothing of ada is copied here.
  *
- *   ada_ref url | to-ascii | to-unicode < hex lines
+ *   ada_ref url | setters [--reparse] | to-ascii | to-unicode < hex lines
  *
  *   input line   lowercase or uppercase hex of the UTF-8 input; in url mode a base may follow
- *                after one space (urldiff --hex writes these lines)
+ *                after one space (urldiff --hex writes these lines); setters mode (urldiff
+ *                setters --hex): "<input> <base or -> <limit or -> <name>=<value> ...", each
+ *                string as hex, the limit in decimal
  *   url          "ok <href> <9 numbers>" or "fail": ada_parse / ada_parse_with_base,
  *                ada_is_valid, ada_get_href, ada_get_components (8 numbers; an omitted one is
  *                4294967295) and ada_get_scheme_type
+ *   setters      "fail" (the base or the input does not parse), or the url line before the
+ *                first setter, then for each setter a tab, one character and the url words
+ *                after it: "ok <href> <9 numbers>\t<r> <href> <9 numbers>...", r = t (true), f
+ *                (false) or - (ada_set_search and ada_set_hash give nothing). The limit is
+ *                ada_set_max_input_length for that line (then back to UINT32_MAX, ada's
+ *                default)
+ *   --reparse    setters in node's form (urldiff setters --reparse): each setter runs on
+ *                ada_parse of the href; the URL takes that result only when the setter gives
+ *                true (search and hash: always); on an href that does not parse again a setter
+ *                gives f (search and hash: -) and the URL stays; the same answer form
  *   to-ascii     ada_idna_to_ascii (the result, or "" for a failure)
  *   to-unicode   ada_idna_to_unicode
  *                both printed in quotes; a byte outside 0x21..0x7E, '"' and '\' as \xHH
  *
- * A line that is not hex stops the run (exit 2, its line number on stderr).
+ * A line that is not in the form of its mode stops the run (exit 2, its line number on stderr).
  */
 #define _POSIX_C_SOURCE 200809L /* getline, ssize_t under -std=c11 */
 
@@ -33,7 +45,7 @@
 
 #include "ada_c.h"
 
-enum mode { MODE_URL, MODE_TO_ASCII, MODE_TO_UNICODE };
+enum mode { MODE_URL, MODE_SETTERS, MODE_TO_ASCII, MODE_TO_UNICODE };
 
 static int hex_value(int c) {
   if (c >= '0' && c <= '9') return c - '0';
@@ -71,6 +83,17 @@ static void put_quoted(const char* p, size_t n) {
   putchar('\n');
 }
 
+/* "<href> <9 numbers>" of a valid URL, without "ok " and the newline. */
+static void put_url_words(ada_url url) {
+  ada_string href = ada_get_href(url);
+  const ada_url_components* c = ada_get_components(url);
+  printf("%.*s %u %u %u %u %u %u %u %u %u", (int)href.length, href.data,
+         (unsigned)c->protocol_end, (unsigned)c->username_end, (unsigned)c->host_start,
+         (unsigned)c->host_end, (unsigned)c->port, (unsigned)c->pathname_start,
+         (unsigned)c->search_start, (unsigned)c->hash_start,
+         (unsigned)ada_get_scheme_type(url));
+}
+
 static void answer_url(const char* input, size_t input_len, const char* base,
                        size_t base_len, int has_base) {
   ada_url url = has_base ? ada_parse_with_base(input, input_len, base, base_len)
@@ -78,27 +101,177 @@ static void answer_url(const char* input, size_t input_len, const char* base,
   if (!ada_is_valid(url)) {
     puts("fail");
   } else {
-    ada_string href = ada_get_href(url);
-    const ada_url_components* c = ada_get_components(url);
-    printf("ok %.*s %u %u %u %u %u %u %u %u %u\n", (int)href.length, href.data,
-           (unsigned)c->protocol_end, (unsigned)c->username_end,
-           (unsigned)c->host_start, (unsigned)c->host_end, (unsigned)c->port,
-           (unsigned)c->pathname_start, (unsigned)c->search_start,
-           (unsigned)c->hash_start, (unsigned)ada_get_scheme_type(url));
+    fputs("ok ", stdout);
+    put_url_words(url);
+    putchar('\n');
   }
   ada_free(url);
 }
 
+/* The setters of a chain, in the order of urldiff's names. */
+static const char* const SETTER_NAMES[] = {"href",     "protocol", "username", "password",
+                                           "host",     "hostname", "port",     "pathname",
+                                           "search",   "hash"};
+enum { SETTER_COUNT = sizeof SETTER_NAMES / sizeof SETTER_NAMES[0] };
+
+/* The next word of a line (up to a space or the end) as [*word, *word + *len); returns 0, or -1
+ * at the end of the line. */
+static int next_word(const char** at, const char* end, const char** word, size_t* len) {
+  if (*at > end) return -1;
+  const char* space = memchr(*at, ' ', (size_t)(end - *at));
+  const char* stop = space ? space : end;
+  *word = *at;
+  *len = (size_t)(stop - *at);
+  *at = stop + 1;
+  return 0;
+}
+
+/* A hex word as a new NUL-ended buffer (its byte count in *n), or NULL. */
+static char* unhex_word(const char* word, size_t len, size_t* n) {
+  char* out = malloc(len / 2 + 1);
+  if (out == NULL || unhex(word, len, out) != 0) {
+    free(out);
+    return NULL;
+  }
+  *n = len / 2;
+  return out;
+}
+
+/* A step word "<name>=<hex>": the index of the name in SETTER_NAMES and the hex part; returns
+ * 0, or -1 when the name is not a setter or the hex part is not hex. */
+static int read_step(const char* w, size_t len, int* which, const char** hex, size_t* hex_len) {
+  const char* eq = memchr(w, '=', len);
+  if (eq == NULL) return -1;
+  size_t name_len = (size_t)(eq - w);
+  *which = -1;
+  for (int k = 0; k < SETTER_COUNT; k++) {
+    if (strlen(SETTER_NAMES[k]) == name_len && memcmp(SETTER_NAMES[k], w, name_len) == 0) {
+      *which = k;
+    }
+  }
+  *hex = eq + 1;
+  *hex_len = len - name_len - 1;
+  if (*which < 0 || *hex_len % 2 != 0) return -1;
+  for (size_t i = 0; i < *hex_len; i++) {
+    if (hex_value((unsigned char)(*hex)[i]) < 0) return -1;
+  }
+  return 0;
+}
+
+/* One setter of a chain: 't', 'f' or '-' (ada_set_search and ada_set_hash give nothing). */
+static char run_step(ada_url url, int which, const char* v, size_t n) {
+  switch (which) {
+    case 0: return ada_set_href(url, v, n) ? 't' : 'f';
+    case 1: return ada_set_protocol(url, v, n) ? 't' : 'f';
+    case 2: return ada_set_username(url, v, n) ? 't' : 'f';
+    case 3: return ada_set_password(url, v, n) ? 't' : 'f';
+    case 4: return ada_set_host(url, v, n) ? 't' : 'f';
+    case 5: return ada_set_hostname(url, v, n) ? 't' : 'f';
+    case 6: return ada_set_port(url, v, n) ? 't' : 'f';
+    case 7: return ada_set_pathname(url, v, n) ? 't' : 'f';
+    case 8: ada_set_search(url, v, n); return '-';
+    default: ada_set_hash(url, v, n); return '-';
+  }
+}
+
+/* One setter of a chain in node's form (--reparse, header); *url may change. */
+static char run_step_reparsed(ada_url* url, int which, const char* v, size_t n) {
+  ada_string href = ada_get_href(*url);
+  ada_url again = ada_parse(href.data, href.length);
+  if (!ada_is_valid(again)) {
+    ada_free(again);
+    return which >= 8 ? '-' : 'f';
+  }
+  char result = run_step(again, which, v, n);
+  if (result == 'f') {
+    ada_free(again);
+  } else {
+    ada_free(*url);
+    *url = again;
+  }
+  return result;
+}
+
+/* One setters-mode line; returns 0, or -1 when it is not in the form (then nothing is
+ * printed). */
+static int answer_setters(const char* line, size_t len, int reparse) {
+  const char* at = line;
+  const char* end = line + len;
+  const char *w_input, *w_base, *w_limit, *w, *hex;
+  size_t l_input, l_base, l_limit, l, hex_len, n_input, n_base = 0;
+  int which;
+  if (next_word(&at, end, &w_input, &l_input) != 0 || next_word(&at, end, &w_base, &l_base) != 0 ||
+      next_word(&at, end, &w_limit, &l_limit) != 0) {
+    return -1;
+  }
+  uint32_t limit = UINT32_MAX;
+  if (!(l_limit == 1 && w_limit[0] == '-')) {
+    if (l_limit == 0 || l_limit > 10) return -1;
+    uint64_t v = 0;
+    for (size_t i = 0; i < l_limit; i++) {
+      if (w_limit[i] < '0' || w_limit[i] > '9') return -1;
+      v = v * 10 + (uint64_t)(w_limit[i] - '0');
+    }
+    if (v > UINT32_MAX) return -1;
+    limit = (uint32_t)v;
+  }
+  /* Check every step before any call. */
+  for (const char* p = at; next_word(&p, end, &w, &l) == 0;) {
+    if (read_step(w, l, &which, &hex, &hex_len) != 0) return -1;
+  }
+  int has_base = !(l_base == 1 && w_base[0] == '-');
+  char* input = unhex_word(w_input, l_input, &n_input);
+  char* base = has_base ? unhex_word(w_base, l_base, &n_base) : NULL;
+  if (input == NULL || (has_base && base == NULL)) {
+    free(input);
+    free(base);
+    return -1;
+  }
+  ada_set_max_input_length(limit);
+  ada_url url = has_base ? ada_parse_with_base(input, n_input, base, n_base)
+                         : ada_parse(input, n_input);
+  free(input);
+  free(base);
+  if (!ada_is_valid(url)) {
+    puts("fail");
+  } else {
+    /* The URL before the first setter, then the URL after each setter (header). */
+    fputs("ok ", stdout);
+    put_url_words(url);
+    for (const char* p = at; next_word(&p, end, &w, &l) == 0;) {
+      size_t n;
+      (void)read_step(w, l, &which, &hex, &hex_len); /* checked above */
+      char* value = unhex_word(hex, hex_len, &n);
+      if (value == NULL) {
+        fprintf(stderr, "ada_ref: out of memory\n");
+        exit(2);
+      }
+      char result = reparse ? run_step_reparsed(&url, which, value, n)
+                            : run_step(url, which, value, n);
+      free(value);
+      printf("\t%c ", result);
+      put_url_words(url);
+    }
+    putchar('\n');
+  }
+  ada_free(url);
+  ada_set_max_input_length(UINT32_MAX);
+  return 0;
+}
+
 int main(int argc, char** argv) {
   enum mode mode;
+  int reparse = argc == 3 && strcmp(argv[2], "--reparse") == 0;
   if (argc == 2 && strcmp(argv[1], "url") == 0) {
     mode = MODE_URL;
+  } else if ((argc == 2 || reparse) && strcmp(argv[1], "setters") == 0) {
+    mode = MODE_SETTERS;
   } else if (argc == 2 && strcmp(argv[1], "to-ascii") == 0) {
     mode = MODE_TO_ASCII;
   } else if (argc == 2 && strcmp(argv[1], "to-unicode") == 0) {
     mode = MODE_TO_UNICODE;
   } else {
-    fprintf(stderr, "usage: ada_ref url | to-ascii | to-unicode < hex lines\n");
+    fprintf(stderr, "usage: ada_ref url | setters [--reparse] | to-ascii | to-unicode < hex lines\n");
     return 2;
   }
   char* line = NULL;
@@ -109,6 +282,13 @@ int main(int argc, char** argv) {
     number++;
     size_t len = (size_t)got;
     while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) len--;
+    if (mode == MODE_SETTERS) {
+      if (answer_setters(line, len, reparse) != 0) {
+        fprintf(stderr, "ada_ref: line %lu is not a setters line\n", number);
+        return 2;
+      }
+      continue;
+    }
     const char* space = memchr(line, ' ', len);
     size_t input_hex = space ? (size_t)(space - line) : len;
     size_t base_hex = space ? len - input_hex - 1 : 0;

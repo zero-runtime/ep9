@@ -617,27 +617,10 @@ def self_test(args, sets):
     return lines, failed
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--urldiff", required=True)
-    p.add_argument("--ada-ref", required=True)
-    p.add_argument("--repo", required=True)
-    p.add_argument("--ucd")
-    p.add_argument("--out", required=True)
-    p.add_argument("--seeded", type=int, default=1_000_000)
-    p.add_argument("--seed", type=lambda s: int(s, 0), default=0x38B0002)
-    p.add_argument("--self-test", action="store_true", help="run only the classifier self-test")
-    args = p.parse_args()
-    if not args.self_test and not args.ucd:
-        p.error("--ucd is needed for the run")
-    os.makedirs(args.out, exist_ok=True)
-
-    sets = TableSets(args.repo)
-    tested, failed = self_test(args, sets)
-    print("\n".join(tested))
-    if args.self_test or failed:
-        return 1 if failed else 0
-
+def corpus(args):
+    """The inputs of the module docs: (domains, a dict of each domain to its first source, in
+    order; the urltestdata cases, each an input or [input, base]; the count of domains from
+    the data files)."""
     wpt = os.path.join(args.repo, "third_party/ada-url/tests/wpt")
     node_file = os.path.join(args.repo,
                              "third_party/node-test/test/fixtures/wpt/url/resources/IdnaTestV2.json")
@@ -680,6 +663,31 @@ def main():
         d = mutate(rng, pool)
         made += 1
         add("seeded", d)
+    return domains, url_cases, data_count
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--urldiff", required=True)
+    p.add_argument("--ada-ref", required=True)
+    p.add_argument("--repo", required=True)
+    p.add_argument("--ucd")
+    p.add_argument("--out", required=True)
+    p.add_argument("--seeded", type=int, default=1_000_000)
+    p.add_argument("--seed", type=lambda s: int(s, 0), default=0x38B0002)
+    p.add_argument("--self-test", action="store_true", help="run only the classifier self-test")
+    args = p.parse_args()
+    if not args.self_test and not args.ucd:
+        p.error("--ucd is needed for the run")
+    os.makedirs(args.out, exist_ok=True)
+
+    sets = TableSets(args.repo)
+    tested, failed = self_test(args, sets)
+    print("\n".join(tested))
+    if args.self_test or failed:
+        return 1 if failed else 0
+
+    domains, url_cases, data_count = corpus(args)
     keys = list(domains)
     plans = [
         ("to-ascii", keys, [domains[d] for d in keys]),

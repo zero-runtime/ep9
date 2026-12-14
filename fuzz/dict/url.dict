@@ -1,8 +1,8 @@
-# libFuzzer dictionary for the URL targets of ep9_url (url_parse, url_transcode, url_idna; R38
-# section 9.5). Own entries, written from the code point sets and the parser states of the URL
-# Standard (https://url.spec.whatwg.org/) and the rule classes of UTS 46 and RFC 5892/5893 (the
-# IDNA section); ada-url's fuzz/url.dict is not copied. run.sh gives this file to every url_*
-# target.
+# libFuzzer dictionary for the URL targets of ep9_url (url_parse, url_transcode, url_idna,
+# url_setters; R38 section 9.5). Own entries, written from the code point sets and the parser
+# states of the URL Standard (https://url.spec.whatwg.org/), the rule classes of UTS 46 and RFC
+# 5892/5893 (the IDNA section) and the input form of url_setters; ada-url's fuzz/url.dict is not
+# copied. run.sh gives this file to every url_* target.
 
 # ---- Schemes: the 6 special schemes, then others ----
 "http:"
@@ -162,3 +162,23 @@
 "\x00\xdc"
 "\x3d\xd8\x00\xde"
 "\xfd\xff"
+
+# ---- url_setters: the start of a step (a NUL, then the op byte) ----
+# 15 is set_href (a NUL ends a piece); 0x80 | op: each 0x01 byte of the value becomes a NUL.
+"\x00\x0f"
+"\x00\x01"
+"\x00\x02"
+"\x00\x03"
+"\x00\x04"
+"\x00\x05"
+"\x00\x06"
+"\x00\x07"
+"\x00\x08"
+"\x00\x09"
+"\x00\x0a"
+"\x00\x0b"
+"\x00\x0c"
+"\x00\x0d"
+"\x00\x0e"
+"\x00\x84"
+"\x00\x87"

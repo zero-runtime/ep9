@@ -8,20 +8,30 @@ crates/ep9_url). Plain files: no cargo member (the root `Cargo.toml` lists `tool
 crates/ep9_url/examples/urldiff.rs   the port side: JSON lines in (\uXXXX escapes; tabs, LF, CR
                                      and lone surrogates survive), one answer line out
                                        url          "ok <href> <9 numbers>" or "fail"
+                                       setters      a chain {"input", "base", "limit",
+                                                    "setters": [[name, value], ...]}: "fail",
+                                                    or the url line before the first setter,
+                                                    then per setter a tab, t, f or - and the
+                                                    href and 9 numbers after it (phase U3)
                                        to-ascii     idna::to_ascii, quoted ("" for a failure)
                                        to-unicode   idna::to_unicode, quoted
                                        --hex        the input as UTF-8 hex lines (a lone
                                                     surrogate becomes U+FFFD), for ada_ref
+                                       --reparse    setters in node's form (below)
 tools/url-ref/ada_ref.c              the ada side: the same protocol on ada's C API, hex lines in
+tools/url-ref/node_ref.mjs           the node side (phase U3): url and setters mode on node's
+                                     `new URL` and its setters; "fail" or {"href": ...}, in
+                                     setters mode with "steps": the href before the first
+                                     setter and after each setter
 tools/url-ref/run-b.py               run (b) on the IDNA inputs (phase U2): the inputs, both
                                      sides, the line compare and the rule R-UCD classifier
+tools/url-ref/run-chains.py          run (b) on setter chains and run (a) level 1 (phase U3)
+tools/url-ref/compare.mjs            the K classifier of run (a); compare.test.mjs its tests
+                                     (node --test tools/url-ref/compare.test.mjs)
 ```
 
 The 9 numbers are the 8 offsets of ada's url_components (an omitted one is 4294967295) and the
 scheme type. A quoted answer writes a byte outside 0x21..0x7E, `"` and `\` as `\xHH`.
-
-Still to come (section 9.4): the setter chains of urldiff (phase U3), node_ref.mjs and
-compare.mjs (run (a) against node, phase U3).
 
 ## Run (b): the port against ada C++ v4.1.1
 
@@ -40,6 +50,9 @@ c++ "$S/ada.o" "$S/ada_ref.o" -o "$S/ada_ref"
 (cd crates/ep9_url && cargo build --locked --release --example urldiff)
 python3 -I tools/url-ref/run-b.py --urldiff crates/ep9_url/target/release/examples/urldiff \
     --ada-ref "$S/ada_ref" --repo . --ucd <Unicode 17.0.0 dir> --out "$S/b-run"
+python3 -I tools/url-ref/run-chains.py --urldiff crates/ep9_url/target/release/examples/urldiff \
+    --ada-ref "$S/ada_ref" --repo . --ucd <Unicode 17.0.0 dir> --out "$S/chains-run" \
+    --node <node binary>                        # --node: also run (a) level 1
 ```
 
 `<Unicode 17.0.0 dir>` holds the files of crates/ep9_url/data/fetch-ucd.sh (run-b.py reads its
@@ -100,3 +113,91 @@ The same run with a port side broken on purpose (the url answers whose changed c
 only after the host get pathname_start + 1; the to-ascii answers of inputs with U+1B42 get a
 changed last ACE digit): 684 unexplained, every changed answer (the classifier of the first
 U2 run counted all of them as explained).
+
+## Setter chains (phase U3)
+
+run-chains.py builds the chains: each WPT setter case (setters_tests.json and
+ada_extra_setters_tests.json: its href, then its setter), then 200,000 seeded chains (seed
+0x38B0003): a start that a side parses, 1 to 6 setters, values from the WPT values, run-b.py's
+domains and URL inputs and a scheme list; 1 chain in 10 has a length limit (16 to 512). urldiff
+and ada_ref answer each chain (the limit is Options::max_input_length on the port,
+ada_set_max_input_length on ada) with the URL before the first setter and the URL and the
+result after each setter; a line that differs (at any step) is a mismatch.
+
+The rule R-UCD replay of run-b.py, over the IDNA inputs of the chain on the path of one side:
+the hosts of the input and the base, of each href value, and of each host and hostname value
+where that side's URL before the step is special (its answer gives the scheme of each step).
+The port runs with ada's twins on ada's path, ada with the port's twins on the port's path
+(each changed code point swapped for the same twin everywhere); each must give the other
+side's answer at every step (the twins back in the host of each step's href). A changed code
+point that a replay cannot swap (no twin, or in an ACE label the swap does not reach) stays as
+it is there; a replay that swaps nothing explains nothing. A chain with a limit: when both
+sides give the same answers without it, the replay runs without it; else under the limit,
+with the nearest twin of the same UTF-8 length, and every swapped text and every href of the
+replay answers must keep its length. The script's doc has the details; its self-test has 20
+chains (port answers changed on purpose must stay unexplained).
+
+## Run (a) level 1: the port against node
+
+The cases: run-b.py's url corpus and the chains that have no limit (node has none). urldiff,
+ada_ref and node_ref.mjs answer each; the port/ada mismatches that the replay explains are the
+`--rucd` lines of compare.mjs (the case and the SHA-256 of the 2 answers the replay explained;
+nothing else explains a port/ada difference). Two chain answers are equal when the href of each
+step is, and the offsets and setter results where both sides give them. compare.mjs puts each
+case in a class (its header has the rules):
+
+```text
+equal        port = node, port = ada (or R-UCD)
+R-UCD        port != node, node = ada, and the replay explains port != ada
+node form    port = ada, node differs; node's binding (src/node_url.cc of node v26.14.0)
+             parses the href again before each setter and keeps the URL when a setter gives
+             false: urldiff and ada_ref with --reparse do the same and give node's result
+K1 .. K6     the node difference ledger of R38 section 2.3 (node differs from ada too); the
+             row reads the first step where the port and node differ (K4: a pathname, host
+             or hostname setter that node refused and the port applied; the host rows: the
+             parse, or an href, host or hostname setter, with other hosts there)
+unexplained  every other case (exit 1)
+```
+
+## The U3 run
+
+On macOS arm64 with Apple clang (ada_ref) and node v26.13.1 (Homebrew; its ada is 4.0.0,
+`process.versions.ada`). Review round 2: each answer holds every step, the replay follows each
+side's path, and a port/ada difference needs a replay; the inputs are the same bytes as in the
+first U3 run.
+
+```text
+run (b), setter chains
+chains           200,302 (302 WPT setter cases, 200,000 seeded from 1,664 starts)
+setter calls     700,661; 20,178 chains with a limit
+start fails      the port 5,493, ada 4,440 (a chain is kept when one side parses its start)
+self-test        20 of 20 chains as expected
+mismatches       1,941 (the same chains as in the first U3 run): all explained by R-UCD
+                 (26 changed code points), 0 unexplained
+                   1,800 with no limit (2 with U+058B or U+058C as it is: no twin)
+                   127 with a limit that changes neither answer (replay without it)
+                   14 under the limit (the nearest twins keep every length)
+
+run (a) level 1, node v26.13.1
+corpus           cases     equal   R-UCD   node form   K1..K6   unexplained
+url corpus     910,675   908,640   2,035           0        0             0
+chains         180,124   178,323   1,800           1        0             0
+```
+
+The url corpus has 10 cases fewer than in the U2 run: the IdnaTestV2.json of the node-test pin
+(Unicode 17) was not in the checkout of this run. With node v26.13.1 no case needs a K row:
+where the port differs from node, node gives ada v4.1.1's result (R-UCD), or the binding form
+explains it (1 chain: host "localhost", protocol "file", protocol "https").
+
+Run (b) with a port side broken on purpose (each run as the run above, without the self-test
+stop; a changed answer is a chain line that differs from the real port's):
+
+```text
+broken port                                        changed answers   caught (unexplained)
+the first search of a URL with no query writes          33,132           33,132
+one byte more (a later search can write over it)
+  the same with the tools before review round 2         25,971           25,971 (7,161 missed:
+  (only the URL after the chain)                                          only a middle step)
+the host and hostname setters refuse a non-ASCII        14,163           14,156 (7 now equal
+value of even length                                                      ada: no mismatch)
+```

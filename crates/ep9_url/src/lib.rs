@@ -44,22 +44,24 @@
 //!  url               include/ada/url_base.h, -inl.h, url_aggregator.h,    U1b (host: host.rs,
 //!                    -inl.h, src/url_aggregator.cpp; the opaque-path      U1b; setters: U3)
 //!                    strip of include/ada/helpers.h, src/helpers.cpp
+//!  setters           src/url_aggregator.cpp (the 10 setters,              U3
+//!                    set_host_or_hostname, get_origin)
 //!  host              src/url_aggregator.cpp (parse_host, parse_ipv4,      U1b; U2 (the call of
 //!                    parse_ipv6, parse_opaque_host); to_ascii of          the IDNA step for a
 //!                    include/ada/unicode.h, src/unicode.cpp (the IDNA     non-ASCII host)
 //!                    step itself: idna)
 //!  parser            include/ada/parser.h, src/parser.cpp:1840-2897       U1c (the fast entries
 //!                    (parse_url_impl, both store_values forms)            of :1-1839: U5a)
-//!  (this file)       include/ada/implementation.h, src/implementation.cpp U1c (href_from_file:
-//!                    (parse, can_parse; the limit as Options)             U3; the can_parse
-//!                                                                         fast fronts: U5a)
+//!  (this file)       include/ada/implementation.h, src/implementation.cpp U1c, U3 (the can_parse
+//!                    (parse, can_parse; the limit as Options;             fast fronts: U5a)
+//!                    href_from_file: U3)
 //!  idna              src/ada_idna.cpp, include/ada/ada_idna.h; tables     U2
 //!                    generated from Unicode 17.0.0 in ada's layout
 //! ```
 //!
-//! The parser (U1c) is the first caller of the crate items from the public API. The items
-//! whose callers come later (the setters in U3, URLPattern in U6) or are not ported have no
-//! user outside their unit tests, so each module with such items carries an `expect` of
+//! The parser (U1c) and the setters (U3) are the callers of the crate items from the public
+//! API. The items whose callers come later (URLPattern in U6) or are not ported have no user
+//! outside their unit tests, so each module with such items carries an `expect` of
 //! `dead_code` outside `cfg(test)`. The expectation fails the build when a module has no
 //! unused item left, so it is removed as the callers arrive.
 //!
@@ -96,13 +98,6 @@ mod character_sets;
 mod checkers;
 mod components;
 mod error;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "U1c: parse_prepared_path has its caller in U3 (href_from_file)"
-    )
-)]
 mod helpers;
 mod host;
 pub mod idna;
@@ -117,6 +112,7 @@ mod parser;
 )]
 mod scheme;
 mod serializers;
+mod setters;
 #[cfg_attr(
     not(test),
     expect(
@@ -130,7 +126,7 @@ pub mod transcode;
     not(test),
     expect(
         dead_code,
-        reason = "U1c: the items left have callers in U3 (setters), U6 (URLPattern) or none (url_search_params: R38 D-2)"
+        reason = "U3: the items left have callers in U6 (URLPattern: is_ascii of a code point) or none (url_search_params: R38 D-2)"
     )
 )]
 mod unicode;
@@ -138,7 +134,7 @@ mod unicode;
     not(test),
     expect(
         dead_code,
-        reason = "U1c: the items left (the setter edits, parse_path, the rollback test) have their callers in U3"
+        reason = "U3: get_href_size and get_pathname_length are ada getters that no port code calls (the tests read get_href_size)"
     )
 )]
 mod url;
@@ -156,6 +152,8 @@ mod url;
     reason = "test code: a failed check panics"
 )]
 mod l1;
+
+use std::borrow::Cow;
 
 pub use components::{OMITTED, UrlComponents};
 pub use error::ParseError;
@@ -246,6 +244,58 @@ pub fn can_parse_with(input: &[u8], base: Option<&[u8]>, options: &Options) -> b
     }
     // Near the limit: the full parses, so the length of the href is checked as parse does.
     can_parse_impl::<true>(input, base, max_length)
+}
+
+/// The `file:` URL of a file path: ada `ada::href_from_file` (`implementation.cpp:422-455`,
+/// declared at `implementation.h:195-209`), with the default [`Options`]. The path is parsed as
+/// the path of a `file:` URL (tabs and newlines removed, one leading `/` or `\` dropped, `\` as
+/// `/`, dot segments, a drive letter, percent-encoding); the result is `file://` and that
+/// path, ASCII. `None` (ada: an empty string) when the input or the result is longer than the
+/// limit.
+///
+/// ```
+/// let href = ep9_url::href_from_file(b"/srv/data/a b.txt").unwrap();
+/// assert_eq!(href, b"file:///srv/data/a%20b.txt");
+/// assert_eq!(ep9_url::href_from_file(b"C:\\dir\\..\\x").unwrap(), b"file:///C:/x");
+/// assert_eq!(ep9_url::href_from_file(b"").unwrap(), b"file:///");
+/// ```
+pub fn href_from_file(path: &[u8]) -> Option<Vec<u8>> {
+    href_from_file_with(path, &Options::default())
+}
+
+/// [`href_from_file`] with the given [`Options`]: the input and the result must each fit in
+/// `options.max_input_length` bytes.
+pub fn href_from_file_with(input: &[u8], options: &Options) -> Option<Vec<u8>> {
+    // As parse and the setters: refuse an input that already passes the limit. The
+    // percent-encoding of the path can still grow it, so the result is checked too.
+    let max_length = options.max_input_length;
+    if input.len() as u64 > u64::from(max_length) {
+        return None; // ada :427-429
+    }
+
+    // ada: a copy when there is a tab or a newline, else a view of the input.
+    let internal_input: Cow<'_, [u8]> = if unicode::has_tabs_or_newline(input) {
+        let mut tmp_buffer = input.to_vec();
+        helpers::remove_ascii_tab_or_newline(&mut tmp_buffer);
+        Cow::Owned(tmp_buffer)
+    } else {
+        Cow::Borrowed(input)
+    };
+    let mut path = Vec::new();
+    match internal_input.first() {
+        None => path.push(b'/'),
+        Some(b'/' | b'\\') => helpers::parse_prepared_path(
+            internal_input.get(1..).unwrap_or_default(),
+            SchemeType::File,
+            &mut path,
+        ),
+        Some(_) => helpers::parse_prepared_path(&internal_input, SchemeType::File, &mut path),
+    }
+    let result = [b"file://".as_slice(), &path].concat();
+    if result.len() as u64 > u64::from(max_length) {
+        return None; // ada :451-453
+    }
+    Some(result)
 }
 
 /// The base, then the input, with one `STORE_VALUES` form (`implementation.cpp:505-536`).

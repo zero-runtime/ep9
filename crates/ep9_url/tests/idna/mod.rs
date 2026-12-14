@@ -11,8 +11,8 @@
 //!                         direct  ada's test idna_test_v2_to_ascii (tests/wpt_url_tests.cpp:
 //!                                 73-107): the host parser's to_ascii (unicode::to_ascii)
 //!                         WPT     IdnaTestV2.any.js: parse("https://" + input + "/x")
-//!  toascii.rs           toascii.json: ada's test toascii_encoding (its parse part) and the URL
-//!                       rows of toascii.window.js (the setter rows: U3)
+//!  toascii.rs           toascii.json: ada's test toascii_encoding and toascii.window.js, each
+//!                       with its URL rows and its host and hostname setter rows (U3)
 //!  idna_test_v2_txt.rs  IdnaTestV2.txt at Unicode 17.0.0 (oracle 2): the B1-B6 and C1, C2
 //!                       lines that the JSON files do not have; idna::to_ascii and to_unicode
 //!                       (to_unicode on the expected ToASCII output, and on an ASCII source as

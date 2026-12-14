@@ -1,6 +1,6 @@
 # ep9 fuzz targets
 
-11 cargo-fuzz targets (front end, the front end on a small worker, regexp, unit loader, A1, URL), in their own
+12 cargo-fuzz targets (front end, the front end on a small worker, regexp, unit loader, A1, URL), in their own
 workspace on the nightly of `rust-toolchain.toml` (the root `Cargo.toml` excludes `fuzz`). Plan:
 docs/plan/10-quality.md section 4 ("Front end (source -> verified bytecode)": no panics, no aborts,
 the bytecode verifier passes); budget 24 CPU-h at M1 (plan v9 V9-D24).
@@ -218,17 +218,20 @@ seeds yet. Neither enables the `aot` feature of ep9_unit.
 ## URL targets (seed replay only)
 
 The URL parser `crates/ep9_url`, the ada-url port (docs/research/38-ada-url-port.md section 9.5,
-phases U1c and U2). Each mirrors a file of ada-url's `fuzz/` at v4.1.1 in its own code (no ada code is
-copied). `fuzz-smoke` builds them and replays their seeds (`FUZZ_REPLAY` of ci.yml: `-runs=0`, no
-mutation); they are not in `FUZZ_SMOKE` and not in the `fuzz.yml` matrix. `url_parse` and `url_idna`
-join `FUZZ_SMOKE` only after a first clean mutation run, an uncounted VM run of the orchestrator
-(route URL-FUZZ-FIRST; R38 section 9.5 rules 2 to 4); `url_transcode` is month-end only.
-`run.sh` gives every `url_*` target `dict/url.dict` (own entries, from the code point sets of the
-URL Standard). Their seeds in `seeds/<target>/` are own URLs, not WPT copies. The crate test
-`tests/support/mutation.rs` runs the checks of `url_parse` on 200,000 seeded inputs.
+phases U1c, U2 and U3). Each mirrors a file of ada-url's `fuzz/` at v4.1.1 in its own code (no ada
+code is copied). `fuzz-smoke` builds them and replays their seeds (`FUZZ_REPLAY` of ci.yml:
+`-runs=0`, no mutation); they are not in `FUZZ_SMOKE` and not in the `fuzz.yml` matrix.
+`url_parse`, `url_idna` and `url_setters` join `FUZZ_SMOKE` only after a first clean mutation run,
+an uncounted VM run of the orchestrator (route URL-FUZZ-FIRST; R38 section 9.5 rules 2 to 4);
+`url_transcode` is month-end only. `run.sh` gives every `url_*` target `dict/url.dict` (own
+entries, from the code point sets of the URL Standard, and the step starts of `url_setters`).
+Their seeds in `seeds/<target>/` are own inputs, not WPT copies. The crate test
+`tests/support/mutation.rs` runs the checks of `url_parse` on 200,000 seeded inputs and those of
+`url_setters` on 100,000 seeded setter chains.
 
 | Target | Entry | Input form |
 |---|---|---|
 | `url_parse` | `ep9_url::parse_with` and `can_parse_with`, the mirror of ada's `parse.cc` (its parse part) and of the parse part of `max_length.cc`: the input alone, against the base, against a fixed base, and (bit 2) the base text again against that result. Each parse: `can_parse_with` equals the parses succeeding. Each URL: an ASCII href (I-1), `validate()` (I-2), the href fits the limit, the getters rebuild the href, the href parses again to itself (see the target's doc) | byte 0: flags (bit 0: the rest is `input NUL base`; bit 1: bytes 1-2 are the length limit, u16 LE; bit 2: the chain), then the text |
 | `url_transcode` | `ep9_url::transcode::latin1_to_utf8` against a char loop and `utf16_to_utf8_lossy` against `String::from_utf16_lossy` (the part of ada's `unicode.cc` the port has in its own form); each appends, and grows no buffer that has room; the output then goes through `ep9_url::parse` | the bytes, read as Latin-1 and as UTF-16 LE units (an odd last byte is not read) |
 | `url_idna` | `ep9_url::idna::to_ascii` and `to_unicode`, the mirror of ada's `idna.cc` on the port's public IDNA API: an ASCII result that is a fixed point of `to_ascii`; for a non-ASCII input, each `xn--` label of the result decodes, and `to_ascii(to_unicode(x))` = x for each such label and for the result when the decode fits the 16,384-byte input bound (a decode can be longer: seed `map-expands-past-bound`); `to_unicode` twice = once; the URL form `https://` + input + `/x`: an ASCII href, `validate()` (see the target's doc) | the bytes, the domain (to `to_unicode` as UTF-8, or their lossy UTF-8 form) |
+| `url_setters` | the setters of `ep9_url::Url` on one URL, the mirror of the setter parts of ada's `parse.cc` and `max_length.cc` and of `length_fuzz` in `tests/basic_fuzzer.cpp`: a chain of the 10 setters, the 3 clear methods, `href_from_file_with` and `origin`, or ada's fixed order of 9 setters, with an optional length limit. Each step: a setter that gives false leaves the URL equal to its clone (rule P-2), `set_href` equals `can_parse_with` and, when true, gives the URL of `parse_with`, a clear method clears its part, and on a `file:` URL a host setter leaves no host `localhost` and `set_pathname` no first drive letter with `\|`. Each URL: an ASCII href (I-1), `validate()` (I-2), the href fits the limit, the getters rebuild the href, the href parses again to the same URL (see the target's doc for the 2 classes it does not compare); the origin and an `href_from_file` result parse again to themselves | byte 0: flags (bits 0-3: a fixed start URL, or 15: the first piece is its text; bit 4: bytes 1-2 are the length limit, u16 LE; bit 5: ada's fixed order), then pieces cut at NUL: each step is an op byte (mod 15; bit 7: a 0x01 byte of the value is a NUL) and its value |

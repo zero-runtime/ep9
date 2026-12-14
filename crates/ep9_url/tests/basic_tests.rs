@@ -1,25 +1,30 @@
 // Ported for ep9 from ada-url tests/basic_tests.cpp at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
 // ada-url is MIT OR Apache-2.0; ep9 takes the MIT side: the text is in THIRD-PARTY-LICENSE (entry "ada-url (MIT)").
 
-//! The tests of ada's `tests/basic_tests.cpp` that need only the parser, `can_parse` and the
-//! getters (R38 phases U1c and U2), on the public API. Each test keeps its ada name; ada's
-//! `TYPED_TEST` runs `ada::url` and `ada::url_aggregator`, and the port has the second only
-//! (R38 D-2).
+//! The tests of ada's `tests/basic_tests.cpp` on the public API: the parser, `can_parse` and the
+//! getters (R38 phase U1c), the IDNA tests (U2), and the setters, `set_href` and `origin` (ada
+//! `get_origin`; phase U3). Each test keeps its ada name; ada's `TYPED_TEST` runs `ada::url` and
+//! `ada::url_aggregator`, and the port has the second only (R38 D-2).
 //!
 //! ```text
-//!  ported here, whole or the parse part      left for a later phase (the part)
-//!  U1c  parse + getters + can_parse          U3   the setters and set_href, get_origin
-//!  U2   the IDNA tests: host_nfc_reorders_   U5a  try_parse_simple_absolute_ada_url
-//!       precomposed_starter, nodejs_51593,   out  ada::url only (ada_url_get_href_assembly,
-//!       idna_mixed_label_xn_prefix_               the ada::url halves), URLPattern (U6),
-//!       regression (an ada::url test; here        the unicode and checkers unit tests (U1a)
+//!  ported here, whole                         left for a later phase (the part)
+//!  U1c  parse + getters + can_parse           U5a  try_parse_simple_absolute_ada_url
+//!  U2   the IDNA tests: host_nfc_reorders_    out  ada::url only (ada_url_get_href_assembly,
+//!       precomposed_starter, nodejs_51593,         the ada::url halves), URLPattern (U6),
+//!       idna_mixed_label_xn_prefix_                the unicode and checkers unit tests (U1a)
+//!       regression (an ada::url test; here
 //!       on the one URL type), idna_bidi_*
+//!  U3   setters + set_href + origin
 //!  host_type, get_href_size: unit tests
-//!  in src/parser.rs (crate-private)
+//!  in src/parser.rs and src/setters.rs
+//!  (crate-private)
 //! ```
 //!
-//! A test whose ada body also calls a setter or `get_origin` is ported up to that call, and the
-//! comment names the phase of the rest.
+//! Hosts: where ada's test URL has a username or a password, its host is ada's when that is
+//! exactly `example.com` and a name under `.invalid` otherwise, and where ada names a real site
+//! (a person's or a firm's), an example host stands in; each such test says so. ada's `url->set_x(url->get_x())` (a view into the URL's
+//! own buffer, `setters_accept_views_into_their_own_url`) is a copy first here: a `&[u8]` of
+//! the buffer cannot be given to a `&mut self` method.
 
 use ep9_url::{ParseError, Url, can_parse, parse};
 
@@ -109,7 +114,11 @@ fn encoded_path_normalization() {
     for (input, expected) in cases {
         assert_eq!(ok(input).pathname(), expected, "{input:?}");
     }
-    // U3: the set_pathname half.
+    let mut file = ok("file:///");
+    file.set_pathname(b"/C|?a b");
+    assert_eq!(file.pathname(), "/C|%3Fa%20b");
+    file.set_pathname(b"/C|#a b");
+    assert_eq!(file.pathname(), "/C|%23a%20b");
 }
 
 #[test]
@@ -131,7 +140,11 @@ fn bad_percent_encoding() {
     );
     assert!(try_parse("http://www.google%X%.com/").is_err());
     assert!(try_parse("http://www.google.com/").is_ok());
-    // U3: the set_href and set_host half.
+    // The set_href and set_host half (an example host stands in for ada's real site).
+    let mut r = ok("http://www.example.com/");
+    r.set_href(b"http://www.example.com/%X%");
+    assert_eq!(r.href(), "http://www.example.com/%X%");
+    assert!(!r.set_host(b"www.example%X%.com"));
 }
 
 #[test]
@@ -140,7 +153,10 @@ fn spaces_spaces() {
         ok("http://www.google.com/%37/ /").href(),
         "http://www.google.com/%37/%20/"
     );
-    // U3: the set_href step.
+    // The set_href step (an example host stands in for ada's real site).
+    let mut r = ok("http://www.example.com/%37/ /");
+    r.set_href(b"http://www.example.com/  /  /+/");
+    assert_eq!(r.href(), "http://www.example.com/%20%20/%20%20/+/");
     assert!(try_parse("http://www.google com/").is_err());
 }
 
@@ -199,10 +215,32 @@ fn nodejs1() {
 }
 
 #[test]
-fn nodejs2_and_nodejs3() {
-    // The parse step of nodejs2 and nodejs3; U3: the set_search step and the asserts after it.
-    assert_eq!(ok("data:space    ?test").search(), "?test");
-    assert_eq!(ok("data:space    ?test#test").search(), "?test");
+fn nodejs2() {
+    let mut url = ok("data:space    ?test");
+    assert_eq!(url.search(), "?test");
+    url.set_search(b"");
+    assert_eq!(url.search(), "");
+    assert_eq!(url.pathname(), "space   %20");
+    assert_eq!(url.href(), "data:space   %20");
+}
+
+#[test]
+fn nodejs3() {
+    let mut url = ok("data:space    ?test#test");
+    assert_eq!(url.search(), "?test");
+    url.set_search(b"");
+    assert_eq!(url.search(), "");
+    assert_eq!(url.pathname(), "space   %20");
+    assert_eq!(url.href(), "data:space   %20#test");
+}
+
+// https://github.com/nodejs/node/issues/46755
+#[test]
+fn nodejs4() {
+    let mut url = ok("file:///var/log/system.log");
+    url.set_href(b"http://0300.168.0xF0");
+    assert_eq!(url.protocol(), "http:");
+    assert_eq!(url.href(), "http://192.168.0.240/");
 }
 
 #[test]
@@ -233,7 +271,7 @@ fn confusing_mess() {
     assert_eq!(url.host(), "d:2");
     assert_eq!(url.pathname(), "/");
     assert_eq!(url.href(), "http://:%3A%40c@d:2/");
-    // U3: get_origin() == "http://d:2".
+    assert_eq!(url.origin(), "http://d:2");
 }
 
 #[test]
@@ -455,7 +493,7 @@ fn node_issue_48254() {
     assert_eq!(base_url.host(), "");
     assert_eq!(base_url.pathname(), "80");
     assert_eq!(base_url.href(), "localhost:80");
-    // U3: get_origin() == "null".
+    assert_eq!(base_url.origin(), "null");
     assert!(base_url.has_opaque_path());
     assert!(with_base("", &base_url).is_err());
 }
@@ -550,11 +588,13 @@ fn ipv6_serialization_lengths_and_zero_runs() {
         ),
     ];
     for (input, expected) in cases {
-        let url = ok(format!("http://{input}/"));
+        let mut url = ok(format!("http://{input}/"));
         assert_eq!(url.hostname(), expected, "{input}");
         let round_trip = ok(url.href());
         assert_eq!(round_trip.href(), url.href());
-        // U3: the 2 set_hostname steps.
+        assert!(url.set_hostname(b"[::1]"));
+        assert!(url.set_hostname(input.as_bytes()));
+        assert_eq!(url.hostname(), expected, "{input}");
     }
 }
 
@@ -571,8 +611,10 @@ fn nodejs_undici_2971() {
 
 #[test]
 fn path_setter_bug() {
-    // The parse step; U3: set_pathname("//..") and the validate() after it.
-    assert!(ok("blob:/?").validate());
+    let mut base_url = ok("blob:/?");
+    assert!(base_url.validate());
+    assert!(base_url.set_pathname(b"//.."));
+    assert!(base_url.validate());
 }
 
 #[test]
@@ -881,7 +923,16 @@ fn simple_absolute_fast_path_edges() {
     assert_eq!(url.password(), "pass");
     assert_eq!(url.hostname(), "www.example.invalid");
     assert_eq!(url.port(), "8080");
-    // U3: the set_href step.
+    let mut url = url;
+    // set_href re-parses a credential URL; the '@' skip must not reject it.
+    assert!(url.set_href(
+        b"https://user:pass@www.example.invalid:8080/path/to/resource?foo=bar&baz=qux#section"
+    ));
+    assert_eq!(url.username(), "user");
+    assert_eq!(
+        url.href(),
+        "https://user:pass@www.example.invalid:8080/path/to/resource?foo=bar&baz=qux#section"
+    );
     // 8-byte scheme match + 32-byte host window (BBC-style CDN hosts).
     let url = ok("https://abcdefghijklmnopqrstuvwxyz.com/0123456789abcdef0123456789");
     assert_eq!(url.hostname(), "abcdefghijklmnopqrstuvwxyz.com");
@@ -960,12 +1011,13 @@ fn simple_absolute_fast_path_edges() {
 fn file_relative_windows_drive_letter_path_is_not_opaque() {
     // https://github.com/ada-url/ada/issues/1278
     let file = ok("file:");
-    let url = with_base("C|", &file).unwrap();
+    let mut url = with_base("C|", &file).unwrap();
     assert_eq!(url.href(), "file:///C:");
     assert!(!url.has_opaque_path());
     let relative = with_base("x", &url).unwrap();
     assert_eq!(relative.href(), "file:///C:/x");
-    // U3: the set_hostname step.
+    assert!(url.set_hostname(b"h"));
+    assert_eq!(url.href(), "file://h/C:");
 }
 
 #[test]
@@ -1019,7 +1071,507 @@ fn neon_scans_ignore_flush_to_zero() {
             let r = ok(format!("{scheme}{host_and_port}/p"));
             assert_eq!(r.hostname(), host, "{host_and_port}");
             assert_eq!(r.port(), "8080", "{host_and_port}");
-            // U3: the set_host half.
+            let mut u = ok(format!("{scheme}a/p"));
+            assert!(u.set_host(host_and_port.as_bytes()), "{host_and_port}");
+            assert_eq!(u.hostname(), host, "{host_and_port}");
+            assert_eq!(u.port(), "8080", "{host_and_port}");
         }
     }
+}
+
+// The tests of ada's file that call a setter, set_href or get_origin from the start (R38 phase
+// U3), in ada's order.
+
+#[test]
+fn set_host_should_return_false_sometimes() {
+    // ada's opaque path is an email address; a name under .invalid stands in for its host.
+    let mut r = ok("mailto:a@b.invalid");
+    assert!(!r.set_host(b"something"));
+    let mut r2 = ok("mailto:a@b.invalid");
+    assert!(!r2.set_host(b"something"));
+}
+
+#[test]
+fn set_host_should_return_true_sometimes() {
+    // An example host stands in for ada's real site.
+    let mut r = ok("https://www.example.com");
+    assert!(r.set_host(b"something"));
+}
+
+// A failed set_host on a non-special URL that has no authority must leave the URL untouched.
+// url_aggregator used to roll back through update_base_hostname, which re-added the "//"
+// authority ("non-spec:/x" -> "non-spec:///x").
+#[test]
+fn failed_set_host_keeps_authority_less_url() {
+    let mut r = ok("non-spec:/x");
+    assert!(!r.set_host(b"@\x08["));
+    assert_eq!(r.href(), "non-spec:/x");
+    assert!(!r.set_hostname(b"@\x08["));
+    assert_eq!(r.href(), "non-spec:/x");
+}
+
+#[test]
+fn set_hostname_should_return_false_sometimes() {
+    // ada's opaque path is an email address; a name under .invalid stands in for its host.
+    let mut r = ok("mailto:a@b.invalid");
+    assert!(!r.set_hostname(b"something"));
+}
+
+#[test]
+fn set_hostname_should_return_true_sometimes() {
+    // An example host stands in for ada's real site.
+    let mut r = ok("https://www.example.com");
+    assert!(r.set_hostname(b"something"));
+}
+
+#[test]
+fn readme2() {
+    // ada's readme2 and readme2free; a name under .invalid stands in for ada's real site (the
+    // URL gets credentials).
+    let mut url = ok("https://www.example.invalid");
+    url.set_username(b"username");
+    url.set_password(b"password");
+    assert_eq!(url.href(), "https://username:password@www.example.invalid/");
+}
+
+#[test]
+fn set_empty_host_on_non_special_without_authority() {
+    // A non-special URL with a non-opaque path but no authority (e.g. "foo:/bar") must gain an
+    // empty authority when its host is set to the empty string. The WHATWG host setter only
+    // returns early for an opaque path, and ada::url already behaves this way; url_aggregator
+    // must match.
+    let mut a = ok("non-special:/x");
+    assert!(a.set_host(b""));
+    assert_eq!(a.href(), "non-special:///x");
+    let mut b = ok("sc:/x");
+    assert!(b.set_hostname(b""));
+    assert_eq!(b.href(), "sc:///x");
+}
+
+#[test]
+fn readme3() {
+    // ada's readme3 and readme3free; an example host stands in for ada's real site.
+    let mut url = ok("https://www.example.com");
+    assert!(url.set_protocol(b"wss"));
+    assert_eq!(url.protocol(), "wss:");
+    assert_eq!(url.href(), "wss://www.example.com/");
+}
+
+#[test]
+fn set_protocol_should_return_false_sometimes() {
+    // An example host stands in for ada's real site.
+    let mut url = ok("file:");
+    assert!(!url.set_protocol(b"https"));
+    assert!(url.set_host(b"example.com"));
+    assert_eq!(url.href(), "file://example.com/");
+}
+
+// Companion to set_protocol_should_return_false_sometimes: the same WHATWG state-override
+// validation errors apply when the target scheme is non-special. parse_scheme's fast path
+// (special target) and slow path (non-special target) must agree.
+#[test]
+fn set_protocol_non_special_target_returns_false() {
+    // file: with empty host -> cannot change scheme (validation error #4).
+    let mut url = ok("file:");
+    assert!(!url.set_protocol(b"foo"));
+    assert_eq!(url.protocol(), "file:");
+
+    // Special -> non-special is also a validation error (#1, mirror of the existing readme3
+    // test which goes special -> special and succeeds).
+    let mut url = ok("https://example.com/");
+    assert!(!url.set_protocol(b"foo"));
+    assert_eq!(url.protocol(), "https:");
+    assert_eq!(url.href(), "https://example.com/");
+
+    // Non-special -> non-special must still succeed.
+    let mut url = ok("git://example.com/");
+    assert!(url.set_protocol(b"svn"));
+    assert_eq!(url.protocol(), "svn:");
+}
+
+#[test]
+fn set_protocol_should_return_true_sometimes() {
+    // An example host stands in for ada's real site.
+    let mut url = ok("file:");
+    assert!(url.set_host(b"example.com"));
+    assert!(url.set_protocol(b"https"));
+    assert_eq!(url.href(), "https://example.com/");
+}
+
+// Changing to a non-special scheme (default port 0) must not drop an explicit port of 0. The
+// port is only cleared when it equals the target scheme's default port, and a non-special
+// scheme has none.
+#[test]
+fn set_protocol_keeps_zero_port_non_special_target() {
+    let mut url = ok("a://h:0");
+    assert!(url.set_protocol(b"b"));
+    assert_eq!(url.port(), "0");
+    assert_eq!(url.href(), "b://h:0");
+}
+
+#[test]
+fn readme4() {
+    // Example hosts stand in for ada's real sites (here and in readme5 .. readme8).
+    let mut url = ok("https://www.example.com");
+    url.set_host(b"example.org");
+    assert_eq!(url.host(), "example.org");
+}
+
+#[test]
+fn readme5() {
+    let mut url = ok("https://www.example.com");
+    url.set_port(b"8080");
+    assert_eq!(url.port(), "8080");
+}
+
+#[test]
+fn readme6() {
+    let mut url = ok("https://www.example.com");
+    url.set_pathname(b"/my-super-long-path");
+    assert_eq!(url.pathname(), "/my-super-long-path");
+}
+
+#[test]
+fn readme7() {
+    let mut url = ok("https://www.example.com");
+    url.set_search(b"target=self");
+    assert_eq!(url.search(), "?target=self");
+}
+
+#[test]
+fn readme8() {
+    let mut url = ok("https://www.example.com");
+    url.set_hash(b"is-this-the-real-life");
+    assert_eq!(url.hash(), "#is-this-the-real-life");
+}
+
+#[test]
+fn default_port_should_be_removed() {
+    // An example host stands in for ada's real site.
+    let mut url = ok("http://www.example.com:443");
+    url.set_protocol(b"https");
+    assert_eq!(url.port(), "");
+    assert_eq!(url.host(), "www.example.com");
+}
+
+#[test]
+fn remove_username() {
+    // ada's host is example.net; with credentials a name under .invalid stands in (here and in
+    // the 2 tests after this one; the repo allows only example.com with credentials).
+    let mut url = ok("http://me@example.invalid");
+    url.set_username(b"");
+    assert_eq!(url.username(), "");
+    assert_eq!(url.href(), "http://example.invalid/");
+}
+
+#[test]
+fn remove_password() {
+    let mut url = ok("http://user:pass@example.invalid");
+    url.set_password(b"");
+    assert_eq!(url.password(), "");
+    assert_eq!(url.href(), "http://user@example.invalid/");
+}
+
+#[test]
+fn remove_password_with_empty_username() {
+    let mut url = ok("http://:pass@example.invalid");
+    url.set_password(b"");
+    assert_eq!(url.username(), "");
+    assert_eq!(url.password(), "");
+    assert_eq!(url.href(), "http://example.invalid/");
+}
+
+#[test]
+fn should_remove_dash_dot() {
+    let mut url = ok("non-spec:/.//p");
+    assert!(!url.has_empty_hostname());
+    assert!(!url.has_hostname());
+    url.set_hostname(b"h");
+    assert!(url.has_hostname());
+    assert!(!url.has_empty_hostname());
+    assert_eq!(url.pathname(), "//p");
+    assert_eq!(url.href(), "non-spec://h//p");
+}
+
+#[test]
+fn should_remove_dash_dot_with_empty_hostname() {
+    let mut url = ok("non-spec:/.//p");
+    assert_eq!(url.pathname(), "//p");
+    assert!(!url.has_empty_hostname());
+    assert!(!url.has_hostname());
+    url.set_hostname(b"");
+    assert!(url.has_hostname());
+    assert!(url.has_empty_hostname());
+    assert_eq!(url.pathname(), "//p");
+    assert_eq!(url.href(), "non-spec:////p");
+}
+
+#[test]
+fn should_add_dash_dot_on_pathname() {
+    let mut url = ok("non-spec:/");
+    url.set_pathname(b"//p");
+    assert_eq!(url.pathname(), "//p");
+    assert_eq!(url.href(), "non-spec:/.//p");
+}
+
+#[test]
+fn should_update_password_correctly() {
+    let mut url = ok("https://username:password@host:8000/path?query#fragment");
+    assert!(url.set_password(b"test"));
+    assert_eq!(url.password(), "test");
+    assert_eq!(
+        url.href(),
+        "https://username:test@host:8000/path?query#fragment"
+    );
+}
+
+#[test]
+fn credential_replacement_preserves_url_tail() {
+    let mut url = ok("https://initial:secret@example.com/path?before=yes#fragment");
+
+    assert!(url.set_username(b"changed"));
+    assert!(url.set_password(b"planet"));
+    assert_eq!(
+        url.href(),
+        "https://changed:planet@example.com/path?before=yes#fragment"
+    );
+
+    assert!(url.set_username(b"x"));
+    assert!(url.set_password(b"y"));
+    assert_eq!(
+        url.href(),
+        "https://x:y@example.com/path?before=yes#fragment"
+    );
+
+    assert!(url.set_username(b"a-much-longer-username"));
+    assert!(url.set_password(b"a-much-longer-password"));
+    assert_eq!(
+        url.href(),
+        "https://a-much-longer-username:a-much-longer-password@example.com/path?before=yes#fragment"
+    );
+}
+
+#[test]
+fn credential_insertion_and_encoding_preserve_url_tail() {
+    let mut url = ok("https://example.com/path?q=1#fragment");
+
+    assert!(url.set_username(b"a b"));
+    assert!(url.set_password(b"p@ss"));
+    assert_eq!(
+        url.href(),
+        "https://a%20b:p%40ss@example.com/path?q=1#fragment"
+    );
+
+    assert!(url.set_username(b""));
+    assert!(url.set_password(b""));
+    assert_eq!(url.href(), "https://example.com/path?q=1#fragment");
+}
+
+#[test]
+fn query_replacement_preserves_url_tail() {
+    let mut url = ok("https://user:pass@example.com/path?before=yes#fragment");
+
+    url.set_search(b"?same=value");
+    assert_eq!(
+        url.href(),
+        "https://user:pass@example.com/path?same=value#fragment"
+    );
+
+    url.set_search(b"?a=1");
+    assert_eq!(
+        url.href(),
+        "https://user:pass@example.com/path?a=1#fragment"
+    );
+
+    url.set_search(b"?longer query=value");
+    assert_eq!(
+        url.href(),
+        "https://user:pass@example.com/path?longer%20query=value#fragment"
+    );
+}
+
+#[test]
+fn query_insertion_and_encoding_preserve_url_tail() {
+    let mut url = ok("https://example.com/path#fragment");
+
+    url.set_search(b"?value='x y'");
+    assert_eq!(
+        url.href(),
+        "https://example.com/path?value=%27x%20y%27#fragment"
+    );
+
+    url.set_search(b"");
+    assert_eq!(url.href(), "https://example.com/path#fragment");
+}
+
+// https://github.com/nodejs/node/issues/49650
+#[test]
+fn nodejs_49650() {
+    let mut out = ok("http://foo");
+    assert!(!out.set_host(b"::"));
+    assert_eq!(out.href(), "http://foo/");
+}
+
+// https://github.com/nodejs/node/issues/50235
+#[test]
+fn nodejs_50235() {
+    // An example host stands in for ada's host of a real domain.
+    let mut out = ok("http://example.com:5/?param=1");
+    assert!(out.set_pathname(b"path"));
+    assert_eq!(out.href(), "http://example.com:5/path?param=1");
+}
+
+#[test]
+fn negativeport() {
+    // An example host stands in for ada's real site.
+    let mut url = ok("https://www.example.com");
+    assert!(!url.set_port(b"-1"));
+}
+
+// https://github.com/ada-url/ada/issues/826
+#[test]
+fn set_invalid_port() {
+    let mut url = ok("fake://dummy.test");
+    assert!(!url.set_port(b"invalid80"));
+    assert_eq!(url.port(), "");
+    assert!(url.set_port(b"80valid"));
+    // ada also checks is_valid twice here: a Url has no such flag (R38 rule P-2).
+    assert_eq!(url.port(), "80");
+    assert!(url.validate());
+}
+
+// https://github.com/ada-url/ada/issues/1076
+// Setting pathname to a "//" path on a non-special URL without authority but with a query or
+// hash component should not trigger a validate() assertion failure caused by stale
+// search_start/hash_start offsets after "/." insertion.
+#[test]
+fn issue_1076_set_pathname_dashdot_with_query() {
+    // Non-special URL with a query: no authority, has search component
+    let mut url = ok("foo:/?q");
+    assert!(url.validate());
+    assert!(url.set_pathname(b"//bar"));
+    assert!(url.validate());
+    assert_eq!(url.pathname(), "//bar");
+    assert_eq!(url.search(), "?q");
+}
+
+#[test]
+fn issue_1076_set_pathname_dashdot_with_hash() {
+    // Non-special URL with a hash: no authority, has hash component
+    let mut url = ok("foo:/#h");
+    assert!(url.validate());
+    assert!(url.set_pathname(b"//bar"));
+    assert!(url.validate());
+    assert_eq!(url.pathname(), "//bar");
+    assert_eq!(url.hash(), "#h");
+}
+
+#[test]
+fn issue_1076_set_pathname_dashdot_with_query_and_hash() {
+    // Non-special URL with both query and hash
+    let mut url = ok("foo:/?q#h");
+    assert!(url.validate());
+    assert!(url.set_pathname(b"//bar"));
+    assert!(url.validate());
+    assert_eq!(url.pathname(), "//bar");
+    assert_eq!(url.search(), "?q");
+    assert_eq!(url.hash(), "#h");
+}
+
+#[test]
+fn issue_1076_blob_with_query() {
+    // blob: scheme with query - similar to existing path_setter_bug test
+    let mut url = ok("blob:/?q");
+    assert!(url.validate());
+    assert!(url.set_pathname(b"//p"));
+    assert!(url.validate());
+    assert_eq!(url.pathname(), "//p");
+    assert_eq!(url.search(), "?q");
+}
+
+#[test]
+fn issue_1076_setter_sequence() {
+    // Simulates the fuzzer scenario: parse a URL, then call multiple setters to put it into a
+    // vulnerable state before set_pathname
+    let mut url = ok("foo://host/path?query#hash");
+    assert!(url.validate());
+    // Clear the host to remove authority
+    url.set_hostname(b"");
+    url.set_host(b"");
+    assert!(url.validate());
+    // Now set pathname to something starting with //
+    assert!(url.set_pathname(b"//newpath"));
+    assert!(url.validate());
+}
+
+// Regression test for parse_host fast paths not restoring is_valid=true. If a setter call fails
+// (leaving is_valid=false) and a subsequent set_host call succeeds via the fast path (lowercase
+// ASCII, no forbidden code points), is_valid would remain false. parse_port gates on is_valid,
+// so the port would silently not update. A Url has no is_valid flag (R38 rule P-2), so the
+// steps must simply work.
+#[test]
+fn set_host_fast_path_restores_is_valid() {
+    let mut url = ok("https://user:pass@example.com:8080/path?query=1#hash");
+
+    // Step 1: fail with a forbidden code point in the host.
+    assert!(!url.set_host(b"@invalid"));
+
+    // Step 2: succeed with a lowercase ASCII host + port via the fast path. Port must be
+    // updated to 1, not silently left at 8080.
+    assert!(url.set_host(b"rf:1"));
+    assert!(url.validate());
+    assert_eq!(url.hostname(), "rf");
+    assert_eq!(url.port(), "1");
+}
+
+#[test]
+fn failed_set_host_does_not_poison_set_port() {
+    let mut url = ok("https://user:pass@example.com:8080/path?query=1#hash");
+
+    // A rejected set_host must leave the URL fully usable. Rolling back through
+    // update_base_port left is_valid=false in ada, which made the following set_port fail
+    // (port stuck at 8080) instead of updating it.
+    assert!(!url.set_host(b"7\x03"));
+    assert!(url.set_port(b"1"));
+    assert_eq!(url.port(), "1");
+    assert_eq!(
+        url.href(),
+        "https://user:pass@example.com:1/path?query=1#hash"
+    );
+}
+
+#[test]
+fn set_host_with_port_strips_dash_dot() {
+    // A non-special URL with a null host and a path starting with "//" carries a "/." guard in
+    // its serialization. Setting a host that contains a port (so the ":" host/port split is
+    // taken) must drop that guard, exactly like the no-port path already does. url_aggregator
+    // used to leave the "/." wedged in the path, diverging from ada::url.
+    let mut url = ok("non-spec:/.//p");
+    assert_eq!(url.href(), "non-spec:/.//p");
+
+    assert!(url.set_host(b"host:99"));
+    assert_eq!(url.host(), "host:99");
+    assert_eq!(url.pathname(), "//p");
+    assert_eq!(url.href(), "non-spec://host:99//p");
+}
+
+#[test]
+fn setters_accept_views_into_their_own_url() {
+    // ada passes a view into the URL's own buffer; here each value is copied first (module
+    // docs).
+    let href = "http://user:pass@example.com/pa/th?q#f";
+    let mut url = ok(href);
+    let username = url.username().to_owned();
+    assert!(url.set_username(username.as_bytes()));
+    let password = url.password().to_owned();
+    assert!(url.set_password(password.as_bytes()));
+    let hostname = url.hostname().to_owned();
+    assert!(url.set_hostname(hostname.as_bytes()));
+    let pathname = url.pathname().to_owned();
+    assert!(url.set_pathname(pathname.as_bytes()));
+    let search = url.search().to_owned();
+    url.set_search(search.as_bytes());
+    let hash = url.hash().to_owned();
+    url.set_hash(hash.as_bytes());
+    assert_eq!(url.href(), href);
 }
