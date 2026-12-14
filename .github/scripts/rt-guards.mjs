@@ -34,8 +34,9 @@
 //   VALUE       no type name Value in src (gc-lint does not see a raw Value; H40 rule 3)
 //   VEC         in turn.rs, keep.rs, globals.rs, module/cjs.rs, the node/ files that hold JS values
 //               (all but node/path.rs), clone/ (but its tests) and web/ (TextEncoder, TextDecoder,
-//               URLSearchParams, URL; all but web/codec.rs) every Vec names its element type on its
-//               line, not _, Local or Value, and every .collect has a turbofish (the gc-lint gap)
+//               URLSearchParams, URL, URLPattern; all but web/codec.rs) every Vec names its
+//               element type on its line, not _, Local or Value, and every .collect has a
+//               turbofish (the gc-lint gap)
 //   DEAD        no allow(dead_code) in src (an item for a later stage has expect(dead_code))
 //   URLCRATE    crates/ep9_url (the ada-url port; DL URL-CRATE, research 38 section 4.1) is its
 //               own workspace too, with 0 dependencies: its Cargo.toml has no dependency table
@@ -522,9 +523,11 @@ export const CHECKS = {
     const errs = [];
     const files = [
       'turn.rs',
-      // The web/ files of URLSearchParams (map M4 W7 piece P4a).
+      // The web/ files of URLSearchParams (map M4 W7 piece P4a), and of URLPattern (research
+      // 38 phase U6c).
       'web/mod.rs',
       'web/url.rs',
+      'web/url_pattern.rs',
       'keep.rs',
       'globals.rs',
       // The web/ files that hold JS values (web/codec.rs holds none).
@@ -660,6 +663,7 @@ const MUTANTS = [
   ['MODE', `${RT}/src/options.rs`, add('fn m() -> ExecOptions { ExecOptions::jitless() }'), 'a mode name'],
   ['VALUE', `${RT}/src/keep.rs`, add('type V = ep9_vm::Value;'), 'a raw Value'],
   ['VEC', `${RT}/src/web/url.rs`, add("fn u<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in web/url.rs"],
+  ['VEC', `${RT}/src/web/url_pattern.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect() in web/url_pattern.rs'],
   ['VEC', `${RT}/src/turn.rs`, sub('Vec<Exception>', 'Vec<_>'), 'Vec<_>'],
   ['VEC', `${RT}/src/globals.rs`, add("fn v<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>>"],
   ['VEC', `${RT}/src/web/encoding.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect() in web/encoding.rs'],

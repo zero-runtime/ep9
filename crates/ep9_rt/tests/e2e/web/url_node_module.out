@@ -1,11 +1,12 @@
 same object true true
-classes true true
+classes true true true
 URL function URL 1 true true true true
+URLPattern function URLPattern 0 true true true true
 URLSearchParams function URLSearchParams 0 true true true true
 domainToASCII function domainToASCII 1 true true true true
 domainToUnicode function domainToUnicode 1 true true true true
 pathToFileURL function pathToFileURL 2 true true true true
 fileURLToPath function fileURLToPath 1 true true true true
 urlToHttpOptions function urlToHttpOptions 1 true true true true
-order URL,URLSearchParams,domainToASCII,domainToUnicode,pathToFileURL,fileURLToPath,urlToHttpOptions
+order URL,URLPattern,URLSearchParams,domainToASCII,domainToUnicode,pathToFileURL,fileURLToPath,urlToHttpOptions
 write x function

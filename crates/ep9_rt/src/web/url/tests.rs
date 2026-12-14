@@ -11,7 +11,8 @@
 //! - `update_*`: each of the 10 actions; `false` for a refused value and for an href that does
 //!   not parse; a `TypeError` for an action outside 0..9.
 //! - `scratch_*`: a huge input does not keep its scratch memory.
-//! - `record_*`: the record's brand checks and `is_uncloneable`.
+//! - `record_*`: the record's brand checks and `is_uncloneable` (with the URLPattern entry of
+//!   phase U6c).
 //! - `path_*` (phase U4b): node's `EncodePathChars` table on all 128 ASCII bytes, and
 //!   `n.pathToFileURL` (the posix and Windows forms, a UNC host, the 2 failures).
 //! - `domain_*`: `n.domainToASCII` and `n.domainToUnicode` (node's hostname setter on `ws://x`).
@@ -412,6 +413,9 @@ fn record_brand_checks_and_the_clone_refusal() {
                 false,
             ),
             ("Object.create(URL.prototype)", false),
+            ("new URLPattern({ pathname: '/x' })", true),
+            ("new (class extends URLPattern {})()", true),
+            ("Object.create(URLPattern.prototype)", false),
             ("[]", false),
         ] {
             let v = eval(cx, src)?.as_object().expect("an object");

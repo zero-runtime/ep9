@@ -42,6 +42,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 | M4 W7 P4a USP | URLSearchParams (src/web/url.rs, lib/url.js) | no |
 | R38 U4 URL | URL (src/web/url.rs, lib/url.js, on the ada-url port crates/ep9_url) | no |
 | R38 U4b node:url | `node:url`, its WHATWG part (src/web/url.rs, lib/url.js) | no |
+| R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) | no |
 
 ## Stage 1 rules
 
@@ -210,12 +211,62 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   explained by the rule R-UCD replay; 0 unexplained; ep9rt gave the port's answer on every
   case (`tools/url-ref/README.md`).
 - Gap: the legacy part of `node:url` (`url.parse`, `url.format`, `url.resolve`,
-  `url.resolveObject`, `url.Url`: route NODE-URL), `url.URLPattern` (phase U6c),
-  `url.fileURLToPathBuffer` (ep9rt has no Buffer).
+  `url.resolveObject`, `url.Url`: route NODE-URL), `url.fileURLToPathBuffer` (ep9rt has no
+  Buffer). `url.URLPattern` came with phase U6c (below).
 - Startup (U4b): the bootstrap compiles `lib/url.js` (about 85 KB, was 70 KB): `ep9rt -e 0`
   6.27 ms -> 6.79 ms, the median of 300 runs (hyperfine -N; 69.9 M -> 74.7 M instructions,
   peak RSS 11.6 MiB -> 12.4 MiB; M, release, Mac, both binaries in one run), and the boot under
   `--gc-stress` 5.15 s -> 5.51 s (the median of 5 runs; M, debug, Mac).
+
+## URLPattern (research 38 phase U6c)
+
+- A global from the bootstrap, a data property as node's (owner call OC-W6), and an export of
+  `node:url` (after `URL`, node's order). `lib/url_pattern.js` has the class shape of node
+  v24.22.1 (`src/node_url_pattern.cc`): the 8 component getters and `hasRegExpGroups`
+  (enumerable accessors, not configurable), `exec` and `test`, `@@toStringTag`, `length` 0. The
+  host functions of `src/web/url_pattern.rs` port node's argument forms and its 4 error codes
+  (`ERR_CONSTRUCT_CALL_REQUIRED`, `ERR_INVALID_ARG_TYPE`, `ERR_INVALID_URL_PATTERN`,
+  `ERR_OPERATION_FAILED`: TypeErrors with an own `code`), over the URLPattern port of
+  `crates/ep9_url` (ada-url v4.1.1):
+
+  ```text
+  new URLPattern(a, b, c) ─► n.make(regexps, argc, a, b, c) ─► UrlPattern::new(Engine) ─► id
+     Engine (the regex provider): Cx::regexp_create(null, source, "vs" | "vis") ─► regexps[i]
+  p.exec(a, b), p.test(a, b) ─► n.exec / n.test(id, regexps, argc, a, b) ─► Cx::regexp_exec
+  getters ─► n.get(id, 0..8)       a collected instance ─► FinalizationRegistry ─► n.free(id)
+  ```
+
+- State (research 38 section 7, decision 4): HH-8, the host data slot, is not built, so a
+  pattern lives in a slab of the runtime (`Shared::patterns`, Rust data by id, rule G-8); the
+  instance keeps the id and the JS array of its RegExp objects in private fields, and a
+  FinalizationRegistry frees the slab entry after a GC collected the instance (RK-13: memory of
+  a pattern stays until that callback runs; route URLPATTERN-HOSTDATA moves the state to HH-8).
+  The RegExp objects have a null prototype and never reach user code (decision 3).
+- The result of `exec` is node's: a null prototype, the keys in node's order, `{ groups, input }`
+  per component (`groups` has a new `{}` as its prototype), `inputs` as given. structuredClone
+  refuses an instance (`isURLPattern` of the record; node: a BaseObject with no clone step).
+- Tests: node's 3 `test-urlpattern*.js` files of the pin (each with its "Rows out" comment; no
+  input of a K7 class), ep9's own `url_pattern.js`, and the 2 small WPT urlpattern files that
+  node runs (`wpt-urlpattern-*.js`, with `usp/testharness.js`), plain and gc-stress. The 369
+  cases of `urlpatterntestdata.json` (the ada-url checkout) run in `tests/urlpattern.rs`
+  (`tests/urlpattern/data.js`, a copy of WPT's checks) in ep9rt, with node checking the same
+  cases, and every 37th case under `--gc-stress` (a full gc-stress run: all 369 pass, about 18
+  min in a debug build); CI runs it in the release leg after its ada-url sync. With the
+  node-test checkout, the test also runs the 4 WPT urlpattern files that node runs with WPT's own
+  testharness.js (`tests/urlpattern/wpt.js`, node's worker.js steps): 2, 1, 370 and 370 tests
+  pass. The cases of ada's tests that need real match results are unit tests of
+  `web/url_pattern.rs`.
+- Differences from node: the keys of a `groups` object with 2 or more names are in the order of
+  the group names (node's come from a C++ `unordered_map`); a patch of `RegExp.prototype.exec`
+  takes no part (node's RegExp objects call it; decision 3); ep9's RegExp engine has no
+  backtrack limit, so the probe of the K7 line #1309 gives `false` and `null` where node throws
+  a RangeError (`crates/ep9_url/PORT.md`, "The K7 lines"); a getter called with `new` throws (in
+  node it makes an object); the class and its getters have no own `arguments` and `caller`. The
+  K7 lines (ada v4.1 changes that node 24.22.1, with ada 4.0.0, does not have) hold here too.
+- Startup (U6c): the bootstrap compiles `lib/url_pattern.js` (about 7 KB): `ep9rt -e 0` 6.47 ms
+  -> 6.77 ms, the median of 300 runs (hyperfine -N; 74.8 M -> 77.9 M instructions; M, release,
+  Mac, both binaries in one run; the base binary is this tree with the URLPattern install taken
+  out), and the boot under `--gc-stress` 5.39 s -> 5.90 s (the median of 5 runs; M, debug, Mac).
 
 ## Stage 2 rules
 

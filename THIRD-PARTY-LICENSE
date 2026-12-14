@@ -589,6 +589,25 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           helpers; usp/test.js is ep9's own small stand-in for node:test's
           test()); a file comment names the rows taken out and the hosts that
           are example hosts here.
+          crates/ep9_rt/src/web/url_pattern.rs and
+          crates/ep9_rt/src/web/lib/url_pattern.js (the global URLPattern of
+          ep9_rt, research 38 phase U6c): the steps of src/node_url_pattern.cc
+          of node v24.22.1 (tag v24.22.1; read from a clone): the argument forms
+          of New, Exec and Test with their error codes and texts,
+          URLPatternInit::FromJsObject and ToJsObject, the result objects of
+          URLPatternResult::ToJSValue and URLPatternComponentResult::ToJSObject,
+          the flags of URLPatternRegexProvider, and the class shape of
+          Initialize (the accessors, the 2 methods, @@toStringTag), over the
+          ep9_url crate and ep9's RegExp engine. The slab, the private fields
+          and the registry are ep9's own code (the file comments).
+          crates/ep9_rt/tests/urlpattern/wpt.js: the steps of
+          test/common/wpt/worker.js and the init script of WPTRunner
+          (test/common/wpt.js) at the third_party/node-test pin, in one thread.
+          crates/ep9_rt/tests/e2e/web/test-urlpattern.js,
+          test-urlpattern-invalidthis.js and test-urlpattern-types.js: node's
+          tests of test/parallel at v24.22.1 (the same pin), with the requires
+          changed to the helpers of tests/e2e/web/usp/; a file comment says no
+          row is out.
           crates/ep9_rt/src/node/lib/events.js (node:events of ep9_rt, lane L5
           stage 3), from lib/events.js. Checked against tag v24.22.1 (the e2e
           reference node); the port has no recorded source commit (the file
@@ -820,6 +839,17 @@ Copied:   crates/ep9_rt/tests/e2e/web/usp/urltestdata-failures.js (research 38
           host other than example.com ends in .example; the file comment names
           the changes. The e2e copy of node's test-whatwg-url-custom-parsing.js
           reads it.
+          Research 38 phase U6c, from the urlpattern commit
+          4832db47614f5f48cc57374cbf5c1f70937fad48 of node v24.22.1's
+          test/fixtures/wpt (the third_party/node-test pin), with no change but
+          a file comment: crates/ep9_rt/tests/urlpattern/data.js holds runTests
+          of urlpattern/resources/urlpatterntests.js (with ep9's own small
+          harness; the data file is read from the ada-url checkout, never
+          copied); crates/ep9_rt/tests/e2e/web/wpt-urlpattern-constructor.js is
+          urlpattern/urlpattern-constructor.any.js and
+          wpt-urlpattern-hasregexpgroups.js is
+          urlpattern/resources/urlpattern-hasregexpgroups-tests.js (the harness
+          names from tests/e2e/web/usp/testharness.js, ep9's own code).
 Copyright: "Copyright © web-platform-tests contributors" (wpt's LICENSE.md).
 
 wpt's LICENSE.md:

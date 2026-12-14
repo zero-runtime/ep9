@@ -9,7 +9,8 @@
 //!                    ─► seen ─► `^` id   else id = next_id++ (before the checks, as V8)
 //!                    ─► callable / Proxy / the global ─► DataCloneError
 //!                    ─► by kind: Date RegExp Map Set buffer view wrapper Error array object
-//!                    ─► a URL or a URLSearchParams (web::is_uncloneable) ─► DataCloneError
+//!                    ─► a URL, a URLSearchParams or a URLPattern (web::is_uncloneable) ─►
+//!                       DataCloneError
 //!                    ─► a DOMException: `\` 1 and its index in the host list
 //!  host_data()  after the value (and after the detach of the transferred buffers): for each
 //!               DOMException of the host list, its name, message and stack (node's Finish)
@@ -328,7 +329,8 @@ impl<'s> Writer<'s> {
             return self.array(cx, o);
         }
         // node marks a URL and a URLSearchParams as not cloneable (markTransferMode): V8 asks its
-        // delegate (IsHostObject) for a plain object, and node's WriteHostObject refuses one.
+        // delegate (IsHostObject) for a plain object, and node's WriteHostObject refuses one (a
+        // URLPattern: a BaseObject with no clone step, refused the same way).
         if crate::web::is_uncloneable(cx, self.k, o)? {
             return Err(data_clone_error(cx, self.k, UNSUPPORTED_TYPE));
         }

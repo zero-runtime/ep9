@@ -1,0 +1,2 @@
+test "Test unclosed token": pass
+test "Test constructor with undefined": pass
