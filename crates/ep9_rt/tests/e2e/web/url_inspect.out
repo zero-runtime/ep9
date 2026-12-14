@@ -1,0 +1,132 @@
+URL {
+  href: 'https://user:pw@example.com:8443/a/b?x=1&y=2&y=3#frag',
+  origin: 'https://example.com:8443',
+  protocol: 'https:',
+  username: 'user',
+  password: 'pw',
+  host: 'example.com:8443',
+  hostname: 'example.com',
+  port: '8443',
+  pathname: '/a/b',
+  search: '?x=1&y=2&y=3',
+  searchParams: URLSearchParams { 'x' => '1', 'y' => '2', 'y' => '3' },
+  hash: '#frag'
+}
+{ nested: { u: URL {} } }
+{ nested: [Object] }
+[
+  URLSearchParams { 'x' => '1', 'y' => '2', 'y' => '3' },
+  URLSearchParams Iterator { [ 'x', '1' ], [ 'y', '2' ], [ 'y', '3' ] }
+]
+URL {
+  href: 'file:///dir/x',
+  origin: 'null',
+  protocol: 'file:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: '/dir/x',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+}
+URL {
+  href: 'blob:https://example.com/id',
+  origin: 'https://example.com',
+  protocol: 'blob:',
+  username: '',
+  password: '',
+  host: '',
+  hostname: '',
+  port: '',
+  pathname: 'https://example.com/id',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+}
+Named {
+  href: 'http://example.com/',
+  origin: 'http://example.com',
+  protocol: 'http:',
+  username: '',
+  password: '',
+  host: 'example.com',
+  hostname: 'example.com',
+  port: '',
+  pathname: '/',
+  search: '',
+  searchParams: URLSearchParams {},
+  hash: ''
+}
+URL {
+URLSearchParams {
+  'long key long key long key long key ' => 'long value long value long value long value ',
+  'b' => 'c' }
+URLSearchParams Iterator { 'long value long value long value long value ', 'c' }
+URLSearchParams Iterator { [Array] }
+URLSearchParams { 'a' => "'quote'", 'b' => '"dq"' }
+URL {
+  href: 'http://example.com/log?q=1',
+  origin: 'http://example.com',
+  protocol: 'http:',
+  username: '',
+  password: '',
+  host: 'example.com',
+  hostname: 'example.com',
+  port: '',
+  pathname: '/log',
+  search: '?q=1',
+  searchParams: URLSearchParams { 'q' => '1' },
+  hash: ''
+}
+http://example.com/s
+URLSearchParams { 'c' => '1' }
+http://example.com/str t=1
+function 2 2 false
+URL {
+  href: 'http://example.com/d?k=v',
+  origin: 'http://example.com',
+  protocol: 'http:',
+  username: '',
+  password: '',
+  host: 'example.com',
+  hostname: 'example.com',
+  port: '',
+  pathname: '/d',
+  search: '?k=v',
+  searchParams: URLSearchParams { 'k' => 'v' },
+  hash: ''
+}
+true 0
+URL {
+  href: 'http://example.com/d?k=v',
+  origin: 'http://example.com',
+  protocol: 'http:',
+  username: '',
+  password: '',
+  host: 'example.com',
+  hostname: 'example.com',
+  port: '',
+  pathname: '/d',
+  search: '?k=v',
+  searchParams: URLSearchParams { 'k' => 'v' },
+  hash: '',
+  Symbol(context): URLContext {
+    href: 'http://example.com/d?k=v',
+    protocol_end: 5,
+    username_end: 7,
+    host_start: 7,
+    host_end: 18,
+    pathname_start: 18,
+    search_start: 20,
+    hash_start: 4294967295,
+    port: 4294967295,
+    scheme_type: 0,
+    [hasPort]: [Getter],
+    [hasSearch]: [Getter],
+    [hasHash]: [Getter]
+  }
+} 0
+URLSearchParams { 'k' => 'v' } URLSearchParams Iterator { 'k' } 0

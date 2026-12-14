@@ -94,9 +94,12 @@ pub(crate) struct FunctionInfo {
     /// has no vector (never 0: a later copy into a frame slot stays a Value). The 3
     /// constructors set UNDEFINED; `feedback::make` sets the cell bits with `feedback`, and
     /// nothing else writes it. Readers: the K side bodies with NL-1 (`ic::entry_fi`), 3
-    /// dependent loads from fp-4 to a key in place of 4. The last field, so no offset of a
-    /// field above moves (`layout::FI_*`); no layout export (VM_LAYOUT_VERSION stays).
+    /// dependent loads from fp-4 to a key in place of 4. An end field, so no offset of a field
+    /// above moves (`layout::FI_*`); exported since VM_LAYOUT 2 (`layout::FI_VECTOR`, T1 S4a).
     pub vector: Cell<u64>,
+    /// The tier word (T1 stage S4a, `tier::TierWord`): hotness, tier state and refusal cause.
+    /// 0 from the 3 constructors; only `tier.rs` reads or writes it. The last field.
+    pub tier: Cell<u32>,
 }
 
 /// The FunctionInfo flags of a unit function.
@@ -172,6 +175,7 @@ impl FunctionInfo {
             slack_capacity: Cell::new(0),
             code_set: OnceCell::new(),
             vector: Cell::new(crate::frame::UNDEFINED),
+            tier: Cell::new(0),
         }
     }
 
@@ -202,6 +206,7 @@ impl FunctionInfo {
             slack_capacity: Cell::new(0),
             code_set: OnceCell::new(),
             vector: Cell::new(crate::frame::UNDEFINED),
+            tier: Cell::new(0),
         }
     }
 
@@ -227,6 +232,7 @@ impl FunctionInfo {
             slack_capacity: Cell::new(0),
             code_set: OnceCell::new(),
             vector: Cell::new(crate::frame::UNDEFINED),
+            tier: Cell::new(0),
         }
     }
 

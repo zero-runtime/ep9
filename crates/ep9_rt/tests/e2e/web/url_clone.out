@@ -1,0 +1,11 @@
+url DataCloneError Cannot clone object of unsupported type. 25 true
+searchParams DataCloneError Cannot clone object of unsupported type. 25 true
+params DataCloneError Cannot clone object of unsupported type. 25 true
+nested DataCloneError Cannot clone object of unsupported type. 25 true
+in a Map DataCloneError Cannot clone object of unsupported type. 25 true
+subclass DataCloneError Cannot clone object of unsupported type. 25 true
+USP subclass DataCloneError Cannot clone object of unsupported type. 25 true
+proto only cloned [object Object] {}
+USP proto only cloned [object Object] {}
+href cloned [object String] "http://example.com/?a=1"
+duck cloned [object Object] {"href":"http://example.com/","protocol":"http:"}

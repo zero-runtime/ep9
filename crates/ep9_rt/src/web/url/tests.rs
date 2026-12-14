@@ -1,0 +1,659 @@
+//! Unit tests of the 7 host functions of `lib/url.js` (research 38 phases U4 and U4b), each on a
+//! fresh runtime: the host functions are called as `lib/url.js` calls them, with a holder array
+//! of 9 numbers, and their results are checked against `ep9_url` itself (and node's table for
+//! `pathToFileURL`).
+//!
+//! - `parse_*`: the href and the 9 numbers; the input string itself back when the href equals
+//!   its ASCII text (0 allocations, node's `reuse_input`); the Latin-1 and UTF-16 paths (a lone
+//!   surrogate becomes U+FFFD, as node's `Utf8Value`); undefined for a bad input or a bad base,
+//!   with the holder left as it was.
+//! - `can_parse_*`: with and without a base, on each string path.
+//! - `update_*`: each of the 10 actions; `false` for a refused value and for an href that does
+//!   not parse; a `TypeError` for an action outside 0..9.
+//! - `scratch_*`: a huge input does not keep its scratch memory.
+//! - `record_*`: the record's brand checks and `is_uncloneable` (with the URLPattern entry of
+//!   phase U6c).
+//! - `path_*` (phase U4b): node's `EncodePathChars` table on all 128 ASCII bytes, and
+//!   `n.pathToFileURL` (the posix and Windows forms, a UNC host, the 2 failures).
+//! - `domain_*`: `n.domainToASCII` and `n.domainToUnicode` (node's hostname setter on `ws://x`).
+//! - `origin_*`: `n.getOrigin`.
+//! - `node_url_*`: the `node:url` object of the record, and a broken record.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use std::sync::{Arc, Mutex};
+
+use ep9_vm::{Cx, JsObject, JsResult, Local};
+
+use super::{
+    FileUrl, NODE_URL, PATH_ESCAPES, SCRATCH, SCRATCH_KEEP, encode_path_chars, host_object,
+    is_uncloneable, make_node_url, path_to_file_url,
+};
+use crate::options::{RuntimeOptions, Stdio};
+use crate::runtime::Runtime;
+
+/// The omitted value of an offset or the port (ada `url_components::omitted`).
+const OMITTED: f64 = 4_294_967_295.0;
+
+/// Runs `f` with a cx, K and the host object `n` of a new runtime (this thread's only one).
+fn with_n<T>(
+    f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>, Local<'s, JsObject>) -> JsResult<T>,
+) -> T {
+    let opts = RuntimeOptions {
+        stdio: Stdio::Capture(Arc::new(Mutex::new(Vec::new()))),
+        ..RuntimeOptions::default()
+    };
+    let mut rt = Runtime::new(opts).expect("a runtime");
+    rt.isolate()
+        .with_cx(|cx| {
+            let k = crate::keep::of_global(cx)?;
+            let n = host_object(cx, k)?;
+            f(cx, k, n)
+        })
+        .unwrap_or_else(|e| panic!("uncaught: {}", e.message))
+}
+
+/// The value of the expression `src`.
+fn eval<'s>(cx: &mut Cx<'s>, src: &str) -> JsResult<Local<'s>> {
+    cx.evaluate_script(&format!("globalThis.__url_test = ({src});"), "url-test")?;
+    let g = cx.global();
+    cx.get(g, "__url_test")
+}
+
+fn holder<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
+    Ok(eval(cx, "[0, 0, 0, 0, 0, 0, 0, 0, 0]")?
+        .as_object()
+        .expect("an array"))
+}
+
+fn call_n<'s>(
+    cx: &mut Cx<'s>,
+    n: Local<'s, JsObject>,
+    name: &str,
+    args: &[Local<'s>],
+) -> JsResult<Local<'s>> {
+    let f = cx.get(n, name)?;
+    cx.call(f, Local::undefined(), args)
+}
+
+/// Whether `r` is a throw; the exception is taken (the test goes on with no pending one).
+fn threw<'s>(cx: &mut Cx<'s>, r: JsResult<Local<'s>>) -> JsResult<bool> {
+    match r {
+        Ok(_) => Ok(false),
+        Err(t) => {
+            cx.catch_exception(t)?;
+            Ok(true)
+        }
+    }
+}
+
+fn s<'s>(cx: &mut Cx<'s>, text: &str) -> JsResult<Local<'s>> {
+    Ok(cx.new_string(text)?.into())
+}
+
+fn text<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
+    assert!(v.is_string(), "a string, not {:?}", v.as_number());
+    cx.to_rust_string(v)
+}
+
+/// The 9 values of the holder.
+fn values<'s>(cx: &mut Cx<'s>, out: Local<'s, JsObject>) -> JsResult<Vec<f64>> {
+    let mut v = Vec::new();
+    for i in 0..9 {
+        v.push(cx.get_index(out, i)?.as_number().expect("a number"));
+    }
+    Ok(v)
+}
+
+/// The 9 numbers of `href` from `ep9_url` itself.
+fn expected(href: &str) -> Vec<f64> {
+    let u = ep9_url::parse(href.as_bytes(), None).expect("the href parses");
+    let c = u.components();
+    [
+        c.protocol_end,
+        c.username_end,
+        c.host_start,
+        c.host_end,
+        c.port,
+        c.pathname_start,
+        c.search_start,
+        c.hash_start,
+        u.scheme_type() as u32,
+    ]
+    .iter()
+    .map(|&x| f64::from(x))
+    .collect::<Vec<f64>>()
+}
+
+#[test]
+fn parse_gives_the_href_and_the_9_numbers() {
+    with_n(|cx, _k, n| {
+        let out = holder(cx)?;
+        let input = s(cx, "HTTPS://user:pass@example.com:8080/a/../b?q=1#h")?;
+        let r = call_n(cx, n, "parse", &[input, Local::undefined(), out.into()])?;
+        let href = text(cx, r)?;
+        assert_eq!(href, "https://user:pass@example.com:8080/b?q=1#h");
+        let v = values(cx, out)?;
+        assert_eq!(v, expected(&href));
+        assert_eq!(v[4], 8080.0, "the port");
+        assert_eq!(v[8], 2.0, "scheme_type HTTPS");
+        // No port, no search, no hash: the omitted value.
+        let input = s(cx, "file:///x")?;
+        call_n(cx, n, "parse", &[input, Local::undefined(), out.into()])?;
+        let v = values(cx, out)?;
+        assert_eq!((v[4], v[6], v[7], v[8]), (OMITTED, OMITTED, OMITTED, 6.0));
+        Ok(())
+    });
+}
+
+#[test]
+fn parse_with_a_base() {
+    with_n(|cx, _k, n| {
+        let out = holder(cx)?;
+        let input = s(cx, "../c?x#y")?;
+        let base = s(cx, "http://example.org/a/b/")?;
+        let r = call_n(cx, n, "parse", &[input, base, out.into()])?;
+        let href = text(cx, r)?;
+        assert_eq!(href, "http://example.org/a/c?x#y");
+        assert_eq!(values(cx, out)?, expected(&href));
+        // A base that is not a string is no base (node reads a string only).
+        let r = call_n(cx, n, "parse", &[input, Local::number(1.0), out.into()])?;
+        assert!(r.is_undefined());
+        Ok(())
+    });
+}
+
+#[test]
+fn parse_gives_back_the_input_string_when_it_is_the_href() {
+    with_n(|cx, _k, n| {
+        let out = holder(cx)?;
+        let input = s(cx, "https://example.com/path?search=1")?;
+        let r = call_n(cx, n, "parse", &[input, Local::undefined(), out.into()])?;
+        assert!(r.is_same_bits(&input), "the input string itself");
+        // Not the same text: a new string.
+        let input = s(cx, "https://example.com")?;
+        let r = call_n(cx, n, "parse", &[input, Local::undefined(), out.into()])?;
+        assert!(!r.is_same_bits(&input));
+        assert_eq!(text(cx, r)?, "https://example.com/");
+        Ok(())
+    });
+}
+
+#[test]
+fn parse_reads_latin1_and_utf16_strings() {
+    with_n(|cx, _k, n| {
+        let out = holder(cx)?;
+        // A Latin-1 string with a byte above 0x7F: UTF-8, then percent-encoded.
+        let input = s(cx, "http://example.com/\u{e9}")?;
+        let r = call_n(cx, n, "parse", &[input, Local::undefined(), out.into()])?;
+        assert_eq!(text(cx, r)?, "http://example.com/%C3%A9");
+        // A UTF-16 string with a lone surrogate: U+FFFD (node's Utf8Value).
+        let units: Vec<u16> = "http://example.com/"
+            .encode_utf16()
+            .chain([0xD800, 0x41])
+            .collect::<Vec<u16>>();
+        let input: Local<'_> = cx.new_string_utf16(&units)?.into();
+        let r = call_n(cx, n, "parse", &[input, Local::undefined(), out.into()])?;
+        assert_eq!(text(cx, r)?, "http://example.com/%EF%BF%BDA");
+        // A non-ASCII host: the IDNA step.
+        let input = s(cx, "http://\u{4f60}\u{597d}.example/")?;
+        let r = call_n(cx, n, "parse", &[input, Local::undefined(), out.into()])?;
+        assert_eq!(text(cx, r)?, "http://xn--6qq79v.example/");
+        // A UTF-16 base.
+        let base = s(cx, "http://example.com/\u{4f60}/")?;
+        let input = s(cx, "x")?;
+        let r = call_n(cx, n, "parse", &[input, base, out.into()])?;
+        assert_eq!(text(cx, r)?, "http://example.com/%E4%BD%A0/x");
+        Ok(())
+    });
+}
+
+#[test]
+fn parse_failure_gives_undefined_and_keeps_the_holder() {
+    with_n(|cx, _k, n| {
+        let out = holder(cx)?;
+        let good = s(cx, "ws://h:1/p")?;
+        call_n(cx, n, "parse", &[good, Local::undefined(), out.into()])?;
+        let before = values(cx, out)?;
+        for (input, base) in [
+            ("not a url", None),
+            ("x", Some("not a base")),
+            ("http://[::1", None),
+        ] {
+            let i = s(cx, input)?;
+            let b = match base {
+                Some(b) => s(cx, b)?,
+                None => Local::undefined(),
+            };
+            let r = call_n(cx, n, "parse", &[i, b, out.into()])?;
+            assert!(r.is_undefined(), "{input} against {base:?}");
+            assert_eq!(values(cx, out)?, before, "the holder after {input}");
+        }
+        // The input must be a string (lib/url.js converts it).
+        let f = cx.get(n, "parse")?;
+        let r = cx.call(f, Local::undefined(), &[Local::number(1.0)]);
+        assert!(threw(cx, r)?);
+        Ok(())
+    });
+}
+
+#[test]
+fn can_parse_with_and_without_a_base() {
+    with_n(|cx, _k, n| {
+        let cases: [(&str, Option<&str>, bool); 7] = [
+            ("https://example.com", None, true),
+            ("/a", None, false),
+            ("/a", Some("https://example.com"), true),
+            ("/a", Some("not a base"), false),
+            ("http://\u{4f60}\u{597d}.example", None, true),
+            ("http://example.com/\u{e9}", None, true),
+            ("http://exa mple.com", None, false),
+        ];
+        for (input, base, want) in cases {
+            let i = s(cx, input)?;
+            let r = match base {
+                Some(b) => {
+                    let b = s(cx, b)?;
+                    call_n(cx, n, "canParse", &[i, b])?
+                }
+                None => call_n(cx, n, "canParse", &[i])?,
+            };
+            assert!(
+                r.is_same_bits(&Local::boolean(want)),
+                "{input} against {base:?}"
+            );
+        }
+        // A lone surrogate is U+FFFD: still a URL.
+        let units: Vec<u16> = "http://a/"
+            .encode_utf16()
+            .chain([0xDC00])
+            .collect::<Vec<u16>>();
+        let i: Local<'_> = cx.new_string_utf16(&units)?.into();
+        let r = call_n(cx, n, "canParse", &[i])?;
+        assert!(r.is_same_bits(&Local::boolean(true)));
+        Ok(())
+    });
+}
+
+#[test]
+fn update_runs_the_setter_of_each_action() {
+    with_n(|cx, _k, n| {
+        let out = holder(cx)?;
+        let base = "https://user:pass@example.com:8080/p/q?s=1#h";
+        let cases: [(u32, &str, &str); 10] = [
+            (0, "http", "http://user:pass@example.com:8080/p/q?s=1#h"),
+            (
+                1,
+                "example.org:99",
+                "https://user:pass@example.org:99/p/q?s=1#h",
+            ),
+            (
+                2,
+                "example.net",
+                "https://user:pass@example.net:8080/p/q?s=1#h",
+            ),
+            (3, "443", "https://user:pass@example.com/p/q?s=1#h"),
+            (4, "me", "https://me:pass@example.com:8080/p/q?s=1#h"),
+            (5, "", "https://user@example.com:8080/p/q?s=1#h"),
+            (6, "/a b", "https://user:pass@example.com:8080/a%20b?s=1#h"),
+            (7, "?t=2", "https://user:pass@example.com:8080/p/q?t=2#h"),
+            (8, "", "https://user:pass@example.com:8080/p/q?s=1"),
+            (9, "ftp://x/", "ftp://x/"),
+        ];
+        for (action, value, want) in cases {
+            let href = s(cx, base)?;
+            let v = s(cx, value)?;
+            let r = call_n(
+                cx,
+                n,
+                "update",
+                &[href, Local::number(f64::from(action)), v, out.into()],
+            )?;
+            assert_eq!(text(cx, r)?, want, "action {action} = {value:?}");
+            assert_eq!(
+                values(cx, out)?,
+                expected(want),
+                "the holder of action {action}"
+            );
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn update_gives_false_for_a_refused_value_or_a_bad_href() {
+    with_n(|cx, _k, n| {
+        let out = holder(cx)?;
+        let refused: [(&str, u32, &str); 5] = [
+            ("https://example.com/", 0, "1nvalid"),
+            ("https://example.com/", 3, "99999"),
+            ("mailto:x", 2, "example.com"),
+            ("https://example.com/", 9, "not a url"),
+            ("file:///x", 4, "user"),
+        ];
+        for (href, action, value) in refused {
+            let h = s(cx, href)?;
+            let v = s(cx, value)?;
+            let r = call_n(
+                cx,
+                n,
+                "update",
+                &[h, Local::number(f64::from(action)), v, out.into()],
+            )?;
+            assert!(
+                r.is_same_bits(&Local::boolean(false)),
+                "{href} action {action} = {value}"
+            );
+        }
+        // An href that does not parse (lib/url.js can hold one: node's flow).
+        let h = s(cx, "not a url")?;
+        let v = s(cx, "x")?;
+        let r = call_n(cx, n, "update", &[h, Local::number(8.0), v, out.into()])?;
+        assert!(r.is_same_bits(&Local::boolean(false)));
+        // No change: the href string itself.
+        let h = s(cx, "https://example.com/p")?;
+        let v = s(cx, "/p")?;
+        let r = call_n(cx, n, "update", &[h, Local::number(6.0), v, out.into()])?;
+        assert!(r.is_same_bits(&h));
+        Ok(())
+    });
+}
+
+#[test]
+fn update_takes_only_the_10_actions() {
+    with_n(|cx, _k, n| {
+        let out = holder(cx)?;
+        let f = cx.get(n, "update")?;
+        for action in [
+            Local::number(10.0),
+            Local::number(-1.0),
+            Local::number(1.5),
+            Local::undefined(),
+        ] {
+            let h = s(cx, "https://example.com/")?;
+            let v = s(cx, "x")?;
+            let r = cx.call(f, Local::undefined(), &[h, action, v, out.into()]);
+            assert!(threw(cx, r)?, "action {:?}", action.as_number());
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn scratch_buffers_shrink_after_a_huge_input() {
+    with_n(|cx, _k, n| {
+        let out = holder(cx)?;
+        let mut big = String::from("http://example.com/");
+        big.push_str(&"\u{e9}".repeat(200_000));
+        let input = s(cx, &big)?;
+        let r = call_n(cx, n, "parse", &[input, Local::undefined(), out.into()])?;
+        assert!(r.is_string());
+        SCRATCH.with(|c| {
+            let sc = c.borrow();
+            assert!(sc.a.capacity() <= SCRATCH_KEEP && sc.b.capacity() <= SCRATCH_KEEP);
+        });
+        Ok(())
+    });
+}
+
+#[test]
+fn record_brand_checks_and_the_clone_refusal() {
+    with_n(|cx, k, _n| {
+        for (src, want) in [
+            ("new URL('http://example.com/')", true),
+            ("new (class extends URL {})('http://example.com/')", true),
+            ("new URLSearchParams('a=1')", true),
+            ("new URL('http://example.com/').searchParams", true),
+            (
+                "({ href: 'http://example.com/', protocol: 'http:' })",
+                false,
+            ),
+            ("Object.create(URL.prototype)", false),
+            ("new URLPattern({ pathname: '/x' })", true),
+            ("new (class extends URLPattern {})()", true),
+            ("Object.create(URLPattern.prototype)", false),
+            ("[]", false),
+        ] {
+            let v = eval(cx, src)?.as_object().expect("an object");
+            assert_eq!(is_uncloneable(cx, k, v)?, want, "{src}");
+        }
+        // A broken record is a TypeError, never a panic.
+        eval(
+            cx,
+            "globalThis[Symbol.for('ep9.rt')].mods['ep9:url'] = { isURL: 1 }",
+        )?;
+        let v = eval(cx, "({})")?.as_object().expect("an object");
+        let r = is_uncloneable(cx, k, v).map(Local::boolean);
+        assert!(threw(cx, r)?);
+        Ok(())
+    });
+}
+
+/// node's `lookup_table` of `EncodePathChars` (`src/node_url.cc` at v24.22.1), written out: the
+/// 15 bytes and their escapes, in node's order.
+const NODE_ESCAPES: [(u8, &str); 15] = [
+    (0x00, "%00"),
+    (b'\t', "%09"),
+    (b'\n', "%0A"),
+    (b'\r', "%0D"),
+    (b' ', "%20"),
+    (b'"', "%22"),
+    (b'#', "%23"),
+    (b'%', "%25"),
+    (b'?', "%3F"),
+    (b'[', "%5B"),
+    (b'\\', "%5C"),
+    (b']', "%5D"),
+    (b'^', "%5E"),
+    (b'|', "%7C"),
+    (b'~', "%7E"),
+];
+
+#[test]
+fn path_escapes_are_node_table() {
+    assert_eq!(PATH_ESCAPES.len(), NODE_ESCAPES.len());
+    let mut out = Vec::new();
+    for c in 0u8..=0x7F {
+        let want = NODE_ESCAPES
+            .iter()
+            .find(|(b, _)| *b == c)
+            .map_or_else(|| vec![c], |(_, e)| e.as_bytes().to_vec());
+        encode_path_chars(&[c], false, &mut out);
+        assert_eq!(&out[..7], b"file://");
+        assert_eq!(&out[7..], &want[..], "byte {c:#04x}, posix");
+        // Windows: a backslash is a slash; every other byte as on posix.
+        encode_path_chars(&[c], true, &mut out);
+        let want = if c == b'\\' { vec![b'/'] } else { want };
+        assert_eq!(&out[7..], &want[..], "byte {c:#04x}, windows");
+    }
+    // A byte at or above 0x80 (UTF-8) stays as it is: the parser encodes it.
+    encode_path_chars("/\u{e9}".as_bytes(), false, &mut out);
+    assert_eq!(out, "file:///\u{e9}".as_bytes());
+}
+
+#[test]
+fn path_to_file_url_gives_node_results() {
+    let href = |input: &str, windows: bool, host: Option<&str>| match path_to_file_url(
+        input.as_bytes(),
+        windows,
+        host.map(str::as_bytes),
+    ) {
+        FileUrl::Url(u) => u.href().to_owned(),
+        other => format!("{other:?}"),
+    };
+    assert_eq!(href("/a b/c#d", false, None), "file:///a%20b/c%23d");
+    assert_eq!(href("/a\\b", false, None), "file:///a%5Cb");
+    assert_eq!(href("C:\\a\\b", true, None), "file:///C:/a/b");
+    // The parser's own steps after the encoding: a C0 control at the end is trimmed, DEL and
+    // non-ASCII are percent-encoded, dot segments go.
+    assert_eq!(href("/a\u{1}", false, None), "file:///a");
+    assert_eq!(href("/a\u{7f}/\u{e9}", false, None), "file:///a%7F/%C3%A9");
+    assert_eq!(href("/a/../b", false, None), "file:///b");
+    // A UNC host (Windows only): IDNA, lowercase, localhost is no host, the setter stops at #.
+    assert_eq!(href("\\s\\x", true, Some("SRV")), "file://srv/s/x");
+    assert_eq!(href("\\x", true, Some("\u{df}")), "file://xn--zca/x");
+    assert_eq!(href("\\x", true, Some("localhost")), "file:///x");
+    assert_eq!(href("\\x", true, Some("a#b")), "file://a/x");
+    // The host is not read on posix (node: only for Windows).
+    assert_eq!(href("/x", false, Some("a b")), "file:///x");
+    // The 2 failures: a host that does not parse; an encoded path that does not parse.
+    assert_eq!(href("\\x", true, Some("a b")), "BadHost");
+    assert_eq!(href("a b", false, None), "BadPath");
+    // An empty path (node checks it is not empty; its callers resolve it first).
+    assert_eq!(href("", false, None), "file:///");
+}
+
+#[test]
+fn path_host_function_writes_the_holder() {
+    with_n(|cx, _k, n| {
+        let out = holder(cx)?;
+        let input = s(cx, "/a b")?;
+        let r = call_n(
+            cx,
+            n,
+            "pathToFileURL",
+            &[input, Local::boolean(false), Local::undefined(), out.into()],
+        )?;
+        assert_eq!(text(cx, r)?, "file:///a%20b");
+        assert_eq!(values(cx, out)?, expected("file:///a%20b"));
+        let input = s(cx, "\\share\\x")?;
+        let host = s(cx, "Srv")?;
+        let r = call_n(
+            cx,
+            n,
+            "pathToFileURL",
+            &[input, Local::boolean(true), host, out.into()],
+        )?;
+        assert_eq!(text(cx, r)?, "file://srv/share/x");
+        assert_eq!(values(cx, out)?, expected("file://srv/share/x"));
+        let before = values(cx, out)?;
+        // false for a host that does not parse, undefined for a path that does not; the holder
+        // stays.
+        let bad_host = s(cx, "a b")?;
+        let r = call_n(
+            cx,
+            n,
+            "pathToFileURL",
+            &[input, Local::boolean(true), bad_host, out.into()],
+        )?;
+        assert!(r.is_same_bits(&Local::boolean(false)));
+        let bad_path = s(cx, "a b")?;
+        let r = call_n(
+            cx,
+            n,
+            "pathToFileURL",
+            &[
+                bad_path,
+                Local::boolean(false),
+                Local::undefined(),
+                out.into(),
+            ],
+        )?;
+        assert!(r.is_undefined());
+        assert_eq!(values(cx, out)?, before);
+        // A UTF-16 path with a lone surrogate: U+FFFD (node's Utf8Value).
+        let units: Vec<u16> = "/a".encode_utf16().chain([0xD800]).collect::<Vec<u16>>();
+        let input: Local<'_> = cx.new_string_utf16(&units)?.into();
+        let r = call_n(
+            cx,
+            n,
+            "pathToFileURL",
+            &[input, Local::boolean(false), Local::undefined(), out.into()],
+        )?;
+        assert_eq!(text(cx, r)?, "file:///a%EF%BF%BD");
+        // The path must be a string (the URL constructor converts it).
+        let f = cx.get(n, "pathToFileURL")?;
+        let r = cx.call(f, Local::undefined(), &[Local::number(1.0)]);
+        assert!(threw(cx, r)?);
+        Ok(())
+    });
+}
+
+#[test]
+fn domain_functions_use_the_hostname_setter() {
+    with_n(|cx, _k, n| {
+        let cases: [(&str, &str, &str); 9] = [
+            ("Example.COM", "example.com", "example.com"),
+            ("fa\u{df}.example", "xn--fa-hia.example", "fa\u{df}.example"),
+            ("xn--d-iga7r", "xn--d-iga7r", "\u{131}\u{ed}d"),
+            ("", "", ""),
+            ("a:80", "", ""),
+            ("a b", "", ""),
+            ("a/b", "a", "a"),
+            ("0x7f.1", "127.0.0.1", "127.0.0.1"),
+            ("[::1]", "[::1]", "[::1]"),
+        ];
+        for (input, ascii, unicode) in cases {
+            let i = s(cx, input)?;
+            let r = call_n(cx, n, "domainToASCII", &[i])?;
+            assert_eq!(text(cx, r)?, ascii, "domainToASCII({input:?})");
+            let r = call_n(cx, n, "domainToUnicode", &[i])?;
+            assert_eq!(text(cx, r)?, unicode, "domainToUnicode({input:?})");
+        }
+        // A lone surrogate is U+FFFD, which no host takes.
+        let units: Vec<u16> = "a".encode_utf16().chain([0xDC00]).collect::<Vec<u16>>();
+        let i: Local<'_> = cx.new_string_utf16(&units)?.into();
+        let r = call_n(cx, n, "domainToASCII", &[i])?;
+        assert_eq!(text(cx, r)?, "");
+        let f = cx.get(n, "domainToUnicode")?;
+        let r = cx.call(f, Local::undefined(), &[Local::undefined()]);
+        assert!(threw(cx, r)?);
+        Ok(())
+    });
+}
+
+#[test]
+fn origin_of_a_url_string() {
+    with_n(|cx, _k, n| {
+        for (input, want) in [
+            (
+                "https://example.com:8443/a",
+                Some("https://example.com:8443"),
+            ),
+            ("https://example.com:443/", Some("https://example.com")),
+            ("blob:https://example.com/id", Some("https://example.com")),
+            ("file:///a", Some("null")),
+            ("data:,x", Some("null")),
+            ("http://\u{df}.example/", Some("http://xn--zca.example")),
+            ("not a url", None),
+            ("/relative", None),
+        ] {
+            let i = s(cx, input)?;
+            let r = call_n(cx, n, "getOrigin", &[i])?;
+            match want {
+                Some(w) => assert_eq!(text(cx, r)?, w, "{input}"),
+                None => assert!(r.is_undefined(), "{input}"),
+            }
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn node_url_object_and_a_broken_record() {
+    with_n(|cx, k, _n| {
+        let o = make_node_url(cx, k)?;
+        let keys = eval(cx, "(o) => Object.keys(o).join()")?;
+        let keys = cx.call(keys, Local::undefined(), &[o.into()])?;
+        assert_eq!(text(cx, keys)?, NODE_URL.join(","));
+        let g = cx.global();
+        let url = cx.get(g, "URL")?;
+        let mine = cx.get(o, "URL")?;
+        assert!(mine.is_same_bits(&url), "the class of the global");
+        // A record entry that is not a function: a TypeError, never a panic.
+        eval(
+            cx,
+            "globalThis[Symbol.for('ep9.rt')].mods['ep9:url'].fileURLToPath = 1",
+        )?;
+        let r = make_node_url(cx, k).map(Into::into);
+        assert!(threw(cx, r)?);
+        eval(cx, "globalThis[Symbol.for('ep9.rt')].mods['ep9:url'] = 0")?;
+        let r = make_node_url(cx, k).map(Into::into);
+        assert!(threw(cx, r)?);
+        Ok(())
+    });
+}

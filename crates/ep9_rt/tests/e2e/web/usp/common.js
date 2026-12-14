@@ -1,5 +1,6 @@
 // A copy of tests/e2e/web/lib/common.js of the lane branch m2m16/w6-evt (not on this base; the
-// lane merge can keep one copy). Used by the ported node URLSearchParams tests of map M4 W7 P4a.
+// lane merge can keep one copy). Used by the ported node URLSearchParams tests of map M4 W7 P4a
+// and the ported node URL tests of research 38 phase U4 (hasIntl and skip were added for them).
 // A small copy of node's test/common for the ported node tests (MIT, node's test/common/index.js
 // at v26.14.0: mustCall, mustCallAtLeast, mustNotCall, mustSucceed, expectWarning,
 // expectsError, invalidArgTypeHelper). It runs the same in node and in ep9rt (the e2e .out is
@@ -152,11 +153,21 @@ function invalidArgTypeHelper(input) {
   return ` Received type ${typeof input} (${inspected})`;
 }
 
+// node's hasIntl is false in a node build with no ICU, where the URL tests that need IDNA skip.
+// ep9_url has its own IDNA tables, so the URL tests run in ep9rt with or without Intl: true.
+const hasIntl = true;
+
+function skip(msg) {
+  print(`1..0 # Skipped: ${msg}`);
+  process.exit(0);
+}
+
 process.on('exit', runCallChecks);
 
 module.exports = {
   expectWarning,
   expectsError,
+  hasIntl,
   invalidArgTypeHelper,
   isWindows: process.platform === 'win32',
   mustCall,
@@ -165,4 +176,5 @@ module.exports = {
   mustSucceed,
   noop,
   platformTimeout: (ms) => ms,
+  skip,
 };

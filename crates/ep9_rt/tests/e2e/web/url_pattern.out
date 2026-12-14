@@ -1,0 +1,62 @@
+global function/undefined/undefined/true/false/true false
+class URLPattern 0 object/undefined/undefined/true/false/false
+proto keys protocol,username,password,hostname,port,pathname,search,hash,hasRegExpGroups,exec,test,constructor,Symbol(Symbol.toStringTag)
+protocol undefined/function/undefined//true/false "" 0
+username undefined/function/undefined//true/false "" 0
+password undefined/function/undefined//true/false "" 0
+hostname undefined/function/undefined//true/false "" 0
+port undefined/function/undefined//true/false "" 0
+pathname undefined/function/undefined//true/false "" 0
+search undefined/function/undefined//true/false "" 0
+hash undefined/function/undefined//true/false "" 0
+hasRegExpGroups undefined/function/undefined//true/false "" 0
+exec function/undefined/undefined/true/true/true exec 0 false TypeError
+test function/undefined/undefined/true/true/true test 0 false TypeError
+constructor function/undefined/undefined/true/false/true true
+tag string/undefined/undefined/false/false/true URLPattern
+instance [object URLPattern] 0 true
+getters * * * {*.}?example.com * /:a/:b * * false
+regexp groups true false
+empty * * * true true true
+result null hash,hostname,inputs,password,pathname,port,protocol,search,username
+component groups,input true
+groups proto true true 0 false
+pathname /x/y {"a":"x","b":"y"}
+protocol {"groups":{"0":"https"},"input":"https"}
+username {"groups":{"0":""},"input":""}
+password {"groups":{"0":""},"input":""}
+hostname {"groups":{"0":"a"},"input":"a.example.com"}
+port {"groups":{"0":""},"input":""}
+search {"groups":{"0":""},"input":""}
+hash {"groups":{"0":""},"input":""}
+inputs true ["https://a.example.com/x/y"]
+test true false null
+unmatched group 0,1 undefined true b
+with base ["/x","https://a.example"]
+init input true {"baseURL":"https://a.example","pathname":"/x","search":""}
+wildcard {"groups":{"0":"a/b.txt"},"input":"/files/a/b.txt"}
+regexp "12"
+non-ASCII /%EF%BF%BD /%C3%A9 %E2%82%AC
+ignoreCase true false true X
+call TypeError|ERR_CONSTRUCT_CALL_REQUIRED|Cannot call constructor without `new`|code|true
+call this TypeError|ERR_CONSTRUCT_CALL_REQUIRED|Cannot call constructor without `new`|code|true
+input TypeError|ERR_INVALID_ARG_TYPE|Input must be an object or a string|code|true TypeError|ERR_INVALID_ARG_TYPE|Input must be an object or a string|code|true TypeError|ERR_INVALID_ARG_TYPE|Input must be an object or a string|code|true
+2 args TypeError|ERR_INVALID_ARG_TYPE|second argument must be a string or object|code|true TypeError|ERR_INVALID_ARG_TYPE|second argument must be a string or object|code|true
+3 args TypeError|ERR_INVALID_ARG_TYPE|second argument must be a string|code|true TypeError|ERR_INVALID_ARG_TYPE|options must be an object|code|true
+bad pattern TypeError|ERR_INVALID_URL_PATTERN|Failed to construct URLPattern|code|true TypeError|ERR_INVALID_URL_PATTERN|Failed to construct URLPattern|code|true TypeError|ERR_INVALID_URL_PATTERN|Failed to construct URLPattern|code|true TypeError|ERR_INVALID_URL_PATTERN|Failed to construct URLPattern|code|true
+null base TypeError|ERR_INVALID_URL_PATTERN|Failed to construct URLPattern|code|true TypeError|ERR_INVALID_URL_PATTERN|Failed to construct URLPattern|code|true
+defaults ok object ok object ok object ok object ok object
+exec input TypeError|ERR_INVALID_ARG_TYPE|URLPattern input needs to be a string or an object|code|true TypeError|ERR_INVALID_ARG_TYPE|URLPattern input needs to be a string or an object|code|true
+exec base TypeError|ERR_INVALID_ARG_TYPE|baseURL must be a string|code|true TypeError|ERR_INVALID_ARG_TYPE|baseURL must be a string|code|true
+exec init and base TypeError|ERR_OPERATION_FAILED|Failed to exec URLPattern|code|true TypeError|ERR_OPERATION_FAILED|Failed to test URLPattern|code|true TypeError|ERR_OPERATION_FAILED|Failed to exec URLPattern|code|true
+exec null base ok boolean ok boolean
+receiver TypeError|undefined|Illegal invocation||true TypeError|undefined|Illegal invocation||true TypeError|undefined|Illegal invocation||true TypeError|undefined|Illegal invocation||true
+reads baseURL,hash,hostname,password,pathname,port,protocol,search,username,ignoreCase
+getter throw RangeError|undefined|boom||false RangeError|undefined|boom2||false
+string object *
+subclass true true /s true extra
+construct true true
+clone DataCloneError|25|Cannot clone object of unsupported type.||false
+clone DataCloneError|25|Cannot clone object of unsupported type.||false
+clone plain {"p":{}}
+node:url true function/undefined/undefined/true/true/true URL,URLPattern,URLSearchParams

@@ -31,8 +31,8 @@
 //! exit status and stderr directives (ep9rt adds the timer globals, the keep table, the lazy
 //! globals `process` and `console`, the lazy web globals of map M4 W6, such as `EventTarget`
 //! (`node/event_target.rs`), the V8 stack shim's 3 properties of `Error` (`node/stack.rs`) and
-//! the web globals of map M4 W7 (`web/`: `TextEncoder`, `TextDecoder`, `URLSearchParams`) to the
-//! ep9 CLI's globals, and nothing else).
+//! the web globals of map M4 W7 and research 38 (`web/`: `TextEncoder`, `TextDecoder`,
+//! `URLSearchParams`, `URL`, `URLPattern`) to the ep9 CLI's globals, and nothing else).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -268,8 +268,8 @@ fn programs_pass_under_gc_stress() {
 }
 
 /// T1.6: the ep9 CLI's programs through ep9rt. ep9rt also makes the web globals of map M4 W7
-/// at the bootstrap, as data properties (`web/`: `TextEncoder`, `TextDecoder`, `URLSearchParams`);
-/// no CLI program reads them.
+/// at the bootstrap, as data properties (`web/`: `TextEncoder`, `TextDecoder`, `URLSearchParams`,
+/// `URL`, `URLPattern`); no CLI program reads them.
 #[test]
 fn ep9_cli_programs_give_the_same_results() {
     let files = cli_programs();
@@ -433,7 +433,23 @@ fn a_link_runs_in_the_format_of_its_target() {
 /// `.out` file is node's stdout; node runs the file too when it is installed.
 #[test]
 fn events_on_queues_past_many_rings() {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plain/events_on_rings.js");
+    plain_program_matches("events_on_rings.js");
+}
+
+/// The row "All of the 16-bit UTF-16 chars" of node's `test-url-pathtofileurl.js` (research 38
+/// phase U4b), `tests/plain/url_path_all_chars.js`: with `--gc-stress` its 0x7FFF strings took
+/// minutes in a debug run; `web/test-url-pathtofileurl.js` has the other rows in both modes.
+#[test]
+fn url_path_of_all_16_bit_chars() {
+    plain_program_matches("url_path_all_chars.js");
+}
+
+/// Runs `tests/plain/<name>` in plain mode: exit 0 and its `.out` (node's stdout with the
+/// preload); node runs the file too when it is installed.
+fn plain_program_matches(name: &str) {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/plain")
+        .join(name);
     let expected = std::fs::read_to_string(file.with_extension("out")).expect("read the .out");
     let out = run_ep9rt(&[], &file);
     assert!(
@@ -461,7 +477,7 @@ fn events_on_queues_past_many_rings() {
         out.status.code(),
         String::from_utf8_lossy(&out.stderr)
     );
-    println!("ep9rt and node agree on tests/plain/events_on_rings.js");
+    println!("ep9rt and node agree on tests/plain/{name}");
 }
 
 #[test]

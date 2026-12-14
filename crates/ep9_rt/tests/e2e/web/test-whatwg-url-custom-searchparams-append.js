@@ -1,5 +1,5 @@
 // Ported from node v26.14.0 test/parallel/test-whatwg-url-custom-searchparams-append.js (MIT; THIRD-PARTY-LICENSE, "Node.js").
-// ep9: the require paths (tests/e2e/web/usp/).
+// ep9: the require paths (tests/e2e/web/usp/). Rows out: none.
 'use strict';
 
 // Tests below are not from WPT.

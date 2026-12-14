@@ -22,3 +22,7 @@
 # crates/ep9_inspector: its own workspace (lane L4 item C2-a); CI and the VM queue build it with
 # --target-dir target.
 /crates/ep9_inspector/target/
+
+# crates/ep9_url: its own workspace (the ada-url port, DL URL-CRATE); CI builds it with
+# --target-dir target. Its test data is the git-ignored checkout third_party/ada-url (above).
+/crates/ep9_url/target/
