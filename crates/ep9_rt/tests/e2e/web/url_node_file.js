@@ -1,6 +1,7 @@
 // node:url fileURLToPath and pathToFileURL (research 38 phase U4b), with the platform forced by
 // { windows } so the output is the same on every OS (the default follows the platform; node's
-// own tests test-url-fileurltopath.js and test-url-pathtofileurl.js cover it). pathToFileURL
+// own tests test-url-fileurltopath.js and test-url-pathtofileurl.js cover it; the 'roots' line
+// checks the 3 hrefs that follow the host's path.sep against each host's href). pathToFileURL
 // resolves the path (path.posix.resolve or path.win32.resolve), takes a UNC host apart, then
 // node's binding percent-encodes 15 ASCII bytes (RFC 1738 "unsafe": NUL, tab, LF, CR, space,
 // " # % ? [ \ ] ^ | ~), parses "file://" + the path and sets the host. node's error codes:
@@ -65,7 +66,7 @@ print('options', tryShow(() => fileURLToPath('file:///a', { windows: 0 })), tryS
 
 print('-- pathToFileURL, posix');
 for (const path of [
-  '/a/b', '/a/b/', '/a//b', '/a/./b/../c', '/a/b/.', '/a/b/..', '/', '//', '/%', '/~', '/a b',
+  '/a/b', '/a/b/', '/a//b', '/a/./b/../c', '/a/b/.', '/a/b/..', '/%', '/~', '/a b',
   '/a#b?c', '/a\\b', '/a[b]c^d|e', '/a"b', '/a\tb\nc\rd', '/a\u0000b', '/a\u0001b', '/a\u007fb',
   '/a\u0001', '/a\u001f', '/a ', '/\u00e9', '/\u20ac', '/\ud83d\ude80', '/a\ud800b', '/\udc00',
   '/a:b', '/a;b=c&d', "/a'b(c)d*e+f,g$h!i@j", '/a{b}c<d>e`f',
@@ -74,7 +75,7 @@ for (const path of [
 }
 print('-- pathToFileURL, windows');
 for (const path of [
-  'C:\\a\\b', 'c:\\a b\\', 'C:/a/b', 'C:\\a\\..\\b', 'C:\\a%b', 'C:\\a~b', 'C:\\a#b', 'C:\\',
+  'C:\\a\\b', 'c:\\a b\\', 'C:/a/b', 'C:\\a\\..\\b', 'C:\\a%b', 'C:\\a~b', 'C:\\a#b',
   '\\\\srv\\share\\a b', '\\\\SRV\\Share\\x', '\\\\?\\C:\\a\\b', '\\\\?\\UNC\\srv\\share\\x',
   '\\\\localhost\\share\\x', '\\\\127.0.0.1\\x', '\\\\0x7f.1\\x', '\\\\\u0131\u00edd\\x',
   '\\\\xn--d-iga7r\\x', '\\\\a b\\x', '\\\\a:1\\x', '\\\\a%41\\x', '\\\\a%zz\\x', '\\\\[::1]\\x',
@@ -83,6 +84,15 @@ for (const path of [
 ]) {
   print(show(path), tryShow(() => pathToFileURL(path, { windows: true })));
 }
+// The 3 roots differ by host: node adds the trailing '/' back when the resolved path does not end
+// in path.sep, the separator of the host, not of { windows } (lib/internal/url.js
+// pathToFileURL). So one line of booleans, each against the href of the host: 'C:\\' gives
+// file:///C:/ on Windows and file:///C:// elsewhere; '/' and '//' give file://// on Windows and
+// file:/// elsewhere.
+const onWin = process.platform === 'win32';
+print('roots', pathToFileURL('C:\\', { windows: true }).href === (onWin ? 'file:///C:/' : 'file:///C://'),
+  pathToFileURL('/', { windows: false }).href === (onWin ? 'file:////' : 'file:///'),
+  pathToFileURL('//', { windows: false }).href === (onWin ? 'file:////' : 'file:///'));
 print('-- pathToFileURL, arguments');
 for (const [name, v] of [
   ['undefined', undefined], ['null', null], ['number', 42], ['bigint', 42n], ['symbol', Symbol('s')],

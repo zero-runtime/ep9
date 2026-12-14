@@ -212,8 +212,10 @@ and prints one JSON answer per input line:
 
 ```text
 url       [canParse, href, origin, protocol, username, password, host, hostname, port,
-          pathname, search, hash], or [canParse, "fail"]
-setters   {"steps": [the href before the first setter and after each], "getters": [...]}
+          pathname, search, hash], or [canParse, "fail", name, code, message, input, base]
+          (the exception of new URL)
+setters   {"steps": [the href before the first setter and after each], "throws": [null or
+          [name, code] for each setter], "getters": [...]}
 domains   [domainToASCII(d), domainToUnicode(d)] (node:url)
 ```
 
@@ -233,16 +235,21 @@ run-level2.py):
 ```text
 rule 1   every case: ep9rt gives the port's answer (the href or "fail"; each step in node's
          form; the hostname of the chain and to-unicode of it), the last step is the href
-         getter, canParse agrees with new URL on both runtimes; else unexplained
+         getter, canParse agrees with new URL on both runtimes, and the getters of each
+         runtime's URL are the ones node's URL class slices from its reference's url line
+         (ep9rt: the port, node: ada) when the hrefs are the same; else unexplained
 rule 2   ep9rt != node is explained (R-UCD) only when node gives ada's answer, the port and
          ada differ on it, and the replay of run-b.py (url, to-unicode) or of run-chains.py
          (the chain) explains that difference; the same href (or the same 2 domain results)
-         with another getter or canParse is unexplained
+         with another getter, canParse, exception of new URL or setter exception is
+         unexplained
 ```
 
 A self-test runs first: planted answers (a getter, canParse, an href on an R-UCD case, a step of
-an R-UCD chain, a getter after a chain, a domainToUnicode, a node answer) must stay
-unexplained, and the real R-UCD and equal cases must be explained and equal.
+an R-UCD chain, a getter after a chain, a getter of either runtime on an R-UCD case or after an
+R-UCD chain, the exception of new URL, the exception of an href setter, a domainToUnicode, a
+node answer) must stay unexplained, and the real R-UCD and equal cases must be explained and
+equal.
 
 ## The U4b run
 
@@ -254,11 +261,14 @@ corpus     cases     equal (rule 1 holds)   differ   R-UCD   unexplained
 url       910,675           908,640          2,035   2,035             0
 setters   180,124           178,324          1,800   1,800             0
 domains   909,740           907,180          2,560   2,560             0
-self-test 15 of 15 cases as expected
+self-test 21 of 21 cases as expected
 ```
 
 The url and setters cases that differ are the R-UCD cases of run (a) level 1 (the 1 chain of
 the node form there is equal here: lib/url.js ports node's binding). Of the 2,560 domains, 2,012
 differ in domainToASCII (each also needs the to-unicode replay where the 2 sides' to-unicode
 differ) and 548 only in domainToUnicode (an ACE label that decodes to a changed code point).
-The whole run took 38 s.
+The getters were checked on 203,892 ep9rt URLs and 205,801 node URLs of the url corpus and on
+179,150 and 180,124 chains; the 704,811 url cases where both runtimes throw give the same
+exception (TypeError ERR_INVALID_URL, the same message, input and base), and no chain with the
+same steps has other setter exceptions. The whole run took 44 s.

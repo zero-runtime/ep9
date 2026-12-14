@@ -25,7 +25,11 @@ to-unicode of a domainToASCII result (DomainToUnicode).
 Rule 1, the JS layer (every case): ep9rt gives the port's answer (url: the href or a failure;
 setters: the href of each step; domains: the hostname of the chain and to-unicode of it), the
 last href of a chain is the href getter, and canParse is true exactly when `new URL` gives a
-URL, on both runtimes. A case that breaks it is unexplained, equal or not.
+URL, on both runtimes. The getters of a runtime's URL (url: of the URL; setters: after the
+chain) are those that node's URL class slices from the href and the 9 numbers of its reference
+line (getters_of; ep9rt: the port, node: ada; the url line, or the last state of the chain in
+node's form), on each case where its href is the reference's (the rules on the href cover the
+other cases). A case that breaks it is unexplained, equal or not.
 Rule 2: a case where ep9rt and node differ is explained (R-UCD, R38 section 6.3) only when
   - node gives ada's answer (url: the href or a failure; setters: each href in node's form;
     domains: the hostname of ada's chain and ada's to-unicode of node's domainToASCII),
@@ -34,12 +38,15 @@ Rule 2: a case where ep9rt and node differ is explained (R-UCD, R38 section 6.3)
     to-unicode) or run-chains.py's chain replay explains each such difference (both
     directions; their module docs).
   A case where the hrefs (or the domainToASCII results and the domainToUnicode results of the
-  hostname) are the same and something else differs (a getter, canParse) is unexplained.
+  hostname) are the same and something else differs (a getter, canParse, the exception of
+  `new URL`, the exception of a setter) is unexplained.
 Before the corpora, SELF_TEST runs the same code with ep9rt, node and both tools, on answers
 planted on purpose (--self-test runs only that): a changed getter, a changed canParse, a
 changed href on an R-UCD case, a changed step of an R-UCD chain, a changed getter after a chain,
-a changed domainToUnicode and a changed node answer must stay unexplained; the true R-UCD cases
-must be explained and the equal ones equal.
+a changed getter of either runtime on an R-UCD case or after an R-UCD chain, a changed exception
+of `new URL`, a changed exception of an href setter, a changed domainToUnicode and a changed
+node answer must stay unexplained; the true R-UCD cases must be explained and the equal ones
+equal.
 Writes <out>/{url,chains,domains}.* (the inputs, the tool and runtime answers, the replay
 files), <out>/self-test/ and <out>/report.txt; prints the summary. Exit 0 when the self-test
 passes and no case is unexplained, 1 otherwise, 2 for a usage error.
@@ -80,6 +87,51 @@ def href_of(line):
     return line[3:].rsplit(" ", 9)[0] if line.startswith("ok ") else None
 
 
+OMITTED = 4294967295  # an omitted port, search or hash in the 9 numbers (node's 0xffffffff)
+GETTERS = ["href", "origin", "protocol", "username", "password", "host", "hostname", "port",
+           "pathname", "search", "hash"]
+
+
+def getters_of(line):
+    """The 11 getters (level2.js's order) of a url line of urldiff or ada_ref ("ok <href> <9
+    numbers>"), as node's URL class (lib/internal/url.js) slices them from the href and the 9
+    numbers of its binding; origin None (not checked) unless the scheme is special and not file
+    (scheme types 0 and 2-5: the protocol, "//" and the host). None when the line is no URL."""
+    if not line.startswith("ok "):
+        return None
+    fields = line[3:].rsplit(" ", 9)
+    href = fields[0]
+    pe, ue, hs, he, port, ps, ss, hh, kind = (int(x) for x in fields[1:])
+    start = hs + 1 if href[hs:hs + 1] == "@" else hs
+    host = "" if start == he else href[start:ps]
+    path_end = ss if ss != OMITTED else hh if hh != OMITTED else len(href)
+    search_end = hh if hh != OMITTED else len(href)
+    return [
+        href,
+        href[:pe] + "//" + host if kind in (0, 2, 3, 4, 5) else None,
+        href[:pe],
+        href[pe + 2:ue] if pe + 2 < ue else "",
+        href[ue + 1:hs] if hs - ue > 0 else "",
+        host,
+        href[start:he],
+        str(port) if port != OMITTED else "",
+        href[ps:path_end],
+        "" if ss == OMITTED or search_end - ss <= 1 else href[ss:search_end],
+        "" if hh == OMITTED or len(href) - hh <= 1 else href[hh:],
+    ]
+
+
+def getters_differ(name, got, line, ref):
+    """Rule 1's getter check of one runtime: got = its 11 getters, line = its reference's url
+    line (ref names it). A reason when a getter is not the one of getters_of(line); None when
+    each is, or when the href is not the reference's (the rules on the href cover that)."""
+    want = getters_of(line)
+    if want is None or got[0] != want[0]:
+        return None
+    names = [GETTERS[k] for k, (a, b) in enumerate(zip(got, want)) if b is not None and a != b]
+    return f"{name}: getters {names} differ from {ref}" if names else None
+
+
 def steps_of(answer):
     """The href of each state of a setters answer, or None for "fail"."""
     states = rc.states_of(answer)
@@ -116,6 +168,10 @@ def judge_url(sets, run, items, ep, nd, port, ada):
         n_href = None if n[1] == "fail" else n[1]
         if e_href != href_of(port[i]):
             bad.append(f"rule 1: ep9rt {json.dumps(e_href)}, the port {json.dumps(port[i])}")
+        for name, a, line, ref in (("ep9rt", e, port[i], "the port"), ("node", n, ada[i], "ada")):
+            why = None if a[1] == "fail" else getters_differ(name, a[1:], line, ref)
+            if why:
+                bad.append(f"rule 1: {why}")
         if bad:
             out[i] = (False, "; ".join(bad))
         elif e == n:
@@ -147,12 +203,19 @@ def judge_chains(sets, run, items, ep, nd, port, ada, port_form, ada_form, stem)
         if e_steps != steps_of(port_form[i]):
             bad.append(f"rule 1: ep9rt {json.dumps(e_steps)}, the port in node's form "
                        f"{json.dumps(port_form[i])}")
+        for name, a, form, ref in (("ep9rt", e, port_form[i], "the port"),
+                                   ("node", n, ada_form[i], "ada")):
+            states = rc.states_of(form)
+            why = (getters_differ(name, a["getters"], states[-1][1], f"{ref} in node's form")
+                   if a != "fail" and states else None)
+            if why:
+                bad.append(f"rule 1: {why}")
         if bad:
             out[i] = (False, "; ".join(bad))
         elif e == n:
             out[i] = EQUAL
         elif e_steps == n_steps:
-            out[i] = (False, "the same hrefs; a getter after the chain differs")
+            out[i] = (False, "the same hrefs; a getter or a setter exception differs")
         elif n_steps != steps_of(ada_form[i]):
             out[i] = (False, f"node {json.dumps(n_steps)} != ada in node's form "
                              f"{json.dumps(ada_form[i])}")
@@ -287,12 +350,20 @@ SELF_TEST = [
     ("url", "https://a.example/x?q#h", ("ep9rt", 0, False), False),  # canParse
     ("url", "https://\U0003e8ac.example/x", ("both", 1, "https://xn--t92s.example/y"), False),
     ("url", "https://\u05d0\u1b42/a", None, True),
+    ("url", "https://\u05d0\u1b42/a", ("ep9rt", 11, "#z"), False),  # getters on an R-UCD case
+    ("url", "https://\u05d0\u1b42/a", ("ep9rt", 9, "/zz"), False),
+    ("url", "https://\U0003e8ac.example/x", ("node", 10, "?q"), False),
+    ("url", "https://a b/", ("ep9rt", 3, "ERR_X"), False),  # the code of new URL's exception
     ("setters", {"input": "https://a/", "setters": [["host", "\u05d0\u1b42"]]}, None, True),
     ("setters", {"input": "https://a/", "setters": [["host", "\u05d0\u1b42"]]},
      ("ep9rt", "step", "https://xn--4db490j/"), False),
+    ("setters", {"input": "https://a/", "setters": [["host", "\u05d0\u1b42"]]},
+     ("ep9rt", "getter", "/q"), False),  # a getter after an R-UCD chain
     ("setters", {"input": "https://a/", "setters": [["pathname", "p"]]}, None, EQUAL),
     ("setters", {"input": "https://a/", "setters": [["pathname", "p"]]},
      ("ep9rt", "getter", "/q"), False),
+    ("setters", {"input": "https://a/", "setters": [["href", "x"]]},
+     ("ep9rt", "throw", None), False),  # the href setter does not throw, the URL stays
     ("domains", "\U0003e8ac.example", None, True),
     ("domains", "\u05d0\u1b42", None, True),
     ("domains", "Example.ORG", None, EQUAL),
@@ -309,7 +380,9 @@ def plant(line, how):
         v["steps"][-1] = value
         v["getters"][0] = value
     elif where == "getter":
-        v["getters"][9] = value  # pathname
+        v["getters"][9] = value  # search
+    elif where == "throw":
+        v["throws"][-1] = value
     else:
         v[where] = value
     return json.dumps(v)

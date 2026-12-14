@@ -55,8 +55,6 @@ options "/a" "C:\\a"
 "/a/./b/../c" URL "file:///a/c"
 "/a/b/." URL "file:///a/b"
 "/a/b/.." URL "file:///a"
-"/" URL "file:///"
-"//" URL "file:///"
 "/%" URL "file:///%25"
 "/~" URL "file:///%7E"
 "/a b" URL "file:///a%20b"
@@ -88,7 +86,6 @@ options "/a" "C:\\a"
 "C:\\a%b" URL "file:///C:/a%25b"
 "C:\\a~b" URL "file:///C:/a%7Eb"
 "C:\\a#b" URL "file:///C:/a%23b"
-"C:\\" URL "file:///C://"
 "\\\\srv\\share\\a b" URL "file://srv/share/a%20b"
 "\\\\SRV\\Share\\x" URL "file://srv/Share/x"
 "\\\\?\\C:\\a\\b" URL "file:///C:/a/b"
@@ -110,6 +107,7 @@ options "/a" "C:\\a"
 "\\\\?\\UNC\\srv" TypeError ERR_INVALID_ARG_VALUE "The argument 'path' Missing UNC resource path. Received '\\\\\\\\?\\\\UNC\\\\srv'" [code]
 "\\\\" TypeError ERR_INVALID_ARG_VALUE "The argument 'path' Missing UNC resource path. Received '\\\\\\\\'" [code]
 "\\\\.\\pipe\\x" URL "file://./pipe/x"
+roots true true true
 -- pathToFileURL, arguments
 undefined TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string. Received undefined" [code]
 null TypeError ERR_INVALID_ARG_TYPE "The \"path\" argument must be of type string. Received null" [code]

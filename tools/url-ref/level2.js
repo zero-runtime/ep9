@@ -15,8 +15,10 @@
 //                domains: a JSON string (the domain)
 //   answer       one JSON line per input line:
 //                url: [canParse, href, origin, protocol, username, password, host, hostname,
-//                port, pathname, search, hash], or [canParse, "fail"] when `new URL` throws
+//                port, pathname, search, hash], or [canParse, "fail", name, code, message,
+//                input, base] of the exception when `new URL` throws (null for a missing one)
 //                setters: {"steps": [href before the first setter, href after each setter],
+//                "throws": [null, or [name, code] of the exception, for each setter],
 //                "getters": [href, origin, ... hash after the chain]}, or "fail"; an href
 //                setter that throws leaves the URL as it was (node_ref.mjs's rule)
 //                domains: [domainToASCII(d), domainToUnicode(d)]
@@ -48,8 +50,8 @@ function urlLine(value) {
   let url;
   try {
     url = base === undefined ? new URL(input) : new URL(input, base);
-  } catch {
-    return JSON.stringify([can, 'fail']);
+  } catch (e) {
+    return JSON.stringify([can, 'fail', e?.name, e?.code, e?.message, e?.input, e?.base]);
   }
   return JSON.stringify([can, ...getters(url)]);
 }
@@ -72,15 +74,19 @@ function settersLine(value) {
     return '"fail"';
   }
   const hrefs = [url.href];
+  const throws = [];
   for (const [name, v] of steps) {
+    let thrown = null;
     try {
       url[name] = v;
-    } catch {
+    } catch (e) {
       // Only href throws (a value that does not parse); the URL stays as it was.
+      thrown = [e?.name, e?.code];
     }
     hrefs.push(url.href);
+    throws.push(thrown);
   }
-  return JSON.stringify({ steps: hrefs, getters: getters(url) });
+  return JSON.stringify({ steps: hrefs, throws, getters: getters(url) });
 }
 
 function domainLine(value) {
