@@ -1,8 +1,9 @@
 // Ported from node v24.22.1 test/parallel/test-whatwg-url-custom-parsing.js (MIT; THIRD-PARTY-LICENSE, "Node.js").
-// ep9: the require paths (tests/e2e/web/usp/).
-// Rows out: the rows of the WPT file urltestdata.json (the e2e tests
-// have no copy of the node-test checkout; crates/ep9_url runs every row of that file). The hosts
-// of node's data are nodejs.example here and example.com in the fixture.
+// ep9: the require paths (tests/e2e/web/usp/); the WPT file urltestdata.json is its 269 failure
+// rows in usp/urltestdata-failures.js (the rt job has no node-test checkout; crates/ep9_url runs
+// every row of the file).
+// Rows out: none. The hosts of node's data are nodejs.example here, example.com in
+// usp/url-tests-additional.js, and .example hosts for the .com hosts of the WPT rows.
 'use strict';
 
 // Tests below are not from WPT.
@@ -15,9 +16,7 @@ if (!common.hasIntl) {
 
 const assert = require('./usp/assert');
 
-// ep9: the WPT rows (urltestdata.json) are out, so originalFailures and aboutBlankFailures are
-// empty here.
-const tests = [];
+const tests = require('./usp/urltestdata-failures.js');
 
 const originalFailures = tests.filter((test) => test.failure);
 
