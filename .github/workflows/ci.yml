@@ -1901,6 +1901,15 @@ jobs:
           cargo rustdoc --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
           cargo test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target
           cargo test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --release
+      # R38 phase U6c: the 369 cases of urlpatterntestdata.json (the ada-url checkout synced
+      # above) on the URLPattern of ep9rt, with node 24.22.1 checking the same cases, and every
+      # 37th case under --gc-stress (crates/ep9_rt/tests/urlpattern.rs). The release cargo test
+      # of ep9_rt above ran before the sync, so its run of this test printed a skip line.
+      - name: ep9_rt URLPattern data (the 369 cases, release)
+        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        env:
+          EP9_URL_REQUIRE_ADA: '1'
+        run: cargo test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --release --test urlpattern
       # R38 section 5.2: the crate builds for wasm32, with simd128 off and on, and the SIMD twin
       # tests of src/simd/ (phase U5b; parts 1 and 2) run there: cargo test --target wasm32-wasip1
       # under the node:wasi runner crates/ep9_url/data/wasi-run.mjs (the node of this job). With
