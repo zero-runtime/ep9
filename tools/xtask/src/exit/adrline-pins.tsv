@@ -618,3 +618,10 @@ history	H28-platform-layer.md	crates/ep9_baseline/tests/space.rs:221-225	| 1b Se
 history	H38-baseline-tier-t1.md	crates/ep9_baseline/src/space.rs:326-330	| 3 Verifier (H38 Accept PR, lane L3, older sets: the 2026-12-01 fill row, I2 and I4 built, I3 v0 code)	b85ac870	^    pub fn publish\(self, sink: &mut dyn PublishSink, name: &str\)
 history	H38-baseline-tier-t1.md	crates/ep9_baseline/tests/space.rs:80-110	| 3 Verifier (H38 Accept PR, lane L3, older sets: the 2026-12-01 fill row, I2 and I4 built, I3 v0 code)	b85ac870	^/// A sink whose registry step fails
 history	H38-baseline-tier-t1.md	crates/ep9_baseline/src/space.rs:126-129	| 3 Verifier (H38 Accept PR, lane L3, older sets: the 2026-12-01 fill row, I2 and I4 built, I3 v0 code)	b85ac870	^    fn profiler\(&mut self, code: Range<usize>, name: &str\)
+# T1 stage S4b PR 4a: the RuntimeTable literal of native.rs gets its `tail` field (entries 14-19), so its `};` and the
+# `cfg` line after it move down 1. The 3 rows that cite them are dated (a 2026-11-08 note and 2 change-log rows): each keeps
+# the lines of the commit that last set the cites.
+history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:93-108	[Note 2026-11-08, M7-P3 integration fixer (clarify; MODES-CHECK-w33 MCV-w33-1)	9e455b2b	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$
+history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:93-108	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the RuntimeTable list note	9e455b2b	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$
+history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:109	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the RuntimeTable list note	9e455b2b	^#\[cfg\(feature = "spike-native"\)\]$
+history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/native.rs:93-108	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the Failed deopt note	140871c65	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$

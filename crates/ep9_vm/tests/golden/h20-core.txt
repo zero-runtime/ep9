@@ -896,3 +896,24 @@ embed (not core): pub struct Registered<'r> { .. }
 embed (not core): pub struct TierCx<'t> { .. }
 path: ep9_vm::tier = #[doc(hidden)] pub mod tier
 path: ep9_vm::tier::InstallError = native::InstallError
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum Family { Number, Access }
+embed (not core): #[repr(C)] #[derive(Debug)] pub struct RuntimeTableTail { one line per pub field }
+embed (not core): RuntimeTable field 14: pub tail: RuntimeTableTail
+embed (not core): RuntimeTableTail field 00: pub step1: RtFn1
+embed (not core): RuntimeTableTail field 01: pub run_t0: RtFn1
+embed (not core): RuntimeTableTail field 02: pub record_call: RtFn1
+embed (not core): RuntimeTableTail field 03: pub poll_loop: RtFn1
+embed (not core): RuntimeTableTail field 04: pub family_number: RtFn1
+embed (not core): RuntimeTableTail field 05: pub family_access: RtFn1
+embed (not core): pub const OPS_F: usize
+embed (not core): pub const OPS_I: usize
+embed (not core): pub const OPS_S: usize
+embed (not core): pub const OPS_T0: usize
+embed (not core): pub const RT_FAMILY_ACCESS: usize
+embed (not core): pub const RT_FAMILY_NUMBER: usize
+embed (not core): pub const RT_POLL_LOOP: usize
+embed (not core): pub const RT_RECORD_CALL: usize
+embed (not core): pub const RT_RUN_T0: usize
+embed (not core): pub const RT_STEP1: usize
+embed (not core): pub const STATS: bool
+embed (not core): pub const fn family_of(ep9_bytecode::Opcode) -> Option<Family>

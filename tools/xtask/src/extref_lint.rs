@@ -153,6 +153,10 @@ pub(crate) const VM_STACK: &[(&str, &str)] = &[
     // The no-change test of a record exit (M8-P1 RECCOST2): the FunctionInfo slot of the
     // running frame, decoded with no 64-bit constant (`frame::native(0)` gives the mask).
     ("crates/ep9_vm/src/profile.rs", "adds_bit"),
+    // T1 S4b PR 4a (95c06be6): the `Exit` stub as the return pc of frame `fp`, the
+    // `RETURN_PC` slot of the VM register stack; `restore_return_pc` writes the saved word
+    // back with no encoding.
+    ("crates/ep9_vm/src/native.rs", "exit_as_return_pc"),
 ];
 
 /// The macros that build or hide a name, so that a token rule never sees it (finding

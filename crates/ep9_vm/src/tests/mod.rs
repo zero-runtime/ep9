@@ -391,3 +391,6 @@ mod regexp_glue;
 
 // T1 stage S4a: the tier hooks and the VM_LAYOUT 2 words (tier.rs). At the file end.
 mod tier;
+
+// T1 stage S4b PR 4a: the step entry and RuntimeTable entries 14-19 (t1_step.rs). At the file end.
+mod t1_step;

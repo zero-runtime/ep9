@@ -609,3 +609,100 @@ impl CxWords {
         }
     }
 }
+
+// ---- T1 stage S4b PR 4a (the S4 design §4, §10 and §11 rows 4c and 5) ------------------------
+// At the end of the file, so no line above moves.
+
+/// True in a `tier-stats` build (the S4 design §10 and §11 row 4c): the T0 dispatch adds 1 to
+/// `tier_ops[`[`OPS_T0`]`]` per instruction, in the arm head of each expansion
+/// (`interp::dsl::arm_head` and the match loop's `op_at`). A report build only: off in every
+/// shipped build, and never in the `ep9` graph (dep-guards check 11). With it off, no T0
+/// handler has a byte more (the R-C job of PR 4a). T1 code adds to the other 3 words per basic
+/// block when its compile request asks (data, not this feature). The feature test itself is
+/// `interp::dsl::TIER_STATS`: this file names no build feature (R14).
+pub const STATS: bool = crate::interp::dsl::TIER_STATS;
+
+/// The index in `Cx.tier_ops` (`layout::CX_TIER_OPS`, 4 u64 words) of the instructions that
+/// T1 code ran inline (class I).
+pub const OPS_I: usize = 0;
+/// The index in `Cx.tier_ops` of the instructions that T1 code ran through a family entry
+/// (class F).
+pub const OPS_F: usize = 1;
+/// The index in `Cx.tier_ops` of the instructions that T1 code ran through `step1` (class S).
+pub const OPS_S: usize = 2;
+/// The index in `Cx.tier_ops` of the instructions that the T0 dispatch ran ([`STATS`] builds
+/// only; the leaves to T0 are in it too).
+pub const OPS_T0: usize = 3;
+
+/// The class F families of T1 stage S4b (the S4 design §4): each one has one RuntimeTable
+/// entry (`layout::RT_FAMILY_NUMBER`, `layout::RT_FAMILY_ACCESS`) that runs an instruction of
+/// the family as `step1` does, and refuses any other opcode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Family {
+    /// The int32 arithmetic and the compares: the 12 binary opcodes `Add`..`ShiftRightLogical`,
+    /// their 12 `Smi` forms, `Inc`, `Dec`, `Negate`, `BitwiseNot`, and the 6 compares
+    /// `TestEqual`..`TestGreaterThanOrEqual`.
+    Number,
+    /// The named loads and stores, the global load, the context slots and `LdaConstant`.
+    Access,
+}
+
+/// The family of `op`, or `None` (the opcode has no family entry).
+/// The family entries test it (`native::step_entry`). The T1 translator has its own class table
+/// with no wildcard arm (rule T-1); a test there compares that table with this list. `None` is
+/// the safe value: class S (`step1`) is correct for every opcode.
+pub const fn family_of(op: ep9_bytecode::Opcode) -> Option<Family> {
+    use ep9_bytecode::Opcode as O;
+    match op {
+        O::Add
+        | O::Sub
+        | O::Mul
+        | O::Div
+        | O::Mod
+        | O::Exp
+        | O::BitwiseOr
+        | O::BitwiseXor
+        | O::BitwiseAnd
+        | O::ShiftLeft
+        | O::ShiftRight
+        | O::ShiftRightLogical
+        | O::AddSmi
+        | O::SubSmi
+        | O::MulSmi
+        | O::DivSmi
+        | O::ModSmi
+        | O::ExpSmi
+        | O::BitwiseOrSmi
+        | O::BitwiseXorSmi
+        | O::BitwiseAndSmi
+        | O::ShiftLeftSmi
+        | O::ShiftRightSmi
+        | O::ShiftRightLogicalSmi
+        | O::Inc
+        | O::Dec
+        | O::Negate
+        | O::BitwiseNot
+        | O::TestEqual
+        | O::TestEqualStrict
+        | O::TestLessThan
+        | O::TestGreaterThan
+        | O::TestLessThanOrEqual
+        | O::TestGreaterThanOrEqual => Some(Family::Number),
+        O::LdaConstant
+        | O::LdaGlobal
+        | O::LdaGlobalInsideTypeof
+        | O::LdaContextSlot
+        | O::LdaImmutableContextSlot
+        | O::LdaCurrentContextSlot
+        | O::LdaImmutableCurrentContextSlot
+        | O::StaContextSlot
+        | O::StaCurrentContextSlot
+        | O::LdaCurrentContextSlotStar
+        | O::LdaContextSlotStar
+        | O::GetNamedProperty
+        | O::GetNamedPropertyStar
+        | O::SetNamedProperty
+        | O::DefineNamedOwnProperty => Some(Family::Access),
+        _ => None,
+    }
+}
