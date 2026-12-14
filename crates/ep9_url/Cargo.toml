@@ -18,7 +18,8 @@ description = "The WHATWG URL parser of ep9: a Rust port of ada-url v4.1.1 (docs
 # ones; dep-guards check 32 keeps every root member but ep9_rt off this crate (none before the
 # join), and check 31 takes over at the join. CI: the ep9_url steps of the `rt` job in
 # .github/workflows/ci.yml (the ada sync and the Unicode 17.0.0 files; fmt, clippy, rustdoc,
-# tests in debug and release; 2 wasm32 builds).
+# tests in debug and release; 2 wasm32 builds and their SIMD twin tests); the miri job runs
+# the tests of src/simd/.
 [workspace]
 
 # A copy of the root [profile.release] and [profile.dev-opt] (root Cargo.toml): a [profile] table

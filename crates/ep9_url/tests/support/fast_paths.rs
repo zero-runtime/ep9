@@ -272,8 +272,9 @@ fn strings_of(value: &Json, out: &mut Vec<Vec<u8>>) {
     }
 }
 
-/// The L1 strings of the module docs, each once, in file order.
-fn l1_strings(dir: &Path) -> Vec<Vec<u8>> {
+/// The L1 strings of the module docs, each once, in file order (also the corpus of the SIMD
+/// twin test, `simd_twin.rs`).
+pub(super) fn l1_strings(dir: &Path) -> Vec<Vec<u8>> {
     let mut all = Vec::new();
     for file in DATA_FILES {
         strings_of(&read_json(dir, file), &mut all);

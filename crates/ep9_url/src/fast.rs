@@ -37,19 +37,19 @@
 //!   Some(r): r (and the size rule of can_parse); None: the general can_parse
 //! ```
 //!
-//! **Scalar and SWAR only (R38 section 4.4).** The crate is `#![forbid(unsafe_code)]` until
-//! U5b. The scanners here are ada's scalar loops (the bodies ada builds for a target with no
-//! SSE2 and no NEON), plus 2 SWAR forms on `u64` words that ada has too: the 8-byte scheme
-//! compare (ada's little-endian form; `from_le_bytes` gives it on every target) and
-//! `eight_clean_http_host_bytes`. Phase U5b (`simd/scan.rs`) adds the SIMD bodies of the
-//! scanners, each with a scalar twin: the SSSE3 and NEON nibble tables
-//! (`make_stop_nibble_tables`, built from the class tables here), the SSE2 compares,
-//! `trailing_zeroes32` and `trailing_zeroes64` (`parser.cpp:144-351` and the `#if` blocks of
-//! the scanners). One SIMD body has another answer than its scalar loop: ada's
-//! `authority_has_at` reads one 16-byte window when 16 or more bytes are left, so an '@' past
-//! the window gives false where the loop gives true. That is a gate only: false runs
-//! `try_parse_simple_absolute`, which declines at the '@' (`scan_plain_host` rejects it), so
-//! the parse result is the same.
+//! **The scanners and their SIMD bodies (R38 sections 4.4 and 5.2).** The scanners here are
+//! ada's scalar loops (the bodies ada builds for a target with no SSE2 and no NEON), plus 2
+//! SWAR forms on `u64` words that ada has too: the 8-byte scheme compare (ada's little-endian
+//! form; `from_le_bytes` gives it on every target) and `eight_clean_http_host_bytes`. Phase
+//! U5b (`simd/scan.rs`, table url-scan) adds the SIMD bodies of the 5 scanners: the SSSE3,
+//! NEON and simd128 nibble tables (`make_stop_nibble_tables`, built from the class tables
+//! here), the SSE2 compares (`parser.cpp:144-351` and the `#if` blocks of the scanners). Each
+//! scanner below (`authority_has_at`, `scan_plain_host`, `scan_path_run`, `scan_query_run`,
+//! `scan_hash_run`) calls the body of the table for the process; its scalar loop is the scalar
+//! twin (`*_scalar`, `scan_stop_run`), which the twin tests of `simd` hold every body to, and
+//! which the SIMD bodies run for the bytes after their last 16-byte window (`*_from`). Every
+//! body gives the scalar loop's answer, `authority_has_at` too (ada's SIMD bodies of it read
+//! one 16-byte window, the port's read on: `simd/scan.rs` module docs).
 //!
 //! **The tests.** "fast = general" (R38 section 9.6, the U5a done line): the unit tests here
 //! (ada's `try_parse_simple_absolute_ada_url`, each rule of each path, its scanners),
@@ -99,6 +99,7 @@ use crate::character_sets;
 use crate::checkers;
 use crate::components::{OMITTED, UrlComponents};
 use crate::scheme::{self, SchemeType};
+use crate::simd;
 use crate::tables;
 use crate::unicode;
 use crate::url::{Flow, HostType, Url, ix, offset_of};
@@ -106,7 +107,7 @@ use crate::url::{Flow, HostType, Url, ix, offset_of};
 /// The class of a byte of a plain host: 0 a host byte, 1 a host delimiter (`/ ? # :`), 2
 /// reject (a C0 control, space, a byte at or above 0x7F, `< > @ [ \ ] ^ | %`). ada
 /// `k_host_class` (`parser.cpp:70-88`).
-const K_HOST_CLASS: [u8; 256] = tables::build!(u8, 2, |c| host_class(c));
+pub(crate) const K_HOST_CLASS: [u8; 256] = tables::build!(u8, 2, |c| host_class(c));
 
 /// The class of byte `c` in [`K_HOST_CLASS`], as ada's consteval lambda gives it.
 const fn host_class(c: u8) -> u8 {
@@ -124,16 +125,17 @@ const fn host_class(c: u8) -> u8 {
 /// The class of a path byte: 0 copy, 1 `?` or `#`, 2 needs work (a C0 control, space, a byte
 /// at or above 0x7F, `" < > ` { } ^ \ %`). The apostrophe is copyable in a path. ada `k_path`
 /// (`parser.cpp:90-109`).
-const K_PATH: [u8; 256] = tables::build!(u8, 2, |c| copy_class(c, b"\"<>`{}^\\%", b"?#"));
+pub(crate) const K_PATH: [u8; 256] =
+    tables::build!(u8, 2, |c| copy_class(c, b"\"<>`{}^\\%", b"?#"));
 
 /// The class of a byte of a special query: 0 copy, 1 `#`, 2 needs work (a C0 control, space, a
 /// byte at or above 0x7F, `" < > '`). The apostrophe must be encoded. ada `k_query`
 /// (`parser.cpp:111-126`).
-const K_QUERY: [u8; 256] = tables::build!(u8, 2, |c| copy_class(c, b"\"<>'", b"#"));
+pub(crate) const K_QUERY: [u8; 256] = tables::build!(u8, 2, |c| copy_class(c, b"\"<>'", b"#"));
 
 /// The class of a fragment byte: 0 copy, 2 needs work (a C0 control, space, a byte at or above
 /// 0x7F, `" < > ``). `?`, `#` and `%` are copyable. ada `k_hash` (`parser.cpp:128-142`).
-const K_HASH: [u8; 256] = tables::build!(u8, 2, |c| copy_class(c, b"\"<>`", b""));
+pub(crate) const K_HASH: [u8; 256] = tables::build!(u8, 2, |c| copy_class(c, b"\"<>`", b""));
 
 /// The class of byte `c` in the path, query and fragment tables: 0 for 0x21 ..= 0x7E, then 2
 /// for the bytes of `work` and 1 for the bytes of `stop`; 2 for every other byte.
@@ -177,9 +179,14 @@ fn append_canonical_port(buffer: &mut Vec<u8>, port: u32) {
 }
 
 /// Whether an `@` is in the authority (from `host_start`) before the first `/`, `?` or `#`:
-/// ada `authority_has_at` (`parser.cpp:353-402`), its scalar loop (module docs: the SIMD body
-/// of U5b reads one 16-byte window). The gate of `fast_entry` in `parser.rs`.
+/// ada `authority_has_at` (`parser.cpp:353-402`), with the body of table url-scan
+/// (`simd::scan`). The gate of `fast_entry` in `parser.rs`.
 pub(crate) fn authority_has_at(p: &[u8], host_start: usize) -> bool {
+    simd::scan::authority_has_at(p, host_start)
+}
+
+/// The scalar twin of [`authority_has_at`]: ada's scalar loop (`parser.cpp:392-401`).
+pub(crate) fn authority_has_at_scalar(p: &[u8], host_start: usize) -> bool {
     for &c in p.get(host_start..).unwrap_or_default() {
         if c == b'@' {
             return true;
@@ -193,21 +200,36 @@ pub(crate) fn authority_has_at(p: &[u8], host_start: usize) -> bool {
 
 /// What [`scan_plain_host`] found.
 #[derive(Debug, PartialEq)]
-struct PlainHost {
+pub(crate) struct PlainHost {
     /// The first `/ ? # :` after the host, or the input length.
-    end: usize,
+    pub(crate) end: usize,
     /// An ASCII upper-case letter in the host.
-    has_upper: bool,
+    pub(crate) has_upper: bool,
     /// A lower-case `x` in the host.
-    has_x: bool,
+    pub(crate) has_x: bool,
 }
 
 /// The end of a plain host from `start`, with its 2 flags; `None` when a byte of class 2 comes
 /// before the end (a forbidden host code point). ada `scan_plain_host` (`parser.cpp:418-598`),
-/// its scalar loop (`:580-597`; ada's flags count host bytes only, also in its SIMD bodies).
+/// with the body of table url-scan (`simd::scan`).
 fn scan_plain_host(b: &[u8], start: usize) -> Option<PlainHost> {
-    let mut has_upper = false;
-    let mut has_x = false;
+    simd::scan::scan_plain_host(b, start)
+}
+
+/// The scalar twin of [`scan_plain_host`]: ada's scalar loop (`parser.cpp:580-597`; ada's
+/// flags count host bytes only, also in its SIMD bodies).
+pub(crate) fn scan_plain_host_scalar(b: &[u8], start: usize) -> Option<PlainHost> {
+    scan_plain_host_from(b, start, false, false)
+}
+
+/// The scalar loop of [`scan_plain_host`] from `start` with the flags so far: the bytes that
+/// a SIMD body leaves after its last window.
+pub(crate) fn scan_plain_host_from(
+    b: &[u8],
+    start: usize,
+    mut has_upper: bool,
+    mut has_x: bool,
+) -> Option<PlainHost> {
     for (i, &c) in b.iter().enumerate().skip(start) {
         match tables::at(&K_HOST_CLASS, c) {
             1 => {
@@ -235,16 +257,38 @@ fn scan_plain_host(b: &[u8], start: usize) -> Option<PlainHost> {
 
 /// Notes a `.` at `pos` that may start a dot segment: it is the first byte of the run, or it
 /// follows a `/`. ada `note_possible_dot_segment` (`parser.cpp:600-606`).
-fn note_possible_dot_segment(b: &[u8], pos: usize, run_start: usize, maybe_dot_segment: &mut bool) {
+pub(crate) fn note_possible_dot_segment(
+    b: &[u8],
+    pos: usize,
+    run_start: usize,
+    maybe_dot_segment: &mut bool,
+) {
     if pos == run_start || pos.checked_sub(1).and_then(|p| b.get(p)) == Some(&b'/') {
         *maybe_dot_segment = true;
     }
 }
 
 /// Moves `i` to the first path byte of class 1 or 2 (or the end), noting a `.` that may start
-/// a dot segment: ada `scan_path_run` (`parser.cpp:656-825`), its scalar loop (`:815-824`).
+/// a dot segment: ada `scan_path_run` (`parser.cpp:656-825`), with the body of table url-scan
+/// (`simd::scan`).
 fn scan_path_run(b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool) {
+    simd::scan::scan_path_run(b, i, maybe_dot_segment);
+}
+
+/// The scalar twin of [`scan_path_run`]: ada's scalar loop (`parser.cpp:815-824`).
+pub(crate) fn scan_path_run_scalar(b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool) {
     let run_start = *i;
+    scan_path_run_from(b, i, run_start, maybe_dot_segment);
+}
+
+/// The scalar loop of [`scan_path_run`] from `i` for a run that started at `run_start`: the
+/// bytes that a SIMD body leaves after its last window.
+pub(crate) fn scan_path_run_from(
+    b: &[u8],
+    i: &mut usize,
+    run_start: usize,
+    maybe_dot_segment: &mut bool,
+) {
     while let Some(&c) = b.get(*i) {
         if tables::at(&K_PATH, c) != 0 {
             return;
@@ -257,22 +301,24 @@ fn scan_path_run(b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool) {
 }
 
 /// Moves `i` to the first byte of `class` that is not 0 (or the end): ada's macro
-/// `ADA_SCAN_STOP_RUN` (`parser.cpp:827-965`), its scalar form (`:956-964`).
-fn scan_stop_run(b: &[u8], i: &mut usize, class: &[u8; 256]) {
+/// `ADA_SCAN_STOP_RUN` (`parser.cpp:827-965`), its scalar form (`:956-964`): the scalar twin
+/// of [`scan_query_run`] and [`scan_hash_run`].
+pub(crate) fn scan_stop_run(b: &[u8], i: &mut usize, class: &[u8; 256]) {
     while b.get(*i).is_some_and(|&c| tables::at(class, c) == 0) {
         *i += 1;
     }
 }
 
 /// Moves `i` to the first query byte of class 1 or 2: ada `scan_query_run`
-/// (`parser.cpp:967-970`).
+/// (`parser.cpp:967-970`), with the body of table url-scan (`simd::scan`).
 fn scan_query_run(b: &[u8], i: &mut usize) {
-    scan_stop_run(b, i, &K_QUERY);
+    simd::scan::scan_query_run(b, i);
 }
 
-/// Moves `i` to the first fragment byte of class 2: ada `scan_hash_run` (`parser.cpp:972-975`).
+/// Moves `i` to the first fragment byte of class 2: ada `scan_hash_run` (`parser.cpp:972-975`),
+/// with the body of table url-scan (`simd::scan`).
 fn scan_hash_run(b: &[u8], i: &mut usize) {
-    scan_stop_run(b, i, &K_HASH);
+    simd::scan::scan_hash_run(b, i);
 }
 
 /// Whether a dot segment ends at `after` in `path` (the end, a `/`, or one more `.` and then

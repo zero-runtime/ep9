@@ -29,6 +29,14 @@
 //!  src/setters.rs ─► the 4 ada lines of the setters that write `is_valid` (R38 rule P-2),
 //!                    each in a comment; the 9 limit checks of the setters (rule P-3), each
 //!                    named once
+//!
+//!  src/**/*.rs (phase U5b, R38 D-5 and rule U-1) ──► `unsafe` only in the 4 body files of
+//!       src/simd/, only as `Body::X => unsafe { path(..) },` under a `// SAFETY:` comment that
+//!       names the run-time test of X's feature, at most 26 such calls (R38 section 4.4); no
+//!       `unsafe fn` / `impl` / `trait` / `extern`, no raw pointer in src/simd/;
+//!       `#[target_feature]` only in src/simd/; src/lib.rs is `#![deny(unsafe_code)]` with one
+//!       `allow(unsafe_code)`, on `pub mod simd;`; each wasm `mod` and each call of a simd128 body
+//!       (`Body::Simd128 => wasm::..`) only under the simd128 cfg
 //! ```
 
 /// The files under the guard, with their names for the messages.
@@ -264,4 +272,275 @@ fn the_guards_match_their_forms() {
     assert_eq!(wrap, 1);
     // A comment line is not code.
     assert_eq!(code_lines("  // host_end += 1\n").count(), 0);
+}
+
+/// The 4 files of src/simd/ that hold SIMD bodies (rule U-1: the only `unsafe` blocks).
+const SIMD_BODY_FILES: [&str; 4] = [
+    "src/simd/tabs.rs",
+    "src/simd/delim.rs",
+    "src/simd/scan.rs",
+    "src/simd/pct.rs",
+];
+
+/// The `unsafe` call sites that R38 section 4.4 allows at most (tabs 3, delim 6, scan 15, pct 2).
+const MAX_UNSAFE_CALLS: usize = 26;
+
+/// The cfg of every simd128 item (R38 section 5.2: an intrinsic compiles also with the feature
+/// off, so the "off" build must not declare a simd128 body).
+const SIMD128_CFG: &str = r#"#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]"#;
+
+/// Every `.rs` file under `src/`, as (path from the crate root, text), sorted.
+fn src_files() -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, String)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(&path, root, out);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                let name = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((name, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut out = Vec::new();
+    walk(&root.join("src"), root, &mut out);
+    out
+}
+
+/// Whether `line` holds the word `unsafe` (not part of a longer name such as `unsafe_code`).
+fn has_unsafe_word(line: &str) -> bool {
+    line.match_indices("unsafe").any(|(i, _)| {
+        let before = line[..i].chars().next_back();
+        let after = line[i + "unsafe".len()..].chars().next();
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        !word(before) && !word(after)
+    })
+}
+
+/// The run-time test that the `// SAFETY:` comment of a `Body::X` arm must name.
+fn safety_test_of(arm: &str) -> Option<&'static str> {
+    [
+        ("Body::Sse2 =>", r#"is_x86_feature_detected!("sse2")"#),
+        ("Body::Ssse3 =>", r#"is_x86_feature_detected!("ssse3")"#),
+        ("Body::Neon =>", r#"is_aarch64_feature_detected!("neon")"#),
+    ]
+    .into_iter()
+    .find(|(a, _)| arm.trim_start().starts_with(a))
+    .map(|(_, t)| t)
+}
+
+/// The rule U-1 findings of one file (the checks of [`unsafe_only_in_the_one_form`]), and the
+/// number of its `unsafe` calls.
+fn unsafe_findings(name: &str, text: &str) -> (Vec<String>, usize) {
+    let mut found = Vec::new();
+    let mut calls = 0;
+    let lines: Vec<&str> = text.lines().collect();
+    let body_file = SIMD_BODY_FILES.contains(&name);
+    for (k, line) in lines.iter().enumerate() {
+        let n = k + 1;
+        if line.trim_start().starts_with("//") {
+            continue;
+        }
+        for bad in [
+            "*const ",
+            "*mut ",
+            "as_ptr",
+            "from_raw",
+            "transmute",
+            "get_unchecked",
+        ] {
+            if name.starts_with("src/simd/") && line.contains(bad) {
+                found.push(format!(
+                    "{name}:{n}: a raw pointer form `{bad}`: {}",
+                    line.trim()
+                ));
+            }
+        }
+        if line.contains("#[target_feature") && !name.starts_with("src/simd/") {
+            found.push(format!("{name}:{n}: #[target_feature] outside src/simd/"));
+        }
+        if !has_unsafe_word(line) {
+            continue;
+        }
+        if !body_file {
+            found.push(format!(
+                "{name}:{n}: unsafe outside the 4 body files of src/simd/"
+            ));
+            continue;
+        }
+        let Some(test) = safety_test_of(line) else {
+            found.push(format!(
+                "{name}:{n}: unsafe not in a `Body::X => unsafe {{` arm"
+            ));
+            continue;
+        };
+        let rest = line.split("=> unsafe { ").nth(1).unwrap_or_default();
+        let path_call = rest.split('(').next().is_some_and(|p| {
+            !p.is_empty()
+                && p.chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == ':')
+        });
+        if !path_call || !line.trim_end().ends_with(") },") {
+            found.push(format!(
+                "{name}:{n}: not the form `Body::X => unsafe {{ path(..) }},`"
+            ));
+        }
+        // The comment above the arm, past its #[cfg] line, names the test.
+        let mut j = k;
+        while j > 0 && lines[j - 1].trim_start().starts_with("#[cfg") {
+            j -= 1;
+        }
+        let mut comment = Vec::new();
+        while j > 0 && lines[j - 1].trim_start().starts_with("//") {
+            j -= 1;
+            comment.push(lines[j].trim_start());
+        }
+        comment.reverse();
+        let comment = comment.join(" ");
+        if !comment.starts_with("// SAFETY:") || !comment.contains(test) {
+            found.push(format!(
+                "{name}:{n}: the SAFETY comment does not name {test}"
+            ));
+        }
+        calls += 1;
+    }
+    for (k, line) in lines.iter().enumerate() {
+        let t = line.trim_start();
+        let words: Vec<&str> = t.split_whitespace().collect();
+        if t.starts_with("//") {
+            continue;
+        }
+        if words
+            .windows(2)
+            .any(|w| w[0] == "unsafe" && ["fn", "impl", "trait", "extern"].contains(&w[1]))
+        {
+            found.push(format!(
+                "{name}:{}: an unsafe fn / impl / trait / extern",
+                k + 1
+            ));
+        }
+        let simd128 = t.starts_with("mod wasm") || t.starts_with("Body::Simd128 => wasm::");
+        if simd128 && lines.get(k.wrapping_sub(1)).map(|l| l.trim()) != Some(SIMD128_CFG) {
+            found.push(format!(
+                "{name}:{}: a simd128 item without {SIMD128_CFG}",
+                k + 1
+            ));
+        }
+    }
+    (found, calls)
+}
+
+#[test]
+fn unsafe_only_in_the_one_form() {
+    let mut found = Vec::new();
+    let mut calls = 0;
+    let files = src_files();
+    assert!(
+        files.iter().any(|(n, _)| n == "src/simd/mod.rs"),
+        "src/simd/ is missing"
+    );
+    for (name, text) in &files {
+        let (f, c) = unsafe_findings(name, text);
+        found.extend(f);
+        calls += c;
+    }
+    if calls > MAX_UNSAFE_CALLS {
+        found.push(format!(
+            "{calls} unsafe calls, R38 section 4.4 allows {MAX_UNSAFE_CALLS}"
+        ));
+    }
+    assert!(
+        calls > 0,
+        "no unsafe call found: the guard reads the wrong files"
+    );
+    assert!(
+        found.is_empty(),
+        "rule U-1 (R38 D-5, section 4.4): unsafe only for the call of a #[target_feature] body \
+         after the run-time test of its feature:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn the_crate_denies_unsafe_code_but_in_simd() {
+    let lib = include_str!("../src/lib.rs");
+    let code: Vec<&str> = code_lines(lib).map(|(_, l)| l).collect();
+    assert!(
+        code.contains(&"#![deny(unsafe_code)]"),
+        "src/lib.rs: #![deny(unsafe_code)]"
+    );
+    let mentions: Vec<usize> = code
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.contains("unsafe_code"))
+        .map(|(i, _)| i)
+        .collect();
+    // The deny line, and one `unsafe_code,` in the allow of `pub mod simd;`.
+    assert_eq!(
+        mentions.len(),
+        2,
+        "src/lib.rs: unsafe_code named twice only"
+    );
+    let at = mentions[1];
+    assert_eq!(code[at].trim(), "unsafe_code,");
+    assert_eq!(code[at - 1].trim(), "#[allow(");
+    let end = (at..code.len()).find(|&i| code[i].trim() == ")]").unwrap();
+    assert_eq!(code.get(end + 1).map(|l| l.trim()), Some("pub mod simd;"));
+}
+
+/// The U-1 guard finds what it is meant to find.
+#[test]
+fn the_unsafe_guard_matches_its_forms() {
+    let good = "        // SAFETY: a Picked of Neon exists only after\n        // \
+                is_aarch64_feature_detected!(\"neon\") gave true.\n        \
+                #[cfg(all(target_arch = \"aarch64\", target_endian = \"little\"))]\n        \
+                Body::Neon => unsafe { neon::find(f, view, location) },\n";
+    assert_eq!(unsafe_findings("src/simd/delim.rs", good), (vec![], 1));
+    // Outside the body files; the wrong test named; another form; no comment.
+    assert_eq!(unsafe_findings("src/fast.rs", good).0.len(), 1);
+    let wrong = good.replace(
+        "aarch64_feature_detected!(\"neon\")",
+        "x86_feature_detected!(\"sse2\")",
+    );
+    assert_eq!(unsafe_findings("src/simd/delim.rs", &wrong).0.len(), 1);
+    let block = good.replace(
+        "unsafe { neon::find(f, view, location) },",
+        "unsafe { let x = 1; x },",
+    );
+    assert_eq!(unsafe_findings("src/simd/delim.rs", &block).0.len(), 1);
+    let bare = "    Body::Neon => unsafe { neon::find(f) },\n";
+    assert_eq!(unsafe_findings("src/simd/delim.rs", bare).0.len(), 1);
+    assert_eq!(
+        unsafe_findings("src/simd/pct.rs", "unsafe fn f() {}\n")
+            .0
+            .len(),
+        2
+    );
+    assert_eq!(
+        unsafe_findings("src/simd/pct.rs", "    let p = b.as_ptr();\n")
+            .0
+            .len(),
+        1
+    );
+    assert_eq!(
+        unsafe_findings("src/simd/pct.rs", "mod wasm {\n").0.len(),
+        1
+    );
+    let wasm = format!("{SIMD128_CFG}\nmod wasm {{\n");
+    assert_eq!(unsafe_findings("src/simd/pct.rs", &wasm).0.len(), 0);
+    let call = "    Body::Simd128 => wasm::f(p),\n";
+    assert_eq!(unsafe_findings("src/simd/pct.rs", call).0.len(), 1);
+    let ptr = "    let p = b.as_ptr();\n";
+    assert_eq!(unsafe_findings("src/transcode.rs", ptr).0.len(), 0);
+    assert!(!has_unsafe_word("#![deny(unsafe_code)]"));
+    assert!(has_unsafe_word("x => unsafe { f() },"));
 }

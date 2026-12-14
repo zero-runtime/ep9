@@ -7,7 +7,8 @@
 //!
 //! ```text
 //!  case          to_lower_ascii (SWAR, 8 bytes a step)
-//!  scans         has_tabs_or_newline (SWAR), percent_encode_index, contains_forbidden_domain_*
+//!  scans         has_tabs_or_newline (table url-tabs; the SWAR body here), percent_encode_index,
+//!                contains_forbidden_domain_*
 //!  byte classes  is_forbidden_host_code_point, is_forbidden_domain_code_point, is_alnum_plus,
 //!                is_ascii_hex_digit, is_ascii_digit, is_ascii, is_c0_control_or_space,
 //!                is_ascii_tab_or_newline, is_lowercase_hex, convert_hex_to_binary
@@ -23,15 +24,17 @@
 //!   only scalar and SWAR code before U5b.
 //! - U1b: `to_ascii` (`unicode.cpp:678-694`) is in `host.rs` (R38 section 3: the host module
 //!   holds `to_ascii`); U2 put in its IDNA step for a non-ASCII host (`idna/`).
-//! - U5b: the SIMD bodies of `has_tabs_or_newline` (`unicode.cpp:70-227`, `simd/tabs.rs`) and of
-//!   `percent_encode_suffix` (`src/unicode_percent_encode.cpp`, `simd/pct.rs`). ada calls the
-//!   suffix encoder when 48 or more bytes are left; its scalar body is the byte loop that
-//!   [`percent_encode`] runs for every length here, with the same result.
+//! - U5b: the SIMD bodies of `has_tabs_or_newline` (`unicode.cpp:70-227`, `simd/tabs.rs`,
+//!   table url-tabs; the SWAR body stays here) and of `percent_encode_suffix`
+//!   (`src/unicode_percent_encode.cpp`, `simd/pct.rs`, table url-pct). As in ada, 2 of the 3
+//!   `percent_encode` forms ([`percent_encode`], [`percent_encode_from`]) send the rest to the
+//!   suffix encoder when 48 or more bytes are left; the third keeps the byte loop.
 //!
 //! ada's `is_tabs_or_newline` (`unicode.cpp:37-39`) is used only by the SIMD bodies; it is
 //! [`is_ascii_tab_or_newline`] under another name.
 
 use crate::character_sets::{self, bit_at};
+use crate::simd;
 use crate::tables;
 
 /// `v` in each of the 8 bytes of a word: ada `broadcast` (`unicode.cpp:41-43`).
@@ -91,10 +94,16 @@ const fn word_has_tabs_or_newline(word: u64) -> bool {
     has_zero_byte(word ^ CR) | has_zero_byte(word ^ LF) | has_zero_byte(word ^ TAB)
 }
 
-/// Whether `user_input` holds a tab, LF or CR: ada `has_tabs_or_newline`, the SWAR body of a
-/// target with no SIMD (`unicode.cpp:229-256`, declared at `unicode.h:78`). The tail word is
-/// zero-padded; a zero byte matches none of the 3.
+/// Whether `user_input` holds a tab, LF or CR: ada `has_tabs_or_newline` (declared at
+/// `unicode.h:78`), with the body of table url-tabs (`simd::tabs`).
 pub(crate) fn has_tabs_or_newline(user_input: &[u8]) -> bool {
+    simd::tabs::has_tabs_or_newline(user_input)
+}
+
+/// The SWAR body of [`has_tabs_or_newline`] (the `swar` body of table url-tabs): ada's body
+/// for a target with no SIMD (`unicode.cpp:229-256`). The tail word is zero-padded; a zero
+/// byte matches none of the 3.
+pub(crate) fn has_tabs_or_newline_swar(user_input: &[u8]) -> bool {
     let (words, tail) = user_input.as_chunks::<8>();
     let mut running = false;
     for chunk in words {
@@ -387,9 +396,7 @@ pub(crate) fn form_urlencoded_decode(input: &[u8]) -> Vec<u8> {
 }
 
 /// Appends `rest` to `out`, each byte of `set` as `%XX`: the loop of ada's 3 `percent_encode`
-/// forms (`unicode.cpp:623-631, 659-665, 704-712`). ada sends a rest of 48 bytes or more to
-/// `percent_encode_suffix` (`src/unicode_percent_encode.cpp`, its SIMD bodies are phase U5b),
-/// which writes the same bytes.
+/// forms (`unicode.cpp:623-631, 659-665, 704-712`).
 fn encode_rest(rest: &[u8], set: &[u8; 32], out: &mut Vec<u8>) {
     out.reserve(rest.len());
     for &c in rest {
@@ -410,8 +417,19 @@ pub(crate) fn percent_encode(input: &[u8], set: &[u8; 32]) -> Vec<u8> {
     };
     let mut result = Vec::with_capacity(input.len());
     result.extend_from_slice(input.get(..first).unwrap_or_default());
-    encode_rest(input.get(first..).unwrap_or_default(), set, &mut result);
+    encode_rest_or_suffix(input.get(first..).unwrap_or_default(), set, &mut result);
     result
+}
+
+/// The rest of [`percent_encode`] and [`percent_encode_from`]: a rest of 48 bytes or more goes
+/// to `percent_encode_suffix` (table url-pct, `simd::pct`), a shorter one to the byte loop
+/// (`unicode.cpp:621-631, 702-712`). Both write the same bytes.
+fn encode_rest_or_suffix(rest: &[u8], set: &[u8; 32], out: &mut Vec<u8>) {
+    if rest.len() >= simd::pct::PERCENT_ENCODE_SIMD_MIN {
+        simd::pct::percent_encode_suffix(rest, set, out);
+    } else {
+        encode_rest(rest, set, out);
+    }
 }
 
 /// `input` with each byte of `set` from `index` on as `%XX`; the bytes before `index` are
@@ -422,7 +440,7 @@ pub(crate) fn percent_encode_from(input: &[u8], set: &[u8; 32], index: usize) ->
     let index = index.min(input.len());
     let mut out = Vec::with_capacity(input.len());
     out.extend_from_slice(input.get(..index).unwrap_or_default());
-    encode_rest(input.get(index..).unwrap_or_default(), set, &mut out);
+    encode_rest_or_suffix(input.get(index..).unwrap_or_default(), set, &mut out);
     out
 }
 
