@@ -4,7 +4,9 @@
  * ada_ref: the ada C++ v4.1.1 side of differential run (b) of research 38 section 9.4 (the
  * exact oracle of the port crates/ep9_url). It speaks the protocol of
  * crates/ep9_url/examples/urldiff.rs on ada's C API (include/ada_c.h): hex lines in, one
- * answer line out per input line.
+ * answer line out per input line. Its bench mode is the ada side of the speed read of R38
+ * section 10.3 (aim S-A, phase U5c): the loop of crates/ep9_url/examples/urlbench.rs run, on
+ * ada C++ 4.0.0 (the ada inside node) and 4.1.1, each built with -O3.
  *
  * Never built in CI and never shipped. Plan 11 D9 allows C only in test and benchmark
  * references that never ship; this file is C, and the ada library it links is a C++ reference
@@ -12,6 +14,7 @@
  * lines are in README.md). Nothing of ada is copied here.
  *
  *   ada_ref url | setters [--reparse] | to-ascii | to-unicode < hex lines
+ *   ada_ref bench <passes> <warmup> < set lines
  *
  *   input line   lowercase or uppercase hex of the UTF-8 input; in url mode a base may follow
  *                after one space (urldiff --hex writes these lines); setters mode (urldiff
@@ -33,15 +36,27 @@
  *   to-ascii     ada_idna_to_ascii (the result, or "" for a failure)
  *   to-unicode   ada_idna_to_unicode
  *                both printed in quotes; a byte outside 0x21..0x7E, '"' and '\' as \xHH
+ *   bench        the lines of a set of urlbench sets (the url input lines: the input as hex, a
+ *                space and the base as hex when the entry has one), all read first; one pass
+ *                parses every entry (ada_parse, or ada_parse_with_base) and counts the valid
+ *                ones and the bytes of their hrefs (ada_get_href), then ada_free. The check
+ *                pass, <warmup> passes, then <passes> timed passes (CLOCK_MONOTONIC); every
+ *                pass must give the check values. One line out, in urlbench's form:
+ *                  URLBENCH impl=ada-<ada_get_version()> urls=N bytes=B passes=P warmup=W
+ *                    ok=K hrefbytes=H ns=T
+ *                ada_parse of the C API allocates its result object (new ada::result), one
+ *                heap allocation per parse more than ada::parse of the C++ API (node's call):
+ *                the read names it (R38 section 10.3, S-A and S-C)
  *
  * A line that is not in the form of its mode stops the run (exit 2, its line number on stderr).
  */
-#define _POSIX_C_SOURCE 200809L /* getline, ssize_t under -std=c11 */
+#define _POSIX_C_SOURCE 200809L /* getline, ssize_t, clock_gettime under -std=c11 */
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "ada_c.h"
 
@@ -259,9 +274,144 @@ static int answer_setters(const char* line, size_t len, int reparse) {
   return 0;
 }
 
+/* One entry of a bench set: the input, and the base when has_base. */
+struct entry {
+  char* input;
+  size_t input_len;
+  char* base;
+  size_t base_len;
+  int has_base;
+};
+
+/* One pass over the set: the valid entries and the bytes of their hrefs. */
+static void bench_pass(const struct entry* e, size_t n, unsigned long long* ok,
+                       unsigned long long* bytes) {
+  unsigned long long k = 0, b = 0;
+  for (size_t i = 0; i < n; i++) {
+    ada_url url = e[i].has_base
+                      ? ada_parse_with_base(e[i].input, e[i].input_len, e[i].base, e[i].base_len)
+                      : ada_parse(e[i].input, e[i].input_len);
+    if (ada_is_valid(url)) {
+      k++;
+      b += ada_get_href(url).length;
+    }
+    ada_free(url);
+  }
+  *ok = k;
+  *bytes = b;
+}
+
+static unsigned long long now_ns(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (unsigned long long)ts.tv_sec * 1000000000ULL + (unsigned long long)ts.tv_nsec;
+}
+
+/* A count argument: a whole number of at most 9 digits; returns -1 when it is not one. */
+static long count_arg(const char* s) {
+  if (*s == '\0' || strlen(s) > 9) return -1;
+  long v = 0;
+  for (; *s; s++) {
+    if (*s < '0' || *s > '9') return -1;
+    v = v * 10 + (*s - '0');
+  }
+  return v;
+}
+
+/* The bench mode (header). */
+static int run_bench(long passes, long warmup) {
+  struct entry* e = NULL;
+  size_t n = 0, cap = 0;
+  unsigned long long set_bytes = 0;
+  char* line = NULL;
+  size_t line_cap = 0;
+  ssize_t got;
+  while ((got = getline(&line, &line_cap, stdin)) >= 0) {
+    size_t len = (size_t)got;
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) len--;
+    const char* space = memchr(line, ' ', len);
+    size_t input_hex = space ? (size_t)(space - line) : len;
+    size_t base_hex = space ? len - input_hex - 1 : 0;
+    if (n == cap) {
+      cap = cap ? cap * 2 : 1024;
+      struct entry* grown = realloc(e, cap * sizeof *e);
+      if (grown == NULL) {
+        fprintf(stderr, "ada_ref: out of memory\n");
+        return 2;
+      }
+      e = grown;
+    }
+    struct entry* x = &e[n];
+    x->input = malloc(input_hex / 2 + 1);
+    x->base = malloc(base_hex / 2 + 1);
+    if (x->input == NULL || x->base == NULL) {
+      fprintf(stderr, "ada_ref: out of memory\n");
+      return 2;
+    }
+    /* An empty input is a case of the set (a URL from its base alone). */
+    if (unhex(line, input_hex, x->input) != 0 ||
+        (space && (memchr(space + 1, ' ', base_hex) != NULL ||
+                   unhex(space + 1, base_hex, x->base) != 0))) {
+      fprintf(stderr, "ada_ref: line %zu is not a set line\n", n + 1);
+      return 2;
+    }
+    x->input_len = input_hex / 2;
+    x->base_len = base_hex / 2;
+    x->has_base = space != NULL;
+    set_bytes += x->input_len + x->base_len;
+    n++;
+  }
+  free(line);
+  if (ferror(stdin) || n == 0) {
+    fprintf(stderr, "ada_ref: %s\n", n == 0 ? "the set is empty" : "stdin read error");
+    return 2;
+  }
+  unsigned long long ok, bytes, k, b;
+  bench_pass(e, n, &ok, &bytes);
+  for (long i = 0; i < warmup; i++) {
+    bench_pass(e, n, &k, &b);
+    if (k != ok || b != bytes) {
+      fprintf(stderr, "ada_ref: a warm-up pass gave other check values\n");
+      return 2;
+    }
+  }
+  unsigned long long* sums = malloc(2 * (size_t)passes * sizeof *sums);
+  if (sums == NULL) {
+    fprintf(stderr, "ada_ref: out of memory\n");
+    return 2;
+  }
+  unsigned long long start = now_ns();
+  for (long i = 0; i < passes; i++) bench_pass(e, n, &sums[2 * i], &sums[2 * i + 1]);
+  unsigned long long ns = now_ns() - start;
+  for (long i = 0; i < passes; i++) {
+    if (sums[2 * i] != ok || sums[2 * i + 1] != bytes) {
+      fprintf(stderr, "ada_ref: a timed pass gave other check values\n");
+      return 2;
+    }
+  }
+  printf("URLBENCH impl=ada-%s urls=%zu bytes=%llu passes=%ld warmup=%ld ok=%llu hrefbytes=%llu ns=%llu\n",
+         ada_get_version(), n, set_bytes, passes, warmup, ok, bytes, ns);
+  free(sums);
+  for (size_t i = 0; i < n; i++) {
+    free(e[i].input);
+    free(e[i].base);
+  }
+  free(e);
+  return 0;
+}
+
 int main(int argc, char** argv) {
   enum mode mode;
   int reparse = argc == 3 && strcmp(argv[2], "--reparse") == 0;
+  if (argc == 4 && strcmp(argv[1], "bench") == 0) {
+    long passes = count_arg(argv[2]);
+    long warmup = count_arg(argv[3]);
+    if (passes < 1 || warmup < 0) {
+      fprintf(stderr, "usage: ada_ref bench <passes, >= 1> <warmup> < set lines\n");
+      return 2;
+    }
+    return run_bench(passes, warmup);
+  }
   if (argc == 2 && strcmp(argv[1], "url") == 0) {
     mode = MODE_URL;
   } else if ((argc == 2 || reparse) && strcmp(argv[1], "setters") == 0) {
@@ -271,7 +421,9 @@ int main(int argc, char** argv) {
   } else if (argc == 2 && strcmp(argv[1], "to-unicode") == 0) {
     mode = MODE_TO_UNICODE;
   } else {
-    fprintf(stderr, "usage: ada_ref url | setters [--reparse] | to-ascii | to-unicode < hex lines\n");
+    fprintf(stderr,
+            "usage: ada_ref url | setters [--reparse] | to-ascii | to-unicode < hex lines | "
+            "ada_ref bench <passes> <warmup> < set lines\n");
     return 2;
   }
   char* line = NULL;

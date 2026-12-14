@@ -1,8 +1,9 @@
 # url-ref
 
 The reference tools of research 38 section 9.4 (L5, the differential runs of the ada-url port
-crates/ep9_url). Plain files: no cargo member (the root `Cargo.toml` lists `tools/url-ref` in
-`exclude`), never built in CI, never shipped.
+crates/ep9_url) and of its speed read (section 10, phase U5c; "The speed read" below). Plain
+files: no cargo member (the root `Cargo.toml` lists `tools/url-ref` in `exclude`), never built in
+CI, never shipped.
 
 ```text
 crates/ep9_url/examples/urldiff.rs   the port side: JSON lines in (\uXXXX escapes; tabs, LF, CR
@@ -28,6 +29,13 @@ tools/url-ref/run-b.py               run (b) on the IDNA inputs (phase U2): the 
 tools/url-ref/run-chains.py          run (b) on setter chains and run (a) level 1 (phase U3)
 tools/url-ref/compare.mjs            the K classifier of run (a); compare.test.mjs its tests
                                      (node --test tools/url-ref/compare.test.mjs)
+crates/ep9_url/examples/urlbench.rs  the speed read, port side (phase U5c): urlbench sets writes
+                                     the data sets, urlbench run times ep9_url::parse on a set
+ada_ref bench                        the same loop on ada's C API
+tools/url-ref/url-new.js             the JS workload (aim S-B and the boundary workloads)
+tools/url-ref/speed.mjs              the paired rounds, the counts and the summary;
+                                     speed.test.mjs its tests (node --test
+                                     tools/url-ref/speed.test.mjs)
 ```
 
 The 9 numbers are the 8 offsets of ada's url_components (an omitted one is 4294967295) and the
@@ -262,3 +270,84 @@ With each of the 3 bodies the port writes the same bytes: the `.port` answer fil
 run-b.py runs are equal to each other and to those of the U5a run, and so are the 3
 `chains.port` files. The x86-64 bodies (sse2, ssse3) are run on the x64 VM by the orchestrator
 (the U5b VM job: the twin tests at 1,000,000 buffers and this run, each body forced).
+
+## The speed read (phase U5c)
+
+Research 38 section 10: aims, not gate lines. No rented cloud box is a gate host, so every number
+is "provisional (no gate host)", has its interval and names its comparator. The hosts are ep9-x64
+and ep9-arm64 (the orchestrator's VM job, never inside a gate window); a number taken on the Mac
+is a smoke run and is never a reading. The read row of the decisions log is written from the VM
+summary; the prereg row (URL-SPEED-PREREG) fixes the job, the sets, the comparators, the rounds
+and the rule before any data.
+
+```text
+ S-A  ep9_url::parse time per URL / ada C++ 4.0.0 time per URL (the ada inside node)
+      aim: geomean over the data sets at most 1.00, no set above 1.10; also reported: / ada 4.1.1
+ S-B  ep9rt / node 24.22.1 --jitless, a JS loop of new URL(s).href over a fixed list, with a
+      checksum; aim: at most 1.00; also reported: / node with its JIT
+ S-C  1 heap allocation per parse of an ASCII-host URL (the buffer), as ada
+```
+
+The data sets (R38 section 10.2), written by `urlbench sets` into the job's work dir:
+
+```text
+ id   source (read from a git-ignored checkout; never copied)            entries at the pins
+ ds1  out.txt of ada-url/url-dataset at third_party/bench-url-dataset.commit   100,025
+      (scripts/sync-bench.sh bench-url-dataset), cut as ada's benchmarks
+      cut it: split at LF, C isspace trimmed at both ends, empty lines dropped
+ ds2  the valid cases of tests/wpt/urltestdata.json of the ada pin (no          634 (280 with
+      "failure"); an entry with a base parses the base, then the input           a base)
+      against it (ada_parse_with_base)
+ ds3  the list url_examples of benchmarks/bbc_bench.cpp                          9
+ ds4  the list url_examples_default of benchmarks/bench.cpp                      11
+ ds5  node's benchmark/url inputs: not read (R38 reads them only if the
+      node-test sparse list adds benchmark/url; it does not)
+```
+
+```text
+ urlbench run P W < dsN.hex  ─┐   one process per run; the check pass, W warm-up passes, then P
+ ada_ref bench P W < dsN.hex ─┤   timed passes; one line: URLBENCH impl= urls= bytes= passes=
+   (ada 4.0.0 and 4.1.1, -O3) │   warmup= ok= hrefbytes= ns=
+                              v
+ speed.mjs sa      paired rounds: a round runs every set on every side, the set order and the
+                   side order rotate; every side of a set gets the same P = ceil(parses / entries);
+                   pinned to one cpu (taskset); per set the median of t(ep9_url) / t(ada) per
+                   round with the 95% interval and the IQR void rule (tools/bench/lib/stats.mjs),
+                   against 1.10; the per-round geomean of the sets against 1.00 (the cross/exit2.mjs
+                   form)
+ speed.mjs counts  valgrind, each set and side at a and 2a passes: (count at 2a - count at a) /
+                   (a x entries); cachegrind --cache-sim=no gives Ir per entry and per byte
+                   (S-A, next to the wall time; ada reports instructions per URL too), dhat gives
+                   heap blocks per entry (S-C)
+ speed.mjs sblist  url-new.js dump on node and on ep9rt over the ds1 lines: the S-B list keeps the
+                   lines that both parse to the same href; the dropped lines are counted
+ speed.mjs cells   url-new.js in paired rounds: S-B (ep9rt, node --jitless, node; mode href) and
+                   the boundary workloads (ep9rt; modes loop, canparse, new, href); every run must
+                   print the expected line of its mode (node's check run; the --expect-stdout
+                   rule of ep9-bench), else the cell is refused and has no number
+ speed.mjs summary every number with its interval, the comparator versions and the label
+```
+
+Where the code and research 38 differ (the code is followed):
+
+- DS4 is "the 18-line list of `benchmarks/bench.cpp`" in R38: the list `url_examples_default`
+  holds 11 URLs, written over 18 source lines. urlbench checks the count 11 (and 9 for DS3).
+- R38 cites ada v4.1.1 `benchmarks/CMakeLists.txt:39` for the url-dataset commit: at the pin the
+  line is 40. The commit is the same (9749b92c).
+- The 4 boundary workloads of R38 section 10.3 are (1) a host function that returns its argument,
+  (2) + flatten, view and the ASCII scan, (3) + `ep9_url::parse`, (4) + the href string and the 9
+  numbers. ep9_rt has no host function for (1) or (2): the URL class has parse, canParse and
+  update only. The read uses the 4 steps that the URL class gives, on one host: loop (the JS loop
+  and the list), canparse (the host call, flatten, view, scan and the parse without an href), new
+  (the full parse, the href string, the 9 numbers and the URL object) and href (the getter: S-B).
+  The R38 split of the host call from the string view stays open.
+- `ada_parse` of ada's C API (the only API a C reference can call: plan 11 D9) allocates its
+  result object (`new ada::result`), one heap allocation per parse more than `ada::parse` of the
+  C++ API, which node calls. So ada's S-A time holds that allocation, and its S-C count is one
+  above the C++ API's; the summary says so next to the numbers.
+- The `[profile.release]` copy in `crates/ep9_url/Cargo.toml` and its rt-guards URLCRATE check are
+  in the tree since phase U1a (R38 section 4.1 places them there); U5c uses them as they are.
+
+The licence of url-dataset, read at the pin: MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE_APACHE`;
+`package.json` "MIT"). The data is not copied into the repo, so `THIRD-PARTY-LICENSE` has no
+entry for it.
