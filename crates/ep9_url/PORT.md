@@ -75,7 +75,48 @@ this table. Test macros = the `TEST`, `TYPED_TEST` and `TEST_F` lines of the fil
 | `tests/url_pattern_list_tests.cpp` | 1995 | 55 | - | out: url_pattern_list |
 | `tests/url_search_params.cpp` | 598 | 38 | - | out: url_search_params (R38 D-2) |
 | `tests/wpt_url_tests.cpp` | 496 | 6 | `tests/support/wpt_url_tests.rs`; `tests/idna/idna_test_v2.rs`; `tests/idna/toascii.rs` | part, U1c; U2; U3: urltestdata_encoding (U1c: on urltestdata.json, urltestdata-javascript-only.json and ada's 2 extra files; every case runs from U2, when the skip of the IDNA cases went; U3: its origin check) and verify_dns_length (U1c; R38 section 9.2 names its file and no phase; on the one URL type); idna_test_v2_to_ascii (U2) in its direct form (ada's unicode::to_ascii on each case of IdnaTestV2.json and IdnaTestV2-removed.json, no URL), and in the WPT form, which ada does not run (`new URL("https://" + input + "/x")`, as node's IdnaTestV2.any.js; `tests/idna/idna_test_v2.rs`); toascii_encoding (`tests/idna/toascii.rs`; U2: the parse rows; U3: the host and hostname setter rows, in ada's form and in the form of toascii.window.js); setters_tests_encoding (U3: on setters_tests.json and ada's extra file, every expected getter; all 284 and 18 cases run, none skipped); percent_encoding out (R38 section 9.2) |
-| `tests/wpt_urlpattern_tests.cpp` | 1756 | 36 | - | planned: U6b, U6c |
+| `tests/wpt_urlpattern_tests.cpp` | 1756 | 36 | `src/pattern/tokenizer.rs` and `src/pattern/parser.rs` (unit tests); `tests/support/pattern_syntax.rs` | part, U6a; U6b; U6c: parser_tokenize_basic_tests, parser_tokenize_malformed_utf8_progress, tokenizer_advances_after_invalid_utf8_byte and malformed_utf8_large_payload_no_nonprogress (U6a, unit tests of `tokenizer.rs`); parse_pattern_string_basic_tests (U6a, `parser.rs`: an encoding callback that keeps the value in place of canonicalize_protocol, which is U6b's); constructor_string_unterminated_group (U6a, `parser.rs`, in the form U6a can run: the constructor result keeps the `{` and the pattern parser refuses that component; the whole test with parse_url_pattern in U6b); the strings of these tests and the pattern strings of nested_parens_patterns_rejected, grouped_part_keeps_braces_*, protocol_bare_colon_is_rejected, opaque_pathname_keeps_leading_slashes, special_scheme_pathname_converts_backslash and string_input_without_base_must_parse_alone (`user` for its plural: the repo text avoids the form of a local home path) are inputs of the U6a goldens, with those of urlpattern_test_data (section "The U6a goldens"); the tests themselves: U6b, U6c |
+
+## The K7 lines
+
+Class K7 of the node difference ledger (R38 section 2.3; route URL-K7, O-7): the 6 changes of
+ada's v4.1 cycle that change a URLPattern result. Route URL-K7 names the ledger of R38 for these
+lines; R38 is the plan and is not edited, so they are written here (the K7 line of the
+classifier header in `tools/url-ref/compare.mjs` points here). Read from the 6 diffs (the ada
+checkout, `git log v4.0.0..v4.1.1`), then measured once on probes of each class: node v24.22.2
+(it reports ada 4.0.0) against ada C++ v4.0.0 and v4.1.1, each built from its tag with the std
+regex provider. node and ada 4.0.0 gave the same result on every probe. The port follows
+v4.1.1. No line is in the code of U6a; each is in a part of U6b (last column).
+
+| PR | Input class | node (ada 4.0.0) | Port (ada 4.1.1) | Port code |
+|---|---|---|---|---|
+| #1215 | protocol `file` with port `0` (`{protocol: "file", port: "0"}`, or the string `file://example.com:0/`) | the port component is `""` on both inputs (0 taken as a default port); `{protocol: "file", port: "0"}`: `test("file:///a")` is true; the string: `test("file://example.com/")` is true | the port stays `"0"` on both inputs; `{protocol: "file", port: "0"}`: `test("file:///a")` is false; the string: `test("file://example.com/")` is false. On both sides: `http` with port `0` keeps `"0"`; 80 (http), 443 (https) and 21 (ftp) become `""` | U6b: parse_url_pattern_impl (parser-inl.h), the default port step |
+| #1312 | a string input with no base URL that does not parse alone (a path, or not a URL) | `{pathname: "/user/:id"}`: `test("/user/1")` is true and exec gives a result; `{pathname: "/admin/*"}`: `test("/admin/x")` is true; `new URLPattern("*://*")`: `test("not a url")` is true | false for each test, and exec gives null; with the base `https://example.com`, `{pathname: "/user/:id"}`: `test("/user/1", "https://example.com")` is true on both sides | U6b: url_pattern::match (url_pattern-inl.h) |
+| #1313 | a special scheme pathname with an escaped backslash: protocol `https` or `ftp`, hostname `h`, pathname `/a\\b` or `/a/..\\b` (each a value with 2 backslashes, in JS source `"/a\\\\b"`) | the pathname getter keeps the value (`/a\\b`, `/a/..\\b`), and `test` is false on each of 3 pairs: https `/a\\b` on `https://h/a/b`; ftp `/a\\b` on `ftp://h/a/b`; https `/a/..\\b` on `https://h/b` | the pathname is canonicalized on a special dummy URL: the getter gives `/a/b` and `/b`, and `test` is true on the same 3 pairs. On both sides: `/a/../b` gives `/b` | U6b: canonicalize_pathname (url_pattern_helpers.cpp) |
+| #1329 | a group whose prefix is longer than `/` (`{/9*}`, `/a{/9*}?`, `/a{/ab:id}?`) | the pathname property drops the braces (`/9*`, `/a/9*?`, `/a/ab:id?`), so a pattern made from it matches other URLs (`/a{/9*}?` on `https://example.com/a`: false; `/a{/ab:id}?` on `.../a`: false, on `.../a/ab`: true) | the braces stay, and the pattern made from the property matches as the first (`/a{/9*}?` on `.../a`: true; `/a{/ab:id}?` on `.../a`: true, on `.../a/ab`: false). The first pattern's results are the same on both sides | U6b: generate_pattern_string (url_pattern_helpers.cpp) |
+| #1351 | (a) protocol `\:` or `\:?`; (b) an opaque pathname that starts with `//` (`{protocol: "foo", pathname: "//x/y"}`, `//x/../y`); (c) a `'` in a search (`q='x'`) | (a) TypeError (undefined behaviour in the C++ of 4.0.0; node threw); (b) `/y`; (c) the search stays `q='x'`, and `test("https://h/?q='x'")` is false | (a) TypeError: no visible change; (b) the pathname as given; (c) `q=%27x%27`, and `test` is true | U6b: canonicalize_protocol, canonicalize_opaque_pathname, canonicalize_search (url_pattern_helpers.cpp) |
+| #1309 | an error of the regex engine in exec or test (probe: `{pathname: "/((?:a\|ab)*)"}`, test and exec on `/` + 10,000,000 `a` + `X`; ada's own test uses a provider that throws) | test and exec throw a RangeError ("Maximum call stack size exceeded"): node's regex provider gives no match with the V8 exception pending | the provider's error passes out of test and exec (R38 section 7, item 2): the same class shows when the ep9 RegExp raises; it depends on the engine, so U6c checks it | U6b: the regex provider and fast_test (url_pattern_regex.h, url_pattern-inl.h) |
+
+## The U6a goldens
+
+`tests/support/pattern_syntax.rs` (a crate unit test, as the L1 tests) checks the tokenizer and
+the 2 parsers of U6a against `tests/support/pattern_syntax.golden`: ada v4.1.1's token lists,
+part lists, constructor results and special scheme answers for the pattern strings of
+`urlpatterntestdata.json` (read from the checkout), the strings of the test's `EXTRA` list and
+the components of their constructor results (3,801 lines at U6a). The text of a line of the data
+file is a hash, so the golden holds none of its strings. The golden comes from a driver on ada
+v4.1.1 (C++ with the std regex provider, built from the tag outside the repo: no C++ in the
+repo, plan 11 D9):
+
+1. `EP9_URL_PATTERN_GOLDEN_LIST=<file>` on the test `pattern_syntax_goldens` writes the input
+   list (`key`, `s` or `c`, the hex of the input) and checks nothing.
+2. The driver prints `key kind text` lines: for each input, `tokenize` (strict, lenient) and
+   `parse_pattern_string` (the 3 option sets, an encoding callback that keeps the value); for a
+   constructor string (`c`) also `constructor_string_parser::parse` with the lines of each
+   component of its result, and for each `:` of the lenient token list (a char, escaped-char or
+   invalid-char token) `url_pattern_component::compile` (canonicalize_protocol, the default
+   options) and `protocol_component_matches_special_scheme` on the input before it.
+3. The text of each `w` line but `ask` becomes `#` and its FNV-1a 64 hash.
 
 ## The port map
 
@@ -96,8 +137,8 @@ this table. Test macros = the `TEST`, `TYPED_TEST` and `TEST_F` lines of the fil
 | `include/ada/implementation-inl.h` | 124 | 03e94dc4b7dec65fc0ebcb43b53364f80d664d8b | part | `pattern/mod.rs` | U6b | planned | URLPattern code only: parse_url_pattern (U6b); the 2 parse_url_pattern_list overloads are out (url_pattern_list) |
 | `include/ada/implementation.h` | 234 | 4f6ddb848d56b9077900cd305974ffb1a8bba60b | in | `lib.rs`; `pattern/mod.rs` | U1c; U3; U6b | ported: U1c; U3 | parse, can_parse, the length limit as Options (U1c); href_from_file (U3); parse_url_pattern (U6b) |
 | `include/ada/log.h` | 45 | c05526ae83148405b18d4e59fa6070ac1c5408f1 | out | - | - | - | no logging |
-| `include/ada/parser-inl.h` | 282 | 6f1d915a92e1d513252bb7481fc32856607d960a | in | `pattern/parser.rs` | U6a | planned | the URLPattern parser template |
-| `include/ada/parser.h` | 104 | f24130f21ce95f7444930e86ccf4d17f41b2bb0e | in | `parser.rs`; `fast.rs` | U1c; U5a | ported | parse_url, parse_url_impl (U1c); the 3 fast-path declarations (U5a, with their code in fast.rs); the parse_url_pattern_impl declaration goes with its code (pattern/parser.rs U6a) |
+| `include/ada/parser-inl.h` | 282 | 6f1d915a92e1d513252bb7481fc32856607d960a | in | `pattern/parser.rs` | U6b | planned | the URLPattern parser template: parse_url_pattern_impl, the URLPattern constructor. U6b, where R38's port table says U6a: it calls url_pattern_init::process (`src/url_pattern.cpp`) and the component compile, which are U6b's |
+| `include/ada/parser.h` | 104 | f24130f21ce95f7444930e86ccf4d17f41b2bb0e | in | `parser.rs`; `fast.rs` | U1c; U5a | ported | parse_url, parse_url_impl (U1c); the 3 fast-path declarations (U5a, with their code in fast.rs); the parse_url_pattern_impl declaration goes with its code (pattern/parser.rs U6b) |
 | `include/ada/scheme-inl.h` | 128 | e5332647594eb2a6f98721f4b572301d1da96e93 | in | `scheme.rs` | U1a | ported | SchemeType, the perfect hash, default ports |
 | `include/ada/scheme.h` | 86 | df9e95dc2a15670c402d1c7384711a468f9ec50f | in | `scheme.rs` | U1a | ported | - |
 | `include/ada/serializers.h` | 58 | c3f21e3af3c1a135fbbbc9c422a406d98d78aec4 | in | `serializers.rs` | U1a | ported | - |
@@ -113,11 +154,11 @@ this table. Test macros = the `TEST`, `TYPED_TEST` and `TEST_F` lines of the fil
 | `include/ada/url_components-inl.h` | 86 | 18e2dc7cbacb300e3b05fc825061f09575effe0d | in | `components.rs` | U1a | ported | - |
 | `include/ada/url_components.h` | 95 | 84bef80853fab6011a6fbae4a8de938650de5d1c | in | `components.rs` | U1a | ported | 8 offsets |
 | `include/ada/url_ip-inl.h` | 294 | af0525121b5aa7a2ab3f72cb8756231673019e55 | in | `ip.rs` | U1a | ported | no AVX-512 body |
-| `include/ada/url_pattern-inl.h` | 737 | aa095e295fb62c54ba1e05c3098bea94e5b3f163 | in | `pattern/component.rs`; `pattern/mod.rs` | U6b | planned | - |
-| `include/ada/url_pattern.h` | 452 | 9b99691b4fd50101b917ee0b43275a0d0fd9361a | in | `pattern/mod.rs` | U6b | planned | - |
-| `include/ada/url_pattern_helpers-inl.h` | 1156 | 0e4f5257c3995171ff5ecd29413113ace18c9bc1 | in | `pattern/tokenizer.rs`; `pattern/parser.rs` | U6a | planned | - |
-| `include/ada/url_pattern_helpers.h` | 364 | 7c0a2632703baa20ccdb7aa8d9ba240907c71dc6 | in | `pattern/tokenizer.rs`; `pattern/parser.rs` | U6a | planned | - |
-| `include/ada/url_pattern_init.h` | 138 | ffd3b126958d8d47e5d0c83f32237ef47894ebb3 | in | `pattern/init.rs` | U6a | planned | - |
+| `include/ada/url_pattern-inl.h` | 737 | aa095e295fb62c54ba1e05c3098bea94e5b3f163 | in | `pattern/mod.rs`; `pattern/init.rs`; `pattern/component.rs` | U6a; U6b | ported: U6a | U6a: the getters of the compile options (`mod.rs`) and operator== of url_pattern_init (`init.rs`); U6b: the component and URLPattern methods |
+| `include/ada/url_pattern.h` | 452 | 9b99691b4fd50101b917ee0b43275a0d0fd9361a | in | `pattern/mod.rs` | U6a; U6b | ported: U6a | U6a: url_pattern_part with its type and modifier, url_pattern_compile_component_options; U6b: url_pattern_component, url_pattern and the result types |
+| `include/ada/url_pattern_helpers-inl.h` | 1156 | 0e4f5257c3995171ff5ecd29413113ace18c9bc1 | in | `pattern/tokenizer.rs`; `pattern/parser.rs`; `pattern/component.rs` | U6a; U6b | ported: U6a | U6a: the Tokenizer methods (`tokenizer.rs`), url_pattern_parser and parse_pattern_string, constructor_string_parser (`parser.rs`; its special scheme test is an argument, as the compile is U6b's: `parser.rs` module docs); to_string(token_type) only in the tests, as ada builds it only for its tests; U6b: protocol_component_matches_special_scheme, with the component |
+| `include/ada/url_pattern_helpers.h` | 364 | 7c0a2632703baa20ccdb7aa8d9ba240907c71dc6 | in | `pattern/tokenizer.rs`; `pattern/parser.rs`; `pattern/canonicalize.rs` | U6a; U6b | ported: U6a | U6a: the token types, the Tokenizer, url_pattern_parser, constructor_string_parser, and the declarations of tokenize, parse_pattern_string, escape_regexp_string and generate_segment_wildcard_regexp; U6b: the other declarations, with their bodies |
+| `include/ada/url_pattern_init.h` | 138 | ffd3b126958d8d47e5d0c83f32237ef47894ebb3 | in | `pattern/init.rs` | U6a; U6b | ported: U6a | U6a: the record (9 optional strings) and the encoding callback concept (the `FnMut` bound of parse_pattern_string); U6b: process_type and the declarations of process and its steps, with their bodies (`src/url_pattern.cpp`) |
 | `include/ada/url_pattern_list-inl.h` | 663 | cc10307d1973519baa0d8f5c87d532a065bf2bcd | out | - | - | - | url_pattern_list: ada-only, not a web standard |
 | `include/ada/url_pattern_list.h` | 487 | d57267add1171438314261d063a1729e90a065fa | out | - | - | - | url_pattern_list |
 | `include/ada/url_pattern_regex.h` | 89 | 1e19ed634ccb5afa72482a6b9fd15931eda9e527 | part | `pattern/regex.rs` | U6b | planned | the provider concept becomes a Rust trait; the std regex provider is out |
@@ -138,8 +179,8 @@ this table. Test macros = the `TEST`, `TYPED_TEST` and `TEST_F` lines of the fil
 | `src/url.cpp` | 931 | 3a2d6b9925de59a15451b862918b54d14deeeed0 | out | - | - | - | the ada::url type |
 | `src/url_aggregator.cpp` | 1732 | 17dbbac08dda6f329f99031ef869a4d0e105d1bf | in | `host.rs`; `setters.rs`; `url.rs` | U1b; U3 | ported | U1b: the scheme and path edits, the getters, to_string, to_diagram in `url.rs`; parse_host, parse_ipv4, parse_ipv6 (not its AVX-512 block), parse_opaque_host in `host.rs`; U3: the 10 setters, set_host_or_hostname and get_origin in `setters.rs` |
 | `src/url_components.cpp` | 50 | c6f95b624a74207ddc1c10cb10a943d561b6d062 | in | `components.rs` | U1a | ported | check_offset_consistency = validate() |
-| `src/url_pattern.cpp` | 383 | 9b45c80836d2967aa6598933565afa5b20f4f675 | in | `pattern/mod.rs` | U6b | planned | - |
-| `src/url_pattern_helpers.cpp` | 1261 | a6f056019bf110b8b7c471119c211a15f8e5a28a | in | `pattern/canonicalize.rs`; `pattern/tokenizer.rs` | U6a; U6b | planned | - |
+| `src/url_pattern.cpp` | 383 | 9b45c80836d2967aa6598933565afa5b20f4f675 | in | `pattern/init.rs` | U6b | planned | url_pattern_init::process and its 8 process_* steps, the whole file; `init.rs`, the module of the record, where R38's port table says `mod.rs` |
+| `src/url_pattern_helpers.cpp` | 1261 | a6f056019bf110b8b7c471119c211a15f8e5a28a | in | `pattern/tokenizer.rs`; `pattern/parser.rs`; `pattern/canonicalize.rs` | U6a; U6b | ported: U6a | U6a: tokenize (`tokenizer.rs`), generate_segment_wildcard_regexp and escape_regexp_string (`parser.rs`, the 2 helpers of the pattern parser); U6b: the canonicalizers, process_base_url_string, escape_pattern_string, is_absolute_pathname, generate_pattern_string, generate_regular_expression_and_name_list, is_ipv6_address, convert_modifier_to_string |
 | `src/url_pattern_list.cpp` | 1152 | fc6db30ffcd4671e05124f2fb72c72627ac3299d | out | - | - | - | url_pattern_list |
 | `src/url_pattern_list_compiler.h` | 141 | d89755d37c30096d92bb3b797722c04e3757ee5e | out | - | - | - | url_pattern_list |
 | `src/url_pattern_regex.cpp` | 87 | 42321eb8275f65a66cc4b8ee3154e7533199788a | out | - | - | - | the std regex provider |
