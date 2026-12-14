@@ -1,6 +1,6 @@
 # ep9 plan: repository and Cargo workspace
 
-- One root workspace holds the engine, the runtime, the compilers and the tools. `exclude` keeps `third_party`, `fuzz` and `tools/ep9-typecheck` out of it [R09]. [2026-12-14: `exclude` has 12 paths today: also `spikes`, `crates/ep9_rt`, `crates/ep9_inspector`, `crates/ep9_url`, `tools/calprobe`, `tools/cldr-tables`, `tools/hint-set`, `tools/cdp` and `tools/url-ref` (root `Cargo.toml`).]
+- One root workspace holds the engine, the runtime, the compilers and the tools. `exclude` keeps `third_party`, `fuzz` and `tools/ep9-typecheck` out of it [R09]. [2026-12-15: `exclude` has 13 paths today: also `spikes`, `crates/ep9_rt`, `crates/ep9_inspector`, `crates/ep9_url`, `crates/ep9c` (A1 PR-B, PR #73), `tools/calprobe`, `tools/cldr-tables`, `tools/hint-set`, `tools/cdp` and `tools/url-ref` (root `Cargo.toml`).]
 - Dual mode adds 5 crates (`ep9_facts`, `ep9_hints`, `ep9_unit`, `ep9_aot`, `ep9c`) and renames 2 (`ep9_baseline`, `ep9_opt`). The deoptimizer runtime moves into `ep9_vm`.
 - No engine crate depends on tsrs; the AOT review upholds this [R16][R17]. tsrs builds twice outside the root workspace: `tsrs_cli` for `ep9 check`, and `tools/ep9-typecheck` for AOT hints.
 - The Cargo features `jit` and `aot` give three engine binaries. The jitless build keeps T0, the bytecode compiler, the unit loader and the deoptimizer (H5, H27).
@@ -15,7 +15,7 @@ Evidence tags: [R02] [R03] [R04] [R08] [R09] [R13] [R14] [R16] [R17] [TSRS]. Pat
 ```
 ep9/
 ├─ Cargo.toml            # [workspace] resolver = "3"; members = ["crates/*", "tools/*"]
-│                        # exclude = ["third_party", "fuzz", "tools/ep9-typecheck"]   <- required [2026-12-14: + 9 more paths today; the line 3 note]
+│                        # exclude = ["third_party", "fuzz", "tools/ep9-typecheck"]   <- required [2026-12-15: + 10 more paths today; the line 3 note]
 ├─ rust-toolchain.toml   # channel = "1.99.1" (same as tsrs; D8)
 ├─ .gitignore            # /target/  /third_party/*/  !/third_party/patches/
 │                        # /tools/ep9-typecheck/target/  /tools/ep9-typecheck/Cargo.lock      (new)
@@ -52,7 +52,7 @@ ep9/
 |---|---|
 | `third_party` | Path deps under the root become members. The build then fails with "error inheriting edition" [R09]. The `[patch.crates-io]` paths into `third_party/oxc` also need it |
 | `fuzz` | Own workspace on nightly |
-| `tools/ep9-typecheck` | Own `[workspace]` root with tsrs's exact versions. Inside the root workspace, tsrs's Cargo.lock is ignored and its exact pins leak in [R09] [2026-12-14, a note for this table: 9 more excluded paths have no row here: `spikes`, `crates/ep9_rt`, `crates/ep9_inspector`, `crates/ep9_url`, `tools/calprobe` and `tools/cldr-tables` (own workspaces), and `tools/hint-set`, `tools/cdp` and `tools/url-ref` (no Cargo crate); see the line 3 note] |
+| `tools/ep9-typecheck` | Own `[workspace]` root with tsrs's exact versions. Inside the root workspace, tsrs's Cargo.lock is ignored and its exact pins leak in [R09] [2026-12-15, a note for this table: 10 more excluded paths have no row here: `spikes`, `crates/ep9_rt`, `crates/ep9_inspector`, `crates/ep9_url`, `crates/ep9c`, `tools/calprobe` and `tools/cldr-tables` (own workspaces), and `tools/hint-set`, `tools/cdp` and `tools/url-ref` (no Cargo crate); see the line 3 note] |
 
 The 4 new expectation files pin HINT-SET, TYPED-KERNELS, SHORT-RUN and JITLESS-SET ([10-quality.md](./10-quality.md)).
 
@@ -80,7 +80,7 @@ The 4 new expectation files pin HINT-SET, TYPED-KERNELS, SHORT-RUN and JITLESS-S
 | `ep9_hints` (new) | `.ep9h` reader and writer (H37). **Zero dependencies** | no | default | x | x | x | x |
 | `ep9_unit` (new) | Unit container (`.ep9u`, `.o` sections), header and versions, verify; loader (map, register, resolve, install dispatch slots, fallback); writer (`object` crate) [2026-12-14: the writer is own code, `ep9_unit::obj` (row M8-P3-D5), with no `object` crate] | yes (loader) | loader default; writer `aot` | x (loader) | x (loader) | x | - |
 | `ep9_masm` | MacroAssembler x64/arm64 with abstract relocation kinds (H34). JIT finalize, code space, dispatch-table writes, jitdump; unit finalize | yes | `jit` or `aot` | x | - | x | - |
-| `ep9_baseline` (was `ep9_jit_baseline`) | T1 code generator: JIT emit (`jit`) and baseline-AOT emit (`aot`) | yes | `jit` or `aot` | x | - | x | - |
+| `ep9_baseline` (was `ep9_jit_baseline`) | T1 code generator: JIT emit (`jit`) and baseline-AOT emit (`aot`) [2026-12-15: since T1 PR 3 (PR #94, merge `d3b71b23`) the T1 code space and the stub runner tests are in the new internal crate `ep9_tier` (`jit`, on by default; no workspace member depends on it, dep-guards check 29); `ep9_baseline` is the translator only and is empty until the S4b translator PR] | yes | `jit` or `aot` | x | - | x | - |
 | `ep9_opt` (was `ep9_jit_opt`) | T2 (later T3) IR, fact model (H30), passes, regalloc, deopt-metadata emission, OSR; JIT emit and optimized-AOT emit. No deoptimizer runtime | yes | `jit` or `aot` | x | - | x | - |
 | `ep9_aot` (new) | AOT driver: module graph, `.ep9prof` and `.ep9h` loading, hot-set selection, FactSnapshot assembly; calls `ep9_baseline`/`ep9_opt`; writes units through `ep9_unit` | no | `aot` | - | - | x | - |
 | `ep9` | Unstable embedding facade; + unit loading API | minimal | default | x | x | - | - |
@@ -89,7 +89,7 @@ The 4 new expectation files pin HINT-SET, TYPED-KERNELS, SHORT-RUN and JITLESS-S
 | `ep9_inspector` | CDP server, sampling profiler, heap-snapshot writer | no | default | x | x | - | - |
 | `ep9_napi` | Node-API C ABI (D4); stack walks cover AOT frames | yes (FFI) | default | x | x | - | - |
 | `ep9_cli` | Binary `ep9`: run, repl, eval, check, snapshot build, test262 host, Fuzzilli REPRL, JSC-shell API; flags `--jitless`, `--unit`, `--profile-out` | deny; one allowed module (`reprl`, the Fuzzilli REPRL entry, since M4-P0) | default | x | x | - | - |
-| `ep9c` (new) | Binary `ep9c`: `build --bytecode`, `--baseline`, `--opt`, `--profile`, `--hints`, `--tsconfig`, `--emit obj\|blob`, `--all`; `inspect`; `--sound` only if the D17 rule picks (c) | no | `aot` | - | - | x | - |
+| `ep9c` (new) | Binary `ep9c`: `build --bytecode`, `--baseline`, `--opt`, `--profile`, `--hints`, `--tsconfig`, `--emit obj\|blob`, `--all`; `inspect`; `--sound` only if the D17 rule picks (c) [2026-12-15: stage 1 is built (A1 PR-B, PR #73, merge `74d90c8c`): `crates/ep9c`, its own workspace until it joins the root, with `build --bytecode` and `inspect` only] | no | `aot` | - | - | x | - |
 
 - `ep9c` links the engine core. So its compilers use the same intrinsic, builtin and ShapeId tables as the runtime.
 - Tools in the root workspace: `tools/test262` (+ `--force-mode`), `tools/bench` (+ AOT benchmark sets), `tools/difftest` (+ mode x tier, hint chaos), `tools/nodecompat`, `tools/xtask` (§7). [2026-12-14: root tool members today: bench, test262 and xtask; difftest and nodecompat are not built]
