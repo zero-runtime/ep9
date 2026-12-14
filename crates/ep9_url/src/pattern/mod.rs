@@ -286,8 +286,9 @@ impl<E: std::error::Error + 'static> std::error::Error for UrlPatternError<E> {
 /// A URL pattern (<https://urlpattern.spec.whatwg.org/#url-pattern>): ada
 /// `url_pattern<regex_provider>` (`url_pattern.h:319-449`), over a [`RegexProvider`] `R`. It
 /// holds the 8 components, each with its regex when its type is REGEXP (module docs). The
-/// provider that made a pattern is the one to pass to its `exec`, `test` and `match`: a
-/// regex is the provider's handle.
+/// provider that made a pattern is the one to pass to its `exec`, `test` and `match` (or one
+/// with the same handles, [`with_provider`](Self::with_provider)): a regex is the provider's
+/// handle.
 pub struct UrlPattern<R: RegexProvider> {
     /// The protocol component.
     protocol_component: UrlPatternComponent<R::Regex>,
@@ -348,18 +349,50 @@ impl<R: RegexProvider> UrlPattern<R> {
         parser::parse_url_pattern_impl(provider, input, base_url, options)
     }
 
+    /// The same pattern with the provider type `S`, which has the same regex handles: no regex
+    /// is made or dropped. The caller states that the handles of this pattern stay valid with
+    /// the provider it passes later (the provider of `ep9_rt` keeps a pattern apart from its
+    /// engine context, R38 section 7 decision 4: the stored type is a tag, and each call passes
+    /// a provider that holds the context of that call).
+    pub fn with_provider<S: RegexProvider<Regex = R::Regex>>(self) -> UrlPattern<S> {
+        let UrlPattern {
+            protocol_component,
+            username_component,
+            password_component,
+            hostname_component,
+            port_component,
+            pathname_component,
+            search_component,
+            hash_component,
+            ignore_case,
+        } = self;
+        UrlPattern {
+            protocol_component,
+            username_component,
+            password_component,
+            hostname_component,
+            port_component,
+            pathname_component,
+            search_component,
+            hash_component,
+            ignore_case,
+        }
+    }
+
     /// <https://urlpattern.spec.whatwg.org/#dom-urlpattern-exec>: ada `exec`
-    /// (`url_pattern-inl.h:392-398`), the result of [`match`](Self::match).
+    /// (`url_pattern-inl.h:392-398`), the result of [`match`](Self::match). The provider is
+    /// any one with the regex handles of `R` (the one that made the pattern, or one of the
+    /// same handles: [`with_provider`](Self::with_provider)).
     ///
     /// # Errors
     ///
     /// As [`match`](Self::match).
-    pub fn exec(
+    pub fn exec<P: RegexProvider<Regex = R::Regex>>(
         &self,
-        provider: &mut R,
+        provider: &mut P,
         input: UrlPatternInput<'_>,
         base_url: Option<&[u8]>,
-    ) -> Result<Option<UrlPatternResult>, UrlPatternError<R::Error>> {
+    ) -> Result<Option<UrlPatternResult>, UrlPatternError<P::Error>> {
         self.r#match(provider, input, base_url)
     }
 
@@ -371,7 +404,11 @@ impl<R: RegexProvider> UrlPattern<R> {
     /// # Errors
     ///
     /// An error of the provider, as it is.
-    pub fn test_components(&self, provider: &mut R, inputs: [&[u8]; 8]) -> Result<bool, R::Error> {
+    pub fn test_components<P: RegexProvider<Regex = R::Regex>>(
+        &self,
+        provider: &mut P,
+        inputs: [&[u8]; 8],
+    ) -> Result<bool, P::Error> {
         let [
             protocol,
             username,
@@ -401,12 +438,12 @@ impl<R: RegexProvider> UrlPattern<R> {
     ///
     /// [`UrlPatternError::Type`] for an init with a base URL; [`UrlPatternError::Regex`] for
     /// an error of the provider.
-    pub fn test(
+    pub fn test<P: RegexProvider<Regex = R::Regex>>(
         &self,
-        provider: &mut R,
+        provider: &mut P,
         input: UrlPatternInput<'_>,
         base_url_string: Option<&[u8]>,
-    ) -> Result<bool, UrlPatternError<R::Error>> {
+    ) -> Result<bool, UrlPatternError<P::Error>> {
         let url = match input {
             // If input is a URLPatternInit.
             UrlPatternInput::Init(init) => {
@@ -486,12 +523,12 @@ impl<R: RegexProvider> UrlPattern<R> {
     ///
     /// [`UrlPatternError::Type`] for an init with a base URL; [`UrlPatternError::Regex`] for
     /// an error of the provider.
-    pub fn r#match(
+    pub fn r#match<P: RegexProvider<Regex = R::Regex>>(
         &self,
-        provider: &mut R,
+        provider: &mut P,
         input: UrlPatternInput<'_>,
         base_url_string: Option<&[u8]>,
-    ) -> Result<Option<UrlPatternResult>, UrlPatternError<R::Error>> {
+    ) -> Result<Option<UrlPatternResult>, UrlPatternError<P::Error>> {
         let [
             protocol,
             username,
@@ -1437,6 +1474,59 @@ mod tests {
             Ok(false)
         );
         assert!(format!("{p:?}").contains("pathname: \"/a\""));
+    }
+
+    /// `with_provider` keeps the handles: a pattern made by one provider type runs its exec,
+    /// test and match with another of the same regex type (the form of `ep9_rt`, phase U6c),
+    /// and the handles it passes are the ones the first provider made.
+    #[test]
+    fn a_pattern_moves_to_a_provider_of_the_same_handles() {
+        /// A second provider of `usize` handles: it records the handles it gets and matches
+        /// every input with one empty capture group.
+        #[derive(Default)]
+        struct Second {
+            used: Vec<usize>,
+        }
+        impl RegexProvider for Second {
+            type Regex = usize;
+            type Error = ();
+            fn create(&mut self, _: &str, _: bool) -> Result<Option<usize>, ()> {
+                Ok(None)
+            }
+            fn search(&mut self, _: &str, re: &usize) -> Result<Option<Vec<Option<String>>>, ()> {
+                self.used.push(*re);
+                Ok(Some(vec![Some(String::new())]))
+            }
+            fn is_match(&mut self, _: &str, re: &usize) -> Result<bool, ()> {
+                self.used.push(*re);
+                Ok(true)
+            }
+        }
+        let mut recorder = Recorder::default();
+        let p = from_init(&mut recorder, &[("pathname", "/(a)"), ("search", "(b)")]).unwrap();
+        assert_eq!(recorder.created.len(), 2);
+        let p: UrlPattern<Second> = p.with_provider();
+        assert_eq!(p.get_pathname(), b"/(a)");
+        let mut second = Second::default();
+        let input = init(&[("pathname", "/a"), ("search", "b")]);
+        assert_eq!(
+            p.test(&mut second, UrlPatternInput::Init(&input), None),
+            Ok(true)
+        );
+        let m = p
+            .exec(&mut second, UrlPatternInput::Init(&input), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(m.pathname.groups, vec![(b"0".to_vec(), Some(Vec::new()))]);
+        assert_eq!(second.used, vec![0, 1, 0, 1]);
+        // And back: the same pattern strings and handles.
+        let p: UrlPattern<Recorder> = p.with_provider();
+        assert_eq!(p.get_search(), b"(b)");
+        assert_eq!(
+            p.test(&mut recorder, UrlPatternInput::Init(&input), None),
+            Ok(false)
+        );
+        assert_eq!(recorder.asked, vec![("/a".to_string(), 0)]);
     }
 
     /// The 3 statics of ada (`url_pattern.h:135-148`) and their getters
