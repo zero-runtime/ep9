@@ -133,9 +133,12 @@ for d in "${corpus[@]}"; do
   mkdir -p "$d"
 done
 
+# The dictionary: dict/url.dict for the URL targets (url_*), dict/js.dict for the others.
+dict=dict/js.dict
+case "$target" in url_*) dict=dict/url.dict ;; esac
 args=(
   "-artifact_prefix=$art/"
-  "-dict=dict/js.dict"
+  "-dict=$dict"
   "-timeout=${FUZZ_TIMEOUT:-30}"
   "-max_len=${FUZZ_MAX_LEN:-4096}"
   "-rss_limit_mb=4096"

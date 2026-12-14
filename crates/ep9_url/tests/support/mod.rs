@@ -1,0 +1,161 @@
+// ep9 code, not ported from ada-url (R38 section 9: the L1 data tests and the seeded test).
+
+//! The L1 data tests (R38 sections 9.1 and 9.2) and the seeded mutation test (L3, section 9.5)
+//! of phase U1c, on the WPT data of the git-ignored checkout `third_party/ada-url/tests/wpt`
+//! (`scripts/sync-ada-url.sh`; no data file is copied into the repo).
+//!
+//! ```text
+//!  json.rs           the JSON reader: strings as UTF-16 units (a lone surrogate survives)
+//!  wpt_url_tests.rs  urltestdata.json, urltestdata-javascript-only.json and ada's 2 extra
+//!                    files: href and the 9 getters, or the failure; an expected success that
+//!                    the IDNA step blocks is skipped (U2), with pinned counts.
+//!                    verifydnslength_tests.json: has_valid_domain
+//!  mutation.rs       200,000 inputs mutated from the WPT inputs with a fixed seed
+//! ```
+//!
+//! **Why these are crate unit tests.** `src/lib.rs` compiles this folder into the crate's unit
+//! tests (`#[cfg(test)]` and `#[path]`), not as an integration test: the skip rule of the
+//! urltestdata run reads a test-only count in `src/host.rs` (`idna_step`, the IDNA boundary of
+//! phase U2), which an integration test cannot see. The tests call only the public API
+//! (`parse`, `parse_with`, `can_parse`, `can_parse_with`, the getters, `validate`) and the
+//! public `transcode`. Cargo builds no integration test from a subfolder of `tests/` with no
+//! `main.rs`, so this folder is built once.
+//!
+//! **A missing data folder.** A local run without the checkout prints a skip line. CI syncs the
+//! checkout and sets `EP9_URL_REQUIRE_ADA=1`: there a missing folder or file fails (the form of
+//! `tests/port_map.rs`).
+
+use std::path::{Path, PathBuf};
+
+use crate::transcode;
+
+mod json;
+mod mutation;
+mod wpt_url_tests;
+
+/// The urltestdata files of the pin, with their case counts (the objects of the array): the 2
+/// WPT files that `url-constructor.any.js` reads, and ada's 2 extra files in the same form
+/// (R38 section 9.2). A count that differs is a reader bug or a new pin (route ADA-BUMP).
+const URLTESTDATA_FILES: [(&str, usize); 4] = [
+    ("urltestdata.json", 904),
+    ("urltestdata-javascript-only.json", 2),
+    ("ada_extra_urltestdata.json", 28),
+    ("ada_long_urltestdata.json", 1),
+];
+
+/// The data folder, or `None` after a skip line when it is not there and
+/// `EP9_URL_REQUIRE_ADA` is not `1` (then it panics).
+fn wpt_dir(test: &str) -> Option<PathBuf> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/ada-url/tests/wpt");
+    if dir.is_dir() {
+        return Some(dir);
+    }
+    let required = std::env::var("EP9_URL_REQUIRE_ADA").is_ok_and(|v| v == "1");
+    assert!(
+        !required,
+        "EP9_URL_REQUIRE_ADA=1 and no third_party/ada-url/tests/wpt: run scripts/sync-ada-url.sh"
+    );
+    println!("{test}: skipped (no third_party/ada-url/tests/wpt; scripts/sync-ada-url.sh)");
+    None
+}
+
+/// UTF-16 units as the parser's UTF-8 input: `transcode::utf16_to_utf8_lossy`, the path of a
+/// JS string (R38 section 5.1).
+fn utf8(units: &[u16]) -> Vec<u8> {
+    let mut out = Vec::new();
+    transcode::utf16_to_utf8_lossy(units, &mut out);
+    out
+}
+
+/// The values a case expects of a URL that parses (the WPT names), as UTF-8.
+#[derive(Debug)]
+struct Expected {
+    href: Vec<u8>,
+    protocol: Vec<u8>,
+    username: Vec<u8>,
+    password: Vec<u8>,
+    host: Vec<u8>,
+    hostname: Vec<u8>,
+    port: Vec<u8>,
+    pathname: Vec<u8>,
+    search: Vec<u8>,
+    hash: Vec<u8>,
+}
+
+/// One case of a urltestdata file. `origin` (U3, `get_origin`), `relativeTo`, `searchParams`
+/// and `comment` are not read.
+#[derive(Debug)]
+struct Case {
+    /// The index of the object in the file's array (comments count too).
+    index: usize,
+    /// The input, as UTF-8 (through `transcode::utf16_to_utf8_lossy`).
+    input: Vec<u8>,
+    /// The base, when the case has one that is a string (null or no key: none).
+    base: Option<Vec<u8>>,
+    /// `"failure": true`.
+    failure: bool,
+    /// The values a success has; `None` when the case has no href (a failure case).
+    expected: Option<Expected>,
+}
+
+/// The JSON array of the data file `file` of `dir`. Panics on a file that is missing or is not
+/// a JSON array.
+fn read_array(dir: &Path, file: &str) -> Vec<json::Json> {
+    let path = dir.join(file);
+    let text = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    match json::parse(&text).unwrap_or_else(|e| panic!("{file}: {e}")) {
+        json::Json::Array(items) => items,
+        _ => panic!("{file}: not an array"),
+    }
+}
+
+/// The cases of one urltestdata file of `dir`. Panics on a file that is missing or is not in
+/// the urltestdata form.
+fn urltestdata_cases(dir: &Path, file: &str) -> Vec<Case> {
+    let items = read_array(dir, file);
+    let mut cases = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            json::Json::String(_) => continue, // a comment line
+            json::Json::Object(_) => {}
+            _ => panic!("{file} #{index}: neither a comment nor an object"),
+        }
+        let text = |key: &str| item.get(key).and_then(json::Json::as_units).map(utf8);
+        let input = text("input").unwrap_or_else(|| panic!("{file} #{index}: no input"));
+        let failure = match item.get("failure") {
+            None => false,
+            Some(v) => v
+                .as_bool()
+                .unwrap_or_else(|| panic!("{file} #{index}: failure is not a bool")),
+        };
+        let expected = text("href").map(|href| {
+            let field = |key: &str| {
+                text(key).unwrap_or_else(|| panic!("{file} #{index}: an href and no {key}"))
+            };
+            Expected {
+                href,
+                protocol: field("protocol"),
+                username: field("username"),
+                password: field("password"),
+                host: field("host"),
+                hostname: field("hostname"),
+                port: field("port"),
+                pathname: field("pathname"),
+                search: field("search"),
+                hash: field("hash"),
+            }
+        });
+        assert!(
+            failure || expected.is_some(),
+            "{file} #{index}: neither a failure nor an href"
+        );
+        cases.push(Case {
+            index,
+            input,
+            base: text("base"),
+            failure,
+            expected,
+        });
+    }
+    cases
+}
