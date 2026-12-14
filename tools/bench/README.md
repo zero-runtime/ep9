@@ -6,7 +6,7 @@ Benchmark tools ([10-quality](../../docs/plan/10-quality.md) section 2; perf CI 
 | Path | What it does |
 |---|---|
 | `src/` (package `ep9_bench`, bin `ep9-bench`) | Runs a command N times. Writes the instructions retired per run as JSON (schema `ep9-bench/v1`) |
-| `../../.github/scripts/perf-ci-v0.mjs` | perf CI v0: counts the T0 kernels, ci-v0, richards and deltablue under one counter; one JSON (schema `ep9-perf-ci/v1`) and a Markdown table |
+| `../../.github/scripts/perf-ci-v0.mjs` | perf CI v0: counts the T0 kernels, ci-v0, richards and deltablue under one counter; one JSON (schema `ep9-perf-ci/v1`) and a Markdown table [2026-12-14: and the start-up row `startup` (`ep9 -e 0`, no file), read against a budget: "within", "OVER BUDGET" or "no budget" (a record, not a gate)] |
 | `jetstream/node-host.mjs` | JSC-shell host API on node, so JetStream's `cli.js` runs under node |
 | `jetstream/lists.mjs` | Writes `expectations/jetstream-m2.txt` and `jetstream-m7.txt` from the pinned JetStream |
 | `jetstream/run.mjs` | Runs JetStream workloads, one process each, under several configs; prints median scores |
@@ -22,7 +22,7 @@ Benchmark tools ([10-quality](../../docs/plan/10-quality.md) section 2; perf CI 
 | `cross/idle.mjs` | Measures a host's idle baseline for its host file |
 | `lib/stats.mjs` | PERF-NOISE statistics: median, order-statistic interval, verdict, IQR void rule, geomean. Shared by `cross/run.mjs` and `workloads/t0-dispatch.mjs` |
 | `lib/host.mjs` | Host facts, host files, the load guard; `thpMode`, the transparent huge page mode of a Linux host (the bracketed word of `/sys/kernel/mm/transparent_hugepage/enabled`, null elsewhere), which `cross/run.mjs` writes to `host.measured` and `cross/exit2.mjs` copies for m1-exit item 2 |
-| `hosts/<host>.toml` | One file per benchmark host: CPU, cores, OS, gate host or not, idle baseline |
+| `hosts/<host>.toml` | One file per benchmark host: CPU, cores, OS, gate host or not, idle baseline [2026-12-14, a note for this table: also `startup/` (the start-up order file, the start-up budget row of perf CI v0 and `cold.mjs`, the `-e 0` cold-start report of lane L5; see `startup/README.md`) and `workloads/` (the T0 workloads and `t0-dispatch.mjs`; see `workloads/README.md`)] |
 
 ## ep9-bench
 
@@ -66,7 +66,7 @@ node .github/scripts/perf-ci-v0.mjs --ep9 target/release/ep9 --bench target/rele
 workload                               file                                     check, then count
 t0-loop t0-branchy t0-call t0-prop     tools/bench/workloads/<name>.js           output = the `want`
 ci-v0                                  tools/bench/workloads/ci-v0.js            of workloads.mjs
-richards deltablue                     cross/v8v7.mjs --kernel <name> (pinned)  "<name> <N>" lines
+richards deltablue                     cross/v8v7.mjs --kernel <name> (pinned)  "<name> <N>" lines [2026-12-14: and startup: `ep9 -e 0`, no file, no output]
           |
           v
 one ep9 run, no counter: exit 0 and the expected output, else "refused" (no count)

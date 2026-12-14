@@ -120,7 +120,7 @@ also writes `run_paths` (the sorted paths of the tests it ran; a full run leaves
 `cargo xtask m0-exit` item 6 checks with it that each GC-stress shard ran exactly its own files. `expectations/test262-gc-skip.txt`
 lists the 44 tests that run past (or on a slow or busy host can run past) the 60 s timeout
 under GC-stress (9 fail without it too, and are in every `test262.<triple>.jit.txt`; the other
-35 pass without it; its header says why each one is there).
+35 pass without it; its header says why each one is there). [2026-12-14: the file lists 70 tests today; 6 of them fail without GC-stress too (the 5 `tco-*` tests and `sm/Date/two-digit-years.js`); its header gives the count per phase.]
 
 The `exec --json` summary also says where the run came from (`src/provenance.rs`; `cargo xtask
 m1-exit` items 3 and 4 read it): `commit`, `dirty`, `commit_source` (`git` or `env`), `made_by`
@@ -208,7 +208,7 @@ matches it).
 ### In CI
 
 The `test262` job of `.github/workflows/ci.yml` runs the first two steps and the `test262-gc`
-job runs the third, each against `expectations/test262.<target-triple>.jit.txt`:
+job runs the third, each against `expectations/test262.<target-triple>.jit.txt` [2026-12-14: the `test262` job also runs 2 more exec steps against the same file: `exec --preset jitless --json test262-exec-jitless.json` with the runner built with `--no-default-features` (linux-x64 only), and GC-stress with S1 and major GCs only (`EP9_GC_GENERATIONAL=1 EP9_GC_STRESS_MAJOR_EVERY=1`; `exec --gc-stress 1 --feedback-threshold 0 --timeout 60 --skip-list expectations/test262-gc-skip.txt --json test262-exec-gc-major.json` on 8 path prefixes; 4 targets)]:
 
 | Step | Command (after `cargo run --release --locked -p ep9_test262 --`) | Where |
 |---|---|---|

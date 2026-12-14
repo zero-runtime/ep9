@@ -42,7 +42,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 | M4 W7 P4a USP | URLSearchParams (src/web/url.rs, lib/url.js) | no |
 | R38 U4 URL | URL (src/web/url.rs, lib/url.js, on the ada-url port crates/ep9_url) | no |
 | R38 U4b node:url | `node:url`, its WHATWG part (src/web/url.rs, lib/url.js) | no |
-| R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) | no |
+| R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the V8 stack API shim (map M4 W16 piece S1: `Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
 
 ## Stage 1 rules
 
@@ -323,7 +323,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   UTF-16 with ICU, and its next calls can keep bytes of the failed call; ep9 does not.
 - Gap (M): `console.log` of an encoder or decoder shows its own symbol keys; node calls the
   `util.inspect.custom` method (`node/inspect.rs` does not yet). The method is there and gives
-  node's text.
+  node's text. [2026-12-14: this gap is closed: `console.log` and `util.inspect` call the `util.inspect.custom` method of an encoder and a decoder (`node/inspect.rs`, map M4 S4 RT-NODE-B).]
 - Speed: the public `ep9_vm` API has no bulk byte read or write. A host call moves at most 8
   bytes (`get_value_from_buffer` and `set_value_in_buffer` with Float64; a NaN word is 2
   Uint32 moves), so `encode` and `decode` cost one host call per 8 bytes (route W6-HOOKS,
@@ -456,7 +456,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   `tests/e2e.rs` runs it in plain mode only (a `--gc-stress` run of it takes too long).
 - Gap (route `node:util`, stage 4): `console.log` of an Event or an EventTarget does not use
   their `util.inspect.custom` method (node/inspect.rs has no custom inspect), so the text
-  differs from node's.
+  differs from node's. [2026-12-14: `node/inspect.rs` now calls the `util.inspect.custom` method of an Event and an EventTarget (map M4 S4 RT-NODE-B).]
 - Gap: the report of an uncaught listener error has the head `Name: message` (node:
   `Name [CODE]: message`), and its frames of the embedded files differ from node's.
 - Gap (route ep9_vm, the GC): a weak listener (`kWeakHandler`) can live after a GC that would
