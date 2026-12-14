@@ -578,7 +578,14 @@ pub(crate) fn drift(root: &Path) -> Result<Drift, String> {
                         Some(p) => p.clone(),
                     },
                     (_, Some(p)) => {
-                        if after_evidence_tag(&line[..t.start]) || !repo.in_repo(p) {
+                        // A history pin's token is checked at the pin's commit (below), so it
+                        // skips `in_repo`: from GitHub's refs/pull/N/merge (first parent: main's
+                        // squash line) or a squash commit, `git log -- <path>` follows only a
+                        // parent that never held a path that the line added and then removed.
+                        let pinned = pins.history.iter().any(|h| {
+                            h.doc == name && h.token == t.text && line.contains(h.text.as_str())
+                        });
+                        if after_evidence_tag(&line[..t.start]) || (!pinned && !repo.in_repo(p)) {
                             r.external += 1;
                             last_path = None;
                             continue;

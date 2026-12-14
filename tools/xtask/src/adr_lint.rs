@@ -1808,6 +1808,56 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A history pin's token is checked at the pin's commit, also where `git log -- <path>`
+    /// from HEAD finds nothing: GitHub's refs/pull/N/merge (first parent main, a squash line
+    /// that never held the path; both parents lack it, so git follows the first only) and the
+    /// squash commit itself (PR #33 run 49332482195, 6 UNFIXABLE UNUSED HISTORY PIN lines).
+    #[test]
+    fn a_history_pin_holds_on_a_merge_ref_and_a_squash() {
+        let root = std::env::temp_dir().join(format!(
+            "ep9-adr-lint-{}-history-merge-ref",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "line"]);
+        let base = commit(&root, &[("README.md", "# r\n")], "base");
+        // The line adds a file, a dated row cites it with a history pin, then the file goes.
+        const GONE: &str = "crates/ep9_x/src/gone.rs";
+        let added = commit(&root, &[(GONE, "// x\nfn gone() {}\n")], "add");
+        let pins = format!(
+            "history\tH1-x.md\t{GONE}:2\t| 3 Verifier (old set)\t{added}\t^fn gone\\(\\)\n"
+        );
+        let doc = format!("| 3 Verifier (old set) | {GONE}:2 |\n");
+        commit(
+            &root,
+            &[("docs/adr/H1-x.md", &doc), (drift::PINS_FILE, &pins)],
+            "doc",
+        );
+        std::fs::remove_file(root.join(GONE)).unwrap();
+        commit(&root, &[], "drop");
+        let holds = |name: &str| {
+            let d = drift::drift(&root).unwrap();
+            assert!(
+                d.pass() && d.history == 1 && d.external == 0,
+                "{name}: {}\n{:?}",
+                d.summary(),
+                d.lines
+            );
+        };
+        holds("line head");
+        // main: a squash line from `base` that never held the file.
+        git(&root, &["checkout", "-q", "-b", "main", &base]);
+        commit(&root, &[("README.md", "# r2\n")], "main: an older squash");
+        git(&root, &["merge", "-q", "--no-ff", "--no-edit", "line"]);
+        holds("merge ref");
+        git(&root, &["reset", "-q", "--hard", "HEAD^1"]);
+        git(&root, &["merge", "-q", "--squash", "line"]);
+        commit(&root, &[], "the squash");
+        holds("squash");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn a_moved_line_is_drift() {
         let (root, base, _) = full_repo("drift");
