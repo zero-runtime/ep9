@@ -201,3 +201,34 @@ one byte more (a later search can write over it)
 the host and hostname setters refuse a non-ASCII        14,163           14,156 (7 now equal
 value of even length                                                      ada: no mismatch)
 ```
+
+## The U5a run (the fast paths)
+
+The port with the fast paths of phase U5a (`src/fast.rs`) against the same ada build, on the same
+inputs: run-b.py as in the U2 run, run-chains.py as in the U3 run. ada runs its own fast paths
+on the same inputs (they are in its parser), so both sides take them.
+
+```text
+run (b), IDNA inputs (the U2 corpus: 909,750 domains, seed 0x38B0002; 935 urltestdata cases)
+mode         inputs    mismatches   explained (R-UCD, replay)   unexplained
+to-ascii     909,750        2,310                       2,310             0
+to-unicode   909,750        1,223                       1,223             0
+url          910,685        2,014                       2,014             0
+
+run (b), setter chains (the U3 corpus: 1,664 starts, 909,740 domains)
+chains 200,302; setter calls 700,661; 20,178 with a limit
+mismatches 1,941: all explained by R-UCD (26 changed code points), 0 unexplained
+```
+
+The counts are those of the U2 and U3 runs. The port side answers every line of both corpora
+with the same bytes as the port at the U4 head, which has no fast path (urldiff of both on the
+910,685 url lines and the 200,302 chains: 0 lines differ). The U3 corpus has no IdnaTestV2.json
+of the node-test pin (the U3 run's checkout had none, so 10 domains fewer and other seeded
+chains); run-chains.py on a checkout with that file makes 200,302 chains from 1,671 starts:
+1,853 mismatches, 1,850 explained, 3 not explained. Each of the 3 has a length limit and a
+code point whose IDNA data differ between the 2 table sets (U+3DDDB, U+3E8AC, U+3F8CD), and its
+replay under the limit cannot keep every length; the port answers them as at the U4 head.
+
+`cargo test` in crates/ep9_url with `EP9_URL_FAST_CORPUS=<out>/url.jsonl` runs the compares of
+`tests/support/fast_paths.rs` (each fast path against the general parser) on the url corpus:
+910,685 lines, 0 failures.
