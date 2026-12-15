@@ -251,10 +251,13 @@ impl Regex {
         if outcome == Outcome::Match {
             // V8 CopyToOutputRegisters: the first 2 * (captures + 1) registers.
             let groups = self.capture_count() + 1;
-            out.extend(registers[..2 * groups].chunks_exact(2).map(|span| {
-                let (s, e) = (span[0], span[1]);
-                (s >= 0 && e >= 0).then_some((s as usize, e as usize))
-            }));
+            out.extend(
+                registers[..2 * groups]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[s, e]| (s >= 0 && e >= 0).then_some((s as usize, e as usize))),
+            );
         }
         outcome
     }
