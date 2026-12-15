@@ -41,6 +41,10 @@ oxc_resolver = "=11.24.3"
 # As ep9_cli (H40 rule A-3; H27): the jitless runtime is `--no-default-features`.
 default = ["jit"]
 jit = ["ep9_vm/jit"]
+# R39 ticket A-1 (BOUNDARY-SPLIT): the global ep9UrlBench (src/web/url/bench.rs), 4 host functions
+# for the boundary steps of tools/url-ref/url-new.js. A bench build only: no shipped build, CI job or
+# script turns it on.
+url-bench = []
 
 # A copy of the root [profile.release] and [profile.dev-opt] (root Cargo.toml): a [profile] table
 # applies only at the root of the workspace that cargo builds. So ep9rt and ep9 have the same
