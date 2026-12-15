@@ -332,8 +332,9 @@ fn bad_code_is_refused() {
     let table = g.finish(2, 0, false);
     verify(&table).expect("the table code is valid");
     let pc = find(&table, Bytecode::CheckBitInTable);
+    // The bytecode alone, cut 10 bytes in (no jump points past the cut).
     refused(
-        &with_bytes(&table, table.bytes()[..pc + 10].to_vec()),
+        &with_bytes(&table, table.bytes()[pc..pc + 10].to_vec()),
         "the bytecode does not fit in the array",
     );
     // The last bytecode falls through the end (the Backtrack the generator adds is cut).
