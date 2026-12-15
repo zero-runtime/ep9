@@ -424,3 +424,31 @@ fn outcome_rows_keep_every_rx0_pass() {
         assert!(e.contains(why), "{bad:?}: {e}");
     }
 }
+
+/// The pin of the mjsunit checkout.
+const MJSUNIT_PIN: &str = include_str!("../../../third_party/v8-mjsunit.commit");
+
+/// ep9_rx1's crate doc: the header of its port table names the V8 commit of the RX1 port.
+const RX1_LIB: &str = include_str!("../../ep9_rx1/src/lib.rs");
+
+/// The mjsunit pin is the V8 commit of the RX1 port (the plan's rule): a re-pin of the port
+/// that leaves `third_party/v8-mjsunit.commit` behind fails here, so the L4 checks never run
+/// the V8 tests of an older V8. Needs no checkout, so it runs in every ep9_builtins test job.
+#[test]
+fn the_mjsunit_pin_is_the_port_pin() {
+    let pin = MJSUNIT_PIN.trim();
+    assert!(
+        pin.len() == 40 && pin.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "third_party/v8-mjsunit.commit: a full lowercase commit id, not {pin:?}"
+    );
+    let port: Vec<&str> = RX1_LIB
+        .lines()
+        .filter_map(|l| l.strip_prefix("//! | File | Ported from (V8 at "))
+        .filter_map(|rest| rest.strip_suffix(") |"))
+        .collect();
+    assert_eq!(
+        port,
+        [pin],
+        "crates/ep9_rx1/src/lib.rs names the port pin once, and it is the mjsunit pin"
+    );
+}
