@@ -1358,7 +1358,14 @@ mod tests {
     /// the entry) gives the answer of the entry that matches on the body at each scanner call,
     /// and that of the scalar twin: fixed inputs of each path (hits and misses, windows and
     /// tails, with and without a base), then seeded ones after each scheme of the fast path.
+    /// Not under Miri on aarch64: a path segment of 16 bytes or more with a byte to encode goes
+    /// through the url-pct body of the pick (lever UP-21), the NEON one, which Miri cannot run
+    /// (`simd::tests::miri_cannot_run`); the twin tests run the NEON url-scan bodies there.
     #[test]
+    #[cfg_attr(
+        all(miri, target_arch = "aarch64"),
+        ignore = "the parse runs the NEON url-pct body, which Miri cannot run"
+    )]
     fn the_fast_entry_of_each_body() {
         let fixed: [&[u8]; 24] = [
             b"http://example.com/",
@@ -1490,7 +1497,11 @@ mod tests {
     /// in the last 16 bytes and at the end; host bytes with upper case, `x`, a delimiter and a
     /// forbidden byte; an `@` before and after `/ ? #`; the stops of the query and hash runs.
     /// Each case on a host filler and on a path filler, every body under test against the
-    /// scalar twins (`scan::twin` through `check_tables`). Under Miri: lengths 16, 17, 31, 33.
+    /// scalar twins (`scan::twin` through `check_tables`). Under Miri (an interpreter): lengths
+    /// 16, 17, 31, 33, every `start` and both fillers as above; the positions at the first and
+    /// last lane of the W2 window, at both sides of `start` and of each window bound (15, 16,
+    /// 31, 32); at each of them one of the marks, turned with `start`, so each fixed position
+    /// meets all 13.
     #[test]
     fn late_starts_in_the_last_window() {
         use super::super::tests::check_tables;
@@ -1510,7 +1521,27 @@ mod tests {
                     check_tables(&[Table::Scan], "late starts", case, &base, start);
                     case += 1;
                     for pos in len - 16..len {
-                        for (n, &m) in marks.iter().enumerate() {
+                        let picked = if cfg!(miri) {
+                            let edges = [
+                                len - 16,
+                                start.saturating_sub(1),
+                                start,
+                                15,
+                                16,
+                                31,
+                                32,
+                                len - 1,
+                            ];
+                            if !edges.contains(&pos) {
+                                continue;
+                            }
+                            let k = (pos + start) % marks.len();
+                            k..k + 1
+                        } else {
+                            0..marks.len()
+                        };
+                        for n in picked {
+                            let m = marks[n];
                             let mut buf = base.clone();
                             buf[pos] = m;
                             // A second mark later in the window: an '@' after a delimiter,

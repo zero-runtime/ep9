@@ -557,20 +557,30 @@ mod tests {
     /// and of a filler that every set encodes (0x80), at each position a clean byte, a byte to
     /// encode in every set, `%` and every byte value (every value at every position of the
     /// 0x80 filler at the lengths of [`ALL_VALUE_LENS`]; the clean filler at every value is
-    /// twin part 1); `out` empty and with a 5-byte prefix. Under Miri: lengths 15, 16, 17, 31,
-    /// 32, 33, 48.
+    /// twin part 1); `out` empty and with a 5-byte prefix. Under Miri (an interpreter: each
+    /// body reads the same windows at a length whatever the bytes are): lengths 15, 16, 17, 31,
+    /// 32, 33, 48; the positions at both sides of each window bound (0, 15, 16, 31, 32, 47) and
+    /// the first and last lane of the W2 window; at each of them one of the 6 bytes, turned with
+    /// each set, filler and prefix, so a position meets all 6. No body under test (Miri on
+    /// aarch64, an x86-64 build without SSSE3): nothing to compare.
     #[test]
     fn append_equals_scalar() {
         const ALL_VALUE_LENS: [usize; 7] = [16, 17, 31, 32, 33, 47, 48];
+        const VALUES: [u8; 6] = [b'a', 0x80, 0x00, b' ', b'%', 0xFF];
         let lens: Vec<usize> = if cfg!(miri) {
             vec![15, 16, 17, 31, 32, 33, 48]
         } else {
             (0..=80).collect()
         };
         let bodies = bodies_under_test(Table::Pct);
+        if bodies.is_empty() {
+            println!("append_equals_scalar: no body under test");
+            return;
+        }
         let mut want = Vec::new();
         let mut have = Vec::new();
         let mut cases = 0usize;
+        let mut turn = 0usize;
         for set in sets() {
             let mut check = |buf: &[u8], prefix: &[u8]| {
                 want.clear();
@@ -592,17 +602,39 @@ mod tests {
                 cases += 1;
             };
             for &len in &lens {
+                let positions: Vec<usize> = if cfg!(miri) {
+                    let edges = [
+                        0,
+                        15,
+                        16,
+                        31,
+                        32,
+                        47,
+                        len.saturating_sub(16),
+                        len.saturating_sub(1),
+                    ];
+                    (0..len).filter(|p| edges.contains(p)).collect()
+                } else {
+                    (0..len).collect()
+                };
                 for filler in [b'a', 0x80] {
                     let base = vec![filler; len];
                     for prefix in [&b""[..], b"pre:x"] {
                         check(&base, prefix);
-                        for pos in 0..len {
-                            for v in [b'a', 0x80, 0x00, b' ', b'%', 0xFF] {
+                        for &pos in &positions {
+                            let values = if cfg!(miri) {
+                                let k = (pos + turn) % VALUES.len();
+                                &VALUES[k..=k]
+                            } else {
+                                &VALUES[..]
+                            };
+                            for &v in values {
                                 let mut buf = base.clone();
                                 buf[pos] = v;
                                 check(&buf, prefix);
                             }
                         }
+                        turn += 1;
                     }
                     // Every byte value at every position of the 0x80 filler at the window
                     // edges (one window and a tail, 2 windows, a pair and a tail).

@@ -254,10 +254,14 @@ mod tests {
     /// window (8-15 bytes) and the table loop under 8. Lengths 0-80; `location` in the last 17
     /// bytes (every `location` for lengths 8-15); each delimiter of the 4 finders and a
     /// non-delimiter at every position. Every body under test against the scalar twins
-    /// (`check_tables`). Under Miri: lengths 8, 15, 16, 17.
+    /// (`check_tables`). Under Miri (an interpreter): lengths 8, 15, 16, 17 and every `location`
+    /// as above; the positions at both sides of each window bound (0, 7, 8, 15, 16), at both
+    /// sides of `location` and the last; at each of them one of the 7 bytes, turned with the
+    /// `location`, so each fixed position meets all 7.
     #[test]
     fn short_windows_and_late_starts() {
         use super::super::tests::check_tables;
+        const MARKS: [u8; 7] = *b":/\\?[@x";
         let lens: Vec<usize> = if cfg!(miri) {
             vec![8, 15, 16, 17]
         } else {
@@ -275,7 +279,17 @@ mod tests {
                 check_tables(&[Table::Delim], "short windows", case, &base, start);
                 case += 1;
                 for pos in 0..len {
-                    for c in *b":/\\?[@x" {
+                    let marks = if cfg!(miri) {
+                        let edges = [0, 7, 8, 15, 16, start.saturating_sub(1), start, len - 1];
+                        if !edges.contains(&pos) {
+                            continue;
+                        }
+                        let k = (pos + start) % MARKS.len();
+                        &MARKS[k..=k]
+                    } else {
+                        &MARKS[..]
+                    };
+                    for &c in marks {
                         let mut buf = base.clone();
                         buf[pos] = c;
                         check_tables(&[Table::Delim], "short windows", case, &buf, start);

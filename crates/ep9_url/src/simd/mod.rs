@@ -670,7 +670,8 @@ pub(crate) mod tests {
     /// scanners start after "http://"; url-tabs and url-pct read `input[start..]`, a shorter
     /// buffer of this part). Under Miri (an interpreter: minutes, not seconds): the lengths
     /// 15-17, 32, 33 and 48, the positions at the window and word edges, the stop bytes and 6
-    /// others.
+    /// others, 2 of each 3 of them at a position (the third left out turns with the position
+    /// and the length, so a position that 2 lengths share meets every value).
     #[test]
     fn twin_part1_exhaustive_small() {
         print_report("twin_part1_exhaustive_small");
@@ -687,7 +688,7 @@ pub(crate) mod tests {
             (0..=255).collect()
         };
         let mut case = 0;
-        for &len in &lens {
+        for (li, &len) in lens.iter().enumerate() {
             let base: Vec<u8> = (0..len).map(|k| CLEAN[k % CLEAN.len()]).collect();
             let positions: Vec<usize> = if cfg!(miri) {
                 let edges = [0, 7, 8, 15, 16, 31, 32, len.saturating_sub(1)];
@@ -703,7 +704,10 @@ pub(crate) mod tests {
                 case += 1;
             };
             for pos in positions {
-                for &v in &values {
+                for (i, &v) in values.iter().enumerate() {
+                    if cfg!(miri) && i % 3 == (pos + li) % 3 {
+                        continue;
+                    }
                     let mut buf = base.clone();
                     buf[pos] = v;
                     check(&buf);

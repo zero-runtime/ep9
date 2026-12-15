@@ -235,12 +235,17 @@ mod tests {
     /// window of the chunk loop. Lengths 0-40: inputs of one filler byte only, and at each
     /// position one tab, LF or CR in them; the fillers are 0 (the table's index 0 holds 1) and
     /// bytes whose low nibble or bits are near 9, 10 and 13 (with the high bit too). Every body
-    /// under test against the scalar twin (`check_tables`).
+    /// under test against the scalar twin (`check_tables`). Under Miri (an interpreter: a body
+    /// reads the same windows at a length whatever the bytes are): lengths 0, 7, 8, 15, 16, 17
+    /// and every filler; the positions at both sides of each window bound (0, 7, 8, 15, 16) and
+    /// the last; at each of them one of the 3 bytes, turned with the filler, so each position
+    /// meets all 3.
     #[test]
     fn short_and_tail_windows() {
         const FILLERS: [u8; 12] = [
             0x00, 0x01, 0x08, 0x0B, 0x0C, 0x0E, 0x19, 0x1A, 0x1D, 0x89, 0x8A, 0x8D,
         ];
+        const CONTROLS: [u8; 3] = *b"\t\n\r";
         let lens: Vec<usize> = if cfg!(miri) {
             vec![0, 7, 8, 15, 16, 17]
         } else {
@@ -248,12 +253,21 @@ mod tests {
         };
         let mut case = 0;
         for &len in &lens {
-            for filler in FILLERS {
+            for (f, filler) in FILLERS.into_iter().enumerate() {
                 let base = vec![filler; len];
                 check_tables(&[Table::Tabs], "short_and_tail_windows", case, &base, 0);
                 case += 1;
                 for pos in 0..len {
-                    for c in *b"\t\n\r" {
+                    let controls = if cfg!(miri) {
+                        if ![0, 7, 8, 15, 16, len - 1].contains(&pos) {
+                            continue;
+                        }
+                        let k = (pos + f) % CONTROLS.len();
+                        &CONTROLS[k..=k]
+                    } else {
+                        &CONTROLS[..]
+                    };
+                    for &c in controls {
                         let mut buf = base.clone();
                         buf[pos] = c;
                         check_tables(&[Table::Tabs], "short_and_tail_windows", case, &buf, 0);
