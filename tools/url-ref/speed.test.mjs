@@ -1,21 +1,29 @@
 // The runner and reader of the URL speed read (speed.mjs) on made-up runs: the line parsers, the
 // orders, the S-B list filter, the readings and words, and sa, cells and counts end to end with
-// fake engines and a fake valgrind (no URL data, no timing).
+// fake engines and a fake valgrind (no URL data, no timing). The A-1 split (R39 ticket A-1): the
+// modes, --engine-modes, analyzeSplit, the closure word, the summary block, and the modes of the
+// real url-new.js on this node (made-up URLs; the check lines only, no timing).
 //   node --test tools/url-ref/speed.test.mjs
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
+  ALL_MODES,
   analyzeCells,
   analyzeSa,
+  analyzeSplit,
   aimWord,
   BAR_COMPARATOR,
   barWord,
   cachegrindIr,
   cellSchedule,
+  CLOSURE_BOUND,
+  closureWord,
   cmdCells,
   cmdCounts,
   cmdSa,
@@ -32,8 +40,12 @@ import {
   saWord,
   sbFilter,
   scBarWord,
+  SPLIT_MODES,
+  SPLIT_WHAT,
   summarize,
+  UsageError,
 } from "./speed.mjs";
+import { verdict } from "../bench/lib/stats.mjs";
 
 const LINE = "URLBENCH impl=ada-4.0.0 urls=9 bytes=863 passes=20 warmup=1 ok=9 hrefbytes=863 ns=12345";
 
@@ -322,6 +334,138 @@ test("the command line", () => {
   assert.deepEqual(parseArgs(["cells", "--modes", "loop,href", "--out-list", "f"]).modes, ["loop", "href"]);
   assert.throws(() => parseArgs(["sa", "--rounds", "x"]), /whole number/);
   assert.throws(() => parseArgs(["sa", "--rounds"]), /bad argument/);
+  // A-1: --engine-modes collects as --ada and --engine do; those still collect.
+  const c = parseArgs(["cells", "--engine", "a=x", "--engine-modes", "a=loop,s1", "--engine", "b=y", "--engine-modes", "b=loop", "--ada", "n=z"]);
+  assert.deepEqual(c.engineModes, ["a=loop,s1", "b=loop"]);
+  assert.deepEqual(c.engine, ["a=x", "b=y"]);
+  assert.deepEqual(c.ada, ["n=z"]);
+  assert.deepEqual(parseArgs(["cells"]).engineModes, []);
+  assert.equal(parseArgs(["summary", "--split", "s.json"]).split, "s.json");
+});
+
+// ---- the A-1 split (R39 ticket A-1) ----
+
+test("A-1: the split modes and their texts", () => {
+  assert.deepEqual(SPLIT_MODES, ["s1", "s2", "s3", "s4", "j1", "j2", "j3", "j4", "j5"]);
+  assert.deepEqual(ALL_MODES, [...MODES, ...SPLIT_MODES]);
+  for (const m of SPLIT_MODES) assert.equal(typeof SPLIT_WHAT[m], "string");
+  assert.equal(CLOSURE_BOUND, 0.05);
+});
+
+/** A made-up split run: per engine its own modes (the keys of its object), ns per URL with one
+ * spread factor per round (1 + (r % 3) / 1000, the same for every cell of a round). */
+function fakeSplit(base, rounds = 31) {
+  const samples = [];
+  const modes = [...new Set(Object.values(base).flatMap((m) => Object.keys(m)))];
+  const all = [...MODES, ...SPLIT_MODES].filter((m) => modes.includes(m));
+  for (let r = 0; r < rounds + 1; r++) {
+    for (const [engine, perMode] of Object.entries(base)) {
+      for (const mode of all) if (mode in perMode) samples.push({ round: r, warmup: r === 0, engine, mode, ns: r === 0 ? 1 : perMode[mode] * (1 + (r % 3) / 1000) * 10 * 100 });
+    }
+  }
+  const engine_modes = {};
+  for (const [engine, perMode] of Object.entries(base)) if (all.some((m) => !(m in perMode))) engine_modes[engine] = all.filter((m) => m in perMode);
+  return { kind: "cells", urls: 100, passes: 10, rounds, warmup_rounds: 1, engines: Object.keys(base).map((name) => ({ name, argv: [name] })), modes: all, engine_modes, expect_from: "ep9rt", refused: {}, failed: {}, samples };
+}
+
+const SPLIT_BASE = {
+  ep9rt: { loop: 10, canparse: 150, new: 800, href: 920, s1: 60, s2: 90, s3: 160, s4: 250, j1: 260, j2: 230, j3: 210, j4: 220, j5: 30 },
+  "node-jitless": { loop: 20, canparse: 200, new: 650, href: 700, j1: 150, j2: 140, j3: 120, j4: 100, j5: 40 },
+  "ep9rt-default": { href: 930 },
+};
+
+const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), `${a} != ${b}`);
+
+test("A-1: analyzeSplit, the steps, twins, contrasts, node host part, closure and bench check", () => {
+  const a = analyzeSplit(fakeSplit(SPLIT_BASE));
+  // Round factors 1.001, 1.002, 1.000 (r = 1..31): the median factor of a difference is 1.001.
+  const f = 1.001;
+  assert.deepEqual(a.steps.map((s) => `${s.step} ${s.to}-${s.from}`), ["step 1 s1-loop", "step 2 s2-s1", "step 3 s3-s2", "step 4 s4-s3", "host s4-loop"]);
+  [50, 30, 70, 90, 240].forEach((x, i) => near(a.steps[i].v.median, x * f));
+  near(a.steps[0].share, (50 * f) / (920 * f));
+  assert.equal(a.steps[0].v.n, 31);
+  assert.ok(a.steps[0].v.interval);
+  assert.equal(a.steps[3].what, SPLIT_WHAT.s4);
+  // API steps of both engines.
+  assert.deepEqual(a.apiSteps.ep9rt.map((s) => `${s.to}-${s.from}`), ["canparse-loop", "new-canparse", "href-new"]);
+  near(a.apiSteps["node-jitless"][1].v.median, 450 * f);
+  // Twins: net = mode - loop, and the paired gap.
+  const j1 = a.twins.find((w) => w.mode === "j1");
+  near(j1.subject.median, 250 * f);
+  near(j1.comparator.median, 130 * f);
+  near(j1.gap.median, 120 * f);
+  near(a.twins.find((w) => w.mode === "j5").subject.median, 20 * f);
+  near(a.contrasts.private_premium.ep9rt.median, 30 * f);
+  near(a.contrasts.private_premium["node-jitless"].median, 10 * f);
+  near(a.contrasts.host_over_js.median, 30 * f);
+  // node host part = new - j1 - j4 + loop = 650 - 150 - 100 + 20; the gap to ep9rt's s4 - loop.
+  near(a.nodeHost.median, 420 * f);
+  near(a.hostGap.median, -180 * f);
+  // Closure: pred = 250 + 250 + 210 + 200 = 910; 910 / 920 in every round.
+  near(a.closure.ratio.median, 910 / 920);
+  assert.equal(a.closure.ratio.n, 31);
+  near(a.closure.residual.median, 10 * f);
+  assert.equal(a.closure.word, "holds (within 5%)");
+  assert.deepEqual(a.closureMissing, []);
+  near(a.closureNew.median, 710 / 800);
+  near(a.benchCheck.median, 930 / 920);
+  // Every cell with a number: 13 + 9 + 1.
+  assert.equal(a.perCell.length, 23);
+});
+
+test("A-1: the closure word, and no closure when a needed cell has no number", () => {
+  const ratios = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+  const word = (xs) => closureWord(verdict(xs, 1));
+  assert.equal(word(ratios(31, (i) => 1 + ((i % 3) - 1) / 1000)), "holds (within 5%)");
+  assert.equal(word(ratios(31, (i) => 1.0 + (0.08 * i) / 30)), "marginal (an interval end is outside 0.95-1.05)");
+  assert.equal(word(ratios(31, () => 1.1)), "fails (the median is outside 0.95-1.05)");
+  assert.equal(word(ratios(31, () => 0.9)), "fails (the median is outside 0.95-1.05)");
+  assert.equal(word(ratios(31, (i) => (i % 2 ? 0.9 : 1.1))), "no word (void: IQR above 5%, the host was not quiet)");
+  assert.equal(word(ratios(5, () => 1)), "no word (too few rounds)");
+  // s4 refused, j3 failed, or a round of loop missing: no closure, the missing cells named.
+  const refused = fakeSplit(SPLIT_BASE);
+  refused.refused = { "ep9rt s4": "round 3: printed x" };
+  assert.equal(analyzeSplit(refused).closure, null);
+  assert.deepEqual(analyzeSplit(refused).closureMissing, ["ep9rt s4"]);
+  const failed = fakeSplit(SPLIT_BASE);
+  failed.failed = { "ep9rt j3": "check run: exit 1" };
+  assert.deepEqual(analyzeSplit(failed).closureMissing, ["ep9rt j3"]);
+  const cut = fakeSplit(SPLIT_BASE);
+  cut.samples = cut.samples.filter((x) => !(x.engine === "ep9rt" && x.mode === "loop" && x.round === 7));
+  const c = analyzeSplit(cut);
+  assert.equal(c.closure, null);
+  assert.deepEqual(c.closureMissing, ["ep9rt loop"]);
+  assert.equal(c.steps[0].v, null); // step 1 needs loop
+  assert.ok(c.steps[1].v); // step 2 does not
+  assert.equal(c.nodeHost === null, false); // the comparator's cells are all there
+  assert.equal(c.hostGap, null);
+});
+
+test("A-1: the summary block", () => {
+  const split = fakeSplit(SPLIT_BASE);
+  split.refused = { "ep9rt-default href": "round 2: printed x" };
+  const { text, json } = summarize({ split, bw: fakeCells({ ep9rt: { loop: 10, canparse: 200, new: 500, href: 560 } }, MODES) });
+  assert.match(text, /^A-1 split \(R39 ticket A-1; R38 10\.3 steps, R39 2\.5 twins\): ns per URL, median \[95% interval\]; 31 paired rounds \(\+1 warm-up\), 10 timed passes per run, 100 URLs; provisional \(no gate host\)$/m);
+  assert.match(text, /^ {2}engines: ep9rt = ep9rt; node-jitless = node-jitless; ep9rt-default = ep9rt-default \(the builds: the meta lines\)$/m);
+  assert.match(text, /^ {4}s1 +60\.\d \[[\d.]+-[\d.]+\] +- \(no bench host function in node\)$/m);
+  assert.match(text, /^ {4}j1 +260\.\d \[[\d.]+-[\d.]+\] +150\.\d \[[\d.]+-[\d.]+\]$/m);
+  assert.match(text, /^ {4}step 1 +s1 - loop +host call, gives back its argument +50\.\d \[[\d.]+-[\d.]+\] +5\.4%$/m);
+  assert.match(text, /^ {4}host +s4 - loop +the host part of new URL +240\.\d /m);
+  assert.match(text, /^ {4}j1 {2}250\.\d \[[^\]]+\]; 130\.\d \[[^\]]+\]; 120\.\d \[[^\]]+\] {2}construct: /m);
+  assert.match(text, /^ {2}node host part \(D, not measured\): node-jitless new - j1 - j4 \+ loop = 420\.\d /m);
+  assert.match(text, /^ {2}closure \(href\): pred = s4 \+ \(j1 - loop\) \+ \(j4 - loop\) \+ \(j3 - loop\); pred \/ href = 0\.9891 \[0\.9891-0\.9891\] IQR 0\.0%; residual href - pred = 10\.\d \[[^\]]+\] ns; word: holds \(within 5%\) \(provisional \(no gate host\)\)$/m);
+  assert.match(text, /^ {2}closure \(new, information\): \(s4 \+ \(j1 - loop\) \+ \(j4 - loop\)\) \/ new = 0\.8875 /m);
+  // The refused default-build cell: no bench check number, its REFUSED line.
+  assert.match(text, /^ {2}bench build check: ep9rt-default href \/ ep9rt href = - \(information\)$/m);
+  assert.match(text, /^ {2}REFUSED ep9rt-default href: round 2: printed x$/m);
+  assert.equal(json.split.closure.word, "holds (within 5%)");
+  // The boundary workload block keeps its line start; its parenthesis names the split block.
+  assert.match(text, /^ {2}the steps are API differences, not R38 10\.3's component costs \(R38 10\.3's steps: the A-1 split block, an ep9rt with --features url-bench\)$/m);
+  // A closure with a missing cell: the no-word line.
+  const miss = fakeSplit(SPLIT_BASE);
+  miss.failed = { "ep9rt j3": "check run: exit 1" };
+  assert.match(summarize({ split: miss }).text, /^ {2}closure \(href\): pred = .*; no word \(no number for: ep9rt j3\)$/m);
+  assert.match(summarize({ split: miss }).text, /^ {4}j3 +no number \(refused, failed or a round missing\) +120\.\d /m);
 });
 
 // ---- end to end with fake tools ----
@@ -415,6 +559,84 @@ test("cells end to end: a mismatch in the last measured round leaves the cell wi
   assert.match(text, /^ {2}ns per URL: node 500\.0 \[500\.0-500\.0\]$/m); // 2000 ns / (2 passes x 2 URLs)
   assert.doesNotMatch(text, /ns per URL: .*ep9rt/);
   assert.match(text, /^ {2}REFUSED ep9rt href: round 7: printed/m);
+});
+
+test("A-1 cells end to end: --engine-modes, each engine runs only its modes in the one paired run", () => {
+  const list = path.join(dir, "list-split.txt");
+  writeFileSync(list, "u1\nu2\n");
+  const a = tool("eng-sa", FAKE_URLNEW, "ok", path.join(dir, "n-sa"));
+  const b = tool("eng-sb", FAKE_URLNEW, "ok", path.join(dir, "n-sb"));
+  const c = tool("eng-sc", FAKE_URLNEW, "ok", path.join(dir, "n-sc"));
+  const o = (extra) => ({ list, script: "url-new.js", engine: [`ep9rt=${a}`, `node-jitless=${b}`, `ep9rt-default=${c}`], modes: ["loop", "href", "s1", "j1"], expectFrom: "ep9rt", rounds: 6, warmupRounds: 1, passes: 2, work: path.join(dir, "cells-split"), ...extra });
+  const r = cmdCells(o({ engineModes: ["node-jitless=loop,href,j1", "ep9rt-default=href"] }));
+  assert.deepEqual(r.engine_modes, { "node-jitless": ["loop", "href", "j1"], "ep9rt-default": ["href"] });
+  const ran = (engine) => [...new Set(r.samples.filter((x) => x.engine === engine).map((x) => x.mode))].sort();
+  assert.deepEqual(ran("ep9rt"), ["href", "j1", "loop", "s1"]);
+  assert.deepEqual(ran("node-jitless"), ["href", "j1", "loop"]);
+  assert.deepEqual(ran("ep9rt-default"), ["href"]);
+  // 7 rounds (6 + 1 warm-up) of 4 + 3 + 1 cells; runs: 4 expected-line runs, 8 check runs, 56 timed runs.
+  assert.equal(r.samples.length, 7 * 8);
+  assert.deepEqual(r.refused, {});
+  assert.deepEqual(r.failed, {});
+  assert.equal(Number(readFileSync(path.join(dir, "n-sa"), "utf8")), 4 + 4 + 7 * 4);
+  assert.equal(Number(readFileSync(path.join(dir, "n-sb"), "utf8")), 3 + 7 * 3);
+  assert.equal(Number(readFileSync(path.join(dir, "n-sc"), "utf8")), 1 + 7);
+  // Without --engine-modes every engine runs every mode, and the JSON says so.
+  assert.deepEqual(cmdCells(o({ modes: ["loop"], engineModes: undefined })).engine_modes, {});
+  // The usage errors.
+  const bad = (engineModes, re, extra = {}) => assert.throws(() => cmdCells(o({ engineModes, ...extra })), (e) => e instanceof UsageError && re.test(e.message));
+  bad(["node=loop"], /node is not an --engine/);
+  bad(["node-jitless=loop,canparse"], /mode canparse is not in --modes/);
+  bad(["node-jitless=loop", "node-jitless=href"], /given twice/);
+  bad(["ep9rt=loop,href"], /must run every mode/);
+  bad(["node-jitless"], /wants NAME=MODE/);
+  assert.throws(() => cmdCells(o({ modes: ["loop", "xx"] })), (e) => e instanceof UsageError && /unknown mode xx/.test(e.message));
+});
+
+// ---- the real url-new.js on this node (no timing: the check lines only) ----
+
+const URLNEW = fileURLToPath(new URL("./url-new.js", import.meta.url));
+
+test("A-1: url-new.js on node: the old modes and j1-j5 print the computed lines; s1-s4 need ep9UrlBench", () => {
+  const urls = Array.from({ length: 20 }, (_, i) => (i % 4 === 3 ? `HTTP://EXAMPLE.ORG/a/../p${i}?q=${i}` : i % 4 === 2 ? `https://example.com/caf\u00e9/${i}` : `https://example.net/x${i}#h${i}`));
+  const list = path.join(dir, "urlnew-list.txt");
+  writeFileSync(list, urls.join("\n") + "\n");
+  const mixOf = (hs) => hs.reduce((m, h) => (Math.imul(m, 31) + h.charCodeAt(h.length >> 1)) >>> 0, 0);
+  const lenOf = (hs) => hs.reduce((a, h) => a + h.length, 0);
+  const hrefs = urls.map((u) => new URL(u).href);
+  const ring = Array.from({ length: 16 }, (_, k) => urls[k % urls.length]);
+  const j3 = urls.map((_, i) => ring[i & 15]);
+  const n = urls.length;
+  const want = {
+    loop: [lenOf(urls), 0],
+    canparse: [n, 0],
+    new: [n, 0],
+    href: [lenOf(hrefs), mixOf(hrefs)],
+    j1: [n, 0],
+    j2: [n, 0],
+    j3: [lenOf(j3), mixOf(j3)],
+    j4: [n, 0],
+    j5: [n, 0],
+  };
+  for (const [mode, [sum, mix]] of Object.entries(want)) {
+    const r = spawnSync(process.execPath, [URLNEW, list, mode, "2"], { encoding: "utf8" });
+    assert.equal(r.status, 0, `${mode}: ${r.stderr}`);
+    assert.equal(r.stdout, `url-new mode=${mode} urls=${n} passes=2 sum=${sum} mix=${mix}\n`, mode);
+    assert.match(r.stderr, /^url-new ns=\d+$/m);
+  }
+  for (const mode of ["s1", "s2", "s3", "s4"]) {
+    const r = spawnSync(process.execPath, [URLNEW, list, mode, "2"], { encoding: "utf8" });
+    assert.equal(r.status, 2, mode);
+    assert.equal(r.stdout, "");
+    assert.match(r.stderr, /^url-new: mode s\d needs the global ep9UrlBench \(an ep9rt built with --features url-bench\)$/m);
+  }
+  const bad = spawnSync(process.execPath, [URLNEW, list, "xx", "2"], { encoding: "utf8" });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /usage: url-new\.js <list> <loop\|canparse\|new\|href\|s1\|s2\|s3\|s4\|j1\|j2\|j3\|j4\|j5> <passes>/);
+  // The fixture of the a1-s1 smoke: 16 URLs, every one parses on this node.
+  const smoke = readFileSync(fileURLToPath(new URL("./split-smoke.txt", import.meta.url)), "utf8").split("\n").filter((l) => l !== "");
+  assert.equal(smoke.length, 16);
+  for (const u of smoke) assert.ok(URL.canParse(u), u);
 });
 
 test("counts end to end: (count at 2a - count at a) / (a x entries) with a fake valgrind", async () => {
