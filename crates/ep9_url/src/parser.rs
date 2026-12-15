@@ -1042,10 +1042,11 @@ mod tests {
             // 1 slash: the scheme and the authority.
             (b"/x", 2, 27 + 2),
             (b"\\x", 2, 27 + 2),
-            // Else, and empty (the input was "#f"): the href before the hash.
+            // Else, and empty: the href before the hash.
             (b"x", 1, 37 + 1),
             (b"?z", 2, 37 + 2),
-            (b"", 2, 37 + 2),
+            (b"#f", 2, 37 + 2),
+            (b"", 0, 37),
             // ada's formula when it is larger (input 40: 64 > 5 + 40).
             (b"//", 40, 64),
             // A sum past u32::MAX gives u32::MAX (a hint only).
