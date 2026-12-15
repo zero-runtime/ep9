@@ -42,6 +42,10 @@ tools/url-ref/speed.mjs              the paired rounds, the counts and the summa
 scripts/url-ir.sh                    the dev loop of route URL-PARSE-SPEED (a VM queue job): Ir
                                      and heap blocks per entry of both sides (speed.mjs counts),
                                      the Ir aim per set and the top functions; counts only
+crates/ep9_rt/src/web/url/bench.rs   the A-1 split (R39 ticket A-1): the global ep9UrlBench, the
+                                     4 steps of R38 10.3 as host functions; only in a build with
+                                     the cargo feature url-bench (no shipped build has it)
+tools/url-ref/split-smoke.txt        16 made-up URLs: the smoke list of the A-1 split modes
 ```
 
 The 9 numbers are the 8 offsets of ada's url_components (an omitted one is 4294967295) and the
@@ -424,7 +428,8 @@ Where the code and research 38 differ (the code is followed):
   view + can_parse: the JS wrapper, the host call, flatten, the view and the check path, which
   makes no href buffer and is not a full parse), new - canparse (parse - can_parse + 9 numbers +
   href string + URL object), href - new (getter + checksum). The R38 split of the host call from
-  the string view, and of the parse from the href string, stays open.
+  the string view, and of the parse from the href string, stays open. With `--features url-bench`
+  ep9_rt has the 4 steps as host functions (`ep9UrlBench`); the A-1 split below reads them.
 - `ada_parse` of ada's C API (the only API a C reference can call: plan 11 D9) puts its result
   in a heap object (`new ada::result`, freed by `ada_free`), for a failure too: one heap
   allocation per entry more than `ada::parse` of the C++ API, which node calls (by value).
@@ -457,6 +462,105 @@ Where the code and research 38 differ (the code is followed):
 The licence of url-dataset, read at the pin: MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE_APACHE`;
 `package.json` "MIT"). The data is not copied into the repo, so `THIRD-PARTY-LICENSE` has no
 entry for it.
+
+## The A-1 split (R39 ticket A-1)
+
+R39 ticket A-1 (route ARCH-PERF-TOOLCHAIN, RA-2 layer 1: split the cost) closes the open split of
+the boundary workloads above: ns per URL for each of the 4 steps of R38 section 10.3 and for 5 JS
+twins (R39 section 2.5), on ep9rt and node `--jitless`, paired by round. Every number is
+"provisional (no gate host)". The hosts are ep9-x64 and ep9-arm64 (the orchestrator's VM job,
+never the Mac, never inside a gate window). The read is in "The A-1 read" at the end.
+
+The bench global. The cargo feature `url-bench` of ep9_rt (`crates/ep9_rt/Cargo.toml`) adds the
+global `ep9UrlBench` (`crates/ep9_rt/src/web/url/bench.rs`; writable, not enumerable,
+configurable, as `URL`). No shipped build, CI job or script turns the feature on. The default
+build has no such global, and the host object of `lib/url.js` keeps its 10 functions in both
+builds (the tests of `src/web/url/tests.rs`). The 9 modes of `url-new.js`:
+
+```text
+ mode  each URL s                                 holds (a step: over the mode before it)
+ s1    ep9UrlBench.echo(s, undefined, out)        step 1: the host call (load, call with 3
+                                                  arguments, host frame, return)
+ s2    ep9UrlBench.scan(s, undefined, out)        step 2: + the string arguments, flatten, the
+                                                  view, the ASCII scan (a string that is not
+                                                  ASCII: its UTF-8 copy)
+ s3    ep9UrlBench.scanParse(s, undefined, out)   step 3: + ep9_url::parse and the drop of the URL
+ s4    ep9UrlBench.parse(s, undefined, out)       step 4: + the reuse compare, the 9 numbers (9
+                                                  set_index) and the href string; this is
+                                                  host_parse, the function of n.parse
+ j1    new A1TwinPrivate(s)                       twin J1: the URL constructor without the host
+                                                  call and the new URLContext: 3 private fields,
+                                                  a private method (the brand), the #context set
+ j2    new A1TwinPublic(s)                        twin J2: j1 with public fields
+ j3    ring[i & 15].href + the href checksum      twin J3: the href getter (a private method
+                                                  call, 2 private gets) on 16 made objects
+ j4    new TwinContext(s)                         twin J4: URLContext: a new object, 9 array
+                                                  loads, 10 named stores
+ j5    twinBinding.echo(s, undefined, out)        twin J5: an empty JS method call (the base of
+                                                  step 1)
+```
+
+How `new URL(s).href` maps onto the modes:
+
+```text
+ the loop, urls[i]                              loop
+ JS   new URL: 3 private fields, the brand,     j1   (j1 - j2: the cost of the private names)
+      the constructor body, the #context set
+ host n.parse(input, base, out): the call       s1 - loop     step 1
+      + string args, flatten, view, ASCII scan  s2 - s1       step 2
+      + ep9_url::parse                          s3 - s2       step 3
+      + the 9 numbers, the href string          s4 - s3       step 4
+ JS   new URLContext: 9 loads, 10 stores        j4
+ JS   get href + the checksum                   j3
+ (the base of step 1: a JS call)                j5   (s1 - j5: a host call over a JS call)
+```
+
+The engines and cells, in one `speed.mjs cells` run per host (`--engine-modes`), so every derived
+value is paired by round:
+
+```text
+ engine         binary                                  modes                      cells
+ ep9rt          ep9rt --release --features url-bench    loop, canparse, new,        13
+                                                        href, s1-s4, j1-j5
+ node-jitless   node v24.22.1 --jitless                 loop, canparse, new,         9
+                                                        href, j1-j5
+ ep9rt-default  ep9rt --release (default features)      href (the bench build        1
+                                                        check: information)
+```
+
+node has no bench host function, so it has no number for steps 1 to 4 (url-new.js exits 2 there).
+Its host part is derived, not measured: new - j1 - j4 + loop (D; it assumes the twins hold on node
+too). The form: the S-B list (`speed.mjs sblist` with the default ep9rt), 31 measured rounds and 1
+warm-up round, the cell order rotated by one per round, 10 timed passes per run after the check
+pass, `--expect-from ep9rt` (every run must print the line of ep9rt's check run of its mode, else
+the cell is refused and has no number), no cpu pinning (the S-B form), the statistics of
+`tools/bench/lib/stats.mjs` (median, order-statistic 95% interval, the IQR void rule).
+
+The closure check (R39 section 2.5; the 5% bound is a G bound), per host and per round r:
+
+```text
+ pred_r = s4_r + (j1_r - loop_r) + (j4_r - loop_r) + (j3_r - loop_r)
+        = loop + step 1 + step 2 + step 3 + step 4 + net(j1) + net(j4) + net(j3)
+ c_r    = pred_r / href_r          verdict(c, 1.00): median, 95% interval, IQR
+ word   holds     the interval is inside [0.95, 1.05] and the IQR is at most 5%
+        marginal  the median is inside, an interval end is outside
+        fails     the median is outside [0.95, 1.05]
+        no word   the IQR is above 5% (void), or fewer than 6 rounds
+ residual = href - pred (ns, median and interval), printed with every word
+```
+
+Known small biases (each a few interpreter steps): pred counts 3 more `if (...) sum++` and 3 more
+loop bodies than href; j3 reads 16 hot objects where href reads a new one; j1 and s1-s4 hold one
+compare each that href does not. The read states the word and the residual once: no run is
+repeated to reach "holds". `speed.mjs summary --split` prints the block: the cells, the steps with
+their share of href, the twins and their ep9rt - node gap, the contrasts j1 - j2 and s1 - j5, the
+API steps, the node host part, the closure (also against new, as information) and the bench build
+check.
+
+The job is `vm-a1-job.sh` and its runner `run-a1.sh` (outside the repo, as `vm-speed-job.sh`).
+The job builds urlbench, ep9rt (default) and ep9rt `--features url-bench` (release), checks that
+`typeof ep9UrlBench` is "undefined" in the first ep9rt and "object" in the second, makes the S-B
+list, runs the cells and the summary; its last line is `A1-SPLIT DONE rc=<n>`.
 
 ## The U5c read (row URL-SPEED-READ)
 
@@ -545,3 +649,64 @@ The gaps and their next levers (D, from this data only):
   passes of the href string) and the IDNA stack arrays (section 10.4, "only if S-A shows it").
   This read does not show either one apart: the href string is inside new - canparse with the 9
   numbers and the URL object, and the ds2 counts are not split by entry kind.
+
+## The A-1 read (row BOUNDARY-SPLIT-READ)
+
+The cells of this section are empty until the timed runs (the orchestrator fills them from the 2
+summaries). Every number: provisional (no gate host).
+
+| Item | ep9-x64 | ep9-arm64 |
+|---|---|---|
+| head (40 hex) | | |
+| `vm-a1-job.sh` sha256 | | |
+| cpu model, cpus | | |
+| the last line of summary.txt (`A1-SPLIT DONE rc=<n>`) | | |
+| the S-B list: lines kept of the 100,025 DS1 lines | | |
+
+ns per URL, median [95% interval]; "-": no number here (node has no bench host function; a
+paired value between the 2 engines is in the ep9rt column); D: derived, not measured.
+
+| Row | x64 ep9rt | x64 node --jitless | arm64 ep9rt | arm64 node --jitless |
+|---|---|---|---|---|
+| loop | | | | |
+| canparse | | | | |
+| new | | | | |
+| href | | | | |
+| s1 | | - | | - |
+| s2 | | - | | - |
+| s3 | | - | | - |
+| s4 | | - | | - |
+| j1 | | | | |
+| j2 | | | | |
+| j3 | | | | |
+| j4 | | | | |
+| j5 | | | | |
+| step 1 = s1 - loop (share of href) | | - | | - |
+| step 2 = s2 - s1 (share of href) | | - | | - |
+| step 3 = s3 - s2 (share of href) | | - | | - |
+| step 4 = s4 - s3 (share of href) | | - | | - |
+| host part = s4 - loop (share of href) | | - | | - |
+| node host part = new - j1 - j4 + loop (D) | - | | - | |
+| ep9rt host part - node host part (paired) | | - | | - |
+| net j1 = j1 - loop | | | | |
+| net j2 = j2 - loop | | | | |
+| net j3 = j3 - loop | | | | |
+| net j4 = j4 - loop | | | | |
+| net j5 = j5 - loop | | | | |
+| gap j1: net ep9rt - net node (paired) | | - | | - |
+| gap j2 | | - | | - |
+| gap j3 | | - | | - |
+| gap j4 | | - | | - |
+| gap j5 | | - | | - |
+| j1 - j2 (the private names) | | | | |
+| s1 - j5 (a host call over a JS call) | | - | | - |
+| closure: pred / href [interval], IQR | | - | | - |
+| closure: residual href - pred (ns) | | - | | - |
+| closure: word | | - | | - |
+| closure against new (information) | | - | | - |
+| bench build check: ep9rt-default href / ep9rt href | | - | | - |
+
+What the split shows (D, from this data only; each line names the form of R39 section 2.4 it
+feeds: B-1 and B-2 = ticket A-3, B-3 = ticket A-2, B-4 = E8, B-6 only if step 1 shows it):
+
+- (after the data)
