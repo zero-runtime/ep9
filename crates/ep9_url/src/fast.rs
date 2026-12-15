@@ -818,7 +818,8 @@ fn finish_simple_absolute_with_port(
 
     if !rest.rest_simple {
         let mut out = new_hit(scheme.scheme_type, max_len);
-        let mut buffer = input.get(..host_end)?.to_vec();
+        let mut buffer = exact_buffer(not_simple_bound(len, authority_end)?)?;
+        buffer.extend_from_slice(input.get(..host_end)?);
         if parsed_port != OMITTED {
             append_canonical_port(&mut buffer, parsed_port);
         }
@@ -964,7 +965,8 @@ pub(crate) fn try_parse_simple_absolute(
         // The host is a plain domain. The general helpers finish the path, the query and the
         // fragment, so percent-encoding and dot segments do not parse the authority again.
         let mut out = new_hit(scheme.scheme_type, max_len);
-        out.buffer = input.get(..host_end)?.to_vec();
+        out.buffer = exact_buffer(not_simple_bound(len, host_end)?)?;
+        out.buffer.extend_from_slice(input.get(..host_end)?);
         if has_upper {
             lower_host(&mut out.buffer, host_start, host_end);
         }
@@ -1263,6 +1265,36 @@ fn buffer_for(size: usize) -> Option<Vec<u8>> {
     let mut buffer = Vec::new();
     buffer.try_reserve_exact(size).ok()?;
     Some(buffer)
+}
+
+/// The largest size [`exact_buffer`] makes with `Vec::with_capacity`: far below `isize::MAX`
+/// on every target (wasm32 too), so that call cannot panic on its size.
+const WITH_CAPACITY_MAX: usize = 4096;
+
+/// An empty buffer with room for `size` bytes: `Vec::with_capacity` up to
+/// [`WITH_CAPACITY_MAX`] (one block, no grow road), else [`buffer_for`] (`None` when the
+/// target cannot give it). An allocation failure aborts in the first form, as the next push
+/// would.
+fn exact_buffer(size: usize) -> Option<Vec<u8>> {
+    if size <= WITH_CAPACITY_MAX {
+        Some(Vec::with_capacity(size))
+    } else {
+        buffer_for(size)
+    }
+}
+
+/// The room a fast not-simple hit of an input of `len` bytes needs, its authority (the scheme,
+/// the host and the port text as written) ending at `authority_end` (lever UP-19): the
+/// authority (the canonical port is never longer than its text), 1 for the `/` of an empty
+/// path, and 3 for each byte after it (each path, query and fragment byte is at most `%XX`;
+/// `scan_rest` declined every input with a tab, LF or CR, so no byte comes from elsewhere, and
+/// dot segments only cut). So `parse_path` and the query and fragment writers never grow the
+/// href. `None` when the sum does not fit in a `usize` (the fast path declines).
+fn not_simple_bound(len: usize, authority_end: usize) -> Option<usize> {
+    let rest = len.checked_sub(authority_end)?;
+    authority_end
+        .checked_add(1)?
+        .checked_add(rest.checked_mul(3)?)
 }
 
 /// 1 for a byte of a clean HTTP host: `a-z 0-9 - . _ ~`. ada `clean_http_host_byte`
@@ -2283,6 +2315,60 @@ mod tests {
         let buffer = buffer_for(64).unwrap();
         assert!(buffer.is_empty() && buffer.capacity() >= 64);
         assert!(buffer_for(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn not_simple_hit_never_grows() {
+        // Lever UP-19: a fast not-simple hit makes its href with room for the worst case
+        // (`not_simple_bound`), so the path, query and fragment writers never grow it. Every
+        // path, query and fragment byte here needs encoding (each byte of "é" and "€" is
+        // non-ASCII), with and without a port (a kept one, a default one, one with leading
+        // zeros), an empty path (the "/" put in), dot segments, and an upper-case host.
+        let e = "é€";
+        let inputs = [
+            format!("http://h/{e}"),
+            format!("http://h/{e}?{e}#{e}"),
+            format!("http://h?{e}"),
+            format!("http://h#{e}"),
+            format!("http://h?{e}#{e}"),
+            format!("https://Ex.COM/{e}/{e}?{e}"),
+            format!("http://h/a/./b/../{e}"),
+            "http://h/a/./b".to_string(),
+            "http://h/./".to_string(),
+            format!("http://h:8080/{e}?{e}#{e}"),
+            format!("http://h:0081?{e}"),
+            format!("http://h:80/{e}"),
+            format!("http://h:/{e}"),
+            format!("ws://h:65535#{e}"),
+            format!("ftp://h:21/../{e}"),
+        ];
+        for input in &inputs {
+            let fast = hits(input);
+            let b = input.as_bytes();
+            let host_start = b.windows(3).position(|w| w == b"://").unwrap() + 3;
+            let authority_end = b[host_start..]
+                .iter()
+                .position(|c| matches!(c, b'/' | b'?' | b'#'))
+                .map_or(b.len(), |k| host_start + k);
+            let bound = not_simple_bound(b.len(), authority_end).unwrap();
+            assert!(fast.href().len() <= bound, "{input:?}");
+            assert_eq!(fast.buffer.capacity(), bound, "{input:?}: the href grew");
+        }
+        // The bound is a checked sum: a size that does not fit declines.
+        assert_eq!(not_simple_bound(10, 4), Some(4 + 1 + 18));
+        assert_eq!(not_simple_bound(4, 4), Some(5));
+        assert_eq!(not_simple_bound(3, 4), None);
+        assert_eq!(not_simple_bound(usize::MAX, 0), None);
+        assert_eq!(not_simple_bound(usize::MAX, usize::MAX), None);
+        // exact_buffer: `with_capacity` up to 4096 bytes, `try_reserve_exact` above, `None`
+        // for a size the target cannot give.
+        for size in [0, 1, 64, WITH_CAPACITY_MAX] {
+            let buffer = exact_buffer(size).unwrap();
+            assert!(buffer.is_empty());
+            assert_eq!(buffer.capacity(), size);
+        }
+        assert!(exact_buffer(WITH_CAPACITY_MAX + 1).unwrap().capacity() > WITH_CAPACITY_MAX);
+        assert!(exact_buffer(usize::MAX).is_none());
     }
 
     #[test]
