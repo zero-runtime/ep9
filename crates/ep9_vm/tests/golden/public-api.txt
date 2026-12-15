@@ -1518,6 +1518,7 @@ ep9_vm::layout::RT_ALLOC_SITE :: const RT_ALLOC_SITE: usize
 ep9_vm::layout::RT_CALL_ANY :: const RT_CALL_ANY: usize
 ep9_vm::layout::RT_CLONE_WIDEN :: const RT_CLONE_WIDEN: usize
 ep9_vm::layout::RT_COMPARE :: const RT_COMPARE: usize
+ep9_vm::layout::RT_CONSTRUCT :: const RT_CONSTRUCT: usize
 ep9_vm::layout::RT_DEOPT :: const RT_DEOPT: usize
 ep9_vm::layout::RT_FAMILY_ACCESS :: const RT_FAMILY_ACCESS: usize
 ep9_vm::layout::RT_FAMILY_NUMBER :: const RT_FAMILY_NUMBER: usize
@@ -1534,6 +1535,7 @@ ep9_vm::layout::RT_STACK_OVERFLOW :: const RT_STACK_OVERFLOW: usize
 ep9_vm::layout::RT_STEP1 :: const RT_STEP1: usize
 ep9_vm::layout::RT_THROW :: const RT_THROW: usize
 ep9_vm::layout::RT_UNWIND :: const RT_UNWIND: usize
+ep9_vm::layout::RT_UNWIND_FRAME :: const RT_UNWIND_FRAME: usize
 ep9_vm::layout::RtCompareFn :: type RtCompareFn = unsafe extern "SysV64" fn(*mut NativeCx, *mut u64, u32, u32, u64, u64) -> u64
 ep9_vm::layout::RtFn0 :: type RtFn0 = unsafe extern "SysV64" fn(*mut NativeCx, *mut u64, u32) -> u64
 ep9_vm::layout::RtFn1 :: type RtFn1 = unsafe extern "SysV64" fn(*mut NativeCx, *mut u64, u32, u64) -> u64
@@ -1559,12 +1561,14 @@ ep9_vm::layout::RuntimeTable :: impl core::fmt::Debug for RuntimeTable
 ep9_vm::layout::RuntimeTable :: impl core::marker::Send for RuntimeTable (auto)
 ep9_vm::layout::RuntimeTable :: impl core::marker::Sync for RuntimeTable (auto)
 ep9_vm::layout::RuntimeTableTail :: #[repr(c)] struct RuntimeTableTail {}
+ep9_vm::layout::RuntimeTableTail :: field construct: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_access: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_number: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field poll_loop: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field record_call: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field run_t0: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field step1: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field unwind_frame: RtFn0
 ep9_vm::layout::RuntimeTableTail :: impl core::fmt::Debug for RuntimeTableTail
 ep9_vm::layout::RuntimeTableTail :: impl core::marker::Send for RuntimeTableTail (auto)
 ep9_vm::layout::RuntimeTableTail :: impl core::marker::Sync for RuntimeTableTail (auto)

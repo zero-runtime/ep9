@@ -2023,17 +2023,21 @@ const RUNTIME_TABLE_TAIL: crate::layout::RuntimeTableTail = crate::layout::Runti
     poll_loop: rt_poll_loop,
     family_number: rt_family_number,
     family_access: rt_family_access,
+    construct: rt_construct,
+    unwind_frame: rt_unwind_frame,
 };
 
 /// The entries from 14 on in declaration order (the tail of `RuntimeTable::ENTRIES`).
 #[cfg(feature = "spike-native")]
-const TAIL_ENTRIES: [(&str, usize, &str); 6] = [
+const TAIL_ENTRIES: [(&str, usize, &str); 8] = [
     ("step1", layout::RT_STEP1, "RtFn1"),
     ("run_t0", layout::RT_RUN_T0, "RtFn1"),
     ("record_call", layout::RT_RECORD_CALL, "RtFn1"),
     ("poll_loop", layout::RT_POLL_LOOP, "RtFn1"),
     ("family_number", layout::RT_FAMILY_NUMBER, "RtFn1"),
     ("family_access", layout::RT_FAMILY_ACCESS, "RtFn1"),
+    ("construct", layout::RT_CONSTRUCT, "RtFn1"),
+    ("unwind_frame", layout::RT_UNWIND_FRAME, "RtFn0"),
 ];
 
 /// The length of `RuntimeTable::ENTRIES`: the 14 entries of its literal, then [`TAIL_ENTRIES`].
@@ -2287,4 +2291,147 @@ native_fns! {
         // SAFETY: caller contract.
         unsafe { step_entry(cx, fp, off, acc, Some(crate::tier::Family::Access)) }
     }
+}
+
+// ---- T1 entries 20 and 21 (routes T1-CONSTRUCT-RECORD, T1-UNWIND-AT-FP) ----------------------
+//
+// At the end of the file, so no cited line above moves. The entries and their result rules:
+// `layout::RuntimeTableTail`.
+//
+// ```text
+// T1 code (form N) --Construct--> construct(cx, fp, off, acc) --> enter --> RETURN_PC of fp = Exit
+//   --> step_one::step: the T0 Construct arm
+//         IC hit: writes no site word (as T0)    cold: slow::call -> construct_ic::miss (as T0)
+//   --> frames pushed? RETURN_PC of the stub frame = Exit; T0 runs the callee (nested) until
+//       the construct ends --> its result | the exception: error::unwind at the Construct pc
+//   --> RETURN_PC of fp back --> acc (frame fp, next instruction) | 0 + Cx.out_*
+// --throw seam--> unwind_frame(cx, fp, off) --> enter --> RETURN_PC of fp = Exit
+//   --> error::unwind stops at fp --> a handler in fp: the exception, out_fp = fp
+//                                     none: 0, out_fp = caller of fp, out_pc = Exit (pending)
+// ```
+
+/// The name of the opcode at `off` of frame `fp` for an internal error: the opcode after a
+/// prefix, or the byte if it is no opcode.
+fn opcode_name(fp: *mut u64, off: u32) -> String {
+    let fi = FrameRef(fp).info();
+    // SAFETY: the code of a bytecode FunctionInfo is `code_len` bytes of verified bytecode
+    // (the caller's `enter` checked that `off` lies in it).
+    let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+    match ep9_bytecode::decode_at(code, off) {
+        Ok(i) => format!("{:?}", i.opcode),
+        Err(_) => format!("byte {}", code[off as usize]),
+    }
+}
+
+native_fns! {
+    /// [`RuntimeTableTail::construct`](crate::layout::RuntimeTableTail::construct).
+    ///
+    /// # Safety
+    /// As [`rt_poll`].
+    unsafe fn rt_construct(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
+        // SAFETY: caller contract.
+        let (cx, pc) = unsafe { enter(cx, fp, off) };
+        let Some(pc) = pc else {
+            bad_offset(cx, off);
+            return step_exit(cx, fp);
+        };
+        let Some((insn, _)) = site_insn(fp, off, |o| o == Opcode::Construct) else {
+            let name = opcode_name(fp, off);
+            let msg = format!(
+                "ep9 internal error: native code passed opcode {name} at bytecode offset {off} \
+                 to the construct entry"
+            );
+            throw_error(cx, ErrorKind::Error, &msg);
+            return step_exit(cx, fp);
+        };
+        // SAFETY: `pc` is the start of the instruction `insn` of verified code.
+        let end = unsafe { pc.add(insn.size() as usize) };
+        // SAFETY: `fp` is the live frame of the caller (caller contract); the arm and the run
+        // push frames above it only.
+        let saved = unsafe { exit_as_return_pc(fp) };
+        // SAFETY: `pc` is an instruction start of verified code in the live frame `fp`, which
+        // `enter` published.
+        let r = unsafe { crate::interp::step_one::step(cx, pc, fp, acc) };
+        let r = if r == 0 && cx.out_fp.addr() > fp.addr() {
+            // SAFETY: the arm pushed the frames of the construct above `fp` (the state in
+            // `Cx::out_*`), and `fp` returns to the `Exit` stub.
+            unsafe { construct_run(cx, fp, pc, end) }
+        } else {
+            r
+        };
+        // SAFETY: as above; the frames of the construct are gone, so no frame is above the
+        // header of `fp`.
+        unsafe { restore_return_pc(fp, saved) };
+        r
+    }
+
+    /// [`RuntimeTableTail::unwind_frame`](crate::layout::RuntimeTableTail::unwind_frame).
+    ///
+    /// # Safety
+    /// As [`rt_poll`], with an exception pending.
+    unsafe fn rt_unwind_frame(cx: *mut NativeCx, fp: *mut u64, off: u32) -> u64 {
+        // SAFETY: caller contract.
+        let (cx, pc) = unsafe { enter(cx, fp, off) };
+        if cx.rt().pending() == 0 {
+            // A T1 code bug: unwind with nothing pending. Make it a catchable error.
+            let msg = format!("ep9 internal error: native code unwinds at offset {off} with no exception");
+            throw_error(cx, ErrorKind::Error, &msg);
+        }
+        let pc = pc.unwrap_or_else(|| {
+            // A T1 code bug: an offset outside the bytecode. The internal error leaves the
+            // frame: the pc lies outside the code, so no handler of `fp` covers it.
+            bad_offset(cx, off);
+            FrameRef(fp).info().code.wrapping_add(off as usize)
+        });
+        // SAFETY: `fp` is the live frame of the caller (caller contract); the unwind pushes
+        // no frame.
+        let saved = unsafe { exit_as_return_pc(fp) };
+        let r = crate::error::unwind(cx, fp, pc);
+        // SAFETY: as above.
+        unsafe { restore_return_pc(fp, saved) };
+        r
+    }
+}
+
+/// The T0 arm of [`rt_construct`] pushed the construct stub frame and the callee frame above
+/// `fp` (the state in `Cx::out_*`): T0 runs the callee until the construct ends, with the
+/// `Exit` stub as the return pc of the stub frame, and gives its result. An exception that
+/// leaves the callee and the stub is thrown at the `Construct` instruction `pc` of `fp`, which
+/// ends at `end` (the step result rule).
+///
+/// # Safety
+/// `fp` is the live frame of the `Construct` at `pc`, its return pc is the `Exit` stub, and the
+/// state in `Cx::out_*` is the one the arm gave: a frame above `fp`.
+unsafe fn construct_run(cx: &mut Cx, fp: *mut u64, pc: *const u8, end: *const u8) -> u64 {
+    let (to_fp, to_pc, to_acc) = (cx.out_fp, cx.out_pc, cx.tier.out_acc);
+    let stub = FrameRef(to_fp).caller();
+    if stub.caller().0 != fp || !core::ptr::eq(stub.info(), &*cx.rt().construct_stub) {
+        // The arm of `Construct` pushes no other frames: a VM bug. The frames above `fp` are
+        // dropped (they are above the top frame).
+        cx.rt().enter(fp, pc);
+        let msg = "ep9 internal error: the construct entry found no construct stub frame above \
+                   its frame";
+        throw_error(cx, ErrorKind::Error, msg);
+        return step_exit(cx, fp);
+    }
+    // The stub's return pc is the next instruction of `fp`: make it the `Exit` stub, so the run
+    // ends when the construct ends. No restore: the run pops the stub (a return or an unwind).
+    // SAFETY: `stub` is the live construct stub frame right above `fp`.
+    let _ = unsafe { exit_as_return_pc(stub.0) };
+    // SAFETY: the state the arm gave: `to_pc` is the first instruction of the callee's verified
+    // code in its live frame `to_fp`, and the frames from `to_fp` down to the stub, whose return
+    // pc is the `Exit` stub, are live.
+    let v = unsafe { crate::interp::run_from(cx, to_pc, to_fp, to_acc) };
+    // `fp` is the top frame again (the run popped the stub and the callee).
+    cx.rt().enter(fp, pc);
+    if v != 0 {
+        // The construct result (`ConstructReturn` went to the `Exit` stub with it).
+        return v;
+    }
+    // The exception left the callee and the stub (the run stopped at the stub's `Exit`): throw
+    // it at the `Construct` instruction, as T0 does after the stub frame pops. The return pc of
+    // `fp` is still the `Exit` stub, so the walk stops at `fp`.
+    let a = crate::error::unwind(cx, fp, pc);
+    let to = (cx.out_fp, cx.out_pc, a);
+    crate::interp::dsl::step_result(cx, fp, end, to)
 }

@@ -542,7 +542,7 @@ pub const HEAP_TLAB_LIMIT: usize = ep9_heap::Heap::TLAB_LIMIT_OFFSET;
 // Appended at the end, so no line above moves. The entries from 14 on are the fields of
 // [`RuntimeTableTail`], the last field of [`RuntimeTable`]: both are `repr(C)` with one word per
 // entry, so entry `i` is at `8i` as before. Each append is an H13 index (H13-Q3) and moves no
-// version (C-18: the table length is no VM_LAYOUT fact). The next free entry is 20 (offset 160).
+// version (C-18: the table length is no VM_LAYOUT fact). The next free entry is 22 (offset 176).
 
 /// The [`RuntimeTable`] entries from 14 on (T1 stage S4b, the S4 design §4, §5, §9 and §11 row
 /// 5). They take `(cx, fp, off, ..)` and run `Runtime::enter` first, as entries 0-13 do. The
@@ -593,6 +593,22 @@ pub struct RuntimeTableTail {
     /// Entry 19, class F: `step1` for the access family only (`tier::Family::Access`); any
     /// other opcode is an internal error. The step result rule.
     pub family_access: RtFn1,
+    /// Entry 20, the construct seam of form N (route T1-CONSTRUCT-RECORD): runs the
+    /// `Construct` instruction at `off` to its end with its T0 code: the T0 arm (the construct
+    /// IC fast body, else the cold path, which records the site through `construct_ic::miss`),
+    /// then, when the arm pushed the construct stub frame and the callee frame, the callee in
+    /// T0 with the `Exit` stub as the return pc of the stub frame and of `fp`. So the site holds
+    /// what T0 writes. Operand: the accumulator (new.target). The step result rule; never a
+    /// frame push. Another opcode at `off` is an internal error.
+    pub construct: RtFn1,
+    /// Entry 21, the throw seam of form N (route T1-UNWIND-AT-FP): `error::unwind` from the
+    /// instruction at `off` of frame `fp`, with the `Exit` stub as the return pc of `fp`, so the
+    /// walk stops at `fp`. The exception, with `Cx::out_fp` = `fp` and `Cx::out_pc` = the
+    /// handler; or 0, with `Cx::out_fp` = the caller of `fp`, `Cx::out_pc` = the `Exit` stub and
+    /// the exception still pending. Entry 7 walks on below `fp`. With nothing pending it throws
+    /// an internal error first, as entry 7 does; an `off` outside the bytecode is an internal
+    /// error that no handler of `fp` catches.
+    pub unwind_frame: RtFn0,
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -607,3 +623,11 @@ pub const RT_POLL_LOOP: usize = offset_of!(RuntimeTable, tail.poll_loop);
 pub const RT_FAMILY_NUMBER: usize = offset_of!(RuntimeTable, tail.family_number);
 /// VM_LAYOUT. Entry 19 (T1 S4b): the family entry of the access family (class F).
 pub const RT_FAMILY_ACCESS: usize = offset_of!(RuntimeTable, tail.family_access);
+
+// ---- T1 entries 20 and 21 (routes T1-CONSTRUCT-RECORD, T1-UNWIND-AT-FP) ----
+// Appended at the end, so no line above moves: 2 more fields at the end of
+// [`RuntimeTableTail`], each an H13 index (H13-Q3); no version moves (C-18).
+/// VM_LAYOUT. Entry 20: the construct seam `construct`.
+pub const RT_CONSTRUCT: usize = offset_of!(RuntimeTable, tail.construct);
+/// VM_LAYOUT. Entry 21: the throw seam `unwind_frame`.
+pub const RT_UNWIND_FRAME: usize = offset_of!(RuntimeTable, tail.unwind_frame);

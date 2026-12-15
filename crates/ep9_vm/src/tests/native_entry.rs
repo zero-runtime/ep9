@@ -1670,6 +1670,8 @@ fn all_entries(t: &RuntimeTable) -> Vec<(&'static str, usize, usize, usize)> {
         e!(poll_loop, RT_POLL_LOOP),
         e!(family_number, RT_FAMILY_NUMBER),
         e!(family_access, RT_FAMILY_ACCESS),
+        e!(construct, RT_CONSTRUCT),
+        e!(unwind_frame, RT_UNWIND_FRAME),
     ]);
     all
 }
