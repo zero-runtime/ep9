@@ -1101,9 +1101,9 @@ fn corpus_cases() -> (CorpusCases, usize, usize) {
 }
 
 /// The time limit of one case of `differential_test262`: its two compiles, the RX1 code builds
-/// and every exec of the differential, then the names. Each exec stops at [`CORPUS_POLL_CAP`]
-/// polls, but a code build polls nowhere, so only this limit ends one that does not end. A case
-/// past it fails the test: the VM queue and a CI step have no limit per test.
+/// and every exec of the differential, then the names. Each exec stops at its poll cap
+/// ([`poll_cap`]), but a code build polls nowhere, so only this limit ends one that does not
+/// end. A case past it fails the test: the VM queue and a CI step have no limit per test.
 ///
 /// On the VM (linux arm64, release) the longest case took about 23 s, so 120 s in release
 /// (about 5x); debug is 20-30x slower, so 900 s there.
@@ -1161,22 +1161,23 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// The polls one exec may take on the worker thread of [`guarded_differential`]: 200 (about
-/// 200,000 steps; [`POLL_CAP`] elsewhere). The corpus subjects are short, so an exec that needs
-/// more is a catastrophic backtrack: the mjsunit files have many on purpose (regexp-capture-3.js
-/// "NoHang"), and at [`POLL_CAP`] one such case, `/(((.*)*)*x)[^\x00-\xff]/`, took more
-/// than 30 s in release. An `Interrupted` exec is not compared either way.
+/// The polls one exec of a mjsunit-only pair may take on the worker thread of
+/// [`guarded_differential`]: 200 (about 200,000 steps). The corpus subjects are short, so an
+/// exec that needs more is a catastrophic backtrack: the mjsunit files have many on purpose
+/// (regexp-capture-3.js "NoHang"), and at [`POLL_CAP`] one such case,
+/// `/(((.*)*)*x)[^\x00-\xff]/`, took more than 30 s in release. The test262 pairs keep
+/// [`POLL_CAP`]: at 200, 2 of their execs stopped at the cap (1,577 of the mjsunit-only pairs;
+/// VM, linux arm64, release), so the higher cap costs them almost nothing. An `Interrupted`
+/// exec is not compared either way; [`not_compared`] counts it.
 const CORPUS_POLL_CAP: u32 = 200;
 
-/// The poll cap of an exec of [`run_one`] on this thread: [`CORPUS_POLL_CAP`] on the worker of
-/// [`guarded_differential`], else [`POLL_CAP`].
+/// The poll cap of an exec of [`run_one`] on this thread: on the worker of
+/// [`guarded_differential`], [`POLL_CAP`] while a test262 pair runs and [`CORPUS_POLL_CAP`]
+/// otherwise; on any other thread, [`POLL_CAP`].
 fn poll_cap() -> u32 {
-    PROGRESS.with_borrow(|p| {
-        if p.is_some() {
-            CORPUS_POLL_CAP
-        } else {
-            POLL_CAP
-        }
+    PROGRESS.with_borrow(|p| match p {
+        Some(p) if !p.on_test262.load(std::sync::atomic::Ordering::SeqCst) => CORPUS_POLL_CAP,
+        _ => POLL_CAP,
     })
 }
 
@@ -1275,10 +1276,10 @@ fn guarded_differential(
 }
 
 /// The bookkeeping of the guarded corpus run, with no checkout: off its worker thread the poll
-/// cap is [`POLL_CAP`] and [`not_compared`] counts nothing; on it the cap is
-/// [`CORPUS_POLL_CAP`], and each exec not compared counts for the corpus of the case that runs
-/// (a test262 pair or a mjsunit-only pair). `differential_test262` prints both counts and fails
-/// when the execs compared fall under its floor.
+/// cap is [`POLL_CAP`] and [`not_compared`] counts nothing; on it the cap is [`POLL_CAP`] while
+/// a test262 pair runs and [`CORPUS_POLL_CAP`] while a mjsunit-only pair runs, and each exec not
+/// compared counts for the corpus of the case that runs. `differential_test262` prints both
+/// counts and fails when the execs compared fall under its floor.
 #[test]
 fn guarded_run_counts_the_execs_not_compared() {
     use std::sync::Arc;
@@ -1304,12 +1305,15 @@ fn guarded_run_counts_the_execs_not_compared() {
         PROGRESS.set(Some(p));
         assert_eq!(poll_cap(), CORPUS_POLL_CAP);
         case_starts(&test262);
+        assert_eq!(poll_cap(), POLL_CAP);
         assert!(!not_compared(false));
         assert!(not_compared(true));
         case_starts(&mjsunit);
+        assert_eq!(poll_cap(), CORPUS_POLL_CAP);
         assert!(not_compared(true));
         assert!(not_compared(true));
         case_starts(&test262);
+        assert_eq!(poll_cap(), POLL_CAP);
         assert!(!not_compared(false));
     })
     .join()
