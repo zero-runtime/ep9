@@ -478,8 +478,7 @@ pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>
                         at_sign_seen = true;
 
                         if !password_token_seen {
-                            let password_token_location =
-                                authority_view.iter().position(|&b| b == b':');
+                            let password_token_location = helpers::find_byte(authority_view, b':');
                             password_token_seen = password_token_location.is_some();
 
                             if STORE_VALUES {
@@ -728,7 +727,7 @@ pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>
                 let mut view = helpers::substring_from(url_data, input_position);
                 // If c is U+003F (?), then set url's query to the empty string and state to
                 // query state.
-                match view.iter().position(|&b| b == b'?') {
+                match helpers::find_byte(view, b'?') {
                     Some(location) => {
                         view = view.get(..location).unwrap_or(view);
                         state = State::Query;
@@ -812,7 +811,7 @@ pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>
 
                 // Most of the time no percent-encoding is needed, and the '?' is found at
                 // once.
-                match view.iter().position(|&b| b == b'?') {
+                match helpers::find_byte(view, b'?') {
                     Some(location) => {
                         state = State::Query;
                         view = view.get(..location).unwrap_or(view);
@@ -847,7 +846,7 @@ pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>
                             ))
                         {
                             let mut first_base_url_path = helpers::substring_from(base_pathname, 1);
-                            if let Some(loc) = first_base_url_path.iter().position(|&b| b == b'/') {
+                            if let Some(loc) = helpers::find_byte(first_base_url_path, b'/') {
                                 helpers::resize(&mut first_base_url_path, loc);
                             }
                             if checkers::is_normalized_windows_drive_letter(first_base_url_path) {

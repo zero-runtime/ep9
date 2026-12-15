@@ -64,23 +64,66 @@ pub(crate) fn encode_json(view: &[u8], out: &mut Vec<u8>) {
 /// (`helpers.cpp:95-107`, declared at `helpers.h:52-53`).
 pub(crate) fn prune_hash<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
     let view: &'a [u8] = input;
-    let location_of_first = view.iter().position(|&c| c == b'#')?;
+    let location_of_first = find_byte(view, b'#')?;
     let hash = view.get(location_of_first + 1..).unwrap_or_default();
     *input = view.get(..location_of_first).unwrap_or(view);
     Some(hash)
 }
 
-/// The first index at or after `from` of `byte` in `view` (ada `find(byte, from)`).
+/// 0x01 in each byte of a word.
+const LO: u64 = 0x0101_0101_0101_0101;
+/// 0x80 in each byte of a word.
+const HI: u64 = 0x8080_8080_8080_8080;
+
+/// The high bit of each zero byte of `x`. The lowest set bit marks the first zero byte
+/// exactly: a borrow only moves up, so a wrong bit sits above a true zero byte.
+#[inline(always)]
+const fn zero_bytes(x: u64) -> u64 {
+    x.wrapping_sub(LO) & !x & HI
+}
+
+/// The first index of `byte` in `view`: ada's `std::string_view::find(char)` (a memchr call),
+/// 8 bytes a step (the zero-byte test of [`unicode::has_tabs_or_newline_swar`], with the index
+/// of the first match). A view under 8 bytes takes the byte loop. The last step reads the last
+/// 8 bytes, which overlap the word before: those bytes hold no `byte`, so the first set bit is
+/// still the first match. Equal to `view.iter().position(|&c| c == byte)` for every input (the
+/// test `find_byte_equals_the_byte_loop`).
+#[inline]
+pub(crate) fn find_byte(view: &[u8], byte: u8) -> Option<usize> {
+    let pattern = LO * u64::from(byte);
+    let (words, tail) = view.as_chunks::<8>();
+    if words.is_empty() {
+        return view.iter().position(|&c| c == byte);
+    }
+    for (n, w) in words.iter().enumerate() {
+        let z = zero_bytes(u64::from_le_bytes(*w) ^ pattern);
+        if z != 0 {
+            return Some(n * 8 + (z.trailing_zeros() / 8) as usize);
+        }
+    }
+    if tail.is_empty() {
+        return None;
+    }
+    // The last 8 bytes. Those before the tail were read above and hold no `byte`.
+    let z = view
+        .last_chunk::<8>()
+        .map_or(0, |w| zero_bytes(u64::from_le_bytes(*w) ^ pattern));
+    (z != 0).then(|| view.len() - 8 + (z.trailing_zeros() / 8) as usize)
+}
+
+/// The first index at or after `from` of `byte` in `view` (ada `find(byte, from)`), by
+/// [`find_byte`].
 pub(crate) fn find_byte_from(view: &[u8], byte: u8, from: usize) -> Option<usize> {
     let rest = view.get(from..)?;
-    let found = rest.iter().position(|&c| c == byte);
+    let found = find_byte(rest, byte);
     #[cfg(test)]
     scan_count::add(found.map_or(rest.len(), |i| i + 1));
     found.map(|i| i + from)
 }
 
-/// The bytes that [`find_byte_from`] read on this test thread (test builds only): the cost
-/// test of the path shortening reads it.
+/// The bytes that [`find_byte_from`] read on this test thread (test builds only), counted as a
+/// byte loop reads them (up to the match, or all): the cost test of the path shortening reads
+/// it, so the count does not depend on the step of [`find_byte`].
 #[cfg(test)]
 pub(crate) mod scan_count {
     use std::cell::Cell;
@@ -565,6 +608,98 @@ mod tests {
         let mut v: &[u8] = b"no hash";
         assert_eq!(prune_hash(&mut v), None);
         assert_eq!(v, b"no hash");
+    }
+
+    /// The byte loop that [`find_byte`] replaces (its scalar twin).
+    fn position_of(view: &[u8], byte: u8) -> Option<usize> {
+        view.iter().position(|&c| c == byte)
+    }
+
+    /// The old form of [`find_byte_from`].
+    fn find_byte_from_loop(view: &[u8], byte: u8, from: usize) -> Option<usize> {
+        let rest = view.get(from..)?;
+        rest.iter().position(|&c| c == byte).map(|i| i + from)
+    }
+
+    /// `find_byte` equals the byte loop, and `find_byte_from` its old form at every `from`:
+    /// lengths 0..=40 with no match, one match at each position and two at each pair; fillers
+    /// next to the target (they make the wrong bits above a match); every byte value at each
+    /// position of a 17-byte buffer; then seeded buffers of 0..=300 bytes.
+    #[test]
+    fn find_byte_equals_the_byte_loop() {
+        const TARGETS: [u8; 12] = [
+            b'#', b'@', b'/', b'?', b':', b']', b'%', 0x00, 0x01, 0x7F, 0x80, 0xFF,
+        ];
+        let max_len = if cfg!(miri) { 17 } else { 40 };
+        let check = |v: &[u8], t: u8| {
+            assert_eq!(find_byte(v, t), position_of(v, t), "{v:?} {t:#04x}");
+        };
+        let check_from = |v: &[u8], t: u8| {
+            for from in 0..=v.len() + 1 {
+                assert_eq!(
+                    find_byte_from(v, t, from),
+                    find_byte_from_loop(v, t, from),
+                    "{v:?} {t:#04x} from {from}"
+                );
+            }
+        };
+        let mut v = Vec::new();
+        for t in TARGETS {
+            for filler in [b'a', t.wrapping_add(1), t.wrapping_sub(1)] {
+                if filler == t {
+                    continue;
+                }
+                for len in 0..=max_len {
+                    v.clear();
+                    v.resize(len, filler);
+                    check(&v, t);
+                    check_from(&v, t);
+                    for p in 0..len {
+                        v[p] = t;
+                        check(&v, t);
+                        check_from(&v, t);
+                        for q in p + 1..len {
+                            v[q] = t;
+                            check(&v, t);
+                            v[q] = filler;
+                        }
+                        v[p] = filler;
+                    }
+                }
+                v.clear();
+                v.resize(17, filler);
+                for p in 0..17 {
+                    for c in 0..=255u8 {
+                        v[p] = c;
+                        check(&v, t);
+                    }
+                    v[p] = filler;
+                }
+            }
+        }
+        let mut rng = Rng(0x5eed_f1d0_b7e5_0018);
+        let count = if cfg!(miri) { 200 } else { 20_000 };
+        for k in 0..count {
+            let t = TARGETS[k % TARGETS.len()];
+            // Odd k: no `t` in the alphabet, so the scan runs long; then one `t` at a seeded
+            // place (or none).
+            let alphabet = if k % 2 == 0 {
+                [b'a', b'.', t, t.wrapping_add(1), t.wrapping_sub(1), 0x80]
+            } else {
+                [b'a', b'.', b'/', t.wrapping_add(1), t.wrapping_sub(1), 0x80]
+                    .map(|c| if c == t { t.wrapping_add(2) } else { c })
+            };
+            let mut v = rng.bytes(&alphabet, 300);
+            if k % 2 == 1 && !v.is_empty() && k % 4 == 1 {
+                let at = rng.below(v.len());
+                v[at] = t;
+            }
+            check(&v, t);
+            check(&v, b'#');
+            if k % 50 == 0 {
+                check_from(&v, t);
+            }
+        }
     }
 
     #[test]
