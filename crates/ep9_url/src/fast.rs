@@ -610,19 +610,23 @@ struct HitAt {
 }
 
 /// The 8 offsets of a hit (ada writes them field by field: `parser.cpp:1182-1189, 1236-1251,
-/// 1565-1572, 1595-1606, 1618-1629`). The positions go through [`offsets_of`] (rule P-3): one
-/// check of the largest, so a position past the hard bound of the flow breaks it, and the fast
-/// path declines (as one [`offset_of`] per position did). An omitted query or fragment counts
-/// as position 0 there, then is [`OMITTED`]. Inline: the `HitAt` then stays in registers.
+/// 1565-1572, 1595-1606, 1618-1629`). The positions go through [`offsets_of`] (rule P-3) in
+/// order: one check of the last, the largest, so a position past the hard bound of the flow
+/// breaks it, and the fast path declines (as one [`offset_of`] per position did). An omitted
+/// query or fragment takes the position before it there (so the order holds), then is
+/// [`OMITTED`]. Each caller gives `protocol_end < host_start <= host_end <= pathname_start <=
+/// search_start <= hash_start` (lever UP-15). Inline: the `HitAt` then stays in registers.
 #[inline(always)]
 fn hit_components(at: &HitAt, flow: &mut Flow) -> UrlComponents {
+    let search = at.search_start.unwrap_or(at.pathname_start);
+    let hash = at.hash_start.unwrap_or(search);
     let positions = [
         at.protocol_end,
         at.host_start,
         at.host_end,
         at.pathname_start,
-        at.search_start.unwrap_or(0),
-        at.hash_start.unwrap_or(0),
+        search,
+        hash,
     ];
     let [protocol, host, host_end, pathname, search, hash] = offsets_of(positions, flow);
     let given = |part: Option<usize>, offset: u32| if part.is_some() { offset } else { OMITTED };
@@ -2330,6 +2334,74 @@ mod tests {
                 try_parse_simple_relative(pick(), input, &base, u32::MAX, Flow::new()).is_some()
             );
         }
+    }
+
+    /// Lever UP-15: `hit_components` (positions in order, one check of the last) gives the
+    /// components and the flow of one `offset_of` per given position, with `OMITTED` for an
+    /// omitted query or fragment and the port copied; on a flow broken before the call it stays
+    /// broken. Every ordered `HitAt` with `protocol_end` 0-4, `host_start = protocol_end + 2`, the
+    /// host end, the path start, the query and the fragment at or after the part before (each
+    /// of the last 2 given or not), against the bounds 0-24 and `MAX_OFFSET`.
+    #[test]
+    fn hit_components_equal_one_offset_of_each() {
+        let mut cases = 0;
+        for protocol_end in 0..=4usize {
+            let host_start = protocol_end + 2;
+            for host_end in host_start..=host_start + 4 {
+                for pathname_start in host_end..=host_end + 3 {
+                    for search in [None, Some(pathname_start), Some(pathname_start + 3)] {
+                        let after = search.unwrap_or(pathname_start);
+                        for hash in [None, Some(after), Some(after + 1), Some(after + 9)] {
+                            let at = HitAt {
+                                protocol_end,
+                                host_start,
+                                host_end,
+                                port: if host_end % 2 == 0 { OMITTED } else { 8080 },
+                                pathname_start,
+                                search_start: search,
+                                hash_start: hash,
+                            };
+                            for bound in (0..=24).map(Some).chain([None]) {
+                                for broken in [false, true] {
+                                    let flow = || match bound {
+                                        Some(b) => Flow::with_max_offset(b),
+                                        None => Flow::new(),
+                                    };
+                                    let mut got_flow = flow();
+                                    got_flow.too_long = broken;
+                                    let got = hit_components(&at, &mut got_flow);
+                                    let mut each_flow = flow();
+                                    each_flow.too_long = broken;
+                                    let mut each = |p: usize| offset_of(p, &mut each_flow);
+                                    let protocol = each(at.protocol_end);
+                                    let host = each(at.host_start);
+                                    let want = UrlComponents {
+                                        protocol_end: protocol,
+                                        username_end: host,
+                                        host_start: host,
+                                        host_end: each(at.host_end),
+                                        port: at.port,
+                                        pathname_start: each(at.pathname_start),
+                                        search_start: at.search_start.map_or(OMITTED, &mut each),
+                                        hash_start: at.hash_start.map_or(OMITTED, &mut each),
+                                    };
+                                    let case = format!(
+                                        "{protocol_end} {host_end} {pathname_start} {search:?} \
+                                         {hash:?} {bound:?} {broken}"
+                                    );
+                                    assert_eq!(got_flow.too_long, each_flow.too_long, "{case}");
+                                    if !each_flow.too_long {
+                                        assert_eq!(got, want, "{case}");
+                                    }
+                                    cases += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 5 * 5 * 4 * (4 + 4 + 4) * 26 * 2);
     }
 
     #[test]
