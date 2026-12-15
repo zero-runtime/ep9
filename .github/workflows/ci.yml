@@ -1935,7 +1935,7 @@ jobs:
   # lints it (clippy -D warnings, rustdoc -D warnings with private items), runs the ep9_vm RegExp
   # tests with it (src/tests/regexp.rs, regexp_glue.rs and the RX1 tests of regexp_rx1.rs; debug
   # and release, since RX1_NATIVE_NEED is set per profile) and the ep9_builtins RegExp and String
-  # tests (with the edge items E1-E10, which the default build runs on RX0 in build-test).
+  # tests (with the edge items E1-E10, which the default build runs on RX0 in builtins, release-tests and no-jit-units).
   # Rule 25: no measured time yet (est. 30-45 min: a debug and a release build of the ep9_vm lib
   # tests, a debug build of 3 ep9_builtins test files), so 90.
   rx1:
