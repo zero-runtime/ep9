@@ -7,9 +7,10 @@
 // twin bounds, the P2 words), the identity per round, the summary block, j6-j16 of the real
 // url-new.js on this node (plain and --jitless; the bench modes with a stand-in ep9UrlBench), the
 // keys of the dict twin's prototype against url_basics.out, and the loop bookkeeping in each term.
-// The A-2 classes read (phase P2, NB1-NB4): analyzeClasses on a made-up run of 4 url.js variants
+// The A-2 classes read (phase P2, NB1-NB5): analyzeClasses on a made-up run of 4 url.js variants
 // (the falls, the bounds, the d words, K1, K2, the keep words, the total, S-B and its fall), its
-// UsageErrors, a "+" kind that sums the bounds, and the summary block (also end to end).
+// UsageErrors (also a kind in 2 variants), a "+" kind that sums the bounds, the summary block
+// (also end to end), and a measured K1 or K2 failure next to a cell with no number.
 //   node --test tools/url-ref/speed.test.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -1190,6 +1191,27 @@ test("A-2 NB1: the d word: met, short, not met, no bound, no word", () => {
   assert.deepEqual(CLASS_STEPS.map(([k]) => k), ["newc", "hrefn"]);
 });
 
+test("A-2 NB5: a measured K1 or K2 failure is a revert even when a cell has no number; a missing cell alone gives no word", () => {
+  const two = (v1) => analyzeClasses(fakeSplit({ v0: CLASS_BASE.v0, v1 }), { kinds: { v1: "F-1" } }).changes[0];
+  // v1 has no loop cell. href falls 960 -> 880 (K1 holds), canparse rises 150 -> 160 (K2 fails).
+  const c = two({ canparse: 160, new: 760, href: 880 });
+  assert.equal(c.K1, true);
+  assert.deepEqual(c.K2, { ok: false, rises: ["canparse"], missing: ["loop"] });
+  assert.equal(c.word, "revert (K1 or K2 failed: K2: canparse rose past v(k-1)'s interval; no number or no interval for: loop)");
+  // href stays (K1 fails: the fall's interval is [0, 0]), no cell rises: a revert too.
+  const k1 = two({ canparse: 140, new: 760, href: 960 });
+  assert.equal(k1.K1, false);
+  assert.deepEqual(k1.K2, { ok: null, rises: [], missing: ["loop"] });
+  assert.match(k1.word, /^revert \(K1 or K2 failed: K1: the href fall's interval is not above 0; no number or no interval for: loop\)$/);
+  // No failure, a cell missing: no word.
+  const nw = two({ canparse: 140, new: 760, href: 880 });
+  assert.deepEqual([nw.K1, nw.K2.ok], [true, null]);
+  assert.equal(nw.word, "no word (no number or no interval for: loop)");
+  // The summary line names both.
+  const s = summarize({ classes: fakeSplit({ v0: CLASS_BASE.v0, v1: { canparse: 160, new: 760, href: 880 } }), variantKind: ["v1=F-1"] });
+  assert.match(s.text, /^    K1 \(the href fall's interval above 0\): yes; K2 \(no cell's median above v0's interval\): no \(canparse; no number: loop\)$/m);
+});
+
 test("A-2 NB2: the UsageErrors of the variant engines and their kinds", () => {
   const run = fakeSplit(CLASS_BASE);
   const bad = (kinds, re, r = run) => assert.throws(() => analyzeClasses(r, { kinds }), (e) => e instanceof UsageError && re.test(e.message));
@@ -1201,6 +1223,9 @@ test("A-2 NB2: the UsageErrors of the variant engines and their kinds", () => {
   bad({ ...CLASS_KINDS, v2: "F-2" }, /a kind is F-1, C1, S-MIN/);
   bad({ ...CLASS_KINDS, v2: "C1+C1" }, /no repeat/);
   bad({ ...CLASS_KINDS, v4: "C1" }, /v4: not a variant engine/);
+  // A kind in 2 variants (a fix commit after its change): its bound would count twice in the total.
+  bad({ ...CLASS_KINDS, v4: "S-MIN" }, /v4=S-MIN: S-MIN is also the kind of v3/, fakeSplit({ ...CLASS_BASE, v4: CLASS_BASE.v3 }));
+  bad({ v1: "F-1", v2: "C1+F-1", v3: "S-MIN" }, /v2=C1\+F-1: F-1 is also the kind of v1/);
   assert.deepEqual(parseVariantKinds(["v1=F-1", "v2=C1+S-MIN"]), { v1: "F-1", v2: "C1+S-MIN" });
   assert.throws(() => parseVariantKinds(["v1"]), UsageError);
   assert.throws(() => parseVariantKinds(["v1=F-1", "v1=C1"]), /given twice/);

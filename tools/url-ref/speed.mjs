@@ -937,8 +937,11 @@ export function dWord(d, hasFormula) {
  * v(k-1)'s interval) and the keep word. The total is the same from v0 to vN with every kind's
  * bounds summed per round. sb: href of each variant against the comparator; sbFall: href vN / v0
  * ("falls" when the interval's upper end is below 1); benchCheck: the default build's href / vN's
- * (information). UsageError when the variant engines are not exactly v0..vN (N >= 1), when v0 has
- * a kind, or when a vk (k >= 1) has none or an unknown one. */
+ * (information). The keep word is "revert" when K1 or K2 fails on the numbers there are (a cell
+ * with no number does not hide a rise of another cell), "no word" when neither fails and one has
+ * no number, else "keep". UsageError when the variant engines are not exactly v0..vN (N >= 1),
+ * when v0 has a kind, when a vk (k >= 1) has none or an unknown one, or when a kind is in 2
+ * variants (its bound would count twice in the total). */
 export function analyzeClasses(cells, { kinds = {}, comparator = "node-jitless", defaultEngine = "ep9rt-default" } = {}) {
   const names = cells.engines.map((e) => e.name);
   const vs = names.filter((x) => /^v\d+$/.test(x));
@@ -948,12 +951,17 @@ export function analyzeClasses(cells, { kinds = {}, comparator = "node-jitless",
   if ("v0" in kinds) throw new UsageError("--variant-kind v0: v0 is the base url.js and has no kind");
   for (const v of Object.keys(kinds)) if (!want.includes(v)) throw new UsageError(`--variant-kind ${v}: not a variant engine of the run (v0..v${N})`);
   const kindOf = {};
+  const seenIn = {};
   for (let k = 1; k <= N; k++) {
     const kind = kinds[`v${k}`];
     if (kind === undefined) throw new UsageError(`--variant-kind: v${k} has no kind`);
     const parts = kind.split("+");
     if (parts.some((p) => !(p in BOUND_KINDS)) || new Set(parts).size !== parts.length) {
       throw new UsageError(`--variant-kind v${k}=${kind}: a kind is ${Object.keys(BOUND_KINDS).join(", ")}, or several of them joined by + (no repeat)`);
+    }
+    for (const p of parts) {
+      if (p in seenIn) throw new UsageError(`--variant-kind v${k}=${kind}: ${p} is also the kind of ${seenIn[p]} (one variant per change: the total would sum its bound twice)`);
+      seenIn[p] = `v${k}`;
     }
     kindOf[`v${k}`] = parts;
   }
@@ -1005,11 +1013,15 @@ export function analyzeClasses(cells, { kinds = {}, comparator = "node-jitless",
       if (!p?.interval || !c) missing.push(m);
       else if (c.median > p.interval[1]) rises.push(m);
     }
-    const K2 = missing.length ? null : rises.length === 0;
+    // A rise that is measured fails K2 even when another cell has no number.
+    const K2 = rises.length ? false : missing.length ? null : true;
+    const noNumber = [...(K1 === null ? ["href fall"] : []), ...missing];
     let word;
-    if (K1 === null || K2 === null) word = `no word (no number or no interval for: ${[...(K1 === null ? ["href fall"] : []), ...missing].join(", ")})`;
-    else if (K1 && K2) word = "keep (K1, K2)";
-    else word = `revert (K1 or K2 failed: ${[...(K1 ? [] : ["K1: the href fall's interval is not above 0"]), ...(K2 ? [] : [`K2: ${rises.join(", ")} rose past v(k-1)'s interval`])].join("; ")})`;
+    if (K1 === false || K2 === false) {
+      const failed = [...(K1 === false ? ["K1: the href fall's interval is not above 0"] : []), ...(K2 === false ? [`K2: ${rises.join(", ")} rose past v(k-1)'s interval`] : [])];
+      word = `revert (K1 or K2 failed: ${failed.join("; ")}${noNumber.length ? `; no number or no interval for: ${noNumber.join(", ")}` : ""})`;
+    } else if (K1 === null || K2 === null) word = `no word (no number or no interval for: ${noNumber.join(", ")})`;
+    else word = "keep (K1, K2)";
     return { from, to, kind: parts.join("+"), fall, bound, d, K1, K2: { ok: K2, rises, missing }, word };
   };
   const changes = [];
@@ -1131,7 +1143,7 @@ export function classesLines(cells, a) {
       L.push(`    ${label.padEnd(15)} fall ${vText(c.fall[s])} vs ${bt}; d = fall - bound ${vText(c.d[s].v)}: ${c.d[s].word}`);
     }
     L.push(`    cell falls (${c.from} - ${c.to}): ${CLASS_CELLS.map((m) => `${m} ${vText(c.fall[m])}`).join("; ")}`);
-    L.push(`    K1 (the href fall's interval above 0): ${c.K1 === null ? "no word" : c.K1 ? "yes" : "no"}; K2 (no cell's median above ${c.from}'s interval): ${c.K2.ok === null ? `no word (${c.K2.missing.join(", ")})` : c.K2.ok ? "yes" : `no (${c.K2.rises.join(", ")})`}`);
+    L.push(`    K1 (the href fall's interval above 0): ${c.K1 === null ? "no word" : c.K1 ? "yes" : "no"}; K2 (no cell's median above ${c.from}'s interval): ${c.K2.ok === null ? `no word (${c.K2.missing.join(", ")})` : c.K2.ok ? "yes" : `no (${c.K2.rises.join(", ")}${c.K2.missing.length ? `; no number: ${c.K2.missing.join(", ")}` : ""})`}`);
   };
   a.changes.forEach((c) => {
     changeLines(c, `  change ${c.to} ${c.kind} (${c.from} -> ${c.to}):`);
