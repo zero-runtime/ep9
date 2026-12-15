@@ -254,11 +254,12 @@ fn reserve_hint(buffer: &mut Vec<u8>, capacity: usize) {
 }
 
 /// Puts `first` and then `second` in place of `buffer[start..end]`: ada's `std::string::insert`
-/// and `replace` (one move of the bytes after `end`, then a copy of the new bytes). Positions
-/// past the end are clamped, and an `end` before `start` replaces nothing. `Vec::splice` with
-/// a slice iterator fills its gap one byte at a time in its drop; this helper moves the tail
-/// with `copy_within` (a `memmove`) and copies the new bytes with `copy_from_slice` (a
-/// `memcpy`). With nothing after `end`, it truncates and appends.
+/// and `replace`. Positions past the end are clamped, and an `end` before `start` replaces
+/// nothing. With nothing after `end` (the parser's edits: it writes the href from left to
+/// right), it truncates and appends, inline; else [`replace_inside`] moves the tail once.
+/// `Vec::splice` with a slice iterator fills its gap one byte at a time in its drop. An empty
+/// part is not copied (a `memcpy` of 0 bytes is still a call).
+#[inline]
 fn replace_range(buffer: &mut Vec<u8>, start: usize, end: usize, first: &[u8], second: &[u8]) {
     let len = buffer.len();
     let end = end.min(len);
@@ -266,9 +267,19 @@ fn replace_range(buffer: &mut Vec<u8>, start: usize, end: usize, first: &[u8], s
     if end == len {
         buffer.truncate(start);
         buffer.extend_from_slice(first);
-        buffer.extend_from_slice(second);
+        if !second.is_empty() {
+            buffer.extend_from_slice(second);
+        }
         return;
     }
+    replace_inside(buffer, start, end, first, second);
+}
+
+/// [`replace_range`] with bytes after `end` (`start <= end < len`): one move of the tail with
+/// `copy_within` (a `memmove`), then the new bytes with `copy_from_slice` (a `memcpy`).
+#[inline(never)]
+fn replace_inside(buffer: &mut Vec<u8>, start: usize, end: usize, first: &[u8], second: &[u8]) {
+    let len = buffer.len();
     let mid = first.len() + second.len();
     let old_mid = end - start;
     if mid > old_mid {
@@ -284,7 +295,9 @@ fn replace_range(buffer: &mut Vec<u8>, start: usize, end: usize, first: &[u8], s
     if let Some(dst) = buffer.get_mut(start..at) {
         dst.copy_from_slice(first);
     }
-    if let Some(dst) = buffer.get_mut(at..start + mid) {
+    if !second.is_empty()
+        && let Some(dst) = buffer.get_mut(at..start + mid)
+    {
         dst.copy_from_slice(second);
     }
 }
