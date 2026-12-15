@@ -105,7 +105,7 @@ use crate::scheme::{self, SchemeType};
 use crate::simd::{self, Picked, Table};
 use crate::tables;
 use crate::unicode;
-use crate::url::{Flow, HostType, Url, ix, offset_of};
+use crate::url::{Flow, HostType, Url, ix, offset_of, offsets_of};
 
 /// The class of a byte of a plain host: 0 a host byte, 1 a host delimiter (`/ ? # :`), 2
 /// reject (a C0 control, space, a byte at or above 0x7F, `< > @ [ \ ] ^ | %`). ada
@@ -554,18 +554,31 @@ struct HitAt {
 }
 
 /// The 8 offsets of a hit (ada writes them field by field: `parser.cpp:1182-1189, 1236-1251,
-/// 1565-1572, 1595-1606, 1618-1629`). Each position goes through [`offset_of`] (rule P-3): a
-/// position past the hard bound of the flow breaks it, and the fast path declines.
+/// 1565-1572, 1595-1606, 1618-1629`). The positions go through [`offsets_of`] (rule P-3): one
+/// check of the largest, so a position past the hard bound of the flow breaks it, and the fast
+/// path declines (as one [`offset_of`] per position did). An omitted query or fragment counts
+/// as position 0 there, then is [`OMITTED`]. Inline: the `HitAt` then stays in registers.
+#[inline(always)]
 fn hit_components(at: &HitAt, flow: &mut Flow) -> UrlComponents {
+    let positions = [
+        at.protocol_end,
+        at.host_start,
+        at.host_end,
+        at.pathname_start,
+        at.search_start.unwrap_or(0),
+        at.hash_start.unwrap_or(0),
+    ];
+    let [protocol, host, host_end, pathname, search, hash] = offsets_of(positions, flow);
+    let given = |part: Option<usize>, offset: u32| if part.is_some() { offset } else { OMITTED };
     UrlComponents {
-        protocol_end: offset_of(at.protocol_end, flow),
-        username_end: offset_of(at.host_start, flow),
-        host_start: offset_of(at.host_start, flow),
-        host_end: offset_of(at.host_end, flow),
+        protocol_end: protocol,
+        username_end: host,
+        host_start: host,
+        host_end,
         port: at.port,
-        pathname_start: offset_of(at.pathname_start, flow),
-        search_start: at.search_start.map_or(OMITTED, |p| offset_of(p, flow)),
-        hash_start: at.hash_start.map_or(OMITTED, |p| offset_of(p, flow)),
+        pathname_start: pathname,
+        search_start: given(at.search_start, search),
+        hash_start: given(at.hash_start, hash),
     }
 }
 

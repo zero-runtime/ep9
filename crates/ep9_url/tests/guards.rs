@@ -13,10 +13,11 @@
 //!            puts a `)` between the name and the operator
 //!
 //!  src/fast.rs (the fast paths, U5a) ──► no `saturating_` and no `wrapping_` operation;
-//!       its offsets are written only by hit_components (each of the 7 through offset_of)
-//!       and one `components.search_start = offset_of(..)` (rule P-3: a position past the
-//!       bound breaks the flow). Its `usize` positions in the input carry ada's names
-//!       (host_end, ...), so the `+` / `-` guard above does not fit it.
+//!       its offsets are written only by hit_components (the 7 from one offsets_of call:
+//!       one check of the largest position, DL URL-SPEED-P3) and one
+//!       `components.search_start = offset_of(..)` (rule P-3: a position past the bound
+//!       breaks the flow). Its `usize` positions in the input carry ada's names (host_end,
+//!       ...), so the `+` / `-` guard above does not fit it.
 //!
 //!  src/host.rs ──► each ada line that writes `is_valid` (R38 rule P-2) is named: the 26
 //!                  `return is_valid = false` lines at their `Err`, the 5 other lines in a
@@ -155,9 +156,21 @@ fn no_raw_offset_arithmetic() {
     );
 }
 
-#[test]
-fn fast_paths_write_offsets_through_offset_of() {
-    let (name, fast) = FAST;
+/// The `UrlComponents` lines of `hit_components` (DL URL-SPEED-P3): the 6 values of its one
+/// `offsets_of` call, the port, and `OMITTED` for a query or fragment that is not there.
+const HIT_FIELDS: [&str; 8] = [
+    "        protocol_end: protocol,",
+    "        username_end: host,",
+    "        host_start: host,",
+    "        host_end,",
+    "        port: at.port,",
+    "        pathname_start: pathname,",
+    "        search_start: given(at.search_start, search),",
+    "        hash_start: given(at.hash_start, hash),",
+];
+
+/// The findings of [`fast_paths_write_offsets_through_offset_of`] on the text of `fast.rs`.
+fn fast_offset_findings(name: &str, fast: &str) -> Vec<String> {
     let mut found = Vec::new();
     for (n, line) in code_lines(fast) {
         let writes = (line.contains("components.") && line.contains(" = "))
@@ -174,20 +187,48 @@ fn fast_paths_write_offsets_through_offset_of() {
         .nth(1)
         .and_then(|rest| rest.split("\n}\n").next())
         .unwrap_or_default();
-    for offset in OFFSETS {
-        let direct = format!("{offset}: offset_of(at.");
-        let omitted = format!("{offset}: at.{offset}.map_or(OMITTED, |p| offset_of(p, flow))");
-        if !body.contains(&direct) && !body.contains(&omitted) {
+    let one_check = body.contains(
+        "let [protocol, host, host_end, pathname, search, hash] = offsets_of(positions, flow);",
+    );
+    if !one_check || body.matches("offsets_of(").count() != 1 || body.contains("offset_of(") {
+        found.push(format!(
+            "{name}: hit_components does not take its offsets from one offsets_of call"
+        ));
+    }
+    if body.contains(" as ") {
+        found.push(format!("{name}: a cast in hit_components"));
+    }
+    for field in HIT_FIELDS {
+        if !body.lines().any(|l| l == field) {
             found.push(format!(
-                "{name}: hit_components does not write {offset} by offset_of"
+                "{name}: hit_components does not write `{}`",
+                field.trim()
             ));
         }
     }
+    found
+}
+
+/// Rule P-3 in the fast paths: every offset of a hit comes from the one `offsets_of` check of
+/// `hit_components` (DL URL-SPEED-P3; before, one `offset_of` per offset), the relative path's
+/// query start from `offset_of`; no other line writes an offset.
+#[test]
+fn fast_paths_write_offsets_through_offset_of() {
+    let (name, fast) = FAST;
+    let found = fast_offset_findings(name, fast);
     assert!(
         found.is_empty(),
-        "rule P-3: the fast paths write an offset only through offset_of:\n{}",
+        "rule P-3: the fast paths write an offset only through offsets_of or offset_of:\n{}",
         found.join("\n")
     );
+    // The guard finds what it is meant to find.
+    let raw = fast.replace(
+        "        host_end,\n",
+        "        host_end: at.host_end as u32,\n",
+    );
+    assert_eq!(fast_offset_findings(name, &raw).len(), 2);
+    let direct = format!("{fast}\nfn f(u: &mut Url) {{ u.components.host_end = 3; }}\n");
+    assert_eq!(fast_offset_findings(name, &direct).len(), 1);
 }
 
 #[test]
