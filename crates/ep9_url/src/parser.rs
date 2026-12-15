@@ -881,13 +881,14 @@ fn copy_base_authority(url: &mut Url, base: &Url, flow: &mut Flow) {
 
 /// Shortens the path of `url` (the URL Standard "shorten a URL's path"): ada's view of
 /// `get_pathname()`, `helpers::shorten_path` on it, and `update_base_pathname` with a copy when
-/// a segment went (`parser.cpp:2374-2377, 2825-2828`).
+/// a segment went (`parser.cpp:2374-2377, 2825-2828`). The shorter path is a prefix of the
+/// pathname, so `truncate_pathname` cuts it with no copy.
 fn shorten_pathname(url: &mut Url, flow: &mut Flow) {
     let t = url.scheme_type;
     let mut path: &[u8] = url.get_pathname();
     if helpers::shorten_path_view(&mut path, t) {
-        let path = path.to_vec();
-        url.update_base_pathname(&path, flow);
+        let keep = path.len();
+        url.truncate_pathname(keep, flow);
     }
 }
 
