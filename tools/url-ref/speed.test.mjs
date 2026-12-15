@@ -3,10 +3,10 @@
 // fake engines and a fake valgrind (no URL data, no timing). The A-1 split (R39 ticket A-1): the
 // modes, --engine-modes, analyzeSplit, the closure word, the summary block, and the modes of the
 // real url-new.js on this node (made-up URLs; the check lines only, no timing). The A-2 probes
-// (R39 ticket A-2, NA1-NA8): the modes j6-j16, analyzeResidual (the parts, the A-2 closure, the
+// (R39 ticket A-2, NA1-NA9): the modes j6-j16, analyzeResidual (the parts, the A-2 closure, the
 // twin bounds, the P2 words), the identity per round, the summary block, j6-j16 of the real
-// url-new.js on this node (plain and --jitless; the bench modes with a stand-in ep9UrlBench), and
-// the keys of the dict twin's prototype against url_basics.out.
+// url-new.js on this node (plain and --jitless; the bench modes with a stand-in ep9UrlBench), the
+// keys of the dict twin's prototype against url_basics.out, and the loop bookkeeping in each term.
 //   node --test tools/url-ref/speed.test.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -1046,4 +1046,55 @@ test("A-2 NA8: the dict twin's prototype holds URL.prototype's keys, in order, a
   assert.equal(k.dict.filter((x) => x[2]).length, 14);
   assert.deepEqual(k.dict.at(-1), ["Symbol(Symbol.toStringTag)", "value", false, true]);
   assert.equal(k.tag, "URL");
+});
+
+test("A-2 NA9: the loop bookkeeping in each term (README, the known biases), on an additive cost model", () => {
+  // ns per URL of each step of a loop body: C the loop step (i < urls.length, i++), Lu the urls[i]
+  // load, G a string's .length get, A the add into sum, K a count step (if (x) sum++), Q the href
+  // checksum (h.length, the add, mix). P: the parts; g: the href getters of the 3 rings. No step
+  // costs more next to another one (no interaction), so each term is its parts plus bookkeeping.
+  const [C, Lu, G, A, K, Q] = [3, 2, 5, 1, 4, 12];
+  const P = { s1: 50, s2: 70, s3: 200, s4: 240, j1: 250, j2: 240, j4: 210, j5: 20, j6: 290, j11: 100, j12: 80, j13: 190, j14: 180, copy: 700, url: 760, canparse: 90, new: 500 };
+  const g = { j3: 100, j7: 130, j15: 80 };
+  const count = (p) => C + Lu + p + K;
+  const cost = {
+    loop: C + Lu + G + A,
+    canparse: count(P.canparse),
+    new: count(P.new),
+    href: C + Lu + P.url + Q,
+    ...Object.fromEntries(["s1", "s2", "s3", "s4", "j1", "j2", "j4", "j5", "j6", "j11", "j12", "j13", "j14"].map((m) => [m, count(P[m])])),
+    j3: C + g.j3 + Q,
+    j7: C + g.j7 + Q,
+    j15: C + g.j15 + Q,
+    j8: C + Lu + (P.s4 + K) + (P.j1 + K) + (P.j4 + K) + g.j3 + Q,
+    j9: C + Lu + (P.s4 + K) + (P.j6 + K) + (P.j4 + K) + g.j7 + Q,
+    j16: C + Lu + (P.s1 + K) + (P.j1 + K) + (P.j4 + K) + g.j3 + Q,
+    j10: C + Lu + P.copy + Q,
+  };
+  assert.deepEqual(Object.keys(cost).sort(), [...ALL_MODES].sort());
+  const rounds = 6;
+  const per = 3 * 7;
+  const samples = [];
+  for (let r = 0; r < rounds + 1; r++) for (const mode of ALL_MODES) samples.push({ round: r, warmup: r === 0, engine: "ep9rt", mode, ns: cost[mode] * per });
+  const cells = { kind: "cells", urls: 7, passes: 3, rounds, warmup_rounds: 1, engines: [{ name: "ep9rt", argv: ["ep9rt"] }], modes: ALL_MODES, engine_modes: {}, expect_from: "ep9rt", refused: {}, failed: {}, samples };
+  const s = residualSeries(cells, "ep9rt");
+  const at = (xs) => xs[2] / per;
+  // I and I0: up by one urls[i] load and 3 x (a .length get and an add).
+  assert.equal(at(s.I), 0 + Lu + 3 * (G + A));
+  assert.equal(at(s.I0), 0 + Lu + 3 * (G + A));
+  // N: down by the 3 count steps of j9 (j10 does not count).
+  assert.equal(at(s.N), P.copy - (P.s4 + P.j6 + P.j4 + g.j7) - 3 * K);
+  // href - pred holds both: the A-1 closure's own bookkeeping.
+  assert.equal(at(s.href) - at(s.pred), P.url - (P.s4 + P.j1 + P.j4 + g.j3) + Lu + 3 * (G + A) - 3 * K);
+  // The S-MIN new - canparse bound: 1 count step less 1 loop body.
+  assert.equal(at(s.bounds["S-MIN"].newc), P.j1 + P.j13 - P.j14 + K - (G + A));
+  // No bookkeeping in the rest: the bodies they pair have the same form.
+  assert.equal(at(s.U1), P.j6 - P.j1);
+  assert.equal(at(s.U2), g.j7 - g.j3);
+  assert.equal(at(s.U5), P.j11 - P.j12);
+  assert.equal(at(s.X), 0);
+  assert.equal(at(s.L), P.url - P.copy);
+  assert.equal(at(s.bounds["F-1"].newc), P.j6 - P.j1 - (P.j11 - P.j12));
+  assert.equal(at(s.bounds.C1.newc), P.j4 - P.j13);
+  assert.equal(at(s.bounds["S-MIN"].hrefn), g.j3 - g.j15);
 });

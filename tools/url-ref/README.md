@@ -861,11 +861,22 @@ The P1 rule (set before the data):
 - S-MIN without C1 keeps the `setURLContextFromBinding` call and adds its 2 fields after it; its
   bound formula is the same (the context cost cancels in it).
 
-Known small biases (each a few interpreter steps, G), besides the A-1 ones: j8 has one loop
-overhead where pred has 4; j10 reaches its class through `A2CopyURL` and its host function
-through `copyN`, where the real path uses `URL` and `n` (`n` has 11 entries; both are IC hits);
-j15's ring objects get their state by `withContext` after the constructor made one; each ring, as
-j3's, holds 16 objects that stay hot.
+Known small biases (each a few interpreter steps, G), besides the A-1 ones:
+
+- The loop bookkeeping (D; speed.test.mjs NA9 checks it on an additive cost model). A `- loop`
+  takes off a whole loop cell: the loop step, the `urls[i]` load and the body
+  `sum += urls[i].length` (a `.length` get and an add). pred has 3 of them, and j3 loads no
+  `urls[i]`, so pred keeps 1 loop step and no `urls[i]` load, less 3 bodies. j8 keeps 1 loop step
+  and 1 `urls[i]` load. So I and I0 are biased up by one `urls[i]` load and 3 x (a `.length` get
+  and an add). j9 counts 3 times per URL (`if (...) sum++`) and j10 does not count, so N is biased
+  down by 3 count steps. These 2 are the A-1 closure's own bookkeeping: href - pred holds both.
+  The S-MIN new - canparse bound keeps 1 count step less 1 loop body (its sign is not known). U1,
+  U2, U5, X, L, the F-1 and C1 bounds and the S-MIN href - new bound pair bodies of the same form,
+  so the bookkeeping cancels in them.
+- j10 reaches its class through `A2CopyURL` and its host function through `copyN`, where the real
+  path uses `URL` and `n` (`n` has 11 entries; both are IC hits).
+- j15's ring objects get their state by `withContext` after the constructor made one.
+- Each ring, as j3's, holds 16 objects that stay hot.
 
 The probe job is `vm-a2-job.sh probe <head>` and its runner `run-a2.sh` (outside the repo, as
 `vm-a1-job.sh`). After the A-1 steps (preflight, inputs, the 3 builds, P6, the sets and the S-B
