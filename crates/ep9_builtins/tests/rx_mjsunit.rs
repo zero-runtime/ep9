@@ -46,8 +46,10 @@ const OUTCOMES: &str = include_str!("rx/mjsunit-outcomes.txt");
 /// The known RX0/RX1 differences of the ep9_vm RegExp tests.
 const KNOWN: &str = include_str!("../../ep9_vm/src/tests/rx1-known.txt");
 
-/// The run time after which a file is stopped and counts as `timeout`.
-const SOFT: Duration = Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 20 });
+/// The run time after which a file is stopped and counts as `timeout`. On the VM (linux arm64)
+/// the slowest file that passes took 3.8 s in debug and 0.16 s in release, and each file listed
+/// `timeout` ran past 60 s in debug and past 20 s in release, so neither side is near it.
+const SOFT: Duration = Duration::from_secs(if cfg!(debug_assertions) { 30 } else { 10 });
 
 /// The time a stopped file has to end; past it the file fails the test as a hang.
 const HARD: Duration = Duration::from_secs(10);
@@ -202,14 +204,16 @@ enum Event {
     Done(Outcome, String, Option<String>),
 }
 
-/// `s` on one line (` | ` between lines), at most `n` chars.
+/// `s` on one line (` | ` between lines), at most about `n` chars: a longer text keeps its
+/// first and last `n / 2` chars (the reason of a long regexp error is at its end).
 fn one_line(s: &str, n: usize) -> String {
-    s.lines()
-        .collect::<Vec<_>>()
-        .join(" | ")
-        .chars()
-        .take(n)
-        .collect()
+    let chars: Vec<char> = s.lines().collect::<Vec<_>>().join(" | ").chars().collect();
+    if chars.len() <= n {
+        return chars.into_iter().collect();
+    }
+    let head: String = chars[..n / 2].iter().collect();
+    let tail: String = chars[chars.len() - n / 2..].iter().collect();
+    format!("{head} ... {tail}")
 }
 
 /// The text of an uncaught exception: its message, and the first frame of its stack in a file
