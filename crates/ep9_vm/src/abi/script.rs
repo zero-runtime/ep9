@@ -33,7 +33,7 @@ use super::{Args, Cx, JsFunction, JsString, Local};
 use crate::builtins::{self, IntrinsicId};
 use crate::compiler::{CompileFailure, CompileResult, CompilerHooks};
 use crate::eval_cache::{self, Compiled, EvalSite, Form, Key, calling_function};
-use crate::frame::UNDEFINED;
+use crate::frame::{HOLE, UNDEFINED};
 use crate::runtime::{ErrorKind, Root};
 use crate::string::{self, JsStr};
 use crate::unit::{EvalPrivateName, EvalReceiver, FunctionInfo, LoadedUnit};
@@ -391,6 +391,58 @@ impl<'s> Cx<'s> {
             }
         }
         f
+    }
+
+    /// Loads `unit` and runs it as [`Cx::run_script`](crate::Cx::run_script) does, for a unit
+    /// that the host compiled from the JS string `code_units` (UTF-16 code units; it may hold
+    /// a lone surrogate, which no `&str` can hold). `file` names the unit in stack traces. The
+    /// completion value comes back; a throw is the pending exception (`Err`).
+    ///
+    /// (SHIM-EVALSCRIPT-TOSTRING; H05-Q3, 07-runtime.md §7) The unit keeps the lone surrogates
+    /// of `code_units` (`LoadedUnit::lone`), so [`Cx::function_source_text`] of a function it
+    /// makes gives their code units, as for eval code. The list is kept only when the unit
+    /// source is `code_units` decoded as ep9_frontend decodes a shim text, U+FFFD for each lone
+    /// surrogate (`lone_units`): the unit of `ep9_frontend::compile_shim_script_with_completion`
+    /// of `ep9_frontend::eval_source_text(code_units)`. Any other unit, and any text with no
+    /// lone surrogate, runs as with `run_script`, with no list. The test262 runner's
+    /// `$262.evalScript` of a text with a lone surrogate calls it. GC point.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the code throws.
+    pub fn run_script_from_code_units(
+        &mut self,
+        unit: VerifiedUnit,
+        file: &str,
+        code_units: &[u16],
+    ) -> JsResult<Local<'s>> {
+        let lone = if char::decode_utf16(code_units.iter().copied()).any(|c| c.is_err()) {
+            let shim = shim_text(code_units);
+            lone_units(unit.source.as_deref(), &[Piece::Shim(&shim)])
+        } else {
+            None
+        };
+        let module = unit.header.code_kind == CodeKind::Module;
+        let compiled = Compiled {
+            unit,
+            keep: None,
+            lone,
+        };
+        let f = self.load_kept(
+            compiled,
+            file,
+            UNDEFINED,
+            EvalReceiver::default(),
+            Box::new([]),
+        );
+        let this = if module {
+            UNDEFINED
+        } else {
+            self.rt().global()
+        };
+        let b = crate::call::call_function(self.cx, f.bits(), this, &[])?;
+        // The hole never leaves the VM (as `run_script`).
+        Ok(Self::local(if b == HOLE { UNDEFINED } else { b }))
     }
 }
 
