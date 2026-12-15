@@ -33,7 +33,7 @@
 //! Registers and positions are `i32`, as V8's. The subject is shorter than `i32::MAX` units;
 //! position sums use wrapping (V8's release) or `i64` arithmetic, so a debug build never
 //! panics on an overflow that a release build would pass. The code must have passed
-//! [`verify`]: then each decode reads a whole bytecode and each register exists. A fact the
+//! [`verify()`]: then each decode reads a whole bytecode and each register exists. A fact the
 //! check cannot see (the stack balance, the place an unchecked load reads) stays a code
 //! generator fact; a slice read out of range panics (V8 `SBXCHECK`), it never reads memory
 //! outside the subject.
@@ -195,7 +195,7 @@ fn load2<C: Char>(s: &[C], index: i32) -> u32 {
     at(s, index) | (at(s, index.wrapping_add(1)) << C::BITS)
 }
 
-/// V8 `Load4Characters` (one-byte only; [`verify`] refuses it in two-byte code).
+/// V8 `Load4Characters` (one-byte only; [`verify()`] refuses it in two-byte code).
 #[inline(always)]
 fn load4<C: Char>(s: &[C], index: i32) -> u32 {
     debug_assert!(C::ONE_BYTE, "4 characters only one-byte");
@@ -232,7 +232,7 @@ fn check_special_class_ranges<C: Char>(c: u32, set: StandardCharacterSet) -> boo
             debug_assert!(C::ONE_BYTE, "\\s is a special class only one-byte");
             c == 0x20 || (0x09..=0x0d).contains(&c) || c == 0xa0
         }
-        // [`verify`] refuses it: V8 never emits it (UNREACHABLE).
+        // [`verify()`] refuses it: V8 never emits it (UNREACHABLE).
         StandardCharacterSet::NotWhitespace => unreachable!("\\S is never a special class"),
         StandardCharacterSet::Word => (C::ONE_BYTE || c <= 0x7a) && is_word(c),
         StandardCharacterSet::NotWord => (!C::ONE_BYTE && c > 0x7a) || !is_word(c),
@@ -324,7 +324,7 @@ fn back_ref_matches_no_case<C: Char>(
 /// # Panics
 ///
 /// If the code is not for this unit type, `start` is past the end, the subject has
-/// `i32::MAX` units or more, or the code breaks a fact [`verify`] does not check (a code
+/// `i32::MAX` units or more, or the code breaks a fact [`verify()`] does not check (a code
 /// generator bug).
 pub fn run<C: Char>(
     code: &Code,

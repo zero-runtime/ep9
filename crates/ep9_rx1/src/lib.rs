@@ -43,7 +43,7 @@
 //! | `compiler/codegen/` | `src/regexp/regexp-compiler.h` (`Trace`), `regexp-compiler.cc` (`Compiler::Assemble`, the `Emit` methods, `EmitClassRanges`, the Boyer-Moore skip) ([`Program::assemble`]) |
 //! | `macro_assembler.rs` | `src/regexp/regexp-macro-assembler.h`, `regexp-macro-assembler.cc` (the calls the code generator makes) |
 //! | `bytecode/` | `src/regexp/regexp-bytecodes.h`, `regexp-bytecodes-inl.h`, `regexp-bytecodes.cc` (the list, the layout, the disassembler), `regexp-bytecode-generator.h`, `regexp-bytecode-generator.cc`, `regexp-bytecode-generator-inl.h` ([`BytecodeGenerator`]), `regexp-bytecode-peephole.cc`; test only: `regexp-interpreter.cc` (`bytecode/runner.rs`, the oracle of the interpreter tests) |
-//! | `interpreter/` | `src/regexp/regexp-interpreter.cc` (`RawMatch`, `MatchInternal`, `BacktrackStack`), `regexp-stack.h` (the stack cap), `regexp-macro-assembler.cc` (the case-insensitive back reference compares) ([`interpreter::run`]); `verify.rs` is ep9 only ([`interpreter::verify`]) |
+//! | `interpreter/` | `src/regexp/regexp-interpreter.cc` (`RawMatch`, `MatchInternal`, `BacktrackStack`), `regexp-stack.h` (the stack cap), `regexp-macro-assembler.cc` (the case-insensitive back reference compares) ([`interpreter::run`]); `verify.rs` is ep9 only ([`interpreter::verify()`]) |
 //! | `regex.rs` | `src/regexp/regexp.cc` (`RegExpImpl::Compile`, `IrregexpExec`), `src/objects/js-regexp.cc` (`QuickCheckRejects`) ([`Regex`]) |
 //!
 //! Known gaps of the parser port, each by name (none changes which patterns parse, except the
