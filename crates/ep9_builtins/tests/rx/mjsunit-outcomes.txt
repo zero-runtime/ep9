@@ -1,0 +1,11 @@
+# The outcome of each V8 mjsunit RegExp file on ep9 (tests/rx_mjsunit.rs, RX1 step 5): each .js
+# file under test/mjsunit of third_party/v8-mjsunit with "regexp" in its path, no "// Flags:"
+# line and no V8 native call. The test fails when the runnable files differ from these rows and
+# when a run differs from its row.
+#
+# Form: <path in the checkout> TAB <outcome with RX0> TAB <outcome with RX1>
+#   [TAB <flags, - for none> TAB <pattern>]
+# An outcome is pass, fail (an uncaught exception: a failed assert, or an error) or timeout
+# (stopped after the soft limit of the test). A file that passes with RX0 and not with RX1
+# names a row of crates/ep9_vm/src/tests/rx1-known.txt (its flags and pattern fields, as
+# written there): the known RX0/RX1 difference that the file meets. No other row has them.

@@ -318,7 +318,7 @@ fn check_differential(cases: &[Case]) -> (usize, usize, usize) {
     let (mut s0, mut s1) = (Rx0Scratch::default(), Rx1Scratch::default());
     let (mut compared, mut used) = (0, 0);
     let mut problems = Vec::new();
-    for case in cases {
+    for case in cases.iter().inspect(|c| case_starts(c)) {
         let key = (case.flags.clone(), escape(&case.pattern));
         let listed = known.get(&key);
         match (differ(case, &mut s0, &mut s1), listed) {
@@ -363,7 +363,7 @@ fn rx1_names(case: &Case, flags: Flags) -> Option<Vec<Option<Box<[u16]>>>> {
 fn check_names(cases: &[Case]) -> usize {
     let mut problems = Vec::new();
     let mut compared = 0;
-    for case in cases {
+    for case in cases.iter().inspect(|c| case_starts(c)) {
         let Some(flags) = flags_of(&case.flags) else {
             continue;
         };
@@ -436,39 +436,39 @@ fn names_equal_the_scan() {
     assert!(compared > 400, "{compared} cases compared");
 }
 
-// The test262 pairs (the corpus helpers of ep9_rx1's own corpus tests).
+// The test262 pairs and the mjsunit pairs (the corpus helpers of ep9_rx1's own corpus tests).
 #[path = "../../../ep9_rx1/tests/corpus/mod.rs"]
 mod corpus;
 
-/// The test262 pairs as cases (no subjects of their own: the oracle subjects only).
-fn test262_cases() -> Vec<Case> {
-    let (pairs, _) = corpus::test262_pairs();
-    pairs
-        .into_iter()
-        .map(|p| Case {
-            flags: String::from_utf16_lossy(&p.flags),
-            pattern: p.pattern,
-            subjects: Vec::new(),
-        })
-        .collect()
-}
+// RX1 step 5 PR 3 added the pairs of the V8 mjsunit RegExp files to the input of
+// `differential_test262`, and a time limit per case. The case list and the guarded run are at
+// the end of this file (`corpus_cases`, `guarded_differential`), so the lines from here to
+// `deep_patterns` keep their count: a row of docs/adr/H27 cites that function by its line
+// number.
 
-/// The differential and the names over the test262 pairs (needs `third_party/test262`;
-/// release, in CI's test262 job). Run: `bash scripts/sync-test262.sh`, then
+/// The differential and the names over the test262 pairs and the mjsunit pairs (needs
+/// `third_party/test262` and `third_party/v8-mjsunit`; release, in CI's job `rx1`). The cases
+/// run on a worker thread; a case that runs past [`CASE_LIMIT`] fails the test. Run:
+/// `bash scripts/sync-test262.sh` and `bash scripts/sync-v8-mjsunit.sh`, then
 /// `cargo test --locked --release -p ep9_vm --features rx1 --lib differential_test262 --
 /// --ignored --nocapture`.
 #[test]
-#[ignore = "needs third_party/test262 (scripts/sync-test262.sh); run with --ignored"]
+#[ignore = "needs third_party/test262 and third_party/v8-mjsunit (scripts/sync-*.sh)"]
 fn differential_test262() {
-    let (n, compared, used, names) = super::on_big_stack(|| {
-        let cases = test262_cases();
-        let (n, compared, used) = check_differential(&cases);
-        (n, compared, used, check_names(&cases))
-    });
+    let (cases, test262, mjsunit) = corpus_cases();
+    let n = cases.len();
+    // The differential, then the names of RX1's parse against the scan, on one worker.
+    let ((compared, used, names), longest) = guarded_differential(cases);
     println!(
-        "RX0 vs RX1: {n} test262 pairs, {compared} execs compared, {used} known rows, {names} name lists"
+        "RX0 vs RX1: {n} cases ({test262} test262 pairs, {mjsunit} mjsunit pairs), {compared} \
+         execs compared, {used} known rows, {names} name lists, longest case about {} ms \
+         (limit {} s)",
+        longest.as_millis(),
+        CASE_LIMIT.as_secs()
     );
-    assert!(n > 5_000, "{n} test262 pairs");
+    // Both lists count a pair once; a pair of both is one case.
+    assert!(test262 > 5_000, "{test262} test262 pairs");
+    assert!(mjsunit > 1_000, "{mjsunit} mjsunit pairs");
 }
 
 // ---- the edge items ---------------------------------------------------------------------------
@@ -1041,4 +1041,108 @@ fn scratch_has_the_rx0_layout() {
     );
     assert_eq!(size_of::<Rx1Scratch>(), size_of::<Rx0Scratch>());
     assert_eq!(align_of::<Rx1Scratch>(), align_of::<Rx0Scratch>());
+}
+
+// ---- the guarded corpus run of `differential_test262` (RX1 step 5 PR 3) ----------------------
+
+/// The test262 pairs and the mjsunit pairs as cases (no subjects of their own: the oracle
+/// subjects only; a pair of both lists is one case), and the count of each list.
+fn corpus_cases() -> (Vec<Case>, usize, usize) {
+    let (test262, _) = corpus::test262_pairs();
+    let (mjsunit, _) = corpus::mjsunit_pairs();
+    let counts = (test262.len(), mjsunit.len());
+    let all: std::collections::BTreeSet<corpus::Pair> =
+        test262.into_iter().chain(mjsunit).collect();
+    let cases = all
+        .into_iter()
+        .map(|p| Case {
+            flags: String::from_utf16_lossy(&p.flags),
+            pattern: p.pattern,
+            subjects: Vec::new(),
+        })
+        .collect();
+    (cases, counts.0, counts.1)
+}
+
+/// The time limit of one case of `differential_test262`: its two compiles, the RX1 code builds
+/// and every exec of the differential, then the names. Each exec stops at [`POLL_CAP`] polls,
+/// but a code build polls nowhere, so only this limit ends one that does not end. A case past
+/// it fails the test: the VM queue and a CI step have no limit per test.
+const CASE_LIMIT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(debug_assertions) { 120 } else { 30 });
+
+/// The case that the guarded run is on: how many cases started, and the text of the last.
+#[derive(Default)]
+struct CaseProgress {
+    started: std::sync::atomic::AtomicUsize,
+    label: std::sync::Mutex<String>,
+}
+
+thread_local! {
+    /// The progress of [`guarded_differential`] on its worker thread (none on other threads).
+    static PROGRESS: std::cell::RefCell<Option<std::sync::Arc<CaseProgress>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Notes that `case` starts, on the worker thread of [`guarded_differential`] only (the loops
+/// of [`check_differential`] and [`check_names`] call it for each case).
+fn case_starts(case: &Case) {
+    PROGRESS.with_borrow(|p| {
+        if let Some(p) = p {
+            *p.label.lock().expect("the label") =
+                format!("/{}/{}", escape(&case.pattern), case.flags);
+            p.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+}
+
+/// [`check_differential`] then [`check_names`] on `cases`, on a worker thread with a big stack.
+/// This thread fails the test when one case runs longer than [`CASE_LIMIT`] (the worker is left
+/// behind). Returns (execs compared, known rows used, name lists compared) and about the
+/// longest case time (read every 200 ms).
+fn guarded_differential(cases: Vec<Case>) -> ((usize, usize, usize), std::time::Duration) {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::{Duration, Instant};
+    let progress = Arc::new(CaseProgress::default());
+    let (tx, rx) = channel();
+    let p = Arc::clone(&progress);
+    let worker = std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(move || {
+            PROGRESS.set(Some(p));
+            let (_, compared, used) = check_differential(&cases);
+            let names = check_names(&cases);
+            let _ = tx.send((compared, used, names));
+        })
+        .expect("spawn");
+    let label = || progress.label.lock().map(|l| l.clone()).unwrap_or_default();
+    let (mut seen, mut since, mut longest) = (0usize, Instant::now(), Duration::ZERO);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(counts) => {
+                worker.join().expect("the worker");
+                return (counts, longest.max(since.elapsed()));
+            }
+            Err(RecvTimeoutError::Disconnected) => match worker.join() {
+                // A check failed: its panic, with the list of problems.
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(()) => unreachable!("the worker ended without its counts"),
+            },
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let now = progress.started.load(Ordering::SeqCst);
+        if now != seen {
+            longest = longest.max(since.elapsed());
+            (seen, since) = (now, Instant::now());
+        } else if since.elapsed() > CASE_LIMIT {
+            panic!(
+                "case {seen} ({}) ran for more than {} s (the differential and the names count \
+                 the cases twice)",
+                label(),
+                CASE_LIMIT.as_secs()
+            );
+        }
+    }
 }
