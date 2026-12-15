@@ -75,6 +75,7 @@ use crate::error::ParseError;
 use crate::fast;
 use crate::helpers;
 use crate::scheme::SchemeType;
+use crate::simd::{self, Table};
 use crate::state::State;
 use crate::unicode;
 use crate::url::{Flow, Url, ix};
@@ -247,10 +248,20 @@ fn fast_entry(
             _ => (0, 0),
         };
         let skip_ip = host_first == b'[' || host_first.is_ascii_digit();
-        if skip_ip || (host_start != 0 && fast::authority_has_at(p, host_start)) {
+        if skip_ip {
             return None;
         }
-        return fast::try_parse_simple_absolute(user_input, max_input_length, flow.same_bound());
+        // The body of table url-scan, once for the gate and every scanner call of the path.
+        let scan = simd::pick(Table::Scan);
+        if host_start != 0 && fast::authority_has_at(scan, p, host_start) {
+            return None;
+        }
+        return fast::try_parse_simple_absolute(
+            scan,
+            user_input,
+            max_input_length,
+            flow.same_bound(),
+        );
     };
     fast::try_parse_simple_relative(user_input, base_url, max_input_length, flow.same_bound())
 }

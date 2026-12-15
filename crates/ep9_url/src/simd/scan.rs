@@ -47,7 +47,7 @@
 //! loop (R38 D-10: each body = its scalar twin) and the gate of `fast_entry` does not depend
 //! on the body.
 
-use super::{Body, Picked, Table, pick};
+use super::{Body, Picked};
 use crate::fast::{self, PlainHost};
 use crate::tables;
 
@@ -167,30 +167,18 @@ const HASH: Stop = Stop {
 };
 
 // ---- the dispatchers -----------------------------------------------------------------------
+//
+// Each takes the body as a `Picked`: the fast paths of `fast.rs` pick table url-scan once per
+// parse (`pick(Table::Scan)`) and pass the same `Picked` to every scanner call of the parse.
 
-/// [`fast::authority_has_at`] with the body of table url-scan for this process.
-pub(crate) fn authority_has_at(p: &[u8], host_start: usize) -> bool {
-    authority_has_at_with(pick(Table::Scan), p, host_start)
+/// `fast::scan_query_run` with body `p`.
+pub(crate) fn scan_query_run_with(p: Picked, b: &[u8], i: &mut usize) {
+    scan_stop_run_with(p, QUERY, b, i);
 }
 
-/// `fast::scan_plain_host` with the body of table url-scan for this process.
-pub(crate) fn scan_plain_host(b: &[u8], start: usize) -> Option<PlainHost> {
-    scan_plain_host_with(pick(Table::Scan), b, start)
-}
-
-/// `fast::scan_path_run` with the body of table url-scan for this process.
-pub(crate) fn scan_path_run(b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool) {
-    scan_path_run_with(pick(Table::Scan), b, i, maybe_dot_segment);
-}
-
-/// `fast::scan_query_run` with the body of table url-scan for this process.
-pub(crate) fn scan_query_run(b: &[u8], i: &mut usize) {
-    scan_stop_run_with(pick(Table::Scan), QUERY, b, i);
-}
-
-/// `fast::scan_hash_run` with the body of table url-scan for this process.
-pub(crate) fn scan_hash_run(b: &[u8], i: &mut usize) {
-    scan_stop_run_with(pick(Table::Scan), HASH, b, i);
+/// `fast::scan_hash_run` with body `p`.
+pub(crate) fn scan_hash_run_with(p: Picked, b: &[u8], i: &mut usize) {
+    scan_stop_run_with(p, HASH, b, i);
 }
 
 /// `authority_has_at` with body `p`.
@@ -1025,6 +1013,7 @@ mod wasm {
 #[allow(clippy::indexing_slicing, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::simd::Table;
 
     /// Each nibble table classifies every byte as its class table does (the const asserts
     /// hold only `fits`).

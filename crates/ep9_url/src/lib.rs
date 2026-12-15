@@ -387,7 +387,12 @@ impl Options {
     #[doc(hidden)]
     pub fn fuzz_fast_entry(&self, input: &[u8], base: Option<&Url>) -> Option<Url> {
         match base {
-            None => fast::try_parse_simple_absolute(input, self.max_input_length, url::Flow::new()),
+            None => fast::try_parse_simple_absolute(
+                simd::pick(simd::Table::Scan),
+                input,
+                self.max_input_length,
+                url::Flow::new(),
+            ),
             Some(base) => fast::try_parse_simple_relative(
                 input,
                 base,

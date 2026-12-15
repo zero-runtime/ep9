@@ -102,7 +102,7 @@ use crate::character_sets;
 use crate::checkers;
 use crate::components::{OMITTED, UrlComponents};
 use crate::scheme::{self, SchemeType};
-use crate::simd;
+use crate::simd::{self, Picked, Table};
 use crate::tables;
 use crate::unicode;
 use crate::url::{Flow, HostType, Url, ix, offset_of};
@@ -182,10 +182,11 @@ fn append_canonical_port(buffer: &mut Vec<u8>, port: u32) {
 }
 
 /// Whether an `@` is in the authority (from `host_start`) before the first `/`, `?` or `#`:
-/// ada `authority_has_at` (`parser.cpp:353-402`), with the body of table url-scan
-/// (`simd::scan`). The gate of `fast_entry` in `parser.rs`.
-pub(crate) fn authority_has_at(p: &[u8], host_start: usize) -> bool {
-    simd::scan::authority_has_at(p, host_start)
+/// ada `authority_has_at` (`parser.cpp:353-402`), with the body `scan` of table url-scan
+/// (`simd::scan`; the fast entry picks it once per parse). The gate of `fast_entry` in
+/// `parser.rs`.
+pub(crate) fn authority_has_at(scan: Picked, p: &[u8], host_start: usize) -> bool {
+    simd::scan::authority_has_at_with(scan, p, host_start)
 }
 
 /// The scalar twin of [`authority_has_at`]: ada's scalar loop (`parser.cpp:392-401`).
@@ -214,9 +215,9 @@ pub(crate) struct PlainHost {
 
 /// The end of a plain host from `start`, with its 2 flags; `None` when a byte of class 2 comes
 /// before the end (a forbidden host code point). ada `scan_plain_host` (`parser.cpp:418-598`),
-/// with the body of table url-scan (`simd::scan`).
-fn scan_plain_host(b: &[u8], start: usize) -> Option<PlainHost> {
-    simd::scan::scan_plain_host(b, start)
+/// with the body `scan` of table url-scan (`simd::scan`).
+fn scan_plain_host(scan: Picked, b: &[u8], start: usize) -> Option<PlainHost> {
+    simd::scan::scan_plain_host_with(scan, b, start)
 }
 
 /// The scalar twin of [`scan_plain_host`]: ada's scalar loop (`parser.cpp:580-597`; ada's
@@ -272,10 +273,10 @@ pub(crate) fn note_possible_dot_segment(
 }
 
 /// Moves `i` to the first path byte of class 1 or 2 (or the end), noting a `.` that may start
-/// a dot segment: ada `scan_path_run` (`parser.cpp:656-825`), with the body of table url-scan
-/// (`simd::scan`).
-fn scan_path_run(b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool) {
-    simd::scan::scan_path_run(b, i, maybe_dot_segment);
+/// a dot segment: ada `scan_path_run` (`parser.cpp:656-825`), with the body `scan` of table
+/// url-scan (`simd::scan`).
+fn scan_path_run(scan: Picked, b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool) {
+    simd::scan::scan_path_run_with(scan, b, i, maybe_dot_segment);
 }
 
 /// The scalar twin of [`scan_path_run`]: ada's scalar loop (`parser.cpp:815-824`).
@@ -313,15 +314,15 @@ pub(crate) fn scan_stop_run(b: &[u8], i: &mut usize, class: &[u8; 256]) {
 }
 
 /// Moves `i` to the first query byte of class 1 or 2: ada `scan_query_run`
-/// (`parser.cpp:967-970`), with the body of table url-scan (`simd::scan`).
-fn scan_query_run(b: &[u8], i: &mut usize) {
-    simd::scan::scan_query_run(b, i);
+/// (`parser.cpp:967-970`), with the body `scan` of table url-scan (`simd::scan`).
+fn scan_query_run(scan: Picked, b: &[u8], i: &mut usize) {
+    simd::scan::scan_query_run_with(scan, b, i);
 }
 
 /// Moves `i` to the first fragment byte of class 2: ada `scan_hash_run` (`parser.cpp:972-975`),
-/// with the body of table url-scan (`simd::scan`).
-fn scan_hash_run(b: &[u8], i: &mut usize) {
-    simd::scan::scan_hash_run(b, i);
+/// with the body `scan` of table url-scan (`simd::scan`).
+fn scan_hash_run(scan: Picked, b: &[u8], i: &mut usize) {
+    simd::scan::scan_hash_run_with(scan, b, i);
 }
 
 /// Whether a dot segment ends at `after` in `path` (the end, a `/`, or one more `.` and then
@@ -417,7 +418,7 @@ enum Label {
 /// in a C0 control or space: the general parser removes and trims those, and
 /// `parse_path`, `update_base_search` and `update_unencoded_base_hash` would encode them
 /// (ada: "?a\nb" -> "?a%0Ab", "#f " -> "#f%20").
-fn scan_rest(input: &[u8], start: usize) -> Option<Rest> {
+fn scan_rest(scan: Picked, input: &[u8], start: usize) -> Option<Rest> {
     let len = input.len();
     let mut i = start;
     let mut maybe_dot_segment = false;
@@ -435,7 +436,7 @@ fn scan_rest(input: &[u8], start: usize) -> Option<Rest> {
             rest.has_path = true;
             rest.path_start = i;
             i += 1;
-            scan_path_run(input, &mut i, &mut maybe_dot_segment);
+            scan_path_run(scan, input, &mut i, &mut maybe_dot_segment);
             match input.get(i) {
                 None => {
                     rest.path_end = i;
@@ -480,7 +481,7 @@ fn scan_rest(input: &[u8], start: usize) -> Option<Rest> {
     loop {
         label = match label {
             Label::ScanQuery => {
-                scan_query_run(input, &mut i);
+                scan_query_run(scan, input, &mut i);
                 match input.get(i) {
                     None => Label::AfterRest,
                     Some(b'#') => {
@@ -499,7 +500,7 @@ fn scan_rest(input: &[u8], start: usize) -> Option<Rest> {
                 Label::AfterRest
             }
             Label::ScanHash => {
-                scan_hash_run(input, &mut i);
+                scan_hash_run(scan, input, &mut i);
                 if i < len {
                     rest.rest_simple = false;
                 }
@@ -684,6 +685,7 @@ fn simple_special_scheme(b: &[u8]) -> Option<SimpleScheme> {
 /// its `url_aggregator` branch. The port is 1 or more digits up to 65535 (leading zeros
 /// allowed) or empty, then `/ ? #` or the end; the default port of the scheme is dropped.
 fn finish_simple_absolute_with_port(
+    scan: Picked,
     input: &[u8],
     scheme: SimpleScheme,
     host_end: usize,
@@ -717,7 +719,7 @@ fn finish_simple_absolute_with_port(
     }
     let authority_end = p;
 
-    let rest = scan_rest(input, authority_end)?;
+    let rest = scan_rest(scan, input, authority_end)?;
 
     let mut out = new_hit(scheme.scheme_type, max_len);
     let port_bytes = if parsed_port == OMITTED {
@@ -797,8 +799,14 @@ fn finish_simple_absolute_with_port(
 /// rest needs encoding or dot-segment removal, the host is kept and the general path, query
 /// and fragment helpers finish the URL. ada `try_parse_simple_absolute` (`parser.cpp:
 /// 1279-1653`, declared at `parser.h:79-81`), its `url_aggregator` branch. `None` when the
-/// input does not have that form: then the general parser runs.
-pub(crate) fn try_parse_simple_absolute(input: &[u8], max_len: u32, mut flow: Flow) -> Option<Url> {
+/// input does not have that form: then the general parser runs. `scan` is the body of table
+/// url-scan, which the fast entry of the parser picks once for its `@` gate and this path.
+pub(crate) fn try_parse_simple_absolute(
+    scan: Picked,
+    input: &[u8],
+    max_len: u32,
+    mut flow: Flow,
+) -> Option<Url> {
     let len = input.len();
     // Shortest accepted form is "ws://x" (6).
     if len < 6 {
@@ -822,7 +830,7 @@ pub(crate) fn try_parse_simple_absolute(input: &[u8], max_len: u32, mut flow: Fl
         end: host_end,
         has_upper,
         has_x,
-    } = scan_plain_host(input, pos)?;
+    } = scan_plain_host(scan, input, pos)?;
     if host_start == host_end {
         return None;
     }
@@ -846,10 +854,12 @@ pub(crate) fn try_parse_simple_absolute(input: &[u8], max_len: u32, mut flow: Fl
     }
 
     if input.get(host_end) == Some(&b':') {
-        return finish_simple_absolute_with_port(input, scheme, host_end, has_upper, max_len, flow);
+        return finish_simple_absolute_with_port(
+            scan, input, scheme, host_end, has_upper, max_len, flow,
+        );
     }
 
-    let rest = scan_rest(input, host_end)?;
+    let rest = scan_rest(scan, input, host_end)?;
     let mut out = new_hit(scheme.scheme_type, max_len);
 
     if !rest.rest_simple {
@@ -927,6 +937,8 @@ pub(crate) fn try_parse_simple_relative(
         return None;
     }
     let (&first, after_first) = input.split_first()?;
+    // The body of table url-scan, once for every scanner call of the path.
+    let scan = simd::pick(Table::Scan);
     let len = input.len();
     let path_relative = !matches!(first, b'/' | b'?' | b'#');
     if first == b'/' && matches!(after_first.first(), Some(b'/' | b'\\')) {
@@ -953,7 +965,7 @@ pub(crate) fn try_parse_simple_relative(
         if first == b'/' {
             i = 1;
         }
-        scan_path_run(input, &mut i, &mut maybe_dot_segment);
+        scan_path_run(scan, input, &mut i, &mut maybe_dot_segment);
         if input.get(i).is_some_and(|&c| tables::at(&K_PATH, c) == 2) {
             return None;
         }
@@ -962,14 +974,14 @@ pub(crate) fn try_parse_simple_relative(
             Some(b'?') => {
                 query_start = Some(i);
                 i += 1;
-                scan_query_run(input, &mut i);
+                scan_query_run(scan, input, &mut i);
                 if let Some(&c) = input.get(i) {
                     if c != b'#' {
                         return None;
                     }
                     hash_start = Some(i);
                     i += 1;
-                    scan_hash_run(input, &mut i);
+                    scan_hash_run(scan, input, &mut i);
                     if i < len {
                         return None;
                     }
@@ -978,7 +990,7 @@ pub(crate) fn try_parse_simple_relative(
             Some(b'#') => {
                 hash_start = Some(i);
                 i += 1;
-                scan_hash_run(input, &mut i);
+                scan_hash_run(scan, input, &mut i);
                 if i < len {
                     return None;
                 }
@@ -989,14 +1001,14 @@ pub(crate) fn try_parse_simple_relative(
     } else if first == b'?' {
         query_start = Some(0);
         i = 1;
-        scan_query_run(input, &mut i);
+        scan_query_run(scan, input, &mut i);
         if let Some(&c) = input.get(i) {
             if c != b'#' {
                 return None;
             }
             hash_start = Some(i);
             i += 1;
-            scan_hash_run(input, &mut i);
+            scan_hash_run(scan, input, &mut i);
             if i < len {
                 return None;
             }
@@ -1004,7 +1016,7 @@ pub(crate) fn try_parse_simple_relative(
     } else {
         hash_start = Some(0);
         i = 1;
-        scan_hash_run(input, &mut i);
+        scan_hash_run(scan, input, &mut i);
         if i < len {
             return None;
         }
@@ -1471,6 +1483,11 @@ mod tests {
     use super::*;
     use crate::parser;
 
+    /// The body of table url-scan for this process (the scanners take it).
+    fn pick() -> Picked {
+        simd::pick(Table::Scan)
+    }
+
     /// The general parser alone (no fast entry).
     fn general(input: &[u8], base: Option<&Url>) -> Result<Url, crate::ParseError> {
         parser::parse_url_body::<true, false>(input, base, u32::MAX, Flow::new())
@@ -1478,7 +1495,7 @@ mod tests {
 
     /// The simple absolute fast path, with the default limit.
     fn absolute(input: &str) -> Option<Url> {
-        try_parse_simple_absolute(input.as_bytes(), u32::MAX, Flow::new())
+        try_parse_simple_absolute(pick(), input.as_bytes(), u32::MAX, Flow::new())
     }
 
     /// The simple relative fast path against `base`, with the default limit.
@@ -1605,21 +1622,25 @@ mod tests {
     #[test]
     fn authority_at_sign() {
         // Before the first / ? #, from host_start.
-        assert!(authority_has_at(b"http://u@h/", 7));
-        assert!(authority_has_at(b"http://u:p@h", 7));
-        assert!(!authority_has_at(b"http://h/u@x", 7));
-        assert!(!authority_has_at(b"http://h?@", 7));
-        assert!(!authority_has_at(b"http://h#@", 7));
-        assert!(!authority_has_at(b"http://h", 7));
-        assert!(!authority_has_at(b"http://", 7));
-        assert!(!authority_has_at(b"http", 7));
+        assert!(authority_has_at(pick(), b"http://u@h/", 7));
+        assert!(authority_has_at(pick(), b"http://u:p@h", 7));
+        assert!(!authority_has_at(pick(), b"http://h/u@x", 7));
+        assert!(!authority_has_at(pick(), b"http://h?@", 7));
+        assert!(!authority_has_at(pick(), b"http://h#@", 7));
+        assert!(!authority_has_at(pick(), b"http://h", 7));
+        assert!(!authority_has_at(pick(), b"http://", 7));
+        assert!(!authority_has_at(pick(), b"http", 7));
         // Past a 16-byte window too (the scalar loop of ada).
-        assert!(authority_has_at(b"http://abcdefghijklmnopqrstu@h/", 7));
+        assert!(authority_has_at(
+            pick(),
+            b"http://abcdefghijklmnopqrstu@h/",
+            7
+        ));
     }
 
     #[test]
     fn plain_host_scan() {
-        let scan = |s: &str| scan_plain_host(s.as_bytes(), 7);
+        let scan = |s: &str| scan_plain_host(pick(), s.as_bytes(), 7);
         assert_eq!(
             scan("http://Ex.example/a"),
             Some(PlainHost {
@@ -1649,14 +1670,14 @@ mod tests {
         ] {
             assert_eq!(scan(bad), None, "{bad:?}");
         }
-        assert_eq!(scan_plain_host("http://é".as_bytes(), 7), None);
+        assert_eq!(scan_plain_host(pick(), "http://é".as_bytes(), 7), None);
     }
 
     #[test]
     fn path_scan_and_dot_segments() {
         let run = |s: &str, start: usize| {
             let (mut i, mut dot) = (start, false);
-            scan_path_run(s.as_bytes(), &mut i, &mut dot);
+            scan_path_run(pick(), s.as_bytes(), &mut i, &mut dot);
             (i, dot)
         };
         assert_eq!(run("/abc?q", 1), (4, false));
@@ -1698,12 +1719,12 @@ mod tests {
     fn query_and_hash_scans() {
         let q = |s: &str| {
             let mut i = 0;
-            scan_query_run(s.as_bytes(), &mut i);
+            scan_query_run(pick(), s.as_bytes(), &mut i);
             i
         };
         let h = |s: &str| {
             let mut i = 0;
-            scan_hash_run(s.as_bytes(), &mut i);
+            scan_hash_run(pick(), s.as_bytes(), &mut i);
             i
         };
         assert_eq!(q("a=b&c#d"), 5);
@@ -2183,7 +2204,12 @@ mod tests {
             .max()
             .unwrap();
             let at = |bound| {
-                try_parse_simple_absolute(input.as_bytes(), u32::MAX, Flow::with_max_offset(bound))
+                try_parse_simple_absolute(
+                    pick(),
+                    input.as_bytes(),
+                    u32::MAX,
+                    Flow::with_max_offset(bound),
+                )
             };
             assert!(at(top - 1).is_none(), "{input}");
             assert!(at(top).is_some(), "{input}");
