@@ -998,3 +998,202 @@ What else the read shows (D, from this data only):
   check j10 / href 0.9968 / 1.0007, information).
 - node --jitless's U1, U2 and U5 have intervals that hold 0 on both hosts (the largest median is
   0.5 ns): in node --jitless the 2 moves to enumerable show no cost on these paths.
+
+## The A-2 class read (row BOUNDARY-JS-READ)
+
+The job `vm-a2-job.sh classes` ran once on ep9-x64 and once on ep9-arm64, both at head 6491a960
+(branch m3m17/arch-a2), over the S-B list (99999 of the 100025 DS1 lines on both hosts), with one
+kit of 4 url.js variants (below): one paired cells run of 31 cells, 31 paired rounds + 1 warm-up,
+10 timed passes per run, 99,999 URLs; then WPT url, untimed, after the cells. Both summaries end
+`A2-CLASSES DONE rc=0`; both run logs end with job rc 0 and the VM stopped. Each cell below is
+copied from the 2 summaries (median [95% interval], as printed). Every number: provisional (no
+gate host). The DL row cites the sha256 of the seal file of the run (the sha256 of the job, its
+run script, the kit, the run and wait logs and every output file of both hosts).
+
+| Item | ep9-x64 | ep9-arm64 |
+|---|---|---|
+| head (40 hex) | 6491a9602afd4c65836eb78f13265fc3c4696041 | 6491a9602afd4c65836eb78f13265fc3c4696041 |
+| `vm-a2-job.sh` sha256 | f0ba7a62e03acae80dc07b0ad61780755d590c1750c730221ca70e3c4915bbf6 | f0ba7a62e03acae80dc07b0ad61780755d590c1750c730221ca70e3c4915bbf6 |
+| kit sha256 (variants.txt, url-v0.js..url-v3.js, run-one.cjs, wpt.tgz) | 4fd808d951b5bee1992d7f54cd659d372aa5adec36e1139431a01ae07b2f17bf | 4fd808d951b5bee1992d7f54cd659d372aa5adec36e1139431a01ae07b2f17bf |
+| cpu model, cpus | AMD EPYC 9V45 96-Core Processor, 32 | Neoverse-N2, 16 |
+| comparator | node v24.22.1 --jitless | node v24.22.1 --jitless |
+| form | 31 rounds + 1 warm-up, 10 timed passes per run | 31 rounds + 1 warm-up, 10 timed passes per run |
+| the last line of summary.txt (`A2-CLASSES DONE rc=<n>`) | `A2-CLASSES DONE rc=0` | `A2-CLASSES DONE rc=0` |
+
+The variants (the kit's variants.txt; one ep9rt `--features url-bench` build per url.js blob, 4
+distinct sha256 on both hosts; P6: `ep9UrlBench` is an object in each of v0..v3 and undefined in
+ep9rt-default):
+
+| Variant | url.js blob (as printed) | commit | kind |
+|---|---|---|---|
+| v0 | 2166b93164de | 2eb090a3 (P2-C0, tests only: the base url.js) | base |
+| v1 | 01d612f92c0b | b8d3db14 (P2-C1) | F-1 |
+| v2 | 2421da980cb5 | 56b61f9a (P2-C2) | C1 |
+| v3 | eb394f794879 | 8930fab6 (P2-C3 9e328b5a and its 3 review fixes; the head's url.js) | S-MIN |
+
+The cells, ns per URL, ep9-x64:
+
+| Engine | loop | canparse | new | href |
+|---|---|---|---|---|
+| v0 | 8.7 [8.7-8.8] | 144.6 [144.1-144.8] | 734.9 [730.8-737.5] | 946.0 [943.4-951.7] |
+| v1 | 8.7 [8.7-8.8] | 131.7 [131.1-132.2] | 622.7 [621.3-627.6] | 813.9 [811.2-816.5] |
+| v2 | 8.7 [8.7-8.8] | 131.9 [131.6-133.2] | 611.5 [606.5-617.4] | 816.0 [811.8-823.2] |
+| v3 | 8.7 [8.7-8.8] | 133.0 [132.3-133.5] | 558.9 [557.1-570.5] | 719.6 [714.8-728.5] |
+| node-jitless | 13.9 [13.9-14.0] | 180.8 [179.7-182.6] | 555.5 [553.4-559.6] | 654.8 [648.2-660.2] |
+| ep9rt-default | - | - | - | 716.9 [715.4-718.8] |
+
+The cells, ns per URL, ep9-arm64:
+
+| Engine | loop | canparse | new | href |
+|---|---|---|---|---|
+| v0 | 15.4 [15.0-15.6] | 242.1 [240.9-243.4] | 997.6 [995.0-1001.0] | 1248.0 [1243.2-1249.1] |
+| v1 | 15.3 [14.8-15.6] | 206.5 [205.0-207.2] | 887.0 [884.8-888.5] | 1103.4 [1100.1-1105.8] |
+| v2 | 15.3 [15.0-15.6] | 205.6 [204.0-207.6] | 869.4 [867.2-872.3] | 1083.3 [1079.0-1085.8] |
+| v3 | 15.7 [15.3-16.1] | 207.4 [205.6-208.7] | 803.9 [801.4-806.7] | 968.0 [963.7-971.8] |
+| node-jitless | 30.5 [30.5-30.6] | 330.1 [328.2-331.2] | 916.3 [913.9-923.7] | 1089.2 [1083.7-1096.6] |
+| ep9rt-default | - | - | - | 985.1 [982.9-990.9] |
+
+The twins on v0 (the same rounds), ns per URL:
+
+| Twin | ep9-x64 | ep9-arm64 |
+|---|---|---|
+| j1 | 223.8 [222.1-225.0] | 394.5 [392.9-395.5] |
+| j3 | 103.9 [103.2-104.4] | 196.4 [196.1-197.1] |
+| j4 | 114.8 [114.1-115.2] | 176.6 [176.1-178.0] |
+| j6 | 279.6 [277.2-281.8] | 479.4 [477.7-480.9] |
+| j7 | 114.3 [114.0-114.5] | 214.3 [213.7-214.8] |
+| j11 | 33.1 [32.9-33.3] | 78.2 [77.6-78.6] |
+| j12 | 20.5 [20.5-20.6] | 35.0 [34.9-35.2] |
+| j13 | 105.8 [105.6-106.3] | 165.8 [164.6-167.2] |
+| j14 | 332.4 [331.5-333.8] | 544.2 [542.4-547.6] |
+| j15 | 83.3 [82.7-83.7] | 161.9 [161.5-162.4] |
+
+The steps per variant, ns per URL:
+
+| Step | Variant | ep9-x64 | ep9-arm64 |
+|---|---|---|---|
+| new - canparse | v0 | 590.5 [586.0-593.6] | 756.3 [753.3-759.2] |
+| new - canparse | v1 | 490.9 [489.5-495.8] | 680.3 [679.1-682.2] |
+| new - canparse | v2 | 479.6 [473.7-485.1] | 664.3 [662.0-666.2] |
+| new - canparse | v3 | 426.2 [424.4-434.2] | 596.4 [594.1-599.6] |
+| href - new | v0 | 212.2 [209.4-217.9] | 248.6 [243.2-252.0] |
+| href - new | v1 | 188.2 [184.1-195.8] | 215.5 [211.1-220.4] |
+| href - new | v2 | 201.8 [195.5-210.0] | 214.1 [209.7-216.2] |
+| href - new | v3 | 157.3 [153.2-164.5] | 164.3 [158.9-166.4] |
+| new - loop | v0 | 726.1 [722.0-728.5] | 981.6 [979.6-985.9] |
+| new - loop | v1 | 614.0 [612.5-618.8] | 871.3 [869.8-873.1] |
+| new - loop | v2 | 602.8 [597.8-608.3] | 853.5 [851.9-857.1] |
+| new - loop | v3 | 550.2 [548.4-561.1] | 787.9 [786.4-790.7] |
+| canparse - loop | v0 | 135.8 [135.3-136.1] | 226.5 [225.6-227.4] |
+| canparse - loop | v1 | 122.8 [122.4-123.4] | 191.2 [189.6-191.8] |
+| canparse - loop | v2 | 123.1 [122.6-124.2] | 189.9 [188.9-191.5] |
+| canparse - loop | v3 | 124.0 [123.6-124.8] | 191.6 [190.3-193.6] |
+
+Per change, v(k-1) -> vk, as printed: the fall of each step against the change's twin bound (d =
+fall - bound, and its word), the paired fall of each cell, K1, K2 and the keep word of the job.
+
+| Change | Row | ep9-x64 | ep9-arm64 |
+|---|---|---|---|
+| F-1 (v0 -> v1) | new - canparse | fall 97.8 [93.7-100.2] vs bound U1 - U5 = 42.8 [41.6-46.8]; d = fall - bound 53.6 [46.1-58.3]: met | fall 74.4 [72.3-79.2] vs bound U1 - U5 = 42.3 [40.7-43.1]; d = fall - bound 32.7 [28.9-37.2]: met |
+| F-1 (v0 -> v1) | href - new | fall 26.0 [19.7-29.0] vs bound U2 = 10.7 [9.9-11.0]; d = fall - bound 16.0 [7.9-21.8]: met | fall 33.0 [27.0-37.5] vs bound U2 = 17.9 [17.3-18.3]; d = fall - bound 16.2 [8.1-21.9]: met |
+| F-1 (v0 -> v1) | cell falls | loop 0.0 [-0.0-0.0]; canparse 13.0 [12.0-13.6]; new 111.1 [104.4-113.1]; href 132.6 [127.8-139.0] | loop 0.2 [-0.1-0.5]; canparse 36.1 [34.7-37.5]; new 109.8 [107.3-114.2]; href 145.9 [138.9-148.4] |
+| F-1 (v0 -> v1) | K1; K2 | yes; yes | yes; yes |
+| F-1 (v0 -> v1) | keep word | keep (K1, K2) | keep (K1, K2) |
+| C1 (v1 -> v2) | new - canparse | fall 10.4 [5.1-18.1] vs bound j4 - j13 = 8.7 [7.8-9.2]; d = fall - bound 2.2 [-3.0-7.6]: met | fall 15.3 [13.4-18.7] vs bound j4 - j13 = 11.0 [9.9-11.6]; d = fall - bound 3.6 [1.9-9.0]: met |
+| C1 (v1 -> v2) | href - new | fall -12.4 [-24.7--4.2] vs no bound; d = fall - bound -: no bound | fall 1.0 [-1.4-7.0] vs no bound; d = fall - bound -: no bound |
+| C1 (v1 -> v2) | cell falls | loop -0.0 [-0.0-0.0]; canparse -0.8 [-1.5-0.1]; new 10.6 [4.4-15.4]; href -0.1 [-9.2-3.0] | loop -0.0 [-0.5-0.5]; canparse 0.2 [-1.0-2.8]; new 15.7 [13.9-19.2]; href 19.7 [16.5-23.1] |
+| C1 (v1 -> v2) | K1; K2 | no; yes | yes; yes |
+| C1 (v1 -> v2) | keep word | revert (K1 or K2 failed: K1: the href fall's interval is not above 0) | keep (K1, K2) |
+| S-MIN (v2 -> v3) | new - canparse | fall 51.0 [38.1-60.0] vs bound j1 + j13 - j14 - loop = -11.8 [-12.9--9.4]; d = fall - bound 62.3 [47.5-74.3]: met | fall 66.1 [64.5-69.6] vs bound j1 + j13 - j14 - loop = 1.3 [-1.0-2.8]; d = fall - bound 67.9 [62.9-69.6]: met |
+| S-MIN (v2 -> v3) | href - new | fall 46.3 [35.2-59.9] vs bound j3 - j15 = 21.0 [19.9-21.4]; d = fall - bound 26.0 [14.0-37.4]: met | fall 50.0 [45.2-56.0] vs bound j3 - j15 = 34.9 [34.2-35.4]; d = fall - bound 14.4 [12.2-20.9]: met |
+| S-MIN (v2 -> v3) | cell falls | loop 0.0 [-0.0-0.0]; canparse -0.2 [-1.6-0.5]; new 49.5 [35.8-59.8]; href 95.1 [88.8-103.7] | loop -0.4 [-0.9-0.2]; canparse -1.9 [-2.7--0.6]; new 64.6 [62.2-69.0]; href 116.5 [114.7-118.6] |
+| S-MIN (v2 -> v3) | K1; K2 | yes; yes | yes; no (loop) |
+| S-MIN (v2 -> v3) | keep word | keep (K1, K2) | revert (K1 or K2 failed: K2: loop rose past v(k-1)'s interval) |
+
+The total, v0 -> v3 (F-1+C1+S-MIN; the bounds summed per round), as printed:
+
+| Row | ep9-x64 | ep9-arm64 |
+|---|---|---|
+| new - canparse | fall 159.5 [154.4-166.7] vs bound U1 - U5 + j4 - j13 + j1 + j13 - j14 - loop = 42.0 [37.2-44.1]; d = fall - bound 121.4 [108.7-125.5]: met | fall 157.4 [155.1-162.9] vs bound U1 - U5 + j4 - j13 + j1 + j13 - j14 - loop = 52.7 [50.8-54.0]; d = fall - bound 105.0 [100.8-109.7]: met |
+| href - new | fall 55.4 [49.4-60.4] vs bound U2 + j3 - j15 = 31.1 [30.6-31.9]; d = fall - bound 24.0 [16.7-31.5]: met | fall 86.4 [81.4-90.2] vs bound U2 + j3 - j15 = 52.5 [51.6-53.1]; d = fall - bound 33.8 [29.3-37.6]: met |
+| cell falls (v0 - v3) | loop 0.0 [-0.0-0.0]; canparse 11.8 [11.3-12.4]; new 171.4 [166.2-178.5]; href 223.6 [220.0-231.0] | loop -0.1 [-0.9-0.3]; canparse 35.0 [32.7-36.3]; new 192.0 [187.9-196.1]; href 277.7 [273.2-283.8] |
+| K1; K2 | yes; yes | yes; no (loop) |
+
+S-B (href against node --jitless) per variant, the S-B fall and the bench build check, as printed:
+
+| Row | ep9-x64 | ep9-arm64 |
+|---|---|---|
+| S-B v0 / node-jitless | 1.4500 [1.4373-1.4645] IQR 2.3% | 1.1438 [1.1381-1.1521] IQR 1.6% |
+| S-B v1 / node-jitless | 1.2428 [1.2313-1.2531] IQR 2.6% | 1.0118 [1.0080-1.0190] IQR 1.6% |
+| S-B v2 / node-jitless | 1.2512 [1.2296-1.2659] IQR 3.4% | 0.9940 [0.9902-1.0008] IQR 1.5% |
+| S-B v3 / node-jitless | 1.0951 [1.0909-1.1157] IQR 2.5% | 0.8882 [0.8844-0.8940] IQR 1.5% |
+| S-B fall: href v3 / href v0 | 0.7612 [0.7555-0.7664] IQR 1.9%; word: falls | 0.7761 [0.7732-0.7801] IQR 1.1%; word: falls |
+| bench build check: ep9rt-default href / v3 href (information) | 0.9942 [0.9872-1.0036] IQR 2.1% | 1.0181 [1.0149-1.0228] IQR 1.0% |
+
+WPT url (untimed, after the cells; the shim runner is information-grade). The 30 WPT lines are
+byte-equal on both hosts; each is copied as printed:
+
+| File (META variant) | ep9-x64 and ep9-arm64 |
+|---|---|
+| IdnaTestV2-removed | v0 PASS 21 of 21; v1 PASS 21 of 21 (equal); v2 PASS 21 of 21 (equal); v3 PASS 21 of 21 (equal) |
+| IdnaTestV2 | v0 PASS 2671 of 2671; v1 PASS 2671 of 2671 (equal); v2 PASS 2671 of 2671 (equal); v3 PASS 2671 of 2671 (equal) |
+| historical | v0 PASS 7 of 7; v1 PASS 7 of 7 (equal); v2 PASS 7 of 7 (equal); v3 PASS 7 of 7 (equal) |
+| idlharness | v0 PASS 77 of 77; v1 PASS 77 of 77 (equal); v2 PASS 77 of 77 (equal); v3 PASS 77 of 77 (equal) |
+| url-constructor_include=file | v0 PASS 137 of 137; v1 PASS 137 of 137 (equal); v2 PASS 137 of 137 (equal); v3 PASS 137 of 137 (equal) |
+| url-constructor_include=javascript | v0 PASS 13 of 13; v1 PASS 13 of 13 (equal); v2 PASS 13 of 13 (equal); v3 PASS 13 of 13 (equal) |
+| url-constructor_include=mailto | v0 PASS 14 of 14; v1 PASS 14 of 14 (equal); v2 PASS 14 of 14 (equal); v3 PASS 14 of 14 (equal) |
+| url-constructor_exclude=_file_javascript_mailto_ | v0 PASS 740 of 740; v1 PASS 740 of 740 (equal); v2 PASS 740 of 740 (equal); v3 PASS 740 of 740 (equal) |
+| url-origin | v0 PASS 416 of 416; v1 PASS 416 of 416 (equal); v2 PASS 416 of 416 (equal); v3 PASS 416 of 416 (equal) |
+| url-searchparams | v0 PASS 4 of 4; v1 PASS 4 of 4 (equal); v2 PASS 4 of 4 (equal); v3 PASS 4 of 4 (equal) |
+| url-setters-stripping | v0 PASS 260 of 260; v1 PASS 260 of 260 (equal); v2 PASS 260 of 260 (equal); v3 PASS 260 of 260 (equal) |
+| url-setters_include=file | v0 PASS 22 of 22; v1 PASS 22 of 22 (equal); v2 PASS 22 of 22 (equal); v3 PASS 22 of 22 (equal) |
+| url-setters_include=javascript | v0 PASS 7 of 7; v1 PASS 7 of 7 (equal); v2 PASS 7 of 7 (equal); v3 PASS 7 of 7 (equal) |
+| url-setters_include=mailto | v0 PASS 7 of 7; v1 PASS 7 of 7 (equal); v2 PASS 7 of 7 (equal); v3 PASS 7 of 7 (equal) |
+| url-setters_exclude=_file_javascript_mailto_ | v0 PASS 246 of 246; v1 PASS 246 of 246 (equal); v2 PASS 246 of 246 (equal); v3 PASS 246 of 246 (equal) |
+| url-statics-canparse | v0 PASS 8 of 8; v1 PASS 8 of 8 (equal); v2 PASS 8 of 8 (equal); v3 PASS 8 of 8 (equal) |
+| url-statics-parse | v0 PASS 8 of 8; v1 PASS 8 of 8 (equal); v2 PASS 8 of 8 (equal); v3 PASS 8 of 8 (equal) |
+| url-tojson | v0 PASS 1 of 1; v1 PASS 1 of 1 (equal); v2 PASS 1 of 1 (equal); v3 PASS 1 of 1 (equal) |
+| urlencoded-parser | v0 PASS 35 of 105; v1 PASS 35 of 105 (equal); v2 PASS 35 of 105 (equal); v3 PASS 35 of 105 (equal) |
+| urlsearchparams-append | v0 PASS 4 of 4; v1 PASS 4 of 4 (equal); v2 PASS 4 of 4 (equal); v3 PASS 4 of 4 (equal) |
+| urlsearchparams-constructor | v0 PASS 26 of 27; v1 PASS 26 of 27 (equal); v2 PASS 26 of 27 (equal); v3 PASS 26 of 27 (equal) |
+| urlsearchparams-delete | v0 PASS 8 of 8; v1 PASS 8 of 8 (equal); v2 PASS 8 of 8 (equal); v3 PASS 8 of 8 (equal) |
+| urlsearchparams-foreach | v0 PASS 6 of 6; v1 PASS 6 of 6 (equal); v2 PASS 6 of 6 (equal); v3 PASS 6 of 6 (equal) |
+| urlsearchparams-get | v0 PASS 2 of 2; v1 PASS 2 of 2 (equal); v2 PASS 2 of 2 (equal); v3 PASS 2 of 2 (equal) |
+| urlsearchparams-getall | v0 PASS 2 of 2; v1 PASS 2 of 2 (equal); v2 PASS 2 of 2 (equal); v3 PASS 2 of 2 (equal) |
+| urlsearchparams-has | v0 PASS 4 of 4; v1 PASS 4 of 4 (equal); v2 PASS 4 of 4 (equal); v3 PASS 4 of 4 (equal) |
+| urlsearchparams-set | v0 PASS 2 of 2; v1 PASS 2 of 2 (equal); v2 PASS 2 of 2 (equal); v3 PASS 2 of 2 (equal) |
+| urlsearchparams-size | v0 PASS 4 of 4; v1 PASS 4 of 4 (equal); v2 PASS 4 of 4 (equal); v3 PASS 4 of 4 (equal) |
+| urlsearchparams-sort | v0 PASS 17 of 17; v1 PASS 17 of 17 (equal); v2 PASS 17 of 17 (equal); v3 PASS 17 of 17 (equal) |
+| urlsearchparams-stringifier | v0 PASS 14 of 14; v1 PASS 14 of 14 (equal); v2 PASS 14 of 14 (equal); v3 PASS 14 of 14 (equal) |
+| total: url (fixture node v26.14.0, shim run-one.cjs; information-grade runner; 30 runs per binary) | v0 PASS 4783 of 4854; v1 PASS 4783 of 4854; v2 PASS 4783 of 4854; v3 PASS 4783 of 4854; word: equal |
+
+The keep words, by the rule of "The A-2 residual and class reads" (K1 and K2 from the classes
+block, K3 from the WPT lines, K4 from the VM queue at 8930fab6, the last url.js commit of the
+read):
+
+| Change | K3 (WPT url), both hosts | ep9-x64 | ep9-arm64 |
+|---|---|---|---|
+| F-1 | equal | keep | keep |
+| C1 | equal | revert (K1: the href fall from v1 to v2 is -0.1 [-9.2-3.0]) | keep |
+| S-MIN | equal | keep | revert (K2: the loop cell 15.7 is above v2's upper end 15.6) |
+
+The decisions on these words (the orchestrator's; final):
+
+- D1. C1 is reverted, by the rule: its miss is on its own target cell (K1 on ep9-x64). There the
+  cost moved from new to the href - new step: that step's fall from v1 to v2 is -12.4
+  [-24.7--4.2]. The revert is a signed `git revert` of 56b61f9a; a confirm read of v0 against the
+  new head comes after it (row BOUNDARY-JS-CONFIRM-READ), once.
+- D2. S-MIN stays: a stated deviation from the letter of K2 (the rule text does not change). The
+  loop mode runs no URL code (`url-new.js`, function `pass`: `sum += urls[i].length`). The paired
+  loop fall from v2 to v3 on ep9-arm64 is -0.4 [-0.9-0.2], and that interval holds 0; v3's median
+  is 0.1 ns past v2's interval. S-MIN's target cell (href) fell 95.1 [88.8-103.7] on ep9-x64 and
+  116.5 [114.7-118.6] on ep9-arm64. So the K2 miss is a false positive of the median-against-
+  interval test, not cost that S-MIN moved.
+- D3. C4 (open after the P2 review): a showHidden inspect whose options getter edits the same URL
+  shows, in the hidden URLContext, the URL state from before the edit; node shows it after.
+  S-MIN's showHidden view stays a copy of the state's 10 fields: a live view costs a wrapper
+  object per URL, or the S-MID form (2 private fields).
+
+The ticket words (one each, both hosts) come from the confirm read, after the revert. This read's
+total (C1 in) is above: d met for both steps on both hosts, S-B "falls" on both hosts, WPT url
+equal in every variant on both hosts.
