@@ -2,7 +2,20 @@
 // the next tick (process 'uncaughtException', origin 'uncaughtException'); the other listeners
 // and the code after dispatchEvent still run. A handleEvent object and an async listener report
 // through a promise (after the jobs before them).
-process.on('uncaughtException', (err, origin) => print('uncaught', err.message, origin));
+// The second dispatch starts when the 5th report of the first one arrives, so its place in the
+// output does not depend on time. (A 100 ms timer did: node runs the ticks behind a handled
+// uncaught exception after the next immediate, and on a slow CI runner the timer ran first.)
+let reports = 0;
+process.on('uncaughtException', (err, origin) => {
+  print('uncaught', err.message, origin);
+  reports += 1;
+  if (reports === 5) {
+    setTimeout(() => {
+      print('timer: a second dispatch');
+      t.dispatchEvent(new Event('foo'));
+    }, 0);
+  }
+});
 process.on('unhandledRejection', () => print('unhandledRejection (not expected)'));
 const t = new EventTarget();
 t.addEventListener('foo', async () => { throw new Error('async fn'); }, { once: true });
@@ -16,10 +29,3 @@ print('dispatch returns', t.dispatchEvent(new Event('foo')));
 process.nextTick(() => print('a tick queued after the dispatch'));
 Promise.resolve().then(() => print('a job queued after the dispatch'));
 print('main ends');
-// node runs the ticks behind a handled uncaught exception after the next immediate (it adds
-// one), so a 1 ms timer can run before them in node; ep9 runs them at once. 100 ms keeps the
-// order the same in both.
-setTimeout(() => {
-  print('timer: a second dispatch');
-  t.dispatchEvent(new Event('foo'));
-}, 100);
