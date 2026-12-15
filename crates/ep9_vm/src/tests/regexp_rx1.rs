@@ -1,0 +1,921 @@
+//! Tests of RX1 as the RegExp backend (RX1 step 5 PR 2: `regexp_rx1.rs`, the ep9_vm feature
+//! `rx1`). The tests of `tests/regexp.rs` and `tests/regexp_glue.rs` run in this build too;
+//! these are the RX1 ones.
+//!
+//! | Test | Shows |
+//! |---|---|
+//! | `node_pairs_rx1` | the 535 node v24.22.1 cases of `ep9_regexp`'s golden (`tests/golden/node-pairs.txt`) through `Rx1` as `Backend`: each result equals node (no known line, as for RX0) |
+//! | `differential_fixtures` | RX0 and RX1 through the trait on the patterns of that golden and of the ep9_rx1 fixtures (`tests/compiler_exec.txt`, `tests/bytecode_start.txt`), on the oracle subjects and the fixture subjects, from every start `0..=length + 1`, Latin-1 and UTF-16: both refuse, or both take the pattern and give the same outcome and spans; a pair that differs is in `rx1-known.txt` with its class |
+//! | `differential_test262` (ignored) | the same on the test262 pairs (`crates/ep9_rx1/tests/corpus`; needs the checkout) |
+//! | `names_equal_the_scan` | the group names of RX1's parser equal the VM's engine-free scan (`regexp::group_names`) on every pattern of those corpora |
+//! | `edge_items` | the edge items of the plan's table at the trait (start and `lastIndex` bounds, sticky, the start inside a surrogate pair, split's searcher, duplicate names, indices): RX1 and RX0 give node's result |
+//! | `stack_overflow_is_a_range_error` | `/(a)*b/` on 6,000,000 `a` fills the backtrack stack: `RangeError: Maximum call stack size exceeded`, as node v24.22.2 |
+//! | `uv_flags_text`, `too_large_text`, `compile_error_text` | the SyntaxError texts: the flags `uv` (RX0's text), a pattern whose code is too large (at the exec, as V8), a parse error (V8's text) |
+//! | `native_stack_check` | near the native limit a compile and an exec throw the RangeError and do not crash; above it both run |
+//! | `rx1_native_need_covers_the_deepest_patterns` | the probe of `RX1_NATIVE_NEED`: the stack of the deepest compile, first exec of each form and drop (stack painting), below the value of this profile |
+//! | `scratch_has_the_rx0_layout` | `Rx1Scratch` has the size and the alignment of `Rx0Scratch` (also const checks); prints both |
+
+use core::hint::black_box;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use ep9_regexp::{Backend, ExecResult, Flags, Input, Rx0, Rx0Scratch, Span};
+
+use super::{config, isolate};
+use crate::abi::MatchRecord;
+use crate::regexp::group_names;
+use crate::regexp_rx1::{RX1_NATIVE_NEED, Rx1, Rx1Scratch};
+use crate::runtime::Runtime;
+use crate::{Cx, Dispatch, Isolate, JsObject, Local};
+
+// ---- the corpora ------------------------------------------------------------------------------
+
+fn units(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+/// Reads the escape form of the golden and fixture files: `\\` is a backslash, `\uXXXX` any
+/// code unit, the rest as is.
+fn unescape(s: &str) -> Vec<u16> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && b.get(i + 1) == Some(&b'\\') {
+            out.push(u16::from(b'\\'));
+            i += 2;
+        } else if b[i] == b'\\' && b.get(i + 1) == Some(&b'u') {
+            out.push(u16::from_str_radix(&s[i + 2..i + 6], 16).expect("\\uXXXX"));
+            i += 6;
+        } else {
+            out.push(u16::from(b[i]));
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A pattern or subject in that escape form (a backslash as `\\`, a unit outside ASCII
+/// 0x20-0x7E as `\uXXXX`): the form of `rx1-known.txt` and of the failure lines.
+fn escape(units: &[u16]) -> String {
+    let mut s = String::new();
+    for &u in units {
+        match u {
+            0x5c => s.push_str("\\\\"),
+            0x20..=0x7e => s.push(char::from(u as u8)),
+            _ => {
+                let _ = write!(s, "\\u{u:04X}");
+            }
+        }
+    }
+    s
+}
+
+/// The node golden of `ep9_regexp` (535 cases, node v24.22.1).
+const NODE_PAIRS: &str = include_str!("../../../ep9_regexp/tests/golden/node-pairs.txt");
+/// The exec fixture of the RX1 compiler (node v26 results).
+const COMPILER_EXEC: &str = include_str!("../../../ep9_rx1/tests/compiler_exec.txt");
+/// The start-index fixture of the RX1 bytecode (node v26 results).
+const BYTECODE_START: &str = include_str!("../../../ep9_rx1/tests/bytecode_start.txt");
+/// The known differences of RX0 and RX1 (the classes are in the file's header).
+const KNOWN: &str = include_str!("rx1-known.txt");
+
+/// The tab fields of each line of a fixture file (`#` lines and blank lines left out).
+fn fields(text: &str, n: usize) -> Vec<Vec<&str>> {
+    text.lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            assert_eq!(f.len(), n, "{n} tab fields: {l}");
+            f
+        })
+        .collect()
+}
+
+/// One (flags, pattern) of a corpus, with the subjects the corpus gives it.
+struct Case {
+    /// The flags text (empty for none).
+    flags: String,
+    pattern: Vec<u16>,
+    subjects: Vec<Vec<u16>>,
+}
+
+/// Adds the subject `s` of (`flags`, `pattern`) to `out` (one case per pair).
+fn add_case(out: &mut Vec<Case>, flags: &str, pattern: Vec<u16>, s: Option<Vec<u16>>) {
+    let i = match out
+        .iter()
+        .position(|c| c.flags == flags && c.pattern == pattern)
+    {
+        Some(i) => i,
+        None => {
+            out.push(Case {
+                flags: flags.to_owned(),
+                pattern,
+                subjects: Vec::new(),
+            });
+            out.len() - 1
+        }
+    };
+    if let Some(s) = s
+        && !out[i].subjects.contains(&s)
+    {
+        out[i].subjects.push(s);
+    }
+}
+
+/// The flags column of the ep9_rx1 fixtures (`-` for none).
+fn fixture_flags(f: &str) -> &str {
+    if f == "-" { "" } else { f }
+}
+
+/// The cases of the node golden and of both ep9_rx1 fixtures.
+fn fixture_cases() -> Vec<Case> {
+    let mut out = Vec::new();
+    for f in fields(NODE_PAIRS, 5) {
+        add_case(&mut out, f[1], unescape(f[0]), Some(unescape(f[3])));
+    }
+    for f in fields(COMPILER_EXEC, 4) {
+        add_case(
+            &mut out,
+            fixture_flags(f[0]),
+            unescape(f[1]),
+            Some(unescape(f[2])),
+        );
+    }
+    for f in fields(BYTECODE_START, 5) {
+        add_case(
+            &mut out,
+            fixture_flags(f[0]),
+            unescape(f[1]),
+            Some(unescape(f[2])),
+        );
+    }
+    out
+}
+
+/// The subjects of the ep9_rx1 oracle tests (`tests_bytecode.rs` `oracle_subjects`): a few
+/// fixed ones (Latin-1, case pairs, astral), the pattern, and the pattern without its syntax
+/// characters.
+fn oracle_subjects(pattern: &[u16]) -> Vec<Vec<u16>> {
+    let mut out: Vec<Vec<u16>> = ["", "aAbBzZ09_ -\n\r\t.$^", "éÉſKİı😀𐀀x", "xaaaaaaaaay"]
+        .iter()
+        .map(|s| units(s))
+        .collect();
+    out.push(pattern.to_vec());
+    out.push(
+        pattern
+            .iter()
+            .copied()
+            .filter(|&u| !b"\\^$.*+?()[]{}|".iter().any(|&m| u16::from(m) == u))
+            .collect(),
+    );
+    out
+}
+
+// ---- running a backend ------------------------------------------------------------------------
+
+/// The polls one exec may take in the differential tests: a search longer than this many
+/// poll intervals ends as `Interrupted`, and the test does not compare it.
+const POLL_CAP: u32 = 20_000;
+
+/// One exec of `program` with backend `B`, as text: `null`, `match s-e ...` (`-` for a group
+/// that took no part), or the outcome's name. `latin1`: the subject in the one-byte form (every
+/// unit must be below 0x100).
+fn run_one<B: Backend>(
+    program: &B::Program,
+    subject: &[u16],
+    start: usize,
+    latin1: bool,
+    scratch: &mut B::Scratch,
+) -> String {
+    let bytes: Vec<u8>;
+    let input = if latin1 {
+        bytes = subject
+            .iter()
+            .map(|&u| u8::try_from(u).expect("a Latin-1 unit"))
+            .collect();
+        Input::Latin1(&bytes)
+    } else {
+        Input::Utf16(subject)
+    };
+    let mut caps = Vec::new();
+    let mut polls = 0u32;
+    let mut poll = || {
+        polls += 1;
+        polls > POLL_CAP
+    };
+    let r = B::exec(program, input, start, &mut caps, scratch, &mut poll);
+    result_text(r, &caps)
+}
+
+fn result_text(r: ExecResult, caps: &[Option<Span>]) -> String {
+    match r {
+        ExecResult::NoMatch => "null".into(),
+        ExecResult::Match => {
+            let spans: Vec<String> = caps
+                .iter()
+                .map(|c| match c {
+                    Some((s, e)) => format!("{s}-{e}"),
+                    None => "-".into(),
+                })
+                .collect();
+            format!("match {}", spans.join(" "))
+        }
+        other => format!("{other:?}"),
+    }
+}
+
+fn is_latin1(s: &[u16]) -> bool {
+    s.iter().all(|&u| u < 0x100)
+}
+
+/// The flags of a flags text, or `None` (a bad letter or a letter twice).
+fn flags_of(f: &str) -> Option<Flags> {
+    Flags::parse(&units(f))
+}
+
+/// RX0 against RX1 on one case: `Ok(compared)` when both refuse or both give the same result
+/// on every subject, start and form (`compared` execs; an `Interrupted` one is not compared),
+/// else `Err` with the first difference.
+fn differ(case: &Case, s0: &mut Rx0Scratch, s1: &mut Rx1Scratch) -> Result<usize, String> {
+    let Some(flags) = flags_of(&case.flags) else {
+        return Ok(0);
+    };
+    let p0 = Rx0::compile(&case.pattern, flags);
+    let p1 = Rx1::compile(&case.pattern, flags);
+    let (p0, p1) = match (p0, p1) {
+        (Err(_), Err(_)) => return Ok(0),
+        (Ok(p0), Ok(p1)) => (p0, p1),
+        (p0, p1) => {
+            return Err(format!(
+                "compile: rx0 {}, rx1 {}",
+                p0.map_or_else(|e| e.message, |_| "ok".into()),
+                p1.map_or_else(|e| e.message, |_| "ok".into())
+            ));
+        }
+    };
+    let mut subjects = oracle_subjects(&case.pattern);
+    for s in &case.subjects {
+        if !subjects.contains(s) {
+            subjects.push(s.clone());
+        }
+    }
+    let mut compared = 0;
+    for s in &subjects {
+        for latin1 in [false, true] {
+            if latin1 && !is_latin1(s) {
+                continue;
+            }
+            for start in 0..=s.len() + 1 {
+                let a = run_one::<Rx0>(&p0, s, start, latin1, s0);
+                let b = run_one::<Rx1>(&p1, s, start, latin1, s1);
+                if a == "Interrupted" || b == "Interrupted" {
+                    continue;
+                }
+                if a != b {
+                    return Err(format!(
+                        "subject {} start {start} {}: rx0 {a}, rx1 {b}",
+                        escape(s),
+                        if latin1 { "Latin-1" } else { "UTF-16" }
+                    ));
+                }
+                compared += 1;
+            }
+        }
+    }
+    Ok(compared)
+}
+
+/// The rows of `rx1-known.txt`: (flags, escaped pattern) -> class.
+fn known_rows() -> BTreeMap<(String, String), String> {
+    let mut m = BTreeMap::new();
+    for (n, line) in KNOWN.lines().enumerate() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = line.splitn(4, '\t').collect();
+        assert_eq!(f.len(), 4, "rx1-known.txt:{}: 4 tab fields", n + 1);
+        assert!(
+            ["prepass", "regress", "rx1-gap", "rx1-stack", "case"].contains(&f[0]),
+            "rx1-known.txt:{}: a class",
+            n + 1
+        );
+        let flags = if f[1] == "-" { "" } else { f[1] };
+        let old = m.insert((flags.to_owned(), f[2].to_owned()), f[0].to_owned());
+        assert!(old.is_none(), "rx1-known.txt:{}: one row per pair", n + 1);
+    }
+    m
+}
+
+/// Runs [`differ`] on every case; checks the differences against `rx1-known.txt`: each pair
+/// that differs has a row, and each row of a pair of this corpus differs. Returns the counts
+/// (cases, execs compared, known rows used).
+fn check_differential(cases: &[Case]) -> (usize, usize, usize) {
+    let known = known_rows();
+    let (mut s0, mut s1) = (Rx0Scratch::default(), Rx1Scratch::default());
+    let (mut compared, mut used) = (0, 0);
+    let mut problems = Vec::new();
+    for case in cases {
+        let key = (case.flags.clone(), escape(&case.pattern));
+        let listed = known.get(&key);
+        match (differ(case, &mut s0, &mut s1), listed) {
+            (Ok(n), None) => compared += n,
+            (Ok(_), Some(class)) => problems.push(format!(
+                "listed ({class}) but RX0 and RX1 agree: /{}/{}",
+                key.1, key.0
+            )),
+            (Err(_), Some(_)) => used += 1,
+            (Err(d), None) => problems.push(format!(
+                "new difference (add a row with its class): {}\t{}\t{}\n    {d}",
+                if key.0.is_empty() { "-" } else { &key.0 },
+                key.1,
+                d
+            )),
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{} problems of {} cases:\n{}",
+        problems.len(),
+        cases.len(),
+        problems.join("\n")
+    );
+    (cases.len(), compared, used)
+}
+
+/// The group names of RX1's parse of a case, by group number - 1, in the form of
+/// `regexp::group_names` (empty when no group has a name); `None` if RX1 refuses it.
+fn rx1_names(case: &Case, flags: Flags) -> Option<Vec<Option<Box<[u16]>>>> {
+    let re = Rx1::compile(&case.pattern, flags).ok()?;
+    if re.named_captures().is_empty() {
+        return Some(Vec::new());
+    }
+    let mut names = vec![None; re.capture_count()];
+    for (name, index) in re.named_captures() {
+        names[*index as usize - 1] = Some(name.clone().into_boxed_slice());
+    }
+    Some(names)
+}
+
+/// RX1's names against the scan on every case RX1 takes; the count of cases compared.
+fn check_names(cases: &[Case]) -> usize {
+    let mut problems = Vec::new();
+    let mut compared = 0;
+    for case in cases {
+        let Some(flags) = flags_of(&case.flags) else {
+            continue;
+        };
+        let Some(rx1) = rx1_names(case, flags) else {
+            continue;
+        };
+        let scan = group_names(&case.pattern, flags);
+        if rx1[..] != scan[..] {
+            problems.push(format!(
+                "/{}/{}: rx1 {rx1:?}, scan {:?}",
+                escape(&case.pattern),
+                case.flags,
+                &scan[..]
+            ));
+        }
+        compared += 1;
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    compared
+}
+
+// ---- the corpus tests -------------------------------------------------------------------------
+
+#[test]
+fn node_pairs_rx1() {
+    let mut problems = Vec::new();
+    let mut cases = 0;
+    let mut scratch = Rx1Scratch::default();
+    for f in fields(NODE_PAIRS, 5) {
+        cases += 1;
+        let (pattern, input) = (unescape(f[0]), unescape(f[3]));
+        let flags = flags_of(f[1]).expect("the golden has valid flag letters");
+        let got = match Rx1::compile(&pattern, flags) {
+            Err(_) => "error".to_owned(),
+            Ok(p) => {
+                let start = if flags.contains(Flags::GLOBAL) || flags.contains(Flags::STICKY) {
+                    f[2].parse().unwrap()
+                } else {
+                    0
+                };
+                run_one::<Rx1>(&p, &input, start, is_latin1(&input), &mut scratch)
+            }
+        };
+        if got != f[4] {
+            problems.push(format!("{}\n    rx1: {got}", f.join("\t")));
+        }
+    }
+    assert_eq!(cases, 535, "the golden has 535 cases");
+    assert!(
+        problems.is_empty(),
+        "{} of {cases} cases differ from node:\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn differential_fixtures() {
+    let cases = fixture_cases();
+    let (n, compared, used) = super::on_big_stack(move || check_differential(&cases));
+    println!("RX0 vs RX1: {n} fixture cases, {compared} execs compared, {used} known rows");
+    assert!(n >= 600, "the fixtures give {n} cases");
+    assert!(compared > 20_000, "{compared} execs compared");
+}
+
+#[test]
+fn names_equal_the_scan() {
+    let cases = fixture_cases();
+    let compared = super::on_big_stack(move || check_names(&cases));
+    assert!(compared > 400, "{compared} cases compared");
+}
+
+// The test262 pairs (the corpus helpers of ep9_rx1's own corpus tests).
+#[path = "../../../ep9_rx1/tests/corpus/mod.rs"]
+mod corpus;
+
+/// The test262 pairs as cases (no subjects of their own: the oracle subjects only).
+fn test262_cases() -> Vec<Case> {
+    let (pairs, _) = corpus::test262_pairs();
+    pairs
+        .into_iter()
+        .map(|p| Case {
+            flags: String::from_utf16_lossy(&p.flags),
+            pattern: p.pattern,
+            subjects: Vec::new(),
+        })
+        .collect()
+}
+
+/// The differential and the names over the test262 pairs (needs `third_party/test262`;
+/// release, in CI's test262 job). Run: `bash scripts/sync-test262.sh`, then
+/// `cargo test --locked --release -p ep9_vm --features rx1 --lib differential_test262 --
+/// --ignored --nocapture`.
+#[test]
+#[ignore = "needs third_party/test262 (scripts/sync-test262.sh); run with --ignored"]
+fn differential_test262() {
+    let (n, compared, used, names) = super::on_big_stack(|| {
+        let cases = test262_cases();
+        let (n, compared, used) = check_differential(&cases);
+        (n, compared, used, check_names(&cases))
+    });
+    println!(
+        "RX0 vs RX1: {n} test262 pairs, {compared} execs compared, {used} known rows, {names} name lists"
+    );
+    assert!(n > 5_000, "{n} test262 pairs");
+}
+
+// ---- the edge items ---------------------------------------------------------------------------
+
+/// The edge items at the trait: (pattern, flags, subject, start, node v24.22.2's result of
+/// `exec` with `lastIndex` = start). A search from `start` without `g` or `y` is node's `exec`
+/// with `g` added (the same search; RegExpBuiltinExec reads `lastIndex` only with `g` or `y`).
+const EDGE: &[(&str, &str, &str, usize, &str)] = &[
+    // E1 lastIndex: a start past the length is no match; a start at the length runs.
+    ("a", "g", "aa", 3, "null"),
+    ("a", "g", "aa", 2, "null"),
+    ("(?:)", "g", "aa", 2, "match 2-2"),
+    ("$", "g", "aa", 2, "match 2-2"),
+    ("a|", "y", "a", 1, "match 1-1"),
+    // E2 sticky: only at the start.
+    ("a", "y", "ba", 1, "match 1-2"),
+    ("a", "y", "ab", 1, "null"),
+    ("(?:)", "y", "ab", 2, "match 2-2"),
+    ("b", "y", "abc", 0, "null"),
+    // E3 empty matches (the builtins advance lastIndex; the engine gives the empty match).
+    ("a*?", "g", "aaa", 1, "match 1-1"),
+    ("a*", "g", "baa", 0, "match 0-0"),
+    // E4 Unicode: a start inside a surrogate pair is the pair, with and without g or y.
+    (".", "u", "\u{1F600}x", 1, "match 0-2"),
+    (".", "gu", "\u{1F600}x", 1, "match 0-2"),
+    (".", "yu", "\u{1F600}x", 1, "match 0-2"),
+    (".", "g", "\u{1F600}x", 1, "match 1-2"),
+    ("\\udc00", "gu", "\u{1F600}", 1, "null"),
+    ("\\ude00", "g", "\u{1F600}", 1, "match 1-2"),
+    ("x", "yv", "\u{1F600}x", 1, "null"),
+    // E5 split's searcher (no y) at a q inside a pair.
+    ("(?:)", "u", "\u{1F600}x", 1, "match 0-0"),
+    ("x", "u", "\u{1F600}x", 1, "match 2-3"),
+    // E6 v: a set difference.
+    ("[\\p{L}--[a-z]]", "v", "abcD", 0, "match 3-4"),
+    // E7 duplicate names in two alternatives.
+    ("(?<a>x)|(?<a>y)", "", "y", 0, "match 0-1 - 0-1"),
+    ("(?<a>x)|(?<a>y)", "", "x", 0, "match 0-1 0-1 -"),
+    // E8 spans in code units with a pair and an unmatched group (the indices of `d`).
+    ("(?<a>.)(b)?", "du", "\u{1F600}c", 0, "match 0-2 0-2 -"),
+];
+
+#[test]
+fn edge_items() {
+    let mut problems = Vec::new();
+    let (mut s0, mut s1) = (Rx0Scratch::default(), Rx1Scratch::default());
+    for &(p, f, s, start, want) in EDGE {
+        let (p16, s16) = (units(p), units(s));
+        let flags = flags_of(f).expect("flags");
+        let p0 = Rx0::compile(&p16, flags).expect("rx0 compiles");
+        let p1 = Rx1::compile(&p16, flags).expect("rx1 compiles");
+        for latin1 in [false, true] {
+            if latin1 && !is_latin1(&s16) {
+                continue;
+            }
+            let a = run_one::<Rx0>(&p0, &s16, start, latin1, &mut s0);
+            let b = run_one::<Rx1>(&p1, &s16, start, latin1, &mut s1);
+            if a != want || b != want {
+                problems.push(format!(
+                    "/{p}/{f} on {} from {start} (latin1 {latin1}): node {want}, rx0 {a}, rx1 {b}",
+                    escape(&s16)
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+// ---- the VM errors ----------------------------------------------------------------------------
+
+/// Runs `f` with a builtin-ABI context of a fresh isolate on this thread, then collects and
+/// verifies the heap.
+fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>, &Runtime) -> R) -> R {
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let out = {
+        let iso: &mut Isolate = &mut iso;
+        let mut cx = Cx::new(&mut iso.cx);
+        f(&mut cx, &iso.rt)
+    };
+    iso.collect_garbage();
+    iso.verify_heap().unwrap();
+    out
+}
+
+/// Takes the pending exception: "Name: message".
+fn take_error(cx: &mut Cx<'_>, rt: &Runtime) -> String {
+    let e: Local<'_> = Local::from_bits(rt.take_pending());
+    let e = e.as_object().expect("an Error object");
+    let name = cx.get(e, "name").unwrap();
+    let msg = cx.get(e, "message").unwrap();
+    format!(
+        "{}: {}",
+        cx.to_rust_string(name).unwrap(),
+        cx.to_rust_string(msg).unwrap()
+    )
+}
+
+/// `new RegExp(p, f)` (prototype: a new ordinary object), or the error text.
+fn create<'s>(
+    cx: &mut Cx<'s>,
+    rt: &Runtime,
+    p: &str,
+    f: &str,
+) -> Result<Local<'s, JsObject>, String> {
+    let proto = cx.new_object();
+    let (p, f) = (cx.new_string(p).unwrap(), cx.new_string(f).unwrap());
+    cx.regexp_create(proto, p, f)
+        .map_err(|_| take_error(cx, rt))
+}
+
+/// One exec of `r` on `s` from 0: the whole match, "null", or the error text.
+fn exec_text<'s>(cx: &mut Cx<'s>, rt: &Runtime, r: Local<'s, JsObject>, s: &[u16]) -> String {
+    let s = cx.new_string_utf16(s).unwrap();
+    match cx.regexp_exec(r, s, 0) {
+        Ok(Some(m)) => whole(&m),
+        Ok(None) => "null".into(),
+        Err(_) => take_error(cx, rt),
+    }
+}
+
+fn whole(m: &MatchRecord) -> String {
+    let (s, e) = m.get(0).expect("the whole match");
+    format!("{s}-{e}")
+}
+
+#[test]
+fn stack_overflow_is_a_range_error() {
+    // `/(a)*b/` pushes 4 backtrack entries per loop turn (the ep9_rx1 test
+    // `pushes_per_loop_turn`), so 6,000,000 turns ask for 24,000,000 entries: past the cap of
+    // 16,777,216. node v24.22.2 prints the same line for this exec.
+    assert_eq!(ep9_rx1::interpreter::MAX_ENTRIES, 16_777_216);
+    let out = super::on_big_stack(|| {
+        with_cx(|cx, rt| {
+            let r = create(cx, rt, "(a)*b", "").unwrap();
+            let s = vec![u16::from(b'a'); 6_000_000];
+            let first = exec_text(cx, rt, r, &s);
+            // The scratch drops the large stack; the next exec runs as usual.
+            let next = exec_text(cx, rt, r, &units("aab"));
+            (first, next)
+        })
+    });
+    assert_eq!(
+        out,
+        (
+            "RangeError: Maximum call stack size exceeded".to_owned(),
+            "0-3".to_owned()
+        )
+    );
+}
+
+#[test]
+fn uv_flags_text() {
+    let e = Rx1::compile(&units("a"), flags_of("uv").unwrap()).unwrap_err();
+    assert_eq!(
+        e.message,
+        "Invalid flags supplied to RegExp constructor 'uv'"
+    );
+    let e = with_cx(|cx, rt| create(cx, rt, "a", "uv").map(|_| ()));
+    assert_eq!(
+        e,
+        Err("SyntaxError: Invalid flags supplied to RegExp constructor 'uv'".to_owned())
+    );
+}
+
+#[test]
+fn compile_error_text() {
+    let e = Rx1::compile(&units("("), flags_of("g").unwrap()).unwrap_err();
+    assert_eq!(
+        e.message,
+        "Invalid regular expression: /(/g: Unterminated group"
+    );
+    let e = with_cx(|cx, rt| create(cx, rt, "a**", "u").map(|_| ()));
+    assert_eq!(
+        e,
+        Err("SyntaxError: Invalid regular expression: /a**/u: Nothing to repeat".to_owned())
+    );
+}
+
+#[test]
+fn too_large_text() {
+    // 40,000 characters in one text: the pattern compiles (`new RegExp` takes it), but the
+    // code of each subject form needs a position offset past the bytecode's 32,767 (V8
+    // `RegExpTooBig`): node v24.22.2 throws this SyntaxError at each exec.
+    let p = "a".repeat(40_000);
+    let want =
+        format!("SyntaxError: Invalid regular expression: /{p}/: Regular expression too large");
+    let out = with_cx(|cx, rt| {
+        let r = create(cx, rt, &p, "").expect("compiles");
+        [
+            exec_text(cx, rt, r, &units("b")),
+            exec_text(cx, rt, r, &units("b")),
+            exec_text(cx, rt, r, &units("\u{4e2d}")),
+        ]
+    });
+    assert_eq!(out, [want.clone(), want.clone(), want]);
+    // 30,000 fit.
+    let out = with_cx(|cx, rt| {
+        let r = create(cx, rt, &"a".repeat(30_000), "").expect("compiles");
+        exec_text(cx, rt, r, &units("b"))
+    });
+    assert_eq!(out, "null");
+}
+
+// ---- the native stack -------------------------------------------------------------------------
+
+/// Calls `f` from a frame whose stack pointer is at most `below` (frames of about 4 KiB each
+/// until then).
+#[inline(never)]
+fn at_stack_below<R>(below: usize, f: &mut dyn FnMut() -> R) -> R {
+    let mut pad = [0u8; 4096];
+    black_box(&mut pad);
+    let r = if ep9_platform::stack_pointer() > below {
+        at_stack_below(below, f)
+    } else {
+        f()
+    };
+    black_box(&mut pad);
+    r
+}
+
+#[test]
+fn native_stack_check() {
+    let out = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| {
+            let mut iso = isolate(config(Dispatch::DEFAULT, false));
+            let limit = iso.rt.native_limit;
+            let out = {
+                let iso: &mut Isolate = &mut iso;
+                let rt: &Runtime = &iso.rt;
+                let mut cx = Cx::new(&mut iso.cx);
+                let cx = &mut cx;
+                let r = create(cx, rt, "b+", "").unwrap();
+                let s = cx.new_string("abbc").unwrap();
+                let top = (
+                    cx.regexp_exec(r, s, 0).unwrap().map(|m| whole(&m)),
+                    create(cx, rt, "c+", "").is_ok(),
+                );
+                // Below the line of the check, but far above the limit itself (the error
+                // needs some stack).
+                let deep = at_stack_below(limit + RX1_NATIVE_NEED - (8 << 10), &mut || {
+                    let sp = ep9_platform::stack_pointer();
+                    assert!(sp > limit + (64 << 10), "room for the error");
+                    let created = create(cx, rt, "d+", "").map(|_| ());
+                    let ran = cx
+                        .regexp_exec(r, s, 0)
+                        .map(|m| m.map(|m| whole(&m)))
+                        .map_err(|_| take_error(cx, rt));
+                    (created, ran)
+                });
+                let again = cx.regexp_exec(r, s, 0).unwrap().map(|m| whole(&m));
+                (top, deep, again)
+            };
+            iso.collect_garbage();
+            iso.verify_heap().unwrap();
+            out
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    let range = "RangeError: Maximum call stack size exceeded".to_owned();
+    assert_eq!(
+        out,
+        (
+            (Some("1-3".to_owned()), true),
+            (Err(range.clone()), Err(range)),
+            Some("1-3".to_owned())
+        )
+    );
+}
+
+/// Paints `bytes` of stack below the caller, runs `f`, and gives the deepest stack use of `f`
+/// in bytes (the method of `ep9_frontend` `probe.rs` `measure_or_full`: the stack is touched
+/// from the top down, 8 bytes at a time, for the guard page of Windows). Panics if `f` used
+/// the whole painted region.
+#[inline(never)]
+fn stack_use(bytes: usize, f: &mut dyn FnMut()) -> usize {
+    const PATTERN: u64 = 0x5A5A_C3C3_A5A5_3C3C;
+    const GAP: usize = 16 << 10;
+    let anchor = 0u8;
+    let sp = black_box(&raw const anchor) as usize;
+    let low = (sp - bytes) & !7;
+    let high = (sp - GAP) & !7;
+    let mut addr = sp & !7;
+    while addr > low {
+        addr -= 8;
+        if addr >= high {
+            // SAFETY: `[high, sp)` (the gap) lies in this thread's stack just below the anchor;
+            // a volatile read changes nothing.
+            unsafe { core::ptr::read_volatile(addr as *const u64) };
+        } else {
+            // SAFETY: `[low, high)` lies in this thread's stack (the probe thread's stack is
+            // larger than `bytes`), below the stack pointer minus the 16 KiB gap, so no live
+            // frame and no red zone uses it.
+            unsafe { core::ptr::write_volatile(addr as *mut u64, PATTERN) };
+        }
+    }
+    f();
+    let mut addr = low;
+    // SAFETY: as above: reads of this thread's own stack below every live frame.
+    while addr < high && unsafe { core::ptr::read_volatile(addr as *const u64) } == PATTERN {
+        addr += 8;
+    }
+    assert!(addr != low, "the painted region ({bytes} B) is too small");
+    sp - addr
+}
+
+/// The deep patterns of the probe: groups, lookarounds, quantifiers and `v` classes nested to
+/// the parser's cap (`ep9_rx1::MAX_NESTING` - 1 levels parse; the ep9_rx1 test
+/// `nesting_cap_body`), and long sequences and alternations for the code generator's
+/// recursion (at most 100 levels) and its successors.
+fn deep_patterns() -> Vec<(&'static str, String)> {
+    let n = ep9_rx1::MAX_NESTING - 1;
+    let nest = |open: &str, mid: &str, close: &str, k: usize| {
+        format!("{}{mid}{}", open.repeat(k), close.repeat(k))
+    };
+    vec![
+        ("groups", nest("(", "a", ")", n)),
+        ("non-capturing", nest("(?:", "a", ")", n)),
+        ("alternation", nest("(?:a|", "b", ")", n)),
+        ("stars", nest("(?:", "a", ")*", n)),
+        ("lazy", nest("(?:a", "b", ")+?", n)),
+        ("lookahead", nest("(?=", "a", ")", n)),
+        ("lookbehind", nest("(?<=", "a", ")", n)),
+        ("negative", nest("(?!", "a", ")", n)),
+        ("modifiers", nest("(?i:a", "b", ")", n)),
+        ("named", {
+            let mut p = String::new();
+            for i in 0..n {
+                let _ = write!(p, "(?<n{i}>a");
+            }
+            p.push_str(&")".repeat(n));
+            for i in 0..n {
+                let _ = write!(p, "\\k<n{i}>");
+            }
+            p
+        }),
+        ("classes", nest("[", "a", "]", n)),
+        ("groups-classes", nest("(?:", "[[a]--[b]]", ")", n - 2)),
+        (
+            "class-ops",
+            format!("[[\\p{{L}}]{}]", "--[aeiou]".repeat(200)),
+        ),
+        ("choices", "(?:a|b)".repeat(2000)),
+        ("captures", "(a|b|c|d)*".repeat(500)),
+        (
+            "optional",
+            format!("{}{}", "a?".repeat(2000), "a".repeat(2000)),
+        ),
+        ("assertions", "\\b(?:x|y)\\B".repeat(500)),
+        ("lazy-seq", "(?:a+?b*)".repeat(1000)),
+        ("backrefs", "(a)\\1".repeat(1000)),
+        ("big-alt", {
+            let alts: Vec<String> = (0..5000).map(|i| format!("x{i}")).collect();
+            alts.join("|")
+        }),
+        ("loops", nest("(?:(?:a|b)*c", "d", ")*", 128)),
+        (
+            "properties",
+            "[\\p{L}\\p{N}](?:\\p{Lu}|\\P{Ll})".repeat(200),
+        ),
+        ("counted", "(?:ab){2,1000}(?:c{0,5}d){3}".repeat(50)),
+    ]
+}
+
+/// The probe of `RX1_NATIVE_NEED`: the native stack of [`Rx1::compile`], the first exec of
+/// each subject form (it makes the code), and the drop of the program, for each deep pattern
+/// and flag set. Prints one line per pattern (`RX1-NEED`), then checks the deepest against
+/// the value of this profile.
+#[test]
+fn rx1_native_need_covers_the_deepest_patterns() {
+    let lines = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(|| {
+            let mut lines = Vec::new();
+            let mut deepest = 0usize;
+            let mut scratch = Rx1Scratch::default();
+            for (name, p) in deep_patterns() {
+                let p16 = units(&p);
+                let mut worst = (0usize, "");
+                for f in ["", "i", "u", "iu", "v", "iv", "gy"] {
+                    let flags = flags_of(f).unwrap();
+                    let used = stack_use(32 << 20, &mut || {
+                        if let Ok(program) = Rx1::compile(&p16, flags) {
+                            let mut caps = Vec::new();
+                            for input in [Input::Latin1(b"ab"), Input::Utf16(&[0x61, 0x4e2d])] {
+                                let r = Rx1::exec(
+                                    &program,
+                                    input,
+                                    0,
+                                    &mut caps,
+                                    &mut scratch,
+                                    &mut || false,
+                                );
+                                black_box(r);
+                            }
+                            drop(black_box(program));
+                        }
+                    });
+                    if used > worst.0 {
+                        worst = (used, f);
+                    }
+                }
+                deepest = deepest.max(worst.0);
+                lines.push(format!(
+                    "RX1-NEED {} {name}: {} B (flags {:?}), pattern {} units",
+                    if cfg!(debug_assertions) {
+                        "debug"
+                    } else {
+                        "release"
+                    },
+                    worst.0,
+                    worst.1,
+                    p16.len()
+                ));
+            }
+            lines.push(format!(
+                "RX1-NEED {} deepest {deepest} B, RX1_NATIVE_NEED {RX1_NATIVE_NEED} B",
+                if cfg!(debug_assertions) {
+                    "debug"
+                } else {
+                    "release"
+                }
+            ));
+            (lines, deepest)
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    for l in &lines.0 {
+        println!("{l}");
+    }
+    assert!(
+        lines.1 < RX1_NATIVE_NEED,
+        "the deepest RX1 compile ({} B) needs more than RX1_NATIVE_NEED ({RX1_NATIVE_NEED} B)",
+        lines.1
+    );
+}
+
+#[test]
+fn scratch_has_the_rx0_layout() {
+    use core::mem::{align_of, size_of};
+    println!(
+        "Rx0Scratch {} B (align {}), Rx1Scratch {} B (align {})",
+        size_of::<Rx0Scratch>(),
+        align_of::<Rx0Scratch>(),
+        size_of::<Rx1Scratch>(),
+        align_of::<Rx1Scratch>()
+    );
+    assert_eq!(size_of::<Rx1Scratch>(), size_of::<Rx0Scratch>());
+    assert_eq!(align_of::<Rx1Scratch>(), align_of::<Rx0Scratch>());
+}

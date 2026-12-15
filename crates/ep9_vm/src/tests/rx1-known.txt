@@ -1,0 +1,13 @@
+# RX1 step 5 known differences (src/tests/regexp_rx1.rs, feature rx1): the (flags, pattern)
+# pairs where RX0 and RX1 through ep9_regexp's Backend trait do not agree (one refuses the
+# pattern, or an exec gives another outcome or other spans). The tests fail on a pair that
+# differs with no row here, and on a row whose pair agrees.
+#
+# Form: <class> TAB <flags, - for none> TAB <pattern> TAB <note>
+# The pattern escapes a backslash as \\ and every code unit outside ASCII 0x20-0x7E as \uXXXX.
+# Classes:
+#   prepass    ep9_regexp's pre-pass and RX1 still differ on the pattern text
+#   regress    regress differs from V8 (node); RX1 agrees with node
+#   rx1-gap    RX1 differs from node: a gap of the port
+#   rx1-stack  RX1 stops on a cap (nesting, backtrack stack) where RX0 runs on
+#   case       the case tables differ (Unicode versions); node decides

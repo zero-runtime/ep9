@@ -394,3 +394,7 @@ mod tier;
 
 // T1 stage S4b PR 4a: the step entry and RuntimeTable entries 14-19 (t1_step.rs). At the file end.
 mod t1_step;
+
+// RX1 step 5 PR 2: RX1 as the RegExp backend (regexp_rx1.rs, feature `rx1`). At the file end.
+#[cfg(feature = "rx1")]
+mod regexp_rx1;
