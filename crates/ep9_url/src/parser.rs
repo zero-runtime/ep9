@@ -100,6 +100,25 @@ fn reserve_capacity(input_len: usize) -> u32 {
         .unwrap_or(size)
 }
 
+/// The reserve size of a parse: [`reserve_capacity`] of the input, or with a base the base
+/// href length plus the input length when that is larger. ada reserves for the input alone
+/// (`parser.cpp:1978-1982`), and its buffer starts in the 15-byte inline buffer of a
+/// `std::string`. A relative input takes parts of the base href, so with the input's size
+/// alone the buffer here grows during the parse (each growth is a heap block). The size is a
+/// hint ([`Url::reserve`]); a sum that does not fit a `u32` gives `u32::MAX`.
+fn reserve_with_base(input_len: usize, base_url: Option<&Url>) -> u32 {
+    let own = reserve_capacity(input_len);
+    let Some(base) = base_url else {
+        return own;
+    };
+    let with_base = base
+        .get_href_size()
+        .checked_add(input_len)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(u32::MAX);
+    own.max(with_base)
+}
+
 /// The end of a parse whose URL is valid: ada's `enforce_max_input_length` lambda
 /// (`parser.cpp:1870-1884`), which only the `STORE_VALUES` form checks, and rule P-3's
 /// `flow.too_long`. Invariants I-1 (an ASCII href) and I-2 (`validate`) are checked in debug
@@ -215,7 +234,7 @@ pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>
 
     if STORE_VALUES {
         // ada: "This is *very* important. This line should *not* be removed hastily."
-        url.reserve(reserve_capacity(user_input.len()));
+        url.reserve(reserve_with_base(user_input.len(), base_url));
     }
 
     // Most URLs have no fragment. It is added last, so the buffer only grows at its end.
@@ -924,6 +943,22 @@ mod tests {
         // ada wraps to 0 at 2 GiB and above; the port takes the input length.
         assert_eq!(reserve_capacity(1 << 31), 1 << 31);
         assert_eq!(reserve_capacity(u32::MAX as usize), u32::MAX);
+    }
+
+    #[test]
+    fn reserve_with_base_counts_the_base_href() {
+        // No base: ada's formula.
+        assert_eq!(reserve_with_base(5, None), 8);
+        assert_eq!(reserve_with_base(100, None), 128);
+        // A base of 24 bytes: the base href plus the input when that is larger.
+        let base = parse("http://example.org/a/b/c", None).unwrap();
+        assert_eq!(base.get_href_size(), 24);
+        assert_eq!(reserve_with_base(2, Some(&base)), 26);
+        assert_eq!(reserve_with_base(0, Some(&base)), 24);
+        // ada's formula when it is larger (input 40: 64 > 24 + 40).
+        assert_eq!(reserve_with_base(40, Some(&base)), 64);
+        // A sum past u32::MAX gives u32::MAX (a hint only).
+        assert_eq!(reserve_with_base(usize::MAX, Some(&base)), u32::MAX);
     }
 
     /// Hand-derived results of the state machine, one row or more per state and branch (from
