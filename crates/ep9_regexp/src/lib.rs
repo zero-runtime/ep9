@@ -13,7 +13,8 @@
 //! | Backend | State |
 //! |---|---|
 //! | RX0 ([`Rx0`]: regress 0.12.0 from the fork checkout `third_party/regress` through `[patch.crates-io]`: upstream v0.12.0 at `third_party/regress.commit`, plus `third_party/patches/regress/`; V9-D15) | Built (M4-P2 RX0A). Fork wired in M5-P0; the 7 fork patches in M5-P3 (RX0b) |
-//! | RX1, RX2 (irregexp port) | Not started (M2-M5) |
+//! | RX1 (`ep9_rx1`, the irregexp port) | Built (RX1 steps 1-5). Its `Backend` impl is in ep9_vm (`regexp_rx1.rs`), behind the ep9_vm feature `rx1`: off in every ep9 build until the flip row (H27). It returns [`ExecResult::StackOverflow`] and [`ExecResult::TooLarge`] |
+//! | RX2 (irregexp native code) | Not started |
 //!
 //! The fork patches (M5-P3 RX0b, `third_party/patches/regress/`, each an upstreamable commit
 //! with its own test in regress `tests/`) and what [`Rx0`] uses of them:
@@ -159,6 +160,15 @@ pub enum ExecResult {
     Interrupted,
     /// The backtrack budget ran out. The VM decides what the script sees. `caps` is unspecified.
     BudgetExceeded,
+    /// The backtrack stack reached its cap (RX1: 16,777,216 entries, V8's 64 MB). The VM throws
+    /// `RangeError: Maximum call stack size exceeded`, as V8 does. `caps` is unspecified. RX0
+    /// never returns it (its stack grows until memory runs out).
+    StackOverflow,
+    /// The code of the subject's form could not be made (RX1 makes it at the first exec of each
+    /// form; V8 `RegExpTooBig`). The VM throws the SyntaxError `Invalid regular expression:
+    /// /<source>/<flags>: Regular expression too large`. `caps` is unspecified. RX0 never
+    /// returns it (it compiles the whole pattern at [`Backend::compile`]).
+    TooLarge,
 }
 
 /// A capture span: (start, end) in code units.

@@ -18,6 +18,9 @@ ep9_platform = { path = "../ep9_platform", features = ["unwind"] } # unit unwind
 # RegExp backends (RX0: regress). ep9_vm is the only crate that depends on ep9_regexp; builtins
 # reach it through Cx part-2 methods (.github/scripts/dep-guards.sh check 14).
 ep9_regexp = { path = "../ep9_regexp" }
+# RX1 (the irregexp port), the RegExp backend behind the `rx1` feature. ep9_vm is its only
+# dependent (.github/scripts/dep-guards.sh check 22).
+ep9_rx1 = { path = "../ep9_rx1", optional = true }
 ep9_value = { path = "../ep9_value" }
 # BigInt digits (dashu now, the V8 `src/bigint` port at M8). ep9_vm is the only crate that
 # depends on ep9_bigint (.github/scripts/dep-guards.sh check 17).
@@ -44,6 +47,9 @@ fastdiff-hits = []
 # to `Cx.tier_ops[3]` (`tier::STATS`, `interp::dsl::count_t0`), for the share table of
 # `--force-tier`. Off in every shipped build; never in the ep9 graph (dep-guards.sh check 11).
 tier-stats = []
+# RX1 as the RegExp backend in place of RX0 (`regexp_rx1.rs`; RX1 step 5, H27). Off in every ep9
+# build until the flip row: no crate turns it on, in no edge kind (dep-guards.sh check 22).
+rx1 = ["dep:ep9_rx1"]
 
 [lints]
 workspace = true

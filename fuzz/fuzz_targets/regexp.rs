@@ -951,7 +951,11 @@ fn check_class_set(units: &[u16], flags: Flags, rx1: &Pattern) {
         |subject: &[u16]| match rx0_exec(&program, subject, &mut caps, &mut scratch) {
             ExecResult::Match => Some(true),
             ExecResult::NoMatch => Some(false),
-            ExecResult::Interrupted | ExecResult::BudgetExceeded => None,
+            // StackOverflow and TooLarge: RX1 only (RX0 never returns them).
+            ExecResult::Interrupted
+            | ExecResult::BudgetExceeded
+            | ExecResult::StackOverflow
+            | ExecResult::TooLarge => None,
         };
     for c in probes(units, &ranges, flags) {
         subject.clear();
