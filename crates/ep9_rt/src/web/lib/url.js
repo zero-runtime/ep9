@@ -841,18 +841,7 @@
         this.searchParamsModified = false;
         return;
       }
-      // C1 (R39 ticket A-2): the stores of setURLContextFromBinding, in its order, with no second call.
-      const c = urlComponents;
-      this.href = href;
-      this.protocol_end = c[0];
-      this.username_end = c[1];
-      this.host_start = c[2];
-      this.host_end = c[3];
-      this.pathname_start = c[5];
-      this.search_start = c[6];
-      this.hash_start = c[7];
-      this.port = c[4];
-      this.scheme_type = c[8];
+      setURLContextFromBinding(this, href);
       this.searchParams = undefined;          // the URLSearchParams of the URL, made on first use
       this.searchParamsModified = false;
     }
