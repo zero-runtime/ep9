@@ -205,7 +205,7 @@ fn run_one<B: Backend>(
     let mut polls = 0u32;
     let mut poll = || {
         polls += 1;
-        polls > POLL_CAP
+        polls > poll_cap()
     };
     let r = B::exec(program, input, start, &mut caps, scratch, &mut poll);
     result_text(r, &caps)
@@ -1065,9 +1065,9 @@ fn corpus_cases() -> (Vec<Case>, usize, usize) {
 }
 
 /// The time limit of one case of `differential_test262`: its two compiles, the RX1 code builds
-/// and every exec of the differential, then the names. Each exec stops at [`POLL_CAP`] polls,
-/// but a code build polls nowhere, so only this limit ends one that does not end. A case past
-/// it fails the test: the VM queue and a CI step have no limit per test.
+/// and every exec of the differential, then the names. Each exec stops at [`CORPUS_POLL_CAP`]
+/// polls, but a code build polls nowhere, so only this limit ends one that does not end. A case
+/// past it fails the test: the VM queue and a CI step have no limit per test.
 const CASE_LIMIT: std::time::Duration =
     std::time::Duration::from_secs(if cfg!(debug_assertions) { 120 } else { 30 });
 
@@ -1082,6 +1082,25 @@ thread_local! {
     /// The progress of [`guarded_differential`] on its worker thread (none on other threads).
     static PROGRESS: std::cell::RefCell<Option<std::sync::Arc<CaseProgress>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// The polls one exec may take on the worker thread of [`guarded_differential`]: 200 (about
+/// 200,000 steps; [`POLL_CAP`] elsewhere). The corpus subjects are short, so an exec that needs
+/// more is a catastrophic backtrack: the mjsunit files have many on purpose (regexp-capture-3.js
+/// "NoHang"), and at [`POLL_CAP`] one such case, `/(((.*)*)*x)[^\x00-\xff]/`, took more
+/// than 30 s in release. An `Interrupted` exec is not compared either way.
+const CORPUS_POLL_CAP: u32 = 200;
+
+/// The poll cap of an exec of [`run_one`] on this thread: [`CORPUS_POLL_CAP`] on the worker of
+/// [`guarded_differential`], else [`POLL_CAP`].
+fn poll_cap() -> u32 {
+    PROGRESS.with_borrow(|p| {
+        if p.is_some() {
+            CORPUS_POLL_CAP
+        } else {
+            POLL_CAP
+        }
+    })
 }
 
 /// Notes that `case` starts, on the worker thread of [`guarded_differential`] only (the loops
@@ -1106,6 +1125,7 @@ fn guarded_differential(cases: Vec<Case>) -> ((usize, usize, usize), std::time::
     use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::{Duration, Instant};
     let progress = Arc::new(CaseProgress::default());
+    let total = 2 * cases.len();
     let (tx, rx) = channel();
     let p = Arc::clone(&progress);
     let worker = std::thread::Builder::new()
@@ -1119,6 +1139,7 @@ fn guarded_differential(cases: Vec<Case>) -> ((usize, usize, usize), std::time::
         .expect("spawn");
     let label = || progress.label.lock().map(|l| l.clone()).unwrap_or_default();
     let (mut seen, mut since, mut longest) = (0usize, Instant::now(), Duration::ZERO);
+    let (start, mut shown) = (Instant::now(), 0u64);
     loop {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(counts) => {
@@ -1133,6 +1154,11 @@ fn guarded_differential(cases: Vec<Case>) -> ((usize, usize, usize), std::time::
             Err(RecvTimeoutError::Timeout) => {}
         }
         let now = progress.started.load(Ordering::SeqCst);
+        // A progress line each minute (a CI log shows where a slow run is).
+        if start.elapsed().as_secs() / 60 > shown {
+            shown = start.elapsed().as_secs() / 60;
+            println!("RX0 vs RX1: case {now} of {total} after {shown} min");
+        }
         if now != seen {
             longest = longest.max(since.elapsed());
             (seen, since) = (now, Instant::now());
