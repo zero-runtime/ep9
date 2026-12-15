@@ -18,8 +18,9 @@
 //!   step 5 (lane L9, RX1 step 5)
 //!   Code -> interpreter/ (regexp-interpreter.cc): verify once, then run on a Latin-1 or
 //!     UTF-16 subject -> Match (spans) / NoMatch / Interrupted / StackOverflow
-//!   Regex (regex.rs, regexp.cc IrregexpExec): parse + compile at new, assemble per subject
-//!     form at its first exec, quick check filters, the interpreter
+//!   Regex (regex.rs, regexp.cc IrregexpExec): parse + two-byte compile at new (the graph is
+//!     dropped), compile and assemble per subject form at its first exec, quick check
+//!     filters, the interpreter
 //!   later: the ep9_vm edge (`impl ep9_regexp::Backend` in ep9_vm, behind its `rx1` feature)
 //! ```
 //!

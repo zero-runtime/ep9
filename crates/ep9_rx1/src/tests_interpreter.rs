@@ -806,6 +806,64 @@ fn regex_api() {
     assert!(out.is_empty());
 }
 
+/// `new` keeps no node graph: the code each form gets at its first exec is a fresh compile
+/// and assemble of that form with the subject as the sample, whichever form runs first.
+#[test]
+fn regex_code_is_a_fresh_build() {
+    let (checks, report) = on_big_stack(|| {
+        let mut checks = 0usize;
+        let mut report = Vec::new();
+        let mut out = Vec::new();
+        let mut scratch = Scratch::default();
+        for (f, pattern, subjects) in fixture_pairs() {
+            let parsed = parse(&pattern, flags(&f)).expect("the fixture parses");
+            let subject = &subjects[0];
+            let fresh = |one_byte: bool| -> Option<Code> {
+                let options = CompileOptions::for_source(one_byte, pattern.len());
+                let program = compile(&parsed, flags(&f), options).ok()?;
+                let frequencies = if one_byte {
+                    FrequencyCollator::from_latin1(&latin1(subject))
+                } else {
+                    FrequencyCollator::from_subject(subject)
+                };
+                let options = AssembleOptions {
+                    peephole: true,
+                    position_from_end: program.position_from_end(),
+                };
+                let code = program.assemble(&frequencies, options).ok()?;
+                verify(&code).is_ok().then_some(code)
+            };
+            let orders: &[&[bool]] = if is_latin1(subject) {
+                &[&[true, false], &[false, true]]
+            } else {
+                &[&[false]]
+            };
+            for order in orders {
+                let re = Regex::new(&pattern, flags(&f)).expect("the fixture compiles");
+                for &one_byte in *order {
+                    let bytes = latin1_or_not(subject, one_byte);
+                    let s = match &bytes {
+                        Some(b) => Subject::Latin1(b),
+                        None => Subject::Utf16(subject),
+                    };
+                    re.exec(s, 0, &mut out, &mut scratch, &mut never);
+                    checks += 1;
+                    if re.code(one_byte) != fresh(one_byte).as_ref() {
+                        report.push(format!(
+                            "/{}/{f} on \"{}\" (one-byte {one_byte}, order {order:?})",
+                            corpus::escape(&pattern),
+                            corpus::escape(subject)
+                        ));
+                    }
+                }
+            }
+        }
+        (checks, report)
+    });
+    assert!(report.is_empty(), "{}", report.join("\n"));
+    assert!(checks > 800, "{checks} checks");
+}
+
 /// The interpreter against the runner on every test262 pair, both forms, peephole off and
 /// on, every start.
 #[test]

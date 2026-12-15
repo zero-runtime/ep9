@@ -11,9 +11,10 @@
 //! Latin-1 or UTF-16 [`Subject`].
 //!
 //! ```text
-//! Regex::new   parse -> two-byte node compile (TooLarge from the registers shows here)
+//! Regex::new   parse -> two-byte node compile (TooLarge from the registers shows here);
+//!                the node graph is dropped, the Regex keeps only the parse
 //! exec         start > length                 -> NoMatch
-//!              first exec of this form        -> compile (one-byte form) and assemble:
+//!              first exec of this form        -> compile (this form) and assemble:
 //!                the subject is the frequency sample (128 units from the middle),
 //!                position_from_end from the tree, peephole on, verify; kept per form
 //!                (an error too: TooLarge at every exec, as V8)
@@ -25,11 +26,11 @@
 //! The caller owns the start rules of the edge (`lastIndex`, the start inside a surrogate
 //! pair): `exec` runs the code from `start` as given.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::OnceCell;
 
 use crate::bytecode::Code;
 use crate::compiler::{
-    AssembleOptions, CompileOptions, FrequencyCollator, Program, QuickCheckFilters, compile,
+    AssembleOptions, CompileOptions, FrequencyCollator, QuickCheckFilters, compile,
 };
 use crate::error::Error;
 use crate::flags::Flags;
@@ -98,22 +99,21 @@ const ONE_BYTE: usize = 0;
 const TWO_BYTE: usize = 1;
 
 /// A compiled pattern (V8 `IrRegExpData`): the parse, and the code of each subject form,
-/// made at the first exec of that form.
+/// made at the first exec of that form. No node graph is kept: most subjects are Latin-1,
+/// so a kept two-byte graph would mostly be dead memory.
 #[derive(Debug)]
 pub struct Regex {
     pattern: Pattern,
     flags: Flags,
     source_length: usize,
-    /// The two-byte program `new` made, until the first two-byte exec takes it.
-    two_byte_program: RefCell<Option<Program>>,
     /// `[one-byte, two-byte]`.
     code: [OnceCell<Result<Built, Error>>; 2],
 }
 
 impl Regex {
     /// Parses `source` (UTF-16 units) with `flags` and compiles the two-byte node graph, so
-    /// a pattern with too many registers fails here, as with RX0. The one-byte compile and
-    /// both assembles wait for the first exec of their form.
+    /// a pattern with too many registers fails here, as with RX0. The graph is then
+    /// dropped: each form compiles again and assembles at its first exec.
     ///
     /// # Errors
     ///
@@ -121,7 +121,7 @@ impl Regex {
     /// `Invalid regular expression: /<source>/<flags>: ` and [`Error::text`].
     pub fn new(source: &[u16], flags: Flags) -> Result<Regex, Error> {
         let pattern = crate::parse(source, flags).map_err(|e| e.error)?;
-        let program = compile(
+        compile(
             &pattern,
             flags,
             CompileOptions::for_source(false, source.len()),
@@ -130,7 +130,6 @@ impl Regex {
             pattern,
             flags,
             source_length: source.len(),
-            two_byte_program: RefCell::new(Some(program)),
             code: [OnceCell::new(), OnceCell::new()],
         })
     }
@@ -266,19 +265,11 @@ impl Regex {
     /// sample, then `Assemble` with a `BytecodeGenerator`).
     fn build(&self, subject: Subject<'_>) -> Result<Built, Error> {
         let one_byte = subject.form() == ONE_BYTE;
-        let taken = if one_byte {
-            None
-        } else {
-            self.two_byte_program.borrow_mut().take()
-        };
-        let program = match taken {
-            Some(program) => program,
-            None => compile(
-                &self.pattern,
-                self.flags,
-                CompileOptions::for_source(one_byte, self.source_length),
-            )?,
-        };
+        let program = compile(
+            &self.pattern,
+            self.flags,
+            CompileOptions::for_source(one_byte, self.source_length),
+        )?;
         let frequencies = match subject {
             Subject::Latin1(units) => FrequencyCollator::from_latin1(units),
             Subject::Utf16(units) => FrequencyCollator::from_subject(units),
