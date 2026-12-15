@@ -467,13 +467,13 @@ pub(crate) fn parse_prepared_path(input: &[u8], t: SchemeType, path: &mut Vec<u8
             } else {
                 // Append the encoded bytes to the path.
                 path.push(b'/');
-                if !needs_percent_encoding
-                    || !unicode::percent_encode_into::<true>(
+                if needs_percent_encoding {
+                    unicode::percent_encode_append(
                         path_view,
                         &character_sets::PATH_PERCENT_ENCODE,
                         path,
-                    )
-                {
+                    );
+                } else {
                     path.extend_from_slice(path_view);
                 }
             }

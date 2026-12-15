@@ -834,15 +834,11 @@ impl Url {
         }
         self.components.hash_start = offset_of(self.buffer.len(), flow);
         self.buffer.push(b'#');
-        let encoding_required = unicode::percent_encode_into::<true>(
+        unicode::percent_encode_append(
             input,
             &character_sets::FRAGMENT_PERCENT_ENCODE,
             &mut self.buffer,
         );
-        // When no encoding is needed, the buffer is left as it was.
-        if !encoding_required {
-            self.buffer.extend_from_slice(input);
-        }
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
     }
 
@@ -934,15 +930,7 @@ impl Url {
             } else {
                 self.buffer.truncate(ix_add(c.search_start, 1));
             }
-            let encoding_required = unicode::percent_encode_into::<true>(
-                input,
-                query_percent_encode_set,
-                &mut self.buffer,
-            );
-            // When no encoding is needed, the buffer is left as it was.
-            if !encoding_required {
-                self.buffer.extend_from_slice(input);
-            }
+            unicode::percent_encode_append(input, query_percent_encode_set, &mut self.buffer);
         } else {
             let idx = unicode::percent_encode_index(input, query_percent_encode_set);
             let replacement: Cow<'_, [u8]> = if idx == input.len() {
@@ -2009,13 +1997,13 @@ fn build_path(
             } else {
                 // Append the encoded bytes to the path.
                 path.push(b'/');
-                if !needs_percent_encoding
-                    || !unicode::percent_encode_into::<true>(
+                if needs_percent_encoding {
+                    unicode::percent_encode_append(
                         path_view,
                         &character_sets::PATH_PERCENT_ENCODE,
                         path.buf,
-                    )
-                {
+                    );
+                } else {
                     path.extend(path_view);
                 }
             }

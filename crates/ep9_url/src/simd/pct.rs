@@ -2,9 +2,11 @@
 // ada-url is MIT OR Apache-2.0; ep9 takes the MIT side: the text is in THIRD-PARTY-LICENSE (entry "ada-url (MIT)").
 
 //! Table url-pct (R38 section 5.2): ada's `percent_encode_suffix`, the rest of a
-//! percent-encode from its first byte to encode when 48 or more bytes are left
-//! (`unicode_percent_encode.cpp`; the callers are the 2 `percent_encode` forms of
-//! `unicode.rs` that ada sends to it, `unicode.cpp:621-623, 702-704`).
+//! percent-encode from its first byte to encode (`unicode_percent_encode.cpp`; the callers are
+//! the 2 `percent_encode` forms of `unicode.rs` that ada sends to it, `unicode.cpp:621-623,
+//! 702-704`), and the append form of the href (`unicode::percent_encode_append`: the query,
+//! the fragment and the path segments), from byte 0 with no reserve. Both from 16 bytes; ada
+//! sends only the 2 temporary forms, from 48 bytes (lever UP-21, DL URL-SPEED-F).
 //!
 //! ```text
 //!  body      ada                                   form
@@ -18,8 +20,10 @@
 //!                                                  32-byte lookup has no one wasm instruction)
 //!
 //!  each vector body: pairs of 16-byte windows while 32 bytes are left (a clean pair is one
-//!  copy), one more window when 16 are left, then the scalar loop; in a window with bytes to
-//!  encode, encode_mask_window copies each clean run and writes %XX for each marked byte
+//!  copy), one more window when 16 are left, then the last 16 bytes once more with the lanes
+//!  already written cut from the mask (W2; ada: the scalar loop for the last 1-15 bytes; an
+//!  input under 16 bytes takes the scalar loop); in a window with bytes to encode,
+//!  encode_mask_window copies each clean run and writes %XX for each marked byte
 //! ```
 //!
 //! ada's x86-64 SSSE3 body runs after a run-time test (`__builtin_cpu_supports("ssse3")`);
@@ -28,11 +32,14 @@
 
 use super::{Body, Picked, Table, pick};
 use crate::character_sets::{self, bit_at};
-use crate::tables;
+use crate::{tables, unicode};
 
-/// ada `kPercentEncodeSimdMin` (`unicode_percent_encode.cpp:276`): under 48 bytes the scalar
-/// loop costs less than the table set-up.
-pub(crate) const PERCENT_ENCODE_SIMD_MIN: usize = 48;
+/// The length from which a percent-encode runs the body of table url-pct. ada
+/// `kPercentEncodeSimdMin` is 48 (`unicode_percent_encode.cpp:276`: its form reserves `3 * n`
+/// first, and under 48 bytes the scalar loop costs less than that and the table set-up). Here
+/// 16 (lever UP-21): one window; the append form has no reserve, and the scalar loop it
+/// replaces is a `bit_at` test per byte.
+pub(crate) const PERCENT_ENCODE_SIMD_MIN: usize = 16;
 
 /// Appends `p` to `out` with each byte of `character_set` as `%XX`: ada
 /// `percent_encode_suffix` (`unicode_percent_encode.cpp:296-311`), with the body of table
@@ -55,6 +62,31 @@ pub(crate) fn percent_encode_suffix_with(
     percent_encode_to_scalar(p, character_set, out);
 }
 
+/// Appends `p` (16 bytes or more: the caller's test) to `out` with each byte of
+/// `character_set` as `%XX`, with no reserve: `unicode::percent_encode_append` from 16 bytes,
+/// with the body of table url-pct for this process (lever UP-21).
+pub(crate) fn percent_encode_append(p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
+    percent_encode_append_with(pick(Table::Pct), p, character_set, out);
+}
+
+/// [`percent_encode_append`] with body `b`, at any length: the body from byte 0 when it is not
+/// the scalar twin and `p` has [`PERCENT_ENCODE_SIMD_MIN`] bytes or more, else
+/// `unicode::percent_encode_append_scalar` (the first byte to encode, then the loop). No
+/// reserve: the href's writers size it (the fast not-simple hit, lever UP-19) or let it grow,
+/// and a `3 * n` reserve there would undo that.
+pub(crate) fn percent_encode_append_with(
+    b: Picked,
+    p: &[u8],
+    character_set: &[u8; 32],
+    out: &mut Vec<u8>,
+) {
+    if b.body() != Body::Scalar && p.len() >= PERCENT_ENCODE_SIMD_MIN {
+        encode_wide(b, p, character_set, out);
+    } else {
+        unicode::percent_encode_append_scalar(p, character_set, out);
+    }
+}
+
 /// The scalar twin: ada `percent_encode_to_scalar` (`unicode_percent_encode.cpp:80-90`).
 pub(crate) fn percent_encode_to_scalar(p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
     for &c in p {
@@ -67,10 +99,16 @@ pub(crate) fn percent_encode_to_scalar(p: &[u8], character_set: &[u8; 32], out: 
 }
 
 /// ada `percent_encode_to_wide` (`unicode_percent_encode.cpp:278-291`): room for the worst
-/// case (every byte `%XX`, [`reserve_worst`]), then body `b`. Any length (the 48-byte rule is
-/// the caller's).
+/// case (every byte `%XX`, [`reserve_worst`]), then body `b` ([`encode_wide`]). Any length
+/// (the 16-byte rule is the caller's).
 fn percent_encode_to_wide(b: Picked, p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
     reserve_worst(out, p.len());
+    encode_wide(b, p, character_set, out);
+}
+
+/// Body `b` on `p`, appended to `out` with no reserve (the match of ada's
+/// `percent_encode_to_wide`, `unicode_percent_encode.cpp:282-290`). Any length.
+fn encode_wide(b: Picked, p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
     match b.body() {
         // SAFETY: a Picked of Ssse3 exists only after is_x86_feature_detected!("ssse3") gave
         // true (Picked::new); the body has #[target_feature(enable = "ssse3")].
@@ -116,6 +154,22 @@ fn encode_mask_window(p: &[u8], mask: u32, out: &mut Vec<u8>) {
     }
 }
 
+/// The last bytes of `p` from `at` (1-15 of them, `p` of 16 bytes or more) by the mask
+/// `last_mask` of the last 16-byte window of `p` (W2, lever UP-21): lane `k` of that window is
+/// byte `n - 16 + k`, so the lanes below `at - (n - 16)` were written by the windows before and
+/// are cut by a shift; the mask that is left marks the bytes of `p[at..]` in order.
+#[inline]
+fn tail(p: &[u8], at: usize, last_mask: u32, out: &mut Vec<u8>) {
+    let rest = p.get(at..).unwrap_or_default();
+    let done = 16usize.saturating_sub(rest.len());
+    let mask = last_mask.checked_shr(done as u32).unwrap_or(0);
+    if mask == 0 {
+        out.extend_from_slice(rest);
+    } else {
+        encode_mask_window(rest, mask, out);
+    }
+}
+
 /// The encode sets of `character_sets.rs`, for the twin compare: the 6 of the parser and the
 /// setters, and in the tests the form-urlencoded set too (it has no caller outside the tests,
 /// R38 D-2; a fuzz build leaves it out, so the dead-code expectation of `character_sets` holds).
@@ -136,8 +190,8 @@ fn sets() -> Vec<&'static [u8; 32]> {
 }
 
 /// The twin compare of body `b` on `input[start..]` (`simd::twin`): for each set of [`sets`],
-/// the wide body at any length and `percent_encode_suffix` (from 48 bytes) against the scalar
-/// loop, each appended to a buffer that already holds bytes.
+/// the wide body at any length, `percent_encode_suffix` (from 16 bytes) and the append form
+/// (any length) against the scalar loop, each appended to a buffer that already holds bytes.
 #[cfg(any(test, fuzzing))]
 pub(crate) fn twin(b: Picked, input: &[u8], start: usize) -> Result<(), &'static str> {
     let s = input.get(start..).unwrap_or_default();
@@ -152,13 +206,18 @@ pub(crate) fn twin(b: Picked, input: &[u8], start: usize) -> Result<(), &'static
         if have != want {
             return Err("percent_encode_to_wide");
         }
-        // Under 48 bytes the suffix is the scalar loop itself.
+        // Under 16 bytes the suffix is the scalar loop itself.
         if s.len() >= PERCENT_ENCODE_SIMD_MIN {
             have.truncate(2);
             percent_encode_suffix_with(b, s, set, &mut have);
             if have != want {
                 return Err("percent_encode_suffix");
             }
+        }
+        have.truncate(2);
+        percent_encode_append_with(b, s, set, &mut have);
+        if have != want {
+            return Err("percent_encode_append");
         }
     }
     Ok(())
@@ -173,8 +232,8 @@ mod x86 {
         _mm_shuffle_epi8, _mm_srli_epi16,
     };
 
-    use super::super::x86::load;
-    use super::{encode_mask_window, percent_encode_to_scalar};
+    use super::super::x86::{load, load_window};
+    use super::{encode_mask_window, percent_encode_to_scalar, tail};
 
     /// ada `ssse3_percent_tables` (`unicode_percent_encode.cpp:96-118`).
     #[derive(Clone, Copy)]
@@ -244,7 +303,11 @@ mod x86 {
             window(p, at, mask(word, t), out);
             at += 16;
         }
-        percent_encode_to_scalar(p.get(at..).unwrap_or_default(), character_set, out);
+        // W2: the last 16 bytes once more, the lanes already written cut from the mask.
+        match p.last_chunk::<16>() {
+            Some(last) if at < n => tail(p, at, mask(load_window(last), t), out),
+            _ => percent_encode_to_scalar(p.get(at..).unwrap_or_default(), character_set, out),
+        }
     }
 
     /// The window of `p` at `at` with its mask: a copy when clean, else
@@ -268,8 +331,8 @@ mod neon {
         vshrq_n_u8,
     };
 
-    use super::super::neon::{load, table};
-    use super::{encode_mask_window, percent_encode_to_scalar};
+    use super::super::neon::{load, load_window, table};
+    use super::{encode_mask_window, percent_encode_to_scalar, tail};
 
     /// ada `neon_percent_hits` (`unicode_percent_encode.cpp:184-190`): the set byte of each
     /// input byte (`vqtbl2q_u8` of the 32-byte set by `b >> 3`) ANDed with `1 << (b & 7)`.
@@ -334,7 +397,14 @@ mod neon {
             window(p, at, (!clean(h)).then(|| mask(h)), out);
             at += 16;
         }
-        percent_encode_to_scalar(p.get(at..).unwrap_or_default(), character_set, out);
+        // W2: the last 16 bytes once more, the lanes already written cut from the mask.
+        match p.last_chunk::<16>() {
+            Some(last) if at < n => {
+                let h = hits(load_window(last), set);
+                tail(p, at, if clean(h) { 0 } else { mask(h) }, out);
+            }
+            _ => percent_encode_to_scalar(p.get(at..).unwrap_or_default(), character_set, out),
+        }
     }
 
     /// The window of `p` at `at`: a copy when clean (`None`), else `encode_mask_window`.
@@ -355,8 +425,8 @@ mod wasm {
         v128_bitselect,
     };
 
-    use super::super::wasm::{load, table};
-    use super::{encode_mask_window, percent_encode_to_scalar};
+    use super::super::wasm::{load, load_window, table};
+    use super::{encode_mask_window, percent_encode_to_scalar, tail};
 
     /// The mask of the bytes of `word` in the set (the form of ada's `ssse3_percent_mask`):
     /// a swizzle of each half of the set by bits 3-6, the half by the sign of the byte, the
@@ -400,7 +470,13 @@ mod wasm {
             window(p, at, mask(word, cs_lo, cs_hi, pow2), out);
             at += 16;
         }
-        percent_encode_to_scalar(p.get(at..).unwrap_or_default(), character_set, out);
+        // W2: the last 16 bytes once more, the lanes already written cut from the mask.
+        match p.last_chunk::<16>() {
+            Some(last) if at < n => {
+                tail(p, at, mask(load_window(last), cs_lo, cs_hi, pow2), out);
+            }
+            _ => percent_encode_to_scalar(p.get(at..).unwrap_or_default(), character_set, out),
+        }
     }
 
     /// The window of `p` at `at` with its mask: a copy when clean, else
@@ -416,8 +492,81 @@ mod wasm {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, reason = "test code: a failed check panics")]
 mod tests {
-    use super::reserve_worst;
+    use super::super::Table;
+    use super::super::tests::bodies_under_test;
+    use super::{percent_encode_append_with, percent_encode_to_scalar, reserve_worst, sets};
+
+    /// Lever UP-21: the append form of every body under test (from byte 0 from 16 bytes, with
+    /// the W2 tail) writes the scalar loop's bytes. For each set: lengths 0-80 of a clean filler
+    /// and of a filler that every set encodes (0x80), at each position a clean byte, a byte to
+    /// encode in every set, `%` and every byte value (every value at every position of the
+    /// 0x80 filler at the lengths of [`ALL_VALUE_LENS`]; the clean filler at every value is
+    /// twin part 1); `out` empty and with a 5-byte prefix. Under Miri: lengths 15, 16, 17, 31,
+    /// 32, 33, 48.
+    #[test]
+    fn append_equals_scalar() {
+        const ALL_VALUE_LENS: [usize; 7] = [16, 17, 31, 32, 33, 47, 48];
+        let lens: Vec<usize> = if cfg!(miri) {
+            vec![15, 16, 17, 31, 32, 33, 48]
+        } else {
+            (0..=80).collect()
+        };
+        let bodies = bodies_under_test(Table::Pct);
+        let mut want = Vec::new();
+        let mut have = Vec::new();
+        let mut cases = 0usize;
+        for set in sets() {
+            let mut check = |buf: &[u8], prefix: &[u8]| {
+                want.clear();
+                want.extend_from_slice(prefix);
+                percent_encode_to_scalar(buf, set, &mut want);
+                for &b in &bodies {
+                    have.clear();
+                    have.extend_from_slice(prefix);
+                    percent_encode_append_with(b, buf, set, &mut have);
+                    assert_eq!(
+                        have,
+                        want,
+                        "{} length {} prefix {}",
+                        b.body().name(),
+                        buf.len(),
+                        prefix.len()
+                    );
+                }
+                cases += 1;
+            };
+            for &len in &lens {
+                for filler in [b'a', 0x80] {
+                    let base = vec![filler; len];
+                    for prefix in [&b""[..], b"pre:x"] {
+                        check(&base, prefix);
+                        for pos in 0..len {
+                            for v in [b'a', 0x80, 0x00, b' ', b'%', 0xFF] {
+                                let mut buf = base.clone();
+                                buf[pos] = v;
+                                check(&buf, prefix);
+                            }
+                        }
+                    }
+                    // Every byte value at every position of the 0x80 filler at the window
+                    // edges (one window and a tail, 2 windows, a pair and a tail).
+                    if filler == 0x80 && ALL_VALUE_LENS.contains(&len) && !cfg!(miri) {
+                        for pos in 0..len {
+                            let prefix = if pos % 2 == 0 { &b""[..] } else { b"pre:x" };
+                            for v in 0..=255u8 {
+                                let mut buf = base.clone();
+                                buf[pos] = v;
+                                check(&buf, prefix);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("append_equals_scalar: {cases} buffers");
+    }
 
     /// The worst-case room is a hint: a size past what a `Vec` can hold (`isize::MAX` bytes; on
     /// wasm32 `3 * n` for a rest of about 683 MiB or more) leaves `out` as it was, with no
