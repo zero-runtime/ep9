@@ -570,3 +570,218 @@ print("x".replace(/x/g, "$'$`$$"), "abc".replace(/b/g, "$0$1$01"));"#
         ])
     );
 }
+
+// ---- RX1 step 5 edge items (E1-E10) -----------------------------------------------------------
+// The tests below run in both builds: RX0 (default) and RX1 (`--features ep9_vm/rx1`, the CI
+// job `rx1`). Their lines are node v24.22.2's output.
+
+/// E1 (RX1 step 5 edge items): `lastIndex` at the length, past it, -1, 2**53, from `valueOf`; `g` and `y`; a start past the length is no exec, a start at the length runs.
+#[test]
+fn e1_last_index_bounds() {
+    assert_eq!(
+        common::run_both(
+            r#"function t(re, s, li) { re.lastIndex = li; var m = re.exec(s); return (m ? m.index + ":" + m[0] : "null") + "@" + re.lastIndex; }
+print(t(/a/g, "aa", 1), t(/a/g, "aa", 2), t(/a/g, "aa", 3), t(/a/g, "aa", -1), t(/a/g, "aa", 2 ** 53), t(/(?:)/g, "aa", 2));
+print(t(/a/y, "aa", 1), t(/a/y, "aa", 2), t(/a/y, "aa", 3), t(/a/y, "ba", -1), t(/a/y, "aa", 2 ** 53), t(/(?:)/y, "aa", 2));
+var log = [], re = /b/g;
+re.lastIndex = { valueOf: function () { log.push("valueOf"); return 2; } };
+var m = re.exec("abcb");
+print(m.index, re.lastIndex, log.join());
+print(t(/a/, "aa", 5), t(/a$/g, "aa", 1), t(/$/g, "", 0), t(/$/y, "", 1), t(/a|/g, "a", 1));"#
+        ),
+        lines(&[
+            r#"1:a@2 null@0 null@0 0:a@1 null@0 2:@2"#,
+            r#"1:a@2 null@0 null@0 null@0 null@0 2:@2"#,
+            r#"3 4 valueOf"#,
+            r#"0:a@5 1:a@2 0:@0 null@0 1:@1"#
+        ])
+    );
+}
+
+/// E2: `y` matches only at `lastIndex`; `/(?:)/y` at the length; `replace`, `split`, `search` and `match` with `y`.
+#[test]
+fn e2_sticky_only_at_last_index() {
+    assert_eq!(
+        common::run_both(
+            r#"var y = /a/y;
+y.lastIndex = 1;
+print(y.test("ba"), y.lastIndex);
+y.lastIndex = 1;
+print(y.test("ab"), y.lastIndex);
+var e = /(?:)/y;
+e.lastIndex = 3;
+print(e.exec("abc").index, e.lastIndex);
+print("aba".replace(/a/gy, "-"), "baa".replace(/a/gy, "-"), "aab".replace(/a/gy, "-"), "a,a".split(/,/y).join("|"));
+print(/b/y.test("ab"), "ab".search(/b/y), "ab".match(/b/y), "aab".match(/a/gy).length);"#
+        ),
+        lines(&[
+            r#"true 2"#,
+            r#"false 0"#,
+            r#"3 3"#,
+            r#"-ba baa --b a|a"#,
+            r#"false -1 null 2"#
+        ])
+    );
+}
+
+/// E3: empty matches with `g` in `replace`, `matchAll`, `match` and `split` (the builtins advance `lastIndex`, by a code point with `u`).
+#[test]
+fn e3_empty_matches() {
+    assert_eq!(
+        common::run_both(
+            r#"print("aaa".replace(/a*?/g, "-"), "aaa".replace(/a*/g, "-"), "abc".replace(/(?:)/g, "-"), "baa".replace(/a*/g, "<$&>"));
+print(Array.from("aab".matchAll(/a*/g), function (m) { return m.index + ":" + m[0]; }).join(" "));
+print("\u{1F600}\u{1F600}".replace(/(?:)/gu, "-").length, "\u{1F600}".replace(/(?:)/g, "-").length);
+print("aaa".match(/a*?/g).length, "".match(/(?:)/g).length, "abc".split(/(?:)/).join("|"));"#
+        ),
+        lines(&[
+            r#"-a-a-a- -- -a-b-c- <>b<aa><>"#,
+            r#"0:aa 2: 3:"#,
+            r#"7 5"#,
+            r#"4 1 a|b|c"#
+        ])
+    );
+}
+
+/// E4: `lastIndex` inside a surrogate pair: with `u` or `v` the exec starts at the pair (V8), without them at the trail.
+#[test]
+fn e4_last_index_inside_a_pair() {
+    assert_eq!(
+        common::run_both(
+            r#"var s = "\u{1F600}x";
+function at(re, li) { re.lastIndex = li; var m = re.exec(s); return m ? m.index + "," + m[0].length + "@" + re.lastIndex : "null@" + re.lastIndex; }
+print(at(/./gu, 1), at(/./yu, 1), at(/./g, 1), at(/./y, 1), at(/./gv, 1), at(/./yv, 1));
+print(at(/x/yu, 1), at(/x/gu, 1), at(/\udc00/gu, 1), at(/\ude00/g, 1), at(/\ude00/gu, 1), at(/(?:)/gu, 1));
+print(at(/./gu, 2), at(/./gu, 3), at(/^/gmu, 1), at(/\b/gu, 1));"#
+        ),
+        lines(&[
+            r#"0,2@2 0,2@2 1,1@2 1,1@2 0,2@2 0,2@2"#,
+            r#"null@0 2,1@3 null@0 1,1@2 null@0 0,0@0"#,
+            r#"2,1@3 null@0 0,0@0 2,0@2"#
+        ])
+    );
+}
+
+/// E5: `split`'s searcher (no `y`) on subjects with a surrogate pair, with and without `u` and `v`; a lone half as the separator.
+#[test]
+fn e5_split_at_a_pair() {
+    assert_eq!(
+        common::run_both(
+            r#"function lens(a) { return a.map(function (p) { return p.length; }).join(); }
+var s = "\u{1F600}x";
+print(lens(s.split(/(?:)/u)), lens(s.split(/(?:)/)), lens(s.split(/x/u)), lens(s.split(/(?:)/v)));
+print(lens("\u{1F600}".split(/\ude00/)), lens("\u{1F600}".split(/\ude00/u)), lens("\u{1F600}".split(/\ud83d/)), lens("\u{1F600}".split(/\ud83d/u)));
+print(lens("a\u{1F600}b".split(/(?:)/u)), lens("a\u{1F600}b".split(/(?=b)/u)), lens("a,b,,c".split(/,/)), lens("abc".split(/(b)/)));"#
+        ),
+        lines(&[
+            r#"2,1 1,1,1 2,0 2,1"#,
+            r#"1,0 2 0,1 2"#,
+            r#"1,2,1 3,1 1,1,0,1 1,1,1"#
+        ])
+    );
+}
+
+/// E6: the SyntaxError text of the flags `uv` and `vu`; `v` set operations, `\q{}`, a property of strings, `i` with `v`.
+#[test]
+fn e6_flag_texts_and_v_classes() {
+    assert_eq!(
+        common::run_both(
+            r#"try { new RegExp("a", "uv"); } catch (e) { print(e.name, e.message); }
+try { new RegExp("a", "vu"); } catch (e) { print(e.name, e.message); }
+print(/[\p{L}--[a-z]]/v.exec("abcD")[0], /[\p{L}--[a-z]]/v.test("abc"), /[[a-z]&&[aeiou]]/v.exec("xyzea")[0]);
+print(/[\q{abc|d}]/v.exec("xabc")[0], /^\p{RGI_Emoji}$/v.test("\u{1F600}"), /[^\d]/v.exec("1a")[0], /\p{Lu}/vi.exec("a")[0]);"#
+        ),
+        lines(&[
+            r#"SyntaxError Invalid flags supplied to RegExp constructor 'uv'"#,
+            r#"SyntaxError Invalid flags supplied to RegExp constructor 'vu'"#,
+            r#"D false e"#,
+            r#"abc true a a"#
+        ])
+    );
+}
+
+/// E7: duplicate named groups in two alternatives (ES2025): `groups`, `$<a>`, the unmatched side, a backreference to the name.
+#[test]
+fn e7_duplicate_named_groups() {
+    assert_eq!(
+        common::run_both(
+            r#"var d = /(?<a>x)|(?<a>y)/;
+print(d.exec("x").groups.a, d.exec("y").groups.a, "y".replace(d, "[$<a>]"), "x".replace(d, "[$<a>]"));
+print(Object.keys(d.exec("y").groups).join(), d.exec("y").length, d.exec("y")[1], d.exec("y")[2]);
+var d2 = /(?:(?<n>a)|(?<n>b))\k<n>/;
+print(d2.test("aa"), d2.test("bb"), d2.test("ab"), "xbb".replace(d2, "$<n>"));"#
+        ),
+        lines(&[
+            r#"x y [y] [x]"#,
+            r#"a 3 undefined y"#,
+            r#"true true false xb"#
+        ])
+    );
+}
+
+/// E8: the `d` indices in code units with a surrogate pair, an unmatched group, named groups and a `lastIndex` start.
+#[test]
+fn e8_indices() {
+    assert_eq!(
+        common::run_both(
+            r#"var m = /(?<a>.)(b)?/du.exec("\u{1F600}c");
+print(m.indices[0].join(), m.indices[1].join(), m.indices[2], m.indices.groups.a.join());
+var m2 = /(a)|(b)/d.exec("xb");
+print(m2.indices[0].join(), m2.indices[1], m2.indices[2].join(), m2.indices.groups);
+var m3 = /./dg;
+m3.lastIndex = 2;
+print(m3.exec("abc").indices[0].join(), m3.lastIndex);"#
+        ),
+        lines(&[
+            r#"0,2 0,2 undefined 0,2"#,
+            r#"1,2 undefined 1,2 undefined"#,
+            r#"2,3 3"#
+        ])
+    );
+}
+
+/// E9: the legacy statics (`RegExp.$1`, `lastMatch`, `leftContext`, `rightContext`, `lastParen`, `input`) after a match, after a failed match (kept), after `replace`, with a pair.
+#[test]
+fn e9_legacy_statics() {
+    assert_eq!(
+        common::run_both(
+            r#"/(b)(c)/.exec("abcd");
+print(RegExp.$1, RegExp.$2, RegExp.lastMatch, RegExp.leftContext, RegExp.rightContext, RegExp.lastParen, RegExp.input);
+/z/.exec("abcd");
+print(RegExp.$1, RegExp.lastMatch);
+"xyz".replace(/(y)/, "-");
+print(RegExp.$1, RegExp["$&"], RegExp["$`"], RegExp["$'"]);
+/(\u{1F600})/u.exec("a\u{1F600}b");
+print(RegExp.leftContext, RegExp.rightContext, RegExp.$1.length);"#
+        ),
+        lines(&[r#"b c bc a d c abcd"#, r#"b bc"#, r#"y y x z"#, r#"a b 2"#])
+    );
+}
+
+/// E10: `Symbol.replace`, `search`, `split` and `test` with a user `exec` (the slow path) and without (the fast path); the count of `exec` calls of `split`.
+#[test]
+fn e10_fast_and_slow_paths() {
+    assert_eq!(
+        common::run_both(
+            r#"var re = /b/g, calls = 0;
+re.exec = function (s) { calls++; return RegExp.prototype.exec.call(this, s); };
+print("abcb".replace(re, "-"), calls);
+var re2 = /b/;
+re2.exec = function () { return null; };
+print("abc".search(re2), "abc".replace(re2, "-"), re2.test("abc"));
+print("abcb".replace(/b/g, "-"), "abcb".search(/c/), "a1b2c".split(/\d/).join("|"), "a1b2".match(/\d/g).join());
+var orig = RegExp.prototype.exec, n = 0;
+RegExp.prototype.exec = function (s) { n++; return orig.call(this, s); };
+print("a,b,c".split(/,/).join("|"), n, "a1b".replace(/\d/, "-"), "a1b".search(/\d/));
+RegExp.prototype.exec = orig;
+print("\u{1F600}a".replace(/(?:)/gu, ".").length, "\u{1F600}".split(/(?:)/u).length, "\u{1F600}a".replace(/(?:)/g, ".").length);"#
+        ),
+        lines(&[
+            r#"a-c- 3"#,
+            r#"-1 abc false"#,
+            r#"a-c- 2 a|b|c 1,2"#,
+            r#"a|b|c 5 a-b 1"#,
+            r#"6 1 7"#
+        ])
+    );
+}
