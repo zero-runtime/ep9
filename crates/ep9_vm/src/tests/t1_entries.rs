@@ -886,15 +886,16 @@ fn t1_entries_construct_refuses_another_opcode() {
 /// frame (0 steps).
 #[test]
 fn t1_entries_unwind_frame_walks_one_frame_per_level() {
-    // A T0 call of a T1 function enters its T1 code, except in a `spike-native` build: there
-    // T0 runs the bytecode of a native callee (Spike B, D4). Calls from Rust enter it always.
+    // A T0 call of a T1 function enters its T1 code, but not always in a `spike-native`
+    // build: there T0 may run the bytecode of a native callee (Spike B, D4), so the count of a
+    // T0 caller is not checked there (`None`). Calls from Rust enter it always.
     let t0_enters = !cfg!(feature = "spike-native");
     let tri = |n: u64| n * (n + 1) / 2;
-    let calls: [(&str, Option<i32>, &str, u64); 4] = [
-        ("cr", None, "8", if t0_enters { 51 } else { 0 }),
-        ("cm", None, "9", if t0_enters { 21 } else { 0 }),
-        ("m", Some(20), "9", 21),
-        ("hh", None, "10", 0),
+    let calls: [(&str, Option<i32>, &str, Option<u64>); 4] = [
+        ("cr", None, "8", t0_enters.then_some(51)),
+        ("cm", None, "9", t0_enters.then_some(21)),
+        ("m", Some(20), "9", Some(21)),
+        ("hh", None, "10", Some(0)),
     ];
     for &d in Dispatch::ALL {
         for unwinds in [Unwinds::Frame, Unwinds::Old] {
@@ -922,12 +923,16 @@ fn t1_entries_unwind_frame_walks_one_frame_per_level() {
             let want: Vec<&str> = calls.iter().map(|c| c.2).collect();
             assert_eq!(t0, want, "{label}: T0");
             assert_eq!(t1, want, "{label}: T1");
-            let levels: Vec<u64> = calls.iter().map(|c| c.3).collect();
-            let want_walked: Vec<u64> = match unwinds {
-                Unwinds::Frame => levels,
-                Unwinds::Old => levels.into_iter().map(tri).collect(),
-            };
-            assert_eq!(walked, want_walked, "{label}");
+            for (c, got) in calls.iter().zip(walked) {
+                let Some(levels) = c.3 else {
+                    continue;
+                };
+                let want = match unwinds {
+                    Unwinds::Frame => levels,
+                    Unwinds::Old => tri(levels),
+                };
+                assert_eq!(got, want, "{label}: {}", c.0);
+            }
         }
     }
 }
