@@ -138,14 +138,12 @@ impl Href {
     }
 
     /// An empty href for a result of at most `bound` bytes whose size is not known yet (the
-    /// fast not-simple hits, where the bound is a worst case). Up to [`SPILL_MIN`] (252) it is
+    /// fast not-simple hits, `fast::not_simple_href`). Up to [`SPILL_MIN`] (252) it is
     /// inline: a result of up to 126 bytes makes no heap block, and a longer one spills once
     /// into max(need, 252) bytes, which hold the bound, so it never grows. Past 252,
     /// [`Href::with_room`] of the bound: one block of exactly `bound`, or `None` when the
-    /// target cannot give it. Out of line: its callers sit in the fast entry, which is inline
-    /// in the general parser, and a call keeps that code as it was with the `with_room` call
-    /// (inline, this body moved the code of the simple hits: +6.0 Ir per ds3 parse on arm64).
-    #[inline(never)]
+    /// target cannot give it.
+    #[inline]
     pub(crate) fn with_bound(bound: usize) -> Option<Href> {
         if bound <= SPILL_MIN {
             return Some(Href::new());

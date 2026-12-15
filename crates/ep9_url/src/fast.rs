@@ -103,7 +103,7 @@ use crate::character_sets;
 use crate::checkers;
 use crate::components::{OMITTED, UrlComponents};
 use crate::helpers;
-use crate::href::Href;
+use crate::href::{Href, SPILL_MIN};
 use crate::scheme::{self, SchemeType};
 use crate::simd::{self, Picked};
 use crate::tables;
@@ -833,7 +833,7 @@ fn finish_simple_absolute_with_port(
 
     if !rest.rest_simple {
         let mut out = new_hit(scheme.scheme_type, max_len);
-        let mut buffer = Href::with_bound(not_simple_bound(len, authority_end)?)?;
+        let mut buffer = not_simple_href(input, authority_end)?;
         buffer.extend_from_slice(input.get(..host_end)?);
         if parsed_port != OMITTED {
             append_canonical_port(&mut buffer, parsed_port);
@@ -980,7 +980,7 @@ pub(crate) fn try_parse_simple_absolute(
         // The host is a plain domain. The general helpers finish the path, the query and the
         // fragment, so percent-encoding and dot segments do not parse the authority again.
         let mut out = new_hit(scheme.scheme_type, max_len);
-        out.buffer = Href::with_bound(not_simple_bound(len, host_end)?)?;
+        out.buffer = not_simple_href(input, host_end)?;
         out.buffer.extend_from_slice(input.get(..host_end)?);
         if has_upper {
             lower_host(&mut out.buffer, host_start, host_end);
@@ -1277,7 +1277,7 @@ impl RelativeKeep {
 /// block; else one block of exactly `size`, `Vec::with_capacity` up to 4096 bytes, else
 /// `try_reserve_exact`). The size comes from the input and the base, and a `Vec` holds at most
 /// `isize::MAX` bytes (2 GiB on wasm32), where `Vec::with_capacity` panics; `None` declines the
-/// fast path, and the general parser runs. A worst-case bound takes [`Href::with_bound`].
+/// fast path, and the general parser runs. A bound takes [`not_simple_href`].
 fn exact_buffer(size: usize) -> Option<Href> {
     Href::with_room(size)
 }
@@ -1288,15 +1288,79 @@ fn exact_buffer(size: usize) -> Option<Href> {
 /// path, and 3 for each byte after it (each path, query and fragment byte is at most `%XX`;
 /// `scan_rest` declined every input with a tab, LF or CR, so no byte comes from elsewhere, and
 /// dot segments only cut). So `parse_path` and the query and fragment writers never grow the
-/// href. The hits make it with [`Href::with_bound`] (lever UP-29): inline up to a bound of 252
-/// bytes, as a spill makes 252, so a result of up to 126 bytes makes no heap block; past 252
-/// one block of the bound. `None` when the sum does not fit in a `usize` (the fast path
-/// declines).
+/// href. The hits size it by [`not_simple_room`] (this bound, made tight past 252 bytes).
+/// `None` when the sum does not fit in a `usize` (the fast path declines).
 fn not_simple_bound(len: usize, authority_end: usize) -> Option<usize> {
     let rest = len.checked_sub(authority_end)?;
     authority_end
         .checked_add(1)?
         .checked_add(rest.checked_mul(3)?)
+}
+
+/// Whether byte `c` is in the 256-bit map `set`: `character_sets::bit_at` as a `const fn`
+/// (no index: a slice pattern walks to byte `c >> 3`), for [`NOT_SIMPLE_EXTRA`].
+const fn in_map(set: &[u8; 32], c: u8) -> bool {
+    let mut rest: &[u8] = set;
+    let mut skip = c >> 3;
+    while let [byte, tail @ ..] = rest {
+        if skip == 0 {
+            return *byte & (1 << (c & 7)) != 0;
+        }
+        skip -= 1;
+        rest = tail;
+    }
+    false
+}
+
+/// 2 for a byte that a writer of a fast not-simple hit may write as `%XX` (in the path, the
+/// special-query or the fragment percent-encode set: `consume_prepared_path`,
+/// `apply_query_and_hash`, `update_unencoded_base_hash`), else 0: the bytes such a byte adds.
+const NOT_SIMPLE_EXTRA: [u8; 256] = tables::build!(u8, 0, |c| {
+    if in_map(&character_sets::PATH_PERCENT_ENCODE, c)
+        || in_map(&character_sets::SPECIAL_QUERY_PERCENT_ENCODE, c)
+        || in_map(&character_sets::FRAGMENT_PERCENT_ENCODE, c)
+    {
+        2
+    } else {
+        0
+    }
+});
+
+/// The room of a fast not-simple hit (the F review, finding C1): the worst case
+/// [`not_simple_bound`] up to 252 bytes, where [`Href::with_bound`] keeps the href inline (a
+/// spill makes 252, which holds it). Past 252 the worst case would put a short href on the
+/// heap (`http://h` and 41 `/.`: a bound of 255 for a 9-byte href), so the bound is made
+/// tight: the authority, 1 for the `/` of an empty path, each byte after it once, and 2 more
+/// for each byte of [`NOT_SIMPLE_EXTRA`]. It holds by the proof of [`not_simple_bound`]: a
+/// byte in none of the 3 sets is written as itself (`\` as `/`) or cut, never as `%XX`, and
+/// the href never holds more than the bytes read so far give. It is at most the worst case,
+/// so the sum fits. One pass over the rest, only past 252. `None` as [`not_simple_bound`].
+fn not_simple_room(input: &[u8], authority_end: usize) -> Option<usize> {
+    let worst = not_simple_bound(input.len(), authority_end)?;
+    if worst <= SPILL_MIN {
+        return Some(worst);
+    }
+    let rest = input.get(authority_end..)?;
+    let extra: usize = rest
+        .iter()
+        .map(|&c| usize::from(tables::at(&NOT_SIMPLE_EXTRA, c)))
+        .sum();
+    authority_end
+        .checked_add(1)?
+        .checked_add(rest.len())?
+        .checked_add(extra)
+}
+
+/// The empty href of a fast not-simple hit, with room for [`not_simple_room`]:
+/// [`Href::with_bound`], inline up to 252 bytes (a result of up to 126 bytes makes no heap
+/// block, a longer one spills once into 252), else one block of exactly the room (`None` when
+/// the target cannot give it, or the room does not fit in a `usize`: the fast path declines).
+/// The writers never grow it. Out of line: the 2 callers sit in the fast entry, which is inline
+/// in the general parser, and a call keeps that code as it was (inline, `with_bound` moved the
+/// code of the simple hits: +6.0 Ir per ds3 parse on arm64, the UP-29 fix).
+#[inline(never)]
+fn not_simple_href(input: &[u8], authority_end: usize) -> Option<Href> {
+    Href::with_bound(not_simple_room(input, authority_end)?)
 }
 
 /// 1 for a byte of a clean HTTP host: `a-z 0-9 - . _ ~`. ada `clean_http_host_byte`
@@ -2415,17 +2479,20 @@ pub(crate) mod tests {
                 "{input:?}: the href grew"
             );
         }
-        // Bounds past 126 bytes (lever UP-29, `Href::with_bound`; the bound is a worst case, not
-        // the size): up to 252 the href starts inline, so a result of 126 bytes or less makes
-        // no heap block (the general parser keeps it inline too), and a longer one spills once
-        // into 252 bytes, which hold the bound (no grow); past 252, one block of exactly the
-        // bound (`with_capacity` up to 4096, `try_reserve_exact` above). With and without a
-        // port. (input, bound, href length)
+        // Bounds past 126 bytes (lever UP-29, `not_simple_href`; the bound is a worst case, not
+        // the size): up to a room of 252 the href starts inline, so a result of 126 bytes or
+        // less makes no heap block (the general parser keeps it inline too), and a longer one
+        // spills once into 252 bytes, which hold the room (no grow); past 252, one block of
+        // exactly the room (`with_capacity` up to 4096, `try_reserve_exact` above). Past a worst
+        // case of 252 the room is tight (`not_simple_room`: each byte once, 2 more for each
+        // byte to encode; the F review, finding C1). With and without a port.
+        // (input, worst case, room, href length)
         let p = "é€".repeat(10);
         let long = [
             // A dot segment: inline.
             (
                 "https://example.com/a/../b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q".to_string(),
+                131,
                 131,
                 51,
             ),
@@ -2433,24 +2500,46 @@ pub(crate) mod tests {
             (
                 "https://example.com/search/results/page?q=hello world&x=1".to_string(),
                 134,
+                134,
                 59,
             ),
             // The port branch, a dot segment: inline.
-            (format!("http://h:8080/./{}", "b".repeat(40)), 143, 54),
+            (format!("http://h:8080/./{}", "b".repeat(40)), 143, 143, 54),
             // One spill into 252.
-            (format!("http://h/{}", "é".repeat(30)), 192, 189),
+            (format!("http://h/{}", "é".repeat(30)), 192, 192, 189),
             // The "/" of an empty path, one spill into 252.
-            (format!("http://h?{}", "é".repeat(30)), 192, 190),
+            (format!("http://h?{}", "é".repeat(30)), 192, 192, 190),
             // One spill into 252.
-            (format!("http://h/{}", "é".repeat(40)), 252, 249),
-            // One block of 255.
-            (format!("http://h/x{}", "é".repeat(40)), 255, 250),
-            // The port branch, one block of 473.
-            (format!("http://h:8080/{p}?{p}#{p}"), 473, 466),
-            // One block of 4212 (`try_reserve_exact`).
-            (format!("http://h/{}", "é".repeat(700)), 4212, 4209),
+            (format!("http://h/{}", "é".repeat(40)), 252, 252, 249),
+            // A worst case of 255, a room of 251: one spill into 252.
+            (format!("http://h/x{}", "é".repeat(40)), 255, 251, 250),
+            // The port branch, one block of 471 ('?' and '#' count: the path set has them).
+            (format!("http://h:8080/{p}?{p}#{p}"), 473, 471, 466),
+            // One block of 4210 (`try_reserve_exact`).
+            (format!("http://h/{}", "é".repeat(700)), 4212, 4210, 4209),
+            // Finding C1: 41 "/." (a worst case of 255) give "http://h/": inline.
+            (format!("http://h{}", "/.".repeat(41)), 255, 91, 9),
+            // Finding C1, the port branch: inline.
+            (format!("http://h:8080{}", "/.".repeat(41)), 260, 96, 14),
+            // One space at the end of a long query (the '?' counts too): inline.
+            (
+                format!("https://example.com/search?q={} b", "a".repeat(80)),
+                296,
+                116,
+                113,
+            ),
+            // The port branch of it: inline.
+            (
+                format!("https://example.com:8080/search?q={} b", "a".repeat(80)),
+                301,
+                121,
+                118,
+            ),
+            // A known limit: bytes to encode that a later ".." cuts still count, so this
+            // 9-byte href takes one block of the room (313).
+            (format!("http://h/{}/..", "é".repeat(50)), 321, 313, 9),
         ];
-        for (input, want_bound, want_len) in &long {
+        for (input, want_worst, want_room, want_len) in &long {
             let fast = hits(input);
             let b = input.as_bytes();
             let host_start = b.windows(3).position(|w| w == b"://").unwrap() + 3;
@@ -2458,19 +2547,25 @@ pub(crate) mod tests {
                 .iter()
                 .position(|c| matches!(c, b'/' | b'?' | b'#'))
                 .map_or(b.len(), |k| host_start + k);
-            let bound = not_simple_bound(b.len(), authority_end).unwrap();
+            let worst = not_simple_bound(b.len(), authority_end).unwrap();
+            let room = not_simple_room(b, authority_end).unwrap();
             let size = fast.href().len();
-            assert_eq!((bound, size), (*want_bound, *want_len), "{input:?}");
-            let room = if bound > SPILL_MIN {
-                bound
+            assert_eq!(
+                (worst, room, size),
+                (*want_worst, *want_room, *want_len),
+                "{input:?}"
+            );
+            assert!(size <= room && room <= worst, "{input:?}");
+            let capacity = if room > SPILL_MIN {
+                room
             } else if size > INLINE {
                 SPILL_MIN
             } else {
                 assert!(!general(b, None).unwrap().buffer.is_heap(), "{input:?}");
                 INLINE
             };
-            assert_eq!(fast.buffer.is_heap(), room > INLINE, "{input:?}");
-            assert_eq!(fast.buffer.capacity(), room, "{input:?}: the href grew");
+            assert_eq!(fast.buffer.is_heap(), capacity > INLINE, "{input:?}");
+            assert_eq!(fast.buffer.capacity(), capacity, "{input:?}: the href grew");
         }
         // The bound is a checked sum: a size that does not fit declines.
         assert_eq!(not_simple_bound(10, 4), Some(4 + 1 + 18));
@@ -2488,6 +2583,78 @@ pub(crate) mod tests {
         }
         assert!(exact_buffer(4097).unwrap().capacity() > 4096);
         assert!(exact_buffer(usize::MAX).is_none());
+    }
+
+    #[test]
+    fn the_room_holds_every_not_simple_hit() {
+        // The F review, finding C1 (`not_simple_room`). Its table is the 3 sets of the writers
+        // (path, special query, fragment) byte for byte, and `in_map` is `bit_at`. Then 3,000
+        // seeded inputs (30 under Miri) with a rest of 59-299 bytes (a worst case below and
+        // past 252) of bytes to encode, dot segments, `%2e`, `\`, `?` and `#`, with and without
+        // a port: each not-simple hit equals the general parse, its href fits in the room, and
+        // the href never grew (126 inline, 252 after one spill, else exactly the room).
+        let t0 = std::time::Instant::now();
+        let sets = [
+            &character_sets::PATH_PERCENT_ENCODE,
+            &character_sets::SPECIAL_QUERY_PERCENT_ENCODE,
+            &character_sets::FRAGMENT_PERCENT_ENCODE,
+            &character_sets::QUERY_PERCENT_ENCODE,
+            &character_sets::USERINFO_PERCENT_ENCODE,
+        ];
+        for c in 0..=255u8 {
+            let want = sets[..3].iter().any(|set| character_sets::bit_at(set, c));
+            let extra = tables::at(&NOT_SIMPLE_EXTRA, c);
+            assert_eq!(extra, if want { 2 } else { 0 }, "{c:#04x}");
+            for set in sets {
+                assert_eq!(in_map(set, c), character_sets::bit_at(set, c), "{c:#04x}");
+            }
+        }
+        let heads = [
+            "http://h",
+            "https://example.com",
+            "ws://h:81",
+            "ftp://h:0021",
+        ];
+        let parts = [
+            "a", "bc", "/", "/.", "/..", "/./", "/%2e", "é", "€", " ", "\"", "'", "<", "`", "{",
+            "^", "?", "#", "\\", "x/../",
+        ];
+        let mut rng = crate::simd::tests::Rng(0x5eed_c1c1);
+        let cases = if cfg!(miri) { 30 } else { 3000 };
+        let mut not_simple = 0;
+        for case in 0..cases {
+            let head = heads[case % heads.len()];
+            let mut input = format!("{head}/");
+            let want_len = head.len() + 60 + rng.below(240);
+            while input.len() < want_len {
+                input.push_str(parts[rng.below(parts.len())]);
+            }
+            input.push('z');
+            let b = input.as_bytes();
+            let Some(fast) = absolute(&input) else {
+                continue;
+            };
+            assert_same(&fast, &general(b, None).unwrap());
+            let authority_end = head.len();
+            let rest = scan_rest(pick(), b, authority_end).unwrap();
+            if rest.rest_simple {
+                continue;
+            }
+            not_simple += 1;
+            let room = not_simple_room(b, authority_end).unwrap();
+            let size = fast.href().len();
+            assert!(size <= room, "{input:?}");
+            let capacity = if room > SPILL_MIN {
+                room
+            } else if size > INLINE {
+                SPILL_MIN
+            } else {
+                INLINE
+            };
+            assert_eq!(fast.buffer.capacity(), capacity, "{input:?}: the href grew");
+        }
+        assert!(not_simple * 2 > cases, "{not_simple} of {cases}");
+        assert!(t0.elapsed().as_secs() < 60, "{:?}", t0.elapsed());
     }
 
     #[test]
