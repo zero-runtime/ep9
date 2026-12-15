@@ -851,7 +851,8 @@ The P1 rule (set before the data):
 
 - A change goes into P2 when its word is "in" on both hosts. On one host the word is "in" when one
   of its bounds has a 95% interval whose lower end is above 0; "out" when none has and each bound
-  has an interval; "no word" when no bound has a number or a bound has no interval.
+  has an interval; "no word" when a bound has no number or no interval (C1 has 1 bound, the
+  others 2; a missing bound never gives "out").
 - The order stays F-1, C1, S-MIN. A change that is out is left out; the rest keep their order.
 - No change in: P2 makes only the tests, and the ticket closes with "not met: no change has a twin
   bound above 0".

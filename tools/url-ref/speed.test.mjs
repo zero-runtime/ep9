@@ -839,13 +839,18 @@ test("A-2 NA2: analyzeResidual on a made-up run: the parts, the A-2 closure, the
 
 test("A-2 NA3: the P2 word: in when an interval's lower end is above 0, out at 0 or below, no word without a number", () => {
   const iv0 = (lo, hi) => ({ median: (lo + hi) / 2, interval: [lo, hi] });
-  assert.equal(takeWord({ newc: iv0(0.1, 2), hrefn: iv0(-5, 1) }), "in");
-  assert.equal(takeWord({ newc: iv0(0, 2), hrefn: iv0(-5, 1) }), "out"); // 0 is not above 0
-  assert.equal(takeWord({ newc: iv0(-3, -1), hrefn: null }), "out");
-  assert.equal(takeWord({ newc: null, hrefn: iv0(1, 2) }), "in");
-  assert.equal(takeWord({ newc: null, hrefn: null }), "no word");
-  assert.equal(takeWord({ newc: { median: 1, interval: null }, hrefn: iv0(-1, 0) }), "no word"); // fewer than 6 rounds
-  assert.equal(takeWord({ newc: { median: 1, interval: null }, hrefn: iv0(1, 2) }), "in");
+  assert.equal(takeWord({ newc: iv0(0.1, 2), hrefn: iv0(-5, 1) }, "S-MIN"), "in");
+  assert.equal(takeWord({ newc: iv0(0, 2), hrefn: iv0(-5, 1) }, "S-MIN"), "out"); // 0 is not above 0
+  assert.equal(takeWord({ newc: iv0(-3, -1), hrefn: null }, "C1"), "out"); // C1 has no href - new bound
+  assert.equal(takeWord({ newc: null, hrefn: iv0(1, 2) }, "S-MIN"), "in");
+  assert.equal(takeWord({ newc: null, hrefn: null }, "S-MIN"), "no word");
+  assert.equal(takeWord({ newc: { median: 1, interval: null }, hrefn: iv0(-1, 0) }, "S-MIN"), "no word"); // fewer than 6 rounds
+  assert.equal(takeWord({ newc: { median: 1, interval: null }, hrefn: iv0(1, 2) }, "S-MIN"), "in");
+  // A bound of the kind with no number is not "out": "out" needs an interval for each bound.
+  assert.equal(takeWord({ newc: null, hrefn: iv0(-5, -1) }, "S-MIN"), "no word");
+  assert.equal(takeWord({ newc: iv0(-3, -1), hrefn: null }, "F-1"), "no word");
+  assert.equal(takeWord({ newc: null, hrefn: null }, "C1"), "no word");
+  assert.throws(() => takeWord({ newc: iv0(1, 2), hrefn: null }, "C2"), /unknown kind C2/);
   // On a run: F-1 with U1 = U5 and U2 = 0 (both bounds 0 in every round): out.
   const zero = structuredClone(A2_BASE);
   Object.assign(zero.ep9rt, { j6: 260, j7: 210, j11: 90, j12: 90 });
@@ -862,6 +867,22 @@ test("A-2 NA3: the P2 word: in when an interval's lower end is above 0, out at 0
   assert.equal(a14.take["S-MIN"], "in");
   r14.failed = { "ep9rt j15": "check run: exit 1" };
   assert.equal(analyzeResidual(r14).take["S-MIN"], "no word");
+  // j14 refused and j3 - j15 at or below 0 in every round: no word (its newc bound was never
+  // measured), not out. With j14 measured and newc at or below 0 too: out.
+  const low = structuredClone(A2_BASE);
+  low.ep9rt.j15 = 215;
+  const r14b = fakeSplit(low);
+  r14b.refused = { "ep9rt j14": "round 3: printed x" };
+  assert.ok(analyzeResidual(r14b).bounds["S-MIN"].ep9rt.hrefn.interval[1] < 0);
+  assert.equal(analyzeResidual(r14b).take["S-MIN"], "no word");
+  low.ep9rt.j14 = 460;
+  assert.equal(analyzeResidual(fakeSplit(low)).take["S-MIN"], "out");
+  // F-1: j11 failed (no U5, so no newc) and U2 = 0: no word.
+  const f1 = structuredClone(A2_BASE);
+  f1.ep9rt.j7 = 210;
+  const r11 = fakeSplit(f1);
+  r11.failed = { "ep9rt j11": "check run: exit 1" };
+  assert.equal(analyzeResidual(r11).take["F-1"], "no word");
   // j13 missing: C1 has no bound, and S-MIN loses newc as well.
   const r13 = fakeSplit(A2_BASE);
   r13.samples = r13.samples.filter((x) => !(x.engine === "ep9rt" && x.mode === "j13" && x.round === 4));

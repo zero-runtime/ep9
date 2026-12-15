@@ -841,13 +841,17 @@ export function residualSeries(cells, engine) {
   };
 }
 
-/** The P2 word of one change on one host (the A-2 plan's P1 rule): "in" when one of its twin
- * bounds (newc, hrefn) has a 95% interval whose lower end is above 0; else "no word" when no bound
- * has a number or a bound has no interval (fewer than 6 rounds); else "out". */
-export function takeWord(b) {
-  const xs = [b.newc, b.hrefn].filter((v) => v != null);
-  if (xs.some((v) => v.interval && v.interval[0] > 0)) return "in";
-  if (xs.length === 0 || xs.some((v) => !v.interval)) return "no word";
+/** The P2 word of change `kind` on one host (the A-2 plan's P1 rule): "in" when one of its twin
+ * bounds has a 95% interval whose lower end is above 0; else "no word" when a bound of the kind
+ * has no number (a cell it needs has none) or no interval (fewer than 6 rounds); else "out" (each
+ * bound has an interval, and none is above 0). The bounds of a kind are those of BOUND_KINDS that
+ * have a formula: C1 has no href - new bound, so its null hrefn is not a missing one. */
+export function takeWord(b, kind) {
+  const f = BOUND_KINDS[kind];
+  if (!f) throw new Error(`takeWord: unknown kind ${kind}`);
+  const xs = Object.keys(f).filter((k) => f[k] != null).map((k) => b[k]);
+  if (xs.some((v) => v?.interval && v.interval[0] > 0)) return "in";
+  if (xs.some((v) => !v?.interval)) return "no word";
   return "out";
 }
 
@@ -880,7 +884,7 @@ export function analyzeResidual(cells, { subject = "ep9rt", comparator = "node-j
     for (const [engine, series] of [[subject, S], [comparator, C]]) {
       bounds[kind][engine] = Object.fromEntries(Object.entries(series.bounds[kind]).map(([k, xs]) => [k, mi(xs)]));
     }
-    take[kind] = takeWord(bounds[kind][subject]);
+    take[kind] = takeWord(bounds[kind][subject], kind);
   }
   return { subject, comparator, parts, closure2, closure2Missing, copyCheck, bounds, take };
 }
