@@ -1969,8 +1969,9 @@ jobs:
       # mjsunit runs 1-4 min, the 2 runner builds 2 min each when warm, each rx-compare run
       # 1-2 min with its link.
       # The mjsunit files are the git-ignored checkout third_party/v8-mjsunit
-      # (scripts/sync-v8-mjsunit.sh, pin third_party/v8-mjsunit.commit), keyed by the pin as the
-      # test262 checkout.
+      # (scripts/sync-v8-mjsunit.sh, pin third_party/v8-mjsunit.commit), keyed by the pin and the
+      # patches as the test262 checkout, and by the sync script: it holds the sparse pattern list,
+      # and a cache hit on an old list would fetch again on every run and never save the new one.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: ${{ !cancelled() }}
         with:
@@ -1992,7 +1993,7 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           path: third_party/v8-mjsunit
-          key: v8-mjsunit-${{ runner.os }}-${{ hashFiles('third_party/v8-mjsunit.commit', 'third_party/patches/v8-mjsunit/**') }}
+          key: v8-mjsunit-${{ runner.os }}-${{ hashFiles('third_party/v8-mjsunit.commit', 'third_party/patches/v8-mjsunit/**', 'scripts/sync-v8-mjsunit.sh') }}
       # One retry: the fetch is the only network step (a failed fetch leaves no stamp).
       - name: Sync third_party/v8-mjsunit
         if: ${{ !cancelled() }}
