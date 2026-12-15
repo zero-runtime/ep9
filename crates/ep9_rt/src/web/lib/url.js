@@ -1543,11 +1543,35 @@
       `Cannot read private member ${name} from an object whose class did not declare it`);
   }
 
-  // showHidden prints the URL's URLContext with its 10 fields (node's text, url_inspect.out); the
-  // state also holds the link, so inspect gets a view with the 10.
+  // showHidden prints the URL's URLContext with its 10 fields, then the members of its prototype
+  // that are not functions (node's text, url_inspect.out: the 3 getters). The state also holds
+  // the link, and its prototype also has the 2 link fields, so inspect gets a view: the 10
+  // fields, with a prototype of node's form (a class of the same name and members, used only
+  // here).
+  const URLContextView = (() => {
+    class URLContext {
+      static #omitted = 4294967295;
+
+      constructor(href) {} // node's length 1; a view is made by contextView, not here
+
+      get hasPort() {
+        return this.port !== URLContext.#omitted;
+      }
+
+      get hasSearch() {
+        return this.search_start !== URLContext.#omitted;
+      }
+
+      get hasHash() {
+        return this.hash_start !== URLContext.#omitted;
+      }
+    }
+    return URLContext;
+  })();
+
   function contextView(st) {
     return {
-      __proto__: URLContext.prototype,
+      __proto__: URLContextView.prototype,
       href: st.href, protocol_end: st.protocol_end, username_end: st.username_end,
       host_start: st.host_start, host_end: st.host_end, pathname_start: st.pathname_start,
       search_start: st.search_start, hash_start: st.hash_start, port: st.port, scheme_type: st.scheme_type,
