@@ -458,11 +458,11 @@ fn differential_test262() {
     let (cases, test262, mjsunit) = corpus_cases();
     let n = cases.len();
     // The differential, then the names of RX1's parse against the scan, on one worker.
-    let ((compared, used, names), longest) = guarded_differential(cases);
+    let ((compared, used, names), longest, slowest) = guarded_differential(cases);
     println!(
         "RX0 vs RX1: {n} cases ({test262} test262 pairs, {mjsunit} mjsunit pairs), {compared} \
          execs compared, {used} known rows, {names} name lists, longest case about {} ms \
-         (limit {} s)",
+         ({slowest}; limit {} s)",
         longest.as_millis(),
         CASE_LIMIT.as_secs()
     );
@@ -1080,8 +1080,11 @@ fn corpus_cases() -> (Vec<Case>, usize, usize) {
 /// and every exec of the differential, then the names. Each exec stops at [`CORPUS_POLL_CAP`]
 /// polls, but a code build polls nowhere, so only this limit ends one that does not end. A case
 /// past it fails the test: the VM queue and a CI step have no limit per test.
+///
+/// On the VM (linux arm64, release) the longest case took about 23 s, so 120 s in release
+/// (about 5x); debug is 20-30x slower, so 900 s there.
 const CASE_LIMIT: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(debug_assertions) { 120 } else { 30 });
+    std::time::Duration::from_secs(if cfg!(debug_assertions) { 900 } else { 120 });
 
 /// The case that the guarded run is on: how many cases started, and the text of the last.
 #[derive(Default)]
@@ -1129,9 +1132,9 @@ fn case_starts(case: &Case) {
 
 /// [`check_differential`] then [`check_names`] on `cases`, on a worker thread with a big stack.
 /// This thread fails the test when one case runs longer than [`CASE_LIMIT`] (the worker is left
-/// behind). Returns (execs compared, known rows used, name lists compared) and about the
-/// longest case time (read every 200 ms).
-fn guarded_differential(cases: Vec<Case>) -> ((usize, usize, usize), std::time::Duration) {
+/// behind). Returns (execs compared, known rows used, name lists compared), and about the
+/// longest case time and that case (read every 200 ms).
+fn guarded_differential(cases: Vec<Case>) -> ((usize, usize, usize), std::time::Duration, String) {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -1152,11 +1155,16 @@ fn guarded_differential(cases: Vec<Case>) -> ((usize, usize, usize), std::time::
     let label = || progress.label.lock().map(|l| l.clone()).unwrap_or_default();
     let (mut seen, mut since, mut longest) = (0usize, Instant::now(), Duration::ZERO);
     let (start, mut shown) = (Instant::now(), 0u64);
+    // The case that ran at the last read, and the longest case so far.
+    let (mut running, mut slowest) = (String::new(), String::new());
     loop {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(counts) => {
                 worker.join().expect("the worker");
-                return (counts, longest.max(since.elapsed()));
+                if since.elapsed() > longest {
+                    (longest, slowest) = (since.elapsed(), label());
+                }
+                return (counts, longest, slowest);
             }
             Err(RecvTimeoutError::Disconnected) => match worker.join() {
                 // A check failed: its panic, with the list of problems.
@@ -1172,7 +1180,9 @@ fn guarded_differential(cases: Vec<Case>) -> ((usize, usize, usize), std::time::
             println!("RX0 vs RX1: case {now} of {total} after {shown} min");
         }
         if now != seen {
-            longest = longest.max(since.elapsed());
+            if since.elapsed() > longest {
+                (longest, slowest) = (since.elapsed(), running.clone());
+            }
             (seen, since) = (now, Instant::now());
         } else if since.elapsed() > CASE_LIMIT {
             panic!(
@@ -1182,5 +1192,6 @@ fn guarded_differential(cases: Vec<Case>) -> ((usize, usize, usize), std::time::
                 CASE_LIMIT.as_secs()
             );
         }
+        running = label();
     }
 }
