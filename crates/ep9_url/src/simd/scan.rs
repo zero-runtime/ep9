@@ -15,6 +15,7 @@
 //!  scan_query_run     :827-970           the first query stop           scan_stop_run (K_QUERY)
 //!  scan_hash_run      :827-975           the first fragment stop        scan_stop_run (K_HASH)
 //!  authority_has_at   :353-402           an @ before the first / ? #    authority_has_at_scalar
+//!                                        in 16 bytes at most
 //!
 //!  body      a window's stop mask                                        steps
 //!  sse2      ada's compares (sse2_host_stop, sse2_path_stop, ...)        32, 16, then the loop
@@ -39,13 +40,15 @@
 //! tables at compile time, and a const assert holds that each set fits in 8 bits, so the
 //! scalar and the vector bodies cannot disagree.
 //!
-//! **Where the port differs from ada: `authority_has_at`.** ada's SIMD bodies read one
-//! 16-byte window when 16 or more bytes are left and return false when it holds no `@`, so
-//! an `@` past the window gives false where ada's scalar loop gives true (a gate only: false
-//! runs the fast path, which declines at the `@`). The port's bodies read the next window
-//! when one holds neither an `@` nor a `/ ? #`, so every body gives the answer of the scalar
-//! loop (R38 D-10: each body = its scalar twin) and the gate of `fast_entry` does not depend
-//! on the body.
+//! **`authority_has_at` reads one window, as ada (DL URL-SPEED-AT).** ada's SIMD bodies read
+//! one 16-byte window when 16 or more bytes are left and return false when it holds no `@`
+//! (`parser.cpp:354-356`: "One 16-byte window covers typical userinfo"), so an `@` past the
+//! window gives false where ada's scalar loop gives true (a gate only: false runs the fast
+//! path, which declines at the `@`, or at the `:` of a port that is not digits). The port's
+//! bodies do the same, and its scalar twin reads the same 16 bytes at most, so each body still
+//! equals its scalar twin (R38 D-10) and the gate of `fast_entry` does not depend on the body.
+//! (Before URL-SPEED-AT the bodies read on, window after window, to the answer of ada's scalar
+//! loop.)
 
 use super::{Body, Picked};
 use crate::fast::{self, PlainHost};
@@ -577,32 +580,26 @@ fn drive_stop<F: FnMut(usize) -> Option<u64>>(
     fast::scan_stop_run(b, i, class);
 }
 
-/// The loop of `authority_has_at` (`parser.cpp:353-402`) over the windows of `window` (the
-/// `@` mask and the `/ ? #` mask of each). A window with an `@` decides (the `@` comes before
-/// the first delimiter, or there is none); a window with a delimiter and no `@` gives false;
-/// a window with neither goes on to the next one (ada stops there with false: module docs).
-/// Under 16 bytes left: the scalar loop.
+/// `authority_has_at` (`parser.cpp:353-402`) with the window `window` (its `@` mask and its
+/// `/ ? #` mask): with 16 or more bytes left, the one window at `host_start` decides: an `@`
+/// before the first delimiter (or with none) gives true, else false (module docs). Under 16
+/// bytes left: the scalar loop.
 #[inline(always)]
 fn drive_at<F: FnMut(usize) -> Option<(u64, u64)>>(
     p: &[u8],
     host_start: usize,
     mut window: F,
 ) -> bool {
-    let n = p.len();
-    let mut i = host_start;
-    while n.checked_sub(i).is_some_and(|left| left >= 16) {
-        let Some((at, delim)) = window(i) else {
+    if p.len()
+        .checked_sub(host_start)
+        .is_some_and(|left| left >= 16)
+    {
+        let Some((at, delim)) = window(host_start) else {
             return fast::authority_has_at_scalar(p, host_start);
         };
-        if at != 0 {
-            return delim == 0 || at.trailing_zeros() < delim.trailing_zeros();
-        }
-        if delim != 0 {
-            return false;
-        }
-        i += 16;
+        return at != 0 && (delim == 0 || at.trailing_zeros() < delim.trailing_zeros());
     }
-    fast::authority_has_at_scalar(p, i)
+    fast::authority_has_at_scalar(p, host_start)
 }
 
 // ---- the bodies ----------------------------------------------------------------------------
@@ -738,7 +735,7 @@ mod x86 {
         }
     }
 
-    /// SSE2 `authority_has_at` (`parser.cpp:375-389`; the next window: module docs).
+    /// SSE2 `authority_has_at` (`parser.cpp:375-389`; one window: module docs).
     #[target_feature(enable = "sse2")]
     pub(super) fn authority_has_at_sse2(p: &[u8], host_start: usize) -> bool {
         drive_at(p, host_start, |at| {
@@ -864,7 +861,7 @@ mod neon {
         ))
     }
 
-    /// NEON `authority_has_at` (`parser.cpp:363-374`; the next window: module docs).
+    /// NEON `authority_has_at` (`parser.cpp:363-374`; one window: module docs).
     #[target_feature(enable = "neon")]
     pub(super) fn authority_has_at(p: &[u8], host_start: usize) -> bool {
         drive_at(p, host_start, |at| {
@@ -1061,18 +1058,31 @@ mod tests {
         assert_eq!(first_lane(0xF0_0000, 2), 5);
     }
 
-    /// The module docs: an `@` past the first window gives true with every body, as the
-    /// scalar loop does.
+    /// The module docs (DL URL-SPEED-AT): an `@` past the first window gives false with every
+    /// body and the scalar twin, as ada's SIMD bodies; an `@` in it decides by the delimiters
+    /// before it; under 16 bytes left, every byte counts.
     #[test]
     fn an_at_past_the_first_window() {
-        let input = b"http://abcdefghijklmnopqrstuvwxyz@h/";
-        for p in super::super::tests::bodies_under_test(Table::Scan) {
-            assert!(authority_has_at_with(p, input, 7), "{:?}", p.body());
-            assert!(!authority_has_at_with(
-                p,
-                b"http://abcdefghijklmnopqrstuvwxyz/@",
-                7
-            ));
+        let cases: [(&[u8], bool); 8] = [
+            (b"http://abcdefghijklmnopqrstuvwxyz@h/", false),
+            (b"http://abcdefghijklmnopqrstuvwxyz/@", false),
+            (b"http://abcdefghijklmno@h/", true),
+            (b"http://abcdefghijklmn/@h/xxxxxxxxx", false),
+            (b"http://abcdefghijklmnop@", false),
+            (b"http://abcdefghijklmno@", true),
+            (b"http://abcdefghijklmn@", true),
+            (b"http://abc?@", false),
+        ];
+        for (input, want) in cases {
+            assert_eq!(fast::authority_has_at_scalar(input, 7), want, "{input:?}");
+            for p in super::super::tests::bodies_under_test(Table::Scan) {
+                assert_eq!(
+                    authority_has_at_with(p, input, 7),
+                    want,
+                    "{input:?} {:?}",
+                    p.body()
+                );
+            }
         }
     }
 }

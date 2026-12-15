@@ -48,8 +48,8 @@
 //! `scan_hash_run`) calls the body of the table for the process; its scalar loop is the scalar
 //! twin (`*_scalar`, `scan_stop_run`), which the twin tests of `simd` hold every body to, and
 //! which the SIMD bodies run for the bytes after their last 16-byte window (`*_from`). Every
-//! body gives the scalar loop's answer, `authority_has_at` too (ada's SIMD bodies of it read
-//! one 16-byte window, the port's read on: `simd/scan.rs` module docs).
+//! body gives the scalar twin's answer. `authority_has_at` reads one 16-byte window, as ada's
+//! SIMD bodies do, and its scalar twin reads the same 16 bytes (DL URL-SPEED-AT).
 //!
 //! **The tests.** "fast = general" (R38 section 9.6, the U5a done line): the unit tests here
 //! (ada's `try_parse_simple_absolute_ada_url`, each rule of each path, its scanners),
@@ -189,9 +189,13 @@ pub(crate) fn authority_has_at(scan: Picked, p: &[u8], host_start: usize) -> boo
     simd::scan::authority_has_at_with(scan, p, host_start)
 }
 
-/// The scalar twin of [`authority_has_at`]: ada's scalar loop (`parser.cpp:392-401`).
+/// The scalar twin of [`authority_has_at`]: ada's scalar loop (`parser.cpp:392-401`) over the
+/// first 16 bytes from `host_start` at most. ada's SIMD bodies (`:363-389`) read one 16-byte
+/// window when 16 or more bytes are left, so an `@` past it gives false; this twin keeps that
+/// rule, so every body gives its answer (DL URL-SPEED-AT; a gate only: a false answer runs the
+/// fast path, which declines at the `@` or at the `:` of a port that is not digits).
 pub(crate) fn authority_has_at_scalar(p: &[u8], host_start: usize) -> bool {
-    for &c in p.get(host_start..).unwrap_or_default() {
+    for &c in p.get(host_start..).unwrap_or_default().iter().take(16) {
         if c == b'@' {
             return true;
         }
@@ -1660,12 +1664,22 @@ mod tests {
         assert!(!authority_has_at(pick(), b"http://h", 7));
         assert!(!authority_has_at(pick(), b"http://", 7));
         assert!(!authority_has_at(pick(), b"http", 7));
-        // Past a 16-byte window too (the scalar loop of ada).
-        assert!(authority_has_at(
+        // One 16-byte window, as ada's SIMD bodies (DL URL-SPEED-AT): an '@' past it gives
+        // false, and the fast path then declines at the '@' (the general parser gives the URL).
+        assert!(!authority_has_at(
             pick(),
             b"http://abcdefghijklmnopqrstu@h/",
             7
         ));
+        assert!(authority_has_at(pick(), b"http://abcdefghijklmno@h/", 7));
+        for input in [
+            "http://abcdefghijklmnopqrstu@h/",
+            "http://abcdefghijklmnop:pw@h/",
+        ] {
+            declines(input);
+            let url = crate::parse(input.as_bytes(), None).unwrap();
+            assert!(url.has_credentials(), "{input}");
+        }
     }
 
     #[test]
