@@ -1,8 +1,39 @@
-// The assert functions that V8's mjsunit RegExp files call, for tests/rx_mjsunit.rs (RX1 step 5,
-// the L4 corpus checks). ep9's own small stand-in for V8's test/mjsunit/mjsunit.js: the same
-// names, arguments and checks, written for ep9 (no V8 code is copied). The test runs it as a
-// sloppy script before each file, in the same isolate. The mjsunit files stay in the git-ignored
-// checkout third_party/v8-mjsunit (scripts/sync-v8-mjsunit.sh).
+// Copyright 2008 the V8 project authors. All rights reserved.
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are
+// met:
+//
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above
+//       copyright notice, this list of conditions and the following
+//       disclaimer in the documentation and/or other materials provided
+//       with the distribution.
+//     * Neither the name of Google Inc. nor the names of its
+//       contributors may be used to endorse or promote products derived
+//       from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+// OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+// LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+// DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+// THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported for ep9 from V8 test/mjsunit/mjsunit.js at 40f4b69c3bc25f2a9c1c4137e27c545b6b1183d0:
+// the assert functions that V8's mjsunit RegExp files call, for tests/rx_mjsunit.rs (RX1 step
+// 5, the L4 corpus checks). Cut down and changed for ep9: fail is formatFailureText and fail in
+// one, checkError is assertException, prettyPrinted is a short form of V8's, and the asserts
+// that no runnable RegExp file calls are left out. The names, arguments, checks and messages
+// are V8's. The V8 licence text is in THIRD-PARTY-LICENSE
+// (entry "V8 (BSD-3-Clause)"). The test runs it as a sloppy script before each file, in the
+// same isolate. The mjsunit files stay in the git-ignored checkout third_party/v8-mjsunit
+// (scripts/sync-v8-mjsunit.sh).
 //
 // A failed check throws an MjsUnitAssertionError, an Error, so the run reports its message.
 // The functions keep the built-ins they use from the start: a test may replace

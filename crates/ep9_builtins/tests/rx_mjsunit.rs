@@ -7,7 +7,7 @@
 //!
 //! Each file runs on a fresh isolate on its own thread, with compiler hooks (eval and the
 //! `Function` constructor, which the asserts of early errors use): first `rx/mjsunit-shim.js`
-//! (ep9's own assert functions, with the names that the files call), then the files of the
+//! (the assert functions that the files call, ported from V8's mjsunit.js), then the files of the
 //! file's `// Files:` lines (as V8's test runner loads them), then the file, all sloppy
 //! scripts. The file passes when all end with no uncaught exception. A file still running after
 //! [`SOFT`] is stopped (`TerminateHandle`) and counts as `timeout`; a file that does not stop
@@ -38,7 +38,7 @@ use ep9_vm::{
     Local, TerminateHandle,
 };
 
-/// The assert functions (ep9's own; see its header).
+/// The assert functions (ported from V8's test/mjsunit/mjsunit.js; see its header).
 const SHIM: &str = include_str!("rx/mjsunit-shim.js");
 
 /// The listed outcomes.
