@@ -39,8 +39,9 @@
 //! `as_chunks::<16>()`: a window is a `&[u8; 16]`, so its load has no length test and no
 //! `None` case. `drive_path` gets the window as a vector with its stop mask and makes the dot
 //! mask only while the flag is not set, and the slash mask only when a dot is there, as ada's
-//! `note_dots_in_window` (`parser.cpp:612-630`). The scalar loops of `fast.rs` count in a
-//! local and write the position once at the end.
+//! `note_dots_in_window` (`parser.cpp:612-630`); it tests the dots of the tail bytes in the tail
+//! window too, where ada loops over those bytes (lever UP-17, DL URL-SPEED-E). The scalar loops
+//! of `fast.rs` count in a local and write the position once at the end.
 //!
 //! **The nibble tables** (`parser.cpp:144-197`): a byte is a stop when `low[b & 15] &
 //! high[b >> 4]` is not 0; [`make_stop_nibble_tables`] builds them from the scalar class
@@ -477,9 +478,15 @@ fn drive_host(
 
 /// The dots of one path window: ada `note_dots_in_window` (`parser.cpp:608-631`) and
 /// `note_dots_in_window_neon` (`:633-654`; a lane is 4 bits there, so a `.` right after a
-/// `/` is `slashes << 4`). `valid` selects the lanes before the window's stop. As in ada, the
-/// dot mask is made only when the flag is not yet set and `valid` is not 0, and the slash
-/// mask only when a dot is there: `eq(w, c)` gives the lanes of window `w` equal to `c`.
+/// `/` is `slashes << 4`). `valid` selects the lanes to test: the lanes before the window's
+/// stop, and in the tail window of `drive_path` only the lanes that the windows before it did
+/// not read (lane 0 is never one of those there). As in ada, the dot mask is made only when the
+/// flag is not yet set and `valid` is not 0, and the slash mask only when a dot is there:
+/// `eq(w, c)` gives the lanes of window `w` equal to `c`. The slash mask is not cut by `valid`
+/// (ada cuts it): a dot of a valid lane looks at the lane before it, which in the tail window
+/// may be a lane that the windows before read. In a window of the loop `valid` is all lanes or
+/// the lanes before the stop, so the lane before a valid lane (but lane 0) is valid too, and
+/// the result is ada's.
 #[allow(
     clippy::too_many_arguments,
     reason = "ada's arguments plus the lane width and the compare"
@@ -502,24 +509,13 @@ fn note_dots<W: Copy>(
     if dots == 0 {
         return;
     }
-    let slashes = eq(w, b'/') & valid;
+    let slashes = eq(w, b'/');
     let lane = 1u32 << shift;
     let lane0 = (1u64 << lane) - 1;
     let first_after_slash =
         i == run_start || i.checked_sub(1).and_then(|k| b.get(k)) == Some(&b'/');
     if (dots & lane0 != 0 && first_after_slash) || dots & (slashes << lane) != 0 {
         *maybe_dot_segment = true;
-    }
-}
-
-/// The dots of `b[from..to]`, one byte at a time (ada's loops in the tail of
-/// `scan_path_run`, `parser.cpp:701-726`, `:789-812`).
-#[inline(always)]
-fn note_dots_bytes(b: &[u8], from: usize, to: usize, run_start: usize, maybe: &mut bool) {
-    for k in from..to {
-        if b.get(k) == Some(&b'.') {
-            fast::note_possible_dot_segment(b, k, run_start, maybe);
-        }
     }
 }
 
@@ -590,17 +586,31 @@ fn drive_path<W: Copy>(
         && j < len
         && let Some(w) = b.last_chunk::<16>()
     {
+        // The last 16 bytes once more (lever UP-17, DL URL-SPEED-E): ada tests the dots of the
+        // tail bytes one at a time (`parser.cpp:701-726`, `:789-812`); the port tests them in
+        // this window with `note_dots`. A full step ran, so `at >= run_start`, and the windows
+        // above read `b[at..j]`: the tail is lanes `j - at ..= 15` (`j - at` is 1..=15).
         let at = len - 16;
-        let (stop, _) = window(w);
+        let read = lanes_below(j - at, shift);
+        let (stop, v) = window(w);
         if stop != 0 {
-            let hit = at + first_lane(stop, shift);
-            if hit >= j {
-                note_dots_bytes(b, j, hit, run_start, maybe);
-                *i = hit;
+            let hit = first_lane(stop, shift);
+            if at + hit >= j {
+                note_dots(
+                    b,
+                    at,
+                    run_start,
+                    v,
+                    &eq,
+                    lanes_below(hit, shift) & !read,
+                    shift,
+                    maybe,
+                );
+                *i = at + hit;
                 return;
             }
         }
-        note_dots_bytes(b, j, len, run_start, maybe);
+        note_dots(b, at, run_start, v, &eq, all & !read, shift, maybe);
         *i = len;
         return;
     }
@@ -1346,6 +1356,73 @@ mod tests {
             }
         }
         assert!(hits > 0, "no input took a fast path");
+    }
+
+    /// Lever UP-17 (DL URL-SPEED-E): the tail window of `drive_path` tests the dots of the tail
+    /// bytes as the scalar twin does. Lengths 17-47 and every run start with at least one full
+    /// window; at each tail position: `/.` ending there (the `/` may be the last byte of the
+    /// last full window), a lone `.`, and `..` ending there; each with no stop, with a stop
+    /// (`#` or `?`) after it, and with a stop before it. Every body under test of url-scan meets
+    /// the scalar twin (with the flag clear and set on entry). Under Miri: lengths 17, 31, 32
+    /// and 33, run starts 0, 1 and the last.
+    #[test]
+    fn the_tail_window_notes_dots_as_the_scalar_twin() {
+        const CLEAN: &[u8] = b"abcxyz";
+        let lens: Vec<usize> = if cfg!(miri) {
+            vec![17, 31, 32, 33]
+        } else {
+            (17..=47).collect()
+        };
+        let mut case = 0;
+        let mut check = |buf: &[u8], start: usize| {
+            super::super::tests::check_tables(&[Table::Scan], "tail dots", case, buf, start);
+            case += 1;
+        };
+        for len in lens {
+            let base: Vec<u8> = (0..len).map(|k| CLEAN[k % CLEAN.len()]).collect();
+            let starts: Vec<usize> = if cfg!(miri) {
+                vec![0, 1, len - 16]
+            } else {
+                (0..=len - 16).collect()
+            };
+            for start in starts {
+                // The end of the full windows: the tail is j..len.
+                let j = start + (len - start) / 16 * 16;
+                for p in j..len {
+                    let patterns: [&[(usize, u8)]; 3] = [
+                        &[(p - 1, b'/'), (p, b'.')],
+                        &[(p, b'.')],
+                        &[(p - 1, b'.'), (p, b'.')],
+                    ];
+                    for pattern in patterns {
+                        let mut buf = base.clone();
+                        for &(k, c) in pattern {
+                            buf[k] = c;
+                        }
+                        check(&buf, start);
+                        for stop in *b"#?" {
+                            if p + 1 < len {
+                                let mut after = buf.clone();
+                                after[p + 1] = stop;
+                                check(&after, start);
+                                after[p + 1] = buf[p + 1];
+                                after[len - 1] = stop;
+                                check(&after, start);
+                            }
+                            let mut before = buf.clone();
+                            before[p - 2] = stop;
+                            check(&before, start);
+                            if j + 1 < p {
+                                let mut before = buf.clone();
+                                before[j] = stop;
+                                check(&before, start);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(case > 0);
     }
 
     /// The module docs (DL URL-SPEED-AT): an `@` past the first window gives false with every
