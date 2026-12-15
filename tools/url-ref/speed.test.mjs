@@ -3,9 +3,10 @@
 // fake engines and a fake valgrind (no URL data, no timing). The A-1 split (R39 ticket A-1): the
 // modes, --engine-modes, analyzeSplit, the closure word, the summary block, and the modes of the
 // real url-new.js on this node (made-up URLs; the check lines only, no timing). The A-2 probes
-// (R39 ticket A-2, NA1-NA7): the modes j6-j16, analyzeResidual (the parts, the A-2 closure, the
-// twin bounds, the P2 words), the identity per round, the summary block, and j6-j16 of the real
-// url-new.js on this node (plain and --jitless; the bench modes with a stand-in ep9UrlBench).
+// (R39 ticket A-2, NA1-NA8): the modes j6-j16, analyzeResidual (the parts, the A-2 closure, the
+// twin bounds, the P2 words), the identity per round, the summary block, j6-j16 of the real
+// url-new.js on this node (plain and --jitless; the bench modes with a stand-in ep9UrlBench), and
+// the keys of the dict twin's prototype against url_basics.out.
 //   node --test tools/url-ref/speed.test.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -991,4 +992,37 @@ test("A-2 NA7: the command line: --residual, --variant-kind; summary --split --r
   assert.match(text, /^A-1 split /m);
   assert.match(text, /^A-2 residual /m);
   assert.deepEqual(JSON.parse(readFileSync(js, "utf8")).residual.take, { "F-1": "in", C1: "in", "S-MIN": "in" });
+});
+
+test("A-2 NA8: the dict twin's prototype holds URL.prototype's keys, in order, after the same move (a table of the same kind)", () => {
+  // ep9's URL.prototype string keys (crates/ep9_rt/tests/e2e/web/url_basics.out line 7, the same
+  // list as node's), then its 2 symbols: [customInspectSymbol] (a class member) and @@toStringTag
+  // (lib/url.js adds it in the move). At the move it has 16 keys; ep9_vm's to_dictionary gives a
+  // table above LINEAR_MAX keys a hash index (PROPS_INDEXED) and a smaller one a linear scan, so
+  // j7 and j9 time the lookup that url.js's href pays only when the twin has as many keys.
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const urlKeys = readFileSync(path.join(root, "crates/ep9_rt/tests/e2e/web/url_basics.out"), "utf8").split("\n")[6].split(" | ");
+  assert.equal(urlKeys[0], "constructor");
+  assert.equal(urlKeys.at(-1), "toJSON");
+  const linearMax = Number(/^pub\(crate\) const LINEAR_MAX: usize = (\d+);$/m.exec(readFileSync(path.join(root, "crates/ep9_vm/src/shape.rs"), "utf8"))[1]);
+  const list = path.join(dir, "urlnew-a2-keys.txt");
+  writeFileSync(list, "https://example.com/a\n");
+  const probe = path.join(dir, "keys-probe.cjs");
+  writeFileSync(probe, `process.on("exit", () => {
+  const d = (o) => Reflect.ownKeys(o).map((k) => { const x = Object.getOwnPropertyDescriptor(o, k); return [String(k), "value" in x ? "value" : "accessor", x.enumerable, x.configurable]; });
+  process.stderr.write("keys " + JSON.stringify({ dict: d(A2TwinPrivateDict.prototype), copy: d(A2CopyURL.prototype), tag: A2TwinPrivateDict.prototype[Symbol.toStringTag] }) + "\\n");
+});
+`);
+  const r = spawnSync(process.execPath, ["--require", probe, URLNEW, list, "j7", "1"], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const k = JSON.parse(/^keys (.*)$/m.exec(r.stderr)[1]);
+  const names = (xs) => xs.map((x) => x[0]);
+  assert.deepEqual(names(k.dict), [...urlKeys, "Symbol(nodejs.util.inspect.custom)", "Symbol(Symbol.toStringTag)"]);
+  assert.ok(k.dict.length - 1 > linearMax, `${k.dict.length - 1} keys at the move, LINEAR_MAX ${linearMax}`);
+  // The same keys and attributes as the j10 copy of url.js: the 14 members enumerable after the
+  // move; constructor and the inspect symbol not; @@toStringTag a value, configurable only.
+  assert.deepEqual(k.dict, k.copy);
+  assert.equal(k.dict.filter((x) => x[2]).length, 14);
+  assert.deepEqual(k.dict.at(-1), ["Symbol(Symbol.toStringTag)", "value", false, true]);
+  assert.equal(k.tag, "URL");
 });

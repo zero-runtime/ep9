@@ -48,8 +48,8 @@
 //              j6        new A2TwinPrivateDict(s)   U1 = j6 - j1: a cold construct of a
 //                                                   dictionary-mode class, against j1's IC hit
 //              j7        ringDict[i & 15].href      U2 = j7 - j3: a SLOW accessor get on a
-//                                                   dictionary-mode prototype, against j3's
-//                                                   GETTER hit (+ the checksum)
+//                                                   dictionary-mode prototype with URL.prototype's
+//                                                   keys, against j3's GETTER hit (+ the checksum)
 //              j8        s4, j1, j4 and j3 in one loop body    I = j8 - pred: the 4 parts run
 //                                                   together
 //              j9        j8 with A2TwinPrivateDict and ringDict   X = j9 - j8 - U1 - U2: U1 and
@@ -284,6 +284,11 @@ const BENCH_MODES = [...STEP_MODES, 'j8', 'j9', 'j10', 'j16'];
 
 // j6, j7, j9: the j1/j3 class after the 2 moves of lib/url.js (the 2 ObjectDefineProperties after
 // class URL: an attribute change of a class member, so ep9_vm moves the object to dictionary mode).
+// Its prototype has the members of URL.prototype in lib/url.js's order (stub bodies off the timed
+// path), and the move is lib/url.js's: at the move it holds 16 keys, as URL.prototype does, so
+// ep9_vm gives it the same kind of table (above 8 keys: PROPS_INDEXED, a hash probe; with 2 keys it
+// would be a PROPS table, a linear scan) and j7's SLOW get pays url.js's lookup.
+const twinEnumerable = Object.freeze({ __proto__: null, enumerable: true });
 class TwinPrivateDict {
   #context;
   #searchParams;
@@ -318,18 +323,110 @@ class TwinPrivateDict {
     return o;
   }
 
+  [Symbol.for('nodejs.util.inspect.custom')]() {
+    return 'TwinPrivateDict';
+  }
+
   #ensureSearchParamsUpdated() {
     if (this.#searchParamsModified) {
       this.#searchParamsModified = false;
     }
   }
 
+  toString() {
+    return '';
+  }
+
   get href() {
     this.#ensureSearchParamsUpdated();
     return this.#context.href;
   }
+
+  set href(value) {}
+
+  get origin() {
+    return '';
+  }
+
+  get protocol() {
+    return '';
+  }
+
+  set protocol(value) {}
+
+  get username() {
+    return '';
+  }
+
+  set username(value) {}
+
+  get password() {
+    return '';
+  }
+
+  set password(value) {}
+
+  get host() {
+    return '';
+  }
+
+  set host(value) {}
+
+  get hostname() {
+    return '';
+  }
+
+  set hostname(value) {}
+
+  get port() {
+    return '';
+  }
+
+  set port(value) {}
+
+  get pathname() {
+    return '';
+  }
+
+  set pathname(value) {}
+
+  get search() {
+    return '';
+  }
+
+  set search(value) {}
+
+  get searchParams() {
+    return null;
+  }
+
+  get hash() {
+    return '';
+  }
+
+  set hash(value) {}
+
+  toJSON() {
+    return '';
+  }
 }
-Object.defineProperties(TwinPrivateDict.prototype, { href: { __proto__: null, enumerable: true } });
+Object.defineProperties(TwinPrivateDict.prototype, {
+  [Symbol.toStringTag]: { __proto__: null, configurable: true, value: 'URL' },
+  toString: twinEnumerable,
+  href: twinEnumerable,
+  origin: twinEnumerable,
+  protocol: twinEnumerable,
+  username: twinEnumerable,
+  password: twinEnumerable,
+  host: twinEnumerable,
+  hostname: twinEnumerable,
+  port: twinEnumerable,
+  pathname: twinEnumerable,
+  search: twinEnumerable,
+  searchParams: twinEnumerable,
+  hash: twinEnumerable,
+  toJSON: twinEnumerable,
+});
 Object.defineProperties(TwinPrivateDict, {
   withContext: { __proto__: null, configurable: true, writable: true, enumerable: true },
 });

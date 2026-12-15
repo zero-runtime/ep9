@@ -770,7 +770,11 @@ dictionary-mode constructor never hits the construct IC, so every `new URL` is a
 j3 are fast classes: they hold none of the 3.
 
 The 11 modes of `url-new.js` ("dict": a class after the same 2 moves; j8, j9, j10 and j16 need
-`ep9UrlBench`, the others run on ep9rt and node):
+`ep9UrlBench`, the others run on ep9rt and node). The dict class of j6, j7 and j9 has the members of
+`URL.prototype` in `lib/url.js`'s order (stub bodies off the timed path), so its prototype has 16
+keys at the move, as `URL.prototype` does. ep9_vm gives a dictionary of more than 8 keys a hash
+index (PROPS_INDEXED) and a smaller one a linear scan, so the `.href` lookup of j7 and j9 is the
+one url.js pays (speed.test.mjs NA8 checks the keys against url_basics.out).
 
 ```text
  mode  each URL s (u = urls[i])                    isolates
