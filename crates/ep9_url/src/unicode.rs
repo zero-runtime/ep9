@@ -478,8 +478,9 @@ pub(crate) fn percent_encode_from(input: &[u8], set: &[u8; 32], index: usize) ->
 /// Appends `input` to `out`, each byte of `set` as `%XX`: ada `template <bool append>
 /// percent_encode(std::string_view, const uint8_t[], std::string&)` (`unicode.cpp:636-669`,
 /// declared at `unicode.h:235`) with `append = true`, and the caller's "else append the input"
-/// (lever UP-21). From 16 bytes on, the body of table url-pct from byte 0, with no reserve
-/// (the caller sized the href; `simd::pct::percent_encode_append_with`); under 16 bytes, or
+/// (lever UP-21). From 16 bytes on, the body of table url-pct from byte 0, with no `3 * n`
+/// reserve (the caller sized the href; `simd::pct::percent_encode_append_with`; like the
+/// scalar form it reserves the rest at its first byte to encode); under 16 bytes, or
 /// with the scalar body, ada's form: the first byte to encode by `bit_at`, then
 /// [`encode_rest`]. Both write the same bytes. ada's `append = false` form has no caller here.
 #[inline]
