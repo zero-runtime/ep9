@@ -2064,18 +2064,20 @@ fn settle_async_waiters(
 /// (`ep9_frontend::eval_source_text`) with `ep9_frontend::compile_shim_script_with_completion`,
 /// which decodes it as eval code is decoded (07-runtime.md §7: fine in a comment and in a
 /// string, template or regex literal, whose value keeps the real code units; a SyntaxError
-/// elsewhere), and runs the unit with `Cx::run_script`: no context, `this` = the global object,
-/// the completion value, as `Cx::evaluate_script`. A compile failure throws the error that the
-/// VM throws for it (`hook_failure`, then the table of `abi/script.rs`). Before, this text threw
-/// the v0 not-implemented error.
+/// elsewhere), and runs the unit with `Cx::run_script_from_code_units`: no context, `this` =
+/// the global object, the completion value, as `Cx::evaluate_script`. A compile failure throws
+/// the error that the VM throws for it (`hook_failure`, then the table of `abi/script.rs`).
+/// Before, this text threw the v0 not-implemented error.
 ///
-/// Limit: `Cx::run_script` keeps no lone-surrogate list (`LoadedUnit::lone`; a new `Cx` form
-/// would be an H20 part-2 append), so `Function.prototype.toString` of a function made by this
-/// code shows U+FFFD where the text had a lone surrogate. No test262 file reads it.
+/// [2026-12-15, SHIM-EVALSCRIPT-TOSTRING; before, the unit ran with `Cx::run_script`, which
+/// keeps no lone-surrogate list, so toString showed U+FFFD there:] the unit keeps the lone
+/// surrogates of `units` (`LoadedUnit::lone`, the H20 part-2 method), so
+/// `Function.prototype.toString` of a function made by this code gives the code units of the
+/// text. No test262 file reads it.
 fn eval_script_lone<'s>(cx: &mut Cx<'s>, units: &[u16]) -> JsResult<Local<'s>> {
     let shim = ep9_frontend::eval_source_text(units);
     match ep9_frontend::compile_shim_script_with_completion(&shim, Strictness::Sloppy) {
-        Ok(unit) => cx.run_script(unit, "evalScript"),
+        Ok(unit) => cx.run_script_from_code_units(unit, "evalScript", units),
         Err(e) => Err(match hook_failure(e) {
             CompileFailure::Syntax(m) => cx.throw_error(ep9_vm::ErrorKind::SyntaxError, &m),
             CompileFailure::Range(m) => cx.throw_error(ep9_vm::ErrorKind::RangeError, &m),
@@ -2394,6 +2396,34 @@ print(hex(ev("'\uFDD0' + '" + DC38 + "'")), hex(ev("'" + String.fromCharCode(0xF
         let (out, error) = run_in_root("evalscript-lone", &[], script);
         let want = "1 2\n61 d800 dc38 5c d800\nd800 false\ntrue true\n5 d800\n\
             fdd0 dc38 fdd0 64 38 30 30 d800\n";
+        assert_eq!((out.as_str(), error.as_str()), (want, ""));
+    }
+
+    /// `$262.evalScript` of a text with a lone surrogate (SHIM-EVALSCRIPT-TOSTRING; before,
+    /// toString showed U+FFFD there): `Function.prototype.toString` of a function that the code
+    /// makes gives the code units of the text (`Cx::run_script_from_code_units`): a function
+    /// expression, a declaration after a comment with a lone surrogate (a global binding), a
+    /// class and its methods, an inner function, a real U+FFFD next to a lone one, 2 lone
+    /// surrogates side by side; the values stay right. Node v26.15.0 prints the same lines with
+    /// indirect eval in place of `$262.evalScript`.
+    #[test]
+    fn eval_script_to_string_keeps_lone_surrogates() {
+        let script = r#"var ev = __ep9_eval_script;
+var D800 = String.fromCharCode(0xD800), DC38 = String.fromCharCode(0xDC38), FFFD = '\uFFFD';
+function hex(s) { var o = []; for (var i = 0; i < s.length; i++) o.push(s.charCodeAt(i).toString(16)); return o.join(' '); }
+var src = '(function f(a) { // ' + D800 + '\n  return "' + DC38 + '" + `' + D800 + '${a}`; })';
+var f = ev(src);
+print(f.toString() === src.slice(1, -1), f('-') === DC38 + D800 + '-');
+ev('/* ' + FFFD + DC38 + ' */ function g() { return "' + FFFD + D800 + '"; }');
+print(g.toString() === 'function g() { return "' + FFFD + D800 + '"; }', g() === FFFD + D800);
+var K = ev('(class K { m() { return "' + DC38 + '"; } static n() { return `' + D800 + '`; } })');
+print(K.toString() === 'class K { m() { return "' + DC38 + '"; } static n() { return `' + D800 + '`; } }', K.prototype.m.toString() === 'm() { return "' + DC38 + '"; }', K.n.toString() === 'n() { return `' + D800 + '`; }');
+var o = ev('// ' + DC38 + '\n(function o() { return function inner() { return "' + D800 + '"; }; })');
+print(o().toString() === 'function inner() { return "' + D800 + '"; }', o()() === D800);
+print(hex(ev('(function h() { return "' + DC38 + D800 + '"; })').toString().slice(23, -4)));
+"#;
+        let (out, error) = run_in_root("evalscript-lone-tostring", &[], script);
+        let want = "true true\ntrue true\ntrue true true\ntrue true\ndc38 d800\n";
         assert_eq!((out.as_str(), error.as_str()), (want, ""));
     }
 }
