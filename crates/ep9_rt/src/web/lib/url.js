@@ -136,6 +136,7 @@
   const ObjectDefineProperty = Object.defineProperty;
   const ObjectFreeze = Object.freeze;
   const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+  const ObjectGetOwnPropertyDescriptors = Object.getOwnPropertyDescriptors;
   const ObjectGetPrototypeOf = Object.getPrototypeOf;
   const ObjectSetPrototypeOf = Object.setPrototypeOf;
   const ReflectApply = Reflect.apply;
@@ -1466,6 +1467,248 @@
           obj.#updateContext(n.update(obj.#context.href, updateActions.kSearch, '', urlComponents));
         }
       };
+
+      // The WebIDL members, added once with their final attributes: object-literal members are
+      // enumerable and configurable (methods also writable), named `toString`, `get href`, ...,
+      // with no prototype and not constructors, as node's after its defineProperties. A class
+      // member is not enumerable, and a re-define of its attributes moves URL.prototype (and URL)
+      // to dictionary mode in ep9_vm (props.rs OM-10): no construct IC for new URL, a SLOW get
+      // for url.href (R39 ticket A-2, F-1: U1 and U2 of tools/url-ref/README.md "The A-2 residual
+      // and class reads"). The members use the private names of this class body.
+      ObjectDefineProperties(this.prototype, ObjectGetOwnPropertyDescriptors({
+        toString() {
+          // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
+          // we're in sync."
+          this.#ensureSearchParamsUpdated();
+          return this.#context.href;
+        },
+
+        get href() {
+          // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
+          // we're in sync."
+          this.#ensureSearchParamsUpdated();
+          return this.#context.href;
+        },
+
+        set href(value) {
+          value = `${value}`;
+          const href = n.update(this.#context.href, updateActions.kHref, value, urlComponents);
+          if (!href) { throw new ERR_INVALID_URL(value); }
+          this.#updateContext(href, true);
+        },
+
+        // readonly
+        get origin() {
+          const protocol = call(StringPrototypeSlice, this.#context.href, 0, this.#context.protocol_end);
+
+          // node: "Check if scheme_type is not `NOT_SPECIAL`"
+          if (this.#context.scheme_type !== 1) {
+            // node: "Check if scheme_type is `FILE`"
+            if (this.#context.scheme_type === 6) {
+              return 'null';
+            }
+            return `${protocol}//${this.host}`;
+          }
+
+          if (protocol === 'blob:') {
+            const path = this.pathname;
+            if (path.length > 0) {
+              try {
+                const out = new URL(path);
+                // node: "Only return origin of scheme is `http` or `https`. Otherwise return a new
+                // opaque origin (null)."
+                if (out.#context.scheme_type === 0 || out.#context.scheme_type === 2) {
+                  return `${out.protocol}//${out.host}`;
+                }
+              } catch {
+                // Do nothing.
+              }
+            }
+          }
+
+          return 'null';
+        },
+
+        get protocol() {
+          return call(StringPrototypeSlice, this.#context.href, 0, this.#context.protocol_end);
+        },
+
+        set protocol(value) {
+          const href = n.update(this.#context.href, updateActions.kProtocol, `${value}`, urlComponents);
+          if (href) {
+            this.#updateContext(href);
+          }
+        },
+
+        get username() {
+          if (this.#context.protocol_end + 2 < this.#context.username_end) {
+            return call(StringPrototypeSlice, this.#context.href, this.#context.protocol_end + 2, this.#context.username_end);
+          }
+          return '';
+        },
+
+        set username(value) {
+          const href = n.update(this.#context.href, updateActions.kUsername, `${value}`, urlComponents);
+          if (href) {
+            this.#updateContext(href);
+          }
+        },
+
+        get password() {
+          if (this.#context.host_start - this.#context.username_end > 0) {
+            return call(StringPrototypeSlice, this.#context.href, this.#context.username_end + 1, this.#context.host_start);
+          }
+          return '';
+        },
+
+        set password(value) {
+          const href = n.update(this.#context.href, updateActions.kPassword, `${value}`, urlComponents);
+          if (href) {
+            this.#updateContext(href);
+          }
+        },
+
+        get host() {
+          let startsAt = this.#context.host_start;
+          if (this.#context.href[startsAt] === '@') {
+            startsAt++;
+          }
+          // node: "If we have an empty host, then the space between components.host_end and
+          // components.pathname_start may be occupied by /."
+          if (startsAt === this.#context.host_end) {
+            return '';
+          }
+          return call(StringPrototypeSlice, this.#context.href, startsAt, this.#context.pathname_start);
+        },
+
+        set host(value) {
+          const href = n.update(this.#context.href, updateActions.kHost, `${value}`, urlComponents);
+          if (href) {
+            this.#updateContext(href);
+          }
+        },
+
+        get hostname() {
+          let startsAt = this.#context.host_start;
+          // node: "host_start might be "@" if the URL has credentials"
+          if (this.#context.href[startsAt] === '@') {
+            startsAt++;
+          }
+          return call(StringPrototypeSlice, this.#context.href, startsAt, this.#context.host_end);
+        },
+
+        set hostname(value) {
+          const href = n.update(this.#context.href, updateActions.kHostname, `${value}`, urlComponents);
+          if (href) {
+            this.#updateContext(href);
+          }
+        },
+
+        get port() {
+          if (this.#context.hasPort) {
+            return `${this.#context.port}`;
+          }
+          return '';
+        },
+
+        set port(value) {
+          const href = n.update(this.#context.href, updateActions.kPort, `${value}`, urlComponents);
+          if (href) {
+            this.#updateContext(href);
+          }
+        },
+
+        get pathname() {
+          let endsAt;
+          if (this.#context.hasSearch) {
+            endsAt = this.#context.search_start;
+          } else if (this.#context.hasHash) {
+            endsAt = this.#context.hash_start;
+          }
+          return call(StringPrototypeSlice, this.#context.href, this.#context.pathname_start, endsAt);
+        },
+
+        set pathname(value) {
+          const href = n.update(this.#context.href, updateActions.kPathname, `${value}`, urlComponents);
+          if (href) {
+            this.#updateContext(href);
+          }
+        },
+
+        get search() {
+          // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
+          // we're in sync."
+          this.#ensureSearchParamsUpdated();
+          return this.#getSearchFromContext();
+        },
+
+        set search(value) {
+          const href = n.update(this.#context.href, updateActions.kSearch, call(StringPrototypeToWellFormed, `${value}`), urlComponents);
+          if (href) {
+            this.#updateContext(href, true);
+          }
+        },
+
+        // readonly
+        get searchParams() {
+          // node: "Create URLSearchParams on demand to greatly improve the URL performance."
+          if (this.#searchParams == null) {
+            this.#searchParams = new URLSearchParams(this.#getSearchFromContext());
+            setURLSearchParamsContext(this.#searchParams, this);
+            this.#searchParamsModified = false;
+          }
+          return this.#searchParams;
+        },
+
+        get hash() {
+          if (!this.#context.hasHash || (this.#context.href.length - this.#context.hash_start <= 1)) {
+            return '';
+          }
+          return call(StringPrototypeSlice, this.#context.href, this.#context.hash_start);
+        },
+
+        set hash(value) {
+          const href = n.update(this.#context.href, updateActions.kHash, `${value}`, urlComponents);
+          if (href) {
+            this.#updateContext(href);
+          }
+        },
+
+        toJSON() {
+          // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
+          // we're in sync."
+          this.#ensureSearchParamsUpdated();
+          return this.#context.href;
+        },
+      }));
+
+      ObjectDefineProperties(this, ObjectGetOwnPropertyDescriptors({
+        parse(input, base = undefined) {
+          if (arguments.length === 0) {
+            throw new ERR_MISSING_ARGS('url');
+          }
+          const parsedURLObject = new URL(input, base, kParseURLSymbol);
+          return parsedURLObject.href ? parsedURLObject : null;
+        },
+
+        canParse(url, base = undefined) {
+          if (arguments.length === 0) {
+            throw new ERR_MISSING_ARGS('url');
+          }
+
+          if (typeof url !== 'string') {
+            url = `${url}`;
+          }
+
+          if (base !== undefined) {
+            return n.canParse(url, typeof base === 'string' ? base : `${base}`);
+          }
+
+          // node: "It is important to differentiate the canParse call statements since they resolve
+          // into different v8 fast api overloads." (ep9: one host function.)
+          return n.canParse(url);
+        },
+      }));
     }
 
     constructor(input, base = undefined, parseSymbol = undefined) {
@@ -1512,14 +1755,6 @@
       // pay for an unused URLContext. Initialize in one shot from the binding snapshot instead of
       // writing an empty context first."
       this.#context = href ? new URLContext(href) : new URLContext();
-    }
-
-    static parse(input, base = undefined) {
-      if (arguments.length === 0) {
-        throw new ERR_MISSING_ARGS('url');
-      }
-      const parsedURLObject = new URL(input, base, kParseURLSymbol);
-      return parsedURLObject.href ? parsedURLObject : null;
     }
 
     [customInspectSymbol](depth, opts) {
@@ -1602,262 +1837,10 @@
         this.#ensureSearchParamsUpdated();
       }
     }
-
-    toString() {
-      // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
-      // we're in sync."
-      this.#ensureSearchParamsUpdated();
-      return this.#context.href;
-    }
-
-    get href() {
-      // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
-      // we're in sync."
-      this.#ensureSearchParamsUpdated();
-      return this.#context.href;
-    }
-
-    set href(value) {
-      value = `${value}`;
-      const href = n.update(this.#context.href, updateActions.kHref, value, urlComponents);
-      if (!href) { throw new ERR_INVALID_URL(value); }
-      this.#updateContext(href, true);
-    }
-
-    // readonly
-    get origin() {
-      const protocol = call(StringPrototypeSlice, this.#context.href, 0, this.#context.protocol_end);
-
-      // node: "Check if scheme_type is not `NOT_SPECIAL`"
-      if (this.#context.scheme_type !== 1) {
-        // node: "Check if scheme_type is `FILE`"
-        if (this.#context.scheme_type === 6) {
-          return 'null';
-        }
-        return `${protocol}//${this.host}`;
-      }
-
-      if (protocol === 'blob:') {
-        const path = this.pathname;
-        if (path.length > 0) {
-          try {
-            const out = new URL(path);
-            // node: "Only return origin of scheme is `http` or `https`. Otherwise return a new
-            // opaque origin (null)."
-            if (out.#context.scheme_type === 0 || out.#context.scheme_type === 2) {
-              return `${out.protocol}//${out.host}`;
-            }
-          } catch {
-            // Do nothing.
-          }
-        }
-      }
-
-      return 'null';
-    }
-
-    get protocol() {
-      return call(StringPrototypeSlice, this.#context.href, 0, this.#context.protocol_end);
-    }
-
-    set protocol(value) {
-      const href = n.update(this.#context.href, updateActions.kProtocol, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    get username() {
-      if (this.#context.protocol_end + 2 < this.#context.username_end) {
-        return call(StringPrototypeSlice, this.#context.href, this.#context.protocol_end + 2, this.#context.username_end);
-      }
-      return '';
-    }
-
-    set username(value) {
-      const href = n.update(this.#context.href, updateActions.kUsername, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    get password() {
-      if (this.#context.host_start - this.#context.username_end > 0) {
-        return call(StringPrototypeSlice, this.#context.href, this.#context.username_end + 1, this.#context.host_start);
-      }
-      return '';
-    }
-
-    set password(value) {
-      const href = n.update(this.#context.href, updateActions.kPassword, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    get host() {
-      let startsAt = this.#context.host_start;
-      if (this.#context.href[startsAt] === '@') {
-        startsAt++;
-      }
-      // node: "If we have an empty host, then the space between components.host_end and
-      // components.pathname_start may be occupied by /."
-      if (startsAt === this.#context.host_end) {
-        return '';
-      }
-      return call(StringPrototypeSlice, this.#context.href, startsAt, this.#context.pathname_start);
-    }
-
-    set host(value) {
-      const href = n.update(this.#context.href, updateActions.kHost, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    get hostname() {
-      let startsAt = this.#context.host_start;
-      // node: "host_start might be "@" if the URL has credentials"
-      if (this.#context.href[startsAt] === '@') {
-        startsAt++;
-      }
-      return call(StringPrototypeSlice, this.#context.href, startsAt, this.#context.host_end);
-    }
-
-    set hostname(value) {
-      const href = n.update(this.#context.href, updateActions.kHostname, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    get port() {
-      if (this.#context.hasPort) {
-        return `${this.#context.port}`;
-      }
-      return '';
-    }
-
-    set port(value) {
-      const href = n.update(this.#context.href, updateActions.kPort, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    get pathname() {
-      let endsAt;
-      if (this.#context.hasSearch) {
-        endsAt = this.#context.search_start;
-      } else if (this.#context.hasHash) {
-        endsAt = this.#context.hash_start;
-      }
-      return call(StringPrototypeSlice, this.#context.href, this.#context.pathname_start, endsAt);
-    }
-
-    set pathname(value) {
-      const href = n.update(this.#context.href, updateActions.kPathname, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    get search() {
-      // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
-      // we're in sync."
-      this.#ensureSearchParamsUpdated();
-      return this.#getSearchFromContext();
-    }
-
-    set search(value) {
-      const href = n.update(this.#context.href, updateActions.kSearch, call(StringPrototypeToWellFormed, `${value}`), urlComponents);
-      if (href) {
-        this.#updateContext(href, true);
-      }
-    }
-
-    // readonly
-    get searchParams() {
-      // node: "Create URLSearchParams on demand to greatly improve the URL performance."
-      if (this.#searchParams == null) {
-        this.#searchParams = new URLSearchParams(this.#getSearchFromContext());
-        setURLSearchParamsContext(this.#searchParams, this);
-        this.#searchParamsModified = false;
-      }
-      return this.#searchParams;
-    }
-
-    get hash() {
-      if (!this.#context.hasHash || (this.#context.href.length - this.#context.hash_start <= 1)) {
-        return '';
-      }
-      return call(StringPrototypeSlice, this.#context.href, this.#context.hash_start);
-    }
-
-    set hash(value) {
-      const href = n.update(this.#context.href, updateActions.kHash, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    toJSON() {
-      // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
-      // we're in sync."
-      this.#ensureSearchParamsUpdated();
-      return this.#context.href;
-    }
-
-    static canParse(url, base = undefined) {
-      if (arguments.length === 0) {
-        throw new ERR_MISSING_ARGS('url');
-      }
-
-      if (typeof url !== 'string') {
-        url = `${url}`;
-      }
-
-      if (base !== undefined) {
-        return n.canParse(url, typeof base === 'string' ? base : `${base}`);
-      }
-
-      // node: "It is important to differentiate the canParse call statements since they resolve
-      // into different v8 fast api overloads." (ep9: one host function.)
-      return n.canParse(url);
-    }
   }
 
   ObjectDefineProperties(URL.prototype, {
     [SymbolToStringTag]: { __proto__: null, configurable: true, value: 'URL' },
-    toString: kEnumerableProperty,
-    href: kEnumerableProperty,
-    origin: kEnumerableProperty,
-    protocol: kEnumerableProperty,
-    username: kEnumerableProperty,
-    password: kEnumerableProperty,
-    host: kEnumerableProperty,
-    hostname: kEnumerableProperty,
-    port: kEnumerableProperty,
-    pathname: kEnumerableProperty,
-    search: kEnumerableProperty,
-    searchParams: kEnumerableProperty,
-    hash: kEnumerableProperty,
-    toJSON: kEnumerableProperty,
-  });
-
-  ObjectDefineProperties(URL, {
-    canParse: {
-      __proto__: null,
-      configurable: true,
-      writable: true,
-      enumerable: true,
-    },
-    parse: {
-      __proto__: null,
-      configurable: true,
-      writable: true,
-      enumerable: true,
-    },
   });
 
   function toUSVString(value) {
