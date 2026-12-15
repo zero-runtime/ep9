@@ -866,10 +866,9 @@ mod tests {
             {
                 segs.push(vec![seg[0], b':']);
             } else {
-                segs.push(unicode::percent_encode(
-                    seg,
-                    &character_sets::PATH_PERCENT_ENCODE,
-                ));
+                segs.push(
+                    unicode::percent_encode(seg, &character_sets::PATH_PERCENT_ENCODE).into_owned(),
+                );
             }
         }
         segs.iter()

@@ -63,19 +63,21 @@
 //! The reserve size is ada's formula, not R38's `checked_next_power_of_two` (the two differ
 //! for a power of two: ada reserves the next one up). The size changes no result, so a size the
 //! target cannot give (2 GiB on wasm32, for an input of 1 GiB or more) is skipped
-//! (`Url::reserve`), not a panic.
+//! (`Url::reserve`), not a panic. A relative input with a base also counts the part of the
+//! base href that the parse copies ([`reserve_relative`]).
 
 use std::borrow::Cow;
 
 use crate::character_sets;
 use crate::checkers;
+use crate::components::OMITTED;
 use crate::error::ParseError;
 use crate::fast;
 use crate::helpers;
 use crate::scheme::SchemeType;
 use crate::state::State;
 use crate::unicode;
-use crate::url::{Flow, Url};
+use crate::url::{Flow, Url, ix};
 
 /// Parses `user_input` (UTF-8 bytes) against `base_url` into a URL with the length limit
 /// `max_input_length`: ada `parser::parse_url_impl<url_aggregator, store_values>`
@@ -98,6 +100,98 @@ fn reserve_capacity(input_len: usize) -> u32 {
     (u32::MAX >> helpers::leading_zeroes(1 | size))
         .checked_add(1)
         .unwrap_or(size)
+}
+
+/// The reserve size of a parse with a base; `input` = the input after the tab and newline
+/// removal and the trim (with its fragment). The test of the scheme state comes first: an
+/// ASCII letter, then letters, digits, `+`, `-` and `.`, then `:` (the state reads the same
+/// bytes again; the size is a hint, so a test that differed would change no result). With no
+/// scheme, the relative or file state copies parts of the base: [`reserve_relative`] of the
+/// input. With the scheme of a special base and no `//` after it, the special relative or
+/// authority state (or the file state with a file base) copies the same parts:
+/// [`reserve_relative`] of the bytes after the `:`. Any other input reserves ada's size
+/// ([`reserve_capacity`]), so an absolute input does not take the size of the base. The byte
+/// compare of the scheme comes last ([`reserve_same_scheme`]): most inputs with a scheme have
+/// the `//`. Out of line: the fast entry shares the body of [`parse_url_body`].
+#[inline(never)]
+fn reserve_with_base(input_len: usize, base: &Url, input: &[u8]) -> u32 {
+    let scheme_end = match input.split_first() {
+        Some((&first, tail)) if checkers::is_alpha(first) => {
+            1 + tail
+                .iter()
+                .take_while(|&&b| unicode::is_alnum_plus(b))
+                .count()
+        }
+        _ => 0,
+    };
+    let (scheme, rest) = match input.split_at_checked(scheme_end + 1) {
+        Some(parts) if scheme_end != 0 && parts.0.last() == Some(&b':') => parts,
+        _ => return reserve_relative(input_len, base, input),
+    };
+    if base.is_special() && !rest.starts_with(b"//") {
+        reserve_same_scheme(input_len, base, scheme, rest)
+    } else {
+        reserve_capacity(input_len)
+    }
+}
+
+/// The last test of [`reserve_with_base`]: whether `scheme` (with its `:`, any case) is the
+/// scheme of the special `base`. Out of line: few inputs come here, and without the call
+/// [`reserve_with_base`] saves no register.
+#[inline(never)]
+fn reserve_same_scheme(input_len: usize, base: &Url, scheme: &[u8], rest: &[u8]) -> u32 {
+    if scheme.eq_ignore_ascii_case(base.get_protocol()) {
+        reserve_relative(input_len, base, rest)
+    } else {
+        reserve_capacity(input_len)
+    }
+}
+
+/// The reserve size of a parse with a base that copies parts of it ([`reserve_with_base`]):
+/// [`reserve_capacity`] of the input, or the part of the base href that the parse copies plus
+/// the input length when that is larger. ada reserves for the input alone
+/// (`parser.cpp:1978-1982`), and its buffer starts in the 15-byte inline buffer of a
+/// `std::string`. A relative input takes parts of the base href, so with the input's size
+/// alone the buffer here grows during the parse (each growth is a heap block). The part
+/// copied, by the first 2 bytes of `rest` (a slash is `/`, or `\` with a special base):
+///
+/// ```text
+///  2 slashes   //h/x   the base scheme                        (the authority or file host
+///                                                              state takes the rest)
+///  1 slash     /x      the base scheme and authority          (pathname_start)
+///  else        x ?q    the base href before its hash: the     (relative or file state; it
+///  (or empty)  #f      relative and file states copy it all   then cuts the query and the
+///                      before they cut the query and path     last path segment)
+/// ```
+///
+/// So the size is ada's size, or at most the longest the buffer gets in the parse plus the
+/// input length (2 more in the 1-slash row when the base has the `/.` path prefix of a URL with
+/// no host): never more than a buffer that grows from ada's size holds, plus the input (and
+/// those 2). The size is a hint ([`Url::reserve`]); a sum that does not fit a `u32` gives
+/// `u32::MAX`.
+fn reserve_relative(input_len: usize, base: &Url, rest: &[u8]) -> u32 {
+    let is_slash = |c: Option<&u8>| match c {
+        Some(b'/') => true,
+        Some(b'\\') => base.is_special(),
+        _ => false,
+    };
+    let c = &base.components;
+    let copied = if is_slash(rest.first()) {
+        if is_slash(rest.get(1)) {
+            ix(c.protocol_end)
+        } else {
+            ix(c.pathname_start)
+        }
+    } else if c.hash_start != OMITTED {
+        ix(c.hash_start)
+    } else {
+        base.get_href_size()
+    };
+    let with_base = copied
+        .checked_add(input_len)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(u32::MAX);
+    reserve_capacity(input_len).max(with_base)
 }
 
 /// The end of a parse whose URL is valid: ada's `enforce_max_input_length` lambda
@@ -215,7 +309,10 @@ pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>
 
     if STORE_VALUES {
         // ada: "This is *very* important. This line should *not* be removed hastily."
-        url.reserve(reserve_capacity(user_input.len()));
+        url.reserve(match base_url {
+            None => reserve_capacity(user_input.len()),
+            Some(base) => reserve_with_base(user_input.len(), base, url_data),
+        });
     }
 
     // Most URLs have no fragment. It is added last, so the buffer only grows at its end.
@@ -862,13 +959,14 @@ fn copy_base_authority(url: &mut Url, base: &Url, flow: &mut Flow) {
 
 /// Shortens the path of `url` (the URL Standard "shorten a URL's path"): ada's view of
 /// `get_pathname()`, `helpers::shorten_path` on it, and `update_base_pathname` with a copy when
-/// a segment went (`parser.cpp:2374-2377, 2825-2828`).
+/// a segment went (`parser.cpp:2374-2377, 2825-2828`). The shorter path is a prefix of the
+/// pathname, so `truncate_pathname` cuts it with no copy.
 fn shorten_pathname(url: &mut Url, flow: &mut Flow) {
     let t = url.scheme_type;
     let mut path: &[u8] = url.get_pathname();
     if helpers::shorten_path_view(&mut path, t) {
-        let path = path.to_vec();
-        url.update_base_pathname(&path, flow);
+        let keep = path.len();
+        url.truncate_pathname(keep, flow);
     }
 }
 
@@ -924,6 +1022,146 @@ mod tests {
         // ada wraps to 0 at 2 GiB and above; the port takes the input length.
         assert_eq!(reserve_capacity(1 << 31), 1 << 31);
         assert_eq!(reserve_capacity(u32::MAX as usize), u32::MAX);
+    }
+
+    #[test]
+    fn reserve_relative_counts_the_part_copied() {
+        // protocol_end 5, pathname_start 27, search_start 33, hash_start 37, href 42.
+        let base = parse("http://u:x@example.org:8080/a/b/c?q=1#frag", None).unwrap();
+        let c = base.components;
+        assert_eq!(
+            (c.protocol_end, c.pathname_start, c.hash_start),
+            (5, 27, 37)
+        );
+        assert_eq!(base.get_href_size(), 42);
+        for (rest, input_len, want) in [
+            // 2 slashes: the scheme.
+            (&b"//h/x"[..], 5, 5 + 5),
+            (b"\\\\h", 3, 5 + 3),
+            (b"/\\h", 3, 5 + 3),
+            // 1 slash: the scheme and the authority.
+            (b"/x", 2, 27 + 2),
+            (b"\\x", 2, 27 + 2),
+            // Else, and empty: the href before the hash.
+            (b"x", 1, 37 + 1),
+            (b"?z", 2, 37 + 2),
+            (b"#f", 2, 37 + 2),
+            (b"", 0, 37),
+            // ada's formula when it is larger (input 40: 64 > 5 + 40).
+            (b"//", 40, 64),
+            // A sum past u32::MAX gives u32::MAX (a hint only).
+            (b"x", usize::MAX, u32::MAX),
+        ] {
+            assert_eq!(
+                reserve_relative(input_len, &base, rest),
+                want,
+                "{:?}",
+                String::from_utf8_lossy(rest)
+            );
+        }
+        // A base with no hash: the whole href.
+        let base = parse("http://example.org/a", None).unwrap();
+        assert_eq!(reserve_relative(1, &base, b"x"), 20 + 1);
+        // A base that is not special: `\` is not a slash. pathname_start 7, href 11.
+        let base = parse("foo://h/a/b", None).unwrap();
+        assert_eq!(reserve_relative(2, &base, b"\\x"), 11 + 2);
+        assert_eq!(reserve_relative(2, &base, b"/x"), 7 + 2);
+        assert_eq!(reserve_relative(3, &base, b"//x"), 4 + 3);
+        assert_eq!(reserve_relative(3, &base, b"/\\x"), 7 + 3);
+        // A file base (special; the file states): protocol_end 5, pathname_start 7, href 14.
+        let base = parse("file:///C:/a/b", None).unwrap();
+        assert_eq!(reserve_relative(5, &base, b"\\\\h/x"), 5 + 5);
+        assert_eq!(reserve_relative(2, &base, b"\\x"), 7 + 2);
+        assert_eq!(reserve_relative(1, &base, b"x"), 14 + 1);
+    }
+
+    /// The scheme decision of `reserve_with_base`: no scheme, or the scheme of a special base
+    /// (any case) with no `//` after it, reserves `reserve_relative` (of the bytes after the
+    /// `:`); another scheme, `//` after the scheme, or the scheme of a base that is not special
+    /// (no relative form), ada's size.
+    #[test]
+    fn reserve_with_base_picks_by_the_scheme() {
+        // pathname_start 18, hash_start 26.
+        let base = parse("http://example.org/foo/bar", None).unwrap();
+        for (input, want) in [
+            // No scheme: the test of the scheme state fails.
+            (&b"x"[..], 26 + 1),
+            (b"1a:b", 26 + 4),
+            (b"a#b:c", 26 + 5),
+            (b"/x:y", 18 + 4),
+            (b"a b:", 26 + 4),
+            // The base's scheme with no `//`: as relative, from the bytes after the `:`.
+            (b"http:x", 26 + 6),
+            (b"HTTP:/x", 18 + 7),
+            (b"http:\\\\h/xyz", 5 + 12),
+            (b"http:", 26 + 5),
+            // Another scheme, or `//` after the scheme: ada's size.
+            (b"https:x", 8),
+            (b"ws:x", 8),
+            (b"a+b-c.d:x", 16),
+            (b"http://h/x", 16),
+        ] {
+            assert_eq!(
+                reserve_with_base(input.len(), &base, input),
+                want,
+                "{:?}",
+                String::from_utf8_lossy(input)
+            );
+        }
+        let base = parse("file:///tmp/mock/path", None).unwrap();
+        assert_eq!(reserve_with_base(9, &base, b"file:test"), 21 + 9);
+        let base = parse("foo://h/a/b", None).unwrap();
+        assert_eq!(reserve_with_base(5, &base, b"foo:x"), 8);
+        assert_eq!(reserve_with_base(1, &base, b"x"), 11 + 1);
+    }
+
+    /// The reserve of a parse with a base follows what the result takes from the base: an
+    /// input with another scheme, `//host` and `/path` (also after the base's own scheme) keep
+    /// a small buffer when the base is large (a 64 KiB path and a query). A relative path takes
+    /// the base href before its hash: the relative state copies all of it before it cuts the
+    /// query and the last segment, so the buffer reaches that size anyway; it is reserved once
+    /// (a buffer that grows from ada's size would pass it). The general parser alone (the fast
+    /// entry sizes its own buffer).
+    #[test]
+    fn reserve_with_a_large_base_follows_the_input() {
+        let long = "a".repeat(64 * 1024);
+        let base_text = format!("https://e.com/{long}?q#h");
+        let base = parse(&base_text, None).unwrap();
+        let before_hash = base_text.len() - 2;
+        let general = |input: &str| {
+            parse_url_body::<true, false>(input.as_bytes(), Some(&base), u32::MAX, Flow::new())
+                .unwrap()
+        };
+        for (input, href) in [
+            ("https://A.example/x", "https://a.example/x"),
+            ("https://a.example/x\t", "https://a.example/x"),
+            ("foo://h/x", "foo://h/x"),
+            ("http:/x", "http://x/"),
+            ("//h.example/x", "https://h.example/x"),
+            ("/x", "https://e.com/x"),
+            ("HTTPS://h.example/x", "https://h.example/x"),
+            ("https:\\\\h.example/x", "https://h.example/x"),
+            ("https:/x", "https://e.com/x"),
+        ] {
+            let url = general(input);
+            assert_eq!(url.href(), href, "{input}");
+            assert!(
+                url.buffer.capacity() < 1024,
+                "{input}: capacity {} for an href of {}",
+                url.buffer.capacity(),
+                url.buffer.len()
+            );
+        }
+        for input in ["x", "?z", "#f", "", "https:x", "Https:?z", "https:"] {
+            let url = general(input);
+            assert!(
+                url.buffer.capacity() >= url.buffer.len()
+                    && url.buffer.capacity() <= before_hash + input.len(),
+                "{input}: capacity {} for an href of {}",
+                url.buffer.capacity(),
+                url.buffer.len()
+            );
+        }
     }
 
     /// Hand-derived results of the state machine, one row or more per state and branch (from

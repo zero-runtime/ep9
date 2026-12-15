@@ -33,6 +33,8 @@
 //! ada's `is_tabs_or_newline` (`unicode.cpp:37-39`) is used only by the SIMD bodies; it is
 //! [`is_ascii_tab_or_newline`] under another name.
 
+use std::borrow::Cow;
+
 use crate::character_sets::{self, bit_at};
 use crate::simd;
 use crate::tables;
@@ -50,6 +52,29 @@ const fn lower_word(word: u64) -> u64 {
     const B_AP: u64 = broadcast(128 - b'A');
     const B_ZP: u64 = broadcast(128 - b'Z' - 1);
     word ^ ((((word.wrapping_add(B_AP)) ^ (word.wrapping_add(B_ZP))) & B80) >> 2)
+}
+
+/// A copy of `input` with its ASCII letters lowered ([`to_lower_ascii`]): in `stack` when it
+/// fits, else in `heap`. ada copies into a `std::string` first, whose inline buffer holds 15
+/// bytes with no heap block; the stack array keeps a short copy off the heap here too.
+pub(crate) fn lowered_copy<'a, const N: usize>(
+    input: &[u8],
+    stack: &'a mut [u8; N],
+    heap: &'a mut Vec<u8>,
+) -> &'a [u8] {
+    match stack.get_mut(..input.len()) {
+        Some(copy) => {
+            copy.copy_from_slice(input);
+            to_lower_ascii(copy);
+            copy
+        }
+        None => {
+            heap.clear();
+            heap.extend_from_slice(input);
+            to_lower_ascii(heap);
+            heap
+        }
+    }
 }
 
 /// Lowers the ASCII letters of `input` in place, 8 bytes a step; returns whether every byte is
@@ -408,17 +433,19 @@ fn encode_rest(rest: &[u8], set: &[u8; 32], out: &mut Vec<u8>) {
     }
 }
 
-/// `input` with each byte of `set` as `%XX`, in a new buffer (the input itself when no byte
-/// needs it): ada `percent_encode(std::string_view, const uint8_t[])` (`unicode.cpp:607-634`,
-/// declared at `unicode.h:217`).
-pub(crate) fn percent_encode(input: &[u8], set: &[u8; 32]) -> Vec<u8> {
+/// `input` with each byte of `set` as `%XX`: ada `percent_encode(std::string_view, const
+/// uint8_t[])` (`unicode.cpp:607-634`, declared at `unicode.h:217`). ada returns a
+/// `std::string` copy of the input when no byte needs encoding (no heap block up to 15 bytes);
+/// here that case borrows the input (no copy at all), and only an encoded result is a new
+/// buffer.
+pub(crate) fn percent_encode<'a>(input: &'a [u8], set: &[u8; 32]) -> Cow<'a, [u8]> {
     let Some(first) = input.iter().position(|&c| bit_at(set, c)) else {
-        return input.to_vec();
+        return Cow::Borrowed(input);
     };
     let mut result = Vec::with_capacity(input.len());
     result.extend_from_slice(input.get(..first).unwrap_or_default());
     encode_rest_or_suffix(input.get(first..).unwrap_or_default(), set, &mut result);
-    result
+    Cow::Owned(result)
 }
 
 /// The rest of [`percent_encode`] and [`percent_encode_from`]: a rest of 48 bytes or more goes
@@ -560,6 +587,8 @@ mod tests {
                     "clean len={len}"
                 );
                 assert_eq!(percent_encode(&clean, set), clean, "clean len={len}");
+                // Nothing to encode: a borrow of the input, no new buffer.
+                assert!(matches!(percent_encode(&clean, set), Cow::Borrowed(_)));
                 for pos in 0..len {
                     let mut one_space = clean.clone();
                     one_space[pos] = b' ';
@@ -628,7 +657,7 @@ mod tests {
             let idx = percent_encode_index(&mixed, set);
             assert_eq!(
                 percent_encode_from(&mixed, set, idx),
-                percent_encode(&mixed, set)
+                percent_encode(&mixed, set).into_owned()
             );
         }
     }
@@ -736,6 +765,20 @@ mod tests {
                     assert_eq!(got, input.to_ascii_lowercase());
                 }
             }
+        }
+    }
+
+    /// The lowered copy is the byte-loop lowering of the input, in the stack array up to its
+    /// size and on the heap above it.
+    #[test]
+    fn lowered_copy_stack_then_heap() {
+        for len in 0..=20usize {
+            let input: Vec<u8> = (0..len).map(|i| b"AbC-Z.9"[i % 7]).collect();
+            let mut stack = [0u8; 16];
+            let mut heap = Vec::new();
+            let got = lowered_copy(&input, &mut stack, &mut heap).to_vec();
+            assert_eq!(got, input.to_ascii_lowercase(), "{len}");
+            assert_eq!(heap.is_empty(), len <= 16, "{len}");
         }
     }
 

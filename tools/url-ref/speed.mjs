@@ -40,7 +40,10 @@
 // tools/bench/cross/exit2.mjs form) against 1.00 (no S-A word when the 2 sides' ok/hrefbytes
 // differ on a set); S-B t(ep9rt) / t(node --jitless) against 1.00 and t(ep9rt) / t(node); the
 // boundary workloads (end-to-end URL-class timings; the steps are API differences); the counts.
-// The aims are words, never a gate.
+// Route URL-PARSE-SPEED adds its done line: S-A' (the block of ada-4.1.1, BAR_COMPARATOR) gets
+// the bar word (every set median and the geomean median at most 1.00) next to the S-A aim word,
+// which stays as information; S-C gets the ds4 word (ep9_url heap blocks per entry at most
+// ada-4.1.1's). The aims and the bar are words, never a gate.
 //
 // Exit status: 0 done; 1 a run failed or was refused (the JSON is still written when it can be);
 // 2 usage error. Tests: node --test tools/url-ref/speed.test.mjs
@@ -59,6 +62,14 @@ export const WARMUP_PASSES = 1;
 export const SA_SET_LINE = 1.1;
 /** S-A geomean and S-B: the aim line. */
 export const AIM_LINE = 1.0;
+/** S-A' (route URL-PARSE-SPEED, the owner bar of 2026-12-15): ep9_url against this side. The bar
+ * is met when every set median and the geomean median of t(ep9_url) / t(ada 4.1.1) are at most
+ * BAR_LINE; with the S-C word of BAR_SC_SET it is the done line of the route (on both hosts). The
+ * S-A aim against ada 4.0.0 (R38 section 10.1) is still printed, as information. */
+export const BAR_COMPARATOR = "ada-4.1.1";
+export const BAR_LINE = 1.0;
+/** S-C under the route's done line: ep9_url heap blocks per entry at most BAR_COMPARATOR's on this set. */
+export const BAR_SC_SET = "ds4";
 /** The boundary modes of url-new.js, in step order. */
 export const MODES = ["loop", "canparse", "new", "href"];
 /** What each boundary step (the later mode - the earlier one) holds: an API difference, not a
@@ -494,6 +505,26 @@ export function saWord(geo, sets) {
   return "marginal (an interval contains its aim line)";
 }
 
+/** The S-A' bar word of an analyzeSa reading (BAR_COMPARATOR): "bar met" when every set median
+ * and the geomean median (of the per-round geomeans) are at most BAR_LINE, else "bar not met";
+ * "no bar word (outputs differ ...)" when the 2 sides' ok/hrefbytes differ on a set (the same
+ * guard as the S-A word: a ratio of unequal work is no ratio). Medians only: no interval rule. */
+export function barWord(a) {
+  const differ = a.sets.filter((s) => s.outputs_differ).map((s) => s.set);
+  if (differ.length) return `no bar word (outputs differ on ${differ.join(", ")})`;
+  const met = a.sets.every((s) => s.median <= BAR_LINE) && a.geomean.median <= BAR_LINE;
+  return met ? "bar met" : "bar not met";
+}
+
+/** The S-C word of the route's done line from the dhat rows: "met" when ep9_url's heap blocks per
+ * entry on BAR_SC_SET are at most BAR_COMPARATOR's, else "not met"; null when a side has no row. */
+export function scBarWord(rows) {
+  const ep9 = rows.find((r) => r.set === BAR_SC_SET && r.side === "ep9_url");
+  const ada = rows.find((r) => r.set === BAR_SC_SET && r.side === BAR_COMPARATOR);
+  if (!ep9 || !ada) return null;
+  return { set: BAR_SC_SET, ep9_url: ep9.blocks_per_entry, [BAR_COMPARATOR]: ada.blocks_per_entry, word: ep9.blocks_per_entry <= ada.blocks_per_entry ? "met" : "not met" };
+}
+
 /** The word of one ratio against its aim line (S-B). */
 export function aimWord(v) {
   if (v.side === "insufficient data") return "no word (too few rounds)";
@@ -586,13 +617,18 @@ export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw }) {
     for (const comparator of sa.sides.slice(1)) {
       const a = analyzeSa(sa, comparator);
       json.sa[comparator] = a;
-      const head = comparator === sa.sides[1] ? "S-A" : "S-A also";
+      const head = comparator === BAR_COMPARATOR ? "S-A'" : comparator === sa.sides[1] ? "S-A" : "S-A also";
       L.push("", `${head}  ep9_url::parse time per URL / ${comparator} time per URL: ${sa.rounds} paired rounds (+${sa.warmup_rounds} warm-up), median [95% interval], IQR (${LABEL})`);
-      if (head === "S-A") L.push(`  aim: geomean over the data sets at most ${AIM_LINE.toFixed(2)}, no set above ${SA_SET_LINE.toFixed(2)} (G)`);
+      if (comparator === sa.sides[1]) L.push(`  aim: geomean over the data sets at most ${AIM_LINE.toFixed(2)}, no set above ${SA_SET_LINE.toFixed(2)} (G)`);
+      if (comparator === BAR_COMPARATOR) L.push(`  bar (route URL-PARSE-SPEED, the done line with the S-C ${BAR_SC_SET} word): every set median and the geomean median at most ${BAR_LINE.toFixed(2)}`);
       L.push(...SA_HARNESS);
       for (const s of a.sets) L.push(`  ${s.set}  ${ratioText(s)}  side of ${SA_SET_LINE.toFixed(2)}: ${s.side}`);
       L.push(`  geomean (per round, ${a.sets.length} sets)  ${ratioText(a.geomean)}  side of ${AIM_LINE.toFixed(2)}: ${a.geomean.side}; geomean of the set medians ${f4(a.geomean_of_medians)}`);
-      L.push(`  word: ${a.word} (${LABEL})`);
+      L.push(`  word: ${a.word} (${LABEL})${comparator === BAR_COMPARATOR ? " (the S-A aim form, information)" : ""}`);
+      if (comparator === BAR_COMPARATOR) {
+        a.bar = { line: BAR_LINE, word: barWord(a) };
+        L.push(`  bar word: ${a.bar.word} (${LABEL})`);
+      }
     }
     L.push("", `S-A times: median ns per entry and ns per byte (${sa.rounds} rounds; cpu ${sa.cpu ?? "not pinned"}; ${sa.parses} parses per run)`);
     for (const set of sa.sets) L.push(`  ${set.id}  ${sa.sides.map((side) => `${side} ${f1(times[set.id][side].ns_per_url)} ns, ${f3(times[set.id][side].ns_per_byte)} ns/B`).join("; ")}`);
@@ -659,6 +695,9 @@ export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw }) {
       L.push(`  ${set}  ${rows.map((r) => `${r.side} ${f3(r.blocks_per_entry)} blocks, ${f1(r.bytes_per_entry)} B`).join("; ")}`);
     }
     L.push("  note: each side's blocks include the result object of each entry (ada_parse of ada's C API: new ada::result; urlbench mirrors it with one Box): the parse's own count is blocks - 1; ada::parse of the C++ API, which node calls, has no such object; an entry with a base parses 2 URLs");
+    const sc = scBarWord(dhat.rows);
+    json.sc_bar = sc;
+    if (sc) L.push(`  bar (route URL-PARSE-SPEED, the done line with the S-A' bar): ep9_url blocks per entry on ${sc.set} at most ${BAR_COMPARATOR}'s (${f3(sc.ep9_url)} vs ${f3(sc[BAR_COMPARATOR])}); word: ${sc.word} (${LABEL})`);
   }
   return { text: L.join("\n") + "\n", json };
 }

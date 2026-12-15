@@ -312,7 +312,7 @@ pub(crate) fn canonicalize_opaque_pathname(input: &[u8]) -> Result<Vec<u8>, Pars
     }
     let mut value = input.to_vec();
     helpers::remove_ascii_tab_or_newline(&mut value);
-    Ok(unicode::percent_encode(&value, &C0_CONTROL_PERCENT_ENCODE))
+    Ok(unicode::percent_encode(&value, &C0_CONTROL_PERCENT_ENCODE).into_owned())
 }
 
 /// Tabs and newlines out, then percent-encoding with `set` from the first byte that needs it:

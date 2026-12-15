@@ -39,6 +39,9 @@ tools/url-ref/url-new.js             the JS workload (aim S-B and the boundary w
 tools/url-ref/speed.mjs              the paired rounds, the counts and the summary;
                                      speed.test.mjs its tests (node --test
                                      tools/url-ref/speed.test.mjs)
+scripts/url-ir.sh                    the dev loop of route URL-PARSE-SPEED (a VM queue job): Ir
+                                     and heap blocks per entry of both sides (speed.mjs counts),
+                                     the Ir aim per set and the top functions; counts only
 ```
 
 The 9 numbers are the 8 offsets of ada's url_components (an omitted one is 4294967295) and the
@@ -358,6 +361,10 @@ data. The read is in the next section.
  S-B  ep9rt / node 24.22.1 --jitless, a JS loop of new URL(s).href over a fixed list, with a
       checksum; aim: at most 1.00; also reported: / node with its JIT
  S-C  1 heap allocation per parse of an ASCII-host URL (the buffer), as ada
+ S-A' ep9_url::parse time per URL / ada C++ 4.1.1 (route URL-PARSE-SPEED, the owner bar of
+      2026-12-15): every set median and the geomean median at most 1.00 ("bar met"); with the
+      S-C ds4 word (ep9_url heap blocks per entry at most ada 4.1.1's: "met") it is the done
+      line of the route, on both hosts. The S-A aim against ada 4.0.0 stays, as information
 ```
 
 The data sets (R38 section 10.2), written by `urlbench sets` into the job's work dir:
