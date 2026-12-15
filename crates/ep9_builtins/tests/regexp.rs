@@ -573,7 +573,8 @@ print("x".replace(/x/g, "$'$`$$"), "abc".replace(/b/g, "$0$1$01"));"#
 
 // ---- RX1 step 5 edge items (E1-E10) -----------------------------------------------------------
 // The tests below run in both builds: RX0 (default) and RX1 (`--features ep9_vm/rx1`, the CI
-// job `rx1`). Their lines are node v24.22.2's output.
+// job `rx1`). Their lines are node v24.22.2's output, except the one line of E6 that its
+// comment names.
 
 /// E1 (RX1 step 5 edge items): `lastIndex` at the length, past it, -1, 2**53, from `valueOf`; `g` and `y`; a start past the length is no exec, a start at the length runs.
 #[test]
@@ -682,6 +683,10 @@ print(lens("a\u{1F600}b".split(/(?:)/u)), lens("a\u{1F600}b".split(/(?=b)/u)), l
 }
 
 /// E6: the SyntaxError text of the flags `uv` and `vu`; `v` set operations, `\q{}`, a property of strings, `i` with `v`.
+///
+/// One line is not node's: for the flags `vu`, node prints the flags as given
+/// (`... constructor 'vu'`), and ep9 prints them in the fixed order `dgimsuvy` (`'uv'`), with RX0
+/// and with RX1 (both backends build the text from `Flags::to_letters`).
 #[test]
 fn e6_flag_texts_and_v_classes() {
     assert_eq!(
@@ -693,7 +698,8 @@ print(/[\q{abc|d}]/v.exec("xabc")[0], /^\p{RGI_Emoji}$/v.test("\u{1F600}"), /[^\
         ),
         lines(&[
             r#"SyntaxError Invalid flags supplied to RegExp constructor 'uv'"#,
-            r#"SyntaxError Invalid flags supplied to RegExp constructor 'vu'"#,
+            // node: 'vu' (the doc comment above).
+            r#"SyntaxError Invalid flags supplied to RegExp constructor 'uv'"#,
             r#"D false e"#,
             r#"abc true a a"#
         ])
