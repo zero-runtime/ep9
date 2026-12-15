@@ -33,6 +33,8 @@
 //! ada's `is_tabs_or_newline` (`unicode.cpp:37-39`) is used only by the SIMD bodies; it is
 //! [`is_ascii_tab_or_newline`] under another name.
 
+use std::borrow::Cow;
+
 use crate::character_sets::{self, bit_at};
 use crate::simd;
 use crate::tables;
@@ -431,17 +433,19 @@ fn encode_rest(rest: &[u8], set: &[u8; 32], out: &mut Vec<u8>) {
     }
 }
 
-/// `input` with each byte of `set` as `%XX`, in a new buffer (the input itself when no byte
-/// needs it): ada `percent_encode(std::string_view, const uint8_t[])` (`unicode.cpp:607-634`,
-/// declared at `unicode.h:217`).
-pub(crate) fn percent_encode(input: &[u8], set: &[u8; 32]) -> Vec<u8> {
+/// `input` with each byte of `set` as `%XX`: ada `percent_encode(std::string_view, const
+/// uint8_t[])` (`unicode.cpp:607-634`, declared at `unicode.h:217`). ada returns a
+/// `std::string` copy of the input when no byte needs encoding (no heap block up to 15 bytes);
+/// here that case borrows the input (no copy at all), and only an encoded result is a new
+/// buffer.
+pub(crate) fn percent_encode<'a>(input: &'a [u8], set: &[u8; 32]) -> Cow<'a, [u8]> {
     let Some(first) = input.iter().position(|&c| bit_at(set, c)) else {
-        return input.to_vec();
+        return Cow::Borrowed(input);
     };
     let mut result = Vec::with_capacity(input.len());
     result.extend_from_slice(input.get(..first).unwrap_or_default());
     encode_rest_or_suffix(input.get(first..).unwrap_or_default(), set, &mut result);
-    result
+    Cow::Owned(result)
 }
 
 /// The rest of [`percent_encode`] and [`percent_encode_from`]: a rest of 48 bytes or more goes
@@ -583,6 +587,8 @@ mod tests {
                     "clean len={len}"
                 );
                 assert_eq!(percent_encode(&clean, set), clean, "clean len={len}");
+                // Nothing to encode: a borrow of the input, no new buffer.
+                assert!(matches!(percent_encode(&clean, set), Cow::Borrowed(_)));
                 for pos in 0..len {
                     let mut one_space = clean.clone();
                     one_space[pos] = b' ';
@@ -651,7 +657,7 @@ mod tests {
             let idx = percent_encode_index(&mixed, set);
             assert_eq!(
                 percent_encode_from(&mixed, set, idx),
-                percent_encode(&mixed, set)
+                percent_encode(&mixed, set).into_owned()
             );
         }
     }
