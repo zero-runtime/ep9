@@ -54,7 +54,7 @@
 # fuzz-smoke 1.
 # M6-P0 (plan v11 section 2.9) adds release-tests 4 and no-jit-units 1: 62 jobs. M8-P0 (plan v13 section 3.2) adds bench-set 1
 # (its "off" leg on push and pull_request): 63 jobs. M9-P1 (plan v14 4.1) adds exit-inputs 1 ("off" leg on push and PR): 64 jobs;
-# M9-P2 builtins 4: 68; L5 rt 4: 72. RT-CI-LEGS (2026-12-08): rt 12 (4 targets x 3 legs: debug, jitless, release): 80.
+# M9-P2 builtins 4: 68; L5 rt 4: 72. RT-CI-LEGS (2026-12-08): rt 12 (4 targets x 3 legs: debug, jitless, release): 80. RX1 step 5 PR 2: rx1 1 (linux-x64): 81.
 #
 # The dispatch input `only` (plan v10 rule 27, a CI probe of a merge head): windows-x64,linux-x64
 # keeps those two in every 4-target matrix (36 jobs); the one-runner jobs all run. Default `all`.
@@ -84,7 +84,7 @@
 # docs/measurements/ (code reads both); anything else fails closed to docs_only=false. A
 # docs-only change runs scope, lint, bench-set ("off") and exit-inputs ("off") only (lint stays: its adr-lint step, from M4-P3, must see
 # ADR commits). If scope fails, the other jobs still run (`!cancelled()`). GitHub counts a skipped job as green,
-# so on a code change CI is done only when every one of the 80 jobs ran and none is pending or
+# so on a code change CI is done only when every one of the 81 jobs ran and none is pending or
 # skipped. Timeouts follow the plan v10 section 9.2 budget table (rule 25: >= 1.5x the last
 # measured time).
 #
@@ -1928,3 +1928,35 @@ jobs:
             CARGO_TARGET_WASM32_WASIP1_RUNNER="node $GITHUB_WORKSPACE/crates/ep9_url/data/wasi-run.mjs" \
               cargo test --manifest-path crates/ep9_url/Cargo.toml --locked --target wasm32-wasip1 --target-dir "$RUNNER_TEMP/url-wasi$tf" --release --lib -- simd::
           done
+
+  # RX1 step 5 PR 2 (H27; the ep9_vm feature `rx1`): RX1 (crates/ep9_rx1, the irregexp port) as
+  # the RegExp backend. The feature is off in every ep9 build until the flip row of H27
+  # (dep-guards check 22), so no other job builds the `#[cfg(feature = "rx1")]` code: this job
+  # lints it (clippy -D warnings, rustdoc -D warnings with private items), runs the ep9_vm RegExp
+  # tests with it (src/tests/regexp.rs, regexp_glue.rs and the RX1 tests of regexp_rx1.rs; debug
+  # and release, since RX1_NATIVE_NEED is set per profile) and the ep9_builtins RegExp and String
+  # tests (with the edge items E1-E10, which the default build runs on RX0 in build-test).
+  # Rule 25: no measured time yet (est. 30-45 min: a debug and a release build of the ep9_vm lib
+  # tests, a debug build of 3 ep9_builtins test files), so 90.
+  rx1:
+    name: rx1 (linux-x64)
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: clippy with rx1 (ep9_vm, ep9_builtins)
+        run: cargo clippy --locked -p ep9_vm -p ep9_builtins --features ep9_vm/rx1 --all-targets -- -D warnings
+      - name: rustdoc with rx1 (ep9_vm)
+        run: cargo doc --locked -p ep9_vm --features rx1 --no-deps --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: ep9_vm RegExp tests with rx1 (debug)
+        run: cargo test --locked -p ep9_vm --features rx1 --lib regexp
+      - name: ep9_vm RegExp tests with rx1 (release)
+        run: cargo test --locked --release -p ep9_vm --features rx1 --lib regexp
+      - name: ep9_builtins RegExp and String tests with rx1 (debug)
+        run: cargo test --locked -p ep9_builtins --features ep9_vm/rx1 --test regexp --test regexp_glue --test string
