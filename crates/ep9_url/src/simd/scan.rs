@@ -27,13 +27,20 @@
 //! **One loop per scanner.** ada writes the loop of each scanner once per body; here a plain
 //! `#[inline(always)]` driver per scanner (`drive_host`, `drive_path`, `drive_stop`,
 //! `drive_at`) holds it, and each body is a `#[target_feature]` function that gives the driver
-//! a closure for the masks of the 16-byte window at a position (a closure inherits the
-//! features of its function). The driver: pairs of windows while 32 bytes are left, single
-//! windows while 16 are left, then (all but SSE2) the last 16 bytes once more when a full
-//! step ran and bytes are left (ada: "Overlapping tail only after a full 16-byte step so the
-//! window cannot start before `start`"), then the scalar loop of `fast.rs` from where the
-//! windows stopped. ada's SSE2 bodies step 16 bytes (path, query, hash) where the driver
-//! steps 32 then 16: the same windows in the same order, so the same answer.
+//! a closure for the masks of a 16-byte window (a closure inherits the features of its
+//! function). The driver: pairs of windows while 32 bytes are left, single windows while 16
+//! are left, then (all but SSE2) the last 16 bytes once more when a full step ran and bytes
+//! are left (ada: "Overlapping tail only after a full 16-byte step so the window cannot start
+//! before `start`"), then the scalar loop of `fast.rs` from where the windows stopped. ada's
+//! SSE2 bodies step 16 bytes (path, query, hash) where the driver steps 32 then 16: the same
+//! windows in the same order, so the same answer.
+//!
+//! **The cost of a window.** A driver takes its windows from
+//! `as_chunks::<16>()`: a window is a `&[u8; 16]`, so its load has no length test and no
+//! `None` case. `drive_path` gets the window as a vector with its stop mask and makes the dot
+//! mask only while the flag is not set, and the slash mask only when a dot is there, as ada's
+//! `note_dots_in_window` (`parser.cpp:612-630`). The scalar loops of `fast.rs` count in a
+//! local and write the position once at the end.
 //!
 //! **The nibble tables** (`parser.cpp:144-197`): a byte is a stop when `low[b & 15] &
 //! high[b >> 4]` is not 0; [`make_stop_nibble_tables`] builds them from the scalar class
@@ -248,6 +255,8 @@ pub(crate) fn scan_path_run_with(p: Picked, b: &[u8], i: &mut usize, maybe_dot_s
 }
 
 /// `scan_query_run` (`s` = [`QUERY`]) or `scan_hash_run` (`s` = [`HASH`]) with body `p`.
+/// Inline, so that each of the 2 callers has its tables as constants.
+#[inline(always)]
 fn scan_stop_run_with(p: Picked, s: Stop, b: &[u8], i: &mut usize) {
     match p.body() {
         // SAFETY: a Picked of Sse2 exists only after is_x86_feature_detected!("sse2") gave
@@ -300,6 +309,10 @@ pub(crate) fn twin(p: Picked, input: &[u8], start: usize) -> Result<(), &'static
 }
 
 // ---- the drivers (plain code: each body's closure gives the masks of one window) ------------
+//
+// A driver takes its windows from `as_chunks::<16>()` of the bytes it scans: each window is a
+// `&[u8; 16]`, so a body loads it with no length test (module docs). The pairs of
+// windows come from `as_chunks::<2>()` of those, then at most one single window.
 
 /// The masks of one `scan_plain_host` window: the stops, the upper-case letters, the `x`.
 /// Lane `k` is bit `k` (SSE2, SSSE3, simd128) or bits `4k..4k+4` (NEON): `shift` is 0 or 2.
@@ -307,13 +320,6 @@ struct HostMasks {
     stop: u64,
     up: u64,
     xs: u64,
-}
-
-/// The masks of one `scan_path_run` window: the stops, the dots, the slashes.
-struct PathMasks {
-    stop: u64,
-    dots: u64,
-    slashes: u64,
 }
 
 /// The lane of the first set bit of a mask with lanes of `1 << shift` bits.
@@ -330,6 +336,12 @@ fn lanes_below(lane: usize, shift: u32) -> u64 {
     } else {
         (1u64 << (lane << shift)) - 1
     }
+}
+
+/// The 16-byte windows of `b` from `start` (none when fewer than 16 bytes are left there).
+#[inline(always)]
+fn windows_from(b: &[u8], start: usize) -> &[[u8; 16]] {
+    b.get(start..).unwrap_or_default().as_chunks::<16>().0
 }
 
 /// One window of `scan_plain_host` at `at`: ada's lambda `visit` (`parser.cpp:432-457`, the
@@ -365,70 +377,70 @@ fn host_end(b: &[u8], end: usize, flags: (bool, bool)) -> Option<PlainHost> {
 /// The loop of `scan_plain_host` (`parser.cpp:427-477`, `:478-530`, `:531-578`) over the windows of
 /// `window`; `tail`: the last 16 bytes once more after a full step (not SSE2).
 #[inline(always)]
-fn drive_host<F: FnMut(usize) -> Option<HostMasks>>(
+fn drive_host(
     b: &[u8],
     start: usize,
     shift: u32,
     tail: bool,
-    mut window: F,
+    mut window: impl FnMut(&[u8; 16]) -> HostMasks,
 ) -> Option<PlainHost> {
+    let windows = windows_from(b, start);
+    if windows.is_empty() {
+        return fast::scan_plain_host_from(b, start, false, false);
+    }
     let len = b.len();
     let mut flags = (false, false);
     let mut i = start;
-    if len.checked_sub(start).is_some_and(|left| left >= 16) {
-        while i + 32 <= len {
-            for at in [i, i + 16] {
-                let Some(m) = window(at) else {
-                    return fast::scan_plain_host_scalar(b, start);
-                };
-                if let Some(end) = host_visit(&m, at, shift, &mut flags) {
-                    return host_end(b, end, flags);
-                }
-            }
-            i += 32;
-        }
-        while i + 16 <= len {
-            let Some(m) = window(i) else {
-                return fast::scan_plain_host_scalar(b, start);
-            };
-            if let Some(end) = host_visit(&m, i, shift, &mut flags) {
+    let (pairs, single) = windows.as_chunks::<2>();
+    for [w0, w1] in pairs {
+        for (at, w) in [(i, w0), (i + 16, w1)] {
+            if let Some(end) = host_visit(&window(w), at, shift, &mut flags) {
                 return host_end(b, end, flags);
             }
-            i += 16;
         }
-        if tail && i > start && i < len {
-            let at = len - 16;
-            let Some(m) = window(at) else {
-                return fast::scan_plain_host_scalar(b, start);
-            };
-            if let Some(end) = host_visit(&m, at, shift, &mut flags)
-                && end >= i
-            {
-                return host_end(b, end, flags);
-            }
-            return Some(PlainHost {
-                end: len,
-                has_upper: flags.0,
-                has_x: flags.1,
-            });
+        i += 32;
+    }
+    for w in single {
+        if let Some(end) = host_visit(&window(w), i, shift, &mut flags) {
+            return host_end(b, end, flags);
         }
+        i += 16;
+    }
+    if tail
+        && i < len
+        && let Some(w) = b.last_chunk::<16>()
+    {
+        let at = len - 16;
+        if let Some(end) = host_visit(&window(w), at, shift, &mut flags)
+            && end >= i
+        {
+            return host_end(b, end, flags);
+        }
+        return Some(PlainHost {
+            end: len,
+            has_upper: flags.0,
+            has_x: flags.1,
+        });
     }
     fast::scan_plain_host_from(b, i, flags.0, flags.1)
 }
 
 /// The dots of one path window: ada `note_dots_in_window` (`parser.cpp:608-631`) and
 /// `note_dots_in_window_neon` (`:633-654`; a lane is 4 bits there, so a `.` right after a
-/// `/` is `slashes << 4`). `valid` selects the lanes before the window's stop.
+/// `/` is `slashes << 4`). `valid` selects the lanes before the window's stop. As in ada, the
+/// dot mask is made only when the flag is not yet set and `valid` is not 0, and the slash
+/// mask only when a dot is there: `eq(w, c)` gives the lanes of window `w` equal to `c`.
 #[allow(
     clippy::too_many_arguments,
-    reason = "ada's arguments plus the lane width"
+    reason = "ada's arguments plus the lane width and the compare"
 )]
 #[inline(always)]
-fn note_dots(
+fn note_dots<W: Copy>(
     b: &[u8],
     i: usize,
     run_start: usize,
-    m: &PathMasks,
+    w: W,
+    eq: &impl Fn(W, u8) -> u64,
     valid: u64,
     shift: u32,
     maybe_dot_segment: &mut bool,
@@ -436,11 +448,11 @@ fn note_dots(
     if *maybe_dot_segment || valid == 0 {
         return;
     }
-    let dots = m.dots & valid;
+    let dots = eq(w, b'.') & valid;
     if dots == 0 {
         return;
     }
-    let slashes = m.slashes & valid;
+    let slashes = eq(w, b'/') & valid;
     let lane = 1u32 << shift;
     let lane0 = (1u64 << lane) - 1;
     let first_after_slash =
@@ -461,66 +473,86 @@ fn note_dots_bytes(b: &[u8], from: usize, to: usize, run_start: usize, maybe: &m
     }
 }
 
-/// The loop of `scan_path_run` (`parser.cpp:656-825`) over the windows of `window`.
+/// The loop of `scan_path_run` (`parser.cpp:656-825`) over the windows of `window` (the stop
+/// mask of each and the window as a vector); `eq` for [`note_dots`].
 #[inline(always)]
-fn drive_path<F: FnMut(usize) -> Option<PathMasks>>(
+fn drive_path<W: Copy>(
     b: &[u8],
     i: &mut usize,
     maybe: &mut bool,
     shift: u32,
     tail: bool,
-    mut window: F,
+    mut window: impl FnMut(&[u8; 16]) -> (u64, W),
+    eq: impl Fn(W, u8) -> u64,
 ) {
     let run_start = *i;
+    let windows = windows_from(b, run_start);
+    if windows.is_empty() {
+        return fast::scan_path_run_from(b, i, run_start, maybe);
+    }
     let len = b.len();
     let all = if shift == 0 { 0xFFFF } else { u64::MAX };
     let mut j = run_start;
-    if j + 16 <= len {
-        while j + 32 <= len {
-            for at in [j, j + 16] {
-                let Some(m) = window(at) else {
-                    return fast::scan_path_run_from(b, i, run_start, maybe);
-                };
-                if m.stop != 0 {
-                    let hit = first_lane(m.stop, shift);
-                    note_dots(b, at, run_start, &m, lanes_below(hit, shift), shift, maybe);
-                    *i = at + hit;
-                    return;
-                }
-                note_dots(b, at, run_start, &m, all, shift, maybe);
-            }
-            j += 32;
-        }
-        while j + 16 <= len {
-            let Some(m) = window(j) else {
-                return fast::scan_path_run_from(b, i, run_start, maybe);
-            };
-            if m.stop != 0 {
-                let hit = first_lane(m.stop, shift);
-                note_dots(b, j, run_start, &m, lanes_below(hit, shift), shift, maybe);
-                *i = j + hit;
+    let (pairs, single) = windows.as_chunks::<2>();
+    for [w0, w1] in pairs {
+        for (at, w) in [(j, w0), (j + 16, w1)] {
+            let (stop, v) = window(w);
+            if stop != 0 {
+                let hit = first_lane(stop, shift);
+                note_dots(
+                    b,
+                    at,
+                    run_start,
+                    v,
+                    &eq,
+                    lanes_below(hit, shift),
+                    shift,
+                    maybe,
+                );
+                *i = at + hit;
                 return;
             }
-            note_dots(b, j, run_start, &m, all, shift, maybe);
-            j += 16;
+            note_dots(b, at, run_start, v, &eq, all, shift, maybe);
         }
-        if tail && j > run_start && j < len {
-            let at = len - 16;
-            let Some(m) = window(at) else {
-                return fast::scan_path_run_from(b, i, run_start, maybe);
-            };
-            if m.stop != 0 {
-                let hit = at + first_lane(m.stop, shift);
-                if hit >= j {
-                    note_dots_bytes(b, j, hit, run_start, maybe);
-                    *i = hit;
-                    return;
-                }
-            }
-            note_dots_bytes(b, j, len, run_start, maybe);
-            *i = len;
+        j += 32;
+    }
+    for w in single {
+        let (stop, v) = window(w);
+        if stop != 0 {
+            let hit = first_lane(stop, shift);
+            note_dots(
+                b,
+                j,
+                run_start,
+                v,
+                &eq,
+                lanes_below(hit, shift),
+                shift,
+                maybe,
+            );
+            *i = j + hit;
             return;
         }
+        note_dots(b, j, run_start, v, &eq, all, shift, maybe);
+        j += 16;
+    }
+    if tail
+        && j < len
+        && let Some(w) = b.last_chunk::<16>()
+    {
+        let at = len - 16;
+        let (stop, _) = window(w);
+        if stop != 0 {
+            let hit = at + first_lane(stop, shift);
+            if hit >= j {
+                note_dots_bytes(b, j, hit, run_start, maybe);
+                *i = hit;
+                return;
+            }
+        }
+        note_dots_bytes(b, j, len, run_start, maybe);
+        *i = len;
+        return;
     }
     *i = j;
     fast::scan_path_run_from(b, i, run_start, maybe);
@@ -529,52 +561,52 @@ fn drive_path<F: FnMut(usize) -> Option<PathMasks>>(
 /// The loop of ada's macro `ADA_SCAN_STOP_RUN` (`parser.cpp:827-965`) over the windows of
 /// `window` (the stop mask of each), then the scalar loop with `class`.
 #[inline(always)]
-fn drive_stop<F: FnMut(usize) -> Option<u64>>(
+fn drive_stop(
     b: &[u8],
     i: &mut usize,
     class: &[u8; 256],
     shift: u32,
     tail: bool,
-    mut window: F,
+    mut window: impl FnMut(&[u8; 16]) -> u64,
 ) {
     let scan_start = *i;
+    let windows = windows_from(b, scan_start);
+    if windows.is_empty() {
+        return fast::scan_stop_run(b, i, class);
+    }
     let len = b.len();
     let mut j = scan_start;
-    if j + 16 <= len {
-        while j + 32 <= len {
-            for at in [j, j + 16] {
-                let Some(m) = window(at) else {
-                    return fast::scan_stop_run(b, i, class);
-                };
-                if m != 0 {
-                    *i = at + first_lane(m, shift);
-                    return;
-                }
-            }
-            j += 32;
-        }
-        while j + 16 <= len {
-            let Some(m) = window(j) else {
-                return fast::scan_stop_run(b, i, class);
-            };
+    let (pairs, single) = windows.as_chunks::<2>();
+    for [w0, w1] in pairs {
+        for (at, w) in [(j, w0), (j + 16, w1)] {
+            let m = window(w);
             if m != 0 {
-                *i = j + first_lane(m, shift);
-                return;
-            }
-            j += 16;
-        }
-        if tail && j > scan_start && j < len {
-            let at = len - 16;
-            let Some(m) = window(at) else {
-                return fast::scan_stop_run(b, i, class);
-            };
-            if m != 0 && at + first_lane(m, shift) >= j {
                 *i = at + first_lane(m, shift);
                 return;
             }
-            *i = len;
+        }
+        j += 32;
+    }
+    for w in single {
+        let m = window(w);
+        if m != 0 {
+            *i = j + first_lane(m, shift);
             return;
         }
+        j += 16;
+    }
+    if tail
+        && j < len
+        && let Some(w) = b.last_chunk::<16>()
+    {
+        let at = len - 16;
+        let m = window(w);
+        *i = if m != 0 && at + first_lane(m, shift) >= j {
+            at + first_lane(m, shift)
+        } else {
+            len
+        };
+        return;
     }
     *i = j;
     fast::scan_stop_run(b, i, class);
@@ -585,21 +617,12 @@ fn drive_stop<F: FnMut(usize) -> Option<u64>>(
 /// before the first delimiter (or with none) gives true, else false (module docs). Under 16
 /// bytes left: the scalar loop.
 #[inline(always)]
-fn drive_at<F: FnMut(usize) -> Option<(u64, u64)>>(
-    p: &[u8],
-    host_start: usize,
-    mut window: F,
-) -> bool {
-    if p.len()
-        .checked_sub(host_start)
-        .is_some_and(|left| left >= 16)
-    {
-        let Some((at, delim)) = window(host_start) else {
-            return fast::authority_has_at_scalar(p, host_start);
-        };
-        return at != 0 && (delim == 0 || at.trailing_zeros() < delim.trailing_zeros());
-    }
-    fast::authority_has_at_scalar(p, host_start)
+fn drive_at(p: &[u8], host_start: usize, mut window: impl FnMut(&[u8; 16]) -> (u64, u64)) -> bool {
+    let Some(w) = windows_from(p, host_start).first() else {
+        return fast::authority_has_at_scalar(p, host_start);
+    };
+    let (at, delim) = window(w);
+    at != 0 && (delim == 0 || at.trailing_zeros() < delim.trailing_zeros())
 }
 
 // ---- the bodies ----------------------------------------------------------------------------
@@ -614,10 +637,10 @@ mod x86 {
         _mm_shuffle_epi8, _mm_srli_epi16, _mm_sub_epi8,
     };
 
-    use super::super::x86::{load, table};
+    use super::super::x86::{load_window, table};
     use super::{
-        HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, PATH_SSE2, PathMasks, Stop,
-        drive_at, drive_host, drive_path, drive_stop,
+        HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, PATH_SSE2, Stop, drive_at,
+        drive_host, drive_path, drive_stop,
     };
     use crate::fast::PlainHost;
 
@@ -724,24 +747,13 @@ mod x86 {
         }
     }
 
-    /// The dot and slash masks of a path window.
-    #[target_feature(enable = "sse2")]
-    #[inline]
-    fn path_masks(w: __m128i, stop: u64) -> PathMasks {
-        PathMasks {
-            stop,
-            dots: movemask(eq(w, b'.')),
-            slashes: movemask(eq(w, b'/')),
-        }
-    }
-
     /// SSE2 `authority_has_at` (`parser.cpp:375-389`; one window: module docs).
     #[target_feature(enable = "sse2")]
     pub(super) fn authority_has_at_sse2(p: &[u8], host_start: usize) -> bool {
-        drive_at(p, host_start, |at| {
-            let w = load(p, at)?;
+        drive_at(p, host_start, |w| {
+            let w = load_window(w);
             let delim = movemask(eq(w, b'/')) | movemask(eq(w, b'?')) | movemask(eq(w, b'#'));
-            Some((movemask(eq(w, b'@')), delim))
+            (movemask(eq(w, b'@')), delim)
         })
     }
 
@@ -755,9 +767,9 @@ mod x86 {
     /// SSE2 `scan_plain_host` (`parser.cpp:478-530`).
     #[target_feature(enable = "sse2")]
     pub(super) fn scan_plain_host_sse2(b: &[u8], start: usize) -> Option<PlainHost> {
-        drive_host(b, start, 0, false, |at| {
-            let w = load(b, at)?;
-            Some(host_masks(w, host_stop(w)))
+        drive_host(b, start, 0, false, |w| {
+            let w = load_window(w);
+            host_masks(w, host_stop(w))
         })
     }
 
@@ -765,37 +777,53 @@ mod x86 {
     #[target_feature(enable = "ssse3")]
     pub(super) fn scan_plain_host_ssse3(b: &[u8], start: usize) -> Option<PlainHost> {
         let (lo, hi) = nibbles(&K_HOST_NIBBLES);
-        drive_host(b, start, 0, true, |at| {
-            let w = load(b, at)?;
-            Some(host_masks(w, nibble_mask(w, lo, hi)))
+        drive_host(b, start, 0, true, |w| {
+            let w = load_window(w);
+            host_masks(w, nibble_mask(w, lo, hi))
         })
     }
 
     /// SSE2 `scan_path_run` (`parser.cpp:728-740`).
     #[target_feature(enable = "sse2")]
     pub(super) fn scan_path_run_sse2(b: &[u8], i: &mut usize, maybe: &mut bool) {
-        drive_path(b, i, maybe, 0, false, |at| {
-            let w = load(b, at)?;
-            Some(path_masks(w, list_stop(w, PATH_SSE2)))
-        });
+        drive_path(
+            b,
+            i,
+            maybe,
+            0,
+            false,
+            |w| {
+                let w = load_window(w);
+                (list_stop(w, PATH_SSE2), w)
+            },
+            |w, c| movemask(eq(w, c)),
+        );
     }
 
     /// SSSE3 `scan_path_run` (`parser.cpp:660-727`).
     #[target_feature(enable = "ssse3")]
     pub(super) fn scan_path_run_ssse3(b: &[u8], i: &mut usize, maybe: &mut bool) {
         let (lo, hi) = nibbles(&K_PATH_NIBBLES);
-        drive_path(b, i, maybe, 0, true, |at| {
-            let w = load(b, at)?;
-            Some(path_masks(w, nibble_mask(w, lo, hi)))
-        });
+        drive_path(
+            b,
+            i,
+            maybe,
+            0,
+            true,
+            |w| {
+                let w = load_window(w);
+                (nibble_mask(w, lo, hi), w)
+            },
+            |w, c| movemask(eq(w, c)),
+        );
     }
 
     /// SSE2 `scan_query_run` / `scan_hash_run` (the `ADA_SSE2` form of the macro,
     /// `parser.cpp:937-955`).
     #[target_feature(enable = "sse2")]
     pub(super) fn scan_stop_run_sse2(s: Stop, b: &[u8], i: &mut usize) {
-        drive_stop(b, i, s.class, 0, false, |at| {
-            Some(list_stop(load(b, at)?, s.sse2))
+        drive_stop(b, i, s.class, 0, false, |w| {
+            list_stop(load_window(w), s.sse2)
         });
     }
 
@@ -804,8 +832,8 @@ mod x86 {
     #[target_feature(enable = "ssse3")]
     pub(super) fn scan_stop_run_ssse3(s: Stop, b: &[u8], i: &mut usize) {
         let (lo, hi) = nibbles(s.nibbles);
-        drive_stop(b, i, s.class, 0, true, |at| {
-            Some(nibble_mask(load(b, at)?, lo, hi))
+        drive_stop(b, i, s.class, 0, true, |w| {
+            nibble_mask(load_window(w), lo, hi)
         });
     }
 }
@@ -819,10 +847,10 @@ mod neon {
         vtstq_u8,
     };
 
-    use super::super::neon::{load, nibble_bits, table};
+    use super::super::neon::{load_window, nibble_bits, table};
     use super::{
-        HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, PathMasks, Stop, drive_at,
-        drive_host, drive_path, drive_stop,
+        HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, Stop, drive_at, drive_host,
+        drive_path, drive_stop,
     };
     use crate::fast::PlainHost;
 
@@ -864,9 +892,9 @@ mod neon {
     /// NEON `authority_has_at` (`parser.cpp:363-374`; one window: module docs).
     #[target_feature(enable = "neon")]
     pub(super) fn authority_has_at(p: &[u8], host_start: usize) -> bool {
-        drive_at(p, host_start, |at| {
-            let w = load(p, at)?;
-            Some((eq(w, b'@'), eq(w, b'/') | eq(w, b'?') | eq(w, b'#')))
+        drive_at(p, host_start, |w| {
+            let w = load_window(w);
+            (eq(w, b'@'), eq(w, b'/') | eq(w, b'?') | eq(w, b'#'))
         })
     }
 
@@ -874,13 +902,13 @@ mod neon {
     #[target_feature(enable = "neon")]
     pub(super) fn scan_plain_host(b: &[u8], start: usize) -> Option<PlainHost> {
         let (lo, hi) = nibbles(&K_HOST_NIBBLES);
-        drive_host(b, start, 2, true, |at| {
-            let w = load(b, at)?;
-            Some(HostMasks {
+        drive_host(b, start, 2, true, |w| {
+            let w = load_window(w);
+            HostMasks {
                 stop: table_stop(w, lo, hi),
                 up: uppercase(w),
                 xs: eq(w, b'x'),
-            })
+            }
         })
     }
 
@@ -888,14 +916,18 @@ mod neon {
     #[target_feature(enable = "neon")]
     pub(super) fn scan_path_run(b: &[u8], i: &mut usize, maybe: &mut bool) {
         let (lo, hi) = nibbles(&K_PATH_NIBBLES);
-        drive_path(b, i, maybe, 2, true, |at| {
-            let w = load(b, at)?;
-            Some(PathMasks {
-                stop: table_stop(w, lo, hi),
-                dots: eq(w, b'.'),
-                slashes: eq(w, b'/'),
-            })
-        });
+        drive_path(
+            b,
+            i,
+            maybe,
+            2,
+            true,
+            |w| {
+                let w = load_window(w);
+                (table_stop(w, lo, hi), w)
+            },
+            |w, c| eq(w, c),
+        );
     }
 
     /// NEON `scan_query_run` / `scan_hash_run` (the `ADA_NEON` form of the macro,
@@ -903,8 +935,8 @@ mod neon {
     #[target_feature(enable = "neon")]
     pub(super) fn scan_stop_run(s: Stop, b: &[u8], i: &mut usize) {
         let (lo, hi) = nibbles(s.nibbles);
-        drive_stop(b, i, s.class, 2, true, |at| {
-            Some(table_stop(load(b, at)?, lo, hi))
+        drive_stop(b, i, s.class, 2, true, |w| {
+            table_stop(load_window(w), lo, hi)
         });
     }
 }
@@ -919,10 +951,10 @@ mod wasm {
         u8x16_swizzle, v128, v128_and,
     };
 
-    use super::super::wasm::{load, table};
+    use super::super::wasm::{load_window, table};
     use super::{
-        HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, PathMasks, Stop, drive_at,
-        drive_host, drive_path, drive_stop,
+        HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, Stop, drive_at, drive_host,
+        drive_path, drive_stop,
     };
     use crate::fast::PlainHost;
 
@@ -965,43 +997,47 @@ mod wasm {
 
     /// simd128 `authority_has_at`.
     pub(super) fn authority_has_at(p: &[u8], host_start: usize) -> bool {
-        drive_at(p, host_start, |at| {
-            let w = load(p, at)?;
-            Some((eq(w, b'@'), eq(w, b'/') | eq(w, b'?') | eq(w, b'#')))
+        drive_at(p, host_start, |w| {
+            let w = load_window(w);
+            (eq(w, b'@'), eq(w, b'/') | eq(w, b'?') | eq(w, b'#'))
         })
     }
 
     /// simd128 `scan_plain_host`.
     pub(super) fn scan_plain_host(b: &[u8], start: usize) -> Option<PlainHost> {
         let (lo, hi) = nibbles(&K_HOST_NIBBLES);
-        drive_host(b, start, 0, true, |at| {
-            let w = load(b, at)?;
-            Some(HostMasks {
+        drive_host(b, start, 0, true, |w| {
+            let w = load_window(w);
+            HostMasks {
                 stop: nibble_mask(w, lo, hi),
                 up: uppercase(w),
                 xs: eq(w, b'x'),
-            })
+            }
         })
     }
 
     /// simd128 `scan_path_run`.
     pub(super) fn scan_path_run(b: &[u8], i: &mut usize, maybe: &mut bool) {
         let (lo, hi) = nibbles(&K_PATH_NIBBLES);
-        drive_path(b, i, maybe, 0, true, |at| {
-            let w = load(b, at)?;
-            Some(PathMasks {
-                stop: nibble_mask(w, lo, hi),
-                dots: eq(w, b'.'),
-                slashes: eq(w, b'/'),
-            })
-        });
+        drive_path(
+            b,
+            i,
+            maybe,
+            0,
+            true,
+            |w| {
+                let w = load_window(w);
+                (nibble_mask(w, lo, hi), w)
+            },
+            eq,
+        );
     }
 
     /// simd128 `scan_query_run` / `scan_hash_run`.
     pub(super) fn scan_stop_run(s: Stop, b: &[u8], i: &mut usize) {
         let (lo, hi) = nibbles(s.nibbles);
-        drive_stop(b, i, s.class, 0, true, |at| {
-            Some(nibble_mask(load(b, at)?, lo, hi))
+        drive_stop(b, i, s.class, 0, true, |w| {
+            nibble_mask(load_window(w), lo, hi)
         });
     }
 }

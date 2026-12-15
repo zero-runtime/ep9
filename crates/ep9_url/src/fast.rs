@@ -290,31 +290,37 @@ pub(crate) fn scan_path_run_scalar(b: &[u8], i: &mut usize, maybe_dot_segment: &
 }
 
 /// The scalar loop of [`scan_path_run`] from `i` for a run that started at `run_start`: the
-/// bytes that a SIMD body leaves after its last window.
+/// bytes that a SIMD body leaves after its last window. It counts in a local and writes `i`
+/// once at the end.
 pub(crate) fn scan_path_run_from(
     b: &[u8],
     i: &mut usize,
     run_start: usize,
     maybe_dot_segment: &mut bool,
 ) {
-    while let Some(&c) = b.get(*i) {
+    let mut k = *i;
+    while let Some(&c) = b.get(k) {
         if tables::at(&K_PATH, c) != 0 {
-            return;
+            break;
         }
         if c == b'.' {
-            note_possible_dot_segment(b, *i, run_start, maybe_dot_segment);
+            note_possible_dot_segment(b, k, run_start, maybe_dot_segment);
         }
-        *i += 1;
+        k += 1;
     }
+    *i = k;
 }
 
 /// Moves `i` to the first byte of `class` that is not 0 (or the end): ada's macro
 /// `ADA_SCAN_STOP_RUN` (`parser.cpp:827-965`), its scalar form (`:956-964`): the scalar twin
-/// of [`scan_query_run`] and [`scan_hash_run`].
+/// of [`scan_query_run`] and [`scan_hash_run`]. It counts in a local and writes `i` once at
+/// the end.
 pub(crate) fn scan_stop_run(b: &[u8], i: &mut usize, class: &[u8; 256]) {
-    while b.get(*i).is_some_and(|&c| tables::at(class, c) == 0) {
-        *i += 1;
+    let mut k = *i;
+    while b.get(k).is_some_and(|&c| tables::at(class, c) == 0) {
+        k += 1;
     }
+    *i = k;
 }
 
 /// Moves `i` to the first query byte of class 1 or 2: ada `scan_query_run`

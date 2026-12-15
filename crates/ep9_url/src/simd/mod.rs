@@ -425,6 +425,13 @@ mod x86 {
         let (lo, hi) = super::table_words(t);
         _mm_set_epi64x(hi as i64, lo as i64)
     }
+
+    /// A 16-byte window of `scan.rs` (an array: no length test) as a vector.
+    #[target_feature(enable = "sse2")]
+    #[inline]
+    pub(super) fn load_window(w: &[u8; 16]) -> __m128i {
+        table(w)
+    }
 }
 
 /// The aarch64 vector helpers of the NEON bodies.
@@ -452,6 +459,13 @@ mod neon {
     pub(super) fn table(t: &[u8; 16]) -> uint8x16_t {
         let (lo, hi) = super::table_words(t);
         vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)))
+    }
+
+    /// A 16-byte window of `scan.rs` (an array: no length test) as a vector.
+    #[target_feature(enable = "neon")]
+    #[inline]
+    pub(super) fn load_window(w: &[u8; 16]) -> uint8x16_t {
+        table(w)
     }
 
     /// A compare result (each lane 0x00 or 0xFF) as 4 bits per lane in a word, lane `i` at
@@ -484,6 +498,12 @@ mod wasm {
     pub(super) fn table(t: &[u8; 16]) -> v128 {
         let (lo, hi) = super::table_words(t);
         u64x2(lo, hi)
+    }
+
+    /// A 16-byte window of `scan.rs` (an array: no length test) as a vector.
+    #[inline]
+    pub(super) fn load_window(w: &[u8; 16]) -> v128 {
+        table(w)
     }
 }
 
