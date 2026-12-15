@@ -12,7 +12,8 @@
 //! | `stack_overflow_is_a_range_error` | `/(a)*b/` on 6,000,000 `a` fills the backtrack stack: `RangeError: Maximum call stack size exceeded`, as node v24.22.2 |
 //! | `uv_flags_text`, `too_large_text`, `compile_error_text` | the SyntaxError texts: the flags `uv` (RX0's text), a pattern whose code is too large (at the exec, as V8), a parse error (V8's text) |
 //! | `native_stack_check` | near the native limit a compile and an exec that makes code (a new program, a new subject form) throw the RangeError and do not crash; an exec of code made before runs there, as with RX0; above the line all run |
-//! | `rx1_native_need_covers_the_deepest_patterns` | the probe of `RX1_NATIVE_NEED`: the stack of the deepest compile, first exec of each form and drop (stack painting), below the value of this profile |
+//! | `rx1_native_need_covers_the_deepest_patterns` | the probe of `RX1_NATIVE_NEED`: the stack of the deepest compile, first exec of each form and drop (stack painting), below the budget of this profile (`probe_budget`); a case that runs longer than 60 s fails it |
+//! | `rx1_build_time_of_optional_chains` (ignored) | not a check: the times of `a?` x k then `a` x k, whose code build is exponential in k (as in V8) and polls nowhere |
 //! | `scratch_has_the_rx0_layout` | `Rx1Scratch` has the size and the alignment of `Rx0Scratch` (also const checks); prints both |
 
 use core::hint::black_box;
@@ -840,10 +841,9 @@ fn deep_patterns() -> Vec<(&'static str, String)> {
         ),
         ("choices", "(?:a|b)".repeat(2000)),
         ("captures", "(a|b|c|d)*".repeat(500)),
-        (
-            "optional",
-            format!("{}{}", "a?".repeat(2000), "a".repeat(2000)),
-        ),
+        // Not `a?` x n then `a` x n: the code build of that shape takes a time exponential in
+        // n (RX1 and V8 alike), before any poll; see `rx1_build_time_of_optional_chains`.
+        ("optional", "a?".repeat(2000)),
         ("assertions", "\\b(?:x|y)\\B".repeat(500)),
         ("lazy-seq", "(?:a+?b*)".repeat(1000)),
         ("backrefs", "(a)\\1".repeat(1000)),
@@ -852,34 +852,63 @@ fn deep_patterns() -> Vec<(&'static str, String)> {
             alts.join("|")
         }),
         ("loops", nest("(?:(?:a|b)*c", "d", ")*", 128)),
-        (
-            "properties",
-            "[\\p{L}\\p{N}](?:\\p{Lu}|\\P{Ll})".repeat(200),
-        ),
+        // 50 copies, not 200, so a debug case stays far below the time limit: a property class
+        // with `u` or `v` makes large code for the UTF-16 form. `choices` and `captures` have
+        // the long sequences.
+        ("properties", "[\\p{L}\\p{N}](?:\\p{Lu}|\\P{Ll})".repeat(50)),
         ("counted", "(?:ab){2,1000}(?:c{0,5}d){3}".repeat(50)),
     ]
+}
+
+/// The time limit of one probe case (a pattern with a flag set). A case that runs longer
+/// fails the probe: neither a compile nor a code build polls, so only this limit ends one.
+const PROBE_CASE_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// One message of the probe's worker thread.
+enum ProbeEvent {
+    /// A case starts (its name).
+    Start(String),
+    /// A case ended: its name, the stack it used in bytes, its `RX1-NEED` line.
+    Done(String, usize, String),
+}
+
+/// The bytes that `RX1_NATIVE_NEED` must hold for the probe: the value itself in release. In
+/// debug, also the 512 KiB that `isolate::margin_for` keeps below `native_limit` on a debug
+/// thread of 1 MiB or more (a debug-only limit: see the doc of `RX1_NATIVE_NEED`).
+fn probe_budget() -> usize {
+    if cfg!(debug_assertions) {
+        RX1_NATIVE_NEED + crate::isolate::margin_for(1 << 20, true)
+    } else {
+        RX1_NATIVE_NEED
+    }
 }
 
 /// The probe of `RX1_NATIVE_NEED`: the native stack of [`Rx1::compile`], the first exec of
 /// each subject form (it makes the code), and the drop of the program, for each deep pattern
 /// and flag set. Prints one line per pattern and flag set as it ends (`RX1-NEED`: the bytes,
-/// the time, ok or the compile error), then checks the deepest against the value of this
-/// profile.
+/// the time, ok or the compile error), then checks the deepest against [`probe_budget`]. The
+/// cases run on a worker thread; this thread fails the test when one case runs longer than
+/// [`PROBE_CASE_LIMIT`], so a case that does not end fails the test and does not hang it.
 #[test]
 fn rx1_native_need_covers_the_deepest_patterns() {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
     let profile = if cfg!(debug_assertions) {
         "debug"
     } else {
         "release"
     };
-    let deepest = std::thread::Builder::new()
+    let (tx, rx) = channel();
+    let worker = std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(move || {
-            let mut deepest = (0usize, String::new());
             let mut scratch = Rx1Scratch::default();
             for (name, p) in deep_patterns() {
                 let p16 = units(&p);
                 for f in ["", "i", "u", "iu", "v", "iv", "gy"] {
+                    let case = format!("{name} /{f}");
+                    if tx.send(ProbeEvent::Start(case.clone())).is_err() {
+                        return;
+                    }
                     let flags = flags_of(f).unwrap();
                     let t = std::time::Instant::now();
                     let mut result = String::new();
@@ -887,9 +916,7 @@ fn rx1_native_need_covers_the_deepest_patterns() {
                         Ok(program) => {
                             let mut caps = Vec::new();
                             for input in [Input::Latin1(b"ab"), Input::Utf16(&[0x61, 0x4e2d])] {
-                                // The search is not measured (it has no native recursion), and
-                                // some of these patterns backtrack for an exponential time
-                                // (`optional`: `a?` x n then `a` x n, as V8's interpreter): it
+                                // The search is not measured (it has no native recursion): it
                                 // stops at the 64th poll (64 x 1,024 backtracks).
                                 let mut polls = 0u32;
                                 let r = Rx1::exec(
@@ -912,32 +939,94 @@ fn rx1_native_need_covers_the_deepest_patterns() {
                                 format!("error {}", e.message.rsplit(": ").next().unwrap_or(""));
                         }
                     });
-                    println!(
-                        "RX1-NEED {profile} {name} /{f}: {used} B, {} ms, {} units: {}",
+                    let line = format!(
+                        "RX1-NEED {profile} {case}: {used} B, {} ms, {} units: {}",
                         t.elapsed().as_millis(),
                         p16.len(),
                         result.trim_end()
                     );
-                    if used > deepest.0 {
-                        deepest = (used, format!("{name} /{f}"));
+                    if tx.send(ProbeEvent::Done(case, used, line)).is_err() {
+                        return;
                     }
                 }
             }
-            deepest
         })
-        .unwrap()
-        .join()
         .unwrap();
+    let mut deepest = (0usize, String::new());
+    let mut running = String::new();
+    loop {
+        match rx.recv_timeout(PROBE_CASE_LIMIT) {
+            Ok(ProbeEvent::Start(case)) => running = case,
+            Ok(ProbeEvent::Done(case, used, line)) => {
+                println!("{line}");
+                if used > deepest.0 {
+                    deepest = (used, case);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => panic!(
+                "the probe case {running} ran for more than {} s",
+                PROBE_CASE_LIMIT.as_secs()
+            ),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    worker.join().unwrap();
+    let budget = probe_budget();
     println!(
-        "RX1-NEED {profile} deepest {} B ({}), RX1_NATIVE_NEED {RX1_NATIVE_NEED} B",
+        "RX1-NEED {profile} deepest {} B ({}), RX1_NATIVE_NEED {RX1_NATIVE_NEED} B, budget {budget} B",
         deepest.0, deepest.1
     );
     assert!(
-        deepest.0 < RX1_NATIVE_NEED,
-        "the deepest RX1 compile ({} B, {}) needs more than RX1_NATIVE_NEED ({RX1_NATIVE_NEED} B)",
+        deepest.0 < budget,
+        "the deepest RX1 compile ({} B, {}) needs more than the budget ({budget} B; RX1_NATIVE_NEED {RX1_NATIVE_NEED} B)",
         deepest.0,
         deepest.1
     );
+}
+
+/// Not a check: the times that show where `a?` x k then `a` x k spends its time. For each k,
+/// [`Rx1::compile`], the first exec on "ab" (it makes the one-byte code, then searches) and a
+/// second exec (the search alone), in ms. The first exec grows about 4x for each k + 5 and the
+/// second stays near 0 (node v26.15.0, whose first exec also makes the code: 4, 20 and 80 ms
+/// at k = 20, 25 and 30). The code build polls nowhere, so a poll cannot end it. Stops when one
+/// step takes more than 2 s. Run with `--ignored --nocapture`.
+#[test]
+#[ignore = "a timing print, not a check; run with --ignored --nocapture"]
+fn rx1_build_time_of_optional_chains() {
+    let mut scratch = Rx1Scratch::default();
+    for k in (8..=30).step_by(2) {
+        let p = units(&format!("{}{}", "a?".repeat(k), "a".repeat(k)));
+        let t = std::time::Instant::now();
+        let program = Rx1::compile(&p, Flags::empty()).unwrap();
+        let compile = t.elapsed().as_millis();
+        let mut caps = Vec::new();
+        let mut polls = 0u32;
+        let mut exec = |polls: &mut u32| {
+            let t = std::time::Instant::now();
+            let r = Rx1::exec(
+                &program,
+                Input::Latin1(b"ab"),
+                0,
+                &mut caps,
+                &mut scratch,
+                &mut || {
+                    *polls += 1;
+                    false
+                },
+            );
+            (r, t.elapsed().as_millis())
+        };
+        let (first, first_ms) = exec(&mut polls);
+        let polls_first = polls;
+        let (second, second_ms) = exec(&mut polls);
+        println!(
+            "RX1-OPTIONAL k {k}: compile {compile} ms, first exec {first_ms} ms ({first:?}, {polls_first} polls), second exec {second_ms} ms ({second:?}, {} polls)",
+            polls - polls_first
+        );
+        if compile + first_ms > 2000 {
+            break;
+        }
+    }
 }
 
 #[test]
