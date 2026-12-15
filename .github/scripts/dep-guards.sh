@@ -458,22 +458,13 @@ deps_within 21 ep9_masm
 # 22) ep9_rx1 (RX1, the irregexp port; plan v12 section 7.2, decisions-log M6-ORCH-300) is
 #     reached only from ep9_vm, as ep9_regexp in check 14: no other workspace member has an
 #     edge to it, of any kind (normal, build or dev). ep9_vm has it as an optional dependency
-#     behind its feature `rx1` (RX1 step 5, H27); no dependent passes too. Control: check 14's
-#     query on its sample graph (above). Until the flip row of H27, `rx1` is off in the default
-#     and the jitless ep9, and in the whole workspace with dev edges: one `cargo test
-#     --workspace` builds ep9_vm once, so a dev-dependency with `rx1` would move every default
-#     test to RX1. Control: -p ep9_vm --features rx1.
+#     (feature `rx1`; its lines are at the file end); no dependent passes too. Control: check
+#     14's query on its sample graph (above).
 if ! member_exists ep9_rx1; then
   ok "(22) ep9_rx1 does not exist yet"
 else
   users="$(dependents_of ep9_rx1 "$meta" | paste -sd ' ' -)"
   if [ "$users" = ep9_vm ] || [ -z "$users" ]; then ok "(22) ep9_rx1 has no dependent but ep9_vm (${users:-none yet})"; else bad "(22) ep9_rx1 must have ep9_vm as its only dependent; it has: $users"; fi
-  if grep -q "ep9_cli" <<< "$members" && member_exists ep9_vm; then
-    feature_check 22 ep9_vm rx1 on "control: -p ep9_vm --features rx1" -p ep9_vm --features rx1
-    feature_check 22 ep9_vm rx1 off "the default ep9 (-p ep9_cli)" -p ep9_cli
-    feature_check 22 ep9_vm rx1 off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
-    feature_check 22 ep9_vm rx1 off "the workspace with dev edges (--workspace)" --workspace
-  fi
 fi
 
 # 23) The jitless ep9 has the ep9_platform `unwind` feature, and no `jit` (H27-Q3, H28; DL
@@ -645,6 +636,18 @@ else
   else
     ok "(32) ep9_url is no root member yet, and no root member depends on it"
   fi
+fi
+
+# 22, continued: the ep9_vm feature `rx1` (RX1 as the RegExp backend; RX1 step 5, H27)
+#     is off in the default and the jitless ep9, and in the whole workspace with dev edges, until
+#     the flip row of H27: one `cargo test --workspace` builds ep9_vm once, so a dev-dependency
+#     with `rx1` would move every default test to RX1. Control: -p ep9_vm --features rx1. At the
+#     file end, so no line that an ADR cites moves.
+if grep -q "ep9_cli" <<< "$members" && member_exists ep9_vm && member_exists ep9_rx1; then
+  feature_check 22 ep9_vm rx1 on "control: -p ep9_vm --features rx1" -p ep9_vm --features rx1
+  feature_check 22 ep9_vm rx1 off "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 22 ep9_vm rx1 off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
+  feature_check 22 ep9_vm rx1 off "the workspace with dev edges (--workspace)" --workspace
 fi
 
 exit "$fail"
