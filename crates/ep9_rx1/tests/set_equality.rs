@@ -37,6 +37,8 @@
 //! lines) for a check against node.
 
 mod corpus;
+#[path = "corpus/rx0.rs"]
+mod corpus_rx0;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -469,7 +471,7 @@ fn rx1_sets_match_rx0_on_the_test262_regexp_sources() {
             *not_compared.entry("RX1 refuses").or_default() += 1;
             continue;
         };
-        if !corpus::rx0_accepts(p, flags) {
+        if !corpus_rx0::rx0_accepts(p, flags) {
             *not_compared.entry("regress refuses").or_default() += 1;
             continue;
         }

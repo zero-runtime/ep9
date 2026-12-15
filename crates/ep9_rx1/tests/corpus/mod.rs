@@ -1,12 +1,12 @@
 //! The test262 RegExp corpus of the RX0 diff tests (tests/parse_equality.rs,
-//! tests/set_equality.rs): a small JavaScript extractor, the file walk and RX0's engine as
-//! `ep9_regexp` calls it. Each test binary uses a part of it.
+//! tests/set_equality.rs): a small JavaScript extractor and the file walk. Each test binary
+//! uses a part of it. RX0's engine as `ep9_regexp` calls it is in `rx0.rs` (those two tests
+//! name it with `#[path]`), so this file needs no `regress`: the ep9_vm test
+//! `differential_test262` (src/tests/regexp_rx1.rs, feature `rx1`) reads the same pairs.
 #![allow(dead_code)]
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-
-use ep9_rx1::Flags;
 
 /// One RegExp source: the pattern and the flags text, as UTF-16 code units.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -341,33 +341,6 @@ pub(crate) fn js_files(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(p);
         }
     }
-}
-
-// ---- RX0 ------------------------------------------------------------------------------------
-
-/// RX0's engine as `ep9_regexp` calls it (the flags mapping of `Rx0::compile`), without the
-/// pre-pass: in Unicode mode surrogate pairs are joined, else one character per code unit.
-pub(crate) fn rx0_accepts(p: &Pair, flags: Flags) -> bool {
-    let unicode = flags.either_unicode();
-    let rf = regress::Flags {
-        icase: flags.ignore_case(),
-        multiline: flags.multiline(),
-        dot_all: flags.dot_all(),
-        no_opt: false,
-        unicode,
-        unicode_sets: flags.unicode_sets(),
-    };
-    let chars: Vec<u32> = if unicode {
-        char::decode_utf16(p.pattern.iter().copied())
-            .map(|r| match r {
-                Ok(c) => u32::from(c),
-                Err(e) => u32::from(e.unpaired_surrogate()),
-            })
-            .collect()
-    } else {
-        p.pattern.iter().map(|&u| u32::from(u)).collect()
-    };
-    regress::Regex::from_unicode(chars.into_iter(), rf).is_ok()
 }
 
 /// A pattern for a file of known differences: a backslash as `\\`, every code unit outside

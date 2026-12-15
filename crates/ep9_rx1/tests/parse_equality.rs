@@ -31,11 +31,14 @@
 //! its graph is valid ([`rx1_compiles_the_test262_regexp_sources`]).
 
 mod corpus;
+#[path = "corpus/rx0.rs"]
+mod corpus_rx0;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use corpus::{Counts, escape, extract, rx0_accepts, test262_pairs};
+use corpus::{Counts, escape, extract, test262_pairs};
+use corpus_rx0::rx0_accepts;
 use ep9_rx1::Flags;
 
 // ---- the known list -------------------------------------------------------------------------
