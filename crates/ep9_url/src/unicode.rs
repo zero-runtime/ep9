@@ -36,6 +36,7 @@
 use std::borrow::Cow;
 
 use crate::character_sets::{self, bit_at};
+use crate::href::Sink;
 use crate::simd;
 use crate::tables;
 
@@ -424,7 +425,7 @@ pub(crate) fn form_urlencoded_decode(input: &[u8]) -> Vec<u8> {
 
 /// Appends `rest` to `out`, each byte of `set` as `%XX`: the loop of ada's 3 `percent_encode`
 /// forms (`unicode.cpp:623-631, 659-665, 704-712`).
-fn encode_rest(rest: &[u8], set: &[u8; 32], out: &mut Vec<u8>) {
+fn encode_rest<S: Sink>(rest: &[u8], set: &[u8; 32], out: &mut S) {
     out.reserve(rest.len());
     for &c in rest {
         if bit_at(set, c) {
@@ -482,7 +483,7 @@ pub(crate) fn percent_encode_from(input: &[u8], set: &[u8; 32], index: usize) ->
 /// with the scalar body, ada's form: the first byte to encode by `bit_at`, then
 /// [`encode_rest`]. Both write the same bytes. ada's `append = false` form has no caller here.
 #[inline]
-pub(crate) fn percent_encode_append(input: &[u8], set: &[u8; 32], out: &mut Vec<u8>) {
+pub(crate) fn percent_encode_append<S: Sink>(input: &[u8], set: &[u8; 32], out: &mut S) {
     if input.len() >= simd::pct::PERCENT_ENCODE_SIMD_MIN {
         simd::pct::percent_encode_append(input, set, out);
     } else {
@@ -492,7 +493,7 @@ pub(crate) fn percent_encode_append(input: &[u8], set: &[u8; 32], out: &mut Vec<
 
 /// [`percent_encode_append`] with no SIMD body: the first byte to encode by `bit_at`, the bytes
 /// before it copied, then [`encode_rest`] (ada `unicode.cpp:641-666`).
-pub(crate) fn percent_encode_append_scalar(input: &[u8], set: &[u8; 32], out: &mut Vec<u8>) {
+pub(crate) fn percent_encode_append_scalar<S: Sink>(input: &[u8], set: &[u8; 32], out: &mut S) {
     match input.iter().position(|&c| bit_at(set, c)) {
         None => out.extend_from_slice(input),
         Some(first) => {

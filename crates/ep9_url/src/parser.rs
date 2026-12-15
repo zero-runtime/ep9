@@ -1842,7 +1842,8 @@ mod tests {
         let base = parse("http://1.2.3.4/a/b", None).unwrap();
         let hit = parse("c", Some(&base)).unwrap();
         assert_eq!(hit.href(), "http://1.2.3.4/a/c");
-        assert!(hit.buffer.capacity() <= hit.href().len());
+        // Lever UP-29 (by design): up to 126 bytes the href is inline (capacity 126).
+        assert!(hit.buffer.capacity() <= hit.href().len().max(crate::href::INLINE));
         let general = parse_url_body::<true, false>(b"c", Some(&base), u32::MAX, Flow::new());
         let general = general.unwrap();
         assert!(general.buffer.capacity() > hit.href().len());
@@ -1859,12 +1860,21 @@ mod tests {
             }
         }
         // An absolute hit holds a copy of the input; the general parser reserves the next
-        // power of two of the input length first (ada :1966-1983).
+        // power of two of the input length first (ada :1966-1983). Lever UP-29 (by design):
+        // up to 126 bytes both hrefs are inline (no heap block); past 252 the copy is exact
+        // and the reserve of the general parser is its power of two.
         let input = b"https://example.com/a";
+        let hit = parse_url_impl::<true>(input, None, u32::MAX).unwrap();
+        assert!(!hit.buffer.is_heap());
+        let general = parse_url_body::<true, false>(input, None, u32::MAX, Flow::new()).unwrap();
+        assert!(!general.buffer.is_heap());
+        assert_eq!(hit, general);
+        let long = format!("https://example.com/{}", "a".repeat(300));
+        let input = long.as_bytes();
         let hit = parse_url_impl::<true>(input, None, u32::MAX).unwrap();
         assert_eq!(hit.buffer.capacity(), input.len());
         let general = parse_url_body::<true, false>(input, None, u32::MAX, Flow::new()).unwrap();
-        assert_eq!(general.buffer.capacity(), 32);
+        assert_eq!(general.buffer.capacity(), 512);
         assert_eq!(hit, general);
         // The validation-only form has no fast entry (ada: `if constexpr (store_values)`).
         let checked = parse_url_impl::<false>(input, None, u32::MAX).unwrap();

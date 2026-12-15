@@ -103,6 +103,7 @@ use crate::character_sets;
 use crate::checkers;
 use crate::components::{OMITTED, UrlComponents};
 use crate::helpers;
+use crate::href::Href;
 use crate::scheme::{self, SchemeType};
 use crate::simd::{self, Picked};
 use crate::tables;
@@ -167,7 +168,7 @@ fn port_decimal_digit_count(mut port: u32) -> u32 {
 
 /// Appends `:` and the decimal port: ada `append_canonical_port` (`parser.cpp:209-216`; ada
 /// writes the digits with `std::to_chars`).
-fn append_canonical_port(buffer: &mut Vec<u8>, port: u32) {
+fn append_canonical_port(buffer: &mut Href, port: u32) {
     buffer.push(b':');
     let mut digits = [0u8; 10];
     let mut n = port;
@@ -669,7 +670,7 @@ fn new_hit(scheme_type: SchemeType, max_len: u32) -> Url {
 
 /// The URL of a hit whose buffer and offsets are done, made in one piece (no [`new_hit`]
 /// first, then 2 more writes): the fields of [`new_hit`] and the 2 parts.
-fn hit_url(buffer: Vec<u8>, offsets: UrlComponents, scheme_type: SchemeType, max_len: u32) -> Url {
+fn hit_url(buffer: Href, offsets: UrlComponents, scheme_type: SchemeType, max_len: u32) -> Url {
     Url {
         buffer,
         components: offsets,
@@ -887,9 +888,9 @@ fn finish_simple_absolute_with_port(
     let tail = input.get(authority_end..)?;
     let out_len = host_end + port_bytes + insert_slash + tail.len();
     let mut buffer = if out_len == len && insert_slash == 0 && parsed_port != OMITTED {
-        input.to_vec()
+        Href::from_slice(input)
     } else {
-        let mut buffer = Vec::with_capacity(out_len);
+        let mut buffer = Href::with_room(out_len)?;
         buffer.extend_from_slice(input.get(..host_end)?);
         if parsed_port != OMITTED {
             append_canonical_port(&mut buffer, parsed_port);
@@ -1021,9 +1022,9 @@ pub(crate) fn try_parse_simple_absolute(
     }
     let mut buffer = if rest.has_path {
         // ada: assign copies once.
-        input.to_vec()
+        Href::from_slice(input)
     } else {
-        let mut buffer = Vec::with_capacity(len + 1);
+        let mut buffer = Href::with_room(len.checked_add(1)?)?;
         buffer.extend_from_slice(input.get(..host_end)?);
         buffer.push(b'/');
         buffer.extend_from_slice(input.get(host_end..)?);
@@ -1149,7 +1150,7 @@ pub(crate) fn try_parse_simple_relative(
     // and the limit is the limit of this parse (R38 D-15).
     let bc = base.components;
     let kept = RelativeKeep::of(base, first);
-    let mut buffer = buffer_for(kept.size(len)?)?;
+    let mut buffer = exact_buffer(kept.size(len)?)?;
     buffer.extend_from_slice(base.buffer.get(..kept.keep)?);
     if kept.slash {
         buffer.push(b'/');
@@ -1271,30 +1272,14 @@ impl RelativeKeep {
     }
 }
 
-/// An empty buffer with room for `size` bytes, or `None` when the target cannot give it. The
-/// size comes from the input and the base, and a `Vec` holds at most `isize::MAX` bytes (2 GiB
-/// on wasm32), where `Vec::with_capacity` panics. `try_reserve_exact` refuses such a size (or
-/// a failed allocation) instead; `None` declines the fast path, and the general parser runs.
-fn buffer_for(size: usize) -> Option<Vec<u8>> {
-    let mut buffer = Vec::new();
-    buffer.try_reserve_exact(size).ok()?;
-    Some(buffer)
-}
-
-/// The largest size [`exact_buffer`] makes with `Vec::with_capacity`: far below `isize::MAX`
-/// on every target (wasm32 too), so that call cannot panic on its size.
-const WITH_CAPACITY_MAX: usize = 4096;
-
-/// An empty buffer with room for `size` bytes: `Vec::with_capacity` up to
-/// [`WITH_CAPACITY_MAX`] (one block, no grow road), else [`buffer_for`] (`None` when the
-/// target cannot give it). An allocation failure aborts in the first form, as the next push
-/// would.
-fn exact_buffer(size: usize) -> Option<Vec<u8>> {
-    if size <= WITH_CAPACITY_MAX {
-        Some(Vec::with_capacity(size))
-    } else {
-        buffer_for(size)
-    }
+/// An empty href with room for `size` bytes, or `None` when the target cannot give it
+/// ([`Href::with_room`], lever UP-29: inline up to 126 bytes, no heap block; else one block of
+/// exactly `size`, `Vec::with_capacity` up to 4096 bytes, else `try_reserve_exact`). The size
+/// comes from the input and the base, and a `Vec` holds at most `isize::MAX` bytes (2 GiB on
+/// wasm32), where `Vec::with_capacity` panics; `None` declines the fast path, and the general
+/// parser runs.
+fn exact_buffer(size: usize) -> Option<Href> {
+    Href::with_room(size)
 }
 
 /// The room a fast not-simple hit of an input of `len` bytes needs, its authority (the scheme,
@@ -1626,6 +1611,7 @@ pub(crate) fn try_can_parse_absolute_fast(input: &[u8]) -> Option<bool> {
 )]
 pub(crate) mod tests {
     use super::*;
+    use crate::href::INLINE;
     use crate::parser;
 
     /// The body of table url-scan for this process (the scanners take it).
@@ -1755,13 +1741,13 @@ pub(crate) mod tests {
     fn port_digits() {
         for (port, digits) in [(0, 1), (9, 1), (10, 2), (99, 2), (100, 3), (65535, 5)] {
             assert_eq!(port_decimal_digit_count(port), digits);
-            let mut buffer = b"x".to_vec();
+            let mut buffer = Href::from_slice(b"x");
             append_canonical_port(&mut buffer, port);
-            assert_eq!(buffer, format!("x:{port}").as_bytes());
+            assert_eq!(buffer.as_slice(), format!("x:{port}").as_bytes());
         }
-        let mut buffer = Vec::new();
+        let mut buffer = Href::new();
         append_canonical_port(&mut buffer, u32::MAX);
-        assert_eq!(buffer, b":4294967295");
+        assert_eq!(buffer.as_slice(), b":4294967295");
     }
 
     #[test]
@@ -2312,11 +2298,12 @@ pub(crate) mod tests {
                 let plan = RelativeKeep::of(&base_url, first);
                 assert_eq!((plan.keep, plan.slash), (kept, false), "{input:?}");
                 // The planned size is the length of the result, and the buffer has room for it
-                // and no more (an upper bound: the reserve gives at least what it asks).
+                // and no more (an upper bound: the reserve gives at least what it asks). Lever
+                // UP-29 (by design): a result of 126 bytes or less is the inline href.
                 assert_eq!(plan.size(input.len()), Some(fast.href().len()), "{input:?}");
                 let held = fast.buffer.capacity();
                 assert!(
-                    held <= kept + input.len(),
+                    held <= (kept + input.len()).max(INLINE),
                     "{input:?}: holds {held} bytes, keeps {kept} of the base"
                 );
             }
@@ -2361,7 +2348,8 @@ pub(crate) mod tests {
         assert_eq!(plan.size(1), Some("http://h/x".len()));
         let fast = try_parse_simple_relative(pick(), b"x", &bare, u32::MAX, Flow::new()).unwrap();
         assert_eq!(fast.href(), "http://h/x");
-        assert!(fast.buffer.capacity() <= "http://h/x".len());
+        // Lever UP-29 (by design): the inline href, no heap block.
+        assert!(!fast.buffer.is_heap());
         // The sum is checked: no wrap.
         assert_eq!(kept(usize::MAX, false).size(0), Some(usize::MAX));
         assert_eq!(kept(usize::MAX, false).size(1), None);
@@ -2375,11 +2363,11 @@ pub(crate) mod tests {
         // Sizes past `isize::MAX` stand for the wasm32 case on any target: `try_reserve_exact`
         // refuses them before it allocates, and the fast path declines (no panic).
         for size in [usize::MAX, isize::MAX.unsigned_abs() + 1] {
-            assert!(buffer_for(size).is_none(), "{size}");
+            assert!(exact_buffer(size).is_none(), "{size}");
         }
-        let buffer = buffer_for(64).unwrap();
+        let buffer = exact_buffer(64).unwrap();
         assert!(buffer.is_empty() && buffer.capacity() >= 64);
-        assert!(buffer_for(0).unwrap().is_empty());
+        assert!(exact_buffer(0).unwrap().is_empty());
     }
 
     #[test]
@@ -2417,7 +2405,12 @@ pub(crate) mod tests {
                 .map_or(b.len(), |k| host_start + k);
             let bound = not_simple_bound(b.len(), authority_end).unwrap();
             assert!(fast.href().len() <= bound, "{input:?}");
-            assert_eq!(fast.buffer.capacity(), bound, "{input:?}: the href grew");
+            // Lever UP-29 (by design): a bound of 126 bytes or less is the inline href.
+            assert_eq!(
+                fast.buffer.capacity(),
+                bound.max(INLINE),
+                "{input:?}: the href grew"
+            );
         }
         // The bound is a checked sum: a size that does not fit declines.
         assert_eq!(not_simple_bound(10, 4), Some(4 + 1 + 18));
@@ -2425,14 +2418,15 @@ pub(crate) mod tests {
         assert_eq!(not_simple_bound(3, 4), None);
         assert_eq!(not_simple_bound(usize::MAX, 0), None);
         assert_eq!(not_simple_bound(usize::MAX, usize::MAX), None);
-        // exact_buffer: `with_capacity` up to 4096 bytes, `try_reserve_exact` above, `None`
-        // for a size the target cannot give.
-        for size in [0, 1, 64, WITH_CAPACITY_MAX] {
+        // exact_buffer (lever UP-29: `Href::with_room`): inline up to 126 bytes, then
+        // `with_capacity` up to 4096 bytes, `try_reserve_exact` above, `None` for a size the
+        // target cannot give.
+        for size in [0, 1, 64, INLINE, INLINE + 1, 4096] {
             let buffer = exact_buffer(size).unwrap();
             assert!(buffer.is_empty());
-            assert_eq!(buffer.capacity(), size);
+            assert_eq!(buffer.capacity(), size.max(INLINE));
         }
-        assert!(exact_buffer(WITH_CAPACITY_MAX + 1).unwrap().capacity() > WITH_CAPACITY_MAX);
+        assert!(exact_buffer(4097).unwrap().capacity() > 4096);
         assert!(exact_buffer(usize::MAX).is_none());
     }
 

@@ -111,6 +111,7 @@ mod error;
 mod fast;
 mod helpers;
 mod host;
+mod href;
 pub mod idna;
 mod ip;
 mod parser;

@@ -898,7 +898,7 @@ mod tests {
         // "foo:" with the path "//p", no "/." and a query (the state before the insert):
         // pathname_start 4, search_start 7.
         let mut base = url("foo:/?q");
-        base.buffer = b"foo://p?q".to_vec();
+        base.buffer = crate::href::Href::from_slice(b"foo://p?q");
         base.components.search_start = 7;
         assert_eq!(base.get_pathname(), b"//p");
         assert!(!base.has_authority() && !base.has_dash_dot());

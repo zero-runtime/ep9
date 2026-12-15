@@ -32,6 +32,7 @@
 
 use super::{Body, Picked, Table, pick};
 use crate::character_sets::{self, bit_at};
+use crate::href::Sink;
 use crate::{tables, unicode};
 
 /// The length from which a percent-encode runs the body of table url-pct. ada
@@ -65,7 +66,7 @@ pub(crate) fn percent_encode_suffix_with(
 /// Appends `p` (16 bytes or more: the caller's test) to `out` with each byte of
 /// `character_set` as `%XX`, with no reserve: `unicode::percent_encode_append` from 16 bytes,
 /// with the body of table url-pct for this process (lever UP-21).
-pub(crate) fn percent_encode_append(p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
+pub(crate) fn percent_encode_append<S: Sink>(p: &[u8], character_set: &[u8; 32], out: &mut S) {
     percent_encode_append_with(pick(Table::Pct), p, character_set, out);
 }
 
@@ -74,11 +75,11 @@ pub(crate) fn percent_encode_append(p: &[u8], character_set: &[u8; 32], out: &mu
 /// `unicode::percent_encode_append_scalar` (the first byte to encode, then the loop). No
 /// reserve: the href's writers size it (the fast not-simple hit, lever UP-19) or let it grow,
 /// and a `3 * n` reserve there would undo that.
-pub(crate) fn percent_encode_append_with(
+pub(crate) fn percent_encode_append_with<S: Sink>(
     b: Picked,
     p: &[u8],
     character_set: &[u8; 32],
-    out: &mut Vec<u8>,
+    out: &mut S,
 ) {
     if b.body() != Body::Scalar && p.len() >= PERCENT_ENCODE_SIMD_MIN {
         encode_wide(b, p, character_set, out);
@@ -88,7 +89,7 @@ pub(crate) fn percent_encode_append_with(
 }
 
 /// The scalar twin: ada `percent_encode_to_scalar` (`unicode_percent_encode.cpp:80-90`).
-pub(crate) fn percent_encode_to_scalar(p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
+pub(crate) fn percent_encode_to_scalar<S: Sink>(p: &[u8], character_set: &[u8; 32], out: &mut S) {
     for &c in p {
         if bit_at(character_set, c) {
             out.extend_from_slice(&tables::at(&character_sets::HEX, c));
@@ -108,7 +109,7 @@ fn percent_encode_to_wide(b: Picked, p: &[u8], character_set: &[u8; 32], out: &m
 
 /// Body `b` on `p`, appended to `out` with no reserve (the match of ada's
 /// `percent_encode_to_wide`, `unicode_percent_encode.cpp:282-290`). Any length.
-fn encode_wide(b: Picked, p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
+fn encode_wide<S: Sink>(b: Picked, p: &[u8], character_set: &[u8; 32], out: &mut S) {
     match b.body() {
         // SAFETY: a Picked of Ssse3 exists only after is_x86_feature_detected!("ssse3") gave
         // true (Picked::new); the body has #[target_feature(enable = "ssse3")].
@@ -136,7 +137,7 @@ fn reserve_worst(out: &mut Vec<u8>, n: usize) {
 
 /// Appends one window `p` whose set bits in `mask` mark the bytes to encode: ada
 /// `encode_mask_window` (`unicode_percent_encode.cpp:59-77`).
-fn encode_mask_window(p: &[u8], mask: u32, out: &mut Vec<u8>) {
+fn encode_mask_window<S: Sink>(p: &[u8], mask: u32, out: &mut S) {
     let mut bits = u64::from(mask);
     let mut off = 0usize;
     while bits != 0 {
@@ -159,7 +160,7 @@ fn encode_mask_window(p: &[u8], mask: u32, out: &mut Vec<u8>) {
 /// byte `n - 16 + k`, so the lanes below `at - (n - 16)` were written by the windows before and
 /// are cut by a shift; the mask that is left marks the bytes of `p[at..]` in order.
 #[inline]
-fn tail(p: &[u8], at: usize, last_mask: u32, out: &mut Vec<u8>) {
+fn tail<S: Sink>(p: &[u8], at: usize, last_mask: u32, out: &mut S) {
     let rest = p.get(at..).unwrap_or_default();
     let done = 16usize.saturating_sub(rest.len());
     let mask = last_mask.checked_shr(done as u32).unwrap_or(0);
@@ -233,7 +234,7 @@ mod x86 {
     };
 
     use super::super::x86::{load, load_window};
-    use super::{encode_mask_window, percent_encode_to_scalar, tail};
+    use super::{Sink, encode_mask_window, percent_encode_to_scalar, tail};
 
     /// ada `ssse3_percent_tables` (`unicode_percent_encode.cpp:96-118`).
     #[derive(Clone, Copy)]
@@ -268,7 +269,11 @@ mod x86 {
 
     /// SSSE3: ada `percent_encode_to_ssse3` (`unicode_percent_encode.cpp:135-172`).
     #[target_feature(enable = "ssse3")]
-    pub(super) fn percent_encode_to_ssse3(p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
+    pub(super) fn percent_encode_to_ssse3<S: Sink>(
+        p: &[u8],
+        character_set: &[u8; 32],
+        out: &mut S,
+    ) {
         let (Some(cs_lo), Some(cs_hi)) = (load(character_set, 0), load(character_set, 16)) else {
             return percent_encode_to_scalar(p, character_set, out);
         };
@@ -312,7 +317,7 @@ mod x86 {
 
     /// The window of `p` at `at` with its mask: a copy when clean, else
     /// `encode_mask_window`.
-    fn window(p: &[u8], at: usize, mask: u32, out: &mut Vec<u8>) {
+    fn window<S: Sink>(p: &[u8], at: usize, mask: u32, out: &mut S) {
         let w = p.get(at..at + 16).unwrap_or_default();
         if mask == 0 {
             out.extend_from_slice(w);
@@ -332,7 +337,7 @@ mod neon {
     };
 
     use super::super::neon::{load, load_window, table};
-    use super::{encode_mask_window, percent_encode_to_scalar, tail};
+    use super::{Sink, encode_mask_window, percent_encode_to_scalar, tail};
 
     /// ada `neon_percent_hits` (`unicode_percent_encode.cpp:184-190`): the set byte of each
     /// input byte (`vqtbl2q_u8` of the 32-byte set by `b >> 3`) ANDed with `1 << (b & 7)`.
@@ -367,7 +372,7 @@ mod neon {
 
     /// NEON: ada `percent_encode_to_neon` (`unicode_percent_encode.cpp:201-239`).
     #[target_feature(enable = "neon")]
-    pub(super) fn percent_encode_to_neon(p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
+    pub(super) fn percent_encode_to_neon<S: Sink>(p: &[u8], character_set: &[u8; 32], out: &mut S) {
         let (Some(lo), Some(hi)) = (load(character_set, 0), load(character_set, 16)) else {
             return percent_encode_to_scalar(p, character_set, out);
         };
@@ -408,7 +413,7 @@ mod neon {
     }
 
     /// The window of `p` at `at`: a copy when clean (`None`), else `encode_mask_window`.
-    fn window(p: &[u8], at: usize, mask: Option<u32>, out: &mut Vec<u8>) {
+    fn window<S: Sink>(p: &[u8], at: usize, mask: Option<u32>, out: &mut S) {
         let w = p.get(at..at + 16).unwrap_or_default();
         match mask {
             None => out.extend_from_slice(w),
@@ -426,7 +431,7 @@ mod wasm {
     };
 
     use super::super::wasm::{load, load_window, table};
-    use super::{encode_mask_window, percent_encode_to_scalar, tail};
+    use super::{Sink, encode_mask_window, percent_encode_to_scalar, tail};
 
     /// The mask of the bytes of `word` in the set (the form of ada's `ssse3_percent_mask`):
     /// a swizzle of each half of the set by bits 3-6, the half by the sign of the byte, the
@@ -443,7 +448,7 @@ mod wasm {
     }
 
     /// simd128: the SSSE3 form of ada's `percent_encode_to_ssse3`.
-    pub(super) fn percent_encode_to(p: &[u8], character_set: &[u8; 32], out: &mut Vec<u8>) {
+    pub(super) fn percent_encode_to<S: Sink>(p: &[u8], character_set: &[u8; 32], out: &mut S) {
         let (Some(cs_lo), Some(cs_hi)) = (load(character_set, 0), load(character_set, 16)) else {
             return percent_encode_to_scalar(p, character_set, out);
         };
@@ -481,7 +486,7 @@ mod wasm {
 
     /// The window of `p` at `at` with its mask: a copy when clean, else
     /// `encode_mask_window`.
-    fn window(p: &[u8], at: usize, mask: u32, out: &mut Vec<u8>) {
+    fn window<S: Sink>(p: &[u8], at: usize, mask: u32, out: &mut S) {
         let w = p.get(at..at + 16).unwrap_or_default();
         if mask == 0 {
             out.extend_from_slice(w);

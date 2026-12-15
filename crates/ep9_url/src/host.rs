@@ -504,7 +504,7 @@ mod tests {
             hash_start,
         ] = c;
         let u = Url {
-            buffer: href.as_bytes().to_vec(),
+            buffer: crate::href::Href::from_slice(href.as_bytes()),
             components: UrlComponents {
                 protocol_end,
                 username_end,
