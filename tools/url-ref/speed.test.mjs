@@ -12,6 +12,8 @@ import {
   analyzeCells,
   analyzeSa,
   aimWord,
+  BAR_COMPARATOR,
+  barWord,
   cachegrindIr,
   cellSchedule,
   cmdCells,
@@ -29,6 +31,7 @@ import {
   saSchedule,
   saWord,
   sbFilter,
+  scBarWord,
   summarize,
 } from "./speed.mjs";
 
@@ -171,6 +174,76 @@ test("S-A CHECK: read from every measured sample, as the word; a later mismatch 
   for (const s of other.samples) if (s.side === "ep9_url") s.ok = 9;
   const t = summarize({ sa: other }).text;
   assert.match(t, /^ {2}ds1 {2}ep9_url 9\/90 in rounds 1-31; ada-4\.0\.0 10\/90 in rounds 1-31; ada-4\.1\.1 10\/90 in rounds 1-31 {2}\(NOT equal/m);
+});
+
+test("S-A': the bar word against ada 4.1.1 (medians at most 1.00), next to the S-A aim word", () => {
+  assert.equal(BAR_COMPARATOR, "ada-4.1.1");
+  // The fake ada-4.1.1 is 0.9 x ada-4.0.0, so ep9_url / ada-4.1.1 = k / 0.9 x a spread of 1.000-1.004.
+  const met = analyzeSa(fakeSa({ ds1: 0.85, ds2: 0.88, ds3: 0.89, ds4: 0.86 }), "ada-4.1.1");
+  assert.equal(barWord(met), "bar met");
+  // Every set at a median of 1.002 (k = 0.9): above 1.00 by the median, though its interval holds 1.00.
+  const edge = analyzeSa(fakeSa({ ds1: 0.9, ds2: 0.9 }), "ada-4.1.1");
+  assert.ok(edge.sets.every((s) => s.median > 1 && s.median < 1.005));
+  assert.equal(barWord(edge), "bar not met");
+  // The geomean at most 1.00 but one set above: not met.
+  const one = analyzeSa(fakeSa({ ds1: 0.7, ds2: 0.95 }), "ada-4.1.1");
+  assert.ok(one.geomean.median <= 1 && one.sets[1].median > 1);
+  assert.equal(barWord(one), "bar not met");
+  // Every set at most 1.00 but the geomean above: not met (barWord reads the geomean median too).
+  const fake = { sets: [{ set: "ds1", median: 0.99, outputs_differ: false }], geomean: { median: 1.01 } };
+  assert.equal(barWord(fake), "bar not met");
+  fake.geomean.median = 1.0;
+  assert.equal(barWord(fake), "bar met"); // at most 1.00
+  // Unequal work on a set: no bar word, as no S-A word.
+  const differ = fakeSa({ ds1: 0.8, ds2: 0.8 });
+  for (const s of differ.samples) if (s.set === "ds2" && s.side === "ada-4.1.1") s.hrefbytes = 91;
+  assert.equal(barWord(analyzeSa(differ, "ada-4.1.1")), "no bar word (outputs differ on ds2)");
+  // The summary: one bar line, in the S-A' block of ada-4.1.1; the S-A aim word of ada-4.0.0 stays.
+  const { text, json } = summarize({ sa: fakeSa({ ds1: 0.85, ds2: 0.88 }) });
+  assert.match(text, /^S-A {2}ep9_url::parse time per URL \/ ada-4\.0\.0 /m);
+  assert.match(text, /^S-A' {2}ep9_url::parse time per URL \/ ada-4\.1\.1 /m);
+  assert.doesNotMatch(text, /S-A also/);
+  assert.match(text, /^ {2}bar \(route URL-PARSE-SPEED, the done line with the S-C ds4 word\): every set median and the geomean median at most 1\.00$/m);
+  assert.equal(text.match(/^ {2}bar word: /gm).length, 1);
+  assert.match(text, /^ {2}bar word: bar met \(provisional \(no gate host\)\)$/m);
+  assert.match(text, /^ {2}word: aim met \(provisional \(no gate host\)\)$/m); // S-A against ada-4.0.0
+  assert.match(text, /^ {2}word: aim met \(provisional \(no gate host\)\) \(the S-A aim form, information\)$/m);
+  assert.equal(json.sa["ada-4.1.1"].bar.word, "bar met");
+  assert.equal(json.sa["ada-4.0.0"].bar, undefined);
+  // The S-A' block comes after the S-A block (the aim line is the first comparator's).
+  assert.ok(text.indexOf("S-A'  ") > text.indexOf("S-A  "));
+  assert.equal(text.match(/^ {2}aim: geomean over the data sets at most 1\.00, no set above 1\.10 \(G\)$/gm).length, 1);
+  // A run with ada-4.1.1 as the only comparator: its block is S-A' with the aim line and the bar.
+  const solo = fakeSa({ ds1: 0.85 });
+  solo.sides = ["ep9_url", "ada-4.1.1"];
+  solo.samples = solo.samples.filter((s) => s.side !== "ada-4.0.0");
+  const t = summarize({ sa: solo }).text;
+  assert.match(t, /^S-A' {2}ep9_url::parse time per URL \/ ada-4\.1\.1 /m);
+  assert.match(t, /^ {2}aim: geomean over the data sets at most 1\.00/m);
+  assert.match(t, /^ {2}bar word: bar met /m);
+});
+
+test("S-C: the ds4 word of the done line (ep9_url heap blocks per entry at most ada-4.1.1's)", () => {
+  const rows = (ep9, ada) => [
+    { set: "ds3", side: "ep9_url", blocks_per_entry: 2, bytes_per_entry: 160 },
+    { set: "ds3", side: "ada-4.1.1", blocks_per_entry: 2, bytes_per_entry: 180 },
+    { set: "ds4", side: "ep9_url", blocks_per_entry: ep9, bytes_per_entry: 150 },
+    { set: "ds4", side: "ada-4.0.0", blocks_per_entry: 1, bytes_per_entry: 170 },
+    { set: "ds4", side: "ada-4.1.1", blocks_per_entry: ada, bytes_per_entry: 170 },
+  ];
+  assert.equal(scBarWord(rows(2.6364, 2.0909)).word, "not met");
+  assert.equal(scBarWord(rows(2.0909, 2.0909)).word, "met"); // at most
+  assert.equal(scBarWord(rows(2.0, 2.0909)).word, "met");
+  assert.equal(scBarWord(rows(2.0, 2.0909)).set, "ds4");
+  assert.equal(scBarWord(rows(1, 1).filter((r) => r.side !== "ada-4.1.1")), null);
+  assert.equal(scBarWord(rows(1, 1).filter((r) => r.set !== "ds4")), null);
+  const { text, json } = summarize({ dhat: { rows: rows(2.6364, 2.0909) } });
+  assert.match(text, /^ {2}bar \(route URL-PARSE-SPEED, the done line with the S-A' bar\): ep9_url blocks per entry on ds4 at most ada-4\.1\.1's \(2\.636 vs 2\.091\); word: not met \(provisional \(no gate host\)\)$/m);
+  assert.equal(json.sc_bar.word, "not met");
+  // No ds4 row of both sides: no word line.
+  const none = summarize({ dhat: { rows: rows(1, 1).filter((r) => r.set !== "ds4") } });
+  assert.doesNotMatch(none.text, /bar \(route/);
+  assert.equal(none.json.sc_bar, null);
 });
 
 /** A made-up cells run: ns per URL per engine and mode, with a small spread. */
