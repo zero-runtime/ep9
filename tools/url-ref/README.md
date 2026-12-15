@@ -926,39 +926,75 @@ handlers.
 
 ## The A-2 probe read (row BOUNDARY-JS-PROBE-READ)
 
-The job `vm-a2-job.sh probe` once on each host. Every number: provisional (no gate host). The
-cells are filled from the 2 summaries after the run.
+The job `vm-a2-job.sh probe` ran once on ep9-x64 and once on ep9-arm64, both at head 77ed7e6e
+(branch m3m17/arch-a2), over the S-B list (99999 of the 100025 DS1 lines on both hosts): one paired
+cells run of 41 cells, 31 paired rounds + 1 warm-up, 10 timed passes per run, 99,999 URLs. Both
+summaries end `A2-PROBE DONE rc=0`; both run logs end with job rc 0 and the VM stopped. Each cell
+below is copied from the A-2 block of the 2 summaries (median [95% interval], as printed). Every
+number: provisional (no gate host). The DL row cites the sha256 of the seal file of the run (the
+sha256 of the job, its run script, the run and wait logs and every output file of both hosts).
 
 | Item | ep9-x64 | ep9-arm64 |
 |---|---|---|
-| head (40 hex) | | |
-| `vm-a2-job.sh` sha256 | | |
-| cpu model, cpus | | |
-| the last line of summary.txt (`A2-PROBE DONE rc=<n>`) | | |
+| head (40 hex) | 77ed7e6e190309e1b6e99941445571b26e16ea33 | 77ed7e6e190309e1b6e99941445571b26e16ea33 |
+| `vm-a2-job.sh` sha256 | f9eab329bdffab1f5ecfbe9c8f7a7767fd8ab7415180feec44623404c54c5013 | f9eab329bdffab1f5ecfbe9c8f7a7767fd8ab7415180feec44623404c54c5013 |
+| cpu model, cpus | AMD EPYC 9V45 96-Core Processor, 32 | Neoverse-N2, 16 |
+| the last line of summary.txt (`A2-PROBE DONE rc=<n>`) | `A2-PROBE DONE rc=0` | `A2-PROBE DONE rc=0` |
 
 ns per URL, median [95% interval]; node --jitless only where it has the cells.
 
 | Row | x64 ep9rt | x64 node --jitless | arm64 ep9rt | arm64 node --jitless |
 |---|---|---|---|---|
-| U1 = j6 - j1 | | | | |
-| U2 = j7 - j3 | | | | |
-| U5 = j11 - j12 | | | | |
-| I = j8 - pred | | - | | - |
-| I0 = j16 - pred(s1) | | - | | - |
-| X = j9 - j8 - U1 - U2 | | - | | - |
-| N = j10 - j9 | | - | | - |
-| L = href - j10 | | - | | - |
-| closure (A-2): pred2 / href [interval], IQR | | - | | - |
-| closure (A-2): href - pred2 (ns) | | - | | - |
-| closure (A-2): word | | - | | - |
-| copy check: j10 / href (information) | | - | | - |
-| F-1 bound new - canparse (U1 - U5) | | | | |
-| F-1 bound href - new (U2) | | | | |
-| C1 bound new - canparse (j4 - j13) | | | | |
-| S-MIN bound new - canparse (j1 + j13 - j14 - loop) | | | | |
-| S-MIN bound href - new (j3 - j15) | | | | |
-| P2 word F-1 | | - | | - |
-| P2 word C1 | | - | | - |
-| P2 word S-MIN | | - | | - |
+| U1 = j6 - j1 | 49.4 [46.9-52.0] | 0.5 [-0.2-1.8] | 85.7 [83.5-86.2] | -0.0 [-0.5-0.6] |
+| U2 = j7 - j3 | 6.2 [5.6-6.9] | 0.0 [-0.3-1.6] | 16.8 [16.3-17.9] | 0.0 [-0.2-0.3] |
+| U5 = j11 - j12 | 12.5 [12.3-12.6] | 0.3 [-0.1-0.7] | 43.0 [42.6-43.3] | 0.0 [-0.4-0.9] |
+| I = j8 - pred | 256.4 [250.3-258.9] | - | 196.5 [194.6-198.0] | - |
+| I0 = j16 - pred(s1) | 221.4 [213.9-224.7] | - | 222.9 [219.8-225.8] | - |
+| X = j9 - j8 - U1 - U2 | 81.7 [71.7-88.9] | - | 34.4 [31.5-39.4] | - |
+| N = j10 - j9 | -18.9 [-26.0--14.6] | - | -39.2 [-41.4--35.2] | - |
+| L = href - j10 | 3.0 [-4.1-9.0] | - | -0.9 [-4.6-1.5] | - |
+| closure (A-2): pred2 / href [interval], IQR | 0.9338 [0.9223-0.9393] IQR 2.4% | - | 1.0025 [1.0000-1.0053] IQR 0.7% | - |
+| closure (A-2): href - pred2 (ns) | 63.2 [57.4-73.7] | - | -3.1 [-6.8--0.0] | - |
+| closure (A-2): word | fails (the median is outside 0.95-1.05) | - | holds (within 5%) | - |
+| copy check: j10 / href (information) | 0.9968 [0.9904-1.0044] IQR 2.0% | - | 1.0007 [0.9988-1.0036] IQR 0.5% | - |
+| F-1 bound new - canparse (U1 - U5) | 37.1 [34.5-39.6] | 0.7 [-0.4-1.5] | 42.4 [40.1-43.1] | -0.4 [-1.0-0.6] |
+| F-1 bound href - new (U2) | 6.2 [5.6-6.9] | 0.0 [-0.3-1.6] | 16.8 [16.3-17.9] | 0.0 [-0.2-0.3] |
+| C1 bound new - canparse (j4 - j13) | 7.5 [6.6-8.2] | 7.3 [3.8-12.7] | 10.9 [10.0-11.4] | 18.1 [17.6-19.6] |
+| S-MIN bound new - canparse (j1 + j13 - j14 - loop) | -8.4 [-10.0--4.5] | -9.4 [-11.8--5.8] | 4.1 [0.9-6.5] | 11.6 [9.9-12.6] |
+| S-MIN bound href - new (j3 - j15) | 24.2 [23.3-24.7] | 16.8 [16.4-17.9] | 35.2 [34.7-36.2] | 29.0 [28.8-29.2] |
+| P2 word F-1 | in | - | in | - |
+| P2 word C1 | in | - | in | - |
+| P2 word S-MIN | in | - | in | - |
 
-P2 takes (the P1 rule: "in" on both hosts):
+P2 takes (the P1 rule: "in" on both hosts): F-1, C1 and S-MIN, all 3, in the plan order. Each pair
+of numbers is x64 / arm64, ns per URL, median [95% interval]:
+
+- F-1: in by both bounds on both hosts: new - canparse (U1 - U5) 37.1 [34.5-39.6] / 42.4
+  [40.1-43.1]; href - new (U2) 6.2 [5.6-6.9] / 16.8 [16.3-17.9].
+- C1: in by its one bound on both hosts: new - canparse (j4 - j13) 7.5 [6.6-8.2] / 10.9
+  [10.0-11.4].
+- S-MIN: in by its href - new bound (j3 - j15) on both hosts: 24.2 [23.3-24.7] / 35.2
+  [34.7-36.2]. Its new - canparse bound (j1 + j13 - j14 - loop) is -8.4 [-10.0--4.5] / 4.1
+  [0.9-6.5]: below 0 on x64, so on x64 only the href - new bound puts S-MIN in (the rule needs
+  one bound above 0). That bound keeps 1 count step less 1 loop body (the known biases above).
+
+The A-2 closure, as printed: x64 pred2 / href 0.9338 [0.9223-0.9393] "fails" (the median is
+outside 0.95-1.05), arm64 1.0025 [1.0000-1.0053] "holds" (within 5%). The residual href - pred2
+(= X + N + L per round) is 63.2 [57.4-73.7] ns on x64 and -3.1 [-6.8--0.0] ns on arm64. The word
+is stated once: no run is repeated to reach "holds". The closure word does not gate P2. On x64
+the largest median of X, N and L is X, 81.7 [71.7-88.9] ns (N -18.9, L 3.0): by the P1 rule it is
+the part still not located there, and work on it is outside A-2.
+
+I, the 4 parts run together in one loop body, is the largest term of href - pred on both hosts:
+256.4 [250.3-258.9] ns on x64 and 196.5 [194.6-198.0] ns on arm64. No A-2 class change has a twin
+bound that holds it, so I is out of A-2: the orchestrator routes it as ARCH-INTERACT-I. I0 (the
+same body with `bench.echo`: no Rust parse, no href string) is 221.4 / 222.9 ns (D, from the
+medians: 86% / 113% of I, so most of I is there without the parse and the href string).
+
+What else the read shows (D, from this data only):
+
+- L, the real URL beyond its copy, is 3.0 [-4.1-9.0] / -0.9 [-4.6-1.5] ns: its interval holds 0
+  on both hosts, so j10, the copy of the S-B path, costs what `new URL(s).href` costs (the copy
+  check j10 / href 0.9968 / 1.0007, information).
+- node --jitless's U1, U2 and U5 have intervals that hold 0 on both hosts (the largest median is
+  0.5 ns): in node --jitless the 2 moves to enumerable show no cost on these paths.
