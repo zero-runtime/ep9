@@ -156,6 +156,16 @@ impl FrequencyCollator {
     /// `Compile` does with its sample subject.
     #[must_use]
     pub fn from_subject(subject: &[u16]) -> FrequencyCollator {
+        Self::from_units(subject)
+    }
+
+    /// [`FrequencyCollator::from_subject`] of a Latin-1 subject (one byte per unit).
+    #[must_use]
+    pub fn from_latin1(subject: &[u8]) -> FrequencyCollator {
+        Self::from_units(subject)
+    }
+
+    fn from_units<T: Copy + Into<u32>>(subject: &[T]) -> FrequencyCollator {
         let mut f = FrequencyCollator::default();
         let (start, end) = if subject.len() > Self::SAMPLE_SIZE {
             let start = (subject.len() - Self::SAMPLE_SIZE) / 2;
@@ -164,7 +174,7 @@ impl FrequencyCollator {
             (0, subject.len())
         };
         for &c in &subject[start..end] {
-            f.count_character(u32::from(c));
+            f.count_character(c.into());
         }
         f
     }

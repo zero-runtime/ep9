@@ -292,6 +292,39 @@ impl Re {
         }
     }
 
+    /// V8 `IsCertainlyAnchoredAtEnd` (`budget` is V8's recursion budget). V8 overrides it for
+    /// `Assertion`, `Alternative`, `Disjunction`, `Capture` and `Group` (no look-around form,
+    /// unlike the start).
+    pub(crate) fn is_certainly_anchored_at_end(&self, budget: i32) -> bool {
+        match self {
+            Re::Assertion(t) => *t == AssertionType::EndOfInput,
+            Re::Alternative(nodes) => {
+                if budget < 0 {
+                    return false;
+                }
+                for node in nodes.iter().rev() {
+                    if node.is_certainly_anchored_at_end(budget - 1) {
+                        return true;
+                    }
+                    if node.max_match() > 0 {
+                        return false;
+                    }
+                }
+                false
+            }
+            Re::Disjunction(alts) => {
+                budget >= 0
+                    && alts
+                        .iter()
+                        .all(|a| a.is_certainly_anchored_at_end(budget - 1))
+            }
+            Re::Capture { body, .. } | Re::Group { body, .. } => {
+                budget >= 0 && body.is_certainly_anchored_at_end(budget - 1)
+            }
+            _ => false,
+        }
+    }
+
     /// True for V8's `IsAtom` or a `Text` that starts with an atom (V8 `StartsWithAtom`).
     pub(crate) fn starts_with_atom(&self) -> bool {
         match self {

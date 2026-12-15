@@ -26,10 +26,10 @@ use crate::tests_compiler::{STEPS, WALK_STACK, flags, parse_result, rows, unesca
 // item: a `#[path]` module of production code must be a file the lint scans.
 #[cfg(test)]
 #[path = "../tests/corpus/mod.rs"]
-mod corpus;
+pub(crate) mod corpus;
 
 /// The bytecode budget of one run.
-const RUN_STEPS: u64 = 20_000_000;
+pub(crate) const RUN_STEPS: u64 = 20_000_000;
 
 fn assemble(program: &Program, peephole: bool) -> Code {
     let options = AssembleOptions {
@@ -41,7 +41,7 @@ fn assemble(program: &Program, peephole: bool) -> Code {
         .expect("assembles")
 }
 
-fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
         .stack_size(WALK_STACK)
         .spawn(f)
@@ -50,7 +50,7 @@ fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T 
         .expect("the test thread")
 }
 
-fn has_scan(code: &Code) -> bool {
+pub(crate) fn has_scan(code: &Code) -> bool {
     code.bytecodes().iter().any(|&(_, bc)| {
         matches!(
             bc,
@@ -235,15 +235,15 @@ fn compiled_bytecode_matches_node() {
 }
 
 /// One row of tests/bytecode_start.txt: the node result at each start.
-struct StartRow {
-    flags: String,
-    pattern: Vec<u16>,
-    subject: Vec<u16>,
-    from_end: Option<i32>,
-    runs: Vec<(usize, runner::Groups)>,
+pub(crate) struct StartRow {
+    pub(crate) flags: String,
+    pub(crate) pattern: Vec<u16>,
+    pub(crate) subject: Vec<u16>,
+    pub(crate) from_end: Option<i32>,
+    pub(crate) runs: Vec<(usize, runner::Groups)>,
 }
 
-fn start_rows(text: &str) -> Vec<StartRow> {
+pub(crate) fn start_rows(text: &str) -> Vec<StartRow> {
     text.lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         .map(|l| {
@@ -397,7 +397,7 @@ fn every_flag_form_assembles() {
 
 /// The subjects of the node oracle of M8-P3 (`corpus.js`): four fixed strings, the pattern,
 /// and the pattern without `\^$.*+?()[]{}|`.
-fn oracle_subjects(pattern: &[u16]) -> Vec<Vec<u16>> {
+pub(crate) fn oracle_subjects(pattern: &[u16]) -> Vec<Vec<u16>> {
     let mut out: Vec<Vec<u16>> = ["", "aAbBzZ09_ -\n\r\t.$^", "éÉſKİı😀𐀀x", "xaaaaaaaaay"]
         .iter()
         .map(|s| s.encode_utf16().collect())
