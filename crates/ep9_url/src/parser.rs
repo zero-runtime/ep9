@@ -75,6 +75,7 @@ use crate::error::ParseError;
 use crate::fast;
 use crate::helpers;
 use crate::scheme::SchemeType;
+use crate::simd::{self, Table};
 use crate::state::State;
 use crate::unicode;
 use crate::url::{Flow, Url, ix};
@@ -238,24 +239,29 @@ fn fast_entry(
 ) -> Option<Url> {
     let Some(base_url) = base_url else {
         let p = user_input;
-        let n = p.len();
-        let host_start = if n >= 8 && p.get(4..7) == Some(b"://") {
-            7
-        } else if n >= 9 && p.get(5..8) == Some(b"://") {
-            8
-        } else {
-            0
+        // ada compares the 3 bytes of "://" one by one (n >= 8, then n >= 9); a slice pattern
+        // gives the same byte compares (a compare of 2 slices calls bcmp), and the host's first
+        // byte with them.
+        let (host_start, host_first) = match p {
+            [_, _, _, _, b':', b'/', b'/', first, ..] => (7, *first),
+            [_, _, _, _, _, b':', b'/', b'/', first, ..] => (8, *first),
+            _ => (0, 0),
         };
-        let host_first = if host_start != 0 {
-            p.get(host_start).copied()
-        } else {
-            None
-        };
-        let skip_ip = host_first.is_some_and(|c| c == b'[' || c.is_ascii_digit());
-        if skip_ip || (host_start != 0 && fast::authority_has_at(p, host_start)) {
+        let skip_ip = host_first == b'[' || host_first.is_ascii_digit();
+        if skip_ip {
             return None;
         }
-        return fast::try_parse_simple_absolute(user_input, max_input_length, flow.same_bound());
+        // The body of table url-scan, once for the gate and every scanner call of the path.
+        let scan = simd::pick(Table::Scan);
+        if host_start != 0 && fast::authority_has_at(scan, p, host_start) {
+            return None;
+        }
+        return fast::try_parse_simple_absolute(
+            scan,
+            user_input,
+            max_input_length,
+            flow.same_bound(),
+        );
     };
     fast::try_parse_simple_relative(user_input, base_url, max_input_length, flow.same_bound())
 }
@@ -269,8 +275,6 @@ pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>
     max_input_length: u32,
     mut flow: Flow,
 ) -> Result<Url, ParseError> {
-    let mut url = Url::new(max_input_length);
-
     // We refuse to parse URL strings that exceed the maximum input length (the limit of the
     // Options, ada's ada::get_max_input_length(); u64, so a 32-bit usize cannot cut it).
     if user_input.len() as u64 > u64::from(max_input_length) {
@@ -291,6 +295,8 @@ pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>
         return Ok(url);
     }
 
+    // ada makes the URL first; here it is made after the fast entry, which builds its own.
+    let mut url = Url::new(max_input_length);
     let mut state = State::SchemeStart;
 
     let tmp_buffer: Cow<'_, [u8]> = if unicode::has_tabs_or_newline(user_input) {

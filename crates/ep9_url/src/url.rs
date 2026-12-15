@@ -21,7 +21,8 @@
 //!          has_credentials, has_hostname, has_port, ... ; validate, to_diagram, Display
 //!  edit    update_base_*, append_base_*, clear_*, set_scheme*, copy_scheme, parse_port,
 //!          consume_prepared_path, ... : each takes the Flow of its parse or setter call
-//!  offset  shift / moved / offset_of: the only code that writes a computed offset (P-1)
+//!  offset  shift / moved / offset_of / offsets_of: the only code that writes a computed
+//!          offset (P-1)
 //! ```
 //!
 //! **Rule P-1, the offset shift.** ada keeps the length change of an edit as a `uint32_t` that
@@ -35,7 +36,8 @@
 //!
 //! **Rule P-3, the length limit.** The limit of ada's global `get_max_input_length()` is the
 //! `max_len` of this `Url` (DL URL-CRATE, D-15): `needs_rollback_snapshot` reads it. Every
-//! write of a buffer length into an offset goes through [`offset_of`]. [`MAX_OFFSET`] is the hard
+//! write of a buffer length into an offset goes through [`offset_of`] (the fast paths: through
+//! [`offsets_of`], one check of the largest position of a hit). [`MAX_OFFSET`] is the hard
 //! bound: [`OMITTED`] (`u32::MAX`) marks a missing part, so an offset stops one below it. A
 //! parse that sets `too_long` ends as `Err` (U1c); a setter restores its snapshot (U3).
 //!
@@ -200,6 +202,27 @@ pub(crate) fn moved(offset: u32, delta: i64, flow: &mut Flow) -> u32 {
 /// Adds `delta` to the offset `offset` in place: the shift helper of R38 rule P-1 (`moved`).
 pub(crate) fn shift(offset: &mut u32, delta: i64, flow: &mut Flow) {
     *offset = moved(*offset, delta, flow);
+}
+
+/// `positions` (each a buffer position, none [`OMITTED`]) as offsets, with one rule P-3 check:
+/// [`offset_of`] of the largest (a position past `max_offset` sets `flow.too_long`), then each
+/// position, which is at most that one, as a `u32` (exact when the check passed; a broken flow
+/// gives values that the caller does not use). The fast paths (`fast.rs`) write their offsets
+/// with it.
+#[inline(always)]
+pub(crate) fn offsets_of<const N: usize>(positions: [usize; N], flow: &mut Flow) -> [u32; N] {
+    let mut last = 0;
+    for &p in &positions {
+        last = last.max(p);
+    }
+    let bound = offset_of(last, flow);
+    let mut out = [bound; N];
+    for (o, &p) in out.iter_mut().zip(&positions) {
+        if let Ok(v) = u32::try_from(p) {
+            *o = v;
+        }
+    }
+    out
 }
 
 /// A buffer length as an offset (R38 rule P-3): a length above `max_offset` sets
@@ -2956,6 +2979,39 @@ mod tests {
         assert_eq!(ix_add(7, 2), 9);
         assert_eq!(delta(2, 5), -3);
         assert_eq!(len_i64(9), 9);
+    }
+
+    /// `offsets_of` (DL URL-SPEED-P3) against one `offset_of` per position: the same offsets,
+    /// and the flow breaks exactly when one position is past the bound.
+    #[test]
+    fn offsets_of_equals_one_offset_of_each() {
+        for bound in [0, 5, 20] {
+            for a in 0..=22usize {
+                for b in [0, 3, 21, 22] {
+                    let positions = [a, b, a.min(b)];
+                    let mut each_flow = Flow::with_max_offset(bound);
+                    let each = positions.map(|p| offset_of(p, &mut each_flow));
+                    let mut all_flow = Flow::with_max_offset(bound);
+                    let all = offsets_of(positions, &mut all_flow);
+                    assert_eq!(
+                        all_flow.too_long, each_flow.too_long,
+                        "{positions:?} {bound}"
+                    );
+                    if !each_flow.too_long {
+                        assert_eq!(all, each, "{positions:?} {bound}");
+                    }
+                }
+            }
+        }
+        let mut flow = Flow::new();
+        assert_eq!(offsets_of([], &mut flow), [0u32; 0]);
+        assert!(!flow.too_long);
+        if let Ok(big) = usize::try_from(u64::from(u32::MAX) + 1) {
+            let mut flow = Flow::new();
+            let got = offsets_of([3, big], &mut flow);
+            assert!(flow.too_long);
+            assert_eq!(got, [3, MAX_OFFSET]);
+        }
     }
 
     /// One edit of the P-1 test: `edit` puts `text` into the part `span` of the base URL.
