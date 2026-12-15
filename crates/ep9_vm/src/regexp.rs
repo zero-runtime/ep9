@@ -27,9 +27,9 @@
 //! program is an int32 table index in the object, never a process address. With the ep9_vm
 //! feature `rx1` (RX1 step 5 PR 2, H27; off in every ep9 build until the flip row) the alias
 //! names RX1, `regexp_rx1::Rx1` (the irregexp port), and two checks run that RX0 does not
-//! need: the native stack before each compile and each exec (RX1 recurses while it makes
-//! code), and the two exec results that only RX1 returns, `StackOverflow` (a RangeError) and
-//! `TooLarge` (a SyntaxError).
+//! need: the native stack before each compile and each exec that makes code (RX1 recurses
+//! while it makes code), and the two exec results that only RX1 returns, `StackOverflow` (a
+//! RangeError) and `TooLarge` (a SyntaxError).
 //!
 //! Internal slots of a RegExp object ([`slot`]):
 //!
@@ -433,6 +433,20 @@ impl ProgramTable {
             .expect("a live RegExp holds a live program index");
         let mut scratch = self.scratch.borrow_mut();
         Engine::exec(&c.program, input, start, caps, &mut scratch, poll)
+    }
+
+    /// True when program `index` has the code of a subject form (`one_byte`: the Latin-1
+    /// form): RX1 makes it at the first exec of that form, and the module's `exec` checks the
+    /// native stack before an exec that makes it. Not a GC point.
+    #[cfg(feature = "rx1")]
+    fn has_code(&self, index: i32, one_byte: bool) -> bool {
+        let t = self.inner.borrow();
+        t.entries[index as usize]
+            .compiled
+            .as_ref()
+            .expect("a live RegExp holds a live program index")
+            .program
+            .has_code(one_byte)
     }
 
     /// The group names of program `index` (a clone of the shared `Rc`).
@@ -1470,9 +1484,14 @@ pub(crate) fn exec(cx: &mut Cx, re: u64, s: u64, index: usize) -> Res<Option<(Sp
     let mut caps = core::mem::take(&mut cx.rt().regexp_programs.inner.borrow_mut().spans);
     let out = loop {
         let rt = cx.rt();
-        // RX1 makes the code of a subject form at its first exec, and that recurses.
+        // RX1 makes the code of a subject form at its first exec, and that recurses. An exec
+        // of code made before is a flat loop: it runs here as with RX0 (and V8).
         #[cfg(feature = "rx1")]
-        if !crate::regexp_rx1::native_stack_ok(rt) {
+        if !crate::regexp_rx1::native_stack_ok(rt)
+            && !rt
+                .regexp_programs
+                .has_code(program, matches!(string::view(cx, flat), JsStr::Latin1(_)))
+        {
             break crate::error::stack_overflow(cx);
         }
         let r = {

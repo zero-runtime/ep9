@@ -11,7 +11,7 @@
 //! | `edge_items` | the edge items of the plan's table at the trait (start and `lastIndex` bounds, sticky, the start inside a surrogate pair, split's searcher, duplicate names, indices): RX1 and RX0 give node's result |
 //! | `stack_overflow_is_a_range_error` | `/(a)*b/` on 6,000,000 `a` fills the backtrack stack: `RangeError: Maximum call stack size exceeded`, as node v24.22.2 |
 //! | `uv_flags_text`, `too_large_text`, `compile_error_text` | the SyntaxError texts: the flags `uv` (RX0's text), a pattern whose code is too large (at the exec, as V8), a parse error (V8's text) |
-//! | `native_stack_check` | near the native limit a compile and an exec throw the RangeError and do not crash; above it both run |
+//! | `native_stack_check` | near the native limit a compile and an exec that makes code (a new program, a new subject form) throw the RangeError and do not crash; an exec of code made before runs there, as with RX0; above the line all run |
 //! | `rx1_native_need_covers_the_deepest_patterns` | the probe of `RX1_NATIVE_NEED`: the stack of the deepest compile, first exec of each form and drop (stack painting), below the value of this profile |
 //! | `scratch_has_the_rx0_layout` | `Rx1Scratch` has the size and the alignment of `Rx0Scratch` (also const checks); prints both |
 
@@ -26,7 +26,7 @@ use crate::abi::MatchRecord;
 use crate::regexp::group_names;
 use crate::regexp_rx1::{RX1_NATIVE_NEED, Rx1, Rx1Scratch};
 use crate::runtime::Runtime;
-use crate::{Cx, Dispatch, Isolate, JsObject, Local};
+use crate::{Cx, Dispatch, Isolate, JsObject, JsString, Local};
 
 // ---- the corpora ------------------------------------------------------------------------------
 
@@ -688,6 +688,18 @@ fn at_stack_below<R>(below: usize, f: &mut dyn FnMut() -> R) -> R {
     r
 }
 
+/// One exec of `r` on the string `s` from 0: the whole match, `None`, or the error text.
+fn exec_on<'s>(
+    cx: &mut Cx<'s>,
+    rt: &Runtime,
+    r: Local<'s, JsObject>,
+    s: Local<'s, JsString>,
+) -> Result<Option<String>, String> {
+    cx.regexp_exec(r, s, 0)
+        .map(|m| m.map(|m| whole(&m)))
+        .map_err(|_| take_error(cx, rt))
+}
+
 #[test]
 fn native_stack_check() {
     let out = std::thread::Builder::new()
@@ -701,24 +713,29 @@ fn native_stack_check() {
                 let mut cx = Cx::new(&mut iso.cx);
                 let cx = &mut cx;
                 let r = create(cx, rt, "b+", "").unwrap();
+                // Compiled, never run: it has no code yet.
+                let fresh = create(cx, rt, "c+", "").unwrap();
                 let s = cx.new_string("abbc").unwrap();
-                let top = (
-                    cx.regexp_exec(r, s, 0).unwrap().map(|m| whole(&m)),
-                    create(cx, rt, "c+", "").is_ok(),
-                );
+                let wide = cx.new_string("abb\u{4e2d}").unwrap();
+                // Makes the Latin-1 code of `r`.
+                let top = exec_on(cx, rt, r, s);
                 // Below the line of the check, but far above the limit itself (the error
                 // needs some stack).
                 let deep = at_stack_below(limit + RX1_NATIVE_NEED - (8 << 10), &mut || {
                     let sp = ep9_platform::stack_pointer();
                     assert!(sp > limit + (64 << 10), "room for the error");
-                    let created = create(cx, rt, "d+", "").map(|_| ());
-                    let ran = cx
-                        .regexp_exec(r, s, 0)
-                        .map(|m| m.map(|m| whole(&m)))
-                        .map_err(|_| take_error(cx, rt));
-                    (created, ran)
+                    (
+                        // A compile.
+                        create(cx, rt, "d+", "").map(|_| ()),
+                        // The code of this form is made: a flat loop, it runs (RX0 and V8 too).
+                        exec_on(cx, rt, r, s),
+                        // The UTF-16 code of `r` is not made yet.
+                        exec_on(cx, rt, r, wide),
+                        // No code of `fresh` is made yet.
+                        exec_on(cx, rt, fresh, s),
+                    )
                 });
-                let again = cx.regexp_exec(r, s, 0).unwrap().map(|m| whole(&m));
+                let again = (exec_on(cx, rt, r, wide), exec_on(cx, rt, fresh, s));
                 (top, deep, again)
             };
             iso.collect_garbage();
@@ -729,12 +746,18 @@ fn native_stack_check() {
         .join()
         .unwrap();
     let range = "RangeError: Maximum call stack size exceeded".to_owned();
+    let at = |m: &str| Ok(Some(m.to_owned()));
     assert_eq!(
         out,
         (
-            (Some("1-3".to_owned()), true),
-            (Err(range.clone()), Err(range)),
-            Some("1-3".to_owned())
+            at("1-3"),
+            (
+                Err(range.clone()),
+                at("1-3"),
+                Err(range.clone()),
+                Err(range)
+            ),
+            (at("1-3"), at("3-4"))
         )
     );
 }

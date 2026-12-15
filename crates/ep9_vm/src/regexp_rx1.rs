@@ -26,11 +26,12 @@
 //!
 //! Native stack: the interpreter is a flat loop, but the parser, the node compile and the
 //! code generator recurse (groups at most `ep9_rx1::MAX_NESTING` deep, the code generator at
-//! most 100 levels). `regexp.rs` calls [`native_stack_ok`] before each compile and each exec
-//! (an exec makes the code of its subject form at its first run): it asks for
-//! [`RX1_NATIVE_NEED`] bytes above `Runtime::native_limit`, else the RangeError "Maximum call
-//! stack size exceeded". The probe test `rx1_native_need_covers_the_deepest_patterns`
-//! (`tests/regexp_rx1.rs`) measures the deepest compile and checks both values.
+//! most 100 levels). `regexp.rs` calls [`native_stack_ok`] before each compile and before
+//! each exec that makes code (the first exec of a subject form; an exec of code made before
+//! is a flat loop, as with RX0): it asks for [`RX1_NATIVE_NEED`] bytes above
+//! `Runtime::native_limit`, else the RangeError "Maximum call stack size exceeded". The probe
+//! test `rx1_native_need_covers_the_deepest_patterns` (`tests/regexp_rx1.rs`) measures the
+//! deepest compile and checks both values.
 
 use core::mem::{align_of, size_of};
 
@@ -101,17 +102,19 @@ impl Default for Rx1Scratch {
 const _: () = assert!(size_of::<Rx1Scratch>() == size_of::<Rx0Scratch>());
 const _: () = assert!(align_of::<Rx1Scratch>() == align_of::<Rx0Scratch>());
 
-/// The native stack that an RX1 compile or exec may use, in bytes: more than the deepest
-/// parse, node compile, code generation and check of the probe test
+/// The native stack that an RX1 compile, or an exec that makes code, may use, in bytes: more
+/// than the deepest parse, node compile, code generation and check of the probe test
 /// (`rx1_native_need_covers_the_deepest_patterns`), with room. A debug build has larger frames.
 #[cfg(debug_assertions)]
 pub(crate) const RX1_NATIVE_NEED: usize = 1 << 20;
-/// The native stack that an RX1 compile or exec may use, in bytes (the debug value's doc).
+/// The native stack that an RX1 compile, or an exec that makes code, may use, in bytes (the
+/// debug value's doc).
 #[cfg(not(debug_assertions))]
 pub(crate) const RX1_NATIVE_NEED: usize = 256 << 10;
 
 /// True when the native stack has [`RX1_NATIVE_NEED`] bytes above `Runtime::native_limit`:
-/// an RX1 compile or exec may run here. Reads the stack pointer and the limit only.
+/// an RX1 compile, or an exec that makes code, may run here. Reads the stack pointer and the
+/// limit only.
 #[inline]
 pub(crate) fn native_stack_ok(rt: &Runtime) -> bool {
     ep9_platform::stack_pointer() > rt.native_limit + RX1_NATIVE_NEED
