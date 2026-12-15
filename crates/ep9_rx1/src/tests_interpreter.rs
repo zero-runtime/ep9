@@ -1,0 +1,902 @@
+//! Unit tests of port step 5 (the interpreter, the check of the code, the [`Regex`] API).
+//!
+//! ```text
+//! the fixture patterns (tests/compiler_exec.txt, tests/bytecode_start.txt)
+//!   x the oracle subjects (and the fixture subjects) x every start 0..=length
+//!   x one-byte code on Latin-1 subjects, two-byte code on every subject
+//!   x peephole on and off x position_from_end off and on
+//!   -> the interpreter == the test runner (bytecode/runner.rs, the step-4 oracle)
+//! the fixture rows through Regex::exec (its own position_from_end, the quick check)
+//!   == node
+//! verify: every generated code passes; hand-made bad code is refused
+//! the stack cap, the poll rule, the end anchoring, the quick check
+//! the test262 pairs (ignored test): the interpreter == the runner
+//! ```
+
+use super::*;
+use crate::bytecode::{Bytecode, BytecodeGenerator, Code, operand, runner};
+use crate::compiler::{AssembleOptions, FrequencyCollator};
+use crate::interpreter::{self, BacktrackStack, Limits, Outcome, verify};
+use crate::macro_assembler::MacroAssembler;
+use crate::regex::quick_check_rejects;
+use crate::tests_bytecode::{
+    RUN_STEPS, corpus, has_scan, on_big_stack, oracle_subjects, start_rows,
+};
+use crate::tests_compiler::{flags, rows};
+
+type Groups = runner::Groups;
+
+fn units(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+fn is_latin1(s: &[u16]) -> bool {
+    s.iter().all(|&c| c <= 0xff)
+}
+
+fn latin1(s: &[u16]) -> Vec<u8> {
+    s.iter()
+        .map(|&c| u8::try_from(c).expect("a Latin-1 unit"))
+        .collect()
+}
+
+fn never() -> bool {
+    false
+}
+
+/// The spans in the capture registers (the rule of `Regex::exec`).
+fn spans(registers: &[i32], capture_count: u32) -> Vec<Option<(usize, usize)>> {
+    registers[..2 * (capture_count as usize + 1)]
+        .chunks_exact(2)
+        .map(|s| (s[0] >= 0 && s[1] >= 0).then_some((s[0] as usize, s[1] as usize)))
+        .collect()
+}
+
+/// Runs `code` with the interpreter (one-byte code reads the subject as Latin-1).
+fn interpret(
+    code: &Code,
+    subject: &[u16],
+    start: usize,
+    limits: Limits,
+    poll: &mut dyn FnMut() -> bool,
+) -> (Outcome, Vec<i32>) {
+    let mut registers = Vec::new();
+    let mut stack = BacktrackStack::new();
+    let outcome = if code.one_byte() {
+        let s = latin1(subject);
+        interpreter::run(code, &s, start, &mut registers, &mut stack, limits, poll)
+    } else {
+        interpreter::run(
+            code,
+            subject,
+            start,
+            &mut registers,
+            &mut stack,
+            limits,
+            poll,
+        )
+    };
+    (outcome, registers)
+}
+
+/// The interpreter's groups (a panic on an outcome other than a match or no match).
+fn interpret_groups(code: &Code, subject: &[u16], start: usize) -> Groups {
+    let (outcome, registers) = interpret(code, subject, start, Limits::default(), &mut never);
+    match outcome {
+        Outcome::Match => Some(spans(&registers, code.capture_count())),
+        Outcome::NoMatch => None,
+        other => panic!("outcome {other:?}"),
+    }
+}
+
+fn program_of(pattern: &str, f: &str, one_byte: bool) -> Program {
+    let u = units(pattern);
+    let parsed = parse(&u, flags(f)).expect("parses");
+    compile(
+        &parsed,
+        flags(f),
+        CompileOptions::for_source(one_byte, u.len()),
+    )
+    .expect("compiles")
+}
+
+fn code_of(pattern: &str, f: &str, one_byte: bool) -> Code {
+    let program = program_of(pattern, f, one_byte);
+    let options = AssembleOptions {
+        peephole: true,
+        position_from_end: program.position_from_end(),
+    };
+    program
+        .assemble(&FrequencyCollator::default(), options)
+        .expect("assembles")
+}
+
+/// The (flags, pattern) pairs of both fixtures, with the subjects each fixture gives them.
+fn fixture_pairs() -> Vec<(String, Vec<u16>, Vec<Vec<u16>>)> {
+    let mut out: Vec<(String, Vec<u16>, Vec<Vec<u16>>)> = Vec::new();
+    let mut add =
+        |f: &str, p: &[u16], s: &[u16]| match out.iter_mut().find(|(g, q, _)| g == f && q == p) {
+            Some((_, _, subjects)) => {
+                if !subjects.iter().any(|t| t == s) {
+                    subjects.push(s.to_vec());
+                }
+            }
+            None => out.push((f.to_owned(), p.to_vec(), vec![s.to_vec()])),
+        };
+    for row in rows(include_str!("../tests/compiler_exec.txt")) {
+        add(&row.flags, &row.pattern, &row.subject);
+    }
+    for row in start_rows(include_str!("../tests/bytecode_start.txt")) {
+        add(&row.flags, &row.pattern, &row.subject);
+    }
+    out
+}
+
+/// Every code a pattern can get: each form its subjects allow, peephole off and on,
+/// `position_from_end` off and as the tree gives it.
+fn codes(pattern: &[u16], f: Flags, one_byte: bool) -> Vec<Code> {
+    let parsed = parse(pattern, f).expect("the fixture parses");
+    let options = CompileOptions::for_source(one_byte, pattern.len());
+    let program = compile(&parsed, f, options).expect("the fixture compiles");
+    let mut from_ends = vec![None];
+    if program.position_from_end().is_some() {
+        from_ends.push(program.position_from_end());
+    }
+    let mut out = Vec::new();
+    for peephole in [false, true] {
+        for &position_from_end in &from_ends {
+            let options = AssembleOptions {
+                peephole,
+                position_from_end,
+            };
+            out.push(
+                program
+                    .assemble(&FrequencyCollator::default(), options)
+                    .expect("assembles"),
+            );
+        }
+    }
+    out
+}
+
+#[test]
+fn interpreter_matches_the_runner() {
+    let (runs, skipped, report) = on_big_stack(|| {
+        let (mut runs, mut skipped) = (0usize, 0usize);
+        let mut report = Vec::new();
+        for (f, pattern, fixture_subjects) in fixture_pairs() {
+            let fl = flags(&f);
+            let mut subjects = oracle_subjects(&pattern);
+            for s in fixture_subjects {
+                if !subjects.contains(&s) {
+                    subjects.push(s);
+                }
+            }
+            for one_byte in [false, true] {
+                for code in codes(&pattern, fl, one_byte) {
+                    for subject in &subjects {
+                        if one_byte && !is_latin1(subject) {
+                            continue;
+                        }
+                        for start in 0..=subject.len() {
+                            let Ok(expected) = runner::exec_at(&code, subject, start, RUN_STEPS)
+                            else {
+                                skipped += 1;
+                                continue;
+                            };
+                            runs += 1;
+                            let got = interpret_groups(&code, subject, start);
+                            if got != expected {
+                                report.push(format!(
+                                    "/{}/{f} on \"{}\" from {start} (one-byte {one_byte}): \
+                                     got {got:?}, runner {expected:?}\n{}",
+                                    corpus::escape(&pattern),
+                                    corpus::escape(subject),
+                                    code.disassemble()
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (runs, skipped, report)
+    });
+    println!("runs {runs}, skipped (runner out of steps) {skipped}");
+    assert!(
+        report.is_empty(),
+        "{} differences:\n{}",
+        report.len(),
+        report.join("\n")
+    );
+    assert!(runs > 100_000, "{runs} runs");
+}
+
+#[test]
+fn every_generated_code_verifies() {
+    let (count, report) = on_big_stack(|| {
+        let mut count = 0;
+        let mut report = Vec::new();
+        for (f, pattern, _) in fixture_pairs() {
+            for one_byte in [false, true] {
+                for code in codes(&pattern, flags(&f), one_byte) {
+                    count += 1;
+                    if let Err(bad) = verify(&code) {
+                        report.push(format!(
+                            "/{}/{f} (one-byte {one_byte}): {bad}\n{}",
+                            corpus::escape(&pattern),
+                            code.disassemble()
+                        ));
+                    }
+                }
+            }
+        }
+        (count, report)
+    });
+    assert!(count > 1000, "{count} codes");
+    assert!(report.is_empty(), "{}", report.join("\n"));
+}
+
+/// A small valid code: `Load; CheckCharacter 'x'; Succeed`, with the fail target pushed.
+fn small_code(one_byte: bool) -> Code {
+    let mut g = BytecodeGenerator::new(one_byte);
+    let fail = g.new_label();
+    let found = g.new_label();
+    g.push_backtrack(fail);
+    g.load_current_character(0, Some(fail), true, 1, None);
+    g.check_character(u32::from(b'x'), Some(found));
+    g.go_to(Some(fail));
+    g.bind(found);
+    g.write_current_position_to_register(0, 0);
+    g.write_current_position_to_register(1, 1);
+    g.succeed();
+    g.bind(fail);
+    g.fail();
+    g.finish(2, 0, false)
+}
+
+/// The offset of the first `bc` in `code`.
+fn find(code: &Code, bc: Bytecode) -> usize {
+    code.bytecodes()
+        .into_iter()
+        .find(|&(_, b)| b == bc)
+        .map(|(pc, _)| pc)
+        .unwrap_or_else(|| panic!("no {}:\n{}", bc.name(), code.disassemble()))
+}
+
+fn with_bytes(code: &Code, bytes: Vec<u8>) -> Code {
+    Code {
+        bytes,
+        ..code.clone()
+    }
+}
+
+#[test]
+fn bad_code_is_refused() {
+    let good = small_code(true);
+    verify(&good).expect("the small code is valid");
+    let x: Vec<u16> = units("ax");
+    assert_eq!(interpret_groups(&good, &x, 0), Some(vec![Some((1, 2))]));
+
+    let refused = |code: &Code, what: &str| {
+        let bad = verify(code).expect_err(what);
+        assert_eq!(bad.what, what, "{bad}");
+    };
+    // An opcode past the list, and Break.
+    let mut bytes = good.bytes().to_vec();
+    bytes[0] = 0xff;
+    refused(&with_bytes(&good, bytes), "not a bytecode");
+    let mut bytes = good.bytes().to_vec();
+    bytes[0] = Bytecode::Break as u8;
+    refused(&with_bytes(&good, bytes), "not a bytecode");
+    // A jump into the middle of a bytecode.
+    let pc = find(&good, Bytecode::CheckCharacter);
+    let at = pc + Bytecode::CheckCharacter.operand_offset(1);
+    let mut bytes = good.bytes().to_vec();
+    let target = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) + 1;
+    bytes[at..at + 4].copy_from_slice(&target.to_le_bytes());
+    refused(
+        &with_bytes(&good, bytes),
+        "a jump into the middle of a bytecode",
+    );
+    // A jump out of the array.
+    let mut bytes = good.bytes().to_vec();
+    bytes[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    refused(&with_bytes(&good, bytes), "a jump out of the array");
+    // A register at the count.
+    let pc = find(&good, Bytecode::WriteCurrentPositionToRegister);
+    let at = pc + Bytecode::WriteCurrentPositionToRegister.operand_offset(0);
+    let mut bytes = good.bytes().to_vec();
+    bytes[at..at + 2].copy_from_slice(&2u16.to_le_bytes());
+    refused(&with_bytes(&good, bytes), "a register out of range");
+    // Fewer registers than the captures need.
+    refused(
+        &Code {
+            register_count: 1,
+            ..good.clone()
+        },
+        "fewer registers than capture registers",
+    );
+    // A short table: the code ends inside a CheckBitInTable.
+    let mut g = BytecodeGenerator::new(true);
+    let fail = g.new_label();
+    g.push_backtrack(fail);
+    g.load_current_character(0, Some(fail), true, 1, None);
+    g.check_bit_in_table(&[1; 128], Some(fail));
+    g.bind(fail);
+    g.fail();
+    let table = g.finish(2, 0, false);
+    verify(&table).expect("the table code is valid");
+    let pc = find(&table, Bytecode::CheckBitInTable);
+    refused(
+        &with_bytes(&table, table.bytes()[..pc + 10].to_vec()),
+        "the bytecode does not fit in the array",
+    );
+    // The last bytecode falls through the end (the Backtrack the generator adds is cut).
+    let mut g = BytecodeGenerator::new(true);
+    g.advance_current_position(1);
+    let open_end = g.finish(2, 0, false);
+    let pc = find(&open_end, Bytecode::Backtrack);
+    refused(
+        &with_bytes(&open_end, open_end.bytes()[..pc].to_vec()),
+        "the last bytecode falls through the end",
+    );
+    // A 4-character load in two-byte code.
+    let mut bytes = good.bytes().to_vec();
+    let pc = find(&good, Bytecode::LoadCurrentCharacter);
+    bytes[pc] = Bytecode::Load4CurrentChars as u8;
+    let four = with_bytes(&good, bytes);
+    verify(&four).expect("one-byte code may load 4");
+    refused(
+        &Code {
+            one_byte: false,
+            ..four
+        },
+        "a 4-character load in two-byte code",
+    );
+    // An empty clear, and no code at all.
+    let mut g = BytecodeGenerator::new(true);
+    g.clear_registers(0, 1);
+    g.succeed();
+    let clear = g.finish(2, 0, false);
+    verify(&clear).expect("a clear of 0..=1");
+    let mut bytes = clear.bytes().to_vec();
+    let from = Bytecode::ClearRegisters.operand_offset(0);
+    let to = Bytecode::ClearRegisters.operand_offset(1);
+    bytes[from..from + 2].copy_from_slice(&1u16.to_le_bytes());
+    bytes[to..to + 2].copy_from_slice(&0u16.to_le_bytes());
+    refused(
+        &with_bytes(&clear, bytes),
+        "a clear of an empty register range",
+    );
+    refused(&with_bytes(&good, Vec::new()), "no bytecode");
+    // \s is a special class only in one-byte code; \S never.
+    for (one_byte, set, ok) in [
+        (
+            true,
+            crate::bytecode::StandardCharacterSet::Whitespace,
+            true,
+        ),
+        (
+            false,
+            crate::bytecode::StandardCharacterSet::Whitespace,
+            false,
+        ),
+        (
+            true,
+            crate::bytecode::StandardCharacterSet::NotWhitespace,
+            false,
+        ),
+    ] {
+        let mut g = BytecodeGenerator::new(one_byte);
+        let fail = g.new_label();
+        g.push_backtrack(fail);
+        g.load_current_character(0, Some(fail), true, 1, None);
+        // Written by hand: the generator asserts the set is one it may use.
+        let pc = g.bytes().len();
+        g.check_character(0, Some(fail));
+        g.succeed();
+        g.bind(fail);
+        g.fail();
+        let code = g.finish(2, 0, false);
+        let mut bytes = code.bytes().to_vec();
+        bytes[pc] = Bytecode::CheckSpecialClassRanges as u8;
+        bytes[pc + Bytecode::CheckSpecialClassRanges.operand_offset(0)] = set as u8;
+        let code = with_bytes(&code, bytes);
+        if ok {
+            verify(&code).expect("a set the interpreter tests");
+        } else {
+            refused(&code, "a standard set the interpreter does not test");
+        }
+    }
+}
+
+#[test]
+fn stack_cap() {
+    assert_eq!(interpreter::MAX_ENTRIES, 16_777_216);
+    for one_byte in [false, true] {
+        let code = code_of("(a)*b", "", one_byte);
+        let subject = units(&"a".repeat(100));
+        let small = Limits { stack_entries: 64 };
+        let (outcome, _) = interpret(&code, &subject, 0, small, &mut never);
+        assert_eq!(outcome, Outcome::StackOverflow);
+        let (outcome, _) = interpret(&code, &subject, 0, Limits::default(), &mut never);
+        assert_eq!(outcome, Outcome::NoMatch);
+        // With a b the same cap still overflows: the stack grows before the b is seen.
+        let mut with_b = subject.clone();
+        with_b.push(u16::from(b'b'));
+        let (outcome, _) = interpret(&code, &with_b, 0, small, &mut never);
+        assert_eq!(outcome, Outcome::StackOverflow);
+        let (outcome, registers) = interpret(&code, &with_b, 0, Limits::default(), &mut never);
+        assert_eq!(outcome, Outcome::Match);
+        assert_eq!(spans(&registers, 1), vec![Some((0, 101)), Some((99, 100))]);
+    }
+}
+
+/// The smallest stack cap with which `/(a)*b/` runs on `n` units `a` without an overflow.
+fn least_cap(code: &Code, n: usize) -> usize {
+    let subject = units(&"a".repeat(n));
+    let fits = |cap: usize| {
+        let limits = Limits { stack_entries: cap };
+        interpret(code, &subject, 0, limits, &mut never).0 != Outcome::StackOverflow
+    };
+    let (mut lo, mut hi) = (0usize, 64 * n + 64);
+    assert!(fits(hi));
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        if fits(mid) { hi = mid } else { lo = mid }
+    }
+    hi
+}
+
+/// The stack entries one turn of the `(a)*` loop pushes (the VM test of the RangeError picks
+/// its subject length from this count).
+#[test]
+fn pushes_per_loop_turn() {
+    for one_byte in [false, true] {
+        let code = code_of("(a)*b", "", one_byte);
+        let caps: Vec<usize> = [50, 100, 150]
+            .iter()
+            .map(|&n| least_cap(&code, n))
+            .collect();
+        let per_turn = (caps[1] - caps[0]) / 50;
+        assert_eq!(caps[1] - caps[0], caps[2] - caps[1], "{caps:?}");
+        assert!((caps[1] - caps[0]).is_multiple_of(50), "{caps:?}");
+        println!(
+            "/(a)*b/ one-byte {one_byte}: {per_turn} entries per loop turn, {} at 50 units",
+            caps[0]
+        );
+        assert!((1..=8).contains(&per_turn), "{per_turn}");
+    }
+}
+
+#[test]
+fn poll_rules() {
+    // One poll before the search: a true at the first call stops the run before a step.
+    let code = code_of("a", "", true);
+    let mut calls = 0;
+    let (outcome, _) = interpret(&code, &units("a"), 0, Limits::default(), &mut || {
+        calls += 1;
+        true
+    });
+    assert_eq!((outcome, calls), (Outcome::Interrupted, 1));
+    let mut calls = 0;
+    let (outcome, _) = interpret(&code, &units("a"), 0, Limits::default(), &mut || {
+        calls += 1;
+        false
+    });
+    assert_eq!((outcome, calls), (Outcome::Match, 1));
+
+    // A backtracking blow-up polls, and a true at call N ends it at call N.
+    for one_byte in [false, true] {
+        let code = code_of("(a+)+b", "", one_byte);
+        let subject = units(&"a".repeat(40));
+        for n in [2, 5] {
+            let mut calls = 0;
+            let (outcome, _) = interpret(&code, &subject, 0, Limits::default(), &mut || {
+                calls += 1;
+                calls == n
+            });
+            assert_eq!((outcome, calls), (Outcome::Interrupted, n));
+        }
+    }
+
+    // A loop with no backtrack polls through its jump back: one tick per turn.
+    let mut g = BytecodeGenerator::new(true);
+    let top = g.new_label();
+    let done = g.new_label();
+    let fail = g.new_label();
+    g.push_backtrack(fail);
+    g.bind(top);
+    g.check_position(0, Some(done));
+    g.advance_current_position(1);
+    g.go_to(Some(top));
+    g.bind(done);
+    g.write_current_position_to_register(1, 0);
+    g.set_register(0, 0);
+    g.succeed();
+    g.bind(fail);
+    g.fail();
+    let walk = g.finish(2, 0, false);
+    verify(&walk).expect("valid");
+    let n = 5 * interpreter::POLL_INTERVAL as usize + 10;
+    let subject = vec![u16::from(b'a'); n];
+    let mut calls = 0;
+    let (outcome, registers) = interpret(&walk, &subject, 0, Limits::default(), &mut || {
+        calls += 1;
+        false
+    });
+    assert_eq!(outcome, Outcome::Match);
+    assert_eq!(spans(&registers, 0), vec![Some((0, n))]);
+    assert_eq!(calls, 1 + 5, "the entry poll and one per interval");
+
+    // A SkipUntil* scan polls once per SCAN_POLL_UNITS units.
+    let code = code_of("x", "", true);
+    assert!(has_scan(&code), "{}", code.disassemble());
+    let n = 3 * interpreter::SCAN_POLL_UNITS as usize + 100;
+    let subject = vec![u16::from(b'a'); n];
+    let mut calls = 0;
+    let (outcome, _) = interpret(&code, &subject, 0, Limits::default(), &mut || {
+        calls += 1;
+        false
+    });
+    assert_eq!(outcome, Outcome::NoMatch);
+    assert!(calls >= 2, "{calls} polls");
+    let mut calls = 0;
+    let (outcome, _) = interpret(&code, &subject, 0, Limits::default(), &mut || {
+        calls += 1;
+        calls == 2
+    });
+    assert_eq!((outcome, calls), (Outcome::Interrupted, 2));
+}
+
+#[test]
+fn anchored_at_end() {
+    for (pattern, f, expected) in [
+        ("a$", "", Some(1)),
+        ("(?:a|bc)$", "", Some(2)),
+        ("(?:a$|bc$)", "", Some(2)),
+        ("(a)$", "g", Some(1)),
+        ("^a$", "", None),
+        ("a$", "y", None),
+        ("a{2000}$", "", None),
+        ("a{1023}$", "", Some(1023)),
+        ("a{1024}$", "", None),
+        ("a*$", "", None),
+        ("a$", "m", None),
+        ("a(?=$)", "", None),
+        ("a$b?", "", None),
+        ("a$(?:)", "", Some(1)),
+    ] {
+        for one_byte in [false, true] {
+            let program = program_of(pattern, f, one_byte);
+            assert_eq!(program.position_from_end(), expected, "/{pattern}/{f}");
+        }
+    }
+    // Where the start fixture names node's end-anchored start, the tree gives it too.
+    let mut named = 0;
+    for row in start_rows(include_str!("../tests/bytecode_start.txt")) {
+        let Some(from_end) = row.from_end else {
+            continue;
+        };
+        named += 1;
+        let parsed = parse(&row.pattern, flags(&row.flags)).expect("parses");
+        let options = CompileOptions::for_source(false, row.pattern.len());
+        let program = compile(&parsed, flags(&row.flags), options).expect("compiles");
+        assert_eq!(
+            program.position_from_end(),
+            Some(from_end),
+            "/{}/{}",
+            corpus::escape(&row.pattern),
+            row.flags
+        );
+    }
+    assert!(named > 5, "{named} fixture rows with an end-anchored start");
+}
+
+/// One exec through the API, with no interrupt.
+fn regex_exec(re: &Regex, subject: &[u16], one_byte: bool, start: usize, quick: bool) -> Groups {
+    let mut out = Vec::new();
+    let mut scratch = Scratch::default();
+    let s = latin1_or_not(subject, one_byte);
+    let subject = match &s {
+        Some(bytes) => Subject::Latin1(bytes),
+        None => Subject::Utf16(subject),
+    };
+    match re.exec_with(subject, start, &mut out, &mut scratch, &mut never, quick) {
+        Outcome::Match => Some(out),
+        Outcome::NoMatch => {
+            assert!(out.is_empty());
+            None
+        }
+        other => panic!("outcome {other:?}"),
+    }
+}
+
+fn latin1_or_not(subject: &[u16], one_byte: bool) -> Option<Vec<u8>> {
+    one_byte.then(|| latin1(subject))
+}
+
+#[test]
+fn regex_matches_node() {
+    let (runs, report) = on_big_stack(|| {
+        let mut runs = 0;
+        let mut report = Vec::new();
+        let mut check = |f: &str, pattern: &[u16], subject: &[u16], start: usize, node: &Groups| {
+            let re = Regex::new(pattern, flags(f)).expect("the fixture compiles");
+            for one_byte in [false, true] {
+                if one_byte && !is_latin1(subject) {
+                    continue;
+                }
+                runs += 1;
+                let got = regex_exec(&re, subject, one_byte, start, true);
+                if got != *node {
+                    report.push(format!(
+                        "/{}/{f} on \"{}\" from {start} (one-byte {one_byte}): got {got:?}, \
+                         node {node:?}",
+                        corpus::escape(pattern),
+                        corpus::escape(subject)
+                    ));
+                }
+            }
+        };
+        for row in rows(include_str!("../tests/compiler_exec.txt")) {
+            check(&row.flags, &row.pattern, &row.subject, 0, &row.expected);
+        }
+        for row in start_rows(include_str!("../tests/bytecode_start.txt")) {
+            for (start, node) in &row.runs {
+                check(&row.flags, &row.pattern, &row.subject, *start, node);
+            }
+        }
+        (runs, report)
+    });
+    assert!(
+        report.is_empty(),
+        "{} differences:\n{}",
+        report.len(),
+        report.join("\n")
+    );
+    assert!(runs > 5000, "{runs} runs");
+}
+
+#[test]
+fn quick_reject_keeps_results() {
+    let (runs, rejected, report) = on_big_stack(|| {
+        let (mut runs, mut rejected) = (0usize, 0usize);
+        let mut report = Vec::new();
+        for (f, pattern, fixture_subjects) in fixture_pairs() {
+            let re = Regex::new(&pattern, flags(&f)).expect("the fixture compiles");
+            let filters = compile(
+                &parse(&pattern, flags(&f)).expect("parses"),
+                flags(&f),
+                CompileOptions::for_source(true, pattern.len()),
+            )
+            .expect("compiles")
+            .quick_check_filters();
+            let mut subjects = oracle_subjects(&pattern);
+            subjects.extend(fixture_subjects);
+            for subject in subjects.iter().filter(|s| is_latin1(s)) {
+                for start in 0..=subject.len() {
+                    runs += 1;
+                    let on = regex_exec(&re, subject, true, start, true);
+                    let off = regex_exec(&re, subject, true, start, false);
+                    if on != off {
+                        report.push(format!(
+                            "/{}/{f} on \"{}\" from {start}: filters on {on:?}, off {off:?}",
+                            corpus::escape(&pattern),
+                            corpus::escape(subject)
+                        ));
+                    }
+                    if quick_check_rejects(&filters, &latin1(subject), start) {
+                        rejected += 1;
+                    }
+                }
+            }
+        }
+        (runs, rejected, report)
+    });
+    assert!(report.is_empty(), "{}", report.join("\n"));
+    assert!(runs > 10_000, "{runs} runs");
+    // The filters are live: some starts are rejected without a run.
+    assert!(rejected > 100, "{rejected} starts rejected");
+}
+
+#[test]
+fn regex_api() {
+    let re = Regex::new(&units("$"), Flags::empty()).expect("compiles");
+    assert!(!re.has_code(true) && !re.has_code(false));
+    let ab = units("ab");
+    // start > length: no match, and still one poll.
+    let mut out = vec![Some((9, 9))];
+    let mut scratch = Scratch::default();
+    let mut calls = 0;
+    let outcome = re.exec(Subject::Utf16(&ab), 3, &mut out, &mut scratch, &mut || {
+        calls += 1;
+        false
+    });
+    assert_eq!((outcome, calls), (Outcome::NoMatch, 1));
+    assert!(out.is_empty());
+    assert!(!re.has_code(false), "no code for an exec past the end");
+    // start == length runs.
+    let outcome = re.exec(Subject::Utf16(&ab), 2, &mut out, &mut scratch, &mut never);
+    assert_eq!(outcome, Outcome::Match);
+    assert_eq!(out, vec![Some((2, 2))]);
+    // Only the form that ran has code.
+    assert!(re.has_code(false) && !re.has_code(true));
+    let outcome = re.exec(
+        Subject::Latin1(b"ab"),
+        0,
+        &mut out,
+        &mut scratch,
+        &mut never,
+    );
+    assert_eq!(outcome, Outcome::Match);
+    assert_eq!(out, vec![Some((2, 2))]);
+    assert!(re.has_code(true));
+    assert!(re.code(true).expect("code").one_byte());
+    assert!(!re.code(false).expect("code").one_byte());
+
+    // Too many registers: refused at creation, as RX0 refuses it.
+    let mut p = "(a)".repeat(MAX_CAPTURES as usize);
+    p.push_str("(?=a)");
+    assert_eq!(
+        Regex::new(&units(&p), Flags::empty()).map(|_| ()),
+        Err(Error::TooLarge)
+    );
+    assert_eq!(
+        Regex::new(&units("a**"), Flags::empty()).map(|_| ()),
+        Err(Error::NothingToRepeat)
+    );
+
+    // Groups, names, and an unset group.
+    let re = Regex::new(&units("(?<x>a)|(?<y>b)"), Flags::empty()).expect("compiles");
+    assert_eq!(re.capture_count(), 2);
+    assert_eq!(re.named_captures(), &[(units("x"), 1), (units("y"), 2)][..]);
+    let outcome = re.exec(
+        Subject::Latin1(b"cb"),
+        0,
+        &mut out,
+        &mut scratch,
+        &mut never,
+    );
+    assert_eq!(outcome, Outcome::Match);
+    assert_eq!(out, vec![Some((1, 2)), None, Some((1, 2))]);
+
+    // A deep backtrack stack is not kept after the exec (sticky: one attempt, no search).
+    let re = Regex::new(&units("(a)*b"), Flags::STICKY).expect("compiles");
+    let subject = vec![b'a'; 200_000];
+    let outcome = re.exec(
+        Subject::Latin1(&subject),
+        0,
+        &mut out,
+        &mut scratch,
+        &mut never,
+    );
+    assert_eq!(outcome, Outcome::NoMatch);
+    assert!(
+        scratch.stack_bytes() <= interpreter::KEEP_BYTES,
+        "{} bytes kept",
+        scratch.stack_bytes()
+    );
+
+    // An interrupt during the run.
+    let re = Regex::new(&units("(a+)+b"), Flags::empty()).expect("compiles");
+    let subject = vec![b'a'; 40];
+    let mut calls = 0;
+    let outcome = re.exec(
+        Subject::Latin1(&subject),
+        0,
+        &mut out,
+        &mut scratch,
+        &mut || {
+            calls += 1;
+            calls == 3
+        },
+    );
+    assert_eq!((outcome, calls), (Outcome::Interrupted, 3));
+    assert!(out.is_empty());
+}
+
+/// The interpreter against the runner on every test262 pair, both forms, peephole off and
+/// on, every start.
+#[test]
+#[ignore = "needs third_party/test262 (scripts/sync-test262.sh); run with --ignored"]
+fn interpreter_matches_the_runner_on_the_test262_pairs() {
+    let (pairs, runs, skipped, report) = on_big_stack(|| {
+        let (pairs, _) = corpus::test262_pairs();
+        let (mut runs, mut skipped) = (0usize, 0usize);
+        let mut report = Vec::new();
+        for pair in &pairs {
+            let Some(f) = Flags::parse(&pair.flags) else {
+                continue;
+            };
+            let Ok(pattern) = parse(&pair.pattern, f) else {
+                continue;
+            };
+            let subjects = oracle_subjects(&pair.pattern);
+            for one_byte in [false, true] {
+                let options = CompileOptions::for_source(one_byte, pair.pattern.len());
+                let Ok(program) = compile(&pattern, f, options) else {
+                    skipped += 1;
+                    continue;
+                };
+                for peephole in [false, true] {
+                    let options = AssembleOptions {
+                        peephole,
+                        position_from_end: program.position_from_end(),
+                    };
+                    let Ok(code) = program.assemble(&FrequencyCollator::default(), options) else {
+                        skipped += 1;
+                        continue;
+                    };
+                    if let Err(bad) = verify(&code) {
+                        report.push(format!(
+                            "/{}/{}: {bad}",
+                            corpus::escape(&pair.pattern),
+                            corpus::escape(&pair.flags)
+                        ));
+                        continue;
+                    }
+                    for subject in &subjects {
+                        if one_byte && !is_latin1(subject) {
+                            continue;
+                        }
+                        for start in 0..=subject.len() {
+                            let Ok(expected) = runner::exec_at(&code, subject, start, RUN_STEPS)
+                            else {
+                                skipped += 1;
+                                continue;
+                            };
+                            runs += 1;
+                            let got = interpret_groups(&code, subject, start);
+                            if got != expected {
+                                report.push(format!(
+                                    "/{}/{} on \"{}\" from {start} (one-byte {one_byte}, \
+                                     peephole {peephole}): got {got:?}, runner {expected:?}",
+                                    corpus::escape(&pair.pattern),
+                                    corpus::escape(&pair.flags),
+                                    corpus::escape(subject)
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (pairs.len(), runs, skipped, report)
+    });
+    println!(
+        "pairs {pairs}, runs {runs}, skipped (compile error or out of steps) {skipped}, \
+         differences {}",
+        report.len()
+    );
+    assert!(runs > 100_000, "{runs} runs");
+    assert!(
+        report.is_empty(),
+        "{} differences:\n{}",
+        report.len(),
+        report.join("\n")
+    );
+}
+
+#[test]
+fn the_operand_reader_reads_what_the_generator_writes() {
+    // A negative offset, a full 32-bit mask and a high register number survive the trip.
+    let mut g = BytecodeGenerator::new(true);
+    let fail = g.new_label();
+    g.push_backtrack(fail);
+    g.advance_register(300, -7);
+    g.check_not_character_after_and(0x41, 0xffff_ffdf, Some(fail));
+    g.bind(fail);
+    g.fail();
+    let code = g.finish(301, 0, false);
+    let pc = find(&code, Bytecode::AdvanceRegister);
+    assert_eq!(operand(code.bytes(), pc, Bytecode::AdvanceRegister, 0), 300);
+    assert_eq!(operand(code.bytes(), pc, Bytecode::AdvanceRegister, 1), -7);
+    let pc = find(&code, Bytecode::CheckNotCharacterAfterAnd);
+    assert_eq!(
+        operand(code.bytes(), pc, Bytecode::CheckNotCharacterAfterAnd, 1),
+        0xffff_ffdf
+    );
+    verify(&code).expect("valid");
+}

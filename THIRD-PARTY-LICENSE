@@ -238,6 +238,14 @@ Ported:   crates/ep9_math/src/hypot.rs (Math.hypot, H36) from src/builtins/math.
           regexp-bytecode-peephole.cc and regexp-interpreter.cc, at main
           40f4b69c3bc25f2a9c1c4137e27c545b6b1183d0 (2026-11-02), to Rust (M16, lane
           L9).
+          crates/ep9_rx1/src/interpreter/ and regex.rs (RX1 port step 5, the
+          interpreter and the backend-shaped API) from src/regexp/regexp-interpreter.cc
+          (RawMatch, MatchInternal, BacktrackStack), regexp-stack.h,
+          regexp-macro-assembler.cc (the case-insensitive compares), regexp.cc
+          (RegExpImpl::Compile, IrregexpExec), regexp-ast.cc (IsCertainlyAnchoredAtEnd)
+          and src/objects/js-regexp.cc (QuickCheckRejects), at main
+          40f4b69c3bc25f2a9c1c4137e27c545b6b1183d0 (2026-11-02), to Rust (RX1 step 5,
+          lane L9).
           crates/ep9_rt/src/clone/write.rs and read.rs (structuredClone, map M4 W6
           piece P1 CLONE: the wire format version 15, the order of the reads, the
           checks of the reader) from src/objects/value-serializer.cc
