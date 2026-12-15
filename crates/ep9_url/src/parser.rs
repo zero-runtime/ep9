@@ -111,8 +111,8 @@ fn reserve_capacity(input_len: usize) -> u32 {
 /// authority state (or the file state with a file base) copies the same parts:
 /// [`reserve_relative`] of the bytes after the `:`. Any other input reserves ada's size
 /// ([`reserve_capacity`]), so an absolute input does not take the size of the base. The byte
-/// compare of the scheme comes last: most inputs with a scheme have the `//`. Out of line:
-/// the fast entry shares the body of [`parse_url_body`].
+/// compare of the scheme comes last ([`reserve_same_scheme`]): most inputs with a scheme have
+/// the `//`. Out of line: the fast entry shares the body of [`parse_url_body`].
 #[inline(never)]
 fn reserve_with_base(input_len: usize, base: &Url, input: &[u8]) -> u32 {
     let scheme_end = match input.split_first() {
@@ -128,10 +128,19 @@ fn reserve_with_base(input_len: usize, base: &Url, input: &[u8]) -> u32 {
         Some(parts) if scheme_end != 0 && parts.0.last() == Some(&b':') => parts,
         _ => return reserve_relative(input_len, base, input),
     };
-    if base.is_special()
-        && !rest.starts_with(b"//")
-        && scheme.eq_ignore_ascii_case(base.get_protocol())
-    {
+    if base.is_special() && !rest.starts_with(b"//") {
+        reserve_same_scheme(input_len, base, scheme, rest)
+    } else {
+        reserve_capacity(input_len)
+    }
+}
+
+/// The last test of [`reserve_with_base`]: whether `scheme` (with its `:`, any case) is the
+/// scheme of the special `base`. Out of line: few inputs come here, and without the call
+/// [`reserve_with_base`] saves no register.
+#[inline(never)]
+fn reserve_same_scheme(input_len: usize, base: &Url, scheme: &[u8], rest: &[u8]) -> u32 {
+    if scheme.eq_ignore_ascii_case(base.get_protocol()) {
         reserve_relative(input_len, base, rest)
     } else {
         reserve_capacity(input_len)
