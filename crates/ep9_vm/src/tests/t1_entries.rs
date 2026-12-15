@@ -25,7 +25,7 @@
 //!
 //! | Tests | What they show |
 //! |---|---|
-//! | `t1_entries_construct_*` | entry 20 gives the T0 result of each construct (a hit, a cold construct, a derived constructor that returns null, a constructor that throws, with the handler in the frame, in a T0 caller or nowhere) and leaves the construct site in the T0 state; through `call_any` the site misses that state (the A-1 control); another opcode is an internal error |
+//! | `t1_entries_construct_*` | entry 20 gives the T0 result of each construct (a hit, a cold construct, a derived constructor that returns null, a constructor that throws, with the handler in the frame, in a T0 caller or nowhere) and leaves the construct site in the T0 state (each branch of `construct_ic::miss`: a new handler, a hit, not cached, a handler refresh, megamorphic); through `call_any` the site misses that state (the A-1 control); another opcode is an internal error |
 //! | `t1_entries_unwind_frame_*` | entry 21 stops at its frame: a throw through n nested T1 frames walks n frames, entry 7 walks about n*n/2 (the B1 control); the results are the T0 results; with nothing pending it is an internal error |
 
 use core::cell::{Cell, RefCell};
@@ -45,6 +45,7 @@ use crate::kinds;
 use crate::layout::{self, NativeCx, RtFn0, RtFn1};
 use crate::native::install_code;
 use crate::object;
+use crate::runtime::Atom;
 use crate::shape;
 use crate::tests::{Asm, config, isolate, meta, unit};
 use crate::tier::{self, Family};
@@ -393,6 +394,7 @@ const HH_K: u32 = 12;
 /// 10 m(n)      try { return r(n) } catch (e) { return e + 2 }           (T1)
 /// 11 cm()      return m(20)                                             (T0)
 /// 12 hh()      try { throw 7 } catch (e) { return e + 3 }               (T1)
+/// 13 sp(C)     C.prototype = {}                                         (T0)
 /// ```
 ///
 /// `acc = C` before each `new`: new.target is the constructor, else the IC never hits.
@@ -489,7 +491,13 @@ fn program() -> VerifiedUnit {
         a.b.lda_smi(7).throw();
     });
 
-    let fns: [(&str, FunctionCode); 12] = [
+    let mut sp = Asm::new(meta("sp", 1, 0, 0, 0));
+    let c = sp.b.parameter(0);
+    sp.b.create_empty_object_literal();
+    sp.set_named(c, "prototype");
+    sp.b.lda_undefined().return_();
+
+    let fns: [(&str, FunctionCode); 13] = [
         ("P", p.finish()),
         ("Q", q.finish()),
         ("D", d.finish()),
@@ -502,6 +510,7 @@ fn program() -> VerifiedUnit {
         ("m", m.finish()),
         ("cm", cm.finish()),
         ("hh", hh.finish()),
+        ("sp", sp.finish()),
     ];
     let mut sc = Asm::script(0);
     for (k, (name, _)) in fns.iter().enumerate() {
@@ -643,34 +652,43 @@ fn mk_site() -> u32 {
     slot_operand(&insn)
 }
 
-/// The construct site of `mk` as text: the key (`P`, `Q`, the hole, undefined, other) and the
-/// value (a CONSTRUCT_SITE handler: kind, count, field index, the field count of the initial
-/// shape; or the int32 count); and the construct count (cold constructs).
+/// The construct site of `mk` as text: the key (`P`, `Q`, `D`, the hole, undefined, other) and
+/// the value (a CONSTRUCT_SITE handler: kind, count, field index, the field count of the
+/// initial shape, and whether the prototype of that shape is the key's `prototype` now
+/// (`proto now`) or not (`proto old`); or the int32 count); and the construct count (cold
+/// constructs).
 fn site_text(iso: &Isolate, slot: u32) -> (String, i32) {
     let units = iso.rt.units.borrow();
     let fi = &units.last().unwrap().infos[MK];
     let Some(v) = feedback::vector(fi) else {
         return ("no vector".into(), 0);
     };
-    let (key, value) = (feedback::key(v, slot), feedback::value(v, slot));
+    let (kb, value) = (feedback::key(v, slot), feedback::value(v, slot));
     let global = |n: &str| iso.global_raw(n).unwrap().to_bits();
-    let key = match key {
+    let key = match kb {
         k if k == global("P") => "P".to_string(),
         k if k == global("Q") => "Q".to_string(),
+        k if k == global("D") => "D".to_string(),
         HOLE => "hole".to_string(),
         UNDEFINED => "undefined".to_string(),
         k => format!("other {k:#x}"),
     };
     if kinds::is_cell_bits(value) && kinds::cell_kind(value) == kinds::IC_HANDLER.get() {
         let shape = object::rd(object::cell(value), cs::SHAPE);
-        let fields = if shape::is_shape(shape) {
-            shape::count(shape).to_string()
+        let (fields, proto) = if shape::is_shape(shape) {
+            let now = kinds::is_function(kb)
+                && object::own_get(kb, iso.rt.atom(Atom::Prototype))
+                    .is_some_and(|p| p.0 == shape::proto(shape));
+            (
+                shape::count(shape).to_string(),
+                if now { "now" } else { "old" },
+            )
         } else {
-            "dead".to_string()
+            ("dead".to_string(), "dead")
         };
         let count = handler_i32(value, cs::COUNT);
         let t = format!(
-            "{key}: handler kind {} count {count} field {} shape fields {fields}",
+            "{key}: handler kind {} count {count} field {} shape fields {fields} proto {proto}",
             handler_i32(value, cs::KIND),
             handler_i32(value, cs::FIELD),
         );
@@ -787,6 +805,125 @@ fn t1_entries_construct_through_call_any_misses_the_site_state() {
                 .any(|e| e.0 == MK_K && e.1 == Opcode::Construct && e.2 == Kind::Call),
             "{label}: {log:?}"
         );
+    }
+}
+
+/// The step lists of the second site test, each on a fresh isolate: (function, constructor
+/// argument). List 0: `D` is a derived constructor, so `cacheable` refuses its hole `this` and
+/// `miss` gives the monomorphic, not cached state (each `mk(D)` throws the TypeError after
+/// `miss` ran); then `P` makes the site megamorphic. List 1: `sp(P)` gives `P` a new
+/// `prototype`, so the next `new P` misses the handler and `miss` refreshes it (shape, field,
+/// count); the `new P` after that hits.
+const STEPS: [&[(&str, &str)]; 2] = [
+    &[("mk", "D"), ("mk", "D"), ("mk", "P")],
+    &[
+        ("mk", "P"),
+        ("mk", "P"),
+        ("sp", "P"),
+        ("mk", "P"),
+        ("mk", "P"),
+    ],
+];
+
+/// Runs `steps` (calls from Rust) with no GC between the calls; gives the results, the site
+/// text after each step, the GC count change and the log.
+#[allow(clippy::type_complexity)]
+fn run_steps(
+    d: Dispatch,
+    t1: bool,
+    ctors: Ctors,
+    steps: &'static [(&'static str, &'static str)],
+) -> (Vec<String>, Vec<String>, u64, Vec<(u32, Opcode, Kind)>) {
+    guarded(move || {
+        CTORS.set(ctors);
+        JUMPS.set(Jumps::Stay);
+        UNWINDS.set(Unwinds::Frame);
+        FAULT.set(Fault::None);
+        let slot = mk_site();
+        let mut iso = loaded(d, false, t1);
+        iso.collect_garbage();
+        LOG.with(|l| l.borrow_mut().clear());
+        let before = iso.gc_stats().collections;
+        let mut results = Vec::new();
+        let mut sites = Vec::new();
+        for &(f, c) in steps {
+            results.push(call_raw(&mut iso, f, Some(c), None));
+            sites.push(site_text(&iso, slot).0);
+        }
+        let gcs = iso.gc_stats().collections - before;
+        iso.collect_garbage();
+        iso.verify_heap().unwrap();
+        (
+            results,
+            sites,
+            gcs,
+            LOG.with(|l| l.borrow_mut().split_off(0)),
+        )
+    })
+}
+
+/// Entry 20 leaves the construct site of `mk` in the T0 state on the other two branches of
+/// `construct_ic::miss` too: the monomorphic, not cached state (`new D`) and the refresh of
+/// the handler after a change of `P.prototype` ([`STEPS`]). The results and the site text
+/// after each step are the T0 ones (no GC in any run). The T0 texts show that each branch ran.
+/// Through `call_any` the site misses that state, so this test can fail.
+#[test]
+fn t1_entries_construct_site_other_branches_are_the_t0_state() {
+    let derived = "throw TypeError: Derived constructors may only return object or undefined";
+    // List 1, T0: (count, prototype of the handler's shape) after each step.
+    let refresh = [(1, "now"), (1, "now"), (1, "old"), (2, "now"), (2, "now")];
+    for &d in Dispatch::ALL {
+        for (i, steps) in STEPS.into_iter().enumerate() {
+            let label = format!("{} steps {i}", d.name());
+            let (want, want_sites, gcs0, _) = run_steps(d, false, Ctors::Entry, steps);
+            let (got, sites, gcs1, log) = run_steps(d, true, Ctors::Entry, steps);
+            let (ctl, ctl_sites, gcs2, _) = run_steps(d, true, Ctors::CallAny, steps);
+            assert_eq!((gcs0, gcs1, gcs2), (0, 0, 0), "{label}: no GC in the runs");
+            if i == 0 {
+                assert_eq!(want, [derived, derived, "2"], "{label}: T0");
+                assert_eq!(
+                    want_sites,
+                    ["D: int32 1", "D: int32 2", "hole: int32 3"],
+                    "{label}: T0"
+                );
+            } else {
+                assert_eq!(want, ["2", "2", "undefined", "2", "2"], "{label}: T0");
+                assert_eq!(want_sites.len(), refresh.len(), "{label}: {want_sites:?}");
+                for (s, (c, p)) in want_sites.iter().zip(refresh) {
+                    assert!(
+                        s.starts_with("P: handler kind")
+                            && s.contains(&format!(" count {c} "))
+                            && s.ends_with(&format!(" proto {p}")),
+                        "{label}: T0: {want_sites:?}"
+                    );
+                }
+            }
+            assert_eq!(got, want, "{label}: T1");
+            assert_eq!(sites, want_sites, "{label}: the site state");
+            // Each `new` of mk ran through entry 20, with no frame push.
+            let got_kinds: Vec<Kind> = log
+                .iter()
+                .filter(|e| e.0 == MK_K && e.1 == Opcode::Construct)
+                .map(|e| e.2)
+                .collect();
+            let want_kinds: Vec<Kind> = steps
+                .iter()
+                .filter(|s| s.0 == "mk")
+                .map(|s| {
+                    if s.1 == "D" {
+                        Kind::Escape
+                    } else {
+                        Kind::Plain
+                    }
+                })
+                .collect();
+            assert_eq!(got_kinds, want_kinds, "{label}: {log:?}");
+            assert_eq!(ctl, want, "{label}: call_any");
+            assert_ne!(
+                ctl_sites, want_sites,
+                "{label}: call_any misses the site state"
+            );
+        }
     }
 }
 
