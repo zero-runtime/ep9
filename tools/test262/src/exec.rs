@@ -2404,8 +2404,9 @@ print(hex(ev("'\uFDD0' + '" + DC38 + "'")), hex(ev("'" + String.fromCharCode(0xF
     /// makes gives the code units of the text (`Cx::run_script_from_code_units`): a function
     /// expression, a declaration after a comment with a lone surrogate (a global binding), a
     /// class and its methods, an inner function, a real U+FFFD next to a lone one, 2 lone
-    /// surrogates side by side; the values stay right. Node v26.15.0 prints the same lines with
-    /// indirect eval in place of `$262.evalScript`.
+    /// surrogates side by side; the values stay right. The last line (row-1 note R1-3): a text
+    /// with only a `var` statement gives undefined, and a throw comes out as the thrown value.
+    /// Node v26.15.0 prints the same lines with indirect eval in place of `$262.evalScript`.
     #[test]
     fn eval_script_to_string_keeps_lone_surrogates() {
         let script = r#"var ev = __ep9_eval_script;
@@ -2421,9 +2422,11 @@ print(K.toString() === 'class K { m() { return "' + DC38 + '"; } static n() { re
 var o = ev('// ' + DC38 + '\n(function o() { return function inner() { return "' + D800 + '"; }; })');
 print(o().toString() === 'function inner() { return "' + D800 + '"; }', o()() === D800);
 print(hex(ev('(function h() { return "' + DC38 + D800 + '"; })').toString().slice(23, -4)));
+var q; try { ev('throw "' + D800 + '";'); } catch (e) { q = e; }
+print(ev('var w = "' + DC38 + '";') === undefined, w === DC38, q === D800);
 "#;
         let (out, error) = run_in_root("evalscript-lone-tostring", &[], script);
-        let want = "true true\ntrue true\ntrue true true\ntrue true\ndc38 d800\n";
+        let want = "true true\ntrue true\ntrue true true\ntrue true\ndc38 d800\ntrue true true\n";
         assert_eq!((out.as_str(), error.as_str()), (want, ""));
     }
 }

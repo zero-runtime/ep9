@@ -398,13 +398,18 @@ impl<'s> Cx<'s> {
     /// a lone surrogate, which no `&str` can hold). `file` names the unit in stack traces. The
     /// completion value comes back; a throw is the pending exception (`Err`).
     ///
-    /// (SHIM-EVALSCRIPT-TOSTRING; H05-Q3, 07-runtime.md §7) The unit keeps the lone surrogates
-    /// of `code_units` (`LoadedUnit::lone`), so [`Cx::function_source_text`] of a function it
-    /// makes gives their code units, as for eval code. The list is kept only when the unit
-    /// source is `code_units` decoded as ep9_frontend decodes a shim text, U+FFFD for each lone
-    /// surrogate (`lone_units`): the unit of `ep9_frontend::compile_shim_script_with_completion`
-    /// of `ep9_frontend::eval_source_text(code_units)`. Any other unit, and any text with no
-    /// lone surrogate, runs as with `run_script`, with no list. The test262 runner's
+    /// (SHIM-EVALSCRIPT-TOSTRING; H05-Q3, 07-runtime.md §7) A Script unit keeps the lone
+    /// surrogates of `code_units` (`LoadedUnit::lone`), so [`Cx::function_source_text`] of a
+    /// function it makes gives their code units, as for eval code. The list is kept only when
+    /// the unit source is `code_units` decoded as ep9_frontend decodes a shim text: U+FFFD for
+    /// each lone surrogate, every other code unit as it is (`lone_units`). That is the unit of
+    /// `ep9_frontend::compile_shim_script_with_completion` of
+    /// `ep9_frontend::eval_source_text(code_units)`. The check cannot tell a lone surrogate from
+    /// a real U+FFFD at the same place: the unit holds only the decoded text, and in a comment
+    /// both texts give the same unit. So pass the code units that the unit was compiled from.
+    /// In every other case (no lone surrogate, another source, a unit that is not a Script)
+    /// this is `run_script` itself, with no list (Codex r1 C2 of SHIM-EVALSCRIPT-TOSTRING: an
+    /// Eval unit gets no `import()` referrer here either). The test262 runner's
     /// `$262.evalScript` of a text with a lone surrogate calls it. GC point.
     ///
     /// # Errors
@@ -416,17 +421,23 @@ impl<'s> Cx<'s> {
         file: &str,
         code_units: &[u16],
     ) -> JsResult<Local<'s>> {
-        let lone = if char::decode_utf16(code_units.iter().copied()).any(|c| c.is_err()) {
+        let lone = if unit.header.code_kind == CodeKind::Script
+            && char::decode_utf16(code_units.iter().copied()).any(|c| c.is_err())
+        {
             let shim = shim_text(code_units);
             lone_units(unit.source.as_deref(), &[Piece::Shim(&shim)])
         } else {
             None
         };
-        let module = unit.header.code_kind == CodeKind::Module;
+        let Some(lone) = lone else {
+            return self.run_script(unit, file);
+        };
+        // A Script unit: `load_entry` sets what `run_unit` sets (no receiver flags, no private
+        // names, no referrer), and `load_kept` adds the list.
         let compiled = Compiled {
             unit,
             keep: None,
-            lone,
+            lone: Some(lone),
         };
         let f = self.load_kept(
             compiled,
@@ -435,11 +446,7 @@ impl<'s> Cx<'s> {
             EvalReceiver::default(),
             Box::new([]),
         );
-        let this = if module {
-            UNDEFINED
-        } else {
-            self.rt().global()
-        };
+        let this = self.rt().global();
         let b = crate::call::call_function(self.cx, f.bits(), this, &[])?;
         // The hole never leaves the VM (as `run_script`).
         Ok(Self::local(if b == HOLE { UNDEFINED } else { b }))
@@ -532,8 +539,9 @@ enum Piece<'a> {
 
 /// The lone surrogates of a unit that a compiler hook made from shim texts (SHIM-TOSTRING;
 /// 07-runtime.md §7, the VM part; H05-Q3), for `LoadedUnit::lone`; `None` for no list. `source`
-/// is the unit source, `pieces` the text it must be: eval code `[Shim(text)]`; a `Function()`
-/// body the wrapper of ep9_frontend's text (c) around `Shim(params)` and `Shim(body)`.
+/// is the unit source, `pieces` the text it must be: eval code, and a Script unit of
+/// `Cx::run_script_from_code_units`, `[Shim(text)]`; a `Function()` body the wrapper of
+/// ep9_frontend's text (c) around `Shim(params)` and `Shim(body)`.
 /// `Cx::function_source_text` puts the code units back.
 ///
 /// ```text
