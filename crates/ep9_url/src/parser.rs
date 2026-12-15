@@ -231,7 +231,13 @@ pub(crate) fn parse_url_with_flow<const STORE_VALUES: bool>(
 /// first `/ ? #` (ada skips the call for those, so IPv4, IPv6 and credentials do not pay for a
 /// miss); with a base the simple relative path runs. `None` is a miss. The fast paths run on a
 /// new flow with the bound of the parse: a break there is a miss, and `flow` stays as it is.
-fn fast_entry(
+/// `scan` is the body of table url-scan for the gate and every scanner call of the paths:
+/// [`parse_url_body`] picks it once and calls `simd::scan::fast_entry_with`, which on x86-64
+/// runs this function inside the function of an SSE2 or SSSE3 body (lever UP-7; so inline
+/// there, as the fast paths are).
+#[cfg_attr(target_arch = "x86_64", inline(always))]
+pub(crate) fn fast_entry(
+    scan: impl fast::Scan,
     user_input: &[u8],
     base_url: Option<&Url>,
     max_input_length: u32,
@@ -251,8 +257,6 @@ fn fast_entry(
         if skip_ip {
             return None;
         }
-        // The body of table url-scan, once for the gate and every scanner call of the path.
-        let scan = simd::pick(Table::Scan);
         if host_start != 0 && fast::authority_has_at(scan, p, host_start) {
             return None;
         }
@@ -263,7 +267,13 @@ fn fast_entry(
             flow.same_bound(),
         );
     };
-    fast::try_parse_simple_relative(user_input, base_url, max_input_length, flow.same_bound())
+    fast::try_parse_simple_relative(
+        scan,
+        user_input,
+        base_url,
+        max_input_length,
+        flow.same_bound(),
+    )
 }
 
 /// The body of the parser: [`parse_url_with_flow`] with `FAST_ENTRIES = true` (ada's code);
@@ -282,10 +292,17 @@ pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>
     }
     // ada :1895-1897 `url.is_valid &= base_url->is_valid`: a Url is always a URL that parsed.
 
-    // Simple absolute / relative fast paths (before the tab and newline scan).
+    // Simple absolute / relative fast paths (before the tab and newline scan), with the body of
+    // table url-scan picked once.
     if STORE_VALUES
         && FAST_ENTRIES
-        && let Some(url) = fast_entry(user_input, base_url, max_input_length, &flow)
+        && let Some(url) = simd::scan::fast_entry_with(
+            simd::pick(Table::Scan),
+            user_input,
+            base_url,
+            max_input_length,
+            &flow,
+        )
     {
         if url.buffer.len() as u64 > u64::from(max_input_length) {
             return Err(ParseError::Invalid); // ada :1931
@@ -1855,7 +1872,10 @@ mod tests {
         assert_eq!(checked.href(), "https://example.com");
         // The gate: the host start after "????://" or "?????://", no IP literal, no '@'
         // before the first / ? #.
-        let gate = |s: &str| fast_entry(s.as_bytes(), None, u32::MAX, &Flow::new()).is_some();
+        let gate = |s: &str| {
+            let scan = simd::pick(Table::Scan);
+            simd::scan::fast_entry_with(scan, s.as_bytes(), None, u32::MAX, &Flow::new()).is_some()
+        };
         assert!(gate("wss://h/") && gate("http://h/") && gate("https://h/u@x"));
         assert!(!gate("http://1.2.3.4/") && !gate("http://[::1]/") && !gate("http://u@h/"));
         // A hit over the limit fails at :1931, with no general parse after it.
