@@ -22,6 +22,7 @@ import {
   barWord,
   cachegrindIr,
   cellSchedule,
+  cellSeries,
   CLOSURE_BOUND,
   closureWord,
   cmdCells,
@@ -41,7 +42,9 @@ import {
   sbFilter,
   scBarWord,
   SPLIT_MODES,
+  SPLIT_NOTES,
   SPLIT_WHAT,
+  splitSeries,
   summarize,
   UsageError,
 } from "./speed.mjs";
@@ -376,7 +379,7 @@ const SPLIT_BASE = {
 
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), `${a} != ${b}`);
 
-test("A-1: analyzeSplit, the steps, twins, contrasts, node host part, closure and bench check", () => {
+test("A-1: analyzeSplit, the steps, twins, contrasts, node residual, closure and bench check", () => {
   const a = analyzeSplit(fakeSplit(SPLIT_BASE));
   // Round factors 1.001, 1.002, 1.000 (r = 1..31): the median factor of a difference is 1.001.
   const f = 1.001;
@@ -398,7 +401,7 @@ test("A-1: analyzeSplit, the steps, twins, contrasts, node host part, closure an
   near(a.contrasts.private_premium.ep9rt.median, 30 * f);
   near(a.contrasts.private_premium["node-jitless"].median, 10 * f);
   near(a.contrasts.host_over_js.median, 30 * f);
-  // node host part = new - j1 - j4 + loop = 650 - 150 - 100 + 20; the gap to ep9rt's s4 - loop.
+  // node residual = new - j1 - j4 + loop = 650 - 150 - 100 + 20; the gap to ep9rt's s4 - loop.
   near(a.nodeHost.median, 420 * f);
   near(a.hostGap.median, -180 * f);
   // Closure: pred = 250 + 250 + 210 + 200 = 910; 910 / 920 in every round.
@@ -441,6 +444,68 @@ test("A-1: the closure word, and no closure when a needed cell has no number", (
   assert.equal(c.hostGap, null);
 });
 
+/** A split run of ep9rt alone (the 13 modes) with the raw ns of each mode, the same in each of
+ * `rounds` measured rounds (+1 warm-up); passes x urls = 100. */
+function rawSplit(ns, rounds = 7) {
+  const modes = [...MODES, ...SPLIT_MODES];
+  const samples = [];
+  for (let r = 0; r < rounds + 1; r++) for (const mode of modes) samples.push({ round: r, warmup: r === 0, engine: "ep9rt", mode, ns: r === 0 ? 1 : ns[mode] });
+  return { kind: "cells", urls: 10, passes: 10, rounds, warmup_rounds: 1, engines: [{ name: "ep9rt", argv: ["ep9rt"] }], modes, engine_modes: {}, expect_from: "ep9rt", refused: {}, failed: {}, samples };
+}
+
+// pred = s4 + (j1 - loop) + (j4 - loop) + (j3 - loop) = 51200 + 3 x 15360 = 97280 = 0.95 x href.
+const RAW = { loop: 20480, canparse: 50000, new: 90000, href: 102400, s1: 30000, s2: 40000, s3: 45000, s4: 51200, j1: 35840, j2: 35000, j3: 35840, j4: 35840, j5: 25000 };
+
+test("A-1: the split reader pairs cells by round id: a duplicate round id cannot hide a missing round", () => {
+  // Review row 2 C4: s4's first measured sample carries round 2, so round 1 has no s4 sample and
+  // round 2 has 2. The count rule of cellSeries (analyzeCells) still takes the 7 samples; the
+  // split reader gives no number, so no closure word comes from a list that lacks a round.
+  const dup = rawSplit(RAW);
+  dup.samples.find((x) => x.mode === "s4" && !x.warmup).round = 2;
+  assert.equal(cellSeries(dup, "ep9rt", "s4").length, 7);
+  assert.equal(splitSeries(dup, "ep9rt", "s4"), null);
+  const a = analyzeSplit(dup);
+  assert.equal(a.closure, null);
+  assert.deepEqual(a.closureMissing, ["ep9rt s4"]);
+  assert.equal(a.steps[3].v, null);
+  assert.equal(a.perCell.some((c) => c.mode === "s4"), false);
+  // A measured sample with a round id outside the measured rounds: no number.
+  const out = rawSplit(RAW);
+  out.samples.find((x) => x.mode === "j3" && !x.warmup).round = 99;
+  assert.equal(splitSeries(out, "ep9rt", "j3"), null);
+  // Per-round drift, the same factor for every cell of a round: the ratio of each round is the
+  // same, in any order of the sample list (the pairing is by round id).
+  const drift = rawSplit(RAW);
+  for (const x of drift.samples) if (!x.warmup) x.ns *= 1 + x.round / 10;
+  const back = structuredClone(drift);
+  back.samples.reverse();
+  const d = analyzeSplit(drift);
+  near(d.closure.ratio.median, 0.95);
+  near(d.closure.ratio.interval[0], 0.95);
+  near(d.closure.ratio.interval[1], 0.95);
+  assert.deepEqual(analyzeSplit(back).closure, d.closure);
+});
+
+test("A-1: the closure ratio is the quotient of 2 raw sums: an exact 0.95 or 1.05 holds", () => {
+  // Review row 2 C5: with ns per URL first, 0.95 came out as 0.9499999999999997 ("fails").
+  const lo = analyzeSplit(rawSplit(RAW));
+  assert.equal(lo.closure.ratio.median, 0.95);
+  assert.deepEqual(lo.closure.ratio.interval, [0.95, 0.95]);
+  assert.equal(lo.closure.word, "holds (within 5%)");
+  near(lo.closure.residual.median, 51.2);
+  // pred = 61440 + 46080 = 107520 = 1.05 x href.
+  const hi = analyzeSplit(rawSplit({ ...RAW, s4: 61440 }));
+  assert.equal(hi.closure.ratio.median, 1.05);
+  assert.equal(hi.closure.word, "holds (within 5%)");
+  // 1 ns past each bound fails.
+  assert.equal(analyzeSplit(rawSplit({ ...RAW, s4: 51199 })).closure.word, "fails (the median is outside 0.95-1.05)");
+  assert.equal(analyzeSplit(rawSplit({ ...RAW, s4: 61441 })).closure.word, "fails (the median is outside 0.95-1.05)");
+  // The steps in ns per URL: raw differences divided once by passes x urls.
+  near(lo.steps[0].v.median, (30000 - 20480) / 100);
+  near(lo.perCell.find((c) => c.mode === "href").ns_per_url.median, 1024);
+  assert.match(summarize({ split: rawSplit(RAW) }).text, /pred \/ href = 0\.9500 \[0\.9500-0\.9500\] IQR 0\.0%; residual href - pred = 51\.2 \[51\.2-51\.2\] ns; word: holds/);
+});
+
 test("A-1: the summary block", () => {
   const split = fakeSplit(SPLIT_BASE);
   split.refused = { "ep9rt-default href": "round 2: printed x" };
@@ -449,10 +514,17 @@ test("A-1: the summary block", () => {
   assert.match(text, /^ {2}engines: ep9rt = ep9rt; node-jitless = node-jitless; ep9rt-default = ep9rt-default \(the builds: the meta lines\)$/m);
   assert.match(text, /^ {4}s1 +60\.\d \[[\d.]+-[\d.]+\] +- \(no bench host function in node\)$/m);
   assert.match(text, /^ {4}j1 +260\.\d \[[\d.]+-[\d.]+\] +150\.\d \[[\d.]+-[\d.]+\]$/m);
-  assert.match(text, /^ {4}step 1 +s1 - loop +host call, gives back its argument +50\.\d \[[\d.]+-[\d.]+\] +5\.4%$/m);
-  assert.match(text, /^ {4}host +s4 - loop +the host part of new URL +240\.\d /m);
+  assert.match(text, /^ {4}step 1 +s1 - loop +host call \(\+ the loop-body difference: note\) +50\.\d \[[\d.]+-[\d.]+\] +5\.4%$/m);
+  assert.match(text, /^ {4}host +s4 - loop +host part of new URL \(\+ the body difference\) +240\.\d /m);
+  // C1: the note on what step 1 and host hold besides the host call (a label and a bound).
+  assert.ok(text.includes(`\n    note: ${SPLIT_NOTES.body}\n`));
+  assert.match(SPLIT_NOTES.body, /loop-body difference .* in net j5 too and s1 - j5 holds none of it/);
   assert.match(text, /^ {4}j1 {2}250\.\d \[[^\]]+\]; 130\.\d \[[^\]]+\]; 120\.\d \[[^\]]+\] {2}construct: /m);
-  assert.match(text, /^ {2}node host part \(D, not measured\): node-jitless new - j1 - j4 \+ loop = 420\.\d /m);
+  // C3, F1: the node figure is a residual with node's own constructor JS inside, not node's host part.
+  assert.match(text, /^ {2}node residual \(D, not measured; not node's host part alone\): node-jitless new - j1 - j4 \+ loop = 420\.\d /m);
+  assert.ok(text.includes(`\n    note: ${SPLIT_NOTES.node}\n`));
+  assert.match(SPLIT_NOTES.node, /markTransferMode.*Uint32Array.*lower bound of the host gap/);
+  assert.doesNotMatch(text, /node host part/);
   assert.match(text, /^ {2}closure \(href\): pred = s4 \+ \(j1 - loop\) \+ \(j4 - loop\) \+ \(j3 - loop\); pred \/ href = 0\.9891 \[0\.9891-0\.9891\] IQR 0\.0%; residual href - pred = 10\.\d \[[^\]]+\] ns; word: holds \(within 5%\) \(provisional \(no gate host\)\)$/m);
   assert.match(text, /^ {2}closure \(new, information\): \(s4 \+ \(j1 - loop\) \+ \(j4 - loop\)\) \/ new = 0\.8875 /m);
   // The refused default-build cell: no bench check number, its REFUSED line.
@@ -574,6 +646,8 @@ test("A-1 cells end to end: --engine-modes, each engine runs only its modes in t
   assert.deepEqual(ran("ep9rt"), ["href", "j1", "loop", "s1"]);
   assert.deepEqual(ran("node-jitless"), ["href", "j1", "loop"]);
   assert.deepEqual(ran("ep9rt-default"), ["href"]);
+  // cmdCells writes each measured round of each cell once: the split reader takes every cell.
+  for (const e of ["ep9rt", "node-jitless", "ep9rt-default"]) for (const m of r.engine_modes[e] ?? r.modes) assert.equal(splitSeries(r, e, m)?.length, 6, `${e} ${m}`);
   // 7 rounds (6 + 1 warm-up) of 4 + 3 + 1 cells; runs: 4 expected-line runs, 8 check runs, 56 timed runs.
   assert.equal(r.samples.length, 7 * 8);
   assert.deepEqual(r.refused, {});
@@ -604,8 +678,12 @@ test("A-1: url-new.js on node: the old modes and j1-j5 print the computed lines;
   const mixOf = (hs) => hs.reduce((m, h) => (Math.imul(m, 31) + h.charCodeAt(h.length >> 1)) >>> 0, 0);
   const lenOf = (hs) => hs.reduce((a, h) => a + h.length, 0);
   const hrefs = urls.map((u) => new URL(u).href);
-  const ring = Array.from({ length: 16 }, (_, k) => urls[k % urls.length]);
+  // j3: the ring holds the hrefs of new URL (review row 2 C2), not the raw inputs; on this list the
+  // 2 differ (an upper-case scheme and host, a dot segment, a non-ASCII path).
+  const ring = Array.from({ length: 16 }, (_, k) => new URL(urls[k % urls.length]).href);
   const j3 = urls.map((_, i) => ring[i & 15]);
+  const rawJ3 = urls.map((_, i) => urls[(i & 15) % urls.length]);
+  assert.notDeepEqual([lenOf(rawJ3), mixOf(rawJ3)], [lenOf(j3), mixOf(j3)]);
   const n = urls.length;
   const want = {
     loop: [lenOf(urls), 0],

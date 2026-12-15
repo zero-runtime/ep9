@@ -34,8 +34,8 @@
 //                                                private method (the brand), the #context set
 //              j2        new A1TwinPublic(s)     the j1 class with public fields
 //              j3        ring[i & 15].href       the href getter (a private method call, 2
-//                                                private gets) on 16 made objects + the href
-//                                                checksum
+//                                                private gets) on 16 made objects that hold
+//                                                the hrefs of new URL + the href checksum
 //              j4        new TwinContext(s)      URLContext: a new object, 9 array loads, 10
 //                                                named stores
 //              j5        twinBinding.echo(s, undefined, out)   an empty JS method call (the base
@@ -50,7 +50,8 @@
 //     URLs parsed; href the UTF-16 length of the hrefs. mix (href only, else 0): per URL
 //     mix = mix * 31 + the code unit in the middle of the href, as uint32. s1-s4, j1, j2, j4,
 //     j5: the URLs whose call gives a value (s4: the URLs that parse); j3: the sum and mix of
-//     href over the hrefs of the 16 ring objects (ring[k] holds urls[k % n] as its href)
+//     href over the hrefs of the 16 ring objects (ring[k] holds new URL(urls[k % n]).href, the
+//     string the href mode checksums for that URL)
 // stderr: url-new ns=<the nanoseconds of the timed passes, process.hrtime.bigint()>
 // A URL that does not parse throws in the modes new and href (exit 1): the list holds none.
 'use strict';
@@ -308,7 +309,8 @@ if (mode === 'dump') {
   if (!Number.isInteger(passes) || passes < 1) fail(USAGE);
   // The A-1 twins: j1 and j2 reach their class through a global, as new and href reach URL (only
   // in these modes: the other modes see the global object as before). j3: 16 objects, made
-  // before the check pass (untimed).
+  // before the check pass (untimed), each holding the href string of new URL(u), so the getter
+  // and the checksum read the strings the href mode reads (not the raw input).
   if (mode === 'j1' || mode === 'j2') {
     globalThis.A1TwinPrivate = TwinPrivate;
     globalThis.A1TwinPublic = TwinPublic;
@@ -317,8 +319,8 @@ if (mode === 'dump') {
   if (mode === 'j3') {
     ring = [];
     for (let k = 0; k < 16; k++) {
-      const u = urls[k % urls.length];
-      ring.push(TwinPrivate.withContext(u, new TwinContext(u)));
+      const h = new URL(urls[k % urls.length]).href;
+      ring.push(TwinPrivate.withContext(h, new TwinContext(h)));
     }
   }
   const run = MODES.includes(mode) ? pass : passSplit;

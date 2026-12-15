@@ -664,37 +664,67 @@ export function closureWord(v) {
   return `marginal (an interval end is outside ${band})`;
 }
 
+/** The raw ns of one cell of a split run, one value per measured round, in round order (index 0 =
+ * the first measured round); null when the cell is refused or failed, or when a measured round
+ * has no sample or more than one. So analyzeSplit pairs the cells of a round by the round id of
+ * each sample, not by its place in a list (cmdCells writes each measured round of a cell once). */
+export function splitSeries(cells, engine, m) {
+  const key = `${engine} ${m}`;
+  if (key in (cells.refused ?? {}) || key in (cells.failed ?? {})) return null;
+  if (!(cells.rounds > 0)) return null;
+  const w = cells.warmup_rounds ?? 0;
+  const out = new Array(cells.rounds).fill(null);
+  for (const s of cells.samples) {
+    if (s.warmup || s.engine !== engine || s.mode !== m) continue;
+    const i = s.round - w;
+    if (!Number.isInteger(i) || i < 0 || i >= cells.rounds || out[i] !== null) return null;
+    out[i] = s.ns;
+  }
+  return out.every((x) => x !== null) ? out : null;
+}
+
+/** The words of the A-1 split block for the 2 derived numbers that are not exact (README "The
+ * A-1 split"): what step 1 and the host part hold besides the host call, and what the node
+ * residual holds besides node's host part. */
+export const SPLIT_NOTES = {
+  body: "step 1 and host also hold the loop-body difference of s1-s4 to loop (a `!== undefined` compare and `sum++` in place of `.length` and `sum +=`: a few interpreter steps, G); j5 has the body of s1, so it is in net j5 too and s1 - j5 holds none of it",
+  node: "the twins copy ep9's lib/url.js; node's own URL constructor also calls markTransferMode(this) and fills its URLContext from the binding's Uint32Array with the URL's own numbers, so the residual holds that JS too: not node's host part alone (G: at least node's host part, so ep9rt - it is a lower bound of the host gap)",
+};
+
 /** The A-1 split reading of a cells run (R39 ticket A-1; README "The A-1 split"). Every derived
- * value is per round, from the cells of that round (paired), then its median and 95% interval
- * (medianInterval) or its verdict (stats.mjs). A cell with no number (the cellSeries rule) makes
- * each value that needs it null. */
+ * value is per round, from the raw ns of the cells of that round (paired by round id, the
+ * splitSeries rule), then its median and 95% interval (medianInterval) or its verdict
+ * (stats.mjs). Sums, differences and ratios are taken on the raw ns; a value in ns per URL is
+ * divided by passes x urls once, at the end (so a closure ratio is the quotient of 2 raw sums). A
+ * cell with no number makes each value that needs it null. */
 export function analyzeSplit(cells, { subject = "ep9rt", comparator = "node-jitless", defaultEngine = "ep9rt-default" } = {}) {
-  const t = (engine, m) => cellSeries(cells, engine, m);
+  const t = (engine, m) => splitSeries(cells, engine, m);
+  const per = cells.passes * cells.urls;
   const op = (f, ...xs) => (xs.every(Boolean) ? xs[0].map((_, r) => f(...xs.map((x) => x[r]))) : null);
-  const mi = (xs) => (xs ? medianInterval(xs) : null);
+  const mi = (xs) => (xs ? medianInterval(xs.map((x) => x / per)) : null);
   const minus = (a, b) => op((x, y) => x - y, a, b);
   const engineNames = cells.engines.map((e) => e.name);
   const perCell = [];
   for (const e of engineNames) {
     for (const m of cells.modes) {
       const xs = t(e, m);
-      if (xs) perCell.push({ engine: e, mode: m, ns_per_url: medianInterval(xs) });
+      if (xs) perCell.push({ engine: e, mode: m, ns_per_url: mi(xs) });
     }
   }
   const S = (m) => t(subject, m);
   const C = (m) => t(comparator, m);
-  const hrefMedian = S("href") ? median(S("href")) : null;
+  const hrefMedian = S("href") ? mi(S("href")).median : null;
   const share = (v) => (v && hrefMedian ? v.median / hrefMedian : null);
   const stepDefs = [
-    ["step 1", "loop", "s1"],
-    ["step 2", "s1", "s2"],
-    ["step 3", "s2", "s3"],
-    ["step 4", "s3", "s4"],
-    ["host", "loop", "s4"],
+    ["step 1", "loop", "s1", "host call (+ the loop-body difference: note)"],
+    ["step 2", "s1", "s2", SPLIT_WHAT.s2],
+    ["step 3", "s2", "s3", SPLIT_WHAT.s3],
+    ["step 4", "s3", "s4", SPLIT_WHAT.s4],
+    ["host", "loop", "s4", "host part of new URL (+ the body difference)"],
   ];
-  const steps = stepDefs.map(([step, from, to]) => {
+  const steps = stepDefs.map(([step, from, to, what]) => {
     const v = mi(minus(S(to), S(from)));
-    return { step, from, to, what: step === "host" ? "the host part of new URL" : SPLIT_WHAT[to], v, share: share(v) };
+    return { step, from, to, what, v, share: share(v) };
   });
   const apiSteps = {};
   for (const e of [subject, comparator]) {
@@ -712,11 +742,12 @@ export function analyzeSplit(cells, { subject = "ep9rt", comparator = "node-jitl
     private_premium: { [subject]: mi(minus(S("j1"), S("j2"))), [comparator]: mi(minus(C("j1"), C("j2"))) },
     host_over_js: mi(minus(S("s1"), S("j5"))),
   };
-  // node has no bench host function: its host part is derived, new - j1 - j4 + loop (D).
+  // node has no bench host function: the residual new - j1 - j4 + loop (D; SPLIT_NOTES.node).
   const nodeHostSeries = op((n, j1, j4, l) => n - j1 - j4 + l, C("new"), C("j1"), C("j4"), C("loop"));
   const nodeHost = mi(nodeHostSeries);
   const hostGap = mi(minus(minus(S("s4"), S("loop")), nodeHostSeries));
-  // The closure: pred = s4 + (j1 - loop) + (j4 - loop) + (j3 - loop), per round, against href.
+  // The closure: pred = s4 + (j1 - loop) + (j4 - loop) + (j3 - loop), per round, against href
+  // (raw ns: pred / href is the quotient of 2 raw sums, so an exact 0.95 or 1.05 stays exact).
   const need = ["s4", "j1", "j4", "j3", "loop", "href"];
   const closureMissing = need.filter((m) => !S(m)).map((m) => `${subject} ${m}`);
   let closure = null;
@@ -760,11 +791,13 @@ export function splitLines(split, a) {
   for (const m of split.modes) L.push(`    ${m.padEnd(14)} ${cellText(a.subject, m).padEnd(30)} ${cellText(a.comparator, m)}`);
   L.push(`  R38 steps (${a.subject})                                                ns, median [interval]   share of href (D)`);
   for (const s of a.steps) L.push(`    ${s.step.padEnd(7)} ${`${s.to} - ${s.from}`.padEnd(10)} ${s.what.padEnd(46)} ${vText(s.v).padEnd(23)} ${pct(s.share)}`);
+  L.push(`    note: ${SPLIT_NOTES.body}`);
   L.push(`  JS twins, net = mode - loop: ${a.subject}; ${a.comparator}; ${a.subject} - ${a.comparator} (paired)`);
   for (const w of a.twins) L.push(`    ${w.mode}  ${vText(w.subject)}; ${vText(w.comparator)}; ${vText(w.gap)}  ${w.what}`);
   L.push(`  contrasts: j1 - j2 (private premium of construct) ${a.subject} ${vText(a.contrasts.private_premium[a.subject])}, ${a.comparator} ${vText(a.contrasts.private_premium[a.comparator])}; s1 - j5 (host call over a JS call) ${a.subject} ${vText(a.contrasts.host_over_js)}`);
   for (const e of [a.subject, a.comparator]) L.push(`  API steps (the boundary workload form), ${e}: ${a.apiSteps[e].map((s) => `${s.to} - ${s.from} ${vText(s.v)}`).join("; ")}`);
-  L.push(`  node host part (D, not measured): ${a.comparator} new - j1 - j4 + loop = ${vText(a.nodeHost)}; ${a.subject} host part (s4 - loop) - it = ${vText(a.hostGap)}`);
+  L.push(`  node residual (D, not measured; not node's host part alone): ${a.comparator} new - j1 - j4 + loop = ${vText(a.nodeHost)}; ${a.subject} host part (s4 - loop) - it = ${vText(a.hostGap)}`);
+  L.push(`    note: ${SPLIT_NOTES.node}`);
   const formula = "pred = s4 + (j1 - loop) + (j4 - loop) + (j3 - loop)";
   if (a.closure) {
     const c = a.closure;

@@ -493,7 +493,8 @@ builds (the tests of `src/web/url/tests.rs`). The 9 modes of `url-new.js`:
                                                   a private method (the brand), the #context set
  j2    new A1TwinPublic(s)                        twin J2: j1 with public fields
  j3    ring[i & 15].href + the href checksum      twin J3: the href getter (a private method
-                                                  call, 2 private gets) on 16 made objects
+                                                  call, 2 private gets) on 16 made objects that
+                                                  hold the hrefs of new URL (made untimed)
  j4    new TwinContext(s)                         twin J4: URLContext: a new object, 9 array
                                                   loads, 10 named stores
  j5    twinBinding.echo(s, undefined, out)        twin J5: an empty JS method call (the base of
@@ -506,7 +507,7 @@ How `new URL(s).href` maps onto the modes:
  the loop, urls[i]                              loop
  JS   new URL: 3 private fields, the brand,     j1   (j1 - j2: the cost of the private names)
       the constructor body, the #context set
- host n.parse(input, base, out): the call       s1 - loop     step 1
+ host n.parse(input, base, out): the call       s1 - loop     step 1 (+ the loop-body difference)
       + string args, flatten, view, ASCII scan  s2 - s1       step 2
       + ep9_url::parse                          s3 - s2       step 3
       + the 9 numbers, the href string          s4 - s3       step 4
@@ -528,13 +529,17 @@ value is paired by round:
                                                         check: information)
 ```
 
-node has no bench host function, so it has no number for steps 1 to 4 (url-new.js exits 2 there).
-Its host part is derived, not measured: new - j1 - j4 + loop (D; it assumes the twins hold on node
-too). The form: the S-B list (`speed.mjs sblist` with the default ep9rt), 31 measured rounds and 1
-warm-up round, the cell order rotated by one per round, 10 timed passes per run after the check
-pass, `--expect-from ep9rt` (every run must print the line of ep9rt's check run of its mode, else
-the cell is refused and has no number), no cpu pinning (the S-B form), the statistics of
-`tools/bench/lib/stats.mjs` (median, order-statistic 95% interval, the IQR void rule).
+node has no bench host function, so it has no number for steps 1 to 4 (url-new.js exits 2 there). In
+their place the summary prints the node residual, new - j1 - j4 + loop (D, not measured). It is not
+node's host part alone: the twins copy ep9's `lib/url.js`, and node's own URL constructor also calls
+`markTransferMode(this)` and fills its URLContext from the binding's Uint32Array with the URL's own
+numbers, so the residual holds that JS too. The bound (G): the residual is at least node's host
+part, so "ep9rt host part - node residual" is a lower bound of the host gap. The form: the S-B list
+(`speed.mjs sblist` with the default ep9rt), 31 measured rounds and 1 warm-up round, the cell order
+rotated by one per round, 10 timed passes per run after the check pass, `--expect-from ep9rt` (every
+run must print the line of ep9rt's check run of its mode, else the cell is refused and has no
+number), no cpu pinning (the S-B form), the statistics of `tools/bench/lib/stats.mjs` (median,
+order-statistic 95% interval, the IQR void rule).
 
 The closure check (R39 section 2.5; the 5% bound is a G bound), per host and per round r:
 
@@ -551,11 +556,15 @@ The closure check (R39 section 2.5; the 5% bound is a G bound), per host and per
 
 Known small biases (each a few interpreter steps): pred counts 3 more `if (...) sum++` and 3 more
 loop bodies than href; j3 reads 16 hot objects where href reads a new one; j1 and s1-s4 hold one
-compare each that href does not. The read states the word and the residual once: no run is
-repeated to reach "holds". `speed.mjs summary --split` prints the block: the cells, the steps with
-their share of href, the twins and their ep9rt - node gap, the contrasts j1 - j2 and s1 - j5, the
-API steps, the node host part, the closure (also against new, as information) and the bench build
-check.
+compare each that href does not; j4 fills every context from one fixed holder (the numbers of
+`https://www.example.com/path`) where new URL fills it with the URL's own numbers. Step 1 (s1 -
+loop) and the host part (s4 - loop) hold, besides the host call, the loop-body difference of s1-s4
+to loop (a `!== undefined` compare and `sum++` in place of `.length` and `sum +=`); j5 has the body
+of s1, so the same difference is in net j5 too, and s1 - j5 holds none of it. The read states the
+word and the residual once: no run is repeated to reach "holds". `speed.mjs summary --split` prints
+the block: the cells, the steps with their share of href, the twins and their ep9rt - node gap, the
+contrasts j1 - j2 and s1 - j5, the API steps, the node residual, the closure (also against new, as
+information) and the bench build check.
 
 The job is `vm-a1-job.sh` and its runner `run-a1.sh` (outside the repo, as `vm-speed-job.sh`).
 The job builds urlbench, ep9rt (default) and ep9rt `--features url-bench` (release), checks that
@@ -681,13 +690,13 @@ paired value between the 2 engines is in the ep9rt column); D: derived, not meas
 | j3 | | | | |
 | j4 | | | | |
 | j5 | | | | |
-| step 1 = s1 - loop (share of href) | | - | | - |
+| step 1 = s1 - loop (share of href; + the loop-body difference) | | - | | - |
 | step 2 = s2 - s1 (share of href) | | - | | - |
 | step 3 = s3 - s2 (share of href) | | - | | - |
 | step 4 = s4 - s3 (share of href) | | - | | - |
-| host part = s4 - loop (share of href) | | - | | - |
-| node host part = new - j1 - j4 + loop (D) | - | | - | |
-| ep9rt host part - node host part (paired) | | - | | - |
+| host part = s4 - loop (share of href; + the loop-body difference) | | - | | - |
+| node residual = new - j1 - j4 + loop (D; not node's host part alone) | - | | - | |
+| ep9rt host part - node residual (paired; G: a lower bound of the host gap) | | - | | - |
 | net j1 = j1 - loop | | | | |
 | net j2 = j2 - loop | | | | |
 | net j3 = j3 - loop | | | | |
