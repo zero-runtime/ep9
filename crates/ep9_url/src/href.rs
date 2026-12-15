@@ -6,8 +6,8 @@
 //! ```text
 //!  Href::Inline { len, bytes }   an href of 0-126 bytes: no heap block
 //!  Href::Heap(Vec<u8>)           after a write past 126 bytes (one move of the bytes, room
-//!                                for max(need, 252)), a with_room past 126, or a size hint
-//!                                past 252
+//!                                for max(need, 252)), a with_room past 126, or a with_bound
+//!                                or a size hint past 252
 //! ```
 //!
 //! ada keeps the href in a `std::string`, whose inline buffer holds 15 bytes (libstdc++). Here
@@ -27,7 +27,7 @@ pub(crate) const INLINE: usize = 126;
 
 /// The least room of the heap block a spill makes: twice the inline size, so an href that
 /// spills by a few bytes does not grow again at once.
-const SPILL_MIN: usize = 2 * INLINE;
+pub(crate) const SPILL_MIN: usize = 2 * INLINE;
 
 /// The largest size [`Href::with_room`] makes with `Vec::with_capacity`: far below
 /// `isize::MAX` on every target (wasm32 too), so that call cannot panic on its size.
@@ -135,6 +135,22 @@ impl Href {
         let mut v = Vec::new();
         v.try_reserve_exact(size).ok()?;
         Some(Href::Heap(v))
+    }
+
+    /// An empty href for a result of at most `bound` bytes whose size is not known yet (the
+    /// fast not-simple hits, where the bound is a worst case). Up to [`SPILL_MIN`] (252) it is
+    /// inline: a result of up to 126 bytes makes no heap block, and a longer one spills once
+    /// into max(need, 252) bytes, which hold the bound, so it never grows. Past 252,
+    /// [`Href::with_room`] of the bound: one block of exactly `bound`, or `None` when the
+    /// target cannot give it. Out of line: its callers sit in the fast entry, which is inline
+    /// in the general parser, and a call keeps that code as it was with the `with_room` call
+    /// (inline, this body moved the code of the simple hits: +6.0 Ir per ds3 parse on arm64).
+    #[inline(never)]
+    pub(crate) fn with_bound(bound: usize) -> Option<Href> {
+        if bound <= SPILL_MIN {
+            return Some(Href::new());
+        }
+        Href::with_room(bound)
     }
 
     /// The bytes.
@@ -459,9 +475,10 @@ mod tests {
     }
 
     /// The spill and size rules: a write past 126 bytes moves the bytes once into a block of
-    /// `max(need, 252)`; `with_room` is inline up to 126 bytes, else exact; a hint up to 252
-    /// keeps an inline href inline, a larger one moves it now with that size; a huge hint or
-    /// room changes nothing or gives `None`.
+    /// `max(need, 252)`; `with_room` is inline up to 126 bytes, else exact; `with_bound` is
+    /// inline up to 252 bytes, else `with_room`; a hint up to 252 keeps an inline href inline,
+    /// a larger one moves it now with that size; a huge hint or room changes nothing or gives
+    /// `None`.
     #[test]
     fn spill_and_size_rules() {
         let mut h = Href::from_slice(&[b'a'; INLINE]);
@@ -480,6 +497,25 @@ mod tests {
         assert_eq!(Href::with_room(INLINE + 1).unwrap().capacity(), INLINE + 1);
         assert_eq!(Href::with_room(5000).unwrap().capacity(), 5000);
         assert!(Href::with_room(usize::MAX).is_none());
+
+        // with_bound: inline up to a bound of 252 (a result past 126 bytes spills once into
+        // 252, which holds the bound: no grow), else with_room of the bound.
+        for bound in [0, 1, INLINE, INLINE + 1, SPILL_MIN] {
+            let mut h = Href::with_bound(bound).unwrap();
+            assert!(!h.is_heap(), "{bound}");
+            for _ in 0..bound {
+                h.push(b'a');
+            }
+            assert_eq!(h.is_heap(), bound > INLINE, "{bound}");
+            let room = if bound > INLINE { SPILL_MIN } else { INLINE };
+            assert_eq!(h.capacity(), room, "{bound}");
+        }
+        assert_eq!(
+            Href::with_bound(SPILL_MIN + 1).unwrap().capacity(),
+            SPILL_MIN + 1
+        );
+        assert_eq!(Href::with_bound(5000).unwrap().capacity(), 5000);
+        assert!(Href::with_bound(usize::MAX).is_none());
 
         let mut h = Href::from_slice(b"http://h/");
         h.reserve_hint(SPILL_MIN);

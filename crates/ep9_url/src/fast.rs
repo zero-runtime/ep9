@@ -833,7 +833,7 @@ fn finish_simple_absolute_with_port(
 
     if !rest.rest_simple {
         let mut out = new_hit(scheme.scheme_type, max_len);
-        let mut buffer = exact_buffer(not_simple_bound(len, authority_end)?)?;
+        let mut buffer = Href::with_bound(not_simple_bound(len, authority_end)?)?;
         buffer.extend_from_slice(input.get(..host_end)?);
         if parsed_port != OMITTED {
             append_canonical_port(&mut buffer, parsed_port);
@@ -980,7 +980,7 @@ pub(crate) fn try_parse_simple_absolute(
         // The host is a plain domain. The general helpers finish the path, the query and the
         // fragment, so percent-encoding and dot segments do not parse the authority again.
         let mut out = new_hit(scheme.scheme_type, max_len);
-        out.buffer = exact_buffer(not_simple_bound(len, host_end)?)?;
+        out.buffer = Href::with_bound(not_simple_bound(len, host_end)?)?;
         out.buffer.extend_from_slice(input.get(..host_end)?);
         if has_upper {
             lower_host(&mut out.buffer, host_start, host_end);
@@ -1272,12 +1272,12 @@ impl RelativeKeep {
     }
 }
 
-/// An empty href with room for `size` bytes, or `None` when the target cannot give it
-/// ([`Href::with_room`], lever UP-29: inline up to 126 bytes, no heap block; else one block of
-/// exactly `size`, `Vec::with_capacity` up to 4096 bytes, else `try_reserve_exact`). The size
-/// comes from the input and the base, and a `Vec` holds at most `isize::MAX` bytes (2 GiB on
-/// wasm32), where `Vec::with_capacity` panics; `None` declines the fast path, and the general
-/// parser runs.
+/// An empty href with room for exactly `size` bytes (the size of the result), or `None` when
+/// the target cannot give it ([`Href::with_room`], lever UP-29: inline up to 126 bytes, no heap
+/// block; else one block of exactly `size`, `Vec::with_capacity` up to 4096 bytes, else
+/// `try_reserve_exact`). The size comes from the input and the base, and a `Vec` holds at most
+/// `isize::MAX` bytes (2 GiB on wasm32), where `Vec::with_capacity` panics; `None` declines the
+/// fast path, and the general parser runs. A worst-case bound takes [`Href::with_bound`].
 fn exact_buffer(size: usize) -> Option<Href> {
     Href::with_room(size)
 }
@@ -1288,7 +1288,10 @@ fn exact_buffer(size: usize) -> Option<Href> {
 /// path, and 3 for each byte after it (each path, query and fragment byte is at most `%XX`;
 /// `scan_rest` declined every input with a tab, LF or CR, so no byte comes from elsewhere, and
 /// dot segments only cut). So `parse_path` and the query and fragment writers never grow the
-/// href. `None` when the sum does not fit in a `usize` (the fast path declines).
+/// href. The hits make it with [`Href::with_bound`] (lever UP-29): inline up to a bound of 252
+/// bytes, as a spill makes 252, so a result of up to 126 bytes makes no heap block; past 252
+/// one block of the bound. `None` when the sum does not fit in a `usize` (the fast path
+/// declines).
 fn not_simple_bound(len: usize, authority_end: usize) -> Option<usize> {
     let rest = len.checked_sub(authority_end)?;
     authority_end
@@ -1611,7 +1614,7 @@ pub(crate) fn try_can_parse_absolute_fast(input: &[u8]) -> Option<bool> {
 )]
 pub(crate) mod tests {
     use super::*;
-    use crate::href::INLINE;
+    use crate::href::{INLINE, SPILL_MIN};
     use crate::parser;
 
     /// The body of table url-scan for this process (the scanners take it).
@@ -2411,6 +2414,63 @@ pub(crate) mod tests {
                 bound.max(INLINE),
                 "{input:?}: the href grew"
             );
+        }
+        // Bounds past 126 bytes (lever UP-29, `Href::with_bound`; the bound is a worst case, not
+        // the size): up to 252 the href starts inline, so a result of 126 bytes or less makes
+        // no heap block (the general parser keeps it inline too), and a longer one spills once
+        // into 252 bytes, which hold the bound (no grow); past 252, one block of exactly the
+        // bound (`with_capacity` up to 4096, `try_reserve_exact` above). With and without a
+        // port. (input, bound, href length)
+        let p = "é€".repeat(10);
+        let long = [
+            // A dot segment: inline.
+            (
+                "https://example.com/a/../b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q".to_string(),
+                131,
+                51,
+            ),
+            // A space in the query: inline.
+            (
+                "https://example.com/search/results/page?q=hello world&x=1".to_string(),
+                134,
+                59,
+            ),
+            // The port branch, a dot segment: inline.
+            (format!("http://h:8080/./{}", "b".repeat(40)), 143, 54),
+            // One spill into 252.
+            (format!("http://h/{}", "é".repeat(30)), 192, 189),
+            // The "/" of an empty path, one spill into 252.
+            (format!("http://h?{}", "é".repeat(30)), 192, 190),
+            // One spill into 252.
+            (format!("http://h/{}", "é".repeat(40)), 252, 249),
+            // One block of 255.
+            (format!("http://h/x{}", "é".repeat(40)), 255, 250),
+            // The port branch, one block of 473.
+            (format!("http://h:8080/{p}?{p}#{p}"), 473, 466),
+            // One block of 4212 (`try_reserve_exact`).
+            (format!("http://h/{}", "é".repeat(700)), 4212, 4209),
+        ];
+        for (input, want_bound, want_len) in &long {
+            let fast = hits(input);
+            let b = input.as_bytes();
+            let host_start = b.windows(3).position(|w| w == b"://").unwrap() + 3;
+            let authority_end = b[host_start..]
+                .iter()
+                .position(|c| matches!(c, b'/' | b'?' | b'#'))
+                .map_or(b.len(), |k| host_start + k);
+            let bound = not_simple_bound(b.len(), authority_end).unwrap();
+            let size = fast.href().len();
+            assert_eq!((bound, size), (*want_bound, *want_len), "{input:?}");
+            let room = if bound > SPILL_MIN {
+                bound
+            } else if size > INLINE {
+                SPILL_MIN
+            } else {
+                assert!(!general(b, None).unwrap().buffer.is_heap(), "{input:?}");
+                INLINE
+            };
+            assert_eq!(fast.buffer.is_heap(), room > INLINE, "{input:?}");
+            assert_eq!(fast.buffer.capacity(), room, "{input:?}: the href grew");
         }
         // The bound is a checked sum: a size that does not fit declines.
         assert_eq!(not_simple_bound(10, 4), Some(4 + 1 + 18));
