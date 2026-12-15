@@ -1584,7 +1584,10 @@
     static {
       isURLInstance = (value) => typeof value === 'object' && value !== null && #context in value;
 
-      setURLSearchParamsModified = (st) => {
+      // A URLSearchParams keeps its URL as its #context, as in node (the URL stays reachable
+      // while its searchParams is), and the hook finds the state here.
+      setURLSearchParamsModified = (obj) => {
+        const st = obj.#context;
         // node: "When URLSearchParams changes, we lazily update URL on the next read/write for
         // performance."
         st.searchParamsModified = true;
@@ -1816,7 +1819,7 @@
           // node: "Create URLSearchParams on demand to greatly improve the URL performance."
           if (st.searchParams == null) {
             st.searchParams = new URLSearchParams(getSearchFromContext(st));
-            setURLSearchParamsContext(st.searchParams, st);
+            setURLSearchParamsContext(st.searchParams, this);
             st.searchParamsModified = false;
           }
           return st.searchParams;
