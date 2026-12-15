@@ -7,6 +7,9 @@
 // twin bounds, the P2 words), the identity per round, the summary block, j6-j16 of the real
 // url-new.js on this node (plain and --jitless; the bench modes with a stand-in ep9UrlBench), the
 // keys of the dict twin's prototype against url_basics.out, and the loop bookkeeping in each term.
+// The A-2 classes read (phase P2, NB1-NB4): analyzeClasses on a made-up run of 4 url.js variants
+// (the falls, the bounds, the d words, K1, K2, the keep words, the total, S-B and its fall), its
+// UsageErrors, a "+" kind that sums the bounds, and the summary block (also end to end).
 //   node --test tools/url-ref/speed.test.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -21,6 +24,7 @@ import {
   A2_WHAT,
   ALL_MODES,
   analyzeCells,
+  analyzeClasses,
   analyzeResidual,
   analyzeSa,
   analyzeSplit,
@@ -37,13 +41,17 @@ import {
   cmdCells,
   cmdCounts,
   cmdSa,
+  CLASS_CELLS,
+  CLASS_STEPS,
   dhatTotals,
+  dWord,
   LABEL,
   MODES,
   normalize,
   parseArgs,
   parseBenchLine,
   parseUrlNewNs,
+  parseVariantKinds,
   passesFor,
   RESIDUAL_PARTS,
   residualSeries,
@@ -1097,4 +1105,158 @@ test("A-2 NA9: the loop bookkeeping in each term (README, the known biases), on 
   assert.equal(at(s.bounds["F-1"].newc), P.j6 - P.j1 - (P.j11 - P.j12));
   assert.equal(at(s.bounds.C1.newc), P.j4 - P.j13);
   assert.equal(at(s.bounds["S-MIN"].hrefn), g.j3 - g.j15);
+});
+
+// The A-2 classes read: v0 is the base url.js with the twins, v1-v3 one kept change each.
+const CLASS_TWINS = { j1: 260, j3: 210, j4: 220, j6: 300, j7: 240, j11: 110, j12: 90, j13: 200, j14: 190, j15: 190 };
+const CLASS_BASE = {
+  v0: { loop: 10, canparse: 150, new: 800, href: 960, ...CLASS_TWINS },
+  v1: { loop: 10, canparse: 140, new: 760, href: 880 },
+  v2: { loop: 10, canparse: 140, new: 750, href: 870 },
+  v3: { loop: 10, canparse: 160, new: 500, href: 590 },
+  "node-jitless": { loop: 20, canparse: 200, new: 650, href: 700 },
+  "ep9rt-default": { href: 600 },
+};
+const CLASS_KINDS = { v1: "F-1", v2: "C1", v3: "S-MIN" };
+
+test("A-2 NB1: analyzeClasses on a made-up 4-variant run: falls, bounds, d words, K1, K2, keep words, total, S-B fall", () => {
+  const a = analyzeClasses(fakeSplit(CLASS_BASE), { kinds: CLASS_KINDS });
+  // The round factors (fakeSplit) put each median at 1.001 x the value, the interval at 1.000-1.002.
+  const f = 1.001;
+  assert.deepEqual(a.variants, ["v0", "v1", "v2", "v3"]);
+  assert.deepEqual(a.kinds, { v0: "base", v1: "F-1", v2: "C1", v3: "S-MIN" });
+  near(a.steps.v0.newc.median, 650 * f);
+  near(a.steps.v3.hrefn.median, 90 * f);
+  near(a.steps.v1.canparse.median, 130 * f);
+  assert.deepEqual(a.changes.map((c) => `${c.from}>${c.to} ${c.kind}`), ["v0>v1 F-1", "v1>v2 C1", "v2>v3 S-MIN"]);
+  const [c1, c2, c3] = a.changes;
+  // F-1: bounds U1 - U5 = 40 - 20 and U2 = 30 (v0's twins); falls 30 and 40: d 10 and 10, met.
+  assert.equal(c1.bound.newc.formula, "U1 - U5");
+  near(c1.bound.newc.v.median, 20 * f);
+  near(c1.bound.hrefn.v.median, 30 * f);
+  near(c1.fall.newc.median, 30 * f);
+  near(c1.fall.hrefn.median, 40 * f);
+  near(c1.d.newc.v.median, 10 * f);
+  assert.deepEqual([c1.d.newc.word, c1.d.hrefn.word], ["met", "met"]);
+  near(c1.fall.href.median, 80 * f);
+  near(c1.fall.loop.median, 0);
+  assert.equal(c1.K1, true);
+  assert.deepEqual(c1.K2, { ok: true, rises: [], missing: [] });
+  assert.equal(c1.word, "keep (K1, K2)");
+  // C1: bound j4 - j13 = 20, fall 10: d -10, the whole interval below 0: not met; no href - new bound.
+  near(c2.d.newc.v.median, -10 * f);
+  assert.equal(c2.d.newc.word, "not met");
+  assert.equal(c2.bound.hrefn.formula, null);
+  assert.equal(c2.d.hrefn.word, "no bound");
+  assert.equal(c2.word, "keep (K1, K2)");
+  // S-MIN: bounds 260 and 20, falls 270 and 30: met; canparse rose 140 -> 160: K2 fails, revert.
+  near(c3.bound.newc.v.median, 260 * f);
+  near(c3.d.hrefn.v.median, 10 * f);
+  assert.deepEqual([c3.d.newc.word, c3.d.hrefn.word], ["met", "met"]);
+  assert.equal(c3.K1, true);
+  assert.deepEqual(c3.K2, { ok: false, rises: ["canparse"], missing: [] });
+  assert.match(c3.word, /^revert \(K1 or K2 failed: K2: canparse rose/);
+  // The total v0 -> v3: bounds 20 + 20 + 260 = 300 and 30 + 20 = 50; falls 310 and 70.
+  assert.equal(a.total.kind, "F-1+C1+S-MIN");
+  assert.equal(a.total.bound.newc.formula, "U1 - U5 + j4 - j13 + j1 + j13 - j14 - loop");
+  assert.equal(a.total.bound.hrefn.formula, "U2 + j3 - j15");
+  near(a.total.bound.newc.v.median, 300 * f);
+  near(a.total.bound.hrefn.v.median, 50 * f);
+  near(a.total.d.newc.v.median, 10 * f);
+  near(a.total.d.hrefn.v.median, 20 * f);
+  assert.deepEqual([a.total.d.newc.word, a.total.d.hrefn.word], ["met", "met"]);
+  // S-B per variant and its fall (the same factor in a round: exact ratios).
+  near(a.sb.v0.median, 960 / 700);
+  near(a.sb.v3.median, 590 / 700);
+  near(a.sbFall.median, 590 / 960);
+  assert.equal(a.sbFall.word, "falls");
+  near(a.benchCheck.median, 600 / 590);
+});
+
+test("A-2 NB1: the d word: met, short, not met, no bound, no word", () => {
+  assert.equal(dWord({ median: 0, interval: [-1, 1] }, true), "met");
+  assert.equal(dWord({ median: -1, interval: [-2, 0] }, true), "short");
+  assert.equal(dWord({ median: -1, interval: [-2, -0.5] }, true), "not met");
+  assert.equal(dWord(null, false), "no bound");
+  assert.equal(dWord(null, true), "no word");
+  assert.equal(dWord({ median: 3, interval: null }, true), "no word");
+  // Fewer than 6 rounds: no interval, so no d word and no keep word.
+  const a = analyzeClasses(fakeSplit(CLASS_BASE, 5), { kinds: CLASS_KINDS });
+  assert.equal(a.changes[0].d.newc.word, "no word");
+  assert.equal(a.changes[0].K1, null);
+  assert.match(a.changes[0].word, /^no word/);
+  assert.equal(a.sbFall.word, "no word (too few rounds)");
+  assert.deepEqual(CLASS_CELLS, ["loop", "canparse", "new", "href"]);
+  assert.deepEqual(CLASS_STEPS.map(([k]) => k), ["newc", "hrefn"]);
+});
+
+test("A-2 NB2: the UsageErrors of the variant engines and their kinds", () => {
+  const run = fakeSplit(CLASS_BASE);
+  const bad = (kinds, re, r = run) => assert.throws(() => analyzeClasses(r, { kinds }), (e) => e instanceof UsageError && re.test(e.message));
+  const { v1: _drop, ...noV1 } = CLASS_BASE;
+  bad({ v2: "C1", v3: "S-MIN" }, /v0\.\.vN/, fakeSplit(noV1));
+  bad({}, /v0\.\.vN/, fakeSplit({ v0: CLASS_BASE.v0, "node-jitless": CLASS_BASE["node-jitless"] }));
+  bad({ ...CLASS_KINDS, v0: "F-1" }, /v0 is the base/);
+  bad({ v1: "F-1", v2: "C1" }, /v3 has no kind/);
+  bad({ ...CLASS_KINDS, v2: "F-2" }, /a kind is F-1, C1, S-MIN/);
+  bad({ ...CLASS_KINDS, v2: "C1+C1" }, /no repeat/);
+  bad({ ...CLASS_KINDS, v4: "C1" }, /v4: not a variant engine/);
+  assert.deepEqual(parseVariantKinds(["v1=F-1", "v2=C1+S-MIN"]), { v1: "F-1", v2: "C1+S-MIN" });
+  assert.throws(() => parseVariantKinds(["v1"]), UsageError);
+  assert.throws(() => parseVariantKinds(["v1=F-1", "v1=C1"]), /given twice/);
+  assert.throws(() => summarize({ classes: run }), /v1 has no kind/);
+});
+
+test("A-2 NB3: a + kind (a confirm variant) sums the bounds of its kinds per round", () => {
+  const run = fakeSplit({ v0: CLASS_BASE.v0, v1: CLASS_BASE.v3, "node-jitless": CLASS_BASE["node-jitless"] });
+  const a = analyzeClasses(run, { kinds: { v1: "F-1+C1+S-MIN" } });
+  const f = 1.001;
+  const c = a.changes[0];
+  assert.equal(c.kind, "F-1+C1+S-MIN");
+  near(c.bound.newc.v.median, (20 + 20 + 260) * f);
+  near(c.bound.hrefn.v.median, (30 + 20) * f);
+  near(c.d.newc.v.median, (310 - 300) * f);
+  assert.deepEqual(a.total.bound, c.bound);
+  // A kind with no formula for a step adds nothing: C1 alone has no href - new bound.
+  assert.equal(analyzeClasses(run, { kinds: { v1: "C1" } }).changes[0].d.hrefn.word, "no bound");
+  // A twin cell with no number: the sum has no number, so no word (not "no bound").
+  const { j14: _gone, ...noJ14 } = CLASS_BASE.v0;
+  const b = analyzeClasses(fakeSplit({ v0: noJ14, v1: CLASS_BASE.v3 }), { kinds: { v1: "F-1+S-MIN" } });
+  assert.equal(b.changes[0].bound.newc.v, null);
+  assert.equal(b.changes[0].d.newc.word, "no word");
+  near(b.changes[0].bound.hrefn.v.median, 50 * f);
+  // The comparator and the default build are not needed for the changes.
+  assert.equal(b.sb.v0, null);
+  assert.equal(b.benchCheck, null);
+});
+
+test("A-2 NB4: the summary block of a classes read: the label, one block per change with its keep word (also end to end)", () => {
+  const run = fakeSplit(CLASS_BASE);
+  const s = summarize({ classes: run, variantKind: ["v1=F-1", "v2=C1", "v3=S-MIN"] });
+  const head = s.text.split("\n").find((l) => l.startsWith("A-2 classes "));
+  assert.ok(head && head.endsWith(LABEL), head);
+  assert.match(s.text, /variants \(ep9rt --features url-bench, one build per url\.js\): v0 base; v1 F-1; v2 C1; v3 S-MIN/);
+  for (const [v, kind] of [["v1", "F-1"], ["v2", "C1"], ["v3", "S-MIN"]]) assert.match(s.text, new RegExp(`^  change ${v} ${kind} \\(v\\d -> ${v}\\):$`, "m"));
+  const keep = s.text.split("\n").filter((l) => l.startsWith("    keep word: "));
+  assert.deepEqual(keep.map((l) => l.split(": ")[1].split(" ")[0]), ["keep", "keep", "revert"]);
+  assert.match(s.text, /^    new - canparse  fall .* vs bound U1 - U5 = .*: met$/m);
+  assert.match(s.text, /^    href - new      fall .* vs no bound; d = fall - bound -: no bound$/m);
+  assert.match(s.text, /^  total v0 -> v3 \(F-1\+C1\+S-MIN; the bounds summed per round; the ticket word\):$/m);
+  assert.match(s.text, /^  S-B fall: href v3 \/ href v0 = 0\.6\d+ .*; word: falls$/m);
+  assert.deepEqual(Object.keys(s.json.classes.sb), ["v0", "v1", "v2", "v3"]);
+  // End to end: summary --classes with --variant-kind; parseArgs takes --classes.
+  assert.equal(parseArgs(["summary", "--classes", "c.json"]).classes, "c.json");
+  const f = path.join(dir, "classes.json");
+  writeFileSync(f, JSON.stringify(run));
+  const txt = path.join(dir, "classes-summary.txt");
+  const js = path.join(dir, "classes-summary.json");
+  const speed = fileURLToPath(new URL("./speed.mjs", import.meta.url));
+  const r = spawnSync(process.execPath, [speed, "summary", "--classes", f, "--variant-kind", "v1=F-1", "--variant-kind", "v2=C1", "--variant-kind", "v3=S-MIN", "--txt", txt, "--json", js], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readFileSync(txt, "utf8"), /^A-2 classes /m);
+  assert.equal(JSON.parse(readFileSync(js, "utf8")).classes.changes[2].K2.ok, false);
+  // No kinds: a usage error (exit 2).
+  const u = spawnSync(process.execPath, [speed, "summary", "--classes", f, "--txt", txt, "--json", js], { encoding: "utf8" });
+  assert.equal(u.status, 2);
+  assert.match(u.stderr, /v1 has no kind/);
 });
