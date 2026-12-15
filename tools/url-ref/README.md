@@ -748,3 +748,201 @@ pair of numbers is x64, then arm64):
 - The host part against node: the node residual (360.1 and 503.5 ns) is at least node's host part
   (G), so ep9rt host part - node residual (-213.5 and -245.1 ns), a lower bound of the host gap, is
   below 0. This data does not show whether ep9rt's host part is slower than node's.
+
+## The A-2 residual and class reads (R39 ticket A-2)
+
+R39 ticket A-2 (route ARCH-PERF-TOOLCHAIN, RA-2 layer 2; R39 section 2.4 form B-3, the JS class
+shape of `lib/url.js`) has 2 phases. P1 locates the A-1 residual (href - pred: 385.9 ns on ep9-x64
+and 293.1 ns on ep9-arm64, "The A-1 read") by part and gives the twin bound of each class change.
+P2 makes the changes that the P1 rule takes, one commit each, and reads them. Every number is
+"provisional (no gate host)". The hosts are ep9-x64 and ep9-arm64 (the orchestrator's VM jobs,
+never the Mac, never inside a gate window). The reads go in the sections after this one, written
+after their data.
+
+What the A-1 twins leave out (read in the code): `lib/url.js` re-defines 14 members of
+`URL.prototype` (toString, href, ..., toJSON) and the statics canParse and parse as enumerable,
+in the 2 `ObjectDefineProperties` calls after `class URL`. A class member is defined not
+enumerable, so each of these is an attribute change of an existing key, and ep9_vm then moves
+`URL.prototype` and `URL` to dictionary mode (`own_define` in `crates/ep9_vm/src/props.rs`). A
+dictionary-mode constructor never hits the construct IC, so every `new URL` is a cold construct
+(U1). An accessor on a dictionary-mode holder takes the SLOW handler of the named-load IC, so every
+`.href` is a generic lookup (U2), and `URL.canParse` is a SLOW get too (U5). The A-1 twins j1 and
+j3 are fast classes: they hold none of the 3.
+
+The 11 modes of `url-new.js` ("dict": a class after the same 2 moves; j8, j9, j10 and j16 need
+`ep9UrlBench`, the others run on ep9rt and node):
+
+```text
+ mode  each URL s (u = urls[i])                    isolates
+ j6    new A2TwinPrivateDict(s)                    U1 = j6 - j1: a cold construct of a dict class,
+                                                   against j1's IC hit
+ j7    ringDict[i & 15].href + the checksum        U2 = j7 - j3: a SLOW accessor get on a dict
+                                                   prototype, against j3's GETTER hit
+ j8    ep9UrlBench.parse(u), new A1TwinPrivate(u), I = j8 - pred: the 4 parts run together in
+       new TwinContext(u), ring[i & 15].href +     one loop body
+       the checksum
+ j9    j8 with A2TwinPrivateDict and ringDict      X = j9 - j8 - U1 - U2: U1 and U2 inside the one
+                                                   body, beyond their separate values
+ j10   new A2CopyURL(s).href + the checksum: a     N = j10 - j9: what the real path does beyond
+       copy of lib/url.js's S-B path (URLContext,  the twins; L = href - j10: the real URL beyond
+       setURLContextFromBinding, class URL and     its copy
+       both moves; ep9UrlBench.parse as n.parse)
+ j11   A2StaticDict.canParse(s)                    with j12, U5 = j11 - j12: the SLOW static get
+                                                   that the canparse cell pays
+ j12   A2StaticFast.canParse(s)                    the fast base of U5
+ j13   new TwinContextInline(s)                    URLContext in the C1 form (it stores its 10
+                                                   fields itself): C1 bound = j4 - j13
+ j14   new A2TwinMin(s)                            S-MIN construct: 1 private field, no brand, a
+                                                   new 12-field state in the C1 form
+ j15   ringMin[i & 15].href + the checksum         S-MIN getter: a try-wrapped #context get, an IC
+                                                   flag check, the href load
+ j16   j8 with ep9UrlBench.echo in place of parse  I0: I without the Rust parse and the href string
+```
+
+j8, j9 and j16 write each part in the call form of its own mode. The check lines: j6 and j11-j14
+count the URLs; j7 and j15 print j3's line; j8, j9 and j16 count 3 per URL plus j3's sum, with
+j3's mix; j10 prints href's sum and mix.
+
+How the residual splits, per round r from the raw ns of the cells of that round (paired by round
+id, the A-1 rule; ns per URL only at the end):
+
+```text
+ pred_r       = s4 + (j1 - loop) + (j4 - loop) + (j3 - loop)         (the A-1 closure)
+ href - pred  = I + U1 + U2 + X + N + L                               exact in each round
+   U1 = j6 - j1               the cold construct
+   U2 = j7 - j3               the SLOW accessor get
+   I  = j8 - pred             the 4 parts run together in one loop body
+   X  = j9 - j8 - U1 - U2     U1 and U2 inside that body, beyond their separate values
+   N  = j10 - j9              what the copy of the real path does beyond the twins
+   L  = href - j10            the real URL beyond its copy
+ also U5 = j11 - j12, and I0 = j16 - (s1 + (j1 - loop) + (j4 - loop) + (j3 - loop))
+```
+
+The terms telescope, so the identity holds in each round; the medians need not add up. node
+--jitless has no bench host function, so it gets U1, U2 and U5 only (information).
+
+The A-2 closure (R39 2.5's check, with the run-together term and the 2 dictionary terms added):
+
+```text
+ pred2 = j8 + (j6 - j1) + (j7 - j3)        (= pred + I + U1 + U2, per round)
+ word on pred2 / href: holds | marginal | fails | no word   (the A-1 words, the 5% bound)
+ left over: href - pred2 = X + N + L
+```
+
+The A-1 closure line still prints in the A-1 block. The copy check j10 / href is information.
+
+The twin bounds: the ns that a change should take off each API step, per round (node --jitless's
+value is information):
+
+| Change | In lib/url.js | new - canparse | href - new |
+|---|---|---|---|
+| F-1 | add the URL members once with their final attributes (no re-define): URL and URL.prototype stay fast | U1 - U5 (also: new - loop U1, canparse - loop U5) | U2 |
+| C1 | URLContext stores its 10 fields itself (no setURLContextFromBinding call) | j4 - j13 | none |
+| S-MIN | 1 private field (#context), no private method; the state holds the URLSearchParams link | j1 + j13 - j14 - loop | j3 - j15 |
+
+F-1 also makes canparse cheaper (the `URL.canParse` load), so new - canparse falls by U1 - U5, not
+U1.
+
+The P1 rule (set before the data):
+
+- A change goes into P2 when its word is "in" on both hosts. On one host the word is "in" when one
+  of its bounds has a 95% interval whose lower end is above 0; "out" when none has and each bound
+  has an interval; "no word" when no bound has a number or a bound has no interval.
+- The order stays F-1, C1, S-MIN. A change that is out is left out; the rest keep their order.
+- No change in: P2 makes only the tests, and the ticket closes with "not met: no change has a twin
+  bound above 0".
+- The closure word does not gate P2. If it is not "holds", the read row names the largest median
+  of X, N and L as the part still not located; work on it is outside A-2.
+- S-MIN without C1 keeps the `setURLContextFromBinding` call and adds its 2 fields after it; its
+  bound formula is the same (the context cost cancels in it).
+
+Known small biases (each a few interpreter steps, G), besides the A-1 ones: j8 has one loop
+overhead where pred has 4; j10 reaches its class through `A2CopyURL` and its host function
+through `copyN`, where the real path uses `URL` and `n` (`n` has 11 entries; both are IC hits);
+j15's ring objects get their state by `withContext` after the constructor made one; each ring, as
+j3's, holds 16 objects that stay hot.
+
+The probe job is `vm-a2-job.sh probe <head>` and its runner `run-a2.sh` (outside the repo, as
+`vm-a1-job.sh`). After the A-1 steps (preflight, inputs, the 3 builds, P6, the sets and the S-B
+list) it runs one paired cells run of 41 cells:
+
+```text
+ engine         modes                                                       cells
+ ep9rt          loop, canparse, new, href, s1-s4, j1-j16 (url-bench build)  24
+ node-jitless   loop, canparse, new, href, j1-j7, j11-j15                   16
+ ep9rt-default  href (the bench build check)                                 1
+```
+
+31 measured rounds + 1 warm-up, 10 timed passes per run, `--expect-from ep9rt`, no other azbox
+job before or during the cells. `speed.mjs summary --split probe.json --residual probe.json`
+prints the A-1 block, then the A-2 block. The last line is `A2-PROBE DONE rc=<n>`.
+
+The classes read (phase P2; its code comes with P2). One ep9rt `--features url-bench` build per
+variant: v0 is the url.js of the base, then one variant per kept change in order (F-1, C1,
+S-MIN), each built from its own url.js blob. One paired cells run: every variant runs loop,
+canparse, new and href; v0 also runs the twins (j1, j3, j4, j6, j7, j11-j15), so each bound pairs
+with each fall by round; node --jitless and ep9rt-default as in the probe. Per change k:
+
+- the fall of new - canparse and href - new from v(k-1) to vk, and d = fall - bound: met (median
+  at least 0), short (median below 0, the interval's upper end at least 0), not met (the upper end
+  below 0), no bound, no word;
+- K1: the href cell falls (the fall's interval is above 0);
+- K2: no other cell rises past its interval (for loop, canparse, new and href, the median of vk is
+  at most the upper end of v(k-1)'s interval);
+- the total from v0 to vN with the bounds of the kept kinds summed per round; S-B per variant
+  (href against node --jitless); sbFall = href of vN / href of v0, "falls" when the interval's
+  upper end is below 1.
+
+Then, untimed and after the cells, WPT `url` with a shim runner (information-grade): per file and
+META variant, the PASS names of each variant must equal v0's. The last line is
+`A2-CLASSES DONE rc=<n>`.
+
+The keep rule per change, on both hosts: K1, K2, K3 (the WPT url pass names equal v0's) and K4
+(the node:url and ep9_rt URL tests end rc 0 on the VM queue). A change that fails is reverted (a
+signed `git revert`); then a confirm read of v0 against the head, once.
+
+The ticket words (one each, both hosts): new - canparse and href - new fall by at least the twin
+bound (the total d: "met"; "short" is reported as short); S-B falls (sbFall); the WPT url pass
+count stays equal; the node:url tests keep their results (the VM queue and the CI rt job); the
+visible behaviour of the URL class stays (the e2e programs url_shape, url_basics, url_errors,
+url_search_params and url_clone, and the null-receiver Rust test); the R-C job reads 0 changed
+handlers.
+
+## The A-2 probe read (row BOUNDARY-JS-PROBE-READ)
+
+The job `vm-a2-job.sh probe` once on each host. Every number: provisional (no gate host). The
+cells are filled from the 2 summaries after the run.
+
+| Item | ep9-x64 | ep9-arm64 |
+|---|---|---|
+| head (40 hex) | | |
+| `vm-a2-job.sh` sha256 | | |
+| cpu model, cpus | | |
+| the last line of summary.txt (`A2-PROBE DONE rc=<n>`) | | |
+
+ns per URL, median [95% interval]; node --jitless only where it has the cells.
+
+| Row | x64 ep9rt | x64 node --jitless | arm64 ep9rt | arm64 node --jitless |
+|---|---|---|---|---|
+| U1 = j6 - j1 | | | | |
+| U2 = j7 - j3 | | | | |
+| U5 = j11 - j12 | | | | |
+| I = j8 - pred | | - | | - |
+| I0 = j16 - pred(s1) | | - | | - |
+| X = j9 - j8 - U1 - U2 | | - | | - |
+| N = j10 - j9 | | - | | - |
+| L = href - j10 | | - | | - |
+| closure (A-2): pred2 / href [interval], IQR | | - | | - |
+| closure (A-2): href - pred2 (ns) | | - | | - |
+| closure (A-2): word | | - | | - |
+| copy check: j10 / href (information) | | - | | - |
+| F-1 bound new - canparse (U1 - U5) | | | | |
+| F-1 bound href - new (U2) | | | | |
+| C1 bound new - canparse (j4 - j13) | | | | |
+| S-MIN bound new - canparse (j1 + j13 - j14 - loop) | | | | |
+| S-MIN bound href - new (j3 - j15) | | | | |
+| P2 word F-1 | | - | | - |
+| P2 word C1 | | - | | - |
+| P2 word S-MIN | | - | | - |
+
+P2 takes (the P1 rule: "in" on both hosts):
