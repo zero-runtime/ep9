@@ -282,10 +282,10 @@ fn scan_stop_run_with(p: Picked, s: Stop, b: &[u8], i: &mut usize) {
 /// The fast entry of a parse (`parser::fast_entry`) with body `p`: one dispatch per parse
 /// (lever UP-7, DL URL-SPEED-SIMD). On x86-64 the SSE2 and SSSE3 bodies each run the whole
 /// entry inside a function with their feature (`x86::fast_entry_sse2`, `x86::fast_entry_ssse3`):
-/// there the 5 scanners are the window closures of the body (`x86::Windows`), which inline into
-/// the fast paths, so a scanner call has no match, no call and no thunk (ada inlines its
-/// scanners too). Each other body (NEON, simd128, the scalar twin) runs the entry with `p`: a
-/// match per scanner call, as before.
+/// there the 5 scanners run the window closures of the body (`x86::Windows`) with no match and
+/// no thunk. In the SSSE3 entry (the x64 pick) all 5 closures inline (ada inlines its scanners
+/// too); in the SSE2 entry LLVM keeps the path window as a call (6 sites). Each other body
+/// (NEON, simd128, the scalar twin) runs the entry with `p`: a match per scanner call, as before.
 #[cfg_attr(
     not(target_arch = "x86_64"),
     allow(
@@ -844,8 +844,8 @@ mod x86 {
         }
     }
 
-    /// The 5 scanners, inline as the drivers are: in the fast entry of a body every closure
-    /// then lands in the function with its feature.
+    /// The 5 scanners, inline as the drivers are, so the fast entry of a body holds their loops;
+    /// LLVM may still keep a window closure as a call (the SSE2 path window: `fast_entry_with`).
     impl<A, H, P, E, S> Scan for Windows<A, H, P, E, S>
     where
         A: Fn(&[u8; 16]) -> (u64, u64) + Copy,
