@@ -14,8 +14,8 @@
 //                          --expect-from NAME [--rounds 31] [--warmup-rounds 1] [--passes 3]
 //                          --work DIR --out FILE
 //   node speed.mjs summary [--meta FILE] [--sets DIR] [--sa FILE] [--ir FILE] [--dhat FILE]
-//                          [--sblist FILE] [--sb FILE] [--bw FILE] [--split FILE] --txt FILE
-//                          --json FILE
+//                          [--sblist FILE] [--sb FILE] [--bw FILE] [--split FILE]
+//                          [--residual FILE] --txt FILE --json FILE
 //
 // sa (aim S-A). Sides: ep9_url (urlbench run) and each ada build (ada_ref bench). A round runs
 // every set (DS1-DS4 of sets.tsv) on every side, one process each, with the set on stdin; the
@@ -47,7 +47,11 @@
 // differ on a set); S-B t(ep9rt) / t(node --jitless) against 1.00 and t(ep9rt) / t(node); the
 // boundary workloads (end-to-end URL-class timings; the steps are API differences); the counts;
 // the A-1 split (--split: a cells run with the modes s1-s4 and j1-j5 of url-new.js; R39 ticket
-// A-1): the R38 10.3 steps, the JS twins and the closure check, from per-round paired values.
+// A-1): the R38 10.3 steps, the JS twins and the closure check, from per-round paired values;
+// the A-2 residual (--residual: a cells run that also holds the modes j6-j16; R39 ticket A-2; the
+// probe job passes the same file to --split and --residual): the parts U1, U2, U5, I, I0, X, N
+// and L of the A-1 residual, the A-2 closure pred2 / href, and the twin bounds of the 3 class
+// changes with their P2 words.
 // Route URL-PARSE-SPEED adds its done line: S-A' (the block of ada-4.1.1, BAR_COMPARATOR) gets
 // the bar word (every set median and the geomean median at most 1.00) next to the S-A aim word,
 // which stays as information; S-C gets the ds4 word (ep9_url heap blocks per entry at most
@@ -85,8 +89,27 @@ export const MODES = ["loop", "canparse", "new", "href"];
 export const SPLIT_MODES = ["s1", "s2", "s3", "s4", "j1", "j2", "j3", "j4", "j5"];
 /** The split modes that need the bench host functions (an engine with no bench global exits 2). */
 export const STEP_MODES = ["s1", "s2", "s3", "s4"];
+/** The modes of the A-2 probes (R39 ticket A-2; url-new.js header; README "The A-2 residual and
+ * class reads"). */
+export const A2_MODES = ["j6", "j7", "j8", "j9", "j10", "j11", "j12", "j13", "j14", "j15", "j16"];
+/** Every mode that needs the bench host functions (an engine with no bench global exits 2). */
+export const BENCH_MODES = [...STEP_MODES, "j8", "j9", "j10", "j16"];
 /** Every mode that cells takes. */
-export const ALL_MODES = [...MODES, ...SPLIT_MODES];
+export const ALL_MODES = [...MODES, ...SPLIT_MODES, ...A2_MODES];
+/** What each A-2 mode isolates (url-new.js header). */
+export const A2_WHAT = {
+  j6: "U1 = j6 - j1: a cold construct of a dictionary-mode class, against j1's IC hit",
+  j7: "U2 = j7 - j3: a SLOW accessor get on a dictionary-mode prototype, against j3's GETTER hit",
+  j8: "I = j8 - pred: the 4 parts (s4, j1, j4, j3) run together in one loop body",
+  j9: "X = j9 - j8 - U1 - U2: U1 and U2 inside the one body, beyond their separate values",
+  j10: "N = j10 - j9: what the real path does beyond the twins (a copy of url.js's S-B path); L = href - j10: the real URL beyond its copy",
+  j11: "with j12, U5 = j11 - j12: the SLOW static get that the canparse cell pays",
+  j12: "the fast base of U5",
+  j13: "the C1 form of URLContext: C1 bound = j4 - j13",
+  j14: "S-MIN construct: 1 private field, no brand, a new 12-field state in the C1 form; bound = j1 + j13 - j14 - loop",
+  j15: "S-MIN getter: a try-wrapped #context get, an IC flag check, the href load; bound = j3 - j15",
+  j16: "I0 = j16 - (s1 + net j1 + net j4 + net j3): I without the Rust parse and the href string",
+};
 /** What each split mode holds (url-new.js header; the steps: over the mode before it). */
 export const SPLIT_WHAT = {
   s1: "host call, gives back its argument",
@@ -763,6 +786,105 @@ export function analyzeSplit(cells, { subject = "ep9rt", comparator = "node-jitl
   return { subject, comparator, defaultEngine, perCell, steps, apiSteps, twins, contrasts, nodeHost, hostGap, closure, closureMissing, closureNew, benchCheck };
 }
 
+/** The parts of the A-2 residual (README "The A-2 residual and class reads"): id, formula, what it
+ * holds, and whether the comparator gets it too (it has no bench modes, so it has no pred). */
+export const RESIDUAL_PARTS = [
+  ["U1", "j6 - j1", "cold construct (dictionary-mode class)", true],
+  ["U2", "j7 - j3", "SLOW accessor get (dictionary-mode prototype)", true],
+  ["U5", "j11 - j12", "SLOW static get (dictionary-mode class)", true],
+  ["I", "j8 - pred", "the 4 parts in one loop body", false],
+  ["I0", "j16 - pred(s1)", "the same with bench.echo (no parse, no href)", false],
+  ["X", "j9 - j8 - U1 - U2", "the 2 moves inside the one body, beyond U1+U2", false],
+  ["N", "j10 - j9", "the copy of url.js's S-B path beyond the twins", false],
+  ["L", "href - j10", "the real URL beyond its copy", false],
+];
+/** The class changes of A-2 phase P2, in their order, with the formulas of their twin bounds (ns
+ * the change should take off the API steps new - canparse and href - new). */
+export const BOUND_KINDS = {
+  "F-1": { newc: "U1 - U5", hrefn: "U2" },
+  C1: { newc: "j4 - j13", hrefn: null },
+  "S-MIN": { newc: "j1 + j13 - j14 - loop", hrefn: "j3 - j15" },
+};
+
+/** The per-round raw ns of the A-2 terms of one engine (one value per measured round, the cells
+ * paired by round id: splitSeries); a term is null when a cell it needs has no number. With l =
+ * loop and pred = s4 + (j1 - l) + (j4 - l) + (j3 - l) (the A-1 closure), the terms telescope:
+ * href - pred = I + U1 + U2 + X + N + L in each round. */
+export function residualSeries(cells, engine) {
+  const t = (m) => splitSeries(cells, engine, m);
+  const op = (f, ...xs) => (xs.every(Boolean) ? xs[0].map((_, r) => f(...xs.map((x) => x[r]))) : null);
+  const minus = (a, b) => op((x, y) => x - y, a, b);
+  const [l, s1, s4, j1, j3, j4, j6, j7, j8, j9, j10, j11, j12, j13, j14, j15, j16, href] = ["loop", "s1", "s4", "j1", "j3", "j4", "j6", "j7", "j8", "j9", "j10", "j11", "j12", "j13", "j14", "j15", "j16", "href"].map(t);
+  const pred = op((a, b, c, d, x) => a + (b - x) + (c - x) + (d - x), s4, j1, j4, j3, l);
+  const pred1 = op((a, b, c, d, x) => a + (b - x) + (c - x) + (d - x), s1, j1, j4, j3, l);
+  const U1 = minus(j6, j1);
+  const U2 = minus(j7, j3);
+  const U5 = minus(j11, j12);
+  return {
+    href,
+    pred,
+    U1,
+    U2,
+    U5,
+    I: minus(j8, pred),
+    I0: minus(j16, pred1),
+    X: op((a, b, u1, u2) => a - b - u1 - u2, j9, j8, U1, U2),
+    N: minus(j10, j9),
+    L: minus(href, j10),
+    pred2: op((a, u1, u2) => a + u1 + u2, j8, U1, U2),
+    copy: j10,
+    bounds: {
+      "F-1": { newc: minus(U1, U5), hrefn: U2, new: U1, canparse: U5 },
+      C1: { newc: minus(j4, j13), hrefn: null },
+      "S-MIN": { newc: op((a, b, c, x) => a + b - c - x, j1, j13, j14, l), hrefn: minus(j3, j15) },
+    },
+  };
+}
+
+/** The P2 word of one change on one host (the A-2 plan's P1 rule): "in" when one of its twin
+ * bounds (newc, hrefn) has a 95% interval whose lower end is above 0; else "no word" when no bound
+ * has a number or a bound has no interval (fewer than 6 rounds); else "out". */
+export function takeWord(b) {
+  const xs = [b.newc, b.hrefn].filter((v) => v != null);
+  if (xs.some((v) => v.interval && v.interval[0] > 0)) return "in";
+  if (xs.length === 0 || xs.some((v) => !v.interval)) return "no word";
+  return "out";
+}
+
+/** The A-2 residual reading of a probe cells run (R39 ticket A-2; README "The A-2 residual and
+ * class reads"), with the rules of analyzeSplit: each value per round from the raw ns paired by
+ * round id (residualSeries), divided by passes x urls once at the end; then its median and 95%
+ * interval (medianInterval) or, for a ratio, its verdict. A value is null when a cell it needs has
+ * no number. The A-2 closure: pred2 = j8 + (j6 - j1) + (j7 - j3) = pred + I + U1 + U2 per round,
+ * against href; left over: href - pred2 = X + N + L. take: the P2 word of each change, from the
+ * subject's bounds only (the comparator's bounds are information). */
+export function analyzeResidual(cells, { subject = "ep9rt", comparator = "node-jitless" } = {}) {
+  const per = cells.passes * cells.urls;
+  const op = (f, ...xs) => (xs.every(Boolean) ? xs[0].map((_, r) => f(...xs.map((x) => x[r]))) : null);
+  const mi = (xs) => (xs ? medianInterval(xs.map((x) => x / per)) : null);
+  const S = residualSeries(cells, subject);
+  const C = residualSeries(cells, comparator);
+  const parts = RESIDUAL_PARTS.map(([id, formula, what, both]) => ({ id, formula, what, [subject]: mi(S[id]), ...(both ? { [comparator]: mi(C[id]) } : {}) }));
+  const need = ["j8", "j6", "j1", "j7", "j3", "href"];
+  const closure2Missing = need.filter((m) => !splitSeries(cells, subject, m)).map((m) => `${subject} ${m}`);
+  let closure2 = null;
+  if (closure2Missing.length === 0) {
+    const v = verdict(op((p, h) => p / h, S.pred2, S.href), 1);
+    closure2 = { ratio: v, residual: mi(op((h, p) => h - p, S.href, S.pred2)), word: closureWord(v) };
+  }
+  const copyCheck = S.copy && S.href ? verdict(op((c, h) => c / h, S.copy, S.href), 1) : null;
+  const bounds = {};
+  const take = {};
+  for (const kind of Object.keys(BOUND_KINDS)) {
+    bounds[kind] = {};
+    for (const [engine, series] of [[subject, S], [comparator, C]]) {
+      bounds[kind][engine] = Object.fromEntries(Object.entries(series.bounds[kind]).map(([k, xs]) => [k, mi(xs)]));
+    }
+    take[kind] = takeWord(bounds[kind][subject]);
+  }
+  return { subject, comparator, parts, closure2, closure2Missing, copyCheck, bounds, take };
+}
+
 // ---- summary ----
 
 const f4 = (x) => (x == null ? "-" : x.toFixed(4));
@@ -779,7 +901,7 @@ export function splitLines(split, a) {
     if (c) return `${f1(c.ns_per_url.median)} ${iv(c.ns_per_url, f1)}`;
     const em = split.engine_modes ?? {};
     if (!split.engines.some((e) => e.name === engine)) return "- (not an engine of the run)";
-    if (engine in em && !em[engine].includes(m)) return STEP_MODES.includes(m) ? "- (no bench host function in node)" : "- (not run)";
+    if (engine in em && !em[engine].includes(m)) return BENCH_MODES.includes(m) ? "- (no bench host function in node)" : "- (not run)";
     return "no number (refused, failed or a round missing)";
   };
   const vText = (v) => (v ? `${f1(v.median)} ${iv(v, f1)}` : "-");
@@ -812,7 +934,40 @@ export function splitLines(split, a) {
   return L;
 }
 
-export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw, split }) {
+/** The text lines of the A-2 residual block (summarize; the README "The A-2 residual and class
+ * reads" form). The REFUSED and FAILED lines of the cells are in the A-1 split block of the same
+ * run. */
+export function residualLines(cells, a) {
+  const L = [];
+  const vText = (v) => (v ? `${f1(v.median)} ${iv(v, f1)}` : "-");
+  const both = (b) => `${vText(b[a.subject])} (${a.comparator} ${vText(b[a.comparator])})`;
+  L.push(`A-2 residual (R39 ticket A-2; README "The A-2 residual and class reads"): ns per URL, median [95% interval], paired by round; ${a.subject} (url-bench build); ${cells.rounds} paired rounds (+${cells.warmup_rounds} warm-up), ${cells.passes} timed passes per run, ${cells.urls} URLs; ${LABEL}`);
+  for (const p of a.parts) {
+    const c = a.comparator in p ? `${a.comparator} ${vText(p[a.comparator])}` : "";
+    L.push(`  ${p.id.padEnd(3)} ${p.formula.padEnd(18)} ${p.what.padEnd(47)} ${vText(p[a.subject]).padEnd(24)} ${c}`.trimEnd());
+  }
+  L.push("  identity per round: href - pred = I + U1 + U2 + X + N + L, pred = s4 + (j1 - loop) + (j4 - loop) + (j3 - loop) (the A-1 closure); the medians need not add");
+  const formula = "pred2 = j8 + (j6 - j1) + (j7 - j3)";
+  if (a.closure2) {
+    const c = a.closure2;
+    L.push(`  closure (A-2): ${formula}; pred2 / href = ${ratioText(c.ratio)}; href - pred2 = ${vText(c.residual)} ns (= X + N + L per round); word: ${c.word}`);
+  } else {
+    L.push(`  closure (A-2): ${formula}; no word (no number for: ${a.closure2Missing.join(", ")})`);
+  }
+  L.push(`  copy check (information): j10 / href = ${a.copyCheck ? ratioText(a.copyCheck) : "-"}`);
+  L.push(`  twin bounds (ns the change should take off each API step; ${a.comparator}'s value in brackets, information):`);
+  for (const [kind, f] of Object.entries(BOUND_KINDS)) {
+    const b = a.bounds[kind];
+    const pick = (k) => ({ [a.subject]: b[a.subject][k], [a.comparator]: b[a.comparator][k] });
+    let text = `new - canparse ${f.newc} = ${both(pick("newc"))}; href - new${f.hrefn ? ` ${f.hrefn} = ${both(pick("hrefn"))}` : ": none"}`;
+    if (kind === "F-1") text += `; (new - loop U1 = ${both(pick("new"))}, canparse - loop U5 = ${both(pick("canparse"))})`;
+    L.push(`    ${kind.padEnd(6)} ${text}   P2: ${a.take[kind]}`);
+  }
+  L.push('    rule: "in" on this host when a bound\'s 95% interval is above 0; P2 takes a change that is "in" on both hosts');
+  return L;
+}
+
+export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw, split, residual }) {
   const L = [`URL-SPEED summary: research 38 section 10, phase U5c. Every number below: ${LABEL}.`, ...meta];
   const json = { schema: SCHEMA, kind: "summary", label: LABEL, meta };
   if (sa) {
@@ -898,6 +1053,11 @@ export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw, split }) {
     json.split = a;
     L.push("", ...splitLines(split, a));
   }
+  if (residual) {
+    const a = analyzeResidual(residual);
+    json.residual = a;
+    L.push("", ...residualLines(residual, a));
+  }
   if (dhat) {
     json.dhat = dhat.rows;
     L.push("", "S-C  heap allocations per entry: DHAT, (blocks at 2a passes - blocks at a passes) / (a x entries)");
@@ -916,13 +1076,13 @@ export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw, split }) {
 
 // ---- command line ----
 
-const LISTS = new Set(["ada", "engine", "engine-modes"]);
+const LISTS = new Set(["ada", "engine", "engine-modes", "variant-kind"]);
 const NUMS = new Set(["rounds", "warmup-rounds", "parses", "passes", "jobs", "cpu"]);
 const camel = (k) => k.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  const o = { cmd, ada: [], engine: [], engineModes: [], rounds: 31, warmupRounds: 1, parses: 2_000_000, passes: 3, jobs: 1 };
+  const o = { cmd, ada: [], engine: [], engineModes: [], variantKind: [], rounds: 31, warmupRounds: 1, parses: 2_000_000, passes: 3, jobs: 1 };
   if (cmd === "counts") o.parses = 100_000;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
@@ -969,7 +1129,7 @@ async function main(argv) {
     case "summary": {
       need(o, "txt", "json");
       const meta = o.meta ? readFileSync(o.meta, "utf8").trim().split("\n") : [];
-      const s = summarize({ meta, sa: readJson(o.sa), ir: readJson(o.ir), dhat: readJson(o.dhat), sblist: readJson(o.sblist), sb: readJson(o.sb), bw: readJson(o.bw), split: readJson(o.split) });
+      const s = summarize({ meta, sa: readJson(o.sa), ir: readJson(o.ir), dhat: readJson(o.dhat), sblist: readJson(o.sblist), sb: readJson(o.sb), bw: readJson(o.bw), split: readJson(o.split), residual: readJson(o.residual) });
       writeFileSync(o.txt, s.text);
       writeFileSync(o.json, JSON.stringify(s.json, null, 1) + "\n");
       process.stdout.write(s.text);
