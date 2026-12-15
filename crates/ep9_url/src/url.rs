@@ -21,20 +21,18 @@
 //!          has_credentials, has_hostname, has_port, ... ; validate, to_diagram, Display
 //!  edit    update_base_*, append_base_*, clear_*, set_scheme*, copy_scheme, parse_port,
 //!          consume_prepared_path, ... : each takes the Flow of its parse or setter call
-//!  offset  shift / shift_all / moved / offset_of / offsets_of: the only code that writes a
-//!          computed offset (P-1)
+//!  offset  shift / moved / offset_of / offsets_of: the only code that writes a computed
+//!          offset (P-1)
 //! ```
 //!
 //! **Rule P-1, the offset shift.** ada keeps the length change of an edit as a `uint32_t` that
 //! wraps when the new text is shorter, and adds it to the later offsets ("unsigned arithmetic
 //! has well-defined overflows", `url_aggregator.cpp:152, 177, 198`). Here a change is an `i64`
 //! (`new_len - old_len`), and [`shift`] adds it: it skips [`OMITTED`], and a result outside
-//! `0 ..= max_offset` sets [`Flow::too_long`] (rule P-3). The offsets that one edit moves
-//! together (the 4 `shift_from_*` and `apply_shifted_non_scheme_offsets`) take [`shift_all`]:
-//! one rule P-3 check of the smallest and the largest, then exact adds (DL URL-SPEED-P3). No
-//! other code adds to or subtracts from a component offset, and no offset code uses the
-//! saturating or wrapping operations (`tests/guards.rs` reads this file). A read of `offset +
-//! k` is done on `usize` or `u64`, so it cannot wrap.
+//! `0 ..= max_offset` sets [`Flow::too_long`] (rule P-3). No other code adds to or subtracts
+//! from a component offset, and no offset code uses the saturating or wrapping operations
+//! (`tests/guards.rs` reads this file). A read of `offset + k` is done on `usize` or `u64`, so
+//! it cannot wrap.
 //!
 //! **Rule P-3, the length limit.** The limit of ada's global `get_max_input_length()` is the
 //! `max_len` of this `Url` (DL URL-CRATE, D-15): `needs_rollback_snapshot` reads it. Every
@@ -43,10 +41,9 @@
 //! bound: [`OMITTED`] (`u32::MAX`) marks a missing part, so an offset stops one below it. A
 //! parse that sets `too_long` ends as `Err` (U1c); a setter restores its snapshot (U3).
 //!
-//! A [`shift`] that fails leaves its offset where it was, so a break can leave the offsets of
-//! an edit moved in part (a later one behind an earlier one); a [`shift_all`] that fails moves
-//! none of its offsets, but an edit with 2 shifts can still break at the second. Two sub-rules
-//! keep the offsets from being read in that state:
+//! A shift that fails leaves its offset where it was, so a break can leave the offsets of an
+//! edit moved in part (a later one behind an earlier one). Two sub-rules keep them from being
+//! read in that state:
 //!
 //! ```text
 //!  a broken flow     every edit that changes the buffer or an offset returns at once
@@ -205,50 +202,6 @@ pub(crate) fn moved(offset: u32, delta: i64, flow: &mut Flow) -> u32 {
 /// Adds `delta` to the offset `offset` in place: the shift helper of R38 rule P-1 (`moved`).
 pub(crate) fn shift(offset: &mut u32, delta: i64, flow: &mut Flow) {
     *offset = moved(*offset, delta, flow);
-}
-
-/// Adds `delta` to each offset of `offsets` that is not [`OMITTED`]: the shift of the offsets
-/// that one edit moves together (rule P-1), with one rule P-3 check for all of them. The
-/// smallest and the largest of them decide: when either result leaves `0 ..= max_offset`,
-/// `flow.too_long` is set and no offset moves (each [`shift`] would leave only its own offset);
-/// else every result lies between those 2, so each add or subtract is exact. With no offset
-/// given (all omitted) nothing changes. The offsets are a copy that the caller writes back
-/// (`[a, b] = offsets`): in a local array they stay in registers.
-#[inline(always)]
-pub(crate) fn shift_all<const N: usize>(offsets: &mut [u32; N], delta: i64, flow: &mut Flow) {
-    // OMITTED is u32::MAX, so it never lowers `lo`; it counts as 0 for `hi`.
-    let mut lo = OMITTED;
-    let mut hi = 0;
-    for &o in offsets.iter() {
-        lo = lo.min(o);
-        hi = hi.max(if o == OMITTED { 0 } else { o });
-    }
-    if lo > hi {
-        return; // every offset omitted
-    }
-    let max_offset = flow.max_offset;
-    if checked_move(lo, delta, max_offset).is_none()
-        || checked_move(hi, delta, max_offset).is_none()
-    {
-        flow.too_long = true;
-        return;
-    }
-    // lo - |delta| >= 0 and hi + delta <= max_offset hold (checked): no add or subtract below
-    // can wrap, and a negative delta fits a u32.
-    if let Ok(up) = u32::try_from(delta) {
-        for o in offsets.iter_mut() {
-            if *o != OMITTED {
-                *o += up;
-            }
-        }
-    } else {
-        let down = u32::try_from(delta.unsigned_abs()).unwrap_or(0);
-        for o in offsets.iter_mut() {
-            if *o != OMITTED {
-                *o -= down;
-            }
-        }
-    }
 }
 
 /// `positions` (each a buffer position, none [`OMITTED`]) as offsets, with one rule P-3 check:
@@ -760,52 +713,40 @@ impl Url {
 // The buffer edits (url_aggregator-inl.h). Each one takes the flow of its parse or setter.
 impl Url {
     /// Adds `delta` to every offset after the scheme: ada `apply_shifted_non_scheme_offsets`
-    /// (`url_aggregator.cpp:26-38`), with one rule P-3 check ([`shift_all`]).
+    /// (`url_aggregator.cpp:26-38`).
     fn apply_shifted_non_scheme_offsets(&mut self, delta: i64, flow: &mut Flow) {
         let c = &mut self.components;
-        let mut group = [
-            c.username_end,
-            c.host_start,
-            c.host_end,
-            c.pathname_start,
-            c.search_start,
-            c.hash_start,
-        ];
-        shift_all(&mut group, delta, flow);
-        [
-            c.username_end,
-            c.host_start,
-            c.host_end,
-            c.pathname_start,
-            c.search_start,
-            c.hash_start,
-        ] = group;
+        shift(&mut c.username_end, delta, flow);
+        shift(&mut c.host_start, delta, flow);
+        shift(&mut c.host_end, delta, flow);
+        shift(&mut c.pathname_start, delta, flow);
+        shift(&mut c.search_start, delta, flow);
+        shift(&mut c.hash_start, delta, flow);
     }
 
     /// Adds `delta` to `host_end` and the offsets after it: the tail of most host and
-    /// credential edits in ada ([`shift_all`]).
+    /// credential edits in ada.
     fn shift_from_host_end(&mut self, delta: i64, flow: &mut Flow) {
         let c = &mut self.components;
-        let mut group = [c.host_end, c.pathname_start, c.search_start, c.hash_start];
-        shift_all(&mut group, delta, flow);
-        [c.host_end, c.pathname_start, c.search_start, c.hash_start] = group;
+        shift(&mut c.host_end, delta, flow);
+        shift(&mut c.pathname_start, delta, flow);
+        shift(&mut c.search_start, delta, flow);
+        shift(&mut c.hash_start, delta, flow);
     }
 
-    /// Adds `delta` to `pathname_start` and the offsets after it ([`shift_all`]).
+    /// Adds `delta` to `pathname_start` and the offsets after it.
     pub(crate) fn shift_from_pathname(&mut self, delta: i64, flow: &mut Flow) {
         let c = &mut self.components;
-        let mut group = [c.pathname_start, c.search_start, c.hash_start];
-        shift_all(&mut group, delta, flow);
-        [c.pathname_start, c.search_start, c.hash_start] = group;
+        shift(&mut c.pathname_start, delta, flow);
+        shift(&mut c.search_start, delta, flow);
+        shift(&mut c.hash_start, delta, flow);
     }
 
-    /// Adds `delta` to `search_start` and `hash_start`, each skipped when omitted
-    /// ([`shift_all`]).
+    /// Adds `delta` to `search_start` and `hash_start` (each skipped when omitted).
     fn shift_from_search(&mut self, delta: i64, flow: &mut Flow) {
         let c = &mut self.components;
-        let mut group = [c.search_start, c.hash_start];
-        shift_all(&mut group, delta, flow);
-        [c.search_start, c.hash_start] = group;
+        shift(&mut c.search_start, delta, flow);
+        shift(&mut c.hash_start, delta, flow);
     }
 
     /// Puts `input` in place of the bytes `start..end` and returns the length change: ada
@@ -3038,84 +2979,6 @@ mod tests {
         assert_eq!(ix_add(7, 2), 9);
         assert_eq!(delta(2, 5), -3);
         assert_eq!(len_i64(9), 9);
-    }
-
-    /// `shift_all` (DL URL-SPEED-P3) against one `shift` per offset: the same offsets when every
-    /// shift fits, else the flow breaks and no offset moves. Every delta from -12 to 12 on
-    /// every set of up to 4 offsets of 0..=10, 12 and OMITTED (in any order), bound 10;
-    /// then the bound MAX_OFFSET and the i64 ends.
-    #[test]
-    fn shift_all_equals_one_shift_each() {
-        let values = [0, 1, 4, 9, 10, 12, OMITTED];
-        let mut sets: Vec<Vec<u32>> = vec![vec![]];
-        for _ in 0..4 {
-            let longer: Vec<Vec<u32>> = sets
-                .iter()
-                .filter(|s| s.len() == sets.last().map_or(0, Vec::len))
-                .flat_map(|s| {
-                    values.iter().map(move |&v| {
-                        let mut t = s.clone();
-                        t.push(v);
-                        t
-                    })
-                })
-                .collect();
-            sets.extend(longer);
-        }
-        for set in &sets {
-            for delta in -12..=12i64 {
-                let mut each = set.clone();
-                let mut each_flow = Flow::with_max_offset(10);
-                for o in &mut each {
-                    shift(o, delta, &mut each_flow);
-                }
-                let mut all = set.clone();
-                let mut all_flow = Flow::with_max_offset(10);
-                match all.as_mut_slice() {
-                    [] => shift_all::<0>(&mut [], delta, &mut all_flow),
-                    [a] => {
-                        let mut m = [*a];
-                        shift_all(&mut m, delta, &mut all_flow);
-                        [*a] = m;
-                    }
-                    [a, b] => {
-                        let mut m = [*a, *b];
-                        shift_all(&mut m, delta, &mut all_flow);
-                        [*a, *b] = m;
-                    }
-                    [a, b, c] => {
-                        let mut m = [*a, *b, *c];
-                        shift_all(&mut m, delta, &mut all_flow);
-                        [*a, *b, *c] = m;
-                    }
-                    [a, b, c, d] => {
-                        let mut m = [*a, *b, *c, *d];
-                        shift_all(&mut m, delta, &mut all_flow);
-                        [*a, *b, *c, *d] = m;
-                    }
-                    _ => continue, // the sets hold up to 4
-                }
-                assert_eq!(all_flow.too_long, each_flow.too_long, "{set:?} {delta}");
-                if each_flow.too_long {
-                    assert_eq!(&all, set, "{set:?} {delta}: no offset moves on a break");
-                } else {
-                    assert_eq!(all, each, "{set:?} {delta}");
-                }
-            }
-        }
-        for (start, delta, fits) in [
-            (MAX_OFFSET - 1, 1, true),
-            (MAX_OFFSET, 1, false),
-            (1, i64::MAX, false),
-            (1, i64::MIN, false),
-            (5, -5, true),
-        ] {
-            let mut m = [start, OMITTED, start];
-            let mut flow = Flow::new();
-            shift_all(&mut m, delta, &mut flow);
-            assert_eq!(!flow.too_long, fits, "{start} {delta}");
-            assert_eq!(m[1], OMITTED);
-        }
     }
 
     /// `offsets_of` (DL URL-SPEED-P3) against one `offset_of` per position: the same offsets,
