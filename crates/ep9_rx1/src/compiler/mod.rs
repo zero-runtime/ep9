@@ -77,6 +77,9 @@ pub const MAX_OPTIMIZED_PATTERN_LENGTH: usize = 20 * 1024;
 pub const RECURSION_BUDGET: i32 = 200;
 /// V8 `kMaxLookaheadForBoyerMoore`.
 pub const MAX_LOOKAHEAD_FOR_BOYER_MOORE: u32 = 8;
+/// V8 `kMaxBacksearchLimit` (`regexp.cc`): the longest match of an end-anchored search that
+/// starts near the end ([`Program::position_from_end`]).
+pub const MAX_BACKSEARCH_LIMIT: u32 = 1024;
 
 /// How to compile (V8's `is_one_byte` and `RegExpCompiler::optimize`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +115,7 @@ pub struct Program {
     optimize: bool,
     has_search_prefix: bool,
     backreferenced: Vec<bool>,
+    position_from_end: Option<i32>,
 }
 
 impl Program {
@@ -175,6 +179,16 @@ impl Program {
     #[must_use]
     pub const fn has_search_prefix(&self) -> bool {
         self.has_search_prefix
+    }
+
+    /// The `SetCurrentPositionFromEnd` value V8's `RegExpImpl::Compile` gives the macro
+    /// assembler, from the tree: the longest match, for a pattern certainly anchored at the
+    /// end and not at the start, not sticky, with a longest match under
+    /// [`MAX_BACKSEARCH_LIMIT`] units. The caller passes it in
+    /// [`AssembleOptions::position_from_end`].
+    #[must_use]
+    pub const fn position_from_end(&self) -> Option<i32> {
+        self.position_from_end
     }
 
     /// V8 `ActionNode::stores_backreferenced_capture`.
@@ -396,6 +410,13 @@ pub fn compile(pattern: &Pattern, flags: Flags, options: CompileOptions) -> Resu
         return Err(Error::TooLarge);
     }
     analysis::analyze(&mut compiler.nodes, start, options.one_byte);
+    // V8 RegExpImpl::Compile, before Assemble.
+    let max_length = tree.max_match();
+    let position_from_end = (tree.is_certainly_anchored_at_end(RECURSION_BUDGET)
+        && !tree.is_certainly_anchored_at_start(RECURSION_BUDGET)
+        && !flags.contains(Flags::STICKY)
+        && max_length < MAX_BACKSEARCH_LIMIT)
+        .then_some(max_length as i32);
     Ok(Program {
         nodes: compiler.nodes,
         start,
@@ -407,6 +428,7 @@ pub fn compile(pattern: &Pattern, flags: Flags, options: CompileOptions) -> Resu
         optimize: options.optimize,
         has_search_prefix: compiler.has_search_prefix,
         backreferenced: compiler.backreferenced,
+        position_from_end,
     })
 }
 

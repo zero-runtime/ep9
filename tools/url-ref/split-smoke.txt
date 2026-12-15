@@ -1,0 +1,16 @@
+https://example.com/
+https://example.com/a/b/c?x=1#frag
+http://example.org:8080/path/to/file.html
+https://example.net/search?q=url&lang=en
+HTTPS://EXAMPLE.COM/A/../B
+https://example.com/%7Euser/index.html
+http://192.168.0.1/admin
+http://[::1]:3000/api
+file:///srv/data/file.txt
+https://example.com/café
+https://例え.テスト/パス
+ws://example.com/socket
+wss://example.com:443/chat
+ftp://example.org/pub/readme.txt
+blob:https://example.com/0000-1111
+data:text/plain,hello

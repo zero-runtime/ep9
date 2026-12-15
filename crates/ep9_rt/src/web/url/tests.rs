@@ -18,6 +18,9 @@
 //! - `domain_*`: `n.domainToASCII` and `n.domainToUnicode` (node's hostname setter on `ws://x`).
 //! - `origin_*`: `n.getOrigin`.
 //! - `node_url_*`: the `node:url` object of the record, and a broken record.
+//! - R39 ticket A-1: the host object keeps its 10 functions in both builds; the default build
+//!   has no global `ep9UrlBench`; with the cargo feature `url-bench`, `mod bench` tests its 4
+//!   steps (`bench.rs`) against `n.parse`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -656,4 +659,214 @@ fn node_url_object_and_a_broken_record() {
         assert!(threw(cx, r)?);
         Ok(())
     });
+}
+
+#[test]
+fn the_host_object_has_its_10_functions_and_platform() {
+    // The URL table does not change with the url-bench feature (R39 ticket A-1): the host object
+    // `n` of lib/url.js has the 10 functions of `TABLE` and `platform`, in both builds.
+    with_n(|cx, _k, n| {
+        let names = eval(cx, "(o) => Object.getOwnPropertyNames(o).sort().join()")?;
+        let names = cx.call(names, Local::undefined(), &[n.into()])?;
+        assert_eq!(
+            text(cx, names)?,
+            "canParse,domainToASCII,domainToUnicode,getOrigin,inspect,parse,pathToFileURL,\
+             platform,resolvePosix,resolveWin32,update"
+        );
+        Ok(())
+    });
+}
+
+#[cfg(not(feature = "url-bench"))]
+#[test]
+fn the_default_build_has_no_bench_global() {
+    // R39 ticket A-1: the global ep9UrlBench is only in a build with the url-bench feature.
+    with_n(|cx, _k, _n| {
+        let t = eval(cx, "typeof ep9UrlBench")?;
+        assert_eq!(text(cx, t)?, "undefined");
+        let own = eval(
+            cx,
+            "Object.getOwnPropertyNames(globalThis).includes('ep9UrlBench')",
+        )?;
+        assert_eq!(own.as_bool(), Some(false));
+        Ok(())
+    });
+}
+
+/// R39 ticket A-1 (BOUNDARY-SPLIT): the global `ep9UrlBench` of a build with the cargo feature
+/// `url-bench` (`bench.rs`): its 4 steps, each against the code of `n.parse`.
+#[cfg(feature = "url-bench")]
+mod bench {
+    use ep9_vm::Local;
+
+    use super::super::bench::GLOBAL;
+    use super::{call_n, eval, expected, holder, s, text, values, with_n};
+
+    #[test]
+    fn the_bench_global_holds_4_steps() {
+        with_n(|cx, _k, _n| {
+            let r = eval(
+                cx,
+                "(() => {
+                   const d = Object.getOwnPropertyDescriptor(globalThis, 'ep9UrlBench');
+                   const o = d.value;
+                   const keys = Object.keys(o).sort();
+                   return [d.writable, d.enumerable, d.configurable, typeof o, keys.join(),
+                     keys.map((k) => typeof o[k] + ' ' + o[k].length).join()].join('|');
+                 })()",
+            )?;
+            assert_eq!(
+                text(cx, r)?,
+                "true|false|true|object|echo,parse,scan,scanParse|\
+                 function 3,function 3,function 3,function 3"
+            );
+            assert_eq!(GLOBAL, "ep9UrlBench");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn echo_gives_back_its_argument() {
+        with_n(|cx, _k, _n| {
+            let r = eval(
+                cx,
+                "(() => {
+                   const B = ep9UrlBench;
+                   const o = {};
+                   return ['x', 1.5, undefined, o, null].every((v) => Object.is(B.echo(v), v))
+                     && B.echo() === undefined && B.echo('a', 'b', []) === 'a';
+                 })()",
+            )?;
+            assert_eq!(r.as_bool(), Some(true));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn scan_gives_the_ascii_flag_of_each_string_path() {
+        with_n(|cx, _k, _n| {
+            let r = eval(
+                cx,
+                "(() => {
+                   const B = ep9UrlBench;
+                   let rope = 'https://example.com/';
+                   for (let i = 0; i < 20; i++) rope += 'a' + i;
+                   let threw = 'none';
+                   try { B.scan(1); } catch (e) {
+                     threw = (e instanceof TypeError ? 'TypeError' : 'other') + ': ' + e.message;
+                   }
+                   return [
+                     B.scan('https://example.com/'),
+                     B.scan('https://example.com/caf\\u00e9'),
+                     B.scan('https://\\u4f8b.example/'),
+                     B.scan(rope),
+                     B.scan('https://example.com/', 1),
+                     B.scan('https://example.com/', 'https://caf\\u00e9.example/'),
+                     threw,
+                   ].join();
+                 })()",
+            )?;
+            assert_eq!(
+                text(cx, r)?,
+                "true,false,false,true,true,true,TypeError: ep9_rt: n.scan needs a string"
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn scan_parse_gives_whether_it_parses() {
+        with_n(|cx, _k, _n| {
+            let r = eval(
+                cx,
+                "(() => {
+                   const B = ep9UrlBench;
+                   const h = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+                   let threw = 'none';
+                   try { B.scanParse(undefined); } catch (e) {
+                     threw = (e instanceof TypeError ? 'TypeError' : 'other') + ': ' + e.message;
+                   }
+                   return [
+                     B.scanParse('https://example.com/', undefined, h),
+                     B.scanParse('not a url', undefined, h),
+                     B.scanParse('a', 'https://example.com/', h),
+                     B.scanParse('a', 'not a base', h),
+                     B.scanParse('https://caf\\u00e9.example/', undefined, h),
+                     B.scanParse('https://\\u4f8b.example/', undefined, h),
+                     h.join(),
+                     threw,
+                   ].join('|');
+                 })()",
+            )?;
+            assert_eq!(
+                text(cx, r)?,
+                "true|false|true|false|true|true|0,0,0,0,0,0,0,0,0|\
+                 TypeError: ep9_rt: n.scanParse needs a string"
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn bench_parse_is_n_parse() {
+        with_n(|cx, _k, n| {
+            let bench = eval(cx, "ep9UrlBench")?
+                .as_object()
+                .expect("the bench global");
+            // ASCII with href = input (the input string comes back); an href that is not the
+            // input; Latin-1; a UTF-16 host.
+            let inputs = [
+                "https://example.com/path?q=1#h",
+                "HTTPS://EXAMPLE.COM/a/../b",
+                "https://example.com/caf\u{e9}",
+                "https://\u{4f8b}.example/",
+            ];
+            for input in inputs {
+                let h1 = holder(cx)?;
+                let h2 = holder(cx)?;
+                let v = s(cx, input)?;
+                let a = call_n(cx, bench, "parse", &[v, Local::undefined(), h1.into()])?;
+                let b = call_n(cx, n, "parse", &[v, Local::undefined(), h2.into()])?;
+                let href = text(cx, a)?;
+                assert_eq!(href, text(cx, b)?, "{input}");
+                assert_eq!(values(cx, h1)?, values(cx, h2)?, "{input}");
+                assert_eq!(values(cx, h1)?, expected(&href), "{input}");
+                assert_eq!(a.is_same_bits(&v), input == inputs[0], "{input}: reuse");
+            }
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_step_loops_run() {
+        // The loop bodies of the modes s1-s4 of tools/url-ref/url-new.js (passSplit).
+        with_n(|cx, _k, _n| {
+            let r = eval(
+                cx,
+                "(() => {
+                   const bench = ep9UrlBench;
+                   const benchOut = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+                   const urls = ['https://example.com/', 'http://example.org:8080/a?b#c',
+                     'https://\\u4f8b.example/'];
+                   const sums = [];
+                   let sum = 0;
+                   for (let i = 0; i < urls.length; i++) if (bench.echo(urls[i], undefined, benchOut) !== undefined) sum++;
+                   sums.push(sum);
+                   sum = 0;
+                   for (let i = 0; i < urls.length; i++) if (bench.scan(urls[i], undefined, benchOut) !== undefined) sum++;
+                   sums.push(sum);
+                   sum = 0;
+                   for (let i = 0; i < urls.length; i++) if (bench.scanParse(urls[i], undefined, benchOut) !== undefined) sum++;
+                   sums.push(sum);
+                   sum = 0;
+                   for (let i = 0; i < urls.length; i++) if (bench.parse(urls[i], undefined, benchOut) !== undefined) sum++;
+                   sums.push(sum);
+                   return sums.join() + '|' + benchOut[8];
+                 })()",
+            )?;
+            // The last parse (https, scheme type 2) wrote the holder.
+            assert_eq!(text(cx, r)?, "3,3,3,3|2");
+            Ok(())
+        });
+    }
 }
