@@ -27,35 +27,46 @@ pub(crate) const fn is_digit(x: u8) -> bool {
     x.is_ascii_digit()
 }
 
+/// True for a byte that can be in an IPv4 number: a hex digit or `x`/`X` (ada
+/// `is_ipv4_number_char`, `checkers-inl.h:23-27`, as a table: one load for its 5 compares).
+const IPV4_NUMBER_CHAR: [bool; 256] = tables::build!(bool, false, |c| c.is_ascii_hexdigit()
+    || c == b'x'
+    || c == b'X');
+
 /// Whether `x` can be in an IPv4 number: a hex digit or `x`/`X`. ada `is_ipv4_number_char`
-/// (`checkers-inl.h:23-27`).
-#[inline]
+/// (`checkers-inl.h:23-27`), by the table [`IPV4_NUMBER_CHAR`].
+#[inline(always)]
 const fn is_ipv4_number_char(x: u8) -> bool {
-    x.is_ascii_hexdigit() || x == b'x' || x == b'X'
+    tables::at(&IPV4_NUMBER_CHAR, x)
 }
 
 /// A cheap test for the "ends in a number" step of the host parser: false means the host
 /// cannot be IPv4 (the last label is empty, does not start with a digit, or has a byte that is
 /// not a hex digit or `x`/`X`). Safe on mixed case. ada `last_label_may_be_a_number`
-/// (`checkers-inl.h:29-52`).
+/// (`checkers-inl.h:29-52`), a `constexpr` function of a header that inlines into its callers.
+/// The port inlines the head (lever UP-16): cut one final `.`, then the test of the last byte,
+/// which ends the test for most hosts (a name that ends in a letter past `f`); the label walk
+/// is [`last_label_walk`], out of line.
+#[inline(always)]
 pub(crate) fn last_label_may_be_a_number(view: &[u8]) -> bool {
-    // ada walks 2 pointers; here `end` and `label` are indices into `view`.
-    let mut end = view.len();
-    if end == 0 {
-        return false;
-    }
-    if view.last() == Some(&b'.') {
-        end -= 1;
-        if end == 0 {
-            return false;
-        }
-    }
-    let Some(head) = view.get(..end) else {
-        return false;
+    let head = match view.split_last() {
+        None => return false,
+        Some((&b'.', head)) => head,
+        Some(_) => view,
     };
-    if !head.last().is_some_and(|&c| is_ipv4_number_char(c)) {
-        return false;
+    match head.last() {
+        Some(&c) if is_ipv4_number_char(c) => last_label_walk(head),
+        _ => false,
     }
+}
+
+/// The rest of [`last_label_may_be_a_number`] once the last byte of `head` (the host with no
+/// final `.`) can be in an IPv4 number: the label walk of ada (`checkers-inl.h:44-51`). ada
+/// walks 2 pointers; here `end` and `label` are indices into `head`. Out of line: few hosts get
+/// here.
+#[inline(never)]
+fn last_label_walk(head: &[u8]) -> bool {
+    let end = head.len();
     let digits = head
         .iter()
         .rev()
@@ -426,9 +437,9 @@ mod tests {
                     .all(|&c| c.is_ascii_hexdigit() || c == b'x' || c == b'X')
         }
         let mut rng = Rng(0xDEAD_BEEF_0000_0001);
-        let alphabet = b"0123456789abfgxX.%-";
+        let alphabet = b"0123456789abfgxXAFG.%-\x80";
         for _ in 0..100_000 {
-            let len = rng.below(10);
+            let len = rng.below(13);
             let s: Vec<u8> = (0..len)
                 .map(|_| alphabet[rng.below(alphabet.len())])
                 .collect();
@@ -439,6 +450,19 @@ mod tests {
                 String::from_utf8_lossy(&s)
             );
         }
+    }
+
+    /// Lever UP-16: the table of `is_ipv4_number_char` is ada's predicate for every byte.
+    #[test]
+    fn ipv4_number_char_table() {
+        for c in 0..=255u8 {
+            assert_eq!(
+                IPV4_NUMBER_CHAR[usize::from(c)],
+                c.is_ascii_hexdigit() || c == b'x' || c == b'X',
+                "{c:#04x}"
+            );
+        }
+        assert_eq!(IPV4_NUMBER_CHAR.iter().filter(|&&b| b).count(), 24);
     }
 
     #[test]

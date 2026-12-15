@@ -604,7 +604,13 @@ pub(crate) mod tests {
     }
 
     /// [`check_all`] for some tables.
-    fn check_tables(tables: &[Table], part: &str, case: usize, input: &[u8], start: usize) {
+    pub(crate) fn check_tables(
+        tables: &[Table],
+        part: &str,
+        case: usize,
+        input: &[u8],
+        start: usize,
+    ) {
         for &table in tables {
             for p in bodies_under_test(table) {
                 if let Err(f) = twin(p, table, input, start) {

@@ -204,25 +204,26 @@ pub(crate) fn shift(offset: &mut u32, delta: i64, flow: &mut Flow) {
     *offset = moved(*offset, delta, flow);
 }
 
-/// `positions` (each a buffer position, none [`OMITTED`]) as offsets, with one rule P-3 check:
-/// [`offset_of`] of the largest (a position past `max_offset` sets `flow.too_long`), then each
-/// position, which is at most that one, as a `u32` (exact when the check passed; a broken flow
-/// gives values that the caller does not use). The fast paths (`fast.rs`) write their offsets
-/// with it.
+/// `positions` (each a buffer position, none [`OMITTED`], in order: each at most the next) as
+/// offsets, with one rule P-3 check: [`offset_of`] of the last, which is the largest (a position
+/// past `max_offset` sets `flow.too_long`), then each position as a `u32` (exact when the check
+/// passed: each is at most the last). A broken flow (now or before the call) gives the values
+/// of one `u32::try_from` per position, with the bound for a position past `u32::MAX`; the
+/// caller does not use them. The fast paths (`fast.rs`) write their offsets with it (lever
+/// UP-15: ada stores `static_cast<uint32_t>` values with no check, `parser.cpp:1584-1604`; the
+/// port keeps its one check).
 #[inline(always)]
 pub(crate) fn offsets_of<const N: usize>(positions: [usize; N], flow: &mut Flow) -> [u32; N] {
-    let mut last = 0;
-    for &p in &positions {
-        last = last.max(p);
-    }
+    debug_assert!(positions.is_sorted(), "offsets_of takes positions in order");
+    let Some(&last) = positions.last() else {
+        return [0; N];
+    };
     let bound = offset_of(last, flow);
-    let mut out = [bound; N];
-    for (o, &p) in out.iter_mut().zip(&positions) {
-        if let Ok(v) = u32::try_from(p) {
-            *o = v;
-        }
+    if flow.too_long {
+        return positions.map(|p| u32::try_from(p).unwrap_or(bound));
     }
-    out
+    // Each position is at most last <= max_offset <= u32::MAX: the cast is exact.
+    positions.map(|p| p as u32)
 }
 
 /// A buffer length as an offset (R38 rule P-3): a length above `max_offset` sets
@@ -2981,24 +2982,46 @@ mod tests {
         assert_eq!(len_i64(9), 9);
     }
 
-    /// `offsets_of` (DL URL-SPEED-P3) against one `offset_of` per position: the same offsets,
-    /// and the flow breaks exactly when one position is past the bound.
+    /// The form of `offsets_of` before lever UP-15 (any order: the bound of the largest, then
+    /// one `u32::try_from` per position).
+    fn offsets_of_any_order<const N: usize>(positions: [usize; N], flow: &mut Flow) -> [u32; N] {
+        let last = positions.iter().copied().max().unwrap_or(0);
+        let bound = offset_of(last, flow);
+        positions.map(|p| u32::try_from(p).unwrap_or(bound))
+    }
+
+    /// `offsets_of` (DL URL-SPEED-P3; positions in order since lever UP-15) against one
+    /// `offset_of` per position: the same offsets, and the flow breaks exactly when one
+    /// position is past the bound. Against its form before UP-15: the same values and flow in
+    /// every case, a flow broken before the call too.
     #[test]
     fn offsets_of_equals_one_offset_of_each() {
         for bound in [0, 5, 20] {
             for a in 0..=22usize {
                 for b in [0, 3, 21, 22] {
-                    let positions = [a, b, a.min(b)];
-                    let mut each_flow = Flow::with_max_offset(bound);
-                    let each = positions.map(|p| offset_of(p, &mut each_flow));
-                    let mut all_flow = Flow::with_max_offset(bound);
-                    let all = offsets_of(positions, &mut all_flow);
-                    assert_eq!(
-                        all_flow.too_long, each_flow.too_long,
-                        "{positions:?} {bound}"
-                    );
-                    if !each_flow.too_long {
-                        assert_eq!(all, each, "{positions:?} {bound}");
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    for positions in [[lo, lo, hi], [lo, hi, hi]] {
+                        let mut each_flow = Flow::with_max_offset(bound);
+                        let each = positions.map(|p| offset_of(p, &mut each_flow));
+                        let mut all_flow = Flow::with_max_offset(bound);
+                        let all = offsets_of(positions, &mut all_flow);
+                        assert_eq!(
+                            all_flow.too_long, each_flow.too_long,
+                            "{positions:?} {bound}"
+                        );
+                        if !each_flow.too_long {
+                            assert_eq!(all, each, "{positions:?} {bound}");
+                        }
+                        for broken in [false, true] {
+                            let mut old_flow = Flow::with_max_offset(bound);
+                            old_flow.too_long = broken;
+                            let mut new_flow = Flow::with_max_offset(bound);
+                            new_flow.too_long = broken;
+                            let old = offsets_of_any_order(positions, &mut old_flow);
+                            let new = offsets_of(positions, &mut new_flow);
+                            assert_eq!(new, old, "{positions:?} {bound} {broken}");
+                            assert_eq!(new_flow.too_long, old_flow.too_long);
+                        }
                     }
                 }
             }

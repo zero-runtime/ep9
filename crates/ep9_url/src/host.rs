@@ -53,6 +53,7 @@ use std::borrow::Cow;
 use crate::character_sets;
 use crate::checkers;
 use crate::error::ParseError;
+use crate::helpers;
 use crate::idna;
 use crate::ip;
 use crate::serializers;
@@ -68,7 +69,7 @@ fn no_xn_dash(input: &[u8]) -> bool {
 
 /// The index of the first `%` of `input`, `None` for none: ada's `input.find('%')`.
 fn find_percent(input: &[u8]) -> Option<usize> {
-    input.iter().position(|&c| c == b'%')
+    helpers::find_byte(input, b'%')
 }
 
 /// A domain to ASCII: percent-decodes `plain` (from `first_percent`, the index of its first
