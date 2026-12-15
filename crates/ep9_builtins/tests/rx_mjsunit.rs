@@ -5,9 +5,11 @@
 //! `test/mjsunit` with "regexp" in its path that has no `// Flags:` line and no V8 native call
 //! (`%Name(`; the rule is `mjsunit_runnable` of ep9_rx1's `tests/corpus/mod.rs`).
 //!
-//! Each file runs on a fresh isolate on its own thread: first `rx/mjsunit-shim.js` (ep9's own
-//! assert functions, with the names that the files call), then the file, both sloppy scripts.
-//! The file passes when both end with no uncaught exception. A file still running after
+//! Each file runs on a fresh isolate on its own thread, with compiler hooks (eval and the
+//! `Function` constructor, which the asserts of early errors use): first `rx/mjsunit-shim.js`
+//! (ep9's own assert functions, with the names that the files call), then the files of the
+//! file's `// Files:` lines (as V8's test runner loads them), then the file, all sloppy
+//! scripts. The file passes when all end with no uncaught exception. A file still running after
 //! [`SOFT`] is stopped (`TerminateHandle`) and counts as `timeout`; a file that does not stop
 //! within [`HARD`] after that fails the test (a code build of RX1 polls nowhere), and the test
 //! does not wait for it. Then the heap is collected and verified.
@@ -21,8 +23,6 @@
 //! `cargo test --locked -p ep9_builtins [--features ep9_vm/rx1] --test rx_mjsunit -- --ignored
 //! --nocapture` (CI's job `rx1` runs both, in debug).
 
-mod common;
-
 #[path = "../../ep9_rx1/tests/corpus/mod.rs"]
 mod corpus;
 
@@ -30,8 +30,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
-use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
-use ep9_vm::TerminateHandle;
+use ep9_bytecode::{EvalContext, FunctionCtorKind};
+use ep9_frontend::{CodegenError, CompileError, CompileOptions, SourceOpts, Strictness};
+use ep9_vm::{
+    Args, CompileFailure, CompileResult, CompilerHooks, Cx, Isolate, IsolateConfig, JsResult,
+    Local, TerminateHandle,
+};
 
 /// The assert functions (ep9's own; see its header).
 const SHIM: &str = include_str!("rx/mjsunit-shim.js");
@@ -124,6 +128,72 @@ fn known_pairs() -> BTreeSet<(String, String)> {
         .collect()
 }
 
+// ---- the isolate: the builtins and compiler hooks (the form of tests/eval.rs) ----------------
+
+fn failure(e: CodegenError) -> CompileFailure {
+    match e {
+        CodegenError::Compile(CompileError::Syntax(errors)) => {
+            CompileFailure::Syntax(errors.first().message.clone())
+        }
+        CodegenError::Compile(CompileError::Range(r)) => CompileFailure::Range(r.message),
+        CodegenError::Unsupported(u) => CompileFailure::Unsupported(u.feature.to_string()),
+        CodegenError::Limit(m) => CompileFailure::Range(m),
+        CodegenError::Internal(m) => CompileFailure::Internal(m),
+    }
+}
+
+fn hook_eval(source: &str, ctx: &EvalContext) -> CompileResult {
+    ep9_frontend::compile_eval(source, ctx, CompileOptions::default()).map_err(failure)
+}
+
+fn hook_function(kind: FunctionCtorKind, params: &str, body: &str) -> CompileResult {
+    ep9_frontend::compile_function_ctor(kind, params, body, CompileOptions::default())
+        .map_err(failure)
+}
+
+fn hook_script(source: &str) -> CompileResult {
+    let opts = SourceOpts::script(Strictness::Sloppy);
+    ep9_frontend::compile(source, opts, CompileOptions::default()).map_err(failure)
+}
+
+static HOOKS: CompilerHooks = CompilerHooks {
+    compile_eval: hook_eval,
+    compile_function: hook_function,
+    compile_script: hook_script,
+};
+
+/// `print(...)`: a few files call it; the output is not read.
+fn print<'s>(
+    _cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(Local::undefined())
+}
+
+/// A new isolate with `ep9_builtins::TABLE`, [`HOOKS`] and `print`.
+fn isolate() -> Isolate {
+    let mut iso = Isolate::new(IsolateConfig {
+        builtins: Some(&ep9_builtins::TABLE),
+        compiler: Some(&HOOKS),
+        ..IsolateConfig::default()
+    })
+    .expect("an isolate");
+    iso.register_host_function("print", 1, print);
+    iso
+}
+
+/// The files of the `// Files:` lines of `text`, paths in the checkout (V8's test runner runs
+/// them before the file).
+fn extra_files(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("// Files:"))
+        .flat_map(str::split_whitespace)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// One message of a file's thread.
 enum Event {
     /// The isolate is up: its handle stops the run.
@@ -132,44 +202,81 @@ enum Event {
     Done(Outcome, String, Option<String>),
 }
 
-/// The first line of `s`, at most 300 chars.
-fn short(s: &str) -> String {
-    s.lines().next().unwrap_or("").chars().take(300).collect()
+/// `s` on one line (` | ` between lines), at most `n` chars.
+fn one_line(s: &str, n: usize) -> String {
+    s.lines()
+        .collect::<Vec<_>>()
+        .join(" | ")
+        .chars()
+        .take(n)
+        .collect()
 }
 
-/// Runs the shim and then `text` (the file `rel`) on a fresh isolate on a new thread.
+/// The text of an uncaught exception: its message, and the first frame of its stack in a file
+/// other than the shim (the assert's caller), else where it was made.
+fn exception_text(e: &ep9_vm::Exception) -> String {
+    let frame = e.stack.as_deref().and_then(|s| {
+        s.lines()
+            .map(str::trim)
+            .find(|l| l.starts_with("at ") && !l.contains("mjsunit-shim.js"))
+            .map(str::to_owned)
+    });
+    let at = frame
+        .or_else(|| e.location.as_ref().map(|l| format!("at {l}")))
+        .map(|f| format!(" ({f})"))
+        .unwrap_or_default();
+    format!("{}{at}", one_line(&e.message, 400))
+}
+
+/// Runs the shim, the `// Files:` files and then `text` (the file `rel`) on a fresh isolate on a
+/// new thread.
 fn run_file(rel: &str, text: String) -> Result<(Outcome, String, Duration), String> {
+    let mut scripts = vec![("mjsunit-shim.js".to_owned(), SHIM.to_owned())];
+    for f in extra_files(&text) {
+        let path = corpus::mjsunit_root().join(&f);
+        let extra =
+            std::fs::read_to_string(&path).map_err(|e| format!("its // Files: file {f}: {e}"))?;
+        scripts.push((f, extra));
+    }
+    scripts.push((rel.to_owned(), text));
     let (tx, rx) = channel();
-    let name = rel.to_owned();
     let t = Instant::now();
     std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(move || {
-            let mut iso = common::isolate(false);
+            let mut iso = isolate();
             if tx.send(Event::Started(iso.terminate_handle())).is_err() {
                 return;
             }
-            let opts = || SourceOpts::script(Strictness::Sloppy);
-            let shim = ep9_frontend::compile(SHIM, opts(), CompileOptions::default())
-                .expect("the shim compiles");
-            let (outcome, detail) =
-                match ep9_frontend::compile(&text, opts(), CompileOptions::default()) {
-                    Err(e) => (Outcome::Fail, format!("compile error: {e:?}")),
-                    Ok(unit) => {
-                        let r = iso.with_cx_checkpoint(|cx| {
-                            cx.run_script(shim, "mjsunit-shim.js")?;
-                            cx.run_script(unit, &name).map(|_| ())
-                        });
-                        match r {
-                            Ok(()) => (Outcome::Pass, String::new()),
-                            Err(e) if e.terminated => (Outcome::Timeout, "stopped".to_owned()),
-                            Err(e) => {
-                                let at = e.location.map(|l| format!(" ({l})")).unwrap_or_default();
-                                (Outcome::Fail, format!("{}{at}", short(&e.message)))
-                            }
-                        }
+            let opts = SourceOpts::script(Strictness::Sloppy);
+            let mut units = Vec::new();
+            let mut error = None;
+            for (name, text) in &scripts {
+                match ep9_frontend::compile(text, opts, CompileOptions::default()) {
+                    Ok(unit) => units.push((name, unit)),
+                    Err(e) => {
+                        let e = one_line(&format!("{e:?}"), 400);
+                        error = Some(format!("compile error in {name}: {e}"));
+                        break;
                     }
-                };
+                }
+            }
+            let (outcome, detail) = match error {
+                Some(e) => (Outcome::Fail, e),
+                None => {
+                    let r = iso.with_cx_checkpoint(|cx| {
+                        for (name, unit) in units {
+                            cx.run_script(unit, name)?;
+                        }
+                        Ok(())
+                    });
+                    match r {
+                        Ok(()) => (Outcome::Pass, String::new()),
+                        Err(e) if e.terminated => (Outcome::Timeout, "stopped".to_owned()),
+                        Err(e) => (Outcome::Fail, exception_text(&e)),
+                    }
+                }
+            };
             iso.collect_garbage();
             let heap = iso.verify_heap().err().map(|e| format!("{e:?}"));
             let _ = tx.send(Event::Done(outcome, detail, heap));
