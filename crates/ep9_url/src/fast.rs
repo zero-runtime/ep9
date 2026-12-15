@@ -45,11 +45,12 @@
 //! NEON and simd128 nibble tables (`make_stop_nibble_tables`, built from the class tables
 //! here), the SSE2 compares (`parser.cpp:144-351` and the `#if` blocks of the scanners). Each
 //! scanner below (`authority_has_at`, `scan_plain_host`, `scan_path_run`, `scan_query_run`,
-//! `scan_hash_run`) calls the body of the table for the process; its scalar loop is the scalar
-//! twin (`*_scalar`, `scan_stop_run`), which the twin tests of `simd` hold every body to, and
-//! which the SIMD bodies run for the bytes after their last 16-byte window (`*_from`). Every
-//! body gives the scalar twin's answer. `authority_has_at` reads one 16-byte window, as ada's
-//! SIMD bodies do, and its scalar twin reads the same 16 bytes (DL URL-SPEED-AT).
+//! `scan_hash_run`) calls the body of the table for the parse (`Scan`: on x86-64 the fast
+//! entry of an SSE2 or SSSE3 body is compiled with its feature, lever UP-7); its scalar loop is
+//! the scalar twin (`*_scalar`, `scan_stop_run`), which the twin tests of `simd` hold every body
+//! to, and which the SIMD bodies run for the bytes after their last 16-byte window (`*_from`).
+//! Every body gives the scalar twin's answer. `authority_has_at` reads one 16-byte window, as
+//! ada's SIMD bodies do, and its scalar twin reads the same 16 bytes (DL URL-SPEED-AT).
 //!
 //! **The tests.** "fast = general" (R38 section 9.6, the U5a done line): the unit tests here
 //! (ada's `try_parse_simple_absolute_ada_url`, each rule of each path, its scanners),
@@ -102,7 +103,7 @@ use crate::character_sets;
 use crate::checkers;
 use crate::components::{OMITTED, UrlComponents};
 use crate::scheme::{self, SchemeType};
-use crate::simd::{self, Picked, Table};
+use crate::simd::{self, Picked};
 use crate::tables;
 use crate::unicode;
 use crate::url::{Flow, HostType, Url, ix, offset_of, offsets_of};
@@ -181,12 +182,53 @@ fn append_canonical_port(buffer: &mut Vec<u8>, port: u32) {
     buffer.extend_from_slice(digits.get(digits.len() - used..).unwrap_or_default());
 }
 
+/// The 5 scanners with one body of table url-scan (`simd::scan`), in 2 forms (lever UP-7, DL
+/// URL-SPEED-SIMD). A [`Picked`] matches on its body at each call (aarch64, wasm32, the scalar
+/// twin, the tests). On x86-64 the fast entry of the SSE2 or SSSE3 body runs with the window
+/// closures of that body, made in a function with its feature (`simd::scan::fast_entry_with`),
+/// so the scanners inline into the fast paths there. The scanner functions below take either.
+pub(crate) trait Scan: Copy {
+    /// [`authority_has_at`].
+    fn scan_at(self, p: &[u8], host_start: usize) -> bool;
+    /// [`scan_plain_host`].
+    fn scan_host(self, b: &[u8], start: usize) -> Option<PlainHost>;
+    /// [`scan_path_run`].
+    fn scan_path(self, b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool);
+    /// [`scan_query_run`].
+    fn scan_query(self, b: &[u8], i: &mut usize);
+    /// [`scan_hash_run`].
+    fn scan_hash(self, b: &[u8], i: &mut usize);
+}
+
+/// The dispatchers of `simd::scan`: a match on the body at each call.
+impl Scan for Picked {
+    fn scan_at(self, p: &[u8], host_start: usize) -> bool {
+        simd::scan::authority_has_at_with(self, p, host_start)
+    }
+
+    fn scan_host(self, b: &[u8], start: usize) -> Option<PlainHost> {
+        simd::scan::scan_plain_host_with(self, b, start)
+    }
+
+    fn scan_path(self, b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool) {
+        simd::scan::scan_path_run_with(self, b, i, maybe_dot_segment);
+    }
+
+    fn scan_query(self, b: &[u8], i: &mut usize) {
+        simd::scan::scan_query_run_with(self, b, i);
+    }
+
+    fn scan_hash(self, b: &[u8], i: &mut usize) {
+        simd::scan::scan_hash_run_with(self, b, i);
+    }
+}
+
 /// Whether an `@` is in the authority (from `host_start`) before the first `/`, `?` or `#`:
 /// ada `authority_has_at` (`parser.cpp:353-402`), with the body `scan` of table url-scan
-/// (`simd::scan`; the fast entry picks it once per parse). The gate of `fast_entry` in
-/// `parser.rs`.
-pub(crate) fn authority_has_at(scan: Picked, p: &[u8], host_start: usize) -> bool {
-    simd::scan::authority_has_at_with(scan, p, host_start)
+/// ([`Scan`]; the parse picks it once). The gate of `fast_entry` in `parser.rs`.
+#[inline(always)]
+pub(crate) fn authority_has_at(scan: impl Scan, p: &[u8], host_start: usize) -> bool {
+    scan.scan_at(p, host_start)
 }
 
 /// The scalar twin of [`authority_has_at`]: ada's scalar loop (`parser.cpp:392-401`) over the
@@ -219,9 +261,10 @@ pub(crate) struct PlainHost {
 
 /// The end of a plain host from `start`, with its 2 flags; `None` when a byte of class 2 comes
 /// before the end (a forbidden host code point). ada `scan_plain_host` (`parser.cpp:418-598`),
-/// with the body `scan` of table url-scan (`simd::scan`).
-fn scan_plain_host(scan: Picked, b: &[u8], start: usize) -> Option<PlainHost> {
-    simd::scan::scan_plain_host_with(scan, b, start)
+/// with the body `scan` of table url-scan ([`Scan`]).
+#[inline(always)]
+fn scan_plain_host(scan: impl Scan, b: &[u8], start: usize) -> Option<PlainHost> {
+    scan.scan_host(b, start)
 }
 
 /// The scalar twin of [`scan_plain_host`]: ada's scalar loop (`parser.cpp:580-597`; ada's
@@ -278,9 +321,10 @@ pub(crate) fn note_possible_dot_segment(
 
 /// Moves `i` to the first path byte of class 1 or 2 (or the end), noting a `.` that may start
 /// a dot segment: ada `scan_path_run` (`parser.cpp:656-825`), with the body `scan` of table
-/// url-scan (`simd::scan`).
-fn scan_path_run(scan: Picked, b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool) {
-    simd::scan::scan_path_run_with(scan, b, i, maybe_dot_segment);
+/// url-scan ([`Scan`]).
+#[inline(always)]
+fn scan_path_run(scan: impl Scan, b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool) {
+    scan.scan_path(b, i, maybe_dot_segment);
 }
 
 /// The scalar twin of [`scan_path_run`]: ada's scalar loop (`parser.cpp:815-824`).
@@ -324,15 +368,17 @@ pub(crate) fn scan_stop_run(b: &[u8], i: &mut usize, class: &[u8; 256]) {
 }
 
 /// Moves `i` to the first query byte of class 1 or 2: ada `scan_query_run`
-/// (`parser.cpp:967-970`), with the body `scan` of table url-scan (`simd::scan`).
-fn scan_query_run(scan: Picked, b: &[u8], i: &mut usize) {
-    simd::scan::scan_query_run_with(scan, b, i);
+/// (`parser.cpp:967-970`), with the body `scan` of table url-scan ([`Scan`]).
+#[inline(always)]
+fn scan_query_run(scan: impl Scan, b: &[u8], i: &mut usize) {
+    scan.scan_query(b, i);
 }
 
 /// Moves `i` to the first fragment byte of class 2: ada `scan_hash_run` (`parser.cpp:972-975`),
-/// with the body `scan` of table url-scan (`simd::scan`).
-fn scan_hash_run(scan: Picked, b: &[u8], i: &mut usize) {
-    simd::scan::scan_hash_run_with(scan, b, i);
+/// with the body `scan` of table url-scan ([`Scan`]).
+#[inline(always)]
+fn scan_hash_run(scan: impl Scan, b: &[u8], i: &mut usize) {
+    scan.scan_hash(b, i);
 }
 
 /// Whether a dot segment ends at `after` in `path` (the end, a `/`, or one more `.` and then
@@ -432,7 +478,7 @@ enum Label {
 /// Inline in its 2 callers, as ada's code is (its labels are in the body of each caller): out of
 /// line, the `Rest` goes back through memory and each field is loaded again.
 #[inline(always)]
-fn scan_rest(scan: Picked, input: &[u8], start: usize) -> Option<Rest> {
+fn scan_rest(scan: impl Scan, input: &[u8], start: usize) -> Option<Rest> {
     let len = input.len();
     let mut i = start;
     let mut maybe_dot_segment = false;
@@ -697,7 +743,9 @@ const SIMPLE_SCHEMES: [(&[u8], SchemeType, (u64, u64)); 5] = [
 /// The scheme of `b` (6 or more bytes) when it starts with `https://`, `http://`, `wss://`,
 /// `ftp://` or `ws://`, lower case: ada `parser.cpp:1298-1393`. ada compares one 8-byte word
 /// with a mask per scheme on a little-endian host (and bytes for an input under 8 bytes, and on
-/// a big-endian host); the 2 forms find the same scheme, and so does this one.
+/// a big-endian host); the 2 forms find the same scheme, and so does this one. Inline on
+/// x86-64, where each body has its own copy of the simple absolute path ([`Scan`]).
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 fn simple_special_scheme(b: &[u8]) -> Option<SimpleScheme> {
     let found = |(text, scheme_type, _): &(&[u8], SchemeType, (u64, u64))| SimpleScheme {
         pos: text.len(),
@@ -724,8 +772,11 @@ fn simple_special_scheme(b: &[u8]) -> Option<SimpleScheme> {
 /// `finish_simple_absolute_with_port` (`parser.cpp:1009-1277`, declared at `parser.h:83-88`),
 /// its `url_aggregator` branch. The port is 1 or more digits up to 65535 (leading zeros
 /// allowed) or empty, then `/ ? #` or the end; the default port of the scheme is dropped.
+/// Inline on x86-64, so that the window closures of the body reach the function with its
+/// feature ([`Scan`]); elsewhere as before.
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 fn finish_simple_absolute_with_port(
-    scan: Picked,
+    scan: impl Scan,
     input: &[u8],
     scheme: SimpleScheme,
     host_end: usize,
@@ -842,9 +893,11 @@ fn finish_simple_absolute_with_port(
 /// and fragment helpers finish the URL. ada `try_parse_simple_absolute` (`parser.cpp:
 /// 1279-1653`, declared at `parser.h:79-81`), its `url_aggregator` branch. `None` when the
 /// input does not have that form: then the general parser runs. `scan` is the body of table
-/// url-scan, which the fast entry of the parser picks once for its `@` gate and this path.
+/// url-scan, which the parse picks once for the `@` gate of its fast entry and this path
+/// ([`Scan`]; inline on x86-64, as [`finish_simple_absolute_with_port`]).
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 pub(crate) fn try_parse_simple_absolute(
-    scan: Picked,
+    scan: impl Scan,
     input: &[u8],
     max_len: u32,
     mut flow: Flow,
@@ -966,8 +1019,12 @@ pub(crate) fn try_parse_simple_absolute(
 /// or `#fragment` against a special base that is not `file` and has no opaque path, with every
 /// byte copyable and no dot segment. A scheme-relative input (`//`, `/\`) and a first segment
 /// with a `:` (a scheme) stay on the state machine. ada `try_parse_simple_relative`
-/// (`parser.cpp:1655-1838`, declared at `parser.h:90-93`), its `url_aggregator` branch.
+/// (`parser.cpp:1655-1838`, declared at `parser.h:90-93`), its `url_aggregator` branch. `scan`
+/// is the body of table url-scan, which the parse picks once ([`Scan`]; inline on x86-64, as
+/// [`finish_simple_absolute_with_port`]).
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 pub(crate) fn try_parse_simple_relative(
+    scan: impl Scan,
     input: &[u8],
     base: &Url,
     max_len: u32,
@@ -977,8 +1034,6 @@ pub(crate) fn try_parse_simple_relative(
         return None;
     }
     let (&first, after_first) = input.split_first()?;
-    // The body of table url-scan, once for every scanner call of the path.
-    let scan = simd::pick(Table::Scan);
     let len = input.len();
     let path_relative = !matches!(first, b'/' | b'?' | b'#');
     if first == b'/' && matches!(after_first.first(), Some(b'/' | b'\\')) {
@@ -1525,7 +1580,7 @@ mod tests {
 
     /// The body of table url-scan for this process (the scanners take it).
     fn pick() -> Picked {
-        simd::pick(Table::Scan)
+        simd::pick(simd::Table::Scan)
     }
 
     /// The general parser alone (no fast entry).
@@ -1541,7 +1596,7 @@ mod tests {
     /// The simple relative fast path against `base`, with the default limit.
     fn relative(input: &str, base: &str) -> Option<Url> {
         let base = general(base.as_bytes(), None).unwrap();
-        try_parse_simple_relative(input.as_bytes(), &base, u32::MAX, Flow::new())
+        try_parse_simple_relative(pick(), input.as_bytes(), &base, u32::MAX, Flow::new())
     }
 
     /// A hit equals the general parse: the href, the offsets, the scheme type, the opaque
@@ -2121,7 +2176,7 @@ mod tests {
         }
         // The limit of the parse, not the base's.
         let base_url = general(b"http://h/a", None).unwrap();
-        let fast = try_parse_simple_relative(b"b", &base_url, 100, Flow::new()).unwrap();
+        let fast = try_parse_simple_relative(pick(), b"b", &base_url, 100, Flow::new()).unwrap();
         assert_eq!(fast.max_len, 100);
     }
 
@@ -2203,7 +2258,7 @@ mod tests {
         let plan = RelativeKeep::of(&bare, b'x');
         assert_eq!((plan.keep, plan.slash), (8, true));
         assert_eq!(plan.size(1), Some("http://h/x".len()));
-        let fast = try_parse_simple_relative(b"x", &bare, u32::MAX, Flow::new()).unwrap();
+        let fast = try_parse_simple_relative(pick(), b"x", &bare, u32::MAX, Flow::new()).unwrap();
         assert_eq!(fast.href(), "http://h/x");
         assert!(fast.buffer.capacity() <= "http://h/x".len());
         // The sum is checked: no wrap.
@@ -2268,10 +2323,12 @@ mod tests {
         let base = general(b"http://u:p@h.invalid:81/a/b/c?q", None).unwrap();
         for input in [&b"d"[..], b"?x", b"/x", b"#x"] {
             assert!(
-                try_parse_simple_relative(input, &base, u32::MAX, Flow::with_max_offset(8))
+                try_parse_simple_relative(pick(), input, &base, u32::MAX, Flow::with_max_offset(8))
                     .is_none()
             );
-            assert!(try_parse_simple_relative(input, &base, u32::MAX, Flow::new()).is_some());
+            assert!(
+                try_parse_simple_relative(pick(), input, &base, u32::MAX, Flow::new()).is_some()
+            );
         }
     }
 

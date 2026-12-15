@@ -59,7 +59,9 @@
 
 use super::{Body, Picked};
 use crate::fast::{self, PlainHost};
+use crate::parser;
 use crate::tables;
+use crate::url::{Flow, Url};
 
 /// The nibble tables of a class table: ada `nibble_tables` (`parser.cpp:149-153`).
 #[derive(Clone, Copy, Debug)]
@@ -275,6 +277,54 @@ fn scan_stop_run_with(p: Picked, s: Stop, b: &[u8], i: &mut usize) {
         Body::Simd128 => wasm::scan_stop_run(s, b, i),
         _ => fast::scan_stop_run(b, i, s.class),
     }
+}
+
+/// The fast entry of a parse (`parser::fast_entry`) with body `p`: one dispatch per parse
+/// (lever UP-7, DL URL-SPEED-SIMD). On x86-64 the SSE2 and SSSE3 bodies each run the whole
+/// entry inside a function with their feature (`x86::fast_entry_sse2`, `x86::fast_entry_ssse3`):
+/// there the 5 scanners run the window closures of the body (`x86::Windows`) with no match and
+/// no thunk. In the SSSE3 entry (the x64 pick) all 5 closures inline (ada inlines its scanners
+/// too); in the SSE2 entry LLVM keeps the path window as a call (6 sites). Each other body
+/// (NEON, simd128, the scalar twin) runs the entry with `p`: a match per scanner call, as before.
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(
+        clippy::match_single_binding,
+        reason = "the 2 arms of the match are x86-64 only"
+    )
+)]
+pub(crate) fn fast_entry_with(
+    p: Picked,
+    input: &[u8],
+    base: Option<&Url>,
+    max_len: u32,
+    flow: &Flow,
+) -> Option<Url> {
+    match p.body() {
+        // SAFETY: a Picked of Sse2 exists only after is_x86_feature_detected!("sse2") gave
+        // true (Picked::new); the body has #[target_feature(enable = "sse2")].
+        #[cfg(target_arch = "x86_64")]
+        Body::Sse2 => unsafe { x86::fast_entry_sse2(input, base, max_len, flow) },
+        // SAFETY: a Picked of Ssse3 exists only after is_x86_feature_detected!("ssse3") gave
+        // true (Picked::new); the body has #[target_feature(enable = "ssse3")].
+        #[cfg(target_arch = "x86_64")]
+        Body::Ssse3 => unsafe { x86::fast_entry_ssse3(input, base, max_len, flow) },
+        _ => fast_entry_picked(p, input, base, max_len, flow),
+    }
+}
+
+/// The fast entry with `p` matched at each scanner call. On x86-64 that is the scalar twin only
+/// (every x86-64 CPU has SSE2), so it stays out of line there: the parser that calls
+/// [`fast_entry_with`] then holds the 2 calls and no copy of the fast paths.
+#[cfg_attr(target_arch = "x86_64", inline(never))]
+fn fast_entry_picked(
+    p: Picked,
+    input: &[u8],
+    base: Option<&Url>,
+    max_len: u32,
+    flow: &Flow,
+) -> Option<Url> {
+    parser::fast_entry(p, input, base, max_len, flow)
 }
 
 /// The twin compare of body `p` on `input` from `start` (`simd::twin`): the 5 scanners,
@@ -639,10 +689,12 @@ mod x86 {
 
     use super::super::x86::{load_window, table};
     use super::{
-        HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, PATH_SSE2, Stop, drive_at,
-        drive_host, drive_path, drive_stop,
+        HASH, HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, PATH_SSE2, QUERY, Stop,
+        drive_at, drive_host, drive_path, drive_stop,
     };
-    use crate::fast::PlainHost;
+    use crate::fast::{PlainHost, Scan};
+    use crate::parser;
+    use crate::url::{Flow, Url};
 
     /// The 16-bit lane mask of a compare result.
     #[target_feature(enable = "sse2")]
@@ -747,94 +799,230 @@ mod x86 {
         }
     }
 
-    /// SSE2 `authority_has_at` (`parser.cpp:375-389`; one window: module docs).
+    /// The `@` mask and the `/ ? #` mask of an `authority_has_at` window (`parser.cpp:375-389`;
+    /// one window: module docs).
     #[target_feature(enable = "sse2")]
-    pub(super) fn authority_has_at_sse2(p: &[u8], host_start: usize) -> bool {
-        drive_at(p, host_start, |w| {
-            let w = load_window(w);
-            let delim = movemask(eq(w, b'/')) | movemask(eq(w, b'?')) | movemask(eq(w, b'#'));
-            (movemask(eq(w, b'@')), delim)
-        })
+    #[inline]
+    fn at_masks(w: __m128i) -> (u64, u64) {
+        let delim = movemask(eq(w, b'/')) | movemask(eq(w, b'?')) | movemask(eq(w, b'#'));
+        (movemask(eq(w, b'@')), delim)
     }
 
-    /// SSSE3 `authority_has_at`: ada has no SSSE3 form (its SSSE3 build runs the SSE2 one), so
-    /// the SSE2 body (SSSE3 holds SSE2).
-    #[target_feature(enable = "ssse3")]
-    pub(super) fn authority_has_at_ssse3(p: &[u8], host_start: usize) -> bool {
-        authority_has_at_sse2(p, host_start)
+    /// The window functions of one x86-64 body (lever UP-7, DL URL-SPEED-SIMD): closures made
+    /// in [`sse2`] or [`ssse3`], so each has the feature of its body and calls the vector
+    /// helpers with no `unsafe` (a closure takes the features of its function). The per-call
+    /// bodies below and the fast entry of each body run the same closures through the same
+    /// drivers, so the twin tests of the per-call bodies hold the code of the fast entry too.
+    #[derive(Clone, Copy)]
+    pub(super) struct Windows<A, H, P, E, S> {
+        /// The last 16 bytes once more after a full step (SSSE3; ada's SSE2 bodies have none).
+        tail: bool,
+        /// `authority_has_at`: the `@` mask and the `/ ? #` mask.
+        at: A,
+        /// `scan_plain_host`: the stops, the upper-case letters, the `x`.
+        host: H,
+        /// `scan_path_run`: the stop mask and the window as a vector.
+        path: P,
+        /// The lanes of a path window equal to a byte (the dot and slash masks).
+        eq: E,
+        /// `scan_query_run` and `scan_hash_run`: the stop mask of a [`Stop`].
+        stop: S,
     }
 
-    /// SSE2 `scan_plain_host` (`parser.cpp:478-530`).
+    impl<A, H, P, E, S> Windows<A, H, P, E, S>
+    where
+        A: Fn(&[u8; 16]) -> (u64, u64) + Copy,
+        H: Fn(&[u8; 16]) -> HostMasks + Copy,
+        P: Fn(&[u8; 16]) -> (u64, __m128i) + Copy,
+        E: Fn(__m128i, u8) -> u64 + Copy,
+        S: Fn(Stop, &[u8; 16]) -> u64 + Copy,
+    {
+        /// `scan_query_run` (`s` = [`QUERY`]) or `scan_hash_run` (`s` = [`HASH`]).
+        #[inline(always)]
+        fn stop_run(self, s: Stop, b: &[u8], i: &mut usize) {
+            drive_stop(b, i, s.class, 0, self.tail, |w| (self.stop)(s, w));
+        }
+    }
+
+    /// The 5 scanners, inline as the drivers are, so the fast entry of a body holds their loops;
+    /// LLVM may still keep a window closure as a call (the SSE2 path window: `fast_entry_with`).
+    impl<A, H, P, E, S> Scan for Windows<A, H, P, E, S>
+    where
+        A: Fn(&[u8; 16]) -> (u64, u64) + Copy,
+        H: Fn(&[u8; 16]) -> HostMasks + Copy,
+        P: Fn(&[u8; 16]) -> (u64, __m128i) + Copy,
+        E: Fn(__m128i, u8) -> u64 + Copy,
+        S: Fn(Stop, &[u8; 16]) -> u64 + Copy,
+    {
+        #[inline(always)]
+        fn scan_at(self, p: &[u8], host_start: usize) -> bool {
+            drive_at(p, host_start, self.at)
+        }
+
+        #[inline(always)]
+        fn scan_host(self, b: &[u8], start: usize) -> Option<PlainHost> {
+            drive_host(b, start, 0, self.tail, self.host)
+        }
+
+        #[inline(always)]
+        fn scan_path(self, b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool) {
+            drive_path(b, i, maybe_dot_segment, 0, self.tail, self.path, self.eq);
+        }
+
+        #[inline(always)]
+        fn scan_query(self, b: &[u8], i: &mut usize) {
+            self.stop_run(QUERY, b, i);
+        }
+
+        #[inline(always)]
+        fn scan_hash(self, b: &[u8], i: &mut usize) {
+            self.stop_run(HASH, b, i);
+        }
+    }
+
+    /// The windows of the SSE2 body: ada's compare forms (`parser.cpp:256-331`; the scanners at
+    /// `:375-389`, `:478-530`, `:728-740`, `:937-955`).
     #[target_feature(enable = "sse2")]
-    pub(super) fn scan_plain_host_sse2(b: &[u8], start: usize) -> Option<PlainHost> {
-        drive_host(b, start, 0, false, |w| {
-            let w = load_window(w);
-            host_masks(w, host_stop(w))
-        })
-    }
-
-    /// SSSE3 `scan_plain_host` (`parser.cpp:427-477`).
-    #[target_feature(enable = "ssse3")]
-    pub(super) fn scan_plain_host_ssse3(b: &[u8], start: usize) -> Option<PlainHost> {
-        let (lo, hi) = nibbles(&K_HOST_NIBBLES);
-        drive_host(b, start, 0, true, |w| {
-            let w = load_window(w);
-            host_masks(w, nibble_mask(w, lo, hi))
-        })
-    }
-
-    /// SSE2 `scan_path_run` (`parser.cpp:728-740`).
-    #[target_feature(enable = "sse2")]
-    pub(super) fn scan_path_run_sse2(b: &[u8], i: &mut usize, maybe: &mut bool) {
-        drive_path(
-            b,
-            i,
-            maybe,
-            0,
-            false,
-            |w| {
+    #[inline]
+    #[allow(
+        clippy::type_complexity,
+        reason = "the 5 closure types of a body are opaque: a type alias cannot name them"
+    )]
+    fn sse2() -> Windows<
+        impl Fn(&[u8; 16]) -> (u64, u64) + Copy,
+        impl Fn(&[u8; 16]) -> HostMasks + Copy,
+        impl Fn(&[u8; 16]) -> (u64, __m128i) + Copy,
+        impl Fn(__m128i, u8) -> u64 + Copy,
+        impl Fn(Stop, &[u8; 16]) -> u64 + Copy,
+    > {
+        Windows {
+            tail: false,
+            at: |w: &[u8; 16]| at_masks(load_window(w)),
+            host: |w: &[u8; 16]| {
+                let w = load_window(w);
+                host_masks(w, host_stop(w))
+            },
+            path: |w: &[u8; 16]| {
                 let w = load_window(w);
                 (list_stop(w, PATH_SSE2), w)
             },
-            |w, c| movemask(eq(w, c)),
-        );
+            eq: |w: __m128i, c: u8| movemask(eq(w, c)),
+            stop: |s: Stop, w: &[u8; 16]| list_stop(load_window(w), s.sse2),
+        }
     }
 
-    /// SSSE3 `scan_path_run` (`parser.cpp:660-727`).
+    /// The windows of the SSSE3 body: 2 `pshufb` nibble lookups ANDed (`parser.cpp:238-254`;
+    /// the scanners at `:427-477`, `:660-727`, `:829-886`). ada has no SSSE3 `authority_has_at`
+    /// (its SSSE3 build runs the SSE2 one), so the `@` window is the SSE2 one (SSSE3 holds
+    /// SSE2).
     #[target_feature(enable = "ssse3")]
-    pub(super) fn scan_path_run_ssse3(b: &[u8], i: &mut usize, maybe: &mut bool) {
-        let (lo, hi) = nibbles(&K_PATH_NIBBLES);
-        drive_path(
-            b,
-            i,
-            maybe,
-            0,
-            true,
-            |w| {
+    #[inline]
+    #[allow(
+        clippy::type_complexity,
+        reason = "the 5 closure types of a body are opaque: a type alias cannot name them"
+    )]
+    fn ssse3() -> Windows<
+        impl Fn(&[u8; 16]) -> (u64, u64) + Copy,
+        impl Fn(&[u8; 16]) -> HostMasks + Copy,
+        impl Fn(&[u8; 16]) -> (u64, __m128i) + Copy,
+        impl Fn(__m128i, u8) -> u64 + Copy,
+        impl Fn(Stop, &[u8; 16]) -> u64 + Copy,
+    > {
+        Windows {
+            tail: true,
+            at: |w: &[u8; 16]| at_masks(load_window(w)),
+            host: |w: &[u8; 16]| {
+                let (lo, hi) = nibbles(&K_HOST_NIBBLES);
+                let w = load_window(w);
+                host_masks(w, nibble_mask(w, lo, hi))
+            },
+            path: |w: &[u8; 16]| {
+                let (lo, hi) = nibbles(&K_PATH_NIBBLES);
                 let w = load_window(w);
                 (nibble_mask(w, lo, hi), w)
             },
-            |w, c| movemask(eq(w, c)),
-        );
+            eq: |w: __m128i, c: u8| movemask(eq(w, c)),
+            stop: |s: Stop, w: &[u8; 16]| {
+                let (lo, hi) = nibbles(s.nibbles);
+                nibble_mask(load_window(w), lo, hi)
+            },
+        }
     }
 
-    /// SSE2 `scan_query_run` / `scan_hash_run` (the `ADA_SSE2` form of the macro,
-    /// `parser.cpp:937-955`).
+    /// SSE2 `authority_has_at`.
+    #[target_feature(enable = "sse2")]
+    pub(super) fn authority_has_at_sse2(p: &[u8], host_start: usize) -> bool {
+        sse2().scan_at(p, host_start)
+    }
+
+    /// SSSE3 `authority_has_at` (the SSE2 window).
+    #[target_feature(enable = "ssse3")]
+    pub(super) fn authority_has_at_ssse3(p: &[u8], host_start: usize) -> bool {
+        ssse3().scan_at(p, host_start)
+    }
+
+    /// SSE2 `scan_plain_host`.
+    #[target_feature(enable = "sse2")]
+    pub(super) fn scan_plain_host_sse2(b: &[u8], start: usize) -> Option<PlainHost> {
+        sse2().scan_host(b, start)
+    }
+
+    /// SSSE3 `scan_plain_host`.
+    #[target_feature(enable = "ssse3")]
+    pub(super) fn scan_plain_host_ssse3(b: &[u8], start: usize) -> Option<PlainHost> {
+        ssse3().scan_host(b, start)
+    }
+
+    /// SSE2 `scan_path_run`.
+    #[target_feature(enable = "sse2")]
+    pub(super) fn scan_path_run_sse2(b: &[u8], i: &mut usize, maybe: &mut bool) {
+        sse2().scan_path(b, i, maybe);
+    }
+
+    /// SSSE3 `scan_path_run`.
+    #[target_feature(enable = "ssse3")]
+    pub(super) fn scan_path_run_ssse3(b: &[u8], i: &mut usize, maybe: &mut bool) {
+        ssse3().scan_path(b, i, maybe);
+    }
+
+    /// SSE2 `scan_query_run` / `scan_hash_run`.
     #[target_feature(enable = "sse2")]
     pub(super) fn scan_stop_run_sse2(s: Stop, b: &[u8], i: &mut usize) {
-        drive_stop(b, i, s.class, 0, false, |w| {
-            list_stop(load_window(w), s.sse2)
-        });
+        sse2().stop_run(s, b, i);
     }
 
-    /// SSSE3 `scan_query_run` / `scan_hash_run` (the `ADA_PARSER_SSSE3` form of the macro,
-    /// `parser.cpp:829-886`).
+    /// SSSE3 `scan_query_run` / `scan_hash_run`.
     #[target_feature(enable = "ssse3")]
     pub(super) fn scan_stop_run_ssse3(s: Stop, b: &[u8], i: &mut usize) {
-        let (lo, hi) = nibbles(s.nibbles);
-        drive_stop(b, i, s.class, 0, true, |w| {
-            nibble_mask(load_window(w), lo, hi)
-        });
+        ssse3().stop_run(s, b, i);
+    }
+
+    /// The fast entry of a parse with the SSE2 body (`fast_entry_with`): `parser::fast_entry`
+    /// with the windows of [`sse2`], inline in this function. Out of line itself (one call per
+    /// parse), so the general parser that calls it does not take a copy of the fast paths.
+    #[target_feature(enable = "sse2")]
+    #[inline(never)]
+    pub(super) fn fast_entry_sse2(
+        input: &[u8],
+        base: Option<&Url>,
+        max_len: u32,
+        flow: &Flow,
+    ) -> Option<Url> {
+        parser::fast_entry(sse2(), input, base, max_len, flow)
+    }
+
+    /// The fast entry of a parse with the SSSE3 body (`fast_entry_with`): `parser::fast_entry`
+    /// with the windows of [`ssse3`], inline in this function. Out of line itself (one call per
+    /// parse), so the general parser that calls it does not take a copy of the fast paths.
+    #[target_feature(enable = "ssse3")]
+    #[inline(never)]
+    pub(super) fn fast_entry_ssse3(
+        input: &[u8],
+        base: Option<&Url>,
+        max_len: u32,
+        flow: &Flow,
+    ) -> Option<Url> {
+        parser::fast_entry(ssse3(), input, base, max_len, flow)
     }
 }
 
@@ -1092,6 +1280,72 @@ mod tests {
         assert_eq!(lanes_below(15, 2), (1u64 << 60) - 1);
         assert_eq!(first_lane(0b1000, 0), 3);
         assert_eq!(first_lane(0xF0_0000, 2), 5);
+    }
+
+    /// Lever UP-7 (DL URL-SPEED-SIMD): the fast entry with each body under test
+    /// ([`fast_entry_with`]; on x86-64 the SSE2 and SSSE3 bodies run their own compiled copy of
+    /// the entry) gives the answer of the entry that matches on the body at each scanner call,
+    /// and that of the scalar twin: fixed inputs of each path (hits and misses, windows and
+    /// tails, with and without a base), then seeded ones after each scheme of the fast path.
+    #[test]
+    fn the_fast_entry_of_each_body() {
+        let fixed: [&[u8]; 24] = [
+            b"http://example.com/",
+            b"https://www.Example.COM/a/b/c/d/e/f/g/h/i/j/k?query=1&x=2#frag",
+            b"https://a.example.org:8443/path/that/is/longer/than/thirty-two/bytes",
+            b"http://h:80/p?q#f",
+            b"ws://x",
+            b"wss://host.example/chat?room=1",
+            b"ftp://files.example.net/pub/./a/../b",
+            b"http://example.com/a b?c d#e f",
+            b"http://u@h/",
+            b"http://abcdefghijklmnopqrstu@h/",
+            b"http://1.2.3.4/",
+            b"http://[::1]/",
+            b"http://xn--nxasmq6b.example/",
+            b"http://example.com/\t/x",
+            b"https://example.com/%2e/x?%zz#%",
+            b"http://example.com?only=query",
+            b"http://example.com#only-fragment",
+            b"http://example.com:/x",
+            b"http://host.example:65536/",
+            b"/abs/path?q#f",
+            b"rel/path/longer/than/sixteen/bytes?query#fragment",
+            b"?q=1",
+            b"#f",
+            b"//other.example/x",
+        ];
+        let base = crate::parse(b"https://x@example.org:81/a/b/c?q#f", None).ok();
+        assert!(base.is_some(), "the base parses");
+        let mut inputs: Vec<Vec<u8>> = fixed.iter().map(|s| s.to_vec()).collect();
+        let mut rng = super::super::tests::Rng(0x5EED_0038_0007_0C01);
+        let schemes: [&[u8]; 5] = [b"http://", b"https://", b"ws://", b"wss://", b"ftp://"];
+        for k in 0..if cfg!(miri) { 30 } else { 3_000 } {
+            let (tail, _) = super::super::tests::part2_buffer(&mut rng, 80);
+            let mut input = schemes[k % schemes.len()].to_vec();
+            input.extend_from_slice(b"h.example");
+            input.extend_from_slice(&tail);
+            inputs.push(input);
+        }
+        let mut bodies = super::super::tests::bodies_under_test(Table::Scan);
+        bodies.push(Picked::SCALAR);
+        let mut hits = 0;
+        for p in bodies {
+            for (n, input) in inputs.iter().enumerate() {
+                for b in [None, base.as_ref()] {
+                    let flow = Flow::new();
+                    let got = fast_entry_with(p, input, b, u32::MAX, &flow);
+                    let by_call = parser::fast_entry(p, input, b, u32::MAX, &flow);
+                    let scalar = parser::fast_entry(Picked::SCALAR, input, b, u32::MAX, &flow);
+                    // The case number, not its bytes (the rule of the twin tests).
+                    let case = || format!("{:?} case {n} base {}", p.body(), b.is_some());
+                    assert!(got == by_call, "{}", case());
+                    assert!(got == scalar, "{}", case());
+                    hits += usize::from(got.is_some());
+                }
+            }
+        }
+        assert!(hits > 0, "no input took a fast path");
     }
 
     /// The module docs (DL URL-SPEED-AT): an `@` past the first window gives false with every

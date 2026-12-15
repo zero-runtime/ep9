@@ -394,6 +394,7 @@ impl Options {
                 url::Flow::new(),
             ),
             Some(base) => fast::try_parse_simple_relative(
+                simd::pick(simd::Table::Scan),
                 input,
                 base,
                 self.max_input_length,

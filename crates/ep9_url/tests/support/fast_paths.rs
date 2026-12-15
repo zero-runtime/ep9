@@ -56,7 +56,7 @@ use super::{read_json, urltestdata_cases, utf8, wpt_dir};
 use crate::url::Flow;
 use crate::{Options, Url, can_parse_with, fast, parse, parse_with, parser};
 
-/// The body of table url-scan for this process (the simple absolute path takes it).
+/// The body of table url-scan for this process (the 2 fast paths take it).
 fn scan_body() -> crate::simd::Picked {
     crate::simd::pick(crate::simd::Table::Scan)
 }
@@ -164,7 +164,7 @@ fn compare(input: &[u8], base: Option<&Url>, max: u32, counts: &mut Counts) -> R
     }
     let alone = match base {
         None => fast::try_parse_simple_absolute(scan_body(), input, max, Flow::new()),
-        Some(base) => fast::try_parse_simple_relative(input, base, max, Flow::new()),
+        Some(base) => fast::try_parse_simple_relative(scan_body(), input, base, max, Flow::new()),
     };
     let Some(hit) = alone else {
         return Ok(());
