@@ -394,3 +394,6 @@ mod tier;
 
 // T1 stage S4b PR 4a: the step entry and RuntimeTable entries 14-19 (t1_step.rs). At the file end.
 mod t1_step;
+
+// T1 entries 20 construct and 21 unwind_frame (t1_entries.rs). At the file end.
+mod t1_entries;
