@@ -212,12 +212,20 @@ pub(crate) fn shift(offset: &mut u32, delta: i64, flow: &mut Flow) {
 /// smallest and the largest of them decide: when either result leaves `0 ..= max_offset`,
 /// `flow.too_long` is set and no offset moves (each [`shift`] would leave only its own offset);
 /// else every result lies between those 2, so each add or subtract is exact. With no offset
-/// given (all omitted) nothing changes.
-pub(crate) fn shift_all<const N: usize>(offsets: [&mut u32; N], delta: i64, flow: &mut Flow) {
-    let given = || offsets.iter().map(|o| **o).filter(|&o| o != OMITTED);
-    let (Some(lo), Some(hi)) = (given().min(), given().max()) else {
-        return;
-    };
+/// given (all omitted) nothing changes. The offsets are a copy that the caller writes back
+/// (`[a, b] = offsets`): in a local array they stay in registers.
+#[inline(always)]
+pub(crate) fn shift_all<const N: usize>(offsets: &mut [u32; N], delta: i64, flow: &mut Flow) {
+    // OMITTED is u32::MAX, so it never lowers `lo`; it counts as 0 for `hi`.
+    let mut lo = OMITTED;
+    let mut hi = 0;
+    for &o in offsets.iter() {
+        lo = lo.min(o);
+        hi = hi.max(if o == OMITTED { 0 } else { o });
+    }
+    if lo > hi {
+        return; // every offset omitted
+    }
     let max_offset = flow.max_offset;
     if checked_move(lo, delta, max_offset).is_none()
         || checked_move(hi, delta, max_offset).is_none()
@@ -227,20 +235,17 @@ pub(crate) fn shift_all<const N: usize>(offsets: [&mut u32; N], delta: i64, flow
     }
     // lo - |delta| >= 0 and hi + delta <= max_offset hold (checked): no add or subtract below
     // can wrap, and a negative delta fits a u32.
-    match u32::try_from(delta) {
-        Ok(up) => {
-            for o in offsets {
-                if *o != OMITTED {
-                    *o += up;
-                }
+    if let Ok(up) = u32::try_from(delta) {
+        for o in offsets.iter_mut() {
+            if *o != OMITTED {
+                *o += up;
             }
         }
-        Err(_) => {
-            let down = u32::try_from(delta.unsigned_abs()).unwrap_or(0);
-            for o in offsets {
-                if *o != OMITTED {
-                    *o -= down;
-                }
+    } else {
+        let down = u32::try_from(delta.unsigned_abs()).unwrap_or(0);
+        for o in offsets.iter_mut() {
+            if *o != OMITTED {
+                *o -= down;
             }
         }
     }
@@ -251,10 +256,20 @@ pub(crate) fn shift_all<const N: usize>(offsets: [&mut u32; N], delta: i64, flow
 /// position, which is at most that one, as a `u32` (exact when the check passed; a broken flow
 /// gives values that the caller does not use). The fast paths (`fast.rs`) write their offsets
 /// with it.
+#[inline(always)]
 pub(crate) fn offsets_of<const N: usize>(positions: [usize; N], flow: &mut Flow) -> [u32; N] {
-    let last = positions.iter().copied().max().unwrap_or(0);
+    let mut last = 0;
+    for &p in &positions {
+        last = last.max(p);
+    }
     let bound = offset_of(last, flow);
-    positions.map(|p| u32::try_from(p).map_or(bound, |v| v.min(bound)))
+    let mut out = [bound; N];
+    for (o, &p) in out.iter_mut().zip(&positions) {
+        if let Ok(v) = u32::try_from(p) {
+            *o = v;
+        }
+    }
+    out
 }
 
 /// A buffer length as an offset (R38 rule P-3): a length above `max_offset` sets
@@ -748,55 +763,49 @@ impl Url {
     /// (`url_aggregator.cpp:26-38`), with one rule P-3 check ([`shift_all`]).
     fn apply_shifted_non_scheme_offsets(&mut self, delta: i64, flow: &mut Flow) {
         let c = &mut self.components;
-        shift_all(
-            [
-                &mut c.username_end,
-                &mut c.host_start,
-                &mut c.host_end,
-                &mut c.pathname_start,
-                &mut c.search_start,
-                &mut c.hash_start,
-            ],
-            delta,
-            flow,
-        );
+        let mut group = [
+            c.username_end,
+            c.host_start,
+            c.host_end,
+            c.pathname_start,
+            c.search_start,
+            c.hash_start,
+        ];
+        shift_all(&mut group, delta, flow);
+        [
+            c.username_end,
+            c.host_start,
+            c.host_end,
+            c.pathname_start,
+            c.search_start,
+            c.hash_start,
+        ] = group;
     }
 
     /// Adds `delta` to `host_end` and the offsets after it: the tail of most host and
     /// credential edits in ada ([`shift_all`]).
     fn shift_from_host_end(&mut self, delta: i64, flow: &mut Flow) {
         let c = &mut self.components;
-        shift_all(
-            [
-                &mut c.host_end,
-                &mut c.pathname_start,
-                &mut c.search_start,
-                &mut c.hash_start,
-            ],
-            delta,
-            flow,
-        );
+        let mut group = [c.host_end, c.pathname_start, c.search_start, c.hash_start];
+        shift_all(&mut group, delta, flow);
+        [c.host_end, c.pathname_start, c.search_start, c.hash_start] = group;
     }
 
     /// Adds `delta` to `pathname_start` and the offsets after it ([`shift_all`]).
     pub(crate) fn shift_from_pathname(&mut self, delta: i64, flow: &mut Flow) {
         let c = &mut self.components;
-        shift_all(
-            [
-                &mut c.pathname_start,
-                &mut c.search_start,
-                &mut c.hash_start,
-            ],
-            delta,
-            flow,
-        );
+        let mut group = [c.pathname_start, c.search_start, c.hash_start];
+        shift_all(&mut group, delta, flow);
+        [c.pathname_start, c.search_start, c.hash_start] = group;
     }
 
     /// Adds `delta` to `search_start` and `hash_start`, each skipped when omitted
     /// ([`shift_all`]).
     fn shift_from_search(&mut self, delta: i64, flow: &mut Flow) {
         let c = &mut self.components;
-        shift_all([&mut c.search_start, &mut c.hash_start], delta, flow);
+        let mut group = [c.search_start, c.hash_start];
+        shift_all(&mut group, delta, flow);
+        [c.search_start, c.hash_start] = group;
     }
 
     /// Puts `input` in place of the bytes `start..end` and returns the length change: ada
@@ -3033,11 +3042,11 @@ mod tests {
 
     /// `shift_all` (DL URL-SPEED-P3) against one `shift` per offset: the same offsets when every
     /// shift fits, else the flow breaks and no offset moves. Every delta from -12 to 12 on
-    /// every set of up to 4 offsets of 0..=10 and OMITTED (in any order), with the bound 10;
+    /// every set of up to 4 offsets of 0..=10, 12 and OMITTED (in any order), bound 10;
     /// then the bound MAX_OFFSET and the i64 ends.
     #[test]
     fn shift_all_equals_one_shift_each() {
-        let values = [0, 1, 4, 9, 10, OMITTED];
+        let values = [0, 1, 4, 9, 10, 12, OMITTED];
         let mut sets: Vec<Vec<u32>> = vec![vec![]];
         for _ in 0..4 {
             let longer: Vec<Vec<u32>> = sets
@@ -3063,11 +3072,27 @@ mod tests {
                 let mut all = set.clone();
                 let mut all_flow = Flow::with_max_offset(10);
                 match all.as_mut_slice() {
-                    [] => shift_all::<0>([], delta, &mut all_flow),
-                    [a] => shift_all([a], delta, &mut all_flow),
-                    [a, b] => shift_all([a, b], delta, &mut all_flow),
-                    [a, b, c] => shift_all([a, b, c], delta, &mut all_flow),
-                    [a, b, c, d] => shift_all([a, b, c, d], delta, &mut all_flow),
+                    [] => shift_all::<0>(&mut [], delta, &mut all_flow),
+                    [a] => {
+                        let mut m = [*a];
+                        shift_all(&mut m, delta, &mut all_flow);
+                        [*a] = m;
+                    }
+                    [a, b] => {
+                        let mut m = [*a, *b];
+                        shift_all(&mut m, delta, &mut all_flow);
+                        [*a, *b] = m;
+                    }
+                    [a, b, c] => {
+                        let mut m = [*a, *b, *c];
+                        shift_all(&mut m, delta, &mut all_flow);
+                        [*a, *b, *c] = m;
+                    }
+                    [a, b, c, d] => {
+                        let mut m = [*a, *b, *c, *d];
+                        shift_all(&mut m, delta, &mut all_flow);
+                        [*a, *b, *c, *d] = m;
+                    }
                     _ => continue, // the sets hold up to 4
                 }
                 assert_eq!(all_flow.too_long, each_flow.too_long, "{set:?} {delta}");
@@ -3085,11 +3110,11 @@ mod tests {
             (1, i64::MIN, false),
             (5, -5, true),
         ] {
-            let (mut a, mut b, mut c) = (start, OMITTED, start);
+            let mut m = [start, OMITTED, start];
             let mut flow = Flow::new();
-            shift_all([&mut a, &mut b, &mut c], delta, &mut flow);
+            shift_all(&mut m, delta, &mut flow);
             assert_eq!(!flow.too_long, fits, "{start} {delta}");
-            assert_eq!(b, OMITTED);
+            assert_eq!(m[1], OMITTED);
         }
     }
 
