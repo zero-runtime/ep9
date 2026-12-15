@@ -272,7 +272,7 @@ fn differ(case: &Case, s0: &mut Rx0Scratch, s1: &mut Rx1Scratch) -> Result<usize
             for start in 0..=s.len() + 1 {
                 let a = run_one::<Rx0>(&p0, s, start, latin1, s0);
                 let b = run_one::<Rx1>(&p1, s, start, latin1, s1);
-                if a == "Interrupted" || b == "Interrupted" {
+                if not_compared(a == "Interrupted" || b == "Interrupted") {
                     continue;
                 }
                 if a != b {
@@ -440,11 +440,10 @@ fn names_equal_the_scan() {
 #[path = "../../../ep9_rx1/tests/corpus/mod.rs"]
 mod corpus;
 
-// RX1 step 5 PR 3 added the pairs of the V8 mjsunit RegExp files to the input of
-// `differential_test262`, and a time limit per case. The case list and the guarded run are at
-// the end of this file (`corpus_cases`, `guarded_differential`), so the lines from here to
-// `deep_patterns` keep their count: a row of docs/adr/H27 cites that function by its line
-// number.
+// RX1 step 5 PR 3 added the mjsunit pairs to `differential_test262`, a time limit per case and
+// the count of execs not compared. That code is at the end of this file (`corpus_cases`,
+// `guarded_differential`), so the lines from here to `deep_patterns` keep their count: a row of
+// docs/adr/H27 cites that function by its line number.
 
 /// The differential and the names over the test262 pairs and the mjsunit pairs (needs
 /// `third_party/test262` and `third_party/v8-mjsunit`; release, in CI's job `rx1`). The cases
@@ -458,17 +457,18 @@ fn differential_test262() {
     let (cases, test262, mjsunit) = corpus_cases();
     let n = cases.len();
     // The differential, then the names of RX1's parse against the scan, on one worker.
-    let ((compared, used, names), longest, slowest) = guarded_differential(cases);
+    let ((compared, used, names, skipped), longest, slowest) = guarded_differential(cases);
     println!(
         "RX0 vs RX1: {n} cases ({test262} test262 pairs, {mjsunit} mjsunit pairs), {compared} \
-         execs compared, {used} known rows, {names} name lists, longest case about {} ms \
-         ({slowest}; limit {} s)",
+         execs compared, {skipped}, {used} known rows, {names} name lists, longest case about \
+         {} ms ({slowest}; limit {} s)",
         longest.as_millis(),
         CASE_LIMIT.as_secs()
     );
-    // Both lists count a pair once; a pair of both is one case.
+    // Both lists count a pair once; a pair of both is one case. A cap that stops most execs fails.
     assert!(test262 > 5_000, "{test262} test262 pairs");
     assert!(mjsunit > 1_000, "{mjsunit} mjsunit pairs");
+    assert!(compared > 1_000_000, "{compared} execs compared");
 }
 
 // ---- the edge items ---------------------------------------------------------------------------
@@ -1057,12 +1057,32 @@ const KNOWN_CLASSES: [&str; 6] = [
     "v8-pin",
 ];
 
+/// A case as (flags text, pattern), the key of [`CorpusCases::test262`].
+type CaseKey = (String, Vec<u16>);
+
+/// The cases of `differential_test262`, and the keys of those that are test262 pairs (the
+/// others are pairs of the mjsunit files only).
+struct CorpusCases {
+    cases: Vec<Case>,
+    test262: std::collections::BTreeSet<CaseKey>,
+}
+
+impl CorpusCases {
+    fn len(&self) -> usize {
+        self.cases.len()
+    }
+}
+
 /// The test262 pairs and the mjsunit pairs as cases (no subjects of their own: the oracle
 /// subjects only; a pair of both lists is one case), and the count of each list.
-fn corpus_cases() -> (Vec<Case>, usize, usize) {
+fn corpus_cases() -> (CorpusCases, usize, usize) {
     let (test262, _) = corpus::test262_pairs();
     let (mjsunit, _) = corpus::mjsunit_pairs();
     let counts = (test262.len(), mjsunit.len());
+    let keys = test262
+        .iter()
+        .map(|p| (String::from_utf16_lossy(&p.flags), p.pattern.clone()))
+        .collect();
     let all: std::collections::BTreeSet<corpus::Pair> =
         test262.into_iter().chain(mjsunit).collect();
     let cases = all
@@ -1073,7 +1093,11 @@ fn corpus_cases() -> (Vec<Case>, usize, usize) {
             subjects: Vec::new(),
         })
         .collect();
-    (cases, counts.0, counts.1)
+    let out = CorpusCases {
+        cases,
+        test262: keys,
+    };
+    (out, counts.0, counts.1)
 }
 
 /// The time limit of one case of `differential_test262`: its two compiles, the RX1 code builds
@@ -1086,11 +1110,49 @@ fn corpus_cases() -> (Vec<Case>, usize, usize) {
 const CASE_LIMIT: std::time::Duration =
     std::time::Duration::from_secs(if cfg!(debug_assertions) { 900 } else { 120 });
 
-/// The case that the guarded run is on: how many cases started, and the text of the last.
+/// The case that the guarded run is on: how many cases started, and the text of the last. And
+/// the execs not compared ([`not_compared`]) by the corpus of their case.
 #[derive(Default)]
 struct CaseProgress {
     started: std::sync::atomic::AtomicUsize,
     label: std::sync::Mutex<String>,
+    /// The keys of the test262 pairs ([`CorpusCases::test262`]).
+    test262: std::collections::BTreeSet<CaseKey>,
+    /// True while the case that runs is a test262 pair.
+    on_test262: std::sync::atomic::AtomicBool,
+    /// The execs not compared: of test262 pairs, of mjsunit-only pairs.
+    not_compared: [std::sync::atomic::AtomicUsize; 2],
+}
+
+/// The execs of a guarded run that [`differ`] did not compare, because RX0 or RX1 stopped at
+/// the poll cap: of test262 pairs, of mjsunit-only pairs.
+struct NotCompared([usize; 2]);
+
+impl std::fmt::Display for NotCompared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [t, m] = self.0;
+        write!(
+            f,
+            "{} not compared (at the poll cap: {t} of test262 pairs, {m} of mjsunit-only pairs)",
+            t + m
+        )
+    }
+}
+
+/// Counts an exec that [`differ`] does not compare (`yes`: RX0 or RX1 stopped at the poll cap)
+/// for the corpus of the case that runs, on the worker thread of [`guarded_differential`] only.
+/// Returns `yes`.
+fn not_compared(yes: bool) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    if yes {
+        PROGRESS.with_borrow(|p| {
+            if let Some(p) = p {
+                let corpus = usize::from(!p.on_test262.load(SeqCst));
+                p.not_compared[corpus].fetch_add(1, SeqCst);
+            }
+        });
+    }
+    yes
 }
 
 thread_local! {
@@ -1125,6 +1187,11 @@ fn case_starts(case: &Case) {
         if let Some(p) = p {
             *p.label.lock().expect("the label") =
                 format!("/{}/{}", escape(&case.pattern), case.flags);
+            let key = (case.flags.clone(), case.pattern.clone());
+            p.on_test262.store(
+                p.test262.contains(&key),
+                std::sync::atomic::Ordering::SeqCst,
+            );
             p.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
     });
@@ -1132,24 +1199,35 @@ fn case_starts(case: &Case) {
 
 /// [`check_differential`] then [`check_names`] on `cases`, on a worker thread with a big stack.
 /// This thread fails the test when one case runs longer than [`CASE_LIMIT`] (the worker is left
-/// behind). Returns (execs compared, known rows used, name lists compared), and about the
-/// longest case time and that case (read every 200 ms).
-fn guarded_differential(cases: Vec<Case>) -> ((usize, usize, usize), std::time::Duration, String) {
+/// behind). Returns (execs compared, known rows used, name lists compared, execs not compared),
+/// and about the longest case time and that case (read every 200 ms).
+fn guarded_differential(
+    cases: CorpusCases,
+) -> (
+    (usize, usize, usize, NotCompared),
+    std::time::Duration,
+    String,
+) {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::{Duration, Instant};
-    let progress = Arc::new(CaseProgress::default());
+    let CorpusCases { cases, test262 } = cases;
+    let progress = Arc::new(CaseProgress {
+        test262,
+        ..CaseProgress::default()
+    });
     let total = 2 * cases.len();
     let (tx, rx) = channel();
     let p = Arc::clone(&progress);
     let worker = std::thread::Builder::new()
         .stack_size(512 << 20)
         .spawn(move || {
-            PROGRESS.set(Some(p));
+            PROGRESS.set(Some(Arc::clone(&p)));
             let (_, compared, used) = check_differential(&cases);
             let names = check_names(&cases);
-            let _ = tx.send((compared, used, names));
+            let skipped = p.not_compared.each_ref().map(|n| n.load(Ordering::SeqCst));
+            let _ = tx.send((compared, used, names, NotCompared(skipped)));
         })
         .expect("spawn");
     let label = || progress.label.lock().map(|l| l.clone()).unwrap_or_default();
@@ -1194,4 +1272,53 @@ fn guarded_differential(cases: Vec<Case>) -> ((usize, usize, usize), std::time::
         }
         running = label();
     }
+}
+
+/// The bookkeeping of the guarded corpus run, with no checkout: off its worker thread the poll
+/// cap is [`POLL_CAP`] and [`not_compared`] counts nothing; on it the cap is
+/// [`CORPUS_POLL_CAP`], and each exec not compared counts for the corpus of the case that runs
+/// (a test262 pair or a mjsunit-only pair). `differential_test262` prints both counts and fails
+/// when the execs compared fall under its floor.
+#[test]
+fn guarded_run_counts_the_execs_not_compared() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering::SeqCst;
+    assert_eq!(poll_cap(), POLL_CAP);
+    assert!(not_compared(true));
+    let test262 = Case {
+        flags: "g".into(),
+        pattern: units("a+"),
+        subjects: Vec::new(),
+    };
+    let mjsunit = Case {
+        flags: String::new(),
+        pattern: units("(((.*)*)*x)"),
+        subjects: Vec::new(),
+    };
+    let progress = Arc::new(CaseProgress {
+        test262: [(test262.flags.clone(), test262.pattern.clone())].into(),
+        ..CaseProgress::default()
+    });
+    let p = Arc::clone(&progress);
+    std::thread::spawn(move || {
+        PROGRESS.set(Some(p));
+        assert_eq!(poll_cap(), CORPUS_POLL_CAP);
+        case_starts(&test262);
+        assert!(!not_compared(false));
+        assert!(not_compared(true));
+        case_starts(&mjsunit);
+        assert!(not_compared(true));
+        assert!(not_compared(true));
+        case_starts(&test262);
+        assert!(!not_compared(false));
+    })
+    .join()
+    .expect("the worker");
+    let counts = progress.not_compared.each_ref().map(|n| n.load(SeqCst));
+    assert_eq!(counts, [1, 2]);
+    assert_eq!(progress.started.load(SeqCst), 3);
+    assert_eq!(
+        NotCompared(counts).to_string(),
+        "3 not compared (at the poll cap: 1 of test262 pairs, 2 of mjsunit-only pairs)"
+    );
 }
