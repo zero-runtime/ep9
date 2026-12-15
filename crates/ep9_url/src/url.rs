@@ -65,9 +65,10 @@
 //!  is_valid (a flag in the URL)              no flag: a parse fails with Err; parse_port
 //!                                            returns Result (rule P-2)
 //!  friend parser / url_pattern               pub(crate)
-//!  buffer.insert / erase / replace / memmove Vec::splice and drain through insert_at,
-//!                                            erase_range, replace_and_resize (positions past
-//!                                            the end are clamped: no panic)
+//!  buffer.insert / erase / replace / memmove replace_range (copy_within, copy_from_slice)
+//!                                            and drain through insert_at, erase_range,
+//!                                            replace_and_resize (positions past the end are
+//!                                            clamped: no panic)
 //!  buffer[i] at i == size() (the NUL)        byte(i) gives 0 at and past the end
 //!  ADA_ASSERT_TRUE(validate()) (ada's debug  debug_assert!(flow.too_long || validate()): a
 //!  builds: ADA_DEVELOPMENT_CHECKS)           broken flow skips it, its result is discarded
@@ -252,6 +253,42 @@ fn reserve_hint(buffer: &mut Vec<u8>, capacity: usize) {
     }
 }
 
+/// Puts `first` and then `second` in place of `buffer[start..end]`: ada's `std::string::insert`
+/// and `replace` (one move of the bytes after `end`, then a copy of the new bytes). Positions
+/// past the end are clamped, and an `end` before `start` replaces nothing. `Vec::splice` with
+/// a slice iterator fills its gap one byte at a time in its drop; this helper moves the tail
+/// with `copy_within` (a `memmove`) and copies the new bytes with `copy_from_slice` (a
+/// `memcpy`). With nothing after `end`, it truncates and appends.
+fn replace_range(buffer: &mut Vec<u8>, start: usize, end: usize, first: &[u8], second: &[u8]) {
+    let len = buffer.len();
+    let end = end.min(len);
+    let start = start.min(end);
+    if end == len {
+        buffer.truncate(start);
+        buffer.extend_from_slice(first);
+        buffer.extend_from_slice(second);
+        return;
+    }
+    let mid = first.len() + second.len();
+    let old_mid = end - start;
+    if mid > old_mid {
+        let grow = mid - old_mid;
+        buffer.resize(len + grow, 0);
+        buffer.copy_within(end..len, end + grow);
+    } else if mid < old_mid {
+        let cut = old_mid - mid;
+        buffer.copy_within(end..len, end - cut);
+        buffer.truncate(len - cut);
+    }
+    let at = start + first.len();
+    if let Some(dst) = buffer.get_mut(start..at) {
+        dst.copy_from_slice(first);
+    }
+    if let Some(dst) = buffer.get_mut(at..start + mid) {
+        dst.copy_from_slice(second);
+    }
+}
+
 /// A slice of the ASCII href as `&str` (invariant I-1; `from_utf8` is one ASCII pass).
 fn ascii(bytes: &[u8]) -> &str {
     debug_assert!(bytes.is_ascii(), "invariant I-1: the href is ASCII");
@@ -350,16 +387,13 @@ impl Url {
 
     /// Inserts `bytes` at `at` (clamped to the end): ada `buffer.insert(at, bytes)`.
     pub(crate) fn insert_at(&mut self, at: usize, bytes: &[u8]) {
-        let at = at.min(self.buffer.len());
-        self.buffer.splice(at..at, bytes.iter().copied());
+        replace_range(&mut self.buffer, at, at, bytes, &[]);
     }
 
     /// Inserts the byte `first` and then `rest` at `at` (clamped to the end), with one move of
     /// the tail: ada's `buffer.insert(at, rest.size() + 1, first)` and `memmove`.
     fn insert_byte_and(&mut self, at: usize, first: u8, rest: &[u8]) {
-        let at = at.min(self.buffer.len());
-        self.buffer
-            .splice(at..at, core::iter::once(first).chain(rest.iter().copied()));
+        replace_range(&mut self.buffer, at, at, &[first], rest);
     }
 
     /// Erases the bytes `start..end`: ada `buffer.erase(start, end - start)`. Positions past
@@ -659,8 +693,8 @@ impl Url {
 
     /// Puts `input` in place of the bytes `start..end` and returns the length change: ada
     /// `replace_and_resize` (`url_aggregator-inl.h:108-129`). ada's 4 branches (insert,
-    /// overwrite, shrink, grow) are one `splice` here; the change is an `i64` (rule P-1).
-    /// Positions past the end are clamped (ada's callers give `start <= end <= size()`).
+    /// overwrite, shrink, grow) are one [`replace_range`] here; the change is an `i64` (rule
+    /// P-1). Positions past the end are clamped (ada's callers give `start <= end <= size()`).
     pub(crate) fn replace_and_resize(&mut self, start: usize, end: usize, input: &[u8]) -> i64 {
         debug_assert!(
             start <= end && end <= self.buffer.len(),
@@ -669,7 +703,7 @@ impl Url {
         );
         let end = end.min(self.buffer.len());
         let start = start.min(end);
-        self.buffer.splice(start..end, input.iter().copied());
+        replace_range(&mut self.buffer, start, end, input, &[]);
         delta(input.len(), end - start)
     }
 
@@ -3000,6 +3034,31 @@ mod tests {
         assert!(u.buffer.capacity() >= 100);
         u.reserve(1);
         assert_eq!(u.buffer, b"xyb");
+    }
+
+    /// `replace_range` against `Vec::splice` (the form it replaced) on every position pair,
+    /// clamped and reversed ones too, for buffers of 0 to 5 bytes and 2 parts of 0 to 3 bytes.
+    #[test]
+    fn replace_range_is_splice() {
+        let parts: [&[u8]; 4] = [b"", b"P", b"QR", b"STU"];
+        for len in 0..6usize {
+            let base: Vec<u8> = (b'a'..).take(len).collect();
+            for start in 0..len + 2 {
+                for end in 0..len + 2 {
+                    for first in parts {
+                        for second in parts {
+                            let mut got = base.clone();
+                            replace_range(&mut got, start, end, first, second);
+                            let e = end.min(len);
+                            let s = start.min(e);
+                            let mut want = base.clone();
+                            want.splice(s..e, first.iter().chain(second).copied());
+                            assert_eq!(got, want, "{len} {start}..{end} {first:?} {second:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The reserve is a hint: a size past what a `Vec` can hold (`isize::MAX` bytes; on wasm32
