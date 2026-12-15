@@ -98,6 +98,20 @@ test("an input that is not an exec summary of a filtered run is refused", () => 
   assert.throws(() => readRun({ ...summary(RX0), results: [{ status: "fail" }] }, "x"), /without "path"/);
 });
 
+test("a result status other than fail or infra is refused, so a listed pass cannot hide a lost file", () => {
+  // The RX0 summary lists M as "pass" and RX1 fails it: read as "listed", M would count as an
+  // RX0 failure and the lost file would not show.
+  const rx0 = summary(RX0);
+  rx0.results.push({ path: M, status: "pass", cause: "", detail: "" });
+  assert.throws(() => readRun(rx0, "rx0"), /rx0: test\/built-ins\/String\/prototype\/match\/a\.js has the status "pass"/);
+  for (const status of ["skip", "unsupported", "PASS", ""]) {
+    const s = summary(RX1);
+    s.results.push({ path: B, status });
+    assert.throws(() => readRun(s, "rx1"), InputError, status);
+  }
+  assert.doesNotThrow(() => readRun(summary(RX0, { fail: [B], infra: [M] }), "rx0"));
+});
+
 test("the arguments", () => {
   assert.deepEqual(parseArgs(["a.json", "b.json"]).files, ["a.json", "b.json"]);
   const r = parseArgs(["--run", "--out-dir", "o", "--cargo", "c", "--timeout-s", "60", "--md", "m"]);
@@ -156,6 +170,12 @@ test("the command line: compare mode, and --run with a fake cargo", (t) => {
   r = cli([a, a]);
   assert.equal(r.status, 2);
   assert.match(r.stderr, /RX1 run lacks the feature rx1/);
+  const listedPass = summary(RX0);
+  listedPass.results.push({ path: M, status: "pass" });
+  writeFileSync(b, JSON.stringify(listedPass));
+  r = cli([b, a]);
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /has the status "pass"/);
   writeFileSync(b, "{");
   r = cli([a, b]);
   assert.equal(r.status, 2);

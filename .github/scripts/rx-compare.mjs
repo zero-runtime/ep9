@@ -26,7 +26,7 @@
 // filters names every file it ran). The RX0 run's `features` must not have "rx1", the RX1 run's
 // must; both must have run the same files, with at least one file under each dir of DIRS. A
 // file passes when it is in `run_paths` and not in `results` (the summary lists every file that
-// did not pass).
+// did not pass, each with the status "fail" or "infra"; any other status is refused).
 //
 // Exit status: 0 PASS; 1 FAIL (a file passes with RX0 and fails with RX1, or an infrastructure
 // result); 2 usage, input or run error.
@@ -53,6 +53,9 @@ export const DIRS = [
 /** The default wall-clock limit of one --run run (its build too), in seconds. */
 export const RUN_LIMIT_S = 1500;
 
+/** The statuses of a result row: the runner lists only the files that did not pass. */
+export const STATUSES = ["fail", "infra"];
+
 export class InputError extends Error {}
 
 /**
@@ -72,6 +75,11 @@ export function readRun(json, what) {
   for (const r of json.results) {
     if (typeof r?.path !== "string" || typeof r.status !== "string") {
       throw new InputError(`${what}: a result without "path" or "status"`);
+    }
+    // A listed file counts as "did not pass", so a listed "pass" (or a new status) would hide
+    // a file that passes with RX0 and fails with RX1: the check takes only these two.
+    if (!STATUSES.includes(r.status)) {
+      throw new InputError(`${what}: ${r.path} has the status "${r.status}" (a result is "fail" or "infra")`);
     }
     failing.set(r.path, { status: r.status, cause: r.cause ?? "", detail: r.detail ?? "" });
   }
