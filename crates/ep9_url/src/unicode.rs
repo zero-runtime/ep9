@@ -112,7 +112,7 @@ const fn has_zero_byte(v: u64) -> bool {
 }
 
 /// Whether one of the 3 ASCII bytes `\r \n \t` is in a word.
-const fn word_has_tabs_or_newline(word: u64) -> bool {
+pub(crate) const fn word_has_tabs_or_newline(word: u64) -> bool {
     const CR: u64 = broadcast(b'\r');
     const LF: u64 = broadcast(b'\n');
     const TAB: u64 = broadcast(b'\t');
@@ -127,7 +127,9 @@ pub(crate) fn has_tabs_or_newline(user_input: &[u8]) -> bool {
 
 /// The SWAR body of [`has_tabs_or_newline`] (the `swar` body of table url-tabs): ada's body
 /// for a target with no SIMD (`unicode.cpp:229-256`). The tail word is zero-padded; a zero
-/// byte matches none of the 3.
+/// byte matches none of the 3. Never inline: on x86-64 and aarch64 it is not the picked body,
+/// so the dispatcher holds no copy of it (lever UP-20).
+#[inline(never)]
 pub(crate) fn has_tabs_or_newline_swar(user_input: &[u8]) -> bool {
     let (words, tail) = user_input.as_chunks::<8>();
     let mut running = false;

@@ -432,6 +432,17 @@ mod x86 {
     pub(super) fn load_window(w: &[u8; 16]) -> __m128i {
         table(w)
     }
+
+    /// 2 8-byte words as one vector, `lo` in lanes 0-7 and `hi` in lanes 8-15: the short
+    /// window of an input of 8-15 bytes (its first and its last 8 bytes, which overlap).
+    #[target_feature(enable = "sse2")]
+    #[inline]
+    pub(super) fn load_pair(lo: &[u8; 8], hi: &[u8; 8]) -> __m128i {
+        _mm_set_epi64x(
+            u64::from_le_bytes(*hi) as i64,
+            u64::from_le_bytes(*lo) as i64,
+        )
+    }
 }
 
 /// The aarch64 vector helpers of the NEON bodies.
@@ -466,6 +477,17 @@ mod neon {
     #[inline]
     pub(super) fn load_window(w: &[u8; 16]) -> uint8x16_t {
         table(w)
+    }
+
+    /// 2 8-byte words as one vector, `lo` in lanes 0-7 and `hi` in lanes 8-15: the short
+    /// window of an input of 8-15 bytes (its first and its last 8 bytes, which overlap).
+    #[target_feature(enable = "neon")]
+    #[inline]
+    pub(super) fn load_pair(lo: &[u8; 8], hi: &[u8; 8]) -> uint8x16_t {
+        vreinterpretq_u8_u64(vcombine_u64(
+            vcreate_u64(u64::from_le_bytes(*lo)),
+            vcreate_u64(u64::from_le_bytes(*hi)),
+        ))
     }
 
     /// A compare result (each lane 0x00 or 0xFF) as 4 bits per lane in a word, lane `i` at
@@ -504,6 +526,13 @@ mod wasm {
     #[inline]
     pub(super) fn load_window(w: &[u8; 16]) -> v128 {
         table(w)
+    }
+
+    /// 2 8-byte words as one vector, `lo` in lanes 0-7 and `hi` in lanes 8-15: the short
+    /// window of an input of 8-15 bytes (its first and its last 8 bytes, which overlap).
+    #[inline]
+    pub(super) fn load_pair(lo: &[u8; 8], hi: &[u8; 8]) -> v128 {
+        u64x2(u64::from_le_bytes(*lo), u64::from_le_bytes(*hi))
     }
 }
 
