@@ -140,8 +140,8 @@ The translator writes 6 control seams through helper functions. Only the helpers
 |---|---|---|
 | enter | `NativeEntry (cx, fp) -> acc`; push the native record; load x27 / r14 | handler ABI `(cx, pc, fp, acc)`; pad; the same |
 | return | restore; `ret` | restore; pop the frame; jump to `cx.table[*ret_pc]` |
-| throw (an old-form entry gave 0: exception pending) | `acc = rt.unwind(cx, fp, off)`; then the leave seam | the same |
-| call | `rt.call_any`: 1 native level, 496 B (M: H14:66) | `rt.call_push`; drop the native record; jump to the callee |
+| throw (an old-form entry gave 0: exception pending) | `acc = rt.unwind(cx, fp, off)`; then the leave seam [2026-12-16, T1 entries PR (T1-UNWIND-AT-FP; H13:173), in the cell so no line moves:] form N calls entry 21 `unwind_frame` instead: the walk stops at frame fp, so a throw through n nested T1 frames walks n frames, not about n*n/2 | the same |
+| call | `rt.call_any`: 1 native level, 496 B (M: H14:66) [2026-12-16, T1 entries PR (T1-CONSTRUCT-RECORD; H13:173), in the cell so no line moves:] `Construct` calls entry 20 `construct` instead: the T0 arm, then a pushed callee frame in T0, nested; the construct site gets the T0 state | `rt.call_push`; drop the native record; jump to the callee |
 | resume | none (the call returns) | resume marker + pad |
 | leave to T0 (state in `Cx.out_fp`, `Cx.out_pc`; acc in the register) | `acc = rt.run_t0(cx, fp, off, acc)`; `ret` | jump to `cx.table[*out_pc]` (M: H38:53) |
 
@@ -261,7 +261,7 @@ T1 keeps the T0 budget arithmetic: 1 unit per call and per back edge, a poll at 
 | Records in cold bodies (keyed kinds, `typeof`, for-in, closures) | Class S or F: the T0 body records |
 | IC state | Inline hit stores nothing. A miss calls `rt.ic_miss_*` |
 
-- A recording entry takes the site as an argument. It never finds a site by itself (M: P13:349, MC-w15-6). [2026-12-10, S4b PR 4a as built (H13:171; DL T1-S4B-CALLS):] Only 16 `record_call` and 17 `poll_loop` take the slot in (each checks it against the instruction at `off`). 14 `step1`, 18 and 19 take `(fp, off)` and run the T0 body at `off`: the site is the FunctionInfo of `fp` and the slot operand of the instruction at `off`. 15 `run_t0` runs T0 bodies, each at the site of its own frame. 14 at a `TestInstanceOf` reaches `property::instance_of`; its site read is right, because `enter` publishes `fp` and saves `off` first. See the dated note at the end of P13:349.
+- A recording entry takes the site as an argument. It never finds a site by itself (M: P13:349, MC-w15-6). [2026-12-10, S4b PR 4a as built (H13:171; DL T1-S4B-CALLS):] Only 16 `record_call` and 17 `poll_loop` take the slot in (each checks it against the instruction at `off`). 14 `step1`, 18 and 19 take `(fp, off)` and run the T0 body at `off`: the site is the FunctionInfo of `fp` and the slot operand of the instruction at `off`. 15 `run_t0` runs T0 bodies, each at the site of its own frame. 14 at a `TestInstanceOf` reaches `property::instance_of`; its site read is right, because `enter` publishes `fp` and saves `off` first. See the dated note at the end of P13:349. [2026-12-16, T1 entries PR (H13:173):] Entry 20 `construct` takes no slot either: it runs the T0 `Construct` arm at `off`, so the site is the FunctionInfo of `fp` and the slot operand of that instruction.
 - The entry reads the mode inside `ep9_vm` (M: H38:96). `ep9_baseline` reads no mode name (R5).
 - **The H38 sentence:** "T1 code may load a feedback slot through x27 / r14 and test it. It calls an `ep9_vm` entry on a new bit, on an IC miss, and in the call record window. It stores nothing through x27 / r14. This inline load and test meets R15."
 - Later tuning (D): the window test and the poll test fold into 1 unsigned compare on the budget.
@@ -346,7 +346,7 @@ Order on `FunctionInfo`: `tier` (this design), then the C3-b lazy state, then th
 | Implicit int32 arithmetic and compares | I |
 | `call_fast`: T0 callee, same realm (vm/interp/ops.rs:429) | call seam |
 | Forwarded `apply` / `call` (P13:842 note 5) | call seam: `rt.call_push` runs the forward test |
-| CTOR-FIT, construct IC (car 1 = arm P, merged at DL:6971; P = CTOR-FIT + SHAPE-CACHE + SRC-HASH, DL:6951) | construct through the call seam |
+| CTOR-FIT, construct IC (car 1 = arm P, merged at DL:6971; P = CTOR-FIT + SHAPE-CACHE + SRC-HASH, DL:6951) | construct through the call seam [2026-12-16, T1 entries PR (T1-CONSTRUCT-RECORD), in the cell so no line moves:] through entry 20 `construct`: the T0 fast body (the IC hit) runs first, so rule F-1 holds |
 | SHAPE-CACHE (car 1, DL:6951, :6969); MEGA-LEAN, LIST-FIT, NL-1 ring sites (car 3, DL:7027) | F at S4b; I at S6 |
 | CHARCODE-2: keys on the host function pointer, never the name (car 2; MC-w64-1, RT:862) | F: the entry holds the seam; no feedback, no GC point, no budget unit |
 | TO-BOOL-2 (car 2, DL:7011) | I for the tag tests; F else |
