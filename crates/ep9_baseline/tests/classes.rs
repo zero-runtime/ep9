@@ -97,8 +97,9 @@ fn an_inline_path_without_a_miss_cannot_throw() {
     }
 }
 
-/// The call seam takes exactly the opcodes of `call_any`; it records exactly the opcodes of
-/// `record_call` that `call_any` takes (`ep9_vm` `native.rs`, `rt_call_any`, `rt_record_call`).
+/// The call seam takes exactly the `call_any` opcodes but `Construct` (it takes the
+/// construct seam, entry 20), and each of them records (`record_call`; `ep9_vm` `native.rs`,
+/// `rt_call_any`, `rt_record_call`).
 #[test]
 fn the_call_seam_is_the_call_any_list() {
     use Opcode as O;
@@ -114,15 +115,26 @@ fn the_call_seam_is_the_call_any_list() {
                 | O::CallUndefinedReceiver0
                 | O::CallUndefinedReceiver1
                 | O::CallUndefinedReceiver2
-                | O::Construct
         );
         match class_of(op) {
             Class::Seam(Seam::Call { record }) => {
                 assert!(call_any, "{op:?}");
-                assert_eq!(record, op != O::Construct, "{op:?}");
+                assert!(record, "{op:?}");
             }
             c => assert!(!call_any, "{op:?}: {c:?}"),
         }
+    }
+}
+
+/// `Construct` and no other opcode takes the construct seam (entry 20 `construct`).
+#[test]
+fn construct_takes_the_construct_seam() {
+    for op in all() {
+        assert_eq!(
+            class_of(op) == Class::Seam(Seam::Construct),
+            op == Opcode::Construct,
+            "{op:?}"
+        );
     }
 }
 

@@ -174,3 +174,16 @@ ldp x26, x27, [sp, #16]
 ldr x28, [sp, #32]
 ldp x29, x30, [sp], #48
 ret
+// op call_rt_construct
+mov x3, x0
+mov x0, x28
+mov x1, x26
+movz x2, #40
+ldr x16, [x28, #2352]
+blr x16
+// op call_rt_unwind_frame
+mov x0, x28
+mov x1, x26
+movz x2, #0
+ldr x16, [x28, #2360]
+blr x16

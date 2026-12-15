@@ -129,3 +129,14 @@ ba 00 00 00 00 ; mov edx, 0x0
 41 5d ; pop r13
 5d ; pop rbp
 c3 ; ret
+48 89 c1 ; mov rcx, rax
+4c 89 ff ; mov rdi, r15
+4c 89 ee ; mov rsi, r13
+ba 28 00 00 00 ; mov edx, 0x28
+4d 8b 9f 30 09 00 00 ; mov r11, qword ptr [r15 + 0x930]
+41 ff d3 ; call r11
+4c 89 ff ; mov rdi, r15
+4c 89 ee ; mov rsi, r13
+ba 00 00 00 00 ; mov edx, 0x0
+4d 8b 9f 38 09 00 00 ; mov r11, qword ptr [r15 + 0x938]
+41 ff d3 ; call r11

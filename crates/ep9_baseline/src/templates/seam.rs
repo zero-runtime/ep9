@@ -3,9 +3,10 @@
 //! | Seam | Opcodes | Code |
 //! |---|---|---|
 //! | return | `Return` | the accumulator stays; jump to the shared epilogue (`leave_record`) |
-//! | throw | `Throw` | `throw(off, acc)` (always 0), then `acc = unwind(off)`, then the leave seam |
+//! | throw | `Throw` | `throw(off, acc)` (always 0), then `acc = unwind_frame(off)`, then the leave seam |
 //! | throw, step form | `ReThrow` | `step1` (its result is always 0), then the step result 0 block |
-//! | call | the `call_any` opcodes | `record_call(off, slot)` for a `Call*` opcode, then `call_any(off, acc)`; 0 goes to the throw seam |
+//! | call | the `Call*` opcodes of `call_any` | `record_call(off, slot)`, then `call_any(off, undefined)`; 0 goes to the throw seam |
+//! | construct | `Construct` | `construct(off, acc)`, then the step result rule (`Emitter::step_call`) |
 //!
 //! The resume seam has no form N code. The enter seam is `Emitter::enter_seam`.
 
@@ -48,6 +49,7 @@ impl Emitter<'_, '_> {
                 self.ops.jcc(Cc::Eq, throw)?;
                 self.cold.push(Cold::Throw { label: throw, off });
             }
+            Seam::Construct => self.step_call(rt.construct, insn)?,
         }
         Ok(())
     }

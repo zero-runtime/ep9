@@ -120,3 +120,14 @@ a9416ffa ; ldp x26, x27, [sp, #0x10]
 f94013fc ; ldr x28, [sp, #0x20]
 a8c37bfd ; ldp x29, x30, [sp], #0x30
 d65f03c0 ; ret
+aa0003e3 ; mov x3, x0
+aa1c03e0 ; mov x0, x28
+aa1a03e1 ; mov x1, x26
+d2800502 ; mov x2, #0x28 // =40
+f9449b90 ; ldr x16, [x28, #0x930]
+d63f0200 ; blr x16
+aa1c03e0 ; mov x0, x28
+aa1a03e1 ; mov x1, x26
+d2800002 ; mov x2, #0x0 // =0
+f9449f90 ; ldr x16, [x28, #0x938]
+d63f0200 ; blr x16

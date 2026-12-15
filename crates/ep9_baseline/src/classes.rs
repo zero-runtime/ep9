@@ -8,7 +8,8 @@
 //!  class F  family entry   1 table call: family_number (18) or family_access (19)
 //!  class S  step entry     1 table call: step1 (14), the T0 arm of the one instruction
 //!  seam                    Return (the return seam), Throw and ReThrow (the throw seam),
-//!                          the calls of call_any (the call seam of form N)
+//!                          the calls of call_any (the call seam of form N), Construct
+//!                          (the construct seam: entry 20 `construct`)
 //! ```
 //!
 //! S4b compiles every opcode from day 1: class S is correct for every opcode (the worst case
@@ -22,7 +23,7 @@
 //! | `Return`, `Throw`, `ReThrow` | seams (`ReThrow`: the step form of the throw seam) |
 //! | the Spike B set `Add`, `AddSmi`, `Inc`, `TestLessThan` on int32 | I, the miss is the number family entry |
 //! | other int32 arithmetic and compares | F (number family) |
-//! | calls and constructs | the call seam (`call_any`), for the opcodes `call_any` takes; the others S |
+//! | calls and constructs | the call seam (`call_any`), for the `Call*` opcodes `call_any` takes; `Construct`: the construct seam (`construct`); the others S |
 //! | named load and store, global load, context slots, `LdaConstant` | F (access family) |
 //! | all other opcodes | S |
 //! | `Wide`, `ExtraWide` | decoded at compile time (never an instruction of their own) |
@@ -63,6 +64,10 @@ pub enum Seam {
         /// The opcode records a call in the window (`profile::record_call`).
         record: bool,
     },
+    /// `Construct`: the construct seam of form N, `rt.construct` (entry 20), then the step
+    /// result rule. The entry runs the T0 arm and a pushed callee frame in T0, so the construct
+    /// site gets the T0 state.
+    Construct,
 }
 
 /// The template class of an opcode.
@@ -206,7 +211,7 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::CallUndefinedReceiver0
         | O::CallUndefinedReceiver1
         | O::CallUndefinedReceiver2 => Z(CALL_R),
-        O::Construct => Z(Seam::Call { record: false }),
+        O::Construct => Z(Seam::Construct),
         O::CallWithSpread | O::CallRuntime | O::ConstructWithSpread | O::CallRuntimeForPair => S,
         // ---- literals, closures, contexts, arguments ----
         O::CreateRegExpLiteral

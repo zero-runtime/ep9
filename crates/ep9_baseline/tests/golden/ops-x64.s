@@ -185,3 +185,16 @@ pop r14
 pop r13
 pop rbp
 ret
+# op call_rt_construct
+mov rcx, rax
+mov rdi, r15
+mov rsi, r13
+mov edx, 40
+{disp32} mov r11, qword ptr [r15 + 2352]
+call r11
+# op call_rt_unwind_frame
+mov rdi, r15
+mov rsi, r13
+mov edx, 0
+{disp32} mov r11, qword ptr [r15 + 2360]
+call r11

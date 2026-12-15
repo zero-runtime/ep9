@@ -34,7 +34,8 @@ pub mod flags {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Control {
     /// Form N (S4b): the slot entry `NativeEntry (cx, fp) -> acc`, calls through
-    /// `RuntimeTable::call_any`, the leave seam through `run_t0`.
+    /// `RuntimeTable::call_any` (`Construct` through `construct`), the leave seam through
+    /// `run_t0`.
     Nested,
     /// Form T (the CALL car): not built. A request with it is refused
     /// ([`Refusal::ControlForm`]).
@@ -69,7 +70,7 @@ pub struct RtEntries {
     pub stack_overflow: u32,
     /// 6, `throw`.
     pub throw: u32,
-    /// 7, `unwind`.
+    /// 7, `unwind` (no form N template calls it: the throw seam calls `unwind_frame`).
     pub unwind: u32,
     /// 14, `step1` (class S).
     pub step1: u32,
@@ -83,6 +84,10 @@ pub struct RtEntries {
     pub family_number: u32,
     /// 19, `family_access` (class F).
     pub family_access: u32,
+    /// 20, `construct` (the construct seam).
+    pub construct: u32,
+    /// 21, `unwind_frame` (the throw seam: the walk stops at the frame).
+    pub unwind_frame: u32,
 }
 
 /// The Value bits that T1 code compares with or makes (`ep9_value::encoding`).

@@ -12,7 +12,7 @@
 //! | step result 0 (`Zero`) | for a jump with 1 target: if `out_fp == fp` and `out_pc == code + target`, take the accumulator and jump; else the leave seam with the accumulator of `Cx.out_acc` |
 //! | inline miss (`Miss`) | the family entry or `step1` with the accumulator; not 0: resume at the next instruction; 0: as `Zero` |
 //! | poll (`Poll`) | `poll_loop(slot)`; not 0: jump to the loop head; 0: the throw seam |
-//! | throw seam (`Throw`) | `acc = unwind(off)`, then the leave seam |
+//! | throw seam (`Throw`) | `acc = unwind_frame(off)` (the walk stops at this frame), then the leave seam |
 //! | the leave seam | `acc = run_t0(off, acc)`, then the return seam |
 //! | overflow | `stack_overflow(0)`, then the return seam (result 0) |
 //!
@@ -158,9 +158,10 @@ impl<'r, 'a> Emitter<'r, 'a> {
         self.ops.jmp(self.epilogue)
     }
 
-    /// The throw seam: `acc = unwind(off)`, then the leave seam.
+    /// The throw seam: `acc = unwind_frame(off)` (the walk stops at this frame), then the leave
+    /// seam.
     fn throw_seam(&mut self, off: u32) -> OpResult {
-        self.call(self.req.layout.rt.unwind, off, Arg::None)?;
+        self.call(self.req.layout.rt.unwind_frame, off, Arg::None)?;
         self.leave(off)
     }
 

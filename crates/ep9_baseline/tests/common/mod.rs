@@ -41,6 +41,8 @@ pub fn layout() -> VmLayout {
             poll_loop: rt(l::RT_POLL_LOOP),
             family_number: rt(l::RT_FAMILY_NUMBER),
             family_access: rt(l::RT_FAMILY_ACCESS),
+            construct: rt(l::RT_CONSTRUCT),
+            unwind_frame: rt(l::RT_UNWIND_FRAME),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),

@@ -77,6 +77,13 @@ fn cases() -> Vec<Case> {
         ("native_stack_check", |o, l| o.native_stack_check(40, l)),
         ("enter_record", |o, _| o.enter_record().map(drop)),
         ("leave_record", |o, _| o.leave_record().map(drop)),
+        // The construct seam (entry 20) and the throw seam (entry 21).
+        ("call_rt_construct", |o, _| {
+            o.call_rt(20, 40, Arg::R(R::Acc)).map(drop)
+        }),
+        ("call_rt_unwind_frame", |o, _| {
+            o.call_rt(21, 0, Arg::None).map(drop)
+        }),
     ]
 }
 
