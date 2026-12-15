@@ -606,8 +606,7 @@ pub struct RuntimeTableTail {
     /// walk stops at `fp`. The exception, with `Cx::out_fp` = `fp` and `Cx::out_pc` = the
     /// handler; or 0, with `Cx::out_fp` = the caller of `fp`, `Cx::out_pc` = the `Exit` stub and
     /// the exception still pending. Entry 7 walks on below `fp`. With nothing pending it throws
-    /// an internal error first, as entry 7 does; an `off` outside the bytecode is an internal
-    /// error that no handler of `fp` catches.
+    /// an internal error first, as entry 7 does.
     pub unwind_frame: RtFn0,
 }
 

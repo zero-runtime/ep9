@@ -2310,17 +2310,20 @@ native_fns! {
 //                                     none: 0, out_fp = caller of fp, out_pc = Exit (pending)
 // ```
 
-/// The name of the opcode at `off` of frame `fp` for an internal error: the opcode after a
-/// prefix, or the byte if it is no opcode.
-fn opcode_name(fp: *mut u64, off: u32) -> String {
-    let fi = FrameRef(fp).info();
-    // SAFETY: the code of a bytecode FunctionInfo is `code_len` bytes of verified bytecode
-    // (the caller's `enter` checked that `off` lies in it).
-    let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
-    match ep9_bytecode::decode_at(code, off) {
-        Ok(i) => format!("{:?}", i.opcode),
-        Err(_) => format!("byte {}", code[off as usize]),
-    }
+/// The name of the opcode at `pc` for an internal error, as `step_entry` names it: the opcode
+/// after a prefix, or the byte if it is no opcode.
+///
+/// # Safety
+/// `pc` lies in verified bytecode (`enter`).
+unsafe fn opcode_name(pc: *const u8) -> String {
+    // SAFETY: caller contract; a prefix is followed by its opcode byte.
+    let b = unsafe { *pc };
+    let op = match Opcode::from_u8(b).and_then(Opcode::prefix_scale) {
+        // SAFETY: as above.
+        Some(_) => Opcode::from_u8(unsafe { *pc.add(1) }),
+        None => Opcode::from_u8(b),
+    };
+    op.map_or_else(|| format!("byte {b}"), |o| format!("{o:?}"))
 }
 
 native_fns! {
@@ -2336,7 +2339,8 @@ native_fns! {
             return step_exit(cx, fp);
         };
         let Some((insn, _)) = site_insn(fp, off, |o| o == Opcode::Construct) else {
-            let name = opcode_name(fp, off);
+            // SAFETY: `pc` lies in verified bytecode (`enter`).
+            let name = unsafe { opcode_name(pc) };
             let msg = format!(
                 "ep9 internal error: native code passed opcode {name} at bytecode offset {off} \
                  to the construct entry"
@@ -2377,12 +2381,8 @@ native_fns! {
             let msg = format!("ep9 internal error: native code unwinds at offset {off} with no exception");
             throw_error(cx, ErrorKind::Error, &msg);
         }
-        let pc = pc.unwrap_or_else(|| {
-            // A T1 code bug: an offset outside the bytecode. The internal error leaves the
-            // frame: the pc lies outside the code, so no handler of `fp` covers it.
-            bad_offset(cx, off);
-            FrameRef(fp).info().code.wrapping_add(off as usize)
-        });
+        // An offset outside the bytecode unwinds from the function's start, as entry 7 does.
+        let pc = pc.unwrap_or(FrameRef(fp).info().code);
         // SAFETY: `fp` is the live frame of the caller (caller contract); the unwind pushes
         // no frame.
         let saved = unsafe { exit_as_return_pc(fp) };
