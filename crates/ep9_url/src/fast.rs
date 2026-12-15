@@ -418,6 +418,10 @@ enum Label {
 /// in a C0 control or space: the general parser removes and trims those, and
 /// `parse_path`, `update_base_search` and `update_unencoded_base_hash` would encode them
 /// (ada: "?a\nb" -> "?a%0Ab", "#f " -> "#f%20").
+///
+/// Inline in its 2 callers, as ada's code is (its labels are in the body of each caller): out of
+/// line, the `Rest` goes back through memory and each field is loaded again.
+#[inline(always)]
 fn scan_rest(scan: Picked, input: &[u8], start: usize) -> Option<Rest> {
     let len = input.len();
     let mut i = start;
