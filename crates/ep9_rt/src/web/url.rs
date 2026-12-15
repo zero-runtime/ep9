@@ -147,6 +147,9 @@ pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
         let g = cx.global();
         cx.define_property_or_throw(g, name, PropertyDescriptor::data(class, true, false, true))?;
     }
+    // R39 ticket A-1: the bench global of the boundary steps (cargo feature url-bench only).
+    #[cfg(feature = "url-bench")]
+    bench::install(cx, k)?;
     Ok(())
 }
 
@@ -667,6 +670,11 @@ fn host_get_origin<'s>(
         None => Ok(Local::undefined()),
     }
 }
+
+/// R39 ticket A-1 (BOUNDARY-SPLIT): the host functions of the boundary steps (cargo feature
+/// `url-bench` only; `bench.rs`). Before the test module: clippy's items_after_test_module.
+#[cfg(feature = "url-bench")]
+mod bench;
 
 #[cfg(test)]
 mod tests;

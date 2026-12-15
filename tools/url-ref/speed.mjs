@@ -10,10 +10,12 @@
 //   node speed.mjs sblist  --list FILE --script URL_NEW --ep9rt BIN --node BIN --work DIR
 //                          --out-list FILE --out FILE
 //   node speed.mjs cells   --list FILE --script URL_NEW --engine NAME=CMD[,ARG...] [...]
-//                          --modes MODE[,MODE...] --expect-from NAME [--rounds 31]
-//                          [--warmup-rounds 1] [--passes 3] --work DIR --out FILE
+//                          --modes MODE[,MODE...] [--engine-modes NAME=MODE[,MODE...] ...]
+//                          --expect-from NAME [--rounds 31] [--warmup-rounds 1] [--passes 3]
+//                          --work DIR --out FILE
 //   node speed.mjs summary [--meta FILE] [--sets DIR] [--sa FILE] [--ir FILE] [--dhat FILE]
-//                          [--sblist FILE] [--sb FILE] [--bw FILE] --txt FILE --json FILE
+//                          [--sblist FILE] [--sb FILE] [--bw FILE] [--split FILE] --txt FILE
+//                          --json FILE
 //
 // sa (aim S-A). Sides: ep9_url (urlbench run) and each ada build (ada_ref bench). A round runs
 // every set (DS1-DS4 of sets.tsv) on every side, one process each, with the set on stdin; the
@@ -34,12 +36,18 @@
 // (the --expect-stdout file); then every run, the check run of each cell and every round, must
 // print that text (after CRLF -> LF and a trim: the ep9-bench rule), else the cell is REFUSED
 // and has no number. A round runs every cell once; the cell order rotates by one per round.
+// --engine-modes NAME=MODE,... (R39 ticket A-1): that engine runs only these modes of --modes (an
+// engine without it runs all of them), so cells that one engine cannot run (the modes s1-s4 need
+// ep9rt --features url-bench) stay in the same paired run. The --expect-from engine runs every
+// mode.
 // summary. Every number with its interval and the label "provisional (no gate host)": per set the
 // median of the paired ratios t(ep9_url) / t(ada) with the order-statistic 95% interval and the
 // IQR void rule (stats.mjs verdict) against 1.10; the per-round geomean of the sets (the
 // tools/bench/cross/exit2.mjs form) against 1.00 (no S-A word when the 2 sides' ok/hrefbytes
 // differ on a set); S-B t(ep9rt) / t(node --jitless) against 1.00 and t(ep9rt) / t(node); the
-// boundary workloads (end-to-end URL-class timings; the steps are API differences); the counts.
+// boundary workloads (end-to-end URL-class timings; the steps are API differences); the counts;
+// the A-1 split (--split: a cells run with the modes s1-s4 and j1-j5 of url-new.js; R39 ticket
+// A-1): the R38 10.3 steps, the JS twins and the closure check, from per-round paired values.
 // Route URL-PARSE-SPEED adds its done line: S-A' (the block of ada-4.1.1, BAR_COMPARATOR) gets
 // the bar word (every set median and the geomean median at most 1.00) next to the S-A aim word,
 // which stays as information; S-C gets the ds4 word (ep9_url heap blocks per entry at most
@@ -72,6 +80,27 @@ export const BAR_LINE = 1.0;
 export const BAR_SC_SET = "ds4";
 /** The boundary modes of url-new.js, in step order. */
 export const MODES = ["loop", "canparse", "new", "href"];
+/** The modes of the A-1 split (R39 ticket A-1; url-new.js header): s1-s4 the R38 10.3 steps
+ * (ep9rt --features url-bench only), j1-j5 the JS twins. */
+export const SPLIT_MODES = ["s1", "s2", "s3", "s4", "j1", "j2", "j3", "j4", "j5"];
+/** The split modes that need the bench host functions (an engine with no bench global exits 2). */
+export const STEP_MODES = ["s1", "s2", "s3", "s4"];
+/** Every mode that cells takes. */
+export const ALL_MODES = [...MODES, ...SPLIT_MODES];
+/** What each split mode holds (url-new.js header; the steps: over the mode before it). */
+export const SPLIT_WHAT = {
+  s1: "host call, gives back its argument",
+  s2: "+ string args, flatten, view, ASCII scan",
+  s3: "+ ep9_url::parse",
+  s4: "+ the 9 numbers and the href string",
+  j1: "construct: 3 private fields + private method (brand) + #context set",
+  j2: "the j1 class with public fields",
+  j3: "the href getter (private method + 2 private gets) + checksum",
+  j4: "URLContext: new object, 9 array loads + 10 named stores",
+  j5: "an empty JS method call, 3 arguments",
+};
+/** The closure check of the A-1 split (R39 section 2.5, a G bound): pred / href within this. */
+export const CLOSURE_BOUND = 0.05;
 /** What each boundary step (the later mode - the earlier one) holds: an API difference, not a
  * component cost of R38 section 10.3 (url-new.js header). */
 export const STEP_WHAT = {
@@ -360,13 +389,34 @@ export function cmdSblist(o) {
 
 // ---- cells ----
 
+/** --engine-modes NAME=MODE[,MODE...]: { name: [modes] } (header). */
+export function engineModesOf(o, eng) {
+  const out = {};
+  for (const x of o.engineModes ?? []) {
+    const eq = x.indexOf("=");
+    if (eq < 1) throw new UsageError(`--engine-modes wants NAME=MODE[,MODE...], got ${x}`);
+    const name = x.slice(0, eq);
+    const modes = x.slice(eq + 1).split(",");
+    if (!eng.some((e) => e.name === name)) throw new UsageError(`--engine-modes ${name} is not an --engine`);
+    if (name in out) throw new UsageError(`--engine-modes ${name} is given twice`);
+    for (const m of modes) if (!o.modes.includes(m)) throw new UsageError(`--engine-modes ${name}: mode ${m} is not in --modes`);
+    out[name] = modes;
+  }
+  if (o.expectFrom in out && o.modes.some((m) => !out[o.expectFrom].includes(m))) {
+    throw new UsageError(`--expect-from ${o.expectFrom} must run every mode of --modes (its check runs give the expected lines)`);
+  }
+  return out;
+}
+
 export function cmdCells(o) {
   mkdirSync(o.work, { recursive: true });
   const eng = engines(o);
   const urls = nonEmptyLines(readFileSync(o.list, "utf8")).length;
   const from = eng.find((e) => e.name === o.expectFrom);
   if (!from) throw new UsageError(`--expect-from ${o.expectFrom} is not an --engine`);
-  for (const m of o.modes) if (!MODES.includes(m)) throw new UsageError(`unknown mode ${m}`);
+  for (const m of o.modes) if (!ALL_MODES.includes(m)) throw new UsageError(`unknown mode ${m}`);
+  const engineModes = engineModesOf(o, eng);
+  const runs = (e, mode) => !(e.name in engineModes) || engineModes[e.name].includes(mode);
   const runCell = (e, mode) => run([...e.argv, o.script, o.list, mode, o.passes]);
   const expected = {};
   for (const mode of o.modes) {
@@ -376,7 +426,7 @@ export function cmdCells(o) {
     writeFileSync(path.join(o.work, `expected-${mode}.txt`), expected[mode] + "\n");
   }
   const cells = [];
-  for (const e of eng) for (const mode of o.modes) cells.push({ engine: e.name, mode });
+  for (const e of eng) for (const mode of o.modes) if (runs(e, mode)) cells.push({ engine: e.name, mode });
   const refused = {};
   const failed = {};
   const check = (c, r, what) => {
@@ -409,6 +459,7 @@ export function cmdCells(o) {
     warmup_rounds: o.warmupRounds,
     engines: eng.map((e) => ({ name: e.name, argv: e.argv.map((a, i) => (i === 0 ? path.basename(a) : a)) })),
     modes: o.modes,
+    engine_modes: engineModes,
     expect_from: o.expectFrom,
     expected,
     refused,
@@ -558,17 +609,21 @@ export const SA_HARNESS = [
   "  harness work is close, not equal; the C side makes 2 more API calls per entry (ada_is_valid, ada_get_href; ep9_url reads the Result once); the read row states it",
 ];
 
+/** The ns per URL of one cell, per measured round in round order; null when the cell is refused
+ * or failed, or has not every measured round (the cells rule of the header). */
+export function cellSeries(cells, engine, m) {
+  const key = `${engine} ${m}`;
+  if (key in (cells.refused ?? {}) || key in (cells.failed ?? {})) return null;
+  const xs = series(cells.samples, (s) => s.engine === engine && s.mode === m, (s) => s.ns / (cells.passes * cells.urls));
+  return xs.length === cells.rounds ? xs : null;
+}
+
 /** The cells reading: ns per URL per cell, the ratios of `subject` to each other engine in
  * `mode`, and the boundary steps of `stepEngine` (ns per URL; consecutive MODES). A cell that
  * is refused or failed, or that has not every measured round, has no number: it is in none of
  * the 3 (the header's rule). */
 export function analyzeCells(cells, { subject, mode, stepEngine } = {}) {
-  const t = (engine, m) => {
-    const key = `${engine} ${m}`;
-    if (key in (cells.refused ?? {}) || key in (cells.failed ?? {})) return null;
-    const xs = series(cells.samples, (s) => s.engine === engine && s.mode === m, (s) => s.ns / (cells.passes * cells.urls));
-    return xs.length === cells.rounds ? xs : null;
-  };
+  const t = (engine, m) => cellSeries(cells, engine, m);
   const perCell = [];
   for (const e of cells.engines) {
     for (const m of cells.modes) {
@@ -597,6 +652,117 @@ export function analyzeCells(cells, { subject, mode, stepEngine } = {}) {
   return { perCell, ratios, steps };
 }
 
+/** The word of the closure check (R39 section 2.5): pred / href against 1 +- CLOSURE_BOUND. */
+export function closureWord(v) {
+  const lo = 1 - CLOSURE_BOUND;
+  const hi = 1 + CLOSURE_BOUND;
+  const band = `${lo.toFixed(2)}-${hi.toFixed(2)}`;
+  if (v.side === "insufficient data") return "no word (too few rounds)";
+  if (v.void) return "no word (void: IQR above 5%, the host was not quiet)";
+  if (v.median < lo || v.median > hi) return `fails (the median is outside ${band})`;
+  if (v.interval[0] >= lo && v.interval[1] <= hi) return `holds (within ${Math.round(CLOSURE_BOUND * 100)}%)`;
+  return `marginal (an interval end is outside ${band})`;
+}
+
+/** The raw ns of one cell of a split run, one value per measured round, in round order (index 0 =
+ * the first measured round); null when the cell is refused or failed, or when a measured round
+ * has no sample or more than one. So analyzeSplit pairs the cells of a round by the round id of
+ * each sample, not by its place in a list (cmdCells writes each measured round of a cell once). */
+export function splitSeries(cells, engine, m) {
+  const key = `${engine} ${m}`;
+  if (key in (cells.refused ?? {}) || key in (cells.failed ?? {})) return null;
+  if (!(cells.rounds > 0)) return null;
+  const w = cells.warmup_rounds ?? 0;
+  const out = new Array(cells.rounds).fill(null);
+  for (const s of cells.samples) {
+    if (s.warmup || s.engine !== engine || s.mode !== m) continue;
+    const i = s.round - w;
+    if (!Number.isInteger(i) || i < 0 || i >= cells.rounds || out[i] !== null) return null;
+    out[i] = s.ns;
+  }
+  return out.every((x) => x !== null) ? out : null;
+}
+
+/** The words of the A-1 split block for the 2 derived numbers that are not exact (README "The
+ * A-1 split"): what step 1 and the host part hold besides the host call, and what the node
+ * residual holds besides node's host part. */
+export const SPLIT_NOTES = {
+  body: "step 1 and host also hold the loop-body difference of s1-s4 to loop (a `!== undefined` compare and `sum++` in place of `.length` and `sum +=`: a few interpreter steps, G); j5 has the body of s1, so it is in net j5 too and s1 - j5 holds none of it",
+  node: "the twins copy ep9's lib/url.js; node's own URL constructor also calls markTransferMode(this) and fills its URLContext from the binding's Uint32Array with the URL's own numbers, so the residual holds that JS too: not node's host part alone (G: at least node's host part, so ep9rt - it is a lower bound of the host gap)",
+};
+
+/** The A-1 split reading of a cells run (R39 ticket A-1; README "The A-1 split"). Every derived
+ * value is per round, from the raw ns of the cells of that round (paired by round id, the
+ * splitSeries rule), then its median and 95% interval (medianInterval) or its verdict
+ * (stats.mjs). Sums, differences and ratios are taken on the raw ns; a value in ns per URL is
+ * divided by passes x urls once, at the end (so a closure ratio is the quotient of 2 raw sums). A
+ * cell with no number makes each value that needs it null. */
+export function analyzeSplit(cells, { subject = "ep9rt", comparator = "node-jitless", defaultEngine = "ep9rt-default" } = {}) {
+  const t = (engine, m) => splitSeries(cells, engine, m);
+  const per = cells.passes * cells.urls;
+  const op = (f, ...xs) => (xs.every(Boolean) ? xs[0].map((_, r) => f(...xs.map((x) => x[r]))) : null);
+  const mi = (xs) => (xs ? medianInterval(xs.map((x) => x / per)) : null);
+  const minus = (a, b) => op((x, y) => x - y, a, b);
+  const engineNames = cells.engines.map((e) => e.name);
+  const perCell = [];
+  for (const e of engineNames) {
+    for (const m of cells.modes) {
+      const xs = t(e, m);
+      if (xs) perCell.push({ engine: e, mode: m, ns_per_url: mi(xs) });
+    }
+  }
+  const S = (m) => t(subject, m);
+  const C = (m) => t(comparator, m);
+  const hrefMedian = S("href") ? mi(S("href")).median : null;
+  const share = (v) => (v && hrefMedian ? v.median / hrefMedian : null);
+  const stepDefs = [
+    ["step 1", "loop", "s1", "host call (+ the loop-body difference: note)"],
+    ["step 2", "s1", "s2", SPLIT_WHAT.s2],
+    ["step 3", "s2", "s3", SPLIT_WHAT.s3],
+    ["step 4", "s3", "s4", SPLIT_WHAT.s4],
+    ["host", "loop", "s4", "host part of new URL (+ the body difference)"],
+  ];
+  const steps = stepDefs.map(([step, from, to, what]) => {
+    const v = mi(minus(S(to), S(from)));
+    return { step, from, to, what, v, share: share(v) };
+  });
+  const apiSteps = {};
+  for (const e of [subject, comparator]) {
+    apiSteps[e] = [["loop", "canparse"], ["canparse", "new"], ["new", "href"]].map(([from, to]) => ({ from, to, what: STEP_WHAT[`${from}>${to}`], v: mi(minus(t(e, to), t(e, from))) }));
+  }
+  const net = (get, m) => minus(get(m), get("loop"));
+  const twins = ["j1", "j2", "j3", "j4", "j5"].map((m) => ({
+    mode: m,
+    what: SPLIT_WHAT[m],
+    subject: mi(net(S, m)),
+    comparator: mi(net(C, m)),
+    gap: mi(minus(net(S, m), net(C, m))),
+  }));
+  const contrasts = {
+    private_premium: { [subject]: mi(minus(S("j1"), S("j2"))), [comparator]: mi(minus(C("j1"), C("j2"))) },
+    host_over_js: mi(minus(S("s1"), S("j5"))),
+  };
+  // node has no bench host function: the residual new - j1 - j4 + loop (D; SPLIT_NOTES.node).
+  const nodeHostSeries = op((n, j1, j4, l) => n - j1 - j4 + l, C("new"), C("j1"), C("j4"), C("loop"));
+  const nodeHost = mi(nodeHostSeries);
+  const hostGap = mi(minus(minus(S("s4"), S("loop")), nodeHostSeries));
+  // The closure: pred = s4 + (j1 - loop) + (j4 - loop) + (j3 - loop), per round, against href
+  // (raw ns: pred / href is the quotient of 2 raw sums, so an exact 0.95 or 1.05 stays exact).
+  const need = ["s4", "j1", "j4", "j3", "loop", "href"];
+  const closureMissing = need.filter((m) => !S(m)).map((m) => `${subject} ${m}`);
+  let closure = null;
+  if (closureMissing.length === 0) {
+    const pred = op((s4, j1, j4, j3, l) => s4 + (j1 - l) + (j4 - l) + (j3 - l), S("s4"), S("j1"), S("j4"), S("j3"), S("loop"));
+    const v = verdict(op((p, h) => p / h, pred, S("href")), 1);
+    closure = { ratio: v, residual: mi(minus(S("href"), pred)), word: closureWord(v) };
+  }
+  const predNew = op((s4, j1, j4, l) => s4 + (j1 - l) + (j4 - l), S("s4"), S("j1"), S("j4"), S("loop"));
+  const closureNew = predNew && S("new") ? verdict(op((p, n) => p / n, predNew, S("new")), 1) : null;
+  const defHref = t(defaultEngine, "href");
+  const benchCheck = defHref && S("href") ? verdict(op((d, b) => d / b, defHref, S("href")), 1) : null;
+  return { subject, comparator, defaultEngine, perCell, steps, apiSteps, twins, contrasts, nodeHost, hostGap, closure, closureMissing, closureNew, benchCheck };
+}
+
 // ---- summary ----
 
 const f4 = (x) => (x == null ? "-" : x.toFixed(4));
@@ -605,7 +771,48 @@ const f3 = (x) => (x == null ? "-" : x.toFixed(3));
 const iv = (v, f = f4) => (v.interval ? `[${f(v.interval[0])}-${f(v.interval[1])}]` : "[no interval]");
 const ratioText = (v) => `${f4(v.median)} ${iv(v)} IQR ${v.iqrPct.toFixed(1)}%${v.void ? " VOID" : ""}`;
 
-export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw }) {
+/** The text lines of the A-1 split block (summarize; the README "The A-1 split" form). */
+export function splitLines(split, a) {
+  const L = [];
+  const cellText = (engine, m) => {
+    const c = a.perCell.find((x) => x.engine === engine && x.mode === m);
+    if (c) return `${f1(c.ns_per_url.median)} ${iv(c.ns_per_url, f1)}`;
+    const em = split.engine_modes ?? {};
+    if (!split.engines.some((e) => e.name === engine)) return "- (not an engine of the run)";
+    if (engine in em && !em[engine].includes(m)) return STEP_MODES.includes(m) ? "- (no bench host function in node)" : "- (not run)";
+    return "no number (refused, failed or a round missing)";
+  };
+  const vText = (v) => (v ? `${f1(v.median)} ${iv(v, f1)}` : "-");
+  const pct = (x) => (x == null ? "-" : `${(100 * x).toFixed(1)}%`);
+  const engText = split.engines.map((e) => `${e.name} = ${e.argv.join(" ")}`).join("; ");
+  L.push(`A-1 split (R39 ticket A-1; R38 10.3 steps, R39 2.5 twins): ns per URL, median [95% interval]; ${split.rounds} paired rounds (+${split.warmup_rounds} warm-up), ${split.passes} timed passes per run, ${split.urls} URLs; ${LABEL}`);
+  L.push(`  engines: ${engText} (the builds: the meta lines)`);
+  L.push(`  cells            ${a.subject.padEnd(30)} ${a.comparator}`);
+  for (const m of split.modes) L.push(`    ${m.padEnd(14)} ${cellText(a.subject, m).padEnd(30)} ${cellText(a.comparator, m)}`);
+  L.push(`  R38 steps (${a.subject})                                                ns, median [interval]   share of href (D)`);
+  for (const s of a.steps) L.push(`    ${s.step.padEnd(7)} ${`${s.to} - ${s.from}`.padEnd(10)} ${s.what.padEnd(46)} ${vText(s.v).padEnd(23)} ${pct(s.share)}`);
+  L.push(`    note: ${SPLIT_NOTES.body}`);
+  L.push(`  JS twins, net = mode - loop: ${a.subject}; ${a.comparator}; ${a.subject} - ${a.comparator} (paired)`);
+  for (const w of a.twins) L.push(`    ${w.mode}  ${vText(w.subject)}; ${vText(w.comparator)}; ${vText(w.gap)}  ${w.what}`);
+  L.push(`  contrasts: j1 - j2 (private premium of construct) ${a.subject} ${vText(a.contrasts.private_premium[a.subject])}, ${a.comparator} ${vText(a.contrasts.private_premium[a.comparator])}; s1 - j5 (host call over a JS call) ${a.subject} ${vText(a.contrasts.host_over_js)}`);
+  for (const e of [a.subject, a.comparator]) L.push(`  API steps (the boundary workload form), ${e}: ${a.apiSteps[e].map((s) => `${s.to} - ${s.from} ${vText(s.v)}`).join("; ")}`);
+  L.push(`  node residual (D, not measured; not node's host part alone): ${a.comparator} new - j1 - j4 + loop = ${vText(a.nodeHost)}; ${a.subject} host part (s4 - loop) - it = ${vText(a.hostGap)}`);
+  L.push(`    note: ${SPLIT_NOTES.node}`);
+  const formula = "pred = s4 + (j1 - loop) + (j4 - loop) + (j3 - loop)";
+  if (a.closure) {
+    const c = a.closure;
+    L.push(`  closure (href): ${formula}; pred / href = ${ratioText(c.ratio)}; residual href - pred = ${vText(c.residual)} ns; word: ${c.word} (${LABEL})`);
+  } else {
+    L.push(`  closure (href): ${formula}; no word (no number for: ${a.closureMissing.join(", ")})`);
+  }
+  L.push(`  closure (new, information): (s4 + (j1 - loop) + (j4 - loop)) / new = ${a.closureNew ? ratioText(a.closureNew) : "-"}`);
+  L.push(`  bench build check: ${a.defaultEngine} href / ${a.subject} href = ${a.benchCheck ? ratioText(a.benchCheck) : "-"} (information)`);
+  for (const [k, why] of Object.entries(split.refused ?? {})) L.push(`  REFUSED ${k}: ${why}`);
+  for (const [k, why] of Object.entries(split.failed ?? {})) L.push(`  FAILED ${k}: ${why}`);
+  return L;
+}
+
+export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw, split }) {
   const L = [`URL-SPEED summary: research 38 section 10, phase U5c. Every number below: ${LABEL}.`, ...meta];
   const json = { schema: SCHEMA, kind: "summary", label: LABEL, meta };
   if (sa) {
@@ -681,10 +888,15 @@ export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw }) {
     json.bw = a;
     L.push("", `boundary workloads: end-to-end URL-class timings (ep9rt, the S-B list, ${bw.rounds} rounds; ns per URL, median [95% interval]; ${LABEL})`);
     L.push(`  ${a.perCell.map((c) => `${c.mode} ${f1(c.ns_per_url.median)} ${iv(c.ns_per_url, f1)}`).join("; ")}`);
-    L.push("  the steps are API differences, not R38 10.3's component costs (its steps 1 and 2 have no host function in ep9_rt)");
+    L.push("  the steps are API differences, not R38 10.3's component costs (R38 10.3's steps: the A-1 split block, an ep9rt with --features url-bench)");
     L.push(`  steps: ${a.steps.map((s) => `${s.to} - ${s.from} (${STEP_WHAT[`${s.from}>${s.to}`] ?? "an API difference"}) ${f1(s.median)} ${iv(s, f1)}`).join("; ")}`);
     for (const [k, why] of Object.entries(bw.refused)) L.push(`  REFUSED ${k}: ${why}`);
     for (const [k, why] of Object.entries(bw.failed)) L.push(`  FAILED ${k}: ${why}`);
+  }
+  if (split) {
+    const a = analyzeSplit(split);
+    json.split = a;
+    L.push("", ...splitLines(split, a));
   }
   if (dhat) {
     json.dhat = dhat.rows;
@@ -704,20 +916,20 @@ export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw }) {
 
 // ---- command line ----
 
-const LISTS = new Set(["ada", "engine"]);
+const LISTS = new Set(["ada", "engine", "engine-modes"]);
 const NUMS = new Set(["rounds", "warmup-rounds", "parses", "passes", "jobs", "cpu"]);
 const camel = (k) => k.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  const o = { cmd, ada: [], engine: [], rounds: 31, warmupRounds: 1, parses: 2_000_000, passes: 3, jobs: 1 };
+  const o = { cmd, ada: [], engine: [], engineModes: [], rounds: 31, warmupRounds: 1, parses: 2_000_000, passes: 3, jobs: 1 };
   if (cmd === "counts") o.parses = 100_000;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (!a.startsWith("--") || i + 1 >= rest.length) throw new UsageError(`bad argument ${a}`);
     const k = a.slice(2);
     const v = rest[++i];
-    if (LISTS.has(k)) o[k].push(v);
+    if (LISTS.has(k)) o[camel(k)].push(v);
     else if (NUMS.has(k)) {
       if (!/^\d+$/.test(v)) throw new UsageError(`--${k} wants a whole number, got ${v}`);
       o[camel(k)] = Number(v);
@@ -757,7 +969,7 @@ async function main(argv) {
     case "summary": {
       need(o, "txt", "json");
       const meta = o.meta ? readFileSync(o.meta, "utf8").trim().split("\n") : [];
-      const s = summarize({ meta, sa: readJson(o.sa), ir: readJson(o.ir), dhat: readJson(o.dhat), sblist: readJson(o.sblist), sb: readJson(o.sb), bw: readJson(o.bw) });
+      const s = summarize({ meta, sa: readJson(o.sa), ir: readJson(o.ir), dhat: readJson(o.dhat), sblist: readJson(o.sblist), sb: readJson(o.sb), bw: readJson(o.bw), split: readJson(o.split) });
       writeFileSync(o.txt, s.text);
       writeFileSync(o.json, JSON.stringify(s.json, null, 1) + "\n");
       process.stdout.write(s.text);
