@@ -105,10 +105,11 @@ fn reserve_capacity(input_len: usize) -> u32 {
 /// The reserve of a parse with a base, made in the scheme state when it decides; nothing is in
 /// the buffer before. `scheme` = the input's scheme with its `:` (none when the input has no
 /// scheme), `rest` = the input after it (its fragment cut off). An input with no scheme, or
-/// with the scheme of a special base (the special relative or authority state, or the file
-/// state with a file base), copies parts of the base: it reserves [`reserve_relative`] of
-/// `rest`. Any other input reserves ada's size ([`reserve_capacity`]), so an absolute input
-/// does not take the size of the base. Out of line: the fast entry shares the body of
+/// with the scheme of a special base and no `//` after it (the special relative or authority
+/// state, or the file state with a file base), copies parts of the base: it reserves
+/// [`reserve_relative`] of `rest`. Any other input reserves ada's size ([`reserve_capacity`]),
+/// so an absolute input does not take the size of the base. The scheme compare comes last:
+/// most inputs with a scheme have the `//`. Out of line: the fast entry shares the body of
 /// [`parse_url_body`].
 #[inline(never)]
 fn reserve_with_base(
@@ -118,8 +119,9 @@ fn reserve_with_base(
     scheme: Option<&[u8]>,
     rest: &[u8],
 ) {
-    let copies =
-        scheme.is_none_or(|s| base.is_special() && s.eq_ignore_ascii_case(base.get_protocol()));
+    let copies = scheme.is_none_or(|s| {
+        base.is_special() && !rest.starts_with(b"//") && s.eq_ignore_ascii_case(base.get_protocol())
+    });
     url.reserve(if copies {
         reserve_relative(input_len, base, rest)
     } else {
@@ -1063,8 +1065,9 @@ mod tests {
     }
 
     /// The scheme decision of `reserve_with_base`: no scheme, or the scheme of a special base
-    /// (any case), reserves `reserve_relative`; another scheme, or the scheme of a base that is
-    /// not special (no relative form), ada's size.
+    /// (any case) with no `//` after it, reserves `reserve_relative`; another scheme, `//`
+    /// after the scheme, or the scheme of a base that is not special (no relative form), ada's
+    /// size.
     #[test]
     fn reserve_with_base_picks_by_the_scheme() {
         let capacity = |base: &Url, scheme: Option<&[u8]>, rest: &[u8], input_len: usize| {
@@ -1077,6 +1080,9 @@ mod tests {
         assert_eq!(capacity(&base, None, b"x", 1), 26 + 1);
         assert_eq!(capacity(&base, Some(b"http:"), b"x", 6), 26 + 6);
         assert_eq!(capacity(&base, Some(b"HTTP:"), b"/x", 7), 18 + 7);
+        // `//` after the scheme: the authority state takes the rest; ada's size.
+        assert_eq!(capacity(&base, Some(b"http:"), b"//h/x", 30), 32);
+        assert_eq!(capacity(&base, Some(b"http:"), b"\\\\h/x", 30), 5 + 30);
         assert_eq!(capacity(&base, Some(b"https:"), b"x", 7), 8);
         assert_eq!(capacity(&base, Some(b"ws:"), b"x", 4), 8);
         let base = parse("file:///tmp/mock/path", None).unwrap();
