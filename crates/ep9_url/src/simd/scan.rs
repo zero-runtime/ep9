@@ -35,6 +35,13 @@
 //! SSE2 bodies step 16 bytes (path, query, hash) where the driver steps 32 then 16: the same
 //! windows in the same order, so the same answer.
 //!
+//! **Under 16 bytes from the start** (lever UP-28, DL URL-SPEED-F). ada runs the byte loop. In
+//! `drive_host`, `drive_stop` and `drive_at` (all but SSE2), when the input has 16 bytes, the
+//! last 16 bytes are one window (W2) with the lanes of the bytes before the start cut, the cut
+//! of the tail window above: the first stop after the cut is the first stop from the start,
+//! and the host flags take the lanes from the start to the stop. `drive_path` keeps the loop:
+//! its dot test at the start of a run reads the byte before the run.
+//!
 //! **The cost of a window.** A driver takes its windows from
 //! `as_chunks::<16>()`: a window is a `&[u8; 16]`, so its load has no length test and no
 //! `None` case. `drive_path` gets the window as a vector with its stop mask and makes the dot
@@ -395,6 +402,18 @@ fn windows_from(b: &[u8], start: usize) -> &[[u8; 16]] {
     b.get(start..).unwrap_or_default().as_chunks::<16>().0
 }
 
+/// The W2 window of a driver with no full window from `start` (lever UP-28, DL URL-SPEED-F):
+/// when `b` has 16 or more bytes and `start` is inside its last 16, the last 16 bytes, their
+/// position, and the bits of the lanes before `start` (the cut of the tail window of UP-17).
+/// Lane `k` is byte `len - 16 + k`; the lanes cut are `0 .. start - (len - 16)` (1 to 15).
+#[inline(always)]
+fn late_window(b: &[u8], start: usize, shift: u32) -> Option<(&[u8; 16], usize, u64)> {
+    let w = b.last_chunk::<16>()?;
+    let at = b.len() - 16;
+    let first = start.checked_sub(at).filter(|&k| (1..16).contains(&k))?;
+    Some((w, at, lanes_below(first, shift)))
+}
+
 /// One window of `scan_plain_host` at `at`: ada's lambda `visit` (`parser.cpp:432-457`, the
 /// SSE2 and NEON forms too). The flags take the bytes before the first stop of the window (all
 /// 16 when there is none); the answer is the position of the stop.
@@ -437,6 +456,25 @@ fn drive_host(
 ) -> Option<PlainHost> {
     let windows = windows_from(b, start);
     if windows.is_empty() {
+        // W2 (lever UP-28): the stops and the flags of the lanes from `start` on; ada runs its
+        // byte loop here.
+        if tail && let Some((w, at, cut)) = late_window(b, start, shift) {
+            let m = window(w);
+            let m = HostMasks {
+                stop: m.stop & !cut,
+                up: m.up & !cut,
+                xs: m.xs & !cut,
+            };
+            let mut flags = (false, false);
+            if let Some(end) = host_visit(&m, at, shift, &mut flags) {
+                return host_end(b, end, flags);
+            }
+            return Some(PlainHost {
+                end: b.len(),
+                has_upper: flags.0,
+                has_x: flags.1,
+            });
+        }
         return fast::scan_plain_host_from(b, start, false, false);
     }
     let len = b.len();
@@ -632,6 +670,16 @@ fn drive_stop(
     let scan_start = *i;
     let windows = windows_from(b, scan_start);
     if windows.is_empty() {
+        // W2 (lever UP-28): the first stop from `scan_start` on; ada runs its byte loop here.
+        if tail && let Some((w, at, cut)) = late_window(b, scan_start, shift) {
+            let m = window(w) & !cut;
+            *i = if m == 0 {
+                b.len()
+            } else {
+                at + first_lane(m, shift)
+            };
+            return;
+        }
         return fast::scan_stop_run(b, i, class);
     }
     let len = b.len();
@@ -675,13 +723,26 @@ fn drive_stop(
 /// `authority_has_at` (`parser.cpp:353-402`) with the window `window` (its `@` mask and its
 /// `/ ? #` mask): with 16 or more bytes left, the one window at `host_start` decides: an `@`
 /// before the first delimiter (or with none) gives true, else false (module docs). Under 16
-/// bytes left: the scalar loop.
+/// bytes left: the W2 window with the lanes before `host_start` cut when `tail` and the input
+/// has 16 bytes (lever UP-28; every byte left counts, as in the scalar loop), else the scalar
+/// loop. Lanes are `1 << shift` bits.
 #[inline(always)]
-fn drive_at(p: &[u8], host_start: usize, mut window: impl FnMut(&[u8; 16]) -> (u64, u64)) -> bool {
-    let Some(w) = windows_from(p, host_start).first() else {
-        return fast::authority_has_at_scalar(p, host_start);
+fn drive_at(
+    p: &[u8],
+    host_start: usize,
+    shift: u32,
+    tail: bool,
+    mut window: impl FnMut(&[u8; 16]) -> (u64, u64),
+) -> bool {
+    let (w, cut) = match windows_from(p, host_start).first() {
+        Some(w) => (w, 0),
+        None => match late_window(p, host_start, shift).filter(|_| tail) {
+            Some((w, _, cut)) => (w, cut),
+            None => return fast::authority_has_at_scalar(p, host_start),
+        },
     };
     let (at, delim) = window(w);
+    let (at, delim) = (at & !cut, delim & !cut);
     at != 0 && (delim == 0 || at.trailing_zeros() < delim.trailing_zeros())
 }
 
@@ -866,7 +927,7 @@ mod x86 {
     {
         #[inline(always)]
         fn scan_at(self, p: &[u8], host_start: usize) -> bool {
-            drive_at(p, host_start, self.at)
+            drive_at(p, host_start, 0, self.tail, self.at)
         }
 
         #[inline(always)]
@@ -1090,7 +1151,7 @@ mod neon {
     /// NEON `authority_has_at` (`parser.cpp:363-374`; one window: module docs).
     #[target_feature(enable = "neon")]
     pub(super) fn authority_has_at(p: &[u8], host_start: usize) -> bool {
-        drive_at(p, host_start, |w| {
+        drive_at(p, host_start, 2, true, |w| {
             let w = load_window(w);
             (eq(w, b'@'), eq(w, b'/') | eq(w, b'?') | eq(w, b'#'))
         })
@@ -1195,7 +1256,7 @@ mod wasm {
 
     /// simd128 `authority_has_at`.
     pub(super) fn authority_has_at(p: &[u8], host_start: usize) -> bool {
-        drive_at(p, host_start, |w| {
+        drive_at(p, host_start, 0, true, |w| {
             let w = load_window(w);
             (eq(w, b'@'), eq(w, b'/') | eq(w, b'?') | eq(w, b'#'))
         })
@@ -1417,6 +1478,48 @@ mod tests {
                                 before[j] = stop;
                                 check(&before, start);
                             }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(case > 0);
+    }
+
+    /// Lever UP-28: the W2 window of the host, stop and `@` drivers. Lengths 16-80, `start`
+    /// in the last 16 bytes and at the end; host bytes with upper case, `x`, a delimiter and a
+    /// forbidden byte; an `@` before and after `/ ? #`; the stops of the query and hash runs.
+    /// Each case on a host filler and on a path filler, every body under test against the
+    /// scalar twins (`scan::twin` through `check_tables`). Under Miri: lengths 16, 17, 31, 33.
+    #[test]
+    fn late_starts_in_the_last_window() {
+        use super::super::tests::check_tables;
+        let lens: Vec<usize> = if cfg!(miri) {
+            vec![16, 17, 31, 33]
+        } else {
+            (16..=80).collect()
+        };
+        // Upper case, x, the 4 delimiters, '@', 2 forbidden host bytes, a query stop ('#'), a
+        // fragment stop ('`'), a space, a control and a non-ASCII byte.
+        let marks = *b"Qx/?#:@<%` \x01\x80";
+        let mut case = 0;
+        for &len in &lens {
+            for filler in [*b"ab-c.de9", *b"a/b?c=d&"] {
+                let base: Vec<u8> = (0..len).map(|k| filler[k % 8]).collect();
+                for start in len - 16..=len {
+                    check_tables(&[Table::Scan], "late starts", case, &base, start);
+                    case += 1;
+                    for pos in len - 16..len {
+                        for (n, &m) in marks.iter().enumerate() {
+                            let mut buf = base.clone();
+                            buf[pos] = m;
+                            // A second mark later in the window: an '@' after a delimiter,
+                            // upper case after a stop.
+                            if let Some(after) = buf.get_mut(pos + 1 + n % 3) {
+                                *after = marks[(n + 5) % marks.len()];
+                            }
+                            check_tables(&[Table::Scan], "late starts", case, &buf, start);
+                            case += 1;
                         }
                     }
                 }
