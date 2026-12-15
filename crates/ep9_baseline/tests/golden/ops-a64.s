@@ -1,0 +1,176 @@
+// The llvm-mc input of the ep9_baseline aarch64 op golden (H38 R8; the T1 S4 design section 8).
+// One group per op case of tests/ops_golden.rs, in its order: a "// op <name>" line, the
+// instruction lines of the case, and the labels that the case binds after its last
+// instruction. scripts/t1-ops-golden.sh makes ops-a64.txt from this file. The table slot of
+// entry i is 2192 + 8i (the test env).
+// op ld_slot_pos
+ldr x9, [x26, #24]
+// op ld_slot_neg
+ldur x0, [x26, #-80]
+// op ld_slot_far
+movz x17, #0x9c40
+add x17, x26, x17
+ldr x10, [x17]
+// op ld_slot_far_neg
+movz x17, #0x140
+sub x17, x26, x17
+ldr x11, [x17]
+// op st_slot_pos
+str x0, [x26, #16]
+// op st_slot_neg
+stur x9, [x26, #-72]
+// op ld_cx
+ldr x0, [x28, #2144]
+// op ld_fp
+ldur x9, [x26, #-32]
+// op ld_reg
+ldr x10, [x10, #8]
+// op st_cx
+str x9, [x28, #160]
+// op ld_data_reg
+ldr x27, [x9, #168]
+// op ld_data_data
+ldr x27, [x27, #24]
+// op mov
+mov x9, x0
+// op mov_fp
+mov x10, x26
+// op mov_imm_small
+movz x0, #10
+// op mov_imm_int32
+movz x0, #5
+movk x0, #0xfffe, lsl #48
+// op mov_imm_int32_neg
+movn x9, #0xffff, lsl #32
+movk x9, #0xfffe, lsl #48
+// op untag_native
+movz x17, #2, lsl #48
+eor x9, x9, x17
+// op add_imm_small
+add x10, x10, #7
+// op add_imm_big
+movz x17, #0x1170
+movk x17, #1, lsl #16
+add x10, x10, x17
+// op is_int32
+movz x17, #0xfffe, lsl #48
+cmp x0, x17
+b.lo .Lis_int32
+.Lis_int32:
+// op add32_ovf
+lsl x17, x9, #32
+adds x17, x17, x0, lsl #32
+b.vs .Ladd32_ovf
+lsr x17, x17, #32
+movz x12, #0xfffe, lsl #48
+orr x0, x17, x12
+.Ladd32_ovf:
+// op add32_imm_ovf
+lsl x17, x0, #32
+movz x12, #1, lsl #32
+adds x17, x17, x12
+b.vs .Ladd32_imm_ovf
+lsr x17, x17, #32
+movz x12, #0xfffe, lsl #48
+orr x0, x17, x12
+.Ladd32_imm_ovf:
+// op add32_imm_ovf_neg
+lsl x17, x0, #32
+movz x12, #0xfffd, lsl #32
+movk x12, #0xffff, lsl #48
+adds x17, x17, x12
+b.vs .Ladd32_imm_ovf_neg
+lsr x17, x17, #32
+movz x12, #0xfffe, lsl #48
+orr x0, x17, x12
+.Ladd32_imm_ovf_neg:
+// op cmp32
+lsl x17, x9, #32
+cmp x17, x0, lsl #32
+// op cmp
+cmp x9, x10
+// op cmp_imm_small
+cmp x0, #7
+// op cmp_imm_big
+movz x17, #0xfffe, lsl #48
+cmp x0, x17
+// op set_bool
+movz x0, #7
+b.lt .Lset_bool
+movz x0, #6
+.Lset_bool:
+// op jmp
+b .Ljmp
+.Ljmp:
+// op jcc
+b.ne .Ljcc
+.Ljcc:
+// op pad
+bti c
+// op call_rt_acc
+mov x3, x0
+mov x0, x28
+mov x1, x26
+movz x2, #40
+ldr x16, [x28, #2304]
+blr x16
+// op call_rt_imm
+movz x3, #5
+mov x0, x28
+mov x1, x26
+movz x2, #0x1170
+movk x2, #1, lsl #16
+ldr x16, [x28, #2328]
+blr x16
+// op call_rt_none
+mov x0, x28
+mov x1, x26
+movz x2, #0
+ldr x16, [x28, #2248]
+blr x16
+// op budget_dec
+ldr x17, [x28, #64]
+subs x17, x17, #1
+str x17, [x28, #64]
+b.le .Lbudget_dec
+.Lbudget_dec:
+// op add_counter
+ldr x17, [x28, #2168]
+add x17, x17, #1
+str x17, [x28, #2168]
+// op budget_dec_far
+movz x12, #0x9c40
+add x12, x28, x12
+ldr x17, [x12]
+subs x17, x17, #1
+movz x12, #0x9c40
+add x12, x28, x12
+str x17, [x12]
+b.le .Lbudget_dec_far
+.Lbudget_dec_far:
+// op add_counter_far
+movz x12, #0x12c
+add x12, x28, x12
+ldr x17, [x12]
+add x17, x17, #1
+movz x12, #0x12c
+add x12, x28, x12
+str x17, [x12]
+// op native_stack_check
+ldr x16, [x28, #40]
+mov x17, sp
+cmp x17, x16
+b.ls .Lnative_stack_check
+.Lnative_stack_check:
+// op enter_record
+stp x29, x30, [sp, #-48]!
+mov x29, sp
+stp x26, x27, [sp, #16]
+str x28, [sp, #32]
+mov x28, x0
+mov x26, x1
+// op leave_record
+ldp x26, x27, [sp, #16]
+ldr x28, [sp, #32]
+ldp x29, x30, [sp], #48
+ret

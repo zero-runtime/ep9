@@ -1,0 +1,369 @@
+//! The templates of T1 (the T1 S4 design, sections 4 and 5), written 1 time over the op set.
+//!
+//! ```text
+//!  text    enter seam   pad, the native record, the stack check, the data register, acc = undefined
+//!          body         per instruction: its label, its site, [leave_at], [count], its template
+//!          return seam  the shared epilogue (leave_record)
+//!          cold blocks  per site: an inline miss, a step result 0, a poll, a throw, the overflow
+//! ```
+//!
+//! | Block | Code |
+//! |---|---|
+//! | step result 0 (`Zero`) | for a jump with 1 target: if `out_fp == fp` and `out_pc == code + target`, take the accumulator and jump; else the leave seam with the accumulator of `Cx.out_acc` |
+//! | inline miss (`Miss`) | the family entry or `step1` with the accumulator; not 0: resume at the next instruction; 0: as `Zero` |
+//! | poll (`Poll`) | `poll_loop(slot)`; not 0: jump to the loop head; 0: the throw seam |
+//! | throw seam (`Throw`) | `acc = unwind(off)`, then the leave seam |
+//! | the leave seam | `acc = run_t0(off, acc)`, then the return seam |
+//! | overflow | `stack_overflow(0)`, then the return seam (result 0) |
+//!
+//! No Value lives in a caller-saved register across a table call (H38 R2): every register
+//! of the function is in its frame slot at each boundary (D1), the accumulator is the value
+//! operand or the result of each call, and the 3 fixed registers are callee-saved.
+
+mod inline;
+mod seam;
+mod step;
+
+use ep9_bytecode::{Instruction, OperandKind};
+use ep9_masm::Label;
+use ep9_unit::sites::SiteTableBuilder;
+
+use crate::classes::{Class, class_of};
+use crate::ops::{Arg, Base, Cc, OpError, OpResult, Ops, R, UnwindRow};
+use crate::request::{CompileRequest, DataReg, Refusal};
+use crate::translate::{CallSite, Share};
+
+/// A cold block, emitted after the return seam.
+#[derive(Clone, Copy, Debug)]
+enum Cold {
+    /// A step result 0 of the instruction at `off`; `jump` is its 1 static target.
+    Zero {
+        label: Label,
+        off: u32,
+        jump: Option<u32>,
+    },
+    /// An inline miss: `entry` with the accumulator, then resume at `next`.
+    Miss {
+        label: Label,
+        off: u32,
+        entry: u32,
+        next: u32,
+        jump: Option<u32>,
+    },
+    /// The poll of a `JumpLoop` that used up the budget.
+    Poll {
+        label: Label,
+        off: u32,
+        slot: u32,
+        target: u32,
+    },
+    /// The throw seam after a call or a poll gave 0.
+    Throw { label: Label, off: u32 },
+    /// The native stack check of the enter seam failed.
+    Overflow { label: Label },
+}
+
+/// The emitter of one function.
+pub(crate) struct Emitter<'r, 'a> {
+    pub(crate) ops: Box<dyn Ops>,
+    req: &'r CompileRequest<'a>,
+    /// The label of each instruction start, by bytecode offset.
+    labels: Vec<Option<Label>>,
+    epilogue: Label,
+    cold: Vec<Cold>,
+    sites: SiteTableBuilder,
+    pub(crate) calls: Vec<CallSite>,
+    pub(crate) unwind: Vec<UnwindRow>,
+    pub(crate) share: Share,
+}
+
+/// The emit error of an op, as a refusal.
+impl From<OpError> for Refusal {
+    fn from(_: OpError) -> Refusal {
+        Refusal::Emit
+    }
+}
+
+impl<'r, 'a> Emitter<'r, 'a> {
+    pub(crate) fn new(req: &'r CompileRequest<'a>) -> Emitter<'r, 'a> {
+        let mut ops = crate::ops::new(req.arch);
+        let epilogue = ops.asm().new_label();
+        Emitter {
+            ops,
+            req,
+            labels: vec![None; req.bytecode.len() + 1],
+            epilogue,
+            cold: Vec::new(),
+            sites: SiteTableBuilder::new(),
+            calls: Vec::new(),
+            unwind: Vec::new(),
+            share: Share::default(),
+        }
+    }
+
+    /// The label of the instruction at `off` (made at the first use).
+    fn label(&mut self, off: u32) -> Result<Label, Refusal> {
+        let slot = self
+            .labels
+            .get_mut(off as usize)
+            .ok_or(Refusal::Bytecode(off))?;
+        Ok(match *slot {
+            Some(l) => l,
+            None => {
+                let l = self.ops.asm().new_label();
+                *slot = Some(l);
+                l
+            }
+        })
+    }
+
+    fn new_label(&mut self) -> Label {
+        self.ops.asm().new_label()
+    }
+
+    /// A site of the table here for bytecode offset `off`.
+    fn site(&mut self, off: u32) -> Result<(), Refusal> {
+        let pc = self.ops.asm().offset();
+        self.sites.push(pc, off).map_err(|_| Refusal::Emit)
+    }
+
+    /// A table call, recorded for the site walk (R9).
+    fn call(&mut self, entry: u32, off: u32, arg: Arg) -> OpResult {
+        let ret = self.ops.call_rt(entry, off, arg)?;
+        self.calls.push(CallSite { ret, off, entry });
+        Ok(())
+    }
+
+    /// The frame slot of register operand `o` (FRAME 2: a negative operand is below the
+    /// header).
+    fn slot(&self, o: i64) -> i64 {
+        if o < 0 {
+            o - i64::from(self.req.layout.header_words)
+        } else {
+            o
+        }
+    }
+
+    /// `dst = FunctionInfo.code` of the frame (the native word of header slot -4).
+    fn code_of(&mut self, dst: R) -> OpResult {
+        let l = self.req.layout;
+        self.ops.ld(dst, Base::Fp, i64::from(l.fp_function_info))?;
+        self.ops.untag_native(dst, l.native_word_offset)?;
+        self.ops.ld(dst, Base::R(dst), i64::from(l.fi_code))
+    }
+
+    /// The leave seam with the accumulator: `acc = run_t0(off, acc)`, then return.
+    fn leave(&mut self, off: u32) -> OpResult {
+        self.call(self.req.layout.rt.run_t0, off, Arg::R(R::Acc))?;
+        self.ops.jmp(self.epilogue)
+    }
+
+    /// The throw seam: `acc = unwind(off)`, then the leave seam.
+    fn throw_seam(&mut self, off: u32) -> OpResult {
+        self.call(self.req.layout.rt.unwind, off, Arg::None)?;
+        self.leave(off)
+    }
+
+    /// A miss block for the inline path of `insn`: the entry, then resume at the next
+    /// instruction.
+    fn miss(&mut self, entry: u32, insn: &Instruction<'_>) -> Result<Label, Refusal> {
+        let label = self.new_label();
+        let next = insn.next_offset();
+        self.label(next)?;
+        self.cold.push(Cold::Miss {
+            label,
+            off: insn.offset,
+            entry,
+            next,
+            jump: insn.jump_target(),
+        });
+        Ok(label)
+    }
+
+    /// The feedback slot operand of `insn`.
+    fn slot_operand(insn: &Instruction<'_>) -> Result<u32, Refusal> {
+        let ops = insn.opcode.info().operands;
+        let i = ops
+            .iter()
+            .position(|o| matches!(o.kind, OperandKind::Slot))
+            .ok_or(Refusal::Bytecode(insn.offset))?;
+        Ok(insn.operand(i) as u32)
+    }
+
+    /// The whole function.
+    pub(crate) fn emit(&mut self) -> Result<(), Refusal> {
+        self.enter_seam()?;
+        let code = self.req.bytecode;
+        for item in ep9_bytecode::Instructions::new(code) {
+            let insn = item.map_err(|(at, _)| Refusal::Bytecode(at))?;
+            self.instruction(&insn)?;
+        }
+        let epilogue = self.epilogue;
+        self.ops.bind(epilogue)?;
+        let rows = self.ops.leave_record()?;
+        self.unwind.extend(rows);
+        let cold = std::mem::take(&mut self.cold);
+        for c in cold {
+            self.cold_block(c)?;
+        }
+        Ok(())
+    }
+
+    /// The enter seam: the pad, the record, the native stack check, the data register, and
+    /// the accumulator of a new frame (undefined).
+    fn enter_seam(&mut self) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        self.ops.pad()?;
+        let rows = self.ops.enter_record()?;
+        self.unwind.extend(rows);
+        let overflow = self.new_label();
+        self.ops.native_stack_check(l.cx_native_limit, overflow)?;
+        self.cold.push(Cold::Overflow { label: overflow });
+        match self.req.data {
+            DataReg::Vector => {
+                self.ops
+                    .ld(R::T0, Base::Fp, i64::from(l.fp_function_info))?;
+                self.ops.untag_native(R::T0, l.native_word_offset)?;
+                self.ops.ld_data(Base::R(R::T0), i64::from(l.fi_vector))?;
+            }
+            DataReg::UnitRw { slot } => {
+                self.ops.ld_data(Base::Cx, i64::from(l.cx_unit_data))?;
+                self.ops.ld_data(Base::Data, 8 * i64::from(slot))?;
+            }
+        }
+        self.ops.mov_imm(R::Acc, l.values.undefined)?;
+        Ok(())
+    }
+
+    /// One instruction: its label, its site, the test leave, the count, its template.
+    fn instruction(&mut self, insn: &Instruction<'_>) -> Result<(), Refusal> {
+        let off = insn.offset;
+        let label = self.label(off)?;
+        self.ops.bind(label)?;
+        self.site(off)?;
+        if self.req.tests.leave_at == Some(off) {
+            self.leave_here(off)?;
+        }
+        let class = class_of(insn.opcode);
+        if self.req.count {
+            let at = self.req.layout.cx_tier_ops + 8 * class.ops_index() as u32;
+            self.ops.add_counter(at)?;
+        }
+        self.share.add(class);
+        match class {
+            Class::Inline(miss) => self.inline(insn, miss),
+            Class::Family(f) => {
+                let entry = self.family_entry(f);
+                self.step_call(entry, insn)
+            }
+            Class::Step => self.step_call(self.req.layout.rt.step1, insn),
+            Class::Seam(s) => self.seam(insn, s),
+            // `Instructions` decodes a prefix with its instruction.
+            Class::Prefix => Err(Refusal::Bytecode(off)),
+        }
+    }
+
+    /// Rule R1 (a test control): leave for T0 at the start of the instruction at `off`, with
+    /// the state of that boundary.
+    fn leave_here(&mut self, off: u32) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        self.ops.mov_fp(R::T0)?;
+        self.ops.st(R::T0, Base::Cx, i64::from(l.cx_out_fp))?;
+        self.code_of(R::T0)?;
+        self.ops.add_imm(R::T0, off)?;
+        self.ops.st(R::T0, Base::Cx, i64::from(l.cx_out_pc))?;
+        self.leave(off)?;
+        Ok(())
+    }
+
+    fn family_entry(&self, f: crate::classes::Family) -> u32 {
+        match f {
+            crate::classes::Family::Number => self.req.layout.rt.family_number,
+            crate::classes::Family::Access => self.req.layout.rt.family_access,
+        }
+    }
+
+    fn cold_block(&mut self, c: Cold) -> Result<(), Refusal> {
+        let rt = self.req.layout.rt;
+        match c {
+            Cold::Zero { label, off, jump } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.zero(off, jump)?;
+            }
+            Cold::Miss {
+                label,
+                off,
+                entry,
+                next,
+                jump,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.call(entry, off, Arg::R(R::Acc))?;
+                let resume = self.label(next)?;
+                self.ops.cmp_imm(R::Acc, 0)?;
+                self.ops.jcc(Cc::Ne, resume)?;
+                self.zero(off, jump)?;
+            }
+            Cold::Poll {
+                label,
+                off,
+                slot,
+                target,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.call(rt.poll_loop, off, Arg::Imm(u64::from(slot)))?;
+                let head = self.label(target)?;
+                self.ops.cmp_imm(R::Acc, 0)?;
+                self.ops.jcc(Cc::Ne, head)?;
+                self.throw_seam(off)?;
+            }
+            Cold::Throw { label, off } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.throw_seam(off)?;
+            }
+            Cold::Overflow { label } => {
+                self.ops.bind(label)?;
+                self.site(0)?;
+                self.call(rt.stack_overflow, 0, Arg::None)?;
+                let epilogue = self.epilogue;
+                self.ops.jmp(epilogue)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The step result 0 of the instruction at `off`: the jump to its static target when
+    /// the state is that target in this frame, else the leave seam. The accumulator comes
+    /// from `Cx.out_acc` on both paths.
+    fn zero(&mut self, off: u32, jump: Option<u32>) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        if let Some(target) = jump {
+            let leave = self.new_label();
+            let to = self.label(target)?;
+            self.ops.ld(R::T0, Base::Cx, i64::from(l.cx_out_fp))?;
+            self.ops.mov_fp(R::T1)?;
+            self.ops.cmp(R::T0, R::T1)?;
+            self.ops.jcc(Cc::Ne, leave)?;
+            self.code_of(R::T1)?;
+            self.ops.add_imm(R::T1, target)?;
+            self.ops.ld(R::T0, Base::Cx, i64::from(l.cx_out_pc))?;
+            self.ops.cmp(R::T0, R::T1)?;
+            self.ops.jcc(Cc::Ne, leave)?;
+            self.ops.ld(R::Acc, Base::Cx, i64::from(l.cx_out_acc))?;
+            self.ops.jmp(to)?;
+            self.ops.bind(leave)?;
+        }
+        self.ops.ld(R::Acc, Base::Cx, i64::from(l.cx_out_acc))?;
+        self.leave(off)?;
+        Ok(())
+    }
+
+    /// The site table bytes.
+    pub(crate) fn site_table(&self) -> Vec<u8> {
+        self.sites.finish()
+    }
+}

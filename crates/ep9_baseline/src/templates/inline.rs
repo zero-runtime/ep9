@@ -1,0 +1,228 @@
+//! Class I: the T0 fast body as machine code (the S4b subset of the S4 design, section 4).
+//!
+//! | Opcodes | Inline path | Miss |
+//! |---|---|---|
+//! | `LdaZero`, `LdaSmi`, `LdaUndefined`, `LdaNull`, `LdaTheHole`, `LdaTrue`, `LdaFalse` | `acc = constant` | none |
+//! | `Ldar`, `Star`, `Mov`, `LdaCurrentFunction`, `LdaNewTarget` | frame slot moves | none |
+//! | `Jump`, `JumpIfTrue` .. `JumpIfUndefinedOrNull` | bit compares of the accumulator | none |
+//! | `JumpLoop` | 1 budget unit, then the jump; at 0 the poll block (`poll_loop`) | none |
+//! | `JumpIfToBooleanTrue`, `JumpIfToBooleanFalse` | the T0 `fast_truthy` tests: true, false / undefined / null, int32 | `step1` (it may jump) |
+//! | `Add`, `AddSmi`, `Inc` | int32 add with the overflow test | `family_number` |
+//! | `TestLessThan` | int32 compare | `family_number` |
+//!
+//! None of these inline paths records feedback: T0 records nothing on them either (the S4
+//! design section 9, first row). A miss calls the entry that runs the T0 body, which records.
+
+use ep9_bytecode::{Instruction, Opcode};
+
+use super::{Cold, Emitter};
+use crate::classes::Miss;
+use crate::ops::{Base, Cc, R};
+use crate::request::Refusal;
+
+impl Emitter<'_, '_> {
+    pub(super) fn inline(&mut self, insn: &Instruction<'_>, miss: Miss) -> Result<(), Refusal> {
+        use Opcode as O;
+        let l = self.req.layout;
+        let v = l.values;
+        let off = insn.offset;
+        let tag = v.int32_tag;
+        let int32 = |n: i64| tag | u64::from(n as i32 as u32);
+        match insn.opcode {
+            O::LdaZero => self.ops.mov_imm(R::Acc, int32(0))?,
+            O::LdaSmi => self.ops.mov_imm(R::Acc, int32(insn.operand(0)))?,
+            O::LdaUndefined => self.ops.mov_imm(R::Acc, v.undefined)?,
+            O::LdaNull => self.ops.mov_imm(R::Acc, v.null)?,
+            O::LdaTheHole => self.ops.mov_imm(R::Acc, v.hole)?,
+            O::LdaTrue => self.ops.mov_imm(R::Acc, v.true_)?,
+            O::LdaFalse => self.ops.mov_imm(R::Acc, v.false_)?,
+            O::Ldar => {
+                let s = self.slot(insn.operand(0));
+                self.ops.ld_slot(R::Acc, s)?;
+            }
+            O::Star => {
+                let s = self.slot(insn.operand(0));
+                self.ops.st_slot(R::Acc, s)?;
+            }
+            O::Mov => {
+                let (src, dst) = (self.slot(insn.operand(0)), self.slot(insn.operand(1)));
+                self.ops.ld_slot(R::T0, src)?;
+                self.ops.st_slot(R::T0, dst)?;
+            }
+            O::LdaCurrentFunction => self.ops.ld(R::Acc, Base::Fp, i64::from(l.fp_callee))?,
+            O::LdaNewTarget => self.ops.ld(R::Acc, Base::Fp, i64::from(l.fp_new_target))?,
+            O::Jump => {
+                let to = self.jump_label(insn)?;
+                self.ops.jmp(to)?;
+            }
+            O::JumpIfTrue => self.jump_if(insn, &[v.true_], Cc::Eq)?,
+            O::JumpIfFalse => self.jump_if(insn, &[v.false_], Cc::Eq)?,
+            O::JumpIfNull => self.jump_if(insn, &[v.null], Cc::Eq)?,
+            O::JumpIfNotNull => self.jump_if(insn, &[v.null], Cc::Ne)?,
+            O::JumpIfUndefined => self.jump_if(insn, &[v.undefined], Cc::Eq)?,
+            O::JumpIfNotUndefined => self.jump_if(insn, &[v.undefined], Cc::Ne)?,
+            O::JumpIfUndefinedOrNull => self.jump_if(insn, &[v.undefined, v.null], Cc::Eq)?,
+            O::JumpLoop => {
+                let target = insn.jump_target().ok_or(Refusal::Bytecode(off))?;
+                let slot = Self::slot_operand(insn)?;
+                let head = self.label(target)?;
+                let poll = self.new_label();
+                self.ops.budget_dec(l.cx_budget, poll)?;
+                self.ops.jmp(head)?;
+                self.cold.push(Cold::Poll {
+                    label: poll,
+                    off,
+                    slot,
+                    target,
+                });
+            }
+            O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse => {
+                let entry = self.miss_entry(miss, insn)?;
+                let miss = self.miss(entry, insn)?;
+                let target = self.jump_label(insn)?;
+                let next = self.label(insn.next_offset())?;
+                let (yes, no) = if insn.opcode == O::JumpIfToBooleanTrue {
+                    (target, next)
+                } else {
+                    (next, target)
+                };
+                self.ops.cmp_imm(R::Acc, v.true_)?;
+                self.ops.jcc(Cc::Eq, yes)?;
+                for falsy in [v.false_, v.undefined, v.null] {
+                    self.ops.cmp_imm(R::Acc, falsy)?;
+                    self.ops.jcc(Cc::Eq, no)?;
+                }
+                self.ops.is_int32(R::Acc, tag, miss)?;
+                // An int32 is false only as 0, whose bits are the tag alone.
+                self.ops.cmp_imm(R::Acc, tag)?;
+                self.ops.jcc(Cc::Eq, no)?;
+                self.ops.jmp(yes)?;
+            }
+            O::Add => {
+                let entry = self.miss_entry(miss, insn)?;
+                let miss = self.miss(entry, insn)?;
+                let s = self.slot(insn.operand(0));
+                self.ops.ld_slot(R::T0, s)?;
+                self.ops.is_int32(R::T0, tag, miss)?;
+                self.ops.is_int32(R::Acc, tag, miss)?;
+                self.ops.add32_ovf(R::Acc, R::T0, R::Acc, tag, miss)?;
+            }
+            O::AddSmi | O::Inc => {
+                let entry = self.miss_entry(miss, insn)?;
+                let miss = self.miss(entry, insn)?;
+                let imm = if insn.opcode == O::Inc {
+                    1
+                } else {
+                    insn.operand(0) as i32
+                };
+                self.ops.is_int32(R::Acc, tag, miss)?;
+                self.ops.add32_imm_ovf(R::Acc, R::Acc, imm, tag, miss)?;
+            }
+            O::TestLessThan => {
+                let entry = self.miss_entry(miss, insn)?;
+                let miss = self.miss(entry, insn)?;
+                let s = self.slot(insn.operand(0));
+                self.ops.ld_slot(R::T0, s)?;
+                self.ops.is_int32(R::T0, tag, miss)?;
+                self.ops.is_int32(R::Acc, tag, miss)?;
+                self.ops.cmp32(R::T0, R::Acc)?;
+                self.ops.set_bool(R::Acc, Cc::Lt, v.true_, v.false_)?;
+            }
+            // Every other opcode of class I: a class table row with no template here is a
+            // translator bug (the `TEMPLATED` test); the step entry runs it (S4b compiles
+            // every opcode).
+            _ => {
+                debug_assert!(
+                    !TEMPLATED.contains(&insn.opcode),
+                    "a template arm is missing"
+                );
+                self.step_call(l.rt.step1, insn)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn jump_label(&mut self, insn: &Instruction<'_>) -> Result<ep9_masm::Label, Refusal> {
+        let target = insn.jump_target().ok_or(Refusal::Bytecode(insn.offset))?;
+        self.label(target)
+    }
+
+    /// Jumps to the target if the accumulator compares `cc` with one of `values` (`Eq`:
+    /// equal to any of them; `Ne`: not equal to the one value).
+    fn jump_if(&mut self, insn: &Instruction<'_>, values: &[u64], cc: Cc) -> Result<(), Refusal> {
+        debug_assert!(cc == Cc::Eq || values.len() == 1, "Ne takes one value");
+        let to = self.jump_label(insn)?;
+        for &v in values {
+            self.ops.cmp_imm(R::Acc, v)?;
+            self.ops.jcc(cc, to)?;
+        }
+        Ok(())
+    }
+
+    fn miss_entry(&self, miss: Miss, insn: &Instruction<'_>) -> Result<u32, Refusal> {
+        let rt = self.req.layout.rt;
+        Ok(match miss {
+            Miss::Family(f) => self.family_entry(f),
+            Miss::Step => rt.step1,
+            Miss::None => return Err(Refusal::Bytecode(insn.offset)),
+        })
+    }
+}
+
+/// The opcodes with an inline template above: the class I rows of `classes::class_of` (the
+/// unit test below holds the 2 lists equal, so the step arm of `inline` stays unused).
+pub(crate) const TEMPLATED: &[Opcode] = &[
+    Opcode::LdaZero,
+    Opcode::LdaSmi,
+    Opcode::LdaUndefined,
+    Opcode::LdaNull,
+    Opcode::LdaTheHole,
+    Opcode::LdaTrue,
+    Opcode::LdaFalse,
+    Opcode::Ldar,
+    Opcode::Star,
+    Opcode::Mov,
+    Opcode::LdaCurrentFunction,
+    Opcode::LdaNewTarget,
+    Opcode::Jump,
+    Opcode::JumpIfTrue,
+    Opcode::JumpIfFalse,
+    Opcode::JumpIfNull,
+    Opcode::JumpIfNotNull,
+    Opcode::JumpIfUndefined,
+    Opcode::JumpIfNotUndefined,
+    Opcode::JumpIfUndefinedOrNull,
+    Opcode::JumpLoop,
+    Opcode::JumpIfToBooleanTrue,
+    Opcode::JumpIfToBooleanFalse,
+    Opcode::Add,
+    Opcode::AddSmi,
+    Opcode::Inc,
+    Opcode::TestLessThan,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::TEMPLATED;
+    use crate::classes::{Class, class_of};
+    use ep9_bytecode::{OPCODE_COUNT, Opcode};
+
+    #[test]
+    fn every_class_i_opcode_has_a_template() {
+        let class_i: Vec<Opcode> = (0..=u8::MAX)
+            .filter_map(Opcode::from_u8)
+            .filter(|&op| matches!(class_of(op), Class::Inline(_)))
+            .collect();
+        assert!(class_i.len() < OPCODE_COUNT);
+        for op in &class_i {
+            assert!(TEMPLATED.contains(op), "{op:?} is class I with no template");
+        }
+        for op in TEMPLATED {
+            assert!(
+                class_i.contains(op),
+                "{op:?} has a template but is not class I"
+            );
+        }
+        assert_eq!(class_i.len(), TEMPLATED.len());
+    }
+}

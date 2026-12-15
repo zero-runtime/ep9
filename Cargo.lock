@@ -130,7 +130,11 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 name = "ep9_baseline"
 version = "0.0.0"
 dependencies = [
+ "ep9_bytecode",
+ "ep9_frontend",
  "ep9_masm",
+ "ep9_unit",
+ "ep9_vm",
 ]
 
 [[package]]
@@ -302,6 +306,7 @@ dependencies = [
 name = "ep9_tier"
 version = "0.0.0"
 dependencies = [
+ "ep9_baseline",
  "ep9_frontend",
  "ep9_masm",
  "ep9_platform",

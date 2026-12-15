@@ -21,9 +21,11 @@ jit = ["ep9_platform/jit", "ep9_vm/jit"]
 ep9_platform = { path = "../ep9_platform" }
 ep9_vm = { path = "../ep9_vm" }
 
-# Tests only: the stubs (written with ep9_masm, finalized with `finalize_jit`) and the JS of
-# the isolate tests (ep9_frontend, as the ep9_unit tests use it).
+# Tests only: the stubs (written with ep9_masm, finalized with `finalize_jit`), the JS of
+# the isolate tests (ep9_frontend, as the ep9_unit tests use it), and the S4b translator of the
+# T1 run tests (ep9_baseline, `tests/t1_run.rs`; the library edge comes with the on_hot PR).
 [dev-dependencies]
+ep9_baseline = { path = "../ep9_baseline" }
 ep9_frontend = { path = "../ep9_frontend" }
 ep9_masm = { path = "../ep9_masm", default-features = false, features = ["jit"] }
 

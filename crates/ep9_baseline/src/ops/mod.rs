@@ -1,0 +1,307 @@
+//! The portable op set of T1 (the T1 S4 design, section 8): one trait with no default method,
+//! so a missing arch form does not build. Templates call the ops only and are written 1 time
+//! for both targets.
+//!
+//! ```text
+//!  slot     ld_slot  st_slot                 frame slot through x26 / r13
+//!  mem      ld  st  ld_data                  base + displacement (base Cx, fp, data or a temp)
+//!  value    mov  mov_fp  mov_imm  untag_native  add_imm
+//!  int32    is_int32  add32_ovf  add32_imm_ovf  cmp32
+//!  compare  cmp  cmp_imm  set_bool
+//!  flow     jmp  jcc  bind  pad
+//!  table    call_rt(i)                       load [x28 + CX_RT_INLINE + 8i] (reloc Runtime(i)), then call
+//!  budget   budget_dec  add_counter  native_stack_check
+//!  record   enter_record  leave_record       the native frame record pair
+//! ```
+//!
+//! | Register | aarch64 | x86-64 |
+//! |---|---|---|
+//! | the accumulator (D1) | x0 | rax |
+//! | the isolate register (`Cx`) | x28 | r15 |
+//! | the VM frame pointer | x26 | r13 |
+//! | the data register (D3) | x27 | r14 |
+//! | temps `T0`, `T1`, `T2` | x9, x10, x11 | r10, r8, r9 |
+//! | op scratch (never a template value) | x12, x17 | r11, rcx |
+//! | call target | x16 | r11 |
+//! | table arguments `(cx, fp, off, v)` | x0, x1, w2, x3 | rdi, rsi, edx, rcx |
+//!
+//! Not in this set yet (the S4 design section 8 names them; each comes with the template that
+//! needs it, with its golden): `ld8`, `sub32_ovf`, `jump_table`, `br_reg`, `marker`, `addr`.
+
+use ep9_masm::{Arch, Assembler, EmitError, Label};
+
+pub mod a64;
+pub mod x64;
+
+/// A template register (the temps and the accumulator; the fixed registers have their own
+/// ops).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum R {
+    /// The accumulator: x0 / rax.
+    Acc,
+    /// Temp 0: x9 / r10.
+    T0,
+    /// Temp 1: x10 / r8.
+    T1,
+    /// Temp 2: x11 / r9.
+    T2,
+}
+
+/// The base of a memory op.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Base {
+    /// The isolate register (`Cx`).
+    Cx,
+    /// The VM frame pointer.
+    Fp,
+    /// The data register.
+    Data,
+    /// A template register.
+    R(R),
+}
+
+/// The value operand of a table call (`(cx, fp, off, v)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Arg {
+    /// No operand (an `RtFn0` entry).
+    None,
+    /// A register.
+    R(R),
+    /// An immediate (a slot number, a Value).
+    Imm(u64),
+}
+
+/// A portable condition, after [`Ops::cmp`], [`Ops::cmp_imm`] or [`Ops::cmp32`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Cc {
+    /// Equal.
+    Eq,
+    /// Not equal.
+    Ne,
+    /// Signed less.
+    Lt,
+    /// Signed greater or equal.
+    Ge,
+    /// Signed less or equal.
+    Le,
+    /// Signed greater.
+    Gt,
+    /// Unsigned below.
+    Lo,
+    /// Unsigned above or equal.
+    Hs,
+}
+
+impl Cc {
+    /// The opposite condition.
+    pub const fn not(self) -> Cc {
+        match self {
+            Cc::Eq => Cc::Ne,
+            Cc::Ne => Cc::Eq,
+            Cc::Lt => Cc::Ge,
+            Cc::Ge => Cc::Lt,
+            Cc::Le => Cc::Gt,
+            Cc::Gt => Cc::Le,
+            Cc::Lo => Cc::Hs,
+            Cc::Hs => Cc::Lo,
+        }
+    }
+}
+
+/// Why an op gives no code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpError {
+    /// An operand out of an encoder's range.
+    Range,
+    /// A stream error.
+    Emit(EmitError),
+}
+
+impl From<EmitError> for OpError {
+    fn from(e: EmitError) -> OpError {
+        OpError::Emit(e)
+    }
+}
+
+/// The result of an op.
+pub type OpResult<T = ()> = Result<T, OpError>;
+
+/// A register named by the unwind rows of the native frame record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UnwindReg {
+    /// aarch64 x26 (the VM frame pointer).
+    X26,
+    /// aarch64 x27 (the data register).
+    X27,
+    /// aarch64 x28 (the isolate register).
+    X28,
+    /// aarch64 x29 (the native frame pointer).
+    X29,
+    /// aarch64 x30 (the link register).
+    X30,
+    /// aarch64 sp.
+    Sp,
+    /// x86-64 rbp.
+    Rbp,
+    /// x86-64 r13.
+    R13,
+    /// x86-64 r14.
+    R14,
+    /// x86-64 r15.
+    R15,
+    /// x86-64 rsp.
+    Rsp,
+}
+
+/// One unwind row of the native frame record, in text order. `at` is the text offset from
+/// which the row holds (the end of the instruction that makes it true). The caller maps the
+/// rows to its unwind format (DWARF CFI on unix, Win64 unwind codes on Windows x64).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UnwindRow {
+    /// The CFA is `reg + off`.
+    Cfa {
+        /// The text offset.
+        at: u32,
+        /// The base register (the stack pointer or the native frame pointer).
+        reg: UnwindReg,
+        /// The offset.
+        off: u32,
+    },
+    /// The caller's value of `reg` is saved at `CFA - off`.
+    Saved {
+        /// The text offset.
+        at: u32,
+        /// The saved register.
+        reg: UnwindReg,
+        /// The distance below the CFA.
+        off: u32,
+    },
+    /// `reg` holds the caller's value again.
+    Restored {
+        /// The text offset.
+        at: u32,
+        /// The register.
+        reg: UnwindReg,
+    },
+    /// Remember the rows (the start of an epilogue).
+    Remember {
+        /// The text offset.
+        at: u32,
+    },
+    /// Go back to the remembered rows (the code after an epilogue).
+    RestoreState {
+        /// The text offset.
+        at: u32,
+    },
+    /// Win64 only: a push of a nonvolatile register, ending at `at` (a prologue code).
+    Push {
+        /// The end offset of the push.
+        at: u32,
+        /// The register.
+        reg: UnwindReg,
+    },
+    /// Win64 only: a fixed stack allocation, ending at `at` (a prologue code).
+    Alloc {
+        /// The end offset of the allocation.
+        at: u32,
+        /// The bytes.
+        size: u32,
+    },
+}
+
+/// The portable op set. One implementation per arch ([`a64::A64`], [`x64::X64`]).
+pub trait Ops {
+    /// The stream.
+    fn asm(&mut self) -> &mut Assembler;
+    /// The stream, finished.
+    fn into_asm(self: Box<Self>) -> Assembler;
+    /// The arch.
+    fn arch(&self) -> Arch;
+
+    /// `dst = [fp + 8 * slot]`.
+    fn ld_slot(&mut self, dst: R, slot: i64) -> OpResult;
+    /// `[fp + 8 * slot] = src`.
+    fn st_slot(&mut self, src: R, slot: i64) -> OpResult;
+    /// `dst = [base + disp]` (64 bits).
+    fn ld(&mut self, dst: R, base: Base, disp: i64) -> OpResult;
+    /// `[base + disp] = src` (64 bits).
+    fn st(&mut self, src: R, base: Base, disp: i64) -> OpResult;
+
+    /// `data = [base + disp]`: the load of the data register (H38 D3).
+    fn ld_data(&mut self, base: Base, disp: i64) -> OpResult;
+
+    /// `dst = src`.
+    fn mov(&mut self, dst: R, src: R) -> OpResult;
+    /// `dst = fp` (the VM frame pointer).
+    fn mov_fp(&mut self, dst: R) -> OpResult;
+    /// `dst = imm`.
+    fn mov_imm(&mut self, dst: R, imm: u64) -> OpResult;
+    /// `r = r ^ offset`: the address of a native word (`address + offset` with
+    /// `address < offset`).
+    fn untag_native(&mut self, r: R, offset: u64) -> OpResult;
+    /// `r = r + imm`.
+    fn add_imm(&mut self, r: R, imm: u32) -> OpResult;
+
+    /// Branches to `miss` unless `r` is an int32 Value (`r >= tag`, unsigned).
+    fn is_int32(&mut self, r: R, tag: u64, miss: Label) -> OpResult;
+    /// `dst = int32(a + b)` for 2 int32 Values; branches to `miss` on overflow with `dst`,
+    /// `a` and `b` unchanged.
+    fn add32_ovf(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult;
+    /// `dst = int32(a + imm)` for an int32 Value; branches to `miss` on overflow with `dst`
+    /// and `a` unchanged.
+    fn add32_imm_ovf(&mut self, dst: R, a: R, imm: i32, tag: u64, miss: Label) -> OpResult;
+    /// The flags of the signed compare of the int32 payloads of `a` and `b`.
+    fn cmp32(&mut self, a: R, b: R) -> OpResult;
+    /// The flags of the 64-bit compare of `a` and `b`.
+    fn cmp(&mut self, a: R, b: R) -> OpResult;
+    /// The flags of the 64-bit compare of `a` and `imm`.
+    fn cmp_imm(&mut self, a: R, imm: u64) -> OpResult;
+    /// `dst = cc ? t : f` after a compare (the flags stay).
+    fn set_bool(&mut self, dst: R, cc: Cc, t: u64, f: u64) -> OpResult;
+
+    /// Jumps to `l`.
+    fn jmp(&mut self, l: Label) -> OpResult;
+    /// Jumps to `l` if `cc`.
+    fn jcc(&mut self, cc: Cc, l: Label) -> OpResult;
+    /// Binds `l` here.
+    fn bind(&mut self, l: Label) -> OpResult;
+    /// The landing pad of an indirect entry (`bti c`; nothing on x86-64).
+    fn pad(&mut self) -> OpResult;
+
+    /// Calls RuntimeTable entry `entry` with `(cx, fp, off, arg)`; the result is in the
+    /// accumulator. Gives the text offset of the return address.
+    fn call_rt(&mut self, entry: u32, off: u32, arg: Arg) -> OpResult<u32>;
+
+    /// Takes 1 unit of the i64 budget at `[cx + budget]`; branches to `poll` at 0 or below.
+    fn budget_dec(&mut self, budget: u32, poll: Label) -> OpResult;
+    /// Adds 1 to the u64 counter at `[cx + off]`.
+    fn add_counter(&mut self, off: u32) -> OpResult;
+    /// Branches to `overflow` if the native stack pointer is at or below the usize at
+    /// `[cx + limit]`.
+    fn native_stack_check(&mut self, limit: u32, overflow: Label) -> OpResult;
+
+    /// The enter seam's record: saves the native frame record and the 3 fixed registers,
+    /// then takes `(cx, fp)` from the entry arguments. Gives the unwind rows.
+    fn enter_record(&mut self) -> OpResult<Vec<UnwindRow>>;
+    /// The return seam: restores the record and returns the accumulator. Gives the unwind
+    /// rows (an epilogue between a remember and a restore).
+    fn leave_record(&mut self) -> OpResult<Vec<UnwindRow>>;
+}
+
+/// The op set of `arch` over a new stream.
+pub fn new(arch: Arch) -> Box<dyn Ops> {
+    match arch {
+        Arch::A64 => Box::new(a64::A64::new()),
+        Arch::X64 => Box::new(x64::X64::new()),
+    }
+}
+
+/// The halfwords of `imm`, low first.
+pub(crate) fn halves(imm: u64) -> [u16; 4] {
+    [
+        imm as u16,
+        (imm >> 16) as u16,
+        (imm >> 32) as u16,
+        (imm >> 48) as u16,
+    ]
+}

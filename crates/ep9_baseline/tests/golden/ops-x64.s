@@ -1,0 +1,187 @@
+# The llvm-mc input of the ep9_baseline x86-64 op golden (H38 R8; the T1 S4 design section 8).
+# One group per op case of tests/ops_golden.rs, in its order: a "# op <name>" line, the
+# instruction lines of the case, and the labels that the case binds after its last
+# instruction. scripts/t1-ops-golden.sh makes ops-x64.txt from this file. The table slot of
+# entry i is 2192 + 8i (the test env). {disp32} forces the rel32 and disp32 forms that the
+# encoder writes.
+.intel_syntax noprefix
+# op ld_slot_pos
+mov r10, qword ptr [r13 + 24]
+# op ld_slot_neg
+mov rax, qword ptr [r13 - 80]
+# op ld_slot_far
+mov r8, qword ptr [r13 + 40000]
+# op ld_slot_far_neg
+mov r9, qword ptr [r13 - 320]
+# op st_slot_pos
+mov qword ptr [r13 + 16], rax
+# op st_slot_neg
+mov qword ptr [r13 - 72], r10
+# op ld_cx
+mov rax, qword ptr [r15 + 2144]
+# op ld_fp
+mov r10, qword ptr [r13 - 32]
+# op ld_reg
+mov r8, qword ptr [r8 + 8]
+# op st_cx
+mov qword ptr [r15 + 160], r10
+# op ld_data_reg
+mov r14, qword ptr [r10 + 168]
+# op ld_data_data
+mov r14, qword ptr [r14 + 24]
+# op mov
+mov r10, rax
+# op mov_fp
+mov r8, r13
+# op mov_imm_small
+mov rax, 10
+# op mov_imm_int32
+mov rax, -131072
+shl rax, 32
+mov r11d, 5
+or rax, r11
+# op mov_imm_int32_neg
+mov r10, -131072
+shl r10, 32
+mov r11d, 0xffffffff
+or r10, r11
+# op untag_native
+mov rcx, 131072
+shl rcx, 32
+xor r10, rcx
+# op add_imm_small
+add r8, 7
+# op add_imm_big
+add r8, 70000
+# op is_int32
+mov rcx, -131072
+shl rcx, 32
+cmp rax, rcx
+{disp32} jb .Lis_int32
+.Lis_int32:
+# op add32_ovf
+mov r11, r10
+shl r11, 32
+mov rcx, rax
+shl rcx, 32
+add r11, rcx
+{disp32} jo .Ladd32_ovf
+shr r11, 32
+mov rcx, -131072
+shl rcx, 32
+or r11, rcx
+mov rax, r11
+.Ladd32_ovf:
+# op add32_imm_ovf
+mov r11, rax
+shl r11, 32
+mov rcx, 1
+shl rcx, 32
+add r11, rcx
+{disp32} jo .Ladd32_imm_ovf
+shr r11, 32
+mov rcx, -131072
+shl rcx, 32
+or r11, rcx
+mov rax, r11
+.Ladd32_imm_ovf:
+# op add32_imm_ovf_neg
+mov r11, rax
+shl r11, 32
+mov rcx, -3
+shl rcx, 32
+add r11, rcx
+{disp32} jo .Ladd32_imm_ovf_neg
+shr r11, 32
+mov rcx, -131072
+shl rcx, 32
+or r11, rcx
+mov rax, r11
+.Ladd32_imm_ovf_neg:
+# op cmp32
+mov r11, r10
+shl r11, 32
+mov rcx, rax
+shl rcx, 32
+cmp r11, rcx
+# op cmp
+cmp r10, r8
+# op cmp_imm_small
+cmp rax, 7
+# op cmp_imm_big
+mov rcx, -131072
+shl rcx, 32
+cmp rax, rcx
+# op set_bool
+mov rax, 7
+{disp32} jl .Lset_bool
+mov rax, 6
+.Lset_bool:
+# op jmp
+{disp32} jmp .Ljmp
+.Ljmp:
+# op jcc
+{disp32} jne .Ljcc
+.Ljcc:
+# op pad
+# op call_rt_acc
+mov rcx, rax
+mov rdi, r15
+mov rsi, r13
+mov edx, 40
+{disp32} mov r11, qword ptr [r15 + 2304]
+call r11
+# op call_rt_imm
+mov rcx, 5
+mov rdi, r15
+mov rsi, r13
+mov edx, 70000
+{disp32} mov r11, qword ptr [r15 + 2328]
+call r11
+# op call_rt_none
+mov rdi, r15
+mov rsi, r13
+mov edx, 0
+{disp32} mov r11, qword ptr [r15 + 2248]
+call r11
+# op budget_dec
+mov r11, qword ptr [r15 + 64]
+sub r11, 1
+mov qword ptr [r15 + 64], r11
+{disp32} jle .Lbudget_dec
+.Lbudget_dec:
+# op add_counter
+mov r11, qword ptr [r15 + 2168]
+add r11, 1
+mov qword ptr [r15 + 2168], r11
+# op budget_dec_far
+mov r11, qword ptr [r15 + 40000]
+sub r11, 1
+mov qword ptr [r15 + 40000], r11
+{disp32} jle .Lbudget_dec_far
+.Lbudget_dec_far:
+# op add_counter_far
+mov r11, qword ptr [r15 + 300]
+add r11, 1
+mov qword ptr [r15 + 300], r11
+# op native_stack_check
+mov r11, qword ptr [r15 + 40]
+cmp rsp, r11
+{disp32} jbe .Lnative_stack_check
+.Lnative_stack_check:
+# op enter_record
+push rbp
+mov rbp, rsp
+push r13
+push r14
+push r15
+sub rsp, 8
+mov r15, rdi
+mov r13, rsi
+# op leave_record
+add rsp, 8
+pop r15
+pop r14
+pop r13
+pop rbp
+ret
