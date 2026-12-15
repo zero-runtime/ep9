@@ -302,6 +302,28 @@ fn replace_inside(buffer: &mut Vec<u8>, start: usize, end: usize, first: &[u8], 
     }
 }
 
+/// `:` and the decimal digits of `port`, written at the end of `out` (a `u32` has at most 10
+/// digits): ada's `helpers::concat(":", std::to_string(port))` with no heap block.
+fn colon_and_digits(port: u32, out: &mut [u8; 11]) -> &[u8] {
+    let mut at = out.len();
+    let mut rest = port;
+    loop {
+        at -= 1;
+        if let Some(b) = out.get_mut(at) {
+            *b = b'0' + (rest % 10) as u8;
+        }
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    at -= 1;
+    if let Some(b) = out.get_mut(at) {
+        *b = b':';
+    }
+    out.get(at..).unwrap_or_default()
+}
+
 /// A slice of the ASCII href as `&str` (invariant I-1; `from_utf8` is one ASCII pass).
 fn ascii(bytes: &[u8]) -> &str {
     debug_assert!(bytes.is_ascii(), "invariant I-1: the href is ASCII");
@@ -1154,8 +1176,9 @@ impl Url {
             self.clear_port_in(flow);
             return;
         }
-        // ada: helpers::concat(":", std::to_string(input)).
-        let value = format!(":{input}");
+        // ada: helpers::concat(":", std::to_string(input)); here in a stack array.
+        let mut text = [0u8; 11];
+        let value = colon_and_digits(input, &mut text);
         let mut difference = len_i64(value.len());
 
         let c = self.components;
@@ -1164,7 +1187,7 @@ impl Url {
             self.erase_range(ix(c.host_end), ix(c.pathname_start));
         }
 
-        self.insert_at(ix(c.host_end), value.as_bytes());
+        self.insert_at(ix(c.host_end), value);
         self.shift_from_pathname(difference, flow);
         self.components.port = input;
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
@@ -1474,14 +1497,16 @@ impl Url {
             }
         } else {
             // The slow path. ada: to_lower_ascii is valid only on ASCII input; the input is
-            // always ASCII here, so its result is not read.
-            let mut lowered = input.to_vec();
-            unicode::to_lower_ascii(&mut lowered);
+            // always ASCII here, so its result is not read. ada's copy is a std::string (no
+            // heap block up to 15 bytes); here a stack array of 16 bytes, the heap above.
+            let mut stack = [0u8; 16];
+            let mut heap = Vec::new();
+            let lowered = unicode::lowered_copy(input, &mut stack, &mut heap);
 
             if HAS_STATE_OVERRIDE {
                 // The "return" steps leave the URL as it is, and the setter returns false,
                 // as on the fast path.
-                if self.is_special() != scheme::is_special(&lowered) {
+                if self.is_special() != scheme::is_special(lowered) {
                     return false;
                 }
                 if (self.has_credentials() || self.components.port != OMITTED) && lowered == b"file"
@@ -1495,7 +1520,7 @@ impl Url {
                 }
             }
 
-            self.set_scheme(&lowered, flow);
+            self.set_scheme(lowered, flow);
 
             if HAS_STATE_OVERRIDE {
                 self.clear_default_port(flow);
@@ -1583,14 +1608,21 @@ impl Url {
         let new_difference = delta(new_scheme.len() + 1, ix(self.components.protocol_end));
 
         self.scheme_type = scheme::get_scheme_type(new_scheme);
-        let with_colon = [new_scheme, b":"].concat();
+        // ada: helpers::concat(new_scheme, ":"), then the copy into the buffer; here the 2 parts
+        // go into the buffer with no temporary.
         if self.buffer.is_empty() {
-            self.buffer.extend_from_slice(&with_colon);
+            self.buffer.extend_from_slice(new_scheme);
+            self.buffer.push(b':');
         } else {
-            self.erase_range(0, ix(self.components.protocol_end));
-            self.insert_at(0, &with_colon);
+            replace_range(
+                &mut self.buffer,
+                0,
+                ix(self.components.protocol_end),
+                new_scheme,
+                b":",
+            );
         }
-        self.components.protocol_end = offset_of(with_colon.len(), flow);
+        self.components.protocol_end = offset_of(new_scheme.len() + 1, flow);
 
         self.apply_shifted_non_scheme_offsets(new_difference, flow);
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
@@ -3047,6 +3079,40 @@ mod tests {
         assert!(u.buffer.capacity() >= 100);
         u.reserve(1);
         assert_eq!(u.buffer, b"xyb");
+    }
+
+    /// The port text of `update_base_port` is ada's `":" + std::to_string(port)` for every
+    /// digit count of a `u32`.
+    #[test]
+    fn colon_and_digits_is_decimal() {
+        let mut ports = vec![
+            0u32,
+            1,
+            9,
+            10,
+            80,
+            99,
+            100,
+            443,
+            5432,
+            65535,
+            65536,
+            u32::MAX - 1,
+            u32::MAX,
+        ];
+        let mut p = 1u32;
+        while let Some(next) = p.checked_mul(10) {
+            ports.extend([p - 1, p, p + 1]);
+            p = next;
+        }
+        for port in ports {
+            let mut text = [0u8; 11];
+            assert_eq!(
+                colon_and_digits(port, &mut text),
+                format!(":{port}").as_bytes(),
+                "{port}"
+            );
+        }
     }
 
     /// `replace_range` against `Vec::splice` (the form it replaced) on every position pair,

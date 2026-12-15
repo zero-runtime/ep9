@@ -52,6 +52,29 @@ const fn lower_word(word: u64) -> u64 {
     word ^ ((((word.wrapping_add(B_AP)) ^ (word.wrapping_add(B_ZP))) & B80) >> 2)
 }
 
+/// A copy of `input` with its ASCII letters lowered ([`to_lower_ascii`]): in `stack` when it
+/// fits, else in `heap`. ada copies into a `std::string` first, whose inline buffer holds 15
+/// bytes with no heap block; the stack array keeps a short copy off the heap here too.
+pub(crate) fn lowered_copy<'a, const N: usize>(
+    input: &[u8],
+    stack: &'a mut [u8; N],
+    heap: &'a mut Vec<u8>,
+) -> &'a [u8] {
+    match stack.get_mut(..input.len()) {
+        Some(copy) => {
+            copy.copy_from_slice(input);
+            to_lower_ascii(copy);
+            copy
+        }
+        None => {
+            heap.clear();
+            heap.extend_from_slice(input);
+            to_lower_ascii(heap);
+            heap
+        }
+    }
+}
+
 /// Lowers the ASCII letters of `input` in place, 8 bytes a step; returns whether every byte is
 /// ASCII. ada `to_lower_ascii` (`unicode.cpp:45-69`, declared at `unicode.h:251`). ada loads
 /// the words with `memcpy` on a little-endian host; this uses little-endian loads on every
@@ -736,6 +759,20 @@ mod tests {
                     assert_eq!(got, input.to_ascii_lowercase());
                 }
             }
+        }
+    }
+
+    /// The lowered copy is the byte-loop lowering of the input, in the stack array up to its
+    /// size and on the heap above it.
+    #[test]
+    fn lowered_copy_stack_then_heap() {
+        for len in 0..=20usize {
+            let input: Vec<u8> = (0..len).map(|i| b"AbC-Z.9"[i % 7]).collect();
+            let mut stack = [0u8; 16];
+            let mut heap = Vec::new();
+            let got = lowered_copy(&input, &mut stack, &mut heap).to_vec();
+            assert_eq!(got, input.to_ascii_lowercase(), "{len}");
+            assert_eq!(heap.is_empty(), len <= 16, "{len}");
         }
     }
 

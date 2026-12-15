@@ -134,14 +134,17 @@ impl Url {
         let is_forbidden_or_upper = unicode::contains_forbidden_domain_code_point_or_upper(input);
         if is_forbidden_or_upper & 1 == 0 {
             if is_forbidden_or_upper & 2 != 0 {
-                let mut lowered = input.to_vec();
-                unicode::to_lower_ascii(&mut lowered);
-                if no_xn_dash(&lowered) {
+                // ada: a std::string copy (no heap block up to 15 bytes); here a stack array of
+                // 64 bytes, the heap above.
+                let mut stack = [0u8; 64];
+                let mut heap = Vec::new();
+                let lowered = unicode::lowered_copy(input, &mut stack, &mut heap);
+                if no_xn_dash(lowered) {
                     // ada checks IPv4 before the edit, so a failure leaves the buffer as it is.
-                    if checkers::is_ipv4(&lowered) {
-                        return self.parse_ipv4(&lowered, false, flow);
+                    if checkers::is_ipv4(lowered) {
+                        return self.parse_ipv4(lowered, false, flow);
                     }
-                    self.update_base_hostname(&lowered, flow);
+                    self.update_base_hostname(lowered, flow);
                     // P-2: ada `is_valid = true` (:617).
                     return Ok(());
                 }
