@@ -111,10 +111,6 @@ mod props;
 mod proxy;
 mod realm;
 mod regexp;
-// RX1 as the RegExp backend (RX1 step 5 PR 2, H27): only with the `rx1` feature, off in every ep9
-// build until the flip row; regexp.rs names it as its `Engine` then.
-#[cfg(feature = "rx1")]
-mod regexp_rx1;
 mod runtime;
 mod set_arm_init;
 mod shape;
@@ -219,3 +215,9 @@ mod eval_cache;
 // cited lines above, so their line numbers stay.
 #[doc(hidden)]
 pub mod tier;
+
+// RX1 as the RegExp backend (RX1 step 5 PR 2, H27): `regexp_rx1.rs`, only with the `rx1`
+// feature, off in every ep9 build until the flip row; regexp.rs names it as its `Engine` then.
+// Declared here, after the cited lines above, so their line numbers stay.
+#[cfg(feature = "rx1")]
+mod regexp_rx1;

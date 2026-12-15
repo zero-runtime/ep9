@@ -18,9 +18,6 @@ ep9_platform = { path = "../ep9_platform", features = ["unwind"] } # unit unwind
 # RegExp backends (RX0: regress). ep9_vm is the only crate that depends on ep9_regexp; builtins
 # reach it through Cx part-2 methods (.github/scripts/dep-guards.sh check 14).
 ep9_regexp = { path = "../ep9_regexp" }
-# RX1 (the irregexp port), the RegExp backend behind the `rx1` feature. ep9_vm is its only
-# dependent (.github/scripts/dep-guards.sh check 22).
-ep9_rx1 = { path = "../ep9_rx1", optional = true }
 ep9_value = { path = "../ep9_value" }
 # BigInt digits (dashu now, the V8 `src/bigint` port at M8). ep9_vm is the only crate that
 # depends on ep9_bigint (.github/scripts/dep-guards.sh check 17).
@@ -53,3 +50,10 @@ rx1 = ["dep:ep9_rx1"]
 
 [lints]
 workspace = true
+
+# RX1 (the irregexp port), the RegExp backend behind the `rx1` feature. ep9_vm is its only
+# dependent (.github/scripts/dep-guards.sh check 22). A table of its own here, after the cited
+# lines above, so their line numbers stay.
+[dependencies.ep9_rx1]
+path = "../ep9_rx1"
+optional = true
