@@ -15,13 +15,14 @@
 //! does not wait for it. Then the heap is collected and verified.
 //!
 //! `rx/mjsunit-outcomes.txt` lists each file with its outcome with RX0 and with RX1. The test
-//! fails when the files differ from the rows, when a file's outcome differs from its row for
-//! the engine of this build, and when a file passes with RX0 but not with RX1 and its row does
-//! not name a row of `ep9_vm`'s `src/tests/rx1-known.txt` (the known RX0/RX1 differences that
-//! the ep9_vm test `differential_test262` checks on the same files). It prints one
-//! `RX-MJSUNIT` line per file and a count line. Run: `bash scripts/sync-v8-mjsunit.sh`, then
-//! `cargo test --locked -p ep9_builtins [--features ep9_vm/rx1] --test rx_mjsunit -- --ignored
-//! --nocapture` (CI's job `rx1` runs both, in debug).
+//! fails when the files differ from the rows and when a file's outcome differs from its row for
+//! the engine of this build. No row may pass with RX0 and not with RX1 (`parse_rows` refuses
+//! it; the plain test `outcome_rows_keep_every_rx0_pass` checks the file in every
+//! ep9_builtins test job): a file that RX1 loses fails the RX1 run against its `pass` column,
+//! and a row edited to hide it fails the RX0 run. It prints one `RX-MJSUNIT` line per file and
+//! a count line. Run: `bash scripts/sync-v8-mjsunit.sh`, then `cargo test --locked -p
+//! ep9_builtins [--features ep9_vm/rx1] --test rx_mjsunit -- --ignored --nocapture` (CI's job
+//! `rx1` runs both, in debug).
 
 #[path = "../../ep9_rx1/tests/corpus/mod.rs"]
 mod corpus;
@@ -42,9 +43,6 @@ const SHIM: &str = include_str!("rx/mjsunit-shim.js");
 
 /// The listed outcomes.
 const OUTCOMES: &str = include_str!("rx/mjsunit-outcomes.txt");
-
-/// The known RX0/RX1 differences of the ep9_vm RegExp tests.
-const KNOWN: &str = include_str!("../../ep9_vm/src/tests/rx1-known.txt");
 
 /// The run time after which a file is stopped and counts as `timeout`. On the VM (linux arm64)
 /// the slowest file that passes took 3.8 s in debug and 0.16 s in release, and each file listed
@@ -84,50 +82,48 @@ impl Outcome {
     }
 }
 
-/// One row of the outcome file: the outcomes with RX0 and RX1, and the (flags, pattern) of a
-/// row of `rx1-known.txt` when RX0 passes and RX1 does not.
+/// One row of the outcome file: the outcomes with RX0 and RX1.
+#[derive(Debug)]
 struct Row {
     rx0: Outcome,
     rx1: Outcome,
-    known: Option<(String, String)>,
+}
+
+/// The rows of an outcome file (the form of `rx/mjsunit-outcomes.txt`) by path, or the first
+/// bad line: not 3 tab fields, an outcome that is not pass, fail or timeout, a path twice, or a
+/// file that passes with RX0 and not with RX1. No row may say that: the RX1 run must keep every
+/// RX0 pass (plan section 4.5), so such a file fails the RX1 run against its `pass` column.
+fn parse_rows(text: &str) -> Result<BTreeMap<String, Row>, String> {
+    let mut out = BTreeMap::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let at = format!("mjsunit-outcomes.txt:{}", n + 1);
+        let f: Vec<&str> = line.split('\t').collect();
+        let [path, rx0, rx1] = f[..] else {
+            return Err(format!("{at}: 3 tab fields"));
+        };
+        let (Some(rx0), Some(rx1)) = (Outcome::parse(rx0), Outcome::parse(rx1)) else {
+            return Err(format!("{at}: an outcome is pass, fail or timeout"));
+        };
+        if rx0 == Outcome::Pass && rx1 != Outcome::Pass {
+            return Err(format!(
+                "{at}: {path} passes with RX0 and is listed {} with RX1: the RX1 run must keep \
+                 every RX0 pass",
+                rx1.text()
+            ));
+        }
+        if out.insert(path.to_owned(), Row { rx0, rx1 }).is_some() {
+            return Err(format!("{at}: one row per file"));
+        }
+    }
+    Ok(out)
 }
 
 /// The rows of `rx/mjsunit-outcomes.txt` by path.
 fn rows() -> BTreeMap<String, Row> {
-    let mut out = BTreeMap::new();
-    for (n, line) in OUTCOMES.lines().enumerate() {
-        if line.starts_with('#') || line.trim().is_empty() {
-            continue;
-        }
-        let f: Vec<&str> = line.split('\t').collect();
-        let at = format!("mjsunit-outcomes.txt:{}", n + 1);
-        assert!(f.len() == 3 || f.len() == 5, "{at}: 3 or 5 tab fields");
-        let (Some(rx0), Some(rx1)) = (Outcome::parse(f[1]), Outcome::parse(f[2])) else {
-            panic!("{at}: an outcome is pass, fail or timeout");
-        };
-        let known = (f.len() == 5).then(|| (f[3].to_owned(), f[4].to_owned()));
-        assert_eq!(
-            known.is_some(),
-            rx0 == Outcome::Pass && rx1 != Outcome::Pass,
-            "{at}: a row of rx1-known.txt (fields 4 and 5) only and always when RX0 passes \
-             and RX1 does not"
-        );
-        let old = out.insert(f[0].to_owned(), Row { rx0, rx1, known });
-        assert!(old.is_none(), "{at}: one row per file");
-    }
-    out
-}
-
-/// The (flags, pattern) of each row of `rx1-known.txt`, in its text form (`-` for no flags).
-fn known_pairs() -> BTreeSet<(String, String)> {
-    KNOWN
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-        .filter_map(|l| {
-            let f: Vec<&str> = l.splitn(4, '\t').collect();
-            (f.len() == 4).then(|| (f[1].to_owned(), f[2].to_owned()))
-        })
-        .collect()
+    parse_rows(OUTCOMES).unwrap_or_else(|e| panic!("{e}"))
 }
 
 // ---- the isolate: the builtins and compiler hooks (the form of tests/eval.rs) ----------------
@@ -324,7 +320,6 @@ fn mjsunit_regexp_files() {
         "release"
     };
     let rows = rows();
-    let known = known_pairs();
     let (files, all) = corpus::mjsunit_files();
     let mut problems = Vec::new();
     let mut counts = BTreeMap::new();
@@ -371,29 +366,16 @@ fn mjsunit_regexp_files() {
             problems.push(format!("{rel}: no row in rx/mjsunit-outcomes.txt"));
         }
     }
-    for (rel, row) in &rows {
+    for rel in rows.keys() {
         if !names.contains(rel.as_str()) {
             problems.push(format!(
                 "{rel}: a row but not a runnable file of the checkout"
             ));
         }
-        if let Some(pair) = &row.known
-            && !known.contains(pair)
-        {
-            problems.push(format!(
-                "{rel}: names {} {} but rx1-known.txt has no such row",
-                pair.0, pair.1
-            ));
-        }
     }
-    let lost = rows
-        .values()
-        .filter(|r| r.rx0 == Outcome::Pass && r.rx1 != Outcome::Pass)
-        .count();
     println!(
         "RX-MJSUNIT {build} {profile}: {} files run of {all} with regexp in the path, {} pass, \
-         {} fail, {} timeout; listed RX0 pass {}, RX1 pass {}, RX0-pass-RX1-fail {lost} (each \
-         with a row of rx1-known.txt); {} s",
+         {} fail, {} timeout; listed RX0 pass {}, RX1 pass {} (no row drops an RX0 pass); {} s",
         files.len(),
         counts.get("pass").unwrap_or(&0),
         counts.get("fail").unwrap_or(&0),
@@ -409,4 +391,36 @@ fn mjsunit_regexp_files() {
         problems.join("\n")
     );
     assert!(files.len() >= 90, "{} runnable files", files.len());
+}
+
+/// The committed outcome file parses, and no row can let a file lose its RX0 pass: a row that
+/// passes with RX0 and fails or times out with RX1 is refused, also with more fields (the
+/// review's case: a row that names an unrelated rx1-known.txt pair). Needs no checkout, so it
+/// runs in every ep9_builtins test job.
+#[test]
+fn outcome_rows_keep_every_rx0_pass() {
+    let rows = parse_rows(OUTCOMES).expect("tests/rx/mjsunit-outcomes.txt");
+    assert!(rows.len() >= 90, "{} rows", rows.len());
+    let good =
+        parse_rows("# a comment\n\na.js\tfail\tpass\nb.js\ttimeout\ttimeout\nc.js\tpass\tpass\n")
+            .expect("good rows");
+    assert_eq!(good.len(), 3);
+    assert_eq!(
+        (good["a.js"].rx0, good["a.js"].rx1),
+        (Outcome::Fail, Outcome::Pass)
+    );
+    for (bad, why) in [
+        ("a.js\tpass\tfail", "the RX1 run must keep every RX0 pass"),
+        (
+            "a.js\tpass\ttimeout",
+            "the RX1 run must keep every RX0 pass",
+        ),
+        ("a.js\tpass\tfail\tvi\t\\\\P{ASCII}", "3 tab fields"),
+        ("a.js\tpass", "3 tab fields"),
+        ("a.js\tpass\tok", "an outcome is pass, fail or timeout"),
+        ("a.js\tfail\tfail\na.js\tfail\tfail", "one row per file"),
+    ] {
+        let e = parse_rows(bad).expect_err(bad);
+        assert!(e.contains(why), "{bad:?}: {e}");
+    }
 }
