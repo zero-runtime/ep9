@@ -576,6 +576,19 @@ fn new_hit(scheme_type: SchemeType, max_len: u32) -> Url {
     out
 }
 
+/// The URL of a hit whose buffer and offsets are done, made in one piece (no [`new_hit`]
+/// first, then 2 more writes): the fields of [`new_hit`] and the 2 parts.
+fn hit_url(buffer: Vec<u8>, offsets: UrlComponents, scheme_type: SchemeType, max_len: u32) -> Url {
+    Url {
+        buffer,
+        components: offsets,
+        max_len,
+        scheme_type,
+        host_type: HostType::Default,
+        has_opaque_path: false,
+    }
+}
+
 /// Lowers the ASCII letters of `buffer[start..end]` (ada `unicode::to_lower_ascii` on the host
 /// of the buffer).
 fn lower_host(buffer: &mut [u8], start: usize, end: usize) {
@@ -721,14 +734,8 @@ fn finish_simple_absolute_with_port(
 
     let rest = scan_rest(scan, input, authority_end)?;
 
-    let mut out = new_hit(scheme.scheme_type, max_len);
-    let port_bytes = if parsed_port == OMITTED {
-        0
-    } else {
-        1 + port_decimal_digit_count(parsed_port) as usize
-    };
-
     if !rest.rest_simple {
+        let mut out = new_hit(scheme.scheme_type, max_len);
         let mut buffer = input.get(..host_end)?.to_vec();
         if parsed_port != OMITTED {
             append_canonical_port(&mut buffer, parsed_port);
@@ -755,31 +762,17 @@ fn finish_simple_absolute_with_port(
         return hit(out, &flow);
     }
 
-    let insert_slash = usize::from(!rest.has_path);
-    let tail = input.get(authority_end..)?;
-    let out_len = host_end + port_bytes + insert_slash + tail.len();
-    if out_len == len && insert_slash == 0 && parsed_port != OMITTED {
-        out.buffer = input.to_vec();
+    let port_bytes = if parsed_port == OMITTED {
+        0
     } else {
-        let mut buffer = Vec::with_capacity(out_len);
-        buffer.extend_from_slice(input.get(..host_end)?);
-        if parsed_port != OMITTED {
-            append_canonical_port(&mut buffer, parsed_port);
-        }
-        if insert_slash == 1 {
-            buffer.push(b'/');
-        }
-        buffer.extend_from_slice(tail);
-        out.buffer = buffer;
-    }
-    if has_upper {
-        lower_host(&mut out.buffer, host_start, host_end);
-    }
+        1 + port_decimal_digit_count(parsed_port) as usize
+    };
+    let insert_slash = usize::from(!rest.has_path);
     let pathname_start = host_end + port_bytes;
     // ada adds tail_delta = pathname_start + insert_slash - authority_end (an int32_t) to a
     // position of the rest; each such position is at or after authority_end.
     let moved = |p: usize| pathname_start + insert_slash + (p - authority_end);
-    out.components = hit_components(
+    let offsets = hit_components(
         &HitAt {
             protocol_end: scheme.protocol_end,
             host_start,
@@ -791,7 +784,29 @@ fn finish_simple_absolute_with_port(
         },
         &mut flow,
     );
-    hit(out, &flow)
+    if flow.too_long {
+        return None;
+    }
+    let tail = input.get(authority_end..)?;
+    let out_len = host_end + port_bytes + insert_slash + tail.len();
+    let mut buffer = if out_len == len && insert_slash == 0 && parsed_port != OMITTED {
+        input.to_vec()
+    } else {
+        let mut buffer = Vec::with_capacity(out_len);
+        buffer.extend_from_slice(input.get(..host_end)?);
+        if parsed_port != OMITTED {
+            append_canonical_port(&mut buffer, parsed_port);
+        }
+        if insert_slash == 1 {
+            buffer.push(b'/');
+        }
+        buffer.extend_from_slice(tail);
+        buffer
+    };
+    if has_upper {
+        lower_host(&mut buffer, host_start, host_end);
+    }
+    Some(hit_url(buffer, offsets, scheme.scheme_type, max_len))
 }
 
 /// The simple absolute fast path: an already canonical special URL of the form
@@ -860,11 +875,11 @@ pub(crate) fn try_parse_simple_absolute(
     }
 
     let rest = scan_rest(scan, input, host_end)?;
-    let mut out = new_hit(scheme.scheme_type, max_len);
 
     if !rest.rest_simple {
         // The host is a plain domain. The general helpers finish the path, the query and the
         // fragment, so percent-encoding and dot segments do not parse the authority again.
+        let mut out = new_hit(scheme.scheme_type, max_len);
         out.buffer = input.get(..host_end)?.to_vec();
         if has_upper {
             lower_host(&mut out.buffer, host_start, host_end);
@@ -886,40 +901,38 @@ pub(crate) fn try_parse_simple_absolute(
         return hit(out, &flow);
     }
 
-    let at = if rest.has_path {
-        // ada: assign copies once.
-        out.buffer = input.to_vec();
-        HitAt {
+    // need_slash: with no path the path is "/", put before the query and the fragment, so
+    // they move 1 byte. The rest starts at host_end, with or without a path.
+    let slash = usize::from(!rest.has_path);
+    let offsets = hit_components(
+        &HitAt {
             protocol_end: scheme.protocol_end,
             host_start,
             host_end,
             port: OMITTED,
             pathname_start: rest.path_start,
-            search_start: rest.query_start,
-            hash_start: rest.hash_start,
-        }
+            search_start: rest.query_start.map(|q| q + slash),
+            hash_start: rest.hash_start.map(|h| h + slash),
+        },
+        &mut flow,
+    );
+    if flow.too_long {
+        return None;
+    }
+    let mut buffer = if rest.has_path {
+        // ada: assign copies once.
+        input.to_vec()
     } else {
-        // need_slash: the path is "/", put before the query and the fragment.
         let mut buffer = Vec::with_capacity(len + 1);
         buffer.extend_from_slice(input.get(..host_end)?);
         buffer.push(b'/');
         buffer.extend_from_slice(input.get(host_end..)?);
-        out.buffer = buffer;
-        HitAt {
-            protocol_end: scheme.protocol_end,
-            host_start,
-            host_end,
-            port: OMITTED,
-            pathname_start: host_end,
-            search_start: rest.query_start.map(|q| q + 1),
-            hash_start: rest.hash_start.map(|h| h + 1),
-        }
+        buffer
     };
     if has_upper {
-        lower_host(&mut out.buffer, host_start, host_end);
+        lower_host(&mut buffer, host_start, host_end);
     }
-    out.components = hit_components(&at, &mut flow);
-    hit(out, &flow)
+    Some(hit_url(buffer, offsets, scheme.scheme_type, max_len))
 }
 
 /// The simple relative fast path: `/path`, a path-relative input (`foo`, `c/d?q`), `?query`

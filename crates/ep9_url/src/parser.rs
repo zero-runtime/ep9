@@ -275,8 +275,6 @@ pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>
     max_input_length: u32,
     mut flow: Flow,
 ) -> Result<Url, ParseError> {
-    let mut url = Url::new(max_input_length);
-
     // We refuse to parse URL strings that exceed the maximum input length (the limit of the
     // Options, ada's ada::get_max_input_length(); u64, so a 32-bit usize cannot cut it).
     if user_input.len() as u64 > u64::from(max_input_length) {
@@ -297,6 +295,8 @@ pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>
         return Ok(url);
     }
 
+    // ada makes the URL first; here it is made after the fast entry, which builds its own.
+    let mut url = Url::new(max_input_length);
     let mut state = State::SchemeStart;
 
     let tmp_buffer: Cow<'_, [u8]> = if unicode::has_tabs_or_newline(user_input) {
