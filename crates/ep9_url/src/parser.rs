@@ -238,20 +238,15 @@ fn fast_entry(
 ) -> Option<Url> {
     let Some(base_url) = base_url else {
         let p = user_input;
-        let n = p.len();
-        let host_start = if n >= 8 && p.get(4..7) == Some(b"://") {
-            7
-        } else if n >= 9 && p.get(5..8) == Some(b"://") {
-            8
-        } else {
-            0
+        // ada compares the 3 bytes of "://" one by one (n >= 8, then n >= 9); a slice pattern
+        // gives the same byte compares (a compare of 2 slices calls bcmp), and the host's first
+        // byte with them.
+        let (host_start, host_first) = match p {
+            [_, _, _, _, b':', b'/', b'/', first, ..] => (7, *first),
+            [_, _, _, _, _, b':', b'/', b'/', first, ..] => (8, *first),
+            _ => (0, 0),
         };
-        let host_first = if host_start != 0 {
-            p.get(host_start).copied()
-        } else {
-            None
-        };
-        let skip_ip = host_first.is_some_and(|c| c == b'[' || c.is_ascii_digit());
+        let skip_ip = host_first == b'[' || host_first.is_ascii_digit();
         if skip_ip || (host_start != 0 && fast::authority_has_at(p, host_start)) {
             return None;
         }
