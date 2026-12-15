@@ -2,7 +2,7 @@
 //! functions, only in a build with the cargo feature `url-bench` (no shipped build turns it on).
 //! The global `ep9UrlBench` (writable, not enumerable, configurable, as `URL`) holds:
 //!
-//! | Entry | Step | What runs (the code of [`host_parse`](super::host_parse), cut after the step) |
+//! | Entry | Step | What runs (the code of `host_parse` in url.rs, cut after the step) |
 //! |---|---|---|
 //! | `echo(s, base, out)` | 1 | the host call: gives back its first argument |
 //! | `scan(s, base, out)` | 2 | + the string arguments, the flattens, the view and the ASCII scan: gives the ASCII flag |
