@@ -102,6 +102,7 @@
 use crate::character_sets;
 use crate::checkers;
 use crate::components::{OMITTED, UrlComponents};
+use crate::helpers;
 use crate::scheme::{self, SchemeType};
 use crate::simd::{self, Picked};
 use crate::tables;
@@ -416,11 +417,25 @@ fn path_has_dot_segment(path: &[u8]) -> bool {
 
 /// Whether `host` holds `xn-` in any case: ada's `find("xn-")` on the lowered host
 /// (`parser.cpp:1432-1436`). Lowering changes only `A-Z`, so a window of the lowered host is
-/// `xn-` exactly when the window here is `xn-` in some case. A byte pattern, not a compare of 2
-/// slices (that calls `bcmp` per window).
+/// `xn-` exactly when the window here is `xn-` in some case. Each `-` is found by
+/// `helpers::find_byte` (8 bytes a step), and the 2 bytes before it are tested (lever UP-24):
+/// `xn-` is in the host exactly when some `-` at `p >= 2` has `xn` in some case at `p - 2..p`.
 fn has_xn_dash(host: &[u8]) -> bool {
-    host.windows(3)
-        .any(|w| matches!(w, [b'x' | b'X', b'n' | b'N', b'-']))
+    let mut from = 0;
+    while let Some(k) = host
+        .get(from..)
+        .and_then(|rest| helpers::find_byte(rest, b'-'))
+    {
+        let p = from + k;
+        if p.checked_sub(2)
+            .and_then(|q| host.get(q..p))
+            .is_some_and(|w| matches!(w, [b'x' | b'X', b'n' | b'N']))
+        {
+            return true;
+        }
+        from = p + 1;
+    }
+    false
 }
 
 /// The first position at or after `from` of the 2 bytes `pair`: `std::string_view::find`.
@@ -431,12 +446,11 @@ fn find_pair(hay: &[u8], pair: &[u8; 2], from: usize) -> Option<usize> {
         .map(|p| p + from)
 }
 
-/// The first position at or after `from` of `byte` in `hay`: `std::string_view::find`.
+/// The first position at or after `from` of `byte` in `hay`: `std::string_view::find`, by
+/// `helpers::find_byte` (8 bytes a step, lever UP-24; not `find_byte_from`, whose test-build
+/// count a cost test of the general parser reads).
 fn find_from(hay: &[u8], byte: u8, from: usize) -> Option<usize> {
-    hay.get(from..)?
-        .iter()
-        .position(|&c| c == byte)
-        .map(|p| p + from)
+    helpers::find_byte(hay.get(from..)?, byte).map(|p| p + from)
 }
 
 /// Where the parts after the authority are, and whether every byte of them is copyable as
@@ -1610,7 +1624,7 @@ pub(crate) fn try_can_parse_absolute_fast(input: &[u8]) -> Option<bool> {
     clippy::panic,
     reason = "test code: a failed check panics"
 )]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::parser;
 
@@ -1950,6 +1964,57 @@ mod tests {
 
     /// The host tests read the host as it is (no lowered copy): "xn-" in any case declines, as
     /// ada's find on the lowered host; a mixed-case host that ends in a number declines.
+    /// Every string over `x X n N - a .` of `max` bytes or fewer (`7^0 + .. + 7^max`), each
+    /// passed to `f`.
+    pub(crate) fn every_xn_string(max: usize, mut f: impl FnMut(&[u8])) {
+        const ALPHABET: &[u8; 7] = b"xXnN-a.";
+        let mut buf = Vec::with_capacity(max);
+        for len in 0..=max {
+            let count = 7usize.pow(len as u32);
+            for mut n in 0..count {
+                buf.clear();
+                for _ in 0..len {
+                    buf.push(ALPHABET[n % 7]);
+                    n /= 7;
+                }
+                f(&buf);
+            }
+        }
+    }
+
+    #[test]
+    fn xn_dash_and_find_from_equal_their_old_forms() {
+        // Lever UP-24: has_xn_dash by find_byte equals its windows(3) form on every string over
+        // `x X n N - a .` of 0-7 bytes (960,800; 0-4 under Miri).
+        let max = if cfg!(miri) { 4 } else { 7 };
+        let mut strings = 0;
+        every_xn_string(max, |s| {
+            let old = s
+                .windows(3)
+                .any(|w| matches!(w, [b'x' | b'X', b'n' | b'N', b'-']));
+            assert_eq!(has_xn_dash(s), old, "{s:?}");
+            strings += 1;
+        });
+        assert_eq!(
+            strings,
+            (0..=max as u32).map(|k| 7usize.pow(k)).sum::<usize>()
+        );
+        // find_from against the byte loop at every `from` in 0..=len+1, lengths 0-40.
+        let lens = if cfg!(miri) { 0..=17 } else { 0..=40 };
+        for len in lens {
+            let hay: Vec<u8> = (0..len).map(|k| b"ab#?c#d?"[k % 8]).collect();
+            for byte in *b"#?z" {
+                for from in 0..=len + 1 {
+                    let old = hay
+                        .get(from..)
+                        .and_then(|r| r.iter().position(|&c| c == byte))
+                        .map(|p| p + from);
+                    assert_eq!(find_from(&hay, byte, from), old, "{hay:?} {byte} {from}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn host_tests_on_mixed_case() {
         // has_xn_dash against the lowered compare, for every case of the 3 bytes and others.
