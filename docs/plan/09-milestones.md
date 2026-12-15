@@ -488,3 +488,12 @@ Only the owner posts (D12; [12-governance](./12-governance.md) §5). No work wai
 - The first fuzz run of `url_parse`, `url_idna` and `url_setters` was clean (row URL-FUZZ-FIRST-READ). The speed read is row URL-SPEED-READ. Each number of these runs is provisional (no gate host).
 - The M4 exit 4 read (WPT `url` and `encoding`) has no read row yet.
 - Row URL-PORT-BASE: the port takes the M4 seat first, so RT S5, S6 and lanes L4 and L6 move later (about 5-7 weeks, G). Route ARCH-PERF-TOOLCHAIN starts when block B merges; block B merged with phase U5c.
+
+### 9.7 The speed architecture and the toolchain seams (research 39; appended 2026-12-15)
+
+- Route ARCH-PERF-TOOLCHAIN started on 2026-12-15, when the owner said to restart everything now (row OWNER-RESUME-1215). Research 39 is its plan.
+- RA-1: no bytecode redesign. Only single targeted ABI changes, each with its own lever read. The reopen check REOPEN-BC reads 3 counters of step 0b (row ARCH-BYTECODE).
+- The v1 toolchain scope is hints + units (the TC list of §9.5) plus an opt-in closed-world host mode (TC-8). Full ECMAScript and the guards stay. There is no lean profile (row ARCH-TC-SCOPE).
+- The ARCH code has its own implementer seat, apart from the M4 seat, with tickets A-1 to A-6 (row ARCH-SEAT; the routes are in row ARCH-ROUTES).
+- Two URL bars (row URL-BARS). Parse: `ep9_url` parse time / ada 4.1.1 at or below 1.00 on x64 and arm64, in route URL-PARSE-SPEED (row OWNER-URL-BAR). Loop: S-B, ep9rt / node `--jitless` at or below 1.00, in this route. Each number is provisional (no gate host).
+- The line branch is `m3/m17` = dc99c69c (a `-s ours` merge of main 40120d40 into fd24ec00); side branches are `m3m17/<name>` (row LINE-M3M17).
