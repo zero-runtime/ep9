@@ -661,61 +661,90 @@ The gaps and their next levers (D, from this data only):
 
 ## The A-1 read (row BOUNDARY-SPLIT-READ)
 
-The cells of this section are empty until the timed runs (the orchestrator fills them from the 2
-summaries). Every number: provisional (no gate host).
+The job `vm-a1-job.sh` ran once on ep9-x64 and once on ep9-arm64, both at head f618f97c (branch
+m3m17/arch-a1), over the S-B list: 31 paired rounds + 1 warm-up, 10 timed passes per run, 99,999
+URLs. Both summaries end `A1-SPLIT DONE rc=0`; both run logs end with job rc 0 and the VM stopped.
+Each cell below is copied from the 2 summaries (median [95% interval], as printed). Every number:
+provisional (no gate host). The DL row cites the sha256 of the seal file of the run (the sha256 of
+the job, its run script, the run and wait logs and every output file of both hosts).
 
 | Item | ep9-x64 | ep9-arm64 |
 |---|---|---|
-| head (40 hex) | | |
-| `vm-a1-job.sh` sha256 | | |
-| cpu model, cpus | | |
-| the last line of summary.txt (`A1-SPLIT DONE rc=<n>`) | | |
-| the S-B list: lines kept of the 100,025 DS1 lines | | |
+| head (40 hex) | f618f97c91aff405a717cee463b4706030e5fae3 | f618f97c91aff405a717cee463b4706030e5fae3 |
+| `vm-a1-job.sh` sha256 | 7d93c3487fefea8723e57dbdea0454abe57e9d02a1f8e8e9f1df8c9ab6b43c2b | 7d93c3487fefea8723e57dbdea0454abe57e9d02a1f8e8e9f1df8c9ab6b43c2b |
+| cpu model, cpus | AMD EPYC 9V45 96-Core Processor, 32 | Neoverse-N2, 16 |
+| the last line of summary.txt (`A1-SPLIT DONE rc=<n>`) | `A1-SPLIT DONE rc=0` | `A1-SPLIT DONE rc=0` |
+| the S-B list: lines kept of the 100,025 DS1 lines | 99999 of the 100025 DS1 lines; dropped: 26 fail on node, 0 fail on ep9rt only, 0 parse to other hrefs | 99999 of the 100025 DS1 lines; dropped: 26 fail on node, 0 fail on ep9rt only, 0 parse to other hrefs |
 
 ns per URL, median [95% interval]; "-": no number here (node has no bench host function; a
 paired value between the 2 engines is in the ep9rt column); D: derived, not measured.
 
 | Row | x64 ep9rt | x64 node --jitless | arm64 ep9rt | arm64 node --jitless |
 |---|---|---|---|---|
-| loop | | | | |
-| canparse | | | | |
-| new | | | | |
-| href | | | | |
-| s1 | | - | | - |
-| s2 | | - | | - |
-| s3 | | - | | - |
-| s4 | | - | | - |
-| j1 | | | | |
-| j2 | | | | |
-| j3 | | | | |
-| j4 | | | | |
-| j5 | | | | |
-| step 1 = s1 - loop (share of href; + the loop-body difference) | | - | | - |
-| step 2 = s2 - s1 (share of href) | | - | | - |
-| step 3 = s3 - s2 (share of href) | | - | | - |
-| step 4 = s4 - s3 (share of href) | | - | | - |
-| host part = s4 - loop (share of href; + the loop-body difference) | | - | | - |
-| node residual = new - j1 - j4 + loop (D; not node's host part alone) | - | | - | |
-| ep9rt host part - node residual (paired; G: a lower bound of the host gap) | | - | | - |
-| net j1 = j1 - loop | | | | |
-| net j2 = j2 - loop | | | | |
-| net j3 = j3 - loop | | | | |
-| net j4 = j4 - loop | | | | |
-| net j5 = j5 - loop | | | | |
-| gap j1: net ep9rt - net node (paired) | | - | | - |
-| gap j2 | | - | | - |
-| gap j3 | | - | | - |
-| gap j4 | | - | | - |
-| gap j5 | | - | | - |
-| j1 - j2 (the private names) | | | | |
-| s1 - j5 (a host call over a JS call) | | - | | - |
-| closure: pred / href [interval], IQR | | - | | - |
-| closure: residual href - pred (ns) | | - | | - |
-| closure: word | | - | | - |
-| closure against new (information) | | - | | - |
-| bench build check: ep9rt-default href / ep9rt href | | - | | - |
+| loop | 8.8 [8.8-8.9] | 13.9 [13.8-13.9] | 15.9 [15.2-16.6] | 30.5 [30.4-30.5] |
+| canparse | 151.4 [150.3-152.6] | 179.4 [177.8-180.5] | 253.6 [252.2-255.2] | 330.1 [329.2-330.8] |
+| new | 751.5 [746.1-753.8] | 561.4 [557.6-564.6] | 1019.7 [1017.2-1021.5] | 921.5 [915.3-928.1] |
+| href | 962.8 [958.1-967.8] | 652.5 [650.3-658.4] | 1275.1 [1272.6-1277.0] | 1089.6 [1082.3-1093.5] |
+| s1 | 29.1 [29.0-29.3] | - | 60.6 [59.6-61.2] | - |
+| s2 | 47.9 [47.5-48.3] | - | 82.7 [82.2-83.8] | - |
+| s3 | 88.9 [88.7-89.0] | - | 161.3 [160.7-161.7] | - |
+| s4 | 154.4 [154.1-155.4] | - | 272.5 [271.4-272.9] | - |
+| j1 | 228.0 [224.9-230.0] | 90.7 [90.0-91.7] | 386.1 [384.4-387.5] | 206.0 [205.8-206.5] |
+| j2 | 150.2 [149.4-150.9] | 77.3 [76.8-78.0] | 249.0 [247.0-250.0] | 170.8 [170.3-171.4] |
+| j3 | 104.5 [104.2-104.9] | 82.7 [82.1-83.1] | 191.3 [191.0-191.5] | 166.8 [166.7-167.0] |
+| j4 | 116.1 [115.5-116.9] | 124.8 [123.1-127.2] | 180.9 [179.6-181.4] | 242.8 [241.8-244.0] |
+| j5 | 23.9 [23.8-24.2] | 22.9 [22.5-23.2] | 52.4 [51.2-52.9] | 57.6 [57.5-57.7] |
+| step 1 = s1 - loop (share of href; + the loop-body difference) | 20.3 [20.1-20.5], 2.1% | - | 44.8 [43.3-45.3], 3.5% | - |
+| step 2 = s2 - s1 (share of href) | 18.7 [18.2-19.1], 1.9% | - | 22.3 [21.7-23.7], 1.7% | - |
+| step 3 = s3 - s2 (share of href) | 41.0 [40.6-41.5], 4.3% | - | 78.3 [77.2-79.1], 6.1% | - |
+| step 4 = s4 - s3 (share of href) | 65.6 [65.0-66.2], 6.8% | - | 111.0 [110.4-111.7], 8.7% | - |
+| host part = s4 - loop (share of href; + the loop-body difference) | 145.5 [145.1-146.5], 15.1% | - | 256.3 [255.5-257.0], 20.1% | - |
+| node residual = new - j1 - j4 + loop (D; not node's host part alone) | - | 360.1 [355.1-363.2] | - | 503.5 [497.2-507.6] |
+| ep9rt host part - node residual (paired; G: a lower bound of the host gap) | -213.5 [-217.1--208.1] | - | -245.1 [-251.8--240.9] | - |
+| net j1 = j1 - loop | 219.2 [216.1-221.0] | 76.9 [76.1-77.8] | 370.3 [369.1-371.2] | 175.6 [175.4-176.0] |
+| net j2 = j2 - loop | 140.9 [140.3-142.1] | 63.3 [63.0-63.9] | 232.8 [231.7-234.9] | 140.2 [139.8-140.8] |
+| net j3 = j3 - loop | 95.7 [95.1-96.0] | 68.7 [68.3-69.0] | 175.3 [174.5-176.1] | 136.3 [136.2-136.6] |
+| net j4 = j4 - loop | 107.4 [106.3-108.0] | 111.0 [109.3-113.2] | 164.5 [163.9-165.7] | 212.2 [211.3-213.6] |
+| net j5 = j5 - loop | 15.1 [15.0-15.4] | 8.8 [8.6-9.4] | 35.9 [34.6-37.0] | 27.1 [27.0-27.3] |
+| gap j1: net ep9rt - net node (paired) | 142.2 [139.1-143.9] | - | 194.8 [192.8-195.4] | - |
+| gap j2 | 77.9 [77.4-79.6] | - | 92.2 [91.8-94.1] | - |
+| gap j3 | 27.0 [26.0-27.7] | - | 38.7 [38.1-39.2] | - |
+| gap j4 | -3.4 [-6.1--1.5] | - | -47.4 [-49.0--46.5] | - |
+| gap j5 | 6.2 [5.9-6.5] | - | 8.7 [7.4-10.0] | - |
+| j1 - j2 (the private names) | 76.4 [74.9-79.2] | 13.6 [12.5-15.0] | 136.9 [135.8-137.7] | 35.1 [34.8-36.3] |
+| s1 - j5 (a host call over a JS call) | 5.1 [5.0-5.5] | - | 8.6 [7.4-9.3] | - |
+| closure: pred / href [interval], IQR | 0.5993 [0.5928-0.6007] IQR 2.2% | - | 0.7704 [0.7685-0.7724] IQR 0.8% | - |
+| closure: residual href - pred (ns) | 385.9 [382.3-392.8] | - | 293.1 [290.6-295.7] | - |
+| closure: word | fails (the median is outside 0.95-1.05) | - | fails (the median is outside 0.95-1.05) | - |
+| closure against new (information) | 0.6414 [0.6362-0.6446] IQR 1.7% | - | 0.7909 [0.7892-0.7936] IQR 1.1% | - |
+| bench build check: ep9rt-default href / ep9rt href | 1.0023 [0.9958-1.0082] IQR 1.9% | - | 1.0084 [1.0030-1.0111] IQR 1.1% | - |
+
+The closure, as printed (R39 ticket A-1 asks for "holds" on both hosts): x64 pred / href 0.5993
+"fails", arm64 0.7704 "fails" (the median is outside 0.95-1.05 on both hosts). The residual
+href - pred is 385.9 [382.3-392.8] ns on x64 and 293.1 [290.6-295.7] ns on arm64. So the
+acceptance of A-1 is not met. The word is stated once: no run is repeated to reach "holds". The
+parts of the split hold about 60% (x64) and 77% (arm64) of href (D: pred / href); the known small
+biases above are each a few interpreter steps (G), far below the residual. What the residual holds
+is not measured here: it is the open item of this read. The bench build check (information):
+ep9rt-default href / ep9rt href is 1.0023 [0.9958-1.0082] on x64 and 1.0084 [1.0030-1.0111] on
+arm64.
 
 What the split shows (D, from this data only; each line names the form of R39 section 2.4 it
-feeds: B-1 and B-2 = ticket A-3, B-3 = ticket A-2, B-4 = E8, B-6 only if step 1 shows it):
+feeds: B-1 and B-2 = ticket A-3, B-3 = ticket A-2, B-4 = E8, B-6 only if step 1 shows it; each
+pair of numbers is x64, then arm64):
 
-- (after the data)
+- A-2 (form B-3, the JS class shape; j1 - j2 also feeds B-4 = E8): j1, the construct, is the
+  largest twin on ep9rt (net 219.2 and 370.3 ns) and has the largest paired gap to node --jitless
+  (142.2 and 194.8 ns). Its private premium j1 - j2 is 76.4 and 136.9 ns on ep9rt, 13.6 and 35.1
+  on node. j3, the href getter, has a gap of 27.0 and 38.7 ns. j4, the context copy, costs 107.4
+  and 164.5 ns on ep9rt but is under node's j4 (gap -3.4 and -47.4 ns).
+- A-3 (forms B-1 and B-2): step 4, the 9 numbers and the href string, is the largest of the 4
+  steps on both hosts: 65.6 and 111.0 ns, 6.8% and 8.7% of href. This data does not split it
+  between B-1 (the 9 `set_index` calls) and B-2 (the href string).
+- B-6: step 1 does not show it. Step 1 is 20.3 and 44.8 ns (2.1% and 3.5% of href, with the
+  loop-body difference), and a host call costs 5.1 and 8.6 ns more than an empty JS call (s1 - j5).
+- Steps 2 and 3 feed no form of R39 section 2.4: step 2 (flatten, view, ASCII scan) is 18.7 and
+  22.3 ns, step 3 (`ep9_url::parse`) 41.0 and 78.3 ns (4.3% and 6.1% of href).
+- The host part against node: the node residual (360.1 and 503.5 ns) is at least node's host part
+  (G), so ep9rt host part - node residual (-213.5 and -245.1 ns), a lower bound of the host gap, is
+  below 0. This data does not show whether ep9rt's host part is slower than node's.
