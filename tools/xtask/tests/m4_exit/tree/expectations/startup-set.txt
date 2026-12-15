@@ -1,0 +1,5 @@
+# STARTUP-SET (the m4-exit fixture: the 3 rows that parts 1, 2b and 8a read)
+# Columns: <id> <status> <source>
+ep9-e-0                  TBD     -
+typescript-js-1-call     TBD     -
+tsc/small-project        TBD     -

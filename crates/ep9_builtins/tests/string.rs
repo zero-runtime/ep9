@@ -619,19 +619,25 @@ fn termination_stops_the_string_loops() {
 
 /// OXC-PERF wave 2 STR-SEARCH-SIMD: indexOf, lastIndexOf, includes, startsWith, endsWith,
 /// split, replace and replaceAll on flat, rope, slice and atom strings, Latin-1 and UTF-16,
-/// with lone surrogates, empty search strings and every position clamp (node v26.13.1: the
-/// row count and a hash of every result row, then two rows in full).
-#[test]
-fn search_methods_on_every_string_kind_and_position() {
-    assert_eq!(
-        common::run_both(
-            r#"var x = 'cdefghijklmno', r = 'ab' + x + 'Āz' + x, long = 'abcdefghijklmnopqrstuvwxyz0123456789abc', sl = long.substring(3, 36);
+/// with lone surrogates, empty search strings and every position clamp (node v26.13.1).
+///
+/// The script makes [`SEARCH_ROWS`] result rows: 9 strings (`hs`) by 18 search strings (`ns`).
+/// Row `i * 18 + j` is string `i` with search string `j`. The rows run in [`SEARCH_PARTS`]
+/// tests (made by `search_parts!`), so that libtest runs them on all its threads. Part `k`
+/// makes each row whose number modulo `PARTS` is `k` (a line before the script sets `PART`
+/// and `PARTS`), with the same inputs and the same calls. For each of its rows, the part
+/// prints the row number, the hash of the row and the length of the row. Then it prints row
+/// 58 and row 99 in full if they are its rows. The expected hash and length of each row are
+/// node's ([`SEARCH_ROW_HASH`], [`SEARCH_ROW_LEN`]), and node prints the expected lines of each
+/// part. The check over all the rows is [`search_methods_on_every_string_kind_and_position_rows`].
+const SEARCH_SRC: &str = r#"var x = 'cdefghijklmno', r = 'ab' + x + 'Āz' + x, long = 'abcdefghijklmnopqrstuvwxyz0123456789abc', sl = long.substring(3, 36);
 var u = '😀smile😁grin😀smile' + x, o = {}; o[r] = 1; var k = Object.keys(o)[0];
 var hs = ['', 'a', 'abcabc', r, sl, u, k, long + long + long, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab'];
 var ns = ['', 'a', 'b', 'c', 'abc', 'cde', 'oĀ', 'Ā', 'z', '\ude00', '\ud83d', '😀', 'smile', 'xyz0', 'aab', 'nmo', 'mnoĀ', 'ab' + x];
 var ps = [undefined, NaN, -Infinity, Infinity, -0, -1, 0, 1, 1.5, 2, 3, 14, 16, 17, 30, 40, 1e10, '2', { valueOf: function () { return 3; } }];
-var out = [];
+var out = [], at = [];
 for (var i = 0; i < hs.length; i++) for (var j = 0; j < ns.length; j++) {
+  if ((i * ns.length + j) % PARTS !== PART) continue;
   var h = hs[i], n = ns[j], row = [];
   for (var q = 0; q < ps.length; q++) {
     var p = ps[q];
@@ -639,17 +645,188 @@ for (var i = 0; i < hs.length; i++) for (var j = 0; j < ns.length; j++) {
   }
   row.push(h.indexOf(n), h.lastIndexOf(n), h.split(n).length, h.split(n).join('|').length, h.replace(n, '#').length, h.replaceAll(n, '#').length);
   out.push(row.join(','));
+  at.push(i * ns.length + j);
 }
-var s = 0; for (var i = 0; i < out.length; i++) for (var c = 0; c < out[i].length; c++) s = (s * 31 + out[i].charCodeAt(c)) % 1000000007;
-print(out.length, s);
-print(out[3 * ns.length + 4], out[5 * ns.length + 9]);"#
-        ),
-        lines(&[
-            "162 541106930",
-            "0,0,1,1,0,0,0,1,1,0,0,0,1,1,0,-1,0,0,0,0,0,0,1,1,0,0,0,1,1,0,0,0,1,1,0,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,1,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,1,0,0,2,28,28,28 1,14,1,0,0,1,14,1,0,0,1,-1,1,0,0,-1,14,0,0,0,1,-1,1,0,0,1,-1,1,0,0,1,-1,1,0,0,1,1,1,1,0,1,1,1,1,0,14,1,1,0,1,14,1,1,0,0,14,14,1,1,0,-1,14,0,0,0,-1,14,0,0,0,-1,14,0,0,0,-1,14,0,0,0,-1,14,0,0,0,14,1,1,0,1,14,1,1,0,0,1,14,3,33,33,33"
-        ])
+for (var i = 0; i < out.length; i++) {
+  var s = 0; for (var c = 0; c < out[i].length; c++) s = (s * 31 + out[i].charCodeAt(c)) % 1000000007;
+  print(at[i], s, out[i].length);
+}
+for (var i = 0; i < out.length; i++) if (at[i] === 3 * ns.length + 4 || at[i] === 5 * ns.length + 9) print(out[i]);"#;
+
+/// The number of part tests of [`SEARCH_SRC`].
+const SEARCH_PARTS: usize = 8;
+
+/// The number of result rows of [`SEARCH_SRC`] (9 strings by 18 search strings).
+const SEARCH_ROWS: usize = 162;
+
+/// Node's line for all the rows: the row count and one hash of all the rows (over each code
+/// unit of each row, in row order: `s = (s * 31 + unit) % 1000000007`).
+const SEARCH_ALL: &str = "162 541106930";
+
+/// Node's rows 58 and 99 (`3 * ns.length + 4` and `5 * ns.length + 9`), with a space between.
+const SEARCH_FULL: &str = "0,0,1,1,0,0,0,1,1,0,0,0,1,1,0,-1,0,0,0,0,0,0,1,1,0,0,0,1,1,0,0,0,1,1,0,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,1,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,1,0,0,2,28,28,28 1,14,1,0,0,1,14,1,0,0,1,-1,1,0,0,-1,14,0,0,0,1,-1,1,0,0,1,-1,1,0,0,1,-1,1,0,0,1,1,1,1,0,1,1,1,1,0,14,1,1,0,1,14,1,1,0,0,14,14,1,1,0,-1,14,0,0,0,-1,14,0,0,0,-1,14,0,0,0,-1,14,0,0,0,-1,14,0,0,0,14,1,1,0,1,14,1,1,0,0,1,14,3,33,33,33";
+
+/// The numbers of the 2 rows of [`SEARCH_FULL`].
+const SEARCH_FULL_ROWS: [usize; 2] = [3 * 18 + 4, 5 * 18 + 9];
+
+/// The rows of part `k` of `n`: each row number that is `k` modulo `n`, in order.
+fn search_part_rows(k: usize, n: usize) -> impl Iterator<Item = usize> {
+    (k..SEARCH_ROWS).step_by(n)
+}
+
+/// Runs part `k` of `n` of [`SEARCH_SRC`] with and without GC stress (`common::run_both`), and
+/// compares its lines with node's lines.
+fn search_part(k: usize, n: usize) {
+    let started = std::time::Instant::now();
+    let src = format!("var PART = {k}, PARTS = {n};\n{SEARCH_SRC}");
+    let rows: Vec<usize> = search_part_rows(k, n).collect();
+    let mut want: Vec<String> = rows
+        .iter()
+        .map(|&f| format!("{f} {} {}", SEARCH_ROW_HASH[f], SEARCH_ROW_LEN[f]))
+        .collect();
+    let (row58, row99) = SEARCH_FULL.split_once(' ').expect("2 rows");
+    for (f, row) in SEARCH_FULL_ROWS.into_iter().zip([row58, row99]) {
+        if rows.contains(&f) {
+            want.push(row.to_string());
+        }
+    }
+    // `run_both` takes a `&'static str`: the text of the part stays to the end of the process.
+    assert_eq!(
+        common::run_both(Box::leak(src.into_boxed_str())),
+        Ok(want),
+        "search part {k} of {n}"
+    );
+    eprintln!(
+        "search part {k} of {n}: {:.1} s",
+        started.elapsed().as_secs_f64()
     );
 }
+
+/// Makes one test for each part of [`SEARCH_SRC`] (the test calls [`search_part`]), and
+/// [`SEARCH_PART_TESTS`], the list of their parts.
+macro_rules! search_parts {
+    ($($name:ident = $k:literal),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                search_part($k, SEARCH_PARTS);
+            }
+        )*
+
+        /// The part of each test that `search_parts!` makes.
+        const SEARCH_PART_TESTS: &[usize] = &[$($k),*];
+    };
+}
+
+search_parts! {
+    search_methods_on_every_string_kind_and_position_part_0 = 0,
+    search_methods_on_every_string_kind_and_position_part_1 = 1,
+    search_methods_on_every_string_kind_and_position_part_2 = 2,
+    search_methods_on_every_string_kind_and_position_part_3 = 3,
+    search_methods_on_every_string_kind_and_position_part_4 = 4,
+    search_methods_on_every_string_kind_and_position_part_5 = 5,
+    search_methods_on_every_string_kind_and_position_part_6 = 6,
+    search_methods_on_every_string_kind_and_position_part_7 = 7,
+}
+
+/// The check over all the rows of the [`SEARCH_SRC`] parts (no JS runs):
+/// - there is one test for each part, and the parts take each row exactly once;
+/// - node's row hashes and row lengths fold to node's line for all the rows ([`SEARCH_ALL`]):
+///   the hash of the rows before row `f`, then row `f`, is `before * 31^len(f) + hash(f)`
+///   modulo 1000000007;
+/// - the 2 rows of [`SEARCH_FULL`] have the hash and the length of their rows.
+///
+/// So when each part passes, ep9 gives node's line for all the rows and node's 2 full rows.
+#[test]
+fn search_methods_on_every_string_kind_and_position_rows() {
+    const P: u64 = 1_000_000_007;
+    let mut parts = SEARCH_PART_TESTS.to_vec();
+    parts.sort_unstable();
+    assert_eq!(
+        parts,
+        (0..SEARCH_PARTS).collect::<Vec<_>>(),
+        "one test for each part"
+    );
+    let mut taken = [0u32; SEARCH_ROWS];
+    for &k in SEARCH_PART_TESTS {
+        for f in search_part_rows(k, SEARCH_PARTS) {
+            taken[f] += 1;
+        }
+    }
+    assert_eq!(taken, [1; SEARCH_ROWS], "each row in exactly one part");
+    let hash = |row: &str| {
+        row.encode_utf16()
+            .fold(0, |s, c| (s * 31 + u64::from(c)) % P)
+    };
+    let mut all = 0;
+    for (&h, &len) in SEARCH_ROW_HASH.iter().zip(&SEARCH_ROW_LEN) {
+        let shift = (0..len).fold(1, |p, _| p * 31 % P);
+        all = (all * shift + u64::from(h)) % P;
+    }
+    assert_eq!(
+        format!("{SEARCH_ROWS} {all}"),
+        SEARCH_ALL,
+        "the fold of the row hashes"
+    );
+    let (row58, row99) = SEARCH_FULL.split_once(' ').expect("2 rows");
+    for (f, row) in SEARCH_FULL_ROWS.into_iter().zip([row58, row99]) {
+        assert_eq!(
+            (hash(row), row.len()),
+            (
+                u64::from(SEARCH_ROW_HASH[f]),
+                usize::from(SEARCH_ROW_LEN[f])
+            ),
+            "row {f}"
+        );
+    }
+}
+
+/// Node's hash of each row of [`SEARCH_SRC`] (`s = (s * 31 + unit) % 1000000007` over the code
+/// units of the row), by row number: 3 lines for each string `hs[i]` (6 rows on a line).
+#[rustfmt::skip]
+const SEARCH_ROW_HASH: [u32; SEARCH_ROWS] = [
+    916846052, 874933448, 874933448, 874933448, 874933448, 874933448,
+    874933448, 874933448, 874933448, 874933448, 874933448, 874933448,
+    874933448, 874933448, 874933448, 874933448, 874933448, 874933448,
+    973321031, 945089466, 875857931, 875857931, 875857931, 875857931,
+    875857931, 875857931, 875857931, 875857931, 875857931, 875857931,
+    875857931, 875857931, 875857931, 875857931, 875857931, 875857931,
+    949654529, 917051466, 886702155, 10293714, 435551224, 880480346,
+    880480346, 880480346, 880480346, 880480346, 880480346, 880480346,
+    880480346, 880480346, 880480346, 880480346, 880480346, 880480346,
+    670270639, 30285364, 467888075, 171668470, 377873764, 373564133,
+    47647878, 312287889, 782373537, 122015324, 122015324, 122015324,
+    122015324, 122015324, 122015324, 122015324, 594543685, 249495335,
+    863087581, 784615729, 784615729, 784615729, 784615729, 784615729,
+    784615729, 784615729, 291481267, 784615729, 784615729, 784615729,
+    784615729, 78455812, 784615729, 784615729, 784615729, 784615729,
+    863087581, 784615729, 784615729, 741056217, 784615729, 965989285,
+    784615729, 784615729, 784615729, 870671220, 616602850, 576729765,
+    189816744, 784615729, 784615729, 784615729, 784615729, 784615729,
+    670270639, 30285364, 467888075, 171668470, 377873764, 373564133,
+    47647878, 312287889, 782373537, 122015324, 122015324, 122015324,
+    122015324, 122015324, 122015324, 122015324, 594543685, 249495335,
+    974150602, 24638776, 34622686, 657257944, 651709131, 713822221,
+    265302390, 265302390, 392006822, 265302390, 265302390, 265302390,
+    265302390, 849510735, 265302390, 265302390, 265302390, 719495491,
+    892986366, 507107877, 565523447, 523086264, 523086264, 523086264,
+    523086264, 523086264, 523086264, 523086264, 523086264, 523086264,
+    523086264, 523086264, 351769160, 523086264, 523086264, 523086264,
+];
+
+/// Node's length of each row of [`SEARCH_SRC`], by row number: 1 line for each string `hs[i]`.
+#[rustfmt::skip]
+const SEARCH_ROW_LEN: [u16; SEARCH_ROWS] = [
+    201, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241,
+    201, 214, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241,
+    203, 208, 212, 214, 208, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241,
+    222, 217, 219, 227, 217, 227, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 217,
+    222, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244,
+    222, 244, 244, 244, 244, 244, 244, 244, 244, 229, 221, 227, 228, 244, 244, 244, 244, 244,
+    222, 217, 219, 227, 217, 227, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 217,
+    233, 231, 233, 233, 231, 227, 247, 247, 252, 247, 247, 247, 247, 252, 247, 247, 247, 224,
+    222, 222, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244, 244,
+];
 
 /// STR-SEARCH-SIMD: searches longer than one poll window (256 code units) and search strings
 /// longer than one compare pass, the order ToString(this), ToString(search), position, and

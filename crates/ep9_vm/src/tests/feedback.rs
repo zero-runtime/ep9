@@ -108,7 +108,7 @@ fn with_info<T>(iso: &Isolate, id: usize, f: impl FnOnce(&Runtime, &FunctionInfo
 
 /// Checks the vector of `fi` against OM-12 (if it has one) and returns the state.
 fn state(fi: &FunctionInfo) -> State {
-    if let Some(v) = feedback::vector(fi) {
+    if let Some(v) = super::nl1::vector_of(fi) {
         check_vector(fi, v);
     }
     State {
@@ -576,7 +576,7 @@ fn the_feedback_mode_is_written_once() {
         assert_eq!(exec::feedback_mode(&iso.rt), first);
         assert_eq!(exec::records(&iso.rt), first == Feedback::FULL);
         let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            exec::install(&iso.rt, ExecOptions::jitless().feedback(second));
+            let _ = exec::install(&iso.rt, ExecOptions::jitless().feedback(second));
         }));
         let msg = again.expect_err("a second write of the options panics");
         let msg = msg

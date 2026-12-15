@@ -38,7 +38,7 @@ use crate::{
 
 /// The pair or the fused opcode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Form {
+pub(super) enum Form {
     Pair,
     Fused,
 }
@@ -368,7 +368,7 @@ const RECEIVERS: &[&str] = &[
     "m1",
 ];
 
-fn receivers(cx: &mut Cx<'_>) -> JsResult<()> {
+pub(super) fn receivers(cx: &mut Cx<'_>) -> JsResult<()> {
     let rt = cx.inner().rt();
     let p = object_prototype(rt);
     let o = object_with(rt, p, &[("x", int(1)), ("length", int(11))]);
@@ -517,7 +517,7 @@ const PREFIXED_RECEIVERS: &[&str] = &[
     "m1",
 ];
 
-fn named_unit(form: Form) -> VerifiedUnit {
+pub(super) fn named_unit(form: Form) -> VerifiedUnit {
     named_unit_of(form, ONE_BYTE, RECEIVERS)
 }
 

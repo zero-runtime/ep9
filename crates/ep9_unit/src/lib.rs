@@ -16,16 +16,27 @@
 //! ([`layout_text`]) and `container-history.txt` (one layout fingerprint per container
 //! version). `EP9_BLESS=1 cargo test -p ep9_unit` rewrites the first two and appends a new
 //! version line to the history; it never rewrites an existing history line.
+//!
+//! [`snapshot`] is the startup snapshot blob (A1, H13): its format, validator and header writer.
+//!
+//! The A1 files (docs/plan/notes/a1-design.md sections 2-4): [`cache`] is the code cache (an
+//! entry `.ep9cc` = a 64-byte envelope and one CompiledUnit with no source; key text version
+//! 1), [`bunit`] opens a bytecode unit (`.ep9u`, a container with a `bytecode` and a `source`
+//! section), and `blob` (feature `aot`) writes one. No binary uses them yet.
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod bunit;
+pub mod cache;
 mod check;
 mod codes;
 pub mod functions;
 mod header;
 mod host;
 mod layout;
+pub mod sites;
 pub mod size;
+pub mod snapshot;
 
 pub use check::{Outcome, Verdict, check, check_linked, unit_section, verdict};
 pub use codes::{Contract, SectionKind, TEXT_ALIGN_LOG2, Versions, cpu, target_abi, target_arch};
@@ -46,3 +57,8 @@ pub use layout::{
 /// (`tests/common/mod.rs`).
 #[cfg(feature = "aot")]
 pub mod obj;
+
+/// The container writer (A1, feature `aot`): [`blob::write_container`] and the bytecode unit
+/// of `ep9c build --bytecode` ([`blob::write_unit`]).
+#[cfg(feature = "aot")]
+pub mod blob;

@@ -78,7 +78,7 @@ pub(crate) fn number<'s>(n: u64) -> Local<'s> {
 
 /// Set(R, "lastIndex", 𝔽(n), true).
 pub(crate) fn set_last_index<'s>(cx: &mut Cx<'s>, r: Local<'s, JsObject>, n: u64) -> JsResult<()> {
-    cx.set(r, "lastIndex", number(n), true)?;
+    put_last_index(cx, r, number(n))?;
     Ok(())
 }
 
@@ -122,7 +122,7 @@ pub(crate) fn builtin_match<'s>(
     // 1. Let length be the length of S.
     let length = cx.string_len(s) as u64;
     // 2. Let lastIndex be ℝ(? ToLength(! Get(R, "lastIndex"))).
-    let li = cx.get(r, "lastIndex")?;
+    let li = get_last_index(cx, r)?;
     let mut last_index = cx.to_length(li)?;
     // 3. Let flags be R.[[OriginalFlags]].
     let bits = flag_bits(cx, r)?;
@@ -360,8 +360,8 @@ pub(crate) fn is_builtin_exec<'s>(cx: &Cx<'s>, f: Local<'s>) -> bool {
     cx.is_builtin(f, super::MODULE.id(def::EXEC))
 }
 
-/// RegExpExec ( R, S ) (§22.2.7.1).
-pub(crate) fn regexp_exec<'s>(
+/// RegExpExec ( R, S ) (§22.2.7.1): the spec steps ([`regexp_exec`] tries its glue first).
+fn regexp_exec_steps<'s>(
     cx: &mut Cx<'s>,
     r: Local<'s, JsObject>,
     s: Local<'s, JsString>,
@@ -415,7 +415,7 @@ impl<'s> Exec<'s> {
             Exec::Object(o) => Ok(o.value()),
             Exec::Record(m) => {
                 let bits = flag_bits(cx, r)?;
-                Ok(match_array(cx, s, m, bits)?.value())
+                Ok(result_array(cx, s, m, bits)?.value())
             }
         }
     }
@@ -435,4 +435,78 @@ impl<'s> Exec<'s> {
             }
         }
     }
+}
+
+// ---- RX-GLUE-FAST: the glue in place of the property steps ----------------------------------
+//
+// Below the cited lines above (H20, H31): each entry point runs the ep9_vm glue
+// (`Cx::regexp_exec_is_builtin`, `Cx::regexp_last_index`, `Cx::regexp_set_last_index`,
+// `Cx::regexp_match_array`, human fast paths) and else the spec steps above, so the result is
+// the result of the spec steps.
+
+/// RegExpExec ( R, S ) (§22.2.7.1). When `Get(R, "exec")` gives the builtin exec of the
+/// current realm with nothing observable (`Cx::regexp_exec_is_builtin`: R is a RegExp with only
+/// `lastIndex` own and the realm's `%RegExp.prototype%`, whose own data `exec` is the builtin),
+/// steps 1-2 are `Call(exec, R, «S»)` of the builtin, that is RegExpBuiltinExec(R, S): it runs
+/// with no Get. Else the spec steps.
+pub(crate) fn regexp_exec<'s>(
+    cx: &mut Cx<'s>,
+    r: Local<'s, JsObject>,
+    s: Local<'s, JsString>,
+) -> JsResult<Exec<'s>> {
+    if cx.regexp_exec_is_builtin(r, super::MODULE.id(def::EXEC)) {
+        return Ok(match builtin_match(cx, r, s)? {
+            Some(m) => Exec::Record(m),
+            None => Exec::Null,
+        });
+    }
+    regexp_exec_steps(cx, r, s)
+}
+
+/// ? Get(R, "lastIndex"): for a RegExp object its own data property, read in place
+/// (`Cx::regexp_last_index`: no key, no prototype, no JS); for any other object the Get.
+pub(crate) fn get_last_index<'s>(cx: &mut Cx<'s>, r: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    match cx.regexp_last_index(r) {
+        Some(v) => Ok(v),
+        None => cx.get(r, "lastIndex"),
+    }
+}
+
+/// ? Set(R, "lastIndex", v, true): for a RegExp object whose own `lastIndex` is writable the
+/// value is stored in place (`Cx::regexp_set_last_index`); else the Set, which throws for a
+/// read-only `lastIndex` and runs a setter of any other object.
+pub(crate) fn put_last_index<'s>(
+    cx: &mut Cx<'s>,
+    r: Local<'s, JsObject>,
+    v: Local<'s>,
+) -> JsResult<()> {
+    if cx.regexp_set_last_index(r, v) {
+        return Ok(());
+    }
+    cx.set(r, "lastIndex", v, true)?;
+    Ok(())
+}
+
+/// Steps 17-34 of RegExpBuiltinExec (§22.2.7.2) for the match `m` of a RegExp with flag bits
+/// `bits` in `s`: for a pattern with no named group the array with its cached shape and its
+/// fields stored in place (`Cx::regexp_match_array`; with the d flag the indices array of
+/// [`indices_array`] first), else [`match_array`]. The same properties either way: the
+/// elements, `index`, `input`, `groups`, then `indices`, each a {w, e, c} data property.
+pub(crate) fn result_array<'s>(
+    cx: &mut Cx<'s>,
+    s: Local<'s, JsString>,
+    m: &MatchRecord,
+    bits: u8,
+) -> JsResult<Local<'s, JsArray>> {
+    if !m.has_group_names() {
+        let indices = if bits & flag::HAS_INDICES != 0 {
+            Some(indices_array(cx, m)?.value())
+        } else {
+            None
+        };
+        if let Some(a) = cx.regexp_match_array(s, m, indices)? {
+            return Ok(a);
+        }
+    }
+    match_array(cx, s, m, bits)
 }

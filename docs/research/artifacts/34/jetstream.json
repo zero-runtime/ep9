@@ -1,0 +1,4105 @@
+{
+ "started": "2026-12-07T07:20:46.627Z",
+ "finished": "2026-12-07T08:21:53.033Z",
+ "host": {
+  "platform": "linux",
+  "arch": "x64",
+  "cpus": 32,
+  "node": "v24.22.1"
+ },
+ "loadavg_after_each_rep": [
+  [
+   0.23,
+   0.8,
+   0.95
+  ],
+  [
+   1.21,
+   1.14,
+   1.09
+  ],
+  [
+   1.06,
+   1.15,
+   1.12
+  ],
+  [
+   1.24,
+   1.16,
+   1.11
+  ]
+ ],
+ "ep9": {
+  "commit": null,
+  "dirty": null,
+  "binary": [
+   {
+    "commit": null,
+    "dirty": null
+   },
+   {
+    "commit": null,
+    "dirty": null
+   }
+  ],
+  "runner": null
+ },
+ "jetstream_commit": "06785cf861ac44855f168cbbe829278c2802e6de",
+ "list": "expectations/jetstream-m2.txt",
+ "reps": 3,
+ "configs": [
+  {
+   "name": "ep9",
+   "engine": "ep9@target/release/ep9",
+   "flags": [],
+   "cliFlags": [],
+   "hostFlags": [],
+   "kind": "ep9",
+   "version": "ep9 0.0.0; features jit; preset jit",
+   "build": {
+    "commit": null,
+    "dirty": null
+   },
+   "bin": "target/release/ep9"
+  },
+  {
+   "name": "ep9-jitless",
+   "engine": "ep9@target/jitless/release/ep9",
+   "flags": [],
+   "cliFlags": [],
+   "hostFlags": [],
+   "kind": "ep9",
+   "version": "ep9 0.0.0; features none; preset jitless",
+   "build": {
+    "commit": null,
+    "dirty": null
+   },
+   "bin": "target/jitless/release/ep9"
+  },
+  {
+   "name": "jitless",
+   "engine": "node",
+   "flags": [
+    "--jitless"
+   ],
+   "cliFlags": [
+    "--no-prefetch"
+   ],
+   "hostFlags": [],
+   "kind": "node",
+   "version": "v24.22.1",
+   "bin": "node"
+  },
+  {
+   "name": "full",
+   "engine": "node",
+   "flags": [],
+   "cliFlags": [],
+   "hostFlags": [],
+   "kind": "node",
+   "version": "v24.22.1",
+   "bin": "node"
+  }
+ ],
+ "complete": true,
+ "missing": [],
+ "failures": [],
+ "summary": {
+  "ep9": {
+   "complete": true,
+   "workloads": 34,
+   "geomean_score": 68.79412336197336,
+   "ratio_vs_first": 1
+  },
+  "ep9-jitless": {
+   "complete": true,
+   "workloads": 34,
+   "geomean_score": 69.74081765118892,
+   "ratio_vs_first": 1.0137612668488312
+  },
+  "jitless": {
+   "complete": true,
+   "workloads": 34,
+   "geomean_score": 137.67786599825388,
+   "ratio_vs_first": 2.0013027170044104
+  },
+  "full": {
+   "complete": true,
+   "workloads": 34,
+   "geomean_score": 559.7721761216658,
+   "ratio_vs_first": 8.136918515209752
+  }
+ },
+ "table": [
+  {
+   "name": "ai-astar",
+   "ep9": 28.73732272520217,
+   "ep9_n": 3,
+   "ep9-jitless": 29.39169211792562,
+   "ep9-jitless_n": 3,
+   "jitless": 138.363654501496,
+   "jitless_n": 3,
+   "full": 792.7743830644926,
+   "full_n": 3
+  },
+  {
+   "name": "Air",
+   "ep9": 165.64831607773755,
+   "ep9_n": 3,
+   "ep9-jitless": 176.33175726340875,
+   "ep9-jitless_n": 3,
+   "jitless": 257.5217096452323,
+   "jitless_n": 3,
+   "full": 551.1865200606005,
+   "full_n": 3
+  },
+  {
+   "name": "Babylon",
+   "ep9": 157.80378825945766,
+   "ep9_n": 3,
+   "ep9-jitless": 162.46597042594527,
+   "ep9-jitless_n": 3,
+   "jitless": 199.8109360955713,
+   "jitless_n": 3,
+   "full": 861.829056248041,
+   "full_n": 3
+  },
+  {
+   "name": "Basic",
+   "ep9": 155.6309165373116,
+   "ep9_n": 3,
+   "ep9-jitless": 159.09933200408554,
+   "ep9-jitless_n": 3,
+   "jitless": 292.1106480133157,
+   "jitless_n": 3,
+   "full": 1082.5062947433603,
+   "full_n": 3
+  },
+  {
+   "name": "Box2D",
+   "ep9": 69.9848673204006,
+   "ep9_n": 3,
+   "ep9-jitless": 72.99381121298457,
+   "ep9-jitless_n": 3,
+   "jitless": 67.95834624048278,
+   "jitless_n": 3,
+   "full": 613.5289184871283,
+   "full_n": 3
+  },
+  {
+   "name": "cdjs",
+   "ep9": 30.33780532546584,
+   "ep9_n": 3,
+   "ep9-jitless": 30.420173452771444,
+   "ep9-jitless_n": 3,
+   "jitless": 40.82323656040067,
+   "jitless_n": 3,
+   "full": 236.1359201253305,
+   "full_n": 3
+  },
+  {
+   "name": "crypto",
+   "ep9": 105.86070213700265,
+   "ep9_n": 3,
+   "ep9-jitless": 107.6744724086903,
+   "ep9-jitless_n": 3,
+   "jitless": 84.55924325542539,
+   "jitless_n": 3,
+   "full": 1807.8505422655078,
+   "full_n": 3
+  },
+  {
+   "name": "delta-blue",
+   "ep9": 107.12888787313915,
+   "ep9_n": 3,
+   "ep9-jitless": 114.07521443161315,
+   "ep9-jitless_n": 3,
+   "jitless": 112.93754194794832,
+   "jitless_n": 3,
+   "full": 1705.0674721626035,
+   "full_n": 3
+  },
+  {
+   "name": "doxbee-async",
+   "ep9": 51.788954515781334,
+   "ep9_n": 3,
+   "ep9-jitless": 51.435598378534,
+   "ep9-jitless_n": 3,
+   "jitless": 174.51548903352497,
+   "jitless_n": 3,
+   "full": 288.64506878470166,
+   "full_n": 3
+  },
+  {
+   "name": "doxbee-promise",
+   "ep9": 22.245609453036945,
+   "ep9_n": 3,
+   "ep9-jitless": 22.706170494424097,
+   "ep9-jitless_n": 3,
+   "jitless": 228.73805489101954,
+   "jitless_n": 3,
+   "full": 320.74293780360216,
+   "full_n": 3
+  },
+  {
+   "name": "earley-boyer",
+   "ep9": 167.86026193196912,
+   "ep9_n": 3,
+   "ep9-jitless": 180.5308176006743,
+   "ep9-jitless_n": 3,
+   "jitless": 153.66281883117836,
+   "jitless_n": 3,
+   "full": 691.7995283523078,
+   "full_n": 3
+  },
+  {
+   "name": "first-inspector-code-load",
+   "ep9": 23.809973844783286,
+   "ep9_n": 3,
+   "ep9-jitless": 22.519302298885677,
+   "ep9-jitless_n": 3,
+   "jitless": 272.46090255449747,
+   "jitless_n": 3,
+   "full": 269.9506090724954,
+   "full_n": 3
+  },
+  {
+   "name": "FlightPlanner",
+   "ep9": 214.5265610398091,
+   "ep9_n": 3,
+   "ep9-jitless": 208.4471463254861,
+   "ep9-jitless_n": 3,
+   "jitless": 342.1983865893265,
+   "jitless_n": 3,
+   "full": 1176.1532119976296,
+   "full_n": 3
+  },
+  {
+   "name": "hash-map",
+   "ep9": 35.24905115850647,
+   "ep9_n": 3,
+   "ep9-jitless": 35.7111503270151,
+   "ep9-jitless_n": 3,
+   "jitless": 51.358420073622014,
+   "jitless_n": 3,
+   "full": 445.4336291955257,
+   "full_n": 3
+  },
+  {
+   "name": "js-tokens",
+   "ep9": 33.69445247907095,
+   "ep9_n": 3,
+   "ep9-jitless": 33.53486261572096,
+   "ep9-jitless_n": 3,
+   "jitless": 97.81487551630313,
+   "jitless_n": 3,
+   "full": 397.34320861494894,
+   "full_n": 3
+  },
+  {
+   "name": "json-parse-inspector",
+   "ep9": 102.51843815862698,
+   "ep9_n": 3,
+   "ep9-jitless": 101.39300239708409,
+   "ep9-jitless_n": 3,
+   "jitless": 230.36111864758502,
+   "jitless_n": 3,
+   "full": 270.7817850101703,
+   "full_n": 3
+  },
+  {
+   "name": "json-stringify-inspector",
+   "ep9": 117.58151850800967,
+   "ep9_n": 3,
+   "ep9-jitless": 114.98416528436239,
+   "ep9-jitless_n": 3,
+   "jitless": 389.24957068395105,
+   "jitless_n": 3,
+   "full": 390.99251012034256,
+   "full_n": 3
+  },
+  {
+   "name": "ML",
+   "ep9": 8.884015825748747,
+   "ep9_n": 3,
+   "ep9-jitless": 9.32415648560619,
+   "ep9-jitless_n": 3,
+   "jitless": 11.004463041332231,
+   "jitless_n": 3,
+   "full": 180.84084241528262,
+   "full_n": 3
+  },
+  {
+   "name": "mobx-startup",
+   "ep9": 41.16793269118968,
+   "ep9_n": 3,
+   "ep9-jitless": 41.082444177430865,
+   "ep9-jitless_n": 3,
+   "jitless": 72.46585901096668,
+   "jitless_n": 3,
+   "full": 170.8865399711814,
+   "full_n": 3
+  },
+  {
+   "name": "multi-inspector-code-load",
+   "ep9": 23.335219240253647,
+   "ep9_n": 3,
+   "ep9-jitless": 24.035973192111864,
+   "ep9-jitless_n": 3,
+   "jitless": 458.6048395301369,
+   "jitless_n": 3,
+   "full": 418.7306923170126,
+   "full_n": 3
+  },
+  {
+   "name": "navier-stokes",
+   "ep9": 141.10525772767522,
+   "ep9_n": 3,
+   "ep9-jitless": 149.3049433155428,
+   "ep9-jitless_n": 3,
+   "jitless": 112.72904187959338,
+   "jitless_n": 3,
+   "full": 1284.7219803004784,
+   "full_n": 3
+  },
+  {
+   "name": "octane-code-load",
+   "ep9": 310.67152771349845,
+   "ep9_n": 3,
+   "ep9-jitless": 310.90973411367736,
+   "ep9-jitless_n": 3,
+   "jitless": 1188.3271267164048,
+   "jitless_n": 3,
+   "full": 1292.3819552690695,
+   "full_n": 3
+  },
+  {
+   "name": "OfflineAssembler",
+   "ep9": 19.66426233932097,
+   "ep9_n": 3,
+   "ep9-jitless": 19.319402660915387,
+   "ep9-jitless_n": 3,
+   "jitless": 65.27128721161371,
+   "jitless_n": 3,
+   "full": 183.77388631769654,
+   "full_n": 3
+  },
+  {
+   "name": "proxy-mobx",
+   "ep9": 476.0344556339754,
+   "ep9_n": 3,
+   "ep9-jitless": 489.4525906160398,
+   "ep9-jitless_n": 3,
+   "jitless": 732.1472550921947,
+   "jitless_n": 3,
+   "full": 1190.4902783127275,
+   "full_n": 3
+  },
+  {
+   "name": "proxy-vue",
+   "ep9": 290.1403513229121,
+   "ep9_n": 3,
+   "ep9-jitless": 295.1383933112785,
+   "ep9-jitless_n": 3,
+   "jitless": 385.25452334132467,
+   "jitless_n": 3,
+   "full": 648.6534201021351,
+   "full_n": 3
+  },
+  {
+   "name": "raytrace",
+   "ep9": 60.0732793721995,
+   "ep9_n": 3,
+   "ep9-jitless": 62.0392747276671,
+   "ep9-jitless_n": 3,
+   "jitless": 53.00201937800663,
+   "jitless_n": 3,
+   "full": 620.8557976421243,
+   "full_n": 3
+  },
+  {
+   "name": "raytrace-private-class-fields",
+   "ep9": 17.625077367234685,
+   "ep9_n": 3,
+   "ep9-jitless": 18.86012407871951,
+   "ep9-jitless_n": 3,
+   "jitless": 29.85278393610019,
+   "jitless_n": 3,
+   "full": 472.1682635233534,
+   "full_n": 3
+  },
+  {
+   "name": "raytrace-public-class-fields",
+   "ep9": 43.2812315909739,
+   "ep9_n": 3,
+   "ep9-jitless": 44.78330146205166,
+   "ep9-jitless_n": 3,
+   "jitless": 43.495792459251746,
+   "jitless_n": 3,
+   "full": 591.8536027720509,
+   "full_n": 3
+  },
+  {
+   "name": "regexp-octane",
+   "ep9": 51.93754097593162,
+   "ep9_n": 3,
+   "ep9-jitless": 49.87803064145123,
+   "ep9-jitless_n": 3,
+   "jitless": 225.68720504399542,
+   "jitless_n": 3,
+   "full": 729.7055924068355,
+   "full_n": 3
+  },
+  {
+   "name": "richards",
+   "ep9": 92.3604830968103,
+   "ep9_n": 3,
+   "ep9-jitless": 91.57378437318638,
+   "ep9-jitless_n": 3,
+   "jitless": 76.86851464277157,
+   "jitless_n": 3,
+   "full": 1446.404799879145,
+   "full_n": 3
+  },
+  {
+   "name": "splay",
+   "ep9": 105.18775636544119,
+   "ep9_n": 3,
+   "ep9-jitless": 100.84448391490938,
+   "ep9-jitless_n": 3,
+   "jitless": 78.12265273506586,
+   "jitless_n": 3,
+   "full": 261.32253978440775,
+   "full_n": 3
+  },
+  {
+   "name": "Sunspider",
+   "ep9": 70.8479380536295,
+   "ep9_n": 3,
+   "ep9-jitless": 70.65778742928622,
+   "ep9-jitless_n": 3,
+   "jitless": 119.11129701758406,
+   "jitless_n": 3,
+   "full": 905.004433685294,
+   "full_n": 3
+  },
+  {
+   "name": "UniPoker",
+   "ep9": 40.420969450052205,
+   "ep9_n": 3,
+   "ep9-jitless": 40.37181891109909,
+   "ep9-jitless_n": 3,
+   "jitless": 121.68768202718704,
+   "jitless_n": 3,
+   "full": 700.6945750298519,
+   "full_n": 3
+  },
+  {
+   "name": "validatorjs",
+   "ep9": 111.89876080300319,
+   "ep9_n": 3,
+   "ep9-jitless": 115.05375626838016,
+   "ep9-jitless_n": 3,
+   "jitless": 304.16782584451454,
+   "jitless_n": 3,
+   "full": 421.6381024140802,
+   "full_n": 3
+  }
+ ],
+ "runs": [
+  {
+   "rep": 0,
+   "name": "ai-astar",
+   "config": "ep9",
+   "score": 28.73732272520217,
+   "wall": 19.619037267,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 19524 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "ai-astar",
+   "config": "ep9-jitless",
+   "score": 29.47936015373889,
+   "wall": 19.398433317,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 19354 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "ai-astar",
+   "config": "jitless",
+   "score": 135.14521113203855,
+   "wall": 4.122415267
+  },
+  {
+   "rep": 0,
+   "name": "ai-astar",
+   "config": "full",
+   "score": 756.726709261863,
+   "wall": 0.673418862
+  },
+  {
+   "rep": 0,
+   "name": "Air",
+   "config": "ep9-jitless",
+   "score": 173.90166243885662,
+   "wall": 3.316631936,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 24 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #23 \"{\"",
+    "realm 1: 24 scripts, strict, ep9 process 3233 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "Air",
+   "config": "jitless",
+   "score": 257.5217096452323,
+   "wall": 1.828973556
+  },
+  {
+   "rep": 0,
+   "name": "Air",
+   "config": "full",
+   "score": 551.1865200606005,
+   "wall": 0.50251019
+  },
+  {
+   "rep": 0,
+   "name": "Air",
+   "config": "ep9",
+   "score": 166.92846768498293,
+   "wall": 3.418960258,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 24 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #23 \"{\"",
+    "realm 1: 24 scripts, strict, ep9 process 3377 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "Babylon",
+   "config": "jitless",
+   "score": 199.8109360955713,
+   "wall": 2.753301305
+  },
+  {
+   "rep": 0,
+   "name": "Babylon",
+   "config": "full",
+   "score": 890.5015023914685,
+   "wall": 0.329937453
+  },
+  {
+   "rep": 0,
+   "name": "Babylon",
+   "config": "ep9",
+   "score": 154.9442721749904,
+   "wall": 3.732524617,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 4 of 6 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #5 \"async function doRun() {\"",
+    "realm 1: 6 scripts, strict, ep9 process 3689 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "Babylon",
+   "config": "ep9-jitless",
+   "score": 163.63057495521085,
+   "wall": 3.561225464,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 4 of 6 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #5 \"async function doRun() {\"",
+    "realm 1: 6 scripts, strict, ep9 process 3523 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "Basic",
+   "config": "full",
+   "score": 1082.5062947433603,
+   "wall": 0.310015986
+  },
+  {
+   "rep": 0,
+   "name": "Basic",
+   "config": "ep9",
+   "score": 154.38059451387028,
+   "wall": 3.77218098,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 12 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #11 \"{\"",
+    "realm 1: 12 scripts, strict, ep9 process 3732 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "Basic",
+   "config": "ep9-jitless",
+   "score": 159.76054620673673,
+   "wall": 3.648751669,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 12 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #11 \"{\"",
+    "realm 1: 12 scripts, strict, ep9 process 3610 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "Basic",
+   "config": "jitless",
+   "score": 293.97137907751573,
+   "wall": 1.886159591
+  },
+  {
+   "rep": 0,
+   "name": "Box2D",
+   "config": "ep9",
+   "score": 61.775244078662276,
+   "wall": 8.178803811,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 8127 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "Box2D",
+   "config": "ep9-jitless",
+   "score": 72.0313272348501,
+   "wall": 7.707437421,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 7670 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "Box2D",
+   "config": "jitless",
+   "score": 68.63916136767044,
+   "wall": 8.038566168
+  },
+  {
+   "rep": 0,
+   "name": "Box2D",
+   "config": "full",
+   "score": 598.8621182543985,
+   "wall": 0.406339393
+  },
+  {
+   "rep": 0,
+   "name": "cdjs",
+   "config": "ep9-jitless",
+   "score": 30.73217302412623,
+   "wall": 9.589235346,
+   "notes": [
+    "realm 1: 15 scripts, sloppy, ep9 process 9533 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "cdjs",
+   "config": "jitless",
+   "score": 40.971692601689355,
+   "wall": 6.890464358
+  },
+  {
+   "rep": 0,
+   "name": "cdjs",
+   "config": "full",
+   "score": 236.1359201253305,
+   "wall": 0.829663222
+  },
+  {
+   "rep": 0,
+   "name": "cdjs",
+   "config": "ep9",
+   "score": 30.33780532546584,
+   "wall": 9.542823945,
+   "notes": [
+    "realm 1: 15 scripts, sloppy, ep9 process 9500 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "crypto",
+   "config": "jitless",
+   "score": 84.69889776969113,
+   "wall": 7.032067072
+  },
+  {
+   "rep": 0,
+   "name": "crypto",
+   "config": "full",
+   "score": 1551.2326249822295,
+   "wall": 0.239938463
+  },
+  {
+   "rep": 0,
+   "name": "crypto",
+   "config": "ep9",
+   "score": 105.26210453112851,
+   "wall": 5.720474718,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 5682 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "crypto",
+   "config": "ep9-jitless",
+   "score": 108.52452574418787,
+   "wall": 5.522298238,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 5484 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "delta-blue",
+   "config": "full",
+   "score": 1705.0674721626035,
+   "wall": 0.180115607
+  },
+  {
+   "rep": 0,
+   "name": "delta-blue",
+   "config": "ep9",
+   "score": 72.37353151294487,
+   "wall": 5.406241059,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 5339 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "delta-blue",
+   "config": "ep9-jitless",
+   "score": 114.07521443161315,
+   "wall": 5.132385352,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 5095 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "delta-blue",
+   "config": "jitless",
+   "score": 112.93754194794832,
+   "wall": 5.145941105
+  },
+  {
+   "rep": 0,
+   "name": "doxbee-async",
+   "config": "ep9",
+   "score": 52.19981028824227,
+   "wall": 10.36257034,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 10314 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "doxbee-async",
+   "config": "ep9-jitless",
+   "score": 49.9172819529407,
+   "wall": 10.689794797,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 10648 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "doxbee-async",
+   "config": "jitless",
+   "score": 174.51548903352497,
+   "wall": 1.989459345
+  },
+  {
+   "rep": 0,
+   "name": "doxbee-async",
+   "config": "full",
+   "score": 296.9466357500109,
+   "wall": 0.847307905
+  },
+  {
+   "rep": 0,
+   "name": "doxbee-promise",
+   "config": "ep9-jitless",
+   "score": 21.47226262377195,
+   "wall": 26.552478667,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 26511 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "doxbee-promise",
+   "config": "jitless",
+   "score": 227.09856195989306,
+   "wall": 1.676727623
+  },
+  {
+   "rep": 0,
+   "name": "doxbee-promise",
+   "config": "full",
+   "score": 330.4304294383324,
+   "wall": 0.990901753
+  },
+  {
+   "rep": 0,
+   "name": "doxbee-promise",
+   "config": "ep9",
+   "score": 23.937312886571863,
+   "wall": 24.960227637,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 24918 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "earley-boyer",
+   "config": "jitless",
+   "score": 149.2839835610373,
+   "wall": 3.581251864
+  },
+  {
+   "rep": 0,
+   "name": "earley-boyer",
+   "config": "full",
+   "score": 691.7995283523078,
+   "wall": 0.454572376
+  },
+  {
+   "rep": 0,
+   "name": "earley-boyer",
+   "config": "ep9",
+   "score": 167.86026193196912,
+   "wall": 3.459543735,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 3421 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "earley-boyer",
+   "config": "ep9-jitless",
+   "score": 177.8453447762972,
+   "wall": 3.198647931,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 3159 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "first-inspector-code-load",
+   "config": "full",
+   "score": 262.8823611935005,
+   "wall": 2.211624234
+  },
+  {
+   "rep": 0,
+   "name": "first-inspector-code-load",
+   "config": "ep9",
+   "score": 23.809973844783286,
+   "wall": 26.31177727,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 26256 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "first-inspector-code-load",
+   "config": "ep9-jitless",
+   "score": 22.519302298885677,
+   "wall": 27.780144143,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 27724 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "first-inspector-code-load",
+   "config": "jitless",
+   "score": 261.69268881120416,
+   "wall": 2.184130394
+  },
+  {
+   "rep": 0,
+   "name": "FlightPlanner",
+   "config": "ep9",
+   "score": 213.0997395878601,
+   "wall": 8.544447779,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 8 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"/*\", #3 \"/*\", #7 \"{\"",
+    "realm 1: 8 scripts, strict, ep9 process 8234 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "FlightPlanner",
+   "config": "ep9-jitless",
+   "score": 206.7504177829393,
+   "wall": 8.636903758,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 8 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"/*\", #3 \"/*\", #7 \"{\"",
+    "realm 1: 8 scripts, strict, ep9 process 8369 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "FlightPlanner",
+   "config": "jitless",
+   "score": 331.9040883590108,
+   "wall": 1.63004705
+  },
+  {
+   "rep": 0,
+   "name": "FlightPlanner",
+   "config": "full",
+   "score": 1176.1532119976296,
+   "wall": 0.796941553
+  },
+  {
+   "rep": 0,
+   "name": "hash-map",
+   "config": "ep9-jitless",
+   "score": 35.7111503270151,
+   "wall": 16.652952327,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 16609 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "hash-map",
+   "config": "jitless",
+   "score": 49.45515924221996,
+   "wall": 11.838027155
+  },
+  {
+   "rep": 0,
+   "name": "hash-map",
+   "config": "full",
+   "score": 468.6058364952213,
+   "wall": 0.668817893
+  },
+  {
+   "rep": 0,
+   "name": "hash-map",
+   "config": "ep9",
+   "score": 33.011784904471185,
+   "wall": 17.280720464,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 17236 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "js-tokens",
+   "config": "jitless",
+   "score": 97.81487551630313,
+   "wall": 6.056949215
+  },
+  {
+   "rep": 0,
+   "name": "js-tokens",
+   "config": "full",
+   "score": 416.49959191077363,
+   "wall": 1.202860776
+  },
+  {
+   "rep": 0,
+   "name": "js-tokens",
+   "config": "ep9",
+   "score": 32.6371600888743,
+   "wall": 17.677470724,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 4 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #3 \"{\"",
+    "realm 1: 4 scripts, strict, ep9 process 17635 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "js-tokens",
+   "config": "ep9-jitless",
+   "score": 34.088780112137506,
+   "wall": 17.286667106,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 4 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #3 \"{\"",
+    "realm 1: 4 scripts, strict, ep9 process 17243 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "json-parse-inspector",
+   "config": "full",
+   "score": 268.22505195321844,
+   "wall": 0.653445253
+  },
+  {
+   "rep": 0,
+   "name": "json-parse-inspector",
+   "config": "ep9",
+   "score": 99.35865855736974,
+   "wall": 1.368751449,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1204 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "json-parse-inspector",
+   "config": "ep9-jitless",
+   "score": 102.06555440032108,
+   "wall": 1.326414928,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1170 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "json-parse-inspector",
+   "config": "jitless",
+   "score": 230.36111864758502,
+   "wall": 0.626319853
+  },
+  {
+   "rep": 0,
+   "name": "json-stringify-inspector",
+   "config": "ep9",
+   "score": 118.37998047018972,
+   "wall": 1.214764459,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1054 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "json-stringify-inspector",
+   "config": "ep9-jitless",
+   "score": 114.98416528436239,
+   "wall": 1.236222993,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1077 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "json-stringify-inspector",
+   "config": "jitless",
+   "score": 386.28557338642366,
+   "wall": 0.414091046
+  },
+  {
+   "rep": 0,
+   "name": "json-stringify-inspector",
+   "config": "full",
+   "score": 390.99251012034256,
+   "wall": 0.511055168
+  },
+  {
+   "rep": 0,
+   "name": "ML",
+   "config": "ep9-jitless",
+   "score": 9.277956554545002,
+   "wall": 32.123057916,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 5 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #4 \"{\"",
+    "realm 1: 5 scripts, strict, ep9 process 32071 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "ML",
+   "config": "jitless",
+   "score": 10.698934116804603,
+   "wall": 27.990328965
+  },
+  {
+   "rep": 0,
+   "name": "ML",
+   "config": "full",
+   "score": 174.79092415924094,
+   "wall": 1.349082445
+  },
+  {
+   "rep": 0,
+   "name": "ML",
+   "config": "ep9",
+   "score": 8.790535299083611,
+   "wall": 34.542181632,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 5 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #4 \"{\"",
+    "realm 1: 5 scripts, strict, ep9 process 34498 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "mobx-startup",
+   "config": "jitless",
+   "score": 65.28791504324307,
+   "wall": 2.129531759
+  },
+  {
+   "rep": 0,
+   "name": "mobx-startup",
+   "config": "full",
+   "score": 170.62759741318422,
+   "wall": 0.818716474
+  },
+  {
+   "rep": 0,
+   "name": "mobx-startup",
+   "config": "ep9",
+   "score": 41.16793269118968,
+   "wall": 3.638188399,
+   "notes": [
+    "realm 1: 6 scripts, sloppy, ep9 process 3600 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "mobx-startup",
+   "config": "ep9-jitless",
+   "score": 41.082444177430865,
+   "wall": 3.651673773,
+   "notes": [
+    "realm 1: 6 scripts, sloppy, ep9 process 3614 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "multi-inspector-code-load",
+   "config": "full",
+   "score": 390.73033544498946,
+   "wall": 0.600039391
+  },
+  {
+   "rep": 0,
+   "name": "multi-inspector-code-load",
+   "config": "ep9",
+   "score": 20.487109681619845,
+   "wall": 29.030070688,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 28976 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "multi-inspector-code-load",
+   "config": "ep9-jitless",
+   "score": 24.035973192111864,
+   "wall": 26.232726912,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 26178 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "multi-inspector-code-load",
+   "config": "jitless",
+   "score": 471.7737566355614,
+   "wall": 0.513049581
+  },
+  {
+   "rep": 0,
+   "name": "navier-stokes",
+   "config": "ep9",
+   "score": 141.10525772767522,
+   "wall": 4.263936095,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 4215 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "navier-stokes",
+   "config": "ep9-jitless",
+   "score": 150.8390570341417,
+   "wall": 3.987571419,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 3947 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "navier-stokes",
+   "config": "jitless",
+   "score": 113.79389417880984,
+   "wall": 5.216895393
+  },
+  {
+   "rep": 0,
+   "name": "navier-stokes",
+   "config": "full",
+   "score": 1284.7219803004784,
+   "wall": 0.296303764
+  },
+  {
+   "rep": 0,
+   "name": "octane-code-load",
+   "config": "ep9-jitless",
+   "score": 310.0200845190628,
+   "wall": 1.837026351,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1792 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "octane-code-load",
+   "config": "jitless",
+   "score": 1188.3271267164048,
+   "wall": 0.419946294
+  },
+  {
+   "rep": 0,
+   "name": "octane-code-load",
+   "config": "full",
+   "score": 1312.9605281713123,
+   "wall": 0.416868942
+  },
+  {
+   "rep": 0,
+   "name": "octane-code-load",
+   "config": "ep9",
+   "score": 312.29374165380483,
+   "wall": 1.825233148,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1787 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "OfflineAssembler",
+   "config": "jitless",
+   "score": 65.27128721161371,
+   "wall": 5.767348195
+  },
+  {
+   "rep": 0,
+   "name": "OfflineAssembler",
+   "config": "full",
+   "score": 184.82618384350673,
+   "wall": 1.384752305
+  },
+  {
+   "rep": 0,
+   "name": "OfflineAssembler",
+   "config": "ep9",
+   "score": 19.66426233932097,
+   "wall": 20.159556303,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 14 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #13 \"{\"",
+    "realm 1: 14 scripts, strict, ep9 process 20117 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "OfflineAssembler",
+   "config": "ep9-jitless",
+   "score": 18.734984899363155,
+   "wall": 21.172266546,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 14 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #13 \"{\"",
+    "realm 1: 14 scripts, strict, ep9 process 21128 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "proxy-mobx",
+   "config": "full",
+   "score": 1315.889442557569,
+   "wall": 0.617928253
+  },
+  {
+   "rep": 0,
+   "name": "proxy-mobx",
+   "config": "ep9",
+   "score": 476.0344556339754,
+   "wall": 3.402879131,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 7 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #4 \"// The MIT License (MIT)\", #6 \"async function doRun() {\"",
+    "realm 1: 7 scripts, strict, ep9 process 3366 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "proxy-mobx",
+   "config": "ep9-jitless",
+   "score": 491.48244771158255,
+   "wall": 3.336587022,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 7 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #4 \"// The MIT License (MIT)\", #6 \"async function doRun() {\"",
+    "realm 1: 7 scripts, strict, ep9 process 3299 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "proxy-mobx",
+   "config": "jitless",
+   "score": 726.9991437116008,
+   "wall": 1.814814114
+  },
+  {
+   "rep": 0,
+   "name": "proxy-vue",
+   "config": "ep9",
+   "score": 249.87503774204905,
+   "wall": 2.132029508,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 7 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #4 \"/*\", #6 \"async function doRun() {\"",
+    "realm 1: 7 scripts, strict, ep9 process 2085 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "proxy-vue",
+   "config": "ep9-jitless",
+   "score": 283.35503366083867,
+   "wall": 2.026006133,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 7 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #4 \"/*\", #6 \"async function doRun() {\"",
+    "realm 1: 7 scripts, strict, ep9 process 1986 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "proxy-vue",
+   "config": "jitless",
+   "score": 385.23635311429655,
+   "wall": 1.297848778
+  },
+  {
+   "rep": 0,
+   "name": "proxy-vue",
+   "config": "full",
+   "score": 648.6534201021351,
+   "wall": 0.544915897
+  },
+  {
+   "rep": 0,
+   "name": "raytrace",
+   "config": "ep9-jitless",
+   "score": 60.443938349350525,
+   "wall": 9.723827449,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 9681 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "raytrace",
+   "config": "jitless",
+   "score": 53.42995035172458,
+   "wall": 10.984499796
+  },
+  {
+   "rep": 0,
+   "name": "raytrace",
+   "config": "full",
+   "score": 620.8557976421243,
+   "wall": 0.62112865
+  },
+  {
+   "rep": 0,
+   "name": "raytrace",
+   "config": "ep9",
+   "score": 58.123707338351956,
+   "wall": 10.095171858,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 10055 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "raytrace-private-class-fields",
+   "config": "jitless",
+   "score": 29.74814008860017,
+   "wall": 19.551219544
+  },
+  {
+   "rep": 0,
+   "name": "raytrace-private-class-fields",
+   "config": "full",
+   "score": 492.2290101308529,
+   "wall": 0.711890971
+  },
+  {
+   "rep": 0,
+   "name": "raytrace-private-class-fields",
+   "config": "ep9",
+   "score": 17.625077367234685,
+   "wall": 32.490773242,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 32448 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "raytrace-private-class-fields",
+   "config": "ep9-jitless",
+   "score": 18.86012407871951,
+   "wall": 30.836826895,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 30794 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "raytrace-public-class-fields",
+   "config": "full",
+   "score": 587.4169944825663,
+   "wall": 0.674966899
+  },
+  {
+   "rep": 0,
+   "name": "raytrace-public-class-fields",
+   "config": "ep9",
+   "score": 43.2812315909739,
+   "wall": 13.269531697,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 13227 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "raytrace-public-class-fields",
+   "config": "ep9-jitless",
+   "score": 44.78330146205166,
+   "wall": 13.023746415,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 12983 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "raytrace-public-class-fields",
+   "config": "jitless",
+   "score": 42.119426356109706,
+   "wall": 13.566077868
+  },
+  {
+   "rep": 0,
+   "name": "regexp-octane",
+   "config": "ep9",
+   "score": 50.950287095536915,
+   "wall": 11.344447928,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 11290 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "regexp-octane",
+   "config": "ep9-jitless",
+   "score": 52.636495126946336,
+   "wall": 11.448009462,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 11407 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "regexp-octane",
+   "config": "jitless",
+   "score": 225.68720504399542,
+   "wall": 2.715738729
+  },
+  {
+   "rep": 0,
+   "name": "regexp-octane",
+   "config": "full",
+   "score": 744.8101071041558,
+   "wall": 0.724157428
+  },
+  {
+   "rep": 0,
+   "name": "richards",
+   "config": "ep9-jitless",
+   "score": 91.57378437318638,
+   "wall": 6.431186726,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 6389 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "richards",
+   "config": "jitless",
+   "score": 75.38894138967936,
+   "wall": 7.977621358
+  },
+  {
+   "rep": 0,
+   "name": "richards",
+   "config": "full",
+   "score": 1446.404799879145,
+   "wall": 0.352639381
+  },
+  {
+   "rep": 0,
+   "name": "richards",
+   "config": "ep9",
+   "score": 92.3604830968103,
+   "wall": 6.491699022,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 6451 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "splay",
+   "config": "jitless",
+   "score": 78.12265273506586,
+   "wall": 6.122227001
+  },
+  {
+   "rep": 0,
+   "name": "splay",
+   "config": "full",
+   "score": 250.68367475913186,
+   "wall": 1.557135788
+  },
+  {
+   "rep": 0,
+   "name": "splay",
+   "config": "ep9",
+   "score": 103.85261699330164,
+   "wall": 4.774015137,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 4734 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "splay",
+   "config": "ep9-jitless",
+   "score": 100.84448391490938,
+   "wall": 5.139345628,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 5100 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "Sunspider",
+   "config": "full",
+   "score": 910.8070151051458,
+   "wall": 6.496029051
+  },
+  {
+   "rep": 0,
+   "name": "Sunspider",
+   "config": "ep9",
+   "score": 71.08507302676784,
+   "wall": 106.992782406,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 7740 ms, exit 0",
+    "realm 2: 4 scripts, sloppy, ep9 process 3406 ms, exit 0",
+    "realm 3: 4 scripts, sloppy, ep9 process 8338 ms, exit 0",
+    "realm 4: 4 scripts, sloppy, ep9 process 7424 ms, exit 0",
+    "realm 5: 4 scripts, sloppy, ep9 process 9950 ms, exit 0",
+    "realm 6: 4 scripts, sloppy, ep9 process 4510 ms, exit 0",
+    "realm 7: 4 scripts, sloppy, ep9 process 13436 ms, exit 0",
+    "realm 8: 4 scripts, sloppy, ep9 process 12531 ms, exit 0",
+    "realm 9: 4 scripts, sloppy, ep9 process 13081 ms, exit 0",
+    "realm 10: 4 scripts, sloppy, ep9 process 5353 ms, exit 0",
+    "realm 11: 4 scripts, sloppy, ep9 process 8600 ms, exit 0",
+    "realm 12: 4 scripts, sloppy, ep9 process 12560 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "Sunspider",
+   "config": "ep9-jitless",
+   "score": 70.47475944709223,
+   "wall": 107.908403691,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 7866 ms, exit 0",
+    "realm 2: 4 scripts, sloppy, ep9 process 3364 ms, exit 0",
+    "realm 3: 4 scripts, sloppy, ep9 process 8238 ms, exit 0",
+    "realm 4: 4 scripts, sloppy, ep9 process 6929 ms, exit 0",
+    "realm 5: 4 scripts, sloppy, ep9 process 10852 ms, exit 0",
+    "realm 6: 4 scripts, sloppy, ep9 process 4452 ms, exit 0",
+    "realm 7: 4 scripts, sloppy, ep9 process 13580 ms, exit 0",
+    "realm 8: 4 scripts, sloppy, ep9 process 12780 ms, exit 0",
+    "realm 9: 4 scripts, sloppy, ep9 process 13057 ms, exit 0",
+    "realm 10: 4 scripts, sloppy, ep9 process 6086 ms, exit 0",
+    "realm 11: 4 scripts, sloppy, ep9 process 8251 ms, exit 0",
+    "realm 12: 4 scripts, sloppy, ep9 process 12384 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "Sunspider",
+   "config": "jitless",
+   "score": 117.57368675211193,
+   "wall": 75.900933255
+  },
+  {
+   "rep": 0,
+   "name": "UniPoker",
+   "config": "ep9",
+   "score": 42.15151583038064,
+   "wall": 13.812147863,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 8 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"(() => {\", #3 \"globalThis.JetStream.isInBrowser = false;\", #7 \"{\"",
+    "realm 1: 8 scripts, strict, ep9 process 13769 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "UniPoker",
+   "config": "ep9-jitless",
+   "score": 37.990892055170484,
+   "wall": 14.369570205,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 8 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"(() => {\", #3 \"globalThis.JetStream.isInBrowser = false;\", #7 \"{\"",
+    "realm 1: 8 scripts, strict, ep9 process 14328 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "UniPoker",
+   "config": "jitless",
+   "score": 125.71152823929087,
+   "wall": 4.668973957
+  },
+  {
+   "rep": 0,
+   "name": "UniPoker",
+   "config": "full",
+   "score": 700.6945750298519,
+   "wall": 0.688637927
+  },
+  {
+   "rep": 0,
+   "name": "validatorjs",
+   "config": "ep9-jitless",
+   "score": 116.71482485173095,
+   "wall": 4.514824211,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 4457 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 0,
+   "name": "validatorjs",
+   "config": "jitless",
+   "score": 298.4710869294161,
+   "wall": 1.304302823
+  },
+  {
+   "rep": 0,
+   "name": "validatorjs",
+   "config": "full",
+   "score": 415.09380220174506,
+   "wall": 0.700056693
+  },
+  {
+   "rep": 0,
+   "name": "validatorjs",
+   "config": "ep9",
+   "score": 111.05165315412275,
+   "wall": 4.78202526,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 4741 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "ai-astar",
+   "config": "ep9-jitless",
+   "score": 28.98749961990757,
+   "wall": 20.435751422,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 20391 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "ai-astar",
+   "config": "jitless",
+   "score": 138.363654501496,
+   "wall": 4.067271152
+  },
+  {
+   "rep": 1,
+   "name": "ai-astar",
+   "config": "full",
+   "score": 814.3499667288994,
+   "wall": 0.660349144
+  },
+  {
+   "rep": 1,
+   "name": "ai-astar",
+   "config": "ep9",
+   "score": 27.596659887909986,
+   "wall": 20.520251559,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 20475 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "Air",
+   "config": "jitless",
+   "score": 249.2903044369623,
+   "wall": 1.828117441
+  },
+  {
+   "rep": 1,
+   "name": "Air",
+   "config": "full",
+   "score": 553.4831481514669,
+   "wall": 0.503962668
+  },
+  {
+   "rep": 1,
+   "name": "Air",
+   "config": "ep9",
+   "score": 165.64831607773755,
+   "wall": 3.421760581,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 24 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #23 \"{\"",
+    "realm 1: 24 scripts, strict, ep9 process 3383 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "Air",
+   "config": "ep9-jitless",
+   "score": 176.33175726340875,
+   "wall": 3.200326708,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 24 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #23 \"{\"",
+    "realm 1: 24 scripts, strict, ep9 process 3160 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "Babylon",
+   "config": "full",
+   "score": 834.7848295578145,
+   "wall": 0.32587694
+  },
+  {
+   "rep": 1,
+   "name": "Babylon",
+   "config": "ep9",
+   "score": 159.93499995088334,
+   "wall": 3.618812526,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 4 of 6 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #5 \"async function doRun() {\"",
+    "realm 1: 6 scripts, strict, ep9 process 3580 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "Babylon",
+   "config": "ep9-jitless",
+   "score": 162.46597042594527,
+   "wall": 3.555468938,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 4 of 6 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #5 \"async function doRun() {\"",
+    "realm 1: 6 scripts, strict, ep9 process 3516 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "Babylon",
+   "config": "jitless",
+   "score": 202.97007079136702,
+   "wall": 2.678732717
+  },
+  {
+   "rep": 1,
+   "name": "Basic",
+   "config": "ep9",
+   "score": 158.24824950349077,
+   "wall": 3.691708289,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 12 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #11 \"{\"",
+    "realm 1: 12 scripts, strict, ep9 process 3653 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "Basic",
+   "config": "ep9-jitless",
+   "score": 156.77630876851197,
+   "wall": 3.732559749,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 12 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #11 \"{\"",
+    "realm 1: 12 scripts, strict, ep9 process 3694 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "Basic",
+   "config": "jitless",
+   "score": 292.1106480133157,
+   "wall": 1.879614026
+  },
+  {
+   "rep": 1,
+   "name": "Basic",
+   "config": "full",
+   "score": 1002.6193810467536,
+   "wall": 0.308501266
+  },
+  {
+   "rep": 1,
+   "name": "Box2D",
+   "config": "ep9-jitless",
+   "score": 74.99648144031316,
+   "wall": 7.752609452,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 7712 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "Box2D",
+   "config": "jitless",
+   "score": 67.95834624048278,
+   "wall": 8.141334845
+  },
+  {
+   "rep": 1,
+   "name": "Box2D",
+   "config": "full",
+   "score": 614.9234540774306,
+   "wall": 0.395576147
+  },
+  {
+   "rep": 1,
+   "name": "Box2D",
+   "config": "ep9",
+   "score": 72.47163152238737,
+   "wall": 7.972862634,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 7934 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "cdjs",
+   "config": "jitless",
+   "score": 40.35205721660721,
+   "wall": 6.898501145
+  },
+  {
+   "rep": 1,
+   "name": "cdjs",
+   "config": "full",
+   "score": 241.65515107368228,
+   "wall": 0.828225289
+  },
+  {
+   "rep": 1,
+   "name": "cdjs",
+   "config": "ep9",
+   "score": 30.82927812266121,
+   "wall": 9.610578414,
+   "notes": [
+    "realm 1: 15 scripts, sloppy, ep9 process 9568 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "cdjs",
+   "config": "ep9-jitless",
+   "score": 30.420173452771444,
+   "wall": 9.685289923,
+   "notes": [
+    "realm 1: 15 scripts, sloppy, ep9 process 9643 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "crypto",
+   "config": "full",
+   "score": 1818.3708245531175,
+   "wall": 0.238237633
+  },
+  {
+   "rep": 1,
+   "name": "crypto",
+   "config": "ep9",
+   "score": 106.11129507021664,
+   "wall": 5.709383246,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 5673 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "crypto",
+   "config": "ep9-jitless",
+   "score": 107.6744724086903,
+   "wall": 5.612188105,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 5571 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "crypto",
+   "config": "jitless",
+   "score": 84.55924325542539,
+   "wall": 7.177339307
+  },
+  {
+   "rep": 1,
+   "name": "delta-blue",
+   "config": "ep9",
+   "score": 117.62526478017128,
+   "wall": 5.002647025,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 4965 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "delta-blue",
+   "config": "ep9-jitless",
+   "score": 115.57097096803437,
+   "wall": 5.103427554,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 5066 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "delta-blue",
+   "config": "jitless",
+   "score": 112.94982674639769,
+   "wall": 5.20349548
+  },
+  {
+   "rep": 1,
+   "name": "delta-blue",
+   "config": "full",
+   "score": 1875.4068616890415,
+   "wall": 0.15568582
+  },
+  {
+   "rep": 1,
+   "name": "doxbee-async",
+   "config": "ep9-jitless",
+   "score": 51.53056784673721,
+   "wall": 10.676836894,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 10636 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "doxbee-async",
+   "config": "jitless",
+   "score": 176.24407117477824,
+   "wall": 1.921277881
+  },
+  {
+   "rep": 1,
+   "name": "doxbee-async",
+   "config": "full",
+   "score": 288.64506878470166,
+   "wall": 0.857589665
+  },
+  {
+   "rep": 1,
+   "name": "doxbee-async",
+   "config": "ep9",
+   "score": 51.37494319473291,
+   "wall": 10.626686089,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 10585 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "doxbee-promise",
+   "config": "jitless",
+   "score": 228.73805489101954,
+   "wall": 1.666748757
+  },
+  {
+   "rep": 1,
+   "name": "doxbee-promise",
+   "config": "full",
+   "score": 320.74293780360216,
+   "wall": 0.980555392
+  },
+  {
+   "rep": 1,
+   "name": "doxbee-promise",
+   "config": "ep9",
+   "score": 22.2203107270445,
+   "wall": 25.123737285,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 25080 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "doxbee-promise",
+   "config": "ep9-jitless",
+   "score": 22.706170494424097,
+   "wall": 26.437018184,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 26394 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "earley-boyer",
+   "config": "full",
+   "score": 709.3673487539659,
+   "wall": 0.45245794
+  },
+  {
+   "rep": 1,
+   "name": "earley-boyer",
+   "config": "ep9",
+   "score": 172.81748878528856,
+   "wall": 3.326690806,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 3287 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "earley-boyer",
+   "config": "ep9-jitless",
+   "score": 180.5308176006743,
+   "wall": 3.160542058,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 3122 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "earley-boyer",
+   "config": "jitless",
+   "score": 153.66281883117836,
+   "wall": 3.477192201
+  },
+  {
+   "rep": 1,
+   "name": "first-inspector-code-load",
+   "config": "ep9",
+   "score": 23.167552498610107,
+   "wall": 26.635459149,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 26582 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "first-inspector-code-load",
+   "config": "ep9-jitless",
+   "score": 21.415850274632508,
+   "wall": 29.169522981,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 29115 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "first-inspector-code-load",
+   "config": "jitless",
+   "score": 272.46090255449747,
+   "wall": 2.104124575
+  },
+  {
+   "rep": 1,
+   "name": "first-inspector-code-load",
+   "config": "full",
+   "score": 272.71768851077286,
+   "wall": 1.981251783
+  },
+  {
+   "rep": 1,
+   "name": "FlightPlanner",
+   "config": "ep9-jitless",
+   "score": 213.05531520850508,
+   "wall": 8.310724125,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 8 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"/*\", #3 \"/*\", #7 \"{\"",
+    "realm 1: 8 scripts, strict, ep9 process 8053 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "FlightPlanner",
+   "config": "jitless",
+   "score": 342.1983865893265,
+   "wall": 1.488861438
+  },
+  {
+   "rep": 1,
+   "name": "FlightPlanner",
+   "config": "full",
+   "score": 821.0162902507163,
+   "wall": 0.781059521
+  },
+  {
+   "rep": 1,
+   "name": "FlightPlanner",
+   "config": "ep9",
+   "score": 214.5265610398091,
+   "wall": 8.322626922,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 8 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"/*\", #3 \"/*\", #7 \"{\"",
+    "realm 1: 8 scripts, strict, ep9 process 8054 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "hash-map",
+   "config": "jitless",
+   "score": 51.358420073622014,
+   "wall": 11.438987869
+  },
+  {
+   "rep": 1,
+   "name": "hash-map",
+   "config": "full",
+   "score": 445.4336291955257,
+   "wall": 0.650631619
+  },
+  {
+   "rep": 1,
+   "name": "hash-map",
+   "config": "ep9",
+   "score": 35.24905115850647,
+   "wall": 16.460146359,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 16419 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "hash-map",
+   "config": "ep9-jitless",
+   "score": 35.650298304488246,
+   "wall": 16.682629437,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 16640 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "js-tokens",
+   "config": "full",
+   "score": 397.34320861494894,
+   "wall": 1.183682873
+  },
+  {
+   "rep": 1,
+   "name": "js-tokens",
+   "config": "ep9",
+   "score": 33.69445247907095,
+   "wall": 17.430512562,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 4 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #3 \"{\"",
+    "realm 1: 4 scripts, strict, ep9 process 17387 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "js-tokens",
+   "config": "ep9-jitless",
+   "score": 33.50837860002645,
+   "wall": 17.541645379,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 4 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #3 \"{\"",
+    "realm 1: 4 scripts, strict, ep9 process 17500 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "js-tokens",
+   "config": "jitless",
+   "score": 97.10529126820596,
+   "wall": 6.022936179
+  },
+  {
+   "rep": 1,
+   "name": "json-parse-inspector",
+   "config": "ep9",
+   "score": 102.51843815862698,
+   "wall": 1.335540703,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1172 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "json-parse-inspector",
+   "config": "ep9-jitless",
+   "score": 101.39300239708409,
+   "wall": 1.335482472,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1170 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "json-parse-inspector",
+   "config": "jitless",
+   "score": 233.31625935790578,
+   "wall": 0.546720892
+  },
+  {
+   "rep": 1,
+   "name": "json-parse-inspector",
+   "config": "full",
+   "score": 271.1064977025995,
+   "wall": 0.632847069
+  },
+  {
+   "rep": 1,
+   "name": "json-stringify-inspector",
+   "config": "ep9-jitless",
+   "score": 111.2323261343785,
+   "wall": 1.259053334,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1095 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "json-stringify-inspector",
+   "config": "jitless",
+   "score": 389.24957068395105,
+   "wall": 0.400710174
+  },
+  {
+   "rep": 1,
+   "name": "json-stringify-inspector",
+   "config": "full",
+   "score": 388.1478363095377,
+   "wall": 0.51810963
+  },
+  {
+   "rep": 1,
+   "name": "json-stringify-inspector",
+   "config": "ep9",
+   "score": 115.45126483999606,
+   "wall": 1.220993488,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1060 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "ML",
+   "config": "jitless",
+   "score": 11.004463041332231,
+   "wall": 26.965907766
+  },
+  {
+   "rep": 1,
+   "name": "ML",
+   "config": "full",
+   "score": 185.90061019753742,
+   "wall": 1.317081852
+  },
+  {
+   "rep": 1,
+   "name": "ML",
+   "config": "ep9",
+   "score": 8.884015825748747,
+   "wall": 34.077110924,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 5 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #4 \"{\"",
+    "realm 1: 5 scripts, strict, ep9 process 34035 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "ML",
+   "config": "ep9-jitless",
+   "score": 9.414443900798982,
+   "wall": 31.834319087,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 5 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #4 \"{\"",
+    "realm 1: 5 scripts, strict, ep9 process 31792 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "mobx-startup",
+   "config": "full",
+   "score": 173.29314864781583,
+   "wall": 0.801889413
+  },
+  {
+   "rep": 1,
+   "name": "mobx-startup",
+   "config": "ep9",
+   "score": 41.10016100359429,
+   "wall": 3.631291265,
+   "notes": [
+    "realm 1: 6 scripts, sloppy, ep9 process 3593 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "mobx-startup",
+   "config": "ep9-jitless",
+   "score": 40.89877372920706,
+   "wall": 3.664934843,
+   "notes": [
+    "realm 1: 6 scripts, sloppy, ep9 process 3628 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "mobx-startup",
+   "config": "jitless",
+   "score": 72.89354209096241,
+   "wall": 2.022057485
+  },
+  {
+   "rep": 1,
+   "name": "multi-inspector-code-load",
+   "config": "ep9",
+   "score": 23.335219240253647,
+   "wall": 26.130483164,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 26076 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "multi-inspector-code-load",
+   "config": "ep9-jitless",
+   "score": 20.932054284855866,
+   "wall": 29.030511903,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 28978 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "multi-inspector-code-load",
+   "config": "jitless",
+   "score": 458.6048395301369,
+   "wall": 0.519048437
+  },
+  {
+   "rep": 1,
+   "name": "multi-inspector-code-load",
+   "config": "full",
+   "score": 424.89107268635206,
+   "wall": 0.573706651
+  },
+  {
+   "rep": 1,
+   "name": "navier-stokes",
+   "config": "ep9-jitless",
+   "score": 148.86879402276347,
+   "wall": 4.035304597,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 3997 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "navier-stokes",
+   "config": "jitless",
+   "score": 112.72904187959338,
+   "wall": 5.312522815
+  },
+  {
+   "rep": 1,
+   "name": "navier-stokes",
+   "config": "full",
+   "score": 1263.3227926394404,
+   "wall": 0.292833224
+  },
+  {
+   "rep": 1,
+   "name": "navier-stokes",
+   "config": "ep9",
+   "score": 141.36855496357268,
+   "wall": 4.301560275,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 4264 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "octane-code-load",
+   "config": "jitless",
+   "score": 1189.478408435091,
+   "wall": 0.417797358
+  },
+  {
+   "rep": 1,
+   "name": "octane-code-load",
+   "config": "full",
+   "score": 1257.7355644927711,
+   "wall": 0.419265094
+  },
+  {
+   "rep": 1,
+   "name": "octane-code-load",
+   "config": "ep9",
+   "score": 305.5700985301302,
+   "wall": 1.860882342,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1824 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "octane-code-load",
+   "config": "ep9-jitless",
+   "score": 310.90973411367736,
+   "wall": 1.84258025,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1803 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "OfflineAssembler",
+   "config": "full",
+   "score": 179.61442386669393,
+   "wall": 1.512459785
+  },
+  {
+   "rep": 1,
+   "name": "OfflineAssembler",
+   "config": "ep9",
+   "score": 19.80758903876627,
+   "wall": 20.017673689,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 14 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #13 \"{\"",
+    "realm 1: 14 scripts, strict, ep9 process 19973 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "OfflineAssembler",
+   "config": "ep9-jitless",
+   "score": 19.319402660915387,
+   "wall": 20.560780429,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 14 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #13 \"{\"",
+    "realm 1: 14 scripts, strict, ep9 process 20516 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "OfflineAssembler",
+   "config": "jitless",
+   "score": 64.5711274796779,
+   "wall": 5.814838861
+  },
+  {
+   "rep": 1,
+   "name": "proxy-mobx",
+   "config": "ep9",
+   "score": 469.09481027900483,
+   "wall": 3.397798803,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 7 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #4 \"// The MIT License (MIT)\", #6 \"async function doRun() {\"",
+    "realm 1: 7 scripts, strict, ep9 process 3359 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "proxy-mobx",
+   "config": "ep9-jitless",
+   "score": 464.0823962103251,
+   "wall": 3.476084205,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 7 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #4 \"// The MIT License (MIT)\", #6 \"async function doRun() {\"",
+    "realm 1: 7 scripts, strict, ep9 process 3438 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "proxy-mobx",
+   "config": "jitless",
+   "score": 739.7989067743232,
+   "wall": 1.819014737
+  },
+  {
+   "rep": 1,
+   "name": "proxy-mobx",
+   "config": "full",
+   "score": 1166.433491957667,
+   "wall": 0.604489462
+  },
+  {
+   "rep": 1,
+   "name": "proxy-vue",
+   "config": "ep9-jitless",
+   "score": 295.1383933112785,
+   "wall": 2.02575406,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 7 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #4 \"/*\", #6 \"async function doRun() {\"",
+    "realm 1: 7 scripts, strict, ep9 process 1987 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "proxy-vue",
+   "config": "jitless",
+   "score": 404.12606465642483,
+   "wall": 1.283088338
+  },
+  {
+   "rep": 1,
+   "name": "proxy-vue",
+   "config": "full",
+   "score": 620.3414112369559,
+   "wall": 0.558438366
+  },
+  {
+   "rep": 1,
+   "name": "proxy-vue",
+   "config": "ep9",
+   "score": 292.3627304919955,
+   "wall": 2.023855836,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 7 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #4 \"/*\", #6 \"async function doRun() {\"",
+    "realm 1: 7 scripts, strict, ep9 process 1987 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "raytrace",
+   "config": "jitless",
+   "score": 47.67851184331914,
+   "wall": 11.281340398
+  },
+  {
+   "rep": 1,
+   "name": "raytrace",
+   "config": "full",
+   "score": 616.395872198233,
+   "wall": 0.632753155
+  },
+  {
+   "rep": 1,
+   "name": "raytrace",
+   "config": "ep9",
+   "score": 60.0732793721995,
+   "wall": 9.683214887,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 9640 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "raytrace",
+   "config": "ep9-jitless",
+   "score": 62.519294796691696,
+   "wall": 9.322109762,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 9280 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "raytrace-private-class-fields",
+   "config": "full",
+   "score": 472.1682635233534,
+   "wall": 0.72286391
+  },
+  {
+   "rep": 1,
+   "name": "raytrace-private-class-fields",
+   "config": "ep9",
+   "score": 17.056784518164633,
+   "wall": 32.754302588,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 32712 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "raytrace-private-class-fields",
+   "config": "ep9-jitless",
+   "score": 18.405013488386352,
+   "wall": 31.165260323,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 31122 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "raytrace-private-class-fields",
+   "config": "jitless",
+   "score": 29.85278393610019,
+   "wall": 19.392585632
+  },
+  {
+   "rep": 1,
+   "name": "raytrace-public-class-fields",
+   "config": "ep9",
+   "score": 42.23673219576889,
+   "wall": 13.380152538,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 13335 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "raytrace-public-class-fields",
+   "config": "ep9-jitless",
+   "score": 44.42324824395904,
+   "wall": 13.225644293,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 13186 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "raytrace-public-class-fields",
+   "config": "jitless",
+   "score": 43.495792459251746,
+   "wall": 13.426714662
+  },
+  {
+   "rep": 1,
+   "name": "raytrace-public-class-fields",
+   "config": "full",
+   "score": 591.8536027720509,
+   "wall": 0.680516045
+  },
+  {
+   "rep": 1,
+   "name": "regexp-octane",
+   "config": "ep9-jitless",
+   "score": 49.87803064145123,
+   "wall": 11.453513142,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 11411 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "regexp-octane",
+   "config": "jitless",
+   "score": 193.26719924746155,
+   "wall": 2.785484395
+  },
+  {
+   "rep": 1,
+   "name": "regexp-octane",
+   "config": "full",
+   "score": 723.3379966114884,
+   "wall": 0.726758543
+  },
+  {
+   "rep": 1,
+   "name": "regexp-octane",
+   "config": "ep9",
+   "score": 53.25105440584396,
+   "wall": 11.222147936,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 11179 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "richards",
+   "config": "jitless",
+   "score": 76.86851464277157,
+   "wall": 7.75705362
+  },
+  {
+   "rep": 1,
+   "name": "richards",
+   "config": "full",
+   "score": 1450.900476421135,
+   "wall": 0.349454266
+  },
+  {
+   "rep": 1,
+   "name": "richards",
+   "config": "ep9",
+   "score": 94.05074337288482,
+   "wall": 6.331296244,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 6295 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "richards",
+   "config": "ep9-jitless",
+   "score": 89.45588949935826,
+   "wall": 6.406070157,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 6364 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "splay",
+   "config": "full",
+   "score": 263.4563899202284,
+   "wall": 1.478871747
+  },
+  {
+   "rep": 1,
+   "name": "splay",
+   "config": "ep9",
+   "score": 107.95240116109471,
+   "wall": 4.793497951,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 4752 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "splay",
+   "config": "ep9-jitless",
+   "score": 102.035766478369,
+   "wall": 5.112335976,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 5074 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "splay",
+   "config": "jitless",
+   "score": 76.23067502975022,
+   "wall": 6.269666747
+  },
+  {
+   "rep": 1,
+   "name": "Sunspider",
+   "config": "ep9",
+   "score": 70.63957438150989,
+   "wall": 107.118163122,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 7894 ms, exit 0",
+    "realm 2: 4 scripts, sloppy, ep9 process 3381 ms, exit 0",
+    "realm 3: 4 scripts, sloppy, ep9 process 8382 ms, exit 0",
+    "realm 4: 4 scripts, sloppy, ep9 process 7607 ms, exit 0",
+    "realm 5: 4 scripts, sloppy, ep9 process 10007 ms, exit 0",
+    "realm 6: 4 scripts, sloppy, ep9 process 4583 ms, exit 0",
+    "realm 7: 4 scripts, sloppy, ep9 process 13580 ms, exit 0",
+    "realm 8: 4 scripts, sloppy, ep9 process 12841 ms, exit 0",
+    "realm 9: 4 scripts, sloppy, ep9 process 12525 ms, exit 0",
+    "realm 10: 4 scripts, sloppy, ep9 process 5276 ms, exit 0",
+    "realm 11: 4 scripts, sloppy, ep9 process 8512 ms, exit 0",
+    "realm 12: 4 scripts, sloppy, ep9 process 12465 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "Sunspider",
+   "config": "ep9-jitless",
+   "score": 70.65778742928622,
+   "wall": 106.380871944,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 7965 ms, exit 0",
+    "realm 2: 4 scripts, sloppy, ep9 process 3375 ms, exit 0",
+    "realm 3: 4 scripts, sloppy, ep9 process 8257 ms, exit 0",
+    "realm 4: 4 scripts, sloppy, ep9 process 7074 ms, exit 0",
+    "realm 5: 4 scripts, sloppy, ep9 process 10694 ms, exit 0",
+    "realm 6: 4 scripts, sloppy, ep9 process 4343 ms, exit 0",
+    "realm 7: 4 scripts, sloppy, ep9 process 13607 ms, exit 0",
+    "realm 8: 4 scripts, sloppy, ep9 process 12587 ms, exit 0",
+    "realm 9: 4 scripts, sloppy, ep9 process 12394 ms, exit 0",
+    "realm 10: 4 scripts, sloppy, ep9 process 5906 ms, exit 0",
+    "realm 11: 4 scripts, sloppy, ep9 process 8242 ms, exit 0",
+    "realm 12: 4 scripts, sloppy, ep9 process 11872 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "Sunspider",
+   "config": "jitless",
+   "score": 119.11129701758406,
+   "wall": 75.133591317
+  },
+  {
+   "rep": 1,
+   "name": "Sunspider",
+   "config": "full",
+   "score": 905.004433685294,
+   "wall": 6.479716296
+  },
+  {
+   "rep": 1,
+   "name": "UniPoker",
+   "config": "ep9-jitless",
+   "score": 41.60904454366993,
+   "wall": 14.172898747,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 8 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"(() => {\", #3 \"globalThis.JetStream.isInBrowser = false;\", #7 \"{\"",
+    "realm 1: 8 scripts, strict, ep9 process 14133 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "UniPoker",
+   "config": "jitless",
+   "score": 121.68768202718704,
+   "wall": 4.723852952
+  },
+  {
+   "rep": 1,
+   "name": "UniPoker",
+   "config": "full",
+   "score": 681.5313037511248,
+   "wall": 0.710342729
+  },
+  {
+   "rep": 1,
+   "name": "UniPoker",
+   "config": "ep9",
+   "score": 38.15060359259331,
+   "wall": 13.82086605,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 8 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"(() => {\", #3 \"globalThis.JetStream.isInBrowser = false;\", #7 \"{\"",
+    "realm 1: 8 scripts, strict, ep9 process 13778 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "validatorjs",
+   "config": "jitless",
+   "score": 305.25761023202716,
+   "wall": 1.289691681
+  },
+  {
+   "rep": 1,
+   "name": "validatorjs",
+   "config": "full",
+   "score": 421.6381024140802,
+   "wall": 0.695743805
+  },
+  {
+   "rep": 1,
+   "name": "validatorjs",
+   "config": "ep9",
+   "score": 111.89876080300319,
+   "wall": 4.728786226,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 4688 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 1,
+   "name": "validatorjs",
+   "config": "ep9-jitless",
+   "score": 115.05375626838016,
+   "wall": 4.516010698,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 4474 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "ai-astar",
+   "config": "jitless",
+   "score": 142.2815514216309,
+   "wall": 3.986538425
+  },
+  {
+   "rep": 2,
+   "name": "ai-astar",
+   "config": "full",
+   "score": 792.7743830644926,
+   "wall": 0.661278074
+  },
+  {
+   "rep": 2,
+   "name": "ai-astar",
+   "config": "ep9",
+   "score": 30.098601596435966,
+   "wall": 19.263653028,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 19220 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "ai-astar",
+   "config": "ep9-jitless",
+   "score": 29.39169211792562,
+   "wall": 19.580863153,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 19536 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "Air",
+   "config": "full",
+   "score": 533.3492258217293,
+   "wall": 0.524378474
+  },
+  {
+   "rep": 2,
+   "name": "Air",
+   "config": "ep9",
+   "score": 164.9501087316141,
+   "wall": 3.470505083,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 24 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #23 \"{\"",
+    "realm 1: 24 scripts, strict, ep9 process 3432 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "Air",
+   "config": "ep9-jitless",
+   "score": 176.81050873428464,
+   "wall": 3.218642939,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 24 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #23 \"{\"",
+    "realm 1: 24 scripts, strict, ep9 process 3180 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "Air",
+   "config": "jitless",
+   "score": 260.6164129160652,
+   "wall": 1.818781568
+  },
+  {
+   "rep": 2,
+   "name": "Babylon",
+   "config": "ep9",
+   "score": 157.80378825945766,
+   "wall": 3.726520669,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 4 of 6 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #5 \"async function doRun() {\"",
+    "realm 1: 6 scripts, strict, ep9 process 3688 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "Babylon",
+   "config": "ep9-jitless",
+   "score": 161.53174618181072,
+   "wall": 3.600276387,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 4 of 6 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #5 \"async function doRun() {\"",
+    "realm 1: 6 scripts, strict, ep9 process 3562 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "Babylon",
+   "config": "jitless",
+   "score": 185.2436136361846,
+   "wall": 2.702247634
+  },
+  {
+   "rep": 2,
+   "name": "Babylon",
+   "config": "full",
+   "score": 861.829056248041,
+   "wall": 0.330881595
+  },
+  {
+   "rep": 2,
+   "name": "Basic",
+   "config": "ep9-jitless",
+   "score": 159.09933200408554,
+   "wall": 3.656151183,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 12 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #11 \"{\"",
+    "realm 1: 12 scripts, strict, ep9 process 3617 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "Basic",
+   "config": "jitless",
+   "score": 291.8961743159567,
+   "wall": 1.874690417
+  },
+  {
+   "rep": 2,
+   "name": "Basic",
+   "config": "full",
+   "score": 1111.306249348261,
+   "wall": 0.307216006
+  },
+  {
+   "rep": 2,
+   "name": "Basic",
+   "config": "ep9",
+   "score": 155.6309165373116,
+   "wall": 3.73393408,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 12 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #11 \"{\"",
+    "realm 1: 12 scripts, strict, ep9 process 3696 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "Box2D",
+   "config": "jitless",
+   "score": 67.3061227612724,
+   "wall": 8.06524547
+  },
+  {
+   "rep": 2,
+   "name": "Box2D",
+   "config": "full",
+   "score": 613.5289184871283,
+   "wall": 0.404377829
+  },
+  {
+   "rep": 2,
+   "name": "Box2D",
+   "config": "ep9",
+   "score": 69.9848673204006,
+   "wall": 8.120320466,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 8080 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "Box2D",
+   "config": "ep9-jitless",
+   "score": 72.99381121298457,
+   "wall": 7.691519178,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 7653 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "cdjs",
+   "config": "full",
+   "score": 230.99809452153102,
+   "wall": 0.845049718
+  },
+  {
+   "rep": 2,
+   "name": "cdjs",
+   "config": "ep9",
+   "score": 30.308162448133903,
+   "wall": 9.695815296,
+   "notes": [
+    "realm 1: 15 scripts, sloppy, ep9 process 9652 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "cdjs",
+   "config": "ep9-jitless",
+   "score": 30.25209735606198,
+   "wall": 9.760217837,
+   "notes": [
+    "realm 1: 15 scripts, sloppy, ep9 process 9719 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "cdjs",
+   "config": "jitless",
+   "score": 40.82323656040067,
+   "wall": 6.867743783
+  },
+  {
+   "rep": 2,
+   "name": "crypto",
+   "config": "ep9",
+   "score": 105.86070213700265,
+   "wall": 5.701168073,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 5663 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "crypto",
+   "config": "ep9-jitless",
+   "score": 102.5761299643963,
+   "wall": 5.57881153,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 5541 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "crypto",
+   "config": "jitless",
+   "score": 83.40742602587511,
+   "wall": 7.145316973
+  },
+  {
+   "rep": 2,
+   "name": "crypto",
+   "config": "full",
+   "score": 1807.8505422655078,
+   "wall": 0.238760204
+  },
+  {
+   "rep": 2,
+   "name": "delta-blue",
+   "config": "ep9-jitless",
+   "score": 110.43245598382765,
+   "wall": 5.370905283,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 5331 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "delta-blue",
+   "config": "jitless",
+   "score": 106.18107767140513,
+   "wall": 5.268434521
+  },
+  {
+   "rep": 2,
+   "name": "delta-blue",
+   "config": "full",
+   "score": 1464.2539979195508,
+   "wall": 0.178576574
+  },
+  {
+   "rep": 2,
+   "name": "delta-blue",
+   "config": "ep9",
+   "score": 107.12888787313915,
+   "wall": 5.289052485,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 5251 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "doxbee-async",
+   "config": "jitless",
+   "score": 167.92497690014875,
+   "wall": 2.025174174
+  },
+  {
+   "rep": 2,
+   "name": "doxbee-async",
+   "config": "full",
+   "score": 285.8097338638026,
+   "wall": 0.864560783
+  },
+  {
+   "rep": 2,
+   "name": "doxbee-async",
+   "config": "ep9",
+   "score": 51.788954515781334,
+   "wall": 10.613756235,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 10569 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "doxbee-async",
+   "config": "ep9-jitless",
+   "score": 51.435598378534,
+   "wall": 10.465696718,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 10423 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "doxbee-promise",
+   "config": "full",
+   "score": 317.50358845618564,
+   "wall": 1.004810193
+  },
+  {
+   "rep": 2,
+   "name": "doxbee-promise",
+   "config": "ep9",
+   "score": 22.245609453036945,
+   "wall": 25.207398814,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 25164 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "doxbee-promise",
+   "config": "ep9-jitless",
+   "score": 22.816590257935346,
+   "wall": 25.146905134,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 25103 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "doxbee-promise",
+   "config": "jitless",
+   "score": 234.60464734397942,
+   "wall": 1.667065419
+  },
+  {
+   "rep": 2,
+   "name": "earley-boyer",
+   "config": "ep9",
+   "score": 160.7582331780165,
+   "wall": 3.303169238,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 3264 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "earley-boyer",
+   "config": "ep9-jitless",
+   "score": 185.47419302101088,
+   "wall": 3.079697158,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 3038 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "earley-boyer",
+   "config": "jitless",
+   "score": 155.52385265175255,
+   "wall": 3.496072998
+  },
+  {
+   "rep": 2,
+   "name": "earley-boyer",
+   "config": "full",
+   "score": 662.3272416796127,
+   "wall": 0.461756468
+  },
+  {
+   "rep": 2,
+   "name": "first-inspector-code-load",
+   "config": "ep9-jitless",
+   "score": 23.323732079067067,
+   "wall": 26.9474711,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 26891 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "first-inspector-code-load",
+   "config": "jitless",
+   "score": 282.5123027631141,
+   "wall": 2.078306854
+  },
+  {
+   "rep": 2,
+   "name": "first-inspector-code-load",
+   "config": "full",
+   "score": 269.9506090724954,
+   "wall": 1.980486601
+  },
+  {
+   "rep": 2,
+   "name": "first-inspector-code-load",
+   "config": "ep9",
+   "score": 24.175830067599808,
+   "wall": 25.949557873,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 25896 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "FlightPlanner",
+   "config": "jitless",
+   "score": 346.1837449978519,
+   "wall": 1.45371736
+  },
+  {
+   "rep": 2,
+   "name": "FlightPlanner",
+   "config": "full",
+   "score": 1201.0427897317097,
+   "wall": 0.768261988
+  },
+  {
+   "rep": 2,
+   "name": "FlightPlanner",
+   "config": "ep9",
+   "score": 217.75502232117773,
+   "wall": 7.761986078,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 8 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"/*\", #3 \"/*\", #7 \"{\"",
+    "realm 1: 8 scripts, strict, ep9 process 7508 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "FlightPlanner",
+   "config": "ep9-jitless",
+   "score": 208.4471463254861,
+   "wall": 8.331219487,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 8 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"/*\", #3 \"/*\", #7 \"{\"",
+    "realm 1: 8 scripts, strict, ep9 process 8069 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "hash-map",
+   "config": "full",
+   "score": 435.39098609418676,
+   "wall": 0.658397402
+  },
+  {
+   "rep": 2,
+   "name": "hash-map",
+   "config": "ep9",
+   "score": 35.90509156358867,
+   "wall": 16.175028521,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 16131 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "hash-map",
+   "config": "ep9-jitless",
+   "score": 37.86984305319809,
+   "wall": 15.362712865,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 15319 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "hash-map",
+   "config": "jitless",
+   "score": 51.42435816831886,
+   "wall": 11.386632609
+  },
+  {
+   "rep": 2,
+   "name": "js-tokens",
+   "config": "ep9",
+   "score": 33.87033348388563,
+   "wall": 17.434915313,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 4 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #3 \"{\"",
+    "realm 1: 4 scripts, strict, ep9 process 17392 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "js-tokens",
+   "config": "ep9-jitless",
+   "score": 33.53486261572096,
+   "wall": 17.50852113,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 4 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #3 \"{\"",
+    "realm 1: 4 scripts, strict, ep9 process 17466 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "js-tokens",
+   "config": "jitless",
+   "score": 99.59842969236476,
+   "wall": 5.968599393
+  },
+  {
+   "rep": 2,
+   "name": "js-tokens",
+   "config": "full",
+   "score": 389.52675580076067,
+   "wall": 1.192513526
+  },
+  {
+   "rep": 2,
+   "name": "json-parse-inspector",
+   "config": "ep9-jitless",
+   "score": 101.03619217039342,
+   "wall": 1.339269255,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1178 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "json-parse-inspector",
+   "config": "jitless",
+   "score": 228.3623092435144,
+   "wall": 0.554654512
+  },
+  {
+   "rep": 2,
+   "name": "json-parse-inspector",
+   "config": "full",
+   "score": 270.7817850101703,
+   "wall": 0.629726897
+  },
+  {
+   "rep": 2,
+   "name": "json-parse-inspector",
+   "config": "ep9",
+   "score": 102.63181188076317,
+   "wall": 1.318556521,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1161 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "json-stringify-inspector",
+   "config": "jitless",
+   "score": 424.4028090080057,
+   "wall": 0.406174985
+  },
+  {
+   "rep": 2,
+   "name": "json-stringify-inspector",
+   "config": "full",
+   "score": 392.2880569674896,
+   "wall": 0.50561439
+  },
+  {
+   "rep": 2,
+   "name": "json-stringify-inspector",
+   "config": "ep9",
+   "score": 117.58151850800967,
+   "wall": 1.201579713,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1049 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "json-stringify-inspector",
+   "config": "ep9-jitless",
+   "score": 114.99223922421322,
+   "wall": 1.226387676,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1069 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "ML",
+   "config": "full",
+   "score": 180.84084241528262,
+   "wall": 1.350639325
+  },
+  {
+   "rep": 2,
+   "name": "ML",
+   "config": "ep9",
+   "score": 8.99928363044062,
+   "wall": 33.407787908,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 5 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #4 \"{\"",
+    "realm 1: 5 scripts, strict, ep9 process 33365 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "ML",
+   "config": "ep9-jitless",
+   "score": 9.32415648560619,
+   "wall": 32.502224413,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 5 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #4 \"{\"",
+    "realm 1: 5 scripts, strict, ep9 process 32458 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "ML",
+   "config": "jitless",
+   "score": 11.123656928724287,
+   "wall": 26.780150362
+  },
+  {
+   "rep": 2,
+   "name": "mobx-startup",
+   "config": "ep9",
+   "score": 41.35627117803788,
+   "wall": 3.60834941,
+   "notes": [
+    "realm 1: 6 scripts, sloppy, ep9 process 3570 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "mobx-startup",
+   "config": "ep9-jitless",
+   "score": 41.588981314055346,
+   "wall": 3.602869321,
+   "notes": [
+    "realm 1: 6 scripts, sloppy, ep9 process 3566 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "mobx-startup",
+   "config": "jitless",
+   "score": 72.46585901096668,
+   "wall": 2.029182012
+  },
+  {
+   "rep": 2,
+   "name": "mobx-startup",
+   "config": "full",
+   "score": 170.8865399711814,
+   "wall": 0.815893184
+  },
+  {
+   "rep": 2,
+   "name": "multi-inspector-code-load",
+   "config": "ep9-jitless",
+   "score": 24.094118979125795,
+   "wall": 26.165477777,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 26111 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "multi-inspector-code-load",
+   "config": "jitless",
+   "score": 455.92652159860455,
+   "wall": 0.518669386
+  },
+  {
+   "rep": 2,
+   "name": "multi-inspector-code-load",
+   "config": "full",
+   "score": 418.7306923170126,
+   "wall": 0.573474478
+  },
+  {
+   "rep": 2,
+   "name": "multi-inspector-code-load",
+   "config": "ep9",
+   "score": 24.10989042184973,
+   "wall": 26.15956985,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 26105 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "navier-stokes",
+   "config": "jitless",
+   "score": 110.11265745552427,
+   "wall": 5.409240414
+  },
+  {
+   "rep": 2,
+   "name": "navier-stokes",
+   "config": "full",
+   "score": 1296.9273245557495,
+   "wall": 0.29542142
+  },
+  {
+   "rep": 2,
+   "name": "navier-stokes",
+   "config": "ep9",
+   "score": 139.00934429738155,
+   "wall": 4.338059696,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 4300 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "navier-stokes",
+   "config": "ep9-jitless",
+   "score": 149.3049433155428,
+   "wall": 4.016120085,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 3975 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "octane-code-load",
+   "config": "full",
+   "score": 1292.3819552690695,
+   "wall": 0.427377743
+  },
+  {
+   "rep": 2,
+   "name": "octane-code-load",
+   "config": "ep9",
+   "score": 310.67152771349845,
+   "wall": 1.834581966,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1795 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "octane-code-load",
+   "config": "ep9-jitless",
+   "score": 311.993865073554,
+   "wall": 1.834360499,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 1794 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "octane-code-load",
+   "config": "jitless",
+   "score": 1187.5011017351965,
+   "wall": 0.417299415
+  },
+  {
+   "rep": 2,
+   "name": "OfflineAssembler",
+   "config": "ep9",
+   "score": 19.474422421945437,
+   "wall": 20.438850405,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 14 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #13 \"{\"",
+    "realm 1: 14 scripts, strict, ep9 process 20396 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "OfflineAssembler",
+   "config": "ep9-jitless",
+   "score": 19.83686974807829,
+   "wall": 20.088342311,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 3 of 14 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #13 \"{\"",
+    "realm 1: 14 scripts, strict, ep9 process 20046 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "OfflineAssembler",
+   "config": "jitless",
+   "score": 68.38012134023943,
+   "wall": 5.327915406
+  },
+  {
+   "rep": 2,
+   "name": "OfflineAssembler",
+   "config": "full",
+   "score": 183.77388631769654,
+   "wall": 1.45498575
+  },
+  {
+   "rep": 2,
+   "name": "proxy-mobx",
+   "config": "ep9-jitless",
+   "score": 489.4525906160398,
+   "wall": 3.337483617,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 7 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #4 \"// The MIT License (MIT)\", #6 \"async function doRun() {\"",
+    "realm 1: 7 scripts, strict, ep9 process 3296 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "proxy-mobx",
+   "config": "jitless",
+   "score": 732.1472550921947,
+   "wall": 1.8135444
+  },
+  {
+   "rep": 2,
+   "name": "proxy-mobx",
+   "config": "full",
+   "score": 1190.4902783127275,
+   "wall": 0.603155698
+  },
+  {
+   "rep": 2,
+   "name": "proxy-mobx",
+   "config": "ep9",
+   "score": 480.0013621098168,
+   "wall": 3.379534742,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 7 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #4 \"// The MIT License (MIT)\", #6 \"async function doRun() {\"",
+    "realm 1: 7 scripts, strict, ep9 process 3342 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "proxy-vue",
+   "config": "jitless",
+   "score": 385.25452334132467,
+   "wall": 1.30057937
+  },
+  {
+   "rep": 2,
+   "name": "proxy-vue",
+   "config": "full",
+   "score": 651.0943677054884,
+   "wall": 0.54930417
+  },
+  {
+   "rep": 2,
+   "name": "proxy-vue",
+   "config": "ep9",
+   "score": 290.1403513229121,
+   "wall": 2.057481487,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 7 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #4 \"/*\", #6 \"async function doRun() {\"",
+    "realm 1: 7 scripts, strict, ep9 process 2016 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "proxy-vue",
+   "config": "ep9-jitless",
+   "score": 305.63491173381544,
+   "wall": 1.936139439,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 7 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"JetStream.getBinary = async function(path) {\", #4 \"/*\", #6 \"async function doRun() {\"",
+    "realm 1: 7 scripts, strict, ep9 process 1899 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "raytrace",
+   "config": "full",
+   "score": 624.0951635720603,
+   "wall": 0.6393738
+  },
+  {
+   "rep": 2,
+   "name": "raytrace",
+   "config": "ep9",
+   "score": 60.599656542245704,
+   "wall": 9.65011774,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 9607 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "raytrace",
+   "config": "ep9-jitless",
+   "score": 62.0392747276671,
+   "wall": 9.397757146,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 9355 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "raytrace",
+   "config": "jitless",
+   "score": 53.00201937800663,
+   "wall": 11.131010129
+  },
+  {
+   "rep": 2,
+   "name": "raytrace-private-class-fields",
+   "config": "ep9",
+   "score": 18.08613246556209,
+   "wall": 32.698396742,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 32655 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "raytrace-private-class-fields",
+   "config": "ep9-jitless",
+   "score": 19.106287480133343,
+   "wall": 30.806533133,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 30764 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "raytrace-private-class-fields",
+   "config": "jitless",
+   "score": 30.38609364192247,
+   "wall": 19.28401039
+  },
+  {
+   "rep": 2,
+   "name": "raytrace-private-class-fields",
+   "config": "full",
+   "score": 462.5550716676236,
+   "wall": 0.71756089
+  },
+  {
+   "rep": 2,
+   "name": "raytrace-public-class-fields",
+   "config": "ep9-jitless",
+   "score": 45.054456371410446,
+   "wall": 13.052027281,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 13012 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "raytrace-public-class-fields",
+   "config": "jitless",
+   "score": 43.60191480578344,
+   "wall": 13.345676727
+  },
+  {
+   "rep": 2,
+   "name": "raytrace-public-class-fields",
+   "config": "full",
+   "score": 603.904591391578,
+   "wall": 0.662599
+  },
+  {
+   "rep": 2,
+   "name": "raytrace-public-class-fields",
+   "config": "ep9",
+   "score": 43.739451353473235,
+   "wall": 13.417089421,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 13377 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "regexp-octane",
+   "config": "jitless",
+   "score": 229.28931491727928,
+   "wall": 2.689413638
+  },
+  {
+   "rep": 2,
+   "name": "regexp-octane",
+   "config": "full",
+   "score": 729.7055924068355,
+   "wall": 0.711871866
+  },
+  {
+   "rep": 2,
+   "name": "regexp-octane",
+   "config": "ep9",
+   "score": 51.93754097593162,
+   "wall": 11.519096079,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 11479 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "regexp-octane",
+   "config": "ep9-jitless",
+   "score": 49.52207433251836,
+   "wall": 11.530730256,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 11486 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "richards",
+   "config": "full",
+   "score": 1299.8558295683645,
+   "wall": 0.350658174
+  },
+  {
+   "rep": 2,
+   "name": "richards",
+   "config": "ep9",
+   "score": 89.25483140078192,
+   "wall": 6.574262134,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 6535 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "richards",
+   "config": "ep9-jitless",
+   "score": 95.5475697860074,
+   "wall": 6.241134359,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 6201 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "richards",
+   "config": "jitless",
+   "score": 77.2940700387979,
+   "wall": 7.738356888
+  },
+  {
+   "rep": 2,
+   "name": "splay",
+   "config": "ep9",
+   "score": 105.18775636544119,
+   "wall": 4.896492657,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 4855 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "splay",
+   "config": "ep9-jitless",
+   "score": 99.83262792613112,
+   "wall": 5.297370321,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 5259 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "splay",
+   "config": "jitless",
+   "score": 78.50813271695641,
+   "wall": 6.073929295
+  },
+  {
+   "rep": 2,
+   "name": "splay",
+   "config": "full",
+   "score": 261.32253978440775,
+   "wall": 1.439761782
+  },
+  {
+   "rep": 2,
+   "name": "Sunspider",
+   "config": "ep9-jitless",
+   "score": 70.97196452349942,
+   "wall": 106.628648845,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 8038 ms, exit 0",
+    "realm 2: 4 scripts, sloppy, ep9 process 3325 ms, exit 0",
+    "realm 3: 4 scripts, sloppy, ep9 process 8420 ms, exit 0",
+    "realm 4: 4 scripts, sloppy, ep9 process 6904 ms, exit 0",
+    "realm 5: 4 scripts, sloppy, ep9 process 10704 ms, exit 0",
+    "realm 6: 4 scripts, sloppy, ep9 process 4325 ms, exit 0",
+    "realm 7: 4 scripts, sloppy, ep9 process 13479 ms, exit 0",
+    "realm 8: 4 scripts, sloppy, ep9 process 12610 ms, exit 0",
+    "realm 9: 4 scripts, sloppy, ep9 process 12762 ms, exit 0",
+    "realm 10: 4 scripts, sloppy, ep9 process 6058 ms, exit 0",
+    "realm 11: 4 scripts, sloppy, ep9 process 8006 ms, exit 0",
+    "realm 12: 4 scripts, sloppy, ep9 process 11932 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "Sunspider",
+   "config": "jitless",
+   "score": 119.48358107598975,
+   "wall": 75.649695256
+  },
+  {
+   "rep": 2,
+   "name": "Sunspider",
+   "config": "full",
+   "score": 875.2802342227617,
+   "wall": 6.492160831
+  },
+  {
+   "rep": 2,
+   "name": "Sunspider",
+   "config": "ep9",
+   "score": 70.8479380536295,
+   "wall": 107.255445253,
+   "notes": [
+    "realm 1: 4 scripts, sloppy, ep9 process 7736 ms, exit 0",
+    "realm 2: 4 scripts, sloppy, ep9 process 3379 ms, exit 0",
+    "realm 3: 4 scripts, sloppy, ep9 process 8483 ms, exit 0",
+    "realm 4: 4 scripts, sloppy, ep9 process 7558 ms, exit 0",
+    "realm 5: 4 scripts, sloppy, ep9 process 10123 ms, exit 0",
+    "realm 6: 4 scripts, sloppy, ep9 process 4432 ms, exit 0",
+    "realm 7: 4 scripts, sloppy, ep9 process 13471 ms, exit 0",
+    "realm 8: 4 scripts, sloppy, ep9 process 12466 ms, exit 0",
+    "realm 9: 4 scripts, sloppy, ep9 process 13157 ms, exit 0",
+    "realm 10: 4 scripts, sloppy, ep9 process 5407 ms, exit 0",
+    "realm 11: 4 scripts, sloppy, ep9 process 8539 ms, exit 0",
+    "realm 12: 4 scripts, sloppy, ep9 process 12436 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "UniPoker",
+   "config": "jitless",
+   "score": 104.19624265966075,
+   "wall": 4.886661722
+  },
+  {
+   "rep": 2,
+   "name": "UniPoker",
+   "config": "full",
+   "score": 705.6854594208041,
+   "wall": 0.670419565
+  },
+  {
+   "rep": 2,
+   "name": "UniPoker",
+   "config": "ep9",
+   "score": 40.420969450052205,
+   "wall": 14.070307285,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 8 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"(() => {\", #3 \"globalThis.JetStream.isInBrowser = false;\", #7 \"{\"",
+    "realm 1: 8 scripts, strict, ep9 process 14031 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "UniPoker",
+   "config": "ep9-jitless",
+   "score": 40.37181891109909,
+   "wall": 14.180587884,
+   "notes": [
+    "realm 1: realm runs as strict code (--script-mode auto); 5 of 8 scripts have no \"use strict\" prologue: #0 \"const throwOnAccess = (name) => new Proxy({},  {\", #1 \"performance.mark ??= function(name) { return { name }};\", #2 \"(() => {\", #3 \"globalThis.JetStream.isInBrowser = false;\", #7 \"{\"",
+    "realm 1: 8 scripts, strict, ep9 process 14138 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "validatorjs",
+   "config": "full",
+   "score": 427.77406411130653,
+   "wall": 0.685142915
+  },
+  {
+   "rep": 2,
+   "name": "validatorjs",
+   "config": "ep9",
+   "score": 116.87778639264975,
+   "wall": 4.500052172,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 4461 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "validatorjs",
+   "config": "ep9-jitless",
+   "score": 113.30140591140602,
+   "wall": 4.686342519,
+   "notes": [
+    "realm 1: 5 scripts, sloppy, ep9 process 4646 ms, exit 0"
+   ]
+  },
+  {
+   "rep": 2,
+   "name": "validatorjs",
+   "config": "jitless",
+   "score": 304.16782584451454,
+   "wall": 1.289393187
+  }
+ ]
+}

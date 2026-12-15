@@ -1,0 +1,33 @@
+// structuredClone of errors, and the DataCloneError of each value that cannot be cloned (map
+// M4 W6, piece P1 CLONE): node's texts.
+const log = (...a) => console.log(...a);
+const t = (name, f) => { try { log(name, '->', f()); } catch (e) { log(name, '-> throws', e.name, e.code, e.message, e instanceof DOMException, e instanceof Error); } };
+const j = (v) => JSON.stringify(v);
+t('kinds', () => [new EvalError('e'), new RangeError('r'), new ReferenceError('f'), new SyntaxError('s'), new TypeError('t'), new URIError('u'), new Error('x')].map((e) => structuredClone(e)).map((e) => e.constructor.name + ':' + e.message + ':' + (e instanceof Error)).join());
+t('stack', () => { const e = new Error('m'); const c = structuredClone(e); return (c.stack === e.stack) + ' ' + (c !== e); });
+t('cause', () => { const e = new Error('m', { cause: { a: 1 } }); const c = structuredClone(e); return j(c.cause) + ' ' + Object.getOwnPropertyDescriptor(c, 'cause').enumerable; });
+t('cause self', () => { const e = new Error('m'); e.cause = e; const c = structuredClone(e); return c.cause === c; });
+t('no stack', () => { const e = new Error('m'); e.stack = 5; const c = structuredClone(e); return Object.hasOwn(c, 'stack') + ' ' + c.stack; });
+t('no message', () => { const c = structuredClone(new Error()); return Object.hasOwn(c, 'message') + ' ' + j(c.message); });
+t('message accessor', () => { const e = new Error('m'); Object.defineProperty(e, 'message', { get() { return 'g'; } }); const c = structuredClone(e); return Object.hasOwn(c, 'message') + ' ' + c.message; });
+t('message number', () => { const e = new Error('m'); e.message = 5; return j(structuredClone(e).message); });
+t('props dropped', () => { const e = new Error('m'); e.x = 1; return Object.keys(structuredClone(e)).length; });
+t('name getter', () => { const e = new Error('m'); Object.defineProperty(e, 'name', { get() { return 'TypeError'; } }); return structuredClone(e).constructor.name; });
+t('function', () => structuredClone(function f() {}));
+t('arrow in object', () => structuredClone({ a: () => {} }));
+t('class', () => structuredClone(class A {}));
+t('long function', () => structuredClone(function f() { return 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; }));
+t('bound', () => structuredClone(function f() {}.bind(null)));
+t('builtin', () => structuredClone(Math.max));
+t('symbol', () => structuredClone(Symbol('q')));
+t('symbol in array', () => structuredClone([Symbol()]));
+t('symbol object', () => structuredClone(Object(Symbol('q'))));
+t('weakset', () => structuredClone(new WeakSet()));
+t('weakref', () => structuredClone(new WeakRef({})));
+t('registry', () => structuredClone(new FinalizationRegistry(() => {})));
+t('map iterator', () => structuredClone(new Map().keys()));
+t('global', () => structuredClone(globalThis));
+t('raw json', () => typeof JSON.rawJSON === 'function' ? structuredClone(JSON.rawJSON('1')) : 'none');
+t('collator', () => structuredClone(new Intl.Collator()));
+t('revoked proxy', () => { const p = Proxy.revocable({}, {}); p.revoke(); structuredClone(p.proxy); });
+t('error is a DOMException', () => { try { structuredClone(() => {}); } catch (e) { return [e.name, e.code, e.constructor === DOMException, Object.prototype.toString.call(e)].join(); } });

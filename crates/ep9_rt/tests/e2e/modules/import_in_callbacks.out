@@ -1,0 +1,6 @@
+eval c
+timer got C
+eval b
+eval a
+immediate got A
+job got C true

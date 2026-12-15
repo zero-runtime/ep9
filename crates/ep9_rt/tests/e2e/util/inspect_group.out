@@ -1,0 +1,19 @@
+[
+  'é', 'b', 'c',
+  'd', 'e', 'f',
+  'g'
+]
+"[\n  'é', 'b', 'c',\n  'd', 'e', 'f',\n  'g'\n]"
+"[\n  'café', 'naïve',\n  'b',    'c',\n  'd',    'e',\n  'f',    'g'\n]"
+"[\n  '😀', 'a', 'b',\n  'c',  'd', 'e',\n  'f'\n]"
+"[\n  \u001b[32m'é'\u001b[39m, \u001b[32m'b'\u001b[39m, \u001b[32m'c'\u001b[39m,\n  \u001b[32m'd'\u001b[39m, \u001b[32m'e'\u001b[39m, \u001b[32m'f'\u001b[39m,\n  \u001b[32m'g'\u001b[39m\n]"
+"[\n  \u001b[33m1\u001b[39m, \u001b[33m22\u001b[39m, \u001b[33m333\u001b[39m, \u001b[33m4444\u001b[39m,\n  \u001b[33m5\u001b[39m, \u001b[33m66\u001b[39m, \u001b[33m777\u001b[39m,    \u001b[33m8\u001b[39m\n]"
+"[\n  1.5, 2, 3,   4,\n  5,   6, 'é'\n]"
+"[\n  1, 2, 3, 4,\n  5, 6, 7,\n  a: 1\n]"
+"[ 1, 2, 3, 4, 5, 6, 7, ... 1 more item, a: 1 ]"
+"[\n  1, 2, 3, 4,\n  5, 6, 7, a: 1,\n  b: 2\n]"
+"[ ... 7 more items, a: 1 ]"
+"[\n  1, 2, 3, 4,\n  5, 6, 7, a: 1\n]"
+"[\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  7,               7, 7, 7,\n  ... 1 more item,\n  a: 1\n]"
+"Uint8Array(8) [\n  0,\n  0,\n  0,\n  0,\n  0,\n  0,\n  0,\n  ... 1 more item,\n  [BYTES_PER_ELEMENT]: 1,\n  [length]: 8,\n  [byteLength]: 8,\n  [byteOffset]: 0,\n  [buffer]: ArrayBuffer { [byteLength]: 8 }\n]"
+"Uint8Array(7) [\n  0,\n  0,\n  0,\n  0,\n  0,\n  0,\n  0,\n  [BYTES_PER_ELEMENT]: 1,\n  [length]: 7,\n  [byteLength]: 7,\n  [byteOffset]: 0,\n  [buffer]: ArrayBuffer { [byteLength]: 7 }\n]"

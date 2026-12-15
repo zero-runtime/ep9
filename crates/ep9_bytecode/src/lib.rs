@@ -53,7 +53,8 @@ pub use operand::{
     OperandScale, Register, RegisterList, ScopeId, StringId,
 };
 pub use positions::{
-    LineColumn, PositionTableError, SourceLines, decode_positions, encode_positions, position_at,
+    LineColumn, LineTable, PositionTableError, SourceLines, decode_positions, encode_positions,
+    position_at,
 };
 pub use serialize::{
     FROZEN_PREFIX_SIZE, HASH_SHA256, HEADER_SIZE, HeaderPeek, LoadError, LoadOutcome, MAGIC,

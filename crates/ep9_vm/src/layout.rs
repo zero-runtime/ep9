@@ -145,8 +145,8 @@ pub struct RuntimeTable {
     /// same conditions). Operands: the feedback slot of the site, the source and the result;
     /// the `CloneObject` at `off` must name that slot. The result, or 0.
     pub clone_widen: RtFn3,
+    pub tail: RuntimeTableTail,
 }
-
 // ---- Cx (the isolate register points at it): VM_LAYOUT ----
 /// VM_LAYOUT. `Cx::stack_limit`: VM frames must end at or below this slot (a `*mut u64`).
 pub const CX_STACK_LIMIT: usize = offset_of!(Cx, stack_limit);
@@ -503,3 +503,107 @@ pub const ELEMENTS_KIND_TYPED_FIXED: u8 = ek::TYPED_FIXED;
 /// OBJECT_LAYOUT (9). Elements kind value 8 (`elements::kind::TYPED_VARIABLE`): a view whose
 /// bound comes from its buffer.
 pub const ELEMENTS_KIND_TYPED_VARIABLE: u8 = ek::TYPED_VARIABLE;
+
+// ---- T1 stage S4a: VM_LAYOUT 2 (the S4 design §11 rows 1 and 3) ----
+// Appended at the end, so no line above moves. The `Cx` words of T1 code (`tier::CxWords`, the
+// last `Cx` field), two more FunctionInfo fields, and the heap hot block offsets that T1 code
+// adds to [`CX_HEAP`]'s word. No offset of VM_LAYOUT 1 moves; `tests::tier` pins the values.
+/// VM_LAYOUT (2). `Cx` word: the accumulator (Value bits) of the next T0 state, next to
+/// [`CX_OUT_FP`] and [`CX_OUT_PC`] (stage S4b writes it).
+pub const CX_OUT_ACC: usize = offset_of!(Cx, tier.out_acc);
+/// VM_LAYOUT (2). `Cx` word: the address of the isolate heap's hot block (`ep9_heap::Heap` at
+/// offset 0). [`HEAP_BARRIER_THRESHOLD`], [`HEAP_TLAB_CURSOR`] and [`HEAP_TLAB_LIMIT`] are
+/// offsets from it.
+pub const CX_HEAP: usize = offset_of!(Cx, tier.heap);
+/// VM_LAYOUT (2). `Cx` words: 4 u64 counters that T1 code adds to (S4 design §10).
+pub const CX_TIER_OPS: usize = offset_of!(Cx, tier.tier_ops);
+/// VM_LAYOUT (2). `Cx` words: the inline copy of the [`RuntimeTable`], entry `i` at
+/// `CX_RT_INLINE + 8i` (1 load from the isolate register, K4). [`RT_INLINE_CAP`] words; the last
+/// `Cx` field.
+pub const CX_RT_INLINE: usize = offset_of!(Cx, tier.rt_inline);
+/// VM_LAYOUT (2). Words of the inline table at [`CX_RT_INLINE`] (at least the table length).
+pub const RT_INLINE_CAP: usize = crate::tier::RT_INLINE_CAP;
+/// VM_LAYOUT (2). `FunctionInfo::vector` (u64): the vector word, the FEEDBACK cell bits or
+/// UNDEFINED (car 3 NL-1). T1 loads its data register from it.
+pub const FI_VECTOR: usize = offset_of!(FunctionInfo, vector);
+/// VM_LAYOUT (2). `FunctionInfo::consts` (`*const Slot`): the function's constant pool.
+pub const FI_CONSTS: usize = offset_of!(FunctionInfo, consts);
+/// VM_LAYOUT (2) export of a heap value (`ep9_heap::Heap::BARRIER_THRESHOLD_OFFSET`, owned by
+/// BARRIER_VERSION): the barrier threshold byte, from the [`CX_HEAP`] word.
+pub const HEAP_BARRIER_THRESHOLD: usize = ep9_heap::Heap::BARRIER_THRESHOLD_OFFSET;
+/// VM_LAYOUT (2) export of a heap value (`ep9_heap::Heap::TLAB_CURSOR_OFFSET`, owned by
+/// BARRIER_VERSION): the TLAB cursor (a usize), from the [`CX_HEAP`] word.
+pub const HEAP_TLAB_CURSOR: usize = ep9_heap::Heap::TLAB_CURSOR_OFFSET;
+/// VM_LAYOUT (2) export of a heap value (`ep9_heap::Heap::TLAB_LIMIT_OFFSET`, owned by
+/// BARRIER_VERSION): the TLAB limit (a usize), from the [`CX_HEAP`] word.
+pub const HEAP_TLAB_LIMIT: usize = ep9_heap::Heap::TLAB_LIMIT_OFFSET;
+
+// ---- T1 stage S4b PR 4a: RuntimeTable entries 14-19 (the S4 design §11 row 5) ----
+// Appended at the end, so no line above moves. The entries from 14 on are the fields of
+// [`RuntimeTableTail`], the last field of [`RuntimeTable`]: both are `repr(C)` with one word per
+// entry, so entry `i` is at `8i` as before. Each append is an H13 index (H13-Q3) and moves no
+// version (C-18: the table length is no VM_LAYOUT fact). The next free entry is 20 (offset 160).
+
+/// The [`RuntimeTable`] entries from 14 on (T1 stage S4b, the S4 design §4, §5, §9 and §11 row
+/// 5). They take `(cx, fp, off, ..)` and run `Runtime::enter` first, as entries 0-13 do. The
+/// step entries (`step1` and the family entries) have a new result rule (the S4 design §4):
+///
+/// | Result | The next state |
+/// |---|---|
+/// | not 0 | frame `fp` at the next instruction; the result is the accumulator |
+/// | 0 | in `Cx::out_fp`, `Cx::out_pc` and the accumulator word [`CX_OUT_ACC`]: a jump, a frame push, a handler that `error::unwind` found in frame `fp`, or the `Exit` stub after a return (the accumulator is the result) or after an exception that left frame `fp` (the accumulator is 0 and the exception is pending) |
+///
+/// While a step entry runs, the return pc of frame `fp` is the `Exit` stub (the entry-frame
+/// form), so no step goes to a frame below `fp`. `run_t0`, `record_call` and `poll_loop` keep
+/// the old rule: 0 only with a pending exception.
+///
+/// The family entries (18, 19) take the `step1` form `(cx, fp, off, acc)`: the entry reads the
+/// instruction at `off`, as `call_any` and `load_global` do, and T1 code passes no instruction
+/// operand (its registers are in the frame, the S4 design §4 as built). The fixed facts of an entry
+/// are its index, offset and type (H13). The member list of a family (`tier::family_of`) is not
+/// one: it can grow. The body behind an entry can change, for example to the arms of its family.
+#[repr(C)]
+#[derive(Debug)]
+pub struct RuntimeTableTail {
+    /// Entry 14, class S: runs the instruction at `off` (a `Wide` or `ExtraWide` prefix with
+    /// the instruction after it) with its T0 code: the fast body, its record and its cold body,
+    /// as one arm of the match loop. Operand: the accumulator. The step result rule.
+    pub step1: RtFn1,
+    /// Entry 15, the leave seam of form N (`acc = rt.run_t0(cx, fp, off, acc); ret`, the S4
+    /// design §5): T0 runs from the state in `Cx::out_fp` and `Cx::out_pc` with the accumulator
+    /// `acc` until frame `fp` returns, with the `Exit` stub as the return pc of frame `fp`, and
+    /// gives the result. A state at the `Exit` stub gives `acc`. A state in a frame below `fp`
+    /// (`unwind` found a handler there) pends the exception `acc` again and gives 0, so the
+    /// native caller unwinds to the same handler. Operand: the accumulator.
+    pub run_t0: RtFn1,
+    /// Entry 16, a recording entry (form N: before `call_any`; the S4 design §9): the record of
+    /// a T0 call that goes cold (`profile::record_call`: the call window test, the count and the
+    /// target) for the `Call*` instruction at `off`, with the callee in its callee register.
+    /// Operand: the feedback slot of the site; the instruction must name it. True bits, or 0.
+    pub record_call: RtFn1,
+    /// Entry 17, the poll of a `JumpLoop` back edge that used up the budget (T1 takes the budget
+    /// unit inline): the back-edge record (`profile::record_jump_loop`), then
+    /// `slow::interrupt_at` (the poll, the vector, the `LoopPoll` tier sample). Operand: the
+    /// feedback slot of the `JumpLoop` at `off`; the instruction must name it. True bits, or 0
+    /// when the isolate terminates.
+    pub poll_loop: RtFn1,
+    /// Entry 18, class F: `step1` for the number family only (`tier::Family::Number`); any
+    /// other opcode is an internal error (result 0 at the `Exit` stub). The step result rule.
+    pub family_number: RtFn1,
+    /// Entry 19, class F: `step1` for the access family only (`tier::Family::Access`); any
+    /// other opcode is an internal error. The step result rule.
+    pub family_access: RtFn1,
+}
+
+/// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
+pub const RT_STEP1: usize = offset_of!(RuntimeTable, tail.step1);
+/// VM_LAYOUT. Entry 15 (T1 S4b): the leave seam `run_t0`.
+pub const RT_RUN_T0: usize = offset_of!(RuntimeTable, tail.run_t0);
+/// VM_LAYOUT. Entry 16 (T1 S4b): the call record `record_call`.
+pub const RT_RECORD_CALL: usize = offset_of!(RuntimeTable, tail.record_call);
+/// VM_LAYOUT. Entry 17 (T1 S4b): the loop poll `poll_loop`.
+pub const RT_POLL_LOOP: usize = offset_of!(RuntimeTable, tail.poll_loop);
+/// VM_LAYOUT. Entry 18 (T1 S4b): the family entry of the number family (class F).
+pub const RT_FAMILY_NUMBER: usize = offset_of!(RuntimeTable, tail.family_number);
+/// VM_LAYOUT. Entry 19 (T1 S4b): the family entry of the access family (class F).
+pub const RT_FAMILY_ACCESS: usize = offset_of!(RuntimeTable, tail.family_access);

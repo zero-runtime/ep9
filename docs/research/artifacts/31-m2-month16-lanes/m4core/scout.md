@@ -1,0 +1,70 @@
+# M4-CORE scout (lane L4), 2026-11-30
+
+Tree: S/m2/wt/m16-base ("T" below; f6acf74d = 99fe4ec7 + A1H-JOIN + TEST-SPLIT). Re-read on the new base (M): every cite below resolves there. The 2 merges changed only `crates/ep9_frontend/{Cargo.toml,src/hints.rs,src/lib.rs,src/probe.rs}`, `Cargo.lock`, tests in `ep9_builtins`, `H37` and xtask files; none of my cites is in them. New fact (M): `ep9_frontend` now has `pub mod hints` and the dep `ep9_hints` (`crates/ep9_frontend/Cargo.toml`, `crates/ep9_frontend/src/lib.rs`), outside `bytecodegen/`, so off the list. Paths in the table are relative to T unless a full path is given.
+Marks: M = read in a file, D = derived, G = guess. Sizes are agent-days (G). Read only; nothing was built or run.
+
+## 1. The switch path list (M)
+
+T/docs/decisions-log.md:6928 (row M16-PRE-SWITCH): a Path B is a switch read if `git diff --stat 0b710261 <tag> --` of these paths is not empty:
+`crates/ep9_vm`, `crates/ep9_bytecode`, `crates/ep9_frontend/src/bytecodegen`, `crates/ep9_heap`, `crates/ep9_platform`, `Cargo.lock`, `.cargo`, `rust-toolchain.toml`, `third_party/oxc.commit`, `third_party/patches/oxc`.
+
+Off the list (D: the line names only the on-list paths; a search of the line gives 0 hits of `ep9_unit`, `ep9_cli`, `ep9_facts`, `ep9_builtins` (M)): `ep9_unit`, `ep9_cli`, `ep9_facts`, `ep9_hints`, `ep9_builtins`, `ep9_frontend` outside `bytecodegen/`, `tools/`, `docs/`.
+Rule D-7 (redesign.md:148, M): off the list = merge on green CI and review. On the list = only in the window after a gate read, with 0 changed handlers, else a car.
+
+Two traps (D):
+- A new crate in the root workspace changes `Cargo.lock`, which is on the list. So new M4 code goes in an existing off-list crate, until a car carries it. Second way out (M): an own workspace in the root `exclude` has its own `Cargo.lock` and leaves the root one alone (`Cargo.toml:15`; the RT lane form RT-D2, `lanes/rt/design.md:43`). Not for M4-CORE heap or VM code, which must link the engine crates (D).
+- `crates/ep9_frontend/src/l1.rs` is the depth guard "layer 1" (T/crates/ep9_frontend/src/l1.rs:1). It is NOT the L1 lazy compile. No lazy compile code exists (grep `compile_lazy` in T/crates: 0 hits outside docs).
+
+## 2. The M4 CORE items
+
+Source of the list (M): T/docs/plan/09-milestones.md:126 ("CORE-owned engine items: snapshot serializer, interpreter debugger hooks, L1 lazy compile"), :299 (named CORE owners, 4-8 PM on CORE), T/docs/plan/07-runtime.md:25-26. Other M4 scope lines (09:126-127) are listed in section 3.
+
+| # | Item | Exists in T (M) | Missing (D) | Size G (agent-days) | Needs T1 / RT / A1 | On the switch list? | Frozen ADR lines | First PR off the list |
+|---|---|---|---|---|---|---|---|---|
+| C1 | **Snapshot serializer** (writer + reader + `ep9 snapshot build`) | H13 rules and index lists: builtin ids append-only `crates/ep9_vm/src/builtins.rs:17`, golden test `crates/ep9_vm/tests/builtin_ids.rs`. One native-word type for heap cells `crates/ep9_vm/src/external_ref.rs:1-13`. Root sources `crates/ep9_heap/src/roots.rs:1-9`. `root_shapes` field = 0 (no snapshot) `crates/ep9_unit/src/host.rs:30`. Unit container reserves `snapshot_binding` (H35 status, docs/adr/H35-aot-unit-format.md:5). CLI doc names "snapshot build" `crates/ep9_cli/src/main.rs:1`, but no code (grep "snapshot build" in ep9_cli/src: the doc line only) | Heap cell walker and blob writer; blob reader with pointer rewrite (03-gc §6, docs/plan/03-gc.md:172-187); root-shape list; ExternalRef to index form; fuse list in the blob; deterministic layout; same-bytes test of two builds (H13:54); one external-ref table for snapshot and units (H13:55); the `snapshot` subcommand; a startup bench (exit 2: >= 2x, 09:130) | 12-25 (2-4 PM in the plan, 07:26; G) | RT: needs `ep9 -e 0` to measure exit 1-2. A1: AOT lane owns packaging (07:26). T1: none (D) | Yes for the real writer (ep9_heap cell layout, ep9_vm roots and isolate). No for a format spec, header and validator | H13 "snapshot build" freezes at M4 exit (H13:7), rules and index lists Frozen (H13:5). H35 is Accepted, not frozen (H35:5), so `snapshot_binding` may still be filled. H8 root ShapeIds stable per build only (H13:54). A change to a Frozen rule needs the ADR path (README §3), a new ADR is Draft (the README status word) | **C1-a**: blob format spec + header + validator + golden file in `crates/ep9_unit` (new `snapshot.rs`, no new dep) plus a validator test in the same crate (a test or a `tools/` binary, not a new `ep9_cli` flag: RT-D4, `lanes/rt/design.md:45`, keeps new code out of the `ep9` gate binary; G). No heap code. Files off the list only (D). Then C1-b (on list, a car or window): the walker in ep9_heap |
+| C2 | **Interpreter debugger hooks** (not the CDP server) | Opcode `Debugger` `crates/ep9_bytecode/src/opcodes.rs:533-537`. Handler is a no-op `crates/ep9_vm/src/interp/ops.rs:1959-1962` ("v0: no debugger"). BytecodeGen emits it `crates/ep9_frontend/src/bytecodegen/stmt.rs:84-86`. Position table with statement flag `crates/ep9_bytecode/src/unit.rs:837-881`, `position_at` `crates/ep9_vm/src/function_info.rs:298`. Scope descriptor `unit.rs:394`. Fuse names InspectorSession, DebuggerBindingWrite `crates/ep9_vm/src/fuse.rs:210-211`. Pure picker with `InterpDebug` and tests `crates/ep9_vm/src/select.rs:173-211`, `crates/ep9_vm/src/tests/select.rs:283-306`. Doc 13 §3.2 rule `docs/plan/13-execution-modes.md:292,299` | The debug bytecode copy (an Interp variant, H24:75; doc 13 §3.1 `docs/plan/13-execution-modes.md:292`) and its builder; breakpoint set/clear; step in/over/out; session connect = pop InspectorSession and deopt all (H24); scope read API; local write on T0 frame only, else pop DebuggerBindingWrite (07:52); the interrupt-poll Evaluate path; `debugger` handler that pauses. | 10-18 (G) | T1: exit 5 runs R18 probes under `--force-tier` for each tier (09:133, exit 5): needs a tier that runs JS; 09:36 says none yet, so the tier probes wait (D). RT: CDP server over WebSocket is an RT item (07:25), not CORE. A1: none (A2 unit maps later, H24 "Crates") | Yes: ep9_vm interp, ep9_bytecode (opcode, positions), bytecodegen (position rules) | H24 rules Frozen (H24:5). H31 API Frozen (H31:5). H14 frames core Frozen (H14:5); dispatch kind list open by part (the "dispatch kind bytes (append-only)" row, H14:138). H24-Q3 is filled in the Frozen part "rules" (H24:75, :83): the debug copy is an Interp variant in the function code set; `select()` picks it while a session is connected and the function has a breakpoint; C2-b must build to that text. An opcode append is allowed by H02 (append-only part "opcode and section appends", with an `ABI_VERSION` bump: docs/adr/README.md:109); reuse `Debugger` is the cheaper choice (no ABI bump, no unit or code-cache churn) (D) | **C2-a**: an engine-free "debug session model" spec + the scripted CDP session harness for exit 5 (a script and golden transcript) in `tools/` (off list). First engine step C2-b is on the list: debug copy builder in ep9_vm; it needs the window |
+| C3 | **L1 lazy compile** | SFI source range in every function `crates/ep9_bytecode/src/unit.rs:862-864`; outer scope record `unit.rs:860`. H04 Frozen, "every function compiles eagerly (L0)" (docs/adr/H04-lazy-compile-contract.md:5). Eager entries `crates/ep9_frontend/src/bytecodegen/mod.rs:155,170,179`. `compile_function_ctor` `crates/ep9_frontend/src/function_ctor.rs:64`, `compile_eval` `crates/ep9_frontend/src/eval.rs:76`. Plan API line `docs/plan/01-front-end.md:114` and §8 `:176-185`. The picker already says "or Lazy, once H04-Q1 builds it" `docs/plan/13-execution-modes.md:299` | `compile_lazy(script_id, fn_range, ScopeInfo)` (01:114); a per-isolate arena cache, 64 MB start (01:181 and H04:59); a "not compiled" dispatch state (H04-Q1, docs/adr/H04-lazy-compile-contract.md:78; today `DispatchKind` has 5 kinds, none lazy: `crates/ep9_vm/src/dispatch.rs:21-32`); cold-call path that compiles and writes the slot; the result type (H02-Q7, docs/adr/H02-bytecode-abi.md:106); eager vs lazy same-bytes differential test (H04-Q2, :79); test262 and benches with L1 on and off (H04:72). No oxc patch needed: L1 keeps the arena, no `parse_function_body` hook (01:160) (D) | 8-14 (G) | T1: the new dispatch state shares the slot with T1 tier-up, so the T1 ADR must name it (D). RT: none. A1: none; AOT units stay eager (H04:23, 01:185) | Split. The frontend part (`compile_lazy`, arena cache, harness) is in ep9_frontend outside `bytecodegen/`: off the list if it only calls bytecodegen (D). The dispatch state and the cold path are in ep9_vm: on the list. A change in `bytecodegen/func.rs` to compile one function alone is on the list (D) | H04 Frozen (H04:5). H02 ABI core Frozen. H14: dispatch kind list open (see C2), but a new kind needs the MODES-CHECK (13 rules). H04-Q2 sets "same bytes" so the unit format does not change (H1/H2) | **C3-a**: the differential harness (compile every corpus file eagerly and per function, compare bytes) as a test in `crates/ep9_frontend/tests`, plus `lazy.rs` with `compile_lazy` over today's eager compile. C3-a is the harness frame only: it passes by construction and proves nothing about the "same bytes" rule until C3-b gives a real lazy path (D). Off the list. C3-b (dispatch state, cold path) needs the window |
+
+## 3. Other M4 items found (09:126-127 and 09:134-ish exit list)
+
+Not CORE-owned by name. Listed so nothing is lost. Each is G.
+
+| Item | Exists (M) | Missing | Owner by plan | On list? | Note |
+|---|---|---|---|---|---|
+| TS lowering in BytecodeGen, per-module flags (H3) | `typescript: None` in UnitOptions `crates/ep9_frontend/src/bytecodegen/mod.rs:399` | all lowering rules; flags in cache key (07:60-70) | not named (D: frontend, CORE or RT) | Yes (bytecodegen) | 10-20 days (G). Window only. H03 is a Frozen ADR; read its freeze before any plan |
+| Code cache (per-module) | `CompiledUnit::to_bytes` `crates/ep9_bytecode/src/serialize.rs:465`, `from_bytes` `:530` (clean load error `:149`) | key (hash, build id, ABI, flags), cache dir, hit/miss path in `ep9 run` | AOT lane (A1 packaging, 07:26) | No: ep9_cli and ep9_unit | Not CORE. Do not duplicate in L4 (D) |
+| Exit 6: 100k-deep recursion gives RangeError | CLI test of nesting caps `crates/ep9_cli/tests/nesting_caps.rs:3-10` (parser nesting, not JS call depth) | a JS 100k-call-depth test with the exit 6 limit (G: may already pass). Recursion tests exist (M): `crates/ep9_cli/tests/cli.rs:125` (`deep_recursion_is_a_catchable_range_error`) and 5 programs `crates/ep9_cli/tests/e2e/recursion/range_error_*.js`; so the item can be a route check first, then new code only if depth 100k is not covered (D) | CORE (D) | No (test only) | Cheap: 1-2 days (G). Good L4 first filler |
+| V8 stack API (`Error.captureStackTrace`, `prepareStackTrace`) | grep in T/crates: 0 hits | all | RT/CORE (09:126 scope, owner not named) | ep9_builtins off list; frames in ep9_vm on list | 4-8 days (G) |
+| H19 external strings | "external strings are not built" (docs/adr/H19-strings.md:5) | all | not named | Yes (ep9_vm string) | Only if the code cache or snapshot needs it (G). Skip for now |
+| CDP server (Runtime + Debugger) | none | all | RT (07:25, 4-8 PM) | New crate in the root workspace = Cargo.lock = on list; an own workspace in `exclude` is off it (`Cargo.toml:15`) (D) | Not L4. Needs C2 first |
+
+## 4. Open routes (by reference only)
+
+The count of 266 open routes (565 done of 831; 80 due at M2-exit) is in S/m2/m16/redesign/r1-history.md:418 (section 6.4 context, "routes.tsv holds 831 routes"). Redesign.md:179 cites it as the backlog. The M3 tail is the SPEC lane (L7), not L4. This scout did not count routes.
+
+## 5. Order (D)
+
+```
+ 12-01 (design, no compile)         12-06 on (code)                  window items (on list)
+ ------------------------           ------------------------         --------------------------
+ C1-a spec+validator (ep9_unit) --> C1-a merge (CI+review) -------->  C1-b heap walker/writer  (car or window)
+ C3-a harness + lazy.rs ---------> C3-a merge ------------------->    C3-b dispatch lazy state + cold path
+ C2-a session model + CDP script -> C2-a merge ------------------->    C2-b debug copy, breakpoints, step
+ exit 6 JS depth test ------------> merge (filler)
+```
+
+Why this order (D):
+1. C3 first in code: no RT or T1 need, the harness frame is ready before any engine change; it proves the "same bytes" rule at C3-b, and the frontend part is off the list.
+2. C1 second: the spec and validator are off the list and fix the format early. The writer is the largest item and needs RT for its bench, so it comes last in the chain.
+3. C2 third: the engine part needs a tier for exit 5, and the T1 ADR (due 12-03, redesign.md lane chart L3) must name the tier probes first.
+4. Every on-list step (C1-b, C2-b, C3-b) waits for a window after a gate read with 0 changed handlers (D-7). The on-list steps add new code paths, not handler changes, but the R-C job (a handler diff) must show 0 changed handlers: handlers are in `crates/ep9_vm/src/interp/` (D, must be checked by the job, not assumed).
+5. The Debugger op: reuse it (a choice: no `ABI_VERSION` bump). An opcode append is legal under H02 "opcode and section appends" (docs/adr/README.md:109); it is not a Frozen-line change.
+
+Budget (redesign.md:247, M): L4 gets 1.0 M tokens a day; redesign.md:206 sets "1 scout (sonnet), then 1 impl" from 12-06. So at most one of C1-a, C2-a, C3-a at a time (G); start with C3-a. M4-CORE code starts after the usage reset: from 12-06 (RD:148 D-7, RD:237), 1 impl, 1 item at a time. Design on 12-01 is text only.
+
+## 6. Gaps in this scout
+
+- Sizes are guesses; the plan gives only 2-4 PM (serializer) and 4-8 PM (CORE total, 09:299).
+- I did not read H03, H14 freeze table or README §3.4 in full. Check each before a PR touches a Frozen part (G that C2-b and C3-b need no ADR change).
+- I did not read the d2/r3/judge files in detail; only redesign.md lines 148, 179, 195-247 and d2-engine.md:140-175, 270-276.
+- I did not run MAP17 (path check against the switch list) on any PR; the off-list claims come from paths only.

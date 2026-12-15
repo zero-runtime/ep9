@@ -1,0 +1,46 @@
+# the D1 table (d1table.py make): D1 head 9dc6a314abfb9b3b179832057a8fa3efbf867578, R 344549683b00a1813f5c1433bbca85e275f37624, D2 runs 47260051393 47260072026
+D1HEAD	9dc6a314abfb9b3b179832057a8fa3efbf867578
+D2	47260051393	47260072026
+D	t0-loop	jit	+4.751e-08
+D	t0-branchy	jit	+2.446e-07
+D	t0-call	jit	+5.280e-07
+D	t0-prop	jit	-1.723e-07
+D	t0-gen	jit	+2.429e-06
+D	richards	jit	-6.019e-06
+D	deltablue	jit	-5.479e-05
+D	crypto	jit	-3.170e-06
+D	raytrace	jit	+1.658e-05
+D	earley-boyer	jit	+2.060e-05
+D	splay	jit	-7.841e-07
+D	navier-stokes	jit	+9.083e-07
+D	octane-richards	jit	+5.430e-07
+D	octane-deltablue	jit	-5.735e-05
+D	octane-crypto	jit	-1.594e-06
+D	octane-raytrace	jit	+1.592e-05
+D	octane-earley-boyer	jit	+1.544e-05
+D	octane-splay	jit	-2.053e-06
+D	octane-navier-stokes	jit	-8.348e-07
+D	octane-typescript	jit	-1.860e-04
+D	t0-loop	jitless	-1.661e-07
+D	t0-branchy	jitless	-2.889e-07
+D	t0-call	jitless	+2.054e-07
+D	t0-prop	jitless	-6.439e-08
+D	t0-gen	jitless	+1.776e-06
+D	richards	jitless	-5.961e-06
+D	deltablue	jitless	-5.722e-05
+D	crypto	jitless	+6.924e-06
+D	raytrace	jitless	+2.119e-05
+D	earley-boyer	jitless	+3.900e-05
+D	splay	jitless	-4.797e-06
+D	navier-stokes	jitless	-8.358e-07
+D	octane-typescript	jitless	-2.812e-04
+TEXT	octane-typescript	e4f83925612d045ee4055d1916aad7f7919c74fed4e7de05a143f424ae25b181
+TEXT	t0-branchy	e06fa1a29a4499067a9f9fa9db9b5f4c7a5d307d7cf7fe0ffeb26060bbc5cafa
+TEXT	deltablue	ab0b476fc3f659cad674117d98f3b9db89b4cb9a4e9c1c5a250cc116cdb37e30
+TEXT	raytrace	5cac093abc97d55d04e328dd596f64f93e795ea6ab840d1c7f10f0a8b67fc1a0
+TEXT	richards	0dec771a2ae56866f28789be080428a08ede0d4dc401d0665891862a5bb069e2
+TEXT	splay	b6731bc3d4cc98b0fd8f9741b6be8ad722c51759b097ecd97aa1c26cc92a3491
+TEXT	octane-splay	592483f0877f7cf695be54249ad6ab5d40724d43b4996174742a150f3b989815
+TEXT	earley-boyer	54543aba81178eb7e70257f1df0580b7d32d22122874e2b2e342edc7af3af039
+TEXT	crypto	f43789ea6b96ea138a3f6416c93a4ae48bc1917fb6d66bcc93adc33e7a089bef
+TEXT	navier-stokes	b2dcb80057d120815747a75eb60ec0ae772b5dd09a71271bc5a027edb4b876a7

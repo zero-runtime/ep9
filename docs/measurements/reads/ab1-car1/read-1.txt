@@ -1,0 +1,27 @@
+# AB1-CAR1 read 1 (AB-STD-1: form F1b of M14-PRE-AB94 (line sha256 d851016b152b6d1e), kept by M15-PRE-AB95 (line sha256 4f055ae390467b19), with the AB-STD-1 changes (D-2); the same-binary form (EP9_SET_ARM); ticket docs/measurements/reads/ab1-car1/ticket.json at TICKET_REF 472371e4a6c82603386bbbbf23967d228692800c (sha256 1db90a533edb0026); stage 1 (2 sessions); read once)
+read head 656eed74b662dcb8367d9fd92a318436b6267053 (tree f69546762598df94141e8f8144db820bf0baea39; on origin/m2m16/car1-r2); base f6acf74d06727699a3b9a90eda1cb0361914aca2; the member heads P-SET 7346af89; not in the read head: CHARCODE ede93df8, TO-BOOL bb1e2d85
+D1 table (the input of the clause job, lines23.py --d1-table; AB-STD-1 D-2 (5); the ticket value): sha256 0a5f762218747628903d4071835c5adfcb7f426fde8c1ceb2677761d9a12ffd6
+arms (every box): arm 0 (value 0), arm P (value P; {P-SET}; merge head e1cc474c on origin/m2m16/car1-r2-mh), arm 0' (value 0); every row in the aligned form, octane-typescript jitless also in the default form (arm 0 and the fallback arms)
+THE FALLBACK ORDER (AB-STD-1 D-2 (2)): arm P; report arms (information only): none
+THE CONFIRM FORM (AB-STD-1 D-2 (1)): after 2 sessions, M1-M6 met and a guard cell STRONG or WEAK at 62 pairs: CONFIRM; 2 more sessions; the read once on all 124 pairs; the arm stops on a guard cell STRONG or WEAK at 124 pairs
+TIMER (G-3) every box (arms a0 aP a0p; fallback aP; O16 kept on 8 cells): setup 2554 s + 32 x round 69.7 s x 1.05 + 150 s = 5046 s = 85 min (est.); HARD_MIN 85 (the ticket value); O16 kept; memory report (the MEMORY GUARDS are report lines: no word reads them); the switch line: arm P below arm 0 on the TS bytes
+the classes (k = 14): every guard cell LEVER (the members run on every row: O4 of M14-P1-ALLOC-GATE, kept by AB-STD-1); IDENTITY none
+boxes (2): ep9-x64-ab1-1 (arms a0 aP a0p; O16 cells 8; data sha256 f9ef60b7b46cafe6); ep9-x64-ab1-2 (arms a0 aP a0p; O16 cells 8; data sha256 fac8071e3acb8b66)
+SIMD bodies (M14-PRE-AB94 CHANGE 4; plan v20 §2.2; on each box the simd_report line of ep9_platform::simd at CODE_HEAD on the box CPU, once per switch value of its arms, no EP9_SIMD force; search and json: SIMD-DISPATCH part U, no switch; sha256: the body that the SHA-256 slot holds (the slot rule: the table pick in a value with the SRC_HASH bit, P; scalar in the other values), the table pick in brackets; the slot word = the sha_slot rule on the box pick (simd_report does not read EP9_SET_ARM, so a wrong slot finds a kit fault only); no sweep table):
+  ep9-x64-ab1-1 arm 0 and arm 0' (set_arm 0): search avx2, json avx2, sha256 scalar (the table pick sha-ni; slot unset)
+  ep9-x64-ab1-1 arm P (set_arm P): search avx2, json avx2, sha256 sha-ni (the table pick sha-ni; slot set)
+  ep9-x64-ab1-2 arm 0 and arm 0' (set_arm 0): search avx2, json avx2, sha256 scalar (the table pick sha-ni; slot unset)
+  ep9-x64-ab1-2 arm P (set_arm P): search avx2, json avx2, sha256 sha-ni (the table pick sha-ni; slot set)
+note ep9-x64-ab1-1: steps.txt: NOTE: perf stat does not count cycles and instructions here (perf/probe-*): wall time only (the cycles and instructions report cells are missing) (20:42:04 +4 min, load 1.75 1.53 0.71)
+note ep9-x64-ab1-2: steps.txt: NOTE: perf stat does not count cycles and instructions here (perf/probe-*): wall time only (the cycles and instructions report cells are missing) (21:48:11 +4 min, load 1.91 1.42 0.65)
+
+## VOID (only the VOID causes and the count cells print)
+VOID ep9-x64-ab1-1: (1) the A/A cell (ep9-x64-ab1-1, octane-typescript, jitless, aligned, wall, arm 0' / arm 0): n 31, median 1.0067, interval 1.0037-1.0445 (sorted pairs 10 and 22): the interval does not hold 1.000 (harness bias)
+instructions octane-typescript aligned jit instr aP/a0: n 0, median -, interval --- (sorted pairs -); ep9-x64-ab1-1 - (n 0), ep9-x64-ab1-2 - (n 0)
+instructions octane-typescript aligned jitless instr aP/a0: n 0, median -, interval --- (sorted pairs -); ep9-x64-ab1-1 - (n 0), ep9-x64-ab1-2 - (n 0)
+switch-line cells: ep9-x64-ab1-1 TS jitless aligned allocated bytes (read rounds): arm P median 375905328 (n 31), arm 0 median 427793456 (n 31)
+switch-line cells: ep9-x64-ab1-2 TS jitless aligned allocated bytes (read rounds): arm P median 375839280 (n 31), arm 0 median 427333936 (n 31)
+
+follow-up: ONE rerun box ep9-x64-ab1-3 in the place of ep9-x64-ab1-1 (the arms of every box: a0 aP a0p; run.sh 3 with BOX_ROW); then this script on ep9-x64-ab1-2 + ep9-x64-ab1-3; a second VOID closes the ticket NO READ; after a VOID rerun, a CONFIRM closes the ticket NO READ (no session for the confirm stage)
+## word (AB-STD-1; word order VOID, GUARD-FAIL, MERGE, KILL, CONFIRM, else CLOSED AS MEASURED; the fallback order arm P; read 1 of the ledger; read once; the verdict row script copies this line)
+AB1-CAR1 VERDICT: VOID (2 sessions; decision-cell pairs -; a pooled VOID line)

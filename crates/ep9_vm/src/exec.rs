@@ -108,28 +108,27 @@ impl Feedback {
     }
 }
 
-/// How an isolate executes (C-23): a preset and a type-feedback mode. Opaque: made by a
-/// preset constructor, changed by setters. Later fields (the fuzz hooks) come with new
-/// setters, never public fields. The policy of doc 13 §1.2 (the `select()` install rank and
-/// accept list) is a private field that only the preset constructors set (route MC-w24-3,
-/// M7-P4), and the unit loader reads it (`ExecOptions::policy`), not a preset table of its own.
+/// How an isolate executes (C-23): a preset, a type-feedback mode and the hook seats (fuzz,
+/// tier). Opaque: made by a preset constructor, changed by setters, never by public fields. The
+/// policy of doc 13 §1.2 (the `select()` install rank and accept list) is a private field that
+/// only the preset constructors set (route MC-w24-3, M7-P4); the unit loader reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExecOptions {
     preset: Preset,
     feedback: Feedback,
     fuzz: FuzzHooks,
     policy: Option<crate::select::Policy>,
+    tier: crate::tier::TierSeat,
 }
 
 impl ExecOptions {
-    /// The JIT preset with full feedback. [`Isolate::new_with`](crate::Isolate::new_with)
-    /// refuses it in a build without the `jit` feature.
+    /// The JIT preset with full feedback; `Isolate::new_with` refuses it without feature `jit`.
     pub const fn jit() -> ExecOptions {
         ExecOptions {
             preset: Preset::JIT,
             feedback: Feedback::FULL,
-            fuzz: FuzzHooks::NONE,
             policy: Some(crate::select::Policy::JIT),
+            ..ExecOptions::jitless()
         }
     }
 
@@ -140,6 +139,7 @@ impl ExecOptions {
             feedback: Feedback::ICS_ONLY,
             fuzz: FuzzHooks::NONE,
             policy: Some(crate::select::Policy::JITLESS),
+            tier: crate::tier::TierSeat::NONE,
         }
     }
 
@@ -178,6 +178,48 @@ impl ExecOptions {
     pub(crate) const fn policy(&self) -> Option<crate::select::Policy> {
         self.policy
     }
+
+    /// The same options with the tier hooks `hooks` and the start `start` (T1 stage S4a; the
+    /// seat recipe of `FuzzHooks`: a private `Copy` field, equal by the table's address and
+    /// the start). Only the jit preset takes them: [`Isolate::new_with`] refuses a jitless
+    /// isolate with hooks (a jitless build installs none, doc 13 §3.4). With
+    /// `TierStart::FirstEntry` the isolate's feedback threshold is 0, whatever
+    /// `IsolateConfig::feedback_threshold` says.
+    ///
+    /// [`Isolate::new_with`]: crate::Isolate::new_with
+    /// `TierHooks` and `TierStart` are in the `tier` module, which the public doc hides.
+    #[must_use]
+    pub const fn tier_hooks(
+        self,
+        hooks: &'static crate::tier::TierHooks,
+        start: crate::tier::TierStart,
+    ) -> ExecOptions {
+        ExecOptions {
+            tier: crate::tier::TierSeat::new(hooks, start),
+            ..self
+        }
+    }
+
+    /// The tier hook table of these options, if one is set (the one null test of a sample).
+    #[inline(always)]
+    pub(crate) const fn tier_table(&self) -> Option<&'static crate::tier::TierHooks> {
+        self.tier.table()
+    }
+
+    /// The tier start of these options ([`crate::tier::TierStart::Sampled`] with no table).
+    pub(crate) const fn tier_start(&self) -> crate::tier::TierStart {
+        self.tier.start()
+    }
+
+    /// The feedback threshold of an isolate with these options whose `IsolateConfig` says
+    /// `configured`: 0 under [`crate::tier::TierStart::FirstEntry`] (each function gets its
+    /// vector at its first call, S4 design §10), else `configured`.
+    pub(crate) const fn feedback_threshold(&self, configured: u32) -> u32 {
+        match (self.tier_table(), self.tier_start()) {
+            (Some(_), crate::tier::TierStart::FirstEntry) => 0,
+            _ => configured,
+        }
+    }
 }
 
 impl Default for ExecOptions {
@@ -191,14 +233,19 @@ impl Default for ExecOptions {
 /// caller. A second write panics in every build (it costs one load per isolate): it would
 /// leave `Cx::table`, picked from the first mode, and the cold hooks, which read the second,
 /// on two modes (MC-w21-8). The test is the realm key: the first realm makes it, and no later
-/// realm or JS clears it.
-pub(crate) fn install(rt: &crate::runtime::Runtime, exec: ExecOptions) {
+/// realm or JS clears it. Tier hooks with the jitless preset are an error, never a silent
+/// drop (M-R6): a jitless isolate installs no tier hooks (doc 13 §3.4).
+pub(crate) fn install(rt: &crate::runtime::Runtime, exec: ExecOptions) -> Result<(), &'static str> {
     assert!(
         rt.root(crate::runtime::Root::RealmKey) == crate::frame::UNDEFINED,
         "the execution options of an isolate are written once, before its first realm \
          (MC-w21-8)"
     );
+    if exec.tier_table().is_some() && exec.preset() != Preset::JIT {
+        return Err("tier hooks need the jit preset: a jitless isolate installs none");
+    }
     rt.exec.set(exec);
+    Ok(())
 }
 
 /// The feedback mode of the isolate of `rt`: what [`install`] stored.

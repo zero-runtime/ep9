@@ -1,0 +1,213 @@
+id	class	tokens	reason
+wf_be750951-5f5	O	1063292	SWEEP-X86-JOB (2026-11-30 00:12): RV1 class (M: RV1 row table)
+wf_751d9306-b31	O	377311	PRE16-FIX2 (2026-11-30 01:08): RV1 class (M: RV1 row table)
+wf_39925136-4dc	R	184857	ROW0-RECORDS (2026-11-30 01:28): RV1 class (M: RV1 row table)
+wf_29f9997b-118	O	445766	FZ-ARM64 (2026-11-30 01:31): RV1 class (M: RV1 row table)
+wf_104cb704-a6f	O	1940562	PATHB-PORT (2026-11-30 01:31): RV1 class (M: RV1 row table)
+wf_e68621ac-85d	E	1609227	SET16-REC1-PRE (2026-11-30 01:32): RV1 class (M: RV1 row table)
+wf_b0e6caa6-5b6	R	259756	SWEEP-ROW (2026-11-30 01:46): RV1 class (M: RV1 row table)
+agent-fzdrift	O	72667	FZ-ARM64-DRIFT (2026-11-30 02:16): RV1 class (M: RV1 row table)
+wf_69a92c22-c66	E	342971	PR32-SQUASH-MSG (2026-11-30 03:05): RV1 class (M: RV1 row table)
+wf_ac3f3b8f-80d	O	393903	PATHB-VMFIX (2026-11-30 05:07): RV1 class (M: RV1 row table)
+wf_4adba3e6-783	E	1340639	REC1-READS-PRE (2026-11-30 05:55): RV1 class (M: RV1 row table)
+wf_2cf6f249-4da	O	645493	PATHB-VOIDFIX (2026-11-30 06:51): RV1 class (M: RV1 row table)
+wf_39059437-70a	R	574819	FZA64-READ-DRAFT (2026-11-30 07:04): RV1 class (M: RV1 row table)
+wf_e2864c41-0e4	R	349345	REC1-FILL (2026-11-30 07:13): RV1 class (M: RV1 row table)
+wf_51a3d1df-c8a	R	535386	REC1-COMMIT (2026-11-30 08:40): RV1 class (M: RV1 row table)
+wf_40360a16-c08	O	658008	BOX1-READY (2026-11-30 09:34): RV1 class (M: RV1 row table)
+wf_2cc585cb-4b7	R	1126650	CLAUSE-ROW-PRE (2026-11-30 09:43): RV1 class (M: RV1 row table)
+wf_0eb03ca6-da5	R	1358676	CLAUSE-ROW-FILL (2026-11-30 10:55): RV1 class (M: RV1 row table)
+wf_735848fc-c2a	R	1083696	VERDICT-PRE (2026-11-30 13:40): RV1 class (M: RV1 row table)
+wf_7515e67b-530	R	983657	VERDICT-ROW (2026-11-30 15:04): RV1 class (M: RV1 row table)
+wf_0d9d3168-533	R	791520	FZLINK-ROW (2026-11-30 15:41): RV1 class (M: RV1 row table)
+wf_88a9702d-ef1	O	747002	BASE-PREP (2026-11-30 15:44): RV1 class (M: RV1 row table)
+wf_3213f602-211	P	1692737	M2-REDESIGN (2026-11-30 15:57): RV1 class (M: RV1 row table)
+wf_d5e3164e-ced	R	582996	S27-RECORDS (2026-11-30 17:16): RV1 class (M: RV1 row table)
+wf_d8c7ccca-969	O	-	CAR1-P-PILOT (2026-11-30 17:16): RV1 class (M: RV1 row table); no token count (stopped run; counted 0)
+wf_efceafbb-04a	O	623193	FUZZ-KIT (2026-11-30 17:16): RV1 class (M: RV1 row table)
+wf_170a3bab-1d7	O	1282146	TOOLS (2026-11-30 17:16): RV1 class (M: RV1 row table)
+wf_dadbf30f-375	O	-	FUZZ-ROWS (2026-11-30 17:50): RV1 class (M: RV1 row table); no token count (stopped run; counted 0)
+wf_e67b59ff-090	O	677901	CAR1-P-PILOT-VM (2026-11-30 18:10): RV1 class (M: RV1 row table)
+wf_0c85e11a-c93	O	1529326	TOOLS-FIX (2026-11-30 19:16): RV1 class (M: RV1 row table)
+wf_96f60552-31d	P	2249673	LANES-D1 (2026-11-30 19:18): RV1 class (M: RV1 row table)
+wf_9787398c-7dd	E	1214549	EXIT-PREP (2026-11-30 19:18): RV1 class (M: RV1 row table)
+wf_5305d7f2-d39	E	627518	EXIT-PREP-FIX (2026-11-30 20:04): RV1 class (M: RV1 row table)
+wf_b4b3c8d0-cb8	O	284469	ADR-MAX (2026-11-30 20:19): RV1 class (M: RV1 row table)
+wf_3a632b7c-1db	O	1004201	CAR1-RECUT (2026-11-30 20:23): RV1 class (M: RV1 row table)
+wf_2e221e2d-0c6	P	1202269	LANES-D1-FIX (2026-11-30 20:46): RV1 class (M: RV1 row table)
+wf_0bd0a984-524	O	107742	ADR-MAX-FIX (2026-11-30 20:52): RV1 class (M: RV1 row table)
+wf_6569dc3e-81b	O	-	VM-HOME-SWEEP (2026-11-30 21:07): RV1 class (M: RV1 row table); no token count (stopped run; counted 0)
+wf_943722f3-a5d	O	520257	VMQ-V4 (2026-11-30 21:13): RV1 class (M: RV1 row table)
+wf_fb7f350e-c5f	O	222564	KIT-R4-DRYFIX (2026-11-30 21:33): RV1 class (M: RV1 row table)
+wf_cb9b822f-91a	O	151222	ADR-MAX-FIX2 (2026-11-30 21:52): RV1 class (M: RV1 row table)
+wf_385d9eaf-7a3	O	1945531	CAR2-S-PRIME (2026-11-30 22:10): RV1 class (M: RV1 row table)
+wf_99f66dbf-d00	O	390634	VMQ-V4-FIX (2026-11-30 22:15): RV1 class (M: RV1 row table)
+wf_5bc83a87-9fc	O	125347	ADR-MAX-FIX3 (2026-11-30 22:50): RV1 class (M: RV1 row table)
+wf_d493f111-1f5	E	471501	CAR1-TICKET-PREP (2026-12-01 00:45): RV1 class (M: RV1 row table)
+wf_c7173cab-d1a	R	707639	RECORDS-LANES (2026-12-01 00:58): RV1 class (M: RV1 row table)
+wf_0f9010fa-5cb	R	335080	CAR1-CLAUSE-ROW (2026-12-01 01:41): RV1 class (M: RV1 row table)
+wf_18ac02f0-024	O	1003045	CAR2-FIX (2026-12-01 03:49): RV1 class (M: RV1 row table)
+wf_8c93e0cf-f86	R	291916	CAR1-TICKET-COMMIT (2026-12-01 04:00): RV1 class (M: RV1 row table)
+wf_7aa05be2-468	E	445108	CAR1-MERGE (2026-12-01 07:52): RV1 class (M: RV1 row table)
+wf_f320886e-4cd	O	1434590	GR1-BESIDE-PREP (2026-12-01 07:54): RV1 class (M: RV1 row table)
+wf_bb9b7ad7-626	E	1297736	CAR2-TICKET-PREP (2026-12-01 10:40): RV1 class (M: RV1 row table)
+wf_4f5c4192-4ba	E	1061504	M17-P0-TAG-PREP+MODES-w62 (2026-12-01 10:57): RV1 class (M: RV1 row table)
+wf_6f065c67-701	R	363536	ROWS-M17 (2026-12-01 11:37): RV1 class (M: RV1 row table)
+wf_86d13ddf-2b5	R	192801	ROW-OWNER-GATE-CAP (2026-12-01 11:59): RV1 class (M: RV1 row table)
+wf_6e356350-180	O	1540433	T1-INFRA-1 (2026-12-01 13:11): RV1 class (M: RV1 row table)
+wf_424af7eb-c92	O	1871434	RT-STAGE1 (2026-12-01 13:11): RV1 class (M: RV1 row table)
+wf_ab69caab-757	O	1051065	AOT-A1H-4-6 (2026-12-01 13:11): RV1 class (M: RV1 row table)
+wf_0b55eb34-d82	R	411907	REC-H17-ROW (2026-12-01 13:50): RV1 class (M: RV1 row table)
+wf_c17bc0c7-2cc	R	517722	REC-H17-RECORD (2026-12-01 14:11): RV1 class (M: RV1 row table)
+wf_630a6580-8eb	O	1050296	XR1-PREP (2026-12-01 14:35): RV1 class (M: RV1 row table)
+wf_9cebfaf3-0da	P	1464623	M2-TAIL-PLAN (2026-12-01 16:03): RV1 class (M: RV1 row table)
+wf_32ec79ab-66e	E	537533	TAIL-PREP-1 (2026-12-01 16:47): RV1 class (M: RV1 row table)
+wf_9d633e34-b88	E	1588992	TAIL-PREP-2 (2026-12-01 17:02): RV1 class (M: RV1 row table)
+wf_4107f27c-a10	O	1391589	LANES-ROUND-2 (2026-12-01 17:03): RV1 class (M: RV1 row table)
+wf_e34e54ec-c66	R	119592	ROW-XR1-READ (2026-12-01 17:29): RV1 class (M: RV1 row table)
+wf_4cfc4ec5-d65	E	1370451	TAIL-WAVE-1 (2026-12-01 18:07): RV1 class (M: RV1 row table)
+wf_c83eab11-5ac	O	301040	FZWL-CODEX-1 (2026-12-01 18:42): RV1 class (M: RV1 row table)
+wf_b4f2cec2-17f	O	273840	TAIL-WAVE-2 (2026-12-01 18:59): RV1 class (M: RV1 row table)
+wf_ef8013b7-b09	O	229415	FZWL-CODEX-2 (2026-12-01 19:19): RV1 class (M: RV1 row table)
+wf_4ef474fb-00c	O	155601	XOPTR-CODEX-1 (2026-12-01 19:19): RV1 class (M: RV1 row table)
+chk-xoptr-c1	O	69020	XOPTR-CODEX-1-CHECK (2026-12-01 20:05): RV1 class (M: RV1 row table)
+b2-prep	E	116340	B2-PREP (2026-12-01 19:53): RV1 class (M: RV1 row table)
+wf_1919f6fa-2f3	R	277541	AOT-ROWS-1 (2026-12-01 21:42): RV1 class (M: RV1 row table)
+b3-prep	E	98223	B3-PREP (2026-12-01 22:30): RV1 class (M: RV1 row table)
+wf_ab4d1f65-30a	E	426749	MODES-W63 (2026-12-01 22:45): RV1 class (M: RV1 row table)
+a1h4-read	O	94179	A1H-4-READ (2026-12-01 22:53): RV1 class (M: RV1 row table)
+wf_7810a96c-d0f	O	217775	A1H-FIX-1 (2026-12-01 22:53): RV1 class (M: RV1 row table)
+wf_3409225f-081	O	0	T1-MACOS-WX-1 (2026-12-01 23:58): RV1 class (M: RV1 row table); 0 logged (stopped after 14 min)
+wf_bb0f2e97-3bd	O	487441	T1-MACOS-WX-1b (2026-12-02 00:01): RV1 class (M: RV1 row table)
+wf_d90bc0ab-40e	R	627547	E2-PREP (2026-12-02 00:47): RV1 class (M: RV1 row table)
+e2-fix	R	112776	E2-PREP-FIX (2026-12-02 01:11): RV1 class (M: RV1 row table)
+wf_2b0410b0-507	P	418003	win-ladder-prep (2026-12-02 14:23): RV1 class (M: RV1 row table)
+wf_d7660170-cac	E	1019900	win-o2-path (2026-12-02 14:45): RV1 class (M: RV1 row table)
+wf_d9b55f36-f50	R	233998	win-rows-r2-r3 (2026-12-02 16:14): RV1 class (M: RV1 row table)
+wf_022ba39e-795	E	225145	mac-lane-m1-prep (2026-12-02 19:51): RV1 class (M: RV1 row table)
+wf_ac55af6d-643	R	853130	m2x-e2-rows-report (2026-12-03 03:20): RV1 class (M: RV1 row table)
+wf_09d95dc8-86d	R	421510	m2x-e2-routes-fix (2026-12-03 03:50): RV1 class (M: RV1 row table)
+wf_003327f4-c7e	R	230873	m2x-e2-report-erratum (2026-12-03 04:08): RV1 class (M: RV1 row table)
+wf_c790452f-fdc	R	450101	m2x-e5-ticks-dry (2026-12-03 10:46): RV1 class (M: RV1 row table)
+wf_e18389f8-ca5	P	794666	post-m2x-merge-plan (2026-12-03 11:00): RV1 class (M: RV1 row table)
+wf_9a80c341-0ac	R	273940	p1-rows-routes (2026-12-03 11:15): RV1 class (M: RV1 row table)
+wf_02907589-0ab	R	276059	car2-ticket-commit (2026-12-03 11:33): RV1 class (M: RV1 row table)
+wf_9bda6936-0fa	O	732162	rt-codex-r1-verify-fix (2026-12-03 11:40): RV1 class (M: RV1 row table)
+wf_90b125da-827	E	801697	t1-wx-amendment (2026-12-03 11:52): RV1 class (M: RV1 row table)
+wf_dda199a9-f7d	E	355145	t1-codex-adr-fix (2026-12-03 12:31): RV1 class (M: RV1 row table)
+wf_094ec1f5-a8a	R	266502	p2-rt-merge-prep (2026-12-03 12:58): RV1 class (M: RV1 row table)
+wf_813d7faf-333	R	182786	rt-pr-body (2026-12-03 13:30): RV1 class (M: RV1 row table)
+wf_219b63c1-706	R	299344	aot-a1h5-records (2026-12-03 13:17): RV1 class (M: RV1 row table)
+wf_63c28570-4e6	O	437955	aot-codex-r2-fix (2026-12-03 13:52): RV1 class (M: RV1 row table)
+wf_0741dc0b-428	O	117777	aot-nmcheck-fix (2026-12-03 14:12): RV1 class (M: RV1 row table)
+wf_10e7283c-66f	R	135625	p2-records-v2 (2026-12-03 15:18): RV1 class (M: RV1 row table)
+wf_48980dd5-4b1	R	241095	aot-pr-body (2026-12-03 16:45): RV1 class (M: RV1 row table)
+wf_2ab427c8-721	E	358207	car2-merge (2026-12-03 16:30): RV1 class (M: RV1 row table)
+wf_4cb5296e-350	O	110514	aot-line-sync (2026-12-03 17:00): RV1 class (M: RV1 row table)
+wf_7d4473e1-ce2	O	248947	t1-rc-prep (2026-12-03 17:12): RV1 class (M: RV1 row table)
+wf_869e9a2e-70a	R	523580	t1-records-pass (2026-12-03 17:40): RV1 class (M: RV1 row table)
+wf_086ebb03-f6e	R	56146	t1-records-fix (2026-12-03 18:20): RV1 class (M: RV1 row table)
+wf_544f6592-cb5	E	1673360	p4-prep (2026-12-03 18:35): RV1 class (M: RV1 row table)
+wf_ea6475ce-d73	E	370384	p4-prep-fix (2026-12-03 19:05): RV1 class (M: RV1 row table)
+wf_f51da2c9-3b5	E	413859	p4-build-1 (2026-12-03 19:10): RV1 class (M: RV1 row table)
+wio8nfp2s	R	116275	p4-records-commit (2026-12-03 22:17): RV1 class (M: RV1 row table)
+w3x7u9ne1	R	254594	m17p1-checklist-pre (2026-12-03 22:42): RV1 class (M: RV1 row table)
+wpdu84t0p	O	404469	gr2-prep (2026-12-04 00:04): RV1 class (M: RV1 row table)
+whmtkpeww	R	112654	gr2-read-row (2026-12-04 02:19): RV1 class (M: RV1 row table)
+wpf1jhrrv	P	801955	m17p2-plan (2026-12-04 02:42): RV1 class (M: RV1 row table)
+wyw8rn9gc	P	216986	m17p2-plan-fix (2026-12-04 03:10): RV1 class (M: RV1 row table)
+w6pi92t9g	O	2160422	car3-build (2026-12-04 03:20): new, by the RV1 rules: car 3 engine build (base, seam, 4 members, heads); RV1 listed it O at 0 (running, excluded)
+wyyzbm93f	R	1005936	side-records-w3 (2026-12-04 03:20): new, by the RV1 rules: 8 agents docs (records); RV1 listed it O at 0 (running, excluded); plan sec 6 calls it records
+wsaqjjtq4	O	-	car3-f1-fix (2026-12-04 08:46): new, by the RV1 rules: F1 engine fix; stopped, resumed as car3-f1-fix-resume; no token count (stopped run; counted 0)
+wpbzucwj3	O	359741	car3-f1-fix-resume (2026-12-04 09:14): new, by the RV1 rules: engine fix + LIST-FIT merge + recut heads (like CAR1-RECUT O)
+wrea5d7i8	E	174005	car3-r81-recut (2026-12-04 11:06): new, by the RV1 rules: message-only recut of 8 commits (row lines) (like PR32-SQUASH-MSG E)
+wcymk4h3o	R	190097	pr37-note-fix (2026-12-04 11:40): new, by the RV1 rules: note text fix after Codex findings
+wjk2gqxdt	E	1252359	car3-w2-ticket (2026-12-04 14:29): new, by the RV1 rules: kit + self-test script + clause/row drafts + ticket (like CAR1/CAR2-TICKET-PREP E)
+w0g1gxsxn	E	735092	car3-keep-heads (2026-12-04 15:37): new, by the RV1 rules: merge heads + kit/ticket/clause/bench update
+wabwfiuoz	E	398426	car3-keep-fix (2026-12-04 17:46): new, by the RV1 rules: fix round of car3-keep-heads (fix rounds take the parent class, as RV1)
+w0of9xswy	R	294316	car3-ticket-rc-keep (2026-12-04 20:48): new, by the RV1 rules: ticket R-C record refill (like CAR1-TICKET-COMMIT R)
+w6cledb0j	P	1578437	forward-plan (2026-12-04 21:17): new, by the RV1 rules: plan files: maps, obligations, forward plan, arch review
+w3x503j5u	E	1341294	fwd-wave1 (2026-12-04 21:46): new, by the RV1 rules: 3 lane impl + route sort + FWD rows
+wokwesq0d	O	1584234	fwd-wave2 (2026-12-04 22:57): new, by the RV1 rules: lane impl RT-S2, T1-S2R, M3C-1
+wyee61anl	E	362744	t1s3-codex-fix (2026-12-04 23:00): new, by the RV1 rules: code fix + H24/H35 records rows
+w130ecrm8	O	473479	m3exit-codex-fix (2026-12-04 23:00): new, by the RV1 rules: code fix round
+wu6h8baww	O	297911	c3a-codex-fix (2026-12-04 23:00): new, by the RV1 rules: code fix round
+w3mm7fy2k	O	218361	m3exit-f7 (2026-12-04 23:24): new, by the RV1 rules: code fix
+w4phlwarh	O	441115	win-stack-rca (2026-12-05 00:01): new, by the RV1 rules: CI failure root cause (like T1-MACOS-WX-1b O)
+wwfmbh44h	O	1744640	fwd-wave3 (2026-12-05 00:23): new, by the RV1 rules: lane impl M3C-2, RT-S3, RX1-4
+wvt93zyll	O	499372	native-margin-fix (2026-12-05 00:23): new, by the RV1 rules: engine + test fix
+w7oudy1o6	O	324277	t1s2r-codex-fix (2026-12-05 00:26): new, by the RV1 rules: code fix round
+w1n8qmsbb	O	366338	rts2-codex-fix (2026-12-05 00:27): new, by the RV1 rules: code fix round
+wnt63xpvs	O	309940	m3c1-codex-fix (2026-12-05 00:28): new, by the RV1 rules: code fix round
+wo3vbbpey	E	511200	nmargin-review (2026-12-05 02:26): new, by the RV1 rules: review + fix + H23 records
+wyzygefck	E	462488	m3c2-rework (2026-12-05 04:05): new, by the RV1 rules: code revert + relist + H20 records
+w8w1tpta2	O	562024	rx14-claude-review (2026-12-05 04:09): new, by the RV1 rules: code review + fix
+wio5bcj7i	O	491461	rts3-codex-fix (2026-12-05 04:09): new, by the RV1 rules: code fix round
+wjl5vcz13	E	919985	w4b-prep (2026-12-05 04:42): new, by the RV1 rules: MODES-CHECK w65 (RV1: MODES-W63 E) + W4b rows
+wgkjoe1c8	E	569679	w4b-build (2026-12-05 05:02): new, by the RV1 rules: lane merges + notes + 10 rows
+wdr8z6lau	O	105385	ra-gc-timeout (2026-12-05 05:38): new, by the RV1 rules: GC-stress probe
+wi13cmz3d	O	50157	rts3-path-fix (2026-12-05 05:40): new, by the RV1 rules: test fixture fix
+wk0874f1k	O	493076	m3c2-codex-fix (2026-12-05 05:44): new, by the RV1 rules: code fix round
+wg2vlb68z	E	475981	tag-m17p2-prep (2026-12-05 06:13): new, by the RV1 rules: tag prep (like M17-P0-TAG-PREP E)
+wryqn22uy	R	356793	rt-pr-prep (2026-12-05 07:13): new, by the RV1 rules: rows + PR body + DL rows (like p2-rt-merge-prep R)
+wlx3lqwal	O	436024	gr3-prep (2026-12-05 07:35): new, by the RV1 rules: GR kit (like gr2-prep O)
+w21nuls1c	R	71113	rt-row2-fix (2026-12-05 07:47): new, by the RV1 rules: row text fix
+wll05bkev	O	62705	rt-win-test-fix (2026-12-05 08:10): new, by the RV1 rules: test fix
+w062t7red	R	452502	m3c2-records-2 (2026-12-05 08:13): new, by the RV1 rules: H20 text + rows + PR body + DL rows
+wvswz4jyt	O	379549	rt-win-e2e-fix (2026-12-05 08:34): new, by the RV1 rules: test fix
+wc0atyrzf	O	58673	rt-fs-sync-exact (2026-12-05 09:07): new, by the RV1 rules: code check
+w9hr0vexy	O	294251	rt-win-modules-fix (2026-12-05 09:30): new, by the RV1 rules: test fix
+wefhoklz1	R	172500	tag-m17p2-tick (2026-12-05 09:59): new, by the RV1 rules: checklist ticks (like m2x-e5-ticks-dry R)
+w90eh3r0s	O	224758	m3c2-line-merge (2026-12-05 11:08): new, by the RV1 rules: conflict merge + retest (like aot-line-sync O)
+whap13fk8	R	235158	lane-merges-2-rows (2026-12-05 11:34): new, by the RV1 rules: DL rows
+w93buiufy	R	259490	gr3-read-rows (2026-12-05 11:45): new, by the RV1 rules: read row + prereg rows (like gr2-read-row R)
+wp4va17q3	E	194680	lane-merges-2-build (2026-12-05 12:19): new, by the RV1 rules: merges + rows commit (like car2-merge E)
+wybp890ai	O	271031	batch-1211-prep (2026-12-05 12:50): new, by the RV1 rules: line merge + R-C + stage
+wgd4t6d3r	O	195740	m3c2-line-merge-2 (2026-12-05 12:57): new, by the RV1 rules: conflict merge + test262
+wdby0gqvr	O	317100	batch-1211-fix (2026-12-05 13:47): new, by the RV1 rules: test + merge fix
+wmcv87aj2	R	654241	pr-bodies-3 (2026-12-05 14:27): new, by the RV1 rules: PR bodies (like rt-pr-body R)
+wjy7j1ced	O	165713	rx1-4-line-merge (2026-12-05 14:35): new, by the RV1 rules: conflict merge + retest
+wtlc0l6il	E	258274	m3c2-merge-build (2026-12-05 15:59): new, by the RV1 rules: merge push + rows
+wnllfdima	E	802824	modes-check-w66 (2026-12-05 16:37): new, by the RV1 rules: MODES-CHECK (like MODES-W63 E)
+wx12nscpl	E	484666	tag-m17p3-gr4-kit (2026-12-05 16:37): new, by the RV1 rules: tag kit + GR-4 kit
+w8tm3vvru	E	644155	tag-m17p3-gr4-update (2026-12-06 08:52): new, by the RV1 rules: tag kit + GR-4 reader update
+wg6ievrb2	O	1575001	fwd-wave4 (2026-12-06 09:19): new, by the RV1 rules: lane impl C1-a, m4-exit, rt node:vm
+wcg24losp	R	206536	tag-m17p3-tick (2026-12-06 10:41): new, by the RV1 rules: checklist ticks
+wlbcykhjd	R	166316	gr4-read-row (2026-12-06 12:45): new, by the RV1 rules: read row
+wfz1egv19	O	1340296	wave4-codex-fix (2026-12-06 13:07): new, by the RV1 rules: code fix round
+wpoc1fng3	O	410433	wave4-fix2 (2026-12-06 14:17): new, by the RV1 rules: code fix round
+w6eyjaljc	O	501618	rtvm-fix2 (2026-12-06 14:20): new, by the RV1 rules: code fix round
+w80llzbab	O	1631347	fwd-wave5 (2026-12-06 14:23): new, by the RV1 rules: lane impl C2-a, GC-stress cost, M3C-3
+whj64t55c	O	362744	rtvm-fix3 (2026-12-06 15:46): new, by the RV1 rules: code fix round
+wzpmx3cp3	P	1604285	research-vitest-iso (2026-12-06 16:34): new, by the RV1 rules: deep research R32 (research = P)
+wdfuydheq	E	291044	lane-merges-3 (2026-12-06 17:56): new, by the RV1 rules: 4 merges + 1 row
+w537hookt	O	531082	c2a-codex-fix (2026-12-06 18:09): new, by the RV1 rules: code fix round
+w2pbqtt29	O	852299	gczip-claude-review (2026-12-06 18:09): new, by the RV1 rules: code review + fix
+whjihbbc8	O	454921	m3c3-codex-fix (2026-12-06 18:14): new, by the RV1 rules: code fix round
+wou6dk03s	O	321801	c2a-k1-fix (2026-12-06 19:11): new, by the RV1 rules: code fix
+wm9c24j1w	E	1280373	fwd-wave6 (2026-12-06 20:46): new, by the RV1 rules: lane impl + 2 scouts + cite checks
+wku2h5toc	E	277434	lane-merges-4 (2026-12-06 21:46): new, by the RV1 rules: 2 merges + 1 row
+w69zeq0uh	O	1205820	fwd-wave7 (2026-12-07 00:06): new, by the RV1 rules: lane impl CLONE, MOD-P1 + review
+a4f9604a	O	215960	rtvmfast-cache-review (2026-12-07 00:07): new, by the RV1 rules: code review
+wnfxnp3w9	E	1822490	fwd-wave8 (2026-12-07 03:11): new, by the RV1 rules: lane impl + web scout + cite check
+a3f4a7a3	O	117301	pr54-win-fix (2026-12-07 03:56): new, by the RV1 rules: test fix
+w51yl7a5r	O	2230392	fwd-wave9 (2026-12-07 06:14): new, by the RV1 rules: lane impl + fix
+w4f9opu10	O	1272944	fwd-wave9b (2026-12-07 06:33): new, by the RV1 rules: code fix rounds
+wbg4chyt7	O	428034	fwd-wave9c (2026-12-07 09:04): new, by the RV1 rules: code fix
+wtj241xo9	O	1751428	fwd-wave10 (2026-12-07 10:02): new, by the RV1 rules: lane impl USP, UTIL + review
+wo33mq4c0	O	502834	fwd-wave9d (2026-12-07 10:04): new, by the RV1 rules: code fix round
+wgiicjpy9	O	378431	fwd-wave9e (2026-12-07 11:56): new, by the RV1 rules: code fix
+whxte1klx	O	333498	fwd-ziplin (2026-12-07 11:57): new, by the RV1 rules: test fix
+wadvh13b0	E	403045	lane-merges-5 (2026-12-07 13:37): new, by the RV1 rules: 4 merges + row
+w8f8ubrwt	O	400387	fwd-wave9f (2026-12-07 13:43): new, by the RV1 rules: code fix
+weo3iy1my	E	926988	data-pack-a (2026-12-07 14:29): new, by the RV1 rules: owner data page: scouts + job scripts
+w1zh00pbx	O	444558	fwd-wave10b (2026-12-07 14:42): new, by the RV1 rules: code fix
+wpt5mz0uy	R	394654	data-page-1 (2026-12-07 14:48): new, by the RV1 rules: owner page build (report)
+wj6tivo28	O	179970	fwd-wave11 (2026-12-07 14:48): new, by the RV1 rules: code fix round (blocked, rerun)
+wen7ubn36	O	804459	fwd-wave11-r2 (2026-12-07 14:50): new, by the RV1 rules: code fix round
+wz612jdsj	P	1858546	jetstream-why (2026-12-07 17:11): new, by the RV1 rules: research, owner question
+wxisdhc5m	O	316632	fwd-wave11b (2026-12-07 17:11): new, by the RV1 rules: code fix
+wj33w5k70	E	798100	data-pack-b (2026-12-07 17:12): new, by the RV1 rules: aggregate script + page update
+w37jjlatj	O	99503	util-sync (2026-12-07 18:36): new, by the RV1 rules: line sync merge
+wh13wtlhk	E	320507	lane-merges-6 (2026-12-07 20:17): new, by the RV1 rules: 5 merges + row
+wmrqy6dq7	O	253448	rt-ci-time (2026-12-07 23:31): new, by the RV1 rules: CI timeout cause

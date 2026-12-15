@@ -213,8 +213,10 @@ fn field_ref(o: u64, s: u64, f: usize) -> (CellPtr, usize) {
     }
 }
 
+/// The value in field `f` of `o` (fast shape `s`): a raw read (`abi/json.rs` reads a member
+/// with it). Not a GC point.
 #[inline]
-fn field_get(o: u64, s: u64, f: usize) -> u64 {
+pub(crate) fn field_get(o: u64, s: u64, f: usize) -> u64 {
     let (c, off) = field_ref(o, s, f);
     rd(c, off)
 }
@@ -223,7 +225,7 @@ fn field_get(o: u64, s: u64, f: usize) -> u64 {
 /// representation and clears its const bit first (`field_rep::before_field_store`, M5-P2
 /// CONSTREP). Not a GC point.
 #[inline(always)]
-fn field_set(rt: &Runtime, o: u64, s: u64, f: usize, v: u64) {
+pub(crate) fn field_set(rt: &Runtime, o: u64, s: u64, f: usize, v: u64) {
     crate::field_rep::before_field_store(rt, s, f, v);
     let (c, off) = field_ref(o, s, f);
     wr(&rt.heap, c, off, v);
@@ -232,8 +234,13 @@ fn field_set(rt: &Runtime, o: u64, s: u64, f: usize, v: u64) {
 /// The first store of `v` into the new field `f` of `o`, under the shape `s` that the add
 /// gave (`own_add`): the const bit stays; a transition that other objects took widens to `v`
 /// (`field_rep::on_init_store`, M5-P2 CONSTREP). Not a GC point.
-#[inline]
-fn field_init(rt: &Runtime, o: u64, s: u64, f: usize, v: u64) {
+///
+/// Its callers (`own_add`, `own_add_on`, `regexp::alloc_regexp`, `regexp::match_array`) inline
+/// it (`#[inline(always)]`): with more than one caller, the release build kept it out of line,
+/// and each property add paid a call (m17-p7 bench mode: t0-gen +3.4% Ir, together with
+/// `shape::find_transition`).
+#[inline(always)]
+pub(crate) fn field_init(rt: &Runtime, o: u64, s: u64, f: usize, v: u64) {
     crate::field_rep::on_init_store(rt, s, f, v);
     let (c, off) = field_ref(o, s, f);
     wr(&rt.heap, c, off, v);
@@ -243,7 +250,7 @@ fn field_init(rt: &Runtime, o: u64, s: u64, f: usize, v: u64) {
 /// out-of-line store is too small; also the add with growth of `ic::grow_add`). GC point.
 ///
 /// The front only: an in-object field (`f` below the capacity of `s`) returns with no call.
-/// It has two callers (`own_add` and `ic::grow_add`), so it is `#[inline(always)]`: as an
+/// Its callers (`own_add`, `own_add_on`, `ic::grow_add`) inline it (`#[inline(always)]`): as an
 /// out-of-line function, each add paid a call and 6 register saves on this early return
 /// (M8-P0 bench mode: t0-gen +1.9% Ir). The rest is [`reserve_field_slots`].
 #[inline(always)]
@@ -298,20 +305,36 @@ enum Hit {
 }
 
 /// The own property `key` of `o`, with its probe classified once: where it is, its value and
-/// its attributes. Not a GC point.
+/// its attributes. A fast shape is looked up through the shape lookup cache of `rt`
+/// (`shape_cache.rs`). Not a GC point.
 #[inline]
-fn find_own(o: u64, key: u64, how: Probe) -> Option<(Hit, u64, i32)> {
-    find_own_in(o, shape::shape_of(o), key, how)
+fn find_own(rt: &Runtime, o: u64, key: u64, how: Probe) -> Option<(Hit, u64, i32)> {
+    find_own_in(rt, o, shape::shape_of(o), key, how)
 }
 
 /// [`find_own`] with the shape `s` of `o` already loaded.
 #[inline(always)]
-fn find_own_in(o: u64, s: u64, key: u64, how: Probe) -> Option<(Hit, u64, i32)> {
+fn find_own_in(rt: &Runtime, o: u64, s: u64, key: u64, how: Probe) -> Option<(Hit, u64, i32)> {
+    find_own_by(o, s, key, how, |s, key, how| {
+        crate::shape_cache::lookup(rt, s, key, how)
+    })
+}
+
+/// [`find_own_in`] with the fast-shape lookup `look`: the cached lookup, or the scan
+/// (`shape::lookup_with`, for [`own_get`], which has no runtime).
+#[inline(always)]
+fn find_own_by(
+    o: u64,
+    s: u64,
+    key: u64,
+    how: Probe,
+    look: impl FnOnce(u64, u64, Probe) -> Option<shape::Found>,
+) -> Option<(Hit, u64, i32)> {
     if shape::is_dictionary(s) {
         let (p, e) = dict_find(o, key, how)?;
         return Some((Hit::Dict(p, e), rd(p, e + 8), rd_i32(p, e + 16)));
     }
-    let f = shape::lookup_with(s, key, how)?;
+    let f = look(s, key, how)?;
     let v = field_get(o, s, f.index);
     Some((Hit::Fast(s, f.index), v, f.details.attrs()))
 }
@@ -319,8 +342,8 @@ fn find_own_in(o: u64, s: u64, key: u64, how: Probe) -> Option<(Hit, u64, i32)> 
 /// An own property of `o` with a probe the caller classified: (value, attributes). Not a GC
 /// point.
 #[inline]
-pub(crate) fn own_get_with(o: u64, key: u64, how: Probe) -> Option<(u64, i32)> {
-    find_own(o, key, how).map(|(_, v, a)| (v, a))
+pub(crate) fn own_get_with(rt: &Runtime, o: u64, key: u64, how: Probe) -> Option<(u64, i32)> {
+    find_own(rt, o, key, how).map(|(_, v, a)| (v, a))
 }
 
 /// One step of a `[[Get]]` walk: (value, attributes) of the own property `key` of `o`, or
@@ -328,17 +351,24 @@ pub(crate) fn own_get_with(o: u64, key: u64, how: Probe) -> Option<(u64, i32)> {
 /// (`attr::ACCESSOR`) the value is its ACCESSOR_PAIR (`accessor.rs`). Not a GC point. Always
 /// inlined: the `[[Get]]` walk is hot until the ICs.
 #[inline(always)]
-pub(crate) fn own_value_or_proto(o: u64, key: u64, how: Probe) -> Result<(u64, i32), u64> {
+pub(crate) fn own_value_or_proto(
+    rt: &Runtime,
+    o: u64,
+    key: u64,
+    how: Probe,
+) -> Result<(u64, i32), u64> {
     let s = shape::shape_of(o);
-    match find_own_in(o, s, key, how) {
+    match find_own_in(rt, o, s, key, how) {
         Some((_, v, a)) => Ok((v, a)),
         None => Err(shape::proto(s)),
     }
 }
 
-/// An own named property: (value, attributes). Not a GC point.
+/// An own named property: (value, attributes). Not a GC point. The scan (no shape lookup
+/// cache: no runtime here).
 pub(crate) fn own_get(o: u64, key: u64) -> Option<(u64, i32)> {
-    own_get_with(o, key, key::probe(key))
+    let how = key::probe(key);
+    find_own_by(o, shape::shape_of(o), key, how, shape::lookup_with).map(|(_, v, a)| (v, a))
 }
 
 /// Writes an existing own property's value (attributes are not checked). False if `o` has
@@ -359,7 +389,7 @@ pub(crate) fn own_store_if_writable(
     how: Probe,
     v: u64,
 ) -> Option<bool> {
-    let (hit, _, attrs) = find_own(o, key, how)?;
+    let (hit, _, attrs) = find_own(rt, o, key, how)?;
     if attrs & object::attr::WRITABLE == 0 {
         return Some(false);
     }
@@ -373,7 +403,7 @@ pub(crate) fn own_store_if_writable(
 /// [`own_replace`] with a classified probe. The property must be a data property (an
 /// accessor's pair is replaced through [`own_define`]).
 pub(crate) fn own_replace_with(rt: &Runtime, o: u64, key: u64, how: Probe, v: u64) -> bool {
-    let found = find_own(o, key, how);
+    let found = find_own(rt, o, key, how);
     debug_assert!(
         found.is_none_or(|(_, _, a)| a & object::attr::ACCESSOR == 0),
         "own_replace of an accessor"
@@ -403,7 +433,7 @@ pub(crate) fn own_define(rt: &Runtime, o: u64, key: u64, v: u64, attrs: i32) {
     debug_assert!(object::is_object(o));
     let key = key::intern_key(rt, key);
     let how = key::probe(key);
-    match find_own(o, key, how) {
+    match find_own(rt, o, key, how) {
         Some((hit, old_v, old)) if old == attrs => {
             match hit {
                 Hit::Fast(s, f) => field_set(rt, o, s, f, v),
@@ -465,12 +495,26 @@ pub(crate) fn own_add(rt: &Runtime, o: u64, key: u64, v: u64, attrs: i32) {
     shape::note_change(rt, o);
 }
 
+/// [`own_add`] of a new key whose transition the caller found: `child` is the transition of
+/// the fast tree shape of `o` for that key (`shape::find_transition`; JSON.parse,
+/// `Cx::json_member`), so `o` does not have the key. The steps of [`own_add`] after
+/// `shape::add_with` gave `child`. GC point (a SLOTS cell that grows).
+pub(crate) fn own_add_on(rt: &Runtime, o: u64, child: u64, v: u64) {
+    debug_assert!(shape::count(child) > 0 && !shape::is_prototype_object(o));
+    let f = shape::count(child) - 1;
+    // GC point: `o`, `child` and `v` live in Rust locals (CSS).
+    reserve_field(rt, o, child, f);
+    field_init(rt, o, child, f, v);
+    shape::install(rt, o, child);
+    shape::note_change(rt, o);
+}
+
 /// Removes an own property. Returns its attributes, or `None` if it was absent. Deleting the
 /// last-added property of a fast object goes back to the parent shape; any other delete
 /// moves it to dictionary mode first (OM-10). GC point.
 pub(crate) fn own_delete(rt: &Runtime, o: u64, key: u64) -> Option<i32> {
     let how = key::probe(key);
-    let (hit, _, attrs) = find_own(o, key, how)?;
+    let (hit, _, attrs) = find_own(rt, o, key, how)?;
     match hit {
         Hit::Fast(s, f) if f + 1 == shape::count(s) => {
             let unique = shape::flags(s) & shape::flag::UNIQUE != 0;

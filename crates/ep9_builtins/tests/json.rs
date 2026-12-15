@@ -541,3 +541,280 @@ fn number_to_string_tie_goes_to_even() {
         lines(&["900719925474099.2 [900719925474099.2,-0.18521499633789062] 0.5 2.5e-7"])
     );
 }
+
+// ---- JSON-STRINGIFY-FAST: the guards of the member walk -------------------------------------
+
+/// Runs `src` and gives its lines and the hits of the FASTDIFF row `json-members` in that run
+/// (the ep9_vm feature `fastdiff-hits` is on in this crate's tests; the counters are per
+/// thread): one hit per object whose members `Cx::json_members` walked.
+fn run_counting(src: &str) -> (Result<Vec<String>, String>, u64) {
+    let _ = ep9_vm::internals::take_fastdiff_hits();
+    let out = common::run(src, false);
+    let hits = ep9_vm::internals::take_fastdiff_hits()
+        .into_iter()
+        .find(|(n, _)| *n == "json-members")
+        .map_or(0, |(_, n)| n);
+    (out, hits)
+}
+
+/// SerializeJSONObject reads K and each Get from the shape and the fields of a plain object
+/// (`Cx::json_members`, FASTDIFF row `json-members`) and takes the spec steps for every other
+/// object. One case per guard edge, with the number of objects the walk took: a plain object
+/// (nested, null-prototype, a prototype, a class instance with a private field, symbol and
+/// non-enumerable keys, keys that look like integers, an own getter, a gap, many keys), and the
+/// spec steps for integer keys, a deleted property that was not the last, an integrity level,
+/// a replacer function or array, a proxy, an Array (its named properties are not members) and
+/// the objects of other kinds. User code that runs in the walk (a getter, a `toJSON` of a
+/// member value, a nested getter) and changes the object: K stays the K of the start, each
+/// later Get reads the object as it is then. `toJSON` on the object, on its prototype, as a
+/// getter on `Object.prototype`, not callable; cycles, a BigInt, throws. The lines are node
+/// v26.13.1's for the same script.
+#[test]
+fn stringify_reads_plain_objects_from_the_shape_and_others_by_the_spec_steps() {
+    let cases: &[(&str, &'static str, &[&str], u64)] = &[
+        (
+            "a plain object, nested objects and arrays",
+            r#"print(JSON.stringify({a: 1, b: 'x', c: true, d: null, e: [1, {f: 2.5, g: -0}], h: {i: {}}}));"#,
+            &[
+                "{\"a\":1,\"b\":\"x\",\"c\":true,\"d\":null,\"e\":[1,{\"f\":2.5,\"g\":0}],\"h\":{\"i\":{}}}",
+            ],
+            4,
+        ),
+        (
+            "a class instance with a private field, an accessor and a method on the prototype",
+            r#"class C { #p = 1; x = 2; static s = 3; get y() { return this.#p; } m() {} } print(JSON.stringify(new C()), JSON.stringify({c: new C()}));"#,
+            &["{\"x\":2} {\"c\":{\"x\":2}}"],
+            3,
+        ),
+        (
+            "a symbol key and a symbol value",
+            r#"var s = Symbol('s'); var o = {a: 1}; o[s] = 2; o.b = s; o.c = 3; print(JSON.stringify(o));"#,
+            &["{\"a\":1,\"c\":3}"],
+            1,
+        ),
+        (
+            "a non-enumerable key",
+            r#"var o = {a: 1}; Object.defineProperty(o, 'h', {value: 2, enumerable: false, writable: true, configurable: true}); o.b = 3; print(JSON.stringify(o), Object.keys(o).join());"#,
+            &["{\"a\":1,\"b\":3} a,b"],
+            1,
+        ),
+        (
+            "keys that look like integers but are not array indices",
+            r#"var o = {}; o['4294967295'] = 1; o['-1'] = 2; o['1.5'] = 3; o.a = 4; o['01'] = 5; o['1e3'] = 6; print(JSON.stringify(o));"#,
+            &["{\"4294967295\":1,\"-1\":2,\"1.5\":3,\"a\":4,\"01\":5,\"1e3\":6}"],
+            1,
+        ),
+        (
+            "integer keys (array indices)",
+            r#"var o = {b: 'b'}; o[2] = 'two'; o[0] = 'zero'; o.a = 'a'; o['4294967294'] = 'max'; print(JSON.stringify(o));"#,
+            &["{\"0\":\"zero\",\"2\":\"two\",\"4294967294\":\"max\",\"b\":\"b\",\"a\":\"a\"}"],
+            0,
+        ),
+        (
+            "an own getter",
+            r#"var n = 0; var o = {a: 1, get b() { n++; return 2; }, c: 3}; print(JSON.stringify(o), n);"#,
+            &["{\"a\":1,\"b\":2,\"c\":3} 1"],
+            1,
+        ),
+        (
+            "a getter that changes later keys",
+            r#"var o = {a: 1, get b() { this.c = 'changed'; delete this.d; this.e = 5; return 2; }, c: 3, d: 4}; print(JSON.stringify(o)); print(JSON.stringify(o));"#,
+            &[
+                "{\"a\":1,\"b\":2,\"c\":\"changed\"}",
+                "{\"a\":1,\"b\":2,\"c\":\"changed\",\"e\":5}",
+            ],
+            2,
+        ),
+        (
+            "a getter that makes the object a dictionary and deletes a key the prototype has",
+            r#"Object.prototype.c = 'proto'; var o = {get a() { delete this.b; delete this.c; return 1; }, b: 2, c: 3, d: 4}; print(JSON.stringify(o)); delete Object.prototype.c;"#,
+            &["{\"a\":1,\"c\":\"proto\",\"d\":4}"],
+            1,
+        ),
+        (
+            "a toJSON of a member value that changes its holder",
+            r#"var o = {a: {toJSON: function () { o.b = 'B'; Object.defineProperty(o, 'c', {get: function () { return 'getter'; }}); o.z = 26; return 1; }}, b: 2, c: 3}; print(JSON.stringify(o));"#,
+            &["{\"a\":1,\"b\":\"B\",\"c\":\"getter\"}"],
+            1,
+        ),
+        (
+            "a toJSON that changes a later value only (the same shape)",
+            r#"var o = {a: {toJSON: function () { o.b = 'new'; return 1; }}, b: 'old', c: [1]}; print(JSON.stringify(o));"#,
+            &["{\"a\":1,\"b\":\"new\",\"c\":[1]}"],
+            1,
+        ),
+        (
+            "a toJSON that makes a later key non-enumerable",
+            r#"var o = {a: {toJSON: function () { Object.defineProperty(o, 'b', {enumerable: false}); return 1; }}, b: 2}; print(JSON.stringify(o), JSON.stringify(o));"#,
+            &["{\"a\":1,\"b\":2} {\"a\":1}"],
+            1,
+        ),
+        (
+            "a getter that adds and deletes a key (the same shape again)",
+            r#"var o = {get a() { this.z = 1; delete this.z; this.c = 'c2'; return 1; }, b: 2, c: 3}; print(JSON.stringify(o));"#,
+            &["{\"a\":1,\"b\":2,\"c\":\"c2\"}"],
+            1,
+        ),
+        (
+            "a nested getter that deletes a later key of the outer object",
+            r#"var o = {a: {get x() { delete o.b; return 1; }}, b: 2, c: 3}; print(JSON.stringify(o));"#,
+            &["{\"a\":{\"x\":1},\"c\":3}"],
+            2,
+        ),
+        (
+            "a deleted property that is not the last (dictionary mode)",
+            r#"var o = {a: 1, b: 2, c: 3}; delete o.b; print(JSON.stringify(o));"#,
+            &["{\"a\":1,\"c\":3}"],
+            0,
+        ),
+        (
+            "a deleted last property",
+            r#"var o = {a: 1, b: 2, c: 3}; delete o.c; print(JSON.stringify(o));"#,
+            &["{\"a\":1,\"b\":2}"],
+            1,
+        ),
+        (
+            "frozen, sealed and non-extensible objects",
+            r#"print(JSON.stringify(Object.freeze({a: 1})), JSON.stringify(Object.seal({b: 2})), JSON.stringify(Object.preventExtensions({c: 3})));"#,
+            &["{\"a\":1} {\"b\":2} {\"c\":3}"],
+            0,
+        ),
+        (
+            "a toJSON on the object",
+            r#"print(JSON.stringify({a: 1, toJSON: function (k) { return {b: 2, k: k}; }}), JSON.stringify({x: {toJSON: function (k) { return k; }}}));"#,
+            &["{\"b\":2,\"k\":\"\"} {\"x\":\"x\"}"],
+            2,
+        ),
+        (
+            "a toJSON that returns the object itself, and a toJSON that is not callable",
+            r#"var o = {a: 1, toJSON: function () { return this; }}; print(JSON.stringify(o), JSON.stringify({a: 1, toJSON: 5}));"#,
+            &["{\"a\":1} {\"a\":1,\"toJSON\":5}"],
+            2,
+        ),
+        (
+            "a toJSON on the prototype",
+            r#"function P() { this.v = 1; } P.prototype.toJSON = function () { return 'P' + this.v; }; print(JSON.stringify({x: new P(), y: [new P()]}));"#,
+            &["{\"x\":\"P1\",\"y\":[\"P1\"]}"],
+            1,
+        ),
+        (
+            "a toJSON getter on Object.prototype",
+            r#"var n = 0; Object.defineProperty(Object.prototype, 'toJSON', {get: function () { n++; return undefined; }, configurable: true}); var s = JSON.stringify({a: {b: {}}, c: [{}]}); delete Object.prototype.toJSON; print(s, n);"#,
+            &["{\"a\":{\"b\":{}},\"c\":[{}]} 5"],
+            4,
+        ),
+        (
+            "a replacer function",
+            r#"var seen = []; print(JSON.stringify({a: 1, b: {c: 2}}, function (k, v) { seen.push(k); return typeof v === 'number' ? v * 10 : v; }), seen.join('/'));"#,
+            &["{\"a\":10,\"b\":{\"c\":20}} /a/b/c"],
+            0,
+        ),
+        (
+            "a replacer array",
+            r#"print(JSON.stringify({a: 1, b: 2, c: {a: 3, b: 4, c: 5}}, ['c', 'a']), JSON.stringify({1: 'x', a: 'y'}, [1, 'a']));"#,
+            &["{\"c\":{\"c\":5,\"a\":3},\"a\":1} {\"1\":\"x\",\"a\":\"y\"}"],
+            0,
+        ),
+        (
+            "a gap",
+            r#"print(JSON.stringify({a: 1, b: [1, {c: 2}], d: {}}, null, '--').split('\n').join('|')); print(JSON.stringify({a: {b: 1}}, null, 3).split('\n').join('|'));"#,
+            &[
+                "{|--\"a\": 1,|--\"b\": [|----1,|----{|------\"c\": 2|----}|--],|--\"d\": {}|}",
+                "{|   \"a\": {|      \"b\": 1|   }|}",
+            ],
+            5,
+        ),
+        (
+            "a proxy",
+            r#"var log = []; var p = new Proxy({a: 1, b: {c: 2}}, {ownKeys: function (t) { log.push('ownKeys'); return Reflect.ownKeys(t); }, getOwnPropertyDescriptor: function (t, k) { log.push('gopd ' + k); return Reflect.getOwnPropertyDescriptor(t, k); }, get: function (t, k) { log.push('get ' + String(k)); return t[k]; }}); print(JSON.stringify(p)); print(log.join('/'));"#,
+            &[
+                "{\"a\":1,\"b\":{\"c\":2}}",
+                "get toJSON/ownKeys/gopd a/gopd b/get a/get b",
+            ],
+            1,
+        ),
+        (
+            "a proxy on the prototype chain of a member value",
+            r#"var log = []; var p = new Proxy({}, {get: function (t, k) { log.push(String(k)); return undefined; }}); var v = Object.create(p); v.x = 1; print(JSON.stringify({a: v}), log.join('/'));"#,
+            &["{\"a\":{\"x\":1}} toJSON"],
+            2,
+        ),
+        (
+            "an Array with extra named properties",
+            r#"var a = [1, {b: 2}]; a.x = 3; a.y = {z: 4}; print(JSON.stringify(a), JSON.stringify({a: a}));"#,
+            &["[1,{\"b\":2}] {\"a\":[1,{\"b\":2}]}"],
+            3,
+        ),
+        (
+            "a null-prototype object and an object that is a prototype",
+            r#"var n = Object.create(null); n.a = 1; var p = {b: 2}; var c = Object.create(p); c.d = 3; print(JSON.stringify(n), JSON.stringify(p), JSON.stringify(c));"#,
+            &["{\"a\":1} {\"b\":2} {\"d\":3}"],
+            3,
+        ),
+        (
+            "objects of other kinds: Error, Map, Date, wrappers, arguments, a typed array, a function",
+            r#"var e = new Error('m'); e.x = 1; (function () { print(JSON.stringify([e, new Map([[1, 2]]), new Date(0), new Number(3), new String('s'), new Boolean(false), Object(Symbol()), arguments, new Uint8Array([5, 6]), function () {}])); })(7, 8);"#,
+            &[
+                "[{\"x\":1},{},\"1970-01-01T00:00:00.000Z\",3,\"s\",false,{},{\"0\":7,\"1\":8},{\"0\":5,\"1\":6},null]",
+            ],
+            0,
+        ),
+        (
+            "a cycle",
+            r#"var o = {a: 1}; o.self = o; try { JSON.stringify(o); } catch (e) { print(e.name); } var a = [{}]; a[0].back = a; try { JSON.stringify({x: a}); } catch (e) { print(e.name); } var d = {a: 1}; print(JSON.stringify({p: d, q: d}));"#,
+            &[
+                "TypeError",
+                "TypeError",
+                "{\"p\":{\"a\":1},\"q\":{\"a\":1}}",
+            ],
+            6,
+        ),
+        (
+            "a BigInt",
+            r#"try { JSON.stringify({a: 1n}); } catch (e) { print(e.name, e.message); } BigInt.prototype.toJSON = function () { return this.toString() + 'n'; }; print(JSON.stringify({a: 1n, b: [2n]})); delete BigInt.prototype.toJSON;"#,
+            &[
+                "TypeError Do not know how to serialize a BigInt",
+                "{\"a\":\"1n\",\"b\":[\"2n\"]}",
+            ],
+            2,
+        ),
+        (
+            "keys and values that need escapes",
+            r#"var o = {}; o['a"b'] = 1; o['\u00e9'] = 2; o['\u2028'] = 3; o['\ud800'] = 4; o['\n'] = 'v\t\u0001'; o['\ud83d\ude00'] = '\ud83d'; print(JSON.stringify(o));"#,
+            &[
+                "{\"a\\\"b\":1,\"\u{e9}\":2,\"\u{2028}\":3,\"\\ud800\":4,\"\\n\":\"v\\t\\u0001\",\"\u{1f600}\":\"\\ud83d\"}",
+            ],
+            1,
+        ),
+        (
+            "undefined, function and symbol values, numbers",
+            r#"print(JSON.stringify({u: undefined, f: function () {}, s: Symbol(), n: NaN, i: Infinity, z: -0, e: 1e21, m: 5e-7, x: 0.1}));"#,
+            &["{\"n\":null,\"i\":null,\"z\":0,\"e\":1e+21,\"m\":5e-7,\"x\":0.1}"],
+            1,
+        ),
+        (
+            "many keys",
+            r#"var o = {}; for (var i = 0; i < 40; i++) o['k' + i] = i; print(JSON.stringify(o).length, JSON.stringify(o).slice(0, 40));"#,
+            &["341 {\"k0\":0,\"k1\":1,\"k2\":2,\"k3\":3,\"k4\":4,\"k5\""],
+            2,
+        ),
+        (
+            "a getter that throws, and a toJSON that throws",
+            r#"try { JSON.stringify({a: 1, get b() { throw new RangeError('g'); }}); } catch (e) { print(e.name, e.message); } try { JSON.stringify({a: {toJSON: function () { throw 'T'; }}}); } catch (e) { print(e); }"#,
+            &["RangeError g", "T"],
+            2,
+        ),
+    ];
+    let mut all = String::new();
+    let mut all_want = Vec::new();
+    for &(name, src, want, hits) in cases {
+        let (out, got) = run_counting(src);
+        assert_eq!(out, lines(want), "{name}");
+        assert_eq!(got, hits, "{name}: objects the walk took");
+        all.push_str(&format!("(function () {{\n{src}\n}})();\n"));
+        all_want.extend(want.iter().map(|l| l.to_string()));
+    }
+    // GC stress (a collection before each allocation, then the heap verifier): every case in
+    // one script, each in its own function, prints the same lines.
+    assert_eq!(common::run(&all, true), Ok(all_want), "GC stress");
+}

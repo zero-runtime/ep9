@@ -214,7 +214,7 @@ pub(crate) struct L1Config<const TOKENS: bool> {
 }
 
 impl<const TOKENS: bool> Default for L1Config<TOKENS> {
-    /// Fails closed: the first site stops. oxc 0.158 builds no default config, but a later
+    /// Fails closed: the first site stops. oxc 0.160 builds no default config, but a later
     /// release may.
     fn default() -> Self {
         Self {
@@ -621,7 +621,7 @@ mod tests {
 
     /// Review V1: T-HOLES D5 (a regex whose groups the pre-scan does not see, so the regex budget
     /// check of layer 1 is its only bound) at the edge of that check on the real worker:
-    /// N = (BUDGET_BYTES - 64 KiB) / (1.5 x REGEX_PER_GROUP) groups (11,204 debug, 83,360
+    /// N = (BUDGET_BYTES - 64 KiB) / (1.5 x REGEX_PER_GROUP) groups (13,078 debug, 47,659
     /// release). The check passes (the regex parse then must fit) or stops: Ok or StackLimit,
     /// never an abort. A child process runs it, so an abort fails only the child and the parent
     /// names it. The size depends on the units of the profile, so this test is here and not in

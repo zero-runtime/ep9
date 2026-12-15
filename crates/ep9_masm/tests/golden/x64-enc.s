@@ -1,0 +1,131 @@
+# The llvm-mc input of the ep9_masm x86-64 encoder golden (H38 R8). One instruction per line,
+# in the order of the cases of src/enc/x64.rs. scripts/masm-golden.sh makes x64-enc.txt from
+# this file. A rel32 to "ext" (an undefined symbol) is the 0 field of a relocated branch; a
+# label on the line of its own branch gives a distance; {disp32} forces the rel32 or disp32
+# form that the encoder writes (llvm-mc picks a rel8 or disp8 without it).
+.intel_syntax noprefix
+push rbp
+push rax
+push r12
+push r15
+pop rbp
+pop rdi
+pop r13
+pop r15
+mov rbp, rsp
+mov rsp, rbp
+mov r13, rdi
+mov rax, r8
+mov r15, r14
+mov rax, qword ptr [rbp - 8]
+mov rax, qword ptr [rbp]
+mov rax, qword ptr [r13]
+mov rax, qword ptr [r13 + 0x7f]
+mov rax, qword ptr [rsp]
+mov rcx, qword ptr [rsp + 8]
+mov rax, qword ptr [r12 + 16]
+mov r11, qword ptr [rcx + 0x1000]
+mov r9, qword ptr [rax - 0x80]
+mov r9, qword ptr [rax + 0x80]
+mov r8, qword ptr [r15 - 0x81]
+mov rdx, qword ptr [rbx]
+mov qword ptr [r13 - 8], rax
+mov qword ptr [rsp + 8], r10
+mov qword ptr [rbx], rcx
+mov qword ptr [r12], r12
+mov qword ptr [rbp + 0x12345678], rsi
+{disp32} mov r11, qword ptr [r15 + 8]
+{disp32} mov r11, qword ptr [r15]
+{disp32} mov rax, qword ptr [r12]
+{disp32} mov rcx, qword ptr [rsp + 0x7fffffff]
+{disp32} mov r10, qword ptr [rbp - 0x100]
+{disp32} mov rdi, qword ptr [r13 - 0x80000000]
+mov rax, 5
+mov r10, -1
+mov rcx, 0x7fffffff
+mov r15, -0x80000000
+mov eax, 5
+mov edi, 0
+mov r8d, 0xffffffff
+mov r15d, 0x12345678
+lea rsp, [rbp - 8]
+lea rax, [r12 + 0x100]
+lea r11, [rsp]
+lea rdi, [r13]
+add rax, rcx
+add r8, r9
+sub r8, r9
+sub rsp, rax
+and rdx, r15
+or rax, rax
+xor r12, rbx
+cmp rsi, rdi
+cmp r13, r14
+test rax, rcx
+test r9, rcx
+add rax, 5
+add rax, 0x12345
+add rcx, 0x12345
+add r15, -0x80
+add rax, -0x81
+sub rsp, 8
+sub rax, 0x1000
+sub r12, 0x80
+and rcx, -1
+and rax, 0x12345
+and r9, 0x7fffffff
+or r8, 1
+or rax, 0x100
+xor rax, -0x80
+xor r10, 0x1000
+cmp rax, 0x7fffffff
+cmp r15, -0x81
+cmp rbx, 0
+cmp rax, 1
+shl rax, 1
+shl r11, 3
+shl rcx, 0
+shl rdx, 63
+shr rax, 63
+shr r9, 1
+sar r11, 63
+sar rcx, 1
+sar rax, 32
+j0: {disp32} jmp j0 + 0x100
+j1: {disp32} jmp j1 - 0x1000
+j2: {disp32} jmp j2 + 5
+j3: {disp32} jmp j3 + 0x80000004
+j4: {disp32} jmp j4 - 0x7ffffffb
+jmp ext
+jo ext
+jno ext
+jb ext
+jae ext
+je ext
+jne ext
+jbe ext
+ja ext
+js ext
+jns ext
+jp ext
+jnp ext
+jl ext
+jge ext
+jle ext
+jg ext
+cc0: {disp32} je cc0 - 0x80
+cc1: {disp32} jne cc1 + 0x1006
+cc2: {disp32} jl cc2 + 6
+c0: call c0 + 0x12345
+c1: call c1 - 0x10
+call ext
+call r11
+call rax
+call r8
+jmp rax
+jmp r10
+jmp r15
+ret
+nop
+int3
+ud2

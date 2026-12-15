@@ -199,7 +199,7 @@ impl<'s> Cx<'s> {
     /// (`fuse::Registry::sweep_after_gc`; no JS, not a GC point).
     pub fn cleanup_finalization_registries(&mut self) -> JsResult<()> {
         let rt = self.rt();
-        if !rt.stack().fp().is_null() {
+        if crate::jobs::js_on_stack(rt) {
             return Err(self.throw_error(
                 ErrorKind::Error,
                 "FinalizationRegistry cleanup needs an empty JS stack",

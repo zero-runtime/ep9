@@ -15,7 +15,10 @@
 //! §13.15.5.4-6 (Rest, Iterator and Keyed DestructuringAssignmentEvaluation step 1) and, for
 //! `var` patterns (environment undefined), §8.6.3 KeyedBindingInitialization and §8.6.4
 //! IteratorBindingInitialization (SingleNameBinding and BindingRestElement: ResolveBinding
-//! first). A static binding needs no early step: nothing can move it.
+//! first). A static binding needs no early step: nothing can move it. A `super` member target
+//! keeps its base there (`expr.rs` `pin_super_base`), and in strict code a name that no scope
+//! declares is resolved there (lookup.rs `resolve_unresolvable`: if it is unresolvable then,
+//! the store throws a ReferenceError).
 
 use ep9_bytecode::{FeedbackSlotKind, Label, Register, RegisterList, RuntimeId, UnitString};
 use oxc_ast::ast::{
@@ -155,7 +158,8 @@ impl<'a, 's> FnGen<'a, 's> {
         match t {
             Target::Assign(a) if a.as_simple_assignment_target().is_some() => {
                 let p = self.prepare_target(a)?;
-                Ok(Some(self.resolve_dynamic(p)))
+                let p = self.resolve_dynamic(p);
+                Ok(Some(self.resolve_unresolvable(p)))
             }
             Target::Bind(BindingPattern::BindingIdentifier(id), BindMode::Var) => {
                 let r = self.implicit(id.span.start, ImplicitRef::VarInit)?;
@@ -249,7 +253,7 @@ impl<'a, 's> FnGen<'a, 's> {
         }
         for (i, p) in o.properties.iter().enumerate() {
             let im = self.mark();
-            let key = self.pattern_key(&p.key, p.computed)?;
+            let key = self.pattern_key(&p.key, p.key.is_computed())?;
             if let Some(list) = list {
                 self.exclude_key(&key, list.get(1 + i as u32));
             }
@@ -291,6 +295,7 @@ impl<'a, 's> FnGen<'a, 's> {
                     // ResolveBinding before GetV (§13.15.5.3).
                     let r = self.reference_of(&id.binding)?;
                     let target = self.resolve_dynamic(Prepared::Binding(r));
+                    let target = self.resolve_unresolvable(target);
                     self.load_pattern_key(value, &key, id.span.start);
                     if let Some(init) = &id.init {
                         let have = self.b.new_label();
@@ -301,7 +306,7 @@ impl<'a, 's> FnGen<'a, 's> {
                     self.put_prepared(&target, id.span.start, false)?;
                 }
                 AssignmentTargetProperty::AssignmentTargetPropertyProperty(pp) => {
-                    let key = self.pattern_key(&pp.name, pp.computed)?;
+                    let key = self.pattern_key(&pp.name, pp.name.is_computed())?;
                     if let Some(list) = list {
                         self.exclude_key(&key, list.get(1 + i as u32));
                     }

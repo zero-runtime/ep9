@@ -1,0 +1,10 @@
+main
+tick 0
+promise 0
+timeout
+tick
+tick from a tick
+promise
+microtask
+tick from a job
+timeout 2

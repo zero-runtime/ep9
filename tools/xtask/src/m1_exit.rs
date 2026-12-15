@@ -27,7 +27,7 @@
 //! | 2 | exit2 JSON measured on the `--host` platform (`host.platform`, node's `<platform>-<arch>`, X12: another is FAIL, none is OPEN): both readings `pass` (a `fail` is FAIL; marginal or no gate verdict is OPEN), each of the two reading ids once (else OPEN); a gate host, not provisional; fresh: its commit is a full commit id (40 hex digits) and is HEAD, or an ancestor with no change in the five paths of item 1 and the six fork paths since, and `"dirty": false` (run.mjs writes it, exit2.mjs copies it; `true` or no field is OPEN). On `x86_64-unknown-linux-gnu` without a gate host the cell reads OPEN "marginal (no gate host)" (V9-D31). On a Linux host the cell records the THP mode, `host.transparent_hugepage` (MC-w18-O4; no status effect; `tools/bench/lib/host.mjs` `thpMode` reads it, run.mjs writes it in `host.measured`, exit2.mjs copies it). On `aarch64-unknown-linux-gnu` the cell is N/A by design: no gate host (V9-D31, V11-D32, X13) | N/A by design |
 //! | 3 | exec JSON: no GC-stress, 0 infra, `language/` >= 85% of the whole `test/language` dir of this tree's test262 checkout; a fresh, named input (below) | step `test262 exec` green; passed = total (host exec JSON) - the `test/language/` lines of the Windows expectation file |
 //! | 4 | GC JSONs (one run, or every shard of one split, each once): `gc_stress` 1 (a GC before every allocation), `timeout_ms` <= 60000, `feedback_threshold` 0, S1 on (`"generational": true`), verify cadence 1 (`"verify_cadence": 1`; the row prints it), minor GCs ran (`gc_stress` 1 and `"stress_major_every"` 2 or more, the smallest of the shards; no field: the pre-GC6 default 64), 0 infra, the whole corpus, the skipped tests = the committed skip list; the same pass set: with `--exec`, no test that passes there fails under GC-stress; without it, 0 new failures against the committed expectation file. The row prints the skip-list size and FAILs if it grew since `--base` without a `docs/decisions-log.md` line that names each added path (V9-A19, V9-A24); each GC JSON a fresh, named input (below), all of one commit, the `--exec` JSON of that commit too | every job `test262 GC-stress (windows-x64, k/n)` once, its step `test262 exec, GC-stress ...` green, and the step name says `S1` (else OPEN) |
-//! | 5 | fuzz records: Fuzzilli >= 100 CPU-h and cargo-fuzz >= 24 CPU-h (counted records, each campaign once: a file given twice or a second record of a `campaign` id that already counted adds nothing, while a record of the id that is not counted does not block a later one (F4); a counted record with no `campaign` id is not counted, OPEN), 0 open unique crashes; a counted record names a full commit id (40 hex digits), says `"dirty": false` (`true`, no field or a non-bool: not counted, OPEN), and a counted Fuzzilli record is fresh in `crates`, the root `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `third_party/regress.commit`, `third_party/patches/regress` (V9-A30, D41), `third_party/icu4x.commit`, `third_party/patches/icu4x` (INTL-FRESH-PATHS), `third_party/oxc.commit`, `third_party/patches/oxc` (H01 layer 1), a counted cargo-fuzz record in `crates/ep9_frontend`, `crates/ep9_bytecode`, `crates/ep9_rx1`, `crates/ep9_regexp`, `crates/ep9_unit`, `crates/ep9_vm`, `crates/ep9_bigint`, `crates/ep9_facts`, `crates/ep9_heap`, `crates/ep9_math`, `crates/ep9_platform`, `crates/ep9_value` (UNIT-LOADER-FUZZ: the path dependencies of `unit_loader`), `third_party/regress.commit`, `third_party/patches/regress` (RX1-FUZZ-EXEC), `third_party/oxc.commit`, `third_party/patches/oxc` (H01 layer 1: the targets build ep9_frontend), `fuzz`, the root `Cargo.toml`, `Cargo.lock` (else OPEN) | repo-wide, as the host |
+//! | 5 | fuzz records: Fuzzilli >= 100 CPU-h and cargo-fuzz >= 24 CPU-h (counted records, each campaign once: a file given twice or a second record of a `campaign` id that already counted adds nothing, while a record of the id that is not counted does not block a later one (F4); a counted record with no `campaign` id is not counted, OPEN), 0 open unique crashes; a counted record names a full commit id (40 hex digits), says `"dirty": false` (`true`, no field or a non-bool: not counted, OPEN), and a counted Fuzzilli record is fresh in `crates`, the root `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `third_party/regress.commit`, `third_party/patches/regress` (V9-A30, D41), `third_party/icu4x.commit`, `third_party/patches/icu4x` (INTL-FRESH-PATHS), `third_party/oxc.commit`, `third_party/patches/oxc` (H01 layer 1), a counted cargo-fuzz record in `crates/ep9_frontend`, `crates/ep9_bytecode`, `crates/ep9_rx1`, `crates/ep9_regexp`, `crates/ep9_unit`, `crates/ep9_vm`, `crates/ep9_bigint`, `crates/ep9_facts`, `crates/ep9_heap`, `crates/ep9_math`, `crates/ep9_platform`, `crates/ep9_value` (UNIT-LOADER-FUZZ: the path dependencies of `unit_loader`), `crates/ep9_url` (the URL targets, research 38 phase U1c), `third_party/regress.commit`, `third_party/patches/regress` (RX1-FUZZ-EXEC), `third_party/oxc.commit`, `third_party/patches/oxc` (H01 layer 1: the targets build ep9_frontend), `fuzz`, the root `Cargo.toml`, `Cargo.lock` (else OPEN) | repo-wide, as the host |
 //! | 6 | `adr-lint --base <rev>` passes (all five parts; part 5, the doc 13 short cites, gates from M4-P5) | repo-wide, as the host |
 //! | 7 | the Spike C verdict is GO (no condition) in each of its Verdict rows, with a row for each of its protocol conditions C1, C2, C3 and, for C4, one row per gate kernel of protocol §2, labelled `C4 crypto` and `C4 navier-stokes` (`SPIKE_C_GATE_KERNELS`; protocol §0 C4 "for each gate kernel"; another C4 label, such as a bare `C4` or `C4 all`, is refused; Codex r2) (protocol §0; a missing one is OPEN, M5-P4-ORCH-3; a later row with the same Condition label, the cell text before its first `:`, replaces an earlier one), each row with a `Commit` that is a full commit id (40 hex digits), HEAD or an ancestor with no change since in the code Spike C builds (`VERDICT_FRESH_PATHS`: the path-dependency closure of `spikes/spike-c`, the root `Cargo.toml` its engine crates inherit from, the root `rust-toolchain.toml` that sets its compiler, the root `.cargo/config.toml` that cargo merges into the build and the regress, icu4x and oxc fork pins, M5-P4-ORCH-2, -9, -10 and -14), and the `Lowering` label `jit`; a row without them, or with a Condition that is not one of the four, is refused (at least OPEN; MC-w17-9, V10-D37); H2, H14, H16, H17, H18, H19 Frozen, part by part (`exit::freeze`) | repo-wide, as the host |
 //! | 8 | nesting log: the 7 `depth_tests::m1_*` tests, `caps_hold_end_to_end` and `every_m1_form_is_listed` ok, each in a cargo run that exited 0, no cargo failure line, every run with its start and exit-status lines; a fresh, named input: its `m1-exit source:` line (below) | step `cargo test --workspace --locked` of `build + test (windows-x64)` green |
@@ -109,7 +109,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::adr_lint;
-use crate::exit::adr::{counts_line, index_findings};
+use crate::exit::adr::{counts_line, index_findings, top_id};
 use crate::exit::ci::{CI_MATRIX, CI_TRIPLE, Ci, gh_run};
 use crate::exit::cross::fresh_since;
 use crate::exit::forks;
@@ -237,8 +237,9 @@ const T262_FRESH_PATHS: [&str; 13] = [
 /// `fuzz/Cargo.toml` and theirs; a test checks the list against them), the regress and oxc
 /// forks that its `[patch.crates-io]` builds ([`REGRESS_PATHS`], [`OXC_PATHS`]), the root
 /// `Cargo.toml` (its `[profile.release]`, the workspace members) and `Cargo.lock`.
-const CARGO_FUZZ_FRESH_PATHS: [&str; 19] = [
+const CARGO_FUZZ_FRESH_PATHS: [&str; 21] = [
     "crates/ep9_frontend",
+    "crates/ep9_hints",
     "crates/ep9_bytecode",
     "crates/ep9_rx1",
     "crates/ep9_regexp",
@@ -250,6 +251,7 @@ const CARGO_FUZZ_FRESH_PATHS: [&str; 19] = [
     "crates/ep9_math",
     "crates/ep9_platform",
     "crates/ep9_value",
+    "crates/ep9_url",
     REGRESS_PATHS[0],
     REGRESS_PATHS[1],
     OXC_PATHS[0],
@@ -395,7 +397,7 @@ const VERDICTS_HOW: &str = "the Spike C and SP-Facts Verdict tables (a markdown 
 /// Files outside the repo (cargo's home config, `RUSTFLAGS`) are out by design: the Verdict row
 /// records the host (protocol §8).
 /// The test `verdict_fresh_paths_are_the_spike_c_closure` reads the closure and compares.
-const VERDICT_FRESH_PATHS: [&str; 25] = [
+const VERDICT_FRESH_PATHS: [&str; 26] = [
     "spikes/spike-c",
     "spikes/spike-b",
     "crates/ep9_bigint",
@@ -404,6 +406,7 @@ const VERDICT_FRESH_PATHS: [&str; 25] = [
     "crates/ep9_facts",
     "crates/ep9_frontend",
     "crates/ep9_heap",
+    "crates/ep9_hints",
     "crates/ep9_intl",
     "crates/ep9_math",
     "crates/ep9_platform",
@@ -761,12 +764,12 @@ fn fresh_named(root: &Path, commit: &str, paths: &[&str]) -> Result<String, Stri
 /// fields of an ep9-test262 JSON (tools/test262/src/provenance.rs), or the [`SOURCE_LINE`] of a
 /// nesting log.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Source {
-    commit: Option<String>,
-    dirty: Option<bool>,
+pub(crate) struct Source {
+    pub(crate) commit: Option<String>,
+    pub(crate) dirty: Option<bool>,
     made_by: Option<String>,
     /// (path, id) of the paths the input names (`"tree"` of the JSON, the [`TREES_LINE`] of a log).
-    trees: BTreeMap<String, String>,
+    pub(crate) trees: BTreeMap<String, String>,
     /// The runner read another commit, dirty flag or tree ids at the end of the run than at its
     /// start (`"source_changed_during_run": true`, CX5-C1).
     changed: bool,
@@ -780,7 +783,7 @@ struct Source {
     seam: bool,
     /// The [`FORKS_LINE`] of a nesting log, trimmed (FORK-CHECKOUT-ATTEST); None for a JSON
     /// (its runner's fork line is [`Runner`] `forks`) and for a log with no such line.
-    forks: Option<String>,
+    pub(crate) forks: Option<String>,
 }
 
 /// The build an input names (X3, [`build_check`]): an ep9-test262 JSON writes `preset` (the
@@ -965,7 +968,7 @@ impl Source {
 
     /// The source lines of a log: none gives an empty source (no commit); lines that differ, or
     /// one in another form, are Err(why).
-    fn of_log(log: &str) -> Result<Source, String> {
+    pub(crate) fn of_log(log: &str) -> Result<Source, String> {
         let mut found: Option<Source> = None;
         let mut trees: Option<BTreeMap<String, String>> = None;
         let mut forks: Option<String> = None;
@@ -1248,7 +1251,7 @@ fn source_check(c: &Ctx, s: &Source, paths: &[&str]) -> (Vec<String>, String) {
 
 /// Every path's id in `trees` is the id of that path at HEAD (a path HEAD does not have must be
 /// absent from `trees` too). An empty `trees` is not the same.
-fn same_trees(root: &Path, trees: &BTreeMap<String, String>, paths: &[&str]) -> bool {
+pub(crate) fn same_trees(root: &Path, trees: &BTreeMap<String, String>, paths: &[&str]) -> bool {
     !trees.is_empty()
         && paths.iter().all(|p| {
             let ours = git(
@@ -2955,8 +2958,10 @@ fn counts_cell(root: &Path) -> Cell {
         Ok((_, files, f)) => (files, f),
         Err(e) => (String::from("not read"), vec![e]),
     };
-    match read(&root.join("docs/adr/README.md")) {
-        Ok(readme) => findings.extend(index_findings(&readme)),
+    match read(&root.join("docs/adr/README.md"))
+        .and_then(|readme| top_id(root).map(|top| index_findings(&readme, top)))
+    {
+        Ok(f) => findings.extend(f),
         Err(e) => findings.push(e),
     }
     if findings.is_empty() {
@@ -3705,7 +3710,7 @@ mod tests {
             ),
             (
                 4,
-                "f2.json: not counted: not this tree: crates/ep9_frontend, crates/ep9_bytecode, crates/ep9_rx1, crates/ep9_regexp, crates/ep9_unit, crates/ep9_vm, crates/ep9_bigint, crates/ep9_facts, crates/ep9_heap, crates/ep9_math, crates/ep9_platform, crates/ep9_value, third_party/regress.commit, third_party/patches/regress, third_party/oxc.commit, third_party/patches/oxc, fuzz, Cargo.toml, Cargo.lock changed",
+                "f2.json: not counted: not this tree: crates/ep9_frontend, crates/ep9_hints, crates/ep9_bytecode, crates/ep9_rx1, crates/ep9_regexp, crates/ep9_unit, crates/ep9_vm, crates/ep9_bigint, crates/ep9_facts, crates/ep9_heap, crates/ep9_math, crates/ep9_platform, crates/ep9_value, crates/ep9_url, third_party/regress.commit, third_party/patches/regress, third_party/oxc.commit, third_party/patches/oxc, fuzz, Cargo.toml, Cargo.lock changed",
             ),
             (7, "Cargo.toml"),
         ] {

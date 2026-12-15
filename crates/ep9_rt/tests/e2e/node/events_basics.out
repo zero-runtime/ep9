@@ -1,0 +1,18 @@
+true function symbol 10
+newListener x
+newListener x
+newListener x
+count 3 newListener,x
+first
+f 1 2
+once
+emit true
+count 2
+first
+emit true false
+count 0 0
+error thrown bad
+ERR_UNHANDLED_ERROR Unhandled error. ('text')
+TypeError ERR_INVALID_ARG_TYPE
+class 2 true 10
+once resolved a,b

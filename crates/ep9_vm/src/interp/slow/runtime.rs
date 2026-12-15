@@ -53,7 +53,7 @@ use crate::object::{self, attr, is_array, is_function, is_object, is_string, own
 use crate::property;
 use crate::runtime::{Atom, ErrorKind, Root};
 
-use super::property::{super_get_with_receiver, super_set};
+use super::property::{super_get_keyed, super_set};
 use super::{enter, info, ret, strict};
 
 // ---- CallRuntime ---------------------------------------------------------------------------
@@ -159,25 +159,21 @@ pub(crate) fn call_runtime(
             })
         }
         // `super[key]` (§13.3.7.1 MakeSuperPropertyReference + GetValue): `[[Get]]` on the
-        // home object's prototype with receiver = `this` (a getter sees `this`).
+        // home object's prototype with receiver = `this` (a getter sees `this`). The base comes
+        // first: GetSuperBase is part of the reference, and GetValue converts the key after it
+        // (§6.2.5.5 step 3.c), so a `toString` that changes the prototype does not move the base.
         Some(Id::LoadKeyedFromSuper) => {
             let (receiver, home, k) = (a(0), a(1), a(2));
-            (|| -> Res<u64> {
-                let key = conv::to_property_key(cx, k)?;
-                super_get_with_receiver(cx, home, key, receiver)
-            })()
+            super_get_keyed(cx, home, k, receiver)
         }
         // `super[key] = value` (§13.3.7.1, then PutValue): `[[Set]]` on the home object's
         // prototype with receiver = `this` (§10.1.9.2: a setter on the chain runs with
         // `this`; a data property lands on the receiver). A failed store throws in strict
-        // code. Returns the value.
+        // code. The base comes before ToPropertyKey of the key (PutValue step 3.c), as for the
+        // load. Returns the value.
         Some(Id::StoreToSuper) => {
             let (receiver, home, k, v) = (a(0), a(1), a(2), a(3));
-            (|| -> Res<u64> {
-                let key = conv::to_property_key(cx, k)?;
-                super_set(cx, home, key, v, receiver, strict(fp))?;
-                Ok(v)
-            })()
+            super_set(cx, home, k, v, receiver, strict(fp)).map(|()| v)
         }
         // ---- ABI 3 ----
         // slow/generator.rs (P1-GEN-VM).

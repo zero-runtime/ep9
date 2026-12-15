@@ -1,0 +1,44 @@
+"" 0 -> {"read":0,"written":0} read,written 
+"abc" 0 -> {"read":0,"written":0} read,written 
+"abc" 2 -> {"read":2,"written":2} read,written 61 62
+"abc" 5 -> {"read":3,"written":3} read,written 61 62 63 aa aa
+"aé" 2 -> {"read":1,"written":1} read,written 61 aa
+"aé" 3 -> {"read":2,"written":3} read,written 61 c3 a9
+"中文" 5 -> {"read":1,"written":3} read,written e4 b8 ad aa aa
+"😀x" 3 -> {"read":0,"written":0} read,written aa aa aa
+"😀x" 4 -> {"read":2,"written":4} read,written f0 9f 98 80
+"😀x" 5 -> {"read":3,"written":5} read,written f0 9f 98 80 78
+"\ud800x" 2 -> {"read":0,"written":0} read,written aa aa
+"\ud800x" 3 -> {"read":1,"written":3} read,written ef bf bd
+"\ud800x" 4 -> {"read":2,"written":4} read,written ef bf bd 78
+"\udc00\ud800" 6 -> {"read":2,"written":6} read,written ef bf bd ef bf bd
+"😀\ud83d" 6 -> {"read":2,"written":4} read,written f0 9f 98 80 aa aa
+"😀\ud83d" 7 -> {"read":3,"written":7} read,written f0 9f 98 80 ef bf bd
+"\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000" 10 -> {"read":9,"written":9} read,written 0 0 0 0 0 0 0 0 0 aa
+subarray {"read":4,"written":5} 0 0 0 104 195 169 108 108 0 0
+SharedArrayBuffer {"read":2,"written":6} 226 130 172 226 130 172
+detached {"read":0,"written":0}
+resized {"read":2,"written":2} 0 97 98
+out of bounds {"read":0,"written":0}
+TypeError ERR_INVALID_ARG_TYPE The "src" argument must be of type string. Received type number (1) | TypeError [ERR_INVALID_ARG_TYPE]: The "src" argument must be of type string. Received type number (1) | code
+TypeError ERR_INVALID_ARG_TYPE The "src" argument must be of type string. Received undefined | TypeError [ERR_INVALID_ARG_TYPE]: The "src" argument must be of type string. Received undefined | code
+TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received an instance of Array | TypeError [ERR_INVALID_ARG_TYPE]: The "dest" argument must be an instance of Uint8Array. Received an instance of Array | code
+TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received undefined | TypeError [ERR_INVALID_ARG_TYPE]: The "dest" argument must be an instance of Uint8Array. Received undefined | code
+TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received null | TypeError [ERR_INVALID_ARG_TYPE]: The "dest" argument must be an instance of Uint8Array. Received null | code
+TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received an instance of Uint16Array | TypeError [ERR_INVALID_ARG_TYPE]: The "dest" argument must be an instance of Uint8Array. Received an instance of Uint16Array | code
+TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received an instance of Uint8ClampedArray | TypeError [ERR_INVALID_ARG_TYPE]: The "dest" argument must be an instance of Uint8Array. Received an instance of Uint8ClampedArray | code
+TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received an instance of ArrayBuffer | TypeError [ERR_INVALID_ARG_TYPE]: The "dest" argument must be an instance of Uint8Array. Received an instance of ArrayBuffer | code
+TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received an instance of DataView | TypeError [ERR_INVALID_ARG_TYPE]: The "dest" argument must be an instance of Uint8Array. Received an instance of DataView | code
+TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received an instance of Uint8Array | TypeError [ERR_INVALID_ARG_TYPE]: The "dest" argument must be an instance of Uint8Array. Received an instance of Uint8Array | code
+TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received type number (5) | TypeError [ERR_INVALID_ARG_TYPE]: The "dest" argument must be an instance of Uint8Array. Received type number (5) | code
+TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received type string ('str') | TypeError [ERR_INVALID_ARG_TYPE]: The "dest" argument must be an instance of Uint8Array. Received type string ('str') | code
+TypeError ERR_INVALID_ARG_TYPE The "src" argument must be of type string. Received type symbol (Symbol(s)) | TypeError [ERR_INVALID_ARG_TYPE]: The "src" argument must be of type string. Received type symbol (Symbol(s)) | code
+TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder | TypeError [ERR_INVALID_THIS]: Value of "this" must be of type TextEncoder | code
+TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder | TypeError [ERR_INVALID_THIS]: Value of "this" must be of type TextEncoder | code
+TypeError ERR_INVALID_THIS Value of "this" must be of type TextEncoder | TypeError [ERR_INVALID_THIS]: Value of "this" must be of type TextEncoder | code
+dest constructor 1 TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received [Object] | reads 0
+dest constructor "Foo" TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received [Object] | reads 0
+dest name "" TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received [Object] | reads 0
+dest name 5 TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received [Object] | reads 0
+dest getter 1 TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received [Object] | reads 1
+dest getter Bar TypeError ERR_INVALID_ARG_TYPE The "dest" argument must be an instance of Uint8Array. Received an instance of Bar | reads 2

@@ -779,3 +779,440 @@ fn the_compile_strings_hook_is_per_isolate() {
     c.set_compile_strings_hook(None);
     assert_eq!(crate::host::hook_count(), 0);
 }
+
+// ---- the eval cache (route EVAL-LAZY-CACHE, `eval_cache.rs`) ---------------------------------
+
+thread_local! {
+    /// The calls of [`COUNTING`]'s eval hook on this thread.
+    static EVAL_COMPILES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn counting_eval(source: &str, ctx: &EvalContext) -> CompileResult {
+    EVAL_COMPILES.with(|c| c.set(c.get() + 1));
+    hook_eval(source, ctx)
+}
+
+/// [`HOOKS`] whose eval hook counts its calls.
+static COUNTING: CompilerHooks = CompilerHooks {
+    compile_eval: counting_eval,
+    compile_function: hook_function,
+    compile_script: hook_script,
+};
+
+/// Overwrites the stack below the caller's frame with zeros, so the conservative scan finds
+/// no stale copy of a dead realm's cells there (the pattern of `tests/isolate_api.rs`).
+#[inline(never)]
+fn scrub_stack() {
+    let mut words = [0usize; 1 << 15];
+    std::hint::black_box(&mut words);
+}
+
+/// The first step of [`the_eval_cache_asks_the_host_hook_on_a_hit_and_forgets_dead_realms`]:
+/// 3 evals of "unit42" in the first realm (tag "one"), then a second realm (tag "two") and 2
+/// evals through its `%eval%`. Returns the results and a global handle on that `%eval%`, which
+/// keeps the second realm live until the caller drops the handle. The hook [`record`]
+/// collects at each call, so without the handle the second realm would live past such a GC
+/// only if the conservative scan found a stale `Local` of it on the stack. Out of line, so
+/// no Value of the second realm stays in the caller's frame (as `keep_a_realm` in
+/// `tests/isolate_api.rs`).
+#[inline(never)]
+fn evals_in_two_realms(
+    iso: &mut crate::Isolate,
+) -> Result<(String, ep9_heap::GlobalHandle), crate::Exception> {
+    iso.with_cx(|cx| {
+        let g1 = cx.global();
+        let one = cx.new_string("one")?;
+        cx.set(g1, "realmTag", one, true)?;
+        let eval1 = cx.get(g1, "eval")?;
+        let text = cx.new_string("unit42")?;
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            let v = cx.call(eval1, g1, &[text.into()])?;
+            out.push(cx.display(v));
+        }
+        // A second realm: its own key.
+        let g2 = cx.create_realm()?;
+        let two = cx.new_string("two")?;
+        cx.set(g2, "realmTag", two, true)?;
+        let eval2 = cx.get(g2, "eval")?;
+        for _ in 0..2 {
+            let v = cx.call(eval2, g1, &[text.into()])?;
+            out.push(cx.display(v));
+        }
+        let rt = cx.inner().rt();
+        let keep = rt.heap.new_global(crate::runtime::val(eval2.bits()));
+        Ok((out.join(" "), keep))
+    })
+}
+
+/// The eval cache (MC-w26-7; the check part of MC-w27-7a): HostEnsureCanCompileStrings runs
+/// at every call, a hit too, before the lookup, so a hook set after the first compile refuses
+/// the kept text; the realm is in the key (the `%eval%` of a second realm compiles again); the
+/// human fast paths off compile each time and keep nothing; a GC drops the entries of a realm
+/// that died, and keeps the others. The second realm is held by a global handle until the GC
+/// step, and the stack is zeroed before and after that GC (rule 35): the counts do not depend
+/// on the GCs that the hook runs or on stale stack words (PR #66 CI, release linux-arm64).
+#[test]
+fn the_eval_cache_asks_the_host_hook_on_a_hit_and_forgets_dead_realms() {
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let label = format!("{} stress={stress}", d.name());
+            let (r, seen) = on_big_stack(move || {
+                let mut iso = super::isolate(IsolateConfig {
+                    compiler: Some(&COUNTING),
+                    ..config(d, stress)
+                });
+                iso.set_compile_strings_hook(Some(record));
+                take_seen();
+                EVAL_COMPILES.with(|c| c.set(0));
+                let mut steps = Vec::new();
+                let mut step = |iso: &mut crate::Isolate, what: &str| {
+                    let n = EVAL_COMPILES.with(|c| c.get());
+                    let (entries, _) = crate::eval_cache::stats(&iso.rt);
+                    steps.push(format!("{what}: compiles {n}, entries {entries}"));
+                };
+                let r = evals_in_two_realms(&mut iso);
+                step(&mut iso, "3 evals in realm one, 2 in realm two");
+                // The fast paths off: each call compiles, nothing is kept. The hook collects
+                // here too; the handle keeps realm two and its entry.
+                let off = iso.with_cx(|cx| {
+                    cx.set_human_fast_paths(false);
+                    let g = cx.global();
+                    let (eval, text) = (cx.get(g, "eval")?, cx.new_string("unit42")?);
+                    let v = cx.call(eval, g, &[text.into()])?;
+                    cx.set_human_fast_paths(true);
+                    Ok(cx.display(v))
+                });
+                step(&mut iso, "1 eval with the fast paths off");
+                // Realm two dies: its handle goes, and the stack below this frame is zeroed (no
+                // stale `Local` of it for the conservative scan). A GC drops its entry. The
+                // second scrub clears the GC's frames before later calls lie over them (rule 35).
+                let r = r.map(|(text, keep)| {
+                    iso.rt.heap.drop_global(keep);
+                    text
+                });
+                scrub_stack();
+                iso.collect_garbage();
+                scrub_stack();
+                step(&mut iso, "a GC");
+                // A hook that refuses every text: the kept text is refused too.
+                iso.set_compile_strings_hook(Some(deny_all));
+                let denied = iso.with_cx(|cx| {
+                    let g = cx.global();
+                    let (eval, text) = (cx.get(g, "eval")?, cx.new_string("unit42")?);
+                    cx.call(eval, g, &[text.into()]).map(|_| ())
+                });
+                step(&mut iso, "a refused eval");
+                iso.set_compile_strings_hook(None);
+                iso.verify_heap().unwrap();
+                ((r, off, denied.map_err(|e| e.message), steps), take_seen())
+            });
+            let (r, off, denied, steps) = r;
+            assert_eq!(r.as_deref(), Ok("42 42 42 42 42"), "{label}");
+            assert_eq!(off.as_deref(), Ok("42"), "{label}");
+            assert_eq!(denied, Err("EvalError: no: unit42".into()), "{label}");
+            assert_eq!(
+                steps,
+                [
+                    "3 evals in realm one, 2 in realm two: compiles 2, entries 2",
+                    "1 eval with the fast paths off: compiles 3, entries 2",
+                    "a GC: compiles 3, entries 1",
+                    "a refused eval: compiles 3, entries 1",
+                ],
+                "{label}"
+            );
+            // The host hook ran at each of the 6 calls it was set for, hits included.
+            let one = "[] \"unit42\" direct=false realm=one";
+            let two = "[] \"unit42\" direct=false realm=two";
+            assert_eq!(seen, [one, one, one, two, two, one], "{label}");
+        }
+    }
+}
+
+/// Indirect and direct eval through the cache with hand-built code: each text compiles once.
+#[test]
+fn the_eval_cache_serves_indirect_and_direct_eval() {
+    fn make() -> VerifiedUnit {
+        let mut s = Asm::script(0);
+        print_indirect(&mut s, "unit42");
+        print_indirect(&mut s, "unit42");
+        print_direct(&mut s, "direct?");
+        print_direct(&mut s, "direct?");
+        s.b.lda_undefined().return_();
+        script_unit(s)
+    }
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let label = format!("{} stress={stress}", d.name());
+            let (r, n) = on_big_stack(move || {
+                EVAL_COMPILES.with(|c| c.set(0));
+                let c = IsolateConfig {
+                    compiler: Some(&COUNTING),
+                    ..config(d, stress)
+                };
+                let r = run_in(c, make());
+                (r, EVAL_COMPILES.with(|c| c.get()))
+            });
+            assert_eq!(r.output, ["42", "42", "42", "42"], "{label}");
+            // The two direct evals have one key here: the same function and the same
+            // position operand (0, as `print_direct` writes it).
+            assert_eq!(n, 2, "{label}");
+        }
+    }
+}
+
+/// The function hook of [`TAILS`]: `Function("a", "return a" + any tail)` is the identity
+/// function; the rest as [`hook_function`].
+fn tail_function(kind: FunctionCtorKind, params: &str, body: &str) -> CompileResult {
+    if kind == FunctionCtorKind::Normal && params == "a" && body.starts_with("return a") {
+        return Ok(unit_identity_function());
+    }
+    hook_function(kind, params, body)
+}
+
+/// [`HOOKS`] whose function hook takes any tail after `return a`.
+static TAILS: CompilerHooks = CompilerHooks {
+    compile_eval: hook_eval,
+    compile_function: tail_function,
+    compile_script: hook_script,
+};
+
+thread_local! {
+    /// The key copies made so far ([`crate::eval_cache::copies`]) when [`proto_trap`] ran.
+    static TRAP_COPIES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The `get` trap of a newTarget proxy (`protoTrap`): notes the key copies made so far, runs
+/// `Function("a", "return a // inner")`, then gives `target.prototype` (the one key that
+/// CreateDynamicFunction reads from newTarget).
+fn proto_trap<'s>(
+    cx: &mut crate::Cx<'s>,
+    _this: crate::Local<'s>,
+    args: crate::Args<'s>,
+    _nt: crate::Local<'s>,
+) -> crate::JsResult<crate::Local<'s>> {
+    TRAP_COPIES.with(|c| c.set(Some(crate::eval_cache::copies())));
+    let g = cx.global();
+    let function = cx.get(g, "Function")?;
+    let (a, body) = (cx.new_string("a")?, cx.new_string("return a // inner")?);
+    cx.call(function, g, &[a.into(), body.into()])?;
+    let target = args.get(0).as_object().expect("the proxy target");
+    cx.get(target, "prototype")
+}
+
+/// Codex r1 item 2: the eval cache copies a key only to keep it, after the load. `Function()`
+/// with a Proxy newTarget whose `get` trap runs `Function()` again: no copy of the outer key
+/// is pending while the trap runs; both bodies are kept after the return, the outer one
+/// newest. A body over `MAX_ENTRY_BYTES` loads and runs, and its key is never copied or kept.
+#[test]
+fn the_eval_cache_copies_a_key_only_to_keep_it() {
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let label = format!("{} stress={stress}", d.name());
+            let (r, trap) = on_big_stack(move || {
+                let mut iso = super::isolate(IsolateConfig {
+                    compiler: Some(&TAILS),
+                    ..config(d, stress)
+                });
+                iso.register_host_function("protoTrap", 3, proto_trap);
+                TRAP_COPIES.with(|c| c.set(None));
+                let r = iso.with_cx(|cx| {
+                    let g = cx.global();
+                    let function = cx.get(g, "Function")?;
+                    let handler = cx.new_object();
+                    let trap = cx.get(g, "protoTrap")?;
+                    cx.set(handler, "get", trap, true)?;
+                    let nt = cx.proxy_create(function, handler)?;
+                    let (a, outer) = (cx.new_string("a")?, cx.new_string("return a // outer")?);
+                    let f = cx.construct(function, &[a.into(), outer.into()], nt)?;
+                    let seven = cx.call(f, g, &[crate::Local::int32(7)])?;
+                    let kept = crate::eval_cache::texts(cx.inner().rt());
+                    let copies = crate::eval_cache::copies();
+                    let mut out = vec![
+                        cx.display(seven),
+                        format!("copies {copies}"),
+                        format!("kept {kept:?}"),
+                    ];
+                    // A body over the entry bound: it loads and runs; no copy, not kept.
+                    let tail = " ".repeat(crate::eval_cache::MAX_ENTRY_BYTES);
+                    let big = cx.new_string(&format!("return a //{tail}"))?;
+                    let f = cx.call(function, g, &[a.into(), big.into()])?;
+                    let eight = cx.call(f, g, &[crate::Local::int32(8)])?;
+                    let (entries, _) = crate::eval_cache::stats(cx.inner().rt());
+                    let copies = crate::eval_cache::copies();
+                    out.push(cx.display(eight));
+                    out.push(format!("copies {copies}"));
+                    out.push(format!("entries {entries}"));
+                    Ok(out)
+                });
+                iso.collect_garbage();
+                iso.verify_heap().unwrap();
+                (r.map_err(|e| e.message), TRAP_COPIES.with(|c| c.get()))
+            });
+            // The trap ran with no copy made; 2 copies after the return (the 2 kept keys),
+            // still 2 after the big body.
+            let kept = format!("kept {:?}", ["return a // inner", "return a // outer"]);
+            let want = ["7", "copies 2", &kept, "8", "copies 2", "entries 2"].map(String::from);
+            assert_eq!((trap, r), (Some(0), Ok(want.to_vec())), "{label}");
+        }
+    }
+}
+
+// ---- the lone surrogates of eval source (SHIM-TOSTRING, `abi/script.rs` `lone_units`) -------
+
+thread_local! {
+    /// The calls of [`LONE`]'s eval hook on this thread.
+    static LONE_COMPILES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// An eval unit over `src` whose function 0 returns a closure of function 1, `f`, over the
+/// source bytes from the first `function` to the `}` of the first `})`.
+fn closure_eval_unit(src: &str) -> VerifiedUnit {
+    let (start, end) = (super::pos(src, "function"), super::pos(src, "})") + 1);
+    let mut s = eval_entry();
+    let k = s.b.function_constant(FunctionId(1));
+    s.b.create_closure(k, s.closure, 0);
+    s.b.return_();
+    let mut f = Asm::new(meta("f", 0, 0, start, end));
+    f.b.lda_undefined().return_();
+    let mut u = UnitBuilder::new(src, eval_opts());
+    u.set_function(FunctionId(0), s.finish());
+    u.set_function(FunctionId(1), f.finish());
+    u.finish().unwrap()
+}
+
+/// An eval hook that does not decode the shim text (Codex r1 C1): the unit source is the
+/// shim text as it is, plus a comment with a U+FFFD at its end, so the source has as many
+/// U+FFFD as the text has lone surrogates and real U+FFFD.
+fn raw_eval(source: &str, _ctx: &EvalContext) -> CompileResult {
+    Ok(closure_eval_unit(&format!("{source}/*\u{FFFD}*/")))
+}
+
+/// An eval hook that decodes the shim text as ep9_frontend does (U+FDD0 U+FDD0 is U+FDD0,
+/// U+FDD0 and 4 hex digits a U+FFFD), and counts its calls.
+fn decoding_eval(source: &str, _ctx: &EvalContext) -> CompileResult {
+    LONE_COMPILES.with(|c| c.set(c.get() + 1));
+    let mut src = String::new();
+    let mut it = source.chars();
+    while let Some(c) = it.next() {
+        if c != '\u{FDD0}' {
+            src.push(c);
+        } else if it.clone().next() == Some('\u{FDD0}') {
+            it.next();
+            src.push(c);
+        } else {
+            it.nth(3);
+            src.push('\u{FFFD}');
+        }
+    }
+    Ok(closure_eval_unit(&src))
+}
+
+static RAW: CompilerHooks = CompilerHooks {
+    compile_eval: raw_eval,
+    compile_function: hook_function,
+    compile_script: hook_script,
+};
+
+static LONE: CompilerHooks = CompilerHooks {
+    compile_eval: decoding_eval,
+    compile_function: hook_function,
+    compile_script: hook_script,
+};
+
+/// The UTF-16 code units of `text` with `lone` (a lone surrogate) at each `#`.
+fn units_with(text: &str, lone: u16) -> Vec<u16> {
+    text.encode_utf16()
+        .map(|u| if u == u16::from(b'#') { lone } else { u })
+        .collect()
+}
+
+/// What [`eval_lone`] saw: the code units of each toString, the data addresses of the lists,
+/// and the calls of [`LONE`]'s eval hook.
+type LoneRun = (Vec<Vec<u16>>, Vec<usize>, u32);
+
+/// `%eval%` of the WTF-16 `units` `n` times: the code units of the toString of each result
+/// (`Cx::function_source_text`), the data addresses of the lone-surrogate lists of the loaded
+/// units that keep one (`LoadedUnit::lone`), and the calls of [`LONE`]'s eval hook (counted
+/// on the thread of the run).
+fn eval_lone(
+    hooks: &'static CompilerHooks,
+    d: Dispatch,
+    stress: bool,
+    units: Vec<u16>,
+    n: usize,
+) -> LoneRun {
+    on_big_stack(move || {
+        LONE_COMPILES.with(|c| c.set(0));
+        let mut iso = super::isolate(IsolateConfig {
+            compiler: Some(hooks),
+            ..config(d, stress)
+        });
+        let r = iso.with_cx(|cx| {
+            let g = cx.global();
+            let eval = cx.get(g, "eval")?;
+            let text = cx.new_string_utf16(&units)?;
+            let mut out = Vec::new();
+            for _ in 0..n {
+                let f = cx.call(eval, g, &[text.into()])?;
+                let s = cx.function_source_text(f)?.expect("embedded");
+                let flat = cx.flatten(s)?;
+                let len = cx.string_len(s);
+                out.push((0..len).filter_map(|i| cx.code_unit_at(flat, i)).collect());
+            }
+            let lists = cx
+                .inner()
+                .rt()
+                .units
+                .borrow()
+                .iter()
+                .filter_map(|u| u.lone.get().map(|l| l.as_ptr() as usize))
+                .collect();
+            Ok((out, lists))
+        });
+        iso.collect_garbage();
+        iso.verify_heap().unwrap();
+        let (out, lists) = r.unwrap();
+        (out, lists, LONE_COMPILES.with(|c| c.get()))
+    })
+}
+
+/// Codex r1 C1: a hook that does not decode can give a unit source with as many U+FFFD as the
+/// text has marks (a lone surrogate in a comment, a real U+FFFD in a string, and a U+FFFD the
+/// hook adds). The VM keeps a list only when the unit source is the decoded text, so the real
+/// U+FFFD of the string stays U+FFFD in toString (counting would give it the lone unit).
+#[test]
+fn a_hook_that_does_not_decode_keeps_no_lone_list() {
+    let text = "// #\n(function f() { return '\u{FFFD}'; })";
+    let want: Vec<u16> = "function f() { return '\u{FFFD}'; }"
+        .encode_utf16()
+        .collect();
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let label = format!("{} stress={stress}", d.name());
+            let r = eval_lone(&RAW, d, stress, units_with(text, 0xD800), 1);
+            assert_eq!(r, (vec![want.clone()], vec![], 0), "{label}");
+        }
+    }
+}
+
+/// Codex r1 C2: hits of the eval cache share the lone-surrogate list of the kept unit (one
+/// list for 3 evals of one text, one hook call), and each toString gives the code unit.
+#[test]
+fn eval_cache_hits_share_one_lone_list() {
+    let text = "(function f() { return '#'; })";
+    let want = units_with("function f() { return '#'; }", 0xDC38);
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let label = format!("{} stress={stress}", d.name());
+            let (out, lists, compiles) = eval_lone(&LONE, d, stress, units_with(text, 0xDC38), 3);
+            assert_eq!(out, vec![want.clone(); 3], "{label}");
+            assert_eq!(lists.len(), 3, "{label}: 3 units keep a list");
+            assert!(
+                lists.iter().all(|&p| p == lists[0]),
+                "{label}: one list {lists:?}"
+            );
+            assert_eq!(compiles, 1, "{label}: 2 hits");
+        }
+    }
+}

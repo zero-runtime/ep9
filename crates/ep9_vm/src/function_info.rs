@@ -89,6 +89,17 @@ pub(crate) struct FunctionInfo {
     /// (`unit_loader::load`). Empty while the function has only bytecode; no T0 path reads it,
     /// so a run with no unit pays one word per function info (MC-w22-O5).
     pub code_set: OnceCell<Box<crate::unit_loader::UnitCode>>,
+    /// The vector word (car 3 NL-1 stage 1, its design 4.2): a copy of the value of the unit
+    /// slot that `feedback` points at, the FEEDBACK cell bits, or UNDEFINED while the function
+    /// has no vector (never 0: a later copy into a frame slot stays a Value). The 3
+    /// constructors set UNDEFINED; `feedback::make` sets the cell bits with `feedback`, and
+    /// nothing else writes it. Readers: the K side bodies with NL-1 (`ic::entry_fi`), 3
+    /// dependent loads from fp-4 to a key in place of 4. An end field, so no offset of a field
+    /// above moves (`layout::FI_*`); exported since VM_LAYOUT 2 (`layout::FI_VECTOR`, T1 S4a).
+    pub vector: Cell<u64>,
+    /// The tier word (T1 stage S4a, `tier::TierWord`): hotness, tier state and refusal cause.
+    /// 0 from the 3 constructors; only `tier.rs` reads or writes it. The last field.
+    pub tier: Cell<u32>,
 }
 
 /// The FunctionInfo flags of a unit function.
@@ -163,6 +174,8 @@ impl FunctionInfo {
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
             code_set: OnceCell::new(),
+            vector: Cell::new(crate::frame::UNDEFINED),
+            tier: Cell::new(0),
         }
     }
 
@@ -192,6 +205,8 @@ impl FunctionInfo {
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
             code_set: OnceCell::new(),
+            vector: Cell::new(crate::frame::UNDEFINED),
+            tier: Cell::new(0),
         }
     }
 
@@ -216,6 +231,8 @@ impl FunctionInfo {
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
             code_set: OnceCell::new(),
+            vector: Cell::new(crate::frame::UNDEFINED),
+            tier: Cell::new(0),
         }
     }
 
@@ -313,5 +330,17 @@ impl FunctionInfo {
             .source
             .as_deref()?
             .get(f.source_start as usize..f.source_end as usize)
+    }
+
+    /// [`Self::source_text`], with the byte offset of its start in the unit source and the
+    /// lone surrogates in its range (`LoadedUnit::lone`, SHIM-TOSTRING; H05-Q3): the text has
+    /// U+FFFD at each, where the JS string of eval or `Function()` code had that code unit.
+    /// The list is empty for every other unit.
+    pub fn source_text_lone(&self) -> Option<(&str, u32, &[crate::unit::LoneUnit])> {
+        let text = self.source_text()?;
+        let u = self.loaded_unit()?;
+        let f = &u.unit.functions[self.function_id as usize];
+        let lone = u.lone_within(f.source_start, f.source_end);
+        Some((text, f.source_start, lone))
     }
 }

@@ -14,19 +14,19 @@
 use super::*;
 use crate::compiler::walker::{Groups, Walker};
 
-fn flags(s: &str) -> Flags {
+pub(crate) fn flags(s: &str) -> Flags {
     let units: Vec<u16> = s.encode_utf16().collect();
     Flags::parse(&units).expect("valid flags")
 }
 
 /// The step budget of one walk.
-const STEPS: u64 = 2_000_000;
+pub(crate) const STEPS: u64 = 2_000_000;
 
 /// The stack of the thread that walks (the walker recurses once per node visit).
-const WALK_STACK: usize = 512 << 20;
+pub(crate) const WALK_STACK: usize = 512 << 20;
 
 /// Reads the escape form of the fixture: `\\` and `\uXXXX`.
-fn unescape(s: &str) -> Vec<u16> {
+pub(crate) fn unescape(s: &str) -> Vec<u16> {
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -45,7 +45,7 @@ fn unescape(s: &str) -> Vec<u16> {
     out
 }
 
-fn parse_result(s: &str) -> Groups {
+pub(crate) fn parse_result(s: &str) -> Groups {
     if s == "null" {
         return None;
     }
@@ -61,14 +61,14 @@ fn parse_result(s: &str) -> Groups {
     )
 }
 
-struct Row {
-    flags: String,
-    pattern: Vec<u16>,
-    subject: Vec<u16>,
-    expected: Groups,
+pub(crate) struct Row {
+    pub(crate) flags: String,
+    pub(crate) pattern: Vec<u16>,
+    pub(crate) subject: Vec<u16>,
+    pub(crate) expected: Groups,
 }
 
-fn rows(text: &str) -> Vec<Row> {
+pub(crate) fn rows(text: &str) -> Vec<Row> {
     text.lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         .map(|l| {

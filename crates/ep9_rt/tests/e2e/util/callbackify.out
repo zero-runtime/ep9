@@ -1,0 +1,16 @@
+okCallbackified 2
+7 3
+ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received undefined
+ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received type number (1)
+ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received an instance of Object
+ERR_INVALID_ARG_TYPE The last argument must be of type function. Received type string ('not a function')
+sync end
+tick before callbacks?
+ok null 42
+fail nope
+falsy null true ERR_FALSY_VALUE_REJECTION Promise was rejected with falsy value null [ 'code', 'reason' ]
+falsy undefined true ERR_FALSY_VALUE_REJECTION Promise was rejected with falsy value undefined [ 'code', 'reason' ]
+falsy 0 true ERR_FALSY_VALUE_REJECTION Promise was rejected with falsy value 0 [ 'code', 'reason' ]
+falsy false true ERR_FALSY_VALUE_REJECTION Promise was rejected with falsy value false [ 'code', 'reason' ]
+falsy "" true ERR_FALSY_VALUE_REJECTION Promise was rejected with falsy value  [ 'code', 'reason' ]
+this kept

@@ -27,14 +27,14 @@
 //! | # | Decision | Why |
 //! |---|---|---|
 //! | E1 | No wrapper parse: the text is parsed as a Script. A recoverable oxc error whose label span equals an allowed node is dropped | OXC-VERIFY: oxc builds the whole AST for the 4 rows (docs/upstream/oxc-eval-parse-options.md); a wrapper accepts `return 1` |
-//! | E2 | The label spans (oxc 0.158, `SemanticBuilder::new_compiler()`): `new.target` = the NewTarget node (parser error); `super.x`, `super[x]` = the Super node; `super()` = the whole CallExpression; `#x` = the PrivateIdentifier (`#x`, with the `#`). Only the error of the node's kind (`AllowKind`, matched by oxc's message) is dropped, and a Super counts only as the object of a non-optional `super.x` / `super[x]`: `super?.x`, `(super).x` and a bare `super` keep their errors | Measured, the table in `tests` and the oxc doc |
+//! | E2 | The label spans (oxc 0.160, `SemanticBuilder::new_compiler()`): `new.target` = the NewTarget node (parser error); `super.x`, `super[x]` = the Super node; `super()` = the whole CallExpression; `#x` = the PrivateIdentifier (`#x`, with the `#`). Only the error of the node's kind (`AllowKind`, matched by oxc's message) is dropped, and a Super counts only as the object of a non-optional `super.x` / `super[x]`: `super?.x`, `(super).x` and a bare `super` keep their errors | Measured, the table in `tests` and the oxc doc |
 //! | E3 | `new.target` and `super` are allowed only at the eval code's own function level (also inside arrows), never inside a function, method, field initializer or static block of the eval code | Those have their own `new.target` and home object; oxc reports nothing there when they are valid |
 //! | E4 | For indirect eval the context flags and `private_names` are ignored (treated as false and empty) | PerformEval: indirect eval is global code |
 //! | E5 | The completion value comes from an AST rewrite before oxc_semantic: value-producing statements store into the synthetic root binding `.result` (V8 `Rewriter`, src/parsing/rewriter.cc, ported statement by statement), and function 0 returns it. A function or class value is stored through a one-element sequence, so it gets no name. (INTL W4 EVALSCRIPT) A Script from `compile_script_with_completion` (for `$262.evalScript`) gets the same rewrite (`with_script_completion`); its `.result` is a register of function 0, never a global binding | The statement generators (stmt.rs) have no completion register; the rewrite keeps the change inside this file. `eval("(function(){})").name` is `""` (node 24) |
 //! | E6 | (M3-P4) `super()` in eval code (allowed only when the caller's receiver function is a derived constructor: PerformEval step 10.b.iv inDerivedConstructor, also through arrows and nested eval) reaches the caller's `.callee`, `new.target` and `this` slots by name: `super_call` (expr.rs) binds `this` with `StaLookupSlot "this"`, which the VM runs as BindThisValue, and then always calls `RunClassFieldsInitializer`. Before M3-P4 it was Unsupported | No new id or opcode (ABI 5): no source text can store to `this`, so the store to that name was free to define (slow/lookup.rs) |
 //! | E7 | (M3-P2 VM-ARGS) An Annex B.3.2.3 block function of sloppy eval code: the prologue calls `DeclareEvalAnnexBFunction(name)` (ABI 5 id 46) after the eval code's own declarations and keeps its answer in a register; the declaration, when it runs, calls `StoreEvalAnnexBFunction(name, f)` (id 47) if the answer was true (`gen_eval_program`, `store_annex_b_var`). A var binding that only Annex B made gets no `DeclareEvalVar` | Whether it gets a var binding depends on the caller's environments at run time (B.3.2.3 steps ii.2.a-f): the VM decides it (`interp/slow/eval.rs`). Before M3-P2 this was Unsupported |
 //! | E7-ORDER | (M3-P2, RV2-ARGS1) The E7 Annex B bindings are declared after the eval code's own function and var bindings, in V8's order. The spec runs the B.3.2.3 steps at EvalDeclarationInstantiation step 13, before steps 17-18. Only the order of new global properties differs: `var aa1; { function bb1() {} } function cc1() {}` adds cc1, aa1, bb1 (spec: bb1, cc1, aa1; node v24.22.1: aa1, cc1, bb1) | Node is the oracle (plan rule): bb1 comes last, as in V8. The names never overlap, so no binding and no error changes |
-//! | E8 | (M7-P2 FE-SHIM; H05-Q3) `source` is shim text: the VM writes a lone surrogate of the JS string as U+FDD0 and 4 hex digits, and U+FDD0 as U+FDD0 U+FDD0 (`eval_source_text`). This function decodes it (surrogate.rs): oxc parses the text with U+FFFD for each lone surrogate, regex literals with one are checked again with escapes, and string, template and regex values get the real code units. Before M7-P2 the VM threw a not-implemented Error for such text | The hook type stays `fn(&str, ..)` (the H20 core golden); 07-runtime.md §7 |
+//! | E8 | (M7-P2 FE-SHIM; H05-Q3) `source` is shim text: the VM writes a lone surrogate of the JS string as U+FDD0 and 4 hex digits, and U+FDD0 as U+FDD0 U+FDD0 (`eval_source_text`). This function decodes it (surrogate.rs): oxc parses the text with U+FFFD for each lone surrogate, regex literals with one are checked again with escapes, and string, template and regex values get the real code units. Before M7-P2 the VM threw a not-implemented Error for such text. [2026-12-13, SHIM-TOSTRING:] [`compile_shim_script_with_completion`] (the test262 runner's `$262.evalScript` of a text with a lone surrogate) decodes its shim text the same way and compiles it as `compile_script_with_completion` does (`script_completion_job`) | The hook type stays `fn(&str, ..)` (the H20 core golden); 07-runtime.md §7 |
 //! | E9 | (M3-P4) A `#x` that only the caller's class declares (`EvalContext::private_names`) resolves `Dynamic` in the scope pass; BytecodeGen compiles it by its kind from the `EvalContext` lists (`ScopeAnalysis::caller_private`; bytecodegen/private.rs `caller_private`): a field by `LdaLookupSlot "#x"` (the key), a method or accessor by the slots of the `#x` class context (`ResolveLookupSlot` once, then `LoadLookupSlotResolved` of `#x`, the brand and `#.set-x`). Before M3-P4 it was Unsupported | No new id or opcode (ABI 5). The kind is not in the unit's slot modes (all `const`), so the scope pass adds kind marker slots to a class whose body holds a direct eval (scope/collect.rs `private_kind_markers`), and the VM reads them (ep9_bytecode `eval_context.rs`) |
 
 use ep9_bytecode::{EvalContext, VerifiedUnit};
@@ -422,7 +422,7 @@ impl<'a> Visit<'a> for AllowWalk<'_> {
     }
 
     fn visit_property_definition(&mut self, it: &PropertyDefinition<'a>) {
-        if it.computed {
+        if it.key.is_computed() {
             self.visit_property_key(&it.key);
         }
         if let Some(value) = &it.value {
@@ -431,7 +431,7 @@ impl<'a> Visit<'a> for AllowWalk<'_> {
     }
 
     fn visit_accessor_property(&mut self, it: &AccessorProperty<'a>) {
-        if it.computed {
+        if it.key.is_computed() {
             self.visit_property_key(&it.key);
         }
         if let Some(value) = &it.value {
@@ -640,7 +640,8 @@ fn rewrite_completion<'a>(ast: &AstBuilder<'a>, program: &mut Program<'a>) -> bo
 /// ```
 ///
 /// A Script has no allowed set and no shim (E1-E3, E8): every parser and semantic error stays
-/// an error, as in `crate::with_front_end`.
+/// an error, as in `crate::with_front_end`. (SHIM-TOSTRING) Only
+/// [`compile_shim_script_with_completion`] gives the job a shim.
 pub(crate) fn with_script_completion<R, F>(
     source: &str,
     strictness: Strictness,
@@ -664,6 +665,60 @@ where
     R: Send + 'static,
     F: for<'f> FnOnce(&FrontEnd<'f>) -> Result<R, CodegenError> + Send + 'static,
 {
+    let consumer = move |fe: &FrontEnd<'_>, _: &Shim| consumer(fe);
+    script_completion_job(source, Shim::default(), strictness, stack, consumer)
+}
+
+/// Compile the shim text `source` (E8: the form of [`crate::eval_source_text`]) as a Script
+/// whose function 0 returns the Script's completion value, as
+/// [`compile_script_with_completion`](crate::compile_script_with_completion) does
+/// (SHIM-TOSTRING). The test262 runner calls it for `$262.evalScript` of a JS string with a
+/// lone surrogate, which no `&str` can hold (07-runtime.md §7, H05-Q3).
+///
+/// The text is decoded as eval code is (surrogate.rs): a lone surrogate is fine in a comment
+/// and in a string, template or regex literal, whose value gets the real code units, and a
+/// SyntaxError elsewhere. The unit's source is the parse text (U+FFFD for each lone
+/// surrogate, H05 A2). A text with no U+FDD0 gives the unit of
+/// `compile_script_with_completion`.
+///
+/// # Errors
+///
+/// See [`CodegenError`].
+pub fn compile_shim_script_with_completion(
+    source: &str,
+    strictness: Strictness,
+) -> Result<VerifiedUnit, CodegenError> {
+    let (text, shim) = crate::surrogate::decode(source);
+    script_completion_job(
+        &text,
+        shim,
+        strictness,
+        crate::l1::WORKER,
+        |fe: &FrontEnd<'_>, shim: &Shim| {
+            let analysis = scope::analyze(fe)?;
+            let unit = bytecodegen::generate(fe, &analysis, CompileOptions::default())?;
+            shim.finish(unit)
+        },
+    )
+}
+
+/// The job of [`with_script_completion_at`] and [`compile_shim_script_with_completion`] on
+/// the parse text `source` with its `shim` (SHIM-TOSTRING). With an empty shim it runs the
+/// steps of `with_script_completion` (`crate::parse`). Else, as `on_worker` does for eval code
+/// (07 §7 steps 4-5), the regex check runs again between the parse and its error check
+/// (`function_ctor::parse_part`), and the literals get the real code units (`Shim::patch`)
+/// before the rewrite; `consumer` gets the shim for `Shim::finish`.
+fn script_completion_job<R, F>(
+    source: &str,
+    mut shim: Shim,
+    strictness: Strictness,
+    stack: crate::l1::Stack,
+    consumer: F,
+) -> Result<R, CodegenError>
+where
+    R: Send + 'static,
+    F: for<'f> FnOnce(&FrontEnd<'f>, &Shim) -> Result<R, CodegenError> + Send + 'static,
+{
     let estimate = crate::prescan::estimate(source.as_bytes(), false);
     if estimate.depth > PRESCAN_CAP && !crate::depth::layer0_off() {
         return Err(too_deep(DepthLayer::PreScan, source, estimate.at));
@@ -671,8 +726,14 @@ where
     let owned = source.to_owned();
     let job = move || {
         let allocator = Allocator::default();
-        let sloppy = SourceOpts::script(Strictness::Sloppy);
-        let mut program = crate::parse(&allocator, &owned, sloppy)?;
+        let mut program = if shim.is_empty() {
+            let sloppy = SourceOpts::script(Strictness::Sloppy);
+            crate::parse(&allocator, &owned, sloppy)?
+        } else {
+            let mut program = crate::function_ctor::parse_part(&allocator, &owned, &shim)?;
+            shim.patch(&allocator, &owned, &mut program)?;
+            program
+        };
         if !rewrite_completion(&AstBuilder::new(&allocator), &mut program) {
             return Err(stack_limit(&owned));
         }
@@ -681,12 +742,15 @@ where
         }
         crate::check_depth(&program, &owned).map_err(CompileError::Range)?;
         let semantic = crate::semantic(&owned, &program)?;
-        consumer(&FrontEnd {
-            source: &owned,
-            opts: SourceOpts::script(strictness),
-            program: &program,
-            semantic: &semantic,
-        })
+        consumer(
+            &FrontEnd {
+                source: &owned,
+                opts: SourceOpts::script(strictness),
+                program: &program,
+                semantic: &semantic,
+            },
+            &shim,
+        )
     };
     match crate::l1::run(stack, job) {
         Ok(result) => result,

@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ep9
+Subject: [PATCH] Do not match a backreference inside a surrogate pair
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+With u or v the input is a list of code points (ECMA-262 22.2.2.9.5
+BackreferenceMatcher compares characters, and a surrogate pair is one
+character). The UTF-16 input compared the code units of the group with
+the code units at the position, so a group that captured a lone lead
+surrogate matched the lead half of a pair: /foo(.+)bar\1/u on
+"foo\uD834bar𝀀" matched (node: null), and a match could end
+or, right to left in a lookbehind, start between the two halves.
+
+Utf16Input::subrange_eq now also checks that the matched range does not
+start or end inside a pair. The case-insensitive path already reads
+whole code points. UCS-2 input (no u, no v) does not change.
+
+Test: tests/unicode_backref_pair.rs.
+---
+ src/indexing.rs               | 15 ++++++-
+ tests/unicode_backref_pair.rs | 77 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 91 insertions(+), 1 deletion(-)
+ create mode 100644 tests/unicode_backref_pair.rs
+
+diff --git a/src/indexing.rs b/src/indexing.rs
+index d675e15..8478e4a 100644
+--- a/src/indexing.rs
++++ b/src/indexing.rs
+@@ -912,6 +912,16 @@ impl<'a> Utf16Input<'a> {
+     fn code_point_from_surrogates(high: u16, low: u16) -> u32 {
+         (((high & 0x3ff) as u32) << 10 | (low & 0x3ff) as u32) + 0x1_0000
+     }
++
++    /// Whether `pos` is between the two halves of a surrogate pair.
++    #[inline(always)]
++    fn inside_pair(&self, pos: <Self as InputIndexer>::Position) -> bool {
++        let at = self.pos_to_offset(pos);
++        at > 0
++            && at < self.input.len()
++            && Self::is_high_surrogate(self.input[at - 1])
++            && Self::is_low_surrogate(self.input[at])
++    }
+ }
+ 
+ #[cfg(feature = "utf16")]
+@@ -1148,7 +1158,10 @@ impl<'a> InputIndexer for Utf16Input<'a> {
+         let new_range = &self.input[self.pos_to_offset(start)..self.pos_to_offset(end)];
+         let old_range = &self.input[self.pos_to_offset(range.start)..self.pos_to_offset(range.end)];
+ 
+-        new_range == old_range
++        // The input is a list of code points: equal code units that start or end inside a
++        // surrogate pair are not the same code points (a lone lead surrogate in the group
++        // does not match the lead half of a pair).
++        new_range == old_range && !self.inside_pair(start) && !self.inside_pair(end)
+     }
+ 
+     fn match_bytes<const N: usize, Dir: Direction>(
+diff --git a/tests/unicode_backref_pair.rs b/tests/unicode_backref_pair.rs
+new file mode 100644
+index 0000000..2388d1a
+--- /dev/null
++++ b/tests/unicode_backref_pair.rs
+@@ -0,0 +1,77 @@
++//! With `u` or `v` the input is a list of code points, so a backreference must not match the
++//! half of a surrogate pair: a group that captured a lone lead surrogate does not match the
++//! lead half of a pair, and the match of a backreference does not end inside a pair. The
++//! UTF-16 input compared code units only. Expected results: node v26.14.0 (test262
++//! staging/sm/RegExp/unicode-back-reference.js).
++#![cfg(feature = "utf16")]
++
++use regress::Regex;
++
++/// The capture spans of the first match of `pattern` with `flags` in `text`, from 0.
++fn exec(pattern: &str, flags: &str, text: &[u16]) -> Option<Vec<Option<(usize, usize)>>> {
++    let re = Regex::with_flags(pattern, flags).unwrap();
++    let m = re.find_from_utf16(text, 0).next()?;
++    let mut out = vec![Some((m.range.start, m.range.end))];
++    out.extend(m.captures.iter().map(|c| c.as_ref().map(|r| (r.start, r.end))));
++    Some(out)
++}
++
++/// `s` with `$` for U+D834 (a lead surrogate) and `%` for U+DC00 (a trail surrogate).
++fn units(s: &str) -> Vec<u16> {
++    s.chars()
++        .map(|c| match c {
++            '$' => 0xD834,
++            '%' => 0xDC00,
++            _ => c as u16,
++        })
++        .collect()
++}
++
++#[test]
++fn a_lone_lead_does_not_match_the_lead_half_of_a_pair() {
++    for flags in ["u", "v"] {
++        assert_eq!(exec(r"foo(.+)bar\1", flags, &units("foo$bar$%")), None, "{flags}");
++        // A lone lead after the group text: it matches.
++        assert_eq!(
++            exec(r"foo(.+)bar\1", flags, &units("foo$bar$$")),
++            Some(vec![Some((0, 8)), Some((3, 4))]),
++            "{flags}"
++        );
++        assert_eq!(
++            exec(r"foo(.+)bar\1", flags, &units("foo$barA$")),
++            None,
++            "{flags}"
++        );
++        assert_eq!(
++            exec(r"foo(.+)bar\1", flags, &units("foo$bar$A")),
++            Some(vec![Some((0, 8)), Some((3, 4))]),
++            "{flags}"
++        );
++        // A lone trail: no pair can start there.
++        assert_eq!(
++            exec(r"foo(.+)bar\1", flags, &units("foo%bar%$")),
++            Some(vec![Some((0, 8)), Some((3, 4))]),
++            "{flags}"
++        );
++        // Not a part of a pair: /^(.+)\1$/ on "%foobar$%foobar$" (node: null).
++        assert_eq!(exec(r"^(.+)\1$", flags, &units("%foobar$%foobar$")), None, "{flags}");
++    }
++}
++
++#[test]
++fn a_backreference_backwards_does_not_start_inside_a_pair() {
++    // In a lookbehind the backreference is matched right to left: the group holds a lone
++    // trail surrogate, and the "%" before it is the trail half of a pair (node: null).
++    assert_eq!(exec(r"(?<=\1(.))x", "u", &units("$%%x")), None);
++    assert_eq!(
++        exec(r"(?<=\1(.))x", "u", &units("%%x")),
++        Some(vec![Some((2, 3)), Some((1, 2))])
++    );
++}
++
++#[test]
++fn without_unicode_code_units_still_match() {
++    // UCS-2 input (no u, no v): the code units match.
++    let re = Regex::with_flags(r"foo(.+)bar\1", "").unwrap();
++    assert!(re.find_from_ucs2(&units("foo$bar$%"), 0).next().is_some());
++}

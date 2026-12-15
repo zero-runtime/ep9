@@ -1,0 +1,7 @@
+# The type packages of the group (H37 A1h; plan fix F9): tsconfig.build.json names
+# "types": ["node"]. Versions and integrity from the pnpm-lock.yaml of honojs/hono at the pin
+# (third_party/hint-hono.commit). scripts/sync-hint-set.sh fetches each tarball, checks its
+# sha512 and unpacks it to third_party/hint-types/hono/node_modules/<name>.
+# Columns: <npm name> <version> <sha512 integrity>
+@types/node   24.13.6 sha512-SGrw/h3KPFshy3OE6ZL53LMBG5vGQQ8/gIpiqz/kRZhPJ7HgwCEs8LBuNtWLa8dvGZVpSF7+Bf+c11HUrCb/yg==
+undici-types  7.18.2  sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w==

@@ -1,0 +1,36 @@
+exports function function function function function function
+symbols symbol Symbol(events.maxEventTargetListeners) false false false Symbol(events.maxEventTargetListenersWarned)
+getEventListeners 3 true true true 0
+listenerCount 3 0 3
+emitter 1 1
+max default 10 10 10
+max set 3 3 false
+max 0 0
+default max 20 20 20
+default max reset 10
+once ready 7 true 0
+once error listeners 0 1
+once aborted AbortError ABORT_ERR The operation was aborted why
+signal listeners 1 1
+once abort later AbortError later 0 0
+once options ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+once options ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+once options ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')
+once signal ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+on listeners 1 0
+on 1,2,3 0
+on proto false
+watermark 0 1 true false
+on return {"done":true} {"done":true}
+on watermark ERR_OUT_OF_RANGE The value of "options.highWaterMark" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+on aborted AbortError ABORT_ERR
+on throw ERR_INVALID_ARG_TYPE The "EventEmitter.AsyncIterator" property must be an instance of Error. Received type string ('x')
+emitter next {"value":["a","b"],"done":false}
+emitter error bad 0 0
+addAbortListener function 1
+abort listener ran
+after addAbortListener
+aborted: runs in a microtask
+addAbortListener check ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received undefined
+addAbortListener check ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received type number (1)
+addAbortListener check ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received type number (1)

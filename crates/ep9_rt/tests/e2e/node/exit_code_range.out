@@ -1,0 +1,15 @@
+RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be >= -9007199254740991 && <= 9007199254740991. Received 9_007_199_254_740_992
+exit RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be >= -9007199254740991 && <= 9007199254740991. Received 9_007_199_254_740_992
+RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be >= -9007199254740991 && <= 9007199254740991. Received -9_007_199_254_740_992
+exit RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be >= -9007199254740991 && <= 9007199254740991. Received -9_007_199_254_740_992
+RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be >= -9007199254740991 && <= 9007199254740991. Received 9_223_372_036_854_778_000
+exit RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be >= -9007199254740991 && <= 9007199254740991. Received 9_223_372_036_854_778_000
+RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be >= -9007199254740991 && <= 9007199254740991. Received 1e+_300
+exit RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be >= -9007199254740991 && <= 9007199254740991. Received 1e+_300
+RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be >= -9007199254740991 && <= 9007199254740991. Received -1e_+21
+exit RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be >= -9007199254740991 && <= 9007199254740991. Received -1e_+21
+RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be >= -9007199254740991 && <= 9007199254740991. Received 9_007_199_254_740_992
+exit RangeError ERR_OUT_OF_RANGE The value of "code" is out of range. It must be >= -9007199254740991 && <= 9007199254740991. Received 9_007_199_254_740_992
+max -1
+min 1
+2^40+7 7

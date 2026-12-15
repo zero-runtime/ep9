@@ -1,0 +1,183 @@
+# AB1-CAR3 R-C record (RD-11; KS 2.3 lines 1-6; one row per target, form, compare and changed handler)
+# heads now: base B3 ecf9374777280e411a40415f9c8656e695f6d09f, read head R_K 344549683b00a1813f5c1433bbca85e275f37624, MH_K 45a1b2aeb4c7623ec861cacfd2e952b7d1db778c, MH_L 9dc6a314abfb9b3b179832057a8fa3efbf867578
+# the job ran on the heads-2 shas R_K 66a26b11e4df2c48d5a2b9d83879c8060e8dc051, MH_K 6742b3fb5f04de0ce7d35e3f06dea8c3e284be5a, MH_L e10f54ee905e872c718c02c5af4634f4728f830f: the re-cut of DL M6-ORCH-2229 is message-only (trees equal), so the rows hold for the heads now
+# sources: x86-64 S/m2/m16/car3/heads2/rcb-car3-rc6b/out-x64/rc-lines.txt (job J-RC6, DL M6-ORCH-2228); aarch64 S/m2/vmq/res/car3-h2-rcb-lines.log (DL M6-ORCH-2226)
+# line 1 base vs R_K (sib + ics = arm 0 code): 0 changed of 580 per form on both targets (no row). Line 2 R_K <t>MN vs MH_K: 0 changed on both targets (no row);
+# R_K <t>M vs MH_L: 0 changed on x86-64; on aarch64 2 sib _cold rows per form in byte order only (the same 3 words at +0x1c..+0x24, same size): the shape line holds (F6)
+# line 3 base vs MH_K and base vs MH_L: 10 changed per form = the KS 2.3 MEGA-LEAN list; NL-1 changes the 8 fast handlers of that list in MH_K only; LIST-FIT, THP and C1 change no handler
+# line 4: base, MH_K, MH_L 580 ep9h__ symbols (290 + 290); R_K 608 (+ sibM 6, icsM 6, sibMN 4, icsMN 4, sibN 4, icsN 4). Line 5: R_K 10 set_arm_init::on( sites, 0 in an inline(always) fn; MH_K, MH_L 0
+# KEEP merge heads (M6-ORCH-2240 (1)): MH_KT 9e5e02f9ea7ec7d2675eb877dacb7da20c275095, MH_LT d53e2a4716ae6eb8e4c0ba9fb43194f3e187f52c (R_K + 1 commit each: the MH_K / MH_L tree + THP in its merge form); the KEEP jobs ran on these shas
+# KEEP sources: x86-64 S/m2/m16/car3/keep/rcb-car3-rck/out-x64/rc-lines.txt (job labels mhk = MH_KT, mhl = MH_LT; DL M6-ORCH-2245); aarch64 S/m2/m16/car3/keep/rc/rc-lines-arm64.txt, thp0-kt-arm64.txt, thp0-lt-arm64.txt, line5-arm64.txt (DL M6-ORCH-2243)
+# KEEP compares: b3..hmhkt = base vs MH_KT, b3..hmhlt = base vs MH_LT, sideM..mhlt = R_K <t>M vs MH_LT. Line 1 as above (0 of 580). Line 2 R_K <t>MN vs MH_KT: 0 changed on both targets (no row);
+# R_K <t>M vs MH_LT: 0 changed on x86-64; on aarch64 the same 2 sib _cold rows per form in byte order only as MH_L (F6): the shape line holds
+# KEEP line 3 base vs MH_KT and base vs MH_LT: 10 changed per form = the list, the same handlers and sizes as MH_K / MH_L; THP adds 0 (aarch64 bytes MH_K vs MH_KT and MH_L vs MH_LT: 0 changed of 580 per form)
+# KEEP line 4: MH_KT, MH_LT 580 ep9h__ symbols. Line 5: MH_KT, MH_LT 0 set_arm_init::on( sites (both targets)
+target	form	compare	handler	old_size	new_size	member	note
+x86-64	jit	b3..hmhk	ep9h__ics__tail__DefineNamedOwnProperty	846	849	MEGA-LEAN+NL-1	line 3
+x86-64	jit	b3..hmhk	ep9h__ics__tail__GetNamedProperty	627	625	MEGA-LEAN+NL-1	line 3
+x86-64	jit	b3..hmhk	ep9h__ics__tail__GetNamedPropertyStar	640	638	MEGA-LEAN+NL-1	line 3
+x86-64	jit	b3..hmhk	ep9h__ics__tail__SetNamedProperty	876	879	MEGA-LEAN+NL-1	line 3
+x86-64	jit	b3..hmhk	ep9h__sib__tail__DefineNamedOwnProperty	846	849	MEGA-LEAN+NL-1	line 3
+x86-64	jit	b3..hmhk	ep9h__sib__tail__DefineNamedOwnProperty_cold	870	871	MEGA-LEAN	line 3
+x86-64	jit	b3..hmhk	ep9h__sib__tail__GetNamedProperty	627	625	MEGA-LEAN+NL-1	line 3
+x86-64	jit	b3..hmhk	ep9h__sib__tail__GetNamedPropertyStar	640	638	MEGA-LEAN+NL-1	line 3
+x86-64	jit	b3..hmhk	ep9h__sib__tail__SetNamedProperty	876	879	MEGA-LEAN+NL-1	line 3
+x86-64	jit	b3..hmhk	ep9h__sib__tail__SetNamedProperty_cold	900	901	MEGA-LEAN	line 3
+x86-64	jitless	b3..hmhk	ep9h__ics__tail__DefineNamedOwnProperty	846	849	MEGA-LEAN+NL-1	line 3
+x86-64	jitless	b3..hmhk	ep9h__ics__tail__GetNamedProperty	627	625	MEGA-LEAN+NL-1	line 3
+x86-64	jitless	b3..hmhk	ep9h__ics__tail__GetNamedPropertyStar	640	638	MEGA-LEAN+NL-1	line 3
+x86-64	jitless	b3..hmhk	ep9h__ics__tail__SetNamedProperty	876	879	MEGA-LEAN+NL-1	line 3
+x86-64	jitless	b3..hmhk	ep9h__sib__tail__DefineNamedOwnProperty	846	849	MEGA-LEAN+NL-1	line 3
+x86-64	jitless	b3..hmhk	ep9h__sib__tail__DefineNamedOwnProperty_cold	870	871	MEGA-LEAN	line 3
+x86-64	jitless	b3..hmhk	ep9h__sib__tail__GetNamedProperty	627	625	MEGA-LEAN+NL-1	line 3
+x86-64	jitless	b3..hmhk	ep9h__sib__tail__GetNamedPropertyStar	640	638	MEGA-LEAN+NL-1	line 3
+x86-64	jitless	b3..hmhk	ep9h__sib__tail__SetNamedProperty	876	879	MEGA-LEAN+NL-1	line 3
+x86-64	jitless	b3..hmhk	ep9h__sib__tail__SetNamedProperty_cold	900	901	MEGA-LEAN	line 3
+x86-64	jit	b3..hmhl	ep9h__ics__tail__DefineNamedOwnProperty	846	847	MEGA-LEAN	line 3
+x86-64	jit	b3..hmhl	ep9h__ics__tail__GetNamedProperty	627	625	MEGA-LEAN	line 3
+x86-64	jit	b3..hmhl	ep9h__ics__tail__GetNamedPropertyStar	640	638	MEGA-LEAN	line 3
+x86-64	jit	b3..hmhl	ep9h__ics__tail__SetNamedProperty	876	877	MEGA-LEAN	line 3
+x86-64	jit	b3..hmhl	ep9h__sib__tail__DefineNamedOwnProperty	846	847	MEGA-LEAN	line 3
+x86-64	jit	b3..hmhl	ep9h__sib__tail__DefineNamedOwnProperty_cold	870	871	MEGA-LEAN	line 3
+x86-64	jit	b3..hmhl	ep9h__sib__tail__GetNamedProperty	627	625	MEGA-LEAN	line 3
+x86-64	jit	b3..hmhl	ep9h__sib__tail__GetNamedPropertyStar	640	638	MEGA-LEAN	line 3
+x86-64	jit	b3..hmhl	ep9h__sib__tail__SetNamedProperty	876	877	MEGA-LEAN	line 3
+x86-64	jit	b3..hmhl	ep9h__sib__tail__SetNamedProperty_cold	900	901	MEGA-LEAN	line 3
+x86-64	jitless	b3..hmhl	ep9h__ics__tail__DefineNamedOwnProperty	846	847	MEGA-LEAN	line 3
+x86-64	jitless	b3..hmhl	ep9h__ics__tail__GetNamedProperty	627	625	MEGA-LEAN	line 3
+x86-64	jitless	b3..hmhl	ep9h__ics__tail__GetNamedPropertyStar	640	638	MEGA-LEAN	line 3
+x86-64	jitless	b3..hmhl	ep9h__ics__tail__SetNamedProperty	876	877	MEGA-LEAN	line 3
+x86-64	jitless	b3..hmhl	ep9h__sib__tail__DefineNamedOwnProperty	846	847	MEGA-LEAN	line 3
+x86-64	jitless	b3..hmhl	ep9h__sib__tail__DefineNamedOwnProperty_cold	870	871	MEGA-LEAN	line 3
+x86-64	jitless	b3..hmhl	ep9h__sib__tail__GetNamedProperty	627	625	MEGA-LEAN	line 3
+x86-64	jitless	b3..hmhl	ep9h__sib__tail__GetNamedPropertyStar	640	638	MEGA-LEAN	line 3
+x86-64	jitless	b3..hmhl	ep9h__sib__tail__SetNamedProperty	876	877	MEGA-LEAN	line 3
+x86-64	jitless	b3..hmhl	ep9h__sib__tail__SetNamedProperty_cold	900	901	MEGA-LEAN	line 3
+x86-64	jit	b3..hmhkt	ep9h__ics__tail__DefineNamedOwnProperty	846	849	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jit	b3..hmhkt	ep9h__ics__tail__GetNamedProperty	627	625	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jit	b3..hmhkt	ep9h__ics__tail__GetNamedPropertyStar	640	638	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jit	b3..hmhkt	ep9h__ics__tail__SetNamedProperty	876	879	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jit	b3..hmhkt	ep9h__sib__tail__DefineNamedOwnProperty	846	849	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jit	b3..hmhkt	ep9h__sib__tail__DefineNamedOwnProperty_cold	870	871	MEGA-LEAN	line 3 (KEEP)
+x86-64	jit	b3..hmhkt	ep9h__sib__tail__GetNamedProperty	627	625	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jit	b3..hmhkt	ep9h__sib__tail__GetNamedPropertyStar	640	638	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jit	b3..hmhkt	ep9h__sib__tail__SetNamedProperty	876	879	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jit	b3..hmhkt	ep9h__sib__tail__SetNamedProperty_cold	900	901	MEGA-LEAN	line 3 (KEEP)
+x86-64	jitless	b3..hmhkt	ep9h__ics__tail__DefineNamedOwnProperty	846	849	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jitless	b3..hmhkt	ep9h__ics__tail__GetNamedProperty	627	625	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jitless	b3..hmhkt	ep9h__ics__tail__GetNamedPropertyStar	640	638	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jitless	b3..hmhkt	ep9h__ics__tail__SetNamedProperty	876	879	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jitless	b3..hmhkt	ep9h__sib__tail__DefineNamedOwnProperty	846	849	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jitless	b3..hmhkt	ep9h__sib__tail__DefineNamedOwnProperty_cold	870	871	MEGA-LEAN	line 3 (KEEP)
+x86-64	jitless	b3..hmhkt	ep9h__sib__tail__GetNamedProperty	627	625	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jitless	b3..hmhkt	ep9h__sib__tail__GetNamedPropertyStar	640	638	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jitless	b3..hmhkt	ep9h__sib__tail__SetNamedProperty	876	879	MEGA-LEAN+NL-1	line 3 (KEEP)
+x86-64	jitless	b3..hmhkt	ep9h__sib__tail__SetNamedProperty_cold	900	901	MEGA-LEAN	line 3 (KEEP)
+x86-64	jit	b3..hmhlt	ep9h__ics__tail__DefineNamedOwnProperty	846	847	MEGA-LEAN	line 3 (KEEP)
+x86-64	jit	b3..hmhlt	ep9h__ics__tail__GetNamedProperty	627	625	MEGA-LEAN	line 3 (KEEP)
+x86-64	jit	b3..hmhlt	ep9h__ics__tail__GetNamedPropertyStar	640	638	MEGA-LEAN	line 3 (KEEP)
+x86-64	jit	b3..hmhlt	ep9h__ics__tail__SetNamedProperty	876	877	MEGA-LEAN	line 3 (KEEP)
+x86-64	jit	b3..hmhlt	ep9h__sib__tail__DefineNamedOwnProperty	846	847	MEGA-LEAN	line 3 (KEEP)
+x86-64	jit	b3..hmhlt	ep9h__sib__tail__DefineNamedOwnProperty_cold	870	871	MEGA-LEAN	line 3 (KEEP)
+x86-64	jit	b3..hmhlt	ep9h__sib__tail__GetNamedProperty	627	625	MEGA-LEAN	line 3 (KEEP)
+x86-64	jit	b3..hmhlt	ep9h__sib__tail__GetNamedPropertyStar	640	638	MEGA-LEAN	line 3 (KEEP)
+x86-64	jit	b3..hmhlt	ep9h__sib__tail__SetNamedProperty	876	877	MEGA-LEAN	line 3 (KEEP)
+x86-64	jit	b3..hmhlt	ep9h__sib__tail__SetNamedProperty_cold	900	901	MEGA-LEAN	line 3 (KEEP)
+x86-64	jitless	b3..hmhlt	ep9h__ics__tail__DefineNamedOwnProperty	846	847	MEGA-LEAN	line 3 (KEEP)
+x86-64	jitless	b3..hmhlt	ep9h__ics__tail__GetNamedProperty	627	625	MEGA-LEAN	line 3 (KEEP)
+x86-64	jitless	b3..hmhlt	ep9h__ics__tail__GetNamedPropertyStar	640	638	MEGA-LEAN	line 3 (KEEP)
+x86-64	jitless	b3..hmhlt	ep9h__ics__tail__SetNamedProperty	876	877	MEGA-LEAN	line 3 (KEEP)
+x86-64	jitless	b3..hmhlt	ep9h__sib__tail__DefineNamedOwnProperty	846	847	MEGA-LEAN	line 3 (KEEP)
+x86-64	jitless	b3..hmhlt	ep9h__sib__tail__DefineNamedOwnProperty_cold	870	871	MEGA-LEAN	line 3 (KEEP)
+x86-64	jitless	b3..hmhlt	ep9h__sib__tail__GetNamedProperty	627	625	MEGA-LEAN	line 3 (KEEP)
+x86-64	jitless	b3..hmhlt	ep9h__sib__tail__GetNamedPropertyStar	640	638	MEGA-LEAN	line 3 (KEEP)
+x86-64	jitless	b3..hmhlt	ep9h__sib__tail__SetNamedProperty	876	877	MEGA-LEAN	line 3 (KEEP)
+x86-64	jitless	b3..hmhlt	ep9h__sib__tail__SetNamedProperty_cold	900	901	MEGA-LEAN	line 3 (KEEP)
+aarch64	jit	sideM..plainM	ep9h__sib__tail__DefineNamedOwnProperty_cold	896	896	MEGA-LEAN (R_K side set M vs MH_L)	shape line: words 3 of 224: +1c:2b084039>f30301aa +20:260c4039>2b084039 +24:f30301aa>260c4039
+aarch64	jit	sideM..plainM	ep9h__sib__tail__SetNamedProperty_cold	924	924	MEGA-LEAN (R_K side set M vs MH_L)	shape line: words 3 of 231: +1c:2b084039>f30301aa +20:260c4039>2b084039 +24:f30301aa>260c4039
+aarch64	jitless	sideM..plainM	ep9h__sib__tail__DefineNamedOwnProperty_cold	896	896	MEGA-LEAN (R_K side set M vs MH_L)	shape line: words 3 of 224: +1c:2b084039>f30301aa +20:260c4039>2b084039 +24:f30301aa>260c4039
+aarch64	jitless	sideM..plainM	ep9h__sib__tail__SetNamedProperty_cold	924	924	MEGA-LEAN (R_K side set M vs MH_L)	shape line: words 3 of 231: +1c:2b084039>f30301aa +20:260c4039>2b084039 +24:f30301aa>260c4039
+aarch64	jit	b3..hmhk	ep9h__ics__tail__DefineNamedOwnProperty	964	948	MEGA-LEAN+NL-1	line 3
+aarch64	jit	b3..hmhk	ep9h__ics__tail__GetNamedProperty	656	636	MEGA-LEAN+NL-1	line 3
+aarch64	jit	b3..hmhk	ep9h__ics__tail__GetNamedPropertyStar	640	620	MEGA-LEAN+NL-1	line 3
+aarch64	jit	b3..hmhk	ep9h__ics__tail__SetNamedProperty	992	976	MEGA-LEAN+NL-1	line 3
+aarch64	jit	b3..hmhk	ep9h__sib__tail__DefineNamedOwnProperty	964	948	MEGA-LEAN+NL-1	line 3
+aarch64	jit	b3..hmhk	ep9h__sib__tail__DefineNamedOwnProperty_cold	908	896	MEGA-LEAN	line 3
+aarch64	jit	b3..hmhk	ep9h__sib__tail__GetNamedProperty	656	636	MEGA-LEAN+NL-1	line 3
+aarch64	jit	b3..hmhk	ep9h__sib__tail__GetNamedPropertyStar	640	620	MEGA-LEAN+NL-1	line 3
+aarch64	jit	b3..hmhk	ep9h__sib__tail__SetNamedProperty	992	976	MEGA-LEAN+NL-1	line 3
+aarch64	jit	b3..hmhk	ep9h__sib__tail__SetNamedProperty_cold	936	924	MEGA-LEAN	line 3
+aarch64	jitless	b3..hmhk	ep9h__ics__tail__DefineNamedOwnProperty	964	948	MEGA-LEAN+NL-1	line 3
+aarch64	jitless	b3..hmhk	ep9h__ics__tail__GetNamedProperty	656	636	MEGA-LEAN+NL-1	line 3
+aarch64	jitless	b3..hmhk	ep9h__ics__tail__GetNamedPropertyStar	640	620	MEGA-LEAN+NL-1	line 3
+aarch64	jitless	b3..hmhk	ep9h__ics__tail__SetNamedProperty	992	976	MEGA-LEAN+NL-1	line 3
+aarch64	jitless	b3..hmhk	ep9h__sib__tail__DefineNamedOwnProperty	964	948	MEGA-LEAN+NL-1	line 3
+aarch64	jitless	b3..hmhk	ep9h__sib__tail__DefineNamedOwnProperty_cold	908	896	MEGA-LEAN	line 3
+aarch64	jitless	b3..hmhk	ep9h__sib__tail__GetNamedProperty	656	636	MEGA-LEAN+NL-1	line 3
+aarch64	jitless	b3..hmhk	ep9h__sib__tail__GetNamedPropertyStar	640	620	MEGA-LEAN+NL-1	line 3
+aarch64	jitless	b3..hmhk	ep9h__sib__tail__SetNamedProperty	992	976	MEGA-LEAN+NL-1	line 3
+aarch64	jitless	b3..hmhk	ep9h__sib__tail__SetNamedProperty_cold	936	924	MEGA-LEAN	line 3
+aarch64	jit	b3..hmhl	ep9h__ics__tail__DefineNamedOwnProperty	964	952	MEGA-LEAN	line 3
+aarch64	jit	b3..hmhl	ep9h__ics__tail__GetNamedProperty	656	640	MEGA-LEAN	line 3
+aarch64	jit	b3..hmhl	ep9h__ics__tail__GetNamedPropertyStar	640	624	MEGA-LEAN	line 3
+aarch64	jit	b3..hmhl	ep9h__ics__tail__SetNamedProperty	992	980	MEGA-LEAN	line 3
+aarch64	jit	b3..hmhl	ep9h__sib__tail__DefineNamedOwnProperty	964	952	MEGA-LEAN	line 3
+aarch64	jit	b3..hmhl	ep9h__sib__tail__DefineNamedOwnProperty_cold	908	896	MEGA-LEAN	line 3
+aarch64	jit	b3..hmhl	ep9h__sib__tail__GetNamedProperty	656	640	MEGA-LEAN	line 3
+aarch64	jit	b3..hmhl	ep9h__sib__tail__GetNamedPropertyStar	640	624	MEGA-LEAN	line 3
+aarch64	jit	b3..hmhl	ep9h__sib__tail__SetNamedProperty	992	980	MEGA-LEAN	line 3
+aarch64	jit	b3..hmhl	ep9h__sib__tail__SetNamedProperty_cold	936	924	MEGA-LEAN	line 3
+aarch64	jitless	b3..hmhl	ep9h__ics__tail__DefineNamedOwnProperty	964	952	MEGA-LEAN	line 3
+aarch64	jitless	b3..hmhl	ep9h__ics__tail__GetNamedProperty	656	640	MEGA-LEAN	line 3
+aarch64	jitless	b3..hmhl	ep9h__ics__tail__GetNamedPropertyStar	640	624	MEGA-LEAN	line 3
+aarch64	jitless	b3..hmhl	ep9h__ics__tail__SetNamedProperty	992	980	MEGA-LEAN	line 3
+aarch64	jitless	b3..hmhl	ep9h__sib__tail__DefineNamedOwnProperty	964	952	MEGA-LEAN	line 3
+aarch64	jitless	b3..hmhl	ep9h__sib__tail__DefineNamedOwnProperty_cold	908	896	MEGA-LEAN	line 3
+aarch64	jitless	b3..hmhl	ep9h__sib__tail__GetNamedProperty	656	640	MEGA-LEAN	line 3
+aarch64	jitless	b3..hmhl	ep9h__sib__tail__GetNamedPropertyStar	640	624	MEGA-LEAN	line 3
+aarch64	jitless	b3..hmhl	ep9h__sib__tail__SetNamedProperty	992	980	MEGA-LEAN	line 3
+aarch64	jitless	b3..hmhl	ep9h__sib__tail__SetNamedProperty_cold	936	924	MEGA-LEAN	line 3
+aarch64	jit	sideM..mhlt	ep9h__sib__tail__DefineNamedOwnProperty_cold	896	896	MEGA-LEAN (R_K side set M vs MH_LT)	shape line: words 3 of 224: +1c:2b084039>f30301aa +20:260c4039>2b084039 +24:f30301aa>260c4039 (KEEP)
+aarch64	jit	sideM..mhlt	ep9h__sib__tail__SetNamedProperty_cold	924	924	MEGA-LEAN (R_K side set M vs MH_LT)	shape line: words 3 of 231: +1c:2b084039>f30301aa +20:260c4039>2b084039 +24:f30301aa>260c4039 (KEEP)
+aarch64	jitless	sideM..mhlt	ep9h__sib__tail__DefineNamedOwnProperty_cold	896	896	MEGA-LEAN (R_K side set M vs MH_LT)	shape line: words 3 of 224: +1c:2b084039>f30301aa +20:260c4039>2b084039 +24:f30301aa>260c4039 (KEEP)
+aarch64	jitless	sideM..mhlt	ep9h__sib__tail__SetNamedProperty_cold	924	924	MEGA-LEAN (R_K side set M vs MH_LT)	shape line: words 3 of 231: +1c:2b084039>f30301aa +20:260c4039>2b084039 +24:f30301aa>260c4039 (KEEP)
+aarch64	jit	b3..hmhkt	ep9h__ics__tail__DefineNamedOwnProperty	964	948	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jit	b3..hmhkt	ep9h__ics__tail__GetNamedProperty	656	636	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jit	b3..hmhkt	ep9h__ics__tail__GetNamedPropertyStar	640	620	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jit	b3..hmhkt	ep9h__ics__tail__SetNamedProperty	992	976	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jit	b3..hmhkt	ep9h__sib__tail__DefineNamedOwnProperty	964	948	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jit	b3..hmhkt	ep9h__sib__tail__DefineNamedOwnProperty_cold	908	896	MEGA-LEAN	line 3 (KEEP)
+aarch64	jit	b3..hmhkt	ep9h__sib__tail__GetNamedProperty	656	636	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jit	b3..hmhkt	ep9h__sib__tail__GetNamedPropertyStar	640	620	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jit	b3..hmhkt	ep9h__sib__tail__SetNamedProperty	992	976	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jit	b3..hmhkt	ep9h__sib__tail__SetNamedProperty_cold	936	924	MEGA-LEAN	line 3 (KEEP)
+aarch64	jitless	b3..hmhkt	ep9h__ics__tail__DefineNamedOwnProperty	964	948	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jitless	b3..hmhkt	ep9h__ics__tail__GetNamedProperty	656	636	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jitless	b3..hmhkt	ep9h__ics__tail__GetNamedPropertyStar	640	620	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jitless	b3..hmhkt	ep9h__ics__tail__SetNamedProperty	992	976	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jitless	b3..hmhkt	ep9h__sib__tail__DefineNamedOwnProperty	964	948	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jitless	b3..hmhkt	ep9h__sib__tail__DefineNamedOwnProperty_cold	908	896	MEGA-LEAN	line 3 (KEEP)
+aarch64	jitless	b3..hmhkt	ep9h__sib__tail__GetNamedProperty	656	636	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jitless	b3..hmhkt	ep9h__sib__tail__GetNamedPropertyStar	640	620	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jitless	b3..hmhkt	ep9h__sib__tail__SetNamedProperty	992	976	MEGA-LEAN+NL-1	line 3 (KEEP)
+aarch64	jitless	b3..hmhkt	ep9h__sib__tail__SetNamedProperty_cold	936	924	MEGA-LEAN	line 3 (KEEP)
+aarch64	jit	b3..hmhlt	ep9h__ics__tail__DefineNamedOwnProperty	964	952	MEGA-LEAN	line 3 (KEEP)
+aarch64	jit	b3..hmhlt	ep9h__ics__tail__GetNamedProperty	656	640	MEGA-LEAN	line 3 (KEEP)
+aarch64	jit	b3..hmhlt	ep9h__ics__tail__GetNamedPropertyStar	640	624	MEGA-LEAN	line 3 (KEEP)
+aarch64	jit	b3..hmhlt	ep9h__ics__tail__SetNamedProperty	992	980	MEGA-LEAN	line 3 (KEEP)
+aarch64	jit	b3..hmhlt	ep9h__sib__tail__DefineNamedOwnProperty	964	952	MEGA-LEAN	line 3 (KEEP)
+aarch64	jit	b3..hmhlt	ep9h__sib__tail__DefineNamedOwnProperty_cold	908	896	MEGA-LEAN	line 3 (KEEP)
+aarch64	jit	b3..hmhlt	ep9h__sib__tail__GetNamedProperty	656	640	MEGA-LEAN	line 3 (KEEP)
+aarch64	jit	b3..hmhlt	ep9h__sib__tail__GetNamedPropertyStar	640	624	MEGA-LEAN	line 3 (KEEP)
+aarch64	jit	b3..hmhlt	ep9h__sib__tail__SetNamedProperty	992	980	MEGA-LEAN	line 3 (KEEP)
+aarch64	jit	b3..hmhlt	ep9h__sib__tail__SetNamedProperty_cold	936	924	MEGA-LEAN	line 3 (KEEP)
+aarch64	jitless	b3..hmhlt	ep9h__ics__tail__DefineNamedOwnProperty	964	952	MEGA-LEAN	line 3 (KEEP)
+aarch64	jitless	b3..hmhlt	ep9h__ics__tail__GetNamedProperty	656	640	MEGA-LEAN	line 3 (KEEP)
+aarch64	jitless	b3..hmhlt	ep9h__ics__tail__GetNamedPropertyStar	640	624	MEGA-LEAN	line 3 (KEEP)
+aarch64	jitless	b3..hmhlt	ep9h__ics__tail__SetNamedProperty	992	980	MEGA-LEAN	line 3 (KEEP)
+aarch64	jitless	b3..hmhlt	ep9h__sib__tail__DefineNamedOwnProperty	964	952	MEGA-LEAN	line 3 (KEEP)
+aarch64	jitless	b3..hmhlt	ep9h__sib__tail__DefineNamedOwnProperty_cold	908	896	MEGA-LEAN	line 3 (KEEP)
+aarch64	jitless	b3..hmhlt	ep9h__sib__tail__GetNamedProperty	656	640	MEGA-LEAN	line 3 (KEEP)
+aarch64	jitless	b3..hmhlt	ep9h__sib__tail__GetNamedPropertyStar	640	624	MEGA-LEAN	line 3 (KEEP)
+aarch64	jitless	b3..hmhlt	ep9h__sib__tail__SetNamedProperty	992	980	MEGA-LEAN	line 3 (KEEP)
+aarch64	jitless	b3..hmhlt	ep9h__sib__tail__SetNamedProperty_cold	936	924	MEGA-LEAN	line 3 (KEEP)

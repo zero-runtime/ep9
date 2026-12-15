@@ -626,12 +626,13 @@ fn restricted_functions_have_no_own_caller_or_arguments() {
 /// (§10.2.4.1) for every function of §17.1 (strict, bound, arrow, method, class, generator,
 /// async and built-in functions) and for a value that is not a function. A non-strict
 /// ordinary function has no own `caller` or `arguments`, so the accessor reaches it too: a
-/// get gives undefined and a set does nothing. This is the web-legacy form of V8,
-/// SpiderMonkey and JavaScriptCore, so the halves are not %ThrowTypeError% (ECMA-262 asks
-/// for it). The lines differ from node v26.13.0 in 3 places: V8 has 4 accessor
-/// functions (line 1: `function false false false`), its sloppy `caller` gives null or the
-/// calling function (line 4: `null null [Function: outer] ok`), and its key order ends
-/// in `toString,arguments,caller` (line 6).
+/// get gives null when the function does not run (the calling function when it runs, M3C-2:
+/// `legacy_caller_follows_the_stack`), and a set does nothing. This is the web-legacy form of
+/// V8, SpiderMonkey and JavaScriptCore, so the halves are not %ThrowTypeError% (ECMA-262 asks
+/// for it). The lines differ from node v26.13.0 in 2 places: V8 has 4 accessor functions
+/// (line 1: `function false false false`), and its key order ends in
+/// `toString,arguments,caller` (line 6). On the base line 4 was `undefined undefined undefined
+/// ok`.
 #[test]
 fn function_prototype_caller_and_arguments_are_restricted() {
     assert_eq!(
@@ -654,7 +655,7 @@ fn function_prototype_caller_and_arguments_are_restricted() {
              }).every(function (r) { return r === 'TypeError/TypeError/TypeError/TypeError'; }));
              function sloppy() { return sloppy.caller; }
              function outer() { return sloppy(); }
-             print(sloppy.caller, sloppy.arguments, outer(), t(function () { sloppy.caller = 1; }));
+             print(sloppy.caller, sloppy.arguments, outer() === outer, t(function () { sloppy.caller = 1; }));
              print(t(function () { c.get.call({}); }), t(function () { c.get.call(undefined); }),
                    t(function () { a.set.call(1, 1); }));
              print(Object.getOwnPropertyNames(p).join());"
@@ -663,9 +664,40 @@ fn function_prototype_caller_and_arguments_are_restricted() {
             "function false true true",
             "false true false true 0 get caller 1 set caller",
             "true",
-            "undefined undefined undefined ok",
+            "null null true ok",
             "TypeError TypeError TypeError",
             "length,name,constructor,caller,arguments,apply,bind,call,toString",
         ])
+    );
+}
+
+/// The legacy `caller` of a non-strict ordinary function (M3C-2; the steps of SpiderMonkey's
+/// CallerGetter and the es-legacy-function-reflection proposal): `f.caller` is the function of
+/// the frame below the topmost activation of `f`, past eval code (`tests/eval.rs`
+/// `legacy_caller_skips_eval_code`), if that is a non-strict ordinary function, else null (a
+/// built-in caller such as `Array.prototype.map` or `Reflect.apply`, strict code, script
+/// code); null when `f` does not run. `caller` and `arguments` share one getter (test262
+/// `caller-arguments/accessor-properties.js`), so `f.arguments` gives the same value. node
+/// v26.14.0 differs on 2 lines: on line 1 it runs the script as a CommonJS function and V8
+/// skips the `Reflect.apply` frame (`[Function (anonymous)] true null [Function
+/// (anonymous)]`), and on line 5 V8 has a getter per key, so `a2.arguments` is an arguments
+/// object (`false null`). Lines 2-4 are node's. On the base the getter gave undefined.
+#[test]
+fn legacy_caller_follows_the_stack() {
+    assert_eq!(
+        run_both(
+            "function callee() { return callee.caller; }
+             function direct() { return callee(); }
+             print(callee(), direct() === direct, [0].map(callee)[0], Reflect.apply(callee, undefined, []));
+             (function () { 'use strict'; print(callee()); })();
+             function outerA(x) { function inner() { return inner.caller === outerA; } return inner(); }
+             print(outerA(7));
+             function rec(n) { return n ? rec(n - 1) : rec.caller === rec; }
+             print(rec(2));
+             function a2() { return a2.arguments === a2.caller; }
+             function c2() { return a2(); }
+             print(c2(), a2.arguments);"
+        ),
+        lines(&["null true null null", "null", "true", "true", "true null"])
     );
 }

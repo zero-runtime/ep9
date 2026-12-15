@@ -105,13 +105,13 @@ pub(crate) static RUNTIME_TABLE: RuntimeTable = RuntimeTable {
     load_global: rt_load_global,
     alloc_site: rt_alloc_site,
     clone_widen: rt_clone_widen,
+    tail: RUNTIME_TABLE_TAIL,
 };
 #[cfg(feature = "spike-native")]
 impl RuntimeTable {
-    /// The entries in declaration order: name, byte offset, function type. The list is an
-    /// H13 index list (H13-Q3, M3-P1 SP-UNIT): native code and unit text call an entry by its
-    /// offset, so the list is append-only (`crates/ep9_vm/tests/golden/runtime-table.txt`).
-    pub const ENTRIES: [(&'static str, usize, &'static str); 14] = [
+    /// The entries in declaration order (name, byte offset, function type; 14 on: `TAIL_ENTRIES`),
+    /// an append-only H13 index list (H13-Q3; `crates/ep9_vm/tests/golden/runtime-table.txt`).
+    pub const ENTRIES: [(&'static str, usize, &'static str); ENTRY_COUNT] = with_tail([
         ("poll", layout::RT_POLL, "RtFn0"),
         ("call_any", layout::RT_CALL_ANY, "RtFn1"),
         ("add", layout::RT_ADD, "RtFn2"),
@@ -126,7 +126,7 @@ impl RuntimeTable {
         ("load_global", layout::RT_LOAD_GLOBAL, "RtFn0"),
         ("alloc_site", layout::RT_ALLOC_SITE, "RtFn2"),
         ("clone_widen", layout::RT_CLONE_WIDEN, "RtFn3"),
-    ];
+    ]);
 
     /// The one runtime table of the process (every isolate's `Cx::runtime_table` points at it).
     /// SP-UNIT's loader resolves the unit's runtime-table link cell to it (an external
@@ -667,7 +667,7 @@ pub enum InstallError {
     /// A class constructor where T0 never enters it natively: a spike install, a Baseline
     /// install or any `spike-native` build (`installs_class_code`; `[[Call]]` always throws).
     ClassConstructor,
-    /// A generator function (M2-P1-R1; for [`install_code`] also an async or async generator
+    /// A generator function (M2-P1-R1; for `install_code` also an async or async generator
     /// function): its frames are entered at the `SwitchOnGeneratorState` prologue on every
     /// resume (`call::run_resumed`, T0 only), and native code has no suspend or resume path.
     Generator,
@@ -1650,32 +1650,11 @@ pub(crate) unsafe fn install_code(
     kind: DispatchKind,
     code: Range<usize>,
 ) -> Result<CodeEntry, InstallError> {
-    if !matches!(kind, DispatchKind::Baseline | DispatchKind::AotBaseline) {
-        return Err(InstallError::Kind(kind));
-    }
-    if fi.host.is_some() || !fi.is_bytecode() || fi.code.is_null() {
-        return Err(InstallError::NotBytecode);
-    }
-    if fi.is_class_constructor() && !installs_class_code(kind) {
-        return Err(InstallError::ClassConstructor);
-    }
-    if fi.is_generator() || fi.is_async_function() || fi.is_async_generator() {
-        return Err(InstallError::Generator);
-    }
-    if fi.slot.kind_byte() != DispatchKind::Interp as u8 {
-        return Err(InstallError::AlreadyNative);
-    }
-    let entry = CodeEntry {
-        kind,
-        start: code.start,
-        len: code.end.saturating_sub(code.start),
-        function: core::ptr::from_ref(fi).addr(),
-    };
-    rt.registry
-        .borrow_mut()
-        .register(entry)
-        .map_err(InstallError::Registry)?;
-    fi.slot.install(kind, code.start);
+    // The checks and the registry entry are `register_code` (at the end of the file, T1 PR 3):
+    // one check list for both. The slot write stays the last step.
+    // SAFETY: the caller's contract, which is the contract of `register_code`.
+    let entry = unsafe { register_code(rt, fi, kind, code) }?;
+    fi.slot.install(kind, entry.start);
     Ok(entry)
 }
 
@@ -1969,5 +1948,343 @@ pub(crate) fn native_callee_for<'a>(callee: u64, new_target: u64) -> Option<&'a 
         native_callee(callee)
     } else {
         native_construct_callee(callee)
+    }
+}
+
+// ---- the registry half of `install_code` (T1 PR 3, route TIER-JITDUMP-SEAT) -----------------
+//
+// At the end of the file, so no cited line above moves (`install_code` keeps line 1647).
+
+/// The registry half of [`install_code`]: every check of it, then the [`CodeEntry`] in the
+/// isolate's code registry. It writes no slot: the caller writes it last
+/// ([`install_code`], or `tier::Registered::commit` after the profiler step, H38 D6). Refused
+/// as [`install_code`] refuses, before the registry changes.
+///
+/// # Safety
+/// As [`install_code`]. Also: until the slot write, the caller keeps the entry or takes it
+/// back (`CodeRegistry::unregister` of its start).
+pub(crate) unsafe fn register_code(
+    rt: &Runtime,
+    fi: &FunctionInfo,
+    kind: DispatchKind,
+    code: Range<usize>,
+) -> Result<CodeEntry, InstallError> {
+    if !matches!(kind, DispatchKind::Baseline | DispatchKind::AotBaseline) {
+        return Err(InstallError::Kind(kind));
+    }
+    if fi.host.is_some() || !fi.is_bytecode() || fi.code.is_null() {
+        return Err(InstallError::NotBytecode);
+    }
+    if fi.is_class_constructor() && !installs_class_code(kind) {
+        return Err(InstallError::ClassConstructor);
+    }
+    if fi.is_generator() || fi.is_async_function() || fi.is_async_generator() {
+        return Err(InstallError::Generator);
+    }
+    if fi.slot.kind_byte() != DispatchKind::Interp as u8 {
+        return Err(InstallError::AlreadyNative);
+    }
+    let entry = CodeEntry {
+        kind,
+        start: code.start,
+        len: code.end.saturating_sub(code.start),
+        function: core::ptr::from_ref(fi).addr(),
+    };
+    rt.registry
+        .borrow_mut()
+        .register(entry)
+        .map_err(InstallError::Registry)?;
+    Ok(entry)
+}
+
+// ---- T1 stage S4b PR 4a: RuntimeTable entries 14-19 (the S4 design §4, §5, §9, §11 row 5) ---
+//
+// At the end of the file, so no cited line above moves (the 2 lines of the table literal and
+// of `ENTRIES` keep the lines below them in place). The entries and their result rules:
+// `layout::RuntimeTableTail`.
+//
+// ```text
+// T1 code (form N) --class S--> step1(cx, fp, off, acc) --> enter --> RETURN_PC of fp = Exit stub
+//   --> step_one::step (one arm of the match loop) --> RETURN_PC back --> acc | 0 + Cx.out_*
+// --class F--> family_number / family_access: the family test, then the same as step1
+// --leave----> run_t0(cx, fp, off, acc): Cx.out_pc = Exit stub    --> acc
+//                                        Cx.out_fp below fp       --> pend acc again, 0
+//                                        else: RETURN_PC of fp = Exit stub, T0 runs from
+//                                        (out_pc, out_fp, acc) until fp returns --> its result
+// --a call in the window--> record_call(cx, fp, off, slot) --> profile::record_call
+// --a back edge at budget 0--> poll_loop(cx, fp, off, slot) --> record_jump_loop, interrupt_at
+// ```
+
+/// The tail of the process table (`RuntimeTable::tail`, entries 14 on).
+const RUNTIME_TABLE_TAIL: crate::layout::RuntimeTableTail = crate::layout::RuntimeTableTail {
+    step1: rt_step1,
+    run_t0: rt_run_t0,
+    record_call: rt_record_call,
+    poll_loop: rt_poll_loop,
+    family_number: rt_family_number,
+    family_access: rt_family_access,
+};
+
+/// The entries from 14 on in declaration order (the tail of `RuntimeTable::ENTRIES`).
+#[cfg(feature = "spike-native")]
+const TAIL_ENTRIES: [(&str, usize, &str); 6] = [
+    ("step1", layout::RT_STEP1, "RtFn1"),
+    ("run_t0", layout::RT_RUN_T0, "RtFn1"),
+    ("record_call", layout::RT_RECORD_CALL, "RtFn1"),
+    ("poll_loop", layout::RT_POLL_LOOP, "RtFn1"),
+    ("family_number", layout::RT_FAMILY_NUMBER, "RtFn1"),
+    ("family_access", layout::RT_FAMILY_ACCESS, "RtFn1"),
+];
+
+/// The length of `RuntimeTable::ENTRIES`: the 14 entries of its literal, then [`TAIL_ENTRIES`].
+#[cfg(feature = "spike-native")]
+const ENTRY_COUNT: usize = 14 + TAIL_ENTRIES.len();
+
+/// `head` (entries 0-13), then [`TAIL_ENTRIES`].
+#[cfg(feature = "spike-native")]
+const fn with_tail(
+    head: [(&'static str, usize, &'static str); 14],
+) -> [(&'static str, usize, &'static str); ENTRY_COUNT] {
+    let mut all = [("", 0, ""); ENTRY_COUNT];
+    let mut i = 0;
+    while i < ENTRY_COUNT {
+        all[i] = if i < 14 {
+            head[i]
+        } else {
+            TAIL_ENTRIES[i - 14]
+        };
+        i += 1;
+    }
+    all
+}
+
+/// The `Exit` stub as the return pc of frame `fp` (the entry-frame form, S4 design §5), while a
+/// step entry or the T0 run of `run_t0` runs: `error::unwind` then stops at `fp` (the exception
+/// stays pending, `Cx::out_pc` is the stub) and a `Return` of `fp` goes to the stub, so no state
+/// of a frame below `fp` comes back to T1 code. A stack trace reads the caller's offset from its
+/// offset slot instead (`error::capture`), which the caller's call wrote (`Runtime::enter`).
+/// Gives the return pc word to put back ([`restore_return_pc`]).
+///
+/// # Safety
+/// `fp` is a live frame.
+unsafe fn exit_as_return_pc(fp: *mut u64) -> u64 {
+    // SAFETY: caller contract: the header slot of a live frame.
+    unsafe {
+        let saved = *fp.offset(slot::RETURN_PC);
+        *fp.offset(slot::RETURN_PC) = crate::frame::native_of(EXIT_STUB.as_ptr());
+        saved
+    }
+}
+
+/// Puts back the return pc word `saved` of frame `fp` ([`exit_as_return_pc`]). After a
+/// `Return` of `fp` the slot is above the top frame, and the write is dead.
+///
+/// # Safety
+/// `fp` is the frame of [`exit_as_return_pc`], and no frame was pushed over its header.
+unsafe fn restore_return_pc(fp: *mut u64, saved: u64) {
+    // SAFETY: caller contract.
+    unsafe { *fp.offset(slot::RETURN_PC) = saved };
+}
+
+/// The step result of an internal error (already thrown): the `Exit` stub with accumulator 0.
+fn step_exit(cx: &mut Cx, fp: *mut u64) -> u64 {
+    let to = (fp, EXIT_STUB.as_ptr(), 0);
+    crate::interp::dsl::step_result(cx, fp, core::ptr::null(), to)
+}
+
+/// `step1` and the family entries: [`enter`], the family test of the opcode at `off` (`None`:
+/// every opcode), then `step_one::step` with the `Exit` stub as the return pc of `fp`.
+///
+/// # Safety
+/// As [`rt_poll`].
+unsafe fn step_entry(
+    cx: *mut NativeCx,
+    fp: *mut u64,
+    off: u32,
+    acc: u64,
+    family: Option<crate::tier::Family>,
+) -> u64 {
+    // SAFETY: caller contract.
+    let (cx, pc) = unsafe { enter(cx, fp, off) };
+    let Some(pc) = pc else {
+        bad_offset(cx, off);
+        return step_exit(cx, fp);
+    };
+    if let Some(want) = family {
+        // SAFETY: `pc` lies in verified bytecode (`enter`), and a prefix is followed by its
+        // opcode byte.
+        let b = unsafe { *pc };
+        let op = match Opcode::from_u8(b).and_then(Opcode::prefix_scale) {
+            // SAFETY: as above.
+            Some(_) => Opcode::from_u8(unsafe { *pc.add(1) }),
+            None => Opcode::from_u8(b),
+        };
+        if op.and_then(crate::tier::family_of) != Some(want) {
+            let name = op.map_or_else(|| format!("byte {b}"), |o| format!("{o:?}"));
+            let msg = format!(
+                "ep9 internal error: native code passed opcode {name} at bytecode offset {off} \
+                 to the {want:?} family entry"
+            );
+            throw_error(cx, ErrorKind::Error, &msg);
+            return step_exit(cx, fp);
+        }
+    }
+    // SAFETY: `fp` is the live frame of the caller (caller contract); the step pushes frames
+    // above it only.
+    let saved = unsafe { exit_as_return_pc(fp) };
+    // SAFETY: `pc` is an instruction start of verified code in the live frame `fp`, which
+    // `enter` published.
+    let r = unsafe { crate::interp::step_one::step(cx, pc, fp, acc) };
+    // SAFETY: as above.
+    unsafe { restore_return_pc(fp, saved) };
+    r
+}
+
+/// The instruction at `off` of frame `fp` and its feedback slot operand, for a recording
+/// entry: `None` if `off` holds no instruction or the instruction is not one of `ok`.
+fn site_insn(
+    fp: *mut u64,
+    off: u32,
+    ok: impl Fn(Opcode) -> bool,
+) -> Option<(ep9_bytecode::Instruction<'static>, u64)> {
+    let fi = FrameRef(fp).info();
+    // SAFETY: the code of a bytecode FunctionInfo is `code_len` bytes of verified bytecode
+    // that lives as long as the function (`enter` checked that `off` lies in it).
+    let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+    let insn = ep9_bytecode::decode_at(code, off).ok()?;
+    if !ok(insn.opcode) {
+        return None;
+    }
+    let operands = insn.opcode.info().operands;
+    let i = operands
+        .iter()
+        .position(|o| matches!(o.kind, ep9_bytecode::OperandKind::Slot))?;
+    let slot = u64::from(insn.operand(i) as u32);
+    Some((insn, slot))
+}
+
+native_fns! {
+    /// [`RuntimeTableTail::step1`](crate::layout::RuntimeTableTail::step1).
+    ///
+    /// # Safety
+    /// As [`rt_poll`].
+    unsafe fn rt_step1(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
+        // SAFETY: caller contract.
+        unsafe { step_entry(cx, fp, off, acc, None) }
+    }
+
+    /// [`RuntimeTableTail::run_t0`](crate::layout::RuntimeTableTail::run_t0).
+    ///
+    /// # Safety
+    /// As [`rt_poll`]; `Cx::out_fp` and `Cx::out_pc` hold the state that the last step entry
+    /// or `unwind` gave, and `acc` is its accumulator.
+    unsafe fn rt_run_t0(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
+        // SAFETY: caller contract.
+        let (cx, pc) = unsafe { enter(cx, fp, off) };
+        if pc.is_none() {
+            return bad_offset(cx, off);
+        }
+        let (to_fp, to_pc) = (cx.out_fp, cx.out_pc);
+        if core::ptr::eq(to_pc, EXIT_STUB.as_ptr()) {
+            // A return of `fp` (the result), or an exception that left it (0, pending).
+            return acc;
+        }
+        if to_fp.addr() < fp.addr() {
+            // `unwind` found a handler in a frame below `fp` (it took the exception): pend it
+            // again, so the native caller unwinds from its own instruction to that handler.
+            return cx.rt().throw_value(acc);
+        }
+        // SAFETY: `fp` is the live frame of the caller; T0 pushes frames above it only.
+        let saved = unsafe { exit_as_return_pc(fp) };
+        // SAFETY: the state that a step entry or `unwind` gave: `to_pc` is an instruction
+        // start of verified code in the live frame `to_fp`, which is `fp` or a frame above
+        // it, and `fp` now returns to the `Exit` stub.
+        let r = unsafe { crate::interp::run_from(cx, to_pc, to_fp, acc) };
+        // SAFETY: as above.
+        unsafe { restore_return_pc(fp, saved) };
+        r
+    }
+
+    /// [`RuntimeTableTail::record_call`](crate::layout::RuntimeTableTail::record_call).
+    ///
+    /// # Safety
+    /// As [`rt_poll`].
+    unsafe fn rt_record_call(cx: *mut NativeCx, fp: *mut u64, off: u32, slot: u64) -> u64 {
+        use Opcode as O;
+        // SAFETY: caller contract.
+        let (cx, pc) = unsafe { enter(cx, fp, off) };
+        let Some(pc) = pc else {
+            return bad_offset(cx, off);
+        };
+        let calls = |o: Opcode| {
+            matches!(
+                o,
+                O::CallAnyReceiver
+                    | O::CallProperty
+                    | O::CallProperty0
+                    | O::CallProperty1
+                    | O::CallProperty2
+                    | O::CallUndefinedReceiver
+                    | O::CallUndefinedReceiver0
+                    | O::CallUndefinedReceiver1
+                    | O::CallUndefinedReceiver2
+                    | O::CallWithSpread
+            )
+        };
+        let Some((insn, s)) = site_insn(fp, off, calls).filter(|&(_, s)| s == slot) else {
+            return bad_site(cx, off, slot);
+        };
+        // Operand 0 of each of these opcodes is the callee register.
+        let o = insn.operand(0) as isize;
+        let r = if o < 0 { o - HEADER as isize } else { o };
+        // SAFETY: a register operand of verified code names a slot of the live frame `fp`.
+        let callee = unsafe { *fp.offset(r) };
+        // SAFETY: `fp` is the live top frame and `pc` its instruction, which ends at
+        // `pc + size` (St contract).
+        let mut st = unsafe {
+            crate::interp::St::new(cx, pc, fp, UNDEFINED, pc.add(insn.size() as usize))
+        };
+        crate::profile::record_call(&mut st, crate::interp::dsl::FSlot(s as u32), callee);
+        crate::frame::TRUE
+    }
+
+    /// [`RuntimeTableTail::poll_loop`](crate::layout::RuntimeTableTail::poll_loop).
+    ///
+    /// # Safety
+    /// As [`rt_poll`].
+    unsafe fn rt_poll_loop(cx: *mut NativeCx, fp: *mut u64, off: u32, slot: u64) -> u64 {
+        // SAFETY: caller contract.
+        let (cx, pc) = unsafe { enter(cx, fp, off) };
+        let Some(pc) = pc else {
+            return bad_offset(cx, off);
+        };
+        let jump_loop = |o: Opcode| o == Opcode::JumpLoop;
+        let Some((insn, s)) = site_insn(fp, off, jump_loop).filter(|&(_, s)| s == slot) else {
+            return bad_site(cx, off, slot);
+        };
+        // SAFETY: as in `rt_record_call`.
+        let mut st = unsafe {
+            crate::interp::St::new(cx, pc, fp, UNDEFINED, pc.add(insn.size() as usize))
+        };
+        crate::profile::record_jump_loop(&mut st, crate::interp::dsl::FSlot(s as u32));
+        slow::interrupt_at(st.cx, fp, pc)
+    }
+
+    /// [`RuntimeTableTail::family_number`](crate::layout::RuntimeTableTail::family_number).
+    ///
+    /// # Safety
+    /// As [`rt_poll`].
+    unsafe fn rt_family_number(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
+        // SAFETY: caller contract.
+        unsafe { step_entry(cx, fp, off, acc, Some(crate::tier::Family::Number)) }
+    }
+
+    /// [`RuntimeTableTail::family_access`](crate::layout::RuntimeTableTail::family_access).
+    ///
+    /// # Safety
+    /// As [`rt_poll`].
+    unsafe fn rt_family_access(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
+        // SAFETY: caller contract.
+        unsafe { step_entry(cx, fp, off, acc, Some(crate::tier::Family::Access)) }
     }
 }

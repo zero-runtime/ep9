@@ -1,0 +1,21 @@
+typeof -> function,structuredClone,2
+global -> function,true,true,true,true
+no args -> throws TypeError ERR_MISSING_ARGS "The \"The value argument must be specified\" argument must be specified" true
+undefined -> undefined
+options 1 -> throws TypeError ERR_INVALID_ARG_TYPE "Failed to execute 'structuredClone': Options cannot be converted to a dictionary" true
+options string -> throws TypeError ERR_INVALID_ARG_TYPE "Failed to execute 'structuredClone': Options cannot be converted to a dictionary" true
+options function -> 1
+options null -> 1
+transfer undefined -> 1
+transfer 1 -> throws TypeError ERR_INVALID_ARG_TYPE "Failed to execute 'structuredClone': transfer in Options cannot be converted to sequence." true
+transfer object -> throws TypeError ERR_INVALID_ARG_TYPE "Failed to execute 'structuredClone': transfer in Options cannot be converted to sequence." true
+transfer string -> throws TypeError ERR_INVALID_ARG_TYPE "Failed to execute 'structuredClone': transfer in Options cannot be converted to sequence." true
+transfer null -> throws TypeError ERR_INVALID_ARG_TYPE "Failed to execute 'structuredClone': transfer in Options cannot be converted to sequence." true
+transfer [1] -> throws TypeError ERR_INVALID_ARG_TYPE "Failed to execute 'structuredClone': transfer in Options[0] is not an object." true
+transfer [ab, 1] -> throws TypeError ERR_INVALID_ARG_TYPE "Failed to execute 'structuredClone': transfer in Options[1] is not an object." true
+transfer getter -> throws Error undefined "g" true
+transfer iterator throws -> throws Error undefined "it" true
+transfer iterator -> 0,2,2
+transfer bad next -> throws TypeError ERR_INVALID_ARG_TYPE "Failed to execute 'structuredClone': transfer in Options cannot be converted to sequence." true
+transfer bad result -> throws TypeError ERR_INVALID_ARG_TYPE "Failed to execute 'structuredClone': transfer in Options cannot be converted to sequence." true
+set global -> 5,true

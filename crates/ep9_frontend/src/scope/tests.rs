@@ -1194,7 +1194,7 @@ pub(crate) enum Why {
     /// Annex B: oxc moves every block function to the var scope, even when B.3.2 skips it,
     /// and merges it with an existing `var`/function (one symbol declared at the first site).
     AnnexB,
-    /// oxc merges a `catch (e)` parameter and a `var e` in its block into one symbol.
+    /// oxc 0.158.0 merged a `catch (e)` and a `var e` into one symbol; 0 since 0.160.0 (#28739).
     CatchVar,
     /// Not explained: a bug in one of the two.
     Other,

@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ep9
+Subject: [PATCH] Hold U+017F and U+212A in \w of a class with i and u
+
+WordCharacters (ECMA-262 22.2.2.9.4): with i and u, \w also holds the
+characters whose simple case folding is a basic word character, U+017F
+(folds to s) and U+212A (folds to k), and \W is the complement of that
+set. A class escape in a bracket added the ASCII set only. The bracket
+is case-expanded at its end, so in [^\W] the complement of the ASCII
+word characters held U+017F and U+212A, the expansion added s, S, k and
+K, and /[^\W]/iu did not match "S" (node: it matches).
+
+A \w or \W class atom now holds U+017F and U+212A when i and u are
+set. Without i or without u it does not change; the v mode class set
+path is not changed.
+
+Test: tests/unicode_icase_word_class.rs.
+---
+ src/parse.rs                      | 28 +++++++++++-----
+ tests/unicode_icase_word_class.rs | 53 +++++++++++++++++++++++++++++++
+ 2 files changed, 73 insertions(+), 8 deletions(-)
+ create mode 100644 tests/unicode_icase_word_class.rs
+
+diff --git a/src/parse.rs b/src/parse.rs
+index 5e5e100..025058a 100644
+--- a/src/parse.rs
++++ b/src/parse.rs
+@@ -372,14 +372,25 @@ fn make_bracket_class(
+     ir::Node::Bracket(BracketContents { invert: false, cps })
+ }
+ 
+-fn add_class_atom(bc: &mut BracketContents, atom: ClassAtom) {
++/// Adds `atom` to the class `bc`. `icase_unicode`: the `i` and `u` flags are both set.
++fn add_class_atom(bc: &mut BracketContents, atom: ClassAtom, icase_unicode: bool) {
+     match atom {
+         ClassAtom::CodePoint(c) => bc.cps.add_one(c),
+         ClassAtom::CharacterClass {
+             class_type,
+             positive,
+         } => {
+-            bc.cps.add_set(codepoints_from_class(class_type, positive));
++            // WordCharacters (ECMA-262 22.2.2.9.4): with i and u, \w also holds the characters
++            // whose simple case folding is a basic word character (U+017F, U+212A), so
++            // [^\W] matches them and their foldings. The set of the class is case-expanded
++            // later, but the complement of \W must not hold U+017F and U+212A first: then its
++            // expansion would add s, S, k and K.
++            let mut cps = codepoints_from_class_positive(class_type);
++            if icase_unicode && class_type == CharacterClassType::Words {
++                cps.add_one(0x017F);
++                cps.add_one(0x212A);
++            }
++            bc.cps.add_set(if positive { cps } else { cps.inverted() });
+         }
+         ClassAtom::Range { iv, negate } => {
+             if negate {
+@@ -855,6 +866,7 @@ where
+     fn consume_bracket(&mut self) -> Result<ir::Node, Error> {
+         self.consume('[');
+         let invert = self.try_consume('^');
++        let iu = self.flags.icase && self.flags.unicode;
+         let mut result = BracketContents {
+             invert,
+             cps: CodePointSet::default(),
+@@ -882,14 +894,14 @@ where
+ 
+             // Check for a dash; we may have a range.
+             if !self.try_consume('-') {
+-                add_class_atom(&mut result, first);
++                add_class_atom(&mut result, first, iu);
+                 continue;
+             }
+ 
+             let Some(second) = self.try_consume_bracket_class_atom()? else {
+                 // No second atom. For example: [a-].
+-                add_class_atom(&mut result, first);
+-                add_class_atom(&mut result, ClassAtom::CodePoint(u32::from('-')));
++                add_class_atom(&mut result, first, iu);
++                add_class_atom(&mut result, ClassAtom::CodePoint(u32::from('-')), iu);
+                 continue;
+             };
+ 
+@@ -914,9 +926,9 @@ where
+             }
+ 
+             // If it does not match a range treat as any match single characters.
+-            add_class_atom(&mut result, first);
+-            add_class_atom(&mut result, ClassAtom::CodePoint(u32::from('-')));
+-            add_class_atom(&mut result, second);
++            add_class_atom(&mut result, first, iu);
++            add_class_atom(&mut result, ClassAtom::CodePoint(u32::from('-')), iu);
++            add_class_atom(&mut result, second, iu);
+         }
+     }
+ 
+diff --git a/tests/unicode_icase_word_class.rs b/tests/unicode_icase_word_class.rs
+new file mode 100644
+index 0000000..acb7cb2
+--- /dev/null
++++ b/tests/unicode_icase_word_class.rs
+@@ -0,0 +1,53 @@
++//! WordCharacters (ECMA-262 22.2.2.9.4): with `i` and `u`, `\w` also holds the characters
++//! whose simple case folding is a basic word character, U+017F (folds to s) and U+212A (folds
++//! to k), and `\W` is the complement of that set. In a class, `[^\W]` was the complement of
++//! the case-expanded complement of the ASCII word characters: U+017F and U+212A were in the
++//! complement, so the expansion added s, S, k and K, and `[^\W]` did not match them. Expected
++//! results: node v26.14.0 (test262 staging/sm/RegExp/unicode-ignoreCase-escape.js).
++#![cfg(feature = "utf16")]
++
++use regress::Regex;
++
++/// Which of S, s, U+017F, K, k, U+212A and ! `pattern` with `flags` matches, as "1" and "0".
++fn row(pattern: &str, flags: &str) -> String {
++    let re = Regex::with_flags(pattern, flags).unwrap();
++    ["S", "s", "\u{17F}", "K", "k", "\u{212A}", "!"]
++        .iter()
++        .map(|c| {
++            let text: Vec<u16> = c.encode_utf16().collect();
++            let found = if flags.contains('u') {
++                re.find_from_utf16(&text, 0).next().is_some()
++            } else {
++                re.find_from_ucs2(&text, 0).next().is_some()
++            };
++            if found { '1' } else { '0' }
++        })
++        .collect()
++}
++
++#[test]
++fn word_class_escapes_with_i_and_u() {
++    for (pattern, flags, want) in [
++        (r"\w", "iu", "1111110"),
++        (r"\W", "iu", "0000001"),
++        (r"[\w]", "iu", "1111110"),
++        (r"[\W]", "iu", "0000001"),
++        (r"[^\w]", "iu", "0000001"),
++        (r"[^\W]", "iu", "1111110"),
++        (r"[\W\d]", "iu", "0000001"),
++        (r"[^\W\d]", "iu", "1111110"),
++    ] {
++        assert_eq!(row(pattern, flags), want, "/{pattern}/{flags}");
++    }
++}
++
++#[test]
++fn word_class_escapes_without_i_or_u_do_not_change() {
++    for (pattern, flags, want) in [
++        (r"[^\W]", "i", "1101100"),
++        (r"[\W]", "i", "0010011"),
++        (r"[^\W]", "u", "1101100"),
++    ] {
++        assert_eq!(row(pattern, flags), want, "/{pattern}/{flags}");
++    }
++}

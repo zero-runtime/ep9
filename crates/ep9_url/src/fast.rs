@@ -1,0 +1,2352 @@
+// Ported for ep9 from ada-url include/ada/parser.h at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
+// Ported for ep9 from ada-url src/parser.cpp at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
+// Ported for ep9 from ada-url src/implementation.cpp at 75f282df6bdc87dcb8c1e0b25065915cbe1b4a28 (v4.1.1).
+// ada-url is MIT OR Apache-2.0; ep9 takes the MIT side: the text is in THIRD-PARTY-LICENSE (entry "ada-url (MIT)").
+
+//! The fast paths (R38 phase U5a, sections 3 and 10.4): the class tables, the scalar scanners
+//! and the 3 fast paths of ada's `parser.cpp:1-1839` (declared at `parser.h:79-95`), and the 2
+//! `can_parse` fronts of `implementation.cpp:35-397`. They are for speed only. Each one gives
+//! the result of the general parser, byte for byte (the href and the 8 offsets), or declines
+//! (`None`); then the general parser runs.
+//!
+//! ```text
+//!  parse_url_impl, the STORE_VALUES form (parser.rs fast_entry, ada :1902-1946)
+//!   no base   "????://" or "?????://", the host not an IP literal, no '@' before the first
+//!             / ? # (authority_has_at)
+//!             try_parse_simple_absolute                                       :1283-1653
+//!               "http://" "https://" "ws://" "wss://" "ftp://" (lower case), then not / \,
+//!               not a digit, not [
+//!               the host: scan_plain_host (K_HOST_CLASS), 1 ..= 253 bytes, not "ends in a
+//!               number", no "xn-"
+//!               ':' after it ──► finish_simple_absolute_with_port              :1009-1277
+//!               the rest: scan_path_run, scan_query_run, scan_hash_run (scan_rest)
+//!                 every byte copyable, no dot segment: the href is the input (a "/" when
+//!                 there is no path; the port in its canonical form, the default port off)
+//!                 else, when there is no tab, LF or CR and no C0 control or space at the
+//!                 end: the host is kept; parse_path, update_base_search and
+//!                 update_unencoded_base_hash finish the URL
+//!   a base    try_parse_simple_relative                                       :1655-1838
+//!             a special base (not file, not an opaque path); "/p", "p", "?q" or "#f" with
+//!             every byte copyable, no dot segment, no ':' before the first / ? #
+//!   a hit     the href against the limit (ada :1931), the URL out; else the state machine
+//!
+//!  can_parse with no base (lib.rs, ada :467-489)
+//!   try_can_parse_clean_http      "http://" or "https://" + a host of [a-z0-9-._~]  :89-173
+//!   try_can_parse_absolute_fast   a special scheme (not file), the authority in 1 pass
+//!                                                                                  :187-397
+//!   Some(r): r (and the size rule of can_parse); None: the general can_parse
+//! ```
+//!
+//! **The scanners and their SIMD bodies (R38 sections 4.4 and 5.2).** The scanners here are
+//! ada's scalar loops (the bodies ada builds for a target with no SSE2 and no NEON), plus 2
+//! SWAR forms on `u64` words that ada has too: the 8-byte scheme compare (ada's little-endian
+//! form; `from_le_bytes` gives it on every target) and `eight_clean_http_host_bytes`. Phase
+//! U5b (`simd/scan.rs`, table url-scan) adds the SIMD bodies of the 5 scanners: the SSSE3,
+//! NEON and simd128 nibble tables (`make_stop_nibble_tables`, built from the class tables
+//! here), the SSE2 compares (`parser.cpp:144-351` and the `#if` blocks of the scanners). Each
+//! scanner below (`authority_has_at`, `scan_plain_host`, `scan_path_run`, `scan_query_run`,
+//! `scan_hash_run`) calls the body of the table for the process; its scalar loop is the scalar
+//! twin (`*_scalar`, `scan_stop_run`), which the twin tests of `simd` hold every body to, and
+//! which the SIMD bodies run for the bytes after their last 16-byte window (`*_from`). Every
+//! body gives the scalar loop's answer, `authority_has_at` too (ada's SIMD bodies of it read
+//! one 16-byte window, the port's read on: `simd/scan.rs` module docs).
+//!
+//! **The tests.** "fast = general" (R38 section 9.6, the U5a done line): the unit tests here
+//! (ada's `try_parse_simple_absolute_ada_url`, each rule of each path, its scanners),
+//! `tests/support/fast_paths.rs` (every L1 data input through both paths; seeded inputs; ada's
+//! `simple_absolute_fuzz` and `simple_absolute_roller_fuzz`), and the fuzz targets
+//! `url_fast_paths` and `url_can_parse`.
+//!
+//! **Where the port differs from ada.** ada's relative fast path starts from a whole copy of
+//! the base (`out = base`, `parser.cpp:1765`), then clears what the input replaces. The port
+//! does 2 things another way, so that a hit equals the general result as a whole `Url` (its
+//! derived `PartialEq` reads every field):
+//!
+//! ```text
+//!  the host type   ada's copy keeps the base's (IPv4, IPv6); ada's general path copies the
+//!                  host with update_host_to_base_host, which leaves the default. ada's 2 paths
+//!                  differ there (ada_get_host_type shows it); the port's hit takes the default,
+//!                  as its general path does
+//!  the buffer      ada's copy holds the whole base (clear_hash and clear_search resize, never
+//!                  shrink); the port copies only the part of the base that the result keeps,
+//!                  so a hit does not hold the base's query and fragment (or, for "/p", its
+//!                  path; for "p", the last segment of its path), into a buffer with room for
+//!                  the result and no more (a fallible reserve: a size the target cannot give
+//!                  declines). The bytes and the offsets are the same
+//! ```
+//!
+//! `can_parse_with` checks the input length before the fronts (ada runs its fronts first, so
+//! that it reads its global limit only when it needs it; the port's limit is a field of
+//! `Options`): the result is the same, and an input over the limit is not scanned.
+//!
+//! The C++ forms and their Rust forms:
+//!
+//! ```text
+//!  template <class result_type>             the url_aggregator branch only (ada::url is out,
+//!                                           R38 D-2)
+//!  bool, an out parameter; is_valid = true  Option<Url>: None is false; the Some is the
+//!                                           is_valid = true line (P-2)
+//!  goto scan_query, scan_query_boundary,    scan_rest: the state of each label, in a loop
+//!  scan_hash, after_rest (twice)            (the 2 copies in ada differ only in the search
+//!                                           form of a path that is not copyable; same result)
+//!  std::string_view::npos                   Option<usize>
+//!  size_t positions in the input            usize; each offset of the result is written by
+//!                                           hit_components or offset_of on a Flow with the
+//!                                           bound of the parse (P-3); a break declines
+//!  char host_buf[256]                       a 253-byte stack copy (the host is at most 253)
+//!  first8 via memcpy (little-endian)        u64::from_le_bytes of the first 8 bytes
+//! ```
+
+use crate::character_sets;
+use crate::checkers;
+use crate::components::{OMITTED, UrlComponents};
+use crate::scheme::{self, SchemeType};
+use crate::simd;
+use crate::tables;
+use crate::unicode;
+use crate::url::{Flow, HostType, Url, ix, offset_of};
+
+/// The class of a byte of a plain host: 0 a host byte, 1 a host delimiter (`/ ? # :`), 2
+/// reject (a C0 control, space, a byte at or above 0x7F, `< > @ [ \ ] ^ | %`). ada
+/// `k_host_class` (`parser.cpp:70-88`).
+pub(crate) const K_HOST_CLASS: [u8; 256] = tables::build!(u8, 2, |c| host_class(c));
+
+/// The class of byte `c` in [`K_HOST_CLASS`], as ada's consteval lambda gives it.
+const fn host_class(c: u8) -> u8 {
+    if c < 0x21 || c > 0x7E {
+        2
+    } else if matches!(c, b'/' | b'?' | b'#' | b':') {
+        1
+    } else if tables::has(b"<>@[\\]^|%", c) {
+        2
+    } else {
+        0
+    }
+}
+
+/// The class of a path byte: 0 copy, 1 `?` or `#`, 2 needs work (a C0 control, space, a byte
+/// at or above 0x7F, `" < > ` { } ^ \ %`). The apostrophe is copyable in a path. ada `k_path`
+/// (`parser.cpp:90-109`).
+pub(crate) const K_PATH: [u8; 256] =
+    tables::build!(u8, 2, |c| copy_class(c, b"\"<>`{}^\\%", b"?#"));
+
+/// The class of a byte of a special query: 0 copy, 1 `#`, 2 needs work (a C0 control, space, a
+/// byte at or above 0x7F, `" < > '`). The apostrophe must be encoded. ada `k_query`
+/// (`parser.cpp:111-126`).
+pub(crate) const K_QUERY: [u8; 256] = tables::build!(u8, 2, |c| copy_class(c, b"\"<>'", b"#"));
+
+/// The class of a fragment byte: 0 copy, 2 needs work (a C0 control, space, a byte at or above
+/// 0x7F, `" < > ``). `?`, `#` and `%` are copyable. ada `k_hash` (`parser.cpp:128-142`).
+pub(crate) const K_HASH: [u8; 256] = tables::build!(u8, 2, |c| copy_class(c, b"\"<>`", b""));
+
+/// The class of byte `c` in the path, query and fragment tables: 0 for 0x21 ..= 0x7E, then 2
+/// for the bytes of `work` and 1 for the bytes of `stop`; 2 for every other byte.
+const fn copy_class(c: u8, work: &[u8], stop: &[u8]) -> u8 {
+    if c < 0x21 || c > 0x7E || tables::has(work, c) {
+        2
+    } else if tables::has(stop, c) {
+        1
+    } else {
+        0
+    }
+}
+
+/// The number of decimal digits of a port (the URL Standard writes a port with no leading
+/// zero): ada `port_decimal_digit_count` (`parser.cpp:199-207`).
+fn port_decimal_digit_count(mut port: u32) -> u32 {
+    let mut digits = 1;
+    while port >= 10 {
+        port /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+/// Appends `:` and the decimal port: ada `append_canonical_port` (`parser.cpp:209-216`; ada
+/// writes the digits with `std::to_chars`).
+fn append_canonical_port(buffer: &mut Vec<u8>, port: u32) {
+    buffer.push(b':');
+    let mut digits = [0u8; 10];
+    let mut n = port;
+    let mut used = 0;
+    for slot in digits.iter_mut().rev() {
+        *slot = b'0' + (n % 10) as u8;
+        n /= 10;
+        used += 1;
+        if n == 0 {
+            break;
+        }
+    }
+    buffer.extend_from_slice(digits.get(digits.len() - used..).unwrap_or_default());
+}
+
+/// Whether an `@` is in the authority (from `host_start`) before the first `/`, `?` or `#`:
+/// ada `authority_has_at` (`parser.cpp:353-402`), with the body of table url-scan
+/// (`simd::scan`). The gate of `fast_entry` in `parser.rs`.
+pub(crate) fn authority_has_at(p: &[u8], host_start: usize) -> bool {
+    simd::scan::authority_has_at(p, host_start)
+}
+
+/// The scalar twin of [`authority_has_at`]: ada's scalar loop (`parser.cpp:392-401`).
+pub(crate) fn authority_has_at_scalar(p: &[u8], host_start: usize) -> bool {
+    for &c in p.get(host_start..).unwrap_or_default() {
+        if c == b'@' {
+            return true;
+        }
+        if matches!(c, b'/' | b'?' | b'#') {
+            return false;
+        }
+    }
+    false
+}
+
+/// What [`scan_plain_host`] found.
+#[derive(Debug, PartialEq)]
+pub(crate) struct PlainHost {
+    /// The first `/ ? # :` after the host, or the input length.
+    pub(crate) end: usize,
+    /// An ASCII upper-case letter in the host.
+    pub(crate) has_upper: bool,
+    /// A lower-case `x` in the host.
+    pub(crate) has_x: bool,
+}
+
+/// The end of a plain host from `start`, with its 2 flags; `None` when a byte of class 2 comes
+/// before the end (a forbidden host code point). ada `scan_plain_host` (`parser.cpp:418-598`),
+/// with the body of table url-scan (`simd::scan`).
+fn scan_plain_host(b: &[u8], start: usize) -> Option<PlainHost> {
+    simd::scan::scan_plain_host(b, start)
+}
+
+/// The scalar twin of [`scan_plain_host`]: ada's scalar loop (`parser.cpp:580-597`; ada's
+/// flags count host bytes only, also in its SIMD bodies).
+pub(crate) fn scan_plain_host_scalar(b: &[u8], start: usize) -> Option<PlainHost> {
+    scan_plain_host_from(b, start, false, false)
+}
+
+/// The scalar loop of [`scan_plain_host`] from `start` with the flags so far: the bytes that
+/// a SIMD body leaves after its last window.
+pub(crate) fn scan_plain_host_from(
+    b: &[u8],
+    start: usize,
+    mut has_upper: bool,
+    mut has_x: bool,
+) -> Option<PlainHost> {
+    for (i, &c) in b.iter().enumerate().skip(start) {
+        match tables::at(&K_HOST_CLASS, c) {
+            1 => {
+                return Some(PlainHost {
+                    end: i,
+                    has_upper,
+                    has_x,
+                });
+            }
+            2 => return None,
+            _ => {}
+        }
+        if c.is_ascii_uppercase() {
+            has_upper = true;
+        } else if c == b'x' {
+            has_x = true;
+        }
+    }
+    Some(PlainHost {
+        end: b.len(),
+        has_upper,
+        has_x,
+    })
+}
+
+/// Notes a `.` at `pos` that may start a dot segment: it is the first byte of the run, or it
+/// follows a `/`. ada `note_possible_dot_segment` (`parser.cpp:600-606`).
+pub(crate) fn note_possible_dot_segment(
+    b: &[u8],
+    pos: usize,
+    run_start: usize,
+    maybe_dot_segment: &mut bool,
+) {
+    if pos == run_start || pos.checked_sub(1).and_then(|p| b.get(p)) == Some(&b'/') {
+        *maybe_dot_segment = true;
+    }
+}
+
+/// Moves `i` to the first path byte of class 1 or 2 (or the end), noting a `.` that may start
+/// a dot segment: ada `scan_path_run` (`parser.cpp:656-825`), with the body of table url-scan
+/// (`simd::scan`).
+fn scan_path_run(b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool) {
+    simd::scan::scan_path_run(b, i, maybe_dot_segment);
+}
+
+/// The scalar twin of [`scan_path_run`]: ada's scalar loop (`parser.cpp:815-824`).
+pub(crate) fn scan_path_run_scalar(b: &[u8], i: &mut usize, maybe_dot_segment: &mut bool) {
+    let run_start = *i;
+    scan_path_run_from(b, i, run_start, maybe_dot_segment);
+}
+
+/// The scalar loop of [`scan_path_run`] from `i` for a run that started at `run_start`: the
+/// bytes that a SIMD body leaves after its last window.
+pub(crate) fn scan_path_run_from(
+    b: &[u8],
+    i: &mut usize,
+    run_start: usize,
+    maybe_dot_segment: &mut bool,
+) {
+    while let Some(&c) = b.get(*i) {
+        if tables::at(&K_PATH, c) != 0 {
+            return;
+        }
+        if c == b'.' {
+            note_possible_dot_segment(b, *i, run_start, maybe_dot_segment);
+        }
+        *i += 1;
+    }
+}
+
+/// Moves `i` to the first byte of `class` that is not 0 (or the end): ada's macro
+/// `ADA_SCAN_STOP_RUN` (`parser.cpp:827-965`), its scalar form (`:956-964`): the scalar twin
+/// of [`scan_query_run`] and [`scan_hash_run`].
+pub(crate) fn scan_stop_run(b: &[u8], i: &mut usize, class: &[u8; 256]) {
+    while b.get(*i).is_some_and(|&c| tables::at(class, c) == 0) {
+        *i += 1;
+    }
+}
+
+/// Moves `i` to the first query byte of class 1 or 2: ada `scan_query_run`
+/// (`parser.cpp:967-970`), with the body of table url-scan (`simd::scan`).
+fn scan_query_run(b: &[u8], i: &mut usize) {
+    simd::scan::scan_query_run(b, i);
+}
+
+/// Moves `i` to the first fragment byte of class 2: ada `scan_hash_run` (`parser.cpp:972-975`),
+/// with the body of table url-scan (`simd::scan`).
+fn scan_hash_run(b: &[u8], i: &mut usize) {
+    simd::scan::scan_hash_run(b, i);
+}
+
+/// Whether a dot segment ends at `after` in `path` (the end, a `/`, or one more `.` and then
+/// the end or a `/`): the test that ada writes twice in `path_has_dot_segment`.
+fn dot_segment_ends_at(path: &[u8], after: usize) -> bool {
+    match path.get(after) {
+        None => true,
+        Some(b'/') => true,
+        Some(b'.') => matches!(path.get(after + 1), None | Some(b'/')),
+        Some(_) => false,
+    }
+}
+
+/// Whether `path` has a `.` or `..` segment: at the start (with or without a leading `/`) or
+/// after a `/`. ada `path_has_dot_segment` (`parser.cpp:979-1005`).
+fn path_has_dot_segment(path: &[u8]) -> bool {
+    let Some(&first) = path.first() else {
+        return false;
+    };
+    // "." / ".." at the start, with or without a leading '/'.
+    let i = usize::from(first == b'/');
+    if path.get(i) == Some(&b'.') && dot_segment_ends_at(path, i + 1) {
+        return true;
+    }
+    let mut p = i;
+    while let Some(q) = find_pair(path, b"/.", p) {
+        let after = q + 2;
+        if dot_segment_ends_at(path, after) {
+            return true;
+        }
+        p = after;
+    }
+    false
+}
+
+/// The first position at or after `from` of the 2 bytes `pair`: `std::string_view::find`.
+fn find_pair(hay: &[u8], pair: &[u8; 2], from: usize) -> Option<usize> {
+    hay.get(from..)?
+        .windows(2)
+        .position(|w| w == pair)
+        .map(|p| p + from)
+}
+
+/// The first position at or after `from` of `byte` in `hay`: `std::string_view::find`.
+fn find_from(hay: &[u8], byte: u8, from: usize) -> Option<usize> {
+    hay.get(from..)?
+        .iter()
+        .position(|&c| c == byte)
+        .map(|p| p + from)
+}
+
+/// Where the parts after the authority are, and whether every byte of them is copyable as
+/// it is (ada's locals of the scan of the rest).
+#[derive(Debug, PartialEq)]
+struct Rest {
+    /// A `/` starts the rest.
+    has_path: bool,
+    /// The `/` of the path (the start of the rest when there is no path).
+    path_start: usize,
+    /// The end of the path.
+    path_end: usize,
+    /// The `?` of the query.
+    query_start: Option<usize>,
+    /// The `#` of the fragment.
+    hash_start: Option<usize>,
+    /// Every byte of the path, query and fragment is copyable, and the path has no dot
+    /// segment (ada `rest_simple`).
+    rest_simple: bool,
+}
+
+/// The goto labels of ada's scan of the rest.
+enum Label {
+    ScanQuery,
+    ScanQueryBoundary,
+    ScanHash,
+    AfterRest,
+}
+
+/// The scan of the path, query and fragment from `start` (right after the host, or after the
+/// port), with the final check: ada `finish_simple_absolute_with_port` `:1042-1145` and
+/// `try_parse_simple_absolute` `:1443-1532` (the same code twice; a path byte of class 2 is
+/// followed by a loop at `:1070-1085` and by `find` at `:1471-1477`, which find the same `?`
+/// and `#`). `None` when the rest is not copyable and the input has a tab, LF or CR, or ends
+/// in a C0 control or space: the general parser removes and trims those, and
+/// `parse_path`, `update_base_search` and `update_unencoded_base_hash` would encode them
+/// (ada: "?a\nb" -> "?a%0Ab", "#f " -> "#f%20").
+fn scan_rest(input: &[u8], start: usize) -> Option<Rest> {
+    let len = input.len();
+    let mut i = start;
+    let mut maybe_dot_segment = false;
+    let mut rest = Rest {
+        has_path: false,
+        path_start: start,
+        path_end: start,
+        query_start: None,
+        hash_start: None,
+        rest_simple: true,
+    };
+
+    let mut label = match input.get(i) {
+        Some(b'/') => {
+            rest.has_path = true;
+            rest.path_start = i;
+            i += 1;
+            scan_path_run(input, &mut i, &mut maybe_dot_segment);
+            match input.get(i) {
+                None => {
+                    rest.path_end = i;
+                    Label::AfterRest
+                }
+                Some(&c) if tables::at(&K_PATH, c) == 1 => {
+                    rest.path_end = i;
+                    if c == b'?' {
+                        rest.query_start = Some(i);
+                        i += 1;
+                        Label::ScanQuery
+                    } else {
+                        rest.hash_start = Some(i);
+                        i += 1;
+                        Label::ScanHash
+                    }
+                }
+                Some(_) => {
+                    rest.rest_simple = false;
+                    let hash_start = find_from(input, b'#', i);
+                    let query_start = find_from(input.get(..hash_start.unwrap_or(len))?, b'?', i);
+                    rest.path_end = query_start.or(hash_start).unwrap_or(len);
+                    rest.query_start = query_start;
+                    rest.hash_start = hash_start;
+                    Label::AfterRest
+                }
+            }
+        }
+        Some(b'?') => {
+            rest.query_start = Some(i);
+            i += 1;
+            Label::ScanQuery
+        }
+        Some(b'#') => {
+            rest.hash_start = Some(i);
+            i += 1;
+            Label::ScanHash
+        }
+        _ => Label::AfterRest,
+    };
+
+    loop {
+        label = match label {
+            Label::ScanQuery => {
+                scan_query_run(input, &mut i);
+                match input.get(i) {
+                    None => Label::AfterRest,
+                    Some(b'#') => {
+                        rest.hash_start = Some(i);
+                        i += 1;
+                        Label::ScanHash
+                    }
+                    Some(_) => {
+                        rest.rest_simple = false;
+                        Label::ScanQueryBoundary
+                    }
+                }
+            }
+            Label::ScanQueryBoundary => {
+                rest.hash_start = find_from(input, b'#', i);
+                Label::AfterRest
+            }
+            Label::ScanHash => {
+                scan_hash_run(input, &mut i);
+                if i < len {
+                    rest.rest_simple = false;
+                }
+                Label::AfterRest
+            }
+            Label::AfterRest => break,
+        };
+    }
+
+    // after_rest:
+    if rest.rest_simple
+        && maybe_dot_segment
+        && path_has_dot_segment(input.get(rest.path_start..rest.path_end)?)
+    {
+        rest.rest_simple = false;
+    }
+
+    // The general parser removes ASCII tab and newline anywhere in the input and trims a
+    // trailing C0 control or space; this path does neither.
+    if !rest.rest_simple
+        && (input
+            .last()
+            .is_some_and(|&c| unicode::is_c0_control_or_space(c))
+            || unicode::has_tabs_or_newline(input))
+    {
+        return None;
+    }
+    Some(rest)
+}
+
+/// The positions of the parts of a hit in its href, for [`hit_components`].
+struct HitAt {
+    /// After the `:` of the scheme.
+    protocol_end: usize,
+    /// After the `//` (ada `protocol_end + 2`): also the end of the (empty) username.
+    host_start: usize,
+    /// The end of the host.
+    host_end: usize,
+    /// The port number, or [`OMITTED`].
+    port: u32,
+    /// The start of the path.
+    pathname_start: usize,
+    /// The `?` of the query.
+    search_start: Option<usize>,
+    /// The `#` of the fragment.
+    hash_start: Option<usize>,
+}
+
+/// The 8 offsets of a hit (ada writes them field by field: `parser.cpp:1182-1189, 1236-1251,
+/// 1565-1572, 1595-1606, 1618-1629`). Each position goes through [`offset_of`] (rule P-3): a
+/// position past the hard bound of the flow breaks it, and the fast path declines.
+fn hit_components(at: &HitAt, flow: &mut Flow) -> UrlComponents {
+    UrlComponents {
+        protocol_end: offset_of(at.protocol_end, flow),
+        username_end: offset_of(at.host_start, flow),
+        host_start: offset_of(at.host_start, flow),
+        host_end: offset_of(at.host_end, flow),
+        port: at.port,
+        pathname_start: offset_of(at.pathname_start, flow),
+        search_start: at.search_start.map_or(OMITTED, |p| offset_of(p, flow)),
+        hash_start: at.hash_start.map_or(OMITTED, |p| offset_of(p, flow)),
+    }
+}
+
+/// The URL of a hit before its buffer and offsets: the scheme type, a domain (or no) host
+/// type, no opaque path (ada `:1147-1150`, `:1534-1537`; `is_valid = true` is the `Some` of
+/// the caller, rule P-2).
+fn new_hit(scheme_type: SchemeType, max_len: u32) -> Url {
+    let mut out = Url::new(max_len);
+    out.scheme_type = scheme_type;
+    out.has_opaque_path = false;
+    out.host_type = HostType::Default;
+    out
+}
+
+/// Lowers the ASCII letters of `buffer[start..end]` (ada `unicode::to_lower_ascii` on the host
+/// of the buffer).
+fn lower_host(buffer: &mut [u8], start: usize, end: usize) {
+    if let Some(host) = buffer.get_mut(start..end) {
+        unicode::to_lower_ascii(host);
+    }
+}
+
+/// The query and the fragment of a rest that is not copyable, through the general helpers:
+/// ada's lambda `apply_query_and_hash` (`parser.cpp:1161-1173`, `:1547-1559`).
+fn apply_query_and_hash(out: &mut Url, input: &[u8], rest: &Rest, flow: &mut Flow) {
+    if let Some(query_start) = rest.query_start {
+        let q_end = rest.hash_start.unwrap_or(input.len());
+        out.update_base_search_encoded(
+            input.get(query_start + 1..q_end).unwrap_or_default(),
+            &character_sets::SPECIAL_QUERY_PERCENT_ENCODE,
+            flow,
+        );
+    }
+    if let Some(hash_start) = rest.hash_start {
+        let fragment = input.get(hash_start..).and_then(|h| h.get(1..));
+        out.update_unencoded_base_hash(fragment.unwrap_or_default(), flow);
+    }
+}
+
+/// The path of a rest, for `parse_path`: empty when there is no path.
+fn path_view<'a>(input: &'a [u8], rest: &Rest) -> &'a [u8] {
+    if rest.has_path {
+        input
+            .get(rest.path_start..rest.path_end)
+            .unwrap_or_default()
+    } else {
+        &[]
+    }
+}
+
+/// The result of a fast path: the URL, or `None` when an offset broke the flow (rule P-3; the
+/// general parser then decides).
+fn hit(out: Url, flow: &Flow) -> Option<Url> {
+    (!flow.too_long).then_some(out)
+}
+
+/// The special scheme of a simple absolute URL (lower case, with its `//`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SimpleScheme {
+    /// The position after the `//`: the host start (ada `pos`).
+    pos: usize,
+    /// The scheme type.
+    scheme_type: SchemeType,
+    /// The position after the `:` (ada `protocol_end`).
+    protocol_end: usize,
+}
+
+/// `text` (at most 8 bytes) as a little-endian `u64`, zero-padded, and the mask of its bytes:
+/// the constants of ada's 8-byte compare, made from the text.
+const fn prefix_word(text: &[u8]) -> (u64, u64) {
+    let mut word = 0u64;
+    let mut mask = 0u64;
+    let mut rest = text;
+    let mut shift = 0;
+    while let [c, tail @ ..] = rest {
+        word |= (*c as u64) << shift;
+        mask |= 0xFF << shift;
+        shift += 8;
+        rest = tail;
+    }
+    (word, mask)
+}
+
+/// The 5 special schemes of the fast path, in ada's order of compare, with their 8-byte words.
+const SIMPLE_SCHEMES: [(&[u8], SchemeType, (u64, u64)); 5] = [
+    (b"https://", SchemeType::Https, prefix_word(b"https://")),
+    (b"http://", SchemeType::Http, prefix_word(b"http://")),
+    (b"wss://", SchemeType::Wss, prefix_word(b"wss://")),
+    (b"ftp://", SchemeType::Ftp, prefix_word(b"ftp://")),
+    (b"ws://", SchemeType::Ws, prefix_word(b"ws://")),
+];
+
+/// The scheme of `b` (6 or more bytes) when it starts with `https://`, `http://`, `wss://`,
+/// `ftp://` or `ws://`, lower case: ada `parser.cpp:1298-1393`. ada compares one 8-byte word
+/// with a mask per scheme on a little-endian host (and bytes for an input under 8 bytes, and on
+/// a big-endian host); the 2 forms find the same scheme, and so does this one.
+fn simple_special_scheme(b: &[u8]) -> Option<SimpleScheme> {
+    let found = |(text, scheme_type, _): &(&[u8], SchemeType, (u64, u64))| SimpleScheme {
+        pos: text.len(),
+        scheme_type: *scheme_type,
+        protocol_end: text.len() - 2,
+    };
+    match b.first_chunk::<8>() {
+        Some(first8) => {
+            // One 8-byte load and an integer compare per scheme.
+            let first8 = u64::from_le_bytes(*first8);
+            SIMPLE_SCHEMES
+                .iter()
+                .find(|(_, _, (word, mask))| first8 & mask == *word)
+                .map(found)
+        }
+        None => SIMPLE_SCHEMES
+            .iter()
+            .find(|(text, _, _)| b.starts_with(text))
+            .map(found),
+    }
+}
+
+/// The port and the rest of a simple absolute URL whose host ends at a `:`: ada
+/// `finish_simple_absolute_with_port` (`parser.cpp:1009-1277`, declared at `parser.h:83-88`),
+/// its `url_aggregator` branch. The port is 1 or more digits up to 65535 (leading zeros
+/// allowed) or empty, then `/ ? #` or the end; the default port of the scheme is dropped.
+fn finish_simple_absolute_with_port(
+    input: &[u8],
+    scheme: SimpleScheme,
+    host_end: usize,
+    has_upper: bool,
+    max_len: u32,
+    mut flow: Flow,
+) -> Option<Url> {
+    let len = input.len();
+    let host_start = scheme.pos;
+    let mut p = host_end + 1;
+    let mut port_value: u32 = 0;
+    let mut any_digit = false;
+    while let Some(&c) = input.get(p).filter(|c| c.is_ascii_digit()) {
+        any_digit = true;
+        port_value = port_value * 10 + u32::from(c - b'0');
+        if port_value > 65535 {
+            return None;
+        }
+        p += 1;
+    }
+    if input
+        .get(p)
+        .is_some_and(|&c| !matches!(c, b'/' | b'?' | b'#'))
+    {
+        return None;
+    }
+    let mut parsed_port = OMITTED;
+    let default_port = u32::from(scheme::get_special_port_of_type(scheme.scheme_type));
+    if any_digit && port_value != default_port {
+        parsed_port = port_value;
+    }
+    let authority_end = p;
+
+    let rest = scan_rest(input, authority_end)?;
+
+    let mut out = new_hit(scheme.scheme_type, max_len);
+    let port_bytes = if parsed_port == OMITTED {
+        0
+    } else {
+        1 + port_decimal_digit_count(parsed_port) as usize
+    };
+
+    if !rest.rest_simple {
+        let mut buffer = input.get(..host_end)?.to_vec();
+        if parsed_port != OMITTED {
+            append_canonical_port(&mut buffer, parsed_port);
+        }
+        if has_upper {
+            lower_host(&mut buffer, host_start, host_end);
+        }
+        out.buffer = buffer;
+        let pathname_start = out.buffer.len();
+        out.components = hit_components(
+            &HitAt {
+                protocol_end: scheme.protocol_end,
+                host_start,
+                host_end,
+                port: parsed_port,
+                pathname_start,
+                search_start: None,
+                hash_start: None,
+            },
+            &mut flow,
+        );
+        out.parse_path(path_view(input, &rest), &mut flow);
+        apply_query_and_hash(&mut out, input, &rest, &mut flow);
+        return hit(out, &flow);
+    }
+
+    let insert_slash = usize::from(!rest.has_path);
+    let tail = input.get(authority_end..)?;
+    let out_len = host_end + port_bytes + insert_slash + tail.len();
+    if out_len == len && insert_slash == 0 && parsed_port != OMITTED {
+        out.buffer = input.to_vec();
+    } else {
+        let mut buffer = Vec::with_capacity(out_len);
+        buffer.extend_from_slice(input.get(..host_end)?);
+        if parsed_port != OMITTED {
+            append_canonical_port(&mut buffer, parsed_port);
+        }
+        if insert_slash == 1 {
+            buffer.push(b'/');
+        }
+        buffer.extend_from_slice(tail);
+        out.buffer = buffer;
+    }
+    if has_upper {
+        lower_host(&mut out.buffer, host_start, host_end);
+    }
+    let pathname_start = host_end + port_bytes;
+    // ada adds tail_delta = pathname_start + insert_slash - authority_end (an int32_t) to a
+    // position of the rest; each such position is at or after authority_end.
+    let moved = |p: usize| pathname_start + insert_slash + (p - authority_end);
+    out.components = hit_components(
+        &HitAt {
+            protocol_end: scheme.protocol_end,
+            host_start,
+            host_end,
+            port: parsed_port,
+            pathname_start,
+            search_start: rest.query_start.map(moved),
+            hash_start: rest.hash_start.map(moved),
+        },
+        &mut flow,
+    );
+    hit(out, &flow)
+}
+
+/// The simple absolute fast path: an already canonical special URL of the form
+/// `scheme://host[:port][/path][?query][#fragment]`. When the host is a plain domain but the
+/// rest needs encoding or dot-segment removal, the host is kept and the general path, query
+/// and fragment helpers finish the URL. ada `try_parse_simple_absolute` (`parser.cpp:
+/// 1279-1653`, declared at `parser.h:79-81`), its `url_aggregator` branch. `None` when the
+/// input does not have that form: then the general parser runs.
+pub(crate) fn try_parse_simple_absolute(input: &[u8], max_len: u32, mut flow: Flow) -> Option<Url> {
+    let len = input.len();
+    // Shortest accepted form is "ws://x" (6).
+    if len < 6 {
+        return None;
+    }
+    let scheme = simple_special_scheme(input)?;
+    let pos = scheme.pos;
+    if matches!(input.get(pos), Some(b'/' | b'\\')) {
+        return None;
+    }
+    // Digit-led hosts are IPv4 or numeric; '[' is IPv6. Skip before scanning.
+    if input
+        .get(pos)
+        .is_some_and(|&c| c.is_ascii_digit() || c == b'[')
+    {
+        return None;
+    }
+
+    let host_start = pos;
+    let PlainHost {
+        end: host_end,
+        has_upper,
+        has_x,
+    } = scan_plain_host(input, pos)?;
+    if host_start == host_end {
+        return None;
+    }
+    let host_len = host_end - host_start;
+    if host_len > 253 {
+        return None;
+    }
+    {
+        let host = input.get(host_start..host_end)?;
+        let mut host_buf = [0u8; 253];
+        let hv: &[u8] = if has_upper {
+            let lowered = host_buf.get_mut(..host_len)?;
+            lowered.copy_from_slice(host);
+            unicode::to_lower_ascii(lowered);
+            lowered
+        } else {
+            host
+        };
+        if checkers::last_label_may_be_a_number(hv) {
+            return None;
+        }
+        // Punycode is "xn--...". The host scan already notes a lower-case 'x'; an upper-case
+        // 'X' is covered by has_upper after the lowering.
+        if (has_x || has_upper) && hv.windows(3).any(|w| w == b"xn-") {
+            return None;
+        }
+    }
+
+    if input.get(host_end) == Some(&b':') {
+        return finish_simple_absolute_with_port(input, scheme, host_end, has_upper, max_len, flow);
+    }
+
+    let rest = scan_rest(input, host_end)?;
+    let mut out = new_hit(scheme.scheme_type, max_len);
+
+    if !rest.rest_simple {
+        // The host is a plain domain. The general helpers finish the path, the query and the
+        // fragment, so percent-encoding and dot segments do not parse the authority again.
+        out.buffer = input.get(..host_end)?.to_vec();
+        if has_upper {
+            lower_host(&mut out.buffer, host_start, host_end);
+        }
+        out.components = hit_components(
+            &HitAt {
+                protocol_end: scheme.protocol_end,
+                host_start,
+                host_end,
+                port: OMITTED,
+                pathname_start: host_end,
+                search_start: None,
+                hash_start: None,
+            },
+            &mut flow,
+        );
+        out.parse_path(path_view(input, &rest), &mut flow);
+        apply_query_and_hash(&mut out, input, &rest, &mut flow);
+        return hit(out, &flow);
+    }
+
+    let at = if rest.has_path {
+        // ada: assign copies once.
+        out.buffer = input.to_vec();
+        HitAt {
+            protocol_end: scheme.protocol_end,
+            host_start,
+            host_end,
+            port: OMITTED,
+            pathname_start: rest.path_start,
+            search_start: rest.query_start,
+            hash_start: rest.hash_start,
+        }
+    } else {
+        // need_slash: the path is "/", put before the query and the fragment.
+        let mut buffer = Vec::with_capacity(len + 1);
+        buffer.extend_from_slice(input.get(..host_end)?);
+        buffer.push(b'/');
+        buffer.extend_from_slice(input.get(host_end..)?);
+        out.buffer = buffer;
+        HitAt {
+            protocol_end: scheme.protocol_end,
+            host_start,
+            host_end,
+            port: OMITTED,
+            pathname_start: host_end,
+            search_start: rest.query_start.map(|q| q + 1),
+            hash_start: rest.hash_start.map(|h| h + 1),
+        }
+    };
+    if has_upper {
+        lower_host(&mut out.buffer, host_start, host_end);
+    }
+    out.components = hit_components(&at, &mut flow);
+    hit(out, &flow)
+}
+
+/// The simple relative fast path: `/path`, a path-relative input (`foo`, `c/d?q`), `?query`
+/// or `#fragment` against a special base that is not `file` and has no opaque path, with every
+/// byte copyable and no dot segment. A scheme-relative input (`//`, `/\`) and a first segment
+/// with a `:` (a scheme) stay on the state machine. ada `try_parse_simple_relative`
+/// (`parser.cpp:1655-1838`, declared at `parser.h:90-93`), its `url_aggregator` branch.
+pub(crate) fn try_parse_simple_relative(
+    input: &[u8],
+    base: &Url,
+    max_len: u32,
+    mut flow: Flow,
+) -> Option<Url> {
+    if !base.is_special() || base.scheme_type == SchemeType::File || base.has_opaque_path {
+        return None;
+    }
+    let (&first, after_first) = input.split_first()?;
+    let len = input.len();
+    let path_relative = !matches!(first, b'/' | b'?' | b'#');
+    if first == b'/' && matches!(after_first.first(), Some(b'/' | b'\\')) {
+        return None;
+    }
+    // A ':' before the first / ? # is a scheme, not a path segment.
+    if path_relative
+        && input
+            .iter()
+            .find(|&&c| matches!(c, b'/' | b'?' | b'#' | b':'))
+            == Some(&b':')
+    {
+        return None;
+    }
+
+    let mut i = 0;
+    let mut path_end = 0;
+    let mut query_start = None;
+    let mut hash_start = None;
+    let mut maybe_dot_segment = false;
+    let has_path = first == b'/' || path_relative;
+
+    if has_path {
+        if first == b'/' {
+            i = 1;
+        }
+        scan_path_run(input, &mut i, &mut maybe_dot_segment);
+        if input.get(i).is_some_and(|&c| tables::at(&K_PATH, c) == 2) {
+            return None;
+        }
+        path_end = i;
+        match input.get(i) {
+            Some(b'?') => {
+                query_start = Some(i);
+                i += 1;
+                scan_query_run(input, &mut i);
+                if let Some(&c) = input.get(i) {
+                    if c != b'#' {
+                        return None;
+                    }
+                    hash_start = Some(i);
+                    i += 1;
+                    scan_hash_run(input, &mut i);
+                    if i < len {
+                        return None;
+                    }
+                }
+            }
+            Some(b'#') => {
+                hash_start = Some(i);
+                i += 1;
+                scan_hash_run(input, &mut i);
+                if i < len {
+                    return None;
+                }
+            }
+            Some(_) => return None,
+            None => {}
+        }
+    } else if first == b'?' {
+        query_start = Some(0);
+        i = 1;
+        scan_query_run(input, &mut i);
+        if let Some(&c) = input.get(i) {
+            if c != b'#' {
+                return None;
+            }
+            hash_start = Some(i);
+            i += 1;
+            scan_hash_run(input, &mut i);
+            if i < len {
+                return None;
+            }
+        }
+    } else {
+        hash_start = Some(0);
+        i = 1;
+        scan_hash_run(input, &mut i);
+        if i < len {
+            return None;
+        }
+    }
+
+    let path_start = 0;
+    if has_path && maybe_dot_segment && path_has_dot_segment(input.get(path_start..path_end)?) {
+        return None;
+    }
+
+    // ada: out = base, then clear_hash and clear_search for "/p", "p" and "?q" (module docs,
+    // "Where the port differs from ada"). The port copies only the part of the base that the
+    // result keeps, with the same bytes and offsets (RelativeKeep), into a buffer that has
+    // room for the result and no more. The host type is the default (the general parser's),
+    // and the limit is the limit of this parse (R38 D-15).
+    let bc = base.components;
+    let kept = RelativeKeep::of(base, first);
+    let mut buffer = buffer_for(kept.size(len)?)?;
+    buffer.extend_from_slice(base.buffer.get(..kept.keep)?);
+    if kept.slash {
+        buffer.push(b'/');
+    }
+    let mut out = Url {
+        buffer,
+        components: UrlComponents {
+            search_start: if first == b'#' {
+                bc.search_start
+            } else {
+                OMITTED
+            },
+            hash_start: OMITTED,
+            ..bc
+        },
+        max_len,
+        scheme_type: base.scheme_type,
+        host_type: HostType::Default,
+        has_opaque_path: false,
+    };
+
+    let q_end = hash_start.unwrap_or(len);
+    let query = query_start.map(|q| input.get(q + 1..q_end).unwrap_or_default());
+    let hash = hash_start.map(|h| input.get(h + 1..).unwrap_or_default());
+
+    if first == b'/' {
+        out.update_base_pathname(input.get(path_start..path_end)?, &mut flow);
+    } else if path_relative {
+        // ada: update_base_pathname(prefix + rel), where prefix is the base path up to its
+        // last '/' (or "/" when it has none). The buffer holds the prefix now, so the input
+        // segment goes after it. The 2 forms give the same bytes and offsets: the base has a
+        // host (special, not file), so update_base_pathname neither adds nor removes a "/.".
+        out.append_base_pathname(input.get(path_start..path_end)?, &mut flow);
+    }
+    if let Some(query) = query {
+        // Not update_base_search: it strips a leading '?' and would collapse "??a=b" into
+        // "?a=b".
+        out.components.search_start = offset_of(out.buffer.len(), &mut flow);
+        out.buffer.push(b'?');
+        out.buffer.extend_from_slice(query);
+    }
+    if let Some(hash) = hash {
+        out.update_unencoded_base_hash(hash, &mut flow);
+    }
+    // The offsets copied from the base meet the bound of this flow too (P-3; with the hard
+    // bound they always do: the base was parsed under it).
+    let c = out.components;
+    let copied = [
+        c.protocol_end,
+        c.username_end,
+        c.host_start,
+        c.host_end,
+        c.pathname_start,
+        c.search_start,
+        c.hash_start,
+    ];
+    if !flow.fits(&copied, 0) {
+        return None;
+    }
+    hit(out, &flow)
+}
+
+/// The start of a relative hit's buffer: `base.buffer[..keep]`, then a `/` when `slash`. The
+/// input follows, copied as it is (every byte of a hit is copyable).
+///
+/// ```text
+///  input  keep, in base "http://h/a/b?q#f"           the kept prefix    result
+///  "/p"   the pathname start                         "http://h"         "http://h/p"
+///  "p"    after the last '/' of the base path        "http://h/a/"      "http://h/a/p"
+///  "?q"   the end of the path                        "http://h/a/b"     "http://h/a/b?q"
+///  "#f"   the hash start (the query stays)           "http://h/a/b?q"   "http://h/a/b?q#f"
+/// ```
+///
+/// For `p`, the last segment of the base path is not copied: the result drops it. A base
+/// path with no `/` (not one that the parser makes for a special URL) keeps up to the
+/// pathname start, and `slash` adds the `/`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RelativeKeep {
+    /// The length of the base prefix that the result keeps.
+    keep: usize,
+    /// A `/` after the prefix (ada's prefix `"/"` for a base path with no `/`).
+    slash: bool,
+}
+
+impl RelativeKeep {
+    /// What a relative input whose first byte is `first` keeps of `base`. Only a path-relative
+    /// input reads the base path (for its last `/`).
+    fn of(base: &Url, first: u8) -> RelativeKeep {
+        let c = base.components;
+        let hash_start = if c.hash_start == OMITTED {
+            base.buffer.len()
+        } else {
+            ix(c.hash_start)
+        };
+        let path_end = if c.search_start == OMITTED {
+            hash_start
+        } else {
+            ix(c.search_start)
+        };
+        let pathname_start = ix(c.pathname_start);
+        let (keep, slash) = match first {
+            b'#' => (hash_start, false),
+            b'/' => (pathname_start, false),
+            b'?' => (path_end, false),
+            _ => match base.get_pathname().iter().rposition(|&b| b == b'/') {
+                Some(last) => (pathname_start + last + 1, false),
+                None => (pathname_start, true),
+            },
+        };
+        RelativeKeep { keep, slash }
+    }
+
+    /// The length of the result for an input of `len` bytes: the kept prefix, the `/`, the
+    /// input. `None` when the sum does not fit in a `usize`.
+    fn size(self, len: usize) -> Option<usize> {
+        self.keep
+            .checked_add(usize::from(self.slash))?
+            .checked_add(len)
+    }
+}
+
+/// An empty buffer with room for `size` bytes, or `None` when the target cannot give it. The
+/// size comes from the input and the base, and a `Vec` holds at most `isize::MAX` bytes (2 GiB
+/// on wasm32), where `Vec::with_capacity` panics. `try_reserve_exact` refuses such a size (or
+/// a failed allocation) instead; `None` declines the fast path, and the general parser runs.
+fn buffer_for(size: usize) -> Option<Vec<u8>> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(size).ok()?;
+    Some(buffer)
+}
+
+/// 1 for a byte of a clean HTTP host: `a-z 0-9 - . _ ~`. ada `clean_http_host_byte`
+/// (`implementation.cpp:37-46`).
+const CLEAN_HTTP_HOST_BYTE: [bool; 256] = tables::build!(bool, false, |c| {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'.' | b'_' | b'~')
+});
+
+/// `0x01` in each byte of a word.
+const K_ONES: u64 = 0x0101_0101_0101_0101;
+
+/// `0x80` in each byte of a word.
+const K_HIGH: u64 = 0x8080_8080_8080_8080;
+
+/// The high bit of each byte of `w` whose value is in `lo ..= hi`, for a `w` with no high bit
+/// set and `hi` below 0x80: each `w | 0x80` byte is 0x80 or more and each data byte is 0x7F or
+/// less, so no subtraction borrows across bytes (and the `u64` subtractions cannot wrap). ada
+/// `swar_in_range` (`implementation.cpp:49-63`).
+const fn swar_in_range(w: u64, lo: u8, hi: u8) -> u64 {
+    let ge_lo = (w | K_HIGH) - K_ONES * lo as u64;
+    let le_hi = ((K_ONES * hi as u64) | K_HIGH) - w;
+    ge_lo & le_hi & K_HIGH
+}
+
+/// Whether the 8 bytes are clean HTTP host bytes (`a-z 0-9 - . _ ~`), with no table lookup:
+/// ada `eight_clean_http_host_bytes` (`implementation.cpp:65-76`).
+fn eight_clean_http_host_bytes(input: &[u8; 8]) -> bool {
+    let w = u64::from_le_bytes(*input);
+    if w & K_HIGH != 0 {
+        return false;
+    }
+    let ok = swar_in_range(w, b'a', b'z')
+        | swar_in_range(w, b'0', b'9')
+        | swar_in_range(w, b'-', b'-')
+        | swar_in_range(w, b'.', b'.')
+        | swar_in_range(w, b'_', b'_')
+        | swar_in_range(w, b'~', b'~');
+    ok == K_HIGH
+}
+
+/// The minimal `can_parse` front for an already canonical `http://` or `https://` URL with a
+/// host of `a-z 0-9 - . _ ~`: `Some(true)` or `Some(false)` when that decides, else `None` (the
+/// next front runs). ada `try_can_parse_clean_http` (`implementation.cpp:78-173`; ada's
+/// little-endian 8-byte compare, which its big-endian bytes match).
+pub(crate) fn try_can_parse_clean_http(input: &[u8]) -> Option<bool> {
+    let length = input.len();
+    if length < 7 {
+        return None;
+    }
+
+    let authority_start = match input.first_chunk::<8>() {
+        Some(first8) => {
+            let first8 = u64::from_le_bytes(*first8);
+            let (https, _) = prefix_word(b"https://");
+            let (http, http_mask) = prefix_word(b"http://");
+            if first8 == https {
+                8
+            } else if first8 & http_mask == http {
+                7
+            } else {
+                return None;
+            }
+        }
+        None if input.starts_with(b"http://") => 7,
+        None => return None,
+    };
+
+    if authority_start >= length {
+        return Some(false);
+    }
+
+    let mut cursor = authority_start;
+    while input
+        .get(cursor..)
+        .and_then(<[u8]>::first_chunk::<8>)
+        .is_some_and(eight_clean_http_host_bytes)
+    {
+        cursor += 8;
+    }
+    while let Some(&c) = input.get(cursor) {
+        if matches!(c, b'/' | b'?' | b'#') {
+            break;
+        }
+        if !tables::at(&CLEAN_HTTP_HOST_BYTE, c) {
+            return None;
+        }
+        cursor += 1;
+    }
+
+    let host_length = cursor - authority_start;
+    if host_length == 0 {
+        // Extra special-scheme slashes are normalization, not an empty host.
+        if matches!(input.get(authority_start), Some(b'/' | b'\\')) {
+            return None;
+        }
+        return Some(false);
+    }
+    if host_length > 253 || cursor.checked_sub(1).and_then(|c| input.get(c)) == Some(&b'.') {
+        return None;
+    }
+
+    let host = input.get(authority_start..cursor)?;
+    if checkers::last_label_may_be_a_number(host) {
+        return None;
+    }
+    if host.contains(&b'x') && host.windows(3).any(|w| w == b"xn-") {
+        return None;
+    }
+
+    // Once a special URL has a valid host, path, query and fragment bytes cannot make it
+    // invalid: the full parser percent-encodes them as needed.
+    Some(true)
+}
+
+/// The `can_parse` front for an absolute special URL that is not `file`, with no URL built and
+/// no state machine: one forward pass over the bytes. `Some(true)`: the URL parses;
+/// `Some(false)`: it does not; `None`: an edge case (credentials, IDNA, IPv4 forms, IPv6, tabs
+/// and newlines, a relative or non-special URL, ...) for the full parser. ada
+/// `try_can_parse_absolute_fast` (`implementation.cpp:175-397`).
+pub(crate) fn try_can_parse_absolute_fast(input: &[u8]) -> Option<bool> {
+    // The C0 control or space trim (tab, LF and CR are 0x20 or less: trimmed here too).
+    let mut b = input;
+    while let [first, rest @ ..] = b
+        && *first <= 0x20
+    {
+        b = rest;
+    }
+    while let [rest @ .., last] = b
+        && *last <= 0x20
+    {
+        b = rest;
+    }
+    let len = b.len();
+    let Some(&b0) = b.first() else {
+        return Some(false);
+    };
+    let at = |i: usize| b.get(i).copied().unwrap_or(0);
+
+    // The scheme: HTTP and HTTPS first, then the general detection for ws, wss, ftp and edge
+    // cases. HTTP and HTTPS are special and not file, so only `pos` matters.
+    let mut pos = 0;
+    if len >= 7
+        && (b0 | 0x20) == b'h'
+        && (at(1) | 0x20) == b't'
+        && (at(2) | 0x20) == b't'
+        && (at(3) | 0x20) == b'p'
+    {
+        if at(4) == b':' && at(5) == b'/' && at(6) == b'/' {
+            pos = 7;
+        } else if len >= 8
+            && (at(4) | 0x20) == b's'
+            && at(5) == b':'
+            && at(6) == b'/'
+            && at(7) == b'/'
+        {
+            pos = 8;
+        }
+        // Else: "httpe://", tabs in the scheme, ...: the general detection.
+    }
+    if pos == 0 {
+        if !checkers::is_alpha(b0) {
+            return Some(false);
+        }
+        // A ':' within the first 7 bytes: every special scheme has at most 5 bytes.
+        let mut i = 1;
+        let colon_pos = loop {
+            if i >= 7 || i >= len {
+                return None;
+            }
+            let c = at(i);
+            if c == b':' {
+                break i;
+            }
+            // Tabs and newlines in the scheme need the full parser to remove them.
+            if unicode::is_ascii_tab_or_newline(c) {
+                return None;
+            }
+            if !unicode::is_alnum_plus(c) {
+                return Some(false);
+            }
+            i += 1;
+        };
+        // The scheme bytes lowered and classified by the perfect hash.
+        let mut scheme_buf = [0u8; 6];
+        for (slot, &c) in scheme_buf.iter_mut().zip(b.get(..colon_pos)?) {
+            *slot = c | 0x20;
+        }
+        let scheme_type = scheme::get_scheme_type(scheme_buf.get(..colon_pos)?);
+        // Only special schemes that are not file.
+        if matches!(scheme_type, SchemeType::NotSpecial | SchemeType::File) {
+            return None;
+        }
+        // A special URL needs no "//" ("http:example.com" is valid): the inline fallback.
+        pos = colon_pos + 1;
+        if pos + 2 > len || at(pos) != b'/' || at(pos + 1) != b'/' {
+            return None;
+        }
+        pos += 2;
+    }
+
+    // skip_extra_slashes: the special authority ignore slashes state skips more '/' and '\'.
+    while matches!(b.get(pos), Some(b'/' | b'\\')) {
+        pos += 1;
+    }
+
+    // An IPv6 literal needs the full parser.
+    if b.get(pos) == Some(&b'[') {
+        return None;
+    }
+
+    // The authority and the host in one pass: the authority end and the port colon, the
+    // forbidden domain code points, the IPv4 signs, "xn--" and tabs or newlines.
+    let auth_start = pos;
+    let mut auth_end = pos;
+    let mut port_colon: Option<usize> = None;
+    let mut all_dec_dots = true;
+    while let Some(&c) = b.get(auth_end) {
+        // Not ASCII: IDNA, the full parser.
+        if c >= 0x80 {
+            return None;
+        }
+        if matches!(c, b'/' | b'?' | b'#' | b'\\') {
+            break;
+        }
+        if c == b':' {
+            if port_colon.is_none() {
+                port_colon = Some(auth_end);
+            }
+            auth_end += 1;
+            continue;
+        }
+        // Credentials or percent-encoding: the full parser.
+        if c == b'@' || c == b'%' {
+            return None;
+        }
+        // A tab or newline in the authority: the full parser removes it first.
+        if unicode::is_ascii_tab_or_newline(c) {
+            return None;
+        }
+        // Port bytes are checked below.
+        if port_colon.is_some() {
+            auth_end += 1;
+            continue;
+        }
+        // The forbidden domain code points not caught above.
+        if c <= 0x20 || c == 0x7F || matches!(c, b'<' | b'>' | b'[' | b']' | b'^' | b'|') {
+            return None;
+        }
+        if c != b'.' && !c.is_ascii_digit() {
+            all_dec_dots = false;
+        }
+        // "xn--" anywhere in the host (not only at a label start): the IDNA validator.
+        if (c | 0x20) == b'x'
+            && auth_end + 4 <= len
+            && (at(auth_end + 1) | 0x20) == b'n'
+            && at(auth_end + 2) == b'-'
+            && at(auth_end + 3) == b'-'
+        {
+            return None;
+        }
+        auth_end += 1;
+    }
+
+    let host_end = port_colon.unwrap_or(auth_end);
+    // An empty host is invalid for a special URL.
+    if auth_start == host_end {
+        return Some(false);
+    }
+    let host = b.get(auth_start..host_end)?;
+    if all_dec_dots {
+        // All decimal digits and dots: the fast IPv4 parser, then the port.
+        if checkers::try_parse_ipv4_fast(host) == checkers::IPV4_FAST_FAIL {
+            // ".", "..", "1.2.3.500": maybe a domain; the full parser.
+            return None;
+        }
+    } else if checkers::last_label_may_be_a_number(host) {
+        return None;
+    }
+
+    // validate_port:
+    if let Some(port_colon) = port_colon {
+        let mut pp = b.get(port_colon + 1..auth_end)?;
+        if !pp.is_empty() {
+            // Leading zeros do not count toward the 5-digit maximum.
+            while let [b'0', rest @ ..] = pp {
+                pp = rest;
+            }
+            if pp.len() > 5 {
+                return Some(false);
+            }
+            let mut pv: u32 = 0;
+            for &c in pp {
+                if !c.is_ascii_digit() {
+                    return Some(false);
+                }
+                pv = pv * 10 + u32::from(c - b'0');
+            }
+            if pv > 65535 {
+                return Some(false);
+            }
+        }
+    }
+
+    // The path, the query and the fragment always parse: the parser encodes what is there.
+    Some(true)
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a failed check panics"
+)]
+mod tests {
+    use super::*;
+    use crate::parser;
+
+    /// The general parser alone (no fast entry).
+    fn general(input: &[u8], base: Option<&Url>) -> Result<Url, crate::ParseError> {
+        parser::parse_url_body::<true, false>(input, base, u32::MAX, Flow::new())
+    }
+
+    /// The simple absolute fast path, with the default limit.
+    fn absolute(input: &str) -> Option<Url> {
+        try_parse_simple_absolute(input.as_bytes(), u32::MAX, Flow::new())
+    }
+
+    /// The simple relative fast path against `base`, with the default limit.
+    fn relative(input: &str, base: &str) -> Option<Url> {
+        let base = general(base.as_bytes(), None).unwrap();
+        try_parse_simple_relative(input.as_bytes(), &base, u32::MAX, Flow::new())
+    }
+
+    /// A hit equals the general parse: the href, the offsets, the scheme type, the opaque
+    /// path flag, the limit and the host type, then the whole `Url` (`==`).
+    fn assert_same(fast: &Url, general: &Url) {
+        assert_eq!(fast.href(), general.href());
+        assert_eq!(fast.components, general.components, "{}", fast.href());
+        assert_eq!(fast.scheme_type, general.scheme_type);
+        assert_eq!(fast.has_opaque_path, general.has_opaque_path);
+        assert_eq!(fast.max_len, general.max_len);
+        assert_eq!(fast.host_type, general.host_type, "{}", fast.href());
+        assert!(fast == general, "{}", fast.href());
+    }
+
+    /// The absolute fast path takes `input` and gives the general result.
+    fn hits(input: &str) -> Url {
+        let fast = absolute(input).unwrap_or_else(|| panic!("no hit: {input:?}"));
+        let general = general(input.as_bytes(), None).unwrap();
+        assert_same(&fast, &general);
+        fast
+    }
+
+    /// The absolute fast path declines `input`.
+    fn declines(input: &str) {
+        assert!(absolute(input).is_none(), "a hit: {input:?}");
+    }
+
+    /// The relative fast path takes `input` against `base` and gives the general result.
+    fn rel_hits(input: &str, base: &str) -> Url {
+        let base_url = general(base.as_bytes(), None).unwrap();
+        let fast = relative(input, base).unwrap_or_else(|| panic!("no hit: {input:?}"));
+        let general = general(input.as_bytes(), Some(&base_url)).unwrap();
+        assert_same(&fast, &general);
+        fast
+    }
+
+    #[test]
+    fn class_tables() {
+        // ada's lambdas, byte by byte.
+        for c in 0..=255u8 {
+            let printable = (0x21..=0x7E).contains(&c);
+            let host = match c {
+                b'/' | b'?' | b'#' | b':' => 1,
+                b'<' | b'>' | b'@' | b'[' | b'\\' | b']' | b'^' | b'|' | b'%' => 2,
+                _ if printable => 0,
+                _ => 2,
+            };
+            assert_eq!(tables::at(&K_HOST_CLASS, c), host, "host {c:#x}");
+            let path = match c {
+                b'"' | b'<' | b'>' | b'`' | b'{' | b'}' | b'^' | b'\\' | b'%' => 2,
+                b'?' | b'#' => 1,
+                _ if printable => 0,
+                _ => 2,
+            };
+            assert_eq!(tables::at(&K_PATH, c), path, "path {c:#x}");
+            let query = match c {
+                b'"' | b'<' | b'>' | b'\'' => 2,
+                b'#' => 1,
+                _ if printable => 0,
+                _ => 2,
+            };
+            assert_eq!(tables::at(&K_QUERY, c), query, "query {c:#x}");
+            let hash = match c {
+                b'"' | b'<' | b'>' | b'`' => 2,
+                _ if printable => 0,
+                _ => 2,
+            };
+            assert_eq!(tables::at(&K_HASH, c), hash, "hash {c:#x}");
+            let clean = c.is_ascii_lowercase()
+                || c.is_ascii_digit()
+                || matches!(c, b'-' | b'.' | b'_' | b'~');
+            assert_eq!(tables::at(&CLEAN_HTTP_HOST_BYTE, c), clean, "clean {c:#x}");
+        }
+    }
+
+    #[test]
+    fn copyable_bytes_need_no_encoding() {
+        // A copyable byte of each table is not in the matching percent-encode set, so a copy
+        // is what the general parser writes (the reason the tables are what they are).
+        for c in 0..=255u8 {
+            if tables::at(&K_PATH, c) == 0 {
+                assert!(!character_sets::bit_at(
+                    &character_sets::PATH_PERCENT_ENCODE,
+                    c
+                ));
+            }
+            if tables::at(&K_QUERY, c) == 0 {
+                assert!(!character_sets::bit_at(
+                    &character_sets::SPECIAL_QUERY_PERCENT_ENCODE,
+                    c
+                ));
+            }
+            if tables::at(&K_HASH, c) == 0 {
+                assert!(!character_sets::bit_at(
+                    &character_sets::FRAGMENT_PERCENT_ENCODE,
+                    c
+                ));
+            }
+            if tables::at(&K_HOST_CLASS, c) == 0 {
+                assert!(!unicode::is_forbidden_domain_code_point(c), "{c:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn port_digits() {
+        for (port, digits) in [(0, 1), (9, 1), (10, 2), (99, 2), (100, 3), (65535, 5)] {
+            assert_eq!(port_decimal_digit_count(port), digits);
+            let mut buffer = b"x".to_vec();
+            append_canonical_port(&mut buffer, port);
+            assert_eq!(buffer, format!("x:{port}").as_bytes());
+        }
+        let mut buffer = Vec::new();
+        append_canonical_port(&mut buffer, u32::MAX);
+        assert_eq!(buffer, b":4294967295");
+    }
+
+    #[test]
+    fn authority_at_sign() {
+        // Before the first / ? #, from host_start.
+        assert!(authority_has_at(b"http://u@h/", 7));
+        assert!(authority_has_at(b"http://u:p@h", 7));
+        assert!(!authority_has_at(b"http://h/u@x", 7));
+        assert!(!authority_has_at(b"http://h?@", 7));
+        assert!(!authority_has_at(b"http://h#@", 7));
+        assert!(!authority_has_at(b"http://h", 7));
+        assert!(!authority_has_at(b"http://", 7));
+        assert!(!authority_has_at(b"http", 7));
+        // Past a 16-byte window too (the scalar loop of ada).
+        assert!(authority_has_at(b"http://abcdefghijklmnopqrstu@h/", 7));
+    }
+
+    #[test]
+    fn plain_host_scan() {
+        let scan = |s: &str| scan_plain_host(s.as_bytes(), 7);
+        assert_eq!(
+            scan("http://Ex.example/a"),
+            Some(PlainHost {
+                end: 17,
+                has_upper: true,
+                has_x: true
+            })
+        );
+        // The flags count host bytes only.
+        assert_eq!(
+            scan("http://a.b/X?x"),
+            Some(PlainHost {
+                end: 10,
+                has_upper: false,
+                has_x: false
+            })
+        );
+        assert_eq!(scan("http://ab").map(|h| h.end), Some(9));
+        assert_eq!(scan("http://ab:1").map(|h| h.end), Some(9));
+        assert_eq!(scan("http://ab#").map(|h| h.end), Some(9));
+        for bad in [
+            "http://a b",
+            "http://a@b",
+            "http://a%b",
+            "http://a\\b",
+            "http://a\x7fb",
+        ] {
+            assert_eq!(scan(bad), None, "{bad:?}");
+        }
+        assert_eq!(scan_plain_host("http://é".as_bytes(), 7), None);
+    }
+
+    #[test]
+    fn path_scan_and_dot_segments() {
+        let run = |s: &str, start: usize| {
+            let (mut i, mut dot) = (start, false);
+            scan_path_run(s.as_bytes(), &mut i, &mut dot);
+            (i, dot)
+        };
+        assert_eq!(run("/abc?q", 1), (4, false));
+        assert_eq!(run("/a b", 1), (2, false));
+        assert_eq!(run("/./x", 1), (4, true));
+        assert_eq!(run(".x", 0), (2, true));
+        assert_eq!(run("/a.b", 1), (4, false));
+        assert_eq!(run("/a/.b#", 1), (5, true));
+        assert_eq!(run("/a%2e", 1), (2, false));
+
+        for (path, dot) in [
+            ("", false),
+            ("/", false),
+            ("/.", true),
+            ("/..", true),
+            ("/./", true),
+            ("/../", true),
+            (".", true),
+            ("..", true),
+            ("./a", true),
+            ("../a", true),
+            ("/a/.", true),
+            ("/a/..", true),
+            ("/a/./b", true),
+            ("/a/../b", true),
+            ("/.a", false),
+            ("/..a", false),
+            ("/a.", false),
+            ("/a/.b", false),
+            ("/a/...", false),
+            ("/style.css", false),
+            ("a./", false),
+        ] {
+            assert_eq!(path_has_dot_segment(path.as_bytes()), dot, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn query_and_hash_scans() {
+        let q = |s: &str| {
+            let mut i = 0;
+            scan_query_run(s.as_bytes(), &mut i);
+            i
+        };
+        let h = |s: &str| {
+            let mut i = 0;
+            scan_hash_run(s.as_bytes(), &mut i);
+            i
+        };
+        assert_eq!(q("a=b&c#d"), 5);
+        assert_eq!(q("a'b"), 1);
+        assert_eq!(q("a`b?{}"), 6);
+        assert_eq!(h("a?#%b"), 5);
+        assert_eq!(h("a`b"), 1);
+        assert_eq!(h("a b"), 1);
+    }
+
+    #[test]
+    fn scheme_words() {
+        let s = |input: &str| simple_special_scheme(input.as_bytes()).map(|s| s.scheme_type);
+        assert_eq!(s("https://x"), Some(SchemeType::Https));
+        assert_eq!(s("http://xy"), Some(SchemeType::Http));
+        assert_eq!(s("http://x"), Some(SchemeType::Http));
+        assert_eq!(s("wss://xyz"), Some(SchemeType::Wss));
+        assert_eq!(s("ftp://xyz"), Some(SchemeType::Ftp));
+        assert_eq!(s("ws://xyzw"), Some(SchemeType::Ws));
+        // The short forms (6 and 7 bytes).
+        assert_eq!(s("ws://x"), Some(SchemeType::Ws));
+        assert_eq!(s("wss://"), Some(SchemeType::Wss));
+        assert_eq!(s("ftp://"), Some(SchemeType::Ftp));
+        assert_eq!(s("http://"), Some(SchemeType::Http));
+        for no in [
+            "HTTP://x", "https:/x", "file://x", "http:x", "httpx://", "ws:/x", "wsx://x", "ftp:",
+        ] {
+            assert_eq!(s(no), None, "{no:?}");
+        }
+        let https = simple_special_scheme(b"https://a").unwrap();
+        assert_eq!((https.pos, https.protocol_end), (8, 6));
+        let ws = simple_special_scheme(b"ws://a").unwrap();
+        assert_eq!((ws.pos, ws.protocol_end), (5, 3));
+    }
+
+    #[test]
+    fn try_parse_simple_absolute_ada_url() {
+        // ada tests/basic_tests.cpp:2242-2316, TEST(basic_tests, try_parse_simple_absolute_ada_url)
+        // (an ada::url test; here on the one URL type).
+        let u = hits("https://example.com/path?q=1#f");
+        assert_eq!(u.href(), "https://example.com/path?q=1#f");
+        assert_eq!(u.hostname(), "example.com");
+        assert_eq!(u.pathname(), "/path");
+        assert_eq!(u.search(), "?q=1");
+        assert_eq!(u.hash(), "#f");
+
+        let u = hits("http://EXAMPLE.COM");
+        assert_eq!(u.hostname(), "example.com");
+        assert_eq!(u.pathname(), "/");
+        assert_eq!(u.href(), "http://example.com/");
+
+        let u = hits("http://example.com:8080/x");
+        assert_eq!(u.port(), "8080");
+        assert_eq!(u.href(), "http://example.com:8080/x");
+
+        let u = hits("http://example.com:80/x");
+        assert_eq!(u.port(), "");
+        assert_eq!(u.href(), "http://example.com/x");
+
+        declines("http://192.168.1.1/x");
+        // ada's next 2 cases call the fast path direct: it declines at the '@' (the host scan)
+        // and at the 3rd '/' (the byte after "//").
+        declines("http://user@example.com/x");
+        declines("http:////example.com/x");
+
+        let u = hits("https://example.com/foo/../bar");
+        assert_eq!(u.pathname(), "/bar");
+        assert_eq!(u.href(), "https://example.com/bar");
+
+        // A host with an 'x' that is not Punycode; a long query; ".css" is not a dot segment.
+        let u = hits("https://example.com/style.css?q=abcdefghijklmnopqrstuvwxyz012345");
+        assert_eq!(u.pathname(), "/style.css");
+        assert_eq!(u.search(), "?q=abcdefghijklmnopqrstuvwxyz012345");
+
+        // "/." after a 16-byte path prefix (ada: the SIMD window and the tail agree).
+        let u = hits("https://example.com/0123456789abcdef/./x");
+        assert_eq!(u.pathname(), "/0123456789abcdef/x");
+
+        // ada's host is the same label under a real top-level domain; .invalid stands in.
+        declines("https://xn--nxasmq6b.invalid/");
+    }
+
+    #[test]
+    fn absolute_rules() {
+        // Each rule of try_parse_simple_absolute: the hits give the general result.
+        for input in [
+            "ws://x",
+            "wss://a.b/c",
+            "ftp://h/p?q#f",
+            "https://a.b.c.d.e.f.g/",
+            "http://a",
+            "http://a?",
+            "http://a#",
+            "http://a?q",
+            "http://a#f",
+            "http://a?q#f",
+            "http://a/",
+            "http://a/p/q/r.html",
+            "http://a/~user/'quote'/!$&()*+,;=@:",
+            "http://a/p?k='v'#h",
+            "http://Example.COM/A",
+            "http://ex-ample_x.example/",
+            "http://a*b.c/",
+            "http://a\"b/",
+            "http://a{b}/",
+            "http://a`b/",
+            "http://a..b/",
+            "http://a./",
+            "http://.a/",
+            "http://-/",
+            "http://xn/",
+            "http://ax-n/",
+            "http://a.b1/",
+            "http://a.0xg/",
+            // Not copyable: the general helpers finish the rest.
+            "http://a/b c",
+            "http://a/b\x01c",
+            "http://a/%41",
+            "http://a/b\\c",
+            "http://a/./b",
+            "http://a/b/../c",
+            "http://a/.",
+            "http://a/..",
+            "http://a/b^c",
+            "http://a/{b}",
+            "http://a/é",
+            "http://a?b c",
+            "http://a?b'c",
+            "http://a?q#b c",
+            "http://a#b c",
+            "http://a#b`c",
+            "http://a/b?c d#e f",
+            "http://a/b c?d#e",
+            "http://a/b%2e/./c?q",
+            "http://A/b c",
+            "http://a/b c#",
+            "http://a/b c?",
+            "http://a/\x7f",
+        ] {
+            hits(input);
+        }
+        for input in [
+            // Too short, another scheme, upper-case scheme, no "//".
+            "ws://",
+            "x://a",
+            "HTTP://a",
+            "Https://a",
+            "http:a",
+            "http:/a",
+            "file://a/",
+            "foo://a/",
+            // Extra slashes, a backslash, an IP form, an empty host.
+            "http:///a",
+            "http://\\a",
+            "http://1.2.3.4/",
+            "http://1a/",
+            "http://[::1]/",
+            "http:///",
+            "http://?q",
+            "http://#f",
+            // A host byte the fast path rejects (the general parser decides).
+            "http://a b/",
+            "http://a%41/",
+            "http://a@b/",
+            "http://a\\b/",
+            "http://a<b/",
+            "http://a|b/",
+            "http://a^b/",
+            "http://a[b/",
+            "http://é/",
+            "http://a\tb/",
+            // Ends in a number; Punycode.
+            "http://a.1/",
+            "http://a.0x1/",
+            "http://a.1./",
+            "http://a.09/",
+            "http://a.1b/",
+            "http://xn--a/",
+            "http://XN--a/",
+            "http://aXn-b/",
+            "http://a.xn-b/",
+            // A rest that is not copyable, with a tab, a newline or a trailing space.
+            "http://a/b c\t",
+            "http://a/b\nc ",
+            "http://a/b c ",
+            "http://a/b\x01",
+            "http://a?b c\r",
+            "http://a#b c\n",
+        ] {
+            declines(input);
+        }
+        // The host is at most 253 bytes.
+        let host = "a".repeat(253);
+        hits(&format!("http://{host}/"));
+        declines(&format!("http://{host}a/"));
+        let upper = "A".repeat(253);
+        hits(&format!("http://{upper}/x"));
+    }
+
+    #[test]
+    fn port_rules() {
+        for input in [
+            "http://a:8080",
+            "http://a:8080/",
+            "http://a:8080/p?q#f",
+            "http://a:8080?q",
+            "http://a:8080#f",
+            "http://a:80/",
+            "http://a:080/",
+            "http://a:0000000080/",
+            "http://a:/",
+            "http://a:",
+            "http://a:?q",
+            "http://a:#f",
+            "https://a:443/",
+            "https://a:80/",
+            "ws://a:80/",
+            "wss://a:443/",
+            "ftp://a:21/",
+            "ftp://a:22/",
+            "http://a:0/",
+            "http://a:00/",
+            "http://a:65535/",
+            "http://a:065535/",
+            "http://A:1/B",
+            "http://a:1/b c",
+            "http://a:080/b c?d e#f g",
+            "http://a:81?b c",
+            "http://a:81#b c",
+            "http://a:81/./x",
+        ] {
+            hits(input);
+        }
+        for input in [
+            "http://a:65536/",
+            "http://a:99999999/",
+            "http://a:8a/",
+            "http://a:8:9/",
+            "http://a:1@b/",
+            "http://a:1\\b",
+            "http://a: 1/",
+            "http://a:1/b c ",
+            "http://a:1/b\tc",
+        ] {
+            declines(input);
+        }
+    }
+
+    #[test]
+    fn relative_rules() {
+        let base = "https://example.com/dir/page?q#h";
+        for input in [
+            "/",
+            "/a",
+            "/a/b",
+            "a",
+            "a/b",
+            "a?x",
+            "a#x",
+            "?x",
+            "?",
+            "#",
+            "#x",
+            "?x#y",
+            "/a?x#y",
+            "a/b?c",
+            "??a=b",
+            "?#",
+            "#?#",
+            "/a'b",
+            "a!$&()*+,;=@~",
+            "/:x",
+            "a/b:c",
+        ] {
+            rel_hits(input, base);
+        }
+        for input in [
+            "", "//a", "/\\a", "a:b", "http:x", "./a", "../a", "a/./b", "a/..", ".", "..", "/.",
+            "a b", "/a\\b", "a%41", "?a b", "?a'#b c", "#a b", "a\tb", " a", "a ", "a^b", "?q\n",
+            ":", "?a'",
+        ] {
+            assert!(relative(input, base).is_none(), "{input:?}");
+        }
+        // A base the path does not take: not special, file, an opaque path.
+        for base in ["foo://h/a", "file:///a/b", "mailto:x"] {
+            assert!(relative("x", base).is_none(), "{base:?}");
+        }
+        // A base path with no '/' cannot be special; a base with a port, credentials, an
+        // empty query and fragment.
+        for base in [
+            "http://h",
+            "http://h:81/a/b",
+            "http://u:p@h.invalid/a/b",
+            "http://h/a?",
+            "http://h/a#",
+            "ws://h/a/b/",
+            "http://h/a/b?q#f",
+        ] {
+            for input in ["c", "/c", "?c", "#c", "c?d#e"] {
+                rel_hits(input, base);
+            }
+        }
+        // The host type: the general parser leaves it at its default, and so does a hit (not
+        // ada's fast path, which keeps the base's: module docs). Each kind of input.
+        for base in ["http://1.2.3.4/a/b?q#h", "http://[::1]/a/b?q#h"] {
+            let base_url = general(base.as_bytes(), None).unwrap();
+            assert_ne!(base_url.host_type, HostType::Default);
+            for input in ["c", "/c", "?c", "#c", "c?d#e"] {
+                let fast = rel_hits(input, base);
+                assert_eq!(fast.host_type, HostType::Default, "{input:?} {base:?}");
+            }
+        }
+        // The limit of the parse, not the base's.
+        let base_url = general(b"http://h/a", None).unwrap();
+        let fast = try_parse_simple_relative(b"b", &base_url, 100, Flow::new()).unwrap();
+        assert_eq!(fast.max_len, 100);
+    }
+
+    #[test]
+    fn a_relative_hit_holds_only_what_it_keeps() {
+        // A hit copies only the part of the base that the result keeps (RelativeKeep): not
+        // the base's query and fragment, for "/p" not its path, and for "p" not the last
+        // segment of its path. The bases: a 1,000-byte path (one segment of 999 bytes, or a
+        // directory and a segment of 999 bytes), query and fragment.
+        let n = 1000;
+        let tail = format!("?{}#{}", "q".repeat(n), "f".repeat(n));
+        for dir in ["/", "/d/"] {
+            let segment = "p".repeat(n - dir.len());
+            let base = format!("http://h{dir}{segment}{tail}");
+            let base_url = general(base.as_bytes(), None).unwrap();
+            let dir_end = "http://h".len() + dir.len();
+            let path_end = "http://h".len() + n;
+            let hash_start = path_end + 1 + n;
+            assert_eq!(ix(base_url.components.search_start), path_end);
+            assert_eq!(ix(base_url.components.hash_start), hash_start);
+            // (input, the bytes of the base the result keeps)
+            for (input, kept) in [
+                ("/x", "http://h".len()),
+                ("x", dir_end),
+                ("x?y#z", dir_end),
+                ("?y", path_end),
+                ("?y#z", path_end),
+                ("#z", hash_start),
+            ] {
+                let fast = rel_hits(input, &base);
+                let first = input.as_bytes().first().copied().unwrap();
+                let plan = RelativeKeep::of(&base_url, first);
+                assert_eq!((plan.keep, plan.slash), (kept, false), "{input:?}");
+                // The planned size is the length of the result, and the buffer has room for it
+                // and no more (an upper bound: the reserve gives at least what it asks).
+                assert_eq!(plan.size(input.len()), Some(fast.href().len()), "{input:?}");
+                let held = fast.buffer.capacity();
+                assert!(
+                    held <= kept + input.len(),
+                    "{input:?}: holds {held} bytes, keeps {kept} of the base"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_relative_size_is_the_result_size() {
+        // The size a path-relative hit reserves does not count the base segment that it drops:
+        // the keep is the same for a last segment of any length. So the 32-bit case below is
+        // a test of the size alone, with no gigabyte allocated.
+        let dir = "http://h/d/";
+        for k in [1, 100, 10_000] {
+            let base = general(format!("{dir}{}?q#f", "s".repeat(k)).as_bytes(), None).unwrap();
+            let plan = RelativeKeep::of(&base, b'x');
+            assert_eq!((plan.keep, plan.slash), (dir.len(), false), "{k}");
+        }
+        // So a base with a 1 GiB last segment and a 1 GiB input plan a buffer of about 1 GiB,
+        // within the `isize::MAX` of wasm32. The r1 reserve (the whole base path, the input
+        // and 1) asked more than 2 GiB there and panicked in `with_capacity`.
+        const GIB: usize = 1 << 30;
+        let wasm32_max = i32::MAX.unsigned_abs() as usize;
+        let kept = |keep, slash| RelativeKeep { keep, slash };
+        let size = kept(dir.len(), false).size(GIB).unwrap();
+        assert_eq!(size, dir.len() + GIB);
+        assert!(size <= wasm32_max);
+        assert!((dir.len() + GIB) + GIB + 1 > wasm32_max);
+        // Each kind of input, against one base.
+        let base = general(b"http://h/a/b?q#f", None).unwrap();
+        for (first, keep) in [(b'/', 8), (b'x', 11), (b'?', 12), (b'#', 14)] {
+            let plan = RelativeKeep::of(&base, first);
+            assert_eq!((plan.keep, plan.slash), (keep, false), "{first}");
+            assert_eq!(plan.size(3), Some(keep + 3));
+        }
+        // A base path with no '/' (the parser does not make one for a special URL): the
+        // result path is "/" and the input, so the size counts the '/'.
+        let mut bare = general(b"http://h/", None).unwrap();
+        bare.buffer.truncate("http://h".len());
+        assert_eq!(bare.get_pathname(), b"");
+        let plan = RelativeKeep::of(&bare, b'x');
+        assert_eq!((plan.keep, plan.slash), (8, true));
+        assert_eq!(plan.size(1), Some("http://h/x".len()));
+        let fast = try_parse_simple_relative(b"x", &bare, u32::MAX, Flow::new()).unwrap();
+        assert_eq!(fast.href(), "http://h/x");
+        assert!(fast.buffer.capacity() <= "http://h/x".len());
+        // The sum is checked: no wrap.
+        assert_eq!(kept(usize::MAX, false).size(0), Some(usize::MAX));
+        assert_eq!(kept(usize::MAX, false).size(1), None);
+        assert_eq!(kept(usize::MAX, true).size(0), None);
+        assert_eq!(kept(usize::MAX - 1, true).size(0), Some(usize::MAX));
+        assert_eq!(kept(0, false).size(usize::MAX), Some(usize::MAX));
+    }
+
+    #[test]
+    fn a_size_the_target_cannot_give_declines() {
+        // Sizes past `isize::MAX` stand for the wasm32 case on any target: `try_reserve_exact`
+        // refuses them before it allocates, and the fast path declines (no panic).
+        for size in [usize::MAX, isize::MAX.unsigned_abs() + 1] {
+            assert!(buffer_for(size).is_none(), "{size}");
+        }
+        let buffer = buffer_for(64).unwrap();
+        assert!(buffer.is_empty() && buffer.capacity() >= 64);
+        assert!(buffer_for(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_broken_flow_declines() {
+        // Rule P-3: an offset past the bound of the flow breaks it, and the fast path declines
+        // (the general parser then fails on its own flow). At the largest offset of the hit
+        // every offset fits.
+        for input in [
+            "http://host.invalid/path?query#frag",
+            "http://host.invalid",
+            "http://host.invalid:81/p?q",
+            "http://host.invalid/a b?q",
+            "http://host.invalid:81/a b?q",
+            "http://host.invalid:81#f",
+        ] {
+            let c = absolute(input).unwrap().components;
+            let top = [
+                c.protocol_end,
+                c.username_end,
+                c.host_start,
+                c.host_end,
+                c.pathname_start,
+                c.search_start,
+                c.hash_start,
+            ]
+            .into_iter()
+            .filter(|&o| o != OMITTED)
+            .max()
+            .unwrap();
+            let at = |bound| {
+                try_parse_simple_absolute(input.as_bytes(), u32::MAX, Flow::with_max_offset(bound))
+            };
+            assert!(at(top - 1).is_none(), "{input}");
+            assert!(at(top).is_some(), "{input}");
+        }
+        // The relative path checks the offsets it copied from the base.
+        let base = general(b"http://u:p@h.invalid:81/a/b/c?q", None).unwrap();
+        for input in [&b"d"[..], b"?x", b"/x", b"#x"] {
+            assert!(
+                try_parse_simple_relative(input, &base, u32::MAX, Flow::with_max_offset(8))
+                    .is_none()
+            );
+            assert!(try_parse_simple_relative(input, &base, u32::MAX, Flow::new()).is_some());
+        }
+    }
+
+    #[test]
+    fn clean_http_front() {
+        let f = |s: &str| try_can_parse_clean_http(s.as_bytes());
+        assert_eq!(f("http://a"), Some(true));
+        assert_eq!(f("https://a.b/c d"), Some(true));
+        assert_eq!(f("http://abcdefgh.ijklmnop.qrst/x"), Some(true));
+        assert_eq!(f("http://a-b_c~d.e/?#"), Some(true));
+        assert_eq!(f("http://a?x"), Some(true));
+        assert_eq!(f("http://"), Some(false));
+        assert_eq!(f("https://"), Some(false));
+        assert_eq!(f("http://?x"), Some(false));
+        assert_eq!(f("http://#x"), Some(false));
+        for none in [
+            "http:/",
+            "HTTP://a",
+            "ftp://a",
+            "http://A",
+            "http://a:80",
+            "http://a@b",
+            "http:///a",
+            "http://a.",
+            "http://a.1",
+            "http://1.2.3.4",
+            "http://xn--a",
+            "http://axn-b",
+            "http://a b",
+            "http://a\t",
+            " http://a",
+            "http://\\a",
+        ] {
+            assert_eq!(f(none), None, "{none:?}");
+        }
+        assert_eq!(f(&format!("http://{}", "a".repeat(253))), Some(true));
+        assert_eq!(f(&format!("http://{}", "a".repeat(254))), None);
+        // A word with a byte outside the set stops the 8-byte steps; the byte loop decides.
+        assert_eq!(f("http://abcdefgA"), None);
+        assert_eq!(f("http://abcdefg/"), Some(true));
+    }
+
+    #[test]
+    fn eight_byte_host_test() {
+        for word in [*b"abcdefgh", *b"01234567", *b"a-b.c_d~", *b"zzzzzzzz"] {
+            assert!(eight_clean_http_host_bytes(&word), "{word:?}");
+        }
+        // ada's note: a has-zero form would pass "./" and "_^" (a borrow); this form does not.
+        for word in [
+            *b"abcdefgH",
+            *b"abcdefg/",
+            *b"./aaaaaa",
+            *b"_^aaaaaa",
+            *b"aaaaaaa\x80",
+            *b"aaaa aaa",
+            *b"{aaaaaaa",
+            *b"`aaaaaaa",
+            *b":aaaaaaa",
+            *b"@aaaaaaa",
+            *b"/aaaaaaa",
+        ] {
+            assert!(!eight_clean_http_host_bytes(&word), "{word:?}");
+        }
+        // Each byte alone, at each place: the same as the table.
+        for c in 0..=255u8 {
+            for place in 0..8 {
+                let mut word = *b"aaaaaaaa";
+                word[place] = c;
+                assert_eq!(
+                    eight_clean_http_host_bytes(&word),
+                    tables::at(&CLEAN_HTTP_HOST_BYTE, c),
+                    "{c:#x} at {place}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn absolute_fast_front() {
+        let f = |s: &str| try_can_parse_absolute_fast(s.as_bytes());
+        for yes in [
+            "http://a",
+            "HTTP://A/b c",
+            "Https://a:443",
+            "  http://a  ",
+            "http:///a",
+            "ws://a",
+            "WSS://a",
+            "ftp://a:21/",
+            "http://1.2.3.4",
+            "http://1.2.3.4:80",
+            "http://a:",
+            "http://a:0000000080",
+            "http://a\\b",
+            "http://a/\tb",
+            "http://a*b",
+        ] {
+            assert_eq!(f(yes), Some(true), "{yes:?}");
+        }
+        for no in [
+            "",
+            "   ",
+            "/a",
+            "1http://a",
+            "ab!:",
+            "a b:",
+            "http://",
+            "http://:80",
+            "http://a:65536",
+            "http://a:8a",
+            "http://a:123456",
+            "http://a:1:2",
+            "http://1.2.3.4:x",
+        ] {
+            assert_eq!(f(no), Some(false), "{no:?}");
+        }
+        for none in [
+            "abc",
+            "abcdefgh:",
+            "file://a",
+            "foo://a",
+            "http:a",
+            "http:/a",
+            "http:\\\\/a",
+            "ht\ttp://a",
+            "http://[::1]",
+            "http://a@b",
+            "http://a%41",
+            "http://a\tb",
+            "http://a b",
+            "http://é",
+            "http://a<b",
+            "http://xn--a",
+            "http://XN--a",
+            "http://1.2.3",
+            "http://a.1",
+            "http://.",
+            "http://a\x7f",
+        ] {
+            assert_eq!(f(none), None, "{none:?}");
+        }
+    }
+
+    #[test]
+    fn fronts_equal_the_general_can_parse() {
+        // Each Some of a front is the validation-only parse and the full parse.
+        let inputs = [
+            "http://a",
+            "https://a.b/c d",
+            "http://",
+            "http://?x",
+            "http://a:65536",
+            "http://a:8a",
+            "ws://a",
+            "HTTP://A",
+            "  http://a  ",
+            "http:///a",
+            "http://1.2.3.4",
+            "/a",
+            "ab!:",
+            "http://a:",
+            "http://:80",
+            "ftp://a:21",
+            "http://a\\b",
+        ];
+        for input in inputs {
+            let general_ok = parser::parse_url_body::<false, false>(
+                input.as_bytes(),
+                None,
+                u32::MAX,
+                Flow::new(),
+            )
+            .is_ok();
+            assert_eq!(
+                general_ok,
+                general(input.as_bytes(), None).is_ok(),
+                "{input:?}"
+            );
+            for front in [
+                try_can_parse_clean_http(input.as_bytes()),
+                try_can_parse_absolute_fast(input.as_bytes()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                assert_eq!(front, general_ok, "{input:?}");
+            }
+        }
+    }
+}

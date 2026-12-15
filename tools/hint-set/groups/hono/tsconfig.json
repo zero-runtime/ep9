@@ -1,0 +1,9 @@
+{
+ "extends": "../../../../third_party/hint-hono/tsconfig.build.json",
+ "compilerOptions": {
+  "typeRoots": ["../../../../third_party/hint-types/hono/node_modules/@types"],
+  "composite": false,
+  "noEmit": true,
+  "declaration": false
+ }
+}

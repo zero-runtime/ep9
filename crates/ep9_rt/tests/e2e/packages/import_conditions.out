@@ -1,0 +1,6 @@
+exp exp esm
+sub exp sub
+plain plain nested noindex
+typemod typemod esm undefined
+pattern exp feature x
+not exported Error

@@ -1,0 +1,12 @@
+rex speaks true true [] false
+ERR_INVALID_ARG_TYPE The "ctor" argument must be of type function. Received null
+ERR_INVALID_ARG_TYPE The "superCtor" argument must be of type function. Received null
+ERR_INVALID_ARG_TYPE The "superCtor.prototype" property must be of type object. Received undefined
+ERR_INVALID_ARG_TYPE The "superCtor.prototype" property must be of type object. Received undefined
+"red link csi"
+plain
+ERR_INVALID_ARG_TYPE The "str" argument must be of type string. Received type number (5)
+"a�b�c😀" 12 obj
+ERR_INVALID_ARG_TYPE The "promise" argument must be an instance of Promise. Received an instance of Object
+ERR_INVALID_ARG_TYPE The "promise" argument must be an instance of Promise. Received type number (1)
+no unhandled rejection

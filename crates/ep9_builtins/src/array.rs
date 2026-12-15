@@ -16,6 +16,7 @@
 //! | `Array.fromAsync` | 7 | an async iterable, an iterable or an array-like, read by an async closure: a state record and one built-in closure pair per Await (`from_async`) |
 //! | `map`, `filter`, `slice`, `splice`, `concat`, `flat`, `flatMap` | 6 | ArraySpeciesCreate (`array_species_create`): `@@species` read through `%Symbol%` |
 //! | `sort`, `toSorted` | 6 | SortIndexedProperties: the values in a `ScratchList`, a stable merge sort of indices (`merge_sort`) |
+//! | `shift`, `indexOf`, `lastIndexOf`, `includes` | 6 | ARRAY-DENSE-FAST: on an Array with a dense store, the VM's fast path first (`Cx::dense_shift`; the loops `Cx::dense_index_of`, `dense_last_index_of`, `dense_includes`, which stop at a hole); the spec steps for the rest. The fast paths take one budget unit per index, as the spec loop (M2-P2-POLL) |
 //! | `get Array[@@species]` | 5 | a getter with a symbol key |
 //!
 //! Owner of the templates: P3-BLTA (see `TEMPLATES.md`). Ids are append-only: definition `i`
@@ -25,9 +26,9 @@ use core::cmp::Ordering;
 
 use ep9_vm::abi::{ObjectClass, PromiseCapability};
 use ep9_vm::{
-    Args, BuiltinDef, BuiltinModule, Cx, HostFn, IntrinsicDef, IntrinsicId, JsKey, JsObject,
-    JsResult, JsString, JsSymbol, Local, ObjectProps, PropDef, PropKey, ScratchList, Throw,
-    WellKnownSymbol,
+    Args, BuiltinDef, BuiltinModule, Cx, DenseFind, DenseShift, HostFn, IntrinsicDef, IntrinsicId,
+    JsKey, JsObject, JsResult, JsString, JsSymbol, Local, ObjectProps, PropDef, PropKey,
+    ScratchList, Throw, WellKnownSymbol,
 };
 
 /// This module's block of builtin ids.
@@ -1447,9 +1448,16 @@ fn includes<'s>(
     // 6. If n = +∞, return false.
     // 7. Else if n = -∞, set n to 0.
     // 8-9. k = n if n ≥ 0, else max(len + n, 0).
-    let k = relative_index(cx, Local::number(n), len, 0)?;
+    let mut k = relative_index(cx, Local::number(n), len, 0)?;
     // 10. Repeat, while k < len,
-    for k in k..len {
+    while k < len {
+        // ARRAY-DENSE-FAST: the elements of a dense Array from k on, up to a hole (Get of a
+        // hole reads the prototype chain); the steps below for that index.
+        match cx.dense_includes(o, search_element, k, len)? {
+            DenseFind::Found(_) => return Ok(Local::boolean(true)),
+            DenseFind::Absent => return Ok(Local::boolean(false)),
+            DenseFind::Stop(at) => k = at,
+        }
         cx.poll_interrupt()?;
         // a. Let elementK be ? Get(O, ! ToString(𝔽(k))).
         let element_k = cx.get_index(o, k)?;
@@ -1458,6 +1466,7 @@ fn includes<'s>(
             return Ok(Local::boolean(true));
         }
         // c. Set k to k + 1.
+        k += 1;
     }
     // 11. Return false.
     Ok(Local::boolean(false))
@@ -1503,6 +1512,13 @@ fn last_index_of<'s>(
     // 8. Repeat, while k ≥ 0,
     let mut k = k as u64;
     loop {
+        // ARRAY-DENSE-FAST: the elements of a dense Array from k down, up to a hole or an
+        // index past `length`; the steps below for that index.
+        match cx.dense_last_index_of(o, search_element, k)? {
+            DenseFind::Found(at) => return Ok(number(at)),
+            DenseFind::Absent => return Ok(Local::int32(-1)),
+            DenseFind::Stop(at) => k = at,
+        }
         cx.poll_interrupt()?;
         // a. Let Pk be ! ToString(𝔽(k)).
         // b. Let kPresent be ? HasProperty(O, Pk).
@@ -1748,20 +1764,30 @@ fn shift<'s>(
 ) -> JsResult<Local<'s>> {
     // 1. Let O be ? ToObject(this value).
     let o = cx.to_object(this)?;
-    // 2. Let len be ? LengthOfArrayLike(O).
-    let len = length_of_array_like(cx, o)?;
-    // 3. If len = 0, then
-    if len == 0 {
-        // a. Perform ? Set(O, "length", +0𝔽, true).
-        set_length(cx, o, 0)?;
-        // b. Return undefined.
-        return Ok(Local::undefined());
-    }
-    // 4. Let first be ? Get(O, "0").
-    let first = cx.get_index(o, 0)?;
-    // 5. Let k be 1.
+    // ARRAY-DENSE-FAST: an extensible Array with a dense store, a writable `length` and no
+    // hole takes steps 2-9 in one move, with the same observable result. If the move stops (a
+    // hole past its first chunk, or a change at a poll), step 6 goes on below from that index.
+    let (len, first, from) = match cx.dense_shift(o)? {
+        Some(DenseShift::Done(first)) => return Ok(first),
+        Some(DenseShift::Stop { len, first, k }) => (len, first, k),
+        None => {
+            // 2. Let len be ? LengthOfArrayLike(O).
+            let len = length_of_array_like(cx, o)?;
+            // 3. If len = 0, then
+            if len == 0 {
+                // a. Perform ? Set(O, "length", +0𝔽, true).
+                set_length(cx, o, 0)?;
+                // b. Return undefined.
+                return Ok(Local::undefined());
+            }
+            // 4. Let first be ? Get(O, "0").
+            let first = cx.get_index(o, 0)?;
+            // 5. Let k be 1.
+            (len, first, 1)
+        }
+    };
     // 6. Repeat, while k < len,
-    for k in 1..len {
+    for k in from..len {
         cx.poll_interrupt()?;
         // a. Let from be ! ToString(𝔽(k)).
         // b. Let to be ! ToString(𝔽(k - 1)).
@@ -2360,6 +2386,14 @@ fn index_of<'s>(
     } as u64;
     // 10. Repeat, while k < len,
     while k < len {
+        // ARRAY-DENSE-FAST: the elements of a dense Array from k on, up to a hole or an index
+        // past `length` (HasProperty there reads the prototype chain); the steps below for
+        // that index.
+        match cx.dense_index_of(o, search_element, k, len)? {
+            DenseFind::Found(at) => return Ok(Local::number(at as f64)),
+            DenseFind::Absent => return Ok(Local::int32(-1)),
+            DenseFind::Stop(at) => k = at,
+        }
         // The loop has no back edge and a hole runs no JS: one budget unit per index, so
         // termination stops a walk to 2^53 - 1.
         cx.poll_interrupt()?;

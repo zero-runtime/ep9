@@ -1,6 +1,6 @@
-//! Steps 1-4 of `docs/plan/05-aot.md` section 6 on tsrs: the config, the host, the program and
-//! the full check. The calls follow the R13 recipe (`docs/research/13-tsrs-type-oracle.md`,
-//! Findings 1) and `tsrs_testrunner` `types_dump.rs`.
+//! Steps 1-5 of `docs/plan/05-aot.md` section 6 on tsrs: the config, the host, the program, the
+//! full check and the records (step 5, `records.rs`). The calls follow the R13 recipe
+//! (`docs/research/13-tsrs-type-oracle.md`, Findings 1) and `tsrs_testrunner` `types_dump.rs`.
 //!
 //! The check is the one of `get_diagnostics_of_any_program`, but with no early stop: that
 //! function skips the semantic check of every file when one file has a syntax error or the
@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ep9_hints::TsFlags;
+use ep9_hints::{ClassEntry, DeclRef, Record, TsFlags};
 use tsrs_ast::Diagnostic;
 use tsrs_compiler::{Context, ProgramOptions, new_cached_fs_compiler_host, new_program};
 use tsrs_core::{CompilerOptions, P, Tristate, tspath};
@@ -23,13 +23,23 @@ use tsrs_diagnostics::Category;
 use tsrs_tsoptions::{self as tsoptions, ParseConfigHost};
 use tsrs_vfs::{FS, bundled::embed as bundled, osvfs};
 
+use crate::records::{FileStats, Tables};
 use crate::{FileFacts, text_hash};
 
 /// The result of [`check`].
 #[derive(Clone, Debug)]
 pub struct Checked {
-    /// One entry per source file that is not a bundled default lib file, in program order.
+    /// One entry per source file that is not a bundled default lib file, sorted by path (the
+    /// order of the file table).
     pub files: Vec<FileFacts>,
+    /// The records of each file of `files` (none for a `.d.ts` file), sorted by key.
+    pub records: Vec<Vec<Record>>,
+    /// The stats of each file of `files`.
+    pub stats: Vec<FileStats>,
+    /// The class table of the records.
+    pub classes: Vec<ClassEntry>,
+    /// The field decls of the class table.
+    pub fields: Vec<DeclRef>,
     /// The three TS flags of H3, as the program's options give them.
     pub ts_flags: TsFlags,
     /// Error lines for the log: `TS<code> <path>: <message>`; `(program)` when no file is named.
@@ -119,6 +129,7 @@ pub fn check(project: &str) -> Result<Checked, String> {
     // The file table: every source file but the bundled default lib files. The hash is of the
     // text that tsrs parsed (the decoded text), read before the check.
     let mut files = Vec::new();
+    let mut sources = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for &sf in program.source_files() {
         if program.is_source_file_default_library(sf.path()) {
@@ -126,6 +137,7 @@ pub fn check(project: &str) -> Result<Checked, String> {
         }
         index.insert(sf.file_name().to_owned(), files.len());
         inputs.push(sf.file_name().to_owned());
+        sources.push(sf);
         files.push(FileFacts {
             path: relative(&config_dir, sf.file_name()),
             text_hash: text_hash(sf.text()),
@@ -174,8 +186,41 @@ pub fn check(project: &str) -> Result<Checked, String> {
     }
     errors.sort();
     errors.dedup();
+
+    // 5 the records, file by file in table order (records.rs). A file with type errors gets its
+    // records too: the gate reads them (the join drops them, S3).
+    let mut order: Vec<usize> = (0..files.len()).collect();
+    order.sort_by(|&a, &b| files[a].path.as_bytes().cmp(files[b].path.as_bytes()));
+    let files: Vec<FileFacts> = order.iter().map(|&i| files[i].clone()).collect();
+    let sources: Vec<P<tsrs_ast::SourceFile>> = order.iter().map(|&i| sources[i]).collect();
+    let names: Vec<String> = sources.iter().map(|sf| sf.file_name().to_owned()).collect();
+    let lib: Vec<String> = program
+        .source_files()
+        .iter()
+        .filter(|sf| program.is_source_file_default_library(sf.path()))
+        .map(|sf| sf.file_name().to_owned())
+        .collect();
+    let strict_null = options.get_strict_option_value(options.strict_null_checks);
+    let mut tables = Tables::new(&names, lib, strict_null);
+    let mut records = Vec::with_capacity(sources.len());
+    let mut stats = Vec::with_capacity(sources.len());
+    for &sf in &sources {
+        if sf.is_declaration_file() {
+            records.push(Vec::new());
+            stats.push(FileStats::default());
+            continue;
+        }
+        let mut checker = program.get_type_checker_for_file(&ctx, sf);
+        let (r, s) = tables.file_records(&mut checker, sf);
+        records.push(r);
+        stats.push(s);
+    }
     Ok(Checked {
         files,
+        records,
+        stats,
+        classes: tables.classes,
+        fields: tables.fields,
         ts_flags,
         errors,
         inputs,

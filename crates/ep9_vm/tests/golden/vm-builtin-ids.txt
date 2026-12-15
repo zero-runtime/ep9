@@ -212,3 +212,5 @@ intrinsic 160  %IntlFallbackSymbolHolder%
 intrinsic 161  %IntlTemporalToLocaleString%
 intrinsic 162  %Array.prototype.toString%
 intrinsic 163  %TypedArray.prototype.values%
+intrinsic 164  %AbstractModuleSource%
+intrinsic 165  %AbstractModuleSource.prototype%

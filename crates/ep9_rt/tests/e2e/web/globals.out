@@ -1,0 +1,14 @@
+EventTarget function EventTarget 0 true true false true true
+Event function Event 1 true true false true true
+CustomEvent function CustomEvent 1 true true false true true
+MessageEvent function MessageEvent 1 true true false true true
+keys 0
+chain true true
+same true true
+NodeEventTarget global undefined
+write 5 number
+delete undefined
+target [object EventTarget] 0 0 true
+proto keys addEventListener,dispatchEvent,removeEventListener
+ctor true 0
+call TypeError

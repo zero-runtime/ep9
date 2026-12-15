@@ -1,0 +1,3 @@
+true 2 true true
+TypeError MessageEvent constructor: Expected eventInitDict.ports[1] ("{}") to be an instance of MessagePort.
+TypeError MessageEvent constructor: Expected eventInitDict.source ("[ 1, { a: 2 } ]") to be an instance of MessagePort.

@@ -1,0 +1,48 @@
+-- append, get, getAll, has, size
+0 null [] false true
+undefined 1
+4 1 ["1","2"] undefined \ufffd null
+true true true false true true
+a=1&a=2&b=undefined&null=%EF%BF%BD
+-- delete
+[["b","2"],["a","3"],["c","4"]] 3
+[["b","2"],["c","4"]]
+[["b","2"],["c","4"]]
+[] 0 ""
+""
+-- set
+[["a","x"],["b","2"],["c","4"]]
+[["a","x"],["b","2"],["c","4"],["d","new"]]
+[["a","x"],["b","null"],["c","4"],["d","new"]] a=x&b=null&c=4&d=new
+-- sort
+[["","e"],["a","b"],["a","a"],["e\u0301","f"],["z","b"],["z","a"],["\u00e9","g"],["\ud83d\ude00","y"],["\ufb03","z"],["\ufffd","x"]]
+=e&a=b&a=a&e%CC%81=f&z=b&z=a&%C3%A9=g&%F0%9F%98%80=y&%EF%AC%83=z&%EF%BF%BD=x
+1,4,7,10,13,16,19,22,25,28,0,3,6,9,12,15,18,21,24,27,2,5,8,11,14,17,20,23,26,29
+120 k0,k0,k0,k0,k0 k9,k9,k9
+10,23,36,49,62,75,88,101,114
+false 120
+b=1
+-- toString: the bytes that stay and the bytes that get %XX
+%00%01%02%03%04%05%06%07%08%09%0A%0B%0C%0D%0E%0F%10%11%12%13%14%15%16%17%18%19%1A%1B%1C%1D%1E%1F+%21%22%23%24%25%26%27%28%29*%2B%2C-.%2F0123456789%3A%3B%3C%3D%3E%3F%40ABCDEFGHIJKLMNOPQRSTUVWXYZ%5B%5C%5D%5E_%60abcdefghijklmnopqrstuvwxyz%7B%7C%7D%7E%7F=%00%01%02%03%04%05%06%07%08%09%0A%0B%0C%0D%0E%0F%10%11%12%13%14%15%16%17%18%19%1A%1B%1C%1D%1E%1F+%21%22%23%24%25%26%27%28%29*%2B%2C-.%2F0123456789%3A%3B%3C%3D%3E%3F%40ABCDEFGHIJKLMNOPQRSTUVWXYZ%5B%5C%5D%5E_%60abcdefghijklmnopqrstuvwxyz%7B%7C%7D%7E%7F
+%C3%A9%C3%BF%C4%80%DF%BF%E0%A0%80%EF%BF%BF=%F0%9F%98%80%F4%8F%BF%BF
+a+b=c%2Bd&=&%26%3D=%3F%23
+a=1 true
+a=1&b=+
+a=%7E&b=+ a=%7E&b=+ a=%7E&b=+ a=%7E&b=+
+-- forEach
+a=1 false true b=2 false true c=3 false true
+ctx ctx ctx
+a,c,d [["a","1"],["c","3"],["d","4"]]
+undefined
+-- iterators
+{"value":["a","1"],"done":false}
+{"value":["b","2"],"done":false} {"value":["c","3"],"done":false}
+{"done":true} {"done":true}
+{"value":["d","4"],"done":false}
+["c","d"]
+{"value":"2","done":false} ["3","4"]
+[["b","2"],["c","3"],["d","4"]] true
+["x"] [["x","1"]]
+n v
+p q
+r s

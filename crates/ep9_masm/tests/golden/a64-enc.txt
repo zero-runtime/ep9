@@ -1,0 +1,123 @@
+# The ep9_masm encoder golden of a64-enc.s (H38 R8). Made by scripts/masm-golden.sh; do not edit.
+# llvm-mc 23.1.6 -triple=aarch64-unknown-linux-gnu -mattr=+bti -filetype=obj, then llvm-objdump -d.
+# One line per instruction line of a64-enc.s, in order: "<encoding> ; <llvm-objdump text>".
+d2824680 ; mov x0, #0x1234 // =4660
+d2ffffe0 ; mov x0, #-0x1000000000000 // =-281474976710656
+d2a0003f ; mov xzr, #0x10000 // =65536
+f2b7ddf0 ; movk x16, #0xbeef, lsl #16
+f2c00031 ; movk x17, #0x1, lsl #32
+92800000 ; mov x0, #-0x1 // =-1
+92f00009 ; mov x9, #0x7fffffffffffffff // =9223372036854775807
+aa0103e0 ; mov x0, x1
+aa1f03e0 ; mov x0, xzr
+910003fd ; mov x29, sp
+910003bf ; mov sp, x29
+aa0003fc ; mov x28, x0
+91000420 ; add x0, x1, #0x1
+910043ff ; add sp, sp, #0x10
+917fffe0 ; add x0, sp, #0xfff, lsl #12 // =0xfff000
+d13fffff ; sub sp, sp, #0xfff
+d10123ba ; sub x26, x29, #0x48
+b1000020 ; adds x0, x1, #0x0
+b10023ff ; cmn sp, #0x8
+f13ffc83 ; subs x3, x4, #0xfff
+f100041f ; cmp x0, #0x1
+f14043ff ; cmp sp, #0x10, lsl #12 // =0x10000
+8b020020 ; add x0, x1, x2
+8b020c20 ; add x0, x1, x2, lsl #3
+8b5dfffe ; add x30, xzr, x29, lsr #63
+cb820420 ; sub x0, x1, x2, asr #1
+cb110210 ; sub x16, x16, x17
+ab010000 ; adds x0, x0, x1
+eb07fcc5 ; subs x5, x6, x7, lsl #63
+eb01001f ; cmp x0, x1
+eb01081f ; cmp x0, x1, lsl #2
+8a020020 ; and x0, x1, x2
+8a421020 ; and x0, x1, x2, lsr #4
+aa050083 ; orr x3, x4, x5
+aa810fe0 ; orr x0, xzr, x1, asr #3
+ca0c016a ; eor x10, x11, x12
+ca000400 ; eor x0, x0, x0, lsl #1
+ea020020 ; ands x0, x1, x2
+ea821c3f ; tst x1, x2, asr #7
+ea01001f ; tst x0, x1
+ea1b839f ; tst x28, x27, lsl #32
+d37df020 ; lsl x0, x1, #3
+d3410020 ; lsl x0, x1, #63
+d340fc20 ; lsr x0, x1, #0
+d341fc20 ; lsr x0, x1, #1
+d37ffc20 ; lsr x0, x1, #63
+d360ffdf ; lsr xzr, x30, #32
+9341fc20 ; asr x0, x1, #1
+937ffc20 ; asr x0, x1, #63
+9370fd29 ; asr x9, x9, #48
+f9400390 ; ldr x16, [x28]
+f9400790 ; ldr x16, [x28, #0x8]
+f97fff90 ; ldr x16, [x28, #0x7ff8]
+f9400be0 ; ldr x0, [sp, #0x10]
+f9400c3f ; ldr xzr, [x1, #0x18]
+f90007a0 ; str x0, [x29, #0x8]
+f90003ff ; str xzr, [sp]
+f93fff7e ; str x30, [x27, #0x7ff8]
+f85b83a0 ; ldur x0, [x29, #-0x48]
+f85003a1 ; ldur x1, [x29, #-0x100]
+f84ff3e2 ; ldur x2, [sp, #0xff]
+f85f8083 ; ldur x3, [x4, #-0x8]
+f81b83a0 ; stur x0, [x29, #-0x48]
+f81f035f ; stur xzr, [x26, #-0x10]
+f80013e5 ; stur x5, [sp, #0x1]
+a9407bfd ; ldp x29, x30, [sp]
+a8c17bfd ; ldp x29, x30, [sp], #0x10
+a9e07bfd ; ldp x29, x30, [sp, #-0x200]!
+a95f8440 ; ldp x0, x1, [x2, #0x1f8]
+a97fffe0 ; ldp x0, xzr, [sp, #-0x8]
+a9bf7bfd ; stp x29, x30, [sp, #-0x10]!
+a91ffffc ; stp x28, xzr, [sp, #0x1f8]
+a8a06ffa ; stp x26, x27, [sp], #-0x200
+a9008020 ; stp x0, x0, [x1, #0x8]
+a9207fff ; stp xzr, xzr, [sp, #-0x200]
+14000000 ; b 0x12c <.text+0x12c>
+14000002 ; b 0x138 <.text+0x138>
+17ffffff ; b 0x130 <.text+0x130>
+15ffffff ; b 0x8000134 <.text+0x8000134>
+16000000 ; b 0xfffffffff800013c <.text+0xfffffffff800013c>
+94000000 ; bl 0x140 <.text+0x140>
+94000400 ; bl 0x1144 <.text+0x1144>
+96000000 ; bl 0xfffffffff8000148 <.text+0xfffffffff8000148>
+54000000 ; b.eq 0x14c <.text+0x14c>
+547fffe1 ; b.ne 0x10014c <.text+0x10014c>
+54800002 ; b.hs 0xfffffffffff00154 <.text+0xfffffffffff00154>
+54000043 ; b.lo 0x160 <.text+0x160>
+54000064 ; b.mi 0x168 <.text+0x168>
+54ffff85 ; b.pl 0x150 <.text+0x150>
+540000a6 ; b.vs 0x178 <.text+0x178>
+54ffff47 ; b.vc 0x150 <.text+0x150>
+540000e8 ; b.hi 0x188 <.text+0x188>
+54ffff09 ; b.ls 0x150 <.text+0x150>
+5400012a ; b.ge 0x198 <.text+0x198>
+54fffecb ; b.lt 0x150 <.text+0x150>
+5400016c ; b.gt 0x1a8 <.text+0x1a8>
+54fffe8d ; b.le 0x150 <.text+0x150>
+540001ae ; b.al 0x1b8 <.text+0x1b8>
+b4000000 ; cbz x0, 0x188 <.text+0x188>
+b4800003 ; cbz x3, 0xfffffffffff0018c <.text+0xfffffffffff0018c>
+b47fffff ; cbz xzr, 0x10018c <.text+0x10018c>
+b5000000 ; cbnz x0, 0x194 <.text+0x194>
+b500021c ; cbnz x28, 0x1d8 <.text+0x1d8>
+36000000 ; tbz w0, #0x0, 0x19c <.text+0x19c>
+361bffe0 ; tbz w0, #0x3, 0x819c <.text+0x819c>
+36fffffe ; tbz w30, #0x1f, 0x1a0 <.text+0x1a0>
+b6000041 ; tbz x1, #0x20, 0x1b0 <.text+0x1b0>
+37000000 ; tbnz w0, #0x0, 0x1ac <.text+0x1ac>
+b7fc0005 ; tbnz x5, #0x3f, 0xffffffffffff81b0 <.text+0xffffffffffff81b0>
+b783ffe7 ; tbnz x7, #0x30, 0x81b0 <.text+0x81b0>
+d61f0200 ; br x16
+d61f0220 ; br x17
+d63f0200 ; blr x16
+d63f03c0 ; blr x30
+d65f03c0 ; ret
+d503245f ; bti c
+d503201f ; nop
+d4200000 ; brk #0
+d43e0000 ; brk #0xf000
+d43fffe0 ; brk #0xffff

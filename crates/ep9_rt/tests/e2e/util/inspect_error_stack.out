@@ -1,0 +1,91 @@
+[Error: self
+    [Circular *1]]
+{
+  k: [Error: self
+      [Circular *1]]
+}
+[Error: deep
+    {
+      a: {
+        b: {
+          c: {
+            d: {
+              e: 1
+            }
+          }
+        }
+      }
+    }]
+{
+  outer: {
+    e: [Error: in
+        {
+              a: 1
+            }]
+  }
+}
+{
+  a: {
+    b: {
+      c: [Error: past depth
+          {
+                  x: {
+                    y: 1
+                  }
+                }]
+    }
+  }
+}
+[Error: arr
+    [
+      1,
+      2
+    ]]
+[Error: num
+    5]
+[Error: d
+    depth=NaN]
+[Error: d0
+    depth=null]
+[object Error]
+[Error: keyed
+    {
+      z: 1
+    }] {
+  extra: { q: [ 1, 2 ] }
+}
+[
+  [Error: grid
+      [
+          1, 2, 3, 4,  5,
+          6, 7, 8, 9, 10
+        ]],
+  'after'
+]
+[Error: cmp
+    { a: { b: 1 } }]
+[Error: cmpf
+    {
+      a: {
+        b: 1
+      }
+    }]
+[object Error]
+[object Error]
+[Error: map
+    Map(1) {
+      1 => {
+        x: 1
+      }
+    }]
+[Error: outer
+    [Error: inner
+        {
+              v: 1
+            }]]
+<ref *1> {
+  name: 'ring',
+  err: [Error: ring
+      [Circular *1]]
+}
+end

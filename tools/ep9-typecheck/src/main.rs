@@ -1,9 +1,16 @@
-//! `ep9-typecheck`: the tsrs type oracle, v0 (crate docs in `lib.rs`).
+//! `ep9-typecheck`: the tsrs type oracle (crate docs in `lib.rs`).
 //!
 //! ```text
-//!  ep9-typecheck <tsconfig.json | dir> --out <file.ep9h>   check the project, write the file
-//!  ep9-typecheck --verify <file.ep9h>                      read the file back, print a summary
+//!  ep9-typecheck <tsconfig.json | dir> --out <file.ep9h> [--stats <file.json>]
+//!                                       check the project, write the file (and the stats JSON)
+//!  ep9-typecheck --verify <file.ep9h>   read the file back, print a summary
 //! ```
+//!
+//! `--stats` writes the per-file counts of `records::stats_json` (the any share and the R12
+//! class-receiver base of SP-HintPrecision). It is refused when it names an input of the project,
+//! an entry that is not a regular file, or the `--out` file (by path, by link, or by the same
+//! directory and name); these refusals run before any write, so nothing is written. An earlier
+//! stats file is replaced.
 //!
 //! Exit status: 0 done (a file with type errors is data, not a failure); 1 tsrs made no program,
 //! a file could not be read, written or verified, or `--out` is refused (the file does not
@@ -25,33 +32,99 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: ep9-typecheck <tsconfig.json | dir> --out <file.ep9h>\n       \
+const USAGE: &str = "usage: ep9-typecheck <tsconfig.json | dir> --out <file.ep9h> [--stats <file.json>]\n       \
                      ep9-typecheck --verify <file.ep9h>";
 
 /// The most error lines that a run prints.
 const MAX_ERROR_LINES: usize = 20;
 
 enum Mode {
-    Check { project: String, out: String },
-    Verify { file: String },
+    Check {
+        project: String,
+        out: String,
+        stats: Option<String>,
+    },
+    Verify {
+        file: String,
+    },
 }
 
 fn parse(args: &[String]) -> Result<Mode, String> {
-    match args {
-        [flag, file] if flag == "--verify" => Ok(Mode::Verify { file: file.clone() }),
-        [project, flag, out] | [flag, out, project]
-            if flag == "--out" && !project.starts_with('-') =>
-        {
-            Ok(Mode::Check {
-                project: project.clone(),
-                out: out.clone(),
-            })
+    if let [flag, file] = args
+        && flag == "--verify"
+    {
+        return Ok(Mode::Verify { file: file.clone() });
+    }
+    let (mut project, mut out, mut stats) = (None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--out" if out.is_none() => out = Some(it.next().ok_or(USAGE)?.clone()),
+            "--stats" if stats.is_none() => stats = Some(it.next().ok_or(USAGE)?.clone()),
+            p if !p.starts_with('-') && project.is_none() => project = Some(p.to_owned()),
+            _ => return Err(USAGE.to_owned()),
         }
+    }
+    match (project, out) {
+        (Some(project), Some(out)) => Ok(Mode::Check {
+            project,
+            out,
+            stats,
+        }),
         _ => Err(USAGE.to_owned()),
     }
 }
 
-fn run_check(project: &str, out: &str) -> Result<String, String> {
+/// Writes the stats JSON: refused when `path` is one of `inputs` or exists and is not a
+/// regular file (a link, a directory); an earlier regular file is replaced.
+fn write_stats(path: &str, text: &str, inputs: &[String]) -> Result<(), String> {
+    stats_refused(path, inputs)?;
+    std::fs::write(path, text).map_err(|e| format!("cannot write {path}: {e}"))
+}
+
+/// The refusals of a `--stats` path: one of `inputs`, or an entry that is not a regular file.
+fn stats_refused(path: &str, inputs: &[String]) -> Result<(), String> {
+    let p = Path::new(path);
+    if inputs.iter().any(|i| same_file(p, Path::new(i))) {
+        return Err(format!(
+            "--stats {path} is an input of the project; it is not written"
+        ));
+    }
+    if let Ok(m) = std::fs::symlink_metadata(p)
+        && !m.file_type().is_file()
+    {
+        return Err(format!(
+            "--stats {path} exists and is not a regular file; it is not written"
+        ));
+    }
+    Ok(())
+}
+
+/// The directory (canonical) and the file name of `p`; `None` when the directory does not
+/// exist or `p` has no file name.
+fn dest_of(p: &Path) -> Option<std::path::PathBuf> {
+    let dir = match p.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    Some(std::fs::canonicalize(dir).ok()?.join(p.file_name()?))
+}
+
+/// The checks of a `--stats` path before any write: refused when it names the `--out` file (the
+/// same path, the same file after links, or the same directory and file name), or by
+/// [`stats_refused`]. Then neither file is written.
+fn check_stats(stats: &str, out: &str, inputs: &[String]) -> Result<(), String> {
+    let (s, o) = (Path::new(stats), Path::new(out));
+    let same_dest = dest_of(s).is_some_and(|d| Some(d) == dest_of(o));
+    if s == o || same_file(s, o) || same_dest {
+        return Err(format!(
+            "--stats {stats} and --out {out} name one file; nothing is written"
+        ));
+    }
+    stats_refused(stats, inputs)
+}
+
+fn run_check(project: &str, out: &str, stats: Option<&str>) -> Result<String, String> {
     let checked = ep9_typecheck::oracle::check(project)?;
     for line in checked.errors.iter().take(MAX_ERROR_LINES) {
         eprintln!("ep9-typecheck: {line}");
@@ -64,10 +137,31 @@ fn run_check(project: &str, out: &str) -> Result<String, String> {
     }
     let total = checked.files.len();
     let with_errors = checked.files.iter().filter(|f| f.has_type_errors).count();
-    let bytes = ep9_typecheck::write_v0(checked.files, checked.ts_flags)?;
-    write_out(out, &bytes, &checked.inputs)?;
+    let records: usize = checked.records.iter().map(Vec::len).sum();
+    let merged: u32 = checked.stats.iter().map(|s| s.merged).sum();
+    let panics: u32 = checked.stats.iter().map(|s| s.panics).sum();
+    let classes = checked.classes.len();
+    let stats_text = stats.map(|_| {
+        let rows: Vec<_> = checked
+            .files
+            .iter()
+            .zip(&checked.stats)
+            .map(|(f, s)| (f.path.clone(), f.has_type_errors, *s))
+            .collect();
+        ep9_typecheck::records::stats_json(ep9_typecheck::tsrs_commit_text(), &rows)
+    });
+    let inputs = checked.inputs.clone();
+    if let Some(path) = stats {
+        check_stats(path, out, &inputs)?;
+    }
+    let bytes = ep9_typecheck::write_hints(checked)?;
+    write_out(out, &bytes, &inputs)?;
+    if let (Some(path), Some(text)) = (stats, stats_text) {
+        write_stats(path, &text, &inputs)?;
+    }
     Ok(format!(
-        "ep9-typecheck: {total} files ({with_errors} with type errors), 0 records, {} bytes -> {out}\n",
+        "ep9-typecheck: {total} files ({with_errors} with type errors), {records} records \
+         ({merged} merged, {panics} panics), {classes} classes, {} bytes -> {out}\n",
         bytes.len()
     ))
 }
@@ -190,7 +284,11 @@ fn run_verify(file: &str) -> Result<String, String> {
 
 fn run(args: &[String]) -> u8 {
     let result = match parse(args) {
-        Ok(Mode::Check { project, out }) => run_check(&project, &out),
+        Ok(Mode::Check {
+            project,
+            out,
+            stats,
+        }) => run_check(&project, &out, stats.as_deref()),
         Ok(Mode::Verify { file }) => run_verify(&file),
         Err(usage) => {
             eprintln!("{usage}");
@@ -270,6 +368,35 @@ mod tests {
         assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&out).unwrap(), b"other");
         assert!(!Path::new(&tmp).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Codex r1 finding 7: `--stats` that names the `--out` file (by path, by another path form,
+    /// or by a link) is refused before any write; two names in one directory are not.
+    #[test]
+    fn stats_and_out_must_be_two_files() {
+        let dir = scratch("stats-out");
+        let out = dir.join("x.ep9h");
+        let o = out.to_str().unwrap();
+        assert!(check_stats(o, o, &[]).is_err());
+        let dotted = dir.join(".").join("x.ep9h");
+        assert!(check_stats(dotted.to_str().unwrap(), o, &[]).is_err());
+        // The same directory by another path (no file yet, so only the name and directory).
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let up = dir.join("sub").join("..").join("x.ep9h");
+        assert!(check_stats(up.to_str().unwrap(), o, &[]).is_err());
+        std::fs::write(&out, b"old").unwrap();
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.json");
+            std::os::unix::fs::symlink(&out, &link).unwrap();
+            assert!(check_stats(link.to_str().unwrap(), o, &[]).is_err());
+        }
+        let json = dir.join("x.json");
+        assert!(check_stats(json.to_str().unwrap(), o, &[]).is_ok());
+        assert!(check_stats(json.to_str().unwrap(), o, &[o.to_string()]).is_ok());
+        assert!(check_stats(o, json.to_str().unwrap(), &[o.to_string()]).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,0 +1,126 @@
+label "nope" RangeError ERR_ENCODING_NOT_SUPPORTED The "nope" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "nope" encoding is not supported | code false true
+label "" RangeError ERR_ENCODING_NOT_SUPPORTED The "" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "" encoding is not supported | code false true
+label "utf-32" RangeError ERR_ENCODING_NOT_SUPPORTED The "utf-32" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "utf-32" encoding is not supported | code false true
+label "utf-7" RangeError ERR_ENCODING_NOT_SUPPORTED The "utf-7" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "utf-7" encoding is not supported | code false true
+label " utf-8" RangeError ERR_ENCODING_NOT_SUPPORTED The " utf-8" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The " utf-8" encoding is not supported | code false true
+label "utf­8" RangeError ERR_ENCODING_NOT_SUPPORTED The "utf­8" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "utf­8" encoding is not supported | code false true
+label "utf-8\u0000" RangeError ERR_ENCODING_NOT_SUPPORTED The "utf-8\u0000" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "utf-8\u0000" encoding is not supported | code false true
+label "\u000butf-8" RangeError ERR_ENCODING_NOT_SUPPORTED The "\u000butf-8" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "\u000butf-8" encoding is not supported | code false true
+label "replacement" RangeError ERR_ENCODING_NOT_SUPPORTED The "replacement" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "replacement" encoding is not supported | code false true
+label "csiso2022kr" RangeError ERR_ENCODING_NOT_SUPPORTED The "replacement" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "replacement" encoding is not supported | code false true
+label "hz-gb-2312" RangeError ERR_ENCODING_NOT_SUPPORTED The "replacement" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "replacement" encoding is not supported | code false true
+label "iso-2022-cn" RangeError ERR_ENCODING_NOT_SUPPORTED The "replacement" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "replacement" encoding is not supported | code false true
+label "iso-2022-cn-ext" RangeError ERR_ENCODING_NOT_SUPPORTED The "replacement" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "replacement" encoding is not supported | code false true
+label "iso-2022-kr" RangeError ERR_ENCODING_NOT_SUPPORTED The "replacement" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "replacement" encoding is not supported | code false true
+label "REPLACEMENT" RangeError ERR_ENCODING_NOT_SUPPORTED The "replacement" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "replacement" encoding is not supported | code false true
+label "unicode-1-1-utf-7" RangeError ERR_ENCODING_NOT_SUPPORTED The "unicode-1-1-utf-7" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "unicode-1-1-utf-7" encoding is not supported | code false true
+label symbol TypeError undefined Cannot convert a Symbol value to a string | TypeError: Cannot convert a Symbol value to a string |  true false
+label object ok utf-16be
+label null RangeError ERR_ENCODING_NOT_SUPPORTED The "null" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "null" encoding is not supported | code false true
+label undefined ok utf-8
+label number RangeError ERR_ENCODING_NOT_SUPPORTED The "8" encoding is not supported | RangeError [ERR_ENCODING_NOT_SUPPORTED]: The "8" encoding is not supported | code false true
+options string TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x') | TypeError [ERR_INVALID_ARG_TYPE]: The "options" argument must be of type object. Received type string ('x') | code true false
+options number TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) | TypeError [ERR_INVALID_ARG_TYPE]: The "options" argument must be of type object. Received type number (1) | code true false
+options null ok utf-8
+options function ok utf-8
+options array ok utf-8
+options first TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x') | TypeError [ERR_INVALID_ARG_TYPE]: The "options" argument must be of type object. Received type string ('x') | code true false
+label toString
+fatal read
+ignoreBOM read
+ignoreBOM read
+fatal read
+label getter order ok utf-8
+utf-8 fatal false>true ignoreBOM false>false getters false false TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-8 | TypeError: The encoded data was not valid for encoding utf-8 | code true false
+utf-8 fatal true>false ignoreBOM false>false getters true false ok "fffd"
+utf-8 fatal false>false ignoreBOM false>true getters false false ok "feff 61"
+utf-8 fatal false>false ignoreBOM true>false getters false true ok "61"
+utf-16le fatal false>true ignoreBOM false>false getters false false ok "fffd"
+utf-16le fatal true>false ignoreBOM false>false getters true false TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-16le | TypeError: The encoded data was not valid for encoding utf-16le | code true false
+utf-16le fatal false>false ignoreBOM false>true getters false false ok "61"
+utf-16le fatal false>false ignoreBOM true>false getters false true ok "feff 61"
+utf-16be fatal false>true ignoreBOM false>false getters false false ok "fffd"
+utf-16be fatal true>false ignoreBOM false>false getters true false TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-16be | TypeError: The encoded data was not valid for encoding utf-16be | code true false
+utf-16be fatal false>false ignoreBOM false>true getters false false ok "61"
+utf-16be fatal false>false ignoreBOM true>false getters false true ok "feff 61"
+decode this TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder | TypeError [ERR_INVALID_THIS]: Value of "this" must be of type TextDecoder | code true false
+decode this null TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder | TypeError [ERR_INVALID_THIS]: Value of "this" must be of type TextDecoder | code true false
+getter this TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder | TypeError [ERR_INVALID_THIS]: Value of "this" must be of type TextDecoder | code true false
+decode options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x') | TypeError [ERR_INVALID_ARG_TYPE]: The "options" argument must be of type object. Received type string ('x') | code true false
+decode options null ok "a"
+decode this first TypeError ERR_INVALID_THIS Value of "this" must be of type TextDecoder | TypeError [ERR_INVALID_THIS]: Value of "this" must be of type TextDecoder | code true false
+decode options first TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) | TypeError [ERR_INVALID_ARG_TYPE]: The "options" argument must be of type object. Received type number (1) | code true false
+utf-8 number TypeError ERR_INVALID_ARG_TYPE The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | TypeError: The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | code true false
+utf-8 null TypeError ERR_INVALID_ARG_TYPE The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | TypeError: The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | code true false
+utf-8 array TypeError ERR_INVALID_ARG_TYPE The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | TypeError: The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | code true false
+utf-8 string TypeError ERR_INVALID_ARG_TYPE The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | TypeError: The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | code true false
+utf-8 stream number TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) | TypeError [ERR_INVALID_ARG_TYPE]: The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) | code true false
+utf-8 stream constructor 1 TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received [Object] | reads 0
+utf-8 stream constructor "Foo" TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received [Object] | reads 0
+utf-8 stream name "" TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received [Object] | reads 0
+utf-8 stream name 5 TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received [Object] | reads 0
+utf-8 stream getter 1 TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received [Object] | reads 1
+utf-8 stream getter Bar TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received an instance of Bar | reads 2
+utf-8 pending number TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) | TypeError [ERR_INVALID_ARG_TYPE]: The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) | code true false
+utf-8 after error ok "�a"
+utf-8 pending null, BOM seen TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received null | TypeError [ERR_INVALID_ARG_TYPE]: The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received null | code true false
+utf-8 BOM after error ok ""
+utf-16le number TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | TypeError: The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | code true false
+utf-16le object TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | TypeError: The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | code true false
+utf-16le stream null TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | TypeError: The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | code true false
+utf-16be number TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | TypeError: The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | code true false
+utf-16be object TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | TypeError: The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | code true false
+utf-16be stream null TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | TypeError: The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. | code true false
+fatal utf-8 97,255 TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-8 | TypeError: The encoded data was not valid for encoding utf-8 | code true false
+fatal utf-8 after ok "a"
+fatal utf-8 195 TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-8 | TypeError: The encoded data was not valid for encoding utf-8 | code true false
+fatal utf-8 after ok "a"
+fatal utf-8 237,160,128 TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-8 | TypeError: The encoded data was not valid for encoding utf-8 | code true false
+fatal utf-8 after ok "a"
+fatal utf-16le 0,216 TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-16le | TypeError: The encoded data was not valid for encoding utf-16le | code true false
+fatal utf-16le after ok "a"
+fatal utf-16le 97 TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-16le | TypeError: The encoded data was not valid for encoding utf-16le | code true false
+fatal utf-16le after ok "a"
+fatal utf-16be 220,0 TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-16be | TypeError: The encoded data was not valid for encoding utf-16be | code true false
+fatal utf-16be after ok "a"
+fatal utf-16be 0,97,0 TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-16be | TypeError: The encoded data was not valid for encoding utf-16be | code true false
+fatal utf-16be after ok "a"
+fatal ok ok "€"
+reentry utf-8 set ERR_ENCODING_INVALID_ENCODED_DATA | b - | a TypeError own code false | a TypeError ERR_ENCODING_INVALID_ENCODED_DATA | b 20ac
+reentry utf-16le set ERR_ENCODING_INVALID_ENCODED_DATA | b - | a TypeError own code false | a TypeError ERR_ENCODING_INVALID_ENCODED_DATA | b 1f600
+reentry utf-16be set ERR_ENCODING_INVALID_ENCODED_DATA | b - | a TypeError own code false | a TypeError ERR_ENCODING_INVALID_ENCODED_DATA | b 1f600
+code form set ERR_ENCODING_INVALID_ENCODED_DATA | fatal utf-8: TypeError own code - | set ERR_ENCODING_INVALID_ENCODED_DATA | fatal utf-16be: TypeError own code - | set ERR_INVALID_ARG_TYPE | utf-8 number: TypeError own code - | set ERR_INVALID_ARG_TYPE | utf-16le number: TypeError own code - | utf-8 stream number: TypeError own code ERR_INVALID_ARG_TYPE | label: RangeError own code ERR_ENCODING_NOT_SUPPORTED | options: TypeError own code ERR_INVALID_ARG_TYPE | this: TypeError own code ERR_INVALID_THIS | encodeInto dest: TypeError own code ERR_INVALID_ARG_TYPE
+code TypeError read-only fatal utf-8 TypeError RO own false | The encoded data was not valid for encoding utf-8 false
+code TypeError read-only fatal utf-16le TypeError RO own false | The encoded data was not valid for encoding utf-16le false
+code TypeError read-only utf-8 number TypeError RO own false | The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code TypeError read-only utf-16le number TypeError RO own false | The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code TypeError read-only utf-8 stream number TypeError ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) false
+code TypeError read-only label RangeError ERR_ENCODING_NOT_SUPPORTED own true | The "nope" encoding is not supported false
+code TypeError getter only fatal utf-8 TypeError GET own false | The encoded data was not valid for encoding utf-8 false
+code TypeError getter only fatal utf-16le TypeError GET own false | The encoded data was not valid for encoding utf-16le false
+code TypeError getter only utf-8 number TypeError GET own false | The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code TypeError getter only utf-16le number TypeError GET own false | The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code TypeError getter only utf-8 stream number TypeError ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) false
+code TypeError getter only label RangeError ERR_ENCODING_NOT_SUPPORTED own true | The "nope" encoding is not supported false
+code RangeError read-only fatal utf-8 TypeError ERR_ENCODING_INVALID_ENCODED_DATA own true | The encoded data was not valid for encoding utf-8 false
+code RangeError read-only fatal utf-16le TypeError ERR_ENCODING_INVALID_ENCODED_DATA own true | The encoded data was not valid for encoding utf-16le false
+code RangeError read-only utf-8 number TypeError ERR_INVALID_ARG_TYPE own true | The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code RangeError read-only utf-16le number TypeError ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code RangeError read-only utf-8 stream number TypeError ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) false
+code RangeError read-only label RangeError ERR_ENCODING_NOT_SUPPORTED own true | The "nope" encoding is not supported false
+code RangeError getter only fatal utf-8 TypeError ERR_ENCODING_INVALID_ENCODED_DATA own true | The encoded data was not valid for encoding utf-8 false
+code RangeError getter only fatal utf-16le TypeError ERR_ENCODING_INVALID_ENCODED_DATA own true | The encoded data was not valid for encoding utf-16le false
+code RangeError getter only utf-8 number TypeError ERR_INVALID_ARG_TYPE own true | The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code RangeError getter only utf-16le number TypeError ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. false
+code RangeError getter only utf-8 stream number TypeError ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) false
+code RangeError getter only label RangeError ERR_ENCODING_NOT_SUPPORTED own true | The "nope" encoding is not supported false
+global fatal utf-8 TypeError true RangeError false fake false ERR_ENCODING_INVALID_ENCODED_DATA own true | The encoded data was not valid for encoding utf-8 true
+global fatal utf-16le TypeError true RangeError false fake false ERR_ENCODING_INVALID_ENCODED_DATA own true | The encoded data was not valid for encoding utf-16le true
+global utf-8 number TypeError true RangeError false fake false ERR_INVALID_ARG_TYPE own true | The "list" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. true
+global utf-16le number TypeError true RangeError false fake false ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView. true
+global utf-8 stream number TypeError true RangeError false fake false ERR_INVALID_ARG_TYPE own true | The "input" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type number (1) true
+global label TypeError false RangeError true fake false ERR_ENCODING_NOT_SUPPORTED own true | The "nope" encoding is not supported true
+iterator Symbol.iterator label RangeError ERR_ENCODING_NOT_SUPPORTED | The "nope" encoding is not supported 0
+iterator Symbol.iterator this TypeError ERR_INVALID_THIS | Value of "this" must be of type TextDecoder 0
+iterator next label RangeError ERR_ENCODING_NOT_SUPPORTED | The "nope" encoding is not supported 0
+iterator next this TypeError ERR_INVALID_THIS | Value of "this" must be of type TextDecoder 0

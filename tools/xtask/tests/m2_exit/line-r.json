@@ -1,0 +1,24 @@
+{
+ "schema": "ep9-xr-read/v1",
+ "read": "XR-1",
+ "tag": "m17-p0",
+ "commit": "0123456789abcdef0123456789abcdef01234567",
+ "sessions": [
+  {"n": 1, "word": "VALID", "why": []},
+  {"n": 2, "word": "VALID", "why": []}
+ ],
+ "no_read": [],
+ "cells": [
+  {"id": "I3-jit", "lines": ["A"], "build": "jit", "label": "item 3: TS vs node --jitless (Linux x64 rule)", "rule": "low end >= 1",
+   "s1": {"median": 1.0049, "interval": [0.9989, 1.0089], "note": "net", "pass": false},
+   "s2": {"median": 1.0119, "interval": [1.0054, 1.0153], "note": "net", "pass": true}},
+  {"id": "I3-jitless", "lines": ["A", "R"], "build": "jitless", "label": "item 3: TS vs node --jitless (Linux x64 rule)", "rule": "low end >= 1",
+   "s1": {"median": 1.031, "interval": [1.012, 1.052], "note": "net", "pass": true},
+   "s2": {"median": 1.027, "interval": [1.008, 1.049], "note": "net", "pass": true}},
+  {"id": "R-TS", "lines": ["R"], "build": "jit / jitless", "label": "option R: t(jit) / t(jitless), ep9 on octane-typescript, the same rounds", "rule": "whole interval <= 1.030 (high end)",
+   "s1": {"median": 1.0171, "interval": [1.0118, 1.02], "iqr_pct": 1.5, "note": "net, 31 rounds, IQR 1.5%", "pass": true},
+   "s2": {"median": 1.0119, "interval": [1.0031, 1.0175], "iqr_pct": 1.7, "note": "net, 31 rounds, IQR 1.7%", "pass": true}}
+ ],
+ "lines": {"A": "DOES NOT HOLD", "R": "HOLDS"},
+ "xr_word": "LINE R HOLDS (exit read of record) - THE ENGINE LINE HOLDS ON m17-p0"
+}

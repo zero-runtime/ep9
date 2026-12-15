@@ -1,0 +1,26 @@
+Date: isDate
+Map: isMap
+Set: isSet
+RegExp: isRegExp
+TypeError: isNativeError
+ArrayBuffer: isArrayBuffer isAnyArrayBuffer
+SharedArrayBuffer: isSharedArrayBuffer isAnyArrayBuffer
+Uint8Array: isArrayBufferView isTypedArray isUint8Array
+Float64Array: isArrayBufferView isTypedArray isFloat64Array
+DataView: isArrayBufferView isDataView
+Promise: isPromise
+Number object: isNumberObject isBoxedPrimitive
+String object: isStringObject isBoxedPrimitive
+Symbol object: isSymbolObject isBoxedPrimitive
+BigInt object: isBigIntObject isBoxedPrimitive
+WeakMap: isWeakMap
+WeakSet: isWeakSet
+Map iterator: isMapIterator
+Set iterator: isSetIterator
+Proxy: isProxy
+async function: isAsyncFunction
+generator function: isGeneratorFunction
+plain object: (none)
+false false false
+true true true
+false true

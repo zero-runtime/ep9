@@ -8,21 +8,26 @@
 //!                                              rejected head ──> record <─> ... <── rejected tail (both ways)
 //!                                              async modules: ELEMENTS [n, MODULE ..] (module.rs)
 //!                                              async waiters: record ──> record ──> ... (TA-4)
+//!                                              settling_derived: a mark, not a root ([`js_on_stack`])
+//!                                              resuming_await: a mark, no root ([`js_on_stack`])
+//!                                              closure slots: (address, length) -> FunctionInfo
 //!   agent:    the waiter-list agent (`ep9_platform::waiters::Agent`: inbox, [[CanBlock]])
 //!   closures: one FunctionInfo per (behaviour, name, length), boxed, never freed
 //!   tracker:  IsolateConfig::promise_rejection_tracker
 //!
 //! a Promise    SLOT_OBJECT, ObjectClass::Promise, slots [`promise`]
 //! a record     SLOT_OBJECT, ObjectClass::PromiseReaction, null prototype; JS never sees one:
-//!              a reaction ([`reaction`]), a job ([`job`]), the state of a pair of resolving
-//!              functions ([`resolving`]), the state of a capability executor ([`executor`]),
-//!              an entry of the rejected list ([`rejected`]), an async waiter
-//!              ([`async_waiter`]), or closure data of the builtins
+//!              a reaction ([`reaction`]), the state of a pair of resolving functions
+//!              ([`resolving`]), the state of a capability executor ([`executor`]), an entry
+//!              of the rejected list ([`rejected`]), an async waiter ([`async_waiter`]), or
+//!              closure data of the builtins
+//! a job        an ELEMENTS list of [`job::COUNT`] (one cell; JS never sees one)
 //! ```
 //!
 //! Every list is a chain of heap records (plan rule 8): no Rust `Vec` or `VecDeque` holds a
 //! Value. The roots are `Cell<u64>`s that a root source traces, and a store into one takes no
-//! barrier (E3); a store into a record goes through `object::slot_set` (barriered).
+//! barrier (E3); a store into a record goes through `object::slot_set` or `object::list_set`
+//! (barriered).
 //!
 //! A reaction record holds both halves of one `then` (§27.2.5.4.1 PerformPromiseThen appends
 //! a fulfill and a reject reaction together, so one list of pairs keeps both lists' order).
@@ -35,6 +40,7 @@ use ep9_heap::{Heap, Tracer};
 
 use crate::abi::{HostFn, PromiseRejectionTracker};
 use crate::frame::UNDEFINED;
+use crate::runtime::Runtime;
 use crate::unit::FunctionInfo;
 
 /// The internal slots of a Promise object (§27.2.6 table 89).
@@ -61,7 +67,11 @@ pub(crate) mod promise {
 }
 
 /// A PromiseReaction Record pair (§27.2.1.2): the capability (undefined in all three slots
-/// for none) and the two handlers (undefined = empty).
+/// for none) and the two handlers (undefined = empty). The reaction of an `await`
+/// (`Cx::perform_await`, ASYNC-AWAIT-FAST) has no capability, and both handler slots hold the
+/// async function or async generator object in place of the two closures of Await: the job
+/// resumes that object itself (`Cx::resume_await`). JS never sees a reaction, and such an
+/// object is not callable, so no other reaction holds one there.
 pub(crate) mod reaction {
     /// `[[Capability]].[[Promise]]` (undefined: no capability).
     pub const PROMISE: usize = 0;
@@ -78,9 +88,11 @@ pub(crate) mod reaction {
     pub const COUNT: usize = 6;
 }
 
-/// A queued job (HostEnqueuePromiseJob, §9.5.5): its kind, three operands and the next job.
+/// A queued job (HostEnqueuePromiseJob, §9.5.5): its kind, three operands and the next job,
+/// the entries of an ELEMENTS list (one cell, `object::list_get`; ASYNC-AWAIT-FAST: a job is
+/// made at each `await` step, and a slot object would be two cells).
 pub(crate) mod job {
-    /// An int32: [`REACTION`], [`THENABLE`] or [`CALLBACK`].
+    /// An int32: [`REACTION`], [`THENABLE`], [`CALLBACK`] or [`AWAIT`].
     pub const KIND: usize = 0;
     pub const A: usize = 1;
     pub const B: usize = 2;
@@ -88,6 +100,8 @@ pub(crate) mod job {
     /// The next job of the queue (undefined: last).
     pub const NEXT: usize = 4;
     pub const COUNT: usize = 5;
+    // `Cx::enqueue` stores KIND, A, B and C as entries 0-3.
+    const _: () = assert!(KIND == 0 && A == 1 && B == 2 && C == 3);
     /// NewPromiseReactionJob (§27.2.2.1): A = the reaction record, B = the argument, C = true
     /// for the Reject reaction.
     pub const REACTION: i32 = 0;
@@ -96,6 +110,11 @@ pub(crate) mod job {
     pub const THENABLE: i32 = 1;
     /// An embedder job (`Cx::enqueue_job`): A = the callback, B = its argument.
     pub const CALLBACK: i32 = 2;
+    /// The reaction job of an `await` of a settled promise (`Cx::perform_await`,
+    /// ASYNC-AWAIT-FAST): A = the async function or async generator object to resume, B = the
+    /// argument, C = true for the Reject reaction. No reaction record: PerformPromiseThen
+    /// would enqueue its job at once, and nothing else reads it.
+    pub const AWAIT: i32 = 3;
 }
 
 /// The state that a pair of resolving functions shares (CreateResolvingFunctions,
@@ -143,6 +162,10 @@ pub(crate) mod async_waiter {
 
 /// The roots of the job state: the two lists (head and tail each), the list of the modules
 /// whose async evaluation may still be pending (`module.rs`) and the chain of async waiters.
+/// Also state that is not a root (the trace skips it): the marks `settling_derived`
+/// (PROMISE-SPECIES-FAST) and `resuming_await`, and the closure slots (ASYNC-AWAIT-FAST).
+/// They sit here, behind the `Rc`, so `Runtime` keeps its size and the offsets that handler
+/// code reads in it.
 struct JobRoots {
     queue_head: Cell<u64>,
     queue_tail: Cell<u64>,
@@ -150,6 +173,47 @@ struct JobRoots {
     rejected_tail: Cell<u64>,
     async_modules: Cell<u64>,
     async_waiters: Cell<u64>,
+    /// True while `Cx::settle_derived` (PROMISE-SPECIES-FAST) runs the steps of a resolving
+    /// function that `then` did not make: it stands for that function's host frame, so
+    /// [`js_on_stack`] is true there as in the call of the function (a tracker hook that the
+    /// settle runs gets the Error of a checkpoint with JS on the stack). Here, behind the
+    /// `Rc`, so `Runtime` keeps its size and the offsets that handler code reads in it.
+    settling_derived: Cell<bool>,
+    /// True while a reaction job resumes an async function or an async generator after an
+    /// `await` with no closure (`Cx::resume_await`): it stands for the host frame of the
+    /// closure that the job called before, so [`js_on_stack`] is true there as it was (a
+    /// tracker hook that the resume runs gets the Error of a checkpoint with JS on the stack).
+    resuming_await: Cell<bool>,
+    /// The closure slots: the FunctionInfo of a built-in closure by its behaviour's address
+    /// and its length, in a slot that a hash of the two picks ([`JobState::closure_info`]).
+    closure_slots: [Cell<ClosureSlot>; CLOSURE_SLOTS],
+}
+
+/// The number of closure slots (a power of 2). Each one is 24 bytes.
+const CLOSURE_SLOTS: usize = 64;
+
+/// One closure slot: the behaviour's address and the `length` of a built-in closure, and its
+/// FunctionInfo (a box of [`JobState`]'s map; null: an empty slot). The name is the
+/// FunctionInfo's, compared at each hit.
+#[derive(Clone, Copy)]
+struct ClosureSlot {
+    behaviour: usize,
+    length: u32,
+    info: *const FunctionInfo,
+}
+
+impl ClosureSlot {
+    const EMPTY: ClosureSlot = ClosureSlot {
+        behaviour: 0,
+        length: 0,
+        info: core::ptr::null(),
+    };
+}
+
+/// The closure slot of a behaviour's address and a length (Fibonacci hashing of both).
+fn closure_slot_index(behaviour: usize, length: u32) -> usize {
+    let k = (behaviour as u64) ^ (u64::from(length) << 56);
+    (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - CLOSURE_SLOTS.trailing_zeros())) as usize
 }
 
 impl JobRoots {
@@ -203,6 +267,9 @@ impl JobState {
             rejected_tail: Cell::new(UNDEFINED),
             async_modules: Cell::new(UNDEFINED),
             async_waiters: Cell::new(UNDEFINED),
+            settling_derived: Cell::new(false),
+            resuming_await: Cell::new(false),
+            closure_slots: [const { Cell::new(ClosureSlot::EMPTY) }; CLOSURE_SLOTS],
         });
         let source = Rc::clone(&roots);
         heap.add_root_source(move |t| source.trace(t));
@@ -287,16 +354,55 @@ impl JobState {
         self.tracker.set(t);
     }
 
+    /// Sets the mark `settling_derived` (in the roots) to `on`; gives the value it had
+    /// (`Cx::settle_derived` puts it back after the settle, on its `Err` path too).
+    pub fn set_settling_derived(&self, on: bool) -> bool {
+        self.roots.settling_derived.replace(on)
+    }
+
     /// The FunctionInfo of the built-in closure `behaviour` with `name` and `length` (made on
-    /// first use; the box never moves or goes while the isolate lives).
+    /// first use; the box never moves or goes while the isolate lives). First its closure
+    /// slot: a hit needs the same address and length, and the same name text. Else the map
+    /// (a `String` key, made only here), which then fills the slot.
     pub fn closure_info(&self, behaviour: HostFn, name: &str, length: u32) -> *const FunctionInfo {
+        let slot = &self.roots.closure_slots[closure_slot_index(behaviour as usize, length)];
+        let s = slot.get();
+        if s.behaviour == behaviour as usize && s.length == length && !s.info.is_null() {
+            // SAFETY: a slot's info is a box of `closures`, which lives as long as the isolate.
+            if unsafe { &*s.info }.name == name {
+                return s.info;
+            }
+        }
         let key = (behaviour as usize, length, name.to_string());
         let mut map = self.closures.borrow_mut();
-        let info = map
+        let info: *const FunctionInfo = &**map
             .entry(key)
             .or_insert_with(|| Box::new(FunctionInfo::host(behaviour, name, length, false)));
-        &**info
+        slot.set(ClosureSlot {
+            behaviour: behaviour as usize,
+            length,
+            info,
+        });
+        info
     }
+
+    /// Sets the mark `resuming_await` (in the roots) to `on`; gives the value it had
+    /// (`Cx::resume_await` puts it back after the resume, on its `Err` path too).
+    pub fn set_resuming_await(&self, on: bool) -> bool {
+        self.roots.resuming_await.replace(on)
+    }
+}
+
+/// True if JS is on the VM stack, or a reaction job runs the steps of a resolving function that
+/// `then` did not make (`Cx::settle_derived`), or a reaction job resumes an async function or
+/// an async generator after an `await` (`Cx::resume_await`): each mark stands for the host
+/// frame of the function that ran there before (PROMISE-SPECIES-FAST, ASYNC-AWAIT-FAST).
+/// The test of the steps that need an empty JS stack (`Cx::perform_microtask_checkpoint`,
+/// `Cx::cleanup_finalization_registries`, and the checkpoint of a module run).
+pub(crate) fn js_on_stack(rt: &Runtime) -> bool {
+    !rt.stack().fp().is_null()
+        || rt.jobs.roots.settling_derived.get()
+        || rt.jobs.roots.resuming_await.get()
 }
 
 // ---- WeakRef (M4-P4 WEAKREF): ClearKeptObjects and the cleanup-job hook ----------------------

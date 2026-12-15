@@ -479,3 +479,469 @@ fn a_long_keyed_combinator_key_loop_stops_on_a_termination() {
         assert!(take_log().is_empty(), "{f}");
     }
 }
+
+// ---- PROMISE-SPECIES-FAST: the guard of the `then` fast path --------------------------------
+
+/// `createRealm()`: a new realm (`Cx::create_realm`); its global object.
+fn create_realm<'s>(
+    cx: &mut ep9_vm::Cx<'s>,
+    _this: ep9_vm::Local<'s>,
+    _args: ep9_vm::Args<'s>,
+    _nt: ep9_vm::Local<'s>,
+) -> ep9_vm::JsResult<ep9_vm::Local<'s>> {
+    Ok(cx.create_realm()?.into())
+}
+
+/// Runs `src` with `log`, `gc` and `createRealm`, the human fast paths `on` (off: only the
+/// spec steps of `then`), then a microtask checkpoint: the logged lines (or the uncaught
+/// exception) and the hits of the FASTDIFF row `promise-then` (the ep9_vm feature
+/// `fastdiff-hits` is on in this crate's tests). `stress`: a collection before every
+/// allocation, then the heap verifier.
+fn run_then(src: &'static str, on: bool, stress: bool) -> (Result<Vec<String>, String>, u64) {
+    common::on_big_stack(move || {
+        let mut i = log_isolate(stress);
+        i.register_host_function("createRealm", 0, create_realm);
+        let _ = ep9_vm::internals::take_fastdiff_hits();
+        let r = i.with_cx_checkpoint(|cx| {
+            cx.set_human_fast_paths(on);
+            cx.run_script(compile(src), "then.js").map(|_| ())
+        });
+        let hits = ep9_vm::internals::take_fastdiff_hits()
+            .into_iter()
+            .find(|(n, _)| *n == "promise-then")
+            .map_or(0, |(_, n)| n);
+        let out = take_log();
+        i.collect_garbage();
+        i.verify_heap().expect("a valid heap");
+        // The switch is process-wide, keyed by the isolate id: on again before the drop.
+        let _ = i.with_cx(|cx| {
+            cx.set_human_fast_paths(true);
+            Ok(())
+        });
+        (r.map(|_| out).map_err(|e| e.message), hits)
+    })
+}
+
+/// `then` makes its new promise directly (`Cx::promise_species_is_intrinsic`, then
+/// `Cx::perform_promise_then_derived`; FASTDIFF row `promise-then`) for an ordinary promise
+/// of %Promise.prototype% with no own `constructor`, while `Promise.prototype.constructor` and
+/// `Promise[Symbol.species]` are the intrinsic ones: settled and pending promises, empty
+/// handlers, a throw, a thenable, a self-resolution, an own property that is not
+/// `constructor`, a promise in dictionary mode (a delete that is not the last property;
+/// `Object.freeze`), `catch` and `finally` (through their Invoke of `then`). It takes the spec
+/// steps for each other case: a subclass instance, an own `constructor` (a getter, %Promise%,
+/// a number; on a promise in dictionary mode, where the shape counts 0 properties, by a delete
+/// or by `Object.freeze`), `Promise.prototype.constructor` stored or made a getter or deleted
+/// (and the fast path again once it is put back), `Promise[Symbol.species]` changed (a getter,
+/// a getter that is not the builtin, a capability constructor, deleted), a promise or a `then`
+/// of another realm, a receiver that is not a promise. The hits are the `then` calls that took
+/// the fast path. The lines are node v26.13.1's for the same script (`createRealm` = a node:vm
+/// context's global); the run with the fast paths off and the run under GC stress print the
+/// same lines.
+#[test]
+fn then_takes_the_species_fast_path_only_when_each_guard_holds() {
+    let cases: &[(&str, &'static str, &[&str], u64)] = &[
+        (
+            "an ordinary promise",
+            "var p = Promise.resolve(1); var d = p.then(function (v) { log('v', v); return v + 1; }); log(Object.getPrototypeOf(d) === Promise.prototype, d instanceof Promise, d !== p);",
+            &["true true true", "v 1"],
+            1,
+        ),
+        (
+            "a pending promise, an empty handler",
+            "var r; var p = new Promise(function (res) { r = res; }); var d = p.then(); var e = d.then(function (v) { log('got', v); }); r(5); log('sync');",
+            &["sync", "got 5"],
+            2,
+        ),
+        (
+            "a rejection through an empty handler, a throw, a thenable",
+            "var a = Promise.reject('no').then(function () { log('not run'); }); a.then(null, function (e) { log('reason', e); throw 'again'; }).then(null, function (e) { log('thrown', e); return { then: function (f) { log('thenable then'); f('t'); } }; }).then(function (v) { log('adopted', v); });",
+            &["reason no", "thrown again", "thenable then", "adopted t"],
+            4,
+        ),
+        (
+            "a promise with an own property that is not constructor",
+            "var p = Promise.resolve(2); p.tag = 1; p.then(function (v) { log('tagged', v); });",
+            &["tagged 2"],
+            1,
+        ),
+        (
+            "a dictionary-mode promise with no own constructor",
+            "var p = Promise.resolve(1); p.a = 1; p.b = 2; delete p.a; var d = p.then(function (v) { log('dict', v); }); log(Object.getPrototypeOf(d) === Promise.prototype);",
+            &["true", "dict 1"],
+            1,
+        ),
+        (
+            "a frozen promise",
+            "var p = Object.freeze(Promise.resolve(3)); var d = p.then(function (v) { log('frozen', v); }); log(Object.getPrototypeOf(d) === Promise.prototype);",
+            &["true", "frozen 3"],
+            1,
+        ),
+        (
+            "the handler returns its own promise",
+            "var d = Promise.resolve(3).then(function () { return d; }); d.then(null, function (e) { log(e.name, e.message, e instanceof TypeError); });",
+            &["TypeError Chaining cycle detected for promise #<Promise> true"],
+            2,
+        ),
+        (
+            "a subclass instance",
+            "class Sub extends Promise { constructor(ex) { log('Sub'); super(ex); } } var s = Sub.resolve(1); var d = s.then(function () {}); log(d instanceof Sub, d.constructor === Sub);",
+            &["Sub", "Sub", "true true"],
+            0,
+        ),
+        (
+            "an own constructor getter on the promise",
+            "class Sub extends Promise {} var p = Promise.resolve(1); Object.defineProperty(p, 'constructor', { get: function () { log('own get'); return Sub; } }); var d = p.then(); log(d instanceof Sub);",
+            &["own get", "true"],
+            0,
+        ),
+        (
+            "an own constructor that is %Promise%",
+            "var p = Promise.resolve(1); p.constructor = Promise; var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype);",
+            &["true"],
+            0,
+        ),
+        (
+            "an own constructor that is not an object",
+            "var p = Promise.resolve(1); p.constructor = 5; try { p.then(); } catch (e) { log(e.name); }",
+            &["TypeError"],
+            0,
+        ),
+        (
+            "a dictionary-mode promise with an own constructor",
+            "class Sub extends Promise { constructor(ex) { log('Sub'); super(ex); } } var p = Promise.resolve(1); p.a = 1; p.b = 2; delete p.a; p.constructor = Sub; var d = p.then(); log(d instanceof Sub);",
+            &["Sub", "true"],
+            0,
+        ),
+        (
+            "an own constructor, then frozen",
+            "class Sub extends Promise {} var p = Promise.resolve(4); p.constructor = Sub; Object.freeze(p); log(p.then() instanceof Sub);",
+            &["true"],
+            0,
+        ),
+        (
+            "Promise.prototype.constructor stored, then put back",
+            "class Sub extends Promise {} var p = Promise.resolve(1); Promise.prototype.constructor = Sub; var a = p.then(); Promise.prototype.constructor = Promise; var b = p.then(); log(a instanceof Sub, b instanceof Sub, Object.getPrototypeOf(b) === Promise.prototype);",
+            &["true false true"],
+            1,
+        ),
+        (
+            "a constructor getter on Promise.prototype",
+            "var p = Promise.resolve(1); Object.defineProperty(Promise.prototype, 'constructor', { get: function () { log('proto get'); return Promise; }, configurable: true }); var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype);",
+            &["proto get", "true"],
+            0,
+        ),
+        (
+            "Promise.prototype.constructor deleted",
+            "var p = Promise.resolve(1); delete Promise.prototype.constructor; var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype, 'constructor' in Promise.prototype);",
+            &["true true"],
+            0,
+        ),
+        (
+            "Promise[Symbol.species] changed, then put back",
+            "class Sub extends Promise {} var p = Promise.resolve(1); var desc = Object.getOwnPropertyDescriptor(Promise, Symbol.species); Object.defineProperty(Promise, Symbol.species, { get: function () { log('species'); return Sub; }, configurable: true }); var a = p.then(); Object.defineProperty(Promise, Symbol.species, desc); var b = p.then(); log(a instanceof Sub, Object.getPrototypeOf(b) === Promise.prototype);",
+            &["species", "true true"],
+            1,
+        ),
+        (
+            "a species getter that is not the builtin",
+            "var p = Promise.resolve(1); Object.defineProperty(Promise, Symbol.species, { get: function () { log('own species'); return this; }, configurable: true }); var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype);",
+            &["own species", "true"],
+            0,
+        ),
+        (
+            "Promise[Symbol.species] a constructor of capabilities",
+            "var made = 0; function Fake(ex) { made++; ex(function (v) { log('fake resolve', v); }, function () {}); } Object.defineProperty(Promise, Symbol.species, { value: Fake, configurable: true }); var d = Promise.resolve(7).then(function (v) { return v; }); log(made, d instanceof Fake);",
+            &["1 true", "fake resolve 7"],
+            0,
+        ),
+        (
+            "Promise[Symbol.species] deleted",
+            "var p = Promise.resolve(1); delete Promise[Symbol.species]; var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype);",
+            &["true"],
+            0,
+        ),
+        (
+            "a promise and a then of another realm",
+            "var other = createRealm(); var op = other.Promise.resolve(1); var d1 = Promise.prototype.then.call(op, function () {}); var d2 = other.Promise.prototype.then.call(Promise.resolve(2), function () {}); var d3 = op.then(function () {}); log(d1 instanceof other.Promise, d1 instanceof Promise, d2 instanceof Promise, d3 instanceof other.Promise);",
+            &["true false true true"],
+            0,
+        ),
+        (
+            "not a promise: a thenable and a number",
+            "try { Promise.prototype.then.call({ then: function () {} }); } catch (e) { log('thenable', e.name); } try { Promise.prototype.then.call(1); } catch (e) { log('number', e.name); }",
+            &["thenable TypeError", "number TypeError"],
+            0,
+        ),
+        (
+            "catch and finally reach then by Invoke",
+            "Promise.reject(1).catch(function (e) { log('caught', e); }); Promise.resolve(2).finally(function () { log('fin'); }).then(function (v) { log('fin value', v); });",
+            &["caught 1", "fin", "fin value 2"],
+            // catch's then; finally's then; the then after it; thenFinally's then of its
+            // PromiseResolve promise; the thenable job's then of that promise.
+            5,
+        ),
+        (
+            "catch calls a then that user code replaced",
+            "var p = Promise.reject(1); var saved = Promise.prototype.then; Promise.prototype.then = function (a, b) { log('patched', typeof a, typeof b); return saved.call(this, a, b); }; p.catch(function (e) { log('caught', e); }); Promise.prototype.then = saved;",
+            &["patched undefined function", "caught 1"],
+            1,
+        ),
+        (
+            "await and async functions",
+            "async function f(x) { var v = await x; log('awaited', v); return v + 1; } f(Promise.resolve(1)).then(function (v) { log('result', v); }); f(2);",
+            &["awaited 1", "awaited 2", "result 2"],
+            1,
+        ),
+    ];
+    for &(name, src, want, hits) in cases {
+        let (out, got) = run_then(src, true, false);
+        assert_eq!(out, lines(want), "{name}");
+        assert_eq!(got, hits, "{name}: fast path hits");
+        let (spec, spec_hits) = run_then(src, false, false);
+        assert_eq!(spec, out, "{name}: the spec steps (fast paths off)");
+        assert_eq!(spec_hits, 0, "{name}: no hit with the fast paths off");
+        let (stressed, stress_hits) = run_then(src, true, true);
+        assert_eq!(stressed, out, "{name}: GC stress");
+        assert_eq!(stress_hits, hits, "{name}: GC stress hits");
+    }
+}
+
+/// A self-resolution of a new promise that the fast path made, whose handler is of another
+/// realm: the reaction job runs in the handler's realm, and the TypeError is made in the realm
+/// of `then` (the realm of the resolving functions that the fast path does not make,
+/// §27.2.1.3.2 step 7.a, CreateBuiltinFunction's current realm), as with the fast paths off.
+/// node v26.13.1 prints "TypeError false true" here (V8 makes it in the handler's realm); the
+/// spec steps of ep9 (fast paths off) print "TypeError true false", and so must the fast path.
+#[test]
+fn a_self_resolution_error_is_made_in_the_realm_of_then() {
+    let src = "var other = createRealm(); var d; var h = other.Reflect.apply.bind(null, function () { return d; }, undefined, []); d = Promise.resolve(3).then(h); d.then(null, function (e) { log(e.name, e instanceof TypeError, e instanceof other.TypeError); });";
+    let want = lines(&["TypeError true false"]);
+    let (out, hits) = run_then(src, true, false);
+    assert_eq!(out, want);
+    assert_eq!(hits, 2, "both `then` calls take the fast path");
+    let (spec, spec_hits) = run_then(src, false, false);
+    assert_eq!(spec, want, "the spec steps");
+    assert_eq!(spec_hits, 0);
+    assert_eq!(run_then(src, true, true).0, want, "GC stress");
+}
+
+// ---- PROMISE-SPECIES-FAST: a tracker hook that runs a checkpoint ---------------------------
+
+thread_local! {
+    /// The lines of `checkpoint_tracker`.
+    static TRACKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The `checkpoint_tracker` calls that run now.
+    static TRACKER_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The handle that `stop()` uses.
+    static TERM: std::cell::RefCell<Option<ep9_vm::TerminateHandle>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A HostPromiseRejectionTracker hook that, on "reject", runs the 3 steps that need an empty JS
+/// stack: a microtask checkpoint (the hook doc says a hook must not; it gets an Error with JS
+/// on the stack), the FinalizationRegistry cleanup, and a module run (`m.js`: its body runs
+/// once; with JS on the stack a settled module gives its result with no checkpoint). One line
+/// per call: "<depth> handle <reason>" or "<depth> reject <reason>: <checkpoint>; <cleanup>;
+/// <module>", each "ok" or the message of its Error; the depth is the hook calls that run (2
+/// or more: a hook ran inside the checkpoint of another).
+fn checkpoint_tracker<'s>(
+    cx: &mut ep9_vm::Cx<'s>,
+    p: ep9_vm::Local<'s, ep9_vm::JsObject>,
+    op: ep9_vm::PromiseRejectionOperation,
+) {
+    fn outcome<'s, T>(cx: &mut ep9_vm::Cx<'s>, r: ep9_vm::JsResult<T>) -> String {
+        match r {
+            Ok(_) => "ok".to_string(),
+            Err(t) => match cx.catch_exception(t) {
+                Ok(e) => cx.to_rust_string(e).expect("a message"),
+                Err(_) => "terminated".to_string(),
+            },
+        }
+    }
+    let depth = TRACKER_DEPTH.with(|d| {
+        d.set(d.get() + 1);
+        d.get()
+    });
+    let r = cx.promise_result(p).expect("a promise");
+    let reason = cx.to_rust_string(r).expect("a reason");
+    let line = match op {
+        ep9_vm::PromiseRejectionOperation::Handle => format!("{depth} handle {reason}"),
+        ep9_vm::PromiseRejectionOperation::Reject => {
+            let r = cx.perform_microtask_checkpoint();
+            let checkpoint = outcome(cx, r);
+            let r = cx.cleanup_finalization_registries();
+            let cleanup = outcome(cx, r);
+            let unit = ep9_frontend::compile(
+                "log('module body');",
+                ep9_frontend::SourceOpts::module(),
+                ep9_frontend::CompileOptions::default(),
+            )
+            .expect("compiles");
+            let mut resolve =
+                |_: &str, _: &str| -> Result<String, String> { Err("no import".into()) };
+            let mut load = |_: &str| -> ep9_vm::CompileResult { unreachable!("no import") };
+            let r = cx.run_module(unit, "m.js", &mut resolve, &mut load);
+            let module = outcome(cx, r);
+            format!("{depth} reject {reason}: {checkpoint}; {cleanup}; {module}")
+        }
+    };
+    TRACKED.with(|t| t.borrow_mut().push(line));
+    TRACKER_DEPTH.with(|d| d.set(d.get() - 1));
+}
+
+/// `stop()`: terminates the run (`TerminateHandle::terminate`); the next poll stops it.
+fn stop<'s>(
+    _cx: &mut ep9_vm::Cx<'s>,
+    _this: ep9_vm::Local<'s>,
+    _args: ep9_vm::Args<'s>,
+    _nt: ep9_vm::Local<'s>,
+) -> ep9_vm::JsResult<ep9_vm::Local<'s>> {
+    TERM.with(|t| t.borrow().as_ref().expect("TERM set").terminate());
+    Ok(ep9_vm::Local::undefined())
+}
+
+/// What one script on a `checkpoint_tracker` isolate gave.
+#[derive(Debug, PartialEq)]
+struct Tracked {
+    /// The run's result: `Ok`, or the message of its exception and whether it terminated.
+    result: Result<(), (String, bool)>,
+    /// The lines of `checkpoint_tracker`, then of `log`.
+    hook: Vec<String>,
+    log: Vec<String>,
+    /// `Isolate::take_unhandled_rejections` after the run.
+    unhandled: Vec<String>,
+    /// The result of the embedder's checkpoint after the run, then of a second script
+    /// (`Promise.reject('z').then()`) with its hook lines.
+    after: Result<(), String>,
+    again: Result<Vec<String>, String>,
+}
+
+/// Runs `src` on an isolate with `log`, `stop` and the hook `checkpoint_tracker`, the human
+/// fast paths `on`, then a microtask checkpoint; then the embedder's checkpoint and a second
+/// script on the same isolate. With the hits of the FASTDIFF row `promise-then` of `src`.
+/// `stress`: a collection before every allocation, then the heap verifier.
+fn run_tracked(src: &'static str, on: bool, stress: bool) -> (Tracked, u64) {
+    common::on_big_stack(move || {
+        let mut i = ep9_vm::Isolate::new(ep9_vm::IsolateConfig {
+            heap: ep9_heap::HeapConfig {
+                gc_stress: u32::from(stress),
+                verify_after_gc: stress,
+                ..ep9_heap::HeapConfig::default()
+            },
+            builtins: Some(&ep9_builtins::TABLE),
+            promise_rejection_tracker: Some(checkpoint_tracker),
+            ..ep9_vm::IsolateConfig::default()
+        })
+        .expect("an isolate");
+        i.register_host_function("log", 1, log);
+        i.register_host_function("stop", 0, stop);
+        TERM.with(|t| *t.borrow_mut() = Some(i.terminate_handle()));
+        TRACKED.with(|t| t.borrow_mut().clear());
+        take_log();
+        let _ = ep9_vm::internals::take_fastdiff_hits();
+        let result = i
+            .with_cx_checkpoint(|cx| {
+                cx.set_human_fast_paths(on);
+                cx.run_script(compile(src), "tracked.js").map(|_| ())
+            })
+            .map_err(|e| (e.message, e.terminated));
+        let hits = ep9_vm::internals::take_fastdiff_hits()
+            .into_iter()
+            .find(|(n, _)| *n == "promise-then")
+            .map_or(0, |(_, n)| n);
+        let hook = TRACKED.with(|t| core::mem::take(&mut *t.borrow_mut()));
+        let log = take_log();
+        let unhandled = i
+            .take_unhandled_rejections()
+            .into_iter()
+            .map(|e| e.message)
+            .collect();
+        let after = i.perform_microtask_checkpoint().map_err(|e| e.message);
+        let again = i
+            .with_cx_checkpoint(|cx| {
+                cx.set_human_fast_paths(on);
+                cx.run_script(compile("Promise.reject('z').then();"), "again.js")
+                    .map(|_| ())
+            })
+            .map(|()| TRACKED.with(|t| core::mem::take(&mut *t.borrow_mut())))
+            .map_err(|e| e.message);
+        assert_eq!(TRACKER_DEPTH.with(std::cell::Cell::get), 0);
+        i.collect_garbage();
+        i.verify_heap().expect("a valid heap");
+        // The switch is process-wide, keyed by the isolate id: on again before the drop.
+        let _ = i.with_cx(|cx| {
+            cx.set_human_fast_paths(true);
+            Ok(())
+        });
+        TERM.with(|t| *t.borrow_mut() = None);
+        let tracked = Tracked {
+            result,
+            hook,
+            log,
+            unhandled,
+            after,
+            again,
+        };
+        (tracked, hits)
+    })
+}
+
+/// L2-B1 of the review: a tracker hook that runs a microtask checkpoint on "reject" gets the
+/// checkpoint's Error ("needs an empty JS stack") also when the promise is one that the `then`
+/// fast path made and its reaction job settles (`settle_derived`, which runs with no frame of
+/// the resolving functions), on both of its paths (a handler's throw or an empty handler
+/// rejects; a self-resolution resolves, then rejects), as the spec steps (fast paths off) give
+/// it from the resolving function's host frame. The FinalizationRegistry cleanup gives its
+/// Error too, and a module run gives its result with no checkpoint. So no checkpoint runs
+/// inside another (depth 1 at every line), and the calls, the rejections and the unhandled list
+/// come in the same order on both paths and under GC stress. The `Err` path of `settle_derived`
+/// (a `then` getter of the resolution terminates) leaves no mark: the embedder's next
+/// checkpoint runs, and a later fast-path rejection gets the Error again.
+#[test]
+fn a_tracker_hook_cannot_run_a_checkpoint_while_a_derived_promise_settles() {
+    let src = "var a = Promise.reject('a'); var d1 = a.then(); \
+               var d2 = Promise.resolve(1).then(function () { throw 'b'; }); \
+               var d3 = Promise.resolve(2).then(function () { return d3; }); log('sync');";
+    let err = "Error: a microtask checkpoint needs an empty JS stack; \
+               Error: FinalizationRegistry cleanup needs an empty JS stack; ok";
+    let chain = "TypeError: Chaining cycle detected for promise #<Promise>";
+    let want = Tracked {
+        result: Ok(()),
+        hook: vec![
+            format!("1 reject a: {err}"),
+            "1 handle a".to_string(),
+            format!("1 reject a: {err}"),
+            format!("1 reject b: {err}"),
+            format!("1 reject {chain}: {err}"),
+        ],
+        log: vec!["module body".to_string(), "sync".to_string()],
+        unhandled: vec!["a".to_string(), "b".to_string(), chain.to_string()],
+        after: Ok(()),
+        again: Ok(vec![
+            format!("1 reject z: {err}"),
+            "1 handle z".to_string(),
+            format!("1 reject z: {err}"),
+        ]),
+    };
+    let (fast, hits) = run_tracked(src, true, false);
+    assert_eq!(fast, want, "the fast path");
+    assert_eq!(hits, 3, "each `then` takes the fast path");
+    let (spec, spec_hits) = run_tracked(src, false, false);
+    assert_eq!(spec, want, "the spec steps (fast paths off)");
+    assert_eq!(spec_hits, 0);
+    assert_eq!(run_tracked(src, true, true).0, want, "GC stress");
+
+    // A `then` getter of the resolution terminates inside the settle.
+    let stopped = "var t = {}; Object.defineProperty(t, 'then', { get: function () { stop(); for (;;) {} } }); \
+                   Promise.resolve(1).then(function () { return t; }); log('sync');";
+    for on in [true, false] {
+        let (got, hits) = run_tracked(stopped, on, false);
+        assert!(matches!(got.result, Err((_, true))), "{got:?}");
+        assert_eq!(got.hook, Vec::<String>::new());
+        assert_eq!(got.log, ["sync"]);
+        assert_eq!(got.after, Ok(()), "on {on}: the embedder's checkpoint runs");
+        assert_eq!(got.again, want.again, "on {on}");
+        assert_eq!(hits, u64::from(on));
+    }
+}

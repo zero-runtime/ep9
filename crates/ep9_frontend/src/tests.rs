@@ -612,8 +612,156 @@ fn shim_function_constructor() {
     assert!(has_string(&u, &[P::U(0xDC01)]));
 }
 
+/// The byte offsets of the U+FFFD of `text`.
+fn fffd_offsets(text: &str) -> Vec<usize> {
+    text.match_indices('\u{FFFD}').map(|(i, _)| i).collect()
+}
+
+/// The unit source that the VM's toString of eval and `Function()` code needs (surrogate.rs
+/// S4; SHIM-TOSTRING, `ep9_vm` `abi/script.rs` `lone_units` walks it against the shim text):
+/// the WTF-16 text with U+FFFD for each lone surrogate (for `Function()` in the wrapper text
+/// (c)), so its k-th U+FFFD is the k-th lone surrogate or real U+FFFD of the text; a real
+/// U+FDD0, a pair and other text add none, and the wrapper adds none (it is ASCII). Lone
+/// surrogates in comments, strings, templates and a regex.
+#[test]
+fn shim_unit_source_has_fffd_at_each_lone_surrogate_in_order() {
+    let eval_parts = [
+        P::T("// "),
+        P::U(0xD800),
+        P::T(" \u{FFFD} "),
+        P::U(0xDC00),
+        P::T("\nvar s = 'a"),
+        P::U(0xDBFF),
+        P::T("', t = `"),
+        P::U(0xDFFF),
+        P::T("`, r = /"),
+        P::U(0xD801),
+        P::T("/, p = '\u{1F600}\u{FFFD}', e = '\u{FDD0}d800';"),
+    ];
+    let units = wtf16(&eval_parts);
+    let want = String::from_utf16_lossy(&units);
+    let u = eval_shim(&eval_parts).expect("compiles");
+    let source = u.source.as_deref().expect("the unit embeds its source");
+    assert_eq!(source, want);
+    // 5 lone surrogates and 2 real U+FFFD, in text order.
+    assert_eq!(fffd_offsets(source).len(), 7);
+
+    let params = [
+        P::T("a = '"),
+        P::U(0xD800),
+        P::T("\u{FFFD}', b = /"),
+        P::U(0xDC00),
+        P::T("/"),
+    ];
+    let body = [
+        P::T("// "),
+        P::U(0xDABC),
+        P::T("\nreturn '"),
+        P::U(0xDC01),
+        P::T("' + a + `\u{FDD0}d800"),
+        P::U(0xD83D),
+        P::T("`"),
+    ];
+    let (p, b) = (wtf16(&params), wtf16(&body));
+    for kind in [
+        ep9_bytecode::FunctionCtorKind::Normal,
+        ep9_bytecode::FunctionCtorKind::Generator,
+        ep9_bytecode::FunctionCtorKind::Async,
+        ep9_bytecode::FunctionCtorKind::AsyncGenerator,
+    ] {
+        let u = compile_function_ctor(
+            kind,
+            &shim_text(&p),
+            &shim_text(&b),
+            CompileOptions::default(),
+        )
+        .expect("compiles");
+        let source = u.source.as_deref().expect("the unit embeds its source");
+        let (lp, lb) = (String::from_utf16_lossy(&p), String::from_utf16_lossy(&b));
+        let prefix = kind.prefix();
+        assert_eq!(source, format!("({prefix} anonymous({lp}\n) {{\n{lb}\n}})"));
+        assert_eq!(
+            fffd_offsets(source).len(),
+            fffd_offsets(&lp).len() + fffd_offsets(&lb).len()
+        );
+        assert_eq!(
+            fffd_offsets(&lp).len() + fffd_offsets(&lb).len(),
+            6,
+            "{kind:?}"
+        );
+    }
+}
+
+/// `compile_shim_script_with_completion` (SHIM-TOSTRING, for `$262.evalScript`): the shim text
+/// is decoded as eval code is. A lone surrogate is fine in a comment; string, template, raw
+/// template and regex values keep the real code units; outside literals it is a SyntaxError;
+/// ESC ESC is U+FDD0. A text with no U+FDD0 gives the unit of `compile_script_with_completion`.
+#[test]
+fn shim_script_with_completion_decodes() {
+    let script = |parts: &[P<'_>], strictness: Strictness| {
+        compile_shim_script_with_completion(&shim_text(&wtf16(parts)), strictness)
+    };
+    for strictness in [Strictness::Sloppy, Strictness::Strict] {
+        let u = script(&[P::T("1 // "), P::U(0xD800)], strictness).expect("compiles");
+        assert_eq!(u.source.as_deref(), Some("1 // \u{FFFD}"));
+        let u = script(
+            &[P::T("var s = 'a"), P::U(0xD800), P::T("'; s")],
+            strictness,
+        )
+        .expect("compiles");
+        assert!(has_string(&u, &[P::T("a"), P::U(0xD800)]));
+        let u = script(&[P::T("`x"), P::U(0xDC38), P::T("`")], strictness).expect("compiles");
+        assert!(has_string(&u, &[P::T("x"), P::U(0xDC38)]));
+        let u =
+            script(&[P::T("String.raw`"), P::U(0xD800), P::T("`")], strictness).expect("compiles");
+        assert!(has_string(&u, &[P::U(0xD800)]));
+        assert_eq!(placeholders_left(&u), 0);
+        let u = script(&[P::T("/"), P::U(0xDC38), P::T("/.source")], strictness).expect("compiles");
+        assert!(has_string(&u, &[P::U(0xDC38)]));
+        // 07 §7 step 5: the regex check sees the real code units (DC00 > DBFF).
+        let r = script(
+            &[
+                P::T("/["),
+                P::U(0xDC00),
+                P::T("-"),
+                P::U(0xDBFF),
+                P::T("]/"),
+            ],
+            strictness,
+        );
+        assert!(is_syntax(&r), "{r:?}");
+        assert!(is_syntax(&script(
+            &[P::T("var x"), P::U(0xD800)],
+            strictness
+        )));
+        let u = script(
+            &[P::T("'\u{FDD0}d800' + '"), P::U(0xD800), P::T("'")],
+            strictness,
+        )
+        .expect("compiles");
+        assert!(has_string(&u, &[P::T("\u{FDD0}d800")]));
+        assert!(has_string(&u, &[P::U(0xD800)]));
+    }
+    for src in [
+        "1 + 1",
+        "var x = 1; function f() { return '\u{FFFD}\u{1F600}'; } x",
+        "'use strict'; let y = /a/g; `t${y}`",
+        "class C { m() {} } 7",
+    ] {
+        for strictness in [Strictness::Sloppy, Strictness::Strict] {
+            let shim = compile_shim_script_with_completion(src, strictness).expect("compiles");
+            let plain = compile_script_with_completion(src, strictness).expect("compiles");
+            assert_eq!(shim, plain, "{src} {strictness:?}");
+        }
+    }
+    // The errors of a text with no U+FDD0 are those of `compile_script_with_completion`.
+    let shim = compile_shim_script_with_completion("var = ;", Strictness::Sloppy);
+    let plain = compile_script_with_completion("var = ;", Strictness::Sloppy);
+    assert!(is_syntax(&shim) && is_syntax(&plain), "{shim:?} {plain:?}");
+}
+
 /// FE-RX-BUFBOUND, FE-RX-BIGQUANT: the regex literal verdicts of node v26.13.0
-/// (`x = <literal>;`), with one row where ECMA-262 and node differ. oxc_regular_expression 0.158 takes `\A`, `\z`, `\Z` and `[\c]` in
+/// (`x = <literal>;`), with one row where ECMA-262 and node differ. oxc_regular_expression 0.160 takes `\A`, `\z`, `\Z` and `[\c]` in
 /// Unicode mode, and refuses a braced quantifier number above 2^53 - 1.
 #[test]
 fn regex_literals_follow_node_on_escapes_and_big_quantifiers() {

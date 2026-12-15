@@ -18,26 +18,36 @@
 //! RegExp arms; `[Symbol.replace]` shares [`get_substitution`] with captures and named
 //! captures.
 //!
-//! The symbols come from `%Symbol%` ([`super::well_known`]). The spec looks the method up only
+//! The symbols are the isolate's well-known symbols (`Cx::well_known_symbol`: the values of
+//! `%Symbol%`'s non-writable, non-configurable properties, read with no Get; RX-GLUE-FAST), and
+//! GetMethod of a RegExp with only `lastIndex` own reads its method on `%RegExp.prototype%`
+//! with no walk (`Cx::regexp_symbol_method`). The spec looks the method up only
 //! when the pattern is an Object (ecma262 PR 3009, test262 `cstm-*-on-*-primitive.js`); V8 in
 //! node 24 still reads it from a primitive's prototype. ep9 follows the spec.
 
-use ep9_vm::{Args, Cx, JsArray, JsObject, JsResult, Local};
+use ep9_vm::{Args, Cx, JsArray, JsObject, JsResult, Local, WellKnownSymbol};
 
-use super::{new_str, push_units, string_index_of, this_string, to_units, units, well_known};
+use super::{new_str, push_units, string_index_of, this_string, to_units, units};
 use crate::array::index_key;
 pub(crate) use crate::regexp::is_reg_exp;
 
-/// GetMethod ( V, P ) (§7.3.11) for an object `V` and the well-known symbol `Symbol.<name>`:
-/// `None` for undefined or null.
+/// GetMethod ( V, P ) (§7.3.11) for an object `V` and the well-known symbol `w`
+/// (`Symbol.<name>`): `None` for undefined or null.
 fn get_method<'s>(
     cx: &mut Cx<'s>,
     v: Local<'s, JsObject>,
+    w: WellKnownSymbol,
     name: &str,
 ) -> JsResult<Option<Local<'s>>> {
-    let key = well_known(cx, name)?;
-    // 1. Let func be ? GetV(V, P).
-    let func = cx.get(v, key)?;
+    // 1. Let func be ? GetV(V, P). (A RegExp with only `lastIndex` own: the method of
+    //    %RegExp.prototype%, read with no walk; `Cx::regexp_symbol_method`.)
+    let func = match cx.regexp_symbol_method(v, w) {
+        Some(f) => f,
+        None => {
+            let key = cx.well_known_symbol(w);
+            cx.get(v, key)?
+        }
+    };
     // 2. If func is either undefined or null, return undefined.
     if func.is_undefined_or_null() {
         return Ok(None);
@@ -299,7 +309,7 @@ pub(super) fn replace<'s>(
         //    a. Let replacer be ? GetMethod(searchValue, @@replace).
         //    b. If replacer is not undefined, then
         //       i. Return ? Call(replacer, searchValue, « O, replaceValue »).
-        if let Some(replacer) = get_method(cx, o, "replace")? {
+        if let Some(replacer) = get_method(cx, o, WellKnownSymbol::REPLACE, "replace")? {
             return cx.call(replacer, search_value, &[this, replace_value]);
         }
     }
@@ -361,7 +371,7 @@ pub(super) fn replace_all<'s>(
         //    c. Let replacer be ? GetMethod(searchValue, @@replace).
         //    d. If replacer is not undefined, then
         //       i. Return ? Call(replacer, searchValue, « O, replaceValue »).
-        if let Some(replacer) = get_method(cx, o, "replace")? {
+        if let Some(replacer) = get_method(cx, o, WellKnownSymbol::REPLACE, "replace")? {
             return cx.call(replacer, search_value, &[this, replace_value]);
         }
     }
@@ -427,7 +437,7 @@ pub(super) fn split<'s>(
         //    a. Let splitter be ? GetMethod(separator, @@split).
         //    b. If splitter is not undefined, then
         //       i. Return ? Call(splitter, separator, « O, limit »).
-        if let Some(splitter) = get_method(cx, o, "split")? {
+        if let Some(splitter) = get_method(cx, o, WellKnownSymbol::SPLIT, "split")? {
             return cx.call(splitter, separator, &[this, limit]);
         }
     }
@@ -525,7 +535,7 @@ pub(crate) fn match_<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    matcher_call(cx, this, args.get(0), "match")
+    matcher_call(cx, this, args.get(0), WellKnownSymbol::MATCH, "match")
 }
 
 /// String.prototype.search ( regexp ) (§22.1.3.22).
@@ -535,7 +545,7 @@ pub(crate) fn search<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    matcher_call(cx, this, args.get(0), "search")
+    matcher_call(cx, this, args.get(0), WellKnownSymbol::SEARCH, "search")
 }
 
 /// String.prototype.matchAll ( regexp ) (§22.1.3.14; M5-P2 REGEXP2).
@@ -572,7 +582,7 @@ pub(crate) fn match_all<'s>(
         //  c. Let matcher be ? GetMethod(regexp, %Symbol.matchAll%).
         //  d. If matcher is not undefined, then
         //     i. Return ? Call(matcher, regexp, « O »).
-        if let Some(m) = get_method(cx, o, "matchAll")? {
+        if let Some(m) = get_method(cx, o, WellKnownSymbol::MATCH_ALL, "matchAll")? {
             return cx.call(m, regexp, &[this]);
         }
     }
@@ -581,17 +591,18 @@ pub(crate) fn match_all<'s>(
     // 4. Let rx be ? RegExpCreate(regexp, "g").
     let rx = crate::regexp::regexp_create(cx, regexp, "g")?;
     // 5. Return ? Invoke(rx, %Symbol.matchAll%, « S »).
-    let key = well_known(cx, "matchAll")?;
+    let key = cx.well_known_symbol(WellKnownSymbol::MATCH_ALL);
     let f = cx.get(rx, key)?;
     cx.call(f, rx, &[s.value()])
 }
 
 /// The steps of String.prototype.match and search (§22.1.3.13, §22.1.3.22; they differ only
-/// in the symbol, `Symbol.<name>`).
+/// in the symbol `w`, `Symbol.<name>`).
 fn matcher_call<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     regexp: Local<'s>,
+    w: WellKnownSymbol,
     name: &str,
 ) -> JsResult<Local<'s>> {
     // 1. Let O be ? RequireObjectCoercible(this value).
@@ -601,7 +612,7 @@ fn matcher_call<'s>(
         //    a. Let matcher (searcher) be ? GetMethod(regexp, @@match (@@search)).
         //    b. If it is not undefined, then
         //       i. Return ? Call(matcher, regexp, « O »).
-        if let Some(m) = get_method(cx, o, name)? {
+        if let Some(m) = get_method(cx, o, w, name)? {
             return cx.call(m, regexp, &[this]);
         }
     }
@@ -610,7 +621,7 @@ fn matcher_call<'s>(
     // 4. Let rx be ? RegExpCreate(regexp, undefined).
     let rx = crate::regexp::regexp_create(cx, regexp, "")?;
     // 5. Return ? Invoke(rx, @@match (@@search), « S »).
-    let key = well_known(cx, name)?;
+    let key = cx.well_known_symbol(w);
     let f = cx.get(rx, key)?;
     cx.call(f, rx, &[s.value()])
 }

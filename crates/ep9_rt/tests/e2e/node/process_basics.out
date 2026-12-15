@@ -1,0 +1,20 @@
+accessor function function false true
+same true true
+tag [object process] true
+argv 2 true true
+env object string
+platform true true
+pid true
+version true true
+cwd true true
+hrtime true 2 bigint
+hrtime diff true true
+exitCode undefined
+written
+write true
+TypeError ERR_INVALID_ARG_TYPE
+TypeError ERR_INVALID_ARG_TYPE
+exitCode now 0
+sync
+tick x y
+job

@@ -6,8 +6,9 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
-# RX1: the Rust port of V8's irregexp (docs/plan/04-execution.md section 3). In M7-P5 the
-# parser and the class sets (port steps 1 and 2). No normal or build dependencies. Nothing in the workspace depends on this crate
+# RX1: the Rust port of V8's irregexp (docs/plan/04-execution.md section 3): the parser and
+# the class sets (port steps 1 and 2, M7), the node graph (step 3, M8-P3), the code generator
+# and the bytecode (step 4, M16). No normal or build dependencies. Nothing in the workspace depends on this crate
 # yet; later only ep9_vm may (.github/scripts/dep-guards.sh check 22, the check 14 form).
 
 [dev-dependencies]

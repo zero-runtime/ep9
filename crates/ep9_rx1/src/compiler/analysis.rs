@@ -29,16 +29,16 @@ use super::node::{
 
 /// The half-open pair tables of `regexp-compiler.h` that `ClassRanges::is_standard`
 /// compares a class with.
-const SPACE_RANGES: &[u32] = &[
+pub(crate) const SPACE_RANGES: &[u32] = &[
     0x09, 0x0e, 0x20, 0x21, 0xa0, 0xa1, 0x1680, 0x1681, 0x2000, 0x200b, 0x2028, 0x202a, 0x202f,
     0x2030, 0x205f, 0x2060, 0x3000, 0x3001, 0xfeff, 0xff00,
 ];
-const WORD_RANGES: &[u32] = &[0x30, 0x3a, 0x41, 0x5b, 0x5f, 0x60, 0x61, 0x7b];
-const LINE_TERMINATOR_RANGES: &[u32] = &[0x0a, 0x0b, 0x0d, 0x0e, 0x2028, 0x202a];
+pub(crate) const WORD_RANGES: &[u32] = &[0x30, 0x3a, 0x41, 0x5b, 0x5f, 0x60, 0x61, 0x7b];
+pub(crate) const LINE_TERMINATOR_RANGES: &[u32] = &[0x0a, 0x0b, 0x0d, 0x0e, 0x2028, 0x202a];
 const RANGE_END_MARKER: u32 = 0x11_0000;
 
 /// V8 `CompareRanges`: the canonical list equals the pair table.
-fn compare_ranges(ranges: &[CharacterRange], table: &[u32]) -> bool {
+pub(crate) fn compare_ranges(ranges: &[CharacterRange], table: &[u32]) -> bool {
     if ranges.len() * 2 != table.len() {
         return false;
     }
@@ -49,7 +49,7 @@ fn compare_ranges(ranges: &[CharacterRange], table: &[u32]) -> bool {
 }
 
 /// V8 `CompareInverseRanges`: the canonical list is the complement of the pair table.
-fn compare_inverse_ranges(ranges: &[CharacterRange], table: &[u32]) -> bool {
+pub(crate) fn compare_inverse_ranges(ranges: &[CharacterRange], table: &[u32]) -> bool {
     if ranges.len() * 2 != table.len() + 2 {
         return false;
     }

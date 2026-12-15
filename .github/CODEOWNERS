@@ -19,6 +19,7 @@
 /crates/ep9_frontend/     @Brooooooklyn
 /crates/ep9_masm/         @Brooooooklyn
 /crates/ep9_baseline/     @Brooooooklyn
+/crates/ep9_tier/         @Brooooooklyn
 /crates/ep9_opt/          @Brooooooklyn
 /crates/ep9_unit/         @Brooooooklyn
 /crates/ep9_aot/          @Brooooooklyn
@@ -48,3 +49,7 @@
 /LICENSE-MIT              @Brooooooklyn
 /LICENSE-APACHE           @Brooooooklyn
 /THIRD-PARTY-LICENSE      @Brooooooklyn
+
+# The one unsafe module of ep9_url: the SIMD body calls after a run-time feature test
+# (docs/research/38-ada-url-port.md D-5, section 4.4 rule U-1; P10: 2 reviews on every unsafe change).
+/crates/ep9_url/src/simd/  @Brooooooklyn

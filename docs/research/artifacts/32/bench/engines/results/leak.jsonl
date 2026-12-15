@@ -1,0 +1,15 @@
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":232.6}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":2,"how":"wrap","K":50,"alive":0,"heapKBPerCtxLeft":4.8}
+{"rt":"bun-1.4.5","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":1,"heapKBPerCtxLeft":6.1}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":232.8}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":2,"how":"wrap","K":50,"alive":0,"heapKBPerCtxLeft":4.8}
+{"rt":"bun-1.4.5","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":1,"heapKBPerCtxLeft":6.1}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":232.6}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":2,"how":"wrap","K":50,"alive":0,"heapKBPerCtxLeft":4.8}
+{"rt":"bun-1.4.5","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":1,"heapKBPerCtxLeft":6.1}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":232.6}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":2,"how":"wrap","K":50,"alive":0,"heapKBPerCtxLeft":4.8}
+{"rt":"bun-1.4.5","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":1,"heapKBPerCtxLeft":6.1}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":50,"heapKBPerCtxLeft":232.6}
+{"rt":"node-26.14.0","bench":"leak","kind":"ctx","S":2,"how":"wrap","K":50,"alive":0,"heapKBPerCtxLeft":4.8}
+{"rt":"bun-1.4.5","bench":"leak","kind":"ctx","S":1,"how":"stm","K":50,"alive":1,"heapKBPerCtxLeft":6.1}

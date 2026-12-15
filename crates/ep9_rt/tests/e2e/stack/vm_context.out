@@ -1,0 +1,12 @@
+names captureStackTrace,isError,length,name,prototype,stackTraceLimit
+types function,undefined,10
+own functions true true
+capture Error /     at f (ctx.js:1:36)
+pair true,true,false,true
+pair per realm true
+prepare in the context true,true,true,ctx.js,g,11,true
+limit in the context "Error"
+main limit stays 10
+main object, context capture string Error
+runInNewContext T2
+throws true,invalid_argument

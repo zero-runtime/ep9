@@ -1,0 +1,12 @@
+{
+ "extends": "../../../../third_party/hint-typescript/src/compiler/tsconfig.json",
+ "compilerOptions": {
+  "typeRoots": ["../../../../third_party/hint-types/ts-compiler/node_modules/@types"],
+  "composite": false,
+  "noEmit": true,
+  "declaration": false,
+  "emitDeclarationOnly": false,
+  "declarationMap": false,
+  "isolatedDeclarations": false
+ }
+}

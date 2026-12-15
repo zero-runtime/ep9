@@ -1,0 +1,11 @@
+rm recursive string ERR_INVALID_ARG_TYPE TypeError The "options.recursive" property must be of type boolean. Received type string ('false')
+file still there true
+rm recursive 1 ERR_INVALID_ARG_TYPE TypeError The "options.recursive" property must be of type boolean. Received type number (1)
+rm recursive null ERR_INVALID_ARG_TYPE TypeError The "options.recursive" property must be of type boolean. Received null
+rm force string ERR_INVALID_ARG_TYPE TypeError The "options.force" property must be of type boolean. Received type string ('yes')
+rm force object ERR_INVALID_ARG_TYPE TypeError The "options.force" property must be of type boolean. Received an instance of Object
+mkdir recursive string ERR_INVALID_ARG_TYPE TypeError The "options.recursive" property must be of type boolean. Received type string ('yes')
+mkdir made nothing false
+rm force true no throw
+mkdir recursive false no throw
+cleaned false

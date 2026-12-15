@@ -1,0 +1,725 @@
+//! T1.3 (a)-(e): modules (lane L5 design 12.1). Each test writes its files to a temp dir and runs
+//! an entry file there through `ep9_rt::run`, with the virtual clock and the output captured.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use ep9_rt::{ClockKind, Entry, RuntimeOptions, Stdio};
+
+/// A new empty directory for one test (removed on drop).
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!("ep9-rt-mod-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("a test directory");
+        Dir(plain(std::fs::canonicalize(&d).expect("canonical")))
+    }
+
+    fn file(&self, rel: &str, bytes: &[u8]) -> PathBuf {
+        let p = self.0.join(rel);
+        std::fs::create_dir_all(p.parent().expect("a parent")).expect("dirs");
+        std::fs::write(&p, bytes).expect("a test file");
+        p
+    }
+}
+
+/// `p` with no Windows verbatim prefix: `std::fs::canonicalize` gives `\\?\C:\..` there, and
+/// a user passes `C:\..` (the form that node and the module names of ep9 show). Other paths
+/// stay as they are.
+fn plain(p: PathBuf) -> PathBuf {
+    match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if cfg!(windows) && rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
+/// node's `file:` URL of a test file on a local drive (`url.pathToFileURL`: `\` is `/`, a byte
+/// other than a letter, a digit or one of `-._/!$&'()*+,;=@:` is `%XX`).
+fn url_of(p: &Path) -> String {
+    let s = p.to_str().expect("a UTF-8 test path").replace('\\', "/");
+    let mut url = String::from(if s.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._/!$&'()*+,;=@:".contains(&b) {
+            url.push(char::from(b));
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    url
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_entry(entry: Entry) -> (u8, String) {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let status = ep9_rt::run(RuntimeOptions {
+        entry,
+        stdio: Stdio::Capture(Arc::clone(&buf)),
+        clock: ClockKind::Test,
+        ..RuntimeOptions::default()
+    });
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    (status, out)
+}
+
+fn run_file(path: &Path) -> (u8, String) {
+    run_entry(Entry::File(path.to_path_buf()))
+}
+
+/// The output lines, sorted (for jobs whose order the test does not pin).
+fn sorted(out: &str) -> Vec<String> {
+    let mut v: Vec<String> = out.lines().map(str::to_string).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_a_three_module_graph_with_a_cycle_runs() {
+    let d = Dir::new("graph");
+    let main = d.file(
+        "main.mjs",
+        b"import { a, useB } from './lib/a.mjs';\n\
+          import { c } from './c.mjs';\n\
+          print('main', a, useB(), c);\n",
+    );
+    d.file(
+        "lib/a.mjs",
+        b"import { getB } from './b.mjs';\n\
+          print('eval a');\n\
+          export const a = 'A';\n\
+          export function useB() { return getB(); }\n",
+    );
+    d.file(
+        "lib/b.mjs",
+        b"import { a } from './a.mjs';\n\
+          print('eval b');\n\
+          export function getB() { return 'B' + a; }\n",
+    );
+    d.file("c.mjs", b"print('eval c');\nexport const c = 'C';\n");
+    let (status, out) = run_file(&main);
+    assert_eq!(
+        (status, out.as_str()),
+        (0, "eval b\neval a\neval c\nmain A BA C\n")
+    );
+    // The same graph through `Entry::Module` and a `.js` name.
+    let js = d.file("main.js", &std::fs::read(&main).expect("main.mjs"));
+    let (status, out) = run_entry(Entry::Module(js));
+    assert_eq!(
+        (status, out.as_str()),
+        (0, "eval b\neval a\neval c\nmain A BA C\n")
+    );
+}
+
+#[test]
+fn a_a_module_that_throws_ends_the_run_with_status_1() {
+    let d = Dir::new("throw");
+    let main = d.file("main.mjs", b"import './bad.mjs';\nprint('never');\n");
+    d.file(
+        "bad.mjs",
+        b"Promise.resolve().then(() => print('job of bad'));\n\
+          setTimeout(() => print('timer of bad'), 1);\n\
+          throw new Error('bad module');\n",
+    );
+    let (status, out) = run_file(&main);
+    assert_eq!(status, 1, "{out}");
+    assert!(out.starts_with("job of bad\n"), "{out}");
+    assert!(out.contains("Uncaught Error: bad module"), "{out}");
+    assert!(
+        !out.contains("never") && !out.contains("timer of bad"),
+        "{out}"
+    );
+    // A file that is not there.
+    let main = d.file("missing.mjs", b"import './nope.mjs';\n");
+    let (status, out) = run_file(&main);
+    assert_eq!(status, 1, "{out}");
+    assert!(out.contains("Cannot find module '"), "{out}");
+    assert!(out.contains("[ERR_MODULE_NOT_FOUND]"), "{out}");
+}
+
+/// The 3 tests of crates/ep9_cli/src/run.rs (`a_job_of_a_script_imports_json_and_text`,
+/// `a_script_error_wins_and_its_jobs_still_run`, `a_leading_bom_of_a_json_or_text_module_is_dropped`),
+/// with `print` for `out`.
+#[test]
+fn b_json_and_text_imports_from_a_script_and_its_jobs() {
+    let d = Dir::new("json-text");
+    d.file("d.json", br#"{"x": 1}"#);
+    d.file("t.txt", b"hi");
+    let main = d.file(
+        "main.js",
+        b"Promise.resolve()\n\
+          .then(() => import('./d.json', { with: { type: 'json' } }))\n\
+          .then(m => print('then', m.default.x), e => print('then', e));\n\
+          (async () => {\n\
+              await 0;\n\
+              const t = await import('./t.txt', { with: { type: 'text' } });\n\
+              print('await', t.default);\n\
+          })().catch(e => print('await', e));\n",
+    );
+    let (status, out) = run_file(&main);
+    assert_eq!(
+        (status, sorted(&out)),
+        (0, vec!["await hi".to_string(), "then 1".to_string()])
+    );
+}
+
+/// A `--script` entry that throws (the ep9 CLI form) still runs the jobs it queued; a CommonJS
+/// entry that throws (node's form, RT call R5) runs none.
+#[test]
+fn b_a_script_error_wins_and_its_jobs_still_run() {
+    let d = Dir::new("script-error");
+    d.file("d.json", br#"{"x": 2}"#);
+    let main = d.file(
+        "main.js",
+        b"Promise.resolve()\n\
+          .then(() => import('./d.json', { with: { type: 'json' } }))\n\
+          .then(m => print('job', m.default.x), e => print('job', e));\n\
+          throw new RangeError('script');\n",
+    );
+    let (status, out) = run_entry(Entry::Script(main.clone()));
+    assert_eq!(status, 1, "{out}");
+    assert!(out.starts_with("job 2\n"), "{out}");
+    assert!(out.contains("Uncaught RangeError: script"), "{out}");
+    let (status, out) = run_file(&main);
+    assert_eq!(status, 1, "{out}");
+    assert!(!out.contains("job"), "{out}");
+    assert!(out.contains("Uncaught RangeError: script"), "{out}");
+}
+
+#[test]
+fn b_a_leading_bom_of_a_json_or_text_module_is_dropped() {
+    let d = Dir::new("bom");
+    d.file("bom.json", b"\xef\xbb\xbf{\"b\": 2}");
+    d.file("bom.txt", b"\xef\xbb\xbfab\xef\xbb\xbfc");
+    let main = d.file(
+        "main.js",
+        b"import('./bom.json', { with: { type: 'json' } })\n\
+          .then(m => print(JSON.stringify(m.default)), e => print(e));\n\
+          import('./bom.txt', { with: { type: 'text' } })\n\
+          .then(m => print(m.default.length, m.default.charCodeAt(2)), e => print(e));\n",
+    );
+    let (status, out) = run_file(&main);
+    assert_eq!(
+        (status, sorted(&out)),
+        (0, vec!["4 65279".to_string(), "{\"b\":2}".to_string()])
+    );
+}
+
+#[test]
+fn c_import_works_in_a_timer_callback() {
+    let d = Dir::new("timer-import");
+    d.file("a.mjs", b"export const x = 42;\n");
+    let main = d.file(
+        "main.js",
+        b"setTimeout(() => {\n\
+            import('./a.mjs').then((m) => print('got', m.x), (e) => print('error', e));\n\
+          }, 1);\n\
+          setImmediate(() => import('./a.mjs').then((m) => print('immediate got', m.x)));\n",
+    );
+    let (status, out) = run_file(&main);
+    assert_eq!((status, out.as_str()), (0, "immediate got 42\ngot 42\n"));
+}
+
+#[test]
+fn d_a_top_level_await_that_a_timer_settles() {
+    let d = Dir::new("tla");
+    d.file(
+        "dep.mjs",
+        b"print('dep before');\n\
+          export const v = await new Promise((r) => setTimeout(() => r('dep value'), 3));\n\
+          print('dep after');\n",
+    );
+    let main = d.file(
+        "main.mjs",
+        b"import { v } from './dep.mjs';\n\
+          print('main', v);\n\
+          await new Promise((r) => setTimeout(r, 5));\n\
+          print('main after');\n",
+    );
+    let (status, out) = run_file(&main);
+    assert_eq!(
+        (status, out.as_str()),
+        (0, "dep before\ndep after\nmain dep value\nmain after\n")
+    );
+    // An await that nothing settles: node's warning and exit code 13 when the loop ends (RT
+    // call R5); the `exit` event sees 13.
+    let never = d.file(
+        "never.mjs",
+        b"process.on('exit', (c) => print('exit', c, process.exitCode));\n\
+          print('waits');\nawait new Promise(() => {});\n",
+    );
+    let (status, out) = run_file(&never);
+    assert_eq!(status, 13, "{out}");
+    assert!(out.starts_with("waits\n"), "{out}");
+    // node names the module by its URL: `file:///C:/..` on Windows.
+    let warning = format!(
+        "\nWarning: Detected unsettled top-level await at {}\n",
+        url_of(&never)
+    );
+    assert!(
+        out.contains(&warning) && out.ends_with("exit 13 13\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn e_json_and_text_imports_in_a_timer_and_in_a_job_of_a_later_turn() {
+    let d = Dir::new("json-text-turns");
+    d.file("d.json", br#"{"x": 7}"#);
+    d.file("t.txt", b"text");
+    let main = d.file(
+        "main.mjs",
+        b"setTimeout(() => {\n\
+            import('./d.json', { with: { type: 'json' } }).then((m) => print('timer json', m.default.x), (e) => print('timer json', e));\n\
+            import('./t.txt', { with: { type: 'text' } }).then((m) => print('timer text', m.default), (e) => print('timer text', e));\n\
+          }, 1);\n\
+          setTimeout(() => {\n\
+            Promise.resolve().then(() => import('./d.json', { with: { type: 'json' } }))\n\
+              .then((m) => print('job json', m.default.x), (e) => print('job json', e));\n\
+            Promise.resolve().then(() => import('./t.txt', { with: { type: 'text' } }))\n\
+              .then((m) => print('job text', m.default), (e) => print('job text', e));\n\
+          }, 2);\n",
+    );
+    let (status, out) = run_file(&main);
+    assert_eq!(
+        (status, sorted(&out)),
+        (
+            0,
+            vec![
+                "job json 7".to_string(),
+                "job text text".to_string(),
+                "timer json 7".to_string(),
+                "timer text text".to_string(),
+            ]
+        )
+    );
+}
+
+#[test]
+fn eval_module_code_imports_from_the_cwd() {
+    let d = Dir::new("eval-module");
+    d.file("m.mjs", b"export default 'from m';\n");
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let status = ep9_rt::run(RuntimeOptions {
+        entry: Entry::Eval {
+            code: "import m from './m.mjs'; print(m);".into(),
+            kind: ep9_rt::EntryKind::Module,
+        },
+        cwd: Some(d.0.clone()),
+        stdio: Stdio::Capture(Arc::clone(&buf)),
+        clock: ClockKind::Test,
+        ..RuntimeOptions::default()
+    });
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert_eq!((status, out.as_str()), (0, "from m\n"));
+}
+
+/// Codex r1 F6: a relative `cwd` applies once. The script `main.js` in `<cwd>/` imports its
+/// sibling `./dep.mjs`. Before the fix the loader joined the cwd 3 times (`<cwd>/<cwd>/<cwd>/`):
+/// the import failed, or loaded a file there. cargo runs the tests in the package root; the
+/// files are made through the same relative path, so the test does not depend on that.
+#[test]
+fn a_relative_cwd_applies_once() {
+    let root = PathBuf::from(format!("target/ep9-rt-relative-cwd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cwd = root.join("app");
+    let write = |rel: &Path, text: &str| {
+        std::fs::create_dir_all(rel.parent().expect("a parent")).expect("dirs");
+        std::fs::write(rel, text).expect("a test file");
+    };
+    write(
+        &cwd.join("main.js"),
+        "import('./dep.mjs').then((m) => print(m.default), (e) => print(String(e)));\n",
+    );
+    write(&cwd.join("dep.mjs"), "export default 'dep';\n");
+    let run = || {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let status = ep9_rt::run(RuntimeOptions {
+            entry: Entry::File("main.js".into()),
+            cwd: Some(cwd.clone()),
+            stdio: Stdio::Capture(Arc::clone(&buf)),
+            clock: ClockKind::Test,
+            ..RuntimeOptions::default()
+        });
+        let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        (status, out)
+    };
+    let plain = run();
+    // A decoy where the cwd joined 3 times points: the right file still loads.
+    write(
+        &cwd.join("app").join("app").join("dep.mjs"),
+        "export default 'decoy';\n",
+    );
+    let with_decoy = run();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(plain, (0, "dep\n".to_string()));
+    assert_eq!(with_decoy, (0, "dep\n".to_string()));
+}
+
+/// A relative `node:fs` path is relative to `process.cwd()` (`RuntimeOptions::cwd`), as
+/// `path.resolve` is, not to the host's current directory; an error shows the path as given
+/// (Codex rt-s3 F3: the file went to the host's current directory).
+#[test]
+fn fs_relative_paths_use_the_runtime_cwd() {
+    let d = Dir::new("fs-cwd");
+    let name = format!("ep9-rt-fs-cwd-{}.txt", std::process::id());
+    let code = format!(
+        r#"const fs = require('fs');
+const n = '{name}';
+fs.writeFileSync(n, 'a');
+fs.appendFileSync(n, 'b');
+print(fs.existsSync(n), fs.readFileSync(n, 'utf8'), fs.statSync(n).isFile());
+const first = fs.mkdirSync('sub/deeper', {{ recursive: true }});
+print(first.endsWith('sub'), fs.readdirSync('sub').join());
+print(fs.readdirSync('.').includes(n));
+try {{
+  fs.readFileSync('missing.txt');
+}} catch (e) {{
+  print(e.code, e.path, e.message);
+}}
+fs.rmSync('sub', {{ recursive: true }});
+print(fs.existsSync('sub'));
+"#
+    );
+    let main = d.file("main.cjs", code.as_bytes());
+    let host = std::env::current_dir().unwrap().join(&name);
+    let _ = std::fs::remove_file(&host);
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let status = ep9_rt::run(RuntimeOptions {
+        entry: Entry::File(main),
+        cwd: Some(d.0.clone()),
+        stdio: Stdio::Capture(Arc::clone(&buf)),
+        clock: ClockKind::Test,
+        ..RuntimeOptions::default()
+    });
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    let in_host = host.exists();
+    let _ = std::fs::remove_file(&host);
+    assert!(
+        !in_host,
+        "a file was written to the host's current directory"
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.0.join(&name)).ok().as_deref(),
+        Some("ab")
+    );
+    assert_eq!(
+        (status, out.as_str()),
+        (
+            0,
+            "true ab true\ntrue deeper\ntrue\nENOENT missing.txt ENOENT: no such file or directory, open 'missing.txt'\nfalse\n"
+        )
+    );
+}
+
+/// A write in an encoding that ep9 does not have yet (hex, base64, utf16le: `node:buffer`,
+/// stage 4) throws `ERR_INVALID_ARG_VALUE` before the open: no file, no bytes in another
+/// encoding (node 24 writes the decoded bytes; ep9 is loud until stage 4).
+#[test]
+fn fs_a_write_in_a_stage_4_encoding_throws() {
+    let d = Dir::new("fs-enc");
+    let main = d.file(
+        "main.cjs",
+        br#"const fs = require('fs');
+for (const enc of ['hex', 'base64', 'utf16le']) {
+  try {
+    fs.writeFileSync('out.bin', 'ff', enc);
+    print(enc, 'no throw');
+  } catch (e) {
+    print(enc, e.code, e.name);
+  }
+}
+print(fs.existsSync('out.bin'));
+"#,
+    );
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let status = ep9_rt::run(RuntimeOptions {
+        entry: Entry::File(main),
+        cwd: Some(d.0.clone()),
+        stdio: Stdio::Capture(Arc::clone(&buf)),
+        clock: ClockKind::Test,
+        ..RuntimeOptions::default()
+    });
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        (status, out.as_str()),
+        (
+            0,
+            "hex ERR_INVALID_ARG_VALUE TypeError\nbase64 ERR_INVALID_ARG_VALUE TypeError\nutf16le ERR_INVALID_ARG_VALUE TypeError\nfalse\n"
+        )
+    );
+}
+
+// ---- stage 2: the CommonJS loader (T2.x; lane L5 design 7.3) -------------------------------
+
+/// A `.js` entry with no package.json is CommonJS (rule R4): its module is `require.main` with
+/// the id `"."`, and a module it requires sees the same `require.main`.
+#[test]
+fn t2_a_commonjs_entry_is_require_main() {
+    let d = Dir::new("cjs-main");
+    let main = d.file(
+        "main.js",
+        b"const b = require('./b.js');\n\
+          print(require.main === module, module.id, b.mainId, b.isMain, module.loaded);\n",
+    );
+    d.file(
+        "b.js",
+        b"exports.mainId = require.main.id;\nexports.isMain = require.main === module;\n",
+    );
+    let (status, out) = run_file(&main);
+    assert_eq!((status, out.as_str()), (0, "true . . false false\n"));
+}
+
+/// Rule G-5: `require` inside `import()` inside `require` (each runs JS while the one before
+/// it waits): the loader holds no borrow across them. A `.cjs` file under `import` is the
+/// facade (its default export is module.exports).
+#[test]
+fn t2_require_inside_import_inside_require() {
+    let d = Dir::new("cjs-nested");
+    let main = d.file(
+        "main.js",
+        b"print('main', require('./a.js').p instanceof Promise);\n",
+    );
+    d.file(
+        "a.js",
+        b"exports.p = import('./m.mjs').then((m) => print('m', m.c, m.d));\n",
+    );
+    d.file(
+        "m.mjs",
+        b"import c from './c.cjs';\nexport { c };\nexport const d = c === (await import('./c.cjs')).default;\n",
+    );
+    d.file("c.cjs", b"module.exports = 'c ' + require('./d.js');\n");
+    d.file("d.js", b"module.exports = 'd';\n");
+    let (status, out) = run_file(&main);
+    assert_eq!((status, out.as_str()), (0, "main true\nm c d true\n"));
+}
+
+/// `require` of an ES module is ERR_REQUIRE_ESM until HH-4; of a built-in module with a stage 3
+/// body its exports, of one with no body yet `ERR_UNKNOWN_BUILTIN_MODULE`; `require.cache` is
+/// the cache, so a deleted entry loads again.
+#[test]
+fn t2_require_esm_builtins_and_the_cache() {
+    let d = Dir::new("cjs-esm");
+    let main = d.file(
+        "main.js",
+        b"const code = (f) => { try { f(); return 'ok'; } catch (e) { return e.code || e.message; } };\n\
+          print('esm', code(() => require('./m.mjs')));\n\
+          print('builtin', code(() => require('fs')), code(() => require('node:http')));\n\
+          globalThis.n = 0;\n\
+          require('./c.js'); require('./c.js');\n\
+          print('once', n);\n\
+          delete require.cache[require.resolve('./c.js')];\n\
+          require('./c.js');\n\
+          print('again', n, Object.keys(require.cache).length);\n",
+    );
+    d.file("m.mjs", b"export default 1;\n");
+    d.file("c.js", b"n += 1;\n");
+    let (status, out) = run_file(&main);
+    assert_eq!(
+        (status, out.as_str()),
+        (
+            0,
+            "esm ERR_REQUIRE_ESM\nbuiltin ok ERR_UNKNOWN_BUILTIN_MODULE\nonce 1\nagain 2 2\n"
+        )
+    );
+}
+
+/// node's `-e` form (`EntryKind::Auto`): the CommonJS names on the global object, `require`
+/// from the cwd.
+#[test]
+fn t2_eval_code_has_the_commonjs_names() {
+    let d = Dir::new("cjs-eval");
+    d.file("x.js", b"exports.v = 'x';\n");
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let status = ep9_rt::run(RuntimeOptions {
+        entry: Entry::Eval {
+            code: "print(typeof require, module.id, __filename, __dirname, require('./x.js').v,\n\
+                   exports === module.exports, require.main, module.filename.endsWith('[eval]'));"
+                .into(),
+            kind: ep9_rt::EntryKind::Auto,
+        },
+        cwd: Some(d.0.clone()),
+        stdio: Stdio::Capture(Arc::clone(&buf)),
+        clock: ClockKind::Test,
+        ..RuntimeOptions::default()
+    });
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        (status, out.as_str()),
+        (0, "function [eval] [eval] . x true undefined true\n")
+    );
+}
+
+/// A compile error of a CommonJS entry names the column in the source (the wrapper head is
+/// not counted), as a `--script` entry of the same file does.
+#[test]
+fn t2_a_compile_error_of_a_commonjs_entry_has_the_source_column() {
+    let d = Dir::new("cjs-syntax");
+    let main = d.file("main.js", b"let x = ;\n");
+    let (status, cjs) = run_file(&main);
+    assert_eq!(status, 1, "{cjs}");
+    let (status, script) = run_entry(Entry::Script(main.clone()));
+    assert_eq!(status, 1, "{script}");
+    assert_eq!(cjs, script);
+    assert!(
+        cjs.contains("main.js:1:") && cjs.contains("SyntaxError"),
+        "{cjs}"
+    );
+}
+
+/// Rule G-9 for the stage 2 slots of `K`: a bad `K.cjs`, a bad cache entry or a bad `K.json`
+/// is a `TypeError` with status 1, never a panic (status 70); a bad `K.req` is a TypeError of
+/// the facade's call.
+#[test]
+fn t2_bad_commonjs_slots_of_the_keep_table_are_type_errors() {
+    let d = Dir::new("cjs-keep");
+    d.file("c.js", b"module.exports = 1;\n");
+    d.file("j.json", b"{}\n");
+    d.file("i.cjs", b"module.exports = 2;\n");
+    d.file("m.mjs", b"import i from './i.cjs';\nprint(i);\n");
+    for (i, (code, want)) in [
+        ("K.cjs = 1; require('./c.js');", "K.cjs is not an object"),
+        (
+            "K.cjs[require.resolve('./c.js')] = 5; require('./c.js');",
+            "is not a module object",
+        ),
+        (
+            "K.json = 1; require('./j.json');",
+            "K.json is not a function",
+        ),
+        (
+            "K.req = null; import('./m.mjs').catch((e) => { throw e; });",
+            "TypeError",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let main = d.file(
+            &format!("main{i}.js"),
+            format!("const K = globalThis[Symbol.for('ep9.rt')];\n{code}\n").as_bytes(),
+        );
+        let (status, out) = run_file(&main);
+        assert_eq!(status, 1, "{code}: {out}");
+        assert!(
+            out.contains("TypeError") && out.contains(want),
+            "{code}: {out}"
+        );
+    }
+}
+
+/// An entry module that exports a function named `then` (Codex r1 F3): the boot script imports
+/// the entry wrapper, so the entry's namespace is never a thenable and `then` is not called
+/// (node 26.14.0's form; M). Plain node 24.22.1 calls it (M: a local run of the 2 programs
+/// that were e2e twins until stage 3), so this is an ep9 test, not a node twin: RT call R5
+/// makes plain node 24.22.1 the e2e reference, and ep9 keeps the form of the newer node here.
+#[test]
+fn a_then_export_of_the_entry_is_not_called() {
+    let d = Dir::new("then-export");
+    let main = d.file(
+        "main.mjs",
+        b"print('body');\nexport function then(resolve, reject) { print('then called'); }\n",
+    );
+    assert_eq!(run_file(&main), (0, "body\n".to_string()));
+    let throws = d.file(
+        "throws.mjs",
+        b"print('body');\nexport function then() { throw new Error('then called'); }\n",
+    );
+    assert_eq!(run_file(&throws), (0, "body\n".to_string()));
+}
+
+/// Stage 3: the built-in modules under `require` and `import()`; an id with no body yet and an
+/// unknown `node:` id are errors with node's code.
+#[test]
+fn t3_built_in_modules_under_require_and_import() {
+    let d = Dir::new("builtins");
+    let main = d.file(
+        "main.js",
+        b"const p = require('path');\n\
+          print(p === require('node:path'), require('path/posix') === p.posix, require.resolve('fs'),\n\
+                require.resolve('node:fs'));\n\
+          try { require('node:http'); } catch (e) { print('http', e.code); }\n\
+          try { require('node:nope'); } catch (e) { print('nope', e.code); }\n\
+          import('node:http').catch((e) => print('import http', e.message.includes('node:http')));\n\
+          import('node:os').then((m) => print('import os', m.EOL === m.default.EOL));\n",
+    );
+    let (status, out) = run_file(&main);
+    assert_eq!(status, 0, "{out}");
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("true true fs node:fs"), "{out}");
+    assert_eq!(
+        lines.next(),
+        Some("http ERR_UNKNOWN_BUILTIN_MODULE"),
+        "{out}"
+    );
+    assert_eq!(
+        lines.next(),
+        Some("nope ERR_UNKNOWN_BUILTIN_MODULE"),
+        "{out}"
+    );
+    let mut rest: Vec<&str> = lines.collect();
+    rest.sort_unstable();
+    assert_eq!(rest, ["import http true", "import os true"], "{out}");
+}
+
+/// Stage 3, rule R4: a `.js` file with no type that has ES module syntax is an ES module, so
+/// `require` of it is `ERR_REQUIRE_ESM` until HH-4 (node 24 loads it: `require(esm)`, so this
+/// is no e2e twin); `import()` of it works.
+#[test]
+fn t3_a_detected_es_module_under_require_and_import() {
+    let d = Dir::new("detect-require");
+    d.file("package.json", b"{}\n");
+    d.file("esm.js", b"export const a = 1;\n");
+    d.file("plain.js", b"module.exports = 'plain';\n");
+    let main = d.file(
+        "main.js",
+        b"try { require('./esm.js'); } catch (e) { print(e.code); }\n\
+          print(require('./plain.js'));\n\
+          import('./esm.js').then((m) => print('a', m.a));\n",
+    );
+    let (status, out) = run_file(&main);
+    assert_eq!((status, out.as_str()), (0, "ERR_REQUIRE_ESM\nplain\na 1\n"));
+}
+
+/// Rule G-9 for the stage 3 slots of `K`: a bad `K.mods`, `K.ticks` under `process.nextTick` or
+/// `K.hooks` is a `TypeError`, never a panic (status 70).
+#[test]
+fn t3_bad_stage_3_slots_of_the_keep_table_are_type_errors() {
+    let d = Dir::new("keep-3");
+    for (i, (code, want, status_want)) in [
+        ("K.mods = 1; require('path');", "K.mods is not an object", 1),
+        (
+            "K.ticks = 5; process.nextTick(() => {});",
+            "K.ticks is not an array",
+            1,
+        ),
+        (
+            "process.title; K.hooks = 5; setTimeout(() => { throw new Error('x'); }, 1);",
+            "K.hooks is not an object",
+            7,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let main = d.file(
+            &format!("main{i}.js"),
+            format!("const K = globalThis[Symbol.for('ep9.rt')];\n{code}\n").as_bytes(),
+        );
+        let (status, out) = run_file(&main);
+        assert_eq!(status, status_want, "{code}: {out}");
+        assert!(
+            out.contains("TypeError") && out.contains(want),
+            "{code}: {out}"
+        );
+    }
+}

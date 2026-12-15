@@ -1,0 +1,13 @@
+inherited write: own true true true
+Reflect.set, other receiver: true r true true true
+Reflect.set, writable own: true w true false false
+Reflect.set, read-only own: 0 false false false
+Reflect.set, accessor own: acc undefined undefined true true
+non-extensible receiver: none
+Reflect.set, proxy receiver: true gopd MessageEvent; define MessageEvent {"value":"px","writable":true,"enumerable":true,"configurable":true}
+Reflect.set, proxy receiver with own: true gopd Event; define Event {"value":"px2"}
+super write: super true true true
+1 m true true false true
+function function
+2 true
+globals kept: Event CustomEvent number string

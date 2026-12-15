@@ -1,0 +1,101 @@
+{
+  "form": "AB-STD-1",
+  "id": "AB1-CAR1",
+  "read_head": "656eed74b662dcb8367d9fd92a318436b6267053",
+  "read_branch": "m2m16/car1-r2",
+  "base": "f6acf74d06727699a3b9a90eda1cb0361914aca2",
+  "members": {
+    "P-SET": "7346af898dfeaf8fd625689ca91d414ee9284d56"
+  },
+  "not_in": {
+    "CHARCODE": "ede93df80845e0f68377ab4a7e567c7de616f6d9",
+    "TO-BOOL": "bb1e2d851b4889f11deed4d85a6f7d2ac5507c31"
+  },
+  "arms": [
+    {
+      "id": "P",
+      "value": "P",
+      "members": [
+        "P-SET"
+      ],
+      "merge_head": "e1cc474c4bc866ca3c0988f4cbac2c7edee580a7",
+      "merge_branch": "m2m16/car1-r2-mh"
+    }
+  ],
+  "fallback": [
+    "P"
+  ],
+  "src_hash": [
+    "P"
+  ],
+  "switch_arm": "P",
+  "o16": "kept",
+  "hard_min": 85,
+  "memory": "report",
+  "decision_cell": "octane-typescript jitless aligned wall arm/0",
+  "guard_rows": [
+    "t0-branchy",
+    "deltablue",
+    "raytrace",
+    "richards",
+    "splay",
+    "octane-splay",
+    "earley-boyer"
+  ],
+  "k": 14,
+  "lines": {
+    "M1": 0.99,
+    "M2": 1,
+    "M3": 0.99,
+    "M4": 1,
+    "M5": 1,
+    "M6": 1,
+    "KILL_MED": 0.99,
+    "KILL_LO": 0.98,
+    "LEVEL_MED": 1.01,
+    "LEVEL_LO": 1,
+    "MEM_NODE": 1.2,
+    "MEM_D8": 1.8,
+    "AA": 1
+  },
+  "confirm": {
+    "after_sessions": 2,
+    "more_sessions": 2,
+    "pairs": 124,
+    "trigger": "M1-M6 met and a guard cell STRONG or WEAK at 62 pairs",
+    "read": "once on all 124 pairs",
+    "stop": "a guard cell STRONG or WEAK at 124 pairs"
+  },
+  "texts": {
+    "octane-typescript": "e4f83925612d045ee4055d1916aad7f7919c74fed4e7de05a143f424ae25b181",
+    "t0-branchy": "e06fa1a29a4499067a9f9fa9db9b5f4c7a5d307d7cf7fe0ffeb26060bbc5cafa",
+    "deltablue": "ab0b476fc3f659cad674117d98f3b9db89b4cb9a4e9c1c5a250cc116cdb37e30",
+    "raytrace": "5cac093abc97d55d04e328dd596f64f93e795ea6ab840d1c7f10f0a8b67fc1a0",
+    "richards": "0dec771a2ae56866f28789be080428a08ede0d4dc401d0665891862a5bb069e2",
+    "splay": "b6731bc3d4cc98b0fd8f9741b6be8ad722c51759b097ecd97aa1c26cc92a3491",
+    "octane-splay": "592483f0877f7cf695be54249ad6ab5d40724d43b4996174742a150f3b989815",
+    "earley-boyer": "54543aba81178eb7e70257f1df0580b7d32d22122874e2b2e342edc7af3af039",
+    "crypto": "f43789ea6b96ea138a3f6416c93a4ae48bc1917fb6d66bcc93adc33e7a089bef",
+    "navier-stokes": "b2dcb80057d120815747a75eb60ec0ae772b5dd09a71271bc5a027edb4b876a7"
+  },
+  "clause": "F1c clause job of S/m2/m16/tools/clause-job (VM form; AB-STD-1 D-2 (5)): F1C-NULL f1ccar1n on the base, then f1ccar1 (R in arm P against M) on ep9-x64 alone, ep9-arm64 idle; lines (2), (3) by lines23.py on the D1 table of this ticket; PASS before session 1; DL row AB1-CAR1-CLAUSE",
+  "d1_table": "0a5f762218747628903d4071835c5adfcb7f426fde8c1ceb2677761d9a12ffd6",
+  "rule13": {
+    "P": {
+      "x64_jit": 0.0042,
+      "x64_jitless": 0.0042,
+      "arm64_jit": 0.0011,
+      "arm64_jitless": 0.0011,
+      "ts_x64_jit": -1.9695,
+      "ts_x64_jitless": -1.9839
+    }
+  },
+  "kit": {
+    "run.sh": "ef71e9d5d799c574dd6017ac7cf20ad59dfd1bc16dc3871fd0c0040545968f19",
+    "req.sh": "547bcf93d3cc0aa8584099e4beac5bccb37592cebc3b64dcdab843a276bf244c",
+    "summarize.mjs": "9c6bff3871de1acf690ba29e822d213005c5af2d4d89de7dfdf14b5624997c8b",
+    "pooled.mjs": "a8814ebc270415570d22f7765bec0d22db04b8a933646abbc78ba1879fdff5eb",
+    "ab94.txt": "258d307087261f49739c2d08c280fe531df9be3d4106bebad68fa661c34dc422",
+    "ab95.txt": "324d3ee2754e0ddb040024dc07a9969889ebf72f8baebf7d802fc982e543ae07"
+  }
+}

@@ -363,6 +363,13 @@ fn find_handler(fi: &FunctionInfo, off: u32) -> Option<(u32, u32)> {
 
 const _: () = assert!(HEADER == 8);
 
+impl FrameRef {
+    /// The callee function object (header slot 2).
+    pub fn callee(self) -> u64 {
+        self.word(slot::CALLEE)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod testing {
     //! Hooks for tests/strings.rs (H19-Q5).

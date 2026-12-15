@@ -1,0 +1,4 @@
+caught entry uncaughtException
+caught t1 uncaughtException
+t2
+exit 0

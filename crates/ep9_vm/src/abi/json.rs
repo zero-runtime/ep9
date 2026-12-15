@@ -66,3 +66,104 @@ impl<'s> Cx<'s> {
         Ok(Self::local(string::json_text_string(self.rt(), text)))
     }
 }
+
+// ---- the member walk of SerializeJSONObject (H20 part 2; route JSON-STRINGIFY-FAST) ---------
+//
+// Below the W3-JSON-QUOTE methods, so no cited line of this file moves.
+
+use super::{JsKey, JsObject};
+use crate::frame::HOLE;
+use crate::object::{self, attr};
+use crate::{call, key, kinds, property, props, shape, symbol};
+
+impl<'s> Cx<'s> {
+    /// SerializeJSONObject ( state, value ) (§25.5.2.5) steps 6 and 8 for a `state` with no
+    /// `[[PropertyList]]`: for each key P of K = EnumerableOwnProperties(`o`, key), in order,
+    /// `member(cx, P, Get(o, P))`, where `member` runs steps 8.a-b (SerializeJSONProperty steps
+    /// 2-12 on the value, then the member's text). `Ok(true)` once every key has had its call;
+    /// `Ok(false)` if `o` is not an object the walk takes (below): nothing ran, no poll was
+    /// taken, and the caller runs the spec steps. The interrupt polls of the spec steps run
+    /// here; `Err` if the isolate must stop, or from `[[Get]]` or `member`. GC point (`[[Get]]`,
+    /// `member`).
+    ///
+    /// A human fast path (FASTDIFF row `json-members`). For an object it takes, K is the
+    /// enumerable string keys of the object's shape S, in shape order, and Get(O, P) of a key
+    /// is the value in its field while O still has the shape S:
+    ///
+    /// | Guard (all read before the walk) | Why it makes K the keys of S |
+    /// |---|---|
+    /// | kind OBJECT | no exotic own property (an Array, a String wrapper, a function's lazy `prototype`, a routed kind such as a proxy or an arguments object, a TypedArray view) |
+    /// | no elements cell (+16) | no array-index key: a fast shape never holds one (OM-10), so O has no integer key and the keys of S are all its keys, in `[[OwnPropertyKeys]]` order (strings, then symbols) |
+    /// | a fast shape (not DICTIONARY) | the descriptors of S are the keys and attributes in property order |
+    /// | the switch is on | FASTDIFF compares the walk with the spec steps (`Cx::set_human_fast_paths`) |
+    ///
+    /// Per key of K, in order: one interrupt poll, then Get(O, P). It is the value in the
+    /// field when O still has the shape S, the property is a data property and the value is
+    /// not HOLE (a lazy global key, which `[[Get]]` installs on its read); else it is `[[Get]]`
+    /// itself (an accessor's getter, or a property that user code changed). `member` may run
+    /// user code (a `toJSON`, a getter of a nested object, a proxy trap), and that code can
+    /// change O, so the shape test runs again before each read. A shape that O had at the
+    /// start and has again (a property added and deleted, the last one) has the same keys,
+    /// attributes and fields. S stays alive (and its id is not reused) while the walk runs: the
+    /// walk holds it in a Rust local, which the conservative stack scan keeps (H10). Its
+    /// descriptors never change below its count (`shape.rs`), so K, read from S, is the K of
+    /// the start.
+    ///
+    /// The interrupt polls are those of the spec steps: one per own key of
+    /// `[[OwnPropertyKeys]]` (every key of S but a private name) before the first Get, as
+    /// EnumerableOwnProperties step 3 polls, and one before each Get, as the loop of
+    /// SerializeJSONObject step 8 polls.
+    pub fn json_members(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        mut member: impl FnMut(&mut Self, Local<'s, JsKey>, Local<'s>) -> JsResult<()>,
+    ) -> JsResult<bool> {
+        let o = o.into();
+        let ob = o.bits();
+        if kinds::cell_kind(ob) != kinds::OBJECT.get()
+            || object::has_elements_cell(ob)
+            || !call::human_fast_paths(self.rt())
+        {
+            return Ok(false);
+        }
+        // S, held in this Rust local for the whole walk (module docs).
+        let s = shape::shape_of(ob);
+        if shape::is_dictionary(s) {
+            return Ok(false);
+        }
+        let n = shape::count(s);
+        call::fast_hit!(13);
+        // EnumerableOwnProperties step 3: a poll per key of `[[OwnPropertyKeys]]`.
+        for i in 0..n {
+            if !symbol::is_private_key(shape::key_at(s, i)) {
+                self.poll_interrupt()?;
+            }
+        }
+        for i in 0..n {
+            let k = shape::key_at(s, i);
+            let d = shape::details_at(s, i);
+            // K: the string keys whose property was enumerable at the start.
+            if !kinds::is_string(k) || d.attrs() & attr::ENUMERABLE == 0 {
+                continue;
+            }
+            debug_assert!(
+                key::array_index_of(k).is_none(),
+                "an index key in a fast shape"
+            );
+            // SerializeJSONObject step 8: the poll of each key of K.
+            self.poll_interrupt()?;
+            // Step 8.a, SerializeJSONProperty step 1: Get(O, P).
+            let fast = if shape::shape_of(ob) == s && d.attrs() & attr::ACCESSOR == 0 {
+                Some(props::field_get(ob, s, usize::from(d.field())))
+            } else {
+                None
+            };
+            let v = match fast {
+                Some(v) if v != HOLE => v,
+                _ => property::get(self.cx, ob, k)?,
+            };
+            member(self, Self::local(k), Self::local(v))?;
+        }
+        Ok(true)
+    }
+}

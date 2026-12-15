@@ -18,8 +18,14 @@
 //!     the time fields of px, the fields of its RANGE_END part a suffix of those of py, and
 //!     the text between is the separator ("1:00 – 3:30 PM"); a template that does not fit
 //!     the pieces (a field that the W4 path drops or adds, fractional seconds) ─> the fallback
+//!   ─ a date-only format (a date or a calendar period field set), another date: the same
+//!     collapse, with a template read from the ICU4X range patterns data of the field set
+//!     (`date_template`; "Jan 3 – 5, 2019"): the pattern of the greatest date field that
+//!     differs, not the ICU4X range formatter (`range_formatter_for`); a date field that it
+//!     writes once must have the same calendar value at both ends (`same_date_values`), and
+//!     a month name the context of the single format (`fit`)
 //!   ─ else the fallback: px, the range glue of the locale (DatetimePatternsRangeGlueV1), py
-//!     ("Jan 3, 2019 – Jan 5, 2019"; no date collapse: `range_formatter_for`)
+//!     ("Jan 3, 2019, 1:00 PM – Jan 5, 2019, 3:30 PM")
 //!   ─ sources: the ICU4C rule (FormattedValueFieldPositionIteratorImpl::addOverlapSpans):
 //!     the field types that occur twice; from the first to the last of their first
 //!     occurrences "startRange", of their second occurrences "endRange", the rest "shared"
@@ -34,9 +40,17 @@ use std::rc::Rc;
 use ep9_temporal::intl_view::{self, Kind};
 use ep9_vm::{Args, Cx, JsResult, Local};
 use icu_calendar::Iso;
+use icu_calendar::types::YearAmbiguity;
 use icu_datetime::DateTimeFormatterPreferences;
-use icu_datetime::fieldsets::enums::{CompositeFieldSet, TimeFieldSet};
+use icu_datetime::fieldsets::enums::{
+    CalendarPeriodFieldSet, CompositeFieldSet, DateFieldSet, TimeFieldSet,
+};
+use icu_datetime::options::{Length, YearStyle};
 use icu_datetime::parts::{RANGE_END, RANGE_START};
+use icu_datetime::provider::range_patterns::{
+    DateGreatestDifferenceField, PackedRangePatterns, PatternsByGreatestDifferenceULE,
+    RangePatternInfo,
+};
 use icu_datetime::range::DateRangeFormatter;
 use icu_locale_core::Locale;
 use icu_time::zone::models::AtTime;
@@ -424,7 +438,10 @@ fn range_pieces(t: &Resolved, ix: &Input, iy: &Input) -> Option<(Vec<(Piece, Ori
         // A time format with the same date (no date shown: the date of the ends counts;
         // another date is the [[Default]] range pattern, the fallback).
         (false, true) if !date_differs => time_range(t, ix, iy, &px, &py),
-        // A date range: the fallback (no date collapse, `range_formatter_for`).
+        // A date format: the collapse by the date range pattern (`date_template`), else the
+        // fallback.
+        (true, false) => collapse(t, ix, iy, &px, &py).unwrap_or_else(|| fallback(t, &px, &py)),
+        // Date and time fields with another date: the fallback (ICU4C and ICU4X too).
         _ => fallback(t, &px, &py),
     };
     Some((out, false))
@@ -663,18 +680,27 @@ fn collapse(
         return None;
     }
     // A field that the template writes once (a field of x after its first n1, a field of y
-    // before its last n2) stands for both ends: it must be the same in both after
+    // before its last n2) stands for both ends: its text must be the same in both after
     // `pattern::adjust` (ICU4X picks the template by the AM/PM field; "in the afternoon" and
-    // "in the evening" are both PM).
-    if (0..n).any(|i| (i >= n1 || i < n - n2) && px[fx[i].0].text != py[fy[i].0].text) {
+    // "in the evening" are both PM), and a date field must also have the same calendar value
+    // (`same_date_values`): two months can have the same name (sw month "narrow": June and
+    // July are both "J"; the ICU4X sw month pattern "d – d MMM y" writes the month once).
+    let once = |i: usize| i >= n1 || i < n - n2;
+    if (0..n).any(|i| once(i) && px[fx[i].0].text != py[fy[i].0].text) {
+        return None;
+    }
+    let once_letters = (0..n)
+        .filter(|&i| once(i))
+        .filter_map(|i| px[fx[i].0].field);
+    if !same_date_values(t, ix, iy, once_letters) {
         return None;
     }
     let (mut xs, mut ys) = (fx[..n1].iter(), fy[n - n2..].iter());
     let mut out = Vec::with_capacity(items.len());
     for item in &items {
         let piece = match (item.field, item.side) {
-            (Some(_), Source::StartRange) => (px[xs.next()?.0].clone(), Origin::X),
-            (Some(_), Source::EndRange) => (py[ys.next()?.0].clone(), Origin::Y),
+            (Some(_), Source::StartRange) => (fit(item, &px[xs.next()?.0])?, Origin::X),
+            (Some(_), Source::EndRange) => (fit(item, &py[ys.next()?.0])?, Origin::Y),
             (Some(_), Source::Shared) => return None,
             (None, side) => (
                 Piece {
@@ -693,6 +719,55 @@ fn collapse(
     Some(out)
 }
 
+/// Whether the date fields `letters` (the fields that a template writes once) have the same
+/// calendar value at both ends `ix` and `iy` of the range of `t`. The values are those of
+/// `local_fields`: both ends in the calendar of the format; the era by its code; the year by
+/// the extended year of that calendar (not the year of the era: Heisei 31 and Reiwa 1 are
+/// both 2019, with two era codes); the month by its ordinal in the year (a leap month has its
+/// own ordinal); the day of the month. A field stands for one calendar unit, so the values of
+/// its Table 7 rank and of every larger rank must be equal: a month needs the same era, year
+/// and month (the ordinal 6 is Adar I in the Hebrew year 5779 and Adar in 5780), a weekday
+/// (the rank of the day) the same date. A time field or a zone name: no check (the pieces
+/// of a time collapse have no date field, `range_pieces`).
+fn same_date_values(
+    t: &Resolved,
+    ix: &Input,
+    iy: &Input,
+    letters: impl Iterator<Item = (char, usize)>,
+) -> bool {
+    let Some(r) = letters
+        .filter_map(|(ch, _)| rank(ch))
+        .filter(|r| *r <= 3)
+        .max()
+    else {
+        return true;
+    };
+    let (vx, vy) = (local_fields(t, ix), local_fields(t, iy));
+    let r = usize::from(r);
+    vx[..=r] == vy[..=r]
+}
+
+/// The piece `p` for the template field `item`, if the field can stand for it: a month of a
+/// range pattern and of the piece are both numbers (count 1-2) or both names (count 3-5),
+/// and two names are both format names ('M') or both stand-alone names ('L'). The literals
+/// of a pattern go with its widths and its context, and the ICU4X 2.4 range data can have a
+/// name where the single format has a number (fi: "d. MMM" for "3.1." would give "3. 1 –
+/// 4. 3"), a number where it has a name (cs: "3. ledna. – 4. března. 2019"), or a
+/// stand-alone name where it has a format name (ca with an era: the single format "d MMM
+/// 'del' y G" has "de gen.", the day pattern "d–d LLL, y G" wants "gen.": "3–5 de gen., 2019
+/// dC"); then the fallback. A time template (`range_formatter_for`) has no letters: no
+/// check.
+fn fit(item: &Item, p: &Piece) -> Option<Piece> {
+    if let (Some((a, n)), Some((b, m))) = (item.letter, p.field)
+        && matches!(a, 'M' | 'L')
+        && matches!(b, 'M' | 'L')
+        && ((n <= 2) != (m <= 2) || (n >= 3 && a != b))
+    {
+        return None;
+    }
+    Some(p.clone())
+}
+
 /// The cached ICU4X range formatter of the time-only format `t` (`None`: a field set with
 /// a date or a zone: no template).
 ///
@@ -702,8 +777,9 @@ fn collapse(
 /// every length (the W5 DTF-RANGE probe in a debug build: 20,444 of 157,680 date ranges of
 /// 73 locales and 12 calendars, 1,274 of the 13,140 gregorian ones; "MMM" in the long
 /// "d. MMMM y" of de). The time field sets had none (0 of 886,950 time ranges: all CLDR
-/// locales, with -u-hc, -u-nu and -u-ca keys, 3 lengths, 5 precisions). A date range is the
-/// fallback.
+/// locales, with -u-hc, -u-nu and -u-ca keys, 3 lengths, 5 precisions). A date range reads
+/// its template from the range patterns data instead (`date_template`): the collapse takes
+/// only the field types and the literals of a template, so no name is written.
 fn range_formatter_for(t: &Resolved) -> Option<Rc<DateRangeFormatter<TimeFieldSet>>> {
     let CompositeFieldSet::Time(fs) = field_set(t) else {
         return None;
@@ -726,14 +802,23 @@ fn range_formatter_for(t: &Resolved) -> Option<Rc<DateRangeFormatter<TimeFieldSe
     })
 }
 
-/// The text runs of the ICU4X range output of `t` from `ix` to `iy` (`None`: no range
-/// formatter, a field outside both halves, or a start field after an end field).
+/// The text runs of the range template of `t` from `ix` to `iy`: the ICU4X range output of
+/// a time field set, the range pattern of a date field set (`date_template`). `None`: no
+/// template, a field outside both halves, or a start field after an end field.
 fn template(t: &Resolved, ix: &Input, iy: &Input) -> Option<Vec<Item>> {
-    let f = range_formatter_for(t)?;
-    let mut sink = RangeSink::default();
-    f.format(ix, iy).write_to_parts(&mut sink).ok()?;
+    let items = match field_set(t) {
+        fs @ (CompositeFieldSet::Date(_) | CompositeFieldSet::CalendarPeriod(_)) => {
+            date_template(t, fs, ix, iy)?
+        }
+        _ => {
+            let f = range_formatter_for(t)?;
+            let mut sink = RangeSink::default();
+            f.format(ix, iy).write_to_parts(&mut sink).ok()?;
+            sink.items
+        }
+    };
     let mut seen_end = false;
-    for item in &sink.items {
+    for item in &items {
         match (item.field, item.side) {
             (Some(_), Source::Shared) => return None,
             (Some(_), Source::StartRange) if seen_end => return None,
@@ -741,15 +826,313 @@ fn template(t: &Resolved, ix: &Input, iy: &Input) -> Option<Vec<Item>> {
             _ => {}
         }
     }
-    Some(sink.items)
+    Some(items)
+}
+
+// ---- the date range template (the ICU4X range patterns data) --------------------------------
+
+/// The pattern variant of a packed pattern cell (ICU4X `PackedSkeletonVariant`): the
+/// standard pattern, variant 0 (a full year) or variant 1 (a year with its era).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Variant {
+    Standard,
+    Full,
+    WithEra,
+}
+
+/// An item of a range pattern: a field (its UTS 35 letter and count) or a literal character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Token {
+    Field(char, usize),
+    Literal(char),
+}
+
+/// The range template of the date-only format `t` (field set `fs`) from `ix` to `iy`, read
+/// from the ICU4X range patterns data as the icu_datetime 2.4 DateRangeFormatter selects it
+/// (`DateRangePatternSelectionData::select`), with no names: the data of the calendar of
+/// `t` and of the field set (its marker attributes, "ym0d" for year, month and day), the
+/// cell of its length and of its year variant, the pattern of the greatest field that
+/// differs (era, year, month, day: the local values of `local_fields`; ICU4X takes the next
+/// larger field that has a pattern). A "full range" pattern splits at its first repeated
+/// field type ("MMM d – " | "d, y"); a "symmetric" one is the pattern, the range glue of the
+/// locale and the pattern again ("M/d/y" | " – " | "M/d/y"). `None` (then the fallback):
+/// no data, no pattern for that field or a larger one, a glue with the end first.
+fn date_template(t: &Resolved, fs: CompositeFieldSet, ix: &Input, iy: &Input) -> Option<Vec<Item>> {
+    use icu_calendar::{AnyCalendar, Ref};
+    let (attributes, length, year_style) = date_skeleton(fs)?;
+    let kind = pattern::calendar_kind(&t.calendar)?;
+    let (vx, vy) = (local_fields(t, ix), local_fields(t, iy));
+    let field = [
+        DateGreatestDifferenceField::Era,
+        DateGreatestDifferenceField::Year,
+        DateGreatestDifferenceField::Month,
+        DateGreatestDifferenceField::Day,
+    ]
+    .into_iter()
+    .zip(vx.iter().zip(&vy))
+    .find(|(_, (a, b))| a != b)?
+    .0;
+    // The variant by the year of the start (ICU4X `resolve_date_variant`); a field set with
+    // no year has no year in its input: "era and century required".
+    let ambiguity = match year_style {
+        Some(_) => {
+            let calendar = AnyCalendar::new(kind);
+            let year = ix.date.to_calendar(Ref(&calendar)).year();
+            year.era()
+                .map_or(YearAmbiguity::EraRequired, |e| e.ambiguity)
+        }
+        None => YearAmbiguity::EraAndCenturyRequired,
+    };
+    let variant = date_variant(year_style.flatten().unwrap_or_default(), ambiguity);
+    let data_locale = tag::remove_unicode_extension(&t.locale);
+    let (symmetric, tokens) =
+        range_pattern(kind, &data_locale, attributes, length, variant, field)?;
+    let mut items: Vec<Item> = Vec::new();
+    let mut push = |side: Source, tokens: &[Token]| {
+        for token in tokens {
+            match *token {
+                Token::Field(ch, n) => items.push(Item {
+                    side,
+                    field: Some(part_type(ch)),
+                    letter: Some((ch, n)),
+                    text: String::new(),
+                }),
+                Token::Literal(ch) => match items.last_mut() {
+                    Some(last) if last.field.is_none() && last.side == side => last.text.push(ch),
+                    _ => items.push(Item {
+                        side,
+                        field: None,
+                        letter: None,
+                        text: ch.to_string(),
+                    }),
+                },
+            }
+        }
+    };
+    if symmetric {
+        let glue = glue_of(t);
+        if glue.reversed {
+            return None;
+        }
+        let literal = |s: &str| s.chars().map(Token::Literal).collect::<Vec<_>>();
+        push(Source::Shared, &literal(&glue.before));
+        push(Source::StartRange, &tokens);
+        push(Source::Shared, &literal(&glue.between));
+        push(Source::EndRange, &tokens);
+        push(Source::Shared, &literal(&glue.after));
+    } else {
+        // ICU4X `split_on_repeated_field`: the end half starts at the first field whose type
+        // the start half has.
+        let mut seen: Vec<&'static str> = Vec::new();
+        let split = tokens
+            .iter()
+            .position(|token| match *token {
+                Token::Field(ch, _) if seen.contains(&part_type(ch)) => true,
+                Token::Field(ch, _) => {
+                    seen.push(part_type(ch));
+                    false
+                }
+                Token::Literal(_) => false,
+            })
+            .unwrap_or(tokens.len());
+        push(Source::StartRange, &tokens[..split]);
+        push(Source::EndRange, &tokens[split..]);
+    }
+    items.retain(|i| i.field.is_some() || !i.text.is_empty());
+    Some(items)
+}
+
+/// The marker attributes (ICU4X `id_str`), the length and, for a field set with a year,
+/// `Some` of its year style of the date or calendar period field set `fs`; `None` for a
+/// field set with a time or a zone, and for a month alone: node keeps the fallback spacing
+/// there ("Januar – März"), and the ICU4X range data has "Januar–März" (de, fr, pl, is, az).
+fn date_skeleton(
+    fs: CompositeFieldSet,
+) -> Option<(&'static str, Length, Option<Option<YearStyle>>)> {
+    Some(match fs {
+        CompositeFieldSet::Date(d) => match d {
+            DateFieldSet::D(f) => ("d", f.length, None),
+            DateFieldSet::MD(f) => ("m0d", f.length, None),
+            DateFieldSet::YMD(f) => ("ym0d", f.length, Some(f.year_style)),
+            DateFieldSet::DE(f) => ("de", f.length, None),
+            DateFieldSet::MDE(f) => ("m0de", f.length, None),
+            DateFieldSet::YMDE(f) => ("ym0de", f.length, Some(f.year_style)),
+            DateFieldSet::E(f) => ("e", f.length, None),
+            _ => return None,
+        },
+        CompositeFieldSet::CalendarPeriod(p) => match p {
+            CalendarPeriodFieldSet::YM(f) => ("ym0", f.length, Some(f.year_style)),
+            CalendarPeriodFieldSet::Y(f) => ("y", f.length, Some(f.year_style)),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// The pattern variant of a date (ICU4X `resolve_date_variant`): by the year style of the
+/// format and the ambiguity of the year of the start.
+fn date_variant(style: YearStyle, ambiguity: YearAmbiguity) -> Variant {
+    use YearAmbiguity::{CenturyRequired, EraAndCenturyRequired, EraRequired, Unambiguous};
+    match style {
+        YearStyle::WithEra => Variant::WithEra,
+        YearStyle::Full => match ambiguity {
+            EraAndCenturyRequired | EraRequired => Variant::WithEra,
+            CenturyRequired | Unambiguous => Variant::Full,
+        },
+        YearStyle::Auto => match ambiguity {
+            Unambiguous | EraRequired => Variant::Standard,
+            CenturyRequired => Variant::Full,
+            EraAndCenturyRequired => Variant::WithEra,
+        },
+        // NoEra (and any later style).
+        _ => match ambiguity {
+            Unambiguous | EraRequired => Variant::Standard,
+            CenturyRequired | EraAndCenturyRequired => Variant::Full,
+        },
+    }
+}
+
+/// The range pattern of `field` in the ICU4X data of the calendar `kind`, the data locale
+/// `data_locale` (the baked provider falls back to the parent locales), the marker
+/// attributes, the length and the variant: (whether it is symmetric, its items).
+fn range_pattern(
+    kind: icu_calendar::AnyCalendarKind,
+    data_locale: &str,
+    attributes: &'static str,
+    length: Length,
+    variant: Variant,
+    field: DateGreatestDifferenceField,
+) -> Option<(bool, Vec<Token>)> {
+    use icu_calendar::AnyCalendarKind as K;
+    use icu_datetime::provider::range_patterns::{
+        DatetimePatternsRangeDateBuddhistV1, DatetimePatternsRangeDateChineseV1,
+        DatetimePatternsRangeDateCopticV1, DatetimePatternsRangeDateDangiV1,
+        DatetimePatternsRangeDateEthiopianV1, DatetimePatternsRangeDateGregorianV1,
+        DatetimePatternsRangeDateHebrewV1, DatetimePatternsRangeDateHijriV1,
+        DatetimePatternsRangeDateIndianV1, DatetimePatternsRangeDateJapaneseV1,
+        DatetimePatternsRangeDatePersianV1, DatetimePatternsRangeDateRocV1,
+    };
+    use icu_provider::prelude::*;
+    let locale = DataLocale::from(&tag::icu_locale(data_locale));
+    let attributes = DataMarkerAttributes::try_from_str(attributes).ok()?;
+    let req = DataRequest {
+        id: DataIdentifierBorrowed::for_marker_attributes_and_locale(attributes, &locale),
+        ..Default::default()
+    };
+    let read = |packed: &PackedRangePatterns<'_>| -> Option<(bool, Vec<Token>)> {
+        let info = RangePatternInfo::from(
+            packed_element(packed, length, variant)?.get_date_pattern(field)?,
+        );
+        let symmetric = matches!(info, RangePatternInfo::Symmetric(_));
+        let tokens = info
+            .pattern()
+            .items
+            .iter()
+            .map(|item| match item {
+                icu_datetime::provider::pattern::PatternItem::Field(f) => {
+                    use icu_datetime::provider::fields::FieldLength as L;
+                    let n = match f.length {
+                        L::Two => 2,
+                        L::Three => 3,
+                        L::Four => 4,
+                        L::Five => 5,
+                        L::Six => 6,
+                        L::One | L::NumericOverride(_) => 1,
+                    };
+                    Token::Field(char::from(f.symbol), n)
+                }
+                icu_datetime::provider::pattern::PatternItem::Literal(ch) => Token::Literal(ch),
+            })
+            .collect();
+        Some((symmetric, tokens))
+    };
+    macro_rules! load {
+        ($marker:ty) => {
+            read(
+                DataProvider::<$marker>::load(&icu_datetime::provider::Baked, req)
+                    .ok()?
+                    .payload
+                    .get(),
+            )
+        };
+    }
+    match kind {
+        K::Buddhist => load!(DatetimePatternsRangeDateBuddhistV1),
+        K::Chinese => load!(DatetimePatternsRangeDateChineseV1),
+        K::Coptic => load!(DatetimePatternsRangeDateCopticV1),
+        K::Dangi => load!(DatetimePatternsRangeDateDangiV1),
+        K::Ethiopian | K::EthiopianAmeteAlem => load!(DatetimePatternsRangeDateEthiopianV1),
+        K::Hebrew => load!(DatetimePatternsRangeDateHebrewV1),
+        K::Indian => load!(DatetimePatternsRangeDateIndianV1),
+        K::HijriTabularTypeIIFriday | K::HijriTabularTypeIIThursday | K::HijriUmmAlQura => {
+            load!(DatetimePatternsRangeDateHijriV1)
+        }
+        K::Japanese => load!(DatetimePatternsRangeDateJapaneseV1),
+        K::Persian => load!(DatetimePatternsRangeDatePersianV1),
+        K::Roc => load!(DatetimePatternsRangeDateRocV1),
+        _ => load!(DatetimePatternsRangeDateGregorianV1),
+    }
+}
+
+/// The cell of `length` and `variant` of the packed range patterns `packed` (a port of
+/// icu_datetime 2.4 `GenericPackedPatterns::get_element`, which is crate-private; the header
+/// constants of `provider::packed_pattern::constants`): bits 0-1 say which standard lengths
+/// share a pattern, bit 2 that every variant cell has its own pattern, else 3 bits per
+/// variant cell (0: the standard pattern of the length, n: element n - 1).
+fn packed_element<'a>(
+    packed: &'a PackedRangePatterns<'_>,
+    length: Length,
+    variant: Variant,
+) -> Option<&'a PatternsByGreatestDifferenceULE> {
+    const LMS: u32 = 0;
+    const L_MS: u32 = 1;
+    const LM_S: u32 = 2;
+    const LMS_MASK: u32 = 0x3;
+    const Q_BIT: u32 = 0x4;
+    const CHUNK_MASK: u32 = 0x7;
+    let header = packed.header;
+    let lms = header & LMS_MASK;
+    // 0 long, 1 medium, 2 short (a later length: medium, the ICU4X default).
+    let l = match length {
+        Length::Long => 0u32,
+        Length::Short => 2,
+        _ => 1,
+    };
+    let index = match variant {
+        Variant::Standard => match (l, lms) {
+            (0, _) | (1, LMS | LM_S) | (2, LMS) => 0,
+            (1, _) | (2, L_MS | LM_S) => 1,
+            _ => 2,
+        },
+        Variant::Full | Variant::WithEra => {
+            let v = u32::from(variant == Variant::WithEra);
+            if header & Q_BIT == 0 {
+                let chunk = (header >> (3 + 3 * (3 * v + l))) & CHUNK_MASK;
+                if chunk == 0 {
+                    return packed_element(packed, length, Variant::Standard);
+                }
+                chunk - 1
+            } else {
+                let s_offset = match lms {
+                    LMS => 0,
+                    L_MS | LM_S => 1,
+                    _ => 2,
+                };
+                s_offset + 1 + 3 * v + l
+            }
+        }
+    };
+    packed.elements.get(index as usize)
 }
 
 /// A text run of the ICU4X range output: its half, its field (the part value; `None` for a
-/// literal) and its text.
+/// literal), the UTS 35 letter and count of its field when the template comes from a range
+/// pattern (`date_template`), and its text.
 #[derive(Debug)]
 struct Item {
     side: Source,
     field: Option<&'static str>,
+    letter: Option<(char, usize)>,
     text: String,
 }
 
@@ -773,6 +1156,7 @@ impl fmt::Write for RangeSink {
             _ => self.items.push(Item {
                 side,
                 field: self.field,
+                letter: None,
                 text: s.to_string(),
             }),
         }
@@ -951,5 +1335,33 @@ mod tests {
             piece(Some(('M', 1)), "8"),
         ];
         assert!(split_date_time(&mixed).is_none());
+    }
+
+    #[test]
+    fn fit_keeps_the_kind_and_the_context_of_a_month() {
+        let item = |letter: (char, usize)| Item {
+            side: Source::EndRange,
+            field: Some(part_type(letter.0)),
+            letter: Some(letter),
+            text: String::new(),
+        };
+        // The same kind and context: the piece.
+        assert!(fit(&item(('M', 3)), &piece(Some(('M', 4)), "January")).is_some());
+        assert!(fit(&item(('L', 1)), &piece(Some(('M', 2)), "01")).is_some());
+        // A name for a number (fi), a number for a name (cs): the fallback.
+        assert!(fit(&item(('M', 3)), &piece(Some(('M', 1)), "1")).is_none());
+        assert!(fit(&item(('M', 1)), &piece(Some(('M', 4)), "ledna")).is_none());
+        // A stand-alone name for a format name (ca "gen." for "de gen."), and the reverse.
+        assert!(fit(&item(('L', 3)), &piece(Some(('M', 3)), "de gen.")).is_none());
+        assert!(fit(&item(('M', 4)), &piece(Some(('L', 4)), "gener")).is_none());
+        // Not a month, and a time template (no letters): the piece.
+        assert!(fit(&item(('d', 1)), &piece(Some(('d', 2)), "03")).is_some());
+        let time = Item {
+            side: Source::StartRange,
+            field: Some("hour"),
+            letter: None,
+            text: String::new(),
+        };
+        assert!(fit(&time, &piece(Some(('h', 1)), "1")).is_some());
     }
 }

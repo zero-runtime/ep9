@@ -1,0 +1,24 @@
+message null "" "" null 0 true
+true false false false [object MessageEvent] 1 MessageEvent
+true true 5 true true
+ports same true true
+reads bubbles,cancelable,composed,data,lastEventId,origin,ports,source
+null init null null
+function init from a function
+keys data,origin,lastEventId,source,ports,initMessageEvent
+tag MessageEvent false false true
+initMessageEvent true again d true true x
+dispatched 42 true
+subclass 1
+TypeError undefined MessageEvent constructor: 1 argument required, but 0 found.
+TypeError undefined MessageEvent constructor: type is a symbol, which cannot be converted to a DOMString.
+TypeError undefined MessageEvent constructor: Expected 5 to be one of: Null, Undefined, Object.
+TypeError undefined MessageEvent constructor: eventInitDict.ports (5) is not iterable.
+TypeError undefined MessageEvent constructor: Expected eventInitDict.ports[0] ("1") to be an instance of MessagePort.
+TypeError undefined MessageEvent constructor: Expected eventInitDict.source ("{}") to be an instance of MessagePort.
+TypeError undefined MessageEvent constructor: Expected eventInitDict.source (""x"") to be an instance of MessagePort.
+TypeError undefined MessageEvent constructor: eventInitDict.lastEventId is a symbol, which cannot be converted to a DOMString.
+TypeError ERR_INVALID_THIS Illegal invocation
+TypeError ERR_INVALID_THIS Illegal invocation
+TypeError undefined MessageEvent.initMessageEvent: 1 argument required, but 0 found.
+TypeError undefined Class constructor _MessageEvent cannot be invoked without 'new'

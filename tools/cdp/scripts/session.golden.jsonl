@@ -1,0 +1,21 @@
+{"i":1,"result":{},"send":"Runtime.enable"}
+{"i":2,"result":{},"send":"Debugger.enable"}
+{"i":3,"result":{"breakpointId":"<breakpoint:1>"},"send":"Debugger.setBreakpointByUrl"}
+{"i":4,"result":{},"send":"Runtime.runIfWaitingForDebugger"}
+{"i":5,"params":{"callFrames":{"0":{"location":{"columnNumber":0,"lineNumber":11}}},"hitBreakpoints":[],"reason":"Break on start"},"wait":"Debugger.paused"}
+{"i":6,"result":{},"send":"Debugger.resume"}
+{"i":7,"params":{"callFrames":{"0":{"functionName":"outer","location":{"columnNumber":2,"lineNumber":8},"scopeChain":[{"type":"local"},{"type":"closure"},{"type":"global"}]},"1":{"location":{"lineNumber":11}}},"hitBreakpoints":["<breakpoint:1>"],"reason":"other"},"wait":"Debugger.paused"}
+{"i":8,"result":{"result":[{"name":"n","value":{"type":"number","value":1}},{"name":"x","value":{"type":"number","value":1}},{"name":"y","value":{"type":"number","value":0}}]},"send":"Runtime.getProperties"}
+{"i":9,"result":{},"send":"Debugger.stepInto"}
+{"i":10,"params":{"callFrames":{"0":{"functionName":"add","location":{"columnNumber":14,"lineNumber":2}}},"hitBreakpoints":[],"reason":"step"},"wait":"Debugger.paused"}
+{"i":11,"result":{},"send":"Debugger.stepOver"}
+{"i":12,"params":{"callFrames":{"0":{"functionName":"add","location":{"columnNumber":13,"lineNumber":3}}},"reason":"step"},"wait":"Debugger.paused"}
+{"i":13,"result":{},"send":"Debugger.stepOut"}
+{"i":14,"params":{"callFrames":{"0":{"functionName":"outer","location":{"columnNumber":2,"lineNumber":9}}},"reason":"step"},"wait":"Debugger.paused"}
+{"i":15,"result":{},"send":"Debugger.stepOver"}
+{"i":16,"params":{"callFrames":{"0":{"functionName":"outer","location":{"columnNumber":15,"lineNumber":9}}},"reason":"step"},"wait":"Debugger.paused"}
+{"i":17,"result":{"result":{"type":"number","value":13}},"send":"Debugger.evaluateOnCallFrame"}
+{"i":18,"result":{"result":{"type":"number","value":42}},"send":"Runtime.evaluate"}
+{"i":19,"result":{},"send":"Debugger.resume"}
+{"i":20,"params":{"args":[{"type":"string","value":"result"},{"type":"number","value":4}],"type":"log"},"wait":"Runtime.consoleAPICalled"}
+{"exit":0,"stdout":"result 4\n"}

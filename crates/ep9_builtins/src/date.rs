@@ -12,7 +12,7 @@
 //!                      [@@toPrimitive]; Annex B getYear, setYear, toGMTString (= toUTCString)
 //! date/math.rs         Day, MakeDay, MakeDate, MakeTime, TimeClip, ... over f64 (no Value)
 //! date/format.rs       DateString, TimeString, TimeZoneString (empty tzName), ISO, UTC text
-//! date/parse.rs        the ISO format and the toString/toUTCString forms; else NaN
+//! date/parse.rs        V8's date parser (node's values), then the toString/toUTCString forms
 //! ```
 //!
 //! `toLocaleString`, `toLocaleDateString` and `toLocaleTimeString` are ECMA-402's (§20.4, through

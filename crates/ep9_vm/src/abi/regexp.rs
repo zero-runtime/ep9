@@ -24,8 +24,8 @@
 
 use ep9_value::JsResult;
 
-use super::{Cx, JsObject, JsString, Local};
-use crate::builtins::{self, BuiltinId};
+use super::{Cx, JsArray, JsObject, JsString, JsSymbol, Local};
+use crate::builtins::{self, BuiltinId, WellKnownSymbol};
 use crate::frame::NULL;
 use crate::kinds;
 use crate::regexp::{self, Names};
@@ -36,7 +36,7 @@ use crate::string::{self, JsStr};
 /// pattern. Rust memory with no Value in it (plan rule 8), so it may outlive a GC point.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MatchRecord {
-    captures: Vec<Option<(usize, usize)>>,
+    captures: regexp::Spans,
     /// `[[GroupName]]` of group `i` at `i - 1`; empty if no group has a name.
     names: Names,
 }
@@ -223,5 +223,95 @@ impl<'s> Cx<'s> {
             JsStr::Latin1(b) => out.extend(b[from..to].iter().map(|&u| u16::from(u))),
             JsStr::Utf16(w) => out.extend_from_slice(&w[from..to]),
         }
+    }
+
+    // ---- RX-GLUE-FAST (part 2): the glue between the RegExp builtins and the engine ----
+    //
+    // | Method | Spec | Errors |
+    // |---|---|---|
+    // | `well_known_symbol(w)` | the well-known symbol `w` (§6.1.5.1), the value of `Get(%Symbol%, name)` (a non-writable, non-configurable data property, §20.4.2) with no lookup | none |
+    // | `regexp_last_index(r)` | `Get(r, "lastIndex")` of a RegExp object: its own data property (made with the object, not configurable), so no prototype is read and no JS runs | `None` if `r` is not a RegExp object or the fast paths are off |
+    // | `regexp_set_last_index(r, v)` | `Set(r, "lastIndex", v, true)` when that own property is writable (OrdinarySet finds it first) | false if it did not store (the caller's Set throws) |
+    // | `regexp_exec_is_builtin(r, id)` | whether `Get(r, "exec")` gives the builtin `id` of the current realm with no JS: only `lastIndex` own, the realm's `%RegExp.prototype%`, an own data `exec` there with that value (read each call: a value store pops no fuse) | none |
+    // | `regexp_symbol_method(r, w)` | `Get(r, @@w)` for GetMethod (§7.3.11) of the String pattern methods, when `r` is such a RegExp and `@@w` is an own data property of that prototype: its value with no walk | `None`: the caller runs `Cx::get` |
+    // | `regexp_match_array(s, m, indices)` | RegExpBuiltinExec steps 20-34 for a pattern with no named group: the result array with a cached shape and its fields stored in place | `None` if the pattern names a group or the fast paths are off |
+    //
+    // Each is a human fast path (FASTDIFF rows `regexp-literal`, `regexp-last-index`,
+    // `regexp-method-get`, `regexp-result`): `Cx::set_human_fast_paths(false)` makes it answer
+    // `None` or false, and the caller runs the spec steps.
+
+    /// The well-known symbol `w` (§6.1.5.1 table 1): the isolate's symbol. It is the value of
+    /// `Get(%Symbol%, name)` (a non-writable, non-configurable data property, §20.4.2), read
+    /// with no property lookup and no key. No allocation, no JS.
+    pub fn well_known_symbol(&self, w: WellKnownSymbol) -> Local<'s, JsSymbol> {
+        Self::local(crate::symbol::well_known(self.rt(), w.0))
+    }
+
+    /// `Get(r, "lastIndex")` (§7.3.2) of the RegExp object `r`, with no property-name
+    /// interning: its own `lastIndex` data property (a RegExp object always has one; it is
+    /// not configurable), so the Get reads no prototype and runs no JS. `None` if `r` is not a
+    /// RegExp object, or with the human fast paths off: the caller runs `Cx::get`. A GC point.
+    pub fn regexp_last_index(&mut self, r: impl Into<Local<'s>>) -> Option<Local<'s>> {
+        let r = r.into().bits();
+        regexp::last_index(self.rt(), r).map(Self::local)
+    }
+
+    /// `Set(r, "lastIndex", v, true)` (§7.3.4) of the RegExp object `r` when its own
+    /// `lastIndex` is writable: `v` is stored there, as OrdinarySet does. False, with nothing
+    /// stored, if `r` is not a RegExp object, its `lastIndex` is not writable (frozen, or
+    /// defined read-only), or the human fast paths are off: the caller runs `Cx::set`, which
+    /// throws for a read-only one. A GC point.
+    pub fn regexp_set_last_index(
+        &mut self,
+        r: impl Into<Local<'s>>,
+        v: impl Into<Local<'s>>,
+    ) -> bool {
+        let (r, v) = (r.into().bits(), v.into().bits());
+        regexp::set_last_index(self.rt(), r, v)
+    }
+
+    /// Whether `Get(r, "exec")` (step 1 of RegExpExec, §22.2.7.1) gives the function object of
+    /// the builtin `id` of the current realm with nothing observable: `r` is a RegExp object
+    /// whose only own property is `lastIndex`, its `[[Prototype]]` is the current realm's
+    /// `%RegExp.prototype%`, and there `exec` is an own data property holding that function.
+    /// The prototype is read at each call (a value store pops no fuse). False otherwise, and
+    /// with the human fast paths off. A GC point.
+    pub fn regexp_exec_is_builtin(&mut self, r: impl Into<Local<'s>>, id: BuiltinId) -> bool {
+        regexp::exec_is_builtin(self.rt(), r.into().bits(), id)
+    }
+
+    /// `Get(r, w)` (§7.3.2) of the well-known symbol `w` when it reads no own property and
+    /// runs no JS: `r` is a RegExp object whose only own property is `lastIndex`, its
+    /// `[[Prototype]]` is the current realm's `%RegExp.prototype%`, and there `w` is an own data
+    /// property; its value (any value: the caller's GetMethod checks it). Read at each call.
+    /// `None` otherwise, and with the human fast paths off: the caller runs `Cx::get`. No
+    /// allocation, no JS.
+    pub fn regexp_symbol_method(
+        &self,
+        r: impl Into<Local<'s>>,
+        w: WellKnownSymbol,
+    ) -> Option<Local<'s>> {
+        regexp::symbol_method(self.rt(), r.into().bits(), w.0).map(Self::local)
+    }
+
+    /// The result array of RegExpBuiltinExec (§22.2.7.2 steps 20-34) for the match `m` in `s`
+    /// when the pattern has no named group: an Array whose elements are the matched substring
+    /// and each capture (a substring, or undefined), with `index`, `input`, `groups`
+    /// (undefined) and, if `indices` is given (the d flag), `indices`, each a {w, e, c} data
+    /// property, as the spec steps make them; the shape is cached and the fields are stored in
+    /// place. `None`, with nothing made, if the pattern names a group, the human fast paths
+    /// are off or no fast shape fits: the caller runs the spec steps. A GC point.
+    pub fn regexp_match_array(
+        &mut self,
+        s: impl Into<Local<'s, JsString>>,
+        m: &MatchRecord,
+        indices: Option<Local<'s>>,
+    ) -> JsResult<Option<Local<'s, JsArray>>> {
+        if m.has_group_names() {
+            return Ok(None);
+        }
+        let s = s.into().bits();
+        let indices = indices.map(|v| v.bits());
+        Ok(regexp::match_array(self.rt(), s, &m.captures, indices).map(Self::local))
     }
 }

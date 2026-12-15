@@ -1,0 +1,28 @@
+{"runtime":"ep9rt 0.0.0","mode":"compile_mid","n":200,"us_per_op":699.1,"total_ms":139.83,"check":"Script bytes=9643"}
+{"runtime":"ep9rt 0.0.0","mode":"compile_mid","n":200,"us_per_op":649.5,"total_ms":129.89,"check":"Script bytes=9643"}
+{"runtime":"ep9rt 0.0.0","mode":"compile_mid","n":200,"us_per_op":686.1,"total_ms":137.22,"check":"Script bytes=9643"}
+{"runtime":"ep9rt 0.0.0","mode":"compile_mid","n":200,"us_per_op":660.2,"total_ms":132.05,"check":"Script bytes=9643"}
+{"runtime":"ep9rt 0.0.0","mode":"compile_mid","n":200,"us_per_op":686.2,"total_ms":137.25,"check":"Script bytes=9643"}
+{"runtime":"ep9rt 0.0.0","mode":"compile_mid","n":200,"us_per_op":684.2,"total_ms":136.84,"check":"Script bytes=9643"}
+{"runtime":"ep9rt 0.0.0","mode":"compile_mid","n":200,"us_per_op":659.9,"total_ms":131.98,"check":"Script bytes=9643"}
+{"runtime":"ep9rt 0.0.0","mode":"compile_run_mid","n":200,"us_per_op":805.4,"total_ms":161.09,"check":"20"}
+{"runtime":"ep9rt 0.0.0","mode":"compile_run_mid","n":200,"us_per_op":804.8,"total_ms":160.97,"check":"20"}
+{"runtime":"ep9rt 0.0.0","mode":"compile_run_mid","n":200,"us_per_op":822.4,"total_ms":164.47,"check":"20"}
+{"runtime":"ep9rt 0.0.0","mode":"compile_run_mid","n":200,"us_per_op":732.8,"total_ms":146.57,"check":"20"}
+{"runtime":"ep9rt 0.0.0","mode":"compile_run_mid","n":200,"us_per_op":777.9,"total_ms":155.58,"check":"20"}
+{"runtime":"ep9rt 0.0.0","mode":"compile_run_mid","n":200,"us_per_op":779.6,"total_ms":155.93,"check":"20"}
+{"runtime":"ep9rt 0.0.0","mode":"compile_run_mid","n":200,"us_per_op":790.2,"total_ms":158.05,"check":"20"}
+{"runtime":"node v26.14.0","mode":"compile_mid","n":200,"us_per_op":77.8,"total_ms":15.57,"check":"Script bytes=9643"}
+{"runtime":"node v26.14.0","mode":"compile_mid","n":200,"us_per_op":78,"total_ms":15.6,"check":"Script bytes=9643"}
+{"runtime":"node v26.14.0","mode":"compile_mid","n":200,"us_per_op":77.8,"total_ms":15.56,"check":"Script bytes=9643"}
+{"runtime":"node v26.14.0","mode":"compile_mid","n":200,"us_per_op":79.4,"total_ms":15.87,"check":"Script bytes=9643"}
+{"runtime":"node v26.14.0","mode":"compile_mid","n":200,"us_per_op":77.1,"total_ms":15.41,"check":"Script bytes=9643"}
+{"runtime":"node v26.14.0","mode":"compile_mid","n":200,"us_per_op":82.3,"total_ms":16.45,"check":"Script bytes=9643"}
+{"runtime":"node v26.14.0","mode":"compile_mid","n":200,"us_per_op":83,"total_ms":16.59,"check":"Script bytes=9643"}
+{"runtime":"node v26.14.0","mode":"compile_run_mid","n":200,"us_per_op":457.5,"total_ms":91.49,"check":"20"}
+{"runtime":"node v26.14.0","mode":"compile_run_mid","n":200,"us_per_op":487.2,"total_ms":97.44,"check":"20"}
+{"runtime":"node v26.14.0","mode":"compile_run_mid","n":200,"us_per_op":479.4,"total_ms":95.89,"check":"20"}
+{"runtime":"node v26.14.0","mode":"compile_run_mid","n":200,"us_per_op":458,"total_ms":91.59,"check":"20"}
+{"runtime":"node v26.14.0","mode":"compile_run_mid","n":200,"us_per_op":457.5,"total_ms":91.51,"check":"20"}
+{"runtime":"node v26.14.0","mode":"compile_run_mid","n":200,"us_per_op":446.6,"total_ms":89.31,"check":"20"}
+{"runtime":"node v26.14.0","mode":"compile_run_mid","n":200,"us_per_op":474.8,"total_ms":94.96,"check":"20"}

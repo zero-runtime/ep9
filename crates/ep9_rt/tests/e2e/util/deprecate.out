@@ -1,0 +1,10 @@
+3 7 deprecated 2 true
+second
+true true 5 true
+true 0
+silent
+ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type number (1)
+ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received an instance of Object
+ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received null
+true false deprecated
+{ a: 1, b: 2 } { a: 1 }

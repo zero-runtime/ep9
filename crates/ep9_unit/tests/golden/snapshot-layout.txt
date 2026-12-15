@@ -1,0 +1,45 @@
+ep9 startup snapshot blob, format version 1
+byte order: little-endian
+header: 160 bytes; frozen prefix: bytes 0..32
+header   0  8 magic: 89 45 50 39 53 4e 0d 0a, else Magic
+header   8  4 format_version: 1, else FormatVersion
+header  12  4 header_size: 160, else HeaderSize
+header  16  8 total_size: the blob length, else TotalSize
+header  24  4 section_count: 6, else SectionCount
+header  28  4 section_table_offset: 160, else TableOffset
+header  32  1 hash_alg: 1 (SHA-256), else HashAlg
+header  33  1 heap_page_log2: binding: the host's value, else PageSize
+header  34  6 reserved0: 0, else Reserved
+header  40 32 header_hash: SHA-256 of bytes 0..544 with this field as 0, else HeaderHash
+header  72 16 engine_build_id: binding: the host's build id, else BuildId
+header  88  4 bytecode_abi: binding: the host's version, else Version
+header  92  4 value_encoding: binding: the host's version, else Version
+header  96  4 object_layout: binding: the host's version, else Version
+header 100  4 barrier: binding: the host's version, else Version
+header 104  4 frame: binding: the host's version, else Version
+header 108  4 ic: binding: the host's version, else Version
+header 112  4 deopt_meta: binding: the host's version, else Version
+header 116  4 fact_schema: binding: the host's version, else Version
+header 120  4 builtin_abi: binding: the host's version, else Version
+header 124  4 vm_layout: binding: the host's version, else Version
+header 128  8 root_shapes: SHA-256 of the root_shapes section, first 8 bytes; 0 if it is empty; else RootShapes
+header 136 24 reserved1: 0, else Reserved
+table: at 160, 6 entries of 64 bytes, ends at 544
+entry  0  4 kind: entry i holds kind i + 1, else UnknownKind or WrongKind
+entry  4  4 reserved0: 0, else Reserved
+entry  8  8 offset: the end of the section before (544 for the first), else Offset
+entry 16  8 size: a multiple of 8, else Size; not 0 for a kind that needs bytes, else Empty; inside the blob, else OutOfBounds
+entry 24  8 reserved1: 0, else Reserved
+entry 32 32 digest: SHA-256 of the section bytes (validate only), else Digest
+kind 1 roots: words of 8 bytes; not empty
+kind 2 intrinsics: words of 8 bytes; not empty
+kind 3 fuses: words of 8 bytes; may be empty
+kind 4 root_shapes: words of 8 bytes; may be empty
+kind 5 external_refs: words of 8 bytes; may be empty
+kind 6 heap: words of 8 bytes; not empty
+sections: kinds 1-6 once each, in kind order, back to back from the table end; the last ends at total_size, else TrailingBytes
+hash: SHA-256; header_hash covers bytes 0..544, the table holds each section digest, so header_hash names every byte: the snapshot id
+check order: prefix, total size, count, table offset, length, hash_alg, reserved, entries, trailing bytes, header_hash, root_shapes; then the binding; then the digests
+binding: engine_build_id, then the 10 contract versions in Contract::ALL order, then heap_page_log2; any difference refuses the blob
+no fallback: a refused blob is not used at all
+magic hex: 89455039534e0d0a

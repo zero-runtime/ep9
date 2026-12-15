@@ -1,0 +1,10 @@
+a1 a1 a1 a2 a2 b b n1 n1 n2
+late late
+{"DEP_E2E1":1,"DEP_E2E5":1,"(no code)":2}
+late late
+{"DEP_E2E1":1,"DEP_E2E5":1,"(no code)":2,"DEP_E2E6":1}
+first a | DeprecationWarning | DEP_E2E1 | function
+b api | DeprecationWarning | DEP_E2E5 | function
+no code 1 | DeprecationWarning | function | undefined
+no code 2 | DeprecationWarning | function | undefined
+late api | DeprecationWarning | DEP_E2E6 | function

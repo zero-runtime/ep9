@@ -7,7 +7,7 @@ path of `ep9`, and the start-up budget row of perf CI v0.
 |---|---|
 | `order.mjs` | The generator. Runs a coverage build of `ep9` once with `-e 0`, merges the profile with llvm-profdata, writes one symbol per line: every function that ran, most calls first |
 | `aarch64-apple-darwin.order` | The order file for the macOS arm64 release build (ld64 `-order_file`), from `order.mjs` at 2b07f2dd |
-| `startup.test.mjs` | `node --test tools/bench/startup/startup.test.mjs`: the generator's parts, the order file's form, and the budget row of `.github/scripts/perf-ci-v0.mjs` |
+| `startup.test.mjs` | `node --test tools/bench/startup/startup.test.mjs`: the generator's parts, the order file's form, and the budget row of `.github/scripts/perf-ci-v0.mjs` [2026-12-14, a note for this table: also `cold.mjs`, the `-e 0` cold-start report of lane L5 (`ep9`, `ep9rt` and `node`; RT-D11: a report, not a gate; usage in its header), and `cold.test.mjs` (`node --test tools/bench/startup/cold.test.mjs`, fake engines; the CI `rt` job runs it)] |
 
 ## Make the order file
 

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Project, ref | oxc, a PR for issue oxc-project/oxc#21953 (open). The change is the ep9 patch `third_party/patches/oxc/0002-parser-recursion-check.patch` on oxc_parser 0.158.0 |
+| Project, ref | oxc, a PR for issue oxc-project/oxc#21953 (open). The change is the ep9 patch `third_party/patches/oxc/0002-parser-recursion-check.patch` on oxc_parser 0.158.0 [2026-12-14: since DEPS-BUMP-3 the applied form is `third_party/patches/oxc/87e38f3270b00341695e02e8aaf681e9e985e4a3/0002-parser-recursion-check.patch` on oxc_parser 0.160.0; the root-folder file stays as the 0.158.0 form, not applied] |
 | Status | draft (2026-11-25). Not "ready": no agent that did not write it ran the repro, and the repro on upstream main is not run (12-governance §5 check 1). Not sent: only the owner sends it |
 | ep9 need | H01 layer 1 (built in month 12, M12-P1; DL M12-L1-START): deep input gives a RangeError, never an abort; gate P1 (01-front-end §7). Due: none, the local patch covers it |
 | Workaround | The local patch itself (`third_party/patches/oxc`, through `[patch.crates-io]`). Local oxc patches after this: 1/3 (the patch set has 2 patch files; `0001-parser-published-manifest.patch` is packaging, not for upstream, and does not count). When upstream takes the change, the count goes back to 0 |
@@ -50,7 +50,7 @@ The oxc contributor guide (`AGENTS.md` and `CONTRIBUTING.md` of oxc main, read a
 > - 2 walks become loops: `set_pure_on_call_or_new_expr` (down a member chain) and `jsx_member_expression_eq` (down a JSX name chain). The parser builds a member chain with a loop, so a walk over it must not use stack per member.
 > - The stop is sticky. `rewind` restores the fatal error of its checkpoint, so it can drop a stop (the point of the 2026-11-05 comment on #21953). A `Cell<bool>` outside the checkpoint keeps the stop, and the exits of `parse` and `parse_expression` read it. Then `parse` gives one "Maximum call stack size exceeded" error, a program with no body, `fatal_error = true`, and a new field `ParserReturn::stack_limit_hit` (the struct is `#[non_exhaustive]`); `parse_expression` gives `Err` with that one error.
 >
-> **Which entries.** A cycle in the call graph of `oxc_parser` that no check cuts is a recursion with no stop. With the 20 checks and the 2 loops, the call graph of the 0.158.0 sources has no such cycle (a call-graph script over the sources: function calls, method calls, path calls and function values). If one of the 20 checks is removed, a cycle stays. `keyof keyof T` and the other TS type paths are in the list.
+> **Which entries.** A cycle in the call graph of `oxc_parser` that no check cuts is a recursion with no stop. With the 20 checks and the 2 loops, the call graph of the 0.158.0 sources has no such cycle (a call-graph script over the sources: function calls, method calls, path calls and function values). If one of the 20 checks is removed, a cycle stays. `keyof keyof T` and the other TS type paths are in the list. [2026-12-14: the 0.160.0 form of the patch has 25 sites: 23 checks and 2 loops (the pin folder README, "State").]
 >
 > **Why the config, not a depth option.** V8, JavaScriptCore, SpiderMonkey and QuickJS all stop their parsers by a compare of the stack position with a limit, not by a fixed depth. A `ParserConfig` method lets an embedder do the same, or set a total budget of recursion entries, with no new field in `ParseOptions` and no cost for other users.
 >

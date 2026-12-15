@@ -1,0 +1,41 @@
+TextEncoder value function w true e false c true
+TextEncoder function TextEncoder 0 false
+constructor | encoding | encode | encodeInto | Symbol(nodejs.util.inspect.custom) | Symbol(Symbol.toStringTag)
+constructor value function w true e false c true
+encoding get get encoding set undefined w undefined e true c true
+encode value function w true e true c true
+encodeInto value function w true e true c true
+Symbol(nodejs.util.inspect.custom) value function w true e false c true
+Symbol(Symbol.toStringTag) value string w false e false c true
+constructor name TextEncoder length 0
+encode name encode length 0
+encodeInto name encodeInto length 2
+Symbol(nodejs.util.inspect.custom) name [nodejs.util.inspect.custom] length 2
+[object TextEncoder] [object TextEncoder]
+call without new: TypeError
+TextEncoder after write 1
+TextEncoder after delete undefined false
+TextDecoder value function w true e false c true
+TextDecoder function TextDecoder 0 false
+constructor | decode | encoding | fatal | ignoreBOM | Symbol(nodejs.util.inspect.custom) | Symbol(Symbol.toStringTag)
+constructor value function w true e false c true
+decode value function w true e true c true
+encoding get get encoding set undefined w undefined e true c true
+fatal get get fatal set undefined w undefined e true c true
+ignoreBOM get get ignoreBOM set undefined w undefined e true c true
+Symbol(nodejs.util.inspect.custom) value function w true e false c true
+Symbol(Symbol.toStringTag) value string w false e false c true
+constructor name TextDecoder length 0
+decode name decode length 0
+Symbol(nodejs.util.inspect.custom) name [nodejs.util.inspect.custom] length 2
+[object TextDecoder] [object TextDecoder]
+call without new: TypeError
+TextDecoder after write 1
+TextDecoder after delete undefined false
+utf-8 utf-16be true true
+{ encoding: 'utf-8' }
+TextDecoder { encoding: 'utf-16be', fatal: true, ignoreBOM: true }
+TextDecoder { encoding: 'utf-8', fatal: false, ignoreBOM: false }
+true true
+Sub { encoding: 'utf-8', fatal: false, ignoreBOM: false } true utf-8
+0 0 {}

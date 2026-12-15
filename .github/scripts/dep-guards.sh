@@ -179,11 +179,11 @@ else
 fi
 
 # 11) The ep9_vm features `spike-native` (Spike B's native entry) and `ic-stats` (IC counters)
-#     and `fastdiff-hits` (FASTDIFF hit counts) are never in the ep9 graph, default or jitless (plan
-#     M0 month 2, rule 11; H27). Control: `-p ep9_vm --features spike-native,ic-stats,fastdiff-hits`.
+#     and `fastdiff-hits` (FASTDIFF hit counts) and `tier-stats` (T1 report counts) are never in
+#     the ep9 graph, default or jitless (plan M0 month 2, rule 11; H27). Control: -p ep9_vm, all 4.
 if grep -q "ep9_cli" <<< "$members" && member_exists ep9_vm; then
-  for feat in spike-native ic-stats fastdiff-hits; do
-    feature_check 11 ep9_vm "$feat" on "control: -p ep9_vm --features spike-native,ic-stats,fastdiff-hits" -p ep9_vm --features spike-native,ic-stats,fastdiff-hits
+  for feat in spike-native ic-stats fastdiff-hits tier-stats; do
+    feature_check 11 ep9_vm "$feat" on "control: -p ep9_vm --features spike-native,ic-stats,fastdiff-hits,tier-stats" -p ep9_vm --features spike-native,ic-stats,fastdiff-hits,tier-stats
     feature_check 11 ep9_vm "$feat" off "the default ep9 (-p ep9_cli)" -p ep9_cli
     feature_check 11 ep9_vm "$feat" off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
   done
@@ -328,17 +328,17 @@ else
 fi
 
 # 16) The regress fork is live (V9-D15; third_party/patches/regress/README.md). A [patch] table
-#     applies only at its own workspace root, so the root, spikes/spike-b, spikes/spike-c and fuzz
-#     (RX1-FUZZ-EXEC) each have a `[patch.crates-io] regress` path entry. In each of the 4
+#     applies only at its own workspace root, so the root, spikes/spike-b, spikes/spike-c, fuzz
+#     (RX1-FUZZ-EXEC) and crates/ep9_rt (lane L5, H40) each have a `[patch.crates-io] regress` path entry. In each of the 5
 #     workspaces `cargo metadata --locked` must show regress, and every regress package must have
 #     no source (a path package) and the manifest third_party/regress/Cargo.toml
 #     (scripts/sync-regress.sh makes it). Without the entry regress comes from crates.io (or the
 #     lock no longer matches) and this fails. Controls: a sample graph with a crates.io regress
 #     must fail the rule and a sample with the path package must pass it, so a rule that always
 #     (or never) passes fails. The same for icu_calendar (INTL W1 R2; third_party/patches/icu4x)
-#     in the root and spikes/spike-c (not in spike-b and fuzz): the path package with the manifest
+#     in the root, spikes/spike-c and crates/ep9_rt (not in spike-b and fuzz): the path package with the manifest
 #     third_party/icu4x/components/calendar/Cargo.toml (scripts/sync-icu4x.sh makes it). The same
-#     for oxc_parser (H01 layer 1; third_party/patches/oxc) in all 4 workspaces (each builds
+#     for oxc_parser (H01 layer 1; third_party/patches/oxc) in all 5 workspaces (each builds
 #     ep9_frontend): the path package with the manifest third_party/oxc/crates/oxc_parser/Cargo.toml
 #     (scripts/sync-oxc.sh makes it).
 # fork_live <metadata json> [<package> <manifest path suffix>]: 0 when the graph has the
@@ -365,7 +365,7 @@ if fork_live "$reg" || ! fork_live "$fork" || fork_live '{"packages":[]}' \
   || fork_live "$oxc_reg" oxc_parser "$oxc_par" || ! fork_live "$oxc_fork" oxc_parser "$oxc_par"; then
   bad "(16) control: the fork rule passes a crates.io regress, icu_calendar or oxc_parser or an empty graph, or fails the path package, in a sample graph"
 else
-  for m in Cargo.toml spikes/spike-b/Cargo.toml spikes/spike-c/Cargo.toml fuzz/Cargo.toml; do
+  for m in Cargo.toml spikes/spike-b/Cargo.toml spikes/spike-c/Cargo.toml fuzz/Cargo.toml crates/ep9_rt/Cargo.toml; do
     if ! wmeta="$(cargo metadata --locked --format-version 1 --manifest-path "$m")"; then
       bad "(16) cargo metadata --locked --manifest-path $m failed (run scripts/sync-regress.sh first; is the lock up to date?)"
     elif fork_live "$wmeta"; then
@@ -558,5 +558,84 @@ if [ "${CI:-}" = true ]; then
   fi
 fi
 bash tools/ep9-typecheck/lock-guard.sh || fail=1
+
+# 28) ep9_baseline (H38 R7) has normal and build dependencies within ep9_masm: no edge to
+#     ep9_bytecode until the unlock row (engine line, DL RD-6; or DEBT-5b, DL RD-5). Since T1
+#     PR 3 (seam S-1, the T1 S4 design section 12) it is the translator only: the code space
+#     moved to ep9_tier, so it has no ep9_platform edge (the translator places no code).
+deps_within 28 ep9_baseline ep9_masm
+
+# 29) No workspace member depends on ep9_baseline or on ep9_tier, of any edge kind (H38 R7: no
+#     binary links the T1 code until the unlock row; since T1 PR 3 the code space and the
+#     publish into the VM are in ep9_tier). Control: check 14's query on its sample graph
+#     (above).
+for c in ep9_baseline ep9_tier; do
+  if ! member_exists "$c"; then
+    ok "(29) $c does not exist yet"
+  else
+    users="$(dependents_of "$c" "$meta" | paste -sd ' ' -)"
+    if [ -z "$users" ]; then ok "(29) no workspace member depends on $c"; else bad "(29) $c must have no dependent; it has: $users"; fi
+  fi
+done
+
+# 30) The source of ep9_baseline names no ep9_bytecode path (H38 R7) and has no feature gate
+#     (H38 R5: the finalizer call of A3 is the one allowed gate; it is not built yet): no
+#     `feature =` of a cfg, cfg_attr or cfg! in any file of the crate, Cargo.toml included.
+if ! printf '%s\n' '#[cfg(any(test, feature = "x"))]' 'use ep9_bytecode::Op;' | grep -cE 'ep9_bytecode|feature *=' | grep -qx 2; then
+  bad "(30) control: the pattern misses a feature gate or an ep9_bytecode path in a sample"
+elif [ ! -d crates/ep9_baseline ]; then
+  ok "(30) ep9_baseline does not exist yet"
+else
+  hits30="$(grep -rnE 'ep9_bytecode|feature *=' crates/ep9_baseline || true)"
+  if [ -z "$hits30" ]; then ok "(30) crates/ep9_baseline names no ep9_bytecode and has no feature gate"; else bad "(30) crates/ep9_baseline names ep9_bytecode or has a feature gate (H38 R5, R7): $hits30"; fi
+fi
+
+# 31) ep9_url (the ada-url port; DL URL-CRATE, research 38 section 4.1) has 0 normal and build
+#     dependencies. Until the join (lane L5 stage 6) it is its own workspace: the root Cargo.toml
+#     lists crates/ep9_url in `exclude`, so it is no root member and this passes with the "does
+#     not exist yet" note. Until then .github/scripts/rt-guards.mjs URLCRATE keeps its manifest
+#     free of dependency and target tables on every PR.
+deps_within 31 ep9_url
+
+# 32) ep9_url is reached only from ep9_rt (DL URL-CRATE; the check 22 form): no other root
+#     workspace member has an edge to it, of any kind (normal, build or dev). Before the join no
+#     root member may depend on it at all. It is no root member then (the root Cargo.toml lists
+#     it in `exclude`), but a root member can still name it as a path dependency, and the
+#     metadata then lists that edge, so the edges are read whether or not ep9_url is a member.
+#     Controls: sample graphs with ep9_url excluded (an edge must fail, none must pass) and with
+#     ep9_url a member (only ep9_rt may pass).
+# url_users_err <metadata json>: empty if check 32 holds for the graph, else the reason.
+url_users_err() {
+  local users
+  users="$(dependents_of ep9_url "$1" | paste -sd ' ' -)"
+  if jq -e '.workspace_members as $m | .packages[] | select(.name == "ep9_url" and (.id as $id | $m | index($id)))' <<< "$1" > /dev/null; then
+    if [ -n "$users" ] && [ "$users" != ep9_rt ]; then echo "ep9_url must have ep9_rt as its only dependent; it has: $users"; fi
+  elif [ -n "$users" ]; then
+    echo "ep9_url is no root member yet (exclude, until the join), so no root member may depend on it; it has: $users"
+  fi
+}
+u_out='{"id":"u","name":"ep9_url","dependencies":[]}'
+u_b='{"id":"b","name":"ep9_builtins","dependencies":[{"name":"ep9_url","kind":"dev"}]}'
+u_r='{"id":"r","name":"ep9_rt","dependencies":[{"name":"ep9_url","kind":null}]}'
+u_v='{"id":"v","name":"ep9_vm","dependencies":[]}'
+if [ -z "$(url_users_err "{\"workspace_members\":[\"b\",\"v\"],\"packages\":[$u_b,$u_v,$u_out]}")" ]; then
+  bad "(32) control: an edge from a root member to the excluded ep9_url passes"
+elif [ -n "$(url_users_err "{\"workspace_members\":[\"v\"],\"packages\":[$u_v,$u_out]}")" ]; then
+  bad "(32) control: no edge to the excluded ep9_url fails"
+elif [ -n "$(url_users_err "{\"workspace_members\":[\"r\",\"u\",\"v\"],\"packages\":[$u_r,$u_out,$u_v]}")" ]; then
+  bad "(32) control: ep9_rt -> ep9_url fails after the join"
+elif [ -z "$(url_users_err "{\"workspace_members\":[\"b\",\"r\",\"u\"],\"packages\":[$u_b,$u_r,$u_out]}")" ]; then
+  bad "(32) control: ep9_builtins -> ep9_url passes after the join"
+else
+  err32="$(url_users_err "$meta")"
+  if [ -n "$err32" ]; then
+    bad "(32) $err32"
+  elif member_exists ep9_url; then
+    users="$(dependents_of ep9_url "$meta" | paste -sd ' ' -)"
+    ok "(32) ep9_url has no dependent but ep9_rt (${users:-none yet})"
+  else
+    ok "(32) ep9_url is no root member yet, and no root member depends on it"
+  fi
+fi
 
 exit "$fail"

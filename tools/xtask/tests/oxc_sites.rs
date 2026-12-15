@@ -274,3 +274,48 @@ fn round_2_a_field_of_a_known_type_is_its_own_field() {
     assert_cycle(&out, &["S::walk", "Tab::index", "back"]);
     assert!(!out.contains("Plain::index"), "{out}");
 }
+
+/// Route OXC-SITES-LINT-GAPS-2 (A2 "impl Fn args"), found at the oxc 0.160.0 pin (4 new
+/// parameters: list.rs `collect_list` and `collect_long_list`, cursor.rs `eat_if_next`,
+/// js/function.rs): a recursion through a closure or a fn value that an `impl FnMut` parameter
+/// takes is a cycle. A guard: the lint before the scout already reports both.
+#[test]
+fn c1_a_recursion_through_an_impl_fn_argument_fails() {
+    let (code, out, _) = oxc_sites("c1_impl_fn_arg");
+    assert_eq!(code, Some(1));
+    assert_cycle(&out, &["parse_a"]);
+    assert_cycle(&out, &["parse_b"]);
+    assert!(!out.contains("parse_c ("), "parse_c is on no cycle:\n{out}");
+}
+
+/// Route OXC-SITES-LINT-GAPS-2, form B2-2 (d), checked at the oxc 0.160.0 pin (3 calls there:
+/// `bitflags!` in context.rs, `fieldless_enum!` in lexer/kind.rs and modifiers.rs): an item
+/// macro of another crate with no `fn` token stops the run (exit 2) unless it is on the named
+/// list FOREIGN_ITEM_MACROS. The 2 listed macros before it pass.
+#[test]
+fn d1_an_unlisted_foreign_item_macro_fails() {
+    let (code, _, err) = oxc_sites("d1_foreign_item_macro");
+    assert_eq!(code, Some(2));
+    assert!(
+        err.contains(
+            "lib.rs:23: recurse_on! is an item macro of another crate that is not on \
+             FOREIGN_ITEM_MACROS"
+        ),
+        "{err}"
+    );
+    assert!(!err.contains("bitflags!"), "{err}");
+    assert!(!err.contains("fieldless_enum!"), "{err}");
+}
+
+/// Codex review r1 #1 of DEPS-BUMP-3 (a gap of the 2-module free-name rule of 8037d03f): a `use`
+/// or a `mod` in a block that binds the first segment of a module path (`use b as a; a::go()`,
+/// `use crate::b; b::run()`, `mod d { .. } d::walk()`) keeps the edge to every free fn of the
+/// name, so each of the 3 cycles is found. The lint before the fix gives 0 cycles here.
+#[test]
+fn e1_a_block_binding_of_a_path_head_keeps_the_cycle() {
+    let (code, out, _) = oxc_sites("e1_block_path_head");
+    assert_eq!(code, Some(1));
+    assert_cycle(&out, &["go@b", "up"]);
+    assert_cycle(&out, &["run@b", "up2"]);
+    assert_cycle(&out, &["up3", "walk@crate"]);
+}

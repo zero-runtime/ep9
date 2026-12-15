@@ -20,6 +20,16 @@
 # (oxc parses it in JS mode with a non-fatal error). Before the layer-2 walk gated these chains,
 # each one aborted at 4,000,000 levels (debug and release). They are controls: hunt clean is
 # the result with the gates, and they are written by hand (no generator).
+# X12-async-call-spread (DEPS-BUMP-3, oxc 0.160.0): the text is a valid program (node), and
+# oxc 0.158.0 gave a SyntaxError at every size. oxc 0.160.0 parses it, so its expect column
+# moved to the form of its sister row X16 (measured in debug on the 4 CI targets, run
+# 45816832883: Ok at 5,000, Range(Ast) at 10,000 and 20,000).
+# P11-td-paren-target-cover (DEPS-BUMP-3, oxc 0.160.0): n_abort is hunted again for the
+# release worker of the new units (106,345,728 B). macOS arm64 aborts from 229,211 levels
+# (measured: crates.io oxc_parser 0.160.0, no layer 1). The other 3 targets come from their
+# T-COVER slopes of run 45816832883 (448, 480, 512 B per level against 464 on macOS arm64);
+# Linux arm64 gives the largest size, about 237,398, and n_abort is that size, so each
+# target aborts there without layer 1. At 0.160.0 the old size 177,656 fits (Ok).
 K0-control-if	control	script	compile		if(a)			;		clean	yes	Range(PreScan)
 K1a-await-top	1	script	compile		await 			x	419531	ABORT	no	Range(StackLimit)|Range(Ast)|Range(Pass)|Syntax
 K1b-yield-top	1	script	compile		yield 			x	281875	ABORT	no	Range(StackLimit)|Range(Ast)|Range(Pass)|Syntax
@@ -176,7 +186,7 @@ X9-async-arrow-heads	control	script	compile		async(a=	1	)			timing	yes	Ok@2000;O
 X10-cond-arrow-heads	control	script	compile		a?(b)=>(	c	):d			clean	yes	Ok@5000;Range(PreScan)@10000
 D1-control-ident-division	control	script	compile	var b=1,a=0,x;x=b/1;	if(a)			;1/1		clean	yes	Range(PreScan)
 X11-async-call-comma	control	script	compile		async(a,	1	)			clean	yes	Ok@5000;Ok@10000;Range(Ast)|Range(Pass)@20000
-X12-async-call-spread	control	script	compile		async(...	a	)			clean	yes	Syntax@5000;Syntax@10000;Syntax@20000
+X12-async-call-spread	control	script	compile		async(...	a	)			clean	yes	Ok@5000;Range(Ast)|Range(Pass)@10000;Range(Ast)|Range(Pass)@20000
 X13-async-call-array	control	script	compile		async([	a	])			clean	yes	Ok@5000;Range(Ast)|Range(Pass)@10000;Range(PreScan)@20000
 X14-async-call-object	control	script	compile		async({a:	a	})			clean	yes	Ok@5000;Range(Ast)|Range(Pass)@10000;Range(PreScan)@20000
 X15-async-call-default-arrow	control	script	compile		async(a=	1	)=>1			clean	yes	Ok@5000;Range(Ast)|Range(Pass)@10000;Range(PreScan)@20000
@@ -191,7 +201,7 @@ P7-td-new	18	script	compile	x={}\n{}\n/`/;	new 			a;/`/	446093	ABORT	yes	Range(S
 P8-td-private-in	18	script	compile	class C{#a;m(){x={}\n{}\n/`/;	(#a in 	this	)	;/`/}}	123281	ABORT	yes	Range(StackLimit)|Range(Ast)|Range(Pass)
 P9-td-binding-pattern	18	script	compile	x={}\n{}\n/`/;var 	[	a	]	=0;/`/	446093	ABORT	yes	Range(StackLimit)|Range(Ast)|Range(Pass)
 P10-td-assign-target-cover	18	script	compile	x={}\n{}\n/`/;	[	a	]	=0;/`/	218437	ABORT	yes	Range(StackLimit)|Range(Ast)|Range(Pass)
-P11-td-paren-target-cover	18	script	compile	x={}\n{}\n/`/;	(	a	)	=0;/`/	177656	ABORT	yes	Range(StackLimit)|Range(Ast)|Range(Pass)
+P11-td-paren-target-cover	18	script	compile	x={}\n{}\n/`/;	(	a	)	=0;/`/	237398	ABORT	yes	Range(StackLimit)|Range(Ast)|Range(Pass)
 P12-td-arrow-head-cover	18	script	compile	x={}\n{}\n/`/;(	[	a	]	)=>0;/`/	446093	ABORT	yes	Range(StackLimit)|Range(Ast)|Range(Pass)
 P13-td-assign	18	script	compile	x={}\n{}\n/`/;a	=a			;/`/	281875	ABORT	yes	Range(StackLimit)|Range(Ast)|Range(Pass)
 P14-td-cond	18	script	compile	x={}\n{}\n/`/;a	?a:a			;/`/	281875	ABORT	yes	Range(StackLimit)|Range(Ast)|Range(Pass)

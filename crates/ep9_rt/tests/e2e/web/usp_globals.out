@@ -1,0 +1,52 @@
+URLSearchParams value function w true e false c true
+function URLSearchParams 0 false
+true length | name | prototype
+constructor | size | append | delete | get | getAll | has | set | sort | entries | forEach | keys | values | toString
+Symbol(Symbol.toStringTag) | Symbol(Symbol.iterator)
+constructor value function w true e false c true
+size get get size set undefined w undefined e true c true
+append value function w true e true c true
+delete value function w true e true c true
+get value function w true e true c true
+getAll value function w true e true c true
+has value function w true e true c true
+set value function w true e true c true
+sort value function w true e true c true
+entries value function w true e true c true
+forEach value function w true e true c true
+keys value function w true e true c true
+values value function w true e true c true
+toString value function w true e true c true
+Symbol(Symbol.toStringTag) value string w false e false c true
+Symbol(Symbol.iterator) value function w true e false c true
+constructor name URLSearchParams length 0
+size name get size length 0
+append name append length 2
+delete name delete length 1
+get name get length 1
+getAll name getAll length 1
+has name has length 1
+set name set length 2
+sort name sort length 0
+entries name entries length 0
+forEach name forEach length 1
+keys name keys length 0
+values name values length 0
+toString name toString length 0
+true URLSearchParams
+[object URLSearchParams] [object URLSearchParams]
+call without new: TypeError Class constructor URLSearchParams cannot be invoked without 'new'
+true true
+true
+next / Symbol(Symbol.toStringTag)
+next value function w true e true c true
+Symbol(Symbol.toStringTag) value string w false e false c true
+next 0 [object URLSearchParams Iterator] true
+true false 0 0
+["a","b"] ["1","2"] [["a","1"],["b","2"]]
+0 {} true
+1 x=1&y=2 true 2 [object URLSearchParams]
+x=1&y=2 false
+after write 1
+after delete undefined false
+vm undefined

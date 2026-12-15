@@ -1,0 +1,105 @@
+# rc-c.tsv: the R-C record of car 2 (AB1-CAR2; DL 27 row AB1-CAR2-RC), made 2026-12-03 from the reads of 2026-12-01.
+# Heads: base (MH_P2) e1cc474c4bc866ca3c0988f4cbac2c7edee580a7, read (READ2C2) b9fd913bfc05400839929ce3bf5a084c79f1bc4f,
+#   mh2p (MH2P, the S' merge head) 2717e462c5435bf71e5beef3971cafc374458901, mhc (MHC, the C' merge head) adcb8f4861de5137f63bec466a560d30c758e01f.
+# The rule (RD-11 R-C): each changed handler of the base, the read code (arm 0) and each merge head is on the
+#   member list of the ticket. TO-BOOL-2 may change the 4 handlers ep9h__sib__tail__{ToBoolean,
+#   ToBooleanLogicalNot,JumpIfToBooleanTrue,JumpIfToBooleanFalse}_cold (jit and jitless); CHARCODE-2 may
+#   change none (its code is in slow::call::call_property::<1>, not in a handler). So base..mhc may change
+#   no handler, and the other pairs only these 4.
+# Result (M): every changed row is a TO-BOOL-2 handler, 4 per form in each listed pair, BYTES (a size change;
+#   reloc 0, only 0), the jit set = the jitless set; base..mhc: 0 changed on both targets (no row here).
+#   The other 576 of 580 handlers per form (Wide, ExtraWide, CallProperty0/1/2 and their _cold, the fast and
+#   the ics ToBoolean handlers, all others) have equal bytes and relocations.
+# The read rows are the arm-0 code: the R-C staticlib folds the T' seam at the read head (no store of the
+#   arm byte is reachable from the ep9h__ exports; car2/tprime.md 2.3). MH2P and MHC have no switch.
+# aarch64 (ep9-arm64, rc-bytes.sh --compare --words 64; rc-bytes.sh sha256
+#   d29bb5302837346c303200e31dd899312dbdec123490122627ea5f2d26683d43):
+#   base..read and read..mh2p: job car2-cmb-rcb-cmp (labels mh..read, read..mh2), file
+#   S/m2/m16/car2/cmb/rc/rcb-cmp-changed.txt (sha256 04b85a547bf23cde2ad983e2936ba463e46efa8e59cb6bf7b03289a804ca2e45).
+#   Its read was READ2C 77e814fa and its mh2 was MH2 6191edd5. D: READ2C2 has the READ2C code
+#   (git diff 77e814fa b9fd913b -- crates: empty; READ2C2 adds .github/ and docs/ only), and MH2P = MH2 + 2
+#   doc-comment lines in ops.rs (git diff 6191edd5 2717e462: 2 lines, comments only); M: MH2P has the MH2
+#   code facts (111,540 code bytes, the count list 27406326, the same 4 sizes).
+#   base..mh2p: job mh2p-rcb (labels mh..mh2p, MH2P itself), file S/m2/m16/car2/fix/mh2p/rc/rcb-cmp.txt
+#   (sha256 020fda831ef02b7d8e1df25991735f65dc1cf641d316b5f24271803906bb95e5); = the base..mh2 rows of car2-cmb-rcb-cmp (checked).
+#   base..mhc: job mhc-rcb-cmp, 0 of 580 changed per form (bytes 0, reloc 0, only 0); count form list = the
+#   base list deeb3cdc (S/m2/m16/car2/fix/MHC.md section 5). The MH2P and MHC lines of
+#   S/m2/m16/car2/fix/check.md (sha256 f101d5294e959efb9abe4f85d7e8de184cee67d10289b2ad4699e69e9e5c1387) sections 3 and 4 say the same.
+#   read..mhc and mh2p..mhc were not run on aarch64 (D: base..mhc is 0, so they are base..read and base..mh2p
+#   with the sizes the other way).
+# x86-64 (ep9-x64, host x86_64-unknown-linux-gnu, job rcb-car2x64, 8 fresh staticlibs, 580 ep9h__ symbols each;
+#   rc-bytes.sh main mode, the same sha256): x86members.py (sha256
+#   53ac6ed9c063f97249951409d0cbe9c4936062ba770e7c7d73fe54b13f0bad8a) RCB-X64-C2 PASS: EVERY CHANGED HANDLER IS
+#   ON THE MEMBER LIST; reader 1 (the VM run, 4 pairs) and reader 2 (rc-bytes.sh --compare, 6 pairs) agree.
+#   File S/m2/m16/car2/ticket/x64/rcb-members.tsv (sha256 ad3064cc9f20574aa41c4a09c7517c01d8ba6144beded6a43513d57ff4a02271).
+# The maker (python3 -I, the T1 agent's session scratch, not kept) checks again: each pair has the 4 TO-BOOL-2
+#   handlers per form and no other, jit rows = jitless rows, the size chain base..read + read..mh2p = base..mh2p
+#   closes, the mhc sizes are the base sizes (x86-64), and the 2 aarch64 base..mh2p reads are equal.
+#   S = the scratch root of the orchestrator.
+# Columns: target, form, compare (old..new head), handler, size (bytes, old -> new), kind (BYTES: the code bytes
+#   differ), member (the ticket member whose handler list holds it), job (the VM job of the read).
+target	form	compare	handler	size	kind	member	job
+aarch64	jitless	base..read	ep9h__sib__tail__JumpIfToBooleanFalse_cold	104 -> 120	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jitless	base..read	ep9h__sib__tail__JumpIfToBooleanTrue_cold	104 -> 120	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jitless	base..read	ep9h__sib__tail__ToBooleanLogicalNot_cold	84 -> 100	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jitless	base..read	ep9h__sib__tail__ToBoolean_cold	84 -> 100	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jitless	read..mh2p	ep9h__sib__tail__JumpIfToBooleanFalse_cold	120 -> 152	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jitless	read..mh2p	ep9h__sib__tail__JumpIfToBooleanTrue_cold	120 -> 148	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jitless	read..mh2p	ep9h__sib__tail__ToBooleanLogicalNot_cold	100 -> 148	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jitless	read..mh2p	ep9h__sib__tail__ToBoolean_cold	100 -> 148	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jitless	base..mh2p	ep9h__sib__tail__JumpIfToBooleanFalse_cold	104 -> 152	BYTES	TO-BOOL-2	mh2p-rcb
+aarch64	jitless	base..mh2p	ep9h__sib__tail__JumpIfToBooleanTrue_cold	104 -> 148	BYTES	TO-BOOL-2	mh2p-rcb
+aarch64	jitless	base..mh2p	ep9h__sib__tail__ToBooleanLogicalNot_cold	84 -> 148	BYTES	TO-BOOL-2	mh2p-rcb
+aarch64	jitless	base..mh2p	ep9h__sib__tail__ToBoolean_cold	84 -> 148	BYTES	TO-BOOL-2	mh2p-rcb
+aarch64	jit	base..read	ep9h__sib__tail__JumpIfToBooleanFalse_cold	104 -> 120	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jit	base..read	ep9h__sib__tail__JumpIfToBooleanTrue_cold	104 -> 120	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jit	base..read	ep9h__sib__tail__ToBooleanLogicalNot_cold	84 -> 100	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jit	base..read	ep9h__sib__tail__ToBoolean_cold	84 -> 100	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jit	read..mh2p	ep9h__sib__tail__JumpIfToBooleanFalse_cold	120 -> 152	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jit	read..mh2p	ep9h__sib__tail__JumpIfToBooleanTrue_cold	120 -> 148	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jit	read..mh2p	ep9h__sib__tail__ToBooleanLogicalNot_cold	100 -> 148	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jit	read..mh2p	ep9h__sib__tail__ToBoolean_cold	100 -> 148	BYTES	TO-BOOL-2	car2-cmb-rcb-cmp
+aarch64	jit	base..mh2p	ep9h__sib__tail__JumpIfToBooleanFalse_cold	104 -> 152	BYTES	TO-BOOL-2	mh2p-rcb
+aarch64	jit	base..mh2p	ep9h__sib__tail__JumpIfToBooleanTrue_cold	104 -> 148	BYTES	TO-BOOL-2	mh2p-rcb
+aarch64	jit	base..mh2p	ep9h__sib__tail__ToBooleanLogicalNot_cold	84 -> 148	BYTES	TO-BOOL-2	mh2p-rcb
+aarch64	jit	base..mh2p	ep9h__sib__tail__ToBoolean_cold	84 -> 148	BYTES	TO-BOOL-2	mh2p-rcb
+x86-64	jitless	base..read	ep9h__sib__tail__JumpIfToBooleanFalse_cold	75 -> 95	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	base..read	ep9h__sib__tail__JumpIfToBooleanTrue_cold	75 -> 95	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	base..read	ep9h__sib__tail__ToBooleanLogicalNot_cold	54 -> 73	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	base..read	ep9h__sib__tail__ToBoolean_cold	54 -> 73	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	base..mh2p	ep9h__sib__tail__JumpIfToBooleanFalse_cold	75 -> 132	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	base..mh2p	ep9h__sib__tail__JumpIfToBooleanTrue_cold	75 -> 126	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	base..mh2p	ep9h__sib__tail__ToBooleanLogicalNot_cold	54 -> 111	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	base..mh2p	ep9h__sib__tail__ToBoolean_cold	54 -> 111	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	read..mh2p	ep9h__sib__tail__JumpIfToBooleanFalse_cold	95 -> 132	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	read..mh2p	ep9h__sib__tail__JumpIfToBooleanTrue_cold	95 -> 126	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	read..mh2p	ep9h__sib__tail__ToBooleanLogicalNot_cold	73 -> 111	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	read..mh2p	ep9h__sib__tail__ToBoolean_cold	73 -> 111	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	read..mhc	ep9h__sib__tail__JumpIfToBooleanFalse_cold	95 -> 75	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	read..mhc	ep9h__sib__tail__JumpIfToBooleanTrue_cold	95 -> 75	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	read..mhc	ep9h__sib__tail__ToBooleanLogicalNot_cold	73 -> 54	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	read..mhc	ep9h__sib__tail__ToBoolean_cold	73 -> 54	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	mh2p..mhc	ep9h__sib__tail__JumpIfToBooleanFalse_cold	132 -> 75	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	mh2p..mhc	ep9h__sib__tail__JumpIfToBooleanTrue_cold	126 -> 75	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	mh2p..mhc	ep9h__sib__tail__ToBooleanLogicalNot_cold	111 -> 54	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jitless	mh2p..mhc	ep9h__sib__tail__ToBoolean_cold	111 -> 54	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	base..read	ep9h__sib__tail__JumpIfToBooleanFalse_cold	75 -> 95	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	base..read	ep9h__sib__tail__JumpIfToBooleanTrue_cold	75 -> 95	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	base..read	ep9h__sib__tail__ToBooleanLogicalNot_cold	54 -> 73	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	base..read	ep9h__sib__tail__ToBoolean_cold	54 -> 73	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	base..mh2p	ep9h__sib__tail__JumpIfToBooleanFalse_cold	75 -> 132	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	base..mh2p	ep9h__sib__tail__JumpIfToBooleanTrue_cold	75 -> 126	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	base..mh2p	ep9h__sib__tail__ToBooleanLogicalNot_cold	54 -> 111	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	base..mh2p	ep9h__sib__tail__ToBoolean_cold	54 -> 111	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	read..mh2p	ep9h__sib__tail__JumpIfToBooleanFalse_cold	95 -> 132	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	read..mh2p	ep9h__sib__tail__JumpIfToBooleanTrue_cold	95 -> 126	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	read..mh2p	ep9h__sib__tail__ToBooleanLogicalNot_cold	73 -> 111	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	read..mh2p	ep9h__sib__tail__ToBoolean_cold	73 -> 111	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	read..mhc	ep9h__sib__tail__JumpIfToBooleanFalse_cold	95 -> 75	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	read..mhc	ep9h__sib__tail__JumpIfToBooleanTrue_cold	95 -> 75	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	read..mhc	ep9h__sib__tail__ToBooleanLogicalNot_cold	73 -> 54	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	read..mhc	ep9h__sib__tail__ToBoolean_cold	73 -> 54	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	mh2p..mhc	ep9h__sib__tail__JumpIfToBooleanFalse_cold	132 -> 75	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	mh2p..mhc	ep9h__sib__tail__JumpIfToBooleanTrue_cold	126 -> 75	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	mh2p..mhc	ep9h__sib__tail__ToBooleanLogicalNot_cold	111 -> 54	BYTES	TO-BOOL-2	rcb-car2x64
+x86-64	jit	mh2p..mhc	ep9h__sib__tail__ToBoolean_cold	111 -> 54	BYTES	TO-BOOL-2	rcb-car2x64

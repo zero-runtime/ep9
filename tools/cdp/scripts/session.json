@@ -1,0 +1,75 @@
+{
+  "name": "session",
+  "target": "../fixtures/session.js",
+  "note": "M4 exit 5: attach, a breakpoint, step in, over and out, scopes, eval on a frame and console eval. The target waits for Runtime.runIfWaitingForDebugger (--inspect-brk).",
+  "steps": [
+    { "send": "Runtime.enable", "check": [] },
+    { "send": "Debugger.enable", "check": [] },
+    {
+      "send": "Debugger.setBreakpointByUrl",
+      "params": { "url": { "$": "target.url" }, "lineNumber": 8 },
+      "check": ["breakpointId"],
+      "note": "line 8 (0-based): y = add(x, 2);"
+    },
+    { "send": "Runtime.runIfWaitingForDebugger", "check": [] },
+    {
+      "wait": "Debugger.paused",
+      "check": ["reason", "hitBreakpoints", "callFrames.0.location.lineNumber", "callFrames.0.location.columnNumber"]
+    },
+    { "send": "Debugger.resume", "check": [] },
+    {
+      "wait": "Debugger.paused",
+      "save": "hit",
+      "check": [
+        "reason",
+        "hitBreakpoints",
+        "callFrames.0.functionName",
+        "callFrames.0.location.lineNumber",
+        "callFrames.0.location.columnNumber",
+        "callFrames.0.scopeChain.*.type",
+        "callFrames.1.location.lineNumber"
+      ]
+    },
+    {
+      "send": "Runtime.getProperties",
+      "params": { "objectId": { "$": "hit.callFrames.0.scopeChain.0.object.objectId" }, "ownProperties": true },
+      "check": ["result.*.name", "result.*.value.type", "result.*.value.value"],
+      "note": "the local scope of outer: n, x and y (y before the write)"
+    },
+    { "send": "Debugger.stepInto", "check": [] },
+    {
+      "wait": "Debugger.paused",
+      "check": ["reason", "hitBreakpoints", "callFrames.0.functionName", "callFrames.0.location.lineNumber", "callFrames.0.location.columnNumber"]
+    },
+    { "send": "Debugger.stepOver", "check": [] },
+    {
+      "wait": "Debugger.paused",
+      "check": ["reason", "callFrames.0.functionName", "callFrames.0.location.lineNumber", "callFrames.0.location.columnNumber"]
+    },
+    { "send": "Debugger.stepOut", "check": [] },
+    {
+      "wait": "Debugger.paused",
+      "save": "out",
+      "check": ["reason", "callFrames.0.functionName", "callFrames.0.location.lineNumber", "callFrames.0.location.columnNumber"]
+    },
+    { "send": "Debugger.stepOver", "check": [] },
+    {
+      "wait": "Debugger.paused",
+      "save": "last",
+      "check": ["reason", "callFrames.0.functionName", "callFrames.0.location.lineNumber", "callFrames.0.location.columnNumber"]
+    },
+    {
+      "send": "Debugger.evaluateOnCallFrame",
+      "params": { "callFrameId": { "$": "last.callFrames.0.callFrameId" }, "expression": "x * 10 + y" },
+      "check": ["result.type", "result.value"]
+    },
+    {
+      "send": "Runtime.evaluate",
+      "params": { "expression": "6 * 7" },
+      "check": ["result.type", "result.value"],
+      "note": "console eval while paused"
+    },
+    { "send": "Debugger.resume", "check": [] },
+    { "wait": "Runtime.consoleAPICalled", "check": ["type", "args.*.type", "args.*.value"] }
+  ]
+}

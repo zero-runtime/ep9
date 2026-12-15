@@ -1,0 +1,26 @@
+-0 -> true
+bigint -> true
+boxed -> object:[object BigInt] object:[object String] object:[object Boolean]
+regexp lastIndex -> agy li=0
+array holes+props -> ["0","2","x"] len=3 x=9 1 in c=false
+getter order -> {"b":2,"a":1,"c":3} bc
+symbol key + nonenum -> 0,false
+proxy -> throws DataCloneError #<Object> could not be cloned.
+proxy of array -> throws DataCloneError [object Array] could not be cloned.
+weakmap -> throws DataCloneError #<WeakMap> could not be cloned.
+promise -> throws DataCloneError #<Promise> could not be cloned.
+error subclass -> Error name=Error extra=undefined
+error custom name -> Error Error
+aggregate -> Error errors=undefined
+domexception -> DOMException AbortError 20
+resizable ab -> true 8
+growable sab -> true 8 same=false
+f16 view -> 1.5
+view shares buffer -> true
+transfer -> 0,4
+transfer twice -> throws DataCloneError Transfer list contains duplicate ArrayBuffer
+transfer detached -> throws DataCloneError Cannot transfer object of unsupported type.
+transfer sab -> throws DataCloneError Found invalid value in transferList.
+date invalid -> Invalid Date
+map order -> 2,1
+throwing getter -> throws RangeError g

@@ -1,0 +1,13 @@
+1. backlog 6
+1. read 4, first bad -1 left 2
+1. read 6, first bad -1 left 0
+1. return {"done":true} listeners 0 0
+2. size 0
+2. after 2 events: settled 2, first out of order -1, values 2, done 0 (one object: true), errors 0
+2. after return: settled 5, first out of order -1, values 2, done 3 (one object: true), errors 0 return is the done result true
+2. next after return {"done":true}
+3. error with 3 waiting: settled 3, first out of order -1, values 0, done 2 (one object: true), errors 1 (bad)
+3. next after the error {"done":true}
+4. backlog then error: 0, 1, error late, done
+5. first bad -1 settled 2, first out of order -1, values 0, done 2 (one object: true), errors 0
+5. Array.prototype.shift calls 0

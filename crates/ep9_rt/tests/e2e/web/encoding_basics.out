@@ -1,0 +1,59 @@
+encode "" ->  Uint8Array 0 0
+encode "undefined" ->  Uint8Array 0 0
+no argument 0
+encode "null" -> 6e 75 6c 6c Uint8Array 4 0
+encode "12.5" -> 31 32 2e 35 Uint8Array 4 0
+encode "obj" -> 6f 62 6a Uint8Array 3 0
+encode "aé中😀" -> 61 c3 a9 e4 b8 ad f0 9f 98 80 Uint8Array 10 0
+encode "\ud800" -> ef bf bd Uint8Array 3 0
+encode "x\udc00y" -> 78 ef bf bd 79 Uint8Array 5 0
+encode "😀\ud83d" -> f0 9f 98 80 ef bf bd Uint8Array 7 0
+encode "\u0000߿ࠀ￿" -> 00 7f c2 80 df bf e0 a0 80 ef bf bf Uint8Array 12 0
+label "utf-8" utf-8
+label "UTF8" utf-8
+label " unicode-1-1-utf-8\n" utf-8
+label "unicode20utf8" utf-8
+label "x-unicode20utf8" utf-8
+label "utf-16" utf-16le
+label "UTF-16LE" utf-16le
+label "ucs-2" utf-16le
+label "csunicode" utf-16le
+label "iso-10646-ucs-2" utf-16le
+label "unicode" utf-16le
+label "unicodefeff" utf-16le
+label "utf-16be" utf-16be
+label "unicodefffe" utf-16be
+label "\tUTF-16BE\f" utf-16be
+decode utf-8 "aé中😀" 61 e9 4e2d 1f600
+decode utf-8 "a" 61
+decode utf-8 "﻿a" feff 61
+decode utf-8 "a﻿" 61 feff
+decode utf-8 "�a�b�c" fffd 61 fffd 62 fffd 63
+decode utf-8 "��������" fffd fffd fffd fffd fffd fffd fffd fffd
+decode utf-8 "����������" fffd fffd fffd fffd fffd fffd fffd fffd fffd fffd
+decode utf-8 "�" fffd
+decode utf-8 "�" fffd
+decode utf-16le "a😀�b" 61 1f600 fffd 62
+decode utf-16le "a" 61
+decode utf-16le "﻿a" feff 61
+decode utf-16le "￾a" fffe 61
+decode utf-16le "a�" 61 fffd
+decode utf-16le "�" fffd
+decode utf-16le "�a" fffd 61
+decode utf-16be "a😀�" 61 1f600 fffd
+decode utf-16be "a" 61
+decode utf-16be "￾a" fffe 61
+decode utf-16be "a�" 61 fffd
+ArrayBuffer hello, world
+DataView world
+subarray llo, wo
+Uint16Array llo, w
+Float64Array abcdefgh
+Int8Array hi
+BigInt64Array "hi\u0000\u0000\u0000\u0000\u0000\u0000"
+SharedArrayBuffer €! !
+detached "" ""
+undefined "" ""
+empty "" ""
+resized ab ab
+grown "ab\u0000\u0000\u0000\u0000"

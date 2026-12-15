@@ -1,0 +1,6 @@
+# HINT-SET (the m4-exit fixture: the pinned groups that parts 8c and 8d read)
+# Columns: <id> <status> <source>
+ts-compiler              pinned  hint-typescript:src/compiler
+awfy-typed               TBD     -
+vscode-base-editor       pinned  hint-vscode:src/vs/base/common,src/vs/editor/common
+hono                     pinned  hint-hono:src

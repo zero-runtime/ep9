@@ -1,0 +1,15 @@
+plain -> node_modules/plain/lib/main.js
+noindex -> node_modules/noindex/index.js
+@s/p -> node_modules/@s/p/m.js
+@s/p/extra.js -> node_modules/@s/p/extra.js
+exp -> node_modules/exp/cjs.cjs
+exp/sub -> node_modules/exp/lib/sub.js
+exp/feat/x -> node_modules/exp/features/x.js
+imp -> node_modules/imp/main.js
+values plain top noindex scoped main exp cjs
+nested nested noindex
+imports and self internal dep true
+builtin fs node:path
+not exported Error ERR_PACKAGE_PATH_NOT_EXPORTED
+null target Error ERR_PACKAGE_PATH_NOT_EXPORTED
+no main export Error ERR_PACKAGE_PATH_NOT_EXPORTED

@@ -1,0 +1,28 @@
+kinds -> EvalError:e:true,RangeError:r:true,ReferenceError:f:true,SyntaxError:s:true,TypeError:t:true,URIError:u:true,Error:x:true
+stack -> true true
+cause -> {"a":1} false
+cause self -> true
+no stack -> true undefined
+no message -> false ""
+message accessor -> false 
+message number -> "5"
+props dropped -> 0
+name getter -> TypeError
+function -> throws DataCloneError 25 function f() {} could not be cloned. true true
+arrow in object -> throws DataCloneError 25 () => {} could not be cloned. true true
+class -> throws DataCloneError 25 class A {} could not be cloned. true true
+long function -> throws DataCloneError 25 function f() { return 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...<omitted>... } could not be cloned. true true
+bound -> throws DataCloneError 25 function () { [native code] } could not be cloned. true true
+builtin -> throws DataCloneError 25 function max() { [native code] } could not be cloned. true true
+symbol -> throws DataCloneError 25 Symbol(q) could not be cloned. true true
+symbol in array -> throws DataCloneError 25 Symbol() could not be cloned. true true
+symbol object -> throws DataCloneError 25 [object Symbol] could not be cloned. true true
+weakset -> throws DataCloneError 25 #<WeakSet> could not be cloned. true true
+weakref -> throws DataCloneError 25 #<WeakRef> could not be cloned. true true
+registry -> throws DataCloneError 25 #<FinalizationRegistry> could not be cloned. true true
+map iterator -> throws DataCloneError 25 [object Map Iterator] could not be cloned. true true
+global -> throws DataCloneError 25 #<Object> could not be cloned. true true
+raw json -> throws DataCloneError 25 [object Object] could not be cloned. true true
+collator -> throws DataCloneError 25 #<Collator> could not be cloned. true true
+revoked proxy -> throws DataCloneError 25 null could not be cloned. true true
+error is a DOMException -> DataCloneError,25,true,[object DOMException]

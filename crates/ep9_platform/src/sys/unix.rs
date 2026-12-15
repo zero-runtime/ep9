@@ -328,3 +328,29 @@ pub(crate) unsafe fn protect_rx_bti(addr: usize, size: usize) -> io::Result<bool
     // SAFETY: as above.
     unsafe { protect_rx(addr, size) }.map(|()| false)
 }
+
+/// Unit tests only: when this variable is set, [`map_jit_wx_supported`] gives false, so a test
+/// process acts as a macOS arm64 host without per-thread `MAP_JIT` W^X (the jit child tests).
+#[cfg(all(test, target_vendor = "apple", target_arch = "aarch64"))]
+pub(crate) const SIM_NO_MAP_JIT_WX: &str = "EP9_PLATFORM_SIM_NO_MAP_JIT_WX";
+
+/// macOS arm64: true if the host gives per-thread W^X on `MAP_JIT` pages, so that
+/// `pthread_jit_write_protect_np` switches the calling thread between RW and RX. Where it is
+/// false, `MAP_JIT` pages are RWX for every thread and the toggle does nothing
+/// (`pthread_jit_write_protect_np(3)`). Seen on the GitHub macos-15 arm64 runner, a macOS VM
+/// (CI run 46679086616): a thread ran a published page and then wrote it, with no fault.
+/// `va::Reservation::reserve_code_range_at` then maps a plain code range, and
+/// `jit::CodeChunk::commit` keeps W^X there with `jit::WxMode::Protect`.
+#[cfg(all(
+    any(feature = "jit", test),
+    target_vendor = "apple",
+    target_arch = "aarch64"
+))]
+pub(crate) fn map_jit_wx_supported() -> bool {
+    #[cfg(test)]
+    if std::env::var_os(SIM_NO_MAP_JIT_WX).is_some() {
+        return false;
+    }
+    // SAFETY: the call takes no arguments and only reads a capability of the host.
+    unsafe { libc::pthread_jit_write_protect_supported_np() != 0 }
+}

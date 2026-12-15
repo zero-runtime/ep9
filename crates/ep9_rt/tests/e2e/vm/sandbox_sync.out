@@ -1,0 +1,33 @@
+reads and writes 1,10,11,110,111,1110,1111,11110
+loop of reads 2222200
+changed 0 number:undefined:1:-
+changed 1 number:number:1:2
+changed 2 undefined:number:-:2 y
+changed 3 1
+changed 4 undefined:number:-:43 undefined:number:-:46 6
+changed 5 string:number:back:49
+getter 3,7,11 6
+deleted in context false undefined
+deleted in program undefined 
+added again e2
+function function F F
+var from the program 5 5
+var to the program 7
+var again 9 8
+this.t 2 2
+defined 3 3
+defined then set 4
+nested 5 2 2
+compileFunction 2,r
+proxy 1 2 2
+proxy added 3 3
+many 780 780 780
+many changed 1760
+symbol true
+added in a run number 1
+closure writes 2 3 3 3
+threw x
+after throw 1 2 3
+strict accessors function:TypeError,function:TypeError,function:TypeError,function:TypeError
+refused writes 1 1 1 1 5
+setter no 3 true

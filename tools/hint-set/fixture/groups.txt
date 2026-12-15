@@ -1,0 +1,5 @@
+# The fixture table of `bash scripts/hint-set-run.sh fixture` (tools/hint-set/README.md): an
+# end-to-end test of ep9-typecheck, the join and the hint_set tool. Columns as in
+# tools/hint-set/groups.txt. The pin "-" names the group directory as the checkout.
+# fixture: target es2022 (so useDefineForClassFields), no decorators.
+fixture   -   1 0 0 0

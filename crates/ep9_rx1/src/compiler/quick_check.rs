@@ -110,6 +110,16 @@ impl QuickCheckDetails {
             .any(|p| p.cannot_match)
     }
 
+    /// What `EmitQuickCheck` does after a first-character table: position 0 and the packed
+    /// check prove no mask (V8 sets `mask` and `value` of both to 0).
+    pub(crate) fn forget_first_mask(&mut self) {
+        let p = self.position_mut(0);
+        p.mask = 0;
+        p.value = 0;
+        self.mask = 0;
+        self.value = 0;
+    }
+
     /// V8 `set_cannot_match_from`.
     pub fn set_cannot_match_from(&mut self, index: usize) {
         for p in &mut self.positions[index..self.characters] {

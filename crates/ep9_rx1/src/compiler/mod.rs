@@ -9,7 +9,9 @@
 // The V8 licence text is in THIRD-PARTY-LICENSE (entry "V8 (BSD-3-Clause)").
 
 //! The RX1 compiler (port step 3, docs/plan/04-execution.md section 3): the node graph and
-//! its analysis. Step 4 (the bytecode and its writer) reads the graph and the analysis.
+//! its analysis. Step 4 (the bytecode and its writer) reads the graph and the analysis: the
+//! code generator (`codegen/`, [`Program::assemble`]) walks the graph and calls a
+//! [`crate::macro_assembler::MacroAssembler`], the bytecode generator by default.
 //!
 //! ```text
 //! Pattern (parser)  --lower-->  Re (ir.rs)  --node_of-->  node graph (node.rs)
@@ -42,6 +44,7 @@
 
 pub(crate) mod analysis;
 pub(crate) mod boyer_moore;
+mod codegen;
 pub(crate) mod first_char;
 pub(crate) mod ir;
 pub mod node;
@@ -55,6 +58,7 @@ use crate::flags::Flags;
 use crate::parser::Pattern;
 
 pub use boyer_moore::{BoyerMooreLookahead, FrequencyCollator, PositionInfo, SkipPlan};
+pub use codegen::AssembleOptions;
 pub use first_char::QuickCheckFilters;
 pub use node::{
     Action, ActionNode, AssertionKind, AssertionNode, BackReferenceNode, ChoiceKind, ChoiceNode,
@@ -105,11 +109,19 @@ pub struct Program {
     capture_count: u32,
     flags: Flags,
     one_byte: bool,
+    optimize: bool,
     has_search_prefix: bool,
     backreferenced: Vec<bool>,
 }
 
 impl Program {
+    /// V8 `RegExpCompiler::optimize` (from [`CompileOptions`]): without it the code
+    /// generator makes no copy of a node for a trace.
+    #[must_use]
+    pub const fn optimize(&self) -> bool {
+        self.optimize
+    }
+
     /// The node the match starts at.
     #[must_use]
     pub const fn start(&self) -> NodeId {
@@ -392,6 +404,7 @@ pub fn compile(pattern: &Pattern, flags: Flags, options: CompileOptions) -> Resu
         capture_count: pattern.capture_count,
         flags,
         one_byte: options.one_byte,
+        optimize: options.optimize,
         has_search_prefix: compiler.has_search_prefix,
         backreferenced: compiler.backreferenced,
     })

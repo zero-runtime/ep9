@@ -1,0 +1,2 @@
+# ep9 startup snapshot format history: <FORMAT_VERSION> <SHA-256 of snapshot-layout.txt>
+1 0dff1b721e383bd55e8966211c630e3685cb0a4b710029612f818dff3554c577

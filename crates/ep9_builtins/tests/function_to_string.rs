@@ -312,3 +312,63 @@ print(JSON.stringify(out));"
         lines(&[r#"["m(){}","n(){}","p(){}","q(){}","get r(){ return 1 }"]"#])
     );
 }
+
+/// (SHIM-TOSTRING; H05-Q3, 07-runtime.md §7) eval and `Function()` code made from a JS string
+/// with lone surrogates: toString gives the source code units, not U+FFFD. Lone units in a
+/// comment, a string, a template and a regex, next to a real U+FFFD, a real U+FDD0 before hex
+/// digits and a pair; an inner function and a function after a lone surrogate (ranges inside
+/// the text); a class and its method; indirect eval; each `Function` constructor kind; the
+/// same text twice (an eval cache hit); the values stay right. Node 26 prints `true` for each.
+#[test]
+fn lone_surrogates_in_eval_and_function_source_give_their_code_units() {
+    assert_eq!(
+        run_both(
+            r#"var D800 = String.fromCharCode(0xD800), DC38 = String.fromCharCode(0xDC38);
+var DBFF = String.fromCharCode(0xDBFF), FFFD = '\uFFFD', FDD0 = '\uFDD0', PAIR = '😀';
+var src = '(function f(a) { // ' + D800 + '\n  var s = "' + DC38 + '", t = `' + DBFF + '${a}`, r = /' + D800 + '/;\n  /* ' + FFFD + FDD0 + 'd800 ' + PAIR + ' */ return s + t + r.source; })';
+var f = eval(src);
+print(f.toString() === src.slice(1, -1), f('-') === DC38 + DBFF + '-' + D800);
+print((0, eval)(src).toString() === src.slice(1, -1));
+var outer = eval('(function o() { // ' + DC38 + '\n return function inner() { return "' + D800 + '"; }; })');
+print(outer().toString() === 'function inner() { return "' + D800 + '"; }', outer()() === D800);
+var after = eval('// ' + D800 + '\n(function g() { return 1; })');
+print(after.toString() === 'function g() { return 1; }');
+var K = eval('(class K { m() { return "' + DC38 + '"; } static n() { return `' + D800 + '`; } })');
+print(K.toString() === 'class K { m() { return "' + DC38 + '"; } static n() { return `' + D800 + '`; } }');
+print(K.prototype.m.toString() === 'm() { return "' + DC38 + '"; }', K.n.toString() === 'n() { return `' + D800 + '`; }');
+var F = Function('a = "' + D800 + '"', 'return a + "' + DC38 + '"');
+print(F.toString() === 'function anonymous(a = "' + D800 + '"\n) {\nreturn a + "' + DC38 + '"\n}', F() === D800 + DC38);
+var F2 = Function('a', 'b = /' + DC38 + '/', '// ' + FFFD + D800 + '\nreturn b.source');
+print(F2.toString() === 'function anonymous(a,b = /' + DC38 + '/\n) {\n// ' + FFFD + D800 + '\nreturn b.source\n}', F2() === DC38);
+var G = Object.getPrototypeOf(function* () {}).constructor;
+print(G('yield "' + D800 + '"').toString() === 'function* anonymous(\n) {\nyield "' + D800 + '"\n}');
+var AF = Object.getPrototypeOf(async function () {}).constructor;
+print(AF('x', 'return "' + DBFF + '"').toString() === 'async function anonymous(x\n) {\nreturn "' + DBFF + '"\n}');
+var AG = Object.getPrototypeOf(async function* () {}).constructor;
+print(AG('a', 'yield "' + DC38 + '"').toString() === 'async function* anonymous(a\n) {\nyield "' + DC38 + '"\n}');
+var same = [];
+for (var i = 0; i < 3; i++) {
+  same.push(eval(src).toString() === src.slice(1, -1));
+  same.push(Function('return "' + D800 + '"').toString() === 'function anonymous(\n) {\nreturn "' + D800 + '"\n}');
+}
+print(same.join(' '));
+var plain = eval('(function p() { return "' + FFFD + FDD0 + '"; })');
+print(plain.toString() === 'function p() { return "' + FFFD + FDD0 + '"; }');"#
+        ),
+        lines(&[
+            "true true",
+            "true",
+            "true true",
+            "true",
+            "true",
+            "true true",
+            "true true",
+            "true true",
+            "true",
+            "true",
+            "true",
+            "true true true true true true",
+            "true",
+        ])
+    );
+}

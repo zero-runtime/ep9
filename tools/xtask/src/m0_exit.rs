@@ -1574,11 +1574,17 @@ mod tests {
         );
     }
 
+    /// The real index has one row per ADR id: H1-H37 and each newer ADR file (H38, ...), so a
+    /// new ADR needs its index row, and no edit here.
     #[test]
-    fn the_real_adr_index_has_37_rows() {
+    fn the_real_adr_index_has_a_row_per_adr() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let rows = adr_index(&read(&root.join("docs/adr/README.md")).unwrap()).unwrap();
-        assert_eq!(rows.len(), 37);
+        let readme = read(&root.join("docs/adr/README.md")).unwrap();
+        let rows = adr_index(&readme).unwrap();
+        let top = top_id(&root).unwrap();
+        assert!(top >= PLAN_ADRS, "{top}");
+        assert_eq!(rows.len(), top as usize);
+        assert_eq!(index_findings(&readme, top), Vec::<String>::new());
         assert_eq!(rows[19].id, "H20");
         assert!(rows.iter().any(|r| r.fix_by.contains("Draft M0")));
     }

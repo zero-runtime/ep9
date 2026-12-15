@@ -39,8 +39,8 @@ use crate::object;
 use crate::runtime::{ErrorKind, Site};
 use crate::unit::FunctionInfo;
 
-mod async_fn;
-mod async_gen;
+pub(crate) mod async_fn;
+pub(crate) mod async_gen;
 mod call;
 mod class_fields;
 mod eval;
@@ -68,7 +68,7 @@ pub(crate) use ops_misc::{
     CmpOp, UnOp, binary, compare, strict_equals, switch_target, to_boolean, type_of, unary,
 };
 pub(crate) use property::{
-    PropOp, get_named, get_super, load_global, prop, set_named, store_global, store_global_with,
+    PropOp, get_named, get_super, load_global, prop, store_global, store_global_with,
 };
 pub(crate) use runtime::{call_runtime, call_runtime_pair};
 
@@ -163,7 +163,7 @@ pub(crate) fn interrupt_at(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
     if r != 0 {
         feedback::ensure(cx.rt(), cx.feedback_threshold, info(fp));
     }
-    r
+    crate::tier::poll(cx.rt(), info(fp), r, crate::tier::HotReason::LoopPoll)
 }
 
 /// An entry from Rust (`interp::run`) at the first instruction of a function that has no
@@ -183,6 +183,8 @@ pub(crate) fn count_entry(cx: &mut Cx, fp: *mut u64, pc: *const u8) {
     } else {
         feedback::count_call(cx.rt(), cx.feedback_threshold, fi);
     }
+    // T1 S4a: under `TierStart::FirstEntry` the tier hooks see the entry (`HotReason::Forced`).
+    crate::tier::entry(cx.rt(), fi);
 }
 
 /// Throws the "not implemented" error of v0.
@@ -231,6 +233,9 @@ fn throw_name_now(cx: &mut Cx, m: NameMsg, name: u64) -> Throw {
     let name = crate::string::flatten(cx, name);
     let n = crate::string::view(cx, name).to_string_lossy();
     let msg = match m {
+        // `delete super.x` (ep9_frontend bytecodegen `delete_super`): `ThrowReferenceErrorIfHole
+        // "super"`. `super` is a reserved word, so no binding has that name. node's text.
+        NameMsg::Tdz if n == "super" => "Unsupported reference to 'super'".to_owned(),
         NameMsg::Tdz => format!("Cannot access '{n}' before initialization"),
         NameMsg::NotDefined => format!("{n} is not defined"),
     };

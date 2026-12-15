@@ -60,20 +60,20 @@ const FLAG_GETTERS: [ep9_vm::BuiltinId; 9] = [
 /// ? ToString(? Get(rx, "flags")) as code units. Fast path (M5-P3 RX0b): for a RegExp with
 /// its initial shape and an unmodified `%RegExp.prototype%`
 /// (`Cx::regexp_has_initial_flags`), the Gets run only builtin getters, so the text comes
-/// from the `[[RegExpRecord]]` bits, in the `flags` getter's order.
-pub(super) fn flags_of<'s>(cx: &mut Cx<'s>, rx: Local<'s, JsObject>) -> JsResult<Vec<u16>> {
+/// from the `[[RegExpRecord]]` bits, in the `flags` getter's order. RX-GLUE-FAST: that text
+/// (at most 8 code units) is kept in a buffer in the [`FlagText`] value, with no heap
+/// allocation per call (@@match, @@replace, @@split and @@matchAll each read the flags);
+/// the text of a `flags` Get is kept in a `Vec`. Either way the caller reads the code units
+/// (`FlagText` derefs to `[u16]`), and the text is the same: only where it is kept differs
+/// (an empty text of a Get reads as the empty buffer, the same empty slice).
+pub(super) fn flags_of<'s>(cx: &mut Cx<'s>, rx: Local<'s, JsObject>) -> JsResult<FlagText> {
     if cx.regexp_has_initial_flags(rx, &FLAG_GETTERS) {
         let bits = exec::flag_bits(cx, rx)?;
-        return Ok(b"dgimsuvy"
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| bits & (1 << i) != 0)
-            .map(|(_, &c)| u16::from(c))
-            .collect());
+        return Ok(FlagText::of_bits(bits));
     }
     let flags = cx.get(rx, "flags")?;
     let flags = cx.to_string(flags)?;
-    units(cx, flags)
+    Ok(FlagText::of_units(units(cx, flags)?))
 }
 
 /// Whether the flags text contains the letter `c`.
@@ -83,7 +83,7 @@ pub(super) fn has(flags: &[u16], c: u8) -> bool {
 
 /// ? ToLength(? Get(rx, "lastIndex")).
 pub(super) fn last_index<'s>(cx: &mut Cx<'s>, rx: Local<'s, JsObject>) -> JsResult<u64> {
-    let v = cx.get(rx, "lastIndex")?;
+    let v = exec::get_last_index(cx, rx)?;
     cx.to_length(v)
 }
 
@@ -665,7 +665,7 @@ pub(super) fn search<'s>(
     // 3. Let S be ? ToString(string).
     let s = cx.to_string(args.get(0))?;
     // 4. Let previousLastIndex be ? Get(rx, "lastIndex").
-    let previous_last_index = cx.get(rx, "lastIndex")?;
+    let previous_last_index = exec::get_last_index(cx, rx)?;
     // 5. If SameValue(previousLastIndex, +0𝔽) is false, then
     //    a. Perform ? Set(rx, "lastIndex", +0𝔽, true).
     if !cx.same_value(previous_last_index, Local::int32(0)) {
@@ -674,11 +674,11 @@ pub(super) fn search<'s>(
     // 6. Let result be ? RegExpExec(rx, S).
     let result = exec::regexp_exec(cx, rx, s)?;
     // 7. Let currentLastIndex be ? Get(rx, "lastIndex").
-    let current_last_index = cx.get(rx, "lastIndex")?;
+    let current_last_index = exec::get_last_index(cx, rx)?;
     // 8. If SameValue(currentLastIndex, previousLastIndex) is false, then
     //    a. Perform ? Set(rx, "lastIndex", previousLastIndex, true).
     if !cx.same_value(current_last_index, previous_last_index) {
-        cx.set(rx, "lastIndex", previous_last_index, true)?;
+        exec::put_last_index(cx, rx, previous_last_index)?;
     }
     // 9. If result is null, return -1𝔽.
     // 10. Return ? Get(result, "index").
@@ -705,7 +705,7 @@ pub(super) fn species_constructor<'s>(
         return Err(cx.throw_type_error("The .constructor property is not an object"));
     };
     // 4. Let S be ? Get(C, %Symbol.species%).
-    let species = crate::string::well_known(cx, "species")?;
+    let species = cx.well_known_symbol(ep9_vm::WellKnownSymbol::SPECIES);
     let s = cx.get(c, species)?;
     // 5. If S is either undefined or null, return defaultConstructor.
     if s.is_undefined_or_null() {
@@ -756,7 +756,7 @@ pub(super) fn split<'s>(
     let unicode_matching = has(&flags, b'u') || has(&flags, b'v');
     // 8. If flags contains "y", let newFlags be flags.
     // 9. Else, let newFlags be the string-concatenation of flags and "y".
-    let mut new_flags = flags.clone();
+    let mut new_flags = flags.to_vec();
     if !has(&flags, b'y') {
         new_flags.push(u16::from(b'y'));
     }
@@ -956,6 +956,53 @@ fn split_by_search<'s>(
     let t = substring(cx, s, p, size)?;
     append(cx, a, &mut length_a, t, lim)?;
     Ok(a.value())
+}
+
+/// The flags text of [`flags_of`]: the letters of the flag bits in a buffer (the record's
+/// text, at most 8 code units, no allocation), or the code units of a `flags` Get.
+pub(super) struct FlagText {
+    buf: [u16; 8],
+    len: usize,
+    text: Vec<u16>,
+}
+
+impl FlagText {
+    /// The letters of the flag bits `bits` (`[[RegExpRecord]]`), in the order `dgimsuvy`.
+    fn of_bits(bits: u8) -> FlagText {
+        let mut f = FlagText {
+            buf: [0; 8],
+            len: 0,
+            text: Vec::new(),
+        };
+        for (i, &c) in b"dgimsuvy".iter().enumerate() {
+            if bits & (1 << i) != 0 {
+                f.buf[f.len] = u16::from(c);
+                f.len += 1;
+            }
+        }
+        f
+    }
+
+    /// The code units `text` (the result of a `flags` Get).
+    fn of_units(text: Vec<u16>) -> FlagText {
+        FlagText {
+            buf: [0; 8],
+            len: 0,
+            text,
+        }
+    }
+}
+
+impl core::ops::Deref for FlagText {
+    type Target = [u16];
+
+    fn deref(&self) -> &[u16] {
+        if self.text.is_empty() {
+            &self.buf[..self.len]
+        } else {
+            &self.text
+        }
+    }
 }
 
 /// The fast paths of M5-P3 RX0b (the `flags` text from the record, S read in place): the

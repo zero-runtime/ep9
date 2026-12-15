@@ -1,0 +1,24 @@
+ab -> 1,2,3,4,5,6,7 true false
+ab empty -> 0
+rab -> 7,8,9,0,0 16
+views -> Int16Array,2,3,1027:1541:2055,4,8,true,1157159078456920585,true,16
+all kinds -> Int8Array:1.2 Uint8Array:1.2 Uint8ClampedArray:1.2 Int16Array:1.2 Uint16Array:1.2 Int32Array:1.2 Uint32Array:1.2 Float16Array:1.2 Float32Array:1.2 Float64Array:1.2
+bigint kinds -> BigInt64Array:1.2 BigUint64Array:1.2
+rab views -> 8,2,8,2,true,true
+view then buffer -> true
+detached -> throws DataCloneError 25 An ArrayBuffer is detached and could not be cloned.
+detached view -> throws DataCloneError 25 An ArrayBuffer is detached and could not be cloned.
+oob view -> throws DataCloneError 25 [object Object] could not be cloned.
+oob dataview -> throws DataCloneError 25 #<DataView> could not be cloned.
+sab -> true,true,true,7
+sab growable view -> true,4
+transfer -> 0,true,4,9
+transfer view -> 0,9,4
+transfer rab -> 0,4,true,8
+transfer not in value -> 0,1
+transfer twice in value -> true,4
+transfer set -> 0 2
+transfer getter detaches -> 0,0
+transfer error keeps -> 4 DataCloneError
+transfer object -> throws DataCloneError 25 Found invalid value in transferList.
+transfer view entry -> throws DataCloneError 25 Found invalid value in transferList.

@@ -1,0 +1,4 @@
+../cjs/lib/withmain Error ERR_UNSUPPORTED_DIR_IMPORT
+../cjs/lib/withmain/ Error ERR_UNSUPPORTED_DIR_IMPORT
+../cjs/lib/dir Error ERR_UNSUPPORTED_DIR_IMPORT
+../cjs/lib/withmain/start.js loaded main field

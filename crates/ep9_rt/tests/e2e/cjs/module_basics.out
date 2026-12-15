@@ -1,0 +1,14 @@
+a A true true
+child saw loaded false
+this is exports true true
+main object false
+names string true true
+module keys id,path,exports,filename,loaded
+replaced function fn
+json 1,2,3 true
+return yes undefined
+hashbang hb
+bom bom
+dir dir index main field
+resolve true
+later true

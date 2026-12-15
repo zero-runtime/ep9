@@ -71,13 +71,13 @@ Full answer, ladders, trust levels, unit format and stages: [plan/05-aot.md](pla
 - Gates: tsc and prettier output equals node in each shipped mode. node/test ≥ 80% (M4), ≥ 90% (M6). `ep9 -e 0` ≤ 1.0x node (est.).
 
 **Q2. Spec: full ECMAScript incl. Intl and Temporal?** Yes ([plan/06-object-model-and-spec.md](plan/06-object-model-and-spec.md), [plan/10-quality.md](plan/10-quality.md)).
-- The SPEC lane uses agents with test262 as the oracle. Intl uses ICU4X 2.3; Temporal uses temporal_rs 0.2.6 [R08].
+- The SPEC lane uses agents with test262 as the oracle. Intl uses ICU4X 2.3; Temporal uses temporal_rs 0.2.6 [R08]. [2026-12-14: the ICU4X pins are `=2.4.0` and icu_experimental is `=0.7.0` since INTL W2-0 (row INTL-V2-D4; root `Cargo.toml`).]
 - test262 per file: ≥ 97.5% at M3, ≥ 98.5% at v1, in every tier and shipped mode. V8 is at 97.69% [R07].
 - eval, `new Function` and `toString` work in every mode, so the compiler and T0 are always linked (H5).
 
 **Q3. Speed: can ep9 reach V8 class?** Close on the TS workload. Not on general JS (Octane-7) in v1 ([plan/04-execution.md](plan/04-execution.md)).
 - v1 JIT mode targets about 39-55% of V8 full on Octane-7 (T2 = 10-14x QuickJS) and about V8 speed on the TS workload. Near-V8 Octane peak needs the optional T3 (M9, ≥ 20x QuickJS = about 78%).
-- Contracts first (M0). Then T0 must reach V8-jitless parity: the M2 hard gate (Octane-7 ≥ 1.33x QuickJS).
+- Contracts first (M0). Then T0 must reach V8-jitless parity: the M2 hard gate (Octane-7 ≥ 1.33x QuickJS). [2026-12-14: M2 is closed (tag `m2-exit`, 2026-12-03). The speed work now aims at d8 13.8.258.54 `--jitless` as the tracked line TL-138 (row R37-PIN-RULE). TL-138 is not a gate, and no gate comparator changes. Status: plan/09 section 9.3.]
 - T1 at M5 (≥ 3.5x QuickJS). T2 at M7 (≥ 10x, aim 14x; TS workload ≤ 0.6 s). Optional T3 at M9 (≥ 20x).
 - T2 is the tier that matters: Maglev/DFG reach about 54% of V8 full on Octane and match V8 on the TS workload (0.53 vs 0.55 s) [R06].
 - AOT adds start, warm-up and jitless speed. It does not replace T2.
@@ -94,8 +94,8 @@ Full answer, ladders, trust levels, unit format and stages: [plan/05-aot.md](pla
 - V8's own young generation is still the copying Scavenger; MinorMS and sticky marks are experimental there [R05]. AOT changes no GC algorithm.
 
 **Q6. Where is `unsafe`, and how is it contained?** ([plan/08-repo.md](plan/08-repo.md), [plan/10-quality.md](plan/10-quality.md))
-- `unsafe` lives in reviewed crates: `ep9_platform`, `ep9_value`, `ep9_heap`, `ep9_vm`, `ep9_snapshot`, `ep9_masm`, `ep9_baseline`, `ep9_opt`, the `ep9_unit` loader, `ep9_napi`. `ep9_frontend` and `ep9_regexp` hold small contained parts.
-- `ep9_builtins_*`, `ep9_intl` and `ep9_temporal` use `#![forbid(unsafe_code)]` and reach the heap only through ObjectOps.
+- `unsafe` lives in reviewed crates: `ep9_platform`, `ep9_value`, `ep9_heap`, `ep9_vm`, `ep9_snapshot`, `ep9_masm`, `ep9_baseline`, `ep9_opt`, the `ep9_unit` loader, `ep9_napi`. `ep9_frontend` and `ep9_regexp` hold small contained parts. [2026-12-15: 4 more crates hold `unsafe` under `#![deny(unsafe_code)]`: in one module each `ep9_math` (the FMA dispatch of `exact.rs`), `ep9_cli` (`reprl`, the Fuzzilli REPRL mode) and `ep9_url` (`simd`, since phase U5b; row URL-CRATE); and `ep9_tier` in 2 modules (`space` and `vm`, since T1 PR 3, PR #94). `ep9_masm` has `#![forbid(unsafe_code)]` today, and `ep9_baseline` has no `unsafe` today (the code space moved to `ep9_tier`).]
+- `ep9_builtins_*`, `ep9_intl` and `ep9_temporal` use `#![forbid(unsafe_code)]` and reach the heap only through ObjectOps. [2026-12-14: the spec layer is one crate today, `ep9_builtins` (plan/08 section 2, row W4-BUILTINS-CRATE).]
 - Checks: Miri, ASan, TSan, loom, GC-stress, barrier verifiers V1-V3 and a barrier model test, loader fuzzing, CODEOWNERS and adversarial review of every `unsafe` change.
 
 **Q7. Out of scope?** A stable embedding API (N1), a WASM build target of ep9, and no_std (N2). The facade and the unit-loading API stay unstable.
@@ -103,7 +103,7 @@ Full answer, ladders, trust levels, unit format and stages: [plan/05-aot.md](pla
 **Q8. Dependencies in `third_party/`?** ([plan/08-repo.md](plan/08-repo.md))
 - Each dependency has `third_party/<name>.commit`, `scripts/sync-<name>.sh` and optional patches. The root workspace excludes `third_party`.
 - tsrs never enters the engine graph. Its CLI builds in tsrs's workspace; `ep9-typecheck` builds in `tools/ep9-typecheck`.
-- oxc comes from crates.io with an exact `=0.158.0` pin and ≤ 3 local patches. CI guards check `cargo tree`.
+- oxc comes from crates.io with an exact `=0.160.0` pin and ≤ 3 local patches. CI guards check `cargo tree`.
 
 ## 3. Key diagram
 
@@ -111,7 +111,7 @@ Full answer, ladders, trust levels, unit format and stages: [plan/05-aot.md](pla
  .js .mjs .cjs .ts .mts .cts                                   eval / new Function text (every mode, H5)
    |                                                              |
    v                                                              v
- ep9_frontend: oxc =0.158.0 parse + semantic | 3-layer depth guard | scope pass
+ ep9_frontend: oxc =0.160.0 parse + semantic | 3-layer depth guard | scope pass
                TS lowering in BytecodeGen (H3) | hint join on the pre-lowering AST <-- .ep9h (optional)
    |
    v
@@ -191,7 +191,7 @@ Full diagram and crate layers: [plan/02-architecture.md](plan/02-architecture.md
 | H36 | FP semantics | No FMA; exact IEEE-754 and ToInt32; one Rust Math (`ep9_math`, correctly rounded) | M0 wk2 |
 | H37 | Hint side table | `ep9_hints` binary schema; key (start, end, kind) + text hash | v0 by M4 exit; frozen at A4 start |
 
-All 37 rows, with evidence: [plan/02-architecture.md](plan/02-architecture.md) §6.
+All 37 rows, with evidence: [plan/02-architecture.md](plan/02-architecture.md) §6. [2026-12-14: the note in plan/02 section 6 adds the rows H38 (its ADR is Accepted) and H40 (Draft); H39 is a record ADR with no row. The ADR files are H01-H40.]
 
 ## 7. Milestone map
 
@@ -212,12 +212,12 @@ Rules: no JIT tier code runs JS before M2. Unit machinery (A2) may start after M
 
 | M | Name | AOT stage inside | Key exit gate | PM (est.) | Lane |
 |---|---|---|---|---|---|
-| M0 | Contracts, spikes, skeleton | A0 part 1 | Spikes green incl. SP-Unit on 4 targets; identical bytecode hashes | 12.5-19 | all |
-| M1 | Perf vertical slice (M1a checkpoint) | A0 part 2 | Octane-7 ≥ 1.0x QuickJS; Spike C + SP-Facts green; H29-H34 frozen | 12.5-22 | CORE |
-| M2 | Interpreter parity (hard gate) | - | Octane-7 ≥ 1.33x QuickJS; v8-v7 ≥ 1.0x node --jitless; TS ≤ 2.8 s | 14-28 | CORE |
-| M3 | Compliance complete | - | test262 ≥ 97.5% per file | 22-42 | SPEC |
-| M4 | Runtime alpha | A1; A1h due | Unit load ≥ 2x (G13); `ep9 -e 0` ≤ 1.0x node; join ≥ 99.5% (all est.) | 18-36 (+AOT 2-4) | RT |
-| M5 | Baseline JIT + GC S2b | A2 due at start; A3 built | Octane-7 ≥ 3.5x QuickJS; TS ≤ 1.1 s; A3 gate if D16 = yes; K-A3 pre-check recorded | 26-52 | CORE |
+| M0 | Contracts, spikes, skeleton [2026-12-14: closed 2026-10-26, tag `m0-exit`] | A0 part 1 | Spikes green incl. SP-Unit on 4 targets; identical bytecode hashes | 12.5-19 | all |
+| M1 | Perf vertical slice (M1a checkpoint) [2026-12-14: closed 2026-11-06, tag `m1-exit`] | A0 part 2 | Octane-7 ≥ 1.0x QuickJS; Spike C + SP-Facts green; H29-H34 frozen | 12.5-22 | CORE |
+| M2 | Interpreter parity (hard gate) [2026-12-13: closed 2026-12-03, tag `m2-exit`; status in plan/09 section 9] | - | Octane-7 ≥ 1.33x QuickJS; v8-v7 ≥ 1.0x node --jitless; TS ≤ 2.8 s | 14-28 | CORE |
+| M3 | Compliance complete [2026-12-14: open; built in parallel lanes (rows FWD-MAIN, R37-LANES); status in plan/09 section 9] | - | test262 ≥ 97.5% per file | 22-42 | SPEC |
+| M4 | Runtime alpha [2026-12-14: open; built in parallel lanes (rows FWD-MAIN, R37-LANES); status in plan/09 section 9] | A1; A1h due | Unit load ≥ 2x (G13); `ep9 -e 0` ≤ 1.0x node; join ≥ 99.5% (all est.) | 18-36 (+AOT 2-4) | RT |
+| M5 | Baseline JIT + GC S2b [2026-12-14: open; built in parallel lanes (rows FWD-MAIN, R37-LANES); status in plan/09 section 9] | A2 due at start; A3 built | Octane-7 ≥ 3.5x QuickJS; TS ≤ 1.1 s; A3 gate if D16 = yes; K-A3 pre-check recorded | 26-52 | CORE |
 | M6 | Runtime beta | - | node/test ≥ 90%; napi-rs suites pass | 14-28 | RT |
 | M7 | Speculative mid tier + fact inputs | A4 built; SP-TypedBound, SP-RegionBound | Octane-7 ≥ 10x QuickJS; TS ≤ 0.6 s; test262 equal from PROFILED | 120-200 (+A4 16-32) | CORE |
 | M8 | v1 hardening and release | A3, A4 gates; AOT ship review | test262 ≥ 98.5% and equal per shipped mode x code kind; G15 report | 18-40 | all |
@@ -314,7 +314,7 @@ Gate data does not come back to you as a question. At each re-check point the or
 | [plan/10-quality.md](plan/10-quality.md) | test262 per mode, suites, benchmark sets, fuzzing, risks RK1-RK44 |
 | [plan/11-decisions.md](plan/11-decisions.md) | D1-D21 with options, decisions, re-check rules and evidence |
 | [plan/12-governance.md](plan/12-governance.md) | Licence, repository, CI cost, review and ownership, upstream contact, line endings |
-| [plan/13-execution-modes.md](plan/13-execution-modes.md) | Execution modes: build features, process permit, ExecPolicy presets, code sets and `select()`, facts across runs, append-only contract parts, future room F1-F24 |
+| [plan/13-execution-modes.md](plan/13-execution-modes.md) | Execution modes: build features, process permit, ExecPolicy presets, code sets and `select()`, facts across runs, append-only contract parts, future room F1-F24 [2026-12-14, a note for this map: the lane design notes (A1, S2b, T1 S4, TypedArray, the splay root cause) are in [plan/notes/](plan/notes/)] |
 
 | Tag | Report | Tag | Report |
 |---|---|---|---|

@@ -310,7 +310,7 @@ pub(crate) fn resolve_possibly_direct_eval(
     source: u64,
     function: u64,
     scope: u64,
-    _position: u64,
+    position: u64,
 ) -> Res<u64> {
     let eval = abi::Cx::new(cx).eval_intrinsic();
     if callee != eval || callee == UNDEFINED || !is_string(source) {
@@ -322,7 +322,7 @@ pub(crate) fn resolve_possibly_direct_eval(
     let f = acx.direct_eval(
         Local::from_bits(source),
         &ctx,
-        current,
+        crate::eval_cache::EvalSite::new(current, function, position),
         private.into_boxed_slice(),
     )?;
     Ok(f.bits())

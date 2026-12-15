@@ -16,13 +16,13 @@
 //!
 //! | Mode | Targets | While a window is open | Toggle cost |
 //! |---|---|---|---|
-//! | [`WxMode::MapJit`] | macOS arm64 (default) | this thread sees every `MAP_JIT` page as RW, other threads still RX | per-thread register write, no syscall |
-//! | [`WxMode::Protect`] | all (default except macOS arm64) | the window's pages are RW for all threads | 2 syscalls (`mprotect` / `VirtualProtect`) |
+//! | [`WxMode::MapJit`] | macOS arm64 (default where the host has per-thread `MAP_JIT` W^X) | this thread sees every `MAP_JIT` page as RW, other threads still RX | per-thread register write, no syscall |
+//! | [`WxMode::Protect`] | all (default except a macOS arm64 host with per-thread `MAP_JIT` W^X) | the window's pages are RW for all threads | 2 syscalls (`mprotect` / `VirtualProtect`) |
 //! | [`WxMode::DualMap`] | Linux | nothing changes: one memfd, an RX view in the code range, an RW view elsewhere | none |
 //!
-//! - **MapJit** needs a `MAP_JIT` code range: on macOS arm64 [`crate::CodeRange::process`]
-//!   maps it with `MAP_JIT`, see [`crate::va`]. The other modes need a plain range. `commit`
-//!   checks this. [`WxMode::DEFAULT`] fits the process code range on every target.
+//! - **MapJit** needs a `MAP_JIT` code range: on a macOS arm64 host with per-thread W^X,
+//!   [`crate::CodeRange::process`] maps it with `MAP_JIT` ([`crate::va`]); the other modes need
+//!   a plain range (`commit` checks). `CodeChunk::commit` makes [`WxMode::DEFAULT`] fit any host.
 //! - **DualMap** saves the two syscalls per window, but a binary translator (Rosetta for
 //!   Linux) does not see writes through the RW view and runs stale code. Protect works there.
 //! - **Protect on macOS arm64** works for a binary without the hardened runtime (measured on
@@ -67,17 +67,25 @@ pub enum WxMode {
 }
 
 impl WxMode {
-    /// The mode ep9 uses on this target.
+    /// The mode ep9 asks for on this target (`Protect` on a host without per-thread W^X).
     #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
     pub const DEFAULT: WxMode = WxMode::MapJit;
     /// The mode ep9 uses on this target.
     #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
     pub const DEFAULT: WxMode = WxMode::Protect;
 
-    /// The modes built for this target. The first one is [`WxMode::DEFAULT`].
-    pub const fn available() -> &'static [WxMode] {
+    /// The modes this host can use. The first one is the mode of the process code range:
+    /// [`WxMode::DEFAULT`], except on a macOS arm64 host without per-thread `MAP_JIT` W^X
+    /// (`pthread_jit_write_protect_supported_np()` is 0, as in a macOS VM). There `MAP_JIT`
+    /// pages would be RWX for every thread, so the code range is a plain range, `MapJit` is
+    /// not available, and [`CodeChunk::commit`] turns `MapJit` into `Protect`.
+    pub fn available() -> &'static [WxMode] {
         #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
-        return &[WxMode::MapJit, WxMode::Protect];
+        return if crate::sys::map_jit_wx_supported() {
+            &[WxMode::MapJit, WxMode::Protect]
+        } else {
+            &[WxMode::Protect]
+        };
         #[cfg(any(target_os = "linux", target_os = "android"))]
         return &[WxMode::Protect, WxMode::DualMap];
         #[cfg(not(any(
@@ -153,7 +161,7 @@ impl<'r> CodeMemory<'r> {
         if !WxMode::available().contains(&mode) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "this W^X mode is not built for this target",
+                "this W^X mode is not built for this target, or not available on this host",
             ));
         }
         if mode.needs_map_jit() != range.is_map_jit() {
@@ -299,10 +307,24 @@ impl Drop for WriteWindow<'_, '_> {
 impl CodeChunk<'_> {
     /// Commits the whole chunk as code memory ([`CodeMemory::commit`] at the chunk's offset).
     /// The result borrows the chunk, so the chunk outlives it, and only one code memory uses
-    /// the chunk at a time. Errors as `CodeMemory::commit` (on macOS arm64 the process code
+    /// the chunk at a time. Errors as `CodeMemory::commit` (on macOS arm64 a `MAP_JIT` code
     /// range takes [`WxMode::MapJit`] only).
+    ///
+    /// On macOS arm64, `MapJit` on a plain code range (a host without per-thread `MAP_JIT`
+    /// W^X, see [`WxMode::available`]) commits as [`WxMode::Protect`], so that
+    /// [`WxMode::DEFAULT`] works on every host; [`CodeMemory::mode`] tells the mode. Protect
+    /// needs a binary without the hardened runtime, and its window makes the window's pages,
+    /// with any other code on them, RW and not executable for all threads.
     pub fn commit(&mut self, mode: WxMode) -> io::Result<CodeMemory<'_>> {
         let range = self.code_range().reservation();
+        let mode = if cfg!(all(target_vendor = "apple", target_arch = "aarch64"))
+            && mode == WxMode::MapJit
+            && !range.is_map_jit()
+        {
+            WxMode::Protect
+        } else {
+            mode
+        };
         // SAFETY: the chunk's pages belong to this chunk alone (`CodeRange::alloc` hands out
         // disjoint runs, and nothing outside this crate can reach the reservation). `&mut
         // self` is held for the result's lifetime, so no second code memory uses them, and the
@@ -346,4 +368,68 @@ fn map_jit_nest(open: bool, toggle: impl FnOnce(bool)) {
             n.set(v.saturating_sub(1));
         }
     });
+}
+
+/// A [`CodeChunk`] committed as code memory, in one value that owns both (the T1 S4 design,
+/// section 12: the T1 code space owns its chunk, so the per-isolate tier state holds no
+/// borrow). [`CodeChunk::commit`] gives a [`CodeMemory`] that borrows the chunk; this form
+/// takes the chunk by value. Drop releases the pages first (the memory field is declared
+/// first: a decommit, or on [`WxMode::MapJit`] a free hint only, so the old bytes can stay),
+/// then the chunk gives them back to its range.
+///
+/// It gives out no `&mut` of the memory or of the chunk: a swap of 2 memories would part a
+/// memory from the chunk that owns its pages.
+pub struct OwnedCodeMemory<'r> {
+    /// Declared before `chunk`, so it drops (releases the pages) before the chunk gives them
+    /// back.
+    mem: CodeMemory<'r>,
+    chunk: CodeChunk<'r>,
+}
+
+impl fmt::Debug for OwnedCodeMemory<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OwnedCodeMemory")
+            .field("mem", &self.mem)
+            .field("chunk_offset", &self.chunk.offset())
+            .finish()
+    }
+}
+
+impl<'r> OwnedCodeMemory<'r> {
+    /// Commits the whole chunk as code memory, with the mode rule and the errors of
+    /// [`CodeChunk::commit`] (on macOS arm64, `MapJit` on a plain code range commits as
+    /// `Protect`). On an error the chunk drops, so its pages go back to the range.
+    pub fn commit(chunk: CodeChunk<'r>, mode: WxMode) -> io::Result<OwnedCodeMemory<'r>> {
+        let range: &'r Reservation = chunk.code_range().reservation();
+        let mode = if cfg!(all(target_vendor = "apple", target_arch = "aarch64"))
+            && mode == WxMode::MapJit
+            && !range.is_map_jit()
+        {
+            WxMode::Protect
+        } else {
+            mode
+        };
+        // SAFETY: the chunk's pages belong to this chunk alone (`CodeRange::alloc` hands out
+        // disjoint runs, and nothing outside this crate can reach the reservation). The result
+        // holds the chunk by value while the memory lives and gives out no `&mut` of either,
+        // so no second code memory uses the pages; the memory drops before the chunk (field
+        // order), and the range outlives both (`'r`).
+        let mem = unsafe { CodeMemory::commit(range, chunk.offset(), chunk.len(), mode) }?;
+        Ok(OwnedCodeMemory { mem, chunk })
+    }
+
+    /// The code memory.
+    pub fn memory(&self) -> &CodeMemory<'r> {
+        &self.mem
+    }
+
+    /// The chunk whose pages the memory uses.
+    pub fn chunk(&self) -> &CodeChunk<'r> {
+        &self.chunk
+    }
+
+    /// [`CodeMemory::open_write`] of the memory.
+    pub fn open_write(&mut self, offset: usize, len: usize) -> io::Result<WriteWindow<'_, 'r>> {
+        self.mem.open_write(offset, len)
+    }
 }

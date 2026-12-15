@@ -1,0 +1,3339 @@
+//! The `util.inspect` of `console` and `node:util` (lane L5 design section 8: a small inspect
+//! in stage 3; node's options and `util.inspect.custom` in stage 4, map M4 S4 RT-NODE-B).
+//! Written for ep9 from node's documented output; its rules follow node v24.22.1
+//! `lib/internal/util/inspect.js` (MIT, `THIRD-PARTY-LICENSE`): `formatValue`, `formatRaw`,
+//! `formatProperty`, `formatPrimitive`, `formatNumber`, `formatError` (in part),
+//! `getUserOptions`, `getConstructorName`, `addPrototypeProperties`, `getPrefix`,
+//! `formatArrayBuffer`, `formatExtraProperties`, `reduceToSingleString`, `groupArrayElements`,
+//! `isBelowBreakLength` and the 2 ** 27 budget of `formatRaw`.
+//!
+//! | Value | Form |
+//! |---|---|
+//! | string (nested), number, bigint, symbol | `'a'`, `-0`, `1n`, `Symbol(x)`; a long string with line breaks is split at them |
+//! | array, typed array | `[ 1, 2 ]`, `Foo(2) [ 1, 2 ]`, `Uint8Array(2) [ 1, 2 ]`, a run of holes as one `<n empty items>` entry, `... n more items` |
+//! | object | `{ a: 1, 'b-c': 2, Symbol(s): 3 }`, `Foo {}`, `Foo [tag] {}`, `[Object: null prototype] {}`, `Object <[Object: null prototype] {}> {}`, `[Getter]` |
+//! | ArrayBuffer, SharedArrayBuffer, DataView | `ArrayBuffer { [Uint8Contents]: <01 02>, [byteLength]: 2 }`, `DataView { [byteLength]: 2, [byteOffset]: 0, [buffer]: ... }` |
+//! | function, class | `[Function: f]`, `[AsyncFunction: f]`, `[class A extends B]` |
+//! | Map, Set, Promise, WeakMap, WeakSet | `Map(1) { 'a' => 1 }`, `Set(1) { 1 }`, `Promise { <pending> }`, `WeakMap { <items unknown> }` |
+//! | boxed primitive | `[Number: 1]`, `[String: 'a']`, `[Boolean: true]`, `[BigInt: 1n]`, `[Symbol: Symbol(a)]` |
+//! | Error (and an object that inherits from `Error.prototype`) | its `stack` (`[Error: m]` if the stack has no frames, node's `improveStack` head; a stack that is not a string as node's `getStackString` prints it, with no depth limit; `[object Error]` if that throws), then its own keys and `[cause]` |
+//! | Date, RegExp | `toISOString()`, the regexp text |
+//! | deeper than the depth | `[Object]`, `[Array]`, `[Foo]` |
+//! | a cycle | `<ref *1> { a: [Circular *1] }` |
+//! | an object with a `[util.inspect.custom]` function | the function's result (a string as is; any other value inspected) |
+//!
+//! The options ([`Options`]) are node's: `showHidden` (the keys that are not enumerable, as
+//! `[key]`), `depth` (null: no limit), `colors` (`util.inspect.styles` and `.colors`, through
+//! the `stylizeWithColor` of `lib/inspect.js`), `customInspect`, `maxArrayLength`,
+//! `maxStringLength`, `breakLength`, `compact`, `sorted`, `getters`, `numericSeparator` and a
+//! `stylize` function. `console` reads them from `util.inspect.defaultOptions` once `node:util`
+//! (the record `K.mods["ep9:inspect"]`) exists, else it uses node's defaults; nothing is made at
+//! startup.
+//!
+//! A custom inspect function is called as node's `formatValue` calls it: with `this` the value,
+//! the depth left (`depth - recurseTimes`, or null), node's options object (`getUserOptions`:
+//! `stylize` and the 12 options, then the keys of the caller's options; for a value that is not
+//! an instance of this realm's `Object`, a null-prototype copy with the primitive values only
+//! and a `stylize` that catches throws) and `util.inspect` itself. Not for `util.inspect` as the
+//! function, nor for an object that is the `prototype` of its own `constructor`. The first call
+//! makes the record (`lib/inspect.js`).
+//!
+//! Not here yet (gaps, G): `showProxy` and the target of a proxy (a proxy is read through its
+//! traps; node reads its target with no trap: route W6-HOOKS, a proxy-target read), the
+//! entries of a Map or Set iterator, a module namespace and an `arguments` object (no kind
+//! read: route W6-HOOKS), the name of the constructor that made a null-prototype object (V8's
+//! map constructor: route W6-HOOKS), node's `wellKnownPrototypes` table (the same names unless
+//! a built-in prototype's `constructor` is changed), and node's stack-frame lines (`... n lines
+//! matching cause`, the colors of node's core frames). After a throw that node catches (the
+//! value of a getter with `getters`, a stack value), node keeps the indentation and the
+//! `seen` list as they were at the throw; ep9 restores them (so the lines after it can have
+//! other spaces). Text is built as Rust strings: a huge output costs a copy at each level
+//! (node's V8 ropes do not).
+//!
+//! The objects on the path (for cycles) are in one scratch list made at the start with a fixed
+//! size (a scratch list takes a push only while it is the innermost one), so no `Local` goes
+//! into Rust heap memory (H40 rule 3). An error whose `stack` is not a string gets a list of
+//! `MAX_PATH` slots for its stack value (node formats that value with no depth limit).
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unreachable
+)]
+
+use ep9_vm::{
+    Cx, IntrinsicId, JsObject, JsResult, Local, ObjectClass, PrimitiveType, PromiseState,
+    ScratchList,
+};
+
+use crate::keep;
+
+/// The `K.mods` key of the record of `lib/inspect.js`: `{ inspect, defaults, stylizeNoColor,
+/// stylizeWithColor, crossStylize }`. Not a module id.
+pub(crate) const RECORD: &str = "ep9:inspect";
+
+/// The most objects on the path that this inspector tracks (a deeper one prints as at the
+/// depth limit).
+const MAX_PATH: usize = 1000;
+/// node's `kMinLineLength`.
+const MIN_LINE_LENGTH: usize = 16;
+
+/// node's option names, in the order of `inspectDefaultOptions` (and of `getUserOptions`).
+pub(crate) const OPTION_NAMES: [&str; 12] = [
+    "showHidden",
+    "depth",
+    "colors",
+    "customInspect",
+    "showProxy",
+    "maxArrayLength",
+    "maxStringLength",
+    "breakLength",
+    "compact",
+    "sorted",
+    "getters",
+    "numericSeparator",
+];
+const SHOW_HIDDEN: usize = 0;
+const DEPTH: usize = 1;
+const COLORS: usize = 2;
+const CUSTOM_INSPECT: usize = 3;
+const MAX_ARRAY: usize = 5;
+const MAX_STRING: usize = 6;
+const BREAK_LENGTH: usize = 7;
+const COMPACT: usize = 8;
+const SORTED: usize = 9;
+const GETTERS: usize = 10;
+const NUMERIC_SEPARATOR: usize = 11;
+
+/// node's `ctx` of one `util.inspect` call: the 12 option values as JS values, the `stylize`
+/// option and the caller's options object (`ctx.userOptions`).
+#[derive(Clone, Copy)]
+pub(crate) struct Options<'s> {
+    raw: [Local<'s>; 12],
+    stylize: Option<Local<'s>>,
+    user: Option<Local<'s, JsObject>>,
+}
+
+impl<'s> Options<'s> {
+    /// node's `inspectDefaultOptions` (the constants, before any change by user code).
+    fn constants() -> Options<'s> {
+        Options {
+            raw: [
+                Local::boolean(false),
+                Local::number(2.0),
+                Local::boolean(false),
+                Local::boolean(true),
+                Local::boolean(false),
+                Local::number(100.0),
+                Local::number(10000.0),
+                Local::number(80.0),
+                Local::number(3.0),
+                Local::boolean(false),
+                Local::boolean(false),
+                Local::boolean(false),
+            ],
+            stylize: None,
+            user: None,
+        }
+    }
+
+    /// A ctx with the values of `util.inspect.defaultOptions` (node's `inspectDefaultOptions`,
+    /// which user code can change) once the record exists, else node's constants.
+    pub(crate) fn defaults(cx: &mut Cx<'s>) -> JsResult<Options<'s>> {
+        let mut o = Options::constants();
+        if let Some(record) = record_if_made(cx)? {
+            let d = cx.get(record, "defaults")?;
+            if let Some(d) = d.as_object() {
+                for (i, name) in OPTION_NAMES.iter().enumerate() {
+                    let v = cx.get(d, *name)?;
+                    o.set(i, v);
+                }
+            }
+        }
+        Ok(o)
+    }
+
+    fn set(&mut self, i: usize, v: Local<'s>) {
+        if let Some(slot) = self.raw.get_mut(i) {
+            *slot = v;
+        }
+    }
+
+    fn get(&self, i: usize) -> Local<'s> {
+        self.raw.get(i).copied().unwrap_or(Local::undefined())
+    }
+
+    /// The value of the option `name` (one of [`OPTION_NAMES`]; another name: undefined).
+    pub(crate) fn named(&self, name: &str) -> Local<'s> {
+        OPTION_NAMES
+            .iter()
+            .position(|n| *n == name)
+            .map_or(Local::undefined(), |i| self.get(i))
+    }
+
+    /// node's `inspect(value, opts, depth, colors)` with `argc` arguments: the legacy depth and
+    /// colors, a boolean `opts` (showHidden), and each own enumerable key of `opts` (an option
+    /// name or `stylize`; another key makes `opts` the user options); then `null` limits are
+    /// `Infinity`.
+    pub(crate) fn from_call(
+        cx: &mut Cx<'s>,
+        argc: usize,
+        opts: Local<'s>,
+        depth: Local<'s>,
+        colors: Local<'s>,
+    ) -> JsResult<Options<'s>> {
+        let mut o = Options::defaults(cx)?;
+        if argc > 1 {
+            if argc > 2 {
+                if !depth.is_undefined() {
+                    o.set(DEPTH, depth);
+                }
+                if argc > 3 && !colors.is_undefined() {
+                    o.set(COLORS, colors);
+                }
+            }
+            if opts.is_bool() {
+                o.set(SHOW_HIDDEN, opts);
+            } else if cx.to_boolean(opts) {
+                o.apply(cx, opts)?;
+            }
+        }
+        o.finish();
+        Ok(o)
+    }
+
+    /// The option keys of `opts` (node's loop over `ObjectKeys(opts)`).
+    pub(crate) fn apply(&mut self, cx: &mut Cx<'s>, opts: Local<'s>) -> JsResult<()> {
+        let obj = cx.to_object(opts)?;
+        let keys = own_enumerable_string_keys(cx, obj)?;
+        let n = array_length(cx, keys)?;
+        for i in 0..n {
+            let k = cx.get_index(keys, i)?;
+            let name = cx.to_rust_string(k)?;
+            if name == "stylize" {
+                let v = cx.get(obj, "stylize")?;
+                self.stylize = Some(v);
+            } else if let Some(idx) = OPTION_NAMES.iter().position(|n| *n == name) {
+                let key = cx.to_property_key(k)?;
+                let v = cx.get(obj, key)?;
+                self.set(idx, v);
+            } else if self.user.is_none() {
+                self.user = Some(obj);
+            }
+        }
+        Ok(())
+    }
+
+    /// node: `maxArrayLength` and `maxStringLength` of null are `Infinity`.
+    pub(crate) fn finish(&mut self) {
+        for i in [MAX_ARRAY, MAX_STRING] {
+            if self.get(i).is_null() {
+                self.set(i, Local::number(f64::INFINITY));
+            }
+        }
+    }
+}
+
+/// node's `ctx.compact`.
+#[derive(Clone, Copy, PartialEq)]
+enum Compact {
+    /// `true`: the old single-line form.
+    True,
+    /// A number: lines up the inner `n` levels.
+    Num(f64),
+    /// Any other value: one entry per line.
+    Other,
+}
+
+/// node's `ctx.getters`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Getters {
+    Off,
+    All,
+    Get,
+    Set,
+}
+
+/// The options read once per call.
+#[derive(Clone, Copy)]
+struct Parsed {
+    show_hidden: bool,
+    /// `None`: `depth: null`.
+    depth: Option<f64>,
+    custom_inspect: bool,
+    max_array: f64,
+    max_string: f64,
+    break_length: f64,
+    compact: Compact,
+    /// 0: not sorted; 1: the default order; 2: the comparator of `raw[SORTED]`.
+    sorted: u8,
+    getters: Getters,
+    numeric_separator: bool,
+}
+
+fn parse<'s>(cx: &mut Cx<'s>, o: &Options<'s>) -> JsResult<Parsed> {
+    let num = |cx: &mut Cx<'s>, v: Local<'s>| -> JsResult<f64> { cx.to_number(v) };
+    let depth = o.get(DEPTH);
+    let depth = if depth.is_null() {
+        None
+    } else {
+        Some(num(cx, depth)?)
+    };
+    let compact = o.get(COMPACT);
+    let compact = if compact.as_bool() == Some(true) {
+        Compact::True
+    } else if let Some(n) = compact.as_number() {
+        Compact::Num(n)
+    } else {
+        Compact::Other
+    };
+    let sorted = o.get(SORTED);
+    let sorted = if !cx.to_boolean(sorted) {
+        0
+    } else if sorted.as_bool() == Some(true) {
+        1
+    } else {
+        2
+    };
+    let g = o.get(GETTERS);
+    let getters = if g.as_bool() == Some(true) {
+        Getters::All
+    } else if let Some(s) = g.as_string() {
+        match cx.to_rust_string(s)?.as_str() {
+            "get" => Getters::Get,
+            "set" => Getters::Set,
+            _ => Getters::Off,
+        }
+    } else {
+        Getters::Off
+    };
+    Ok(Parsed {
+        show_hidden: cx.to_boolean(o.get(SHOW_HIDDEN)),
+        depth,
+        custom_inspect: cx.to_boolean(o.get(CUSTOM_INSPECT)),
+        max_array: num(cx, o.get(MAX_ARRAY))?,
+        max_string: num(cx, o.get(MAX_STRING))?,
+        break_length: num(cx, o.get(BREAK_LENGTH))?,
+        compact,
+        sorted,
+        getters,
+        numeric_separator: cx.to_boolean(o.get(NUMERIC_SEPARATOR)),
+    })
+}
+
+/// How the elements of a formatted object are joined (node's `kObjectType`, `kArrayExtrasType`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Extras {
+    Object,
+    Array,
+}
+
+/// One entry of node's `ctx.budget`: an indentation and the UTF-16 length made at it.
+type LevelLength = (usize, usize);
+
+struct Inspector<'a, 's> {
+    /// Slots `0..cap`: the objects on the path; slots `cap..2 * cap`: the objects that a cycle
+    /// names (`*1` is slot `cap`).
+    roots: &'a ScratchList<'s>,
+    cap: usize,
+    path_len: usize,
+    circular_len: usize,
+    indentation: usize,
+    /// node's `ctx.currentDepth`; `None`: NaN (set in a stack value, see [`Inspector::nan`]).
+    current_depth: Option<usize>,
+    /// Inside the stack value of an error (node's `getStackString` calls `formatValue` with no
+    /// `recurseTimes`): node's depth is NaN there, so no depth limit applies, a custom inspect
+    /// function gets NaN as its depth and no entry list goes on one line.
+    nan: bool,
+    opts: &'a Options<'s>,
+    p: Parsed,
+    /// node's `ctx.stylize` when it is not the identity: `stylizeWithColor` (colors) or the
+    /// `stylize` option.
+    stylize: Option<Local<'s>>,
+    colors: bool,
+    /// node's `ctx.budget`: the UTF-16 length of the text made so far at each indentation.
+    budget: Vec<LevelLength>,
+    /// node's `typedArray` argument of `formatValue`: set for the one value of a TypedArray's
+    /// extra key; [`Inspector::raw`] takes it.
+    typed_buffer: bool,
+}
+
+/// `util.inspect(v, { depth })` with the other options from `util.inspect.defaultOptions`
+/// (the stage 3 entry point; `event_target.rs` of lane w6-evt calls it).
+pub(crate) fn inspect<'s>(cx: &mut Cx<'s>, v: Local<'s>, depth: usize) -> JsResult<String> {
+    let mut o = Options::defaults(cx)?;
+    o.set(DEPTH, Local::number(depth as f64));
+    o.finish();
+    inspect_with(cx, v, &o)
+}
+
+// The stage 3 entry point stays for the lanes that call it (no caller on this branch).
+const _: for<'s> fn(&mut Cx<'s>, Local<'s>, usize) -> JsResult<String> = inspect;
+
+/// `util.inspect(v, opts)` with the ctx `o`.
+pub(crate) fn inspect_with<'s>(cx: &mut Cx<'s>, v: Local<'s>, o: &Options<'s>) -> JsResult<String> {
+    let p = parse(cx, o)?;
+    let colors = cx.to_boolean(o.get(COLORS));
+    let stylize = if colors {
+        let r = record(cx)?;
+        Some(cx.get(r, "stylizeWithColor")?)
+    } else {
+        o.stylize
+    };
+    let roots = cx.scratch_list();
+    let cap = match p.depth {
+        Some(d) if d >= 0.0 && d < MAX_PATH as f64 => (d as usize).saturating_add(2),
+        Some(d) if d < 0.0 => 2,
+        _ => MAX_PATH,
+    };
+    for _ in 0..cap * 2 {
+        roots.push(Local::undefined());
+    }
+    let budget: Vec<LevelLength> = Vec::new();
+    let mut i = Inspector {
+        roots: &roots,
+        cap,
+        path_len: 0,
+        circular_len: 0,
+        indentation: 0,
+        current_depth: Some(0),
+        nan: false,
+        opts: o,
+        p,
+        stylize,
+        colors,
+        budget,
+        typed_buffer: false,
+    };
+    i.value(cx, v, 0)
+}
+
+/// `K.mods["ep9:inspect"]` if `node:util` made it, else `None` (nothing is made).
+pub(crate) fn record_if_made<'s>(cx: &mut Cx<'s>) -> JsResult<Option<Local<'s, JsObject>>> {
+    let k = keep::of_global(cx)?;
+    Ok(keep::mods_get(cx, k, RECORD)?.and_then(|v| v.as_object()))
+}
+
+/// `K.mods["ep9:inspect"]`, made now if it is not there.
+pub(crate) fn record<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
+    let k = keep::of_global(cx)?;
+    let r = super::get(cx, k, RECORD)?;
+    match r.as_object() {
+        Some(o) => Ok(o),
+        None => Err(cx.throw_type_error("ep9_rt: the inspect record is not an object")),
+    }
+}
+
+/// The built-in `name` (`NumberParseInt`, `NumberParseFloat`, `JSONStringify`) as
+/// `lib/inspect.js` took it when it ran (`record.primordials`; RT-PRIMORDIALS).
+pub(crate) fn primordial<'s>(cx: &mut Cx<'s>, name: &str) -> JsResult<Local<'s>> {
+    let r = record(cx)?;
+    let p = cx.get(r, "primordials")?;
+    match p.as_object() {
+        Some(o) => cx.get(o, name),
+        None => Err(cx.throw_type_error("ep9_rt: the inspect record has no primordials")),
+    }
+}
+
+/// The own enumerable string keys of `o` (`Object.keys`), as an array.
+fn own_enumerable_string_keys<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+) -> JsResult<Local<'s, JsObject>> {
+    let all = cx.own_property_keys(o)?;
+    let out = cx.new_array();
+    let n = array_length(cx, all.into())?;
+    let mut j = 0u64;
+    for i in 0..n {
+        let k = cx.get_index(all, i)?;
+        if !k.is_string() {
+            continue;
+        }
+        let key = cx.to_property_key(k)?;
+        if cx
+            .get_own_property(o, key)?
+            .is_some_and(|d| d.enumerable == Some(true))
+        {
+            cx.set_index(out, j, k, true)?;
+            j += 1;
+        }
+    }
+    Ok(out.into())
+}
+
+fn array_length<'s>(cx: &mut Cx<'s>, a: Local<'s, JsObject>) -> JsResult<u64> {
+    Ok(cx.get(a, "length")?.as_number().unwrap_or(0.0) as u64)
+}
+
+/// node's `strEscape`: single quotes, or double quotes if the text has a single quote, or
+/// backticks if it has both; control characters as `\n`, `\t`, `\xNN`.
+pub(crate) fn quote(s: &str) -> String {
+    let q = if !s.contains('\'') {
+        '\''
+    } else if !s.contains('"') {
+        '"'
+    } else if !s.contains('`') && !s.contains("${") {
+        '`'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push(q);
+    for c in s.chars() {
+        match c {
+            c if c == q => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 || (0x7f..=0x9f).contains(&(c as u32)) => {
+                out.push_str(&format!("\\x{:02X}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(q);
+    out
+}
+
+/// A key as node prints it: an identifier as is, else quoted (`None`: quoted).
+fn is_ident_key(k: &str) -> bool {
+    let mut chars = k.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// node's `addNumericSeparator`: `_` between groups of 3 digits of an integer text.
+fn add_numeric_separator(s: &str) -> String {
+    let start = usize::from(s.starts_with('-'));
+    let digits = s.chars().collect::<Vec<char>>();
+    let mut i = digits.len();
+    let mut result = String::new();
+    while i >= start + 4 {
+        let group: String = digits
+            .get(i - 3..i)
+            .map(|g| g.iter().collect::<String>())
+            .unwrap_or_default();
+        result = format!("_{group}{result}");
+        i -= 3;
+    }
+    if i == digits.len() {
+        return s.to_string();
+    }
+    let head: String = digits
+        .get(..i)
+        .map(|g| g.iter().collect::<String>())
+        .unwrap_or_default();
+    format!("{head}{result}")
+}
+
+/// node's `addNumericSeparatorEnd`: `_` after each group of 3 digits of a fraction text.
+fn add_numeric_separator_end(s: &str) -> String {
+    let digits = s.chars().collect::<Vec<char>>();
+    let mut result = String::new();
+    let mut i = 0;
+    while i + 3 < digits.len() {
+        let group: String = digits
+            .get(i..i + 3)
+            .map(|g| g.iter().collect::<String>())
+            .unwrap_or_default();
+        result.push_str(&group);
+        result.push('_');
+        i += 3;
+    }
+    if i == 0 {
+        return s.to_string();
+    }
+    let tail: String = digits
+        .get(i..)
+        .map(|g| g.iter().collect::<String>())
+        .unwrap_or_default();
+    format!("{result}{tail}")
+}
+
+/// node's `formatNumber` text (no style): `-0`, and the numeric separator.
+pub(crate) fn number_text<'s>(cx: &mut Cx<'s>, n: f64, separator: bool) -> JsResult<String> {
+    if n == 0.0 && n.is_sign_negative() {
+        return Ok("-0".to_string());
+    }
+    let s = cx.to_rust_string(Local::number(n))?;
+    if !separator {
+        return Ok(s);
+    }
+    if n.trunc() == n {
+        if !n.is_finite() || s.contains('e') {
+            return Ok(s);
+        }
+        return Ok(add_numeric_separator(&s));
+    }
+    if n.is_nan() || s.contains('e') {
+        return Ok(s);
+    }
+    match s.split_once('.') {
+        Some((int, frac)) => Ok(format!(
+            "{}.{}",
+            add_numeric_separator(int),
+            add_numeric_separator_end(frac)
+        )),
+        None => Ok(s),
+    }
+}
+
+/// node's `formatBigInt` text (no style).
+pub(crate) fn bigint_text<'s>(cx: &mut Cx<'s>, v: Local<'s>, separator: bool) -> JsResult<String> {
+    let s = cx.to_rust_string(v)?;
+    Ok(if separator {
+        format!("{}n", add_numeric_separator(&s))
+    } else {
+        format!("{s}n")
+    })
+}
+
+/// The number of UTF-16 code units of `s`.
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// The length of `s` as node counts it in `isBelowBreakLength`: UTF-16 units, with the color
+/// codes (node's `removeColors`: `\x1b[Nm` and `\x1b[NNm`) taken out when colors are on.
+fn visible_len(s: &str, colors: bool) -> usize {
+    visible_len_capped(s, colors, usize::MAX)
+}
+
+/// [`visible_len`] that stops once the count is over `cap` (then the result is over `cap`
+/// too), so a long entry is not counted to its end only to be compared with `breakLength`.
+fn visible_len_capped(s: &str, colors: bool, cap: usize) -> usize {
+    let b = s.as_bytes();
+    let mut n = 0usize;
+    let mut i = 0;
+    while let Some(&c) = b.get(i) {
+        if colors && c == 0x1b && b.get(i + 1) == Some(&b'[') {
+            let d1 = b.get(i + 2).is_some_and(u8::is_ascii_digit);
+            let d2 = b.get(i + 3).is_some_and(u8::is_ascii_digit);
+            if d1 && b.get(i + 3) == Some(&b'm') {
+                i += 4;
+                continue;
+            }
+            if d1 && d2 && b.get(i + 4) == Some(&b'm') {
+                i += 5;
+                continue;
+            }
+        }
+        // The lead byte of a UTF-8 sequence gives its size; 4 bytes are 2 UTF-16 units.
+        let (size, units) = match c {
+            0..=0x7f => (1, 1),
+            0xf0.. => (4, 2),
+            0xe0.. => (3, 1),
+            _ => (2, 1),
+        };
+        n += units;
+        i += size;
+        if n > cap {
+            break;
+        }
+    }
+    n
+}
+
+/// The built-in constructor names of node's `builtInObjects` that `hasBuiltInToString` tests.
+const BUILTIN_NAMES: &[&str] = &[
+    "Object",
+    "Function",
+    "Array",
+    "Number",
+    "Boolean",
+    "String",
+    "Symbol",
+    "Date",
+    "Promise",
+    "RegExp",
+    "Error",
+    "AggregateError",
+    "EvalError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "TypeError",
+    "URIError",
+    "SuppressedError",
+    "ArrayBuffer",
+    "SharedArrayBuffer",
+    "DataView",
+    "Uint8Array",
+    "Int8Array",
+    "Uint16Array",
+    "Int16Array",
+    "Uint32Array",
+    "Int32Array",
+    "Float16Array",
+    "Float32Array",
+    "Float64Array",
+    "Uint8ClampedArray",
+    "BigUint64Array",
+    "BigInt64Array",
+    "BigInt",
+    "Map",
+    "Set",
+    "WeakMap",
+    "WeakSet",
+    "WeakRef",
+    "FinalizationRegistry",
+    "Proxy",
+    "Iterator",
+    "DisposableStack",
+    "AsyncDisposableStack",
+];
+
+/// node's `hasBuiltInToString` (v24.22.1), without the proxy step (a proxy is read through its
+/// traps; node reads its target: route W6-HOOKS).
+pub(crate) fn has_builtin_to_string<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<bool> {
+    let to_prim = sym_well_known(cx, "toPrimitive")?;
+    let ts = cx.get(o, "toString")?;
+    let mut check_to_string = true;
+    let mut check_to_prim = true;
+    if !ts.is_callable() {
+        let tp = cx.get(o, to_prim)?;
+        if !tp.is_callable() {
+            return Ok(true);
+        } else if cx.get_own_property(o, to_prim)?.is_some() {
+            return Ok(false);
+        }
+        check_to_string = false;
+    } else if cx.get_own_property(o, "toString")?.is_some() {
+        return Ok(false);
+    } else {
+        let tp = cx.get(o, to_prim)?;
+        if !tp.is_callable() {
+            check_to_prim = false;
+        } else if cx.get_own_property(o, to_prim)?.is_some() {
+            return Ok(false);
+        }
+    }
+    let mut p = o;
+    for _ in 0..10_000 {
+        match cx.get_prototype_of(p)?.as_object() {
+            Some(next) => p = next,
+            // node reads `null.constructor` here and throws; a chain that ends has no own
+            // toString, so it is the built-in one.
+            None => return Ok(true),
+        }
+        if (check_to_string && cx.get_own_property(p, "toString")?.is_some())
+            || (check_to_prim && cx.get_own_property(p, to_prim)?.is_some())
+        {
+            break;
+        }
+    }
+    let Some(d) = cx.get_own_property(p, "constructor")? else {
+        return Ok(false);
+    };
+    let Some(f) = d
+        .value
+        .filter(Local::is_callable)
+        .and_then(|v| v.as_object())
+    else {
+        return Ok(false);
+    };
+    let name = cx.get(f, "name")?;
+    let name = cx.to_rust_string(name)?;
+    Ok(BUILTIN_NAMES.contains(&name.as_str()))
+}
+
+/// A well-known symbol (`Symbol.<name>`) read from the global `Symbol` (node's primordials
+/// hold them; a missing one is `undefined`).
+fn sym_well_known<'s>(cx: &mut Cx<'s>, name: &str) -> JsResult<Local<'s, ep9_vm::JsKey>> {
+    let g = cx.intrinsic(IntrinsicId::Symbol);
+    let s = cx.get(g, name)?;
+    cx.to_property_key(s)
+}
+
+/// `Symbol.for("nodejs.util.inspect.custom")` as a key.
+fn custom_key<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, ep9_vm::JsKey>> {
+    let s = cx.new_string("nodejs.util.inspect.custom")?;
+    let sym = cx.symbol_for(s)?;
+    cx.to_property_key(sym)
+}
+
+/// OrdinaryHasInstance with the prototype `proto`: `proto` is on the chain of `o`.
+fn inherits<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    proto: Local<'s, JsObject>,
+) -> JsResult<bool> {
+    let mut p = o;
+    for _ in 0..10_000 {
+        match cx.get_prototype_of(p)?.as_object() {
+            Some(next) => {
+                if cx.is_strictly_equal(next, proto) {
+                    return Ok(true);
+                }
+                p = next;
+            }
+            None => return Ok(false),
+        }
+    }
+    Ok(false)
+}
+
+/// node's `isError`: a native error, or an object whose chain has this realm's
+/// `Error.prototype` (`Error[Symbol.hasInstance]`, the ordinary one).
+pub(crate) fn is_error_like<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<bool> {
+    if cx.is_error(o) {
+        return Ok(true);
+    }
+    if cx.is_proxy(o) {
+        return Ok(false);
+    }
+    let proto = cx.intrinsic(IntrinsicId::ErrorPrototype);
+    inherits(cx, o, proto)
+}
+
+/// node's `getPrefix`.
+fn prefix(ctor: Option<&str>, tag: &str, fallback: &str, size: &str) -> String {
+    match ctor {
+        None => {
+            if !tag.is_empty() && fallback != tag {
+                format!("[{fallback}{size}: null prototype] [{tag}] ")
+            } else {
+                format!("[{fallback}{size}: null prototype] ")
+            }
+        }
+        Some(c) => {
+            if tag.is_empty() {
+                return format!("{c}{size} ");
+            }
+            // node v24: a tag `a.b.Name` with the constructor `Name` prints as the tag.
+            let tail = match tag.rfind('.') {
+                Some(dot) if dot >= 1 => &tag[dot + 1..],
+                _ => tag,
+            };
+            if c == tail {
+                format!("{tag}{size} ")
+            } else {
+                format!("{c}{size} [{tag}] ")
+            }
+        }
+    }
+}
+
+impl<'s> Inspector<'_, 's> {
+    /// node's `ctx.stylize(text, kind)`.
+    fn style(&mut self, cx: &mut Cx<'s>, text: String, kind: &str) -> JsResult<String> {
+        let Some(f) = self.stylize else {
+            return Ok(text);
+        };
+        let t = cx.new_string(&text)?;
+        let k = cx.new_string(kind)?;
+        let r = cx.call(f, Local::undefined(), &[t.into(), k.into()])?;
+        cx.to_rust_string(r)
+    }
+
+    /// node's `getConstructorName`: the name of the first `constructor` on the chain that `o`
+    /// is an instance of; `None` (null) when the chain has none and the first prototype is
+    /// null; else `Name <proto name>`, `Name <Complex prototype>` or `Name <[proto text]>`.
+    /// With `proto` (node's `protoProps`, showHidden), the user prototype properties are
+    /// formatted into it (node's `addPrototypeProperties`).
+    fn ctor_name(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        recurse: usize,
+        proto: &mut Option<Vec<String>>,
+    ) -> JsResult<Option<String>> {
+        let mut obj = o;
+        // node's `firstProto`: `None` while undefined, then the first prototype (null: None).
+        let mut first: Option<Option<Local<'s, JsObject>>> = None;
+        for _ in 0..MAX_PATH {
+            if let Some(d) = cx.get_own_property(obj, "constructor")?
+                && let Some(f) = d
+                    .value
+                    .filter(Local::is_callable)
+                    .and_then(|f| f.as_object())
+            {
+                let name = cx.get(f, "name")?;
+                let name = match name.as_string() {
+                    Some(s) => Some(cx.to_rust_string(s)?).filter(|s| !s.is_empty()),
+                    // node: `String(name)` of a name that is not a string (a symbol: skipped).
+                    None if name.is_symbol() => None,
+                    None => Some(cx.to_rust_string(name)?),
+                };
+                if let Some(name) = name {
+                    // node: `isInstanceof(tmp, descriptor.value)` (a prototype object is not
+                    // an instance of its constructor).
+                    let fp = cx.get(f, "prototype")?;
+                    let is_instance = match fp.as_object() {
+                        Some(p) => inherits(cx, o, p)?,
+                        None => false,
+                    };
+                    if is_instance {
+                        let first_is_obj =
+                            matches!(first, Some(Some(f)) if cx.is_strictly_equal(f, obj));
+                        if let Some(out) = proto.as_mut()
+                            && (!first_is_obj || !BUILTIN_NAMES.contains(&name.as_str()))
+                        {
+                            let start = first.flatten().unwrap_or(o);
+                            self.add_proto_props(cx, o, start, recurse, out)?;
+                        }
+                        return Ok(Some(name));
+                    }
+                }
+            }
+            let next = cx.get_prototype_of(obj)?.as_object();
+            if first.is_none() {
+                first = Some(next);
+            }
+            match next {
+                Some(p) => obj = p,
+                None => break,
+            }
+        }
+        let Some(Some(first)) = first else {
+            return Ok(None);
+        };
+        let res = internal_constructor_name(cx, o)?;
+        if self.depth_exceeded(recurse) {
+            return Ok(Some(format!("{res} <Complex prototype>")));
+        }
+        match self.ctor_name(cx, first, recurse + 1, proto)? {
+            Some(p) => Ok(Some(format!("{res} <{p}>"))),
+            None => {
+                // node: `inspect(firstProto, { ...ctx, customInspect: false, depth: -1 })`.
+                let mut brief = *self.opts;
+                brief.set(CUSTOM_INSPECT, Local::boolean(false));
+                brief.set(DEPTH, Local::number(-1.0));
+                brief.finish();
+                let text = inspect_with(cx, first.into(), &brief)?;
+                Ok(Some(format!("{res} <{text}>")))
+            }
+        }
+    }
+
+    /// node's `addPrototypeProperties`: the properties of up to three prototype layers from
+    /// `obj` (not `constructor`, not a key of `main` or of a layer above, not a function
+    /// value), formatted as keys of `main` (getters get `main` as `this`), faint with colors.
+    /// It stops at a null prototype or at a layer whose `constructor` is a built-in.
+    fn add_proto_props(
+        &mut self,
+        cx: &mut Cx<'s>,
+        main: Local<'s, JsObject>,
+        start: Local<'s, JsObject>,
+        recurse: usize,
+        out: &mut Vec<String>,
+    ) -> JsResult<()> {
+        let mut obj = start;
+        // The key lists of the layers above (node's `keySet`).
+        let mut above: [Option<Local<'s, JsObject>>; 2] = [None, None];
+        for depth in 0..3 {
+            if depth != 0 || cx.is_strictly_equal(main, obj) {
+                let Some(next) = cx.get_prototype_of(obj)?.as_object() else {
+                    return Ok(());
+                };
+                obj = next;
+                if let Some(d) = cx.get_own_property(obj, "constructor")?
+                    && let Some(f) = d
+                        .value
+                        .filter(Local::is_callable)
+                        .and_then(|f| f.as_object())
+                {
+                    let name = cx.get(f, "name")?;
+                    if let Some(n) = name.as_string() {
+                        let n = cx.to_rust_string(n)?;
+                        if BUILTIN_NAMES.contains(&n.as_str()) {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            let keys = cx.own_property_keys(obj)?;
+            let n = cx.get(keys, "length")?.as_number().unwrap_or(0.0) as u64;
+            if self.path_len >= self.cap {
+                return Ok(());
+            }
+            self.roots.set(self.path_len, main);
+            self.path_len += 1;
+            let r = self.proto_layer(cx, main, obj, keys.into(), n, &above, recurse, out);
+            self.path_len -= 1;
+            r?;
+            if let Some(slot) = above.get_mut(depth) {
+                *slot = Some(keys.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// One layer of [`Self::add_proto_props`].
+    #[expect(clippy::too_many_arguments, reason = "the state of node's loop body")]
+    fn proto_layer(
+        &mut self,
+        cx: &mut Cx<'s>,
+        main: Local<'s, JsObject>,
+        obj: Local<'s, JsObject>,
+        keys: Local<'s, JsObject>,
+        n: u64,
+        above: &[Option<Local<'s, JsObject>>; 2],
+        recurse: usize,
+        out: &mut Vec<String>,
+    ) -> JsResult<()> {
+        for i in 0..n {
+            let k = cx.get_index(keys, i)?;
+            if k.as_string().is_some() && cx.to_rust_string(k)? == "constructor" {
+                continue;
+            }
+            let key = cx.to_property_key(k)?;
+            if cx.get_own_property(main, key)?.is_some() {
+                continue;
+            }
+            let mut seen = false;
+            for list in above.iter().flatten() {
+                let m = cx.get(*list, "length")?.as_number().unwrap_or(0.0) as u64;
+                for j in 0..m {
+                    let other = cx.get_index(*list, j)?;
+                    if cx.is_strictly_equal(other, k) {
+                        seen = true;
+                        break;
+                    }
+                }
+            }
+            if seen {
+                continue;
+            }
+            let Some(d) = cx.get_own_property(obj, key)? else {
+                continue;
+            };
+            if d.value.is_some_and(|v| v.is_callable()) {
+                continue;
+            }
+            let text = self.property_of(cx, obj, k, recurse, Extras::Object, main)?;
+            out.push(if self.colors {
+                format!("\u{1b}[2m{text}\u{1b}[22m")
+            } else {
+                text
+            });
+        }
+        Ok(())
+    }
+
+    /// node's `recurseTimes > ctx.depth && ctx.depth !== null` (false in a stack value: NaN).
+    fn depth_exceeded(&self, recurse: usize) -> bool {
+        !self.nan && self.p.depth.is_some_and(|d| (recurse as f64) > d)
+    }
+
+    /// node's `recurseTimes <= ctx.depth || ctx.depth === null` (in a stack value: only with
+    /// no depth limit).
+    fn depth_within(&self, recurse: usize) -> bool {
+        self.p
+            .depth
+            .is_none_or(|d| !self.nan && (recurse as f64) <= d)
+    }
+
+    fn value(&mut self, cx: &mut Cx<'s>, v: Local<'s>, recurse: usize) -> JsResult<String> {
+        match v.as_object() {
+            Some(o) => self.object(cx, o, recurse),
+            None if v.is_null() => self.style(cx, "null".to_string(), "null"),
+            None => self.primitive(cx, v),
+        }
+    }
+
+    /// node's `formatPrimitive`.
+    fn primitive(&mut self, cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
+        if let Some(s) = v.as_string() {
+            let text = cx.to_rust_string(s)?;
+            return self.string(cx, &text);
+        }
+        if let Some(n) = v.as_number() {
+            let t = number_text(cx, n, self.p.numeric_separator)?;
+            return self.style(cx, t, "number");
+        }
+        if let Some(s) = v.as_symbol() {
+            let d = cx.descriptive_string(s)?;
+            let t = cx.to_rust_string(d)?;
+            return self.style(cx, t, "symbol");
+        }
+        if v.is_undefined() {
+            return self.style(cx, "undefined".to_string(), "undefined");
+        }
+        if v.is_bool() {
+            let t = cx.to_rust_string(v)?;
+            return self.style(cx, t, "boolean");
+        }
+        if cx.type_of(v) == "bigint" {
+            let t = bigint_text(cx, v, self.p.numeric_separator)?;
+            return self.style(cx, t, "bigint");
+        }
+        cx.to_rust_string(v)
+    }
+
+    /// A string as `formatPrimitive` prints it: cut at `maxStringLength`, split at its line
+    /// breaks when it is long, quoted.
+    fn string(&mut self, cx: &mut Cx<'s>, text: &str) -> JsResult<String> {
+        let units = utf16_len(text);
+        let mut trailer = String::new();
+        let mut value = text.to_string();
+        let mut len = units;
+        let mut lone = false;
+        if (units as f64) > self.p.max_string {
+            let keep = self.p.max_string.max(0.0) as usize;
+            let remaining = units - keep.min(units);
+            let mut cut = String::new();
+            let mut n = 0;
+            for c in text.chars() {
+                let w = c.len_utf16();
+                if n + w > keep {
+                    if n < keep {
+                        // node's slice cuts a surrogate pair: a lone high surrogate.
+                        let mut buf = [0u16; 2];
+                        if let Some(hi) = c.encode_utf16(&mut buf).first() {
+                            cut.push_str(&format!("\u{fffe}{hi:x}"));
+                            lone = true;
+                        }
+                    }
+                    break;
+                }
+                cut.push(c);
+                n += w;
+            }
+            value = cut;
+            len = keep.min(units);
+            trailer = format!(
+                "... {remaining} more character{}",
+                if remaining > 1 { "s" } else { "" }
+            );
+        }
+        if self.p.compact != Compact::True
+            && len > MIN_LINE_LENGTH
+            && (len as f64) > self.p.break_length - self.indentation as f64 - 4.0
+        {
+            let mut parts: Vec<String> = Vec::new();
+            let mut rest = value.as_str();
+            while let Some(i) = rest.find('\n') {
+                let (line, tail) = rest.split_at(i + 1);
+                parts.push(line.to_string());
+                rest = tail;
+            }
+            if !rest.is_empty() || parts.is_empty() {
+                parts.push(rest.to_string());
+            }
+            let mut out: Vec<String> = Vec::with_capacity(parts.len());
+            for part in parts {
+                let q = escape_lone(quote(&part), lone);
+                out.push(self.style(cx, q, "string")?);
+            }
+            let sep = format!(" +\n{}", " ".repeat(self.indentation + 2));
+            return Ok(format!("{}{trailer}", out.join(&sep)));
+        }
+        let q = escape_lone(quote(&value), lone);
+        Ok(format!("{}{trailer}", self.style(cx, q, "string")?))
+    }
+
+    fn object(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        recurse: usize,
+    ) -> JsResult<String> {
+        // node passes `typedArray` to `formatRaw` of this value only (not to the value that a
+        // custom inspect function gives).
+        let typed_buffer = std::mem::take(&mut self.typed_buffer);
+        if self.p.custom_inspect
+            && let Some(s) = self.custom(cx, o, recurse)?
+        {
+            return Ok(s);
+        }
+        for i in 0..self.path_len {
+            if cx.is_strictly_equal(self.roots.get(i), o) {
+                let n = self.circular_index(cx, o);
+                return self.style(cx, format!("[Circular *{n}]"), "special");
+            }
+        }
+        self.typed_buffer = typed_buffer;
+        self.raw(cx, o, recurse)
+    }
+
+    /// node's custom inspect step of `formatValue`: `Some(text)` if `o` has a custom inspect
+    /// function that gave another value than `o`.
+    fn custom(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        recurse: usize,
+    ) -> JsResult<Option<String>> {
+        let key = custom_key(cx)?;
+        let f = cx.get(o, key)?;
+        if !f.is_callable() {
+            return Ok(None);
+        }
+        let rec = record(cx)?;
+        let util_inspect = cx.get(rec, "inspect")?;
+        if cx.is_strictly_equal(f, util_inspect) {
+            return Ok(None);
+        }
+        // node: `ObjectGetOwnPropertyDescriptor(value, 'constructor')?.value?.prototype !==
+        // value` (the value of an own data property only: no getter runs).
+        if let Some(d) = cx.get_own_property(o, "constructor")?
+            && let Some(c) = d.value.filter(|c| !c.is_undefined_or_null())
+        {
+            let p = cx.get_v(c, "prototype")?;
+            if cx.is_strictly_equal(p, o) {
+                return Ok(None);
+            }
+        }
+        let depth = match self.p.depth {
+            None => Local::null(),
+            Some(_) if self.nan => Local::number(f64::NAN),
+            Some(d) => Local::number(d - recurse as f64),
+        };
+        let object_proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
+        let cross = cx.is_proxy(o) || !inherits(cx, o, object_proto)?;
+        let options = self.user_options(cx, rec, cross)?;
+        let ret = cx.call(f, o, &[depth, options.into(), util_inspect])?;
+        if cx.is_strictly_equal(ret, o) {
+            return Ok(None);
+        }
+        if let Some(s) = ret.as_string() {
+            let t = cx.to_rust_string(s)?;
+            let ind = format!("\n{}", " ".repeat(self.indentation));
+            return Ok(Some(t.replace('\n', &ind)));
+        }
+        Ok(Some(self.value(cx, ret, recurse)?))
+    }
+
+    /// node's `getUserOptions(ctx, isCrossContext)`.
+    fn user_options(
+        &mut self,
+        cx: &mut Cx<'s>,
+        rec: Local<'s, JsObject>,
+        cross: bool,
+    ) -> JsResult<Local<'s, JsObject>> {
+        let stylize = match self.stylize {
+            Some(f) => f,
+            None => cx.get(rec, "stylizeNoColor")?,
+        };
+        let ret = cx.new_object();
+        cx.create_data_property_or_throw(ret, "stylize", stylize)?;
+        for (i, name) in OPTION_NAMES.iter().enumerate() {
+            let v = self.opts.get(i);
+            cx.create_data_property_or_throw(ret, *name, v)?;
+        }
+        if let Some(user) = self.opts.user {
+            copy_data_properties(cx, ret, user)?;
+        }
+        if cross {
+            cx.set_prototype_of(ret, Local::null())?;
+            let keys = cx.own_property_keys(ret)?;
+            let n = array_length(cx, keys.into())?;
+            for i in 0..n {
+                let k = cx.get_index(keys, i)?;
+                let key = cx.to_property_key(k)?;
+                let v = cx.get(ret, key)?;
+                if v.is_object() {
+                    cx.delete(ret, key)?;
+                }
+            }
+            let wrap = cx.get(rec, "crossStylize")?;
+            let s = cx.call(wrap, Local::undefined(), &[stylize])?;
+            cx.create_data_property_or_throw(ret, "stylize", s)?;
+        }
+        Ok(ret)
+    }
+
+    /// The number of the cycle target `o` (1 up), added if new.
+    fn circular_index(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> usize {
+        for i in 0..self.circular_len {
+            if cx.is_strictly_equal(self.roots.get(self.cap + i), o) {
+                return i + 1;
+            }
+        }
+        if self.circular_len < self.cap {
+            self.roots.set(self.cap + self.circular_len, o);
+            self.circular_len += 1;
+        }
+        self.circular_len
+    }
+
+    /// The circular number of `o` if a cycle named it.
+    fn circular_of(&self, cx: &Cx<'s>, o: Local<'s, JsObject>) -> Option<usize> {
+        (0..self.circular_len)
+            .find(|i| cx.is_strictly_equal(self.roots.get(self.cap + i), o))
+            .map(|i| i + 1)
+    }
+
+    /// The own keys of `o` that node prints (node's `getKeys`): the enumerable ones (all with
+    /// `showHidden`), strings (array indices left out if `skip_index`), then symbols. The key
+    /// values stay in the key array `keys` of the caller.
+    fn keys(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        skip_index: bool,
+    ) -> JsResult<(Local<'s, JsObject>, Vec<u32>)> {
+        let all = cx.own_property_keys(o)?;
+        let n = cx.get(all, "length")?.as_number().unwrap_or(0.0) as u32;
+        let mut picked: Vec<u32> = Vec::new();
+        for i in 0..n {
+            let k = cx.get_index(all, u64::from(i))?;
+            if skip_index && let Some(s) = k.as_string() {
+                let t = cx.to_rust_string(s)?;
+                if t.parse::<u32>()
+                    .is_ok_and(|n| n.to_string() == t && n != u32::MAX)
+                {
+                    continue;
+                }
+            }
+            let key = cx.to_property_key(k)?;
+            if self.p.show_hidden {
+                picked.push(i);
+                continue;
+            }
+            if cx
+                .get_own_property(o, key)?
+                .is_some_and(|d| d.enumerable == Some(true))
+            {
+                picked.push(i);
+            }
+        }
+        Ok((all.into(), picked))
+    }
+
+    /// The key text of the own property `k` of `o` (node's `formatProperty` name part).
+    fn key_name(&mut self, cx: &mut Cx<'s>, k: Local<'s>, enumerable: bool) -> JsResult<String> {
+        let name = match k.as_symbol() {
+            Some(s) => {
+                let d = cx.descriptive_string(s)?;
+                let t = cx.to_rust_string(d)?;
+                let t = escape_key_symbol(&t);
+                self.style(cx, t, "symbol")?
+            }
+            None => {
+                let t = cx.to_rust_string(k)?;
+                if is_ident_key(&t) {
+                    if t == "__proto__" {
+                        "['__proto__']".to_string()
+                    } else {
+                        self.style(cx, t, "name")?
+                    }
+                } else {
+                    let q = quote(&t);
+                    self.style(cx, q, "string")?
+                }
+            }
+        };
+        Ok(if enumerable {
+            name
+        } else {
+            format!("[{name}]")
+        })
+    }
+
+    /// `key: value` of the own property `k` of `o` (node's `formatProperty`).
+    fn property(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        k: Local<'s>,
+        recurse: usize,
+        extras: Extras,
+    ) -> JsResult<String> {
+        self.property_of(cx, o, k, recurse, extras, o)
+    }
+
+    /// [`Self::property`] with node's `original`: the `this` of a getter that the `getters`
+    /// option calls (the inspected object, for a prototype property).
+    fn property_of(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        k: Local<'s>,
+        recurse: usize,
+        extras: Extras,
+        original: Local<'s, JsObject>,
+    ) -> JsResult<String> {
+        let key = cx.to_property_key(k)?;
+        let enumerable = cx
+            .get_own_property(o, key)?
+            .is_none_or(|d| d.enumerable != Some(false));
+        let diff = if self.p.compact != Compact::True || extras != Extras::Object {
+            2
+        } else {
+            3
+        };
+        let shown = self.slot_text(cx, o, key, recurse, diff, original)?;
+        let name = self.key_name(cx, k, enumerable)?;
+        let extra = if diff == 3 && self.p.break_length < visible_len(&shown, self.colors) as f64 {
+            format!("\n{}", " ".repeat(self.indentation + 3))
+        } else {
+            " ".to_string()
+        };
+        Ok(format!("{name}:{extra}{shown}"))
+    }
+
+    /// The text of the own property `key` of `o`: its value, `[Getter]`, `[Setter]` or
+    /// `[Getter/Setter]` (with the value when the `getters` option asks for it).
+    fn slot_text(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        key: Local<'s, ep9_vm::JsKey>,
+        recurse: usize,
+        diff: usize,
+        original: Local<'s, JsObject>,
+    ) -> JsResult<String> {
+        let d = cx.get_own_property(o, key)?;
+        let Some(d) = d else {
+            return self.style(cx, "undefined".to_string(), "undefined");
+        };
+        let get = d.get.filter(|g| !g.is_undefined());
+        let set = d.set.filter(|s| !s.is_undefined());
+        if let Some(v) = d.value
+            && d.get.is_none()
+        {
+            self.indentation += diff;
+            let s = self.value(cx, v, recurse);
+            self.indentation -= diff;
+            return s;
+        }
+        if let Some(g) = get {
+            let label = if set.is_some() {
+                "Getter/Setter"
+            } else {
+                "Getter"
+            };
+            let call = match self.p.getters {
+                Getters::All => true,
+                Getters::Get => set.is_none(),
+                Getters::Set => set.is_some(),
+                Getters::Off => false,
+            };
+            if !call {
+                return self.style(cx, format!("[{label}]"), "special");
+            }
+            self.indentation += 2;
+            let r = self.getter_text(cx, g, original, label, recurse);
+            self.indentation -= 2;
+            return r;
+        }
+        if set.is_some() {
+            return self.style(cx, "[Setter]".to_string(), "special");
+        }
+        self.style(cx, "undefined".to_string(), "undefined")
+    }
+
+    /// node's `getters` form: `[Getter: 1]`, `[Getter] { a: 1 }`, `[Getter: <Inspection threw
+    /// (...)>]`. As node, one try holds the getter call and the format of its value, so a
+    /// throw of either gives the `<Inspection threw (...)>` form.
+    fn getter_text(
+        &mut self,
+        cx: &mut Cx<'s>,
+        g: Local<'s>,
+        o: Local<'s, JsObject>,
+        label: &str,
+        recurse: usize,
+    ) -> JsResult<String> {
+        match self.getter_value(cx, g, o, label, recurse) {
+            Ok(s) => Ok(s),
+            Err(t) => {
+                let e = cx.catch_exception(t)?;
+                let s = self.value(cx, e, recurse)?;
+                let open = self.style(cx, format!("[{label}:"), "special")?;
+                let close = self.style(cx, "]".to_string(), "special")?;
+                Ok(format!("{open} <Inspection threw ({s})>{close}"))
+            }
+        }
+    }
+
+    /// The try part of [`Self::getter_text`] (node's order of the `stylize` calls).
+    fn getter_value(
+        &mut self,
+        cx: &mut Cx<'s>,
+        g: Local<'s>,
+        o: Local<'s, JsObject>,
+        label: &str,
+        recurse: usize,
+    ) -> JsResult<String> {
+        let v = cx.call(g, o, &[])?;
+        if v.is_null() {
+            let open = self.style(cx, format!("[{label}:"), "special")?;
+            let n = self.style(cx, "null".to_string(), "null")?;
+            let close = self.style(cx, "]".to_string(), "special")?;
+            return Ok(format!("{open} {n}{close}"));
+        }
+        if v.is_object() {
+            let head = self.style(cx, format!("[{label}]"), "special")?;
+            let body = self.value(cx, v, recurse)?;
+            return Ok(format!("{head} {body}"));
+        }
+        let p = self.primitive(cx, v)?;
+        let open = self.style(cx, format!("[{label}:"), "special")?;
+        let close = self.style(cx, "]".to_string(), "special")?;
+        Ok(format!("{open} {p}{close}"))
+    }
+
+    /// node's `formatArray`: the elements up to `maxArrayLength` entries; from the first hole
+    /// on, node's `formatSpecialArray` ([`Self::sparse_items`]).
+    fn array_items(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        len: u64,
+        recurse: usize,
+        out: &mut Vec<String>,
+    ) -> JsResult<()> {
+        let max = self.p.max_array.max(0.0);
+        let shown = if (len as f64) < max { len } else { max as u64 };
+        for i in 0..shown {
+            let key = cx.to_property_key(Local::number(i as f64))?;
+            if cx.get_own_property(o, key)?.is_none() {
+                return self.sparse_items(cx, o, len, shown, i, recurse, out);
+            }
+            let s = self.slot_text(cx, o, key, recurse, 2, o)?;
+            out.push(s);
+        }
+        if len > shown {
+            out.push(more_items(len - shown));
+        }
+        Ok(())
+    }
+
+    /// node's `formatSpecialArray` from the hole at `index`: the own index keys that node's
+    /// `ObjectKeys` lists, in order, each run of holes as one `<n empty items>` entry, up to
+    /// `shown` entries in all; then the holes at the end, or `... n more items`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "node's formatSpecialArray inputs"
+    )]
+    fn sparse_items(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        len: u64,
+        shown: u64,
+        mut index: u64,
+        recurse: usize,
+        out: &mut Vec<String>,
+    ) -> JsResult<()> {
+        let mut list: Option<KeyWalk<'s>> = None;
+        while (out.len() as u64) < shown {
+            let Some(next) = next_index_key(cx, o, index, len, &mut list)? else {
+                break;
+            };
+            if next != index {
+                let n = next - index;
+                let t = format!("<{n} empty item{}>", if n > 1 { "s" } else { "" });
+                out.push(self.style(cx, t, "undefined")?);
+                index = next;
+                if out.len() as u64 == shown {
+                    break;
+                }
+            }
+            let key = cx.to_property_key(Local::number(index as f64))?;
+            let s = self.slot_text(cx, o, key, recurse, 2, o)?;
+            out.push(s);
+            index += 1;
+        }
+        let rest = len.saturating_sub(index);
+        if out.len() as u64 != shown {
+            if rest > 0 {
+                let t = format!("<{rest} empty item{}>", if rest > 1 { "s" } else { "" });
+                out.push(self.style(cx, t, "undefined")?);
+            }
+        } else if rest > 0 {
+            out.push(more_items(rest));
+        }
+        Ok(())
+    }
+
+    /// node's `Symbol.toStringTag` read of `formatRaw`: a string tag that is not an own
+    /// enumerable property (with `showHidden`: not an own property), else empty.
+    fn tag(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<String> {
+        let key = sym_well_known(cx, "toStringTag")?;
+        let t = match cx.get(o, key) {
+            Ok(t) => t,
+            Err(e) => {
+                cx.catch_exception(e)?;
+                return Ok(String::new());
+            }
+        };
+        let Some(s) = t.as_string() else {
+            return Ok(String::new());
+        };
+        let s = cx.to_rust_string(s)?;
+        if s.is_empty() {
+            return Ok(s);
+        }
+        let own = cx.get_own_property(o, key)?;
+        let hide = match own {
+            Some(d) => self.p.show_hidden || d.enumerable == Some(true),
+            None => false,
+        };
+        Ok(if hide { String::new() } else { s })
+    }
+
+    #[expect(clippy::too_many_lines, reason = "node's formatRaw is one function")]
+    fn raw(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>, recurse: usize) -> JsResult<String> {
+        let typed_buffer = std::mem::take(&mut self.typed_buffer);
+        let wants_proto = self.p.show_hidden && self.depth_within(recurse);
+        let mut proto: Option<Vec<String>> = wants_proto.then(Vec::new);
+        let ctor = self.ctor_name(cx, o, recurse, &mut proto)?;
+        // node resets an empty `protoProps` to undefined: empty here means none.
+        let proto = proto.unwrap_or_default();
+        let tag = self.tag(cx, o)?;
+        let class = cx.object_class(o);
+        let is_array = cx.is_array(o);
+        let typed = cx.typed_array_element(o).is_some();
+        let (keys, mut picked) = self.keys(cx, o, is_array || typed)?;
+        let c = ctor.as_deref();
+        let mut base = String::new();
+        let mut extras = Extras::Object;
+        let braces: (String, String);
+        let kind;
+        if is_array {
+            let len = cx.get(o, "length")?.as_number().unwrap_or(0.0) as u64;
+            let p = if c != Some("Array") || !tag.is_empty() {
+                prefix(c, &tag, "Array", &format!("({len})"))
+            } else {
+                String::new()
+            };
+            braces = (format!("{p}["), "]".to_string());
+            if len == 0 && (picked.is_empty() && proto.is_empty()) {
+                return Ok(format!("{}]", braces.0));
+            }
+            extras = Extras::Array;
+            kind = Kind::Array(len);
+        } else if typed {
+            let len = cx.typed_array_length(o)?.unwrap_or(0);
+            let fallback = if c.is_none() {
+                typed_name(cx.typed_array_element(o).unwrap_or(1))
+            } else {
+                ""
+            };
+            braces = (
+                format!("{}[", prefix(c, &tag, fallback, &format!("({len})"))),
+                "]".to_string(),
+            );
+            if len == 0 && picked.is_empty() && !self.p.show_hidden {
+                return Ok(format!("{}]", braces.0));
+            }
+            extras = Extras::Array;
+            kind = Kind::Typed(len, self.p.show_hidden);
+        } else if matches!(class, Some(ObjectClass::Map | ObjectClass::Set)) {
+            let cl = class.unwrap_or(ObjectClass::Map);
+            let size = cx.collection_size(o, cl)? as u64;
+            let fallback = if cl == ObjectClass::Map { "Map" } else { "Set" };
+            let p = prefix(c, &tag, fallback, &format!("({size})"));
+            if size == 0 && (picked.is_empty() && proto.is_empty()) {
+                return Ok(format!("{p}{{}}"));
+            }
+            braces = (format!("{p}{{"), "}".to_string());
+            kind = if cl == ObjectClass::Map {
+                Kind::Map
+            } else {
+                Kind::Set
+            };
+        } else {
+            let mut open = "{".to_string();
+            kind = if o.is_callable() {
+                base = function_base(cx, o, c, &tag)?;
+                if picked.is_empty() && proto.is_empty() {
+                    return self.style(cx, base, "special");
+                }
+                Kind::Plain
+            } else if c == Some("Object") {
+                if !tag.is_empty() {
+                    open = format!("{}{{", prefix(c, &tag, "Object", ""));
+                }
+                if picked.is_empty() && proto.is_empty() {
+                    return Ok(format!("{open}}}"));
+                }
+                Kind::Plain
+            } else if class == Some(ObjectClass::RegExp) {
+                let src = cx.get(o, "source")?;
+                let src = cx.to_rust_string(src)?;
+                let flags = cx.get(o, "flags")?;
+                let flags = cx.to_rust_string(flags)?;
+                base = format!("/{src}/{flags}");
+                let p = prefix(c, &tag, "RegExp", "");
+                if p != "RegExp " {
+                    base = format!("{p}{base}");
+                }
+                if (picked.is_empty() && proto.is_empty()) || self.depth_exceeded(recurse) {
+                    return self.style(cx, base, "regexp");
+                }
+                Kind::Plain
+            } else if class == Some(ObjectClass::Date) {
+                base = date_text(cx, o)?;
+                let p = prefix(c, &tag, "Date", "");
+                if p != "Date " {
+                    base = format!("{p}{base}");
+                }
+                if picked.is_empty() && proto.is_empty() {
+                    return self.style(cx, base, "date");
+                }
+                Kind::Plain
+            } else if is_error_like(cx, o)? {
+                base = self.error_text(cx, o, c, &tag, keys, &mut picked)?;
+                if picked.is_empty() && proto.is_empty() {
+                    return Ok(base);
+                }
+                Kind::Error
+            } else if cx.is_array_buffer(o) || cx.is_shared_array_buffer(o) {
+                let f = if cx.is_shared_array_buffer(o) {
+                    "SharedArrayBuffer"
+                } else {
+                    "ArrayBuffer"
+                };
+                let p = prefix(c, &tag, f, "");
+                if typed_buffer && picked.is_empty() && proto.is_empty() {
+                    let n = cx.get(o, "byteLength")?;
+                    let n = number_text(cx, n.as_number().unwrap_or(0.0), false)?;
+                    let n = self.style(cx, n, "number")?;
+                    return Ok(format!("{p}{{ [byteLength]: {n} }}"));
+                }
+                open = format!("{p}{{");
+                Kind::Buffer(!typed_buffer)
+            } else if cx.is_data_view(o) {
+                open = format!("{}{{", prefix(c, &tag, "DataView", ""));
+                Kind::DataView
+            } else if class == Some(ObjectClass::Promise) {
+                open = format!("{}{{", prefix(c, &tag, "Promise", ""));
+                Kind::Promise
+            } else if matches!(class, Some(ObjectClass::WeakMap | ObjectClass::WeakSet)) {
+                let f = if class == Some(ObjectClass::WeakMap) {
+                    "WeakMap"
+                } else {
+                    "WeakSet"
+                };
+                open = format!("{}{{", prefix(c, &tag, f, ""));
+                Kind::Weak
+            } else if let Some((ty, text)) = boxed(cx, o)? {
+                base = self.boxed_base(cx, o, ty, &text, c, &tag, &mut picked)?;
+                if picked.is_empty() && proto.is_empty() {
+                    return Ok(base);
+                }
+                Kind::Plain
+            } else {
+                let p = ctx_style(cx, o, c, &tag)?;
+                if picked.is_empty() && proto.is_empty() {
+                    return Ok(format!("{p}{{}}"));
+                }
+                open = format!("{p}{{");
+                Kind::Plain
+            };
+            braces = (open, "}".to_string());
+        }
+        if self.depth_exceeded(recurse) {
+            let style = match kind {
+                Kind::Array(_) => prefix(c, &tag, "Array", ""),
+                _ => ctx_style(cx, o, c, &tag)?,
+            };
+            let mut name = style.trim_end().to_string();
+            if c.is_some() {
+                name = format!("[{name}]");
+            }
+            return self.style(cx, name, "special");
+        }
+        if self.path_len >= self.cap {
+            let name = match c {
+                Some(c) => format!("[{c}]"),
+                None => "[Object: null prototype]".to_string(),
+            };
+            return self.style(cx, name, "special");
+        }
+        let recurse = recurse + 1;
+        self.roots.set(self.path_len, o);
+        self.path_len += 1;
+        self.current_depth = (!self.nan).then_some(recurse);
+        let r = self.entries(cx, o, kind, keys, &picked, recurse, extras);
+        self.path_len -= 1;
+        let mut output = r?;
+        output.extend(proto);
+        let mut braces = braces;
+        if let Some(n) = self.circular_of(cx, o) {
+            let reference = self.style(cx, format!("<ref *{n}>"), "special")?;
+            if self.p.compact != Compact::True {
+                base = if base.is_empty() {
+                    reference
+                } else {
+                    format!("{reference} {base}")
+                };
+            } else {
+                braces.0 = format!("{reference} {}", braces.0);
+            }
+        }
+        if self.p.sorted != 0 {
+            let n_keys = picked.len();
+            if extras == Extras::Object {
+                self.sort(cx, &mut output, 0)?;
+            } else if n_keys > 1 {
+                let start = output.len().saturating_sub(n_keys);
+                self.sort(cx, &mut output, start)?;
+            }
+        }
+        let res = self.reduce(cx, o, output, &base, &braces, extras, recurse)?;
+        self.spend(utf16_len(&res));
+        Ok(res)
+    }
+
+    /// node's budget check: when the text made at one indentation is over 2 ** 27 UTF-16
+    /// units, `ctx.depth` becomes -1 so the rest prints at the minimum (a huge object does not
+    /// make a huge string).
+    fn spend(&mut self, len: usize) {
+        let level = self.indentation;
+        let total = match self.budget.iter_mut().find(|(l, _)| *l == level) {
+            Some((_, b)) => {
+                *b += len;
+                *b
+            }
+            None => {
+                self.budget.push((level, len));
+                len
+            }
+        };
+        if total > 1 << 27 {
+            self.p.depth = Some(-1.0);
+        }
+    }
+
+    /// node's `ctx.sorted`: the entries from `start` on, in the default order or by the
+    /// comparator (called as `Array.prototype.sort` calls it).
+    fn sort(&mut self, cx: &mut Cx<'s>, output: &mut [String], start: usize) -> JsResult<()> {
+        let Some(part) = output.get_mut(start..) else {
+            return Ok(());
+        };
+        if self.p.sorted == 1 {
+            part.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            return Ok(());
+        }
+        let arr = cx.new_array();
+        for (i, s) in part.iter().enumerate() {
+            let v = cx.new_string(s)?;
+            cx.set_index(arr, i as u64, v, true)?;
+        }
+        // node's `ArrayPrototypeSort` (taken when lib/inspect.js ran, RT-PRIMORDIALS).
+        let sort = primordial(cx, "ArrayPrototypeSort")?;
+        let cmp = self.opts.get(SORTED);
+        cx.call(sort, arr, &[cmp])?;
+        for (i, s) in part.iter_mut().enumerate() {
+            let v = cx.get_index(arr, i as u64)?;
+            *s = cx.to_rust_string(v)?;
+        }
+        Ok(())
+    }
+
+    /// node's `getBoxedBase`: `[Number: 1]`, `[String: 'a']` (its index keys and `length` are
+    /// not shown).
+    #[expect(clippy::too_many_arguments, reason = "node's getBoxedBase inputs")]
+    fn boxed_base(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        ty: &str,
+        inner: &str,
+        ctor: Option<&str>,
+        tag: &str,
+        picked: &mut Vec<u32>,
+    ) -> JsResult<String> {
+        let (fallback, style) = match ty {
+            "number" => ("Number", "number"),
+            "string" => ("String", "string"),
+            "boolean" => ("Boolean", "boolean"),
+            "bigint" => ("BigInt", "bigint"),
+            _ => ("Symbol", "symbol"),
+        };
+        if ty == "string" {
+            // node: the index keys of a String object are its characters; they are not shown.
+            let len = cx.get(o, "length")?.as_number().unwrap_or(0.0) as u64;
+            let all = cx.own_property_keys(o)?;
+            let mut keep: Vec<u32> = Vec::new();
+            for at in picked.iter() {
+                let k = cx.get_index(all, u64::from(*at))?;
+                if let Some(s) = k.as_string() {
+                    let t = cx.to_rust_string(s)?;
+                    if t.parse::<u64>()
+                        .is_ok_and(|n| n < len && n.to_string() == t)
+                    {
+                        continue;
+                    }
+                    if t == "length" {
+                        continue;
+                    }
+                }
+                keep.push(*at);
+            }
+            *picked = keep;
+        }
+        let mut base = format!("[{fallback}");
+        if Some(fallback) != ctor {
+            match ctor {
+                None => base.push_str(" (null prototype)"),
+                Some(c) => base.push_str(&format!(" ({c})")),
+            }
+        }
+        base.push_str(&format!(": {inner}]"));
+        if !tag.is_empty() && Some(tag) != ctor {
+            base.push_str(&format!(" [{tag}]"));
+        }
+        if !picked.is_empty() || self.stylize.is_none() {
+            return Ok(base);
+        }
+        self.style(cx, base, style)
+    }
+
+    /// node's `formatError` (in part): the stack (or `[Name: message]`), with node's
+    /// `improveStack` head, the stack lines indented at the current level, and the keys
+    /// `stack`, `message` and `name` taken out when the stack has them; an own `cause` and an
+    /// own array `errors` are added. When node's `getStackString` throws, node's
+    /// `ObjectPrototypeToString(err)` (`[object Error]`) with the keys as they are.
+    fn error_text(
+        &mut self,
+        cx: &mut Cx<'s>,
+        e: Local<'s, JsObject>,
+        ctor: Option<&str>,
+        tag: &str,
+        keys: Local<'s, JsObject>,
+        picked: &mut Vec<u32>,
+    ) -> JsResult<String> {
+        let stack = match self.stack_string(cx, e) {
+            Ok(s) => s,
+            Err(t) => {
+                cx.catch_exception(t)?;
+                let f = primordial(cx, "ObjectPrototypeToString")?;
+                let s = cx.call(f, e, &[])?;
+                return cx.to_rust_string(s);
+            }
+        };
+        let message = match cx.get(e, "message") {
+            Ok(m) => Some(m),
+            Err(t) => {
+                cx.catch_exception(t)?;
+                None
+            }
+        };
+        let name = match cx.get(e, "name") {
+            Ok(m) => Some(m),
+            Err(t) => {
+                cx.catch_exception(t)?;
+                None
+            }
+        };
+        if !self.p.show_hidden && !picked.is_empty() {
+            let mut keep: Vec<u32> = Vec::with_capacity(picked.len());
+            for at in picked.iter() {
+                let k = cx.get_index(keys, u64::from(*at))?;
+                let t = match k.as_string() {
+                    Some(s) => cx.to_rust_string(s)?,
+                    None => {
+                        keep.push(*at);
+                        continue;
+                    }
+                };
+                let drop = match t.as_str() {
+                    "stack" => true,
+                    "message" | "name" => {
+                        let v = if t == "message" { message } else { name };
+                        match v {
+                            None => false,
+                            Some(v) => match v.as_string() {
+                                Some(s) => stack.contains(&cx.to_rust_string(s)?),
+                                None => true,
+                            },
+                        }
+                    }
+                    _ => false,
+                };
+                if !drop {
+                    keep.push(*at);
+                }
+            }
+            *picked = keep;
+        }
+        // node: an own `cause` and an own array `errors` are shown (as `[cause]`, `[errors]`
+        // when not enumerable).
+        if cx.get_own_property(e, "cause")?.is_some() {
+            self.push_key(cx, keys, picked, "cause")?;
+        }
+        match cx.get(e, "errors") {
+            Ok(v) if cx.is_array(v) => {
+                if cx.get_own_property(e, "errors")?.is_some() {
+                    self.push_key(cx, keys, picked, "errors")?;
+                }
+            }
+            Ok(_) => {}
+            Err(t) => {
+                cx.catch_exception(t)?;
+            }
+        }
+        let name_text = match name {
+            Some(n) if !n.is_undefined_or_null() => cx.to_rust_string(n)?,
+            _ => "Error".to_string(),
+        };
+        let mut stack = improve_stack(&stack, ctor, &name_text, tag);
+        let msg = match message {
+            Some(m) if cx.to_boolean(m) => Some(cx.to_rust_string(m)?),
+            _ => None,
+        };
+        // node: `(message && stack.indexOf(message)) || -1`, past the message when found.
+        let pos = msg
+            .as_deref()
+            .and_then(|m| stack.find(m).filter(|p| *p > 0).map(|p| p + m.len()))
+            .unwrap_or(0);
+        let frames = stack.get(pos..).and_then(|s| s.find("\n    at"));
+        if frames.is_none() {
+            stack = format!("[{stack}]");
+        }
+        if self.indentation != 0 {
+            let ind = format!("\n{}", " ".repeat(self.indentation));
+            stack = stack.replace('\n', &ind);
+        }
+        Ok(stack)
+    }
+
+    /// node's `getStackString`: the `stack` of `e` (a read that throws counts as none) when it
+    /// is a string; for another truthy value, `Error.prototype.toString` of `e`, a line break,
+    /// 4 spaces and the value ([`Self::stack_value`]); else `Error.prototype.toString` of `e`.
+    fn stack_string(&mut self, cx: &mut Cx<'s>, e: Local<'s, JsObject>) -> JsResult<String> {
+        let stack = match cx.get(e, "stack") {
+            Ok(s) => s,
+            Err(t) => {
+                cx.catch_exception(t)?;
+                Local::undefined()
+            }
+        };
+        if !cx.to_boolean(stack) {
+            return error_to_string(cx, e);
+        }
+        if let Some(s) = stack.as_string() {
+            return cx.to_rust_string(s);
+        }
+        let r = self.stack_value(cx, e, stack)?;
+        let head = error_to_string(cx, e)?;
+        Ok(format!("{head}\n    {r}"))
+    }
+
+    /// The stack value `v` of the error `e` as node's `getStackString` formats it: `e` on the
+    /// path (a cycle back to it prints `[Circular *n]`), 4 more spaces of indentation and node's
+    /// `recurseTimes` undefined (see [`Inspector::nan`]). With no depth limit, the path can
+    /// pass this call's list: the value gets a list of `MAX_PATH` slots (as `depth: null`),
+    /// with the path and the cycle targets copied in, and the new cycle targets copied back.
+    fn stack_value(
+        &mut self,
+        cx: &mut Cx<'s>,
+        e: Local<'s, JsObject>,
+        v: Local<'s>,
+    ) -> JsResult<String> {
+        if self.cap >= MAX_PATH {
+            return self.stack_value_here(cx, e, v);
+        }
+        let roots = cx.scratch_list();
+        for _ in 0..MAX_PATH * 2 {
+            roots.push(Local::undefined());
+        }
+        for i in 0..self.path_len {
+            roots.set(i, self.roots.get(i));
+        }
+        for i in 0..self.circular_len {
+            roots.set(MAX_PATH + i, self.roots.get(self.cap + i));
+        }
+        let mut inner = Inspector {
+            roots: &roots,
+            cap: MAX_PATH,
+            path_len: self.path_len,
+            circular_len: self.circular_len,
+            indentation: self.indentation,
+            current_depth: self.current_depth,
+            nan: self.nan,
+            opts: self.opts,
+            p: self.p,
+            stylize: self.stylize,
+            colors: self.colors,
+            budget: std::mem::take(&mut self.budget),
+            typed_buffer: false,
+        };
+        let r = inner.stack_value_here(cx, e, v);
+        let n = inner.circular_len.min(self.cap);
+        for i in self.circular_len..n {
+            self.roots.set(self.cap + i, roots.get(MAX_PATH + i));
+        }
+        self.circular_len = n;
+        self.budget = std::mem::take(&mut inner.budget);
+        self.p.depth = inner.p.depth;
+        self.current_depth = inner.current_depth;
+        r
+    }
+
+    /// [`Self::stack_value`] on this inspector's list.
+    fn stack_value_here(
+        &mut self,
+        cx: &mut Cx<'s>,
+        e: Local<'s, JsObject>,
+        v: Local<'s>,
+    ) -> JsResult<String> {
+        if self.path_len >= self.cap {
+            // ep9's path limit (`MAX_PATH` objects; node goes on until its stack overflows).
+            return self.style(cx, "[Object]".to_string(), "special");
+        }
+        self.roots.set(self.path_len, e);
+        self.path_len += 1;
+        let nan = std::mem::replace(&mut self.nan, true);
+        self.indentation += 4;
+        let r = self.value(cx, v, 0);
+        self.indentation -= 4;
+        self.nan = nan;
+        self.path_len -= 1;
+        r
+    }
+
+    /// Adds the own key `name` (an index into `keys`) to `picked` if it is not there.
+    fn push_key(
+        &mut self,
+        cx: &mut Cx<'s>,
+        keys: Local<'s, JsObject>,
+        picked: &mut Vec<u32>,
+        name: &str,
+    ) -> JsResult<()> {
+        let n = array_length(cx, keys)? as u32;
+        for i in 0..n {
+            let k = cx.get_index(keys, u64::from(i))?;
+            if let Some(s) = k.as_string()
+                && cx.to_rust_string(s)? == name
+            {
+                if !picked.contains(&i) {
+                    picked.push(i);
+                }
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// node's `formatArrayBuffer`: `[Uint8Contents]: <01 02 ...>` (the first `maxArrayLength`
+    /// bytes in hex) or `(detached)`.
+    fn buffer_contents(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<String> {
+        if cx.is_detached_buffer(o) {
+            return self.style(cx, "(detached)".to_string(), "special");
+        }
+        let len = cx.array_buffer_byte_length(o)?;
+        let max = self.p.max_array;
+        let shown = if (len as f64) < max {
+            len
+        } else {
+            max.max(0.0) as u64
+        };
+        let mut text = String::with_capacity(shown as usize * 3);
+        for i in 0..shown {
+            // Element row 1 is Uint8.
+            let b = cx.get_value_from_buffer(o, i, 1, true)?;
+            let b = b.as_number().unwrap_or(0.0) as u8;
+            if i > 0 {
+                text.push(' ');
+            }
+            text.push_str(&format!("{b:02x}"));
+        }
+        let remaining = len as f64 - max;
+        if remaining > 0.0 {
+            let plural = if remaining > 1.0 { "s" } else { "" };
+            text.push_str(&format!(" ... {remaining} more byte{plural}"));
+        }
+        let label = self.style(cx, "[Uint8Contents]".to_string(), "special")?;
+        Ok(format!("{label}: <{text}>"))
+    }
+
+    /// node's `formatExtraProperties`: `[key]: value` of `o[key]` (when the read or the format
+    /// throws, of `o.buffer[key]`), `typed` as node's `typedArray` argument.
+    fn extra_property(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        key: &str,
+        recurse: usize,
+        typed: bool,
+    ) -> JsResult<String> {
+        let first = match cx.get(o, key) {
+            Ok(v) => self.extra_value(cx, v, recurse, typed),
+            Err(t) => Err(t),
+        };
+        let str = match first {
+            Ok(s) => s,
+            Err(t) => {
+                cx.catch_exception(t)?;
+                let buffer = cx.get(o, "buffer")?;
+                let v = match buffer.as_object() {
+                    Some(b) => cx.get(b, key)?,
+                    None => {
+                        let b = cx.to_object(buffer)?;
+                        cx.get(b, key)?
+                    }
+                };
+                self.extra_value(cx, v, recurse, typed)?
+            }
+        };
+        let name = self.style(cx, format!("[{key}]"), "string")?;
+        Ok(format!("{name}: {str}"))
+    }
+
+    /// The value part of [`Self::extra_property`] (two more spaces of indentation).
+    fn extra_value(
+        &mut self,
+        cx: &mut Cx<'s>,
+        v: Local<'s>,
+        recurse: usize,
+        typed: bool,
+    ) -> JsResult<String> {
+        self.indentation += 2;
+        self.typed_buffer = typed;
+        let r = self.value(cx, v, recurse);
+        self.typed_buffer = false;
+        self.indentation -= 2;
+        r
+    }
+
+    /// node's formatter output for `kind` (the items, the bytes, the extra keys), then the own
+    /// keys `picked` of `keys`.
+    #[expect(clippy::too_many_arguments, reason = "node's formatter inputs")]
+    fn entries(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        kind: Kind,
+        keys: Local<'s, JsObject>,
+        picked: &[u32],
+        recurse: usize,
+        extras: Extras,
+    ) -> JsResult<Vec<String>> {
+        let mut out: Vec<String> = Vec::new();
+        match kind {
+            Kind::Array(len) => self.array_items(cx, o, len, recurse, &mut out)?,
+            Kind::Typed(len, _) => {
+                let max = self.p.max_array.max(0.0);
+                let shown = if (len as f64) < max { len } else { max as u64 };
+                for i in 0..shown {
+                    let v = cx.get_index(o, i)?;
+                    let s = self.primitive(cx, v)?;
+                    out.push(s);
+                }
+                if len > shown {
+                    let rest = len - shown;
+                    out.push(format!(
+                        "... {rest} more item{}",
+                        if rest > 1 { "s" } else { "" }
+                    ));
+                }
+            }
+            Kind::Map | Kind::Set => {
+                let class = if matches!(kind, Kind::Map) {
+                    ObjectClass::Map
+                } else {
+                    ObjectClass::Set
+                };
+                let size = cx.collection_size(o, class)? as u64;
+                let max = self.p.max_array.max(0.0);
+                let shown = if (size as f64) < max {
+                    size
+                } else {
+                    max as u64
+                };
+                let mut cur = cx.collection_cursor(o, class)?;
+                self.indentation += 2;
+                let mut n = 0u64;
+                while let Some((key, value)) = cx.collection_next(&mut cur) {
+                    if n >= shown {
+                        break;
+                    }
+                    let ks = self.value(cx, key, recurse)?;
+                    if class == ObjectClass::Map {
+                        let vs = self.value(cx, value, recurse)?;
+                        out.push(format!("{ks} => {vs}"));
+                    } else {
+                        out.push(ks);
+                    }
+                    n += 1;
+                }
+                self.indentation -= 2;
+                let rest = size - shown;
+                if rest > 0 {
+                    out.push(format!(
+                        "... {rest} more item{}",
+                        if rest > 1 { "s" } else { "" }
+                    ));
+                }
+            }
+            Kind::Promise => match cx.promise_state(o)? {
+                PromiseState::Pending => out.push(self.style(cx, "<pending>".into(), "special")?),
+                state => {
+                    let v = cx.promise_result(o)?;
+                    self.indentation += 2;
+                    let s = self.value(cx, v, recurse);
+                    self.indentation -= 2;
+                    let s = s?;
+                    out.push(if state == PromiseState::Rejected {
+                        let r = self.style(cx, "<rejected>".into(), "special")?;
+                        format!("{r} {s}")
+                    } else {
+                        s
+                    });
+                }
+            },
+            Kind::Weak => out.push(self.style(cx, "<items unknown>".into(), "special")?),
+            Kind::Buffer(true) => {
+                let s = self.buffer_contents(cx, o)?;
+                out.push(s);
+            }
+            Kind::Plain | Kind::Error | Kind::Buffer(false) | Kind::DataView => {}
+        }
+        let (extra, typed): (&[&str], bool) = match kind {
+            Kind::Typed(_, true) => (
+                &[
+                    "BYTES_PER_ELEMENT",
+                    "length",
+                    "byteLength",
+                    "byteOffset",
+                    "buffer",
+                ],
+                true,
+            ),
+            Kind::Buffer(contents) => (&["byteLength"], !contents),
+            Kind::DataView => (&["byteLength", "byteOffset", "buffer"], false),
+            _ => (&[], false),
+        };
+        for key in extra {
+            let s = self.extra_property(cx, o, key, recurse, typed)?;
+            out.push(s);
+        }
+        for at in picked {
+            let k = cx.get_index(keys, u64::from(*at))?;
+            let s = self.property(cx, o, k, recurse, extras)?;
+            out.push(s);
+        }
+        Ok(out)
+    }
+
+    /// node's `reduceToSingleString`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "node's reduceToSingleString inputs"
+    )]
+    fn reduce(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        output: Vec<String>,
+        base: &str,
+        braces: &(String, String),
+        extras: Extras,
+        recurse: usize,
+    ) -> JsResult<String> {
+        let base_sp = if base.is_empty() {
+            String::new()
+        } else {
+            format!("{base} ")
+        };
+        if self.p.compact != Compact::True {
+            let mut output = output;
+            if let Compact::Num(c) = self.p.compact
+                && c >= 1.0
+            {
+                let entries = output.len();
+                if extras == Extras::Array && entries > 6 {
+                    output = self.group(cx, o, output)?;
+                }
+                // node: `ctx.currentDepth - recurseTimes < ctx.compact` (false when NaN).
+                let near = self
+                    .current_depth
+                    .is_some_and(|d| (d as f64) - (recurse as f64) < c);
+                if near && entries == output.len() {
+                    let start = output.len()
+                        + self.indentation
+                        + utf16_len(&braces.0)
+                        + utf16_len(base)
+                        + 10;
+                    if self.below_break_length(&output, start, base) {
+                        let joined = output.join(", ");
+                        if !joined.contains('\n') {
+                            return Ok(format!("{base_sp}{} {joined} {}", braces.0, braces.1));
+                        }
+                    }
+                }
+            }
+            let ind = format!("\n{}", " ".repeat(self.indentation));
+            let sep = format!(",{ind}  ");
+            return Ok(format!(
+                "{base_sp}{}{ind}  {}{ind}{}",
+                braces.0,
+                output.join(&sep),
+                braces.1
+            ));
+        }
+        if self.below_break_length(&output, 0, base) {
+            let b = if base.is_empty() {
+                String::new()
+            } else {
+                format!(" {base}")
+            };
+            return Ok(format!(
+                "{}{b} {} {}",
+                braces.0,
+                output.join(", "),
+                braces.1
+            ));
+        }
+        let ind = " ".repeat(self.indentation);
+        let ln = if base.is_empty() && utf16_len(&braces.0) == 1 {
+            " ".to_string()
+        } else {
+            let b = if base.is_empty() {
+                String::new()
+            } else {
+                format!(" {base}")
+            };
+            format!("{b}\n{ind}  ")
+        };
+        Ok(format!(
+            "{}{ln}{} {}",
+            braces.0,
+            output.join(&format!(",\n{ind}  ")),
+            braces.1
+        ))
+    }
+
+    /// node's `isBelowBreakLength`.
+    fn below_break_length(&self, output: &[String], start: usize, base: &str) -> bool {
+        let bl = self.p.break_length;
+        if bl == f64::INFINITY {
+            if !base.is_empty() && base.contains('\n') {
+                return false;
+            }
+            return !output.iter().any(|s| s.contains('\n'));
+        }
+        let mut total = output.len() + start;
+        if (total + output.len()) as f64 > bl {
+            return false;
+        }
+        for e in output {
+            let room = bl - total as f64;
+            let cap = if room >= 1e15 {
+                usize::MAX
+            } else {
+                room as usize
+            };
+            total += visible_len_capped(e, self.colors, cap);
+            if total as f64 > bl {
+                return false;
+            }
+        }
+        base.is_empty() || !base.contains('\n')
+    }
+
+    /// node's `groupArrayElements`: more than 6 short items go into columns.
+    fn group(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        output: Vec<String>,
+    ) -> JsResult<Vec<String>> {
+        let mut total = 0usize;
+        let mut max_len = 0usize;
+        // node: `ctx.maxArrayLength < output.length` keeps the last entry out of the grid (the
+        // "... more items" entry, or with no cut the last extra key, as node does).
+        let more = self.p.max_array < output.len() as f64;
+        let out_len = if more { output.len() - 1 } else { output.len() };
+        let sep_space = 2usize;
+        let data_len: Vec<usize> = output
+            .iter()
+            .take(out_len)
+            .map(|s| visible_len(s, self.colors))
+            .collect::<Vec<usize>>();
+        for len in &data_len {
+            total += len + sep_space;
+            max_len = max_len.max(*len);
+        }
+        let actual_max = max_len + sep_space;
+        let bl = self.p.break_length;
+        if ((actual_max * 3 + self.indentation) as f64) < bl
+            && (total as f64 / actual_max as f64 > 5.0 || max_len <= 6)
+        {
+            let approx_char_heights = 2.5f64;
+            let average_bias = (actual_max as f64 - total as f64 / output.len() as f64).sqrt();
+            let biased_max = (actual_max as f64 - 3.0 - average_bias).max(1.0);
+            let columns = ((approx_char_heights * biased_max * out_len as f64).sqrt() / biased_max)
+                .round()
+                .min(((bl - self.indentation as f64) / actual_max as f64).floor())
+                .min(match self.p.compact {
+                    Compact::Num(c) => c * 4.0,
+                    _ => f64::NAN,
+                })
+                .min(15.0);
+            let columns = if columns.is_nan() {
+                0
+            } else {
+                columns as usize
+            };
+            if columns <= 1 {
+                return Ok(output);
+            }
+            let mut max_line: Vec<usize> = Vec::with_capacity(columns);
+            for i in 0..columns {
+                let mut line = 0usize;
+                let mut j = i;
+                while j < out_len {
+                    line = line.max(data_len.get(j).copied().unwrap_or(0));
+                    j += columns;
+                }
+                max_line.push(line + sep_space);
+            }
+            // Numbers and bigints go to the right; any other item puts all to the left.
+            let mut pad_start = true;
+            for i in 0..output.len() {
+                let v = cx.get_index(o, i as u64)?;
+                let t = cx.type_of(v);
+                if t != "number" && t != "bigint" {
+                    pad_start = false;
+                    break;
+                }
+            }
+            let mut tmp: Vec<String> = Vec::new();
+            let mut i = 0;
+            while i < out_len {
+                let max = (i + columns).min(out_len);
+                let mut line = String::new();
+                // node pads `${output[j]}, ` to `maxLineLength[j - i] + output[j].length -
+                // dataLen[j]` units, so the fill is `maxLineLength[j - i] - 2 - dataLen[j]`
+                // spaces, with no unit of `output[j]` itself (bytes, chars, colors) in it.
+                let fill = |col: usize, j: usize| {
+                    let w = max_line.get(col).copied().unwrap_or(0);
+                    w.saturating_sub(sep_space + data_len.get(j).copied().unwrap_or(0))
+                };
+                for j in i..max - 1 {
+                    let cell = format!("{}, ", output.get(j).map_or("", String::as_str));
+                    line.push_str(&pad(&cell, fill(j - i, j), pad_start));
+                }
+                let last = output.get(max - 1).map_or("", String::as_str);
+                if pad_start {
+                    line.push_str(&pad(last, fill(max - 1 - i, max - 1), true));
+                } else {
+                    line.push_str(last);
+                }
+                tmp.push(line);
+                i += columns;
+            }
+            if more && let Some(last) = output.last() {
+                tmp.push(last.clone());
+            }
+            return Ok(tmp);
+        }
+        Ok(output)
+    }
+}
+
+/// node's `remainingText`: `... n more item(s)`.
+fn more_items(n: u64) -> String {
+    format!("... {n} more item{}", if n > 1 { "s" } else { "" })
+}
+
+/// Indices probed one by one before [`next_index_key`] reads the own key list.
+const PROBE: u64 = 64;
+
+/// The own key list of an array that [`next_index_key`] walks: the keys, their count and the
+/// next position.
+type KeyWalk<'s> = (Local<'s, JsObject>, u64, u64);
+
+/// The first index `j` in `from..len` that is an own enumerable property of `o` (a key of
+/// node's `ObjectKeys`), else `None`. A short run of holes is probed index by index; past
+/// `PROBE` holes, the own key list (made once, in `list`) is walked in order, as node walks
+/// `ObjectKeys`: a key that is not an index ends the walk.
+fn next_index_key<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    from: u64,
+    len: u64,
+    list: &mut Option<KeyWalk<'s>>,
+) -> JsResult<Option<u64>> {
+    if list.is_none() {
+        let stop = len.min(from.saturating_add(PROBE));
+        for j in from..stop {
+            let key = cx.to_property_key(Local::number(j as f64))?;
+            if cx
+                .get_own_property(o, key)?
+                .is_some_and(|d| d.enumerable == Some(true))
+            {
+                return Ok(Some(j));
+            }
+        }
+        if stop >= len {
+            return Ok(None);
+        }
+        let keys = cx.own_property_keys(o)?;
+        let n = array_length(cx, keys.into())?;
+        *list = Some((keys.into(), n, 0));
+    }
+    let Some((keys, n, at)) = list.as_mut() else {
+        return Ok(None);
+    };
+    while *at < *n {
+        let k = cx.get_index(*keys, *at)?;
+        *at += 1;
+        let Some(s) = k.as_string() else {
+            return Ok(None);
+        };
+        let t = cx.to_rust_string(s)?;
+        // node's `numberRegExp` (/^(0|[1-9][0-9]*)$/) and its 2 ** 32 - 2 limit.
+        let canonical = t == "0"
+            || (t.starts_with(|c: char| ('1'..='9').contains(&c))
+                && t.bytes().all(|b| b.is_ascii_digit()));
+        let Some(j) = t
+            .parse::<u64>()
+            .ok()
+            .filter(|j| canonical && *j <= 4_294_967_294)
+        else {
+            return Ok(None);
+        };
+        if j < from {
+            continue;
+        }
+        if j >= len {
+            return Ok(None);
+        }
+        let key = cx.to_property_key(k)?;
+        if cx
+            .get_own_property(o, key)?
+            .is_some_and(|d| d.enumerable == Some(true))
+        {
+            return Ok(Some(j));
+        }
+    }
+    Ok(None)
+}
+
+/// `s` with `fill` spaces at the start or the end.
+fn pad(s: &str, fill: usize, start: bool) -> String {
+    let fill = " ".repeat(fill);
+    if start {
+        format!("{fill}{s}")
+    } else {
+        format!("{s}{fill}")
+    }
+}
+
+/// node prints a lone surrogate of a cut string as `\uXXXX` (lower-case hex); `string` marks
+/// it with U+FFFE before the hex digits (`lone`), and this writes the escape.
+fn escape_lone(s: String, lone: bool) -> String {
+    if !lone {
+        return s;
+    }
+    match s.rfind('\u{fffe}') {
+        Some(i) => format!(
+            "{}\\u{}",
+            s.get(..i).unwrap_or_default(),
+            s.get(i + 3..).unwrap_or_default()
+        ),
+        None => s,
+    }
+}
+
+/// node's escape of a symbol key's text (`strEscapeSequencesReplacer` with `escapeFn`).
+fn escape_key_symbol(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        let n = c as u32;
+        match c {
+            '\'' => out.push_str("\\'"),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            _ if n < 0x20 || (0x7f..=0x9f).contains(&n) => out.push_str(&format!("\\x{n:02X}")),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The TypedArray name of a Table 71 row.
+fn typed_name(row: u8) -> &'static str {
+    match row {
+        0 => "Int8Array",
+        1 => "Uint8Array",
+        2 => "Uint8ClampedArray",
+        3 => "Int16Array",
+        4 => "Uint16Array",
+        5 => "Int32Array",
+        6 => "Uint32Array",
+        7 => "BigInt64Array",
+        8 => "BigUint64Array",
+        9 => "Float16Array",
+        10 => "Float32Array",
+        _ => "Float64Array",
+    }
+}
+
+/// node's `getCtxStyle`: with no constructor, the fallback is V8's GetConstructorName
+/// (`internal_constructor_name`), `Object` when it equals the tag.
+fn ctx_style<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    ctor: Option<&str>,
+    tag: &str,
+) -> JsResult<String> {
+    if ctor.is_some() {
+        return Ok(prefix(ctor, tag, "", ""));
+    }
+    let mut fallback = internal_constructor_name(cx, o)?;
+    if fallback == tag {
+        fallback = "Object".to_string();
+    }
+    Ok(prefix(ctor, tag, &fallback, ""))
+}
+
+/// V8's JSReceiver::GetConstructorName for an object with no constructor on its chain: an own
+/// `@@toStringTag` data property that is a string on the chain (no getter runs), a
+/// `constructor` data property of a prototype (a function whose name is not empty or
+/// `Object`), else the class name (`Array`, `Function`, `Object`).
+fn internal_constructor_name<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<String> {
+    let tag_key = sym_well_known(cx, "toStringTag")?;
+    let mut p = o;
+    for _ in 0..1000 {
+        if cx.is_proxy(p) {
+            break;
+        }
+        if let Some(d) = cx.get_own_property(p, tag_key)?
+            && let Some(s) = d.value.and_then(|v| v.as_string())
+        {
+            return cx.to_rust_string(s);
+        }
+        if !cx.is_strictly_equal(p, o)
+            && let Some(d) = cx.get_own_property(p, "constructor")?
+            && let Some(f) = d
+                .value
+                .filter(Local::is_callable)
+                .and_then(|v| v.as_object())
+        {
+            let name = cx.get(f, "name")?;
+            if let Some(s) = name.as_string() {
+                let s = cx.to_rust_string(s)?;
+                if !s.is_empty() && s != "Object" {
+                    return Ok(s);
+                }
+            }
+        }
+        match cx.get_prototype_of(p)?.as_object() {
+            Some(next) => p = next,
+            None => break,
+        }
+    }
+    Ok(if cx.is_array(o) {
+        "Array"
+    } else if o.is_callable() {
+        "Function"
+    } else {
+        "Object"
+    }
+    .to_string())
+}
+
+/// The type and inner text of a boxed primitive (`Number`, `String`, `Boolean`, `BigInt`,
+/// `Symbol` object), or `None`.
+fn boxed<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<Option<(&'static str, String)>> {
+    if let Some(p) = cx.primitive_data(o) {
+        if let Some(s) = p.as_string() {
+            let t = cx.to_rust_string(s)?;
+            return Ok(Some(("string", quote(&t))));
+        }
+        if let Some(n) = p.as_number() {
+            return Ok(Some(("number", number_text(cx, n, false)?)));
+        }
+        if p.is_bool() {
+            return Ok(Some(("boolean", cx.to_rust_string(p)?)));
+        }
+        if cx.type_of(p) == "bigint" {
+            return Ok(Some(("bigint", bigint_text(cx, p, false)?)));
+        }
+        return Ok(None);
+    }
+    if is_symbol_object(cx, o)? {
+        let s = cx.this_primitive_value(o, PrimitiveType::Symbol)?;
+        if let Some(s) = s.as_symbol() {
+            let d = cx.descriptive_string(s)?;
+            return Ok(Some(("symbol", cx.to_rust_string(d)?)));
+        }
+    }
+    Ok(None)
+}
+
+/// True if `o` is a Symbol object (it has a `[[SymbolData]]` slot).
+pub(crate) fn is_symbol_object<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<bool> {
+    match cx.this_primitive_value(o, PrimitiveType::Symbol) {
+        Ok(_) => Ok(true),
+        Err(t) => {
+            cx.catch_exception(t)?;
+            Ok(false)
+        }
+    }
+}
+
+/// What [`Inspector::entries`] lists before the own keys.
+#[derive(Clone, Copy)]
+enum Kind {
+    Array(u64),
+    /// A TypedArray of the length; `true`: showHidden (node's extra keys and `typedArray`).
+    Typed(u64, bool),
+    /// An ArrayBuffer or SharedArrayBuffer; `true`: its bytes (`[Uint8Contents]`), `false`:
+    /// the buffer of a TypedArray (node's `typedArray` argument).
+    Buffer(bool),
+    DataView,
+    Map,
+    Set,
+    Promise,
+    Weak,
+    Error,
+    Plain,
+}
+
+/// node's `getFunctionBase`: `[Function: f]`, `[AsyncFunction: f]`, `[class A extends B]`.
+fn function_base<'s>(
+    cx: &mut Cx<'s>,
+    f: Local<'s, JsObject>,
+    ctor: Option<&str>,
+    tag: &str,
+) -> JsResult<String> {
+    let name = cx.get(f, "name")?;
+    let name = match name.as_string() {
+        Some(s) => cx.to_rust_string(s)?,
+        None => String::new(),
+    };
+    let src = match cx.function_source_text(f)? {
+        Some(s) => cx.to_rust_string(s)?,
+        None => String::new(),
+    };
+    if src.starts_with("class") && src.ends_with('}') {
+        let mut base = if name.is_empty() {
+            "[class (anonymous)".to_string()
+        } else {
+            format!("[class {name}")
+        };
+        if let Some(c) = ctor
+            && c != "Function"
+        {
+            base.push_str(&format!(" [{c}]"));
+        }
+        if !tag.is_empty() && ctor != Some(tag) {
+            base.push_str(&format!(" [{tag}]"));
+        }
+        if ctor.is_some() {
+            if let Some(p) = cx.get_prototype_of(f)?.as_object() {
+                let sup = cx.get(p, "name")?;
+                if let Some(s) = sup.as_string() {
+                    let s = cx.to_rust_string(s)?;
+                    if !s.is_empty() {
+                        base.push_str(&format!(" extends {s}"));
+                    }
+                }
+            }
+        } else {
+            base.push_str(" extends [null prototype]");
+        }
+        base.push(']');
+        return Ok(base);
+    }
+    let kind = function_kind(&src);
+    let mut ty = String::new();
+    if kind.is_async {
+        ty.push_str("Async");
+    }
+    if kind.is_generator {
+        ty.push_str("Generator");
+    }
+    ty.push_str("Function");
+    let mut base = format!("[{ty}");
+    if ctor.is_none() {
+        base.push_str(" (null prototype)");
+    }
+    if name.is_empty() {
+        base.push_str(" (anonymous)");
+    } else {
+        base.push_str(&format!(": {name}"));
+    }
+    base.push(']');
+    if let Some(c) = ctor
+        && c != ty
+    {
+        base.push_str(&format!(" {c}"));
+    }
+    if !tag.is_empty() && ctor != Some(tag) {
+        base.push_str(&format!(" [{tag}]"));
+    }
+    Ok(base)
+}
+
+/// The kind of a function from the head of its source text (`Function.prototype.toString`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FunctionKind {
+    pub(crate) is_async: bool,
+    pub(crate) is_generator: bool,
+}
+
+/// The kind of the function whose source text is `src`: `async` and `*` at its head (an
+/// `async function`, an `async` arrow, an `async` or `*` method, a `function*`). A method named
+/// `async` (`async() {}`) is not async: the text after its parameters is not `=>`. A host
+/// function's text (`function f() { [native code] }`) is neither.
+pub(crate) fn function_kind(src: &str) -> FunctionKind {
+    let b = src.as_bytes();
+    let mut i = skip_trivia(b, 0);
+    let mut kind = FunctionKind::default();
+    if word_at(b, i, "async") {
+        let after = skip_trivia(b, i + 5);
+        match b.get(after) {
+            // `async => x`: an arrow with the parameter `async`.
+            Some(b'=') if b.get(after + 1) == Some(&b'>') => return kind,
+            Some(b'(') => {
+                // `async (a) => x` (an async arrow) or `async(a) {}` (a method named async).
+                let Some(close) = matching_paren(b, after) else {
+                    return kind;
+                };
+                let next = skip_trivia(b, close + 1);
+                if b.get(next) == Some(&b'=') && b.get(next + 1) == Some(&b'>') {
+                    kind.is_async = true;
+                }
+                return kind;
+            }
+            // `async` alone: a method or a name; `async:` cannot be a function head.
+            None | Some(b'{' | b':' | b',' | b')' | b';') => return kind,
+            _ => {}
+        }
+        kind.is_async = true;
+        i = after;
+    }
+    if word_at(b, i, "function") {
+        i = skip_trivia(b, i + 8);
+    }
+    if b.get(i) == Some(&b'*') {
+        kind.is_generator = true;
+    }
+    kind
+}
+
+/// True if `word` is at `i` and no identifier character follows it.
+fn word_at(b: &[u8], i: usize, word: &str) -> bool {
+    let w = word.as_bytes();
+    b.get(i..i + w.len()) == Some(w)
+        && !b
+            .get(i + w.len())
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'$' || *c >= 0x80)
+}
+
+/// The index of the first byte at or after `i` that is not white space or a comment.
+fn skip_trivia(b: &[u8], mut i: usize) -> usize {
+    loop {
+        match b.get(i) {
+            Some(c) if c.is_ascii_whitespace() => i += 1,
+            Some(0xc2) if b.get(i + 1) == Some(&0xa0) => i += 2,
+            Some(0xe2)
+                if b.get(i + 1) == Some(&0x80) && matches!(b.get(i + 2), Some(0xa8 | 0xa9)) =>
+            {
+                i += 3;
+            }
+            Some(0xef) if b.get(i + 1) == Some(&0xbb) && b.get(i + 2) == Some(&0xbf) => i += 3,
+            Some(b'/') if b.get(i + 1) == Some(&b'/') => {
+                while let Some(c) = b.get(i) {
+                    if *c == b'\n' || *c == b'\r' {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            Some(b'/') if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < b.len() && !(b.get(i) == Some(&b'*') && b.get(i + 1) == Some(&b'/')) {
+                    i += 1;
+                }
+                i += 2;
+            }
+            _ => return i,
+        }
+    }
+}
+
+/// The index of the `)` that closes the `(` at `open`, past strings, templates, comments and
+/// regular expressions (a `/` after a value is a division).
+fn matching_paren(b: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = open;
+    // True when the last token was a value (an identifier, a number, `)` or `]`).
+    let mut after_value = false;
+    while let Some(&c) = b.get(i) {
+        match c {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                after_value = false;
+                i += 1;
+            }
+            b')' | b']' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 && c == b')' {
+                    return Some(i);
+                }
+                after_value = c != b'}';
+                i += 1;
+            }
+            b'\'' | b'"' => {
+                i = skip_quoted(b, i, c)?;
+                after_value = true;
+            }
+            b'`' => {
+                i = skip_template(b, i)?;
+                after_value = true;
+            }
+            b'/' if matches!(b.get(i + 1), Some(b'/' | b'*')) => i = skip_trivia(b, i),
+            b'/' if !after_value => {
+                i = skip_regexp(b, i)?;
+                after_value = true;
+            }
+            c if c.is_ascii_whitespace() => i += 1,
+            c if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80 => {
+                after_value = true;
+                i += 1;
+            }
+            _ => {
+                after_value = false;
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
+/// Past the string literal that starts at `i` with the quote `q`.
+fn skip_quoted(b: &[u8], i: usize, q: u8) -> Option<usize> {
+    let mut j = i + 1;
+    loop {
+        match b.get(j)? {
+            b'\\' => j += 2,
+            c if *c == q => return Some(j + 1),
+            _ => j += 1,
+        }
+    }
+}
+
+/// Past the template literal that starts at `i` (with its `${ }` parts).
+fn skip_template(b: &[u8], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    loop {
+        match b.get(j)? {
+            b'\\' => j += 2,
+            b'`' => return Some(j + 1),
+            b'$' if b.get(j + 1) == Some(&b'{') => {
+                // The expression part: find its `}` as `matching_paren` finds a `)`.
+                let mut depth = 0usize;
+                j += 1;
+                loop {
+                    match b.get(j)? {
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        b'\'' | b'"' => {
+                            let q = *b.get(j)?;
+                            j = skip_quoted(b, j, q)? - 1;
+                        }
+                        b'`' => j = skip_template(b, j)? - 1,
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                j += 1;
+            }
+            _ => j += 1,
+        }
+    }
+}
+
+/// Past the regular expression literal that starts at `i`.
+fn skip_regexp(b: &[u8], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    let mut class = false;
+    loop {
+        match b.get(j)? {
+            b'\\' => j += 2,
+            b'[' => {
+                class = true;
+                j += 1;
+            }
+            b']' => {
+                class = false;
+                j += 1;
+            }
+            b'/' if !class => {
+                j += 1;
+                while b.get(j).is_some_and(u8::is_ascii_alphabetic) {
+                    j += 1;
+                }
+                return Some(j);
+            }
+            b'\n' => return None,
+            _ => j += 1,
+        }
+    }
+}
+
+/// node's `improveStack`: the head of a "normal" error's stack names the constructor (and
+/// the tag) when they differ from the name: `DOMException [AbortError]: m`.
+fn improve_stack(stack: &str, ctor: Option<&str>, name: &str, tag: &str) -> String {
+    let mut len = utf16_len(name);
+    let starts = stack.starts_with(name);
+    let next = stack.get(name.len()..).and_then(|s| s.chars().next());
+    if ctor.is_none()
+        || (name.ends_with("Error")
+            && starts
+            && (stack.len() == name.len() || next == Some(':') || next == Some('\n')))
+    {
+        let mut fallback = "Error".to_string();
+        if ctor.is_none() {
+            let head = null_proto_error_name(stack);
+            len = utf16_len(&head);
+            fallback = if head.is_empty() {
+                "Error".to_string()
+            } else {
+                head
+            };
+        }
+        let p = prefix(ctor, tag, &fallback, "");
+        let p = p.get(..p.len().saturating_sub(1)).unwrap_or_default();
+        if name != p {
+            let rest = stack.encode_utf16().skip(len).collect::<Vec<u16>>();
+            let rest = String::from_utf16_lossy(&rest);
+            if p.contains(name) {
+                if len == 0 {
+                    return format!("{p}: {stack}");
+                }
+                return format!("{p}{rest}");
+            }
+            return format!("{p} [{name}]{rest}");
+        }
+    }
+    stack.to_string()
+}
+
+/// The name at the head of a null-prototype error's stack (node's 2 regexps of
+/// `improveStack`), or empty.
+fn null_proto_error_name(stack: &str) -> String {
+    // /^([A-Z][a-z_ A-Z0-9[\]()-]+)(?::|\n\s+at)/
+    let mut chars = stack.char_indices();
+    if let Some((_, c)) = chars.next()
+        && c.is_ascii_uppercase()
+    {
+        let mut end = c.len_utf8();
+        for (i, c) in chars {
+            if c.is_ascii_alphanumeric() || " _[]()-".contains(c) {
+                end = i + c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        // Backtrack: the name must be followed by ':' or a line break and spaces and `at`.
+        let mut e = end;
+        while e > 1 {
+            let head = stack.get(..e).unwrap_or_default();
+            let rest = stack.get(e..).unwrap_or_default();
+            if rest.starts_with(':') {
+                return head.to_string();
+            }
+            if let Some(r) = rest.strip_prefix('\n')
+                && r.trim_start().starts_with("at")
+                && r.starts_with(char::is_whitespace)
+            {
+                return head.to_string();
+            }
+            e -= 1;
+            while e > 0 && !stack.is_char_boundary(e) {
+                e -= 1;
+            }
+        }
+    }
+    // /^([a-z_A-Z0-9-]*Error)$/
+    if stack.ends_with("Error")
+        && stack
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return stack.to_string();
+    }
+    String::new()
+}
+
+/// `Error.prototype.toString` of `e` (node's `ErrorPrototypeToString`).
+fn error_to_string<'s>(cx: &mut Cx<'s>, e: Local<'s, JsObject>) -> JsResult<String> {
+    let name = cx.get(e, "name")?;
+    let name = if name.is_undefined() {
+        "Error".to_string()
+    } else {
+        cx.to_rust_string(name)?
+    };
+    let msg = cx.get(e, "message")?;
+    let msg = if msg.is_undefined() {
+        String::new()
+    } else {
+        cx.to_rust_string(msg)?
+    };
+    Ok(if name.is_empty() {
+        msg
+    } else if msg.is_empty() {
+        name
+    } else {
+        format!("{name}: {msg}")
+    })
+}
+
+/// CopyDataProperties(`to`, `from`) (the spread `{ ...from }`): the own enumerable keys.
+pub(crate) fn copy_data_properties<'s>(
+    cx: &mut Cx<'s>,
+    to: Local<'s, JsObject>,
+    from: Local<'s, JsObject>,
+) -> JsResult<()> {
+    let keys = cx.own_property_keys(from)?;
+    let n = array_length(cx, keys.into())?;
+    for i in 0..n {
+        let k = cx.get_index(keys, i)?;
+        let key = cx.to_property_key(k)?;
+        if cx
+            .get_own_property(from, key)?
+            .is_some_and(|d| d.enumerable == Some(true))
+        {
+            let v = cx.get(from, key)?;
+            cx.create_data_property_or_throw(to, key, v)?;
+        }
+    }
+    Ok(())
+}
+
+/// A date as `toISOString()`, or `Date.prototype.toString` (`Invalid Date`).
+fn date_text<'s>(cx: &mut Cx<'s>, d: Local<'s, JsObject>) -> JsResult<String> {
+    let f = cx.get(d, "getTime")?;
+    let t = if f.is_callable() {
+        cx.call(f, d, &[])?.as_number().unwrap_or(f64::NAN)
+    } else {
+        f64::NAN
+    };
+    if t.is_nan() {
+        return Ok("Invalid Date".to_string());
+    }
+    let iso = cx.get(d, "toISOString")?;
+    let s = cx.call(iso, d, &[])?;
+    cx.to_rust_string(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn function_kinds_from_the_source_head() {
+        let k = |a: bool, g: bool| FunctionKind {
+            is_async: a,
+            is_generator: g,
+        };
+        let cases = [
+            ("function f() {}", k(false, false)),
+            ("function* g() {}", k(false, true)),
+            ("function /* c */ * g() {}", k(false, true)),
+            ("async function f() {}", k(true, false)),
+            ("async /* c */ function f() {}", k(true, false)),
+            ("async function* h() {}", k(true, true)),
+            ("async () => 1", k(true, false)),
+            ("async (a = /\\)/, b = ')') => a", k(true, false)),
+            ("async (a = `${'('}`) => a", k(true, false)),
+            ("async x => x", k(true, false)),
+            ("async => 1", k(false, false)),
+            ("async m(){}", k(true, false)),
+            ("async *ag(){}", k(true, true)),
+            ("async ['c' + 1](){}", k(true, false)),
+            ("async(){}", k(false, false)),
+            ("async (a, b) { return a / b; }", k(false, false)),
+            ("*g(){}", k(false, true)),
+            ("get x(){ return 1; }", k(false, false)),
+            ("asyncFn() {}", k(false, false)),
+            ("(a) => a", k(false, false)),
+            ("function max() { [native code] }", k(false, false)),
+            ("", k(false, false)),
+        ];
+        for (src, want) in cases {
+            assert_eq!(function_kind(src), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn numeric_separators_as_node() {
+        assert_eq!(add_numeric_separator("1234567"), "1_234_567");
+        assert_eq!(add_numeric_separator("-1234"), "-1_234");
+        assert_eq!(add_numeric_separator("123"), "123");
+        assert_eq!(add_numeric_separator("-123"), "-123");
+        assert_eq!(add_numeric_separator_end("1234567"), "123_456_7");
+        assert_eq!(add_numeric_separator_end("123"), "123");
+    }
+
+    #[test]
+    fn improve_stack_names_the_constructor() {
+        let s = improve_stack(
+            "AbortError: m\n    at x",
+            Some("DOMException"),
+            "AbortError",
+            "",
+        );
+        assert_eq!(s, "DOMException [AbortError]: m\n    at x");
+        let s = improve_stack("Error: m", Some("Error"), "Error", "");
+        assert_eq!(s, "Error: m");
+        let s = improve_stack("TypeError: m", Some("Foo"), "TypeError", "");
+        assert_eq!(s, "Foo [TypeError]: m");
+        let s = improve_stack("FooError: m", Some("FooError"), "FooError", "");
+        assert_eq!(s, "FooError: m");
+        let s = improve_stack("Error: m", None, "Error", "");
+        assert_eq!(s, "[Error: null prototype]: m");
+        // Not a "normal" error: kept.
+        let s = improve_stack("weird", Some("Foo"), "Error", "");
+        assert_eq!(s, "weird");
+    }
+
+    #[test]
+    fn colors_come_off_for_lengths() {
+        assert_eq!(visible_len("\u{1b}[33m12\u{1b}[39m", true), 2);
+        assert_eq!(visible_len("\u{1b}[33m12\u{1b}[39m", false), 12);
+        assert_eq!(visible_len("\u{1b}[1m\u{1b}[123m", true), 6);
+        assert_eq!(visible_len("é😀x", false), 4);
+        assert_eq!(visible_len_capped("abcdef", false, 2), 3);
+    }
+
+    #[test]
+    fn prefix_is_node_get_prefix() {
+        assert_eq!(prefix(Some("Foo"), "", "", ""), "Foo ");
+        assert_eq!(prefix(Some("Foo"), "ns.Foo", "", ""), "ns.Foo ");
+        assert_eq!(prefix(Some("Foo"), "Bar", "", ""), "Foo [Bar] ");
+        // A dot at index 0 does not count.
+        assert_eq!(prefix(Some("Foo"), ".Foo", "", ""), "Foo [.Foo] ");
+        assert_eq!(prefix(Some("Map"), "Map", "", "(2)"), "Map(2) ");
+        assert_eq!(prefix(None, "", "Object", ""), "[Object: null prototype] ");
+        assert_eq!(
+            prefix(None, "T", "Object", ""),
+            "[Object: null prototype] [T] "
+        );
+        assert_eq!(
+            prefix(None, "Array", "Array", "(1)"),
+            "[Array(1): null prototype] "
+        );
+    }
+
+    #[test]
+    fn quote_picks_node_quotes() {
+        assert_eq!(quote("a"), "'a'");
+        assert_eq!(quote("a'b"), "\"a'b\"");
+        assert_eq!(quote("a'b\""), "`a'b\"`");
+        assert_eq!(quote("a'b\"`"), "'a\\'b\"`'");
+        assert_eq!(quote("\n\u{b}\u{7f}"), "'\\n\\x0B\\x7F'");
+    }
+}

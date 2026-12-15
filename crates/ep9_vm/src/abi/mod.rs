@@ -1703,7 +1703,9 @@ impl<'s> Cx<'s> {
     /// For Function.prototype.toString (§20.2.3.5 step 2). The range is the one the compiler
     /// wrote: ep9_frontend writes the `[[SourceText]]` (§10.2) of every function kind (its
     /// BytecodeGen G12: a method from its key, a class constructor as its class, and the
-    /// `Function` constructor's function with `anonymous`).
+    /// `Function` constructor's function with `anonymous`). (SHIM-TOSTRING; H05-Q3) For eval
+    /// or `Function()` code from a JS string with a lone surrogate, whose unit source is that
+    /// string decoded, the copy has that code unit at its U+FFFD (`LoadedUnit::lone`).
     pub fn function_source_text(
         &mut self,
         f: impl Into<Local<'s>>,
@@ -1714,8 +1716,12 @@ impl<'s> Cx<'s> {
         }
         // The text lives in the unit (Rust memory the isolate keeps), not on the heap, so
         // the copy's allocation cannot move or free it.
-        match object::function_info(f).source_text() {
-            Some(text) => self.new_string(text).map(Some),
+        match object::function_info(f).source_text_lone() {
+            Some((text, _, [])) => self.new_string(text).map(Some),
+            Some((text, start, lone)) => {
+                let units = crate::unit::with_lone_units(text, start, lone);
+                self.new_string_utf16(&units).map(Some)
+            }
             None => Ok(None),
         }
     }
@@ -1791,6 +1797,13 @@ pub use self::typed::SharedBlockRef;
 pub use self::iter::ArrayIterKind;
 // OXC-PERF wave 2 STR-SEARCH-SIMD (H20 part 2): the string searches and the bulk unit copy on
 // the string payload.
-mod strings;
+pub(crate) mod strings;
 // OXC-PERF wave 3 W3-JSON-QUOTE (H20 part 2): the JSON.stringify text on the string payload.
 mod json;
+// ARRAY-DENSE-FAST (H20 part 2): the dense-Array fast paths of `shift`, `indexOf`,
+// `lastIndexOf` and `includes`.
+mod dense;
+pub use self::dense::{DenseFind, DenseShift};
+// JSON-PARSE-FAST (H20 part 2): the JSON.parse text, keys and strings on the string payload,
+// and the member add through the shape tree.
+mod json_parse;

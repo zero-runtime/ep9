@@ -1,6 +1,6 @@
 # ep9 plan: repository and Cargo workspace
 
-- One root workspace holds the engine, the runtime, the compilers and the tools. `exclude` keeps `third_party`, `fuzz` and `tools/ep9-typecheck` out of it [R09].
+- One root workspace holds the engine, the runtime, the compilers and the tools. `exclude` keeps `third_party`, `fuzz` and `tools/ep9-typecheck` out of it [R09]. [2026-12-15: `exclude` has 13 paths today: also `spikes`, `crates/ep9_rt`, `crates/ep9_inspector`, `crates/ep9_url`, `crates/ep9c` (A1 PR-B, PR #73), `tools/calprobe`, `tools/cldr-tables`, `tools/hint-set`, `tools/cdp` and `tools/url-ref` (root `Cargo.toml`).]
 - Dual mode adds 5 crates (`ep9_facts`, `ep9_hints`, `ep9_unit`, `ep9_aot`, `ep9c`) and renames 2 (`ep9_baseline`, `ep9_opt`). The deoptimizer runtime moves into `ep9_vm`.
 - No engine crate depends on tsrs; the AOT review upholds this [R16][R17]. tsrs builds twice outside the root workspace: `tsrs_cli` for `ep9 check`, and `tools/ep9-typecheck` for AOT hints.
 - The Cargo features `jit` and `aot` give three engine binaries. The jitless build keeps T0, the bytecode compiler, the unit loader and the deoptimizer (H5, H27).
@@ -15,17 +15,17 @@ Evidence tags: [R02] [R03] [R04] [R08] [R09] [R13] [R14] [R16] [R17] [TSRS]. Pat
 ```
 ep9/
 ├─ Cargo.toml            # [workspace] resolver = "3"; members = ["crates/*", "tools/*"]
-│                        # exclude = ["third_party", "fuzz", "tools/ep9-typecheck"]   <- required
+│                        # exclude = ["third_party", "fuzz", "tools/ep9-typecheck"]   <- required [2026-12-15: + 10 more paths today; the line 3 note]
 ├─ rust-toolchain.toml   # channel = "1.99.1" (same as tsrs; D8)
 ├─ .gitignore            # /target/  /third_party/*/  !/third_party/patches/
 │                        # /tools/ep9-typecheck/target/  /tools/ep9-typecheck/Cargo.lock      (new)
-├─ docs/adr/             # one ADR per H row (H1-H37); CODEOWNERS on contract crates
+├─ docs/adr/             # one ADR per H row (H1-H37); CODEOWNERS on contract crates [2026-12-14: the files are H01-H40 today]
 ├─ LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-LICENSE   # MIT OR Apache-2.0; no NOTICE file (12-governance §1)
 ├─ .gitattributes        # LF everywhere; *.patch -text; binary list (12-governance §6)
 ├─ expectations/         # test262.<target>.<mode>.txt (changed), test262-parse.<target>.txt, node-tests.txt, wpt.txt,
 │                        # node-test-exclusions (D4), jetstream-m2.txt, jetstream-m7.txt, npm-ranking,
-│                        # hint-set.txt, typed-kernels.txt, short-run.txt, jitless-set.txt   (new)
-├─ third_party/          # pins and patches unchanged
+│                        # hint-set.txt, typed-kernels.txt, short-run.txt, jitless-set.txt   (new) [2026-12-14: also in the tree: startup-set.txt, a1-invalidation.txt, test262-gc-skip.txt, bytecode-corpus.digest, fp-check-allow.toml, adr-trailer-exceptions.txt; not in the tree yet: node-tests.txt, wpt.txt, node-test-exclusions, npm-ranking]
+├─ third_party/          # pins and patches unchanged [2026-12-14: also the pins ada-url, icu4x, node-test, fuzzilli and hint-{hono,typescript,vscode}, each with its sync script]
 │  ├─ tsrs.commit        # 745eb10a...  (never a dependency of any root-workspace crate)
 │  ├─ test262.commit     # d53ebc8b...
 │  ├─ bench-octane.commit    # chromium/octane: Octane-7 kernels, TS workload
@@ -33,15 +33,15 @@ ep9/
 │  ├─ bench-jetstream.commit # WebKit/JetStream branch JetStream3.0
 │  ├─ shells.toml            # reference shells: version, asset and sha256 per platform (sync-shells.sh)
 │  ├─ regress.commit     # base of the RX0 fork
-│  ├─ oxc.commit         # only while ep9 carries oxc patches (commit of the 0.155.0 release) [2026-11-25, M12-P1 L1-STACK-CHECK: present since M12-P1 (the vcs commit of the oxc_parser 0.158.0 package); its patches are third_party/patches/oxc (0001 manifest, 0002 layer 1; 01-front-end section 7)]
+│  ├─ oxc.commit         # only while ep9 carries oxc patches (commit of the 0.155.0 release) [2026-11-25, M12-P1 L1-STACK-CHECK: present since M12-P1 (the vcs commit of the oxc_parser 0.158.0 package); its patches are third_party/patches/oxc (0001 manifest, 0002 layer 1; 01-front-end section 7)] [2026-12-08, DEPS-BUMP-3: the vcs commit of the oxc_parser 0.160.0 package (87e38f32); its patches are the pin folder third_party/patches/oxc/87e38f32.../ (0001, 0002, README.md); the 2 files of the 0.158.0 set stay]
 │  └─ patches/<name>/NNNN-*.patch   # <name> = the pin name: tsrs, oxc, regress, bench-jetstream, ...
 ├─ scripts/
 │  ├─ sync-lib.sh        # shared: fetch pin, reset, apply patches in order, write stamp
 │  ├─ sync-tsrs.sh       # sync-lib + build tsrs_cli + build tools/ep9-typecheck            (changed)
-│  └─ sync-{oxc,regress,test262,bench,shells,node-tests,wpt}.sh   # sync-bench.sh syncs the 3 bench-* pins
+│  └─ sync-{oxc,regress,test262,bench,shells,node-tests,wpt}.sh   # sync-bench.sh syncs the 3 bench-* pins [2026-12-14, research 38 phase U5c: and a 4th, bench-url-dataset.commit (ada-url/url-dataset, out.txt = the data set DS1 of the URL speed read; read from its git-ignored checkout, never copied)] [2026-12-14: the scripts today: sync-{oxc,regress,test262,bench,shells,node-test,icu4x,ada-url,fuzzilli,hint-set,tsrs,lib}.sh; sync-wpt.sh is not written yet]
 ├─ crates/               # section 2
 ├─ tools/
-│  ├─ test262/ bench/ difftest/ nodecompat/ xtask/   # root workspace members
+│  ├─ test262/ bench/ difftest/ nodecompat/ xtask/   # root workspace members [2026-12-14: root members today: bench, test262, xtask; difftest and nodecompat are not built. Outside the root workspace: calprobe and cldr-tables (own workspaces), cdp, hint-set and url-ref (no Cargo crate); and `spikes/` at the root]
 │  └─ ep9-typecheck/     # OWN [workspace]; tsrs crates by path; lock copied from tsrs      (new)
 └─ fuzz/                 # cargo-fuzz targets (own workspace, nightly)
 ```
@@ -52,7 +52,7 @@ ep9/
 |---|---|
 | `third_party` | Path deps under the root become members. The build then fails with "error inheriting edition" [R09]. The `[patch.crates-io]` paths into `third_party/oxc` also need it |
 | `fuzz` | Own workspace on nightly |
-| `tools/ep9-typecheck` | Own `[workspace]` root with tsrs's exact versions. Inside the root workspace, tsrs's Cargo.lock is ignored and its exact pins leak in [R09] |
+| `tools/ep9-typecheck` | Own `[workspace]` root with tsrs's exact versions. Inside the root workspace, tsrs's Cargo.lock is ignored and its exact pins leak in [R09] [2026-12-15, a note for this table: 10 more excluded paths have no row here: `spikes`, `crates/ep9_rt`, `crates/ep9_inspector`, `crates/ep9_url`, `crates/ep9c`, `tools/calprobe` and `tools/cldr-tables` (own workspaces), and `tools/hint-set`, `tools/cdp` and `tools/url-ref` (no Cargo crate); see the line 3 note] |
 
 The 4 new expectation files pin HINT-SET, TYPED-KERNELS, SHORT-RUN and JITLESS-SET ([10-quality.md](./10-quality.md)).
 
@@ -68,31 +68,31 @@ The 4 new expectation files pin HINT-SET, TYPED-KERNELS, SHORT-RUN and JITLESS-S
 | `ep9_bytecode` | Opcodes, encoding, verifier, disassembler; + ABI version, determinism, stable function ids, CompiledUnit serialization incl. TS flags and hint section (H2; the section stays empty: doc 13 F-R1) | no | default | x | x | x | - |
 | `ep9_frontend` | The only oxc importer: parse, semantic, depth guard, scope pass, BytecodeGen + TS lowering, hint join from `.ep9h`, lone-surrogate shim, L1 cache | small, contained | default | x | x | x | - |
 | `ep9_vm` | Isolate, realms, objects, strings, interpreter, ICs, frames; + deoptimizer runtime, fuse registry, dispatch slots with AOT kinds, pc->code registry (H14), FactSnapshot export | yes (reviewed) | default | x | x | x | - |
-| `ep9_builtins` | ECMA-262 spec layer. Until M1a: one crate, one module per test262 area; its engine dependencies are `ep9_vm` and `ep9_math`, plus `ep9_temporal` for the Temporal modules (W4-BUILTINS-CRATE; dep-guards check 8; spec-temporal T1, H20:301). The split into one `ep9_builtins_*` crate per test262 area (C10) is checked again at M1a | forbid | default | x | x | x | - |
+| `ep9_builtins` | ECMA-262 spec layer. Until M1a: one crate, one module per test262 area; its engine dependencies are `ep9_vm` and `ep9_math`, plus `ep9_temporal` for the Temporal modules (W4-BUILTINS-CRATE; dep-guards check 8; spec-temporal T1, H20:301). The split into one `ep9_builtins_*` crate per test262 area (C10) is checked again at M1a [2026-12-14: and `ep9_intl` for Intl (row INTL-I1-D1; dep-guards check 8)] | forbid | default | x | x | x | - |
 | `ep9_numconv` | dtoa ports, radix, StringToNumber, f16 | no (Miri) | default | x | x | x | - |
 | `ep9_math` (new) | One Rust Math (H36): CR libm-class functions, `pow_js`, V8 `hypot`, exact `fmod`, `fma_exact`. No dependencies | one fn (fma dispatch); Miri skips corpus tests | default | x | x | x | - |
 | `ep9_bigint` (new) | BigInt digits on dashu; V8 `src/bigint` port at M8. Only `ep9_vm` depends on it (dep-guards check 17) | forbid | default | x | x | x | - |
-| `ep9_regexp` | Backend trait. RX0 regress fork; RX1 and RX2 irregexp port | backend only | default; RX2 under `jit` | x | x (RX1) | x | - |
-| `ep9_intl` | ECMA-402 on ICU4X | forbid | `intl` | x | x | x | - |
+| `ep9_regexp` | Backend trait. RX0 regress fork; RX1 and RX2 irregexp port [2026-12-14: the RX1 port is the crate `crates/ep9_rx1` (forbid; steps 1-4 built); nothing in the engine calls it before step 5, and then only `ep9_vm` may depend on it (dep-guards check 22)] | backend only | default; RX2 under `jit` | x | x (RX1) | x | - |
+| `ep9_intl` | ECMA-402 on ICU4X | forbid | `intl` [2026-12-14: no `intl` feature exists; `ep9_builtins` links `ep9_intl` in every build] | x | x | x | - |
 | `ep9_temporal` | temporal_rs glue; tz provider (Date later, below ep9_vm) | forbid | default | x | x | x | - |
 | `ep9_snapshot` | Heap serializer and deserializer, external-reference table; + stable index tables (H13) | yes | default | x | x | x | - |
 | `ep9_facts` (new) | FactSnapshot schema (= feedback schema, H16), `.ep9prof` format, HINTED entries for the unit container `facts` section (kind 6, H35; the one home: doc 13 F-R1) | no | default | x | x | x | - |
 | `ep9_hints` (new) | `.ep9h` reader and writer (H37). **Zero dependencies** | no | default | x | x | x | x |
-| `ep9_unit` (new) | Unit container (`.ep9u`, `.o` sections), header and versions, verify; loader (map, register, resolve, install dispatch slots, fallback); writer (`object` crate) | yes (loader) | loader default; writer `aot` | x (loader) | x (loader) | x | - |
+| `ep9_unit` (new) | Unit container (`.ep9u`, `.o` sections), header and versions, verify; loader (map, register, resolve, install dispatch slots, fallback); writer (`object` crate) [2026-12-14: the writer is own code, `ep9_unit::obj` (row M8-P3-D5), with no `object` crate] | yes (loader) | loader default; writer `aot` | x (loader) | x (loader) | x | - |
 | `ep9_masm` | MacroAssembler x64/arm64 with abstract relocation kinds (H34). JIT finalize, code space, dispatch-table writes, jitdump; unit finalize | yes | `jit` or `aot` | x | - | x | - |
-| `ep9_baseline` (was `ep9_jit_baseline`) | T1 code generator: JIT emit (`jit`) and baseline-AOT emit (`aot`) | yes | `jit` or `aot` | x | - | x | - |
+| `ep9_baseline` (was `ep9_jit_baseline`) | T1 code generator: JIT emit (`jit`) and baseline-AOT emit (`aot`) [2026-12-15: since T1 PR 3 (PR #94, merge `d3b71b23`) the T1 code space and the stub runner tests are in the new internal crate `ep9_tier` (`jit`, on by default; no workspace member depends on it, dep-guards check 29); `ep9_baseline` is the translator only and is empty until the S4b translator PR] | yes | `jit` or `aot` | x | - | x | - |
 | `ep9_opt` (was `ep9_jit_opt`) | T2 (later T3) IR, fact model (H30), passes, regalloc, deopt-metadata emission, OSR; JIT emit and optimized-AOT emit. No deoptimizer runtime | yes | `jit` or `aot` | x | - | x | - |
 | `ep9_aot` (new) | AOT driver: module graph, `.ep9prof` and `.ep9h` loading, hot-set selection, FactSnapshot assembly; calls `ep9_baseline`/`ep9_opt`; writes units through `ep9_unit` | no | `aot` | - | - | x | - |
 | `ep9` | Unstable embedding facade; + unit loading API | minimal | default | x | x | - | - |
-| `ep9_runtime` | Event loop, module loader (ESM/CJS/TS), workers, web APIs | no | default | x | x | - | - |
+| `ep9_runtime` | Event loop, module loader (ESM/CJS/TS), workers, web APIs [2026-12-13, R38 phase U1a (DL URL-ADA-PORT, URL-CRATE; in the cell so no line moves): the WHATWG URL parser of the web APIs is the new crate `ep9_url` (`crates/ep9_url`), a Rust port of ada-url v4.1.1: its own workspace with 0 dependencies, `#![forbid(unsafe_code)]` until the SIMD phase U5b; `ep9_rt` (the built form of this row) depends on it from phase U4, and it becomes a root member with `ep9_rt` at the join. Its port map is `crates/ep9_url/PORT.md`] | no | default | x | x | - | - |
 | `ep9_node` | `node:*` modules, Buffer, V8 stack API | no | default | x | x | - | - |
 | `ep9_inspector` | CDP server, sampling profiler, heap-snapshot writer | no | default | x | x | - | - |
 | `ep9_napi` | Node-API C ABI (D4); stack walks cover AOT frames | yes (FFI) | default | x | x | - | - |
 | `ep9_cli` | Binary `ep9`: run, repl, eval, check, snapshot build, test262 host, Fuzzilli REPRL, JSC-shell API; flags `--jitless`, `--unit`, `--profile-out` | deny; one allowed module (`reprl`, the Fuzzilli REPRL entry, since M4-P0) | default | x | x | - | - |
-| `ep9c` (new) | Binary `ep9c`: `build --bytecode`, `--baseline`, `--opt`, `--profile`, `--hints`, `--tsconfig`, `--emit obj\|blob`, `--all`; `inspect`; `--sound` only if the D17 rule picks (c) | no | `aot` | - | - | x | - |
+| `ep9c` (new) | Binary `ep9c`: `build --bytecode`, `--baseline`, `--opt`, `--profile`, `--hints`, `--tsconfig`, `--emit obj\|blob`, `--all`; `inspect`; `--sound` only if the D17 rule picks (c) [2026-12-15: stage 1 is built (A1 PR-B, PR #73, merge `74d90c8c`): `crates/ep9c`, its own workspace until it joins the root, with `build --bytecode` and `inspect` only] | no | `aot` | - | - | x | - |
 
 - `ep9c` links the engine core. So its compilers use the same intrinsic, builtin and ShapeId tables as the runtime.
-- Tools in the root workspace: `tools/test262` (+ `--force-mode`), `tools/bench` (+ AOT benchmark sets), `tools/difftest` (+ mode x tier, hint chaos), `tools/nodecompat`, `tools/xtask` (§7).
+- Tools in the root workspace: `tools/test262` (+ `--force-mode`), `tools/bench` (+ AOT benchmark sets), `tools/difftest` (+ mode x tier, hint chaos), `tools/nodecompat`, `tools/xtask` (§7). [2026-12-14: root tool members today: bench, test262 and xtask; difftest and nodecompat are not built]
 - test262 and difftest build twice. `jit` + `aot` runs the jit and hybrid modes. `aot` without `jit` runs the AOT-jitless code kinds with no runtime codegen. That build differs from the shipped jitless `ep9` only by the AOT emitters and `ep9_aot` ([10-quality.md](./10-quality.md) §1).
 - `fuzz/` adds targets for the unit loader and the `.ep9h` and `.ep9prof` parsers. CODEOWNERS adds `ep9_unit`, `ep9_aot` and `ep9_facts`.
 
@@ -106,7 +106,7 @@ The 4 new expectation files pin HINT-SET, TYPED-KERNELS, SHORT-RUN and JITLESS-S
  |   `jit`:  ep9_masm, ep9_baseline, ep9_opt       |   | tools/ep9-typecheck (own [workspace])       |
  | ep9c -> ep9_aot -> ep9_baseline, ep9_opt        |   |   tsrs crates (path) + ep9_hints (path)     |
  |   `aot`:  ep9_masm unit finalize, unit writer   |   |   -------------> binary `ep9-typecheck`     |
- | ep9_frontend -> oxc_* =0.155.0, ep9_hints       |   +---------------------------------------------+
+ | ep9_frontend -> oxc_* =0.155.0, ep9_hints       |   +---------------------------------------------+ [2026-12-14: oxc_* =0.160.0 since DEPS-BUMP-3]
  +-------------------------------------------------+
  ep9 check --spawn--> tsrs                 ep9c build --hints --spawn--> ep9-typecheck --> .ep9h
 ```
@@ -194,7 +194,7 @@ echo "ep9-typecheck: $tc/target/release/ep9-typecheck"
 
 ## 6. How oxc is consumed
 
-- From crates.io with exact pins (D1 = E): `=0.158.0` on the 8 oxc crates of the root `Cargo.toml` since DEPS-BUMP-1 (2026-11-10). DEPS-BUMP-2 (2026-11-24) kept it: with 0.159.0 a debug parse at the depth cap leaves a 1.009x worker stack margin (the design wants 1.5x).
+- From crates.io with exact pins (D1 = E): `=0.160.0` on the 8 oxc crates of the root `Cargo.toml` since DEPS-BUMP-3 (2026-12-08); `=0.158.0` from DEPS-BUMP-1 (2026-11-10). DEPS-BUMP-2 (2026-11-24) kept 0.158.0: with 0.159.0 a debug parse at the depth cap leaves a 1.009x worker stack margin (the design wants 1.5x). DEPS-BUMP-3 raised the stack units with the pin (H01 B2), so a parse at the cap keeps the 1.5x margin on the 4 CI targets (T-D).
 - One bump PR at a time, every 2 weeks (user rule 2026-11-10, route DEPS-BUMP; it was about every 8 weeks). The same PR bumps the other Cargo deps that no other track holds. Each bump carries a test262 diff and an instruction-count diff [R04].
 - Local patches only through the oxc track ([01-front-end.md](./01-front-end.md); ≤ 3 patches, each linked to an upstream PR). The depth-counter patch is the most likely one.
 - `oxc_transformer` runs only for TS legacy decorators (D4). Those files get no hints. All other TS lowering is in BytecodeGen (H3).
@@ -205,10 +205,10 @@ echo "ep9-typecheck: $tc/target/release/ep9-typecheck"
 |---|---|---|
 | Unicode pin | `cargo tree -i unicode-id-start` in the root workspace shows only ≥ 1.5.0 (Unicode 17) | [R02] |
 | No tsrs in the engine | `cargo tree -i tsrs_core` is empty for the whole root workspace | [R09][R13] |
-| `ep9_hints` | 0 normal and build dependencies | [R13] |
+| `ep9_hints` | 0 normal and build dependencies [2026-12-13, R38 phase U1a (DL URL-CRATE; in the cell so no line moves): `ep9_url` too: 0 dependencies of any kind. While it is its own workspace, `.github/scripts/rt-guards.mjs` URLCRATE checks its manifest (no dependency or target table; the 2 profile tables equal the root ones); dep-guards check 31 (0 normal and build dependencies) reads it once it is a root member, and check 32 (only `ep9_rt` depends on it) reads the root members' edges to it now: none before the join] | [R13] |
 | ep9-typecheck lock | Every package in its Cargo.lock has the same version as in tsrs's lock. Only `ep9-typecheck` and `ep9_hints` are new | [R09] |
 | Jitless build | The shipped jitless `ep9` has no `jit` feature and no `ep9_masm`, `ep9_baseline` or `ep9_opt`. The `aot`-only test build is exempt | H27 |
-| `object` crate | Exact `=` pin; version chosen at A2 | H35 |
+| `object` crate | Exact `=` pin; version chosen at A2 [2026-12-14: not used: A2-OBJ writes the `.o` form with no new dependency (row M8-P3-D5)] | H35 |
 | cargo deny | Ban LGPL crates (malachite, rug). Track MPL file-level copyleft and tsrs's Apache-2.0 NOTICE; the NOTICE ships with `ep9-typecheck`. Licence allow list and notice rules: [12-governance §1](./12-governance.md#1-licence) | [R04][R08][R13] |
 
 | xtask check | What it verifies | From |

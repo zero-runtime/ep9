@@ -1,0 +1,10 @@
+ctx rep1 snapshot_index=1 bytes=65400 n=200 median_ms=0.108 min=0.096 max=0.316
+ctx rep2 snapshot_index=1 bytes=65400 n=200 median_ms=0.107 min=0.097 max=0.221
+ctx rep3 snapshot_index=1 bytes=65400 n=200 median_ms=0.110 min=0.097 max=0.205
+ctx rep4 snapshot_index=1 bytes=65400 n=200 median_ms=0.108 min=0.097 max=0.172
+ctx rep5 snapshot_index=1 bytes=65400 n=200 median_ms=0.108 min=0.096 max=0.264
+dont rep1 snapshot_index=0 bytes=65736 n=200 median_ms=0.108 min=0.095 max=0.153
+dont rep2 snapshot_index=0 bytes=65736 n=200 median_ms=0.106 min=0.095 max=0.162
+dont rep3 snapshot_index=0 bytes=65736 n=200 median_ms=0.108 min=0.096 max=0.179
+dont rep4 snapshot_index=0 bytes=65736 n=200 median_ms=0.107 min=0.097 max=0.198
+dont rep5 snapshot_index=0 bytes=65736 n=200 median_ms=0.107 min=0.098 max=0.211

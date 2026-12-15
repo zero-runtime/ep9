@@ -166,10 +166,10 @@ pub(crate) struct Cx {
     /// The isolate's unit-data directory (SP-UNIT, H35-Q9, the unit-data register); 0 =
     /// none. Unconditional since M5-P0 (C-18); only spike-native code sets it today.
     pub unit_data: usize,
+    pub tier: crate::tier::CxWords, // appended in T1 S4a (VM_LAYOUT 2): the T1 words, last
 }
 
-/// Bits of the interrupt word (`Cx::interrupt`). Bit 0 keeps its meaning; new bits are
-/// appended. `slow::interrupt` reads them at every poll.
+/// Bits of `Cx::interrupt`: bit 0 keeps its meaning, new bits are appended; read at each poll.
 pub(crate) mod interrupt {
     /// Terminate the running script (`TerminateHandle::terminate`); the poll clears it.
     pub const TERMINATE: u32 = 1;
@@ -603,3 +603,34 @@ pub(crate) mod tails;
 
 /// Form D keep-calls of the barrier slow path on x86-64 (M9-P1 X86-KEEPCALL): `keepcall.rs`.
 pub(crate) mod keepcall;
+
+// ---- T1 stage S4b PR 4a (the S4 design §4, §5): at the file end, so no cited line moves ----
+
+/// The step entry of T1 class S (`native::rt_step1` and the family entries): one instruction
+/// as one arm of the match loop runs it (`dsl::expand_step`). Not an `ep9h__` handler.
+pub(crate) mod step_one {
+    use super::*;
+    use crate::interp::dsl::expand_step;
+    ep9_bytecode::for_each_opcode!(expand_step[]);
+}
+
+/// Runs the T0 dispatch of `cx` from the state `(pc, fp, acc)` until a frame returns to the
+/// `Exit` stub, and gives the accumulator there (0: an exception is pending). [`run`] with an
+/// accumulator and without the entry count: the leave seam `native::rt_run_t0` resumes a
+/// function that runs already.
+///
+/// # Safety
+/// `pc` is an instruction start of verified code (or a VM stub) in the live frame `fp`, and the
+/// frames from `fp` down to an entry frame (return pc = the `Exit` stub) are live.
+pub(crate) unsafe fn run_from(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64) -> u64 {
+    // SAFETY: caller contract; each expansion takes this state.
+    unsafe {
+        match cx.dispatch {
+            Dispatch::Match => match_loop::run(cx, pc, fp, acc),
+            _ => {
+                let h = cx.table[*pc as usize];
+                h(cx, pc, fp, acc)
+            }
+        }
+    }
+}
