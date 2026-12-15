@@ -870,6 +870,16 @@
     }
   }
 
+  // The 2 link fields of the state (R39 ticket A-2, S-MIN): node keeps the link in private
+  // fields of URL, so user code never sees these 2 writes. Writable data properties of the same
+  // names here take each write first: it makes an own property of the new URLContext and never
+  // reaches Object.prototype, where user code may have put a setter, a getter or a read-only
+  // property of either name. The 10 node writes still reach it, as in node.
+  ObjectDefineProperties(URLContext.prototype, {
+    searchParams: { __proto__: null, configurable: true, writable: true, value: undefined },
+    searchParamsModified: { __proto__: null, configurable: true, writable: true, value: false },
+  });
+
   // node's hooks between the two classes, set by their static blocks. Only this function sees
   // them (user code can reach K.mods).
   let setURLSearchParamsModified;
