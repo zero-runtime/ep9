@@ -107,6 +107,9 @@ fn both(
 /// The construct site of `mk` (a T1 function; `P` and `Q` stay T0, so its IC can hit) gets
 /// the T0 facts: the hit of the second call and the cold constructs after `Q` run the T0 arm
 /// through entry 20. No GC runs in either run, so the facts are compared with no GC between.
+/// Both runs use the hook isolate (`TierStart::FirstEntry`: each function gets its vector at
+/// its first call); the T0 run has no plan, so its hook compiles nothing. (The isolate of
+/// `t0_isolate` makes a vector at the 8th call only, so its site holds 1 construct.)
 #[test]
 fn t1_construct_site_facts_are_the_t0_facts() {
     const SRC: &str = "function P(x) { this.x = x; } function Q(x) { this.y = x; }
@@ -117,7 +120,7 @@ fn t1_construct_site_facts_are_the_t0_facts() {
     let mk = id_of(SRC, "mk");
     let (want, got, seen) = guarded(move || {
         plan(None);
-        let want = run_facts(&mut t0_isolate(), SRC, mk);
+        let want = run_facts(&mut isolate(), SRC, mk);
         plan(Some(Plan {
             only: Some(mk),
             ..Plan::default()
@@ -130,7 +133,13 @@ fn t1_construct_site_facts_are_the_t0_facts() {
     assert_eq!(want.0, Ok("28".to_string()), "T0");
     assert_eq!(got.0, want.0, "T1");
     assert_eq!((want.2, got.2), (0, 0), "no GC in the compared runs");
-    assert!(!want.1.is_empty(), "mk has facts records");
+    // 7 of the 8 constructs ran the cold path (only the second, a P after a P, hit); the
+    // first Q made the site megamorphic.
+    assert!(
+        want.1.len() == 1 && want.1[0].contains("count: 7") && want.1[0].contains("Megamorphic"),
+        "the T0 facts of mk: {:?}",
+        want.1
+    );
     assert_eq!(got.1, want.1, "the facts of mk");
     let offers: Vec<_> = seen.iter().filter(|s| s.function_id == mk).collect();
     assert_eq!(offers.len(), 1, "{seen:?}");
