@@ -299,7 +299,7 @@ fn known_rows() -> BTreeMap<(String, String), String> {
         let f: Vec<&str> = line.splitn(4, '\t').collect();
         assert_eq!(f.len(), 4, "rx1-known.txt:{}: 4 tab fields", n + 1);
         assert!(
-            ["prepass", "regress", "rx1-gap", "rx1-stack", "case"].contains(&f[0]),
+            KNOWN_CLASSES.contains(&f[0]),
             "rx1-known.txt:{}: a class",
             n + 1
         );
@@ -1044,6 +1044,18 @@ fn scratch_has_the_rx0_layout() {
 }
 
 // ---- the guarded corpus run of `differential_test262` (RX1 step 5 PR 3) ----------------------
+
+/// The classes of `rx1-known.txt` (its header says what each means). RX1 step 5 PR 3 added
+/// `v8-pin` (a V8 change newer than node's V8, which the mjsunit pairs show) and moved the list
+/// here from `known_rows`.
+const KNOWN_CLASSES: [&str; 6] = [
+    "prepass",
+    "regress",
+    "rx1-gap",
+    "rx1-stack",
+    "case",
+    "v8-pin",
+];
 
 /// The test262 pairs and the mjsunit pairs as cases (no subjects of their own: the oracle
 /// subjects only; a pair of both lists is one case), and the count of each list.
