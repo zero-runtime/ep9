@@ -11,3 +11,9 @@
 #   rx1-gap    RX1 differs from node: a gap of the port
 #   rx1-stack  RX1 stops on a cap (nesting, backtrack stack) where RX0 runs on
 #   case       the case tables differ (Unicode versions); node decides
+#
+# regress: \p{RGI_Emoji} with v on a thumbs-up and a skin tone modifier (an RGI emoji modifier
+# sequence, 4 units): node and RX1 match the sequence (1-5); regress matches the base only (1-3).
+regress	v	\\p{RGI_Emoji}	node 1-5 on a\uD83D\uDC4D\uD83C\uDFFD (compiler_exec.txt); RX0 1-3
+regress	vg	\\p{RGI_Emoji}	node 1-5 from 0 (bytecode_start.txt); RX0 1-3
+regress	vy	\\p{RGI_Emoji}	node 1-5 from 1 (bytecode_start.txt); RX0 1-3

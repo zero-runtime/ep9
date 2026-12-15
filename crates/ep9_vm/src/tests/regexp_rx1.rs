@@ -155,7 +155,7 @@ fn fixture_cases() -> Vec<Case> {
 
 /// The subjects of the ep9_rx1 oracle tests (`tests_bytecode.rs` `oracle_subjects`): a few
 /// fixed ones (Latin-1, case pairs, astral), the pattern, and the pattern without its syntax
-/// characters.
+/// characters, each once.
 fn oracle_subjects(pattern: &[u16]) -> Vec<Vec<u16>> {
     let mut out: Vec<Vec<u16>> = ["", "aAbBzZ09_ -\n\r\t.$^", "éÉſKİı😀𐀀x", "xaaaaaaaaay"]
         .iter()
@@ -169,6 +169,8 @@ fn oracle_subjects(pattern: &[u16]) -> Vec<Vec<u16>> {
             .filter(|&u| !b"\\^$.*+?()[]{}|".iter().any(|&m| u16::from(m) == u))
             .collect(),
     );
+    let mut seen = std::collections::BTreeSet::new();
+    out.retain(|s| seen.insert(s.clone()));
     out
 }
 
@@ -326,10 +328,9 @@ fn check_differential(cases: &[Case]) -> (usize, usize, usize) {
             )),
             (Err(_), Some(_)) => used += 1,
             (Err(d), None) => problems.push(format!(
-                "new difference (add a row with its class): {}\t{}\t{}\n    {d}",
+                "new difference (add a row with its class): {}\t{}\n    {d}",
                 if key.0.is_empty() { "-" } else { &key.0 },
-                key.1,
-                d
+                key.1
             )),
         }
     }
@@ -834,75 +835,81 @@ fn deep_patterns() -> Vec<(&'static str, String)> {
 
 /// The probe of `RX1_NATIVE_NEED`: the native stack of [`Rx1::compile`], the first exec of
 /// each subject form (it makes the code), and the drop of the program, for each deep pattern
-/// and flag set. Prints one line per pattern (`RX1-NEED`), then checks the deepest against
-/// the value of this profile.
+/// and flag set. Prints one line per pattern and flag set as it ends (`RX1-NEED`: the bytes,
+/// the time, ok or the compile error), then checks the deepest against the value of this
+/// profile.
 #[test]
 fn rx1_native_need_covers_the_deepest_patterns() {
-    let lines = std::thread::Builder::new()
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let deepest = std::thread::Builder::new()
         .stack_size(256 << 20)
-        .spawn(|| {
-            let mut lines = Vec::new();
-            let mut deepest = 0usize;
+        .spawn(move || {
+            let mut deepest = (0usize, String::new());
             let mut scratch = Rx1Scratch::default();
             for (name, p) in deep_patterns() {
                 let p16 = units(&p);
-                let mut worst = (0usize, "");
                 for f in ["", "i", "u", "iu", "v", "iv", "gy"] {
                     let flags = flags_of(f).unwrap();
-                    let used = stack_use(32 << 20, &mut || {
-                        if let Ok(program) = Rx1::compile(&p16, flags) {
+                    let t = std::time::Instant::now();
+                    let mut result = String::new();
+                    let used = stack_use(32 << 20, &mut || match Rx1::compile(&p16, flags) {
+                        Ok(program) => {
                             let mut caps = Vec::new();
                             for input in [Input::Latin1(b"ab"), Input::Utf16(&[0x61, 0x4e2d])] {
+                                // The search is not measured (it has no native recursion), and
+                                // some of these patterns backtrack for an exponential time
+                                // (`optional`: `a?` x n then `a` x n, as V8's interpreter): it
+                                // stops at the 64th poll (64 x 1,024 backtracks).
+                                let mut polls = 0u32;
                                 let r = Rx1::exec(
                                     &program,
                                     input,
                                     0,
                                     &mut caps,
                                     &mut scratch,
-                                    &mut || false,
+                                    &mut || {
+                                        polls += 1;
+                                        polls > 64
+                                    },
                                 );
-                                black_box(r);
+                                let _ = write!(result, "{r:?} ");
                             }
                             drop(black_box(program));
                         }
+                        Err(e) => {
+                            result =
+                                format!("error {}", e.message.rsplit(": ").next().unwrap_or(""));
+                        }
                     });
-                    if used > worst.0 {
-                        worst = (used, f);
+                    println!(
+                        "RX1-NEED {profile} {name} /{f}: {used} B, {} ms, {} units: {}",
+                        t.elapsed().as_millis(),
+                        p16.len(),
+                        result.trim_end()
+                    );
+                    if used > deepest.0 {
+                        deepest = (used, format!("{name} /{f}"));
                     }
                 }
-                deepest = deepest.max(worst.0);
-                lines.push(format!(
-                    "RX1-NEED {} {name}: {} B (flags {:?}), pattern {} units",
-                    if cfg!(debug_assertions) {
-                        "debug"
-                    } else {
-                        "release"
-                    },
-                    worst.0,
-                    worst.1,
-                    p16.len()
-                ));
             }
-            lines.push(format!(
-                "RX1-NEED {} deepest {deepest} B, RX1_NATIVE_NEED {RX1_NATIVE_NEED} B",
-                if cfg!(debug_assertions) {
-                    "debug"
-                } else {
-                    "release"
-                }
-            ));
-            (lines, deepest)
+            deepest
         })
         .unwrap()
         .join()
         .unwrap();
-    for l in &lines.0 {
-        println!("{l}");
-    }
+    println!(
+        "RX1-NEED {profile} deepest {} B ({}), RX1_NATIVE_NEED {RX1_NATIVE_NEED} B",
+        deepest.0, deepest.1
+    );
     assert!(
-        lines.1 < RX1_NATIVE_NEED,
-        "the deepest RX1 compile ({} B) needs more than RX1_NATIVE_NEED ({RX1_NATIVE_NEED} B)",
-        lines.1
+        deepest.0 < RX1_NATIVE_NEED,
+        "the deepest RX1 compile ({} B, {}) needs more than RX1_NATIVE_NEED ({RX1_NATIVE_NEED} B)",
+        deepest.0,
+        deepest.1
     );
 }
 
