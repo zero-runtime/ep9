@@ -93,7 +93,8 @@
 //!  size_t positions in the input            usize; each offset of the result is written by
 //!                                           hit_components or offset_of on a Flow with the
 //!                                           bound of the parse (P-3); a break declines
-//!  char host_buf[256]                       a 253-byte stack copy (the host is at most 253)
+//!  char host_buf[256] (a lowered copy for   no copy: both tests read the host as it is (the
+//!  the 2 host tests)                        number test takes mixed case; "xn-" in any case)
 //!  first8 via memcpy (little-endian)        u64::from_le_bytes of the first 8 bytes
 //! ```
 
@@ -354,6 +355,15 @@ fn path_has_dot_segment(path: &[u8]) -> bool {
         p = after;
     }
     false
+}
+
+/// Whether `host` holds `xn-` in any case: ada's `find("xn-")` on the lowered host
+/// (`parser.cpp:1432-1436`). Lowering changes only `A-Z`, so a window of the lowered host is
+/// `xn-` exactly when the window here is `xn-` in some case. A byte pattern, not a compare of 2
+/// slices (that calls `bcmp` per window).
+fn has_xn_dash(host: &[u8]) -> bool {
+    host.windows(3)
+        .any(|w| matches!(w, [b'x' | b'X', b'n' | b'N', b'-']))
 }
 
 /// The first position at or after `from` of the 2 bytes `pair`: `std::string_view::find`.
@@ -821,22 +831,16 @@ pub(crate) fn try_parse_simple_absolute(input: &[u8], max_len: u32, mut flow: Fl
         return None;
     }
     {
+        // ada tests a lowered copy when the host has an upper-case letter. Both tests here read
+        // the host as it is: last_label_may_be_a_number gives the same answer on mixed case,
+        // and has_xn_dash takes "xn-" in any case, so no copy is made.
         let host = input.get(host_start..host_end)?;
-        let mut host_buf = [0u8; 253];
-        let hv: &[u8] = if has_upper {
-            let lowered = host_buf.get_mut(..host_len)?;
-            lowered.copy_from_slice(host);
-            unicode::to_lower_ascii(lowered);
-            lowered
-        } else {
-            host
-        };
-        if checkers::last_label_may_be_a_number(hv) {
+        if checkers::last_label_may_be_a_number(host) {
             return None;
         }
         // Punycode is "xn--...". The host scan already notes a lower-case 'x'; an upper-case
-        // 'X' is covered by has_upper after the lowering.
-        if (has_x || has_upper) && hv.windows(3).any(|w| w == b"xn-") {
+        // 'X' is covered by has_upper.
+        if (has_x || has_upper) && has_xn_dash(host) {
             return None;
         }
     }
@@ -1780,6 +1784,38 @@ mod tests {
 
         // ada's host is the same label under a real top-level domain; .invalid stands in.
         declines("https://xn--nxasmq6b.invalid/");
+    }
+
+    /// The host tests read the host as it is (no lowered copy): "xn-" in any case declines, as
+    /// ada's find on the lowered host; a mixed-case host that ends in a number declines.
+    #[test]
+    fn host_tests_on_mixed_case() {
+        // has_xn_dash against the lowered compare, for every case of the 3 bytes and others.
+        for w in [
+            b"xn-", b"Xn-", b"xN-", b"XN-", b"xn_", b"xm-", b"yn-", b"-xn", b"x-n",
+        ] {
+            let lowered = w.to_ascii_lowercase();
+            assert_eq!(has_xn_dash(w), lowered == b"xn-", "{w:?}");
+        }
+        assert!(has_xn_dash(b"ab.XN--c"));
+        assert!(!has_xn_dash(b"xn"));
+        assert!(!has_xn_dash(b""));
+        for input in [
+            "https://XN--nxasmq6b.invalid/",
+            "http://a.Xn--b/",
+            "http://EXN-A/",
+        ] {
+            declines(input);
+        }
+        // "1.2.3.4" is digit-led (skipped earlier); these are not.
+        for input in ["http://A.0X10/", "http://Ab.1/", "http://a.B.0xFF/"] {
+            declines(input);
+        }
+        // Upper case and an 'x' that is not "xn-": the hit lowers the host.
+        let u = hits("http://EXAMPLE.Com/x");
+        assert_eq!(u.host(), "example.com");
+        let u = hits("http://XNA.example/");
+        assert_eq!(u.host(), "xna.example");
     }
 
     #[test]
