@@ -801,7 +801,9 @@ fn stack_use(bytes: usize, f: &mut dyn FnMut()) -> usize {
 /// The deep patterns of the probe: groups, lookarounds, quantifiers and `v` classes nested to
 /// the parser's cap (`ep9_rx1::MAX_NESTING` - 1 levels parse; the ep9_rx1 test
 /// `nesting_cap_body`), and long sequences and alternations for the code generator's
-/// recursion (at most 100 levels) and its successors.
+/// recursion (at most 100 levels) and its successors. The cap counts groups only, so
+/// `alt-stars` and `alt-captures` put 4 tree nodes on each counted level (quantifier, group,
+/// disjunction, alternative): the deepest tree the cap allows.
 fn deep_patterns() -> Vec<(&'static str, String)> {
     let n = ep9_rx1::MAX_NESTING - 1;
     let nest = |open: &str, mid: &str, close: &str, k: usize| {
@@ -813,6 +815,8 @@ fn deep_patterns() -> Vec<(&'static str, String)> {
         ("alternation", nest("(?:a|", "b", ")", n)),
         ("stars", nest("(?:", "a", ")*", n)),
         ("lazy", nest("(?:a", "b", ")+?", n)),
+        ("alt-stars", nest("(?:a|b", "c", ")*", n)),
+        ("alt-captures", nest("(a|b", "c", ")*", n)),
         ("lookahead", nest("(?=", "a", ")", n)),
         ("lookbehind", nest("(?<=", "a", ")", n)),
         ("negative", nest("(?!", "a", ")", n)),
