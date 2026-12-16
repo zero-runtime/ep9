@@ -14,8 +14,8 @@
 //!             key half once copied the FUNCTION +24 word this way, MC-w13-1)
 //!   hand      the encoding offset ([`OFFSETS`]: `DOUBLE_ENCODE_OFFSET`, `NATIVE_WORD_OFFSET`)
 //!             outside the encoding crate ep9_value, frame.rs, external_ref.rs, layout.rs,
-//!             test code and the double-Value allow list [`DOUBLE_VALUE`]: a native word
-//!             made or decoded by hand (`w - DOUBLE_ENCODE_OFFSET`; M5-P3 reviewer A F3)
+//!             test code, the [`DOUBLE_VALUE`] list and the one [`NATIVE_FEED`] field init:
+//!             a native word made or decoded by hand (`w - DOUBLE_ENCODE_OFFSET`; M5-P3 A F3)
 //! ```
 //!
 //! | Finding | Example |
@@ -159,6 +159,26 @@ pub(crate) const VM_STACK: &[(&str, &str)] = &[
     ("crates/ep9_vm/src/native.rs", "exit_as_return_pc"),
 ];
 
+/// The one native-code layout feed (H25 Rules, the T1 feed note of the inventory check;
+/// H25-Q1): the function (file, name) that hands the offset to a native-code emitter, and
+/// only in the form [`FEED_INIT`]: the field init `native_word_offset:
+/// layout::NATIVE_WORD_OFFSET` of the `ep9_baseline::VmLayout` that it builds, with the path
+/// as the whole value. That Rust code makes and decodes no word: the T1 translator bakes the
+/// value into one `eor` of the frame's FunctionInfo slot (`Ops::untag_native`), a VM stack
+/// slot, not a heap cell. Any other use of an [`OFFSETS`] name in that function is a finding,
+/// and so is the same field init in any other function or file. One entry: a second feed is
+/// an H25 change first (`tests::the_native_feed_list_is_the_one_h25_site`).
+pub(crate) const NATIVE_FEED: &[(&str, &str)] = &[("crates/ep9_tier/src/t1.rs", "layout")];
+
+/// The [`NATIVE_FEED`] form: the struct of the literal, its field, and the last two segments
+/// of the path that is the field's whole value (the `ep9_vm::layout` export by its own name; an
+/// alias of the module is an `import` finding).
+const FEED_INIT: (&str, &str, [&str; 2]) = (
+    "VmLayout",
+    "native_word_offset",
+    ["layout", "NATIVE_WORD_OFFSET"],
+);
+
 /// The macros that build or hide a name, so that a token rule never sees it (finding
 /// `macro`; V11IN-22, the macro forms): `include!` reads code from a file that the lint does
 /// not parse, and `concat_idents!` (and the `${concat(..)}` metavariable expression) joins
@@ -272,6 +292,7 @@ fn crate_src_dirs(root: &Path) -> Result<Vec<String>, String> {
 
 const WHY_STACK: &str = "VM stack";
 const WHY_DOUBLE: &str = "double Value";
+const WHY_FEED: &str = "native-code feed";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Finding {
@@ -376,12 +397,13 @@ fn path_mods(root: &Path, files: &[PathBuf], report: &mut Report) {
     }
 }
 
-/// A [`VM_STACK`] or [`DOUBLE_VALUE`] entry of a scanned file that no hit used is a finding:
-/// each list stays the list of the code that needs it.
+/// A [`VM_STACK`], [`DOUBLE_VALUE`] or [`NATIVE_FEED`] entry of a scanned file that no hit
+/// used is a finding: each list stays the list of the code that needs it.
 fn unused_allows(scanned: &[String], report: &mut Report) {
     let lists = [
         (VM_STACK, WHY_STACK, "VM_STACK", "encoding"),
         (DOUBLE_VALUE, WHY_DOUBLE, "DOUBLE_VALUE", "offset"),
+        (NATIVE_FEED, WHY_FEED, "NATIVE_FEED", "offset feed"),
     ];
     for (list, why, name, what) in lists {
         for (file, item) in list {
@@ -485,6 +507,9 @@ struct Regions {
     path_mods: Vec<(usize, String, bool)>,
     /// The depth of inline `mod m { .. }` items around the item being visited.
     inline_mods: usize,
+    /// The values of the field inits that have the [`FEED_INIT`] form, in any function: the
+    /// hand rule accepts the offset there, and only in a [`NATIVE_FEED`] function.
+    feeds: Vec<(Range, ())>,
 }
 
 fn range_of(s: proc_macro2::Span) -> Range {
@@ -635,6 +660,20 @@ impl<'ast> Visit<'ast> for Regions {
         visit::visit_trait_item_fn(self, f);
     }
 
+    fn visit_expr_struct(&mut self, s: &'ast syn::ExprStruct) {
+        let (ty, ..) = FEED_INIT;
+        if s.path
+            .segments
+            .last()
+            .is_some_and(|g| name_of(&g.ident) == ty)
+        {
+            for f in s.fields.iter().filter(|f| is_feed_init(f)) {
+                self.feeds.push((range_of(f.expr.span()), ()));
+            }
+        }
+        visit::visit_expr_struct(self, s);
+    }
+
     fn visit_stmt(&mut self, s: &'ast syn::Stmt) {
         if let syn::Stmt::Item(_) = s {
             // Its own item rules apply.
@@ -738,6 +777,33 @@ impl Regions {
             ));
         }
     }
+}
+
+/// True for a field init of the [`FEED_INIT`] form (the caller checks the struct): the named
+/// field, and as its whole value a plain path (no `<T as _>::`, no attribute, no generic
+/// argument) that ends in the two segments. The init `native_word_offset: w ^
+/// layout::NATIVE_WORD_OFFSET` is not one: its value is an operator expression, so the offset
+/// there stays a `hand` finding.
+fn is_feed_init(f: &syn::FieldValue) -> bool {
+    let (_, field, tail) = FEED_INIT;
+    let syn::Member::Named(member) = &f.member else {
+        return false;
+    };
+    let syn::Expr::Path(p) = &f.expr else {
+        return false;
+    };
+    let segs = &p.path.segments;
+    name_of(member) == field
+        && f.colon_token.is_some()
+        && p.attrs.is_empty()
+        && p.qself.is_none()
+        && segs.len() >= tail.len()
+        && segs.iter().all(|s| s.arguments.is_none())
+        && segs
+            .iter()
+            .skip(segs.len() - tail.len())
+            .map(|s| name_of(&s.ident))
+            .eq(tail)
 }
 
 /// An identifier's name without the raw prefix (`r#frame` is `frame`) and in NFC form
@@ -1023,6 +1089,11 @@ pub(crate) fn lint_source(rel: &str, src: &str, report: &mut Report) -> Result<(
                     && DOUBLE_VALUE.contains(&(rel, it.as_str()))
                 {
                     allowed(WHY_DOUBLE, item, report);
+                } else if let Some(it) = &item
+                    && NATIVE_FEED.contains(&(rel, it.as_str()))
+                    && innermost(&rg.feeds, at).is_some()
+                {
+                    allowed(WHY_FEED, item, report);
                 } else {
                     report.findings.push(Finding {
                         file: rel.into(),
@@ -1388,6 +1459,111 @@ use ep9_value::encoding::*;
         let mut r = Report::default();
         let e = lint_source(VM, "fn (", &mut r).unwrap_err();
         assert!(e.starts_with("crates/ep9_vm/src/fixture.rs:1:"), "{e}");
+    }
+
+    /// H25 Rules (the T1 feed note of the inventory check): the T1 layout feed hands the
+    /// offset to the translator in one field init, and only that passes. Its neighbours fail:
+    /// the same init in another file or another function, any other use of the offset in the
+    /// feed function, the other offset name, another field, and the renamed import (the 2
+    /// findings of the push gate at e01953ef).
+    #[test]
+    fn the_native_code_feed_passes_and_its_neighbours_fail() {
+        const T1: &str = "crates/ep9_tier/src/t1.rs";
+        const INIT: &str = "native_word_offset: layout::NATIVE_WORD_OFFSET,";
+        let feed = "\
+use ep9_vm::layout;
+pub(crate) fn layout() -> VmLayout {
+    VmLayout {
+        fp_function_info: layout::FP_FUNCTION_INFO as i32,
+        native_word_offset: layout::NATIVE_WORD_OFFSET,
+        fi_code: layout::FI_CODE as u32,
+    }
+}
+";
+        let (f, r) = lint(T1, feed);
+        assert_eq!(f, []);
+        assert_eq!(r.allowed.len(), 1);
+        let a = &r.allowed[0];
+        assert_eq!(
+            (a.line, a.name.as_str(), a.item.as_str(), a.why),
+            (5, "NATIVE_WORD_OFFSET", "layout", "native-code feed")
+        );
+        // The full path of the export is the same form.
+        let full = feed.replace(
+            INIT,
+            "native_word_offset: ep9_vm::layout::NATIVE_WORD_OFFSET,",
+        );
+        assert_eq!(lint(T1, &full).0, []);
+        // The same function in another file, and another function of the file.
+        assert_eq!(lint("crates/ep9_tier/src/vm.rs", feed).0, [(5, "hand")]);
+        assert_eq!(
+            lint("crates/ep9_baseline/src/request.rs", feed).0,
+            [(5, "hand")]
+        );
+        let other = feed.replace("fn layout()", "fn layout2()");
+        assert_eq!(lint(T1, &other).0, [(5, "hand")]);
+        // In the feed function, every form that is not the bare field init.
+        for bad in [
+            "native_word_offset: w ^ layout::NATIVE_WORD_OFFSET,",
+            "native_word_offset: layout::NATIVE_WORD_OFFSET - 1,",
+            "native_word_offset: (w - layout::NATIVE_WORD_OFFSET) as u64,",
+            "native_word_offset: { let a = w - layout::NATIVE_WORD_OFFSET; a },",
+            "native_word_offset: ep9_value::encoding::DOUBLE_ENCODE_OFFSET,",
+            "native_word_offset: NATIVE_WORD_OFFSET,",
+            "native_word_offset: decode(layout::NATIVE_WORD_OFFSET),",
+            "hole: layout::NATIVE_WORD_OFFSET,",
+            "native_word_offset: layout::NATIVE_WORD_OFFSET::<u64>,",
+        ] {
+            let src = feed.replace(INIT, bad);
+            assert_eq!(lint(T1, &src).0, [(5, "hand")], "{bad}");
+        }
+        // The same init in a literal of another struct.
+        let other = feed.replace("    VmLayout {", "    Other {");
+        assert_eq!(lint(T1, &other).0, [(5, "hand")]);
+        let stmt = feed.replace(
+            "    VmLayout {",
+            "    let a = w - layout::NATIVE_WORD_OFFSET;\n    VmLayout {",
+        );
+        assert_eq!(lint(T1, &stmt).0, [(3, "hand")]);
+        // The push gate at e01953ef: the renamed module (H25 import rule), and the offset
+        // under the alias.
+        let alias = feed
+            .replace("use ep9_vm::layout;", "use ep9_vm::layout as l;")
+            .replace("layout::", "l::");
+        assert_eq!(lint(T1, &alias).0, [(1, "import"), (5, "hand")]);
+        // Test code is not a finding, as everywhere: a hand decode there counts as test code.
+        let test = format!(
+            "#[cfg(test)]\nmod tests {{\n{}}}\n",
+            feed.replace(INIT, "native_word_offset: w ^ layout::NATIVE_WORD_OFFSET,")
+        );
+        let (f, r) = lint(T1, &test);
+        assert_eq!((f, r.in_tests, r.allowed.len()), (vec![], 1, 0));
+    }
+
+    /// The feed list is the one site that H25 names (Rules, the T1 feed note): a second
+    /// entry is an H25 change first, then this test.
+    #[test]
+    fn the_native_feed_list_is_the_one_h25_site() {
+        assert_eq!(
+            super::NATIVE_FEED,
+            [("crates/ep9_tier/src/t1.rs", "layout")]
+        );
+    }
+
+    /// A feed entry of a scanned file that no field init uses is a finding (`allow`).
+    #[test]
+    fn an_unused_native_feed_entry_is_a_finding() {
+        let mut r = Report::default();
+        let src = "pub(crate) fn layout() -> VmLayout { VmLayout { hole: 1 } }";
+        lint_source("crates/ep9_tier/src/t1.rs", src, &mut r).expect("fixture parses");
+        super::unused_allows(&["crates/ep9_tier/src/t1.rs".to_string()], &mut r);
+        let f: Vec<_> = r.findings.iter().map(|f| (f.line, f.rule)).collect();
+        assert_eq!(f, [(1, "allow")]);
+        assert!(
+            r.findings[0].msg.contains("NATIVE_FEED"),
+            "{}",
+            r.findings[0].msg
+        );
     }
 
     /// Each VM stack and double-Value entry is a (file, name) pair of a real VM file.
