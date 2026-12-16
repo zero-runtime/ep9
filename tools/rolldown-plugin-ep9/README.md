@@ -1,0 +1,143 @@
+# rolldown-plugin-ep9
+
+A Rolldown plugin that makes one ep9 bytecode unit (`.ep9u`) for each chunk of an `es` build, with
+`ep9c build --bytecode`, and an index `units.json` beside the units. R39 ticket A-4 (TC-5), the
+build half. The run half (`ep9 --unit-dir`, which loads these units) is not built yet.
+
+```text
+ rolldown build (plugins: [ep9Units()])
+   | writeBundle, after Rolldown wrote every file      hook { order: post, sequential: true }
+   v
+ format es only; for each chunk file of the build directory (at most `jobs` at one time):
+   sha256(file) -> ep9c build --bytecode ./<file> --module -o ./.ep9u/<file>.ep9u -> sha256(file) again
+ then .ep9u/units.json (version 1), written last, by a temp file and a rename
+   v
+ <build dir>/.ep9u/<chunk file name>.ep9u   one unit for each chunk   +   units.json
+```
+
+- The plugin is plain ESM with no runtime dependency. It needs node `^20.19.0 || >=22.12.0` (the
+  Rolldown line) and an `ep9c` binary of the engine build that will run the units.
+- It gives `ep9c` only the path of a chunk file that Rolldown wrote, never a text (KR-2). The unit
+  holds the file's bytes (its `source` section) and the bytecode.
+- It writes only below `<build dir>/<unitDir>`. It starts only `ep9c`, with no shell.
+
+## Use
+
+```js
+// rolldown.config.mjs
+import ep9Units from "rolldown-plugin-ep9";
+
+export default {
+  input: { main: "src/main.js" },
+  output: { dir: "dist", format: "es" },
+  plugins: [ep9Units({ ep9c: "/path/to/ep9c" })],
+};
+```
+
+The package is private (not on npm). Import it by path: `tools/rolldown-plugin-ep9/index.mjs`.
+
+## Options
+
+| Option | Default | Check |
+|---|---|---|
+| `ep9c` | the env `EP9C`, else `ep9c` (found on PATH) | a string that is not empty |
+| `unitDir` | `.ep9u` | a relative folder below the build directory: `/` parts only; no empty, `.` or `..` part; not absolute (also no drive form); no backslash |
+| `jobs` | the lower of 4 and `os.availableParallelism()` | an integer 1-64: the most `ep9c` processes at one time |
+| `strict` | `true` | `true`: one chunk with no unit fails the build, and the unit folder is removed (no `units.json`). `false`: one warning for each such chunk, and `"unit": null` in its entry |
+| `timeoutMs` | 120000 | an integer 1000-3600000: the time limit of each `ep9c` process |
+
+An unknown option name or a bad value throws when the plugin is made.
+
+The build directory is `output.dir`, else the folder of `output.file`. A relative one is resolved
+from the build's `cwd` option, as Rolldown does (else from the process directory).
+
+At each build the plugin removes the unit folder and makes it again, so the units of chunks that
+are gone are gone too. When the unit folder, or a folder on its way, is a link or not a folder,
+the build fails and nothing is written. A chunk name that is not a safe relative path, or that is
+in the unit folder, fails the build before any process starts.
+
+The stderr lines of `ep9c` (for example its warning in a build from a dirty tree) come to Rolldown
+as warnings, each different line once.
+
+## `units.json`, version 1
+
+```json
+{
+  "format": "ep9-units",
+  "version": 1,
+  "goal": "module",
+  "root": "..",
+  "units": [
+    {
+      "file": "chunks/shared.js",
+      "unit": "chunks/shared.js.ep9u",
+      "sha256": "<64 hex: the chunk file bytes>",
+      "entry": false,
+      "imports": [],
+      "dynamicImports": []
+    }
+  ]
+}
+```
+
+- `root`: the build directory, relative to the unit folder. `file`: the chunk name, relative to
+  the build directory. `unit`: the unit, relative to the unit folder (`null`: no unit, only with
+  `strict: false`).
+- `sha256`: the SHA-256 of the chunk file bytes. This is the unit's source hash, so a reader can
+  see a chunk that changed after the build.
+- `entry`: Rolldown's `isEntry`. `imports` and `dynamicImports`: Rolldown's lists in its order,
+  with only the names of chunks of this build (an external id is left out).
+- `units` is sorted by `file`; the key order is fixed; 2 spaces and one newline at the end. No
+  time, no host name and no absolute path: two builds of one input in two folders give equal bytes.
+- Version 1 is the plugin's own file. The run half (`ep9 --unit-dir`) and ticket A-6 (TC-8) can add
+  fields under a new version.
+
+## Limits
+
+| Limit | Why |
+|---|---|
+| Only `es` output gets units. For `cjs`, `iife` and `umd` the plugin gives one warning and writes nothing | A unit goal is Script, Module or Eval; a CommonJS chunk is not Script goal code |
+| One `ep9c` process for each chunk | `ep9c --out-dir` names units by file stem in one flat folder, so `a.js` and `chunks/a.js` would clash. An app with hundreds of chunks pays one process start for each; `jobs` runs them side by side |
+| A unit binds to the engine build id and target of the `ep9c` that made it | Another `ep9` build reads the unit's source text and compiles it again |
+| A chunk gets no HINTED facts | H37-Q7: v1 joins hints on the original sources, not on chunks. PROFILED facts need no join |
+| A module with a top-level `await` can fail in `ep9c` | The front end marks it unsupported in one place; use `strict: false` to keep the build |
+| Two `es` outputs into one build directory share the unit folder | The second output removes the units of the first |
+| One plugin object in two builds at one time with two `cwd` values | The plugin keeps the `cwd` of the last `buildStart`; make one plugin object for each build |
+| `.ep9u` is a dot folder | Some deploy tools skip dot folders: set `unitDir` |
+
+## Tests
+
+| Layer | File | What | Needs |
+|---|---|---|---|
+| T1 | `test/unit.test.mjs` | 15 tests of the logic with a fake runner in place of `ep9c` | node |
+| T2 | `test/e2e.test.mjs` | the pinned app of `test/app` (4 chunks) built by Rolldown 1.5.0 with the real `ep9c`: 4 units, `ep9c inspect` says `outcome: load` for each | the Rolldown pin, an `ep9c` build |
+
+```sh
+bash scripts/rolldown-plugin-test.sh --t1-only     # T1 (node only)
+bash scripts/sync-rolldown.sh                      # the Rolldown pin (the only network step)
+bash scripts/rolldown-plugin-test.sh               # T1, the debug ep9c build, T2
+bash scripts/rolldown-plugin-test.sh --release     # T1, the release ep9c build, T2
+```
+
+`ep9c` builds need `bash scripts/sync-oxc.sh` and `bash scripts/sync-regress.sh` first. The tests
+write only below `target/` (`target/tmp/rolldown-plugin-ep9/`). CI runs T1 and T2 (debug) in the
+job `rolldown-plugin` of `.github/workflows/ci.yml`, on the 4 targets.
+
+## The Rolldown pin
+
+`pins.txt` holds 7 lines: `rolldown`, its 2 dependencies and the bindings of the 4 CI hosts, each
+with its sha512. `scripts/sync-rolldown.sh` fetches the lines of this host from the npm registry,
+checks each sha512, and unpacks them to `third_party/rolldown-npm/node_modules` (git-ignored). No
+`npm`, no `package-lock.json` and no `node_modules` in this folder. T2 loads Rolldown by file URL
+from there.
+
+### Move the pin
+
+1. `npm info rolldown version`; then `npm info rolldown@<v> dependencies optionalDependencies`.
+2. For `rolldown`, each dependency and the 4 bindings (`darwin-arm64`, `linux-arm64-gnu`,
+   `linux-x64-gnu`, `win32-x64-msvc`): `npm info <name>@<v> dist.integrity`, into `pins.txt`.
+3. `bash scripts/sync-rolldown.sh`; then `bash scripts/rolldown-plugin-test.sh` (on a host with an
+   `ep9c` build: the VM queue or CI).
+4. Test E1 checks the Rolldown version and the chunk names, sizes and sha256 of
+   `test/app/expected.json`: set the new version there, and the new chunk values when Rolldown
+   writes other chunk bytes. Set the `peerDependencies` range of `package.json`.
