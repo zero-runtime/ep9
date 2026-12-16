@@ -18,8 +18,9 @@
 // (cell, case) is REFUSED; a run that exits with a code other than 0, prints no b0 line or
 // another iters, or passes --run-timeout seconds (then the runner kills the child it started)
 // makes it FAILED. A REFUSED or FAILED (cell, case) gets no more runs and no number (its samples
-// of earlier rounds are dropped). A round runs each (cell, case) once; the order rotates by one
-// per round. The warm-up rounds are dropped. Exit 1 when a (cell, case) is REFUSED or FAILED (the
+// of earlier rounds are dropped). A round runs each (cell, case) once: the cases in an order that
+// turns by one per round, and per case its cells one after the other, in the --cell order in even
+// rounds and reversed in odd rounds (cellSchedule). The warm-up rounds are dropped. Exit 1 when a (cell, case) is REFUSED or FAILED (the
 // file is written first).
 // summary. Per case and cell: us per call (ns / iters / 1000) per round, the median and its
 // order-statistic 95% interval. Per case and ratio A/B: the paired per-round ratios
@@ -65,10 +66,16 @@ export function rotate(xs, k) {
   return [...xs.slice(s), ...xs.slice(0, s)];
 }
 
-/** The run order: rounds x units, rotated by one per round. */
-export function cellSchedule(units, rounds) {
+/** The run order: per round the cases in an order that turns by one each round; per case its
+ * cells next to each other, in the given order in even rounds and reversed in odd rounds. So the
+ * 2 cells of a ratio run close in time, and each leads in about half of the rounds (a fixed lead
+ * with a drift over the read made a ratio for equal engines: review finding 1). */
+export function cellSchedule(cells, cases, rounds) {
   const out = [];
-  for (let r = 0; r < rounds; r++) for (const unit of rotate(units, r)) out.push({ round: r, unit });
+  for (let r = 0; r < rounds; r++) {
+    const cs = r % 2 === 0 ? cells : [...cells].reverse();
+    for (const k of rotate(cases, r)) for (const cell of cs) out.push({ round: r, unit: { cell, k } });
+  }
   return out;
 }
 
@@ -165,7 +172,7 @@ export function cmdCells(o) {
   const total = o.warmupRounds + o.rounds;
   const samples = [];
   let last = -1;
-  for (const { round, unit } of cellSchedule(units, total)) {
+  for (const { round, unit } of cellSchedule(cells, cases, total)) {
     if (round !== last) {
       last = round;
       log(`round ${round + 1}/${total}${round < o.warmupRounds ? ' (warm-up)' : ''}`);

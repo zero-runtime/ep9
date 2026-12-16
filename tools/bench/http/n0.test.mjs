@@ -4,12 +4,14 @@
 // the route check value (the header names), rounds end to end (REFUSED by the body and by the
 // header names, FAILED by start, by the oha time limit), the R40 3.7 words (pass, marginal, below,
 // fail (FAILED runs), fail (non-2xx), fail (socket errors) on each side, refused, insufficient
-// data, void), the headroom words, the cp0 arithmetic (its row) and its host refusal, check on
-// the real node server, and the usage exits. No timing is read.
+// data, void), the headroom words and gate (a headroom run with errors or no answers is FAILED;
+// not ok = summary exit 3), the cp0 arithmetic (its row), its host refusal, its refusal of a
+// headroom that is not ok and no n for a failed cell, check on the real node server, and the
+// usage exits. No timing is read.
 //   node --test tools/bench/http/n0.test.mjs      (needs bash scripts/sync-http-bench.sh npm)
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -181,13 +183,60 @@ test('summary: the R40 3.7 words', T, () => {
   assert.throws(() => summarize({ n0: madeUp({ ratios: up }), A: 'node', B: 'x' }), UsageError);
 });
 
-test('summary: the headroom words', T, () => {
+test('summary: the headroom words and the headroom gate (ok)', T, () => {
   const cells = analyzeRounds(madeUp({ ratios: [1, 1, 1, 1, 1, 1] }), 'node', 'node-aa');
-  const hr = (rps, use) => ({ schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, samples: [0, 1, 2].map((round) => ({ round, rps, cpu_use: use })) });
-  assert.equal(headroomWord(hr(2500, 0.5), cells).word, 'headroom ok (x2.50)');
-  assert.match(headroomWord(hr(1500, 0.5), cells).word, /^HEADROOM FAIL \(x1\.50 < 2\): the tool changes to wrk 4\.1\.0 before any read \(R40 3\.7\)$/);
+  const hr = (rps, use, failed = []) => ({ schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, failed, samples: [0, 1, 2].map((round) => ({ round, rps, cpu_use: use })) });
+  assert.deepEqual([headroomWord(hr(2500, 0.5), cells).word, headroomWord(hr(2500, 0.5), cells).ok], ['headroom ok (x2.50)', true]);
+  const low = headroomWord(hr(1500, 0.5), cells);
+  assert.match(low.word, /^HEADROOM FAIL \(x1\.50 < 2\): no read \(the job ends rc 1\); a wrk 4\.1\.0 client is a new kit change, job and row \(HTTP-N0-PREREG-3\)$/);
+  assert.equal(low.ok, false);
   assert.match(headroomWord(hr(1500, 0.97), cells).word, /; the hello server is the limit/);
+  // review finding 2: a FAILED headroom run (errors, no answers) is not ok, even with a high x.
+  const f = headroomWord(hr(9000, 0.5, [{ round: 1, why: 'errors: socket 3, non-2xx 0, deadline 0' }]), cells);
+  assert.deepEqual([f.ok, f.x], [false, 9]);
+  assert.match(f.word, /^HEADROOM FAIL \(1 FAILED run: a run with errors or no answers\): no read/);
+  assert.deepEqual([headroomWord({ ...hr(9000, 0.5), refused: 'HR1: x' }, cells).ok, headroomWord({ ...hr(9000, 0.5), samples: [] }, cells).ok], [false, false]);
   assert.equal(headroomWord(null, cells), null);
+});
+
+test('headroom: a run with socket errors, non-2xx or no answers is FAILED; the summary exits 3 (review finding 2)', T, async () => {
+  const dir = tmp();
+  const hello = (name, ...opts) => {
+    const f = path.join(dir, name);
+    writeFileSync(f, `#!/bin/sh\nexec "${process.execPath}" "${here('./testdata/fake-server.mjs')}" ${opts.join(' ')} "$@"\n`);
+    chmodSync(f, 0o755);
+    return f;
+  };
+  for (const [name, opts, why] of [
+    ['errs', ['--rps=300000', '--socket=1000000', '--non2xx=5'], /^errors: socket 1000000, non-2xx 5, deadline 0/],
+    ['deadline', ['--rps=300000', '--deadline=2'], /^errors: socket 0, non-2xx 0, deadline 2/],
+    ['zero', ['--rps=0'], /^no answers/],
+  ]) {
+    const out = await cmdHeadroom(base('headroom', { hello: hello(name, ...opts), cpus: 'none', rounds: 2 }));
+    assert.equal(out.samples.length, 0, name);
+    assert.equal(out.failed.length, 2, name);
+    assert.match(out.failed[0].why, why, name);
+  }
+  // summary: a headroom that is not ok -> exit 3 (the files are written); ok -> exit 0.
+  const n0f = path.join(dir, 'n0.json');
+  writeFileSync(n0f, JSON.stringify(madeUp({ ratios: [1, 1, 1, 1, 1, 1] })));
+  const hrf = (name, rps, failed = []) => {
+    const f = path.join(dir, `${name}.json`);
+    writeFileSync(f, JSON.stringify({ schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, failed, samples: [0, 1, 2].map((round) => ({ round, rps, cpu_use: 0.5 })) }));
+    return f;
+  };
+  const sum = (hrFile) => {
+    const j = path.join(dir, `s-${path.basename(hrFile)}`);
+    const r = spawnSync(process.execPath, [here('./n0.mjs'), 'summary', '--n0', n0f, '--headroom', hrFile, '--a', 'node', '--b', 'node-aa', '--txt', `${j}.txt`, '--json', j], { encoding: 'utf8', timeout: 25_000 });
+    return { code: r.status, json: JSON.parse(readFileSync(j, 'utf8')), err: r.stderr };
+  };
+  const okRun = sum(hrf('ok', 2500));
+  assert.deepEqual([okRun.code, okRun.json.headroom.ok], [0, true]);
+  const lowRun = sum(hrf('low', 1500));
+  assert.deepEqual([lowRun.code, lowRun.json.headroom.ok], [3, false]);
+  assert.match(lowRun.err, /the headroom is not ok/);
+  const failRun = sum(hrf('failed', 9000, [{ round: 2, why: 'no answers' }]));
+  assert.deepEqual([failRun.code, failRun.json.headroom.ok], [3, false]);
 });
 
 test('cp0: the arithmetic and the host rule', T, () => {
@@ -206,6 +255,19 @@ test('cp0: the arithmetic and the host rule', T, () => {
   const n2 = summarize({ meta: ['host vm1'], n0: madeUp({ ratios: [1, 1, 1, 1, 1, 1], rows4: true }), headroom: { schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, samples: [{ rps: 4000, cpu_use: 0.5 }] }, A: 'node', B: 'node-aa' }).json;
   assert.deepEqual(cp0({ b0, n0: n2 }).rows.map((x) => x.n_us), [1000, 1000]);
   assert.deepEqual(cp0({ b0, n0: n2, row: '4core' }).rows.map((x) => [x.n_us, x.below_n]), [[500, 'no'], [500, 'no']]);
+  // review finding 2: no CP-0 from a headroom that is not ok or missing; a failed A cell is no data.
+  assert.equal(n0.headroom.ok, true);
+  const hrOf = (h) => summarize({ meta: ['host vm1'], n0: madeUp({ ratios: [1, 1, 1, 1, 1, 1] }), headroom: h, A: 'node', B: 'node-aa' }).json;
+  const low = hrOf({ schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, samples: [{ rps: 1500, cpu_use: 0.5 }] });
+  assert.throws(() => cp0({ b0, n0: low }), /cp0: the N0 headroom is not ok \(HEADROOM FAIL \(x1\.50 < 2\)/);
+  const failedHr = hrOf({ schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, failed: [{ round: 0, why: 'no answers' }], samples: [{ rps: 4000, cpu_use: 0.5 }] });
+  assert.throws(() => cp0({ b0, n0: failedHr }), /cp0: the N0 headroom is not ok \(HEADROOM FAIL \(1 FAILED run/);
+  assert.throws(() => cp0({ b0, n0: hrOf(null) }), /cp0: the N0 headroom is not ok \(none\)/);
+  assert.throws(() => cp0({ b0, n0: { ...n0, headroom: { ...n0.headroom, ok: undefined } } }), /cp0: the N0 headroom is not ok/);
+  const sock = summarize({ meta: ['host vm1'], n0: madeUp({ ratios: [1, 1, 1, 1, 1, 1], aExtra: { socket: 3 } }), headroom: { schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, samples: [{ rps: 4000, cpu_use: 0.5 }] }, A: 'node', B: 'node-aa' }).json;
+  const rs = cp0({ b0, n0: sock });
+  assert.deepEqual(rs.rows.map((x) => [x.route, x.n_us, x.below_n]), [['HR1', null, 'no data'], ['HR2', null, 'no data']]);
+  assert.match(rs.text, /HR1: the N0 cell word is "fail \(socket errors\)": no n; j \+ k_floor < n: no data/);
 });
 
 test('check: the real node server answers HR1-HR5; another body is REFUSED', T, async () => {

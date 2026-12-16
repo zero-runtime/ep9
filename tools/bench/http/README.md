@@ -84,8 +84,11 @@ node tools/bench/http/b0-run.mjs summary [--meta FILE] --b0 FILE [--ratio A/B ..
   calls and after the timed calls) with `bad=0` and `sink` = (warm + iters) x the size of the
   expected text, else the (cell, case) is REFUSED; an exit code other than 0, no b0 line,
   another iters or a run longer than `--run-timeout` s makes it FAILED (the runner kills only
-  the child it started). Neither gets a number (the samples of its earlier rounds are dropped). A round runs each (cell, case) once
-  in an order that turns by one each round; the warm-up rounds are dropped. JSON schema
+  the child it started). Neither gets a number (the samples of its earlier rounds are dropped). A round runs each (cell, case) once:
+  the cases in an order that turns by one each round, and per case its cells one after the other,
+  in the `--cell` order in even rounds and reversed in odd rounds, so the 2 cells of a ratio run
+  close in time and each leads in about half of the rounds (a fixed lead with a drift over the
+  read gave equal engines a ratio); the warm-up rounds are dropped. JSON schema
   `ep9-httpb0/v1`. Exit 1 when a (cell, case) is REFUSED or FAILED.
 - summary: per case and cell the us per call (median and its order-statistic 95% interval); per
   case the paired per-round ratios us(A) / us(B) with the PERF-NOISE verdict against 1.00 (side,
@@ -105,7 +108,7 @@ node tools/bench/http/b0-run.mjs summary [--meta FILE] --b0 FILE [--ratio A/B ..
   tier trace of node 24.22.1 on ep9-arm64 (`b0-tiers.mjs`, 150,000 calls per case and class)
   had its last new code or deopt after call 95,000, and 19 to 66 of them in the timed calls of
   a run with 5,000 warm calls. The read runs only as a VM job after its prereg row
-  (HTTP-B0-PREREG-2); never on the Mac or in CI.
+  (HTTP-B0-PREREG-3); never on the Mac or in CI.
 - `bash scripts/http-bench-check.sh b0 <ep9rt path | none> [<gc n>]` is the check run of the VM
   queue: the kit tests, the shim check, the b0 check text of each case, the same JS on ep9rt
   under `--gc-stress=<gc n>` (default 100; its texts and b0 line = node's), and a tiny cells run
@@ -147,7 +150,8 @@ node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0
   no `/proc`: CPU and memory are null. JSON schema `ep9-httpn0/v1`.
 - headroom: the hello server alone on 1 core (`--cpus 2`), route HR1, 3 runs: its req/s and CPU
   use. It answers every request with node's HR1 answer (status 200, `text/plain;
-  charset=UTF-8`, `Hi`).
+  charset=UTF-8`, `Hi`). A run with a socket error, a non-2xx answer, a deadline error or no
+  answer is a FAILED run (oha counts failed requests in its req/s).
 - summary, the R40 3.7 rule: per row and route the per-round ratio B / A of the req/s (oha
   `summary.requestsPerSec`) with the PERF-NOISE verdict against 1.00 (10 rounds: ranks 2 and 9).
   **pass** = the whole interval above 1.00, 0 non-2xx answers and 0 socket errors on both sides
@@ -160,14 +164,20 @@ node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0
   requests, bytes per response, the non-2xx, socket error, deadline and FAILED run counts.
   With 2 equal server commands (N0: node against node-aa) the run is an A/A run: the words show
   the band of the method (information). The headroom word: the hello median req/s over the best
-  node median (all rows, routes and sides): at least 2.00 is "headroom ok", else "HEADROOM FAIL
-  ... the tool changes to wrk 4.1.0 before any read (R40 3.7)", with a note when the hello
-  server itself used at least 0.95 of its core.
+  node median (all rows, routes and sides): at least 2.00 with no FAILED or REFUSED headroom run
+  is "headroom ok" (`summary.json` `headroom.ok` true); else "HEADROOM FAIL ..." (or REFUSED, NO
+  DATA): no read, the job ends rc 1, and a wrk 4.1.0 client is a new kit change, job and row
+  (R40 3.7, HTTP-N0-PREREG-3); a note when the hello server itself used at least 0.95 of its
+  core. With a `--headroom` file that is not ok the summary exits 3 (its files are written).
 - cp0 (R40 3.5; D arithmetic, information): per case n = 1e6 / node's median req/s in the row,
   k_floor = 1e6 / the hello median req/s, j = the B0 median of the cell; it prints j + k_floor
-  against n. It refuses 2 files of 2 hosts (the `host` meta line).
+  against n. It refuses 2 files of 2 hosts (the `host` meta line) and an N0 summary whose
+  headroom is not ok or missing; a cell with a fail or refused word gives no n ("no data"). B0
+  keeps the body a JS string and the hello server writes fixed bytes, so the string-to-bytes
+  step of the answer is in neither j nor k_floor (server work, R40 3.5 F3): j + k_floor is a
+  floor.
 - The hello server: `cargo build --manifest-path tools/bench/http/hello/Cargo.toml --locked
   --release`, then `ep9-http-hello <port>` (0 = any free port; it prints `listening <port>`).
 - `bash scripts/http-bench-check.sh n0 <hello path>` is the check run of the VM queue: the N0
   tests, the route checks, tiny rounds and headroom runs ("CHECK RUN, NOT A READ"). The read
-  runs only as a VM job after its prereg row (HTTP-N0-PREREG-2).
+  runs only as a VM job after its prereg row (HTTP-N0-PREREG-3).

@@ -34,7 +34,8 @@
 // A start, check or oha run that fails is a FAILED run (no number; the rounds go on). CPUS "none"
 // or no taskset on the host: no pin (a NOTE line). No /proc: CPU and memory are null.
 // headroom. The hello server (tools/bench/http/hello) alone on --cpus, route HR1, --rounds runs:
-// its req/s and its CPU use (CPU s / measured s).
+// its req/s and its CPU use (CPU s / measured s). A run with a socket error, a non-2xx answer, a
+// deadline error or no answer is a FAILED run (oha counts failed requests in requestsPerSec).
 // summary. Per row and route: the req/s of A and B per round (oha summary.requestsPerSec), the
 // per-round ratio B / A and stats.mjs verdict against 1.00 (n = 10: ranks 2 and 9). The word (R40
 // 3.7): pass = the whole interval above 1.00 and 0 non-2xx answers and 0 socket errors on both
@@ -43,9 +44,13 @@
 // server failed), fail (non-2xx), fail (socket errors), insufficient data (n < 6), void (the IQR
 // is above 5% of the median: the host was not quiet; run again, P10), marginal (the interval
 // holds 1.00), below. Beside: p50 and p99 of the median round, VmHWM, CPU s per 1,000 requests, bytes per
-// response. The headroom word: the hello median req/s over the best node median.
+// response. The headroom word: the hello median req/s over the best node median; ok (summary.json
+// headroom.ok) only when it is at least 2 and no headroom run was FAILED or REFUSED. With a
+// --headroom file that is not ok the summary exits 3 (the files are written): no read.
 // cp0 (R40 3.5; D arithmetic, no decision word): per case n = 1e6 / the A median req/s of the row,
-// k_floor = 1e6 / the hello median req/s, j = the B0 cell median; j + k_floor against n.
+// k_floor = 1e6 / the hello median req/s, j = the B0 cell median; j + k_floor against n. It
+// refuses an N0 summary whose headroom is not ok or missing; a cell with a fail or refused word
+// gives no n ("no data").
 // Every number is "provisional (no gate host)".
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
@@ -497,6 +502,14 @@ export async function cmdRounds(o) {
   };
 }
 
+/** Why a headroom run gives no number, or null: the hello req/s must come from answers only (oha
+ * 1.17.0 counts failed requests in requestsPerSec), so any error or no answer is a FAILED run. */
+export function headroomProblem(m) {
+  if (m.socket > 0 || m.non2xx > 0 || m.deadline > 0) return `errors: socket ${m.socket}, non-2xx ${m.non2xx}, deadline ${m.deadline} (a headroom run must have none)`;
+  if (!(m.responses > 0) || !(Number.isFinite(m.rps) && m.rps > 0)) return `no answers (responses ${m.responses}, req/s ${m.rps})`;
+  return null;
+}
+
 export async function cmdHeadroom(o) {
   mkdirSync(o.work, { recursive: true });
   if (!CPUS_RE.test(o.cpus) || !CPUS_RE.test(o.clientCpus)) throw new UsageError('--cpus and --client-cpus want a cpu list or none');
@@ -531,6 +544,7 @@ export async function cmdHeadroom(o) {
       else {
         try {
           m = parseOha(JSON.parse(readFileSync(path.join(o.work, `${tag}.json`), 'utf8')));
+          why = headroomProblem(m);
         } catch (e) {
           why = e.message;
         }
@@ -646,18 +660,24 @@ export function analyzeRounds(n0, A, B) {
   return cells;
 }
 
+/** The headroom word and the gate of the read: ok only when the hello median is at least
+ * HEADROOM_MIN x the best node median and no headroom run was FAILED or REFUSED (HTTP-N0-PREREG-3:
+ * not ok = no read; a wrk 4.1.0 client is a new kit change, job and row). */
 export function headroomWord(hr, cells) {
   if (!hr) return null;
   const helloRps = medianInterval(hr.samples.map((s) => s.rps));
   const use = medOf(hr.samples.map((s) => s.cpu_use));
   let best = null;
   for (const c of cells) for (const side of [c.a, c.b]) if (side.rps.median !== null && (best === null || side.rps.median > best)) best = side.rps.median;
-  if (hr.refused) return { word: `HEADROOM REFUSED (${hr.refused})`, x: null, hello: helloRps, best, use };
-  if (helloRps.median === null || best === null) return { word: 'HEADROOM NO DATA', x: null, hello: helloRps, best, use };
-  const x = helloRps.median / best;
-  let word = x >= HEADROOM_MIN ? `headroom ok (x${x.toFixed(2)})` : `HEADROOM FAIL (x${x.toFixed(2)} < ${HEADROOM_MIN}): the tool changes to wrk 4.1.0 before any read (R40 3.7)`;
-  if (x < HEADROOM_MIN && use !== null && use >= HELLO_LIMIT_USE) word += '; the hello server is the limit (its CPU use is at least 0.95 of 1 core), so the client is not shown to be the limit';
-  return { word, x, hello: helloRps, best, use };
+  const x = helloRps.median !== null && best ? helloRps.median / best : null;
+  const out = { x, hello: helloRps, best, use, failed: hr.failed?.length ?? 0 };
+  if (hr.refused) return { ...out, ok: false, word: `HEADROOM REFUSED (${hr.refused}): no read` };
+  if (out.failed) return { ...out, ok: false, word: `HEADROOM FAIL (${out.failed} FAILED run${out.failed > 1 ? 's' : ''}: a run with errors or no answers): no read (the job ends rc 1)` };
+  if (x === null) return { ...out, ok: false, word: 'HEADROOM NO DATA: no read' };
+  const ok = x >= HEADROOM_MIN;
+  let word = ok ? `headroom ok (x${x.toFixed(2)})` : `HEADROOM FAIL (x${x.toFixed(2)} < ${HEADROOM_MIN}): no read (the job ends rc 1); a wrk 4.1.0 client is a new kit change, job and row (HTTP-N0-PREREG-3)`;
+  if (!ok && use !== null && use >= HELLO_LIMIT_USE) word += '; the hello server is the limit (its CPU use is at least 0.95 of 1 core), so the client is not shown to be the limit';
+  return { ...out, ok, word };
 }
 
 const f = (x, d = 2) => (x === null || x === undefined ? '-' : x.toFixed(d));
@@ -706,7 +726,7 @@ export function summarize({ meta = [], n0, headroom = null, A, B }) {
     refused: n0.refused,
     failed: n0.failed,
     cells,
-    headroom: hw && { word: hw.word, x: hw.x, hello_rps: hw.hello, best_node_rps: hw.best, hello_cpu_use: hw.use },
+    headroom: hw && { word: hw.word, ok: hw.ok, x: hw.x, hello_rps: hw.hello, best_node_rps: hw.best, hello_cpu_use: hw.use, failed_runs: hw.failed },
   };
   return { text: L.join('\n') + '\n', json };
 }
@@ -725,20 +745,24 @@ export function cp0({ b0, n0, b0Cell = 'ep9rt-shim', row = '1core' }) {
   const hn = hostOf(n0.meta);
   if (hb === null || hn === null) throw new Error(`cp0: each input needs a "host" meta line (b0: ${hb ?? 'none'}, n0: ${hn ?? 'none'})`);
   if (hb !== hn) throw new Error(`cp0: the inputs are of 2 hosts (b0: ${hb}, n0: ${hn})`);
-  const hello = n0.headroom?.hello_rps?.median ?? null;
+  if (n0.headroom?.ok !== true) throw new Error(`cp0: the N0 headroom is not ok (${n0.headroom?.word ?? 'none'}): no CP-0 (HTTP-N0-PREREG-3)`);
+  const hello = n0.headroom.hello_rps?.median ?? null;
   const kFloor = hello ? 1e6 / hello : null;
   const L = [`CP-0 arithmetic (R40 3.5; D, information; no decision word): host ${hb}; B0 cell ${b0Cell}; N0 row ${row}, A = ${n0.a}; every number is ${LABEL}`];
   L.push(`k_floor = 1e6 / hello median req/s = ${f(kFloor, 3)} us`);
   const rows = [];
   for (const route of n0.routes) {
     const c = n0.cells.find((x) => x.row === row && x.route === route);
-    const nUs = c && c.a.rps.median ? 1e6 / c.a.rps.median : null;
-    const nCpu = c ? c.a.cpu_us_per_req : null;
+    // A cell with a fail or refused word has no good A number (errors, FAILED runs): no n.
+    const badWord = c && (c.word === 'refused' || c.word.startsWith('fail')) ? c.word : null;
+    const nUs = c && !badWord && c.a.rps.median ? 1e6 / c.a.rps.median : null;
+    const nCpu = c && !badWord ? c.a.cpu_us_per_req : null;
     const j = b0.us?.[route]?.[b0Cell]?.median ?? null;
     const sum = j !== null && kFloor !== null ? j + kFloor : null;
     const yes = sum !== null && nUs !== null ? (sum < nUs ? 'yes' : 'no') : 'no data';
     rows.push({ route, n_us: nUs, n_cpu_us: nCpu, j_us: j, k_floor_us: kFloor, j_plus_k_floor_us: sum, below_n: yes });
-    L.push(`  ${route}: n ${f(nUs, 3)} us (node CPU ${f(nCpu, 3)} us per request); j ${f(j, 3)} us + k_floor ${f(kFloor, 3)} us = ${f(sum, 3)} us; j + k_floor < n: ${yes} (D, information)`);
+    if (badWord) L.push(`  ${route}: the N0 cell word is "${badWord}": no n; j + k_floor < n: no data (j ${f(j, 3)} us, k_floor ${f(kFloor, 3)} us)`);
+    else L.push(`  ${route}: n ${f(nUs, 3)} us (node CPU ${f(nCpu, 3)} us per request); j ${f(j, 3)} us + k_floor ${f(kFloor, 3)} us = ${f(sum, 3)} us; j + k_floor < n: ${yes} (D, information)`);
   }
   return { text: L.join('\n') + '\n', rows };
 }
@@ -808,6 +832,10 @@ export async function main(argv) {
       writeFileSync(o.txt, s.text);
       writeFileSync(o.json, JSON.stringify(s.json, null, 1) + '\n');
       process.stdout.write(s.text);
+      if (s.json.headroom && s.json.headroom.ok !== true) {
+        process.stderr.write(`n0: the headroom is not ok, exit 3: ${s.json.headroom.word}\n`);
+        return 3;
+      }
       return 0;
     }
     case 'cp0': {

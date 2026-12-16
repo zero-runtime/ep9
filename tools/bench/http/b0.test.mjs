@@ -1,5 +1,5 @@
 // ep9 code (R40 W4-0): the tests of the B0 runner and reader (b0-run.mjs) on made-up runs: the
-// order, the cell form, cells end to end with a fake engine (testdata/fake-b0-engine.mjs: the
+// order (equal engines under a drift read 1.00), the cell form, cells end to end with a fake engine (testdata/fake-b0-engine.mjs: the
 // expected text, REFUSED, FAILED by exit code, by --run-timeout and in a later round; the checks
 // of every timed run: the text after the timed calls, bad, sink, iters; a later FAILED drops the
 // samples), the summary arithmetic (us per call, intervals, paired ratios and their kinds,
@@ -20,10 +20,40 @@ const T = { timeout: 30_000 };
 const tmp = () => mkdtempSync(path.join(tmpdir(), 'b0-test-'));
 const fake = (name, mode, ...opts) => `${name}=${mode}:${process.execPath},${FAKE}${opts.map((o) => `,${o}`).join('')}`;
 
-test('rotate and cellSchedule: one turn per round', T, () => {
+test('rotate and cellSchedule: the cases turn by one per round; the cells of a case run together, reversed in odd rounds', T, () => {
   assert.deepEqual(rotate([1, 2, 3], 1), [2, 3, 1]);
   assert.deepEqual(rotate([1, 2, 3], -1), [3, 1, 2]);
-  assert.deepEqual(cellSchedule(['a', 'b', 'c'], 3).map((x) => `${x.round}${x.unit}`), ['0a', '0b', '0c', '1b', '1c', '1a', '2c', '2a', '2b']);
+  assert.deepEqual(cellSchedule(['a', 'b'], ['K1', 'K2'], 2).map((x) => `${x.round}${x.unit.k}${x.unit.cell}`), ['0K1a', '0K1b', '0K2a', '0K2b', '1K2b', '1K2a', '1K1b', '1K1a']);
+});
+
+test('the order: equal engines under a drift read 1.00 with no side word (review finding 1)', T, () => {
+  // The job's 5 cells (in its --cell order) and 5 cases, 31 rounds + 1 warm-up. Every cell is the
+  // same engine, and its time per call falls by 0.2% with each run in the run order (the drift
+  // model of the review). The old order (each cell's 5 cases in a block, turned by one per round)
+  // read ep9rt-shim/node-jitless-shim 0.990 [0.990-0.990] "below" here.
+  const cells = [['node', 'native'], ['node-jitless', 'native'], ['node-shim', 'shim'], ['node-jitless-shim', 'shim'], ['ep9rt-shim', 'shim']].map(([name, mode]) => ({ name, mode, argv: ['x'] }));
+  const cases = ['HR1', 'HR2', 'HR3', 'HR4', 'HR5'];
+  const order = cellSchedule(cells, cases, 32);
+  assert.equal(order.length, 32 * 25);
+  const samples = order.map((x, i) => ({ round: x.round, warmup: x.round < 1, cell: x.unit.cell.name, case: x.unit.k, iters: 1000, ns: 1e7 * 0.998 ** i }));
+  const a = analyze({ cases, cells, samples });
+  const slot = (r, cell, k) => order.findIndex((x) => x.round === r && x.unit.cell.name === cell && x.unit.k === k);
+  for (const p of DEFAULT_RATIOS) {
+    const [pa, pb] = p.split('/');
+    for (const k of cases) {
+      const v = a.ratio[p][k];
+      assert.equal(v.side, 'marginal', `${p} ${k}: ${v.median} [${v.interval}] ${v.side}`);
+      // Each cell of the pair leads in 15 or 16 of the 31 rounds, at the same distance.
+      const gaps = [];
+      for (let r = 1; r < 32; r++) gaps.push(slot(r, pa, k) - slot(r, pb, k));
+      const after = gaps.filter((g) => g > 0).length;
+      assert.ok(after === 15 || after === 16, `${p} ${k}: ${pa} after ${pb} in ${after} of 31 rounds`);
+      assert.equal(new Set(gaps.map(Math.abs)).size, 1, `${p} ${k}: one distance, got ${[...new Set(gaps)]}`);
+    }
+    assert.equal(a.geo.ratio[p].side, 'marginal', `${p} geomean`);
+  }
+  // The engine compare on the same JS: its 2 cells are next to each other, so it reads 1.00.
+  for (const k of cases) assert.equal(a.ratio['ep9rt-shim/node-jitless-shim'][k].median.toFixed(2), '1.00');
 });
 
 test('parseCell and parseB0Line', T, () => {
