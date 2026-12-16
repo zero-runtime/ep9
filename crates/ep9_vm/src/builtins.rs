@@ -2483,13 +2483,16 @@ struct LazyGroup {
 /// intrinsics or its own intrinsics, and at least one group intrinsic. A group is lazy only if
 /// no module outside it names a group intrinsic (as a target, a value or a prototype), no
 /// group module is the VM's own, and no group intrinsic is core or in [`FIXED_PROTOTYPES`];
-/// else its modules stay eager. The map holds no `Value` (rule 8).
+/// else its modules stay eager. The map holds no `Value` (rule 8). It is the per-table cache
+/// of the table data, so it also holds the 2 promise ids of [`promise_ids`].
 pub(crate) struct LazyGroups {
     groups: Vec<LazyGroup>,
     /// The group of each module in walk order; `None`: eager.
     module: Vec<Option<u8>>,
     /// The group of each intrinsic id (index `IntrinsicId as usize`); `None`: eager.
     id: [Option<u8>; IntrinsicId::ALL.len()],
+    /// (species getter, `then`) as the tables install them ([`find_promise_ids`]).
+    promise: Option<(BuiltinId, BuiltinId)>,
 }
 
 impl LazyGroups {
@@ -2497,6 +2500,7 @@ impl LazyGroups {
         groups: Vec::new(),
         module: Vec::new(),
         id: [None; IntrinsicId::ALL.len()],
+        promise: None,
     };
 
     fn compute(modules: &[&'static BuiltinModule]) -> LazyGroups {
@@ -2663,7 +2667,10 @@ fn lazy_groups(embedder: Option<&'static BuiltinTable>) -> &'static LazyGroups {
     t.lazy.get_or_init(|| {
         let modules: Vec<&'static BuiltinModule> =
             tables(embedder).flat_map(|t| t.modules.iter()).collect();
-        LazyGroups::compute(&modules)
+        LazyGroups {
+            promise: find_promise_ids(&modules),
+            ..LazyGroups::compute(&modules)
+        }
     })
 }
 
@@ -2671,6 +2678,44 @@ fn lazy_groups(embedder: Option<&'static BuiltinTable>) -> &'static LazyGroups {
 fn lazy_of(rt: &Runtime) -> &'static LazyGroups {
     static NONE: LazyGroups = LazyGroups::NONE;
     rt.builtins.lazy.get().unwrap_or(&NONE)
+}
+
+/// The ids of the getter of `Promise[@@species]` and of `Promise.prototype.then` as `modules`
+/// install them (in walk order): the getter of the accessor `[Symbol.species]` on %Promise%,
+/// and the definition of the key `then` on %Promise.prototype% when its value is a `Builtin`.
+/// `None` if either key is missing or has another form (a data `[Symbol.species]`, a `then`
+/// that is an alias or a constant). `check_tables` allows each key once per object, so each
+/// has one answer.
+fn find_promise_ids(modules: &[&'static BuiltinModule]) -> Option<(BuiltinId, BuiltinId)> {
+    let (mut species, mut then) = (None, None);
+    for m in modules {
+        for op in m.props {
+            for p in op.props {
+                match (op.target, p.value) {
+                    (IntrinsicId::Promise, PropValue::Accessor { get, .. })
+                        if p.key == PropKey::Symbol(WellKnownSymbol::SPECIES) =>
+                    {
+                        species = get.map(|i| m.id(i));
+                    }
+                    (IntrinsicId::PromisePrototype, PropValue::Builtin(i))
+                        if p.key.string_text() == Some("then") =>
+                    {
+                        then = Some(m.id(i));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    species.zip(then)
+}
+
+/// (species getter, `then`): the ids of the getter of `Promise[@@species]` and of
+/// `Promise.prototype.then` that the isolate's tables install ([`find_promise_ids`], once per
+/// table), or `None` (no such keys; before [`prepare`]). The guard of THENABLE-JOB-SHORTCUT
+/// (`Cx::thenable_job_shortcut`) reads them. Not a GC point.
+pub(crate) fn promise_ids(rt: &Runtime) -> Option<(BuiltinId, BuiltinId)> {
+    lazy_of(rt).promise
 }
 
 /// The lazy group of the intrinsic `id`, if it has one. Not a GC point.

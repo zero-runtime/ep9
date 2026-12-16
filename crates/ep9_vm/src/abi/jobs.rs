@@ -491,13 +491,6 @@ impl<'s> Cx<'s> {
         }
     }
 
-    /// `get Promise [ @@species ]` of ep9_builtins (`promise.rs` block 10, definition 9;
-    /// pinned by `ep9_builtins/tests/golden/ids-promise.txt`).
-    const PROMISE_SPECIES: BuiltinId = BuiltinId::new(10, 9);
-    /// `Promise.prototype.then` of ep9_builtins (`promise.rs` block 10, definition 10; pinned
-    /// by `ep9_builtins/tests/golden/ids-promise.txt`).
-    const PROMISE_THEN: BuiltinId = BuiltinId::new(10, 10);
-
     /// The guard of THENABLE-JOB-SHORTCUT (R35 B1; V8 13.8 `promise-jobs.tq:28-30`, `:58-60`:
     /// "exactly the same (observable) steps"): `thenable` as a promise if the steps a-c of the
     /// Job of NewPromiseResolveThenableJob (§27.2.2.2) may run as one PerformPromiseThen
@@ -506,10 +499,12 @@ impl<'s> Cx<'s> {
     ///
     /// - the human fast paths are on (`Cx::set_human_fast_paths`);
     /// - `thenable` is a promise;
-    /// - `then` is the builtin `Promise.prototype.then` of the current realm (the job runs in
-    ///   the realm of `then`, so it is the realm of the builtin call too);
-    /// - [`Cx::promise_species_is_intrinsic`] holds for `thenable`: SpeciesConstructor gives
-    ///   %Promise% with no JS run (PROMISE-SPECIES-FAST).
+    /// - `then` is the function that the tables install as `Promise.prototype.then`, of the
+    ///   current realm (the job runs in the realm of `then`, so it is the realm of the builtin
+    ///   call too);
+    /// - [`Cx::promise_species_is_intrinsic`] holds for `thenable` with the getter that the
+    ///   tables install as `Promise[@@species]`: SpeciesConstructor gives %Promise% with no JS
+    ///   run (PROMISE-SPECIES-FAST).
     ///
     /// Then the call of `then` (step b) runs no JS: it makes a new promise d' that nobody
     /// reads, and its PerformPromiseThen adds one reaction with the resolving functions of step
@@ -525,11 +520,14 @@ impl<'s> Cx<'s> {
     /// the reaction: it stands for the host frame of `then`, where the hook ran (a wider use of
     /// the mark than `settle_derived`'s).
     ///
-    /// False in a realm after the first (`builtins::existing_function` knows the first realm's
-    /// functions only, as for [`Cx::promise_species_is_intrinsic`]), and with no ep9_builtins
-    /// table (no function has the id). The 2 ids are hard-coded: an embedder table that puts
-    /// another module at block 10 would also need its 10.9 getter as `Promise[@@species]` to
-    /// pass. Not a GC point; runs no JS.
+    /// The ids of `then` and of the getter come from the table data (`builtins::promise_ids`,
+    /// once per table), not from fixed ids: a function that an embedder table puts at the
+    /// stock ids (10.10, 10.9) but not at those keys is not `then` here, and the job calls it.
+    /// The guard trusts the 2 functions at those keys to run the steps of §27.2.5.4 and
+    /// §27.2.4.9, as [`Cx::new_promise_capability`] trusts the table's %Promise%. False in a
+    /// realm after the first (`builtins::existing_function` knows the first realm's functions
+    /// only, as for [`Cx::promise_species_is_intrinsic`]), and with tables that install no such
+    /// keys (no ids). Not a GC point; runs no JS.
     fn thenable_job_shortcut(
         &self,
         thenable: Local<'s>,
@@ -540,11 +538,11 @@ impl<'s> Cx<'s> {
             return None;
         }
         let t = thenable.as_object().filter(|&t| self.is_promise(t))?;
-        if builtins::existing_function(rt, Self::PROMISE_THEN) != Some(then.bits()) {
+        let (species, then_id) = builtins::promise_ids(rt)?;
+        if builtins::existing_function(rt, then_id) != Some(then.bits()) {
             return None;
         }
-        self.promise_species_is_intrinsic(t, Self::PROMISE_SPECIES)
-            .then_some(t)
+        self.promise_species_is_intrinsic(t, species).then_some(t)
     }
 
     // ---- promises -------------------------------------------------------------------------
