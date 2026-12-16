@@ -27,15 +27,16 @@
 //!    ─► performance::install: globalThis.performance (R40 W2-2): node's accessor (enumerable,
 //!       configurable; it stays an accessor after a write); the object at the first read,
 //!       kept in K.mods["ep9:performance"] = { v }
-//!    ─► fetch::install: globalThis.Headers (R40 W2-1): a lazy global (the EventTarget form);
-//!       its first read runs lib/fetch.js (own code; undici 7.30.1 texts and steps, MIT) ─►
-//!       K.mods["ep9:fetch"] = { Headers }, then node's data property
+//!    ─► fetch::install: globalThis.Headers, .Request, .Response (R40 W2-1): lazy globals (the
+//!       EventTarget form); the first read of one runs lib/fetch.js (own code; undici 7.30.1
+//!       texts and steps, MIT) ─► K.mods["ep9:fetch"] = { Headers, Request, Response }, then
+//!       node's data property
 //!  require("node:url") (first use) ─► url::make_node_url: a new object of 8 record entries
 //!  base64.rs     the forgiving-base64 codec of node's atob and btoa (plain Rust) and the 2
 //!                host functions
 //!  performance.rs  the performance accessor, its object and now()
 //!  fetch/        the fetch classes: mod.rs (the record, the lazy globals), headers.rs (the
-//!                header checks), tests.rs
+//!                header checks), request.rs (the URL of a Request), tests.rs
 //!  codec.rs      the UTF-8 and UTF-16 steps of the Encoding Standard (plain Rust, std only)
 //!  encoding.rs   the label table, the byte moves between JS buffers and the codecs
 //!  url.rs        the host functions of lib/url.js, its string boundary, the brand check of
@@ -91,6 +92,7 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
     // R40 W2-2: atob and btoa (data properties), performance (node's replaceable accessor).
     base64::install(cx, k)?;
     performance::install(cx, k)?;
-    // R40 W2-1: the lazy global Headers (lib/fetch.js runs at its first read).
+    // R40 W2-1: the lazy globals Headers, Request and Response (lib/fetch.js runs at the first
+    // read of one of them).
     fetch::install(cx, k)
 }

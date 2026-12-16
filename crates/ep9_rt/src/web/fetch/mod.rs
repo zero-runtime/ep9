@@ -4,37 +4,44 @@
 //! (`node/event_target.rs`): no JS compile at the bootstrap.
 //!
 //! ```text
-//!  bootstrap ─► install: globalThis.Headers: an accessor (not enumerable, configurable)
-//!  first read of the global ─► global_value ─► node::get(K, "ep9:fetch") ─► make:
-//!      run lib/fetch.js with n ─► K.mods["ep9:fetch"] = { Headers }
+//!  bootstrap ─► install: globalThis.Headers, .Request, .Response: accessors (not enumerable,
+//!               configurable)
+//!  first read of one of them ─► global_value ─► node::get(K, "ep9:fetch") ─► make:
+//!      run lib/fetch.js with n ─► K.mods["ep9:fetch"] = { Headers, Request, Response }
 //!      ─► the global becomes node's data property (writable, not enumerable, configurable)
-//!  a write first ─► set_lazy: the data property with the written value (the lib never runs)
+//!  a write first ─► set_lazy: the data property with the written value (the lib may never run)
 //!
 //!  n.headerName, n.headerValue, n.isToken   headers.rs (the checks of a header name, a value,
 //!                                           a method name)
+//!  n.requestUrl                             request.rs (the URL of a Request, over ep9_url)
 //!  n.encode, n.decode, n.utf8               encoding.rs (UTF-8 bytes of a string, the text of
 //!                                           bytes; n.utf8 is the id of UTF-8 for n.decode)
+//!  n.isURLSearchParams                      the brand check of the record of lib/url.js (a
+//!                                           URLSearchParams body), read from K.mods["ep9:url"]
 //! ```
 //!
 //! The state of each object is in JS (a private field); Rust keeps no JS value (H40 rule 3).
 //! Every read of `K.mods` checks its value: a broken entry is a `TypeError` (H40 rule 9).
 
 mod headers;
+mod request;
 #[cfg(test)]
 mod tests;
 
 use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
 
+use crate::keep;
 use crate::node::{global_value, object_of, run_lib, set_lazy};
 
 /// The key of the record of `lib/fetch.js` in `K.mods` (not a module id).
 pub(crate) const RECORD: &str = "ep9:fetch";
 
 /// The host functions of `lib/fetch.js`: name, `length`, function.
-const TABLE: [(&str, u32, HostFn); 5] = [
+const TABLE: [(&str, u32, HostFn); 6] = [
     ("headerName", 1, headers::host_header_name),
     ("headerValue", 1, headers::host_header_value),
     ("isToken", 1, headers::host_is_token),
+    ("requestUrl", 2, request::host_request_url),
     ("encode", 1, super::encoding::host_encode),
     ("decode", 4, super::encoding::host_decode),
 ];
@@ -45,6 +52,17 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     let n = object_of(cx, &TABLE, k.into())?;
     let utf8 = Local::number(f64::from(super::encoding::UTF8_ID));
     cx.create_data_property_or_throw(n, "utf8", utf8)?;
+    // The brand check of a URLSearchParams body: the record of lib/url.js, read from K (user
+    // code can write it, so a broken entry is a TypeError).
+    let url_record = keep::mods_get(cx, k, super::url::RECORD)?.and_then(|r| r.as_object());
+    let Some(url_record) = url_record else {
+        return Err(super::url::broken_record(cx));
+    };
+    let is_usp = cx.get(url_record, "isURLSearchParams")?;
+    if !cx.is_callable(is_usp) {
+        return Err(super::url::broken_record(cx));
+    }
+    cx.create_data_property_or_throw(n, "isURLSearchParams", is_usp)?;
     let f = run_lib(
         cx,
         "node:internal/deps/undici/undici",
@@ -57,9 +75,11 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     Ok(record)
 }
 
-/// Defines the lazy global `Headers` (the bootstrap).
+/// Defines the lazy globals `Headers`, `Request` and `Response` (the bootstrap).
 pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
-    define_lazy(cx, k, "Headers", global_headers)
+    define_lazy(cx, k, "Headers", global_headers)?;
+    define_lazy(cx, k, "Request", global_request)?;
+    define_lazy(cx, k, "Response", global_response)
 }
 
 /// Defines the lazy global `name`: an accessor (not enumerable, configurable) whose getter
@@ -96,4 +116,22 @@ fn global_headers<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     global_value(cx, &args, "Headers", RECORD)
+}
+
+fn global_request<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    global_value(cx, &args, "Request", RECORD)
+}
+
+fn global_response<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    global_value(cx, &args, "Response", RECORD)
 }

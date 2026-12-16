@@ -1,8 +1,10 @@
-//! Unit tests of the fetch classes (R40 W2-1): the host functions of `headers.rs` on a runtime,
-//! and `lib/fetch.js` through eval code, each JS case twice: plain and with the heap of
-//! `ep9rt --gc-stress` (a collection before every allocation, the heap verifier after each).
+//! Unit tests of the fetch classes (R40 W2-1): the host functions of `headers.rs` and
+//! `request.rs` on a runtime, and `lib/fetch.js` through eval code, each JS case twice: plain
+//! and with the heap of `ep9rt --gc-stress` (a collection before every allocation, the heap
+//! verifier after each).
 //! The expected texts are node v24.22.1's output of the same code (with `print` = node's
-//! driver), except the cases of the lazy globals and the keep table, which node does not have.
+//! driver), except the cases of the lazy globals, the keep table and the parts that are not in
+//! the MVP (their texts are ep9_rt's), which node does not have.
 //! A watchdog thread stops a run after [`WATCHDOG`]; the test fails then.
 #![allow(
     clippy::unwrap_used,
@@ -19,6 +21,7 @@ use std::time::Duration;
 use ep9_vm::{Cx, HostFn, JsResult, Local};
 
 use super::headers::{host_header_name, host_header_value, host_is_token};
+use super::request::host_request_url;
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
 use crate::runtime::Runtime;
 
@@ -35,14 +38,19 @@ fn with_cx<T>(f: impl for<'s> FnOnce(&mut Cx<'s>) -> JsResult<T>) -> Result<T, S
     rt.isolate().with_cx(f).map_err(|e| e.message)
 }
 
-/// Calls the host function `f` with the string `input`: `same` (the input string itself),
-/// `s:<text>` (another string), `n:<number>` or `b:<bool>`.
+/// Calls the host function `f` with the string `input` (and `false`): `same` (the input string
+/// itself), `s:<text>` (another string), `n:<number>` or `b:<bool>`.
 fn call_host(f: HostFn, input: &[u16]) -> String {
+    call_host_with(f, input, false)
+}
+
+/// [`call_host`] with `more` as the second argument.
+fn call_host_with(f: HostFn, input: &[u16], more: bool) -> String {
     let input = input.to_vec();
     with_cx(move |cx| {
         let s = cx.new_string_utf16(&input)?;
-        let func = cx.new_builtin_closure(f, "host", 1, Local::undefined());
-        let r = cx.call(func, Local::undefined(), &[s.into()])?;
+        let func = cx.new_builtin_closure(f, "host", 2, Local::undefined());
+        let r = cx.call(func, Local::undefined(), &[s.into(), Local::boolean(more)])?;
         if r.is_same_bits(&s) {
             return Ok("same".to_string());
         }
@@ -113,16 +121,47 @@ fn host_functions_give_the_lib_contract() {
             "isToken {input:?}"
         );
     }
+    // requestUrl(s, any): the href (s itself when equal), 0 (no parse), 1 (credentials and
+    // not `any`).
+    let url: [(&str, bool, &str); 8] = [
+        ("http://a.example/x?y#z", false, "same"),
+        ("HTTP://A.EXAMPLE:80/p/../q", false, "s:http://a.example/q"),
+        ("http://a/\u{e9}", false, "s:http://a/%C3%A9"),
+        ("/x", false, "n:0"),
+        ("", true, "n:0"),
+        ("http://u:p@a/", false, "n:1"),
+        ("http://:p@a/", false, "n:1"),
+        ("http://u:p@a/", true, "same"),
+    ];
+    for (input, any, want) in url {
+        assert_eq!(
+            call_host_with(host_request_url, &units(input), any),
+            want,
+            "requestUrl {input:?} {any}"
+        );
+    }
+    // A lone surrogate is U+FFFD (as node's USVString step before the parse).
+    let mut lone = units("http://a/");
+    lone.push(0xd800);
+    assert_eq!(call_host(host_request_url, &lone), "s:http://a/%EF%BF%BD");
     // The lib passes strings only; another value is a TypeError, not a panic.
-    let r = with_cx(|cx| {
-        let func = cx.new_builtin_closure(host_header_name, "host", 1, Local::undefined());
-        cx.call(func, Local::undefined(), &[Local::number(1.0)])
-            .map(|_| ())
-    });
-    assert_eq!(
-        r.err().as_deref(),
-        Some("TypeError: ep9_rt: n.headerName needs a string")
-    );
+    for (f, text) in [
+        (
+            host_header_name as HostFn,
+            "TypeError: ep9_rt: n.headerName needs a string",
+        ),
+        (
+            host_request_url as HostFn,
+            "TypeError: ep9_rt: n.requestUrl needs a string",
+        ),
+    ] {
+        let r = with_cx(|cx| {
+            let func = cx.new_builtin_closure(f, "host", 1, Local::undefined());
+            cx.call(func, Local::undefined(), &[Local::number(1.0)])
+                .map(|_| ())
+        });
+        assert_eq!(r.err().as_deref(), Some(text));
+    }
 }
 
 /// Runs the eval code `code` on a runtime of a thread with a large stack (with `gc_stress`,
@@ -225,6 +264,87 @@ fn headers_give_node_results() {
     check(CLASSES, CLASSES_OUT);
 }
 
+const BODIES: &str = r#"const show = (v) => JSON.stringify(v);
+(async () => {
+  const r = new Response('\ufeffhi', { status: 201, statusText: 'Made', headers: { 'X-A': '1' } });
+  print(r.status, r.ok, r.statusText, r.type, show(r.url), r.redirected, show([...r.headers]));
+  const c = r.clone();
+  print(await r.text(), r.bodyUsed, c.bodyUsed, show(await c.json().catch((e) => e.name)));
+  const b = new Response(new Uint8Array([0xef, 0xbb, 0xbf, 0x7b, 0x7d]));
+  print(show(await b.json()), b.headers.get('content-type'));
+  const j = Response.json({ a: [1, 'x'] }, { status: 202 });
+  print(j.status, j.headers.get('content-type'), show(await j.json()));
+  const u = new Response(new URLSearchParams('a=1&b=é'));
+  print(u.headers.get('content-type'), new Uint8Array(await u.arrayBuffer()).length);
+  const s = new Response('abc');
+  const h = s.body;
+  print(String(h), h.locked, s.body === h, s.bodyUsed);
+  const s2 = new Response(h, s);
+  print(await s2.text(), s.bodyUsed, s2.bodyUsed, h.locked);
+  try { await s.text(); } catch (e) { print(e.name, e.message); }
+  try { new Response(h); } catch (e) { print(e.name, e.message); }
+  const q = new Request('http://a.example/p?q#f', { method: 'post', body: 'x=1', headers: [['Accept', 'a']] });
+  print(q.method, q.url, q.mode, q.bodyUsed, show([...q.headers]));
+  const q2 = new Request(q, { headers: { b: '2' } });
+  print(q.bodyUsed, q2.bodyUsed, await q2.text(), show([...q2.headers]));
+  try { new Request(q); } catch (e) { print(e.name, e.message); }
+  print(await new Response(null).text() === '', new Response(null).body, (await new Response().bytes()).length);
+})();
+"#;
+
+const BODIES_OUT: &str = r#"201 true Made default "" false [["content-type","text/plain;charset=UTF-8"],["x-a","1"]]
+hi true false "SyntaxError"
+{} null
+202 application/json {"a":[1,"x"]}
+application/x-www-form-urlencoded;charset=UTF-8 12
+[object ReadableStream] false true false
+abc true true true
+TypeError Body is unusable: Body has already been read
+TypeError Response body object should not be disturbed or locked
+POST http://a.example/p?q#f cors false [["accept","a"],["content-type","text/plain;charset=UTF-8"]]
+true false x=1 [["b","2"]]
+TypeError Cannot construct a Request with a Request object that has already been used.
+true null 0
+"#;
+
+#[test]
+fn requests_and_responses_give_node_results() {
+    check(BODIES, BODIES_OUT);
+}
+
+/// The parts that are not in the MVP: ep9_rt's TypeErrors (node has them all).
+const STUBS: &str = r#"const r = new Response('x');
+for (const f of [() => Response.error(), () => Response.redirect('http://a/'), () => new Request('http://a/').signal, () => new Request('http://a/', { signal: {} }), () => r.body.getReader(), () => r.body.cancel(), () => new Response({ [Symbol.asyncIterator]() {} }), () => new r.body.constructor()]) {
+  try { f(); print('no throw'); } catch (e) { print(e.name, e.message); }
+}
+(async () => {
+  for (const p of [r.blob(), r.formData(), new Request('http://a/').blob(), new Request('http://a/').formData()]) {
+    try { await p; } catch (e) { print(e.name, e.message); }
+  }
+  print(r.bodyUsed, r.body.locked, await r.text());
+})();
+"#;
+
+#[test]
+fn the_parts_not_in_the_mvp_throw() {
+    check(
+        STUBS,
+        "TypeError ep9_rt: Response.error is not in the MVP\n\
+         TypeError ep9_rt: Response.redirect is not in the MVP\n\
+         TypeError ep9_rt: Request.prototype.signal is not in the MVP\n\
+         TypeError ep9_rt: Request.prototype.signal is not in the MVP\n\
+         TypeError ep9_rt: ReadableStream is not in the MVP\n\
+         TypeError ep9_rt: ReadableStream is not in the MVP\n\
+         TypeError ep9_rt: ReadableStream is not in the MVP\n\
+         TypeError ep9_rt: ReadableStream is not in the MVP\n\
+         TypeError ep9_rt: Response.prototype.blob is not in the MVP\n\
+         TypeError ep9_rt: Response.prototype.formData is not in the MVP\n\
+         TypeError ep9_rt: Request.prototype.blob is not in the MVP\n\
+         TypeError ep9_rt: Request.prototype.formData is not in the MVP\n\
+         false false x\n",
+    );
+}
+
 /// Many Headers kept across collections: each keeps its own list (no cross-talk after a GC).
 fn many(rounds: u32) -> String {
     format!(
@@ -263,6 +383,46 @@ fn many_headers_keep_their_lists_across_collections() {
     assert_eq!(status, 0);
 }
 
+/// Many Responses and Requests kept across collections: each keeps its body, status, headers
+/// and url (no cross-talk after a GC).
+fn many_bodies(rounds: u32) -> String {
+    format!(
+        r#"const ROUNDS = {rounds};
+const keep = [];
+for (let r = 0; r < ROUNDS; r++) {{
+  const res = new Response('b' + r, {{ status: 200 + (r % 4), headers: {{ a: String(r) }} }});
+  const req = new Request('http://h.example/' + r, {{ method: 'POST', body: 'q' + r }});
+  keep[keep.length] = [res, req];
+  if (r % 25 === 0) gc();
+}}
+gc();
+(async () => {{
+  let bad = 0;
+  let sum = 0;
+  for (let r = 0; r < ROUNDS; r++) {{
+    const [res, req] = keep[r];
+    const t = await res.text();
+    const u = await req.text();
+    if (t !== 'b' + r || u !== 'q' + r || res.headers.get('a') !== String(r) || res.status !== 200 + (r % 4) || req.url !== 'http://h.example/' + r) bad++;
+    sum += t.length + u.length + res.status;
+  }}
+  print('rounds', ROUNDS, 'bad', bad, 'sum', sum);
+}})();
+"#
+    )
+}
+
+#[test]
+fn many_bodies_keep_their_state_across_collections() {
+    // 500 rounds plain; 30 under GC stress.
+    let (out, status) = run(&many_bodies(500), false);
+    assert_eq!(out, "rounds 500 bad 0 sum 104530\n");
+    assert_eq!(status, 0);
+    let (out, status) = run(&many_bodies(30), true);
+    assert_eq!(out, "rounds 30 bad 0 sum 6203\n");
+    assert_eq!(status, 0);
+}
+
 /// RT-PRIMORDIALS: lib/fetch.js runs at the first read of a fetch global, after user code; it
 /// calls host functions, not these built-ins, so a patch of them before that read changes
 /// nothing (node's output is that of the same code with no patch).
@@ -277,13 +437,19 @@ h.append('set-cookie', 'b');
 h.append('Accept', 'x');
 h.append('accept', 'y');
 print(h.get('x-y'), JSON.stringify(h.getSetCookie()), JSON.stringify([...h]));
+const res = new Response('body', { status: 201, headers: h });
+const req = new Request('http://a.example/x', { method: 'post', body: new Uint8Array([104, 105]), headers: [['A', '1']] });
+(async () => {
+  print(await res.text(), res.status, JSON.stringify([...res.headers].length), await req.text(), req.url, req.method, JSON.stringify([...req.headers]));
+})();
 "#;
 
 #[test]
 fn patched_built_ins_do_not_change_results() {
     check(
         PATCHED,
-        "v [\"a\",\"b\"] [[\"accept\",\"x, y\"],[\"set-cookie\",\"a\"],[\"set-cookie\",\"b\"],[\"x-y\",\"v\"]]\n",
+        "v [\"a\",\"b\"] [[\"accept\",\"x, y\"],[\"set-cookie\",\"a\"],[\"set-cookie\",\"b\"],[\"x-y\",\"v\"]]\n\
+         body 201 5 hi http://a.example/x POST [[\"a\",\"1\"]]\n",
     );
 }
 
@@ -310,6 +476,32 @@ fn the_global_is_lazy() {
     );
 }
 
+/// The 3 globals share one record: a read of one makes it; the others stay accessors until
+/// their own read.
+const LAZY_ALL: &str = r#"const K = globalThis[Symbol.for('ep9.rt')];
+for (const n of ['Request', 'Response']) {
+  const d = Object.getOwnPropertyDescriptor(globalThis, n);
+  print(n, typeof d.get, d.get.name, d.set.name, d.enumerable, d.configurable);
+}
+print('made', K.mods['ep9:fetch'] !== undefined);
+const R = Response;
+print('made', K.mods['ep9:fetch'] !== undefined, typeof Object.getOwnPropertyDescriptor(globalThis, 'Request').get, K.mods['ep9:fetch'].Response === R);
+const Q = Request;
+print('value' in Object.getOwnPropertyDescriptor(globalThis, 'Request'), K.mods['ep9:fetch'].Request === Q);
+"#;
+
+#[test]
+fn the_globals_share_one_record() {
+    check(
+        LAZY_ALL,
+        "Request function get Request set Request false true\n\
+         Response function get Response set Response false true\n\
+         made false\n\
+         made true function true\n\
+         true true\n",
+    );
+}
+
 /// A write before the first read: the global is the written value; the lib never runs.
 const WRITE_FIRST: &str = r#"Headers = 5;
 const K = globalThis[Symbol.for('ep9.rt')];
@@ -333,5 +525,23 @@ fn a_broken_record_is_a_type_error() {
     check(
         BROKEN,
         "TypeError ep9_rt: an internal record is not an object\n",
+    );
+}
+
+/// The record of lib/url.js gives n.isURLSearchParams: a broken entry is a TypeError too.
+const BROKEN_URL: &str = r#"const K = globalThis[Symbol.for('ep9.rt')];
+const keep = K.mods['ep9:url'];
+K.mods['ep9:url'] = { isURLSearchParams: 5 };
+try { Response; } catch (e) { print(e.name, e.message); }
+K.mods['ep9:url'] = keep;
+print(typeof Response, K.mods['ep9:fetch'].Response === Response);
+"#;
+
+#[test]
+fn a_broken_url_record_is_a_type_error() {
+    check(
+        BROKEN_URL,
+        "TypeError ep9_rt: the keep table entry ep9:url is broken\n\
+         function true\n",
     );
 }

@@ -33,8 +33,8 @@
 //! (`node/event_target.rs`), the V8 stack shim's 3 properties of `Error` (`node/stack.rs`) and
 //! the web globals of map M4 W7 and research 38 (`web/`: `TextEncoder`, `TextDecoder`,
 //! `URLSearchParams`, `URL`, `URLPattern`), of R40 W2-2 (`atob`, `btoa`, `performance`;
-//! `global` in `node/`) and of R40 W2-1 (the lazy global `Headers`, `web/fetch/`) to the ep9
-//! CLI's globals, and nothing else).
+//! `global` in `node/`) and of R40 W2-1 (the lazy globals `Headers`, `Request` and `Response`,
+//! `web/fetch/`) to the ep9 CLI's globals, and nothing else).
 //!
 //! Time guard: every child process (ep9rt and node) runs under [`run_guarded`]: it is killed
 //! (its own `Child` handle) after the limit, `EP9_RT_E2E_LIMIT_S` seconds (default
@@ -342,8 +342,8 @@ fn programs_pass_under_gc_stress() {
 /// T1.6: the ep9 CLI's programs through ep9rt. ep9rt also makes the web globals of map M4 W7
 /// at the bootstrap, as data properties (`web/`: `TextEncoder`, `TextDecoder`, `URLSearchParams`,
 /// `URL`, `URLPattern`), the globals of R40 W2-2 (`atob`, `btoa`, `global`: data
-/// properties; `performance`: an accessor) and the lazy global `Headers` of R40 W2-1 (an
-/// accessor until its first read); no CLI program reads them.
+/// properties; `performance`: an accessor) and the lazy globals `Headers`, `Request` and
+/// `Response` of R40 W2-1 (accessors until their first read); no CLI program reads them.
 #[test]
 fn ep9_cli_programs_give_the_same_results() {
     let files = cli_programs();
