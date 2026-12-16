@@ -188,7 +188,7 @@ fn mutated_vectors_pass_the_audit() {
     let guard = Duration::from_secs(300);
     let (mut heads, mut rejects) = (0usize, 0usize);
     for n in 0..cases {
-        if n % 1000 == 0 {
+        if n.is_multiple_of(1000) {
             assert!(
                 start.elapsed() < guard,
                 "time guard: {n} cases in {:?}",

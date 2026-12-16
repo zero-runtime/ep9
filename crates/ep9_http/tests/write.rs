@@ -241,7 +241,8 @@ fn fixdate_every_day_1970_to_2400() {
     let mut day: u64 = 0;
     let mut wday = 4; // 1970-01-01 was a Thursday.
     for year in 1970u64..=2400 {
-        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+        let leap =
+            (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
         for (m, name) in MONTHS.iter().enumerate() {
             let len = match m {
                 1 if leap => 29,
@@ -250,7 +251,7 @@ fn fixdate_every_day_1970_to_2400() {
                 _ => 31,
             };
             for d in 1..=len {
-                if day % 1000 == 0 {
+                if day.is_multiple_of(1000) {
                     assert!(start.elapsed() < guard, "time guard at day {day}");
                 }
                 let t = (day * 7_919 + 13) % 86_400;
