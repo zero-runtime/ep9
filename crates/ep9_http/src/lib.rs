@@ -85,6 +85,11 @@
     clippy::unreachable
 )]
 
+mod chunked;
+mod conn;
+mod framing;
+mod head;
 mod limits;
 
+pub use conn::{BodyKind, Conn, Event, Head, Method, Phase, Reject, Span, Version};
 pub use limits::Limits;
