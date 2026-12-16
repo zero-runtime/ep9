@@ -305,7 +305,7 @@ fn write_components<'s>(cx: &mut Cx<'s>, out: Local<'s>, url: &Url) -> JsResult<
 }
 
 /// The href of `url` as a JS string: `input` itself when `reuse` (the href is the input's
-/// ASCII bytes), else a new string.
+/// ASCII bytes), else a new string of its bytes (`Cx::new_string_latin1`).
 fn href_string<'s>(
     cx: &mut Cx<'s>,
     url: &Url,
@@ -315,7 +315,10 @@ fn href_string<'s>(
     if reuse {
         return Ok(input.into());
     }
-    Ok(cx.new_string(url.href())?.into())
+    // ep9_url invariant I-1: the href is ASCII, so its bytes are its code units (H40 hook
+    // HH-10, form B-2: no UTF-8 check of `Url::href`, no ASCII scan of `Cx::new_string`).
+    debug_assert!(url.as_bytes().is_ascii(), "ep9_url invariant I-1");
+    Ok(cx.new_string_latin1(url.as_bytes())?.into())
 }
 
 // ---- the host functions (node's src/node_url.cc) ------------------------------------------

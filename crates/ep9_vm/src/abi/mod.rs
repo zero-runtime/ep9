@@ -1807,3 +1807,18 @@ pub use self::dense::{DenseFind, DenseShift};
 // JSON-PARSE-FAST (H20 part 2): the JSON.parse text, keys and strings on the string payload,
 // and the member add through the shape tree.
 mod json_parse;
+
+// R39 ticket A-3 BOUNDARY-VM, form B-2 (H40 hook HH-10 "host fast forms"; H20 part 2): a
+// string from Latin-1 bytes.
+impl<'s> Cx<'s> {
+    /// A new string whose code units are `bytes`, one unit per byte (Latin-1: 0x00-0xFF), with
+    /// no UTF-8 decode and no scan: a caller that holds ASCII or Latin-1 text skips the 2
+    /// passes of [`Cx::new_string`] (H40 hook HH-10, form B-2). RangeError past the string
+    /// length limit (2^29 - 24), as [`Cx::new_string_utf16`]. A GC point (it allocates).
+    pub fn new_string_latin1(&mut self, bytes: &[u8]) -> JsResult<Local<'s, JsString>> {
+        if bytes.len() > MAX_STRING_LENGTH {
+            return Err(self.throw_range_error("Invalid string length"));
+        }
+        Ok(Self::local(string::new_string_latin1(self.rt(), bytes)))
+    }
+}
