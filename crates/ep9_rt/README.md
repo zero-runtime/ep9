@@ -34,7 +34,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 | 2 RT-PKG | `oxc_resolver` 11.24.3 (`node_modules`, `exports`, `imports`, conditions); the `package.json` `type`; the CommonJS loader (`require`, `module.exports`, the require cache, JSON); the entry format of node; `-e` with the CommonJS names | no |
 | 3 RT-NODE-A | node's syntax detection; `process`, `console`, `node:events`, `node:path`, `node:os`, `node:fs` (sync), `node:module`, `node:timers`; the exit events and node's exit codes | no |
 | 4 RT-NODE-B | `node:util`, `node:buffer`, async `fs`, the tokio reactor | no |
-| 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each | yes |
+| 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each [2026-12-16, RT S5: HH-2 built (`Isolate::set_import_meta_hook`); `import.meta` has `dirname`, `filename`, `main`, `resolve`, `url` (node's order; `src/module/meta.rs`)] | yes |
 | 6 RT-JOIN | a root member; `ep9 run` | yes |
 | M4 W6 P1 CLONE | `structuredClone` and `DOMException` (`src/clone/`, below) | no |
 | M4 W6 P2 EVT | EventTarget, Event, CustomEvent, MessageEvent (src/node/event_target.rs) | no |

@@ -567,6 +567,7 @@ export const CHECKS = {
       'web/mod.rs',
       'web/encoding.rs',
       'module/cjs.rs',
+      'module/meta.rs',
       'node/mod.rs',
       'node/event_target.rs',
       'node/process.rs',

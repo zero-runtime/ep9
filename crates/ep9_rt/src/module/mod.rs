@@ -26,6 +26,7 @@ pub(crate) mod cjs;
 pub(crate) mod detect;
 mod format;
 mod graph;
+pub(crate) mod meta;
 mod package;
 mod resolve;
 #[cfg(test)]
@@ -40,6 +41,7 @@ use ep9_bytecode::VerifiedUnit;
 use ep9_frontend::{CompileOptions, SourceOpts};
 use ep9_vm::{CompileFailure, CompileResult};
 
+use crate::runtime::EVAL_MODULE_NAME;
 use builtin::Builtin;
 pub(crate) use format::Format;
 pub(crate) use graph::{ModuleGraph, ModuleId, ModuleNode};
@@ -238,6 +240,91 @@ impl Loader {
             Some(n) => Ok(n.name.clone()),
             None => Err(format!("ep9_rt: no graph node for module id {}", to.raw())),
         }
+    }
+
+    /// The values of `import.meta` of the module `name` (`meta::fill`; node's rules): its file's
+    /// URL, path and directory, and whether it is the entry. `-e` module code (`[eval1]`) is the
+    /// file `[eval1]` in the cwd. `None` for a name with no file (a host module, a built-in
+    /// facade, `[eval]`).
+    pub(crate) fn meta_of(&self, name: &str) -> Option<meta::Meta> {
+        let windows = cfg!(windows);
+        let (url, filename) = if name == EVAL_MODULE_NAME {
+            let cwd = self.cwd.display().to_string();
+            let url = format!("{}/{EVAL_MODULE_NAME}", file_url(&cwd, windows)?);
+            (url, self.cwd.join(EVAL_MODULE_NAME).display().to_string())
+        } else {
+            let id = self.graph.id_of(name)?;
+            let path = self.graph.node(id)?.path.as_ref()?.display().to_string();
+            (file_url(&path, windows)?, path)
+        };
+        let dirname = meta::dirname_of(&filename, windows).to_string();
+        Some(meta::Meta {
+            url,
+            filename,
+            dirname,
+            main: self.entry.as_deref() == Some(name),
+        })
+    }
+
+    /// `import.meta.resolve(specifier)` in the module `referrer` (node's `defaultResolve`): a
+    /// bare built-in id is its `node:` name; a URL whose scheme is not `file:` is its href;
+    /// else what `import` resolves (the file's URL, or the built-in name). A file that is not
+    /// there or a directory, named by a relative, absolute or `file:` specifier, is the URL of
+    /// the specifier against the module's URL (node takes the `url` of that error). A file that
+    /// resolves gets its graph node, as under `import`.
+    pub(crate) fn resolve_url(
+        &mut self,
+        referrer: &str,
+        specifier: &str,
+    ) -> Result<String, ResolveError> {
+        if !specifier.starts_with("node:")
+            && let Builtin::Known(name) = builtin::lookup(specifier)
+        {
+            return Ok(name);
+        }
+        if let Ok(u) = ep9_url::parse(specifier.as_bytes(), None)
+            && u.protocol() != "file:"
+        {
+            return Ok(u.href().to_string());
+        }
+        let from = self.referrer(referrer);
+        let e = match self.resolve_from(from, specifier, Kind::Import) {
+            Ok(to) => {
+                return match self.graph.node(to) {
+                    Some(n) if n.format == Format::Builtin => Ok(n.name.clone()),
+                    Some(n) => {
+                        let path = n
+                            .path
+                            .as_ref()
+                            .map_or_else(|| n.name.clone(), |p| p.display().to_string());
+                        Ok(file_url(&path, cfg!(windows)).unwrap_or(path))
+                    }
+                    None => Err(ResolveError::new(
+                        "ERR_MODULE_NOT_FOUND",
+                        format!("ep9_rt: no graph node for module id {}", to.raw()),
+                    )),
+                };
+            }
+            Err(e) => e,
+        };
+        let relative = specifier.starts_with("./")
+            || specifier.starts_with("../")
+            || specifier.starts_with('/')
+            || specifier.starts_with("file:")
+            || specifier == "."
+            || specifier == "..";
+        if relative
+            && matches!(
+                e.code,
+                "ERR_MODULE_NOT_FOUND" | "ERR_UNSUPPORTED_DIR_IMPORT"
+            )
+            && let Some(m) = self.meta_of(referrer)
+            && let Ok(base) = ep9_url::parse(m.url.as_bytes(), None)
+            && let Ok(u) = ep9_url::parse(specifier.as_bytes(), Some(&base))
+        {
+            return Ok(u.href().to_string());
+        }
+        Err(e)
     }
 
     /// `require(specifier)` in the module `from`: the node it names.

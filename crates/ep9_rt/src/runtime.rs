@@ -42,7 +42,7 @@ use crate::{globals, keep};
 const EXIT_UNSETTLED_TLA: i32 = 13;
 
 /// The name of `-e` code that runs as an ES module (node's name).
-const EVAL_MODULE_NAME: &str = "[eval1]";
+pub(crate) const EVAL_MODULE_NAME: &str = "[eval1]";
 
 /// The host script of a module entry: its completion value is a function that imports its
 /// argument (`module::WRAP_NAME`, the entry wrapper; the loader resolves it from
@@ -108,6 +108,8 @@ impl Runtime {
         trace.mark("isolate");
         isolate.register_host_function("print", 1, globals::print);
         isolate.register_host_function("gc", 0, globals::gc);
+        // HH-2: `import.meta` gets node's keys (`module::meta`).
+        isolate.set_import_meta_hook(Some(crate::module::meta::fill));
         isolate
             .with_cx(|cx| {
                 let k = keep::install(cx)?;
