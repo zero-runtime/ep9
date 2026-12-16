@@ -550,7 +550,7 @@ impl Want {
 // ---- R39 ticket A-3 BOUNDARY-VM, form B-1 (H40 hook HH-10 "host fast forms") ----------------
 
 impl<'s> Cx<'s> {
-    /// Set(O, ! ToString(𝔽(from + i)), 𝔽(values[i]), true) (§7.3.4) for each i of
+    /// `Set(O, ! ToString(𝔽(from + i)), 𝔽(values[i]), true)` (§7.3.4) for each i of
     /// `0..values.len()`, in order: the result of the loop of [`Cx::set_index`] with `throw`
     /// true over the values (H40 hook HH-10, form B-1). `Err` at the first Set that throws; the
     /// indices before it hold their new values, as in the loop. `from + values.len()` is at
