@@ -17,9 +17,12 @@
 //!   Ok: COMPILED + 1     Err(cause): TierCx::refuse(f, cause), REFUSED[cause] + 1
 //! ```
 //!
-//! No path of this module panics: a release build aborts on a panic (H23), and a debug build
-//! would leak the tier state (`Held`). Every failure is a refusal with a cause; the function
-//! runs in T0.
+//! This module has no panic of its own: a release build aborts on a panic (H23), and a debug
+//! build would leak the tier state (`Held`). Every failure it sees is a refusal with a cause;
+//! the function runs in T0. The callees still assert facts of the translator and of the D6
+//! order: on Windows, `UnwindInfoBuilder` asserts the prolog order and the alloc size; the
+//! publish sink (`vm.rs`) asserts the D6 order, and a `Held` deref asserts a held state. The
+//! translator of today meets each one (a fixed prolog; `publish` keeps the D6 order).
 
 use core::sync::atomic::Ordering;
 
@@ -423,20 +426,22 @@ mod tests {
          let r = 0; for (let k = 0; k < 3; k++) r = r + fib(12); r;",
     ];
 
+    /// Each script gives its T0 result under the forced tier, and each one gets T1 code (its
+    /// own compiled count goes up), so no script passes in T0 alone.
     #[test]
     fn forced_tier_gives_the_t0_results() {
         let _l = lock();
-        let before = report().compiled;
         for src in SCRIPTS {
+            let before = report().compiled;
             let (want, got) = t0_and(FORCE, src);
+            let after = report().compiled;
             assert!(matches!(want, Ok(Some(_))), "{src}: T0 gives {want:?}");
             assert_eq!(got, want, "{src}: the forced tier against T0");
+            assert!(
+                after > before,
+                "{src}: the forced tier compiled nothing ({before} -> {after})"
+            );
         }
-        let after = report().compiled;
-        assert!(
-            after > before,
-            "the forced tier compiled nothing ({before} -> {after})"
-        );
     }
 
     /// The test table: the private `compile` with an int32 tag with bit 1 set, so code made by
