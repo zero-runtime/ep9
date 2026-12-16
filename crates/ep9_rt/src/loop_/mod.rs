@@ -457,14 +457,21 @@ impl Loop {
 )]
 impl Loop {
     /// Listens on `opts.addr` with `handler` for its connections; gives the listener id. The
-    /// first listen makes the IO runtime of the reactor.
+    /// first listen makes the IO runtime of the reactor. An error keeps nothing: if this call
+    /// made the IO runtime, it drops it again (no socket, no IO runtime; test N6).
     pub(crate) fn listen(
         &self,
         opts: ListenOptions,
         handler: Box<dyn ByteHandler>,
     ) -> std::io::Result<u32> {
+        let fresh = !self.reactor.borrow().io_started();
         let h = self.reactor.borrow_mut().io_handle()?;
-        self.net.borrow_mut().listen(&h, opts, handler)
+        let id = self.net.borrow_mut().listen(&h, opts, handler);
+        if id.is_err() && fresh {
+            drop(h);
+            self.reactor.borrow_mut().drop_io();
+        }
+        id
     }
 
     /// The local address of the listener or connection `id` (the port of a port-0 listen).

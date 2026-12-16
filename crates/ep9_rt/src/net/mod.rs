@@ -73,9 +73,11 @@ pub(crate) trait ByteHandler {
     }
 
     /// The bytes not used yet: the unused tail of the last call and the new bytes, in one slice.
-    /// Gives how many it used; the rest waits for the next call. It is called again while it
-    /// uses bytes, bytes are left, and the connection is open, not paused, and its out buffer is
-    /// empty.
+    /// Gives how many it used; the rest waits for the next call. It is called only while the
+    /// connection is open, not paused, and its out buffer is empty: again while it uses bytes
+    /// and bytes are left, when new bytes come, and when a pause ends or the out buffer
+    /// empties. After a call that used none and left the connection taking data, the same bytes
+    /// come again only with new bytes or after `Loop::net_resume` (test N14).
     fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize;
 
     /// The peer closed its side. The default closes the connection after its out buffer is
@@ -84,7 +86,8 @@ pub(crate) trait ByteHandler {
         cx.close();
     }
 
-    /// The connection `id` closed (once per connection): its id is free now.
+    /// The connection `id` closed: its id is free now. Called once per connection that closes
+    /// before the loop drops (a loop that drops with open connections calls no `on_close`).
     fn on_close(&mut self, id: u32) {
         let _ = id;
     }
@@ -324,6 +327,9 @@ struct Conn {
     st: ConnState,
     /// The bytes that `on_data` did not use yet.
     inbuf: Vec<u8>,
+    /// `on_data` used none of `inbuf` and the connection still takes data: no call until new
+    /// bytes come or a resume.
+    stale: bool,
     src: Source,
 }
 
@@ -440,6 +446,7 @@ impl Net {
             return false;
         };
         c.st.paused = false;
+        c.stale = false;
         c.src.requeue();
         true
     }
@@ -553,6 +560,7 @@ impl Net {
                 handler,
                 st: ConnState::default(),
                 inbuf: Vec::new(),
+                stale: false,
                 src: Source::new(cid, list),
             });
             self.live += 1;
@@ -596,7 +604,8 @@ impl Net {
     }
 
     /// Gives the in-buffer of the connection `id` to `on_data` while it uses bytes and the
-    /// connection takes data. True if it used any.
+    /// connection takes data; not the same bytes again after a call that used none (`stale`).
+    /// True if it used any.
     fn deliver(&mut self, id: u32, out: &mut Vec<Task>) -> bool {
         let mut did = false;
         loop {
@@ -605,7 +614,7 @@ impl Net {
                 let Some(Slot::Conn(c)) = self.slots.get_mut(index(id)) else {
                     return did;
                 };
-                if c.inbuf.is_empty() || !c.st.takes_data() {
+                if c.inbuf.is_empty() || c.stale || !c.st.takes_data() {
                     return did;
                 }
                 let handler = Rc::clone(&c.handler);
@@ -620,6 +629,9 @@ impl Net {
                 };
                 let used = h.on_data(&mut cx, &c.inbuf).min(c.inbuf.len());
                 c.inbuf.drain(..used);
+                // A pause, a write left or a close changes the state: a resume or an empty out
+                // buffer gives the bytes again.
+                c.stale = used == 0 && c.st.takes_data();
                 used
             };
             if close_listener {
@@ -668,13 +680,18 @@ impl Net {
                 }
                 Ok(n) => {
                     c.inbuf.extend_from_slice(&self.scratch[..n]);
+                    c.stale = false;
                     reads += 1;
                     did = true;
                 }
-                // WouldBlock cleared the readiness: the next poll_read_ready registers the waker.
+                // No new bytes, so no on_data. WouldBlock cleared the readiness: the next
+                // poll_read_ready registers the waker. Interrupted: read again.
                 Err(e)
                     if e.kind() == io::ErrorKind::WouldBlock
-                        || e.kind() == io::ErrorKind::Interrupted => {}
+                        || e.kind() == io::ErrorKind::Interrupted =>
+                {
+                    continue;
+                }
                 Err(_) => {
                     c.st.failed = true;
                     break;

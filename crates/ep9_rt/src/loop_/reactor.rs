@@ -15,7 +15,8 @@
 //!                               the posted tasks ─► out
 //!                               Ready if: IO work, a post, a wake, or t == 0; else Pending
 //!                               (park: an IO event, a post or a wake ends it)
-//!                       t > 0:  the pass under tokio::time::timeout(t)
+//!                       t > 0:  the pass under a timeout that ends at now + t, not t + 1 ms
+//!                               (tokio rounds a deadline up to the next ms tick: see io_wait)
 //!                     }
 //! ```
 
@@ -25,6 +26,10 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use super::Task;
+
+/// tokio rounds a timer deadline up to the end of its ms tick (it adds this much, then takes the
+/// floor; M: tokio-1.54.2 `runtime/time/source.rs` `deadline_to_tick`).
+const TICK_ROUND: Duration = Duration::from_nanos(999_999);
 
 /// The source of the POLL phase.
 pub(crate) trait Reactor {
@@ -38,8 +43,10 @@ pub(crate) trait Reactor {
     /// error keeps nothing.
     fn io_handle(&mut self) -> std::io::Result<tokio::runtime::Handle>;
     /// True once the IO runtime is made.
-    #[cfg(test)]
     fn io_started(&self) -> bool;
+    /// Drops the IO runtime: the first listen made it and then failed, and an error keeps
+    /// nothing. No source is registered with it. The waits are the condvar wait again.
+    fn drop_io(&mut self);
 }
 
 /// The OS event sources of the POLL phase (the sockets of `net/`). `()` has none: the stage 1
@@ -199,6 +206,13 @@ impl ParkReactor {
 /// poll (a socket queued itself again: the read cap, the accept cap) has not seen new IO
 /// events. If each wait did that, a socket with work in every pass would starve all others, so
 /// `turn_first` makes the next wait turn the driver first.
+///
+/// The timeout: tokio rounds a deadline up to the next ms tick, then parks for (that tick -
+/// the floor tick of now) ms from now. So `tokio::time::timeout(t)` ends at about t + 1 ms
+/// (test K6). A deadline [`TICK_ROUND`] before `end` = now + t gives the tick floor(end), and the
+/// park ends at `end`, as the condvar wait. If the park starts in a later tick than the one in
+/// which `end` was read, that wait ends before `end`; then a second wait with the deadline
+/// `end` (rounded up) runs to `end`. So no wait ends before its timeout (tests K3, K6).
 fn io_wait(
     rt: &tokio::runtime::Runtime,
     inner: &Inner,
@@ -210,7 +224,7 @@ fn io_wait(
     let zero = timeout == Some(Duration::ZERO);
     let turn = zero || *turn_first;
     let mut polls = 0u32;
-    let pass = poll_fn(|cx| {
+    let mut pass = poll_fn(|cx| {
         polls += 1;
         let did = io.poll_io(cx, out);
         let mut st = inner.lock();
@@ -235,12 +249,24 @@ fn io_wait(
             // a 0 timeout, so a POLL with immediates waiting still sees new socket events.
             tokio::task::yield_now().await;
         }
-        match timeout {
-            Some(t) if !zero => {
-                // Elapsed: return with what `out` holds.
-                let _ = tokio::time::timeout(t, pass).await;
+        match timeout
+            .filter(|_| !zero)
+            .and_then(|t| Instant::now().checked_add(t))
+        {
+            Some(end) => {
+                // Elapsed at `end`: return with what `out` holds.
+                let early = end.checked_sub(TICK_ROUND).unwrap_or(end);
+                if tokio::time::timeout_at(early.into(), &mut pass)
+                    .await
+                    .is_err()
+                    && Instant::now() < end
+                {
+                    let _ = tokio::time::timeout_at(end.into(), &mut pass).await;
+                }
             }
-            _ => pass.await,
+            // No limit, a 0 timeout, or a timeout too large for an Instant (no limit, as the
+            // condvar wait).
+            None => pass.await,
         }
     }));
     // Ready at the first poll with no yield: the IO driver did not turn in this wait.
@@ -279,8 +305,12 @@ impl Reactor for ParkReactor {
         Ok(h)
     }
 
-    #[cfg(test)]
     fn io_started(&self) -> bool {
         self.io.is_some()
+    }
+
+    fn drop_io(&mut self) {
+        self.io = None;
+        self.turn_first = false;
     }
 }
