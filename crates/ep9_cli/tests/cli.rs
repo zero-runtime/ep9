@@ -168,6 +168,143 @@ fn gc_stress_and_stats() {
     assert!(n >= 100, "only {n} collections");
 }
 
+/// Runs ep9 with `args` under a 120 s deadline: past it the test kills its own child and
+/// fails.
+fn ep9_deadline(args: &[&str]) -> Out {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ep9"))
+        .args(args)
+        .env_remove("EP9_CLI_FAULT")
+        .env_remove("RUST_BACKTRACE")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run ep9");
+    let read = |mut r: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = r.read_to_end(&mut b);
+            String::from_utf8_lossy(&b).into_owned()
+        })
+    };
+    let out = read(Box::new(child.stdout.take().expect("stdout")));
+    let err = read(Box::new(child.stderr.take().expect("stderr")));
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut status = None;
+    // At most 12,000 polls of 10 ms (120 s), and the deadline.
+    for _ in 0..12_000 {
+        status = child.try_wait().expect("wait for ep9");
+        if status.is_some() || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let Some(status) = status else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("ep9 {args:?} did not end in 120 s: killed");
+    };
+    Out {
+        code: status.code(),
+        stdout: out.join().expect("the stdout reader"),
+        stderr: err.join().expect("the stderr reader"),
+    }
+}
+
+/// The keys of a `kind=minor` or `kind=major` line of `--gc-stats=phases`, in order.
+const PHASE_KEYS: [&str; 11] = [
+    "gcs",
+    "pause_ns",
+    "max_pause_ns",
+    "pre_ns",
+    "roots_ns",
+    "mark_ns",
+    "weak_ns",
+    "sweep_ns",
+    "young_bytes",
+    "marked_bytes",
+    "promoted_bytes",
+];
+
+/// The values of an `ep9: gc-phase v=1 kind=<kind>` line: the fields are `key=value`, one space
+/// apart, with the keys `keys` in order, and every value is a decimal u64 (rule 1 of the form).
+fn phase_fields(line: &str, kind: &str, keys: &[&str]) -> Vec<u64> {
+    let head = format!("ep9: gc-phase v=1 kind={kind} ");
+    let rest = line
+        .strip_prefix(head.as_str())
+        .unwrap_or_else(|| panic!("not a {kind} line: {line:?}"));
+    let fields: Vec<&str> = rest.split(' ').collect();
+    assert_eq!(fields.len(), keys.len(), "{line:?}");
+    fields
+        .iter()
+        .zip(keys)
+        .map(|(f, k)| {
+            let v = f
+                .strip_prefix(k)
+                .and_then(|r| r.strip_prefix('='))
+                .unwrap_or_else(|| panic!("no field {k} in {line:?}"));
+            assert!(
+                !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()),
+                "{line:?}"
+            );
+            v.parse()
+                .unwrap_or_else(|_| panic!("{k} is not a u64: {line:?}"))
+        })
+        .collect()
+}
+
+/// C2: `--gc-stats=phases` prints the counts line, then the 3 phase lines, and the form rules
+/// hold: the counts agree, each kind's phase sum and longest pause are within its pauses, a
+/// major GC promotes nothing.
+#[test]
+fn gc_stats_phases_prints_the_phase_lines() {
+    let o = ep9_deadline(&[
+        "--gc-stats=phases",
+        "-e",
+        "var a = []; for (var i = 0; i < 300000; i++) { a.push({ i: i, s: 'x' + i }); \
+         if (a.length > 2000) a = []; } gc(); print(a.length)",
+    ]);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    assert_eq!(o.stdout, "1851\n");
+    let lines: Vec<&str> = o.stderr.lines().collect();
+    assert_eq!(lines.len(), 4, "{}", o.stderr);
+    let collections: u64 = lines[0]
+        .strip_prefix("ep9: gc collections=")
+        .and_then(|r| r.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("the counts line first: {}", o.stderr));
+    let phase_lines = lines
+        .iter()
+        .filter(|l| l.starts_with("ep9: gc-phase v=1 "))
+        .count();
+    assert_eq!(phase_lines, 3, "{}", o.stderr);
+    let minor = phase_fields(lines[1], "minor", &PHASE_KEYS);
+    let major = phase_fields(lines[2], "major", &PHASE_KEYS);
+    phase_fields(lines[3], "lazy", &["sweep_ns", "pages"]);
+    assert_eq!(minor[0] + major[0], collections, "{}", o.stderr);
+    for k in [&minor, &major] {
+        assert!(k[3..8].iter().sum::<u64>() <= k[1], "{}", o.stderr);
+        assert!(k[2] <= k[1], "{}", o.stderr);
+    }
+    assert_eq!(major[10], 0, "{}", o.stderr);
+    assert!(collections >= 2, "{}", o.stderr);
+    assert!(major[0] >= 1, "gc() is a major GC: {}", o.stderr);
+}
+
+/// C3: `--gc-stats` alone prints the counts line only.
+#[test]
+fn gc_stats_has_no_phase_lines() {
+    let o = ep9_deadline(&["--gc-stats", "-e", "gc(); print(1)"]);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    assert_eq!(o.stdout, "1\n");
+    let lines: Vec<&str> = o.stderr.lines().collect();
+    assert_eq!(lines.len(), 1, "{}", o.stderr);
+    assert!(lines[0].starts_with("ep9: gc collections="), "{}", o.stderr);
+    assert!(!o.stderr.contains("gc-phase"), "{}", o.stderr);
+}
+
 #[test]
 fn dispatch_kinds_agree() {
     for d in ["match", "sibling"] {
