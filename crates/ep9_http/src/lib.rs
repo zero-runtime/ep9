@@ -1,4 +1,5 @@
-// ep9 code (R40 W4-3, section 3.2).
+// ep9 code (R40 W4-3, section 3.2). The reason table of src/status.rs is a port of node's
+// STATUS_CODES (MIT; that file keeps node's copyright and licence lines).
 
 //! `ep9_http`: the HTTP/1.1 request parser of ep9, with no IO (R40 W4-3, section 3.2). Bytes go
 //! in, events come out. One write helper puts a response head into a `Vec<u8>`. No socket, no
@@ -87,9 +88,16 @@
 
 mod chunked;
 mod conn;
+mod date;
 mod framing;
 mod head;
 mod limits;
+mod status;
+mod write;
 
 pub use conn::{BodyKind, Conn, Event, Head, Method, Phase, Reject, Span, Version};
+pub use date::{MAX_FIXDATE_SECS, imf_fixdate};
 pub use limits::Limits;
+pub use write::{
+    ConnLine, Response, WriteError, reject_bytes, timeout_bytes, write_continue, write_head,
+};

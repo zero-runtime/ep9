@@ -697,7 +697,14 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           its source lines), at v26.14.0 (193c052e), as data: escaped bytes and
           the events that ep9_http must give. node-parser.vec keeps the Joyent
           header of its source file.
-Copyright: the header of lib/events.js, lib/path.js and lib/vm.js: "Copyright
+          crates/ep9_http/src/status.rs (R40 W4-3), the STATUS_CODES table of
+          lib/internal/http/server.js at v26.14.0 (193c052e), with its
+          comments; the file keeps the Joyent header. The fixed answers of
+          crates/ep9_http/src/write.rs (400, 408, 413, 431) are the bytes of
+          the same file; the order of the head lines follows _storeHeader of
+          lib/internal/http/outgoing.js. The writer itself is ep9's own code.
+Copyright: the header of lib/events.js, lib/path.js, lib/vm.js and
+          lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
           ported file); domexception.js has no header of its own; node's LICENSE:
           "Copyright Node.js contributors. All rights reserved."

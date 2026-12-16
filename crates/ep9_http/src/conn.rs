@@ -88,7 +88,7 @@ pub enum BodyKind {
     Chunked,
 }
 
-/// A refusal: answer with `reject_bytes` and close the connection.
+/// A refusal: answer with [`crate::reject_bytes`] and close the connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reject {
     /// 400 Bad Request.
@@ -150,7 +150,7 @@ pub struct Head {
     /// The connection stays open after the answer: HTTP/1.1 and no `close` token in any
     /// `Connection` field. Always false for HTTP/1.0.
     pub keep_alive: bool,
-    /// HTTP/1.1 with one `Expect: 100-continue` field: write `write_continue` before
+    /// HTTP/1.1 with one `Expect: 100-continue` field: write [`crate::write_continue`] before
     /// the body comes.
     pub expect_continue: bool,
     /// The whole head, from the first byte of the message (leading empty lines too) to the end
@@ -171,7 +171,7 @@ pub enum Event {
     /// A message waits for its answer: call [`Conn::release`] when it is written. The next
     /// pipelined request parses only then.
     Busy,
-    /// Refused: write `reject_bytes` and close. Every later call returns it again.
+    /// Refused: write [`crate::reject_bytes`] and close. Every later call returns it again.
     Reject(Reject),
     /// The last answer had `close` (or the request was HTTP/1.0): close. Later bytes are
     /// ignored.

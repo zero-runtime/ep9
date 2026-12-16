@@ -9,6 +9,12 @@ state diagram and the refusal rules F1 to F21.
 cargo test --manifest-path crates/ep9_http/Cargo.toml --locked --target-dir target            # and --release
 ```
 
+## Ported code
+
+`src/status.rs` is node's `STATUS_CODES` table (`lib/internal/http/server.js` at
+193c052e408b17c35a6c867858c16bcdfe89f5da, v26.14.0; MIT, the file keeps node's copyright and
+licence lines). The rest of the crate is ep9's own code.
+
 ## Test data
 
 The files of `tests/data` are embedded with `include_str!` (no file read at run time). The form
