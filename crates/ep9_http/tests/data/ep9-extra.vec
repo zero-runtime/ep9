@@ -79,9 +79,11 @@
 @case content-length-1048576
 @src ep9
 @in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1048576\r\n\r\n
+@in-repeat 1048576 x
 @want head POST / HTTP/1.1 body=len:1048576 keep=1
 @want hdr Host: a
 @want hdr Content-Length: 1048576
+@want body-repeat 1048576 x
 @want needmore
 @end
 
@@ -119,17 +121,31 @@
 @want needmore
 @end
 
+# The 3 tiny-limits cases use the TINY limits of the fuzz input form (flag bit 0 of
+# tests/support/audit.rs), so their seeds run with these limits.
 @case tiny-limits-body
 @src ep9
-@opt head=64 headers=2 body=4
-@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhello
+@opt head=256 headers=8 body=512
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 513\r\n\r\nhello
 @want reject 413
+@end
+
+@case tiny-limits-body-512
+@src ep9
+@opt head=256 headers=8 body=512
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 512\r\n\r\n
+@in-repeat 512 x
+@want head POST / HTTP/1.1 body=len:512 keep=1
+@want hdr Host: a
+@want hdr Content-Length: 512
+@want body-repeat 512 x
+@want needmore
 @end
 
 @case tiny-limits-head
 @src ep9
-@opt head=64 headers=2 body=4
-@in POST / HTTP/1.1\r\nHost: a\r\nX: 1\r\nY: 2\r\n\r\n
+@opt head=256 headers=8 body=512
+@in POST / HTTP/1.1\r\nHost: a\r\nX: 1\r\nX: 2\r\nX: 3\r\nX: 4\r\nX: 5\r\nX: 6\r\nX: 7\r\nX: 8\r\n\r\n
 @want reject 431
 @end
 
@@ -158,10 +174,11 @@
 @in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
 @in ffffe\r\n
 @in-repeat 1048574 x
-@in \r\n2\r\n
+@in \r\n2\r\nxx\r\n0\r\n\r\n
 @want head POST / HTTP/1.1 body=chunked keep=1
 @want hdr Host: a
 @want hdr Transfer-Encoding: chunked
+@want body-repeat 1048576 x
 @want needmore
 @end
 

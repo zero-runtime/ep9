@@ -27,6 +27,9 @@
 
 @case chunked-with-content-length
 @src test/parallel/test-http-server-reject-chunked-with-content-length.js:8-10
+# A pure framing test (node checks err.code HPE_INVALID_TRANSFER_ENCODING): the input has no
+# Host line, so with the Host rule off only F8 (CL and TE together) refuses it.
+@opt host=off
 @in POST / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n
 @want reject 400
 @end

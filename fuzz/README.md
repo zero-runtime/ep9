@@ -256,7 +256,7 @@ of ci.yml: `-runs=0`, no mutation); it joins `FUZZ_SMOKE` only after a first cle
 uncounted VM run of the orchestrator (route HTTP-FUZZ-FIRST). `run.sh` gives every `http_*` target
 `dict/http.dict` (own entries: methods, versions, line ends, the framing fields, chunk lines). Its
 seeds in `seeds/http_feed/` come from the vector files of the crate
-(`crates/ep9_http/data/make-seeds.py`: flags 0, no cut, then the input of one case; `--check`
+(`crates/ep9_http/data/make-seeds.py`: the flags of the case options (bit 0 for the tiny limits, bit 1 for `host=off`), no cut, then the first 4,094 bytes of the input of one case, so a seed fits `-max_len`; `--check`
 compares the committed blobs); `.gitattributes` keeps them binary, so their CR LF bytes stay. The
 checks are in `crates/ep9_http/tests/support/audit.rs`, which the target takes with `#[path]`; the
 crate test `tests/mutation.rs` runs them on 200,000 seeded inputs (20,000 in debug).
