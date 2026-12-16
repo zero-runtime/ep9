@@ -16,6 +16,10 @@
 //!         5 every Reject is 400, 413, 431 or 505, and sticky; every Close is sticky
 //!         6 at most 2 x (data length) + 16 events per run (a hang is a failure)
 //! ```
+//!
+//! `plain_read` applies the same plain checks (the head rescan and the body reading) to a whole
+//! input with no `Conn`: the control test of `tests/mutation.rs` shows with it that the checks
+//! refuse each refused vector input.
 
 use ep9_http::{BodyKind, Conn, Event, Limits, Version};
 
@@ -199,9 +203,11 @@ pub fn run(limits: Limits, data: &[u8], pieces: &[&[u8]]) -> Result<Vec<Step>, S
                         .take()
                         .ok_or("a Body with no head that announced one")?;
                     let got = conn.bytes(s);
-                    let want = read_body(data, at, kind, &lim).map_err(|e| {
-                        format!("the Conn gave a body that a plain reading refuses: {e}")
-                    })?;
+                    let (want, _) = read_body(data, at, kind, &lim)
+                        .map_err(|e| {
+                            format!("the Conn gave a body that a plain reading refuses: {e}")
+                        })?
+                        .ok_or("the Conn gave a body that the input does not hold whole")?;
                     if got != want.as_slice() {
                         return Err(format!(
                             "the body differs: {} bytes, a plain reading gives {}",
@@ -389,23 +395,30 @@ fn rescan(raw: &[u8], lim: &Limits) -> Result<Seen, String> {
 }
 
 /// The body at stream offset `at` of `data`, read plainly: the `Length` bytes, or the chunk
-/// data up to the last chunk and the trailer section (lines up to an empty one).
-fn read_body(data: &[u8], at: usize, kind: BodyKind, lim: &Limits) -> Result<Vec<u8>, String> {
+/// data up to the last chunk and the trailer section (lines up to an empty one). `Ok(None)`: the
+/// input ends first. `Ok(Some((body, n)))`: `n` stream bytes hold the body and its framing.
+fn read_body(
+    data: &[u8],
+    at: usize,
+    kind: BodyKind,
+    lim: &Limits,
+) -> Result<Option<(Vec<u8>, usize)>, String> {
     let rest = data.get(at..).ok_or("the body offset is past the input")?;
     match kind {
-        BodyKind::None => Err("no body".into()),
+        BodyKind::None => Ok(Some((Vec::new(), 0))),
         BodyKind::Length(n) => {
             let n = usize::try_from(n).map_err(|e| e.to_string())?;
-            rest.get(..n)
-                .map(<[u8]>::to_vec)
-                .ok_or_else(|| "the input has fewer body bytes".into())
+            Ok(rest.get(..n).map(|b| (b.to_vec(), n)))
         }
         BodyKind::Chunked => {
             let line_end = |s: &[u8]| s.windows(2).position(|w| w == b"\r\n");
-            let mut s = rest;
+            let mut at = 0;
             let mut body = Vec::new();
             loop {
-                let end = line_end(s).ok_or("no end of a chunk line")?;
+                let s = rest.get(at..).unwrap_or_default();
+                let Some(end) = line_end(s) else {
+                    return Ok(None);
+                };
                 let line = &s[..end];
                 let digits = line.iter().take_while(|b| b.is_ascii_hexdigit()).count();
                 if digits == 0 || digits > 16 {
@@ -416,28 +429,107 @@ fn read_body(data: &[u8], at: usize, kind: BodyKind, lim: &Limits) -> Result<Vec
                     16,
                 )
                 .map_err(|e| e.to_string())?;
-                s = &s[end + 2..];
+                at += end + 2;
                 if size == 0 {
                     break;
                 }
                 let size = usize::try_from(size).map_err(|e| e.to_string())?;
-                let chunk = s.get(..size).ok_or("the input has fewer chunk bytes")?;
+                let Some(chunk) = rest.get(at..).and_then(|t| t.get(..size)) else {
+                    return Ok(None);
+                };
                 body.extend_from_slice(chunk);
                 if body.len() as u64 > lim.max_body {
                     return Err("the chunk data is over the body limit".into());
                 }
-                s = s
-                    .get(size..)
-                    .and_then(|t| t.strip_prefix(b"\r\n"))
-                    .ok_or("no CR LF after chunk data")?;
+                at += size;
+                match rest.get(at..).unwrap_or_default() {
+                    [] | [b'\r'] => return Ok(None),
+                    [b'\r', b'\n', ..] => at += 2,
+                    _ => return Err("no CR LF after chunk data".into()),
+                }
             }
             loop {
-                let end = line_end(s).ok_or("no end of the trailer section")?;
+                let s = rest.get(at..).unwrap_or_default();
+                let Some(end) = line_end(s) else {
+                    return Ok(None);
+                };
+                at += end + 2;
                 if end == 0 {
-                    return Ok(body);
+                    return Ok(Some((body, at)));
                 }
-                s = &s[end + 2..];
             }
+        }
+    }
+}
+
+/// The first line of `s`: `Ok(Some((text, n)))`, the text without its CR LF and `n` its length
+/// with the CR LF. `Ok(None)`: `s` ends first. A refusal: a bare LF, a CR with no LF after it,
+/// or a line that does not end inside `max` bytes.
+fn crlf_line(s: &[u8], max: usize) -> Result<Option<(&[u8], usize)>, String> {
+    for (i, &b) in s.iter().enumerate() {
+        if i >= max {
+            return Err(format!("no line end inside {max} bytes"));
+        }
+        if b == b'\n' {
+            return Err(format!("a bare LF at {i}"));
+        }
+        if b == b'\r' {
+            return match s.get(i + 1) {
+                None => Ok(None),
+                Some(b'\n') if i + 1 < max => Ok(Some((&s[..i], i + 2))),
+                Some(b'\n') => Err(format!("no line end inside {max} bytes")),
+                Some(_) => Err(format!("a CR with no LF after it at {i}")),
+            };
+        }
+    }
+    Ok(None)
+}
+
+/// The length of the head at the start of `s`: leading empty lines, the request and header
+/// lines, and the empty line at the end, inside `max` bytes. `Ok(None)`: `s` ends first.
+fn head_len(s: &[u8], max: usize) -> Result<Option<usize>, String> {
+    let mut at = 0;
+    let mut seen_line = false;
+    loop {
+        let rest = s.get(at..).unwrap_or_default();
+        let Some((text, n)) = crlf_line(rest, max.saturating_sub(at))? else {
+            return Ok(None);
+        };
+        at += n;
+        if !text.is_empty() {
+            seen_line = true;
+        } else if seen_line {
+            return Ok(Some(at));
+        }
+    }
+}
+
+/// How a plain reading of a whole input ends when it finds no refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// The input ends inside a message, or between 2 messages.
+    NeedMore,
+    /// A message without keep-alive ends the connection.
+    Close,
+}
+
+/// Reads `data` as a stream of requests with the plain checks of this file only (no `Conn`):
+/// each head with `rescan`, each body with `read_body`. `Err` names the first refusal. `lim`
+/// are the limits in force (after the clamps of `Conn::new`).
+pub fn plain_read(data: &[u8], lim: &Limits) -> Result<End, String> {
+    let mut at = 0;
+    loop {
+        let rest = data.get(at..).unwrap_or_default();
+        let Some(n) = head_len(rest, lim.max_head)? else {
+            return Ok(End::NeedMore);
+        };
+        let seen = rescan(rest.get(..n).unwrap_or_default(), lim)?;
+        let Some((_, m)) = read_body(data, at + n, seen.body, lim)? else {
+            return Ok(End::NeedMore);
+        };
+        at += n + m;
+        if !seen.keep_alive {
+            return Ok(End::Close);
         }
     }
 }

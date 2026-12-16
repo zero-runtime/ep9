@@ -172,6 +172,45 @@ fn each_error_leaves_out_as_it_was() {
     }
 }
 
+/// A status that has a body, with no length, on a connection that stays open: the client could
+/// not find the end of the body (RFC 9112 6.3), so the head is refused. Node closes the
+/// connection here (v26.14.0 `lib/internal/http/outgoing.js:621-626`).
+#[test]
+fn a_body_with_no_length_needs_close() {
+    for connection in [
+        ConnLine::Default,
+        ConnLine::KeepAlive { timeout_s: None },
+        ConnLine::KeepAlive { timeout_s: Some(5) },
+    ] {
+        for status in [200, 201, 205, 299, 404, 500, 999] {
+            let r = Response {
+                connection,
+                ..resp(status, &[])
+            };
+            let mut out = b"kept".to_vec();
+            assert!(write_head(&mut out, &r).is_err(), "{r:?}");
+            assert_eq!(out, b"kept", "{r:?}");
+        }
+    }
+    // No body by the status (1xx, 204, 304), a length, or a close: written.
+    for r in [
+        resp(100, &[]),
+        resp(103, &[]),
+        resp(204, &[]),
+        resp(304, &[]),
+        Response {
+            length: Some(0),
+            ..resp(200, &[])
+        },
+        Response {
+            connection: ConnLine::Close,
+            ..resp(200, &[])
+        },
+    ] {
+        assert!(write_head(&mut Vec::new(), &r).is_ok(), "{r:?}");
+    }
+}
+
 /// The fixed answers: 400, 408, 413 and 431 are the bytes of node v26.14.0
 /// `lib/internal/http/server.js:1002-1018`; 505 has their form.
 #[test]

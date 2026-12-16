@@ -553,6 +553,54 @@ mod tests {
         assert_eq!(c.limits().max_headers, 1);
     }
 
+    /// After a 1 MiB body (Content-Length or chunked), `release` gives back the large buffer:
+    /// a keep-alive `Conn` does not hold its peak size for the life of the connection.
+    #[test]
+    fn a_big_body_gives_back_its_buffer() {
+        let mut cl = b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1048576\r\n\r\n".to_vec();
+        cl.resize(cl.len() + (1 << 20), b'x');
+        let mut te = b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        for _ in 0..16 {
+            te.extend_from_slice(b"10000\r\n");
+            te.resize(te.len() + 0x10000, b'x');
+            te.extend_from_slice(b"\r\n");
+        }
+        te.extend_from_slice(b"0\r\n\r\n");
+        for mut input in [cl, te] {
+            input.extend_from_slice(b"GET /next HTTP/1.1\r\nHost: a\r\n\r\n");
+            let mut c = Conn::new(Limits::default());
+            assert!(matches!(c.feed(&input), Event::Head(_)));
+            assert!(matches!(c.next(), Event::Body(b) if b.len() == 1 << 20));
+            assert_eq!(c.next(), Event::Busy);
+            c.release();
+            let max = 2 * c.limits().max_head;
+            assert!(c.buf.capacity() <= max, "{} > {max}", c.buf.capacity());
+            assert!(matches!(c.next(), Event::Head(h) if c.bytes(h.target) == b"/next"));
+        }
+    }
+
+    /// `release` moves no bytes: K pipelined requests in one buffer cost O(K + bytes), not
+    /// K times the rest of the buffer. The next `feed` drops the released bytes.
+    #[test]
+    fn release_moves_no_bytes() {
+        let one = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+        let mut c = Conn::new(Limits::default());
+        // 500 x 27 = 13,500 bytes: they fit the buffer of `Conn::new`.
+        let mut ev = c.feed(&one.repeat(500));
+        let at = (c.buf.as_ptr(), c.buf.len());
+        for _ in 0..500 {
+            assert!(matches!(ev, Event::Head(_)), "{ev:?}");
+            assert_eq!(c.next(), Event::Busy);
+            c.release();
+            assert_eq!((c.buf.as_ptr(), c.buf.len()), at, "release moved bytes");
+            ev = c.next();
+        }
+        assert_eq!(ev, Event::NeedMore);
+        assert_eq!(c.released_total(), 13_500);
+        assert_eq!(c.feed(b"GET"), Event::NeedMore);
+        assert_eq!(c.buf.len(), 3);
+    }
+
     #[test]
     fn expect_continue_is_a_flag() {
         let mut c = Conn::new(Limits::default());

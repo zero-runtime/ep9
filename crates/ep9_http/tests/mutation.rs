@@ -14,15 +14,18 @@
 //!   -> audit::check (checks 1 to 6)
 //! 200,000 cases with --release, 20,000 in debug; a fixed seed (printed); 300 s time guard
 //! ```
+//!
+//! A control test shows that the audit can fail: its plain reading refuses each vector input
+//! whose wants end in `reject`, and no other.
 
 mod support;
 
 use std::time::{Duration, Instant};
 
-use ep9_http::Limits;
-use support::audit::{self, Input, TINY};
+use ep9_http::{Conn, Limits};
+use support::audit::{self, End, Input, TINY};
 use support::rng::{Rng, seed_of};
-use support::vecfile::{escape, read};
+use support::vecfile::{Case, Item, escape, read};
 
 /// The longest input (the `-max_len` of `fuzz/scripts/run.sh`).
 const MAX_LEN: usize = 4096;
@@ -63,36 +66,86 @@ const DICT: &[&[u8]] = &[
     b"GET / HTTP/1.1\r\nHost: a\r\n\r\n",
 ];
 
-fn seeds() -> Vec<Vec<u8>> {
-    let files = [
-        (include_str!("data/node-parser.vec"), true),
-        (include_str!("data/node-reject.vec"), true),
-        (include_str!("data/ep9-extra.vec"), false),
-        (include_str!("data/llhttp-connection.vec"), true),
-        (include_str!("data/llhttp-content-length.vec"), true),
-        (include_str!("data/llhttp-invalid.vec"), true),
-        (
-            include_str!("data/llhttp-lenient-header-value-relaxed.vec"),
-            true,
-        ),
-        (include_str!("data/llhttp-lenient-headers.vec"), true),
-        (include_str!("data/llhttp-method.vec"), true),
-        (include_str!("data/llhttp-pipelining.vec"), true),
-        (include_str!("data/llhttp-sample.vec"), true),
-        (include_str!("data/llhttp-transfer-encoding.vec"), true),
-        (include_str!("data/llhttp-uri.vec"), true),
-    ];
+/// The 13 vector files: (name, text, ported).
+const FILES: [(&str, &str, bool); 13] = [
+    (
+        "node-parser.vec",
+        include_str!("data/node-parser.vec"),
+        true,
+    ),
+    (
+        "node-reject.vec",
+        include_str!("data/node-reject.vec"),
+        true,
+    ),
+    ("ep9-extra.vec", include_str!("data/ep9-extra.vec"), false),
+    (
+        "llhttp-connection.vec",
+        include_str!("data/llhttp-connection.vec"),
+        true,
+    ),
+    (
+        "llhttp-content-length.vec",
+        include_str!("data/llhttp-content-length.vec"),
+        true,
+    ),
+    (
+        "llhttp-invalid.vec",
+        include_str!("data/llhttp-invalid.vec"),
+        true,
+    ),
+    (
+        "llhttp-lenient-header-value-relaxed.vec",
+        include_str!("data/llhttp-lenient-header-value-relaxed.vec"),
+        true,
+    ),
+    (
+        "llhttp-lenient-headers.vec",
+        include_str!("data/llhttp-lenient-headers.vec"),
+        true,
+    ),
+    (
+        "llhttp-method.vec",
+        include_str!("data/llhttp-method.vec"),
+        true,
+    ),
+    (
+        "llhttp-pipelining.vec",
+        include_str!("data/llhttp-pipelining.vec"),
+        true,
+    ),
+    (
+        "llhttp-sample.vec",
+        include_str!("data/llhttp-sample.vec"),
+        true,
+    ),
+    (
+        "llhttp-transfer-encoding.vec",
+        include_str!("data/llhttp-transfer-encoding.vec"),
+        true,
+    ),
+    ("llhttp-uri.vec", include_str!("data/llhttp-uri.vec"), true),
+];
+
+/// Every case of the 13 vector files, with its file name.
+fn all_cases() -> Vec<(&'static str, Case)> {
     let mut out = Vec::new();
-    for (text, ported) in files {
-        let cases =
-            read(text, ported).unwrap_or_else(|e| panic!("a vector file does not read: {e}"));
-        out.extend(cases.into_iter().map(|c| {
+    for (name, text, ported) in FILES {
+        let cases = read(text, ported).unwrap_or_else(|e| panic!("{name} does not read: {e}"));
+        out.extend(cases.into_iter().map(|c| (name, c)));
+    }
+    out
+}
+
+fn seeds() -> Vec<Vec<u8>> {
+    all_cases()
+        .into_iter()
+        .map(|(_, c)| {
             let mut input = c.input;
             input.truncate(MAX_LEN);
             input
-        }));
-    }
-    out
+        })
+        .collect()
 }
 
 fn range(rng: &mut Rng, len: usize) -> (usize, usize) {
@@ -263,4 +316,56 @@ fn fuzz_input_form() {
     assert!(audit::decode(b"\x00\x02\x01\x00\x01").is_none());
     audit::check_raw(b"\x00\x03\x01\x00\x05\x00\x09\x00GET / HTTP/1.1\r\nHost: a\r\n\r\n")
         .expect("a clean input");
+}
+
+/// The audit can fail (a control): a plain reading of each vector input with the audit's own
+/// checks (`audit::plain_read`, no `Conn`) ends as the wants of the case end. A case that ends
+/// in `reject` must be refused; a case that ends in `needmore` or `close` must not be, and must
+/// end the same way. Then the whole audit passes on each vector input, fed whole and in 2 cuts.
+#[test]
+fn the_audit_reads_each_vector_as_its_wants() {
+    let start = Instant::now();
+    let guard = Duration::from_secs(60);
+    let cases = all_cases();
+    assert!(cases.len() > 250, "{} vector cases", cases.len());
+    let mut fails = Vec::new();
+    for (file, case) in &cases {
+        let lim = *Conn::new(case.limits).limits();
+        let plain = audit::plain_read(&case.input, &lim);
+        let same = match (case.want.last(), &plain) {
+            (Some(Item::Reject(_)), Err(_)) => true,
+            (Some(Item::NeedMore), Ok(End::NeedMore)) | (Some(Item::Close), Ok(End::Close)) => true,
+            _ => false,
+        };
+        if !same {
+            fails.push(format!(
+                "{file} {}: the wants end {:?}, the plain reading gives {plain:?}",
+                case.name,
+                case.want.last()
+            ));
+        }
+        let n = case.input.len();
+        let mut cuts = vec![n / 3, 2 * n / 3];
+        cuts.dedup();
+        let input = Input {
+            limits: case.limits,
+            cuts,
+            data: &case.input,
+        };
+        if let Err(e) = audit::check(&input) {
+            fails.push(format!("{file} {}: the audit: {e}", case.name));
+        }
+        assert!(
+            start.elapsed() < guard,
+            "time guard after {file} {}",
+            case.name
+        );
+    }
+    assert!(
+        fails.is_empty(),
+        "{} of {} cases:\n{}",
+        fails.len(),
+        cases.len(),
+        fails.join("\n")
+    );
 }
