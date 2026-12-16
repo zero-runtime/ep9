@@ -140,7 +140,7 @@ The translator writes 6 control seams through helper functions. Only the helpers
 |---|---|---|
 | enter | `NativeEntry (cx, fp) -> acc`; push the native record; load x27 / r14 | handler ABI `(cx, pc, fp, acc)`; pad; the same |
 | return | restore; `ret` | restore; pop the frame; jump to `cx.table[*ret_pc]` |
-| throw (an old-form entry gave 0: exception pending) | `acc = rt.unwind(cx, fp, off)`; then the leave seam [2026-12-16, T1 entries PR (T1-UNWIND-AT-FP; H13:173), in the cell so no line moves:] form N calls entry 21 `unwind_frame` instead: the walk stops at frame fp, so a throw through n nested T1 frames walks n frames, not about n*n/2 | the same |
+| throw (an old-form entry gave 0: exception pending) | `acc = rt.unwind(cx, fp, off)`; then the leave seam [2026-12-16, T1 entries PR (T1-UNWIND-AT-FP; H13:173), in the cell so no line moves:] form N calls entry 21 `unwind_frame` instead: the walk stops at frame fp, so a throw through n nested T1 frames walks n frames, not about n*n/2 | the same [2026-12-16, T1 CALL car, in the cell so no line moves:] form T calls entry 7 `unwind` (the full walk), not entry 21: entry 21 stops at fp and gives the `Exit` stub when fp has no handler, but the caller of a form T frame is a VM frame (T0 or form T), so its handlers must be found; then the leave |
 | call | `rt.call_any`: 1 native level, 496 B (M: H14:66) [2026-12-16, T1 entries PR (T1-CONSTRUCT-RECORD; H13:173), in the cell so no line moves:] `Construct` calls entry 20 `construct` instead: the T0 arm, then a pushed callee frame in T0, nested; the construct site gets the T0 state | `rt.call_push`; drop the native record; jump to the callee |
 | resume | none (the call returns) | resume marker + pad |
 | leave to T0 (state in `Cx.out_fp`, `Cx.out_pc`; acc in the register) | `acc = rt.run_t0(cx, fp, off, acc)`; `ret` | jump to `cx.table[*out_pc]` (M: H38:53) |
@@ -419,12 +419,12 @@ PR 1 is first because PR 3, PR 4a and PR 4 need its exports. PR 2 must be Accept
 
 | # | Item | Mark | Due |
 |---|---|---|---|
-| O-1 | Readers of `slot::RETURN_PC` that must take the stub-byte rule: no count yet | G | CALL car ticket |
+| O-1 | Readers of `slot::RETURN_PC` that must take the stub-byte rule: no count yet [2026-12-16, T1 CALL car:] the count: 1 reader needs the rule, `error::unwind` (through `error::caller_offset`); the other readers of a return pc are safe; the list is in the car PR | G | CALL car ticket |
 | O-2 | The control form of a unit: which header number names it (H35 fill). A2 units use `NativeEntry` today | G | A3 gate |
 | O-3 | Shared unit text under `ics_only` and `full` (H33:82 half 1): v1 calls the entry; a tag-keyed inline path is the S6 choice | D | S6 |
 | O-4 | 2 loads to the barrier threshold through `Cx.heap`: measure | G | S6 |
 | O-5 | Class S cost against T0; which rows move to F first | G | S4b share report |
-| O-6 | Is a new stub handler (0xFD, 0xFB) a class C change by itself? The design treats it as part of the car | D | car ticket |
+| O-6 | Is a new stub handler (0xFD, 0xFB) a class C change by itself? The design treats it as part of the car [2026-12-16, T1 CALL car:] yes: the stubs 0xFD and 0xFB are part of the car, and H15 counts it (+1; 292 handlers) | D | car ticket |
 | O-7 | Not read for this design: P04, P05, H24, H29, H37. H40 was read at rule 6 only (list in `S/m2/m16/fwd/w8/t1s4d/notes.md`) | M | check |
 | O-8 | The `ep9rt` binary gets no T1 hooks: its package has no `ep9_tier` edge (rt-guards DEPS, H40 rule A-2). After the default flips at M5a it stays T0 unless H40 gives the edge, or `ep9 run` is the one runtime entry | D | RT S6 join (lane L5) |
 | O-9 | aarch64 unit text: IC cells past 32,760 B are class F. A wider form is (a) a second accepted load form in `check_register_loads` (an H34 fill), or (b) a base per function | G | A3 gate, with the first K-A3 number |
