@@ -43,6 +43,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 | R38 U4 URL | URL (src/web/url.rs, lib/url.js, on the ada-url port crates/ep9_url) | no |
 | R38 U4b node:url | `node:url`, its WHATWG part (src/web/url.rs, lib/url.js) | no |
 | R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the V8 stack API shim (map M4 W16 piece S1: `Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
+| MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, lib/fetch.js), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-20 (tests/hono/) | no |
 
 ## Stage 1 rules
 
@@ -283,6 +284,50 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   -> 6.77 ms, the median of 300 runs (hyperfine -N; 74.8 M -> 77.9 M instructions; M, release,
   Mac, both binaries in one run; the base binary is this tree with the URLPattern install taken
   out), and the boot under `--gc-stress` 5.39 s -> 5.90 s (the median of 5 runs; M, debug, Mac).
+
+## fetch classes, atob, btoa, performance, global (R40 MVP W2-1, W2-2)
+
+- `Headers`, `Request` and `Response` are lazy globals in the form of the EventTarget globals:
+  accessors (`get X`/`set X`, not enumerable) from the bootstrap, so the boot compiles no JS for
+  them. The first read of one of them runs `lib/fetch.js` and keeps its record in
+  `K.mods["ep9:fetch"]`; that global becomes node's data property (writable, not enumerable,
+  configurable). A write first keeps the written value (the lib does not run). node has data
+  properties from the start (an owner call: row G1 of `docs/plan/notes/mvp-fetch-gaps.md`; the
+  switch is one function, `src/web/fetch/mod.rs` `install`).
+
+  ```text
+  first read ─► node::get(K, "ep9:fetch") ─► fetch::make: run lib/fetch.js with n
+  n.headerName, n.headerValue, n.isToken   src/web/fetch/headers.rs (a header name, a value,
+                                           a method; the input string itself when it is normal)
+  n.requestUrl(s, any)                     src/web/fetch/request.rs (over crates/ep9_url)
+  n.encode, n.decode, n.utf8               src/web/encoding.rs (UTF-8 bytes and text)
+  n.isURLSearchParams                      the brand check of the record of lib/url.js
+  ```
+
+- `lib/fetch.js` is own code; the error texts, the init read order and the conversion steps
+  follow undici 7.30.1 as bundled in node v24.22.1 (MIT; THIRD-PARTY-LICENSE, "undici"). Each
+  class has one private field `#s` (a record of one shape); a wrong receiver is node's TypeError
+  `Illegal invocation` (code `ERR_INVALID_THIS`). The lib takes its built-ins at its start and
+  uses host functions, not `TextEncoder`, `TextDecoder` or `URL`, so a patch of those does not
+  change it.
+- Bodies: a string, or a copy of the bytes of a BufferSource (made at construction); a
+  URLSearchParams body is its text. `text`, `json`, `arrayBuffer` and `bytes` give a settled
+  promise (node reads through a stream: its promise settles some jobs later). `res.body` is a
+  handle object (`[object ReadableStream]`, `locked`) made at its first read; `new Response(
+  res.body, res)` shares its state, as hono does, so a read of one sets `bodyUsed` on both.
+- Not in this cut (TypeError `ep9_rt: <name> is not in the MVP`): `blob`, `formData` (a
+  rejected promise), `Request.prototype.signal` and a `signal` in RequestInit, `Response.error`,
+  `Response.redirect`, the stream methods of the handle and an async iterable body; no `fetch()`.
+  The gap ledger: `docs/plan/notes/mvp-fetch-gaps.md`.
+- `atob`, `btoa` (`src/web/base64.rs`: node's forgiving-base64 and its errors), `performance`
+  (`src/web/performance.rs`: node's accessor; `now()` only) and `global` (`=== globalThis`) are
+  made at the bootstrap with node's attributes.
+- Tests: `src/web/fetch/tests.rs` (plain and GC stress, a watchdog), the twins
+  `tests/e2e/web/fetch_*.js`, `base64.js`, `performance.js`, `tests/e2e/node/global.js`, and
+  the HONO-SET programs `tests/hono/*.mjs` (hono 5.0.3 vendored in
+  `tests/hono/node_modules/hono`, `tests/hono/VENDOR.md`; `tests/e2e.rs` runs them plain, under
+  GC stress and against node). `tests/wpt_fetch.rs` is an info run of WPT's fetch tests
+  (`#[ignore]`; `bash scripts/sync-wpt-fetch.sh` first).
 
 ## Stage 2 rules
 
