@@ -162,10 +162,10 @@ pub(crate) mod async_waiter {
 
 /// The roots of the job state: the two lists (head and tail each), the list of the modules
 /// whose async evaluation may still be pending (`module.rs`) and the chain of async waiters.
-/// Also state that is not a root (the trace skips it): the marks `settling_derived`
-/// (PROMISE-SPECIES-FAST) and `resuming_await`, and the closure slots (ASYNC-AWAIT-FAST).
-/// They sit here, behind the `Rc`, so `Runtime` keeps its size and the offsets that handler
-/// code reads in it.
+/// Also state that is not a root (the trace skips it): the marks `settling_derived` (set by
+/// each caller of `JobState::set_settling_derived`) and `resuming_await`, and the closure
+/// slots (ASYNC-AWAIT-FAST). They sit here, behind the `Rc`, so `Runtime` keeps its size and
+/// the offsets that handler code reads in it.
 struct JobRoots {
     queue_head: Cell<u64>,
     queue_tail: Cell<u64>,
@@ -173,11 +173,11 @@ struct JobRoots {
     rejected_tail: Cell<u64>,
     async_modules: Cell<u64>,
     async_waiters: Cell<u64>,
-    /// True while `Cx::settle_derived` (PROMISE-SPECIES-FAST) runs the steps of a resolving
-    /// function that `then` did not make: it stands for that function's host frame, so
-    /// [`js_on_stack`] is true there as in the call of the function (a tracker hook that the
-    /// settle runs gets the Error of a checkpoint with JS on the stack). Here, behind the
-    /// `Rc`, so `Runtime` keeps its size and the offsets that handler code reads in it.
+    /// True while fast steps run in place of a host function that the spec steps call: in a
+    /// job or not, each caller of `set_settling_derived` (`Cx::settle_derived` of
+    /// PROMISE-SPECIES-FAST is one). It stands for that host frame, so [`js_on_stack`] is true
+    /// there as in the call (a tracker hook gets the Error of a checkpoint with JS on the
+    /// stack). It sits here, behind the `Rc`, for the reason in the doc of this struct.
     settling_derived: Cell<bool>,
     /// True while a reaction job resumes an async function or an async generator after an
     /// `await` with no closure (`Cx::resume_await`): it stands for the host frame of the
@@ -354,8 +354,8 @@ impl JobState {
         self.tracker.set(t);
     }
 
-    /// Sets the mark `settling_derived` (in the roots) to `on`; gives the value it had
-    /// (`Cx::settle_derived` puts it back after the settle, on its `Err` path too).
+    /// Sets the mark `settling_derived` (in the roots) to `on`; gives the value it had. Each
+    /// caller puts that value back after its steps, also on an `Err` path (the mark may be on).
     pub fn set_settling_derived(&self, on: bool) -> bool {
         self.roots.settling_derived.replace(on)
     }
@@ -393,10 +393,10 @@ impl JobState {
     }
 }
 
-/// True if JS is on the VM stack, or a reaction job runs the steps of a resolving function that
-/// `then` did not make (`Cx::settle_derived`), or a reaction job resumes an async function or
-/// an async generator after an `await` (`Cx::resume_await`): each mark stands for the host
-/// frame of the function that ran there before (PROMISE-SPECIES-FAST, ASYNC-AWAIT-FAST).
+/// True if JS is on the VM stack, or fast steps run in place of a host function that the spec
+/// steps call (the mark `settling_derived`: `Cx::settle_derived` and each other caller of
+/// `JobState::set_settling_derived`), or a reaction job resumes an async function or an async
+/// generator after an `await` (`Cx::resume_await`): each mark stands for that host frame.
 /// The test of the steps that need an empty JS stack (`Cx::perform_microtask_checkpoint`,
 /// `Cx::cleanup_finalization_registries`, and the checkpoint of a module run).
 pub(crate) fn js_on_stack(rt: &Runtime) -> bool {
