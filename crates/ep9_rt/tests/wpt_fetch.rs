@@ -11,6 +11,9 @@
 //!                                                                         node <pass>/<total>"
 //! ```
 //!
+//! After each count line come the `result` lines of the tests that did not pass, ep9's then
+//! node's (`  ep9 result <status> <name> | <message>`), so a difference can be read.
+//!
 //! A missing checkout, or a file that is not at the pin, is a skip line. Each child runs under
 //! the time guard of `tests/e2e.rs` ([`LIMIT`]; killed through its own `Child` handle). The counts
 //! go to the gap ledger (`docs/plan/notes/mvp-fetch-gaps.md`); no count is a done-line item.
@@ -63,7 +66,8 @@ struct Run {
 }
 
 /// Runs `cmd` (stdin null, stdout piped and read by a thread, stderr dropped) under [`LIMIT`],
-/// polling every 20 ms; `None` when it cannot start (node not installed).
+/// polling every 20 ms; at the limit, or when the poll itself fails, it kills the child through
+/// its own `Child` handle and waits. `None` when it cannot start (node not installed).
 fn run_guarded(mut cmd: Command) -> Option<Run> {
     cmd.current_dir(manifest())
         .stdin(Stdio::null())
@@ -84,7 +88,10 @@ fn run_guarded(mut cmd: Command) -> Option<Run> {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
             Ok(None) => {}
-            Err(_) => break None,
+            Err(_) => {
+                let _ = child.kill();
+                break child.wait().ok();
+            }
         }
         if start.elapsed() >= LIMIT {
             timed_out = true;
@@ -127,6 +134,21 @@ fn counts(run: Option<&Run>) -> (usize, usize, String) {
     (pass, results.len(), text)
 }
 
+/// Prints the `result` lines of a run with a status other than 0 (the name and the message of
+/// each test that did not pass), each after `who`.
+fn print_failed(who: &str, run: Option<&Run>) {
+    let Some(run) = run else {
+        return;
+    };
+    for l in run
+        .stdout
+        .lines()
+        .filter(|l| l.starts_with("result ") && !l.starts_with("result 0 "))
+    {
+        println!("  {who} {l}");
+    }
+}
+
 #[test]
 #[ignore = "info run: needs bash scripts/sync-wpt-fetch.sh"]
 fn wpt_fetch_counts() {
@@ -149,9 +171,13 @@ fn wpt_fetch_counts() {
         ep9.arg("tests/wpt_fetch/run.js").arg(&wpt).arg(file);
         let mut theirs = Command::new(&node);
         theirs.arg("tests/wpt_fetch/run.js").arg(&wpt).arg(file);
-        let (ep9_pass, ep9_total, ep9_text) = counts(run_guarded(ep9).as_ref());
-        let (node_pass, node_total, node_text) = counts(run_guarded(theirs).as_ref());
+        let ep9_run = run_guarded(ep9);
+        let node_run = run_guarded(theirs);
+        let (ep9_pass, ep9_total, ep9_text) = counts(ep9_run.as_ref());
+        let (node_pass, node_total, node_text) = counts(node_run.as_ref());
         println!("{file} ep9 {ep9_text} node {node_text}");
+        print_failed("ep9", ep9_run.as_ref());
+        print_failed("node", node_run.as_ref());
         for (sum, n) in sums
             .iter_mut()
             .zip([ep9_pass, ep9_total, node_pass, node_total])

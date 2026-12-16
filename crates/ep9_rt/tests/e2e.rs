@@ -222,7 +222,8 @@ fn limit() -> Duration {
 
 /// Runs `cmd` (stdin null, stdout and stderr piped, each read by its own thread) and waits for
 /// it, polling every 20 ms. At `limit` it kills the child through its own `Child` handle (never
-/// by name) and marks the output `timed_out`. An `Err` is a spawn failure (node not installed).
+/// by name) and marks the output `timed_out`; when the poll itself fails, it kills and waits the
+/// same way (so the pipe readers end). An `Err` is a spawn failure (node not installed).
 fn run_guarded(mut cmd: Command, limit: Duration) -> std::io::Result<Output> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -245,7 +246,10 @@ fn run_guarded(mut cmd: Command, limit: Duration) -> std::io::Result<Output> {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
             Ok(None) => {}
-            Err(_) => break None,
+            Err(_) => {
+                let _ = child.kill();
+                break child.wait().ok();
+            }
         }
         if start.elapsed() >= limit {
             timed_out = true;
@@ -265,21 +269,36 @@ fn run_guarded(mut cmd: Command, limit: Duration) -> std::io::Result<Output> {
 }
 
 fn run_ep9rt(args: &[&str], file: &Path) -> Output {
+    run_ep9rt_within(args, file, limit())
+}
+
+/// [`run_ep9rt`] with the time limit `within` (`a_hung_program_is_stopped` gives 3 s).
+fn run_ep9rt_within(args: &[&str], file: &Path, within: Duration) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ep9rt"));
     cmd.args(args)
         .arg(file)
         .env_remove("EP9_RT_TRACE")
         .env_remove("EP9_RT_FAULT");
-    run_guarded(cmd, limit()).expect("run ep9rt")
+    run_guarded(cmd, within).expect("run ep9rt")
 }
 
 /// Runs `file` through node with the preload `tests/node_driver.cjs` and `flags` (under the
 /// time guard); `Err` when node cannot be started.
 fn run_node(node: &str, flags: &[String], file: &Path) -> std::io::Result<Output> {
+    run_node_within(node, flags, file, limit())
+}
+
+/// [`run_node`] with the time limit `within` (`a_hung_program_is_stopped` gives 3 s).
+fn run_node_within(
+    node: &str,
+    flags: &[String],
+    file: &Path,
+    within: Duration,
+) -> std::io::Result<Output> {
     let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_driver.cjs");
     let mut cmd = Command::new(node);
     cmd.args(flags).arg("--require").arg(&driver).arg(file);
-    run_guarded(cmd, limit())
+    run_guarded(cmd, within)
 }
 
 /// Runs `file` through ep9rt with `args`; the failures against its `.out` and directives.
@@ -507,7 +526,13 @@ fn hono_programs_pass_under_gc_stress() {
         1
     };
     let flag = format!("--gc-stress={n}");
-    assert_all_pass_timed("hono programs", &hono_programs(), &[flag.as_str()], &flag);
+    let files = hono_programs();
+    assert!(
+        files.len() >= MIN_HONO,
+        "{} hono programs, want at least {MIN_HONO}",
+        files.len()
+    );
+    assert_all_pass_timed("hono programs", &files, &[flag.as_str()], &flag);
 }
 
 /// The `.out` files of the HONO-SET programs are node's output (the vendored hono is the same
@@ -644,7 +669,9 @@ fn plain_program_matches(name: &str) {
 }
 
 /// The time guard of every child process: a program that never ends is killed at the limit (3 s
-/// here), and the run ends well before the default limit.
+/// here), and the run ends well before the default limit. ep9rt and node (when it is installed)
+/// run through the inner forms of the paths that the other tests use ([`run_ep9rt_within`],
+/// [`run_node_within`]).
 #[test]
 fn a_hung_program_is_stopped() {
     let dir = std::env::temp_dir().join(format!("ep9-rt-e2e-hung-{}", std::process::id()));
@@ -652,23 +679,32 @@ fn a_hung_program_is_stopped() {
     std::fs::create_dir_all(&dir).expect("a temp dir");
     let file = dir.join("hung.js");
     std::fs::write(&file, "for (;;) {}\n").expect("a file");
+    let within = Duration::from_secs(3);
+    let check = |who: &str, out: Output, took: Duration| {
+        assert!(
+            out.timed_out,
+            "{who}: the program ended: exit {:?}; stderr: {}",
+            out.code, out.stderr
+        );
+        assert!(
+            took < Duration::from_secs(60),
+            "{who}: the guard took {} ms",
+            took.as_millis()
+        );
+        println!(
+            "{who}: a hung program was stopped after {} ms",
+            took.as_millis()
+        );
+    };
     let t0 = Instant::now();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ep9rt"));
-    cmd.arg(&file);
-    let out = run_guarded(cmd, Duration::from_secs(3)).expect("run ep9rt");
-    let took = t0.elapsed();
+    let out = run_ep9rt_within(&[], &file, within);
+    check("ep9rt", out, t0.elapsed());
+    if let Some((node, _)) = reference_node() {
+        let t0 = Instant::now();
+        let out = run_node_within(&node, &[], &file, within).expect("run node");
+        check("node", out, t0.elapsed());
+    }
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(
-        out.timed_out,
-        "the program ended: exit {:?}; stderr: {}",
-        out.code, out.stderr
-    );
-    assert!(
-        took < Duration::from_secs(60),
-        "the guard took {} ms",
-        took.as_millis()
-    );
-    println!("a hung program was stopped after {} ms", took.as_millis());
 }
 
 #[test]
@@ -690,15 +726,42 @@ fn directive_parsing_and_the_program_walk() {
         "{files:?}"
     );
     assert!(files.iter().all(|f| f.with_extension("out").is_file()));
-    // Every hono program sits at depth 1 of tests/hono and has an .out file.
+    // Every hono program has an .out file, and no .mjs file sits below depth 1 of tests/hono
+    // outside lib/ and node_modules/ (the walk would skip it with no error).
     let hono = hono_programs();
-    let hdir = hono_dir();
     assert!(hono.len() >= MIN_HONO, "{hono:?}");
     assert!(
-        hono.iter()
-            .all(|f| f.parent() == Some(hdir.as_path()) && f.with_extension("out").is_file()),
+        hono.iter().all(|f| f.with_extension("out").is_file()),
         "{hono:?}"
     );
+    let deep = hono_deep_mjs();
+    assert!(
+        deep.is_empty(),
+        "programs below depth 1 of tests/hono: {deep:?}"
+    );
+}
+
+/// The `.mjs` files below depth 1 of `tests/hono`, outside `lib/` and `node_modules/`.
+fn hono_deep_mjs() -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for p in sorted_entries(dir) {
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|e| e == "mjs") {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for p in sorted_entries(&hono_dir()) {
+        let skip = p
+            .file_name()
+            .is_some_and(|n| n == "lib" || n == "node_modules");
+        if p.is_dir() && !skip {
+            walk(&p, &mut out);
+        }
+    }
+    out
 }
 
 /// The major of the first `node-version:` pin in ci.yml (the form of
