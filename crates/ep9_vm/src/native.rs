@@ -2099,7 +2099,7 @@ fn step_exit(cx: &mut Cx, fp: *mut u64) -> u64 {
 }
 
 /// `step1` and the family entries: [`enter`], the family test of the opcode at `off` (`None`:
-/// every opcode), then `step_one::step` with the `Exit` stub as the return pc of `fp`.
+/// every opcode), then `step_one::step` with the return pc of `fp` from [`step_return_pc`].
 ///
 /// # Safety
 /// As [`rt_step1`].

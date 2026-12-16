@@ -437,12 +437,12 @@ impl<'r, 'a> Emitter<'r, 'a> {
     /// the state is that target in this frame, else the leave seam. The accumulator comes
     /// from `Cx.out_acc` on both paths.
     ///
-    /// Form T: a step entry (`step1`, the family entries) runs with the `Exit` stub as the
-    /// return pc of this frame, so a throw with no handler here gives the `Exit` stub with
-    /// accumulator 0 (exception pending). That state is right for form N (its caller is Rust),
-    /// but the caller of a form T frame is a VM frame: so accumulator 0 goes to the throw seam
-    /// (entry 7, the full walk from this frame), as a `Throw` does. Value bits are never 0, so
-    /// only that state has accumulator 0.
+    /// Form T: a step entry (`step1`, the family entries) keeps the return pc of this frame
+    /// (`native::step_return_pc`), so a throw with no handler here walks on to the callers.
+    /// Accumulator 0 (the `Exit` stub, exception pending) still comes from an internal error of
+    /// the entry, a frame whose slot changed while it ran, or a walk that found no handler. The
+    /// caller of a form T frame is a VM frame: so accumulator 0 goes to the throw seam (entry 7,
+    /// the full walk from this frame), as a `Throw` does. Value bits are never 0.
     fn zero(&mut self, off: u32, jump: Option<u32>) -> Result<(), Refusal> {
         let l = self.req.layout;
         if let Some(target) = jump {
