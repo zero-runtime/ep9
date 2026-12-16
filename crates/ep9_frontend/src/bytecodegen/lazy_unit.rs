@@ -1,0 +1,413 @@
+//! A1 EVAL-LAZY prototype (lane L1, R37 section 5.6): the lazy unit U of eval code. Function 0
+//! is generated as today; every other function gets a stub. The VM keeps U's stubs out of every
+//! call path (its LAZY slot kind) and, at the first call of a closure that function 0 made,
+//! compiles the same text eagerly (unit E) and runs E's function.
+//!
+//! ```text
+//! generate_unit(.., Some(mode))   (mod.rs; one function: the eager unit)
+//!   function 0: gen_job(Job::Program), as today
+//!   Auto and function 0 holds a JS call (H-CALL, `runs_calls`) -> its child jobs go on the
+//!                                                                 queue: the eager unit E
+//!   else: each child job of function 0 -> stub(job_meta(job))     (exact meta: name, length,
+//!                                                                  source range, flags)
+//!         every other function        -> stub(function_meta(.., None, None))
+//!         -> U (`true`)
+//! ```
+//!
+//! | # | Rule | Why |
+//! |---|---|---|
+//! | L1 | U's function 0 is E's function 0, byte for byte, with the same scope table and the same string ids for them | Both come from the same `gen_job(Job::Program)` over the same `UnitCtx`; `UnitBuilder::finish` interns the scope names, then function 0's strings, before any other function |
+//! | L2 | A stub is `LdaUndefined; Throw` with the function's meta: no registers, constants, feedback slots or positions | It verifies (a terminator last), and if any path ran it, it throws (fail-loud) |
+//! | L3 | A direct child of function 0 gets the meta of its job; the others get the scope-pass meta with no name and no parameters | Only function 0 runs in U, so only its children get closures (name, `length`, `toString` read the meta) |
+//! | L4 | H-CALL: a `Call*`, `Construct*` or `GetIterator` op in function 0, or a `CallRuntime` of `ResolvePossiblyDirectEval` or `RunClassFieldsInitializer` | A speed rule only: a text whose top level calls its own functions would compile twice. A static block and a static field initializer run through `CallProperty0` (class_fields.rs) |
+
+use std::collections::VecDeque;
+
+use ep9_bytecode::{
+    CompiledUnit, Constant, FunctionBuilder, FunctionCode, FunctionId, FunctionMeta, Instructions,
+    Opcode, OpcodeFlags, RuntimeId, StringId, UnitBuilder, VerifiedUnit,
+};
+
+use super::{
+    CodegenError, CompileOptions, Job, UnitCtx, build_error, function_meta, gen_job, job_meta,
+};
+use crate::FrontEnd;
+use crate::scope::ScopeAnalysis;
+
+/// When the lazy entries (`compile_eval_lazy`, `compile_function_ctor_lazy`) give stubs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LazyMode {
+    /// Stubs, unless function 0 holds a JS call (H-CALL): then the eager unit.
+    Auto,
+    /// Stubs whenever the unit has more than one function (tests, the information column).
+    Force,
+}
+
+/// [`super::generate_unit`] with the register optimizer on (the eval entry, `eval.rs`).
+pub(crate) fn generate_lazy(
+    fe: &FrontEnd<'_>,
+    sa: &ScopeAnalysis,
+    options: CompileOptions,
+    lazy: Option<LazyMode>,
+) -> Result<(VerifiedUnit, bool), CodegenError> {
+    super::generate_unit(fe, sa, options, super::regopt::DEFAULT, lazy)
+}
+
+/// The lazy part of `generate_unit`: pops `Job::Program` from `queue` and sets function 0. Then
+/// either (H-CALL in `Auto`) queues its child jobs and returns `false`, so the caller's loop
+/// makes the eager unit, or sets a stub for every other function and returns `true` (the queue
+/// is empty and `done` all true).
+pub(super) fn program_then_stubs<'a>(
+    cx: &UnitCtx<'_>,
+    fe: &FrontEnd<'a>,
+    unit: &mut UnitBuilder,
+    queue: &mut VecDeque<Job<'a>>,
+    done: &mut [bool],
+    mode: LazyMode,
+) -> Result<bool, CodegenError> {
+    let Some(job) = queue.pop_front() else {
+        return Err(CodegenError::Internal(
+            "lazy unit: no function 0 job".into(),
+        ));
+    };
+    let (id, code, jobs) = gen_job(cx, fe, job).map_err(|e| *e)?;
+    if id.0 != 0 {
+        return Err(CodegenError::Internal(format!(
+            "lazy unit: the first job is function {}",
+            id.0
+        )));
+    }
+    let calls = mode == LazyMode::Auto && runs_calls(&code);
+    unit.set_function(FunctionId(0), code);
+    done[0] = true;
+    if calls {
+        queue.extend(jobs);
+        return Ok(false);
+    }
+    for job in &jobs {
+        let id = match job {
+            Job::Program => {
+                return Err(CodegenError::Internal(
+                    "lazy unit: a child job of function 0".into(),
+                ));
+            }
+            Job::Function { id, .. }
+            | Job::Arrow { id, .. }
+            | Job::DefaultConstructor { id, .. } => *id,
+        };
+        if std::mem::replace(&mut done[id.index()], true) {
+            return Err(CodegenError::Internal(format!(
+                "function {} generated twice",
+                id.0
+            )));
+        }
+        unit.set_function(FunctionId(id.0), stub(job_meta(cx, job))?);
+    }
+    let sa = cx.sa;
+    for (i, d) in done.iter_mut().enumerate() {
+        if !std::mem::replace(d, true) {
+            let meta = function_meta(cx, &sa.functions()[i], None, None);
+            unit.set_function(FunctionId(i as u32), stub(meta)?);
+        }
+    }
+    Ok(true)
+}
+
+/// The stub of a function that U does not compile (L2): `LdaUndefined; Throw`.
+pub(crate) fn stub(meta: FunctionMeta) -> Result<FunctionCode, CodegenError> {
+    let mut b = FunctionBuilder::new(meta);
+    b.lda_undefined();
+    b.throw();
+    b.finish().map_err(build_error)
+}
+
+/// H-CALL (L4): whether `code` holds an op that runs JS of the unit. A decode error counts as a
+/// call (the eager unit).
+pub(crate) fn runs_calls(code: &FunctionCode) -> bool {
+    for insn in Instructions::new(code.bytecode()) {
+        let Ok(insn) = insn else {
+            return true;
+        };
+        if !insn.opcode.info().flags.contains(OpcodeFlags::CALL) {
+            continue;
+        }
+        match insn.opcode {
+            Opcode::CallRuntime | Opcode::CallRuntimeForPair => {
+                let id = u16::try_from(insn.operand(0))
+                    .ok()
+                    .and_then(RuntimeId::from_u16);
+                if matches!(
+                    id,
+                    Some(
+                        RuntimeId::ResolvePossiblyDirectEval | RuntimeId::RunClassFieldsInitializer
+                    )
+                ) {
+                    return true;
+                }
+            }
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// The U-against-E check of the A1 prototype (its tests; the VM checks the same at a resolve):
+/// `lazy` is the lazy unit of the text and `eager` its eager unit. The header, the source, the
+/// scope table and function 0 are equal (with the same strings at the ids they use, L1); each
+/// direct child of function 0 (a `Function` constant of it) has the same meta, with the same
+/// name text; the function counts are equal; every other function of `lazy` is a stub.
+///
+/// # Errors
+///
+/// The first difference, as text.
+pub fn lazy_unit_matches(lazy: &CompiledUnit, eager: &CompiledUnit) -> Result<(), String> {
+    if lazy.header != eager.header {
+        return Err("headers differ".into());
+    }
+    if lazy.source != eager.source {
+        return Err("sources differ".into());
+    }
+    if lazy.scopes != eager.scopes {
+        return Err("scope tables differ".into());
+    }
+    if lazy.functions.len() != eager.functions.len() {
+        return Err(format!(
+            "function counts differ: {} and {}",
+            lazy.functions.len(),
+            eager.functions.len()
+        ));
+    }
+    let (Some(u0), Some(e0)) = (lazy.functions.first(), eager.functions.first()) else {
+        return Err("no function 0".into());
+    };
+    if u0 != e0 {
+        return Err("function 0 differs".into());
+    }
+    let text = |u: &CompiledUnit, id: StringId| u.strings.get(id.index()).cloned();
+    let mut ids: Vec<StringId> = lazy
+        .scopes
+        .iter()
+        .flat_map(|s| s.slots.iter().map(|slot| slot.name))
+        .collect();
+    ids.extend(u0.name);
+    for c in &u0.constants {
+        match c {
+            Constant::String(id) => ids.push(*id),
+            Constant::TemplateObject(t) => {
+                for (raw, cooked) in t.iter() {
+                    ids.push(*raw);
+                    ids.extend(*cooked);
+                }
+            }
+            _ => {}
+        }
+    }
+    for id in ids {
+        if text(lazy, id).is_none() || text(lazy, id) != text(eager, id) {
+            return Err(format!("string {} differs", id.index()));
+        }
+    }
+    let children: Vec<usize> = u0
+        .constants
+        .iter()
+        .filter_map(|c| match c {
+            Constant::Function(id) => Some(id.index()),
+            _ => None,
+        })
+        .collect();
+    for (i, (u, e)) in lazy
+        .functions
+        .iter()
+        .zip(&eager.functions)
+        .enumerate()
+        .skip(1)
+    {
+        let meta = |f: &ep9_bytecode::Function, unit: &CompiledUnit| {
+            (
+                f.kind,
+                f.flags,
+                f.parent,
+                f.outer_scope,
+                f.source_start,
+                f.source_end,
+                f.parameter_count,
+                f.length,
+                f.name.and_then(|n| text(unit, n)),
+            )
+        };
+        if children.contains(&i) && meta(u, lazy) != meta(e, eager) {
+            return Err(format!("the meta of function {i} differs"));
+        }
+        if !is_stub(u) {
+            return Err(format!("function {i} of the lazy unit is not a stub"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `f` is a stub (L2).
+fn is_stub(f: &ep9_bytecode::Function) -> bool {
+    let ops: Vec<Option<Opcode>> = Instructions::new(&f.bytecode)
+        .map(|i| i.ok().map(|i| i.opcode))
+        .collect();
+    ops == [Some(Opcode::LdaUndefined), Some(Opcode::Throw)]
+        && f.register_count == 0
+        && f.constants.is_empty()
+        && f.feedback_slots.is_empty()
+        && f.handlers.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ep9_bytecode::EvalContext;
+
+    use super::*;
+
+    fn eager(src: &str) -> Result<VerifiedUnit, CodegenError> {
+        crate::compile_eval(src, &EvalContext::default(), CompileOptions::default())
+    }
+
+    fn lazy(src: &str, mode: LazyMode) -> Result<(VerifiedUnit, bool), CodegenError> {
+        crate::eval::compile_eval_at(
+            src,
+            &EvalContext::default(),
+            CompileOptions::default(),
+            crate::l1::WORKER,
+            Some(mode),
+        )
+    }
+
+    /// A stub verifies and has the meta it was given.
+    #[test]
+    fn a_stub_verifies_with_its_meta() {
+        let src = "function f(a, b = 1) { return a; } var g = (x) => x; class C { m() {} }";
+        let e = eager(src).expect("compiles");
+        let (u, stubs) = lazy(src, LazyMode::Force).expect("compiles");
+        assert!(stubs);
+        lazy_unit_matches(&u, &e).expect("U matches E");
+        // f: length 1 (the default stops the count), 2 parameters.
+        let named = |name: &str| {
+            u.functions
+                .iter()
+                .find(|f| f.name.map(|n| u.string(n)) == Some(&ep9_bytecode::UnitString::new(name)))
+                .expect("a function of that name")
+        };
+        let f = named("f");
+        assert_eq!((f.parameter_count, f.length), (2, 1));
+        assert!(is_stub(f));
+    }
+
+    /// H-CALL: a call at the top level keeps the unit eager in Auto, not in Force; a text
+    /// without one is lazy in both.
+    #[test]
+    fn h_call_keeps_a_calling_top_level_eager() {
+        for (src, auto) in [
+            ("(function () { return 1; })()", false),
+            ("function t() { return 1; }", true),
+            ("function t() {} t();", false),
+            ("function t() {} new t();", false),
+            ("function t() {} for (var x of [1]) {}", false),
+            ("function t() {} eval('1');", false),
+            ("class C { static x = 1; }", false),
+            ("var o = { m() { return 2; } };", true),
+        ] {
+            let (_, a) = lazy(src, LazyMode::Auto).expect(src);
+            assert_eq!(a, auto, "{src}");
+            let (u, f) = lazy(src, LazyMode::Force).expect(src);
+            assert!(f, "{src}");
+            lazy_unit_matches(&u, &eager(src).expect(src)).expect(src);
+        }
+    }
+
+    /// One function: never lazy; the unit is the eager one.
+    #[test]
+    fn one_function_is_the_eager_unit() {
+        let (u, lazy_now) = lazy("1 + 2", LazyMode::Force).expect("compiles");
+        assert!(!lazy_now);
+        assert_eq!(u, eager("1 + 2").expect("compiles"));
+    }
+
+    /// The corpus lazy check (plan 6, a1p-a1): every corpus file as an indirect eval text,
+    /// eager against Force. (a) both Err: the same error; (b) eager Unsupported, Limit or
+    /// Internal and lazy Ok: counted (R2, allowed); (c) eager Ok and lazy Err: a failure; (d)
+    /// both Ok: `lazy_unit_matches`, and lazy exactly when E has more than one function.
+    #[test]
+    #[ignore = "corpus lazy check; needs third_party checkouts; run on demand"]
+    fn corpus_lazy_units_match_the_eager_units() {
+        let files: Vec<PathBuf> = super::super::corpus::corpus_files()
+            .into_iter()
+            .map(|(p, _, _)| p)
+            .collect();
+        let next = AtomicUsize::new(0);
+        let bad = Mutex::new(Vec::<String>::new());
+        let counts = Mutex::new([0usize; 4]);
+        let threads = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .min(12);
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(path) = files.get(i) else {
+                            break;
+                        };
+                        let Ok(src) = std::fs::read_to_string(path) else {
+                            continue;
+                        };
+                        let e = std::panic::catch_unwind(|| eager(&src));
+                        let u = std::panic::catch_unwind(|| lazy(&src, LazyMode::Force));
+                        let name = path.display().to_string();
+                        let (class, problem) = match (e, u) {
+                            (Err(_), _) | (_, Err(_)) => (3, Some("panic".to_string())),
+                            (Ok(Err(a)), Ok(Err(b))) => {
+                                (0, (a != b).then(|| format!("errors differ: {a:?} / {b:?}")))
+                            }
+                            (Ok(Err(a)), Ok(Ok(_))) => match a {
+                                CodegenError::Unsupported(_)
+                                | CodegenError::Limit(_)
+                                | CodegenError::Internal(_) => (1, None),
+                                CodegenError::Compile(_) => {
+                                    (3, Some(format!("eager early error, lazy Ok: {a:?}")))
+                                }
+                            },
+                            (Ok(Ok(_)), Ok(Err(b))) => (3, Some(format!("lazy Err: {b:?}"))),
+                            (Ok(Ok(e)), Ok(Ok((u, l)))) => {
+                                let mut p = lazy_unit_matches(&u, &e).err();
+                                if p.is_none() && l != (e.functions.len() > 1) {
+                                    p = Some(format!(
+                                        "lazy {l} with {} functions",
+                                        e.functions.len()
+                                    ));
+                                }
+                                (2, p)
+                            }
+                        };
+                        counts.lock().unwrap()[class] += 1;
+                        if let Some(p) = problem {
+                            bad.lock().unwrap().push(format!("{name}: {p}"));
+                        }
+                    }
+                });
+            }
+        });
+        let counts = counts.into_inner().unwrap();
+        let bad = bad.into_inner().unwrap();
+        println!(
+            "A1P-CORPUS files {} both-err {} r2-eager-err-lazy-ok {} both-ok {} bad {}",
+            files.len(),
+            counts[0],
+            counts[1],
+            counts[2],
+            bad.len()
+        );
+        for b in bad.iter().take(40) {
+            println!("A1P-CORPUS BAD {b}");
+        }
+        assert!(bad.is_empty(), "{} files differ", bad.len());
+    }
+}

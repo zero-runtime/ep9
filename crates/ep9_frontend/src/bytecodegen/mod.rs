@@ -366,6 +366,18 @@ pub(crate) fn generate_with(
     options: CompileOptions,
     regopt: regopt::Mode,
 ) -> Result<VerifiedUnit, CodegenError> {
+    generate_unit(fe, sa, options, regopt, None).map(|(unit, _)| unit)
+}
+
+/// [`generate_with`]; with `lazy` (A1 EVAL-LAZY prototype, `lazy_unit.rs`) the unit of function
+/// 0 and stubs. The bool: the functions other than 0 are stubs. `None` is the loop of before.
+pub(crate) fn generate_unit(
+    fe: &FrontEnd<'_>,
+    sa: &ScopeAnalysis,
+    options: CompileOptions,
+    regopt: regopt::Mode,
+    lazy: Option<LazyMode>,
+) -> Result<(VerifiedUnit, bool), CodegenError> {
     let module = fe.opts.goal() == Goal::Module;
     let code = if module {
         CodeKind::Module
@@ -406,6 +418,10 @@ pub(crate) fn generate_with(
     let mut done = vec![false; sa.functions().len()];
     let mut queue: VecDeque<Job<'_>> = VecDeque::new();
     queue.push_back(Job::Program);
+    let mut stubs = false;
+    if let Some(mode) = lazy.filter(|_| sa.functions().len() > 1) {
+        stubs = lazy_unit::program_then_stubs(&cx, fe, &mut unit, &mut queue, &mut done, mode)?;
+    }
     while let Some(job) = queue.pop_front() {
         let (id, code, jobs) = gen_job(&cx, fe, job).map_err(|e| *e)?;
         if std::mem::replace(&mut done[id.index()], true) {
@@ -428,7 +444,7 @@ pub(crate) fn generate_with(
     if module {
         unit.set_module_records(module::module_records(fe.program, sa, &cx.cells).map_err(|e| *e)?);
     }
-    unit.finish().map_err(build_error)
+    unit.finish().map_err(build_error).map(|unit| (unit, stubs))
 }
 
 fn gen_job<'a>(
@@ -437,18 +453,10 @@ fn gen_job<'a>(
     job: Job<'a>,
 ) -> func::Gen<(FunctionId, ep9_bytecode::FunctionCode, Vec<Job<'a>>)> {
     let sa = cx.sa;
+    let meta = job_meta(cx, &job);
     match job {
         Job::Program => {
             let info = &sa.functions()[0];
-            let mut meta = FunctionMeta::entry(
-                cx.code,
-                info.strict,
-                u32::try_from(fe.source.len()).unwrap_or(u32::MAX),
-            );
-            if cx.module {
-                // A resumable function 0 (module.rs, M3-P2-MODULE-F0).
-                meta.flags = meta.flags | FunctionFlags::ASYNC;
-            }
             let mut g = FnGen::new(cx, info, meta);
             g.key_root = key_once::KeyRoot::Program(fe.program);
             match cx.code {
@@ -459,27 +467,60 @@ fn gen_job<'a>(
             let (code, jobs) = g.finish()?;
             Ok((info.id, code, jobs))
         }
-        Job::Function { node, id, name } => {
+        Job::Function { node, id, .. } => {
             let info = sa.function(id);
-            let meta = function_meta(cx, info, Some(&node.params), name);
             let mut g = FnGen::new(cx, info, meta);
             g.key_root = key_once::KeyRoot::Function(node);
             g.gen_function(node)?;
             let (code, jobs) = g.finish()?;
             Ok((id, code, jobs))
         }
-        Job::Arrow { node, id, name } => {
+        Job::Arrow { node, id, .. } => {
             let info = sa.function(id);
-            let meta = function_meta(cx, info, Some(&node.params), name);
             let mut g = FnGen::new(cx, info, meta);
             g.key_root = key_once::KeyRoot::Arrow(node);
             g.gen_arrow(node)?;
             let (code, jobs) = g.finish()?;
             Ok((id, code, jobs))
         }
-        Job::DefaultConstructor { class, id, name } => {
+        Job::DefaultConstructor { class, id, .. } => {
             let info = sa.function(id);
-            let mut meta = function_meta(cx, info, None, name);
+            let mut g = FnGen::new(cx, info, meta);
+            g.key_root = key_once::KeyRoot::Class(class);
+            g.gen_default_constructor(class)?;
+            let (code, jobs) = g.finish()?;
+            Ok((id, code, jobs))
+        }
+    }
+}
+
+/// The metadata of `job`, as [`gen_job`] gives it to the function (A1 EVAL-LAZY: the stubs of
+/// `lazy_unit.rs` get the same).
+pub(crate) fn job_meta(cx: &UnitCtx<'_>, job: &Job<'_>) -> FunctionMeta {
+    let sa = cx.sa;
+    match job {
+        Job::Program => {
+            let info = &sa.functions()[0];
+            let mut meta = FunctionMeta::entry(
+                cx.code,
+                info.strict,
+                u32::try_from(cx.source.len()).unwrap_or(u32::MAX),
+            );
+            if cx.module {
+                // A resumable function 0 (module.rs, M3-P2-MODULE-F0).
+                meta.flags = meta.flags | FunctionFlags::ASYNC;
+            }
+            meta
+        }
+        Job::Function { node, id, name } => {
+            function_meta(cx, sa.function(*id), Some(&node.params), name.clone())
+        }
+        Job::Arrow { node, id, name } => {
+            function_meta(cx, sa.function(*id), Some(&node.params), name.clone())
+        }
+        Job::DefaultConstructor { class, id, name } => {
+            let info = sa.function(*id);
+            let mut meta = function_meta(cx, info, None, name.clone());
             if matches!(
                 info.kind,
                 FunctionKind::DefaultConstructor | FunctionKind::DefaultDerivedConstructor
@@ -487,11 +528,7 @@ fn gen_job<'a>(
                 // G12: the default constructor's [[SourceText]] is its class.
                 (meta.source_start, meta.source_end) = (class.span.start, class.span.end);
             }
-            let mut g = FnGen::new(cx, info, meta);
-            g.key_root = key_once::KeyRoot::Class(class);
-            g.gen_default_constructor(class)?;
-            let (code, jobs) = g.finish()?;
-            Ok((id, code, jobs))
+            meta
         }
     }
 }
@@ -512,7 +549,7 @@ pub(crate) fn build_error(e: BuildError) -> CodegenError {
 }
 
 /// Function metadata from the scope pass and the parameter list.
-fn function_meta(
+pub(crate) fn function_meta(
     cx: &UnitCtx<'_>,
     info: &FunctionInfo,
     params: Option<&FormalParameters<'_>>,
@@ -931,6 +968,11 @@ mod key_once;
 // The register optimizer: every FnGen emits through it. Declared here, not with the modules at
 // the top, so that the ADR cites of the lines above keep their line numbers.
 mod regopt;
+
+// A1 EVAL-LAZY prototype: the lazy unit of eval code (function 0 and stubs). Declared here for
+// the reason above.
+pub(crate) mod lazy_unit;
+pub(crate) use lazy_unit::LazyMode;
 
 /// A fresh function builder with the named locals reserved, through the register optimizer
 /// unless `mode` is [`regopt::Mode::Plain`] (`regopt.rs`).
