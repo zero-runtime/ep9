@@ -12,7 +12,7 @@ build half. The run half (`ep9 --unit-dir`, which loads these units) is not buil
    sha256(file) -> ep9c build --bytecode ./<file> --module -o ./.ep9u/<file>.ep9u -> sha256(file) again
  then .ep9u/units.json (version 1), written last, by a temp file and a rename
    v
- <build dir>/.ep9u/<chunk file name>.ep9u   one unit for each chunk   +   units.json
+ <build dir>/.ep9u/<chunk file name>.ep9u   one unit for each chunk   +   units.json   +   .ep9-units
 ```
 
 - The plugin is plain ESM with no runtime dependency. It needs node `^20.19.0 || >=22.12.0` (the
@@ -55,13 +55,14 @@ else the build fails before anything is removed or written.
 
 At each build the plugin removes the unit folder and makes it again, so the units of chunks that
 are gone are gone too. It removes only a unit folder that it made: an existing unit folder that
-is not empty and has no `units.json` of this plugin fails the build, and its files stay (remove
-it by hand, or set another `unitDir`). When the unit folder, or a folder on its way, is a link
-or not a folder, the build fails and nothing is written. These fail the build before any process
-starts: a chunk name that is not a safe relative path; a chunk or an asset in the unit folder
-(for example `unitDir: "assets"` with Rolldown's default `assetFileNames`); a unit name that is
-the folder of another unit (chunks `a.js` and `a.js.ep9u/b.js`), or a first unit folder named
-`units.json`. Names are compared without case.
+is not empty and has no `units.json` and no `.ep9-units` mark of this plugin fails the build,
+and its files stay (remove it by hand, or set another `unitDir`). When the unit folder, or a
+folder on its way, is a link or not a folder, the build fails and nothing is written. These fail
+the build before any process starts: a chunk name that is not a safe relative path; a chunk or
+an asset in the unit folder (for example `unitDir: "assets"` with Rolldown's default
+`assetFileNames`); a unit name that is the folder of another unit (chunks `a.js` and
+`a.js.ep9u/b.js`), or a first unit folder named `units.json` or `.ep9-units`. Names are compared
+without case.
 
 The stderr lines of `ep9c` (for example its warning in a build from a dirty tree) come to Rolldown
 as warnings, each different line once.
@@ -112,13 +113,13 @@ as warnings, each different line once.
 | One plugin object in two builds at one time with two `cwd` values | The plugin keeps the `cwd` of the last `buildStart`; make one plugin object for each build |
 | `.ep9u` is a dot folder | Some deploy tools skip dot folders: set `unitDir` to a folder that no output file uses (the plugin refuses a unit folder that holds a chunk, an asset or files it did not make) |
 | A unit is `<chunk name>.ep9u` | Chunk names where one unit name is the folder of another (`a.js` and `a.js.ep9u/b.js`) fail the build |
-| A build stopped while `ep9c` runs leaves units and no `units.json` | The next build refuses that unit folder: remove it by hand |
+| A build stopped while `ep9c` runs, or a `units.json` write that fails, leaves units and no `units.json` | Each build writes the mark `.ep9-units` (`{"format":"ep9-units","version":1}`) in the new unit folder before any unit, so the next build knows the folder as its own and replaces it |
 
 ## Tests
 
 | Layer | File | What | Needs |
 |---|---|---|---|
-| T1 | `test/unit.test.mjs` | 15 tests of the logic with a fake runner in place of `ep9c` | node |
+| T1 | `test/unit.test.mjs` | 16 tests of the logic with a fake runner in place of `ep9c` | node |
 | T2 | `test/e2e.test.mjs` | the pinned app of `test/app` (4 chunks) built by Rolldown 1.5.0 with the real `ep9c`: 4 units, `ep9c inspect` says `outcome: load` for each | the Rolldown pin, an `ep9c` build |
 
 ```sh

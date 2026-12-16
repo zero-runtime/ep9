@@ -9,8 +9,9 @@
 //     names .................... every chunk name checked before any write (one bad: error); no
 //                                chunk or asset in the unit folder; no unit name is the folder
 //                                of another unit
-//     <outDir>/<unitDir> ....... a link or not a folder: error; not empty and no units.json of
-//                                this plugin: error (it is not the plugin's); else removed and made again
+//     <outDir>/<unitDir> ....... a link or not a folder: error; not empty and no units.json and
+//                                no .ep9-units mark of this plugin: error (it is not the plugin's);
+//                                else removed and made again, the mark written first
 //     each chunk, <= jobs at once:
 //       sha256(file) -> ep9c build --bytecode ./<file> --module -o ./<unitDir>/<file>.ep9u
 //                    -> exit 0, the same sha256, a unit file that is not empty
@@ -31,6 +32,13 @@ import { programPath } from "./run.mjs";
 export const PLUGIN_NAME = "ep9-units";
 /** The index file in the unit folder. */
 export const UNITS_JSON = "units.json";
+/**
+ * The owner mark in the unit folder: written right after the folder is made, before any unit, so
+ * a build stopped later (or a units.json that cannot be written) leaves a folder that the next
+ * build knows as its own.
+ */
+export const OWNER_MARK = ".ep9-units";
+const OWNER_MARK_TEXT = `${JSON.stringify({ format: "ep9-units", version: 1 })}\n`;
 /** The option names; any other name is an error. */
 export const OPTION_NAMES = Object.freeze(["ep9c", "unitDir", "jobs", "strict", "timeoutMs"]);
 
@@ -168,7 +176,7 @@ export function planUnits(outDir, bundle, opts) {
   }
   // A unit is a file in the unit folder; no folder on the way to another unit may have its name
   // (a.js -> a.js.ep9u, a.js.ep9u/b.js -> a.js.ep9u/b.js.ep9u), and no first folder may be
-  // units.json (the index file).
+  // units.json (the index file) or .ep9-units (the owner mark).
   const unitOf = new Map(plan.map((p) => [p.unit.toLowerCase(), p.file]));
   for (const p of plan) {
     const parts = p.unit.split("/");
@@ -178,6 +186,7 @@ export function planUnits(outDir, bundle, opts) {
       let what = null;
       if (unitOf.has(key)) what = `the unit of chunk ${JSON.stringify(unitOf.get(key))}`;
       else if (i === 1 && key === UNITS_JSON) what = "the index file";
+      else if (i === 1 && key === OWNER_MARK) what = "the owner mark of the unit folder";
       if (what !== null) {
         throw new Error(
           `${PLUGIN_NAME}: chunk ${JSON.stringify(p.file)}: its unit needs the folder ${opts.unitDir}/${folder}, which is ${what}; no unit is made`,
@@ -221,20 +230,26 @@ export function unitsJsonText(entries, opts) {
   return `${JSON.stringify(index, null, 2)}\n`;
 }
 
-/** True when `<unitRoot>/units.json` is an index of this plugin (its format field). */
-async function hasOwnIndex(unitRoot) {
+/** True when `file` is a JSON file of this plugin (its format field). */
+async function isOwnFile(file) {
   try {
-    return JSON.parse(await fs.readFile(path.join(unitRoot, UNITS_JSON), "utf8"))?.format === "ep9-units";
+    return JSON.parse(await fs.readFile(file, "utf8"))?.format === "ep9-units";
   } catch {
     return false;
   }
 }
 
+/** True when the unit folder has a units.json or an owner mark of this plugin: the plugin made it. */
+async function isOwnUnitDir(unitRoot) {
+  return (await isOwnFile(path.join(unitRoot, UNITS_JSON))) || (await isOwnFile(path.join(unitRoot, OWNER_MARK)));
+}
+
 /**
- * Removes `<outDir>/<unitDir>` and makes it again, empty. Refuses (fail) when the unit folder or a
- * folder on its way is a link or not a folder (the plugin never follows a link out of outDir), and
- * when the unit folder is not empty and has no units.json of this plugin: the plugin removes only
- * a unit folder that it made (a strict build that fails leaves none).
+ * Removes `<outDir>/<unitDir>` and makes it again, with only the owner mark in it. Refuses (fail)
+ * when the unit folder or a folder on its way is a link or not a folder (the plugin never follows
+ * a link out of outDir), and when the unit folder is not empty and has no units.json and no owner
+ * mark of this plugin: the plugin removes only a unit folder that it made (a strict build that
+ * fails leaves none; a stopped build leaves the mark).
  */
 async function freshUnitDir(outDir, unitDir, fail) {
   let cur = outDir;
@@ -254,13 +269,14 @@ async function freshUnitDir(outDir, unitDir, fail) {
     }
   }
   const unitRoot = path.join(outDir, ...unitDir.split("/"));
-  if (exists && (await fs.readdir(unitRoot)).length > 0 && !(await hasOwnIndex(unitRoot))) {
+  if (exists && (await fs.readdir(unitRoot)).length > 0 && !(await isOwnUnitDir(unitRoot))) {
     fail(
-      `${PLUGIN_NAME}: ${unitRoot} is not empty and has no ${UNITS_JSON} of this plugin; it removes only a unit folder that it made: remove the folder or set another unitDir`,
+      `${PLUGIN_NAME}: ${unitRoot} is not empty and has no ${UNITS_JSON} of this plugin and no ${OWNER_MARK} mark; it removes only a unit folder that it made: remove the folder or set another unitDir`,
     );
   }
   await fs.rm(unitRoot, { recursive: true, force: true });
   await fs.mkdir(unitRoot, { recursive: true });
+  await fs.writeFile(path.join(unitRoot, OWNER_MARK), OWNER_MARK_TEXT, { flag: "wx" });
   return unitRoot;
 }
 

@@ -97,6 +97,8 @@ function fakeRunner({ fail = {}, stderr = {}, onCall, delayMs = 5 } = {}) {
 
 const OPTS = checkOptions({ ep9c: "fake-ep9c", jobs: 2 });
 const OUTSIDE = (tr) => tr.filter((l) => !l.startsWith(".ep9u"));
+/** The owner mark that the plugin writes in a unit folder it makes, before any unit. */
+const MARK = ".ep9-units";
 
 test("one_unit_for_each_chunk_and_none_for_an_asset", T, async () => {
   const plugin = ep9Units({ ep9c: "fake-ep9c" });
@@ -272,13 +274,13 @@ test("an_old_unit_dir_is_replaced_and_a_link_is_refused", T, async (t) => {
   assert.ok(!fs.existsSync(old));
   assert.deepEqual(
     fs.readdirSync(path.join(b.dir, ".ep9u")).sort(),
-    ["a.js.ep9u", "units.json"],
+    [MARK, "a.js.ep9u", "units.json"],
   );
   // An empty folder at the unit folder name: used.
   const e0 = makeBuild({ "a.js": {} });
   fs.mkdirSync(path.join(e0.dir, ".ep9u"));
   await makeUnits(context(), ES(e0.dir), e0.bundle, OPTS, fakeRunner().run);
-  assert.deepEqual(fs.readdirSync(path.join(e0.dir, ".ep9u")).sort(), ["a.js.ep9u", "units.json"]);
+  assert.deepEqual(fs.readdirSync(path.join(e0.dir, ".ep9u")).sort(), [MARK, "a.js.ep9u", "units.json"]);
   // A folder that the plugin did not make (not empty; no units.json, or one of another format):
   // refused before any process starts; its files stay.
   for (const index of [null, '{"format":"other"}\n', "not json\n"]) {
@@ -352,7 +354,7 @@ test("another_format_makes_no_unit_and_warns_once", T, async () => {
 test("the_output_file_form_uses_its_folder", T, async () => {
   const b = makeBuild({ "main.js": { isEntry: true } });
   await makeUnits(context(), { format: "es", file: path.join(b.dir, "main.js") }, b.bundle, OPTS, fakeRunner().run);
-  assert.deepEqual(fs.readdirSync(path.join(b.dir, ".ep9u")).sort(), ["main.js.ep9u", "units.json"]);
+  assert.deepEqual(fs.readdirSync(path.join(b.dir, ".ep9u")).sort(), [MARK, "main.js.ep9u", "units.json"]);
   // A relative dir or file is resolved from the build's cwd (Rolldown's cwd option), not from the
   // process directory.
   assert.equal(buildDir({ dir: "dist" }, b.root), b.dir);
@@ -365,7 +367,7 @@ test("the_output_file_form_uses_its_folder", T, async () => {
   assert.equal(buildDir({}, b.root), b.dir);
   const d = makeBuild({ "main.js": {} });
   await makeUnits(context(), { format: "es" }, d.bundle, OPTS, fakeRunner().run, d.root);
-  assert.deepEqual(fs.readdirSync(path.join(d.dir, ".ep9u")).sort(), ["main.js.ep9u", "units.json"]);
+  assert.deepEqual(fs.readdirSync(path.join(d.dir, ".ep9u")).sort(), [MARK, "main.js.ep9u", "units.json"]);
   // A chunk that is not a file in the build directory (the folder is not where Rolldown wrote):
   // an error before anything is removed or written; no process starts.
   const e = makeBuild({ "main.js": {} });
@@ -434,7 +436,7 @@ test("strict_false_warns_and_lists_no_unit", T, async () => {
     ],
   );
   assert.equal(index.units[1].sha256, sha256(fs.readFileSync(path.join(b.dir, "b.js"))));
-  assert.deepEqual(fs.readdirSync(path.join(b.dir, ".ep9u")).sort(), ["a.js.ep9u", "c.js.ep9u", "units.json"]);
+  assert.deepEqual(fs.readdirSync(path.join(b.dir, ".ep9u")).sort(), [MARK, "a.js.ep9u", "c.js.ep9u", "units.json"]);
 });
 
 test("an_ep9c_warning_line_is_shown_once", T, async () => {
@@ -473,7 +475,7 @@ test("a_chunk_that_changes_while_ep9c_runs_is_an_error", T, async () => {
       ["b.js", "b.js.ep9u"],
     ],
   );
-  assert.deepEqual(fs.readdirSync(path.join(c.dir, ".ep9u")).sort(), ["b.js.ep9u", "units.json"]);
+  assert.deepEqual(fs.readdirSync(path.join(c.dir, ".ep9u")).sort(), [MARK, "b.js.ep9u", "units.json"]);
 });
 
 test("the_runner_stops_a_child_at_the_time_limit", T, async () => {
@@ -596,5 +598,109 @@ test("jobs_bounds_the_processes_at_one_time", T, async () => {
     assert.equal(f.calls.length, 6);
     assert.equal(f.maxOpen, jobs);
     assert.equal(index.units.length, 6);
+  }
+});
+
+test("a_stopped_build_does_not_block_the_next_build", T, async () => {
+  // Build 1 ends. Build 2 stops while ep9c runs on its 2nd chunk (jobs 1), as a killed build
+  // process leaves it: the mark and the unit of a.js, no units.json. The build never ends and
+  // nothing waits for it.
+  const one = checkOptions({ ep9c: "fake-ep9c", jobs: 1 }, {});
+  const b = makeBuild({ "a.js": {}, "b.js": {} });
+  const unitRoot = path.join(b.dir, ".ep9u");
+  await makeUnits(context(), ES(b.dir), b.bundle, one, fakeRunner().run);
+  let reached;
+  const atB = new Promise((r) => {
+    reached = r;
+  });
+  const seen = [];
+  const stop = fakeRunner({
+    onCall: ({ name, opts }) => {
+      seen.push([name, fs.existsSync(path.join(opts.cwd, ".ep9u", MARK))]);
+      if (name !== "b.js") return undefined;
+      reached();
+      return new Promise(() => {});
+    },
+  });
+  makeUnits(context(), ES(b.dir), b.bundle, one, stop.run).catch(() => {});
+  await withTimeout(atB, 10000, "the 2nd ep9c call");
+  const stopped = fs.readdirSync(unitRoot).sort();
+  const markText = fs.existsSync(path.join(unitRoot, MARK)) ? fs.readFileSync(path.join(unitRoot, MARK), "utf8") : null;
+  // The next build (b.js changed, a.js is no chunk now) passes and leaves only its own unit,
+  // units.json and the mark.
+  fs.writeFileSync(path.join(b.dir, "b.js"), "export const v = 'b2';\n");
+  const f = fakeRunner();
+  const index = await makeUnits(context(), ES(b.dir), { "b.js": b.bundle["b.js"] }, OPTS, f.run);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(fs.readdirSync(unitRoot).sort(), [MARK, "b.js.ep9u", "units.json"]);
+  assert.deepEqual(
+    index.units.map((u) => [u.file, u.unit]),
+    [["b.js", "b.js.ep9u"]],
+  );
+  assert.equal(fs.readFileSync(path.join(unitRoot, "b.js.ep9u"), "utf8"), "FAKEUNIT\nexport const v = 'b2';\n");
+  // The stopped build: the mark was there before its first unit.
+  assert.deepEqual(seen, [
+    ["a.js", true],
+    ["b.js", true],
+  ]);
+  assert.deepEqual(stopped, [MARK, "a.js.ep9u"]);
+  assert.equal(markText, '{"format":"ep9-units","version":1}\n');
+  assert.equal(fs.readFileSync(path.join(unitRoot, MARK), "utf8"), markText);
+
+  // The units.json write fails (here a folder at its name, made while ep9c runs): the build
+  // fails and leaves the mark and the units; the next build replaces them.
+  const c = makeBuild({ "a.js": {}, "b.js": {} });
+  const block = fakeRunner({
+    onCall: ({ opts }) => {
+      fs.mkdirSync(path.join(opts.cwd, ".ep9u", "units.json", "x"), { recursive: true });
+    },
+  });
+  await assert.rejects(makeUnits(context(), ES(c.dir), c.bundle, OPTS, block.run), /rename .*units\.json/);
+  const failed = fs.readdirSync(path.join(c.dir, ".ep9u")).sort();
+  await makeUnits(context(), ES(c.dir), c.bundle, OPTS, fakeRunner().run);
+  assert.deepEqual(failed, [MARK, "a.js.ep9u", "b.js.ep9u", "units.json"]);
+  assert.deepEqual(fs.readdirSync(path.join(c.dir, ".ep9u")).sort(), [MARK, "a.js.ep9u", "b.js.ep9u", "units.json"]);
+  assert.ok(fs.statSync(path.join(c.dir, ".ep9u", "units.json")).isFile());
+
+  // The same files with no mark, a mark of another format or a mark that is not JSON, and no
+  // units.json: not a folder the plugin made; refused before any process starts; its files stay.
+  for (const mark of [null, '{"format":"other"}\n', "not json\n"]) {
+    const u = makeBuild({ "a.js": {} });
+    fs.mkdirSync(path.join(u.dir, ".ep9u"));
+    fs.writeFileSync(path.join(u.dir, ".ep9u", "a.js.ep9u"), "FAKEUNIT\nold\n");
+    if (mark !== null) fs.writeFileSync(path.join(u.dir, ".ep9u", MARK), mark);
+    const before = tree(u.root);
+    const g = fakeRunner();
+    await assert.rejects(
+      makeUnits(context(), ES(u.dir), u.bundle, OPTS, g.run),
+      /\.ep9u is not empty and has no units\.json of this plugin/,
+      String(mark),
+    );
+    assert.equal(g.calls.length, 0, String(mark));
+    assert.deepEqual(tree(u.root), before, String(mark));
+  }
+
+  // A unit folder that the plugin made before it wrote the mark (units.json of this plugin, no
+  // mark): still its own; replaced.
+  const o = makeBuild({ "a.js": {} });
+  fs.mkdirSync(path.join(o.dir, ".ep9u"));
+  fs.writeFileSync(path.join(o.dir, ".ep9u", "old.js.ep9u"), "FAKEUNIT\nold\n");
+  fs.writeFileSync(path.join(o.dir, ".ep9u", "units.json"), '{"format":"ep9-units","version":1}\n');
+  await makeUnits(context(), ES(o.dir), o.bundle, OPTS, fakeRunner().run);
+  assert.deepEqual(fs.readdirSync(path.join(o.dir, ".ep9u")).sort(), [MARK, "a.js.ep9u", "units.json"]);
+
+  // A chunk whose unit needs a first folder with the name of the mark (also when only the case
+  // differs): refused before any write.
+  for (const name of [`${MARK}/x.js`, ".EP9-UNITS/x.js"]) {
+    const d = makeBuild({ [name]: {} });
+    const before = tree(d.root);
+    const g = fakeRunner();
+    await assert.rejects(
+      makeUnits(context(), ES(d.dir), d.bundle, OPTS, g.run),
+      /its unit needs the folder \.ep9u\/\.ep9-units, which is the owner mark of the unit folder; no unit is made/i,
+      name,
+    );
+    assert.equal(g.calls.length, 0, name);
+    assert.deepEqual(tree(d.root), before, name);
   }
 });

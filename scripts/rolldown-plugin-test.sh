@@ -8,7 +8,7 @@
 # usage: bash scripts/rolldown-plugin-test.sh [--release] [--t1-only]
 #   --t1-only  T1 only (node only: the Mac form)
 #   --release  T2 with the release ep9c
-# No fetch here: run bash scripts/sync-rolldown.sh first (T2 refuses when its stamp does not hold).
+# No npm fetch here: run bash scripts/sync-rolldown.sh first (T2 refuses when its stamp does not hold).
 # The ep9c build needs bash scripts/sync-oxc.sh and bash scripts/sync-regress.sh first.
 # The tests write only below target/ (target/tmp/rolldown-plugin-ep9/<pid>-<n>/), nothing below
 # crates/ (the freshness line of ep9 and ep9c counts files there).
@@ -37,7 +37,7 @@ fi
 
 echo "== the Rolldown pin: third_party/rolldown-npm"
 bash scripts/sync-rolldown.sh --check || {
-  echo "rolldown-plugin-test: run bash scripts/sync-rolldown.sh first (this script fetches nothing)" >&2
+  echo "rolldown-plugin-test: run bash scripts/sync-rolldown.sh first (no npm fetch here)" >&2
   exit 2
 }
 

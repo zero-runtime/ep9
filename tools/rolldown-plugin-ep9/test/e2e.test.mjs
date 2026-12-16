@@ -244,7 +244,7 @@ test("a_second_build_replaces_the_units", T, async () => {
     .filter((l) => !l.endsWith("/"))
     .map(linePath)
     .sort();
-  assert.deepEqual(files, [...names.map((n) => `${n}.ep9u`), "units.json"].sort());
+  assert.deepEqual(files, [...names.map((n) => `${n}.ep9u`), "units.json", ".ep9-units"].sort());
   // No dir and no file: Rolldown writes to <cwd>/dist (here the app copy) and the plugin makes
   // the units there.
   const own = path.join(app, "dist");
