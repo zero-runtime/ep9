@@ -332,11 +332,12 @@ fn the_audit_reads_each_vector_as_its_wants() {
     for (file, case) in &cases {
         let lim = *Conn::new(case.limits).limits();
         let plain = audit::plain_read(&case.input, &lim);
-        let same = match (case.want.last(), &plain) {
-            (Some(Item::Reject(_)), Err(_)) => true,
-            (Some(Item::NeedMore), Ok(End::NeedMore)) | (Some(Item::Close), Ok(End::Close)) => true,
-            _ => false,
-        };
+        let same = matches!(
+            (case.want.last(), &plain),
+            (Some(Item::Reject(_)), Err(_))
+                | (Some(Item::NeedMore), Ok(End::NeedMore))
+                | (Some(Item::Close), Ok(End::Close))
+        );
         if !same {
             fails.push(format!(
                 "{file} {}: the wants end {:?}, the plain reading gives {plain:?}",
