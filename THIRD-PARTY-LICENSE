@@ -690,6 +690,13 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           name the parts that differ). The ported tests
           crates/ep9_rt/tests/e2e/util/node_*.js are from test/parallel at
           v26.14.0 (the file comments name the changes).
+          crates/ep9_http/tests/data/node-parser.vec and node-reject.vec (R40
+          W4-3): the request bytes of node's test/parallel/test-http-parser.js
+          (its request cases) and of 12 server-side refusal tests of
+          test/parallel (test-http-*smuggling*.js and others, each case names
+          its source lines), at v26.14.0 (193c052e), as data: escaped bytes and
+          the events that ep9_http must give. node-parser.vec keeps the Joyent
+          header of its source file.
 Copyright: the header of lib/events.js, lib/path.js and lib/vm.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
           ported file); domexception.js has no header of its own; node's LICENSE:

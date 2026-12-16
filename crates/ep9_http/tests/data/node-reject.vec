@@ -1,0 +1,174 @@
+# Copyright Node.js contributors. All rights reserved.
+# The Node.js tests are under the MIT licence; its text is in THIRD-PARTY-LICENSE (entry
+# "Node.js (MIT)").
+#
+# Ported for ep9 from Node.js test/parallel (the server-side refusal tests named in each @src)
+# at 193c052e408b17c35a6c867858c16bcdfe89f5da (node v26.14.0): the bytes each test writes to
+# the server socket, and what ep9_http reports for them. `${port}` of a source is 8080 here.
+# The socket and JS parts of the sources are not data. Node answers each refusal here with
+# 400 (or 413, 431) and a close, or emits clientError when the test listens for it.
+
+@case chunked-smuggling-bare-lf-in-ext
+@src test/parallel/test-http-chunked-smuggling.js:21-36
+@in GET / HTTP/1.1\r\nHost: localhost:8080\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 2;\nxx\r\n4c\r\n0\r\n\r\n
+@in GET /admin HTTP/1.1\r\nHost: localhost:8080\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n
+@want head GET / HTTP/1.1 body=chunked keep=1
+@want hdr Host: localhost:8080
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case space-before-colon
+@src test/parallel/test-http-request-smuggling-content-length.js:18-27
+@in GET / HTTP/1.1\r\nHost: localhost:5000\r\nContent-Length : 5\r\n\r\nhello
+@want reject 400
+@end
+
+@case chunked-with-content-length
+@src test/parallel/test-http-server-reject-chunked-with-content-length.js:8-10
+@in POST / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n
+@want reject 400
+@end
+
+@case te-chunkedchunked
+@src test/parallel/test-http-transfer-encoding-repeated-chunked.js:9-17
+@in POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunkedchunked\r\n\r\n1\r\nA\r\n0\r\n
+@want reject 400
+@differs F11: refused at the head (node runs the handler, then answers 400 at the body)
+@end
+
+@case te-two-fields
+@src test/parallel/test-http-transfer-encoding-smuggling.js:10-25
+@in POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked-false\r\nConnection: upgrade\r\n\r\n
+@in 1\r\nA\r\n0\r\n\r\nGET /flag HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n
+@want reject 400
+@end
+
+@case te-line-fold
+@src test/parallel/test-http-transfer-encoding-smuggling.js:57-72
+@in POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n , chunked-false\r\nConnection: upgrade\r\n\r\n
+@in 1\r\nA\r\n0\r\n\r\nGET /flag HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n
+@want reject 400
+@end
+
+@case cr-then-z-in-head
+@src test/parallel/test-http-dummy-characters-smuggling.js:31-37
+@in GET / HTTP/1.1\r\nConnection: close\r\nHost: a\r\n\rZ\r\nGET /evil: HTTP/1.1\r\nHost: a\r\n\r\n
+@want reject 400
+@end
+
+@case cr-cr-after-chunk-size
+@src test/parallel/test-http-dummy-characters-smuggling.js:69-86
+@in GET / HTTP/1.1\r\nHost: a\r\nConnection: close \r\nTransfer-Encoding: chunked \r\n\r\n
+@in 5\r\r;ABCD\r\n34\r\nE\r\n0\r\n\r\n
+@in GET / HTTP/1.1 \r\nHost: a\r\nContent-Length: 5\r\n\r\n0\r\n\r\n
+@want head GET / HTTP/1.1 body=chunked keep=0
+@want hdr Host: a
+@want hdr Connection: close
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case header-overflow
+@src test/parallel/test-http-header-overflow.js:7-13
+@in GET /blah HTTP/1.1\r\nCookie:\x20
+@in-repeat 16377 a
+@want reject 431
+@end
+
+@case chunk-ext-limit-whole
+@src test/parallel/test-http-chunk-extensions-limit.js:36-44
+@in GET / HTTP/1.1\r\nHost: localhost:8080\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 2;
+@in-repeat 17000 a
+@in \r\nAA\r\n0\r\n\r\n
+@want head GET / HTTP/1.1 body=chunked keep=1
+@want hdr Host: localhost:8080
+@want hdr Transfer-Encoding: chunked
+@want reject 413
+@end
+
+@case chunk-ext-limit-in-parts
+@src test/parallel/test-http-chunk-extensions-limit.js:71-85
+@in GET / HTTP/1.1\r\nHost: localhost:8080\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 2;
+@in-repeat 8500 A
+@in-repeat 8500 A
+@in \r\nAA\r\n0\r\n\r\n
+@want head GET / HTTP/1.1 body=chunked keep=1
+@want hdr Host: localhost:8080
+@want hdr Transfer-Encoding: chunked
+@want reject 413
+@end
+
+@case chunk-ext-reset-after-a-chunk
+@src test/parallel/test-http-chunk-extensions-limit.js:126-133
+@in GET / HTTP/1.1\r\nHost: localhost:8080\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 2;
+@in-repeat 10000 A
+@in =bar\r\nAA\r\n
+@in 2;
+@in-repeat 10000 A
+@in =bar\r\nAA\r\n
+@in 2;
+@in-repeat 10000 A
+@in =bar\r\nAA\r\n
+@in 0\r\n\r\n
+@want head GET / HTTP/1.1 body=chunked keep=1
+@want hdr Host: localhost:8080
+@want hdr Transfer-Encoding: chunked
+@want body AAAAAA
+@want needmore
+@end
+
+@case cr-no-lf
+@src test/parallel/test-http-server-reject-cr-no-lf.js:8-17
+@in GET / HTTP/1.1\r\nDummy: Header\rContent-Length: 1\r\n\r\n
+@want reject 400
+@end
+
+@case missing-cr-1
+@src test/parallel/test-http-missing-header-separator-cr.js:32-42
+@in GET / HTTP/1.1\r\nHost: localhost\r\nDummy: x\nContent-Length: 23\r\n\r\nGET / HTTP/1.1\r\nDummy: GET /admin HTTP/1.1\r\nHost: localhost\r\n\r\n
+@want reject 400
+@end
+
+@case missing-lf-1
+@src test/parallel/test-http-missing-header-separator-lf.js:32-42
+@in GET / HTTP/1.1\r\nHost: localhost\r\nDummy: x\rContent-Length: 23\r\n\r\nGET / HTTP/1.1\r\nDummy: GET /admin HTTP/1.1\r\nHost: localhost\r\n\r\n
+@want reject 400
+@end
+
+@case missing-cr-2
+@src test/parallel/test-http-missing-header-separator-cr.js:50-60
+@in POST / HTTP/1.1\r\nHost: localhost\r\nx:x\nTransfer-Encoding: chunked\r\n\r\n1\r\nA\r\n0\r\n\r\n
+@want reject 400
+@end
+
+@case missing-lf-2
+@src test/parallel/test-http-missing-header-separator-lf.js:50-60
+@in POST / HTTP/1.1\r\nHost: localhost\r\nx:x\rTransfer-Encoding: chunked\r\n\r\n1\r\nA\r\n0\r\n\r\n
+@want reject 400
+@end
+
+@case missing-cr-3
+@src test/parallel/test-http-missing-header-separator-cr.js:68-78
+@in POST / HTTP/1.1\r\nHost: localhost\r\nx:\nTransfer-Encoding: chunked\r\n\r\n1\r\nA\r\n0\r\n\r\n
+@want reject 400
+@end
+
+@case missing-lf-3
+@src test/parallel/test-http-missing-header-separator-lf.js:68-78
+@in POST / HTTP/1.1\r\nHost: localhost\r\nx:\rTransfer-Encoding: chunked\r\n\r\n1\r\nA\r\n0\r\n\r\n
+@want reject 400
+@end
+
+@case invalid-te-with-cl
+@src test/parallel/test-http-invalid-te.js:11-38
+@in POST / HTTP/1.1\r\nContent-Type: text/plain; charset=utf-8\r\nHost: hacker.exploit.com\r\nConnection: keep-alive\r\n
+@in Content-Length: 10\r\nTransfer-Encoding: eee, chunked\r\n\r\n
+@in HELLOWORLDPOST / HTTP/1.1\r\nContent-Type: text/plain; charset=utf-8\r\nHost: hacker.exploit.com\r\n
+@in Connection: keep-alive\r\nContent-Length: 28\r\n\r\nI AM A SMUGGLED REQUEST!!!\r\n
+@want reject 400
+@end

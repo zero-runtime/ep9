@@ -1,0 +1,1006 @@
+# ep9 code (R40 W4-3): own cases, one or more for each rule F1 to F21 of the crate doc
+# (crates/ep9_http/src/lib.rs) and the edges of plan section 6.2. Not ported from any project.
+
+@case head-16384-bytes
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\n
+@in-repeat 98 X: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n
+@in Y: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want-repeat 98 hdr X: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+@want hdr Y: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+@want needmore
+@end
+
+@case head-16385-bytes
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\n
+@in-repeat 98 X: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n
+@in Y: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\r\n\r\n
+@want reject 431
+@end
+
+@case head-16384-bytes-leading-crlf
+@src ep9
+@in \r\n
+@in GET / HTTP/1.1\r\nHost: a\r\n
+@in-repeat 98 X: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n
+@in Y: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want-repeat 98 hdr X: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+@want hdr Y: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+@want needmore
+@end
+
+@case head-16385-bytes-leading-crlf
+@src ep9
+@in \r\n
+@in GET / HTTP/1.1\r\nHost: a\r\n
+@in-repeat 98 X: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n
+@in Y: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\r\n\r\n
+@want reject 431
+@end
+
+@case head-over-limit-no-end
+@src ep9
+@in GET / HTTP/1.1\r\nX:\x20
+@in-repeat 16366 a
+@want reject 431
+@end
+
+@case head-at-limit-no-end-waits
+@src ep9
+@in GET / HTTP/1.1\r\nX:\x20
+@in-repeat 16365 a
+@want needmore
+@end
+
+@case headers-100
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\n
+@in-repeat 99 X: b\r\n
+@in \r\n
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want-repeat 99 hdr X: b
+@want needmore
+@end
+
+@case headers-101
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\n
+@in-repeat 100 X: b\r\n
+@in \r\n
+@want reject 431
+@end
+
+@case content-length-1048576
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1048576\r\n\r\n
+@want head POST / HTTP/1.1 body=len:1048576 keep=1
+@want hdr Host: a
+@want hdr Content-Length: 1048576
+@want needmore
+@end
+
+@case content-length-1048577
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1048577\r\n\r\n
+@want reject 413
+@end
+
+@case content-length-19-digits
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000000000000000\r\n\r\n
+@want reject 413
+@end
+
+@case content-length-0-gives-an-empty-body
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n
+@want head POST / HTTP/1.1 body=len:0 keep=1
+@want hdr Host: a
+@want hdr Content-Length: 0
+@want body
+@want needmore
+@end
+
+@case content-length-body-then-next
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhelloGET /n HTTP/1.1\r\nHost: b\r\n\r\n
+@want head POST / HTTP/1.1 body=len:5 keep=1
+@want hdr Host: a
+@want hdr Content-Length: 5
+@want body hello
+@want head GET /n HTTP/1.1 body=none keep=1
+@want hdr Host: b
+@want needmore
+@end
+
+@case tiny-limits-body
+@src ep9
+@opt head=64 headers=2 body=4
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhello
+@want reject 413
+@end
+
+@case tiny-limits-head
+@src ep9
+@opt head=64 headers=2 body=4
+@in POST / HTTP/1.1\r\nHost: a\r\nX: 1\r\nY: 2\r\n\r\n
+@want reject 431
+@end
+
+@case chunked-size-1048576
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 100000\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want needmore
+@end
+
+@case chunked-size-1048577
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 100001\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 413
+@end
+
+@case chunked-total-1048576
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in ffffe\r\n
+@in-repeat 1048574 x
+@in \r\n2\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want needmore
+@end
+
+@case chunked-total-1048577
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in ffffe\r\n
+@in-repeat 1048574 x
+@in \r\n3\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 413
+@end
+
+@case cl-then-te
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n
+@want reject 400
+@end
+
+@case te-then-cl
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n
+@want reject 400
+@end
+
+@case cl-two-different
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\n
+@want reject 400
+@end
+
+@case cl-two-equal
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\n
+@want reject 400
+@end
+
+@case cl-list
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5, 5\r\n\r\n
+@want reject 400
+@end
+
+@case cl-plus
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: +5\r\n\r\n
+@want reject 400
+@end
+
+@case cl-minus
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: -1\r\n\r\n
+@want reject 400
+@end
+
+@case cl-trailing-junk
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5 x\r\n\r\n
+@want reject 400
+@end
+
+@case cl-empty
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length:\r\nX: 1\r\n\r\n
+@want reject 400
+@end
+
+@case cl-20-digits
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 00000000000000000001\r\n\r\n
+@want reject 400
+@end
+
+@case cl-hex
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0x5\r\n\r\n
+@want reject 400
+@end
+
+@case te-chunked-chunked
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked, chunked\r\n\r\n
+@want reject 400
+@end
+
+@case te-gzip-chunked
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip, chunked\r\n\r\n
+@want reject 400
+@end
+
+@case te-identity
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: identity\r\n\r\n
+@want reject 400
+@end
+
+@case te-chunked-gzip
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked, gzip\r\n\r\n
+@want reject 400
+@end
+
+@case te-two-fields
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n
+@want reject 400
+@end
+
+@case te-upper-case
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: Chunked\r\n\r\n0\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: Chunked
+@want body
+@want needmore
+@end
+
+@case te-trailing-ows
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked \t\r\n\r\n0\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want body
+@want needmore
+@end
+
+@case line-fold
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nX: a\r\n b\r\n\r\n
+@want reject 400
+@end
+
+@case line-fold-tab
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nX: a\r\n\tb\r\n\r\n
+@want reject 400
+@end
+
+@case space-before-colon
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nX : a\r\n\r\n
+@want reject 400
+@end
+
+@case tab-before-colon
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nX\t: a\r\n\r\n
+@want reject 400
+@end
+
+@case name-not-a-token
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nX(y: a\r\n\r\n
+@want reject 400
+@end
+
+@case empty-name
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\n: a\r\n\r\n
+@want reject 400
+@end
+
+@case nul-in-value
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nX: a\x00b\r\n\r\n
+@want reject 400
+@end
+
+@case del-in-value
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nX: a\x7fb\r\n\r\n
+@want reject 400
+@end
+
+@case obs-text-in-value
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nX: a\x80b\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want hdr X: a\x80b
+@want needmore
+@end
+
+@case tab-in-value
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nX: a\tb\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want hdr X: a\tb
+@want needmore
+@end
+
+@case bare-lf-request-line
+@src ep9
+@in GET / HTTP/1.1\nHost: a\r\n\r\n
+@want reject 400
+@end
+
+@case bare-lf-header-line
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nX: a\n\r\n
+@want reject 400
+@end
+
+@case bare-lf-end
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\n\n
+@want reject 400
+@end
+
+@case bare-cr
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nX: a\rY: b\r\n\r\n
+@want reject 400
+@end
+
+@case cr-cr-lf
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nX: a\r\r\n\r\n
+@want reject 400
+@end
+
+@case leading-bare-lf
+@src ep9
+@in \nGET / HTTP/1.1\r\nHost: a\r\n\r\n
+@want reject 400
+@end
+
+@case leading-crlf-skipped
+@src ep9
+@in \r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want needmore
+@end
+
+@case cr-at-the-end-waits
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\n\r
+@want needmore
+@end
+
+@case chunk-g
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in g\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case chunk-empty-line
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in \r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case chunk-leading-space
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in  5\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case chunk-trailing-space
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 5 \r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case chunk-semicolon-only
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 5;\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case chunk-ext-no-value
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 5;a=\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case chunk-ext-open-quote
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 5;a="x\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case chunk-17-digits
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 00000000000000005\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case chunk-0x
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 0x5\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case chunk-ext-bad-byte
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 5;a=b@c\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case chunk-bare-lf
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 5\nhello\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case chunk-cr-cr
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 5\r\rhello\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case chunk-ext-bws-accepted
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 5 ; a = b\r\nhello\r\n0\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want body hello
+@want needmore
+@end
+
+@case chunk-ext-quoted-pair
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 5;a="q\\"x"\r\nhello\r\n0\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want body hello
+@want needmore
+@end
+
+@case chunk-ext-two
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 5;a;b=c\r\nhello\r\n0;d\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want body hello
+@want needmore
+@end
+
+@case chunk-last-000
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 3\r\nabc\r\n000\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want body abc
+@want needmore
+@end
+
+@case chunk-16-digits
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 0000000000000003\r\nabc\r\n0\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want body abc
+@want needmore
+@end
+
+@case chunk-line-16384
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 1;a=
+@in-repeat 16378 b
+@in \r\nx\r\n0\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want body x
+@want needmore
+@end
+
+@case chunk-line-16385
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 1;a=
+@in-repeat 16379 b
+@in \r\nx\r\n0\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 413
+@end
+
+@case chunk-data-no-crlf
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 3\r\nabcX\r\n0\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case chunk-data-cr-then-x
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 3\r\nabc\rX
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case trailers-dropped
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 3\r\nabc\r\n0\r\nX: y\r\nZ: w\r\n\r\nGET /n HTTP/1.1\r\nHost: b\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want body abc
+@want head GET /n HTTP/1.1 body=none keep=1
+@want hdr Host: b
+@want needmore
+@end
+
+@case trailer-fold
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 0\r\nX: y\r\n z\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case trailer-space-before-colon
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 0\r\nX : y\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case trailer-bare-lf
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 0\r\nX: y\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 400
+@end
+
+@case trailers-101
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 0\r\n
+@in-repeat 101 X: y\r\n
+@in \r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 431
+@end
+
+@case trailers-over-16384
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 0\r\nX:\x20
+@in-repeat 16380 y
+@in \r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want reject 431
+@end
+
+@case chunked-pipelined-de-chunk
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 2\r\nab\r\n3;x\r\ncde\r\n0\r\n\r\n
+@in POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 1\r\nz\r\n0\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want body abcde
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Host: a
+@want hdr Transfer-Encoding: chunked
+@want body z
+@want needmore
+@end
+
+@case version-1.2
+@src ep9
+@in GET / HTTP/1.2\r\nHost: a\r\n\r\n
+@want reject 505
+@end
+
+@case version-2.0
+@src ep9
+@in GET / HTTP/2.0\r\nHost: a\r\n\r\n
+@want reject 505
+@end
+
+@case version-9.9
+@src ep9
+@in GET / HTTP/9.9\r\nHost: a\r\n\r\n
+@want reject 505
+@end
+
+@case version-1
+@src ep9
+@in GET / HTTP/1\r\nHost: a\r\n\r\n
+@want reject 400
+@end
+
+@case version-https
+@src ep9
+@in GET / HTTPS/1.1\r\nHost: a\r\n\r\n
+@want reject 400
+@end
+
+@case version-lower
+@src ep9
+@in GET / http/1.1\r\nHost: a\r\n\r\n
+@want reject 400
+@end
+
+@case version-1.10
+@src ep9
+@in GET / HTTP/1.10\r\nHost: a\r\n\r\n
+@want reject 400
+@end
+
+@case version-trailing-space
+@src ep9
+@in GET / HTTP/1.1\x20\r\nHost: a\r\n\r\n
+@want reject 400
+@end
+
+@case two-spaces-after-method
+@src ep9
+@in GET  / HTTP/1.1\r\nHost: a\r\n\r\n
+@want reject 400
+@end
+
+@case method-not-a-token
+@src ep9
+@in GE(T / HTTP/1.1\r\nHost: a\r\n\r\n
+@want reject 400
+@end
+
+@case control-byte-in-target
+@src ep9
+@in GET /a\x01b HTTP/1.1\r\nHost: a\r\n\r\n
+@want reject 400
+@end
+
+@case no-version
+@src ep9
+@in GET /\r\nHost: a\r\n\r\n
+@want reject 400
+@end
+
+@case http11-no-host
+@src ep9
+@in GET / HTTP/1.1\r\nX: a\r\n\r\n
+@want reject 400
+@end
+
+@case http11-two-hosts
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nhost: b\r\n\r\n
+@want reject 400
+@end
+
+@case http10-no-host
+@src ep9
+@in GET / HTTP/1.0\r\n\r\n
+@want head GET / HTTP/1.0 body=none keep=0
+@want close
+@end
+
+@case http10-two-hosts
+@src ep9
+@in GET / HTTP/1.0\r\nHost: a\r\nHost: b\r\n\r\n
+@want reject 400
+@end
+
+@case http10-te
+@src ep9
+@in POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n
+@want reject 400
+@end
+
+@case host-off-no-host
+@src ep9
+@opt host=off
+@in GET / HTTP/1.1\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case connect
+@src ep9
+@in CONNECT a:443 HTTP/1.1\r\nHost: a:443\r\n\r\n
+@want reject 400
+@end
+
+@case upgrade-is-a-plain-header
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want hdr Upgrade: websocket
+@want hdr Connection: Upgrade
+@want needmore
+@end
+
+@case pipeline-3-gets
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\n\r\n
+@in GET / HTTP/1.1\r\nHost: a\r\n\r\n
+@in GET / HTTP/1.1\r\nHost: a\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want needmore
+@end
+
+@case pipeline-get-post-get
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\n\r\n
+@in POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabc
+@in GET / HTTP/1.1\r\nHost: a\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want head POST / HTTP/1.1 body=len:3 keep=1
+@want hdr Host: a
+@want hdr Content-Length: 3
+@want body abc
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want needmore
+@end
+
+@case pipeline-second-cut
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\n\r\n
+@in GET /x HTTP/1.1\r\nHo
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want needmore
+@end
+
+@case pipeline-close-drops-the-rest
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n
+@in GET / HTTP/1.1\r\nHost: a\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=0
+@want hdr Host: a
+@want hdr Connection: close
+@want close
+@end
+
+@case pipeline-bad-second
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\n\r\n
+@in GET / HTTP/1.1\nHost: a\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want reject 400
+@end
+
+@case connection-close
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=0
+@want hdr Host: a
+@want hdr Connection: close
+@want close
+@end
+
+@case connection-keep-alive-close
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, CLOSE\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=0
+@want hdr Host: a
+@want hdr Connection: keep-alive, CLOSE
+@want close
+@end
+
+@case connection-two-fields
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=0
+@want hdr Host: a
+@want hdr Connection: keep-alive
+@want hdr Connection: close
+@want close
+@end
+
+@case connection-closed-is-not-close
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nConnection: closed\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want hdr Connection: closed
+@want needmore
+@end
+
+@case http10-keep-alive-closes
+@src ep9
+@in GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n
+@want head GET / HTTP/1.0 body=none keep=0
+@want hdr Connection: keep-alive
+@want close
+@end
+
+@case expect-100-continue
+@src ep9
+@in POST / HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\nok
+@want head POST / HTTP/1.1 body=len:2 keep=1 continue
+@want hdr Host: a
+@want hdr Expect: 100-continue
+@want hdr Content-Length: 2
+@want body ok
+@want needmore
+@end
+
+@case expect-in-http10
+@src ep9
+@in POST / HTTP/1.0\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\nok
+@want head POST / HTTP/1.0 body=len:2 keep=0
+@want hdr Expect: 100-continue
+@want hdr Content-Length: 2
+@want body ok
+@want close
+@end
+
+@case expect-foo
+@src ep9
+@in GET / HTTP/1.1\r\nHost: a\r\nExpect: foo\r\n\r\n
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want hdr Expect: foo
+@want needmore
+@end
+
+@case lower-case-method
+@src ep9
+@in get / HTTP/1.1\r\nHost: a\r\n\r\n
+@want head get / HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want needmore
+@end
+
+@case other-method
+@src ep9
+@in PROPFIND /d HTTP/1.1\r\nHost: a\r\n\r\n
+@want head PROPFIND /d HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want needmore
+@end
+
+@case absolute-form-target
+@src ep9
+@in GET http://a/b?c#d HTTP/1.1\r\nHost: a\r\n\r\n
+@want head GET http://a/b?c#d HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want needmore
+@end
+
+@case asterisk-form-target
+@src ep9
+@in OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n
+@want head OPTIONS * HTTP/1.1 body=none keep=1
+@want hdr Host: a
+@want needmore
+@end
