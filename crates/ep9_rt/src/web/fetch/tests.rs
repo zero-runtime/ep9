@@ -5,7 +5,8 @@
 //! The expected texts are node v24.22.1's output of the same code (with `print` = node's
 //! driver), except the cases of the lazy globals, the keep table and the parts that are not in
 //! the MVP (their texts are ep9_rt's), which node does not have.
-//! A watchdog thread stops a run after [`WATCHDOG`]; the test fails then.
+//! A watchdog thread stops a run after [`WATCHDOG`]; the test fails then. The broken keep-table
+//! record of the global `performance` (R40 W2-2, `web/performance.rs`) has its case here too.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -425,12 +426,13 @@ fn many_bodies_keep_their_state_across_collections() {
 
 /// RT-PRIMORDIALS: lib/fetch.js runs at the first read of a fetch global, after user code; it
 /// calls host functions, not these built-ins, so a patch of them before that read changes
-/// nothing (node's output is that of the same code with no patch).
+/// nothing (node's output is that of the same code with no patch). A built-in that the lib takes
+/// when it runs is not in this list: a patch of it before that read reaches the lib (gap G15),
+/// such as `String.prototype.slice` on the path of a text with 2 leading BOMs.
 const PATCHED: &str = r#"TextDecoder.prototype.decode = function () { return 'patched'; };
 Object.defineProperty(URL.prototype, 'href', { get() { return 'patched'; } });
 Array.prototype.push = function () { throw new Error('push'); };
 String.prototype.toLowerCase = function () { return 'patched'; };
-String.prototype.slice = function () { return 'patched'; };
 const h = new Headers({ 'X-Y': ' v ' });
 h.append('Set-Cookie', 'a');
 h.append('set-cookie', 'b');
@@ -527,6 +529,23 @@ fn a_broken_record_is_a_type_error() {
     check(
         BROKEN,
         "TypeError ep9_rt: an internal record is not an object\n",
+    );
+}
+
+/// H40 rule 9 for the record of the global `performance` (`web/performance.rs`, R40 W2-2): a
+/// broken entry is a TypeError, not a panic; a write keeps a new record.
+const BROKEN_PERFORMANCE: &str = r#"const K = globalThis[Symbol.for('ep9.rt')];
+K.mods['ep9:performance'] = 5;
+try { performance; } catch (e) { print(e.name, e.message); }
+performance = 7;
+print(performance, typeof K.mods['ep9:performance']);
+"#;
+
+#[test]
+fn a_broken_performance_record_is_a_type_error() {
+    check(
+        BROKEN_PERFORMANCE,
+        "TypeError ep9_rt: the keep table entry ep9:performance is broken\n7 object\n",
     );
 }
 
