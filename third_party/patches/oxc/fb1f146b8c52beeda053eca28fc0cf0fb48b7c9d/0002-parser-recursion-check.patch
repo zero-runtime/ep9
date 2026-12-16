@@ -32,9 +32,12 @@ off:
   their error: there the site is `{ return
   Err(self.recursion_stopped_error()); }`, which sets the stop flag
   and gives the error to the caller.
-- 2 walks become loops (`set_pure_on_call_or_new_expr` down a member
-  chain, `jsx_member_expression_eq` down a JSX name chain): a member
-  chain is built by a loop, so it must use no stack per member.
+- 3 walks become loops (`set_pure_on_call_or_new_expr` down a member
+  chain; the decorator check down a member chain, which called the
+  recursive `Expression::is_decorator_member_expression` of oxc_ast
+  and now calls the loop `is_decorator_member_chain`;
+  `jsx_member_expression_eq` down a JSX name chain): a member chain is
+  built by a loop, so it must use no stack per member.
 - The stop is sticky: `rewind` restores the fatal error of its
   checkpoint and so can drop the stop. `ParserImpl::stack_limit_hit`
   (a `Cell<bool>`, not in the checkpoint) keeps it, and the exits of
@@ -54,7 +57,7 @@ any entry of an arrow head, in the list, in a check or conversion
 walk or in the body, stops the parse, also with an assignment in the
 list and with a TS return type, where the first check drops its
 error; a config that checks and goes on gives the result of one that
-does not; a stop wins over a lexer error before it; the 2 loops on a
+does not; a stop wins over a lexer error before it; the 3 loops on a
 1 MiB thread).
 
 Upstream: issue oxc-project/oxc#21953; the PR text draft is
@@ -65,15 +68,15 @@ docs/upstream/oxc-parser-recursion-check.md of the ep9 repository
  crates/oxc_parser/src/diagnostics.rs       |   6 +
  crates/oxc_parser/src/error_handler.rs     |  42 ++++
  crates/oxc_parser/src/js/binding.rs        |   3 +
- crates/oxc_parser/src/js/expression.rs     |  70 ++++--
+ crates/oxc_parser/src/js/expression.rs     |  89 +++++--
  crates/oxc_parser/src/js/grammar.rs        |  18 ++
  crates/oxc_parser/src/js/statement.rs      |   3 +
  crates/oxc_parser/src/jsx/mod.rs           |  48 ++--
  crates/oxc_parser/src/lib.rs               |  49 +++-
  crates/oxc_parser/src/ts/statement.rs      |   6 +
  crates/oxc_parser/src/ts/types.rs          |  12 +
- crates/oxc_parser/tests/recursion_check.rs | 275 +++++++++++++++++++++
- 12 files changed, 518 insertions(+), 43 deletions(-)
+ crates/oxc_parser/tests/recursion_check.rs | 278 +++++++++++++++++++++
+ 12 files changed, 538 insertions(+), 45 deletions(-)
  create mode 100644 crates/oxc_parser/tests/recursion_check.rs
 
 diff --git a/crates/oxc_parser/src/config.rs b/crates/oxc_parser/src/config.rs
@@ -208,7 +211,7 @@ index 43d5ebd7..99220878 100644
              Kind::Ident => {
                  let ident = self.parse_plain_binding_identifier();
 diff --git a/crates/oxc_parser/src/js/expression.rs b/crates/oxc_parser/src/js/expression.rs
-index 9c5f4dce..6cf85e58 100644
+index 9c5f4dce..1b7ca6e5 100644
 --- a/crates/oxc_parser/src/js/expression.rs
 +++ b/crates/oxc_parser/src/js/expression.rs
 @@ -256,6 +256,9 @@ impl<'a, C: Config> ParserImpl<'a, C> {
@@ -342,6 +345,39 @@ index 9c5f4dce..6cf85e58 100644
          // Case 1: In await context (async function, module top-level, unambiguous mode top-level)
          // Always parse as await expression
          if self.ctx.has_await() {
+@@ -2222,8 +2246,8 @@ impl<'a, C: Config> ParserImpl<'a, C> {
+             }
+         } else {
+             let is_valid = match expr {
+-                Expression::CallExpression(call) => call.callee.is_decorator_member_expression(),
+-                expr => expr.is_decorator_member_expression(),
++                Expression::CallExpression(call) => Self::is_decorator_member_chain(&call.callee),
++                expr => Self::is_decorator_member_chain(expr),
+             };
+             if is_valid {
+                 return;
+@@ -2233,6 +2257,21 @@ impl<'a, C: Config> ParserImpl<'a, C> {
+         self.error(error);
+     }
+ 
++    /// `Expression::is_decorator_member_expression` of oxc_ast as a loop, not a recursion: a
++    /// member chain is built by a loop, so its length has no bound but the source length, and a
++    /// walk down it must use no stack per member.
++    fn is_decorator_member_chain(expr: &Expression<'a>) -> bool {
++        let mut expr = expr;
++        loop {
++            match expr {
++                Expression::Identifier(_) => return true,
++                Expression::StaticMemberExpression(member) => expr = &member.object,
++                Expression::PrivateFieldExpression(field) => expr = &field.object,
++                _ => return false,
++            }
++        }
++    }
++
+     pub(crate) fn report_decorators_not_valid_here(
+         &mut self,
+         decorators: ArenaVec<'a, Decorator<'a>>,
 diff --git a/crates/oxc_parser/src/js/grammar.rs b/crates/oxc_parser/src/js/grammar.rs
 index 6da956c0..d1790cbb 100644
 --- a/crates/oxc_parser/src/js/grammar.rs
@@ -692,10 +728,10 @@ index ab1501c6..3f7e9c3c 100644
              Kind::Any
 diff --git a/crates/oxc_parser/tests/recursion_check.rs b/crates/oxc_parser/tests/recursion_check.rs
 new file mode 100644
-index 00000000..c238f0ae
+index 00000000..c767a31e
 --- /dev/null
 +++ b/crates/oxc_parser/tests/recursion_check.rs
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,278 @@
 +//! The opt-in recursion check of `ParserConfig` (`CHECKS_RECURSION`, `may_recurse`).
 +
 +use std::cell::Cell;
@@ -949,13 +985,16 @@ index 00000000..c238f0ae
 +
 +#[test]
 +fn chains_use_no_stack_per_member() {
-+    // A member chain is built by a loop; the `/*@__PURE__*/` walk down it and the compare of
-+    // 2 JSX name chains are loops too, so a long chain fits a small stack.
++    // A member chain is built by a loop; the `/*@__PURE__*/` walk down it, the check of a
++    // decorator chain and the compare of 2 JSX name chains are loops too, so a long chain fits a
++    // small stack.
 +    let n = 200_000;
 +    let chain = ".a".repeat(n);
 +    let inputs = [
 +        (format!("/*@__PURE__*/a{chain}"), SourceType::mjs()),
 +        (format!("/*@__PURE__*/a(){chain}"), SourceType::mjs()),
++        (format!("@a{chain} class C {{}}"), SourceType::mjs()),
++        (format!("@a{chain}() class C {{}}"), SourceType::mjs()),
 +        (format!("<a{chain}></a{chain}>"), SourceType::jsx()),
 +    ];
 +    for (source, source_type) in inputs {

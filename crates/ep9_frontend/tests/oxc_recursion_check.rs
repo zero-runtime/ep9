@@ -323,13 +323,16 @@ fn the_stop_wins_over_a_lexer_error_at_the_end() {
 
 #[test]
 fn chains_use_no_stack_per_member() {
-    // A member chain is built by a loop; the `/*@__PURE__*/` walk down it and the compare of
-    // 2 JSX name chains are loops too, so a long chain fits a small stack.
+    // A member chain is built by a loop; the `/*@__PURE__*/` walk down it, the check of a
+    // decorator chain and the compare of 2 JSX name chains are loops too, so a long chain fits a
+    // small stack.
     let n = 200_000;
     let chain = ".a".repeat(n);
     let inputs = [
         (format!("/*@__PURE__*/a{chain}"), SourceType::mjs()),
         (format!("/*@__PURE__*/a(){chain}"), SourceType::mjs()),
+        (format!("@a{chain} class C {{}}"), SourceType::mjs()),
+        (format!("@a{chain}() class C {{}}"), SourceType::mjs()),
         (format!("<a{chain}></a{chain}>"), SourceType::jsx()),
     ];
     for (source, source_type) in inputs {

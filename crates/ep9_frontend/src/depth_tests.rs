@@ -745,6 +745,14 @@ fn pure_chain(call: bool, n: usize) -> String {
     format!("/*@__PURE__*/{head}{}", ".a".repeat(n))
 }
 
+/// A class decorator that is a member chain, with no call and with a call after it. oxc 0.163.0
+/// checks the decorator grammar by a walk down the chain (`check_decorator_expression`, a loop
+/// since patch 0002 at that pin).
+fn decorator_chain(call: bool, n: usize) -> String {
+    let args = if call { "()" } else { "" };
+    format!("@a{}{args} class C {{}}", ".a".repeat(n))
+}
+
 /// A case of T-SMALL: its name, and the maker of its text and opts (run in the child only).
 type SmallCase = (String, Box<dyn Fn() -> (String, SourceOpts)>);
 
@@ -873,19 +881,29 @@ fn the_stop_flag_wins_over_a_lexer_error() {
     }
 }
 
-/// T-PURE (the design's C-1): both `/*@__PURE__*/` member chain forms with 4,000,000 members
-/// on the real worker. Patch 0002 makes oxc's walk over the chain a loop, so they need no stack
-/// and give TooDeep(Ast) on every host, never an abort.
+/// T-PURE (the design's C-1): both `/*@__PURE__*/` member chain forms, and both decorator chain
+/// forms (oxc 0.163.0), with 4,000,000 members on the real worker. Patch 0002 makes oxc's walks
+/// over the chain loops, so they need no stack and give TooDeep(Ast) on every host, never an
+/// abort.
 #[test]
 fn pure_member_chains_never_abort() {
     const TEST: &str = "pure_member_chains_never_abort";
     let script = SourceOpts::script(Strictness::Sloppy);
     if let Some(i) = l1_child(TEST) {
-        let src = pure_chain(i == 1, 4_000_000);
+        let n = 4_000_000;
+        let src = match i {
+            0 | 1 => pure_chain(i == 1, n),
+            _ => decorator_chain(i == 3, n),
+        };
         l1_line(TEST, i, &word(&check_early_errors(&src, script)));
         return;
     }
-    let names = ["no call".to_owned(), "after a call".to_owned()];
+    let names = [
+        "no call".to_owned(),
+        "after a call".to_owned(),
+        "decorator".to_owned(),
+        "decorator call".to_owned(),
+    ];
     for (name, w) in names.iter().zip(run_children(TEST, &names)) {
         assert_eq!(w, "Range(TooDeep(Ast))", "{name}");
     }

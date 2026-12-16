@@ -27,12 +27,21 @@ applied for this pin.
   `ts/statement.rs` (`parse_module_or_namespace_declaration` now gets its name from the caller:
   the site stays its first statement); `ts/types.rs` (`parse_ts_type` now runs in
   `context_remove`: the site is before it; `parse_type_operator` now gets the operator span from
-  its caller: the site is its first statement; `is_start_of_type` has no parameter). The 4 sites
+  its caller, which bumps the operator token before the call: the site is its first statement,
+  at the same stack depth, so a stop there labels the token after the operator, not the
+  operator; `is_start_of_type` has no parameter). The 4 sites
   of `js/grammar.rs` apply as they are (the walks now take `Elision` elements and methods as
-  their own kind). 25 sites at 0.163.0, as at 0.160.0: 23 checks and 2 loops. The test gets 2
-  more arrow heads in `a_stop_in_each_cover_walk_stops_the_parse`: an assignment in the list (the
-  2 walks of its target) and a TS head with a return type (`is_cover_parameter_list` drops the
-  error of its first check; the flag still stops the parse).
+  their own kind). New in 0.163.0: `parse_decorator` checks the decorator grammar outside TS
+  (`check_decorator_expression`) by the oxc_ast fn `Expression::is_decorator_member_expression`,
+  which recurses once per member of the chain; oxc_ast is not patched and T-SITES does not read
+  it, so the port adds a third loop, `ParserImpl::is_decorator_member_chain` (the same test as a
+  loop), and the check calls it. Sites at 0.163.0: the 23 checks of 0.160.0 and 3 loops. The
+  third loop is not in the `LOOPS` list of `cargo xtask oxc-sites` (that run still prints 25 =
+  23 + 2); the suite test `chains_use_no_stack_per_member` guards it (2 decorator chains of
+  200,000 members on a 1 MiB thread). The test gets 2 more arrow heads in
+  `a_stop_in_each_cover_walk_stops_the_parse`: an assignment in the list (the 2 walks of its
+  target) and a TS head with a return type (`is_cover_parameter_list` drops the error of its
+  first check; the flag still stops the parse).
 - Recovery: if a patch of a new pin does not apply, put back `third_party/oxc.commit` and the
   patch folder of the last pin that applied (`git checkout <last good commit> --
   third_party/oxc.commit third_party/patches/oxc`), then run `bash scripts/sync-oxc.sh` again: it
