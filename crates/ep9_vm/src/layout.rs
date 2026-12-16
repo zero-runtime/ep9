@@ -542,7 +542,7 @@ pub const HEAP_TLAB_LIMIT: usize = ep9_heap::Heap::TLAB_LIMIT_OFFSET;
 // Appended at the end, so no line above moves. The entries from 14 on are the fields of
 // [`RuntimeTableTail`], the last field of [`RuntimeTable`]: both are `repr(C)` with one word per
 // entry, so entry `i` is at `8i` as before. Each append is an H13 index (H13-Q3) and moves no
-// version (C-18: the table length is no VM_LAYOUT fact). The next free entry is 22 (offset 176).
+// version (C-18: the table length is no VM_LAYOUT fact). The next free entry is 23 (offset 184).
 
 /// The [`RuntimeTable`] entries from 14 on (T1 stage S4b, the S4 design §4, §5, §9 and §11 row
 /// 5). They take `(cx, fp, off, ..)` and run `Runtime::enter` first, as entries 0-13 do. The
@@ -608,6 +608,18 @@ pub struct RuntimeTableTail {
     /// the exception still pending. Entry 7 walks on below `fp`. With nothing pending it throws
     /// an internal error first, as entry 7 does.
     pub unwind_frame: RtFn0,
+    /// Entry 22, the call seam of form T (the T1 CALL car, the S4 design §5): runs the call
+    /// instruction at `off` (`Call*`, `Construct`, `ConstructWithSpread`) as one arm of the
+    /// match loop runs it (the T0 call path: its fast body, record and cold body), and the
+    /// return pc of frame `fp` stays (a throw walks on below `fp`, as entry 7). When the arm
+    /// pushed frames above `fp`, the lowest one (its caller is `fp`) gets the resume marker
+    /// R = `resume` - marker length as return pc, so its return jumps through the 0xFB stub to
+    /// `resume`. Operand: `resume`, the pad P right after R in the text of the code of `fp`
+    /// (not 0). A construct reads new.target from the accumulator word [`CX_OUT_ACC`]. The
+    /// step result rule: the result of a call that ran to its end (a host function, form N
+    /// code, a function of another realm), or 0 with the callee's first state (accumulator
+    /// undefined), a handler or the `Exit` stub. Another opcode is an internal error.
+    pub call_push: RtFn1,
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -630,3 +642,9 @@ pub const RT_FAMILY_ACCESS: usize = offset_of!(RuntimeTable, tail.family_access)
 pub const RT_CONSTRUCT: usize = offset_of!(RuntimeTable, tail.construct);
 /// VM_LAYOUT. Entry 21: the throw seam `unwind_frame`.
 pub const RT_UNWIND_FRAME: usize = offset_of!(RuntimeTable, tail.unwind_frame);
+
+// ---- T1 entry 22 (the T1 CALL car) ----
+// Appended at the end, so no line above moves: 1 more field at the end of
+// [`RuntimeTableTail`], an H13 index (H13-Q3); no version moves (C-18).
+/// VM_LAYOUT. Entry 22: the call seam of form T `call_push`.
+pub const RT_CALL_PUSH: usize = offset_of!(RuntimeTable, tail.call_push);

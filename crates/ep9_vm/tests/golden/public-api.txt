@@ -1516,6 +1516,7 @@ ep9_vm::layout::PROPS_INDEXED_INDEX :: const PROPS_INDEXED_INDEX: u32
 ep9_vm::layout::RT_ADD :: const RT_ADD: usize
 ep9_vm::layout::RT_ALLOC_SITE :: const RT_ALLOC_SITE: usize
 ep9_vm::layout::RT_CALL_ANY :: const RT_CALL_ANY: usize
+ep9_vm::layout::RT_CALL_PUSH :: const RT_CALL_PUSH: usize
 ep9_vm::layout::RT_CLONE_WIDEN :: const RT_CLONE_WIDEN: usize
 ep9_vm::layout::RT_COMPARE :: const RT_COMPARE: usize
 ep9_vm::layout::RT_CONSTRUCT :: const RT_CONSTRUCT: usize
@@ -1561,6 +1562,7 @@ ep9_vm::layout::RuntimeTable :: impl core::fmt::Debug for RuntimeTable
 ep9_vm::layout::RuntimeTable :: impl core::marker::Send for RuntimeTable (auto)
 ep9_vm::layout::RuntimeTable :: impl core::marker::Sync for RuntimeTable (auto)
 ep9_vm::layout::RuntimeTableTail :: #[repr(c)] struct RuntimeTableTail {}
+ep9_vm::layout::RuntimeTableTail :: field call_push: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field construct: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_access: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_number: RtFn1

@@ -13,6 +13,7 @@
 //! | `t1_call_from_rust_*` | a call from Rust (`call_with`) and a `call_any` of form N code run a form T callee in one nested run through the ENTER stub (its frame returns to the Exit stub); result and exception as T0 |
 //! | `t1_call_marker_return_walk` | a frame whose return pc is a resume marker (a static `[0xFB, ..]`): `error::unwind` finds the handler of the caller through its offset slot, or goes on to the Exit stub; `error::capture` gives the caller's call site |
 //! | `t1_call_match_resume` | the match loop: a callee frame that returns to a resume marker; the caller goes on after its call (D-6) with the T0 result |
+//! | `t1_call_push_*` | RuntimeTable entry 22 `call_push` from form T code: a push (a T0, form T, bound or `new` callee: result 0, the callee's start in `Cx::out_*`, the lowest new frame returns to the marker R), a call that runs to its end (host, form N, another realm: the result), a throw (the handler in the frame, or the `Exit` stub), a full VM stack; the record runs once in the window; budget 0 runs the poll; debug builds refuse a bad offset, another opcode and a resume address with no marker |
 //!
 //! The form T code of these tests is Rust with the T0 handler ABI (`interp::Handler`): it does
 //! what the bytecode of its function does, counts its runs ([`RUNS`]), and leaves as form T
@@ -257,7 +258,7 @@ fn take_runs() -> (u32, u32) {
     RUNS.with(|r| r.replace((0, 0)))
 }
 
-/// Runs `f` on a thread with a 512 MiB stack; fails the test if it has no result after 120 s
+/// Runs `f` on a thread with a 512 MiB stack; fails the test if it has no result after 60 s
 /// (the time guard), and with the thread's panic if it panics.
 fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     use std::sync::mpsc::RecvTimeoutError;
@@ -268,13 +269,13 @@ fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
             let _ = tx.send(f());
         })
         .unwrap();
-    match rx.recv_timeout(std::time::Duration::from_secs(120)) {
+    match rx.recv_timeout(std::time::Duration::from_secs(60)) {
         Ok(v) => v,
         Err(RecvTimeoutError::Disconnected) => match t.join() {
             Err(p) => std::panic::resume_unwind(p),
             Ok(()) => unreachable!("the thread sent no result and did not panic"),
         },
-        Err(RecvTimeoutError::Timeout) => panic!("time guard: no result after 120 s"),
+        Err(RecvTimeoutError::Timeout) => panic!("time guard: no result after 60 s"),
     }
 }
 
@@ -503,6 +504,16 @@ fn fapply<'s>(
     cx.forward_apply(args)
 }
 
+/// `hid(x)`: x (a host callee that runs to its end).
+fn hid<'s>(
+    _cx: &mut crate::Cx<'s>,
+    _this: crate::Local<'s>,
+    args: crate::Args<'s>,
+    _nt: crate::Local<'s>,
+) -> crate::JsResult<crate::Local<'s>> {
+    Ok(args.get(0))
+}
+
 thread_local! {
     /// [`mark`] writes the resume marker (else it does nothing).
     static MARK: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
@@ -531,7 +542,7 @@ fn mark<'s>(
     Ok(crate::Local::undefined())
 }
 
-/// [`fcall`], [`fapply`] and [`mark`] as the definitions of a builtin table, installed as
+/// [`fcall`], [`fapply`], [`mark`] and [`hid`] as the definitions of a builtin table, installed as
 /// globals: a forwarder records only a function made from a table definition.
 static HOST: crate::BuiltinTable = crate::BuiltinTable::new(
     "t1c-host",
@@ -542,6 +553,7 @@ static HOST: crate::BuiltinTable = crate::BuiltinTable::new(
             crate::BuiltinDef::method("fcall", 1, fcall),
             crate::BuiltinDef::method("fapply", 2, fapply),
             crate::BuiltinDef::method("mark", 0, mark),
+            crate::BuiltinDef::method("hid", 1, hid),
         ],
         intrinsics: &[],
         props: &[crate::ObjectProps {
@@ -550,6 +562,7 @@ static HOST: crate::BuiltinTable = crate::BuiltinTable::new(
                 crate::PropDef::method(crate::PropKey::Str("fcall"), 0),
                 crate::PropDef::method(crate::PropKey::Str("fapply"), 1),
                 crate::PropDef::method(crate::PropKey::Str("mark"), 2),
+                crate::PropDef::method(crate::PropKey::Str("hid"), 3),
             ],
         }],
     }],
@@ -696,6 +709,12 @@ fn caller(name: &str, shape: Shape, g: &str) -> FunctionCode {
 /// kw(x)   throw x                                       t_kw (the marker walk)
 /// km(x)   mark(); return x                              none (the match-resume test)
 /// cf(g, n) return g(n)                                  n_cf (form N)
+/// k0(x)   return x                                      none (a T0 callee)
+/// K0(x)   return undefined                              none (a T0 constructor)
+/// kn(x)   return x                                      n_kn (form N)
+/// pc1(g, n)  return g(n)                                t_push1-3 (entry 22)
+/// pnew(g, n) return new g(n)                            t_push1-3 (entry 22)
+/// ptry(g, n) try { return g(n) } catch (e) { return e } t_push1-3 (entry 22)
 /// ```
 fn callees() -> Vec<(&'static str, FunctionCode)> {
     let one = |name: &str, f: &dyn Fn(&mut Asm, ep9_bytecode::Register)| {
@@ -730,6 +749,41 @@ fn callees() -> Vec<(&'static str, FunctionCode)> {
     let mut cf = Asm::new(meta("cf", 2, 0, 0, 100));
     let (g, n) = (cf.b.parameter(0), cf.b.parameter(1));
     cf.b.call_undefined_receiver1(g, n, cf.call).return_();
+    let k0 = one("k0", &|a, x| {
+        a.b.ldar(x).return_();
+    });
+    let kk0 = one("K0", &|a, _| {
+        a.b.lda_undefined().return_();
+    });
+    let kn = one("kn", &|a, x| {
+        a.b.ldar(x).return_();
+    });
+    let two = |name: &str, f: &dyn Fn(&mut Asm, ep9_bytecode::Register, ep9_bytecode::Register)| {
+        let mut a = Asm::new(meta(name, 2, 0, 0, 100));
+        let (g, n) = (a.b.parameter(0), a.b.parameter(1));
+        f(&mut a, g, n);
+        a.finish()
+    };
+    let pc1 = two("pc1", &|a, g, n| {
+        a.b.call_undefined_receiver1(g, n, a.call).return_();
+    });
+    let pnew = two("pnew", &|a, g, n| {
+        let l = a.b.new_register_list(1);
+        a.b.ldar(n).star(l.get(0)).ldar(g);
+        a.b.construct(g, l, 1, a.call).return_();
+    });
+    let ptry = two("ptry", &|a, g, n| {
+        let ctx = a.b.new_register();
+        let (start, end, handler) = (a.b.new_label(), a.b.new_label(), a.b.new_label());
+        a.b.lda_current_context().star(ctx);
+        a.b.add_handler(start, end, handler, ctx, HandlerKind::Caught);
+        a.b.bind(start);
+        a.b.call_undefined_receiver1(g, n, a.call).return_();
+        a.b.bind(end);
+        a.b.lda_undefined().return_();
+        a.b.bind(handler);
+        a.b.return_();
+    });
     vec![
         ("k", k),
         ("kt", kt),
@@ -738,6 +792,12 @@ fn callees() -> Vec<(&'static str, FunctionCode)> {
         ("kw", kw),
         ("km", km),
         ("cf", cf.finish()),
+        ("k0", k0),
+        ("K0", kk0),
+        ("kn", kn),
+        ("pc1", pc1),
+        ("pnew", pnew),
+        ("ptry", ptry),
     ]
 }
 
@@ -782,8 +842,8 @@ fn handler_start(f: crate::interp::Handler) -> usize {
 }
 
 /// An isolate of dispatch `d` (GC stress if `stress`; feedback threshold `threshold`) that ran
-/// [`shapes_unit`] of `callers`; with `t1`, `k`, `kt`, `K` and `kw` have form T code, and `cf`
-/// form N code.
+/// [`shapes_unit`] of `callers`; with `t1`, `k`, `kt`, `K`, `kw`, `pc1`, `pnew` and `ptry` have
+/// form T code, and `cf` and `kn` form N code.
 fn isolate_with(
     d: Dispatch,
     stress: bool,
@@ -791,11 +851,33 @@ fn isolate_with(
     callers: &[(&str, Shape, &str)],
     t1: bool,
 ) -> Isolate {
-    let mut iso = isolate(crate::IsolateConfig {
+    isolate_fb(d, stress, threshold, callers, t1, false)
+}
+
+/// [`isolate_with`], with the feedback mode `full` (the T0 records run) if `full`, else the
+/// default mode (ICs only).
+fn isolate_fb(
+    d: Dispatch,
+    stress: bool,
+    threshold: u32,
+    callers: &[(&str, Shape, &str)],
+    t1: bool,
+    full: bool,
+) -> Isolate {
+    use crate::exec::{ExecOptions, Feedback};
+    let c = crate::IsolateConfig {
         feedback_threshold: threshold,
         builtins: Some(&HOST),
         ..config(d, stress)
-    });
+    };
+    let mut iso = if full {
+        let mut iso =
+            Isolate::new_with(c, ExecOptions::jitless().feedback(Feedback::FULL)).unwrap();
+        iso.register_host_function("print", 1, super::print);
+        iso
+    } else {
+        isolate(c)
+    };
     let u = shapes_unit(callers);
     iso.with_cx_checkpoint(|cx| cx.run_script(u, "t1c.js").map(|_| ()))
         .unwrap();
@@ -806,6 +888,10 @@ fn isolate_with(
             ("K", handler_start(t_ctor), CodeForm::Threaded),
             ("kw", handler_start(t_kw), CodeForm::Threaded),
             ("cf", n_cf as *const () as usize, CodeForm::Nested),
+            ("kn", n_kn as *const () as usize, CodeForm::Nested),
+            ("pc1", handler_start(t_push1), CodeForm::Threaded),
+            ("pnew", handler_start(t_push2), CodeForm::Threaded),
+            ("ptry", handler_start(t_push3), CodeForm::Threaded),
         ];
         for (name, start, form) in forms {
             // SAFETY: `start` is a function of this binary with the ABI of `form` (the T0
@@ -909,13 +995,19 @@ fn t1_call_t0_enters_form_t_code() {
         ] {
             assert!(texts.iter().any(|t| t == w), "{w}: {texts:?}");
         }
-        for &d in Dispatch::ALL {
-            for stress in [false, true] {
-                let mut iso = isolate_with(d, stress, 0, &T0_CALLERS, true);
+        // Both feedback modes: with `full`, the first calls are in the record window of the
+        // isolate start, so a T0 push of form T code records after the push with the ENTER stub
+        // as pc (`dsl::record_call_next`, plan risk R6).
+        for (&d, stress, full) in Dispatch::ALL
+            .iter()
+            .flat_map(|d| [(d, false, false), (d, true, false), (d, false, true)])
+        {
+            {
+                let mut iso = isolate_fb(d, stress, 0, &T0_CALLERS, true, full);
                 let got = rows(&mut iso, &T0_CALLERS);
                 let threaded = d != Dispatch::Match;
                 for ((label, t, runs, exits), (_, w, ..)) in got.iter().zip(&want) {
-                    let at = format!("{} stress={stress} {label}", d.name());
+                    let at = format!("{} stress={stress} full={full} {label}", d.name());
                     assert_eq!(t, w, "{at}: the T0 result");
                     // Each call runs the callee once: its form T code under a threaded
                     // dispatch (through the ENTER stub), its bytecode under the match loop (D4).
@@ -1180,5 +1272,443 @@ fn t1_call_match_resume() {
         let want = run(false);
         assert_eq!(want, ["add(5) 15", "add(6) 16", "add(7) 17"]);
         assert_eq!(run(true), want);
+    });
+}
+
+// ---- entry 22 `call_push` ------------------------------------------------------------------
+
+/// `kn(x) { return x }` as form N code.
+unsafe fn body_kn(_cx: *mut NativeCx, fp: *mut u64) -> u64 {
+    // SAFETY: parameter 0 of the live frame.
+    unsafe { *fp.offset(slot::PARAM0) }
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe extern "sysv64" fn n_kn(cx: *mut NativeCx, fp: *mut u64) -> u64 {
+    // SAFETY: the NativeEntry contract (caller).
+    unsafe { body_kn(cx, fp) }
+}
+#[cfg(not(target_arch = "x86_64"))]
+unsafe extern "C" fn n_kn(cx: *mut NativeCx, fp: *mut u64) -> u64 {
+    // SAFETY: the NativeEntry contract (caller).
+    unsafe { body_kn(cx, fp) }
+}
+
+/// What the form T code of `pc1`, `pnew` and `ptry` ([`body_push`]) passes to entry 22.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Push {
+    /// The offset of the call and the pad after [`MARKER`].
+    Good,
+    /// The call's offset + 1 (inside the instruction).
+    Inside,
+    /// An offset past the end of the code.
+    Past,
+    /// The offset of the `Return` after the call.
+    WrongOp,
+    /// A resume address with no marker before it.
+    NoMarker,
+    /// The budget just in the record window (one unit after the isolate start's budget).
+    Window,
+    /// The budget past the record window.
+    NoWindow,
+    /// Budget 0: the call polls.
+    Budget0,
+    /// A VM stack limit right at the frame: the push does not fit.
+    StackFull,
+}
+
+/// What [`body_push`] saw of one call of entry 22.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Seen {
+    /// The result was not 0 (the call ran to its end).
+    plain: bool,
+    /// `Cx::out_fp` is above the frame (a push).
+    pushed: bool,
+    /// `Cx::out_pc` is the ENTER stub.
+    enter: bool,
+    /// `Cx::out_pc` is the first instruction of the function of `Cx::out_fp`.
+    first: bool,
+    /// `Cx::out_pc` is the `Exit` stub.
+    exit: bool,
+    /// `Cx::out_fp` is the frame and `Cx::out_pc` a pc in its code (a handler).
+    handler: bool,
+    /// The accumulator word: undefined / 0.
+    acc_undefined: bool,
+    acc_zero: bool,
+    /// The lowest new frame returns to the marker R; it is the construct stub frame.
+    patched: bool,
+    stub: bool,
+    /// The count of the call's feedback slot: after - before.
+    counted: i32,
+    /// The budget after the entry is above 0 (from budget 0: the poll ran).
+    budget_up: bool,
+}
+
+thread_local! {
+    static PUSH: core::cell::Cell<Push> = const { core::cell::Cell::new(Push::Good) };
+    static SEEN: core::cell::RefCell<Vec<Seen>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// The count in the value half of the call slot of the instruction at `off` of frame `fp`.
+fn call_count(fp: *mut u64, off: u32) -> i32 {
+    let fi = FrameRef(fp).info();
+    let Some(v) = crate::feedback::vector(fi) else {
+        return -1;
+    };
+    // SAFETY: the code of a bytecode FunctionInfo is `code_len` bytes of verified bytecode.
+    let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+    let insn = ep9_bytecode::decode_at(code, off).expect("verified code");
+    let i = insn
+        .opcode
+        .info()
+        .operands
+        .iter()
+        .position(|o| matches!(o.kind, ep9_bytecode::OperandKind::Slot))
+        .expect("a call has a slot");
+    let w = crate::feedback::value(v, insn.operand(i) as u32);
+    crate::frame::int32_of(w)
+}
+
+/// The form T code of `pc1`, `pnew` and `ptry`: the call seam of form T through entry 22, as
+/// [`PUSH`] says; it records what the entry gave ([`SEEN`]). The resume through R and P is no
+/// Rust code here: after a push, the test puts the `Exit` stub as the lowest new frame's
+/// return pc and runs the callee in a nested T0 run, then goes on as P would (the code of the
+/// translator does this with jumps, `ep9_tier` tests). A 0 with no push leaves by the leave
+/// seam.
+unsafe fn body_push(cx: &mut Cx, fp: *mut u64, k: u32) -> u64 {
+    // `k`: the number of the entry, so no two entries have the same body (the registry takes
+    // one code start per function).
+    core::hint::black_box(k);
+    count_run(fp);
+    let mode = PUSH.with(|p| p.get());
+    let fi = FrameRef(fp).info();
+    // SAFETY: as in `offset_of_op`.
+    let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+    let call = ep9_bytecode::Instructions::new(code)
+        .filter_map(Result::ok)
+        .find(|i| matches!(i.opcode, Opcode::CallUndefinedReceiver1 | Opcode::Construct))
+        .map(|i| i.offset)
+        .expect("a call");
+    let len = FrameRef(fp).info().code_len;
+    let off = match mode {
+        Push::Inside => call + 1,
+        Push::Past => len + 10,
+        Push::WrongOp => offset_of_op(fp, Opcode::Return),
+        _ => call,
+    };
+    static NO_MARKER: [u8; 8] = [0; 8];
+    let resume = if mode == Push::NoMarker {
+        NO_MARKER.as_ptr().wrapping_add(crate::interp::MARKER_LEN)
+    } else {
+        MARKER.as_ptr().wrapping_add(crate::interp::MARKER_LEN)
+    };
+    // SAFETY: parameter 0 of the live frame (the callee; new.target of `new g(n)`).
+    cx.tier.out_acc = unsafe { *fp.offset(slot::PARAM0) };
+    let limit = cx.stack_limit;
+    match mode {
+        Push::Window => cx.budget = crate::interp::BUDGET - 1,
+        Push::NoWindow => cx.budget = crate::interp::BUDGET / 2,
+        Push::Budget0 => cx.budget = 0,
+        Push::StackFull => cx.stack_limit = fp,
+        _ => {}
+    }
+    let before = call_count(fp, call);
+    let ncx = core::ptr::from_mut(cx).cast::<NativeCx>();
+    // SAFETY: the entry of the inline table with this code's Cx, frame and offset; `resume`
+    // follows the marker (or, in mode NoMarker, the debug check refuses it).
+    let r = unsafe {
+        let call_push: RtFn1 = entry(ncx, layout::RT_CALL_PUSH);
+        call_push(ncx, fp, off, resume as u64)
+    };
+    cx.stack_limit = limit;
+    let (out_fp, out_pc, out_acc) = (cx.out_fp, cx.out_pc, cx.tier.out_acc);
+    let pushed = r == 0 && out_fp.addr() > fp.addr();
+    let low = pushed.then(|| {
+        let mut f = FrameRef(out_fp);
+        while f.caller().0 != fp {
+            f = f.caller();
+        }
+        f
+    });
+    let fi = FrameRef(fp).info();
+    let in_code =
+        |p: *const u8| p.addr() >= fi.code.addr() && p.addr() < fi.code.addr() + len as usize;
+    let seen = Seen {
+        plain: r != 0,
+        pushed,
+        enter: r == 0 && core::ptr::eq(out_pc, crate::interp::ENTER_NATIVE_STUB.as_ptr()),
+        first: pushed && core::ptr::eq(out_pc, FrameRef(out_fp).info().code),
+        exit: r == 0 && core::ptr::eq(out_pc, EXIT_STUB.as_ptr()),
+        handler: r == 0 && out_fp == fp && in_code(out_pc),
+        acc_undefined: r == 0 && out_acc == UNDEFINED,
+        acc_zero: r == 0 && out_acc == 0,
+        patched: low.is_some_and(|f| core::ptr::eq(f.return_pc(), MARKER.as_ptr())),
+        stub: low.is_some_and(|f| core::ptr::eq(f.info(), &*cx.rt().construct_stub)),
+        counted: call_count(fp, call) - before,
+        budget_up: cx.budget > 0,
+    };
+    SEEN.with(|v| v.borrow_mut().push(seen));
+    if r != 0 {
+        // SAFETY: `fp` is the frame of this code; the call is followed by `Return`.
+        return unsafe { ret_seam(cx, fp, r) };
+    }
+    if let Some(low) = low {
+        // SAFETY: a header slot of the live frame `low`; the frames from `out_fp` down to it
+        // are live and the callee starts at `out_pc`.
+        let v = unsafe {
+            *low.0.offset(slot::RETURN_PC) = native_of(EXIT_STUB.as_ptr());
+            crate::interp::run_from(cx, out_pc, out_fp, out_acc)
+        };
+        if v != 0 {
+            // SAFETY: as above.
+            return unsafe { ret_seam(cx, fp, v) };
+        }
+        // The callee threw: the throw seam of the call (entry 7 from `off`, the full walk).
+        // SAFETY: the entry with this code's Cx, frame and offset; an exception is pending.
+        let a = unsafe {
+            let unwind: RtFn0 = entry(ncx, layout::RT_UNWIND);
+            unwind(ncx, fp, off)
+        };
+        // SAFETY: `unwind` set the next state.
+        return unsafe { leave_seam(cx, a) };
+    }
+    // SAFETY: entry 22 set the next state.
+    unsafe { leave_seam(cx, out_acc) }
+}
+
+/// `body_push` with the handler arguments and the entry number `$k`.
+macro_rules! push_bodies {
+    ($($body:ident = $k:literal;)*) => {$(
+        unsafe fn $body(cx: &mut Cx, _pc: *const u8, fp: *mut u64, _acc: u64) -> u64 {
+            // SAFETY: the handler contract (caller).
+            unsafe { body_push(cx, fp, $k) }
+        }
+    )*};
+}
+
+push_bodies! {
+    body_push1 = 1;
+    body_push2 = 2;
+    body_push3 = 3;
+}
+
+form_t! {
+    t_push1 = body_push1;
+    t_push2 = body_push2;
+    t_push3 = body_push3;
+}
+
+/// Runs `pc1`/`pnew`/`ptry` with the callee `g` and n = 5 in `mode` and gives the result text
+/// and what entry 22 gave (`None` under T0, where no form T code runs).
+fn push_call(iso: &mut Isolate, caller: &str, g: Value, mode: Push) -> (String, Option<Seen>) {
+    PUSH.with(|p| p.set(mode));
+    SEEN.with(|v| v.borrow_mut().clear());
+    let t = call_global(iso, caller, &[g, Value::int32(5)]);
+    PUSH.with(|p| p.set(Push::Good));
+    let seen = SEEN.with(|v| v.borrow_mut().pop());
+    (t, seen)
+}
+
+/// An isolate of [`isolate_with`] with the global `kOther` (`k0` of another realm), and a bound
+/// function of `k0` (the caller keeps it on its stack: the stack scan roots it).
+fn push_isolate(d: Dispatch, stress: bool, t1: bool, full: bool) -> (Isolate, Value) {
+    let mut iso = isolate_fb(d, stress, 0, &[], t1, full);
+    let k0 = iso.global_raw("k0").unwrap();
+    let kb = crate::bound::new_bound_function(&mut iso.cx, k0.to_bits(), UNDEFINED, &[]).unwrap();
+    // SAFETY: a FUNCTION that `new_bound_function` just made.
+    let kb = unsafe { Value::from_bits_unchecked(kb) };
+    let other = shapes_unit(&[]);
+    let r = iso.with_cx(|cx| {
+        let b = cx.create_realm()?;
+        cx.with_realm(b, |cx| cx.run_script(other, "t1c-other.js").map(|_| ()))?;
+        let f = cx.get(b, "k0")?;
+        let g = cx.global();
+        cx.set(g, "kOther", f, true)?;
+        Ok(())
+    });
+    r.unwrap();
+    (iso, kb)
+}
+
+/// The callees of [`t1_call_push_results`] by global name (`five` is the number 5).
+const PUSH_CALLEES: [(&str, &str); 11] = [
+    ("pc1", "k0"),
+    ("pc1", "k"),
+    ("pc1", "hid"),
+    ("pc1", "kn"),
+    ("pc1", "kb"),
+    ("pc1", "kOther"),
+    ("pc1", "five"),
+    ("ptry", "five"),
+    ("pc1", "kt"),
+    ("pnew", "K0"),
+    ("pnew", "K"),
+];
+
+/// The callee value of `name` (`five`: the number 5; `kb`: the bound function `kb`).
+fn callee(iso: &Isolate, kb: Value, name: &str) -> Value {
+    match name {
+        "five" => Value::int32(5),
+        "kb" => kb,
+        _ => iso.global_raw(name).unwrap(),
+    }
+}
+
+#[test]
+fn t1_call_push_results() {
+    if !form_t_here() {
+        return;
+    }
+    guarded(|| {
+        let (mut t0, kb0) = push_isolate(Dispatch::Match, false, false, false);
+        let want: Vec<String> = PUSH_CALLEES
+            .iter()
+            .map(|&(c, g)| {
+                let g = callee(&t0, kb0, g);
+                push_call(&mut t0, c, g, Push::Good).0
+            })
+            .collect();
+        assert_eq!(want[0], "5");
+        assert!(want[6].contains("TypeError"), "{}", want[6]);
+        for &d in Dispatch::ALL {
+            if d == Dispatch::Match {
+                continue; // form T code does not run there (D4)
+            }
+            for stress in [false, true] {
+                let (mut iso, kb) = push_isolate(d, stress, true, false);
+                for (&(c, g), w) in PUSH_CALLEES.iter().zip(&want) {
+                    let at = format!("{} stress={stress} {c}({g}, 5)", d.name());
+                    let gv = callee(&iso, kb, g);
+                    let (t, seen) = push_call(&mut iso, c, gv, Push::Good);
+                    assert_eq!(&t, w, "{at}: the T0 result");
+                    let s = seen.unwrap_or_else(|| panic!("{at}: entry 22 ran"));
+                    let push = Seen {
+                        pushed: true,
+                        patched: true,
+                        acc_undefined: true,
+                        counted: s.counted,
+                        budget_up: s.budget_up,
+                        ..Seen::default()
+                    };
+                    let want_seen = match g {
+                        // A T0 callee and a bound one (its target is pushed): the bytecode start.
+                        "k0" | "kb" => Seen {
+                            first: true,
+                            ..push
+                        },
+                        // A form T callee: the ENTER stub.
+                        "k" | "kt" => Seen {
+                            enter: true,
+                            ..push
+                        },
+                        // `new`: the lowest new frame is the construct stub frame.
+                        "K0" => Seen {
+                            first: true,
+                            stub: true,
+                            ..push
+                        },
+                        "K" => Seen {
+                            enter: true,
+                            stub: true,
+                            ..push
+                        },
+                        // The call runs to its end: a host function, form N code, a function
+                        // of another realm.
+                        "hid" | "kn" | "kOther" => Seen {
+                            plain: true,
+                            counted: s.counted,
+                            budget_up: s.budget_up,
+                            ..Seen::default()
+                        },
+                        // Not callable: the handler in the frame (ptry), or the Exit stub.
+                        _ if c == "ptry" => Seen {
+                            handler: true,
+                            counted: s.counted,
+                            budget_up: s.budget_up,
+                            ..Seen::default()
+                        },
+                        _ => Seen {
+                            exit: true,
+                            acc_zero: true,
+                            counted: s.counted,
+                            budget_up: s.budget_up,
+                            ..Seen::default()
+                        },
+                    };
+                    // A spike-native build enters a native slot from `slow::call` (nested), so
+                    // there only the results of the form T callees are compared.
+                    if !(cfg!(feature = "spike-native") && matches!(g, "k" | "kt" | "K")) {
+                        assert_eq!(s, want_seen, "{at}");
+                    }
+                }
+                // A full VM stack: the push does not fit, the RangeError of T0.
+                let k0 = iso.global_raw("k0").unwrap();
+                let (t, seen) = push_call(&mut iso, "pc1", k0, Push::StackFull);
+                assert!(t.starts_with("throw RangeError"), "{t}");
+                let s = seen.unwrap();
+                assert!(s.exit && s.acc_zero && !s.pushed, "{s:?}");
+            }
+        }
+    });
+}
+
+#[test]
+fn t1_call_push_records_and_polls() {
+    if !form_t_here() {
+        return;
+    }
+    guarded(|| {
+        for &d in Dispatch::ALL {
+            if d == Dispatch::Match {
+                continue;
+            }
+            let (mut iso, _) = push_isolate(d, false, true, true);
+            let k0 = iso.global_raw("k0").unwrap();
+            // In the record window the call is recorded once; past it, not at all.
+            let (t, s) = push_call(&mut iso, "pc1", k0, Push::Window);
+            assert_eq!((t.as_str(), s.unwrap().counted), ("5", 1), "{}", d.name());
+            let (t, s) = push_call(&mut iso, "pc1", k0, Push::NoWindow);
+            assert_eq!((t.as_str(), s.unwrap().counted), ("5", 0), "{}", d.name());
+            // Budget 0: the call polls (the budget is reset) and then pushes the callee.
+            let (t, s) = push_call(&mut iso, "pc1", k0, Push::Budget0);
+            let s = s.unwrap();
+            assert_eq!(t, "5", "{}", d.name());
+            assert!(s.budget_up && s.pushed && s.patched, "{}: {s:?}", d.name());
+        }
+    });
+}
+
+#[test]
+fn t1_call_push_offsets() {
+    if !form_t_here() {
+        return;
+    }
+    guarded(|| {
+        let (mut iso, _) = push_isolate(Dispatch::Sibling, false, true, false);
+        let k0 = iso.global_raw("k0").unwrap();
+        let mut modes = vec![
+            (Push::Past, "passed bytecode offset"),
+            (Push::WrongOp, "passed opcode Return"),
+            (Push::NoMarker, "follows no resume marker"),
+        ];
+        if cfg!(debug_assertions) {
+            modes.push((Push::Inside, "not an instruction start"));
+        }
+        for (mode, msg) in modes {
+            let (t, s) = push_call(&mut iso, "pc1", k0, mode);
+            if mode == Push::NoMarker && !cfg!(debug_assertions) {
+                // Release builds do not read the marker byte: the call goes on as T0.
+                assert_eq!(t, "5");
+                continue;
+            }
+            assert!(
+                t.starts_with("throw Error: ep9 internal error") && t.contains(msg),
+                "{mode:?}: {t}"
+            );
+            let s = s.unwrap();
+            assert!(s.exit && s.acc_zero && !s.pushed, "{mode:?}: {s:?}");
+        }
+        // The isolate still runs.
+        assert_eq!(push_call(&mut iso, "pc1", k0, Push::Good).0, "5");
     });
 }

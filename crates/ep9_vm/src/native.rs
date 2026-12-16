@@ -2025,11 +2025,12 @@ const RUNTIME_TABLE_TAIL: crate::layout::RuntimeTableTail = crate::layout::Runti
     family_access: rt_family_access,
     construct: rt_construct,
     unwind_frame: rt_unwind_frame,
+    call_push: rt_call_push,
 };
 
 /// The entries from 14 on in declaration order (the tail of `RuntimeTable::ENTRIES`).
 #[cfg(feature = "spike-native")]
-const TAIL_ENTRIES: [(&str, usize, &str); 8] = [
+const TAIL_ENTRIES: [(&str, usize, &str); 9] = [
     ("step1", layout::RT_STEP1, "RtFn1"),
     ("run_t0", layout::RT_RUN_T0, "RtFn1"),
     ("record_call", layout::RT_RECORD_CALL, "RtFn1"),
@@ -2038,6 +2039,7 @@ const TAIL_ENTRIES: [(&str, usize, &str); 8] = [
     ("family_access", layout::RT_FAMILY_ACCESS, "RtFn1"),
     ("construct", layout::RT_CONSTRUCT, "RtFn1"),
     ("unwind_frame", layout::RT_UNWIND_FRAME, "RtFn0"),
+    ("call_push", layout::RT_CALL_PUSH, "RtFn1"),
 ];
 
 /// The length of `RuntimeTable::ENTRIES`: the 14 entries of its literal, then [`TAIL_ENTRIES`].
@@ -2719,3 +2721,134 @@ macro_rules! run_entry {
     };
 }
 pub(crate) use run_entry;
+
+// ---- the T1 CALL car: RuntimeTable entry 22 `call_push` (plan D-3, D-4) --------------------
+//
+// At the end of the file, so no cited line above moves.
+//
+// ```text
+// form T code of fp: [cx + CX_OUT_ACC] = acc (a construct: new.target); arg 3 = P
+//   call_push(cx, fp, off, P) --> enter (fp is the top frame; its offset slot = off)
+//   --> step_one::step: the arm of the call (fast body, record, cold body = slow::call)
+//       the call ran to its end (host, form N, another realm)  --> the result
+//       frames pushed above fp: the lowest one (caller fp)     --> its RETURN_PC = R = P - len;
+//                                                                  0, out_* = the callee start
+//       a throw: error::unwind from off, the full walk          --> 0, out_* = handler or Exit
+// ```
+
+/// True for the opcodes of [`rt_call_push`]: the calls of `record_call` and the 2 constructs.
+fn is_call_seam(o: Opcode) -> bool {
+    use Opcode as O;
+    matches!(
+        o,
+        O::CallAnyReceiver
+            | O::CallProperty
+            | O::CallProperty0
+            | O::CallProperty1
+            | O::CallProperty2
+            | O::CallUndefinedReceiver
+            | O::CallUndefinedReceiver0
+            | O::CallUndefinedReceiver1
+            | O::CallUndefinedReceiver2
+            | O::CallWithSpread
+            | O::Construct
+            | O::ConstructWithSpread
+    )
+}
+
+/// The lowest frame above `fp` in the chain from `top` (its caller is `fp`), or `None` if the
+/// chain from `top` does not reach `fp` (a VM bug).
+fn lowest_above(top: *mut u64, fp: *mut u64) -> Option<FrameRef> {
+    let mut f = FrameRef(top);
+    loop {
+        let c = f.caller().0;
+        if c == fp {
+            return Some(f);
+        }
+        if c.addr() <= fp.addr() {
+            return None;
+        }
+        f = FrameRef(c);
+    }
+}
+
+native_fns! {
+    /// [`RuntimeTableTail::call_push`](crate::layout::RuntimeTableTail::call_push).
+    ///
+    /// # Safety
+    /// As [`rt_poll`]; `off` is an instruction start of the function of `fp` (for a `Wide` or
+    /// `ExtraWide` instruction, its prefix byte): debug builds refuse another offset
+    /// (`insn_start`); `resume` is the pad P right after a resume marker R (first byte 0xFB)
+    /// in the text of the code of `fp` (debug builds check the byte); for a construct, the
+    /// accumulator word holds new.target.
+    unsafe fn rt_call_push(cx: *mut NativeCx, fp: *mut u64, off: u32, resume: u64) -> u64 {
+        // SAFETY: caller contract.
+        let (cx, pc) = unsafe { enter(cx, fp, off) };
+        let Some(pc) = pc else {
+            bad_offset(cx, off);
+            return step_exit(cx, fp);
+        };
+        #[cfg(debug_assertions)]
+        {
+            if !insn_start(fp, off) {
+                not_a_start(cx, off);
+                return step_exit(cx, fp);
+            }
+        }
+        let Some((insn, _)) = site_insn(fp, off, is_call_seam) else {
+            // SAFETY: `pc` lies in verified bytecode (`enter`).
+            let name = unsafe { opcode_name(pc) };
+            let msg = format!(
+                "ep9 internal error: native code passed opcode {name} at bytecode offset {off} \
+                 to the call_push entry"
+            );
+            throw_error(cx, ErrorKind::Error, &msg);
+            return step_exit(cx, fp);
+        };
+        let marker = (resume as usize).wrapping_sub(crate::interp::MARKER_LEN) as *const u8;
+        // Debug builds read the marker byte R.
+        let marked = resume != 0
+            && (!cfg!(debug_assertions)
+                // SAFETY: caller contract: R is a readable byte of the text of the caller.
+                || unsafe { *marker } == crate::interp::OP_RESUME_NATIVE);
+        if !marked {
+            let msg = format!(
+                "ep9 internal error: native code passed resume address {resume:#x}, which \
+                 follows no resume marker, to the call_push entry"
+            );
+            throw_error(cx, ErrorKind::Error, &msg);
+            return step_exit(cx, fp);
+        }
+        let construct = matches!(insn.opcode, Opcode::Construct | Opcode::ConstructWithSpread);
+        let acc = if construct { cx.tier.out_acc } else { UNDEFINED };
+        // SAFETY: `pc` is the start of the instruction `insn` of verified code.
+        let end = unsafe { pc.add(insn.size() as usize) };
+        // SAFETY: `pc` is an instruction start of verified code in the live frame `fp`, which
+        // `enter` published.
+        let r = unsafe { crate::interp::step_one::step(cx, pc, fp, acc) };
+        if r == 0 && cx.out_fp.addr() > fp.addr() {
+            // The arm pushed the frames of the call (a callee frame; for a construct the stub
+            // frame and the callee frame): the lowest one returns to R, not to `end`.
+            match lowest_above(cx.out_fp, fp) {
+                Some(low) => {
+                    debug_assert!(
+                        core::ptr::eq(low.return_pc(), end),
+                        "the lowest new frame returns to the next instruction"
+                    );
+                    // SAFETY: a header slot of the live frame `low`.
+                    unsafe { *low.0.offset(slot::RETURN_PC) = crate::frame::native_of(marker) };
+                }
+                None => {
+                    // The arm of a call pushes no other frames: a VM bug. The frames above
+                    // `fp` are dropped (they are above the top frame).
+                    cx.rt().enter(fp, pc);
+                    let msg = "ep9 internal error: the call_push entry found no frame above \
+                               its frame";
+                    throw_error(cx, ErrorKind::Error, msg);
+                    return step_exit(cx, fp);
+                }
+            }
+        }
+        r
+    }
+}
