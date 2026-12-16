@@ -282,27 +282,26 @@ fn opt_string_arg<'s>(args: &Args<'s>, i: usize) -> Option<Local<'s, JsString>> 
 }
 
 /// Writes the 8 offsets and the scheme type of `url` to the holder `out` (node's
-/// `UpdateComponents`).
+/// `UpdateComponents`), in one `Cx::set_index_numbers` call.
 fn write_components<'s>(cx: &mut Cx<'s>, out: Local<'s>, url: &Url) -> JsResult<()> {
     let Some(out) = out.as_object() else {
         return Err(cx.throw_type_error("ep9_rt: the URL holder is not an object"));
     };
     let c = url.components();
-    let values: [u32; COMPONENTS] = [
-        c.protocol_end,
-        c.username_end,
-        c.host_start,
-        c.host_end,
-        c.port,
-        c.pathname_start,
-        c.search_start,
-        c.hash_start,
-        url.scheme_type() as u32,
+    // One call for the 9 numbers (H40 hook HH-10, form B-1): the set_index loop of node's
+    // UpdateComponents, with the dense-store fast path that lib/url.js's urlComponents takes.
+    let values: [f64; COMPONENTS] = [
+        f64::from(c.protocol_end),
+        f64::from(c.username_end),
+        f64::from(c.host_start),
+        f64::from(c.host_end),
+        f64::from(c.port),
+        f64::from(c.pathname_start),
+        f64::from(c.search_start),
+        f64::from(c.hash_start),
+        f64::from(url.scheme_type() as u32),
     ];
-    for (i, v) in values.into_iter().enumerate() {
-        cx.set_index(out, i as u64, Local::number(f64::from(v)), true)?;
-    }
-    Ok(())
+    cx.set_index_numbers(out, 0, &values)
 }
 
 /// The href of `url` as a JS string: `input` itself when `reuse` (the href is the input's

@@ -1,12 +1,15 @@
-//! The dense-Array fast paths of four Array builtins (H20 part 2; route ARRAY-DENSE-FAST):
-//! `shift`, and the element loops of `indexOf`, `lastIndexOf` and `includes`, on an Array
-//! whose elements are in its dense store (kinds 0-5, H18).
+//! The dense-Array fast paths of four Array builtins and of one host form (H20 part 2; routes
+//! ARRAY-DENSE-FAST and HH-10): `shift`, the element loops of `indexOf`, `lastIndexOf` and
+//! `includes`, and the Set of numbers at a run of indices, on an Array whose elements are in its
+//! dense store (kinds 0-5, H18).
 //!
 //! ```text
 //! Cx::dense_shift          shift (§23.1.3.27) steps 2-9, in one move
 //! Cx::dense_index_of       the step-10 loop of indexOf (§23.1.3.17)
 //! Cx::dense_last_index_of  the step-8 loop of lastIndexOf (§23.1.3.20)
 //! Cx::dense_includes       the step-10 loop of includes (§23.1.3.16)
+//! Cx::set_index_numbers    Set of numbers at indices from..from+n (HH-10 B-1; the section at
+//!                          the end)
 //! ```
 //!
 //! Why the result is the spec's: an element of a dense store is an own data property (H18;
@@ -542,4 +545,93 @@ impl Want {
             Want::Bits(search)
         }
     }
+}
+
+// ---- R39 ticket A-3 BOUNDARY-VM, form B-1 (H40 hook HH-10 "host fast forms") ----------------
+
+impl<'s> Cx<'s> {
+    /// Set(O, ! ToString(𝔽(from + i)), 𝔽(values[i]), true) (§7.3.4) for each i of
+    /// `0..values.len()`, in order: the result of the loop of [`Cx::set_index`] with `throw`
+    /// true over the values (H40 hook HH-10, form B-1). `Err` at the first Set that throws; the
+    /// indices before it hold their new values, as in the loop. `from + values.len()` is at
+    /// most 2^53 (the index range of `set_index`).
+    ///
+    /// The fast path (FASTDIFF Switch row `array-dense-set`): when `o` is an extensible Array
+    /// that is not a prototype, whose dense store (kinds 0-5) holds an element at each index
+    /// `from..from + values.len()` (each below `length`), and whose kind takes each value with
+    /// no transition, the values go into the store as `object::array_set` writes an existing
+    /// element in place (a DOUBLE word, or a Value through the barrier). Each Set is then the
+    /// `[[Value]]` change of an own writable data property below `length` (§10.1.9.2 step 2,
+    /// §10.4.2.1 with no `length` change): no JS runs; the kind, `length` and allocation site
+    /// stay. The guards are read before the first write: a failed one writes nothing and the
+    /// loop runs, as with `Cx::set_human_fast_paths(false)`. The fast path allocates nothing;
+    /// the loop is a GC point. Neither takes an interrupt budget unit.
+    pub fn set_index_numbers(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        from: u64,
+        values: &[f64],
+    ) -> JsResult<()> {
+        debug_assert!(
+            from.checked_add(values.len() as u64)
+                .is_some_and(|e| e <= 1 << 53)
+        );
+        let o = o.into();
+        if set_numbers_in_place(self.rt(), o.bits(), from, values) {
+            call::fast_hit!(20);
+            return Ok(());
+        }
+        for (i, &d) in (0u64..).zip(values) {
+            self.set_index(o, from + i, Local::number(d), true)?;
+        }
+        Ok(())
+    }
+}
+
+/// The fast path of [`Cx::set_index_numbers`]: true if it wrote each value, false (nothing
+/// written) if a guard of its docs fails. Not a GC point.
+fn set_numbers_in_place(rt: &Runtime, a: u64, from: u64, values: &[f64]) -> bool {
+    if !call::human_fast_paths(rt)
+        || !kinds::is_array(a)
+        || shape::is_prototype_object(a)
+        || !shape::is_extensible(shape::shape_of(a))
+    {
+        return false;
+    }
+    let Some(store) = Store::of(a) else {
+        return false;
+    };
+    // Each index below `end` (min(length, capacity)): no Set adds an element or moves `length`.
+    let Ok(lo) = u32::try_from(from) else {
+        return false;
+    };
+    let Some(hi) = u32::try_from(values.len())
+        .ok()
+        .and_then(|n| lo.checked_add(n))
+    else {
+        return false;
+    };
+    if hi > store.end {
+        return false;
+    }
+    // An element at each index (the Set of a hole reads the prototype chain), and a kind that
+    // takes each value with no change (`object::array_set`'s `to == from` below `length`).
+    let kind = elements::kind_of(a);
+    for (i, &d) in (lo..hi).zip(values) {
+        if store.at(i).is_none() || elements::join(kind, elements::value_kind(conv::num(d))) != kind
+        {
+            return false;
+        }
+    }
+    let at = |i: u32| elems::DATA + 8 * i as usize;
+    if store.doubles {
+        for (i, &d) in (lo..hi).zip(values) {
+            object::raw_set(store.cell, at(i), object::double_bits(conv::num(d)));
+        }
+    } else {
+        for (i, &d) in (lo..hi).zip(values) {
+            object::wr(&rt.heap, store.cell, at(i), conv::num(d));
+        }
+    }
+    true
 }

@@ -917,3 +917,4 @@ embed (not core): pub const RT_RUN_T0: usize
 embed (not core): pub const RT_STEP1: usize
 embed (not core): pub const STATS: bool
 embed (not core): pub const fn family_of(ep9_bytecode::Opcode) -> Option<Family>
+abi: impl<'s> Cx<'s> :: pub fn set_index_numbers(&mut self, impl Into<Local<'s, JsObject>>, u64, &[f64]) -> JsResult<()>

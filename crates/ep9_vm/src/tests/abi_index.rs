@@ -1850,3 +1850,175 @@ fn the_set_index_loop_under_gc_stress() {
         }
     });
 }
+
+// ---- R39 ticket A-3 B-1: Cx::set_index_numbers (H40 hook HH-10) ----------------------------
+
+/// The writer of B-1: `Cx::set_index_numbers`, one call.
+fn set_by_method<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    from: u64,
+    vs: &[f64],
+) -> JsResult<()> {
+    cx.set_index_numbers(o, from, vs)
+}
+
+/// The `array-dense-set` hits since the last call (feature `fastdiff-hits`).
+#[cfg(feature = "fastdiff-hits")]
+fn dense_set_hits() -> u64 {
+    crate::call::fast_hits::take()
+        .into_iter()
+        .find(|(n, _)| *n == "array-dense-set")
+        .map_or(0, |(_, c)| c)
+}
+
+/// `Cx::set_index_numbers` gives the outcomes of the `set_index` loop ([`P0_OUTCOMES`]) on each
+/// holder form, and with feature `fastdiff-hits` takes its fast path exactly on the forms whose
+/// guards hold: PACKED_INT32, PACKED_DOUBLE, PACKED_ELEMENTS and "holey, no hole" with INT9, and
+/// PACKED_DOUBLE and PACKED_ELEMENTS with OMIT9 (PACKED_INT32 and the holey int32 form need a
+/// kind move for OMIT9; the others: a hole, an index past `length`, not extensible, sealed,
+/// frozen, DICTIONARY, a prototype, not an Array, the switch off).
+#[test]
+fn set_index_numbers_matches_the_loop_on_each_holder_form() {
+    with_cx(false, |cx, rt| {
+        let got = holder_outcomes(cx, rt, set_by_method);
+        assert_p0_outcomes(&got, "Cx::set_index_numbers");
+        #[cfg(feature = "fastdiff-hits")]
+        {
+            let mut hits = Vec::new();
+            for form in 0..HOLDER_FORMS.len() {
+                let mut row = [0u64; 2];
+                for (n, vs) in row.iter_mut().zip([&INT9, &OMIT9]) {
+                    let h = holder_form(cx, rt, form);
+                    let off = form == FAST_OFF_FORM;
+                    if off {
+                        cx.set_human_fast_paths(false);
+                    }
+                    let _ = dense_set_hits();
+                    let r = cx.set_index_numbers(h, 0, vs);
+                    *n = dense_set_hits();
+                    if off {
+                        cx.set_human_fast_paths(true);
+                    }
+                    if r.is_err() {
+                        let _ = take_error(cx, rt);
+                    }
+                    SET_LOG.with(|l| l.borrow_mut().clear());
+                }
+                hits.push(row);
+            }
+            let mut want = [[0u64; 2]; 14];
+            want[0] = [1, 0];
+            want[1] = [1, 1];
+            want[2] = [1, 1];
+            want[3] = [1, 0];
+            assert_eq!(
+                hits, want,
+                "the array-dense-set hits per form ({HOLDER_FORMS:?})"
+            );
+        }
+    });
+}
+
+/// `Cx::set_index_numbers` from an offset: only the indices `from..from + n` change; -0 and NaN
+/// go into a DOUBLE store as they are; an empty slice writes nothing; a slice past `length`
+/// takes the loop (which grows the Array).
+#[test]
+fn set_index_numbers_writes_from_an_offset_and_keeps_minus_zero_and_nan() {
+    with_cx(false, |cx, rt| {
+        #[cfg(feature = "fastdiff-hits")]
+        let _ = dense_set_hits();
+        let a = number_array(rt, 52, 52);
+        cx.set_index_numbers(a, 40, &INT9).unwrap();
+        let mut want: Vec<String> = (0..52).map(|i: u32| i.to_string()).collect();
+        for (w, v) in want[40..49].iter_mut().zip(INT9) {
+            *w = v.to_string();
+        }
+        assert_eq!(
+            store_text(cx, a),
+            format!("{} len 52 kind 0", want.join(","))
+        );
+        #[cfg(feature = "fastdiff-hits")]
+        assert_eq!(dense_set_hits(), 1, "an int32 store from 40");
+        let vs = [0.5, 1.5, 2.5].map(Local::number);
+        let d = array_of(rt, &vs);
+        cx.set_index_numbers(d, 1, &[-0.0, f64::NAN]).unwrap();
+        assert_eq!(store_text(cx, d), "0.5,-0,NaN len 3 kind 2");
+        #[cfg(feature = "fastdiff-hits")]
+        assert_eq!(dense_set_hits(), 1, "a DOUBLE store with -0 and NaN");
+        let before = store_text(cx, a);
+        cx.set_index_numbers(a, 0, &[]).unwrap();
+        assert_eq!(store_text(cx, a), before);
+        #[cfg(feature = "fastdiff-hits")]
+        assert_eq!(dense_set_hits(), 1, "an empty slice");
+        cx.set_index_numbers(a, 51, &[1.0, 2.0]).unwrap();
+        assert_eq!(object::array_len(a.bits()), 53);
+        assert!(
+            store_text(cx, a).ends_with(",1,2 len 53 kind 0"),
+            "{}",
+            store_text(cx, a)
+        );
+        #[cfg(feature = "fastdiff-hits")]
+        assert_eq!(dense_set_hits(), 0, "past length: the loop");
+        crate::elements::check(a.bits()).unwrap();
+        crate::elements::check(d.bits()).unwrap();
+    });
+}
+
+/// `Cx::set_index_numbers` under GC stress: on the first 6 holder forms INT9, then OMIT9, then
+/// INT9 again on the same holder (the outcomes of the loop: the first 2 as pinned, the third the
+/// INT9 values in the kind that OMIT9 left), each store passing `elements::check`; and a DOUBLE
+/// store of 4,000 numbers written in 445 calls of at most 9 values.
+#[test]
+fn set_index_numbers_under_gc_stress() {
+    with_cx(true, |cx, rt| {
+        for (form, (name, pinned)) in HOLDER_FORMS.iter().zip(&P0_OUTCOMES).enumerate().take(6) {
+            let h = holder_form(cx, rt, form);
+            let r = set_by_method(cx, h, 0, &INT9);
+            crate::elements::check(h.bits()).unwrap();
+            assert_eq!(outcome(cx, rt, h, r), pinned[0], "{name} INT9");
+            let r = set_by_method(cx, h, 0, &OMIT9);
+            crate::elements::check(h.bits()).unwrap();
+            assert_eq!(outcome(cx, rt, h, r), pinned[1], "{name} OMIT9");
+            let r = set_by_method(cx, h, 0, &INT9);
+            crate::elements::check(h.bits()).unwrap();
+            let kind = crate::elements::kind_of(h.bits());
+            assert_eq!(
+                outcome(cx, rt, h, r),
+                format!("5,7,7,8,8080,13,15,17,0 len 9 kind {kind} | ok"),
+                "{name} INT9 again"
+            );
+            assert!(
+                pinned[1].contains(&format!(" kind {kind} ")),
+                "{name}: the kind of OMIT9"
+            );
+        }
+        const N: u32 = 4_000;
+        let a = object::new_array(rt, 0);
+        for i in 0..N {
+            assert!(object::array_set(
+                rt,
+                a,
+                i,
+                crate::conv::num(f64::from(i) + 0.5)
+            ));
+        }
+        let a: Local<'_, JsObject> = Local::from_bits(a);
+        assert_eq!(crate::elements::kind_of(a.bits()), 2);
+        let value = |i: u32| -f64::from(i) - 0.25;
+        let mut calls = 0;
+        for from in (0..N).step_by(9) {
+            let vs: Vec<f64> = (from..(from + 9).min(N)).map(value).collect();
+            cx.set_index_numbers(a, u64::from(from), &vs).unwrap();
+            calls += 1;
+        }
+        assert_eq!(calls, 445);
+        crate::elements::check(a.bits()).unwrap();
+        assert_eq!(object::array_len(a.bits()), N);
+        for i in 0..N {
+            let v: Local<'_> =
+                Local::from_bits(object::array_get(a.bits(), i).expect("an element"));
+            assert_eq!(v.as_number(), Some(value(i)), "index {i}");
+        }
+    });
+}
