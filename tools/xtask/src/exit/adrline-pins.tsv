@@ -625,3 +625,7 @@ history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:93-108	[Note 
 history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:93-108	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the RuntimeTable list note	9e455b2b	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$
 history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:109	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the RuntimeTable list note	9e455b2b	^#\[cfg\(feature = "spike-native"\)\]$
 history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/native.rs:93-108	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the Failed deopt note	140871c65	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$
+# T1-OFF-START (lane L3): native.rs:23, the module rule on feedback, changes in place (T1 code records through entries
+# 14 and 16-20 now). Doc 13 cites the line (note (1): call_any records no Call slot; it is still not one of the entries
+# that record), so the token is pinned to the new text.
+pin	13-execution-modes.md	crates/ep9_vm/src/native.rs:23	crates/ep9_vm/src/native.rs	^//! \| Native code records feedback only through table entries	0

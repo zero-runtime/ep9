@@ -20,7 +20,7 @@
 //! | An exception is the result 0 (the pending exception is in the runtime) | native frames have no handlers in the spike; T0 unwinds from the caller's call instruction |
 //! | Every table function records the state first (`Runtime::enter`): publishes `fp` and saves the bytecode offset in the frame's offset slot | GC root scan, stack traces, nested calls start above the native frame |
 //! | Table functions take a bytecode offset, not a pc | the same code works for JIT code and for unit text (no relocation of bytecode addresses) |
-//! | Native code records no feedback, except the allocation site and the clone widening through the recording entries `alloc_site` and `clone_widen`, which take the site in (M8-P2 A2-CUT, MC-w20-4 (3)), and never counts its own calls; its caller counts (M8-PLAN-D26): `slow::call` before its native arms (`call_native_cold`, `construct_native_cold`), and a Rust entry through `call::call_function_object` at the pushed frame (`enter_from_rust_with`, as `slow::count_entry`). A `call_any` call (not a construct: that one takes `call::construct_with`, the counted Rust entry) of a native callee (unit to unit; decided with the A3 writer) and the spike-native entries count nothing | the spike JIT records no feedback (plan-v3 §5 P2-SPIKE-B); a unit function gets its vector at the T0 moments of its bytecode (H32-Q5 (2); M-R9, doc 13) |
+//! | Native code records feedback only through table entries: the allocation site and the clone widening through the recording entries `alloc_site` and `clone_widen`, which take the site in (M8-P2 A2-CUT, MC-w20-4 (3)); T1 code also through `record_call` and `poll_loop` (the site that the instruction at `off` names) and through the T0 code of the instruction at `off`, its record included, that the step entries `step1`, `family_number` and `family_access` and the construct entry `construct` run (T1 S4b PR 4a, the T1 entries PR). It never counts its own calls; its caller counts (M8-PLAN-D26): `slow::call` before its native arms (`call_native_cold`, `construct_native_cold`), and a Rust entry through `call::call_function_object` at the pushed frame (`enter_from_rust_with`, as `slow::count_entry`). A `call_any` call (not a construct: that one takes `call::construct_with`, the counted Rust entry) of a native callee (unit to unit; decided with the A3 writer) and the spike-native entries count nothing | the spike JIT records no feedback (plan-v3 §5 P2-SPIKE-B); a unit function gets its vector at the T0 moments of its bytecode (H32-Q5 (2); M-R9, doc 13) |
 //! | The T0 entry checks no native stack limit | the native prologue compares `Cx::native_limit` (H23-Q5); `call_any` checks it before every nested native or T0 entry, so T0↔native recursion ends in a catchable RangeError |
 //!
 //! Rust -> native: `call_from_rust` (P2-SPIKE-B, M2-P2-SPIKEB-RUSTENTRY) enters a
@@ -2100,7 +2100,7 @@ fn step_exit(cx: &mut Cx, fp: *mut u64) -> u64 {
 /// every opcode), then `step_one::step` with the `Exit` stub as the return pc of `fp`.
 ///
 /// # Safety
-/// As [`rt_poll`].
+/// As [`rt_step1`].
 unsafe fn step_entry(
     cx: *mut NativeCx,
     fp: *mut u64,
@@ -2114,6 +2114,13 @@ unsafe fn step_entry(
         bad_offset(cx, off);
         return step_exit(cx, fp);
     };
+    #[cfg(debug_assertions)]
+    {
+        if !insn_start(fp, off) {
+            not_a_start(cx, off);
+            return step_exit(cx, fp);
+        }
+    }
     if let Some(want) = family {
         // SAFETY: `pc` lies in verified bytecode (`enter`), and a prefix is followed by its
         // opcode byte.
@@ -2146,6 +2153,12 @@ unsafe fn step_entry(
 
 /// The instruction at `off` of frame `fp` and its feedback slot operand, for a recording
 /// entry: `None` if `off` holds no instruction or the instruction is not one of `ok`.
+///
+/// `off` must be an instruction start (for a `Wide` or `ExtraWide` instruction, its prefix
+/// byte): the caller's duty, in the `# Safety` lines of the entries (the H13 offset rule,
+/// H13:172). `decode_at` decodes from any byte, so at an operand byte or at the opcode byte
+/// after a prefix it reads another instruction at another width. Debug builds check it before
+/// the call (`insn_start`).
 fn site_insn(
     fp: *mut u64,
     off: u32,
@@ -2167,11 +2180,49 @@ fn site_insn(
     Some((insn, slot))
 }
 
+/// Debug builds: whether `off` is an instruction start of the function of frame `fp`: the walk
+/// from offset 0 lands on it (the `literal_site::site_slot` form; a decode error is false).
+/// Release builds take `off` on trust (the `# Safety` lines of entries 14-21): the walk is
+/// O(code length) per call, and entries 14, 16, 18 and 19 run at each T1 step, call and miss.
+/// The producer passes `insn.offset` of `ep9_bytecode::Instructions` (or 0), and every debug
+/// run of T1 code checks each call of entries 14 and 16-20 here.
+#[cfg(debug_assertions)]
+fn insn_start(fp: *mut u64, off: u32) -> bool {
+    let fi = FrameRef(fp).info();
+    // SAFETY: as in `site_insn`.
+    let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+    let mut at = 0;
+    while at < off {
+        match ep9_bytecode::decode_at(code, at) {
+            Ok(insn) => at = insn.next_offset(),
+            Err(_) => return false,
+        }
+    }
+    at == off
+}
+
+/// Debug builds: the internal error for an `off` inside an instruction (`insn_start` is
+/// false). Returns 0.
+#[cfg(debug_assertions)]
+fn not_a_start(cx: &mut Cx, off: u32) -> u64 {
+    throw_error(
+        cx,
+        ErrorKind::Error,
+        &format!(
+            "ep9 internal error: native code passed bytecode offset {off}, which is not an \
+             instruction start"
+        ),
+    );
+    0
+}
+
 native_fns! {
     /// [`RuntimeTableTail::step1`](crate::layout::RuntimeTableTail::step1).
     ///
     /// # Safety
-    /// As [`rt_poll`].
+    /// As [`rt_poll`]; `off` is an instruction start of the function of `fp` (for a `Wide` or
+    /// `ExtraWide` instruction, its prefix byte): debug builds refuse another offset
+    /// (`insn_start`).
     unsafe fn rt_step1(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
         // SAFETY: caller contract.
         unsafe { step_entry(cx, fp, off, acc, None) }
@@ -2180,8 +2231,10 @@ native_fns! {
     /// [`RuntimeTableTail::run_t0`](crate::layout::RuntimeTableTail::run_t0).
     ///
     /// # Safety
-    /// As [`rt_poll`]; `Cx::out_fp` and `Cx::out_pc` hold the state that the last step entry
-    /// or `unwind` gave, and `acc` is its accumulator.
+    /// As [`rt_poll`]; `off` is an instruction start of the function of `fp` (for a `Wide` or
+    /// `ExtraWide` instruction, its prefix byte; not checked: the entry does not decode at
+    /// `off`); `Cx::out_fp` and `Cx::out_pc` hold the state that the last step entry or
+    /// `unwind` gave, and `acc` is its accumulator.
     unsafe fn rt_run_t0(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
         // SAFETY: caller contract.
         let (cx, pc) = unsafe { enter(cx, fp, off) };
@@ -2212,7 +2265,9 @@ native_fns! {
     /// [`RuntimeTableTail::record_call`](crate::layout::RuntimeTableTail::record_call).
     ///
     /// # Safety
-    /// As [`rt_poll`].
+    /// As [`rt_poll`]; `off` is an instruction start of the function of `fp` (for a `Wide` or
+    /// `ExtraWide` instruction, its prefix byte): debug builds refuse another offset
+    /// (`insn_start`).
     unsafe fn rt_record_call(cx: *mut NativeCx, fp: *mut u64, off: u32, slot: u64) -> u64 {
         use Opcode as O;
         // SAFETY: caller contract.
@@ -2220,6 +2275,12 @@ native_fns! {
         let Some(pc) = pc else {
             return bad_offset(cx, off);
         };
+        #[cfg(debug_assertions)]
+        {
+            if !insn_start(fp, off) {
+                return not_a_start(cx, off);
+            }
+        }
         let calls = |o: Opcode| {
             matches!(
                 o,
@@ -2255,13 +2316,21 @@ native_fns! {
     /// [`RuntimeTableTail::poll_loop`](crate::layout::RuntimeTableTail::poll_loop).
     ///
     /// # Safety
-    /// As [`rt_poll`].
+    /// As [`rt_poll`]; `off` is an instruction start of the function of `fp` (for a `Wide` or
+    /// `ExtraWide` instruction, its prefix byte): debug builds refuse another offset
+    /// (`insn_start`).
     unsafe fn rt_poll_loop(cx: *mut NativeCx, fp: *mut u64, off: u32, slot: u64) -> u64 {
         // SAFETY: caller contract.
         let (cx, pc) = unsafe { enter(cx, fp, off) };
         let Some(pc) = pc else {
             return bad_offset(cx, off);
         };
+        #[cfg(debug_assertions)]
+        {
+            if !insn_start(fp, off) {
+                return not_a_start(cx, off);
+            }
+        }
         let jump_loop = |o: Opcode| o == Opcode::JumpLoop;
         let Some((insn, s)) = site_insn(fp, off, jump_loop).filter(|&(_, s)| s == slot) else {
             return bad_site(cx, off, slot);
@@ -2277,7 +2346,9 @@ native_fns! {
     /// [`RuntimeTableTail::family_number`](crate::layout::RuntimeTableTail::family_number).
     ///
     /// # Safety
-    /// As [`rt_poll`].
+    /// As [`rt_poll`]; `off` is an instruction start of the function of `fp` (for a `Wide` or
+    /// `ExtraWide` instruction, its prefix byte): debug builds refuse another offset
+    /// (`insn_start`).
     unsafe fn rt_family_number(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
         // SAFETY: caller contract.
         unsafe { step_entry(cx, fp, off, acc, Some(crate::tier::Family::Number)) }
@@ -2286,7 +2357,9 @@ native_fns! {
     /// [`RuntimeTableTail::family_access`](crate::layout::RuntimeTableTail::family_access).
     ///
     /// # Safety
-    /// As [`rt_poll`].
+    /// As [`rt_poll`]; `off` is an instruction start of the function of `fp` (for a `Wide` or
+    /// `ExtraWide` instruction, its prefix byte): debug builds refuse another offset
+    /// (`insn_start`).
     unsafe fn rt_family_access(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
         // SAFETY: caller contract.
         unsafe { step_entry(cx, fp, off, acc, Some(crate::tier::Family::Access)) }
@@ -2330,7 +2403,9 @@ native_fns! {
     /// [`RuntimeTableTail::construct`](crate::layout::RuntimeTableTail::construct).
     ///
     /// # Safety
-    /// As [`rt_poll`].
+    /// As [`rt_poll`]; `off` is an instruction start of the function of `fp` (for a `Wide` or
+    /// `ExtraWide` instruction, its prefix byte): debug builds refuse another offset
+    /// (`insn_start`).
     unsafe fn rt_construct(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
         // SAFETY: caller contract.
         let (cx, pc) = unsafe { enter(cx, fp, off) };
@@ -2338,6 +2413,13 @@ native_fns! {
             bad_offset(cx, off);
             return step_exit(cx, fp);
         };
+        #[cfg(debug_assertions)]
+        {
+            if !insn_start(fp, off) {
+                not_a_start(cx, off);
+                return step_exit(cx, fp);
+            }
+        }
         let Some((insn, _)) = site_insn(fp, off, |o| o == Opcode::Construct) else {
             // SAFETY: `pc` lies in verified bytecode (`enter`).
             let name = unsafe { opcode_name(pc) };
@@ -2372,7 +2454,9 @@ native_fns! {
     /// [`RuntimeTableTail::unwind_frame`](crate::layout::RuntimeTableTail::unwind_frame).
     ///
     /// # Safety
-    /// As [`rt_poll`], with an exception pending.
+    /// As [`rt_poll`], with an exception pending; `off` is an instruction start of the
+    /// function of `fp` (for a `Wide` or `ExtraWide` instruction, its prefix byte; not checked:
+    /// the entry does not decode at `off`).
     unsafe fn rt_unwind_frame(cx: *mut NativeCx, fp: *mut u64, off: u32) -> u64 {
         // SAFETY: caller contract.
         let (cx, pc) = unsafe { enter(cx, fp, off) };

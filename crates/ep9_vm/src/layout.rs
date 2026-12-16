@@ -110,7 +110,7 @@ pub struct RuntimeTable {
     /// `o[k]` (M4-P3 KEYED, P2-ORCH-6): the generic keyed load of the `GetKeyedProperty` at
     /// `off` (`slow::prop`, `property::get_keyed`; a private name takes the private path).
     /// Operands: the receiver and the key. The loaded value, or 0. It records no feedback
-    /// (native code records none), so a keyed site of native code has a real generic path.
+    /// here (T1 code records through entries 14 and 16-20), so native keyed sites stay generic.
     pub get_keyed: RtFn2,
     /// `o[k] = v` (M4-P3 KEYED, P2-ORCH-6): the generic keyed store of the `SetKeyedProperty`
     /// at `off`, strict when the frame's function is strict (a failed store throws a

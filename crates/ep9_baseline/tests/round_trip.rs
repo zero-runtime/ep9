@@ -166,3 +166,55 @@ fn a_leave_at_each_boundary_finalizes() {
         }
     }
 }
+
+/// Every table call passes an instruction start (the H13 offset rule; the `# Safety` lines of
+/// RuntimeTable entries 14-21, which decode at the offset): for each function of the corpus
+/// and of a source with a `Wide` and an `ExtraWide` instruction, on both targets and in both
+/// data forms, the offset of each call is the offset of an instruction of `Instructions` (for
+/// a prefixed one, its prefix byte), and some calls are at a prefixed instruction.
+#[test]
+fn every_table_call_passes_an_instruction_start() {
+    use ep9_bytecode::{Instructions, Opcode, OperandScale};
+    use std::collections::HashMap;
+    const WIDE: &str = "function w(x) { return (x + 1000) * 70000; } w(2);";
+    let ops: Vec<(Opcode, OperandScale)> = unit(WIDE)
+        .functions
+        .iter()
+        .flat_map(|f| Instructions::new(&f.bytecode))
+        .map(|i| i.expect("verified code decodes"))
+        .map(|i| (i.opcode, i.scale))
+        .collect();
+    assert!(
+        ops.contains(&(Opcode::AddSmi, OperandScale::Wide))
+            && ops.contains(&(Opcode::MulSmi, OperandScale::ExtraWide)),
+        "the prefixed instructions of {WIDE}: {ops:?}"
+    );
+    let mut prefixed = 0;
+    for src in CORPUS.iter().copied().chain([WIDE]) {
+        let u = unit(src);
+        for (i, f) in u.functions.iter().enumerate() {
+            let starts: HashMap<u32, OperandScale> = Instructions::new(&f.bytecode)
+                .map(|insn| insn.expect("verified code decodes"))
+                .map(|insn| (insn.offset, insn.scale))
+                .collect();
+            for arch in [Arch::A64, Arch::X64] {
+                for data in [DataReg::Vector, DataReg::UnitRw { slot: 3 }] {
+                    let what = format!("{src}: function {i} {arch:?} {data:?}");
+                    let t = translate(&request(f, arch, data))
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    for c in &t.calls {
+                        let scale = starts.get(&c.off).unwrap_or_else(|| {
+                            panic!(
+                                "{what}: the call to entry {} passes offset {}, which is not \
+                                 an instruction start",
+                                c.entry, c.off
+                            )
+                        });
+                        prefixed += usize::from(*scale != OperandScale::Single);
+                    }
+                }
+            }
+        }
+    }
+    assert!(prefixed > 0, "no table call at a prefixed instruction");
+}

@@ -24,6 +24,7 @@
 //! | `t1_step_family_*` | a family entry refuses an opcode of another family (an internal error), also after a prefix; [`family_of`](crate::tier::family_of) names exactly the members of the S4 design §11 row 4c |
 //! | `t1_step_sites_*` | `record_call` and `poll_loop` give TRUE at their site and an internal error at another slot |
 //! | `t1_step_tier_stats_*` | `Cx.tier_ops[OPS_T0]` counts each T0 instruction with the feature `tier-stats`, and nothing without it; a step counts nothing |
+//! | `t1_step_entries_refuse_*` | in builds with debug assertions, entries 14 and 16-20 refuse an `off` inside an instruction (the opcode byte after a prefix) with an internal error |
 
 use core::cell::{Cell, RefCell};
 
@@ -103,6 +104,9 @@ enum Fault {
     CallSite,
     /// Before a `JumpLoop`: `poll_loop` with the site's slot (`Some(0)`) or the next one.
     PollSite(u32),
+    /// At the first instruction with a prefix: entry `rt` (a `layout::RT_*` offset) with the
+    /// offset of its opcode byte (an offset inside the instruction).
+    Inside(usize),
 }
 
 thread_local! {
@@ -189,10 +193,34 @@ unsafe fn emulate(cx: *mut NativeCx, fp: *mut u64, k: u32) -> u64 {
     let e0 = |rt: usize, off: u32| unsafe { rt0(cx, rt)(cx, fp, off) };
     let mut off = 0u32;
     let mut acc = UNDEFINED;
+    // `Fault::Inside` applies once: at the first instruction with a prefix.
+    let mut inside = match fault {
+        Fault::Inside(at) => Some(at),
+        _ => None,
+    };
     loop {
         let insn = ep9_bytecode::decode_at(code, off).expect("verified code");
         let op = insn.opcode;
         let next = off + insn.size();
+        if let (Some(at), true) = (inside, insn.scale != ep9_bytecode::OperandScale::Single) {
+            inside = None;
+            // `record_call` and `poll_loop` take a slot; the step rule entries the accumulator.
+            let sites = at == layout::RT_RECORD_CALL || at == layout::RT_POLL_LOOP;
+            let r = e1(at, off + 1, if sites { 0 } else { acc });
+            if r == 0 {
+                // 16 and 17: 0 with the error pending. The step rule entries: the `Exit` stub
+                // with accumulator 0 (as the Escape path below).
+                return if sites {
+                    0
+                } else {
+                    e1(layout::RT_RUN_T0, off, 0)
+                };
+            }
+            // Only a build with no check gets here.
+            acc = r;
+            off = next;
+            continue;
+        }
         if calls == Calls::FormN && records_call(op) {
             let slot = slot_of(&insn) + u64::from(fault == Fault::CallSite);
             let r = e1(layout::RT_RECORD_CALL, off, slot);
@@ -936,5 +964,54 @@ fn t1_step_tier_stats_counts_t0_instructions() {
         } else {
             assert_eq!(t0, 0, "{label}");
         }
+    }
+}
+
+// ---- the offset rule -----------------------------------------------------------------------
+
+/// In builds with debug assertions, entries 14 and 16-20 refuse an `off` inside an
+/// instruction (the H13 offset rule; their `# Safety` lines): at the opcode byte after the
+/// ExtraWide prefix of `wide`'s `LdaSmi` (offset 1) each gives the internal error, and the
+/// isolate goes on (`wide` then gives 41000). Release builds do not check: a call there
+/// would decode at the wrong width, so the test does nothing in release.
+#[test]
+fn t1_step_entries_refuse_an_offset_inside_an_instruction() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    assert_eq!(
+        scales(10)[0],
+        (Opcode::LdaSmi, ep9_bytecode::OperandScale::ExtraWide),
+        "the first instruction of wide()"
+    );
+    let entries = [
+        layout::RT_STEP1,
+        layout::RT_RECORD_CALL,
+        layout::RT_POLL_LOOP,
+        layout::RT_FAMILY_NUMBER,
+        layout::RT_FAMILY_ACCESS,
+        layout::RT_CONSTRUCT,
+    ];
+    for &d in Dispatch::ALL {
+        let r = on_big_stack(move || {
+            MODE.set((Calls::Step, Jumps::Stay));
+            let mut iso = loaded(d, false, true);
+            let mut out = Vec::new();
+            for at in entries {
+                FAULT.set(Fault::Inside(at));
+                out.push(call(&mut iso, "wide", &[]));
+            }
+            FAULT.set(Fault::None);
+            out.push(call(&mut iso, "wide", &[]));
+            out
+        });
+        let mut want = vec![
+            "throw Error: ep9 internal error: native code passed bytecode offset 1, which is \
+             not an instruction start"
+                .to_string();
+            entries.len()
+        ];
+        want.push("41000".to_string());
+        assert_eq!(r, want, "{}", d.name());
     }
 }
