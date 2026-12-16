@@ -73,3 +73,9 @@ c7af8de8ebdb498e023ff9392adc836b804eefbb none M11-MAIN-MERGE
 # T1-INFRA round 2: 8ecc97b4 carries "ADR: H38, H01 (cite kept, no H01 line changed)", a trailer form
 # adr-lint does not read. No history rewrite (orchestrator decision; the row T1R2-TRAILER).
 8ecc97b402002a4bae4d4e5a89f17767416a1e45 H38,H01 T1R2-TRAILER
+#
+# STEP6-BATCH1 (m3m17/l1-batch1, C0): the message ends with a 3-line block 'rule 81: ...' /
+# 'ADR: none ...' / 'Co-Authored-By: ...'. 'rule 81' has a space in its key, so git does not
+# parse the block as trailers. No history rewrite: the VM runs and the batch manifest name this
+# sha. The commit adds 2 FASTDIFF counter names under a test feature; its ADR line says none.
+c16abc587bc615d3098a4cf248ef439934e7df9d none STEP6-BATCH1
