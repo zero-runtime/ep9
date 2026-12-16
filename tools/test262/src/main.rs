@@ -288,7 +288,7 @@ fn forced_exec(
 /// times, and the forced tier must give it T1 code. Gives the number of functions that got
 /// code. A forced run whose tier compiles nothing would compare T0 results and pass for the
 /// wrong reason, so 0 is an error. It runs on its own thread with a 64 MiB stack (the main
-/// thread of a Windows process has 1 MiB).
+/// thread of a Windows process has 1 MiB) and a time guard of [`SELF_CHECK_GUARD`].
 fn t1_self_check(exec: ep9_vm::ExecOptions) -> Result<u64, String> {
     let check = move || -> Result<u64, String> {
         let before = ep9_tier::report().compiled;
@@ -305,13 +305,37 @@ fn t1_self_check(exec: ep9_vm::ExecOptions) -> Result<u64, String> {
             n => Ok(n),
         }
     };
+    guarded(check, SELF_CHECK_GUARD)
+}
+
+/// The time guard of the T1 self-check. A worker also has the parent's hard timeout, but the
+/// parent runs its own self-check before any worker starts, and only this guard stops it.
+const SELF_CHECK_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Runs the self-check body `f` on its own thread with a 64 MiB stack and waits at most
+/// `limit` for its result. With no result by then, the error starts with "time guard"; the
+/// caller exits 2, and the exit ends the thread.
+fn guarded<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+    limit: std::time::Duration,
+) -> Result<T, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("ep9-test262-t1-check".into())
         .stack_size(64 << 20)
-        .spawn(check)
-        .map_err(|e| format!("the T1 self-check cannot start its thread: {e}"))?
-        .join()
-        .unwrap_or_else(|_| Err("the T1 self-check panicked".into()))
+        .spawn(move || {
+            let _ = tx.send(f());
+        })
+        .map_err(|e| format!("the T1 self-check cannot start its thread: {e}"))?;
+    match rx.recv_timeout(limit) {
+        Ok(r) => r,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!(
+            "time guard: the T1 self-check gave no result after {limit:?}"
+        )),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err("the T1 self-check panicked".into())
+        }
+    }
 }
 
 /// The coordinator's T1 self-check of `exec --force-tier baseline` (none without the flag).
@@ -533,6 +557,31 @@ mod tests {
             .unwrap_or_else(|e| panic!("time guard: no result after 60 s ({e})"));
         assert!(plain.is_err(), "{plain:?}");
         assert!(forced.as_ref().is_ok_and(|&n| n >= 1), "{forced:?}");
+    }
+
+    /// The self-check's time guard: a body with a result in time gives it; a body with no
+    /// result in time gives the "time guard" error, and the wait ends long before the body.
+    #[test]
+    fn self_check_has_a_time_guard() {
+        use std::time::{Duration, Instant};
+        assert_eq!(guarded(|| Ok(7u64), Duration::from_secs(60)), Ok(7));
+        let started = Instant::now();
+        let slow = guarded(
+            || {
+                std::thread::sleep(Duration::from_secs(30));
+                Ok(1u64)
+            },
+            Duration::from_millis(100),
+        );
+        assert!(
+            slow.as_ref().is_err_and(|e| e.starts_with("time guard")),
+            "{slow:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
