@@ -1597,6 +1597,19 @@ ep9_vm::layout::fp_param :: const fn fp_param(u32) -> isize
 ep9_vm::layout::fp_register :: const fn fp_register(u32) -> isize
 ep9_vm::tier :: #[doc(hidden)] mod tier
 ep9_vm::tier::CAUSE_MAX :: const CAUSE_MAX: u8
+ep9_vm::tier::CodeForm :: enum CodeForm
+ep9_vm::tier::CodeForm :: impl core::clone::Clone for CodeForm
+ep9_vm::tier::CodeForm :: impl core::clone::TrivialClone for CodeForm
+ep9_vm::tier::CodeForm :: impl core::cmp::Eq for CodeForm
+ep9_vm::tier::CodeForm :: impl core::cmp::PartialEq for CodeForm
+ep9_vm::tier::CodeForm :: impl core::fmt::Debug for CodeForm
+ep9_vm::tier::CodeForm :: impl core::hash::Hash for CodeForm
+ep9_vm::tier::CodeForm :: impl core::marker::Copy for CodeForm
+ep9_vm::tier::CodeForm :: impl core::marker::Send for CodeForm (auto)
+ep9_vm::tier::CodeForm :: impl core::marker::StructuralPartialEq for CodeForm
+ep9_vm::tier::CodeForm :: impl core::marker::Sync for CodeForm (auto)
+ep9_vm::tier::CodeForm :: variant Nested
+ep9_vm::tier::CodeForm :: variant Threaded
 ep9_vm::tier::Family :: enum Family
 ep9_vm::tier::Family :: impl core::clone::Clone for Family
 ep9_vm::tier::Family :: impl core::clone::TrivialClone for Family
@@ -1656,6 +1669,7 @@ ep9_vm::tier::InstallError :: impl core::marker::StructuralPartialEq for Install
 ep9_vm::tier::InstallError :: impl core::marker::Sync for InstallError (auto)
 ep9_vm::tier::InstallError :: variant AlreadyNative
 ep9_vm::tier::InstallError :: variant ClassConstructor
+ep9_vm::tier::InstallError :: variant Form(CodeForm)
 ep9_vm::tier::InstallError :: variant Generator
 ep9_vm::tier::InstallError :: variant Kind(DispatchKind)
 ep9_vm::tier::InstallError :: variant NotBytecode
@@ -1698,6 +1712,7 @@ ep9_vm::tier::TierCx :: impl<'t> !core::marker::Send for TierCx<'t> (auto)
 ep9_vm::tier::TierCx :: impl<'t> !core::marker::Sync for TierCx<'t> (auto)
 ep9_vm::tier::TierCx :: impl<'t> TierCx<'t>
 ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: unsafe fn register<'r>(&mut self, FunctionRef<'r>, DispatchKind, core::ops::range::Range<usize>) -> core::result::Result<Registered<'r>, InstallRefused> where 't: 'r
+ep9_vm::tier::TierCx :: impl<'t> TierCx<'t> :: unsafe fn register_form<'r>(&mut self, FunctionRef<'r>, DispatchKind, CodeForm, core::ops::range::Range<usize>) -> core::result::Result<Registered<'r>, InstallRefused> where 't: 'r
 ep9_vm::tier::TierCx :: struct TierCx<'t> { .. }
 ep9_vm::tier::TierHooks :: field on_hot: fn(&mut TierCx<'_>, FunctionRef<'_>, HotReason)
 ep9_vm::tier::TierHooks :: field on_invalidate: fn(&mut TierCx<'_>, CodeEntry)

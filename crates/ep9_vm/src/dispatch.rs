@@ -71,11 +71,11 @@ impl DispatchKind {
 pub const NO_CODE: u8 = 0xFF;
 
 /// One dispatch slot: `{ kind, entry }`. A call reads it; a tier change writes it. `repr(C)`:
-/// the interpreter call path reads `kind` at offset 0 and `entry` at offset 8.
+/// the call path reads `kind` at offset 0, the code form at 1 (`FORM_OFFSET`), `entry` at 8.
 #[derive(Debug)]
 #[repr(C)]
 pub struct DispatchSlot {
-    kind: Cell<u8>,
+    kind: [Cell<u8>; 2],
     entry: Cell<usize>,
 }
 
@@ -85,7 +85,7 @@ impl DispatchSlot {
 
     pub const fn new(kind: DispatchKind, entry: usize) -> DispatchSlot {
         DispatchSlot {
-            kind: Cell::new(kind as u8),
+            kind: [Cell::new(kind as u8), Cell::new(FORM_NESTED)],
             entry: Cell::new(entry),
         }
     }
@@ -93,18 +93,18 @@ impl DispatchSlot {
     /// A slot with no code ([`NO_CODE`]).
     pub const fn empty() -> DispatchSlot {
         DispatchSlot {
-            kind: Cell::new(NO_CODE),
+            kind: [Cell::new(NO_CODE), Cell::new(FORM_NESTED)],
             entry: Cell::new(0),
         }
     }
 
     pub fn kind(&self) -> Option<DispatchKind> {
-        DispatchKind::from_u8(self.kind.get())
+        DispatchKind::from_u8(self.kind[0].get())
     }
 
     #[inline(always)]
     pub fn kind_byte(&self) -> u8 {
-        self.kind.get()
+        self.kind[0].get()
     }
 
     #[inline(always)]
@@ -112,10 +112,10 @@ impl DispatchSlot {
         self.entry.get()
     }
 
-    /// Installs new code: one slot write, no call-site patch (H14).
+    /// Installs new code: one slot write, no call-site patch (H14). The code form is N.
     pub fn install(&self, kind: DispatchKind, entry: usize) {
         self.entry.set(entry);
-        self.kind.set(kind as u8);
+        self.set_kind_form(kind as u8, FORM_NESTED);
     }
 }
 
@@ -214,6 +214,52 @@ impl CodeRegistry for RangeRegistry {
         self.by_start.len()
     }
 }
+
+// ---- the code form byte (the T1 CALL car, plan D-1; the S4 design section 5) ----------------
+//
+// At the end of the file, so no cited line above moves. Byte 1 of the slot was Rust padding
+// (`kind` then `entry`); `kind[1]` is now the code form of native code: 0 = form N (nested:
+// the `NativeEntry` ABI, entered by a Rust call), 1 = form T (threaded: the T0 handler ABI,
+// entered by a jump from the T0 handler of byte 0xFD). T0 reads it only when the kind byte
+// says Baseline or AotBaseline (`call::start_pc`); for every other kind it is 0. T1 code never
+// reads it, and no layout export names it.
+
+/// The form byte of form N code (and of every slot that holds no native code).
+pub(crate) const FORM_NESTED: u8 = 0;
+/// The form byte of form T code.
+pub(crate) const FORM_THREADED: u8 = 1;
+
+impl DispatchSlot {
+    /// The byte offset of the code form in the slot.
+    pub(crate) const FORM_OFFSET: usize = 1;
+
+    /// The code form byte ([`FORM_NESTED`] or [`FORM_THREADED`]).
+    #[inline(always)]
+    #[cfg_attr(not(test), allow(dead_code))] // first caller: `call::start_pc` (the next commit)
+    pub(crate) fn form(&self) -> u8 {
+        self.kind[1].get()
+    }
+
+    /// Installs new code of the form `form` ([`FORM_NESTED`] or [`FORM_THREADED`]): as
+    /// [`DispatchSlot::install`], with the form byte.
+    pub(crate) fn install_form(&self, kind: DispatchKind, entry: usize, form: u8) {
+        debug_assert!(form == FORM_NESTED || form == FORM_THREADED);
+        self.entry.set(entry);
+        self.set_kind_form(kind as u8, form);
+    }
+
+    /// The form byte, then the kind byte (the kind byte is the one a call tests first).
+    fn set_kind_form(&self, kind: u8, form: u8) {
+        self.kind[1].set(form);
+        self.kind[0].set(kind);
+    }
+}
+
+const _: () = {
+    assert!(DispatchSlot::FORM_OFFSET == DispatchSlot::KIND_OFFSET + 1);
+    assert!(DispatchSlot::FORM_OFFSET < DispatchSlot::ENTRY_OFFSET);
+    assert!(core::mem::size_of::<DispatchSlot>() == 16);
+};
 
 #[cfg(test)]
 mod tests {

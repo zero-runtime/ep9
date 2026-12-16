@@ -846,7 +846,7 @@ abi: impl<'s> Cx<'s> :: pub fn regexp_symbol_method(&self, impl Into<Local<'s>>,
 abi: impl<'s> Cx<'s> :: pub fn well_known_symbol(&self, WellKnownSymbol) -> Local<'s, JsSymbol>
 embed (not core): #[derive(Clone, Copy)] pub struct FunctionRef<'t> { .. }
 embed (not core): #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)] pub enum TierStart { Sampled, FirstEntry }
-embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallError { NotBytecode, ClassConstructor, Generator, Kind(DispatchKind), AlreadyNative, NotNative, Registry(RegistryError) }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallError { NotBytecode, ClassConstructor, Generator, Kind(DispatchKind), AlreadyNative, NotNative, Registry(RegistryError), Form(tier::CodeForm) }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallRefused { Breakpoint, NoVector, Install(InstallError) }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct TierWord(_)
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum HotReason { LoopPoll, CallPoll, VectorMade, Forced }
@@ -921,3 +921,5 @@ embed (not core): RuntimeTableTail field 06: pub construct: RtFn1
 embed (not core): RuntimeTableTail field 07: pub unwind_frame: RtFn0
 embed (not core): pub const RT_CONSTRUCT: usize
 embed (not core): pub const RT_UNWIND_FRAME: usize
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum CodeForm { Nested, Threaded }
+embed (not core): impl<'t> TierCx<'t> :: pub unsafe fn register_form<'r>(&mut self, FunctionRef<'r>, DispatchKind, CodeForm, Range<usize>) -> Result<Registered<'r>, InstallRefused> where 't: 'r

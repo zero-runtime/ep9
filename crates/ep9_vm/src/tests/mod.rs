@@ -397,3 +397,7 @@ mod t1_step;
 
 // T1 entries 20 construct and 21 unwind_frame (t1_entries.rs). At the file end.
 mod t1_entries;
+
+// The T1 CALL car: the code form, the stub bytes 0xFD and 0xFB, entry 22 (t1_call.rs). At the
+// file end.
+mod t1_call;

@@ -426,7 +426,7 @@ impl<'t> TierCx<'t> {
                     fi,
                     entry,
                     word,
-                    live: true,
+                    live: Some(CodeForm::Nested),
                     pending: self.pending,
                 })
             }
@@ -451,8 +451,8 @@ pub struct Registered<'r> {
     entry: CodeEntry,
     /// The tier word before the registration.
     word: u32,
-    /// Not committed yet.
-    live: bool,
+    /// Not committed yet: `Some` of the code form that the commit writes.
+    live: Option<CodeForm>,
     /// The pending mark of the hook call ([`TierCx`]): set while this token is live.
     pending: &'r Cell<usize>,
 }
@@ -466,8 +466,8 @@ impl Registered<'_> {
     /// The slot write: the last publish step (H38 R4). From here on calls of the function
     /// enter the code. It cannot fail.
     pub fn commit(mut self) -> CodeEntry {
-        self.fi.slot.install(self.entry.kind, self.entry.start);
-        self.live = false;
+        self.write_slot();
+        self.live = None;
         self.pending.set(0);
         self.entry
     }
@@ -477,7 +477,7 @@ impl Drop for Registered<'_> {
     /// Not committed: takes the registry entry back, puts the tier word back and clears the
     /// pending mark. No deopt record of the code exists yet, so there is none to remove.
     fn drop(&mut self) {
-        if self.live {
+        if self.live.is_some() {
             self.rt.registry.borrow_mut().unregister(self.entry.start);
             self.fi.tier.set(self.word);
             self.pending.set(0);
@@ -704,5 +704,85 @@ pub const fn family_of(op: ep9_bytecode::Opcode) -> Option<Family> {
         | O::SetNamedProperty
         | O::DefineNamedOwnProperty => Some(Family::Access),
         _ => None,
+    }
+}
+
+// ---- the code form (the T1 CALL car; the S4 design section 5, plan D-1) ---------------------
+//
+// At the end of the file, so no cited line above moves.
+
+/// The form of native code: how T0 enters it and how it calls, returns and leaves.
+///
+/// ```text
+/// Nested    NativeEntry (cx, fp) -> acc     a T0 call enters it by a Rust call (call_any
+///                                           and the other entries nest); it returns by `ret`
+/// Threaded  the T0 handler ABI              T0 jumps to it from the handler of byte 0xFD
+///           (cx, pc, fp, acc) -> u64        (the ENTER stub); it calls by RuntimeTable entry
+///                                           22 call_push and leaves, returns and resumes by
+///                                           jumps through Cx.table; it never nests
+/// ```
+///
+/// Form T needs the threaded dispatch of T0 (`Dispatch::Sibling` or `Become`): under the
+/// match loop the ENTER stub runs the bytecode instead (a correct fallback, no native code).
+/// Refused (`InstallError::Form`): form T with an AOT kind (unit code is form N, open item
+/// O-2), and form T on Windows (no form T there: the Win64 unwind of a jump-only frame is not
+/// built).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CodeForm {
+    /// Form N: the `NativeEntry` ABI.
+    Nested,
+    /// Form T: the T0 handler ABI.
+    Threaded,
+}
+
+impl CodeForm {
+    /// The form byte of the dispatch slot.
+    pub(crate) const fn byte(self) -> u8 {
+        match self {
+            CodeForm::Nested => crate::dispatch::FORM_NESTED,
+            CodeForm::Threaded => crate::dispatch::FORM_THREADED,
+        }
+    }
+}
+
+impl Registered<'_> {
+    /// The slot write of [`Registered::commit`]: the kind, the entry and the code form (form N
+    /// unless [`TierCx::register_form`] set another).
+    fn write_slot(&self) {
+        let form = self
+            .live
+            .map_or(crate::dispatch::FORM_NESTED, CodeForm::byte);
+        self.fi
+            .slot
+            .install_form(self.entry.kind, self.entry.start, form);
+    }
+}
+
+impl<'t> TierCx<'t> {
+    /// [`TierCx::register`] for code of the form `form`. [`TierCx::register`] is this with
+    /// [`CodeForm::Nested`]. Refused (`Install(InstallError::Form(form))`) before anything
+    /// changes when the kind or the target cannot run the form (`native::form_ok`).
+    ///
+    /// # Safety
+    /// As [`TierCx::install`], with the ABI of `form`: for [`CodeForm::Threaded`],
+    /// `code.start` is the entry of a function with the T0 handler ABI
+    /// (`(cx, pc, fp, acc) -> u64`, called by a jump from the handler of byte 0xFD with `pc`
+    /// the ENTER stub and `fp` the frame of `f`) that runs the bytecode of `f` and leaves only
+    /// by the rules of the S4 design section 5 (a jump through `Cx.table`).
+    pub unsafe fn register_form<'r>(
+        &mut self,
+        f: FunctionRef<'r>,
+        kind: DispatchKind,
+        form: CodeForm,
+        code: Range<usize>,
+    ) -> Result<Registered<'r>, InstallRefused>
+    where
+        't: 'r,
+    {
+        crate::native::form_ok(kind, form).map_err(InstallRefused::Install)?;
+        // SAFETY: the caller's contract.
+        let mut r = unsafe { self.register(f, kind, code) }?;
+        r.live = Some(form);
+        Ok(r)
     }
 }

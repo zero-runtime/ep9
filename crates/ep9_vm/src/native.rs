@@ -658,14 +658,12 @@ fn not_call(cx: &mut Cx, off: usize) -> Throw {
 }
 
 // ---- the spike API -------------------------------------------------------------------------
-
 /// Why `install_code` or `uninstall_code` (or the spike `install_native`) refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallError {
     /// The value is not a FUNCTION with bytecode (a host or bound function, or no function).
     NotBytecode,
-    /// A class constructor where T0 never enters it natively: a spike install, a Baseline
-    /// install or any `spike-native` build (`installs_class_code`; `[[Call]]` always throws).
+    /// A class constructor that `installs_class_code` refuses (`[[Call]]` always throws).
     ClassConstructor,
     /// A generator function (M2-P1-R1; for `install_code` also an async or async generator
     /// function): its frames are entered at the `SwitchOnGeneratorState` prologue on every
@@ -679,6 +677,8 @@ pub enum InstallError {
     NotNative,
     /// The code registry refused the range.
     Registry(RegistryError),
+    /// The kind or the target cannot run code of this form (`form_ok`; the T1 CALL car).
+    Form(crate::tier::CodeForm),
 }
 #[cfg(feature = "spike-native")]
 /// What native code for a function needs to know about it.
@@ -2518,4 +2518,43 @@ unsafe fn construct_run(cx: &mut Cx, fp: *mut u64, pc: *const u8, end: *const u8
     let a = crate::error::unwind(cx, fp, pc);
     let to = (cx.out_fp, cx.out_pc, a);
     crate::interp::dsl::step_result(cx, fp, end, to)
+}
+
+// ---- the T1 CALL car: the code form at install (plan D-1) ----------------------------------
+//
+// At the end of the file, so no cited line above moves.
+
+/// `Ok` if code of kind `kind` may have the form `form`; else `InstallError::Form(form)`.
+/// Form N: every kind that [`register_code`] takes. Form T: only [`DispatchKind::Baseline`]
+/// (unit code is form N until open item O-2), and not on Windows (no form T there).
+pub(crate) fn form_ok(kind: DispatchKind, form: crate::tier::CodeForm) -> Result<(), InstallError> {
+    use crate::tier::CodeForm;
+    match form {
+        CodeForm::Nested => Ok(()),
+        CodeForm::Threaded if cfg!(windows) || kind != DispatchKind::Baseline => {
+            Err(InstallError::Form(form))
+        }
+        CodeForm::Threaded => Ok(()),
+    }
+}
+
+/// [`install_code`] for code of the form `form` ([`form_ok`] first). [`install_code`] is this
+/// with form N. Only the tests call it: a tier manager installs through
+/// `tier::TierCx::register_form`.
+///
+/// # Safety
+/// As [`install_code`], with the ABI of `form` (`tier::TierCx::register_form`).
+#[cfg(test)]
+pub(crate) unsafe fn install_code_form(
+    rt: &Runtime,
+    fi: &FunctionInfo,
+    kind: DispatchKind,
+    form: crate::tier::CodeForm,
+    code: Range<usize>,
+) -> Result<CodeEntry, InstallError> {
+    form_ok(kind, form)?;
+    // SAFETY: the caller's contract, which is the contract of `register_code`.
+    let entry = unsafe { register_code(rt, fi, kind, code) }?;
+    fi.slot.install_form(kind, entry.start, form.byte());
+    Ok(entry)
 }
