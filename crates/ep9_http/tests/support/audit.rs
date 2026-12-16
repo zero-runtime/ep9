@@ -9,10 +9,12 @@
 //!        byte 1 = k       k mod 9 cut points
 //!        k u16 LE cut offsets (each mod the data length + 1), then the data
 //! checks: 1 no panic
-//!         2 the whole run and the cut run give the same transcript
-//!         3 no accept of a refused form: a plain rescan of each Head's raw bytes
-//!         4 each Body equals what a simple strict reading of the input finds at stream
-//!           offset released_total() + head length
+//!         2 the whole run and the cut run give the same transcript; in the cut run the first
+//!           Busy of a piece waits for the next piece (the IO layer may read ahead)
+//!         3 no accept of a refused form: a plain rescan of each Head's raw bytes (F1 to F12,
+//!           F18 to F21)
+//!         4 each Body equals what a strict plain reading of the input finds at stream offset
+//!           released_total() + head length (F1, F13 to F17 in chunk lines and trailers)
 //!         5 every Reject is 400, 413, 431 or 505, and sticky; every Close is sticky
 //!         6 at most 2 x (data length) + 16 events per run (a hang is a failure)
 //! ```
@@ -133,8 +135,14 @@ pub fn run(limits: Limits, data: &[u8], pieces: &[&[u8]]) -> Result<Vec<Step>, S
     let mut events = 0usize;
     // The stream offset and kind of the body that the last head announced.
     let mut body_at: Option<(usize, BodyKind)> = None;
-    for piece in pieces {
+    // A Busy that waits for the next piece: that feed must give Busy again.
+    let mut held = false;
+    for (i, piece) in pieces.iter().enumerate() {
+        let more = i + 1 < pieces.len();
         let mut ev = conn.feed(piece);
+        if held && ev != Event::Busy {
+            return Err(format!("a feed while Busy gave {ev:?}"));
+        }
         loop {
             events += 1;
             if events > cap {
@@ -225,6 +233,13 @@ pub fn run(limits: Limits, data: &[u8], pieces: &[&[u8]]) -> Result<Vec<Step>, S
                     if conn.wants_read() {
                         return Err("wants_read while Busy".into());
                     }
+                    // The IO layer may read ahead: the first Busy of a piece waits for the next
+                    // piece (not the Busy that its feed gives again).
+                    if more && !held {
+                        held = true;
+                        break;
+                    }
+                    held = false;
                     conn.release();
                     ev = conn.next();
                 }
@@ -327,20 +342,7 @@ fn rescan(raw: &[u8], lim: &Limits) -> Result<Seen, String> {
         if line.is_empty() {
             return Err("an empty line inside the head".into());
         }
-        let colon = line
-            .iter()
-            .position(|&b| b == b':')
-            .ok_or("a header line with no colon")?;
-        let (name, value) = (&line[..colon], &line[colon + 1..]);
-        if name.is_empty() || !name.iter().all(|&b| is_tchar(b)) {
-            return Err(
-                "a header name that is not a token (a fold, or a space before the colon)".into(),
-            );
-        }
-        if value.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7f) {
-            return Err("a control byte in a value".into());
-        }
-        let value = trim(value);
+        let (name, value) = field(line)?;
         if name.eq_ignore_ascii_case(b"content-length") {
             cl.push(value);
         } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
@@ -394,9 +396,108 @@ fn rescan(raw: &[u8], lim: &Limits) -> Result<Seen, String> {
     })
 }
 
-/// The body at stream offset `at` of `data`, read plainly: the `Length` bytes, or the chunk
-/// data up to the last chunk and the trailer section (lines up to an empty one). `Ok(None)`: the
-/// input ends first. `Ok(Some((body, n)))`: `n` stream bytes hold the body and its framing.
+/// A field line without its CR LF (F5 to F7): a token name directly before `:`, then a value
+/// with no CTL other than HTAB. The value comes back without its leading and trailing SP and
+/// HTAB.
+fn field(line: &[u8]) -> Result<(&[u8], &[u8]), String> {
+    let colon = line
+        .iter()
+        .position(|&b| b == b':')
+        .ok_or("a field line with no colon")?;
+    let (name, value) = (&line[..colon], &line[colon + 1..]);
+    if name.is_empty() || !name.iter().all(|&b| is_tchar(b)) {
+        return Err(
+            "a field name that is not a token (a fold, or a space before the colon)".into(),
+        );
+    }
+    if value.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+        return Err("a control byte in a field value".into());
+    }
+    Ok((name, trim(value)))
+}
+
+/// `s` without its leading SP and HTAB (BWS).
+fn skip_bws(s: &[u8]) -> &[u8] {
+    let n = s.iter().take_while(|&&b| b == b' ' || b == b'\t').count();
+    &s[n..]
+}
+
+/// The number of token bytes at the start of `s`.
+fn token_len(s: &[u8]) -> usize {
+    s.iter().take_while(|&&b| is_tchar(b)).count()
+}
+
+/// The bytes after the quoted-string at the start of `s` (`s[0]` is `"`): qdtext is HTAB, SP,
+/// 0x21, 0x23-0x5B, 0x5D-0x7E or 0x80-0xFF; a quoted-pair is `\` and HTAB, SP, 0x21-0x7E or
+/// 0x80-0xFF.
+fn after_quoted(s: &[u8]) -> Result<&[u8], String> {
+    let text = |c: u8| c == b'\t' || c == b' ' || c >= 0x80;
+    let mut i = 1;
+    loop {
+        match s.get(i) {
+            None => return Err("an open quoted-string".into()),
+            Some(b'"') => return Ok(&s[i + 1..]),
+            Some(b'\\') => match s.get(i + 1) {
+                Some(&c) if text(c) || (0x21..=0x7e).contains(&c) => i += 2,
+                _ => return Err("a bad quoted-pair".into()),
+            },
+            Some(&c) if text(c) || c == 0x21 || (0x23..=0x5b).contains(&c) => i += 1,
+            Some(&c) if (0x5d..=0x7e).contains(&c) => i += 1,
+            Some(_) => return Err("a bad byte in a quoted-string".into()),
+        }
+    }
+}
+
+/// The size of a chunk line (its text, no CR LF) by the F13 grammar, read apart from
+/// `src/chunked.rs`: `1*16HEXDIG *( BWS ";" BWS token [ BWS "=" BWS ( token / quoted-string ) ] )`.
+fn chunk_size(line: &[u8]) -> Result<u64, String> {
+    let digits = line.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+    if digits == 0 || digits > 16 {
+        return Err(format!("a chunk size of {digits} digits"));
+    }
+    let size = u64::from_str_radix(
+        std::str::from_utf8(&line[..digits]).map_err(|e| e.to_string())?,
+        16,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut ext = &line[digits..];
+    while !ext.is_empty() {
+        let name = skip_bws(
+            skip_bws(ext)
+                .strip_prefix(b";")
+                .ok_or("a chunk line with a byte that is not ';' after the size")?,
+        );
+        let n = token_len(name);
+        if n == 0 {
+            return Err("a chunk extension with no name".into());
+        }
+        ext = &name[n..];
+        if let Some(value) = skip_bws(ext).strip_prefix(b"=") {
+            let value = skip_bws(value);
+            ext = if value.first() == Some(&b'"') {
+                after_quoted(value)?
+            } else {
+                let n = token_len(value);
+                if n == 0 {
+                    return Err(
+                        "a chunk extension value that is not a token or a quoted-string".into(),
+                    );
+                }
+                &value[n..]
+            };
+        }
+    }
+    Ok(size)
+}
+
+/// The body at stream offset `at` of `data`, read plainly and strictly, apart from
+/// `src/chunked.rs`: the `Length` bytes; or the chunks (each chunk line CR LF only, at most
+/// `max_head` bytes, by the F13 grammar; the size total at most `max_body` at each size line;
+/// CR LF after the data), then the trailer section (CR LF only, at most `max_head` bytes; once
+/// it is whole, at most `max_headers` lines, each a field line). As in the `Conn`, a line or
+/// a section is judged when it is whole, but a bare CR or LF and the size limits refuse at
+/// once. `Ok(None)`: the input ends first. `Ok(Some((body, n)))`: `n` stream bytes hold the
+/// body and its framing.
 fn read_body(
     data: &[u8],
     at: usize,
@@ -411,25 +512,21 @@ fn read_body(
             Ok(rest.get(..n).map(|b| (b.to_vec(), n)))
         }
         BodyKind::Chunked => {
-            let line_end = |s: &[u8]| s.windows(2).position(|w| w == b"\r\n");
             let mut at = 0;
             let mut body = Vec::new();
+            let mut total = 0u64;
             loop {
-                let s = rest.get(at..).unwrap_or_default();
-                let Some(end) = line_end(s) else {
+                let line = crlf_line(rest.get(at..).unwrap_or_default(), lim.max_head)
+                    .map_err(|e| format!("a chunk line: {e}"))?;
+                let Some((line, n)) = line else {
                     return Ok(None);
                 };
-                let line = &s[..end];
-                let digits = line.iter().take_while(|b| b.is_ascii_hexdigit()).count();
-                if digits == 0 || digits > 16 {
-                    return Err("a chunk size of 0 or more than 16 digits".into());
-                }
-                let size = u64::from_str_radix(
-                    std::str::from_utf8(&line[..digits]).map_err(|e| e.to_string())?,
-                    16,
-                )
-                .map_err(|e| e.to_string())?;
-                at += end + 2;
+                at += n;
+                let size = chunk_size(line)?;
+                total = total
+                    .checked_add(size)
+                    .filter(|&t| t <= lim.max_body)
+                    .ok_or("the chunk sizes are over the body limit")?;
                 if size == 0 {
                     break;
                 }
@@ -438,9 +535,6 @@ fn read_body(
                     return Ok(None);
                 };
                 body.extend_from_slice(chunk);
-                if body.len() as u64 > lim.max_body {
-                    return Err("the chunk data is over the body limit".into());
-                }
                 at += size;
                 match rest.get(at..).unwrap_or_default() {
                     [] | [b'\r'] => return Ok(None),
@@ -448,16 +542,32 @@ fn read_body(
                     _ => return Err("no CR LF after chunk data".into()),
                 }
             }
+            let section = at;
+            let mut lines = Vec::new();
             loop {
-                let s = rest.get(at..).unwrap_or_default();
-                let Some(end) = line_end(s) else {
+                let left = lim.max_head.saturating_sub(at - section);
+                let line = crlf_line(rest.get(at..).unwrap_or_default(), left)
+                    .map_err(|e| format!("the trailer section: {e}"))?;
+                let Some((line, n)) = line else {
                     return Ok(None);
                 };
-                at += end + 2;
-                if end == 0 {
-                    return Ok(Some((body, at)));
+                at += n;
+                if line.is_empty() {
+                    break;
                 }
+                lines.push(line);
             }
+            if lines.len() > lim.max_headers {
+                return Err(format!(
+                    "{} trailer lines, over {}",
+                    lines.len(),
+                    lim.max_headers
+                ));
+            }
+            for line in lines {
+                field(line).map_err(|e| format!("a trailer line: {e}"))?;
+            }
+            Ok(Some((body, at)))
         }
     }
 }
