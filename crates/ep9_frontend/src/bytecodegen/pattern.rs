@@ -427,7 +427,7 @@ impl<'a, 's> FnGen<'a, 's> {
             .elements
             .iter()
             .map(|e| {
-                e.as_ref().map(|p| {
+                e.as_binding_pattern().map(|p| {
                     let (t, d) = split_binding(p);
                     (Target::Bind(t, mode), d)
                 })
@@ -445,7 +445,7 @@ impl<'a, 's> FnGen<'a, 's> {
             .elements
             .iter()
             .map(|e| {
-                e.as_ref().map(|t| {
+                e.as_assignment_target_maybe_default().map(|t| {
                     let (t, d) = split_maybe_default(t);
                     (Target::Assign(t), d)
                 })

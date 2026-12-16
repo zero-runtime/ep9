@@ -6,15 +6,16 @@ use std::collections::HashMap;
 
 use oxc_ast::ast::BlockStatement;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, AssignmentTarget, BindingIdentifier, BindingPattern, CallExpression,
-    CatchClause, Class, ClassElement, ClassHeritage, ClassType, ExportAllDeclaration,
-    ExportDeclaration, ExportDefaultDeclaration, ExportDefaultDeclarationKind,
-    ExportFromDeclaration, ExportNamedDeclaration, Expression, ForInStatement, ForOfStatement,
-    ForStatement, ForStatementInit, ForStatementLeft, FormalParameters, Function, FunctionType,
-    IdentifierReference, IfStatement, ImportDeclaration, ImportDeclarationSpecifier,
-    MethodDefinitionKind, ModuleExportName, NewTarget, ObjectProperty, PrivateFieldExpression,
-    PrivateInExpression, Program, PropertyKey, PropertyKind, Statement, Super, SwitchStatement,
-    ThisExpression, VariableDeclaration, VariableDeclarationKind, WithStatement,
+    ArrayPatternElement, ArrowFunctionExpression, AssignmentTarget, BindingIdentifier,
+    BindingPattern, CallExpression, CatchClause, Class, ClassElement, ClassHeritage, ClassType,
+    ExportAllDeclaration, ExportDeclaration, ExportDefaultDeclaration,
+    ExportDefaultDeclarationKind, ExportFromDeclaration, ExportNamedDeclaration, Expression,
+    ForInStatement, ForOfStatement, ForStatement, ForStatementInit, ForStatementLeft,
+    FormalParameters, Function, FunctionType, IdentifierReference, IfStatement, ImportDeclaration,
+    ImportDeclarationSpecifier, MethodDefinitionKind, ModuleExportName, NewTarget,
+    ObjectMethodKind, ObjectMethodProperty, PrivateFieldExpression, PrivateInExpression, Program,
+    PropertyKey, Statement, Super, SwitchStatement, ThisExpression, VariableDeclaration,
+    VariableDeclarationKind, WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{ScopeFlags, Scoping};
@@ -591,7 +592,11 @@ impl<'a> Builder<'a> {
                     }
                 }
                 BindingPattern::ArrayPattern(array) => {
-                    for element in array.elements.iter().flatten() {
+                    for element in array
+                        .elements
+                        .iter()
+                        .filter_map(ArrayPatternElement::as_binding_pattern)
+                    {
                         self.decl_pattern(element, decl);
                     }
                     if let Some(rest) = &array.rest {
@@ -1596,22 +1601,16 @@ impl<'a> Visit<'a> for Builder<'a> {
         self.strict = saved_strict;
     }
 
-    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
+    fn visit_object_method_property(&mut self, it: &ObjectMethodProperty<'a>) {
         let kind = match it.kind {
-            PropertyKind::Get => Some(FunctionKind::Getter),
-            PropertyKind::Set => Some(FunctionKind::Setter),
-            PropertyKind::Init if it.method => Some(FunctionKind::Method),
-            PropertyKind::Init => None,
+            ObjectMethodKind::Method => FunctionKind::Method,
+            ObjectMethodKind::Get => FunctionKind::Getter,
+            ObjectMethodKind::Set => FunctionKind::Setter,
         };
-        match (kind, &it.value) {
-            (Some(kind), Expression::FunctionExpression(f)) => {
-                if it.key.is_computed() {
-                    self.visit_property_key(&it.key);
-                }
-                self.function(f, kind, false);
-            }
-            _ => walk::walk_object_property(self, it),
+        if it.key.is_computed() {
+            self.visit_property_key(&it.key);
         }
+        self.function(&it.value, kind, false);
     }
 
     // Declarations.

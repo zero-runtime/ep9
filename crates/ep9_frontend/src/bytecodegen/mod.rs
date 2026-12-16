@@ -42,8 +42,8 @@ use ep9_bytecode::{
     ScopeFlags, UnitBuilder, UnitOptions, UnitString, VariableMode, VerifiedUnit,
 };
 use oxc_ast::ast::{
-    ArrowFunctionExpression, Class, Expression, FormalParameters, Function, MethodDefinition,
-    MethodDefinitionKind, ObjectProperty, Program, PropertyKind,
+    ArrowFunctionExpression, Class, FormalParameters, Function, MethodDefinition,
+    MethodDefinitionKind, ObjectMethodProperty, Program,
 };
 use oxc_ast_visit::{Visit, walk};
 
@@ -660,14 +660,10 @@ impl<'a> Visit<'a> for SourceTextWalk<'_> {
         walk::walk_method_definition(self, it);
     }
 
-    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
-        if (it.method || it.kind != PropertyKind::Init)
-            && let Expression::FunctionExpression(f) = &it.value
-        {
-            // PropertyDefinition : MethodDefinition: the whole property.
-            self.at.push((f.span.start, ByteSpan::of(it.span)));
-        }
-        walk::walk_object_property(self, it);
+    fn visit_object_method_property(&mut self, it: &ObjectMethodProperty<'a>) {
+        // PropertyDefinition : MethodDefinition: the whole property.
+        self.at.push((it.value.span.start, ByteSpan::of(it.span)));
+        walk::walk_object_method_property(self, it);
     }
 }
 

@@ -1,6 +1,6 @@
-//! A copy of the test suite of the oxc_parser patch 0002 of the pin (the 0.160.0 scout: the set
+//! A copy of the test suite of the oxc_parser patch 0002 of the pin (oxc_parser 0.163.0: the set
 //! of the pin is the folder named by it,
-//! `third_party/patches/oxc/87e38f3270b00341695e02e8aaf681e9e985e4a3/`, file
+//! `third_party/patches/oxc/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/`, file
 //! `0002-parser-recursion-check.patch`; its new file `crates/oxc_parser/tests/recursion_check.rs`),
 //! from the line after this head down to the test `the_copy_follows_patch_0002`.
 //!
@@ -226,28 +226,37 @@ fn a_stop_in_each_cover_walk_stops_the_parse() {
     // stop is the flag and an error that the caller reports or drops) and 2 walks convert it
     // (`cover_expression_to_binding_pattern`, `cover_assignment_target_to_binding_pattern`).
     // A stop at any entry of the parse, in the list, in a walk or in the body, stops the parse.
+    // An assignment in the list (`[{..} = b]`) takes the 2 walks of its target. In TS, a list
+    // with a return type (`(a, [..]): T =>`) is checked first by `is_cover_parameter_list`, which
+    // drops the error of a check: the flag still gives the stop.
     let levels: u32 = 8;
     let n = levels as usize;
+    let js = SourceType::mjs();
     let heads = [
-        format!("({})", deep("[", "a", "]", n)),
-        format!("({})", deep("{a: ", "b", "}", n)),
-        format!("({} = b)", deep("[", "a", "]", n)),
-        format!("([...{}])", deep("[", "a", "]", n)),
-        format!("async ({})", deep("[", "a", "]", n)),
+        (format!("({})", deep("[", "a", "]", n)), js),
+        (format!("({})", deep("{a: ", "b", "}", n)), js),
+        (format!("({} = b)", deep("[", "a", "]", n)), js),
+        (format!("([...{}])", deep("[", "a", "]", n)), js),
+        (format!("async ({})", deep("[", "a", "]", n)), js),
+        (format!("([{} = b])", deep("{a: ", "c", "}", n)), js),
+        (
+            format!("(a, {}): T", deep("[", "b", "]", n)),
+            SourceType::ts(),
+        ),
     ];
-    for (i, head) in heads.iter().enumerate() {
+    for (i, (head, source_type)) in heads.iter().enumerate() {
         let arrow = format!("{head} => 0");
-        let total = count_calls(&arrow, SourceType::mjs());
+        let total = count_calls(&arrow, *source_type);
         if i < 2 {
             // A literal in `( )` with no `=>` stays an expression: the same entries as the list
             // of the arrow head. Each walk has an entry per level after them.
-            let list = count_calls(&format!("{head};"), SourceType::mjs());
+            let list = count_calls(&format!("{head};"), *source_type);
             assert!(
                 total >= list + 2 * levels,
                 "{arrow}: {list} then {total} entries"
             );
         }
-        let never = parse(&arrow, SourceType::mjs(), StopOnce::default());
+        let never = parse(&arrow, *source_type, StopOnce::default());
         assert!(
             !never.stack_limit_hit && !never.fatal_error,
             "{arrow}: {:?}",
@@ -256,7 +265,7 @@ fn a_stop_in_each_cover_walk_stops_the_parse() {
         for at in 1..=total {
             let o = parse(
                 &arrow,
-                SourceType::mjs(),
+                *source_type,
                 StopOnce {
                     at,
                     calls: Cell::new(0),
@@ -346,7 +355,7 @@ fn chains_use_no_stack_per_member() {
 #[test]
 fn the_copy_follows_patch_0002() {
     let patch = include_str!(
-        "../../../third_party/patches/oxc/87e38f3270b00341695e02e8aaf681e9e985e4a3/0002-parser-recursion-check.patch"
+        "../../../third_party/patches/oxc/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/0002-parser-recursion-check.patch"
     );
     let mut lines = patch.lines();
     lines

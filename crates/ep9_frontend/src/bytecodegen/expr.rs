@@ -9,9 +9,9 @@ use oxc_ast::ast::{
     AssignmentTarget, BinaryExpression, BinaryOperator, CallExpression, ChainElement,
     ChainExpression, ComputedMemberExpression, ConditionalExpression, Expression,
     LogicalExpression, LogicalOperator, MemberExpression, NewExpression, ObjectExpression,
-    ObjectPropertyKind, PropertyKey, PropertyKind, SimpleAssignmentTarget, StaticMemberExpression,
-    TaggedTemplateExpression, TemplateLiteral, UnaryExpression, UnaryOperator, UpdateExpression,
-    UpdateOperator,
+    ObjectMethodKind, ObjectMethodProperty, ObjectProperty, ObjectPropertyKind, PropertyKey,
+    SimpleAssignmentTarget, StaticMemberExpression, TaggedTemplateExpression, TemplateLiteral,
+    UnaryExpression, UnaryOperator, UpdateExpression, UpdateOperator,
 };
 use oxc_ast::match_expression;
 use oxc_span::{GetSpan, Span};
@@ -538,10 +538,11 @@ impl<'a, 's> FnGen<'a, 's> {
                 let mut props = Vec::with_capacity(o.properties.len());
                 let mut seen: Vec<UnitString> = Vec::with_capacity(o.properties.len());
                 for p in &o.properties {
+                    // A method, getter, setter or spread gives no boilerplate.
                     let ObjectPropertyKind::ObjectProperty(p) = p else {
                         return None;
                     };
-                    if p.kind != PropertyKind::Init || p.key.is_computed() || p.method {
+                    if p.key.is_computed() {
                         return None;
                     }
                     let key = literal::property_name(&p.key)?;
@@ -676,34 +677,36 @@ impl<'a, 's> FnGen<'a, 's> {
             self.b.create_empty_object_literal();
             return Ok(());
         }
-        // The boilerplate: a prefix of plain properties with distinct static keys.
+        // The boilerplate: a prefix of plain properties and methods with distinct static keys
+        // (a method is a deferred entry: its closure is made after the literal).
         let mut entries: Vec<(ConstIndex, Option<ConstIndex>)> = Vec::with_capacity(props.len());
         let mut deferred: Vec<(usize, UnitString)> = Vec::new();
         let mut seen: Vec<UnitString> = Vec::with_capacity(props.len());
         let mut nested = false;
         let mut i = 0;
         while i < props.len() {
-            let ObjectPropertyKind::ObjectProperty(p) = &props[i] else {
-                break;
+            let (key, value) = match &props[i] {
+                ObjectPropertyKind::ObjectProperty(p) => (&p.key, Some(&p.value)),
+                ObjectPropertyKind::MethodProperty(m) => match m.kind {
+                    ObjectMethodKind::Method => (&m.key, None),
+                    ObjectMethodKind::Get | ObjectMethodKind::Set => break,
+                },
+                ObjectPropertyKind::SpreadProperty(_) => break,
             };
-            if p.kind != PropertyKind::Init || p.key.is_computed() {
+            if key.is_computed() {
                 break;
             }
-            let Some(PropertyName::Static(key)) = literal::property_name(&p.key) else {
+            let Some(PropertyName::Static(key)) = literal::property_name(key) else {
                 break;
             };
             if literal::is_proto_key(&key) || seen.contains(&key) {
                 break;
             }
-            let v = if p.method {
-                None
-            } else {
-                self.boilerplate_value(&p.value, 0)
-            };
+            let v = value.and_then(|value| self.boilerplate_value(value, 0));
             nested |= v.is_some()
                 && matches!(
-                    p.value,
-                    Expression::ArrayExpression(_) | Expression::ObjectExpression(_)
+                    value,
+                    Some(Expression::ArrayExpression(_) | Expression::ObjectExpression(_))
                 );
             let k = self.b.string_constant(key.clone());
             if v.is_none() {
@@ -741,10 +744,17 @@ impl<'a, 's> FnGen<'a, 's> {
                 .star(obj);
         }
         for (j, key) in deferred {
-            let ObjectPropertyKind::ObjectProperty(p) = &props[j] else {
-                unreachable!("deferred entries are properties");
-            };
-            self.object_value(p, obj, Some(key.clone()))?;
+            match &props[j] {
+                ObjectPropertyKind::ObjectProperty(p) => {
+                    self.named_value(&p.value, Some(key.clone()))?
+                }
+                ObjectPropertyKind::MethodProperty(m) => {
+                    self.method_value(m, obj, Some(key.clone()))?
+                }
+                ObjectPropertyKind::SpreadProperty(_) => {
+                    unreachable!("deferred entries are properties and methods")
+                }
+            }
             let k = self.b.string_constant(key);
             let s = self.slot(FeedbackSlotKind::DefineNamedOwn);
             self.b.define_named_own_property(obj, k, s);
@@ -760,6 +770,7 @@ impl<'a, 's> FnGen<'a, 's> {
                     );
                 }
                 ObjectPropertyKind::ObjectProperty(p) => self.object_property(p, obj)?,
+                ObjectPropertyKind::MethodProperty(m) => self.object_method(m, obj)?,
             }
         }
         self.b.ldar(obj);
@@ -767,40 +778,31 @@ impl<'a, 's> FnGen<'a, 's> {
         Ok(())
     }
 
-    /// `acc = value of p` (a method closure gets its home object when it uses `super`).
-    fn object_value(
+    /// `acc = the closure of the method m` (it gets its home object when it uses `super`).
+    fn method_value(
         &mut self,
-        p: &'a oxc_ast::ast::ObjectProperty<'a>,
+        m: &'a ObjectMethodProperty<'a>,
         obj: Register,
         name: Option<UnitString>,
     ) -> Gen {
-        if p.method || p.kind != PropertyKind::Init {
-            let Expression::FunctionExpression(f) = &p.value else {
-                return Err(super::internal("method without a function"));
-            };
-            let id = self.closure(f, name)?;
-            self.create_closure(id);
-            if self.sa.function(id).home_object.is_some() {
-                let m = self.mark();
-                let t = self.temp();
-                self.b.star(t);
-                self.runtime_with(RuntimeId::SetHomeObject, &[t, obj]);
-                self.b.ldar(t);
-                self.release(m);
-            }
-            Ok(())
-        } else {
-            self.named_value(&p.value, name)
+        let id = self.closure(&m.value, name)?;
+        self.create_closure(id);
+        if self.sa.function(id).home_object.is_some() {
+            let mark = self.mark();
+            let t = self.temp();
+            self.b.star(t);
+            self.runtime_with(RuntimeId::SetHomeObject, &[t, obj]);
+            self.b.ldar(t);
+            self.release(mark);
         }
+        Ok(())
     }
 
-    fn object_property(&mut self, p: &'a oxc_ast::ast::ObjectProperty<'a>, obj: Register) -> Gen {
+    fn object_property(&mut self, p: &'a ObjectProperty<'a>, obj: Register) -> Gen {
         let m = self.mark();
         let name = literal::property_name(&p.key);
         // `__proto__: v` sets the prototype.
-        if p.kind == PropertyKind::Init
-            && !p.key.is_computed()
-            && !p.method
+        if !p.key.is_computed()
             && !p.shorthand
             && matches!(&name, Some(PropertyName::Static(k)) if literal::is_proto_key(k))
         {
@@ -809,52 +811,69 @@ impl<'a, 's> FnGen<'a, 's> {
             self.release(m);
             return Ok(());
         }
+        match name {
+            Some(PropertyName::Static(key)) => {
+                self.named_value(&p.value, Some(key.clone()))?;
+                let k = self.b.string_constant(key);
+                let s = self.slot(FeedbackSlotKind::DefineNamedOwn);
+                self.b.define_named_own_property(obj, k, s);
+            }
+            None => {
+                let key = self.property_key_to_reg(&p.key)?;
+                let anonymous = self.keyed_named_value(&p.value, key)?;
+                let s = self.slot(FeedbackSlotKind::DefineKeyedOwn);
+                self.b
+                    .define_keyed_own_property_in_literal(obj, key, u8::from(anonymous), s);
+            }
+        }
+        self.release(m);
+        Ok(())
+    }
+
+    /// A method, getter or setter of an object literal.
+    fn object_method(&mut self, p: &'a ObjectMethodProperty<'a>, obj: Register) -> Gen {
+        let m = self.mark();
+        let name = literal::property_name(&p.key);
         match p.kind {
-            PropertyKind::Init => match name {
+            ObjectMethodKind::Method => match name {
                 Some(PropertyName::Static(key)) => {
-                    self.object_value(p, obj, Some(key.clone()))?;
+                    self.method_value(p, obj, Some(key.clone()))?;
                     let k = self.b.string_constant(key);
                     let s = self.slot(FeedbackSlotKind::DefineNamedOwn);
                     self.b.define_named_own_property(obj, k, s);
                 }
-                _ => {
+                None => {
                     let key = self.property_key_to_reg(&p.key)?;
-                    let anonymous = if p.method {
-                        self.object_value(p, obj, None)?;
-                        true
-                    } else {
-                        self.keyed_named_value(&p.value, key)?
-                    };
+                    self.method_value(p, obj, None)?;
                     let s = self.slot(FeedbackSlotKind::DefineKeyedOwn);
-                    self.b
-                        .define_keyed_own_property_in_literal(obj, key, u8::from(anonymous), s);
+                    self.b.define_keyed_own_property_in_literal(obj, key, 1, s);
                 }
             },
-            PropertyKind::Get | PropertyKind::Set => {
+            ObjectMethodKind::Get | ObjectMethodKind::Set => {
                 let args = self.temps(4);
                 self.b.mov(obj, args.get(0));
                 let fn_name = match &name {
                     Some(PropertyName::Static(key)) => {
                         let k = self.b.string_constant(key.clone());
                         self.b.lda_constant(k).star(args.get(1));
-                        let prefix = if p.kind == PropertyKind::Get {
+                        let prefix = if p.kind == ObjectMethodKind::Get {
                             "get "
                         } else {
                             "set "
                         };
                         Some(literal::prefixed(prefix, key))
                     }
-                    _ => {
+                    None => {
                         self.property_key_into(&p.key, args.get(1))?;
                         None
                     }
                 };
-                let (fn_reg, other) = if p.kind == PropertyKind::Get {
+                let (fn_reg, other) = if p.kind == ObjectMethodKind::Get {
                     (args.get(2), args.get(3))
                 } else {
                     (args.get(3), args.get(2))
                 };
-                self.object_value(p, obj, fn_name)?;
+                self.method_value(p, obj, fn_name)?;
                 self.b.star(fn_reg).lda_undefined().star(other);
                 self.runtime(RuntimeId::DefineAccessorInLiteral, args);
             }

@@ -31,7 +31,6 @@ ryu 1.0.23
 scopeguard 1.2.0
 serde_json 1.0.154
 simd-json 0.18.1
-simdutf8 0.1.5
 thiserror 2.0.21
 thiserror-impl 2.0.21
 tracing-attributes 0.1.31

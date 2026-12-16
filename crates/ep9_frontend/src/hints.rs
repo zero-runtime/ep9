@@ -78,11 +78,11 @@ use oxc_ast::ast::{
     AwaitExpression, BinaryExpression, BindingIdentifier, BindingPattern, CallExpression, Class,
     ComputedMemberExpression, ConditionalExpression, Expression, FormalParameter, Function,
     IdentifierReference, JSXAttributeValue, JSXChild, JSXMemberExpressionObject, LogicalExpression,
-    MethodDefinition, NewExpression, NumericLiteral, ObjectExpression, ObjectProperty,
+    MethodDefinition, NewExpression, NumericLiteral, ObjectExpression, ObjectMethodProperty,
     ParenthesizedExpression, PrivateFieldExpression, Program, PropertyDefinition, PropertyKey,
-    PropertyKind, Statement, StaticMemberExpression, StringLiteral, TSAsExpression,
-    TSImportTypeQualifier, TSNamespaceDeclarationBody, TSNonNullExpression, TSType, TSTypeName,
-    TemplateLiteral, ThisExpression, UnaryExpression, UpdateExpression, VariableDeclarator,
+    Statement, StaticMemberExpression, StringLiteral, TSAsExpression, TSImportTypeQualifier,
+    TSNamespaceDeclarationBody, TSNonNullExpression, TSType, TSTypeName, TemplateLiteral,
+    ThisExpression, UnaryExpression, UpdateExpression, VariableDeclarator,
 };
 use oxc_ast::{AstKind, AstType, match_expression};
 use oxc_ast_visit::{Visit, walk};
@@ -313,7 +313,7 @@ fn path_goal(path: &str) -> Option<Goal> {
 /// The TS kinds whose subtree the R13 joiner counted as a type (`is_type_kind` of
 /// `docs/research/artifacts/tsrs-type-oracle/joiner/src/main.rs`), besides every `TS*Type`
 /// kind: no node in such a subtree is a value key. The list is the R13 list as written:
-/// `TSTupleElement` is no `AstType` of oxc 0.160, so that name matches no node.
+/// `TSTupleElement` is no `AstType` of oxc 0.163, so that name matches no node.
 const TYPE_KINDS: [&str; 23] = [
     "TSTypeAnnotation",
     "TSTypeReference",
@@ -647,13 +647,9 @@ impl<'a> Visit<'a> for JoinWalk {
     }
 
     // The function of an object method, getter or setter is its body holder (R13).
-    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
-        if (it.method || it.kind != PropertyKind::Init)
-            && let Expression::FunctionExpression(f) = &it.value
-        {
-            self.holders.push((f.span.start, f.span.end));
-        }
-        walk::walk_object_property(self, it);
+    fn visit_object_method_property(&mut self, it: &ObjectMethodProperty<'a>) {
+        self.holders.push((it.value.span.start, it.value.span.end));
+        walk::walk_object_method_property(self, it);
     }
 
     fn visit_this_expression(&mut self, it: &ThisExpression) {
@@ -1409,8 +1405,8 @@ mod tests {
 
     /// The key forms (the DEPS-BUMP-3 PropertyKey list: "a", 1, 1.5, 1e21, 0x10, 1_000, .5,
     /// 1n, 0x1n) in an object literal, a getter, a class field, a class method and an object
-    /// pattern, at oxc 0.160.0 (the same list as at 0.158.0, where these keys were literal
-    /// expressions; at 0.160.0 they are the static key variants): a string or number key is a
+    /// pattern, at oxc 0.163.0 (the same list as at 0.158.0, where these keys were literal
+    /// expressions; since 0.160.0 they are the static key variants): a string or number key is a
     /// literal node; a BigInt key and a name key give no `NodeKind` key, only an `ANY_NODE` key
     /// (a record there is a kind mismatch, S3); a computed key gives its expression's nodes. An
     /// oxc change of the key forms changes this list (or fails to compile in

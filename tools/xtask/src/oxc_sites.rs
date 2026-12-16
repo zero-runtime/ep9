@@ -2505,7 +2505,7 @@ fn idents(ts: &TokenStream, out: &mut BTreeMap<Use, usize>) {
 // that takes all of its tokens (literal tokens, groups, `$name:kind` fragments by the syn
 // parser of that kind, `$( .. ) sep op` repetitions, greedy, no backtracking) and writes the
 // transcriber with the bound tokens. That is enough for the 10 macros of oxc_parser 0.160.0
-// (8 at 0.158.0: 0.160.0 drops `ascii_identifier_handler!` and adds `token_handlers!`,
+// and 0.163.0 (8 at 0.158.0: 0.160.0 drops `ascii_identifier_handler!` and adds `token_handlers!`,
 // `handle_plain_string_literal!` and `handle_string_literal_rest!`); a call that no rule takes
 // is an error for an item macro (exit 2) and an over-count for a macro in a body (every
 // identifier of its rules is an edge).
