@@ -25,6 +25,9 @@ moved text moved
 source after move TypeError  "Body is unusable: Body has already been read"
 to GET TypeError  "Request with GET/HEAD method cannot have body." false
 clone both both
+init is a request POST http://b.test/ [["content-type","text/plain;charset=UTF-8"],["x-a","1"]] false false
+init is a request text x true true
+init is a GET request GET http://b.test/ no-store same-origin true
 handle no duplex TypeError  "RequestInit: duplex option is required when sending a body."
 handle with duplex from a response
 wrong receiver TypeError ERR_INVALID_THIS "Illegal invocation"

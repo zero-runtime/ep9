@@ -66,6 +66,21 @@ const post = (body, more) => new Request('http://a/p', { method: 'POST', body, .
   const c = post('both');
   const c2 = c.clone();
   print('clone', await c.text(), await c2.text());
+  // A Request as the init of a new Request: its method, headers and body come along.
+  const src = post('x', { headers: { 'X-A': '1' } });
+  try {
+    const r = new Request('http://b.test/', src);
+    print('init is a request', r.method, r.url, show([...r.headers]), src.bodyUsed, r.bodyUsed);
+    print('init is a request text', await r.text(), src.bodyUsed, r.bodyUsed);
+  } catch (e) {
+    print('init is a request', err(e));
+  }
+  try {
+    const r = new Request('http://b.test/', new Request('http://a.test/', { cache: 'no-store', mode: 'same-origin' }));
+    print('init is a GET request', r.method, r.url, r.cache, r.mode, r.body === null);
+  } catch (e) {
+    print('init is a GET request', err(e));
+  }
   // A Response body handle as a request body: undici needs duplex.
   const h = new Response('from a response').body;
   try {

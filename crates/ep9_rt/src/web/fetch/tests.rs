@@ -441,6 +441,7 @@ const res = new Response('body', { status: 201, headers: h });
 const req = new Request('http://a.example/x', { method: 'post', body: new Uint8Array([104, 105]), headers: [['A', '1']] });
 (async () => {
   print(await res.text(), res.status, JSON.stringify([...res.headers].length), await req.text(), req.url, req.method, JSON.stringify([...req.headers]));
+  print(JSON.stringify(await new Response('﻿﻿hi').text()));
 })();
 "#;
 
@@ -449,7 +450,8 @@ fn patched_built_ins_do_not_change_results() {
     check(
         PATCHED,
         "v [\"a\",\"b\"] [[\"accept\",\"x, y\"],[\"set-cookie\",\"a\"],[\"set-cookie\",\"b\"],[\"x-y\",\"v\"]]\n\
-         body 201 5 hi http://a.example/x POST [[\"a\",\"1\"]]\n",
+         body 201 5 hi http://a.example/x POST [[\"a\",\"1\"]]\n\
+         \"hi\"\n",
     );
 }
 
