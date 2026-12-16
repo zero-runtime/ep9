@@ -36,3 +36,4 @@ R40 itself changed in 2 lines: line 6 links the 5 tags to the copies here, and l
 - The copies of repo files that scout 5 read (`_37-roadmap-r37.md`, `_lanes.md`, `_routes-new.tsv`, `_39.md`, `_09.md`): copies of repo files at cce026f8, with the same line numbers.
 - The data files under `S/` that scout 1 read (data pack 1 `PROGRESS.md`, the JetStream run files, the GR-10 outputs) and the hono scan script of scout 2.
 - The orchestrator log and the engine clones.
+- The Azure VM notes and setup script that `scout-http.md` cites in its method table (rows Host and Versions): `infra/azure/README.md` (lines 20-21 and 72; the cite `README.md:72` is this file) and `infra/azure/bootstrap.sh` (line 20). The folder `infra/azure/` was never committed.
