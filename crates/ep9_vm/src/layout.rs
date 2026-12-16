@@ -618,7 +618,7 @@ pub struct RuntimeTableTail {
     /// (not 0). A construct reads new.target from the accumulator word [`CX_OUT_ACC`]. The
     /// step result rule: the result of a call that ran to its end (a host function, form N
     /// code, a function of another realm), or 0 with the callee's first state (accumulator
-    /// undefined), a handler or the `Exit` stub. Another opcode is an internal error.
+    /// undefined), a handler or the `Exit` stub. An internal error (another opcode) walks on too.
     pub call_push: RtFn1,
 }
 

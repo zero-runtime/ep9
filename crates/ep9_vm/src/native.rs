@@ -2786,13 +2786,13 @@ native_fns! {
         let (cx, pc) = unsafe { enter(cx, fp, off) };
         let Some(pc) = pc else {
             bad_offset(cx, off);
-            return step_exit(cx, fp);
+            return push_error(cx, fp, None);
         };
         #[cfg(debug_assertions)]
         {
             if !insn_start(fp, off) {
                 not_a_start(cx, off);
-                return step_exit(cx, fp);
+                return push_error(cx, fp, Some(pc));
             }
         }
         let Some((insn, _)) = site_insn(fp, off, is_call_seam) else {
@@ -2803,7 +2803,7 @@ native_fns! {
                  to the call_push entry"
             );
             throw_error(cx, ErrorKind::Error, &msg);
-            return step_exit(cx, fp);
+            return push_error(cx, fp, Some(pc));
         };
         let marker = (resume as usize).wrapping_sub(crate::interp::MARKER_LEN) as *const u8;
         // Debug builds read the marker byte R.
@@ -2817,7 +2817,7 @@ native_fns! {
                  follows no resume marker, to the call_push entry"
             );
             throw_error(cx, ErrorKind::Error, &msg);
-            return step_exit(cx, fp);
+            return push_error(cx, fp, Some(pc));
         }
         let construct = matches!(insn.opcode, Opcode::Construct | Opcode::ConstructWithSpread);
         let acc = if construct { cx.tier.out_acc } else { UNDEFINED };
@@ -2845,7 +2845,7 @@ native_fns! {
                     let msg = "ep9 internal error: the call_push entry found no frame above \
                                its frame";
                     throw_error(cx, ErrorKind::Error, msg);
-                    return step_exit(cx, fp);
+                    return push_error(cx, fp, Some(pc));
                 }
             }
         }
@@ -2897,4 +2897,21 @@ unsafe fn step_return_pc(fp: *mut u64) -> u64 {
 unsafe fn resume_as_return_pc(fp: *mut u64, marker: *const u8) {
     // SAFETY: caller contract: the header slot of a live frame.
     unsafe { *fp.offset(slot::RETURN_PC) = crate::frame::native_of(marker) };
+}
+
+// ---- the T1 CALL car: an internal error of entry 22 --------------------------------------
+//
+// At the end of the file, so no cited line above moves.
+
+/// The step result of an internal error of entry 22 `call_push` (already thrown) at `pc` of
+/// frame `fp` (`None`: an offset outside the bytecode, so the function's start, as entry 7):
+/// the full walk (`error::unwind`), as for a JS throw in the call. Only form T code calls entry
+/// 22, and the caller of a form T frame is a VM frame, so a handler below `fp` in the same T0
+/// run catches the error; with no handler, the `Exit` stub with accumulator 0. (The `Exit`
+/// state of [`step_exit`] is for a form N frame, whose caller is Rust.)
+fn push_error(cx: &mut Cx, fp: *mut u64, pc: Option<*const u8>) -> u64 {
+    let pc = pc.unwrap_or(FrameRef(fp).info().code);
+    let a = crate::error::unwind(cx, fp, pc);
+    let to = (cx.out_fp, cx.out_pc, a);
+    crate::interp::dsl::step_result(cx, fp, core::ptr::null(), to)
 }
