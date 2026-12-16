@@ -83,6 +83,10 @@ impl TurnHost for Rec {
                 self.log.push(format!("drain@{now}"));
                 return Turn::Continue;
             }
+            Task::Io { handle, token } => {
+                self.log.push(format!("io {handle} {token}@{now}"));
+                return Turn::Continue;
+            }
         };
         let name = self.names.get(&id).cloned().unwrap_or_else(|| "?".into());
         self.log.push(format!("{name}@{now}"));
@@ -619,13 +623,13 @@ fn no_io_runtime_before_the_first_io_handle() {
     });
     assert_eq!(r.run(RunMode::Default), Stop::Done);
     assert_eq!(log(&r), "completion 3 Ok(0) i@0 t@5");
-    assert!(!r.lp.reactor.borrow().io_started());
+    assert!(!r.lp.io_started());
     let a =
         r.lp.reactor
             .borrow_mut()
             .io_handle()
             .expect("an IO runtime");
-    assert!(r.lp.reactor.borrow().io_started());
+    assert!(r.lp.io_started());
     let b =
         r.lp.reactor
             .borrow_mut()

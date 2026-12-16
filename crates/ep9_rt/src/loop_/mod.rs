@@ -12,10 +12,12 @@
 //!    2 PENDING  completions left from the last poll                    (stage 4; none yet)
 //!    3 POLL     timeout 0 if immediates wait; else the next due time; else no limit
 //!               (at most WAITER_SLICE while an Atomics.waitAsync waiter is pending)
-//!               reactor.wait ─► completions ─► one turn each; a drain turn if waiters wait
+//!               reactor.wait ─► IO events (net/; a byte handler may push Task::Io), then
+//!               completions ─► one turn each; a drain turn if waiters wait
+//!               (no limit while only ops or open sockets keep the loop alive)
 //!    4 CHECK    the immediates queued when the phase began ─► one turn each
 //!    5 CLOSE    close callbacks                                       (stage 4; none yet)
-//!  alive() = ref'd timers + immediates + pending ops > 0
+//!  alive() = ref'd timers + immediates + pending ops + open sockets > 0
 //!            (an Atomics.waitAsync waiter does not keep the loop alive: node's rule, RT call R3)
 //!
 //!  add_timer: due = clock + delay      (a fresh read, as node's setTimeout: GetNow calls
@@ -34,8 +36,10 @@ use std::time::Duration;
 
 pub(crate) use clock::{Clock, MonotonicClock, TestClock};
 pub use reactor::Waker;
-pub(crate) use reactor::{ParkReactor, Reactor};
+pub(crate) use reactor::{IoSources, ParkReactor, Reactor};
 use timers::Timers;
+
+use crate::net::{ByteHandler, ListenOptions, Net};
 
 /// How long [`Runtime::run_loop`](crate::Runtime::run_loop) runs (the libuv run modes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +84,19 @@ pub(crate) enum Task {
     /// A handle closed: its close callback.
     #[expect(dead_code, reason = "stage 4: the first handle that closes")]
     Close(u32),
+    /// A byte handler asks for one turn (`net::ConnCx::push`; W4-4: a request id): the
+    /// connection `handle` and the handler's `token`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "W4-4: the request turn reads them; the test hosts read them now"
+        )
+    )]
+    Io {
+        handle: u32,
+        token: u32,
+    },
     /// No callback: only the drain (the `Atomics.waitAsync` waiters that ended; a checkpoint
     /// resolves their promises).
     Drain,
@@ -144,6 +161,9 @@ struct Core {
 pub(crate) struct Loop {
     core: RefCell<Core>,
     clock: Box<dyn Clock>,
+    /// The sockets. Declared before `reactor`: Rust drops fields in order, so the sockets close
+    /// before the IO runtime they are registered with.
+    net: RefCell<Net>,
     reactor: RefCell<Box<dyn Reactor>>,
 }
 
@@ -160,6 +180,7 @@ impl Loop {
                 pending_ops: 0,
             }),
             clock,
+            net: RefCell::new(Net::default()),
             reactor: RefCell::new(reactor),
         }
     }
@@ -241,11 +262,26 @@ impl Loop {
         self.reactor.borrow().waker()
     }
 
-    /// Ref'd timers, immediates or pending ops. An `Atomics.waitAsync` waiter does not count
-    /// (node's rule; RT call R3).
+    /// True once the IO runtime is made (the first listen).
+    #[cfg(test)]
+    pub(crate) fn io_started(&self) -> bool {
+        self.reactor.borrow().io_started()
+    }
+
+    /// The open listeners and connections.
+    #[cfg(test)]
+    pub(crate) fn net_live(&self) -> usize {
+        self.net.borrow().live()
+    }
+
+    /// Ref'd timers, immediates, pending ops or open sockets. An `Atomics.waitAsync` waiter
+    /// does not count (node's rule; RT call R3).
     pub(crate) fn alive(&self) -> bool {
         let c = self.core.borrow();
-        c.timers.refed() > 0 || !c.live_immediates.is_empty() || c.pending_ops > 0
+        c.timers.refed() > 0
+            || !c.live_immediates.is_empty()
+            || c.pending_ops > 0
+            || self.net.borrow().live() > 0
     }
 
     /// Reads the clock into the cached time (it never goes back) and gives it. Node's `GetNow`
@@ -328,8 +364,8 @@ impl Loop {
     }
 
     /// POLL: waits for the next due time (0 if immediates wait or `mode` is NoWait; no limit if
-    /// only ops keep the loop alive), then runs the completions, then a drain turn if
-    /// waiters are pending.
+    /// only ops or open sockets keep the loop alive), then runs the tasks of the IO pass and
+    /// the completions, then a drain turn if waiters are pending.
     fn poll(&self, host: &mut dyn TurnHost, mode: RunMode) -> Option<Stop> {
         let waiters = host.waiters();
         self.update_now();
@@ -339,7 +375,7 @@ impl Loop {
                 Some(Duration::ZERO)
             } else if let Some(due) = c.timers.next_due() {
                 Some(Duration::from_millis(due.saturating_sub(c.now)))
-            } else if c.pending_ops > 0 {
+            } else if c.pending_ops > 0 || self.net.borrow().live() > 0 {
                 None
             } else {
                 Some(Duration::ZERO)
@@ -353,6 +389,7 @@ impl Loop {
         let mut out = Vec::new();
         {
             let mut r = self.reactor.borrow_mut();
+            let mut net = self.net.borrow_mut();
             match timeout {
                 Some(t)
                     if !t.is_zero()
@@ -360,9 +397,9 @@ impl Loop {
                             .clock
                             .advance(u64::try_from(t.as_millis()).unwrap_or(u64::MAX)) =>
                 {
-                    r.wait(Some(Duration::ZERO), &mut (), &mut out);
+                    r.wait(Some(Duration::ZERO), &mut *net, &mut out);
                 }
-                _ => r.wait(timeout, &mut (), &mut out),
+                _ => r.wait(timeout, &mut *net, &mut out),
             }
         }
         self.update_now();
@@ -406,5 +443,47 @@ impl Loop {
             }
         }
         None
+    }
+}
+
+/// The network (MVP item W4-2): TCP on the reactor. Turns and host functions call these, never a
+/// byte handler (it gets a `ConnCx`; the loop is borrowed during POLL).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "W4-4 (Ep9.serve) calls them; the net and runtime tests call them now"
+    )
+)]
+impl Loop {
+    /// Listens on `opts.addr` with `handler` for its connections; gives the listener id. The
+    /// first listen makes the IO runtime of the reactor.
+    pub(crate) fn listen(
+        &self,
+        opts: ListenOptions,
+        handler: Box<dyn ByteHandler>,
+    ) -> std::io::Result<u32> {
+        let h = self.reactor.borrow_mut().io_handle()?;
+        self.net.borrow_mut().listen(&h, opts, handler)
+    }
+
+    /// The local address of the listener or connection `id` (the port of a port-0 listen).
+    pub(crate) fn local_addr(&self, id: u32) -> Option<std::net::SocketAddr> {
+        self.net.borrow().local_addr(id)
+    }
+
+    /// Writes `bytes` to the connection `id`; false if it is not open.
+    pub(crate) fn net_write(&self, id: u32, bytes: &[u8]) -> bool {
+        self.net.borrow_mut().write(id, bytes)
+    }
+
+    /// Closes the listener `id` now, or the connection `id` after its out buffer is empty.
+    pub(crate) fn net_close(&self, id: u32) -> bool {
+        self.net.borrow_mut().close(id)
+    }
+
+    /// Ends a pause of the connection `id` (`ConnCx::pause`).
+    pub(crate) fn net_resume(&self, id: u32) -> bool {
+        self.net.borrow_mut().resume(id)
     }
 }

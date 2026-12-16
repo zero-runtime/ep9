@@ -35,13 +35,6 @@ pub(crate) trait Reactor {
     fn waker(&self) -> Waker;
     /// The handle of the IO runtime. The first call makes the runtime (the first listen); an
     /// error keeps nothing.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "W4-2 C3: the first listen calls it; tests K1-K5 call it now"
-        )
-    )]
     fn io_handle(&mut self) -> std::io::Result<tokio::runtime::Handle>;
     /// True once the IO runtime is made.
     #[cfg(test)]

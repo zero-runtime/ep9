@@ -1,0 +1,559 @@
+//! W4-2 tests N1-N9: the sockets on the real reactor (the loop, the tokio runtime, loopback
+//! sockets), no VM. Each test has a time guard: 30 s after the start it wakes the loop and the
+//! test host ends the run (`Stop::Terminated`; each test asserts another stop); 30 s after that
+//! it aborts the test binary. Each client sets 10 s read and write timeouts and reports on a
+//! channel that the test reads with a 30 s limit.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream as StdStream};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::loop_::{Loop, MonotonicClock, ParkReactor, RunMode, Stop, Turn, TurnHost};
+
+const GUARD: Duration = Duration::from_secs(30);
+const CLIENT: Duration = Duration::from_secs(10);
+
+/// The time guard of one test (see the module doc). Dropping it ends its thread.
+struct Guard {
+    _done: mpsc::Sender<()>,
+    fired: Arc<AtomicBool>,
+}
+
+fn guard(lp: &Loop, what: &'static str) -> Guard {
+    let (tx, rx) = mpsc::channel::<()>();
+    let fired = Arc::new(AtomicBool::new(false));
+    let f = Arc::clone(&fired);
+    let waker = lp.waker();
+    std::thread::spawn(move || {
+        if rx.recv_timeout(GUARD) != Err(mpsc::RecvTimeoutError::Timeout) {
+            return;
+        }
+        eprintln!("time guard 30 s: {what} still runs; wake the loop");
+        f.store(true, Ordering::SeqCst);
+        waker.wake();
+        if rx.recv_timeout(GUARD) == Err(mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("time guard: {what} still runs 30 s after the wake; abort");
+            std::process::abort();
+        }
+    });
+    Guard { _done: tx, fired }
+}
+
+fn new_loop() -> Rc<Loop> {
+    Rc::new(Loop::new(
+        Box::new(MonotonicClock::new()),
+        Box::new(ParkReactor::new()),
+    ))
+}
+
+fn lo() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 0))
+}
+
+type IoAction = Box<dyn FnMut(&Loop, u32, u32)>;
+type Action = Box<dyn FnMut(&Loop)>;
+
+/// The test host: runs the action of a timer or an immediate id, logs each `Task::Io` and runs
+/// `on_io` for it, and stops when the time guard fired.
+struct Host {
+    lp: Rc<Loop>,
+    fired: Arc<AtomicBool>,
+    log: Rc<RefCell<Vec<String>>>,
+    on_io: Option<IoAction>,
+    actions: HashMap<u32, Action>,
+}
+
+impl Host {
+    fn new(lp: &Rc<Loop>, g: &Guard) -> Host {
+        Host {
+            lp: Rc::clone(lp),
+            fired: Arc::clone(&g.fired),
+            log: Rc::default(),
+            on_io: None,
+            actions: HashMap::new(),
+        }
+    }
+
+    fn run(&mut self, mode: RunMode) -> Stop {
+        let lp = Rc::clone(&self.lp);
+        lp.run(self, mode)
+    }
+}
+
+impl TurnHost for Host {
+    fn run_task(&mut self, task: Task) -> Turn {
+        match task {
+            Task::Io { handle, token } => {
+                self.log.borrow_mut().push(format!("io {handle} {token}"));
+                if let Some(f) = &mut self.on_io {
+                    f(&self.lp, handle, token);
+                }
+            }
+            Task::Timer(id) | Task::Immediate(id) => {
+                if let Some(f) = self.actions.get_mut(&id) {
+                    f(&self.lp);
+                }
+            }
+            other => self.log.borrow_mut().push(format!("{other:?}")),
+        }
+        Turn::Continue
+    }
+
+    fn terminated(&mut self) -> bool {
+        self.fired.load(Ordering::SeqCst)
+    }
+}
+
+/// Echoes every byte; closes its listener after `accepts` connections; counts the closes.
+struct Echo {
+    accepts: usize,
+    closed: Rc<Cell<usize>>,
+}
+
+impl Echo {
+    fn counted(accepts: usize) -> (Echo, Rc<Cell<usize>>) {
+        let closed = Rc::new(Cell::new(0));
+        (
+            Echo {
+                accepts,
+                closed: Rc::clone(&closed),
+            },
+            closed,
+        )
+    }
+}
+
+impl ByteHandler for Echo {
+    fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+        self.accepts = self.accepts.saturating_sub(1);
+        if self.accepts == 0 {
+            cx.close_listener();
+        }
+    }
+
+    fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize {
+        cx.write(input);
+        input.len()
+    }
+
+    fn on_close(&mut self, _: u32) {
+        self.closed.set(self.closed.get() + 1);
+    }
+}
+
+/// The same bytes on every run.
+fn pattern(n: usize, mut s: u64) -> Vec<u8> {
+    (0..n)
+        .map(|_| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+fn connect(addr: SocketAddr) -> io::Result<StdStream> {
+    let s = StdStream::connect_timeout(&addr, CLIENT)?;
+    s.set_read_timeout(Some(CLIENT))?;
+    s.set_write_timeout(Some(CLIENT))?;
+    Ok(s)
+}
+
+/// Writes `data` while a second thread reads (so the echo cannot block on full socket
+/// buffers), shuts the write side, reads to EOF.
+fn echo(addr: SocketAddr, data: &[u8]) -> io::Result<Vec<u8>> {
+    let s = connect(addr)?;
+    let mut r = s.try_clone()?;
+    let reader = std::thread::spawn(move || {
+        let mut got = Vec::new();
+        r.read_to_end(&mut got).map(|_| got)
+    });
+    (&s).write_all(data)?;
+    s.shutdown(Shutdown::Write)?;
+    reader
+        .join()
+        .map_err(|_| io::Error::other("the reader panicked"))?
+}
+
+/// A client thread that runs [`echo`] and reports on the channel.
+fn echo_client(addr: SocketAddr, data: Vec<u8>) -> mpsc::Receiver<io::Result<Vec<u8>>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(echo(addr, &data));
+    });
+    rx
+}
+
+fn report<T>(rx: &mpsc::Receiver<io::Result<T>>) -> T {
+    rx.recv_timeout(GUARD)
+        .expect("the client reports in 30 s")
+        .expect("the client")
+}
+
+/// N1: listen, accept, read, short writes, the writable path, EOF, close. The listener closes
+/// after one connection, so the loop ends Done.
+#[test]
+fn echo_one_client_one_mib() {
+    let lp = new_loop();
+    let g = guard(&lp, "echo_one_client_one_mib");
+    let (handler, closed) = Echo::counted(1);
+    let id = lp
+        .listen(ListenOptions::new(lo()), Box::new(handler))
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    assert_ne!(addr.port(), 0);
+    assert!(lp.io_started(), "the first listen makes the IO runtime");
+    let data = pattern(1 << 20, 0x9e37_79b9_7f4a_7c15);
+    let rx = echo_client(addr, data.clone());
+    let mut h = Host::new(&lp, &g);
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    let got = report(&rx);
+    assert!(
+        got == data,
+        "the echo differs ({} bytes of {})",
+        got.len(),
+        data.len()
+    );
+    assert_eq!(closed.get(), 1);
+    assert_eq!(lp.net_live(), 0);
+}
+
+/// N2: 16 clients at once: the ready list, the accept cap, fairness.
+#[test]
+fn echo_sixteen_clients_at_once() {
+    let lp = new_loop();
+    let g = guard(&lp, "echo_sixteen_clients_at_once");
+    let (handler, closed) = Echo::counted(16);
+    let id = lp
+        .listen(ListenOptions::new(lo()), Box::new(handler))
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    let clients: Vec<(Vec<u8>, mpsc::Receiver<io::Result<Vec<u8>>>)> = (0..16u64)
+        .map(|i| {
+            let data = pattern(64 << 10, i + 1);
+            let rx = echo_client(addr, data.clone());
+            (data, rx)
+        })
+        .collect();
+    let mut h = Host::new(&lp, &g);
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    for (i, (data, rx)) in clients.iter().enumerate() {
+        assert!(report(rx) == *data, "client {i}: the echo differs");
+    }
+    assert_eq!(closed.get(), 16);
+    assert_eq!(lp.net_live(), 0);
+}
+
+/// N3 (RK-1): an immediate queues itself in every turn, so every POLL has timeout 0; the
+/// sockets still accept and read.
+#[test]
+fn a_zero_timeout_poll_still_accepts_and_reads() {
+    struct Ping {
+        got: Vec<u8>,
+        seen: Rc<Cell<bool>>,
+    }
+    impl ByteHandler for Ping {
+        fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+            cx.close_listener();
+        }
+        fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize {
+            cx.write(input);
+            self.got.extend_from_slice(input);
+            if self.got.windows(4).any(|w| w == b"ping") {
+                self.seen.set(true);
+            }
+            input.len()
+        }
+    }
+    let lp = new_loop();
+    let g = guard(&lp, "a_zero_timeout_poll_still_accepts_and_reads");
+    let seen = Rc::new(Cell::new(false));
+    let id = lp
+        .listen(
+            ListenOptions::new(lo()),
+            Box::new(Ping {
+                got: Vec::new(),
+                seen: Rc::clone(&seen),
+            }),
+        )
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    let mut h = Host::new(&lp, &g);
+    let imm = lp.next_id();
+    lp.add_immediate(imm);
+    let spins = Rc::new(Cell::new(0u64));
+    let (s, n) = (Rc::clone(&seen), Rc::clone(&spins));
+    h.actions.insert(
+        imm,
+        Box::new(move |lp: &Loop| {
+            n.set(n.get() + 1);
+            if !s.get() {
+                lp.add_immediate(imm);
+            }
+        }),
+    );
+    let rx = echo_client(addr, b"ping".to_vec());
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    assert_eq!(report(&rx), b"ping");
+    assert!(seen.get());
+    assert!(spins.get() > 0);
+}
+
+/// N4: no client; an unref'd 30 ms timer closes the listener in its turn. Only the listener
+/// keeps the loop alive until then, and POLL waits for the timer.
+#[test]
+fn a_listener_keeps_the_loop_alive_and_timers_run() {
+    let lp = new_loop();
+    let g = guard(&lp, "a_listener_keeps_the_loop_alive_and_timers_run");
+    let (handler, _) = Echo::counted(usize::MAX);
+    let id = lp
+        .listen(ListenOptions::new(lo()), Box::new(handler))
+        .expect("listen");
+    let t = lp.next_id();
+    lp.add_timer(t, 30, false);
+    assert!(lp.set_timer_ref(t, false));
+    let start = Instant::now();
+    let ran = Rc::new(Cell::new(None));
+    let r = Rc::clone(&ran);
+    let mut h = Host::new(&lp, &g);
+    h.actions.insert(
+        t,
+        Box::new(move |lp: &Loop| {
+            r.set(Some(start.elapsed()));
+            assert!(lp.net_close(id));
+            assert!(!lp.net_close(id), "a second close finds nothing");
+        }),
+    );
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    let at = ran.get().expect("the timer ran");
+    assert!(at >= Duration::from_millis(30), "{at:?}");
+    assert_eq!(lp.net_live(), 0);
+}
+
+/// N5: the W4-4 seam. `on_data` pauses and pushes a task; the host's turn for it writes back,
+/// resumes and closes.
+#[test]
+fn a_handler_task_runs_as_a_turn_and_writes_back() {
+    struct Ask {
+        log: Rc<RefCell<Vec<String>>>,
+        listener: Rc<Cell<u32>>,
+    }
+    impl ByteHandler for Ask {
+        fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+            self.listener.set(cx.listener());
+            cx.close_listener();
+        }
+        fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize {
+            // Not all 5 bytes yet: use none, and get them again with the next ones.
+            if input.len() < 5 {
+                return 0;
+            }
+            let text = String::from_utf8_lossy(input);
+            self.log
+                .borrow_mut()
+                .push(format!("data {} {text}", cx.id()));
+            cx.pause();
+            cx.push(7);
+            input.len()
+        }
+        fn on_close(&mut self, id: u32) {
+            self.log.borrow_mut().push(format!("close {id}"));
+        }
+    }
+    let lp = new_loop();
+    let g = guard(&lp, "a_handler_task_runs_as_a_turn_and_writes_back");
+    let mut h = Host::new(&lp, &g);
+    let listener = Rc::new(Cell::new(0));
+    let id = lp
+        .listen(
+            ListenOptions::new(lo()),
+            Box::new(Ask {
+                log: Rc::clone(&h.log),
+                listener: Rc::clone(&listener),
+            }),
+        )
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    h.on_io = Some(Box::new(|lp: &Loop, conn: u32, token: u32| {
+        assert_eq!(token, 7);
+        assert!(lp.net_write(conn, b"ok"));
+        assert!(lp.net_resume(conn));
+        assert!(lp.net_close(conn));
+    }));
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> io::Result<Vec<u8>> {
+            let mut s = connect(addr)?;
+            s.write_all(b"hello")?;
+            let mut got = Vec::new();
+            s.read_to_end(&mut got)?;
+            Ok(got)
+        };
+        let _ = tx.send(run());
+    });
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    assert_eq!(report(&rx), b"ok");
+    assert_eq!(listener.get(), id);
+    let conn = id + 1;
+    assert_eq!(
+        *h.log.borrow(),
+        [
+            format!("data {conn} hello"),
+            format!("io {conn} 7"),
+            format!("close {conn}")
+        ]
+    );
+}
+
+/// N6: a port in use: the listen fails, and no socket is left.
+#[test]
+fn listen_on_a_port_in_use_fails_and_adds_no_socket() {
+    let held = std::net::TcpListener::bind(lo()).expect("a std listener");
+    let addr = held.local_addr().expect("its address");
+    let lp = new_loop();
+    let g = guard(&lp, "listen_on_a_port_in_use_fails_and_adds_no_socket");
+    let (handler, _) = Echo::counted(1);
+    let err = lp
+        .listen(ListenOptions::new(addr), Box::new(handler))
+        .expect_err("the port is in use");
+    assert_eq!(err.kind(), io::ErrorKind::AddrInUse, "{err}");
+    assert_eq!(lp.net_live(), 0);
+    let start = Instant::now();
+    let mut h = Host::new(&lp, &g);
+    assert_eq!(h.run(RunMode::Default), Stop::Done);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    drop(held);
+}
+
+/// N7: the peer reads 1 byte and goes; the handler wrote 4 MiB. The write (or the read) fails,
+/// the connection closes once, and the run ends: no signal, no panic.
+#[test]
+fn a_write_to_a_closed_peer_closes_the_connection() {
+    struct Flood {
+        closed: Rc<Cell<usize>>,
+    }
+    impl ByteHandler for Flood {
+        fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+            cx.close_listener();
+            cx.write(&vec![7u8; 4 << 20]);
+        }
+        fn on_data(&mut self, _: &mut ConnCx<'_>, input: &[u8]) -> usize {
+            input.len()
+        }
+        fn on_close(&mut self, _: u32) {
+            self.closed.set(self.closed.get() + 1);
+        }
+    }
+    let lp = new_loop();
+    let g = guard(&lp, "a_write_to_a_closed_peer_closes_the_connection");
+    let closed = Rc::new(Cell::new(0));
+    let id = lp
+        .listen(
+            ListenOptions::new(lo()),
+            Box::new(Flood {
+                closed: Rc::clone(&closed),
+            }),
+        )
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> io::Result<()> {
+            let mut s = connect(addr)?;
+            let mut one = [0u8; 1];
+            s.read_exact(&mut one)?;
+            // The rest stays unread: the close resets the connection.
+            Ok(())
+        };
+        let _ = tx.send(run());
+    });
+    let mut h = Host::new(&lp, &g);
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    report(&rx);
+    assert_eq!(closed.get(), 1);
+    assert_eq!(lp.net_live(), 0);
+}
+
+/// N8: the same echo on the IPv6 loopback (a host with no `::1` skips).
+#[test]
+fn ipv6_loopback_echo() {
+    let lp = new_loop();
+    let g = guard(&lp, "ipv6_loopback_echo");
+    let (handler, closed) = Echo::counted(1);
+    let addr = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0));
+    let id = match lp.listen(ListenOptions::new(addr), Box::new(handler)) {
+        Ok(id) => id,
+        Err(e) => {
+            eprintln!("ipv6_loopback_echo: skip: [::1] cannot listen here ({e})");
+            return;
+        }
+    };
+    let addr = lp.local_addr(id).expect("an address");
+    assert!(addr.is_ipv6());
+    let data = pattern(64 << 10, 7);
+    let rx = echo_client(addr, data.clone());
+    let mut h = Host::new(&lp, &g);
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    assert!(report(&rx) == data, "the echo differs");
+    assert_eq!(closed.get(), 1);
+}
+
+/// N9 (RK-7): a loop dropped with a listener and an open connection: the sockets close before
+/// the IO runtime; no panic, and the client sees EOF or a reset.
+#[test]
+fn a_loop_dropped_with_open_sockets_does_not_panic() {
+    struct Hold {
+        accepted: Rc<Cell<bool>>,
+    }
+    impl ByteHandler for Hold {
+        fn on_accept(&mut self, _: &mut ConnCx<'_>) {
+            self.accepted.set(true);
+        }
+        fn on_data(&mut self, _: &mut ConnCx<'_>, input: &[u8]) -> usize {
+            input.len()
+        }
+    }
+    let lp = new_loop();
+    let g = guard(&lp, "a_loop_dropped_with_open_sockets_does_not_panic");
+    let accepted = Rc::new(Cell::new(false));
+    let id = lp
+        .listen(
+            ListenOptions::new(lo()),
+            Box::new(Hold {
+                accepted: Rc::clone(&accepted),
+            }),
+        )
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> io::Result<usize> {
+            let mut s = connect(addr)?;
+            s.write_all(b"x")?;
+            let mut buf = [0u8; 16];
+            s.read(&mut buf)
+        };
+        let _ = tx.send(run().map_err(|e| e.kind()));
+    });
+    let mut h = Host::new(&lp, &g);
+    while !accepted.get() {
+        assert_eq!(h.run(RunMode::Once), Stop::Alive, "time guard 30 s");
+    }
+    assert_eq!(lp.net_live(), 2);
+    drop(h);
+    drop(lp);
+    let r = rx.recv_timeout(GUARD).expect("the client reports in 30 s");
+    assert!(
+        matches!(
+            r,
+            Ok(0) | Err(io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted)
+        ),
+        "{r:?}"
+    );
+    drop(g);
+}

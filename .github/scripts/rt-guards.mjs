@@ -31,6 +31,7 @@
 //               (H40 rule 1)
 //   HOST        no with_module_host and no .run_module( (the text hook stays set; H40 rule 10)
 //   LOOP        no ep9_vm in src/loop_ (the loop core names no VM type)
+//   NET         no ep9_vm in src/net (the sockets name no VM type; DL RT-NET-DEPS)
 //   TOKIO       tokio only in src/loop_/reactor.rs and under src/net/, and new_current_thread only
 //               in src/loop_/reactor.rs (DL RT-NET-DEPS: one IO runtime, made at the first listen)
 //   MODE        no Preset, ExecOptions::jit, ExecOptions::jitless, build_default, from_name
@@ -549,6 +550,10 @@ export const CHECKS = {
     return { errs: hits(input, `${RT}/src/loop_/`, /\bep9_vm\b/).map((at) => `ep9_vm at ${at}`) };
   },
 
+  NET(input) {
+    return { errs: hits(input, `${RT}/src/net/`, /\bep9_vm\b/).map((at) => `ep9_vm at ${at}`) };
+  },
+
   TOKIO(input) {
     const reactor = `${RT}/src/loop_/reactor.rs`;
     const errs = [];
@@ -806,6 +811,7 @@ const MUTANTS = [
   ['HOST', `${RT}/src/turn.rs`, add('fn y(cx: &mut Cx, u: U) { cx.run_module(u); }'), '.run_module('],
   ['HOST', `${RT}/src/turn.rs`, add('fn y(cx: &mut Cx) { cx.with_module_host(a, b, f); }'), 'with_module_host'],
   ['LOOP', `${RT}/src/loop_/mod.rs`, add('use ep9_vm::Cx;'), 'a VM type in the loop'],
+  ['NET', `${RT}/src/net/mod.rs`, add('use ep9_vm::Cx;'), 'a VM type in net/'],
   ['TOKIO', `${RT}/src/runtime.rs`, add('use tokio::net::TcpStream;'), 'tokio in runtime.rs'],
   ['TOKIO', `${RT}/src/net/mod.rs`, add('fn r() { let _ = tokio::runtime::Builder::new_current_thread(); }'), 'a second runtime maker in net/'],
   ['MODE', `${RT}/src/options.rs`, add('fn m() -> ExecOptions { ExecOptions::jitless() }'), 'a mode name'],
@@ -861,6 +867,7 @@ const COMMENT_CONTROLS = [
   [`${RT}/src/keep.rs`, add('// unsafe { } Value allow(dead_code) .collect() Vec<_> perform_microtask_checkpoint')],
   [`${RT}/src/loop_/mod.rs`, add('/* ep9_vm /* nested */ .run_module( ExecOptions::jit */')],
   [`${RT}/src/globals.rs`, add('const S: &str = "// not a comment"; // Value .collect()')],
+  [`${RT}/src/net/mod.rs`, add('// ep9_vm tokio new_current_thread')],
 ];
 
 function selfTest(root) {
