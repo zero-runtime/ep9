@@ -55,8 +55,7 @@ A cite with no mark is M (read in the file).
    TerminateHandle, InterruptHandle                        (built)
    HH-1 Global<T> / weak    HH-2 import.meta hook    HH-3 synthetic modules
    HH-4 module namespace    HH-5 compile_function with a file name
-   HH-6 async-waiter wake   HH-7 external memory    HH-8 host data slot    HH-9 module errors with a code
-   HH-10 host fast forms: Cx::set_index_numbers (B-1)
+   HH-6 async-waiter wake   HH-7 external memory    HH-8 host data slot    HH-9 module errors with a code    HH-10 host fast forms: Cx::set_index_numbers (B-1)
  ep9_vm ──────────────────────────────────────────────► ep9_rt
    HostFn (no captured state), module hooks (no Cx), CompilerHooks, rejection tracker, compile-strings hook
 ```
@@ -136,7 +135,7 @@ A cite with no mark is M (read in the file).
 | 2026-12-04 | rewrite | Rule 2 follows the code and node (RT call S4, row RT-CALLS): a throw from a callback, a tick or a job with no `uncaughtException` listener ends the run with status 1, and nothing behind it runs (test T1.2 (b) as is). The old second half ("a job that throws does not lose the jobs behind it") comes back in stage 3 as the listener form. H40 is Draft, so the author changes it (README §3.2); G8 does not count it | RT implementer (RT-S2) |
 | 2026-12-04 | fill | Rule 11 (RT call R3, row RT-CALLS): an `Atomics.waitAsync` waiter does not keep the loop alive, as node; the 5 ms poll slice and its drain turn stay while something else keeps the loop alive. The stage 2 code (`loop_/mod.rs` `alive()`) and its tests are in the same PR | RT implementer (RT-S2) |
 | 2026-12-04 | clarify | Rule 4 names the callback slots `K.cb` and `K.ticks`: the require cache `K.cjs` of stage 2 (node's `require.cache`) is not empty at the end, as in node. The check (test T1.2 (d)) reads the same 2 slots as before | RT implementer (RT-S2) |
-| 2026-12-16 | fill | Hook HH-10 "host fast forms" (R39 ticket A-3, form B-1; route ARCH-PERF-TOOLCHAIN; DL row HH-10-ROWS): one line appended to the Decision row 5 list, 1 new entry point on `Cx` in `crates/ep9_vm/src/abi`: `set_index_numbers(o, from, values: &[f64])`, the `set_index` loop with throw true in one call, with a dense-store fast path (FASTDIFF Switch row `array-dense-set`). `crates/ep9_rt/src/web/url.rs` uses it for the 9 numbers of `n.parse`, `n.update` and `n.pathToFileURL`. Rule 7: `h20-core.txt` gains 1 line at its end, 0 removed. Rule 8: the R-C job of the merge (row HH-10-ROWS); class E (FWD-MERGE), after the M3 exit read. H20 gets the part-2 row of this date (Follow-ups). No Decision row 1-4 or Rules text changed; H40 is Draft, so the author changes it (README §3.2); G8 0 | ARCH seat (A-3 implementer) |
+| 2026-12-16 | fill | Hook HH-10 "host fast forms" (R39 ticket A-3, form B-1; route ARCH-PERF-TOOLCHAIN; DL row HH-10-ROWS): one entry appended to the Decision row 5 list, at the end of its HH-6 to HH-9 line (no H40 line moves), 1 new entry point on `Cx` in `crates/ep9_vm/src/abi`: `set_index_numbers(o, from, values: &[f64])`, the `set_index` loop with throw true in one call, with a dense-store fast path (FASTDIFF Switch row `array-dense-set`). `crates/ep9_rt/src/web/url.rs` uses it for the 9 numbers of `n.parse`, `n.update` and `n.pathToFileURL`. Rule 7: `h20-core.txt` gains 1 line at its end, 0 removed. Rule 8: the R-C job of the merge (row HH-10-ROWS); class E (FWD-MERGE), after the M3 exit read. H20 gets the part-2 row of this date (Follow-ups). No Decision row 1-4 or Rules text changed; H40 is Draft, so the author changes it (README §3.2); G8 0 | ARCH seat (A-3 implementer) |
 
 ## Review record
 
