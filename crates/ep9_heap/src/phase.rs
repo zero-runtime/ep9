@@ -27,6 +27,12 @@
 //! time apart (`lazy`). The sweeper thread's own time is not counted; the wait for it is in
 //! `pre`. The lazy sweep of the shape-region queue is not counted.
 //!
+//! Also not counted (not in a GC pause and not in `lazy`): the sweep of every queued page
+//! before an allocation gives up (`Inner::sweep_before_out_of_memory`, near `max_heap_bytes`),
+//! and the sweep that `Heap::finish_sweeping`, `Heap::is_cell` and `Heap::find_cell` finish
+//! for their caller (ep9_vm `string_view` calls `is_cell`). So the GC share that a read takes
+//! from the record, (pauses + `lazy`) / wall, is a low bound when these paths run.
+//!
 //! The print form (`ep9 --gc-stats=phases`; the counts line of `--gc-stats` comes first):
 //!
 //! ```text
@@ -42,6 +48,11 @@
 //! out to allocation since the last GC (the hole bytes, as the GC policy counts them);
 //! `marked_bytes`: the bytes the GC traced; `promoted_bytes`: the young bytes a minor GC kept
 //! (they become old).
+//!
+//! `young_bytes` counts a whole hole (or a whole fresh page for the overflow TLAB) when a TLAB
+//! takes it, and the unused tail of a TLAB at the GC still counts. So the survival
+//! `promoted_bytes / young_bytes` is a low bound: each GC can count up to about 3 holes (the
+//! main, overflow and shape TLABs) that no cell used.
 //!
 //! OFF cost: one thread-local read per GC and one per lazily swept page. The checks sit in
 //! code under `#[inline(never)]` functions (`Heap::collect_at`, `Heap::alloc_slow`,
@@ -358,13 +369,27 @@ ep9: gc-phase v=1 kind=lazy sweep_ns=0 pages=0
                 ..GcPhaseStats::ZERO
             }
         );
-        for minor in [true, false, true] {
+        // The first GC sleeps 1 ms in its mark phase, so it is the longest minor pause. The
+        // pause of each GC: the growth of its kind's `pause_ns`.
+        let mut pauses = [Vec::new(), Vec::new()];
+        for (i, minor) in [true, false, true].into_iter().enumerate() {
+            let before = gc_phase_stats();
             let mut c = Clock::start();
             assert!(c.on());
             for p in &GcPhase::ALL[1..] {
                 c.enter(*p);
+                if i == 0 && *p == GcPhase::Mark {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
             }
             c.finish(minor, 100, 40, if minor { 30 } else { 0 });
+            let after = gc_phase_stats();
+            let (b, a) = if minor {
+                (before.minor, after.minor)
+            } else {
+                (before.major, after.major)
+            };
+            pauses[usize::from(!minor)].push(a.pause_ns - b.pause_ns);
         }
         lazy_end(lazy_start());
         let st = gc_phase_stats();
@@ -385,9 +410,27 @@ ep9: gc-phase v=1 kind=lazy sweep_ns=0 pages=0
             ),
             (100, 40, 0)
         );
-        for k in [st.minor, st.major] {
-            assert!(k.phase_ns.iter().sum::<u64>() <= k.pause_ns, "{k:?}");
-            assert!(k.max_pause_ns <= k.pause_ns, "{k:?}");
+        // One clock: the phase times add up to the pause exactly, and the longest pause is
+        // the largest of the GCs' pauses.
+        for (k, p) in [(st.minor, &pauses[0]), (st.major, &pauses[1])] {
+            assert_eq!(k.phase_ns.iter().sum::<u64>(), k.pause_ns, "{k:?}");
+            assert_eq!(
+                k.max_pause_ns,
+                p.iter().copied().max().unwrap_or(0),
+                "{k:?}"
+            );
+        }
+        // Miri's clock is virtual: no wall-time check there.
+        #[cfg(not(miri))]
+        {
+            assert!(
+                pauses[0][0] >= 1_000_000,
+                "the sleep is in the first pause: {pauses:?}"
+            );
+            assert!(
+                st.minor.phase_ns[GcPhase::Mark as usize] >= 1_000_000,
+                "{st:?}"
+            );
         }
         assert_eq!(st.lazy_sweep_pages, 1);
 

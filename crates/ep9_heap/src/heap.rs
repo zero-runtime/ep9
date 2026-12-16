@@ -2792,6 +2792,36 @@ impl Heap {
     pub(crate) fn concurrent_jobs(&self) -> u64 {
         self.inner.borrow().jobs
     }
+
+    /// The GC policy's state now (`Inner::after_gc`; tests: the GC phase stats change none
+    /// of it).
+    pub(crate) fn policy_state(&self) -> PolicyState {
+        let inner = self.inner.borrow();
+        PolicyState {
+            budget: inner.budget,
+            allocated_since_gc: inner.allocated_since_gc,
+            old_bytes: inner.old_bytes,
+            major_limit: inner.major_limit,
+            next_major: inner.next_major,
+            high_survival: inner.high_survival,
+            probe_skips: inner.probe_skips,
+            skips_left: inner.skips_left,
+        }
+    }
+}
+
+/// The GC policy's fields of a heap (tests only, [`Heap::policy_state`]).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PolicyState {
+    pub(crate) budget: usize,
+    pub(crate) allocated_since_gc: usize,
+    pub(crate) old_bytes: usize,
+    pub(crate) major_limit: usize,
+    pub(crate) next_major: bool,
+    pub(crate) high_survival: bool,
+    pub(crate) probe_skips: u32,
+    pub(crate) skips_left: u32,
 }
 
 /// `HeapConfig::near_limit` (H23): both allocation entries call it once before they give
