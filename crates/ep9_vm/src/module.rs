@@ -2521,3 +2521,51 @@ fn json_parse_id(rt: &Runtime) -> Option<crate::builtins::BuiltinId> {
             })
     })
 }
+
+// ---- GetImportMeta with the import.meta hook (HH-2) ------------------------------------------
+
+/// GetImportMeta (§13.3.12.1) of the module `m` with the isolate's import.meta hook
+/// ([`crate::Isolate::set_import_meta_hook`], RT S5 HH-2). The object of an earlier read
+/// comes back as it is; with no hook, [`import_meta`] makes it. With a hook, the first read
+/// makes an object with a null prototype and calls the hook with it and the module's name
+/// (HostGetImportMetaProperties and HostFinalizeImportMeta in one call); the object is stored
+/// only after the hook returns `Ok` (V8's order). If a nested read of the same module stored
+/// an object while the hook ran, that object stays (first stored wins), so the module sees
+/// one object. An `Err` stores nothing: the next read calls the hook again. An `Err` with no
+/// pending exception throws an `Error` ([`crate::host::META_FAILED`]). GC point; with a
+/// hook, it can run JS (the conservative stack scan keeps `m` and the new object).
+pub(crate) fn import_meta_with_hook(cx: &mut Cx, m: u64) -> Res<u64> {
+    let rt = cx.rt();
+    match object::context_get(environment(m), env::IMPORT_META) {
+        Some(o) if object::is_object(o) => return Ok(o),
+        _ => {}
+    }
+    let Some(hook) = crate::host::import_meta_hook_of(rt) else {
+        return Ok(import_meta(rt, m));
+    };
+    let o = object::new_object(rt, NULL);
+    let name = string::to_rust_string(name_of(m));
+    let r = {
+        let mut acx = abi::Cx::new(cx);
+        hook(&mut acx, Local::<JsObject>::from_bits(o), &name)
+    };
+    let rt = cx.rt();
+    match r {
+        Ok(()) => {
+            // R4: `Ok` comes with no pending exception.
+            debug_assert!(rt.pending() == 0, "Ok with a pending exception");
+            let env = environment(m);
+            match object::context_get(env, env::IMPORT_META) {
+                Some(first) if object::is_object(first) => Ok(first),
+                _ => {
+                    object::context_set(rt, env, env::IMPORT_META, o);
+                    Ok(o)
+                }
+            }
+        }
+        Err(Throw) if rt.pending() == 0 => {
+            Err(throw_error(cx, ErrorKind::Error, crate::host::META_FAILED))
+        }
+        Err(Throw) => Err(Throw),
+    }
+}
