@@ -31,6 +31,8 @@
 //               (H40 rule 1)
 //   HOST        no with_module_host and no .run_module( (the text hook stays set; H40 rule 10)
 //   LOOP        no ep9_vm in src/loop_ (the loop core names no VM type)
+//   TOKIO       tokio only in src/loop_/reactor.rs and under src/net/, and new_current_thread only
+//               in src/loop_/reactor.rs (DL RT-NET-DEPS: one IO runtime, made at the first listen)
 //   MODE        no Preset, ExecOptions::jit, ExecOptions::jitless, build_default, from_name
 //               (the runtime reads no mode name; H40 rule 6)
 //   VALUE       no type name Value in src (gc-lint does not see a raw Value; H40 rule 3)
@@ -547,6 +549,21 @@ export const CHECKS = {
     return { errs: hits(input, `${RT}/src/loop_/`, /\bep9_vm\b/).map((at) => `ep9_vm at ${at}`) };
   },
 
+  TOKIO(input) {
+    const reactor = `${RT}/src/loop_/reactor.rs`;
+    const errs = [];
+    for (const l of codeLines(input, `${RT}/src/`)) {
+      const at = `${l.path}:${l.line}`;
+      if (/\btokio\b/.test(l.text) && l.path !== reactor && !l.path.startsWith(`${RT}/src/net/`)) {
+        errs.push(`tokio at ${at} (only in src/loop_/reactor.rs and src/net/)`);
+      }
+      if (/\bnew_current_thread\b/.test(l.text) && l.path !== reactor) {
+        errs.push(`new_current_thread at ${at} (only in src/loop_/reactor.rs)`);
+      }
+    }
+    return { errs };
+  },
+
   MODE(input) {
     const errs = [];
     const res = [
@@ -789,6 +806,8 @@ const MUTANTS = [
   ['HOST', `${RT}/src/turn.rs`, add('fn y(cx: &mut Cx, u: U) { cx.run_module(u); }'), '.run_module('],
   ['HOST', `${RT}/src/turn.rs`, add('fn y(cx: &mut Cx) { cx.with_module_host(a, b, f); }'), 'with_module_host'],
   ['LOOP', `${RT}/src/loop_/mod.rs`, add('use ep9_vm::Cx;'), 'a VM type in the loop'],
+  ['TOKIO', `${RT}/src/runtime.rs`, add('use tokio::net::TcpStream;'), 'tokio in runtime.rs'],
+  ['TOKIO', `${RT}/src/net/mod.rs`, add('fn r() { let _ = tokio::runtime::Builder::new_current_thread(); }'), 'a second runtime maker in net/'],
   ['MODE', `${RT}/src/options.rs`, add('fn m() -> ExecOptions { ExecOptions::jitless() }'), 'a mode name'],
   ['VALUE', `${RT}/src/keep.rs`, add('type V = ep9_vm::Value;'), 'a raw Value'],
   ['VEC', `${RT}/src/web/url.rs`, add("fn u<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in web/url.rs"],

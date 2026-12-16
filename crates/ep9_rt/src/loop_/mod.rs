@@ -360,9 +360,9 @@ impl Loop {
                             .clock
                             .advance(u64::try_from(t.as_millis()).unwrap_or(u64::MAX)) =>
                 {
-                    r.wait(Some(Duration::ZERO), &mut out);
+                    r.wait(Some(Duration::ZERO), &mut (), &mut out);
                 }
-                _ => r.wait(timeout, &mut out),
+                _ => r.wait(timeout, &mut (), &mut out),
             }
         }
         self.update_now();

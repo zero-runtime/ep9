@@ -1,24 +1,80 @@
-//! The POLL phase (lane L5 design RT-D5): the trait [`Reactor`] and the stage 1 reactor
-//! [`ParkReactor`], a task list and a condition variable. tokio becomes the reactor at the first
-//! async I/O source (stage 4); only this file changes then.
+//! The POLL phase (lane L5 design RT-D5; H40-Q5): the trait [`Reactor`] and its one form
+//! [`ParkReactor`]. Until the first listen it is the stage 1 reactor: a task list and a condition
+//! variable, no OS event source. The first listen ([`Reactor::io_handle`]) makes a tokio
+//! current-thread runtime (the IO and time drivers) on the JS thread; from then on each POLL wait
+//! is one `block_on` of the IO pass. This file is the one place that makes a tokio runtime
+//! (rt-guards.mjs TOKIO); a run with no listen makes none.
+//!
+//! ```text
+//!  wait(t, io, out):
+//!    no IO runtime ─► the condvar wait: a post, a wake, or t
+//!    IO runtime    ─► rt.block_on {
+//!                       t == 0: yield_now   (tokio turns the IO driver once with a 0 timeout)
+//!                       pass:   io.poll_io (accept, read, write, close) ─► out
+//!                               the posted tasks ─► out
+//!                               Ready if: IO work, a post, a wake, or t == 0; else Pending
+//!                               (park: an IO event, a post or a wake ends it)
+//!                       t > 0:  the pass under tokio::time::timeout(t)
+//!                     }
+//! ```
 
+use std::future::poll_fn;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use super::Task;
 
 /// The source of the POLL phase.
 pub(crate) trait Reactor {
-    /// Waits until a task is posted, a [`Waker::wake`] comes, or `timeout` passes (`None`: no
-    /// limit; `Some(0)`: no wait). Moves the posted tasks into `out`, in post order.
-    fn wait(&mut self, timeout: Option<Duration>, out: &mut Vec<Task>);
+    /// Waits until a task is posted, a [`Waker::wake`] comes, an IO source of `io` does work, or
+    /// `timeout` passes (`None`: no limit; `Some(0)`: no wait, but one IO pass). Moves the
+    /// posted tasks into `out`, in post order, after the tasks of the IO pass.
+    fn wait(&mut self, timeout: Option<Duration>, io: &mut dyn IoSources, out: &mut Vec<Task>);
     /// A handle that other threads use to post tasks to this reactor and to wake it.
     fn waker(&self) -> Waker;
+    /// The handle of the IO runtime. The first call makes the runtime (the first listen); an
+    /// error keeps nothing.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "W4-2 C3: the first listen calls it; tests K1-K5 call it now"
+        )
+    )]
+    fn io_handle(&mut self) -> std::io::Result<tokio::runtime::Handle>;
+    /// True once the IO runtime is made.
+    #[cfg(test)]
+    fn io_started(&self) -> bool;
+}
+
+/// The OS event sources of the POLL phase (the sockets of `net/`). `()` has none: the stage 1
+/// form.
+pub(crate) trait IoSources {
+    /// One IO pass: the sources that tokio woke since the last pass do their work (accept, read,
+    /// write, close) and push their tasks to `out`. True if one did any work. A source that waits
+    /// again has its waker registered, with the waker of `cx` as the one it wakes.
+    fn poll_io(&mut self, cx: &mut Context<'_>, out: &mut Vec<Task>) -> bool;
+    /// The open sources (listeners and connections): each keeps the loop alive.
+    fn live(&self) -> usize;
+}
+
+impl IoSources for () {
+    fn poll_io(&mut self, _: &mut Context<'_>, _: &mut Vec<Task>) -> bool {
+        false
+    }
+
+    fn live(&self) -> usize {
+        0
+    }
 }
 
 struct State {
     tasks: Vec<Task>,
     woken: bool,
+    /// The waker of an IO wait that parks. It is set under this lock after the check for tasks
+    /// and `woken`, so a post or a wake after that check sees it: no wake is lost.
+    io_waker: Option<std::task::Waker>,
 }
 
 struct Inner {
@@ -44,8 +100,15 @@ pub struct Waker {
 impl Waker {
     /// Makes the POLL phase of the loop return (once).
     pub fn wake(&self) {
-        self.inner.lock().woken = true;
+        let io = {
+            let mut st = self.inner.lock();
+            st.woken = true;
+            st.io_waker.take()
+        };
         self.inner.cv.notify_one();
+        if let Some(w) = io {
+            w.wake();
+        }
     }
 
     /// Posts `task` (a completion); the loop runs it after its next POLL.
@@ -57,8 +120,15 @@ impl Waker {
         )
     )]
     pub(crate) fn post(&self, task: Task) {
-        self.inner.lock().tasks.push(task);
+        let io = {
+            let mut st = self.inner.lock();
+            st.tasks.push(task);
+            st.io_waker.take()
+        };
         self.inner.cv.notify_one();
+        if let Some(w) = io {
+            w.wake();
+        }
     }
 }
 
@@ -68,9 +138,11 @@ impl std::fmt::Debug for Waker {
     }
 }
 
-/// The stage 1 reactor: no OS event source, only the tasks that a [`Waker`] posts.
+/// The reactor of a runtime: the condvar wait, and the tokio runtime from the first listen on.
 pub(crate) struct ParkReactor {
     inner: Arc<Inner>,
+    /// The IO runtime: `None` until the first [`Reactor::io_handle`] (no tokio cost before it).
+    io: Option<tokio::runtime::Runtime>,
 }
 
 impl ParkReactor {
@@ -80,15 +152,16 @@ impl ParkReactor {
                 state: Mutex::new(State {
                     tasks: Vec::new(),
                     woken: false,
+                    io_waker: None,
                 }),
                 cv: Condvar::new(),
             }),
+            io: None,
         }
     }
-}
 
-impl Reactor for ParkReactor {
-    fn wait(&mut self, timeout: Option<Duration>, out: &mut Vec<Task>) {
+    /// The stage 1 wait: the condition variable, no OS source.
+    fn park(&self, timeout: Option<Duration>, out: &mut Vec<Task>) {
         let deadline = timeout.map(|t| Instant::now().checked_add(t));
         let mut st = self.inner.lock();
         loop {
@@ -118,10 +191,83 @@ impl Reactor for ParkReactor {
             };
         }
     }
+}
+
+/// The IO wait: one `block_on` of the pass (the steps in the module doc). It returns after one
+/// batch of IO work (libuv's form: POLL returns after its callbacks), so the loop reads
+/// `alive()` again after each batch.
+fn io_wait(
+    rt: &tokio::runtime::Runtime,
+    inner: &Inner,
+    timeout: Option<Duration>,
+    io: &mut dyn IoSources,
+    out: &mut Vec<Task>,
+) {
+    let zero = timeout == Some(Duration::ZERO);
+    let pass = poll_fn(|cx| {
+        let did = io.poll_io(cx, out);
+        let mut st = inner.lock();
+        let got = did || st.woken || !st.tasks.is_empty();
+        st.woken = false;
+        out.append(&mut st.tasks);
+        if got || zero {
+            st.io_waker = None;
+            Poll::Ready(())
+        } else {
+            st.io_waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    });
+    rt.block_on(async {
+        if zero {
+            // yield_now defers its wake until the scheduler has turned the IO driver once with
+            // a 0 timeout, so a POLL with immediates waiting still sees new socket events.
+            tokio::task::yield_now().await;
+        }
+        match timeout {
+            Some(t) if !zero => {
+                // Elapsed: return with what `out` holds.
+                let _ = tokio::time::timeout(t, pass).await;
+            }
+            _ => pass.await,
+        }
+    });
+    // The wait is over: a later post or wake must not wake a block_on that has ended.
+    inner.lock().io_waker = None;
+}
+
+impl Reactor for ParkReactor {
+    fn wait(&mut self, timeout: Option<Duration>, io: &mut dyn IoSources, out: &mut Vec<Task>) {
+        match &self.io {
+            None => {
+                debug_assert_eq!(io.live(), 0, "an open IO source with no IO runtime");
+                self.park(timeout, out);
+            }
+            Some(rt) => io_wait(rt, &self.inner, timeout, io, out),
+        }
+    }
 
     fn waker(&self) -> Waker {
         Waker {
             inner: Arc::clone(&self.inner),
         }
+    }
+
+    fn io_handle(&mut self) -> std::io::Result<tokio::runtime::Handle> {
+        if let Some(rt) = &self.io {
+            return Ok(rt.handle().clone());
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()?;
+        let h = rt.handle().clone();
+        self.io = Some(rt);
+        Ok(h)
+    }
+
+    #[cfg(test)]
+    fn io_started(&self) -> bool {
+        self.io.is_some()
     }
 }

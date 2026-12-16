@@ -335,7 +335,7 @@ fn i_a_completion_posted_from_another_thread_wakes_poll() {
         w.wake();
     });
     let mut out = Vec::new();
-    reactor.wait(None, &mut out);
+    reactor.wait(None, &mut (), &mut out);
     waker.join().unwrap();
     assert!(out.is_empty());
 }
@@ -484,4 +484,152 @@ fn j_ten_thousand_random_timers_run_as_a_sorted_model() {
         .collect();
     assert_eq!(r.log.len(), want.len());
     assert_eq!(r.log, want);
+}
+
+// ---- W4-2: the IO wait (tests K1-K5 of the plan) ----------------------------------------------
+
+/// The in-test time guard of the IO wait tests: a wait that a lost wake keeps parked cannot be
+/// ended by another wake, so after `secs` the guard aborts the test binary (a hang becomes a
+/// failure). Dropping the guard ends its thread.
+fn abort_guard(what: &'static str, secs: u64) -> std::sync::mpsc::Sender<()> {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if rx.recv_timeout(Duration::from_secs(secs))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            eprintln!("time guard {secs} s: {what} still waits; abort");
+            std::process::abort();
+        }
+    });
+    tx
+}
+
+/// A reactor with its IO runtime made (as after the first listen).
+fn io_reactor() -> ParkReactor {
+    let mut r = ParkReactor::new();
+    r.io_handle().expect("an IO runtime");
+    r
+}
+
+/// K1: in the IO wait (tokio parks), a post from another thread ends a wait with no limit.
+#[test]
+fn io_wait_ends_on_a_post_from_another_thread() {
+    let _guard = abort_guard("io_wait_ends_on_a_post_from_another_thread", 30);
+    let mut reactor = io_reactor();
+    let w = reactor.waker();
+    let start = std::time::Instant::now();
+    let poster = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        w.post(Task::Completion {
+            op: 9,
+            result: Ok(1),
+        });
+    });
+    let mut out = Vec::new();
+    reactor.wait(None, &mut (), &mut out);
+    poster.join().unwrap();
+    assert!(
+        matches!(out.as_slice(), [Task::Completion { op: 9, .. }]),
+        "{out:?}"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// K2: a wake with no task ends an IO wait once; the next wait waits again.
+#[test]
+fn io_wait_ends_on_a_wake_with_no_task() {
+    let _guard = abort_guard("io_wait_ends_on_a_wake_with_no_task", 30);
+    let mut reactor = io_reactor();
+    let w = reactor.waker();
+    let start = std::time::Instant::now();
+    let waker = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(10));
+        w.wake();
+    });
+    let mut out = Vec::new();
+    reactor.wait(None, &mut (), &mut out);
+    waker.join().unwrap();
+    assert!(out.is_empty(), "{out:?}");
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    // The wake was used: a wait with a limit now runs to its limit.
+    let start = std::time::Instant::now();
+    reactor.wait(Some(Duration::from_millis(20)), &mut (), &mut out);
+    assert!(start.elapsed() >= Duration::from_millis(20));
+    // A wake before the wait makes it return at once.
+    reactor.waker().wake();
+    let start = std::time::Instant::now();
+    reactor.wait(None, &mut (), &mut out);
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+/// K3: an IO wait with a limit returns at its limit, not before.
+#[test]
+fn io_wait_ends_at_its_timeout() {
+    let _guard = abort_guard("io_wait_ends_at_its_timeout", 30);
+    let mut reactor = io_reactor();
+    let mut out = Vec::new();
+    let start = std::time::Instant::now();
+    reactor.wait(Some(Duration::from_millis(30)), &mut (), &mut out);
+    let t = start.elapsed();
+    assert!(out.is_empty());
+    assert!(
+        t >= Duration::from_millis(30) && t < Duration::from_secs(5),
+        "{t:?}"
+    );
+}
+
+/// K4: an IO wait with a 0 limit does not block.
+#[test]
+fn io_wait_with_a_zero_timeout_does_not_block() {
+    let _guard = abort_guard("io_wait_with_a_zero_timeout_does_not_block", 30);
+    let mut reactor = io_reactor();
+    let mut out = Vec::new();
+    let start = std::time::Instant::now();
+    for _ in 0..100 {
+        reactor.wait(Some(Duration::ZERO), &mut (), &mut out);
+    }
+    assert!(out.is_empty());
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// K5: a run with timers, immediates and a posted completion makes no IO runtime; the first
+/// `io_handle` makes one, and a second call gives the same runtime.
+#[test]
+fn no_io_runtime_before_the_first_io_handle() {
+    let _guard = abort_guard("no_io_runtime_before_the_first_io_handle", 30);
+    let mut r = Rec::new();
+    r.timer("t", 5);
+    r.immediate("i");
+    r.lp.begin_op();
+    r.lp.waker().post(Task::Completion {
+        op: 3,
+        result: Ok(0),
+    });
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "completion 3 Ok(0) i@0 t@5");
+    assert!(!r.lp.reactor.borrow().io_started());
+    let a =
+        r.lp.reactor
+            .borrow_mut()
+            .io_handle()
+            .expect("an IO runtime");
+    assert!(r.lp.reactor.borrow().io_started());
+    let b =
+        r.lp.reactor
+            .borrow_mut()
+            .io_handle()
+            .expect("the same runtime");
+    assert_eq!(a.id(), b.id());
 }
