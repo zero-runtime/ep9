@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { analyzeRounds, cellWord, checkValue, cmdCheck, cmdHeadroom, cmdRounds, cp0, headroomWord, hostOf, parseArgs, parseEnv, parseOha, parseRoutes, parseRow, parseServer, rawRequest, rotate, roundSchedule, SCHEMA, summarize, UsageError, VOID_WORD } from './n0.mjs';
+import { analyzeRounds, cellWord, checkValue, cmdCheck, cmdHeadroom, cmdRounds, cp0, freePort, headroomWord, hostOf, parseArgs, parseEnv, parseOha, parseRoutes, parseRow, parseServer, rawRequest, rotate, roundSchedule, SCHEMA, summarize, UsageError, VOID_WORD } from './n0.mjs';
 
 const here = (f) => fileURLToPath(new URL(f, import.meta.url));
 const T = { timeout: 30_000 };
@@ -92,6 +92,15 @@ test('rounds: end to end with fake servers and a fake oha', T, async () => {
   assert.deepEqual(j, { method: 'POST', body: '{"hello":"world"}', type: 'application/json', path: '/json', wait: true, conns: 100 });
   assert.match(out.expected.HR4, /^status 200; content-type text\/plain; headers content-type; body "fake \/json"$/);
   assert.equal(s.stop, 'SIGTERM');
+});
+
+test('rounds: a server on a "bad port" of the Fetch standard (4045) gets its numbers', T, async (t) => {
+  // The test port range holds 3659, 4045, 4190, 5060 and 5061; fetch refuses them, oha does not.
+  // The fake oha must read such a server (b0-n0chk2 failed once on one).
+  if ((await freePort(4045)) !== 4045) return t.skip('port 4045 is in use on this host');
+  const out = await cmdRounds(base('rounds', { server: [fakeServer('A'), fakeServer('B')], routes: 'HR1', row: ['r1=none'], rounds: 1, portBase: 4044 }));
+  assert.deepEqual(out.failed, []);
+  assert.deepEqual(out.samples.map((x) => [x.server, x.port]), [['A', 4045], ['B', 4046]]);
 });
 
 test('rounds: REFUSED (route check), FAILED (no /health, oha time limit)', T, async () => {

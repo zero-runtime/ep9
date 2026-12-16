@@ -4,8 +4,11 @@
 // an oha 1.17.0 JSON (the form of oha-1.17.0.json, a real output) with the server's numbers:
 // requestsPerSec = rps; statusCodeDistribution 200: rps x z - non2xx and 500: non2xx;
 // errorDistribution with "connection closed" (socket) and "aborted due to deadline". With the
-// server's oha-hang it waits 20 s (the time limit test of n0.mjs).
+// server's oha-hang it waits 20 s (the time limit test of n0.mjs). It reads /__fake with
+// node:http, not fetch: fetch refuses the "bad ports" of the Fetch standard, and 3659, 4045,
+// 4190, 5060 and 5061 are in the port range of the tests (oha has no such list).
 import { readFileSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 
 const args = process.argv.slice(2);
 const at = (flag) => {
@@ -15,7 +18,22 @@ const at = (flag) => {
 const url = new URL(args[args.length - 1]);
 const z = Number(String(at('-z')).replace(/s$/, ''));
 const out = at('-o');
-const cfg = await (await fetch(`${url.origin}/__fake`)).json();
+const cfg = await new Promise((resolve, reject) => {
+  http
+    .get(`${url.origin}/__fake`, (res) => {
+      let b = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => (b += d));
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(b));
+        } catch (e) {
+          reject(e);
+        }
+      });
+    })
+    .on('error', reject);
+});
 if (cfg.hang) await new Promise((r) => setTimeout(r, 20_000));
 const j = JSON.parse(readFileSync(new URL('./oha-1.17.0.json', import.meta.url), 'utf8'));
 const n = Math.round(cfg.rps * z);
