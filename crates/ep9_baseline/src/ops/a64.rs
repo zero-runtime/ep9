@@ -1,6 +1,7 @@
 //! The aarch64 form of the op set (AAPCS64; the table ABI is `extern "C"`). No x18 (Darwin
 //! reserves it). The native frame record is 48 bytes: x29 and x30 at `[sp]`, x26 and x27 at
-//! `[sp, #16]`, x28 at `[sp, #32]`.
+//! `[sp, #16]`, x28 at `[sp, #32]`. Form T takes the handler arguments `(cx, pc, fp, acc)` in
+//! x0-x3 (the Rust ABI of the T0 handlers) and leaves with `br x16`.
 
 use ep9_masm::enc::a64::{
     self as e, Cond, EncError, PairMode, Reg, SP, Shift, X0, X1, X2, X3, X9, X10, X11, X12, X16,
@@ -334,6 +335,87 @@ impl Ops for A64 {
     }
 
     fn enter_record(&mut self) -> OpResult<Vec<UnwindRow>> {
+        let rows = self.push_record()?;
+        self.put(e::mov(CX, X0))?;
+        self.put(e::mov(FP, X1))?;
+        Ok(rows)
+    }
+
+    fn leave_record(&mut self) -> OpResult<Vec<UnwindRow>> {
+        let mut rows = self.pop_record()?;
+        self.put(Ok(e::ret()))?;
+        rows.push(UnwindRow::RestoreState {
+            at: self.asm.offset(),
+        });
+        Ok(rows)
+    }
+
+    fn marker(&mut self) -> OpResult {
+        self.asm.put32(e::udf(0xfb));
+        Ok(())
+    }
+
+    fn addr(&mut self, dst: R, l: Label) -> OpResult {
+        self.asm
+            .a64(e::adr(reg(dst), 0)?, Form::A64Adr21, Target::Local(l))?;
+        Ok(())
+    }
+
+    fn pad_jc(&mut self) -> OpResult {
+        self.asm.put32(e::bti_jc());
+        Ok(())
+    }
+
+    fn enter_record_t(&mut self, resume: bool) -> OpResult<Vec<UnwindRow>> {
+        let mut rows = Vec::new();
+        if resume {
+            // The handler of 0xFB jumps here with the entry state: no record, the CFA at sp.
+            let at = self.asm.offset();
+            rows.push(UnwindRow::Cfa {
+                at,
+                reg: UnwindReg::Sp,
+                off: 0,
+            });
+            for r in [
+                UnwindReg::X29,
+                UnwindReg::X30,
+                UnwindReg::X26,
+                UnwindReg::X27,
+                UnwindReg::X28,
+            ] {
+                rows.push(UnwindRow::Restored { at, reg: r });
+            }
+        }
+        rows.extend(self.push_record()?);
+        self.put(e::mov(CX, X0))?;
+        self.put(e::mov(FP, X2))?;
+        self.put(e::mov(ACC, X3))?;
+        Ok(rows)
+    }
+
+    fn leave_t(&mut self, pc: R, fp: R, table: u32) -> OpResult<Vec<UnwindRow>> {
+        debug_assert!(pc != R::Acc && fp != R::Acc && pc != fp);
+        // The arguments (cx, pc, fp, acc); the accumulator x0 first.
+        self.put(e::mov(X3, ACC))?;
+        self.put(e::mov(X1, reg(pc)))?;
+        self.put(e::mov(X2, reg(fp)))?;
+        self.put(e::mov(X0, CX))?;
+        // x16 = [cx + table + 8 * byte at pc].
+        self.put(e::ldrb(S0, X1, 0))?;
+        self.put(e::add(CALL, X0, S0, Shift::Lsl(3)))?;
+        self.mem(true, CALL, CALL, i64::from(table))?;
+        let mut rows = self.pop_record()?;
+        self.put(e::br(CALL))?;
+        rows.push(UnwindRow::RestoreState {
+            at: self.asm.offset(),
+        });
+        Ok(rows)
+    }
+}
+
+impl A64 {
+    /// Saves the native frame record and the 3 fixed registers. Gives the unwind rows.
+    fn push_record(&mut self) -> OpResult<Vec<UnwindRow>> {
         let mut rows = Vec::new();
         self.put(e::stp(X29, X30, SP, -RECORD, PairMode::Pre))?;
         let at = self.asm.offset();
@@ -376,12 +458,13 @@ impl Ops for A64 {
             reg: UnwindReg::X28,
             off: RECORD as u32 - 32,
         });
-        self.put(e::mov(CX, X0))?;
-        self.put(e::mov(FP, X1))?;
         Ok(rows)
     }
 
-    fn leave_record(&mut self) -> OpResult<Vec<UnwindRow>> {
+    /// Restores the 3 fixed registers and the native frame record (an epilogue after a
+    /// remember row). Gives the unwind rows; the caller adds the last instruction and the
+    /// restore row.
+    fn pop_record(&mut self) -> OpResult<Vec<UnwindRow>> {
         let mut rows = vec![UnwindRow::Remember {
             at: self.asm.offset(),
         }];
@@ -405,10 +488,6 @@ impl Ops for A64 {
         rows.push(UnwindRow::Restored {
             at,
             reg: UnwindReg::X30,
-        });
-        self.put(Ok(e::ret()))?;
-        rows.push(UnwindRow::RestoreState {
-            at: self.asm.offset(),
         });
         Ok(rows)
     }

@@ -187,3 +187,37 @@ mov x1, x26
 movz x2, #0
 ldr x16, [x28, #2360]
 blr x16
+// op marker
+udf #0xfb
+// op addr
+adr x9, .Laddr
+.Laddr:
+// op pad_jc
+bti jc
+// op enter_record_t
+stp x29, x30, [sp, #-48]!
+mov x29, sp
+stp x26, x27, [sp, #16]
+str x28, [sp, #32]
+mov x28, x0
+mov x26, x2
+mov x0, x3
+// op leave_t
+mov x3, x0
+mov x1, x9
+mov x2, x10
+mov x0, x28
+ldrb w17, [x1]
+add x16, x0, x17, lsl #3
+ldr x16, [x16]
+ldp x26, x27, [sp, #16]
+ldr x28, [sp, #32]
+ldp x29, x30, [sp], #48
+br x16
+// op call_rt_call_push
+mov x3, x9
+mov x0, x28
+mov x1, x26
+movz x2, #40
+ldr x16, [x28, #2368]
+blr x16

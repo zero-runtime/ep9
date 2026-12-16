@@ -37,8 +37,11 @@ pub enum Control {
     /// `RuntimeTable::call_any` (`Construct` through `construct`), the leave seam through
     /// `run_t0`.
     Nested,
-    /// Form T (the CALL car): not built. A request with it is refused
-    /// ([`Refusal::ControlForm`]).
+    /// Form T (the CALL car): the T0 handler ABI `(cx, pc, fp, acc) -> u64`, entered by a jump
+    /// from the handler of byte 0xFD. It never nests: a call goes through
+    /// `RuntimeTable::call_push` (a frame push, then a jump), and the leave, the return and the
+    /// throw leave by a jump to `Cx.table[*pc]`. A callee returns to the resume marker R after
+    /// the call (first byte 0xFB); the handler of 0xFB jumps to the pad P after it.
     Threaded,
 }
 
@@ -70,7 +73,7 @@ pub struct RtEntries {
     pub stack_overflow: u32,
     /// 6, `throw`.
     pub throw: u32,
-    /// 7, `unwind` (no form N template calls it: the throw seam calls `unwind_frame`).
+    /// 7, `unwind` (the throw seam of form T: the full walk; form N calls `unwind_frame`).
     pub unwind: u32,
     /// 14, `step1` (class S).
     pub step1: u32,
@@ -86,8 +89,10 @@ pub struct RtEntries {
     pub family_access: u32,
     /// 20, `construct` (the construct seam).
     pub construct: u32,
-    /// 21, `unwind_frame` (the throw seam: the walk stops at the frame).
+    /// 21, `unwind_frame` (the throw seam of form N: the walk stops at the frame).
     pub unwind_frame: u32,
+    /// 22, `call_push` (the call and construct seams of form T).
+    pub call_push: u32,
 }
 
 /// The Value bits that T1 code compares with or makes (`ep9_value::encoding`).
@@ -126,6 +131,8 @@ pub struct VmLayout {
     pub cx_out_acc: u32,
     /// `Cx::unit_data`.
     pub cx_unit_data: u32,
+    /// `Cx::table`: the 256 handler addresses of the dispatch (form T leaves through it).
+    pub cx_table: u32,
     /// `Cx.tier.tier_ops` (4 u64 counters: class I, F, S, T0).
     pub cx_tier_ops: u32,
     /// The byte offset from fp of the FunctionInfo native word (header slot -4).
@@ -134,6 +141,12 @@ pub struct VmLayout {
     pub fp_callee: i32,
     /// The byte offset from fp of new.target (header slot -3).
     pub fp_new_target: i32,
+    /// The byte offset from fp of the caller fp (header slot -8, a native word; the return
+    /// seam of form T).
+    pub fp_caller_fp: i32,
+    /// The byte offset from fp of the return pc (header slot -7, a native word; the return
+    /// seam of form T).
+    pub fp_return_pc: i32,
     /// The header words between the receiver and `r0` (8): a register operand `o < 0` is the
     /// frame slot `o - header_words`.
     pub header_words: u32,
@@ -203,7 +216,8 @@ pub enum Refusal {
     ClassConstructor,
     /// A breakpoint or a debug session needs T0.
     Debug,
-    /// The control form is not built (form T waits for the CALL car).
+    /// The control form is not built (no form is refused now: forms N and T are built; the
+    /// cause stays for a later form).
     ControlForm(Control),
     /// The bytecode does not decode at this offset (verified bytecode always decodes).
     Bytecode(u32),
@@ -246,8 +260,8 @@ pub(crate) fn check(req: &CompileRequest<'_>) -> Result<(), Refusal> {
     if req.debug {
         return Err(Refusal::Debug);
     }
-    if req.control != Control::Nested {
-        return Err(Refusal::ControlForm(req.control));
+    // Both control forms are built (form T: the CALL car).
+    match req.control {
+        Control::Nested | Control::Threaded => Ok(()),
     }
-    Ok(())
 }

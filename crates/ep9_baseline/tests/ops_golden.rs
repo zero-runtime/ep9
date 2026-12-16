@@ -84,6 +84,16 @@ fn cases() -> Vec<Case> {
         ("call_rt_unwind_frame", |o, _| {
             o.call_rt(21, 0, Arg::None).map(drop)
         }),
+        // Form T (the CALL car): the marker R, the address of P, the pad, the record with the
+        // handler arguments, the leave by a jump, and the call seam (entry 22).
+        ("marker", |o, _| o.marker()),
+        ("addr", |o, l| o.addr(R::T0, l)),
+        ("pad_jc", |o, _| o.pad_jc()),
+        ("enter_record_t", |o, _| o.enter_record_t(false).map(drop)),
+        ("leave_t", |o, _| o.leave_t(R::T0, R::T1, 0).map(drop)),
+        ("call_rt_call_push", |o, _| {
+            o.call_rt(22, 40, Arg::R(R::T0)).map(drop)
+        }),
     ]
 }
 

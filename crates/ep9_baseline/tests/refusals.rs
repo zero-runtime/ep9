@@ -45,14 +45,12 @@ fn the_function_causes() {
         ..base
     };
     assert_eq!(translate(&r).err(), Some(Refusal::Debug));
+    // Form T is built (the CALL car): no control form is refused now.
     let r = ep9_baseline::CompileRequest {
         control: Control::Threaded,
         ..base
     };
-    assert_eq!(
-        translate(&r).err(),
-        Some(Refusal::ControlForm(Control::Threaded))
-    );
+    assert!(translate(&r).is_ok(), "form T translates");
 }
 
 /// The cause numbers are 1 to `LAST_CAUSE`, one per cause (0 is no refusal; `TierCx::refuse`
@@ -73,8 +71,8 @@ fn the_cause_numbers() {
     assert_eq!(n, (1..=Refusal::LAST_CAUSE).collect::<Vec<_>>());
 }
 
-/// Every function of the corpus compiles for both targets and both data forms: no opcode is
-/// refused (S4b compiles every opcode).
+/// Every function of the corpus compiles for both targets, both data forms and both control
+/// forms: no opcode is refused (S4b compiles every opcode).
 #[test]
 fn no_opcode_is_refused() {
     for src in CORPUS {
@@ -82,8 +80,14 @@ fn no_opcode_is_refused() {
         for (i, f) in u.functions.iter().enumerate() {
             for arch in [Arch::A64, Arch::X64] {
                 for data in [DataReg::Vector, DataReg::UnitRw { slot: 3 }] {
-                    if let Err(e) = translate(&request(f, arch, data)) {
-                        panic!("{src}: function {i} {arch:?} {data:?}: {e:?}");
+                    for control in [Control::Nested, Control::Threaded] {
+                        let r = ep9_baseline::CompileRequest {
+                            control,
+                            ..request(f, arch, data)
+                        };
+                        if let Err(e) = translate(&r) {
+                            panic!("{src}: function {i} {arch:?} {data:?} {control:?}: {e:?}");
+                        }
                     }
                 }
             }

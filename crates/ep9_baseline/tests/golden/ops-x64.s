@@ -198,3 +198,42 @@ mov rsi, r13
 mov edx, 0
 {disp32} mov r11, qword ptr [r15 + 2360]
 call r11
+# op marker
+sti
+# op addr
+lea r10, [rip + .Laddr]
+.Laddr:
+# op pad_jc
+endbr64
+# op enter_record_t
+push rbp
+mov rbp, rsp
+push r13
+push r14
+push r15
+sub rsp, 8
+mov r15, rdi
+mov r13, rdx
+mov rax, rcx
+# op leave_t
+mov rcx, rax
+mov rsi, r10
+mov rdx, r8
+mov rdi, r15
+movzx r11, byte ptr [rsi]
+shl r11, 3
+add r11, rdi
+mov r11, qword ptr [r11]
+add rsp, 8
+pop r15
+pop r14
+pop r13
+pop rbp
+jmp r11
+# op call_rt_call_push
+mov rcx, r10
+mov rdi, r15
+mov rsi, r13
+mov edx, 40
+{disp32} mov r11, qword ptr [r15 + 2368]
+call r11

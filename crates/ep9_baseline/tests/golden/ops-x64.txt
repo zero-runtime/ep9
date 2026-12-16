@@ -140,3 +140,35 @@ ba 28 00 00 00 ; mov edx, 0x28
 ba 00 00 00 00 ; mov edx, 0x0
 4d 8b 9f 38 09 00 00 ; mov r11, qword ptr [r15 + 0x938]
 41 ff d3 ; call r11
+fb ; sti
+4c 8d 15 00 00 00 00 ; lea r10, [rip] # 0x26b <.text+0x26b>
+f3 0f 1e fa ; endbr64
+55 ; push rbp
+48 89 e5 ; mov rbp, rsp
+41 55 ; push r13
+41 56 ; push r14
+41 57 ; push r15
+48 83 ec 08 ; sub rsp, 0x8
+49 89 ff ; mov r15, rdi
+49 89 d5 ; mov r13, rdx
+48 89 c8 ; mov rax, rcx
+48 89 c1 ; mov rcx, rax
+4c 89 d6 ; mov rsi, r10
+4c 89 c2 ; mov rdx, r8
+4c 89 ff ; mov rdi, r15
+4c 0f b6 1e ; movzx r11, byte ptr [rsi]
+49 c1 e3 03 ; shl r11, 0x3
+49 01 fb ; add r11, rdi
+4d 8b 1b ; mov r11, qword ptr [r11]
+48 83 c4 08 ; add rsp, 0x8
+41 5f ; pop r15
+41 5e ; pop r14
+41 5d ; pop r13
+5d ; pop rbp
+41 ff e3 ; jmp r11
+4c 89 d1 ; mov rcx, r10
+4c 89 ff ; mov rdi, r15
+4c 89 ee ; mov rsi, r13
+ba 28 00 00 00 ; mov edx, 0x28
+4d 8b 9f 40 09 00 00 ; mov r11, qword ptr [r15 + 0x940]
+41 ff d3 ; call r11

@@ -12,6 +12,9 @@
 //!  table    call_rt(i)                       load [x28 + CX_RT_INLINE + 8i] (reloc Runtime(i)), then call
 //!  budget   budget_dec  add_counter  native_stack_check
 //!  record   enter_record  leave_record       the native frame record pair
+//!  form T   marker  addr  pad_jc             resume marker R (first byte 0xFB), address of a label, jump pad
+//!           enter_record_t  leave_t          the record with the handler arguments; leave by a jump
+//!                                            to cx.table[*pc] (byte load, table load, record, `br`/`jmp`)
 //! ```
 //!
 //! | Register | aarch64 | x86-64 |
@@ -24,9 +27,14 @@
 //! | op scratch (never a template value) | x12, x17 | r11, rcx |
 //! | call target | x16 | r11 |
 //! | table arguments `(cx, fp, off, v)` | x0, x1, w2, x3 | rdi, rsi, edx, rcx |
+//! | handler arguments `(cx, pc, fp, acc)` (form T) | x0, x1, x2, x3 | rdi, rsi, rdx, rcx |
+//! | the jump target of `leave_t` | x16 | r11 |
 //!
-//! Not in this set yet (the S4 design section 8 names them; each comes with the template that
-//! needs it, with its golden): `ld8`, `sub32_ovf`, `jump_table`, `br_reg`, `marker`, `addr`.
+//! Not in this set yet (the S4 design section 8 names it; it comes with the template that
+//! needs it, with its golden): `sub32_ovf`. The byte load, the table jump and the register
+//! jump of the design (`ld8`, `jump_table`, `br_reg`) are parts of `leave_t` (the CALL car): the
+//! table load must come before the record restore, which gives the isolate register back to
+//! the caller.
 
 use ep9_masm::{Arch, Assembler, EmitError, Label};
 
@@ -286,6 +294,27 @@ pub trait Ops {
     /// The return seam: restores the record and returns the accumulator. Gives the unwind
     /// rows (an epilogue between a remember and a restore).
     fn leave_record(&mut self) -> OpResult<Vec<UnwindRow>>;
+
+    /// Form T: the resume marker R (`udf #0xfb` / `sti`): its first byte is 0xFB, the stub
+    /// byte of the resume handler. It never runs: a callee returns to its address, and the
+    /// handler of 0xFB jumps to the pad right after it.
+    fn marker(&mut self) -> OpResult;
+    /// Form T: `dst = the address of l` (`adr` / `lea [rip + rel32]`; a Local relocation).
+    fn addr(&mut self, dst: R, l: Label) -> OpResult;
+    /// Form T: the landing pad of a target of an indirect jump through any register
+    /// (`bti jc` / `endbr64`): the entry and each resume pad P.
+    fn pad_jc(&mut self) -> OpResult;
+    /// Form T: the record with the handler arguments `(cx, pc, fp, acc)`: saves the native
+    /// frame record and the 3 fixed registers (as [`Ops::enter_record`]), then takes cx, fp and
+    /// the accumulator. With `resume` (a pad P), the rows first give the entry state again (the
+    /// text before P runs with the record). Gives the unwind rows.
+    fn enter_record_t(&mut self, resume: bool) -> OpResult<Vec<UnwindRow>>;
+    /// Form T: leaves by a jump. The handler arguments are (cx, `pc`, `fp`, the accumulator);
+    /// the target is the handler address at `[cx + table + 8 * byte at pc]`; then the record
+    /// is restored (as [`Ops::leave_record`]) and the code jumps to the target. `pc` and `fp`
+    /// are temps (not the accumulator). Gives the unwind rows (between a remember and a
+    /// restore).
+    fn leave_t(&mut self, pc: R, fp: R, table: u32) -> OpResult<Vec<UnwindRow>>;
 }
 
 /// The op set of `arch` over a new stream.

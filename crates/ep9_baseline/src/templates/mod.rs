@@ -19,6 +19,20 @@
 //! No Value lives in a caller-saved register across a table call (H38 R2): every register
 //! of the function is in its frame slot at each boundary (D1), the accumulator is the value
 //! operand or the result of each call, and the 3 fixed registers are callee-saved.
+//!
+//! Form T (`Control::Threaded`, the CALL car) changes the seams only; the body and the step
+//! result rule stay:
+//!
+//! | Block | Form N | Form T |
+//! |---|---|---|
+//! | enter seam | `bti c`, `enter_record` with `(cx, fp)` | `bti jc` / `endbr64`, `enter_record_t` with `(cx, pc, fp, acc)` |
+//! | the shared exit (`epilogue`) | `leave_record`: return the accumulator | `leave_t`: jump to `cx.table[*pc]` with (cx, pc = T0, fp = T1, acc) |
+//! | return seam | jump to the exit | T0 = the frame's return pc, T1 = its caller fp, jump to the exit |
+//! | the leave seam | `acc = run_t0(off, acc)`, then the exit | T0 = `Cx.out_pc`, T1 = `Cx.out_fp`, jump to the exit |
+//! | throw seam | `unwind_frame(off)`, then the leave | `unwind(off)` (the full walk: the caller is a VM frame), then the leave |
+//! | overflow | `stack_overflow(0)`, then the exit (result 0) | `stack_overflow(0)`, then the throw seam |
+//! | call, construct | `call_any` / `construct` (nested) | `call_push(off, P)`: not 0 is the accumulator; 0 is a cold `Resume` block |
+//! | `Resume` (form T) | - | the leave with `Cx.out_acc`; R: `marker`; P: the pad, `enter_record_t`, the data register, acc = arg 3; jump to the next instruction |
 
 mod inline;
 mod seam;
@@ -30,7 +44,7 @@ use ep9_unit::sites::SiteTableBuilder;
 
 use crate::classes::{Class, class_of};
 use crate::ops::{Arg, Base, Cc, OpError, OpResult, Ops, R, UnwindRow};
-use crate::request::{CompileRequest, DataReg, Refusal};
+use crate::request::{CompileRequest, Control, DataReg, Refusal};
 use crate::translate::{CallSite, Share};
 
 /// A cold block, emitted after the return seam.
@@ -61,6 +75,14 @@ enum Cold {
     Throw { label: Label, off: u32 },
     /// The native stack check of the enter seam failed.
     Overflow { label: Label },
+    /// Form T: `call_push` gave 0 at the call at `off`: the leave, then the resume marker R
+    /// and the pad P (`pad`) where the call goes on at `next`.
+    Resume {
+        label: Label,
+        off: u32,
+        pad: Label,
+        next: u32,
+    },
 }
 
 /// The emitter of one function.
@@ -152,17 +174,47 @@ impl<'r, 'a> Emitter<'r, 'a> {
         self.ops.ld(dst, Base::R(dst), i64::from(l.fi_code))
     }
 
-    /// The leave seam with the accumulator: `acc = run_t0(off, acc)`, then return.
+    /// True for form T text (`Control::Threaded`).
+    fn threaded(&self) -> bool {
+        self.req.control == Control::Threaded
+    }
+
+    /// The leave seam with the accumulator. Form N: `acc = run_t0(off, acc)`, then return.
+    /// Form T: the jump to the state in `Cx.out_pc` and `Cx.out_fp` (the shared exit).
     fn leave(&mut self, off: u32) -> OpResult {
-        self.call(self.req.layout.rt.run_t0, off, Arg::R(R::Acc))?;
+        let l = self.req.layout;
+        if self.threaded() {
+            self.ops.ld(R::T0, Base::Cx, i64::from(l.cx_out_pc))?;
+            self.ops.ld(R::T1, Base::Cx, i64::from(l.cx_out_fp))?;
+        } else {
+            self.call(l.rt.run_t0, off, Arg::R(R::Acc))?;
+        }
         self.ops.jmp(self.epilogue)
     }
 
-    /// The throw seam: `acc = unwind_frame(off)` (the walk stops at this frame), then the leave
-    /// seam.
+    /// The throw seam, then the leave seam with its result. Form N: `acc = unwind_frame(off)`
+    /// (the walk stops at this frame: its caller is Rust). Form T: `acc = unwind(off)`, the
+    /// full walk (its caller is a VM frame, whose handlers come next).
     fn throw_seam(&mut self, off: u32) -> OpResult {
-        self.call(self.req.layout.rt.unwind_frame, off, Arg::None)?;
+        let rt = self.req.layout.rt;
+        let entry = if self.threaded() {
+            rt.unwind
+        } else {
+            rt.unwind_frame
+        };
+        self.call(entry, off, Arg::None)?;
         self.leave(off)
+    }
+
+    /// The return seam of form T: T0 = the return pc and T1 = the caller fp of the frame (2
+    /// native words), then the shared exit: the jump to `cx.table[*ret]`, as T0's `Return`.
+    fn return_t(&mut self) -> OpResult {
+        let l = self.req.layout;
+        self.ops.ld(R::T0, Base::Fp, i64::from(l.fp_return_pc))?;
+        self.ops.untag_native(R::T0, l.native_word_offset)?;
+        self.ops.ld(R::T1, Base::Fp, i64::from(l.fp_caller_fp))?;
+        self.ops.untag_native(R::T1, l.native_word_offset)?;
+        self.ops.jmp(self.epilogue)
     }
 
     /// A miss block for the inline path of `insn`: the entry, then resume at the next
@@ -201,7 +253,11 @@ impl<'r, 'a> Emitter<'r, 'a> {
         }
         let epilogue = self.epilogue;
         self.ops.bind(epilogue)?;
-        let rows = self.ops.leave_record()?;
+        let rows = if self.threaded() {
+            self.ops.leave_t(R::T0, R::T1, self.req.layout.cx_table)?
+        } else {
+            self.ops.leave_record()?
+        };
         self.unwind.extend(rows);
         let cold = std::mem::take(&mut self.cold);
         for c in cold {
@@ -214,12 +270,25 @@ impl<'r, 'a> Emitter<'r, 'a> {
     /// the accumulator of a new frame (undefined).
     fn enter_seam(&mut self) -> Result<(), Refusal> {
         let l = self.req.layout;
-        self.ops.pad()?;
-        let rows = self.ops.enter_record()?;
+        let rows = if self.threaded() {
+            self.ops.pad_jc()?;
+            self.ops.enter_record_t(false)?
+        } else {
+            self.ops.pad()?;
+            self.ops.enter_record()?
+        };
         self.unwind.extend(rows);
         let overflow = self.new_label();
         self.ops.native_stack_check(l.cx_native_limit, overflow)?;
         self.cold.push(Cold::Overflow { label: overflow });
+        self.data_reg()?;
+        self.ops.mov_imm(R::Acc, l.values.undefined)?;
+        Ok(())
+    }
+
+    /// The load of the data register (H38 D3): at the enter seam and at each pad P of form T.
+    fn data_reg(&mut self) -> OpResult {
+        let l = self.req.layout;
         match self.req.data {
             DataReg::Vector => {
                 self.ops
@@ -232,7 +301,6 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops.ld_data(Base::Data, 8 * i64::from(slot))?;
             }
         }
-        self.ops.mov_imm(R::Acc, l.values.undefined)?;
         Ok(())
     }
 
@@ -330,8 +398,35 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops.bind(label)?;
                 self.site(0)?;
                 self.call(rt.stack_overflow, 0, Arg::None)?;
-                let epilogue = self.epilogue;
-                self.ops.jmp(epilogue)?;
+                if self.threaded() {
+                    // No Rust caller takes a result 0 here: the throw goes to the handlers.
+                    self.throw_seam(0)?;
+                } else {
+                    let epilogue = self.epilogue;
+                    self.ops.jmp(epilogue)?;
+                }
+            }
+            Cold::Resume {
+                label,
+                off,
+                pad,
+                next,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                let l = self.req.layout;
+                self.ops.ld(R::Acc, Base::Cx, i64::from(l.cx_out_acc))?;
+                self.leave(off)?;
+                // R, then P = R + the marker length: the callee returns to R, and the handler
+                // of 0xFB jumps to P with (cx, P, fp, acc).
+                self.ops.marker()?;
+                self.ops.bind(pad)?;
+                self.ops.pad_jc()?;
+                let rows = self.ops.enter_record_t(true)?;
+                self.unwind.extend(rows);
+                self.data_reg()?;
+                let to = self.label(next)?;
+                self.ops.jmp(to)?;
             }
         }
         Ok(())

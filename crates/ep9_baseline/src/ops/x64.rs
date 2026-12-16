@@ -1,7 +1,10 @@
 //! The x86-64 form of the op set. The table ABI is `extern "sysv64"` on every OS (Windows
 //! too), so the arguments are rdi, rsi, edx, rcx and the callee-saved registers are rbx, rbp
 //! and r12-r15. The native frame record: rbp, r13, r14, r15 pushed, then 8 bytes, so rsp is a
-//! multiple of 16 at each call (the Win64 epilogue form: `add rsp`, pops, `ret`).
+//! multiple of 16 at each call (the Win64 epilogue form: `add rsp`, pops, `ret`). Form T takes
+//! the handler arguments `(cx, pc, fp, acc)` in rdi, rsi, rdx, rcx (the `sysv64` ABI of the T0
+//! handlers) and leaves with `jmp r11`; it never runs on Windows (`ep9_vm` refuses its install
+//! there), so its pads P give no Win64 prolog codes.
 
 use ep9_masm::enc::x64::{
     self as e, Cond, EncError, Insn, Mem, R8, R9, R10, R11, R13, R14, R15, RAX, RBP, RCX, RDI, RDX,
@@ -328,13 +331,100 @@ impl Ops for X64 {
     }
 
     fn enter_record(&mut self) -> OpResult<Vec<UnwindRow>> {
+        let rows = self.push_record(true)?;
+        self.put(e::mov_rr(CX, RDI));
+        self.put(e::mov_rr(FP, RSI));
+        Ok(rows)
+    }
+
+    fn leave_record(&mut self) -> OpResult<Vec<UnwindRow>> {
+        let mut rows = self.pop_record();
+        self.put(e::ret());
+        rows.push(UnwindRow::RestoreState {
+            at: self.asm.offset(),
+        });
+        Ok(rows)
+    }
+
+    fn marker(&mut self) -> OpResult {
+        self.put(e::sti());
+        Ok(())
+    }
+
+    fn addr(&mut self, dst: R, l: Label) -> OpResult {
+        let i = e::lea_rip(reg(dst), 0);
+        let field = i.field().ok_or(OpError::Range)?;
+        self.asm
+            .x64(i.as_bytes(), field, Form::X64Rel32, Target::Local(l))?;
+        Ok(())
+    }
+
+    fn pad_jc(&mut self) -> OpResult {
+        self.put(e::endbr64());
+        Ok(())
+    }
+
+    fn enter_record_t(&mut self, resume: bool) -> OpResult<Vec<UnwindRow>> {
+        let mut rows = Vec::new();
+        if resume {
+            // The handler of 0xFB jumps here with the entry state: no record, the CFA at rsp + 8.
+            let at = self.asm.offset();
+            rows.push(UnwindRow::Cfa {
+                at,
+                reg: UnwindReg::Rsp,
+                off: 8,
+            });
+            for r in [
+                UnwindReg::Rbp,
+                UnwindReg::R13,
+                UnwindReg::R14,
+                UnwindReg::R15,
+            ] {
+                rows.push(UnwindRow::Restored { at, reg: r });
+            }
+        }
+        // A pad P is no prolog: no Win64 codes for it.
+        rows.extend(self.push_record(!resume)?);
+        self.put(e::mov_rr(CX, RDI));
+        self.put(e::mov_rr(FP, RDX));
+        self.put(e::mov_rr(RAX, RCX));
+        Ok(rows)
+    }
+
+    fn leave_t(&mut self, pc: R, fp: R, table: u32) -> OpResult<Vec<UnwindRow>> {
+        debug_assert!(pc != R::Acc && fp != R::Acc && pc != fp);
+        // The arguments (cx, pc, fp, acc).
+        self.put(e::mov_rr(RCX, RAX));
+        self.put(e::mov_rr(RSI, reg(pc)));
+        self.put(e::mov_rr(RDX, reg(fp)));
+        self.put(e::mov_rr(RDI, CX));
+        // r11 = [cx + table + 8 * byte at pc].
+        self.put(e::movzx_load8(S0, Mem::new(RSI, 0)));
+        self.put_r(e::shl_ri(S0, 3))?;
+        self.put(e::add(S0, RDI));
+        self.put(e::mov_load(S0, Mem::new(S0, disp(i64::from(table))?)));
+        let mut rows = self.pop_record();
+        self.put(e::jmp_r(S0));
+        rows.push(UnwindRow::RestoreState {
+            at: self.asm.offset(),
+        });
+        Ok(rows)
+    }
+}
+
+impl X64 {
+    /// Saves the native frame record and the 3 fixed registers. Gives the unwind rows, with
+    /// the Win64 prolog codes if `prolog`.
+    fn push_record(&mut self, prolog: bool) -> OpResult<Vec<UnwindRow>> {
         let mut rows = Vec::new();
         self.put(e::push(RBP));
         let at = self.asm.offset();
-        rows.push(UnwindRow::Push {
-            at,
-            reg: UnwindReg::Rbp,
-        });
+        if prolog {
+            rows.push(UnwindRow::Push {
+                at,
+                reg: UnwindReg::Rbp,
+            });
+        }
         rows.push(UnwindRow::Cfa {
             at,
             reg: UnwindReg::Rsp,
@@ -358,20 +448,25 @@ impl Ops for X64 {
         ] {
             self.put(e::push(r));
             let at = self.asm.offset();
-            rows.push(UnwindRow::Push { at, reg: u });
+            if prolog {
+                rows.push(UnwindRow::Push { at, reg: u });
+            }
             rows.push(UnwindRow::Saved { at, reg: u, off });
         }
         self.put(e::sub_ri(RSP, 8));
-        rows.push(UnwindRow::Alloc {
-            at: self.asm.offset(),
-            size: 8,
-        });
-        self.put(e::mov_rr(CX, RDI));
-        self.put(e::mov_rr(FP, RSI));
+        if prolog {
+            rows.push(UnwindRow::Alloc {
+                at: self.asm.offset(),
+                size: 8,
+            });
+        }
         Ok(rows)
     }
 
-    fn leave_record(&mut self) -> OpResult<Vec<UnwindRow>> {
+    /// Restores the 3 fixed registers and the native frame record (an epilogue after a
+    /// remember row). Gives the unwind rows; the caller adds the last instruction and the
+    /// restore row.
+    fn pop_record(&mut self) -> Vec<UnwindRow> {
         let mut rows = vec![UnwindRow::Remember {
             at: self.asm.offset(),
         }];
@@ -398,10 +493,6 @@ impl Ops for X64 {
             at,
             reg: UnwindReg::Rbp,
         });
-        self.put(e::ret());
-        rows.push(UnwindRow::RestoreState {
-            at: self.asm.offset(),
-        });
-        Ok(rows)
+        rows
     }
 }
