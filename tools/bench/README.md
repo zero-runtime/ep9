@@ -421,8 +421,10 @@ node tools/bench/mvp1/read.mjs --dir x64=<out dir> --dir arm64=<out dir> \
   "range of 3 reps (not a 95% interval)"), the jitless and d8 ratios, and beside it the slower
   rows by the median and by the whole interval, the rows whose interval holds 1.00 and the worst
   row; each count is "(not a line, MD-1)". With `--last` (same CPU, arch and platform) a row that
-  is more than 2% lower is flagged "FELL"; the rows that fell in 2 reads in a row on both VMs are
-  "named in the read row" ("not read" when a VM has no last read or an information-only one).
+  is more than 2% lower is flagged "FELL" (a cross row read on its gross ratio, net invalid, in
+  this read or the last one gets the change but no flag); the rows that fell in 2 reads in a row
+  on both VMs are "named in the read row" ("not read" when a VM has no last read or an
+  information-only one).
   `--last-jetstream` gives the JetStream change as information only.
 - **Exit.** 0 written and every suite of the MVP build is complete (it has a number); 1 written and
   a suite of the MVP build is incomplete (no number, or a missing file, row, rep or round); 2 a usage

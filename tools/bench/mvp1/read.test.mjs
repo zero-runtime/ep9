@@ -34,16 +34,17 @@ const CPU = { x64: "AMD EPYC 9V45 96-Core Processor", arm64: "Neoverse-V2" };
  * A synthetic ep9-cross/v1 view: ep9 takes 100 ms per workload, each comparator `ratio(w, c)` times
  * ep9's net time (+ a 10 ms empty script on every engine), with a per-round jitter (the m2gate.test.mjs
  * fakeRun form). The VMs are no gate host, so the run is provisional (gateHost: a gate-host run, not
- * provisional). jitterOf(w): the jitter of one workload (default `jitter`).
+ * provisional). jitterOf(w): the jitter of one workload (default `jitter`). ep9Ms(w, r, ms): the ep9
+ * sample of workload w in round r (default ms; the comparators still use ms).
  */
-function fakeCross({ build = "jit", head = H, ratio = () => 1.2, rounds = 31, warmup = 1, jitter = 0.003, jitterOf = null, gateHost = false, comparators = ["node-jitless"], workloads = CROSS, dirty = [], buildCommit = head, buildDirty = false, line = BUILD_LINE[build], afterFail = false } = {}) {
+function fakeCross({ build = "jit", head = H, ratio = () => 1.2, rounds = 31, warmup = 1, jitter = 0.003, jitterOf = null, gateHost = false, comparators = ["node-jitless"], workloads = CROSS, dirty = [], buildCommit = head, buildDirty = false, line = BUILD_LINE[build], afterFail = false, ep9Ms = null } = {}) {
   const samples = [];
   let seq = 0;
   for (let r = 0; r < warmup + rounds; r++) {
     const j = 1 + 0.004 * ((r % 5) - 2);
     for (const w of [...workloads, EMPTY]) {
       const ep9 = w === EMPTY ? 10 : 100 * j;
-      samples.push({ seq: seq++, round: r, warmup: r < warmup, workload: w, engine: "ep9", ms: ep9 });
+      samples.push({ seq: seq++, round: r, warmup: r < warmup, workload: w, engine: "ep9", ms: ep9Ms ? ep9Ms(w, r, ep9) : ep9 });
       for (const c of comparators) {
         const jt = jitterOf ? jitterOf(w) : jitter;
         const ms = w === EMPTY ? 10 : 10 + ratio(w, c) * (ep9 - 10) * (1 + jt * (((r + 2) % 5) - 2));
@@ -474,6 +475,70 @@ test("18: --last: a row 3% lower on the same host fell; 2 reads in a row on both
     assert.match(text, /^Rows that fell more than 2% since the last read: d Air, d Babylon, d Basic \(not a line, MD-1\)$/m);
     assert.match(text, /^Rows that fell more than 2% since the last read: d Air, d Basic \(not a line, MD-1\)$/m);
     assert.match(text, new RegExp(`^Rows that fell on both VMs in 2 reads in a row \\(${NAMED.replace(/[()]/g, "\\$&")}\\): d Air \\(not a line, MD-1\\)$`, "m"));
+  });
+});
+
+test("18b: a cross row read on its gross ratio (net invalid) in this read or the last one shows its change, but never falls and is not named", T, () => {
+  withTmp((tmp) => {
+    const W = "octane-richards";
+    const KEY = `a ${W}`;
+    const VMS2 = ["x64", "arm64"];
+    // W at net ratio r, the rest at 1.2. gross: one ep9 sample of W at 5 ms in round 8, below the
+    // 10 ms empty script, so run.mjs analyze() finds W's net time <= 0 and reads W on its gross ratio
+    // (net null, metric "gross"). The gross ratio holds the empty script: about (10 + 90 r) / 100.
+    const readOf = (name, r, gross, lastFile) =>
+      readAll({
+        dirs: VMS2.map((vm) => ({ vm, dir: fullDir(path.join(tmp, name), vm, { cross: { ratio: (w) => (w === W ? r : 1.2), ep9Ms: gross ? (w, round, ms) => (w === W && round === 8 ? 5 : ms) : null } }) })),
+        ...(lastFile ? { last: { x64: lastFile, arm64: lastFile } } : {}),
+      }, { names: M2 });
+    // A last read in which W fell on both VMs (its own fell list); edit changes it before the write.
+    const save = (name, r, edit = () => {}) => {
+      for (const v of r.vms) v.fell = [KEY];
+      edit(r);
+      const f = path.join(tmp, `${name}.json`);
+      writeFileSync(f, JSON.stringify(r));
+      return f;
+    };
+    const rowW = (r, vm) => r.vms.find((v) => v.vm === vm).rows.find((x) => x.suite === "a" && x.row === W);
+    const namedLine = (names) => new RegExp(`^Rows that fell on both VMs in 2 reads in a row \\(${NAMED.replace(/[()]/g, "\\$&")}\\): ${names} \\(not a line, MD-1\\)$`, "m");
+    const netLast = save("net-last", readOf("last-n", 1.5, false));
+    // Control: net 1.5 -> net 1.45, a real fall of 3.3% on both VMs: FELL, and named.
+    const ctl = readOf("ctl", 1.45, false, netLast);
+    for (const vm of VMS2) {
+      assert.ok(Math.abs(rowW(ctl, vm).change - (1.45 / 1.5 - 1)) < 1e-6, String(rowW(ctl, vm).change));
+      assert.equal(rowW(ctl, vm).fell, true, vm);
+    }
+    assert.deepEqual(ctl.named, [KEY]);
+    // The net speed of W is still 1.5, but this read has W on its gross ratio: the change shows, no fall.
+    const now = readOf("now", 1.5, true, netLast);
+    for (const vm of VMS2) {
+      const x = rowW(now, vm);
+      assert.match(x.kind, /, gross \(net invalid\)$/);
+      assert.ok(x.change < -0.02 && x.change > -0.05, String(x.change));
+      assert.equal(x.fell, null, `${vm}: a gross ratio against a net one is no fall (change ${x.change})`);
+      assert.equal(x.metric, "gross");
+      const v = now.vms.find((y) => y.vm === vm);
+      assert.ok(!v.fell.includes(KEY), `${vm} fell ${v.fell}`);
+      assert.deepEqual(v.fell_twice, []);
+    }
+    assert.deepEqual(now.named, []);
+    assert.match(renderText(now), namedLine("none"));
+    assert.match(renderText(now), /^\| a \| octane-richards \| .* \| -3\.\d% \| - \|$/m);
+    // The reverse: the last read had W on its gross ratio (about 1.45), this one has net 1.4.
+    const grossLast = save("gross-last", readOf("last-g", 1.5, true));
+    // An old last read (no metric field in its rows): the gross row is found by the end of its kind.
+    const oldLast = save("old-last", readOf("last-o", 1.5, true), (r) => {
+      for (const v of r.vms) for (const x of v.rows) delete x.metric;
+    });
+    for (const [what, f] of [["gross last read", grossLast], ["old gross last read", oldLast]]) {
+      const q = readOf(`rev-${path.basename(f, ".json")}`, 1.4, false, f);
+      for (const vm of VMS2) {
+        const x = rowW(q, vm);
+        assert.ok(x.change < -0.02, `${what} ${vm} ${x.change}`);
+        assert.equal(x.fell, null, `${what} ${vm}: a net ratio against a gross one is no fall (change ${x.change})`);
+      }
+      assert.deepEqual(q.named, [], what);
+    }
   });
 });
 

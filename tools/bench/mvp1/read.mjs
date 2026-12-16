@@ -46,9 +46,11 @@
 //   T0 until the S6 join (MD-12): the URL cell needs no T1.
 // Every number is "provisional (no gate host)": the VMs are not gate hosts (10-quality section 3).
 // Compare: per row, change = now / last - 1. --last is an earlier read of this tool: a row "fell" when
-//   the change is below -2% on the same host (meta CPU, arch and platform). The rows that fell in this
-//   read and in the last one (its own fell list) are listed; with 2 dirs, those of both VMs are "named
-//   in the read row (R40 4.4)" ("not read" when a VM has no last read or an information-only one).
+//   the change is below -2% on the same host (meta CPU, arch and platform); a cross row read on its
+//   gross ratio (net invalid) in this read or the last one gets the change, no fell flag. The rows
+//   that fell in this read and in the last one (its own fell list) are listed; with 2 dirs, those of
+//   both VMs are "named in the read row (R40 4.4)" ("not read" when a VM has no last read or an
+//   information-only one).
 //   --last-jetstream is a jetstream/run.mjs JSON (its node config: kind node with --jitless, any
 //   name): the JetStream rows get the change as information, no fell flag (run.mjs names no CPU model).
 //
@@ -465,13 +467,16 @@ function rowWord(x) {
   return x.range ? `${side}: range of ${x.n} ${x.unit ?? "reps"} (not a 95% interval)` : side;
 }
 
+/** The end of the kind of a cross row read on its gross ratio (net invalid in a round). */
+const GROSS_KIND = ", gross (net invalid)";
+
 /** A cross ratio row as a row value (the net ratio; the gross one when net is invalid). */
 function crossRow(res, workload, comparator) {
   const r = res?.M?.ratios?.find((x) => x.workload === workload && x.comparator === comparator);
   if (!r) return { value: null };
   const v = r.net ?? r.gross;
   const ends = v.interval ?? [Math.min(...v.ratios), Math.max(...v.ratios)];
-  return { value: v.median, interval: v.interval, range: v.interval ? null : ends, lo: ends[0], hi: ends[1], n: v.n, unit: "rounds", kind: `${kindOf(v.n, "rounds")}${r.net ? "" : ", gross (net invalid)"}`, void: v.void, iqrPct: v.iqrPct };
+  return { value: v.median, interval: v.interval, range: v.interval ? null : ends, lo: ends[0], hi: ends[1], n: v.n, unit: "rounds", kind: `${kindOf(v.n, "rounds")}${r.net ? "" : GROSS_KIND}`, metric: r.net ? "net" : "gross", void: v.void, iqrPct: v.iqrPct };
 }
 
 /**
@@ -481,7 +486,7 @@ function crossRow(res, workload, comparator) {
 export function rowsTable(vm, d, names = m2List()) {
   const rows = [];
   const push = (suite, row, x, jitless, d8) =>
-    rows.push({ suite, row, ratio: x.value ?? null, lo: x.value == null ? null : x.lo, hi: x.value == null ? null : x.hi, kind: x.kind ?? null, word: rowWord(x), jitless: jitless ?? null, d8: d8 ?? null, last: null, change: null, fell: null });
+    rows.push({ suite, row, ratio: x.value ?? null, lo: x.value == null ? null : x.lo, hi: x.value == null ? null : x.hi, kind: x.kind ?? null, metric: x.metric ?? null, word: rowWord(x), jitless: jitless ?? null, d8: d8 ?? null, last: null, change: null, fell: null });
   const jit = d.files["cross-jit.json"];
   const jless = d.files["cross-jitless.json"];
   for (const id of ["a", "b", "c"]) {
@@ -551,16 +556,24 @@ export function loadLast(vm, file, kind, names = m2List()) {
 
 const sameHost = (a, b) => !!a && !!b && ["cpu", "arch", "platform"].every((k) => a[k] != null && a[k] === b[k]);
 
-/** Per row: last ratio, change = now / last - 1, fell (change below -2% on the same host). */
+/** A row read on its gross ratio; a read of an older reader has no metric, only the kind. */
+const isGross = (r) => r?.metric === "gross" || (r?.metric == null && (r?.kind ?? "").endsWith(GROSS_KIND));
+
+/**
+ * Per row: last ratio, change = now / last - 1, fell (change below -2% on the same host). A cross row
+ * read on its gross ratio (net invalid) in this read or the last one gets the change, but no fell
+ * flag: the gross ratio holds the empty-script time, so it is not the net ratio of the other read.
+ */
 export function compare(rows, last, host) {
   if (!last) return { rows, fell: [], fell_twice: [], info_only: false, same_host: null };
   const info = last.kind !== "mvp1" || !sameHost(host, last.host);
-  const by = new Map(last.rows.map((r) => [rowKey(r), r.ratio]));
+  const by = new Map(last.rows.map((r) => [rowKey(r), r]));
   const out = rows.map((r) => {
-    const l = by.get(rowKey(r));
+    const lr = by.get(rowKey(r));
+    const l = lr?.ratio;
     if (l == null || r.ratio == null) return r;
     const change = r.ratio / l - 1;
-    return { ...r, last: l, change, fell: info ? null : change < -FALL };
+    return { ...r, last: l, change, fell: info || isGross(r) || isGross(lr) ? null : change < -FALL };
   });
   const fell = out.filter((r) => r.fell).map(rowKey);
   const lastFell = new Set(last.fell ?? []);
