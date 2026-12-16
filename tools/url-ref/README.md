@@ -1380,3 +1380,74 @@ The known node differences of S-MIN's form (the orchestrator's decisions; final)
   of the caught state breaks node's URL too. Decision O1: S-MIN stays; F1 is a known difference
   of the same kind as node's own exposure. A fix needs the link and the flag in private fields
   (the S-MID form) or one more object per URL: the forms D3 turned down.
+
+## The A-3 boundary VM read (R39 ticket A-3)
+
+R39 ticket A-3 (route ARCH-PERF-TOOLCHAIN, RA-2 layer 2; R39 section 2.4 forms B-1 and B-2, the
+H40 hook HH-10 "host fast forms") cuts 2 pieces of host work out of `n.parse` and `n.update`, each
+with a new `Cx` method of `ep9_vm` (H20 part 2). Every number is "provisional (no gate host)". The
+hosts are ep9-x64 and ep9-arm64 (the orchestrator's VM jobs, never the Mac, never inside a gate
+window). The read goes in a section after this one, written after its data.
+
+```text
+ lib/url.js  href = n.parse(input, base, urlComponents)        urlComponents = [0 x 9]
+   host_parse: the string arguments, the flattens, the view, ep9_url::parse, the reuse compare
+   write_components: 9 x Cx::set_index(out, i, number, true)            <- B-1: one call,
+                                                                           Cx::set_index_numbers
+     each: property::set_index -> array_store -> object::array_set (in place)
+   href_string: the input itself when the href is its ASCII text, else
+     Cx::new_string(url.href()): a UTF-8 check, an ASCII scan, a copy   <- B-2: one copy,
+                                                                           Cx::new_string_latin1
+ n.update runs the same 2 steps; n.pathToFileURL takes B-1 only (its href string is out of the
+ ticket's lines)
+```
+
+- B-1, `Cx::set_index_numbers(o, from, values)`: the result of the `set_index` loop with throw
+  true over the values, in one call. Its fast path (FASTDIFF Switch row `array-dense-set`) writes
+  the values into the dense store of an extensible Array that is not a prototype, when each index
+  holds an element below `length` and the kind takes each value with no change (the in-place
+  branch of `object::array_set`); else the loop runs. lib/url.js's `urlComponents` (an int32
+  array that the first omitted value moves to a DOUBLE kind) takes the fast path from then on.
+- B-2, `Cx::new_string_latin1(bytes)`: a string of one code unit per byte. The href of `ep9_url`
+  is ASCII (its invariant I-1), so its bytes are its code units: no UTF-8 check, no ASCII scan.
+
+The step s4n (`url-new.js` mode s4n, `ep9UrlBench.parseNoNumbers` of a `--features url-bench`
+build): `host_parse` statement for statement with no `write_components` (the holder is not
+written); it ends with the same `href_string`. So, per round from the raw ns (the A-1 rule):
+
+```text
+ share9   = s4 - s4n on v0        the cost of the 9 numbers on the base (A-1 never split step 4)
+ hrefStep = s4n - s3 on v0        the reuse compare and the href string (information)
+ numbers  = s4 - s4n on vk        the cost of the one call after B-1
+```
+
+The variants are by commit, one ep9rt `--features url-bench` build each: v0 the commit of the
+step s4n (the base engine: since the A-3 base it changes no engine file but the P0 tests), v1 the
+B-1 commit, v2 the B-2 commit, and v3 the head only when a fix commit changed engine code after
+B-2 (kind `fix`). The kit holds, per variant, the blob of each engine file (under
+`crates/ep9_vm/src` and `crates/ep9_rt/src`) that differs from v0 to the head; the job copies them
+into one tree, checks each blob, and builds each variant in turn. The cells (one paired run):
+
+```text
+ v0..vN          loop canparse new href s3 s4 s4n     (7 x (N + 1) cells)
+ node --jitless  loop canparse new href                the S-B comparator
+ ep9rt-default   href                                  the shipped build (information)
+```
+
+`speed.mjs summary --vm vm.json --variant-kind v1=B-1 --variant-kind v2=B-2 [...]` prints the
+A-3 block (`analyzeVm`; speed.test.mjs NV1-NV6). The keep rule, per change and both hosts:
+
+| | Rule | Read from |
+|---|---|---|
+| K1 | The target cell falls: B-1 `href` (the S-B cell), B-2 `s4n` (its step cell): the paired fall v(k-1) - vk has its 95% interval above 0. | the A-3 block |
+| K2 | No API cell (loop, canparse, new, href) rises: no paired fall has its interval wholly below 0. | the A-3 block |
+| K3 | The WPT url pass names stay equal per file and variant to v0 (information-grade shim). | the WPT lines |
+| K4 | The VM queue requests of the A-3 plan at the commit and at the head end rc 0. | the impl record |
+
+A change that fails is reverted in the fix phase, then a confirm read (v0 against the head) gives
+the words of what is kept. The ticket word "S-B falls by at least the A-1 share of the 9
+`set_index` calls" is the total's d: href fall v0 -> vN minus share9, per round; "met" when its
+median is at least 0, "short" when the median is below 0 and the interval reaches 0, "not met"
+when the whole interval is below 0. net d (href fall minus share9 less the numbers of vN) is
+information. The job is `vm-a3-job.sh` and the run script `run-a3.sh` (the orchestrator's, outside
+the repo); every number is provisional (no gate host).

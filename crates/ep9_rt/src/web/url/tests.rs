@@ -697,7 +697,8 @@ fn the_default_build_has_no_bench_global() {
 }
 
 /// R39 ticket A-1 (BOUNDARY-SPLIT): the global `ep9UrlBench` of a build with the cargo feature
-/// `url-bench` (`bench.rs`): its 4 steps, each against the code of `n.parse`.
+/// `url-bench` (`bench.rs`): its 4 steps, each against the code of `n.parse`, and the A-3 entry
+/// `parseNoNumbers` (R39 ticket A-3, mode s4n).
 #[cfg(feature = "url-bench")]
 mod bench {
     use ep9_vm::Local;
@@ -706,7 +707,7 @@ mod bench {
     use super::{call_n, eval, expected, holder, s, text, values, with_n};
 
     #[test]
-    fn the_bench_global_holds_4_steps() {
+    fn the_bench_global_holds_5_entries() {
         with_n(|cx, _k, _n| {
             let r = eval(
                 cx,
@@ -720,8 +721,8 @@ mod bench {
             )?;
             assert_eq!(
                 text(cx, r)?,
-                "true|false|true|object|echo,parse,scan,scanParse|\
-                 function 3,function 3,function 3,function 3"
+                "true|false|true|object|echo,parse,parseNoNumbers,scan,scanParse|\
+                 function 3,function 3,function 3,function 3,function 3"
             );
             assert_eq!(GLOBAL, "ep9UrlBench");
             Ok(())
@@ -836,6 +837,78 @@ mod bench {
                 assert_eq!(values(cx, h1)?, expected(&href), "{input}");
                 assert_eq!(a.is_same_bits(&v), input == inputs[0], "{input}: reuse");
             }
+            Ok(())
+        });
+    }
+
+    /// The 16 lines of tools/url-ref/split-smoke.txt (the list of the a3-p0 smoke runs).
+    const SPLIT_SMOKE: [&str; 16] = [
+        "https://example.com/",
+        "https://example.com/a/b/c?x=1#frag",
+        "http://example.org:8080/path/to/file.html",
+        "https://example.net/search?q=url&lang=en",
+        "HTTPS://EXAMPLE.COM/A/../B",
+        "https://example.com/%7Euser/index.html",
+        "http://192.168.0.1/admin",
+        "http://[::1]:3000/api",
+        "file:///srv/data/file.txt",
+        "https://example.com/caf\u{e9}",
+        "https://\u{4f8b}\u{3048}.\u{30c6}\u{30b9}\u{30c8}/\u{30d1}\u{30b9}",
+        "ws://example.com/socket",
+        "wss://example.com:443/chat",
+        "ftp://example.org/pub/readme.txt",
+        "blob:https://example.com/0000-1111",
+        "data:text/plain,hello",
+    ];
+
+    /// R39 ticket A-3: `parseNoNumbers` (mode s4n) gives what `parse` gives (the same href text,
+    /// the input string itself when `parse` gives it) and leaves its holder as it was; undefined
+    /// for a bad input; a `TypeError` for an input that is not a string.
+    #[test]
+    fn parse_no_numbers_gives_the_href_and_leaves_the_holder() {
+        with_n(|cx, _k, _n| {
+            let bench = eval(cx, "ep9UrlBench")?
+                .as_object()
+                .expect("the bench global");
+            for input in SPLIT_SMOKE {
+                let h1 = holder(cx)?;
+                let h2 = holder(cx)?;
+                let v = s(cx, input)?;
+                let a = call_n(
+                    cx,
+                    bench,
+                    "parseNoNumbers",
+                    &[v, Local::undefined(), h1.into()],
+                )?;
+                let b = call_n(cx, bench, "parse", &[v, Local::undefined(), h2.into()])?;
+                let href = text(cx, a)?;
+                assert_eq!(href, text(cx, b)?, "{input}");
+                assert_eq!(values(cx, h1)?, vec![0.0; 9], "{input}: the holder stays");
+                assert_eq!(values(cx, h2)?, expected(&href), "{input}");
+                assert_eq!(a.is_same_bits(&v), b.is_same_bits(&v), "{input}: reuse");
+            }
+            let h = holder(cx)?;
+            let bad = s(cx, "not a url")?;
+            let r = call_n(
+                cx,
+                bench,
+                "parseNoNumbers",
+                &[bad, Local::undefined(), h.into()],
+            )?;
+            assert!(r.is_undefined());
+            assert_eq!(values(cx, h)?, vec![0.0; 9]);
+            let r = eval(
+                cx,
+                "(() => {
+                   try { ep9UrlBench.parseNoNumbers(1); return 'none'; } catch (e) {
+                     return (e instanceof TypeError ? 'TypeError' : 'other') + ': ' + e.message;
+                   }
+                 })()",
+            )?;
+            assert_eq!(
+                text(cx, r)?,
+                "TypeError: ep9_rt: n.parseNoNumbers needs a string"
+            );
             Ok(())
         });
     }

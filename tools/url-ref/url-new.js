@@ -29,6 +29,9 @@
 //              s3        ep9UrlBench.scanParse(s, undefined, out)  + ep9_url::parse
 //              s4        ep9UrlBench.parse(s, undefined, out)      + the 9 numbers and the href
 //                                                                  string (= n.parse)
+//              s4n       ep9UrlBench.parseNoNumbers(s, undefined, out)  s4 without the 9 numbers
+//                                                                  (R39 ticket A-3): share9 =
+//                                                                  s4 - s4n
 //              j1        new A1TwinPrivate(s)    the URL constructor without the host call and
 //                                                the new URLContext: 3 private fields, a
 //                                                private method (the brand), the #context set
@@ -79,8 +82,8 @@
 //   url-new mode=<mode> urls=<n> passes=<p> sum=<sum> mix=<mix>
 //     sum: loop the UTF-16 length of the URLs; canparse the URLs that canParse takes; new the
 //     URLs parsed; href the UTF-16 length of the hrefs. mix (href only, else 0): per URL
-//     mix = mix * 31 + the code unit in the middle of the href, as uint32. s1-s4, j1, j2, j4,
-//     j5: the URLs whose call gives a value (s4: the URLs that parse); j3: the sum and mix of
+//     mix = mix * 31 + the code unit in the middle of the href, as uint32. s1-s4, s4n, j1, j2,
+//     j4, j5: the URLs whose call gives a value (s4, s4n: the URLs that parse); j3: the sum and mix of
 //     href over the hrefs of the 16 ring objects (ring[k] holds new URL(urls[k % n]).href, the
 //     string the href mode checksums for that URL). j6, j11-j14: the URLs whose call gives a
 //     value; j7, j15: as j3 (their rings hold the same hrefs); j8, j9, j16: 3 per URL that parses
@@ -93,7 +96,7 @@ const fs = require('node:fs');
 
 const MODES = ['loop', 'canparse', 'new', 'href'];
 const USAGE =
-  'usage: url-new.js <list> <loop|canparse|new|href|s1|s2|s3|s4|j1|j2|j3|j4|j5|j6|j7|j8|j9|j10|j11|j12|j13|j14|j15|j16> <passes> | url-new.js <list> dump';
+  'usage: url-new.js <list> <loop|canparse|new|href|s1|s2|s3|s4|s4n|j1|j2|j3|j4|j5|j6|j7|j8|j9|j10|j11|j12|j13|j14|j15|j16> <passes> | url-new.js <list> dump';
 
 function fail(why) {
   process.stderr.write(`url-new: ${why}\n`);
@@ -279,8 +282,10 @@ const twinBinding = {
 
 // ---- the A-2 probes (R39 ticket A-2; tools/url-ref/README.md "The A-2 residual and class reads") ----
 const A2_MODES = ['j6', 'j7', 'j8', 'j9', 'j10', 'j11', 'j12', 'j13', 'j14', 'j15', 'j16'];
+// The step of the A-3 read (R39 ticket A-3; tools/url-ref/README.md "The A-3 boundary VM read").
+const A3_MODES = ['s4n'];
 // The modes that need the bench host functions (an engine without them exits 2).
-const BENCH_MODES = [...STEP_MODES, 'j8', 'j9', 'j10', 'j16'];
+const BENCH_MODES = [...STEP_MODES, 'j8', 'j9', 'j10', 'j16', 's4n'];
 
 // j6, j7, j9: the j1/j3 class after the 2 moves of lib/url.js (the 2 ObjectDefineProperties after
 // class URL: an attribute change of a class member, so ep9_vm moves the object to dictionary mode).
@@ -910,6 +915,9 @@ function passSplit(mode, urls, ring) {
     case 's4':
       for (let i = 0; i < urls.length; i++) if (bench.parse(urls[i], undefined, benchOut) !== undefined) sum++;
       break;
+    case 's4n':
+      for (let i = 0; i < urls.length; i++) if (bench.parseNoNumbers(urls[i], undefined, benchOut) !== undefined) sum++;
+      break;
     case 'j1':
       // A1TwinPrivate is a global, as URL is for the modes new and href.
       for (let i = 0; i < urls.length; i++) if (new A1TwinPrivate(urls[i])) sum++;
@@ -1001,7 +1009,7 @@ function passSplit(mode, urls, ring) {
 }
 
 const [, , listFile, mode, passesText] = process.argv;
-if (!listFile || !(mode === 'dump' || MODES.includes(mode) || SPLIT_MODES.includes(mode) || A2_MODES.includes(mode))) fail(USAGE);
+if (!listFile || !(mode === 'dump' || MODES.includes(mode) || SPLIT_MODES.includes(mode) || A2_MODES.includes(mode) || A3_MODES.includes(mode))) fail(USAGE);
 if (BENCH_MODES.includes(mode) && bench === undefined) {
   fail(`mode ${mode} needs the global ep9UrlBench (an ep9rt built with --features url-bench)`);
 }

@@ -10,7 +10,12 @@
 // The A-2 classes read (phase P2, NB1-NB5): analyzeClasses on a made-up run of 4 url.js variants
 // (the falls, the bounds, the d words, K1, K2, the keep words, the total, S-B and its fall), its
 // UsageErrors (also a kind in 2 variants), a "+" kind that sums the bounds, the summary block
-// (also end to end), and a measured K1 or K2 failure next to a cell with no number.
+// (also end to end), and a measured K1 or K2 failure next to a cell with no number. The A-3 read
+// (R39 ticket A-3, NV1-NV6): the mode s4n, analyzeVm on a made-up run of 3 engine variants
+// (share9, the falls, the d words, K1, K2, the keep words, the total and its net d, S-B and its
+// fall), its UsageErrors, a "+" kind (a confirm variant), a measured rise next to a missing cell
+// and a fix variant, the summary block (also end to end), and s4n of the real url-new.js on this
+// node.
 //   node --test tools/url-ref/speed.test.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -23,12 +28,14 @@ import { fileURLToPath } from "node:url";
 import {
   A2_MODES,
   A2_WHAT,
+  A3_MODES,
   ALL_MODES,
   analyzeCells,
   analyzeClasses,
   analyzeResidual,
   analyzeSa,
   analyzeSplit,
+  analyzeVm,
   aimWord,
   BAR_COMPARATOR,
   barWord,
@@ -69,6 +76,9 @@ import {
   summarize,
   takeWord,
   UsageError,
+  VM_API,
+  VM_CELLS,
+  VM_KINDS,
 } from "./speed.mjs";
 import { verdict } from "../bench/lib/stats.mjs";
 
@@ -732,7 +742,7 @@ test("A-1: url-new.js on node: the old modes and j1-j5 print the computed lines;
   }
   const bad = spawnSync(process.execPath, [URLNEW, list, "xx", "2"], { encoding: "utf8" });
   assert.equal(bad.status, 2);
-  assert.match(bad.stderr, /usage: url-new\.js <list> <loop\|canparse\|new\|href\|s1\|s2\|s3\|s4\|j1\|j2\|j3\|j4\|j5\|j6\|j7\|j8\|j9\|j10\|j11\|j12\|j13\|j14\|j15\|j16> <passes>/);
+  assert.match(bad.stderr, /usage: url-new\.js <list> <loop\|canparse\|new\|href\|s1\|s2\|s3\|s4\|s4n\|j1\|j2\|j3\|j4\|j5\|j6\|j7\|j8\|j9\|j10\|j11\|j12\|j13\|j14\|j15\|j16> <passes>/);
   // The fixture of the a1-s1 smoke: 16 URLs, every one parses on this node.
   const smoke = readFileSync(fileURLToPath(new URL("./split-smoke.txt", import.meta.url)), "utf8").split("\n").filter((l) => l !== "");
   assert.equal(smoke.length, 16);
@@ -778,8 +788,8 @@ process.exit(r.status);
 
 test("A-2 NA1: the modes; cells takes j6-j16 and refuses j17", () => {
   assert.deepEqual(A2_MODES, ["j6", "j7", "j8", "j9", "j10", "j11", "j12", "j13", "j14", "j15", "j16"]);
-  assert.deepEqual(ALL_MODES, [...MODES, ...SPLIT_MODES, ...A2_MODES]);
-  assert.deepEqual(BENCH_MODES, ["s1", "s2", "s3", "s4", "j8", "j9", "j10", "j16"]);
+  assert.deepEqual(ALL_MODES, [...MODES, ...SPLIT_MODES, ...A2_MODES, ...A3_MODES]); // A-3 adds s4n (NV6)
+  assert.deepEqual(BENCH_MODES, ["s1", "s2", "s3", "s4", "j8", "j9", "j10", "j16", "s4n"]);
   assert.deepEqual(STEP_MODES, ["s1", "s2", "s3", "s4"]);
   for (const m of A2_MODES) assert.equal(typeof A2_WHAT[m], "string", m);
   assert.deepEqual(RESIDUAL_PARTS.map((p) => p[0]), ["U1", "U2", "U5", "I", "I0", "X", "N", "L"]);
@@ -1063,7 +1073,7 @@ test("A-2 NA9: the loop bookkeeping in each term (README, the known biases), on 
   // checksum (h.length, the add, mix). P: the parts; g: the href getters of the 3 rings. No step
   // costs more next to another one (no interaction), so each term is its parts plus bookkeeping.
   const [C, Lu, G, A, K, Q] = [3, 2, 5, 1, 4, 12];
-  const P = { s1: 50, s2: 70, s3: 200, s4: 240, j1: 250, j2: 240, j4: 210, j5: 20, j6: 290, j11: 100, j12: 80, j13: 190, j14: 180, copy: 700, url: 760, canparse: 90, new: 500 };
+  const P = { s1: 50, s2: 70, s3: 200, s4: 240, s4n: 220, j1: 250, j2: 240, j4: 210, j5: 20, j6: 290, j11: 100, j12: 80, j13: 190, j14: 180, copy: 700, url: 760, canparse: 90, new: 500 };
   const g = { j3: 100, j7: 130, j15: 80 };
   const count = (p) => C + Lu + p + K;
   const cost = {
@@ -1071,7 +1081,7 @@ test("A-2 NA9: the loop bookkeeping in each term (README, the known biases), on 
     canparse: count(P.canparse),
     new: count(P.new),
     href: C + Lu + P.url + Q,
-    ...Object.fromEntries(["s1", "s2", "s3", "s4", "j1", "j2", "j4", "j5", "j6", "j11", "j12", "j13", "j14"].map((m) => [m, count(P[m])])),
+    ...Object.fromEntries(["s1", "s2", "s3", "s4", "s4n", "j1", "j2", "j4", "j5", "j6", "j11", "j12", "j13", "j14"].map((m) => [m, count(P[m])])),
     j3: C + g.j3 + Q,
     j7: C + g.j7 + Q,
     j15: C + g.j15 + Q,
@@ -1284,4 +1294,185 @@ test("A-2 NB4: the summary block of a classes read: the label, one block per cha
   const u = spawnSync(process.execPath, [speed, "summary", "--classes", f, "--txt", txt, "--json", js], { encoding: "utf8" });
   assert.equal(u.status, 2);
   assert.match(u.stderr, /v1 has no kind/);
+});
+
+// ---- the A-3 read (R39 ticket A-3; README "The A-3 boundary VM read") ----
+
+// v0 the base engine, v1 after B-1 (the 9 numbers in one call), v2 after B-2 (the href string from
+// its bytes). share9 = s4 - s4n on v0 = 50, the href step s4n - s3 = 40; B-1: href and s4 fall 40,
+// the numbers cost 10 after it (s4 - s4n on v1); B-2: s4n and href fall 20.
+const VM_BASE = {
+  v0: { loop: 10, canparse: 150, new: 800, href: 960, s3: 160, s4: 250, s4n: 200 },
+  v1: { loop: 10, canparse: 150, new: 760, href: 920, s3: 160, s4: 210, s4n: 200 },
+  v2: { loop: 10, canparse: 150, new: 740, href: 900, s3: 160, s4: 190, s4n: 180 },
+  "node-jitless": { loop: 20, canparse: 200, new: 650, href: 700 },
+  "ep9rt-default": { href: 880 },
+};
+const VM_KIND_LIST = ["v1=B-1", "v2=B-2"];
+
+test("A-3 NV1: analyzeVm on a made-up 3-variant run: share9, falls, d words, K1, K2, numbers, carry, total d, net d, S-B fall", () => {
+  const a = analyzeVm(fakeSplit(VM_BASE, 8), { kinds: { v1: "B-1", v2: "B-2" } });
+  // 8 measured rounds: the factors 1.000 x 2, 1.001 x 3, 1.002 x 3: the median 1.001, the interval 1.000-1.002.
+  const f = 1.001;
+  assert.deepEqual(a.variants, ["v0", "v1", "v2"]);
+  assert.deepEqual(a.kinds, { v0: "base", v1: "B-1", v2: "B-2" });
+  near(a.share9.median, 50 * f);
+  assert.deepEqual(a.share9.interval.map((x) => Math.round(x * 1000) / 1000), [50, 50.1]);
+  near(a.hrefStep.median, 40 * f);
+  near(a.numbers.v0.median, 50 * f);
+  near(a.numbers.v1.median, 10 * f);
+  near(a.numbers.v2.median, 10 * f);
+  const [b1, b2] = a.changes;
+  // B-1: href falls 40 against share9 50: d -10, the whole interval below 0: not met; K1 (href) and K2 hold.
+  assert.equal(b1.kind, "B-1");
+  near(b1.fall.href.median, 40 * f);
+  near(b1.fall.s4.median, 40 * f);
+  near(b1.d.v.median, -10 * f);
+  assert.equal(b1.d.word, "not met");
+  near(b1.numbers.median, 10 * f);
+  near(b1.carry.median, 0);
+  assert.deepEqual(b1.K1, { ok: true, targets: ["href"], information: false });
+  assert.deepEqual(b1.K2, { ok: true, rises: [], missing: [] });
+  assert.equal(b1.word, "keep (K1, K2)");
+  // B-2: no bound; K1 reads its step cell s4n (falls 20).
+  assert.equal(b2.d.v, null);
+  assert.equal(b2.d.word, "no bound");
+  near(b2.fall.s4n.median, 20 * f);
+  near(b2.fall.href.median, 20 * f);
+  assert.deepEqual(b2.K1, { ok: true, targets: ["s4n"], information: false });
+  assert.equal(b2.word, "keep (K1, K2)");
+  // The total v0 -> v2: href falls 60 against share9 50: d 10, met (the ticket word); net d = 60 - (50 - 10) = 20.
+  assert.equal(a.total.kind, "B-1+B-2");
+  near(a.total.fall.href.median, 60 * f);
+  near(a.total.d.v.median, 10 * f);
+  assert.equal(a.total.d.word, "met");
+  near(a.total.net.v.median, 20 * f);
+  assert.equal(a.total.net.word, "met");
+  assert.deepEqual(a.total.K1.targets, ["href", "s4n"]);
+  assert.equal(a.total.word, "keep (K1, K2)");
+  // S-B per variant and its fall (the same factor in a round: exact ratios).
+  near(a.sb.v0.median, 960 / 700);
+  near(a.sb.v2.median, 900 / 700);
+  near(a.sbFall.median, 900 / 960);
+  assert.equal(a.sbFall.word, "falls");
+  near(a.benchCheck.median, 880 / 900);
+  assert.deepEqual(Object.keys(VM_KINDS), ["B-1", "B-2", "fix"]);
+  assert.deepEqual(VM_CELLS, ["loop", "canparse", "new", "href", "s3", "s4", "s4n"]);
+  assert.deepEqual(VM_API, ["loop", "canparse", "new", "href"]);
+});
+
+test("A-3 NV2: the UsageErrors of the variant engines and their kinds", () => {
+  const run = fakeSplit(VM_BASE, 8);
+  const bad = (kinds, re, r = run) => assert.throws(() => analyzeVm(r, { kinds }), (e) => e instanceof UsageError && re.test(e.message));
+  const { v1: _drop, ...noV1 } = VM_BASE;
+  bad({ v2: "B-2" }, /v0\.\.vN/, fakeSplit(noV1, 8));
+  bad({}, /v0\.\.vN/, fakeSplit({ v0: VM_BASE.v0, "node-jitless": VM_BASE["node-jitless"] }, 8));
+  bad({ v0: "B-1", v1: "B-1", v2: "B-2" }, /v0 is the base engine/);
+  bad({ v1: "B-1" }, /v2 has no kind/);
+  bad({ v1: "B-1", v2: "B-3" }, /a kind is B-1, B-2, fix/);
+  bad({ v1: "B-1", v2: "B-2+B-2" }, /no repeat/);
+  bad({ v1: "B-1", v2: "B-2", v3: "fix" }, /v3: not a variant engine/);
+  // A kind other than fix in 2 variants; fix may be in 2.
+  bad({ v1: "B-1", v2: "B-1" }, /v2=B-1: B-1 is also the kind of v1/);
+  bad({ v1: "B-1+B-2", v2: "B-2" }, /v2=B-2: B-2 is also the kind of v1/);
+  const three = fakeSplit({ ...VM_BASE, v3: VM_BASE.v2 }, 8);
+  assert.equal(analyzeVm(three, { kinds: { v1: "B-1+fix", v2: "B-2", v3: "fix" } }).total.kind, "B-1+fix+B-2");
+  assert.throws(() => summarize({ vm: run }), /v1 has no kind/);
+});
+
+test("A-3 NV3: a + kind (a confirm variant): K1 needs both target cells; the bound is share9 (B-2 adds none)", () => {
+  const confirm = (v1) => analyzeVm(fakeSplit({ v0: VM_BASE.v0, v1, "node-jitless": VM_BASE["node-jitless"] }, 8), { kinds: { v1: "B-1+B-2" } }).changes[0];
+  const f = 1.001;
+  const c = confirm(VM_BASE.v2);
+  assert.equal(c.kind, "B-1+B-2");
+  assert.deepEqual(c.K1, { ok: true, targets: ["href", "s4n"], information: false });
+  near(c.d.v.median, (60 - 50) * f);
+  assert.equal(c.word, "keep (K1, K2)");
+  // s4n does not fall (B-2's step cell): K1 fails, a revert, though href falls.
+  const n = confirm({ ...VM_BASE.v2, s4n: 200, s4: 210 });
+  assert.equal(n.K1.ok, false);
+  assert.match(n.word, /^revert \(K1 or K2 failed: K1: the s4n fall's interval is not above 0\)$/);
+});
+
+test("A-3 NV4: a measured rise in new next to a missing loop cell is a revert; a fix variant is information and counts in the total", () => {
+  // v1 has no loop cell; new rises 800 -> 820 (a paired fall wholly below 0): K2 fails.
+  const { loop: _l, ...noLoop } = VM_BASE.v1;
+  const a = analyzeVm(fakeSplit({ v0: VM_BASE.v0, v1: { ...noLoop, new: 820 } }, 8), { kinds: { v1: "B-1" } });
+  const c = a.changes[0];
+  assert.deepEqual(c.K2, { ok: false, rises: ["new"], missing: ["loop"] });
+  assert.equal(c.word, "revert (K1 or K2 failed: K2: new rose (the paired fall's interval is below 0); no number or no interval for: loop)");
+  // A missing cell alone: no word.
+  const nw = analyzeVm(fakeSplit({ v0: VM_BASE.v0, v1: noLoop }, 8), { kinds: { v1: "B-1" } }).changes[0];
+  assert.equal(nw.word, "no word (no number or no interval for: loop)");
+  // A fix variant v3 (href 890): its change is information; the total reads v0 -> v3.
+  const fix = analyzeVm(fakeSplit({ ...VM_BASE, v3: { ...VM_BASE.v2, href: 890, new: 730 } }, 8), { kinds: { v1: "B-1", v2: "B-2", v3: "fix" } });
+  const c3 = fix.changes[2];
+  assert.equal(c3.kind, "fix");
+  assert.deepEqual(c3.K1, { ok: null, targets: [], information: true });
+  assert.equal(c3.word, "information (fix)");
+  assert.equal(c3.d.word, "no bound");
+  assert.equal(fix.total.kind, "B-1+B-2+fix");
+  assert.equal(fix.total.to, "v3");
+  near(fix.total.fall.href.median, 70 * 1.001);
+  assert.equal(fix.total.word, "keep (K1, K2)");
+  // A fix variant whose API cell rises: a revert word (a measured failure is reported).
+  const up = analyzeVm(fakeSplit({ ...VM_BASE, v3: { ...VM_BASE.v2, canparse: 170 } }, 8), { kinds: { v1: "B-1", v2: "B-2", v3: "fix" } });
+  assert.match(up.changes[2].word, /^revert \(K1 or K2 failed: K2: canparse rose/);
+  // Fewer than 6 rounds: no interval, no word.
+  const few = analyzeVm(fakeSplit(VM_BASE, 5), { kinds: { v1: "B-1", v2: "B-2" } });
+  assert.equal(few.total.d.word, "no word");
+  assert.match(few.changes[0].word, /^no word/);
+  assert.equal(few.sbFall.word, "no word (too few rounds)");
+});
+
+test("A-3 NV5: the summary block of an A-3 read (also end to end); --classes with --vm is a usage error", () => {
+  const run = fakeSplit(VM_BASE, 8);
+  const s = summarize({ vm: run, variantKind: VM_KIND_LIST });
+  const lines = s.text.split("\n");
+  const head = lines.find((l) => l.startsWith("A-3 read "));
+  assert.equal(head, `A-3 read (R39 ticket A-3; README "The A-3 boundary VM read"), ns per URL, median [95% interval], paired by round; ${LABEL}`);
+  assert.match(s.text, /^  the 9 numbers on v0: share9 = s4 - s4n 50\.0 \[50\.0-50\.1\]; the href step s4n - s3 40\.0 \[.*\] \(information\)$/m);
+  assert.match(s.text, /^  v0 -> v1 B-1: href fall 40\.0 \[.*\] vs share9 50\.0: d -10\.0 \[.*\] not met; s4 fall 40\.0; numbers v1 10\.0; carry 0\.0; K1 yes, K2 ok: keep \(K1, K2\)$/m);
+  assert.match(s.text, /^  v1 -> v2 B-2: s4n fall 20\.0 \[.*\]; href fall 20\.0 \[.*\]; K1 yes, K2 ok: keep \(K1, K2\)$/m);
+  assert.match(s.text, /^  total v0 -> v2 \(B-1\+B-2\): href fall 60\.1 \[.*\] vs share9 50\.0: d 10\.0 \[.*\] met \(the ticket word\); net d 20\.0 \[.*\] met \(information: share9 less the numbers of v2, 10\.0\); K1 yes, K2 ok: keep \(K1, K2\)$/m);
+  assert.match(s.text, /^  S-B ep9rt \/ node-jitless: v0 1\.3714 .*, v1 1\.3143 .*, v2 1\.2857 .*; v2 \/ v0 0\.9375 .* falls$/m);
+  assert.match(s.text, /^  default build href \/ v2 href 0\.9778 .* \(information\)$/m);
+  assert.deepEqual(Object.keys(s.json.vm.sb), ["v0", "v1", "v2"]);
+  assert.throws(() => summarize({ classes: fakeSplit(CLASS_BASE), vm: run, variantKind: VM_KIND_LIST }), (e) => e instanceof UsageError && /--classes or --vm, not both/.test(e.message));
+  // End to end: summary --vm with --variant-kind; parseArgs takes --vm.
+  assert.equal(parseArgs(["summary", "--vm", "vm.json"]).vm, "vm.json");
+  const f = path.join(dir, "vm.json");
+  writeFileSync(f, JSON.stringify(run));
+  const txt = path.join(dir, "vm-summary.txt");
+  const js = path.join(dir, "vm-summary.json");
+  const speed = fileURLToPath(new URL("./speed.mjs", import.meta.url));
+  const r = spawnSync(process.execPath, [speed, "summary", "--vm", f, "--variant-kind", "v1=B-1", "--variant-kind", "v2=B-2", "--txt", txt, "--json", js], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readFileSync(txt, "utf8"), /^A-3 read /m);
+  assert.equal(JSON.parse(readFileSync(js, "utf8")).vm.total.d.word, "met");
+  const u = spawnSync(process.execPath, [speed, "summary", "--vm", f, "--classes", f, "--variant-kind", "v1=B-1", "--variant-kind", "v2=B-2", "--txt", txt, "--json", js], { encoding: "utf8" });
+  assert.equal(u.status, 2);
+  assert.match(u.stderr, /--classes or --vm, not both/);
+});
+
+test("A-3 NV6: the mode s4n: cells takes it; url-new.js on node needs ep9UrlBench for it, and with a stand-in counts the URLs that parse", () => {
+  assert.deepEqual(A3_MODES, ["s4n"]);
+  const list = path.join(dir, "list-a3.txt");
+  writeFileSync(list, "u1\nu2\n");
+  const e = tool("eng-a3", FAKE_URLNEW, "ok", path.join(dir, "n-a3"));
+  const r = cmdCells({ list, script: "url-new.js", engine: [`ep9rt=${e}`], modes: ["s4", "s4n"], expectFrom: "ep9rt", rounds: 6, warmupRounds: 1, passes: 2, work: path.join(dir, "cells-a3") });
+  assert.deepEqual(r.modes, ["s4", "s4n"]);
+  assert.equal(splitSeries(r, "ep9rt", "s4n")?.length, 6);
+  const urls = ["https://example.com/", "HTTP://EXAMPLE.ORG/a/../b", "https://example.com/café", "not a url"];
+  const ulist = path.join(dir, "urlnew-a3-list.txt");
+  writeFileSync(ulist, urls.join("\n") + "\n");
+  const plain = spawnSync(process.execPath, [URLNEW, ulist, "s4n", "2"], { encoding: "utf8" });
+  assert.equal(plain.status, 2);
+  assert.equal(plain.stdout, "");
+  assert.match(plain.stderr, /^url-new: mode s4n needs the global ep9UrlBench \(an ep9rt built with --features url-bench\)$/m);
+  const fake = path.join(dir, "fake-bench-a3.cjs");
+  writeFileSync(fake, "globalThis.ep9UrlBench = { parseNoNumbers(s, base, out) { try { return new URL(s, base).href; } catch { return undefined; } } };\n");
+  const r2 = spawnSync(process.execPath, ["--require", fake, URLNEW, ulist, "s4n", "2"], { encoding: "utf8" });
+  assert.equal(r2.status, 0, r2.stderr);
+  assert.equal(r2.stdout, "url-new mode=s4n urls=4 passes=2 sum=3 mix=0\n");
 });
