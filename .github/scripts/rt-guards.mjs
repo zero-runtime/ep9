@@ -20,8 +20,11 @@
 //   PATCH       [patch.crates-io] has the root's keys, each a path "../../" + the root path
 //   DEPS        dependencies: only path entries to ep9_builtins, ep9_bytecode, ep9_frontend,
 //               ep9_heap, ep9_vm and ep9_url (H40 rule A-2: "the 5 engine crates and ep9_url", DL
-//               URL-CRATE) and the exact registry pin oxc_resolver = "=11.24.3" (plan 07:20; stage
-//               2), no feature list, no build-, dev- or target dependencies
+//               URL-CRATE) and the exact registry pins oxc_resolver = "=11.24.3" (plan 07:20; stage
+//               2) and tokio = { version = "=1.54.2", features = ["net", "rt", "time"] } (plan
+//               07:18; DL RT-NET-DEPS: the feature list of that row), no other feature list, no
+//               build-, dev- or target dependencies; no [features] value names tokio (tokio/x,
+//               tokio?/x, dep:tokio would add a tokio feature with the same table and lock)
 //   EXCLUDE     the root [workspace] exclude has "crates/ep9_rt"
 //   FORBID      #![forbid(unsafe_code)] in src/lib.rs and src/bin/ep9rt.rs (a bin is its own
 //               crate root); no `unsafe` in src or tests
@@ -29,6 +32,9 @@
 //               (H40 rule 1)
 //   HOST        no with_module_host and no .run_module( (the text hook stays set; H40 rule 10)
 //   LOOP        no ep9_vm in src/loop_ (the loop core names no VM type)
+//   NET         no ep9_vm in src/net (the sockets name no VM type; DL RT-NET-DEPS)
+//   TOKIO       tokio only in src/loop_/reactor.rs and under src/net/, and new_current_thread only
+//               in src/loop_/reactor.rs (DL RT-NET-DEPS: one IO runtime, made at the first listen)
 //   MODE        no Preset, ExecOptions::jit, ExecOptions::jitless, build_default, from_name
 //               (the runtime reads no mode name; H40 rule 6)
 //   VALUE       no type name Value in src (gc-lint does not see a raw Value; H40 rule 3)
@@ -86,8 +92,13 @@ const HTTP_CRATE = 'crates/ep9_http';
 const HTTP_DEPS = { httparse: '=1.10.1' };
 // H40 rule A-2 and DL URL-CRATE: the 5 engine crates and ep9_url (the URL class of research 38 phase U4).
 const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url'];
-// The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20).
-const REGISTRY_DEPS = { oxc_resolver: '=11.24.3' };
+// The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20), in
+// one exact form each: a string pin, or the exact table with this key order (show() compares).
+const REGISTRY_DEPS = {
+  oxc_resolver: '=11.24.3',
+  // DL RT-NET-DEPS (MVP item W4-2): the POLL reactor, with the feature list of that row.
+  tokio: { version: '=1.54.2', features: ['net', 'rt', 'time'] },
+};
 const PROFILES = ['profile.release', 'profile.dev-opt'];
 const EP9C = 'crates/ep9c';
 const EP9C_DEPS = ['ep9_bytecode', 'ep9_frontend', 'ep9_unit'];
@@ -410,8 +421,9 @@ function profileErrs(rootToml, toml, who) {
 }
 
 /** The DEPS rule for the manifest `toml`: only [dependencies] path entries `{ path = "../<name>" }`
- *  to the crates in `allowed` and the exact registry pins in `registry`; no feature list, no
- *  build-, dev- or target dependencies. */
+ *  to the crates in `allowed` and the exact registry entries in `registry` (a string pin, or the
+ *  exact table of a pin and its feature list); no other feature list, no build-, dev- or target
+ *  dependencies. */
 function depsCheck(toml, allowed, registry) {
   const tables = parseToml(toml);
   const errs = [];
@@ -436,7 +448,11 @@ function depsCheck(toml, allowed, registry) {
   if (!deps) return { errs: [...errs, 'no [dependencies]'] };
   for (const [name, v] of deps.entries) {
     if (Object.hasOwn(registry, name)) {
-      if (v !== registry[name]) errs.push(`${name} = ${show(v)}, want ${show(registry[name])} (an exact pin, no table)`);
+      // One exact form: the same string, or the same table with the same key order.
+      if (show(v) !== show(registry[name])) {
+        const form = typeof registry[name] === 'string' ? 'an exact pin, no table' : 'this exact table, keys in this order';
+        errs.push(`${name} = ${show(v)}, want ${show(registry[name])} (${form})`);
+      }
       continue;
     }
     if (!allowed.includes(name)) {
@@ -447,6 +463,21 @@ function depsCheck(toml, allowed, registry) {
     }
   }
   return { errs, note: [...deps.entries.keys()].join(', ') };
+}
+
+/** Each value of the feature lists of `toml` as [feature, value]: the [features] table and
+ *  dotted `features.<name>` keys. */
+function featureValues(toml) {
+  const out = [];
+  const unquote = (s) => s.replace(/["']/g, '');
+  for (const t of parseToml(toml)) {
+    for (const [k, v] of t.entries) {
+      const path = [unquote(t.name), unquote(k)].filter(Boolean).join('.');
+      if (!path.startsWith('features.')) continue;
+      for (const f of Array.isArray(v) ? v : [v]) out.push([path.slice('features.'.length), f]);
+    }
+  }
+  return out;
 }
 
 export const CHECKS = {
@@ -512,7 +543,14 @@ export const CHECKS = {
   },
 
   DEPS(input) {
-    return depsCheck(input.rtToml, ALLOWED_DEPS, REGISTRY_DEPS);
+    const r = depsCheck(input.rtToml, ALLOWED_DEPS, REGISTRY_DEPS);
+    // DL RT-NET-DEPS: tokio's features are the list of its [dependencies] entry only.
+    for (const [feature, value] of featureValues(input.rtToml)) {
+      if (/^(dep:)?tokio([?/]|$)/.test(value)) {
+        r.errs.push(`[features] ${feature} has ${show(value)} (tokio features only in its [dependencies] entry)`);
+      }
+    }
+    return r;
   },
 
   EXCLUDE(input) {
@@ -554,6 +592,25 @@ export const CHECKS = {
 
   LOOP(input) {
     return { errs: hits(input, `${RT}/src/loop_/`, /\bep9_vm\b/).map((at) => `ep9_vm at ${at}`) };
+  },
+
+  NET(input) {
+    return { errs: hits(input, `${RT}/src/net/`, /\bep9_vm\b/).map((at) => `ep9_vm at ${at}`) };
+  },
+
+  TOKIO(input) {
+    const reactor = `${RT}/src/loop_/reactor.rs`;
+    const errs = [];
+    for (const l of codeLines(input, `${RT}/src/`)) {
+      const at = `${l.path}:${l.line}`;
+      if (/\btokio\b/.test(l.text) && l.path !== reactor && !l.path.startsWith(`${RT}/src/net/`)) {
+        errs.push(`tokio at ${at} (only in src/loop_/reactor.rs and src/net/)`);
+      }
+      if (/\bnew_current_thread\b/.test(l.text) && l.path !== reactor) {
+        errs.push(`new_current_thread at ${at} (only in src/loop_/reactor.rs)`);
+      }
+    }
+    return { errs };
   },
 
   MODE(input) {
@@ -822,6 +879,7 @@ const MUTANTS = [
   ['LOCK', 'lockExtra', sub(/^oxc_resolver .*$/m, ''), 'a new package off the list'],
   ['LOCK', 'lockExtra', add('serde 1.0.0'), 'a list line that is not in the lock'],
   ['LOCK', 'lockExtra', sub(/^ep9_url .*$/m, ''), 'ep9_url off the list'],
+  ['LOCK', 'lockExtra', sub(/^tokio .*$/m, ''), 'tokio off the list'],
   ['PROFILE', 'rtToml', sub('codegen-units = 1', 'codegen-units = 2'), 'codegen-units 2'],
   ['PROFILE', 'rtToml', add('[profile.dev]\nopt-level = 1'), 'a [profile.dev] table'],
   ['PATCH', 'rtToml', sub('path = "../../third_party/regress"', 'path = "../third_party/regress"'), 'a wrong patch path'],
@@ -832,6 +890,14 @@ const MUTANTS = [
   ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = { path = "../ep9_url", features = ["std"] }'), 'an ep9_url feature list'],
   ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = { path = "../../crates/ep9_url" }'), 'an ep9_url path that is not ../ep9_url'],
   ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = "0.0.0"'), 'ep9_url from the registry'],
+  // DL RT-NET-DEPS: tokio only at the exact pin with exactly the feature list of the row.
+  ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "1.54.2", features = ["net", "rt", "time"] }'), 'a tokio pin that is not exact'],
+  ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "=1.54.2", features = ["net", "rt", "time", "macros"] }'), 'an added tokio feature'],
+  ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "=1.54.2", features = ["net", "rt", "rt-multi-thread", "time"] }'), 'tokio rt-multi-thread'],
+  ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = "=1.54.2"'), 'tokio with no feature list'],
+  // A tokio feature through a feature of ep9_rt: the dependency table and the lock stay the same.
+  ['DEPS', 'rtToml', sub('jit = ["ep9_vm/jit"]', 'jit = ["ep9_vm/jit", "tokio/rt-multi-thread"]'), 'tokio rt-multi-thread through [features]'],
+  ['DEPS', 'rtToml', sub('url-bench = []', 'url-bench = ["tokio?/macros"]'), 'a weak tokio feature through [features]'],
   ['DEPS', 'rtToml', add('[dev-dependencies]\ntempfile = "3"'), 'a dev-dependency'],
   ['DEPS', 'rtToml', pre('dev-dependencies = { tempfile = "3" }'), 'a top-level inline dev-dependency'],
   ['DEPS', 'rtToml', add("[target.'cfg(unix)']\ndependencies = { tempfile = \"3\" }"), 'an inline target dependency'],
@@ -844,6 +910,9 @@ const MUTANTS = [
   ['HOST', `${RT}/src/turn.rs`, add('fn y(cx: &mut Cx, u: U) { cx.run_module(u); }'), '.run_module('],
   ['HOST', `${RT}/src/turn.rs`, add('fn y(cx: &mut Cx) { cx.with_module_host(a, b, f); }'), 'with_module_host'],
   ['LOOP', `${RT}/src/loop_/mod.rs`, add('use ep9_vm::Cx;'), 'a VM type in the loop'],
+  ['NET', `${RT}/src/net/mod.rs`, add('use ep9_vm::Cx;'), 'a VM type in net/'],
+  ['TOKIO', `${RT}/src/runtime.rs`, add('use tokio::net::TcpStream;'), 'tokio in runtime.rs'],
+  ['TOKIO', `${RT}/src/net/mod.rs`, add('fn r() { let _ = tokio::runtime::Builder::new_current_thread(); }'), 'a second runtime maker in net/'],
   ['MODE', `${RT}/src/options.rs`, add('fn m() -> ExecOptions { ExecOptions::jitless() }'), 'a mode name'],
   ['VALUE', `${RT}/src/keep.rs`, add('type V = ep9_vm::Value;'), 'a raw Value'],
   ['VEC', `${RT}/src/web/url.rs`, add("fn u<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in web/url.rs"],
@@ -915,6 +984,7 @@ const COMMENT_CONTROLS = [
   [`${RT}/src/keep.rs`, add('// unsafe { } Value allow(dead_code) .collect() Vec<_> perform_microtask_checkpoint')],
   [`${RT}/src/loop_/mod.rs`, add('/* ep9_vm /* nested */ .run_module( ExecOptions::jit */')],
   [`${RT}/src/globals.rs`, add('const S: &str = "// not a comment"; // Value .collect()')],
+  [`${RT}/src/net/mod.rs`, add('// ep9_vm tokio new_current_thread')],
 ];
 
 function selfTest(root) {
