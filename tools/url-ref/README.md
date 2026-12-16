@@ -1491,3 +1491,64 @@ What the read shows (D, from this data only):
   of row URL-SPEED-HREF).
 - S-B and the boundary parts are information: they read the line before ARCH A-2 (their gap is
   the boundary lever of the ARCH round, not this route).
+
+## The PR G variant read (row URL-SPEED-SLOT)
+
+The variant job of route URL-PARSE-SPEED PR G (`vm-g-variants.sh`, sha256
+777106a1ec24d83abc93a1669ee7d1ad785f743a5313b4967f4368b271378dba; kit sha256
+0096e6ba8a8a14d1777c0389da773267e8568ed68c878efc496a37c9b9de0755) ran once on ep9-x64 and once
+on ep9-arm64, at head 9d9ea8d0. Both summaries end `V-READ DONE rc=0`. One paired run per host
+times 5 builds of `crates/ep9_url` (v0-v3, and v3 again from the repo path as the layout control)
+beside ada C++ 4.1.1 (31 paired rounds + 1 warm-up, 2000000 parses per run, cpu 1; median
+[95% interval]). It is not the bar's read: that is row URL-SPEED-PREREG-5. Every number:
+provisional (no gate host).
+
+| Variant | Commit | Lever |
+|---|---|---|
+| v0 | fcac3a08 | the base (the head of row URL-SPEED-READ-2) |
+| v1 | 395980b6 | + UP-30: the fast entry and the general parser return into the parse's result |
+| v2 | f7c5c755 | + UP-31: a hit whose href is the input is made in that result |
+| v3 | 9d9ea8d0 | + UP-32: `Href::from_slice` from 16-byte words (and the review fixes, no release change) |
+
+The keep rule (G plan section 8, fixed before the data): K1, the upper end of x64 ds3
+v(k)/v(k-1) is below 1; K2, no set median of v(k)/v(k-1) is above 1.005 on either host; K3,
+outputs equal and ds4 heap blocks per entry at most ada 4.1.1's.
+
+| Step median, ds1, ds2, ds3, ds4 | ep9-x64 | ep9-arm64 | Word |
+|---|---|---|---|
+| UP-30 v1/v0 | 0.9575, 0.9674, 0.8964 [0.8935-0.9058], 0.9741 | 0.9860, 1.0026, 0.9905, 0.9903 | keep |
+| UP-31 v2/v1 | 0.9145, 0.9767, 0.8893 [0.8724-0.8984], 0.9303 | 0.9352, 0.9949, 0.9294, 0.9527 | keep |
+| UP-32 v3/v2 | 1.0535, 1.0196, 1.0505 [1.0440-1.0646], 1.0408 | 0.9837, 1.0109, 0.9559, 0.9704 | drop |
+
+UP-32 fails K1 (1.0646) and K2 (x64 ds1-ds4, arm64 ds2); K3 holds at every step. FINAL: v2.
+Commit 6ce135be reverts UP-32 (406aa751) alone; `crates/ep9_url/src` is then v2 plus the 2 fix
+commits (a test, a debug-only check, comments).
+
+Information (not the bar; the tool words per variant: x64 v0 "bar not met", v1-v3 "bar met";
+arm64 "bar met" at each variant):
+
+| v0, v1, v2, v3 / ada 4.1.1 | ep9-x64 | ep9-arm64 |
+|---|---|---|
+| ds1 | 0.8951, 0.8611, 0.7831, 0.8264 | 0.8765, 0.8631, 0.8073, 0.7943 |
+| ds2 | 0.8404, 0.8108, 0.7940, 0.8090 | 0.8252, 0.8270, 0.8225, 0.8330 |
+| ds3 | 1.0323, 0.9284, 0.8254, 0.8667 | 0.8358, 0.8269, 0.7709, 0.7351 |
+| ds4 | 0.9542, 0.9272, 0.8620, 0.8985 | 0.8960, 0.8877, 0.8448, 0.8200 |
+| geomean (per round, 4 sets) | 0.9359, 0.8811, 0.8155, 0.8512 | 0.8593, 0.8506, 0.8104, 0.7941 |
+| layout control (v3 built from the repo path / v3), ds1-ds4 | 1.0009, 0.9798, 1.0288, 1.0009 | 1.0016, 0.9993, 1.0008, 1.0000 |
+| ds4 heap blocks per entry | 1.091 at each variant (ada 4.1.1 2.091) | 1.091 at each variant (ada 4.1.1 2.091) |
+| outputs | urldiff v1-v3 = v0 on ds1-ds4; sa CHECK equal | urldiff v1-v3 = v0 on ds1-ds4; sa CHECK equal |
+
+What the read shows (D, from this data only):
+
+- UP-30 and UP-31 take x64 ds3 from 1.0323 to 0.8254 of ada 4.1.1 (v2/v0 0.7995); no set rises
+  on either host by more than 0.3% at either step.
+- UP-32 makes more instructions (Ir per entry v3 vs v2, ds3: x64 945.3 vs 855.0, arm64 868.8 vs
+  762.6) and is slower on every x64 set: building the inline array from 16-byte words costs
+  more there than the zeroed copy it removes.
+- The UP-31 spot of the G profile (17.46% of the samples of `fast_entry_ssse3`, which held 42.72%)
+  is about 7.5% of all samples, about 3 ns of 42.6. The store-forwarding stalls named in the G
+  plan are an inference from the code and the Zen 5 rule (cpu-clock samples, no PMU), not a
+  counter.
+- The seal file `S/m3/m17/url-speed-g/vread/read.sha256` (the DL row cites its sha256) holds the
+  sha256 of 125 files: the job, its runner and helpers, the kit, the keep words, the run and wait
+  logs and every output file of both hosts.

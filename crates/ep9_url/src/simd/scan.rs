@@ -66,6 +66,7 @@
 //! loop.)
 
 use super::{Body, Picked};
+use crate::error::ParseError;
 use crate::fast::{self, PlainHost};
 use crate::parser;
 use crate::tables;
@@ -287,13 +288,16 @@ fn scan_stop_run_with(p: Picked, s: Stop, b: &[u8], i: &mut usize) {
     }
 }
 
-/// The fast entry of a parse (`parser::fast_entry`) with body `p`: one dispatch per parse
-/// (lever UP-7, DL URL-SPEED-SIMD). On x86-64 the SSE2 and SSSE3 bodies each run the whole
-/// entry inside a function with their feature (`x86::fast_entry_sse2`, `x86::fast_entry_ssse3`):
-/// there the 5 scanners run the window closures of the body (`x86::Windows`) with no match and
-/// no thunk. In the SSSE3 entry (the x64 pick) all 5 closures inline (ada inlines its scanners
-/// too); in the SSE2 entry LLVM keeps the path window as a call (6 sites). Each other body
-/// (NEON, simd128, the scalar twin) runs the entry with `p`: a match per scanner call, as before.
+/// The parse that stores values with the fast entries on (`parser::parse_fast_first`: the
+/// fast entry, then the general parser on a miss) with body `p`: one dispatch per parse (lever
+/// UP-7, DL URL-SPEED-SIMD). The result is written in the caller's place (lever UP-30, DL
+/// URL-SPEED-SLOT). On x86-64 the SSE2 and SSSE3 bodies each run the whole entry inside a
+/// function with their feature (`x86::parse_sse2`, `x86::parse_ssse3`): there the 5 scanners
+/// run the window closures of the body (`x86::Windows`) with no match and no thunk. In the
+/// SSSE3 entry (the x64 pick) all 5 closures inline (ada inlines its scanners too); in the SSE2
+/// entry LLVM keeps the path window as a call (6 sites). Each other body (NEON, simd128, the
+/// scalar twin) runs the entry with `p`: a match per scanner call, as before. The general
+/// parser is one call from each (out of line).
 #[cfg_attr(
     not(target_arch = "x86_64"),
     allow(
@@ -301,38 +305,38 @@ fn scan_stop_run_with(p: Picked, s: Stop, b: &[u8], i: &mut usize) {
         reason = "the 2 arms of the match are x86-64 only"
     )
 )]
-pub(crate) fn fast_entry_with(
+pub(crate) fn parse_fast_first_with(
     p: Picked,
     input: &[u8],
     base: Option<&Url>,
     max_len: u32,
-    flow: &Flow,
-) -> Option<Url> {
+    flow: Flow,
+) -> Result<Url, ParseError> {
     match p.body() {
         // SAFETY: a Picked of Sse2 exists only after is_x86_feature_detected!("sse2") gave
         // true (Picked::new); the body has #[target_feature(enable = "sse2")].
         #[cfg(target_arch = "x86_64")]
-        Body::Sse2 => unsafe { x86::fast_entry_sse2(input, base, max_len, flow) },
+        Body::Sse2 => unsafe { x86::parse_sse2(input, base, max_len, flow) },
         // SAFETY: a Picked of Ssse3 exists only after is_x86_feature_detected!("ssse3") gave
         // true (Picked::new); the body has #[target_feature(enable = "ssse3")].
         #[cfg(target_arch = "x86_64")]
-        Body::Ssse3 => unsafe { x86::fast_entry_ssse3(input, base, max_len, flow) },
-        _ => fast_entry_picked(p, input, base, max_len, flow),
+        Body::Ssse3 => unsafe { x86::parse_ssse3(input, base, max_len, flow) },
+        _ => parse_picked(p, input, base, max_len, flow),
     }
 }
 
-/// The fast entry with `p` matched at each scanner call. On x86-64 that is the scalar twin only
+/// The parse with `p` matched at each scanner call. On x86-64 that is the scalar twin only
 /// (every x86-64 CPU has SSE2), so it stays out of line there: the parser that calls
-/// [`fast_entry_with`] then holds the 2 calls and no copy of the fast paths.
+/// [`parse_fast_first_with`] then holds the 3 calls and no copy of the fast paths.
 #[cfg_attr(target_arch = "x86_64", inline(never))]
-fn fast_entry_picked(
+fn parse_picked(
     p: Picked,
     input: &[u8],
     base: Option<&Url>,
     max_len: u32,
-    flow: &Flow,
-) -> Option<Url> {
-    parser::fast_entry(p, input, base, max_len, flow)
+    flow: Flow,
+) -> Result<Url, ParseError> {
+    parser::parse_fast_first(p, input, base, max_len, flow)
 }
 
 /// The twin compare of body `p` on `input` from `start` (`simd::twin`): the 5 scanners,
@@ -763,6 +767,7 @@ mod x86 {
         HASH, HostMasks, K_HOST_NIBBLES, K_PATH_NIBBLES, NibbleTables, PATH_SSE2, QUERY, Stop,
         drive_at, drive_host, drive_path, drive_stop,
     };
+    use crate::error::ParseError;
     use crate::fast::{PlainHost, Scan};
     use crate::parser;
     use crate::url::{Flow, Url};
@@ -916,7 +921,8 @@ mod x86 {
     }
 
     /// The 5 scanners, inline as the drivers are, so the fast entry of a body holds their loops;
-    /// LLVM may still keep a window closure as a call (the SSE2 path window: `fast_entry_with`).
+    /// LLVM may still keep a window closure as a call (the SSE2 path window:
+    /// `parse_fast_first_with`).
     impl<A, H, P, E, S> Scan for Windows<A, H, P, E, S>
     where
         A: Fn(&[u8; 16]) -> (u64, u64) + Copy,
@@ -1068,32 +1074,34 @@ mod x86 {
         ssse3().stop_run(s, b, i);
     }
 
-    /// The fast entry of a parse with the SSE2 body (`fast_entry_with`): `parser::fast_entry`
-    /// with the windows of [`sse2`], inline in this function. Out of line itself (one call per
-    /// parse), so the general parser that calls it does not take a copy of the fast paths.
+    /// The parse with the SSE2 body (`parse_fast_first_with`): `parser::parse_fast_first` with
+    /// the windows of [`sse2`], its fast entry inline in this function and the general parser
+    /// one call. Out of line itself (one call per parse), so the parse that calls it does not
+    /// take a copy of the fast paths.
     #[target_feature(enable = "sse2")]
     #[inline(never)]
-    pub(super) fn fast_entry_sse2(
+    pub(super) fn parse_sse2(
         input: &[u8],
         base: Option<&Url>,
         max_len: u32,
-        flow: &Flow,
-    ) -> Option<Url> {
-        parser::fast_entry(sse2(), input, base, max_len, flow)
+        flow: Flow,
+    ) -> Result<Url, ParseError> {
+        parser::parse_fast_first(sse2(), input, base, max_len, flow)
     }
 
-    /// The fast entry of a parse with the SSSE3 body (`fast_entry_with`): `parser::fast_entry`
-    /// with the windows of [`ssse3`], inline in this function. Out of line itself (one call per
-    /// parse), so the general parser that calls it does not take a copy of the fast paths.
+    /// The parse with the SSSE3 body (`parse_fast_first_with`): `parser::parse_fast_first` with
+    /// the windows of [`ssse3`], its fast entry inline in this function and the general parser
+    /// one call. Out of line itself (one call per parse), so the parse that calls it does not
+    /// take a copy of the fast paths.
     #[target_feature(enable = "ssse3")]
     #[inline(never)]
-    pub(super) fn fast_entry_ssse3(
+    pub(super) fn parse_ssse3(
         input: &[u8],
         base: Option<&Url>,
         max_len: u32,
-        flow: &Flow,
-    ) -> Option<Url> {
-        parser::fast_entry(ssse3(), input, base, max_len, flow)
+        flow: Flow,
+    ) -> Result<Url, ParseError> {
+        parser::parse_fast_first(ssse3(), input, base, max_len, flow)
     }
 }
 
@@ -1353,20 +1361,30 @@ mod tests {
         assert_eq!(first_lane(0xF0_0000, 2), 5);
     }
 
-    /// Lever UP-7 (DL URL-SPEED-SIMD): the fast entry with each body under test
-    /// ([`fast_entry_with`]; on x86-64 the SSE2 and SSSE3 bodies run their own compiled copy of
-    /// the entry) gives the answer of the entry that matches on the body at each scanner call,
-    /// and that of the scalar twin: fixed inputs of each path (hits and misses, windows and
-    /// tails, with and without a base), then seeded ones after each scheme of the fast path.
-    /// Not under Miri on aarch64: a path segment of 16 bytes or more with a byte to encode goes
-    /// through the url-pct body of the pick (lever UP-21), the NEON one, which Miri cannot run
-    /// (`simd::tests::miri_cannot_run`); the twin tests run the NEON url-scan bodies there.
+    /// Levers UP-7 (DL URL-SPEED-SIMD) and UP-30 (DL URL-SPEED-SLOT): the fast entry of each
+    /// body under test and of the scalar twin agree (the same hit or both decline), and the
+    /// parse with the body ([`parse_fast_first_with`]; on x86-64 the SSE2 and SSSE3 bodies run
+    /// their own compiled copy of the fast entry) takes that hit or that miss: on a flow that is
+    /// broken already the general parser ends as `Err` at once, while the fast entry runs on a
+    /// new flow ([`Flow::same_bound`]), so that parse is `Ok` exactly on a hit, with the hit's
+    /// `Url` (no hook in the dispatch; a body that sent its parse to the general parser fails
+    /// here). Then, on the fixed inputs and the first seeded ones, the parse with the body on a
+    /// new flow gives the result of the general parser alone (both `Err` or equal `Url`s), and
+    /// on a hit that of the parse that matches on the body at each scanner call and that of the
+    /// scalar twin. Fixed inputs of each path (hits and misses, windows and tails, with and
+    /// without a base), then seeded ones after each scheme of the fast path: under Miri 30 for
+    /// the entry and its dispatch (as the fast entry test this one replaces), and the general
+    /// compare on 5 of them (each runs the general parser, which keeps the Miri time of the test
+    /// within 1.2x of that test). Not under Miri on aarch64: a path segment of 16 bytes or more
+    /// with a byte to encode goes through the url-pct body of the pick (lever UP-21), the NEON
+    /// one, which Miri cannot run (`simd::tests::miri_cannot_run`); the twin tests run the NEON
+    /// url-scan bodies there.
     #[test]
     #[cfg_attr(
         all(miri, target_arch = "aarch64"),
         ignore = "the parse runs the NEON url-pct body, which Miri cannot run"
     )]
-    fn the_fast_entry_of_each_body() {
+    fn the_parse_of_each_body() {
         let fixed: [&[u8]; 24] = [
             b"http://example.com/",
             b"https://www.Example.COM/a/b/c/d/e/f/g/h/i/j/k?query=1&x=2#frag",
@@ -1398,6 +1416,8 @@ mod tests {
         let mut inputs: Vec<Vec<u8>> = fixed.iter().map(|s| s.to_vec()).collect();
         let mut rng = super::super::tests::Rng(0x5EED_0038_0007_0C01);
         let schemes: [&[u8]; 5] = [b"http://", b"https://", b"ws://", b"wss://", b"ftp://"];
+        // The cases of the general compare: the fixed ones and the first seeded ones.
+        let full = fixed.len() + if cfg!(miri) { 5 } else { 3_000 };
         for k in 0..if cfg!(miri) { 30 } else { 3_000 } {
             let (tail, _) = super::super::tests::part2_buffer(&mut rng, 80);
             let mut input = schemes[k % schemes.len()].to_vec();
@@ -1407,19 +1427,48 @@ mod tests {
         }
         let mut bodies = super::super::tests::bodies_under_test(Table::Scan);
         bodies.push(Picked::SCALAR);
+        let max = u32::MAX;
+        // A flow that is broken already (rule P-3): the general parser ends as Err at the top of
+        // its first state, the fast entry runs on a new flow of the same bound.
+        let broken = || {
+            let mut flow = Flow::new();
+            flow.too_long = true;
+            flow
+        };
         let mut hits = 0;
-        for p in bodies {
-            for (n, input) in inputs.iter().enumerate() {
-                for b in [None, base.as_ref()] {
-                    let flow = Flow::new();
-                    let got = fast_entry_with(p, input, b, u32::MAX, &flow);
-                    let by_call = parser::fast_entry(p, input, b, u32::MAX, &flow);
-                    let scalar = parser::fast_entry(Picked::SCALAR, input, b, u32::MAX, &flow);
+        for (n, input) in inputs.iter().enumerate() {
+            for b in [None, base.as_ref()] {
+                // The fast entry of the scalar twin and the general parser alone: once a case
+                // (neither depends on the body).
+                let entry_scalar = parser::fast_entry(Picked::SCALAR, input, b, max, &Flow::new());
+                let general = (n < full)
+                    .then(|| parser::parse_url_body::<true, false>(input, b, max, Flow::new()));
+                for &p in &bodies {
                     // The case number, not its bytes (the rule of the twin tests).
                     let case = || format!("{:?} case {n} base {}", p.body(), b.is_some());
-                    assert!(got == by_call, "{}", case());
-                    assert!(got == scalar, "{}", case());
-                    hits += usize::from(got.is_some());
+                    let entry = parser::fast_entry(p, input, b, max, &Flow::new());
+                    assert!(entry == entry_scalar, "{}", case());
+                    let hit = entry.map(|h| h.into_url(input, max));
+                    hits += usize::from(hit.is_some());
+                    // The dispatch of the body takes the hit or the miss of its fast entry.
+                    let seen = parse_fast_first_with(p, input, b, max, broken());
+                    assert!(
+                        seen.ok() == hit,
+                        "{} (the dispatch on a broken flow)",
+                        case()
+                    );
+                    let Some(general) = &general else { continue };
+                    let got = parse_fast_first_with(p, input, b, max, Flow::new());
+                    assert!(got == *general, "{}", case());
+                    if hit.is_some() {
+                        // A hit: the parse that matches on the body at each scanner call and
+                        // that of the scalar twin give it too (on a miss each of them is the
+                        // general parser again, on the same input).
+                        let by_call = parser::parse_fast_first(p, input, b, max, Flow::new());
+                        let scalar =
+                            parser::parse_fast_first(Picked::SCALAR, input, b, max, Flow::new());
+                        assert!(got == by_call && got == scalar, "{}", case());
+                    }
                 }
             }
         }
