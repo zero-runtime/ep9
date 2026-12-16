@@ -2015,7 +2015,7 @@ jobs:
       - name: mjsunit RegExp files with RX1 (debug)
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --locked -p ep9_builtins --features ep9_vm/rx1 --test rx_mjsunit -- --ignored --nocapture
+        run: cargo test --locked -p ep9_builtins --features ep9_vm/rx1 --test rx_mjsunit -- --include-ignored --nocapture
       - name: mjsunit RegExp files with RX0 (debug)
         if: ${{ !cancelled() }}
         timeout-minutes: 30
