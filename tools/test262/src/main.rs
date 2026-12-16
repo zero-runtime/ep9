@@ -66,7 +66,8 @@ commands:
           --feedback <mode>  type-feedback mode of every isolate: full or ics_only (default:
                             the default of the preset: full for jit, ics_only for jitless)
           --force-tier baseline  each function of every isolate gets T1 code at its first
-                            call (the jit preset of a build with T1; a T1 self-check runs first)
+                            call (the jit preset of a build with T1; a T1 self-check runs first;
+                            not with --update-expectations)
           --causes <n>      failure causes in the report (default 20)
           --progress        print progress to stderr
           --verbose         print every failure
@@ -378,6 +379,11 @@ fn parse_exec_args(args: &[String]) -> Result<(exec::Options, ep9_tier::TierFlag
         }
     }
     if tier.force {
+        // The expectation file is the gate of T0 (its header names no tier): a forced run must
+        // not write its failures there.
+        if opts.update {
+            return Err("--force-tier and --update-expectations do not go together".into());
+        }
         forced_exec(opts.preset, opts.feedback)?;
     }
     Ok((opts, tier))
@@ -468,6 +474,14 @@ mod tests {
                 "{args:?}"
             );
         }
+        // A forced run does not write the T0 expectation file (in every build).
+        for args in [
+            &["--force-tier", "baseline", "--update-expectations"][..],
+            &["--update-expectations", "--force-tier", "baseline"][..],
+        ] {
+            assert!(super::parse_exec_args(&strings(args)).is_err(), "{args:?}");
+        }
+        assert!(super::parse_exec_args(&strings(&["--update-expectations"])).is_ok());
         let (_, t) = super::parse_exec_args(&[]).unwrap();
         assert_eq!(t, TierFlags::OFF);
         let (w, t) = super::parse_worker_args(&[]).unwrap();

@@ -163,11 +163,12 @@ preset and mode uses the same expectation file. The workers get both flags from 
 
 `--force-tier baseline` runs every isolate under the forced T1 tier (W1-7; `ep9_tier::exec_options`:
 each function gets T1 code at its first call, a refused one runs in T0). It needs the jit preset
-and a build with T1, else it is a usage error (exit 2). The parent and each worker first run a T1
-self-check: a function must get T1 code, else they exit 2 (a worker that fails it is a worker
-crash, an infrastructure error). The report line adds "forced tier baseline" and the JSON summary
-adds `"force_tier":"baseline"`; a run with no flag keeps its JSON bytes. The forced tier must give
-the result of T0, so it uses the same expectation file.
+and a build with T1, else it is a usage error (exit 2). It does not go with
+`--update-expectations` (the expectation file is the gate of T0). The parent and each worker
+first run a T1 self-check: a function must get T1 code, else they exit 2 (a worker that fails it
+is a worker crash, an infrastructure error). The report line adds "forced tier baseline" and the
+JSON summary adds `"force_tier":"baseline"`; a run with no flag keeps its JSON bytes. The forced
+tier must give the result of T0, so it uses the same expectation file.
 
 | CI column (`ci.yml` test262 job) | Build | Flags |
 |---|---|---|
