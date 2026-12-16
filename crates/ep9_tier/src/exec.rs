@@ -5,8 +5,8 @@
 //! ```text
 //! exec_options(preset, flags)
 //!   flags OFF                       -> ExecOptions::jit() / jitless()   (the preset's own; no hooks)
-//!   T1 flag, preset not jit         -> Err (M-R6: never a silent drop)
 //!   T1 flag, no T1 in this build    -> Err (the jit feature is off, or the target has no T1)
+//!   T1 flag, preset not jit         -> Err (M-R6: never a silent drop)
 //!   --tier=baseline   (t1)          -> .tier_hooks(&SAMPLED, TierStart::Sampled)
 //!   --force-tier=baseline (force)   -> .tier_hooks(&FORCED, TierStart::FirstEntry)
 //! ```
@@ -53,8 +53,9 @@ impl TierFlags {
 /// is `ExecOptions::default()`. With `force` and `t1` both on, `force` wins.
 ///
 /// # Errors
-/// A T1 flag with a preset that is not `jit`, or in a build with no T1 (the `jit` feature is
-/// off, or the target has no T1 code generator).
+/// A T1 flag in a build with no T1 (the `jit` feature is off, or the target has no T1 code
+/// generator), or with a preset that is not `jit`. The build error comes first, so a jitless
+/// binary names its build.
 pub fn exec_options(preset: Preset, flags: TierFlags) -> Result<ExecOptions, &'static str> {
     let base = if preset == Preset::JIT {
         ExecOptions::jit()
@@ -64,13 +65,10 @@ pub fn exec_options(preset: Preset, flags: TierFlags) -> Result<ExecOptions, &'s
     if !flags.on() {
         return Ok(base);
     }
-    if preset != Preset::JIT {
-        return Err("T1 needs the jit preset");
-    }
     with_hooks(base, flags.force)
 }
 
-/// `base` with the T1 hook tables of `crate::t1`.
+/// `base` with the T1 hook tables of `crate::t1`; the jit preset only.
 #[cfg(all(
     feature = "jit",
     any(
@@ -80,6 +78,9 @@ pub fn exec_options(preset: Preset, flags: TierFlags) -> Result<ExecOptions, &'s
 ))]
 fn with_hooks(base: ExecOptions, force: bool) -> Result<ExecOptions, &'static str> {
     use ep9_vm::tier::TierStart;
+    if base.preset() != Preset::JIT {
+        return Err("T1 needs the jit preset");
+    }
     Ok(if force {
         base.tier_hooks(&crate::t1::FORCED, TierStart::FirstEntry)
     } else {
@@ -196,10 +197,7 @@ mod tests {
         };
         for flags in [t1, force] {
             assert!(flags.on());
-            assert_eq!(
-                exec_options(Preset::JITLESS, flags),
-                Err("T1 needs the jit preset")
-            );
+            assert!(exec_options(Preset::JITLESS, flags).is_err());
         }
         #[cfg(not(all(
             feature = "jit",
@@ -209,9 +207,12 @@ mod tests {
             )
         )))]
         {
-            for flags in [t1, force] {
-                let e = exec_options(Preset::JIT, flags).unwrap_err();
-                assert!(e.contains("jit feature"), "{e}");
+            // The build error comes first, whatever the preset.
+            for preset in [Preset::JIT, Preset::JITLESS] {
+                for flags in [t1, force] {
+                    let e = exec_options(preset, flags).unwrap_err();
+                    assert!(e.contains("jit feature"), "{e}");
+                }
             }
         }
         #[cfg(all(
@@ -223,6 +224,12 @@ mod tests {
         ))]
         {
             use ep9_vm::tier::TierStart;
+            for flags in [t1, force] {
+                assert_eq!(
+                    exec_options(Preset::JITLESS, flags),
+                    Err("T1 needs the jit preset")
+                );
+            }
             // Equal by the table's address and the start.
             assert_eq!(
                 exec_options(Preset::JIT, force),
