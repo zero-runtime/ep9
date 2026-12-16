@@ -26,7 +26,7 @@ FETCH-CUT-1.
 | G15 | the built-ins of `lib/fetch.js` | undici is lazy too; it takes its built-ins at its load | taken at the first read of a fetch global, after user code: a patch of a taken built-in before that read reaches the lib (the lib uses host functions, not `TextEncoder`, `TextDecoder` or `URL`) | none |
 | G16 | `Response.json(data, null)` | V8's TypeError of `init.status` on null | a TypeError with V8's text | none |
 | G17 | the HONO-SET pin | R40 names `third_party/npm-pins.txt` | hono 5.0.3 vendored (`crates/ep9_rt/tests/hono/VENDOR.md`) | O-5 |
-| G18 | 6 WPT fetch files (the WPT table below) | the node counts | lower counts, or the run stops with exit 1 | not read: the next step prints the names of the failed tests in `crates/ep9_rt/tests/wpt_fetch/run.js`, then one row for each real difference |
+| G18 | 7 WPT fetch files (the WPT table below) | the node counts | lower counts, or the run stops with exit 1 | not read: the next step prints the names of the failed tests in `crates/ep9_rt/tests/wpt_fetch/run.js`, then one row for each real difference |
 
 ## WPT (information, not a gate)
 
@@ -45,7 +45,7 @@ stopped with exit code 1 before the end):
 | `headers/headers-combine.any.js` | 6/6 | 6/6 | yes |
 | `headers/headers-errors.any.js` | 18/18 | 18/18 | yes |
 | `headers/headers-normalize.any.js` | 3/3 | 3/3 | yes |
-| `headers/headers-record.any.js` | 4/13 | 13/13 | no (G10: the record tests use a Proxy) |
+| `headers/headers-record.any.js` | 4/13 | 13/13 | no (G18) |
 | `headers/headers-structure.any.js` | 8/8 | 8/8 | yes |
 | `headers/header-values-normalize.any.js` | 0/0, exit 1 | 0/0, exit 1 | yes (the file does not run in either) |
 | `headers/header-setcookie.any.js` | 23/24 | 23/24 | yes |
@@ -65,4 +65,5 @@ stopped with exit code 1 before the end):
 | `response/response-clone.any.js` | 3/21 | 5/21 | no (G18) |
 | total | 146/242 | 178/284 | 14 of 21 files the same |
 
-G18: the cause of these 6 differences was not read in this cut (the run prints counts only).
+G18: the cause of these 7 differences was not read in this cut (the run prints counts only).
+For `headers-record.any.js`, G10 (the Proxy form of a record) is a candidate, not a seen cause.
