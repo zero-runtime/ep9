@@ -553,8 +553,10 @@ impl<'s> Cx<'s> {
     /// `Set(O, ! ToString(𝔽(from + i)), 𝔽(values[i]), true)` (§7.3.4) for each i of
     /// `0..values.len()`, in order: the result of the loop of [`Cx::set_index`] with `throw`
     /// true over the values (H40 hook HH-10, form B-1). `Err` at the first Set that throws; the
-    /// indices before it hold their new values, as in the loop. `from + values.len()` is at
-    /// most 2^53 (the index range of `set_index`).
+    /// indices before it hold their new values, as in the loop. Each index is a `u64`, as for
+    /// `set_index` (past 2^53 - 1 through 𝔽(index)). A run whose last index
+    /// (`from + values.len() - 1`) would pass `u64::MAX` has no loop form: a RangeError before
+    /// the first write.
     ///
     /// The fast path (FASTDIFF Switch row `array-dense-set`): when `o` is an extensible Array
     /// that is not a prototype, whose dense store (kinds 0-5) holds an element at each index
@@ -572,10 +574,12 @@ impl<'s> Cx<'s> {
         from: u64,
         values: &[f64],
     ) -> JsResult<()> {
-        debug_assert!(
-            from.checked_add(values.len() as u64)
-                .is_some_and(|e| e <= 1 << 53)
-        );
+        if from
+            .checked_add((values.len() as u64).saturating_sub(1))
+            .is_none()
+        {
+            return Err(self.throw_range_error("Cx::set_index_numbers: an index past 2^64 - 1"));
+        }
         let o = o.into();
         if set_numbers_in_place(self.rt(), o.bits(), from, values) {
             call::fast_hit!(20);
