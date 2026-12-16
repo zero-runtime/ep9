@@ -22,7 +22,7 @@ Benchmark tools ([10-quality](../../docs/plan/10-quality.md) section 2; perf CI 
 | `cross/idle.mjs` | Measures a host's idle baseline for its host file |
 | `lib/stats.mjs` | PERF-NOISE statistics: median, order-statistic interval, verdict, IQR void rule, geomean. Shared by `cross/run.mjs` and `workloads/t0-dispatch.mjs` |
 | `lib/host.mjs` | Host facts, host files, the load guard; `thpMode`, the transparent huge page mode of a Linux host (the bracketed word of `/sys/kernel/mm/transparent_hugepage/enabled`, null elsewhere), which `cross/run.mjs` writes to `host.measured` and `cross/exit2.mjs` copies for m1-exit item 2 |
-| `hosts/<host>.toml` | One file per benchmark host: CPU, cores, OS, gate host or not, idle baseline [2026-12-14, a note for this table: also `startup/` (the start-up order file, the start-up budget row of perf CI v0 and `cold.mjs`, the `-e 0` cold-start report of lane L5; see `startup/README.md`) and `workloads/` (the T0 workloads and `t0-dispatch.mjs`; see `workloads/README.md`)] |
+| `hosts/<host>.toml` | One file per benchmark host: CPU, cores, OS, gate host or not, idle baseline [2026-12-14, a note for this table: also `startup/` (the start-up order file, the start-up budget row of perf CI v0 and `cold.mjs`, the `-e 0` cold-start report of lane L5; see `startup/README.md`) and `workloads/` (the T0 workloads and `t0-dispatch.mjs`; see `workloads/README.md`)] [2026-12-16, a note for this table: also `http/` (the HTTP bench kit of R40 W4-0, W4-1; see `http/README.md`)] |
 
 ## ep9-bench
 

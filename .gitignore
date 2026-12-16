@@ -31,3 +31,9 @@
 # with --target-dir target. A crates/ep9c/target/ that git sees would make the freshness line
 # `dirty` for ep9 and ep9c (the line counts untracked files under crates).
 /crates/ep9c/target/
+
+# tools/bench/http: the npm packages and the oha binary that scripts/sync-http-bench.sh installs,
+# and the target dir of the hello server (its own workspace).
+/tools/bench/http/node_modules/
+/tools/bench/http/.bin/
+/tools/bench/http/hello/target/
