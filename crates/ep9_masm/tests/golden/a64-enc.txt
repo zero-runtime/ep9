@@ -121,3 +121,14 @@ d503201f ; nop
 d4200000 ; brk #0
 d43e0000 ; brk #0xf000
 d43fffe0 ; brk #0xffff
+10000003 ; adr x3, 0x1e0 <.text+0x1e0>
+10000043 ; adr x3, 0x1ec <.text+0x1ec>
+10ffffe0 ; adr x0, 0x1e4 <.text+0x1e4>
+707ffff0 ; adr x16, 0x1001eb <.text+0x1001eb>
+1080001e ; adr x30, 0xfffffffffff001f0 <.text+0xfffffffffff001f0>
+70000001 ; adr x1, 0x1f7 <.text+0x1f7>
+000000fb ; udf #0xfb
+d50324df ; bti jc
+39400030 ; ldrb w16, [x1]
+397fffe0 ; ldrb w0, [sp, #0xfff]
+39400791 ; ldrb w17, [x28, #0x1]

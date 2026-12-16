@@ -15,6 +15,7 @@
 //! | [`b_cond`], [`cbz`], [`cbnz`] | B.cond, CBZ, CBNZ | [`crate::Form::A64Branch19`] |
 //! | [`tbz`], [`tbnz`] | TBZ, TBNZ | [`crate::Form::A64Branch14`] |
 //! | [`ldr`], [`str()`] | LDR, STR (X register, unsigned scaled offset) | [`crate::Form::A64Ldst64Imm12`] |
+//! | [`adr`] | ADR | [`crate::Form::A64Adr21`] |
 //!
 //! In unit text, a relocated [`crate::Form::A64Ldst64Imm12`] field must be in an [`ldr`] through
 //! x27 (a RW word) or x28 (an isolate row): `finalize_unit` runs `check_register_loads`, which
@@ -487,4 +488,37 @@ pub const fn nop() -> u32 {
 /// `brk #imm`: a breakpoint trap.
 pub const fn brk(imm: u16) -> u32 {
     0xd420_0000 | (imm as u32) << 5
+}
+
+// ---- T1 form T (the CALL car) ----
+
+/// `adr rd, <distance>`: rd = the address of the byte `distance` bytes from this word, +-1 MiB
+/// ([`crate::Form::A64Adr21`]). rd is X0-X30 or [`XZR`].
+pub fn adr(rd: Reg, distance: i64) -> Result<u32, EncError> {
+    if !(-(1i64 << 20)..1i64 << 20).contains(&distance) {
+        return Err(EncError::Range);
+    }
+    let v = distance as u32;
+    Ok(0x1000_0000 | (v & 3) << 29 | ((v >> 2) & 0x7_ffff) << 5 | zr(rd)?)
+}
+
+/// `udf #imm`: a permanently undefined word (it traps). Its low byte is the low byte of `imm`,
+/// so `udf #0xfb` is the T1 resume marker (the first byte of the word in memory is 0xFB).
+pub const fn udf(imm: u16) -> u32 {
+    imm as u32
+}
+
+/// `bti jc`: the landing pad of an indirect call and of an indirect jump through any register
+/// (a `nop` on a page without BTI). T1 form T puts it at its entry and at each resume point.
+pub const fn bti_jc() -> u32 {
+    0xd503_24df
+}
+
+/// `ldrb wt, [rn, #offset]`: the byte at `rn + offset` (offset 0 to 4095), zero-extended into
+/// the 32-bit (and so the 64-bit) register t.
+pub fn ldrb(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    if !(0..=0xfff).contains(&offset) {
+        return Err(EncError::Range);
+    }
+    Ok(0x3940_0000 | (offset as u32) << 10 | sp(rn)? << 5 | zr(rt)?)
 }

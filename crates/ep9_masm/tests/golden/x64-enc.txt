@@ -126,3 +126,13 @@ c3 ; ret
 90 ; nop
 cc ; int3
 0f 0b ; ud2
+48 8d 0d 10 00 00 00 ; lea rcx, [rip + 0x10] # 0x252 <c1+0x36>
+48 8d 05 80 ff ff ff ; lea rax, [rip - 0x80] # 0x1c9 <j4+0x2e>
+4c 8d 1d ff ff ff 7f ; lea r11, [rip + 0x7fffffff] # 0x8000024f <c1+0x80000033>
+4c 8d 0d 00 00 00 00 ; lea r9, [rip] # 0x257 <c1+0x3b>
+4c 0f b6 1e ; movzx r11, byte ptr [rsi]
+49 0f b6 45 08 ; movzx rax, byte ptr [r13 + 0x8]
+48 0f b6 8c 24 00 01 00 00 ; movzx rcx, byte ptr [rsp + 0x100]
+4d 0f b6 64 24 ff ; movzx r12, byte ptr [r12 - 0x1]
+fb ; sti
+f3 0f 1e fa ; endbr64

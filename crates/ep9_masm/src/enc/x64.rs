@@ -10,6 +10,7 @@
 //! |---|---|---|
 //! | [`jmp_rel32`], [`jcc_rel32`], [`call_rel32`] | `e9`, `0f 8x`, `e8` with a rel32 | [`crate::Form::X64Rel32`] |
 //! | [`load_disp32`] | `REX.W 8b /r`, mod = 10, a disp32 (the one load form the unit check decodes) | [`crate::Form::X64Disp32`] |
+//! | [`lea_rip`] | `REX.W 8d /r`, mod = 00, rm = 101: `lea r, [rip + disp32]` (T1 form T) | [`crate::Form::X64Rel32`] |
 //!
 //! A rel32 is the distance from the end of the instruction, as [`crate::Form::X64Rel32`]
 //! stores it; an emitter passes 0 for a field that a relocation writes, and emits the
@@ -448,6 +449,56 @@ pub fn ud2() -> Insn {
     Insn::empty().push(0x0f).push(0x0b)
 }
 
+// ---- T1 form T (the CALL car) ----
+
+/// `lea dst, [rip + disp32]` (`REX.W 8d /r`, mod = 00, rm = 101): `disp32` from the end of the
+/// instruction ([`crate::Form::X64Rel32`]; [`Insn::field`] is the disp32).
+pub fn lea_rip(dst: Reg, disp: i32) -> Insn {
+    Insn::empty()
+        .push(rex_w(dst.0, 0))
+        .push(0x8d)
+        .push(dst.low() << 3 | 0b101)
+        .field32(disp)
+}
+
+/// `movzx dst, byte ptr [base + disp]` (`REX.W 0f b6 /r`, the shortest displacement): the byte,
+/// zero-extended into the 64-bit register.
+pub fn movzx_load8(dst: Reg, m: Mem) -> Insn {
+    let base = m.base.low();
+    let md = if m.disp == 0 && base != 5 {
+        0
+    } else if i8::try_from(m.disp).is_ok() {
+        1
+    } else {
+        2
+    };
+    let mut i = Insn::empty()
+        .push(rex_w(dst.0, m.base.0))
+        .push(0x0f)
+        .push(0xb6)
+        .push(md << 6 | dst.low() << 3 | base);
+    if base == 4 {
+        i = i.push(0x24);
+    }
+    match md {
+        0 => i,
+        1 => i.push(m.disp as u8),
+        _ => i.push32(m.disp as u32),
+    }
+}
+
+/// `sti` (`fb`): one byte. T1 form T writes it as the resume marker, which never runs: the
+/// return pc of a call is its address, and the T0 handler of byte 0xFB jumps past it.
+pub fn sti() -> Insn {
+    Insn::empty().push(0xfb)
+}
+
+/// `endbr64` (`f3 0f 1e fa`): the CET landing pad of an indirect branch (a `nop` where CET IBT
+/// is off). T1 form T puts it at its entry and at each resume point.
+pub fn endbr64() -> Insn {
+    Insn::empty().push(0xf3).push(0x0f).push(0x1e).push(0xfa)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,6 +676,23 @@ mod tests {
             ("nop", nop()),
             ("int3", int3()),
             ("ud2", ud2()),
+            // T1 form T (the CALL car).
+            ("lea rcx, [rip + 0x10]", lea_rip(RCX, 0x10)),
+            ("lea rax, [rip - 0x80]", lea_rip(RAX, -0x80)),
+            ("lea r11, [rip + 0x7fffffff]", lea_rip(R11, i32::MAX)),
+            ("lea r9, [rip]", lea_rip(R9, 0)),
+            ("movzx r11, byte ptr [rsi]", movzx_load8(R11, m(RSI, 0))),
+            ("movzx rax, byte ptr [r13 + 8]", movzx_load8(RAX, m(R13, 8))),
+            (
+                "movzx rcx, byte ptr [rsp + 0x100]",
+                movzx_load8(RCX, m(RSP, 0x100)),
+            ),
+            (
+                "movzx r12, byte ptr [r12 - 1]",
+                movzx_load8(R12, m(R12, -1)),
+            ),
+            ("sti", sti()),
+            ("endbr64", endbr64()),
         ]
     }
 
@@ -664,6 +732,11 @@ mod tests {
                 assert_eq!(f as usize + 4, b.len(), "{text}: the field is last");
                 match b[0] {
                     0xe8 | 0xe9 | 0x0f => assert_eq!(d.rel, Some((f as u8, 4)), "{text}"),
+                    // `lea_rip`: the disp32 of the RIP-relative operand (REX.W 8d, mod 00 rm 101).
+                    _ if b[1] == 0x8d => {
+                        assert_eq!(d.rel, None, "{text}");
+                        assert_eq!(d.rip, Some(f as u8), "{text}");
+                    }
                     _ => {
                         assert_eq!(d.rel, None, "{text}");
                         assert!(crate::stream::x64_load(b, 0, f).is_some(), "{text}");
@@ -671,8 +744,8 @@ mod tests {
                 }
             }
         }
-        // 6 load_disp32, 5 + 1 jmp, 16 + 3 jcc and 3 call cases.
-        assert_eq!(fields, 34);
+        // 6 load_disp32, 5 + 1 jmp, 16 + 3 jcc, 3 call and 4 lea_rip cases.
+        assert_eq!(fields, 38);
     }
 
     #[test]
@@ -687,6 +760,23 @@ mod tests {
         assert_eq!(jmp_rel32(0).map(|i| i.field()), Ok(Some(1)));
         assert_eq!(call_rel32(0).map(|i| i.field()), Ok(Some(1)));
         assert_eq!(jcc_rel32(Cond::G, 0).map(|i| i.field()), Ok(Some(2)));
+        assert_eq!(lea_rip(RCX, 0).field(), Some(3));
+        assert_eq!(movzx_load8(RAX, m).field(), None);
+        assert_eq!(sti().field(), None);
+        assert_eq!(endbr64().field(), None);
+    }
+
+    /// The resume marker of T1 form T (the S4 design section 5, "Why a real instruction"): the
+    /// length decoder of the unit check reads byte FB as one whole instruction of 1 byte, also
+    /// with any byte after it, so `finalize_unit` decodes the text past it.
+    #[test]
+    fn sti_decodes_as_one_byte() {
+        for next in [0x00u8, 0x0f, 0x48, 0xf3, 0xfb, 0xff] {
+            let d = crate::x64::decode(&[0xfb, next, 0x90, 0x90, 0x90], 0).expect("decodes");
+            assert_eq!((d.len, d.rel, d.rip, d.abs), (1, None, None, false));
+        }
+        let d = crate::x64::decode(endbr64().as_bytes(), 0).expect("endbr64 decodes");
+        assert_eq!(usize::from(d.len), 4);
     }
 
     #[test]

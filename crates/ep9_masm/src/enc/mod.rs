@@ -11,8 +11,9 @@
 //! Each function gives one whole instruction and holds no [`crate::Assembler`] state. A form
 //! with a relocation field (a branch, a call, a register-relative load) takes the field value;
 //! an emitter passes 0 and records the [`crate::Form`] of the field, and a finalizer writes it.
-//! The forms are the H34 forms as built: this module adds no [`crate::Form`] and no
-//! [`crate::RelocKind`].
+//! The forms are the H34 forms as built; it adds no [`crate::RelocKind`]. The one
+//! [`crate::Form`] that came with an encoder is [`crate::Form::A64Adr21`] ([`a64::adr`]; T1 form
+//! T, the CALL car).
 //!
 //! The subset is the 64-bit integer forms that T1 and the stub runner need (H38 I1, I4): moves,
 //! add, sub, the logic and shift forms, compare and test, loads and stores of 64-bit words,

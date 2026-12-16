@@ -129,3 +129,13 @@ ret
 nop
 int3
 ud2
+lea rcx, [rip + 0x10]
+lea rax, [rip - 0x80]
+lea r11, [rip + 0x7fffffff]
+lea r9, [rip]
+movzx r11, byte ptr [rsi]
+movzx rax, byte ptr [r13 + 8]
+movzx rcx, byte ptr [rsp + 0x100]
+movzx r12, byte ptr [r12 - 1]
+sti
+endbr64

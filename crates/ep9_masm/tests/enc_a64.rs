@@ -138,6 +138,18 @@ fn cases() -> Vec<Case> {
         ("brk #0", Ok(brk(0))),
         ("brk #0xf000", Ok(brk(0xf000))),
         ("brk #0xffff", Ok(brk(0xffff))),
+        // T1 form T (the CALL car).
+        ("adr x3, .", adr(X3, 0)),
+        ("adr x3, .+8", adr(X3, 8)),
+        ("adr x0, .-4", adr(X0, -4)),
+        ("adr x16, .+1048575", adr(X16, 1_048_575)),
+        ("adr x30, .-1048576", adr(LR, -1_048_576)),
+        ("adr x1, .+3", adr(X1, 3)),
+        ("udf #0xfb", Ok(udf(0xfb))),
+        ("bti jc", Ok(bti_jc())),
+        ("ldrb w16, [x1]", ldrb(X16, X1, 0)),
+        ("ldrb w0, [sp, #4095]", ldrb(X0, SP, 4095)),
+        ("ldrb w17, [x28, #1]", ldrb(X17, X28, 1)),
     ]
 }
 
