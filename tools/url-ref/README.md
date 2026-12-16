@@ -1498,9 +1498,10 @@ The variant job of route URL-PARSE-SPEED PR G (`vm-g-variants.sh`, sha256
 777106a1ec24d83abc93a1669ee7d1ad785f743a5313b4967f4368b271378dba; kit sha256
 0096e6ba8a8a14d1777c0389da773267e8568ed68c878efc496a37c9b9de0755) ran once on ep9-x64 and once
 on ep9-arm64, at head 9d9ea8d0. Both summaries end `V-READ DONE rc=0`. One paired run per host
-times 4 builds of `crates/ep9_url` beside ada C++ 4.1.1 (31 paired rounds + 1 warm-up, 2,000,000
-parses per run, cpu 1; median [95% interval]). It is not the bar's read: that is row
-URL-SPEED-PREREG-5. Every number: provisional (no gate host).
+times 5 builds of `crates/ep9_url` (v0-v3, and v3 again from the repo path as the layout control)
+beside ada C++ 4.1.1 (31 paired rounds + 1 warm-up, 2000000 parses per run, cpu 1; median
+[95% interval]). It is not the bar's read: that is row URL-SPEED-PREREG-5. Every number:
+provisional (no gate host).
 
 | Variant | Commit | Lever |
 |---|---|---|
