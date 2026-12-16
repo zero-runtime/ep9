@@ -55,7 +55,9 @@
 //! Not here: the simple absolute and relative fast paths and their scanners
 //! (`parser.cpp:1-1839`) are in `fast.rs` (phase U5a, R38 section 3); this file has their
 //! call (`:1902-1946`, [`fast_entry`]). Each gives the result of the general parser below, or
-//! declines. [`parse_url_body`] with `FAST_ENTRIES = false` is the general parser alone: the
+//! declines; [`parse_fast_first`] runs the entry and, on a miss, the general parser
+//! ([`parse_general`]), each into the parse's own result (lever UP-30, DL URL-SPEED-SLOT).
+//! [`parse_url_body`] with `FAST_ENTRIES = false` is the general parser alone: the
 //! tests and the fuzz target `url_fast_paths` compare the 2. The `ada::url` form of the
 //! template (`result_type_is_ada_url`) is out (R38 D-2). `parse_url` (`parser.h:59`,
 //! `parser.cpp:2888-2891`) is `parse_url_impl::<true>`; `lib.rs` calls that.
@@ -232,9 +234,9 @@ pub(crate) fn parse_url_with_flow<const STORE_VALUES: bool>(
 /// miss); with a base the simple relative path runs. `None` is a miss. The fast paths run on a
 /// new flow with the bound of the parse: a break there is a miss, and `flow` stays as it is.
 /// `scan` is the body of table url-scan for the gate and every scanner call of the paths:
-/// [`parse_url_body`] picks it once and calls `simd::scan::fast_entry_with`, which on x86-64
-/// runs this function inside the function of an SSE2 or SSSE3 body (lever UP-7; so inline
-/// there, as the fast paths are).
+/// [`parse_url_body`] picks it once and calls `simd::scan::parse_fast_first_with`, which on
+/// x86-64 runs this function inside the function of an SSE2 or SSSE3 body (lever UP-7; so
+/// inline there, as the fast paths are), through [`parse_fast_first`].
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 pub(crate) fn fast_entry(
     scan: impl fast::Scan,
@@ -276,6 +278,36 @@ pub(crate) fn fast_entry(
     )
 }
 
+/// A parse that stores values with the fast entries on: [`fast_entry`] with body `scan`, and on
+/// a miss the general parser ([`parse_general`]), both written into this function's result
+/// (lever UP-30, DL URL-SPEED-SLOT): the hit is not moved again into another `Result` (on
+/// x86-64 a move of the 168-byte `Url` is a libc call). ada `parser.cpp:1902-1946`, then
+/// `:1948-2863` on a miss. The caller has checked the input length (ada :1890). On x86-64 inline
+/// in the function of each SSE2 or SSSE3 body (`simd::scan::parse_fast_first_with`), as
+/// [`fast_entry`] is; the general parser stays one call there.
+#[cfg_attr(target_arch = "x86_64", inline(always))]
+pub(crate) fn parse_fast_first(
+    scan: impl fast::Scan,
+    user_input: &[u8],
+    base_url: Option<&Url>,
+    max_input_length: u32,
+    flow: Flow,
+) -> Result<Url, ParseError> {
+    // The match with the Ok(url) arm and the general call in tail place: each arm writes the
+    // result in place (a Result kept in a local and returned later is copied again).
+    match fast_entry(scan, user_input, base_url, max_input_length, &flow) {
+        Some(url) => {
+            if url.buffer.len() as u64 > u64::from(max_input_length) {
+                return Err(ParseError::Invalid); // ada :1931
+            }
+            debug_assert!(url.validate(), "{}", url.to_diagram());
+            debug_assert!(url.buffer.is_ascii(), "invariant I-1: {}", url.to_diagram());
+            Ok(url)
+        }
+        None => parse_general::<true>(user_input, base_url, max_input_length, flow),
+    }
+}
+
 /// The body of the parser: [`parse_url_with_flow`] with `FAST_ENTRIES = true` (ada's code);
 /// with `false`, the general parser alone (no fast entry), which the tests of `fast.rs` and
 /// the fuzz target `url_fast_paths` compare with the fast paths.
@@ -283,7 +315,7 @@ pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>
     user_input: &[u8],
     base_url: Option<&Url>,
     max_input_length: u32,
-    mut flow: Flow,
+    flow: Flow,
 ) -> Result<Url, ParseError> {
     // We refuse to parse URL strings that exceed the maximum input length (the limit of the
     // Options, ada's ada::get_max_input_length(); u64, so a 32-bit usize cannot cut it).
@@ -291,27 +323,32 @@ pub(crate) fn parse_url_body<const STORE_VALUES: bool, const FAST_ENTRIES: bool>
         return Err(ParseError::Invalid); // ada :1890
     }
     // ada :1895-1897 `url.is_valid &= base_url->is_valid`: a Url is always a URL that parsed.
-
-    // Simple absolute / relative fast paths (before the tab and newline scan), with the body of
-    // table url-scan picked once.
-    if STORE_VALUES
-        && FAST_ENTRIES
-        && let Some(url) = simd::scan::fast_entry_with(
+    if STORE_VALUES && FAST_ENTRIES {
+        // Simple absolute / relative fast paths (before the tab and newline scan), then the
+        // general parser on a miss, both writing this function's result (lever UP-30): one
+        // dispatch on the body of table url-scan, picked once.
+        return simd::scan::parse_fast_first_with(
             simd::pick(Table::Scan),
             user_input,
             base_url,
             max_input_length,
-            &flow,
-        )
-    {
-        if url.buffer.len() as u64 > u64::from(max_input_length) {
-            return Err(ParseError::Invalid); // ada :1931
-        }
-        debug_assert!(url.validate(), "{}", url.to_diagram());
-        debug_assert!(url.buffer.is_ascii(), "invariant I-1: {}", url.to_diagram());
-        return Ok(url);
+            flow,
+        );
     }
+    parse_general::<STORE_VALUES>(user_input, base_url, max_input_length, flow)
+}
 
+/// The general parser: the state machine of ada `parser.cpp:1948-2863` (the part of
+/// `parse_url_impl` after the fast entries). Out of line, so the SSE2, SSSE3 and picked
+/// bodies of the parse (`simd::scan::parse_fast_first_with`) share one copy of it. The caller
+/// has checked the input length (ada :1890).
+#[inline(never)]
+fn parse_general<const STORE_VALUES: bool>(
+    user_input: &[u8],
+    base_url: Option<&Url>,
+    max_input_length: u32,
+    mut flow: Flow,
+) -> Result<Url, ParseError> {
     // ada makes the URL first; here it is made after the fast entry, which builds its own.
     let mut url = Url::new(max_input_length);
     let mut state = State::SchemeStart;
@@ -1883,7 +1920,7 @@ mod tests {
         // before the first / ? #.
         let gate = |s: &str| {
             let scan = simd::pick(Table::Scan);
-            simd::scan::fast_entry_with(scan, s.as_bytes(), None, u32::MAX, &Flow::new()).is_some()
+            fast_entry(scan, s.as_bytes(), None, u32::MAX, &Flow::new()).is_some()
         };
         assert!(gate("wss://h/") && gate("http://h/") && gate("https://h/u@x"));
         assert!(!gate("http://1.2.3.4/") && !gate("http://[::1]/") && !gate("http://u@h/"));

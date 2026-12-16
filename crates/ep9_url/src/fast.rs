@@ -187,8 +187,9 @@ fn append_canonical_port(buffer: &mut Href, port: u32) {
 /// The 5 scanners with one body of table url-scan (`simd::scan`), in 2 forms (lever UP-7, DL
 /// URL-SPEED-SIMD). A [`Picked`] matches on its body at each call (aarch64, wasm32, the scalar
 /// twin, the tests). On x86-64 the fast entry of the SSE2 or SSSE3 body runs with the window
-/// closures of that body, made in a function with its feature (`simd::scan::fast_entry_with`),
-/// so the scanners inline into the fast paths there. The scanner functions below take either.
+/// closures of that body, made in a function with its feature
+/// (`simd::scan::parse_fast_first_with`), so the scanners inline into the fast paths there. The
+/// scanner functions below take either.
 pub(crate) trait Scan: Copy {
     /// [`authority_has_at`].
     fn scan_at(self, p: &[u8], host_start: usize) -> bool;
@@ -718,9 +719,14 @@ fn path_view<'a>(input: &'a [u8], rest: &Rest) -> &'a [u8] {
 }
 
 /// The result of a fast path: the URL, or `None` when an offset broke the flow (rule P-3; the
-/// general parser then decides).
+/// general parser then decides). Inline, so the `Url` is built once in the caller's result
+/// (lever UP-30, DL URL-SPEED-SLOT): out of line it took the `Url` and gave it back, 2 moves.
+#[inline(always)]
 fn hit(out: Url, flow: &Flow) -> Option<Url> {
-    (!flow.too_long).then_some(out)
+    if flow.too_long {
+        return None;
+    }
+    Some(out)
 }
 
 /// The special scheme of a simple absolute URL (lower case, with its `//`).
