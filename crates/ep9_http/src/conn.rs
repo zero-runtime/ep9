@@ -6,8 +6,9 @@ use crate::head::{LineScan, Scan, parse_head};
 use crate::limits::Limits;
 use core::ops::Range;
 
-/// A range of bytes in the buffer of a [`Conn`]: read it with [`Conn::bytes`]. A span is valid
-/// from the event that gives it until the next [`Conn::release`].
+/// A range of bytes of the current message of a [`Conn`], from its first byte: read it with
+/// [`Conn::bytes`]. A span is valid from the event that gives it until the next
+/// [`Conn::release`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Span {
     /// The first byte.
@@ -168,8 +169,10 @@ pub enum Event {
     /// The whole body of the last head (the `Content-Length` bytes, or the de-chunked data),
     /// contiguous in the buffer. Call [`Conn::next`] again: `Busy`.
     Body(Span),
-    /// A message waits for its answer: call [`Conn::release`] when it is written. The next
-    /// pipelined request parses only then.
+    /// A message waits for its answer: call [`Conn::release`] when the bytes of the request
+    /// are no longer needed (for example, when its answer is in the out buffer: the answers to
+    /// N pipelined requests can then go out with 1 write). The next pipelined request parses
+    /// only then.
     Busy,
     /// Refused: write [`crate::reject_bytes`] and close. Every later call returns it again.
     Reject(Reject),
@@ -197,13 +200,20 @@ enum St {
 
 /// One HTTP/1.1 connection with no IO: bytes in ([`Conn::feed`]), events out.
 ///
-/// The buffer holds the bytes of the current message from its first byte (buffer index 0),
-/// then the bytes that came after it. [`Conn::release`] drops the answered message. The buffer
+/// The buffer holds released bytes that have not left yet, then the bytes of the current
+/// message from its first byte (buffer index `start`; spans count from there), then the bytes
+/// that came after it. [`Conn::release`] drops the answered message and moves no bytes: the
+/// released bytes leave at a later `feed`, once they are at least half of the buffer, so K
+/// pipelined messages in one read cost O(K + bytes), not K times the rest of the buffer. After a
+/// body that grew the buffer past 2 x `max_head`, `release` gives that memory back. The buffer
 /// and the 100 header slots are allocated in [`Conn::new`].
 #[derive(Debug)]
 pub struct Conn {
     limits: Limits,
     buf: Vec<u8>,
+    /// The buffer index of the first byte of the current message: spans, the head scan, the
+    /// chunk parser and `msg_end` count from here.
+    start: usize,
     st: St,
     scan: LineScan,
     headers: Vec<(Span, Span)>,
@@ -223,6 +233,7 @@ impl Conn {
         Conn {
             limits,
             buf: Vec::with_capacity(limits.max_head),
+            start: 0,
             st: St::ReadHead,
             scan: LineScan::head(),
             headers: Vec::with_capacity(Limits::MAX_HEADERS),
@@ -243,6 +254,11 @@ impl Conn {
     /// `Close` the bytes are dropped.
     pub fn feed(&mut self, data: &[u8]) -> Event {
         if !matches!(self.st, St::Rejected(_) | St::Done) {
+            // The released bytes leave only when they are at least half of the buffer: the
+            // bytes that move are at most the bytes released since the last move.
+            if self.start > 0 && self.start >= self.buf.len().saturating_sub(self.start) {
+                self.compact();
+            }
             self.buf.extend_from_slice(data);
         }
         self.next()
@@ -257,15 +273,15 @@ impl Conn {
         match self.st {
             St::ReadHead => self.read_head(),
             St::ReadLength { end } => {
-                if self.buf.len() < end {
+                if self.buf.len().saturating_sub(self.start) < end {
                     return Event::NeedMore;
                 }
-                self.body_done(end)
+                self.body_done(end, end)
             }
-            St::ReadChunked => match self.chunked.step(&mut self.buf, &self.limits) {
+            St::ReadChunked => match self.chunked.step(&mut self.buf, self.start, &self.limits) {
                 Step::More => Event::NeedMore,
                 Step::Reject(r) => self.reject(r),
-                Step::Done => self.body_done(self.chunked.body_end()),
+                Step::Done => self.body_done(self.chunked.body_end(), self.chunked.end()),
             },
             St::Answer => Event::Busy,
             St::Rejected(r) => Event::Reject(r),
@@ -274,14 +290,14 @@ impl Conn {
     }
 
     /// Drops the answered message (after `Busy`): its head, its body and the framing bytes. A
-    /// keep-alive message lets the next request parse; else the `Conn` is closed (`Close`).
-    /// In any other state it does nothing.
+    /// keep-alive message lets the next request parse; else the `Conn` is closed (`Close`) and
+    /// its buffer freed. In any other state it does nothing.
     pub fn release(&mut self) {
         if !matches!(self.st, St::Answer) {
             return;
         }
-        let end = self.msg_end.min(self.buf.len());
-        self.buf.drain(..end);
+        let end = self.msg_end.min(self.buf.len().saturating_sub(self.start));
+        self.start += end;
         self.released += end as u64 + self.chunked.dropped();
         let keep_alive = self.head.is_some_and(|h| h.keep_alive);
         self.head = None;
@@ -291,16 +307,24 @@ impl Conn {
         self.scan = LineScan::head();
         if keep_alive {
             self.st = St::ReadHead;
+            // A large body grew the buffer: give the memory back once the rest fits `max_head`,
+            // so a kept connection does not hold its peak size.
+            let max = self.limits.max_head;
+            let rest = self.buf.len().saturating_sub(self.start);
+            if self.buf.capacity() > 2 * max && rest <= max {
+                self.compact();
+                self.buf.shrink_to(max);
+            }
         } else {
             self.st = St::Done;
-            self.buf.clear();
+            self.free();
         }
     }
 
-    /// The bytes of `span` (empty if the span is not in the buffer).
+    /// The bytes of `span` of the current message (empty if the span is not in the buffer).
     #[must_use]
     pub fn bytes(&self, span: Span) -> &[u8] {
-        self.buf.get(span.range()).unwrap_or_default()
+        self.msg().get(span.range()).unwrap_or_default()
     }
 
     /// Header line `i` of the current head: (name, value), the value without its leading and
@@ -325,7 +349,7 @@ impl Conn {
     #[must_use]
     pub fn phase(&self) -> Phase {
         match self.st {
-            St::ReadHead if self.buf.is_empty() => Phase::Idle,
+            St::ReadHead if self.msg().is_empty() => Phase::Idle,
             St::ReadHead => Phase::Head,
             St::ReadLength { .. } | St::ReadChunked => Phase::Body,
             St::Answer => Phase::Answer,
@@ -333,38 +357,60 @@ impl Conn {
         }
     }
 
-    /// The number of stream bytes that `release()` dropped so far: buffer index 0 is this
-    /// stream offset until the next `release()` (the audit of the tests needs it).
+    /// The number of stream bytes that `release()` dropped so far: the first byte of the
+    /// current message (span offset 0) is this stream offset until the next `release()` (the
+    /// audit of the tests needs it).
     #[must_use]
     pub fn released_total(&self) -> u64 {
         self.released
+    }
+
+    /// The bytes of the current message and the bytes after it.
+    fn msg(&self) -> &[u8] {
+        self.buf.get(self.start..).unwrap_or_default()
+    }
+
+    /// Moves the bytes from `start` to buffer index 0.
+    fn compact(&mut self) {
+        let start = self.start.min(self.buf.len());
+        self.buf.drain(..start);
+        self.start = 0;
+    }
+
+    /// Frees the buffer of a refused or closed `Conn` (it reads no more bytes).
+    fn free(&mut self) {
+        self.buf = Vec::new();
+        self.start = 0;
     }
 
     fn reject(&mut self, r: Reject) -> Event {
         self.st = St::Rejected(r);
         self.head = None;
         self.headers.clear();
-        self.buf.clear();
+        self.free();
         Event::Reject(r)
     }
 
-    fn body_done(&mut self, end: usize) -> Event {
-        let start = self.head.map_or(0, |h| h.raw.end as usize);
-        self.msg_end = end;
+    /// The body ends at `body_end` and the message at `msg_end` (both from `start`; a chunked
+    /// message ends after its framing).
+    fn body_done(&mut self, body_end: usize, msg_end: usize) -> Event {
+        let body_start = self.head.map_or(0, |h| h.raw.end as usize);
+        self.msg_end = msg_end;
         self.st = St::Answer;
-        Event::Body(Span::of(start..end))
+        Event::Body(Span::of(body_start..body_end))
     }
 
     fn read_head(&mut self) -> Event {
+        let msg = self.buf.get(self.start..).unwrap_or_default();
         let n = match self
             .scan
-            .scan(&self.buf, self.limits.max_head, Reject::HeaderTooLarge)
+            .scan(msg, self.limits.max_head, Reject::HeaderTooLarge)
         {
             Scan::More => return Event::NeedMore,
             Scan::Reject(r) => return self.reject(r),
             Scan::End(n) => n,
         };
-        let head = self.buf.get(..n).unwrap_or_default();
+        let head = msg.get(..n).unwrap_or_default();
         let parts = match parse_head(head, &self.limits, &mut self.headers) {
             Ok(p) => p,
             Err(r) => return self.reject(r),
@@ -599,6 +645,46 @@ mod tests {
         assert_eq!(c.released_total(), 13_500);
         assert_eq!(c.feed(b"GET"), Event::NeedMore);
         assert_eq!(c.buf.len(), 3);
+    }
+
+    /// Bytes fed while a message waits for its answer (the IO layer may read ahead) keep their
+    /// order, and the spans of a head stay valid when the released bytes leave the buffer.
+    #[test]
+    fn a_feed_while_busy_keeps_the_order() {
+        let mut c = Conn::new(Limits::default());
+        let Event::Head(a) = c.feed(b"GET /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b HT") else {
+            panic!("no head /a");
+        };
+        assert_eq!(c.next(), Event::Busy);
+        assert_eq!(
+            c.feed(b"TP/1.1\r\nHost: y\r\n\r\nPOST /c HTTP/1.1\r\nHost: z\r\nContent-Length: 3\r\n\r\nab"),
+            Event::Busy
+        );
+        assert_eq!(c.bytes(a.target), b"/a");
+        c.release();
+        let Event::Head(b) = c.next() else {
+            panic!("no head /b");
+        };
+        assert_eq!(c.bytes(b.target), b"/b");
+        assert_eq!(c.header(0), Some((&b"Host"[..], &b"y"[..])));
+        assert_eq!(c.next(), Event::Busy);
+        c.release();
+        let Event::Head(p) = c.next() else {
+            panic!("no head /c");
+        };
+        assert_eq!(c.next(), Event::NeedMore);
+        // 56 released bytes, 50 after them: this feed moves the 50 to the front.
+        let Event::Body(body) = c.feed(b"c") else {
+            panic!("no body");
+        };
+        assert_eq!(c.buf.len(), 51);
+        assert_eq!(c.bytes(body), b"abc");
+        assert_eq!(c.bytes(p.target), b"/c");
+        assert_eq!(c.header(0), Some((&b"Host"[..], &b"z"[..])));
+        assert_eq!(c.next(), Event::Busy);
+        c.release();
+        assert_eq!(c.next(), Event::NeedMore);
+        assert_eq!(c.released_total(), 107);
     }
 
     #[test]

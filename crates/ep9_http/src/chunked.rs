@@ -3,10 +3,13 @@
 //!
 //! The buffer of a chunked message: `[head][de-chunked data][read framing bytes][unread bytes]`.
 //! Each chunk's data moves down to the end of the de-chunked data (`copy_within`, each byte
-//! once), so the body ends up contiguous right after the head. At the end of every step the read
-//! framing bytes leave the buffer (`Vec::drain`, no allocation), so a body with much framing
-//! (small chunks, long extensions) never holds more than its data, one partial line and the
-//! unread bytes. httparse's `parse_chunk_size` is not used: it takes any byte in an extension.
+//! once), so the body ends up contiguous right after the head. At the end of a step that waits
+//! for more bytes, the read framing bytes leave the buffer (`Vec::drain`, no allocation; the
+//! unread bytes are then one partial line at most), so a body with much framing (small chunks,
+//! long extensions) never holds more than its data, one read of framing and the unread bytes.
+//! The step that ends the body moves nothing: the framing bytes it read stay until
+//! `Conn::release`, and the bytes after the message (pipelined requests) do not move.
+//! httparse's `parse_chunk_size` is not used: it takes any byte in an extension.
 
 use crate::conn::Reject;
 use crate::head::{LineScan, Scan, parse_trailers};
@@ -42,9 +45,9 @@ pub(crate) enum Step {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Chunked {
     state: State,
-    /// The buffer index of the next unread byte.
+    /// The index of the next unread byte (from the first byte of the message).
     raw: usize,
-    /// The buffer index where the de-chunked data ends.
+    /// The index where the de-chunked data ends (from the first byte of the message).
     body_end: usize,
     /// The chunk sizes so far (F16).
     total: u64,
@@ -53,7 +56,8 @@ pub(crate) struct Chunked {
 }
 
 impl Chunked {
-    /// The parser of a body that starts at buffer index `body_start` (the end of the head).
+    /// The parser of a body that starts at index `body_start` of the message (the end of the
+    /// head).
     pub(crate) fn new(body_start: usize) -> Chunked {
         Chunked {
             state: State::Line { pos: 0, cr: false },
@@ -64,9 +68,14 @@ impl Chunked {
         }
     }
 
-    /// The buffer index where the de-chunked body ends (the message ends there after `Done`).
+    /// The index where the de-chunked body ends.
     pub(crate) fn body_end(&self) -> usize {
         self.body_end
+    }
+
+    /// The index where the message ends after `Done` (after the framing bytes of the last step).
+    pub(crate) fn end(&self) -> usize {
+        self.raw
     }
 
     /// The framing bytes that left the buffer: stream bytes of this message that `release()`
@@ -75,14 +84,19 @@ impl Chunked {
         self.dropped
     }
 
-    /// Reads what `buf` holds, then drains the read framing bytes.
-    pub(crate) fn step(&mut self, buf: &mut Vec<u8>, limits: &Limits) -> Step {
-        let r = self.run(buf, limits);
-        if r != Step::More && r != Step::Done {
+    /// Reads what `buf` holds after index `base` (the first byte of the message); when it
+    /// waits for more bytes, drains the read framing bytes.
+    pub(crate) fn step(&mut self, buf: &mut Vec<u8>, base: usize, limits: &Limits) -> Step {
+        let r = match buf.get_mut(base..) {
+            Some(msg) => self.run(msg, limits),
+            None => Step::More,
+        };
+        if r != Step::More {
             return r;
         }
-        if self.raw > self.body_end && self.raw <= buf.len() {
-            buf.drain(self.body_end..self.raw);
+        let len = buf.len().saturating_sub(base);
+        if self.raw > self.body_end && self.raw <= len {
+            buf.drain(base + self.body_end..base + self.raw);
             self.dropped += (self.raw - self.body_end) as u64;
             self.raw = self.body_end;
         }
@@ -320,7 +334,7 @@ mod tests {
         let mut r = Step::More;
         for piece in body.chunks(step.max(1)) {
             buf.extend_from_slice(piece);
-            r = c.step(&mut buf, limits);
+            r = c.step(&mut buf, 0, limits);
             if r != Step::More {
                 break;
             }
@@ -390,19 +404,23 @@ mod tests {
     #[test]
     fn framing_bytes_leave_the_buffer() {
         let l = Limits::default();
+        // The message starts at buffer index 3 (3 released bytes before it).
         let mut c = Chunked::new(2);
-        let mut buf = b"hd".to_vec();
+        let mut buf = b"oldhd".to_vec();
         for _ in 0..1000 {
             buf.extend_from_slice(b"1;ext=long-long-long\r\nx\r\n");
-            assert_eq!(c.step(&mut buf, &l), Step::More);
-            assert!(buf.len() <= 2 + 1000, "{}", buf.len());
+            assert_eq!(c.step(&mut buf, 3, &l), Step::More);
+            assert!(buf.len() <= 5 + 1000, "{}", buf.len());
         }
+        // The last step drains nothing: the bytes after the message do not move.
         buf.extend_from_slice(b"0\r\n\r\nNEXT");
-        assert_eq!(c.step(&mut buf, &l), Step::Done);
+        assert_eq!(c.step(&mut buf, 3, &l), Step::Done);
         assert_eq!(c.body_end(), 1002);
-        assert_eq!(&buf[..2], b"hd");
-        assert!(buf[2..1002].iter().all(|&b| b == b'x'));
-        assert_eq!(&buf[1002..], b"NEXT");
-        assert_eq!(c.dropped(), 1000 * 24 + 5);
+        assert_eq!(c.end(), 1007);
+        assert_eq!(&buf[..5], b"oldhd");
+        assert!(buf[5..1005].iter().all(|&b| b == b'x'));
+        assert_eq!(&buf[1005..1010], b"0\r\n\r\n");
+        assert_eq!(&buf[1010..], b"NEXT");
+        assert_eq!(c.dropped(), 1000 * 24);
     }
 }
