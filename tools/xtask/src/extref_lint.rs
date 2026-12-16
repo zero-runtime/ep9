@@ -1604,10 +1604,10 @@ pub(crate) fn layout() -> VmLayout {
                 "5: `NATIVE_WORD_OFFSET` in layout (native-code feed)"
             ]
         );
-        // The full path of the export is the same form.
+        // The full path of the export, from the crate root (`::`), is the same form.
         let full = feed.replace(
             INIT,
-            "native_word_offset: ep9_vm::layout::NATIVE_WORD_OFFSET,",
+            "native_word_offset: ::ep9_vm::layout::NATIVE_WORD_OFFSET,",
         );
         assert_eq!(lint(T1, &full).0, []);
         // The same function in another file, and another function of the file: the field
@@ -1825,6 +1825,94 @@ pub(crate) fn layout() -> u64 {
         assert_eq!(lint(REQUEST, FIELD_DEF).0, []);
         assert_eq!(lint(TEMPLATES, FIELD_READS).0, []);
         assert_eq!(lint(T1_RS, FIELD_FEED).0, []);
+    }
+
+    /// A local module whose `NATIVE_WORD_OFFSET` is a renamed zero (H25 Codex C1).
+    const ZERO: &str = "\
+mod other {
+    pub mod layout {
+        pub const ZERO: u64 = 0;
+        pub use self::ZERO as NATIVE_WORD_OFFSET;
+    }
+}
+";
+
+    /// H25 Codex C1 (review-mxqd65gm-ot1f30): the path of the feed init must name the `ep9_vm`
+    /// export. Any path that ended in `layout::NATIVE_WORD_OFFSET` passed, so Codex's
+    /// `other::layout` (the [`ZERO`] module) gave 0 findings, and both emitters would then
+    /// decode by a zero. Each input below names a constant that rustc may take from somewhere
+    /// else: a path with the same last two segments, `ep9_vm::` with no leading `::` (a local
+    /// `mod ep9_vm` or a glob import takes it), and the short form where rustc finds another
+    /// `layout` or `ep9_vm` first: another item or generic parameter of that name, a `use`
+    /// (a glob) or a macro call in the function, an inline module around it, or no
+    /// file-scope `use ep9_vm::layout;`. Each gives the 2 `hand` findings of the init line.
+    #[test]
+    fn the_feed_path_is_the_ep9_vm_export() {
+        const INIT: &str = "native_word_offset: layout::NATIVE_WORD_OFFSET,";
+        let init = |path: &str| format!("native_word_offset: {path}::NATIVE_WORD_OFFSET,");
+        let two = [(5, "hand"), (5, "hand")];
+        // Codex's input: the init names `other::layout`, whose offset is 0.
+        let codex = FIELD_FEED.replace(INIT, &init("other::layout")) + ZERO;
+        assert_eq!(lint(T1_RS, &codex).0, two, "Codex C1");
+        for path in [
+            "crate::other::layout",
+            "super::layout",
+            "self::layout",
+            "ep9_baseline::layout",
+            "ep9_vm::layout",
+        ] {
+            let src = FIELD_FEED.replace(INIT, &init(path)) + ZERO;
+            assert_eq!(lint(T1_RS, &src).0, two, "{path}");
+        }
+        // Another `ep9_vm` in the file: `use ep9_vm::layout;` takes the local one.
+        for item in ["mod ep9_vm {}\n", "extern crate ep9_baseline as ep9_vm;\n"] {
+            assert_eq!(lint(T1_RS, &format!("{FIELD_FEED}{item}")).0, two, "{item}");
+        }
+        // A block item, a glob or a macro call in the function: the block scope comes
+        // before the file scope.
+        for inner in [
+            "    mod layout { pub use crate::ZERO as NATIVE_WORD_OFFSET; }\n",
+            "    struct layout;\n",
+            "    type layout = other::Zero;\n",
+            "    use other::*;\n",
+            "    zero_layout!();\n",
+        ] {
+            let src = FIELD_FEED.replace("    VmLayout {", &format!("{inner}    VmLayout {{"));
+            assert_eq!(lint(T1_RS, &src).0, [(6, "hand"), (6, "hand")], "{inner}");
+        }
+        // A generic type parameter of the name.
+        let generic = FIELD_FEED.replace("fn layout()", "fn layout<layout: Offsets>()");
+        assert_eq!(lint(T1_RS, &generic).0, two, "generic");
+        // An inline module around the function: its own scope, here with a glob.
+        let inline = FIELD_FEED.replace(
+            "pub(crate) fn layout()",
+            "mod inner {\n    use super::other::*;\npub(crate) fn layout()",
+        ) + "}\n";
+        assert_eq!(lint(T1_RS, &inline).0, [(7, "hand"), (7, "hand")], "inline");
+        // No file-scope import: `layout` is not the `ep9_vm` module.
+        let no_use = FIELD_FEED.replace("use ep9_vm::layout;\n", "");
+        assert_eq!(
+            lint(T1_RS, &no_use).0,
+            [(4, "hand"), (4, "hand")],
+            "no import"
+        );
+    }
+
+    /// The control of C1: the tree's form (`layout::NATIVE_WORD_OFFSET` through the file's
+    /// `use ep9_vm::layout;`), and the full path from the crate root, which nothing in the
+    /// file can take (also with the [`ZERO`] module and a local `mod ep9_vm`): each gives 0
+    /// findings and the 2 allowed uses of the init (its field name and the offset).
+    #[test]
+    fn the_ep9_vm_feed_paths_pass() {
+        const INIT: &str = "native_word_offset: layout::NATIVE_WORD_OFFSET,";
+        const FULL: &str = "native_word_offset: ::ep9_vm::layout::NATIVE_WORD_OFFSET,";
+        let full = FIELD_FEED.replace(INIT, FULL);
+        let alone = full.replace("use ep9_vm::layout;\n", "");
+        let local = format!("{full}{ZERO}mod ep9_vm {{}}\n");
+        for src in [FIELD_FEED, full.as_str(), alone.as_str(), local.as_str()] {
+            let got = (lint(T1_RS, src).0, uses(T1_RS, src).len());
+            assert_eq!(got, (vec![], 2), "{src}");
+        }
     }
 
     /// The feed list is the one site that H25 names (Rules, the T1 feed note): a second
