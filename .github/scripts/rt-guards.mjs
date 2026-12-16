@@ -52,6 +52,14 @@
 //               and its [profile.release] and [profile.dev-opt] equal the root ones, key by key,
 //               with no other [profile.*] table (the PROFILE rule). dep-guards.sh check 32 keeps
 //               root members off it now; checks 31 and 32 read it as a root member after the join
+//   HTTPCRATE   crates/ep9_http (the HTTP/1.1 request parser; R40 W4-3) is its own workspace too,
+//               with 1 dependency: [dependencies] is exactly httparse = "=1.10.1" (a string, so
+//               no feature change); no dev-, build-, target or workspace dependency and no
+//               [features], every table and key name plain (the URLCRATE rule), the 2 profile
+//               tables equal to the root ones (the PROFILE rule), "crates/ep9_http" in the root
+//               exclude, no build.rs, #![forbid(unsafe_code)] in src/lib.rs and no `unsafe` in
+//               src or tests. dep-guards.sh checks 33 and 34 read it as a root member after the
+//               join
 //
 // crates/ep9c (lane L6 A1, PR-B; a1-design.md 4.2) is its own workspace in the same form, so the
 // same rules keep it equal to the root (A1 row E9, test inv_e9_lock_guard = the EP9C_* mutants
@@ -79,6 +87,9 @@ import { fileURLToPath } from 'node:url';
 const RT = 'crates/ep9_rt';
 // The ada-url port (DL URL-CRATE): its own workspace until the join, 0 dependencies.
 const URL_CRATE = 'crates/ep9_url';
+// The HTTP/1.1 request parser (R40 W4-3): its own workspace until the join, 1 dependency.
+const HTTP_CRATE = 'crates/ep9_http';
+const HTTP_DEPS = { httparse: '=1.10.1' };
 // H40 rule A-2 and DL URL-CRATE: the 5 engine crates and ep9_url (the URL class of research 38 phase U4).
 const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url'];
 // The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20), in
@@ -320,6 +331,14 @@ export function load(root) {
       rust.set(rel, read(rel));
     }
   }
+  // crates/ep9_http (HTTPCRATE) is read when it is there, as crates/ep9c below.
+  for (const sub of ['src', 'tests']) {
+    if (!existsSync(join(root, HTTP_CRATE, sub))) continue;
+    for (const p of walk(join(root, HTTP_CRATE, sub), '.rs', [])) {
+      const rel = relative(root, p).split(sep).join('/');
+      rust.set(rel, read(rel));
+    }
+  }
   // crates/ep9c is read when it is there (null otherwise: its checks then fail), so a caller
   // that runs only the ep9_rt checks (tools/bench/startup/cold.mjs) works on an older tree too.
   const maybe = (p) => (existsSync(join(root, p)) ? read(p) : null);
@@ -332,6 +351,8 @@ export function load(root) {
     lockExtra: read(`${RT}/lock-extra.txt`),
     ep9cToml: maybe(`${EP9C}/Cargo.toml`),
     ep9cLock: maybe(`${EP9C}/Cargo.lock`),
+    httpToml: maybe(`${HTTP_CRATE}/Cargo.toml`),
+    httpBuildRs: existsSync(join(root, HTTP_CRATE, 'build.rs')),
     rust,
   };
 }
@@ -692,6 +713,55 @@ export const CHECKS = {
     return { errs, note: `${URL_CRATE}: 0 dependencies; ${PROFILES.join(', ')}` };
   },
 
+  HTTPCRATE(input) {
+    if (input.httpToml === null) return { errs: [`${HTTP_CRATE}/Cargo.toml is missing`] };
+    const tables = parseToml(input.httpToml);
+    const errs = [];
+    // The URLCRATE name rule (plain names only, so the text is the key path), then: no
+    // dependency table or key but the one [dependencies] table, no [target.*], no [features].
+    const plain = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
+    const banned = (path) =>
+      /(^|\.)((dev|build)[-_])?dependencies(\.|$)/.test(path) || /^target(\.|$)/.test(path) || /(^|\.)features(\.|$)/.test(path);
+    for (const t of tables) {
+      if (t.name !== '' && !plain.test(t.name)) {
+        errs.push(`[${t.name}] is not a plain dotted name (${HTTP_CRATE}: bare keys only, no quote, escape or space around a dot)`);
+        continue;
+      }
+      if (t.name !== 'dependencies' && banned(t.name)) {
+        errs.push(`[${t.name}] (${HTTP_CRATE} has only the [dependencies] table, no target or features table)`);
+        continue;
+      }
+      for (const k of t.entries.keys()) {
+        if (!plain.test(k)) {
+          errs.push(`key ${show(k)} ${t.name ? `in [${t.name}]` : 'at the top'} is not a plain dotted name (${HTTP_CRATE}: bare keys only)`);
+          continue;
+        }
+        const path = [t.name, k].filter(Boolean).join('.');
+        if (t.name !== 'dependencies' && banned(path)) errs.push(`${path} (${HTTP_CRATE} has no dependency, target or features key outside [dependencies])`);
+      }
+    }
+    // [dependencies]: one table, exactly the keys of HTTP_DEPS, each its exact pin as a string.
+    const depTables = tables.filter((t) => t.name === 'dependencies');
+    if (depTables.length !== 1) errs.push(`${depTables.length} [dependencies] tables, want 1`);
+    const deps = table(tables, 'dependencies');
+    const got = deps ? [...deps.entries.keys()].sort().join(', ') : '';
+    const want = Object.keys(HTTP_DEPS).sort().join(', ');
+    if (got !== want) errs.push(`[dependencies] keys {${got}}, want {${want}}`);
+    for (const [name, pin] of Object.entries(HTTP_DEPS)) {
+      const v = deps?.entries.get(name);
+      if (v !== undefined && v !== pin) errs.push(`${name} = ${show(v)}, want ${show(pin)} (an exact pin, no table)`);
+    }
+    errs.push(...profileErrs(input.rootToml, input.httpToml, 'ep9_http'));
+    const ex = table(parseToml(input.rootToml), 'workspace')?.entries.get('exclude');
+    if (!Array.isArray(ex) || !ex.includes(HTTP_CRATE)) errs.push(`the root [workspace] exclude ${show(ex)} has no "${HTTP_CRATE}"`);
+    if (input.httpBuildRs) errs.push(`${HTTP_CRATE}/build.rs exists (no build script)`);
+    const lib = input.rust.get(`${HTTP_CRATE}/src/lib.rs`);
+    if (lib === undefined) errs.push(`${HTTP_CRATE}/src/lib.rs is missing`);
+    else if (!/#!\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]/.test(stripRust(lib))) errs.push(`${HTTP_CRATE}/src/lib.rs has no #![forbid(unsafe_code)]`);
+    for (const at of hits(input, `${HTTP_CRATE}/`, /\bunsafe\b/)) errs.push(`unsafe at ${at}`);
+    return { errs, note: `${HTTP_CRATE}: ${want} only; ${PROFILES.join(', ')}` };
+  },
+
   // ---- crates/ep9c (A1 PR-B; row E9) ----
 
   EP9C_LOCK(input) {
@@ -787,10 +857,13 @@ export function runChecks(input) {
 
 // ---- the self-test -------------------------------------------------------------------------
 
+/** A field name that is a Rust file (a key of `input.rust`). */
+const isRustField = (field) => field.startsWith(`${RT}/`) || field.startsWith(`${HTTP_CRATE}/`);
+
 /** A copy of `input` with `f` applied to one field or one Rust file. */
 function mutate(input, field, f) {
   const out = { ...input, rust: new Map(input.rust) };
-  if (field.startsWith(`${RT}/`)) out.rust.set(field, f(input.rust.get(field) ?? ''));
+  if (isRustField(field)) out.rust.set(field, f(input.rust.get(field) ?? ''));
   else out[field] = f(input[field]);
   return out;
 }
@@ -869,6 +942,24 @@ const MUTANTS = [
   ['URLCRATE', 'urlToml', add('["dev-dependencie\\u0073"]\nproptest = "1"'), 'a dev-dependency header with an escape'],
   ['URLCRATE', 'urlToml', pre('"dev-dependencie\\u0073" = { proptest = "1" }'), 'a top-level dev-dependency key with an escape'],
   ['URLCRATE', 'urlToml', add('[profile . dev]\nopt-level = 1'), 'a [profile.dev] table, spaces around the dot'],
+  // crates/ep9_http (R40 W4-3): 1 dependency, httparse at its exact pin.
+  ['HTTPCRATE', 'httpToml', sub('httparse = "=1.10.1"', 'httparse = "=1.10.1"\nitoa = "1"'), 'a second dependency'],
+  ['HTTPCRATE', 'httpToml', sub('httparse = "=1.10.1"', 'httparse = "1.10.1"'), 'a pin that is not exact'],
+  ['HTTPCRATE', 'httpToml', sub('httparse = "=1.10.1"', 'httparse = "=1.10.0"'), 'another version'],
+  ['HTTPCRATE', 'httpToml', sub('httparse = "=1.10.1"', 'httparse = { version = "=1.10.1", default-features = false }'), 'a table form (a feature change)'],
+  ['HTTPCRATE', 'httpToml', add('[dev-dependencies]\nproptest = "1"'), 'a dev-dependency'],
+  ['HTTPCRATE', 'httpToml', add('[build-dependencies]\ncc = "1"'), 'a build-dependency'],
+  ['HTTPCRATE', 'httpToml', add("[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\""), 'a target dependency'],
+  ['HTTPCRATE', 'httpToml', add('[features]\nsimd = []'), 'a [features] table'],
+  ['HTTPCRATE', 'httpToml', sub('\n[workspace]\n', '\n[workspace]\ndependencies = { itoa = "1" }\n'), 'a workspace dependency key'],
+  ['HTTPCRATE', 'httpToml', pre('dependencies.itoa = "1"'), 'a top-level dotted dependency key'],
+  ['HTTPCRATE', 'httpToml', add('[dependencies]\nitoa = "1"'), 'a second [dependencies] table'],
+  ['HTTPCRATE', 'httpToml', sub('codegen-units = 1', 'codegen-units = 2'), 'a release profile off the root'],
+  ['HTTPCRATE', 'httpToml', add('[profile.dev]\nopt-level = 1'), 'a [profile.dev] table'],
+  ['HTTPCRATE', 'rootToml', sub(/,\s*"crates\/ep9_http"/, ''), 'no exclude entry'],
+  ['HTTPCRATE', `${HTTP_CRATE}/src/lib.rs`, sub(/^#!\[forbid\(unsafe_code\)\]$/m, ''), 'no forbid in src/lib.rs'],
+  ['HTTPCRATE', `${HTTP_CRATE}/src/limits.rs`, add('fn f() { unsafe {} }'), 'an unsafe block'],
+  ['HTTPCRATE', 'httpBuildRs', () => true, 'a build.rs'],
   // crates/ep9c (row E9: these are inv_e9_lock_guard).
   ['EP9C_LOCK', 'ep9cLock', sub(/(\[\[package\]\]\nname = "[^"]+"\nversion = ")([^"]+)"/, '$1$2.9"'), 'a version off the root'],
   ['EP9C_LOCK', 'ep9cLock', sub(/\nversion = (\d+)\n/, '\nversion = 99\n'), 'another lock version'],
@@ -919,9 +1010,9 @@ function selfTest(root) {
     if (r.errs.length > 0) failures.push(`${r.name} fails on the tree itself: ${r.errs.join('; ')}`);
   }
   for (const [name, field, change, what] of MUTANTS) {
-    const before = field.startsWith(`${RT}/`) ? input.rust.get(field) : input[field];
+    const before = isRustField(field) ? input.rust.get(field) : input[field];
     const m = mutate(input, field, change);
-    const after = field.startsWith(`${RT}/`) ? m.rust.get(field) : m[field];
+    const after = isRustField(field) ? m.rust.get(field) : m[field];
     if (after === before) {
       failures.push(`${name} mutant "${what}" does not apply to ${field}`);
       continue;
