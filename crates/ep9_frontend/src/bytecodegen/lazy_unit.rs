@@ -377,8 +377,13 @@ mod tests {
                             },
                             (Ok(Ok(_)), Ok(Err(b))) => (3, Some(format!("lazy Err: {b:?}"))),
                             (Ok(Ok(e)), Ok(Ok((u, l)))) => {
-                                let mut p = lazy_unit_matches(&u, &e).err();
-                                if p.is_none() && l != (e.functions.len() > 1) {
+                                let mut p = if l {
+                                    lazy_unit_matches(&u, &e).err()
+                                } else {
+                                    (u != e).then(|| "an eager lazy unit differs".to_string())
+                                };
+                                let want = e.functions.len() > 1 && !src.contains('\u{FDD0}');
+                                if p.is_none() && l != want {
                                     p = Some(format!(
                                         "lazy {l} with {} functions",
                                         e.functions.len()

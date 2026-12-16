@@ -121,6 +121,36 @@ pub(crate) fn compile_eval_at(
     }
 }
 
+/// A unit from a lazy entry ([`compile_eval_lazy`], [`crate::compile_function_ctor_lazy`]):
+/// `lazy` says whether its functions other than 0 are stubs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LazyCompiled {
+    /// The unit: the lazy unit U when `lazy`, else the eager unit.
+    pub unit: VerifiedUnit,
+    /// The functions other than 0 are stubs (`LdaUndefined; Throw`, the exact meta).
+    pub lazy: bool,
+}
+
+/// [`compile_eval`] with the lazy unit of `mode`: function 0 as the eager unit has it, every
+/// other function a stub (`bytecodegen/lazy_unit.rs`). A1 EVAL-LAZY prototype; every early
+/// error is reported here as in the eager entry. Eager (`lazy` false): one function, `Auto`
+/// with a call in function 0 (H-CALL), a text with U+FDD0, `embed_source` off.
+///
+/// # Errors
+///
+/// As [`compile_eval`], but an [`CodegenError::Unsupported`], `Limit` or `Internal` error of a
+/// function other than 0 is not seen here: the VM gets it when it compiles the text eagerly at
+/// the first call (plan risk R2).
+pub fn compile_eval_lazy(
+    source: &str,
+    ctx: &EvalContext,
+    options: CompileOptions,
+    mode: bytecodegen::LazyMode,
+) -> Result<LazyCompiled, CodegenError> {
+    compile_eval_at(source, ctx, options, crate::l1::WORKER, Some(mode))
+        .map(|(unit, lazy)| LazyCompiled { unit, lazy })
+}
+
 /// What the caller permits (PerformEval steps 4-11), with the indirect-eval rule E4.
 #[derive(Clone, Debug)]
 struct Allow {

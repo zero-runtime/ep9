@@ -629,6 +629,8 @@ pub mod hints;
 pub mod lazy;
 // A1 EVAL-LAZY prototype (R37 section 5.6): the lazy unit of eval code. Here for the same reason.
 pub use bytecodegen::lazy_unit::{LazyMode, lazy_unit_matches};
+pub use eval::{LazyCompiled, compile_eval_lazy};
+pub use function_ctor::compile_function_ctor_lazy;
 #[cfg(test)]
 mod probe;
 #[cfg(test)]
