@@ -1,0 +1,143 @@
+# Copyright © 2018 Fedor Indutny. MIT License: the licence text is in THIRD-PARTY-LICENSE,
+# entry "llhttp (MIT)".
+# Ported for ep9 from llhttp test/request/content-length.md at 82755cf32a23b88c87ac8ef9b8bec649fb06ddf5
+# Made by crates/ep9_http/data/port-llhttp.py from that file (do not edit by hand): the
+# request cases, as input bytes and the events that ep9_http must give.
+
+@file-opt host=off
+
+@case content-length-with-zeroes
+@src test/request/content-length.md:4-31
+@in PUT /url HTTP/1.1\r\n
+@in Content-Length: 003\r\n
+@in \r\n
+@in abc
+@want head PUT /url HTTP/1.1 body=len:3 keep=1
+@want hdr Content-Length: 003
+@want body abc
+@want needmore
+@end
+
+@case content-length-with-follow-up-headers
+@src test/request/content-length.md:33-73
+@in PUT /url HTTP/1.1\r\n
+@in Content-Length: 003\r\n
+@in Ohai: world\r\n
+@in \r\n
+@in abc
+@want head PUT /url HTTP/1.1 body=len:3 keep=1
+@want hdr Content-Length: 003
+@want hdr Ohai: world
+@want body abc
+@want needmore
+@end
+
+@case error-on-content-length-overflow
+@src test/request/content-length.md:75-98
+@in PUT /url HTTP/1.1\r\n
+@in Content-Length: 1000000000000000000000\r\n
+@differs order of decision: the head parse runs when the empty line has come; the input stops before it, so the Conn waits (llhttp refuses at the byte)
+@want needmore
+@end
+
+@case error-on-duplicate-content-length
+@src test/request/content-length.md:100-127
+@in PUT /url HTTP/1.1\r\n
+@in Content-Length: 1\r\n
+@in Content-Length: 2\r\n
+@differs order of decision: the head parse runs when the empty line has come; the input stops before it, so the Conn waits (llhttp refuses at the byte)
+@want needmore
+@end
+
+@case error-on-simultaneous-content-length-and-transfer-encoding-identity
+@src test/request/content-length.md:129-157
+@in PUT /url HTTP/1.1\r\n
+@in Content-Length: 1\r\n
+@in Transfer-Encoding: identity\r\n
+@in \r\n
+@want reject any
+@end
+
+@case invalid-whitespace-token-with-content-length-header-field
+@src test/request/content-length.md:159-187
+@in PUT /url HTTP/1.1\r\n
+@in Connection: upgrade\r\n
+@in Content-Length : 4\r\n
+@in Upgrade: ws\r\n
+@in \r\n
+@in abcdefgh
+@want reject any
+@end
+
+@case funky-content-length-with-body
+@src test/request/content-length.md:261-288
+@in GET /get_funky_content_length_body_hello HTTP/1.0\r\n
+@in conTENT-Length: 5\r\n
+@in \r\n
+@in HELLO
+@want head GET /get_funky_content_length_body_hello HTTP/1.0 body=len:5 keep=0
+@want hdr conTENT-Length: 5
+@want body HELLO
+@want close
+@end
+
+@case spaces-in-content-length-surrounding
+@src test/request/content-length.md:290-315
+@in POST / HTTP/1.1\r\n
+@in Content-Length:  42 \r\n
+@in \r\n
+@want head POST / HTTP/1.1 body=len:42 keep=1
+@want hdr Content-Length: 42
+@want needmore
+@end
+
+@case tabs-in-content-length-surrounding
+@src test/request/content-length.md:317-342
+@in POST / HTTP/1.1\r\n
+@in Content-Length:\t42\t  \r\n
+@in \r\n
+@want head POST / HTTP/1.1 body=len:42 keep=1
+@want hdr Content-Length: 42
+@want needmore
+@end
+
+@case spaces-in-content-length-2
+@src test/request/content-length.md:344-368
+@in POST / HTTP/1.1\r\n
+@in Content-Length: 4 2\r\n
+@in \r\n
+@want reject any
+@end
+
+@case spaces-in-content-length-3
+@src test/request/content-length.md:370-394
+@in POST / HTTP/1.1\r\n
+@in Content-Length: 13 37\r\n
+@in \r\n
+@want reject any
+@end
+
+@case empty-content-length
+@src test/request/content-length.md:396-419
+@in POST / HTTP/1.1\r\n
+@in Content-Length:\r\n
+@in \r\n
+@want reject any
+@end
+
+@case content-length-with-cr-instead-of-dash
+@src test/request/content-length.md:421-442
+@in PUT /url HTTP/1.1\r\n
+@in Content\rLength: 003\r\n
+@in \r\n
+@in abc
+@want reject any
+@end
+
+@case missing-crlf-crlf-before-body
+@src test/request/content-length.md:493-517
+@in PUT /url HTTP/1.1\r\n
+@in Content-Length: 3\r\n
+@in \rabc
+@want reject any
+@end

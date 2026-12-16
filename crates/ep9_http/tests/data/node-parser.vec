@@ -1,0 +1,174 @@
+# Copyright Joyent, Inc. and other Node contributors.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a
+# copy of this software and associated documentation files (the
+# "Software"), to deal in the Software without restriction, including
+# without limitation the rights to use, copy, modify, merge, publish,
+# distribute, sublicense, and/or sell copies of the Software, and to permit
+# persons to whom the Software is furnished to do so, subject to the
+# following conditions:
+#
+# The above copyright notice and this permission notice shall be included
+# in all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+# OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+# MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+# NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+# DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+# OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+# USE OR OTHER DEALINGS IN THE SOFTWARE.
+#
+# Ported for ep9 from Node.js test/parallel/test-http-parser.js at 193c052e408b17c35a6c867858c16bcdfe89f5da
+# (node v26.14.0). The request cases only (the response cases are out): the request bytes
+# and what the parser reports, in the .vec form of crates/ep9_http/tests/support/vecfile.rs.
+# The JS-binding parts of the source (a throw in a callback, the `this` check) are not data.
+# host=off: these are pure parser tests (node calls the parser binding with no server rule).
+
+@file-opt host=off
+
+@case simple-get
+@src test/parallel/test-http-parser.js:75-105
+@in GET /hello HTTP/1.1\r\n\r\n
+@want head GET /hello HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case trailing-headers
+@src test/parallel/test-http-parser.js:167-208
+@in POST /it HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 4\r\nping\r\n0\r\nVary: *\r\nContent-Type: text/plain\r\n\r\n
+@want head POST /it HTTP/1.1 body=chunked keep=1
+@want hdr Transfer-Encoding: chunked
+@want body ping
+@want needmore
+@differs F17: the trailer fields are read and dropped (node reports them)
+@end
+
+@case header-order
+@src test/parallel/test-http-parser.js:214-236
+@in GET / HTTP/1.0\r\nX-Filler: 1337\r\nX-Filler:   42\r\nX-Filler2:  42\r\n\r\n
+@want head GET / HTTP/1.0 body=none keep=0
+@want hdr X-Filler: 1337
+@want hdr X-Filler: 42
+@want hdr X-Filler2: 42
+@want close
+@end
+
+@case many-headers
+@src test/parallel/test-http-parser.js:242-271
+@in GET /foo/bar/baz?quux=42#1337 HTTP/1.0\r\n
+@in-repeat 256 X-Filler: 42\r\n
+@in \r\n
+@want reject 431
+@differs F4: more than 100 header lines (node takes 256)
+@end
+
+@case content-length-body
+@src test/parallel/test-http-parser.js:277-303
+@in POST /it HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 15\r\n\r\n
+@in foo=42&bar=1337
+@want head POST /it HTTP/1.1 body=len:15 keep=1
+@want hdr Content-Type: application/x-www-form-urlencoded
+@want hdr Content-Length: 15
+@want body foo=42&bar=1337
+@want needmore
+@end
+
+@case chunked-body
+@src test/parallel/test-http-parser.js:309-345
+@in POST /it HTTP/1.1\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 3\r\n123\r\n6\r\n123456\r\nA\r\n1234567890\r\n0\r\n
+@want head POST /it HTTP/1.1 body=chunked keep=1
+@want hdr Content-Type: text/plain
+@want hdr Transfer-Encoding: chunked
+@want needmore
+@differs R40 3.4 F7: the body comes whole, after the empty line of the trailer section; the source has no such line, so the body never comes (node streams the chunk data)
+@end
+
+@case chunked-body-in-2-buffers
+@src test/parallel/test-http-parser.js:351-397
+@in POST /it HTTP/1.1\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 3\r\n123\r\n6\r\n123456\r\n
+@in 9\r\n123456789\r\nC\r\n123456789ABC\r\nF\r\n123456789ABCDEF\r\n0\r\n
+@want head POST /it HTTP/1.1 body=chunked keep=1
+@want hdr Content-Type: text/plain
+@want hdr Transfer-Encoding: chunked
+@want needmore
+@differs R40 3.4 F7: the body comes whole, after the empty line of the trailer section; the source has no such line, so the body never comes (node streams the chunk data)
+@end
+
+@case stress-every-2-way-split
+@src test/parallel/test-http-parser.js:403-453
+@in POST /helpme HTTP/1.1\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 3\r\n123\r\n6\r\n123456\r\n9\r\n123456789\r\nC\r\n123456789ABC\r\nF\r\n123456789ABCDEF\r\n0\r\n
+@want head POST /helpme HTTP/1.1 body=chunked keep=1
+@want hdr Content-Type: text/plain
+@want hdr Transfer-Encoding: chunked
+@want needmore
+@differs R40 3.4 F7: the body comes whole, after the empty line of the trailer section; the source has no such line, so the body never comes (node streams the chunk data)
+@end
+
+@case byte-by-byte
+@src test/parallel/test-http-parser.js:459-506
+@in POST /it HTTP/1.1\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 3\r\n123\r\n6\r\n123456\r\n9\r\n123456789\r\nC\r\n123456789ABC\r\nF\r\n123456789ABCDEF\r\n0\r\n
+@want head POST /it HTTP/1.1 body=chunked keep=1
+@want hdr Content-Type: text/plain
+@want hdr Transfer-Encoding: chunked
+@want needmore
+@differs R40 3.4 F7: the body comes whole, after the empty line of the trailer section; the source has no such line, so the body never comes (node streams the chunk data)
+@end
+
+@case stress-every-2-way-split-whole
+@src test/parallel/test-http-parser.js:403-453
+@in POST /helpme HTTP/1.1\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 3\r\n123\r\n6\r\n123456\r\n9\r\n123456789\r\nC\r\n123456789ABC\r\nF\r\n123456789ABCDEF\r\n0\r\n\r\n
+@want head POST /helpme HTTP/1.1 body=chunked keep=1
+@want hdr Content-Type: text/plain
+@want hdr Transfer-Encoding: chunked
+@want body 123123456123456789123456789ABC123456789ABCDEF
+@want needmore
+@differs the source stream with its last CR LF added (ep9: the body comes whole at the end of the trailer section)
+@end
+
+@case reinit-put
+@src test/parallel/test-http-parser.js:512-563
+@in PUT /this HTTP/1.1\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n
+@in 4\r\nping\r\n0\r\n
+@want head PUT /this HTTP/1.1 body=chunked keep=1
+@want hdr Content-Type: text/plain
+@want hdr Transfer-Encoding: chunked
+@want needmore
+@differs R40 3.4 F7: the body comes whole, after the empty line of the trailer section; the source has no such line, so the body never comes (node streams the chunk data); node then starts a new parse (initialize): the next case
+@end
+
+@case reinit-post
+@src test/parallel/test-http-parser.js:512-563
+@in POST /that HTTP/1.0\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\n
+@in pong
+@want head POST /that HTTP/1.0 body=len:4 keep=0
+@want hdr Content-Type: text/plain
+@want hdr Content-Length: 4
+@want body pong
+@want close
+@end
+
+@case hundred-1k-chunks
+@src test/parallel/test-http-parser.js:566-578
+@in POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n
+@in-repeat 100 400\r\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\n
+@in 0\r\n\r\n
+@want head POST / HTTP/1.1 body=chunked keep=1
+@want hdr Transfer-Encoding: chunked
+@want body-repeat 102400 x
+@want needmore
+@differs R40 3.4 F7: the body comes whole (node gives it in 64 KiB spans)
+@end
+
+@case this-safety-request
+@src test/parallel/test-http-parser.js:582-588
+@in GET /hello HTTP/1.1\r\n\r\n
+@want head GET /hello HTTP/1.1 body=none keep=1
+@want needmore
+@end

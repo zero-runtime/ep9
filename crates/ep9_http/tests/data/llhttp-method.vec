@@ -1,0 +1,193 @@
+# Copyright © 2018 Fedor Indutny. MIT License: the licence text is in THIRD-PARTY-LICENSE,
+# entry "llhttp (MIT)".
+# Ported for ep9 from llhttp test/request/method.md at 82755cf32a23b88c87ac8ef9b8bec649fb06ddf5
+# Made by crates/ep9_http/data/port-llhttp.py from that file (do not edit by hand): the
+# request cases, as input bytes and the events that ep9_http must give.
+
+@file-opt host=off
+
+@case report-request
+@src test/request/method.md:4-25
+@in REPORT /test HTTP/1.1\r\n
+@in \r\n
+@want head REPORT /test HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case connect-request
+@src test/request/method.md:27-60
+@in CONNECT 0-home0.netscape.com:443 HTTP/1.0\r\n
+@in User-agent: Mozilla/1.1N\r\n
+@in Proxy-authorization: basic aGVsbG86d29ybGQ=\r\n
+@in \r\n
+@in some data\r\n
+@in and yet even more data
+@differs F21: CONNECT gives 400 (llhttp pauses on CONNECT)
+@want reject 400
+@end
+
+@case connect-request-with-caps
+@src test/request/method.md:62-94
+@in CONNECT HOME0.NETSCAPE.COM:443 HTTP/1.0\r\n
+@in User-agent: Mozilla/1.1N\r\n
+@in Proxy-authorization: basic aGVsbG86d29ybGQ=\r\n
+@in \r\n
+@differs F21: CONNECT gives 400 (llhttp pauses on CONNECT)
+@want reject 400
+@end
+
+@case connect-with-body
+@src test/request/method.md:96-133
+@in CONNECT foo.bar.com:443 HTTP/1.0\r\n
+@in User-agent: Mozilla/1.1N\r\n
+@in Proxy-authorization: basic aGVsbG86d29ybGQ=\r\n
+@in Content-Length: 10\r\n
+@in \r\n
+@in blarfcicle"
+@differs F21: CONNECT gives 400 (llhttp pauses on CONNECT)
+@want reject 400
+@end
+
+@case m-search-request
+@src test/request/method.md:135-171
+@in M-SEARCH * HTTP/1.1\r\n
+@in HOST: 239.255.255.250:1900\r\n
+@in MAN: "ssdp:discover"\r\n
+@in ST: "ssdp:all"\r\n
+@in \r\n
+@want head M-SEARCH * HTTP/1.1 body=none keep=1
+@want hdr HOST: 239.255.255.250:1900
+@want hdr MAN: "ssdp:discover"
+@want hdr ST: "ssdp:all"
+@want needmore
+@end
+
+@case patch-request
+@src test/request/method.md:173-215
+@in PATCH /file.txt HTTP/1.1\r\n
+@in Host: www.example.com\r\n
+@in Content-Type: application/example\r\n
+@in If-Match: "e0023aa4e"\r\n
+@in Content-Length: 10\r\n
+@in \r\n
+@in cccccccccc
+@want head PATCH /file.txt HTTP/1.1 body=len:10 keep=1
+@want hdr Host: www.example.com
+@want hdr Content-Type: application/example
+@want hdr If-Match: "e0023aa4e"
+@want hdr Content-Length: 10
+@want body cccccccccc
+@want needmore
+@end
+
+@case purge-request
+@src test/request/method.md:217-243
+@in PURGE /file.txt HTTP/1.1\r\n
+@in Host: www.example.com\r\n
+@in \r\n
+@want head PURGE /file.txt HTTP/1.1 body=none keep=1
+@want hdr Host: www.example.com
+@want needmore
+@end
+
+@case search-request
+@src test/request/method.md:245-271
+@in SEARCH / HTTP/1.1\r\n
+@in Host: www.example.com\r\n
+@in \r\n
+@want head SEARCH / HTTP/1.1 body=none keep=1
+@want hdr Host: www.example.com
+@want needmore
+@end
+
+@case link-request
+@src test/request/method.md:273-309
+@in LINK /images/my_dog.jpg HTTP/1.1\r\n
+@in Host: example.com\r\n
+@in Link: <http://example.com/profiles/joe>; rel="tag"\r\n
+@in Link: <http://example.com/profiles/sally>; rel="tag"\r\n
+@in \r\n
+@want head LINK /images/my_dog.jpg HTTP/1.1 body=none keep=1
+@want hdr Host: example.com
+@want hdr Link: <http://example.com/profiles/joe>; rel="tag"
+@want hdr Link: <http://example.com/profiles/sally>; rel="tag"
+@want needmore
+@end
+
+@case link-request-2
+@src test/request/method.md:311-342
+@in UNLINK /images/my_dog.jpg HTTP/1.1\r\n
+@in Host: example.com\r\n
+@in Link: <http://example.com/profiles/sally>; rel="tag"\r\n
+@in \r\n
+@want head UNLINK /images/my_dog.jpg HTTP/1.1 body=none keep=1
+@want hdr Host: example.com
+@want hdr Link: <http://example.com/profiles/sally>; rel="tag"
+@want needmore
+@end
+
+@case source-request
+@src test/request/method.md:344-370
+@in SOURCE /music/sweet/music HTTP/1.1\r\n
+@in Host: example.com\r\n
+@in \r\n
+@want head SOURCE /music/sweet/music HTTP/1.1 body=none keep=1
+@want hdr Host: example.com
+@want needmore
+@end
+
+@case source-request-with-ice
+@src test/request/method.md:372-398
+@in SOURCE /music/sweet/music ICE/1.0\r\n
+@in Host: example.com\r\n
+@in \r\n
+@differs F20: a protocol other than HTTP/<digit>.<digit> gives 400 (llhttp takes RTSP and ICE)
+@want reject 400
+@end
+
+@case options-request-with-rtsp
+@src test/request/method.md:400-428
+@in OPTIONS /music/sweet/music RTSP/1.0\r\n
+@in Host: example.com\r\n
+@in \r\n
+@differs F20: a protocol other than HTTP/<digit>.<digit> gives 400 (llhttp takes RTSP and ICE)
+@want reject 400
+@end
+
+@case announce-request-with-rtsp
+@src test/request/method.md:430-456
+@in ANNOUNCE /music/sweet/music RTSP/1.0\r\n
+@in Host: example.com\r\n
+@in \r\n
+@differs F20: a protocol other than HTTP/<digit>.<digit> gives 400 (llhttp takes RTSP and ICE)
+@want reject 400
+@end
+
+@case pri-request-http2
+@src test/request/method.md:458-480
+@in PRI * HTTP/1.1\r\n
+@in \r\n
+@in SM\r\n
+@in \r\n
+@differs F20: PRI is a plain token method (no HTTP/2 preface check); the next line SM is a bad request line
+@want head PRI * HTTP/1.1 body=none keep=1
+@want reject 400
+@end
+
+@case query-request
+@src test/request/method.md:482-524
+@in QUERY /contacts HTTP/1.1\r\n
+@in Host: example.org\r\n
+@in Content-Type: example/query\r\n
+@in Accept: text/csv\r\n
+@in Content-Length: 41\r\n
+@in \r\n
+@in select surname, givenname, email limit 10
+@want head QUERY /contacts HTTP/1.1 body=len:41 keep=1
+@want hdr Host: example.org
+@want hdr Content-Type: example/query
+@want hdr Accept: text/csv
+@want hdr Content-Length: 41
+@want body select surname, givenname, email limit 10
+@want needmore
+@end

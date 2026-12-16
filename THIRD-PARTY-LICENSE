@@ -690,7 +690,21 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           name the parts that differ). The ported tests
           crates/ep9_rt/tests/e2e/util/node_*.js are from test/parallel at
           v26.14.0 (the file comments name the changes).
-Copyright: the header of lib/events.js, lib/path.js and lib/vm.js: "Copyright
+          crates/ep9_http/tests/data/node-parser.vec and node-reject.vec (R40
+          W4-3): the request bytes of node's test/parallel/test-http-parser.js
+          (its request cases) and of 12 server-side refusal tests of
+          test/parallel (test-http-*smuggling*.js and others, each case names
+          its source lines), at v26.14.0 (193c052e), as data: escaped bytes and
+          the events that ep9_http must give. node-parser.vec keeps the Joyent
+          header of its source file.
+          crates/ep9_http/src/status.rs (R40 W4-3), the STATUS_CODES table of
+          lib/internal/http/server.js at v26.14.0 (193c052e), with its
+          comments; the file keeps the Joyent header. The fixed answers of
+          crates/ep9_http/src/write.rs (400, 408, 413, 431) are the bytes of
+          the same file; the order of the head lines follows _storeHeader of
+          lib/internal/http/outgoing.js. The writer itself is ep9's own code.
+Copyright: the header of lib/events.js, lib/path.js, lib/vm.js and
+          lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
           ported file); domexception.js has no header of its own; node's LICENSE:
           "Copyright Node.js contributors. All rights reserved."
@@ -944,6 +958,46 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+llhttp (MIT)
+------------
+
+Project:  llhttp, the nodejs/llhttp repository on GitHub (the HTTP/1.1 parser
+          that node uses).
+Ported:   crates/ep9_http/tests/data/llhttp-*.vec (R40 W4-3): the request
+          cases of test/request/*.md at tag v9.4.4
+          (82755cf32a23b88c87ac8ef9b8bec649fb06ddf5), as data: input bytes and
+          the events that ep9_http must give. crates/ep9_http/data/port-llhttp.py
+          makes them from an llhttp clone; each file names its source file and
+          each case its lines. No llhttp code is copied.
+Copyright: llhttp's LICENSE at v9.4.4: "Copyright © 2018 Fedor Indutny".
+
+llhttp's LICENSE:
+
+----------------------------------------------------------------------
+MIT License
+
+Copyright © 2018 Fedor Indutny
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
+----------------------------------------------------------------------
 
 Planned entries (added by the PR that ports the code; not in the tree yet)
 ==========================================================================
