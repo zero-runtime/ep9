@@ -20,11 +20,13 @@
 //! each fail cell where the file stopped: a failure line with the asserts that returned and the
 //! failure text. The test fails when the files differ from the rows and when a run differs from
 //! its row for the engine of this build: another outcome, or a fail at another place (an RX1
-//! break before the known failure of a file that fails with both). No row may pass with RX0
-//! and not with RX1, and a row that fails with both must list RX1 at least as far as RX0
-//! (`parse_rows` refuses such rows; the plain test `outcome_rows_keep_every_rx0_pass` checks
-//! the file in every ep9_builtins test job): a file that RX1 loses fails the RX1 run against
-//! its column, and a row edited to hide it fails the RX0 run or the parse. It prints one
+//! break before the known failure of a file that fails with both). A row that passes with RX0
+//! passes with RX1, and a row that fails with RX0 passes with RX1 or fails with RX1 at the
+//! same place: the same asserts and the same frame (`parse_rows` refuses other rows; the plain
+//! test `outcome_rows_keep_every_rx0_pass` checks the file in every ep9_builtins test job). So
+//! an RX1 run that loses an RX0 pass, or stops before or away from the place where RX0 fails,
+//! fails against its column, and a row edited to hide it fails the RX0 run or the parse (a row
+//! that times out with RX0 has no such rule). It prints one
 //! `RX-MJSUNIT` line per file and a count line. Run: `bash scripts/sync-v8-mjsunit.sh`, then
 //! `cargo test --locked -p ep9_builtins [--features ep9_vm/rx1] --test rx_mjsunit --
 //! --include-ignored --nocapture` (CI's job `rx1` runs both, in debug).
@@ -114,14 +116,27 @@ struct Row {
 const LINE_FORMS: &str = "a row is <path> TAB <outcome with RX0> TAB <outcome with RX1>, a \
                           failure line is <path> TAB <rx0|rx1> TAB <asserts> TAB <failure text>";
 
+/// Where a failure text says the file stopped: its frame (the last ` (at ...)`, which
+/// [`exception_text`] puts at the end), else the whole text (a compile error: the file, line,
+/// column and message of the frontend, which do not depend on the engine).
+fn place_of(text: &str) -> &str {
+    match text.rfind(" (at ") {
+        Some(i) if text.ends_with(')') => &text[i + 1..],
+        _ => text,
+    }
+}
+
 /// The rows of an outcome file (the form of `rx/mjsunit-outcomes.txt`) by path, with the failure
 /// lines in their cells, or the first bad line. A row: 3 tab fields, each outcome pass, fail or
-/// timeout, one row per path, and no file that passes with RX0 and not with RX1 (the RX1 run
-/// must keep every RX0 pass, plan section 4.5, so such a file fails the RX1 run against its
-/// `pass` column). A failure line: 4 tab fields, asserts a number, a text that is not empty
-/// and has no tab and no leading or trailing space, one per cell, for a cell whose outcome is
-/// fail; each fail cell has one. A row that fails with both engines: RX1 gets at least as far as
-/// RX0 (its asserts are not fewer), so a row cannot hide an earlier RX1 break.
+/// timeout, one row per path, no file that passes with RX0 and not with RX1 (the RX1 run must
+/// keep every RX0 pass, plan section 4.5, so such a file fails the RX1 run against its `pass`
+/// column), and no file that fails with RX0 and times out with RX1. A failure line: 4 tab
+/// fields, asserts a number, a text that is not empty and has no tab and no leading or trailing
+/// space, one per cell, for a cell whose outcome is fail; each fail cell has one. A row that
+/// fails with both engines: RX1 stops at RX0's place, the same asserts and [`place_of`] the
+/// text. The count alone cannot order two runs (an RX1 break that adds matches runs more
+/// asserts in a callback), nor can the frame alone (a helper fails at one frame for each call),
+/// so a row that lists RX1 at another place, before RX0's or not, is refused.
 fn parse_rows(text: &str) -> Result<BTreeMap<String, Row>, String> {
     let mut out = BTreeMap::new();
     // The line of each row, and each failure line by (path, column is RX1) with its line.
@@ -178,6 +193,12 @@ fn parse_rows(text: &str) -> Result<BTreeMap<String, Row>, String> {
                         rx1.text()
                     ));
                 }
+                if rx0 == Outcome::Fail && rx1 == Outcome::Timeout {
+                    return Err(format!(
+                        "{at}: {path} fails with RX0 and is listed timeout with RX1: RX1 must \
+                         pass or stop where RX0 stops"
+                    ));
+                }
                 let cell = |outcome| Cell {
                     outcome,
                     failure: None,
@@ -217,12 +238,16 @@ fn parse_rows(text: &str) -> Result<BTreeMap<String, Row>, String> {
             }
         }
         if let (Some(f0), Some(f1)) = (&row.rx0.failure, &row.rx1.failure)
-            && f1.asserts < f0.asserts
+            && (f1.asserts, place_of(&f1.text)) != (f0.asserts, place_of(&f0.text))
         {
             return Err(format!(
-                "{at}: {path} fails with both engines and RX1 stops before RX0 (after {} \
-                 asserts, RX0 after {}): RX1 must get at least as far as RX0",
-                f1.asserts, f0.asserts
+                "{at}: {path} fails with both engines and RX1 does not stop where RX0 stops \
+                 (RX1 after {} asserts, {}; RX0 after {} asserts, {}): a row that fails with \
+                 both lists the same asserts and frame",
+                f1.asserts,
+                place_of(&f1.text),
+                f0.asserts,
+                place_of(&f0.text)
             ));
         }
     }
@@ -574,22 +599,28 @@ fn mjsunit_regexp_files() {
 }
 
 /// The committed outcome file parses, and no row can let a file lose its RX0 pass or hide an
-/// earlier RX1 break: a row that passes with RX0 and fails or times out with RX1 is refused,
-/// also with more fields (the review's case: a row that names an unrelated rx1-known.txt
-/// pair), and so is a fail/fail row whose RX1 failure line has fewer asserts than its RX0 one.
-/// Each fail cell has exactly one failure line, and only a fail cell has one. Needs no checkout,
-/// so it runs in every ep9_builtins test job.
+/// RX1 break in a file that fails with RX0: a row that passes with RX0 and fails or times out
+/// with RX1 is refused, also with more fields (the review's case: a row that names an unrelated
+/// rx1-known.txt pair), and so are a row that fails with RX0 and times out with RX1 and a
+/// fail/fail row whose RX1 failure line has other asserts or another frame than its RX0 one
+/// (fewer, or more as from extra callback calls; the same asserts at another frame). Each fail
+/// cell has exactly one failure line, and only a fail cell has one. Needs no checkout, so it
+/// runs in every ep9_builtins test job.
 #[test]
 fn outcome_rows_keep_every_rx0_pass() {
     let rows = parse_rows(OUTCOMES).expect("tests/rx/mjsunit-outcomes.txt");
     assert!(rows.len() >= 90, "{} rows", rows.len());
+    // d.js: as regexp-global.js, the engines fail at one place with other messages; e.js: a
+    // compile error has no frame, so its whole text is the place.
     let good = parse_rows(
         "# a comment\n\na.js\tfail\tpass\na.js\trx0\t3\tError: a (at a.js:4:1)\n\
          b.js\ttimeout\ttimeout\nc.js\tpass\tpass\nd.js\tfail\tfail\n\
-         d.js\trx1\t2\tError: d | two\nd.js\trx0\t2\tError: d\n",
+         d.js\trx1\t2\tError: d | two (at f (d.js:9:5))\nd.js\trx0\t2\tError: d (at f (d.js:9:5))\n\
+         e.js\tfail\tfail\ne.js\trx0\t0\tcompile error in e.js: 1:2: E\n\
+         e.js\trx1\t0\tcompile error in e.js: 1:2: E\n",
     )
     .expect("good rows");
-    assert_eq!(good.len(), 4);
+    assert_eq!(good.len(), 5);
     let a = &good["a.js"];
     assert_eq!(
         (a.rx0.outcome, a.rx1.outcome),
@@ -604,8 +635,10 @@ fn outcome_rows_keep_every_rx0_pass() {
     assert_eq!(a.rx0.failure, place(3, "Error: a (at a.js:4:1)"));
     assert_eq!(a.rx1.failure, None);
     let d = &good["d.js"];
-    assert_eq!(d.rx0.failure, place(2, "Error: d"));
-    assert_eq!(d.rx1.failure, place(2, "Error: d | two"));
+    assert_eq!(d.rx0.failure, place(2, "Error: d (at f (d.js:9:5))"));
+    assert_eq!(d.rx1.failure, place(2, "Error: d | two (at f (d.js:9:5))"));
+    // Each bad text with its error, all checked before the test fails.
+    let mut wrong = Vec::new();
     for (bad, why) in [
         ("a.js\tpass\tfail", "the RX1 run must keep every RX0 pass"),
         (
@@ -630,7 +663,7 @@ fn outcome_rows_keep_every_rx0_pass() {
             "a failure line for a cell that is not fail",
         ),
         (
-            "a.js\tfail\ttimeout\na.js\trx0\t1\tE\na.js\trx1\t1\tE",
+            "a.js\ttimeout\tfail\na.js\trx0\t1\tE\na.js\trx1\t1\tE",
             "a failure line for a cell that is not fail",
         ),
         ("a.js\trx0\t1\tE", "no row"),
@@ -639,8 +672,31 @@ fn outcome_rows_keep_every_rx0_pass() {
             "one failure line per cell",
         ),
         (
+            "a.js\tfail\ttimeout\na.js\trx0\t1\tE",
+            "fails with RX0 and is listed timeout with RX1",
+        ),
+        (
             "a.js\tfail\tfail\na.js\trx0\t2\tE\na.js\trx1\t1\tE",
-            "RX1 stops before RX0",
+            "RX1 does not stop where RX0 stops",
+        ),
+        // More asserts at an earlier frame (an RX1 break that runs a callback more often).
+        (
+            "a.js\tfail\tfail\na.js\trx0\t72\tE (at a.js:169:14)\n\
+             a.js\trx1\t89\tF (at a.js:63:1)",
+            "RX1 does not stop where RX0 stops",
+        ),
+        // The same asserts at another frame (an RX1 break at a line with no assert after the
+        // last one that returned).
+        (
+            "a.js\tfail\tfail\na.js\trx0\t72\tE (at a.js:169:14)\n\
+             a.js\trx1\t72\tE (at a.js:161:14)",
+            "RX1 does not stop where RX0 stops",
+        ),
+        // Without a frame the whole text is the place.
+        (
+            "a.js\tfail\tfail\na.js\trx0\t0\tcompile error in a.js: 1:2: E\n\
+             a.js\trx1\t0\tcompile error in a.js: 3:4: E",
+            "RX1 does not stop where RX0 stops",
         ),
         ("a.js\tfail\tpass\na.js\trx0\tx\tE", "asserts is a number"),
         ("a.js\tfail\tpass\na.js\trx0\t-1\tE", "asserts is a number"),
@@ -652,9 +708,13 @@ fn outcome_rows_keep_every_rx0_pass() {
             "a failure line has 4 tab fields",
         ),
     ] {
-        let e = parse_rows(bad).expect_err(bad);
-        assert!(e.contains(why), "{bad:?}: {e}");
+        match parse_rows(bad) {
+            Ok(_) => wrong.push(format!("{bad:?}: accepted, want an error with {why:?}")),
+            Err(e) if !e.contains(why) => wrong.push(format!("{bad:?}: {e}, want {why:?}")),
+            Err(_) => {}
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The row that the RX0 run and the RX1 run of a file give.
@@ -679,38 +739,76 @@ fn run(rel: &str, text: &str) -> Run {
         .0
 }
 
-/// A file that fails with both engines at a known place (as regexp-global.js at line 169): an
-/// RX1 break at an earlier line still fails the file, so only the place shows it. The run of
-/// the broken file must not match the row of the known failure, in either column.
-#[test]
-fn an_earlier_break_in_a_failing_file_does_not_match_its_row() {
-    const KNOWN: &str = "assertEquals(\"b\", /b/.exec(\"abc\")[0]);\n\
-                         assertEquals([\"a\", \"c\"], \"abc\".split(/b/));\n\
-                         throw new Error(\"the known failure\");\n";
-    // The same file on an engine that splits wrong at line 2: an earlier break.
-    let broken = KNOWN.replace("split(/b/)", "split(/x/)");
-    let known = run("rx-break.js", KNOWN);
-    let early = run("rx-break.js", &broken);
+/// The runs of the file `known`, which fails at a known place, and of the same file on an
+/// engine that breaks at an earlier line (`known` with `from` replaced by `to`); both fail.
+fn known_and_early(known: &str, from: &str, to: &str) -> (Run, Run) {
+    let k = run("rx-break.js", known);
+    let e = run("rx-break.js", &known.replace(from, to));
     assert_eq!(
-        (known.outcome, early.outcome),
-        (Outcome::Fail, Outcome::Fail)
+        (k.outcome, e.outcome),
+        (Outcome::Fail, Outcome::Fail),
+        "{known}"
     );
-    assert_eq!((known.asserts, early.asserts), (2, 1));
-    let row = row_from(&known, &known);
+    (k, e)
+}
+
+/// The run `early` does not match the row of the known failure, in either column, and a row
+/// edited to list it as the RX1 place is refused.
+fn early_does_not_match(case: &str, known: &Run, early: &Run) {
+    let row = row_from(known, known);
     for rx1 in [false, true] {
-        assert_eq!(run_problem("rx-break.js", &row, rx1, &known), None);
+        assert_eq!(run_problem("rx-break.js", &row, rx1, known), None, "{case}");
         assert!(
-            run_problem("rx-break.js", &row, rx1, &early).is_some(),
-            "an earlier break matches the row of the known failure (rx1 = {rx1})"
+            run_problem("rx-break.js", &row, rx1, early).is_some(),
+            "{case}: an earlier break matches the row of the known failure (rx1 = {rx1})"
         );
     }
-    // A row edited to list the earlier break as the RX1 place: RX1 stops before RX0, refused.
     let edited = format!(
         "rx-break.js\tfail\tfail\nrx-break.js\trx0\t{}\t{}\nrx-break.js\trx1\t{}\t{}\n",
         known.asserts, known.text, early.asserts, early.text
     );
-    let e = parse_rows(&edited).expect_err("a row whose RX1 stops before RX0");
-    assert!(e.contains("RX1 stops before RX0"), "{e}");
+    let e = parse_rows(&edited).expect_err(case);
+    assert!(
+        e.contains("RX1 does not stop where RX0 stops"),
+        "{case}: {e}"
+    );
+}
+
+/// A file that fails with both engines at a known place (as regexp-global.js at line 169): an
+/// RX1 break at an earlier line still fails the file, so only the place shows it. The run of
+/// the broken file must not match the row of the known failure, in either column. Three
+/// cases: the same asserts and another text; the same text and fewer asserts (a file that
+/// fails in a helper, as es6/regexp-tostring.js in testThrows); both other. So a check of the
+/// text alone, or of the count alone, fails here.
+#[test]
+fn an_earlier_break_in_a_failing_file_does_not_match_its_row() {
+    // The break is at a line with no assert after the last one that returned: a TypeError.
+    const NO_ASSERT_BEFORE: &str = "assertEquals(\"b\", /b/.exec(\"abc\")[0]);\n\
+                                    var parts = \"abc\".split(/b/); parts[1].length;\n\
+                                    throw new Error(\"the known failure\");\n";
+    let (known, early) = known_and_early(NO_ASSERT_BEFORE, "split(/b/)", "split(/x/)");
+    assert_eq!((known.asserts, early.asserts), (1, 1));
+    assert_ne!(known.text, early.text);
+    early_does_not_match("the same asserts", &known, &early);
+
+    // The break and the known failure are the same assert in a helper: the same text.
+    const IN_A_HELPER: &str = "function check(b) { assertTrue(b); }\n\
+                               check(/b/.test(\"abc\"));\n\
+                               check(\"abc\".split(/b/).length === 2);\n\
+                               check(false);\n";
+    let (known, early) = known_and_early(IN_A_HELPER, "split(/b/)", "split(/x/)");
+    // assertTrue calls assertEquals: each check counts 2.
+    assert_eq!((known.asserts, early.asserts), (4, 2));
+    assert_eq!(known.text, early.text);
+    early_does_not_match("the same text", &known, &early);
+
+    // An assert that fails at line 2: fewer asserts and another text.
+    const KNOWN: &str = "assertEquals(\"b\", /b/.exec(\"abc\")[0]);\n\
+                         assertEquals([\"a\", \"c\"], \"abc\".split(/b/));\n\
+                         throw new Error(\"the known failure\");\n";
+    let (known, early) = known_and_early(KNOWN, "split(/b/)", "split(/x/)");
+    assert_eq!((known.asserts, early.asserts), (2, 1));
+    early_does_not_match("both other", &known, &early);
 }
 
 /// The pin of the mjsunit checkout.
