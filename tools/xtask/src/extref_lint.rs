@@ -168,6 +168,21 @@ pub(crate) const VM_STACK: &[(&str, &str)] = &[
 /// slot, not a heap cell. Any other use of an [`OFFSETS`] name in that function is a finding,
 /// and so is the same field init in any other function or file. One entry: a second feed is
 /// an H25 change first (`tests::the_native_feed_list_is_the_one_h25_site`).
+///
+/// The field carries the offset, so its name [`FEED_FIELD`] is a `hand` name too (H25 R2 F1:
+/// `w ^ v.native_word_offset` is the same hand decode by another name). It passes at 3 sites
+/// only: its definition in the `VmLayout` struct of [`FEED_FIELD_DEF`], the field of the feed
+/// init above, and a read that is the whole offset argument of the decode helper in
+/// `ep9_baseline` ([`FEED_READ`]: `self.ops.untag_native(dst, l.native_word_offset)`). `-v`
+/// prints each.
+///
+/// Known gaps of the feed (no check; the lint guards honest mistakes, review covers the
+/// rest): the entry names a function, as [`VM_STACK`] does, and nothing counts its inits, so
+/// a second function of that name in the file (a free `fn layout` and a method `fn layout`,
+/// each with the init) passes too (R2 N1); [`FEED_INIT`] matches the struct by the last
+/// segment of its path, so a literal of another struct named `VmLayout` passes too (R2 N2).
+/// Such a struct gives a finding at its field definition in a scanned file, unless it is a
+/// second `VmLayout` in the file of [`FEED_FIELD_DEF`].
 pub(crate) const NATIVE_FEED: &[(&str, &str)] = &[("crates/ep9_tier/src/t1.rs", "layout")];
 
 /// The [`NATIVE_FEED`] form: the struct of the literal, its field, and the last two segments
@@ -178,6 +193,18 @@ const FEED_INIT: (&str, &str, [&str; 2]) = (
     "native_word_offset",
     ["layout", "NATIVE_WORD_OFFSET"],
 );
+
+/// The field of [`FEED_INIT`] that carries the offset into native code: a `hand` name outside
+/// the 3 sites of the [`NATIVE_FEED`] doc.
+const FEED_FIELD: &str = FEED_INIT.1;
+
+/// The file of the one definition of [`FEED_FIELD`], a field of the struct [`FEED_INIT`] names.
+const FEED_FIELD_DEF: &str = "crates/ep9_baseline/src/request.rs";
+
+/// The emitter crate and its decode helper, `Ops::untag_native(&mut self, r: R, offset:
+/// u64)`: a read of [`FEED_FIELD`] (`<expr>.native_word_offset`) passes there as the whole
+/// `offset` argument of a method call of that name with 2 arguments.
+const FEED_READ: (&str, &str) = ("crates/ep9_baseline/src/", "untag_native");
 
 /// The macros that build or hide a name, so that a token rule never sees it (finding
 /// `macro`; V11IN-22, the macro forms): `include!` reads code from a file that the lint does
@@ -293,6 +320,8 @@ fn crate_src_dirs(root: &Path) -> Result<Vec<String>, String> {
 const WHY_STACK: &str = "VM stack";
 const WHY_DOUBLE: &str = "double Value";
 const WHY_FEED: &str = "native-code feed";
+const WHY_FIELD_DEF: &str = "feed field definition";
+const WHY_READ: &str = "untag_native argument";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Finding {
@@ -510,6 +539,21 @@ struct Regions {
     /// The values of the field inits that have the [`FEED_INIT`] form, in any function: the
     /// hand rule accepts the offset there, and only in a [`NATIVE_FEED`] function.
     feeds: Vec<(Range, ())>,
+    /// The [`FEED_FIELD`] names at the 3 forms where the name may pass, in any file: the
+    /// `hand` rule checks the file (and the function) of each.
+    feed_fields: Vec<(Range, FeedSite)>,
+}
+
+/// A form of a [`FEED_FIELD`] name that the `hand` rule may accept.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FeedSite {
+    /// A field of a struct named as in [`FEED_INIT`] (accepted in [`FEED_FIELD_DEF`]).
+    Def,
+    /// The field of a [`FEED_INIT`] init (accepted in a [`NATIVE_FEED`] function).
+    Init,
+    /// A field read that is the whole offset argument of a [`FEED_READ`] method call
+    /// (accepted in the [`FEED_READ`] crate).
+    Read,
 }
 
 fn range_of(s: proc_macro2::Span) -> Range {
@@ -669,9 +713,38 @@ impl<'ast> Visit<'ast> for Regions {
         {
             for f in s.fields.iter().filter(|f| is_feed_init(f)) {
                 self.feeds.push((range_of(f.expr.span()), ()));
+                self.feed_fields
+                    .push((range_of(f.member.span()), FeedSite::Init));
             }
         }
         visit::visit_expr_struct(self, s);
+    }
+
+    fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) {
+        if name_of(&s.ident) == FEED_INIT.0 {
+            for f in &s.fields {
+                if let Some(id) = &f.ident
+                    && name_of(id) == FEED_FIELD
+                {
+                    self.feed_fields.push((range_of(id.span()), FeedSite::Def));
+                }
+            }
+        }
+        visit::visit_item_struct(self, s);
+    }
+
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        if name_of(&m.method) == FEED_READ.1
+            && m.turbofish.is_none()
+            && m.args.len() == 2
+            && let Some(syn::Expr::Field(f)) = m.args.last()
+            && f.attrs.is_empty()
+            && let syn::Member::Named(id) = &f.member
+            && name_of(id) == FEED_FIELD
+        {
+            self.feed_fields.push((range_of(id.span()), FeedSite::Read));
+        }
+        visit::visit_expr_method_call(self, m);
     }
 
     fn visit_stmt(&mut self, s: &'ast syn::Stmt) {
@@ -872,6 +945,8 @@ enum Kind {
     Field,
     /// An [`OFFSETS`] name.
     Hand,
+    /// The [`FEED_FIELD`] name (a `hand` finding outside its 3 sites).
+    FeedField,
     /// A [`HIDING_MACROS`] call, `${concat(..)}` or a `#[path]` module the lint does not scan.
     Macro,
 }
@@ -995,6 +1070,10 @@ pub(crate) fn lint_source(rel: &str, src: &str, report: &mut Report) -> Result<(
             hits.push((Kind::Hand, name.clone(), *at));
             continue;
         }
+        if name == FEED_FIELD {
+            hits.push((Kind::FeedField, name.clone(), *at));
+            continue;
+        }
         if i >= 2
             && let (Tok::Ident(head, _), Tok::Colon2) = (&toks[i - 2], &toks[i - 1])
         {
@@ -1106,6 +1185,33 @@ pub(crate) fn lint_source(rel: &str, src: &str, report: &mut Report) -> Result<(
                             item.map(|i| format!(" (in `{i}`)")).unwrap_or_default()
                         ),
                     });
+                }
+            }
+            Kind::FeedField => {
+                let site = innermost(&rg.feed_fields, at).map(|(_, s)| *s);
+                let feed_fn = item
+                    .as_ref()
+                    .is_some_and(|it| NATIVE_FEED.contains(&(rel, it.as_str())));
+                match site {
+                    Some(FeedSite::Def) if rel == FEED_FIELD_DEF => {
+                        allowed(WHY_FIELD_DEF, Some(FEED_INIT.0.into()), report)
+                    }
+                    Some(FeedSite::Init) if feed_fn => allowed(WHY_FEED, item, report),
+                    Some(FeedSite::Read) if rel.starts_with(FEED_READ.0) => {
+                        allowed(WHY_READ, item, report)
+                    }
+                    _ => report.findings.push(Finding {
+                        file: rel.into(),
+                        line: at.line,
+                        rule: "hand",
+                        msg: format!(
+                            "`{name}` (the `VmLayout` field that carries the offset) outside its \
+                             definition, the feed init and the offset argument of \
+                             `untag_native`{}: a read of it is the offset by another name, so a \
+                             decode with it is by hand (H25); pass it to `Ops::untag_native`",
+                            item.map(|i| format!(" (in `{i}`)")).unwrap_or_default()
+                        ),
+                    }),
                 }
             }
             Kind::Macro => {
