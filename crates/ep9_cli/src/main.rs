@@ -47,10 +47,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // The T1 flags (W1-7): no flag gives the preset's own options, as `Isolate::new` used; a
-    // flag this build cannot run is an error (M-R6), never a silent T0 run.
-    let preset = ep9_vm::ExecOptions::default().preset();
-    match ep9_tier::exec_options(preset, tier.flags) {
+    match exec_of(tier) {
         Ok(exec) => run::set_exec(exec),
         Err(msg) => {
             eprintln!("ep9: {msg}");
@@ -62,4 +59,40 @@ fn main() -> ExitCode {
         eprintln!("ep9: {}", ep9_tier::report());
     }
     ExitCode::from(status)
+}
+
+/// The execution options of a run with the T1 flags `tier` (W1-7): no flag gives the preset's
+/// own options, as `Isolate::new` used; a flag this build cannot run is an error (M-R6), never
+/// a silent T0 run.
+fn exec_of(tier: args::Tier) -> Result<ep9_vm::ExecOptions, &'static str> {
+    ep9_tier::exec_options(ep9_vm::ExecOptions::default().preset(), tier.flags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tier_of(a: &[&str]) -> args::Tier {
+        let argv: Vec<String> = a.iter().map(ToString::to_string).collect();
+        match args::parse(&argv) {
+            Ok(args::Command::Run(_, tier)) => tier,
+            other => panic!("{a:?}: {other:?}"),
+        }
+    }
+
+    /// Default OFF (W1-7 done line 4): a run with no T1 flag gets `ExecOptions::default()`, the
+    /// options of `Isolate::new` before the flags. A T1 flag gives other options (a build with
+    /// T1) or an error (a build with no T1).
+    #[test]
+    fn no_tier_flag_gives_the_default_options() {
+        let default = Ok(ep9_vm::ExecOptions::default());
+        assert_eq!(exec_of(tier_of(&["x.js"])), default);
+        assert_eq!(exec_of(args::Tier::default()), default);
+        for a in [
+            &["--force-tier=baseline", "x.js"][..],
+            &["--tier=baseline", "x.js"][..],
+        ] {
+            assert_ne!(exec_of(tier_of(a)), default, "{a:?}");
+        }
+    }
 }
