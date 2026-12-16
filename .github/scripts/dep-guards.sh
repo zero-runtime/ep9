@@ -638,4 +638,50 @@ else
   fi
 fi
 
+# 33) ep9_http (the HTTP/1.1 request parser; R40 W4-3) has no normal or build dependency but
+#     httparse. Until the join it is its own workspace: the root Cargo.toml lists crates/ep9_http
+#     in `exclude`, so it is no root member and this passes with the "does not exist yet" note.
+#     Until then .github/scripts/rt-guards.mjs HTTPCRATE keeps its manifest at that 1 dependency
+#     on every PR.
+deps_within 33 ep9_http httparse
+
+# 34) ep9_http is reached only from ep9_rt (R40 section 3.6; the check 32 form): no other root
+#     workspace member has an edge to it, of any kind (normal, build or dev). Before the join no
+#     root member may depend on it at all; the edges are read whether or not ep9_http is a
+#     member (as in check 32). Controls: sample graphs with ep9_http excluded (an edge must
+#     fail, none must pass) and with ep9_http a member (only ep9_rt may pass).
+# rt_only_err <crate> <metadata json>: empty if the rule holds for the graph, else the reason.
+rt_only_err() {
+  local users
+  users="$(dependents_of "$1" "$2" | paste -sd ' ' -)"
+  if jq -e --arg n "$1" '.workspace_members as $m | .packages[] | select(.name == $n and (.id as $id | $m | index($id)))' <<< "$2" > /dev/null; then
+    if [ -n "$users" ] && [ "$users" != ep9_rt ]; then echo "$1 must have ep9_rt as its only dependent; it has: $users"; fi
+  elif [ -n "$users" ]; then
+    echo "$1 is no root member yet (exclude, until the join), so no root member may depend on it; it has: $users"
+  fi
+}
+h_out='{"id":"h","name":"ep9_http","dependencies":[]}'
+h_b='{"id":"b","name":"ep9_builtins","dependencies":[{"name":"ep9_http","kind":"dev"}]}'
+h_r='{"id":"r","name":"ep9_rt","dependencies":[{"name":"ep9_http","kind":null}]}'
+h_v='{"id":"v","name":"ep9_vm","dependencies":[]}'
+if [ -z "$(rt_only_err ep9_http "{\"workspace_members\":[\"b\",\"v\"],\"packages\":[$h_b,$h_v,$h_out]}")" ]; then
+  bad "(34) control: an edge from a root member to the excluded ep9_http passes"
+elif [ -n "$(rt_only_err ep9_http "{\"workspace_members\":[\"v\"],\"packages\":[$h_v,$h_out]}")" ]; then
+  bad "(34) control: no edge to the excluded ep9_http fails"
+elif [ -n "$(rt_only_err ep9_http "{\"workspace_members\":[\"r\",\"h\",\"v\"],\"packages\":[$h_r,$h_out,$h_v]}")" ]; then
+  bad "(34) control: ep9_rt -> ep9_http fails after the join"
+elif [ -z "$(rt_only_err ep9_http "{\"workspace_members\":[\"b\",\"r\",\"h\"],\"packages\":[$h_b,$h_r,$h_out]}")" ]; then
+  bad "(34) control: ep9_builtins -> ep9_http passes after the join"
+else
+  err34="$(rt_only_err ep9_http "$meta")"
+  if [ -n "$err34" ]; then
+    bad "(34) $err34"
+  elif member_exists ep9_http; then
+    users="$(dependents_of ep9_http "$meta" | paste -sd ' ' -)"
+    ok "(34) ep9_http has no dependent but ep9_rt (${users:-none yet})"
+  else
+    ok "(34) ep9_http is no root member yet, and no root member depends on it"
+  fi
+fi
+
 exit "$fail"

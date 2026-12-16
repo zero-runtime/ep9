@@ -1,0 +1,9 @@
+# npm package pins (the M4-PINS form, docs/research/33-m4-pins.md): one line per package,
+#   <name> <version> <sha512 integrity of the registry tarball>
+# The integrity is the npm `dist.integrity` value; each sync script checks the tarball against it
+# (openssl dgst -sha512) before it unpacks it. A pin line is the lock of that package: name, exact
+# version and the hash of its bytes.
+# Users: scripts/sync-http-bench.sh (hono, @hono/node-server; the HTTP bench kit tools/bench/http,
+# R40 W4-0 and W4-1). Each user reads only its own names; other lanes add their own lines.
+hono 5.0.3 sha512-2xMH6gh8+aX9cAOtx+IflNZIwEHP5tvs7ENACWW07kyAIAdSqKl3XkfcTvZLfIgmAuPvhOSVcCW6toMOMpHANw==
+@hono/node-server 2.1.13 sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw==

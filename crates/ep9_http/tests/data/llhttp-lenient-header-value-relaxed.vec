@@ -1,0 +1,15 @@
+# Copyright © 2018 Fedor Indutny. MIT License: the licence text is in THIRD-PARTY-LICENSE,
+# entry "llhttp (MIT)".
+# Ported for ep9 from llhttp test/request/lenient-header-value-relaxed.md at 82755cf32a23b88c87ac8ef9b8bec649fb06ddf5
+# Made by crates/ep9_http/data/port-llhttp.py from that file (do not edit by hand): the
+# request cases, as input bytes and the events that ep9_http must give.
+
+@file-opt host=off
+
+@case control-char-in-header-value-strict
+@src test/request/lenient-header-value-relaxed.md:92-118
+@in GET /url HTTP/1.1\r\n
+@in Header1: hello\x0cworld\r\n
+@in \r\n
+@want reject any
+@end

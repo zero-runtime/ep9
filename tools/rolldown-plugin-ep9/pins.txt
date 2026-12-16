@@ -1,0 +1,17 @@
+# The Rolldown pin of tools/rolldown-plugin-ep9 (its T2 test; R39 ticket A-4). Not a dependency of
+# the plugin: the plugin has no runtime dependency, and the user's build brings its own Rolldown.
+# scripts/sync-rolldown.sh fetches each tarball from registry.npmjs.org, checks its sha512 and
+# unpacks it to third_party/rolldown-npm/node_modules/<name>. The values are the registry values
+# of 2026-12-16 (npm info <name>@<version> dist.integrity). rolldown 1.5.0 needs exactly
+# @oxc-project/types =0.162.0, @rolldown/pluginutils ^1.0.0 and one binding of its host (its
+# optional dependencies). All are MIT. Only glibc Linux is pinned (the VMs and the CI images).
+# Columns: <npm name> <version> <sha512 integrity> [<host>]
+# A line with a host (node: process.platform-process.arch) is fetched only on that host.
+# To move the pin: the README section "Move the pin".
+rolldown                           1.5.0   sha512-ez64VGV/ITbPaqBH6naHc571LGSRDXsEneQjnN1UrA/9JUjQloQCw6M4HVgfUsfI7pcTwwrOmfoIna9zdzBAPw==
+@oxc-project/types                 0.162.0 sha512-SVukuGasuFVkkizEZzNKauDslMfxkN7zxH/62XF81EBwOutSbuiR+ZfhUNB5ub3qPou2Wdr0Pho2Q5fGal2hLQ==
+@rolldown/pluginutils              1.1.2   sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA==
+@rolldown/binding-darwin-arm64     1.5.0   sha512-/cjoSJ0hlNkhQXGFBLj1XYqBx8LuxSomWroAO4++ilW2hlq9kIwQuaipj2FZEqJEYNPFobDAYTdmKwPz3+lt0w== darwin-arm64
+@rolldown/binding-linux-arm64-gnu  1.5.0   sha512-pzi7JtsrlMqIX0n4QJkU5hkJbAGhr3LXkrZB6RmUvKdTZ7YS7Wwg7A/SC/fa7Frz/1iofd1RPl2U/u2SaoiPzw== linux-arm64
+@rolldown/binding-linux-x64-gnu    1.5.0   sha512-5XRt2SsptsnJjGxudl25GNGj4+KQsnP3HuBiOnjspqwwwREz0kaYE5G1IbjrGp6KAWI7iV8AnwA73/Xaw5m5nw== linux-x64
+@rolldown/binding-win32-x64-msvc   1.5.0   sha512-K4ETC5HlCFoQDsjSMSvOivUhOMT77y6AAj97kdFDfvNwZGhmtR2AUwib6ZaNtARMOTegEMfqLk7tjolf71F/Uw== win32-x64
