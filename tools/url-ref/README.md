@@ -748,3 +748,114 @@ pair of numbers is x64, then arm64):
 - The host part against node: the node residual (360.1 and 503.5 ns) is at least node's host part
   (G), so ep9rt host part - node residual (-213.5 and -245.1 ns), a lower bound of the host gap, is
   below 0. This data does not show whether ep9rt's host part is slower than node's.
+
+## The URL-PARSE-SPEED read (row URL-SPEED-READ-2)
+
+The job of row URL-SPEED-PREREG-4 (`vm-speed-job.sh`, sha256
+357453f787b20940eedf6a95fc4239c71ffc4165631e91920787e34946167c6e) ran once on ep9-x64 and once on
+ep9-arm64, both at head fcac3a08 (the m3/m17 line with URL A, B, C, E and F). Both summaries end
+`URL-SPEED DONE rc=0`; both run logs end with job rc 0 and the VM stopped. Each cell below is
+copied from the 2 summaries, as printed; a script checks that each cell is found at its place in
+the summary of its host. Every number: provisional (no gate host). The DL row cites the sha256 of
+the seal file of the run (the sha256 of the job, its run script, the run and wait logs and every
+output file of both hosts). Harness work is close, not equal: the C side makes 2 more API calls per
+entry (the lists in "The speed read (phase U5c)").
+
+The run (CHECK: the entries that parse and the bytes of their hrefs, per set and side, over every
+measured sample):
+
+| Item | ep9-x64 | ep9-arm64 |
+|---|---|---|
+| head (40 hex) | fcac3a08af2917a4f18fa90483df8d428c45be4e | fcac3a08af2917a4f18fa90483df8d428c45be4e |
+| `vm-speed-job.sh` sha256 | 357453f787b20940eedf6a95fc4239c71ffc4165631e91920787e34946167c6e | 357453f787b20940eedf6a95fc4239c71ffc4165631e91920787e34946167c6e |
+| host: arch, cpus, cpu model | x86_64, 32 cpus, AMD EPYC 9V45 96-Core Processor | aarch64, 16 cpus, Neoverse-N2 |
+| rustc | rustc 1.99.1 (58cf8f9c3 2026-10-13) | rustc 1.99.1 (58cf8f9c3 2026-10-13) |
+| node (its ada) | node v24.22.1 (process.versions.ada 4.0.0) | node v24.22.1 (process.versions.ada 4.0.0) |
+| the last line of summary.txt | `URL-SPEED DONE rc=0` | `URL-SPEED DONE rc=0` |
+| ep9_url SIMD (SIMD-REPORT-URL) | target=x86_64 sse2=yes ssse3=yes neon=no simd128=no url-tabs=ssse3 url-delim=ssse3 url-scan=ssse3 url-pct=ssse3 | target=aarch64 sse2=no ssse3=no neon=yes simd128=no url-tabs=neon url-delim=neon url-scan=neon url-pct=neon |
+| CHECK ds1 (ok/hrefbytes) | ep9_url 99999/8688500; ada-4.0.0 99999/8688500; ada-4.1.1 99999/8688500  (equal) | ep9_url 99999/8688500; ada-4.0.0 99999/8688500; ada-4.1.1 99999/8688500  (equal) |
+| CHECK ds2 (ok/hrefbytes) | ep9_url 634/13566; ada-4.0.0 634/13566; ada-4.1.1 634/13566  (equal) | ep9_url 634/13566; ada-4.0.0 634/13566; ada-4.1.1 634/13566  (equal) |
+| CHECK ds3 (ok/hrefbytes) | ep9_url 9/863; ada-4.0.0 9/863; ada-4.1.1 9/863  (equal) | ep9_url 9/863; ada-4.0.0 9/863; ada-4.1.1 9/863  (equal) |
+| CHECK ds4 (ok/hrefbytes) | ep9_url 11/810; ada-4.0.0 11/810; ada-4.1.1 11/810  (equal) | ep9_url 11/810; ada-4.0.0 11/810; ada-4.1.1 11/810  (equal) |
+
+The bar (plan section 7 of route URL-PARSE-SPEED, the owner bar of 2026-12-15). S-A' is
+ep9_url::parse time per URL / ada C++ 4.1.1 time per URL: 31 paired rounds + 1 warm-up, median [95%
+interval] and IQR. "bar met": every set median and the geomean median at most 1.00. The S-C ds4
+word "met": ep9_url heap blocks per entry on ds4 at most ada 4.1.1's.
+
+| Item | ep9-x64 | ep9-arm64 |
+|---|---|---|
+| S-A' ds1 | 0.8935 [0.8855-0.8999] IQR 2.4% | 0.8789 [0.8741-0.8825] IQR 1.6% |
+| S-A' ds2 | 0.8438 [0.8419-0.8452] IQR 0.5% | 0.8248 [0.8216-0.8259] IQR 0.5% |
+| S-A' ds3 | 1.0238 [1.0144-1.0344] IQR 2.7% | 0.8335 [0.8301-0.8521] IQR 3.0% |
+| S-A' ds4 | 0.9550 [0.9481-0.9627] IQR 1.7% | 0.8944 [0.8890-0.8983] IQR 1.1% |
+| S-A' geomean (per round, 4 sets) | 0.9282 [0.9257-0.9324] IQR 1.0% | 0.8581 [0.8563-0.8605] IQR 0.7% |
+| S-A' geomean of the set medians | 0.9266 | 0.8574 |
+| S-A' bar word | bar not met (provisional (no gate host)) | bar met (provisional (no gate host)) |
+| S-C ds4 bar word | met (provisional (no gate host)) | met (provisional (no gate host)) |
+
+Per set. S-A times: median ns per entry and ns per byte (31 rounds, cpu 1). Ir: cachegrind
+--cache-sim=no (user mode), per entry. S-C: DHAT heap blocks and bytes per entry (the same on both
+hosts).
+
+| Item | ep9-x64 | ep9-arm64 |
+|---|---|---|
+| S-A times ds1 | ep9_url 51.6 ns, 0.594 ns/B; ada-4.0.0 96.4 ns, 1.110 ns/B; ada-4.1.1 57.5 ns, 0.662 ns/B | ep9_url 85.0 ns, 0.979 ns/B; ada-4.0.0 151.8 ns, 1.747 ns/B; ada-4.1.1 96.8 ns, 1.115 ns/B |
+| S-A times ds2 | ep9_url 124.0 ns, 4.705 ns/B; ada-4.0.0 158.0 ns, 5.995 ns/B; ada-4.1.1 146.9 ns, 5.576 ns/B | ep9_url 218.9 ns, 8.308 ns/B; ada-4.0.0 270.6 ns, 10.269 ns/B; ada-4.1.1 265.7 ns, 10.082 ns/B |
+| S-A times ds3 | ep9_url 42.6 ns, 0.444 ns/B; ada-4.0.0 103.9 ns, 1.084 ns/B; ada-4.1.1 41.7 ns, 0.435 ns/B | ep9_url 76.2 ns, 0.795 ns/B; ada-4.0.0 174.9 ns, 1.824 ns/B; ada-4.1.1 91.4 ns, 0.954 ns/B |
+| S-A times ds4 | ep9_url 68.7 ns, 0.935 ns/B; ada-4.0.0 96.2 ns, 1.309 ns/B; ada-4.1.1 72.0 ns, 0.980 ns/B | ep9_url 117.2 ns, 1.595 ns/B; ada-4.0.0 173.6 ns, 2.363 ns/B; ada-4.1.1 131.2 ns, 1.786 ns/B |
+| Ir per entry ds1 | ep9_url 897.0 Ir, 10.328 Ir/B; ada-4.0.0 1874.8 Ir, 21.585 Ir/B; ada-4.1.1 1094.8 Ir, 12.604 Ir/B | ep9_url 779.7 Ir, 8.977 Ir/B; ada-4.0.0 1969.3 Ir, 22.672 Ir/B; ada-4.1.1 1074.8 Ir, 12.375 Ir/B |
+| Ir per entry ds2 | ep9_url 2560.7 Ir, 97.186 Ir/B; ada-4.0.0 2813.3 Ir, 106.771 Ir/B; ada-4.1.1 2778.7 Ir, 105.459 Ir/B | ep9_url 2294.5 Ir, 87.081 Ir/B; ada-4.0.0 2862.9 Ir, 108.653 Ir/B; ada-4.1.1 2773.3 Ir, 105.253 Ir/B |
+| Ir per entry ds3 | ep9_url 913.6 Ir, 9.527 Ir/B; ada-4.0.0 2279.4 Ir, 23.772 Ir/B; ada-4.1.1 1123.3 Ir, 11.715 Ir/B | ep9_url 785.6 Ir, 8.192 Ir/B; ada-4.0.0 2354.4 Ir, 24.554 Ir/B; ada-4.1.1 1096.4 Ir, 11.435 Ir/B |
+| Ir per entry ds4 | ep9_url 1430.0 Ir, 19.468 Ir/B; ada-4.0.0 2152.4 Ir, 29.302 Ir/B; ada-4.1.1 1601.2 Ir, 21.798 Ir/B | ep9_url 1270.7 Ir, 17.300 Ir/B; ada-4.0.0 2242.3 Ir, 30.526 Ir/B; ada-4.1.1 1582.9 Ir, 21.550 Ir/B |
+| Ir ratio ds1 | ep9_url/ada-4.0.0 0.4785, ep9_url/ada-4.1.1 0.8194 | ep9_url/ada-4.0.0 0.3959, ep9_url/ada-4.1.1 0.7254 |
+| Ir ratio ds2 | ep9_url/ada-4.0.0 0.9102, ep9_url/ada-4.1.1 0.9216 | ep9_url/ada-4.0.0 0.8015, ep9_url/ada-4.1.1 0.8274 |
+| Ir ratio ds3 | ep9_url/ada-4.0.0 0.4008, ep9_url/ada-4.1.1 0.8133 | ep9_url/ada-4.0.0 0.3336, ep9_url/ada-4.1.1 0.7165 |
+| Ir ratio ds4 | ep9_url/ada-4.0.0 0.6644, ep9_url/ada-4.1.1 0.8931 | ep9_url/ada-4.0.0 0.5667, ep9_url/ada-4.1.1 0.8028 |
+| S-C ds1 (blocks per entry, bytes) | ep9_url 1.134 blocks, 196.6 B; ada-4.0.0 2.018 blocks, 178.2 B; ada-4.1.1 2.031 blocks, 178.7 B | ep9_url 1.134 blocks, 196.6 B; ada-4.0.0 2.018 blocks, 178.2 B; ada-4.1.1 2.031 blocks, 178.7 B |
+| S-C ds2 (blocks per entry, bytes) | ep9_url 1.265 blocks, 172.8 B; ada-4.0.0 2.538 blocks, 144.6 B; ada-4.1.1 2.524 blocks, 143.9 B | ep9_url 1.265 blocks, 172.8 B; ada-4.0.0 2.538 blocks, 144.6 B; ada-4.1.1 2.524 blocks, 143.9 B |
+| S-C ds3 (blocks per entry, bytes) | ep9_url 1.111 blocks, 185.0 B; ada-4.0.0 2.000 blocks, 186.7 B; ada-4.1.1 2.000 blocks, 186.7 B | ep9_url 1.111 blocks, 185.0 B; ada-4.0.0 2.000 blocks, 186.7 B; ada-4.1.1 2.000 blocks, 186.7 B |
+| S-C ds4 (blocks per entry, bytes) | ep9_url 1.091 blocks, 185.0 B; ada-4.0.0 2.091 blocks, 172.3 B; ada-4.1.1 2.091 blocks, 170.5 B | ep9_url 1.091 blocks, 185.0 B; ada-4.0.0 2.091 blocks, 172.3 B; ada-4.1.1 2.091 blocks, 170.5 B |
+
+Information, not the done line: S-A against ada C++ 4.0.0 (the R38 aim: geomean at most 1.00, no
+set above 1.10); S-B (ep9rt / node 24.22.1, new URL(s).href over the S-B list, 31 paired rounds, 10
+timed passes); the boundary workloads (ep9rt, the S-B list, 15 rounds, ns per URL, median [95%
+interval]; the steps are API differences).
+
+| Item | ep9-x64 | ep9-arm64 |
+|---|---|---|
+| S-A ds1 (/ ada 4.0.0) | 0.5332 [0.5309-0.5363] IQR 1.6% | 0.5594 [0.5529-0.5620] IQR 1.8% |
+| S-A ds2 (/ ada 4.0.0) | 0.7842 [0.7831-0.7854] IQR 0.5% | 0.8088 [0.8076-0.8100] IQR 0.4% |
+| S-A ds3 (/ ada 4.0.0) | 0.4075 [0.4063-0.4124] IQR 2.1% | 0.4369 [0.4339-0.4483] IQR 3.7% |
+| S-A ds4 (/ ada 4.0.0) | 0.7151 [0.7129-0.7178] IQR 1.1% | 0.6765 [0.6738-0.6774] IQR 0.8% |
+| S-A geomean (per round, 4 sets) | 0.5929 [0.5884-0.5949] IQR 1.2% | 0.6050 [0.6034-0.6069] IQR 0.7% |
+| S-A word | aim met (provisional (no gate host)) | aim met (provisional (no gate host)) |
+| S-B list | 99999 of the 100025 DS1 lines; dropped: 26 fail on node, 0 fail on ep9rt only, 0 parse to other hrefs | 99999 of the 100025 DS1 lines; dropped: 26 fail on node, 0 fail on ep9rt only, 0 parse to other hrefs |
+| S-B ep9rt / node-jitless | 1.4803 [1.4738-1.4875] IQR 1.7% | 1.1826 [1.1766-1.1890] IQR 1.4% |
+| S-B word | aim not met (provisional (no gate host)) | aim not met (provisional (no gate host)) |
+| S-B ep9rt / node | 3.8856 [3.8285-3.9031] IQR 2.2% | 3.0776 [3.0657-3.0898] IQR 1.1% |
+| S-B ns per URL | ep9rt 970.3 [965.3-974.5]; node-jitless 656.0 [652.2-659.4]; node 251.0 [248.6-251.9] | ep9rt 1283.4 [1278.7-1286.6]; node-jitless 1086.5 [1076.9-1092.5]; node 415.6 [414.4-419.0] |
+| boundary loop | 8.7 [8.7-8.8] | 15.1 [14.7-15.6] |
+| boundary canparse | 146.7 [145.4-148.2] | 239.3 [238.7-240.5] |
+| boundary new | 760.4 [754.4-763.5] | 1016.1 [1010.4-1018.3] |
+| boundary href | 972.4 [967.3-982.1] | 1279.5 [1277.0-1284.8] |
+| boundary step canparse - loop (call + view + can_parse) | 137.9 [136.7-139.5] | 224.7 [223.2-225.8] |
+| boundary step new - canparse (parse - can_parse + 9 numbers + href string + URL object) | 613.9 [608.3-616.5] | 775.1 [771.4-777.8] |
+| boundary step href - new (getter + checksum) | 214.2 [206.9-221.9] | 266.5 [263.4-269.4] |
+
+The words, as printed: S-A' x64 "bar not met", arm64 "bar met"; S-C ds4 "met" on both hosts. So
+the done line of plan section 7 (both hosts, one head) is not met. One cell of the bar is above
+1.00: x64 ds3, 1.0238 [1.0144-1.0344]. The run has rc 0, so it is the read (plan 7): no run is
+repeated, and a new try needs a new head and a new prereg row.
+
+What the read shows (D, from this data only):
+
+- x64 ds3 is a time miss with fewer instructions: ep9_url runs 913.6 Ir per entry against ada
+  4.1.1's 1123.3 (Ir ratio 0.8133), but takes 42.6 ns per entry against 41.7. So the miss is the
+  cycles per instruction, not the work. On arm64 the same set is 0.8335 (Ir ratio 0.7165). Next:
+  PR G of route URL-PARSE-SPEED (x64 ds3 time; a profile first).
+- S-C: each count holds the result object of the entry, so a parse makes blocks - 1 (ds3 and ds4
+  have no base): ds3 0.111 and ds4 0.091 per parse; ada 4.1.1 1.000 and 1.091 (the inline href
+  of row URL-SPEED-HREF).
+- S-B and the boundary parts are information: they read the line before ARCH A-2 (their gap is
+  the boundary lever of the ARCH round, not this route).
