@@ -9,7 +9,7 @@
 //! | `form_t_gives_the_t0_results` | arm K and arm R: each script of `t1::SCRIPTS` gives the T0 result, and every function got code | debug (not the long loop: a debug sibling call is a real call, so the T0 offer of a 200000 loop nests a native frame per instruction), release |
 //! | `form_t_code_is_what_runs` | the negative control (`tag_bits: 2`) under arm K gives 777 (form T: the offer call enters the new code too, see there) | debug, release |
 //! | `form_t_round_trips` | T0 -> T1 -> T0 through 0xFD; T1 -> T1; T1 -> T0 -> T1; T1 -> host (`hid`) and T1 -> host -> T1 (`hcall`, a nested run); `new` of a T1 constructor from T1 and from T0; loads after each call (the data register after a resume) | debug, release |
-//! | `form_t_throws` | a throw in a callee caught in the T1 caller, in a T0 frame above a T1 frame, at a call of a value that is not callable, and not caught (the T0 message); the TypeError and the ReferenceError of a derived constructor's result at a `new` in T1 code, caught in that T1 caller, with the T0 stack | debug, release |
+//! | `form_t_throws` | a throw in a callee caught in the T1 caller, in a T0 frame above a T1 frame, at a call of a value that is not callable, and not caught (the T0 message); the TypeError and the ReferenceError of a derived constructor's result at a `new` in T1 code, caught in that T1 caller (arm K, and arm R: there the stub returns to the `Exit` stub), with the T0 stack | debug, release |
 //! | `form_t_step_throws` | a throw in a step entry (a load from undefined or null; a `ReThrow` at the end of a `finally`) with no handler in its T1 frame: caught in the T1 caller and in the T0 script (the walk goes on below a form T frame) | debug, release |
 //! | `form_t_step_errors_have_the_t0_stack` | the stack of an Error made in a step entry of T1 code that a T0 frame called: the T0 frame shows its call site (a step entry keeps the return pc of a form T frame) | debug, release |
 //! | `form_t_gc_stress` | arm K with a GC before each allocation and the heap check after it: the scripts of the tests above (not the long loop) and an allocation loop give the T0 results | debug, release |
@@ -267,6 +267,20 @@ fn form_t_throws() {
                 ..arm_k()
             };
             assert_eq!(same_as_t0(&src, p), Ok(Some(16)), "{kind}");
+            // Form N (arm R): the stub returns to the `Exit` stub of the nested construct run
+            // (entry 20), and the error is thrown at the `Construct` after that run.
+            let (r, offers) = t1(
+                &src,
+                Plan {
+                    control: Control::Nested,
+                    ..p
+                },
+            );
+            assert!(
+                offers.iter().any(|s| s.result.is_ok()),
+                "{kind}: arm R: {offers:?}"
+            );
+            assert_eq!(r, Ok(Some(16)), "{kind}: arm R");
         }
         // The stack of that error in the T1 caller: the T0 text.
         let stack = "class P {}
