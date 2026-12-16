@@ -108,7 +108,10 @@ impl Href {
     }
 
     /// An href holding a copy of `bytes`: inline when they fit, else one heap block of their
-    /// size (`Vec::to_vec`).
+    /// size (`Vec::to_vec`). Out of line, so a caller that puts the `Href` in its result gives
+    /// the place to it (the parse of an input hit, lever UP-31, DL URL-SPEED-SLOT): inline at
+    /// that place, LLVM built the array in a temporary and moved it through 2 more.
+    #[inline(never)]
     pub(crate) fn from_slice(bytes: &[u8]) -> Href {
         let mut href = Href::new();
         if let Href::Inline { len, bytes: array } = &mut href
