@@ -1326,7 +1326,9 @@
       const referrer = v === undefined ? undefined : usvString(v);
       v = o.referrerPolicy;
       const referrerPolicy = v === undefined ? undefined : enumOption(v, 'referrerPolicy', kReferrerPolicies);
-      v = o.signal;
+      // A Request as the init gives no signal (its signal getter is not in the MVP; node
+      // follows the signal of that Request): gap G5.
+      v = requestStateOf(o) !== null ? undefined : o.signal;
       if (v !== undefined && v !== null) throw notInMvp('Request.prototype.signal');
       const window = o.window;
 
