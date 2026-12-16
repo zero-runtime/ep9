@@ -14,8 +14,9 @@
 //                          --expect-from NAME [--rounds 31] [--warmup-rounds 1] [--passes 3]
 //                          --work DIR --out FILE
 //   node speed.mjs summary [--meta FILE] [--sets DIR] [--sa FILE] [--ir FILE] [--dhat FILE]
-//                          [--sblist FILE] [--sb FILE] [--bw FILE] [--split FILE] --txt FILE
-//                          --json FILE
+//                          [--sblist FILE] [--sb FILE] [--bw FILE] [--split FILE]
+//                          [--residual FILE] [--classes FILE --variant-kind vK=KIND ...]
+//                          --txt FILE --json FILE
 //
 // sa (aim S-A). Sides: ep9_url (urlbench run) and each ada build (ada_ref bench). A round runs
 // every set (DS1-DS4 of sets.tsv) on every side, one process each, with the set on stdin; the
@@ -47,7 +48,14 @@
 // differ on a set); S-B t(ep9rt) / t(node --jitless) against 1.00 and t(ep9rt) / t(node); the
 // boundary workloads (end-to-end URL-class timings; the steps are API differences); the counts;
 // the A-1 split (--split: a cells run with the modes s1-s4 and j1-j5 of url-new.js; R39 ticket
-// A-1): the R38 10.3 steps, the JS twins and the closure check, from per-round paired values.
+// A-1): the R38 10.3 steps, the JS twins and the closure check, from per-round paired values;
+// the A-2 residual (--residual: a cells run that also holds the modes j6-j16; R39 ticket A-2; the
+// probe job passes the same file to --split and --residual): the parts U1, U2, U5, I, I0, X, N
+// and L of the A-1 residual, the A-2 closure pred2 / href, and the twin bounds of the 3 class
+// changes with their P2 words; the A-2 classes read (--classes: a cells run of the url.js variants
+// v0..vN, each kind given by --variant-kind vK=KIND; R39 ticket A-2 phase P2): per change the
+// falls of the API steps against the twin bounds (the d words), K1, K2 and the keep word, the
+// total, S-B per variant and its fall.
 // Route URL-PARSE-SPEED adds its done line: S-A' (the block of ada-4.1.1, BAR_COMPARATOR) gets
 // the bar word (every set median and the geomean median at most 1.00) next to the S-A aim word,
 // which stays as information; S-C gets the ds4 word (ep9_url heap blocks per entry at most
@@ -85,8 +93,27 @@ export const MODES = ["loop", "canparse", "new", "href"];
 export const SPLIT_MODES = ["s1", "s2", "s3", "s4", "j1", "j2", "j3", "j4", "j5"];
 /** The split modes that need the bench host functions (an engine with no bench global exits 2). */
 export const STEP_MODES = ["s1", "s2", "s3", "s4"];
+/** The modes of the A-2 probes (R39 ticket A-2; url-new.js header; README "The A-2 residual and
+ * class reads"). */
+export const A2_MODES = ["j6", "j7", "j8", "j9", "j10", "j11", "j12", "j13", "j14", "j15", "j16"];
+/** Every mode that needs the bench host functions (an engine with no bench global exits 2). */
+export const BENCH_MODES = [...STEP_MODES, "j8", "j9", "j10", "j16"];
 /** Every mode that cells takes. */
-export const ALL_MODES = [...MODES, ...SPLIT_MODES];
+export const ALL_MODES = [...MODES, ...SPLIT_MODES, ...A2_MODES];
+/** What each A-2 mode isolates (url-new.js header). */
+export const A2_WHAT = {
+  j6: "U1 = j6 - j1: a cold construct of a dictionary-mode class, against j1's IC hit",
+  j7: "U2 = j7 - j3: a SLOW accessor get on a dictionary-mode prototype, against j3's GETTER hit",
+  j8: "I = j8 - pred: the 4 parts (s4, j1, j4, j3) run together in one loop body",
+  j9: "X = j9 - j8 - U1 - U2: U1 and U2 inside the one body, beyond their separate values",
+  j10: "N = j10 - j9: what the real path does beyond the twins (a copy of url.js's S-B path); L = href - j10: the real URL beyond its copy",
+  j11: "with j12, U5 = j11 - j12: the SLOW static get that the canparse cell pays",
+  j12: "the fast base of U5",
+  j13: "the C1 form of URLContext: C1 bound = j4 - j13",
+  j14: "S-MIN construct: 1 private field, no brand, a new 12-field state in the C1 form; bound = j1 + j13 - j14 - loop",
+  j15: "S-MIN getter: a try-wrapped #context get, an IC flag check, the href load; bound = j3 - j15",
+  j16: "I0 = j16 - (s1 + net j1 + net j4 + net j3): I without the Rust parse and the href string",
+};
 /** What each split mode holds (url-new.js header; the steps: over the mode before it). */
 export const SPLIT_WHAT = {
   s1: "host call, gives back its argument",
@@ -763,6 +790,253 @@ export function analyzeSplit(cells, { subject = "ep9rt", comparator = "node-jitl
   return { subject, comparator, defaultEngine, perCell, steps, apiSteps, twins, contrasts, nodeHost, hostGap, closure, closureMissing, closureNew, benchCheck };
 }
 
+/** The parts of the A-2 residual (README "The A-2 residual and class reads"): id, formula, what it
+ * holds, and whether the comparator gets it too (it has no bench modes, so it has no pred). */
+export const RESIDUAL_PARTS = [
+  ["U1", "j6 - j1", "cold construct (dictionary-mode class)", true],
+  ["U2", "j7 - j3", "SLOW accessor get (dictionary-mode prototype)", true],
+  ["U5", "j11 - j12", "SLOW static get (dictionary-mode class)", true],
+  ["I", "j8 - pred", "the 4 parts in one loop body", false],
+  ["I0", "j16 - pred(s1)", "the same with bench.echo (no parse, no href)", false],
+  ["X", "j9 - j8 - U1 - U2", "the 2 moves inside the one body, beyond U1+U2", false],
+  ["N", "j10 - j9", "the copy of url.js's S-B path beyond the twins", false],
+  ["L", "href - j10", "the real URL beyond its copy", false],
+];
+/** The class changes of A-2 phase P2, in their order, with the formulas of their twin bounds (ns
+ * the change should take off the API steps new - canparse and href - new). */
+export const BOUND_KINDS = {
+  "F-1": { newc: "U1 - U5", hrefn: "U2" },
+  C1: { newc: "j4 - j13", hrefn: null },
+  "S-MIN": { newc: "j1 + j13 - j14 - loop", hrefn: "j3 - j15" },
+};
+
+/** The per-round raw ns of the A-2 terms of one engine (one value per measured round, the cells
+ * paired by round id: splitSeries); a term is null when a cell it needs has no number. With l =
+ * loop and pred = s4 + (j1 - l) + (j4 - l) + (j3 - l) (the A-1 closure), the terms telescope:
+ * href - pred = I + U1 + U2 + X + N + L in each round. */
+export function residualSeries(cells, engine) {
+  const t = (m) => splitSeries(cells, engine, m);
+  const op = (f, ...xs) => (xs.every(Boolean) ? xs[0].map((_, r) => f(...xs.map((x) => x[r]))) : null);
+  const minus = (a, b) => op((x, y) => x - y, a, b);
+  const [l, s1, s4, j1, j3, j4, j6, j7, j8, j9, j10, j11, j12, j13, j14, j15, j16, href] = ["loop", "s1", "s4", "j1", "j3", "j4", "j6", "j7", "j8", "j9", "j10", "j11", "j12", "j13", "j14", "j15", "j16", "href"].map(t);
+  const pred = op((a, b, c, d, x) => a + (b - x) + (c - x) + (d - x), s4, j1, j4, j3, l);
+  const pred1 = op((a, b, c, d, x) => a + (b - x) + (c - x) + (d - x), s1, j1, j4, j3, l);
+  const U1 = minus(j6, j1);
+  const U2 = minus(j7, j3);
+  const U5 = minus(j11, j12);
+  return {
+    href,
+    pred,
+    U1,
+    U2,
+    U5,
+    I: minus(j8, pred),
+    I0: minus(j16, pred1),
+    X: op((a, b, u1, u2) => a - b - u1 - u2, j9, j8, U1, U2),
+    N: minus(j10, j9),
+    L: minus(href, j10),
+    pred2: op((a, u1, u2) => a + u1 + u2, j8, U1, U2),
+    copy: j10,
+    bounds: {
+      "F-1": { newc: minus(U1, U5), hrefn: U2, new: U1, canparse: U5 },
+      C1: { newc: minus(j4, j13), hrefn: null },
+      "S-MIN": { newc: op((a, b, c, x) => a + b - c - x, j1, j13, j14, l), hrefn: minus(j3, j15) },
+    },
+  };
+}
+
+/** The P2 word of change `kind` on one host (the A-2 plan's P1 rule): "in" when one of its twin
+ * bounds has a 95% interval whose lower end is above 0; else "no word" when a bound of the kind
+ * has no number (a cell it needs has none) or no interval (fewer than 6 rounds); else "out" (each
+ * bound has an interval, and none is above 0). The bounds of a kind are those of BOUND_KINDS that
+ * have a formula: C1 has no href - new bound, so its null hrefn is not a missing one. */
+export function takeWord(b, kind) {
+  const f = BOUND_KINDS[kind];
+  if (!f) throw new Error(`takeWord: unknown kind ${kind}`);
+  const xs = Object.keys(f).filter((k) => f[k] != null).map((k) => b[k]);
+  if (xs.some((v) => v?.interval && v.interval[0] > 0)) return "in";
+  if (xs.some((v) => !v?.interval)) return "no word";
+  return "out";
+}
+
+/** The A-2 residual reading of a probe cells run (R39 ticket A-2; README "The A-2 residual and
+ * class reads"), with the rules of analyzeSplit: each value per round from the raw ns paired by
+ * round id (residualSeries), divided by passes x urls once at the end; then its median and 95%
+ * interval (medianInterval) or, for a ratio, its verdict. A value is null when a cell it needs has
+ * no number. The A-2 closure: pred2 = j8 + (j6 - j1) + (j7 - j3) = pred + I + U1 + U2 per round,
+ * against href; left over: href - pred2 = X + N + L. take: the P2 word of each change, from the
+ * subject's bounds only (the comparator's bounds are information). */
+export function analyzeResidual(cells, { subject = "ep9rt", comparator = "node-jitless" } = {}) {
+  const per = cells.passes * cells.urls;
+  const op = (f, ...xs) => (xs.every(Boolean) ? xs[0].map((_, r) => f(...xs.map((x) => x[r]))) : null);
+  const mi = (xs) => (xs ? medianInterval(xs.map((x) => x / per)) : null);
+  const S = residualSeries(cells, subject);
+  const C = residualSeries(cells, comparator);
+  const parts = RESIDUAL_PARTS.map(([id, formula, what, both]) => ({ id, formula, what, [subject]: mi(S[id]), ...(both ? { [comparator]: mi(C[id]) } : {}) }));
+  const need = ["j8", "j6", "j1", "j7", "j3", "href"];
+  const closure2Missing = need.filter((m) => !splitSeries(cells, subject, m)).map((m) => `${subject} ${m}`);
+  let closure2 = null;
+  if (closure2Missing.length === 0) {
+    const v = verdict(op((p, h) => p / h, S.pred2, S.href), 1);
+    closure2 = { ratio: v, residual: mi(op((h, p) => h - p, S.href, S.pred2)), word: closureWord(v) };
+  }
+  const copyCheck = S.copy && S.href ? verdict(op((c, h) => c / h, S.copy, S.href), 1) : null;
+  const bounds = {};
+  const take = {};
+  for (const kind of Object.keys(BOUND_KINDS)) {
+    bounds[kind] = {};
+    for (const [engine, series] of [[subject, S], [comparator, C]]) {
+      bounds[kind][engine] = Object.fromEntries(Object.entries(series.bounds[kind]).map(([k, xs]) => [k, mi(xs)]));
+    }
+    take[kind] = takeWord(bounds[kind][subject], kind);
+  }
+  return { subject, comparator, parts, closure2, closure2Missing, copyCheck, bounds, take };
+}
+
+/** The --variant-kind list of a classes read (`vK=KIND`) as an object { vK: KIND }. KIND is one
+ * of BOUND_KINDS (F-1, C1, S-MIN) or several joined by "+" (a confirm variant); analyzeClasses
+ * checks them against the run. */
+export function parseVariantKinds(list = []) {
+  const kinds = {};
+  for (const s of list) {
+    const m = /^(v\d+)=(\S+)$/.exec(s);
+    if (!m) throw new UsageError(`--variant-kind wants vK=KIND, got ${s}`);
+    if (m[1] in kinds) throw new UsageError(`--variant-kind ${m[1]} is given twice`);
+    kinds[m[1]] = m[2];
+  }
+  return kinds;
+}
+
+/** The cells every variant runs in a classes read, and the 2 API steps of a change. */
+export const CLASS_CELLS = ["loop", "canparse", "new", "href"];
+export const CLASS_STEPS = [
+  ["newc", "new - canparse"],
+  ["hrefn", "href - new"],
+];
+
+/** The d word of one step of a change (README "The A-2 residual and class reads"): d = fall -
+ * bound per round; "no bound" when the kind has no bound formula for the step, "no word" when a
+ * cell has no number or the rounds give no interval, else met (median >= 0), short (median < 0
+ * <= the upper end) or not met (the upper end < 0). */
+export function dWord(d, hasFormula) {
+  if (!hasFormula) return "no bound";
+  if (!d?.interval) return "no word";
+  if (d.median >= 0) return "met";
+  return d.interval[1] >= 0 ? "short" : "not met";
+}
+
+/** The A-2 classes read of a cells run (R39 ticket A-2 phase P2; README "The A-2 residual and
+ * class reads"). Engines v0..vN are ep9rt --features url-bench builds of url.js variants (v0 the
+ * base, vk after the k-th kept change, `kinds` = { vk: KIND }); v0 also runs the twins (j1, j3,
+ * j4, j6, j7, j11-j15), so each bound pairs with each fall by round. The rules of analyzeResidual:
+ * each value per round from the raw ns paired by round id (splitSeries), divided by passes x urls
+ * once at the end, then its median and 95% interval or its verdict. Per change k: the falls
+ * v(k-1) - vk of the 2 API steps and the 4 cells, the bound of its kind (the formulas of
+ * BOUND_KINDS on v0's twins; a "+" kind sums them per round), d = fall - bound and its word, K1
+ * (the href fall's interval is above 0), K2 (no cell's median of vk is above the upper end of
+ * v(k-1)'s interval) and the keep word. The total is the same from v0 to vN with every kind's
+ * bounds summed per round. sb: href of each variant against the comparator; sbFall: href vN / v0
+ * ("falls" when the interval's upper end is below 1); benchCheck: the default build's href / vN's
+ * (information). The keep word is "revert" when K1 or K2 fails on the numbers there are (a cell
+ * with no number does not hide a rise of another cell), "no word" when neither fails and one has
+ * no number, else "keep". UsageError when the variant engines are not exactly v0..vN (N >= 1),
+ * when v0 has a kind, when a vk (k >= 1) has none or an unknown one, or when a kind is in 2
+ * variants (its bound would count twice in the total). */
+export function analyzeClasses(cells, { kinds = {}, comparator = "node-jitless", defaultEngine = "ep9rt-default" } = {}) {
+  const names = cells.engines.map((e) => e.name);
+  const vs = names.filter((x) => /^v\d+$/.test(x));
+  const want = vs.map((_, k) => `v${k}`);
+  if (vs.length < 2 || !want.every((w) => vs.includes(w))) throw new UsageError(`the variant engines must be v0..vN with N >= 1, got ${vs.join(", ") || "none"}`);
+  const N = vs.length - 1;
+  if ("v0" in kinds) throw new UsageError("--variant-kind v0: v0 is the base url.js and has no kind");
+  for (const v of Object.keys(kinds)) if (!want.includes(v)) throw new UsageError(`--variant-kind ${v}: not a variant engine of the run (v0..v${N})`);
+  const kindOf = {};
+  const seenIn = {};
+  for (let k = 1; k <= N; k++) {
+    const kind = kinds[`v${k}`];
+    if (kind === undefined) throw new UsageError(`--variant-kind: v${k} has no kind`);
+    const parts = kind.split("+");
+    if (parts.some((p) => !(p in BOUND_KINDS)) || new Set(parts).size !== parts.length) {
+      throw new UsageError(`--variant-kind v${k}=${kind}: a kind is ${Object.keys(BOUND_KINDS).join(", ")}, or several of them joined by + (no repeat)`);
+    }
+    for (const p of parts) {
+      if (p in seenIn) throw new UsageError(`--variant-kind v${k}=${kind}: ${p} is also the kind of ${seenIn[p]} (one variant per change: the total would sum its bound twice)`);
+      seenIn[p] = `v${k}`;
+    }
+    kindOf[`v${k}`] = parts;
+  }
+  const per = cells.passes * cells.urls;
+  const t = (engine, m) => splitSeries(cells, engine, m);
+  const op = (f, ...xs) => (xs.every(Boolean) ? xs[0].map((_, r) => f(...xs.map((x) => x[r]))) : null);
+  const minus = (a, b) => op((x, y) => x - y, a, b);
+  const mi = (xs) => (xs ? medianInterval(xs.map((x) => x / per)) : null);
+  const stepSeries = (v) => ({
+    newc: minus(t(v, "new"), t(v, "canparse")),
+    hrefn: minus(t(v, "href"), t(v, "new")),
+    new: minus(t(v, "new"), t(v, "loop")),
+    canparse: minus(t(v, "canparse"), t(v, "loop")),
+  });
+  const twins = residualSeries(cells, "v0").bounds;
+  // The bound of a list of kinds for one step: no formula in any of them -> no bound; a formula
+  // whose series has no number -> null series (no word); else the per-round sum.
+  const boundOf = (parts, step) => {
+    const withF = parts.filter((p) => BOUND_KINDS[p][step] != null);
+    if (withF.length === 0) return { formula: null, series: null };
+    const xs = withF.map((p) => twins[p][step]);
+    return { formula: withF.map((p) => BOUND_KINDS[p][step]).join(" + "), series: op((...ys) => ys.reduce((s, y) => s + y, 0), ...xs) };
+  };
+  const steps = {};
+  for (const v of want) steps[v] = Object.fromEntries(Object.entries(stepSeries(v)).map(([k, xs]) => [k, mi(xs)]));
+  const cellOf = {};
+  for (const e of names) cellOf[e] = Object.fromEntries(cells.modes.map((m) => [m, mi(t(e, m))]));
+  const change = (from, to, parts) => {
+    const a = stepSeries(from);
+    const b = stepSeries(to);
+    const fall = {};
+    for (const [s] of CLASS_STEPS) fall[s] = mi(minus(a[s], b[s]));
+    for (const m of CLASS_CELLS) fall[m] = mi(minus(t(from, m), t(to, m)));
+    const bound = {};
+    const d = {};
+    for (const [s] of CLASS_STEPS) {
+      const bo = boundOf(parts, s);
+      bound[s] = { formula: bo.formula, v: mi(bo.series) };
+      const dv = mi(minus(minus(a[s], b[s]), bo.series));
+      d[s] = { v: dv, word: dWord(dv, bo.formula != null) };
+    }
+    const hrefFall = fall.href;
+    const K1 = hrefFall?.interval ? hrefFall.interval[0] > 0 : null;
+    const rises = [];
+    const missing = [];
+    for (const m of CLASS_CELLS) {
+      const p = cellOf[from][m];
+      const c = cellOf[to][m];
+      if (!p?.interval || !c) missing.push(m);
+      else if (c.median > p.interval[1]) rises.push(m);
+    }
+    // A rise that is measured fails K2 even when another cell has no number.
+    const K2 = rises.length ? false : missing.length ? null : true;
+    const noNumber = [...(K1 === null ? ["href fall"] : []), ...missing];
+    let word;
+    if (K1 === false || K2 === false) {
+      const failed = [...(K1 === false ? ["K1: the href fall's interval is not above 0"] : []), ...(K2 === false ? [`K2: ${rises.join(", ")} rose past v(k-1)'s interval`] : [])];
+      word = `revert (K1 or K2 failed: ${failed.join("; ")}${noNumber.length ? `; no number or no interval for: ${noNumber.join(", ")}` : ""})`;
+    } else if (K1 === null || K2 === null) word = `no word (no number or no interval for: ${noNumber.join(", ")})`;
+    else word = "keep (K1, K2)";
+    return { from, to, kind: parts.join("+"), fall, bound, d, K1, K2: { ok: K2, rises, missing }, word };
+  };
+  const changes = [];
+  for (let k = 1; k <= N; k++) changes.push(change(`v${k - 1}`, `v${k}`, kindOf[`v${k}`]));
+  const allKinds = want.slice(1).flatMap((v) => kindOf[v]);
+  const total = change("v0", `v${N}`, allKinds);
+  const href = (e) => t(e, "href");
+  const sb = {};
+  for (const v of want) sb[v] = href(v) && href(comparator) ? verdict(op((x, y) => x / y, href(v), href(comparator)), AIM_LINE) : null;
+  const fallV = href(`v${N}`) && href("v0") ? verdict(op((x, y) => x / y, href(`v${N}`), href("v0")), 1) : null;
+  const sbFall = fallV ? { ...fallV, word: fallV.interval ? (fallV.interval[1] < 1 ? "falls" : "does not fall") : "no word (too few rounds)" } : null;
+  const benchCheck = href(defaultEngine) && href(`v${N}`) ? verdict(op((x, y) => x / y, href(defaultEngine), href(`v${N}`)), 1) : null;
+  return { variants: want, kinds: { v0: "base", ...Object.fromEntries(Object.entries(kindOf).map(([v, p]) => [v, p.join("+")])) }, comparator, defaultEngine, cells: cellOf, steps, changes, total, sb, sbFall, benchCheck };
+}
+
 // ---- summary ----
 
 const f4 = (x) => (x == null ? "-" : x.toFixed(4));
@@ -779,7 +1053,7 @@ export function splitLines(split, a) {
     if (c) return `${f1(c.ns_per_url.median)} ${iv(c.ns_per_url, f1)}`;
     const em = split.engine_modes ?? {};
     if (!split.engines.some((e) => e.name === engine)) return "- (not an engine of the run)";
-    if (engine in em && !em[engine].includes(m)) return STEP_MODES.includes(m) ? "- (no bench host function in node)" : "- (not run)";
+    if (engine in em && !em[engine].includes(m)) return BENCH_MODES.includes(m) ? "- (no bench host function in node)" : "- (not run)";
     return "no number (refused, failed or a round missing)";
   };
   const vText = (v) => (v ? `${f1(v.median)} ${iv(v, f1)}` : "-");
@@ -812,7 +1086,80 @@ export function splitLines(split, a) {
   return L;
 }
 
-export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw, split }) {
+/** The text lines of the A-2 residual block (summarize; the README "The A-2 residual and class
+ * reads" form). The REFUSED and FAILED lines of the cells are in the A-1 split block of the same
+ * run. */
+export function residualLines(cells, a) {
+  const L = [];
+  const vText = (v) => (v ? `${f1(v.median)} ${iv(v, f1)}` : "-");
+  const both = (b) => `${vText(b[a.subject])} (${a.comparator} ${vText(b[a.comparator])})`;
+  L.push(`A-2 residual (R39 ticket A-2; README "The A-2 residual and class reads"): ns per URL, median [95% interval], paired by round; ${a.subject} (url-bench build); ${cells.rounds} paired rounds (+${cells.warmup_rounds} warm-up), ${cells.passes} timed passes per run, ${cells.urls} URLs; ${LABEL}`);
+  for (const p of a.parts) {
+    const c = a.comparator in p ? `${a.comparator} ${vText(p[a.comparator])}` : "";
+    L.push(`  ${p.id.padEnd(3)} ${p.formula.padEnd(18)} ${p.what.padEnd(47)} ${vText(p[a.subject]).padEnd(24)} ${c}`.trimEnd());
+  }
+  L.push("  identity per round: href - pred = I + U1 + U2 + X + N + L, pred = s4 + (j1 - loop) + (j4 - loop) + (j3 - loop) (the A-1 closure); the medians need not add");
+  const formula = "pred2 = j8 + (j6 - j1) + (j7 - j3)";
+  if (a.closure2) {
+    const c = a.closure2;
+    L.push(`  closure (A-2): ${formula}; pred2 / href = ${ratioText(c.ratio)}; href - pred2 = ${vText(c.residual)} ns (= X + N + L per round); word: ${c.word}`);
+  } else {
+    L.push(`  closure (A-2): ${formula}; no word (no number for: ${a.closure2Missing.join(", ")})`);
+  }
+  L.push(`  copy check (information): j10 / href = ${a.copyCheck ? ratioText(a.copyCheck) : "-"}`);
+  L.push(`  twin bounds (ns the change should take off each API step; ${a.comparator}'s value in brackets, information):`);
+  for (const [kind, f] of Object.entries(BOUND_KINDS)) {
+    const b = a.bounds[kind];
+    const pick = (k) => ({ [a.subject]: b[a.subject][k], [a.comparator]: b[a.comparator][k] });
+    let text = `new - canparse ${f.newc} = ${both(pick("newc"))}; href - new${f.hrefn ? ` ${f.hrefn} = ${both(pick("hrefn"))}` : ": none"}`;
+    if (kind === "F-1") text += `; (new - loop U1 = ${both(pick("new"))}, canparse - loop U5 = ${both(pick("canparse"))})`;
+    L.push(`    ${kind.padEnd(6)} ${text}   P2: ${a.take[kind]}`);
+  }
+  L.push('    rule: "in" on this host when a bound\'s 95% interval is above 0; P2 takes a change that is "in" on both hosts');
+  return L;
+}
+
+/** The text lines of the A-2 classes block (summarize; the README "The A-2 residual and class
+ * reads" form): the cells, the steps per variant, one block per change with its keep word, the
+ * total, S-B per variant and its fall, the bench build check, the REFUSED and FAILED lines. */
+export function classesLines(cells, a) {
+  const L = [];
+  const vText = (v) => (v ? `${f1(v.median)} ${iv(v, f1)}` : "-");
+  const kindText = a.variants.map((v) => `${v} ${a.kinds[v]}`).join("; ");
+  L.push(`A-2 classes (R39 ticket A-2; README "The A-2 residual and class reads"): ns per URL, median [95% interval], paired by round; ${cells.rounds} paired rounds (+${cells.warmup_rounds} warm-up), ${cells.passes} timed passes per run, ${cells.urls} URLs; ${LABEL}`);
+  L.push(`  variants (ep9rt --features url-bench, one build per url.js): ${kindText}; ${a.comparator} and ${a.defaultEngine} as in the probe`);
+  const engines = [...a.variants, a.comparator, a.defaultEngine].filter((e) => e in a.cells);
+  L.push(`  cells            ${CLASS_CELLS.map((m) => m.padEnd(22)).join(" ")}`.trimEnd());
+  for (const e of engines) L.push(`    ${e.padEnd(14)} ${CLASS_CELLS.map((m) => (cells.modes.includes(m) && a.cells[e][m] ? vText(a.cells[e][m]) : "-").padEnd(22)).join(" ")}`.trimEnd());
+  const twinModes = cells.modes.filter((m) => !CLASS_CELLS.includes(m));
+  if (twinModes.length) L.push(`  v0 twins: ${twinModes.map((m) => `${m} ${vText(a.cells.v0[m])}`).join("; ")}`);
+  L.push("  steps per variant: new - canparse; href - new; (new - loop; canparse - loop)");
+  for (const v of a.variants) L.push(`    ${v.padEnd(4)} ${vText(a.steps[v].newc)}; ${vText(a.steps[v].hrefn)}; (${vText(a.steps[v].new)}; ${vText(a.steps[v].canparse)})`);
+  const changeLines = (c, head) => {
+    L.push(head);
+    for (const [s, label] of CLASS_STEPS) {
+      const b = c.bound[s];
+      const bt = b.formula ? `bound ${b.formula} = ${vText(b.v)}` : "no bound";
+      L.push(`    ${label.padEnd(15)} fall ${vText(c.fall[s])} vs ${bt}; d = fall - bound ${vText(c.d[s].v)}: ${c.d[s].word}`);
+    }
+    L.push(`    cell falls (${c.from} - ${c.to}): ${CLASS_CELLS.map((m) => `${m} ${vText(c.fall[m])}`).join("; ")}`);
+    L.push(`    K1 (the href fall's interval above 0): ${c.K1 === null ? "no word" : c.K1 ? "yes" : "no"}; K2 (no cell's median above ${c.from}'s interval): ${c.K2.ok === null ? `no word (${c.K2.missing.join(", ")})` : c.K2.ok ? "yes" : `no (${c.K2.rises.join(", ")}${c.K2.missing.length ? `; no number: ${c.K2.missing.join(", ")}` : ""})`}`);
+  };
+  a.changes.forEach((c) => {
+    changeLines(c, `  change ${c.to} ${c.kind} (${c.from} -> ${c.to}):`);
+    L.push(`    keep word: ${c.word}`);
+  });
+  changeLines(a.total, `  total ${a.total.from} -> ${a.total.to} (${a.total.kind}; the bounds summed per round; the ticket word):`);
+  L.push(`  S-B ${a.variants.map((v) => `${v} / ${a.comparator} ${a.sb[v] ? ratioText(a.sb[v]) : "-"}`).join("; ")}`);
+  L.push(`  S-B fall: href ${a.total.to} / href v0 = ${a.sbFall ? `${ratioText(a.sbFall)}; word: ${a.sbFall.word}` : "-"}`);
+  L.push(`  bench build check: ${a.defaultEngine} href / ${a.total.to} href = ${a.benchCheck ? ratioText(a.benchCheck) : "-"} (information)`);
+  L.push("  rule: keep a change when K1, K2, K3 (WPT url) and K4 (the VM tests) hold on both hosts; d words are information per change, the total's are the ticket word");
+  for (const [k, why] of Object.entries(cells.refused ?? {})) L.push(`  REFUSED ${k}: ${why}`);
+  for (const [k, why] of Object.entries(cells.failed ?? {})) L.push(`  FAILED ${k}: ${why}`);
+  return L;
+}
+
+export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw, split, residual, classes, variantKind = [] }) {
   const L = [`URL-SPEED summary: research 38 section 10, phase U5c. Every number below: ${LABEL}.`, ...meta];
   const json = { schema: SCHEMA, kind: "summary", label: LABEL, meta };
   if (sa) {
@@ -898,6 +1245,16 @@ export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw, split }) {
     json.split = a;
     L.push("", ...splitLines(split, a));
   }
+  if (residual) {
+    const a = analyzeResidual(residual);
+    json.residual = a;
+    L.push("", ...residualLines(residual, a));
+  }
+  if (classes) {
+    const a = analyzeClasses(classes, { kinds: parseVariantKinds(variantKind) });
+    json.classes = a;
+    L.push("", ...classesLines(classes, a));
+  }
   if (dhat) {
     json.dhat = dhat.rows;
     L.push("", "S-C  heap allocations per entry: DHAT, (blocks at 2a passes - blocks at a passes) / (a x entries)");
@@ -916,13 +1273,13 @@ export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw, split }) {
 
 // ---- command line ----
 
-const LISTS = new Set(["ada", "engine", "engine-modes"]);
+const LISTS = new Set(["ada", "engine", "engine-modes", "variant-kind"]);
 const NUMS = new Set(["rounds", "warmup-rounds", "parses", "passes", "jobs", "cpu"]);
 const camel = (k) => k.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  const o = { cmd, ada: [], engine: [], engineModes: [], rounds: 31, warmupRounds: 1, parses: 2_000_000, passes: 3, jobs: 1 };
+  const o = { cmd, ada: [], engine: [], engineModes: [], variantKind: [], rounds: 31, warmupRounds: 1, parses: 2_000_000, passes: 3, jobs: 1 };
   if (cmd === "counts") o.parses = 100_000;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
@@ -969,7 +1326,7 @@ async function main(argv) {
     case "summary": {
       need(o, "txt", "json");
       const meta = o.meta ? readFileSync(o.meta, "utf8").trim().split("\n") : [];
-      const s = summarize({ meta, sa: readJson(o.sa), ir: readJson(o.ir), dhat: readJson(o.dhat), sblist: readJson(o.sblist), sb: readJson(o.sb), bw: readJson(o.bw), split: readJson(o.split) });
+      const s = summarize({ meta, sa: readJson(o.sa), ir: readJson(o.ir), dhat: readJson(o.dhat), sblist: readJson(o.sblist), sb: readJson(o.sb), bw: readJson(o.bw), split: readJson(o.split), residual: readJson(o.residual), classes: readJson(o.classes), variantKind: o.variantKind });
       writeFileSync(o.txt, s.text);
       writeFileSync(o.json, JSON.stringify(s.json, null, 1) + "\n");
       process.stdout.write(s.text);

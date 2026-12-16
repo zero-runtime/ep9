@@ -136,6 +136,7 @@
   const ObjectDefineProperty = Object.defineProperty;
   const ObjectFreeze = Object.freeze;
   const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+  const ObjectGetOwnPropertyDescriptors = Object.getOwnPropertyDescriptors;
   const ObjectGetPrototypeOf = Object.getPrototypeOf;
   const ObjectSetPrototypeOf = Object.setPrototypeOf;
   const ReflectApply = Reflect.apply;
@@ -836,9 +837,13 @@
         this.hash_start = 0;
         this.port = 0;
         this.scheme_type = 1;
+        this.searchParams = undefined;          // the URLSearchParams of the URL, made on first use
+        this.searchParamsModified = false;
         return;
       }
       setURLContextFromBinding(this, href);
+      this.searchParams = undefined;          // the URLSearchParams of the URL, made on first use
+      this.searchParamsModified = false;
     }
 
     get hasPort() {
@@ -853,6 +858,16 @@
       return this.hash_start !== URLContext.#omitted;
     }
   }
+
+  // The 2 link fields of the state (R39 ticket A-2, S-MIN): node keeps the link in private
+  // fields of URL, so user code never sees these 2 writes. Writable data properties of the same
+  // names here take each write first: it makes an own property of the new URLContext and never
+  // reaches Object.prototype, where user code may have put a setter, a getter or a read-only
+  // property of either name. The 10 node writes still reach it, as in node.
+  ObjectDefineProperties(URLContext.prototype, {
+    searchParams: { __proto__: null, configurable: true, writable: true, value: undefined },
+    searchParamsModified: { __proto__: null, configurable: true, writable: true, value: false },
+  });
 
   // node's hooks between the two classes, set by their static blocks. Only this function sees
   // them (user code can reach K.mods).
@@ -1446,26 +1461,415 @@
   const kCreateURLFromPosixPathSymbol = SymbolCtor('kCreateURLFromPosixPath');
   const kCreateURLFromWindowsPathSymbol = SymbolCtor('kCreateURLFromWindowsPath');
 
+  // The URL state (R39 ticket A-2, S-MIN): URL keeps one private field, #context, the URLContext;
+  // the URLSearchParams link lives in the state (searchParams, searchParamsModified), so the
+  // URL class has no private method (no brand) and these helpers take the state.
+  function getSearchFromContext(st) {
+    if (!st.hasSearch) return '';
+    let endsAt = st.href.length;
+    if (st.hasHash) endsAt = st.hash_start;
+    if (endsAt - st.search_start <= 1) return '';
+    return call(StringPrototypeSlice, st.href, st.search_start, endsAt);
+  }
+
+  function getSearchFromParams(st) {
+    if (!st.searchParams?.size) return '';
+    return `?${st.searchParams}`;
+  }
+
+  function ensureSearchParamsUpdated(st) {
+    // node: "URL is updated lazily to greatly improve performance when URLSearchParams is
+    // updated repeatedly. If URLSearchParams has been modified, reflect that back into URL,
+    // without cascading back."
+    if (st.searchParamsModified) {
+      st.searchParamsModified = false;
+      updateContext(st, n.update(st.href, updateActions.kSearch, getSearchFromParams(st), urlComponents));
+    }
+  }
+
+  /**
+   * Update the internal context state for URL.
+   * @param {URLContext} st The state of the URL.
+   * @param {string} href New href string from `n.update`.
+   * @param {boolean} [shouldUpdateSearchParams] If the update has potential to update search
+   *   params (href/search).
+   */
+  function updateContext(st, href, shouldUpdateSearchParams = false) {
+    const previousSearch = shouldUpdateSearchParams && st.searchParams &&
+      (st.searchParamsModified ? getSearchFromParams(st) : getSearchFromContext(st));
+
+    setURLContextFromBinding(st, href);
+
+    if (st.searchParams) {
+      // node: "If the search string has updated, URL becomes the source of truth, and we
+      // update URLSearchParams. Only do this when we're expecting it to have changed, otherwise
+      // a change to hash etc. would incorrectly compare the URLSearchParams state to the empty
+      // URL search state."
+      if (shouldUpdateSearchParams) {
+        const currentSearch = getSearchFromContext(st);
+        if (previousSearch !== currentSearch) {
+          setURLSearchParams(st.searchParams, currentSearch);
+          st.searchParamsModified = false;
+        }
+      }
+
+      // node: "If we have a URLSearchParams, ensure that URL is up-to-date with any
+      // modification to it."
+      ensureSearchParamsUpdated(st);
+    }
+  }
+
+  // The TypeError of a URL member on a receiver that is not a URL: the text that ep9_vm's private
+  // get gave before (interp/slow/private.rs throw_missing; pinned by url_errors and by the Rust
+  // test wrong_receiver_texts_of_null_and_undefined). name: '#<brand>' for the members that began
+  // with a private method call, '#searchParams' for get searchParams.
+  function receiverError(self, name) {
+    if (self === undefined || self === null) {
+      return new TypeErrorCtor(`Cannot read properties of ${self === null ? 'null' : 'undefined'} (reading '${name}')`);
+    }
+    return new TypeErrorCtor(name === '#<brand>' ?
+      'Receiver must be an instance of class URL' :
+      `Cannot read private member ${name} from an object whose class did not declare it`);
+  }
+
+  // showHidden prints the URL's URLContext with its 10 fields, then the members of its prototype
+  // that are not functions (node's text, url_inspect.out: the 3 getters). The state also holds
+  // the link, and its prototype also has the 2 link fields, so inspect gets a view: the 10
+  // fields, with a prototype of node's form (a class of the same name and members, used only
+  // here).
+  const URLContextView = (() => {
+    class URLContext {
+      static #omitted = 4294967295;
+
+      constructor(href) {} // node's length 1; a view is made by contextView, not here
+
+      get hasPort() {
+        return this.port !== URLContext.#omitted;
+      }
+
+      get hasSearch() {
+        return this.search_start !== URLContext.#omitted;
+      }
+
+      get hasHash() {
+        return this.hash_start !== URLContext.#omitted;
+      }
+    }
+    return URLContext;
+  })();
+
+  function contextView(st) {
+    return {
+      __proto__: URLContextView.prototype,
+      href: st.href, protocol_end: st.protocol_end, username_end: st.username_end,
+      host_start: st.host_start, host_end: st.host_end, pathname_start: st.pathname_start,
+      search_start: st.search_start, hash_start: st.hash_start, port: st.port, scheme_type: st.scheme_type,
+    };
+  }
+
   class URL {
     #context;
-    #searchParams;
-    #searchParamsModified;
 
     static {
       isURLInstance = (value) => typeof value === 'object' && value !== null && #context in value;
 
+      // A URLSearchParams keeps its URL as its #context, as in node (the URL stays reachable
+      // while its searchParams is), and the hook finds the state here.
       setURLSearchParamsModified = (obj) => {
+        const st = obj.#context;
         // node: "When URLSearchParams changes, we lazily update URL on the next read/write for
         // performance."
-        obj.#searchParamsModified = true;
+        st.searchParamsModified = true;
 
         // node: "If URL has an existing search, remove it without cascading back to
         // URLSearchParams. Do this to avoid any internal confusion about whether URLSearchParams
         // or URL is up-to-date."
-        if (obj.#context.hasSearch) {
-          obj.#updateContext(n.update(obj.#context.href, updateActions.kSearch, '', urlComponents));
+        if (st.hasSearch) {
+          updateContext(st, n.update(st.href, updateActions.kSearch, '', urlComponents));
         }
       };
+
+      // The WebIDL members, added once with their final attributes: object-literal members are
+      // enumerable and configurable (methods also writable), named `toString`, `get href`, ...,
+      // with no prototype and not constructors, as node's after its defineProperties. A class
+      // member is not enumerable, and a re-define of its attributes moves URL.prototype (and URL)
+      // to dictionary mode in ep9_vm (props.rs OM-10): no construct IC for new URL, a SLOW get
+      // for url.href (R39 ticket A-2, F-1: U1 and U2 of tools/url-ref/README.md "The A-2 residual
+      // and class reads"). The members use the private names of this class body.
+      ObjectDefineProperties(this.prototype, ObjectGetOwnPropertyDescriptors({
+        toString() {
+          let st;
+          try {
+            st = this.#context;
+          } catch {
+            throw receiverError(this, '#<brand>');
+          }
+          // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
+          // we're in sync."
+          if (st.searchParamsModified) ensureSearchParamsUpdated(st);
+          return st.href;
+        },
+
+        get href() {
+          let st;
+          try {
+            st = this.#context;
+          } catch {
+            throw receiverError(this, '#<brand>');
+          }
+          // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
+          // we're in sync."
+          if (st.searchParamsModified) ensureSearchParamsUpdated(st);
+          return st.href;
+        },
+
+        set href(value) {
+          value = `${value}`;
+          const st = this.#context;
+          const href = n.update(st.href, updateActions.kHref, value, urlComponents);
+          if (!href) { throw new ERR_INVALID_URL(value); }
+          updateContext(st, href, true);
+        },
+
+        // readonly
+        get origin() {
+          const protocol = call(StringPrototypeSlice, this.#context.href, 0, this.#context.protocol_end);
+
+          // node: "Check if scheme_type is not `NOT_SPECIAL`"
+          if (this.#context.scheme_type !== 1) {
+            // node: "Check if scheme_type is `FILE`"
+            if (this.#context.scheme_type === 6) {
+              return 'null';
+            }
+            return `${protocol}//${this.host}`;
+          }
+
+          if (protocol === 'blob:') {
+            const path = this.pathname;
+            if (path.length > 0) {
+              try {
+                const out = new URL(path);
+                // node: "Only return origin of scheme is `http` or `https`. Otherwise return a new
+                // opaque origin (null)."
+                if (out.#context.scheme_type === 0 || out.#context.scheme_type === 2) {
+                  return `${out.protocol}//${out.host}`;
+                }
+              } catch {
+                // Do nothing.
+              }
+            }
+          }
+
+          return 'null';
+        },
+
+        get protocol() {
+          return call(StringPrototypeSlice, this.#context.href, 0, this.#context.protocol_end);
+        },
+
+        set protocol(value) {
+          const st = this.#context;
+          const href = n.update(st.href, updateActions.kProtocol, `${value}`, urlComponents);
+          if (href) {
+            updateContext(st, href);
+          }
+        },
+
+        get username() {
+          if (this.#context.protocol_end + 2 < this.#context.username_end) {
+            return call(StringPrototypeSlice, this.#context.href, this.#context.protocol_end + 2, this.#context.username_end);
+          }
+          return '';
+        },
+
+        set username(value) {
+          const st = this.#context;
+          const href = n.update(st.href, updateActions.kUsername, `${value}`, urlComponents);
+          if (href) {
+            updateContext(st, href);
+          }
+        },
+
+        get password() {
+          if (this.#context.host_start - this.#context.username_end > 0) {
+            return call(StringPrototypeSlice, this.#context.href, this.#context.username_end + 1, this.#context.host_start);
+          }
+          return '';
+        },
+
+        set password(value) {
+          const st = this.#context;
+          const href = n.update(st.href, updateActions.kPassword, `${value}`, urlComponents);
+          if (href) {
+            updateContext(st, href);
+          }
+        },
+
+        get host() {
+          let startsAt = this.#context.host_start;
+          if (this.#context.href[startsAt] === '@') {
+            startsAt++;
+          }
+          // node: "If we have an empty host, then the space between components.host_end and
+          // components.pathname_start may be occupied by /."
+          if (startsAt === this.#context.host_end) {
+            return '';
+          }
+          return call(StringPrototypeSlice, this.#context.href, startsAt, this.#context.pathname_start);
+        },
+
+        set host(value) {
+          const st = this.#context;
+          const href = n.update(st.href, updateActions.kHost, `${value}`, urlComponents);
+          if (href) {
+            updateContext(st, href);
+          }
+        },
+
+        get hostname() {
+          let startsAt = this.#context.host_start;
+          // node: "host_start might be "@" if the URL has credentials"
+          if (this.#context.href[startsAt] === '@') {
+            startsAt++;
+          }
+          return call(StringPrototypeSlice, this.#context.href, startsAt, this.#context.host_end);
+        },
+
+        set hostname(value) {
+          const st = this.#context;
+          const href = n.update(st.href, updateActions.kHostname, `${value}`, urlComponents);
+          if (href) {
+            updateContext(st, href);
+          }
+        },
+
+        get port() {
+          if (this.#context.hasPort) {
+            return `${this.#context.port}`;
+          }
+          return '';
+        },
+
+        set port(value) {
+          const st = this.#context;
+          const href = n.update(st.href, updateActions.kPort, `${value}`, urlComponents);
+          if (href) {
+            updateContext(st, href);
+          }
+        },
+
+        get pathname() {
+          let endsAt;
+          if (this.#context.hasSearch) {
+            endsAt = this.#context.search_start;
+          } else if (this.#context.hasHash) {
+            endsAt = this.#context.hash_start;
+          }
+          return call(StringPrototypeSlice, this.#context.href, this.#context.pathname_start, endsAt);
+        },
+
+        set pathname(value) {
+          const st = this.#context;
+          const href = n.update(st.href, updateActions.kPathname, `${value}`, urlComponents);
+          if (href) {
+            updateContext(st, href);
+          }
+        },
+
+        get search() {
+          let st;
+          try {
+            st = this.#context;
+          } catch {
+            throw receiverError(this, '#<brand>');
+          }
+          // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
+          // we're in sync."
+          if (st.searchParamsModified) ensureSearchParamsUpdated(st);
+          return getSearchFromContext(st);
+        },
+
+        set search(value) {
+          const st = this.#context;
+          const href = n.update(st.href, updateActions.kSearch, call(StringPrototypeToWellFormed, `${value}`), urlComponents);
+          if (href) {
+            updateContext(st, href, true);
+          }
+        },
+
+        // readonly
+        get searchParams() {
+          let st;
+          try {
+            st = this.#context;
+          } catch {
+            throw receiverError(this, '#searchParams');
+          }
+          // node: "Create URLSearchParams on demand to greatly improve the URL performance."
+          if (st.searchParams == null) {
+            st.searchParams = new URLSearchParams(getSearchFromContext(st));
+            setURLSearchParamsContext(st.searchParams, this);
+            st.searchParamsModified = false;
+          }
+          return st.searchParams;
+        },
+
+        get hash() {
+          if (!this.#context.hasHash || (this.#context.href.length - this.#context.hash_start <= 1)) {
+            return '';
+          }
+          return call(StringPrototypeSlice, this.#context.href, this.#context.hash_start);
+        },
+
+        set hash(value) {
+          const st = this.#context;
+          const href = n.update(st.href, updateActions.kHash, `${value}`, urlComponents);
+          if (href) {
+            updateContext(st, href);
+          }
+        },
+
+        toJSON() {
+          let st;
+          try {
+            st = this.#context;
+          } catch {
+            throw receiverError(this, '#<brand>');
+          }
+          // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
+          // we're in sync."
+          if (st.searchParamsModified) ensureSearchParamsUpdated(st);
+          return st.href;
+        },
+      }));
+
+      ObjectDefineProperties(this, ObjectGetOwnPropertyDescriptors({
+        parse(input, base = undefined) {
+          if (arguments.length === 0) {
+            throw new ERR_MISSING_ARGS('url');
+          }
+          const parsedURLObject = new URL(input, base, kParseURLSymbol);
+          return parsedURLObject.href ? parsedURLObject : null;
+        },
+
+        canParse(url, base = undefined) {
+          if (arguments.length === 0) {
+            throw new ERR_MISSING_ARGS('url');
+          }
+
+          if (typeof url !== 'string') {
+            url = `${url}`;
+          }
+
+          if (base !== undefined) {
+            return n.canParse(url, typeof base === 'string' ? base : `${base}`);
+          }
+
+          // node: "It is important to differentiate the canParse call statements since they resolve
+          // into different v8 fast api overloads." (ep9: one host function.)
+          return n.canParse(url);
+        },
+      }));
     }
 
     constructor(input, base = undefined, parseSymbol = undefined) {
@@ -1514,14 +1918,6 @@
       this.#context = href ? new URLContext(href) : new URLContext();
     }
 
-    static parse(input, base = undefined) {
-      if (arguments.length === 0) {
-        throw new ERR_MISSING_ARGS('url');
-      }
-      const parsedURLObject = new URL(input, base, kParseURLSymbol);
-      return parsedURLObject.href ? parsedURLObject : null;
-    }
-
     [customInspectSymbol](depth, opts) {
       if (typeof depth === 'number' && depth < 0)
         return this;
@@ -1543,321 +1939,15 @@
       obj.hash = this.hash;
 
       if (opts.showHidden) {
-        obj[contextForInspect] = this.#context;
+        obj[contextForInspect] = contextView(this.#context);
       }
 
       return `${constructor.name} ${inspect(obj, opts)}`;
-    }
-
-    #getSearchFromContext() {
-      if (!this.#context.hasSearch) return '';
-      let endsAt = this.#context.href.length;
-      if (this.#context.hasHash) endsAt = this.#context.hash_start;
-      if (endsAt - this.#context.search_start <= 1) return '';
-      return call(StringPrototypeSlice, this.#context.href, this.#context.search_start, endsAt);
-    }
-
-    #getSearchFromParams() {
-      if (!this.#searchParams?.size) return '';
-      return `?${this.#searchParams}`;
-    }
-
-    #ensureSearchParamsUpdated() {
-      // node: "URL is updated lazily to greatly improve performance when URLSearchParams is
-      // updated repeatedly. If URLSearchParams has been modified, reflect that back into URL,
-      // without cascading back."
-      if (this.#searchParamsModified) {
-        this.#searchParamsModified = false;
-        this.#updateContext(n.update(this.#context.href, updateActions.kSearch, this.#getSearchFromParams(), urlComponents));
-      }
-    }
-
-    /**
-     * Update the internal context state for URL.
-     * @param {string} href New href string from `n.update`.
-     * @param {boolean} [shouldUpdateSearchParams] If the update has potential to update search
-     *   params (href/search).
-     */
-    #updateContext(href, shouldUpdateSearchParams = false) {
-      const previousSearch = shouldUpdateSearchParams && this.#searchParams &&
-        (this.#searchParamsModified ? this.#getSearchFromParams() : this.#getSearchFromContext());
-
-      setURLContextFromBinding(this.#context, href);
-
-      if (this.#searchParams) {
-        // node: "If the search string has updated, URL becomes the source of truth, and we
-        // update URLSearchParams. Only do this when we're expecting it to have changed, otherwise
-        // a change to hash etc. would incorrectly compare the URLSearchParams state to the empty
-        // URL search state."
-        if (shouldUpdateSearchParams) {
-          const currentSearch = this.#getSearchFromContext();
-          if (previousSearch !== currentSearch) {
-            setURLSearchParams(this.#searchParams, currentSearch);
-            this.#searchParamsModified = false;
-          }
-        }
-
-        // node: "If we have a URLSearchParams, ensure that URL is up-to-date with any
-        // modification to it."
-        this.#ensureSearchParamsUpdated();
-      }
-    }
-
-    toString() {
-      // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
-      // we're in sync."
-      this.#ensureSearchParamsUpdated();
-      return this.#context.href;
-    }
-
-    get href() {
-      // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
-      // we're in sync."
-      this.#ensureSearchParamsUpdated();
-      return this.#context.href;
-    }
-
-    set href(value) {
-      value = `${value}`;
-      const href = n.update(this.#context.href, updateActions.kHref, value, urlComponents);
-      if (!href) { throw new ERR_INVALID_URL(value); }
-      this.#updateContext(href, true);
-    }
-
-    // readonly
-    get origin() {
-      const protocol = call(StringPrototypeSlice, this.#context.href, 0, this.#context.protocol_end);
-
-      // node: "Check if scheme_type is not `NOT_SPECIAL`"
-      if (this.#context.scheme_type !== 1) {
-        // node: "Check if scheme_type is `FILE`"
-        if (this.#context.scheme_type === 6) {
-          return 'null';
-        }
-        return `${protocol}//${this.host}`;
-      }
-
-      if (protocol === 'blob:') {
-        const path = this.pathname;
-        if (path.length > 0) {
-          try {
-            const out = new URL(path);
-            // node: "Only return origin of scheme is `http` or `https`. Otherwise return a new
-            // opaque origin (null)."
-            if (out.#context.scheme_type === 0 || out.#context.scheme_type === 2) {
-              return `${out.protocol}//${out.host}`;
-            }
-          } catch {
-            // Do nothing.
-          }
-        }
-      }
-
-      return 'null';
-    }
-
-    get protocol() {
-      return call(StringPrototypeSlice, this.#context.href, 0, this.#context.protocol_end);
-    }
-
-    set protocol(value) {
-      const href = n.update(this.#context.href, updateActions.kProtocol, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    get username() {
-      if (this.#context.protocol_end + 2 < this.#context.username_end) {
-        return call(StringPrototypeSlice, this.#context.href, this.#context.protocol_end + 2, this.#context.username_end);
-      }
-      return '';
-    }
-
-    set username(value) {
-      const href = n.update(this.#context.href, updateActions.kUsername, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    get password() {
-      if (this.#context.host_start - this.#context.username_end > 0) {
-        return call(StringPrototypeSlice, this.#context.href, this.#context.username_end + 1, this.#context.host_start);
-      }
-      return '';
-    }
-
-    set password(value) {
-      const href = n.update(this.#context.href, updateActions.kPassword, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    get host() {
-      let startsAt = this.#context.host_start;
-      if (this.#context.href[startsAt] === '@') {
-        startsAt++;
-      }
-      // node: "If we have an empty host, then the space between components.host_end and
-      // components.pathname_start may be occupied by /."
-      if (startsAt === this.#context.host_end) {
-        return '';
-      }
-      return call(StringPrototypeSlice, this.#context.href, startsAt, this.#context.pathname_start);
-    }
-
-    set host(value) {
-      const href = n.update(this.#context.href, updateActions.kHost, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    get hostname() {
-      let startsAt = this.#context.host_start;
-      // node: "host_start might be "@" if the URL has credentials"
-      if (this.#context.href[startsAt] === '@') {
-        startsAt++;
-      }
-      return call(StringPrototypeSlice, this.#context.href, startsAt, this.#context.host_end);
-    }
-
-    set hostname(value) {
-      const href = n.update(this.#context.href, updateActions.kHostname, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    get port() {
-      if (this.#context.hasPort) {
-        return `${this.#context.port}`;
-      }
-      return '';
-    }
-
-    set port(value) {
-      const href = n.update(this.#context.href, updateActions.kPort, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    get pathname() {
-      let endsAt;
-      if (this.#context.hasSearch) {
-        endsAt = this.#context.search_start;
-      } else if (this.#context.hasHash) {
-        endsAt = this.#context.hash_start;
-      }
-      return call(StringPrototypeSlice, this.#context.href, this.#context.pathname_start, endsAt);
-    }
-
-    set pathname(value) {
-      const href = n.update(this.#context.href, updateActions.kPathname, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    get search() {
-      // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
-      // we're in sync."
-      this.#ensureSearchParamsUpdated();
-      return this.#getSearchFromContext();
-    }
-
-    set search(value) {
-      const href = n.update(this.#context.href, updateActions.kSearch, call(StringPrototypeToWellFormed, `${value}`), urlComponents);
-      if (href) {
-        this.#updateContext(href, true);
-      }
-    }
-
-    // readonly
-    get searchParams() {
-      // node: "Create URLSearchParams on demand to greatly improve the URL performance."
-      if (this.#searchParams == null) {
-        this.#searchParams = new URLSearchParams(this.#getSearchFromContext());
-        setURLSearchParamsContext(this.#searchParams, this);
-        this.#searchParamsModified = false;
-      }
-      return this.#searchParams;
-    }
-
-    get hash() {
-      if (!this.#context.hasHash || (this.#context.href.length - this.#context.hash_start <= 1)) {
-        return '';
-      }
-      return call(StringPrototypeSlice, this.#context.href, this.#context.hash_start);
-    }
-
-    set hash(value) {
-      const href = n.update(this.#context.href, updateActions.kHash, `${value}`, urlComponents);
-      if (href) {
-        this.#updateContext(href);
-      }
-    }
-
-    toJSON() {
-      // node: "Updates to URLSearchParams are lazily propagated to URL, so we need to check
-      // we're in sync."
-      this.#ensureSearchParamsUpdated();
-      return this.#context.href;
-    }
-
-    static canParse(url, base = undefined) {
-      if (arguments.length === 0) {
-        throw new ERR_MISSING_ARGS('url');
-      }
-
-      if (typeof url !== 'string') {
-        url = `${url}`;
-      }
-
-      if (base !== undefined) {
-        return n.canParse(url, typeof base === 'string' ? base : `${base}`);
-      }
-
-      // node: "It is important to differentiate the canParse call statements since they resolve
-      // into different v8 fast api overloads." (ep9: one host function.)
-      return n.canParse(url);
     }
   }
 
   ObjectDefineProperties(URL.prototype, {
     [SymbolToStringTag]: { __proto__: null, configurable: true, value: 'URL' },
-    toString: kEnumerableProperty,
-    href: kEnumerableProperty,
-    origin: kEnumerableProperty,
-    protocol: kEnumerableProperty,
-    username: kEnumerableProperty,
-    password: kEnumerableProperty,
-    host: kEnumerableProperty,
-    hostname: kEnumerableProperty,
-    port: kEnumerableProperty,
-    pathname: kEnumerableProperty,
-    search: kEnumerableProperty,
-    searchParams: kEnumerableProperty,
-    hash: kEnumerableProperty,
-    toJSON: kEnumerableProperty,
-  });
-
-  ObjectDefineProperties(URL, {
-    canParse: {
-      __proto__: null,
-      configurable: true,
-      writable: true,
-      enumerable: true,
-    },
-    parse: {
-      __proto__: null,
-      configurable: true,
-      writable: true,
-      enumerable: true,
-    },
   });
 
   function toUSVString(value) {
