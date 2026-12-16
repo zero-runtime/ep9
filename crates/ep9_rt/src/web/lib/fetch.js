@@ -207,12 +207,44 @@
       if (s !== null) {
         const list = s.list;
         const out = [];
-        for (let i = 0; i < list.length; i++) out[i] = list[i];
+        for (let i = 0; i < list.length; i += 2) {
+          const value = list[i + 1];
+          // undici copies entriesList: one joined value per name, which fill then trims. The
+          // trim changes a join only when it ends in an empty value (", " or "; " at the end).
+          if (value === '') return combineList(list);
+          out[i] = list[i];
+          out[i + 1] = value;
+        }
         return out;
       }
     }
     if (typeof iterator === 'function') return convertSequence(v, iterator, prefix, argument);
     return convertRecord(v, prefix, argument);
+  }
+
+  // undici HeadersList.entriesList of the header list `list`, flat: one pair per name with its
+  // values joined (", "; "; " for cookie), each set-cookie value its own pair.
+  function combineList(list) {
+    const out = [];
+    for (let i = 0; i < list.length; i += 2) {
+      const name = list[i];
+      let at = out.length;
+      if (name !== 'set-cookie') {
+        for (let j = 0; j < out.length; j += 2) {
+          if (out[j] === name) {
+            at = j;
+            break;
+          }
+        }
+      }
+      if (at === out.length) {
+        out[at] = name;
+        out[at + 1] = list[i + 1];
+      } else {
+        out[at + 1] = out[at + 1] + (name === 'cookie' ? '; ' : ', ') + list[i + 1];
+      }
+    }
+    return out;
   }
 
   // webidl sequence<sequence<ByteString>>, flat.
