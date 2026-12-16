@@ -1,6 +1,6 @@
 # ep9 fuzz targets
 
-16 cargo-fuzz targets (front end, the front end on a small worker, regexp, unit loader, A1, URL), in their own
+17 cargo-fuzz targets (front end, the front end on a small worker, regexp, unit loader, A1, URL, HTTP), in their own
 workspace on the nightly of `rust-toolchain.toml` (the root `Cargo.toml` excludes `fuzz`). Plan:
 docs/plan/10-quality.md section 4 ("Front end (source -> verified bytecode)": no panics, no aborts,
 the bytecode verifier passes); budget 24 CPU-h at M1 (plan v9 V9-D24).
@@ -247,3 +247,20 @@ calls the hidden `ep9_url::simd::fuzz_twin` (the same build only). [2026-12-14: 
 | `url_fast_paths` | the simple absolute and relative fast paths of `ep9_url` (`src/fast.rs`), the mirror of ada's `simple_absolute.cc`: a candidate from ada's lists, the raw bytes after `http://` or `https://`, ada's 22 anchors; `parse_with` equals the general parser (both fail, or the same URL), a fast path alone (no gate) gives a valid ASCII URL equal to the general one or declines; each URL parses again to itself and `set_href` of its href keeps it | bytes 0-4: the list index of the scheme, host, path, query and fragment; byte 5: flags (bit 0: an insert of a length byte mod 25, a position byte and the bytes; bit 1: a position byte and a byte to set; bit 2: also against 3 fixed bases, and the raw input with no prefix against them: the relative fast path); the rest: the raw input (at most 512 bytes) |
 | `url_simd` | the SIMD bodies of `ep9_url` (`src/simd/`, phase U5b; ep9's own rule): every body of the 4 tables (url-tabs, url-delim, url-scan, url-pct) that the CPU and the build can run, each function against its scalar twin: the index, the flags or the bytes, exactly (the compare of the crate's twin tests) | bytes 0-1: the start (u16 LE, mod the length of the rest + 1); the rest: the bytes to scan (at most 8,192) |
 | `url_pattern` | `ep9_url::pattern` (phase U6b): `UrlPattern::new`, `exec`, `test`, `test_components` and `match`, the mirror of ada's `url_pattern.cc` with a regex provider that runs no regex (a hash of the source and the input decides a match): 2 pattern strings (one from the input) alone, with a base and with the options; 4 inits (one member with a base, all members, a baseURL member, a subset); for each pattern the getters, and `exec` and `test` on a test input (alone, with a base, as an init pathname), which must agree; each regex source and component input is ASCII | byte 0: flags (bit 0: ignore case; bits 1-3: the member of the one-member init), byte 1: the subset mask, then 26 pieces cut at NUL, each byte mod 128 (see the target's doc) |
+
+## HTTP target (seed replay only)
+
+The HTTP/1.1 request parser `crates/ep9_http` (R40 W4-3, section 3.2; ep9's own target, no fuzz code
+of llhttp or node is copied). `fuzz-smoke` builds `http_feed` and replays its seeds (`FUZZ_REPLAY`
+of ci.yml: `-runs=0`, no mutation); it joins `FUZZ_SMOKE` only after a first clean mutation run, an
+uncounted VM run of the orchestrator (route HTTP-FUZZ-FIRST). `run.sh` gives every `http_*` target
+`dict/http.dict` (own entries: methods, versions, line ends, the framing fields, chunk lines). Its
+seeds in `seeds/http_feed/` come from the vector files of the crate
+(`crates/ep9_http/data/make-seeds.py`: flags 0, no cut, then the input of one case; `--check`
+compares the committed blobs); `.gitattributes` keeps them binary, so their CR LF bytes stay. The
+checks are in `crates/ep9_http/tests/support/audit.rs`, which the target takes with `#[path]`; the
+crate test `tests/mutation.rs` runs them on 200,000 seeded inputs (20,000 in debug).
+
+| Target | Entry | Input form |
+|---|---|---|
+| `http_feed` | `ep9_http::Conn` (`feed`, `next`, `release`) on the whole input and again in cuts: the 2 transcripts are equal; each accepted head passes a plain rescan of rules F1 to F21; each body equals a plain reading of the input; a `Reject` is 400, 413, 431 or 505 and sticky, a `Close` is sticky; at most 2 x (data length) + 16 events | byte 0: flags (bit 0: tiny limits, head 256, headers 8, body 512; bit 1: the Host rule off); byte 1: k (k mod 9 cuts); k cut offsets (u16 LE, each mod the data length + 1); then the data |

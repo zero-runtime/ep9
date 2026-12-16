@@ -20,6 +20,7 @@ members = ["."]
 libfuzzer-sys = "=0.4.13"
 ep9_bytecode = { path = "../crates/ep9_bytecode" }
 ep9_frontend = { path = "../crates/ep9_frontend" }
+ep9_http = { path = "../crates/ep9_http" }
 ep9_regexp = { path = "../crates/ep9_regexp" }
 ep9_rx1 = { path = "../crates/ep9_rx1" }
 ep9_unit = { path = "../crates/ep9_unit" }
@@ -147,6 +148,15 @@ bench = false
 [[bin]]
 name = "url_pattern"
 path = "fuzz_targets/url_pattern.rs"
+test = false
+doc = false
+bench = false
+
+# The HTTP/1.1 request parser ep9_http (R40 W4-3). CI builds it and replays its seeds
+# (-runs=0); it joins FUZZ_SMOKE only after a first clean mutation run (route HTTP-FUZZ-FIRST).
+[[bin]]
+name = "http_feed"
+path = "fuzz_targets/http_feed.rs"
 test = false
 doc = false
 bench = false
