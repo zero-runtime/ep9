@@ -13,7 +13,7 @@ FETCH-CUT-1.
 | G2 | `structuredClone` of a Headers, Request or Response | `DataCloneError` | a plain object (the private state is not read) | O-2: a brand check in `crates/ep9_rt/src/clone/write.rs` (the URL form) |
 | G3 | `util.inspect`, `console.log` of the 3 classes; the key `nodejs.util.inspect.custom` on their prototypes | node's custom forms | the plain object form; no such key | O-3 |
 | G4 | `blob()`, `formData()` | Blob, FormData | a rejected TypeError `ep9_rt: Request.prototype.blob is not in the MVP` (same form for each) | O-4, M6 |
-| G5 | `signal` (getter, RequestInit) | AbortSignal | the getter throws; a `signal` other than undefined or null throws (`ep9_rt: Request.prototype.signal is not in the MVP`) | O-4, M6 |
+| G5 | `signal` (getter, RequestInit) | AbortSignal; a Request as the init gives its signal to the new Request | the getter throws; a `signal` other than undefined or null throws (`ep9_rt: Request.prototype.signal is not in the MVP`); a Request as the init gives no signal; `for...in` or another read of every key of a Request throws at `signal` | O-4, M6 |
 | G6 | `Response.error`, `Response.redirect` | a Response (immutable headers) | TypeError `ep9_rt: Response.error is not in the MVP` (and `Response.redirect`); no header guard modes | O-4, M6 |
 | G7 | the body stream | a ReadableStream (`getReader`, `tee`, `pipeTo`, async iteration); a stream or an async iterable as a body | a handle object (`[object ReadableStream]`, `locked`); its stream methods and an async-iterable body throw `ep9_rt: ReadableStream is not in the MVP`; no `ReadableStream` global | O-4, M6 |
 | G8 | the time of a body read | settles after some jobs (a stream read) | settles at once | none (programs must not print job order; the twin rules) |
@@ -26,7 +26,7 @@ FETCH-CUT-1.
 | G15 | the built-ins of `lib/fetch.js` | undici is lazy too; it takes its built-ins at its load | taken at the first read of a fetch global, after user code: a patch of a taken built-in before that read reaches the lib (the lib uses host functions, not `TextEncoder`, `TextDecoder` or `URL`) | none |
 | G16 | `Response.json(data, null)` | V8's TypeError of `init.status` on null | a TypeError with V8's text | none |
 | G17 | the HONO-SET pin | R40 names `third_party/npm-pins.txt` | hono 5.0.3 vendored (`crates/ep9_rt/tests/hono/VENDOR.md`) | O-5 |
-| G18 | 7 WPT fetch files (the WPT table below) | the node counts | lower counts, or the run stops with exit 1 | not read: the next step prints the names of the failed tests in `crates/ep9_rt/tests/wpt_fetch/run.js`, then one row for each real difference |
+| G18 | 6 WPT fetch files (the WPT table below) | the node counts | lower counts, or the run stops with exit 1 | the causes under the WPT table (`crates/ep9_rt/tests/wpt_fetch.rs` prints the failed tests); the 4 files that stop with exit 1: not read (the run drops stderr) |
 
 ## WPT (information, not a gate)
 
@@ -34,9 +34,9 @@ FETCH-CUT-1.
 --locked --target-dir target --release --test wpt_fetch -- --ignored --nocapture`
 (`crates/ep9_rt/tests/wpt_fetch.rs`: 23 files of `fetch/api/headers`, `request`, `response`).
 
-Counts (seen once on the arm64 VM, release, at the commit of `crates/ep9_rt/tests/wpt_fetch.rs`;
-WPT at the pin of `third_party/wpt-fetch.commit`; one test file is one row; "exit 1" = the run
-stopped with exit code 1 before the end):
+Counts (seen on the arm64 VM, release, at head 28094809, after the fix of review A-F1; WPT at
+the pin of `third_party/wpt-fetch.commit`; one test file is one row; "exit 1" = the run stopped
+with exit code 1 before the end):
 
 | File (under `fetch/api/`) | ep9 pass/total | node pass/total | Same as node |
 |---|---|---|---|
@@ -53,9 +53,9 @@ stopped with exit code 1 before the end):
 | `request/request-init-002.any.js` | 0/1, exit 1 | 0/8 | no (G18) |
 | `request/request-init-003.any.js` | not at the pin | not at the pin | - |
 | `request/request-structure.any.js` | 0/0, exit 1 | 0/0, exit 1 | yes (the file does not run in either) |
-| `request/request-headers.any.js` | 0/61 | 0/61 | yes |
+| `request/request-headers.any.js` | 0/61 | 0/61 | yes (no test passes in either) |
 | `request/request-consume-empty.any.js` | 0/0, exit 1 | 0/14 | no (G18) |
-| `request/request-constructor-init-body-override.any.js` | 1/2 | 2/2 | no (G18) |
+| `request/request-constructor-init-body-override.any.js` | 2/2 | 2/2 | yes |
 | `request/request-error.any.js` | 17/22 | 17/22 | yes |
 | `response/response-init-001.any.js` | 9/9 | 9/9 | yes |
 | `response/response-init-002.any.js` | 1/1, exit 1 | 8/8 | no (G18) |
@@ -63,7 +63,15 @@ stopped with exit code 1 before the end):
 | `response/response-error.any.js` | 10/10 | 10/10 | yes |
 | `response/response-static-json.any.js` | 16/16 | 16/16 | yes |
 | `response/response-clone.any.js` | 3/21 | 5/21 | no (G18) |
-| total | 146/242 | 178/284 | 14 of 21 files the same |
+| total | 147/242 | 178/284 | 15 of 21 files the same (3 of them pass no test in either) |
 
-G18: the cause of these 7 differences was not read in this cut (the run prints counts only).
-For `headers-record.any.js`, G10 (the Proxy form of a record) is a candidate, not a seen cause.
+G18, the causes seen in the failed tests of that run:
+
+- `request-constructor-init-body-override.any.js`: was 1/2 at the first count; the cause was
+  review A-F1 (a Request as the init threw at its `signal`); 2/2 after the fix.
+- `headers-record.any.js`: G10. The tests read the traps of a Proxy record: node calls
+  `getOwnPropertyDescriptor` for each key after `ownKeys`; ep9 calls `ownKeys` only and keeps a
+  non-enumerable symbol key.
+- `response-clone.any.js`: G7 and G13 (`ReadableStream`, `fetch`).
+- `request-init-002`, `request-consume-empty`, `response-init-002`, `response-consume-empty`:
+  the ep9 run stops with exit 1 (cause not read: the run drops stderr; candidates: G4, G7).

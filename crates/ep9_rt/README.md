@@ -316,9 +316,9 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   handle object (`[object ReadableStream]`, `locked`) made at its first read; `new Response(
   res.body, res)` shares its state, as hono does, so a read of one sets `bodyUsed` on both.
 - Not in this cut (TypeError `ep9_rt: <name> is not in the MVP`): `blob`, `formData` (a
-  rejected promise), `Request.prototype.signal` and a `signal` in RequestInit, `Response.error`,
-  `Response.redirect`, the stream methods of the handle and an async iterable body; no `fetch()`.
-  The gap ledger: `docs/plan/notes/mvp-fetch-gaps.md`.
+  rejected promise), `Request.prototype.signal` and a `signal` in RequestInit (a Request as the
+  init gives no signal), `Response.error`, `Response.redirect`, the stream methods of the handle
+  and an async iterable body; no `fetch()`. The gap ledger: `docs/plan/notes/mvp-fetch-gaps.md`.
 - `atob`, `btoa` (`src/web/base64.rs`: node's forgiving-base64 and its errors), `performance`
   (`src/web/performance.rs`: node's accessor; `now()` only) and `global` (`=== globalThis`) are
   made at the bootstrap with node's attributes.
