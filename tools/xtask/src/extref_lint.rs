@@ -157,6 +157,9 @@ pub(crate) const VM_STACK: &[(&str, &str)] = &[
     // `RETURN_PC` slot of the VM register stack; `restore_return_pc` writes the saved word
     // back with no encoding.
     ("crates/ep9_vm/src/native.rs", "exit_as_return_pc"),
+    // T1 CALL car: the resume marker R in the text of form T code as the return pc of the
+    // lowest frame that `call_push` (RuntimeTable entry 22) pushed, the `RETURN_PC` slot.
+    ("crates/ep9_vm/src/native.rs", "resume_as_return_pc"),
 ];
 
 /// The macros that build or hide a name, so that a token rule never sees it (finding

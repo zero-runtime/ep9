@@ -2835,8 +2835,8 @@ native_fns! {
                         core::ptr::eq(low.return_pc(), end),
                         "the lowest new frame returns to the next instruction"
                     );
-                    // SAFETY: a header slot of the live frame `low`.
-                    unsafe { *low.0.offset(slot::RETURN_PC) = crate::frame::native_of(marker) };
+                    // SAFETY: `low` is a live frame and R a resume marker (caller contract).
+                    unsafe { resume_as_return_pc(low.0, marker) };
                 }
                 None => {
                     // The arm of a call pushes no other frames: a VM bug. The frames above
@@ -2881,4 +2881,20 @@ unsafe fn step_return_pc(fp: *mut u64) -> u64 {
         // SAFETY: caller contract.
         unsafe { exit_as_return_pc(fp) }
     }
+}
+
+// ---- the T1 CALL car: the resume marker as a return pc (entry 22) --------------------------
+//
+// At the end of the file, so no cited line above moves.
+
+/// Writes the resume marker R as the return pc of frame `fp`: the `RETURN_PC` slot of the VM
+/// register stack, not a heap cell (`rt_call_push` does it for the lowest frame that the arm
+/// of a call pushed). The extref lint names this function in its VM stack list (H25).
+///
+/// # Safety
+/// `fp` is a live frame, and `marker` a resume marker in the text of form T code (the frame
+/// returns through the 0xFB stub to the pad right after it).
+unsafe fn resume_as_return_pc(fp: *mut u64, marker: *const u8) {
+    // SAFETY: caller contract: the header slot of a live frame.
+    unsafe { *fp.offset(slot::RETURN_PC) = crate::frame::native_of(marker) };
 }
