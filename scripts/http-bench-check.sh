@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # The check of the HTTP bench kit tools/bench/http (R40 W4-0, W4-1) for the VM queue and the Mac.
 # A check run, not a read: every size is tiny and the numbers are information only.
-#   bash scripts/http-bench-check.sh b0 <ep9rt path | none>
+#   bash scripts/http-bench-check.sh b0 <ep9rt path | none> [<gc n>]
 #     1 the kit tests (node --test shim.test.mjs b0.test.mjs)
 #     2 shim-check: node native (the expected text) = node shim = ep9rt shim
 #     3 per case HR1-HR5, b0.mjs check: node native (expected) = node shim = node --jitless shim
 #       = ep9rt shim
+#     3g ep9rt --gc-stress=<gc n> (default 100: a collection before every n-th allocation and the
+#       heap verifier after each): shim-check = node native; per case a b0.mjs run of 100 calls =
+#       node native's run (the texts and the b0 line but its time)
 #     4 b0-run.mjs cells with 5 cells (4 with no ep9rt): rounds 6, warm 100, iters 1000; summary
+#   bash scripts/http-bench-check.sh tiers <calls>
+#     per case HR1-HR5, node with its JIT and node's classes, then the shim: b0-tiers.mjs (the B0
+#     loop <calls> times under --trace-opt --trace-deopt), the tier changes that fall in the timed
+#     calls (20,000) for some warm counts. Information for the B0 warm count (review finding A3)
 #   bash scripts/http-bench-check.sh n0 <hello path>
 #     1 the kit tests (node --test n0.test.mjs)
 #     2 n0.mjs check: the node server (NODE_ENV=production) on HR1-HR5; then node and the hello
@@ -14,16 +21,17 @@
 #     3 n0.mjs rounds: node against node-aa, routes HR1,HR4, row 1core=2 (no pin with no
 #       taskset), client 8-15 (none below 16 cpus), warm 1, measure 1, rounds 6; n0.mjs headroom:
 #       rounds 3, warm 1, measure 1; summary
-# Each step has a time limit (timeout). The run goes on after a failed step and prints each
+# Each line names node's binary and its sha256 (the pin check of the VM jobs). Each step has a
+# time limit (timeout). The run goes on after a failed step and prints each
 # result; the exit is 0 only when every step passed (every text equal, no cell REFUSED or FAILED).
 # Needs node and the npm packages (bash scripts/sync-http-bench.sh npm; n0: all, for oha) first.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 kit="$root/tools/bench/http"
-usage() { echo "usage: bash scripts/http-bench-check.sh b0 <ep9rt path | none> | n0 <hello path>" >&2; exit 2; }
-[ $# -eq 2 ] || usage
-part="$1"
-case "$part" in b0 | n0) ;; *) usage ;; esac
+usage() { echo "usage: bash scripts/http-bench-check.sh b0 <ep9rt path | none> [<gc n>] | n0 <hello path> | tiers <calls>" >&2; exit 2; }
+part="${1:-}"
+case "$part:$#" in b0:2 | b0:3 | n0:2 | tiers:2) ;; *) usage ;; esac
+case "${3:-1}" in '' | 0 | *[!0-9]*) usage ;; esac
 bad=0
 step() { echo "HTTP-CHECK $part: $*"; }
 pass() { step "PASS $*"; }
@@ -32,12 +40,14 @@ abspath() { case "$1" in /*) echo "$1" ;; *) echo "$root/$1" ;; esac; }
 
 [ -d "$kit/node_modules/hono" ] || { step "FAIL no tools/bench/http/node_modules/hono: run bash scripts/sync-http-bench.sh npm first"; exit 1; }
 NODE="$(command -v node)" || { step "FAIL no node on PATH"; exit 1; }
-step "node $("$NODE" --version) ($NODE), v8 $("$NODE" -p process.versions.v8)"
+node_real="$(readlink -f "$NODE" 2> /dev/null || echo "$NODE")"
+if command -v sha256sum > /dev/null; then node_sha="$(sha256sum "$node_real" | cut -c1-64)"; else node_sha="$(shasum -a 256 "$node_real" | cut -c1-64)"; fi
+step "node $("$NODE" --version) ($NODE -> $node_real, sha256 $node_sha), v8 $("$NODE" -p process.versions.v8)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/http-check.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 check_b0() {
-  local ep9rt="$1" e9="" c t
+  local ep9rt="$1" gcn="${2:-100}" e9="" c t
   if [ "$ep9rt" != none ]; then
     e9="$(abspath "$ep9rt")"
     [ -x "$e9" ] || { failstep "ep9rt $e9 is not an executable file"; return; }
@@ -88,6 +98,37 @@ check_b0() {
     done
     [ "$ok" = 1 ] && pass "3 $k: the check text of node-shim, node-jitless-shim${e9:+, ep9rt-shim} = node native ($(head -1 "$work/$k-native.txt"))"
   done
+
+  if [ -n "$e9" ]; then
+    # 3g: the kit JS on ep9rt under --gc-stress; each output = node native's (the time aside).
+    if [ ! -f "$work/sc-native.txt" ]; then
+      failstep "3g shim-check under --gc-stress=$gcn: no node native text (step 2)"
+    elif ! timeout -k 10 600 "$e9" --gc-stress="$gcn" "$kit/shim-check.mjs" shim > "$work/sc-gc.txt" 2> "$work/sc-gc.err"; then
+      tail -5 "$work/sc-gc.err"; failstep "3g shim-check: ep9rt --gc-stress=$gcn exited not 0"
+    elif ! diff -u "$work/sc-native.txt" "$work/sc-gc.txt" > "$work/sc-gc.diff"; then
+      head -40 "$work/sc-gc.diff"; failstep "3g shim-check: ep9rt --gc-stress=$gcn differs from node native"
+    else
+      pass "3g shim-check: ep9rt --gc-stress=$gcn = node native"
+    fi
+    local nb gb
+    for k in HR1 HR2 HR3 HR4 HR5; do
+      if ! timeout -k 10 120 "$NODE" "$kit/b0.mjs" "$k" native 0 100 > "$work/$k-nt.txt" 2> "$work/$k-nt.err"; then
+        tail -5 "$work/$k-nt.err"; failstep "3g $k: node native b0.mjs 0 100 exited not 0"; continue
+      fi
+      if ! timeout -k 10 600 "$e9" --gc-stress="$gcn" "$kit/b0.mjs" "$k" shim 0 100 > "$work/$k-gc.txt" 2> "$work/$k-gc.err"; then
+        tail -5 "$work/$k-gc.err"; failstep "3g $k: ep9rt --gc-stress=$gcn b0.mjs 0 100 exited not 0"; continue
+      fi
+      nb="$(sed -n 's/^b0 ns=[0-9]* //p' "$work/$k-nt.err")"
+      gb="$(sed -n 's/^b0 ns=[0-9]* //p' "$work/$k-gc.err")"
+      if ! diff -u "$work/$k-nt.txt" "$work/$k-gc.txt" > "$work/$k-gc.diff"; then
+        head -30 "$work/$k-gc.diff"; failstep "3g $k: ep9rt --gc-stress=$gcn b0.mjs text differs from node native"
+      elif [ -z "$nb" ] || [ "$nb" != "$gb" ]; then
+        failstep "3g $k: ep9rt --gc-stress=$gcn b0 line '$gb', node native '$nb'"
+      else
+        pass "3g $k: ep9rt --gc-stress=$gcn b0.mjs 0 100 = node native (text and '$gb')"
+      fi
+    done
+  fi
 
   local cells=(--cell "node=native:$NODE" --cell "node-jitless=native:$NODE,--jitless" --cell "node-shim=shim:$NODE" --cell "node-jitless-shim=shim:$NODE,--jitless")
   [ -n "$e9" ] && cells+=(--cell "ep9rt-shim=shim:$e9")
@@ -153,6 +194,30 @@ check_n0() {
   fi
 }
 
-if [ "$part" = b0 ]; then check_b0 "$2"; else check_n0 "$2"; fi
+check_tiers() {
+  local calls="$1" k m name r
+  case "$calls" in '' | 0 | *[!0-9]*) usage ;; esac
+  for k in HR1 HR2 HR3 HR4 HR5; do
+    for m in native shim; do
+      name=node; [ "$m" = shim ] && name=node-shim
+      if ! timeout -k 10 900 "$NODE" --allow-natives-syntax --trace-opt --trace-deopt "$kit/b0-tiers.mjs" run "$k" "$m" "$calls" 1000 \
+        > "$work/tiers-$k-$m.txt" 2> "$work/tiers-$k-$m.err"; then
+        tail -5 "$work/tiers-$k-$m.err"; failstep "tiers $k $name: b0-tiers.mjs run exited not 0"; continue
+      fi
+      if r="$("$NODE" "$kit/b0-tiers.mjs" read "$work/tiers-$k-$m.txt" 20000 5000,10000,20000,30000,50000,100000 2>&1)"; then
+        step "INFO $k $name: $r"
+      else
+        failstep "tiers $k $name: $r"
+      fi
+    done
+  done
+  echo "HTTP-CHECK tiers: A TRACE, NOT A READ (information for the B0 warm count)"
+}
+
+case "$part" in
+  b0) check_b0 "$2" "${3:-100}" ;;
+  n0) check_n0 "$2" ;;
+  tiers) check_tiers "$2" ;;
+esac
 step "END bad=$bad"
 [ "$bad" = 0 ]
