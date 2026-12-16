@@ -1203,7 +1203,9 @@ pub(crate) enum Why {
 /// One reference where ep9 and oxc resolve to different declarations.
 #[derive(Debug)]
 pub(crate) struct Mismatch {
+    /// The span of the reference: `at..end`.
     pub(crate) at: u32,
+    pub(crate) end: u32,
     pub(crate) name: String,
     pub(crate) ep9: Option<u32>,
     pub(crate) oxc: Option<u32>,
@@ -1262,6 +1264,7 @@ pub(crate) fn oxc_mismatches(fe: &FrontEnd<'_>, a: &ScopeAnalysis) -> (Vec<Misma
             };
             mismatches.push(Mismatch {
                 at: mine.span.start,
+                end: mine.span.end,
                 name: a.name(mine.name).to_owned(),
                 ep9: ours,
                 oxc: theirs,
