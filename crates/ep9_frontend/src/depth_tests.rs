@@ -1151,6 +1151,27 @@ fn names_after<'s>(body: &'s str, prefix: &str) -> Vec<&'s str> {
         .collect()
 }
 
+/// `body` with no white space before a `.`, so a method call that rustfmt wraps reads as one
+/// call: `visitor\n    .visit_x(..)` is `visitor.visit_x(..)` (oxc_ast_visit 0.163.0:
+/// `walk_array_assignment_target_element`).
+fn join_chains(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut space = String::new();
+    for c in body.chars() {
+        if c.is_whitespace() {
+            space.push(c);
+            continue;
+        }
+        if c != '.' {
+            out.push_str(&space);
+        }
+        space.clear();
+        out.push(c);
+    }
+    out.push_str(&space);
+    out
+}
+
 /// The functions of `text` whose head line starts with `head` (at 4 spaces), each with the
 /// name after `head` and the body up to the first line `    }`.
 fn fn_bodies<'s>(text: &'s str, head: &str) -> Vec<(&'s str, String)> {
@@ -1215,6 +1236,7 @@ fn visit_graph(text: &str) -> VisitGraph {
         counted: std::collections::BTreeSet::new(),
     };
     for (name, body) in &bodies {
+        let body = &join_chains(body);
         assert!(
             names_after(body, "walk_").is_empty(),
             "walk_{name} calls a walk directly"
