@@ -819,31 +819,72 @@ fn on_data_gets_a_part_request_again_only_with_new_bytes() {
     );
 }
 
+/// What the read rule without `!has_out()` would do now on the connection `id` (N13): Some(the
+/// bytes queued) if it would read and call `on_data` with bytes left to write. That is: open,
+/// not paused, not closing, no EOF, bytes queued, and bytes there to read (a peek: it takes
+/// none).
+fn read_without_out_rule(net: &Net, id: u32) -> Option<usize> {
+    let Some(Slot::Conn(c)) = net.slots.get(index(id)) else {
+        return None;
+    };
+    let st = &c.st;
+    // `ConnState::takes_data` without `!self.has_out()`, at a time when bytes are queued.
+    if st.paused || st.closing || st.failed || st.eof || !st.has_out() {
+        return None;
+    }
+    let mut b = [0u8; 1];
+    let mut buf = tokio::io::ReadBuf::new(&mut b);
+    // The waker of the connection: a wake from this peek starts a pass with nothing new to do.
+    match c
+        .stream
+        .poll_peek(&mut Context::from_waker(&c.src.waker), &mut buf)
+    {
+        Poll::Ready(Ok(n)) if n > 0 => Some(st.outbuf.len() - st.out_at),
+        _ => None,
+    }
+}
+
 /// N13 (review B F2; R40 3.4, backpressure): a connection with bytes left to write is not read.
-/// `on_accept` writes 64 MiB (more than the loopback socket buffers take) and must leave bytes
-/// in its out buffer. The client sends "b" at once and waits 200 ms with no read, then reads
-/// all; it sets `reading` once a read gave bytes. `on_data` must get "b" only with an empty out
-/// buffer (Codex finding 6: this checks the rule itself, not the client's timing), and so after
-/// the client read. This also runs the short write, the write waker and the drain.
+/// `on_accept` writes 16 MiB at a time until bytes stay in its out buffer (at most 8 times;
+/// Windows takes a whole send while the socket is within its send quota, and one more beyond
+/// it, so there one write leaves nothing: KB 214397). The client sends "b" at once, waits
+/// 200 ms with no read, then reads all; it sets `reading` once a read gave bytes. A turn every
+/// 2 ms looks at the connection until it sees "b" there to read (a peek) while bytes are
+/// queued and the connection is open and not paused: there the rule without `!has_out()` would
+/// call `on_data`, so the test shows the rule on every target. `on_data` must get "b" only with
+/// an empty out buffer (Codex finding 6), and so after the client read. This also runs the
+/// short write, the write waker and the drain.
 #[test]
 fn a_connection_with_bytes_left_to_write_is_not_read() {
-    const BIG: usize = 64 << 20;
+    const CHUNK: usize = 16 << 20;
+    const CHUNKS: usize = 8;
     struct Big {
         reading: Arc<AtomicBool>,
-        queued: Rc<Cell<bool>>,
-        /// At the first `on_data`: (the client read bytes, the out buffer is empty).
-        saw: Rc<Cell<Option<(bool, bool)>>>,
+        conn: Rc<Cell<u32>>,
+        /// After `on_accept`: its 16 MiB writes and the bytes left in the out buffer.
+        wrote: Rc<Cell<(usize, usize)>>,
+        /// At the first `on_data`: (the client read bytes, the out buffer is empty, the time).
+        saw: Rc<Cell<Option<(bool, bool, Instant)>>>,
     }
     impl ByteHandler for Big {
         fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
             cx.close_listener();
-            cx.write(&vec![5u8; BIG]);
-            self.queued.set(cx.st.has_out());
+            self.conn.set(cx.id());
+            let chunk = vec![5u8; CHUNK];
+            let end = Instant::now() + CLIENT;
+            let mut n = 0;
+            // A cap and a time limit: a kernel that takes all 8 writes fails the test below.
+            while n < CHUNKS && !cx.st.has_out() && !cx.st.failed && Instant::now() < end {
+                cx.write(&chunk);
+                n += 1;
+            }
+            self.wrote.set((n, cx.st.outbuf.len() - cx.st.out_at));
         }
         fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize {
             if self.saw.get().is_none() {
                 let reading = self.reading.load(Ordering::SeqCst);
-                self.saw.set(Some((reading, !cx.st.has_out())));
+                self.saw
+                    .set(Some((reading, !cx.st.has_out(), Instant::now())));
             }
             cx.close();
             input.len()
@@ -852,14 +893,16 @@ fn a_connection_with_bytes_left_to_write_is_not_read() {
     let lp = new_loop();
     let g = guard(&lp, "a_connection_with_bytes_left_to_write_is_not_read");
     let reading = Arc::new(AtomicBool::new(false));
-    let queued = Rc::new(Cell::new(false));
+    let conn = Rc::new(Cell::new(0));
+    let wrote = Rc::new(Cell::new((0, 0)));
     let saw = Rc::new(Cell::new(None));
     let id = lp
         .listen(
             ListenOptions::new(lo()),
             Box::new(Big {
                 reading: Arc::clone(&reading),
-                queued: Rc::clone(&queued),
+                conn: Rc::clone(&conn),
+                wrote: Rc::clone(&wrote),
                 saw: Rc::clone(&saw),
             }),
         )
@@ -888,13 +931,55 @@ fn a_connection_with_bytes_left_to_write_is_not_read() {
         let _ = tx.send(run());
     });
     let mut h = Host::new(&lp, &g);
-    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
-    assert_eq!(report(&rx), BIG);
-    assert!(
-        queued.get(),
-        "the 64 MiB of on_accept went at once: the test shows nothing"
+    // The look every 2 ms; unref'd, so it does not keep the loop alive. It ends once it saw
+    // "b" with bytes queued, or at the first on_data.
+    let look = lp.next_id();
+    lp.add_timer(look, 2, true);
+    assert!(lp.set_timer_ref(look, false));
+    let seen = Rc::new(Cell::new(None));
+    let (c, s, sn) = (Rc::clone(&conn), Rc::clone(&saw), Rc::clone(&seen));
+    h.actions.insert(
+        look,
+        Box::new(move |lp: &Loop| {
+            if s.get().is_some() || sn.get().is_some() {
+                lp.clear_timer(look);
+                return;
+            }
+            let conn = c.get();
+            if conn != 0
+                && let Some(q) = lp.net_view(|net| read_without_out_rule(net, conn))
+            {
+                sn.set(Some((q, Instant::now())));
+            }
+        }),
     );
-    let (read_first, out_empty) = saw.get().expect("on_data ran");
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    let (chunks, queued) = wrote.get();
+    let got = report(&rx);
+    let (read_first, out_empty, data_at) = saw.get().expect("on_data ran");
+    let seen = seen.get();
+    eprintln!(
+        "N13: on_accept wrote {chunks} x 16 MiB and {} KiB stayed queued; {}",
+        queued >> 10,
+        seen.map_or_else(
+            || "no look saw \"b\" to read with bytes queued".to_owned(),
+            |(q, at)| format!(
+                "a look saw \"b\" to read with {} KiB queued, {} ms before the first on_data",
+                q >> 10,
+                data_at.saturating_duration_since(at).as_millis()
+            )
+        )
+    );
+    assert_eq!(got, chunks * CHUNK);
+    assert!(
+        queued > 0,
+        "the kernel took all {chunks} x 16 MiB of on_accept: the test shows nothing"
+    );
+    assert!(
+        seen.is_some(),
+        "no look saw \"b\" to read while bytes were queued, so the rule without `!has_out()` \
+         would pass too: the test shows nothing"
+    );
     assert!(
         out_empty,
         "on_data ran with bytes left to write: the connection was read before its out buffer \
@@ -1055,25 +1140,32 @@ fn a_task_pushed_in_a_pass_with_no_io_work_ends_the_wait() {
 
 /// N17 (Codex finding 3): the out buffer frees the bytes it sent while it never empties. A turn
 /// tops the queue of the connection up to 8 MiB again and again (1 MiB writes) while a client
-/// that reads slower than that takes 128 MiB in all. The capacity of the out buffer must stay
-/// near the bytes waiting (at most 4 x (8 + 1) MiB), not grow with the bytes sent. Before the
-/// fix the sent bytes were freed only when the queue was empty, so the buffer held almost all
-/// 128 MiB (the test prints how often the turn saw the queue empty: 0 for that proof).
+/// that reads slower than that takes 128 MiB in all. Each write call of `flush` offers at most
+/// 64 KiB (`ConnState::flush_cap`, test only): Windows takes a whole send while the socket is
+/// within its send quota (KB 214397), so there a flush of the whole queue sends all of it or
+/// nothing and never leaves a part sent. The capacity of the out buffer must stay near the
+/// bytes waiting (at most 4 x (8 + 1) MiB), not grow with the bytes sent. The test also counts
+/// what the rule before the fix (free the sent bytes only when the queue is empty) would hold:
+/// the bytes written since the queue was last seen empty. That must pass the bound, or the test
+/// shows nothing (before the fix the buffer held almost all 128 MiB: hrx-c1, hrx-c2).
 #[test]
 fn the_out_buffer_frees_sent_bytes_while_it_never_empties() {
     const MIB: usize = 1 << 20;
     const LOW: usize = 8 * MIB;
     const TOTAL: usize = 128 * MIB;
+    const BOUND: usize = 4 * (LOW + MIB);
     struct Slow {
         conn: Rc<Cell<u32>>,
-        queued: Rc<Cell<bool>>,
+        /// The bytes left in the out buffer after `on_accept`.
+        first: Rc<Cell<usize>>,
     }
     impl ByteHandler for Slow {
         fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
             cx.close_listener();
             self.conn.set(cx.id());
+            cx.st.flush_cap = 64 << 10;
             cx.write(&vec![1u8; LOW]);
-            self.queued.set(cx.st.has_out());
+            self.first.set(cx.st.outbuf.len() - cx.st.out_at);
         }
         fn on_data(&mut self, _: &mut ConnCx<'_>, input: &[u8]) -> usize {
             input.len()
@@ -1085,13 +1177,13 @@ fn the_out_buffer_frees_sent_bytes_while_it_never_empties() {
         "the_out_buffer_frees_sent_bytes_while_it_never_empties",
     );
     let conn = Rc::new(Cell::new(0));
-    let queued = Rc::new(Cell::new(false));
+    let first = Rc::new(Cell::new(0));
     let id = lp
         .listen(
             ListenOptions::new(lo()),
             Box::new(Slow {
                 conn: Rc::clone(&conn),
-                queued: Rc::clone(&queued),
+                first: Rc::clone(&first),
             }),
         )
         .expect("listen");
@@ -1123,9 +1215,19 @@ fn the_out_buffer_frees_sent_bytes_while_it_never_empties() {
     lp.add_immediate(imm);
     let max_cap = Rc::new(Cell::new(0usize));
     let empties = Rc::new(Cell::new(0usize));
-    let (c, mc, em) = (Rc::clone(&conn), Rc::clone(&max_cap), Rc::clone(&empties));
+    // The rule before the fix: its buffer holds every byte written since the queue was last
+    // empty (it was cleared only then, and by a write to an empty queue). A turn sees each
+    // empty queue: only a turn writes after `on_accept`, and it looks before it writes.
+    let old_max = Rc::new(Cell::new(0usize));
+    let (c, f) = (Rc::clone(&conn), Rc::clone(&first));
+    let (mc, em, om) = (
+        Rc::clone(&max_cap),
+        Rc::clone(&empties),
+        Rc::clone(&old_max),
+    );
     let chunk = vec![2u8; MIB];
     let mut written = LOW;
+    let mut old: Option<usize> = None;
     h.actions.insert(
         imm,
         Box::new(move |lp: &Loop| {
@@ -1133,8 +1235,11 @@ fn the_out_buffer_frees_sent_bytes_while_it_never_empties() {
             if conn != 0 {
                 let (pending, cap) = lp.net_out(conn).expect("the connection is open");
                 mc.set(mc.get().max(cap));
+                let mut held = old.unwrap_or_else(|| f.get());
+                om.set(om.get().max(held));
                 if pending == 0 {
                     em.set(em.get() + 1);
+                    held = 0;
                 }
                 if written >= TOTAL {
                     assert!(lp.net_close(conn));
@@ -1143,7 +1248,14 @@ fn the_out_buffer_frees_sent_bytes_while_it_never_empties() {
                 if pending < LOW {
                     assert!(lp.net_write(conn, &chunk));
                     written += MIB;
+                    held = if pending == 0 {
+                        lp.net_out(conn).expect("the connection is open").0
+                    } else {
+                        held + MIB
+                    };
+                    om.set(om.get().max(held));
                 }
+                old = Some(held);
             }
             lp.add_immediate(imm);
         }),
@@ -1151,17 +1263,23 @@ fn the_out_buffer_frees_sent_bytes_while_it_never_empties() {
     assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
     let got = report(&rx);
     eprintln!(
-        "N17: out buffer capacity at most {} KiB; the queue was seen empty {} times",
+        "N17: out buffer capacity at most {} KiB; the rule before the fix would hold {} KiB \
+         (bound {} KiB); the queue was seen empty {} times",
         max_cap.get() >> 10,
+        old_max.get() >> 10,
+        BOUND >> 10,
         empties.get()
-    );
-    assert!(
-        queued.get(),
-        "the 8 MiB of on_accept went at once: the queue never held bytes"
     );
     assert_eq!(got, TOTAL);
     assert!(
-        max_cap.get() <= 4 * (LOW + MIB),
+        old_max.get() > BOUND,
+        "the rule before the fix would hold at most {} KiB here, within the bound: the test \
+         shows nothing (the queue was seen empty {} times)",
+        old_max.get() >> 10,
+        empties.get()
+    );
+    assert!(
+        max_cap.get() <= BOUND,
         "the out buffer keeps the bytes it sent: capacity {} KiB (the queue was seen empty {} \
          times)",
         max_cap.get() >> 10,

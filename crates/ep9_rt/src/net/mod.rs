@@ -163,11 +163,26 @@ struct ConnState {
     eof: bool,
     /// A read or write error: close at once.
     failed: bool,
+    /// Test only (N17): the most bytes that one write call of `flush` offers; 0: no limit.
+    #[cfg(test)]
+    flush_cap: usize,
 }
 
 impl ConnState {
     fn has_out(&self) -> bool {
         self.out_at < self.outbuf.len()
+    }
+
+    /// The bytes not written yet, for one write call of `flush`. A test can cap them (N17:
+    /// Windows takes a whole send while the socket is within its send quota, so there a flush
+    /// never stops with a part sent unless each call offers less).
+    fn unsent(&self) -> &[u8] {
+        let rest = &self.outbuf[self.out_at..];
+        #[cfg(test)]
+        if self.flush_cap > 0 && rest.len() > self.flush_cap {
+            return &rest[..self.flush_cap];
+        }
+        rest
     }
 
     /// `on_data` may run: open, not paused, and nothing left to write.
@@ -204,7 +219,7 @@ impl ConnState {
             match stream.poll_write_ready(cx) {
                 Poll::Pending => break,
                 Poll::Ready(Err(_)) => self.failed = true,
-                Poll::Ready(Ok(())) => match try_write_all(stream, &self.outbuf[self.out_at..]) {
+                Poll::Ready(Ok(())) => match try_write_all(stream, self.unsent()) {
                     Ok(n) => {
                         self.out_at += n;
                         did |= n > 0;

@@ -280,6 +280,12 @@ impl Loop {
         self.net.borrow().out_room(id)
     }
 
+    /// Gives the sockets to `f` (outside POLL), so that a net test reads a connection (N13).
+    #[cfg(test)]
+    pub(crate) fn net_view<R>(&self, f: impl FnOnce(&Net) -> R) -> R {
+        f(&self.net.borrow())
+    }
+
     /// Ref'd timers, immediates, pending ops or open sockets. An `Atomics.waitAsync` waiter
     /// does not count (node's rule; RT call R3).
     pub(crate) fn alive(&self) -> bool {
