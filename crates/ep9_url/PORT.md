@@ -220,4 +220,4 @@ the tag outside the repo: no C++ in the repo, plan 11 D9):
 | `src/url_pattern_list.cpp` | 1152 | fc6db30ffcd4671e05124f2fb72c72627ac3299d | out | - | - | - | url_pattern_list |
 | `src/url_pattern_list_compiler.h` | 141 | d89755d37c30096d92bb3b797722c04e3757ee5e | out | - | - | - | url_pattern_list |
 | `src/url_pattern_regex.cpp` | 87 | 42321eb8275f65a66cc4b8ee3154e7533199788a | out | - | - | - | the std regex provider |
-| (not in ada) | - | - | new | `transcode.rs`; `simd/mod.rs` | U1a; U5b | ported | Latin-1 and UTF-16 to UTF-8, for the VM string boundary (U1a); the run-time test, the pick, the force (`EP9_SIMD`), the report and the twin tests of the 4 SIMD body tables (U5b, R38 section 5.2) |
+| (not in ada) | - | - | new | `transcode.rs`; `simd/mod.rs`; `href.rs` | U1a; U5b | ported | Latin-1 and UTF-16 to UTF-8, for the VM string boundary (U1a); the run-time test, the pick, the force (`EP9_SIMD`), the report and the twin tests of the 4 SIMD body tables (U5b, R38 section 5.2); the href buffer of a `Url`, inline up to 126 bytes (lever UP-29, DL URL-SPEED-HREF; ada: a `std::string`) |

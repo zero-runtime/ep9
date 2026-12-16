@@ -36,6 +36,7 @@
 use std::borrow::Cow;
 
 use crate::character_sets::{self, bit_at};
+use crate::href::Sink;
 use crate::simd;
 use crate::tables;
 
@@ -112,7 +113,7 @@ const fn has_zero_byte(v: u64) -> bool {
 }
 
 /// Whether one of the 3 ASCII bytes `\r \n \t` is in a word.
-const fn word_has_tabs_or_newline(word: u64) -> bool {
+pub(crate) const fn word_has_tabs_or_newline(word: u64) -> bool {
     const CR: u64 = broadcast(b'\r');
     const LF: u64 = broadcast(b'\n');
     const TAB: u64 = broadcast(b'\t');
@@ -127,7 +128,9 @@ pub(crate) fn has_tabs_or_newline(user_input: &[u8]) -> bool {
 
 /// The SWAR body of [`has_tabs_or_newline`] (the `swar` body of table url-tabs): ada's body
 /// for a target with no SIMD (`unicode.cpp:229-256`). The tail word is zero-padded; a zero
-/// byte matches none of the 3.
+/// byte matches none of the 3. Never inline: on x86-64 and aarch64 it is not the picked body,
+/// so the dispatcher holds no copy of it (lever UP-20).
+#[inline(never)]
 pub(crate) fn has_tabs_or_newline_swar(user_input: &[u8]) -> bool {
     let (words, tail) = user_input.as_chunks::<8>();
     let mut running = false;
@@ -422,7 +425,7 @@ pub(crate) fn form_urlencoded_decode(input: &[u8]) -> Vec<u8> {
 
 /// Appends `rest` to `out`, each byte of `set` as `%XX`: the loop of ada's 3 `percent_encode`
 /// forms (`unicode.cpp:623-631, 659-665, 704-712`).
-fn encode_rest(rest: &[u8], set: &[u8; 32], out: &mut Vec<u8>) {
+fn encode_rest<S: Sink>(rest: &[u8], set: &[u8; 32], out: &mut S) {
     out.reserve(rest.len());
     for &c in rest {
         if bit_at(set, c) {
@@ -448,9 +451,10 @@ pub(crate) fn percent_encode<'a>(input: &'a [u8], set: &[u8; 32]) -> Cow<'a, [u8
     Cow::Owned(result)
 }
 
-/// The rest of [`percent_encode`] and [`percent_encode_from`]: a rest of 48 bytes or more goes
-/// to `percent_encode_suffix` (table url-pct, `simd::pct`), a shorter one to the byte loop
-/// (`unicode.cpp:621-631, 702-712`). Both write the same bytes.
+/// The rest of [`percent_encode`] and [`percent_encode_from`]: a rest of
+/// `PERCENT_ENCODE_SIMD_MIN` (16) bytes or more goes to `percent_encode_suffix` (table url-pct,
+/// `simd::pct`), a shorter one to the byte loop (`unicode.cpp:621-631, 702-712`; ada's limit is
+/// 48, lever UP-21). Both write the same bytes.
 fn encode_rest_or_suffix(rest: &[u8], set: &[u8; 32], out: &mut Vec<u8>) {
     if rest.len() >= simd::pct::PERCENT_ENCODE_SIMD_MIN {
         simd::pct::percent_encode_suffix(rest, set, out);
@@ -471,24 +475,33 @@ pub(crate) fn percent_encode_from(input: &[u8], set: &[u8; 32], index: usize) ->
     out
 }
 
-/// Percent-encodes `input` into `out` when a byte of `set` is in it, and returns whether it was
-/// needed; `out` is left as it is when not. `APPEND = false` clears `out` first. ada
-/// `template <bool append> percent_encode(std::string_view, const uint8_t[], std::string&)`
-/// (`unicode.cpp:636-669`, declared at `unicode.h:235`).
-pub(crate) fn percent_encode_into<const APPEND: bool>(
-    input: &[u8],
-    set: &[u8; 32],
-    out: &mut Vec<u8>,
-) -> bool {
-    let Some(first) = input.iter().position(|&c| bit_at(set, c)) else {
-        return false;
-    };
-    if !APPEND {
-        out.clear();
+/// Appends `input` to `out`, each byte of `set` as `%XX`: ada `template <bool append>
+/// percent_encode(std::string_view, const uint8_t[], std::string&)` (`unicode.cpp:636-669`,
+/// declared at `unicode.h:235`) with `append = true`, and the caller's "else append the input"
+/// (lever UP-21). From 16 bytes on, the body of table url-pct from byte 0, with no `3 * n`
+/// reserve (the caller sized the href; `simd::pct::percent_encode_append_with`; like the
+/// scalar form it reserves the rest at its first byte to encode); under 16 bytes, or
+/// with the scalar body, ada's form: the first byte to encode by `bit_at`, then
+/// [`encode_rest`]. Both write the same bytes. ada's `append = false` form has no caller here.
+#[inline]
+pub(crate) fn percent_encode_append<S: Sink>(input: &[u8], set: &[u8; 32], out: &mut S) {
+    if input.len() >= simd::pct::PERCENT_ENCODE_SIMD_MIN {
+        simd::pct::percent_encode_append(input, set, out);
+    } else {
+        percent_encode_append_scalar(input, set, out);
     }
-    out.extend_from_slice(input.get(..first).unwrap_or_default());
-    encode_rest(input.get(first..).unwrap_or_default(), set, out);
-    true
+}
+
+/// [`percent_encode_append`] with no SIMD body: the first byte to encode by `bit_at`, the bytes
+/// before it copied, then [`encode_rest`] (ada `unicode.cpp:641-666`).
+pub(crate) fn percent_encode_append_scalar<S: Sink>(input: &[u8], set: &[u8; 32], out: &mut S) {
+    match input.iter().position(|&c| bit_at(set, c)) {
+        None => out.extend_from_slice(input),
+        Some(first) => {
+            out.extend_from_slice(input.get(..first).unwrap_or_default());
+            encode_rest(input.get(first..).unwrap_or_default(), set, out);
+        }
+    }
 }
 
 /// The index of the first byte of `input` in `set` (the length of the prefix that needs no
@@ -663,7 +676,8 @@ mod tests {
     }
 
     // ada tests/basic_tests.cpp:859-890, TEST(basic_tests,
-    // percent_encode_template_append_and_replace).
+    // percent_encode_template_append_and_replace): the append form (lever UP-21: the one form
+    // here, it always appends; ada's replace form has no caller).
     #[test]
     fn ada_percent_encode_template_append_and_replace() {
         let query = &QUERY_PERCENT_ENCODE;
@@ -675,51 +689,34 @@ mod tests {
         long_dirty.push(b' ');
         long_dirty.extend_from_slice(&[b'n'; 48]);
 
-        let mut replace_clean = Vec::new();
-        assert!(!percent_encode_into::<false>(
-            &clean,
-            query,
-            &mut replace_clean
-        ));
-        assert!(replace_clean.is_empty());
-
-        let mut replace_dirty = Vec::new();
-        assert!(percent_encode_into::<false>(
-            &dirty,
-            query,
-            &mut replace_dirty
-        ));
-        assert_eq!(replace_dirty, scalar_percent_encode(&dirty, query));
-
-        let mut replace_long = Vec::new();
-        assert!(percent_encode_into::<false>(
-            &long_dirty,
-            query,
-            &mut replace_long
-        ));
-        assert_eq!(replace_long, scalar_percent_encode(&long_dirty, query));
-
         let mut append_out = b"pre:".to_vec();
-        assert!(!percent_encode_into::<true>(&clean, query, &mut append_out));
-        assert_eq!(append_out, b"pre:");
-
-        assert!(percent_encode_into::<true>(&dirty, query, &mut append_out));
+        percent_encode_append(&clean, query, &mut append_out);
         let mut want = b"pre:".to_vec();
+        want.extend_from_slice(&clean);
+        assert_eq!(append_out, want);
+
+        percent_encode_append(&dirty, query, &mut append_out);
         want.extend(scalar_percent_encode(&dirty, query));
         assert_eq!(append_out, want);
 
-        assert!(percent_encode_into::<true>(
-            &long_dirty,
-            query,
-            &mut append_out
-        ));
+        percent_encode_append(&long_dirty, query, &mut append_out);
         want.extend(scalar_percent_encode(&long_dirty, query));
         assert_eq!(append_out, want);
 
-        // APPEND = false clears what was there.
         let mut out = b"old".to_vec();
-        assert!(percent_encode_into::<false>(b"a b", query, &mut out));
-        assert_eq!(out, b"a%20b");
+        percent_encode_append(b"a b", query, &mut out);
+        assert_eq!(out, b"olda%20b");
+        let mut out = Vec::new();
+        percent_encode_append(b"", query, &mut out);
+        assert!(out.is_empty());
+        // The scalar form writes the same bytes at every length.
+        for input in [&clean[..], &dirty, &long_dirty, b"a b", b""] {
+            let mut have = b"x".to_vec();
+            percent_encode_append_scalar(input, query, &mut have);
+            let mut want = b"x".to_vec();
+            want.extend(scalar_percent_encode(input, query));
+            assert_eq!(have, want);
+        }
     }
 
     #[test]
