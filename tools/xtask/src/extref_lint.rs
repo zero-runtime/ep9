@@ -1164,6 +1164,15 @@ mod tests {
         (f, r)
     }
 
+    /// The allowed uses of one fixture, as `line: name in item (why)` (the `-v` form).
+    fn uses(rel: &str, src: &str) -> Vec<String> {
+        let r = lint(rel, src).1;
+        r.allowed
+            .iter()
+            .map(|a| format!("{}: `{}` in {} ({})", a.line, a.name, a.item, a.why))
+            .collect()
+    }
+
     const VM: &str = "crates/ep9_vm/src/fixture.rs";
 
     #[test]
@@ -1480,13 +1489,14 @@ pub(crate) fn layout() -> VmLayout {
     }
 }
 ";
-        let (f, r) = lint(T1, feed);
-        assert_eq!(f, []);
-        assert_eq!(r.allowed.len(), 1);
-        let a = &r.allowed[0];
+        assert_eq!(lint(T1, feed).0, []);
+        // The field of the init and the offset (H25 R2 F1: the field name is checked too).
         assert_eq!(
-            (a.line, a.name.as_str(), a.item.as_str(), a.why),
-            (5, "NATIVE_WORD_OFFSET", "layout", "native-code feed")
+            uses(T1, feed),
+            [
+                "5: `native_word_offset` in layout (native-code feed)",
+                "5: `NATIVE_WORD_OFFSET` in layout (native-code feed)"
+            ]
         );
         // The full path of the export is the same form.
         let full = feed.replace(
@@ -1494,15 +1504,15 @@ pub(crate) fn layout() -> VmLayout {
             "native_word_offset: ep9_vm::layout::NATIVE_WORD_OFFSET,",
         );
         assert_eq!(lint(T1, &full).0, []);
-        // The same function in another file, and another function of the file.
-        assert_eq!(lint("crates/ep9_tier/src/vm.rs", feed).0, [(5, "hand")]);
-        assert_eq!(
-            lint("crates/ep9_baseline/src/request.rs", feed).0,
-            [(5, "hand")]
-        );
+        // The same function in another file, and another function of the file: the field
+        // name and the offset are each a finding.
+        let two = [(5, "hand"), (5, "hand")];
+        assert_eq!(lint("crates/ep9_tier/src/vm.rs", feed).0, two);
+        assert_eq!(lint("crates/ep9_baseline/src/request.rs", feed).0, two);
         let other = feed.replace("fn layout()", "fn layout2()");
-        assert_eq!(lint(T1, &other).0, [(5, "hand")]);
-        // In the feed function, every form that is not the bare field init.
+        assert_eq!(lint(T1, &other).0, two);
+        // In the feed function, every form that is not the bare field init (the field name
+        // is a finding too, except in the `hole:` form).
         for bad in [
             "native_word_offset: w ^ layout::NATIVE_WORD_OFFSET,",
             "native_word_offset: layout::NATIVE_WORD_OFFSET - 1,",
@@ -1515,11 +1525,16 @@ pub(crate) fn layout() -> VmLayout {
             "native_word_offset: layout::NATIVE_WORD_OFFSET::<u64>,",
         ] {
             let src = feed.replace(INIT, bad);
-            assert_eq!(lint(T1, &src).0, [(5, "hand")], "{bad}");
+            let want = if bad.starts_with("hole") {
+                &two[..1]
+            } else {
+                &two[..]
+            };
+            assert_eq!(lint(T1, &src).0, want, "{bad}");
         }
         // The same init in a literal of another struct.
         let other = feed.replace("    VmLayout {", "    Other {");
-        assert_eq!(lint(T1, &other).0, [(5, "hand")]);
+        assert_eq!(lint(T1, &other).0, two);
         let stmt = feed.replace(
             "    VmLayout {",
             "    let a = w - layout::NATIVE_WORD_OFFSET;\n    VmLayout {",
@@ -1530,14 +1545,180 @@ pub(crate) fn layout() -> VmLayout {
         let alias = feed
             .replace("use ep9_vm::layout;", "use ep9_vm::layout as l;")
             .replace("layout::", "l::");
-        assert_eq!(lint(T1, &alias).0, [(1, "import"), (5, "hand")]);
+        assert_eq!(
+            lint(T1, &alias).0,
+            [(1, "import"), (5, "hand"), (5, "hand")]
+        );
         // Test code is not a finding, as everywhere: a hand decode there counts as test code.
         let test = format!(
             "#[cfg(test)]\nmod tests {{\n{}}}\n",
             feed.replace(INIT, "native_word_offset: w ^ layout::NATIVE_WORD_OFFSET,")
         );
         let (f, r) = lint(T1, &test);
-        assert_eq!((f, r.in_tests, r.allowed.len()), (vec![], 1, 0));
+        assert_eq!((f, r.in_tests, r.allowed.len()), (vec![], 2, 0));
+    }
+
+    /// The 3 sites of the field `VmLayout.native_word_offset`, as the tree has them: its
+    /// definition (`ep9_baseline` `request.rs`), the 2 reads that are the offset argument of
+    /// `untag_native` (`templates/mod.rs`: `code_of` and the `DataReg::Vector` arm of
+    /// `enter_seam`), and the feed init (`ep9_tier` `t1.rs` `layout`).
+    const REQUEST: &str = "crates/ep9_baseline/src/request.rs";
+    const TEMPLATES: &str = "crates/ep9_baseline/src/templates/mod.rs";
+    const T1_RS: &str = "crates/ep9_tier/src/t1.rs";
+    const FIELD_DEF: &str = "\
+/// The VM facts that T1 text bakes in.
+pub struct VmLayout {
+    /// The offset of a native word (`address + offset`; 2^49).
+    pub native_word_offset: u64,
+    /// The table entries.
+    pub rt: RtEntries,
+}
+";
+    const FIELD_READS: &str = "\
+impl<'r, 'a> Emitter<'r, 'a> {
+    /// `dst = FunctionInfo.code` of the frame (the native word of header slot -4).
+    fn code_of(&mut self, dst: R) -> OpResult {
+        let l = self.req.layout;
+        self.ops.ld(dst, Base::Fp, i64::from(l.fp_function_info))?;
+        self.ops.untag_native(dst, l.native_word_offset)?;
+        self.ops.ld(dst, Base::R(dst), i64::from(l.fi_code))
+    }
+    fn enter_seam(&mut self) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        match self.req.data {
+            DataReg::Vector => {
+                self.ops
+                    .ld(R::T0, Base::Fp, i64::from(l.fp_function_info))?;
+                self.ops.untag_native(R::T0, l.native_word_offset)?;
+                self.ops.ld_data(Base::R(R::T0), i64::from(l.fi_vector))?;
+            }
+            DataReg::UnitRw { slot } => {
+                self.ops.ld_data(Base::Cx, i64::from(l.cx_unit_data))?;
+            }
+        }
+        Ok(())
+    }
+}
+";
+    const FIELD_FEED: &str = "\
+use ep9_vm::layout;
+pub(crate) fn layout() -> VmLayout {
+    VmLayout {
+        fi_code: layout::FI_CODE as u32,
+        native_word_offset: layout::NATIVE_WORD_OFFSET,
+    }
+}
+";
+
+    /// H25 R2 F1: the field `VmLayout.native_word_offset` carries the offset into native
+    /// code, so a read of it is the offset by another name. R2's inputs a, d and d2 (a hand
+    /// decode through the field: in the feed function, in another `ep9_tier` file, in
+    /// `ep9_baseline`) gave 0 findings at 32c9508d; each is a `hand` finding, and so are its
+    /// neighbours. The 3 sites where the name passes are allowed uses that `-v` prints.
+    #[test]
+    fn the_feed_field_is_a_hand_name_outside_its_three_sites() {
+        let a = "\
+use ep9_vm::layout;
+pub(crate) fn layout() -> VmLayout {
+    let v = VmLayout { native_word_offset: layout::NATIVE_WORD_OFFSET, ..base() };
+    let info = w ^ v.native_word_offset;
+    v
+}
+";
+        let d = "\
+fn info_of(w: u64) -> *const FunctionInfo {
+    (w ^ crate::t1::layout().native_word_offset) as *const FunctionInfo
+}
+";
+        let d2 = "\
+fn info_of(req: &CompileRequest, w: u64) -> u64 {
+    w ^ req.layout.native_word_offset
+}
+";
+        let r2: [Vec<(usize, &str)>; 3] = [
+            lint(T1_RS, a).0,
+            lint("crates/ep9_tier/src/exec.rs", d).0,
+            lint(TEMPLATES, d2).0,
+        ];
+        assert_eq!(
+            r2,
+            [vec![(4, "hand")], vec![(2, "hand")], vec![(2, "hand")]]
+        );
+        // In `a` the feed init itself still passes: its field name and the offset.
+        assert_eq!(uses(T1_RS, a).len(), 2);
+        // R2 probe k (a shorthand init from a local of the field's name) and probe b (a
+        // local struct named `VmLayout`, R2 N2): the name outside the 3 sites.
+        let k = "\
+use ep9_vm::layout;
+pub(crate) fn layout() -> VmLayout {
+    let native_word_offset = layout::NATIVE_WORD_OFFSET;
+    VmLayout { native_word_offset }
+}
+";
+        assert_eq!(lint(T1_RS, k).0, [(3, "hand"), (3, "hand"), (4, "hand")]);
+        let b = "\
+use ep9_vm::layout;
+pub(crate) fn layout() -> u64 {
+    struct VmLayout { native_word_offset: u64 }
+    let off = VmLayout { native_word_offset: layout::NATIVE_WORD_OFFSET }.native_word_offset;
+    w ^ off
+}
+";
+        assert_eq!(lint(T1_RS, b).0, [(3, "hand"), (4, "hand")]);
+        // The reads: only the whole offset argument of a method call `untag_native(r, ..)`.
+        const READ: &str = "self.ops.untag_native(dst, l.native_word_offset)?;";
+        for bad in [
+            "self.ops.untag_native(dst, l.native_word_offset ^ 1)?;",
+            "self.ops.untag_native(dst, (l.native_word_offset))?;",
+            "self.ops.untag_native(l.native_word_offset, dst)?;",
+            "untag_native(dst, l.native_word_offset)?;",
+            "self.ops.mov_imm(dst, l.native_word_offset)?;",
+            "let VmLayout { native_word_offset, .. } = l;",
+            "let m = VmLayout { native_word_offset: 0, ..l };",
+            "let native_word_offset = 1;",
+        ] {
+            let src = FIELD_READS.replace(READ, bad);
+            assert_eq!(lint(TEMPLATES, &src).0, [(6, "hand")], "{bad}");
+        }
+        // The same reads outside `ep9_baseline`.
+        let tier = "crates/ep9_tier/src/exec.rs";
+        assert_eq!(lint(tier, FIELD_READS).0, [(6, "hand"), (15, "hand")]);
+        // The definition: in another struct of the file, or in another file.
+        let other = FIELD_DEF.replace("struct VmLayout", "struct Other");
+        assert_eq!(lint(REQUEST, &other).0, [(4, "hand")]);
+        assert_eq!(lint(T1_RS, FIELD_DEF).0, [(4, "hand")]);
+        assert_eq!(
+            lint("crates/ep9_baseline/src/lib.rs", FIELD_DEF).0,
+            [(4, "hand")]
+        );
+        // The 3 sites: each is an allowed use (the control test: no finding).
+        assert_eq!(
+            uses(REQUEST, FIELD_DEF),
+            ["4: `native_word_offset` in VmLayout (feed field definition)"]
+        );
+        assert_eq!(
+            uses(TEMPLATES, FIELD_READS),
+            [
+                "6: `native_word_offset` in code_of (untag_native argument)",
+                "15: `native_word_offset` in enter_seam (untag_native argument)"
+            ]
+        );
+        assert_eq!(
+            uses(T1_RS, FIELD_FEED),
+            [
+                "5: `native_word_offset` in layout (native-code feed)",
+                "5: `NATIVE_WORD_OFFSET` in layout (native-code feed)"
+            ]
+        );
+    }
+
+    /// The control of F1: the 3 sites of the field name give no finding, before the field
+    /// rule and with it.
+    #[test]
+    fn the_feed_field_sites_give_no_finding() {
+        assert_eq!(lint(REQUEST, FIELD_DEF).0, []);
+        assert_eq!(lint(TEMPLATES, FIELD_READS).0, []);
+        assert_eq!(lint(T1_RS, FIELD_FEED).0, []);
     }
 
     /// The feed list is the one site that H25 names (Rules, the T1 feed note): a second
