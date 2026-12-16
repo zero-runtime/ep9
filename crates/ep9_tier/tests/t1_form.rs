@@ -12,11 +12,12 @@
 //! | `form_t_throws` | a throw in a callee caught in the T1 caller, in a T0 frame above a T1 frame, at a call of a value that is not callable, and not caught (the T0 message); the TypeError and the ReferenceError of a derived constructor's result at a `new` in T1 code, caught in that T1 caller, with the T0 stack | debug, release |
 //! | `form_t_step_throws` | a throw in a step entry (a load from undefined or null; a `ReThrow` at the end of a `finally`) with no handler in its T1 frame: caught in the T1 caller and in the T0 script (the walk goes on below a form T frame) | debug, release |
 //! | `form_t_step_errors_have_the_t0_stack` | the stack of an Error made in a step entry of T1 code that a T0 frame called: the T0 frame shows its call site (a step entry keeps the return pc of a form T frame) | debug, release |
-//! | `form_t_r1_leave_at_each_offset` | rule R1 in arm K at each offset of each function (fib(15) kept: form T does not nest per level) | release |
-//! | `form_t_depth_is_the_vm_stack` | `d(1e5)` and `d(1e7)` (a RangeError) give the T0 results: form T code uses no native stack per JS call | release |
+//! | `form_t_gc_stress` | arm K with a GC before each allocation and the heap check after it: the scripts of the tests above (not the long loop) and an allocation loop give the T0 results | debug, release |
+//! | `form_t_r1_leave_at_each_offset` | rule R1 in arm K at each offset of each function (`fib(15)` kept) | release |
+//! | `form_t_depth_is_the_vm_stack` | on an 8 MiB thread, `d(5e4)` (it fits the VM stack) gives the T0 result in arm K, and arm R (form N: one native level per JS call) meets the native stack limit there (the negative control); `d(1e7)` meets the VM stack limit (a RangeError) in each arm: form T code uses no native stack per JS call | release, not Windows |
 //! | `form_t_on_windows_is_nested` | Windows: the hook makes form N for a form T plan, and the results are the T0 results | Windows |
 //!
-//! Every test body runs on a worker thread with a 60 s guard (the depth test: 120 s).
+//! Every test body runs on a worker thread with a 60 s guard (R1 and the depth test: 120 s).
 #![cfg(all(
     feature = "jit",
     any(
@@ -30,7 +31,8 @@
 mod t1;
 
 use ep9_baseline::Control;
-use ep9_vm::{Args, Cx, Dispatch, Isolate, JsResult, Local};
+use ep9_vm::tier::TierStart;
+use ep9_vm::{Args, Cx, Dispatch, ExecOptions, Isolate, IsolateConfig, JsResult, Local};
 use t1::{Plan, SCRIPTS, isolate, isolate_with, plan, run, seen, t0_isolate};
 
 /// `hid(x)`: x (a host callee that runs to its end).
@@ -56,14 +58,14 @@ fn with_host(mut iso: Isolate) -> Isolate {
     iso
 }
 
-/// Runs `f` on a thread with a 512 MiB stack; fails the test if it has no result after `secs`
-/// seconds (the queue has no job time limit). A hung thread ends with the test process. A panic
-/// in the worker is the test's panic.
-fn guarded_for<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+/// Runs `f` on a thread with a stack of `mib` MiB; fails the test if it has no result after
+/// `secs` seconds (the queue has no job time limit). A hung thread ends with the test process.
+/// A panic in the worker is the test's panic.
+fn on_stack<T: Send + 'static>(mib: usize, secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
     use std::sync::mpsc::RecvTimeoutError;
     let (tx, rx) = std::sync::mpsc::channel();
     let h = std::thread::Builder::new()
-        .stack_size(512 << 20)
+        .stack_size(mib << 20)
         .spawn(move || {
             let _ = tx.send(f());
         })
@@ -76,6 +78,11 @@ fn guarded_for<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'sta
             Ok(()) => unreachable!("the worker sends before it ends"),
         },
     }
+}
+
+/// [`on_stack`] with a 512 MiB stack.
+fn guarded_for<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+    on_stack(512, secs, f)
 }
 
 fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -352,8 +359,9 @@ fn form_t_step_errors_have_the_t0_stack() {
 }
 
 /// Rule R1 in arm K: a leave for T0 at each bytecode offset of each function gives the T0
-/// result. A form T leave is a jump (no nesting), so `fib(15)` stays. Release only (the time:
-/// one run per offset).
+/// result, with `fib(15)` (form N R1 in debug runs `fib(6)`, `t1_run.rs`). On this 512 MiB
+/// thread form N passes it too: [`form_t_depth_is_the_vm_stack`] shows that form T does not
+/// nest. Release only (the time: one run per offset).
 #[cfg(not(debug_assertions))]
 #[test]
 fn form_t_r1_leave_at_each_offset() {
@@ -380,22 +388,108 @@ fn form_t_r1_leave_at_each_offset() {
     });
 }
 
-/// Form T code does not nest a native frame per JS call: a deep recursion meets the VM stack
-/// limit at the T0 depth. Release only (a debug sibling call is a real call).
-#[cfg(not(debug_assertions))]
+/// Form T code does not nest a native frame per JS call. On an 8 MiB thread, `d(5e4)` fits the
+/// VM stack and gives the T0 result in arm K; arm R (form N: one native level per JS call, by
+/// design) meets the native stack limit there and throws a RangeError (the negative control:
+/// a nesting form fails this test). `d(1e7)` meets the VM stack limit in each arm. Release only
+/// (a debug sibling call is a real call); not Windows (the hook makes form N there).
+#[cfg(all(not(debug_assertions), not(windows)))]
 #[test]
 fn form_t_depth_is_the_vm_stack() {
-    guarded_for(120, || {
+    on_stack(8, 120, || {
         let src = "function d(n) { return n === 0 ? 0 : 1 + d(n - 1); }
             let r = 0;
             for (let k = 0; k < 3; k++) {
-              try { r = r + d(1e5); } catch (e) { r = r + (e instanceof RangeError ? 7 : 9); }
+              try { r = r + d(5e4); } catch (e) { r = r + (e instanceof RangeError ? 7 : 9); }
               try { d(1e7); } catch (e) { r = r + (e instanceof RangeError ? 1000 : 2000); }
             }
             r;";
         let want = t0(src);
-        assert!(matches!(want, Ok(Some(n)) if n >= 3000), "T0: {want:?}");
-        assert_eq!(t1(src, arm_k()).0, want);
+        assert_eq!(want, Ok(Some(153_000)), "T0: 3 x 50000 + 3 x 1000");
+        assert_eq!(same_as_t0(src, arm_k()), want, "arm K");
+        let (r, offers) = t1(src, Plan::default());
+        assert!(
+            offers
+                .iter()
+                .any(|s| s.function_id != 0 && s.result.is_ok()),
+            "arm R: d got code: {offers:?}"
+        );
+        assert_eq!(r, Ok(Some(3_021)), "arm R: a RangeError at d(5e4) too");
+    });
+}
+
+/// Arm K under GC stress: a collection before each allocation, then the heap check.
+fn stress_isolate() -> Isolate {
+    let mut config = IsolateConfig {
+        dispatch: Dispatch::Sibling,
+        ..IsolateConfig::default()
+    };
+    config.heap.gc_stress = 1;
+    config.heap.verify_after_gc = true;
+    let exec = ExecOptions::jit().tier_hooks(&t1::HOOKS, TierStart::FirstEntry);
+    Isolate::new_with(config, exec).expect("an isolate")
+}
+
+/// The scripts of `form_t_round_trips`, `form_t_throws` and `form_t_step_throws` (one each) and
+/// an allocation loop, for [`form_t_gc_stress`].
+const STRESS_SCRIPTS: [&str; 6] = [
+    "function leaf(o, x) { return o.a + x; }
+    function mid(o, x) { const y = leaf(o, x); const z = leaf(o, y); return o.b + y + z; }
+    let r = 0; for (let k = 0; k < 4; k++) r = r + mid({a: 1, b: 100}, k); r;",
+    "function sq(x) { return x * x; }
+    function h(a) { const b = hid(a) + 1; return hcall(sq, b) + sq(a) + b; }
+    let r = 0; for (let k = 0; k < 4; k++) r = r + h(k); r;",
+    "function P(x) { this.x = x; this.y = x + 1; }
+    function mk(x) { const o = new P(x); return o.x + o.y; }
+    let r = 0; for (let k = 0; k < 4; k++) r = r + mk(k) + new P(k).y; r;",
+    "function thr(x) { if (x > 1) throw x; return x; }
+    function a(x) { try { return thr(x); } catch (e) { return e * 10; } }
+    function b(x) { return thr(x) + 1; }
+    let r = 0;
+    for (let k = 0; k < 4; k++) { r = r + a(k); try { r = r + b(k); } catch (e) { r = r + e * 100; } }
+    r;",
+    "function g(o) { return o.x; }
+    function a(o) { try { return g(o); } catch (e) { return e instanceof TypeError ? 7 : 9; } }
+    let r = 0;
+    for (let k = 0; k < 4; k++) {
+      r = r + a(k % 2 ? {x: 5} : undefined);
+      try { r = r + g(k % 2 ? {x: 5} : null); } catch (e) { r = r + 100; }
+    }
+    r;",
+    "function mko(i) { return {v: i, w: [i, i + 1]}; }
+    function sumo(n) { let s = 0; for (let i = 0; i < n; i++) { const o = mko(i); s = s + o.v + o.w[1]; } return s; }
+    let r = 0; for (let k = 0; k < 3; k++) r = r + sumo(50); r;",
+];
+
+#[test]
+fn form_t_gc_stress() {
+    guarded(|| {
+        let scripts = SCRIPTS
+            .iter()
+            .filter(|s| !s.contains("200000"))
+            .chain(STRESS_SCRIPTS.iter());
+        for src in scripts {
+            let want = t0(src);
+            assert!(matches!(want, Ok(Some(_))), "{src}: T0 gives {want:?}");
+            plan(Some(arm_k()));
+            let mut iso = with_host(stress_isolate());
+            let before = iso.gc_stats().collections;
+            let got = run(&mut iso, src);
+            let gcs = iso.gc_stats().collections - before;
+            let offers = seen();
+            plan(None);
+            assert_eq!(
+                got, want,
+                "{src}: arm K under GC stress (offers {offers:?})"
+            );
+            assert!(gcs > 0, "{src}: no GC ran");
+            assert!(
+                offers
+                    .iter()
+                    .any(|s| s.function_id != 0 && s.result.is_ok()),
+                "{src}: no function got code: {offers:?}"
+            );
+        }
     });
 }
 
