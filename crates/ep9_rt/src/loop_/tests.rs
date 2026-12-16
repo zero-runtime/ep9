@@ -637,3 +637,38 @@ fn no_io_runtime_before_the_first_io_handle() {
             .expect("the same runtime");
     assert_eq!(a.id(), b.id());
 }
+
+/// K6 (review A1): an IO wait of `t` lasts about `t`, as the condvar wait, and never less. A
+/// plain tokio timeout of `t` lasts `t` + 1 ms: tokio rounds a deadline up to the next ms tick,
+/// then parks from the floor tick of now. The waits of the two reactors alternate, so a load on
+/// the host slows both. The OS timer of Windows (about 15.6 ms) hides a 1 ms step, so the
+/// medians are compared on Linux only.
+#[test]
+fn io_wait_lasts_its_timeout_as_the_condvar_wait() {
+    const N: usize = 60;
+    let _guard = abort_guard("io_wait_lasts_its_timeout_as_the_condvar_wait", 30);
+    let mut io = io_reactor();
+    let mut cv = ParkReactor::new();
+    let t = Duration::from_millis(1);
+    let mut out = Vec::new();
+    let (mut a, mut b) = (Vec::with_capacity(N), Vec::with_capacity(N));
+    for _ in 0..N {
+        let s = std::time::Instant::now();
+        io.wait(Some(t), &mut (), &mut out);
+        a.push(s.elapsed());
+        let s = std::time::Instant::now();
+        cv.wait(Some(t), &mut (), &mut out);
+        b.push(s.elapsed());
+    }
+    assert!(out.is_empty(), "{out:?}");
+    a.sort_unstable();
+    b.sort_unstable();
+    assert!(a[0] >= t, "an IO wait ended before its timeout: {:?}", a[0]);
+    let (ma, mb) = (a[N / 2], b[N / 2]);
+    eprintln!("K6: median IO wait {ma:?}, median condvar wait {mb:?}");
+    #[cfg(target_os = "linux")]
+    assert!(
+        ma < mb + Duration::from_micros(500),
+        "the median IO wait {ma:?} is not near the median condvar wait {mb:?}"
+    );
+}

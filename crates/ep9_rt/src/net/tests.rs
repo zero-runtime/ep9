@@ -412,7 +412,8 @@ fn a_handler_task_runs_as_a_turn_and_writes_back() {
     );
 }
 
-/// N6: a port in use: the listen fails, and no socket is left.
+/// N6: a port in use: the listen fails, and no socket and no IO runtime are left (review A2: a
+/// failed first listen keeps the condvar wait).
 #[test]
 fn listen_on_a_port_in_use_fails_and_adds_no_socket() {
     let held = std::net::TcpListener::bind(lo()).expect("a std listener");
@@ -425,6 +426,10 @@ fn listen_on_a_port_in_use_fails_and_adds_no_socket() {
         .expect_err("the port is in use");
     assert_eq!(err.kind(), io::ErrorKind::AddrInUse, "{err}");
     assert_eq!(lp.net_live(), 0);
+    assert!(
+        !lp.io_started(),
+        "a failed first listen keeps no IO runtime"
+    );
     let start = Instant::now();
     let mut h = Host::new(&lp, &g);
     assert_eq!(h.run(RunMode::Default), Stop::Done);
@@ -730,4 +735,68 @@ fn close_listener_of_a_connection_does_not_close_a_new_listener_with_the_same_id
     assert_eq!(b_id.get(), a, "the test needs B to get the id of A");
     assert_eq!(report(&rx), b"hi", "B was open for client 2");
     assert_eq!(lp.net_live(), 0);
+}
+
+/// N14 (review A3): `on_data` that uses none of a part request gets the same bytes again only
+/// with new bytes. The client sends "hel", waits 100 ms, then sends "lo"; the handler uses
+/// nothing below 5 bytes. No call repeats the input of the call before it.
+#[test]
+fn on_data_gets_a_part_request_again_only_with_new_bytes() {
+    struct Part {
+        calls: Rc<RefCell<Vec<Vec<u8>>>>,
+    }
+    impl ByteHandler for Part {
+        fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+            cx.close_listener();
+        }
+        fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize {
+            self.calls.borrow_mut().push(input.to_vec());
+            if input.len() < 5 {
+                return 0;
+            }
+            cx.write(b"ok");
+            cx.close();
+            input.len()
+        }
+    }
+    let lp = new_loop();
+    let g = guard(&lp, "on_data_gets_a_part_request_again_only_with_new_bytes");
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let id = lp
+        .listen(
+            ListenOptions::new(lo()),
+            Box::new(Part {
+                calls: Rc::clone(&calls),
+            }),
+        )
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> io::Result<Vec<u8>> {
+            let mut s = connect(addr)?;
+            s.set_nodelay(true)?;
+            s.write_all(b"hel")?;
+            std::thread::sleep(Duration::from_millis(100));
+            s.write_all(b"lo")?;
+            let mut got = Vec::new();
+            s.read_to_end(&mut got)?;
+            Ok(got)
+        };
+        let _ = tx.send(run());
+    });
+    let mut h = Host::new(&lp, &g);
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    assert_eq!(report(&rx), b"ok");
+    let calls = calls.borrow();
+    let shown: Vec<_> = calls.iter().map(|c| String::from_utf8_lossy(c)).collect();
+    assert_eq!(
+        calls.last().map(Vec::as_slice),
+        Some(&b"hello"[..]),
+        "{shown:?}"
+    );
+    assert!(
+        calls.windows(2).all(|w| w[0] != w[1]),
+        "on_data got the same bytes again with no new byte: {shown:?}"
+    );
 }
