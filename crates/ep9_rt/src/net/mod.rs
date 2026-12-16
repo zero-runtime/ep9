@@ -515,8 +515,8 @@ impl Net {
                 };
                 let mut cx = Context::from_waker(&l.src.waker);
                 match l.sock.poll_accept(&mut cx) {
-                    // The waker is registered (or tokio's budget is used up: then it woke the
-                    // waker already, so the id is on the ready list again).
+                    // The waker is registered. (The pass has no coop budget, so the budget
+                    // never makes a Pending here: reactor.rs io_wait.)
                     Poll::Pending => return did,
                     Poll::Ready(r) => (r, Rc::clone(&l.handler), l.nodelay),
                 }

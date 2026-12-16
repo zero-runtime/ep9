@@ -1,4 +1,4 @@
-//! W4-2 tests N1-N9: the sockets on the real reactor (the loop, the tokio runtime, loopback
+//! W4-2 tests N1-N10: the sockets on the real reactor (the loop, the tokio runtime, loopback
 //! sockets), no VM. Each test has a time guard: 30 s after the start it wakes the loop and the
 //! test host ends the run (`Stop::Terminated`; each test asserts another stop); 30 s after that
 //! it aborts the test binary. Each client sets 10 s read and write timeouts and reports on a
@@ -556,4 +556,58 @@ fn a_loop_dropped_with_open_sockets_does_not_panic() {
         "{r:?}"
     );
     drop(g);
+}
+
+/// N10: 70 clients connect and send 1 byte each before the loop runs, so one pass serves many
+/// sockets (more ready polls than tokio's coop budget of 128). Each client gets its byte back.
+/// With the budget in the pass, a socket that it stopped lost its wake when the pass ended
+/// Ready, and its client waited (reactor.rs io_wait).
+#[test]
+fn seventy_clients_that_send_before_the_loop_runs_all_get_their_echo() {
+    const N: usize = 70;
+    let lp = new_loop();
+    let g = guard(
+        &lp,
+        "seventy_clients_that_send_before_the_loop_runs_all_get_their_echo",
+    );
+    let (handler, closed) = Echo::counted(N);
+    let id = lp
+        .listen(ListenOptions::new(lo()), Box::new(handler))
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    let (sent_tx, sent_rx) = mpsc::channel::<()>();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> io::Result<()> {
+            let mut socks = Vec::with_capacity(N);
+            for i in 0..N {
+                let mut s = connect(addr)?;
+                s.write_all(&[u8::try_from(i).expect("i < 256")])?;
+                socks.push(s);
+            }
+            let _ = sent_tx.send(());
+            for (i, s) in socks.iter_mut().enumerate() {
+                let mut one = [0u8; 1];
+                s.read_exact(&mut one)?;
+                if usize::from(one[0]) != i {
+                    return Err(io::Error::other(format!(
+                        "client {i}: the echo is {}",
+                        one[0]
+                    )));
+                }
+            }
+            Ok(())
+        };
+        let _ = tx.send(run());
+    });
+    // The loop runs only when all 70 bytes are sent (the kernel queues the connections).
+    if sent_rx.recv_timeout(GUARD).is_err() {
+        report(&rx);
+        panic!("the clients did not send in 30 s");
+    }
+    let mut h = Host::new(&lp, &g);
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    report(&rx);
+    assert_eq!(closed.get(), N);
+    assert_eq!(lp.net_live(), 0);
 }

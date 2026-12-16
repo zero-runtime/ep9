@@ -628,6 +628,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   turn (`Task::Io`; W4-4: the request turn). Open sockets keep the loop alive.
 - Backpressure: a connection with bytes left to write, or paused, is not read; its in-buffer
   waits. Not built: EMFILE back-off on accept, `unref()` of a listener, a close callback.
-- Tests: `loop_/tests.rs` K1-K5 (the IO wait), `net/tests.rs` N1-N9 (loopback echo, 16
-  clients, a 0-timeout POLL, the W4-4 seam, a port in use, a reset peer, IPv6, a dropped loop),
-  `runtime.rs` R1-R3 (with the VM turn host).
+- Tests: `loop_/tests.rs` K1-K5 (the IO wait), `net/tests.rs` N1-N10 (loopback echo, 16
+  clients, a 0-timeout POLL, the W4-4 seam, a port in use, a reset peer, IPv6, a dropped loop,
+  70 sockets in one pass), `runtime.rs` R1-R3 (with the VM turn host). The pass runs with no
+  tokio coop budget: a budget stop in a pass that ends Ready loses the wake of that socket.

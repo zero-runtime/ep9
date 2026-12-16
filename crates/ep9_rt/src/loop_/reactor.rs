@@ -8,7 +8,7 @@
 //! ```text
 //!  wait(t, io, out):
 //!    no IO runtime ─► the condvar wait: a post, a wake, or t
-//!    IO runtime    ─► rt.block_on {
+//!    IO runtime    ─► rt.block_on(unconstrained) {   (no coop budget: see io_wait)
 //!                       t == 0: yield_now   (tokio turns the IO driver once with a 0 timeout)
 //!                       pass:   io.poll_io (accept, read, write, close) ─► out
 //!                               the posted tasks ─► out
@@ -211,7 +211,11 @@ fn io_wait(
             Poll::Pending
         }
     });
-    rt.block_on(async {
+    // No coop budget in the pass: tokio stops a task after 128 ready polls, and a poll that the
+    // budget stops defers its wake to the next park of the scheduler. A block_on that returns
+    // Ready first drops that wake (the defer list is per block_on), so the source would never
+    // run again. The caps of net/ (64 accepts, 4 reads per socket) bound a pass instead.
+    rt.block_on(tokio::task::coop::unconstrained(async {
         if zero {
             // yield_now defers its wake until the scheduler has turned the IO driver once with
             // a 0 timeout, so a POLL with immediates waiting still sees new socket events.
@@ -224,7 +228,7 @@ fn io_wait(
             }
             _ => pass.await,
         }
-    });
+    }));
     // The wait is over: a later post or wake must not wake a block_on that has ended.
     inner.lock().io_waker = None;
 }
