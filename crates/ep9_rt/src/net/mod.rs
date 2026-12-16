@@ -11,7 +11,8 @@
 //!      connection  write the out buffer (try_write until WouldBlock, then the write waker)
 //!                  open, not paused, out buffer empty ─► read (at most 4) ─► on_data
 //!                  EOF ─► on_eof (default: close)
-//!                  closing and out buffer empty, or an IO error ─► close, on_close
+//!                  closing and out buffer empty, or an IO error ─► close (its tasks of this
+//!                  POLL are dropped), on_close
 //!  a turn (outside POLL): Loop::net_write, net_resume, net_close ─► the id on the ready list
 //! ```
 //!
@@ -138,6 +139,9 @@ impl ConnCx<'_> {
     }
 
     /// Asks for one turn after this POLL: a [`Task::Io`] with this connection's id and `token`.
+    /// The task is dropped if the connection closes before this POLL ends (its `on_close` tells
+    /// the handler), so a turn never gets the id of a closed connection, which a new connection
+    /// can have by then (ids are given again; test N15).
     pub(crate) fn push(&mut self, token: u32) {
         self.out.push(Task::Io {
             handle: self.id,
@@ -149,7 +153,7 @@ impl ConnCx<'_> {
 /// The write and close state of a connection.
 #[derive(Default)]
 struct ConnState {
-    /// The bytes not written yet are `outbuf[out_at..]`.
+    /// The bytes not written yet are `outbuf[out_at..]`; `flush` frees the sent part.
     outbuf: Vec<u8>,
     out_at: usize,
     paused: bool,
@@ -211,6 +215,12 @@ impl ConnState {
         }
         if !self.has_out() {
             self.outbuf.clear();
+            self.out_at = 0;
+        } else if self.out_at > 0 && self.out_at >= self.outbuf.len() / 2 {
+            // The sent bytes go once they are at least half of the buffer, also while it never
+            // empties (a steady backlog). So it holds at most about twice the bytes waiting, and
+            // the bytes moved are never more than the bytes sent (test N17).
+            self.outbuf.drain(..self.out_at);
             self.out_at = 0;
         }
         did
@@ -517,8 +527,9 @@ impl Net {
         }
     }
 
-    /// Closes the connection `id` now and calls `on_close` once.
-    fn close_conn(&mut self, id: u32) {
+    /// Closes the connection `id` now, drops the tasks it pushed in this POLL (`ConnCx::push`)
+    /// and calls `on_close` once.
+    fn close_conn(&mut self, id: u32, out: &mut Vec<Task>) {
         if !matches!(self.slots.get(index(id)), Some(Slot::Conn(_))) {
             return;
         }
@@ -528,6 +539,9 @@ impl Net {
             } = c;
             // The socket closes (and deregisters) before the handler hears of it.
             drop(stream);
+            // `out` holds the tasks of this POLL only, and a connection closes only in a pass:
+            // so no task gives a turn this id after the close, when a new connection can have it.
+            out.retain(|t| !matches!(t, Task::Io { handle, .. } if *handle == id));
             handler.borrow_mut().on_close(id);
         }
     }
@@ -724,7 +738,7 @@ impl Net {
             return did;
         };
         if c.st.failed || (c.st.closing && !c.st.has_out()) {
-            self.close_conn(id);
+            self.close_conn(id, out);
             did = true;
         }
         did

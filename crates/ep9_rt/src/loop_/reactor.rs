@@ -13,7 +13,8 @@
 //!                               yield_now   (tokio turns the IO driver once with a 0 timeout)
 //!                       pass:   io.poll_io (accept, read, write, close) ─► out
 //!                               the posted tasks ─► out
-//!                               Ready if: IO work, a post, a wake, or t == 0; else Pending
+//!                               Ready if: IO work, a task of the pass, a post, a wake, or
+//!                               t == 0; else Pending
 //!                               (park: an IO event, a post or a wake ends it)
 //!                       t > 0:  the pass under a timeout that ends at now + t, not t + 1 ms
 //!                               (tokio rounds a deadline up to the next ms tick: see io_wait)
@@ -53,8 +54,9 @@ pub(crate) trait Reactor {
 /// form.
 pub(crate) trait IoSources {
     /// One IO pass: the sources that tokio woke since the last pass do their work (accept, read,
-    /// write, close) and push their tasks to `out`. True if one did any work. A source that waits
-    /// again has its waker registered, with the waker of `cx` as the one it wakes.
+    /// write, close) and push their tasks to `out`. True if one did any work; a task pushed to
+    /// `out` ends the wait too. A source that waits again has its waker registered, with the
+    /// waker of `cx` as the one it wakes.
     fn poll_io(&mut self, cx: &mut Context<'_>, out: &mut Vec<Task>) -> bool;
     /// The open sources (listeners and connections): each keeps the loop alive.
     fn live(&self) -> usize;
@@ -226,7 +228,10 @@ fn io_wait(
     let mut polls = 0u32;
     let mut pass = poll_fn(|cx| {
         polls += 1;
-        let did = io.poll_io(cx, out);
+        // A task that the pass pushed ends the wait too, also with no other IO work (a handler
+        // that pauses on bytes it got before; test N16).
+        let n = out.len();
+        let did = io.poll_io(cx, out) || out.len() > n;
         let mut st = inner.lock();
         let got = did || st.woken || !st.tasks.is_empty();
         st.woken = false;

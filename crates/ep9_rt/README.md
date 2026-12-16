@@ -628,13 +628,17 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   listen that fails keeps no socket and, if it was the first, no tokio runtime.
 - `ByteHandler` (src/net/): Rust only, no JS; it runs inside POLL and reaches its connection
   only through `ConnCx` (no `Loop` call: the loop is borrowed then). `ConnCx::push` asks for a
-  turn (`Task::Io`; W4-4: the request turn). Open sockets keep the loop alive. `on_data` that
-  used none of its bytes gets them again only with new bytes, a resume or an empty out buffer.
+  turn (`Task::Io`; W4-4: the request turn); a pushed task ends the POLL wait, and it is
+  dropped if its connection closes in that POLL (ids are given again; `on_close` tells the
+  handler). Open sockets keep the loop alive. `on_data` that used none of its bytes gets them
+  again only with new bytes, a resume or an empty out buffer.
 - Backpressure: a connection with bytes left to write, or paused, is not read; its in-buffer
-  waits. Not built: EMFILE back-off on accept, `unref()` of a listener, a close callback.
-- Tests: `loop_/tests.rs` K1-K6 (the IO wait), `net/tests.rs` N1-N14 (loopback echo, 16
+  waits. The out buffer frees the bytes it sent also while it never empties. Not built: EMFILE
+  back-off on accept, `unref()` of a listener, a close callback.
+- Tests: `loop_/tests.rs` K1-K6 (the IO wait), `net/tests.rs` N1-N17 (loopback echo, 16
   clients, a 0-timeout POLL, the W4-4 seam, a port in use, a reset peer, IPv6, a dropped loop,
   70 sockets in one pass, a source with work in every pass, a listener id given again,
-  backpressure, a part request),
+  backpressure, a part request, the task of a closed connection, a task with no IO work, a
+  steady write backlog),
   `runtime.rs` R1-R3 (with the VM turn host). The pass runs with no tokio coop budget: a
   budget stop in a pass that ends Ready loses the wake of that socket.
