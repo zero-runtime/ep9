@@ -23,7 +23,8 @@
 //               URL-CRATE) and the exact registry pins oxc_resolver = "=11.24.3" (plan 07:20; stage
 //               2) and tokio = { version = "=1.54.2", features = ["net", "rt", "time"] } (plan
 //               07:18; DL RT-NET-DEPS: the feature list of that row), no other feature list, no
-//               build-, dev- or target dependencies
+//               build-, dev- or target dependencies; no [features] value names tokio (tokio/x,
+//               tokio?/x, dep:tokio would add a tokio feature with the same table and lock)
 //   EXCLUDE     the root [workspace] exclude has "crates/ep9_rt"
 //   FORBID      #![forbid(unsafe_code)] in src/lib.rs and src/bin/ep9rt.rs (a bin is its own
 //               crate root); no `unsafe` in src or tests
@@ -443,6 +444,21 @@ function depsCheck(toml, allowed, registry) {
   return { errs, note: [...deps.entries.keys()].join(', ') };
 }
 
+/** Each value of the feature lists of `toml` as [feature, value]: the [features] table and
+ *  dotted `features.<name>` keys. */
+function featureValues(toml) {
+  const out = [];
+  const unquote = (s) => s.replace(/["']/g, '');
+  for (const t of parseToml(toml)) {
+    for (const [k, v] of t.entries) {
+      const path = [unquote(t.name), unquote(k)].filter(Boolean).join('.');
+      if (!path.startsWith('features.')) continue;
+      for (const f of Array.isArray(v) ? v : [v]) out.push([path.slice('features.'.length), f]);
+    }
+  }
+  return out;
+}
+
 export const CHECKS = {
   LOCK(input) {
     const root = lockPackages(input.rootLock);
@@ -506,7 +522,14 @@ export const CHECKS = {
   },
 
   DEPS(input) {
-    return depsCheck(input.rtToml, ALLOWED_DEPS, REGISTRY_DEPS);
+    const r = depsCheck(input.rtToml, ALLOWED_DEPS, REGISTRY_DEPS);
+    // DL RT-NET-DEPS: tokio's features are the list of its [dependencies] entry only.
+    for (const [feature, value] of featureValues(input.rtToml)) {
+      if (/^(dep:)?tokio([?/]|$)/.test(value)) {
+        r.errs.push(`[features] ${feature} has ${show(value)} (tokio features only in its [dependencies] entry)`);
+      }
+    }
+    return r;
   },
 
   EXCLUDE(input) {
