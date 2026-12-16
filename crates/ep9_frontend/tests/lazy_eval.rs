@@ -86,11 +86,18 @@ fn lazy(
     compile_eval_lazy(src, ctx, CompileOptions::default(), mode).map(|c| (c.unit, c.lazy))
 }
 
-/// U against E on each text, in 3 contexts, with Force: lazy, and the units match.
+/// U against E on each text, in 3 contexts, with Force: lazy, and the units match. In the
+/// strict context the `with` text is an early error: both entries give the same one.
 #[test]
 fn lazy_units_match_the_eager_units() {
     for ctx in [indirect(), direct_in_function(), direct_strict()] {
         for src in TEXTS {
+            if ctx.strict && src.contains("with (") {
+                let e = eager(src, &ctx).expect_err(src);
+                let l = lazy(src, &ctx, LazyMode::Force).expect_err(src);
+                assert_eq!(format!("{e:?}"), format!("{l:?}"), "{src}");
+                continue;
+            }
             let e = eager(src, &ctx).unwrap_or_else(|err| panic!("{src}: {err}"));
             let (u, stubs) =
                 lazy(src, &ctx, LazyMode::Force).unwrap_or_else(|err| panic!("{src}: {err}"));
