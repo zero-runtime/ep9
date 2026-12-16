@@ -86,7 +86,10 @@
 //!  template <class result_type>             the url_aggregator branch only (ada::url is out,
 //!                                           R38 D-2)
 //!  bool, an out parameter; is_valid = true  Option<Url>: None is false; the Some is the
-//!                                           is_valid = true line (P-2)
+//!                                           is_valid = true line (P-2); the simple absolute
+//!                                           path gives an Option<Hit> to the parse: a hit
+//!                                           whose href is the input is made in the parse's
+//!                                           result (lever UP-31)
 //!  goto scan_query, scan_query_boundary,    scan_rest: the state of each label, in a loop
 //!  scan_hash, after_rest (twice)            (the 2 copies in ada differ only in the search
 //!                                           form of a path that is not copyable; same result)
@@ -187,8 +190,9 @@ fn append_canonical_port(buffer: &mut Href, port: u32) {
 /// The 5 scanners with one body of table url-scan (`simd::scan`), in 2 forms (lever UP-7, DL
 /// URL-SPEED-SIMD). A [`Picked`] matches on its body at each call (aarch64, wasm32, the scalar
 /// twin, the tests). On x86-64 the fast entry of the SSE2 or SSSE3 body runs with the window
-/// closures of that body, made in a function with its feature (`simd::scan::fast_entry_with`),
-/// so the scanners inline into the fast paths there. The scanner functions below take either.
+/// closures of that body, made in a function with its feature
+/// (`simd::scan::parse_fast_first_with`), so the scanners inline into the fast paths there. The
+/// scanner functions below take either.
 pub(crate) trait Scan: Copy {
     /// [`authority_has_at`].
     fn scan_at(self, p: &[u8], host_start: usize) -> bool;
@@ -681,6 +685,36 @@ fn hit_url(buffer: Href, offsets: UrlComponents, scheme_type: SchemeType, max_le
     }
 }
 
+/// The result of the simple absolute fast path (lever UP-31, DL URL-SPEED-SLOT): the href is
+/// the input byte for byte (`Input`: the parse makes the `Url` in its own result, with
+/// `Href::from_slice` of the input), or a `Url` made here (`Built`).
+#[cfg_attr(test, derive(PartialEq))]
+pub(crate) enum Hit {
+    /// The href is the input: the offsets and the scheme type of the hit.
+    Input {
+        /// The 8 offsets of the hit (in the input, which is the href).
+        components: UrlComponents,
+        /// The scheme type of the hit.
+        scheme_type: SchemeType,
+    },
+    /// Any other hit.
+    Built(Url),
+}
+
+impl Hit {
+    /// The `Url` of the hit (the wrapper [`try_parse_simple_absolute`], the tests, the fuzz
+    /// hook): an `Input` hit as the parse makes it (`parser::parse_fast_first`).
+    pub(crate) fn into_url(self, input: &[u8], max_len: u32) -> Url {
+        match self {
+            Hit::Input {
+                components,
+                scheme_type,
+            } => hit_url(Href::from_slice(input), components, scheme_type, max_len),
+            Hit::Built(url) => url,
+        }
+    }
+}
+
 /// Lowers the ASCII letters of `buffer[start..end]` (ada `unicode::to_lower_ascii` on the host
 /// of the buffer).
 fn lower_host(buffer: &mut [u8], start: usize, end: usize) {
@@ -718,9 +752,14 @@ fn path_view<'a>(input: &'a [u8], rest: &Rest) -> &'a [u8] {
 }
 
 /// The result of a fast path: the URL, or `None` when an offset broke the flow (rule P-3; the
-/// general parser then decides).
+/// general parser then decides). Inline, so the `Url` is built once in the caller's result
+/// (lever UP-30, DL URL-SPEED-SLOT): out of line it took the `Url` and gave it back, 2 moves.
+#[inline(always)]
 fn hit(out: Url, flow: &Flow) -> Option<Url> {
-    (!flow.too_long).then_some(out)
+    if flow.too_long {
+        return None;
+    }
+    Some(out)
 }
 
 /// The special scheme of a simple absolute URL (lower case, with its `//`).
@@ -802,7 +841,7 @@ fn finish_simple_absolute_with_port(
     has_upper: bool,
     max_len: u32,
     mut flow: Flow,
-) -> Option<Url> {
+) -> Option<Hit> {
     let len = input.len();
     let host_start = scheme.pos;
     let mut p = host_end + 1;
@@ -857,7 +896,7 @@ fn finish_simple_absolute_with_port(
         );
         out.parse_path(path_view(input, &rest), &mut flow);
         apply_query_and_hash(&mut out, input, &rest, &mut flow);
-        return hit(out, &flow);
+        return hit(out, &flow).map(Hit::Built);
     }
 
     let port_bytes = if parsed_port == OMITTED {
@@ -887,7 +926,17 @@ fn finish_simple_absolute_with_port(
     }
     let tail = input.get(authority_end..)?;
     let out_len = host_end + port_bytes + insert_slash + tail.len();
-    let mut buffer = if out_len == len && insert_slash == 0 && parsed_port != OMITTED {
+    // The href is the input when the port is in its canonical form (no leading 0) and a path
+    // follows it: a query or a fragment right after the port gets a `/` first (insert_slash).
+    let copy_input = out_len == len && insert_slash == 0 && parsed_port != OMITTED;
+    if copy_input && !has_upper {
+        // The parse copies the input into its own result (lever UP-31): no Url is made here.
+        return Some(Hit::Input {
+            components: offsets,
+            scheme_type: scheme.scheme_type,
+        });
+    }
+    let mut buffer = if copy_input {
         Href::from_slice(input)
     } else {
         let mut buffer = Href::with_room(out_len)?;
@@ -904,7 +953,12 @@ fn finish_simple_absolute_with_port(
     if has_upper {
         lower_host(&mut buffer, host_start, host_end);
     }
-    Some(hit_url(buffer, offsets, scheme.scheme_type, max_len))
+    Some(Hit::Built(hit_url(
+        buffer,
+        offsets,
+        scheme.scheme_type,
+        max_len,
+    )))
 }
 
 /// The simple absolute fast path: an already canonical special URL of the form
@@ -914,14 +968,16 @@ fn finish_simple_absolute_with_port(
 /// 1279-1653`, declared at `parser.h:79-81`), its `url_aggregator` branch. `None` when the
 /// input does not have that form: then the general parser runs. `scan` is the body of table
 /// url-scan, which the parse picks once for the `@` gate of its fast entry and this path
-/// ([`Scan`]; inline on x86-64, as [`finish_simple_absolute_with_port`]).
+/// ([`Scan`]; inline on x86-64, as [`finish_simple_absolute_with_port`]). This form gives a
+/// hit whose href is the input as [`Hit::Input`] (lever UP-31): the parse makes that `Url` in
+/// its own result ([`try_parse_simple_absolute`] makes it here).
 #[cfg_attr(target_arch = "x86_64", inline(always))]
-pub(crate) fn try_parse_simple_absolute(
+pub(crate) fn simple_absolute_hit(
     scan: impl Scan,
     input: &[u8],
     max_len: u32,
     mut flow: Flow,
-) -> Option<Url> {
+) -> Option<Hit> {
     let len = input.len();
     // Shortest accepted form is "ws://x" (6).
     if len < 6 {
@@ -999,7 +1055,7 @@ pub(crate) fn try_parse_simple_absolute(
         );
         out.parse_path(path_view(input, &rest), &mut flow);
         apply_query_and_hash(&mut out, input, &rest, &mut flow);
-        return hit(out, &flow);
+        return hit(out, &flow).map(Hit::Built);
     }
 
     // need_slash: with no path the path is "/", put before the query and the fragment, so
@@ -1020,8 +1076,16 @@ pub(crate) fn try_parse_simple_absolute(
     if flow.too_long {
         return None;
     }
+    if rest.has_path && !has_upper {
+        // The href is the input as it is (ada: assign copies once): the parse copies it into its
+        // own result (lever UP-31), so no Url is made here.
+        return Some(Hit::Input {
+            components: offsets,
+            scheme_type: scheme.scheme_type,
+        });
+    }
     let mut buffer = if rest.has_path {
-        // ada: assign copies once.
+        // ada: assign copies once (an upper-case host is lowered in the copy below).
         Href::from_slice(input)
     } else {
         let mut buffer = Href::with_room(len.checked_add(1)?)?;
@@ -1033,7 +1097,29 @@ pub(crate) fn try_parse_simple_absolute(
     if has_upper {
         lower_host(&mut buffer, host_start, host_end);
     }
-    Some(hit_url(buffer, offsets, scheme.scheme_type, max_len))
+    Some(Hit::Built(hit_url(
+        buffer,
+        offsets,
+        scheme.scheme_type,
+        max_len,
+    )))
+}
+
+/// The simple absolute fast path as a `Url` ([`simple_absolute_hit`], an [`Hit::Input`] made
+/// into its `Url`): the tests, `tests/support/fast_paths.rs` and the fuzz hook
+/// `fuzz_fast_entry` call this form (the parse takes the [`Hit`]).
+#[cfg_attr(target_arch = "x86_64", inline(always))]
+#[allow(
+    dead_code,
+    reason = "the tests and the fuzz hook (a cargo fuzz build only) call it; the parse does not"
+)]
+pub(crate) fn try_parse_simple_absolute(
+    scan: impl Scan,
+    input: &[u8],
+    max_len: u32,
+    flow: Flow,
+) -> Option<Url> {
+    simple_absolute_hit(scan, input, max_len, flow).map(|hit| hit.into_url(input, max_len))
 }
 
 /// The simple relative fast path: `/path`, a path-relative input (`foo`, `c/d?q`), `?query`
@@ -2705,6 +2791,182 @@ pub(crate) mod tests {
             assert!(
                 try_parse_simple_relative(pick(), input, &base, u32::MAX, Flow::new()).is_some()
             );
+        }
+    }
+
+    /// Lever UP-31 (DL URL-SPEED-SLOT): a simple absolute hit whose href is the input (a path,
+    /// no upper-case host letter, the port in its canonical form) is [`Hit::Input`], and its
+    /// `Url` ([`Hit::into_url`], as the parse makes it) is the general result, whose href is the
+    /// input; each other shape of hit is [`Hit::Built`] and equals the general result: no path
+    /// (a `/` goes in), the default port (it goes), a port with a leading 0, an upper-case
+    /// host, a rest that is not simple, and every relative hit. The parse gives the general
+    /// result too.
+    #[test]
+    fn an_input_hit_is_the_input() {
+        let input_hits = [
+            "http://example.com/",
+            "https://example.com/a/b",
+            "https://example.com/a?q=1#f",
+            "http://h.example/p?q",
+            "http://h.example/p#f",
+            "https://h.example/?",
+            "ws://h.example/chat",
+            "wss://h.example/chat?room=1",
+            "ftp://files.example.net/pub/a",
+            "http://h.example:8080/p",
+            "https://h.example:8443/a?q#f",
+            "ws://h:81/x",
+            "http://h.example:1/#",
+        ];
+        for (n, input) in input_hits.iter().enumerate() {
+            let hit = simple_absolute_hit(pick(), input.as_bytes(), u32::MAX, Flow::new());
+            assert!(matches!(hit, Some(Hit::Input { .. })), "input hit {n}");
+            let url = hit.unwrap().into_url(input.as_bytes(), u32::MAX);
+            let general = general(input.as_bytes(), None).unwrap();
+            assert_eq!(general.href(), *input, "input hit {n}");
+            assert_same(&url, &general);
+            assert!(crate::parse(input.as_bytes(), None).unwrap() == general);
+        }
+        let built = [
+            "http://example.com",
+            "http://example.com?q#f",
+            "http://h.example:80/p",
+            "https://h.example:443/p",
+            "http://h.example:080/p",
+            "http://h.example:08080/p",
+            "http://h.example:/p",
+            "http://h.example:8080",
+            "http://h.example:8080?q",
+            "http://h.example:8080#f",
+            "http://H.example/p",
+            "https://www.Example.COM/a?q#f",
+            "http://H.example:8080/p",
+            "http://h.example/a b",
+            "http://h.example/./a",
+            "http://h.example/a?b c",
+            "http://h.example/a#b c",
+        ];
+        for (n, input) in built.iter().enumerate() {
+            let hit = simple_absolute_hit(pick(), input.as_bytes(), u32::MAX, Flow::new());
+            assert!(matches!(hit, Some(Hit::Built(_))), "built hit {n}");
+            let url = hit.unwrap().into_url(input.as_bytes(), u32::MAX);
+            let general = general(input.as_bytes(), None).unwrap();
+            assert_same(&url, &general);
+            assert!(crate::parse(input.as_bytes(), None).unwrap() == general);
+        }
+        let base = general(b"https://example.com/a/b", None).unwrap();
+        for (n, input) in ["c", "/c", "?q", "#f", "c/d?q#f"].iter().enumerate() {
+            let entry = parser::fast_entry(
+                pick(),
+                input.as_bytes(),
+                Some(&base),
+                u32::MAX,
+                &Flow::new(),
+            );
+            assert!(matches!(entry, Some(Hit::Built(_))), "relative hit {n}");
+        }
+    }
+
+    /// Lever UP-31: the 9 URLs of ada's `benchmarks/bbc_bench.cpp` (set ds3 of urlbench) are
+    /// input hits of the parse's fast entry (its gate too); of the 11 of `url_examples_default`
+    /// in `benchmarks/bench.cpp` (ds4), 8 are, and the 3 others (`postgresql:`, not special;
+    /// an IPv4 and an IPv6 host) go to the general parser. Each parses as the general parser
+    /// does. The messages name the index, not the bytes.
+    #[test]
+    fn the_sets_take_the_input_hit() {
+        const DS3: [&str; 9] = [
+            concat!(
+                "https://static.files.bbci.co.uk/orbit/737a4ee2bed596eb65afc4d2ce9af568/js/",
+                "polyfills.js",
+            ),
+            concat!(
+                "https://static.files.bbci.co.uk/orbit/737a4ee2bed596eb65afc4d2ce9af568/css/",
+                "orbit-v5-ltr.min.css",
+            ),
+            concat!(
+                "https://static.files.bbci.co.uk/orbit/737a4ee2bed596eb65afc4d2ce9af568/js/",
+                "require.min.js",
+            ),
+            "https://static.files.bbci.co.uk/fonts/reith/2.512/BBCReithSans_W_Rg.woff2",
+            "https://nav.files.bbci.co.uk/searchbox/c8bfe8595e453f2b9483fda4074e9d15/css/box.css",
+            concat!(
+                "https://static.files.bbci.co.uk/cookies/d3bb303e79f041fec95388e04f84e716/",
+                "cookie-banner/cookie-library.bundle.js",
+            ),
+            "https://static.files.bbci.co.uk/account/id-cta/597/style/id-cta.css",
+            concat!(
+                "https://gn-web-assets.api.bbc.com/wwhp/",
+                "20220908-1153-091014d07889c842a7bdc06e00fa711c9e04f049/responsive/css/",
+                "old-ie.min.css",
+            ),
+            concat!(
+                "https://gn-web-assets.api.bbc.com/wwhp/",
+                "20220908-1153-091014d07889c842a7bdc06e00fa711c9e04f049/modules/vendor/bower/",
+                "modernizr/modernizr.js",
+            ),
+        ];
+        const DS4: [&str; 11] = [
+            concat!(
+                "https://www.google.com/webhp?hl=en&amp;ictx=2&amp;sa=X&",
+                "amp;ved=0ahUKEwil_oSxzJj8AhVtEFkFHTHnCGQQPQgI",
+            ),
+            "https://support.google.com/websearch/?p=ws_results_help&amp;hl=en-CA&amp;fg=1",
+            "https://en.wikipedia.org/wiki/Dog#Roles_with_humans",
+            "https://www.tiktok.com/@aguyandagolden/video/7133277734310038830",
+            concat!(
+                "https://business.twitter.com/en/help/troubleshooting/how-twitter-ads-work.html?",
+                "ref=web-twc-ao-gbl-adsinfo&utm_source=twc&utm_medium=web&utm_campaign=ao&",
+                "utm_content=adsinfo",
+            ),
+            concat!(
+                "https://images-na.ssl-images-amazon.com/images/I/41Gc3C8UysL.css?AUIClients/",
+                "AmazonGatewayAuiAssets",
+            ),
+            "https://www.reddit.com/?after=t3_zvz1ze",
+            "https://www.reddit.com/login/?dest=https%3A%2F%2Fwww.reddit.com%2F",
+            concat!(
+                "postgresql://other:9818274x1!!@localhost:5432/otherdb?connect_timeout=10&",
+                "application_name=myapp",
+            ),
+            "http://192.168.1.1",
+            "http://[2606:4700:4700::1111]",
+        ];
+        let kind = |s: &str| {
+            let entry = parser::fast_entry(pick(), s.as_bytes(), None, u32::MAX, &Flow::new());
+            match entry {
+                Some(Hit::Input { .. }) => 'I',
+                Some(Hit::Built(_)) => 'B',
+                None => '-',
+            }
+        };
+        let ds3: String = DS3.iter().map(|s| kind(s)).collect();
+        assert_eq!(ds3, "IIIIIIIII");
+        let ds4: String = DS4.iter().map(|s| kind(s)).collect();
+        assert_eq!(ds4, "IIIIIIII---");
+        for (set, urls) in [("ds3", &DS3[..]), ("ds4", &DS4[..])] {
+            for (n, s) in urls.iter().enumerate() {
+                let parse = crate::parse(s.as_bytes(), None);
+                assert!(parse == general(s.as_bytes(), None), "{set} entry {n}");
+            }
+        }
+    }
+
+    /// Lever UP-31 at the inline edge of the href (lever UP-29: 126 bytes): `http://h.example/`
+    /// and a path, the whole input 120 to 130 bytes (124 to 128 under Miri), is an input hit;
+    /// the parse gives the general result, its href is the input, inline up to 126 bytes and on
+    /// the heap from 127.
+    #[test]
+    fn input_hits_at_the_inline_edge() {
+        let lens = if cfg!(miri) { 124..=128 } else { 120..=130 };
+        for len in lens {
+            let mut input = b"http://h.example/".to_vec();
+            input.resize(len, b'a');
+            let hit = simple_absolute_hit(pick(), &input, u32::MAX, Flow::new());
+            assert!(matches!(hit, Some(Hit::Input { .. })), "{len}");
+            let url = crate::parse(&input, None).unwrap();
+            assert_same(&url, &general(&input, None).unwrap());
+            assert_eq!(url.buffer.as_slice(), input.as_slice(), "{len}");
+            assert_eq!(url.buffer.is_heap(), len > INLINE, "{len}");
         }
     }
 
