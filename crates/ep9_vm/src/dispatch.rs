@@ -235,7 +235,6 @@ impl DispatchSlot {
 
     /// The code form byte ([`FORM_NESTED`] or [`FORM_THREADED`]).
     #[inline(always)]
-    #[cfg_attr(not(test), allow(dead_code))] // first caller: `call::start_pc` (the next commit)
     pub(crate) fn form(&self) -> u8 {
         self.kind[1].get()
     }

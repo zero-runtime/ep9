@@ -653,7 +653,6 @@ pub(crate) const OP_ENTER_NATIVE: u8 = 0xFD;
 pub(crate) const OP_RESUME_NATIVE: u8 = 0xFB;
 
 /// The pc that a call continues at after the frame push of a form T callee.
-#[allow(dead_code)] // its first users come with the T0 push of form T callees (`call::start_pc`)
 pub(crate) static ENTER_NATIVE_STUB: [u8; 1] = [OP_ENTER_NATIVE];
 
 /// The length of the resume marker: `sti` (1 byte) on x86-64, `udf #0xfb` (1 word) on aarch64.
@@ -676,7 +675,6 @@ const _: () = {
 
 /// True if the byte at a return pc names a VM stub, not an instruction (the walk rule).
 #[inline(always)]
-#[cfg_attr(not(test), allow(dead_code))] // its first caller comes with the walk rule (`error`)
 pub(crate) fn is_stub_byte(b: u8) -> bool {
     b >= FIRST_STUB
 }

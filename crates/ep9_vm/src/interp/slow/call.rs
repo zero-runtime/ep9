@@ -218,7 +218,7 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
             return stack_overflow(cx);
         };
         cx.out_fp = nfp;
-        cx.out_pc = fi.code;
+        cx.out_pc = call::start_pc(fi).unwrap_or(fi.code);
         return Ok(UNDEFINED);
     }
     if !is_callable(callee) {
@@ -324,7 +324,7 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
         return stack_overflow(cx);
     };
     cx.out_fp = nfp;
-    cx.out_pc = fi.code;
+    cx.out_pc = call::start_pc(fi).unwrap_or(fi.code);
     Ok(UNDEFINED)
 }
 
@@ -689,7 +689,7 @@ fn construct_other(
 
 #[inline]
 fn runs_bytecode(fi: &FunctionInfo) -> bool {
-    fi.is_bytecode() && fi.slot.kind_byte() == crate::dispatch::DispatchKind::Interp as u8
+    fi.is_bytecode() && call::start_pc(fi).is_some() // T0 pushes it (form T code: plan D-8)
 }
 
 // ---- host callees: the decode-free entry and the forwarded calls (M7-P0 CALLHOST) ----------
@@ -1043,7 +1043,7 @@ fn push_forwarded(
         return stack_overflow(cx);
     };
     cx.out_fp = nfp;
-    cx.out_pc = fi.code;
+    cx.out_pc = call::start_pc(fi).unwrap_or(fi.code);
     Ok(UNDEFINED)
 }
 

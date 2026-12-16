@@ -234,7 +234,7 @@ pub(crate) unsafe fn enter_native(
             argc,
             arg,
             caller_fp,
-            return_pc,
+            entry_return_pc(fi, return_pc),
             object::function_context(callee),
             UNDEFINED,
         )
@@ -262,7 +262,7 @@ pub(crate) unsafe fn enter_native(
     };
     // SAFETY: `nfp` is the frame of `fi` that was just pushed and published; native code gets
     // the Cx as a raw pointer and the table functions reborrow it one at a time.
-    let r = unsafe { entry(core::ptr::from_mut(cx).cast::<NativeCx>(), nfp) };
+    let r = crate::native::run_entry!(cx, fi, entry, nfp);
     rt.stack().set_fp(caller_fp);
     if r == 0 {
         debug_assert!(
@@ -1744,7 +1744,7 @@ pub(crate) unsafe fn enter_native_with(
             argc,
             arg,
             caller_fp,
-            return_pc,
+            entry_return_pc(fi, return_pc),
             object::function_context(callee),
             new_target,
         )
@@ -1773,7 +1773,7 @@ pub(crate) unsafe fn enter_native_with(
         ))
     };
     // SAFETY: `nfp` is the frame of `fi` that was just pushed and published.
-    let r = unsafe { entry(core::ptr::from_mut(cx).cast::<NativeCx>(), nfp) };
+    let r = crate::native::run_entry!(cx, fi, entry, nfp);
     rt.stack().set_fp(caller_fp);
     if r == 0 {
         debug_assert!(
@@ -2666,3 +2666,56 @@ pub(crate) fn resume_pc(fp: *mut u64) -> *const u8 {
     let pc = f.info().code.wrapping_add(f.saved_offset() as usize);
     call::decode_call(fp, pc).next_pc
 }
+
+// ---- the T1 CALL car: a Rust entry of form T code (plan D-7) -------------------------------
+//
+// At the end of the file, so no cited line above moves. `enter_native` and `enter_native_with`
+// are the 2 production Rust entries of native code; every Rust caller of native code passes
+// one of them (`call_at`, `call_in_its_realm`, `call_native`, the cold paths of `slow::call`,
+// `call::call_function_object`). Form T code has no `NativeEntry`: its frame gets the `Exit`
+// stub as return pc, and a nested T0 run starts at the ENTER stub, whose handler jumps to the
+// code (the match loop runs the bytecode instead, D4). The run ends when that frame returns to
+// the `Exit` stub, so the result is the one a `NativeEntry` gives (0: exception pending).
+
+/// The return pc of the frame that a Rust entry pushes for `fi`: the `Exit` stub for form T
+/// code (a nested T0 run ends there), else `return_pc` (the caller's choice, as before).
+#[inline(always)]
+fn entry_return_pc(fi: &FunctionInfo, return_pc: *const u8) -> *const u8 {
+    if is_threaded(fi) {
+        EXIT_STUB.as_ptr()
+    } else {
+        return_pc
+    }
+}
+
+/// Runs the code of `fi` for the frame `nfp` that a Rust entry pushed and published: form N
+/// calls `entry`; form T runs T0 from the ENTER stub (`interp::run_from`) until `nfp` returns
+/// to the `Exit` stub ([`entry_return_pc`]). Gives the accumulator (0: exception pending).
+///
+/// A macro, not a function: the stack walk of a native frame (test
+/// `native_entry_backtrace_passes_through_a_native_frame`) needs the native code called right
+/// from the entry's own frame, also in a debug build (which keeps an `inline(always)` call).
+///
+/// Safety (the caller's `unsafe` contract): `nfp` is the published top frame of `fi`, pushed
+/// with [`entry_return_pc`] as return pc; for form N, `entry` is the slot entry with the
+/// [`NativeEntry`] ABI; for form T, the slot entry follows the `tier::TierCx::register_form`
+/// contract (and `entry` is not called).
+macro_rules! run_entry {
+    ($cx:expr, $fi:expr, $entry:expr, $nfp:expr) => {
+        if crate::native::is_threaded($fi) {
+            // SAFETY: the macro contract: `nfp` is live and returns to the `Exit` stub.
+            unsafe {
+                crate::interp::run_from(
+                    $cx,
+                    crate::interp::ENTER_NATIVE_STUB.as_ptr(),
+                    $nfp,
+                    crate::frame::UNDEFINED,
+                )
+            }
+        } else {
+            // SAFETY: the macro contract.
+            unsafe { $entry(core::ptr::from_mut($cx).cast::<NativeCx>(), $nfp) }
+        }
+    };
+}
+pub(crate) use run_entry;

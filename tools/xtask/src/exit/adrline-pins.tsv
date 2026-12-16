@@ -635,3 +635,9 @@ pin	13-execution-modes.md	crates/ep9_vm/src/native.rs:23	crates/ep9_vm/src/nativ
 history	H14-frames-and-dispatch.md	crates/ep9_vm/src/lib.rs:195	the handler count 290 of the H15:50 command, STAR-DST)	4338b4f3	pub const THREADED_HANDLERS: usize = ep9_bytecode::OPCODE_COUNT \+ COLD_OPCODES \+ 3;
 history	H15-interpreter-dispatch.md	crates/ep9_vm/src/lib.rs:195	the 2026-11-23 rewrite row H15:167, dispatch core, STAR-DST	4338b4f3	pub const THREADED_HANDLERS: usize = ep9_bytecode::OPCODE_COUNT \+ COLD_OPCODES \+ 3;
 history	H15-interpreter-dispatch.md	crates/ep9_vm/src/tests/interp.rs:27-30	| 2026-11-23 | rewrite (proposed; Frozen part dispatch core, G8 +1	565a740a	^    let n = crate::internals::THREADED_HANDLERS;$
+# T1 CALL car (commit 4, the T0 push of form T callees): the aarch64 call_fast tests the slot through call::start_pc
+# (ops.rs:441 changes in place: a let-else in place of the if). H04 cites the line as the slot test of the T0 call, which
+# it still is (pin). Doc 13 cites it for the state of its time ("Today ... sends any non-Interp kind cold"), so it keeps
+# the line of that time (history).
+pin	H04-lazy-compile-contract.md	crates/ep9_vm/src/interp/ops.rs:441	crates/ep9_vm/src/interp/ops.rs	^    let Some\(start\) = call::start_pc\(fi\)\.filter\(\|_\| !fi\.is_class_constructor\(\)\) else \{$	0
+history	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:441	Today the shipped call path cannot enter native code	4338b4f3	^    if fi\.slot\.kind_byte\(\) != DispatchKind::Interp as u8 \|\| fi\.is_class_constructor\(\) \{$
