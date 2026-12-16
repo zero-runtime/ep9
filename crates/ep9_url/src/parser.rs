@@ -76,11 +76,12 @@ use crate::components::OMITTED;
 use crate::error::ParseError;
 use crate::fast;
 use crate::helpers;
+use crate::href::Href;
 use crate::scheme::SchemeType;
 use crate::simd::{self, Table};
 use crate::state::State;
 use crate::unicode;
-use crate::url::{Flow, Url, ix};
+use crate::url::{Flow, HostType, Url, ix};
 
 /// Parses `user_input` (UTF-8 bytes) against `base_url` into a URL with the length limit
 /// `max_input_length`: ada `parser::parse_url_impl<url_aggregator, store_values>`
@@ -231,11 +232,13 @@ pub(crate) fn parse_url_with_flow<const STORE_VALUES: bool>(
 /// The fast entry of a parse that stores values: ada `parser.cpp:1902-1926`. With no base the
 /// simple absolute path runs when the host is not an IP literal and no `@` comes before the
 /// first `/ ? #` (ada skips the call for those, so IPv4, IPv6 and credentials do not pay for a
-/// miss); with a base the simple relative path runs. `None` is a miss. The fast paths run on a
-/// new flow with the bound of the parse: a break there is a miss, and `flow` stays as it is.
-/// `scan` is the body of table url-scan for the gate and every scanner call of the paths:
-/// [`parse_url_body`] picks it once and calls `simd::scan::parse_fast_first_with`, which on
-/// x86-64 runs this function inside the function of an SSE2 or SSSE3 body (lever UP-7; so
+/// miss); with a base the simple relative path runs. `None` is a miss; a hit whose href is the
+/// input is [`fast::Hit::Input`] (lever UP-31), any other hit [`fast::Hit::Built`]. The fast
+/// paths run on a new flow with the bound of the parse: a break there is a miss, and `flow`
+/// stays as it is. `scan` is the body of table url-scan for the gate and every scanner call of
+/// the paths: [`parse_url_body`] picks it once and calls `simd::scan::parse_fast_first_with`,
+/// which on x86-64 runs this function inside the function of an SSE2 or SSSE3 body (lever
+/// UP-7; so
 /// inline there, as the fast paths are), through [`parse_fast_first`].
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 pub(crate) fn fast_entry(
@@ -244,7 +247,7 @@ pub(crate) fn fast_entry(
     base_url: Option<&Url>,
     max_input_length: u32,
     flow: &Flow,
-) -> Option<Url> {
+) -> Option<fast::Hit> {
     let Some(base_url) = base_url else {
         let p = user_input;
         // ada compares the 3 bytes of "://" one by one (n >= 8, then n >= 9); a slice pattern
@@ -262,12 +265,7 @@ pub(crate) fn fast_entry(
         if host_start != 0 && fast::authority_has_at(scan, p, host_start) {
             return None;
         }
-        return fast::try_parse_simple_absolute(
-            scan,
-            user_input,
-            max_input_length,
-            flow.same_bound(),
-        );
+        return fast::simple_absolute_hit(scan, user_input, max_input_length, flow.same_bound());
     };
     fast::try_parse_simple_relative(
         scan,
@@ -276,15 +274,18 @@ pub(crate) fn fast_entry(
         max_input_length,
         flow.same_bound(),
     )
+    .map(fast::Hit::Built)
 }
 
 /// A parse that stores values with the fast entries on: [`fast_entry`] with body `scan`, and on
 /// a miss the general parser ([`parse_general`]), both written into this function's result
 /// (lever UP-30, DL URL-SPEED-SLOT): the hit is not moved again into another `Result` (on
-/// x86-64 a move of the 168-byte `Url` is a libc call). ada `parser.cpp:1902-1946`, then
-/// `:1948-2863` on a miss. The caller has checked the input length (ada :1890). On x86-64 inline
-/// in the function of each SSE2 or SSSE3 body (`simd::scan::parse_fast_first_with`), as
-/// [`fast_entry`] is; the general parser stays one call there.
+/// x86-64 a move of the 168-byte `Url` is a libc call). A hit whose href is the input is made
+/// here, in the result, from the input (lever UP-31): no `Url` is built in the fast path and
+/// moved out. ada `parser.cpp:1902-1946`, then `:1948-2863` on a miss. The caller has checked
+/// the input length (ada :1890). On x86-64 inline in the function of each SSE2 or SSSE3 body
+/// (`simd::scan::parse_fast_first_with`), as [`fast_entry`] is; the general parser stays one
+/// call there.
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 pub(crate) fn parse_fast_first(
     scan: impl fast::Scan,
@@ -293,19 +294,50 @@ pub(crate) fn parse_fast_first(
     max_input_length: u32,
     flow: Flow,
 ) -> Result<Url, ParseError> {
-    // The match with the Ok(url) arm and the general call in tail place: each arm writes the
+    // The match with the Ok(..) arms and the general call in tail place: each arm writes the
     // result in place (a Result kept in a local and returned later is copied again).
     match fast_entry(scan, user_input, base_url, max_input_length, &flow) {
-        Some(url) => {
+        Some(fast::Hit::Input {
+            components,
+            scheme_type,
+        }) => {
+            // The href is the input, at most max_input_length bytes (the caller checked it):
+            // ada :1931 holds. The Url is made in this function's result (lever UP-31), with
+            // the 6 fields of fast::hit_url.
+            debug_assert!(user_input.len() as u64 <= u64::from(max_input_length));
+            #[cfg(debug_assertions)]
+            debug_check(
+                &fast::Hit::Input {
+                    components,
+                    scheme_type,
+                }
+                .into_url(user_input, max_input_length),
+            );
+            Ok(Url {
+                buffer: Href::from_slice(user_input),
+                components,
+                max_len: max_input_length,
+                scheme_type,
+                host_type: HostType::Default,
+                has_opaque_path: false,
+            })
+        }
+        Some(fast::Hit::Built(url)) => {
             if url.buffer.len() as u64 > u64::from(max_input_length) {
                 return Err(ParseError::Invalid); // ada :1931
             }
-            debug_assert!(url.validate(), "{}", url.to_diagram());
-            debug_assert!(url.buffer.is_ascii(), "invariant I-1: {}", url.to_diagram());
+            debug_check(&url);
             Ok(url)
         }
         None => parse_general::<true>(user_input, base_url, max_input_length, flow),
     }
+}
+
+/// The invariants of a fast hit, in debug builds: `validate` (I-2) and an ASCII href (I-1).
+#[inline(always)]
+fn debug_check(url: &Url) {
+    debug_assert!(url.validate(), "{}", url.to_diagram());
+    debug_assert!(url.buffer.is_ascii(), "invariant I-1: {}", url.to_diagram());
 }
 
 /// The body of the parser: [`parse_url_with_flow`] with `FAST_ENTRIES = true` (ada's code);
