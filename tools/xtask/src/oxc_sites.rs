@@ -324,6 +324,33 @@ const ALLOW: &[Allow] = &[
         "`lexer.config.byte_handlers()[byte]` after `line_break_handler`: never `LIN` again \
          (a byte that is not a regular whitespace or line break), so one level",
     ),
+    // oxc 0.163.0: the top-level-await reparse (top_level_await.rs) and the `Source` file
+    // reader (source/reader.rs). Each is a call of std code that the graph joins with the fn
+    // that makes it.
+    (
+        "Original::take",
+        "Original::take",
+        r#"Method(None, "take")"#,
+        1,
+        "`self.items.by_ref().take(range.len())`: `by_ref` gives `&mut vec::IntoIter<T>` (the \
+         field `items`), so `take` is `Iterator::take` (std), not `Original::take`",
+    ),
+    (
+        "SourceFileError::fmt",
+        "SourceFileError::fmt",
+        r#"Path("Display", "fmt")"#,
+        1,
+        "`Display::fmt(err, f)` in the arm `Self::Io(err)`: `err` is an `io::Error`, so this is \
+         its `Display` (std), not `SourceFileError::fmt`",
+    ),
+    (
+        "SourceFileError::source",
+        "SourceFileError::source",
+        r#"Method(None, "source")"#,
+        1,
+        "`err.source()` in the arm `Self::Io(err)`: `err` is an `io::Error`, so this is its \
+         `Error::source` (std), not `SourceFileError::source`",
+    ),
 ];
 
 /// A call or a use of a name, before it is resolved to nodes.
