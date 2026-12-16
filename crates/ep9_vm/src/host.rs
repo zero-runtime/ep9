@@ -200,7 +200,6 @@ impl Isolate {
 
 /// The lazy compiler hooks of `rt`'s isolate, if it has them (one table read: the only new
 /// work of an eval or `Function()` compile with the switch off).
-#[allow(dead_code)] // B1 of the A1 EVAL-LAZY prototype: the compile point reads it from B2 on.
 pub(crate) fn lazy_eval_hooks(rt: &Runtime) -> Option<&'static LazyEvalHooks> {
     LAZY_HOOKS.with_borrow(|t| t.iter().find(|e| e.id == rt.id).map(|e| e.hooks))
 }

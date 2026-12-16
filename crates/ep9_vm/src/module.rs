@@ -1887,6 +1887,27 @@ pub(crate) enum EvalReferrer {
     },
 }
 
+impl EvalReferrer {
+    /// (A1 EVAL-LAZY prototype, `lazy_eval.rs`) The referrer of the eager unit of a lazy eval
+    /// unit: the same name, and for a realm of another realm a new slot that holds the same
+    /// realm (each unit's functions trace their own slot). Not a GC point.
+    pub(crate) fn twin(&self, rt: &Runtime) -> EvalReferrer {
+        match self {
+            EvalReferrer::Null => EvalReferrer::Null,
+            EvalReferrer::Of { name, realm } => EvalReferrer::Of {
+                name: name.clone(),
+                realm: match realm {
+                    ReferrerRealm::Own => ReferrerRealm::Own,
+                    ReferrerRealm::Current => ReferrerRealm::Current,
+                    ReferrerRealm::Other(s) => {
+                        ReferrerRealm::Other(ReferrerSlot::new(rt, s.bits()))
+                    }
+                },
+            },
+        }
+    }
+}
+
 /// The realm of an [`EvalReferrer`].
 pub(crate) enum ReferrerRealm {
     /// The realm that loaded the eval code, so the `[[Realm]]` of its functions (the common

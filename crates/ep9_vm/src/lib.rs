@@ -97,6 +97,7 @@ mod keyed_ic;
 mod kinds;
 #[doc(hidden)]
 pub mod layout;
+mod lazy_eval;
 mod literal_site;
 mod module;
 // The native entry (C-10): in every build; its spike API is behind `spike-native` (below).

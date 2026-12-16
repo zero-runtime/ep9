@@ -184,7 +184,8 @@ fn private_environment(cx: &mut Cx, fp: *mut u64, u: &LoadedUnit) -> Res<Vec<Eva
     while is_context(c) {
         poll(cx)?;
         let (cu, scope) = object::context_scope(c);
-        if !core::ptr::eq(cu, u) {
+        // `same_code`: also a context of a lazy unit's function 0 (A1 EVAL-LAZY).
+        if !cu.same_code(u) {
             for e in &u.eval_private {
                 if !out.iter().any(|o: &EvalPrivateName| o.name == e.name) {
                     out.push(EvalPrivateName {

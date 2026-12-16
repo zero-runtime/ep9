@@ -465,6 +465,9 @@ fn call_bytecode(
         return Err(throw_error(cx, ErrorKind::TypeError, &msg));
     }
     if !fi.is_bytecode() || fi.slot.kind_byte() != crate::dispatch::DispatchKind::Interp as u8 {
+        if fi.slot.kind_byte() == crate::dispatch::LAZY {
+            return call_lazy_from_rust(cx, f, this, argc, &arg, new_target, caller); // A1 EVAL-LAZY
+        }
         return call_native_from_rust(cx, f, this, argc, arg, new_target); // MC-w30-2
     }
     poll(cx, caller)?;
@@ -542,6 +545,8 @@ pub(crate) fn run_resumed(
         return stack_overflow(cx);
     }
     let fi = function_info(f);
+    // A1 EVAL-LAZY: a generator object exists only after its function ran, so resolved.
+    debug_assert_ne!(fi.slot.kind_byte(), crate::dispatch::LAZY);
     if !fi.is_bytecode() || fi.slot.kind_byte() != crate::dispatch::DispatchKind::Interp as u8 {
         return Err(not_implemented(cx, "calling code of this dispatch kind"));
     }
@@ -2375,4 +2380,59 @@ pub(crate) fn host_frame_fits(
     let fp = frame_top(caller_fp).wrapping_add(n + 1 + HEADER);
     let top = fp.wrapping_add(fi.register_count as usize);
     top.addr() <= limit.addr()
+}
+
+/// (A1 EVAL-LAZY prototype, `lazy_eval.rs`) [`call_bytecode`] of a closure whose info is a
+/// stub of a lazy eval unit (the `LAZY` slot kind): copies `f`, `this`, `new_target` and the
+/// `argc` arguments to the scratch area above the top frame (the [`push_bound_args`] form,
+/// scanned by the GC), resolves `f` (a GC point: `arg` may read memory that the GC does not
+/// scan, or a dead frame above the scratch top that a tail call reads, so every value is read
+/// before the first write), then runs the eager unit's function with the copies. Not generic,
+/// so `call_bytecode` has one more copy, not one per caller. (At the end of the file.)
+#[cold]
+#[inline(never)]
+fn call_lazy_from_rust(
+    cx: &mut Cx,
+    f: u64,
+    this: u64,
+    argc: u32,
+    arg: &dyn Fn(u32) -> u64,
+    new_target: u64,
+    caller: *mut u64,
+) -> Res<u64> {
+    let mut vals = Vec::with_capacity(argc as usize + 3);
+    vals.extend([f, this, new_target]);
+    vals.extend((0..argc).map(arg));
+    let stack = cx.rt().stack();
+    let saved = stack.scratch_top();
+    let start = top_of(cx, caller);
+    let end = start.wrapping_add(vals.len());
+    if end.addr() > cx.stack_limit.addr() {
+        return stack_overflow(cx);
+    }
+    // SAFETY: [start, end) is inside the stack (end <= limit <= end of the stack) and above
+    // the top frame and every scratch Value, so these writes clobber nothing live; `vals` is
+    // a separate buffer.
+    unsafe { core::ptr::copy_nonoverlapping(vals.as_ptr(), start, vals.len()) };
+    // Every slot below `end` now holds a valid Value.
+    stack.set_scratch_top(end);
+    let copy = start.cast_const();
+    let r = crate::lazy_eval::resolve(cx, f).and_then(|fi| {
+        // SAFETY: slots of the copy, under the scratch top until the restore below; the
+        // frame push of `call_bytecode` reads them before its first GC point.
+        let (this, new_target) = unsafe { (*copy.add(1), *copy.add(2)) };
+        call_bytecode(
+            cx,
+            f,
+            fi,
+            this,
+            argc,
+            // SAFETY: as above, for slot `3 + i`, `i < argc`.
+            |i| unsafe { *copy.add(3 + i as usize) },
+            new_target,
+            caller,
+        )
+    });
+    restore_scratch(cx.rt(), saved);
+    r
 }

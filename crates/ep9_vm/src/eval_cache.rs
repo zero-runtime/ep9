@@ -121,6 +121,9 @@ pub(crate) struct Compiled<'a> {
     ///
     /// [`LoadedUnit::lone`]: crate::unit::LoadedUnit::lone
     pub lone: Option<Rc<[crate::unit::LoneUnit]>>,
+    /// (A1 EVAL-LAZY prototype) The record of a lazy unit (`LoadedUnit::lazy`): `Some` when
+    /// the lazy hook gave a lazy unit, or a hit copied one.
+    pub lazy: Option<crate::lazy_eval::LazyRecord>,
 }
 
 /// The (unit index, function id) of the running closure `function` of a direct eval, or
@@ -539,18 +542,23 @@ fn get_or_make(rt: &Runtime) -> Rc<RefCell<EvalCache>> {
 }
 
 /// A copy of the unit kept for `key`, with the kept unit's lone-surrogate list
-/// (`LoadedUnit::lone`, SHIM-TOSTRING; shared, not copied), or `None`. Not a GC point.
+/// (`LoadedUnit::lone`, SHIM-TOSTRING; shared, not copied), and whether the kept unit is a
+/// lazy unit (A1 EVAL-LAZY: the key of a lazy hook), or `None`. Not a GC point.
 pub(crate) fn get(
     rt: &Runtime,
     key: &Key<'_>,
-) -> Option<(VerifiedUnit, Option<Rc<[crate::unit::LoneUnit]>>)> {
+) -> Option<(VerifiedUnit, Option<Rc<[crate::unit::LoneUnit]>>, bool)> {
     let cache = existing(rt)?;
     let unit = cache.borrow_mut().find(key)?;
     let units = rt.units.borrow();
     // Always there: `Runtime::units` only grows (see the module doc).
     let u = units.get(unit as usize)?;
     debug_assert_eq!(u.index, unit);
-    Some((u.unit.clone(), u.lone.get().cloned()))
+    Some((
+        u.unit.clone(),
+        u.lone.get().cloned(),
+        u.lazy.get().is_some(),
+    ))
 }
 
 /// Keeps `key` -> the unit at `unit` in `Runtime::units` (after its load): the cache copies

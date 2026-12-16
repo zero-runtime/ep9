@@ -215,6 +215,21 @@ impl CodeRegistry for RangeRegistry {
     }
 }
 
+/// (A1 EVAL-LAZY prototype, `lazy_eval.rs`) The kind byte of a stub of a lazy eval unit: no
+/// code runs from it. VM-private: not a [`DispatchKind`] value (`from_u8` gives `None`, no
+/// H14 or H35 value), never in a unit on disk. Every call path that tests the kind sends it
+/// cold, where `lazy_eval::resolve` points the closure at the eager unit's function.
+pub(crate) const LAZY: u8 = 0xFE;
+
+impl DispatchSlot {
+    /// Marks the slot of a stub of a lazy eval unit ([`LAZY`]; entry 0). Set once, at the
+    /// unit's load, before any closure of the function exists.
+    pub(crate) fn mark_lazy(&self) {
+        self.entry.set(0);
+        self.kind.set(LAZY);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
