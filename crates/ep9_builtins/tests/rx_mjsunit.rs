@@ -233,7 +233,8 @@ fn parse_rows(text: &str) -> Result<BTreeMap<String, Row>, String> {
         for (column, cell) in [("rx0", &row.rx0), ("rx1", &row.rx1)] {
             if cell.outcome == Outcome::Fail && cell.failure.is_none() {
                 return Err(format!(
-                    "{at}: {path}: {column} is fail and has no failure line"
+                    "{at}: {path}: {column} is fail and has no failure line (a run of the \
+                     file that fails prints it)"
                 ));
             }
         }
@@ -356,14 +357,20 @@ struct Run {
 
 /// The problem of the run `got` of the file `rel` against its row, in the column of the
 /// engine of this build (`rx1`), if any: an outcome that is not the listed one, or a fail at
-/// another place (other asserts or another text) than the failure line. The problem then ends
-/// with the failure line of this run.
+/// another place (other asserts or another text) than the failure line. When the run fails,
+/// the problem ends with the failure line of this run (the line to paste below the row).
 fn run_problem(rel: &str, row: &Row, rx1: bool, got: &Run) -> Option<String> {
     let build = if rx1 { "rx1" } else { "rx0" };
     let cell = if rx1 { &row.rx1 } else { &row.rx0 };
+    let (n, t) = (got.asserts, &got.text);
+    let line = format!("the failure line of this run: {rel}\t{build}\t{n}\t{t}");
     if cell.outcome != got.outcome {
+        let line = match got.outcome {
+            Outcome::Fail => format!("; {line}"),
+            Outcome::Pass | Outcome::Timeout => String::new(),
+        };
         return Some(format!(
-            "{rel}: {} with {build}, listed {}",
+            "{rel}: {} with {build}, listed {}{line}",
             got.outcome.text(),
             cell.outcome.text()
         ));
@@ -378,10 +385,8 @@ fn run_problem(rel: &str, row: &Row, rx1: bool, got: &Run) -> Option<String> {
         Some(f) => format!("{} asserts, {}", f.asserts, f.text),
         None => "no failure line".to_owned(),
     };
-    let (n, t) = (got.asserts, &got.text);
     Some(format!(
-        "{rel}: fails with {build} at another place: listed {listed}; got {n} asserts, {t}; the \
-         failure line of this run: {rel}\t{build}\t{n}\t{t}"
+        "{rel}: fails with {build} at another place: listed {listed}; got {n} asserts, {t}; {line}"
     ))
 }
 
@@ -809,6 +814,34 @@ fn an_earlier_break_in_a_failing_file_does_not_match_its_row() {
     let (known, early) = known_and_early(KNOWN, "split(/b/)", "split(/x/)");
     assert_eq!((known.asserts, early.asserts), (2, 1));
     early_does_not_match("both other", &known, &early);
+}
+
+/// A run that fails where its row lists another outcome (a file listed timeout or pass that
+/// now fails) prints its failure line too: the row then needs one, and only a run can give it.
+/// A run that passes or times out against a fail row has no line to print.
+#[test]
+fn a_new_fail_prints_its_failure_line() {
+    let rows =
+        parse_rows("d.js\ttimeout\ttimeout\ne.js\tfail\tfail\ne.js\trx0\t2\tE\ne.js\trx1\t2\tE\n")
+            .expect("rows");
+    let fail = Run {
+        outcome: Outcome::Fail,
+        asserts: 3,
+        text: "Error: e (at d.js:4:1)".to_owned(),
+    };
+    let timeout = Run {
+        outcome: Outcome::Timeout,
+        asserts: 0,
+        text: "stopped".to_owned(),
+    };
+    for (rx1, build) in [(false, "rx0"), (true, "rx1")] {
+        let p = run_problem("d.js", &rows["d.js"], rx1, &fail).expect("a fail listed timeout");
+        let line =
+            format!("the failure line of this run: d.js\t{build}\t3\tError: e (at d.js:4:1)");
+        assert!(p.ends_with(&line), "{p}");
+        let p = run_problem("e.js", &rows["e.js"], rx1, &timeout).expect("a timeout listed fail");
+        assert!(!p.contains("the failure line"), "{p}");
+    }
 }
 
 /// The pin of the mjsunit checkout.
