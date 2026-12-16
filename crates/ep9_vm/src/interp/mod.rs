@@ -290,8 +290,8 @@ pub(crate) unsafe fn construct_result(fp: *mut u64, acc: u64) -> (*const u8, *mu
 
 /// The throw of [`construct_return`] for a derived constructor's result `acc` that is not an
 /// object. The stub frame is popped: `caller` is the top frame, and the throw is at its
-/// construct instruction, the return pc `ret` minus one (the H14 offset of a frame below a
-/// stub). Returns the dispatch state of the handler that catches it.
+/// construct instruction ([`construct_throw_pc`]: the return pc `ret` minus one, or for a
+/// resume marker the caller's offset slot). Returns the state of the handler that catches it.
 #[cold]
 #[inline(never)]
 fn derived_construct_error(
@@ -300,7 +300,7 @@ fn derived_construct_error(
     ret: *const u8,
     acc: u64,
 ) -> (*const u8, *mut u64, u64) {
-    let pc = ret.wrapping_sub(1);
+    let pc = construct_throw_pc(caller, ret);
     let (kind, msg) = derived_result_error(acc);
     slow::throw_msg(cx, caller, pc, kind, msg);
     let acc = crate::error::unwind(cx, caller, pc);
@@ -677,4 +677,27 @@ const _: () = {
 #[inline(always)]
 pub(crate) fn is_stub_byte(b: u8) -> bool {
     b >= FIRST_STUB
+}
+
+/// The pc of the construct instruction in `caller` whose construct stub frame returned to
+/// `ret`, for the throw of a derived constructor's result ([`derived_construct_error`]): the
+/// instruction that ends at `ret` (`ret - 1`, the H14 offset of a frame below a stub). When
+/// `ret` is the resume marker R of form T code (its byte is [`OP_RESUME_NATIVE`]; entry 22
+/// `call_push` made it the stub's return pc), the instruction at the caller's own offset slot,
+/// which entry 22 wrote (H14:73, `error::caller_offset`). Not for the `Exit` stub: form N
+/// `native::construct_run` gives it to the stub so that the walk stops at `caller`, then throws
+/// again at the `Construct` itself.
+fn construct_throw_pc(caller: *mut u64, ret: *const u8) -> *const u8 {
+    let f = crate::error::FrameRef(caller);
+    let fi = f.info();
+    if fi.offset_of(ret.wrapping_sub(1)).is_none()
+        && fi.is_bytecode()
+        // SAFETY: a return pc is the address of a VM stub, of bytecode or of a resume marker in
+        // the text of form T code: each is a readable byte.
+        && unsafe { *ret } == OP_RESUME_NATIVE
+    {
+        fi.code.wrapping_add(f.saved_offset() as usize)
+    } else {
+        ret.wrapping_sub(1)
+    }
 }

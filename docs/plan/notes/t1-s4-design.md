@@ -419,7 +419,7 @@ PR 1 is first because PR 3, PR 4a and PR 4 need its exports. PR 2 must be Accept
 
 | # | Item | Mark | Due |
 |---|---|---|---|
-| O-1 | Readers of `slot::RETURN_PC` that must take the stub-byte rule: no count yet [2026-12-16, T1 CALL car:] the count: 1 reader needs the rule, `error::unwind` (through `error::caller_offset`); the other readers of a return pc are safe; the list is in the car PR | G | CALL car ticket |
+| O-1 | Readers of `slot::RETURN_PC` that must take the stub-byte rule: no count yet [2026-12-16, T1 CALL car:] the count: 2 readers need the rule, `error::unwind` (through `error::caller_offset`) and the throw of a derived constructor's result when the construct stub frame returns to R (`interp::derived_construct_error`, through `interp::construct_throw_pc`; the R byte only, not the `Exit` stub of form N `construct_run`); the other readers of a return pc are safe; the list is in the car PR | G | CALL car ticket |
 | O-2 | The control form of a unit: which header number names it (H35 fill). A2 units use `NativeEntry` today | G | A3 gate |
 | O-3 | Shared unit text under `ics_only` and `full` (H33:82 half 1): v1 calls the entry; a tag-keyed inline path is the S6 choice | D | S6 |
 | O-4 | 2 loads to the barrier threshold through `Cx.heap`: measure | G | S6 |
