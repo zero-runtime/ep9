@@ -176,23 +176,41 @@ pub(crate) const VM_STACK: &[(&str, &str)] = &[
 /// `ep9_baseline` ([`FEED_READ`]: `self.ops.untag_native(dst, l.native_word_offset)`). `-v`
 /// prints each.
 ///
+/// The path of the feed init names the `ep9_vm` export, not only a constant of that name (H25
+/// Codex C1: `other::layout::NATIVE_WORD_OFFSET`, a local module whose renamed zero has that
+/// name, passed by its last two segments). Two forms pass ([`feed_path`]):
+/// `::ep9_vm::layout::NATIVE_WORD_OFFSET` (a leading `::` names the crate, and no name in the
+/// file can take it), and `layout::NATIVE_WORD_OFFSET` through the file's own `use
+/// ep9_vm::layout;` when nothing else can take `layout` or `ep9_vm` first
+/// ([`Regions::settle_feeds`]): no other `use`, `mod`, `extern crate`, struct, enum, union,
+/// trait, type alias or generic type parameter of either name in the file outside test code,
+/// no inline module around the function, and no `use` item or macro call in the function.
+/// Any other path (`ep9_vm::layout::..` too: a local `mod ep9_vm` or a glob import takes it)
+/// is a `hand` finding at the offset and at the field name.
+///
 /// Known gaps of the feed (no check; the lint guards honest mistakes, review covers the
 /// rest): the entry names a function, as [`VM_STACK`] does, and nothing counts its inits, so
 /// a second function of that name in the file (a free `fn layout` and a method `fn layout`,
 /// each with the init) passes too (R2 N1); [`FEED_INIT`] matches the struct by the last
 /// segment of its path, so a literal of another struct named `VmLayout` passes too (R2 N2).
 /// Such a struct gives a finding at its field definition in a scanned file, unless it is a
-/// second `VmLayout` in the file of [`FEED_FIELD_DEF`].
+/// second `VmLayout` in the file of [`FEED_FIELD_DEF`]. The crate name `ep9_vm` itself (a
+/// rename in a `Cargo.toml`, an `extern crate .. as ep9_vm` at the crate root) is in other
+/// files, which this per-file check does not read.
 pub(crate) const NATIVE_FEED: &[(&str, &str)] = &[("crates/ep9_tier/src/t1.rs", "layout")];
 
 /// The [`NATIVE_FEED`] form: the struct of the literal, its field, and the last two segments
-/// of the path that is the field's whole value (the `ep9_vm::layout` export by its own name; an
-/// alias of the module is an `import` finding).
+/// of the path that is the field's whole value: the `ep9_vm::layout` export by its own name,
+/// after [`FEED_CRATE`] or through the file's `use ep9_vm::layout;` (the two forms of the
+/// [`NATIVE_FEED`] doc; an alias of the module is an `import` finding).
 const FEED_INIT: (&str, &str, [&str; 2]) = (
     "VmLayout",
     "native_word_offset",
     ["layout", "NATIVE_WORD_OFFSET"],
 );
+
+/// The crate of the [`FEED_INIT`] export.
+const FEED_CRATE: &str = "ep9_vm";
 
 /// The field of [`FEED_INIT`] that carries the offset into native code: a `hand` name outside
 /// the 3 sites of the [`NATIVE_FEED`] doc.
@@ -542,6 +560,26 @@ struct Regions {
     /// The [`FEED_FIELD`] names at the 3 forms where the name may pass, in any file: the
     /// `hand` rule checks the file (and the function) of each.
     feed_fields: Vec<(Range, FeedSite)>,
+    /// The field inits of the [`FEED_INIT`] struct whose path is one of the two forms
+    /// ([`feed_path`]): (value, field name, form). [`Regions::settle_feeds`] moves
+    /// those whose path names the export to `feeds` and `feed_fields`.
+    feed_inits: Vec<(Range, Range, FeedPath)>,
+    /// The names `layout` and [`FEED_CRATE`] bound in the type namespace outside test code,
+    /// anywhere in the file: by a `use`, `mod`, `extern crate`, struct, enum, union, trait or
+    /// type alias, or as a generic type parameter ([`is_feed_binder`]).
+    feed_binders: usize,
+    /// Macro calls outside test code: one in the feed function may expand to a `use` or a
+    /// `mod` that takes the path.
+    macros: Vec<(Range, ())>,
+}
+
+/// The two path forms of a [`FEED_INIT`] init that may name the export.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FeedPath {
+    /// `::ep9_vm::layout::NATIVE_WORD_OFFSET`: nothing in the file can take it.
+    Full,
+    /// `layout::NATIVE_WORD_OFFSET`: the export only through the file's `use ep9_vm::layout;`.
+    Short,
 }
 
 /// A form of a [`FEED_FIELD`] name that the `hand` rule may accept.
@@ -644,6 +682,21 @@ impl<'ast> Visit<'ast> for Regions {
             self.tests.push((range_of(i.span()), ()));
             return;
         }
+        // A name in the type namespace that a feed path could take (a `use`: `use_tree`).
+        let bound = match i {
+            syn::Item::Mod(x) => Some(&x.ident),
+            syn::Item::Struct(x) => Some(&x.ident),
+            syn::Item::Enum(x) => Some(&x.ident),
+            syn::Item::Union(x) => Some(&x.ident),
+            syn::Item::Trait(x) => Some(&x.ident),
+            syn::Item::TraitAlias(x) => Some(&x.ident),
+            syn::Item::Type(x) => Some(&x.ident),
+            syn::Item::ExternCrate(x) => Some(x.rename.as_ref().map_or(&x.ident, |(_, r)| r)),
+            _ => None,
+        };
+        if bound.is_some_and(|b| is_feed_binder(&name_of(b))) {
+            self.feed_binders += 1;
+        }
         match i {
             syn::Item::Fn(f) => self.items.push((range_of(i.span()), name_of(&f.sig.ident))),
             syn::Item::Macro(m) => {
@@ -711,13 +764,26 @@ impl<'ast> Visit<'ast> for Regions {
             .last()
             .is_some_and(|g| name_of(&g.ident) == ty)
         {
-            for f in s.fields.iter().filter(|f| is_feed_init(f)) {
-                self.feeds.push((range_of(f.expr.span()), ()));
-                self.feed_fields
-                    .push((range_of(f.member.span()), FeedSite::Init));
+            for f in &s.fields {
+                if let Some(path) = feed_path(f) {
+                    let (value, field) = (range_of(f.expr.span()), range_of(f.member.span()));
+                    self.feed_inits.push((value, field, path));
+                }
             }
         }
         visit::visit_expr_struct(self, s);
+    }
+
+    fn visit_type_param(&mut self, p: &'ast syn::TypeParam) {
+        if is_feed_binder(&name_of(&p.ident)) {
+            self.feed_binders += 1;
+        }
+        visit::visit_type_param(self, p);
+    }
+
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        self.macros.push((range_of(m.span()), ()));
+        visit::visit_macro(self, m);
     }
 
     fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) {
@@ -811,6 +877,9 @@ impl Regions {
                     ));
                 }
                 self.field_import(parent, &name, line);
+                if is_feed_binder(&name_of(&r.rename)) {
+                    self.feed_binders += 1;
+                }
             }
             syn::UseTree::Name(n) => {
                 let name = name_of(&n.ident);
@@ -821,6 +890,14 @@ impl Regions {
                     ));
                 }
                 self.field_import(parent, &name, line);
+                // `m::{self}` binds `m`.
+                let bound = match parent {
+                    Some(p) if name == "self" => p,
+                    _ => &name,
+                };
+                if is_feed_binder(bound) {
+                    self.feed_binders += 1;
+                }
             }
             syn::UseTree::Glob(_) => {
                 if parent == Some("encoding") {
@@ -850,33 +927,82 @@ impl Regions {
             ));
         }
     }
+
+    /// Keeps the inits of `feed_inits` whose path names the `ep9_vm` export (H25 Codex C1; the
+    /// two forms of the [`NATIVE_FEED`] doc): each goes to `feeds` and `feed_fields`, so the
+    /// offset and the field name pass there. The short form needs the file-scope `use
+    /// ep9_vm::layout;` and no other binder of `layout` or [`FEED_CRATE`] in the file (that
+    /// import is one binder of `layout`), no inline module around the init (its own scope), and
+    /// no `use` item (a glob) or macro call in the function of the init (a block scope).
+    fn settle_feeds(&mut self, file: &syn::File) {
+        let imports = file.items.iter().filter(|i| is_feed_import(i)).count();
+        let alone = imports > 0 && self.feed_binders == imports;
+        for (value, field, path) in std::mem::take(&mut self.feed_inits) {
+            let in_scope = || {
+                innermost(&self.inline_mod_ranges, value.0).is_none()
+                    && innermost(&self.items, value.0).is_some_and(|(f, _)| {
+                        !self
+                            .uses
+                            .iter()
+                            .chain(&self.macros)
+                            .any(|(r, _)| contains(f, r.0))
+                    })
+            };
+            if path == FeedPath::Full || (alone && in_scope()) {
+                self.feeds.push((value, ()));
+                self.feed_fields.push((field, FeedSite::Init));
+            }
+        }
+    }
 }
 
-/// True for a field init of the [`FEED_INIT`] form (the caller checks the struct): the named
-/// field, and as its whole value a plain path (no `<T as _>::`, no attribute, no generic
-/// argument) that ends in the two segments. The init `native_word_offset: w ^
-/// layout::NATIVE_WORD_OFFSET` is not one: its value is an operator expression, so the offset
-/// there stays a `hand` finding.
-fn is_feed_init(f: &syn::FieldValue) -> bool {
+/// The path form of a field init of the [`FEED_INIT`] field (the caller checks the struct):
+/// its whole value is a plain path (no `<T as _>::`, no attribute, no generic argument) of the
+/// two segments, after `::ep9_vm::` ([`FeedPath::Full`]) or alone ([`FeedPath::Short`]). Any
+/// other value is `None`: `w ^ layout::NATIVE_WORD_OFFSET` (an operator expression), and a
+/// path with other segments before the two (`other::layout::..`, `ep9_vm::layout::..` with
+/// no leading `::`), so the offset there stays a `hand` finding.
+fn feed_path(f: &syn::FieldValue) -> Option<FeedPath> {
     let (_, field, tail) = FEED_INIT;
     let syn::Member::Named(member) = &f.member else {
-        return false;
+        return None;
     };
     let syn::Expr::Path(p) = &f.expr else {
-        return false;
+        return None;
     };
-    let segs = &p.path.segments;
-    name_of(member) == field
+    let plain = name_of(member) == field
         && f.colon_token.is_some()
         && p.attrs.is_empty()
         && p.qself.is_none()
-        && segs.len() >= tail.len()
-        && segs.iter().all(|s| s.arguments.is_none())
-        && segs
-            .iter()
-            .skip(segs.len() - tail.len())
-            .map(|s| name_of(&s.ident))
-            .eq(tail)
+        && p.path.segments.iter().all(|s| s.arguments.is_none());
+    let names: Vec<String> = p.path.segments.iter().map(|s| name_of(&s.ident)).collect();
+    let root = p.path.leading_colon.is_some();
+    match names.as_slice() {
+        [c, rest @ ..] if plain && root && c == FEED_CRATE && *rest == tail => Some(FeedPath::Full),
+        rest if plain && !root && *rest == tail => Some(FeedPath::Short),
+        _ => None,
+    }
+}
+
+/// True for the item `use ep9_vm::layout;` (or `use ::ep9_vm::layout;`) outside test code: the
+/// import through which the short feed path names the export.
+fn is_feed_import(i: &syn::Item) -> bool {
+    if let syn::Item::Use(u) = i
+        && !is_cfg_test(&u.attrs)
+        && let syn::UseTree::Path(p) = &u.tree
+        && name_of(&p.ident) == FEED_CRATE
+        && let syn::UseTree::Name(n) = &*p.tree
+    {
+        name_of(&n.ident) == FEED_INIT.2[0]
+    } else {
+        false
+    }
+}
+
+/// A name that a feed path could take if an item, a `use` or a generic parameter bound it in
+/// the type namespace: the module `layout` of the short form, or the crate [`FEED_CRATE`].
+fn is_feed_binder(name: &str) -> bool {
+    name == FEED_INIT.2[0] || name == FEED_CRATE
 }
 
 /// An identifier's name without the raw prefix (`r#frame` is `frame`) and in NFC form
@@ -1014,6 +1140,7 @@ pub(crate) fn lint_source(rel: &str, src: &str, report: &mut Report) -> Result<(
     })?;
     let mut rg = Regions::default();
     rg.visit_file(&ast);
+    rg.settle_feeds(&ast);
     let ts: TokenStream = src
         .parse()
         .map_err(|e| format!("{rel}: does not tokenize: {e:?}"))?;
