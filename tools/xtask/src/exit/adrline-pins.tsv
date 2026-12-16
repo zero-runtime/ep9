@@ -641,3 +641,6 @@ history	H15-interpreter-dispatch.md	crates/ep9_vm/src/tests/interp.rs:27-30	| 20
 # the line of that time (history).
 pin	H04-lazy-compile-contract.md	crates/ep9_vm/src/interp/ops.rs:441	crates/ep9_vm/src/interp/ops.rs	^    if !call::t0_pushes\(fi\) \|\| fi\.is_class_constructor\(\) \{$	0
 history	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:441	Today the shipped call path cannot enter native code	4338b4f3	^    if fi\.slot\.kind_byte\(\) != DispatchKind::Interp as u8 \|\| fi\.is_class_constructor\(\) \{$
+# T1 CALL car (round-2 fix, H14-2): a dated note at the end of H14:69 (the dispatch slot form byte) changes that line in
+# place. H32 cites it as the H14 dispatch slots paragraph, which it still is (pin).
+pin	H32-guard-failure-policy.md	docs/adr/H14-frames-and-dispatch.md:69	docs/adr/H14-frames-and-dispatch.md	^\*\*Dispatch slots\.\*\* Each FunctionInfo holds one slot	0
