@@ -20,8 +20,10 @@
 //   PATCH       [patch.crates-io] has the root's keys, each a path "../../" + the root path
 //   DEPS        dependencies: only path entries to ep9_builtins, ep9_bytecode, ep9_frontend,
 //               ep9_heap, ep9_vm and ep9_url (H40 rule A-2: "the 5 engine crates and ep9_url", DL
-//               URL-CRATE) and the exact registry pin oxc_resolver = "=11.24.3" (plan 07:20; stage
-//               2), no feature list, no build-, dev- or target dependencies
+//               URL-CRATE) and the exact registry pins oxc_resolver = "=11.24.3" (plan 07:20; stage
+//               2) and tokio = { version = "=1.54.2", features = ["net", "rt", "time"] } (plan
+//               07:18; DL RT-NET-DEPS: the feature list of that row), no other feature list, no
+//               build-, dev- or target dependencies
 //   EXCLUDE     the root [workspace] exclude has "crates/ep9_rt"
 //   FORBID      #![forbid(unsafe_code)] in src/lib.rs and src/bin/ep9rt.rs (a bin is its own
 //               crate root); no `unsafe` in src or tests
@@ -75,8 +77,13 @@ const RT = 'crates/ep9_rt';
 const URL_CRATE = 'crates/ep9_url';
 // H40 rule A-2 and DL URL-CRATE: the 5 engine crates and ep9_url (the URL class of research 38 phase U4).
 const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url'];
-// The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20).
-const REGISTRY_DEPS = { oxc_resolver: '=11.24.3' };
+// The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20), in
+// one exact form each: a string pin, or the exact table with this key order (show() compares).
+const REGISTRY_DEPS = {
+  oxc_resolver: '=11.24.3',
+  // DL RT-NET-DEPS (MVP item W4-2): the POLL reactor, with the feature list of that row.
+  tokio: { version: '=1.54.2', features: ['net', 'rt', 'time'] },
+};
 const PROFILES = ['profile.release', 'profile.dev-opt'];
 const EP9C = 'crates/ep9c';
 const EP9C_DEPS = ['ep9_bytecode', 'ep9_frontend', 'ep9_unit'];
@@ -389,8 +396,9 @@ function profileErrs(rootToml, toml, who) {
 }
 
 /** The DEPS rule for the manifest `toml`: only [dependencies] path entries `{ path = "../<name>" }`
- *  to the crates in `allowed` and the exact registry pins in `registry`; no feature list, no
- *  build-, dev- or target dependencies. */
+ *  to the crates in `allowed` and the exact registry entries in `registry` (a string pin, or the
+ *  exact table of a pin and its feature list); no other feature list, no build-, dev- or target
+ *  dependencies. */
 function depsCheck(toml, allowed, registry) {
   const tables = parseToml(toml);
   const errs = [];
@@ -415,7 +423,11 @@ function depsCheck(toml, allowed, registry) {
   if (!deps) return { errs: [...errs, 'no [dependencies]'] };
   for (const [name, v] of deps.entries) {
     if (Object.hasOwn(registry, name)) {
-      if (v !== registry[name]) errs.push(`${name} = ${show(v)}, want ${show(registry[name])} (an exact pin, no table)`);
+      // One exact form: the same string, or the same table with the same key order.
+      if (show(v) !== show(registry[name])) {
+        const form = typeof registry[name] === 'string' ? 'an exact pin, no table' : 'this exact table, keys in this order';
+        errs.push(`${name} = ${show(v)}, want ${show(registry[name])} (${form})`);
+      }
       continue;
     }
     if (!allowed.includes(name)) {
@@ -749,6 +761,7 @@ const MUTANTS = [
   ['LOCK', 'lockExtra', sub(/^oxc_resolver .*$/m, ''), 'a new package off the list'],
   ['LOCK', 'lockExtra', add('serde 1.0.0'), 'a list line that is not in the lock'],
   ['LOCK', 'lockExtra', sub(/^ep9_url .*$/m, ''), 'ep9_url off the list'],
+  ['LOCK', 'lockExtra', sub(/^tokio .*$/m, ''), 'tokio off the list'],
   ['PROFILE', 'rtToml', sub('codegen-units = 1', 'codegen-units = 2'), 'codegen-units 2'],
   ['PROFILE', 'rtToml', add('[profile.dev]\nopt-level = 1'), 'a [profile.dev] table'],
   ['PATCH', 'rtToml', sub('path = "../../third_party/regress"', 'path = "../third_party/regress"'), 'a wrong patch path'],
@@ -759,6 +772,11 @@ const MUTANTS = [
   ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = { path = "../ep9_url", features = ["std"] }'), 'an ep9_url feature list'],
   ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = { path = "../../crates/ep9_url" }'), 'an ep9_url path that is not ../ep9_url'],
   ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = "0.0.0"'), 'ep9_url from the registry'],
+  // DL RT-NET-DEPS: tokio only at the exact pin with exactly the feature list of the row.
+  ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "1.54.2", features = ["net", "rt", "time"] }'), 'a tokio pin that is not exact'],
+  ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "=1.54.2", features = ["net", "rt", "time", "macros"] }'), 'an added tokio feature'],
+  ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "=1.54.2", features = ["net", "rt", "rt-multi-thread", "time"] }'), 'tokio rt-multi-thread'],
+  ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = "=1.54.2"'), 'tokio with no feature list'],
   ['DEPS', 'rtToml', add('[dev-dependencies]\ntempfile = "3"'), 'a dev-dependency'],
   ['DEPS', 'rtToml', pre('dev-dependencies = { tempfile = "3" }'), 'a top-level inline dev-dependency'],
   ['DEPS', 'rtToml', add("[target.'cfg(unix)']\ndependencies = { tempfile = \"3\" }"), 'an inline target dependency'],
