@@ -14,7 +14,8 @@
 //! an href of up to 126 bytes needs no heap block: the parse of most URLs makes none. The
 //! bytes and the offsets do not depend on where the bytes live; equality compares the bytes
 //! (not the unused bytes of the array, and not where they live). The array is zeroed when an
-//! `Href` is made (no `unsafe`).
+//! `Href` is made (no `unsafe`). [`Href::from_slice`] makes its array from 16-byte words of the
+//! input, the bytes past the length zero (lever UP-32, DL URL-SPEED-SLOT).
 //!
 //! The methods are the `Vec<u8>` methods the crate uses on the href, with the same results on
 //! the bytes. [`Sink`] lets the percent-encoding writers append to an `Href` or to a
@@ -108,20 +109,38 @@ impl Href {
     }
 
     /// An href holding a copy of `bytes`: inline when they fit, else one heap block of their
-    /// size (`Vec::to_vec`). Out of line, so a caller that puts the `Href` in its result gives
-    /// the place to it (the parse of an input hit, lever UP-31, DL URL-SPEED-SLOT): inline at
-    /// that place, LLVM built the array in a temporary and moved it through 2 more.
+    /// size (`Vec::to_vec`). The inline form is made from 16-byte words of `bytes` stored at
+    /// fixed places (lever UP-32, DL URL-SPEED-SLOT): no zeroed array is filled by a copy of
+    /// the length and then copied out (the loads of that copy wait for stores of other widths),
+    /// so the bytes go straight to where the caller puts the `Href`. The array past the length
+    /// is zero, as [`Href::new`] makes it. Out of line, so a caller that puts the `Href` in its
+    /// result gives the place to it (the parse of an input hit, lever UP-31): inline at that
+    /// place, LLVM built the array in a temporary and moved it through 2 more.
     #[inline(never)]
     pub(crate) fn from_slice(bytes: &[u8]) -> Href {
-        let mut href = Href::new();
-        if let Href::Inline { len, bytes: array } = &mut href
-            && let Some(dst) = array.get_mut(..bytes.len())
-        {
-            dst.copy_from_slice(bytes);
-            *len = bytes.len() as u8;
-            return href;
+        let n = bytes.len();
+        if n > INLINE {
+            return Href::Heap(bytes.to_vec());
         }
-        Href::Heap(bytes.to_vec())
+        let words: [u128; 8] = if n >= 16 {
+            core::array::from_fn(|k| word_at(bytes, 16 * k))
+        } else {
+            core::array::from_fn(|k| if k == 0 { short_word(bytes) } else { 0 })
+        };
+        let mut array = [0u8; INLINE];
+        for (k, word) in words.iter().enumerate() {
+            let at = 16 * k;
+            let take = (INLINE - at).min(16);
+            if let (Some(dst), Some(src)) =
+                (array.get_mut(at..at + take), word.to_le_bytes().get(..take))
+            {
+                dst.copy_from_slice(src);
+            }
+        }
+        Href::Inline {
+            len: n as u8,
+            bytes: array,
+        }
     }
 
     /// An empty href with room for `size` bytes: inline up to [`INLINE`] bytes; else a heap
@@ -326,6 +345,29 @@ impl Href {
     }
 }
 
+/// The 16 bytes of `bytes` from `at` as a little-endian `u128`, 0 past the end (`bytes` holds 16
+/// bytes or more): the load is of the 16 bytes at `min(at, len - 16)`, shifted down past the
+/// bytes before `at`; a word at or past the end is 0 (`checked_shr` by 128 bits or more).
+#[inline(always)]
+fn word_at(bytes: &[u8], at: usize) -> u128 {
+    let from = at.min(bytes.len().saturating_sub(16));
+    let word = bytes
+        .get(from..from + 16)
+        .and_then(|w| <[u8; 16]>::try_from(w).ok())
+        .map_or(0, u128::from_le_bytes);
+    word.checked_shr(8 * (at - from) as u32).unwrap_or(0)
+}
+
+/// The bytes of `bytes` (fewer than 16) as a little-endian `u128`, 0 above them.
+#[inline(always)]
+fn short_word(bytes: &[u8]) -> u128 {
+    bytes
+        .iter()
+        .take(16)
+        .enumerate()
+        .fold(0, |w, (i, &b)| w | u128::from(b) << (8 * i))
+}
+
 impl Deref for Href {
     type Target = [u8];
 
@@ -360,7 +402,12 @@ impl PartialEq for Href {
 impl Eq for Href {}
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    reason = "test code: a failed check panics"
+)]
 mod tests {
     use super::*;
 
@@ -378,6 +425,77 @@ mod tests {
     #[test]
     fn the_enum_is_128_bytes() {
         assert_eq!(core::mem::size_of::<Href>(), 128);
+    }
+
+    /// The `from_slice` of fcac3a08 (before lever UP-32): a zeroed array, the bytes copied in.
+    fn zeroed_copy(bytes: &[u8]) -> Href {
+        let mut href = Href::new();
+        if let Href::Inline { len, bytes: array } = &mut href
+            && let Some(dst) = array.get_mut(..bytes.len())
+        {
+            dst.copy_from_slice(bytes);
+            *len = bytes.len() as u8;
+            return href;
+        }
+        Href::Heap(bytes.to_vec())
+    }
+
+    /// Lever UP-32: [`Href::from_slice`] (16-byte words) gives what the zeroed copy gave: the
+    /// same form, the same length, the whole 126-byte array (zero past the length), or a heap
+    /// block with the same bytes and a capacity of the length. Every length 0 to 130 from the
+    /// starts 0 to 3 of a 300-byte source of 3 byte patterns (0xFF, `k + 1`, seeded); then
+    /// 2,000 seeded slices of 0 to 300 bytes. Under Miri: starts 0 and 3, the seeded pattern,
+    /// 100 seeded slices.
+    #[test]
+    fn from_slice_equals_the_zeroed_copy() {
+        let mut rng = Rng(0x5EED_0038_0032_0001);
+        let seeded: Vec<u8> = (0..600).map(|_| rng.below(256) as u8).collect();
+        let ff = [0xFFu8; 300];
+        let counting: Vec<u8> = (0..300).map(|k| (k as u8).wrapping_add(1)).collect();
+        let patterns: Vec<&[u8]> = if cfg!(miri) {
+            vec![&seeded[..300]]
+        } else {
+            vec![&ff[..], &counting[..], &seeded[..300]]
+        };
+        let starts: &[usize] = if cfg!(miri) { &[0, 3] } else { &[0, 1, 2, 3] };
+        let check = |slice: &[u8], case: &str| {
+            let (new, old) = (Href::from_slice(slice), zeroed_copy(slice));
+            match (&new, &old) {
+                (Href::Inline { len: a, bytes: x }, Href::Inline { len: b, bytes: y }) => {
+                    assert_eq!(a, b, "{case}");
+                    assert_eq!(x, y, "{case}");
+                    assert!(
+                        x.get(slice.len()..).unwrap().iter().all(|&b| b == 0),
+                        "{case}"
+                    );
+                }
+                (Href::Heap(x), Href::Heap(y)) => {
+                    assert_eq!(x, y, "{case}");
+                    assert_eq!(x.capacity(), slice.len(), "{case}");
+                }
+                _ => panic!("{case}: not the same form"),
+            }
+            assert_eq!(new.as_slice(), slice, "{case}");
+        };
+        let mut cases = 0;
+        for (p, source) in patterns.iter().enumerate() {
+            for &start in starts {
+                for n in 0..=130 {
+                    check(
+                        &source[start..start + n],
+                        &format!("pattern {p} start {start} n {n}"),
+                    );
+                    cases += 1;
+                }
+            }
+        }
+        for i in 0..if cfg!(miri) { 100 } else { 2_000 } {
+            let start = rng.below(301);
+            let n = rng.below(301);
+            check(&seeded[start..start + n], &format!("seeded slice {i}"));
+            cases += 1;
+        }
+        assert_eq!(cases, if cfg!(miri) { 362 } else { 3_572 });
     }
 
     /// Each method equals the `Vec<u8>` method on a model: 20,000 seeded sequences (200 under
