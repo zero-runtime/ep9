@@ -21,6 +21,7 @@
 | `calendar.md` | The near calendar 2026-12-14 .. 2027-01-18 (aims) and the VM hours | R37 sections 6.5 and 11 |
 | `routes-new.tsv` | The new route list: CF-1 .. CF-7, TC-1 .. TC-10, the speed steps, OW-1 .. OW-15 (id, due, owner, note). Every due date is an aim (G); every gain is R35's (D from G factors); every size is G | R37 sections 5, 7, 8, 10 |
 | `critique.md` | The 31 findings of the 2 critiques of the first design, and what each changed | R37 (the design history) |
+| `a1-eval-lazy-note.md` | The A1 EVAL-LAZY prototype (lane L1, `--lazy-eval`, off by default): what it does, the H04 rows for the A1 PR, the call sites, the differences from its plan, the R2 behavior. Added after the round, with the prototype | R37 section 5.6 |
 
 ## Not in the repo
 
