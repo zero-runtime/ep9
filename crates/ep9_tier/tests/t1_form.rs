@@ -1,0 +1,304 @@
+//! T1 form T code runs (the CALL car; the T1 S4 design section 5): the hook of `common/t1.rs`
+//! translates each function in form T (`Control::Threaded`) at its offer under
+//! `TierStart::FirstEntry`, and the next calls of the function enter the code through the
+//! ENTER stub (0xFD). Form T runs only under `Dispatch::Sibling` (arm K); arm R is form N with
+//! the default dispatch. Each script gives the T0 result.
+//!
+//! | Test | It shows | Where |
+//! |---|---|---|
+//! | `form_t_gives_the_t0_results` | arm K and arm R: each script of `t1::SCRIPTS` gives the T0 result, and every function got code | debug (not the long loop: a debug sibling call is a real call, so the T0 offer of a 200000 loop nests a native frame per instruction), release |
+//! | `form_t_code_is_what_runs` | the negative control (`tag_bits: 2`) under arm K gives 777 (form T: the offer call enters the new code too, see there) | debug, release |
+//! | `form_t_round_trips` | T0 -> T1 -> T0 through 0xFD; T1 -> T1; T1 -> T0 -> T1; T1 -> host (`hid`) and T1 -> host -> T1 (`hcall`, a nested run); `new` of a T1 constructor from T1 and from T0; loads after each call (the data register after a resume) | debug, release |
+//! | `form_t_throws` | a throw in a callee caught in the T1 caller, in a T0 frame above a T1 frame, at a call of a value that is not callable, and not caught (the T0 message) | debug, release |
+//! | `form_t_r1_leave_at_each_offset` | rule R1 in arm K at each offset of each function (fib(15) kept: form T does not nest per level) | release |
+//! | `form_t_depth_is_the_vm_stack` | `d(1e5)` and `d(1e7)` (a RangeError) give the T0 results: form T code uses no native stack per JS call | release |
+//! | `form_t_on_windows_is_nested` | Windows: the hook makes form N for a form T plan, and the results are the T0 results | Windows |
+//!
+//! Every test body runs on a worker thread with a 60 s guard (the depth test: 120 s).
+#![cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+
+#[allow(dead_code)]
+#[path = "common/t1.rs"]
+mod t1;
+
+use ep9_baseline::Control;
+use ep9_vm::{Args, Cx, Dispatch, Isolate, JsResult, Local};
+use t1::{Plan, SCRIPTS, isolate, isolate_with, plan, run, seen, t0_isolate};
+
+/// `hid(x)`: x (a host callee that runs to its end).
+fn hid<'s>(_: &mut Cx<'s>, _: Local<'s>, args: Args<'s>, _: Local<'s>) -> JsResult<Local<'s>> {
+    Ok(args.get(0))
+}
+
+/// `hcall(f, x)`: `f(x)`, called from Rust (a nested run of the callee).
+fn hcall<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let (f, x) = (args.get(0), args.get(1));
+    cx.call(f, this, &[x])
+}
+
+/// `iso` with the host functions `hid` and `hcall`.
+fn with_host(mut iso: Isolate) -> Isolate {
+    iso.register_host_function("hid", 1, hid);
+    iso.register_host_function("hcall", 2, hcall);
+    iso
+}
+
+/// Runs `f` on a thread with a 512 MiB stack; fails the test if it has no result after `secs`
+/// seconds (the queue has no job time limit). A hung thread ends with the test process. A panic
+/// in the worker is the test's panic.
+fn guarded_for<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(move || {
+            let _ = tx.send(f());
+        })
+        .unwrap();
+    match rx.recv_timeout(std::time::Duration::from_secs(secs)) {
+        Ok(v) => v,
+        Err(RecvTimeoutError::Timeout) => panic!("time guard: no result after {secs} s"),
+        Err(RecvTimeoutError::Disconnected) => match h.join() {
+            Err(p) => std::panic::resume_unwind(p),
+            Ok(()) => unreachable!("the worker sends before it ends"),
+        },
+    }
+}
+
+fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    guarded_for(60, f)
+}
+
+/// Arm K: form T code under `Dispatch::Sibling`.
+fn arm_k() -> Plan {
+    Plan {
+        control: Control::Threaded,
+        ..Plan::default()
+    }
+}
+
+/// The T0 result of `src` (no hook).
+fn t0(src: &str) -> Result<Option<i32>, String> {
+    plan(None);
+    run(&mut with_host(t0_isolate()), src)
+}
+
+/// The result of `src` with the hook under `p`, in arm K's isolate (form T) or in the default
+/// isolate (form N), and the offers that the hook took.
+fn t1(src: &str, p: Plan) -> (Result<Option<i32>, String>, Vec<t1::Seen>) {
+    plan(Some(p));
+    let mut iso = with_host(if p.control == Control::Threaded {
+        isolate_with(Dispatch::Sibling)
+    } else {
+        isolate()
+    });
+    let r = run(&mut iso, src);
+    let s = seen();
+    plan(None);
+    (r, s)
+}
+
+/// The id of the function `name` in the unit of `src` (its index in the unit's functions).
+fn id_of(src: &str, name: &str) -> u32 {
+    let unit = ep9_frontend::compile_script_with_completion(src, ep9_frontend::Strictness::Sloppy)
+        .expect("the script compiles");
+    let want: Vec<u16> = name.encode_utf16().collect();
+    let i = unit
+        .functions
+        .iter()
+        .position(|f| {
+            f.name.is_some_and(|sid| {
+                let s = unit.string(sid);
+                s.len() == want.len() && (0..s.len()).all(|i| s.code_unit(i) == want[i])
+            })
+        })
+        .unwrap_or_else(|| panic!("no function {name}"));
+    i as u32
+}
+
+/// Checks that `src` gives its T0 result in arm K under `p` (and that each function but the
+/// script got code); gives the result.
+fn same_as_t0(src: &str, p: Plan) -> Result<Option<i32>, String> {
+    let want = t0(src);
+    let (got, seen) = t1(src, p);
+    assert_eq!(got, want, "{src}: arm K against T0 (offers {seen:?})");
+    let functions: Vec<_> = seen.iter().filter(|s| s.function_id != 0).collect();
+    assert!(!functions.is_empty(), "{src}: no function got an offer");
+    for s in functions {
+        assert!(
+            s.result.is_ok(),
+            "{src}: function {} got no code: {s:?}",
+            s.function_id
+        );
+    }
+    got
+}
+
+#[test]
+fn form_t_gives_the_t0_results() {
+    guarded(|| {
+        for src in SCRIPTS {
+            if cfg!(debug_assertions) && src.contains("200000") {
+                continue;
+            }
+            let want = t0(src);
+            assert!(matches!(want, Ok(Some(_))), "{src}: T0 gives {want:?}");
+            assert_eq!(same_as_t0(src, arm_k()), want);
+            let (r, _) = t1(src, Plan::default());
+            assert_eq!(r, want, "{src}: arm R against T0");
+        }
+    });
+}
+
+#[test]
+fn form_t_code_is_what_runs() {
+    guarded(|| {
+        let src = "function five() { return 5; }
+                   let r = 0; for (let k = 0; k < 3; k++) r = r * 10 + five(); r;";
+        assert_eq!(t0(src), Ok(Some(555)));
+        assert_eq!(t1(src, arm_k()).0, Ok(Some(555)));
+        // The int32 tag with bit 1 set: `LdaSmi 5` of the T1 code gives 7. All 3 calls run
+        // the form T code: the hook installs it at the offer, and `slow::call` then pushes the
+        // offer call with the start pc of the new code (the ENTER stub; form N runs the offer
+        // call in T0: 577 in `t1_run.rs`).
+        let control = Plan {
+            tag_bits: 2,
+            ..arm_k()
+        };
+        assert_eq!(t1(src, control).0, Ok(Some(777)));
+    });
+}
+
+#[test]
+fn form_t_round_trips() {
+    guarded(|| {
+        // T0 (the script) -> T1 mid -> T1 leaf; loads after each call.
+        let calls = "function leaf(o, x) { return o.a + x; }
+            function mid(o, x) { const y = leaf(o, x); const z = leaf(o, y); return o.b + y + z; }
+            let r = 0; for (let k = 0; k < 4; k++) r = r + mid({a: 1, b: 100}, k); r;";
+        assert_eq!(same_as_t0(calls, arm_k()), Ok(Some(424)));
+        // T1 mid -> T0 leaf (leaf never compiles): a T0 callee returns to the resume marker.
+        let p = Plan {
+            skip: Some(id_of(calls, "leaf")),
+            ..arm_k()
+        };
+        assert_eq!(same_as_t0(calls, p), Ok(Some(424)));
+        // T1 -> T0 -> T1: `top` and `bottom` are T1, `between` stays T0.
+        let three = "function bottom(x) { return x * 3; }
+            function between(x) { return bottom(x) + 1; }
+            function top(x) { return between(x) + between(x + 1); }
+            let r = 0; for (let k = 0; k < 4; k++) r = r + top(k); r;";
+        let p = Plan {
+            skip: Some(id_of(three, "between")),
+            ..arm_k()
+        };
+        assert_eq!(same_as_t0(three, p), Ok(Some(56)));
+        // T1 -> host (a call that runs to its end) and T1 -> host -> T1 (a nested run).
+        let host = "function sq(x) { return x * x; }
+            function h(a) { const b = hid(a) + 1; return hcall(sq, b) + sq(a) + b; }
+            let r = 0; for (let k = 0; k < 4; k++) r = r + h(k); r;";
+        assert_eq!(same_as_t0(host, arm_k()), Ok(Some(54)));
+        // `new` of a T1 constructor from T1 code and from T0 (the script).
+        let ctor = "function P(x) { this.x = x; this.y = x + 1; }
+            function mk(x) { const o = new P(x); return o.x + o.y; }
+            let r = 0; for (let k = 0; k < 4; k++) r = r + mk(k) + new P(k).y; r;";
+        assert_eq!(same_as_t0(ctor, arm_k()), Ok(Some(26)));
+    });
+}
+
+#[test]
+fn form_t_throws() {
+    guarded(|| {
+        // Caught in the T1 caller `a`; caught in the script (T0) above the T1 frame `b`.
+        let src = "function thr(x) { if (x > 1) throw x; return x; }
+            function a(x) { try { return thr(x); } catch (e) { return e * 10; } }
+            function b(x) { return thr(x) + 1; }
+            let r = 0;
+            for (let k = 0; k < 4; k++) { r = r + a(k); try { r = r + b(k); } catch (e) { r = r + e * 100; } }
+            r;";
+        assert_eq!(same_as_t0(src, arm_k()), Ok(Some(554)));
+        // A call of a value that is not callable: the handler is in the T1 frame itself.
+        let nc = "function nc(f) { try { return f(1); } catch (e) { return e instanceof TypeError ? 7 : 8; } }
+            let r = 0; for (let k = 0; k < 4; k++) r = r + nc(k % 2 ? 5 : (x => x)); r;";
+        assert_eq!(same_as_t0(nc, arm_k()), Ok(Some(16)));
+        // No handler: the T0 message.
+        let un = "function thr(x) { if (x > 1) throw new TypeError('bad ' + x); return x; }
+            function c(x) { return thr(x); }
+            let r = 0; for (let k = 0; k < 4; k++) r = r + c(k); r;";
+        let want = t0(un);
+        assert_eq!(want, Err("TypeError: bad 2".to_string()));
+        assert_eq!(t1(un, arm_k()).0, want);
+    });
+}
+
+/// Rule R1 in arm K: a leave for T0 at each bytecode offset of each function gives the T0
+/// result. A form T leave is a jump (no nesting), so `fib(15)` stays. Release only (the time:
+/// one run per offset).
+#[cfg(not(debug_assertions))]
+#[test]
+fn form_t_r1_leave_at_each_offset() {
+    guarded_for(120, || {
+        for src in SCRIPTS.iter().filter(|s| !s.contains("200000")) {
+            let want = t0(src);
+            let (_, offers) = t1(src, arm_k());
+            for s in offers.into_iter().filter(|s| s.function_id != 0) {
+                for off in 0..s.len {
+                    let p = Plan {
+                        only: Some(s.function_id),
+                        leave_at: Some(off),
+                        ..arm_k()
+                    };
+                    assert_eq!(
+                        t1(src, p).0,
+                        want,
+                        "{src}: function {} with a leave at offset {off}",
+                        s.function_id
+                    );
+                }
+            }
+        }
+    });
+}
+
+/// Form T code does not nest a native frame per JS call: a deep recursion meets the VM stack
+/// limit at the T0 depth. Release only (a debug sibling call is a real call).
+#[cfg(not(debug_assertions))]
+#[test]
+fn form_t_depth_is_the_vm_stack() {
+    guarded_for(120, || {
+        let src = "function d(n) { return n === 0 ? 0 : 1 + d(n - 1); }
+            let r = 0;
+            for (let k = 0; k < 3; k++) {
+              try { r = r + d(1e5); } catch (e) { r = r + (e instanceof RangeError ? 7 : 9); }
+              try { d(1e7); } catch (e) { r = r + (e instanceof RangeError ? 1000 : 2000); }
+            }
+            r;";
+        let want = t0(src);
+        assert!(matches!(want, Ok(Some(n)) if n >= 3000), "T0: {want:?}");
+        assert_eq!(t1(src, arm_k()).0, want);
+    });
+}
+
+/// Windows keeps form N (the VM refuses form T there: one prolog per range in the Win64 unwind
+/// info): the hook makes form N for a form T plan, and the results are the T0 results.
+#[cfg(windows)]
+#[test]
+fn form_t_on_windows_is_nested() {
+    guarded(|| {
+        assert_eq!(t1::control_here(Control::Threaded), Control::Nested);
+        for src in SCRIPTS.iter().filter(|s| !s.contains("200000")) {
+            let _ = same_as_t0(src, arm_k());
+        }
+    });
+}

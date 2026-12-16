@@ -6,9 +6,10 @@
 //! goes to `TierCx::refuse` with its cause. The hook is test code: the library `on_hot` and the
 //! `--force-tier=baseline` flag come with a later PR.
 //!
-//! The plan of a thread says which function ids to compile, and the test controls: the R1
-//! leave offset and a VM layout change (the negative control: code made with another int32 tag
-//! gives another result, so a result shows which tier ran).
+//! The plan of a thread says which function ids to compile, the control form (form N, or form
+//! T of the CALL car: it runs only under `Dispatch::Sibling`, and Windows keeps form N), and the
+//! test controls: the R1 leave offset and a VM layout change (the negative control: code made
+//! with another int32 tag gives another result, so a result shows which tier ran).
 
 use std::cell::RefCell;
 
@@ -19,8 +20,8 @@ use ep9_baseline::{
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_tier::{Held, UnwindSpec};
 use ep9_vm::layout as l;
-use ep9_vm::tier::{FunctionRef, HotReason, TierCx, TierHooks, TierStart, TierState};
-use ep9_vm::{ExecOptions, Isolate, IsolateConfig, Value};
+use ep9_vm::tier::{CodeForm, FunctionRef, HotReason, TierCx, TierHooks, TierStart, TierState};
+use ep9_vm::{Dispatch, ExecOptions, Isolate, IsolateConfig, Value};
 
 /// The host target.
 #[cfg(target_arch = "aarch64")]
@@ -30,14 +31,40 @@ pub const HOST: Arch = Arch::A64;
 pub const HOST: Arch = Arch::X64;
 
 /// What the hook compiles on this thread.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Plan {
     /// Compile only this function id (`None`: every function).
     pub only: Option<u32>,
+    /// Never compile this function id (it stays T0).
+    pub skip: Option<u32>,
     /// Rule R1: leave for T0 at this bytecode offset of the compiled functions.
     pub leave_at: Option<u32>,
     /// The negative control: an int32 tag with these low bits set (0: the real layout).
     pub tag_bits: u32,
+    /// The control form of the code (default: form N). Windows makes form N for either.
+    pub control: Control,
+}
+
+impl Default for Plan {
+    fn default() -> Plan {
+        Plan {
+            only: None,
+            skip: None,
+            leave_at: None,
+            tag_bits: 0,
+            control: Control::Nested,
+        }
+    }
+}
+
+/// The control form that the hook makes for `asked`: form N on Windows (the VM refuses form T
+/// there: one prolog per range in the Win64 unwind info), else `asked`.
+pub fn control_here(asked: Control) -> Control {
+    if cfg!(windows) {
+        Control::Nested
+    } else {
+        asked
+    }
 }
 
 /// One offer the hook took.
@@ -252,6 +279,7 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
     // One compile per function: an installed or refused function stays as it is, and a
     // function with no vector waits for the offer of its vector.
     if plan.only.is_some_and(|id| id != f.function_id())
+        || plan.skip == Some(f.function_id())
         || f.tier().state() != TierState::Idle
         || !f.has_vector()
     {
@@ -259,6 +287,7 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
     }
     let mut lay = layout();
     lay.values.int32_tag |= u64::from(plan.tag_bits);
+    let control = control_here(plan.control);
     let req = CompileRequest {
         bytecode: f.bytecode(),
         handlers: f.handlers(),
@@ -268,7 +297,7 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
         has_vector: f.has_vector(),
         debug: false,
         arch: HOST,
-        control: Control::Nested,
+        control,
         data: DataReg::Vector,
         count: true,
         layout: lay,
@@ -300,12 +329,18 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
                     .register_unwind()
                     .expect("register the unwind info")
             };
-            // SAFETY: the translator's code has the NativeEntry ABI, runs the bytecode of `f`
-            // (every instruction through its template, a table entry or the leave to T0) and
-            // follows the RuntimeTable rules (each table call passes its own cx, frame and
-            // offset; no Value in a caller-saved register across a call, H38 R2). Its space is
-            // in the isolate's tier state, which goes back into the slot below.
-            let r = unsafe { ep9_tier::publish(unwound, cx, f, "ep9 t1", |_, _| {}) };
+            let form = match control {
+                Control::Nested => CodeForm::Nested,
+                Control::Threaded => CodeForm::Threaded,
+            };
+            // SAFETY: the translator's code has the ABI of its control form (form N: the
+            // NativeEntry ABI; form T: the T0 handler ABI, it leaves by jumps through
+            // `Cx.table`), runs the bytecode of `f` (every instruction through its template, a
+            // table entry or the leave to T0) and follows the RuntimeTable rules (each table
+            // call passes its own cx, frame and offset; no Value in a caller-saved register
+            // across a call, H38 R2). Its space is in the isolate's tier state, which goes back
+            // into the slot below.
+            let r = unsafe { ep9_tier::publish_form(unwound, cx, f, "ep9 t1", form, |_, _| {}) };
             held.count(&r);
             let out = r.map(|p| p.range()).map_err(|e| format!("{e:?}"));
             held.put_back(cx);
@@ -328,6 +363,18 @@ pub fn isolate() -> Isolate {
     Isolate::new_with(IsolateConfig::default(), exec).expect("an isolate")
 }
 
+/// [`isolate`] with the dispatch expansion `dispatch` (form T code runs only under
+/// `Dispatch::Sibling`: the match loop runs the bytecode of a form T callee, D4).
+#[allow(dead_code)] // t1_run.rs uses the default dispatch
+pub fn isolate_with(dispatch: Dispatch) -> Isolate {
+    let exec = ExecOptions::jit().tier_hooks(&HOOKS, TierStart::FirstEntry);
+    let config = IsolateConfig {
+        dispatch,
+        ..IsolateConfig::default()
+    };
+    Isolate::new_with(config, exec).expect("an isolate")
+}
+
 /// An isolate with no hook: T0 only.
 pub fn t0_isolate() -> Isolate {
     Isolate::new_with(IsolateConfig::default(), ExecOptions::jit()).expect("an isolate")
@@ -341,3 +388,43 @@ pub fn run(iso: &mut Isolate, src: &str) -> Result<Option<i32>, String> {
     iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|v| v.as_int32()))
         .map_err(|e| e.message)
 }
+
+/// The scripts of the run tests (`t1_run.rs`, `t1_form.rs`): each completion is an int32.
+#[allow(dead_code)] // not every test file of the harness uses them
+pub const SCRIPTS: &[&str] = &[
+    // Constants, moves, Add, Inc, TestLessThan, JumpLoop, Return.
+    "function sum(n) { let s = 0; for (let i = 0; i < n; i++) { s = s + i; } return s; }
+     let r = 0; for (let k = 0; k < 3; k++) r = r + sum(100); r;",
+    // The jumps on true, false, null, undefined and ToBoolean, with their step misses.
+    "function f(x) { if (x) { return 1; } if (x === null) { return 2; } const y = x ?? 5; return y === 5 ? 3 : 4; }
+     let r = 0; for (const v of [0, 1, null, undefined, '', 'a', 2.5, NaN]) r = r * 4 + f(v); r;",
+    // Class F: property loads and stores, globals, keyed loads.
+    "var gl = 1; function g(o) { gl = gl + 1; o.e = gl; return o.a + o['b'] + o.c.d + o.e; }
+     let r = 0; for (let k = 0; k < 4; k++) r = r + g({a: 1, b: 2, c: {d: 3}}); r;",
+    // The call seam (Call*, Construct) and the callees' own code.
+    "function P(x) { this.x = x; } function add1(a) { return a + 1; }
+     function c(n) { let s = 0; for (let i = 0; i < n; i++) { s = s + add1(i) + new P(i).x; } return s; }
+     let r = 0; for (let k = 0; k < 3; k++) r = r + c(10); r;",
+    // Closures: context slots, the current function.
+    "function cl() { let n = 0; return () => ++n; }
+     let r = 0; for (let k = 0; k < 3; k++) { const f = cl(); f(); f(); r = r + f(); } r;",
+    // Throws: a handler in the frame, a handler in the T0 caller, finally.
+    "function t(x) { try { if (x) throw x; return 1; } catch (e) { return e + 10; } finally { x = 0; } }
+     function u(x) { if (x > 1) throw x; return x; }
+     let r = 0; for (let k = 0; k < 4; k++) { r = r + t(k); try { r = r + u(k); } catch (e) { r = r + e * 100; } } r;",
+    // Class S: switch, spread, for-in, typeof.
+    "function s(x) { switch (x) { case 0: return 1; case 1: return 2; default: return 3; } }
+     function sp(...a) { let n = 0; for (const v of a) n = n + v; return n; }
+     function fi(o) { let n = 0; for (const p in o) n = n + p.length; return n + (typeof o === 'object' ? 1 : 0); }
+     let r = 0; for (let k = 0; k < 3; k++) r = r + s(k) + sp(1, k, 2) + sp(...[k, 3]) + fi({ab: 1, c: 2}); r;",
+    // The int32 misses: an Add that overflows, doubles, a compare of doubles.
+    "function ov(a) { return a + 2147483647; } function dbl(a) { return (a + 0.5) * 2; }
+     function lt(a, b) { return a < b ? 1 : 0; }
+     let r = 0; for (let k = 0; k < 3; k++) { r = r + (ov(k) - 2147483647) + dbl(k) + lt(k + 0.5, 1.5); } r | 0;",
+    // A long loop: the budget runs out at the JumpLoop (the poll seam).
+    "function long(n) { let s = 0; let i = 0; while (i < n) { s = (s + i) | 0; i++; } return s; }
+     let r = 0; for (let k = 0; k < 3; k++) r = (r + long(200000)) | 0; r;",
+    // Recursion: T1 code calls itself.
+    "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+     let r = 0; for (let k = 0; k < 3; k++) r = r + fib(15); r;",
+];

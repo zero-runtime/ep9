@@ -23,46 +23,7 @@
 #[path = "common/t1.rs"]
 mod t1;
 
-use t1::{Plan, isolate, plan, run, seen, t0_isolate};
-
-/// The scripts: each completion is an int32.
-const SCRIPTS: &[&str] = &[
-    // Constants, moves, Add, Inc, TestLessThan, JumpLoop, Return.
-    "function sum(n) { let s = 0; for (let i = 0; i < n; i++) { s = s + i; } return s; }
-     let r = 0; for (let k = 0; k < 3; k++) r = r + sum(100); r;",
-    // The jumps on true, false, null, undefined and ToBoolean, with their step misses.
-    "function f(x) { if (x) { return 1; } if (x === null) { return 2; } const y = x ?? 5; return y === 5 ? 3 : 4; }
-     let r = 0; for (const v of [0, 1, null, undefined, '', 'a', 2.5, NaN]) r = r * 4 + f(v); r;",
-    // Class F: property loads and stores, globals, keyed loads.
-    "var gl = 1; function g(o) { gl = gl + 1; o.e = gl; return o.a + o['b'] + o.c.d + o.e; }
-     let r = 0; for (let k = 0; k < 4; k++) r = r + g({a: 1, b: 2, c: {d: 3}}); r;",
-    // The call seam (Call*, Construct) and the callees' own code.
-    "function P(x) { this.x = x; } function add1(a) { return a + 1; }
-     function c(n) { let s = 0; for (let i = 0; i < n; i++) { s = s + add1(i) + new P(i).x; } return s; }
-     let r = 0; for (let k = 0; k < 3; k++) r = r + c(10); r;",
-    // Closures: context slots, the current function.
-    "function cl() { let n = 0; return () => ++n; }
-     let r = 0; for (let k = 0; k < 3; k++) { const f = cl(); f(); f(); r = r + f(); } r;",
-    // Throws: a handler in the frame, a handler in the T0 caller, finally.
-    "function t(x) { try { if (x) throw x; return 1; } catch (e) { return e + 10; } finally { x = 0; } }
-     function u(x) { if (x > 1) throw x; return x; }
-     let r = 0; for (let k = 0; k < 4; k++) { r = r + t(k); try { r = r + u(k); } catch (e) { r = r + e * 100; } } r;",
-    // Class S: switch, spread, for-in, typeof.
-    "function s(x) { switch (x) { case 0: return 1; case 1: return 2; default: return 3; } }
-     function sp(...a) { let n = 0; for (const v of a) n = n + v; return n; }
-     function fi(o) { let n = 0; for (const p in o) n = n + p.length; return n + (typeof o === 'object' ? 1 : 0); }
-     let r = 0; for (let k = 0; k < 3; k++) r = r + s(k) + sp(1, k, 2) + sp(...[k, 3]) + fi({ab: 1, c: 2}); r;",
-    // The int32 misses: an Add that overflows, doubles, a compare of doubles.
-    "function ov(a) { return a + 2147483647; } function dbl(a) { return (a + 0.5) * 2; }
-     function lt(a, b) { return a < b ? 1 : 0; }
-     let r = 0; for (let k = 0; k < 3; k++) { r = r + (ov(k) - 2147483647) + dbl(k) + lt(k + 0.5, 1.5); } r | 0;",
-    // A long loop: the budget runs out at the JumpLoop (the poll seam).
-    "function long(n) { let s = 0; let i = 0; while (i < n) { s = (s + i) | 0; i++; } return s; }
-     let r = 0; for (let k = 0; k < 3; k++) r = (r + long(200000)) | 0; r;",
-    // Recursion: T1 code calls itself.
-    "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
-     let r = 0; for (let k = 0; k < 3; k++) r = r + fib(15); r;",
-];
+use t1::{Plan, SCRIPTS, isolate, plan, run, seen, t0_isolate};
 
 /// The T0 result of `src`.
 fn t0(src: &str) -> Result<Option<i32>, String> {

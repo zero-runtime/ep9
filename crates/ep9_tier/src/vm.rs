@@ -13,6 +13,7 @@
 //! | Safe code outside the crate cannot reach the registry and slot steps: `VmSink` is crate-private, and [`publish`] (unsafe) is its only maker | `VmSink` |
 //! | S-2: a registration with no commit takes its registry entry back | `ep9_vm::tier::Registered` |
 //! | The profiler step is advisory (H38 D6 failure rule) | `VmSink`: the closure returns nothing |
+//! | The code form (the CALL car): the registry step registers the form of the code (form N for [`publish`]; [`publish_form`] names it) | `VmSink`: `TierCx::register_form` |
 
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut, Range};
@@ -20,7 +21,7 @@ use std::io;
 
 use ep9_platform::CodeRange;
 use ep9_vm::DispatchKind;
-use ep9_vm::tier::{FunctionRef, InstallRefused, Registered, TierCx};
+use ep9_vm::tier::{CodeForm, FunctionRef, InstallRefused, Registered, TierCx};
 
 use crate::space::{CodeSpace, PublishSink, Published, Unwound};
 
@@ -178,7 +179,7 @@ impl Drop for Held {
 ///
 /// | Step | What it does |
 /// |---|---|
-/// | registry | `TierCx::register` (the kind byte as a `DispatchKind`): the checks, the tier word, the registry entry. A refusal is kept ([`VmSink::refusal`]) and stops the publish |
+/// | registry | `TierCx::register_form` (the kind byte as a `DispatchKind`, the form of the sink): the checks, the tier word, the registry entry. A refusal is kept ([`VmSink::refusal`]) and stops the publish |
 /// | profiler | calls the closure: advisory, it returns nothing |
 /// | slot | `Registered::commit`: the slot write, last (R4) |
 ///
@@ -191,23 +192,32 @@ impl Drop for Held {
 pub(crate) struct VmSink<'a, 't: 'r, 'r, P> {
     cx: &'a mut TierCx<'t>,
     f: FunctionRef<'r>,
+    form: CodeForm,
     pending: Option<Registered<'r>>,
     refused: Option<InstallRefused>,
     profiler: P,
 }
 
 impl<'a, 't: 'r, 'r, P: FnMut(Range<usize>, &str)> VmSink<'a, 't, 'r, P> {
-    /// A sink that publishes code for `f`, with the profiler step `profiler`.
+    /// A sink that publishes code of the form `form` for `f`, with the profiler step
+    /// `profiler`.
     ///
     /// # Safety
-    /// Every range given to the registry step is the text of code with the `NativeEntry` ABI
-    /// that runs the bytecode of `f` and follows the `RuntimeTable` rules (the contract of
-    /// `TierCx::install`), and it stays mapped and unchanged while the isolate lives: its
-    /// space is in the isolate's tier state ([`Held::put_back`]).
-    pub(crate) unsafe fn new(cx: &'a mut TierCx<'t>, f: FunctionRef<'r>, profiler: P) -> Self {
+    /// Every range given to the registry step is the text of code with the ABI of `form` (the
+    /// `NativeEntry` ABI for form N; the T0 handler ABI and the jump rules for form T,
+    /// `TierCx::register_form`) that runs the bytecode of `f` and follows the `RuntimeTable`
+    /// rules (the contract of `TierCx::install`), and it stays mapped and unchanged while the
+    /// isolate lives: its space is in the isolate's tier state ([`Held::put_back`]).
+    pub(crate) unsafe fn new(
+        cx: &'a mut TierCx<'t>,
+        f: FunctionRef<'r>,
+        form: CodeForm,
+        profiler: P,
+    ) -> Self {
         VmSink {
             cx,
             f,
+            form,
             pending: None,
             refused: None,
             profiler,
@@ -226,9 +236,9 @@ impl<'t: 'r, 'r, P: FnMut(Range<usize>, &str)> PublishSink for VmSink<'_, 't, 'r
             io::Error::new(io::ErrorKind::InvalidInput, "not a dispatch kind byte")
         })?;
         // SAFETY: the contract of `VmSink::new` covers every range given to this step. The
-        // type is crate-private and `publish` is its only maker, which gives the sink to
+        // type is crate-private and `publish_form` is its only maker, which gives the sink to
         // `Unwound::publish` only, so `code` is the text of the object that it publishes.
-        match unsafe { self.cx.register(self.f, kind, code) } {
+        match unsafe { self.cx.register_form(self.f, kind, self.form, code) } {
             Ok(r) => {
                 self.pending = Some(r);
                 Ok(())
@@ -280,8 +290,28 @@ pub unsafe fn publish<'t: 'r, 'r>(
     name: &str,
     profiler: impl FnMut(Range<usize>, &str),
 ) -> Result<Published, PublishError> {
+    // SAFETY: the caller's contract (form N code).
+    unsafe { publish_form(object, cx, f, name, CodeForm::Nested, profiler) }
+}
+
+/// [`publish`] for code of the form `form` (the CALL car): the registry step is
+/// `TierCx::register_form`, which refuses a form that the kind or the target cannot run
+/// (form T on Windows) before anything changes.
+///
+/// # Safety
+/// As [`publish`], with the ABI of `form`: for `CodeForm::Threaded`, the object's entry has
+/// the T0 handler ABI (`(cx, pc, fp, acc) -> u64`, entered by a jump from the handler of byte
+/// 0xFD) and leaves only by a jump through `Cx.table` (`TierCx::register_form`).
+pub unsafe fn publish_form<'t: 'r, 'r>(
+    object: Unwound<'_>,
+    cx: &mut TierCx<'t>,
+    f: FunctionRef<'r>,
+    name: &str,
+    form: CodeForm,
+    profiler: impl FnMut(Range<usize>, &str),
+) -> Result<Published, PublishError> {
     // SAFETY: the caller's contract.
-    let mut sink = unsafe { VmSink::new(cx, f, profiler) };
+    let mut sink = unsafe { VmSink::new(cx, f, form, profiler) };
     object
         .publish(&mut sink, name)
         .map_err(|e| match sink.refusal() {
