@@ -405,9 +405,13 @@ node tools/bench/mvp1/read.mjs --dir x64=<out dir> --dir arm64=<out dir> \
   fewer than 6 reps give no interval. (e): per round, t(node `--jitless`) / t(ep9rt).
 - **Words.** Per suite one of: "faster (whole interval above 1.00)", "slower (whole interval
   below 1.00)", "marginal (the interval holds 1.00; P10: run again with 2x rounds)", or "no word:"
-  incomplete, `<n>` reps give no interval, void, not fresh, test run (NOT-PREREG). Fresh: each
-  cross view and JetStream config names the head, clean, with its build line, and the cross run
-  has no uncommitted change; `meta.json` names the head for both ep9rt builds. Beside each suite:
+  incomplete, `<n>` reps give no interval, void, not fresh, test run (NOT-PREREG). A cross suite is
+  void when the IQR of its per-round geomeans or of one of its kernel rows is more than 5% of the
+  median (10-quality "Void", per kernel), or when the load guard failed after the run; a reason of
+  `reading()` that is not information (a wrong harness, a round count, a cut series) makes it
+  incomplete. A node other than v24.22.1 in `meta.json` is a NOT-PREREG line (MD-3). Fresh: each
+  cross view and JetStream config names the head, clean, with its whole build line, and the cross
+  run has no uncommitted change; `meta.json` names the head for both ep9rt builds. Beside each suite:
   the jitless build, d8 13.8 (ep9 / d8) and T1. Every number is "provisional (no gate host)".
 - **The MVP-1 line.** "MVP-1 MET (VM, provisional)" only with an x64 and an arm64 dir at one
   head, all 10 cells "faster", T1 on in both jobs, JetStream with at least 7 reps, no NOT-PREREG
@@ -418,9 +422,11 @@ node tools/bench/mvp1/read.mjs --dir x64=<out dir> --dir arm64=<out dir> \
   rows by the median and by the whole interval, the rows whose interval holds 1.00 and the worst
   row; each count is "(not a line, MD-1)". With `--last` (same CPU, arch and platform) a row that
   is more than 2% lower is flagged "FELL"; the rows that fell in 2 reads in a row on both VMs are
-  "named in the read row". `--last-jetstream` gives the JetStream change as information only.
-- **Exit.** 0 written and every suite of the MVP build has a number; 1 written and a suite is
-  incomplete; 2 a usage error, or 2 dirs of 2 heads or of 2 job sha256.
+  "named in the read row" ("not read" when a VM has no last read or an information-only one).
+  `--last-jetstream` gives the JetStream change as information only.
+- **Exit.** 0 written and every suite of the MVP build is complete (it has a number); 1 written and
+  a suite of the MVP build is incomplete (no number, or a missing file, row, rep or round); 2 a usage
+  error, or 2 dirs of 2 heads or of 2 job sha256.
 - Tests: `node --test tools/bench/mvp1/read.test.mjs` (also loaded by `cross/run.test.mjs`).
 
 ### Host files

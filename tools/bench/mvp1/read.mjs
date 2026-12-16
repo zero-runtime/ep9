@@ -33,9 +33,12 @@
 //   "no word: incomplete (...)", "no word: <n> reps give no interval (information)", "no word: void
 //   (...)", "no word: not fresh (...)", "no word: test run (NOT-PREREG)"; else "faster (whole interval
 //   above 1.00)", "slower (whole interval below 1.00)" or "marginal (the interval holds 1.00; P10: run
-//   again with 2x rounds)". A cross run whose load guard failed after the run is void too.
-// Fresh: the cross views and the JetStream configs name the head, clean, with the build line of their
-//   build ("features jit; preset jit" or "features none; preset jitless"); the cross run names no
+//   again with 2x rounds)". A cross suite is void also when one of its kernel rows is void (IQR > 5%:
+//   10-quality "Void", per kernel) or when the load guard failed after the run. A reason of exit2.mjs
+//   reading() that is not information (a wrong harness, a round count, a cut series) makes the suite
+//   incomplete. A node other than v24.22.1 in meta.json is a NOT-PREREG line (MD-3).
+// Fresh: the cross views and the JetStream configs name the head, clean, with the whole build line of
+//   their build ("features jit; preset jit" or "features none; preset jitless"); the cross run names no
 //   uncommitted change; meta.json names the head for both ep9rt builds.
 // MVP-1 line: "MVP-1 MET (VM, provisional)" only with an x64 and an arm64 dir at one head, all 10 cells
 //   (5 suites x 2 VMs) "faster", T1 on in both jobs, JetStream with at least 7 reps, no NOT-PREREG
@@ -45,12 +48,13 @@
 // Compare: per row, change = now / last - 1. --last is an earlier read of this tool: a row "fell" when
 //   the change is below -2% on the same host (meta CPU, arch and platform). The rows that fell in this
 //   read and in the last one (its own fell list) are listed; with 2 dirs, those of both VMs are "named
-//   in the read row (R40 4.4)". --last-jetstream is a jetstream/run.mjs JSON (its node config: kind
-//   node with --jitless, any name): the JetStream rows get the change as information, no fell flag
-//   (run.mjs names no CPU model).
+//   in the read row (R40 4.4)" ("not read" when a VM has no last read or an information-only one).
+//   --last-jetstream is a jetstream/run.mjs JSON (its node config: kind node with --jitless, any
+//   name): the JetStream rows get the change as information, no fell flag (run.mjs names no CPU model).
 //
-// Exit: 0 written, every suite of the MVP build has a number; 1 written, a suite is incomplete; 2 usage
-// error, or 2 dirs of 2 heads or of 2 job sha256.
+// Exit: 0 written, every suite of the MVP build is complete (it has a number and no "incomplete"
+// reason); 1 written, a suite of the MVP build is incomplete; 2 usage error, or 2 dirs of 2 heads or of
+// 2 job sha256.
 // Tests: node --test tools/bench/mvp1/read.test.mjs (tools/bench/cross/run.test.mjs loads them too)
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -80,6 +84,8 @@ export const NAMES = {
 export const FALL = 0.02;
 /** JetStream void rule: the per-rep list range over the median (10-quality "Void"). */
 export const JET_VOID = 0.1;
+/** The node of the comparator (MD-3); meta.json names the node the job ran. */
+export const NODE_WANT = "v24.22.1";
 /** JetStream reps the MVP-1 line needs (MD-4). */
 export const MET_REPS = 7;
 export const NOT_A_LINE = "(not a line, MD-1)";
@@ -190,6 +196,16 @@ export function loadDir(vm, dir) {
 // ---- freshness ----------------------------------------------------------------------------------
 
 /**
+ * The build line of a jetstream/run.mjs config version: the text after the first "; " (run.mjs joins
+ * the 2 stdout lines of `ep9 --version` with "; "), or null.
+ */
+export function buildLineOf(version) {
+  const v = String(version ?? "");
+  const i = v.indexOf("; ");
+  return i < 0 ? null : v.slice(i + 2);
+}
+
+/**
  * Why the measured binaries are not the head's, clean, of their build: a list of { part, text }
  * (part: cross, cross-jitless, jet, jet-jitless, url, url-jitless); empty when fresh. A missing file
  * gives no reason here (it is "incomplete").
@@ -216,7 +232,8 @@ export function freshness(d) {
     for (const [part, name, build] of [["jet", NAMES.jet.ep9, "jit"], ["jet-jitless", NAMES.jet.jitless, "jitless"]]) {
       const c = (js.configs ?? []).find((x) => x.name === name);
       if (!c) continue;
-      if (!String(c.version ?? "").includes(BUILD_LINE[build])) add(part, `jetstream.json: config ${name} version ${JSON.stringify(c.version ?? null)} has no "${BUILD_LINE[build]}"`);
+      const line = buildLineOf(c.version);
+      if (line !== BUILD_LINE[build]) add(part, `jetstream.json: config ${name} build line is ${JSON.stringify(line)}, not "${BUILD_LINE[build]}"`);
       if (c.build?.commit !== head || c.build?.dirty !== false) add(part, `jetstream.json: config ${name} names ${short(c.build?.commit)}, not the head, clean`);
     }
   }
@@ -236,7 +253,9 @@ function kindOf(n, unit) {
   return r[0] === 1 && r[1] === n ? `min-max of ${n} ${unit} (ranks 1, ${n})` : `ranks ${r[0]}, ${r[1]} of ${n} ${unit}`;
 }
 
-const READING_ONLY = [/^provisional run \(/, /^not a gate host$/, /^per-round geomeans void /, /^no interval \(n = /];
+// reading() reasons that are information here: the run is provisional on every VM; the per-round
+// void, a void kernel row ("row not valid", gate-host runs only) and a net invalid row are read below.
+const READING_ONLY = [/^provisional run \(/, /^not a gate host$/, /^per-round geomeans void /, /^no interval \(n = /, /^row not valid: /];
 
 /**
  * A cross suite (a, b or c) of one ep9-cross/v1 view: exit2.mjs reading() of its workloads against
@@ -252,6 +271,12 @@ export function crossSuite(res, id, comparator = NAMES.node) {
     if (!v) out.incomplete.push("net ratios invalid in a row (net time <= 0): no net reading");
     for (const why of r.reasons) if (!READING_ONLY.some((re) => re.test(why)) && !why.startsWith("net ratios invalid")) out.incomplete.push(why);
     if (v?.void) out.voids.push(`IQR of the per-round geomeans ${v.iqrPct.toFixed(1)}% > 5%`);
+    // 10-quality "Void": the IQR rule holds per kernel. reading() names a void row only on a gate
+    // host, and the VMs are none, so the reader reads each row here.
+    for (const w of workloads) {
+      const row = res.M.ratios.find((x) => x.workload === w && x.comparator === comparator);
+      if (row.void) out.voids.push(`kernel ${w}: IQR ${(row.net ?? row.gross).iqrPct.toFixed(1)}% > 5% (P10 per kernel)`);
+    }
     const after = res.load?.after;
     if (after && after.pass === false && after.limit !== null) out.voids.push(`the load guard failed after the run (load ${after.load1}, limit ${after.limit})`);
     if (!v) return out;
@@ -371,7 +396,8 @@ const notFreshOf = (fresh, parts) => fresh.filter((f) => parts.includes(f.part))
 export function readVm(d, { names = m2List() } = {}) {
   const fresh = freshness(d);
   const meta = d.meta;
-  const notPrereg = Array.isArray(meta.not_prereg) ? meta.not_prereg : [];
+  const notPrereg = [...(Array.isArray(meta.not_prereg) ? meta.not_prereg : [])];
+  if (meta.node?.version !== NODE_WANT) notPrereg.push(`node ${meta.node?.version ?? "(none)"} in meta.json, not ${NODE_WANT} (the comparator of MD-3)`);
   const testRun = notPrereg.length > 0;
   const t1 = String(meta.t1?.flag ?? "");
   const d8 = meta.d8?.present ? { present: true, version: meta.d8.version ?? null, tarball_sha256: meta.d8.tarball_sha256 ?? null } : { present: false, reason: meta.d8?.reason ?? "meta.json says nothing" };
@@ -396,9 +422,9 @@ export function readVm(d, { names = m2List() } = {}) {
     } else {
       const cells = d.files["sb.json"];
       const listMissing = miss("sblist.json");
-      const none = { id: s.id, label: s.label, value: null, interval: null, incomplete: [miss("sb.json")], voids: [] };
-      mvp = cells ? urlSuite(cells, NAMES.url.ep9, NAMES.url.node) : none;
-      jl = cells ? urlSuite(cells, NAMES.url.jitless, NAMES.url.node) : none;
+      const none = () => ({ id: s.id, label: s.label, value: null, interval: null, incomplete: [miss("sb.json")], voids: [] });
+      mvp = cells ? urlSuite(cells, NAMES.url.ep9, NAMES.url.node) : none();
+      jl = cells ? urlSuite(cells, NAMES.url.jitless, NAMES.url.node) : none();
       if (listMissing) for (const x of [mvp, jl]) x.incomplete = [...x.incomplete, listMissing];
     }
     const w = suiteWord(mvp, { notFresh: notFreshOf(fresh, FRESH_PARTS[s.id]), testRun });
@@ -509,7 +535,7 @@ export function loadLast(vm, file, kind, names = m2List()) {
   }
   if (!Array.isArray(j?.runs) || !Array.isArray(j?.configs)) throw new UsageError(`--last-jetstream ${vm}=${file}: not a jetstream/run.mjs JSON`);
   const node = j.configs.find((c) => c.kind === "node" && (c.flags ?? []).includes("--jitless"));
-  const ep9 = j.configs.find((c) => c.kind === "ep9" && String(c.version ?? "").includes(BUILD_LINE.jit)) ?? j.configs.find((c) => c.name === "ep9");
+  const ep9 = j.configs.find((c) => c.kind === "ep9" && buildLineOf(c.version) === BUILD_LINE.jit) ?? j.configs.find((c) => c.name === "ep9");
   if (!node || !ep9) throw new UsageError(`--last-jetstream ${vm}=${file}: no node --jitless config or no ep9 config`);
   const s = jetSuite(j, ep9.name, node.name, names);
   return {
@@ -592,9 +618,13 @@ export function readAll({ dirs, last = {}, lastJetstream = {} }, { names = m2Lis
     v.counts = counts(v.rows);
     vms.push(v);
   }
-  const named = vms.length === 2 && vms.every((v) => v.last) ? vms[0].fell_twice.filter((k) => vms[1].fell_twice.includes(k)) : null;
+  // R40 4.4: a row fell on both VMs in 2 reads in a row. Not read when a VM has no last read, or one
+  // that is information only (another host, a run.mjs JSON): that VM has no fell list.
+  const notRead = vms.map((v) => (!v.last ? `${v.vm}: no last read` : v.last.info_only ? `${v.vm}: information only` : null)).filter(Boolean);
+  const named = vms.length === 2 && !notRead.length ? vms[0].fell_twice.filter((k) => vms[1].fell_twice.includes(k)) : null;
   const w = words(vms);
-  const incomplete = vms.flatMap((v) => SUITES.filter((s) => v.suites[s.id].mvp.value == null).map((s) => `${v.vm} (${s.id})`));
+  // A suite of the MVP build is incomplete when it has no number or an "incomplete" reason.
+  const incomplete = vms.flatMap((v) => SUITES.filter((s) => v.suites[s.id].mvp.value == null || v.suites[s.id].mvp.incomplete.length > 0).map((s) => `${v.vm} (${s.id})`));
   return {
     schema: SCHEMA,
     label: LABEL,
@@ -605,6 +635,7 @@ export function readAll({ dirs, last = {}, lastJetstream = {} }, { names = m2Lis
     mvp1: w,
     vms,
     named,
+    named_not_read: vms.length === 2 && notRead.length ? notRead : null,
     incomplete,
     exit: incomplete.length ? 1 : 0,
   };
@@ -686,12 +717,12 @@ export function renderText(r) {
       L.push(`Rows that fell more than 2%: not read (${v.last ? "the last read is information only: another host or a run.mjs JSON" : "no last read"}) ${NOT_A_LINE}`);
     }
   }
-  if (r.named) {
+  if (r.named || r.named_not_read) {
     L.push("");
-    L.push(`Rows that fell on both VMs in 2 reads in a row (${NAMED}): ${r.named.length ? r.named.join(", ") : "none"} ${NOT_A_LINE}`);
+    L.push(`Rows that fell on both VMs in 2 reads in a row (${NAMED}): ${r.named ? (r.named.length ? r.named.join(", ") : "none") : `not read (${r.named_not_read.join("; ")})`} ${NOT_A_LINE}`);
   }
   L.push("");
-  L.push(`Exit ${r.exit}: ${r.exit ? `a suite has no number (${r.incomplete.join(", ")})` : "every suite of the MVP build has a number"}.`);
+  L.push(`Exit ${r.exit}: ${r.exit ? `a suite of the MVP build is incomplete (${r.incomplete.join(", ")})` : "every suite of the MVP build is complete (it has a number)"}.`);
   return `${L.join("\n")}\n`;
 }
 

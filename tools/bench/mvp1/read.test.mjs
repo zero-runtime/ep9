@@ -33,9 +33,10 @@ const CPU = { x64: "AMD EPYC 9V45 96-Core Processor", arm64: "Neoverse-V2" };
 /**
  * A synthetic ep9-cross/v1 view: ep9 takes 100 ms per workload, each comparator `ratio(w, c)` times
  * ep9's net time (+ a 10 ms empty script on every engine), with a per-round jitter (the m2gate.test.mjs
- * fakeRun form). The VMs are no gate host, so the run is provisional.
+ * fakeRun form). The VMs are no gate host, so the run is provisional (gateHost: a gate-host run, not
+ * provisional). jitterOf(w): the jitter of one workload (default `jitter`).
  */
-function fakeCross({ build = "jit", head = H, ratio = () => 1.2, rounds = 31, warmup = 1, jitter = 0.003, comparators = ["node-jitless"], workloads = CROSS, dirty = [], buildCommit = head, buildDirty = false, line = BUILD_LINE[build], afterFail = false } = {}) {
+function fakeCross({ build = "jit", head = H, ratio = () => 1.2, rounds = 31, warmup = 1, jitter = 0.003, jitterOf = null, gateHost = false, comparators = ["node-jitless"], workloads = CROSS, dirty = [], buildCommit = head, buildDirty = false, line = BUILD_LINE[build], afterFail = false } = {}) {
   const samples = [];
   let seq = 0;
   for (let r = 0; r < warmup + rounds; r++) {
@@ -44,22 +45,23 @@ function fakeCross({ build = "jit", head = H, ratio = () => 1.2, rounds = 31, wa
       const ep9 = w === EMPTY ? 10 : 100 * j;
       samples.push({ seq: seq++, round: r, warmup: r < warmup, workload: w, engine: "ep9", ms: ep9 });
       for (const c of comparators) {
-        const ms = w === EMPTY ? 10 : 10 + ratio(w, c) * (ep9 - 10) * (1 + jitter * (((r + 2) % 5) - 2));
+        const jt = jitterOf ? jitterOf(w) : jitter;
+        const ms = w === EMPTY ? 10 : 10 + ratio(w, c) * (ep9 - 10) * (1 + jt * (((r + 2) % 5) - 2));
         samples.push({ seq: seq++, round: r, warmup: r < warmup, workload: w, engine: c, ms });
       }
     }
   }
-  const m = label(analyze(samples, { subject: "ep9", comparators, workloads, warmup }), true);
+  const m = label(analyze(samples, { subject: "ep9", comparators, workloads, warmup }), !gateHost);
   return {
     schema: "ep9-cross/v1",
     label: "synthetic MVP-1 cross view (read.test.mjs)",
     started: "2026-12-23T00:00:00.000Z",
     finished: "2026-12-23T01:00:00.000Z",
     commit: { ep9: buildDirty ? null : buildCommit, binary: { commit: buildCommit, dirty: buildDirty }, runner: head, runner_dirty: false, dirty },
-    host: { file: null, id: "az-mvp1-test", gate_host: false, idle_baseline_load1: 0.2, measured: { cpu: "test cpu", cpus: 16, platform: "linux-arm64", os: "test", node: "v24.22.1", transparent_hugepage: null } },
+    host: { file: null, id: "az-mvp1-test", gate_host: gateHost, idle_baseline_load1: 0.2, measured: { cpu: "test cpu", cpus: 16, platform: "linux-arm64", os: "test", node: "v24.22.1", transparent_hugepage: null } },
     load: { margin: 0.5, before: { load1: 0.3, limit: 0.7, pass: true }, after: afterFail ? { load1: 2.1, limit: 0.7, pass: false, why: "test" } : { load1: 0.3, limit: 0.7, pass: true }, after_each_round: [] },
-    provisional: true,
-    provisional_reasons: ["host az-mvp1-test is not a gate host"],
+    provisional: !gateHost,
+    provisional_reasons: gateHost ? [] : ["host az-mvp1-test is not a gate host"],
     options: { rounds, warmup },
     engines: [
       { id: "ep9", label: "ep9 T0", role: "subject", version: "ep9 0.0.0", engine_build: line, build: { commit: buildCommit, dirty: buildDirty }, bin: "pin-ep9-mvp", args: [] },
@@ -74,13 +76,14 @@ function fakeCross({ build = "jit", head = H, ratio = () => 1.2, rounds = 31, wa
 const VERSION = { ep9: `ep9 0.0.0; ${BUILD_LINE.jit}`, "ep9-jitless": `ep9 0.0.0; ${BUILD_LINE.jitless}` };
 
 /** A synthetic jetstream/run.mjs result: node 100 per row and rep, ep9 100 * ratio * repFactor(rep). */
-function fakeJet({ reps = 7, head = H, names = M2, cfgs = ["ep9", "ep9-jitless", "node-jitless"], ratio = () => 1.2, repFactor = (r) => 1 + 0.004 * ((r % 3) - 1), drop = null, commit = head, nodeName = "node-jitless" } = {}) {
+function fakeJet({ reps = 7, head = H, names = M2, cfgs = ["ep9", "ep9-jitless", "node-jitless"], ratio = () => 1.2, repFactor = (r) => 1 + 0.004 * ((r % 3) - 1), drop = null, commit = head, nodeName = "node-jitless", configEdit = null } = {}) {
   const configs = cfgs.map((name) => {
     const n = name === "node-jitless" ? nodeName : name;
     if (name.startsWith("ep9")) return { name: n, engine: `ep9@${name}`, flags: [], cliFlags: [], hostFlags: [], kind: "ep9", version: VERSION[name], build: { commit: head, dirty: false }, bin: name };
     if (name === "node-jitless") return { name: n, engine: "node@node", flags: ["--jitless"], cliFlags: ["--no-prefetch"], hostFlags: [], kind: "node", version: "v24.22.1", bin: "node" };
     return { name: n, engine: "d8", flags: ["--jitless"], cliFlags: ["--no-prefetch"], hostFlags: [], kind: "d8", version: "13.8.258.54", bin: "d8" };
   });
+  if (configEdit) for (const c of configs) configEdit(c);
   const runs = [];
   for (let rep = 0; rep < reps; rep++) {
     for (const name of names) {
@@ -137,7 +140,7 @@ function fakeCells({ rounds = 31, warmup = 1, engines = ["ep9rt", "ep9rt-jitless
   return { schema: "ep9-urlspeed/v1", kind: "cells", urls: 1000, passes: 10, rounds, warmup_rounds: warmup, engines: engines.map((name) => ({ name, argv: [name] })), modes: ["href"], engine_modes: {}, expect_from: "node", expected: { href: "x" }, refused, failed, samples };
 }
 
-function fakeMeta({ vm = "arm64", head = H, job = JOB, t1 = "", notPrereg = [], d8 = null, cpu = CPU[vm], rt = head } = {}) {
+function fakeMeta({ vm = "arm64", head = H, job = JOB, t1 = "", notPrereg = [], d8 = null, cpu = CPU[vm], rt = head, nodeVersion = "v24.22.1" } = {}) {
   return {
     schema: JOB_SCHEMA,
     head,
@@ -145,7 +148,7 @@ function fakeMeta({ vm = "arm64", head = H, job = JOB, t1 = "", notPrereg = [], 
     prereg_row: "MVP1-PREREG",
     vm,
     host: { cpu, arch: vm === "x64" ? "x86_64" : "aarch64", platform: "linux" },
-    node: { path: "/usr/bin/node", version: "v24.22.1", sha256: "c".repeat(64) },
+    node: { path: "/usr/bin/node", version: nodeVersion, sha256: "c".repeat(64) },
     builds: { ep9rt: { head: rt, dirty: false }, "ep9rt-jitless": { head: rt, dirty: false } },
     d8: d8 ?? { present: false, reason: `no ${vm} d8 13.8 build` },
     t1: { flag: t1 },
@@ -213,8 +216,10 @@ test("3: cross ratios around 1.0 read marginal", T, () => {
 });
 
 test("4: a per-round IQR above 5% is void; so is a load guard that failed after the run", T, () => {
+  // The same jitter on every kernel: the per-round geomean and each kernel row are void (P10 per kernel).
   const w = suiteWord(crossSuite(fakeCross({ jitter: 0.06 }), "a")).word;
-  assert.match(w, /^no word: void \(IQR of the per-round geomeans \d+\.\d% > 5%\)$/);
+  assert.match(w, /^no word: void \(IQR of the per-round geomeans \d+\.\d% > 5%; kernel octane-richards: IQR \d+\.\d% > 5% \(P10 per kernel\); /);
+  assert.equal(w.match(/; kernel octane-[a-z-]+: IQR \d+\.\d% > 5% \(P10 per kernel\)/g).length, 7);
   const g = suiteWord(crossSuite(fakeCross({ afterFail: true }), "a")).word;
   assert.equal(g, "no word: void (the load guard failed after the run (load 2.1, limit 0.7))");
 });
@@ -301,7 +306,23 @@ test("11: not fresh: a wrong build line, a dirty tree, a binary of another commi
     assert.equal(y.suites.d.jitless.word, "no word: not fresh (jetstream.json: ep9.commit is null, not the head)");
     const z = vmOf(path.join(tmp, "5"), "arm64", { meta: { rt: H2 } });
     assert.equal(z.suites.e.mvp.word, "no word: not fresh (meta.json: ep9rt was built at 89abcdef0123, not the head)");
+    assert.equal(z.suites.e.jitless.word, "no word: not fresh (meta.json: ep9rt-jitless was built at 89abcdef0123, not the head)");
     assert.equal(z.fresh.length, 2);
+    // The JetStream configs: the build line is the whole second line of ep9 --version ("features jit;
+    // preset jitless" holds "features jit; preset jit" as a substring, but it is not that line).
+    const cfg = (name, edit) => ({ jet: { configEdit: (c) => c.name === name && edit(c) } });
+    const j1 = vmOf(path.join(tmp, "6"), "arm64", cfg("ep9", (c) => (c.version = "ep9 0.0.0; features jit; preset jitless")));
+    assert.equal(j1.suites.d.mvp.word, 'no word: not fresh (jetstream.json: config ep9 build line is "features jit; preset jitless", not "features jit; preset jit")');
+    assert.equal(j1.suites.d.jitless.word, SIDE_WORD.above);
+    // The jitless binary under the name ep9: ep9.commit is still the head, so only this check sees it.
+    const j2 = vmOf(path.join(tmp, "7"), "arm64", cfg("ep9", (c) => (c.version = VERSION["ep9-jitless"])));
+    assert.equal(j2.suites.d.mvp.word, 'no word: not fresh (jetstream.json: config ep9 build line is "features none; preset jitless", not "features jit; preset jit")');
+    const j3 = vmOf(path.join(tmp, "8"), "arm64", cfg("ep9-jitless", (c) => (c.build = { commit: H2, dirty: false })));
+    assert.equal(j3.suites.d.jitless.word, "no word: not fresh (jetstream.json: config ep9-jitless names 89abcdef0123, not the head, clean)");
+    assert.equal(j3.suites.d.mvp.word, SIDE_WORD.above);
+    // The binary of the cross run is dirty (run.mjs then writes commit.ep9 null): both reasons.
+    const k = vmOf(path.join(tmp, "9"), "arm64", { cross: { buildDirty: true } });
+    assert.equal(k.suites.a.mvp.word, "no word: not fresh (cross-jit.json: commit.ep9 is null, not the head; cross-jit.json: the ep9 binary names 0123456789ab dirty)");
   });
 });
 
@@ -486,6 +507,108 @@ test("21: the CLI: exit 0 written, 1 a suite incomplete, 2 a usage error", T, ()
     const help = cli("--help");
     assert.equal(help.status, 0);
     assert.match(help.stdout, /^The MVP-1 reader/);
+  });
+});
+
+test("22: a void kernel row voids its cross suite (P10: per kernel), on a VM run and on a gate-host run", T, () => {
+  const noisy = (name) => (w) => (w === name ? 0.12 : 0.003);
+  const res = fakeCross({ jitterOf: noisy("octane-richards") });
+  const row = res.M.ratios.find((x) => x.workload === "octane-richards");
+  assert.equal(row.void, true);
+  const want = `no word: void (kernel octane-richards: IQR ${row.net.iqrPct.toFixed(1)}% > 5% (P10 per kernel))`;
+  const a = crossSuite(res, "a");
+  assert.ok(a.iqrPct < 5, `the per-round geomean alone is not void (${a.iqrPct})`);
+  assert.equal(suiteWord(a).word, want);
+  assert.equal(suiteWord(crossSuite(res, "c")).word, SIDE_WORD.above, "the kernel is not in (c)");
+  // A gate-host run (not provisional): reading() names the row "not valid"; that is the void, not "incomplete".
+  const g = fakeCross({ jitterOf: noisy("octane-richards"), gateHost: true });
+  assert.equal(g.provisional, false);
+  assert.equal(suiteWord(crossSuite(g, "a")).word, want);
+  // (b) and its 7 gate kernels beside.
+  const b = crossSuite(fakeCross({ jitterOf: noisy("richards") }), "b");
+  assert.match(suiteWord(b).word, /^no word: void \(kernel richards: IQR \d+\.\d% > 5% \(P10 per kernel\)\)$/);
+  assert.deepEqual(b.beside.voids, b.voids);
+  withTmp((tmp) => {
+    const v = vmOf(tmp, "arm64", { cross: { jitterOf: noisy("octane-richards") } });
+    assert.equal(v.suites.a.mvp.word, want);
+    assert.equal(v.suites.a.jitless.word, want);
+    assert.equal(v.rows.find((r) => r.row === "octane-richards").word, `void (IQR ${row.net.iqrPct.toFixed(1)}% > 5%)`);
+  });
+});
+
+test("23: a reading() reason that is not information makes the suite incomplete, also with a number; exit 1", T, () => {
+  const res = fakeCross();
+  for (const w of res.workloads) if (V8V7_8.includes(w.name)) w.harness = "stub";
+  const b = crossSuite(res, "b");
+  assert.ok(b.value != null);
+  assert.equal(suiteWord(b).word, `no word: incomplete (harness is not base for ${V8V7_8.map((w) => `${w} (stub)`).join(", ")})`);
+  assert.equal(suiteWord(crossSuite(res, "a")).word, SIDE_WORD.above);
+  withTmp((tmp) => {
+    const dir = fullDir(tmp, "arm64");
+    const f = path.join(dir, "cross-jit.json");
+    const j = JSON.parse(readFileSync(f, "utf8"));
+    for (const w of j.workloads) if (w.name === TS_WORKLOAD) w.harness = "stub";
+    writeFileSync(f, JSON.stringify(j));
+    const r = readAll({ dirs: [{ vm: "arm64", dir }] }, { names: M2 });
+    assert.ok(r.vms[0].suites.c.mvp.value != null);
+    assert.equal(r.vms[0].suites.c.mvp.word, `no word: incomplete (harness is not octane-base for ${TS_WORKLOAD} (stub))`);
+    assert.deepEqual(r.incomplete, ["arm64 (c)"]);
+    assert.equal(r.exit, 1);
+    assert.match(renderText(r), /^Exit 1: a suite of the MVP build is incomplete \(arm64 \(c\)\)\.$/m);
+  });
+});
+
+test("24: the rows named in the read row are not read when a VM has no last read or an information-only one", T, () => {
+  withTmp((tmp) => {
+    const dirs = ["x64", "arm64"].map((vm) => ({ vm, dir: fullDir(path.join(tmp, "now"), vm, { jet: { ratio: (name) => (name === "Air" ? 1.2 * 0.97 : 1.2) } }) }));
+    const line = (r) => renderText(r).split("\n").find((l) => l.startsWith("Rows that fell on both VMs"));
+    const head = `Rows that fell on both VMs in 2 reads in a row (${NAMED}):`;
+    const none = readAll({ dirs }, { names: M2 });
+    assert.equal(none.named, null);
+    assert.equal(line(none), `${head} not read (x64: no last read; arm64: no last read) ${NOT_A_LINE}`);
+    const js = path.join(tmp, "eia.json");
+    writeFileSync(js, JSON.stringify(fakeJet({ reps: 3, nodeName: "jitless" })));
+    const both = readAll({ dirs, lastJetstream: { x64: js, arm64: js } }, { names: M2 });
+    assert.equal(both.named, null);
+    assert.equal(line(both), `${head} not read (x64: information only; arm64: information only) ${NOT_A_LINE}`);
+    // x64 has an earlier MVP-1 read in which Air fell; arm64 has only a run.mjs JSON (CP-1 can see this).
+    const last = readAll({ dirs: ["x64", "arm64"].map((vm) => ({ vm, dir: fullDir(path.join(tmp, "last"), vm) })) }, { names: M2 });
+    for (const v of last.vms) v.fell = ["d Air"];
+    const lastFile = path.join(tmp, "last.json");
+    writeFileSync(lastFile, JSON.stringify(last));
+    const mixed = readAll({ dirs, last: { x64: lastFile }, lastJetstream: { arm64: js } }, { names: M2 });
+    assert.deepEqual(mixed.vms[0].fell_twice, ["d Air"]);
+    assert.equal(mixed.vms[1].last.info_only, true);
+    assert.equal(mixed.named, null);
+    assert.equal(line(mixed), `${head} not read (arm64: information only) ${NOT_A_LINE}`);
+    // One dir: no such line.
+    assert.equal(line(readAll({ dirs: [dirs[0]] }, { names: M2 })), undefined);
+  });
+});
+
+test("25: no sb.json and no sblist.json: (e) is incomplete, each reason once; no sblist.json alone: incomplete, exit 1", T, () => {
+  withTmp((tmp) => {
+    const v = vmOf(path.join(tmp, "a"), "arm64", { skip: ["sb.json", "sblist.json"] });
+    assert.equal(v.suites.e.mvp.word, "no word: incomplete (no sb.json; no sblist.json)");
+    assert.equal(v.suites.e.jitless.word, "no word: incomplete (no sb.json; no sblist.json)");
+    const dir = fullDir(path.join(tmp, "b"), "arm64", { skip: ["sblist.json"] });
+    const r = readAll({ dirs: [{ vm: "arm64", dir }] }, { names: M2 });
+    assert.ok(r.vms[0].suites.e.mvp.value != null);
+    assert.equal(r.vms[0].suites.e.mvp.word, "no word: incomplete (no sblist.json)");
+    assert.equal(r.vms[0].suites.e.jitless.word, "no word: incomplete (no sblist.json)");
+    assert.deepEqual(r.incomplete, ["arm64 (e)"]);
+    assert.equal(r.exit, 1);
+  });
+});
+
+test("26: a node other than v24.22.1 in meta.json is not the comparator of MD-3: a test run, no word", T, () => {
+  withTmp((tmp) => {
+    const v = vmOf(tmp, "arm64", { meta: { nodeVersion: "v26.1.0", t1: "--t1" } });
+    assert.deepEqual(v.not_prereg, ["node v26.1.0 in meta.json, not v24.22.1 (the comparator of MD-3)"]);
+    for (const id of ["a", "b", "c", "d", "e"]) assert.equal(v.suites[id].mvp.word, "no word: test run (NOT-PREREG)", id);
+    const r = readAll({ dirs: [{ vm: "arm64", dir: path.join(tmp, "arm64") }] }, { names: M2 });
+    assert.ok(r.mvp1.reasons.includes("arm64: test run (NOT-PREREG)"));
+    assert.match(renderText(r), /^NOT-PREREG: node v26\.1\.0 in meta\.json, not v24\.22\.1 \(the comparator of MD-3\)$/m);
   });
 });
 
