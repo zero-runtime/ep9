@@ -727,10 +727,13 @@ fn t3_bad_stage_3_slots_of_the_keep_table_are_type_errors() {
 // ---- import.meta (RT S5, HH-2: the import.meta hook, `src/module/meta.rs`) -------------------
 
 /// Runs `opts` with a time guard (the form of `tests/turn.rs`): the runtime runs on a 64 MiB
-/// thread; if it gives no status in 30 s, the test terminates it, wakes its loop and fails.
+/// thread; if it gives no status in 30 s, the test terminates it, wakes its loop and fails at
+/// once (no join: a run that does not stop must not hang the test). A panic of the runtime
+/// thread is passed on as it is.
 fn run_guarded(opts: RuntimeOptions, buf: &Arc<Mutex<Vec<u8>>>) -> (u8, String) {
-    use std::sync::mpsc;
+    use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::Duration;
+    const GUARD: Duration = Duration::from_secs(30);
     let (htx, hrx) = mpsc::channel();
     let (stx, srx) = mpsc::channel();
     let t = std::thread::Builder::new()
@@ -742,12 +745,26 @@ fn run_guarded(opts: RuntimeOptions, buf: &Arc<Mutex<Vec<u8>>>) -> (u8, String) 
             let _ = stx.send(rt.run_main());
         })
         .expect("a thread");
-    let (term, waker) = hrx.recv().expect("the handles");
-    let Ok(status) = srx.recv_timeout(Duration::from_secs(30)) else {
-        term.terminate();
-        waker.wake();
-        let _ = t.join();
-        panic!("time guard: the run took more than 30 s");
+    // A closed channel: the thread ended (a panic) before it sent; pass its panic on.
+    let pass_on = |t: std::thread::JoinHandle<()>| -> ! {
+        match t.join() {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(()) => panic!("the runtime thread ended with no result"),
+        }
+    };
+    let (term, waker) = match hrx.recv_timeout(GUARD) {
+        Ok(h) => h,
+        Err(RecvTimeoutError::Timeout) => panic!("time guard: Runtime::new took more than 30 s"),
+        Err(RecvTimeoutError::Disconnected) => pass_on(t),
+    };
+    let status = match srx.recv_timeout(GUARD) {
+        Ok(status) => status,
+        Err(RecvTimeoutError::Timeout) => {
+            term.terminate();
+            waker.wake();
+            panic!("time guard: the run took more than 30 s");
+        }
+        Err(RecvTimeoutError::Disconnected) => pass_on(t),
     };
     t.join().expect("no panic");
     let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
