@@ -541,13 +541,13 @@ fn get_or_make(rt: &Runtime) -> Rc<RefCell<EvalCache>> {
     cache
 }
 
-/// A copy of the unit kept for `key`, with the kept unit's lone-surrogate list
-/// (`LoadedUnit::lone`, SHIM-TOSTRING; shared, not copied), and whether the kept unit is a
-/// lazy unit (A1 EVAL-LAZY: the key of a lazy hook), or `None`. Not a GC point.
-pub(crate) fn get(
-    rt: &Runtime,
-    key: &Key<'_>,
-) -> Option<(VerifiedUnit, Option<Rc<[crate::unit::LoneUnit]>>, bool)> {
+/// What [`get`] gives on a hit: a copy of the kept unit, its lone-surrogate list
+/// (`LoadedUnit::lone`, SHIM-TOSTRING; shared, not copied), and whether it is a lazy unit
+/// (A1 EVAL-LAZY: the key of a lazy hook).
+pub(crate) type Hit = (VerifiedUnit, Option<Rc<[crate::unit::LoneUnit]>>, bool);
+
+/// The [`Hit`] kept for `key`, or `None`. Not a GC point.
+pub(crate) fn get(rt: &Runtime, key: &Key<'_>) -> Option<Hit> {
     let cache = existing(rt)?;
     let unit = cache.borrow_mut().find(key)?;
     let units = rt.units.borrow();

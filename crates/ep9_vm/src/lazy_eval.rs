@@ -16,7 +16,8 @@
 //!   call::call_bytecode (every call from Rust)        call_lazy_from_rust: f, this, new.target
 //!                                                     and the arguments to the scratch area,
 //!                                                     resolve, call_bytecode with E's info
-//!   call::construct_function_object (base ctor)       resolve before the receiver is made
+//!   call::construct_function_object                   reaches call_bytecode (above), whose
+//!                                                     copy holds the receiver too
 //! resolve(f) (GC point)
 //!   failed?        a new error of the kept failure (every call)
 //!   not resolved   E = eval_cache::get(key) or the eager hook; a failure is kept
@@ -33,7 +34,7 @@
 //! | Z2 | Every function that runs is E's, the eager compile of the same input | The key and the hook are the eager path's; the scope table and the closure's meta are checked equal |
 //! | Z3 | E loads once per U | `LazyRecord::resolved` |
 //! | Z4 | A failure of the eager compile throws at each call, the same error | `LazyRecord::failed`; no second compile |
-//! | Z5 | `resolve` is a GC point: the callee and the arguments are rooted (caller registers, the scratch area, the receiver path's own rule) | The three call sites (table above) |
+//! | Z5 | `resolve` is a GC point: the callee, the receiver and the arguments are rooted (caller registers in slow::call, before a construct's receiver exists; the scratch area copy in call_bytecode) | The two resolve sites (picture above) |
 //! | Z6 | The eval code's own contexts are U's and E's | `LoadedUnit::same_code` in the private-name walks |
 
 use core::cell::{Cell, RefCell};
