@@ -65,10 +65,14 @@ text that holds U+FDD0, a unit with one function, `embed_source = false`.
 ## Documented behavior (risk R2)
 
 An error that only code generation finds (`Unsupported`, `Limit`, `Internal`) inside a nested
-function moves from the eval to the first call of that function, and is thrown again at each later
-call. Example: a class auto-accessor (`accessor x = 1`, an unsupported construct) in a function
-of the eval text. Every SyntaxError and every parse-time or pass-time RangeError stays at the eval.
-The front-end corpus check counts these texts (`r2-eager-err-lazy-ok`).
+function moves from the eval to the first call of any lazy function of that eval text (or
+`Function()` body), not only of the function that holds it: E is compiled as a whole, and its
+failure is kept for the unit. Every later call of any of these functions throws the same error.
+Example: a class auto-accessor (`accessor x = 1`, an unsupported construct) in `g` of the text
+`function a() { return 1 } function g() { class C { accessor x = 1 } }` makes the first call of
+`a` throw (test `an_unsupported_nested_construct_fails_every_function_of_its_text`). Every
+SyntaxError and every parse-time or pass-time RangeError stays at the eval. The front-end corpus
+check counts these texts (`r2-eager-err-lazy-ok`).
 
 ## The checks
 
@@ -78,6 +82,9 @@ The front-end corpus check counts these texts (`r2-eager-err-lazy-ok`).
 - VM (hand-built units, fake hooks, every dispatch, GC stress): calls from bytecode and from Rust,
   construct, one eager compile per U, a kept failure, a meta mismatch.
 - JS (`ep9_builtins/tests/eval_lazy.rs`): off = on = force on 22 cases (node v24 lines), plain and
-  under GC stress; where lazy is taken and when E compiles; the R2 case; `resolve_under_gc_stress`.
+  under GC stress; where lazy is taken and when E compiles; the R2 cases; `resolve_under_gc_stress`
+  (one eval text per call path, so each first call loads E under GC stress).
+- VM: a call from Rust whose arguments only a Rust `Vec` holds, at the first resolve of its unit
+  under GC stress (the scratch copy of `call_lazy_from_rust`).
 - test262: the full suite with off, on and force against the committed expectations; the eval and
   Function dirs also in debug, in the jitless preset and under GC stress, with force.

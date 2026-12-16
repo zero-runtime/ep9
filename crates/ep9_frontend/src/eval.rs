@@ -139,8 +139,9 @@ pub struct LazyCompiled {
 /// # Errors
 ///
 /// As [`compile_eval`], but an [`CodegenError::Unsupported`], `Limit` or `Internal` error of a
-/// function other than 0 is not seen here: the VM gets it when it compiles the text eagerly at
-/// the first call (plan risk R2).
+/// function other than 0 is not seen here: the VM gets it when it compiles the whole text
+/// eagerly, at the first call of any lazy function of the text, and keeps it for every later
+/// call of any of them (plan risk R2).
 pub fn compile_eval_lazy(
     source: &str,
     ctx: &EvalContext,

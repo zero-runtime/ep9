@@ -681,6 +681,45 @@ for (var i = 0; i < 2; i++) { try { print(g()); } catch (e) { print("call threw"
     }
 }
 
+/// R2 is per eval text, not per function (review F4): E compiles as a whole, so a nested
+/// construct that codegen does not support in `g` makes the first call of `a`, another function
+/// of the same text, throw; every later call of `a` or `g` throws the kept failure; one eager
+/// compile.
+#[test]
+fn an_unsupported_nested_construct_fails_every_function_of_its_text() {
+    const SRC: &str = r#"
+try { (0, eval)("function a() { return 1 } function g() { class C { accessor x = 1 } return 2 }"); print("defined"); } catch (e) { print("eval threw", e.name, e.message); }
+for (var i = 0; i < 2; i++) { try { print(a()); } catch (e) { print("a threw", e.name, e.message); } }
+try { print(g()); } catch (e) { print("g threw", e.name, e.message); }
+"#;
+    const UNSUPPORTED: &str = "Error not implemented in ep9 v0: unsupported: class auto-accessors";
+    let [off, on, force] = run_all(SRC);
+    let a_undefined = "a threw ReferenceError a is not defined".to_string();
+    assert_eq!(
+        off.result,
+        Ok(vec![
+            format!("eval threw {UNSUPPORTED}"),
+            a_undefined.clone(),
+            a_undefined,
+            "g threw ReferenceError g is not defined".to_string(),
+        ])
+    );
+    let a_threw = format!("a threw {UNSUPPORTED}");
+    for (mode, o) in [(Mode::On, on), (Mode::Force, force)] {
+        assert_eq!(
+            o.result,
+            Ok(vec![
+                "defined".to_string(),
+                a_threw.clone(),
+                a_threw.clone(),
+                format!("g threw {UNSUPPORTED}"),
+            ]),
+            "{mode:?}"
+        );
+        assert_eq!((o.lazy, o.eager), (vec![true], 1), "{mode:?}");
+    }
+}
+
 // ---- resolve under GC stress ----------------------------------------------------------------
 
 /// Each call path's function comes from its own eval text, so its first call is the first
