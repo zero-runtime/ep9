@@ -299,6 +299,13 @@ impl Source {
 
 type Handler = Rc<RefCell<Box<dyn ByteHandler>>>;
 
+/// A handler call with no input ([`Net::call`]).
+#[derive(Clone, Copy)]
+enum Event {
+    Accept,
+    Eof,
+}
+
 struct Listener {
     sock: TcpListener,
     handler: Handler,
@@ -530,7 +537,7 @@ impl Net {
                 src: Source::new(cid, list),
             });
             self.live += 1;
-            self.call(cid, out, |h, cx| h.on_accept(cx));
+            self.call(cid, out, Event::Accept);
             // The first read registers the read waker of the connection.
             self.serve_conn(cid, out);
         }
@@ -541,14 +548,9 @@ impl Net {
         did
     }
 
-    /// Runs `f` (a handler method) with the [`ConnCx`] of the connection `id`; then closes the
-    /// listener if the handler asked for it.
-    fn call(
-        &mut self,
-        id: u32,
-        out: &mut Vec<Task>,
-        f: impl FnOnce(&mut dyn ByteHandler, &mut ConnCx<'_>),
-    ) {
+    /// Calls the handler method of `event` with the [`ConnCx`] of the connection `id`; then
+    /// closes the listener if the handler asked for it.
+    fn call(&mut self, id: u32, out: &mut Vec<Task>, event: Event) {
         let mut close_listener = false;
         let listener = {
             let Some(Slot::Conn(c)) = self.slots.get_mut(index(id)) else {
@@ -564,7 +566,10 @@ impl Net {
                 out: &mut *out,
                 close_listener: &mut close_listener,
             };
-            f(&mut **h, &mut cx);
+            match event {
+                Event::Accept => h.on_accept(&mut cx),
+                Event::Eof => h.on_eof(&mut cx),
+            }
             c.listener
         };
         if close_listener {
@@ -660,7 +665,7 @@ impl Net {
             self.deliver(id, out);
         }
         if eof {
-            self.call(id, out, |h, cx| h.on_eof(cx));
+            self.call(id, out, Event::Eof);
         }
         // The writes of the handler that the socket did not take: register the write waker.
         // If that empties the out buffer, the next pass reads again.

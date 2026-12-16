@@ -720,7 +720,9 @@ mod tests {
     /// done.
     #[test]
     fn net_echo_while_js_timers_run() {
-        let data: Vec<u8> = (0..64u32 << 10).map(|i| (i * 7 + i / 251) as u8).collect();
+        let data: Vec<u8> = (0..(64u32 << 10))
+            .map(|i| (i * 7 + i / 251) as u8)
+            .collect();
         let sent = data.clone();
         let (status, out, echoed) = on_thread(move || {
             let buf = Arc::new(Mutex::new(Vec::new()));

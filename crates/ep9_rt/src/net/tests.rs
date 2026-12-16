@@ -233,7 +233,7 @@ fn echo_sixteen_clients_at_once() {
         .listen(ListenOptions::new(lo()), Box::new(handler))
         .expect("listen");
     let addr = lp.local_addr(id).expect("an address");
-    let clients: Vec<(Vec<u8>, mpsc::Receiver<io::Result<Vec<u8>>>)> = (0..16u64)
+    let clients: Vec<_> = (0..16u64)
         .map(|i| {
             let data = pattern(64 << 10, i + 1);
             let rx = echo_client(addr, data.clone());
