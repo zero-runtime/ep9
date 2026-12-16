@@ -10,7 +10,8 @@
 # (stopped after the soft limit of the test). A fail cell keeps where the file stopped:
 # <asserts> = the shim asserts that returned before it stopped; <failure text> = the message and
 # the first frame outside the shim, or the compile error with its line and column, as the test
-# prints it. A timeout cell has no failure line (where a stopped file is depends on the host).
+# prints it (each tab, other control char or line separator a space). A timeout cell has no
+# failure line (where a stopped file is depends on the host).
 # The test refuses: a row that passes with RX0 and not with RX1; a row that fails with RX0 and
 # times out with RX1; a fail/fail row whose RX1 line has other asserts or another place than its
 # RX0 line (the place: the last "(at ...)" of the text, else the whole text). So where RX0

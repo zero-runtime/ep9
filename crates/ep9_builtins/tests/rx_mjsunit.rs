@@ -131,12 +131,13 @@ fn place_of(text: &str) -> &str {
 /// timeout, one row per path, no file that passes with RX0 and not with RX1 (the RX1 run must
 /// keep every RX0 pass, plan section 4.5, so such a file fails the RX1 run against its `pass`
 /// column), and no file that fails with RX0 and times out with RX1. A failure line: 4 tab
-/// fields, asserts a number, a text that is not empty and has no tab and no leading or trailing
-/// space, one per cell, for a cell whose outcome is fail; each fail cell has one. A row that
-/// fails with both engines: RX1 stops at RX0's place, the same asserts and [`place_of`] the
-/// text. The count alone cannot order two runs (an RX1 break that adds matches runs more
-/// asserts in a callback), nor can the frame alone (a helper fails at one frame for each call),
-/// so a row that lists RX1 at another place, before RX0's or not, is refused.
+/// fields, asserts a number, a text that is not empty and has no [`breaks_a_line`] char (tab,
+/// CR, ...) and no leading or trailing space ([`record_text`] gives such a text), one per cell,
+/// for a cell whose outcome is fail; each fail cell has one. A row that fails with both
+/// engines: RX1 stops at RX0's place, the same asserts and [`place_of`] the text. The count
+/// alone cannot order two runs (an RX1 break that adds matches runs more asserts in a
+/// callback), nor can the frame alone (a helper fails at one frame for each call), so a row
+/// that lists RX1 at another place, before RX0's or not, is refused.
 fn parse_rows(text: &str) -> Result<BTreeMap<String, Row>, String> {
     let mut out = BTreeMap::new();
     // The line of each row, and each failure line by (path, column is RX1) with its line.
@@ -158,10 +159,10 @@ fn parse_rows(text: &str) -> Result<BTreeMap<String, Row>, String> {
                 let Ok(asserts) = asserts.parse::<u64>() else {
                     return Err(format!("{at}: asserts is a number, not {asserts:?}"));
                 };
-                if text.is_empty() || text.contains('\t') || text.trim() != text {
+                if text.is_empty() || text.contains(breaks_a_line) || text.trim() != text {
                     return Err(format!(
-                        "{at}: a failure text is not empty and has no tab and no leading or \
-                         trailing space"
+                        "{at}: a failure text is not empty and has no tab or other control char, \
+                         no line separator and no leading or trailing space"
                     ));
                 }
                 let failure = Failure {
@@ -398,9 +399,17 @@ enum Event {
     Done(Run, Option<String>),
 }
 
-/// `s` as the outcome file keeps a text: each tab a space, no leading or trailing space.
+/// A char that a failure text does not keep: a control char (tab, CR, ...) or a Unicode line
+/// or paragraph separator. Terminals, log viewers and editors break the printed line at it or
+/// drop it, so a pasted failure line would no longer match its run.
+fn breaks_a_line(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// `s` as the outcome file keeps a text: each [`breaks_a_line`] char a space, no leading or
+/// trailing space.
 fn record_text(s: &str) -> String {
-    s.replace('\t', " ").trim().to_owned()
+    s.replace(breaks_a_line, " ").trim().to_owned()
 }
 
 /// `s` on one line (` | ` between lines), at most about `n` chars: a longer text keeps its
@@ -708,6 +717,11 @@ fn outcome_rows_keep_every_rx0_pass() {
         ("a.js\tfail\tpass\na.js\trx0\t1\t", "a failure text"),
         ("a.js\tfail\tpass\na.js\trx0\t1\t E", "a failure text"),
         ("a.js\tfail\tpass\na.js\trx0\t1\tE\tF", "a failure text"),
+        ("a.js\tfail\tpass\na.js\trx0\t1\tE\rF", "a failure text"),
+        (
+            "a.js\tfail\tpass\na.js\trx0\t1\tE\u{2028}F",
+            "a failure text",
+        ),
         (
             "a.js\tfail\tpass\na.js\trx0\t1",
             "a failure line has 4 tab fields",
@@ -842,6 +856,17 @@ fn a_new_fail_prints_its_failure_line() {
         let p = run_problem("e.js", &rows["e.js"], rx1, &timeout).expect("a timeout listed fail");
         assert!(!p.contains("the failure line"), "{p}");
     }
+}
+
+/// A failure text keeps no char that breaks the printed line: a CR, another control char
+/// (NEL, ESC, tab) or a line or paragraph separator in a message becomes a space, so the
+/// printed failure line pastes as it is.
+#[test]
+fn a_failure_text_is_one_plain_line() {
+    assert_eq!(
+        record_text("\tError: a\rb\u{85}c\u{1b}d\u{2028}e\u{2029}f\tg \r"),
+        "Error: a b c d e f g"
+    );
 }
 
 /// The pin of the mjsunit checkout.
