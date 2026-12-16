@@ -26,6 +26,7 @@ FETCH-CUT-1.
 | G15 | the built-ins of `lib/fetch.js` | undici is lazy too; it takes its built-ins at its load | taken at the first read of a fetch global, after user code: a patch of a taken built-in before that read reaches the lib (the lib uses host functions, not `TextEncoder`, `TextDecoder` or `URL`) | none |
 | G16 | `Response.json(data, null)` | V8's TypeError of `init.status` on null | a TypeError with V8's text | none |
 | G17 | the HONO-SET pin | R40 names `third_party/npm-pins.txt` | hono 5.0.3 vendored (`crates/ep9_rt/tests/hono/VENDOR.md`) | O-5 |
+| G18 | 6 WPT fetch files (the WPT table below) | the node counts | lower counts, or the run stops with exit 1 | not read: the next step prints the names of the failed tests in `crates/ep9_rt/tests/wpt_fetch/run.js`, then one row for each real difference |
 
 ## WPT (information, not a gate)
 
@@ -33,5 +34,35 @@ FETCH-CUT-1.
 --locked --target-dir target --release --test wpt_fetch -- --ignored --nocapture`
 (`crates/ep9_rt/tests/wpt_fetch.rs`: 23 files of `fetch/api/headers`, `request`, `response`).
 
-Counts: not read yet. The first WPT sync on the VM is the info job ff-08 (plan open item O-8);
-its counts come with the DL row FETCH-CUT-1.
+Counts (seen once on the arm64 VM, release, at the commit of `crates/ep9_rt/tests/wpt_fetch.rs`;
+WPT at the pin of `third_party/wpt-fetch.commit`; one test file is one row; "exit 1" = the run
+stopped with exit code 1 before the end):
+
+| File (under `fetch/api/`) | ep9 pass/total | node pass/total | Same as node |
+|---|---|---|---|
+| `headers/headers-basic.any.js` | 23/23 | 23/23 | yes |
+| `headers/headers-casing.any.js` | 4/4 | 4/4 | yes |
+| `headers/headers-combine.any.js` | 6/6 | 6/6 | yes |
+| `headers/headers-errors.any.js` | 18/18 | 18/18 | yes |
+| `headers/headers-normalize.any.js` | 3/3 | 3/3 | yes |
+| `headers/headers-record.any.js` | 4/13 | 13/13 | no (G10: the record tests use a Proxy) |
+| `headers/headers-structure.any.js` | 8/8 | 8/8 | yes |
+| `headers/header-values-normalize.any.js` | 0/0, exit 1 | 0/0, exit 1 | yes (the file does not run in either) |
+| `headers/header-setcookie.any.js` | 23/24 | 23/24 | yes |
+| `request/request-init-001.any.js` | not at the pin | not at the pin | - |
+| `request/request-init-002.any.js` | 0/1, exit 1 | 0/8 | no (G18) |
+| `request/request-init-003.any.js` | not at the pin | not at the pin | - |
+| `request/request-structure.any.js` | 0/0, exit 1 | 0/0, exit 1 | yes (the file does not run in either) |
+| `request/request-headers.any.js` | 0/61 | 0/61 | yes |
+| `request/request-consume-empty.any.js` | 0/0, exit 1 | 0/14 | no (G18) |
+| `request/request-constructor-init-body-override.any.js` | 1/2 | 2/2 | no (G18) |
+| `request/request-error.any.js` | 17/22 | 17/22 | yes |
+| `response/response-init-001.any.js` | 9/9 | 9/9 | yes |
+| `response/response-init-002.any.js` | 1/1, exit 1 | 8/8 | no (G18) |
+| `response/response-consume-empty.any.js` | 0/0, exit 1 | 13/14 | no (G18) |
+| `response/response-error.any.js` | 10/10 | 10/10 | yes |
+| `response/response-static-json.any.js` | 16/16 | 16/16 | yes |
+| `response/response-clone.any.js` | 3/21 | 5/21 | no (G18) |
+| total | 146/242 | 178/284 | 14 of 21 files the same |
+
+G18: the cause of these 6 differences was not read in this cut (the run prints counts only).
