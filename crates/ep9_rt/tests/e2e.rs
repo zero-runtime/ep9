@@ -66,8 +66,11 @@ const MIN_CLI_PROGRAMS: usize = 150;
 /// At least this many HONO-SET programs (R40 W2-3: programs 1-20 in this cut).
 const MIN_HONO: usize = 20;
 /// The `--gc-stress=<n>` of the hono programs in a debug build (a collection before every n-th
-/// allocation; set from the debug times of the VM job ff-05). A release build uses n = 1.
-const HONO_DEBUG_STRESS: u32 = 1;
+/// allocation); a release build uses n = 1. The rule of the fetch plan (VM job ff-05): the sum
+/// of the debug program times / the test threads <= 360 s, else the smallest n of 4, 16, 64
+/// under it. A CI runner has 4 test threads (the VM lane 8): at n = 1 the sum of VM job ff-11 is
+/// 1,795 s / 4 = 449 s, and this test took 898-1151 s on the CI debug legs of PR #131.
+const HONO_DEBUG_STRESS: u32 = 4;
 /// The time limit of one child process in seconds, when `EP9_RT_E2E_LIMIT_S` is not set.
 const DEFAULT_LIMIT_S: u64 = 1200;
 
@@ -682,6 +685,15 @@ fn events_on_queues_past_many_rings() {
 #[test]
 fn url_path_of_all_16_bit_chars() {
     plain_program_matches("url_path_all_chars.js");
+}
+
+/// R40 W2-1: the 300 Headers, Requests and Responses of `tests/plain/fetch_many.js`, kept across
+/// 3 collections. With `--gc-stress` its 900 kept objects took 680 s of a debug run;
+/// `src/web/fetch/tests.rs` has 30 rounds of the same kinds under GC stress, and
+/// `tests/e2e/web/fetch_*.js` the single cases in both modes.
+#[test]
+fn many_fetch_objects_keep_their_state() {
+    plain_program_matches("fetch_many.js");
 }
 
 /// Runs `tests/plain/<name>` in plain mode: exit 0 and its `.out` (node's stdout with the

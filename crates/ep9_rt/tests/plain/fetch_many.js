@@ -1,5 +1,9 @@
 // Many fetch objects (R40 W2-1): 300 Requests, Responses and Headers in 3 rounds with gc()
-// between; each keeps its own state across the collections. The sums are printed.
+// between; each keeps its own state across the collections. The sums are printed. Plain mode
+// only (tests/e2e.rs, many_fetch_objects_keep_their_state): with --gc-stress (a collection
+// before every allocation) the 900 kept objects took 680 s of a debug run. GC stress of the same
+// kinds: 30 rounds in src/web/fetch/tests.rs (many_headers_keep_their_lists_across_collections,
+// many_bodies_keep_their_state_across_collections) and tests/e2e/web/fetch_*.js in both modes.
 (async () => {
   const kept = [];
   for (let round = 0; round < 3; round++) {

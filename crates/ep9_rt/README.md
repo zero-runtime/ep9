@@ -323,11 +323,13 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   (`src/web/performance.rs`: node's accessor; `now()` only) and `global` (`=== globalThis`) are
   made at the bootstrap with node's attributes.
 - Tests: `src/web/fetch/tests.rs` (plain and GC stress, a watchdog), the twins
-  `tests/e2e/web/fetch_*.js`, `base64.js`, `performance.js`, `tests/e2e/node/global.js`, and
-  the HONO-SET programs `tests/hono/*.mjs` (hono 5.0.3 vendored in
-  `tests/hono/node_modules/hono`, `tests/hono/VENDOR.md`; `tests/e2e.rs` runs them plain, under
-  GC stress and against node). `tests/wpt_fetch.rs` is an info run of WPT's fetch tests
-  (`#[ignore]`; `bash scripts/sync-wpt-fetch.sh` first).
+  `tests/e2e/web/fetch_*.js`, `base64.js`, `performance.js`, `tests/e2e/node/global.js`,
+  `tests/plain/fetch_many.js` (300 of each class kept across collections; plain mode only: under
+  `--gc-stress` it took 680 s of a debug run), and the HONO-SET programs `tests/hono/*.mjs` (hono
+  5.0.3 vendored in `tests/hono/node_modules/hono`, `tests/hono/VENDOR.md`; `tests/e2e.rs` runs
+  them plain, under GC stress (a debug build: a collection before every 4th allocation) and
+  against node). `tests/wpt_fetch.rs` is an info run of WPT's fetch tests (`#[ignore]`; `bash
+  scripts/sync-wpt-fetch.sh` first).
 
 ## Stage 2 rules
 
