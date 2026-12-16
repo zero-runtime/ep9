@@ -20,6 +20,7 @@
 //!   |   barrier: version 2, Riptide fast path, slow paths (H11)                            |
 //!   |   remembered: S1 logs: per-page remembered lists, LOS cards (V9-D21)               |
 //!   |   verify:  heap verifier (after a GC: checked mark + checked sweep); E2 check        |
+//!   |   phase:   GC phase stats per thread, behind a switch that is off (R35 F5)           |
 //!   +---------------------------------------------------------------------------------------+
 //! ```
 //!
@@ -41,6 +42,7 @@ mod heap;
 pub mod layout;
 mod memory;
 mod parallel;
+mod phase;
 mod remembered;
 mod roots;
 mod trace;
@@ -56,6 +58,7 @@ pub use cell::{
 pub use ep9_platform::CageConfig;
 pub use heap::{AllocError, GcStats, Heap, HeapConfig, VerifyMode};
 pub use memory::HeapError;
+pub use phase::{GcKindStats, GcPhase, GcPhaseStats, gc_phase_stats, set_gc_phase_stats};
 pub use roots::{GlobalHandle, RootId, RootStrength, ScratchRoots, WeakHandle};
 pub use trace::{Tracer, WeakVisitor};
 pub use verify::{
