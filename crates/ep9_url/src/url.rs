@@ -12,10 +12,11 @@
 //! `url_aggregator.cpp`; R38 sections 4.2 and 4.3).
 //!
 //! ```text
-//!  Url { buffer: Vec<u8>             the href; invariant I-1: every byte < 0x80
+//!  Url { buffer: Href                the href, inline up to 126 bytes (href.rs, lever
+//!                                    UP-29); invariant I-1: every byte < 0x80
 //!        components: UrlComponents   8 x u32, ada's meaning and order (components.rs)
 //!        max_len: u32                the length limit the Url was parsed with (ada: a global)
-//!        scheme_type, host_type, has_opaque_path }                     64 bytes on 64-bit
+//!        scheme_type, host_type, has_opaque_path }                    168 bytes on 64-bit
 //!
 //!  read    get_href .. get_hash (ada names, bytes) --> href(), protocol() .. hash() (&str)
 //!          has_credentials, has_hostname, has_port, ... ; validate, to_diagram, Display
@@ -103,6 +104,7 @@ use crate::checkers;
 use crate::components::{OMITTED, UrlComponents};
 use crate::error::ParseError;
 use crate::helpers;
+use crate::href::Href;
 use crate::scheme::{self, SchemeType};
 use crate::unicode;
 
@@ -271,10 +273,11 @@ fn span(start: u32, end: u32) -> i64 {
 /// the hint for an input of 1 GiB or more is 2 GiB, so `Vec::reserve` would panic there for an
 /// input whose href fits. `try_reserve` skips such a size (and an allocation that fails); the
 /// buffer then grows as the parse appends.
-fn reserve_hint(buffer: &mut Vec<u8>, capacity: usize) {
-    if let Some(more) = capacity.checked_sub(buffer.len()) {
-        let _ = buffer.try_reserve(more);
-    }
+///
+/// The href is an [`Href`] (lever UP-29): inline, a hint up to 252 bytes changes nothing and a
+/// larger one moves the bytes to a block of that size now ([`Href::reserve_hint`]).
+fn reserve_hint(buffer: &mut Href, capacity: usize) {
+    buffer.reserve_hint(capacity);
 }
 
 /// Puts `first` and then `second` in place of `buffer[start..end]`: ada's `std::string::insert`
@@ -284,7 +287,7 @@ fn reserve_hint(buffer: &mut Vec<u8>, capacity: usize) {
 /// `Vec::splice` with a slice iterator fills its gap one byte at a time in its drop. An empty
 /// part is not copied (a `memcpy` of 0 bytes is still a call).
 #[inline]
-fn replace_range(buffer: &mut Vec<u8>, start: usize, end: usize, first: &[u8], second: &[u8]) {
+fn replace_range(buffer: &mut Href, start: usize, end: usize, first: &[u8], second: &[u8]) {
     let len = buffer.len();
     let end = end.min(len);
     let start = start.min(end);
@@ -302,7 +305,7 @@ fn replace_range(buffer: &mut Vec<u8>, start: usize, end: usize, first: &[u8], s
 /// [`replace_range`] with bytes after `end` (`start <= end < len`): one move of the tail with
 /// `copy_within` (a `memmove`), then the new bytes with `copy_from_slice` (a `memcpy`).
 #[inline(never)]
-fn replace_inside(buffer: &mut Vec<u8>, start: usize, end: usize, first: &[u8], second: &[u8]) {
+fn replace_inside(buffer: &mut Href, start: usize, end: usize, first: &[u8], second: &[u8]) {
     let len = buffer.len();
     let mid = first.len() + second.len();
     let old_mid = end - start;
@@ -388,9 +391,9 @@ pub(crate) enum HostType {
 /// parsed (ada's `is_valid` flag is not here: a failed parse is an `Err`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Url {
-    /// The href (ada `buffer`, `url_aggregator.h:345`). Invariant I-1: every byte is below
-    /// 0x80.
-    pub(crate) buffer: Vec<u8>,
+    /// The href (ada `buffer`, `url_aggregator.h:345`): inline up to 126 bytes, else on the
+    /// heap (lever UP-29, `href.rs`). Invariant I-1: every byte is below 0x80.
+    pub(crate) buffer: Href,
     /// The 8 offsets (ada `components`, `url_aggregator.h:344`).
     pub(crate) components: UrlComponents,
     /// The length limit this `Url` was parsed with: ada's global `get_max_input_length()`
@@ -412,7 +415,7 @@ impl Url {
     /// fills it.
     pub(crate) fn new(max_len: u32) -> Url {
         Url {
-            buffer: Vec::new(),
+            buffer: Href::new(),
             components: UrlComponents::default(),
             max_len,
             scheme_type: SchemeType::NotSpecial,
@@ -460,7 +463,7 @@ impl Url {
     fn erase_range(&mut self, start: usize, end: usize) {
         let end = end.min(self.buffer.len());
         let start = start.min(end);
-        self.buffer.drain(start..end);
+        self.buffer.erase(start, end);
     }
 }
 
@@ -834,15 +837,11 @@ impl Url {
         }
         self.components.hash_start = offset_of(self.buffer.len(), flow);
         self.buffer.push(b'#');
-        let encoding_required = unicode::percent_encode_into::<true>(
+        unicode::percent_encode_append(
             input,
             &character_sets::FRAGMENT_PERCENT_ENCODE,
             &mut self.buffer,
         );
-        // When no encoding is needed, the buffer is left as it was.
-        if !encoding_required {
-            self.buffer.extend_from_slice(input);
-        }
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
     }
 
@@ -934,15 +933,7 @@ impl Url {
             } else {
                 self.buffer.truncate(ix_add(c.search_start, 1));
             }
-            let encoding_required = unicode::percent_encode_into::<true>(
-                input,
-                query_percent_encode_set,
-                &mut self.buffer,
-            );
-            // When no encoding is needed, the buffer is left as it was.
-            if !encoding_required {
-                self.buffer.extend_from_slice(input);
-            }
+            unicode::percent_encode_append(input, query_percent_encode_set, &mut self.buffer);
         } else {
             let idx = unicode::percent_encode_index(input, query_percent_encode_set);
             let replacement: Cow<'_, [u8]> = if idx == input.len() {
@@ -1768,7 +1759,7 @@ impl Url {
             );
             self.finish_pathname_in_place(flow);
         } else {
-            let mut copy = self.get_pathname().to_vec();
+            let mut copy = Href::from_slice(self.get_pathname());
             let mut path = PathOut {
                 buf: &mut copy,
                 base: 0,
@@ -1868,7 +1859,7 @@ impl Url {
 /// `buf` is the href buffer and `base` the pathname start (the pathname is the end of the
 /// buffer); else `buf` is a copy of the pathname and `base` is 0. ada's `std::string path`.
 struct PathOut<'a> {
-    buf: &'a mut Vec<u8>,
+    buf: &'a mut Href,
     base: usize,
 }
 
@@ -2009,13 +2000,13 @@ fn build_path(
             } else {
                 // Append the encoded bytes to the path.
                 path.push(b'/');
-                if !needs_percent_encoding
-                    || !unicode::percent_encode_into::<true>(
+                if needs_percent_encoding {
+                    unicode::percent_encode_append(
                         path_view,
                         &character_sets::PATH_PERCENT_ENCODE,
                         path.buf,
-                    )
-                {
+                    );
+                } else {
                     path.extend(path_view);
                 }
             }
@@ -2504,7 +2495,7 @@ mod tests {
             hash_start,
         ] = c;
         let u = Url {
-            buffer: href.as_bytes().to_vec(),
+            buffer: Href::from_slice(href.as_bytes()),
             components: UrlComponents {
                 protocol_end,
                 username_end,
@@ -2928,8 +2919,9 @@ mod tests {
             (SchemeType::NotSpecial, HostType::Default, false, 0)
         );
         assert!(u.validate());
+        // Lever UP-29 (by design): the inline href (128 bytes) in place of a `Vec` (24).
         #[cfg(target_pointer_width = "64")]
-        assert_eq!(size_of::<Url>(), 64);
+        assert_eq!(size_of::<Url>(), 168);
     }
 
     #[test]
@@ -3302,33 +3294,37 @@ mod tests {
         ];
         for (start, end, input, want, change) in all {
             let mut u = Url::new(u32::MAX);
-            u.buffer = b"abcdef".to_vec();
+            u.buffer = Href::from_slice(b"abcdef");
             assert_eq!(u.replace_and_resize(start, end, input.as_bytes()), change);
-            assert_eq!(u.buffer, want.as_bytes(), "{start}..{end} {input:?}");
+            assert_eq!(
+                u.buffer.as_slice(),
+                want.as_bytes(),
+                "{start}..{end} {input:?}"
+            );
         }
     }
 
     #[test]
     fn buffer_primitives_clamp() {
         let mut u = Url::new(u32::MAX);
-        u.buffer = b"abc".to_vec();
+        u.buffer = Href::from_slice(b"abc");
         u.insert_at(10, b"Z");
-        assert_eq!(u.buffer, b"abcZ");
+        assert_eq!(u.buffer.as_slice(), b"abcZ");
         u.insert_byte_and(1, b'?', b"xy");
-        assert_eq!(u.buffer, b"a?xybcZ");
+        assert_eq!(u.buffer.as_slice(), b"a?xybcZ");
         u.insert_byte_and(99, b'#', b"");
-        assert_eq!(u.buffer, b"a?xybcZ#");
+        assert_eq!(u.buffer.as_slice(), b"a?xybcZ#");
         u.erase_range(5, 99);
-        assert_eq!(u.buffer, b"a?xyb");
+        assert_eq!(u.buffer.as_slice(), b"a?xyb");
         u.erase_range(3, 1);
-        assert_eq!(u.buffer, b"a?xyb");
+        assert_eq!(u.buffer.as_slice(), b"a?xyb");
         u.erase_range(0, 2);
-        assert_eq!(u.buffer, b"xyb");
+        assert_eq!(u.buffer.as_slice(), b"xyb");
         assert_eq!((u.byte(0), u.byte(3), u.byte(usize::MAX)), (b'x', 0, 0));
         u.reserve(100);
         assert!(u.buffer.capacity() >= 100);
         u.reserve(1);
-        assert_eq!(u.buffer, b"xyb");
+        assert_eq!(u.buffer.as_slice(), b"xyb");
     }
 
     /// The port text of `update_base_port` is ada's `":" + std::to_string(port)` for every
@@ -3376,13 +3372,17 @@ mod tests {
                 for end in 0..len + 2 {
                     for first in parts {
                         for second in parts {
-                            let mut got = base.clone();
+                            let mut got = Href::from_slice(&base);
                             replace_range(&mut got, start, end, first, second);
                             let e = end.min(len);
                             let s = start.min(e);
                             let mut want = base.clone();
                             want.splice(s..e, first.iter().chain(second).copied());
-                            assert_eq!(got, want, "{len} {start}..{end} {first:?} {second:?}");
+                            assert_eq!(
+                                got.as_slice(),
+                                want.as_slice(),
+                                "{len} {start}..{end} {first:?} {second:?}"
+                            );
                         }
                     }
                 }
@@ -3393,20 +3393,28 @@ mod tests {
     /// The reserve is a hint: a size past what a `Vec` can hold (`isize::MAX` bytes; on wasm32
     /// the parser's size for an input of 1 GiB or more) leaves the buffer as it was, with no
     /// panic. The sizes past `isize::MAX` stand for the wasm32 case on any target, and
-    /// `try_reserve` refuses them before it allocates.
+    /// `try_reserve` refuses them before it allocates. Lever UP-29 (by design): the href is an
+    /// `Href`; inline (the first loop) a hint up to 252 bytes keeps it inline, on the heap (the
+    /// second) the `Vec` rule holds.
     #[test]
     fn reserve_hint_past_the_target_limit() {
-        let mut buffer = b"xyb".to_vec();
-        let capacity = buffer.capacity();
-        for size in [usize::MAX, isize::MAX.unsigned_abs() + 1] {
-            reserve_hint(&mut buffer, size);
-            assert_eq!(buffer, b"xyb", "{size}");
-            assert_eq!(buffer.capacity(), capacity, "{size}");
+        for mut buffer in [Href::from_slice(b"xyb"), Href::Heap(b"xyb".to_vec())] {
+            let capacity = buffer.capacity();
+            for size in [usize::MAX, isize::MAX.unsigned_abs() + 1] {
+                reserve_hint(&mut buffer, size);
+                assert_eq!(buffer.as_slice(), b"xyb", "{size}");
+                assert_eq!(buffer.capacity(), capacity, "{size}");
+            }
+            reserve_hint(&mut buffer, 64);
+            assert!(buffer.capacity() >= 64);
+            reserve_hint(&mut buffer, 1);
+            assert_eq!(buffer.as_slice(), b"xyb");
         }
-        reserve_hint(&mut buffer, 64);
-        assert!(buffer.capacity() >= 64);
-        reserve_hint(&mut buffer, 1);
-        assert_eq!(buffer, b"xyb");
+        let mut inline = Href::from_slice(b"xyb");
+        reserve_hint(&mut inline, 252);
+        assert!(!inline.is_heap());
+        reserve_hint(&mut inline, 253);
+        assert!(inline.is_heap() && inline.capacity() == 253 && inline.as_slice() == b"xyb");
     }
 
     #[test]

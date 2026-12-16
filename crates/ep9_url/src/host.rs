@@ -62,9 +62,22 @@ use crate::url::{Flow, HostType, Url};
 
 /// Whether `input` does not hold `xn-`: ada's test `find('-') == npos || find("xn-") == npos`
 /// in `parse_host` (`url_aggregator.cpp:602, 607-608, 620-621, 642-643`). The first half is a
-/// quick filter; the result is the second half.
+/// quick filter; the result is the second half. Each `-` is found by `helpers::find_byte` (8
+/// bytes a step), and the 2 bytes before it are tested (lever UP-24): `xn-` is in the input
+/// exactly when some `-` at `p >= 2` has `xn` at `p - 2..p`.
 fn no_xn_dash(input: &[u8]) -> bool {
-    !input.contains(&b'-') || !input.windows(3).any(|w| w == b"xn-")
+    let mut from = 0;
+    while let Some(k) = input
+        .get(from..)
+        .and_then(|rest| helpers::find_byte(rest, b'-'))
+    {
+        let p = from + k;
+        if p.checked_sub(2).and_then(|q| input.get(q..p)) == Some(b"xn") {
+            return false;
+        }
+        from = p + 1;
+    }
+    true
 }
 
 /// The index of the first `%` of `input`, `None` for none: ada's `input.find('%')`.
@@ -491,7 +504,7 @@ mod tests {
             hash_start,
         ] = c;
         let u = Url {
-            buffer: href.as_bytes().to_vec(),
+            buffer: crate::href::Href::from_slice(href.as_bytes()),
             components: UrlComponents {
                 protocol_end,
                 username_end,
@@ -1021,6 +1034,17 @@ mod tests {
         assert_eq!(to_ascii(b"%41%42", Some(3)), None);
         assert_eq!(to_ascii(b"ab%43", Some(2)).as_deref(), Some(&b"abc"[..]));
         assert!(no_xn_dash(b"a-b") && no_xn_dash(b"xn") && !no_xn_dash(b"a.xn-"));
+    }
+
+    #[test]
+    fn no_xn_dash_equals_its_old_form() {
+        // Lever UP-24: no_xn_dash by find_byte equals ada's 2 finds (the old form) on every
+        // string over `x X n N - a .` of 0-7 bytes (0-4 under Miri).
+        let max = if cfg!(miri) { 4 } else { 7 };
+        crate::fast::tests::every_xn_string(max, |s| {
+            let old = !s.contains(&b'-') || !s.windows(3).any(|w| w == b"xn-");
+            assert_eq!(no_xn_dash(s), old, "{s:?}");
+        });
     }
 
     /// ada's host tests, at the level of `parse_host` (the full parse of each comes with U1c):

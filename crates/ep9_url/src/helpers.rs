@@ -467,13 +467,13 @@ pub(crate) fn parse_prepared_path(input: &[u8], t: SchemeType, path: &mut Vec<u8
             } else {
                 // Append the encoded bytes to the path.
                 path.push(b'/');
-                if !needs_percent_encoding
-                    || !unicode::percent_encode_into::<true>(
+                if needs_percent_encoding {
+                    unicode::percent_encode_append(
                         path_view,
                         &character_sets::PATH_PERCENT_ENCODE,
                         path,
-                    )
-                {
+                    );
+                } else {
                     path.extend_from_slice(path_view);
                 }
             }
@@ -485,15 +485,29 @@ pub(crate) fn parse_prepared_path(input: &[u8], t: SchemeType, path: &mut Vec<u8
 }
 
 /// The index of the first `@ / \ ?` in `view`, or `view.len()`: ada
-/// `find_authority_delimiter_special` (`helpers.cpp:1053-1063`, declared at `helpers.h:158-159`).
+/// `find_authority_delimiter_special` (`helpers.cpp:1053-1063`, declared at `helpers.h:158-159`),
+/// with the body of table url-delim (`simd::delim`, lever UP-25; ada: the table loop).
 pub(crate) fn find_authority_delimiter_special(view: &[u8]) -> usize {
-    find_in_table(view, 0, &AUTHORITY_DELIMITER_SPECIAL)
+    simd::delim::find_authority_delimiter_special(view)
+}
+
+/// The scalar twin of [`find_authority_delimiter_special`] from `location`: ada's table loop
+/// (`helpers.cpp:1053-1063`).
+pub(crate) fn find_authority_delimiter_special_scalar(view: &[u8], location: usize) -> usize {
+    find_in_table(view, location, &AUTHORITY_DELIMITER_SPECIAL)
 }
 
 /// The index of the first `@ / ?` in `view`, or `view.len()`: ada `find_authority_delimiter`
-/// (`helpers.cpp:1074-1084`, declared at `helpers.h:165-166`).
+/// (`helpers.cpp:1074-1084`, declared at `helpers.h:165-166`), with the body of table
+/// url-delim (`simd::delim`, lever UP-25; ada: the table loop).
 pub(crate) fn find_authority_delimiter(view: &[u8]) -> usize {
-    find_in_table(view, 0, &AUTHORITY_DELIMITER)
+    simd::delim::find_authority_delimiter(view)
+}
+
+/// The scalar twin of [`find_authority_delimiter`] from `location`: ada's table loop
+/// (`helpers.cpp:1074-1084`).
+pub(crate) fn find_authority_delimiter_scalar(view: &[u8], location: usize) -> usize {
+    find_in_table(view, location, &AUTHORITY_DELIMITER)
 }
 
 /// The number of leading zero bits of `input_num` (32 for 0): ada `leading_zeroes`
