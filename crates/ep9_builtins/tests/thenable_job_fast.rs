@@ -13,13 +13,15 @@
 mod common;
 
 use std::cell::{Cell, RefCell};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
 use ep9_heap::HeapConfig;
 use ep9_vm::{
-    Args, CompileResult, Cx, Isolate, IsolateConfig, JsObject, JsResult, Local,
-    PromiseRejectionOperation, TerminateHandle,
+    Args, BuiltinDef, BuiltinModule, BuiltinTable, CompileResult, Cx, IntrinsicId, Isolate,
+    IsolateConfig, JsObject, JsResult, Local, PromiseRejectionOperation, PropDef, PropKey,
+    PropValue, TerminateHandle,
 };
 
 thread_local! {
@@ -108,13 +110,22 @@ fn take_log() -> Vec<String> {
 /// A fresh isolate with the table, `log`, `createRealm` and `stop`, and the tracker hook
 /// `tracker`. `stress`: a collection before every allocation, then the heap verifier.
 fn isolate(stress: bool, tracker: Option<ep9_vm::PromiseRejectionTracker>) -> Isolate {
+    isolate_in(&ep9_builtins::TABLE, stress, tracker)
+}
+
+/// [`isolate`] with the builtin table `table`.
+fn isolate_in(
+    table: &'static BuiltinTable,
+    stress: bool,
+    tracker: Option<ep9_vm::PromiseRejectionTracker>,
+) -> Isolate {
     let mut i = Isolate::new(IsolateConfig {
         heap: HeapConfig {
             gc_stress: u32::from(stress),
             verify_after_gc: stress,
             ..HeapConfig::default()
         },
-        builtins: Some(&ep9_builtins::TABLE),
+        builtins: Some(table),
         promise_rejection_tracker: tracker,
         ..IsolateConfig::default()
     })
@@ -153,8 +164,13 @@ type Run = (Result<Vec<String>, String>, (u64, u64));
 /// Runs `src` with the human fast paths `on`, then a microtask checkpoint, under its time
 /// guard.
 fn run(src: &'static str, on: bool, stress: bool) -> Run {
+    run_in(&ep9_builtins::TABLE, src, on, stress)
+}
+
+/// [`run`] with the builtin table `table`.
+fn run_in(table: &'static BuiltinTable, src: &'static str, on: bool, stress: bool) -> Run {
     guarded(if stress { GUARD_STRESS } else { GUARD }, move || {
-        let mut i = isolate(stress, None);
+        let mut i = isolate_in(table, stress, None);
         let _ = hits();
         let r = i.with_cx_checkpoint(|cx| {
             cx.set_human_fast_paths(on);
@@ -183,21 +199,26 @@ type Case = (
 /// Runs each case on, off and under GC stress, and checks the lines (node's) and the exact
 /// hits of each run (0 with the fast paths off). It reports every wrong case, then fails.
 fn check(cases: &[Case]) {
+    check_in(&ep9_builtins::TABLE, cases);
+}
+
+/// [`check`] with the builtin table `table`.
+fn check_in(table: &'static BuiltinTable, cases: &[Case]) {
     let mut bad = Vec::new();
     for &(name, src, want, b1, then) in cases {
         let want = lines(want);
-        let (out, h) = run(src, true, false);
+        let (out, h) = run_in(table, src, true, false);
         if out != want || h != (b1, then) {
             bad.push(format!(
                 "{name}: on {out:?} hits {h:?}; want {want:?} hits {:?}",
                 (b1, then)
             ));
         }
-        let (spec, h_off) = run(src, false, false);
+        let (spec, h_off) = run_in(table, src, false, false);
         if spec != want || h_off != (0, 0) {
             bad.push(format!("{name}: off {spec:?} hits {h_off:?}"));
         }
-        let (stressed, h_st) = run(src, true, true);
+        let (stressed, h_st) = run_in(table, src, true, true);
         if stressed != want || h_st != (b1, then) {
             bad.push(format!("{name}: GC stress {stressed:?} hits {h_st:?}"));
         }
@@ -368,6 +389,93 @@ fn a_cross_realm_thenable_takes_the_spec_steps() {
         ),
     ];
     check(cases);
+}
+
+// ---- an embedder table with its own function at the id of the stock `then` ------------------
+
+/// `hostThen(f)`: an embedder's host function that calls `f(2)` at once and gives undefined.
+fn host_then<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    cx.call(args.get(0), Local::undefined(), &[Local::int32(2)])?;
+    Ok(Local::undefined())
+}
+
+/// An embedder table made of public items only: `ep9_builtins::TABLE` with its promise module
+/// changed. Definition 10 (the id 10.10 of the stock `then`) is [`host_then`], installed as the
+/// global `hostThen`; the stock `then` is appended as definition 16 and installed as
+/// `Promise.prototype.then`. %Promise% (10.0) and the `Promise[Symbol.species]` getter (10.9)
+/// stay the stock ones. Built once per process.
+fn host_then_table() -> &'static BuiltinTable {
+    static TABLE: OnceLock<BuiltinTable> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        use ep9_builtins::promise;
+        let mut defs = promise::DEFS.to_vec();
+        let stock_then = defs[10];
+        defs[10] = BuiltinDef::method("hostThen", 1, host_then);
+        defs.push(stock_then);
+        let mut props = promise::PROPS.to_vec();
+        for op in &mut props {
+            let mut list = op.props.to_vec();
+            for p in &mut list {
+                if op.target == IntrinsicId::PromisePrototype && p.key == PropKey::Str("then") {
+                    p.value = PropValue::Builtin(16);
+                }
+            }
+            if op.target == IntrinsicId::GlobalObject {
+                list.push(PropDef::method(PropKey::Str("hostThen"), 10));
+            }
+            op.props = Box::leak(list.into_boxed_slice());
+        }
+        let module = BuiltinModule {
+            defs: Box::leak(defs.into_boxed_slice()),
+            props: Box::leak(props.into_boxed_slice()),
+            ..promise::MODULE
+        };
+        let modules: Vec<BuiltinModule> = ep9_builtins::MODULES
+            .iter()
+            .map(|m| {
+                if m.block == promise::BLOCK {
+                    module
+                } else {
+                    *m
+                }
+            })
+            .collect();
+        BuiltinTable::new("host-then", Box::leak(modules.into_boxed_slice()))
+    })
+}
+
+/// An embedder table ([`host_then_table`]) puts its own function `hostThen` at the id 10.10 of
+/// the stock `then`, and the stock `then` at 10.16 as `Promise.prototype.then` (Codex finding
+/// on B1: the guard took `then` and the species getter by the fixed ids 10.10 and 10.9). A
+/// promise whose own `then` is `hostThen` takes the spec steps: the job calls `hostThen`, which
+/// resolves with 2 at once, so `x 2` comes before `t2` (node: `hostThen` as a plain function
+/// with the same steps). The shortcut would settle with the promise's own value 1, one job
+/// later. The stock `then` at 10.16 takes the shortcut (1 B1 hit): the guard reads the 2 ids
+/// from what the table installs, not fixed ids.
+#[test]
+fn an_embedder_function_at_the_id_of_the_stock_then_takes_the_spec_steps() {
+    let cases: &[Case] = &[
+        (
+            "an embedder function at the id 10.10 as an own then",
+            r#"var p = Promise.resolve(1); p.then = hostThen; new Promise(function (r) { r(p); }).then(function (v) { log('x', v); }); Promise.resolve().then(function () { log('t1'); }).then(function () { log('t2'); }).then(function () { log('t3'); });"#,
+            &["t1", "x 2", "t2", "t3"],
+            0,
+            4,
+        ),
+        (
+            "the stock then at the id 10.16 takes the shortcut",
+            r#"var p = Promise.resolve('n'); new Promise(function (r) { r(p); }).then(function (v) { log('n', v); }); Promise.resolve().then(function () { log('t1'); }).then(function () { log('t2'); }).then(function () { log('t3'); }).then(function () { log('t4'); });"#,
+            &["t1", "t2", "n n", "t3", "t4"],
+            1,
+            5,
+        ),
+    ];
+    check_in(host_then_table(), cases);
 }
 
 // ---- a tracker hook that runs a checkpoint while the job adds its reaction -------------------
