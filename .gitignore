@@ -35,3 +35,9 @@
 # crates/ep9_http: its own workspace (R40 W4-3); CI and the VM queue build it with --target-dir
 # target (the same freshness reason as ep9c).
 /crates/ep9_http/target/
+
+# tools/bench/http: the npm packages and the oha binary that scripts/sync-http-bench.sh installs,
+# and the target dir of the hello server (its own workspace).
+/tools/bench/http/node_modules/
+/tools/bench/http/.bin/
+/tools/bench/http/hello/target/
