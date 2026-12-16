@@ -20,6 +20,7 @@ Benchmark tools ([10-quality](../../docs/plan/10-quality.md) section 2; perf CI 
 | `cross/mem.mjs` | M2 exit 4 (G7): median peak RSS of ep9 (both builds), node `--jitless` and d8 `--jitless` on the 7 v8-v7 kernels, >= 5 runs; both caps; writes ep9-mem/v1 for `cargo xtask m2-exit --mem` |
 | `cross/workloads.mjs` | The cross workloads: T0 kernels from `workloads/`, ci-v0, the 8 v8-v7 kernels, Octane-7 (`octane-<kernel>`), `octane-typescript`, and the sets `v8v7-8`, `v8v7-7`, `octane-7`, `exit2`, `ts`, `m2` |
 | `cross/idle.mjs` | Measures a host's idle baseline for its host file |
+| `mvp1/read.mjs` | MVP-1 read (research 40 item W1-1): the 5 suites against node `--jitless`, the 51-row table; writes ep9-mvp1/v1 JSON and a text table |
 | `lib/stats.mjs` | PERF-NOISE statistics: median, order-statistic interval, verdict, IQR void rule, geomean. Shared by `cross/run.mjs` and `workloads/t0-dispatch.mjs` |
 | `lib/host.mjs` | Host facts, host files, the load guard; `thpMode`, the transparent huge page mode of a Linux host (the bracketed word of `/sys/kernel/mm/transparent_hugepage/enabled`, null elsewhere), which `cross/run.mjs` writes to `host.measured` and `cross/exit2.mjs` copies for m1-exit item 2 |
 | `hosts/<host>.toml` | One file per benchmark host: CPU, cores, OS, gate host or not, idle baseline [2026-12-14, a note for this table: also `startup/` (the start-up order file, the start-up budget row of perf CI v0 and `cold.mjs`, the `-e 0` cold-start report of lane L5; see `startup/README.md`) and `workloads/` (the T0 workloads and `t0-dispatch.mjs`; see `workloads/README.md`)] |
@@ -379,6 +380,56 @@ cargo xtask m2-exit --host aarch64-apple-darwin --gate m2gate.json --mem mem.jso
 - Tests: `node --test tools/bench/cross/m2gate.test.mjs` (also loaded by `run.test.mjs`); the
   m2-exit fixtures `gate-*.json` are its output (`EP9_BLESS=1` writes them again);
   `cargo test --locked -p xtask` (m2-exit and the two-worktree test `tests/root_default.rs`).
+
+### MVP-1 read
+
+```bash
+node tools/bench/mvp1/read.mjs --dir x64=<out dir> --dir arm64=<out dir> \
+  [--last <vm>=<an earlier ep9-mvp1/v1 JSON>] [--last-jetstream <vm>=<a jetstream/run.mjs JSON>] \
+  --json read.json --txt read.txt
+```
+
+- **Inputs.** One out dir per VM, from one MVP-1 job at one head: `meta.json` (schema
+  `ep9-mvp1-job/v1`: head, job sha256, prereg row, VM, CPU, node, the ep9rt builds, d8, T1, any
+  NOT-PREREG lines), `cross-jit.json` and `cross-jitless.json` (`cross/run.mjs --ep9-jitless`;
+  comparator `node-jitless`, `d8-jitless` beside), `jetstream.json` (`jetstream/run.mjs`; configs
+  `ep9`, `ep9-jitless`, `node-jitless`, `d8-138`), `sblist.json` and `sb.json` (the URL speed
+  runner `tools/url-ref/speed.mjs`; engines `ep9rt`, `ep9rt-jitless`, `node-jitless`, mode
+  `href`). A missing file makes its suite "incomplete".
+- **The 5 suites** (MD-2): (a) Octane-7, (b) V8 v7 with all 8 kernels (the 7 gate kernels are
+  printed beside), (c) the TS workload, (d) the JetStream 3 M2 list, (e) the URL loop S-B. Every
+  ratio is the speed of ep9 over node 24.22.1 `--jitless` (> 1: ep9 is faster). (a)-(c) use
+  `exit2.mjs` `reading()`: the per-round geomean of the net ratios, the median and the
+  order-statistic interval. (d): per rep, the list geomean of the row ratios; the median and the
+  interval of the reps (7 reps: min and max); void when the range is more than 10% of the median;
+  fewer than 6 reps give no interval. (e): per round, t(node `--jitless`) / t(ep9rt).
+- **Words.** Per suite one of: "faster (whole interval above 1.00)", "slower (whole interval
+  below 1.00)", "marginal (the interval holds 1.00; P10: run again with 2x rounds)", or "no word:"
+  incomplete, `<n>` reps give no interval, void, not fresh, test run (NOT-PREREG). A cross suite is
+  void when the IQR of its per-round geomeans or of one of its kernel rows is more than 5% of the
+  median (10-quality "Void", per kernel), or when the load guard failed after the run; a reason of
+  `reading()` that is not information (a wrong harness, a round count, a cut series) makes it
+  incomplete. A node other than v24.22.1 in `meta.json` is a NOT-PREREG line (MD-3). Fresh: each
+  cross view and JetStream config names the head, clean, with its whole build line, and the cross
+  run has no uncommitted change; `meta.json` names the head for both ep9rt builds. Beside each suite:
+  the jitless build, d8 13.8 (ep9 / d8) and T1. Every number is "provisional (no gate host)".
+- **The MVP-1 line.** "MVP-1 MET (VM, provisional)" only with an x64 and an arm64 dir at one
+  head, all 10 cells "faster", T1 on in both jobs, JetStream with at least 7 reps, no NOT-PREREG
+  line and every part fresh; else "MVP-1 OPEN (`<k>` of 10 cells faster)" with the reasons. The URL
+  cell needs no T1: ep9rt runs T0 until the S6 join (MD-12).
+- **The table.** The 51 rows (7 + 8 + 1 + 34 + 1) with the ratio, its interval or range (3 reps:
+  "range of 3 reps (not a 95% interval)"), the jitless and d8 ratios, and beside it the slower
+  rows by the median and by the whole interval, the rows whose interval holds 1.00 and the worst
+  row; each count is "(not a line, MD-1)". With `--last` (same CPU, arch and platform) a row that
+  is more than 2% lower is flagged "FELL" (a cross row read on its gross ratio, net invalid, in
+  this read or the last one gets the change but no flag); the rows that fell in 2 reads in a row
+  on both VMs are "named in the read row" ("not read" when a VM has no last read or an
+  information-only one).
+  `--last-jetstream` gives the JetStream change as information only.
+- **Exit.** 0 written and every suite of the MVP build is complete (it has a number); 1 written and
+  a suite of the MVP build is incomplete (no number, or a missing file, row, rep or round); 2 a usage
+  error, or 2 dirs of 2 heads or of 2 job sha256.
+- Tests: `node --test tools/bench/mvp1/read.test.mjs` (also loaded by `cross/run.test.mjs`).
 
 ### Host files
 
