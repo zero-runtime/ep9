@@ -28,12 +28,12 @@
 // Ported for ep9 from V8 test/mjsunit/mjsunit.js at 40f4b69c3bc25f2a9c1c4137e27c545b6b1183d0:
 // the assert functions that V8's mjsunit RegExp files call, for tests/rx_mjsunit.rs (RX1 step
 // 5, the L4 corpus checks). Cut down and changed for ep9: fail is formatFailureText and fail in
-// one, checkError is assertException, prettyPrinted is a short form of V8's, and the asserts
-// that no runnable RegExp file calls are left out. The names, arguments, checks and messages
-// are V8's. The V8 licence text is in THIRD-PARTY-LICENSE
-// (entry "V8 (BSD-3-Clause)"). The test runs it as a sloppy script before each file, in the
-// same isolate. The mjsunit files stay in the git-ignored checkout third_party/v8-mjsunit
-// (scripts/sync-v8-mjsunit.sh).
+// one, checkError is assertException, prettyPrinted is a short form of V8's, each assert that
+// returns is counted (a host function of the test), and the asserts that no runnable RegExp
+// file calls are left out. The names, arguments, checks and messages are V8's. The V8 licence
+// text is in THIRD-PARTY-LICENSE (entry "V8 (BSD-3-Clause)"). The test runs it as a sloppy
+// script before each file, in the same isolate. The mjsunit files stay in the git-ignored
+// checkout third_party/v8-mjsunit (scripts/sync-v8-mjsunit.sh).
 //
 // A failed check throws an MjsUnitAssertionError, an Error, so the run reports its message.
 // The functions keep the built-ins they use from the start: a test may replace
@@ -316,4 +316,32 @@ var assertUnreachable;
   assertUnreachable = function assertUnreachable(name_opt) {
     failWithMessage("Failure: unreachable" + (name_opt ? " - " + name_opt : ""));
   };
+
+  // ep9: count each assert that returns (tests/rx_mjsunit.rs keeps the count of a failing
+  // file). An assert that another assert calls counts too: the same number on every run.
+  const passed = __ep9_rx_assert_passed;
+  const apply = Reflect.apply;
+  function counted(f) {
+    return function () {
+      const r = apply(f, this, arguments);
+      passed();
+      return r;
+    };
+  }
+  assertSame = counted(assertSame);
+  assertEquals = counted(assertEquals);
+  assertNotEquals = counted(assertNotEquals);
+  assertArrayEquals = counted(assertArrayEquals);
+  assertToStringEquals = counted(assertToStringEquals);
+  assertTrue = counted(assertTrue);
+  assertFalse = counted(assertFalse);
+  assertNull = counted(assertNull);
+  assertNotNull = counted(assertNotNull);
+  assertMatches = counted(assertMatches);
+  assertThrows = counted(assertThrows);
+  assertDoesNotThrow = counted(assertDoesNotThrow);
+  assertEarlyError = counted(assertEarlyError);
+  assertThrowsAtRuntime = counted(assertThrowsAtRuntime);
+  assertInstanceof = counted(assertInstanceof);
+  assertUnreachable = counted(assertUnreachable);
 })();

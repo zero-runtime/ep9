@@ -12,7 +12,9 @@
 //! scripts. The file passes when all end with no uncaught exception. A file still running after
 //! [`SOFT`] is stopped (`TerminateHandle`) and counts as `timeout`; a file that does not stop
 //! within [`HARD`] after that fails the test (a code build of RX1 polls nowhere), and the test
-//! does not wait for it. Then the heap is collected and verified.
+//! does not wait for it. Then the heap is collected and verified. The shim counts each assert
+//! that returns (the host function `__ep9_rx_assert_passed`), so a failing file also tells how
+//! far it got.
 //!
 //! `rx/mjsunit-outcomes.txt` lists each file with its outcome with RX0 and with RX1. The test
 //! fails when the files differ from the rows and when a file's outcome differs from its row for
@@ -170,7 +172,25 @@ fn print<'s>(
     Ok(Local::undefined())
 }
 
-/// A new isolate with `ep9_builtins::TABLE`, [`HOOKS`] and `print`.
+thread_local! {
+    /// The shim asserts that returned on this thread. Each file runs on a thread of its own,
+    /// so the count starts at 0 for each file.
+    static PASSED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// `__ep9_rx_assert_passed()`: the shim calls it each time one of its asserts returns.
+fn assert_passed<'s>(
+    _cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    PASSED.set(PASSED.get() + 1);
+    Ok(Local::undefined())
+}
+
+/// A new isolate with `ep9_builtins::TABLE`, [`HOOKS`], `print` and the assert count
+/// `__ep9_rx_assert_passed`.
 fn isolate() -> Isolate {
     let mut iso = Isolate::new(IsolateConfig {
         builtins: Some(&ep9_builtins::TABLE),
@@ -179,6 +199,7 @@ fn isolate() -> Isolate {
     })
     .expect("an isolate");
     iso.register_host_function("print", 1, print);
+    iso.register_host_function("__ep9_rx_assert_passed", 0, assert_passed);
     iso
 }
 
@@ -192,12 +213,41 @@ fn extra_files(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// What one run of a file gives: the outcome, the shim asserts that returned before the file
+/// ended or was stopped, and the text of the outcome in [`record_text`] form (for fail the
+/// [`exception_text`] or the compile error, for timeout "stopped", for pass empty).
+#[derive(Debug)]
+struct Run {
+    outcome: Outcome,
+    asserts: u64,
+    text: String,
+}
+
+/// The problem of the run `got` of the file `rel` against its row, in the column of the
+/// engine of this build (`rx1`), if any: an outcome that is not the listed one.
+fn run_problem(rel: &str, row: &Row, rx1: bool, got: &Run) -> Option<String> {
+    let build = if rx1 { "rx1" } else { "rx0" };
+    let listed = if rx1 { row.rx1 } else { row.rx0 };
+    (listed != got.outcome).then(|| {
+        format!(
+            "{rel}: {} with {build}, listed {}",
+            got.outcome.text(),
+            listed.text()
+        )
+    })
+}
+
 /// One message of a file's thread.
 enum Event {
     /// The isolate is up: its handle stops the run.
     Started(TerminateHandle),
-    /// The run ended: the outcome, its text, and a heap verifier error.
-    Done(Outcome, String, Option<String>),
+    /// The run ended: what it gave, and a heap verifier error.
+    Done(Run, Option<String>),
+}
+
+/// `s` as the outcome file keeps a text: each tab a space, no leading or trailing space.
+fn record_text(s: &str) -> String {
+    s.replace('\t', " ").trim().to_owned()
 }
 
 /// `s` on one line (` | ` between lines), at most about `n` chars: a longer text keeps its
@@ -230,7 +280,7 @@ fn exception_text(e: &ep9_vm::Exception) -> String {
 
 /// Runs the shim, the `// Files:` files and then `text` (the file `rel`) on a fresh isolate on a
 /// new thread.
-fn run_file(rel: &str, text: String) -> Result<(Outcome, String, Duration), String> {
+fn run_file(rel: &str, text: String) -> Result<(Run, Duration), String> {
     let mut scripts = vec![("mjsunit-shim.js".to_owned(), SHIM.to_owned())];
     for f in extra_files(&text) {
         let path = corpus::mjsunit_root().join(&f);
@@ -255,13 +305,14 @@ fn run_file(rel: &str, text: String) -> Result<(Outcome, String, Duration), Stri
                 match ep9_frontend::compile(text, opts, CompileOptions::default()) {
                     Ok(unit) => units.push((name, unit)),
                     Err(e) => {
-                        let e = one_line(&format!("{e:?}"), 400);
+                        // Display, not Debug: the checked text keeps no span or field names.
+                        let e = one_line(&e.to_string(), 400);
                         error = Some(format!("compile error in {name}: {e}"));
                         break;
                     }
                 }
             }
-            let (outcome, detail) = match error {
+            let (outcome, text) = match error {
                 Some(e) => (Outcome::Fail, e),
                 None => {
                     let r = iso.with_cx_checkpoint(|cx| {
@@ -277,9 +328,14 @@ fn run_file(rel: &str, text: String) -> Result<(Outcome, String, Duration), Stri
                     }
                 }
             };
+            let run = Run {
+                outcome,
+                asserts: PASSED.get(),
+                text: record_text(&text),
+            };
             iso.collect_garbage();
             let heap = iso.verify_heap().err().map(|e| format!("{e:?}"));
-            let _ = tx.send(Event::Done(outcome, detail, heap));
+            let _ = tx.send(Event::Done(run, heap));
         })
         .expect("a thread");
     let handle = match rx.recv_timeout(SOFT) {
@@ -296,9 +352,9 @@ fn run_file(rel: &str, text: String) -> Result<(Outcome, String, Duration), Stri
         r => r,
     };
     match done {
-        Ok(Event::Done(outcome, detail, heap)) => match heap {
+        Ok(Event::Done(run, heap)) => match heap {
             Some(e) => Err(format!("the heap verifier: {e}")),
-            None => Ok((outcome, detail, t.elapsed())),
+            None => Ok((run, t.elapsed())),
         },
         Ok(Event::Started(_)) => unreachable!("one Started"),
         Err(RecvTimeoutError::Timeout) => Err(format!(
@@ -328,23 +384,20 @@ fn mjsunit_regexp_files() {
     for (rel, text) in files.iter().cloned() {
         let row = rows.get(&rel);
         match run_file(&rel, text) {
-            Ok((outcome, detail, time)) => {
+            Ok((run, time)) => {
+                let detail = match run.outcome {
+                    Outcome::Pass => format!("{} asserts", run.asserts),
+                    Outcome::Fail => format!("after {} asserts: {}", run.asserts, run.text),
+                    Outcome::Timeout => run.text.clone(),
+                };
                 println!(
-                    "RX-MJSUNIT {build} {profile} {} {} ms {rel}{}{detail}",
-                    outcome.text(),
-                    time.as_millis(),
-                    if detail.is_empty() { "" } else { ": " }
+                    "RX-MJSUNIT {build} {profile} {} {} ms {rel}: {detail}",
+                    run.outcome.text(),
+                    time.as_millis()
                 );
-                *counts.entry(outcome.text()).or_insert(0usize) += 1;
-                if let Some(row) = row {
-                    let listed = if rx1 { row.rx1 } else { row.rx0 };
-                    if listed != outcome {
-                        problems.push(format!(
-                            "{rel}: {} with {build}, listed {}",
-                            outcome.text(),
-                            listed.text()
-                        ));
-                    }
+                *counts.entry(run.outcome.text()).or_insert(0usize) += 1;
+                if let Some(p) = row.and_then(|row| run_problem(&rel, row, rx1, &run)) {
+                    problems.push(p);
                 }
             }
             Err(e) => {
