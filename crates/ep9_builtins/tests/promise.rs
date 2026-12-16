@@ -678,8 +678,9 @@ fn then_takes_the_species_fast_path_only_when_each_guard_holds() {
             "Promise.reject(1).catch(function (e) { log('caught', e); }); Promise.resolve(2).finally(function () { log('fin'); }).then(function (v) { log('fin value', v); });",
             &["caught 1", "fin", "fin value 2"],
             // catch's then; finally's then; the then after it; thenFinally's then of its
-            // PromiseResolve promise; the thenable job's then of that promise.
-            5,
+            // PromiseResolve promise. The thenable job of the promise that thenFinally returns
+            // calls no then: THENABLE-JOB-SHORTCUT adds its reaction directly (R35 B1).
+            4,
         ),
         (
             "catch calls a then that user code replaced",

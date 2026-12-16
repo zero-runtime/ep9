@@ -448,13 +448,34 @@ impl<'s> Cx<'s> {
         r
     }
 
-    /// Steps a-c of the Job of NewPromiseResolveThenableJob, in the job's realm.
+    /// Steps a-c of the Job of NewPromiseResolveThenableJob, in the job's realm. With
+    /// THENABLE-JOB-SHORTCUT ([`Cx::thenable_job_shortcut`]) the steps of a native promise
+    /// and the builtin `then` add one reaction (`add_reaction`), with `promise` and the realm
+    /// record as its capability (the form of [`Cx::perform_promise_then_derived`]): the
+    /// reaction job settles `promise` itself (`settle_derived`).
     fn promise_resolve_thenable_job_in(
         &mut self,
         promise: Local<'s, JsObject>,
         thenable: Local<'s>,
         then: Local<'s>,
     ) -> JsResult<()> {
+        if let Some(t) = self.thenable_job_shortcut(thenable, then) {
+            call::fast_hit!(20);
+            // The realm of `then` (the job's realm): the realm of the resolving functions
+            // that the spec steps make, so a self-resolution's TypeError is that realm's.
+            let home = Self::local::<JsValue>(self.cx.realm);
+            let cap = PromiseCapability {
+                promise,
+                resolve: home,
+                reject: home,
+            };
+            // The mark stands for the host frame of `then`: a tracker hook "handle" (a
+            // rejected `t` with no handler) gets the checkpoint's Error, as in the call.
+            let outer = self.rt().jobs.set_settling_derived(true);
+            self.add_reaction(t, Local::undefined(), Local::undefined(), Some(cap));
+            self.rt().jobs.set_settling_derived(outer);
+            return Ok(());
+        }
         // a. Let resolvingFunctions be CreateResolvingFunctions(promiseToResolve).
         let (resolve, reject) = self.create_resolving_functions(promise);
         // b. Let thenCallResult be Completion(HostCallJobCallback(then, thenable, « resolve,
@@ -468,6 +489,62 @@ impl<'s> Cx<'s> {
                 self.call(reject, Local::undefined(), &[e]).map(|_| ())
             }
         }
+    }
+
+    /// `get Promise [ @@species ]` of ep9_builtins (`promise.rs` block 10, definition 9;
+    /// pinned by `ep9_builtins/tests/golden/ids-promise.txt`).
+    const PROMISE_SPECIES: BuiltinId = BuiltinId::new(10, 9);
+    /// `Promise.prototype.then` of ep9_builtins (`promise.rs` block 10, definition 10; pinned
+    /// by `ep9_builtins/tests/golden/ids-promise.txt`).
+    const PROMISE_THEN: BuiltinId = BuiltinId::new(10, 10);
+
+    /// The guard of THENABLE-JOB-SHORTCUT (R35 B1; V8 13.8 `promise-jobs.tq:28-30`, `:58-60`:
+    /// "exactly the same (observable) steps"): `thenable` as a promise if the steps a-c of the
+    /// Job of NewPromiseResolveThenableJob (§27.2.2.2) may run as one PerformPromiseThen
+    /// (§27.2.5.4.1) of `thenable` with empty handlers and a capability of `promise` itself.
+    /// Each of these holds:
+    ///
+    /// - the human fast paths are on (`Cx::set_human_fast_paths`);
+    /// - `thenable` is a promise;
+    /// - `then` is the builtin `Promise.prototype.then` of the current realm (the job runs in
+    ///   the realm of `then`, so it is the realm of the builtin call too);
+    /// - [`Cx::promise_species_is_intrinsic`] holds for `thenable`: SpeciesConstructor gives
+    ///   %Promise% with no JS run (PROMISE-SPECIES-FAST).
+    ///
+    /// Then the call of `then` (step b) runs no JS: it makes a new promise d' that nobody
+    /// reads, and its PerformPromiseThen adds one reaction with the resolving functions of step
+    /// a as handlers (§27.2.5.4 steps 3-5). Only that reaction holds the functions, so their
+    /// `[[AlreadyResolved]]` is false at their one call, and they run in the realm of `then`.
+    /// The shortcut adds one reaction at the same place (pending: the tail of the list; settled:
+    /// a REACTION job now), with empty handlers and the capability `{ promise, realm, realm }`:
+    /// its job passes the value or reason through and runs the steps of the resolve or reject
+    /// function on `promise` in that realm (`settle_derived`). So the jobs, their order, the
+    /// settle of `promise` and the tracker hook "handle" of a rejected `thenable` with no
+    /// handler are the same; d' and the functions are not made, and step c cannot happen (the
+    /// builtin `then` does not throw here). The caller sets the mark `settling_derived` around
+    /// the reaction: it stands for the host frame of `then`, where the hook ran (a wider use of
+    /// the mark than `settle_derived`'s).
+    ///
+    /// False in a realm after the first (`builtins::existing_function` knows the first realm's
+    /// functions only, as for [`Cx::promise_species_is_intrinsic`]), and with no ep9_builtins
+    /// table (no function has the id). The 2 ids are hard-coded: an embedder table that puts
+    /// another module at block 10 would also need its 10.9 getter as `Promise[@@species]` to
+    /// pass. Not a GC point; runs no JS.
+    fn thenable_job_shortcut(
+        &self,
+        thenable: Local<'s>,
+        then: Local<'s>,
+    ) -> Option<Local<'s, JsObject>> {
+        let rt = self.rt();
+        if !call::human_fast_paths(rt) {
+            return None;
+        }
+        let t = thenable.as_object().filter(|&t| self.is_promise(t))?;
+        if builtins::existing_function(rt, Self::PROMISE_THEN) != Some(then.bits()) {
+            return None;
+        }
+        self.promise_species_is_intrinsic(t, Self::PROMISE_SPECIES)
+            .then_some(t)
     }
 
     // ---- promises -------------------------------------------------------------------------
