@@ -12,7 +12,7 @@ members = ["crates/*", "tools/*"]
 # - spikes: throwaway code, each spike has its own empty [workspace].
 # - tools/calprobe (a copy of this lock; the icu_calendar runtime probe, INTL-I1-D2, run at each
 #   icu_calendar bump) and tools/cldr-tables (the CLDR side tables, INTL-V2-D5): own [workspace].
-exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables", "crates/ep9_rt", "tools/hint-set", "crates/ep9_inspector", "tools/cdp", "crates/ep9_url", "tools/url-ref", "crates/ep9c", "tools/rolldown-plugin-ep9"]
+exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables", "crates/ep9_rt", "tools/hint-set", "crates/ep9_inspector", "tools/cdp", "crates/ep9_url", "tools/url-ref", "crates/ep9c", "tools/rolldown-plugin-ep9", "crates/ep9_http"]
 
 [workspace.package]
 version = "0.0.0"
@@ -138,3 +138,8 @@ oxc_parser = { path = "third_party/oxc/crates/oxc_parser" }
 # lock and the ep9 graph do not change. It copies [profile.release] and [profile.dev-opt];
 # rt-guards.mjs URLCRATE keeps the copies equal and the manifest free of dependency tables. It
 # becomes a root member with ep9_rt at the join (stage 6).
+#
+# crates/ep9_http (the HTTP/1.1 request parser, R40 W4-3) is in `exclude` above too: its own
+# [workspace] with 1 dependency (httparse = "=1.10.1") and its own Cargo.lock, so this lock and the
+# ep9 graph do not change. It copies [profile.release] and [profile.dev-opt]; rt-guards.mjs
+# HTTPCRATE keeps the copies equal and the manifest at that one dependency.

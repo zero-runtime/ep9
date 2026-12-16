@@ -31,3 +31,7 @@
 # with --target-dir target. A crates/ep9c/target/ that git sees would make the freshness line
 # `dirty` for ep9 and ep9c (the line counts untracked files under crates).
 /crates/ep9c/target/
+
+# crates/ep9_http: its own workspace (R40 W4-3); CI and the VM queue build it with --target-dir
+# target (the same freshness reason as ep9c).
+/crates/ep9_http/target/
