@@ -238,8 +238,7 @@ pub(crate) fn parse_url_with_flow<const STORE_VALUES: bool>(
 /// stays as it is. `scan` is the body of table url-scan for the gate and every scanner call of
 /// the paths: [`parse_url_body`] picks it once and calls `simd::scan::parse_fast_first_with`,
 /// which on x86-64 runs this function inside the function of an SSE2 or SSSE3 body (lever
-/// UP-7; so
-/// inline there, as the fast paths are), through [`parse_fast_first`].
+/// UP-7; so inline there, as the fast paths are), through [`parse_fast_first`].
 #[cfg_attr(target_arch = "x86_64", inline(always))]
 pub(crate) fn fast_entry(
     scan: impl fast::Scan,
@@ -303,24 +302,19 @@ pub(crate) fn parse_fast_first(
         }) => {
             // The href is the input, at most max_input_length bytes (the caller checked it):
             // ada :1931 holds. The Url is made in this function's result (lever UP-31), with
-            // the 6 fields of fast::hit_url.
+            // the 6 fields of fast::hit_url; debug builds check that Url, the one returned
+            // (one href, one heap block past 126 bytes).
             debug_assert!(user_input.len() as u64 <= u64::from(max_input_length));
-            #[cfg(debug_assertions)]
-            debug_check(
-                &fast::Hit::Input {
-                    components,
-                    scheme_type,
-                }
-                .into_url(user_input, max_input_length),
-            );
-            Ok(Url {
+            let url = Url {
                 buffer: Href::from_slice(user_input),
                 components,
                 max_len: max_input_length,
                 scheme_type,
                 host_type: HostType::Default,
                 has_opaque_path: false,
-            })
+            };
+            debug_check(&url);
+            Ok(url)
         }
         Some(fast::Hit::Built(url)) => {
             if url.buffer.len() as u64 > u64::from(max_input_length) {

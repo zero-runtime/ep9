@@ -703,8 +703,7 @@ pub(crate) enum Hit {
 
 impl Hit {
     /// The `Url` of the hit (the wrapper [`try_parse_simple_absolute`], the tests, the fuzz
-    /// hook, the debug check of the parse): an `Input` hit as the parse makes it
-    /// (`parser::parse_fast_first`).
+    /// hook): an `Input` hit as the parse makes it (`parser::parse_fast_first`).
     pub(crate) fn into_url(self, input: &[u8], max_len: u32) -> Url {
         match self {
             Hit::Input {
@@ -927,8 +926,8 @@ fn finish_simple_absolute_with_port(
     }
     let tail = input.get(authority_end..)?;
     let out_len = host_end + port_bytes + insert_slash + tail.len();
-    // The href is the input when the port is in its canonical form (no leading 0) and a path,
-    // a query or a fragment follows it.
+    // The href is the input when the port is in its canonical form (no leading 0) and a path
+    // follows it: a query or a fragment right after the port gets a `/` first (insert_slash).
     let copy_input = out_len == len && insert_slash == 0 && parsed_port != OMITTED;
     if copy_input && !has_upper {
         // The parse copies the input into its own result (lever UP-31): no Url is made here.
@@ -2837,6 +2836,8 @@ pub(crate) mod tests {
             "http://h.example:08080/p",
             "http://h.example:/p",
             "http://h.example:8080",
+            "http://h.example:8080?q",
+            "http://h.example:8080#f",
             "http://H.example/p",
             "https://www.Example.COM/a?q#f",
             "http://H.example:8080/p",
