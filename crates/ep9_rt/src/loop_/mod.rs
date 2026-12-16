@@ -274,6 +274,12 @@ impl Loop {
         self.net.borrow().live()
     }
 
+    /// The bytes not written yet and the capacity of the out buffer of the connection `id`.
+    #[cfg(test)]
+    pub(crate) fn net_out(&self, id: u32) -> Option<(usize, usize)> {
+        self.net.borrow().out_room(id)
+    }
+
     /// Ref'd timers, immediates, pending ops or open sockets. An `Atomics.waitAsync` waiter
     /// does not count (node's rule; RT call R3).
     pub(crate) fn alive(&self) -> bool {

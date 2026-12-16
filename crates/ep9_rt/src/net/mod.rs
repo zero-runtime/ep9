@@ -422,6 +422,16 @@ impl Net {
         }
     }
 
+    /// The bytes not written yet and the capacity of the out buffer of the connection `id`
+    /// (test N17).
+    #[cfg(test)]
+    pub(crate) fn out_room(&self, id: u32) -> Option<(usize, usize)> {
+        match self.slots.get(index(id))? {
+            Slot::Conn(c) => Some((c.st.outbuf.len() - c.st.out_at, c.st.outbuf.capacity())),
+            _ => None,
+        }
+    }
+
     /// Writes `bytes` to the connection `id` (outside POLL: a turn). False if `id` is not an
     /// open connection.
     pub(crate) fn write(&mut self, id: u32, bytes: &[u8]) -> bool {

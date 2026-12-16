@@ -799,6 +799,9 @@ const MUTANTS = [
   ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "=1.54.2", features = ["net", "rt", "time", "macros"] }'), 'an added tokio feature'],
   ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "=1.54.2", features = ["net", "rt", "rt-multi-thread", "time"] }'), 'tokio rt-multi-thread'],
   ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = "=1.54.2"'), 'tokio with no feature list'],
+  // A tokio feature through a feature of ep9_rt: the dependency table and the lock stay the same.
+  ['DEPS', 'rtToml', sub('jit = ["ep9_vm/jit"]', 'jit = ["ep9_vm/jit", "tokio/rt-multi-thread"]'), 'tokio rt-multi-thread through [features]'],
+  ['DEPS', 'rtToml', sub('url-bench = []', 'url-bench = ["tokio?/macros"]'), 'a weak tokio feature through [features]'],
   ['DEPS', 'rtToml', add('[dev-dependencies]\ntempfile = "3"'), 'a dev-dependency'],
   ['DEPS', 'rtToml', pre('dev-dependencies = { tempfile = "3" }'), 'a top-level inline dev-dependency'],
   ['DEPS', 'rtToml', add("[target.'cfg(unix)']\ndependencies = { tempfile = \"3\" }"), 'an inline target dependency'],

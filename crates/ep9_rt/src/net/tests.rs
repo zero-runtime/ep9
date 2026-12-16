@@ -1,4 +1,4 @@
-//! W4-2 tests N1-N12: the sockets on the real reactor (the loop, the tokio runtime, loopback
+//! W4-2 tests N1-N17: the sockets on the real reactor (the loop, the tokio runtime, loopback
 //! sockets), no VM. Each test has a time guard: 30 s after the start it wakes the loop and the
 //! test host ends the run (`Stop::Terminated`; each test asserts another stop); 30 s after that
 //! it aborts the test binary. Each client sets 10 s read and write timeouts and reports on a
@@ -886,6 +886,272 @@ fn a_connection_with_bytes_left_to_write_is_not_read() {
         Some(true),
         "on_data got \"b\" before the client read: the connection was read while bytes were \
          left to write"
+    );
+    assert_eq!(lp.net_live(), 0);
+}
+
+/// N15 (Codex finding 1): the task of a connection that closed in its POLL does not reach the
+/// next connection with its id (ids are given again). Clients A and B wait in the accept queue
+/// before the loop runs. `on_accept` of A pushes a task and closes A, so the id of A is free
+/// when the same accept loop takes B, and B gets it. The task goes with A (its `on_close` tells
+/// the handler): no turn runs for it, and B gets only its own echo. Before the fix the turn ran,
+/// and its write and close went to B.
+#[test]
+fn a_task_of_a_closed_connection_does_not_reach_the_next_one() {
+    struct Ab {
+        ids: Rc<RefCell<Vec<u32>>>,
+    }
+    impl ByteHandler for Ab {
+        fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+            let mut ids = self.ids.borrow_mut();
+            ids.push(cx.id());
+            if ids.len() == 1 {
+                cx.push(1);
+                cx.close();
+            } else {
+                cx.close_listener();
+            }
+        }
+        fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize {
+            cx.write(input);
+            input.len()
+        }
+    }
+    let lp = new_loop();
+    let g = guard(
+        &lp,
+        "a_task_of_a_closed_connection_does_not_reach_the_next_one",
+    );
+    let ids = Rc::new(RefCell::new(Vec::new()));
+    let id = lp
+        .listen(
+            ListenOptions::new(lo()),
+            Box::new(Ab {
+                ids: Rc::clone(&ids),
+            }),
+        )
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    // Both connects end before the loop runs: the kernel queues A, then B.
+    let a = connect(addr).expect("connect A");
+    let b = connect(addr).expect("connect B");
+    let (ta, ra) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = |mut a: StdStream| -> io::Result<Vec<u8>> {
+            let mut got = Vec::new();
+            a.read_to_end(&mut got)?;
+            Ok(got)
+        };
+        let _ = ta.send(run(a));
+    });
+    let (tb, rb) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = |mut b: StdStream| -> io::Result<Vec<u8>> {
+            b.write_all(b"b")?;
+            b.shutdown(Shutdown::Write)?;
+            let mut got = Vec::new();
+            b.read_to_end(&mut got)?;
+            Ok(got)
+        };
+        let _ = tb.send(run(b));
+    });
+    let mut h = Host::new(&lp, &g);
+    h.on_io = Some(Box::new(|lp: &Loop, conn: u32, token: u32| {
+        assert_eq!(token, 1);
+        // A is closed: its id is free or B's now, and B must not get this.
+        let _ = lp.net_write(conn, b"stale");
+        let _ = lp.net_close(conn);
+    }));
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    let ids = ids.borrow();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert_eq!(ids[0], ids[1], "the test needs B to get the id of A");
+    assert_eq!(report(&ra), b"");
+    assert_eq!(report(&rb), b"b", "B got bytes or a close meant for A");
+    assert!(
+        h.log.borrow().is_empty(),
+        "a turn ran for the task of A after A closed: {:?}",
+        h.log.borrow()
+    );
+    assert_eq!(lp.net_live(), 0);
+}
+
+/// N16 (Codex finding 2): a task that a handler pushes in a pass with no other IO work still
+/// ends the POLL wait. `on_data` pauses, pushes a task and uses no byte. The turn of task 1
+/// resumes, so the next pass gives the same bytes again with no new read, and the handler
+/// pauses and pushes task 2 (the reply). That pass reads, writes and closes nothing. Before the
+/// fix the wait parked with task 2 in its out list, and the client waited for the reply.
+#[test]
+fn a_task_pushed_in_a_pass_with_no_io_work_ends_the_wait() {
+    struct Frag {
+        calls: u32,
+        conn: Rc<Cell<u32>>,
+    }
+    impl ByteHandler for Frag {
+        fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+            self.conn.set(cx.id());
+            cx.close_listener();
+        }
+        fn on_data(&mut self, cx: &mut ConnCx<'_>, _: &[u8]) -> usize {
+            self.calls += 1;
+            cx.pause();
+            cx.push(self.calls);
+            0
+        }
+    }
+    let lp = new_loop();
+    let g = guard(&lp, "a_task_pushed_in_a_pass_with_no_io_work_ends_the_wait");
+    let conn = Rc::new(Cell::new(0));
+    let id = lp
+        .listen(
+            ListenOptions::new(lo()),
+            Box::new(Frag {
+                calls: 0,
+                conn: Rc::clone(&conn),
+            }),
+        )
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    let mut h = Host::new(&lp, &g);
+    h.on_io = Some(Box::new(|lp: &Loop, conn: u32, token: u32| match token {
+        1 => assert!(lp.net_resume(conn)),
+        2 => {
+            assert!(lp.net_write(conn, b"reply"));
+            assert!(lp.net_close(conn));
+        }
+        t => panic!("token {t}"),
+    }));
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> io::Result<Vec<u8>> {
+            let mut s = connect(addr)?;
+            s.write_all(b"frag")?;
+            let mut got = Vec::new();
+            s.read_to_end(&mut got)?;
+            Ok(got)
+        };
+        let _ = tx.send(run());
+    });
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    assert_eq!(report(&rx), b"reply");
+    let c = conn.get();
+    assert_eq!(*h.log.borrow(), [format!("io {c} 1"), format!("io {c} 2")]);
+    assert_eq!(lp.net_live(), 0);
+}
+
+/// N17 (Codex finding 3): the out buffer frees the bytes it sent while it never empties. A turn
+/// tops the queue of the connection up to 8 MiB again and again (1 MiB writes) while a client
+/// that reads slower than that takes 128 MiB in all. The capacity of the out buffer must stay
+/// near the bytes waiting (at most 4 x (8 + 1) MiB), not grow with the bytes sent. Before the
+/// fix the sent bytes were freed only when the queue was empty, so the buffer held almost all
+/// 128 MiB (the test prints how often the turn saw the queue empty: 0 for that proof).
+#[test]
+fn the_out_buffer_frees_sent_bytes_while_it_never_empties() {
+    const MIB: usize = 1 << 20;
+    const LOW: usize = 8 * MIB;
+    const TOTAL: usize = 128 * MIB;
+    struct Slow {
+        conn: Rc<Cell<u32>>,
+        queued: Rc<Cell<bool>>,
+    }
+    impl ByteHandler for Slow {
+        fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+            cx.close_listener();
+            self.conn.set(cx.id());
+            cx.write(&vec![1u8; LOW]);
+            self.queued.set(cx.st.has_out());
+        }
+        fn on_data(&mut self, _: &mut ConnCx<'_>, input: &[u8]) -> usize {
+            input.len()
+        }
+    }
+    let lp = new_loop();
+    let g = guard(
+        &lp,
+        "the_out_buffer_frees_sent_bytes_while_it_never_empties",
+    );
+    let conn = Rc::new(Cell::new(0));
+    let queued = Rc::new(Cell::new(false));
+    let id = lp
+        .listen(
+            ListenOptions::new(lo()),
+            Box::new(Slow {
+                conn: Rc::clone(&conn),
+                queued: Rc::clone(&queued),
+            }),
+        )
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> io::Result<usize> {
+            let mut s = connect(addr)?;
+            let mut buf = vec![0u8; 64 << 10];
+            let (mut n, mut mark) = (0, MIB);
+            loop {
+                match s.read(&mut buf) {
+                    Ok(0) => return Ok(n),
+                    Ok(k) => n += k,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+                // 1 ms after each MiB: slower than the writer, so its queue never empties.
+                if n >= mark {
+                    mark += MIB;
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        };
+        let _ = tx.send(run());
+    });
+    let mut h = Host::new(&lp, &g);
+    let imm = lp.next_id();
+    lp.add_immediate(imm);
+    let max_cap = Rc::new(Cell::new(0usize));
+    let empties = Rc::new(Cell::new(0usize));
+    let (c, mc, em) = (Rc::clone(&conn), Rc::clone(&max_cap), Rc::clone(&empties));
+    let chunk = vec![2u8; MIB];
+    let mut written = LOW;
+    h.actions.insert(
+        imm,
+        Box::new(move |lp: &Loop| {
+            let conn = c.get();
+            if conn != 0 {
+                let (pending, cap) = lp.net_out(conn).expect("the connection is open");
+                mc.set(mc.get().max(cap));
+                if pending == 0 {
+                    em.set(em.get() + 1);
+                }
+                if written >= TOTAL {
+                    assert!(lp.net_close(conn));
+                    return;
+                }
+                if pending < LOW {
+                    assert!(lp.net_write(conn, &chunk));
+                    written += MIB;
+                }
+            }
+            lp.add_immediate(imm);
+        }),
+    );
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    let got = report(&rx);
+    eprintln!(
+        "N17: out buffer capacity at most {} KiB; the queue was seen empty {} times",
+        max_cap.get() >> 10,
+        empties.get()
+    );
+    assert!(
+        queued.get(),
+        "the 8 MiB of on_accept went at once: the queue never held bytes"
+    );
+    assert_eq!(got, TOTAL);
+    assert!(
+        max_cap.get() <= 4 * (LOW + MIB),
+        "the out buffer keeps the bytes it sent: capacity {} KiB (the queue was seen empty {} \
+         times)",
+        max_cap.get() >> 10,
+        empties.get()
     );
     assert_eq!(lp.net_live(), 0);
 }
