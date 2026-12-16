@@ -1,0 +1,264 @@
+//! The T1 flags of a binary and the [`ExecOptions`] they give (the T1 S4 design, sections 10
+//! and 12; H38 D8): the one builder [`exec_options`], in every build. Also the T1 counts of
+//! the process ([`report`]).
+//!
+//! ```text
+//! exec_options(preset, flags)
+//!   flags OFF                       -> ExecOptions::jit() / jitless()   (the preset's own; no hooks)
+//!   T1 flag, preset not jit         -> Err (M-R6: never a silent drop)
+//!   T1 flag, no T1 in this build    -> Err (the jit feature is off, or the target has no T1)
+//!   --tier=baseline   (t1)          -> .tier_hooks(&SAMPLED, TierStart::Sampled)
+//!   --force-tier=baseline (force)   -> .tier_hooks(&FORCED, TierStart::FirstEntry)
+//! ```
+//!
+//! | Rule | Where |
+//! |---|---|
+//! | Default OFF: with no flag the options are the preset's own, as before this crate had a caller | [`exec_options`] |
+//! | A flag the build or the preset cannot run is an error (M-R6; `ep9_vm` `exec::install` uses the same error type) | [`exec_options`] |
+//! | The counts are process totals (every isolate of the process adds to them); `ep9` runs 1 isolate | [`report`] |
+//! | The report is a diagnostic: no public output format (the T1 S4 design, section 10) | [`Report`]'s `Display` |
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use ep9_vm::{ExecOptions, Preset};
+
+/// The T1 flags of a binary (`ep9 --tier=baseline`, `ep9 --force-tier=baseline`). Both off is
+/// the default: no tier hooks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TierFlags {
+    /// `--tier=baseline`: the hooks with `TierStart::Sampled`; a function compiles at a budget
+    /// poll after it got its vector (H38 D8).
+    pub t1: bool,
+    /// `--force-tier=baseline`: the hooks with `TierStart::FirstEntry`; each function gets its
+    /// vector at its first call and compiles then (the T1 S4 design, section 10).
+    pub force: bool,
+}
+
+impl TierFlags {
+    /// No T1 flag: no hooks.
+    pub const OFF: TierFlags = TierFlags {
+        t1: false,
+        force: false,
+    };
+
+    /// True if a T1 flag is on.
+    pub const fn on(self) -> bool {
+        self.t1 || self.force
+    }
+}
+
+/// The execution options of the preset `preset` with the T1 flags `flags` (the module docs).
+/// With no flag: the preset's own options (`jit`: [`ExecOptions::jit`], else
+/// [`ExecOptions::jitless`]), so `exec_options(ExecOptions::default().preset(), TierFlags::OFF)`
+/// is `ExecOptions::default()`. With `force` and `t1` both on, `force` wins.
+///
+/// # Errors
+/// A T1 flag with a preset that is not `jit`, or in a build with no T1 (the `jit` feature is
+/// off, or the target has no T1 code generator).
+pub fn exec_options(preset: Preset, flags: TierFlags) -> Result<ExecOptions, &'static str> {
+    let base = if preset == Preset::JIT {
+        ExecOptions::jit()
+    } else {
+        ExecOptions::jitless()
+    };
+    if !flags.on() {
+        return Ok(base);
+    }
+    if preset != Preset::JIT {
+        return Err("T1 needs the jit preset");
+    }
+    with_hooks(base, flags.force)
+}
+
+/// `base` with the T1 hook tables of `crate::t1`.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+fn with_hooks(base: ExecOptions, force: bool) -> Result<ExecOptions, &'static str> {
+    use ep9_vm::tier::TierStart;
+    Ok(if force {
+        base.tier_hooks(&crate::t1::FORCED, TierStart::FirstEntry)
+    } else {
+        base.tier_hooks(&crate::t1::SAMPLED, TierStart::Sampled)
+    })
+}
+
+/// No T1 in this build.
+#[cfg(not(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+)))]
+fn with_hooks(_: ExecOptions, _: bool) -> Result<ExecOptions, &'static str> {
+    Err("T1 is not in this build (the jit feature is off, or this target has no T1)")
+}
+
+/// The number of refusal causes: 0 to 63 (`ep9_vm` `tier::CAUSE_MAX` is 63).
+pub(crate) const CAUSES: usize = 64;
+
+/// The functions that got T1 code (the publish reached the slot write), in this process.
+pub(crate) static COMPILED: AtomicU64 = AtomicU64::new(0);
+/// The refused functions by cause (`TierCx::refuse`), in this process.
+pub(crate) static REFUSED: [AtomicU64; CAUSES] = [const { AtomicU64::new(0) }; CAUSES];
+
+/// The T1 counts of the process (the first table of the T1 S4 design, section 10, with no
+/// "entered" column: the VM has no counter for it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// The functions that got T1 code.
+    pub compiled: u64,
+    /// The refused functions, by cause (index = the cause: 1 to 7 the translator's
+    /// `Refusal::cause`, 8 to 12 the tier manager's).
+    pub refused: [u64; CAUSES],
+}
+
+impl Report {
+    /// The refused functions of every cause.
+    pub fn refused_total(&self) -> u64 {
+        self.refused.iter().sum()
+    }
+}
+
+impl core::fmt::Display for Report {
+    /// `t1 compiled=N refused=M causes=c:n,c:n` (each cause with a count, in cause order), or
+    /// `causes=-` with no refusal.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "t1 compiled={} refused={} causes=",
+            self.compiled,
+            self.refused_total()
+        )?;
+        let mut any = false;
+        for (cause, &n) in self.refused.iter().enumerate() {
+            if n > 0 {
+                write!(f, "{}{cause}:{n}", if any { "," } else { "" })?;
+                any = true;
+            }
+        }
+        if !any {
+            f.write_str("-")?;
+        }
+        Ok(())
+    }
+}
+
+/// The T1 counts of the process so far: the totals of every isolate (zeros in a build with no
+/// T1).
+pub fn report() -> Report {
+    let mut refused = [0; CAUSES];
+    for (n, c) in refused.iter_mut().zip(&REFUSED) {
+        *n = c.load(Ordering::Relaxed);
+    }
+    Report {
+        compiled: COMPILED.load(Ordering::Relaxed),
+        refused,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tier_off_is_the_preset_default() {
+        assert_eq!(
+            exec_options(ExecOptions::default().preset(), TierFlags::OFF),
+            Ok(ExecOptions::default())
+        );
+        assert_eq!(
+            exec_options(Preset::JITLESS, TierFlags::OFF),
+            Ok(ExecOptions::jitless())
+        );
+        assert_eq!(
+            exec_options(Preset::JIT, TierFlags::OFF),
+            Ok(ExecOptions::jit())
+        );
+        assert_eq!(TierFlags::default(), TierFlags::OFF);
+        assert!(!TierFlags::OFF.on());
+    }
+
+    #[test]
+    fn tier_flag_errors() {
+        let t1 = TierFlags {
+            t1: true,
+            force: false,
+        };
+        let force = TierFlags {
+            t1: false,
+            force: true,
+        };
+        for flags in [t1, force] {
+            assert!(flags.on());
+            assert_eq!(
+                exec_options(Preset::JITLESS, flags),
+                Err("T1 needs the jit preset")
+            );
+        }
+        #[cfg(not(all(
+            feature = "jit",
+            any(
+                all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+                all(windows, target_arch = "x86_64")
+            )
+        )))]
+        {
+            for flags in [t1, force] {
+                let e = exec_options(Preset::JIT, flags).unwrap_err();
+                assert!(e.contains("jit feature"), "{e}");
+            }
+        }
+        #[cfg(all(
+            feature = "jit",
+            any(
+                all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+                all(windows, target_arch = "x86_64")
+            )
+        ))]
+        {
+            use ep9_vm::tier::TierStart;
+            // Equal by the table's address and the start.
+            assert_eq!(
+                exec_options(Preset::JIT, force),
+                Ok(ExecOptions::jit().tier_hooks(&crate::t1::FORCED, TierStart::FirstEntry))
+            );
+            assert_eq!(
+                exec_options(Preset::JIT, t1),
+                Ok(ExecOptions::jit().tier_hooks(&crate::t1::SAMPLED, TierStart::Sampled))
+            );
+            let both = TierFlags {
+                t1: true,
+                force: true,
+            };
+            assert_eq!(
+                exec_options(Preset::JIT, both),
+                exec_options(Preset::JIT, force)
+            );
+            assert_ne!(
+                exec_options(Preset::JIT, force),
+                exec_options(Preset::JIT, t1)
+            );
+            assert_ne!(exec_options(Preset::JIT, force), Ok(ExecOptions::jit()));
+        }
+    }
+
+    #[test]
+    fn tier_report_line() {
+        let mut r = Report {
+            compiled: 2,
+            refused: [0; CAUSES],
+        };
+        assert_eq!(r.to_string(), "t1 compiled=2 refused=0 causes=-");
+        r.refused[2] = 1;
+        assert_eq!(r.to_string(), "t1 compiled=2 refused=1 causes=2:1");
+        r.refused[9] = 3;
+        assert_eq!(r.refused_total(), 4);
+        assert_eq!(r.to_string(), "t1 compiled=2 refused=4 causes=2:1,9:3");
+    }
+}
