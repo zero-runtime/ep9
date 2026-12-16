@@ -857,7 +857,7 @@ impl<'s> Cx<'s> {
     ///
     /// PROMISE-RESOLVE-FAST (R35 B2; V8 13.8 `promise-resolve.tq:27-77`), with the human fast
     /// paths on: step 1.a reads no `constructor` when
-    /// [`Cx::promise_constructor_is_intrinsic`] holds for `x` (the Get would give the current
+    /// `Cx::promise_constructor_is_intrinsic` holds for `x` (the Get would give the current
     /// realm's %Promise% and run no JS). For `c` = the current realm's %Promise%, steps 2-4
     /// make the new promise as `new Promise` does and run the steps of its resolve function
     /// on it in place (`resolve_promise`): no capability record, no 2 closures, no call. The
