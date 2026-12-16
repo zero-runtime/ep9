@@ -14,6 +14,9 @@
 //!   Content-Length: <n>\r\n                 length: Some(n)
 //!   \r\n
 //! ```
+//!
+//! A status that has a body (not 1xx, 204 or 304) needs a length or `ConnLine::Close`
+//! (`WriteError::NoLength`): with neither, the client could not find the end of the body.
 
 use crate::conn::Reject;
 use crate::status::reason;
@@ -41,7 +44,10 @@ pub struct Response<'a> {
     /// `transfer-encoding`, `date`, `connection` and `keep-alive` (any case) are refused: this
     /// writer owns those lines.
     pub headers: &'a [(&'a [u8], &'a [u8])],
-    /// The body length: a `Content-Length` line. Not with a 1xx or 204 status.
+    /// The body length: a `Content-Length` line. Not with a 1xx or 204 status. `None` with a
+    /// status that has a body (not 1xx, 204 or 304) needs [`ConnLine::Close`]: the body then
+    /// ends at the close (RFC 9112 6.3). A HEAD answer passes the length of the GET answer, or
+    /// `Some(0)` or `Close` when it is not known.
     pub length: Option<u64>,
     /// The `Date` value, from [`crate::imf_fixdate`] (cached by the caller per second).
     pub date: &'a [u8; 29],
@@ -72,6 +78,11 @@ pub enum WriteError {
     },
     /// A length with a 1xx or 204 status (RFC 9110 8.6).
     Length,
+    /// No length for a status that has a body (not 1xx, 204 or 304) on a connection that stays
+    /// open: the client could not find the end of the body. Node closes the connection here
+    /// (`outgoing.js:621-626`); this writer leaves the choice to the caller: a length, or
+    /// [`ConnLine::Close`].
+    NoLength,
     /// The date has a byte that a header value cannot hold.
     Date,
 }
@@ -97,7 +108,8 @@ fn check(r: &Response<'_>) -> Result<(), WriteError> {
     if !(100..=999).contains(&r.status) {
         return Err(WriteError::Status);
     }
-    if r.length.is_some() && ((100..=199).contains(&r.status) || r.status == 204) {
+    let no_body = (100..=199).contains(&r.status) || r.status == 204;
+    if r.length.is_some() && no_body {
         return Err(WriteError::Length);
     }
     for (index, &(name, value)) in r.headers.iter().enumerate() {
@@ -113,6 +125,10 @@ fn check(r: &Response<'_>) -> Result<(), WriteError> {
     }
     if !r.date.iter().all(|&b| is_value_byte(b)) {
         return Err(WriteError::Date);
+    }
+    // RFC 9112 6.3: with no length line, the body of a status that has one ends at the close.
+    if r.length.is_none() && !no_body && r.status != 304 && r.connection != ConnLine::Close {
+        return Err(WriteError::NoLength);
     }
     Ok(())
 }

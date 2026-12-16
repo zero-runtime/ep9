@@ -43,12 +43,14 @@ fn goldens() {
          Keep-Alive: timeout=5\r\nContent-Length: 5\r\n\r\n"
     );
     let r = Response {
+        length: Some(0),
         connection: ConnLine::KeepAlive { timeout_s: None },
         ..resp(200, &[])
     };
     assert_eq!(
         head(&r),
-        "HTTP/1.1 200 OK\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\nConnection: keep-alive\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\nConnection: keep-alive\r\n\
+         Content-Length: 0\r\n\r\n"
     );
     assert_eq!(
         head(&resp(204, &[])),
@@ -64,9 +66,13 @@ fn goldens() {
         "HTTP/1.1 404 Not Found\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\n\
          Connection: close\r\nContent-Length: 9\r\n\r\n"
     );
+    let r = Response {
+        length: Some(0),
+        ..resp(299, &[])
+    };
     assert_eq!(
-        head(&resp(299, &[])),
-        "HTTP/1.1 299 unknown\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\n\r\n"
+        head(&r),
+        "HTTP/1.1 299 unknown\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\nContent-Length: 0\r\n\r\n"
     );
     // 304 may name a length (RFC 9110 8.6); 0 is a length too.
     let r = Response {
@@ -74,11 +80,20 @@ fn goldens() {
         ..resp(304, &[])
     };
     assert!(head(&r).ends_with("Content-Length: 0\r\n\r\n"));
-    // obs-text bytes and HTAB are valid value bytes; a head appends to what `out` holds.
+    // obs-text bytes and HTAB are valid value bytes; a head appends to what `out` holds. No
+    // length with close: the body ends at the close.
     let mut out = b"before".to_vec();
     let odd: &[(&[u8], &[u8])] = &[(b"X", b"\x80\tz")];
-    write_head(&mut out, &resp(999, odd)).unwrap_or_else(|e| panic!("{e:?}"));
-    assert!(out.starts_with(b"beforeHTTP/1.1 999 unknown\r\nX: \x80\tz\r\n"));
+    let r = Response {
+        connection: ConnLine::Close,
+        ..resp(999, odd)
+    };
+    write_head(&mut out, &r).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(
+        out,
+        b"beforeHTTP/1.1 999 unknown\r\nX: \x80\tz\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\n\
+          Connection: close\r\n\r\n"
+    );
 }
 
 #[test]
@@ -188,7 +203,7 @@ fn a_body_with_no_length_needs_close() {
                 ..resp(status, &[])
             };
             let mut out = b"kept".to_vec();
-            assert!(write_head(&mut out, &r).is_err(), "{r:?}");
+            assert_eq!(write_head(&mut out, &r), Err(WriteError::NoLength), "{r:?}");
             assert_eq!(out, b"kept", "{r:?}");
         }
     }
