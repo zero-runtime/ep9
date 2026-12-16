@@ -1,0 +1,4 @@
+GET /echo 200 content-type=application/json "{\"agent\":\"ep9-test\",\"lower\":\"Value\",\"missing\":null,\"all\":{\"accept\":\"text/plain\",\"user-agent\":\"ep9-test\",\"x-custom\":\"Value\"}}"
+GET /set 200 content-type=text/plain; charset=UTF-8;set-cookie=a=1; Path=/;set-cookie=b=2; Path=/;x-a=2;x-b=b1, b2 "set"
+GET /unset 200 content-type=text/plain; charset=UTF-8 "unset"
+cookies ["a=1; Path=/","b=2; Path=/"] b1, b2

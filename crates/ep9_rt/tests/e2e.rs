@@ -10,6 +10,9 @@
 //!                                   tests/node_driver.cjs (print, gc; RT call R5)
 //! tests/plain/<name>.js, .out       a program that is too slow for a --gc-stress run, with
 //!                                   its own test (plain mode only; node checks its .out)
+//! tests/hono/<name>.mjs, .out       a HONO-SET program (R40 W2-3): hono 5.0.3 from the
+//!                                   vendored tests/hono/node_modules/hono (VENDOR.md);
+//!                                   tests/hono/lib/ holds the helper show.mjs (not a program)
 //!
 //! directives   exit: N        expected exit status (default 0)
 //!              stderr: TEXT   stderr contains TEXT (repeatable)
@@ -54,6 +57,11 @@ const NODE_FLAGS: [&str; 2] = ["--expose-internals", "--expose-gc"];
 const MIN_PROGRAMS: usize = 20;
 /// At least this many ep9 CLI programs (its M0 gate).
 const MIN_CLI_PROGRAMS: usize = 150;
+/// At least this many HONO-SET programs (R40 W2-3: programs 1-20 in this cut).
+const MIN_HONO: usize = 20;
+/// The `--gc-stress=<n>` of the hono programs in a debug build (a collection before every n-th
+/// allocation; set from the debug times of the VM job ff-05). A release build uses n = 1.
+const HONO_DEBUG_STRESS: u32 = 1;
 /// The time limit of one child process in seconds, when `EP9_RT_E2E_LIMIT_S` is not set.
 const DEFAULT_LIMIT_S: u64 = 1200;
 
@@ -63,6 +71,10 @@ fn e2e_dir() -> PathBuf {
 
 fn cli_e2e_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../ep9_cli/tests/e2e")
+}
+
+fn hono_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hono")
 }
 
 fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
@@ -91,6 +103,15 @@ fn programs() -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// The HONO-SET programs: `tests/hono/*.mjs` (depth 1 only: `lib/` holds helpers and
+/// `node_modules/` the vendored hono).
+fn hono_programs() -> Vec<PathBuf> {
+    sorted_entries(&hono_dir())
+        .into_iter()
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "mjs"))
+        .collect::<Vec<PathBuf>>()
 }
 
 /// The ep9 CLI programs: every `.js` file under its `tests/e2e`.
@@ -149,6 +170,7 @@ fn directives(src: &str) -> Directives {
 fn rel(p: &Path) -> String {
     p.strip_prefix(e2e_dir())
         .or_else(|_| p.strip_prefix(cli_e2e_dir()))
+        .or_else(|_| p.strip_prefix(hono_dir()))
         .unwrap_or(p)
         .display()
         .to_string()
@@ -311,6 +333,21 @@ fn check_run(file: &Path, mode: &str, args: &[&str]) -> Vec<String> {
 
 fn assert_all_pass(what: &str, files: &[PathBuf], args: &[&str], mode: &str) {
     let failures = par_check(files, |f| check_run(f, mode, args));
+    report(what, files, mode, failures);
+}
+
+/// [`assert_all_pass`] that also prints `"<name> <ms> ms"` for each program (the hono tests).
+fn assert_all_pass_timed(what: &str, files: &[PathBuf], args: &[&str], mode: &str) {
+    let failures = par_check(files, |f| {
+        let t0 = Instant::now();
+        let errs = check_run(f, mode, args);
+        println!("{} {} ms", rel(f), t0.elapsed().as_millis());
+        errs
+    });
+    report(what, files, mode, failures);
+}
+
+fn report(what: &str, files: &[PathBuf], mode: &str, failures: Vec<String>) {
     assert!(
         failures.is_empty(),
         "{} of {} {what} failed:\n{}",
@@ -357,10 +394,27 @@ fn ep9_cli_programs_give_the_same_results() {
 
 #[test]
 fn expected_outputs_match_node() {
+    let Some((node, v)) = reference_node() else {
+        return;
+    };
+    let files = programs();
+    let failures = node_failures(&node, &files, false);
+    assert!(
+        failures.is_empty(),
+        "node {v} disagrees with {} expectations:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    println!("node {v} agrees with all {} expectations", files.len());
+}
+
+/// The node of the node checks (`EP9_NODE`, else `node`) and its version; `None` (a `skip:`
+/// line) when node is not installed. It fails if node is older than the CI pin.
+fn reference_node() -> Option<(String, String)> {
     let node = std::env::var("EP9_NODE").unwrap_or_else(|_| "node".into());
     let Ok(version) = Command::new(&node).arg("--version").output() else {
         println!("skip: node is not installed (set EP9_NODE to its path)");
-        return;
+        return None;
     };
     let v = String::from_utf8_lossy(&version.stdout).trim().to_string();
     // The proof line of VC-RT-3 (plan PC-5): the node that checked the `.out` files.
@@ -382,12 +436,21 @@ fn expected_outputs_match_node() {
         major(&v).is_some_and(|m| m >= pin),
         "node {v} is older than the CI pin {pin} (setup-node did not install it?)"
     );
-    let files = programs();
-    let failures = par_check(&files, |file| {
+    Some((node, v))
+}
+
+/// Runs each of `files` through node: the failures against its `.out` file and exit directive
+/// (with `timed`, a line `"<name> <ms> ms"` for each run).
+fn node_failures(node: &str, files: &[PathBuf], timed: bool) -> Vec<String> {
+    par_check(files, |file| {
         let src = std::fs::read_to_string(file).expect("read program");
         let d = directives(&src);
-        let out = run_node(&node, &d.node_flags, file).expect("run node");
+        let t0 = Instant::now();
+        let out = run_node(node, &d.node_flags, file).expect("run node");
         let name = rel(file);
+        if timed {
+            println!("{name} {} ms (node)", t0.elapsed().as_millis());
+        }
         if out.timed_out {
             return vec![format!(
                 "{name}: node timed out after {} s",
@@ -419,14 +482,50 @@ fn expected_outputs_match_node() {
             ));
         }
         errs
-    });
+    })
+}
+
+/// R40 W2-3, plain: the HONO-SET programs print their `.out`.
+#[test]
+fn hono_programs_print_the_expected_output() {
+    let files = hono_programs();
+    assert!(
+        files.len() >= MIN_HONO,
+        "{} hono programs, want at least {MIN_HONO}",
+        files.len()
+    );
+    assert_all_pass_timed("hono programs", &files, &[], "plain");
+}
+
+/// R40 W2-3 under GC stress: release `--gc-stress` (n = 1); debug `--gc-stress=<n>` with n =
+/// [`HONO_DEBUG_STRESS`] (the CI debug legs are slower).
+#[test]
+fn hono_programs_pass_under_gc_stress() {
+    let n = if cfg!(debug_assertions) {
+        HONO_DEBUG_STRESS
+    } else {
+        1
+    };
+    let flag = format!("--gc-stress={n}");
+    assert_all_pass_timed("hono programs", &hono_programs(), &[flag.as_str()], &flag);
+}
+
+/// The `.out` files of the HONO-SET programs are node's output (the vendored hono is the same
+/// for both).
+#[test]
+fn hono_outputs_match_node() {
+    let Some((node, v)) = reference_node() else {
+        return;
+    };
+    let files = hono_programs();
+    let failures = node_failures(&node, &files, true);
     assert!(
         failures.is_empty(),
-        "node {v} disagrees with {} expectations:\n{}",
+        "node {v} disagrees with {} hono expectations:\n{}",
         failures.len(),
         failures.join("\n")
     );
-    println!("node {v} agrees with all {} expectations", files.len());
+    println!("node {v} agrees with all {} hono expectations", files.len());
 }
 
 /// Codex rt-s2 F3: a symbolic link runs in the format of the file it names, as in node (the
@@ -591,6 +690,15 @@ fn directive_parsing_and_the_program_walk() {
         "{files:?}"
     );
     assert!(files.iter().all(|f| f.with_extension("out").is_file()));
+    // Every hono program sits at depth 1 of tests/hono and has an .out file.
+    let hono = hono_programs();
+    let hdir = hono_dir();
+    assert!(hono.len() >= MIN_HONO, "{hono:?}");
+    assert!(
+        hono.iter()
+            .all(|f| f.parent() == Some(hdir.as_path()) && f.with_extension("out").is_file()),
+        "{hono:?}"
+    );
 }
 
 /// The major of the first `node-version:` pin in ci.yml (the form of

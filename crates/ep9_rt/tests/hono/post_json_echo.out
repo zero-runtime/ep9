@@ -1,0 +1,5 @@
+POST /echo 200 content-type=application/json "{\"got\":{\"a\":1,\"list\":[1,2,3],\"nested\":{\"s\":\"xé\"}},\"type\":\"application/json\"}"
+POST /echo 200 content-type=application/json "{\"got\":[true,null,\"str\"],\"type\":\"application/json\"}"
+POST /echo 200 content-type=application/json "{\"got\":\"plain string\",\"type\":\"text/plain;charset=UTF-8\"}"
+POST /twice 200 content-type=application/json "{\"same\":true,\"text\":\"{\\\"k\\\":\\\"v\\\"}\",\"used\":true}"
+POST /bad 400 content-type=text/plain; charset=UTF-8 "error SyntaxError"
