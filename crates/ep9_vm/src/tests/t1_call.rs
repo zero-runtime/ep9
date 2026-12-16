@@ -11,9 +11,9 @@
 //! | `t1_call_t0_*` | a form T callee (Rust code with the T0 handler ABI, below) gets the T0 result on every call shape (`Call*` with 0, 1, 2 and a list of arguments, `CallProperty*`, `CallAnyReceiver`, `CallWithSpread`, a forwarded `call` and `apply`, `new`, `new` with a spread, a throw caught in the T0 caller and one not caught); a threaded dispatch runs its code through the ENTER stub with a T0 push (no Rust entry), the match loop runs its bytecode (D4); with the human fast paths on and off, the forwards take the T0 path (a64 `call_fast`, x86-64 `forward_or_call`) and the `slow::call` forward |
 //! | `t1_call_class_constructor_*` | a call (not `new`) of a class constructor with a form T slot throws its TypeError on every call shape; its code never runs |
 //! | `t1_call_from_rust_*` | a call from Rust (`call_with`) and a `call_any` of form N code run a form T callee in one nested run through the ENTER stub (its frame returns to the Exit stub); result and exception as T0 |
-//! | `t1_call_marker_return_walk` | a frame whose return pc is a resume marker (a static `[0xFB, ..]`): `error::unwind` finds the handler of the caller through its offset slot, or goes on to the Exit stub; `error::capture` gives the caller's call site |
+//! | `t1_call_marker_*` | a frame whose return pc is a resume marker (a static `[0xFB, ..]`): `error::unwind` finds the handler of the caller through its offset slot, or goes on to the Exit stub; `error::capture` gives the caller's call site; a construct stub frame that returns to a marker throws the error of a derived constructor's result at the caller's `Construct` (its handler catches it) |
 //! | `t1_call_match_resume` | the match loop: a callee frame that returns to a resume marker; the caller goes on after its call (D-6) with the T0 result |
-//! | `t1_call_push_*` | RuntimeTable entry 22 `call_push` from form T code: a push (a T0, form T, bound or `new` callee: result 0, the callee's start in `Cx::out_*`, the lowest new frame returns to the marker R), a call that runs to its end (host, form N, another realm: the result), a throw (the handler in the frame, or the `Exit` stub), a full VM stack; the record runs once in the window; budget 0 runs the poll; debug builds refuse a bad offset, another opcode and a resume address with no marker |
+//! | `t1_call_push_*` | RuntimeTable entry 22 `call_push` from form T code: a push (a T0, form T, bound or `new` callee: result 0, the callee's start in `Cx::out_*`, the lowest new frame returns to the marker R), a call that runs to its end (host, form N, another realm: the result), a throw (the handler in the frame, or the `Exit` stub), a full VM stack; the record runs once in the window; budget 0 runs the poll; debug builds refuse a bad offset, another opcode and a resume address with no marker; such an internal error walks on to the handler of a T0 caller |
 //!
 //! The form T code of these tests is Rust with the T0 handler ABI (`interp::Handler`): it does
 //! what the bytecode of its function does, counts its runs ([`RUNS`]), and leaves as form T
@@ -517,17 +517,37 @@ fn hid<'s>(
 thread_local! {
     /// [`mark`] writes the resume marker (else it does nothing).
     static MARK: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// [`mark`] writes the resume marker into the construct stub frame below the frame that
+    /// called it; the count of these writes.
+    static MARK_STUB: core::cell::Cell<(bool, u32)> = const { core::cell::Cell::new((false, 0)) };
 }
 
 /// `mark()`: when [`MARK`] is set, makes the frame that called it return to the resume marker
 /// as a form T caller would: the caller of that frame gets the offset of its call in its
-/// offset slot, and the frame gets [`MARKER`] as return pc.
+/// offset slot, and the frame gets [`MARKER`] as return pc. When [`MARK_STUB`] is set, the
+/// frame that called it is a constructor that `new` pushed: the construct stub frame below it
+/// gets [`MARKER`] as return pc, and the caller of the stub the offset of its `Construct`, as
+/// entry 22 and form T code do for a `new` in form T code.
 fn mark<'s>(
     cx: &mut crate::Cx<'s>,
     _this: crate::Local<'s>,
     _args: crate::Args<'s>,
     _nt: crate::Local<'s>,
 ) -> crate::JsResult<crate::Local<'s>> {
+    let (stub_mode, n) = MARK_STUB.with(|m| m.get());
+    if stub_mode {
+        let host = FrameRef(cx.inner().rt().stack().fp());
+        let stub = host.caller().caller();
+        let caller = stub.caller().0;
+        assert!(core::ptr::eq(stub.info(), &*cx.inner().rt().construct_stub));
+        let off = offset_of_op(caller, Opcode::Construct);
+        // SAFETY: header slots of the live frames below the host frame.
+        unsafe {
+            *caller.offset(slot::BYTECODE_OFFSET) = int32_bits(off as i32);
+            *stub.0.offset(slot::RETURN_PC) = native_of(MARKER.as_ptr());
+        }
+        MARK_STUB.with(|m| m.set((true, n + 1)));
+    }
     if MARK.with(|m| m.get()) {
         let host = FrameRef(cx.inner().rt().stack().fp());
         let callee = host.caller().0;
@@ -715,6 +735,9 @@ fn caller(name: &str, shape: Shape, g: &str) -> FunctionCode {
 /// pc1(g, n)  return g(n)                                t_push1-3 (entry 22)
 /// pnew(g, n) return new g(n)                            t_push1-3 (entry 22)
 /// ptry(g, n) try { return g(n) } catch (e) { return e } t_push1-3 (entry 22)
+/// kd(x)   mark(); return x  (a derived constructor)    none (the marker construct error)
+/// dtry(g, n) try { return new g(n) } catch (e) { return e.message }    none (T0)
+/// otry(g, n) try { return pc1(g, n) } catch (e) { return e.message }   none (T0)
 /// ```
 fn callees() -> Vec<(&'static str, FunctionCode)> {
     let one = |name: &str, f: &dyn Fn(&mut Asm, ep9_bytecode::Register)| {
@@ -784,6 +807,44 @@ fn callees() -> Vec<(&'static str, FunctionCode)> {
         a.b.bind(handler);
         a.b.return_();
     });
+    let mut md = meta("kd", 1, 0, 0, 100);
+    md.kind = FunctionKind::DerivedConstructor;
+    md.flags = FunctionFlags::STRICT | FunctionFlags::SIMPLE_PARAMETERS;
+    let mut kd = Asm::new(md);
+    let (x, f) = (kd.b.parameter(0), kd.f);
+    kd.lda_global("mark");
+    kd.b.star(f).call_undefined_receiver0(f, kd.call);
+    kd.b.ldar(x).return_();
+    // `try { <body> } catch (e) { return e.message }` (T0 callers of the tests below).
+    let catch_message =
+        |name: &str, body: &dyn Fn(&mut Asm, ep9_bytecode::Register, ep9_bytecode::Register)| {
+            two(name, &|a, g, n| {
+                let (ctx, e) = (a.b.new_register(), a.b.new_register());
+                let (start, end, handler) = (a.b.new_label(), a.b.new_label(), a.b.new_label());
+                a.b.lda_current_context().star(ctx);
+                a.b.add_handler(start, end, handler, ctx, HandlerKind::Caught);
+                a.b.bind(start);
+                body(a, g, n);
+                a.b.bind(end);
+                a.b.lda_undefined().return_();
+                a.b.bind(handler);
+                a.b.star(e);
+                a.get_named(e, "message");
+                a.b.return_();
+            })
+        };
+    let dtry = catch_message("dtry", &|a, g, n| {
+        let l = a.b.new_register_list(1);
+        a.b.ldar(n).star(l.get(0)).ldar(g);
+        a.b.construct(g, l, 1, a.call).return_();
+    });
+    let otry = catch_message("otry", &|a, g, n| {
+        let f = a.f;
+        a.lda_global("pc1");
+        a.b.star(f)
+            .call_undefined_receiver2(f, g, n, a.call)
+            .return_();
+    });
     vec![
         ("k", k),
         ("kt", kt),
@@ -798,6 +859,9 @@ fn callees() -> Vec<(&'static str, FunctionCode)> {
         ("pc1", pc1),
         ("pnew", pnew),
         ("ptry", ptry),
+        ("kd", kd.finish()),
+        ("dtry", dtry),
+        ("otry", otry),
     ]
 }
 
@@ -1250,6 +1314,44 @@ fn t1_call_marker_return_walk() {
                 let sites = SITES.with(|s| s.get());
                 assert_eq!(sites, (Some(77), Some(77)), "{} {label}", d.name());
             }
+        }
+    });
+}
+
+#[test]
+fn t1_call_marker_construct_error() {
+    // kd is a derived class constructor (T0 code); its caller dtry is T0 code with a handler
+    // around its `new kd(x)`. With `MARK_STUB` on, kd's call of `mark` makes the construct stub
+    // frame return to a resume marker as entry 22 does for a `new` in form T code; then kd
+    // returns x, which is no object: the stub throws the error of the result at the caller's
+    // `Construct` (the TypeError; for undefined the ReferenceError: `super()` did not run), so
+    // the handler of dtry catches it in every dispatch, as with the bytecode return pc.
+    guarded(|| {
+        let calls = |iso: &mut Isolate| {
+            let kd = iso.global_raw("kd").unwrap();
+            [Value::int32(5), Value::UNDEFINED]
+                .into_iter()
+                .map(|x| call_global(iso, "dtry", &[kd, x]))
+                .collect::<Vec<_>>()
+        };
+        let mut t0 = isolate_with(Dispatch::Match, false, 0, &[], false);
+        let want = calls(&mut t0);
+        assert_eq!(
+            want[0],
+            "Derived constructors may only return object or undefined"
+        );
+        assert!(
+            want[1].starts_with("Must call super constructor"),
+            "{}",
+            want[1]
+        );
+        for &d in Dispatch::ALL {
+            let mut iso = isolate_with(d, false, 0, &[], false);
+            MARK_STUB.with(|m| m.set((true, 0)));
+            let got = calls(&mut iso);
+            let (_, marks) = MARK_STUB.with(|m| m.replace((false, 0)));
+            assert_eq!(marks, 2, "{}: the marker was written", d.name());
+            assert_eq!(got, want, "{}", d.name());
         }
     });
 }
@@ -1710,5 +1812,38 @@ fn t1_call_push_offsets() {
         }
         // The isolate still runs.
         assert_eq!(push_call(&mut iso, "pc1", k0, Push::Good).0, "5");
+    });
+}
+
+#[test]
+fn t1_call_push_errors_walk_on() {
+    // pc1 (form T) passes a bad input to entry 22 (an internal error); its caller otry is T0
+    // code with a handler around the call of pc1. The caller of a form T frame is a VM frame,
+    // so the walk goes on to the handlers of otry (as for a JS throw in the call).
+    if !form_t_here() {
+        return;
+    }
+    guarded(|| {
+        let (mut iso, _) = push_isolate(Dispatch::Sibling, false, true, false);
+        let k0 = iso.global_raw("k0").unwrap();
+        let mut modes = vec![
+            (Push::Past, "passed bytecode offset"),
+            (Push::WrongOp, "passed opcode Return"),
+        ];
+        if cfg!(debug_assertions) {
+            modes.push((Push::NoMarker, "follows no resume marker"));
+            modes.push((Push::Inside, "not an instruction start"));
+        }
+        for (mode, msg) in modes {
+            PUSH.with(|p| p.set(mode));
+            let t = call_global(&mut iso, "otry", &[k0, Value::int32(5)]);
+            PUSH.with(|p| p.set(Push::Good));
+            assert!(
+                t.starts_with("ep9 internal error") && t.contains(msg),
+                "{mode:?}: {t}"
+            );
+        }
+        // The isolate still runs.
+        assert_eq!(call_global(&mut iso, "otry", &[k0, Value::int32(5)]), "5");
     });
 }

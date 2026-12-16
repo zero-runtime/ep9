@@ -9,7 +9,7 @@
 //! | `form_t_gives_the_t0_results` | arm K and arm R: each script of `t1::SCRIPTS` gives the T0 result, and every function got code | debug (not the long loop: a debug sibling call is a real call, so the T0 offer of a 200000 loop nests a native frame per instruction), release |
 //! | `form_t_code_is_what_runs` | the negative control (`tag_bits: 2`) under arm K gives 777 (form T: the offer call enters the new code too, see there) | debug, release |
 //! | `form_t_round_trips` | T0 -> T1 -> T0 through 0xFD; T1 -> T1; T1 -> T0 -> T1; T1 -> host (`hid`) and T1 -> host -> T1 (`hcall`, a nested run); `new` of a T1 constructor from T1 and from T0; loads after each call (the data register after a resume) | debug, release |
-//! | `form_t_throws` | a throw in a callee caught in the T1 caller, in a T0 frame above a T1 frame, at a call of a value that is not callable, and not caught (the T0 message) | debug, release |
+//! | `form_t_throws` | a throw in a callee caught in the T1 caller, in a T0 frame above a T1 frame, at a call of a value that is not callable, and not caught (the T0 message); the TypeError and the ReferenceError of a derived constructor's result at a `new` in T1 code, caught in that T1 caller, with the T0 stack | debug, release |
 //! | `form_t_step_throws` | a throw in a step entry (a load from undefined or null; a `ReThrow` at the end of a `finally`) with no handler in its T1 frame: caught in the T1 caller and in the T0 script (the walk goes on below a form T frame) | debug, release |
 //! | `form_t_step_errors_have_the_t0_stack` | the stack of an Error made in a step entry of T1 code that a T0 frame called: the T0 frame shows its call site (a step entry keeps the return pc of a form T frame) | debug, release |
 //! | `form_t_r1_leave_at_each_offset` | rule R1 in arm K at each offset of each function (fib(15) kept: form T does not nest per level) | release |
@@ -241,6 +241,47 @@ fn form_t_throws() {
         let want = t0(un);
         assert_eq!(want, Err("TypeError: bad 2".to_string()));
         assert_eq!(t1(un, arm_k()).0, want);
+        // `new` of a derived class constructor (T0: the translator refuses class constructors)
+        // whose result is not an object (a TypeError) or that returns before `super()` (a
+        // ReferenceError): the construct stub frame returns to the resume marker of the T1
+        // caller `a`, and the error is thrown at the `Construct` of `a`, so `a` catches it.
+        for (body, kind) in [
+            ("super(); if (x > 1) return 5;", "TypeError"),
+            ("if (x > 1) return; super();", "ReferenceError"),
+        ] {
+            let src = format!(
+                "class P {{}}
+                class D extends P {{ constructor(x) {{ {body} }} }}
+                function a(x) {{ try {{ new D(x); return 1; }} catch (e) {{ return e instanceof {kind} ? 7 : 9; }} }}
+                let r = 0; for (let k = 0; k < 4; k++) r = r + a(k); r;"
+            );
+            let p = Plan {
+                only: Some(id_of(&src, "a")),
+                ..arm_k()
+            };
+            assert_eq!(same_as_t0(&src, p), Ok(Some(16)), "{kind}");
+        }
+        // The stack of that error in the T1 caller: the T0 text.
+        let stack = "class P {}
+            class D extends P { constructor(x) { super(); if (x > 1) return 5; } }
+            function a(x) { try { new D(x); return ''; } catch (e) { return e.stack; } }
+            let s = ''; for (let k = 0; k < 4; k++) s = a(k); s;";
+        plan(None);
+        let want = run_text(&mut with_host(t0_isolate()), stack);
+        let text = want.clone().expect("T0 completes");
+        assert!(
+            text.contains("TypeError") && text.contains("at a"),
+            "{text}"
+        );
+        plan(Some(Plan {
+            only: Some(id_of(stack, "a")),
+            ..arm_k()
+        }));
+        let got = run_text(&mut with_host(isolate_with(Dispatch::Sibling)), stack);
+        let s = seen();
+        plan(None);
+        assert!(s.iter().any(|s| s.result.is_ok()), "a got code: {s:?}");
+        assert_eq!(got, want, "arm K (offers {s:?})");
     });
 }
 
