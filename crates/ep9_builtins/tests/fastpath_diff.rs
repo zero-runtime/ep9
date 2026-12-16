@@ -396,6 +396,17 @@ const INVENTORY: &[FastPath] = &[
                closures, and the job resumes it; off: the closures, PerformPromiseThen and \
                the closures' call",
     },
+    // ---- PROMISE-RESOLVE-FAST (the switch) ----
+    FastPath {
+        id: "promise-resolve",
+        site: "crates/ep9_vm/src/abi/jobs.rs promise_resolve, promise_reject (from ep9_builtins \
+               promise.rs resolve, reject, try, finally; await)",
+        off: Off::Switch,
+        what: "PromiseResolve(%Promise%, x) with no constructor Get for a plain native promise, \
+               and a new promise resolved in place for any other x; Promise.reject of \
+               %Promise%: a new promise rejected in place; off: the Get, NewPromiseCapability \
+               and the call",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -2520,6 +2531,43 @@ const CASES: &[Case] = &[
               async function f() { for await (var v of src()) o.push('a' + v); for await (var w of [Promise.resolve(4), 5, { then: function (r) { r(6); } }]) o.push('b' + w); return 'f'; }\n\
               f().then(function (v) { o.push(v); print(o.join()); });\n\
               Promise.resolve().then(function () { o.push('T1'); }).then(function () { o.push('T2'); }).then(function () { o.push('T3'); });",
+        spec: None,
+    },
+    // ---- promise-resolve ----
+    Case {
+        path: "promise-resolve",
+        name: "Promise.resolve of a promise, a value, thenables; Promise.reject; await, finally, \
+               try and all",
+        src: "var out = []; var p = Promise.resolve(1);\n\
+              out.push(Promise.resolve(p) === p);\n\
+              Promise.resolve(2).then(function (v) { out.push('v' + v); });\n\
+              Promise.resolve({ then: function (r) { out.push('then'); r(3); } }).then(function (v) { out.push('t' + v); });\n\
+              var t = {}; Object.defineProperty(t, 'then', { get: function () { throw 'bad'; } }); Promise.resolve(t).then(null, function (e) { out.push('g' + e); });\n\
+              Promise.reject(4).then(null, function (e) { out.push('r' + e); });\n\
+              (async function () { out.push('a' + await 5 + await p + await { then: function (r) { r(6); } }); })();\n\
+              Promise.resolve(7).finally(function () { out.push('fin'); }).then(function (v) { out.push('f' + v); });\n\
+              Promise.try(function () { return 8; }).then(function (v) { out.push('try' + v); });\n\
+              Promise.all([Promise.resolve(9), 10]).then(function (v) { out.push('all' + v.join('/')); });\n\
+              Promise.resolve().then().then().then().then().then().then(function () { print(out.join()); });",
+        spec: None,
+    },
+    Case {
+        path: "promise-resolve",
+        name: "the spec steps: a subclass, an own constructor getter, a getter and another value \
+               on Promise.prototype, Promise.reject of a subclass and of a number",
+        src: "var out = [];\n\
+              class P extends Promise { constructor(ex) { out.push('P'); super(ex); } }\n\
+              var p = Promise.resolve(1); var a = P.resolve(p); out.push(a !== p, a instanceof P);\n\
+              var q = Promise.reject.call(P, 'x'); out.push(q instanceof P); q.then(null, function (e) { out.push('q' + e); });\n\
+              var own = Promise.resolve(2), gets = 0; Object.defineProperty(own, 'constructor', { get: function () { gets++; return Promise; } }); out.push(Promise.resolve(own) === own, gets);\n\
+              try { Promise.reject.call(1, 'y'); } catch (e) { out.push(e.name); }\n\
+              Object.defineProperty(Promise.prototype, 'constructor', { get: function () { gets++; return Promise; }, configurable: true });\n\
+              out.push(Promise.resolve(p) === p, gets);\n\
+              Object.defineProperty(Promise.prototype, 'constructor', { value: Object, writable: true, configurable: true });\n\
+              var r = Promise.resolve(p); out.push(r !== p);\n\
+              Object.defineProperty(Promise.prototype, 'constructor', { value: Promise, writable: true, configurable: true });\n\
+              r.then(function (v) { out.push('r' + v); });\n\
+              Promise.resolve().then().then().then().then().then(function () { print(out.join()); });",
         spec: None,
     },
 ];

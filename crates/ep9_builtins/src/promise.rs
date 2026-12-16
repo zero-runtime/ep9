@@ -991,12 +991,10 @@ fn reject<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    // 1-2. Let C be the this value; let promiseCapability be ? NewPromiseCapability(C).
-    let cap = cx.new_promise_capability(this)?;
-    // 3. Perform ? Call(promiseCapability.[[Reject]], undefined, « r »).
-    cx.call(cap.reject, Local::undefined(), &[args.get(0)])?;
-    // 4. Return promiseCapability.[[Promise]].
-    Ok(cap.promise.value())
+    // 1. Let C be the this value. 2-4. NewPromiseCapability(C), a call of its reject function
+    // with r, its promise (`Cx::promise_reject`: for %Promise% a new promise rejected in
+    // place, PROMISE-RESOLVE-FAST).
+    cx.promise_reject(this, args.get(0))
 }
 
 /// Promise.resolve ( x ) (§27.2.4.7).

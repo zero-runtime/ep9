@@ -28,7 +28,7 @@
 //! | `create_resolving_functions(p)` | CreateResolvingFunctions (§27.2.1.3) |
 //! | `fulfill_promise(p, v)`, `reject_promise(p, r)` | FulfillPromise (§27.2.1.4), RejectPromise (§27.2.1.7) |
 //! | `new_promise_capability(c)` | NewPromiseCapability (§27.2.1.5) |
-//! | `promise_resolve(c, x)` | PromiseResolve (§27.2.4.7.1) |
+//! | `promise_resolve(c, x)`, `promise_reject(c, r)` | PromiseResolve (§27.2.4.7.1); Promise.reject steps 2-4 (§27.2.4.6) |
 //! | `perform_promise_then(p, f, r, capability)` | PerformPromiseThen (§27.2.5.4.1) |
 //! | `new_error_object(proto, message)` | an Error instance (`[[ErrorData]]`) with a stack, for `AggregateError` |
 //! | `catch_exception(t)` | the `[[Value]]` of a throw completion, taken (a `catch`; a termination passes on) |
@@ -854,6 +854,20 @@ impl<'s> Cx<'s> {
 
     /// PromiseResolve(C, x) (§27.2.4.7.1): `x` if it is a promise whose `constructor` is `c`,
     /// else a new promise of `c` resolved with `x`.
+    ///
+    /// PROMISE-RESOLVE-FAST (R35 B2; V8 13.8 `promise-resolve.tq:27-77`), with the human fast
+    /// paths on: step 1.a reads no `constructor` when
+    /// [`Cx::promise_constructor_is_intrinsic`] holds for `x` (the Get would give the current
+    /// realm's %Promise% and run no JS). For `c` = the current realm's %Promise%, steps 2-4
+    /// make the new promise as `new Promise` does and run the steps of its resolve function
+    /// on it in place (`resolve_promise`): no capability record, no 2 closures, no call. The
+    /// capability of the spec steps has the same promise, its `[[AlreadyResolved]]` is false
+    /// at that one call, and its functions are of the current realm (the %Promise% branch of
+    /// [`Cx::new_promise_capability`]), so a thenable `x` gets the same `then` Get and the
+    /// same THENABLE job. The mark `settling_derived` stands for the host frame of the
+    /// resolve function while the steps run (`jobs::js_on_stack`): a tracker hook that an
+    /// embedder's call with no JS frame runs gets the checkpoint's Error, as in the call. GC
+    /// point; may run JS (a `constructor` getter of `x`, a `then` getter of `x`).
     pub fn promise_resolve(
         &mut self,
         c: impl Into<Local<'s, JsObject>>,
@@ -865,12 +879,28 @@ impl<'s> Cx<'s> {
             && self.is_promise(xo)
         {
             // a. Let xConstructor be ? Get(x, "constructor").
-            let key = self.atom(Atom::Constructor);
-            let xc = self.get(xo, key)?;
+            let xc = if self.promise_constructor_is_intrinsic(xo) {
+                call::fast_hit!(21);
+                Self::local::<JsValue>(builtins::intrinsic(self.rt(), IntrinsicId::Promise))
+            } else {
+                let key = self.atom(Atom::Constructor);
+                self.get(xo, key)?
+            };
             // b. If SameValue(xConstructor, C) is true, return x.
             if self.same_value(xc, c) {
                 return Ok(x);
             }
+        }
+        if self.promise_capability_is_intrinsic(c.value()) {
+            call::fast_hit!(21);
+            let proto = self.intrinsic(IntrinsicId::PromisePrototype);
+            let p = self.new_promise(proto);
+            let outer = self.rt().jobs.set_settling_derived(true);
+            let r = self.resolve_promise(p, x);
+            // Also after an `Err` (a termination in a `then` getter of `x`).
+            self.rt().jobs.set_settling_derived(outer);
+            r?;
+            return Ok(p.into());
         }
         // 2. Let promiseCapability be ? NewPromiseCapability(C).
         let cap = self.new_promise_capability(c)?;
@@ -878,6 +908,84 @@ impl<'s> Cx<'s> {
         self.call(cap.resolve, Local::undefined(), &[x])?;
         // 4. Return promiseCapability.[[Promise]].
         Ok(cap.promise.into())
+    }
+
+    /// Promise.reject ( r ) steps 2-4 (§27.2.4.6) for `c`, its this value: NewPromiseCapability
+    /// of `c`, a call of the capability's reject function with `r`, and its promise. TypeError
+    /// if `c` is not a constructor, or if it did not call the executor with two callable
+    /// functions.
+    ///
+    /// PROMISE-RESOLVE-FAST (R35 B2; V8 13.8 `promise-abstract-operations.tq:522-525`): for
+    /// `c` = the current realm's %Promise% with the human fast paths on, a new promise made as
+    /// `new Promise` makes it and rejected in place (`reject_promise`, with the tracker hook
+    /// "reject"): no capability record, no 2 closures, no call, as in
+    /// [`Cx::promise_resolve`], with the same mark `settling_derived`. GC point; may run JS
+    /// (another `c`: its construct and the executor's caller).
+    pub fn promise_reject(
+        &mut self,
+        c: impl Into<Local<'s>>,
+        r: impl Into<Local<'s>>,
+    ) -> JsResult<Local<'s>> {
+        let (c, r) = (c.into(), r.into());
+        if self.promise_capability_is_intrinsic(c) {
+            call::fast_hit!(21);
+            let proto = self.intrinsic(IntrinsicId::PromisePrototype);
+            let p = self.new_promise(proto);
+            let outer = self.rt().jobs.set_settling_derived(true);
+            self.reject_promise(p, r);
+            self.rt().jobs.set_settling_derived(outer);
+            return Ok(p.into());
+        }
+        // 2. Let promiseCapability be ? NewPromiseCapability(C).
+        let cap = self.new_promise_capability(c)?;
+        // 3. Perform ? Call(promiseCapability.[[Reject]], undefined, « r »).
+        self.call(cap.reject, Local::undefined(), &[r])?;
+        // 4. Return promiseCapability.[[Promise]].
+        Ok(cap.promise.into())
+    }
+
+    /// The guard of step 1.a of PROMISE-RESOLVE-FAST ([`Cx::promise_resolve`]): true if
+    /// Get(`x`, "constructor") gives the current realm's %Promise% with no JS run. The human
+    /// fast paths are on, `x` is a promise whose `[[Prototype]]` is the current realm's
+    /// %Promise.prototype% with no own `constructor` (a promise is an ordinary object, so the
+    /// Get reads the prototype's), and %Promise.prototype% has an own data property
+    /// `constructor` whose value is the current realm's %Promise%. These are the first 2
+    /// checks of [`Cx::promise_species_is_intrinsic`], copied: a change of one guard does not
+    /// move the other. It reads the property at each call (no fuse). False for any other `x`:
+    /// a subclass instance, a promise of another realm, one with its own `constructor`; and
+    /// with the fast paths off. Not a GC point; runs no JS.
+    fn promise_constructor_is_intrinsic(&self, x: Local<'s, JsObject>) -> bool {
+        let rt = self.rt();
+        if !call::human_fast_paths(rt) || !self.is_promise(x) {
+            return false;
+        }
+        let proto = builtins::intrinsic(rt, IntrinsicId::PromisePrototype);
+        let ctor = builtins::intrinsic(rt, IntrinsicId::Promise);
+        let s = shape::shape_of(x.bits());
+        if !kinds::is_object(proto) || !kinds::is_object(ctor) || shape::proto(s) != proto {
+            return false;
+        }
+        // Atoms compare by bits (`key::probe`).
+        let constructor = rt.atom(Atom::Constructor);
+        if (shape::is_dictionary(s) || shape::count(s) != 0)
+            && props::own_get_with(rt, x.bits(), constructor, Probe::Bits).is_some()
+        {
+            return false;
+        }
+        matches!(
+            props::own_get_with(rt, proto, constructor, Probe::Bits),
+            Some((v, a)) if a & attr::ACCESSOR == 0 && v == ctor
+        )
+    }
+
+    /// True if the human fast paths are on and `c` is the current realm's %Promise%: the test
+    /// of the %Promise% branch of [`Cx::new_promise_capability`], which makes the promise and
+    /// its functions in the current realm (PROMISE-RESOLVE-FAST, steps 2-4 of
+    /// [`Cx::promise_resolve`] and [`Cx::promise_reject`]). Not a GC point.
+    fn promise_capability_is_intrinsic(&self, c: Local<'s>) -> bool {
+        let rt = self.rt();
+        let ctor = builtins::intrinsic(rt, IntrinsicId::Promise);
+        call::human_fast_paths(rt) && kinds::is_object(ctor) && c.bits() == ctor
     }
 
     /// PerformPromiseThen(promise, onFulfilled, onRejected, resultCapability) (§27.2.5.4.1):
