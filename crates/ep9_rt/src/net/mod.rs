@@ -106,7 +106,8 @@ impl ConnCx<'_> {
         self.id
     }
 
-    /// The id of the listener that accepted the connection.
+    /// The id of the listener that accepted the connection. That listener can be closed now,
+    /// and its id can belong to a new socket.
     pub(crate) fn listener(&self) -> u32 {
         self.listener
     }
@@ -127,7 +128,8 @@ impl ConnCx<'_> {
         self.st.paused = true;
     }
 
-    /// Closes the listener of this connection (no more accepts); its open connections stay.
+    /// Closes the listener of this connection if it is still open (no more accepts); its open
+    /// connections stay.
     pub(crate) fn close_listener(&mut self) {
         *self.close_listener = true;
     }
@@ -481,6 +483,23 @@ impl Net {
         }
     }
 
+    /// Closes the listener of the connection `id` (`ConnCx::close_listener`) if it is still
+    /// open. Its id can belong to a new listener now (ids are given again); the handler that a
+    /// listener shares with its connections tells the two apart.
+    fn close_listener_of(&mut self, id: u32) {
+        let Some(Slot::Conn(c)) = self.slots.get(index(id)) else {
+            return;
+        };
+        let l = c.listener;
+        let own = matches!(
+            self.slots.get(index(l)),
+            Some(Slot::Listener(x)) if Rc::ptr_eq(&x.handler, &c.handler)
+        );
+        if own {
+            drop(self.release(l));
+        }
+    }
+
     /// Closes the connection `id` now and calls `on_close` once.
     fn close_conn(&mut self, id: u32) {
         if !matches!(self.slots.get(index(id)), Some(Slot::Conn(_))) {
@@ -552,7 +571,7 @@ impl Net {
     /// closes the listener if the handler asked for it.
     fn call(&mut self, id: u32, out: &mut Vec<Task>, event: Event) {
         let mut close_listener = false;
-        let listener = {
+        {
             let Some(Slot::Conn(c)) = self.slots.get_mut(index(id)) else {
                 return;
             };
@@ -570,10 +589,9 @@ impl Net {
                 Event::Accept => h.on_accept(&mut cx),
                 Event::Eof => h.on_eof(&mut cx),
             }
-            c.listener
-        };
+        }
         if close_listener {
-            self.close_listener(listener);
+            self.close_listener_of(id);
         }
     }
 
@@ -583,7 +601,7 @@ impl Net {
         let mut did = false;
         loop {
             let mut close_listener = false;
-            let (used, listener) = {
+            let used = {
                 let Some(Slot::Conn(c)) = self.slots.get_mut(index(id)) else {
                     return did;
                 };
@@ -602,10 +620,10 @@ impl Net {
                 };
                 let used = h.on_data(&mut cx, &c.inbuf).min(c.inbuf.len());
                 c.inbuf.drain(..used);
-                (used, c.listener)
+                used
             };
             if close_listener {
-                self.close_listener(listener);
+                self.close_listener_of(id);
             }
             if used == 0 {
                 return did;

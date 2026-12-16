@@ -1,4 +1,4 @@
-//! W4-2 tests N1-N11: the sockets on the real reactor (the loop, the tokio runtime, loopback
+//! W4-2 tests N1-N12: the sockets on the real reactor (the loop, the tokio runtime, loopback
 //! sockets), no VM. Each test has a time guard: 30 s after the start it wakes the loop and the
 //! test host ends the run (`Stop::Terminated`; each test asserts another stop); 30 s after that
 //! it aborts the test binary. Each client sets 10 s read and write timeouts and reports on a
@@ -661,4 +661,73 @@ fn a_source_with_work_in_every_pass_does_not_starve_the_io_driver() {
         hot.passes
     );
     assert!(out.is_empty());
+}
+
+/// N12: ids are given again, so the listener id that a connection keeps can name a new
+/// listener after its own listener closed. `ConnCx::close_listener` of such a connection must
+/// not close the new listener. Listener A (id a) gets client 1; the turn of its task closes A
+/// and listens B (it gets id a again); then client 1 asks its handler to close "its" listener;
+/// then client 2 connects to B and gets its echo.
+#[test]
+fn close_listener_of_a_connection_does_not_close_a_new_listener_with_the_same_id() {
+    struct Old;
+    impl ByteHandler for Old {
+        fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize {
+            match input {
+                b"a" => cx.push(1),
+                b"x" => {
+                    cx.close_listener();
+                    cx.close();
+                }
+                _ => {}
+            }
+            input.len()
+        }
+    }
+    let lp = new_loop();
+    let g = guard(
+        &lp,
+        "close_listener_of_a_connection_does_not_close_a_new_listener_with_the_same_id",
+    );
+    let a = lp
+        .listen(ListenOptions::new(lo()), Box::new(Old))
+        .expect("listen A");
+    let a_addr = lp.local_addr(a).expect("an address");
+    let (b_tx, b_rx) = mpsc::channel::<SocketAddr>();
+    let b_id = Rc::new(Cell::new(0));
+    let b = Rc::clone(&b_id);
+    let mut h = Host::new(&lp, &g);
+    h.on_io = Some(Box::new(move |lp: &Loop, conn: u32, token: u32| {
+        assert_eq!(token, 1);
+        assert!(lp.net_close(a));
+        let (echo, _) = Echo::counted(1);
+        let id = lp
+            .listen(ListenOptions::new(lo()), Box::new(echo))
+            .expect("listen B");
+        b.set(id);
+        let _ = b_tx.send(lp.local_addr(id).expect("an address"));
+        assert!(lp.net_write(conn, b"ok"));
+    }));
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> io::Result<Vec<u8>> {
+            let mut s = connect(a_addr)?;
+            s.write_all(b"a")?;
+            let mut ok = [0u8; 2];
+            s.read_exact(&mut ok)?;
+            let b_addr = b_rx
+                .recv_timeout(CLIENT)
+                .map_err(|_| io::Error::other("no address of B"))?;
+            s.write_all(b"x")?;
+            // EOF: the handler of A has run for "x".
+            let mut rest = Vec::new();
+            s.read_to_end(&mut rest)?;
+            echo(b_addr, b"hi")
+        };
+        let _ = tx.send(run());
+    });
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    assert_eq!(b_id.get(), a, "the test needs B to get the id of A");
+    assert_eq!(report(&rx), b"hi", "B was open for client 2");
+    assert_eq!(lp.net_live(), 0);
 }
