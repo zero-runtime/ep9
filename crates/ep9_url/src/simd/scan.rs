@@ -1361,18 +1361,24 @@ mod tests {
         assert_eq!(first_lane(0xF0_0000, 2), 5);
     }
 
-    /// Levers UP-7 (DL URL-SPEED-SIMD) and UP-30 (DL URL-SPEED-SLOT): the parse with each body
-    /// under test ([`parse_fast_first_with`]; on x86-64 the SSE2 and SSSE3 bodies run their own
-    /// compiled copy of the fast entry) gives the result of the parse that matches on the body
-    /// at each scanner call, that of the scalar twin, and that of the general parser alone (both
-    /// `Err` or equal `Url`s); the fast entry of the body and of the scalar twin agree (the same
-    /// hit or both decline). Fixed inputs of each path (hits and misses, windows and tails, with
-    /// and without a base), then seeded ones after each scheme of the fast path (under Miri one
-    /// a scheme: a seeded case now runs the general parser too, and 5 keep the Miri time of the
-    /// test within 1.2x of the fast entry test it replaces). Not under Miri on aarch64: a path
-    /// segment of 16 bytes or more with a byte to encode goes through the url-pct body of the
-    /// pick (lever UP-21), the NEON one, which Miri cannot run (`simd::tests::miri_cannot_run`);
-    /// the twin tests run the NEON url-scan bodies there.
+    /// Levers UP-7 (DL URL-SPEED-SIMD) and UP-30 (DL URL-SPEED-SLOT): the fast entry of each
+    /// body under test and of the scalar twin agree (the same hit or both decline), and the
+    /// parse with the body ([`parse_fast_first_with`]; on x86-64 the SSE2 and SSSE3 bodies run
+    /// their own compiled copy of the fast entry) takes that hit or that miss: on a flow that is
+    /// broken already the general parser ends as `Err` at once, while the fast entry runs on a
+    /// new flow ([`Flow::same_bound`]), so that parse is `Ok` exactly on a hit, with the hit's
+    /// `Url` (no hook in the dispatch; a body that sent its parse to the general parser fails
+    /// here). Then, on the fixed inputs and the first seeded ones, the parse with the body on a
+    /// new flow gives the result of the general parser alone (both `Err` or equal `Url`s), and
+    /// on a hit that of the parse that matches on the body at each scanner call and that of the
+    /// scalar twin. Fixed inputs of each path (hits and misses, windows and tails, with and
+    /// without a base), then seeded ones after each scheme of the fast path: under Miri 30 for
+    /// the entry and its dispatch (as the fast entry test this one replaces), and the general
+    /// compare on 5 of them (each runs the general parser, which keeps the Miri time of the test
+    /// within 1.2x of that test). Not under Miri on aarch64: a path segment of 16 bytes or more
+    /// with a byte to encode goes through the url-pct body of the pick (lever UP-21), the NEON
+    /// one, which Miri cannot run (`simd::tests::miri_cannot_run`); the twin tests run the NEON
+    /// url-scan bodies there.
     #[test]
     #[cfg_attr(
         all(miri, target_arch = "aarch64"),
@@ -1410,7 +1416,9 @@ mod tests {
         let mut inputs: Vec<Vec<u8>> = fixed.iter().map(|s| s.to_vec()).collect();
         let mut rng = super::super::tests::Rng(0x5EED_0038_0007_0C01);
         let schemes: [&[u8]; 5] = [b"http://", b"https://", b"ws://", b"wss://", b"ftp://"];
-        for k in 0..if cfg!(miri) { 5 } else { 3_000 } {
+        // The cases of the general compare: the fixed ones and the first seeded ones.
+        let full = fixed.len() + if cfg!(miri) { 5 } else { 3_000 };
+        for k in 0..if cfg!(miri) { 30 } else { 3_000 } {
             let (tail, _) = super::super::tests::part2_buffer(&mut rng, 80);
             let mut input = schemes[k % schemes.len()].to_vec();
             input.extend_from_slice(b"h.example");
@@ -1420,21 +1428,39 @@ mod tests {
         let mut bodies = super::super::tests::bodies_under_test(Table::Scan);
         bodies.push(Picked::SCALAR);
         let max = u32::MAX;
+        // A flow that is broken already (rule P-3): the general parser ends as Err at the top of
+        // its first state, the fast entry runs on a new flow of the same bound.
+        let broken = || {
+            let mut flow = Flow::new();
+            flow.too_long = true;
+            flow
+        };
         let mut hits = 0;
         for (n, input) in inputs.iter().enumerate() {
             for b in [None, base.as_ref()] {
-                // The general parser alone and the fast entry of the scalar twin: once a case
+                // The fast entry of the scalar twin and the general parser alone: once a case
                 // (neither depends on the body).
-                let general = parser::parse_url_body::<true, false>(input, b, max, Flow::new());
                 let entry_scalar = parser::fast_entry(Picked::SCALAR, input, b, max, &Flow::new());
+                let general = (n < full)
+                    .then(|| parser::parse_url_body::<true, false>(input, b, max, Flow::new()));
                 for &p in &bodies {
                     // The case number, not its bytes (the rule of the twin tests).
                     let case = || format!("{:?} case {n} base {}", p.body(), b.is_some());
                     let entry = parser::fast_entry(p, input, b, max, &Flow::new());
                     assert!(entry == entry_scalar, "{}", case());
+                    let hit = entry.map(|h| h.into_url(input, max));
+                    hits += usize::from(hit.is_some());
+                    // The dispatch of the body takes the hit or the miss of its fast entry.
+                    let seen = parse_fast_first_with(p, input, b, max, broken());
+                    assert!(
+                        seen.ok() == hit,
+                        "{} (the dispatch on a broken flow)",
+                        case()
+                    );
+                    let Some(general) = &general else { continue };
                     let got = parse_fast_first_with(p, input, b, max, Flow::new());
-                    assert!(got == general, "{}", case());
-                    if entry.is_some() {
+                    assert!(got == *general, "{}", case());
+                    if hit.is_some() {
                         // A hit: the parse that matches on the body at each scanner call and
                         // that of the scalar twin give it too (on a miss each of them is the
                         // general parser again, on the same input).
@@ -1442,7 +1468,6 @@ mod tests {
                         let scalar =
                             parser::parse_fast_first(Picked::SCALAR, input, b, max, Flow::new());
                         assert!(got == by_call && got == scalar, "{}", case());
-                        hits += 1;
                     }
                 }
             }
