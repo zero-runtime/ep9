@@ -975,17 +975,19 @@ fn a_connection_with_bytes_left_to_write_is_not_read() {
         queued > 0,
         "the kernel took all {chunks} x 16 MiB of on_accept: the test shows nothing"
     );
-    assert!(
-        seen.is_some(),
-        "no look saw \"b\" to read while bytes were queued, so the rule without `!has_out()` \
-         would pass too: the test shows nothing"
-    );
+    // The rule first: with it broken, on_data can run before any look, and then the look below
+    // fails too, but its text would blame the test.
     assert!(
         out_empty,
         "on_data ran with bytes left to write: the connection was read before its out buffer \
          was empty"
     );
     assert!(read_first, "on_data got \"b\" before the client read");
+    assert!(
+        seen.is_some(),
+        "no look saw \"b\" to read while bytes were queued, so the rule without `!has_out()` \
+         would pass too: the test shows nothing"
+    );
     assert_eq!(lp.net_live(), 0);
 }
 
@@ -1143,11 +1145,14 @@ fn a_task_pushed_in_a_pass_with_no_io_work_ends_the_wait() {
 /// that reads slower than that takes 128 MiB in all. Each write call of `flush` offers at most
 /// 64 KiB (`ConnState::flush_cap`, test only): Windows takes a whole send while the socket is
 /// within its send quota (KB 214397), so there a flush of the whole queue sends all of it or
-/// nothing and never leaves a part sent. The capacity of the out buffer must stay near the
-/// bytes waiting (at most 4 x (8 + 1) MiB), not grow with the bytes sent. The test also counts
-/// what the rule before the fix (free the sent bytes only when the queue is empty) would hold:
-/// the bytes written since the queue was last seen empty. That must pass the bound, or the test
-/// shows nothing (before the fix the buffer held almost all 128 MiB: hrx-c1, hrx-c2).
+/// nothing and never leaves a part sent. The listener sets TCP_NODELAY: with sends this small,
+/// Nagle can hold a short last segment until an ACK that the peer may delay 200 ms (KB 214397),
+/// and that wait, once per send, would end the run at the 30 s guard; it is not part of the
+/// claim. The capacity of the out buffer must stay near the bytes waiting (at most
+/// 4 x (8 + 1) MiB), not grow with the bytes sent. The test also counts what the rule before
+/// the fix (free the sent bytes only when the queue is empty) would hold: the bytes written
+/// since the queue was last seen empty. That must pass the bound, or the test shows nothing
+/// (before the fix the buffer held almost all 128 MiB: hrx-c1, hrx-c2).
 #[test]
 fn the_out_buffer_frees_sent_bytes_while_it_never_empties() {
     const MIB: usize = 1 << 20;
@@ -1180,7 +1185,10 @@ fn the_out_buffer_frees_sent_bytes_while_it_never_empties() {
     let first = Rc::new(Cell::new(0));
     let id = lp
         .listen(
-            ListenOptions::new(lo()),
+            ListenOptions {
+                nodelay: true,
+                ..ListenOptions::new(lo())
+            },
             Box::new(Slow {
                 conn: Rc::clone(&conn),
                 first: Rc::clone(&first),
