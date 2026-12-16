@@ -208,7 +208,9 @@ fn check(cases: &[Case]) {
 /// The job takes the shortcut (B1 hits) for a native promise and the builtin `then`: a handler
 /// that returns a settled, a pending or a rejected promise, `new Promise` resolved with a
 /// promise, an async function that returns one, an own `then` that is the builtin one, a
-/// self-resolution through the job (the TypeError of this realm), a chain of 50. It takes the
+/// self-resolution through the job (the TypeError of this realm), a promise of another realm
+/// that the job of this realm's `then` resolves with itself (the TypeError is of the realm of
+/// `then`, not of the promise: R35 test idea (f) on the shortcut), a chain of 50. It takes the
 /// spec steps (0 B1 hits) for each other case (R35 test ideas (a)-(e)): a counting wrapper as
 /// `Promise.prototype.then` (its count is node's), an own `then`, a subclass promise (its
 /// constructor runs as in node), `Promise.prototype.constructor` or `Promise[Symbol.species]`
@@ -266,6 +268,13 @@ fn the_thenable_job_takes_the_shortcut_only_when_each_guard_holds() {
             &["TypeError Chaining cycle detected for promise #<Promise> true"],
             1,
             2,
+        ),
+        (
+            "a promise of another realm resolved through the then of this realm",
+            r#"var other = createRealm(); var res; var p1 = new Promise(function (r) { res = r; }); var d = new other.Promise(function (r) { r(p1); }); d.then = undefined; res(d); delete d.then; d.then(null, function (e) { log(e.name, e instanceof TypeError, e instanceof other.TypeError); });"#,
+            &["TypeError true false"],
+            1,
+            0,
         ),
         (
             "a chain of 50 handlers that return promises",
@@ -549,10 +558,14 @@ fn allocated(src: &'static str, on: bool) -> u64 {
     })
 }
 
-/// A thenable job on the shortcut allocates at least 250 bytes less than the spec steps: no
-/// resolving record and 2 closures (72 + 144 B) and no promise d' of `then` (96 B; with the
-/// fast paths off also its capability). Measured as the difference between 20,000 and 10,000
-/// jobs of the same loop, so the script's own cells cancel out.
+/// A thenable job on the shortcut allocates at least 450 bytes less than the spec steps. The
+/// run with the fast paths off turns PROMISE-SPECIES-FAST off too, so its `then` also makes
+/// the capability of d'. Off minus on (D, the sizes of `area-b-promise-async.md` 2.2): the
+/// resolving record and 2 closures of `promise` (72 + 144 B), the promise d' of `then` (96 B)
+/// and the record and 2 closures of its capability (72 + 144 B), 528 B. A shortcut that still
+/// made the resolving functions would save 312 B, and no shortcut (PROMISE-SPECIES-FAST alone)
+/// 216 B: each fails the bound. Measured as the difference between 20,000 and 10,000 jobs of
+/// the same loop, so the script's own cells cancel out; the test prints both values.
 #[test]
 fn a_thenable_job_on_the_fast_path_allocates_less() {
     let ten = "var p = Promise.resolve(1); for (var i = 0; i < 10000; i++) new Promise(function (r) { r(p); });";
@@ -560,8 +573,9 @@ fn a_thenable_job_on_the_fast_path_allocates_less() {
     let per_job = |on| (allocated(twenty, on) - allocated(ten, on)) / 10_000;
     let fast = per_job(true);
     let spec = per_job(false);
+    println!("bytes per thenable job: {spec} with the fast paths off, {fast} on");
     assert!(
-        spec >= fast + 250,
+        spec >= fast + 450,
         "{spec} bytes per job with the fast paths off, {fast} on"
     );
 }
