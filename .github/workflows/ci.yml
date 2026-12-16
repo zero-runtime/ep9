@@ -54,7 +54,7 @@
 # fuzz-smoke 1.
 # M6-P0 (plan v11 section 2.9) adds release-tests 4 and no-jit-units 1: 62 jobs. M8-P0 (plan v13 section 3.2) adds bench-set 1
 # (its "off" leg on push and pull_request): 63 jobs. M9-P1 (plan v14 4.1) adds exit-inputs 1 ("off" leg on push and PR): 64 jobs;
-# M9-P2 builtins 4: 68; L5 rt 4: 72. RT-CI-LEGS (2026-12-08): rt 12 (4 targets x 3 legs: debug, jitless, release): 80.
+# M9-P2 builtins 4: 68; L5 rt 4: 72. RT-CI-LEGS (2026-12-08): rt 12 (4 targets x 3 legs: debug, jitless, release): 80. A-4: rolldown-plugin 4: 84.
 #
 # The dispatch input `only` (plan v10 rule 27, a CI probe of a merge head): windows-x64,linux-x64
 # keeps those two in every 4-target matrix (36 jobs); the one-runner jobs all run. Default `all`.
@@ -84,7 +84,7 @@
 # docs/measurements/ (code reads both); anything else fails closed to docs_only=false. A
 # docs-only change runs scope, lint, bench-set ("off") and exit-inputs ("off") only (lint stays: its adr-lint step, from M4-P3, must see
 # ADR commits). If scope fails, the other jobs still run (`!cancelled()`). GitHub counts a skipped job as green,
-# so on a code change CI is done only when every one of the 80 jobs ran and none is pending or
+# so on a code change CI is done only when every one of the 84 jobs ran and none is pending or
 # skipped. Timeouts follow the plan v10 section 9.2 budget table (rule 25: >= 1.5x the last
 # measured time).
 #
@@ -1941,3 +1941,48 @@ jobs:
             CARGO_TARGET_WASM32_WASIP1_RUNNER="node $GITHUB_WORKSPACE/crates/ep9_url/data/wasi-run.mjs" \
               cargo test --manifest-path crates/ep9_url/Cargo.toml --locked --target wasm32-wasip1 --target-dir "$RUNNER_TEMP/url-wasi$tf" --release --lib -- simd::
           done
+
+  # R39 ticket A-4 (TC-5, the build half): tools/rolldown-plugin-ep9, the Rolldown plugin that makes
+  # one ep9c bytecode unit for each output chunk (its README). scripts/sync-rolldown.sh fetches the
+  # Rolldown pin (tools/rolldown-plugin-ep9/pins.txt: each tarball by its sha512, into
+  # third_party/rolldown-npm); scripts/rolldown-plugin-test.sh runs T1 (the plugin logic with a fake
+  # runner), builds the debug ep9c and runs T2 (the pinned app: 4 chunks, 4 units, ep9c inspect says
+  # load for each). The release form of T2 runs in the VM queue only (a fat-LTO ep9c for each
+  # target). Its own job at the end of the file: a registry outage turns no other job red, and no
+  # line above moves (adr-lint part 4 reads cited lines of this file). It adds 4 jobs: 84 (the
+  # header count, :57 and :87, changed in place; tags on a head with this job use tag.sh --count
+  # 84). Timeout: a first value (rule 25: after the first full run, 2x the longest leg).
+  rolldown-plugin:
+    name: rolldown plugin (${{ matrix.name }})
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.bench != 'true' && needs.scope.outputs.exit != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The 4 targets, or the 2 of the dispatch input `only` (header).
+        include: ${{ fromJSON(inputs.only == 'windows-x64,linux-x64'
+          && '[{"name":"linux-x64","os":"ubuntu-24.04"}, {"name":"windows-x64","os":"windows-2025"}]'
+          || '[{"name":"macos-arm64","os":"macos-15"}, {"name":"linux-x64","os":"ubuntu-24.04"},
+               {"name":"linux-arm64","os":"ubuntu-24.04-arm"}, {"name":"windows-x64","os":"windows-2025"}]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.1'
+      # One retry: the fetch is the only network step (a failed fetch leaves no stamp).
+      - name: Sync third_party/rolldown-npm
+        shell: bash
+        run: |
+          bash scripts/sync-rolldown.sh || {
+            echo "::warning::scripts/sync-rolldown.sh failed; one retry in 20 s"
+            sleep 20
+            bash scripts/sync-rolldown.sh
+          }
+      - name: rolldown-plugin-ep9 tests (T1, the debug ep9c, T2)
+        shell: bash
+        run: bash scripts/rolldown-plugin-test.sh
