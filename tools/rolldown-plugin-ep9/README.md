@@ -40,7 +40,7 @@ The package is private (not on npm). Import it by path: `tools/rolldown-plugin-e
 
 | Option | Default | Check |
 |---|---|---|
-| `ep9c` | the env `EP9C`, else `ep9c` (found on PATH) | a string that is not empty |
+| `ep9c` | the env `EP9C`, else `ep9c` (found on PATH) | a string that is not empty. A path (it has a `/`, on Windows also a `\`, or is absolute) is made absolute from the process directory when the plugin is made. A bare name is looked up in the absolute folders of PATH at each run, never in the build directory (on Windows with `.com` and `.exe`, as libuv does) |
 | `unitDir` | `.ep9u` | a relative folder below the build directory: `/` parts only; no empty, `.` or `..` part; not absolute (also no drive form); no backslash |
 | `jobs` | the lower of 4 and `os.availableParallelism()` | an integer 1-64: the most `ep9c` processes at one time |
 | `strict` | `true` | `true`: one chunk with no unit fails the build, and the unit folder is removed (no `units.json`). `false`: one warning for each such chunk, and `"unit": null` in its entry |
@@ -48,13 +48,20 @@ The package is private (not on npm). Import it by path: `tools/rolldown-plugin-e
 
 An unknown option name or a bad value throws when the plugin is made.
 
-The build directory is `output.dir`, else the folder of `output.file`. A relative one is resolved
-from the build's `cwd` option, as Rolldown does (else from the process directory).
+The build directory is `output.dir`, else the folder of `output.file`, else `dist` (Rolldown's
+default when neither is set). A relative one is resolved from the build's `cwd` option, as
+Rolldown does (else from the process directory). Each chunk file must be in the build directory,
+else the build fails before anything is removed or written.
 
 At each build the plugin removes the unit folder and makes it again, so the units of chunks that
-are gone are gone too. When the unit folder, or a folder on its way, is a link or not a folder,
-the build fails and nothing is written. A chunk name that is not a safe relative path, or that is
-in the unit folder, fails the build before any process starts.
+are gone are gone too. It removes only a unit folder that it made: an existing unit folder that
+is not empty and has no `units.json` of this plugin fails the build, and its files stay (remove
+it by hand, or set another `unitDir`). When the unit folder, or a folder on its way, is a link
+or not a folder, the build fails and nothing is written. These fail the build before any process
+starts: a chunk name that is not a safe relative path; a chunk or an asset in the unit folder
+(for example `unitDir: "assets"` with Rolldown's default `assetFileNames`); a unit name that is
+the folder of another unit (chunks `a.js` and `a.js.ep9u/b.js`), or a first unit folder named
+`units.json`. Names are compared without case.
 
 The stderr lines of `ep9c` (for example its warning in a build from a dirty tree) come to Rolldown
 as warnings, each different line once.
@@ -103,7 +110,9 @@ as warnings, each different line once.
 | A module with a top-level `await` can fail in `ep9c` | The front end marks it unsupported in one place; use `strict: false` to keep the build |
 | Two `es` outputs into one build directory share the unit folder | The second output removes the units of the first |
 | One plugin object in two builds at one time with two `cwd` values | The plugin keeps the `cwd` of the last `buildStart`; make one plugin object for each build |
-| `.ep9u` is a dot folder | Some deploy tools skip dot folders: set `unitDir` |
+| `.ep9u` is a dot folder | Some deploy tools skip dot folders: set `unitDir` to a folder that no output file uses (the plugin refuses a unit folder that holds a chunk, an asset or files it did not make) |
+| A unit is `<chunk name>.ep9u` | Chunk names where one unit name is the folder of another (`a.js` and `a.js.ep9u/b.js`) fail the build |
+| A build stopped while `ep9c` runs leaves units and no `units.json` | The next build refuses that unit folder: remove it by hand |
 
 ## Tests
 
@@ -120,7 +129,10 @@ bash scripts/rolldown-plugin-test.sh --release     # T1, the release ep9c build,
 ```
 
 `ep9c` builds need `bash scripts/sync-oxc.sh` and `bash scripts/sync-regress.sh` first. The tests
-write only below `target/` (`target/tmp/rolldown-plugin-ep9/`). CI runs T1 and T2 (debug) in the
+write only below `target/` (`target/tmp/rolldown-plugin-ep9/`). Time guards: each test (T1 30 s,
+T2 120 s), each child process and Rolldown build, and each whole file (`fileGuard` of
+`test/helpers.mjs`: T1 60 s, T2 180 s; `node --test --test-timeout` limits each test only). The
+script runs `node --test --test-force-exit`, so a handle that a test leaves does not hold the run. CI runs T1 and T2 (debug) in the
 job `rolldown-plugin` of `.github/workflows/ci.yml`, on the 4 targets.
 
 ## The Rolldown pin

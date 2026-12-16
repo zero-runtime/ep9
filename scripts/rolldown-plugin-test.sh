@@ -12,6 +12,9 @@
 # The ep9c build needs bash scripts/sync-oxc.sh and bash scripts/sync-regress.sh first.
 # The tests write only below target/ (target/tmp/rolldown-plugin-ep9/<pid>-<n>/), nothing below
 # crates/ (the freshness line of ep9 and ep9c counts files there).
+# Time guards: --test-timeout is for each test; --test-force-exit ends a file whose tests are
+# done but whose handles are not; fileGuard in each test file stops the whole file (T1 60 s,
+# T2 180 s), also a hang outside a test.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
@@ -26,7 +29,7 @@ for a in "$@"; do
 done
 
 echo "== T1: tools/rolldown-plugin-ep9/test/unit.test.mjs (node $(node --version))"
-node --test --test-timeout=60000 tools/rolldown-plugin-ep9/test/unit.test.mjs
+node --test --test-force-exit --test-timeout=60000 tools/rolldown-plugin-ep9/test/unit.test.mjs
 if [ "$t1only" = 1 ]; then
   echo "rolldown-plugin-test: T1 PASS (--t1-only)"
   exit 0
@@ -56,5 +59,5 @@ bin="target/$mode/ep9c$exe"
 export EP9C="$nroot/$bin" EP9_ROLLDOWN="$nroot/third_party/rolldown-npm"
 
 echo "== T2: tools/rolldown-plugin-ep9/test/e2e.test.mjs ($bin)"
-node --test --test-timeout=180000 tools/rolldown-plugin-ep9/test/e2e.test.mjs
+node --test --test-force-exit --test-timeout=180000 tools/rolldown-plugin-ep9/test/e2e.test.mjs
 echo "rolldown-plugin-test: PASS (T1, and T2 with the $mode ep9c)"

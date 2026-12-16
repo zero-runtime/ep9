@@ -1,6 +1,7 @@
 // Helpers of the rolldown-plugin-ep9 tests (T1 unit.test.mjs, T2 e2e.test.mjs): case folders
 // under target/tmp/rolldown-plugin-ep9/<pid>-<n>/ (the tests write nothing else), a tree listing
-// with sha256, and withTimeout (a guard for each await that could hang).
+// with sha256, withTimeout (a guard for each await that could hang) and fileGuard (a time limit
+// for the whole file).
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -51,6 +52,20 @@ export function tree(dir) {
   };
   if (fs.existsSync(dir)) walk(dir, "");
   return out.sort();
+}
+
+/**
+ * A time limit for the whole test file: `node --test --test-timeout` limits each test only, so a
+ * hang outside a test (a top-level await) or a handle that a timed-out test leaves would keep the
+ * file running. After `ms` ms the process writes `what` and exits with code 1. The timer is
+ * unref'd: it never keeps a finished file alive.
+ */
+export function fileGuard(ms, what) {
+  const timer = setTimeout(() => {
+    process.stderr.write(`${what}: the test file ran longer than ${ms} ms; stopped\n`);
+    process.exit(1);
+  }, ms);
+  timer.unref();
 }
 
 /** `promise`, or a rejection after `ms` ms that names `what`. */

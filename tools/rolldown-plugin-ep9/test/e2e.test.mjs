@@ -1,11 +1,11 @@
-// node --test --test-timeout=180000 tools/rolldown-plugin-ep9/test/e2e.test.mjs
+// node --test --test-force-exit --test-timeout=180000 tools/rolldown-plugin-ep9/test/e2e.test.mjs
 // T2 of rolldown-plugin-ep9 (README "Tests"): the pinned app of test/app (4 chunks) built by the
 // pinned Rolldown with the plugin and the real ep9c; ep9c inspect reads each unit. Run it through
 // bash scripts/rolldown-plugin-test.sh, which sets
 //   EP9C          the ep9c binary of this tree (built by the script, debug or release)
 //   EP9_ROLLDOWN  third_party/rolldown-npm (bash scripts/sync-rolldown.sh; no fetch here)
-// Guards: each test 120 s; each Rolldown build 90 s (withTimeout); each ep9c and node child 60 s.
-// Case folders: target/tmp/rolldown-plugin-ep9/.
+// Guards: the file 180 s (fileGuard); the Rolldown import 60 s; each test 120 s; each Rolldown
+// build 90 s (withTimeout); each ep9c and node child 60 s. Case folders: target/tmp/rolldown-plugin-ep9/.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,8 +14,9 @@ import { pathToFileURL } from "node:url";
 
 import ep9Units from "../index.mjs";
 import { runProcess } from "../lib/run.mjs";
-import { caseDir, removeCaseDirs, ROOT, sha256, tree, withTimeout } from "./helpers.mjs";
+import { caseDir, fileGuard, removeCaseDirs, ROOT, sha256, tree, withTimeout } from "./helpers.mjs";
 
+fileGuard(180000, "T2 e2e.test.mjs");
 after(removeCaseDirs);
 
 const T = { timeout: 120000 };
@@ -25,7 +26,11 @@ const EXPECTED = JSON.parse(fs.readFileSync(path.join(APP, "expected.json"), "ut
 const EP9C = process.env.EP9C;
 if (!EP9C) throw new Error("e2e: EP9C is not set (run bash scripts/rolldown-plugin-test.sh)");
 const ROLLDOWN_PKG = path.join(process.env.EP9_ROLLDOWN || path.join(ROOT, "third_party", "rolldown-npm"), "node_modules", "rolldown");
-const { rolldown, VERSION } = await import(pathToFileURL(path.join(ROLLDOWN_PKG, "dist", "index.mjs")).href);
+const { rolldown, VERSION } = await withTimeout(
+  import(pathToFileURL(path.join(ROLLDOWN_PKG, "dist", "index.mjs")).href),
+  60000,
+  "the Rolldown import",
+);
 
 // The 2 warning lines of `ep9c build` (crates/ep9c/src/lib.rs, `warning`): the only warnings a
 // build may give. A clean checkout (a VM lane, CI) gives none.
@@ -35,8 +40,9 @@ const EP9C_WARNINGS = [
 ];
 
 /**
- * Builds the app in `cwd` into `dist` (or `dir`, relative to `cwd`) with the plugin. Returns
- * Rolldown's output list. Fails on any warning that is not an ep9c warning line.
+ * Builds the app in `cwd` into `dist` (or `dir`, relative to `cwd`; `dir: null`: no dir and no
+ * file, so Rolldown writes to <cwd>/dist) with the plugin. Returns Rolldown's output list. Fails
+ * on any warning that is not an ep9c warning line.
  */
 async function build(cwd, dist, { input = EXPECTED.input, sourcemap = false, dir = dist } = {}) {
   const warnings = [];
@@ -52,7 +58,7 @@ async function build(cwd, dist, { input = EXPECTED.input, sourcemap = false, dir
     });
     try {
       const out = await bundle.write({
-        dir,
+        ...(dir === null ? {} : { dir }),
         format: "es",
         entryFileNames: "[name].js",
         chunkFileNames: "chunks/[name].js",
@@ -239,6 +245,16 @@ test("a_second_build_replaces_the_units", T, async () => {
     .map(linePath)
     .sort();
   assert.deepEqual(files, [...names.map((n) => `${n}.ep9u`), "units.json"].sort());
+  // No dir and no file: Rolldown writes to <cwd>/dist (here the app copy) and the plugin makes
+  // the units there.
+  const own = path.join(app, "dist");
+  const out4 = await build(app, own, { dir: null });
+  const index4 = await checkUnits(own);
+  assert.deepEqual(
+    index4.units.map((u) => u.file),
+    chunkNames(out4),
+  );
+  assert.equal(index4.units.length, 4);
 });
 
 test("with_sourcemap_the_unit_holds_the_file_text", T, async () => {

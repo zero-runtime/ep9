@@ -1,17 +1,20 @@
-// node --test --test-timeout=60000 tools/rolldown-plugin-ep9/test/unit.test.mjs
+// node --test --test-force-exit --test-timeout=60000 tools/rolldown-plugin-ep9/test/unit.test.mjs
 // T1 of rolldown-plugin-ep9 (README "Tests"): the plugin logic with a fake runner in place of
 // ep9c, a hand-made outputOptions, bundle and plugin context. No Rolldown, no ep9c, no network,
 // no cargo: it runs on any host with node. Case folders: target/tmp/rolldown-plugin-ep9/.
+// Guards: each test 30 s; the file 60 s (fileGuard).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
+import { pathToFileURL } from "node:url";
 
 import ep9Units from "../index.mjs";
-import { runProcess } from "../lib/run.mjs";
+import { findProgram, MAX_OUTPUT, programPath, runProcess } from "../lib/run.mjs";
 import { buildDir, checkOptions, makeUnits, unitsJsonText } from "../lib/units.mjs";
-import { caseDir, removeCaseDirs, ROOT, sha256, tree, withTimeout } from "./helpers.mjs";
+import { caseDir, fileGuard, removeCaseDirs, ROOT, sha256, tree, withTimeout } from "./helpers.mjs";
 
+fileGuard(60000, "T1 unit.test.mjs");
 after(removeCaseDirs);
 
 const T = { timeout: 30000 };
@@ -127,10 +130,16 @@ test("one_unit_for_each_chunk_and_none_for_an_asset", T, async () => {
 });
 
 test("units_json_is_sorted_and_stable", T, async () => {
+  // The import lists are not in code-unit order: units.json keeps Rolldown's order.
   const files = {
-    "main.js": { isEntry: true, imports: ["chunks/s.js", "node:fs", "/abs/ext.js"], dynamicImports: ["chunks/l.js", "https://x/y.js"] },
+    "main.js": {
+      isEntry: true,
+      imports: ["chunks/s.js", "node:fs", "chunks/l.js", "/abs/ext.js"],
+      dynamicImports: ["chunks/z.js", "https://x/y.js", "chunks/l.js"],
+    },
     "chunks/s.js": {},
     "chunks/l.js": { imports: ["chunks/s.js"] },
+    "chunks/z.js": {},
   };
   const a = makeBuild(files);
   const b = makeBuild(files, { reverse: true });
@@ -150,17 +159,17 @@ test("units_json_is_sorted_and_stable", T, async () => {
   assert.equal(index.root, "..");
   assert.deepEqual(
     index.units.map((u) => u.file),
-    ["chunks/l.js", "chunks/s.js", "main.js"],
+    ["chunks/l.js", "chunks/s.js", "chunks/z.js", "main.js"],
   );
   for (const u of index.units) {
     assert.deepEqual(Object.keys(u), ["file", "unit", "sha256", "entry", "imports", "dynamicImports"]);
     assert.equal(u.unit, `${u.file}.ep9u`);
     assert.equal(u.sha256, sha256(fs.readFileSync(path.join(a.dir, ...u.file.split("/")))));
   }
-  const main = index.units[2];
+  const main = index.units[3];
   assert.equal(main.entry, true);
-  assert.deepEqual(main.imports, ["chunks/s.js"]);
-  assert.deepEqual(main.dynamicImports, ["chunks/l.js"]);
+  assert.deepEqual(main.imports, ["chunks/s.js", "chunks/l.js"]);
+  assert.deepEqual(main.dynamicImports, ["chunks/z.js", "chunks/l.js"]);
   assert.equal(index.units[0].entry, false);
   assert.equal(ta, `${JSON.stringify(index, null, 2)}\n`);
   // A nested unit folder: root goes up each part.
@@ -179,6 +188,25 @@ test("nested_and_same_stem_chunks_get_their_own_units", T, async () => {
     const unit = fs.readFileSync(path.join(b.dir, ".ep9u", ...`${name}.ep9u`.split("/")), "utf8");
     assert.ok(unit.endsWith(`export const v = ${JSON.stringify(name)};\n`), name);
   }
+  // A unit name that is the folder of another unit (a.js -> a.js.ep9u; a.js.ep9u/b.js ->
+  // a.js.ep9u/b.js.ep9u), also when only the case differs, and a first folder units.json:
+  // refused before any write, no process started.
+  for (const [names, re] of [
+    [["a.js", "a.js.ep9u/b.js"], /chunk "a\.js\.ep9u\/b\.js": its unit needs the folder \.ep9u\/a\.js\.ep9u, which is the unit of chunk "a\.js"/],
+    [["a.js", "A.JS.EP9U/c/b.js"], /which is the unit of chunk "a\.js"/],
+    [["units.json/x.js"], /chunk "units\.json\/x\.js": its unit needs the folder \.ep9u\/units\.json, which is the index file/],
+  ]) {
+    const c = makeBuild(Object.fromEntries(names.map((n) => [n, {}])));
+    const before = tree(c.root);
+    const g = fakeRunner();
+    await assert.rejects(makeUnits(context(), ES(c.dir), c.bundle, OPTS, g.run), re, names.join(" "));
+    assert.equal(g.calls.length, 0, names.join(" "));
+    assert.deepEqual(tree(c.root), before, names.join(" "));
+  }
+  // A deeper units.json folder is no clash: only the first part names the index.
+  const d = makeBuild({ "x/units.json/y.js": {} });
+  await makeUnits(context(), ES(d.dir), d.bundle, OPTS, fakeRunner().run);
+  assert.ok(fs.existsSync(path.join(d.dir, ".ep9u", "x", "units.json", "y.js.ep9u")));
 });
 
 test("a_name_outside_the_build_directory_is_refused", T, async () => {
@@ -213,13 +241,30 @@ test("the_unit_dir_option_must_stay_inside", T, () => {
   assert.equal(d.strict, true);
   assert.equal(d.timeoutMs, 120000);
   assert.ok(d.jobs >= 1 && d.jobs <= 4);
-  assert.equal(checkOptions({}, { EP9C: "/opt/ep9c" }).ep9c, "/opt/ep9c");
+  assert.equal(checkOptions({}, { EP9C: "/opt/ep9c" }).ep9c, path.resolve("/opt/ep9c"));
   assert.equal(checkOptions({ ep9c: "x" }, { EP9C: "/opt/ep9c" }).ep9c, "x");
   assert.equal(checkOptions({ unitDir: "units/v1" }, {}).unitDir, "units/v1");
+  // A relative ep9c path (option or EP9C) is made absolute from the folder of the call (the process
+  // directory when the plugin is made), not from the build directory where ep9c runs. A bare
+  // name stays a name (runProcess looks it up on PATH).
+  const proj = caseDir();
+  for (const [o, env, want] of [
+    [{ ep9c: "./bin/ep9c" }, {}, path.join(proj, "bin", "ep9c")],
+    [{ ep9c: "bin/ep9c" }, {}, path.join(proj, "bin", "ep9c")],
+    [{}, { EP9C: "../x/ep9c" }, path.join(path.dirname(proj), "x", "ep9c")],
+    [{ ep9c: "ep9c" }, {}, "ep9c"],
+    [{}, { EP9C: "ep9c-dev" }, "ep9c-dev"],
+  ]) {
+    assert.equal(checkOptions(o, env, proj).ep9c, want, JSON.stringify([o, env]));
+  }
+  // The default folder is the process directory.
+  assert.equal(checkOptions({ ep9c: "bin/ep9c" }, {}).ep9c, path.resolve("bin", "ep9c"));
 });
 
 test("an_old_unit_dir_is_replaced_and_a_link_is_refused", T, async (t) => {
+  // An old unit folder of this plugin (it has its units.json): replaced.
   const b = makeBuild({ "a.js": {} });
+  await makeUnits(context(), ES(b.dir), b.bundle, OPTS, fakeRunner().run);
   const old = path.join(b.dir, ".ep9u", "gone", "old.js.ep9u");
   fs.mkdirSync(path.dirname(old), { recursive: true });
   fs.writeFileSync(old, "old");
@@ -229,6 +274,42 @@ test("an_old_unit_dir_is_replaced_and_a_link_is_refused", T, async (t) => {
     fs.readdirSync(path.join(b.dir, ".ep9u")).sort(),
     ["a.js.ep9u", "units.json"],
   );
+  // An empty folder at the unit folder name: used.
+  const e0 = makeBuild({ "a.js": {} });
+  fs.mkdirSync(path.join(e0.dir, ".ep9u"));
+  await makeUnits(context(), ES(e0.dir), e0.bundle, OPTS, fakeRunner().run);
+  assert.deepEqual(fs.readdirSync(path.join(e0.dir, ".ep9u")).sort(), ["a.js.ep9u", "units.json"]);
+  // A folder that the plugin did not make (not empty; no units.json, or one of another format):
+  // refused before any process starts; its files stay.
+  for (const index of [null, '{"format":"other"}\n', "not json\n"]) {
+    const u = makeBuild({ "a.js": {} });
+    fs.mkdirSync(path.join(u.dir, "build"));
+    fs.writeFileSync(path.join(u.dir, "build", "keep.txt"), "keep");
+    if (index !== null) fs.writeFileSync(path.join(u.dir, "build", "units.json"), index);
+    const before = tree(u.root);
+    const g = fakeRunner();
+    await assert.rejects(
+      makeUnits(context(), ES(u.dir), u.bundle, checkOptions({ ep9c: "fake-ep9c", unitDir: "build" }, {}), g.run),
+      /build is not empty and has no units\.json of this plugin/,
+      String(index),
+    );
+    assert.equal(g.calls.length, 0);
+    assert.deepEqual(tree(u.root), before, String(index));
+  }
+  // An asset in the unit folder (unitDir "assets" and Rolldown's default assetFileNames
+  // assets/[name]-[hash][extname]), also when only the case differs: refused, the asset stays.
+  for (const asset of ["assets/style-x.css", "Assets/logo.svg"]) {
+    const v = makeBuild({ "a.js": {} }, { assets: [asset] });
+    const before = tree(v.root);
+    const g = fakeRunner();
+    await assert.rejects(
+      makeUnits(context(), ES(v.dir), v.bundle, checkOptions({ ep9c: "fake-ep9c", unitDir: "assets" }, {}), g.run),
+      /asset ".*" is in the unit folder assets, which each build removes; set another unitDir/,
+      asset,
+    );
+    assert.equal(g.calls.length, 0, asset);
+    assert.deepEqual(tree(v.root), before, asset);
+  }
   if (process.platform === "win32") {
     t.diagnostic("the link part is Unix only");
     return;
@@ -277,11 +358,27 @@ test("the_output_file_form_uses_its_folder", T, async () => {
   assert.equal(buildDir({ dir: "dist" }, b.root), b.dir);
   assert.equal(buildDir({ file: "dist/main.js" }, b.root), b.dir);
   assert.equal(buildDir({ dir: b.dir, file: "x/y.js" }, "/elsewhere"), b.dir);
-  assert.equal(buildDir({}, b.root), null);
   const c = makeBuild({ "main.js": {} });
   await makeUnits(context(), { format: "es", dir: "dist" }, c.bundle, OPTS, fakeRunner().run, c.root);
   assert.ok(fs.existsSync(path.join(c.dir, ".ep9u", "main.js.ep9u")));
-  await assert.rejects(makeUnits(context(), { format: "es" }, c.bundle, OPTS, fakeRunner().run), /no dir and no file/);
+  // No dir and no file: Rolldown writes to <cwd>/dist (its default) and gives writeBundle neither.
+  assert.equal(buildDir({}, b.root), b.dir);
+  const d = makeBuild({ "main.js": {} });
+  await makeUnits(context(), { format: "es" }, d.bundle, OPTS, fakeRunner().run, d.root);
+  assert.deepEqual(fs.readdirSync(path.join(d.dir, ".ep9u")).sort(), ["main.js.ep9u", "units.json"]);
+  // A chunk that is not a file in the build directory (the folder is not where Rolldown wrote):
+  // an error before anything is removed or written; no process starts.
+  const e = makeBuild({ "main.js": {} });
+  fs.mkdirSync(path.join(e.root, "elsewhere", ".ep9u"), { recursive: true });
+  fs.writeFileSync(path.join(e.root, "elsewhere", ".ep9u", "units.json"), '{"format":"ep9-units"}\n');
+  const before = tree(e.root);
+  const g = fakeRunner();
+  await assert.rejects(
+    makeUnits(context(), { format: "es", dir: "elsewhere" }, e.bundle, OPTS, g.run, e.root),
+    /chunk "main\.js" is not a file in the build directory .*elsewhere; no unit is made/,
+  );
+  assert.equal(g.calls.length, 0);
+  assert.deepEqual(tree(e.root), before);
 });
 
 test("an_ep9c_failure_fails_the_build_and_names_the_chunk", T, async () => {
@@ -303,6 +400,23 @@ test("an_ep9c_failure_fails_the_build_and_names_the_chunk", T, async () => {
   };
   await assert.rejects(makeUnits(context(), ES(c.dir), c.bundle, OPTS, run), /no unit for 1 of 1 chunks; the first, a\.js: fake-ep9c cannot start/);
   assert.ok(!fs.existsSync(path.join(c.dir, ".ep9u")));
+  // Exit 0 with no unit file, or with an empty one: a failure too.
+  for (const [what, write] of [
+    ["no unit", () => {}],
+    ["an empty unit", (cwd, out) => fs.writeFileSync(path.join(cwd, out), "")],
+  ]) {
+    const d = makeBuild({ "a.js": {} });
+    const r0 = async (bin, args, { cwd }) => {
+      write(cwd, args[5]);
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    await assert.rejects(
+      makeUnits(context(), ES(d.dir), d.bundle, OPTS, r0),
+      /no unit for 1 of 1 chunks; the first, a\.js: ep9c exit 0, but the unit file is not there or is empty/,
+      what,
+    );
+    assert.ok(!fs.existsSync(path.join(d.dir, ".ep9u")), what);
+  }
 });
 
 test("strict_false_warns_and_lists_no_unit", T, async () => {
@@ -341,6 +455,25 @@ test("a_chunk_that_changes_while_ep9c_runs_is_an_error", T, async () => {
   });
   await assert.rejects(makeUnits(context(), ES(b.dir), b.bundle, OPTS, f.run), /the first, a\.js: the chunk changed while ep9c ran/);
   assert.ok(!fs.existsSync(path.join(b.dir, ".ep9u")));
+  // strict: false: a warning, "unit": null, and the unit that ep9c wrote from the old text is
+  // removed (no unit of a chunk that changed stays).
+  const c = makeBuild({ "a.js": {}, "b.js": {} });
+  const g = fakeRunner({
+    onCall: ({ opts, name }) => {
+      if (name === "a.js") fs.appendFileSync(path.join(opts.cwd, "a.js"), "// changed\n");
+    },
+  });
+  const ctx = context();
+  const index = await makeUnits(ctx, ES(c.dir), c.bundle, checkOptions({ ep9c: "fake-ep9c", strict: false }, {}), g.run);
+  assert.deepEqual(ctx.warnings, ["ep9-units: a.js: no unit: the chunk changed while ep9c ran"]);
+  assert.deepEqual(
+    index.units.map((u) => [u.file, u.unit]),
+    [
+      ["a.js", null],
+      ["b.js", "b.js.ep9u"],
+    ],
+  );
+  assert.deepEqual(fs.readdirSync(path.join(c.dir, ".ep9u")).sort(), ["b.js.ep9u", "units.json"]);
 });
 
 test("the_runner_stops_a_child_at_the_time_limit", T, async () => {
@@ -362,6 +495,68 @@ test("the_runner_stops_a_child_at_the_time_limit", T, async () => {
   );
   assert.deepEqual(r, { code: 3, stdout: "", stderr: "in 0" });
   await assert.rejects(runProcess(path.join(ROOT, "no-such-ep9c"), [], { cwd: ROOT, timeoutMs: 5000 }), /cannot start/);
+  // The output limit is MAX_OUTPUT (4 MiB), not node's default of 1 MiB: 2 MiB passes, 5 MiB stops.
+  const write = (n) => ["-e", `process.stdout.write("x".repeat(${n}))`];
+  const big = await withTimeout(runProcess(process.execPath, write(2 * 1024 * 1024), { cwd: ROOT, timeoutMs: 20000 }), 30000, "runProcess");
+  assert.equal(big.code, 0);
+  assert.equal(big.stdout.length, 2 * 1024 * 1024);
+  assert.equal(MAX_OUTPUT, 4 * 1024 * 1024);
+  await assert.rejects(
+    withTimeout(runProcess(process.execPath, write(5 * 1024 * 1024), { cwd: ROOT, timeoutMs: 20000 }), 30000, "runProcess"),
+    /wrote more than 4194304 bytes of output; stopped/,
+  );
+  // A bare name is looked up in the absolute folders of PATH only, never in the cwd of the run.
+  const pdir = caseDir();
+  const prog = (dir, mode) => {
+    const p = path.join(dir, process.platform === "win32" ? "fake-prog.exe" : "fake-prog");
+    fs.writeFileSync(p, "", { mode });
+    return p;
+  };
+  const noExec = path.join(pdir, "noexec");
+  const good = path.join(pdir, "good");
+  const cwdDir = path.join(pdir, "cwd");
+  for (const d of [noExec, good, cwdDir]) fs.mkdirSync(d);
+  prog(noExec, 0o644);
+  const want = prog(good, 0o755);
+  prog(cwdDir, 0o755);
+  const sep = process.platform === "win32" ? ";" : ":";
+  // A relative entry that names a folder with the program (from the process directory): skipped.
+  const rel = path.relative(process.cwd(), cwdDir);
+  assert.ok(!path.isAbsolute(rel) && rel !== "", rel);
+  const PATH = ["", ".", rel, ...(process.platform === "win32" ? [] : [noExec]), good].join(sep);
+  assert.equal(findProgram("fake-prog", { PATH }), want);
+  assert.equal(findProgram("fake-prog", { PATH: ["", ".", rel].join(sep) }), null);
+  assert.equal(findProgram("fake-prog", {}), null);
+  await assert.rejects(
+    runProcess(`ep9c-no-such-${process.pid}`, [], { cwd: cwdDir, timeoutMs: 5000 }),
+    /ep9c-no-such-\d+ cannot start: not found in the absolute folders of PATH/,
+  );
+  // A path with a separator is made absolute from the process directory, not from the cwd.
+  assert.equal(programPath("./bin/ep9c", pdir), path.join(pdir, "bin", "ep9c"));
+  assert.equal(programPath("ep9c", pdir), "ep9c");
+  // The file guard of the tests (helpers.mjs) stops a file that hangs with a live handle.
+  const helpers = pathToFileURL(path.join(ROOT, "tools", "rolldown-plugin-ep9", "test", "helpers.mjs")).href;
+  const hang = `import { fileGuard } from ${JSON.stringify(helpers)}; fileGuard(500, "probe"); setInterval(() => {}, 1000); await new Promise(() => {});`;
+  const t1 = Date.now();
+  const gr = await withTimeout(
+    runProcess(process.execPath, ["--input-type=module", "-e", hang], { cwd: ROOT, timeoutMs: 20000 }),
+    30000,
+    "fileGuard probe",
+  );
+  assert.deepEqual(gr, { code: 1, stdout: "", stderr: "probe: the test file ran longer than 500 ms; stopped\n" });
+  assert.ok(Date.now() - t1 < 10000, `stopped after ${Date.now() - t1} ms`);
+  // The guard never keeps a finished file alive.
+  const t2 = Date.now();
+  const done = await withTimeout(
+    runProcess(process.execPath, ["--input-type=module", "-e", `import { fileGuard } from ${JSON.stringify(helpers)}; fileGuard(30000, "probe");`], {
+      cwd: ROOT,
+      timeoutMs: 20000,
+    }),
+    30000,
+    "fileGuard probe",
+  );
+  assert.deepEqual(done, { code: 0, stdout: "", stderr: "" });
+  assert.ok(Date.now() - t2 < 10000, `ended after ${Date.now() - t2} ms`);
 });
 
 test("kr2_only_chunk_files_reach_ep9c", T, async () => {
@@ -384,6 +579,12 @@ test("kr2_only_chunk_files_reach_ep9c", T, async () => {
   assert.deepEqual(seen.sort(), ["./-dash.js", "./chunks/a.js", "./main.js"]);
   for (const c of f.calls) assert.equal(c.argc, 3);
   assert.deepEqual(OUTSIDE(tree(b.dir)), before, "the files outside .ep9u do not change");
+  // A relative ep9c path of the project folder reaches the runner as an absolute path (ep9c runs
+  // with cwd = the build directory, so a relative one would name a file there).
+  const g = fakeRunner();
+  await makeUnits(context(), ES(b.dir), b.bundle, checkOptions({ ep9c: "./bin/ep9c", jobs: 2 }, {}, b.root), g.run);
+  assert.equal(g.calls.length, 3);
+  for (const c of g.calls) assert.equal(c.bin, path.join(b.root, "bin", "ep9c"));
 });
 
 test("jobs_bounds_the_processes_at_one_time", T, async () => {

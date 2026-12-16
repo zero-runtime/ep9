@@ -4,9 +4,13 @@
 //
 //   writeBundle(outputOptions, bundle)          after Rolldown wrote every file
 //     format not es ............ one warning, no file
-//     outDir ................... dir, or the folder of file; a relative one from the build's cwd
-//     names .................... every chunk name checked before any write (one bad: error)
-//     <outDir>/<unitDir> ....... a link or not a folder: error; else removed and made again
+//     outDir ................... dir, or the folder of file, else dist (Rolldown's default); a
+//                                relative one from the build's cwd; each chunk file must be there
+//     names .................... every chunk name checked before any write (one bad: error); no
+//                                chunk or asset in the unit folder; no unit name is the folder
+//                                of another unit
+//     <outDir>/<unitDir> ....... a link or not a folder: error; not empty and no units.json of
+//                                this plugin: error (it is not the plugin's); else removed and made again
 //     each chunk, <= jobs at once:
 //       sha256(file) -> ep9c build --bytecode ./<file> --module -o ./<unitDir>/<file>.ep9u
 //                    -> exit 0, the same sha256, a unit file that is not empty
@@ -19,6 +23,9 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+
+// A pure function of lib/run.mjs (it starts no process): how the ep9c option names a program.
+import { programPath } from "./run.mjs";
 
 /** The plugin name (Rolldown shows it with each warning and error). */
 export const PLUGIN_NAME = "ep9-units";
@@ -58,9 +65,10 @@ function integerIn(name, v, lo, hi) {
 
 /**
  * The options with their defaults (README "Options"). Throws a TypeError for an unknown name or
- * a bad value, so the plugin is not made.
+ * a bad value, so the plugin is not made. `cwd`: the folder a relative ep9c path is resolved from
+ * (the process directory when the plugin is made).
  */
-export function checkOptions(options, env = process.env) {
+export function checkOptions(options, env = process.env, cwd = process.cwd()) {
   const o = options === undefined ? {} : options;
   if (o === null || typeof o !== "object" || Array.isArray(o)) {
     throw new TypeError(`${PLUGIN_NAME}: the options must be an object`);
@@ -71,10 +79,11 @@ export function checkOptions(options, env = process.env) {
     }
   }
   const given = (k) => o[k] !== undefined;
-  const ep9c = given("ep9c") ? o.ep9c : env.EP9C || "ep9c";
-  if (typeof ep9c !== "string" || ep9c === "") {
+  const ep9cGiven = given("ep9c") ? o.ep9c : env.EP9C || "ep9c";
+  if (typeof ep9cGiven !== "string" || ep9cGiven === "") {
     throw new TypeError(`${PLUGIN_NAME}: option ep9c must be a string that is not empty`);
   }
+  const ep9c = programPath(ep9cGiven, cwd);
   const unitDir = given("unitDir") ? o.unitDir : ".ep9u";
   const bad = badRelPath(unitDir);
   if (bad !== null) {
@@ -93,27 +102,44 @@ export function checkOptions(options, env = process.env) {
   return Object.freeze({ ep9c, unitDir, jobs, strict, timeoutMs });
 }
 
+/** Rolldown's output dir when the output has no dir and no file (its OutputOptions.dir default). */
+export const DEFAULT_DIR = "dist";
+
 /**
- * The build directory: `outputOptions.dir`, else the folder of `outputOptions.file`; a relative
- * one from `cwd` (Rolldown resolves them from the build's `cwd` option). null when neither is set.
+ * The build directory: `outputOptions.dir`, else the folder of `outputOptions.file`, else
+ * DEFAULT_DIR (Rolldown writes there when neither is set and gives writeBundle neither); a
+ * relative one from `cwd` (Rolldown resolves them from the build's `cwd` option).
  */
 export function buildDir(outputOptions, cwd = process.cwd()) {
   const base = path.resolve(cwd);
   const { dir, file } = outputOptions;
   if (typeof dir === "string" && dir !== "") return path.resolve(base, dir);
   if (typeof file === "string" && file !== "") return path.dirname(path.resolve(base, file));
-  return null;
+  return path.resolve(base, DEFAULT_DIR);
 }
+
+/** True when `nameKey` (a lower-case `/` name) is the folder `dirKey` or is below it. */
+const inFolder = (nameKey, dirKey) => nameKey === dirKey || nameKey.startsWith(`${dirKey}/`);
 
 /**
  * One plan entry for each chunk of `bundle` (assets get none), sorted by file name. Throws an
- * Error (no file written, no process started) when a name is not a safe relative path, is in
- * the unit folder (also when only the case differs), or resolves outside `outDir`.
+ * Error (no file written, no process started) when a chunk name is not a safe relative path,
+ * resolves outside `outDir`, or has a unit whose name is the folder of another unit (a.js and
+ * a.js.ep9u/b.js), or when a chunk or an asset is in the unit folder, which each build removes.
+ * Names are compared without case (the macOS and Windows defaults).
  */
 export function planUnits(outDir, bundle, opts) {
-  const chunks = Object.values(bundle).filter((o) => o !== null && typeof o === "object" && o.type === "chunk");
-  chunks.sort((a, b) => byCodeUnits(a.fileName, b.fileName));
+  const entries = Object.values(bundle).filter((o) => o !== null && typeof o === "object");
   const unitKey = opts.unitDir.toLowerCase();
+  for (const o of entries) {
+    if (o.type !== "chunk" && typeof o.fileName === "string" && inFolder(o.fileName.toLowerCase(), unitKey)) {
+      throw new Error(
+        `${PLUGIN_NAME}: asset ${JSON.stringify(o.fileName)} is in the unit folder ${opts.unitDir}, which each build removes; set another unitDir; no unit is made`,
+      );
+    }
+  }
+  const chunks = entries.filter((o) => o.type === "chunk");
+  chunks.sort((a, b) => byCodeUnits(a.fileName, b.fileName));
   const unitRoot = path.join(outDir, ...opts.unitDir.split("/"));
   const names = new Set();
   const plan = [];
@@ -121,8 +147,7 @@ export function planUnits(outDir, bundle, opts) {
     const file = c.fileName;
     const bad = badRelPath(file);
     if (bad !== null) throw new Error(`${PLUGIN_NAME}: chunk ${JSON.stringify(file)} ${bad}; no unit is made`);
-    const key = file.toLowerCase();
-    if (key === unitKey || key.startsWith(`${unitKey}/`)) {
+    if (inFolder(file.toLowerCase(), unitKey)) {
       throw new Error(`${PLUGIN_NAME}: chunk ${JSON.stringify(file)} is in the unit folder ${opts.unitDir}; no unit is made`);
     }
     const abs = path.resolve(outDir, ...file.split("/"));
@@ -140,6 +165,25 @@ export function planUnits(outDir, bundle, opts) {
       imports: Array.isArray(c.imports) ? c.imports : [],
       dynamicImports: Array.isArray(c.dynamicImports) ? c.dynamicImports : [],
     });
+  }
+  // A unit is a file in the unit folder; no folder on the way to another unit may have its name
+  // (a.js -> a.js.ep9u, a.js.ep9u/b.js -> a.js.ep9u/b.js.ep9u), and no first folder may be
+  // units.json (the index file).
+  const unitOf = new Map(plan.map((p) => [p.unit.toLowerCase(), p.file]));
+  for (const p of plan) {
+    const parts = p.unit.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const folder = parts.slice(0, i).join("/");
+      const key = folder.toLowerCase();
+      let what = null;
+      if (unitOf.has(key)) what = `the unit of chunk ${JSON.stringify(unitOf.get(key))}`;
+      else if (i === 1 && key === UNITS_JSON) what = "the index file";
+      if (what !== null) {
+        throw new Error(
+          `${PLUGIN_NAME}: chunk ${JSON.stringify(p.file)}: its unit needs the folder ${opts.unitDir}/${folder}, which is ${what}; no unit is made`,
+        );
+      }
+    }
   }
   // Only names of chunks of this bundle: an external id can be an absolute path.
   for (const p of plan) {
@@ -177,12 +221,24 @@ export function unitsJsonText(entries, opts) {
   return `${JSON.stringify(index, null, 2)}\n`;
 }
 
+/** True when `<unitRoot>/units.json` is an index of this plugin (its format field). */
+async function hasOwnIndex(unitRoot) {
+  try {
+    return JSON.parse(await fs.readFile(path.join(unitRoot, UNITS_JSON), "utf8"))?.format === "ep9-units";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Removes `<outDir>/<unitDir>` and makes it again, empty. Refuses (fail) when the unit folder or a
- * folder on its way is a link or not a folder: the plugin never follows a link out of outDir.
+ * folder on its way is a link or not a folder (the plugin never follows a link out of outDir), and
+ * when the unit folder is not empty and has no units.json of this plugin: the plugin removes only
+ * a unit folder that it made (a strict build that fails leaves none).
  */
 async function freshUnitDir(outDir, unitDir, fail) {
   let cur = outDir;
+  let exists = false;
   for (const part of unitDir.split("/")) {
     cur = path.join(cur, part);
     let st = null;
@@ -191,12 +247,18 @@ async function freshUnitDir(outDir, unitDir, fail) {
     } catch (e) {
       if (e.code !== "ENOENT") throw e;
     }
+    exists = st !== null;
     if (st === null) break;
     if (st.isSymbolicLink() || !st.isDirectory()) {
       fail(`${PLUGIN_NAME}: ${cur} is a link or not a folder; units are written only in a real folder below the build directory`);
     }
   }
   const unitRoot = path.join(outDir, ...unitDir.split("/"));
+  if (exists && (await fs.readdir(unitRoot)).length > 0 && !(await hasOwnIndex(unitRoot))) {
+    fail(
+      `${PLUGIN_NAME}: ${unitRoot} is not empty and has no ${UNITS_JSON} of this plugin; it removes only a unit folder that it made: remove the folder or set another unitDir`,
+    );
+  }
   await fs.rm(unitRoot, { recursive: true, force: true });
   await fs.mkdir(unitRoot, { recursive: true });
   return unitRoot;
@@ -272,12 +334,18 @@ export async function makeUnits(ctx, outputOptions, bundle, opts, run, cwd = pro
     return null;
   }
   const outDir = buildDir(outputOptions, cwd);
-  if (outDir === null) fail(`${PLUGIN_NAME}: the output has no dir and no file`);
   let plan;
   try {
     plan = planUnits(outDir, bundle, opts);
   } catch (e) {
     fail(e.message);
+  }
+  // Each chunk file is in outDir before anything is removed or written (the folder is right).
+  for (const p of plan) {
+    const st = await fs.stat(p.abs).catch(() => null);
+    if (st === null || !st.isFile()) {
+      fail(`${PLUGIN_NAME}: chunk ${JSON.stringify(p.file)} is not a file in the build directory ${outDir}; no unit is made`);
+    }
   }
   const unitRoot = await freshUnitDir(outDir, opts.unitDir, fail);
 
