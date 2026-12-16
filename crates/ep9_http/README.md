@@ -25,6 +25,12 @@ is in `tests/support/vecfile.rs`. Each case runs whole, in every cut and byte by
 | `node-parser.vec` | Node.js `test/parallel/test-http-parser.js` (its request cases) at 193c052e408b17c35a6c867858c16bcdfe89f5da (v26.14.0) | MIT (Node.js); the file keeps the Joyent header of its source; the licence text is in `THIRD-PARTY-LICENSE`, entry "Node.js (MIT)" |
 | `node-reject.vec` | Node.js `test/parallel`, 12 server-side refusal tests (each case names its file and lines), at the same commit | MIT (Node.js), as above |
 | `ep9-extra.vec` | ep9's own cases (each rule F1 to F21) | ep9 (MIT OR Apache-2.0) |
+| `llhttp-<name>.vec` (10 files) | llhttp `test/request/<name>.md` at v9.4.4 (82755cf32a23b88c87ac8ef9b8bec649fb06ddf5): the cases of type `request`; made by `data/port-llhttp.py` (`--check <llhttp clone>` compares) | MIT (llhttp, "Copyright © 2018 Fedor Indutny"); the licence text is in `THIRD-PARTY-LICENSE`, entry "llhttp (MIT)" |
 
 A case marked `@differs` expects what ep9 does where its source expects another result; the
-mark names the ep9 rule.
+mark names the ep9 rule. `port-llhttp.py` skips the lenient, pause, skip-body and finish cases
+of llhttp, each by a named list with its reason (it prints them); an llhttp error is
+`@want reject any` (llhttp gives no status code).
+
+`data/make-seeds.py` writes the seeds of the fuzz target `http_feed` from these files
+(`fuzz/seeds/http_feed/`; `--check` compares the committed blobs).

@@ -1,0 +1,100 @@
+# Copyright © 2018 Fedor Indutny. MIT License: the licence text is in THIRD-PARTY-LICENSE,
+# entry "llhttp (MIT)".
+# Ported for ep9 from llhttp test/request/uri.md at 82755cf32a23b88c87ac8ef9b8bec649fb06ddf5
+# Made by crates/ep9_http/data/port-llhttp.py from that file (do not edit by hand): the
+# request cases, as input bytes and the events that ep9_http must give.
+
+@file-opt host=off
+
+@case quotes-in-uri
+@src test/request/uri.md:4-25
+@in GET /with_"lovely"_quotes?foo=\\"bar\\" HTTP/1.1\r\n
+@in \r\n
+@want head GET /with_"lovely"_quotes?foo=\\"bar\\" HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case query-url-with-question-mark
+@src test/request/uri.md:27-50
+@in GET /test.cgi?foo=bar?baz HTTP/1.1\r\n
+@in \r\n
+@want head GET /test.cgi?foo=bar?baz HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case host-terminated-by-a-query-string
+@src test/request/uri.md:52-73
+@in GET http://hypnotoad.org?hail=all HTTP/1.1\r\n
+@in \r\n
+@in \r\n
+@want head GET http://hypnotoad.org?hail=all HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case host-port-terminated-by-a-query-string
+@src test/request/uri.md:75-96
+@in GET http://hypnotoad.org:1234?hail=all HTTP/1.1\r\n
+@in \r\n
+@want head GET http://hypnotoad.org:1234?hail=all HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case query-url-with-vertical-bar-character
+@src test/request/uri.md:98-123
+@in GET /test.cgi?query=| HTTP/1.1\r\n
+@in \r\n
+@want head GET /test.cgi?query=| HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case host-port-terminated-by-a-space
+@src test/request/uri.md:125-146
+@in GET http://hypnotoad.org:1234 HTTP/1.1\r\n
+@in \r\n
+@want head GET http://hypnotoad.org:1234 HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case disallow-utf-8-in-uri-path-in-strict-mode
+@src test/request/uri.md:148-163
+@in GET /\xce\xb4\xc2\xb6/\xce\xb4t/pope?q=1#narf HTTP/1.1\r\n
+@in Host: github.com\r\n
+@in \r\n
+@differs F20: target bytes 0x80-0xFF in valid UTF-8 are taken (httparse; the target is opaque)
+@want head GET /\xce\xb4\xc2\xb6/\xce\xb4t/pope?q=1#narf HTTP/1.1 body=none keep=1
+@want hdr Host: github.com
+@want needmore
+@end
+
+@case fragment-in-uri
+@src test/request/uri.md:165-186
+@in GET /forums/1/topics/2375?page=1#posts-17408 HTTP/1.1\r\n
+@in \r\n
+@want head GET /forums/1/topics/2375?page=1#posts-17408 HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case underscore-in-hostname
+@src test/request/uri.md:188-220
+@in CONNECT home_0.netscape.com:443 HTTP/1.0\r\n
+@in User-agent: Mozilla/1.1N\r\n
+@in Proxy-authorization: basic aGVsbG86d29ybGQ=\r\n
+@in \r\n
+@differs F21: CONNECT gives 400 (llhttp pauses on CONNECT)
+@want reject 400
+@end
+
+@case host-port-and-basic-auth
+@src test/request/uri.md:222-243
+@in GET http://a%12:b!&*$@hypnotoad.org:1234/toto HTTP/1.1\r\n
+@in \r\n
+@want head GET http://a%12:b!&*$@hypnotoad.org:1234/toto HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case space-in-uri
+@src test/request/uri.md:245-262
+@in GET /foo bar/ HTTP/1.1\r\n
+@in \r\n
+@want reject any
+@end

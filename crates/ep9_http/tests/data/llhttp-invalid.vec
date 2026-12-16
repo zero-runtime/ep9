@@ -1,0 +1,227 @@
+# Copyright © 2018 Fedor Indutny. MIT License: the licence text is in THIRD-PARTY-LICENSE,
+# entry "llhttp (MIT)".
+# Ported for ep9 from llhttp test/request/invalid.md at 82755cf32a23b88c87ac8ef9b8bec649fb06ddf5
+# Made by crates/ep9_http/data/port-llhttp.py from that file (do not edit by hand): the
+# request cases, as input bytes and the events that ep9_http must give.
+
+@file-opt host=off
+
+@case ice-protocol-and-get-method
+@src test/request/invalid.md:4-23
+@in GET /music/sweet/music ICE/1.0\r\n
+@in Host: example.com\r\n
+@in \r\n
+@want reject any
+@end
+
+@case ice-protocol-but-not-really
+@src test/request/invalid.md:25-43
+@in GET /music/sweet/music IHTTP/1.0\r\n
+@in Host: example.com\r\n
+@in \r\n
+@want reject any
+@end
+
+@case rtsp-protocol-and-put-method
+@src test/request/invalid.md:45-64
+@in PUT /music/sweet/music RTSP/1.0\r\n
+@in Host: example.com\r\n
+@in \r\n
+@want reject any
+@end
+
+@case http-protocol-and-announce-method
+@src test/request/invalid.md:66-85
+@in ANNOUNCE /music/sweet/music HTTP/1.0\r\n
+@in Host: example.com\r\n
+@in \r\n
+@differs F20: any token is a method (llhttp knows a fixed list of methods)
+@want head ANNOUNCE /music/sweet/music HTTP/1.0 body=none keep=0
+@want hdr Host: example.com
+@want close
+@end
+
+@case headers-separated-by-cr
+@src test/request/invalid.md:87-111
+@in GET / HTTP/1.1\r\n
+@in Foo: 1\rBar: 2\r\n
+@in \r\n
+@want reject any
+@end
+
+@case headers-separated-by-lf
+@src test/request/invalid.md:113-145
+@in POST / HTTP/1.1\r\n
+@in Host: localhost:5000\r\n
+@in x:x\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@in 1\r\n
+@in A\r\n
+@in 0\r\n
+@want reject any
+@end
+
+@case headers-separated-by-dummy-characters
+@src test/request/invalid.md:147-178
+@in GET / HTTP/1.1\r\n
+@in Connection: close\r\n
+@in Host: a\r\n
+@in \rZGET /evil: HTTP/1.1\r\n
+@in Host: a\r\n
+@want reject any
+@end
+
+@case empty-headers-separated-by-cr
+@src test/request/invalid.md:216-252
+@in POST / HTTP/1.1\r\n
+@in Connection: Close\r\n
+@in Host: localhost:5000\r\n
+@in x:\rTransfer-Encoding: chunked\r\n
+@in \r\n
+@in 1\r\n
+@in A\r\n
+@in 0\r\n
+@want reject any
+@end
+
+@case empty-headers-separated-by-lf
+@src test/request/invalid.md:254-285
+@in POST / HTTP/1.1\r\n
+@in Host: localhost:5000\r\n
+@in x:\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@in 1\r\n
+@in A\r\n
+@in 0\r\n
+@want reject any
+@end
+
+@case invalid-header-token-1
+@src test/request/invalid.md:287-308
+@in GET / HTTP/1.1\r\n
+@in Fo@: Failure\r\n
+@in \r\n
+@want reject any
+@end
+
+@case invalid-header-token-2
+@src test/request/invalid.md:310-331
+@in GET / HTTP/1.1\r\n
+@in Foo\x01\test: Bar\r\n
+@in \r\n
+@want reject any
+@end
+
+@case invalid-header-token-3
+@src test/request/invalid.md:333-354
+@in GET / HTTP/1.1\r\n
+@in : Bar\r\n
+@in \r\n
+@want reject any
+@end
+
+@case invalid-method
+@src test/request/invalid.md:356-370
+@in MKCOLA / HTTP/1.1\r\n
+@in \r\n
+@differs F20: any token is a method (llhttp knows a fixed list of methods)
+@want head MKCOLA / HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case illegal-header-field-name-line-folding
+@src test/request/invalid.md:372-394
+@in GET / HTTP/1.1\r\n
+@in name\r\n
+@in  : value\r\n
+@in \r\n
+@want reject any
+@end
+
+@case corrupted-connection-header
+@src test/request/invalid.md:396-423
+@in GET / HTTP/1.1\r\n
+@in Host: www.example.com\r\n
+@in Connection\r\x1b5\xc3\x95eep-Alive\r\n
+@in Accept-Encoding: gzip\r\n
+@in \r\n
+@want reject any
+@end
+
+@case corrupted-header-name
+@src test/request/invalid.md:425-452
+@in GET / HTTP/1.1\r\n
+@in Host: www.example.com\r\n
+@in X-Some-Header\r\x1b5\xc3\x95eep-Alive\r\n
+@in Accept-Encoding: gzip\r\n
+@in \r\n
+@want reject any
+@end
+
+@case missing-cr-between-headers
+@src test/request/invalid.md:454-488
+@in GET / HTTP/1.1\r\n
+@in Host: localhost\r\n
+@in Dummy: x\n
+@in Content-Length: 23\r\n
+@in \r\n
+@in GET / HTTP/1.1\r\n
+@in Dummy: GET /admin HTTP/1.1\r\n
+@in Host: localhost\r\n
+@in \r\n
+@want reject any
+@end
+
+@case invalid-http-version
+@src test/request/invalid.md:490-507
+@in GET / HTTP/5.6
+@differs order of decision: the head parse runs when the empty line has come; the input stops before it, so the Conn waits (llhttp refuses at the byte)
+@want needmore
+@end
+
+@case invalid-space-after-start-line
+@src test/request/invalid.md:509-528
+@in GET / HTTP/1.1\r\n
+@in  Host: foo
+@differs order of decision: the head parse runs when the empty line has come; the input stops before it, so the Conn waits (llhttp refuses at the byte)
+@want needmore
+@end
+
+@case only-lfs-present
+@src test/request/invalid.md:531-566
+@in POST / HTTP/1.1\n
+@in Transfer-Encoding: chunked\n
+@in Trailer: Baz\r\n
+@in Foo: abc\n
+@in Bar: def\n
+@in \n
+@in 1\n
+@in A\n
+@in 1;abc\n
+@in B\n
+@in 1;def=ghi\n
+@in C\n
+@in 1;jkl="mno"\n
+@in D\n
+@in 0\n
+@in \n
+@in Baz: ghi\n
+@in \n
+@in \\
+@want reject any
+@end
+
+@case spaces-before-headers
+@src test/request/invalid.md:650-684
+@in POST /hello HTTP/1.1\r\n
+@in Host: localhost\r\n
+@in Foo: bar\r\n
+@in  Content-Length: 38\r\n
+@in \r\n
+@in GET /bye HTTP/1.1\r\n
+@in Host: localhost\r\n
+@in \r\n
+@want reject any
+@end

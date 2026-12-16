@@ -1,0 +1,183 @@
+# Copyright © 2018 Fedor Indutny. MIT License: the licence text is in THIRD-PARTY-LICENSE,
+# entry "llhttp (MIT)".
+# Ported for ep9 from llhttp test/request/sample.md at 82755cf32a23b88c87ac8ef9b8bec649fb06ddf5
+# Made by crates/ep9_http/data/port-llhttp.py from that file (do not edit by hand): the
+# request cases, as input bytes and the events that ep9_http must give.
+
+@file-opt host=off
+
+@case simple-request
+@src test/request/sample.md:6-37
+@in OPTIONS /url HTTP/1.1\r\n
+@in Header1: Value1\r\n
+@in Header2:\t Value2\r\n
+@in \r\n
+@want head OPTIONS /url HTTP/1.1 body=none keep=1
+@want hdr Header1: Value1
+@want hdr Header2: Value2
+@want needmore
+@end
+
+@case request-with-method-starting-with-h
+@src test/request/sample.md:39-65
+@in HEAD /url HTTP/1.1\r\n
+@in \r\n
+@want head HEAD /url HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case curl-get
+@src test/request/sample.md:67-103
+@in GET /test HTTP/1.1\r\n
+@in User-Agent: curl/7.18.0 (i486-pc-linux-gnu) libcurl/7.18.0 OpenSSL/0.9.8g zlib/1.2.3.3 libidn/1.1\r\n
+@in Host: 0.0.0.0=5000\r\n
+@in Accept: */*\r\n
+@in \r\n
+@want head GET /test HTTP/1.1 body=none keep=1
+@want hdr User-Agent: curl/7.18.0 (i486-pc-linux-gnu) libcurl/7.18.0 OpenSSL/0.9.8g zlib/1.2.3.3 libidn/1.1
+@want hdr Host: 0.0.0.0=5000
+@want hdr Accept: */*
+@want needmore
+@end
+
+@case firefox-get
+@src test/request/sample.md:105-166
+@in GET /favicon.ico HTTP/1.1\r\n
+@in Host: 0.0.0.0=5000\r\n
+@in User-Agent: Mozilla/5.0 (X11; U; Linux i686; en-US; rv:1.9) Gecko/2008061015 Firefox/3.0\r\n
+@in Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n
+@in Accept-Language: en-us,en;q=0.5\r\n
+@in Accept-Encoding: gzip,deflate\r\n
+@in Accept-Charset: ISO-8859-1,utf-8;q=0.7,*;q=0.7\r\n
+@in Keep-Alive: 300\r\n
+@in Connection: keep-alive\r\n
+@in \r\n
+@want head GET /favicon.ico HTTP/1.1 body=none keep=1
+@want hdr Host: 0.0.0.0=5000
+@want hdr User-Agent: Mozilla/5.0 (X11; U; Linux i686; en-US; rv:1.9) Gecko/2008061015 Firefox/3.0
+@want hdr Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8
+@want hdr Accept-Language: en-us,en;q=0.5
+@want hdr Accept-Encoding: gzip,deflate
+@want hdr Accept-Charset: ISO-8859-1,utf-8;q=0.7,*;q=0.7
+@want hdr Keep-Alive: 300
+@want hdr Connection: keep-alive
+@want needmore
+@end
+
+@case dumbpack
+@src test/request/sample.md:168-194
+@in GET /dumbpack HTTP/1.1\r\n
+@in aaaaaaaaaaaaa:++++++++++\r\n
+@in \r\n
+@want head GET /dumbpack HTTP/1.1 body=none keep=1
+@want hdr aaaaaaaaaaaaa: ++++++++++
+@want needmore
+@end
+
+@case no-headers-and-no-body
+@src test/request/sample.md:196-217
+@in GET /get_no_headers_no_body/world HTTP/1.1\r\n
+@in \r\n
+@want head GET /get_no_headers_no_body/world HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case one-header-and-no-body
+@src test/request/sample.md:219-245
+@in GET /get_one_header_no_body HTTP/1.1\r\n
+@in Accept: */*\r\n
+@in \r\n
+@want head GET /get_one_header_no_body HTTP/1.1 body=none keep=1
+@want hdr Accept: */*
+@want needmore
+@end
+
+@case apache-bench-get
+@src test/request/sample.md:247-286
+@in GET /test HTTP/1.0\r\n
+@in Host: 0.0.0.0:5000\r\n
+@in User-Agent: ApacheBench/2.3\r\n
+@in Accept: */*\r\n
+@in \r\n
+@want head GET /test HTTP/1.0 body=none keep=0
+@want hdr Host: 0.0.0.0:5000
+@want hdr User-Agent: ApacheBench/2.3
+@want hdr Accept: */*
+@want close
+@end
+
+@case prefix-newline
+@src test/request/sample.md:288-312
+@in \r\n
+@in GET /test HTTP/1.1\r\n
+@in \r\n
+@want head GET /test HTTP/1.1 body=none keep=1
+@want needmore
+@end
+
+@case no-http-version
+@src test/request/sample.md:314-331
+@in GET /\r\n
+@in \r\n
+@differs F20: a request line with no version (HTTP/0.9) gives 400
+@want reject 400
+@end
+
+@case line-folding-in-header-value-with-lf
+@src test/request/sample.md:394-430
+@in GET / HTTP/1.1\r\n
+@in Line1:   abc\n
+@in \tdef\n
+@in  ghi\n
+@in \t\tjkl\n
+@in   mno \n
+@in \t \tqrs\n
+@in Line2: \t line2\t\n
+@in Line3:\n
+@in  line3\n
+@in Line4: \n
+@in  \n
+@in Connection:\n
+@in  close\n
+@in \n
+@want reject any
+@end
+
+@case no-lf-after-cr
+@src test/request/sample.md:432-452
+@in GET / HTTP/1.1\rLine: 1\r\n
+@want reject any
+@end
+
+@case request-starting-with-crlf
+@src test/request/sample.md:478-504
+@in \r\n
+@in GET /url HTTP/1.1\r\n
+@in Header1: Value1\r\n
+@in \r\n
+@want head GET /url HTTP/1.1 body=none keep=1
+@want hdr Header1: Value1
+@want needmore
+@end
+
+@case extended-characters
+@src test/request/sample.md:506-534
+@in GET / HTTP/1.1\r\n
+@in Test: D\xc3\xbcsseldorf\r\n
+@in \r\n
+@want head GET / HTTP/1.1 body=none keep=1
+@want hdr Test: D\xc3\xbcsseldorf
+@want needmore
+@end
+
+@case 255-ascii-in-header-value
+@src test/request/sample.md:536-569
+@in OPTIONS /url HTTP/1.1\r\n
+@in Header1: Value1\r\n
+@in Header2: \xc3\xbfValue2\r\n
+@in \r\n
+@want head OPTIONS /url HTTP/1.1 body=none keep=1
+@want hdr Header1: Value1
+@want hdr Header2: \xc3\xbfValue2
+@want needmore
+@end

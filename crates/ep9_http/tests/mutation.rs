@@ -5,7 +5,7 @@
 //! fed whole and in random cuts.
 //!
 //! ```text
-//! the inputs of the 3 vector files (each cut to its first 4,096 bytes, the fuzz max_len)
+//! the inputs of the 13 vector files (each cut to its first 4,096 bytes, the fuzz max_len)
 //!   -> 1 to 4 edits: flip a byte | insert a dict token | delete a range | copy a range
 //!                    | CR LF <-> LF | splice 2 inputs
 //!      (half the cases start from an input that has a head; half the inserts go to a line
@@ -68,6 +68,19 @@ fn seeds() -> Vec<Vec<u8>> {
         (include_str!("data/node-parser.vec"), true),
         (include_str!("data/node-reject.vec"), true),
         (include_str!("data/ep9-extra.vec"), false),
+        (include_str!("data/llhttp-connection.vec"), true),
+        (include_str!("data/llhttp-content-length.vec"), true),
+        (include_str!("data/llhttp-invalid.vec"), true),
+        (
+            include_str!("data/llhttp-lenient-header-value-relaxed.vec"),
+            true,
+        ),
+        (include_str!("data/llhttp-lenient-headers.vec"), true),
+        (include_str!("data/llhttp-method.vec"), true),
+        (include_str!("data/llhttp-pipelining.vec"), true),
+        (include_str!("data/llhttp-sample.vec"), true),
+        (include_str!("data/llhttp-transfer-encoding.vec"), true),
+        (include_str!("data/llhttp-uri.vec"), true),
     ];
     let mut out = Vec::new();
     for (text, ported) in files {

@@ -25,7 +25,21 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 DATA = os.path.join(ROOT, "crates", "ep9_http", "tests", "data")
 OUT = "fuzz/seeds/http_feed"
 MAX_LEN = 4096
-FILES = ["node-parser.vec", "node-reject.vec", "ep9-extra.vec"]
+FILES = ["node-parser.vec", "node-reject.vec", "ep9-extra.vec"] + [
+    "llhttp-%s.vec" % n
+    for n in [
+        "connection",
+        "content-length",
+        "invalid",
+        "lenient-header-value-relaxed",
+        "lenient-headers",
+        "method",
+        "pipelining",
+        "sample",
+        "transfer-encoding",
+        "uri",
+    ]
+]
 
 
 def unescape(s):
@@ -50,7 +64,7 @@ def unescape(s):
 
 
 def cases(name):
-    with open(os.path.join(DATA, name), encoding="ascii") as f:
+    with open(os.path.join(DATA, name), encoding="utf-8") as f:
         lines = f.read().split("\n")
     cur = None
     for line in lines:
