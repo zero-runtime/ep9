@@ -42,6 +42,12 @@
 //! Time guard: every child process (ep9rt and node) runs under [`run_guarded`]: it is killed
 //! (its own `Child` handle) after the limit, `EP9_RT_E2E_LIMIT_S` seconds (default
 //! [`DEFAULT_LIMIT_S`]), and the run is a failure line "timed out after N s".
+//!
+//! Time budget (a margin check, off when `EP9_RT_E2E_BUDGET_S` is not set): an ep9rt run of
+//! [`check_run`] that ends, but after more than `EP9_RT_E2E_BUDGET_S` seconds, is a failure
+//! line "took N s, over the budget of B s". The limit stops a run; the budget checks on a known
+//! machine (the arm64 VM) that each run ends well inside the limit. CI does not set it: the
+//! speed of its runners differs by up to 2x. The gc-stress tests print the time of each run.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -220,6 +226,22 @@ fn limit() -> Duration {
     Duration::from_secs(s)
 }
 
+/// The time budget of one ep9rt run of [`check_run`]: `EP9_RT_E2E_BUDGET_S` seconds; `None`
+/// when it is not set. Any other value than a whole number above 0 fails the test (a typo must
+/// not turn the check off).
+fn budget() -> Option<Duration> {
+    let v = std::env::var("EP9_RT_E2E_BUDGET_S").ok()?;
+    let s = v
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|s| *s > 0)
+        .unwrap_or_else(|| {
+            panic!("EP9_RT_E2E_BUDGET_S={v:?}: want a whole number of seconds above 0")
+        });
+    Some(Duration::from_secs(s))
+}
+
 /// Runs `cmd` (stdin null, stdout and stderr piped, each read by its own thread) and waits for
 /// it, polling every 20 ms. At `limit` it kills the child through its own `Child` handle (never
 /// by name) and marks the output `timed_out`; when the poll itself fails, it kills and waits the
@@ -301,18 +323,42 @@ fn run_node_within(
     run_guarded(cmd, within)
 }
 
-/// Runs `file` through ep9rt with `args`; the failures against its `.out` and directives.
+/// Runs `file` through ep9rt with `args`; the failures against its `.out` and directives (and
+/// against the time [`budget`], when it is set).
 fn check_run(file: &Path, mode: &str, args: &[&str]) -> Vec<String> {
+    check_run_within(file, mode, args, limit(), budget())
+}
+
+/// [`check_run`] with the time limit `within` and the time budget `budget`
+/// (`a_run_over_the_budget_fails` gives its own).
+fn check_run_within(
+    file: &Path,
+    mode: &str,
+    args: &[&str],
+    within: Duration,
+    budget: Option<Duration>,
+) -> Vec<String> {
     let src = std::fs::read_to_string(file).expect("read program");
     let d = directives(&src);
     let expected = std::fs::read_to_string(file.with_extension("out"))
         .unwrap_or_else(|_| panic!("{}: no .out file", rel(file)));
-    let out = run_ep9rt(args, file);
+    let t0 = Instant::now();
+    let out = run_ep9rt_within(args, file, within);
+    let took = t0.elapsed();
     let name = format!("{} [{mode}]", rel(file));
     if out.timed_out {
-        return vec![format!("{name}: timed out after {} s", limit().as_secs())];
+        return vec![format!("{name}: timed out after {} s", within.as_secs())];
     }
     let mut errs = Vec::new();
+    if let Some(b) = budget
+        && took > b
+    {
+        errs.push(format!(
+            "{name}: took {:.1} s, over the budget of {} s (EP9_RT_E2E_BUDGET_S)",
+            took.as_secs_f64(),
+            b.as_secs()
+        ));
+    }
     if out.code != Some(d.exit) {
         errs.push(format!(
             "{name}: exit {:?}, expected {}; stderr: {}",
@@ -355,7 +401,8 @@ fn assert_all_pass(what: &str, files: &[PathBuf], args: &[&str], mode: &str) {
     report(what, files, mode, failures);
 }
 
-/// [`assert_all_pass`] that also prints `"<name> <ms> ms"` for each program (the hono tests).
+/// [`assert_all_pass`] that also prints `"<name> <ms> ms"` for each program (the gc-stress
+/// tests).
 fn assert_all_pass_timed(what: &str, files: &[PathBuf], args: &[&str], mode: &str) {
     let failures = par_check(files, |f| {
         let t0 = Instant::now();
@@ -389,10 +436,11 @@ fn programs_print_the_expected_output() {
     assert_all_pass("programs", &files, &[], "plain");
 }
 
-/// T1.5, with a collection before every allocation and the heap verifier.
+/// T1.5, with a collection before every allocation and the heap verifier (each run's time is
+/// printed).
 #[test]
 fn programs_pass_under_gc_stress() {
-    assert_all_pass("programs", &programs(), &["--gc-stress"], "gc-stress");
+    assert_all_pass_timed("programs", &programs(), &["--gc-stress"], "gc-stress");
 }
 
 /// T1.6: the ep9 CLI's programs through ep9rt. ep9rt also makes the web globals of map M4 W7
@@ -703,6 +751,30 @@ fn a_hung_program_is_stopped() {
         let t0 = Instant::now();
         let out = run_node_within(&node, &[], &file, within).expect("run node");
         check("node", out, t0.elapsed());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The time budget: a run that ends after more than the budget is one failure line; the same
+/// run passes with a larger budget and with none. It runs through [`check_run_within`], the path
+/// of every [`check_run`].
+#[test]
+fn a_run_over_the_budget_fails() {
+    let dir = std::env::temp_dir().join(format!("ep9-rt-e2e-budget-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a temp dir");
+    let file = dir.join("slow.js");
+    std::fs::write(&file, "setTimeout(() => print('done'), 1500);\n").expect("a file");
+    std::fs::write(dir.join("slow.out"), "done\n").expect("an .out file");
+    let within = Duration::from_secs(60);
+    let over = check_run_within(&file, "plain", &[], within, Some(Duration::from_secs(1)));
+    assert!(
+        over.len() == 1 && over[0].contains("over the budget of 1 s"),
+        "{over:?}"
+    );
+    for budget in [Some(Duration::from_secs(50)), None] {
+        let errs = check_run_within(&file, "plain", &[], within, budget);
+        assert!(errs.is_empty(), "budget {budget:?}: {errs:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
