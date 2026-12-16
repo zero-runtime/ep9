@@ -33,7 +33,7 @@ use ep9_baseline::{
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_vm::Value;
-use ep9_vm::layout as l;
+use ep9_vm::layout;
 use ep9_vm::tier::{FunctionRef, HotReason, TierCx, TierHooks, TierState};
 
 use crate::exec::{CAUSES, COMPILED, REFUSED};
@@ -171,45 +171,48 @@ fn place(
     published.map(|_| ()).map_err(|_| CAUSE_PUBLISH)
 }
 
-/// The VM layout of this build (the facts the translator bakes in).
+/// The VM layout of this build (the facts the translator bakes in). The one native-code feed
+/// of the native-word offset (H25 Rules; extref-lint `NATIVE_FEED`): the field init
+/// `native_word_offset: layout::NATIVE_WORD_OFFSET` hands the value to the translator, which
+/// decodes the frame's FunctionInfo slot with it. This function makes and decodes no word.
 pub(crate) fn layout() -> VmLayout {
     let rt = |off: usize| (off / 8) as u32;
     VmLayout {
-        cx_budget: l::CX_BUDGET as u32,
-        cx_native_limit: l::CX_NATIVE_LIMIT as u32,
-        cx_out_fp: l::CX_OUT_FP as u32,
-        cx_out_pc: l::CX_OUT_PC as u32,
-        cx_out_acc: l::CX_OUT_ACC as u32,
-        cx_unit_data: l::CX_UNIT_DATA as u32,
-        cx_tier_ops: l::CX_TIER_OPS as u32,
-        fp_function_info: l::FP_FUNCTION_INFO as i32,
-        fp_callee: l::FP_CALLEE as i32,
-        fp_new_target: l::FP_NEW_TARGET as i32,
-        header_words: l::FRAME_HEADER_WORDS as u32,
-        fi_vector: l::FI_VECTOR as u32,
-        fi_code: l::FI_CODE as u32,
-        native_word_offset: l::NATIVE_WORD_OFFSET,
+        cx_budget: layout::CX_BUDGET as u32,
+        cx_native_limit: layout::CX_NATIVE_LIMIT as u32,
+        cx_out_fp: layout::CX_OUT_FP as u32,
+        cx_out_pc: layout::CX_OUT_PC as u32,
+        cx_out_acc: layout::CX_OUT_ACC as u32,
+        cx_unit_data: layout::CX_UNIT_DATA as u32,
+        cx_tier_ops: layout::CX_TIER_OPS as u32,
+        fp_function_info: layout::FP_FUNCTION_INFO as i32,
+        fp_callee: layout::FP_CALLEE as i32,
+        fp_new_target: layout::FP_NEW_TARGET as i32,
+        header_words: layout::FRAME_HEADER_WORDS as u32,
+        fi_vector: layout::FI_VECTOR as u32,
+        fi_code: layout::FI_CODE as u32,
+        native_word_offset: layout::NATIVE_WORD_OFFSET,
         rt: RtEntries {
-            poll: rt(l::RT_POLL),
-            call_any: rt(l::RT_CALL_ANY),
-            stack_overflow: rt(l::RT_STACK_OVERFLOW),
-            throw: rt(l::RT_THROW),
-            unwind: rt(l::RT_UNWIND),
-            step1: rt(l::RT_STEP1),
-            run_t0: rt(l::RT_RUN_T0),
-            record_call: rt(l::RT_RECORD_CALL),
-            poll_loop: rt(l::RT_POLL_LOOP),
-            family_number: rt(l::RT_FAMILY_NUMBER),
-            family_access: rt(l::RT_FAMILY_ACCESS),
-            construct: rt(l::RT_CONSTRUCT),
-            unwind_frame: rt(l::RT_UNWIND_FRAME),
+            poll: rt(layout::RT_POLL),
+            call_any: rt(layout::RT_CALL_ANY),
+            stack_overflow: rt(layout::RT_STACK_OVERFLOW),
+            throw: rt(layout::RT_THROW),
+            unwind: rt(layout::RT_UNWIND),
+            step1: rt(layout::RT_STEP1),
+            run_t0: rt(layout::RT_RUN_T0),
+            record_call: rt(layout::RT_RECORD_CALL),
+            poll_loop: rt(layout::RT_POLL_LOOP),
+            family_number: rt(layout::RT_FAMILY_NUMBER),
+            family_access: rt(layout::RT_FAMILY_ACCESS),
+            construct: rt(layout::RT_CONSTRUCT),
+            unwind_frame: rt(layout::RT_UNWIND_FRAME),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
             null: Value::NULL.to_bits(),
             true_: Value::TRUE.to_bits(),
             false_: Value::FALSE.to_bits(),
-            hole: l::HOLE,
+            hole: layout::HOLE,
             int32_tag: Value::int32(0).to_bits(),
         },
     }
@@ -231,7 +234,8 @@ impl JitEnv for Env {
         None
     }
     fn runtime_slot(&self, id: u32) -> Option<i64> {
-        ((id as usize) < l::RT_INLINE_CAP).then(|| (l::CX_RT_INLINE + 8 * id as usize) as i64)
+        ((id as usize) < layout::RT_INLINE_CAP)
+            .then(|| (layout::CX_RT_INLINE + 8 * id as usize) as i64)
     }
     fn link(&self, _: u32) -> Option<u64> {
         None
