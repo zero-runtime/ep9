@@ -4,7 +4,7 @@ import { show } from './lib/show.mjs';
 
 const books = new Hono();
 books.get('/', (c) => c.json(['a', 'b']));
-books.get('/:id', (c) => c.json({ book: c.req.param('id'), path: c.req.path, routePath: c.req.routePath }));
+books.get('/:id', (c) => c.json({ book: c.req.param('id'), path: c.req.path }));
 books.post('/', (c) => c.text('created', 201));
 
 const app = new Hono().basePath('/api');

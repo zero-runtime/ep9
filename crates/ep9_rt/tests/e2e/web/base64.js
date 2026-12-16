@@ -10,7 +10,7 @@ for (const n of ['atob', 'btoa']) {
 const atobCases = [
   '', ' ', 'Y', 'YQ', 'YQ=', 'YQ==', 'YQ===', 'YQ==a', 'YQ=a', 'Yé', 'YWJj', ' YW Jj ',
   '\tYW\nJj\f\r', 'YWJ', 'YWJ=', 'YW=j', 'Y===', '=', '==', '====', 'YQ==YQ==', 'YR==', 'YR',
-  'abcde', 'abcdef', 'ab cd e', 'a b', 'YQ\u0000', 'Y-_Q', 'Y+/Q', 'YĀQ', 'YQ= =',
+  'abcde', 'abcdef', 'ab cd e', 'a\u00a0b', 'YQ\u0000', 'Y-_Q', 'Y+/Q', 'YĀQ', 'YQ= =',
   'YQ= ', 'Y Q = =', 'Y\u000bQ', 'A=', 'A==', 'AA=', 'AAA=', 'AAA==', 'AAAA=', 'AAAAA=',
   'AAAAA==', 'AAAAA===', 'AAAAAA==', 'AAAAAAA=', 'abcd!', 'abcde=', 'AAAAAĀ', 'ÿ',
 ];

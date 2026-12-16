@@ -1,6 +1,6 @@
 // HONO-SET 7: c.req.json() echo, and a second read of the body (hono's body cache).
 import { Hono } from 'hono';
-import { show } from './lib/show.mjs';
+import { show, showFetch } from './lib/show.mjs';
 
 const app = new Hono();
 app.post('/echo', async (c) => {
@@ -28,3 +28,5 @@ await show(app, '/echo', json([true, null, 'str']));
 await show(app, '/echo', { method: 'POST', body: '"plain string"' });
 await show(app, '/twice', json({ k: 'v' }));
 await show(app, '/bad', { method: 'POST', body: '{not json' });
+// app.fetch with a Request of the program's own.
+await showFetch(app, new Request('http://localhost/echo', json({ via: 'fetch' })));
