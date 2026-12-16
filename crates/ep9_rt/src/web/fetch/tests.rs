@@ -265,6 +265,54 @@ fn headers_give_node_results() {
     check(CLASSES, CLASSES_OUT);
 }
 
+/// A Headers as the HeadersInit of a Headers, Request or Response (codex review r1, F2):
+/// undici copies one joined value per name (`entriesList`), which the fill then trims, so a
+/// join that ends in an empty value loses its last space. The copies that are not a
+/// HeadersInit (a Request as the input, a clone) keep the joined value as it is.
+const COPY: &str = r#"const show = (v) => JSON.stringify(v);
+// A Headers as HeadersInit gives one joined value per name (each set-cookie value its own),
+// which the fill then trims: a join that ends in an empty value loses its last space.
+const ends = new Headers();
+ends.append('x', 'a');
+ends.append('x', '');
+ends.append('cookie', 'c');
+ends.append('cookie', ' ');
+ends.append('set-cookie', 's');
+ends.append('set-cookie', '');
+const endsCopy = new Headers(ends);
+print('copy empty last', show([endsCopy.get('x'), endsCopy.get('cookie'), endsCopy.getSetCookie(), [...endsCopy]]));
+print('copy and iterable copy', show([new Headers(ends).get('x'), new Headers([...ends]).get('x')]));
+endsCopy.append('x', 'b');
+print('copy empty last append', show(endsCopy.get('x')));
+print('copy empty last init', show([new Response('b', { headers: ends }).headers.get('x'), new Request('http://a/', { headers: ends }).headers.get('x')]));
+print('copy empty middle', show(new Headers(new Headers([['x', 'a'], ['x', ''], ['x', 'b']])).get('x')));
+print('copy empty 2 last', show(new Headers(new Headers([['x', 'a'], ['x', ''], ['x', '']])).get('x')), show(new Headers(new Headers([['x', ''], ['x', '']])).get('x')));
+// The copies that are not a HeadersInit keep the joined value as it is.
+const rq = new Request('http://a/');
+rq.headers.append('x', 'a');
+rq.headers.append('x', '');
+const rs = new Response('b', { headers: ends });
+rs.headers.append('y', '1');
+rs.headers.append('y', '');
+print('copy no init', show([new Request(rq).headers.get('x'), new Request(rq, { method: 'PUT' }).headers.get('x'), rq.clone().headers.get('x'), rs.clone().headers.get('y')]));
+print('copy init headers', show([new Request(rq, { headers: rq.headers }).headers.get('x'), new Response(null, rs).headers.get('y')]));
+"#;
+
+const COPY_OUT: &str = r#"copy empty last ["a,","c;",["s",""],[["cookie","c;"],["set-cookie","s"],["set-cookie",""],["x","a,"]]]
+copy and iterable copy ["a,","a,"]
+copy empty last append "a,, b"
+copy empty last init ["a,","a,"]
+copy empty middle "a, , b"
+copy empty 2 last "a, ," ","
+copy no init ["a, ","a, ","a, ","1, "]
+copy init headers ["a,","1,"]
+"#;
+
+#[test]
+fn a_headers_copy_joins_then_trims() {
+    check(COPY, COPY_OUT);
+}
+
 const BODIES: &str = r#"const show = (v) => JSON.stringify(v);
 (async () => {
   const r = new Response('\ufeffhi', { status: 201, statusText: 'Made', headers: { 'X-A': '1' } });

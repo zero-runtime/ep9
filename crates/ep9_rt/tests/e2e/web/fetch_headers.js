@@ -93,3 +93,29 @@ let big = new Headers();
 for (let i = 0; i < 40; i++) big.append(`h${(i * 7) % 40}`, String(i));
 print('40 sorted', [...big.keys()].join(','));
 print('40 get', big.get('h0'), big.get('h39'));
+// A Headers as HeadersInit gives one joined value per name (each set-cookie value its own),
+// which the fill then trims: a join that ends in an empty value loses its last space.
+const ends = new Headers();
+ends.append('x', 'a');
+ends.append('x', '');
+ends.append('cookie', 'c');
+ends.append('cookie', ' ');
+ends.append('set-cookie', 's');
+ends.append('set-cookie', '');
+const endsCopy = new Headers(ends);
+print('copy empty last', show([endsCopy.get('x'), endsCopy.get('cookie'), endsCopy.getSetCookie(), [...endsCopy]]));
+print('copy and iterable copy', show([new Headers(ends).get('x'), new Headers([...ends]).get('x')]));
+endsCopy.append('x', 'b');
+print('copy empty last append', show(endsCopy.get('x')));
+print('copy empty last init', show([new Response('b', { headers: ends }).headers.get('x'), new Request('http://a/', { headers: ends }).headers.get('x')]));
+print('copy empty middle', show(new Headers(new Headers([['x', 'a'], ['x', ''], ['x', 'b']])).get('x')));
+print('copy empty 2 last', show(new Headers(new Headers([['x', 'a'], ['x', ''], ['x', '']])).get('x')), show(new Headers(new Headers([['x', ''], ['x', '']])).get('x')));
+// The copies that are not a HeadersInit keep the joined value as it is.
+const rq = new Request('http://a/');
+rq.headers.append('x', 'a');
+rq.headers.append('x', '');
+const rs = new Response('b', { headers: ends });
+rs.headers.append('y', '1');
+rs.headers.append('y', '');
+print('copy no init', show([new Request(rq).headers.get('x'), new Request(rq, { method: 'PUT' }).headers.get('x'), rq.clone().headers.get('x'), rs.clone().headers.get('y')]));
+print('copy init headers', show([new Request(rq, { headers: rq.headers }).headers.get('x'), new Response(null, rs).headers.get('y')]));
