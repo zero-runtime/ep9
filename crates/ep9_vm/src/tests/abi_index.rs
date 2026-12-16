@@ -2022,3 +2022,72 @@ fn set_index_numbers_under_gc_stress() {
         }
     });
 }
+
+// ---- R39 ticket A-3, review round 1: the index range of Cx::set_index_numbers ----------------
+
+/// A fresh holder: an Array `[0, 1]`, or a plain object.
+fn array_or_object<'s>(cx: &mut Cx<'s>, rt: &Runtime, array: bool) -> Local<'s, JsObject> {
+    if array {
+        number_array(rt, 2, 2)
+    } else {
+        cx.new_object()
+    }
+}
+
+/// The own keys of `o` (`[[OwnPropertyKeys]]`) with their values: "key=value", joined by
+/// commas.
+fn own_text<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> String {
+    let ks = cx.own_property_keys(o).unwrap();
+    let mut out = Vec::new();
+    for i in 0..u64::from(object::array_len(ks.bits())) {
+        let k = cx.get_index(ks, i).unwrap();
+        let k = cx.to_rust_string(k).unwrap();
+        let v = cx.get(o, k.as_str()).unwrap();
+        out.push(format!("{k}={}", cx.to_rust_string(v).unwrap()));
+    }
+    out.join(",")
+}
+
+/// `Cx::set_index_numbers` takes each index that the `set_index` loop takes: past 2^53 - 1 and
+/// up to `u64::MAX` (the key `! ToString(𝔽(index))`, as `set_index` converts it) it gives the
+/// loop's own keys and values, on an Array and on a plain object. A run whose last index would
+/// pass `u64::MAX` has no loop form: a RangeError before the first write (no key
+/// "18446744073709552000", and no wrap to index 0).
+#[test]
+fn set_index_numbers_takes_the_indices_of_set_index() {
+    with_cx(false, |cx, rt| {
+        const SAFE: u64 = (1 << 53) - 1;
+        let runs: [(u64, &[f64]); 5] = [
+            (SAFE, &[1.0, 2.0]),
+            (SAFE - 1, &[1.0, 2.0, 3.0]),
+            (u64::MAX, &[4.0]),
+            (u64::MAX - 1, &[5.0, 6.0]),
+            (u64::MAX, &[]),
+        ];
+        for (from, vs) in runs {
+            for array in [false, true] {
+                let by_loop = array_or_object(cx, rt, array);
+                set_by_loop(cx, by_loop, from, vs).unwrap();
+                let want = own_text(cx, by_loop);
+                let o = array_or_object(cx, rt, array);
+                cx.set_index_numbers(o, from, vs).unwrap();
+                assert_eq!(
+                    own_text(cx, o),
+                    want,
+                    "from {from}, {} values, an Array: {array}",
+                    vs.len()
+                );
+            }
+        }
+        for array in [false, true] {
+            let o = array_or_object(cx, rt, array);
+            let before = own_text(cx, o);
+            assert!(cx.set_index_numbers(o, u64::MAX, &[7.0, 8.0]).is_err());
+            assert_eq!(
+                take_error(cx, rt),
+                "RangeError: Cx::set_index_numbers: an index past 2^64 - 1"
+            );
+            assert_eq!(own_text(cx, o), before, "an Array: {array}");
+        }
+    });
+}
