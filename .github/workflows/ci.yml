@@ -1071,7 +1071,7 @@ jobs:
           echo "$DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
-      - run: cargo deny --locked check licenses bans && cargo deny --locked --manifest-path crates/ep9_rt/Cargo.toml check licenses bans
+      - run: cargo deny --locked check licenses bans && cargo deny --locked --manifest-path crates/ep9_rt/Cargo.toml check licenses bans && cargo deny --locked --manifest-path crates/ep9_http/Cargo.toml check licenses bans
       # The CLDR side tables of ep9_intl (INTL-V2-D5; tools/cldr-tables/README.md): the pinned
       # CLDR JSON (a sparse fetch from github.com), then the generated crates/ep9_intl/src/cldr/gen
       # files against the generator (--check), then the tool tests (the tables against the ICU4X
@@ -1776,7 +1776,8 @@ jobs:
   #   jitless ... clippy and cargo test with --no-default-features
   #   release ... cargo test --release; ep9_inspector (fmt, clippy, rustdoc, tests in debug and
   #               release); ep9_url (the ada-url sync, the Unicode 17.0.0 files, fmt, clippy,
-  #               rustdoc, tests in debug and release; 2 wasm32 builds and twin tests on linux-x64)
+  #               rustdoc, tests in debug and release; 2 wasm32 builds and twin tests on linux-x64);
+  #               ep9_http (fmt, clippy, rustdoc, tests in debug and release; R40 W4-3)
   # Why: in run 47824949498 the debug e2e test programs_pass_under_gc_stress took 4175 s on
   # windows-x64 (M), and the one job ran it twice (default features, then --no-default-features),
   # so rt (windows-x64) hit its 150 min timeout. Every leg has all the set-up steps (node too: the
@@ -1915,6 +1916,16 @@ jobs:
           cargo rustdoc --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
           cargo test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target
           cargo test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --release
+      # crates/ep9_http (R40 W4-3): its own workspace with 1 dependency (httparse =1.10.1), as
+      # ep9_url, so the root Cargo.lock does not change. The tests read no file at run time.
+      - name: ep9_http (fmt, clippy, rustdoc, tests in debug and release)
+        if: ${{ !cancelled() && matrix.leg == 'release' }}
+        run: |
+          cargo fmt --manifest-path crates/ep9_http/Cargo.toml --check
+          cargo clippy --manifest-path crates/ep9_http/Cargo.toml --locked --target-dir target --all-targets -- -D warnings
+          cargo rustdoc --manifest-path crates/ep9_http/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
+          cargo test --manifest-path crates/ep9_http/Cargo.toml --locked --target-dir target
+          cargo test --manifest-path crates/ep9_http/Cargo.toml --locked --target-dir target --release
       # R38 phase U6c: the 369 cases of urlpatterntestdata.json (the ada-url checkout synced
       # above) on the URLPattern of ep9rt, with node 24.22.1 checking the same cases, and every
       # 37th case under --gc-stress (crates/ep9_rt/tests/urlpattern.rs). The release cargo test
