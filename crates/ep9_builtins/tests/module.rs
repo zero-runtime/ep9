@@ -1689,6 +1689,24 @@ fn nested_hook<'s>(cx: &mut Cx<'s>, meta: Local<'s, JsObject>, name: &str) -> Js
     Ok(())
 }
 
+/// Calls `globalThis.probe()` (module code), then defines `url` = "test:<name>".
+fn probe_hook<'s>(cx: &mut Cx<'s>, meta: Local<'s, JsObject>, name: &str) -> JsResult<()> {
+    meta_call(name);
+    let g = cx.global();
+    let probe = cx.get(g, "probe")?;
+    cx.call(probe, Local::undefined(), &[])?;
+    define_url(cx, meta, &format!("test:{name}"))
+}
+
+/// Calls `globalThis.probe()` on each call with no flag and notes no call: when `probe` reads
+/// the module's `import.meta`, each read calls the hook again, with no end.
+fn deep_hook<'s>(cx: &mut Cx<'s>, _meta: Local<'s, JsObject>, _name: &str) -> JsResult<()> {
+    let g = cx.global();
+    let probe = cx.get(g, "probe")?;
+    cx.call(probe, Local::undefined(), &[])?;
+    Ok(())
+}
+
 /// Runs `f` with a watchdog: if `f` takes more than [`META_GUARD`], the watchdog terminates
 /// every isolate of `handles` (the run then ends at its next interrupt poll) and the test
 /// fails with "time guard".
@@ -1937,4 +1955,59 @@ print(globalThis.inner === m, m === import.meta, m.url);
         run_every_meta(FILES, &["main.mjs"], Some(nested_hook)),
         lines(&["true true test:main.mjs#2", "calls [main.mjs, main.mjs]"])
     );
+}
+
+/// A termination while the hook runs (`stop()` in code that the hook calls; H40 rule 5) is not
+/// an exception: the module's `catch` does not run, nothing after it runs, the run ends with
+/// "execution terminated", and nothing is stored.
+#[test]
+fn hh2_a_termination_in_the_hook_is_not_caught() {
+    const FILES: Files = &[(
+        "main.mjs",
+        r#"globalThis.probe = () => { stop(); for (;;) {} };
+try { const m = import.meta; print('no throw', m.url); } catch (e) { print('caught', e); }
+print('after');
+"#,
+    )];
+    assert_eq!(
+        run_every_meta(FILES, &["main.mjs"], Some(probe_hook)),
+        lines(&["uncaught execution terminated", "calls [main.mjs]"])
+    );
+}
+
+/// A hook that reads its own module's `import.meta` with no end (plan 11, risk row "a hook that
+/// reads import.meta of its own module with no flag"): the native stack check of each nested
+/// JS entry ends it with a catchable RangeError, not a native stack overflow; nothing is
+/// stored, the isolate stays usable, and the heap is valid. On a 4 MiB thread (a debug level
+/// is about 245 KiB, `isolate.rs` `margin_for`: a 1 MiB margin holds it), every dispatch, no
+/// GC stress (release takes thousands of levels; `a_deep_resolve_export_is_a_range_error` has
+/// the same form).
+#[test]
+fn hh2_a_hook_that_reads_its_own_module_without_end_is_a_range_error() {
+    const FILES: Files = &[(
+        "main.mjs",
+        r#"globalThis.probe = () => import.meta;
+try { const m = import.meta; print('no throw', m); } catch (e) { print(e.constructor.name, e.message); }
+globalThis.probe = () => {};
+print(Reflect.ownKeys(import.meta).length, import.meta === import.meta);
+"#,
+    )];
+    for &d in Dispatch::ALL {
+        let out = std::thread::Builder::new()
+            .stack_size(4 << 20)
+            .spawn(move || run_in_meta(FILES, &["main.mjs"], d, false, Some(deep_hook)))
+            .expect("a thread")
+            .join()
+            .expect("no panic");
+        assert_eq!(
+            out,
+            lines(&[
+                "RangeError Maximum call stack size exceeded",
+                "0 true",
+                "calls []"
+            ]),
+            "{}",
+            d.name()
+        );
+    }
 }
