@@ -65,6 +65,9 @@ commands:
                             jit with the default `jit` feature; jit needs that feature)
           --feedback <mode>  type-feedback mode of every isolate: full or ics_only (default:
                             the default of the preset: full for jit, ics_only for jitless)
+          --lazy-eval <mode>  (A1 prototype) lazy inner functions of eval code: off (default),
+                            on (eval code whose top level makes no call) or force (all eval
+                            code and Function() bodies)
           --causes <n>      failure causes in the report (default 20)
           --progress        print progress to stderr
           --verbose         print every failure
@@ -258,6 +261,7 @@ fn parse_exec_args(args: &[String]) -> Result<exec::Options, String> {
         causes: 20,
         filters: Vec::new(),
         triple: TRIPLE,
+        lazy_eval: exec::LazyEval::Off,
     };
     let mut it = args.iter();
     let mut feedback_given = None;
@@ -275,6 +279,7 @@ fn parse_exec_args(args: &[String]) -> Result<exec::Options, String> {
             "--preset" => opts.preset = preset(value(arg, &mut it)?)?,
             "--feedback" => feedback_given = Some(feedback(value(arg, &mut it)?)?),
             "--causes" => opts.causes = count(arg, value(arg, &mut it)?)? as usize,
+            "--lazy-eval" => opts.lazy_eval = lazy_eval(value(arg, &mut it)?)?,
             "--verbose" => opts.verbose = true,
             "--progress" => opts.progress = true,
             other if other.starts_with("--") => return Err(format!("unknown flag {other:?}")),
@@ -297,6 +302,11 @@ fn parse_exec_args(args: &[String]) -> Result<exec::Options, String> {
     Ok(opts)
 }
 
+fn lazy_eval(v: &str) -> Result<exec::LazyEval, String> {
+    exec::LazyEval::from_name(v)
+        .ok_or_else(|| format!("bad --lazy-eval value {v:?} (one of: off, on, force)"))
+}
+
 fn parse_worker_args(args: &[String]) -> Result<exec::WorkerOptions, String> {
     let mut opts = exec::WorkerOptions {
         test262: repo_root().join("third_party/test262"),
@@ -304,6 +314,7 @@ fn parse_worker_args(args: &[String]) -> Result<exec::WorkerOptions, String> {
         gc_stress: 0,
         feedback_threshold: ep9_vm::IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD,
         exec: ep9_vm::ExecOptions::default(),
+        lazy_eval: exec::LazyEval::Off,
     };
     let mut it = args.iter();
     let mut preset_given = opts.exec.preset();
@@ -324,6 +335,7 @@ fn parse_worker_args(args: &[String]) -> Result<exec::WorkerOptions, String> {
             "--feedback-threshold" => opts.feedback_threshold = count(arg, value(arg, &mut it)?)?,
             "--preset" => preset_given = preset(value(arg, &mut it)?)?,
             "--feedback" => feedback_given = Some(feedback(value(arg, &mut it)?)?),
+            "--lazy-eval" => opts.lazy_eval = lazy_eval(value(arg, &mut it)?)?,
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
@@ -391,6 +403,22 @@ mod tests {
         assert_eq!(w.exec.feedback_mode(), Feedback::FULL);
         assert!(parse_exec_args(&strings(&["--feedback", "jit"])).is_err());
         assert!(parse_worker_args(&strings(&["--feedback"])).is_err());
+    }
+
+    /// `--lazy-eval` (A1 EVAL-LAZY prototype): off, on or force, for the parent and its
+    /// workers; off by default.
+    #[test]
+    fn lazy_eval_reaches_exec_and_worker() {
+        use exec::LazyEval;
+        assert_eq!(parse_exec_args(&[]).unwrap().lazy_eval, LazyEval::Off);
+        assert_eq!(parse_worker_args(&[]).unwrap().lazy_eval, LazyEval::Off);
+        for l in [LazyEval::Off, LazyEval::On, LazyEval::Force] {
+            let args = strings(&["--lazy-eval", l.name()]);
+            assert_eq!(parse_exec_args(&args).unwrap().lazy_eval, l);
+            assert_eq!(parse_worker_args(&args).unwrap().lazy_eval, l);
+        }
+        assert!(parse_exec_args(&strings(&["--lazy-eval", "yes"])).is_err());
+        assert!(parse_worker_args(&strings(&["--lazy-eval"])).is_err());
     }
 
     /// `--preset` (M5-P0-ORCH-10): jit or jitless, for the parent and its workers; a preset

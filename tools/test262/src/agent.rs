@@ -147,6 +147,8 @@ struct AgentConfig {
     gc_stress: u32,
     feedback_threshold: u32,
     exec: ExecOptions,
+    /// `--lazy-eval` (A1 EVAL-LAZY prototype).
+    lazy_eval: exec::LazyEval,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -439,6 +441,7 @@ pub(crate) fn run(cx: &mut RunCtx<'_>, rel: &str, src: &str, meta: &Meta, mode: 
         gc_stress: opts.gc_stress,
         feedback_threshold: opts.feedback_threshold,
         exec: opts.exec,
+        lazy_eval: opts.lazy_eval,
     };
     let session = Session::begin(config, opts.timeout, Hooks::for_test(rel), can_block);
     let run = cx.run(rel, src, meta, mode);
@@ -528,6 +531,7 @@ fn agent_body(
     for (n, length, f) in exec::HOST_FUNCTIONS {
         iso.register_host_function(n, length, f);
     }
+    iso.set_lazy_eval_hooks(config.lazy_eval.hooks());
     {
         let mut g = shared.lock();
         let handle = iso.terminate_handle();
@@ -1119,6 +1123,7 @@ var out = [first, stored, second, d.getInt32(0, true), errs.join()].join(' | ');
                 gc_stress,
                 feedback_threshold: 0,
                 exec: ExecOptions::default(),
+                lazy_eval: exec::LazyEval::Off,
             };
             // The session deadline ends every wait (no hang); it is not a time bound.
             let session = Session::begin(config, Duration::from_secs(120), Hooks::default(), true);
@@ -1180,6 +1185,7 @@ try {
             gc_stress: 0,
             feedback_threshold: 0,
             exec: ExecOptions::default(),
+            lazy_eval: exec::LazyEval::Off,
         };
         let session = Session::begin(config, Duration::from_millis(300), Hooks::default(), true);
         let r = iso.with_cx(|cx| {

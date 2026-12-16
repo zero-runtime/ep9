@@ -329,6 +329,34 @@ fn the_json_names_its_build() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A1 EVAL-LAZY prototype: `--lazy-eval` reaches the workers, the summary line and the JSON
+/// (`lazy_eval`); the tree's pass set is the same in each mode (exit 0 against one
+/// expectation file); a bad value is a usage error.
+#[test]
+fn lazy_eval_reaches_the_summary_and_the_json() {
+    let root = tree("lazy");
+    let expect = expect_file(&root, FAILING);
+    let json = root.join("summary.json");
+    for (mode, line) in [("off", false), ("on", true), ("force", true)] {
+        let args = ["--json", json.to_str().unwrap(), "--lazy-eval", mode];
+        let (code, text) = exec(&root, &expect, &args, None);
+        assert_eq!(code, Some(0), "{mode}: {text}");
+        assert_eq!(
+            text.contains(&format!(", lazy-eval {mode}")),
+            line,
+            "{mode}: {text}"
+        );
+        let summary = std::fs::read_to_string(&json).unwrap();
+        assert!(
+            summary.contains(&format!(",\"lazy_eval\":\"{mode}\"")),
+            "{mode}: {summary}"
+        );
+    }
+    let (code, text) = exec(&root, &expect, &["--lazy-eval", "yes"], None);
+    assert_eq!(code, Some(2), "{text}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// C2 and item 8 (plan v10 section 2.6): the JSON names the commit the runner was built at
 /// (in a git work tree: HEAD, as cargo rebuilt it for this test) and the HEAD of the test262
 /// checkout it ran; a test262 directory that is no git work tree of its own names none.

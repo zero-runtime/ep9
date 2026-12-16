@@ -27,6 +27,9 @@ options:
   --facts-out <file>   after the run, write the feedback facts of the script (or of the entry
                        module) to <file> as an encoded FactSnapshot v0 (H16)
   --stack-size <MiB>   native stack of the isolate thread (default 64)
+  --lazy-eval <mode>   (A1 prototype) eval code compiles its inner functions at their first
+                       call: off (default), on (eval code whose top level makes no call),
+                       force (all eval code and Function() bodies)
   --reprl              Fuzzilli REPRL mode (not built yet: exits 2)
   -h, --help           print this text
   --version            print the version
@@ -59,6 +62,20 @@ pub struct Options {
     pub facts_out: Option<PathBuf>,
     pub gc_stats: bool,
     pub stack_mib: usize,
+    /// `--lazy-eval` (A1 EVAL-LAZY prototype).
+    pub lazy_eval: LazyEval,
+}
+
+/// `--lazy-eval` (A1 EVAL-LAZY prototype): which lazy compiler hooks the isolate gets
+/// (`Isolate::set_lazy_eval_hooks`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LazyEval {
+    /// No lazy hooks: every eval and `Function()` unit is eager (the default).
+    Off,
+    /// Eval code in mode Auto (eager when its function 0 makes a call); `Function()` eager.
+    On,
+    /// Eval code and `Function()` bodies in mode Force.
+    Force,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -80,6 +97,17 @@ fn facts_out(v: &str) -> Result<PathBuf, String> {
         return Err("--facts-out needs a file name".into());
     }
     Ok(PathBuf::from(v))
+}
+
+fn lazy_eval(v: &str) -> Result<LazyEval, String> {
+    match v {
+        "off" => Ok(LazyEval::Off),
+        "on" => Ok(LazyEval::On),
+        "force" => Ok(LazyEval::Force),
+        _ => Err(format!(
+            "bad --lazy-eval value {v:?} (one of: off, on, force)"
+        )),
+    }
 }
 
 fn dispatch(name: &str) -> Result<Dispatch, String> {
@@ -110,6 +138,7 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
         facts_out: None,
         gc_stats: false,
         stack_mib: 64,
+        lazy_eval: LazyEval::Off,
     };
     let mut it = argv.iter();
     let set_source = |source: &mut Option<Source>, s: Source| {
@@ -135,6 +164,9 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
             "--print-bytecode" => opts.print_bytecode = true,
             "--gc-stats" => opts.gc_stats = true,
             "--dispatch" => opts.dispatch = dispatch(it.next().ok_or("--dispatch needs a value")?)?,
+            "--lazy-eval" => {
+                opts.lazy_eval = lazy_eval(it.next().ok_or("--lazy-eval needs a value")?)?;
+            }
             "--feedback-threshold" => {
                 let v = it.next().ok_or("--feedback-threshold needs a value")?;
                 opts.feedback_threshold = feedback_threshold(v)?;
@@ -160,6 +192,9 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
             }
             a if a.starts_with("--dispatch=") => {
                 opts.dispatch = dispatch(&a["--dispatch=".len()..])?;
+            }
+            a if a.starts_with("--lazy-eval=") => {
+                opts.lazy_eval = lazy_eval(&a["--lazy-eval=".len()..])?;
             }
             a if a.starts_with("--facts-out=") => {
                 opts.facts_out = Some(facts_out(&a["--facts-out=".len()..])?);
@@ -241,6 +276,19 @@ mod tests {
                 .feedback_threshold,
             u32::MAX
         );
+        assert_eq!(run(&["x.js"]).unwrap().lazy_eval, LazyEval::Off);
+        assert_eq!(
+            run(&["--lazy-eval", "on", "x.js"]).unwrap().lazy_eval,
+            LazyEval::On
+        );
+        assert_eq!(
+            run(&["--lazy-eval=force", "-e", "1"]).unwrap().lazy_eval,
+            LazyEval::Force
+        );
+        assert_eq!(
+            run(&["--lazy-eval=off", "x.js"]).unwrap().lazy_eval,
+            LazyEval::Off
+        );
     }
 
     #[test]
@@ -257,6 +305,9 @@ mod tests {
         assert!(run(&["a.js", "--facts-out"]).is_err());
         assert!(run(&["--facts-out=", "a.js"]).is_err());
         assert!(run(&["--module", "--strict", "a.js"]).is_err());
+        assert!(run(&["--lazy-eval", "yes", "a.js"]).is_err());
+        assert!(run(&["--lazy-eval=", "a.js"]).is_err());
+        assert!(run(&["a.js", "--lazy-eval"]).is_err());
         assert_eq!(parse(&["--version".into()]).unwrap(), Command::Version);
         assert_eq!(parse(&["-h".into()]).unwrap(), Command::Help);
         assert_eq!(parse(&["--reprl".into()]).unwrap(), Command::Reprl);

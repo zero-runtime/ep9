@@ -3,14 +3,17 @@
 use std::io::Write as _;
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind};
-use ep9_frontend::{CodegenError, CompileError, CompileOptions, Position, SourceOpts, Strictness};
+use ep9_frontend::{
+    CodegenError, CompileError, CompileOptions, LazyCompiled, LazyMode, Position, SourceOpts,
+    Strictness,
+};
 use ep9_heap::HeapConfig;
 use ep9_vm::{
     Args, CompileFailure, CompileResult, CompilerHooks, Cx, Exception, Isolate, IsolateConfig,
-    JsResult, Local,
+    JsResult, LazyCompileResult, LazyEvalHooks, LazyUnit, Local,
 };
 
-use crate::args::{Options, Source};
+use crate::args::{LazyEval, Options, Source};
 
 /// Exit status of a run (see the usage text).
 pub const EXIT_OK: u8 = 0;
@@ -163,6 +166,12 @@ fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
     };
     isolate.register_host_function("print", 1, print);
     isolate.register_host_function("gc", 0, gc);
+    // `--lazy-eval` (A1 EVAL-LAZY prototype; off: no lazy hooks).
+    match opts.lazy_eval {
+        LazyEval::Off => {}
+        LazyEval::On => isolate.set_lazy_eval_hooks(Some(&LAZY_ON)),
+        LazyEval::Force => isolate.set_lazy_eval_hooks(Some(&LAZY_FORCE)),
+    }
     // `with_cx_checkpoint` drains the microtask queue (promise jobs) before it returns; a
     // module run does the same (`run_module`). The file loader is the module host of the run
     // and its jobs, so `import()` works in a script too.
@@ -395,6 +404,52 @@ fn hook_compile_function(kind: FunctionCtorKind, params: &str, body: &str) -> Co
 fn hook_compile_script(source: &str) -> CompileResult {
     let opts = SourceOpts::script(Strictness::Sloppy);
     ep9_frontend::compile(source, opts, CompileOptions::default()).map_err(hook_failure)
+}
+
+/// `--lazy-eval on` (A1 EVAL-LAZY prototype): eval code in mode Auto; `Function()` eager.
+static LAZY_ON: LazyEvalHooks = LazyEvalHooks {
+    compile_eval: hook_lazy_eval_auto,
+    compile_function: None,
+};
+
+/// `--lazy-eval force`: eval code and `Function()` bodies in mode Force.
+static LAZY_FORCE: LazyEvalHooks = LazyEvalHooks {
+    compile_eval: hook_lazy_eval_force,
+    compile_function: Some(hook_lazy_function_force),
+};
+
+fn lazy_result(r: Result<LazyCompiled, CodegenError>) -> LazyCompileResult {
+    r.map(|c| LazyUnit {
+        unit: c.unit,
+        lazy: c.lazy,
+    })
+    .map_err(hook_failure)
+}
+
+fn hook_lazy_eval_auto(source: &str, ctx: &EvalContext) -> LazyCompileResult {
+    let o = CompileOptions::default();
+    lazy_result(ep9_frontend::compile_eval_lazy(
+        source,
+        ctx,
+        o,
+        LazyMode::Auto,
+    ))
+}
+
+fn hook_lazy_eval_force(source: &str, ctx: &EvalContext) -> LazyCompileResult {
+    let o = CompileOptions::default();
+    lazy_result(ep9_frontend::compile_eval_lazy(
+        source,
+        ctx,
+        o,
+        LazyMode::Force,
+    ))
+}
+
+fn hook_lazy_function_force(kind: FunctionCtorKind, params: &str, body: &str) -> LazyCompileResult {
+    let o = CompileOptions::default();
+    let r = ep9_frontend::compile_function_ctor_lazy(kind, params, body, o, LazyMode::Force);
+    lazy_result(r)
 }
 
 /// A front-end error as the VM's [`CompileFailure`] (the message without a position).
