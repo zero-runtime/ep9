@@ -1,0 +1,2 @@
+the URL is alive while its searchParams is held: true
+http://a/?x=1&y=2#h true x=1&y=2
