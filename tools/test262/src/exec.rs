@@ -2008,15 +2008,16 @@ fn summary_json(
     );
     let _ = write!(
         out,
-        ",\"workers\":{},\"timeout_ms\":{},\"gc_stress\":{},\"feedback_threshold\":{},\"skipped\":{}",
+        ",\"workers\":{},\"timeout_ms\":{},\"gc_stress\":{},\"feedback_threshold\":{},\"lazy_eval\":\"{}\",\"skipped\":{}",
         opts.threads,
         opts.timeout.as_millis(),
         opts.gc_stress,
         opts.feedback_threshold,
+        // A1 EVAL-LAZY prototype: the `--lazy-eval` mode (before "skipped": tests read
+        // "skipped" and "skipped_paths" side by side).
+        opts.lazy_eval.name(),
         skipped.len(),
     );
-    // A1 EVAL-LAZY prototype: the `--lazy-eval` mode.
-    let _ = write!(out, ",\"lazy_eval\":\"{}\"", opts.lazy_eval.name());
     // The skipped tests by path, sorted (`cargo xtask m0-exit` item 6 compares them with the
     // committed skip list); "skipped" stays their count.
     out.push_str(",\"skipped_paths\":");
