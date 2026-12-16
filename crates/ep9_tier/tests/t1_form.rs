@@ -7,7 +7,7 @@
 //! | Test | It shows | Where |
 //! |---|---|---|
 //! | `form_t_gives_the_t0_results` | arm K and arm R: each script of `t1::SCRIPTS` gives the T0 result, and every function got code | debug (not the long loop: a debug sibling call is a real call, so the T0 offer of a 200000 loop nests a native frame per instruction), release |
-//! | `form_t_code_is_what_runs` | the negative control (`tag_bits: 2`) under arm K gives 777 (form T: the offer call enters the new code too, see there) | debug, release |
+//! | `form_t_code_is_what_runs` | the negative control (`tag_bits: 2`) under arm K gives 777 (form T: the offer call enters the new code too, see there); on Windows 577 (the hook makes form N there, so the offer call runs in T0); form N under `Dispatch::Sibling` (the Windows arm, on every target) gives 577 | debug, release |
 //! | `form_t_round_trips` | T0 -> T1 -> T0 through 0xFD; T1 -> T1; T1 -> T0 -> T1; T1 -> host (`hid`) and T1 -> host -> T1 (`hcall`, a nested run); `new` of a T1 constructor from T1 and from T0; loads after each call (the data register after a resume) | debug, release |
 //! | `form_t_throws` | a throw in a callee caught in the T1 caller, in a T0 frame above a T1 frame, at a call of a value that is not callable, and not caught (the T0 message); the TypeError and the ReferenceError of a derived constructor's result at a `new` in T1 code, caught in that T1 caller (arm K, and arm R: there the stub returns to the `Exit` stub), with the T0 stack | debug, release |
 //! | `form_t_step_throws` | a throw in a step entry (a load from undefined or null; a `ReThrow` at the end of a `finally`) with no handler in its T1 frame: caught in the T1 caller and in the T0 script (the walk goes on below a form T frame) | debug, release |
@@ -185,7 +185,20 @@ fn form_t_code_is_what_runs() {
             tag_bits: 2,
             ..arm_k()
         };
-        assert_eq!(t1(src, control).0, Ok(Some(777)));
+        // Windows: the hook makes form N for arm K (`t1::control_here`; H38 D2: "Windows gets
+        // form N"; `native::form_ok` refuses form T there), so `start_pc` is `None`, the offer
+        // call runs in T0 (5) and only the 2 later calls run the code: 577.
+        let want = if cfg!(windows) { 577 } else { 777 };
+        assert_eq!(t1(src, control).0, Ok(Some(want)));
+        // The Windows arm on every target: form N code under `Dispatch::Sibling` (the plan asks
+        // for form N, so the hook makes it on any host) gives 577.
+        plan(Some(Plan {
+            tag_bits: 2,
+            ..Plan::default()
+        }));
+        let r = run(&mut with_host(isolate_with(Dispatch::Sibling)), src);
+        plan(None);
+        assert_eq!(r, Ok(Some(577)), "form N under Dispatch::Sibling");
     });
 }
 
