@@ -6,6 +6,7 @@
 //! | Case | Checks |
 //! |---|---|
 //! | call from bytecode, from Rust, `new` | the stub never runs; E's function runs; the argument object lives through the resolve (GC stress) |
+//! | a call from Rust with arguments that only a Rust `Vec` holds | they live through the first resolve of their U (its GC points, GC stress): the scratch copy of `call_lazy_from_rust` |
 //! | two calls, two evals of one text | one eager compile (Z3; the second eval is an eval-cache hit on U, its resolve a hit on E) |
 //! | a failing eager compile | each call throws the same error; one eager compile (Z4) |
 //! | another meta in E | the internal error (Z2) |
@@ -21,6 +22,7 @@ use ep9_bytecode::{
 
 use super::{Asm, Run, config, isolate, meta, on_big_stack, opts, take_output, unit};
 use crate::abi::Local;
+use crate::frame::UNDEFINED;
 use crate::{
     CompileFailure, CompileResult, CompilerHooks, Dispatch, IsolateConfig, LazyCompileResult,
     LazyEvalHooks, LazyUnit,
@@ -324,6 +326,71 @@ fn calls_from_rust_run_the_eager_function() {
             format!("h object {l}->{i}"),
         ]
     );
+    assert_eq!((eager, lazy), (1, 1));
+}
+
+/// `n` fresh objects `{ x: 100 + i }` that only the returned `Vec` holds (Rust heap memory,
+/// which the GC does not scan). The 1 MiB pad puts the frame that makes them far below the
+/// frames of the later call, so no stale slot of it lies in a frame that the conservative scan
+/// reads at that call's GC points.
+#[inline(never)]
+fn objects_only_rust_memory_holds(cx: &mut crate::Cx<'_>, n: i32) -> Vec<u64> {
+    let pad = [0u8; 1 << 20];
+    std::hint::black_box(&pad);
+    make_objects(cx, n)
+}
+
+/// [`objects_only_rust_memory_holds`]: `holder` (a Rust local, so the conservative scan sees
+/// it) keeps each object while the next one is made under GC stress, and dies with this frame.
+#[inline(never)]
+fn make_objects(cx: &mut crate::Cx<'_>, n: i32) -> Vec<u64> {
+    let holder = cx.new_object();
+    let mut out = Vec::new();
+    for i in 0..n {
+        let o = cx.new_object();
+        cx.set(o, "x", Local::int32(100 + i), true).unwrap();
+        cx.set(holder, format!("k{i}").as_str(), o, true).unwrap();
+        out.push(o.bits());
+    }
+    out
+}
+
+/// A call from Rust whose arguments only Rust memory holds: a `Vec`, read through the closure
+/// of `call::call_with` (its contract, as `Isolate::call_raw` says: the arguments are copied
+/// into the callee frame before its first GC point). It is the first call of its U, so the
+/// resolve compiles and loads E, and GC stress collects inside it. `call_lazy_from_rust`
+/// copies the arguments to the scanned scratch area first; without that copy the objects die
+/// in that GC (debug builds zap them) and E's function gets dead cells (review F2).
+#[test]
+fn calls_from_rust_keep_arguments_that_only_rust_memory_holds() {
+    fn make() -> VerifiedUnit {
+        let mut s = Asm::script(0);
+        eval_to(&mut s, "lazy", "f");
+        s.b.lda_undefined().return_();
+        unit("", vec![s.finish()])
+    }
+    fn after(cx: &mut crate::Cx<'_>) -> Vec<String> {
+        let before = kind_of(cx, "f");
+        let f = cx.global_binding("f").unwrap().unwrap().bits();
+        let args = objects_only_rust_memory_holds(cx, 6);
+        // E's function returns its first argument.
+        let r =
+            crate::call::call_with(cx.inner(), f, UNDEFINED, 6, |i| args[i as usize], UNDEFINED);
+        drop(args);
+        let x = match r {
+            Ok(b) => {
+                let v: Local<'_> = Local::from_bits(b);
+                let x = cx.get_v(v, "x");
+                shown(cx, x)
+            }
+            Err(t) => shown(cx, Err(t)),
+        };
+        vec![format!("f {x} {before}->{}", kind_of(cx, "f"))]
+    }
+    let (run, lines, eager, lazy) = run_lazy(make, after);
+    assert_eq!(run.result, Ok("undefined".into()));
+    let (l, i) = (crate::dispatch::LAZY, crate::DispatchKind::Interp as u8);
+    assert_eq!(lines, [format!("f 100 {l}->{i}")]);
     assert_eq!((eager, lazy), (1, 1));
 }
 

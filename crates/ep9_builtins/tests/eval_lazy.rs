@@ -683,24 +683,47 @@ for (var i = 0; i < 2; i++) { try { print(g()); } catch (e) { print("call threw"
 
 // ---- resolve under GC stress ----------------------------------------------------------------
 
-/// Lazy functions called with 6 fresh object arguments from bytecode, from Rust
-/// (`Reflect.apply`, an `Array.prototype.map` callback) and by `new`, each at its first call
-/// (so through `resolve`, a GC point), under GC stress 1 with the heap verifier (and plain);
-/// the values after show that no argument or receiver moved or died.
+/// Each call path's function comes from its own eval text, so its first call is the first
+/// resolve of its unit U: there the resolve compiles and loads E, and GC stress 1 (with the
+/// heap verifier; and plain) collects inside it. (One text for all paths would load E at the
+/// first call only, and the later resolves would allocate nothing: review F2.) The paths: a
+/// bytecode call; `Reflect.apply`, an `Array.prototype.map` callback and a
+/// `String.prototype.replace` replacer (calls from Rust: `call_lazy_from_rust`); `new` (the
+/// construct path of `slow::call`); `Reflect.construct` (a construct from Rust:
+/// `construct_function_object`, then `call_lazy_from_rust` with the receiver among its
+/// copies). The arguments are fresh objects and strings, and the values after show that no
+/// argument or receiver died. In these paths a caller also holds the arguments (registers,
+/// the array, the builtin's frame); arguments that only Rust memory holds are the ep9_vm test
+/// `tests::eval_lazy::calls_from_rust_keep_arguments_that_only_rust_memory_holds`.
 #[test]
 fn resolve_under_gc_stress() {
     let [off, on, force] = counts(
         r#"
-(0, eval)("function six(a, b, c, d, e, f) { return [a.v, b.v, c.v, d.v, e.v, f.v].join('') } function six2(a, b, c, d, e, f) { return [a.v, b.v, c.v, d.v, e.v, f.v].join('') } function cb(o, i, arr) { return o.v + i + arr.length } function Six(a, b, c, d, e, f) { this.s = [a.v, b.v, c.v, d.v, e.v, f.v].join('') }");
 function o(v) { return { v: v, pad: [v, v, v] } }
+(0, eval)("function six(a, b, c, d, e, f) { return [a.v, b.v, c.v, d.v, e.v, f.v].join('') }");
 print(six(o(1), o(2), o(3), o(4), o(5), o(6)));
-print(Reflect.apply(six2, null, [o(1), o(2), o(3), o(4), o(5), o(6)]));
+(0, eval)("function ra(a, b, c, d, e, f) { return [this.t, a.v, b.v, c.v, d.v, e.v, f.v].join('') }");
+print(Reflect.apply(ra, { t: "t" }, [o(1), o(2), o(3), o(4), o(5), o(6)]));
+(0, eval)("function cb(o, i, arr) { return o.v + i + arr.length }");
 print([o("a"), o("b")].map(cb).join());
+(0, eval)("function rep(m, at, s) { return '[' + m + at + s.length + ']' }");
+print("abcdef".replace(/cd|ef/g, rep));
+(0, eval)("function Six(a, b, c, d, e, f) { this.s = [a.v, b.v, c.v, d.v, e.v, f.v].join('') }");
 print(new Six(o(6), o(5), o(4), o(3), o(2), o(1)).s);
+(0, eval)("function RC(a, b, c, d, e, f) { this.s = [a.v, b.v, c.v, d.v, e.v, f.v].join('') }");
+print(Reflect.construct(RC, [o(1), o(2), o(3), o(4), o(5), o(6)]).s);
 "#,
-        &["123456", "123456", "a02,b12", "654321"],
+        &[
+            "123456",
+            "t123456",
+            "a02,b12",
+            "ab[cd26][ef46]",
+            "654321",
+            "123456",
+        ],
     );
-    assert_eq!(off, (vec![], 1));
-    assert_eq!(on, (vec![true], 1));
-    assert_eq!(force, (vec![true], 1));
+    // off: each eval compiles E; on and force: 6 lazy units, each E at its first call.
+    assert_eq!(off, (vec![], 6));
+    assert_eq!(on, (vec![true; 6], 6));
+    assert_eq!(force, (vec![true; 6], 6));
 }
