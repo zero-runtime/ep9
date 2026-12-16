@@ -12,7 +12,10 @@ shim.mjs     a JS shim of Headers, Request and Response (the R40 3.3 API only); 
 shim-check.mjs  a fixed list of shim operations; node native prints the expected text
 b0.mjs       B0, one run: `await app.fetch(new Request(...))`, us per call (node and ep9rt)
 b0-run.mjs   B0 cells (paired rounds) and the B0 summary
-*.test.mjs   the kit tests (node --test); testdata/ holds their fakes
+serve-node.mjs  the node side of N0: @hono/node-server 2.1.13 serve(app.fetch), default options
+n0.mjs       N0 rounds (oha), the headroom check, the summary (the R40 3.7 rule), check, cp0
+hello/       the hello server (tokio 1.54.2 current-thread + httparse 1.10.1; own workspace)
+*.test.mjs   the kit tests (node --test); testdata/ holds their fakes and a real oha JSON
 ```
 
 ## Pins and install
@@ -91,3 +94,57 @@ node tools/bench/http/b0-run.mjs summary [--meta FILE] --b0 FILE [--ratio A/B ..
 - `bash scripts/http-bench-check.sh b0 <ep9rt path | none>` is the check run of the VM queue:
   the kit tests, the shim check, the b0 check text of each case and a tiny cells run
   ("CHECK RUN, NOT A READ").
+
+## N0: node's numbers and the client headroom (R40 W4-1)
+
+```bash
+node tools/bench/http/n0.mjs rounds --server NAME=CMD[,ARG...] --server NAME=CMD[,ARG...] \
+  --routes HR1,HR2,HR3,HR4,HR5 --row NAME=CPUS [--row ...] --client-cpus CPUS --oha PATH \
+  [--conns 100] [--warm 10] [--measure 15] [--rounds 10] [--port-base 3100] [--start-timeout 15] \
+  [--oha-slack 30] [--env K=V ...] --work DIR --out FILE
+node tools/bench/http/n0.mjs headroom --hello PATH --cpus CPUS --client-cpus CPUS --oha PATH \
+  [--conns 100] [--warm 5] [--measure 15] [--rounds 3] --work DIR --out FILE
+node tools/bench/http/n0.mjs check --server NAME=CMD[,ARG...] ... --routes HR1,... [--env K=V]
+node tools/bench/http/n0.mjs summary [--meta FILE] --n0 FILE [--headroom FILE] --a NAME --b NAME \
+  --txt FILE --json FILE
+node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0-cell ep9rt-shim] [--row 1core]
+```
+
+- A server command gets the port as its last argument and must answer `GET /health` with 200.
+  `node serve-node.mjs <port>` serves the app with `@hono/node-server` 2.1.13 and only
+  `fetch`, `port` and `hostname` (MD-3); run it with `NODE_ENV=production` (`--env`).
+- rounds (R40 3.7): per row (a server cpu set: `1core=2`, `4core=2-5`) and round, the routes in
+  an order that turns by one each round, and per route both servers, A then B in even rounds and
+  B then A in odd rounds. One run: a new port; the server under `taskset -c CPUS`; `/health`;
+  the route check (status, Content-Type and body bytes of every route; the first good answer of
+  a route is the expected value, another value makes the server REFUSED); oha warm-up (10 s,
+  dropped); oha measure (15 s) between 2 reads of the server's CPU ticks (`/proc/<pid>/stat`);
+  VmHWM and VmRSS; SIGTERM to the saved PID, after 5 s SIGKILL to the same PID. oha:
+  `--no-tui --output-format json -c 100 -z <s>s -w` (keep-alive, no pipelining; `-w` waits for
+  the running requests at the deadline, so no request is cut), the client under
+  `taskset -c 8-15`. Each oha run has a time limit of its `-z` time + 30 s. A failed start,
+  check or oha run is a FAILED run (no number). No taskset or `CPUS=none`: no pin (a NOTE line);
+  no `/proc`: CPU and memory are null. JSON schema `ep9-httpn0/v1`.
+- headroom: the hello server alone on 1 core (`--cpus 2`), route HR1, 3 runs: its req/s and CPU
+  use. It answers every request with node's HR1 answer (status 200, `text/plain;
+  charset=UTF-8`, `Hi`).
+- summary, the R40 3.7 rule: per row and route the per-round ratio B / A of the req/s (oha
+  `summary.requestsPerSec`) with the PERF-NOISE verdict against 1.00 (10 rounds: ranks 2 and 9).
+  **pass** = the whole interval above 1.00 and 0 non-2xx answers and 0 socket errors on both
+  sides in all measured rounds; else **marginal** (the interval holds 1.00), **below**,
+  **fail (non-2xx)**, **fail (socket errors)**, **refused** (a route check), **insufficient
+  data** (fewer than 6 paired rounds); `VOID` when the IQR is above 5% of the median. Printed
+  beside: p50 and p99 of the median round, VmHWM, CPU s per 1,000 requests, bytes per response.
+  With 2 equal server commands (N0: node against node-aa) the run is an A/A run: the words show
+  the band of the method (information). The headroom word: the hello median req/s over the best
+  node median (all rows, routes and sides): at least 2.00 is "headroom ok", else "HEADROOM FAIL
+  ... the tool changes to wrk 4.1.0 before any read (R40 3.7)", with a note when the hello
+  server itself used at least 0.95 of its core.
+- cp0 (R40 3.5; D arithmetic, information): per case n = 1e6 / node's median req/s in the row,
+  k_floor = 1e6 / the hello median req/s, j = the B0 median of the cell; it prints j + k_floor
+  against n. It refuses 2 files of 2 hosts (the `host` meta line).
+- The hello server: `cargo build --manifest-path tools/bench/http/hello/Cargo.toml --locked
+  --release`, then `ep9-http-hello <port>` (0 = any free port; it prints `listening <port>`).
+- `bash scripts/http-bench-check.sh n0 <hello path>` is the check run of the VM queue: the N0
+  tests, the route checks, tiny rounds and headroom runs ("CHECK RUN, NOT A READ"). The read
+  runs only as a VM job after its prereg row (HTTP-N0-PREREG).
