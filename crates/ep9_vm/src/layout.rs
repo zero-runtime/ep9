@@ -551,11 +551,11 @@ pub const HEAP_TLAB_LIMIT: usize = ep9_heap::Heap::TLAB_LIMIT_OFFSET;
 /// | Result | The next state |
 /// |---|---|
 /// | not 0 | frame `fp` at the next instruction; the result is the accumulator |
-/// | 0 | in `Cx::out_fp`, `Cx::out_pc` and the accumulator word [`CX_OUT_ACC`]: a jump, a frame push, a handler that `error::unwind` found in frame `fp`, or the `Exit` stub after a return (the accumulator is the result) or after an exception that left frame `fp` (the accumulator is 0 and the exception is pending) |
+/// | 0 | in `Cx::out_fp`, `Cx::out_pc` and the accumulator word [`CX_OUT_ACC`]: a jump, a frame push, a handler that `error::unwind` found in frame `fp` (form T: or below it), or the `Exit` stub after a return (the accumulator is the result) or after an exception that left frame `fp` (the accumulator is 0 and the exception is pending) |
 ///
-/// While a step entry runs, the return pc of frame `fp` is the `Exit` stub (the entry-frame
-/// form), so no step goes to a frame below `fp`. `run_t0`, `record_call` and `poll_loop` keep
-/// the old rule: 0 only with a pending exception.
+/// While a step entry runs, the return pc of a form N frame `fp` is the `Exit` stub (the
+/// entry-frame form), so no step goes below `fp`; form T keeps it (the CALL car). `run_t0`,
+/// `record_call` and `poll_loop` keep the old rule: 0 only with a pending exception.
 ///
 /// The family entries (18, 19) take the `step1` form `(cx, fp, off, acc)`: the entry reads the
 /// instruction at `off`, as `call_any` and `load_global` do, and T1 code passes no instruction

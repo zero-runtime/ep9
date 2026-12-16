@@ -2143,8 +2143,8 @@ unsafe fn step_entry(
         }
     }
     // SAFETY: `fp` is the live frame of the caller (caller contract); the step pushes frames
-    // above it only.
-    let saved = unsafe { exit_as_return_pc(fp) };
+    // above it only. (Form T code keeps its return pc: `step_return_pc`, the CALL car.)
+    let saved = unsafe { step_return_pc(fp) };
     // SAFETY: `pc` is an instruction start of verified code in the live frame `fp`, which
     // `enter` published.
     let r = unsafe { crate::interp::step_one::step(cx, pc, fp, acc) };
@@ -2850,5 +2850,35 @@ native_fns! {
             }
         }
         r
+    }
+}
+
+// ---- the T1 CALL car: the return pc of a form T frame in a step entry ---------------------
+//
+// At the end of the file, so no cited line above moves.
+
+/// The return pc of frame `fp` while a step entry (`step1`, the family entries) runs, and the
+/// word to put back ([`restore_return_pc`]). Form N: the `Exit` stub ([`exit_as_return_pc`]):
+/// the caller of a form N frame is Rust, so the walk of a throw stops at `fp`. Form T (the
+/// slot of the function holds form T code, [`is_threaded`]): no change. The caller of a form T
+/// frame is a VM frame (T0 or form T code, in the same T0 run), so a throw with no handler in
+/// `fp` walks on to the handlers of the callers (the step gives that state, and form T code
+/// jumps to it), and a stack trace reads the real return pc: a T0 caller does not write its
+/// offset slot when it pushes a frame, so the slot may name an older instruction.
+///
+/// A form T frame whose slot changed while it ran gets the `Exit` stub: its step result 0
+/// block then calls entry 7 `unwind` (the full walk, `ep9_baseline` `Emitter::zero`). A form
+/// N frame whose slot became form T walks on: its leave (`run_t0`) pends the exception again
+/// for its Rust caller, as for a handler below it.
+///
+/// # Safety
+/// `fp` is a live frame.
+unsafe fn step_return_pc(fp: *mut u64) -> u64 {
+    if is_threaded(FrameRef(fp).info()) {
+        // SAFETY: caller contract: the header slot of a live frame.
+        unsafe { *fp.offset(slot::RETURN_PC) }
+    } else {
+        // SAFETY: caller contract.
+        unsafe { exit_as_return_pc(fp) }
     }
 }

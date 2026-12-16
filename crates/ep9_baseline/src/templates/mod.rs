@@ -33,6 +33,7 @@
 //! | overflow | `stack_overflow(0)`, then the exit (result 0) | `stack_overflow(0)`, then the throw seam |
 //! | call, construct | `call_any` / `construct` (nested) | `call_push(off, P)`: not 0 is the accumulator; 0 is a cold `Resume` block |
 //! | `Resume` (form T) | - | the leave with `Cx.out_acc`; R: `marker`; P: the pad, `enter_record_t`, the data register, acc = arg 3; jump to the next instruction |
+//! | step result 0 (`Emitter::zero`) | the leave with `Cx.out_acc` | the same; but `Cx.out_acc` 0 (a throw with no handler in this frame: the step entry stopped its walk at this frame) goes to the throw seam first |
 
 mod inline;
 mod seam;
@@ -435,6 +436,13 @@ impl<'r, 'a> Emitter<'r, 'a> {
     /// The step result 0 of the instruction at `off`: the jump to its static target when
     /// the state is that target in this frame, else the leave seam. The accumulator comes
     /// from `Cx.out_acc` on both paths.
+    ///
+    /// Form T: a step entry (`step1`, the family entries) runs with the `Exit` stub as the
+    /// return pc of this frame, so a throw with no handler here gives the `Exit` stub with
+    /// accumulator 0 (exception pending). That state is right for form N (its caller is Rust),
+    /// but the caller of a form T frame is a VM frame: so accumulator 0 goes to the throw seam
+    /// (entry 7, the full walk from this frame), as a `Throw` does. Value bits are never 0, so
+    /// only that state has accumulator 0.
     fn zero(&mut self, off: u32, jump: Option<u32>) -> Result<(), Refusal> {
         let l = self.req.layout;
         if let Some(target) = jump {
@@ -454,6 +462,13 @@ impl<'r, 'a> Emitter<'r, 'a> {
             self.ops.bind(leave)?;
         }
         self.ops.ld(R::Acc, Base::Cx, i64::from(l.cx_out_acc))?;
+        if self.threaded() {
+            let state = self.new_label();
+            self.ops.cmp_imm(R::Acc, 0)?;
+            self.ops.jcc(Cc::Ne, state)?;
+            self.throw_seam(off)?;
+            self.ops.bind(state)?;
+        }
         self.leave(off)?;
         Ok(())
     }

@@ -3,8 +3,10 @@
 //! entry 20 `construct` and never entry 1 `call_any`; a `Throw` calls entry 21 `unwind_frame`
 //! at its offset; no code calls entry 7 `unwind` (its walk goes on below the frame). Form T (the
 //! CALL car): every call of the call seam and every `Construct` calls entry 22 `call_push`; a
-//! `Throw` calls entry 7 `unwind` (the full walk); no code calls `call_any`, `construct`,
-//! `record_call`, `run_t0` or `unwind_frame` (form T never nests).
+//! `Throw` calls entry 7 `unwind` (the full walk); so does the step result 0 block of each step
+//! entry call (class S, class F, `ReThrow`: a throw that stopped at the frame walks on); no
+//! code calls `call_any`, `construct`, `record_call`, `run_t0` or `unwind_frame` (form T never
+//! nests).
 
 mod common;
 
@@ -68,7 +70,7 @@ fn form_t_seams_call_entries_22_and_7() {
         rt.run_t0,
         rt.unwind_frame,
     ];
-    let (mut calls, mut throws) = (0, 0);
+    let (mut calls, mut throws, mut steps) = (0, 0, 0);
     for src in CORPUS {
         let u = unit(src);
         for (i, f) in u.functions.iter().enumerate() {
@@ -99,6 +101,10 @@ fn form_t_seams_call_entries_22_and_7() {
                             assert!(at(off, rt.throw), "{what}: throw at {off}");
                             assert!(at(off, rt.unwind), "{what}: unwind at {off}");
                         }
+                        Class::Step | Class::Family(_) | Class::Seam(Seam::Throw) => {
+                            steps += 1;
+                            assert!(at(off, rt.unwind), "{what}: step unwind at {off}");
+                        }
                         _ => {}
                     }
                 }
@@ -107,4 +113,5 @@ fn form_t_seams_call_entries_22_and_7() {
     }
     assert!(calls >= 8, "{calls} call seams");
     assert!(throws >= 4, "{throws} Throw instructions");
+    assert!(steps >= 8, "{steps} step entry calls");
 }

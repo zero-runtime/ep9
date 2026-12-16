@@ -10,6 +10,8 @@
 //! | `form_t_code_is_what_runs` | the negative control (`tag_bits: 2`) under arm K gives 777 (form T: the offer call enters the new code too, see there) | debug, release |
 //! | `form_t_round_trips` | T0 -> T1 -> T0 through 0xFD; T1 -> T1; T1 -> T0 -> T1; T1 -> host (`hid`) and T1 -> host -> T1 (`hcall`, a nested run); `new` of a T1 constructor from T1 and from T0; loads after each call (the data register after a resume) | debug, release |
 //! | `form_t_throws` | a throw in a callee caught in the T1 caller, in a T0 frame above a T1 frame, at a call of a value that is not callable, and not caught (the T0 message) | debug, release |
+//! | `form_t_step_throws` | a throw in a step entry (a load from undefined or null; a `ReThrow` at the end of a `finally`) with no handler in its T1 frame: caught in the T1 caller and in the T0 script (the walk goes on below a form T frame) | debug, release |
+//! | `form_t_step_errors_have_the_t0_stack` | the stack of an Error made in a step entry of T1 code that a T0 frame called: the T0 frame shows its call site (a step entry keeps the return pc of a form T frame) | debug, release |
 //! | `form_t_r1_leave_at_each_offset` | rule R1 in arm K at each offset of each function (fib(15) kept: form T does not nest per level) | release |
 //! | `form_t_depth_is_the_vm_stack` | `d(1e5)` and `d(1e7)` (a RangeError) give the T0 results: form T code uses no native stack per JS call | release |
 //! | `form_t_on_windows_is_nested` | Windows: the hook makes form N for a form T plan, and the results are the T0 results | Windows |
@@ -239,6 +241,72 @@ fn form_t_throws() {
         let want = t0(un);
         assert_eq!(want, Err("TypeError: bad 2".to_string()));
         assert_eq!(t1(un, arm_k()).0, want);
+    });
+}
+
+#[test]
+fn form_t_step_throws() {
+    guarded(|| {
+        // A throw in a step entry (a load from undefined or null) with no handler in its frame:
+        // caught in the T1 caller, and in the script (T0) above the T1 frame.
+        let step = "function g(o) { return o.x; }
+            function a(o) { try { return g(o); } catch (e) { return e instanceof TypeError ? 7 : 9; } }
+            let r = 0;
+            for (let k = 0; k < 4; k++) {
+              r = r + a(k % 2 ? {x: 5} : undefined);
+              try { r = r + g(k % 2 ? {x: 5} : null); } catch (e) { r = r + 100; }
+            }
+            r;";
+        assert_eq!(same_as_t0(step, arm_k()), Ok(Some(234)));
+        // A `ReThrow` (the end of a `finally`) in a T1 frame, caught in the script.
+        let fin = "let n = 0;
+            function thr(x) { if (x > 1) throw x; return x; }
+            function fin(x) { try { return thr(x); } finally { n = n + 1; } }
+            let r = 0;
+            for (let k = 0; k < 4; k++) { try { r = r + fin(k); } catch (e) { r = r + e * 100; } }
+            r * 10 + n;";
+        assert_eq!(same_as_t0(fin, arm_k()), Ok(Some(5014)));
+    });
+}
+
+/// The completion text of `src` (or the uncaught message) in `iso`.
+fn run_text(iso: &mut Isolate, src: &str) -> Result<String, String> {
+    let unit = ep9_frontend::compile_script_with_completion(src, ep9_frontend::Strictness::Sloppy)
+        .expect("the script compiles");
+    iso.with_cx(|cx| {
+        let v = cx.run_script(unit, "t.js")?;
+        Ok(cx.display(v))
+    })
+    .map_err(|e| e.message)
+}
+
+#[test]
+fn form_t_step_errors_have_the_t0_stack() {
+    guarded(|| {
+        // `g` (T1) throws in a step entry; its caller `a` stays T0 and called a host function
+        // before (so its offset slot holds that call, not the call of `g`).
+        let src = "function g(o) { return o.x; }
+            function a(o) {
+              let s = hid(1);
+              try { g(o); } catch (e) { s = e.stack; }
+              return s;
+            }
+            let s = ''; for (let k = 0; k < 6; k++) s = a(k == 5 ? undefined : {x: 1}); s;";
+        plan(None);
+        let want = run_text(&mut with_host(t0_isolate()), src);
+        let text = want.clone().expect("T0 completes");
+        assert!(
+            text.contains("TypeError") && text.contains("at a"),
+            "{text}"
+        );
+        plan(Some(Plan {
+            skip: Some(id_of(src, "a")),
+            ..arm_k()
+        }));
+        let got = run_text(&mut with_host(isolate_with(Dispatch::Sibling)), src);
+        let s = seen();
+        plan(None);
+        assert_eq!(got, want, "arm K (offers {s:?})");
     });
 }
 
