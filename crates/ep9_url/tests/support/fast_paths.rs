@@ -32,7 +32,10 @@
 //!                               are equal as a whole Url (==);
 //!                               the fast path called alone, with no gate: a hit is valid and
 //!                               ASCII and equals the general result (or the general parse
-//!                               fails at the limit and the hit is over it)
+//!                               fails at the limit and the hit is over it); with no base, a
+//!                               hit the simple absolute path gives as an input hit (lever
+//!                               UP-31: the parse makes its Url from the input) has the input
+//!                               as the general href
 //!  the compare of can_parse     can_parse_with = the general can_parse = the parses (the base
 //!                               first); each front that decides = the validation-only parse
 //!                               = parse (the default limit)
@@ -105,6 +108,8 @@ const DATA_FILES: [&str; 10] = [
 struct Counts {
     compares: usize,
     absolute_hits: usize,
+    /// The absolute hits whose href is the input (`fast::Hit::Input`, lever UP-31).
+    input_hits: usize,
     relative_hits: usize,
     front_decided: usize,
 }
@@ -173,6 +178,18 @@ fn compare(input: &[u8], base: Option<&Url>, max: u32, counts: &mut Counts) -> R
         counts.relative_hits += 1;
     } else {
         counts.absolute_hits += 1;
+        // The form the parse takes (lever UP-31): an input hit makes its href from the input.
+        if let Some(fast::Hit::Input { .. }) =
+            fast::simple_absolute_hit(scan_body(), input, max, Flow::new())
+        {
+            counts.input_hits += 1;
+            if !matches!(&general, Ok(g) if g.buffer.as_slice() == input) {
+                return Err(Failure::new(
+                    "an input hit: the general href is the input",
+                    hit.to_diagram(),
+                ));
+            }
+        }
     }
     if !hit.buffer.is_ascii() || !hit.validate() {
         return Err(Failure::new("a hit is ASCII and valid", hit.to_diagram()));
@@ -415,6 +432,7 @@ fn l1_data_through_both_paths() {
     let counts = run.finish();
     // The data reach each path (about half of the counts at U5a).
     assert!(counts.absolute_hits > 1_500, "{counts:?}");
+    assert!(counts.input_hits > 0, "{counts:?}");
     assert!(counts.relative_hits > 6_000, "{counts:?}");
     assert!(counts.front_decided > 20_000, "{counts:?}");
 }
@@ -463,6 +481,7 @@ fn seeded_fast_equals_general() {
     }
     let counts = run.finish();
     assert!(counts.absolute_hits > 4_000, "{counts:?}");
+    assert!(counts.input_hits > 0, "{counts:?}");
     assert!(counts.relative_hits > 2_000, "{counts:?}");
     assert!(counts.front_decided > 50_000, "{counts:?}");
 }
@@ -650,6 +669,7 @@ fn simple_absolute_fuzz_and_roller() {
     assert!(checked > 20_000, "{checked}");
     assert!(valid > 45_000, "{valid}");
     assert!(counts.absolute_hits > 30_000, "{counts:?}");
+    assert!(counts.input_hits > 0, "{counts:?}");
 }
 
 /// `can_parse_with` checks the input length before the fronts (fast.rs docs), so a front does
