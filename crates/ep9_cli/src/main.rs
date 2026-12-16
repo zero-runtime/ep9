@@ -28,8 +28,8 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let opts = match args::parse(&argv) {
-        Ok(args::Command::Run(opts)) => opts,
+    let (opts, tier) = match args::parse(&argv) {
+        Ok(args::Command::Run(opts, tier)) => (opts, tier),
         Ok(args::Command::Version) => {
             print!("{}", args::version_text());
             // P0-BUILDID: the freshness line of build.rs ("commit <sha> clean|dirty", or
@@ -38,14 +38,28 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(args::Command::Help) => {
-            print!("{}", args::USAGE);
+            print!("{}{}", args::USAGE, args::TIER_USAGE);
             return ExitCode::SUCCESS;
         }
         Ok(args::Command::Reprl) => return ExitCode::from(reprl::main()),
         Err(msg) => {
-            eprintln!("ep9: {msg}\n\n{}", args::USAGE);
+            eprintln!("ep9: {msg}\n\n{}{}", args::USAGE, args::TIER_USAGE);
             return ExitCode::from(2);
         }
     };
-    ExitCode::from(run::main(opts))
+    // The T1 flags (W1-7): no flag gives the preset's own options, as `Isolate::new` used; a
+    // flag this build cannot run is an error (M-R6), never a silent T0 run.
+    let preset = ep9_vm::ExecOptions::default().preset();
+    match ep9_tier::exec_options(preset, tier.flags) {
+        Ok(exec) => run::set_exec(exec),
+        Err(msg) => {
+            eprintln!("ep9: {msg}");
+            return ExitCode::from(run::EXIT_USAGE);
+        }
+    }
+    let status = run::main(opts);
+    if tier.report {
+        eprintln!("ep9: {}", ep9_tier::report());
+    }
+    ExitCode::from(status)
 }

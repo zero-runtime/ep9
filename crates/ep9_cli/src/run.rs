@@ -154,7 +154,7 @@ fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
         compiler: Some(&COMPILER),
         ..IsolateConfig::default()
     };
-    let mut isolate = match Isolate::new(config) {
+    let mut isolate = match Isolate::new_with(config, exec_options()) {
         Ok(i) => i,
         Err(e) => {
             eprintln!("ep9: cannot create the isolate: {e}");
@@ -477,6 +477,20 @@ pub fn main(opts: Options) -> u8 {
             EXIT_INTERNAL
         }
     }
+}
+
+/// The execution options of the run's isolate ([`set_exec`]).
+static EXEC: std::sync::OnceLock<ep9_vm::ExecOptions> = std::sync::OnceLock::new();
+
+/// Sets the execution options of the run's isolate (`ep9_tier::exec_options` of the T1 flags):
+/// once, before [`main`] starts the isolate thread. A second call keeps the first options.
+pub fn set_exec(exec: ep9_vm::ExecOptions) {
+    let _ = EXEC.set(exec);
+}
+
+/// The options of [`set_exec`], else `ExecOptions::default()` (what `Isolate::new` uses).
+fn exec_options() -> ep9_vm::ExecOptions {
+    EXEC.get().copied().unwrap_or_default()
 }
 
 #[cfg(test)]
