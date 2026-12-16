@@ -268,6 +268,14 @@ test("7: JetStream with 3 reps gives no interval; the rows say range of 3 reps",
 test("8: a JetStream list range above 10% of the median is void", T, () => {
   const s = jetSuite(fakeJet({ repFactor: (r) => 1 + 0.06 * ((r % 3) - 1) }), "ep9", "node-jitless", M2);
   assert.match(suiteWord(s).word, /^no word: void \(the per-rep list range \d+\.\d% of the median > 10%\)$/);
+  // Near the limit: a range of 9.9% of the median is not void, 10.1% is.
+  const near = (d) => jetSuite(fakeJet({ repFactor: (r) => 1 + d * ((r % 3) - 1) }), "ep9", "node-jitless", M2);
+  const lo = near(0.0495);
+  assert.ok(Math.abs(lo.rangePct - 9.9) < 1e-9, String(lo.rangePct));
+  assert.equal(suiteWord(lo).word, SIDE_WORD.above);
+  const hi = near(0.0505);
+  assert.ok(Math.abs(hi.rangePct - 10.1) < 1e-9, String(hi.rangePct));
+  assert.equal(suiteWord(hi).word, "no word: void (the per-rep list range 10.1% of the median > 10%)");
 });
 
 test("9: a JetStream row without a score in one rep is incomplete", T, () => {
@@ -276,6 +284,10 @@ test("9: a JetStream row without a score in one rep is incomplete", T, () => {
   assert.equal(s.value, null);
   assert.equal(s.rows.find((r) => r.row === "Air").value, null);
   assert.ok(s.rows.find((r) => r.row === "ai-astar").value > 1);
+  // The table of jetstream.json must be the M2 list in its order.
+  const js = fakeJet();
+  js.table.reverse();
+  assert.equal(suiteWord(jetSuite(js, "ep9", "node-jitless", M2)).word, "no word: incomplete (the jetstream.json rows are not the 34 rows of the M2 list)");
 });
 
 test("10: URL cells: the ratio is t(node-jitless) / t(ep9rt) per round; a refused cell is incomplete", T, () => {
@@ -289,6 +301,10 @@ test("10: URL cells: the ratio is t(node-jitless) / t(ep9rt) per round; a refuse
   assert.equal(suiteWord(s).word, SIDE_WORD.below);
   const r = urlSuite(fakeCells({ refused: { "ep9rt href": "printed x" } }), "ep9rt", "node-jitless");
   assert.equal(suiteWord(r).word, "no word: incomplete (the ep9rt href cell is refused)");
+  // The IQR of the per-round ratios above 5% is void (the prereg row names this rule).
+  const v = urlSuite(fakeCells({ jitter: 0.08 }), "ep9rt", "node-jitless");
+  assert.match(suiteWord(v).word, /^no word: void \(IQR of the per-round ratios \d+\.\d% > 5%\)$/);
+  assert.ok(v.iqrPct > 5);
 });
 
 test("11: not fresh: a wrong build line, a dirty tree, a binary of another commit, JetStream ep9.commit null", T, () => {
@@ -374,6 +390,14 @@ test("15: 10 cells faster, T1 on, 7 reps: MVP-1 MET (VM, provisional)", T, () =>
     const r3 = readAll({ dirs: d3 }, { names: M2 });
     assert.equal(r3.mvp1.line, "MVP-1 OPEN (8 of 10 cells faster)");
     assert.ok(r3.mvp1.reasons.includes("x64: JetStream has 3 reps; MVP-1 needs 7 (MD-4)"));
+    // Only the jitless build is not fresh (a wrong build line in cross-jitless.json): the 10 MVP cells
+    // read faster, but the line is OPEN (MD-4: every part fresh).
+    const tj = path.join(tmp, "jl");
+    const dj = ["x64", "arm64"].map((vm) => ({ vm, dir: fullDir(tj, vm, { meta: { t1: "--t1" }, ...(vm === "x64" ? { jitless: { line: BUILD_LINE.jit } } : {}) }) }));
+    const rj = readAll({ dirs: dj }, { names: M2 });
+    assert.equal(rj.mvp1.k, 10);
+    assert.equal(rj.mvp1.line, "MVP-1 OPEN (10 of 10 cells faster)");
+    assert.deepEqual(rj.mvp1.reasons, ["x64: not fresh (1 reasons)"]);
   });
 });
 
@@ -388,15 +412,19 @@ test("16: one dir: ... of 5 cells on arm64; x64 not read", T, () => {
 
 test("17: the table has 51 rows; the slower counts, the ties and the worst row are beside it, not a line", T, () => {
   withTmp((tmp) => {
-    const ratio = (w) => (w === "octane-raytrace" ? 0.95 : w === "crypto" ? 1.001 : 1.2);
+    // richards: the median is below 1.00 and the interval holds 1.00 (ranks 10, 22: 0.999 x [0.997, 1.003]).
+    const ratio = (w) => (w === "octane-raytrace" ? 0.95 : w === "crypto" ? 1.001 : w === "richards" ? 0.999 : 1.2);
     const v = vmOf(tmp, "arm64", { cross: { ratio }, jet: { ratio: (name) => (M2.indexOf(name) < 10 ? 0.8 : 1.1) }, cells: { ratio: () => 0.9 } });
     assert.equal(v.rows.length, 51);
     assert.deepEqual(v.rows.map((r) => r.suite).join(""), `${"a".repeat(7)}${"b".repeat(8)}c${"d".repeat(34)}e`);
     const c = counts(v.rows);
-    assert.equal(c.slower_median.n, 12);
-    assert.deepEqual(c.slower_median.per, { a: 1, b: 0, c: 0, d: 10, e: 1 });
+    assert.equal(c.slower_median.n, 13);
+    assert.deepEqual(c.slower_median.per, { a: 1, b: 1, c: 0, d: 10, e: 1 });
     assert.equal(c.slower_whole.n, 12);
-    assert.deepEqual(c.holds_one.rows, ["b crypto"]);
+    assert.deepEqual(c.slower_whole.per, { a: 1, b: 0, c: 0, d: 10, e: 1 });
+    assert.equal(c.slower_median.n, c.slower_whole.n + 1, "richards is slower by the median, not by the whole interval");
+    assert.deepEqual(c.holds_one.rows, ["b richards", "b crypto"]);
+    assert.equal(v.rows.find((r) => r.row === "richards").word, "holds 1.00");
     assert.equal(c.worst.row, `d ${M2[0]}`);
     assert.equal(v.rows.find((r) => r.row === "crypto" && r.suite === "b").word, "holds 1.00");
     assert.equal(v.rows.find((r) => r.row === "octane-raytrace").word, "slower");
@@ -405,7 +433,8 @@ test("17: the table has 51 rows; the slower counts, the ties and the worst row a
     const lines = text.split("\n").filter((l) => /^(Slower rows|Rows whose|Worst row|Rows that fell)/.test(l));
     assert.equal(lines.length, 5);
     for (const l of lines) assert.ok(l.endsWith(NOT_A_LINE), l);
-    assert.match(text, /^Slower rows by the median: 12 of 51 with a number \(a 1, b 0, c 0, d 10, e 1\) \(not a line, MD-1\)$/m);
+    assert.match(text, /^Slower rows by the median: 13 of 51 with a number \(a 1, b 1, c 0, d 10, e 1\) \(not a line, MD-1\)$/m);
+    assert.match(text, /^Slower rows by the whole interval or range: 12 \(a 1, b 0, c 0, d 10, e 1\) \(not a line, MD-1\)$/m);
     assert.match(text, /^Worst row: d ai-astar 0\.8\d{3} \(not a line, MD-1\)$/m);
     assert.match(text, new RegExp(`^51 rows \\(${LABEL.replace(/[()]/g, "\\$&")};`, "m"));
   });
@@ -415,22 +444,35 @@ test("18: --last: a row 3% lower on the same host fell; 2 reads in a row on both
   withTmp((tmp) => {
     const lastDirs = ["x64", "arm64"].map((vm) => ({ vm, dir: fullDir(path.join(tmp, "last"), vm) }));
     const last = readAll({ dirs: lastDirs }, { names: M2 });
-    for (const v of last.vms) v.fell = ["d Air"];
+    // Air fell in the last read on both VMs; Babylon on x64 only.
+    for (const v of last.vms) v.fell = v.vm === "x64" ? ["d Air", "d Babylon"] : ["d Air"];
     const lastFile = path.join(tmp, "last.json");
     writeFileSync(lastFile, JSON.stringify(last));
-    const dirs = ["x64", "arm64"].map((vm) => ({ vm, dir: fullDir(path.join(tmp, "now"), vm, { jet: { ratio: (name) => (name === "Air" ? 1.2 * 0.97 : 1.2) } }) }));
+    // Now: Air -3% on both VMs, Babylon -3% on x64 only, Basic -2.1% (fell) and Box2D -1.9% (not) on both.
+    const now = { Air: 0.97, Basic: 0.979, Box2D: 0.981 };
+    const ratioOf = (vm) => (name) => 1.2 * (now[name] ?? (vm === "x64" && name === "Babylon" ? 0.97 : 1));
+    const dirs = ["x64", "arm64"].map((vm) => ({ vm, dir: fullDir(path.join(tmp, "now"), vm, { jet: { ratio: ratioOf(vm) } }) }));
     const r = readAll({ dirs, last: { x64: lastFile, arm64: lastFile } }, { names: M2 });
     for (const v of r.vms) {
-      const air = v.rows.find((x) => x.suite === "d" && x.row === "Air");
-      assert.ok(Math.abs(air.change + 0.03) < 1e-9, String(air.change));
-      assert.equal(air.fell, true);
-      assert.equal(v.rows.find((x) => x.row === "Babylon").fell, false);
-      assert.deepEqual(v.fell, ["d Air"]);
-      assert.deepEqual(v.fell_twice, ["d Air"]);
+      const row = (name) => v.rows.find((x) => x.suite === "d" && x.row === name);
+      assert.ok(Math.abs(row("Air").change + 0.03) < 1e-9, String(row("Air").change));
+      assert.equal(row("Air").fell, true);
+      assert.ok(Math.abs(row("Basic").change + 0.021) < 1e-9, String(row("Basic").change));
+      assert.equal(row("Basic").fell, true);
+      assert.ok(Math.abs(row("Box2D").change + 0.019) < 1e-9, String(row("Box2D").change));
+      assert.equal(row("Box2D").fell, false, "a fall of 1.9% is not a fall of more than 2%");
+      assert.equal(row("Babylon").fell, v.vm === "x64");
     }
+    const [x64, arm64] = r.vms;
+    assert.deepEqual(x64.fell, ["d Air", "d Babylon", "d Basic"]);
+    assert.deepEqual(x64.fell_twice, ["d Air", "d Babylon"]);
+    assert.deepEqual(arm64.fell, ["d Air", "d Basic"]);
+    assert.deepEqual(arm64.fell_twice, ["d Air"]);
+    // R40 4.4: only a row that fell on both VMs in 2 reads in a row is named.
     assert.deepEqual(r.named, ["d Air"]);
     const text = renderText(r);
-    assert.match(text, /^Rows that fell more than 2% since the last read: d Air \(not a line, MD-1\)$/m);
+    assert.match(text, /^Rows that fell more than 2% since the last read: d Air, d Babylon, d Basic \(not a line, MD-1\)$/m);
+    assert.match(text, /^Rows that fell more than 2% since the last read: d Air, d Basic \(not a line, MD-1\)$/m);
     assert.match(text, new RegExp(`^Rows that fell on both VMs in 2 reads in a row \\(${NAMED.replace(/[()]/g, "\\$&")}\\): d Air \\(not a line, MD-1\\)$`, "m"));
   });
 });
@@ -447,6 +489,16 @@ test("19: --last on another CPU and --last-jetstream (config jitless): the chang
     assert.equal(air.fell, null);
     assert.equal(r.vms[0].last.info_only, true);
     assert.equal(r.vms[0].last.same_host, false);
+    // The same CPU name, but another platform or arch: another host too.
+    for (const [k, x] of [["platform", "darwin"], ["arch", "x86_64"]]) {
+      const l = readAll({ dirs: [{ vm: "arm64", dir: fullDir(path.join(tmp, `last-${k}`), "arm64") }] }, { names: M2 });
+      l.vms[0].host[k] = x;
+      const f = path.join(tmp, `last-${k}.json`);
+      writeFileSync(f, JSON.stringify(l));
+      const q = readAll({ dirs: [{ vm: "arm64", dir }], last: { arm64: f } }, { names: M2 });
+      assert.equal(q.vms[0].last.same_host, false, k);
+      assert.equal(q.vms[0].rows.find((y) => y.row === "Air").fell, null, k);
+    }
     const js = path.join(tmp, "eia.json");
     writeFileSync(js, JSON.stringify(fakeJet({ reps: 3, nodeName: "jitless", ratio: () => 0.6 })));
     const q = readAll({ dirs: [{ vm: "arm64", dir }], lastJetstream: { arm64: js } }, { names: M2 });
