@@ -46,8 +46,9 @@ fn small_garbage(heap: &Heap, n: u32) {
 }
 
 /// A fixed program: 2 minor GCs and 1 major GC, each after some allocation (kept and dead
-/// cells, a store into an old host), then 2+ pages of dead medium nodes, a major GC and one
-/// small allocation (a lazy sweep). Returns the stats at its end.
+/// cells, a store into an old host), then dead medium nodes (an overflow page), a major GC and
+/// one small allocation (a lazy sweep). Returns the stats at its end. Small, so that Miri runs
+/// it 3 times in a few seconds.
 fn program(heap: &Heap) -> GcStats {
     let root = new_node(heap, 1, 8);
     let g = heap.new_global(root.to_value());
@@ -61,9 +62,9 @@ fn program(heap: &Heap) -> GcStats {
     }
     small_garbage(heap, 50);
     heap.collect_with_words(&[]);
-    medium_garbage(heap, 700);
-    assert!(heap.stats().small_pages >= 3, "{:?}", heap.stats());
+    medium_garbage(heap, 40);
     heap.collect_with_words(&[]);
+    assert!(heap.unswept_pages() >= 2, "{:?}", heap.stats());
     black_box(heap.alloc(LEAF, 24).expect("a leaf"));
     heap.finish_sweeping();
     heap.drop_global(g);
@@ -188,6 +189,7 @@ fn lazy_steps(heap: &Heap) -> (u64, usize) {
 /// T4: the allocation after a GC sweeps queued pages lazily: the record counts them with the
 /// switch on, and not with it off.
 #[test]
+#[cfg_attr(miri, ignore = "slow under Miri: 6 pages of cells")]
 fn phase_stats_lazy_sweep() {
     let _off = Off;
     set_gc_phase_stats(true);
