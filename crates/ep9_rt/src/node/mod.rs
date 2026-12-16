@@ -52,6 +52,7 @@ pub(crate) mod vm;
 
 /// The builtins of `path.posix.resolve` and `path.win32.resolve` for `web/lib/url.js` (its
 /// `n.resolvePosix`, `n.resolveWin32`: node's pathToFileURL resolves the path first).
+pub(crate) use event_target::host_now;
 pub(crate) use path::resolve as path_resolve;
 /// The builtin of `util.inspect` for `web/lib/url.js` (its `n.inspect`: node's URL code calls its
 /// own `inspect`, not one that a caller passes).
@@ -433,9 +434,10 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
 }
 
 /// The bootstrap part of this module: `node:timers` (the 6 timer functions, made by
-/// `globals.rs`) and the lazy globals `process` (an accessor, as node's) and `console` (an
-/// accessor that becomes a data property at its first read; node's is a data property), then
-/// the lazy globals `structuredClone` and `DOMException` of `crate::clone`.
+/// `globals.rs`), the global `global` (a data property, as node's), and the lazy globals
+/// `process` (an accessor, as node's) and `console` (an accessor that becomes a data property
+/// at its first read; node's is a data property), then the lazy globals `structuredClone` and
+/// `DOMException` of `crate::clone`.
 pub(crate) fn install<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -445,6 +447,13 @@ pub(crate) fn install<'s>(
     // The lazy globals EventTarget, Event, CustomEvent and MessageEvent (map M4 W6 piece P2).
     event_target::install(cx, k)?;
     let g = cx.global();
+    // `global` (R40 W2-2): node's data property (writable, enumerable, configurable) with the
+    // global object as its value.
+    cx.define_property_or_throw(
+        g,
+        "global",
+        PropertyDescriptor::data(g.into(), true, true, true),
+    )?;
     let get_process = cx.new_builtin_closure(global_process, "get process", 0, k);
     let set_process = cx.new_builtin_closure(set_global, "set process", 1, Local::undefined());
     cx.define_property_or_throw(

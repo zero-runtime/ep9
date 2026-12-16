@@ -22,7 +22,15 @@
 //!       test, get, free; the patterns in a slab of the runtime, Shared::patterns)
 //!       ─► K.mods["ep9:url"].URLPattern and .isURLPattern, globalThis.URLPattern (a data
 //!          property, as above)
+//!    ─► base64::install: globalThis.atob, .btoa (R40 W2-2): host functions, data properties
+//!       (writable, enumerable, configurable), as node's
+//!    ─► performance::install: globalThis.performance (R40 W2-2): node's accessor (enumerable,
+//!       configurable; it stays an accessor after a write); the object at the first read,
+//!       kept in K.mods["ep9:performance"] = { v }
 //!  require("node:url") (first use) ─► url::make_node_url: a new object of 8 record entries
+//!  base64.rs     the forgiving-base64 codec of node's atob and btoa (plain Rust) and the 2
+//!                host functions
+//!  performance.rs  the performance accessor, its object and now()
 //!  codec.rs      the UTF-8 and UTF-16 steps of the Encoding Standard (plain Rust, std only)
 //!  encoding.rs   the label table, the byte moves between JS buffers and the codecs
 //!  url.rs        the host functions of lib/url.js, its string boundary, the brand check of
@@ -42,8 +50,10 @@
     clippy::unreachable
 )]
 
+mod base64;
 mod codec;
 mod encoding;
+mod performance;
 mod url;
 mod url_pattern;
 
@@ -70,5 +80,8 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
         cx.define_property_or_throw(g, name, PropertyDescriptor::data(v, true, false, true))?;
     }
     url::install(cx, k)?;
-    url_pattern::install(cx, k)
+    url_pattern::install(cx, k)?;
+    // R40 W2-2: atob and btoa (data properties), performance (node's replaceable accessor).
+    base64::install(cx, k)?;
+    performance::install(cx, k)
 }

@@ -255,8 +255,8 @@ fn set_lazy<'s>(
 }
 
 /// `n.now()`: the ms since the runtime started, with a fraction (node's `performance.now()`,
-/// the `timeStamp` of an Event).
-fn host_now<'s>(
+/// the `timeStamp` of an Event; `web/performance.rs` calls it after its receiver check).
+pub(crate) fn host_now<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     _args: Args<'s>,
