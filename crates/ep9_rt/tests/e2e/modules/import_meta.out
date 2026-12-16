@@ -13,3 +13,8 @@ true
 true
 node:fs node:fs http://some-absolute/url
 true ERR_MODULE_NOT_FOUND
+true
+true
+NODE:fs TypeError ERR_INVALID_MODULE_SPECIFIER
+TypeError undefined RangeError undefined
+Error ERR_MODULE_NOT_FOUND

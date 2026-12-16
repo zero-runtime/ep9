@@ -19,11 +19,18 @@
 //! ```text
 //! spec = ToString(specifier)                    (before the loader borrow: it can run JS)
 //! a bare built-in id ("fs")                     "node:fs"
-//! a URL whose scheme is not file:               its href ("node:fs", "http://x/y")
-//! else the loader's resolve (as `import`)       the file's URL, or the built-in name
+//! a node: URL                                   spec as written ("NODE:fs")
+//! a URL whose scheme is not file:               its href ("http://x/y")
+//! "./", "../", "/", ".", ".." form or file:     first node's checks of the URL of spec
+//!                                               against the module's url (an encoded / or
+//!                                               \, a host): a TypeError
+//! else the loader's resolve (as `import`)       the file's URL (with the query and fragment
+//!                                               of spec), or the built-in name; a .wasm or
+//!                                               .node file too (no format step)
 //!   not found, or a directory, and spec is
 //!   "./", "../", "/", "." or ".." form or file:  the URL of spec against the module's url
-//! else                                          an Error with node's `code`
+//! else                                          an Error with node's `code` (a TypeError for
+//!                                               the codes that node makes a TypeError)
 //! ```
 //!
 //! A name with no file (the host modules, the built-in facades) gets no key; nor does a module
@@ -91,10 +98,22 @@ fn resolve<'s>(
         Ok(url) => Ok(cx.new_string(&url)?.into()),
         Err(e) => Err(crate::node::throw_code(
             cx,
-            ErrorKind::Error,
+            error_kind(e.code),
             &e.message,
             e.code,
         )),
+    }
+}
+
+/// The class of node's error for the resolver code `code` (node 24.22.1
+/// `lib/internal/errors.js`): these 4 are a `TypeError`, the others an `Error`.
+fn error_kind(code: &str) -> ErrorKind {
+    match code {
+        "ERR_INVALID_FILE_URL_HOST"
+        | "ERR_INVALID_FILE_URL_PATH"
+        | "ERR_INVALID_MODULE_SPECIFIER"
+        | "ERR_PACKAGE_IMPORT_NOT_DEFINED" => ErrorKind::TypeError,
+        _ => ErrorKind::Error,
     }
 }
 

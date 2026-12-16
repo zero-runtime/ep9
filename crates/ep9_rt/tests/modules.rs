@@ -854,6 +854,75 @@ fn import_meta_resolve_gives_node_urls() {
     assert_eq!(out, want);
 }
 
+/// `import.meta.resolve` on the inputs of the review of RT S5 (node 24.22.1, `resolve.js`
+/// `defaultResolve`, `moduleResolve`, `finalizeResolution`; `errors.js` for the classes):
+/// - a `.wasm` file and a `.node` addon (a relative path or a package export) have their URL,
+///   as node's resolve has no format step; `import` of the `.wasm` file still throws;
+/// - the query and the fragment of a relative specifier go on the URL of a file that exists;
+/// - `ERR_PACKAGE_IMPORT_NOT_DEFINED` and `ERR_INVALID_MODULE_SPECIFIER` (an encoded `/` or
+///   `\`) are a `TypeError`; off Windows so is `ERR_INVALID_FILE_URL_HOST` (a `//host` path or
+///   a `file:` URL with a host; on Windows that is a UNC path, not read here);
+/// - a `node:` specifier comes back as written;
+/// - a bare package takes the `import` condition (`Kind::Import`), not `require`;
+/// - ToString of the specifier: a Symbol is a `TypeError`, a throw of `toString` passes
+///   through, and a `toString` that calls `resolve` again works (no loader borrow is held while
+///   JS runs: rule G-5).
+#[test]
+fn import_meta_resolve_follows_node_on_edge_inputs() {
+    let d = Dir::new("meta-resolve-edge");
+    let main = d.file(
+        "main.mjs",
+        b"const r = import.meta.resolve;\n\
+          const u = (s) => new URL(s, import.meta.url).href;\n\
+          const t = (s) => { try { return r(s); } catch (e) { return `${e.constructor.name} ${e.code}`; } };\n\
+          print(t('./w.wasm') === u('./w.wasm'), t('./n.node') === u('./n.node'),\n\
+            t('p3/x.wasm') === u('./node_modules/p3/x.wasm'));\n\
+          try { await import('./w.wasm'); print('no throw'); } catch { print('import throws'); }\n\
+          print(t('./dep.mjs?x=1#h') === u('./dep.mjs') + '?x=1#h',\n\
+            t('./dep.mjs#h') === u('./dep.mjs') + '#h', t('./dep.mjs?') === u('./dep.mjs'));\n\
+          print(t('#foo'), t('#a') === u('./dep.mjs'));\n\
+          print(t('./a%2fb.mjs'), t('./a%5Cb.mjs'), t('file:///x%2F.mjs'));\n\
+          print(process.platform === 'win32' || t('//host/x'),\n\
+            process.platform === 'win32' || t('file://host/x'));\n\
+          print(t('NODE:fs'), t('node:fs'), t('pkg') === u('./node_modules/pkg/esm.mjs'));\n\
+          print(t(Symbol('s')), t({ toString() { throw new RangeError('ts'); } }));\n\
+          print(t({ toString() { return r('./x.mjs').slice(-5); } }));\n",
+    );
+    d.file("dep.mjs", b"export {};\n");
+    d.file("w.wasm", b"not read\n");
+    d.file("n.node", b"not read\n");
+    d.file(
+        "package.json",
+        b"{ \"imports\": { \"#a\": \"./dep.mjs\" } }\n",
+    );
+    d.file(
+        "node_modules/p3/package.json",
+        b"{ \"name\": \"p3\", \"exports\": { \"./x.wasm\": \"./x.wasm\" } }\n",
+    );
+    d.file("node_modules/p3/x.wasm", b"not read\n");
+    d.file(
+        "node_modules/pkg/package.json",
+        b"{ \"name\": \"pkg\",\n  \"exports\": { \".\": { \"import\": \"./esm.mjs\", \"require\": \"./cjs.cjs\" } } }\n",
+    );
+    d.file("node_modules/pkg/esm.mjs", b"export {};\n");
+    d.file("node_modules/pkg/cjs.cjs", b"module.exports = {};\n");
+    let (status, out) = run_file_guarded(&main);
+    assert_eq!(status, 0, "{out}");
+    let host = if cfg!(windows) {
+        "true true"
+    } else {
+        "TypeError ERR_INVALID_FILE_URL_HOST TypeError ERR_INVALID_FILE_URL_HOST"
+    };
+    let bad = "TypeError ERR_INVALID_MODULE_SPECIFIER";
+    let want = format!(
+        "true true true\nimport throws\ntrue true true\n\
+         TypeError ERR_PACKAGE_IMPORT_NOT_DEFINED true\n{bad} {bad} {bad}\n{host}\n\
+         NODE:fs node:fs true\nTypeError undefined RangeError undefined\n\
+         Error ERR_MODULE_NOT_FOUND\n"
+    );
+    assert_eq!(out, want);
+}
+
 /// `-e` code that runs as an ES module is `[eval1]` in the cwd (node's `getEvalModuleUrl`):
 /// its `url` is the cwd's URL plus `/[eval1]`, its `filename` that file in the cwd, its
 /// `dirname` the cwd, and it is `main`.
