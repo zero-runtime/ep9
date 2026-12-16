@@ -26,10 +26,14 @@ struct Guard {
 }
 
 fn guard(lp: &Loop, what: &'static str) -> Guard {
+    guard_waker(lp.waker(), what)
+}
+
+/// [`guard`] for a test that waits on a reactor with no loop: its wake ends a parked wait.
+fn guard_waker(waker: crate::loop_::Waker, what: &'static str) -> Guard {
     let (tx, rx) = mpsc::channel::<()>();
     let fired = Arc::new(AtomicBool::new(false));
     let f = Arc::clone(&fired);
-    let waker = lp.waker();
     std::thread::spawn(move || {
         if rx.recv_timeout(GUARD) != Err(mpsc::RecvTimeoutError::Timeout) {
             return;
@@ -225,7 +229,8 @@ fn echo_one_client_one_mib() {
     assert_eq!(lp.net_live(), 0);
 }
 
-/// N2: 16 clients at once: the ready list, the accept cap, fairness.
+/// N2: 16 clients at once: the ready list and fairness (16 is below the accept cap of 64; N10
+/// goes past it).
 #[test]
 fn echo_sixteen_clients_at_once() {
     let lp = new_loop();
@@ -486,20 +491,21 @@ fn a_write_to_a_closed_peer_closes_the_connection() {
     assert_eq!(lp.net_live(), 0);
 }
 
-/// N8: the same echo on the IPv6 loopback (a host with no `::1` skips).
+/// N8: the same echo on the IPv6 loopback. A host where std cannot bind `[::1]` skips; where
+/// std can, the listen must work (review B F3: a bug in the IPv6 listen path is a failure).
 #[test]
 fn ipv6_loopback_echo() {
+    let addr = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0));
+    if let Err(e) = std::net::TcpListener::bind(addr) {
+        eprintln!("ipv6_loopback_echo: skip: std cannot bind [::1] here ({e})");
+        return;
+    }
     let lp = new_loop();
     let g = guard(&lp, "ipv6_loopback_echo");
     let (handler, closed) = Echo::counted(1);
-    let addr = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0));
-    let id = match lp.listen(ListenOptions::new(addr), Box::new(handler)) {
-        Ok(id) => id,
-        Err(e) => {
-            eprintln!("ipv6_loopback_echo: skip: [::1] cannot listen here ({e})");
-            return;
-        }
-    };
+    let id = lp
+        .listen(ListenOptions::new(addr), Box::new(handler))
+        .expect("std can bind [::1], so the listen must work");
     let addr = lp.local_addr(id).expect("an address");
     assert!(addr.is_ipv6());
     let data = pattern(64 << 10, 7);
@@ -566,9 +572,11 @@ fn a_loop_dropped_with_open_sockets_does_not_panic() {
 }
 
 /// N10: 70 clients connect and send 1 byte each before the loop runs, so one pass serves many
-/// sockets (more ready polls than tokio's coop budget of 128). Each client gets its byte back.
-/// With the budget in the pass, a socket that it stopped lost its wake when the pass ended
-/// Ready, and its client waited (reactor.rs io_wait).
+/// sockets (more ready polls than tokio's coop budget of 128) and the listener goes past the
+/// accept cap of 64 (it queues itself again). Each client gets its byte back. With the budget
+/// in the pass, a socket that it stopped would lose its wake when the pass ended Ready, and its
+/// client would wait (reactor.rs io_wait; read in the tokio code: no run of the code before the
+/// fix shows it).
 #[test]
 fn seventy_clients_that_send_before_the_loop_runs_all_get_their_echo() {
     const N: usize = 70;
@@ -654,12 +662,22 @@ fn a_source_with_work_in_every_pass_does_not_starve_the_io_driver() {
         passes: 0,
     };
     let mut out = Vec::new();
-    // The time guard: each wait returns at once (the source always did work), so the loop
-    // stops after 5 s at most.
+    // The time guards: each wait returns at once (the source always did work), so the loop
+    // stops after 5 s at most; a wait that parks is woken by the guard after 30 s (review B
+    // F1), and a wait that a lost wake keeps parked is aborted 30 s later.
+    let g = guard_waker(
+        r.waker(),
+        "a_source_with_work_in_every_pass_does_not_starve_the_io_driver",
+    );
     let start = Instant::now();
-    while !hot.fired && start.elapsed() < Duration::from_secs(5) {
+    while !hot.fired && !g.fired.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(5)
+    {
         r.wait(None, &mut hot, &mut out);
     }
+    assert!(
+        !g.fired.load(Ordering::SeqCst),
+        "time guard 30 s: a wait parked"
+    );
     assert!(
         hot.fired,
         "the timer did not fire in 5 s ({} passes): the IO driver did not turn",
@@ -799,4 +817,75 @@ fn on_data_gets_a_part_request_again_only_with_new_bytes() {
         calls.windows(2).all(|w| w[0] != w[1]),
         "on_data got the same bytes again with no new byte: {shown:?}"
     );
+}
+
+/// N13 (review B F2; R40 3.4, backpressure): a connection with bytes left to write is not read.
+/// `on_accept` writes 64 MiB (more than the loopback socket buffers take), so its out buffer
+/// keeps bytes until the client reads. The client sends "b" at once, waits 200 ms with no read,
+/// sets `reading`, then reads all. `on_data` must get "b" only after the out buffer is empty,
+/// so `reading` is set then. This also runs the short write, the write waker and the drain.
+#[test]
+fn a_connection_with_bytes_left_to_write_is_not_read() {
+    const BIG: usize = 64 << 20;
+    struct Big {
+        reading: Arc<AtomicBool>,
+        saw: Rc<Cell<Option<bool>>>,
+    }
+    impl ByteHandler for Big {
+        fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+            cx.close_listener();
+            cx.write(&vec![5u8; BIG]);
+        }
+        fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize {
+            if self.saw.get().is_none() {
+                self.saw.set(Some(self.reading.load(Ordering::SeqCst)));
+            }
+            cx.close();
+            input.len()
+        }
+    }
+    let lp = new_loop();
+    let g = guard(&lp, "a_connection_with_bytes_left_to_write_is_not_read");
+    let reading = Arc::new(AtomicBool::new(false));
+    let saw = Rc::new(Cell::new(None));
+    let id = lp
+        .listen(
+            ListenOptions::new(lo()),
+            Box::new(Big {
+                reading: Arc::clone(&reading),
+                saw: Rc::clone(&saw),
+            }),
+        )
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> io::Result<usize> {
+            let mut s = connect(addr)?;
+            s.write_all(b"b")?;
+            std::thread::sleep(Duration::from_millis(200));
+            reading.store(true, Ordering::SeqCst);
+            let mut buf = vec![0u8; 64 << 10];
+            let mut n = 0;
+            loop {
+                match s.read(&mut buf) {
+                    Ok(0) => return Ok(n),
+                    Ok(k) => n += k,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        };
+        let _ = tx.send(run());
+    });
+    let mut h = Host::new(&lp, &g);
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    assert_eq!(report(&rx), BIG);
+    assert_eq!(
+        saw.get(),
+        Some(true),
+        "on_data got \"b\" before the client read: the connection was read while bytes were \
+         left to write"
+    );
+    assert_eq!(lp.net_live(), 0);
 }

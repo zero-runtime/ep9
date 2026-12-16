@@ -691,15 +691,21 @@ mod tests {
             .expect("the runtime thread reports in 60 s")
     }
 
-    /// A client thread: writes `data` while a second thread reads, shuts its write side, reads
-    /// to EOF (10 s read and write timeouts); reports on the channel.
-    fn echo_client(addr: SocketAddr, data: Vec<u8>) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
+    /// A client thread: connects, runs `before`, writes `data` while a second thread reads,
+    /// shuts its write side, reads to EOF (10 s read and write timeouts); reports on the
+    /// channel.
+    fn echo_client(
+        addr: SocketAddr,
+        data: Vec<u8>,
+        before: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+    ) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let run = || -> std::io::Result<Vec<u8>> {
                 let s = TcpStream::connect_timeout(&addr, Duration::from_secs(10))?;
                 s.set_read_timeout(Some(Duration::from_secs(10)))?;
                 s.set_write_timeout(Some(Duration::from_secs(10)))?;
+                before()?;
                 let mut r = s.try_clone()?;
                 let reader = std::thread::spawn(move || {
                     let mut got = Vec::new();
@@ -717,7 +723,8 @@ mod tests {
     }
 
     /// R1, the e2e: JS timers run while the loop serves a socket; the run ends when both are
-    /// done.
+    /// done. The client connects, then sends only when the output has "timers done" (10 s
+    /// limit), so the timers must run while the sockets are open (review B F7).
     #[test]
     fn net_echo_while_js_timers_run() {
         let data: Vec<u8> = (0..(64u32 << 10))
@@ -735,7 +742,19 @@ mod tests {
                 .listen(ListenOptions::new(lo()), Box::new(Echo))
                 .expect("listen");
             let addr = rt.shared().lp.local_addr(id).expect("an address");
-            let client = echo_client(addr, sent);
+            let out = Arc::clone(&buf);
+            let client = echo_client(addr, sent, move || {
+                let start = std::time::Instant::now();
+                while !text(&out).contains("timers done") {
+                    if start.elapsed() > Duration::from_secs(10) {
+                        return Err(std::io::Error::other(
+                            "the timers did not run while the sockets were open",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(())
+            });
             let _g = guard(&mut rt);
             let status = rt.run_main();
             let echoed = client.recv_timeout(LIMIT).expect("the client reports");
