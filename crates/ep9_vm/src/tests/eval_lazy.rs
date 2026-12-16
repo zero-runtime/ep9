@@ -74,10 +74,26 @@ fn eager_unit(src: &str, m: FunctionMeta) -> VerifiedUnit {
     eval_unit_of(src, f.finish())
 }
 
+/// [`eager_unit`] whose function 1 first loads the string `extra`, a unit string that U does
+/// not have: E's load interns it (a heap allocation), so GC stress collects inside the resolve.
+/// (E's other strings are U's, which U's load interned already: no allocation.)
+fn eager_unit_with_string(src: &str, m: FunctionMeta, extra: &str) -> VerifiedUnit {
+    let mut f = Asm::new(m);
+    f.lda_str(extra);
+    let a = f.b.parameter(0);
+    f.b.ldar(a).return_();
+    eval_unit_of(src, f.finish())
+}
+
 fn hook_eval(source: &str, _ctx: &EvalContext) -> CompileResult {
     EAGER.set(EAGER.get() + 1);
     match source {
         "lazy" => Ok(eager_unit(source, meta_f(source, 1))),
+        "lazy_gc" => Ok(eager_unit_with_string(
+            source,
+            meta_f(source, 1),
+            "a string of E only",
+        )),
         "lazy_meta" => Ok(eager_unit(source, meta_f(source, 2))),
         "lazy_bad" => Err(CompileFailure::Syntax("late".into())),
         _ => Err(CompileFailure::Syntax(format!("unknown {source:?}"))),
@@ -103,7 +119,7 @@ fn hook_script(_source: &str) -> CompileResult {
 fn lazy_eval(source: &str, _ctx: &EvalContext) -> LazyCompileResult {
     LAZY.set(LAZY.get() + 1);
     match source {
-        "lazy" | "lazy_meta" | "lazy_bad" => Ok(LazyUnit {
+        "lazy" | "lazy_meta" | "lazy_bad" | "lazy_gc" => Ok(LazyUnit {
             unit: lazy_unit(source, meta_f(source, 1)),
             lazy: true,
         }),
@@ -145,16 +161,26 @@ fn run_lazy(
     make: fn() -> VerifiedUnit,
     after: for<'s> fn(&mut crate::Cx<'s>) -> Vec<String>,
 ) -> Out {
+    run_lazy_with(make, after, |_| {})
+}
+
+/// [`run_lazy`] with `tweak` applied to the config of each isolate.
+fn run_lazy_with(
+    make: fn() -> VerifiedUnit,
+    after: for<'s> fn(&mut crate::Cx<'s>) -> Vec<String>,
+    tweak: fn(&mut IsolateConfig),
+) -> Out {
     let mut first: Option<(String, Out)> = None;
     for &d in Dispatch::ALL {
         for stress in [false, true] {
             let r = on_big_stack(move || {
                 EAGER.set(0);
                 LAZY.set(0);
-                let c = IsolateConfig {
+                let mut c = IsolateConfig {
                     compiler: Some(&HOOKS),
                     ..config(d, stress)
                 };
+                tweak(&mut c);
                 let mut iso = isolate(c);
                 iso.set_lazy_eval_hooks(Some(&LAZY_HOOKS));
                 take_output();
@@ -358,14 +384,18 @@ fn make_objects(cx: &mut crate::Cx<'_>, n: i32) -> Vec<u64> {
 /// A call from Rust whose arguments only Rust memory holds: a `Vec`, read through the closure
 /// of `call::call_with` (its contract, as `Isolate::call_raw` says: the arguments are copied
 /// into the callee frame before its first GC point). It is the first call of its U, so the
-/// resolve compiles and loads E, and GC stress collects inside it. `call_lazy_from_rust`
-/// copies the arguments to the scanned scratch area first; without that copy the objects die
-/// in that GC (debug builds zap them) and E's function gets dead cells (review F2).
+/// resolve compiles and loads E; E has a string that U has not (`lazy_gc`), so the load
+/// allocates and GC stress collects inside the resolve. Every stress GC is major here
+/// (`stress_major_every` 1): the objects lived through the stress GCs of their making, so
+/// they are old, and a minor GC would not free them. `call_lazy_from_rust` copies the
+/// arguments to the scanned scratch area first; without that copy the objects die in that GC
+/// (debug builds zap them) and E's function gets dead cells (review F2; a mutation run without
+/// the copy fails here).
 #[test]
 fn calls_from_rust_keep_arguments_that_only_rust_memory_holds() {
     fn make() -> VerifiedUnit {
         let mut s = Asm::script(0);
-        eval_to(&mut s, "lazy", "f");
+        eval_to(&mut s, "lazy_gc", "f");
         s.b.lda_undefined().return_();
         unit("", vec![s.finish()])
     }
@@ -387,7 +417,7 @@ fn calls_from_rust_keep_arguments_that_only_rust_memory_holds() {
         };
         vec![format!("f {x} {before}->{}", kind_of(cx, "f"))]
     }
-    let (run, lines, eager, lazy) = run_lazy(make, after);
+    let (run, lines, eager, lazy) = run_lazy_with(make, after, |c| c.heap.stress_major_every = 1);
     assert_eq!(run.result, Ok("undefined".into()));
     let (l, i) = (crate::dispatch::LAZY, crate::DispatchKind::Interp as u8);
     assert_eq!(lines, [format!("f 100 {l}->{i}")]);
