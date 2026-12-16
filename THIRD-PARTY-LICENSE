@@ -906,6 +906,39 @@ Ported:   third_party/patches/icu4x/0001-0002, ep9 patches on the icu_calendar
           (above).
 Copyright: Unicode, Inc. The Unicode License v3 applies; its text is in the ICU
           time-zone data entry above.
+----------------------------------------------------------------------
+
+hono (MIT)
+----------
+
+Project:  hono, the honojs/hono repository on GitHub (npm package hono)
+Vendored: crates/ep9_rt/tests/hono/node_modules/hono (hono 5.0.3 from npm:
+          LICENSE, a reduced package.json and 48 dist files, byte-identical;
+          crates/ep9_rt/tests/hono/VENDOR.md lists them with their sha256).
+          Test data of the HONO-SET programs: it never ships.
+Copyright: "Copyright (c) 2021 - present, Yusuke Wada and Hono contributors"
+
+MIT License
+
+Copyright (c) 2021 - present, Yusuke Wada and Hono contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 Planned entries (added by the PR that ports the code; not in the tree yet)
 ==========================================================================
