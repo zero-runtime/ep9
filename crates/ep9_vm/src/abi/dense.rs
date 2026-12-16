@@ -9,7 +9,7 @@
 //! Cx::dense_last_index_of  the step-8 loop of lastIndexOf (§23.1.3.20)
 //! Cx::dense_includes       the step-10 loop of includes (§23.1.3.16)
 //! Cx::set_index_numbers    Set of numbers at indices from..from+n (HH-10 B-1; the section at
-//!                          the end)
+//!                          the end; no poll; where a guard fails, the set_index loop runs)
 //! ```
 //!
 //! Why the result is the spec's: an element of a dense store is an own data property (H18;
@@ -17,12 +17,12 @@
 //! and read no prototype. IsStrictlyEqual and SameValueZero run no JS and allocate nothing
 //! (`conv::strict_equals`). A hole, and an index at or past `length`, is where the spec steps
 //! read the prototype chain, where a getter or a proxy can run JS: the loops stop there
-//! ([`DenseFind::Stop`]) and the builtin runs the spec steps for that index. None of these
-//! methods allocates or runs JS, so the Array cannot change between two interrupt polls.
+//! ([`DenseFind::Stop`]) and the builtin runs the spec steps for that index. None of the 4
+//! `dense_*` methods allocates or runs JS, so the Array cannot change between two polls.
 //!
 //! Interrupt polls (DL M2-P2-POLL): the spec loop of each builtin takes one interrupt budget
-//! unit per index (`Cx::poll_interrupt`), and these methods take the same units, with the
-//! poll at the same index. Each works in budget-sized chunks: the indices whose unit leaves
+//! unit per index (`Cx::poll_interrupt`), and the 4 `dense_*` methods take the same units, with
+//! the poll at the same index. Each works in budget-sized chunks: the indices whose unit leaves
 //! the budget above 0 run with no check, and their units come off the budget in one step; the
 //! index whose unit uses the budget up polls (`interp::slow::interrupt`) before its step, as
 //! the spec loop does. `Err` if the isolate must stop. A poll runs no JS today (the interrupt
