@@ -560,6 +560,34 @@ fn a_termination_in_a_then_getter_restores_the_mark() {
     }
 }
 
+/// `Promise.resolve(1)` runs in a `then` getter of the value that a handler returns, so it
+/// runs inside the settle of the promise of `then` (`settle_derived`, PROMISE-SPECIES-FAST),
+/// where the mark `settling_derived` is already on: the fast steps put the mark back to on,
+/// not off. Then the getter throws, the settle rejects that promise (no handler), and the
+/// tracker hook "reject" still gets the checkpoint's Error, as in the spec steps (the host
+/// frame of the resolving function). Fast steps that set the mark off would let that
+/// checkpoint run ("ok"). The same on both paths and under GC stress. node v26.15.0 logs
+/// "get" and reports `bad` as an unhandled rejection.
+#[test]
+fn promise_resolve_inside_a_derived_settle_keeps_the_mark() {
+    let src = "Promise.resolve().then(function () { var x = {}; Object.defineProperty(x, 'then', { get: function () { log('get'); Promise.resolve(1); throw 'bad'; } }); return x; });";
+    let want = Tracked {
+        result: Ok(()),
+        hook: vec![rejected("bad")],
+        log: ["get", "module body"].map(String::from).to_vec(),
+        unhandled: vec!["bad".to_string()],
+        after: Ok(()),
+        again: Ok(vec![rejected("z")]),
+    };
+    let (fast, hits) = run_tracked(src, true, false);
+    assert_eq!(fast, want, "the fast path");
+    assert_eq!(hits, 2, "Promise.resolve() and Promise.resolve(1)");
+    let (spec, spec_hits) = run_tracked(src, false, false);
+    assert_eq!(spec, want, "the spec steps (fast paths off)");
+    assert_eq!(spec_hits, 0);
+    assert_eq!(run_tracked(src, true, true).0, want, "GC stress");
+}
+
 // ---- allocation per Promise.resolve ----------------------------------------------------------
 
 /// The bytes that the script `src` allocates, with the human fast paths `on`.
