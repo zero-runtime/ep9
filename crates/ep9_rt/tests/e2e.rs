@@ -33,11 +33,17 @@
 //! (`node/event_target.rs`), the V8 stack shim's 3 properties of `Error` (`node/stack.rs`) and
 //! the web globals of map M4 W7 and research 38 (`web/`: `TextEncoder`, `TextDecoder`,
 //! `URLSearchParams`, `URL`, `URLPattern`) to the ep9 CLI's globals, and nothing else).
+//!
+//! Time guard: every child process (ep9rt and node) runs under [`run_guarded`]: it is killed
+//! (its own `Child` handle) after the limit, `EP9_RT_E2E_LIMIT_S` seconds (default
+//! [`DEFAULT_LIMIT_S`]), and the run is a failure line "timed out after N s".
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// The node flags that a `node-flag:` directive can name (any other one fails the walk).
 const NODE_FLAGS: [&str; 2] = ["--expose-internals", "--expose-gc"];
@@ -46,6 +52,8 @@ const NODE_FLAGS: [&str; 2] = ["--expose-internals", "--expose-gc"];
 const MIN_PROGRAMS: usize = 20;
 /// At least this many ep9 CLI programs (its M0 gate).
 const MIN_CLI_PROGRAMS: usize = 150;
+/// The time limit of one child process in seconds, when `EP9_RT_E2E_LIMIT_S` is not set.
+const DEFAULT_LIMIT_S: u64 = 1200;
 
 fn e2e_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e")
@@ -174,21 +182,80 @@ struct Output {
     code: Option<i32>,
     stdout: String,
     stderr: String,
+    /// The run passed the time limit and was killed.
+    timed_out: bool,
+}
+
+/// The time limit of one child process: `EP9_RT_E2E_LIMIT_S` seconds, else
+/// [`DEFAULT_LIMIT_S`].
+fn limit() -> Duration {
+    let s = std::env::var("EP9_RT_E2E_LIMIT_S")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_LIMIT_S);
+    Duration::from_secs(s)
+}
+
+/// Runs `cmd` (stdin null, stdout and stderr piped, each read by its own thread) and waits for
+/// it, polling every 20 ms. At `limit` it kills the child through its own `Child` handle (never
+/// by name) and marks the output `timed_out`. An `Err` is a spawn failure (node not installed).
+fn run_guarded(mut cmd: Command, limit: Duration) -> std::io::Result<Output> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    fn reader<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut buf: Vec<u8> = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        })
+    }
+    let out = reader(child.stdout.take());
+    let err = reader(child.stderr.take());
+    let start = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) => {}
+            Err(_) => break None,
+        }
+        if start.elapsed() >= limit {
+            timed_out = true;
+            let _ = child.kill();
+            break child.wait().ok();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    Ok(Output {
+        code: status.and_then(|s| s.code()),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        timed_out,
+    })
 }
 
 fn run_ep9rt(args: &[&str], file: &Path) -> Output {
-    let out = Command::new(env!("CARGO_BIN_EXE_ep9rt"))
-        .args(args)
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ep9rt"));
+    cmd.args(args)
         .arg(file)
         .env_remove("EP9_RT_TRACE")
-        .env_remove("EP9_RT_FAULT")
-        .output()
-        .expect("run ep9rt");
-    Output {
-        code: out.status.code(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    }
+        .env_remove("EP9_RT_FAULT");
+    run_guarded(cmd, limit()).expect("run ep9rt")
+}
+
+/// Runs `file` through node with the preload `tests/node_driver.cjs` and `flags` (under the
+/// time guard); `Err` when node cannot be started.
+fn run_node(node: &str, flags: &[String], file: &Path) -> std::io::Result<Output> {
+    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_driver.cjs");
+    let mut cmd = Command::new(node);
+    cmd.args(flags).arg("--require").arg(&driver).arg(file);
+    run_guarded(cmd, limit())
 }
 
 /// Runs `file` through ep9rt with `args`; the failures against its `.out` and directives.
@@ -199,6 +266,9 @@ fn check_run(file: &Path, mode: &str, args: &[&str]) -> Vec<String> {
         .unwrap_or_else(|_| panic!("{}: no .out file", rel(file)));
     let out = run_ep9rt(args, file);
     let name = format!("{} [{mode}]", rel(file));
+    if out.timed_out {
+        return vec![format!("{name}: timed out after {} s", limit().as_secs())];
+    }
     let mut errs = Vec::new();
     if out.code != Some(d.exit) {
         errs.push(format!(
@@ -308,26 +378,28 @@ fn expected_outputs_match_node() {
         major(&v).is_some_and(|m| m >= pin),
         "node {v} is older than the CI pin {pin} (setup-node did not install it?)"
     );
-    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_driver.cjs");
     let files = programs();
     let failures = par_check(&files, |file| {
         let src = std::fs::read_to_string(file).expect("read program");
         let d = directives(&src);
-        let out = Command::new(&node)
-            .args(&d.node_flags)
-            .arg("--require")
-            .arg(&driver)
-            .arg(file)
-            .output()
-            .expect("run node");
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let out = run_node(&node, &d.node_flags, file).expect("run node");
         let name = rel(file);
+        if out.timed_out {
+            return vec![format!(
+                "{name}: node timed out after {} s",
+                limit().as_secs()
+            )];
+        }
+        let Output {
+            code,
+            stdout,
+            stderr,
+            ..
+        } = out;
         let mut errs = Vec::new();
-        if out.status.code() != Some(d.exit) {
+        if code != Some(d.exit) {
             errs.push(format!(
-                "{name}: node exit {:?}, directive {}; stderr: {stderr}",
-                out.status.code(),
+                "{name}: node exit {code:?}, directive {}; stderr: {stderr}",
                 d.exit
             ));
         }
@@ -385,7 +457,6 @@ fn a_link_runs_in_the_format_of_its_target() {
         ("req.cjs", "resolve true\n"),
     ];
     let node = std::env::var("EP9_NODE").unwrap_or_else(|_| "node".into());
-    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_driver.cjs");
     let has_node = Command::new(&node).arg("--version").output().is_ok();
     let mut errs = Vec::new();
     for (file, want) in cases {
@@ -398,18 +469,11 @@ fn a_link_runs_in_the_format_of_its_target() {
             ));
         }
         if has_node {
-            let out = Command::new(&node)
-                .arg("--require")
-                .arg(&driver)
-                .arg(&p)
-                .output()
-                .expect("run node");
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            if out.status.code() != Some(0) || stdout != want {
+            let out = run_node(&node, &[], &p).expect("run node");
+            if out.timed_out || out.code != Some(0) || out.stdout != want {
                 errs.push(format!(
-                    "node {file}: exit {:?}, stdout {stdout:?}, want {want:?}; stderr: {}",
-                    out.status.code(),
-                    String::from_utf8_lossy(&out.stderr)
+                    "node {file}: exit {:?} (timed out: {}), stdout {:?}, want {want:?}; stderr: {}",
+                    out.code, out.timed_out, out.stdout, out.stderr
                 ));
             }
         }
@@ -453,31 +517,55 @@ fn plain_program_matches(name: &str) {
     let expected = std::fs::read_to_string(file.with_extension("out")).expect("read the .out");
     let out = run_ep9rt(&[], &file);
     assert!(
-        out.code == Some(0) && out.stdout == expected,
-        "ep9rt: exit {:?}\n--- expected\n{expected}--- got\n{}--- stderr\n{}",
+        !out.timed_out && out.code == Some(0) && out.stdout == expected,
+        "ep9rt: exit {:?} (timed out: {})\n--- expected\n{expected}--- got\n{}--- stderr\n{}",
         out.code,
+        out.timed_out,
         out.stdout,
         out.stderr
     );
     let node = std::env::var("EP9_NODE").unwrap_or_else(|_| "node".into());
-    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_driver.cjs");
-    let Ok(out) = Command::new(&node)
-        .arg("--require")
-        .arg(&driver)
-        .arg(&file)
-        .output()
-    else {
+    let Ok(out) = run_node(&node, &[], &file) else {
         println!("skip: node is not installed; ep9rt gave the .out");
         return;
     };
-    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        out.status.code() == Some(0) && stdout == expected,
-        "node: exit {:?}\n--- .out\n{expected}--- node\n{stdout}--- stderr\n{}",
-        out.status.code(),
-        String::from_utf8_lossy(&out.stderr)
+        !out.timed_out && out.code == Some(0) && out.stdout == expected,
+        "node: exit {:?} (timed out: {})\n--- .out\n{expected}--- node\n{}--- stderr\n{}",
+        out.code,
+        out.timed_out,
+        out.stdout,
+        out.stderr
     );
     println!("ep9rt and node agree on tests/plain/{name}");
+}
+
+/// The time guard of every child process: a program that never ends is killed at the limit (3 s
+/// here), and the run ends well before the default limit.
+#[test]
+fn a_hung_program_is_stopped() {
+    let dir = std::env::temp_dir().join(format!("ep9-rt-e2e-hung-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a temp dir");
+    let file = dir.join("hung.js");
+    std::fs::write(&file, "for (;;) {}\n").expect("a file");
+    let t0 = Instant::now();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ep9rt"));
+    cmd.arg(&file);
+    let out = run_guarded(cmd, Duration::from_secs(3)).expect("run ep9rt");
+    let took = t0.elapsed();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.timed_out,
+        "the program ended: exit {:?}; stderr: {}",
+        out.code, out.stderr
+    );
+    assert!(
+        took < Duration::from_secs(60),
+        "the guard took {} ms",
+        took.as_millis()
+    );
+    println!("a hung program was stopped after {} ms", took.as_millis());
 }
 
 #[test]
