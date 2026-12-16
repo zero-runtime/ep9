@@ -634,3 +634,49 @@ pub(crate) unsafe fn run_from(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64
         }
     }
 }
+
+// ---- the T1 CALL car: the stub bytes 0xFD and 0xFB (the S4 design section 5) ---------------
+//
+// At the file end, so no cited line moves. A return pc or a pc whose byte is >= 0xFB is a VM
+// stub (`OP_RESUME_NATIVE`, `native::OP_ENTER_A_HOT`, `OP_ENTER_NATIVE`, `OP_CONSTRUCT_RETURN`,
+// `OP_EXIT`); the opcodes end below 0xFB (the asserts below). A walker that meets a stub as a
+// return pc reads the offset of the caller from the caller's own offset slot (H14:73).
+
+/// VM-internal opcode ENTER: the pc a call continues at after the frame push of a callee with
+/// form T code (`call::start_pc`). Its handler tail-jumps to the code with `(cx, pc, fp, acc)`.
+/// The match loop runs the bytecode instead (D4). In a `spike-native` build the same byte is
+/// `OP_ENTER_B`; its handler also enters a (b) slot.
+pub(crate) const OP_ENTER_NATIVE: u8 = 0xFD;
+/// VM-internal opcode RESUME: the first byte of the resume marker R that form T code puts
+/// before each resume pad P (a return pc in the text of form T code). Its handler jumps to
+/// P = R + [`MARKER_LEN`]. The match loop resumes the caller in T0 instead (plan D-6).
+pub(crate) const OP_RESUME_NATIVE: u8 = 0xFB;
+
+/// The pc that a call continues at after the frame push of a form T callee.
+#[allow(dead_code)] // its first users come with the T0 push of form T callees (`call::start_pc`)
+pub(crate) static ENTER_NATIVE_STUB: [u8; 1] = [OP_ENTER_NATIVE];
+
+/// The length of the resume marker: `sti` (1 byte) on x86-64, `udf #0xfb` (1 word) on aarch64.
+pub(crate) const MARKER_LEN: usize = if cfg!(target_arch = "x86_64") { 1 } else { 4 };
+
+/// The smallest VM stub byte: a byte >= this is a stub, not an opcode.
+pub(crate) const FIRST_STUB: u8 = OP_RESUME_NATIVE;
+
+const _: () = {
+    assert!(Opcode::from_u8(OP_ENTER_NATIVE).is_none());
+    assert!(Opcode::from_u8(OP_RESUME_NATIVE).is_none());
+    assert!((ep9_bytecode::OPCODE_COUNT as u32) < FIRST_STUB as u32);
+    assert!(OP_ENTER_NATIVE != OP_EXIT && OP_ENTER_NATIVE != OP_CONSTRUCT_RETURN);
+    assert!(OP_RESUME_NATIVE != crate::native::OP_ENTER_A_HOT);
+    assert!(OP_RESUME_NATIVE < crate::native::OP_ENTER_A_HOT);
+    assert!(OP_ENTER_NATIVE > crate::native::OP_ENTER_A_HOT);
+    #[cfg(feature = "spike-native")]
+    assert!(OP_ENTER_B == OP_ENTER_NATIVE);
+};
+
+/// True if the byte at a return pc names a VM stub, not an instruction (the walk rule).
+#[inline(always)]
+#[cfg_attr(not(test), allow(dead_code))] // its first caller comes with the walk rule (`error`)
+pub(crate) fn is_stub_byte(b: u8) -> bool {
+    b >= FIRST_STUB
+}

@@ -7,6 +7,7 @@
 //! |---|---|
 //! | `t1_call_slot_*` | the form byte: offset 1, between kind (0) and entry (8); `install` writes form N, `install_form` the form it gets, `uninstall_code` gives form N |
 //! | `t1_call_install_*` | `InstallError::Form`: form T with an AOT kind, and any form T on Windows; a refusal changes no slot and no registry entry |
+//! | `t1_call_stub_*` | the stub bytes: 0xFD ENTER and 0xFB RESUME are no opcode, each threaded table has a handler for each, and a byte >= 0xFB is a stub (the walk rule) |
 
 use ep9_bytecode::{FunctionCode, FunctionId, VerifiedUnit};
 
@@ -180,4 +181,37 @@ fn t1_call_install_refuses_a_wrong_form() {
     // SAFETY: refused before anything changes.
     let r = unsafe { install_code_form(&iso.rt, fi, DispatchKind::Opt, Nested, at..at + 1) };
     assert_eq!(r, Err(InstallError::Kind(DispatchKind::Opt)));
+}
+
+// ---- the stub bytes ------------------------------------------------------------------------
+
+#[test]
+fn t1_call_stub_bytes() {
+    use crate::interp::{
+        Dispatch as D, FIRST_STUB, MARKER_LEN, OP_ENTER_NATIVE, OP_RESUME_NATIVE, is_stub_byte,
+    };
+    assert_eq!(
+        (OP_ENTER_NATIVE, OP_RESUME_NATIVE, FIRST_STUB),
+        (0xFD, 0xFB, 0xFB)
+    );
+    assert_eq!(MARKER_LEN, if cfg!(target_arch = "x86_64") { 1 } else { 4 });
+    for b in 0..=255u8 {
+        let op = ep9_bytecode::Opcode::from_u8(b);
+        assert_eq!(is_stub_byte(b), b >= 0xFB, "{b:#x}");
+        assert!(
+            !(is_stub_byte(b) && op.is_some()),
+            "{b:#x} is a stub and an opcode"
+        );
+    }
+    // Each threaded table has its own handler for 0xFD and 0xFB, not the BadOpcode handler of
+    // a byte that is no opcode (0xFA).
+    for d in D::ALL.iter().copied().filter(|&d| d != D::Match) {
+        for f in [crate::exec::Feedback::FULL, crate::exec::Feedback::ICS_ONLY] {
+            let t = d.table(f);
+            let bad = t[0xFA] as usize;
+            assert_ne!(t[0xFD] as usize, bad, "{d:?} {f:?} 0xFD");
+            assert_ne!(t[0xFB] as usize, bad, "{d:?} {f:?} 0xFB");
+            assert_ne!(t[0xFD] as usize, t[0xFB] as usize, "{d:?} {f:?}");
+        }
+    }
 }

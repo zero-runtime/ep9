@@ -1023,25 +1023,23 @@ macro_rules! expand_threaded {
             }
         }
 
-        $crate::interp::dsl::handler! {
-            /// Spike B placement (b) (feature `spike-native`, P4-PLACEMENT-B): the stub byte
-            /// `OP_ENTER_B`. `fp` is the frame of a function with a (b) slot that a call just
-            /// pushed; this tail-enters its (b) code with the 4 handler arguments.
-            ///
-            /// # Safety
-            /// Only the dispatch table calls this, with `fp` the new frame of a (b) callee.
-            #[cfg(feature = "spike-native")]
-            #[unsafe(export_name = concat!("ep9h__", $exp, "__tail__EnterB"))]
-            #[allow(unused_variables)]
-            fn enter_b(cx, pc, fp, acc) {
-                #[cfg(debug_assertions)]
-                $crate::interp::dsl::debug_native_stack_check(cx);
-                // SAFETY: caller contract.
-                let (h, code) = unsafe { $crate::native::b_target(fp) };
-                // SAFETY: the (b) code has the handler ABI (`install_native_b` contract).
-                unsafe { $tail h(cx, code, fp, acc) }
-            }
-        }
+        // The stub handlers of the T1 CALL car (the S4 design section 5): `enter_native` and
+        // `resume_native`, made by `expand_native_stubs` at the end of this file (so no cited
+        // line moves). The VM stub bytes of a threaded expansion, each with its handler:
+        //
+        //   0xFF  OP_EXIT              exit              leave the dispatch (above)
+        //   0xFE  OP_CONSTRUCT_RETURN  construct_return  the [[Construct]] result check
+        //   0xFD  OP_ENTER_NATIVE      enter_native      enter the form T code of a pushed
+        //                                                callee (spike-native: also a (b)
+        //                                                callee; this was `enter_b`)
+        //   0xFC  OP_ENTER_A_HOT       enter_a_hot       spike-native only (below)
+        //   0xFB  OP_RESUME_NATIVE     resume_native     a return to a form T caller: jump
+        //                                                to its pad after the marker
+        //
+        // A return pc whose byte is 0xFB or more is a stub, not an instruction: a walker reads
+        // the caller's offset from its own offset slot (`interp::is_stub_byte`). The match
+        // loop has no stub handler: its arms for these bytes are in `expand_match`.
+        $crate::interp::dsl::expand_native_stubs!($tail, $exp);
 
         $crate::interp::dsl::handler! {
             /// Spike B report M2-P4-B-AB (feature `spike-native`): the stub byte
@@ -1073,11 +1071,10 @@ macro_rules! expand_threaded {
             $( t[$code] = $name as Handler; )*
             t[OP_EXIT as usize] = exit as Handler;
             t[OP_CONSTRUCT_RETURN as usize] = construct_return as Handler;
+            t[$crate::interp::OP_ENTER_NATIVE as usize] = enter_native as Handler;
+            t[$crate::interp::OP_RESUME_NATIVE as usize] = resume_native as Handler;
             #[cfg(feature = "spike-native")]
-            {
-                t[$crate::interp::OP_ENTER_B as usize] = enter_b as Handler;
-                t[$crate::native::OP_ENTER_A_HOT as usize] = enter_a_hot as Handler;
-            }
+            { t[$crate::native::OP_ENTER_A_HOT as usize] = enter_a_hot as Handler; }
             t
         };
     };
@@ -1190,13 +1187,16 @@ macro_rules! expand_match {
                         fp = f;
                         acc = a;
                     }
-                    // Spike B (feature `spike-native`, D4): the match loop never enters native
-                    // code. A (b) or A-hot callee whose frame a call just pushed runs its
-                    // bytecode instead (the fallback).
+                    // D4: the match loop never enters native code. A callee whose frame a call
+                    // just pushed with a stub (0xFD: form T code, the T1 CALL car; in a
+                    // `spike-native` build also a (b) callee; 0xFC: an A-hot callee of spike B)
+                    // runs its bytecode instead (the fallback).
+                    $crate::interp::OP_ENTER_NATIVE => pc = $crate::native::bytecode_of(fp),
                     #[cfg(feature = "spike-native")]
-                    $crate::interp::OP_ENTER_B | $crate::native::OP_ENTER_A_HOT => {
-                        pc = $crate::native::bytecode_of(fp);
-                    }
+                    $crate::native::OP_ENTER_A_HOT => pc = $crate::native::bytecode_of(fp),
+                    // A return to the resume marker of form T code (plan D-6): the caller frame
+                    // `fp` goes on in T0 at the instruction after its call.
+                    $crate::interp::OP_RESUME_NATIVE => pc = $crate::native::resume_pc(fp),
                     _ => return $crate::interp::slow::bad_opcode(cx, fp, pc),
                 }
             }
@@ -1869,3 +1869,67 @@ macro_rules! expand_step {
     };
 }
 pub(crate) use expand_step;
+
+// ---- the T1 CALL car: the stub handlers of 0xFD and 0xFB (the S4 design section 5) ---------
+//
+// At the end of the file, so no cited line moves. `expand_threaded` calls this macro where the
+// spike handler `enter_b` was: the 0xFD handler of every build does its work now.
+
+/// The 2 stub handlers of the T1 CALL car in a threaded expansion (`expand_threaded`):
+///
+/// ```text
+/// 0xFD ENTER    a call pushed the frame fp of a callee and continues at the ENTER stub:
+///               tail-jump to the form T code of fp's function with (cx, pc, fp, acc)
+///               (`native::enter_target`; a `spike-native` (b) slot: its (b) code)
+/// 0xFB RESUME   a frame returned to a resume marker R in the text of a form T caller:
+///               tail-jump to the pad P = R + MARKER_LEN with (cx, P, fp, acc)
+/// ```
+///
+/// Each builds no frame in a release build (the `disasm-check --frames` goldens).
+macro_rules! expand_native_stubs {
+    ($tail:tt, $exp:literal) => {
+        $crate::interp::dsl::handler! {
+            /// The stub byte 0xFD (`interp::OP_ENTER_NATIVE`, the T1 CALL car). `fp` is the
+            /// frame of a callee that a call just pushed (`call::start_pc` gave the ENTER stub:
+            /// its slot holds form T code); this tail-enters the code with the 4 handler
+            /// arguments. In a `spike-native` build also a (b) slot (`native::b_target`).
+            ///
+            /// # Safety
+            /// Only the dispatch table calls this, with `pc` the ENTER stub and `fp` the new
+            /// frame of a callee.
+            #[unsafe(export_name = concat!("ep9h__", $exp, "__tail__EnterNative"))]
+            #[allow(unused_variables)]
+            fn enter_native(cx, pc, fp, acc) {
+                #[cfg(debug_assertions)]
+                $crate::interp::dsl::debug_native_stack_check(cx);
+                // SAFETY: caller contract.
+                let (h, pc) = unsafe { $crate::native::enter_target(cx, pc, fp) };
+                // SAFETY: form T code has the handler ABI (`TierCx::register_form` contract),
+                // as the (b) code (`install_native_b` contract) and the opcode handlers.
+                unsafe { $tail h(cx, pc, fp, acc) }
+            }
+        }
+
+        $crate::interp::dsl::handler! {
+            /// The stub byte 0xFB (`interp::OP_RESUME_NATIVE`, the T1 CALL car). `pc` is a
+            /// resume marker R in the text of form T code, the return pc of a frame that just
+            /// returned; `fp` is the frame of that form T code. This tail-jumps to its pad
+            /// P = R + `MARKER_LEN` with the 4 handler arguments.
+            ///
+            /// # Safety
+            /// Only the dispatch table calls this, with `pc` a resume marker of form T code and
+            /// `fp` the frame of that code.
+            #[unsafe(export_name = concat!("ep9h__", $exp, "__tail__ResumeNative"))]
+            #[allow(unused_variables)]
+            fn resume_native(cx, pc, fp, acc) {
+                #[cfg(debug_assertions)]
+                $crate::interp::dsl::debug_native_stack_check(cx);
+                // SAFETY: caller contract.
+                let (h, p) = unsafe { $crate::native::resume_target(pc) };
+                // SAFETY: P is the resume pad of form T code, with the handler ABI.
+                unsafe { $tail h(cx, p, fp, acc) }
+            }
+        }
+    };
+}
+pub(crate) use expand_native_stubs;

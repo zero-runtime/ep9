@@ -629,3 +629,9 @@ history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/native.rs:93-108	| 4 
 # 14 and 16-20 now). Doc 13 cites the line (note (1): call_any records no Call slot; it is still not one of the entries
 # that record), so the token is pinned to the new text.
 pin	13-execution-modes.md	crates/ep9_vm/src/native.rs:23	crates/ep9_vm/src/native.rs	^//! \| Native code records feedback only through table entries	0
+# T1 CALL car (commit 3, the stub handlers 0xFD and 0xFB): THREADED_HANDLERS + 3 -> + 5 changes lib.rs:195 and
+# tests/interp.rs:30 in place. The rows that name them are dated records of the 2026-11-23 sets, so each keeps the line
+# of its time (V18-D13: a line change in an approved row uses a history pin).
+history	H14-frames-and-dispatch.md	crates/ep9_vm/src/lib.rs:195	the handler count 290 of the H15:50 command, STAR-DST)	4338b4f3	pub const THREADED_HANDLERS: usize = ep9_bytecode::OPCODE_COUNT \+ COLD_OPCODES \+ 3;
+history	H15-interpreter-dispatch.md	crates/ep9_vm/src/lib.rs:195	the 2026-11-23 rewrite row H15:167, dispatch core, STAR-DST	4338b4f3	pub const THREADED_HANDLERS: usize = ep9_bytecode::OPCODE_COUNT \+ COLD_OPCODES \+ 3;
+history	H15-interpreter-dispatch.md	crates/ep9_vm/src/tests/interp.rs:27-30	| 2026-11-23 | rewrite (proposed; Frozen part dispatch core, G8 +1	565a740a	^    let n = crate::internals::THREADED_HANDLERS;$

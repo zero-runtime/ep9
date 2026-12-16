@@ -2558,3 +2558,111 @@ pub(crate) unsafe fn install_code_form(
     fi.slot.install_form(kind, entry.start, form.byte());
     Ok(entry)
 }
+
+// ---- the T1 CALL car: the targets of the stub bytes 0xFD and 0xFB (S4 design section 5) ---
+//
+// At the end of the file, so no cited line above moves. The handlers are
+// `interp::dsl::expand_native_stubs` (threaded) and the arms of `expand_match` (match loop).
+
+/// True if the slot of `fi` holds form T code: kind Baseline or AotBaseline and the form byte
+/// T (plan D-2). `form_ok` lets form T only with Baseline; the kind test keeps the rule whole.
+#[inline(always)]
+pub(crate) fn is_threaded(fi: &FunctionInfo) -> bool {
+    let k = fi.slot.kind_byte();
+    (k == DispatchKind::Baseline as u8 || k == DispatchKind::AotBaseline as u8)
+        && fi.slot.form() == crate::dispatch::FORM_THREADED
+}
+
+/// Where the stub byte 0xFD (`interp::OP_ENTER_NATIVE`) goes for the frame `fp` that a call just
+/// pushed, as a handler and its pc: form T code: its entry with `pc` (the ENTER stub); in a
+/// `spike-native` build a (b) slot: [`b_target`]; else the handler of the first instruction of
+/// the bytecode (the D4 fallback: no T0 path pushes the ENTER stub for such a callee).
+///
+/// # Safety
+/// `fp` is the live top frame of a function with bytecode, and `pc` the ENTER stub. A form T
+/// entry follows the `tier::TierCx::register_form` contract.
+#[inline(always)]
+pub(crate) unsafe fn enter_target(
+    cx: &Cx,
+    pc: *const u8,
+    fp: *mut u64,
+) -> (crate::interp::Handler, *const u8) {
+    let fi = FrameRef(fp).info();
+    if is_threaded(fi) {
+        // SAFETY: the entry of a form T slot is the address of code with the handler ABI
+        // (`register_form` contract); fn pointers and data pointers have the same size.
+        let h = unsafe {
+            core::mem::transmute::<*const (), crate::interp::Handler>(
+                core::ptr::with_exposed_provenance(fi.slot.entry()),
+            )
+        };
+        return (h, pc);
+    }
+    #[cfg(feature = "spike-native")]
+    if fi.slot.kind_byte() == DispatchKind::Opt as u8 {
+        // SAFETY: a (b) slot (caller contract).
+        return unsafe { b_target(fp) };
+    }
+    let code = fi.code;
+    // SAFETY: the code of a bytecode FunctionInfo is verified bytecode: its first byte is an
+    // opcode.
+    (cx.table[unsafe { *code } as usize], code)
+}
+
+/// The pad P after the resume marker R at `pc`, as a handler: where the stub byte 0xFB
+/// (`interp::OP_RESUME_NATIVE`) goes. P = R + `interp::MARKER_LEN`.
+///
+/// # Safety
+/// `pc` is a resume marker in the text of form T code (a return pc that form T code passed
+/// to `call_push`), so P is its pad and the code after it has the handler ABI.
+#[inline(always)]
+pub(crate) unsafe fn resume_target(pc: *const u8) -> (crate::interp::Handler, *const u8) {
+    let p = pc.wrapping_add(crate::interp::MARKER_LEN);
+    #[cfg(debug_assertions)]
+    // SAFETY: caller contract: R and P are in mapped text.
+    unsafe {
+        debug_check_resume(pc, p)
+    };
+    // SAFETY: caller contract; fn pointers and data pointers have the same size.
+    let h = unsafe { core::mem::transmute::<*const u8, crate::interp::Handler>(p) };
+    (h, p)
+}
+
+/// Debug builds: R holds the marker and P the pad (`bti jc` on aarch64, `endbr64` on
+/// x86-64). A panic here is a VM bug: a return pc with byte 0xFB that is no resume marker.
+///
+/// # Safety
+/// As [`resume_target`].
+#[cfg(debug_assertions)]
+unsafe fn debug_check_resume(r: *const u8, p: *const u8) {
+    // SAFETY: caller contract.
+    let marker = unsafe { *r };
+    assert_eq!(
+        marker,
+        crate::interp::OP_RESUME_NATIVE,
+        "no resume marker at {r:?}"
+    );
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: caller contract: P is a 4-byte aligned word of the text.
+        let w = unsafe { p.cast::<u32>().read_unaligned() };
+        assert_eq!(w, 0xd503_24df, "no bti jc pad at {p:?}");
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: caller contract: P starts a 4-byte instruction of the text.
+        let b = unsafe { core::slice::from_raw_parts(p, 4) };
+        assert_eq!(b, [0xf3, 0x0f, 0x1e, 0xfa], "no endbr64 pad at {p:?}");
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    let _ = p;
+}
+
+/// The match loop at a resume marker (plan D-6): the frame `fp` of form T code got the result
+/// of its call; T0 goes on at the instruction after that call. The offset of the call is in
+/// the frame's own offset slot (form T code writes it before `call_push`, H14:73).
+pub(crate) fn resume_pc(fp: *mut u64) -> *const u8 {
+    let f = FrameRef(fp);
+    let pc = f.info().code.wrapping_add(f.saved_offset() as usize);
+    call::decode_call(fp, pc).next_pc
+}
