@@ -16,15 +16,18 @@
 //! that returns (the host function `__ep9_rx_assert_passed`), so a failing file also tells how
 //! far it got.
 //!
-//! `rx/mjsunit-outcomes.txt` lists each file with its outcome with RX0 and with RX1. The test
-//! fails when the files differ from the rows and when a file's outcome differs from its row for
-//! the engine of this build. No row may pass with RX0 and not with RX1 (`parse_rows` refuses
-//! it; the plain test `outcome_rows_keep_every_rx0_pass` checks the file in every
-//! ep9_builtins test job): a file that RX1 loses fails the RX1 run against its `pass` column,
-//! and a row edited to hide it fails the RX0 run. It prints one `RX-MJSUNIT` line per file and
-//! a count line. Run: `bash scripts/sync-v8-mjsunit.sh`, then `cargo test --locked -p
-//! ep9_builtins [--features ep9_vm/rx1] --test rx_mjsunit -- --ignored --nocapture` (CI's job
-//! `rx1` runs both, in debug).
+//! `rx/mjsunit-outcomes.txt` lists each file with its outcome with RX0 and with RX1, and for
+//! each fail cell where the file stopped: a failure line with the asserts that returned and the
+//! failure text. The test fails when the files differ from the rows and when a run differs from
+//! its row for the engine of this build: another outcome, or a fail at another place (an RX1
+//! break before the known failure of a file that fails with both). No row may pass with RX0
+//! and not with RX1, and a row that fails with both must list RX1 at least as far as RX0
+//! (`parse_rows` refuses such rows; the plain test `outcome_rows_keep_every_rx0_pass` checks
+//! the file in every ep9_builtins test job): a file that RX1 loses fails the RX1 run against
+//! its column, and a row edited to hide it fails the RX0 run or the parse. It prints one
+//! `RX-MJSUNIT` line per file and a count line. Run: `bash scripts/sync-v8-mjsunit.sh`, then
+//! `cargo test --locked -p ep9_builtins [--features ep9_vm/rx1] --test rx_mjsunit --
+//! --include-ignored --nocapture` (CI's job `rx1` runs both, in debug).
 
 #[path = "../../ep9_rx1/tests/corpus/mod.rs"]
 mod corpus;
@@ -47,8 +50,9 @@ const SHIM: &str = include_str!("rx/mjsunit-shim.js");
 const OUTCOMES: &str = include_str!("rx/mjsunit-outcomes.txt");
 
 /// The run time after which a file is stopped and counts as `timeout`. On the VM (linux arm64)
-/// the slowest file that passes took 3.8 s in debug and 0.16 s in release, and each file listed
-/// `timeout` ran past 60 s in debug and past 20 s in release, so neither side is near it.
+/// the slowest file that passes took 5.7 s in debug and 0.17 s in release (with the assert
+/// count; 111,415 asserts), and each file listed `timeout` ran past 60 s in debug and past 20 s
+/// in release, so neither side is near it.
 const SOFT: Duration = Duration::from_secs(if cfg!(debug_assertions) { 30 } else { 10 });
 
 /// The time a stopped file has to end; past it the file fails the test as a hang.
@@ -84,40 +88,142 @@ impl Outcome {
     }
 }
 
-/// One row of the outcome file: the outcomes with RX0 and RX1.
-#[derive(Debug)]
-struct Row {
-    rx0: Outcome,
-    rx1: Outcome,
+/// Where a failing file stopped: the shim asserts that returned before, and the failure text.
+#[derive(Debug, PartialEq, Eq)]
+struct Failure {
+    asserts: u64,
+    text: String,
 }
 
-/// The rows of an outcome file (the form of `rx/mjsunit-outcomes.txt`) by path, or the first
-/// bad line: not 3 tab fields, an outcome that is not pass, fail or timeout, a path twice, or a
-/// file that passes with RX0 and not with RX1. No row may say that: the RX1 run must keep every
-/// RX0 pass (plan section 4.5), so such a file fails the RX1 run against its `pass` column.
+/// One cell of a row: the outcome of the file with one engine and, for fail (only then), where
+/// it stopped.
+#[derive(Debug)]
+struct Cell {
+    outcome: Outcome,
+    failure: Option<Failure>,
+}
+
+/// One row of the outcome file: the cells with RX0 and RX1.
+#[derive(Debug)]
+struct Row {
+    rx0: Cell,
+    rx1: Cell,
+}
+
+/// The two forms of a line of the outcome file.
+const LINE_FORMS: &str = "a row is <path> TAB <outcome with RX0> TAB <outcome with RX1>, a \
+                          failure line is <path> TAB <rx0|rx1> TAB <asserts> TAB <failure text>";
+
+/// The rows of an outcome file (the form of `rx/mjsunit-outcomes.txt`) by path, with the failure
+/// lines in their cells, or the first bad line. A row: 3 tab fields, each outcome pass, fail or
+/// timeout, one row per path, and no file that passes with RX0 and not with RX1 (the RX1 run
+/// must keep every RX0 pass, plan section 4.5, so such a file fails the RX1 run against its
+/// `pass` column). A failure line: 4 tab fields, asserts a number, a text that is not empty
+/// and has no tab and no leading or trailing space, one per cell, for a cell whose outcome is
+/// fail; each fail cell has one. A row that fails with both engines: RX1 gets at least as far as
+/// RX0 (its asserts are not fewer), so a row cannot hide an earlier RX1 break.
 fn parse_rows(text: &str) -> Result<BTreeMap<String, Row>, String> {
     let mut out = BTreeMap::new();
+    // The line of each row, and each failure line by (path, column is RX1) with its line.
+    let mut row_at = BTreeMap::new();
+    let mut failures = BTreeMap::new();
     for (n, line) in text.lines().enumerate() {
         if line.starts_with('#') || line.trim().is_empty() {
             continue;
         }
         let at = format!("mjsunit-outcomes.txt:{}", n + 1);
-        let f: Vec<&str> = line.split('\t').collect();
-        let [path, rx0, rx1] = f[..] else {
-            return Err(format!("{at}: 3 tab fields"));
+        let f: Vec<&str> = line.splitn(4, '\t').collect();
+        match f.get(1).copied() {
+            Some(column @ ("rx0" | "rx1")) => {
+                let [path, _, asserts, text] = f[..] else {
+                    return Err(format!(
+                        "{at}: a failure line has 4 tab fields ({LINE_FORMS})"
+                    ));
+                };
+                let Ok(asserts) = asserts.parse::<u64>() else {
+                    return Err(format!("{at}: asserts is a number, not {asserts:?}"));
+                };
+                if text.is_empty() || text.contains('\t') || text.trim() != text {
+                    return Err(format!(
+                        "{at}: a failure text is not empty and has no tab and no leading or \
+                         trailing space"
+                    ));
+                }
+                let failure = Failure {
+                    asserts,
+                    text: text.to_owned(),
+                };
+                let cell = (path.to_owned(), column == "rx1");
+                if failures.insert(cell, (at.clone(), failure)).is_some() {
+                    return Err(format!("{at}: one failure line per cell"));
+                }
+            }
+            Some(o) if Outcome::parse(o).is_none() => {
+                return Err(format!(
+                    "{at}: field 2 is an outcome (pass, fail or timeout) or a column (rx0 or \
+                     rx1): {LINE_FORMS}"
+                ));
+            }
+            _ => {
+                let [path, rx0, rx1] = f[..] else {
+                    return Err(format!("{at}: 3 tab fields"));
+                };
+                let (Some(rx0), Some(rx1)) = (Outcome::parse(rx0), Outcome::parse(rx1)) else {
+                    return Err(format!("{at}: an outcome is pass, fail or timeout"));
+                };
+                if rx0 == Outcome::Pass && rx1 != Outcome::Pass {
+                    return Err(format!(
+                        "{at}: {path} passes with RX0 and is listed {} with RX1: the RX1 run \
+                         must keep every RX0 pass",
+                        rx1.text()
+                    ));
+                }
+                let cell = |outcome| Cell {
+                    outcome,
+                    failure: None,
+                };
+                let row = Row {
+                    rx0: cell(rx0),
+                    rx1: cell(rx1),
+                };
+                if out.insert(path.to_owned(), row).is_some() {
+                    return Err(format!("{at}: one row per file"));
+                }
+                row_at.insert(path.to_owned(), at);
+            }
+        }
+    }
+    for ((path, rx1), (at, failure)) in failures {
+        let Some(row) = out.get_mut(&path) else {
+            return Err(format!("{at}: a failure line for {path}, which has no row"));
         };
-        let (Some(rx0), Some(rx1)) = (Outcome::parse(rx0), Outcome::parse(rx1)) else {
-            return Err(format!("{at}: an outcome is pass, fail or timeout"));
-        };
-        if rx0 == Outcome::Pass && rx1 != Outcome::Pass {
+        let cell = if rx1 { &mut row.rx1 } else { &mut row.rx0 };
+        if cell.outcome != Outcome::Fail {
             return Err(format!(
-                "{at}: {path} passes with RX0 and is listed {} with RX1: the RX1 run must keep \
-                 every RX0 pass",
-                rx1.text()
+                "{at}: a failure line for a cell that is not fail ({path} is {} with {})",
+                cell.outcome.text(),
+                if rx1 { "rx1" } else { "rx0" }
             ));
         }
-        if out.insert(path.to_owned(), Row { rx0, rx1 }).is_some() {
-            return Err(format!("{at}: one row per file"));
+        cell.failure = Some(failure);
+    }
+    for (path, row) in &out {
+        let at = &row_at[path];
+        for (column, cell) in [("rx0", &row.rx0), ("rx1", &row.rx1)] {
+            if cell.outcome == Outcome::Fail && cell.failure.is_none() {
+                return Err(format!(
+                    "{at}: {path}: {column} is fail and has no failure line"
+                ));
+            }
+        }
+        if let (Some(f0), Some(f1)) = (&row.rx0.failure, &row.rx1.failure)
+            && f1.asserts < f0.asserts
+        {
+            return Err(format!(
+                "{at}: {path} fails with both engines and RX1 stops before RX0 (after {} \
+                 asserts, RX0 after {}): RX1 must get at least as far as RX0",
+                f1.asserts, f0.asserts
+            ));
         }
     }
     Ok(out)
@@ -224,17 +330,34 @@ struct Run {
 }
 
 /// The problem of the run `got` of the file `rel` against its row, in the column of the
-/// engine of this build (`rx1`), if any: an outcome that is not the listed one.
+/// engine of this build (`rx1`), if any: an outcome that is not the listed one, or a fail at
+/// another place (other asserts or another text) than the failure line. The problem then ends
+/// with the failure line of this run.
 fn run_problem(rel: &str, row: &Row, rx1: bool, got: &Run) -> Option<String> {
     let build = if rx1 { "rx1" } else { "rx0" };
-    let listed = if rx1 { row.rx1 } else { row.rx0 };
-    (listed != got.outcome).then(|| {
-        format!(
+    let cell = if rx1 { &row.rx1 } else { &row.rx0 };
+    if cell.outcome != got.outcome {
+        return Some(format!(
             "{rel}: {} with {build}, listed {}",
             got.outcome.text(),
-            listed.text()
-        )
-    })
+            cell.outcome.text()
+        ));
+    }
+    if got.outcome != Outcome::Fail {
+        return None;
+    }
+    let listed = match &cell.failure {
+        Some(f) if (f.asserts, f.text.as_str()) == (got.asserts, got.text.as_str()) => {
+            return None;
+        }
+        Some(f) => format!("{} asserts, {}", f.asserts, f.text),
+        None => "no failure line".to_owned(),
+    };
+    let (n, t) = (got.asserts, &got.text);
+    Some(format!(
+        "{rel}: fails with {build} at another place: listed {listed}; got {n} asserts, {t}; the \
+         failure line of this run: {rel}\t{build}\t{n}\t{t}"
+    ))
 }
 
 /// One message of a file's thread.
@@ -433,8 +556,12 @@ fn mjsunit_regexp_files() {
         counts.get("pass").unwrap_or(&0),
         counts.get("fail").unwrap_or(&0),
         counts.get("timeout").unwrap_or(&0),
-        rows.values().filter(|r| r.rx0 == Outcome::Pass).count(),
-        rows.values().filter(|r| r.rx1 == Outcome::Pass).count(),
+        rows.values()
+            .filter(|r| r.rx0.outcome == Outcome::Pass)
+            .count(),
+        rows.values()
+            .filter(|r| r.rx1.outcome == Outcome::Pass)
+            .count(),
         started.elapsed().as_secs()
     );
     assert!(
@@ -446,22 +573,39 @@ fn mjsunit_regexp_files() {
     assert!(files.len() >= 90, "{} runnable files", files.len());
 }
 
-/// The committed outcome file parses, and no row can let a file lose its RX0 pass: a row that
-/// passes with RX0 and fails or times out with RX1 is refused, also with more fields (the
-/// review's case: a row that names an unrelated rx1-known.txt pair). Needs no checkout, so it
-/// runs in every ep9_builtins test job.
+/// The committed outcome file parses, and no row can let a file lose its RX0 pass or hide an
+/// earlier RX1 break: a row that passes with RX0 and fails or times out with RX1 is refused,
+/// also with more fields (the review's case: a row that names an unrelated rx1-known.txt
+/// pair), and so is a fail/fail row whose RX1 failure line has fewer asserts than its RX0 one.
+/// Each fail cell has exactly one failure line, and only a fail cell has one. Needs no checkout,
+/// so it runs in every ep9_builtins test job.
 #[test]
 fn outcome_rows_keep_every_rx0_pass() {
     let rows = parse_rows(OUTCOMES).expect("tests/rx/mjsunit-outcomes.txt");
     assert!(rows.len() >= 90, "{} rows", rows.len());
-    let good =
-        parse_rows("# a comment\n\na.js\tfail\tpass\nb.js\ttimeout\ttimeout\nc.js\tpass\tpass\n")
-            .expect("good rows");
-    assert_eq!(good.len(), 3);
+    let good = parse_rows(
+        "# a comment\n\na.js\tfail\tpass\na.js\trx0\t3\tError: a (at a.js:4:1)\n\
+         b.js\ttimeout\ttimeout\nc.js\tpass\tpass\nd.js\tfail\tfail\n\
+         d.js\trx1\t2\tError: d | two\nd.js\trx0\t2\tError: d\n",
+    )
+    .expect("good rows");
+    assert_eq!(good.len(), 4);
+    let a = &good["a.js"];
     assert_eq!(
-        (good["a.js"].rx0, good["a.js"].rx1),
+        (a.rx0.outcome, a.rx1.outcome),
         (Outcome::Fail, Outcome::Pass)
     );
+    let place = |asserts, text: &str| {
+        Some(Failure {
+            asserts,
+            text: text.to_owned(),
+        })
+    };
+    assert_eq!(a.rx0.failure, place(3, "Error: a (at a.js:4:1)"));
+    assert_eq!(a.rx1.failure, None);
+    let d = &good["d.js"];
+    assert_eq!(d.rx0.failure, place(2, "Error: d"));
+    assert_eq!(d.rx1.failure, place(2, "Error: d | two"));
     for (bad, why) in [
         ("a.js\tpass\tfail", "the RX1 run must keep every RX0 pass"),
         (
@@ -472,10 +616,101 @@ fn outcome_rows_keep_every_rx0_pass() {
         ("a.js\tpass", "3 tab fields"),
         ("a.js\tpass\tok", "an outcome is pass, fail or timeout"),
         ("a.js\tfail\tfail\na.js\tfail\tfail", "one row per file"),
+        ("a.js\tok\tpass", "a failure line is <path> TAB <rx0|rx1>"),
+        (
+            "a.js\tfail\tpass",
+            "a.js: rx0 is fail and has no failure line",
+        ),
+        (
+            "a.js\tfail\tfail\na.js\trx0\t1\tE",
+            "a.js: rx1 is fail and has no failure line",
+        ),
+        (
+            "a.js\tpass\tpass\na.js\trx1\t1\tE",
+            "a failure line for a cell that is not fail",
+        ),
+        (
+            "a.js\tfail\ttimeout\na.js\trx0\t1\tE\na.js\trx1\t1\tE",
+            "a failure line for a cell that is not fail",
+        ),
+        ("a.js\trx0\t1\tE", "no row"),
+        (
+            "a.js\tfail\tpass\na.js\trx0\t1\tE\na.js\trx0\t1\tE",
+            "one failure line per cell",
+        ),
+        (
+            "a.js\tfail\tfail\na.js\trx0\t2\tE\na.js\trx1\t1\tE",
+            "RX1 stops before RX0",
+        ),
+        ("a.js\tfail\tpass\na.js\trx0\tx\tE", "asserts is a number"),
+        ("a.js\tfail\tpass\na.js\trx0\t-1\tE", "asserts is a number"),
+        ("a.js\tfail\tpass\na.js\trx0\t1\t", "a failure text"),
+        ("a.js\tfail\tpass\na.js\trx0\t1\t E", "a failure text"),
+        ("a.js\tfail\tpass\na.js\trx0\t1\tE\tF", "a failure text"),
+        (
+            "a.js\tfail\tpass\na.js\trx0\t1",
+            "a failure line has 4 tab fields",
+        ),
     ] {
         let e = parse_rows(bad).expect_err(bad);
         assert!(e.contains(why), "{bad:?}: {e}");
     }
+}
+
+/// The row that the RX0 run and the RX1 run of a file give.
+fn row_from(rx0: &Run, rx1: &Run) -> Row {
+    let cell = |r: &Run| Cell {
+        outcome: r.outcome,
+        failure: (r.outcome == Outcome::Fail).then(|| Failure {
+            asserts: r.asserts,
+            text: r.text.clone(),
+        }),
+    };
+    Row {
+        rx0: cell(rx0),
+        rx1: cell(rx1),
+    }
+}
+
+/// The run of `text` as the mjsunit file `rel` (the shim first).
+fn run(rel: &str, text: &str) -> Run {
+    run_file(rel, text.to_owned())
+        .unwrap_or_else(|e| panic!("{rel}: {e}"))
+        .0
+}
+
+/// A file that fails with both engines at a known place (as regexp-global.js at line 169): an
+/// RX1 break at an earlier line still fails the file, so only the place shows it. The run of
+/// the broken file must not match the row of the known failure, in either column.
+#[test]
+fn an_earlier_break_in_a_failing_file_does_not_match_its_row() {
+    const KNOWN: &str = "assertEquals(\"b\", /b/.exec(\"abc\")[0]);\n\
+                         assertEquals([\"a\", \"c\"], \"abc\".split(/b/));\n\
+                         throw new Error(\"the known failure\");\n";
+    // The same file on an engine that splits wrong at line 2: an earlier break.
+    let broken = KNOWN.replace("split(/b/)", "split(/x/)");
+    let known = run("rx-break.js", KNOWN);
+    let early = run("rx-break.js", &broken);
+    assert_eq!(
+        (known.outcome, early.outcome),
+        (Outcome::Fail, Outcome::Fail)
+    );
+    assert_eq!((known.asserts, early.asserts), (2, 1));
+    let row = row_from(&known, &known);
+    for rx1 in [false, true] {
+        assert_eq!(run_problem("rx-break.js", &row, rx1, &known), None);
+        assert!(
+            run_problem("rx-break.js", &row, rx1, &early).is_some(),
+            "an earlier break matches the row of the known failure (rx1 = {rx1})"
+        );
+    }
+    // A row edited to list the earlier break as the RX1 place: RX1 stops before RX0, refused.
+    let edited = format!(
+        "rx-break.js\tfail\tfail\nrx-break.js\trx0\t{}\t{}\nrx-break.js\trx1\t{}\t{}\n",
+        known.asserts, known.text, early.asserts, early.text
+    );
+    let e = parse_rows(&edited).expect_err("a row whose RX1 stops before RX0");
+    assert!(e.contains("RX1 stops before RX0"), "{e}");
 }
 
 /// The pin of the mjsunit checkout.

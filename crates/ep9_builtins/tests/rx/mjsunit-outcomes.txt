@@ -3,14 +3,23 @@
 # line and no V8 native call. The test fails when the runnable files differ from these rows and
 # when a run differs from its row.
 #
-# Form: <path in the checkout> TAB <outcome with RX0> TAB <outcome with RX1>
+# Form, two kinds of lines:
+#   <path> TAB <outcome with RX0> TAB <outcome with RX1>          one row per file
+#   <path> TAB <rx0|rx1> TAB <asserts> TAB <failure text>         one line per fail cell
 # An outcome is pass, fail (an uncaught exception: a failed assert, or an error) or timeout
-# (stopped after the soft limit of the test). No row passes with RX0 and not with RX1: the RX1
-# run must keep every RX0 pass, and the test refuses such a row.
+# (stopped after the soft limit of the test). A fail cell keeps where the file stopped:
+# <asserts> = the shim asserts that returned before it stopped; <failure text> = the message and
+# the first frame outside the shim, or the compile error with its line and column, as the test
+# prints it. A timeout cell has no failure line (where a stopped file is depends on the host).
+# The test refuses: a row that passes with RX0 and not with RX1; a fail/fail row whose RX1
+# asserts are fewer than its RX0 asserts (RX1 must get as far as RX0). A run must give its
+# column's outcome and, for fail, the same asserts and text; a mismatch prints the failure line
+# of the run.
 #
-# The rows come from the runs on the VM (linux arm64), debug and release: the same outcomes.
-# 94 files: 83 pass with both, 5 fail with both, 3 fail with RX0 only, 2 time out with RX0
-# only, 1 times out with both. RX0-pass-RX1-fail: 0.
+# The rows and failure lines come from the runs on the VM (linux arm64), debug and release: the
+# same outcomes, asserts and texts. 94 files: 83 pass with both, 5 fail with both, 3 fail with
+# RX0 only, 2 time out with RX0 only, 1 times out with both. RX0-pass-RX1-fail: 0. 13 failure
+# lines.
 #
 # Why a file does not pass:
 #   fail with both
@@ -43,9 +52,13 @@ test/mjsunit/es6/regexp-replace-lastindex.js	pass	pass
 test/mjsunit/es6/regexp-sticky.js	pass	pass
 test/mjsunit/es6/regexp-tolength.js	pass	pass
 test/mjsunit/es6/regexp-tostring.js	fail	fail
+test/mjsunit/es6/regexp-tostring.js	rx0	0	MjsUnitAssertionError: Failure: expected <true> found <false> (at testThrows (test/mjsunit/es6/regexp-tostring.js:33:5))
+test/mjsunit/es6/regexp-tostring.js	rx1	0	MjsUnitAssertionError: Failure: expected <true> found <false> (at testThrows (test/mjsunit/es6/regexp-tostring.js:33:5))
 test/mjsunit/es6/unicode-escapes-in-regexps.js	pass	pass
 test/mjsunit/es6/unicode-regexp-backrefs.js	pass	pass
 test/mjsunit/es6/unicode-regexp-ignore-case-noi18n.js	fail	fail
+test/mjsunit/es6/unicode-regexp-ignore-case-noi18n.js	rx0	20	MjsUnitAssertionError: Failure: expected <false> found <true> (at test/mjsunit/es6/unicode-regexp-ignore-case-noi18n.js:21:1)
+test/mjsunit/es6/unicode-regexp-ignore-case-noi18n.js	rx1	20	MjsUnitAssertionError: Failure: expected <false> found <true> (at test/mjsunit/es6/unicode-regexp-ignore-case-noi18n.js:21:1)
 test/mjsunit/es6/unicode-regexp-ignore-case.js	pass	pass
 test/mjsunit/es6/unicode-regexp-last-index.js	pass	pass
 test/mjsunit/es6/unicode-regexp-restricted-syntax.js	pass	pass
@@ -56,6 +69,8 @@ test/mjsunit/es9/regexp-lookbehind.js	pass	pass
 test/mjsunit/harmony/regexp-change-exec.js	pass	pass
 test/mjsunit/harmony/regexp-dotall.js	pass	pass
 test/mjsunit/harmony/regexp-property-binary.js	fail	fail
+test/mjsunit/harmony/regexp-property-binary.js	rx0	0	compile error in test/mjsunit/harmony/regexp-property-binary.js: 160:7: SyntaxError: Invalid regular expression: Invalid unicode property name and/or value
+test/mjsunit/harmony/regexp-property-binary.js	rx1	0	compile error in test/mjsunit/harmony/regexp-property-binary.js: 160:7: SyntaxError: Invalid regular expression: Invalid unicode property name and/or value
 test/mjsunit/harmony/regexp-property-char-class.js	pass	pass
 test/mjsunit/harmony/regexp-property-enumerated.js	pass	pass
 test/mjsunit/harmony/regexp-property-exact-match.js	pass	pass
@@ -76,6 +91,7 @@ test/mjsunit/harmony/regexp-property-script-extensions.js	pass	pass
 test/mjsunit/harmony/regexp-property-scripts.js	pass	pass
 test/mjsunit/harmony/regexp-property-special.js	pass	pass
 test/mjsunit/harmony/regexp-unicode-sets-class-string-disjunction.js	fail	pass
+test/mjsunit/harmony/regexp-unicode-sets-class-string-disjunction.js	rx0	26	MjsUnitAssertionError: Failure: expected <true> found <false> (at test/mjsunit/harmony/regexp-unicode-sets-class-string-disjunction.js:21:1)
 test/mjsunit/regexp-UC16.js	pass	pass
 test/mjsunit/regexp-boyer-moore-backtrack.js	pass	pass
 test/mjsunit/regexp-boyer-moore.js	pass	pass
@@ -88,12 +104,15 @@ test/mjsunit/regexp-captures.js	pass	pass
 test/mjsunit/regexp-compile.js	pass	pass
 test/mjsunit/regexp-duplicate-named-groups.js	pass	pass
 test/mjsunit/regexp-global.js	fail	fail
+test/mjsunit/regexp-global.js	rx0	72	SyntaxError: Invalid regular expression: /(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((( ... ))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))1/g: Regular expression is too deeply nested (at test/mjsunit/regexp-global.js:169:14)
+test/mjsunit/regexp-global.js	rx1	72	SyntaxError: Invalid regular expression: /(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((( ... )))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))1/g: Maximum call stack size exceeded (at test/mjsunit/regexp-global.js:169:14)
 test/mjsunit/regexp-indexof.js	pass	pass
 test/mjsunit/regexp-jetstream.js	pass	pass
 test/mjsunit/regexp-lastIndex.js	pass	pass
 test/mjsunit/regexp-lookahead.js	pass	pass
 test/mjsunit/regexp-loop-capture.js	pass	pass
 test/mjsunit/regexp-modifiers.js	fail	pass
+test/mjsunit/regexp-modifiers.js	rx0	279	MjsUnitAssertionError: Failure (/Foo(?i:B[\q{ĀĂĄ|AaA}--\q{āăą}])r/v.test(FooBĀĂĄr)): expected <false> found <true> (at test (test/mjsunit/regexp-modifiers.js:44:5))
 test/mjsunit/regexp-multiline.js	pass	pass
 test/mjsunit/regexp-not-jetstream.js	pass	pass
 test/mjsunit/regexp-override-exec.js	pass	pass
@@ -109,8 +128,11 @@ test/mjsunit/regexp-sort.js	pass	pass
 test/mjsunit/regexp-split-v-flag.js	pass	pass
 test/mjsunit/regexp-standalones.js	pass	pass
 test/mjsunit/regexp-static.js	fail	fail
+test/mjsunit/regexp-static.js	rx0	145	MjsUnitAssertionError: Failure (Error message): | expected: | "Method RegExp.prototype.test called on incompatible receiver xyz" | found: | "RegExp.prototype.test called on non-object xyz" (at test/mjsunit/regexp-static.js:161:1)
+test/mjsunit/regexp-static.js	rx1	145	MjsUnitAssertionError: Failure (Error message): | expected: | "Method RegExp.prototype.test called on incompatible receiver xyz" | found: | "RegExp.prototype.test called on non-object xyz" (at test/mjsunit/regexp-static.js:161:1)
 test/mjsunit/regexp-string-methods.js	pass	pass
 test/mjsunit/regexp-unicode-sets.js	fail	pass
+test/mjsunit/regexp-unicode-sets.js	rx0	1334	MjsUnitAssertionError: Failure (/[\w&&[^a-z_]]/iv.test(a)): expected <false> found <true> (at check (test/mjsunit/regexp-unicode-sets.js:94:5))
 test/mjsunit/regexp/drain.js	timeout	timeout
 test/mjsunit/regexp/quick-check-table.js	pass	pass
 test/mjsunit/regexp/skip-until-char-and.js	pass	pass
