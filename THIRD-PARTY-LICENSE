@@ -762,8 +762,13 @@ Ported:   crates/ep9_rt/src/node/lib/message_event.js (the global MessageEvent
           MessageEvent uses), read from lib/internal/deps/undici/undici.js in
           the node v24.22.1 binary (undici 7.30.1). No recorded source commit;
           the file comment names the parts and the changes.
+          crates/ep9_rt/src/web/lib/fetch.js (the fetch classes of ep9_rt, R40
+          W2-1: own code with the error texts, the init read order and the
+          conversion steps of lib/web/fetch/headers.js, request.js,
+          response.js, body.js and lib/web/webidl/index.js, from the same
+          file).
 Copyright: "Copyright (c) Matteo Collina and Undici contributors" (the licence
-          text is kept at the top of the ported file).
+          text is kept at the top of each ported file).
 
 MIT License
 

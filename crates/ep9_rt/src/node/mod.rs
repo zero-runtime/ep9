@@ -50,9 +50,12 @@ mod stack;
 mod util;
 pub(crate) mod vm;
 
+/// `performance.now()` of `web/performance.rs` (the clock of the Event time stamps).
+pub(crate) use event_target::host_now;
+/// The lazy-global steps of the EventTarget globals, for the fetch globals of `web/fetch/`.
+pub(crate) use event_target::{global_value, set_lazy};
 /// The builtins of `path.posix.resolve` and `path.win32.resolve` for `web/lib/url.js` (its
 /// `n.resolvePosix`, `n.resolveWin32`: node's pathToFileURL resolves the path first).
-pub(crate) use event_target::host_now;
 pub(crate) use path::resolve as path_resolve;
 /// The builtin of `util.inspect` for `web/lib/url.js` (its `n.inspect`: node's URL code calls its
 /// own `inspect`, not one that a caller passes).
@@ -408,6 +411,9 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:console" => console::make(cx, k)?.into(),
         "node:vm" => vm::make(cx, k)?,
         "node:url" => crate::web::make_node_url(cx, k)?.into(),
+        // Not a module id: the record of the fetch classes (R40 W2-1), made at the first read
+        // of one of their lazy globals.
+        crate::web::FETCH_RECORD => crate::web::make_fetch(cx, k)?,
         // Not a module id: the DOMException class of `crate::clone` (its globals and errors).
         crate::clone::DOMEXCEPTION => {
             let f = run_lib(

@@ -1,0 +1,81 @@
+Headers function Headers 0 true true false true true
+Headers own length,name,prototype
+Headers prototype false false false
+keys 0
+Headers.prototype constructor,append,delete,get,has,set,getSetCookie,keys,values,entries,forEach,Symbol(Symbol.iterator),Symbol(Symbol.toStringTag)
+  constructor function true false true Headers 0
+  append function true true true append 2
+  delete function true true true delete 1
+  get function true true true get 1
+  has function true true true has 1
+  set function true true true set 2
+  getSetCookie function true true true getSetCookie 0
+  keys function true true true keys 0
+  values function true true true values 0
+  entries function true true true entries 0
+  forEach function true true true forEach 1
+  Symbol(Symbol.iterator) function true false true entries 0
+  Symbol(Symbol.toStringTag) string false false true "Headers"
+iterator is entries true
+constructor true
+iterator proto next,Symbol(Symbol.toStringTag) true
+  next function true true true next 0
+  Symbol(Symbol.toStringTag) string false false true "Headers Iterator"
+iterator own 0 [object Headers Iterator] true
+instance own 0 [object Headers]
+same iterator proto true
+append undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+append null TypeError ERR_INVALID_THIS "Illegal invocation"
+append number TypeError ERR_INVALID_THIS "Illegal invocation"
+append object TypeError ERR_INVALID_THIS "Illegal invocation"
+append Headers TypeError ERR_INVALID_THIS "Illegal invocation"
+delete undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+delete null TypeError ERR_INVALID_THIS "Illegal invocation"
+delete number TypeError ERR_INVALID_THIS "Illegal invocation"
+delete object TypeError ERR_INVALID_THIS "Illegal invocation"
+delete Headers TypeError ERR_INVALID_THIS "Illegal invocation"
+get undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+get null TypeError ERR_INVALID_THIS "Illegal invocation"
+get number TypeError ERR_INVALID_THIS "Illegal invocation"
+get object TypeError ERR_INVALID_THIS "Illegal invocation"
+get Headers TypeError ERR_INVALID_THIS "Illegal invocation"
+has undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+has null TypeError ERR_INVALID_THIS "Illegal invocation"
+has number TypeError ERR_INVALID_THIS "Illegal invocation"
+has object TypeError ERR_INVALID_THIS "Illegal invocation"
+has Headers TypeError ERR_INVALID_THIS "Illegal invocation"
+set undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+set null TypeError ERR_INVALID_THIS "Illegal invocation"
+set number TypeError ERR_INVALID_THIS "Illegal invocation"
+set object TypeError ERR_INVALID_THIS "Illegal invocation"
+set Headers TypeError ERR_INVALID_THIS "Illegal invocation"
+getSetCookie undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+getSetCookie null TypeError ERR_INVALID_THIS "Illegal invocation"
+getSetCookie number TypeError ERR_INVALID_THIS "Illegal invocation"
+getSetCookie object TypeError ERR_INVALID_THIS "Illegal invocation"
+getSetCookie Headers TypeError ERR_INVALID_THIS "Illegal invocation"
+keys undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+keys null TypeError ERR_INVALID_THIS "Illegal invocation"
+keys number TypeError ERR_INVALID_THIS "Illegal invocation"
+keys object TypeError ERR_INVALID_THIS "Illegal invocation"
+keys Headers TypeError ERR_INVALID_THIS "Illegal invocation"
+values undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+values null TypeError ERR_INVALID_THIS "Illegal invocation"
+values number TypeError ERR_INVALID_THIS "Illegal invocation"
+values object TypeError ERR_INVALID_THIS "Illegal invocation"
+values Headers TypeError ERR_INVALID_THIS "Illegal invocation"
+entries undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+entries null TypeError ERR_INVALID_THIS "Illegal invocation"
+entries number TypeError ERR_INVALID_THIS "Illegal invocation"
+entries object TypeError ERR_INVALID_THIS "Illegal invocation"
+entries Headers TypeError ERR_INVALID_THIS "Illegal invocation"
+forEach undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+forEach null TypeError ERR_INVALID_THIS "Illegal invocation"
+forEach number TypeError ERR_INVALID_THIS "Illegal invocation"
+forEach object TypeError ERR_INVALID_THIS "Illegal invocation"
+forEach Headers TypeError ERR_INVALID_THIS "Illegal invocation"
+next TypeError  "'next' called on an object that does not implement interface Headers Iterator."
+next TypeError  "'next' called on an object that does not implement interface Headers Iterator."
+next TypeError  "'next' called on an object that does not implement interface Headers Iterator."
+call TypeError
+subclass x true [object Headers]

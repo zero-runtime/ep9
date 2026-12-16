@@ -1,0 +1,99 @@
+//! The fetch classes (R40 W2-1): `lib/fetch.js` (own code; the error texts, the init read order
+//! and the conversion steps of undici 7.30.1 as bundled in node v24.22.1, MIT) on a few host
+//! functions. The classes are lazy globals in the form of the EventTarget globals
+//! (`node/event_target.rs`): no JS compile at the bootstrap.
+//!
+//! ```text
+//!  bootstrap ─► install: globalThis.Headers: an accessor (not enumerable, configurable)
+//!  first read of the global ─► global_value ─► node::get(K, "ep9:fetch") ─► make:
+//!      run lib/fetch.js with n ─► K.mods["ep9:fetch"] = { Headers }
+//!      ─► the global becomes node's data property (writable, not enumerable, configurable)
+//!  a write first ─► set_lazy: the data property with the written value (the lib never runs)
+//!
+//!  n.headerName, n.headerValue, n.isToken   headers.rs (the checks of a header name, a value,
+//!                                           a method name)
+//!  n.encode, n.decode, n.utf8               encoding.rs (UTF-8 bytes of a string, the text of
+//!                                           bytes; n.utf8 is the id of UTF-8 for n.decode)
+//! ```
+//!
+//! The state of each object is in JS (a private field); Rust keeps no JS value (H40 rule 3).
+//! Every read of `K.mods` checks its value: a broken entry is a `TypeError` (H40 rule 9).
+
+mod headers;
+#[cfg(test)]
+mod tests;
+
+use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
+
+use crate::node::{global_value, object_of, run_lib, set_lazy};
+
+/// The key of the record of `lib/fetch.js` in `K.mods` (not a module id).
+pub(crate) const RECORD: &str = "ep9:fetch";
+
+/// The host functions of `lib/fetch.js`: name, `length`, function.
+const TABLE: [(&str, u32, HostFn); 5] = [
+    ("headerName", 1, headers::host_header_name),
+    ("headerValue", 1, headers::host_header_value),
+    ("isToken", 1, headers::host_is_token),
+    ("encode", 1, super::encoding::host_encode),
+    ("decode", 4, super::encoding::host_decode),
+];
+
+/// Runs `lib/fetch.js` with its host functions and gives its record (`node/mod.rs` keeps it in
+/// `K.mods["ep9:fetch"]`).
+pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    let n = object_of(cx, &TABLE, k.into())?;
+    let utf8 = Local::number(f64::from(super::encoding::UTF8_ID));
+    cx.create_data_property_or_throw(n, "utf8", utf8)?;
+    let f = run_lib(
+        cx,
+        "node:internal/deps/undici/undici",
+        include_str!("../lib/fetch.js"),
+    )?;
+    let record = cx.call(f, Local::undefined(), &[n.into()])?;
+    if record.as_object().is_none() {
+        return Err(cx.throw_type_error("ep9_rt: lib/fetch.js gave no record"));
+    }
+    Ok(record)
+}
+
+/// Defines the lazy global `Headers` (the bootstrap).
+pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
+    define_lazy(cx, k, "Headers", global_headers)
+}
+
+/// Defines the lazy global `name`: an accessor (not enumerable, configurable) whose getter
+/// (closure data `K`) makes the record and the data property, and whose setter (closure data:
+/// the name) is `set_lazy`.
+fn define_lazy<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    name: &str,
+    getter: HostFn,
+) -> JsResult<()> {
+    let get_fn = cx.new_builtin_closure(getter, &format!("get {name}"), 0, k);
+    let name_str = cx.new_string(name)?;
+    let set_fn = cx.new_builtin_closure(set_lazy, &format!("set {name}"), 1, name_str);
+    let g = cx.global();
+    cx.define_property_or_throw(
+        g,
+        name,
+        PropertyDescriptor {
+            value: None,
+            get: Some(get_fn.into()),
+            set: Some(set_fn.into()),
+            writable: None,
+            enumerable: Some(false),
+            configurable: Some(true),
+        },
+    )
+}
+
+fn global_headers<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    global_value(cx, &args, "Headers", RECORD)
+}

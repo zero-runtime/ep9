@@ -34,7 +34,8 @@
 //   VALUE       no type name Value in src (gc-lint does not see a raw Value; H40 rule 3)
 //   VEC         in turn.rs, keep.rs, globals.rs, module/cjs.rs, the node/ files that hold JS values
 //               (all but node/path.rs), clone/ (but its tests) and web/ (TextEncoder, TextDecoder,
-//               URLSearchParams, URL, URLPattern, atob, btoa, performance; all but web/codec.rs)
+//               URLSearchParams, URL, URLPattern, atob, btoa, performance, the fetch classes;
+//               all but web/codec.rs)
 //               every Vec names its
 //               element type on its line, not _, Local or Value, and every .collect has a
 //               turbofish (the gc-lint gap)
@@ -570,6 +571,10 @@ export const CHECKS = {
       // atob, btoa and performance (R40 W2-2).
       'web/base64.rs',
       'web/performance.rs',
+      // The fetch classes (R40 W2-1).
+      'web/fetch/mod.rs',
+      'web/fetch/headers.rs',
+      'web/fetch/request.rs',
       'module/cjs.rs',
       'node/mod.rs',
       'node/event_target.rs',
@@ -783,6 +788,7 @@ const MUTANTS = [
   ['VEC', `${RT}/src/globals.rs`, add("fn v<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>>"],
   ['VEC', `${RT}/src/web/encoding.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect() in web/encoding.rs'],
   ['VEC', `${RT}/src/web/base64.rs`, add("fn b<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in web/base64.rs"],
+  ['VEC', `${RT}/src/web/fetch/headers.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect() in web/fetch/headers.rs'],
   ['VEC', `${RT}/src/keep.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect()'],
   ['VEC', `${RT}/src/module/cjs.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in cjs.rs"],
   ['VEC', `${RT}/src/node/inspect.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in node/inspect.rs"],

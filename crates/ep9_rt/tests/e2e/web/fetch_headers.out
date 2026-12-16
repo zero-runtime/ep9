@@ -1,0 +1,31 @@
+empty [] []
+pairs [["a","2"],["b","1, 3"],["set-cookie","x"],["set-cookie","y"]]
+record [["a","w"],["content-type","text/html"],["x-b","v"]]
+copy [["a","2"],["b","1, 3"],["c","9"],["set-cookie","x"],["set-cookie","y"]] [["a","2"],["b","1, 3"],["set-cookie","x"],["set-cookie","y"]]
+from map [["k","v, w"]]
+from generator [["g","1"],["h","2"]]
+from array-likes [["q","r"]]
+values made strings [["1","2"],["true","null"]] [["n","5"],["u","undefined"]]
+own iterator [["z","26"]]
+get "text/html, application/json" "a=1; b=2" "" "pad" null
+has true true false
+set "one" [["accept","one"],["cookie","a=1; b=2"],["x-empty",""],["x-pad","pad"]]
+delete [["accept","one"],["x-empty",""],["x-pad","pad"]]
+set new [["accept","one"],["new","v"],["x-empty",""],["x-pad","pad"]]
+value kept "é" "a b\tc"
+set-cookie get "a=1, b=2, c=3"
+set-cookie iteration [["set-cookie","a=1"],["set-cookie","b=2"],["set-cookie","c=3"],["x","1"]]
+getSetCookie ["a=1","b=2","c=3"] []
+set-cookie set [["set-cookie","only"],["x","1"]] ["only"]
+set-cookie delete [["x","1"]] []
+one set-cookie [["a","1"],["set-cookie","solo"]]
+keys ["a","b","c"] values ["1","2","3"] entries [["a","1"],["b","2"],["c","3"]]
+forEach [["1","a",true,true],["2","b",true,true],["3","c",true,true]]
+forEach thisArg "ctx"
+step {"value":"b","done":false}
+step after append {"value":"b","done":false}
+step after delete {"done":true} {"done":true}
+forEach sees a change ["a","b","c"]
+sorted ["!b","9n","_u","alpha","x-0","x-1","zeta","~t"]
+40 sorted h0,h1,h10,h11,h12,h13,h14,h15,h16,h17,h18,h19,h2,h20,h21,h22,h23,h24,h25,h26,h27,h28,h29,h3,h30,h31,h32,h33,h34,h35,h36,h37,h38,h39,h4,h5,h6,h7,h8,h9
+40 get 0 17
