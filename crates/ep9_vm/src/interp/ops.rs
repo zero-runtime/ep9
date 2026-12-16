@@ -438,7 +438,7 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
         return Flow::Cold;
     }
     let fi = object::function_info(callee);
-    let Some(start) = call::start_pc(fi).filter(|_| !fi.is_class_constructor()) else {
+    if !call::t0_pushes(fi) || fi.is_class_constructor() {
         // A forwarded `apply` or `call` of a bytecode function (M7-P4 LEVER-3): the frame of
         // `call::forward_frame` (no call, no GC point), then the unit of the cold path. A
         // call that the cold path would record (`profile::record_call`: its budget unit is
@@ -461,7 +461,7 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
             }
         }
         return Flow::Cold;
-    };
+    }
     // A callee of another realm: `slow::call` runs it in its realm (H22-Q3).
     if object::function_realm(callee) != st.cx.realm {
         return Flow::Cold;
@@ -503,7 +503,7 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
         Some(n) => {
             st.fp = n;
             st.acc = UNDEFINED;
-            jump_to_callee(st, start, s)
+            jump_to_callee(st, call::pushed_start(fi), s)
         }
         None => {
             budget_out(st);

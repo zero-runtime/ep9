@@ -2404,3 +2404,26 @@ pub(crate) fn start_pc(fi: &FunctionInfo) -> Option<*const u8> {
         None
     }
 }
+
+/// [`start_pc`] as 2 parts for the aarch64 `call_fast`: the test before the frame push and the
+/// pc after it. So no start pc stays live across the push, and the handler keeps its frame
+/// (the `handler-frames` goldens; plan D-10 and stop rule S2: one start pc held across the
+/// push gave `CallProperty2` 2 more saves on entry).
+#[cfg(all(not(feature = "spike-native"), not(target_arch = "x86_64")))]
+#[inline(always)]
+pub(crate) fn t0_pushes(fi: &FunctionInfo) -> bool {
+    fi.slot.kind_byte() == crate::dispatch::DispatchKind::Interp as u8
+        || crate::native::is_threaded(fi)
+}
+
+/// The pc after a push of a callee that passed [`t0_pushes`]: its bytecode start, or the ENTER
+/// stub for form T code.
+#[cfg(all(not(feature = "spike-native"), not(target_arch = "x86_64")))]
+#[inline(always)]
+pub(crate) fn pushed_start(fi: &FunctionInfo) -> *const u8 {
+    if fi.slot.kind_byte() == crate::dispatch::DispatchKind::Interp as u8 {
+        fi.code
+    } else {
+        crate::interp::ENTER_NATIVE_STUB.as_ptr()
+    }
+}
