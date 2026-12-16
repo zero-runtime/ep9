@@ -157,7 +157,9 @@ pub use builtins::{
     IntrinsicId, IntrinsicValue, ObjectProps, PropAttrs, PropDef, PropKey, PropValue,
     WellKnownSymbol, check_tables,
 };
-pub use compiler::{CompileFailure, CompileResult, CompilerHooks};
+pub use compiler::{
+    CompileFailure, CompileResult, CompilerHooks, LazyCompileResult, LazyEvalHooks, LazyUnit,
+};
 pub use dispatch::{
     CodeEntry, CodeRegistry, DispatchKind, DispatchSlot, NO_CODE, RangeRegistry, RegistryError,
 };
