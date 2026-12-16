@@ -820,25 +820,30 @@ fn on_data_gets_a_part_request_again_only_with_new_bytes() {
 }
 
 /// N13 (review B F2; R40 3.4, backpressure): a connection with bytes left to write is not read.
-/// `on_accept` writes 64 MiB (more than the loopback socket buffers take), so its out buffer
-/// keeps bytes until the client reads. The client sends "b" at once, waits 200 ms with no read,
-/// sets `reading`, then reads all. `on_data` must get "b" only after the out buffer is empty,
-/// so `reading` is set then. This also runs the short write, the write waker and the drain.
+/// `on_accept` writes 64 MiB (more than the loopback socket buffers take) and must leave bytes
+/// in its out buffer. The client sends "b" at once and waits 200 ms with no read, then reads
+/// all; it sets `reading` once a read gave bytes. `on_data` must get "b" only with an empty out
+/// buffer (Codex finding 6: this checks the rule itself, not the client's timing), and so after
+/// the client read. This also runs the short write, the write waker and the drain.
 #[test]
 fn a_connection_with_bytes_left_to_write_is_not_read() {
     const BIG: usize = 64 << 20;
     struct Big {
         reading: Arc<AtomicBool>,
-        saw: Rc<Cell<Option<bool>>>,
+        queued: Rc<Cell<bool>>,
+        /// At the first `on_data`: (the client read bytes, the out buffer is empty).
+        saw: Rc<Cell<Option<(bool, bool)>>>,
     }
     impl ByteHandler for Big {
         fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
             cx.close_listener();
             cx.write(&vec![5u8; BIG]);
+            self.queued.set(cx.st.has_out());
         }
         fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize {
             if self.saw.get().is_none() {
-                self.saw.set(Some(self.reading.load(Ordering::SeqCst)));
+                let reading = self.reading.load(Ordering::SeqCst);
+                self.saw.set(Some((reading, !cx.st.has_out())));
             }
             cx.close();
             input.len()
@@ -847,12 +852,14 @@ fn a_connection_with_bytes_left_to_write_is_not_read() {
     let lp = new_loop();
     let g = guard(&lp, "a_connection_with_bytes_left_to_write_is_not_read");
     let reading = Arc::new(AtomicBool::new(false));
+    let queued = Rc::new(Cell::new(false));
     let saw = Rc::new(Cell::new(None));
     let id = lp
         .listen(
             ListenOptions::new(lo()),
             Box::new(Big {
                 reading: Arc::clone(&reading),
+                queued: Rc::clone(&queued),
                 saw: Rc::clone(&saw),
             }),
         )
@@ -864,13 +871,15 @@ fn a_connection_with_bytes_left_to_write_is_not_read() {
             let mut s = connect(addr)?;
             s.write_all(b"b")?;
             std::thread::sleep(Duration::from_millis(200));
-            reading.store(true, Ordering::SeqCst);
             let mut buf = vec![0u8; 64 << 10];
             let mut n = 0;
             loop {
                 match s.read(&mut buf) {
                     Ok(0) => return Ok(n),
-                    Ok(k) => n += k,
+                    Ok(k) => {
+                        n += k;
+                        reading.store(true, Ordering::SeqCst);
+                    }
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     Err(e) => return Err(e),
                 }
@@ -881,12 +890,17 @@ fn a_connection_with_bytes_left_to_write_is_not_read() {
     let mut h = Host::new(&lp, &g);
     assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
     assert_eq!(report(&rx), BIG);
-    assert_eq!(
-        saw.get(),
-        Some(true),
-        "on_data got \"b\" before the client read: the connection was read while bytes were \
-         left to write"
+    assert!(
+        queued.get(),
+        "the 64 MiB of on_accept went at once: the test shows nothing"
     );
+    let (read_first, out_empty) = saw.get().expect("on_data ran");
+    assert!(
+        out_empty,
+        "on_data ran with bytes left to write: the connection was read before its out buffer \
+         was empty"
+    );
+    assert!(read_first, "on_data got \"b\" before the client read");
     assert_eq!(lp.net_live(), 0);
 }
 
