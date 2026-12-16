@@ -9,12 +9,19 @@
 //   native   the engine's own Request, Response and Headers (exit 3 when it has none)
 // Each run first makes one check call and prints its check text to stdout:
 //   "status <n>", one "<name>: <value>" line per response header (iteration order), "", the body
-// A timed run then makes <warm> calls (not timed) and <iters> timed calls; each call makes a new
-// Request (the server makes one per request) and awaits app.fetch; the body is not read in the
-// timed loop (the server reads the bytes out of the Response, R40 F3). Then it prints to stderr:
-//   b0 ns=<ns> iters=<iters> sink=<sink>
+// A timed run then makes <warm> calls (not timed) and <iters> timed calls. Each call makes a new
+// Request (the server makes one per request), awaits app.fetch, and reads the answer as the
+// respond step of a server does (R40 3.4 F3: the status, the header list, the body): the status,
+// each header pair and `await res.text()`. Its size = status + the length of each header name and
+// value + the body length. After the timed calls, one more check call prints its check text after
+// the line "b0: after the timed calls". Then it prints to stderr:
+//   b0 ns=<ns> iters=<iters> sink=<sink> bad=<bad>
+// sink = the sum of the sizes of the warm and timed calls; bad = the calls whose size is not the
+// size of the first call. b0-run.mjs checks both texts, bad = 0 and sink = calls x the size of
+// the expected text.
 // Exit: 0 ok, 2 usage, 3 no native Request, 1 an error.
 const USAGE = 'usage: b0.mjs <HR1..HR5> <native|shim> (<warm> <iters> | check)';
+const AFTER = 'b0: after the timed calls';
 
 function fail(code, msg) {
   process.stderr.write(`b0: ${msg}\n`);
@@ -39,22 +46,48 @@ async function main(argv) {
     init.headers = { 'content-type': spec.contentType };
   }
   const call = () => app.fetch(new Request(url, init));
+  // The check call: its text and its size.
+  const checkText = async () => {
+    const res = await call();
+    let text = `status ${res.status}\n`;
+    let size = res.status;
+    for (const [k, v] of res.headers) {
+      text += `${k}: ${v}\n`;
+      size += k.length + v.length;
+    }
+    const body = await res.text();
+    return { text: `${text}\n${body}\n`, size: size + body.length };
+  };
+  // One call and the respond read of its answer: the size.
+  const once = async () => {
+    const res = await call();
+    let size = res.status;
+    for (const [k, v] of res.headers) size += k.length + v.length;
+    return size + (await res.text()).length;
+  };
 
-  const res = await call();
-  let text = `status ${res.status}\n`;
-  for (const [k, v] of res.headers) text += `${k}: ${v}\n`;
-  text += `\n${await res.text()}\n`;
-  process.stdout.write(text);
+  const first = await checkText();
+  process.stdout.write(first.text);
   if (check) return;
 
   const warm = Number(a);
   const iters = Number(b);
   let sink = 0;
-  for (let i = 0; i < warm; i++) sink ^= (await call()).status;
+  let bad = 0;
+  for (let i = 0; i < warm; i++) {
+    const n = await once();
+    sink += n;
+    if (n !== first.size) bad++;
+  }
   const t0 = process.hrtime.bigint();
-  for (let i = 0; i < iters; i++) sink ^= (await call()).status;
+  for (let i = 0; i < iters; i++) {
+    const n = await once();
+    sink += n;
+    if (n !== first.size) bad++;
+  }
   const ns = process.hrtime.bigint() - t0;
-  process.stderr.write(`b0 ns=${ns} iters=${iters} sink=${sink}\n`);
+  process.stdout.write(`${AFTER}\n${(await checkText()).text}`);
+  process.stderr.write(`b0 ns=${ns} iters=${iters} sink=${sink} bad=${bad}\n`);
 }
 
 await main(process.argv.slice(2));

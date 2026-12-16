@@ -7,11 +7,13 @@ in-process cost of one request (B0) and the server rounds (N0). Plain files: no 
 ```text
 app.mjs      the one hono 5.0.3 app: /health, 20 routes for the router, HR1-HR5 (R40 3.7)
 cases.mjs    the 5 cases: method, path, body and content type of each request
-pins.txt     oha 1.17.0 release binaries (sha256 per platform); the node version (doc only)
+pins.txt     oha 1.17.0 release binaries (sha256 per platform); node 24.22.1 (the sha256 of the
+             Linux x64 and arm64 binaries: the VM jobs refuse another node)
 shim.mjs     a JS shim of Headers, Request and Response (the R40 3.3 API only); install(g)
 shim-check.mjs  a fixed list of shim operations; node native prints the expected text
 b0.mjs       B0, one run: `await app.fetch(new Request(...))`, us per call (node and ep9rt)
 b0-run.mjs   B0 cells (paired rounds) and the B0 summary
+b0-tiers.mjs the tier trace of the B0 loop on node (when V8 stops making new code; not a read)
 serve-node.mjs  the node side of N0: @hono/node-server 2.1.13 serve(app.fetch), default options
 n0.mjs       N0 rounds (oha), the headroom check, the summary (the R40 3.7 rule), check, cp0
 hello/       the hello server (tokio 1.54.2 current-thread + httparse 1.10.1; own workspace)
@@ -56,9 +58,13 @@ run is
   `native` uses the engine's own classes (exit 3 when it has none; ep9rt has none yet).
 - Each run first makes one check call and prints its check text: `status <n>`, one
   `<name>: <value>` line per response header, an empty line, the body. A timed run then makes
-  `<warm>` calls (not timed) and `<iters>` timed calls, each `await app.fetch(new Request(url,
-  init))` with a new Request (the server makes one per request); the timed loop does not read the
-  body. stderr: `b0 ns=<ns> iters=<iters> sink=<sink>`.
+  `<warm>` calls (not timed) and `<iters>` timed calls. Each call makes a new Request (the server
+  makes one per request), awaits `app.fetch`, and reads the answer as the respond step of a
+  server does (R40 3.4 F3): the status, each header pair and `await res.text()`. After the timed
+  calls one more check call prints its text after the line `b0: after the timed calls`. stderr:
+  `b0 ns=<ns> iters=<iters> sink=<sink> bad=<bad>` (sink: the sum of the answer sizes, status +
+  each header name and value length + body length, of the warm and timed calls; bad: the calls
+  whose size is not the first call's).
 - The shim keeps the A-2 form (one private field `#s` with one plain record; at most 1
   private-name operation in an accessor; no closure per call). It does not parse the url and
   makes a Request's Headers at the first read (R40 F6, F1). `blob()`, `formData()`, `signal` and
@@ -67,33 +73,45 @@ run is
 
 ```bash
 node tools/bench/http/b0-run.mjs cells --cell NAME=MODE:CMD[,ARG...] ... --cases HR1,HR2,HR3,HR4,HR5 \
-  --expect-from node [--rounds 31] [--warmup-rounds 1] [--warm 5000] [--iters 20000] \
+  --expect-from node [--rounds 31] [--warmup-rounds 1] [--warm 100000] [--iters 20000] \
   [--run-timeout 600] --work DIR --out FILE
 node tools/bench/http/b0-run.mjs summary [--meta FILE] --b0 FILE [--ratio A/B ...] [--j-cell NAME] \
   --txt FILE --json FILE
 ```
 
 - cells: the `--expect-from` cell's check runs give the expected text of each case; the check
-  run of every (cell, case) and every timed run must print it, else the (cell, case) is REFUSED;
-  an exit code other than 0 or a run longer than `--run-timeout` s makes it FAILED (the runner
-  kills only the child it started). Neither gets a number. A round runs each (cell, case) once
+  run of every (cell, case) must print it, and every timed run must print it twice (before the
+  calls and after the timed calls) with `bad=0` and `sink` = (warm + iters) x the size of the
+  expected text, else the (cell, case) is REFUSED; an exit code other than 0, no b0 line,
+  another iters or a run longer than `--run-timeout` s makes it FAILED (the runner kills only
+  the child it started). Neither gets a number (the samples of its earlier rounds are dropped). A round runs each (cell, case) once
   in an order that turns by one each round; the warm-up rounds are dropped. JSON schema
   `ep9-httpb0/v1`. Exit 1 when a (cell, case) is REFUSED or FAILED.
 - summary: per case and cell the us per call (median and its order-statistic 95% interval); per
   case the paired per-round ratios us(A) / us(B) with the PERF-NOISE verdict against 1.00 (side,
   IQR void rule, `tools/bench/lib/stats.mjs`); the per-round geomean over the cases
-  (information). Default ratios: ep9rt-shim / node-jitless-shim (the same JS: T0 against
-  Ignition), ep9rt-shim / node-jitless, ep9rt-shim / node, node-shim / node and
-  node-jitless-shim / node-jitless (the cost of the shim against node's classes). `summary.json`
-  holds `j_us`: the ep9rt-shim median per case (the CP-0 input j). Every number is "provisional
-  (no gate host)".
+  (information). Default ratios, in 2 groups by the classes of the 2 cells: the same JS (the
+  shim on both sides), an engine compare: ep9rt-shim / node-jitless-shim (T0 against Ignition)
+  and ep9rt-shim / node-shim (T0 against node with its JIT); then different classes (the shim
+  against node's own classes), not an engine compare (information): node-shim / node and
+  node-jitless-shim / node-jitless (the cost of the shim against node's classes), ep9rt-shim /
+  node-jitless and ep9rt-shim / node. node's own classes cost several times the shim per call,
+  so a ratio of the second group measures the classes, not the engine. `summary.json` holds
+  `j_us`: the ep9rt-shim median per case (the CP-0 input j) and `ratio_kind`. Every number is
+  "provisional (no gate host)".
 - The cells of the read: `node=native:$NODE`, `node-jitless=native:$NODE,--jitless`,
   `node-shim=shim:$NODE`, `node-jitless-shim=shim:$NODE,--jitless`, `ep9rt-shim=shim:$EP9RT`
-  (node 24.22.1; ep9rt release, default features, T0). The read runs only as a VM job after its
-  prereg row (HTTP-B0-PREREG); never on the Mac or in CI.
-- `bash scripts/http-bench-check.sh b0 <ep9rt path | none>` is the check run of the VM queue:
-  the kit tests, the shim check, the b0 check text of each case and a tiny cells run
-  ("CHECK RUN, NOT A READ").
+  (node 24.22.1; ep9rt release, default features, T0), 100,000 warm calls in every cell: the
+  tier trace of node 24.22.1 on ep9-arm64 (`b0-tiers.mjs`, 150,000 calls per case and class)
+  had its last new code or deopt after call 95,000, and 19 to 66 of them in the timed calls of
+  a run with 5,000 warm calls. The read runs only as a VM job after its prereg row
+  (HTTP-B0-PREREG-2); never on the Mac or in CI.
+- `bash scripts/http-bench-check.sh b0 <ep9rt path | none> [<gc n>]` is the check run of the VM
+  queue: the kit tests, the shim check, the b0 check text of each case, the same JS on ep9rt
+  under `--gc-stress=<gc n>` (default 100; its texts and b0 line = node's), and a tiny cells run
+  ("CHECK RUN, NOT A READ"). `bash scripts/http-bench-check.sh tiers <calls>` prints the tier
+  trace of each case on node (with node's classes and with the shim): the tier changes in the
+  timed calls for some warm counts.
 
 ## N0: node's numbers and the client headroom (R40 W4-1)
 
@@ -116,8 +134,10 @@ node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0
 - rounds (R40 3.7): per row (a server cpu set: `1core=2`, `4core=2-5`) and round, the routes in
   an order that turns by one each round, and per route both servers, A then B in even rounds and
   B then A in odd rounds. One run: a new port; the server under `taskset -c CPUS`; `/health`;
-  the route check (status, Content-Type and body bytes of every route; the first good answer of
-  a route is the expected value, another value makes the server REFUSED); oha warm-up (10 s,
+  the route check (status, Content-Type, the sorted set of header names but `date`,
+  `connection`, `keep-alive`, `content-length` and `transfer-encoding`, and the body bytes of
+  every route; the first good answer of a route is the expected value, another value makes the
+  server REFUSED: so a server that sends fewer headers, with less work, cannot pass); oha warm-up (10 s,
   dropped); oha measure (15 s) between 2 reads of the server's CPU ticks (`/proc/<pid>/stat`);
   VmHWM and VmRSS; SIGTERM to the saved PID, after 5 s SIGKILL to the same PID. oha:
   `--no-tui --output-format json -c 100 -z <s>s -w` (keep-alive, no pipelining; `-w` waits for
@@ -130,11 +150,14 @@ node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0
   charset=UTF-8`, `Hi`).
 - summary, the R40 3.7 rule: per row and route the per-round ratio B / A of the req/s (oha
   `summary.requestsPerSec`) with the PERF-NOISE verdict against 1.00 (10 rounds: ranks 2 and 9).
-  **pass** = the whole interval above 1.00 and 0 non-2xx answers and 0 socket errors on both
-  sides in all measured rounds; else **marginal** (the interval holds 1.00), **below**,
-  **fail (non-2xx)**, **fail (socket errors)**, **refused** (a route check), **insufficient
-  data** (fewer than 6 paired rounds); `VOID` when the IQR is above 5% of the median. Printed
-  beside: p50 and p99 of the median round, VmHWM, CPU s per 1,000 requests, bytes per response.
+  **pass** = the whole interval above 1.00, 0 non-2xx answers and 0 socket errors on both sides
+  in all measured rounds, and no FAILED run of the cell; else, in this order: **refused** (a
+  route check), **fail (FAILED runs)** (a run of the cell got no number: the start, the route
+  check, oha, or the server ended during the run), **fail (non-2xx)**, **fail (socket
+  errors)**, **insufficient data** (fewer than 6 paired rounds), **void** (the IQR is above 5%
+  of the median: the host was not quiet; run again, P10), **marginal** (the interval holds
+  1.00), **below**. Printed beside: p50 and p99 of the median round, VmHWM, CPU s per 1,000
+  requests, bytes per response, the non-2xx, socket error, deadline and FAILED run counts.
   With 2 equal server commands (N0: node against node-aa) the run is an A/A run: the words show
   the band of the method (information). The headroom word: the hello median req/s over the best
   node median (all rows, routes and sides): at least 2.00 is "headroom ok", else "HEADROOM FAIL
@@ -147,4 +170,4 @@ node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0
   --release`, then `ep9-http-hello <port>` (0 = any free port; it prints `listening <port>`).
 - `bash scripts/http-bench-check.sh n0 <hello path>` is the check run of the VM queue: the N0
   tests, the route checks, tiny rounds and headroom runs ("CHECK RUN, NOT A READ"). The read
-  runs only as a VM job after its prereg row (HTTP-N0-PREREG).
+  runs only as a VM job after its prereg row (HTTP-N0-PREREG-2).

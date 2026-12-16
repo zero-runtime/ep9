@@ -4,7 +4,7 @@
 // the statistics are tools/bench/lib/stats.mjs (PERF-NOISE).
 //
 //   node b0-run.mjs cells   --cell NAME=MODE:CMD[,ARG...] [--cell ...] --cases HR1,...,HR5
-//                           --expect-from NAME [--rounds 31] [--warmup-rounds 1] [--warm 5000]
+//                           --expect-from NAME [--rounds 31] [--warmup-rounds 1] [--warm 100000]
 //                           [--iters 20000] [--run-timeout 600] --work DIR --out FILE
 //   node b0-run.mjs summary [--meta FILE] --b0 FILE [--ratio A/B ...] [--j-cell NAME]
 //                           --txt FILE --json FILE
@@ -12,16 +12,21 @@
 // cells. A cell is an engine command and a mode (native or shim) of b0.mjs; one run is
 // `CMD ARG... b0.mjs <case> <mode> <warm> <iters>`. First the check run (`... check`) of the
 // --expect-from cell gives the expected text of each case (<work>/expected-<case>.txt); then the
-// check run of each (cell, case) and every timed run must print that text (CRLF -> LF, trimmed),
-// else the (cell, case) is REFUSED; a run that exits with a code other than 0 or passes
-// --run-timeout seconds (then the runner kills the child it started) makes it FAILED. A REFUSED or
-// FAILED (cell, case) gets no more runs and no number. A round runs each (cell, case) once; the
-// order rotates by one per round. The warm-up rounds are dropped. Exit 1 when a (cell, case) is
-// REFUSED or FAILED (the file is written first).
+// check run of each (cell, case) must print that text (CRLF -> LF, trimmed), and every timed run
+// must print it twice (before the warm calls and after the timed calls, b0.mjs) with bad=0 and
+// sink = (warm + iters) x the size of the expected text (sizeOfText) on its b0 line, else the
+// (cell, case) is REFUSED; a run that exits with a code other than 0, prints no b0 line or
+// another iters, or passes --run-timeout seconds (then the runner kills the child it started)
+// makes it FAILED. A REFUSED or FAILED (cell, case) gets no more runs and no number (its samples
+// of earlier rounds are dropped). A round runs each (cell, case) once; the order rotates by one
+// per round. The warm-up rounds are dropped. Exit 1 when a (cell, case) is REFUSED or FAILED (the
+// file is written first).
 // summary. Per case and cell: us per call (ns / iters / 1000) per round, the median and its
 // order-statistic 95% interval. Per case and ratio A/B: the paired per-round ratios
 // us(A) / us(B) with stats.mjs verdict against 1.00 (the side, the IQR void rule); the per-round
-// geomean over the cases (information). Every number is "provisional (no gate host)".
+// geomean over the cases (information). A ratio of 2 shim cells compares the engines on the same
+// JS; a ratio of a shim cell and a native cell has different classes on its 2 sides, so it is not
+// an engine compare (printed apart, as information). Every number is "provisional (no gate host)".
 // summary.json holds j_us: the --j-cell medians per case (the CP-0 input j, R40 3.5).
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -34,11 +39,20 @@ export const LABEL = 'provisional (no gate host)';
 export const B0_SCRIPT = fileURLToPath(new URL('./b0.mjs', import.meta.url));
 export const DEFAULT_RATIOS = [
   'ep9rt-shim/node-jitless-shim',
-  'ep9rt-shim/node-jitless',
-  'ep9rt-shim/node',
+  'ep9rt-shim/node-shim',
   'node-shim/node',
   'node-jitless-shim/node-jitless',
+  'ep9rt-shim/node-jitless',
+  'ep9rt-shim/node',
 ];
+/** The kinds of a ratio by the modes of its 2 cells, in print order. */
+export const RATIO_KINDS = {
+  shim: 'the same JS (the shim) on both sides: an engine compare',
+  native: "each engine's own classes on both sides",
+  mixed: 'different classes on the 2 sides (the shim against native ones): not an engine compare (information)',
+};
+/** The line a timed run of b0.mjs prints between its 2 check texts. */
+export const AFTER = 'b0: after the timed calls';
 const MODES = ['native', 'shim'];
 
 export class UsageError extends Error {}
@@ -92,9 +106,25 @@ const tail = (s) => s.trim().split('\n').slice(-5).join(' | ');
 const log = (s) => process.stderr.write(`b0-run: ${s}\n`);
 
 export function parseB0Line(stderr) {
-  const m = /^b0 ns=(\d+) iters=(\d+) sink=(-?\d+)$/m.exec(stderr);
+  const m = /^b0 ns=(\d+) iters=(\d+) sink=(\d+) bad=(\d+)$/m.exec(stderr);
   if (!m) throw new Error(`no "b0 ns=" line in: ${tail(stderr)}`);
-  return { ns: Number(m[1]), iters: Number(m[2]) };
+  return { ns: Number(m[1]), iters: Number(m[2]), sink: Number(m[3]), bad: Number(m[4]) };
+}
+
+/** The size of a check text as b0.mjs counts it: the status + the length of each header name and
+ * value + the body length (the text is "status <n>", "<name>: <value>" lines, "", the body). */
+export function sizeOfText(text) {
+  const lines = text.split('\n');
+  const m = /^status (\d+)$/.exec(lines[0]);
+  if (!m) throw new Error(`not a check text: ${JSON.stringify(text.slice(0, 80))}`);
+  let size = Number(m[1]);
+  let i = 1;
+  for (; i < lines.length && lines[i] !== ''; i++) {
+    const c = lines[i].indexOf(': ');
+    if (c < 1) throw new Error(`not a header line: ${JSON.stringify(lines[i])}`);
+    size += c + (lines[i].length - c - 2);
+  }
+  return size + lines.slice(i + 1).join('\n').length;
 }
 
 export function cmdCells(o) {
@@ -113,17 +143,25 @@ export function cmdCells(o) {
     expected[k] = normalize(r.stdout);
     writeFileSync(path.join(o.work, `expected-${k}.txt`), expected[k] + '\n');
   }
+  const size = {};
+  for (const k of cases) size[k] = sizeOfText(expected[k]);
   const refused = {};
   const failed = {};
-  const check = (c, k, r, what) => {
+  const show = (s) => JSON.stringify(s.slice(0, 300));
+  // A check run prints the expected text; a timed run prints it, the AFTER line and it again.
+  const check = (c, k, r, what, timed) => {
     const key = `${c.name} ${k}`;
+    const out = normalize(r.stdout);
+    const parts = out.split(`\n${AFTER}\n`).map(normalize);
     if (r.status !== 0) failed[key] ??= `${what}: exit ${r.status ?? r.signal}: ${tail(r.stderr)}`;
-    else if (normalize(r.stdout) !== expected[k]) refused[key] ??= `${what}: printed ${JSON.stringify(normalize(r.stdout).slice(0, 300))}`;
+    else if (!timed && out !== expected[k]) refused[key] ??= `${what}: printed ${show(out)}`;
+    else if (timed && parts[0] !== expected[k]) refused[key] ??= `${what}: printed ${show(parts[0])}`;
+    else if (timed && (parts.length !== 2 || parts[1] !== expected[k])) refused[key] ??= `${what}: after the timed calls printed ${show(parts.slice(1).join(`\n${AFTER}\n`))}`;
     return !(key in refused || key in failed);
   };
   const units = [];
   for (const c of cells) for (const k of cases) units.push({ cell: c, k });
-  for (const { cell: c, k } of units) check(c, k, runB0(c, [k, c.mode, 'check'], o.runTimeout), 'check run');
+  for (const { cell: c, k } of units) check(c, k, runB0(c, [k, c.mode, 'check'], o.runTimeout), 'check run', false);
   const total = o.warmupRounds + o.rounds;
   const samples = [];
   let last = -1;
@@ -136,7 +174,7 @@ export function cmdCells(o) {
     const key = `${c.name} ${k}`;
     if (key in refused || key in failed) continue;
     const r = runB0(c, [k, c.mode, o.warm, o.iters], o.runTimeout);
-    if (!check(c, k, r, `round ${round + 1}`)) continue;
+    if (!check(c, k, r, `round ${round + 1}`, true)) continue;
     let b;
     try {
       b = parseB0Line(r.stderr);
@@ -146,6 +184,14 @@ export function cmdCells(o) {
     }
     if (b.iters !== o.iters) {
       failed[key] ??= `round ${round + 1}: iters ${b.iters}, want ${o.iters}`;
+      continue;
+    }
+    if (b.bad !== 0) {
+      refused[key] ??= `round ${round + 1}: bad ${b.bad} (calls with another answer size than the first call)`;
+      continue;
+    }
+    if (b.sink !== (o.warm + o.iters) * size[k]) {
+      refused[key] ??= `round ${round + 1}: sink ${b.sink}, want ${(o.warm + o.iters) * size[k]} (${o.warm + o.iters} calls x size ${size[k]})`;
       continue;
     }
     samples.push({ round, warmup: round < o.warmupRounds, cell: c.name, case: k, ns: b.ns, iters: b.iters });
@@ -200,13 +246,15 @@ export function analyze(b0, ratios = DEFAULT_RATIOS, jCell = 'ep9rt-shim') {
     us[k] = {};
     for (const c of cellNames) us[k][c] = medianInterval([...pr[k][c].values()]);
   }
+  const modeOf = Object.fromEntries(b0.cells.map((c) => [c.name, c.mode]));
   const pairs = ratios
     .map((r) => {
       const [a, b] = r.split('/');
       if (!a || !b) throw new UsageError(`--ratio wants A/B, got ${r}`);
       return { name: r, a, b };
     })
-    .filter((p) => cellNames.includes(p.a) && cellNames.includes(p.b));
+    .filter((p) => cellNames.includes(p.a) && cellNames.includes(p.b))
+    .map((p) => ({ ...p, kind: modeOf[p.a] !== modeOf[p.b] ? 'mixed' : modeOf[p.a] }));
   const ratio = {};
   for (const p of pairs) {
     ratio[p.name] = {};
@@ -234,7 +282,8 @@ export function analyze(b0, ratios = DEFAULT_RATIOS, jCell = 'ep9rt-shim') {
   }
   const jUs = {};
   if (cellNames.includes(jCell)) for (const k of b0.cases) jUs[k] = us[k][jCell].median;
-  return { us, ratio, geo, pairs: pairs.map((p) => p.name), jCell, jUs };
+  const kind = Object.fromEntries(pairs.map((p) => [p.name, p.kind]));
+  return { us, ratio, geo, pairs: pairs.map((p) => p.name), kind, jCell, jUs };
 }
 
 const f = (x) => (x === null || x === undefined ? '-' : x >= 100 ? x.toFixed(1) : x >= 10 ? x.toFixed(2) : x.toFixed(3));
@@ -265,10 +314,15 @@ export function summarize({ meta = [], b0, ratios = DEFAULT_RATIOS, jCell = 'ep9
   for (const c of b0.cells) L.push(`    ${c.name.padEnd(20)} ${iv(a.geo.us[c.name])}`);
   L.push('');
   L.push('paired per-round ratios us(A) / us(B): median [interval] n, IQR, side against 1.00');
-  for (const p of a.pairs) {
-    L.push(`  ${p}`);
-    for (const k of b0.cases) L.push(`    ${k.padEnd(8)} ${rv(a.ratio[p][k])}`);
-    L.push(`    ${'geomean'.padEnd(8)} ${rv(a.geo.ratio[p])} (information)`);
+  for (const [kind, words] of Object.entries(RATIO_KINDS)) {
+    const ps = a.pairs.filter((p) => a.kind[p] === kind);
+    if (!ps.length) continue;
+    L.push(` ${words}`);
+    for (const p of ps) {
+      L.push(`  ${p}`);
+      for (const k of b0.cases) L.push(`    ${k.padEnd(8)} ${rv(a.ratio[p][k])}`);
+      L.push(`    ${'geomean'.padEnd(8)} ${rv(a.geo.ratio[p])} (information)`);
+    }
   }
   L.push('');
   L.push(`j_us (the ${jCell} medians, the CP-0 input j): ${b0.cases.map((k) => `${k} ${f(a.jUs[k] ?? null)}`).join(', ')}`);
@@ -286,6 +340,7 @@ export function summarize({ meta = [], b0, ratios = DEFAULT_RATIOS, jCell = 'ep9
     failed: b0.failed,
     us: a.us,
     ratio: a.ratio,
+    ratio_kind: a.kind,
     geomean: a.geo,
     j_cell: jCell,
     j_us: a.jUs,
@@ -301,7 +356,7 @@ const camel = (k) => k.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  const o = { cmd, cell: [], ratio: [], rounds: 31, warmupRounds: 1, warm: 5000, iters: 20000, runTimeout: 600, jCell: 'ep9rt-shim' };
+  const o = { cmd, cell: [], ratio: [], rounds: 31, warmupRounds: 1, warm: 100000, iters: 20000, runTimeout: 600, jCell: 'ep9rt-shim' };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (!a.startsWith('--') || i + 1 >= rest.length) throw new UsageError(`bad argument ${a}`);

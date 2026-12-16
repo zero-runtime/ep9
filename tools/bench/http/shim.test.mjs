@@ -39,11 +39,14 @@ for (const id of CASE_IDS) {
   });
 }
 
-test('b0.mjs: a timed run prints the check text and the b0 line', T, () => {
+test('b0.mjs: a timed run prints the check text before and after the calls, and the b0 line', T, () => {
   const r = spawnSync(process.execPath, [here('./b0.mjs'), 'HR4', 'shim', '3', '7'], { encoding: 'utf8', timeout: 25_000 });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, node(here('./b0.mjs'), 'HR4', 'native', 'check'));
-  assert.match(r.stderr, /^b0 ns=\d+ iters=7 sink=(0|200)$/m);
+  const text = node(here('./b0.mjs'), 'HR4', 'native', 'check');
+  assert.equal(r.stdout, `${text}b0: after the timed calls\n${text}`);
+  // HR4: status 200, content-type application/json (12 + 16), body {"hello":"world"} (17): size 245.
+  assert.match(text, /^status 200\ncontent-type: application\/json\n\n\{"hello":"world"\}\n$/);
+  assert.match(r.stderr, /^b0 ns=\d+ iters=7 sink=2450 bad=0$/m, '10 calls x size 245');
 });
 
 test('b0.mjs: usage exit 2', T, () => {
@@ -61,6 +64,8 @@ test('shim: not in the B0 shim', T, () => {
   }
   assert.throws(() => new Request('http://localhost/', { signal: {} }), TypeError);
   assert.throws(() => new Response({ getReader() {} }), TypeError);
+  assert.throws(() => new Response(new URLSearchParams('a=1')), { name: 'TypeError', message: 'not in the B0 shim' });
+  for (const k of ['type', 'redirected', 'url']) assert.equal(k in res, false, `Response.${k} is not in the shim (R40 3.3)`);
 });
 
 test('shim: the brand checks', T, () => {

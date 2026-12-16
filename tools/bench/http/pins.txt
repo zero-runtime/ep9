@@ -15,5 +15,11 @@ asset_darwin_arm64 = "oha-macos-arm64"
 sha256_darwin_arm64 = "2c58f2bac11ae23a12f6188a6723fd1882fa82f73d9874c2141eb78c222752c7"
 
 [node]
-# The comparator node of the reads (MD-3). Doc only: the VM jobs check their own constant.
+# The comparator node of the reads (MD-3): the nodejs.org Linux build of v24.22.1 (on the VMs
+# /opt/node-v24.22.1/bin/node). Each sha256 is of the bin/node file of the npm package
+# node-linux-<arch>@24.22.1 (sha512 integrity checked; it holds the nodejs.org build); the arm64
+# value is the node binary of ep9-arm64. The VM jobs refuse a node binary with another sha256
+# (they hold the same values as constants and check that this file has them).
 version = "24.22.1"
+sha256_linux_x64 = "e32e2d16081cf644f88392934288086e7662529d0d43277c34f7aad2207cfafb"
+sha256_linux_arm64 = "c8c5721679d8d1a09e9987e345d5f9a64899bb85f7a384783ba8a93e6e62348a"

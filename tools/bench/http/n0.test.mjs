@@ -1,10 +1,11 @@
 // ep9 code (R40 W4-1): the tests of N0 (n0.mjs) with a fake oha (testdata/fake-oha.mjs, on the form
 // of testdata/oha-1.17.0.json, a real oha 1.17.0 output) and fake servers
 // (testdata/fake-server.mjs): the order and its turn, the oha JSON fields (the deadline class),
-// rounds end to end (REFUSED, FAILED by start, by the oha time limit), the R40 3.7 words (pass,
-// marginal, below, fail (non-2xx), fail (socket errors), refused, insufficient data, VOID), the
-// headroom words, the cp0 arithmetic and its host refusal, check on the real node server, and
-// the usage exits. No timing is read.
+// the route check value (the header names), rounds end to end (REFUSED by the body and by the
+// header names, FAILED by start, by the oha time limit), the R40 3.7 words (pass, marginal, below,
+// fail (FAILED runs), fail (non-2xx), fail (socket errors) on each side, refused, insufficient
+// data, void), the headroom words, the cp0 arithmetic (its row) and its host refusal, check on
+// the real node server, and the usage exits. No timing is read.
 //   node --test tools/bench/http/n0.test.mjs      (needs bash scripts/sync-http-bench.sh npm)
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -13,7 +14,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { analyzeRounds, cellWord, cmdCheck, cmdHeadroom, cmdRounds, cp0, headroomWord, hostOf, parseArgs, parseEnv, parseOha, parseRoutes, parseRow, parseServer, rawRequest, rotate, roundSchedule, SCHEMA, summarize, UsageError } from './n0.mjs';
+import { analyzeRounds, cellWord, checkValue, cmdCheck, cmdHeadroom, cmdRounds, cp0, headroomWord, hostOf, parseArgs, parseEnv, parseOha, parseRoutes, parseRow, parseServer, rawRequest, rotate, roundSchedule, SCHEMA, summarize, UsageError, VOID_WORD } from './n0.mjs';
 
 const here = (f) => fileURLToPath(new URL(f, import.meta.url));
 const T = { timeout: 30_000 };
@@ -59,15 +60,18 @@ test('rawRequest: Content-Length and chunked answers', T, async () => {
       res.writeHead(200, { 'content-type': 'text/x' });
       res.write('ab');
       res.end('cd');
-    } else res.writeHead(201, { 'content-type': 'text/y', 'content-length': '2' }).end('hi');
+    } else res.writeHead(201, { 'content-type': 'text/y', 'content-length': '2', 'X-B': '1', 'x-a': '2', 'keep-alive': 'timeout=5' }).end('hi');
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const port = srv.address().port;
   try {
     const a = await rawRequest(port, { method: 'GET', path: '/c', body: null }, 5000);
     assert.deepEqual([a.status, a.contentType, a.body.toString()], [200, 'text/x', 'abcd']);
+    assert.deepEqual(a.headerNames, ['content-type'], 'date, connection and transfer-encoding are left out');
     const b = await rawRequest(port, { method: 'POST', path: '/', body: '{}', contentType: 'application/json' }, 5000);
     assert.deepEqual([b.status, b.contentType, b.body.toString()], [201, 'text/y', 'hi']);
+    assert.deepEqual(b.headerNames, ['content-type', 'x-a', 'x-b'], 'sorted, lower case; content-length and keep-alive are left out');
+    assert.equal(checkValue(b), 'status 201; content-type text/y; headers content-type,x-a,x-b; body "hi"');
     assert.ok(b.headerBytes > 20);
   } finally {
     srv.close();
@@ -86,15 +90,19 @@ test('rounds: end to end with fake servers and a fake oha', T, async () => {
   assert.equal(s.responses, 1100);
   const j = JSON.parse(readFileSync(path.join(o.work, `r1-r${s.round + 1}-HR4-B.json`), 'utf8')).fake;
   assert.deepEqual(j, { method: 'POST', body: '{"hello":"world"}', type: 'application/json', path: '/json', wait: true, conns: 100 });
-  assert.match(out.expected.HR4, /^status 200; content-type text\/plain; body "fake \/json"$/);
+  assert.match(out.expected.HR4, /^status 200; content-type text\/plain; headers content-type; body "fake \/json"$/);
   assert.equal(s.stop, 'SIGTERM');
 });
 
 test('rounds: REFUSED (route check), FAILED (no /health, oha time limit)', T, async () => {
   const a = await cmdRounds(base('rounds', { server: [fakeServer('A'), fakeServer('B', '--body=other')], routes: 'HR1', row: ['r1=none'], rounds: 2 }));
   assert.deepEqual(Object.keys(a.refused), ['B']);
-  assert.match(a.refused.B, /HR1: status 200; content-type text\/plain; body "other \/", want .*"fake \/"/);
+  assert.match(a.refused.B, /HR1: status 200; content-type text\/plain; headers content-type; body "other \/", want .*"fake \/"/);
   assert.equal(a.samples.filter((x) => x.server === 'B').length, 0);
+  // The same status, Content-Type and body with one more header: REFUSED (the header set differs).
+  const h = await cmdRounds(base('rounds', { server: [fakeServer('A'), fakeServer('B', '--header=x-extra')], routes: 'HR1', row: ['r1=none'], rounds: 1 }));
+  assert.deepEqual(Object.keys(h.refused), ['B']);
+  assert.match(h.refused.B, /HR1: status 200; content-type text\/plain; headers content-type,x-extra; body "fake \/", want status 200; content-type text\/plain; headers content-type; body "fake \/"$/);
   const b = await cmdRounds(base('rounds', { server: [fakeServer('A'), fakeServer('B', '--no-health')], routes: 'HR1', row: ['r1=none'], rounds: 1, startTimeout: 1 }));
   assert.equal(b.failed.length, 1);
   assert.match(b.failed[0].why, /no 200 on \/health in 1 s/);
@@ -103,17 +111,25 @@ test('rounds: REFUSED (route check), FAILED (no /health, oha time limit)', T, as
   assert.match(c.failed[0].why, /^oha warm-up: exit time limit/);
 });
 
-/** A made-up rounds file: per round, B / A = ratios[round] on each route. */
-function madeUp({ ratios, aExtra = {}, bExtra = {}, refused = {} }) {
+/** A made-up rounds file: per round, B / A = ratios[round] on each route; A has 1000 req/s in
+ * row 1core and 2000 in row 4core (with rows4); failed: the FAILED runs [{ round, server }] of
+ * route HR1 in row 1core, which then have no sample. */
+function madeUp({ ratios, aExtra = {}, bExtra = {}, refused = {}, failed = [], rows4 = false }) {
   const samples = [];
-  ratios.forEach((r, round) => {
-    for (const route of ['HR1', 'HR2']) {
-      const s = { row: '1core', round, route, p50_ms: 0.1 + round / 100, p99_ms: 1, vmhwm_kb: 51200, cpu_s: 10, header_bytes: 100, check_body_bytes: 2, deadline: 0 };
-      samples.push({ ...s, server: 'node', rps: 1000, responses: 15000, non2xx: 0, socket: 0, ...aExtra });
-      samples.push({ ...s, server: 'node-aa', rps: 1000 * r, responses: 15000, non2xx: 0, socket: 0, ...bExtra });
-    }
-  });
-  return { schema: SCHEMA, kind: 'rounds', servers: [{ name: 'node', argv: ['node', 'serve-node.mjs'] }, { name: 'node-aa', argv: ['node', 'serve-node.mjs'] }], routes: ['HR1', 'HR2'], rows: [{ name: '1core', cpus: '2' }], client_cpus: '8-15', conns: 100, warm_s: 10, measure_s: 15, rounds: ratios.length, env: {}, taskset: true, notes: [], expected: {}, refused, failed: [], samples };
+  const rows = rows4 ? [{ name: '1core', cpus: '2' }, { name: '4core', cpus: '2-5' }] : [{ name: '1core', cpus: '2' }];
+  const gone = (round, route, server, row) => row === '1core' && route === 'HR1' && failed.some((x) => x.round === round && x.server === server);
+  for (const { name: row } of rows) {
+    const base = row === '1core' ? 1000 : 2000;
+    ratios.forEach((r, round) => {
+      for (const route of ['HR1', 'HR2']) {
+        const s = { row, round, route, p50_ms: 0.1 + round / 100, p99_ms: 1, vmhwm_kb: 51200, cpu_s: 10, header_bytes: 100, check_body_bytes: 2, deadline: 0 };
+        if (!gone(round, route, 'node', row)) samples.push({ ...s, server: 'node', rps: base, responses: 15000, non2xx: 0, socket: 0, ...aExtra });
+        if (!gone(round, route, 'node-aa', row)) samples.push({ ...s, server: 'node-aa', rps: base * r, responses: 15000, non2xx: 0, socket: 0, ...bExtra });
+      }
+    });
+  }
+  const failedRuns = failed.map((x) => ({ row: '1core', round: x.round, route: 'HR1', server: x.server, why: 'the server ended (SIGSEGV) during the run' }));
+  return { schema: SCHEMA, kind: 'rounds', servers: [{ name: 'node', argv: ['node', 'serve-node.mjs'] }, { name: 'node-aa', argv: ['node', 'serve-node.mjs'] }], routes: ['HR1', 'HR2'], rows, client_cpus: '8-15', conns: 100, warm_s: 10, measure_s: 15, rounds: ratios.length, env: {}, taskset: true, notes: [], expected: {}, refused, failed: failedRuns, samples };
 }
 
 const word = (n0) => analyzeRounds(n0, 'node', 'node-aa')[0];
@@ -124,12 +140,21 @@ test('summary: the R40 3.7 words', T, () => {
   assert.equal(word(madeUp({ ratios: up.map((x) => 2 - x) })).word, 'below');
   assert.equal(word(madeUp({ ratios: [0.99, 1.01, 1.0, 1.02, 0.98, 1.0, 1.01, 0.99, 1.0, 1.0] })).word, 'marginal');
   assert.equal(word(madeUp({ ratios: up, bExtra: { non2xx: 1 } })).word, 'fail (non-2xx)');
+  assert.equal(word(madeUp({ ratios: up, aExtra: { non2xx: 1 } })).word, 'fail (non-2xx)');
   assert.equal(word(madeUp({ ratios: up, aExtra: { socket: 2 } })).word, 'fail (socket errors)');
+  assert.equal(word(madeUp({ ratios: up, bExtra: { socket: 1 } })).word, 'fail (socket errors)');
   assert.equal(word(madeUp({ ratios: up, refused: { 'node-aa': 'x' } })).word, 'refused');
   assert.equal(word(madeUp({ ratios: up.slice(0, 5) })).word, 'insufficient data');
+  // FAILED runs (A-A2): B crashed in 4 rounds, 6 paired rounds are left, all above 1.00.
+  const fb = word(madeUp({ ratios: up, failed: [6, 7, 8, 9].map((round) => ({ round, server: 'node-aa' })) }));
+  assert.deepEqual([fb.word, fb.ratio.n, fb.ratio.side, fb.a.failed, fb.b.failed], ['fail (FAILED runs)', 6, 'above', 0, 4]);
+  assert.equal(word(madeUp({ ratios: up, failed: [{ round: 0, server: 'node' }] })).word, 'fail (FAILED runs)');
+  const f2 = analyzeRounds(madeUp({ ratios: up, failed: [{ round: 0, server: 'node' }] }), 'node', 'node-aa')[1];
+  assert.deepEqual([f2.route, f2.word], ['HR2', 'pass'], 'a FAILED run counts only in its own route');
+  // A void cell (B-F2): the IQR is above 5%, so no pass and no below: run again (P10).
   const v = word(madeUp({ ratios: [1.2, 1.5, 1.3, 1.1, 1.6, 1.25, 1.4, 1.15, 1.35, 1.45] }));
-  assert.equal(v.word, 'pass');
-  assert.equal(v.void, true);
+  assert.deepEqual([v.word, v.void, v.ratio.side], [VOID_WORD, true, 'above']);
+  assert.equal(word(madeUp({ ratios: [1.2, 1.5, 1.3, 1.1, 1.6, 1.25, 1.4, 1.15, 1.35, 1.45], bExtra: { socket: 1 } })).word, 'fail (socket errors)', 'a fail word comes before void');
   assert.equal(cellWord({ refused: false, a: { non2xx: 0, socket: 0 }, b: { non2xx: 0, socket: 0 }, v: { side: 'above' } }), 'pass');
   const c = word(madeUp({ ratios: up }));
   assert.deepEqual([c.a.rps.median, c.a.rps.interval, c.a.vmhwm_kb, c.a.bytes_per_response], [1000, [1000, 1000], 51200, 102]);
@@ -137,7 +162,13 @@ test('summary: the R40 3.7 words', T, () => {
   assert.ok(Math.abs(c.a.p50_ms - 0.14) < 1e-12, 'the p50 of the lower middle round by req/s (all equal: sort is stable, round 4)');
   const s = summarize({ meta: ['host vm1'], n0: madeUp({ ratios: up }), A: 'node', B: 'node-aa' });
   assert.match(s.text, /an A\/A run: the words show the band of the method; information/);
-  assert.match(s.text, /1core HR1: A 1000 \[1000-1000\] n=10; B 1050 \[1040-1060\] n=10; B\/A 1\.0500 \[1\.0400-1\.0600\] n=10 iqr [0-9.]+%: pass/);
+  assert.match(s.text, /1core HR1: A 1000 \[1000-1000\] n=10; B 1050 \[1040-1060\] n=10; B\/A 1\.0500 \[1\.0400-1\.0600\] n=10 iqr [0-9.]+%: pass\n/);
+  assert.match(s.text, /non-2xx 0, socket errors 0, deadline 0, FAILED runs 0\n/);
+  const sv = summarize({ n0: madeUp({ ratios: [1.2, 1.5, 1.3, 1.1, 1.6, 1.25, 1.4, 1.15, 1.35, 1.45] }), A: 'node', B: 'node-aa' });
+  assert.match(sv.text, /iqr 17\.0%: void \(IQR above 5%: the host was not quiet; run again, P10\)\n/, 'no second VOID mark');
+  const sf = summarize({ n0: madeUp({ ratios: up, failed: [6, 7, 8, 9].map((round) => ({ round, server: 'node-aa' })) }), A: 'node', B: 'node-aa' });
+  assert.match(sf.text, /1core HR1: .* n=6 iqr [0-9.]+%: fail \(FAILED runs\)\n.*FAILED runs 0\n.*FAILED runs 4\n/);
+  assert.equal(sf.json.cells[0].word, 'fail (FAILED runs)');
   assert.throws(() => summarize({ n0: madeUp({ ratios: up }), A: 'node', B: 'x' }), UsageError);
 });
 
@@ -162,13 +193,19 @@ test('cp0: the arithmetic and the host rule', T, () => {
   assert.throws(() => cp0({ b0: { ...b0, meta: ['host vm2'] }, n0 }), /the inputs are of 2 hosts/);
   assert.throws(() => cp0({ b0: { ...b0, meta: [] }, n0 }), /needs a "host" meta line/);
   assert.equal(hostOf(['head x', 'host ep9-x64']), 'ep9-x64');
+  // 2 rows: cp0 reads the row it is given (1core: A 1000 req/s; 4core: A 2000 req/s).
+  const n2 = summarize({ meta: ['host vm1'], n0: madeUp({ ratios: [1, 1, 1, 1, 1, 1], rows4: true }), headroom: { schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, samples: [{ rps: 4000, cpu_use: 0.5 }] }, A: 'node', B: 'node-aa' }).json;
+  assert.deepEqual(cp0({ b0, n0: n2 }).rows.map((x) => x.n_us), [1000, 1000]);
+  assert.deepEqual(cp0({ b0, n0: n2, row: '4core' }).rows.map((x) => [x.n_us, x.below_n]), [[500, 'no'], [500, 'no']]);
 });
 
 test('check: the real node server answers HR1-HR5; another body is REFUSED', T, async () => {
   const r = await cmdCheck(base('check', { server: [`node=${process.execPath},${here('./serve-node.mjs')}`], routes: 'HR1,HR2,HR3,HR4,HR5', env: ['NODE_ENV=production'] }));
   assert.equal(r.bad, 0, r.text);
-  assert.match(r.text, /n0 check node HR4: status 200; content-type application\/json; body "\{\\"hello\\":\\"world\\"\}"/);
-  assert.match(r.text, /n0 check node HR1: status 200; content-type text\/plain; charset=UTF-8; body "Hi"/);
+  assert.match(r.text, /n0 check node HR4: status 200; content-type application\/json; headers content-type; body "\{\\"hello\\":\\"world\\"\}"/);
+  assert.match(r.text, /n0 check node HR1: status 200; content-type text\/plain; charset=UTF-8; headers content-type; body "Hi"/);
+  assert.match(r.text, /n0 check node HR3: status 200; content-type text\/plain; charset=UTF-8; headers content-type,x-powered-by; body "1 bun"/);
+  assert.match(r.text, /n0 check node HR5: [^\n]*; headers access-control-allow-origin,content-type,cross-origin-opener-policy,cross-origin-resource-policy,origin-agent-cluster,referrer-policy,strict-transport-security,x-content-type-options,x-dns-prefetch-control,x-download-options,x-frame-options,x-mw,x-permitted-cross-domain-policies,x-xss-protection; body "\{\\"id\\":\\"1\\"\}"/);
   const s = await cmdCheck(base('check', { server: [fakeServer('a'), fakeServer('b', '--body=x')], routes: 'HR2' }));
   assert.equal(s.bad, 1);
   assert.match(s.text, /n0 check b: REFUSED HR2/);

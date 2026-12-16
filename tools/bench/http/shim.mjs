@@ -7,7 +7,8 @@
 // Form (R40 3.5, from the A-2 read DL BOUNDARY-JS-READ): each object has one private field #s
 // that holds one plain record; an accessor does at most 1 private-name operation; no closure is
 // made per call. Not in the shim (they throw TypeError 'not in the B0 shim'): blob(), formData(),
-// Request.signal, a stream body, a Blob or FormData body.
+// Request.signal, a stream body, a Blob, FormData or URLSearchParams body. Not there either (R40
+// 3.3 does not list them): Response.type, redirected and url.
 //
 // Two forms of the shim differ from WHATWG on purpose (R40 3.4, F1 and F6):
 // - a Request keeps its url as given (no URL parse): the server makes the URL string once. The
@@ -20,7 +21,6 @@
 
 const NOT_IN_SHIM = 'not in the B0 shim';
 const TEXT_PLAIN = 'text/plain;charset=UTF-8';
-const FORM_URLENCODED = 'application/x-www-form-urlencoded;charset=UTF-8';
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9a-z]+$/;
 const BAD_VALUE = /[\0\r\n]/;
 const EDGE_WS = /^[\t\n\r ]+|[\t\n\r ]+$/g;
@@ -214,9 +214,6 @@ function extractBody(body) {
     if (ArrayBuffer.isView(body)) {
       const bytes = new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
       return [new ShimBody({ text: null, bytes, used: false }), null];
-    }
-    if (typeof URLSearchParams === 'function' && body instanceof URLSearchParams) {
-      return [new ShimBody({ text: body.toString(), bytes: null, used: false }), FORM_URLENCODED];
     }
     if (typeof body.getReader === 'function' || typeof body.arrayBuffer === 'function' || typeof body.getAll === 'function') {
       throw new TypeError(NOT_IN_SHIM);
@@ -442,18 +439,6 @@ export class Response {
 
   get bodyUsed() {
     return isUsed(this.#s.body);
-  }
-
-  get type() {
-    return 'default';
-  }
-
-  get redirected() {
-    return false;
-  }
-
-  get url() {
-    return '';
   }
 
   text() {

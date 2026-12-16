@@ -1,8 +1,9 @@
 // ep9 code (R40 W4-0): the tests of the B0 runner and reader (b0-run.mjs) on made-up runs: the
 // order, the cell form, cells end to end with a fake engine (testdata/fake-b0-engine.mjs: the
-// expected text, REFUSED, FAILED by exit code, by --run-timeout and in a later round), the
-// summary arithmetic (us per call, intervals, paired ratios, geomean, j_us) and the usage exits.
-// No timing is read.
+// expected text, REFUSED, FAILED by exit code, by --run-timeout and in a later round; the checks
+// of every timed run: the text after the timed calls, bad, sink, iters; a later FAILED drops the
+// samples), the summary arithmetic (us per call, intervals, paired ratios and their kinds,
+// geomean, j_us) and the usage exits. No timing is read.
 //   node --test tools/bench/http/b0.test.mjs
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -11,7 +12,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { analyze, cellSchedule, cmdCells, DEFAULT_RATIOS, normalize, parseArgs, parseB0Line, parseCell, rotate, SCHEMA, summarize, UsageError } from './b0-run.mjs';
+import { analyze, cellSchedule, cmdCells, DEFAULT_RATIOS, normalize, parseArgs, parseB0Line, parseCell, rotate, SCHEMA, sizeOfText, summarize, UsageError } from './b0-run.mjs';
 
 const here = (f) => fileURLToPath(new URL(f, import.meta.url));
 const FAKE = here('./testdata/fake-b0-engine.mjs');
@@ -28,9 +29,14 @@ test('rotate and cellSchedule: one turn per round', T, () => {
 test('parseCell and parseB0Line', T, () => {
   assert.deepEqual(parseCell('node-jitless=native:/x/node,--jitless'), { name: 'node-jitless', mode: 'native', argv: ['/x/node', '--jitless'] });
   for (const bad of ['node', '=shim:node', 'a=jit:node', 'a=shim:', 'a b=shim:node']) assert.throws(() => parseCell(bad), UsageError, bad);
-  assert.deepEqual(parseB0Line('x\nb0 ns=1500 iters=10 sink=200\n'), { ns: 1500, iters: 10 });
+  assert.deepEqual(parseB0Line('x\nb0 ns=1500 iters=10 sink=2250 bad=0\n'), { ns: 1500, iters: 10, sink: 2250, bad: 0 });
   assert.throws(() => parseB0Line('b0 ns=x'), /no "b0 ns=" line/);
+  assert.throws(() => parseB0Line('b0 ns=1500 iters=10 sink=200'), /no "b0 ns=" line/, 'the old line (no bad)');
   assert.equal(normalize(' a\r\nb \n'), 'a\nb');
+  // 200 + (6 + 3) + (6 + 2) + 8; a value with ': ' in it counts whole.
+  assert.equal(sizeOfText('status 200\nx-case: HR1\nx-mode: ok\n\nbody HR1'), 225);
+  assert.equal(sizeOfText('status 201\na: b: c\n\n'), 201 + 1 + 4);
+  assert.throws(() => sizeOfText('hi'), /not a check text/);
 });
 
 test('cells: the expected text, REFUSED, FAILED (exit, timeout, later round), samples', T, () => {
@@ -68,6 +74,44 @@ test('cells: the expected text, REFUSED, FAILED (exit, timeout, later round), sa
   const fastHr1 = out.samples.filter((s) => s.cell === 'fast' && s.case === 'HR1');
   assert.ok(fastHr1.every((s) => s.ns === 3 * 1000 * 10 && s.iters === 10));
   assert.deepEqual(out.cells[0], { name: 'ref', mode: 'native', argv: [path.basename(process.execPath), FAKE] });
+});
+
+test('cells: each timed run is checked (the text after the timed calls, bad, sink, iters); a later FAILED keeps no sample', T, () => {
+  const w = tmp();
+  const count = path.join(w, 'count');
+  const o = {
+    ...parseArgs(['cells']),
+    cell: [
+      fake('ref', 'native'),
+      fake('good', 'shim'),
+      fake('endtext', 'shim', '--text-timed=other'),
+      fake('sink', 'shim', '--sink=999'),
+      fake('bad', 'shim', '--bad=1'),
+      fake('iters', 'shim', '--iters-off'),
+      fake('later', 'shim', '--fail-after=3', `--count=${count}`),
+    ],
+    cases: 'HR1',
+    expectFrom: 'ref',
+    rounds: 6,
+    warmupRounds: 1,
+    warm: 2,
+    iters: 10,
+    runTimeout: 10,
+    work: w,
+  };
+  const out = cmdCells(o);
+  assert.deepEqual(Object.keys(out.refused).sort(), ['bad HR1', 'endtext HR1', 'sink HR1']);
+  assert.match(out.refused['endtext HR1'], /^round 1: after the timed calls printed "status 200\\nx-case: HR1\\nx-mode: ok\\n\\nother HR1"$/);
+  // (2 warm + 10 timed calls) x size 225 (200 + 9 + 8 + 8).
+  assert.match(out.refused['sink HR1'], /^round 1: sink 999, want 2700 \(12 calls x size 225\)$/);
+  assert.match(out.refused['bad HR1'], /^round 1: bad 1 /);
+  assert.deepEqual(Object.keys(out.failed).sort(), ['iters HR1', 'later HR1']);
+  assert.match(out.failed['iters HR1'], /^round 1: iters 11, want 10$/);
+  assert.match(out.failed['later HR1'], /^round 4: exit 5/);
+  assert.equal(out.samples.filter((s) => s.cell === 'later').length, 0, 'the 3 samples of a cell that fails in round 4 are dropped');
+  assert.equal(out.samples.filter((s) => s.cell === 'good').length, 7);
+  assert.equal(out.samples.filter((s) => s.cell === 'ref').length, 7);
+  assert.equal(out.samples.length, 14);
 });
 
 test('cells: an --expect-from check that fails stops the run', T, () => {
@@ -119,6 +163,21 @@ test('summary: us per call, intervals, paired ratios, geomean, j_us', T, () => {
   assert.match(s.text, /meta: host test/);
   assert.match(s.text, /ep9rt-shim\/node-jitless-shim\n {4}HR1 {6}5\.000 \[5\.000-5\.000\] n=10 iqr 0\.0% above/);
   assert.equal(s.json.j_us.HR1, a.jUs.HR1);
+  // The same JS on both sides is an engine compare; the shim against native classes is not.
+  assert.ok(Math.abs(a.ratio['ep9rt-shim/node-shim'].HR1.median - 20) < 1e-9);
+  assert.deepEqual(a.kind, {
+    'ep9rt-shim/node-jitless-shim': 'shim',
+    'ep9rt-shim/node-shim': 'shim',
+    'node-shim/node': 'mixed',
+    'node-jitless-shim/node-jitless': 'mixed',
+    'ep9rt-shim/node-jitless': 'mixed',
+    'ep9rt-shim/node': 'mixed',
+  });
+  assert.deepEqual(s.json.ratio_kind, a.kind);
+  const same = s.text.indexOf(' the same JS (the shim) on both sides: an engine compare\n  ep9rt-shim/node-jitless-shim\n');
+  const mixed = s.text.indexOf(' different classes on the 2 sides (the shim against native ones): not an engine compare (information)\n  node-shim/node\n');
+  assert.ok(same > 0 && mixed > same, 'the engine compares first, then the mixed ratios under their own line');
+  assert.ok(s.text.indexOf('  ep9rt-shim/node-shim\n') < mixed && s.text.indexOf('  ep9rt-shim/node\n') > mixed);
 });
 
 test('summary: a missing cell drops its ratios; few rounds give no interval', T, () => {
@@ -147,4 +206,5 @@ test('b0-run.mjs: the command line (exit codes, files)', T, () => {
   const s = run('summary', '--b0', b, '--ratio', 'ep9rt-shim/node', '--txt', path.join(w, 's.txt'), '--json', path.join(w, 's.json'));
   assert.equal(s.status, 0, s.stderr);
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(path.join(w, 's.json'), 'utf8')).ratio), ['ep9rt-shim/node']);
+  assert.equal(parseArgs(['cells']).warm, 100000, 'the warm count of the read (A3: no tier change of node in the timed calls)');
 });

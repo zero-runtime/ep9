@@ -22,9 +22,10 @@
 // round, and per route the 2 servers, A then B in even rounds and B then A in odd rounds (paired
 // rounds). One run: a new port; start the server (under `taskset -c CPUS`; taskset execs, so the
 // saved PID is the server's); wait for /health (every 50 ms, at most --start-timeout s); the route
-// check (one request per route of --routes on a new connection; status, Content-Type and body
-// bytes; the first good check of a route is the expected value, another value makes the server
-// REFUSED: no more runs); oha warm-up (--warm s, dropped); the server's CPU ticks
+// check (one request per route of --routes on a new connection; status, Content-Type, the sorted
+// set of header names but date, connection, keep-alive, content-length and transfer-encoding, and
+// the body bytes; the first good check of a route is the expected value, another value makes the
+// server REFUSED: no more runs); oha warm-up (--warm s, dropped); the server's CPU ticks
 // (/proc/<pid>/stat), oha measure (--measure s), the CPU ticks again, VmHWM and VmRSS; stop:
 // SIGTERM to the saved PID, at most 5 s, then SIGKILL to the same PID. oha runs as
 // `[taskset -c CLIENT] oha --no-tui --output-format json -c N -z <s>s -w -o FILE [-m POST -d BODY
@@ -37,9 +38,11 @@
 // summary. Per row and route: the req/s of A and B per round (oha summary.requestsPerSec), the
 // per-round ratio B / A and stats.mjs verdict against 1.00 (n = 10: ranks 2 and 9). The word (R40
 // 3.7): pass = the whole interval above 1.00 and 0 non-2xx answers and 0 socket errors on both
-// sides in all measured rounds; else marginal (the interval holds 1.00), below, fail (non-2xx),
-// fail (socket errors), refused (a route check), insufficient data (n < 6); VOID when the IQR is
-// above 5%. Beside: p50 and p99 of the median round, VmHWM, CPU s per 1,000 requests, bytes per
+// sides in all measured rounds and no FAILED run; else, in this order: refused (a route check),
+// fail (FAILED runs) (a run of the cell with no number: a start, the route check, oha or the
+// server failed), fail (non-2xx), fail (socket errors), insufficient data (n < 6), void (the IQR
+// is above 5% of the median: the host was not quiet; run again, P10), marginal (the interval
+// holds 1.00), below. Beside: p50 and p99 of the median round, VmHWM, CPU s per 1,000 requests, bytes per
 // response. The headroom word: the hello median req/s over the best node median.
 // cp0 (R40 3.5; D arithmetic, no decision word): per case n = 1e6 / the A median req/s of the row,
 // k_floor = 1e6 / the hello median req/s, j = the B0 cell median; j + k_floor against n.
@@ -201,7 +204,11 @@ function dechunk(buf) {
   }
 }
 
-/** One request with Connection: close; { status, contentType, body (Buffer), headerBytes }. */
+/** The header names that the route check leaves out: they change per answer or per connection. */
+export const CHECK_SKIP_HEADERS = new Set(['date', 'connection', 'keep-alive', 'content-length', 'transfer-encoding']);
+
+/** One request with Connection: close; { status, contentType, headerNames (sorted, without
+ * CHECK_SKIP_HEADERS), body (Buffer), headerBytes }. */
 export function rawRequest(port, spec, timeoutMs) {
   return new Promise((resolve, reject) => {
     const body = spec.body === null || spec.body === undefined ? null : Buffer.from(spec.body);
@@ -236,13 +243,15 @@ export function rawRequest(port, spec, timeoutMs) {
       } catch (e) {
         return reject(e);
       }
-      resolve({ status: Number(m[1]), contentType: get('content-type'), body: b, headerBytes: end + 4 });
+      const headerNames = [...new Set(headers.map((h) => h[0]).filter((n) => !CHECK_SKIP_HEADERS.has(n)))].sort();
+      resolve({ status: Number(m[1]), contentType: get('content-type'), headerNames, body: b, headerBytes: end + 4 });
     });
   });
 }
 
-/** The check value of one route answer (R40 3.7: status, Content-Type, body bytes). */
-export const checkValue = (a) => `status ${a.status}; content-type ${a.contentType}; body ${JSON.stringify(a.body.toString('latin1'))}`;
+/** The check value of one route answer (R40 3.7: status, Content-Type, body bytes; and the set of
+ * header names, so that a server that sends fewer headers, with less work, is REFUSED). */
+export const checkValue = (a) => `status ${a.status}; content-type ${a.contentType}; headers ${a.headerNames.join(',')}; body ${JSON.stringify(a.body.toString('latin1'))}`;
 
 // ---- servers ----
 
@@ -602,12 +611,16 @@ export function sideStats(list) {
   };
 }
 
-/** The R40 3.7 word of one cell. */
+export const VOID_WORD = 'void (IQR above 5%: the host was not quiet; run again, P10)';
+
+/** The R40 3.7 word of one cell. a.failed and b.failed: the FAILED runs of each side. */
 export function cellWord({ refused, a, b, v }) {
   if (refused) return 'refused';
+  if (a.failed > 0 || b.failed > 0) return 'fail (FAILED runs)';
   if (a.non2xx > 0 || b.non2xx > 0) return 'fail (non-2xx)';
   if (a.socket > 0 || b.socket > 0) return 'fail (socket errors)';
   if (v.side === 'insufficient data') return 'insufficient data';
+  if (v.void) return VOID_WORD;
   return v.side === 'above' ? 'pass' : v.side === 'marginal' ? 'marginal' : 'below';
 }
 
@@ -623,8 +636,9 @@ export function analyzeRounds(n0, A, B) {
       const byRound = new Map(la.map((s) => [s.round, s]));
       const ratios = lb.filter((s) => byRound.has(s.round)).sort((x, y) => x.round - y.round).map((s) => s.rps / byRound.get(s.round).rps);
       const v = verdict(ratios, 1.0);
-      const a = sideStats(la);
-      const b = sideStats(lb);
+      const failedOf = (srv) => n0.failed.filter((x) => x.row === row.name && x.route === route && x.server === srv).length;
+      const a = { ...sideStats(la), failed: failedOf(A) };
+      const b = { ...sideStats(lb), failed: failedOf(B) };
       const refused = A in n0.refused || B in n0.refused;
       cells.push({ row: row.name, cpus: row.cpus, route, a, b, ratio: v, word: cellWord({ refused, a, b, v }), void: ratios.length > 0 && v.void });
     }
@@ -670,9 +684,9 @@ export function summarize({ meta = [], n0, headroom = null, A, B }) {
     const iv = (m) => (m.median === null ? 'no data' : `${k(m.median)} [${m.interval ? `${k(m.interval[0])}-${k(m.interval[1])}` : 'no interval'}] n=${m.n}`);
     const r = c.ratio;
     const rt = r.median === null || r.n === 0 ? 'no data' : `${f(r.median, 4)} [${r.interval ? `${f(r.interval[0], 4)}-${f(r.interval[1], 4)}` : 'no interval'}] n=${r.n} iqr ${f(r.iqrPct, 1)}%`;
-    L.push(`  ${c.row} ${c.route}: A ${iv(c.a.rps)}; B ${iv(c.b.rps)}; B/A ${rt}: ${c.word}${c.void ? ' VOID' : ''}`);
+    L.push(`  ${c.row} ${c.route}: A ${iv(c.a.rps)}; B ${iv(c.b.rps)}; B/A ${rt}: ${c.word}${c.void && c.word !== VOID_WORD ? ' VOID' : ''}`);
     for (const [nm, s] of [['A', c.a], ['B', c.b]]) {
-      L.push(`      ${nm}: p50 ${f(s.p50_ms, 3)} ms, p99 ${f(s.p99_ms, 3)} ms (median round); VmHWM ${s.vmhwm_kb === null ? '-' : `${(s.vmhwm_kb / 1024).toFixed(1)} MiB`}; CPU ${f(s.cpu_s_per_1000, 4)} s per 1,000 requests; ${s.bytes_per_response ?? '-'} B per response; non-2xx ${s.non2xx}, socket errors ${s.socket}, deadline ${s.deadline}`);
+      L.push(`      ${nm}: p50 ${f(s.p50_ms, 3)} ms, p99 ${f(s.p99_ms, 3)} ms (median round); VmHWM ${s.vmhwm_kb === null ? '-' : `${(s.vmhwm_kb / 1024).toFixed(1)} MiB`}; CPU ${f(s.cpu_s_per_1000, 4)} s per 1,000 requests; ${s.bytes_per_response ?? '-'} B per response; non-2xx ${s.non2xx}, socket errors ${s.socket}, deadline ${s.deadline}, FAILED runs ${s.failed}`);
     }
   }
   if (hw) {
