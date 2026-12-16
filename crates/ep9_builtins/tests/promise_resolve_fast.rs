@@ -447,10 +447,9 @@ fn promise_reject_of_promise_makes_no_capability() {
         hook: vec![
             rejected("a"),
             rejected("b"),
-            format!(
-                "1 handle b: Error: a microtask checkpoint needs an empty JS stack; \
-                 Error: FinalizationRegistry cleanup needs an empty JS stack; ok"
-            ),
+            "1 handle b: Error: a microtask checkpoint needs an empty JS stack; \
+             Error: FinalizationRegistry cleanup needs an empty JS stack; ok"
+                .to_string(),
         ],
         log: ["module body", "sync"].map(String::from).to_vec(),
         unhandled: vec!["a".to_string()],
