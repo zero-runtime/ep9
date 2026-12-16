@@ -1,4 +1,4 @@
-//! W4-2 tests N1-N10: the sockets on the real reactor (the loop, the tokio runtime, loopback
+//! W4-2 tests N1-N11: the sockets on the real reactor (the loop, the tokio runtime, loopback
 //! sockets), no VM. Each test has a time guard: 30 s after the start it wakes the loop and the
 //! test host ends the run (`Stop::Terminated`; each test asserts another stop); 30 s after that
 //! it aborts the test binary. Each client sets 10 s read and write timeouts and reports on a
@@ -6,13 +6,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream as StdStream};
+use std::pin::Pin;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::loop_::{Loop, MonotonicClock, ParkReactor, RunMode, Stop, Turn, TurnHost};
+use crate::loop_::{Loop, MonotonicClock, ParkReactor, Reactor, RunMode, Stop, Turn, TurnHost};
 
 const GUARD: Duration = Duration::from_secs(30);
 const CLIENT: Duration = Duration::from_secs(10);
@@ -610,4 +612,53 @@ fn seventy_clients_that_send_before_the_loop_runs_all_get_their_echo() {
     report(&rx);
     assert_eq!(closed.get(), N);
     assert_eq!(lp.net_live(), 0);
+}
+
+/// N11: a source with work in every pass (a socket that stays readable past the read cap) does
+/// not starve the IO driver: a 1 ms tokio timer that the passes poll fires. A pass that ends
+/// Ready at its first poll ran before any driver turn, so the next wait turns the driver first
+/// (reactor.rs io_wait).
+#[test]
+fn a_source_with_work_in_every_pass_does_not_starve_the_io_driver() {
+    struct Hot {
+        sleep: Pin<Box<tokio::time::Sleep>>,
+        fired: bool,
+        passes: u32,
+    }
+    impl IoSources for Hot {
+        fn poll_io(&mut self, cx: &mut Context<'_>, _: &mut Vec<Task>) -> bool {
+            self.passes += 1;
+            if self.sleep.as_mut().poll(cx).is_ready() {
+                self.fired = true;
+            }
+            true
+        }
+        fn live(&self) -> usize {
+            1
+        }
+    }
+    let mut r = ParkReactor::new();
+    let h = r.io_handle().expect("an IO runtime");
+    let sleep = {
+        let _rt = h.enter();
+        Box::pin(tokio::time::sleep(Duration::from_millis(1)))
+    };
+    let mut hot = Hot {
+        sleep,
+        fired: false,
+        passes: 0,
+    };
+    let mut out = Vec::new();
+    // The time guard: each wait returns at once (the source always did work), so the loop
+    // stops after 5 s at most.
+    let start = Instant::now();
+    while !hot.fired && start.elapsed() < Duration::from_secs(5) {
+        r.wait(None, &mut hot, &mut out);
+    }
+    assert!(
+        hot.fired,
+        "the timer did not fire in 5 s ({} passes): the IO driver did not turn",
+        hot.passes
+    );
+    assert!(out.is_empty());
 }

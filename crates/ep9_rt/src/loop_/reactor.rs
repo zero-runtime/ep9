@@ -9,7 +9,8 @@
 //!  wait(t, io, out):
 //!    no IO runtime ─► the condvar wait: a post, a wake, or t
 //!    IO runtime    ─► rt.block_on(unconstrained) {   (no coop budget: see io_wait)
-//!                       t == 0: yield_now   (tokio turns the IO driver once with a 0 timeout)
+//!                       t == 0, or the last pass ended Ready before the IO driver turned:
+//!                               yield_now   (tokio turns the IO driver once with a 0 timeout)
 //!                       pass:   io.poll_io (accept, read, write, close) ─► out
 //!                               the posted tasks ─► out
 //!                               Ready if: IO work, a post, a wake, or t == 0; else Pending
@@ -136,6 +137,9 @@ pub(crate) struct ParkReactor {
     inner: Arc<Inner>,
     /// The IO runtime: `None` until the first [`Reactor::io_handle`] (no tokio cost before it).
     io: Option<tokio::runtime::Runtime>,
+    /// The last IO pass ended Ready at its first poll, before the IO driver turned: the next
+    /// wait turns the driver first.
+    turn_first: bool,
 }
 
 impl ParkReactor {
@@ -150,6 +154,7 @@ impl ParkReactor {
                 cv: Condvar::new(),
             }),
             io: None,
+            turn_first: false,
         }
     }
 
@@ -189,15 +194,24 @@ impl ParkReactor {
 /// The IO wait: one `block_on` of the pass (the steps in the module doc). It returns after one
 /// batch of IO work (libuv's form: POLL returns after its callbacks), so the loop reads
 /// `alive()` again after each batch.
+///
+/// `block_on` polls the pass once before the IO driver turns. A pass that ends Ready at that
+/// poll (a socket queued itself again: the read cap, the accept cap) has not seen new IO
+/// events. If each wait did that, a socket with work in every pass would starve all others, so
+/// `turn_first` makes the next wait turn the driver first.
 fn io_wait(
     rt: &tokio::runtime::Runtime,
     inner: &Inner,
     timeout: Option<Duration>,
     io: &mut dyn IoSources,
     out: &mut Vec<Task>,
+    turn_first: &mut bool,
 ) {
     let zero = timeout == Some(Duration::ZERO);
+    let turn = zero || *turn_first;
+    let mut polls = 0u32;
     let pass = poll_fn(|cx| {
+        polls += 1;
         let did = io.poll_io(cx, out);
         let mut st = inner.lock();
         let got = did || st.woken || !st.tasks.is_empty();
@@ -216,7 +230,7 @@ fn io_wait(
     // Ready first drops that wake (the defer list is per block_on), so the source would never
     // run again. The caps of net/ (64 accepts, 4 reads per socket) bound a pass instead.
     rt.block_on(tokio::task::coop::unconstrained(async {
-        if zero {
+        if turn {
             // yield_now defers its wake until the scheduler has turned the IO driver once with
             // a 0 timeout, so a POLL with immediates waiting still sees new socket events.
             tokio::task::yield_now().await;
@@ -229,6 +243,8 @@ fn io_wait(
             _ => pass.await,
         }
     }));
+    // Ready at the first poll with no yield: the IO driver did not turn in this wait.
+    *turn_first = !turn && polls == 1;
     // The wait is over: a later post or wake must not wake a block_on that has ended.
     inner.lock().io_waker = None;
 }
@@ -240,7 +256,7 @@ impl Reactor for ParkReactor {
                 debug_assert_eq!(io.live(), 0, "an open IO source with no IO runtime");
                 self.park(timeout, out);
             }
-            Some(rt) => io_wait(rt, &self.inner, timeout, io, out),
+            Some(rt) => io_wait(rt, &self.inner, timeout, io, out, &mut self.turn_first),
         }
     }
 
