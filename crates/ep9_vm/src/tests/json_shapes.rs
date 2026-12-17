@@ -1,7 +1,10 @@
 //! The JSON table of the shapes (route JSON-KEY-FAST, `shape_cache/json.rs`): the key text
 //! that `Cx::json_shape_members` (`abi/json.rs`) gives, the same members, polls and errors as
 //! `Cx::json_members`, the bounds, and the empty table after each collection. The loops have
-//! fixed counts.
+//! fixed counts, and each body has a time limit ([`in_time`]).
+
+use std::sync::mpsc;
+use std::time::Duration;
 
 use super::{config, isolate};
 use crate::object::attr;
@@ -11,19 +14,58 @@ use crate::{
     Args, Cx, Dispatch, Isolate, JsKey, JsObject, JsResult, JsonText, Local, PropertyDescriptor,
 };
 
+/// Runs the body `f` of a test on its own thread. A body that does not end in 5 minutes is a
+/// failure of the test, not a hang.
+pub(super) fn in_time(f: impl FnOnce() + Send + 'static) {
+    within(Duration::from_secs(300), f);
+}
+
+/// [`in_time`] with the time limit `limit`.
+fn within(limit: Duration, f: impl FnOnce() + Send + 'static) {
+    let (end, ended) = mpsc::channel();
+    let body = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            f();
+            let _ = end.send(());
+        })
+        .expect("a thread");
+    if ended.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+        panic!("no end after {limit:?}");
+    }
+    // The body ended or panicked: its panic is the test's.
+    if let Err(panic) = body.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// The time limit works: a body that waits for ever fails the test.
+#[test]
+#[should_panic(expected = "no end after 50ms")]
+fn a_body_that_does_not_end_fails_its_test() {
+    let (_open, wait) = mpsc::channel::<()>();
+    within(Duration::from_millis(50), move || {
+        let _ = wait.recv();
+    });
+}
+
+/// [`in_isolate`] in time ([`in_time`]).
+fn with_cx(stress: bool, f: impl FnOnce(&mut Cx<'_>, &Runtime) + Send + 'static) {
+    in_time(move || in_isolate(stress, f));
+}
+
 /// Runs `f` with a builtin-ABI context of a fresh isolate. `stress`: a collection before
 /// every allocation, then the heap verifier.
-fn with_cx<R>(stress: bool, f: impl FnOnce(&mut Cx<'_>, &Runtime) -> R) -> R {
+fn in_isolate(stress: bool, f: impl FnOnce(&mut Cx<'_>, &Runtime)) {
     let mut iso = isolate(config(Dispatch::DEFAULT, stress));
-    let out = {
+    {
         let iso: &mut Isolate = &mut iso;
         let mut cx = Cx::new(&mut iso.cx);
-        f(&mut cx, &iso.rt)
-    };
+        f(&mut cx, &iso.rt);
+    }
     iso.collect_garbage();
     assert_eq!(iso.rt.shape_cache.json().size(), (0, 0));
     iso.verify_heap().unwrap();
-    out
 }
 
 /// A member of a walk: "key=value" and the text.
@@ -165,38 +207,40 @@ fn the_second_walk_of_a_shape_has_the_key_text() {
 /// members as `json_members`, so a budget that ends in the polls of the keys polls there.
 #[test]
 fn a_walk_with_a_text_ends_at_the_poll_of_the_walk_without_one() {
-    let ends = |budget: i64, text: bool| {
-        let mut iso = isolate(config(Dispatch::DEFAULT, false));
-        let handle = iso.terminate_handle();
-        let iso: &mut Isolate = &mut iso;
-        let mut cx = Cx::new(&mut iso.cx);
-        let cx = &mut cx;
-        let o = mixed(cx, &iso.rt);
-        assert!(!has_text(&members(cx, o)) && has_text(&members(cx, o)));
-        handle.terminate();
-        cx.inner().budget = budget;
-        let mut n = 0;
-        let r = if text {
-            cx.json_shape_members(o, |_, _, t, _| {
-                assert!(t.is_some());
-                n += 1;
-                Ok(())
-            })
-        } else {
-            cx.json_members(o, |_, _, _| {
-                n += 1;
-                Ok(())
-            })
+    in_time(|| {
+        let ends = |budget: i64, text: bool| {
+            let mut iso = isolate(config(Dispatch::DEFAULT, false));
+            let handle = iso.terminate_handle();
+            let iso: &mut Isolate = &mut iso;
+            let mut cx = Cx::new(&mut iso.cx);
+            let cx = &mut cx;
+            let o = mixed(cx, &iso.rt);
+            assert!(!has_text(&members(cx, o)) && has_text(&members(cx, o)));
+            handle.terminate();
+            cx.inner().budget = budget;
+            let mut n = 0;
+            let r = if text {
+                cx.json_shape_members(o, |_, _, t, _| {
+                    assert!(t.is_some());
+                    n += 1;
+                    Ok(())
+                })
+            } else {
+                cx.json_members(o, |_, _, _| {
+                    n += 1;
+                    Ok(())
+                })
+            };
+            (n, r.is_ok())
         };
-        (n, r.is_ok())
-    };
-    for budget in 1..=7 + 5 + 2 {
-        let (walk, with_text) = (ends(budget, false), ends(budget, true));
-        assert_eq!(walk, with_text, "budget {budget}");
-        // The getter of `g` is a host function: it takes no unit.
-        let want = (budget - 8).clamp(0, 5);
-        assert_eq!(walk, (want, budget > 12), "budget {budget}");
-    }
+        for budget in 1..=7 + 5 + 2 {
+            let (walk, with_text) = (ends(budget, false), ends(budget, true));
+            assert_eq!(walk, with_text, "budget {budget}");
+            // The getter of `g` is a host function: it takes no unit.
+            let want = (budget - 8).clamp(0, 5);
+            assert_eq!(walk, (want, budget > 12), "budget {budget}");
+        }
+    });
 }
 
 /// Keys whose quoted text is not plain: escapes, Latin-1 units above 0x7F, lone surrogates (an
@@ -304,7 +348,7 @@ fn past_a_bound_a_shape_has_no_text() {
 #[test]
 fn a_collection_empties_the_table_and_a_walk_keeps_its_text() {
     for stress in [false, true] {
-        with_cx(stress, |cx, rt| {
+        with_cx(stress, move |cx, rt| {
             let o = cx.new_object();
             for (i, k) in ["a", "b", "c\n", "d"].iter().enumerate() {
                 set(cx, o, k, i as i32);
@@ -397,7 +441,7 @@ fn each_isolate_has_its_own_table() {
         set(a, o, "x", 1);
         members(a, o);
         assert!(has_text(&members(a, o)));
-        with_cx(false, |b, rtb| {
+        in_isolate(false, |b, rtb| {
             assert_eq!(rtb.shape_cache.json().size(), (0, 0));
             let p = b.new_object();
             set(b, p, "y", 2);
@@ -430,7 +474,7 @@ fn touch<'s>(cx: &mut Cx<'s>, p: Local<'s, JsObject>) {
 #[test]
 fn an_object_lacks_to_json_until_its_chain_has_one() {
     for stress in [false, true] {
-        with_cx(stress, |cx, rt| {
+        with_cx(stress, move |cx, rt| {
             let (o, a) = (cx.new_object(), cx.new_array());
             set(cx, o, "x", 1);
             cx.set_index(a, 0, Local::int32(1), true).unwrap();
