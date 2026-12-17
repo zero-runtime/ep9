@@ -1065,10 +1065,8 @@ fn t1_step_tier_stats_counts_the_steps_by_opcode() {
 /// feature.
 #[test]
 fn t1_step_tier_stats_counts_the_named_steps_by_state() {
-    if !tier::STATS {
-        assert_eq!(tier::named_step_counts(), [[0; 14]; 3]);
-        return;
-    }
+    #[cfg(not(feature = "tier-stats"))]
+    assert_eq!(tier::named_step_counts(), [[0; 14]; 3]);
     #[cfg(feature = "tier-stats")]
     super::t1_lean::guarded_for(30, named_states);
 }
