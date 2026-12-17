@@ -881,8 +881,8 @@ fn kept(src: &'static str, want: &[&str]) -> (u64, u64, u64) {
     })
 }
 
-/// The first call of the newest eval text uses its parse state. A call in another realm, and a
-/// text with lone surrogates (the shim text is the key), do so too.
+/// The first call of the newest eval text uses its parse state, also when another realm made the
+/// function. A text with a lone surrogate is never lazy, so it keeps nothing.
 #[test]
 fn the_first_call_uses_the_kept_parse_state() {
     let one = r#"(0, eval)("function t() { return 1 } function u() { return 2 }"); print(t(), u(), t());"#;
@@ -902,7 +902,7 @@ print(Reflect.apply(r.t, undefined, []));
 (0, eval)("function t() { return '\ud800'.charCodeAt(0) }");
 print(t());
 "#;
-    assert_eq!(kept(lone, &["55296"]), (1, 1, 0));
+    assert_eq!(kept(lone, &["55296"]), (0, 0, 0));
 }
 
 /// Only the newest text keeps a state: with many texts, one resumes. The others compile anew,
