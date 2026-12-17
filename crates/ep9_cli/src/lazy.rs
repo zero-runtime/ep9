@@ -1,0 +1,107 @@
+//! The lazy compiler hooks of the CLI's isolates (A1 EVAL-LAZY): the lazy entries of
+//! `ep9_frontend` behind `Isolate::set_lazy_eval_hooks`.
+//!
+//! ```text
+//! LazyEval (--lazy-eval; default LazyEval::DEFAULT)      eval code              Function()
+//!   off     no lazy hooks                                eager                  eager
+//!   on      ON                                           lazy, mode Auto        eager
+//!   force   FORCE                                        lazy, mode Force       lazy, mode Force
+//! ```
+//!
+//! `run.rs` sets them for `ep9 <file>`; `reprl.rs` wraps each one, so that an internal error or
+//! a difference between the lazy and the eager unit ends the fuzz child.
+
+use ep9_bytecode::{EvalContext, FunctionCtorKind};
+use ep9_frontend::{CodegenError, CompileOptions, LazyCompiled, LazyEval, LazyMode};
+use ep9_vm::{LazyCompileResult, LazyEvalHooks, LazyUnit};
+
+use crate::run::hook_failure;
+
+/// The hooks of `l`; `None`: every eval and `Function()` unit is eager.
+pub(crate) fn hooks(l: LazyEval) -> Option<&'static LazyEvalHooks> {
+    match l {
+        LazyEval::Off => None,
+        LazyEval::On => Some(&ON),
+        LazyEval::Force => Some(&FORCE),
+    }
+}
+
+static ON: LazyEvalHooks = LazyEvalHooks {
+    compile_eval: eval_auto,
+    compile_function: None,
+};
+
+static FORCE: LazyEvalHooks = LazyEvalHooks {
+    compile_eval: eval_force,
+    compile_function: Some(function_force),
+};
+
+fn lazy_result(r: Result<LazyCompiled, CodegenError>) -> LazyCompileResult {
+    r.map(|c| LazyUnit {
+        unit: c.unit,
+        lazy: c.lazy,
+    })
+    .map_err(hook_failure)
+}
+
+pub(crate) fn eval_auto(source: &str, ctx: &EvalContext) -> LazyCompileResult {
+    let o = CompileOptions::default();
+    lazy_result(ep9_frontend::compile_eval_lazy(
+        source,
+        ctx,
+        o,
+        LazyMode::Auto,
+    ))
+}
+
+pub(crate) fn eval_force(source: &str, ctx: &EvalContext) -> LazyCompileResult {
+    let o = CompileOptions::default();
+    lazy_result(ep9_frontend::compile_eval_lazy(
+        source,
+        ctx,
+        o,
+        LazyMode::Force,
+    ))
+}
+
+pub(crate) fn function_force(
+    kind: FunctionCtorKind,
+    params: &str,
+    body: &str,
+) -> LazyCompileResult {
+    let o = CompileOptions::default();
+    let r = ep9_frontend::compile_function_ctor_lazy(kind, params, body, o, LazyMode::Force);
+    lazy_result(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each value has the hooks of its modes (`LazyEval::eval_mode`, `function_mode`), and the
+    /// hooks give a lazy unit for a text with an inner function. `on` keeps a text whose top
+    /// level calls eager (mode Auto); `force` does not.
+    #[test]
+    fn each_value_has_the_hooks_of_its_modes() {
+        let ctx = EvalContext::default();
+        for l in LazyEval::ALL {
+            let h = hooks(l);
+            assert_eq!(h.is_some(), l.eval_mode().is_some(), "{l:?}");
+            let f = h.and_then(|h| h.compile_function);
+            assert_eq!(f.is_some(), l.function_mode().is_some(), "{l:?}");
+            let Some(h) = h else { continue };
+            let lazy = |s: &str| (h.compile_eval)(s, &ctx).expect(s).lazy;
+            assert!(lazy("function f() { return 1 }"), "{l:?}");
+            assert!(!lazy("1 + 2"), "{l:?}");
+            assert_eq!(
+                lazy("function f() { return 1 } f()"),
+                l.eval_mode() == Some(LazyMode::Force),
+                "{l:?}"
+            );
+            if let Some(f) = f {
+                let u = f(FunctionCtorKind::Normal, "a", "return a").expect("compiles");
+                assert!(u.lazy, "{l:?}");
+            }
+        }
+    }
+}

@@ -20,6 +20,7 @@
 #![deny(unsafe_code)]
 
 mod args;
+mod lazy;
 #[allow(unsafe_code)]
 mod reprl;
 mod run;
@@ -38,12 +39,12 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(args::Command::Help) => {
-            print!("{}", args::USAGE);
+            print!("{}", args::usage_text());
             return ExitCode::SUCCESS;
         }
         Ok(args::Command::Reprl) => return ExitCode::from(reprl::main()),
         Err(msg) => {
-            eprintln!("ep9: {msg}\n\n{}", args::USAGE);
+            eprintln!("ep9: {msg}\n\n{}", args::usage_text());
             return ExitCode::from(2);
         }
     };

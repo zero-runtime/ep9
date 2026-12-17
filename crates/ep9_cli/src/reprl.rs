@@ -43,8 +43,9 @@
 //! the build's own: `jit` with the `jit` feature, else `jitless`; `jit` in a jitless build is a
 //! usage error, never a silent downgrade, M-R6), `EP9_REPRL_GENERATIONAL` (1 = S1, the
 //! generational heap, the default; 0 = S0. REPRL fuzzes S1, the coming default of M5-P2, from
-//! M5-P1 on: decision M5-P1-ORCH-1). The isolate config is the CLI's: no fuzz-only
-//! `IsolateConfig` field (doc 13, MC-w14). Per-isolate fuzz hooks go in the `ExecOptions` seat
+//! M5-P1 on: decision M5-P1-ORCH-1), `EP9_REPRL_LAZY_EVAL` (`off`, `on` or `force`, as
+//! `--lazy-eval`; default the engine's, `ep9_frontend::LazyEval::DEFAULT`). The isolate
+//! config is the CLI's: no fuzz-only `IsolateConfig` field (doc 13, MC-w14). Per-isolate fuzz hooks go in the `ExecOptions` seat
 //! of `ep9_vm` (w16 O7, V10-D27), never in a static here: each script gets fresh options.
 //!
 //! Host functions of each script: `print`, `fuzzilli` (below) and `gc(kind)`: `gc('minor')` is
@@ -88,14 +89,15 @@ mod unix {
     use std::sync::OnceLock;
 
     use ep9_bytecode::{EvalContext, FunctionCtorKind};
-    use ep9_frontend::{CodegenError, CompileOptions, SourceOpts, Strictness};
+    use ep9_frontend::{CodegenError, CompileOptions, LazyEval, SourceOpts, Strictness};
     use ep9_heap::HeapConfig;
     use ep9_vm::{
         Args, CompileFailure, CompileResult, CompilerHooks, Cx, ExecOptions, Isolate,
-        IsolateConfig, JsResult, Local, Preset,
+        IsolateConfig, JsResult, LazyCompileResult, LazyEvalHooks, Local, Preset,
     };
 
     use super::sancov;
+    use crate::lazy;
     use crate::run;
     use crate::run::EXIT_USAGE;
 
@@ -123,6 +125,8 @@ mod unix {
         pub(super) generational: bool,
         /// The execution options of each script's isolate (`EP9_REPRL_PRESET`).
         pub(super) exec: ExecOptions,
+        /// The lazy compiler hooks of each isolate (`EP9_REPRL_LAZY_EVAL`).
+        pub(super) lazy_eval: LazyEval,
     }
 
     impl Settings {
@@ -173,12 +177,20 @@ mod unix {
                 },
                 Err(e) => return Err(format!("bad EP9_REPRL_PRESET value: {e}")),
             };
+            let lazy_eval = match get("EP9_REPRL_LAZY_EVAL") {
+                Err(std::env::VarError::NotPresent) => LazyEval::DEFAULT,
+                Ok(v) => LazyEval::from_name(&v).ok_or_else(|| {
+                    format!("bad EP9_REPRL_LAZY_EVAL value {v:?} (off, on, force)")
+                })?,
+                Err(e) => return Err(format!("bad EP9_REPRL_LAZY_EVAL value: {e}")),
+            };
             Ok(Settings {
                 heap_bytes: (number("EP9_REPRL_HEAP_MB", 512, 8..=65536)? as usize) << 20,
                 stack_bytes: (number("EP9_REPRL_STACK_MB", 64, 1..=4096)? as usize) << 20,
                 gc_stress: number("EP9_REPRL_GC_STRESS", 0, 0..=u32::MAX)?,
                 generational: number("EP9_REPRL_GENERATIONAL", 1, 0..=1)? == 1,
                 exec,
+                lazy_eval,
             })
         }
     }
@@ -263,6 +275,110 @@ mod unix {
         result
     }
 
+    /// The lazy compiler hooks of every REPRL isolate (`EP9_REPRL_LAZY_EVAL`): lazy.rs's, each
+    /// with [`crash_on_difference`].
+    fn lazy_hooks(l: LazyEval) -> Option<&'static LazyEvalHooks> {
+        static ON: LazyEvalHooks = LazyEvalHooks {
+            compile_eval: lazy_eval_auto,
+            compile_function: None,
+        };
+        static FORCE: LazyEvalHooks = LazyEvalHooks {
+            compile_eval: lazy_eval_force,
+            compile_function: Some(lazy_function_force),
+        };
+        match l {
+            LazyEval::Off => None,
+            LazyEval::On => Some(&ON),
+            LazyEval::Force => Some(&FORCE),
+        }
+    }
+
+    fn lazy_eval_auto(source: &str, ctx: &EvalContext) -> LazyCompileResult {
+        crash_on_difference(
+            &[source],
+            || lazy::eval_auto(source, ctx),
+            || (run::COMPILER.compile_eval)(source, ctx),
+        )
+    }
+
+    fn lazy_eval_force(source: &str, ctx: &EvalContext) -> LazyCompileResult {
+        crash_on_difference(
+            &[source],
+            || lazy::eval_force(source, ctx),
+            || (run::COMPILER.compile_eval)(source, ctx),
+        )
+    }
+
+    fn lazy_function_force(kind: FunctionCtorKind, params: &str, body: &str) -> LazyCompileResult {
+        crash_on_difference(
+            &[params, body],
+            || lazy::function_force(kind, params, body),
+            || (run::COMPILER.compile_function)(kind, params, body),
+        )
+    }
+
+    /// The result of the lazy entry for `texts`. An ep9 bug in it panics here, a crash for
+    /// Fuzzilli: the VM would turn it into an `Error` at the first call, which a script can
+    /// catch. The checks of a lazy unit U, against the eager unit E of the same texts:
+    ///
+    /// ```text
+    /// lazy entry     Internal                    panic (as crash_on_internal)
+    ///                lazy unit U   E Internal    panic
+    ///                              E Syntax      panic: U lost an early error
+    ///                              E Range, Unsupported    no bug: the first call throws it (R2)
+    ///                              E a unit      lazy_unit_matches(U, E), else panic
+    /// ```
+    fn crash_on_difference(
+        texts: &[&str],
+        lazy: impl FnOnce() -> LazyCompileResult,
+        eager: impl FnOnce() -> CompileResult,
+    ) -> LazyCompileResult {
+        let result = match test_fault(texts) {
+            Some(Err(e)) => Err(e),
+            _ => lazy(),
+        };
+        match &result {
+            Err(CompileFailure::Internal(m)) => {
+                panic!("internal BytecodeGen error: {m} (the lazy entry)")
+            }
+            Ok(u) if u.lazy => match test_eager(texts).unwrap_or_else(eager) {
+                Ok(e) => {
+                    if let Err(m) = ep9_frontend::lazy_unit_matches(&u.unit, &e) {
+                        panic!("the lazy unit differs from the eager unit: {m}");
+                    }
+                }
+                Err(CompileFailure::Internal(m)) => {
+                    panic!("internal BytecodeGen error: {m} (the eager unit of a lazy one)")
+                }
+                Err(CompileFailure::Syntax(m)) => {
+                    panic!("the lazy entry gave no early error, the eager entry gave: {m}")
+                }
+                Err(CompileFailure::Range(_) | CompileFailure::Unsupported(_)) => {}
+            },
+            _ => {}
+        }
+        result
+    }
+
+    /// The second test-only fault: a lazy text that contains this is checked against the eager
+    /// unit of another text.
+    #[cfg(test)]
+    pub(super) const TEST_LAZY_FAULT: &str = "ep9-reprl-test-lazy-unit-differs";
+
+    #[cfg(test)]
+    fn test_eager(texts: &[&str]) -> Option<CompileResult> {
+        texts
+            .iter()
+            .any(|t| t.contains(TEST_LAZY_FAULT))
+            .then(|| (run::COMPILER.compile_eval)("0", &EvalContext::default()))
+    }
+
+    /// No fault outside the tests.
+    #[cfg(not(test))]
+    fn test_eager(_: &[&str]) -> Option<CompileResult> {
+        None
+    }
+
     /// The test-only fault: a run-time source text that contains this fails as if the front end
     /// had returned an internal error (the front end has no input that does it on purpose).
     #[cfg(test)]
@@ -340,6 +456,7 @@ mod unix {
             Ok(i) => i,
             Err(e) => panic!("cannot create the isolate: {e}"),
         };
+        isolate.set_lazy_eval_hooks(lazy_hooks(settings.lazy_eval));
         isolate.register_host_function("print", 1, run::print);
         isolate.register_host_function("gc", 1, gc);
         isolate.register_host_function("fuzzilli", 2, fuzzilli);
@@ -1026,6 +1143,108 @@ mod tests {
             let err = p.stderr();
             assert!(
                 err.contains("ep9: internal error: internal BytecodeGen error: injected"),
+                "{script}: {err}"
+            );
+        }
+    }
+
+    /// The R2 probe of lazy eval: an inner function that BytecodeGen does not support. The eager
+    /// entry throws at the eval, the lazy one at the first call. Prints `eager` or `lazy`.
+    const LAZY_PROBE: &str = "var r = 'eager';\
+        try { (0, eval)('function g() { class C { accessor x = 1 } }' + ' '.repeat(65536));\
+              r = 'no error'; try { g() } catch (e) { r = 'lazy' } } catch (e) {}\
+        fuzzilli('FUZZILLI_PRINT', r)";
+
+    /// `EP9_REPRL_LAZY_EVAL`: unset gives the default of the engine; the 3 words parse; any
+    /// other value is refused.
+    #[test]
+    fn the_lazy_eval_setting() {
+        use super::unix::Settings;
+        use ep9_frontend::LazyEval;
+
+        let with = |v: Option<&str>| {
+            Settings::from_lookup(|name| match (name, v) {
+                ("EP9_REPRL_LAZY_EVAL", Some(v)) => Ok(v.to_string()),
+                _ => Err(std::env::VarError::NotPresent),
+            })
+        };
+        assert_eq!(with(None).unwrap().lazy_eval, LazyEval::DEFAULT);
+        for l in LazyEval::ALL {
+            assert_eq!(with(Some(l.name())).unwrap().lazy_eval, l);
+        }
+        for bad in ["", "1", "On", "force "] {
+            let e = with(Some(bad)).unwrap_err();
+            assert!(
+                e.starts_with("bad EP9_REPRL_LAZY_EVAL value"),
+                "{bad:?}: {e}"
+            );
+        }
+    }
+
+    /// The setting reaches the isolates of the child: the probe prints `lazy` with lazy hooks
+    /// and `eager` without; unset is the default of the engine. An Unsupported eager unit of a
+    /// lazy one is no crash (R2).
+    #[test]
+    fn the_lazy_eval_setting_reaches_eval() {
+        use ep9_frontend::LazyEval;
+
+        let mut cases = vec![(None, LazyEval::DEFAULT)];
+        cases.extend(LazyEval::ALL.map(|l| (Some(l.name()), l)));
+        for (set, l) in cases {
+            let env: Vec<(&str, &str)> = set
+                .map(|v| ("EP9_REPRL_LAZY_EVAL", v))
+                .into_iter()
+                .collect();
+            let mut p = FakeParent::spawn(&env);
+            assert_eq!(p.exec(LAZY_PROBE), OK, "{set:?}: {}", p.stderr());
+            let want = if l.eval_mode().is_some() {
+                "lazy\n"
+            } else {
+                "eager\n"
+            };
+            assert_eq!(p.fuzz_out(), want, "{set:?}");
+            // The functions of lazy units run (and U matches E, or the child is gone).
+            let ok = "(0, eval)('function f(a) { return a + 1 }'); if (f(1) !== 2) throw 1;\
+                      if (Function('a', 'return a * 2')(4) !== 8) throw 2";
+            assert_eq!(p.exec(ok), OK, "{set:?}: {}", p.stderr());
+            p.finish();
+        }
+    }
+
+    /// With lazy hooks, an internal error of the lazy entry and a lazy unit that differs from
+    /// the eager unit end the child by SIGABRT, also when the script catches every error.
+    #[test]
+    fn a_lazy_unit_that_differs_aborts() {
+        let internal = super::unix::TEST_INTERNAL_FAULT;
+        let differs = super::unix::TEST_LAZY_FAULT;
+        for (script, want) in [
+            (
+                format!("try {{ (0, eval)('{internal}') }} catch (e) {{}} 1"),
+                "injected by the reprl tests (the lazy entry)",
+            ),
+            (
+                format!("try {{ Function('{internal}') }} catch (e) {{}} 1"),
+                "injected by the reprl tests (the lazy entry)",
+            ),
+            (
+                format!(
+                    "try {{ (0, eval)('function f() {{}} /* {differs} */') }} catch (e) {{}} 1"
+                ),
+                "the lazy unit differs from the eager unit: ",
+            ),
+            (
+                format!("try {{ Function('/* {differs} */') }} catch (e) {{}} 1"),
+                "the lazy unit differs from the eager unit: ",
+            ),
+        ] {
+            let mut p = FakeParent::spawn(&[("EP9_REPRL_LAZY_EVAL", "force")]);
+            match p.exec(&script) {
+                Outcome::Signaled(sig) => assert_eq!(sig, libc::SIGABRT, "{script}"),
+                other => panic!("{script}: {other:?} (stderr: {})", p.stderr()),
+            }
+            let err = p.stderr();
+            assert!(
+                err.contains("ep9: internal error: ") && err.contains(want),
                 "{script}: {err}"
             );
         }

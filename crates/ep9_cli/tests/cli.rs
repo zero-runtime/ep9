@@ -27,6 +27,63 @@ fn ep9_env(args: &[&str], env: &[(&str, &str)]) -> Out {
     }
 }
 
+/// [`ep9`] with a kill after 120 s, so a child that hangs fails the test. For short outputs (the
+/// pipes are read after the end).
+fn ep9_guarded(args: &[&str]) -> Out {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ep9"))
+        .args(args)
+        .env_remove("EP9_CLI_FAULT")
+        .env_remove("RUST_BACKTRACE")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run ep9");
+    let start = std::time::Instant::now();
+    while child.try_wait().expect("wait for ep9").is_none() {
+        if start.elapsed().as_secs() >= 120 {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("ep9 {args:?} did not end in 120 s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let out = child.wait_with_output().expect("the output of ep9");
+    Out {
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+/// A1 EVAL-LAZY, the probe of rule R2: an inner function that BytecodeGen does not support
+/// throws at the eval when the text compiles eagerly, and at the first call when it compiles
+/// lazily. `Function()` is lazy only with `force`. No flag = `LazyEval::DEFAULT`.
+#[test]
+fn the_default_reaches_eval() {
+    use ep9_frontend::LazyEval;
+
+    let probe = "function probe(make) {\n\
+        let g; try { g = make() } catch (e) { return 'eager' }\n\
+        try { g() } catch (e) { return 'lazy' } return 'no error' }\n\
+        const body = 'class C { accessor x = 1 }' + ' '.repeat(65536);\n\
+        print(probe(() => { (0, eval)('function g() {' + body + '}'); return g }),\n\
+              probe(() => Function(body)));";
+    let mut cases = vec![(vec!["-e", probe], LazyEval::DEFAULT)];
+    for l in LazyEval::ALL {
+        cases.push((vec!["--lazy-eval", l.name(), "-e", probe], l));
+    }
+    for (args, l) in cases {
+        let word = |lazy: bool| if lazy { "lazy" } else { "eager" };
+        let want = format!(
+            "{} {}\n",
+            word(l.eval_mode().is_some()),
+            word(l.function_mode().is_some())
+        );
+        let o = ep9_guarded(&args);
+        assert_eq!((o.code, o.stdout), (Some(0), want), "{l:?}: {}", o.stderr);
+    }
+}
+
 #[test]
 fn eval_prints_and_exits_0() {
     let o = ep9(&[
