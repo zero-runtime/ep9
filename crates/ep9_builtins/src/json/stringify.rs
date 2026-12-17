@@ -5,7 +5,7 @@
 //! ```text
 //! stringify   replacer: a function, or an array -> PropertyList (a ScratchList of keys)
 //!             space -> gap (at most 10 code units)
-//!             SerializeJSONProperty(wrapper, "") ─┐
+//!             SerializeJSONProperty(wrapper, "") ─┐   (no wrapper with no function)
 //!   property    Get, toJSON, the replacer, unwrap ├─ object -> serialize_object ─┐
 //!               primitives -> the text            └─ array  -> serialize_array  ─┴─ property
 //!               a raw JSON object -> its `rawJSON` string, as it is (json-parse-with-source)
@@ -62,10 +62,10 @@ struct State<'s, 'l> {
     depth: usize,
     /// `[[Gap]]`.
     gap: Vec<u16>,
-    /// The key `toJSON`.
-    to_json: Local<'s, JsKey>,
-    /// The key `rawJSON`.
-    raw_json: Local<'s, JsKey>,
+    /// The key `toJSON`, made at its first use.
+    to_json: Option<Local<'s, JsKey>>,
+    /// The key `rawJSON`, made at its first use.
+    raw_json: Option<Local<'s, JsKey>>,
     /// The text.
     out: JsonText,
     /// The text grew longer than MAX_STRING_LENGTH (`out` is then dropped). It stays set;
@@ -172,17 +172,22 @@ pub(super) fn stringify<'s>(
         Vec::new()
     };
     // 10. Let wrapper be OrdinaryObjectCreate(%Object.prototype%).
-    let wrapper = cx.new_object();
     // 11. Perform ! CreateDataPropertyOrThrow(wrapper, the empty String, value).
-    let empty = cx.key("");
-    cx.create_data_property_or_throw(wrapper, empty, value)?;
+    // Only a ReplacerFunction sees the wrapper (it is the `this` of its first call), so with
+    // none no wrapper is made: the Get of step 13 gives value.
+    let wrapper = if replacer_function.is_undefined() {
+        None
+    } else {
+        let wrapper = cx.new_object();
+        let empty = cx.key("");
+        cx.create_data_property_or_throw(wrapper, empty, value)?;
+        Some(wrapper)
+    };
     // 12. Let state be the JSON Serialization Record { [[ReplacerFunction]]: ReplacerFunction,
     //     [[Stack]]: stack, [[Indent]]: indent, [[Gap]]: gap, [[PropertyList]]: PropertyList }.
     // The stack list comes after the property list (both LIFO), and only the stack gets
     // pushes from here on.
     let stack = cx.scratch_list();
-    let to_json = cx.key("toJSON");
-    let raw_json = cx.key("rawJSON");
     let mut state = State {
         replacer_function,
         property_list: has_property_list.then_some((&property_list, property_count)),
@@ -190,13 +195,14 @@ pub(super) fn stringify<'s>(
         stack_len: 0,
         depth: 0,
         gap,
-        to_json,
-        raw_json,
+        to_json: None,
+        raw_json: None,
         out: JsonText::new(),
         overflow: false,
     };
     // 13. Return ? SerializeJSONProperty(state, the empty String, wrapper).
-    if !serialize_property(cx, &mut state, Name::Key(empty), wrapper)? {
+    let value = resolve(cx, &mut state, Name::Root, wrapper, value)?;
+    if !write_value(cx, &mut state, value)? {
         return Ok(Local::undefined());
     }
     if state.overflow {
@@ -205,9 +211,11 @@ pub(super) fn stringify<'s>(
     Ok(cx.json_text_finish(state.out)?.value())
 }
 
-/// The name of a property: a key, or an array index (made into a key only when JS sees it).
+/// The name of a property: a key, the empty String of the wrapper, or an array index (the
+/// last two are made into a key only when JS sees it).
 #[derive(Clone, Copy)]
 enum Name<'s> {
+    Root,
     Key(Local<'s, JsKey>),
     Index(u64),
 }
@@ -215,21 +223,24 @@ enum Name<'s> {
 impl<'s> Name<'s> {
     fn key(self, cx: &mut Cx<'s>) -> Local<'s, JsKey> {
         match self {
+            Name::Root => cx.key(""),
             Name::Key(k) => k,
             Name::Index(i) => index_key(cx, i),
         }
     }
 }
 
-/// SerializeJSONProperty ( state, key, holder ) (§25.5.2.2): appends the text of the value
-/// and gives true, or appends nothing and gives false (the spec's undefined).
-fn serialize_property<'s>(
+/// SerializeJSONProperty ( state, ! ToString(𝔽(index)), holder ) (§25.5.2.2): appends the text
+/// of the value and gives true, or appends nothing and gives false (the spec's undefined).
+fn serialize_index<'s>(
     cx: &mut Cx<'s>,
     state: &mut State<'s, '_>,
-    key: Name<'s>,
+    index: u64,
     holder: Local<'s, JsObject>,
 ) -> JsResult<bool> {
-    let value = property_value(cx, state, key, holder)?;
+    // 1. Let value be ? Get(holder, key).
+    let value = cx.get_index(holder, index)?;
+    let value = resolve(cx, state, Name::Index(index), Some(holder), value)?;
     write_value(cx, state, value)
 }
 
@@ -241,28 +252,14 @@ enum Resolved<'s> {
     Raw(Local<'s, JsString>),
 }
 
-/// SerializeJSONProperty steps 1-4: the value after Get, toJSON, the replacer and the
-/// unwrap of a Number, String or Boolean object, or the text of a raw JSON object.
-fn property_value<'s>(
-    cx: &mut Cx<'s>,
-    state: &mut State<'s, '_>,
-    key: Name<'s>,
-    holder: Local<'s, JsObject>,
-) -> JsResult<Resolved<'s>> {
-    // 1. Let value be ? Get(holder, key).
-    let value = match key {
-        Name::Key(k) => cx.get(holder, k)?,
-        Name::Index(i) => cx.get_index(holder, i)?,
-    };
-    resolve(cx, state, key, holder, value)
-}
-
-/// SerializeJSONProperty steps 2-4 on `value`, the result of step 1 (Get(holder, key)).
+/// SerializeJSONProperty steps 2-4 on `value`, the result of step 1 (Get(holder, key)): the
+/// value after toJSON, the replacer and the unwrap of a Number, String or Boolean object, or
+/// the text of a raw JSON object. `holder` is `None` only with no ReplacerFunction.
 fn resolve<'s>(
     cx: &mut Cx<'s>,
     state: &mut State<'s, '_>,
     key: Name<'s>,
-    holder: Local<'s, JsObject>,
+    holder: Option<Local<'s, JsObject>>,
     mut value: Local<'s>,
 ) -> JsResult<Resolved<'s>> {
     // 2. If value is an Object or value is a BigInt, then (steps a-b do nothing for an object
@@ -274,7 +271,8 @@ fn resolve<'s>(
     };
     if has_to_json {
         // a. Let toJSON be ? GetV(value, "toJSON").
-        let to_json = cx.get_v(value, state.to_json)?;
+        let name = *state.to_json.get_or_insert_with(|| cx.key("toJSON"));
+        let to_json = cx.get_v(value, name)?;
         // b. If IsCallable(toJSON) is true, then set value to ? Call(toJSON, value, « key »).
         if to_json.is_callable() {
             let k = key.key(cx);
@@ -284,6 +282,7 @@ fn resolve<'s>(
     // 3. If state.[[ReplacerFunction]] is not undefined, then set value to
     //    ? Call(state.[[ReplacerFunction]], holder, « key, value »).
     if !state.replacer_function.is_undefined() {
+        let holder = holder.expect("a ReplacerFunction gets a holder");
         let k = key.key(cx);
         value = cx.call(state.replacer_function, holder, &[k.into(), value])?;
     }
@@ -294,7 +293,8 @@ fn resolve<'s>(
     if let Some(o) = value.as_object()
         && cx.object_class(o) == Some(ObjectClass::RawJson)
     {
-        let raw = cx.get(o, state.raw_json)?;
+        let name = *state.raw_json.get_or_insert_with(|| cx.key("rawJSON"));
+        let raw = cx.get(o, name)?;
         let raw = raw
             .as_string()
             .expect("the rawJSON property of a raw JSON object");
@@ -321,7 +321,7 @@ fn resolve<'s>(
     Ok(Resolved::Value(value))
 }
 
-/// True if SerializeJSONProperty gives a text for `value` (from `property_value`), not
+/// True if SerializeJSONProperty gives a text for `value` (from `resolve`), not
 /// undefined: what `write_value` gives true for. A BigInt counts: `write_value` throws its
 /// TypeError (step 10), which must not be skipped as an undefined member.
 fn has_text(cx: &Cx<'_>, value: Resolved<'_>) -> bool {
@@ -338,7 +338,7 @@ fn has_text(cx: &Cx<'_>, value: Resolved<'_>) -> bool {
 }
 
 /// SerializeJSONProperty step 4.a's text, or steps 5-12: appends the text of `value` (from
-/// `property_value`) and gives true, or appends nothing and gives false (the spec's
+/// `resolve`) and gives true, or appends nothing and gives false (the spec's
 /// undefined).
 fn write_value<'s>(
     cx: &mut Cx<'s>,
@@ -536,7 +536,7 @@ fn member<'s>(
     // The value is resolved first (steps 1-4 of strP: the user code); then, if strP is
     // not undefined, the separator of steps 10-11, the member's key and strP's text go
     // into the buffer.
-    let v = resolve(cx, state, Name::Key(p.key), value, v)?;
+    let v = resolve(cx, state, Name::Key(p.key), Some(value), v)?;
     if !has_text(cx, v) {
         return Ok(());
     }
@@ -621,7 +621,7 @@ fn serialize_array<'s>(
         }
         // a. Let strP be ? SerializeJSONProperty(state, ! ToString(𝔽(index)), value).
         // b. If strP is undefined, append "null" to partial. c. Else, append strP.
-        if !serialize_property(cx, state, Name::Index(index), value)? {
+        if !serialize_index(cx, state, index, value)? {
             push_ascii(cx, state, "null")?;
         }
         check_length(cx, state)?;
