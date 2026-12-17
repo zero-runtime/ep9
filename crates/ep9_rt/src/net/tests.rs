@@ -2,7 +2,7 @@
 //! sockets), no VM. Each test has a time guard: 30 s after the start it wakes the loop and the
 //! test host ends the run (`Stop::Terminated`; each test asserts another stop); 30 s after that
 //! it aborts the test binary. Each client sets 10 s read and write timeouts and reports on a
-//! channel that the test reads with a 30 s limit.
+//! channel that the test reads with a 30 s limit. `http/tests.rs` (W4-4) uses this harness too.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -20,12 +20,12 @@ const GUARD: Duration = Duration::from_secs(30);
 const CLIENT: Duration = Duration::from_secs(10);
 
 /// The time guard of one test (see the module doc). Dropping it ends its thread.
-struct Guard {
+pub(super) struct Guard {
     _done: mpsc::Sender<()>,
     fired: Arc<AtomicBool>,
 }
 
-fn guard(lp: &Loop, what: &'static str) -> Guard {
+pub(super) fn guard(lp: &Loop, what: &'static str) -> Guard {
     guard_waker(lp.waker(), what)
 }
 
@@ -49,32 +49,32 @@ fn guard_waker(waker: crate::loop_::Waker, what: &'static str) -> Guard {
     Guard { _done: tx, fired }
 }
 
-fn new_loop() -> Rc<Loop> {
+pub(super) fn new_loop() -> Rc<Loop> {
     Rc::new(Loop::new(
         Box::new(MonotonicClock::new()),
         Box::new(ParkReactor::new()),
     ))
 }
 
-fn lo() -> SocketAddr {
+pub(super) fn lo() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 0))
 }
 
-type IoAction = Box<dyn FnMut(&Loop, u32, u32)>;
-type Action = Box<dyn FnMut(&Loop)>;
+pub(super) type IoAction = Box<dyn FnMut(&Loop, u32, u32)>;
+pub(super) type Action = Box<dyn FnMut(&Loop)>;
 
 /// The test host: runs the action of a timer or an immediate id, logs each `Task::Io` and runs
 /// `on_io` for it, and stops when the time guard fired.
-struct Host {
+pub(super) struct Host {
     lp: Rc<Loop>,
     fired: Arc<AtomicBool>,
     log: Rc<RefCell<Vec<String>>>,
-    on_io: Option<IoAction>,
-    actions: HashMap<u32, Action>,
+    pub(super) on_io: Option<IoAction>,
+    pub(super) actions: HashMap<u32, Action>,
 }
 
 impl Host {
-    fn new(lp: &Rc<Loop>, g: &Guard) -> Host {
+    pub(super) fn new(lp: &Rc<Loop>, g: &Guard) -> Host {
         Host {
             lp: Rc::clone(lp),
             fired: Arc::clone(&g.fired),
@@ -84,7 +84,7 @@ impl Host {
         }
     }
 
-    fn run(&mut self, mode: RunMode) -> Stop {
+    pub(super) fn run(&mut self, mode: RunMode) -> Stop {
         let lp = Rc::clone(&self.lp);
         lp.run(self, mode)
     }
@@ -163,7 +163,7 @@ fn pattern(n: usize, mut s: u64) -> Vec<u8> {
         .collect()
 }
 
-fn connect(addr: SocketAddr) -> io::Result<StdStream> {
+pub(super) fn connect(addr: SocketAddr) -> io::Result<StdStream> {
     let s = StdStream::connect_timeout(&addr, CLIENT)?;
     s.set_read_timeout(Some(CLIENT))?;
     s.set_write_timeout(Some(CLIENT))?;
@@ -195,7 +195,7 @@ fn echo_client(addr: SocketAddr, data: Vec<u8>) -> mpsc::Receiver<io::Result<Vec
     rx
 }
 
-fn report<T>(rx: &mpsc::Receiver<io::Result<T>>) -> T {
+pub(super) fn report<T>(rx: &mpsc::Receiver<io::Result<T>>) -> T {
     rx.recv_timeout(GUARD)
         .expect("the client reports in 30 s")
         .expect("the client")

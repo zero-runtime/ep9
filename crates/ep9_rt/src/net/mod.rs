@@ -1,7 +1,8 @@
 //! TCP on the POLL reactor (MVP item W4-2; R40 sections 3.1 and 3.4; DL RT-NET-DEPS): listeners
 //! and connections, a ready list, an in-buffer and an out-buffer per connection, and the
 //! [`ByteHandler`] seam. Rust only: no JS binding, and no `ep9_vm` type (rt-guards.mjs NET).
-//! W4-4 (`Ep9.serve`) puts the request turn behind a [`ByteHandler`] and [`Task::Io`].
+//! `http.rs` (W4-4, `Ep9.serve`) is the HTTP/1.1 [`ByteHandler`]; its [`Task::Io`] runs the
+//! request turn.
 //!
 //! ```text
 //!  Loop::listen ─► Net::listen: bind and listen in the IO runtime; the id goes on the ready list
@@ -19,6 +20,11 @@
 //! A byte handler runs inside POLL on the JS thread. It reaches its connection only through its
 //! [`ConnCx`]: it must not call a `Loop` method (the loop is borrowed during POLL).
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "R40 W4-4: the next commit (serve.rs) uses it")
+)]
+pub(crate) mod http;
 #[cfg(test)]
 mod tests;
 

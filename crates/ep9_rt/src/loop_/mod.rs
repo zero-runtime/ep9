@@ -165,6 +165,9 @@ pub(crate) struct Loop {
     /// before the IO runtime they are registered with.
     net: RefCell<Net>,
     reactor: RefCell<Box<dyn Reactor>>,
+    /// The task list of POLL, empty between 2 polls: kept, so a POLL allocates nothing in the
+    /// steady state (R40 W4-4: a request allocates nothing on the Rust side).
+    polled: RefCell<Vec<Task>>,
 }
 
 impl Loop {
@@ -182,6 +185,7 @@ impl Loop {
             clock,
             net: RefCell::new(Net::default()),
             reactor: RefCell::new(reactor),
+            polled: RefCell::default(),
         }
     }
 
@@ -398,7 +402,9 @@ impl Loop {
         } else {
             timeout
         };
-        let mut out = Vec::new();
+        // The kept list: a turn never polls, so nobody else needs it until it is back. An end of
+        // the run drops it.
+        let mut out = self.polled.take();
         {
             let mut r = self.reactor.borrow_mut();
             let mut net = self.net.borrow_mut();
@@ -419,7 +425,7 @@ impl Loop {
         if host.terminated() {
             return Some(Stop::Terminated);
         }
-        for task in out {
+        for task in out.drain(..) {
             if matches!(task, Task::Completion { .. }) {
                 let mut c = self.core.borrow_mut();
                 c.pending_ops = c.pending_ops.saturating_sub(1);
@@ -428,6 +434,7 @@ impl Loop {
                 return Some(s);
             }
         }
+        self.polled.replace(out);
         if waiters > 0 {
             return self.task(host, Task::Drain);
         }
