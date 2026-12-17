@@ -1,0 +1,16 @@
+GET /buffer 200  256 452919424 000102030405060708090a0b0c0d0e0f
+GET /view 200 content-type=application/octet-stream 17 347770379 030405060708090a0b0c0d0e0f101112
+GET /words 200 content-type=application/octet-stream 4 31810 01020304
+GET /data 200  4 7697026 fafbfcfd
+GET /empty 200 content-type=application/octet-stream 0 0 
+GET /bom 200  4 7305774 efbbbf61
+GET /late 200  3 1026 010203
+GET /none 404 content-type=text/plain; charset=UTF-8 13 369599181 343034204e6f7420466f756e64
+GET /bom 200  "a"
+POST /echo 200 x-type=none 256 452919424 000102030405060708090a0b0c0d0e0f
+POST /echo 200 x-type=application/octet-stream 256 452919424 000102030405060708090a0b0c0d0e0f
+POST /echo 200 x-type=none 56 3421119516 c8c9cacbcccdcecfd0d1d2d3d4d5d6d7
+POST /echo 200 x-type=text/plain;charset=UTF-8 8 3289895769 7465787420e282ac
+POST /echo 200 x-type=application/x-www-form-urlencoded;charset=UTF-8 5 91494398 613d622b63
+POST /echo 200 x-type=none 0 0 
+POST /reverse 200  4 7599651 ff030201
