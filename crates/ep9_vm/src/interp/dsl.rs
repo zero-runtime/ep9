@@ -2044,8 +2044,9 @@ pub(crate) use if_hot;
 /// Cold          `native::step_cold`: the cold body of the match loop
 /// ```
 ///
-/// Every other byte of the table (a prefix, a call, a cold opcode, no opcode) is
-/// `native::step_generic`. The functions are no `ep9h__` handlers.
+/// A prefix byte is `native::step_wide` or `native::step_extra_wide`. Every other byte of the
+/// table (a call, a cold opcode, no opcode) is `native::step_generic`. The functions are no
+/// `ep9h__` handlers.
 macro_rules! expand_step_op {
     ( []
       $( $(#[$doc:meta])* $name:ident = $code:literal, $snake:ident, acc: $acc:ident,
@@ -2124,6 +2125,8 @@ macro_rules! expand_step_op {
         pub(crate) static TABLE: [Handler; 256] = {
             let mut t = [$crate::native::step_generic as Handler; 256];
             $( $crate::interp::dsl::if_hot!($name { t[$code] = $name as Handler; } else {}); )*
+            t[ep9_bytecode::Opcode::Wide as usize] = $crate::native::step_wide as Handler;
+            t[ep9_bytecode::Opcode::ExtraWide as usize] = $crate::native::step_extra_wide as Handler;
             t
         };
     };

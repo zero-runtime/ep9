@@ -13,7 +13,7 @@
 //! | Tests | What they show |
 //! |---|---|
 //! | `t1_lean_steps_give_the_t0_results_and_facts` | for each hot opcode and each lean call, in form N and form T and in both feedback modes, in the record window, outside it and with a budget that runs out: the results, the exceptions and the feedback slots of T0; and, after each step, the kind of the result and the budget of the generic step |
-//! | `t1_lean_tables_name_the_hot_opcodes` | each table has a lean function for exactly its opcodes; every other byte is generic |
+//! | `t1_lean_tables_name_the_hot_opcodes` | each table has a lean function for exactly its opcodes (the step table: and the 2 prefixes); every other byte is generic |
 //! | `t1_lean_calls_on_a_full_stack_throw` | a lean call whose frame does not fit: the RangeError of the generic call |
 //! | `t1_lean_entries_refuse_an_offset_past_the_code` | entries 14, 18 and 19 with an `off` at or past the end of the code give the internal error, in every build |
 
@@ -35,7 +35,7 @@ use crate::tier::{self, CodeForm, Family};
 use crate::unit::FunctionInfo;
 use crate::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, Value};
 
-/// The hot opcodes: the list of `interp::dsl::if_hot` (a second copy: the table test compares
+/// The hot opcodes with one function each: the list of `interp::dsl::if_hot` (a second copy: the table test compares
 /// them).
 const HOT: [Opcode; 42] = {
     use Opcode as O;
@@ -101,6 +101,9 @@ const CALLS: [Opcode; 10] = [
 ];
 
 // ---- the T1 code ---------------------------------------------------------------------------
+
+/// The prefix bytes: each has a lean step too (`native::step_wide`, `native::step_extra_wide`).
+const PREFIXES: [Opcode; 2] = [Opcode::Wide, Opcode::ExtraWide];
 
 /// What a run passes to the step entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -444,6 +447,13 @@ fn body(a: &mut Asm, op: Opcode, caught: bool, [x, y, ctx, r]: [Register; 4]) {
             a.b.create_mapped_arguments().star(r);
             a.get_named(r, "length");
         }
+        // A property of a register past 127: a hit, a record, a cold load and a throw.
+        O::Wide => {
+            let far = a.b.new_register_list(200).get(199);
+            a.b.ldar(x).star(far);
+            a.get_named(far, "p");
+        }
+        O::ExtraWide => _ = a.b.ldar(x).mod_smi(1_000_003, a.bin),
         _ => call_body(a, op, x, y),
     }
 }
@@ -473,7 +483,7 @@ fn call_body(a: &mut Asm, op: Opcode, x: Register, y: Register) {
 
 /// The opcodes with test functions, in order.
 fn all_ops() -> impl Iterator<Item = Opcode> {
-    HOT.into_iter().chain(CALLS)
+    HOT.into_iter().chain(CALLS).chain(PREFIXES)
 }
 
 /// The script: the globals of [`VALUES`] and [`CALLEES`], `g`, and the functions `t0`, `t1`, ...
@@ -711,6 +721,7 @@ fn t1_lean_steps_give_the_t0_results_and_facts() {
             for op in HOT {
                 ran(&steps, op, &[0, 1]);
             }
+            ran(&steps, Opcode::ModSmi, &[0]);
             // The form T code runs only where a T0 push enters it (D4), and not on Windows.
             if d == Dispatch::Match || form_ok(DispatchKind::Baseline, CodeForm::Threaded).is_err()
             {
@@ -753,8 +764,8 @@ fn t1_lean_tables_name_the_hot_opcodes() {
         v
     };
     let steps = lean_bytes(&crate::interp::step_op::TABLE, step_generic);
-    assert_eq!(steps, sorted(&HOT));
-    for op in steps {
+    assert_eq!(steps, sorted(&[&HOT[..], &PREFIXES].concat()));
+    for op in HOT {
         let f = op.info().flags;
         assert!(op.prefix_scale().is_none(), "{op:?}");
         // A call pushes a frame in its fast body: never a lean step.
@@ -771,7 +782,8 @@ fn t1_lean_calls_on_a_full_stack_throw() {
         return;
     }
     let r = crate::tests::on_big_stack(|| {
-        let mut iso = crate::tests::isolate(config(Dispatch::DEFAULT, false));
+        // Only a threaded dispatch runs form T code.
+        let mut iso = crate::tests::isolate(config(Dispatch::Sibling, false));
         iso.with_cx_checkpoint(|cx| cx.run_script(program(), "lean.js").map(|_| ()))
             .unwrap();
         let start = code_t as crate::interp::Handler as usize;

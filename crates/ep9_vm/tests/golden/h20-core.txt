@@ -932,3 +932,4 @@ embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum Co
 embed (not core): impl<'t> TierCx<'t> :: pub unsafe fn register_form<'r>(&mut self, FunctionRef<'r>, DispatchKind, CodeForm, Range<usize>) -> Result<Registered<'r>, InstallRefused> where 't: 'r
 embed (not core): RuntimeTableTail field 08: pub call_push: RtFn1
 embed (not core): pub const RT_CALL_PUSH: usize
+embed (not core): pub fn step_counts() -> [u64; 256]

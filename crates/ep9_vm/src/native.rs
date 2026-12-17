@@ -2924,6 +2924,7 @@ fn push_error(cx: &mut Cx, fp: *mut u64, pc: Option<*const u8>) -> u64 {
 // T1 code --14, 18, 19--> step_lean(cx, fp, off, acc): the bound test; pc = code + off
 //   --> step_op::TABLE[*pc](cx, pc, fp, acc): a tail jump
 //         a hot opcode: the T0 fast body --> acc | Cx.out_* | step_cold
+//         a prefix: step_wide, step_extra_wide --> scaled::step
 //         any other byte: step_generic --> step_entry (enter, step_one::step)
 // ```
 //
@@ -3148,4 +3149,55 @@ pub(crate) unsafe fn step_call_cold(
         unsafe { call_resumes_at(fp, cx.out_fp, resume) };
     }
     r
+}
+
+// ---- T1 S6 head 2: the lean step of a prefixed instruction ----------------------------------
+
+/// The step of the prefixed instruction at `pc` at scale `S`: `scaled::step` (the out-of-line
+/// step of the T0 prefix handlers) with no [`enter`], as T0 runs it. A cold body in it can leave
+/// the frame, so the return pc of `fp` is the one of [`step_return_pc`].
+///
+/// # Safety
+/// `pc` is a prefix byte of scale `S` in verified code of the live top frame `fp`.
+#[inline(always)]
+unsafe fn step_prefixed<S: crate::interp::dsl::Scale>(
+    cx: &mut Cx,
+    pc: *const u8,
+    fp: *mut u64,
+    acc: u64,
+) -> u64 {
+    // SAFETY: caller contract; the step pushes frames above `fp` only.
+    unsafe {
+        crate::interp::dsl::count_step(*pc);
+        let end = crate::interp::dsl::prefixed_end(pc, S::SCALE);
+        let saved = step_return_pc(fp);
+        let acc = crate::interp::scaled::step::<S>(cx, pc, fp, acc);
+        restore_return_pc(fp, saved);
+        let to = (cx.out_fp, cx.out_pc, acc);
+        crate::interp::dsl::step_result(cx, fp, end, to)
+    }
+}
+
+crate::interp::dsl::handler! {
+    /// The lean step of a `Wide` instruction ([`step_prefixed`]).
+    ///
+    /// # Safety
+    /// `pc` is a `Wide` byte of verified code in the live top frame `fp`.
+    #[inline(never)]
+    pub(crate) fn step_wide(cx, pc, fp, acc) {
+        // SAFETY: caller contract.
+        unsafe { step_prefixed::<crate::interp::dsl::S2>(cx, pc, fp, acc) }
+    }
+}
+
+crate::interp::dsl::handler! {
+    /// The lean step of an `ExtraWide` instruction ([`step_prefixed`]).
+    ///
+    /// # Safety
+    /// `pc` is an `ExtraWide` byte of verified code in the live top frame `fp`.
+    #[inline(never)]
+    pub(crate) fn step_extra_wide(cx, pc, fp, acc) {
+        // SAFETY: caller contract.
+        unsafe { step_prefixed::<crate::interp::dsl::S4>(cx, pc, fp, acc) }
+    }
 }
