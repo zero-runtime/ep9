@@ -49,7 +49,7 @@ use ep9_vm::layout;
 use ep9_vm::tier::{CodeForm, FunctionRef, HotReason, TierCx, TierHooks, TierState};
 use ep9_vm::{Dispatch, Value};
 
-use crate::exec::{CAUSES, COMPILED, REFUSED};
+use crate::exec::{CAUSES, COMPILED, REFUSED, TEXT};
 use crate::space::{Closed, UnwindSpec};
 use crate::vm::{Held, publish_form};
 
@@ -234,7 +234,9 @@ fn place(
     // never freed then either).
     let published = unsafe { publish_form(unwound, cx, f, "ep9 t1", form, |_, _| {}) };
     held.count(&published);
-    published.map(|_| ()).map_err(|_| CAUSE_PUBLISH)
+    published.map_err(|_| CAUSE_PUBLISH)?;
+    TEXT.fetch_add(code.text.len() as u64, Ordering::Relaxed);
+    Ok(())
 }
 
 // IC word `c` of a FEEDBACK cell is at `FEEDBACK_SLOTS + 8c`: word `2 * slot` is the key of a
@@ -558,14 +560,19 @@ mod tests {
     fn forced_tier_gives_the_t0_results() {
         let _l = lock();
         for src in SCRIPTS {
-            let before = report().compiled;
+            let before = report();
             let (want, got) = t0_and(FORCE, src);
-            let after = report().compiled;
+            let after = report();
             assert!(matches!(want, Ok(Some(_))), "{src}: T0 gives {want:?}");
             assert_eq!(got, want, "{src}: the forced tier against T0");
+            let n = after.compiled - before.compiled;
             assert!(
-                after > before,
+                n > 0,
                 "{src}: the forced tier compiled nothing ({before} -> {after})"
+            );
+            assert!(
+                after.text - before.text > 64 * n,
+                "{src}: each function has text ({before} -> {after})"
             );
         }
     }

@@ -231,7 +231,7 @@ T1 flags (a diagnostic; default: T0 only; exit 2 in a build with no T1 or with -
   --force-tier=baseline
                        compile each function to T1 code at its first call
   --tier-report        at exit, print the T1 counts to stderr (\"ep9: t1 compiled=N refused=M
-                       causes=...\"); needs --tier or --force-tier
+                       causes=... text=BYTES\"); needs --tier or --force-tier
 ";
 
 /// True if `a` is a T1 flag: `--tier`, `--force-tier`, `--tier-report`, or a `--tier=` or

@@ -155,6 +155,8 @@ pub(crate) const CAUSES: usize = 64;
 
 /// The functions that got T1 code (the publish reached the slot write), in this process.
 pub(crate) static COMPILED: AtomicU64 = AtomicU64::new(0);
+/// The bytes of the published T1 text, in this process.
+pub(crate) static TEXT: AtomicU64 = AtomicU64::new(0);
 /// The refused functions by cause (`TierCx::refuse`), in this process.
 pub(crate) static REFUSED: [AtomicU64; CAUSES] = [const { AtomicU64::new(0) }; CAUSES];
 
@@ -167,6 +169,9 @@ pub struct Report {
     /// The refused functions, by cause (index = the cause: 1 to 7 the translator's
     /// `Refusal::cause`, 8 to 13 the tier manager's (13: no T1 in the process permit)).
     pub refused: [u64; CAUSES],
+    /// The bytes of the published T1 text (the machine code of the `compiled` functions; the
+    /// padding between 2 functions is not in it).
+    pub text: u64,
 }
 
 impl Report {
@@ -177,8 +182,8 @@ impl Report {
 }
 
 impl core::fmt::Display for Report {
-    /// `t1 compiled=N refused=M causes=c:n,c:n` (each cause with a count, in cause order), or
-    /// `causes=-` with no refusal.
+    /// `t1 compiled=N refused=M causes=c:n,c:n text=B` (each cause with a count, in cause order),
+    /// or `causes=-` with no refusal.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
@@ -196,7 +201,7 @@ impl core::fmt::Display for Report {
         if !any {
             f.write_str("-")?;
         }
-        Ok(())
+        write!(f, " text={}", self.text)
     }
 }
 
@@ -210,6 +215,7 @@ pub fn report() -> Report {
     Report {
         compiled: COMPILED.load(Ordering::Relaxed),
         refused,
+        text: TEXT.load(Ordering::Relaxed),
     }
 }
 
@@ -332,12 +338,16 @@ mod tests {
         let mut r = Report {
             compiled: 2,
             refused: [0; CAUSES],
+            text: 640,
         };
-        assert_eq!(r.to_string(), "t1 compiled=2 refused=0 causes=-");
+        assert_eq!(r.to_string(), "t1 compiled=2 refused=0 causes=- text=640");
         r.refused[2] = 1;
-        assert_eq!(r.to_string(), "t1 compiled=2 refused=1 causes=2:1");
+        assert_eq!(r.to_string(), "t1 compiled=2 refused=1 causes=2:1 text=640");
         r.refused[9] = 3;
         assert_eq!(r.refused_total(), 4);
-        assert_eq!(r.to_string(), "t1 compiled=2 refused=4 causes=2:1,9:3");
+        assert_eq!(
+            r.to_string(),
+            "t1 compiled=2 refused=4 causes=2:1,9:3 text=640"
+        );
     }
 }
