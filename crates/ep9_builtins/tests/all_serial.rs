@@ -1,8 +1,8 @@
 //! The test files that turn the human fast paths off (`Cx::set_human_fast_paths`), as the modules
 //! of 1 test binary that runs with `--test-threads=1`. The switch is process-wide: while 1 isolate
 //! has it off, no isolate of the process takes the forwarded call path, so a test of another file
-//! that counts hits could fail by chance. `all.rs` has the other files, the reason for the 2
-//! binaries, and the test that checks the 2 lists.
+//! that counts hits could fail by chance. `all.rs` has the other files and the reason for the 2
+//! binaries; `table.rs` has the test that checks the 2 lists.
 #![allow(clippy::duplicate_mod)] // each file says `mod common;`
 
 #[path = "array.rs"]
