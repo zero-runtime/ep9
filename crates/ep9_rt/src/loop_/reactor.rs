@@ -115,13 +115,6 @@ impl Waker {
     }
 
     /// Posts `task` (a completion); the loop runs it after its next POLL.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "stage 4: an async op posts its completion; test T1.1 (i) posts one now"
-        )
-    )]
     pub(crate) fn post(&self, task: Task) {
         let io = {
             let mut st = self.inner.lock();

@@ -12,7 +12,8 @@
 //!                                   its own test (plain mode only; node checks its .out)
 //! tests/hono/<name>.mjs, .out       a HONO-SET program (R40 W2-3): hono 5.0.3 from the
 //!                                   vendored tests/hono/node_modules/hono (VENDOR.md);
-//!                                   tests/hono/lib/ holds the helper show.mjs (not a program)
+//!                                   tests/hono/lib/ holds the helper show.mjs (not a program),
+//!                                   tests/hono/serve/ the programs of tests/serve.rs
 //!
 //! directives   exit: N        expected exit status (default 0)
 //!              stderr: TEXT   stderr contains TEXT (repeatable)
@@ -825,7 +826,7 @@ fn directive_parsing_and_the_program_walk() {
     );
     assert!(files.iter().all(|f| f.with_extension("out").is_file()));
     // Every hono program has an .out file, and no .mjs file sits below depth 1 of tests/hono
-    // outside lib/ and node_modules/ (the walk would skip it with no error).
+    // outside lib/, serve/ and node_modules/ (the walk would skip it with no error).
     let hono = hono_programs();
     assert!(hono.len() >= MIN_HONO, "{hono:?}");
     assert!(
@@ -839,7 +840,8 @@ fn directive_parsing_and_the_program_walk() {
     );
 }
 
-/// The `.mjs` files below depth 1 of `tests/hono`, outside `lib/` and `node_modules/`.
+/// The `.mjs` files below depth 1 of `tests/hono`, outside `lib/`, `serve/` (the programs of
+/// `tests/serve.rs`) and `node_modules/`.
 fn hono_deep_mjs() -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for p in sorted_entries(dir) {
@@ -854,7 +856,7 @@ fn hono_deep_mjs() -> Vec<PathBuf> {
     for p in sorted_entries(&hono_dir()) {
         let skip = p
             .file_name()
-            .is_some_and(|n| n == "lib" || n == "node_modules");
+            .is_some_and(|n| n == "lib" || n == "serve" || n == "node_modules");
         if p.is_dir() && !skip {
             walk(&p, &mut out);
         }

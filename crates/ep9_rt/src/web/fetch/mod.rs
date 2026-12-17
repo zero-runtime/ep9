@@ -7,7 +7,8 @@
 //!  bootstrap ─► install: globalThis.Headers, .Request, .Response: accessors (not enumerable,
 //!               configurable)
 //!  first read of one of them ─► global_value ─► node::get(K, "ep9:fetch") ─► make:
-//!      run lib/fetch.js with n ─► K.mods["ep9:fetch"] = { Headers, Request, Response }
+//!      run lib/fetch.js with n ─► K.mods["ep9:fetch"] = { Headers, Request, Response,
+//!      serveRequest, takeResponse }  (the last 2 are for Ep9.serve: src/serve.rs)
 //!      ─► the global becomes node's data property (writable, not enumerable, configurable)
 //!  a write first ─► set_lazy: the data property with the written value (the lib may never run)
 //!
@@ -16,6 +17,8 @@
 //!  n.requestUrl                             request.rs (the URL of a Request, over ep9_url)
 //!  n.encode, n.decode, n.utf8               encoding.rs (UTF-8 bytes of a string, the text of
 //!                                           bytes; n.utf8 is the id of UTF-8 for n.decode)
+//!  n.requestHeaders                         src/serve.rs (the header list of a request of
+//!                                           Ep9.serve; R40 W4-4)
 //!  n.isURLSearchParams                      the brand check of the record of lib/url.js (a
 //!                                           URLSearchParams body), read from K.mods["ep9:url"]
 //! ```
@@ -37,13 +40,14 @@ use crate::node::{global_value, object_of, run_lib, set_lazy};
 pub(crate) const RECORD: &str = "ep9:fetch";
 
 /// The host functions of `lib/fetch.js`: name, `length`, function.
-const TABLE: [(&str, u32, HostFn); 6] = [
+const TABLE: [(&str, u32, HostFn); 7] = [
     ("headerName", 1, headers::host_header_name),
     ("headerValue", 1, headers::host_header_value),
     ("isToken", 1, headers::host_is_token),
     ("requestUrl", 2, request::host_request_url),
     ("encode", 1, super::encoding::host_encode),
     ("decode", 4, super::encoding::host_decode),
+    ("requestHeaders", 1, crate::serve::host_request_headers),
 ];
 
 /// Runs `lib/fetch.js` with its host functions and gives its record (`node/mod.rs` keeps it in
@@ -84,8 +88,8 @@ pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
 
 /// Defines the lazy global `name`: an accessor (not enumerable, configurable) whose getter
 /// (closure data `K`) makes the record and the data property, and whose setter (closure data:
-/// the name) is `set_lazy`.
-fn define_lazy<'s>(
+/// the name) is `set_lazy`. `src/serve.rs` uses it for `Ep9`.
+pub(crate) fn define_lazy<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     name: &str,

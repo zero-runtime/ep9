@@ -1,0 +1,971 @@
+//! `Ep9.serve` end to end (R40 W4-4): the `ep9rt` binary serves a program of
+//! `tests/hono/serve/` on a free loopback port, and the test is the client, with bytes it writes
+//! itself.
+//!
+//! ```text
+//!  Server::start(program, args)   spawns ep9rt; the port is in its line "listening <port>"
+//!  Client                         one socket: send(bytes), answer() ─► status, headers, body
+//!  Server::stop()                 GET /stop, then the exit status and both outputs
+//! ```
+//!
+//! Limits, so no case waits for ever: 10 s for each socket read and write, 30 s for the
+//! listening line and for the exit, 120 s for a server process (a watchdog kills the child of
+//! the test). Under GC stress all are 3 times longer.
+
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant};
+
+const SOCKET: Duration = Duration::from_secs(10);
+const START: Duration = Duration::from_secs(30);
+const LIFE: Duration = Duration::from_secs(120);
+
+fn programs() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hono/serve")
+}
+
+/// How a case runs: plain, or with a collection before every n-th allocation.
+#[derive(Clone, Copy, Default)]
+struct Mode {
+    gc_stress: Option<u32>,
+}
+
+impl Mode {
+    fn scale(self) -> u32 {
+        if self.gc_stress.is_some() { 3 } else { 1 }
+    }
+}
+
+const PLAIN: Mode = Mode { gc_stress: None };
+
+/// The text that a pipe gave so far.
+type Text = Arc<Mutex<Vec<u8>>>;
+
+fn collect(mut from: impl Read + Send + 'static) -> (Text, mpsc::Receiver<()>) {
+    let text: Text = Arc::default();
+    let out = Arc::clone(&text);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0; 4096];
+        while let Ok(n) = from.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            out.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(&buf[..n]);
+        }
+        let _ = tx.send(());
+    });
+    (text, rx)
+}
+
+fn text_of(t: &Text) -> String {
+    let b = t.lock().unwrap_or_else(PoisonError::into_inner);
+    String::from_utf8_lossy(&b).into_owned()
+}
+
+/// The result of a server process.
+struct Ended {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+struct Server {
+    child: Arc<Mutex<Child>>,
+    out: (Text, mpsc::Receiver<()>),
+    err: (Text, mpsc::Receiver<()>),
+    /// Dropping it ends the watchdog.
+    _life: mpsc::Sender<()>,
+    port: u16,
+    mode: Mode,
+}
+
+impl Server {
+    /// Starts `ep9rt <flags> <program> <args>` and waits for its port: the number behind `mark`
+    /// in one of its outputs.
+    fn spawn(mode: Mode, flags: &[&str], program: &str, args: &[&str], mark: &str) -> Server {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ep9rt"));
+        if let Some(n) = mode.gc_stress {
+            cmd.arg(format!("--gc-stress={n}"));
+        }
+        let mut child = cmd
+            .args(flags)
+            .arg(programs().join(program))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("ep9rt starts");
+        let out = collect(child.stdout.take().expect("stdout"));
+        let err = collect(child.stderr.take().expect("stderr"));
+        let child = Arc::new(Mutex::new(child));
+        let (life, end) = mpsc::channel::<()>();
+        let kill = Arc::clone(&child);
+        std::thread::spawn(move || {
+            if end.recv_timeout(LIFE * mode.scale()) == Err(mpsc::RecvTimeoutError::Timeout) {
+                eprintln!("time guard: the server process is killed");
+                let _ = kill.lock().unwrap_or_else(PoisonError::into_inner).kill();
+            }
+        });
+        let mut server = Server {
+            child,
+            out,
+            err,
+            _life: life,
+            port: 0,
+            mode,
+        };
+        let t0 = Instant::now();
+        server.port = loop {
+            let both = format!("{}{}", text_of(&server.out.0), text_of(&server.err.0));
+            if let Some((_, rest)) = both.split_once(mark)
+                && let Some((port, _)) = rest.split_once('\n')
+            {
+                break port.trim().parse().expect("a port");
+            }
+            let ended = server.exited();
+            assert!(
+                ended.is_none() && t0.elapsed() < START * mode.scale(),
+                "no listening line: exit {ended:?}\n{both}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        server
+    }
+
+    fn start(mode: Mode, program: &str, args: &[&str]) -> Server {
+        Server::spawn(mode, &[], program, args, "listening ")
+    }
+
+    fn routes() -> Server {
+        Server::start(PLAIN, "routes.mjs", &[])
+    }
+
+    fn exited(&self) -> Option<Option<i32>> {
+        self.child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .try_wait()
+            .expect("the child state")
+            .map(|s| s.code())
+    }
+
+    fn addr(&self) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], self.port))
+    }
+
+    fn connect(&self) -> Client {
+        let s = TcpStream::connect_timeout(&self.addr(), SOCKET).expect("connect");
+        let limit = Some(SOCKET * self.mode.scale());
+        s.set_read_timeout(limit).expect("a read timeout");
+        s.set_write_timeout(limit).expect("a write timeout");
+        s.set_nodelay(true).expect("nodelay");
+        Client { s, buf: Vec::new() }
+    }
+
+    /// One GET on a new connection that closes.
+    fn get(&self, path: &str) -> Answer {
+        let mut c = self.connect();
+        c.send(format!(
+            "GET {path} HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"
+        ));
+        let a = c.answer();
+        c.at_eof();
+        a
+    }
+
+    /// Waits for the end of the process.
+    fn end(self) -> Ended {
+        let t0 = Instant::now();
+        let code = loop {
+            if let Some(code) = self.exited() {
+                break code;
+            }
+            if t0.elapsed() > START * self.mode.scale() {
+                let _ = self
+                    .child
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .kill();
+                panic!(
+                    "the server did not end\nstdout:\n{}\nstderr:\n{}",
+                    text_of(&self.out.0),
+                    text_of(&self.err.0)
+                );
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        // The pipes close with the process.
+        let _ = self.out.1.recv_timeout(SOCKET);
+        let _ = self.err.1.recv_timeout(SOCKET);
+        Ended {
+            code,
+            stdout: text_of(&self.out.0),
+            stderr: text_of(&self.err.0),
+        }
+    }
+
+    /// GET /stop, then [`Server::end`]; the exit status must be 0.
+    fn stop(self) -> Ended {
+        let a = self.get("/stop");
+        assert_eq!(a.text(), "stopping");
+        let end = self.end();
+        assert_eq!(
+            end.code,
+            Some(0),
+            "stdout:\n{}\nstderr:\n{}",
+            end.stdout,
+            end.stderr
+        );
+        end
+    }
+
+    /// [`Server::stop`] with no report on stderr.
+    fn stop_clean(self) {
+        let end = self.stop();
+        assert_eq!(end.stderr, "");
+    }
+}
+
+impl Drop for Server {
+    /// A failed test leaves no process.
+    fn drop(&mut self) {
+        let mut c = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(c.try_wait(), Ok(None)) {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Answer {
+    status: u16,
+    /// The names in lower case, in order.
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn all(&self, name: &str) -> Vec<&str> {
+        self.headers
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+            .collect::<Vec<&str>>()
+    }
+
+    fn text(&self) -> &str {
+        std::str::from_utf8(&self.body).expect("a UTF-8 body")
+    }
+}
+
+/// Latin-1 text.
+fn latin1(b: &[u8]) -> String {
+    b.iter().map(|&b| char::from(b)).collect()
+}
+
+struct Client {
+    s: TcpStream,
+    buf: Vec<u8>,
+}
+
+impl Client {
+    fn send(&mut self, bytes: impl AsRef<[u8]>) {
+        self.s.write_all(bytes.as_ref()).expect("a write");
+    }
+
+    /// GET `path` on the open connection.
+    fn get(&mut self, path: &str) -> Answer {
+        self.send(format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n"));
+        self.answer()
+    }
+
+    fn post(&mut self, path: &str, body: &[u8]) -> Answer {
+        self.send(format!(
+            "POST {path} HTTP/1.1\r\nHost: h\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        ));
+        self.send(body);
+        self.answer()
+    }
+
+    fn fill(&mut self) -> usize {
+        let mut part = [0; 64 * 1024];
+        let n = self.s.read(&mut part).expect("a read before the limit");
+        self.buf.extend_from_slice(&part[..n]);
+        n
+    }
+
+    fn head(&mut self) -> String {
+        loop {
+            if let Some(i) = self.buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = latin1(&self.buf[..i]);
+                self.buf.drain(..i + 4);
+                return head;
+            }
+            assert!(self.fill() > 0, "EOF in a head: {:?}", latin1(&self.buf));
+        }
+    }
+
+    /// The next answer; `head_only`: to a HEAD request.
+    fn read_answer(&mut self, head_only: bool) -> Answer {
+        let head = self.head();
+        let mut lines = head.split("\r\n");
+        let status = lines.next().expect("a status line");
+        let status = status
+            .strip_prefix("HTTP/1.1 ")
+            .and_then(|s| s.get(..3))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| panic!("a bad status line {status:?}"));
+        let headers = lines
+            .map(|l| {
+                let (n, v) = l.split_once(": ").expect("a header line");
+                (n.to_ascii_lowercase(), v.to_string())
+            })
+            .collect::<Vec<(String, String)>>();
+        let mut a = Answer {
+            status,
+            headers,
+            body: Vec::new(),
+        };
+        assert_eq!(a.all("date").len(), 1, "one Date line: {a:?}");
+        let len = match a.header("content-length") {
+            Some(n) if !head_only => n.parse().expect("a length"),
+            _ => 0,
+        };
+        while self.buf.len() < len {
+            assert!(self.fill() > 0, "EOF in a body");
+        }
+        a.body = self.buf.drain(..len).collect::<Vec<u8>>();
+        a
+    }
+
+    fn answer(&mut self) -> Answer {
+        self.read_answer(false)
+    }
+
+    /// All bytes to the end of the connection. A reset counts as a close: the OS sends one when
+    /// the server closes before it read all bytes.
+    fn rest(&mut self) -> Vec<u8> {
+        let mut part = [0; 4096];
+        loop {
+            match self.s.read(&mut part) {
+                Ok(0) => break,
+                Ok(n) => self.buf.extend_from_slice(&part[..n]),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    break;
+                }
+                Err(e) => panic!("no EOF: {e}"),
+            }
+        }
+        std::mem::take(&mut self.buf)
+    }
+
+    fn at_eof(&mut self) {
+        assert_eq!(latin1(&self.rest()), "", "no more bytes");
+    }
+}
+
+// ---- connections (E1 to E7) --------------------------------------------------------------------
+
+fn keep_alive(mode: Mode) {
+    let s = Server::start(mode, "routes.mjs", &[]);
+    let mut c = s.connect();
+    for i in 0..3 {
+        let a = c.get(&format!("/n?{i}"));
+        assert_eq!((a.status, a.text()), (200, format!("n?{i}").as_str()));
+        assert_eq!(a.header("connection"), None);
+        assert_eq!(
+            a.header("content-type"),
+            Some("text/plain; charset=UTF-8"),
+            "CT-NODE"
+        );
+    }
+    drop(c);
+    s.stop_clean();
+}
+
+#[test]
+fn e1_keep_alive() {
+    keep_alive(PLAIN);
+}
+
+/// 5 requests in 1 write; 40 (more than one task takes); sync and async handlers mixed, with
+/// bodies. The answers are in order.
+fn pipelining(mode: Mode) {
+    let s = Server::start(mode, "routes.mjs", &[]);
+    let mut c = s.connect();
+    for count in [5, 40] {
+        let all = (0..count)
+            .map(|i| format!("GET /n?{i} HTTP/1.1\r\nHost: h\r\n\r\n"))
+            .collect::<String>();
+        c.send(all);
+        for i in 0..count {
+            assert_eq!(c.answer().text(), format!("n?{i}"));
+        }
+    }
+    c.send(
+        "GET /timer HTTP/1.1\r\nHost: h\r\n\r\n\
+         POST /text HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\nabc\
+         GET /throw HTTP/1.1\r\nHost: h\r\n\r\n\
+         GET /hi HTTP/1.1\r\nHost: h\r\n\r\n\
+         GET /micro HTTP/1.1\r\nHost: h\r\n\r\n\
+         GET /n?x HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n\
+         GET /hi HTTP/1.1\r\nHost: h\r\n\r\n",
+    );
+    for want in ["timer", "abc", "Internal Server Error", "Hi", "micro"] {
+        assert_eq!(c.answer().text(), want);
+    }
+    let last = c.answer();
+    assert_eq!(
+        (last.text(), last.header("connection")),
+        ("n?x", Some("close"))
+    );
+    c.at_eof();
+    let end = s.stop();
+    assert!(end.stderr.contains("boom throw"), "{}", end.stderr);
+}
+
+#[test]
+fn e2_pipelining() {
+    pipelining(PLAIN);
+}
+
+/// Bytes of every value, so a text step in the path would change them.
+fn pattern(n: usize) -> Vec<u8> {
+    (0..n).map(|i| (i * 7 + i / 251) as u8).collect()
+}
+
+fn body_by_length(mode: Mode) {
+    let s = Server::start(mode, "routes.mjs", &[]);
+    let mut c = s.connect();
+    let big = if mode.gc_stress.is_some() {
+        900
+    } else {
+        70_000
+    };
+    for n in [0, 1, 7, 8, 9, big] {
+        let data = pattern(n);
+        assert_eq!(c.post("/echo", &data).body, data, "{n} bytes");
+    }
+    assert_eq!(
+        c.post("/json", b"{\"a\":[1,\"\xc3\xa9\"]}").text(),
+        "{\"got\":{\"a\":[1,\"\u{e9}\"]}}"
+    );
+    // In parts.
+    c.send("POST /text HTTP/1.1\r\nHost: h\r\nContent-Length: 6\r\n\r\n");
+    c.send("ab");
+    c.send("cd");
+    c.send("ef");
+    assert_eq!(c.answer().text(), "abcdef");
+    drop(c);
+    s.stop_clean();
+}
+
+#[test]
+fn e3_a_body_with_content_length() {
+    body_by_length(PLAIN);
+}
+
+fn chunked_body(mode: Mode) {
+    let s = Server::start(mode, "routes.mjs", &[]);
+    let mut c = s.connect();
+    c.send("POST /echo HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r");
+    c.send("\n1;x=y\r\n \r\n");
+    c.send("5\r\nwor");
+    c.send("ld\r\n0\r\n");
+    c.send("\r\n");
+    assert_eq!(c.answer().text(), "hello world");
+    assert_eq!(c.get("/hi").text(), "Hi");
+    drop(c);
+    s.stop_clean();
+}
+
+#[test]
+fn e4_a_chunked_body() {
+    chunked_body(PLAIN);
+}
+
+#[test]
+fn e5_head_and_e6_not_found() {
+    let s = Server::routes();
+    let mut c = s.connect();
+    c.send("HEAD /hi HTTP/1.1\r\nHost: h\r\n\r\n");
+    let head = c.read_answer(true);
+    let get = c.get("/hi");
+    let no_date = |a: &Answer| {
+        a.headers
+            .iter()
+            .filter(|(n, _)| n != "date")
+            .cloned()
+            .collect::<Vec<(String, String)>>()
+    };
+    assert_eq!(
+        (head.status, no_date(&head)),
+        (get.status, no_date(&get)),
+        "the head of GET"
+    );
+    assert_eq!(head.header("content-length"), Some("2"));
+    let a = c.get("/nope");
+    assert_eq!((a.status, a.text()), (404, "no route"));
+    drop(c);
+    s.stop_clean();
+}
+
+fn async_handlers(mode: Mode) {
+    let s = Server::start(mode, "routes.mjs", &[]);
+    let mut c = s.connect();
+    for name in ["timer", "ready", "micro", "tick", "thenable"] {
+        let a = c.get(&format!("/{name}"));
+        assert_eq!((a.status, a.text()), (200, name));
+    }
+    // The server answers others while one waits.
+    c.send("GET /hold HTTP/1.1\r\nHost: h\r\n\r\n");
+    let mut d = s.connect();
+    while d.get("/held").text() != "1" {}
+    assert_eq!(d.get("/release").text(), "1");
+    assert_eq!(c.answer().text(), "released");
+    drop((c, d));
+    s.stop_clean();
+}
+
+#[test]
+fn e7_async_handlers() {
+    async_handlers(PLAIN);
+}
+
+// ---- errors (E8 to E10) ------------------------------------------------------------------------
+
+/// Each error path gives a 500 with a fixed body and one report, and the connection goes on.
+fn errors(mode: Mode) {
+    let cases = [
+        (
+            "/reject",
+            "the promise of fetch rejected: Error: boom reject",
+        ),
+        (
+            "/reject-late",
+            "the promise of fetch rejected: RangeError: boom late",
+        ),
+        ("/throw", "fetch threw: TypeError: boom throw"),
+        ("/throw-odd", "fetch threw: a value with no text"),
+        ("/throw-text", "fetch threw: boom text"),
+        (
+            "/bad-then",
+            "the promise of fetch rejected: Error: boom then",
+        ),
+        ("/undefined", "fetch gave no Response: undefined"),
+        ("/string", "fetch gave no Response: a string"),
+        ("/p42", "fetch gave no Response: 42"),
+        ("/object", "fetch gave no Response: a value of type object"),
+        ("/fake", "fetch gave no Response: a value of type object"),
+        (
+            "/used",
+            "the Response cannot be sent: TypeError: Response body object should not be disturbed or locked",
+        ),
+    ];
+    let s = Server::start(mode, "routes.mjs", &[]);
+    let mut c = s.connect();
+    for (path, _) in cases {
+        let a = c.get(path);
+        assert_eq!(
+            (a.status, a.text(), a.header("content-type")),
+            (
+                500,
+                "Internal Server Error",
+                Some("text/plain; charset=UTF-8")
+            ),
+            "{path}"
+        );
+        assert_eq!(c.get("/hi").status, 200, "after {path}");
+    }
+    drop(c);
+    let end = s.stop();
+    let mut rest = end.stderr.as_str();
+    for (path, line) in cases {
+        let line = format!("ep9rt: Ep9.serve: {line}");
+        match rest.split_once(&line) {
+            Some((_, after)) => rest = after,
+            None => panic!("{path}: no {line:?} in\n{}", end.stderr),
+        }
+    }
+    assert_eq!(
+        end.stderr.matches("ep9rt: Ep9.serve: ").count(),
+        cases.len()
+    );
+    assert!(!end.stderr.contains("Uncaught"), "{}", end.stderr);
+}
+
+#[test]
+fn e8_to_e10_errors_are_a_500_and_a_report() {
+    errors(PLAIN);
+}
+
+/// `process.exit(n)` in a handler ends the run with n; the answers before it are sent.
+#[test]
+fn e8_process_exit_in_a_handler() {
+    let s = Server::routes();
+    let mut c = s.connect();
+    c.send(
+        "GET /hi HTTP/1.1\r\nHost: h\r\n\r\n\
+         GET /exit HTTP/1.1\r\nHost: h\r\n\r\n",
+    );
+    assert_eq!(c.answer().text(), "Hi");
+    c.at_eof();
+    let end = s.end();
+    assert_eq!((end.code, end.stderr.as_str()), (Some(3), ""));
+}
+
+/// A Response object is sent once: its body is used then.
+#[test]
+fn e10_a_response_object_is_sent_once() {
+    let s = Server::routes();
+    let mut c = s.connect();
+    assert_eq!(c.get("/kept").text(), "once");
+    assert_eq!(c.get("/kept").status, 500);
+    drop(c);
+    let end = s.stop();
+    assert!(
+        end.stderr.contains("the Response cannot be sent"),
+        "{}",
+        end.stderr
+    );
+}
+
+// ---- clients (E11, E12) ------------------------------------------------------------------------
+
+#[test]
+fn e11_a_client_that_closes_early() {
+    let s = Server::routes();
+    // In a head; after a request; while the handler waits.
+    let mut c = s.connect();
+    c.send("GET /hi HT");
+    drop(c);
+    let mut c = s.connect();
+    c.send("GET /timer HTTP/1.1\r\nHost: h\r\n\r\n");
+    drop(c);
+    let mut c = s.connect();
+    c.send("GET /hold HTTP/1.1\r\nHost: h\r\n\r\n");
+    let mut d = s.connect();
+    while d.get("/held").text() != "1" {}
+    drop(c);
+    assert_eq!(d.get("/release").text(), "1", "the late answer is dropped");
+    // Half-closed: the answer still comes.
+    let mut c = s.connect();
+    c.send("GET /timer HTTP/1.1\r\nHost: h\r\n\r\n");
+    c.s.shutdown(Shutdown::Write).expect("a shutdown");
+    assert_eq!(c.answer().text(), "timer");
+    c.at_eof();
+    assert_eq!(d.get("/hi").text(), "Hi");
+    drop(d);
+    s.stop_clean();
+}
+
+#[test]
+fn e12_a_slow_client() {
+    let s = Server::routes();
+    let mut c = s.connect();
+    for b in b"GET /n?slow HTTP/1.1\r\nHost: h\r\n\r\n" {
+        c.send([*b]);
+    }
+    assert_eq!(c.answer().text(), "n?slow");
+    // A reader of small parts: 4 MiB is more than the socket buffers hold.
+    c.send("GET /big HTTP/1.1\r\nHost: h\r\n\r\n");
+    let mut d = s.connect();
+    assert_eq!(d.get("/hi").text(), "Hi", "the server does not wait for it");
+    let a = c.answer();
+    assert_eq!(a.body.len(), 4 << 20);
+    assert!(
+        a.body
+            .chunks(16)
+            .all(|part| part == b"abcdefghijklmnop".as_slice())
+    );
+    assert_eq!(c.get("/hi").text(), "Hi");
+    drop((c, d));
+    s.stop_clean();
+}
+
+// ---- request data (E18) ------------------------------------------------------------------------
+
+#[test]
+fn e18_request_data() {
+    let s = Server::routes();
+    let mut c = s.connect();
+    c.send(
+        b"POST /info?a=%20b HTTP/1.1\r\nHost: LocalHost:8080\r\nX-One: 1\r\nCookie: a=1\r\n\
+          x-one:  2 \r\nX-Latin: caf\xe9\r\nContent-Length: 3\r\nContent-Type: text/x\r\n\r\nabc",
+    );
+    assert_eq!(
+        c.answer().text(),
+        "{\"method\":\"POST\",\"url\":\"http://localhost:8080/info?a=%20b\",\
+         \"headers\":[[\"content-length\",\"3\"],[\"content-type\",\"text/x\"],[\"cookie\",\"a=1\"],\
+         [\"host\",\"LocalHost:8080\"],[\"x-latin\",\"caf\u{e9}\"],[\"x-one\",\"1, 2\"]],\
+         \"before\":false,\"after\":true,\"body\":\"abc\"}"
+    );
+    c.send(
+        b"GET /get HTTP/1.1\r\nHost: h\r\nx-one: a\r\nX-One: b\r\nX-Two:\r\nx-latin: \xe9\r\n\r\n",
+    );
+    assert_eq!(c.answer().text(), "a, b||false|\u{e9}|true|true");
+    c.send("POST /clone HTTP/1.1\r\nHost: h\r\nx-one: a\r\nContent-Length: 2\r\n\r\nhi");
+    assert_eq!(c.answer().text(), "a|a|PUT|true|true|hi|hi");
+    assert_eq!(c.post("/twice", b"x").text(), "TypeError");
+    c.send("GET /early-headers HTTP/1.1\r\nHost: h\r\nx-one: kept\r\n\r\n");
+    assert_eq!(c.answer().text(), "kept");
+    // DV-9: a first read of the headers after the answer.
+    assert_eq!(c.get("/late-headers").text(), "now");
+    assert_eq!(
+        c.get("/late").text(),
+        "TypeError: ep9: the request is closed"
+    );
+    // Other methods, and GET with a body (its body is null, as with @hono/node-server).
+    c.send("OPTIONS /info HTTP/1.1\r\nHost: h\r\n\r\n");
+    assert!(c.answer().text().starts_with("{\"method\":\"OPTIONS\""));
+    c.send("PROPFIND /info HTTP/1.1\r\nHost: h\r\n\r\n");
+    assert!(c.answer().text().starts_with("{\"method\":\"PROPFIND\""));
+    c.send("GET /info HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\n\r\nx");
+    assert!(c.answer().text().ends_with("\"body\":\"\"}"));
+    drop(c);
+    s.stop_clean();
+}
+
+#[test]
+fn e18_the_url_of_a_request() {
+    let s = Server::routes();
+    let mut c = s.connect();
+    let mut url = |target: &str| {
+        c.send(format!(
+            "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:3000\r\n\r\n"
+        ));
+        let a = c.answer();
+        let text = a.text().to_string();
+        match text.split_once("\"url\":\"") {
+            Some((_, rest)) => rest.split('"').next().unwrap_or_default().to_string(),
+            None => format!("{} {text}", a.status),
+        }
+    };
+    assert_eq!(url("/info"), "http://127.0.0.1:3000/info");
+    assert_eq!(url("/a/../info"), "http://127.0.0.1:3000/info");
+    assert_eq!(url("/info?x=%zz"), "http://127.0.0.1:3000/info?x=%zz");
+    assert_eq!(url("http://other/info"), "http://other/info");
+    // Refused targets: 400 with no body; the connection stays.
+    assert_eq!(url("/%2e%2e/info"), "400 ");
+    assert_eq!(url("*"), "400 ");
+    assert_eq!(url("/info"), "http://127.0.0.1:3000/info");
+    drop(c);
+    s.stop_clean();
+}
+
+// ---- answers (E19) -----------------------------------------------------------------------------
+
+#[test]
+fn e19_response_bodies() {
+    let s = Server::routes();
+    let mut c = s.connect();
+    let bytes: [(&str, &[u8], Option<&str>); 7] = [
+        ("/null", b"", None),
+        ("/empty", b"", Some("text/plain; charset=UTF-8")),
+        (
+            "/utf8",
+            "h\u{e9} \u{20ac} \u{1f600} \u{fffd}".as_bytes(),
+            Some("text/plain; charset=UTF-8"),
+        ),
+        (
+            "/latin1-body",
+            "caf\u{e9}".as_bytes(),
+            Some("text/plain; charset=UTF-8"),
+        ),
+        ("/bytes", &[255, 1, 2, 3, 4, 5, 6, 7, 8, 9], None),
+        ("/buffer", b"hi", None),
+        ("/plain", b"plain", Some("text/plain")),
+    ];
+    for (path, body, kind) in bytes {
+        let a = c.get(path);
+        assert_eq!((a.status, a.body.as_slice()), (200, body), "{path}");
+        assert_eq!(a.header("content-type"), kind, "{path}");
+        assert_eq!(
+            a.header("content-length"),
+            Some(body.len().to_string().as_str()),
+            "{path}: the length is in bytes"
+        );
+    }
+    for (path, status) in [("/204", 204), ("/304", 304)] {
+        let a = c.get(path);
+        assert_eq!((a.status, a.header("content-length")), (status, None));
+    }
+    let a = c.get("/418");
+    assert_eq!((a.status, a.text()), (418, "teapot"));
+    drop(c);
+    s.stop_clean();
+}
+
+#[test]
+fn e19_response_headers() {
+    let s = Server::routes();
+    let mut c = s.connect();
+    let a = c.get("/cookies");
+    assert_eq!(a.all("set-cookie"), ["a=1", "b=2"]);
+    assert_eq!(a.all("x-join").join(", "), "1, 2");
+    assert_eq!(a.header("x-latin"), Some("caf\u{e9}"));
+    let a = c.get("/owned");
+    assert_eq!(a.text(), "owned");
+    assert_eq!(a.all("content-length"), ["5"]);
+    assert_eq!(a.all("transfer-encoding").len(), 0);
+    assert_eq!(a.all("keep-alive").len(), 0);
+    assert_eq!(a.all("connection").len(), 0);
+    assert_ne!(a.header("date"), Some("never"));
+    assert_eq!(a.header("x-mine"), Some("yes"));
+    // More lines than the stack array holds.
+    let a = c.get("/many");
+    for i in 0..40 {
+        assert_eq!(a.header(&format!("x-h{i}")), Some(format!("v{i}").as_str()));
+    }
+    let a = c.get("/close");
+    assert_eq!((a.text(), a.header("connection")), ("close", Some("close")));
+    c.at_eof();
+    s.stop_clean();
+}
+
+#[test]
+fn e19_protocol_forms() {
+    let s = Server::routes();
+    // HTTP/1.0: no Host needed (the host of the server), and the connection closes.
+    let mut c = s.connect();
+    c.send("GET /info HTTP/1.0\r\n\r\n");
+    let a = c.answer();
+    assert!(a.text().contains("\"url\":\"http://127.0.0.1/info\""));
+    assert_eq!(a.header("connection"), Some("close"));
+    c.at_eof();
+    // Connection: close of the client.
+    let mut c = s.connect();
+    c.send("GET /hi HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+    assert_eq!(c.answer().header("connection"), Some("close"));
+    c.at_eof();
+    // Expect: 100-continue.
+    let mut c = s.connect();
+    c.send("POST /text HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n");
+    assert_eq!(c.head(), "HTTP/1.1 100 Continue");
+    c.send("ok");
+    assert_eq!(c.answer().text(), "ok");
+    drop(c);
+    s.stop_clean();
+}
+
+// ---- the bench app (E20, E21) ------------------------------------------------------------------
+
+/// `JSON.stringify` of a string of Latin-1 chars.
+fn json(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `checkValue` of `tools/bench/http/n0.mjs`.
+fn check_value(a: &Answer) -> String {
+    let skip = [
+        "date",
+        "connection",
+        "keep-alive",
+        "content-length",
+        "transfer-encoding",
+    ];
+    let mut names = a
+        .headers
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .filter(|n| !skip.contains(n))
+        .collect::<Vec<&str>>();
+    names.sort_unstable();
+    names.dedup();
+    format!(
+        "status {}; content-type {}; headers {}; body {}",
+        a.status,
+        a.header("content-type").unwrap_or("null"),
+        names.join(","),
+        json(&latin1(&a.body))
+    )
+}
+
+/// Done line (a): every route of the bench app gives the answer of node v24.22.1 with
+/// `@hono/node-server` 2.1.13 (`bench-app.expect`), with a connection for each request and on
+/// one connection.
+fn bench_app(mode: Mode) {
+    let expect = std::fs::read_to_string(programs().join("bench-app.expect")).expect("the file");
+    let lines = expect
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .collect::<Vec<&str>>();
+    assert_eq!(lines.len(), 26, "/health, 20 routes, HR1 to HR5");
+    let s = Server::start(mode, "bench-serve.mjs", &[]);
+    let mut kept = s.connect();
+    for line in lines {
+        let f = line.split('\t').collect::<Vec<&str>>();
+        let [name, method, path, body, want] = f[..] else {
+            panic!("a bad line {line:?}");
+        };
+        let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n", s.port);
+        let mut data = "";
+        if body != "-" {
+            data = body;
+            head += &format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                body.len()
+            );
+        }
+        let mut c = s.connect();
+        c.send(format!("{head}Connection: close\r\n\r\n{data}"));
+        assert_eq!(check_value(&c.answer()), want, "{name}");
+        c.at_eof();
+        kept.send(format!("{head}\r\n{data}"));
+        assert_eq!(check_value(&kept.answer()), want, "{name}, keep-alive");
+    }
+    kept.send("DELETE /stop HTTP/1.1\r\nHost: h\r\n\r\n");
+    assert_eq!(kept.answer().text(), "stopping");
+    kept.at_eof();
+    let end = s.end();
+    assert_eq!((end.code, end.stderr.as_str()), (Some(0), ""));
+}
+
+#[test]
+fn e20_the_bench_app_answers_as_node() {
+    bench_app(PLAIN);
+}
+
+#[test]
+fn e21_the_bench_app_is_the_app_of_the_kit() {
+    let kit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bench/http/app.mjs");
+    assert!(
+        std::fs::read(programs().join("bench-app.mjs")).expect("the copy")
+            == std::fs::read(kit).expect("the kit's app"),
+        "copy tools/bench/http/app.mjs to tests/hono/serve/bench-app.mjs"
+    );
+}

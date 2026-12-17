@@ -9,6 +9,8 @@
 //!           drain(cx, K)))                      the nextTick list, then the checkpoint, until
 //!                                               both are empty; each throw ─► guard
 //!         then: unhandled rejections ─► one more drain (its error dropped), report the first
+//!  Task::Io (an HTTP request: serve.rs) = the fetch handler, then the drain; a promise of the
+//!           handler ─► after the drain its answer, then one more drain
 //!  guard(throw) = K.hooks.fatal(error, "uncaughtException") (node/process.rs):
 //!                  an 'uncaughtException' listener took it ─► the turn goes on
 //!                  else ─► the 'exit' event (code 1), then the throw goes on
@@ -45,7 +47,9 @@ use crate::error::EXIT_JS_ERROR;
 use crate::keep;
 use crate::loop_::{Task, Turn, TurnHost};
 use crate::module::{BOOT_NAME, EVAL_NAME, Hooks, ModuleId, WRAP_NAME, cjs};
+use crate::net::http::Next;
 use crate::node::process;
+use crate::serve;
 use crate::state::ExitState;
 use crate::state::Shared;
 
@@ -248,6 +252,50 @@ impl<'a> VmHost<'a> {
         }
     }
 
+    /// The turns of the HTTP request (`id`, `seq`) and of the pipelined ones behind it: each is
+    /// one callback, then the drain. 1 write for all their answers (`serve.rs`).
+    fn requests(&mut self, id: u32, mut seq: u32) -> Turn {
+        let shared = Rc::clone(&self.shared);
+        let mut turn = Turn::Continue;
+        let mut next = None;
+        for _ in 0..serve::BATCH_MAX {
+            next = None;
+            if !serve::begin(&shared, id, seq) {
+                break;
+            }
+            turn = self.request_turn(&shared, id, seq);
+            if turn != Turn::Continue {
+                break;
+            }
+            next = serve::after_turn(&shared, id);
+            match next {
+                Some(Next::Ready(s)) => seq = s,
+                _ => break,
+            }
+        }
+        serve::flush(&shared, id, next);
+        turn
+    }
+
+    /// One request: the fetch handler, the drain; for a handler that gave a promise the answer,
+    /// and a second drain. A throw of the handler is an answer (500), not an uncaught error, so
+    /// the host form is not guarded: only the throw of a job or of a tick (which the drain gave
+    /// to [`guard`]) and a termination leave it.
+    fn request_turn(&mut self, shared: &Shared, id: u32, seq: u32) -> Turn {
+        let threw = Cell::new(false);
+        let r = self.host_with(false, true, &threw, |cx, k| {
+            if let Some(p) = serve::dispatch(cx, k, shared, id, seq)? {
+                drain(cx, k, &threw)?;
+                serve::settle_after_drain(cx, k, shared, id, seq, p)?;
+            }
+            Ok(())
+        });
+        match r {
+            Ok(()) => self.after_drain(true),
+            Err(e) => self.failed(&e, threw.get(), true),
+        }
+    }
+
     /// The last turn of a run: `f` (the `exit` event), guarded, with no drain after it.
     pub(crate) fn last_turn(
         &mut self,
@@ -348,6 +396,11 @@ impl<'a> VmHost<'a> {
 impl TurnHost for VmHost<'_> {
     fn run_task(&mut self, task: Task) -> Turn {
         match task {
+            // The timer of the HTTP servers: Rust only, so no drain.
+            Task::Timer(id) if self.shared.serve.is_sweep(id) => {
+                serve::sweep(&self.shared);
+                Turn::Continue
+            }
             Task::Timer(id) => {
                 // A timer that runs once left the loop's table: its entry goes before the call.
                 let release = !self.shared.lp.timer_live(id);
@@ -355,8 +408,9 @@ impl TurnHost for VmHost<'_> {
             }
             Task::Immediate(id) => self.turn(|cx, k| keep::call(cx, k, id, true)),
             Task::Drain => self.turn(|_, _| Ok(())),
-            // Stage 4: no op and no handle posts these yet. W4-4: Task::Io runs the request turn.
-            Task::Completion { .. } | Task::Close(_) | Task::Io { .. } => Turn::Continue,
+            Task::Io { handle, token } => self.requests(handle, token),
+            // Stage 4: no op and no handle posts these yet.
+            Task::Completion { .. } | Task::Close(_) => Turn::Continue,
         }
     }
 

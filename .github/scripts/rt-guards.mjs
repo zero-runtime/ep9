@@ -655,6 +655,8 @@ export const CHECKS = {
       'web/fetch/mod.rs',
       'web/fetch/headers.rs',
       'web/fetch/request.rs',
+      // Ep9.serve (R40 W4-4; serve/target.rs holds no JS value).
+      'serve.rs',
       'module/cjs.rs',
       'node/mod.rs',
       'node/event_target.rs',
@@ -938,6 +940,7 @@ const MUTANTS = [
   ['VEC', `${RT}/src/web/encoding.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect() in web/encoding.rs'],
   ['VEC', `${RT}/src/web/base64.rs`, add("fn b<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in web/base64.rs"],
   ['VEC', `${RT}/src/web/fetch/headers.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect() in web/fetch/headers.rs'],
+  ['VEC', `${RT}/src/serve.rs`, add("fn s<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in serve.rs"],
   ['VEC', `${RT}/src/keep.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect()'],
   ['VEC', `${RT}/src/module/cjs.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in cjs.rs"],
   ['VEC', `${RT}/src/node/inspect.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in node/inspect.rs"],

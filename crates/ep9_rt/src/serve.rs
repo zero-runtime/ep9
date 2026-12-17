@@ -1,0 +1,992 @@
+//! `Ep9.serve` (R40 W4-4): the bridge between the HTTP handler of `net/http.rs` and the fetch
+//! classes. Rust keeps no JS value (H40 rule 3); the JS side is `web/lib/serve.js`.
+//!
+//! ```text
+//!  POLL: HttpHandler ─► Task::Io(id, seq)          one complete request (net/http.rs)
+//!  turn.rs  for each request of the task (at most BATCH_MAX pipelined ones)
+//!    begin(id, seq)             it runs once; a late task does nothing
+//!    dispatch ─► K.mods["ep9:serve"].dispatch(token, server, method, url, body, text)
+//!                 ─► fetch(req)
+//!         a Response: n.respond ─► the answer is in `batch`                         (F3)
+//!         an object:  a promise ─► the drain ─► settle_after_drain
+//!              fulfilled  the answer now                                            (F4)
+//!              pending    2 reactions; the answer goes out in their turn
+//!              rejected   500, one line on stderr
+//!    after_turn(id)             the next pipelined request, or read on, or close
+//!  flush(id)                    1 write for all answers of the task                 (F8)
+//! ```
+//!
+//! - A token names a request in JS: one Number, the connection id times 2^26 plus `seq`. A
+//!   token of a request that has its answer, or whose connection closed, is late: its answer is
+//!   dropped. A value that is no token is a `TypeError`.
+//! - No borrow of [`State`] or of [`Http`] lives across a call into JS: a handler can call
+//!   `Ep9.serve` and `stop()`. The buffers leave the state while a function uses them.
+//! - A request allocates nothing on the Rust side in the steady state (the test
+//!   `tests/serve_alloc.rs`): the slot of `net/http.rs`, the buffers here (kept up to
+//!   [`KEEP`] bytes) and the `Date` text of the current second (F5).
+//! - Headers are lazy (F1): `n.requestHeaders` of `lib/fetch.js` makes the list at the first read
+//!   of `req.headers`. After the answer their bytes are gone: a first read is a `TypeError`.
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unreachable
+)]
+
+mod target;
+#[cfg(test)]
+mod tests;
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use ep9_http::{ConnLine, Limits, Method, Response, WriteError, imf_fixdate, write_head};
+use ep9_vm::{
+    Args, Cx, ErrorKind, FlatStr, HostFn, IntrinsicId, JsObject, JsResult, JsStr, Local,
+    PromiseState, Throw,
+};
+
+use crate::keep;
+use crate::loop_::Task;
+use crate::net::ListenOptions;
+use crate::net::http::{FIELD, Http, HttpHandler, Next, ServerOptions};
+use crate::node::{global_value, object_of, run_lib, shared, throw_code};
+use crate::state::Shared;
+use crate::web::{FETCH_RECORD, define_lazy, new_uint8_array, read_bytes, utf8_of};
+
+/// The key of the record of `lib/serve.js` in `K.mods` (not a module id).
+pub(crate) const RECORD: &str = "ep9:serve";
+
+/// The most pipelined requests that one task runs: then the timers and the other connections
+/// get their turn.
+pub(crate) const BATCH_MAX: usize = 16;
+
+/// A buffer that grew past this is dropped after its use.
+const KEEP: usize = 256 * 1024;
+
+/// The element type of a `Uint8Array` (a Table 71 row).
+const UINT8: u8 = 1;
+
+/// One header line for `ep9_http::write_head`: the name, the value.
+type Pair<'a> = (&'a [u8], &'a [u8]);
+
+/// The header lines that go to `write_head` from the stack; an answer with more allocates.
+const PAIRS: usize = 32;
+
+/// The value that `new Response("…")` gives, and the one that `@hono/node-server` sends for it
+/// (RP-5, CT-NODE).
+const TEXT_PLAIN: &[u8] = b"text/plain;charset=UTF-8";
+const TEXT_PLAIN_NODE: &[u8] = b"text/plain; charset=UTF-8";
+
+/// A header line as ranges of [`Scratch::text`].
+#[derive(Clone, Copy, Default)]
+struct Line {
+    name: (usize, usize),
+    value: (usize, usize),
+}
+
+/// The buffers of one answer.
+#[derive(Default)]
+struct Scratch {
+    lines: Vec<Line>,
+    /// The bytes of the names and the values.
+    text: Vec<u8>,
+    /// The bytes of a body that is not an ASCII string.
+    body: Vec<u8>,
+}
+
+/// The answers of the connection whose task runs now.
+#[derive(Default)]
+struct Batch {
+    conn: Option<u32>,
+    out: Vec<u8>,
+}
+
+/// The state of the HTTP servers of a runtime: empty, with no allocation, until the first
+/// `Ep9.serve`.
+#[derive(Default)]
+pub(crate) struct State {
+    http: OnceCell<Rc<RefCell<Http>>>,
+    batch: RefCell<Batch>,
+    scratch: RefCell<Scratch>,
+    /// One answer outside a batch.
+    single: RefCell<Vec<u8>>,
+    /// The URL of a request.
+    url: RefCell<String>,
+    /// The second of the last answer and its `Date` text.
+    date: Cell<Option<(u64, [u8; 29])>>,
+    /// The sweep timer: its id and its period in ms.
+    sweep: Cell<Option<(u32, u64)>>,
+    /// The flushes with at least 1 byte (test S5).
+    #[cfg(test)]
+    flushes: Cell<usize>,
+}
+
+impl State {
+    fn http(&self) -> &Rc<RefCell<Http>> {
+        self.http.get_or_init(Rc::default)
+    }
+
+    /// Whether `id` is the loop timer of [`sweep`].
+    pub(crate) fn is_sweep(&self, id: u32) -> bool {
+        self.sweep.get().is_some_and(|(s, _)| s == id)
+    }
+
+    /// The `Date` text of now (F5).
+    fn date(&self) -> [u8; 29] {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        match self.date.get() {
+            Some((at, text)) if at == now => text,
+            _ => {
+                let text = imf_fixdate(now);
+                self.date.set(Some((now, text)));
+                text
+            }
+        }
+    }
+}
+
+/// Empties `buf`; drops its memory if it grew past [`KEEP`].
+fn trim(buf: &mut Vec<u8>) {
+    buf.clear();
+    buf.shrink_to(KEEP);
+}
+
+// ---- the request turn (turn.rs) ---------------------------------------------------------------
+
+/// Starts the request (`id`, `seq`) of a task: false if it is late, so nothing runs.
+pub(crate) fn begin(rt: &Shared, id: u32, seq: u32) -> bool {
+    let ready = rt.serve.http().borrow_mut().begin(id, seq);
+    if ready {
+        rt.serve.batch.borrow_mut().conn = Some(id);
+    }
+    ready
+}
+
+/// What the connection `id` does after the request that ran: `None` while that request has no
+/// answer.
+pub(crate) fn after_turn(rt: &Shared, id: u32) -> Option<Next> {
+    let mut batch = rt.serve.batch.borrow_mut();
+    let mut http = rt.serve.http().borrow_mut();
+    http.after_answer(id, Instant::now(), &mut batch.out)
+}
+
+/// The end of a task: 1 write for its answers (F8), then `next`.
+pub(crate) fn flush(rt: &Shared, id: u32, next: Option<Next>) {
+    let mut batch = rt.serve.batch.borrow_mut();
+    batch.conn = None;
+    if !batch.out.is_empty() {
+        rt.lp.net_write(id, &batch.out);
+        trim(&mut batch.out);
+        #[cfg(test)]
+        rt.serve.flushes.set(rt.serve.flushes.get() + 1);
+    }
+    drop(batch);
+    go_on(rt, id, next);
+}
+
+fn go_on(rt: &Shared, id: u32, next: Option<Next>) {
+    match next {
+        Some(Next::Ready(seq)) => rt.lp.waker().post(Task::Io {
+            handle: id,
+            token: seq,
+        }),
+        Some(Next::Resume) => {
+            rt.lp.net_resume(id);
+        }
+        Some(Next::Close) => {
+            rt.lp.net_close(id);
+        }
+        None => {}
+    }
+}
+
+/// Runs the handler for the request (`id`, `seq`): `None` when the request has its answer, else
+/// the promise to wait for. An error other than a termination is a 500.
+pub(crate) fn dispatch<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    rt: &Shared,
+    id: u32,
+    seq: u32,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    match run_handler(cx, k, rt, id, seq) {
+        Ok(p) => Ok(p),
+        Err(t) => {
+            fail_throw(cx, rt, id, seq, t)?;
+            Ok(None)
+        }
+    }
+}
+
+fn run_handler<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    rt: &Shared,
+    id: u32,
+    seq: u32,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    let f = entry(cx, k, "dispatch")?;
+    let Some(args) = request_args(cx, rt, id, seq)? else {
+        // A refused target: 400 with no body, and the connection stays (F6).
+        send(rt, id, seq, &answer(400, &[], b""));
+        return Ok(None);
+    };
+    let r = cx.call(f, Local::undefined(), &args)?;
+    match r.as_object() {
+        Some(o) if cx.is_promise(o) => Ok(Some(o)),
+        Some(o) => {
+            // A thenable, or a value that is no Response: settle decides.
+            let promise = cx.intrinsic(IntrinsicId::Promise);
+            Ok(cx.promise_resolve(promise, o)?.as_object())
+        }
+        None => {
+            if rt.serve.http().borrow().asked(id, seq).is_some() {
+                fail(rt, id, seq, "the request got no answer");
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// The arguments of the lib's `dispatch` for the request (`id`, `seq`); `None` for a target that
+/// the URL rule refuses.
+fn request_args<'s>(
+    cx: &mut Cx<'s>,
+    rt: &Shared,
+    id: u32,
+    seq: u32,
+) -> JsResult<Option<[Local<'s>; 6]>> {
+    let mut url = rt.serve.url.take();
+    // No JS runs in this borrow: it makes strings and one Uint8Array.
+    let args = {
+        let http = rt.serve.http().borrow();
+        let Some(v) = http.view(id, seq) else {
+            return Err(cx.throw_type_error("ep9: the request is closed"));
+        };
+        if target::url_of(v.host, v.target, &mut url).is_err() {
+            None
+        } else {
+            let href = cx.new_string(&url)?;
+            // As @hono/node-server: GET and HEAD have no body.
+            let body = if v.body.is_empty() || matches!(v.method, Method::Get | Method::Head) {
+                Local::null()
+            } else {
+                new_uint8_array(cx, v.body)?.into()
+            };
+            let text = if v.method == Method::Other {
+                latin1_string(cx, v.method_text, false)?
+            } else {
+                Local::undefined()
+            };
+            Some([
+                token_of(id, seq),
+                Local::number(f64::from(v.server)),
+                Local::int32(method_index(v.method)),
+                href.into(),
+                body,
+                text,
+            ])
+        }
+    };
+    if url.capacity() <= KEEP {
+        rt.serve.url.replace(url);
+    }
+    Ok(args)
+}
+
+/// The place of `m` in `METHODS` of `lib/serve.js`.
+fn method_index(m: Method) -> i32 {
+    match m {
+        Method::Get => 0,
+        Method::Head => 1,
+        Method::Post => 2,
+        Method::Put => 3,
+        Method::Delete => 4,
+        Method::Options => 5,
+        Method::Patch => 6,
+        Method::Trace => 7,
+        Method::Other => 8,
+    }
+}
+
+/// After the drain: the promise `p` of the handler of the request (`id`, `seq`).
+pub(crate) fn settle_after_drain<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    rt: &Shared,
+    id: u32,
+    seq: u32,
+    p: Local<'s, JsObject>,
+) -> JsResult<()> {
+    match cx.promise_state(p)? {
+        PromiseState::Fulfilled => {
+            let v = cx.promise_result(p)?;
+            settle(cx, k, rt, id, seq, v)
+        }
+        PromiseState::Pending => {
+            let token = token_of(id, seq);
+            let on_ok = cx.new_builtin_closure(on_fulfilled, "", 1, token);
+            let on_err = cx.new_builtin_closure(on_rejected, "", 1, token);
+            cx.perform_promise_then(p, on_ok, on_err, None);
+            Ok(())
+        }
+        PromiseState::Rejected => {
+            let e = cx.promise_result(p)?;
+            rejected(cx, k, rt, id, seq, e)?;
+            // "Handled": the rejection does not end the run.
+            let none = cx.new_builtin_closure(nothing, "", 1, Local::undefined());
+            cx.perform_promise_then(p, Local::undefined(), none, None);
+            Ok(())
+        }
+    }
+}
+
+/// Sends the value `v` of the handler's promise.
+fn settle<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    rt: &Shared,
+    id: u32,
+    seq: u32,
+    v: Local<'s>,
+) -> JsResult<()> {
+    let r = entry(cx, k, "settle")
+        .and_then(|f| cx.call(f, Local::undefined(), &[token_of(id, seq), v]));
+    match r {
+        Ok(_) => Ok(()),
+        Err(t) => fail_throw(cx, rt, id, seq, t),
+    }
+}
+
+/// The 500 of a handler whose promise rejected with `e`.
+fn rejected<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    rt: &Shared,
+    id: u32,
+    seq: u32,
+    e: Local<'s>,
+) -> JsResult<()> {
+    let what = cx.new_string("the promise of fetch rejected")?;
+    let r = entry(cx, k, "failed")
+        .and_then(|f| cx.call(f, Local::undefined(), &[token_of(id, seq), what.into(), e]));
+    match r {
+        Ok(_) => Ok(()),
+        Err(t) => fail_throw(cx, rt, id, seq, t),
+    }
+}
+
+/// The fulfill reaction of a pending handler promise (closure data: the token).
+fn on_fulfilled<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let token = cx.closure_data(args.callee());
+    let (id, seq) = token_arg(cx, token)?;
+    let rt = shared(cx)?;
+    let k = keep::of_global(cx)?;
+    settle(cx, k, &rt, id, seq, args.get(0))?;
+    Ok(Local::undefined())
+}
+
+/// The reject reaction of a pending handler promise (closure data: the token).
+fn on_rejected<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let token = cx.closure_data(args.callee());
+    let (id, seq) = token_arg(cx, token)?;
+    let rt = shared(cx)?;
+    let k = keep::of_global(cx)?;
+    rejected(cx, k, &rt, id, seq, args.get(0))?;
+    Ok(Local::undefined())
+}
+
+fn nothing<'s>(
+    _cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(Local::undefined())
+}
+
+/// `K.mods["ep9:serve"][name]`, a function (user code can write the record: H40 rule 9).
+fn entry<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> JsResult<Local<'s>> {
+    let record = crate::node::get(cx, k, RECORD)?;
+    function_of(cx, record, RECORD, name)
+}
+
+/// `record[name]`, a function, of the internal record `key`.
+fn function_of<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    key: &str,
+    name: &str,
+) -> JsResult<Local<'s>> {
+    if let Some(o) = record.as_object() {
+        let f = cx.get(o, name)?;
+        if f.is_callable() {
+            return Ok(f);
+        }
+    }
+    Err(cx.throw_type_error(&format!(
+        "ep9_rt: the internal record {key} has no function {name}"
+    )))
+}
+
+// ---- tokens -----------------------------------------------------------------------------------
+
+/// The token of the request (`id`, `seq`): both are below 2^26, so the Number is exact.
+fn token_of(id: u32, seq: u32) -> Local<'static> {
+    Local::number(f64::from(id) * f64::from(FIELD) + f64::from(seq))
+}
+
+/// The (connection id, `seq`) of a token; a `TypeError` for another value.
+fn token_arg<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<(u32, u32)> {
+    let field = f64::from(FIELD);
+    match v.as_number() {
+        Some(t) if t.fract() == 0.0 && t >= field && t < field * field => {
+            Ok(((t / field) as u32, (t % field) as u32))
+        }
+        _ => Err(cx.throw_type_error("ep9_rt: not a request token")),
+    }
+}
+
+// ---- the answer -------------------------------------------------------------------------------
+
+/// An answer as bytes.
+struct Answer<'a> {
+    status: u16,
+    /// With no name that `write_head` refuses.
+    headers: &'a [Pair<'a>],
+    /// The handler asked for `Connection: close`.
+    close: bool,
+    body: &'a [u8],
+}
+
+fn answer<'a>(status: u16, headers: &'a [Pair<'a>], body: &'a [u8]) -> Answer<'a> {
+    Answer {
+        status,
+        headers,
+        close: false,
+        body,
+    }
+}
+
+/// Writes the answer of the request (`id`, `seq`): into the batch if the task of its connection
+/// runs now, else to the socket, and the connection goes on. Nothing for a late answer. On an
+/// error nothing is written and the request still waits.
+fn try_send(rt: &Shared, id: u32, seq: u32, a: &Answer<'_>) -> Result<(), WriteError> {
+    let st = &rt.serve;
+    let Some(asked) = st.http().borrow().asked(id, seq) else {
+        return Ok(());
+    };
+    let close = a.close || !asked.keep_alive;
+    let no_length = a.status < 200 || a.status == 204 || (a.status == 304 && a.body.is_empty());
+    let head = Response {
+        status: a.status,
+        headers: a.headers,
+        length: (!no_length).then_some(a.body.len() as u64),
+        date: &st.date(),
+        connection: if close {
+            ConnLine::Close
+        } else {
+            ConnLine::Default
+        },
+    };
+    let write = |out: &mut Vec<u8>| -> Result<(), WriteError> {
+        write_head(out, &head)?;
+        if !asked.head_only {
+            out.extend_from_slice(a.body);
+        }
+        st.http().borrow_mut().answered(id, close);
+        Ok(())
+    };
+    let mut batch = st.batch.borrow_mut();
+    if batch.conn == Some(id) {
+        return write(&mut batch.out);
+    }
+    drop(batch);
+    let mut out = st.single.take();
+    write(&mut out)?;
+    let next = st
+        .http()
+        .borrow_mut()
+        .after_answer(id, Instant::now(), &mut out);
+    rt.lp.net_write(id, &out);
+    go_on(rt, id, next);
+    trim(&mut out);
+    st.single.replace(out);
+    Ok(())
+}
+
+/// [`try_send`] for an answer of this file: `write_head` takes it.
+fn send(rt: &Shared, id: u32, seq: u32, a: &Answer<'_>) {
+    let sent = try_send(rt, id, seq, a);
+    debug_assert!(sent.is_ok(), "{sent:?}");
+}
+
+/// The 500 answer of the request (`id`, `seq`), and `text` as one report on stderr. Nothing for
+/// a late one.
+fn fail(rt: &Shared, id: u32, seq: u32, text: &str) {
+    if rt.serve.http().borrow().asked(id, seq).is_none() {
+        return;
+    }
+    rt.out.error_line(&format!("ep9rt: Ep9.serve: {text}"));
+    let headers: [Pair<'_>; 1] = [(b"content-type", TEXT_PLAIN_NODE)];
+    send(
+        rt,
+        id,
+        seq,
+        &answer(500, &headers, b"Internal Server Error"),
+    );
+}
+
+/// [`fail`] with the text of the throw `t`; a termination goes on.
+fn fail_throw(cx: &mut Cx<'_>, rt: &Shared, id: u32, seq: u32, t: Throw) -> JsResult<()> {
+    let e = cx.catch_exception(t)?;
+    let text = match cx.to_rust_string(e) {
+        Ok(s) => s,
+        Err(t) => {
+            cx.catch_exception(t)?;
+            "an error with no text".to_string()
+        }
+    };
+    fail(rt, id, seq, &text);
+    Ok(())
+}
+
+/// `n.fail(token, text)`.
+fn host_fail<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let (id, seq) = token_arg(cx, args.get(0))?;
+    let rt = shared(cx)?;
+    let text = cx.to_rust_string(args.get(1))?;
+    fail(&rt, id, seq, &text);
+    Ok(Local::undefined())
+}
+
+/// A body of `n.respond`, with no borrow of the VM.
+enum Body<'s> {
+    Text(Local<'s, FlatStr>),
+    /// Its bytes are in [`Scratch::body`]; none for null.
+    Bytes,
+}
+
+/// `n.respond(token, status, body, list)`: `body` is null, a string or a Uint8Array; `list` is
+/// `[name, value, …]` with the names in lower case.
+fn host_respond<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let (id, seq) = token_arg(cx, args.get(0))?;
+    let rt = shared(cx)?;
+    if rt.serve.http().borrow().asked(id, seq).is_none() {
+        return Ok(Local::undefined());
+    }
+    let status = match args.get(1).as_number() {
+        Some(n) if n.fract() == 0.0 && (200.0..=999.0).contains(&n) => n as u16,
+        _ => return Err(cx.throw_type_error("ep9_rt: not an HTTP status")),
+    };
+    let mut sc = rt.serve.scratch.take();
+    sc.lines.clear();
+    sc.text.clear();
+    sc.body.clear();
+    read_lines(cx, args.get(3), &mut sc)?;
+    let body = read_body(cx, args.get(2), &mut sc.body)?;
+    // Plain Rust from here to the end of the borrow of `cx`.
+    let sent = respond(cx, &rt, id, seq, status, &mut sc, &body);
+    trim(&mut sc.text);
+    trim(&mut sc.body);
+    rt.serve.scratch.replace(sc);
+    match sent {
+        Ok(()) => {}
+        Err(e) => fail(
+            &rt,
+            id,
+            seq,
+            &format!("the answer cannot be written: {e:?}"),
+        ),
+    }
+    Ok(Local::undefined())
+}
+
+/// Writes the answer of `n.respond` from the lines and the body (RP-1 to RP-5 of the plan).
+fn respond(
+    cx: &Cx<'_>,
+    rt: &Shared,
+    id: u32,
+    seq: u32,
+    status: u16,
+    sc: &mut Scratch,
+    body: &Body<'_>,
+) -> Result<(), WriteError> {
+    let Scratch {
+        lines,
+        text,
+        body: buf,
+    } = sc;
+    let (bytes, string) = match body {
+        Body::Text(flat) => (utf8_of(cx.json_units(*flat), buf).0, true),
+        Body::Bytes => (buf.as_slice(), false),
+    };
+    let part = |(from, to): (usize, usize)| text.get(from..to).unwrap_or_default();
+    let mut close = false;
+    let mut few: [Pair<'_>; PAIRS] = [(b"", b""); PAIRS];
+    let mut many: Vec<Pair<'_>> = Vec::new();
+    let mut n = 0;
+    for line in lines.iter() {
+        let (name, mut value) = (part(line.name), part(line.value));
+        match name {
+            // The server owns these lines.
+            b"content-length" | b"transfer-encoding" | b"date" | b"keep-alive" => continue,
+            b"connection" => {
+                close |= value
+                    .split(|&b| b == b',')
+                    .any(|t| t.trim_ascii().eq_ignore_ascii_case(b"close"));
+                continue;
+            }
+            b"content-type" if string && value == TEXT_PLAIN => value = TEXT_PLAIN_NODE,
+            _ => {}
+        }
+        match few.get_mut(n) {
+            Some(slot) if many.is_empty() => *slot = (name, value),
+            _ => {
+                if many.is_empty() {
+                    many.extend_from_slice(&few);
+                }
+                many.push((name, value));
+            }
+        }
+        n += 1;
+    }
+    let headers = if many.is_empty() {
+        few.get(..n).unwrap_or_default()
+    } else {
+        many.as_slice()
+    };
+    let a = Answer {
+        status,
+        headers,
+        close,
+        body: bytes,
+    };
+    try_send(rt, id, seq, &a)
+}
+
+/// Reads the header list `[name, value, …]` into `sc`.
+fn read_lines<'s>(cx: &mut Cx<'s>, list: Local<'s>, sc: &mut Scratch) -> JsResult<()> {
+    let bad = "ep9_rt: not a header list";
+    let Some(a) = list.as_array() else {
+        return Err(cx.throw_type_error(bad));
+    };
+    let len = cx.get(a, "length")?.as_number().unwrap_or(0.0) as u64;
+    let mut i = 0;
+    while i + 1 < len {
+        let name = cx.get_index(a, i)?;
+        let name = push_latin1(cx, name, &mut sc.text)?;
+        let value = cx.get_index(a, i + 1)?;
+        let value = push_latin1(cx, value, &mut sc.text)?;
+        sc.lines.push(Line { name, value });
+        i += 2;
+    }
+    Ok(())
+}
+
+/// Appends the units of the string `v` to `out` as bytes; gives their range.
+fn push_latin1<'s>(cx: &mut Cx<'s>, v: Local<'s>, out: &mut Vec<u8>) -> JsResult<(usize, usize)> {
+    let from = out.len();
+    let Some(s) = v.as_string() else {
+        return Err(cx.throw_type_error("ep9_rt: a header line needs strings"));
+    };
+    let flat = cx.flatten(s)?;
+    let fits = match cx.json_units(flat) {
+        JsStr::Latin1(b) => {
+            out.extend_from_slice(b);
+            true
+        }
+        JsStr::Utf16(u) => u.iter().all(|&c| match u8::try_from(c) {
+            Ok(b) => {
+                out.push(b);
+                true
+            }
+            Err(_) => false,
+        }),
+    };
+    if !fits {
+        return Err(cx.throw_type_error("ep9_rt: a header line has a unit above 0xFF"));
+    }
+    Ok((from, out.len()))
+}
+
+/// The body argument of `n.respond`; the bytes of a Uint8Array go to `buf`.
+fn read_body<'s>(cx: &mut Cx<'s>, v: Local<'s>, buf: &mut Vec<u8>) -> JsResult<Body<'s>> {
+    if v.is_null() {
+        return Ok(Body::Bytes);
+    }
+    if let Some(s) = v.as_string() {
+        return Ok(Body::Text(cx.flatten(s)?));
+    }
+    if cx.typed_array_element(v) != Some(UINT8) {
+        return Err(cx.throw_type_error("ep9_rt: not a body"));
+    }
+    let len = cx.typed_array_length(v)?.unwrap_or(0);
+    let from = cx.typed_array_byte_offset(v)?;
+    let buffer = cx.typed_array_buffer(v)?;
+    buf.reserve(usize::try_from(len).unwrap_or(0));
+    read_bytes(cx, buffer, from, len, buf)?;
+    Ok(Body::Bytes)
+}
+
+// ---- the request headers (lib/fetch.js) -------------------------------------------------------
+
+/// A new string from Latin-1 `bytes`; `lower`: ASCII letters in lower case.
+fn latin1_string<'s>(cx: &mut Cx<'s>, bytes: &[u8], lower: bool) -> JsResult<Local<'s>> {
+    let mut few = [0u8; 64];
+    if let Some(buf) = few.get_mut(..bytes.len())
+        && bytes.is_ascii()
+    {
+        buf.copy_from_slice(bytes);
+        if lower {
+            buf.make_ascii_lowercase();
+        }
+        return Ok(cx
+            .new_string(std::str::from_utf8(buf).unwrap_or_default())?
+            .into());
+    }
+    if !lower
+        && bytes.is_ascii()
+        && let Ok(s) = std::str::from_utf8(bytes)
+    {
+        return Ok(cx.new_string(s)?.into());
+    }
+    let s = bytes
+        .iter()
+        .map(|&b| {
+            let c = char::from(b);
+            if lower { c.to_ascii_lowercase() } else { c }
+        })
+        .collect::<String>();
+    Ok(cx.new_string(&s)?.into())
+}
+
+/// `n.requestHeaders(rid)` of `lib/fetch.js`: a new array `[name, value, …]` of the request
+/// `rid`, the names in lower case, in the order of the head. A `TypeError` once the request has
+/// its answer, or its connection closed.
+pub(crate) fn host_request_headers<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let (id, seq) = token_arg(cx, args.get(0))?;
+    let rt = shared(cx)?;
+    let list = cx.new_array();
+    // No JS runs in this borrow: it makes strings and array elements.
+    let http = rt.serve.http().borrow();
+    let mut i = 0;
+    loop {
+        let line = match http.header(id, seq, i) {
+            Ok(line) => line,
+            Err(_) => return Err(cx.throw_type_error("ep9: the request is closed")),
+        };
+        let Some((name, value)) = line else {
+            return Ok(list.into());
+        };
+        let name = latin1_string(cx, name, true)?;
+        let value = latin1_string(cx, value, false)?;
+        let at = 2 * i as u64;
+        cx.create_data_property_index_or_throw(list, at, name)?;
+        cx.create_data_property_index_or_throw(list, at + 1, value)?;
+        i += 1;
+    }
+}
+
+// ---- Ep9.serve --------------------------------------------------------------------------------
+
+/// Defines the lazy global `Ep9` (the bootstrap): no lib runs, no socket and no timer is made.
+pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
+    define_lazy(cx, k, "Ep9", global_ep9)
+}
+
+fn global_ep9<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    global_value(cx, &args, "Ep9", RECORD)
+}
+
+/// The host functions of `lib/serve.js`: name, `length`, function.
+const TABLE: [(&str, u32, HostFn); 4] = [
+    ("listen", 5, host_listen),
+    ("stop", 1, host_stop),
+    ("respond", 4, host_respond),
+    ("fail", 2, host_fail),
+];
+
+/// Runs `lib/serve.js` with its host functions and gives its record (`node/mod.rs` keeps it in
+/// `K.mods["ep9:serve"]`).
+pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    let n = object_of(cx, &TABLE, k.into())?;
+    let fetch = crate::node::get(cx, k, FETCH_RECORD)?;
+    for name in ["serveRequest", "takeResponse"] {
+        let f = function_of(cx, fetch, FETCH_RECORD, name)?;
+        cx.create_data_property_or_throw(n, name, f)?;
+    }
+    let f = run_lib(cx, "ep9:internal/serve", include_str!("web/lib/serve.js"))?;
+    let record = cx.call(f, Local::undefined(), &[n.into()])?;
+    if record.as_object().is_none() {
+        return Err(cx.throw_type_error("ep9_rt: lib/serve.js gave no record"));
+    }
+    Ok(record)
+}
+
+/// The number argument `i`, which `lib/serve.js` checked; 0 for another value.
+fn number_arg(args: &Args<'_>, i: usize) -> f64 {
+    args.get(i).as_number().unwrap_or(0.0)
+}
+
+/// node's error of a failed listen: `listen EADDRINUSE: address already in use 127.0.0.1:80`,
+/// with its `code`.
+fn listen_error(cx: &mut Cx<'_>, e: &std::io::Error, addr: SocketAddr) -> Throw {
+    use std::io::ErrorKind as K;
+    let (code, text) = match e.kind() {
+        K::AddrInUse => ("EADDRINUSE", "address already in use"),
+        K::AddrNotAvailable => ("EADDRNOTAVAIL", "address not available"),
+        K::PermissionDenied => ("EACCES", "permission denied"),
+        K::InvalidInput => ("EINVAL", "invalid argument"),
+        _ => ("EIO", "i/o error"),
+    };
+    let msg = format!("listen {code}: {text} {addr}");
+    throw_code(cx, ErrorKind::Error, &msg, code)
+}
+
+/// `n.listen(port, hostname, maxBodyBytes, headerTimeoutMs, idleTimeoutMs)`: `{ id, port }`.
+fn host_listen<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let rt = shared(cx)?;
+    let name = cx.to_rust_string(args.get(1))?;
+    let ip = match name.parse::<IpAddr>() {
+        Ok(ip) => ip,
+        Err(_) if name.eq_ignore_ascii_case("localhost") => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        Err(_) => {
+            return Err(cx.throw_type_error(&format!(
+                "Ep9.serve: hostname must be an IP address or \"localhost\", not \"{name}\""
+            )));
+        }
+    };
+    let addr = SocketAddr::new(ip, number_arg(&args, 0) as u16);
+    let millis = |i: usize| Duration::from_millis(number_arg(&args, i) as u64);
+    let http = rt.serve.http();
+    let sid = http.borrow_mut().add_server(ServerOptions {
+        host: match ip {
+            IpAddr::V6(_) => format!("[{name}]"),
+            IpAddr::V4(_) => name,
+        },
+        limits: Limits {
+            max_body: number_arg(&args, 2) as u64,
+            ..Limits::default()
+        },
+        header_timeout: millis(3),
+        idle_timeout: millis(4),
+    });
+    let handler = HttpHandler::new(Rc::clone(http), sid);
+    let opts = ListenOptions {
+        nodelay: true,
+        ..ListenOptions::new(addr)
+    };
+    let listener = match rt.lp.listen(opts, Box::new(handler)) {
+        Ok(listener) => listener,
+        Err(e) => {
+            http.borrow_mut().stop_server(sid, &mut |_| {});
+            return Err(listen_error(cx, &e, addr));
+        }
+    };
+    http.borrow_mut().listening(sid, listener);
+    arm_sweep(&rt);
+    let port = rt.lp.local_addr(listener).map_or(0, |a| a.port());
+    let o = cx.new_object();
+    cx.create_data_property_or_throw(o, "id", Local::number(f64::from(sid)))?;
+    cx.create_data_property_or_throw(o, "port", Local::int32(i32::from(port)))?;
+    Ok(o.into())
+}
+
+/// `n.stop(id)`: the listener and the connections with no request in flight close; a request in
+/// flight gets its answer with `Connection: close`.
+fn host_stop<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let rt = shared(cx)?;
+    let sid = number_arg(&args, 0) as u32;
+    // `net_close` of a connection only marks it: the next POLL closes it and calls the handler.
+    rt.serve.http().borrow_mut().stop_server(sid, &mut |id| {
+        rt.lp.net_close(id);
+    });
+    Ok(Local::undefined())
+}
+
+// ---- the sweep timer --------------------------------------------------------------------------
+
+/// Sets the one loop timer of the servers: repeating, unref'd, with the period of a quarter of
+/// the smallest timeout (10 ms to 1 s).
+fn arm_sweep(rt: &Shared) {
+    let Some(least) = rt.serve.http().borrow().least_timeout() else {
+        return;
+    };
+    let quarter = u64::try_from(least.as_millis() / 4).unwrap_or(u64::MAX);
+    let period = quarter.clamp(10, 1_000);
+    if let Some((id, now)) = rt.serve.sweep.get() {
+        if now <= period {
+            return;
+        }
+        rt.lp.clear_timer(id);
+    }
+    let id = rt.lp.next_id();
+    rt.lp.add_timer(id, period, true);
+    rt.lp.set_timer_ref(id, false);
+    rt.serve.sweep.set(Some((id, period)));
+}
+
+/// The turn of the sweep timer: Rust only. Ends the connections whose time is over (408 for a
+/// request that did not come in time); with no server left the timer goes.
+pub(crate) fn sweep(rt: &Shared) {
+    let mut http = rt.serve.http().borrow_mut();
+    if http.least_timeout().is_none() {
+        if let Some((id, _)) = rt.serve.sweep.take() {
+            rt.lp.clear_timer(id);
+        }
+        return;
+    }
+    http.sweep(Instant::now(), &mut |id, bytes| {
+        if !bytes.is_empty() {
+            rt.lp.net_write(id, bytes);
+        }
+        rt.lp.net_close(id);
+    });
+}

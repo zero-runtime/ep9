@@ -614,3 +614,61 @@ fn a_broken_url_record_is_a_type_error() {
          function true\n",
     );
 }
+
+/// R40 W4-4: the 2 entries of the record for `Ep9.serve`. A Request of `serveRequest` is a full
+/// Request (its header list comes from the server at the first read: `src/serve.rs`; here the
+/// request is closed, so each place that reads it throws). `takeResponse` gives the record of a
+/// Response once, and null for any other value, with no throw.
+const SERVE_ENTRIES: &str = r#"const { serveRequest, takeResponse } = (Response, globalThis[Symbol.for('ep9.rt')].mods['ep9:fetch']);
+const t = (f) => { try { print(f()); } catch (e) { print(e.name + ': ' + e.message); } };
+const rid = 2 ** 26;
+const q = serveRequest('POST', 'http://a.example/x', new Uint8Array([104, 105]), rid);
+print(q instanceof Request, q.method, q.url, q.bodyUsed, q.mode, q.redirect, Object.keys(q).length);
+t(() => q.headers);
+t(() => q.clone());
+t(() => new Request(q));
+print(new Request(q, { headers: { a: 'b' } }).headers.get('a'), q.bodyUsed);
+const r = new Response('body', { status: 201, headers: { 'X-A': 'b' } });
+const s = takeResponse(r);
+print(s.status, s.src, JSON.stringify(s.hlist), r.bodyUsed);
+t(() => takeResponse(r));
+const empty = new Response(null);
+print(takeResponse(empty).src, takeResponse(empty).src, empty.bodyUsed);
+class Sub extends Response {}
+print(takeResponse(new Sub('sub')).src);
+const moved = new Response('moved');
+Object.setPrototypeOf(moved, null);
+print(takeResponse(moved).src);
+const h = new Response('handle');
+const copy = new Response(h.body, h);
+print(takeResponse(copy).src, h.bodyUsed);
+for (const v of [undefined, null, 1, 'x', {}, () => 1, Promise.resolve(1), { __proto__: Response.prototype }]) {
+  if (takeResponse(v) !== null) print('not null', typeof v);
+}
+t(() => takeResponse(new Proxy({}, { getPrototypeOf() { throw new Error('trap'); } })));
+const locked = new Response('x');
+locked.text();
+t(() => takeResponse(locked));
+"#;
+
+#[test]
+fn the_entries_for_the_server() {
+    let closed = "TypeError: ep9: the request is closed\n";
+    let used = "TypeError: Response body object should not be disturbed or locked\n";
+    check(
+        SERVE_ENTRIES,
+        &format!(
+            "true POST http://a.example/x false cors follow 0\n\
+             {closed}{closed}{closed}\
+             b true\n\
+             201 body [\"x-a\",\"b\",\"content-type\",\"text/plain;charset=UTF-8\"] true\n\
+             {used}\
+             null null false\n\
+             sub\n\
+             moved\n\
+             handle true\n\
+             Error: trap\n\
+             {used}"
+        ),
+    );
+}

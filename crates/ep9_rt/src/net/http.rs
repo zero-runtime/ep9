@@ -66,6 +66,8 @@ pub(crate) struct ServerOptions {
 
 struct Server {
     opts: ServerOptions,
+    /// The net id of its listener (0 until [`Http::listening`]).
+    listener: u32,
     /// Its open connections.
     conns: usize,
     /// `stop()` was called: no new connection, and each answer closes its connection.
@@ -215,6 +217,7 @@ impl Http {
     pub(crate) fn add_server(&mut self, opts: ServerOptions) -> u32 {
         let server = Some(Server {
             opts,
+            listener: 0,
             conns: 0,
             stopping: false,
         });
@@ -231,13 +234,27 @@ impl Http {
         u32::try_from(at).unwrap_or(u32::MAX)
     }
 
-    /// Stops the server `sid` (its listener is closed): no more requests. `close` gets each
-    /// connection with no request in flight; a request in flight gets its answer first.
+    /// The server `sid` listens: its listener has the net id `listener`.
+    pub(crate) fn listening(&mut self, sid: u32, listener: u32) {
+        if let Some(Some(server)) = self.servers.get_mut(sid as usize) {
+            server.listener = listener;
+        }
+    }
+
+    /// Stops the server `sid`: no more requests. `close` gets its listener and each connection
+    /// with no request in flight; a request in flight gets its answer first. A second call does
+    /// nothing.
     pub(crate) fn stop_server(&mut self, sid: u32, close: &mut dyn FnMut(u32)) {
         let Some(Some(server)) = self.servers.get_mut(sid as usize) else {
             return;
         };
+        if server.stopping {
+            return;
+        }
         server.stopping = true;
+        if server.listener != 0 {
+            close(server.listener);
+        }
         for (i, slot) in self.conns.iter_mut().enumerate() {
             if let Some(open) = &mut slot.open
                 && open.server == sid

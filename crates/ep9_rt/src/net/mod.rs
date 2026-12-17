@@ -20,10 +20,6 @@
 //! A byte handler runs inside POLL on the JS thread. It reaches its connection only through its
 //! [`ConnCx`]: it must not call a `Loop` method (the loop is borrowed during POLL).
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "R40 W4-4: the next commit (serve.rs) uses it")
-)]
 pub(crate) mod http;
 #[cfg(test)]
 mod tests;
@@ -103,10 +99,24 @@ pub(crate) trait ByteHandler {
 /// The view of one connection that a [`ByteHandler`] gets.
 pub(crate) struct ConnCx<'a> {
     id: u32,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the net tests use it; Ep9.serve closes its listener by id"
+        )
+    )]
     listener: u32,
     stream: &'a TcpStream,
     st: &'a mut ConnState,
     out: &'a mut Vec<Task>,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the net tests use it; Ep9.serve closes its listener by id"
+        )
+    )]
     close_listener: &'a mut bool,
 }
 
@@ -118,6 +128,13 @@ impl ConnCx<'_> {
 
     /// The id of the listener that accepted the connection. That listener can be closed now,
     /// and its id can belong to a new socket.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the net tests use it; Ep9.serve closes its listener by id"
+        )
+    )]
     pub(crate) fn listener(&self) -> u32 {
         self.listener
     }
@@ -140,6 +157,13 @@ impl ConnCx<'_> {
 
     /// Closes the listener of this connection if it is still open (no more accepts); its open
     /// connections stay.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the net tests use it; Ep9.serve closes its listener by id"
+        )
+    )]
     pub(crate) fn close_listener(&mut self) {
         *self.close_listener = true;
     }

@@ -86,13 +86,6 @@ pub(crate) enum Task {
     Close(u32),
     /// A byte handler asks for one turn (`net::ConnCx::push`; W4-4: a request id): the
     /// connection `handle` and the handler's `token`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "W4-4: the request turn reads them; the test hosts read them now"
-        )
-    )]
     Io {
         handle: u32,
         token: u32,
@@ -230,13 +223,6 @@ impl Loop {
     }
 
     /// `Timeout.ref()` and `unref()` (stage 3); false if the timer is not live.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "stage 3: the Timeout object; test T1.1 (f) uses it now"
-        )
-    )]
     pub(crate) fn set_timer_ref(&self, id: u32, refed: bool) -> bool {
         self.core.borrow_mut().timers.set_ref(id, refed)
     }
@@ -467,13 +453,6 @@ impl Loop {
 
 /// The network (MVP item W4-2): TCP on the reactor. Turns and host functions call these, never a
 /// byte handler (it gets a `ConnCx`; the loop is borrowed during POLL).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "W4-4 (Ep9.serve) calls them; the net and runtime tests call them now"
-    )
-)]
 impl Loop {
     /// Listens on `opts.addr` with `handler` for its connections; gives the listener id. The
     /// first listen makes the IO runtime of the reactor. An error keeps nothing: if this call

@@ -70,6 +70,7 @@ fn flow(
             Box::new(HttpHandler::new(Rc::clone(&http), sid)),
         )
         .expect("listen");
+    http.borrow_mut().listening(sid, listener);
     let addr = lp.local_addr(listener).expect("an address");
 
     let requests: Rc<RefCell<Vec<String>>> = Rc::default();
@@ -123,7 +124,6 @@ fn flow(
         Box::new(move |lp: &Loop| {
             if done.load(Ordering::SeqCst) {
                 lp.clear_timer(tick);
-                lp.net_close(listener);
                 shared.borrow_mut().stop_server(sid, &mut |id| {
                     lp.net_close(id);
                 });
@@ -403,9 +403,12 @@ fn a_stopping_server_drains() {
     assert!(b.http.begin(2, 0));
     assert_eq!(b.feed(3, b"GET / HT", 0), Fed::More);
     assert!(b.http.asked(2, 0).expect("waits").keep_alive);
+    b.http.listening(b.sid, 9);
     let mut closed = Vec::new();
     b.http.stop_server(b.sid, &mut |id| closed.push(id));
-    assert_eq!(closed, [1, 3]);
+    assert_eq!(closed, [9, 1, 3], "the listener first");
+    b.http
+        .stop_server(b.sid, &mut |id| panic!("a second stop closes {id}"));
     assert!(!b.accept(4, 0), "no new connection");
     assert!(!b.http.asked(2, 0).expect("waits").keep_alive);
     b.http.answered(2, true);

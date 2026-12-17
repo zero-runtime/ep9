@@ -1,0 +1,386 @@
+//! Tests S1 to S5 of `Ep9.serve` with the VM in the process (R40 W4-4): the lazy start, a round
+//! trip, the keep-table rule (H40 rule 9), the options and their errors, one write for a batch.
+//! The end-to-end cases are in `tests/serve.rs`.
+//!
+//! A run is on its own thread (60 s); a guard terminates it after 30 s; each socket has a 10 s
+//! limit.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant};
+
+use crate::options::{Entry, EntryKind, RuntimeOptions, Stdio};
+use crate::runtime::Runtime;
+
+const LIMIT: Duration = Duration::from_secs(30);
+const SOCKET: Duration = Duration::from_secs(10);
+
+type Output = Arc<Mutex<Vec<u8>>>;
+
+fn text(buf: &Output) -> String {
+    let b = buf.lock().unwrap_or_else(PoisonError::into_inner);
+    String::from_utf8_lossy(&b).into_owned()
+}
+
+/// What a run gives.
+struct Ran {
+    status: u8,
+    out: String,
+    /// The writes of whole batches.
+    flushes: usize,
+    /// The IO runtime was made.
+    io: bool,
+    /// The sweep timer is there at the end.
+    sweep: bool,
+}
+
+/// Runs the module code `code` on a thread with a 64 MiB stack. A client sees the output of the
+/// run (it waits for "listening <port>").
+fn run(code: &str, client: impl FnOnce(Output) + Send + 'static) -> Ran {
+    let buf = Output::default();
+    let opts = RuntimeOptions {
+        entry: Entry::Eval {
+            code: code.to_string(),
+            kind: EntryKind::Auto,
+        },
+        stdio: Stdio::Capture(Arc::clone(&buf)),
+        ..RuntimeOptions::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    let out = Arc::clone(&buf);
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let mut rt = Runtime::new(opts).expect("a runtime");
+            let term = rt.isolate().terminate_handle();
+            let waker = rt.waker();
+            let (end, life) = mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                if life.recv_timeout(LIMIT) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    eprintln!("time guard 30 s: terminate the runtime");
+                    term.terminate();
+                    waker.wake();
+                }
+            });
+            let status = rt.run_main();
+            drop(end);
+            let shared = rt.shared();
+            let _ = tx.send(Ran {
+                status,
+                out: text(&out),
+                flushes: shared.serve.flushes.get(),
+                io: shared.lp.io_started(),
+                sweep: shared.serve.sweep.get().is_some(),
+            });
+        })
+        .expect("a thread");
+    let client = std::thread::spawn(move || client(buf));
+    let ran = rx.recv_timeout(2 * LIMIT).expect("the run ends in 60 s");
+    client
+        .join()
+        .unwrap_or_else(|_| panic!("the client failed; the output:\n{}", ran.out));
+    ran
+}
+
+fn no_client(_: Output) {}
+
+/// The port behind the `n`-th "listening " of the output (30 s limit).
+fn port(buf: &Output, n: usize) -> u16 {
+    let t0 = Instant::now();
+    loop {
+        let out = text(buf);
+        if let Some(line) = out
+            .lines()
+            .filter_map(|l| l.strip_prefix("listening "))
+            .nth(n)
+            && out.ends_with('\n')
+        {
+            return line.parse().expect("a port");
+        }
+        assert!(t0.elapsed() < LIMIT, "no listening line\n{out}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Writes `data` to `port` and reads to EOF.
+fn ask(port: u16, data: &str) -> io::Result<String> {
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut s = TcpStream::connect_timeout(&addr, SOCKET)?;
+    s.set_read_timeout(Some(SOCKET))?;
+    s.set_write_timeout(Some(SOCKET))?;
+    s.write_all(data.as_bytes())?;
+    let mut got = String::new();
+    s.read_to_string(&mut got)?;
+    Ok(got)
+}
+
+fn get(port: u16, path: &str) -> String {
+    ask(
+        port,
+        &format!("GET {path} HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"),
+    )
+    .expect("an answer")
+}
+
+/// S1: a run that does not serve does no work for it: no lib, no IO runtime, no timer.
+#[test]
+fn s1_the_global_is_lazy() {
+    let r = run(
+        "const K = globalThis[Symbol.for('ep9.rt')];
+         const d = Object.getOwnPropertyDescriptor(globalThis, 'Ep9');
+         print(typeof d.get, d.enumerable, d.configurable, 'ep9:serve' in K.mods, 'ep9:fetch' in K.mods);
+         print(typeof Ep9, typeof Ep9.serve, Ep9.serve.length, 'ep9:serve' in K.mods);
+         const e = Object.getOwnPropertyDescriptor(globalThis, 'Ep9');
+         print(e.value === Ep9, e.writable, e.enumerable, e.configurable);",
+        no_client,
+    );
+    assert_eq!(
+        (r.status, r.out.as_str()),
+        (
+            0,
+            "function false true false false\nobject function 1 true\ntrue true false true\n"
+        )
+    );
+    assert!(!r.io && !r.sweep, "no IO runtime and no timer");
+    // A write first: the program's value (the lib does not run).
+    let r = run(
+        "Ep9 = 5; print(Ep9, 'ep9:serve' in globalThis[Symbol.for('ep9.rt')].mods);",
+        no_client,
+    );
+    assert_eq!((r.status, r.out.as_str()), (0, "5 false\n"));
+}
+
+/// S2: a round trip; the run ends by itself after `stop()`, and its sweep timer does not hold it.
+#[test]
+fn s2_a_round_trip() {
+    let r = run(
+        "const opts = { port: 0, fetch(req) {
+           print(req.method, new URL(req.url).pathname, this === opts, arguments.length);
+           s.stop();
+           return new Response('hello');
+         } };
+         const s = Ep9.serve(opts);
+         print(s.hostname, typeof s.port, Object.keys(s).join());
+         print('listening ' + s.port);",
+        |buf| {
+            let got = get(port(&buf, 0), "/a");
+            assert!(got.starts_with("HTTP/1.1 200 OK\r\n"), "{got}");
+            assert!(got.ends_with("\r\n\r\nhello"), "{got}");
+        },
+    );
+    assert_eq!(r.status, 0, "{}", r.out);
+    assert!(
+        r.out
+            .starts_with("127.0.0.1 number port,hostname,stop\nlistening "),
+        "{}",
+        r.out
+    );
+    assert!(r.out.ends_with("GET /a true 1\n"), "{}", r.out);
+    assert!(r.io);
+    assert_eq!(r.flushes, 1);
+}
+
+/// S3, H40 rule 9: what user code writes to `K.mods`, and what it passes to the functions there,
+/// gives a TypeError or a 500; never a panic.
+#[test]
+fn s3_broken_records_and_tokens() {
+    let r = run(
+        "const K = globalThis[Symbol.for('ep9.rt')];
+         const t = (f) => { try { print('no error', f()); } catch (e) { print(e.name + ': ' + e.message); } };
+         K.mods['ep9:serve'] = 1;
+         t(() => Ep9);
+         delete K.mods['ep9:serve'];
+         const fetchRecord = (Response, K.mods['ep9:fetch']);
+         K.mods['ep9:fetch'] = { serveRequest() {} };
+         t(() => Ep9);
+         K.mods['ep9:fetch'] = fetchRecord;
+         const { Ep9: e, dispatch, settle, failed } = (Ep9, K.mods['ep9:serve']);
+         t(() => settle('x', new Response('a')));
+         t(() => settle(1.5, new Response('a')));
+         t(() => settle(2 ** 52, new Response('a')));
+         t(() => settle(7, new Response('a')));
+         t(() => failed(undefined, 'a', 1));
+         t(() => failed(2 ** 26, 'a', 1));
+         t(() => settle(2 ** 26, new Response('a')));
+         t(() => dispatch(2 ** 26, 3, 0, 'http://a/', null, undefined));
+         t(() => fetchRecord.serveRequest('GET', 'http://a/', null, 2 ** 26).headers);
+         t(() => fetchRecord.serveRequest('GET', 'http://a/', null, {}).headers);
+         t(() => fetchRecord.takeResponse(1));",
+        no_client,
+    );
+    let token = "TypeError: ep9_rt: not a request token\n";
+    let want = [
+        "TypeError: ep9_rt: an internal record is not an object\n",
+        "TypeError: ep9_rt: the internal record ep9:fetch has no function takeResponse\n",
+        token,
+        token,
+        token,
+        token,
+        token,
+        "no error undefined\n",
+        "no error undefined\n",
+        "TypeError: ep9_rt: Ep9.serve has no such server\n",
+        "TypeError: ep9: the request is closed\n",
+        token,
+        "no error null\n",
+    ];
+    assert_eq!((r.status, r.out), (0, want.concat()));
+}
+
+/// S3: the record breaks while the server runs: a step that is gone gives a 500 and a report.
+#[test]
+fn s3_a_record_that_breaks_while_the_server_runs() {
+    let r = run(
+        "const K = globalThis[Symbol.for('ep9.rt')];
+         const good = (Ep9, K.mods['ep9:serve']);
+         const s = Ep9.serve({ port: 0, async fetch(req) {
+           if (req.url.endsWith('/1')) {
+             K.mods['ep9:serve'] = { dispatch: good.dispatch };
+           } else {
+             K.mods['ep9:serve'] = { settle: good.settle, get dispatch() { s.stop(); return 5; } };
+           }
+           await null;
+           return new Response('sent');
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            for (path, end) in [
+                ("/1", "Internal Server Error"),
+                ("/2", "sent"),
+                ("/3", "Internal Server Error"),
+            ] {
+                let got = get(p, path);
+                assert!(got.ends_with(&format!("\r\n\r\n{end}")), "{path}: {got}");
+            }
+        },
+    );
+    let report = |name: &str| {
+        format!(
+            "ep9rt: Ep9.serve: TypeError: ep9_rt: the internal record ep9:serve has no function {name}\n"
+        )
+    };
+    let (_, out) = r.out.split_once('\n').expect("the listening line");
+    assert_eq!(
+        (r.status, out),
+        (0, (report("settle") + &report("dispatch")).as_str())
+    );
+}
+
+/// S4: the options and their errors.
+#[test]
+fn s4_the_options() {
+    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+    let used = taken.local_addr().expect("an address").port();
+    let code = format!(
+        "const t = (o) => {{ try {{ Ep9.serve(o).stop(); print('ok'); }} catch (e) {{ print(e.name, e.code, e.message); }} }};
+         const fetch = () => new Response('x');
+         t(); t(1); t({{}}); t({{ fetch: 1 }});
+         for (const port of [-1, 1.5, 65536, '80', null, NaN]) t({{ fetch, port }});
+         t({{ fetch, port: 0, hostname: 'a.example' }});
+         t({{ fetch, port: 0, hostname: 1 }});
+         t({{ fetch, port: 0, hostname: 'localhost' }});
+         for (const v of [-1, 2 ** 30 + 1, 'x']) t({{ fetch, port: 0, maxBodyBytes: v }});
+         t({{ fetch, port: 0, headerTimeoutMs: 0 }});
+         t({{ fetch, port: 0, idleTimeoutMs: 2 ** 31 }});
+         t({{ fetch, port: {used} }});
+         // Each option is read once, in this order.
+         const order = [];
+         const o = new Proxy({{ fetch, port: 0 }}, {{ get(a, k) {{ order.push(k); return a[k]; }} }});
+         const s = Ep9.serve(o);
+         s.stop(); s.stop();
+         print(order.join());"
+    );
+    let r = run(&code, no_client);
+    drop(taken);
+    let want = format!(
+        "TypeError undefined Ep9.serve: the options must be an object\n\
+         TypeError undefined Ep9.serve: the options must be an object\n\
+         TypeError undefined Ep9.serve: fetch must be a function\n\
+         TypeError undefined Ep9.serve: fetch must be a function\n\
+         {}\
+         TypeError undefined Ep9.serve: hostname must be an IP address or \"localhost\", not \"a.example\"\n\
+         TypeError undefined Ep9.serve: hostname must be a string\n\
+         ok\n\
+         {}\
+         TypeError undefined Ep9.serve: headerTimeoutMs must be an integer from 1 to 2147483647\n\
+         TypeError undefined Ep9.serve: idleTimeoutMs must be an integer from 1 to 2147483647\n\
+         Error EADDRINUSE listen EADDRINUSE: address already in use 127.0.0.1:{used}\n\
+         fetch,port,hostname,maxBodyBytes,headerTimeoutMs,idleTimeoutMs\n",
+        "TypeError undefined Ep9.serve: port must be an integer from 0 to 65535\n".repeat(6),
+        "TypeError undefined Ep9.serve: maxBodyBytes must be an integer from 0 to 1073741824\n"
+            .repeat(3),
+    );
+    assert_eq!((r.status, r.out.as_str()), (0, want.as_str()));
+}
+
+/// S4: 2 servers at once, each with its own handler and `this`; one stops, the other goes on;
+/// the id of the stopped one is given again. User code cannot clear the sweep timer.
+#[test]
+fn s4_two_servers() {
+    let r = run(
+        "const make = (name) => {
+           const o = { name, port: 0, fetch(req) {
+             if (req.url.endsWith('/next')) { servers.b.stop(); servers.c = make('c'); }
+             if (req.url.endsWith('/stop')) servers[this.name].stop();
+             return new Response(this.name);
+           } };
+           const s = Ep9.serve(o);
+           print('listening ' + s.port);
+           return s;
+         };
+         const servers = {};
+         servers.a = make('a');
+         servers.b = make('b');
+         for (let id = 0; id < 1000; id++) clearTimeout(id);",
+        |buf| {
+            let (a, b) = (port(&buf, 0), port(&buf, 1));
+            assert!(get(a, "/").ends_with("\na"));
+            assert!(get(b, "/").ends_with("\nb"));
+            assert!(get(a, "/next").ends_with("\na"));
+            let c = port(&buf, 2);
+            assert!(get(c, "/").ends_with("\nc"));
+            assert!(ask(b, "x").is_err(), "b is closed");
+            assert!(get(c, "/stop").ends_with("\nc"));
+            assert!(get(a, "/stop").ends_with("\na"));
+        },
+    );
+    assert_eq!(r.status, 0, "{}", r.out);
+    assert!(r.sweep, "the servers have their timer: {}", r.out);
+}
+
+/// S5, F8: 5 pipelined requests of 1 read give 1 write; the last one stops the server.
+#[test]
+fn s5_one_write_for_a_batch() {
+    let r = run(
+        "const s = Ep9.serve({ port: 0, fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/4') s.stop();
+           return path === '/2' ? Promise.resolve(new Response(path)) : new Response(path);
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            let five = (0..5)
+                .map(|i| format!("GET /{i} HTTP/1.1\r\nHost: h\r\n\r\n"))
+                .collect::<String>();
+            let got = ask(p, &five).expect("5 answers");
+            let bodies = got
+                .split("\r\n\r\n")
+                .skip(1)
+                .map(|s| &s[..2])
+                .collect::<Vec<&str>>();
+            assert_eq!(bodies, ["/0", "/1", "/2", "/3", "/4"]);
+            assert_eq!(got.matches("Connection: close").count(), 1, "{got}");
+        },
+    );
+    assert_eq!(r.status, 0, "{}", r.out);
+    assert_eq!(r.flushes, 1);
+}

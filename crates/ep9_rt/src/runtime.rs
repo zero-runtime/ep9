@@ -156,6 +156,7 @@ impl Runtime {
             terminate: isolate.terminate_handle(),
             vm: RefCell::default(),
             patterns: RefCell::default(),
+            serve: crate::serve::State::default(),
         });
         state::install(Rc::clone(&shared))?;
         trace.mark("bootstrap");
