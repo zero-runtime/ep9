@@ -1,0 +1,28 @@
+before: 123 123 123 
+Request: function
+desc: ["function",true,false,true,true]
+after the lazy global: 123 123 123 
+write: x23 x23 x23 
+data to accessor: 223 423 623 
+accessor to data: 723 723 723 
+read-only: TypeError 723 723 723 
+delete: 72- 72- 72- 
+add again: 72n 72n 72n 
+order: ["aa","bb","cc"]
+Headers Response: ["function","function",true]
+overwrite Response: ["number","function"]
+typeof undefined: ["undefined",true,3]
+undefined in eval: [true,"undefined"]
+undefined write: undefined
+undefined strict write: TypeError: Cannot assign to read only property 'undefined' of object '#<Object>'
+with: 4
+delete undefined: false
+let undefined in a script: SyntaxError
+not enumerable: [false,"72n 72n 72n "]
+for-in: ["function",true,true,["aa","bb","zg","zh","zi"]]
+spread: ["function","h","i",7,true,true,["aa","bb","zg","zh","zi"]]
+assign: ["function","h","i",7,true,["aa","bb","zg","zh","zi"]]
+through an heir: ["7hi 7hi 7hi ","function","7hi 7hi 7hi ","7Hi 7Hi 7Hi ",false,true,"72n 72n 72n "]
+after an heir: ["function","H","i","72n 72n 72n ","undefined",["aa","bb","zg","zh"]]
+console: ["H","function","H","j",["aa","bb","zg","zh","zj"]]
+all: ["function true false true","function true false true","function true false true","function true false true","function true false true","function true false true","function true false true","object true false true","function true true true","function true false true"]
