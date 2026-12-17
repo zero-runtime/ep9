@@ -1,6 +1,6 @@
 //! The iterator result object `{ value, done }` (§7.4.14) of every maker: the array, string,
-//! TypedArray, Map, Set and matchAll iterators, the iterator helpers, generators, async
-//! generators and async-from-sync iterators.
+//! TypedArray, Map, Set, matchAll and Intl segment iterators, the iterator helpers, generators,
+//! async generators and async-from-sync iterators (`for await`, `yield*`, Array.fromAsync).
 //! Each takes the kept shape of the current realm (ITER-RESULT-SHAPE, hono lever L5:
 //! `ep9_vm` `object::new_iter_result`, `Cx::create_iterator_result`; FASTDIFF row
 //! `iter-result`).
@@ -557,6 +557,16 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
             6,
         ),
         (
+            "Array.fromAsync: the mapper throws, the sync iterator has no return",
+            "Object.defineProperty(P0, 'then', { configurable: true, get: function () { if (Object.hasOwn(this, 'done')) log('get then:', show(this)); } }); Array.fromAsync(['d'], function () { throw 'mapper'; }).catch(function (e) { log('got', e); });",
+            &[
+                "get then: value=\"d\" wec, done=false wec",
+                "get then: value=undefined wec, done=true wec",
+                "got mapper",
+            ],
+            3,
+        ),
+        (
             "for-of, spread, destructuring and Array.from",
             "var A = makers(globalThis); for (var n in A) { var s = []; for (var v of A[n]()) s.push(txt(v)); var [x, y] = A[n](); log(n, s, txt([...A[n]()]), txt(Array.from(A[n]())), txt(x), txt(y)); }",
             &[
@@ -958,6 +968,55 @@ fn a_result_belongs_to_the_realm_of_its_maker() {
             6,
         ),
         (
+            "Array.fromAsync of 2 realms, then a mapper that throws",
+            "var other = createRealm(), P1 = other.Object.prototype, A = makers(globalThis), B = makers(other); function of(r) { return gpo(r) === P0 ? 'A' : gpo(r) === P1 ? 'B' : '?'; } var nextB = other.Function('it', 'return it.next();'), nextA = function (it) { return it.next(); }; [[P0, 'A'], [P1, 'B']].forEach(function (p) { Object.defineProperty(p[0], 'then', { configurable: true, get: function () { if (Object.hasOwn(this, 'done')) log(p[1], of(this), this.value, this.done); } }); }); var thrower = function () { throw 'mapper'; }; Array.fromAsync(['a']).then(function () { return other.Array.fromAsync(['b']); }).then(function () { return Array.fromAsync(other.Array.of('c')); }).then(function () { return other.Array.fromAsync(['d'], thrower); }).catch(function (e) { log(e); return Array.fromAsync(other.Array.of('e'), thrower); }).catch(function (e) { log('end', e); });",
+            &[
+                "A A a false",
+                "A A undefined true",
+                "B B b false",
+                "B B undefined true",
+                "A A c false",
+                "A A undefined true",
+                "B B d false",
+                "B B undefined true",
+                "mapper",
+                "A A e false",
+                "A A undefined true",
+                "end mapper",
+            ],
+            18,
+        ),
+        (
+            "for await of 2 realms, to the end and with a break",
+            "var other = createRealm(), P1 = other.Object.prototype, A = makers(globalThis), B = makers(other); function of(r) { return gpo(r) === P0 ? 'A' : gpo(r) === P1 ? 'B' : '?'; } var nextB = other.Function('it', 'return it.next();'), nextA = function (it) { return it.next(); }; [[P0, 'A'], [P1, 'B']].forEach(function (p) { Object.defineProperty(p[0], 'then', { configurable: true, get: function () { if (Object.hasOwn(this, 'done')) log(p[1], of(this), this.value, this.done); } }); }); var src = 'return (async function () { for await (var v of [1]) ; for await (var v of [2]) break; })'; var fa = Function(src)(), fb = other.Function(src)(); fa().then(fb).then(fa).then(function () { log('end'); });",
+            &[
+                "A A 1 false",
+                "A A undefined true",
+                "A A 2 false",
+                "A A undefined true",
+                "B B 1 false",
+                "B B undefined true",
+                "B B 2 false",
+                "B B undefined true",
+                "A A 1 false",
+                "A A undefined true",
+                "A A 2 false",
+                "A A undefined true",
+                "end",
+            ],
+            21,
+        ),
+        (
+            "Intl segment iterators of 2 realms",
+            "var other = createRealm(), P1 = other.Object.prototype, A = makers(globalThis), B = makers(other); function of(r) { return gpo(r) === P0 ? 'A' : gpo(r) === P1 ? 'B' : '?'; } var nextB = other.Function('it', 'return it.next();'), nextA = function (it) { return it.next(); }; function mk(g) { return new g.Intl.Segmenter('en').segment('abcde')[Symbol.iterator](); } var a = mk(globalThis), b = mk(other), na = a.next, nb = b.next; function t(r) { return of(r) + (r.done ? '.' : r.value.segment); } for (var i = 0; i < 3; i++) log(t(a.next()), t(b.next()), t(nb.call(a)), t(na.call(b)), t(a.next()), t(b.next()));",
+            &[
+                "Aa Ba Bb Ab Ac Bc",
+                "Ad Bd Be Ae A. B.",
+                "A. B. B. A. A. B.",
+            ],
+            18,
+        ),
+        (
             "next of the other realm on an iterator of this realm",
             "var other = createRealm(), P1 = other.Object.prototype, A = makers(globalThis), B = makers(other); function of(r) { return gpo(r) === P0 ? 'A' : gpo(r) === P1 ? 'B' : '?'; } var nextB = other.Function('it', 'return it.next();'), nextA = function (it) { return it.next(); }; ['array', 'string', 'typed', 'map', 'set', 'matchAll', 'helperMap'].forEach(function (n) { var a = A[n](), b = B[n](), na = a.next, nb = b.next; log(n, of(nb.call(a)), of(na.call(b)), of(na.call(a)), of(nb.call(b))); });",
             &[
@@ -1016,7 +1075,7 @@ const MAX_BYTES: f64 = 48.0;
 /// The size of a result: one `next()` of a finished array iterator makes one result and nothing
 /// else. With the fast paths off, and before ITER-RESULT-SHAPE, it takes 56 bytes (4 slots).
 /// Measured as the difference between 200,000 and 100,000 calls of the same loop, so the
-/// script's own cells cancel out; the heap counts whole holes, so a count is good to 1 byte.
+/// script's own cells cancel out; the heap counts whole holes, so it prints 57.1 for 56.
 #[test]
 fn a_result_takes_at_most_48_bytes() {
     let one = "var it = [].values(); it.next(); for (var i = 0; i < 100000; i++) it.next();";

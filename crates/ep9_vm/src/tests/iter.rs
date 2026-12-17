@@ -998,24 +998,32 @@ fn a_result_has_the_prototype_of_the_current_realm() {
     });
 }
 
-/// The root of the 2-slot objects of %Object.prototype% has [`shape::MAX_TRANSITIONS`] live
-/// children: there is no place for `value`, so there is no kept shape, and the spec steps make
-/// the object. The slot counts the results to the next try; a try after a GC that freed a place
-/// keeps the shape.
+/// A step of the fill has no free place: the root of the 2-slot objects of %Object.prototype% has
+/// [`shape::MAX_TRANSITIONS`] live children (no place for `value`), or the shape `{ value }` has
+/// them (no place for `done`). So there is no kept shape, and the spec steps make the object.
+/// The slot counts the results to the next try; a try after a GC that freed a place keeps the
+/// shape.
 #[test]
 fn a_full_shape_root_gives_no_kept_shape() {
-    each_isolate(|iso| {
+    fn check(iso: &mut Isolate, value_first: bool) {
         iso.with_cx(|cx| {
             let rt: &Runtime = cx.inner().rt();
             let proto = rt.root(Root::ObjectPrototype);
+            let d = object::attr::DEFAULT;
             let n = shape::MAX_TRANSITIONS + 6;
             let live = object::new_list(rt, n, UNDEFINED);
             for i in 0..n {
                 let o = object::new_object_with_capacity(rt, proto, 2);
                 object::list_set(rt, live, i, o);
-                let key = crate::atoms::intern_str(rt, &format!("first{i}"));
-                object::own_define(rt, o, key, int32_bits(1), object::attr::DEFAULT);
+                if value_first {
+                    object::own_define(rt, o, rt.atom(Atom::ValueKey), int32_bits(0), d);
+                    assert!(!shape::is_dictionary(shape::shape_of(o)), "{{ value }}");
+                }
+                let key = crate::atoms::intern_str(rt, &format!("key{i}"));
+                object::own_define(rt, o, key, int32_bits(1), d);
             }
+            let last = shape::shape_of(object::list_get(live, n - 1));
+            assert!(shape::is_dictionary(last), "no free place for the last key");
             let retry = shape::ITER_RESULT_RETRY;
             let left = || shape::kept_iter_result_shape(rt);
             assert_eq!(shape::iter_result_shape(rt), None);
@@ -1030,7 +1038,7 @@ fn a_full_shape_root_gives_no_kept_shape() {
             }
             assert_eq!(left(), int32_bits(0));
             assert_eq!(shape::iter_result_shape(rt), None);
-            assert_eq!(left(), int32_bits(retry), "the root is still full");
+            assert_eq!(left(), int32_bits(retry), "there is still no free place");
             assert_eq!(object::list_len(live), n);
             for i in 0..n {
                 object::list_set(rt, live, i, UNDEFINED);
@@ -1046,7 +1054,9 @@ fn a_full_shape_root_gives_no_kept_shape() {
             Ok(())
         })
         .unwrap();
-    });
+    }
+    each_isolate(|iso| check(iso, false));
+    each_isolate(|iso| check(iso, true));
 }
 
 /// Field representations: user objects `{ value: 1, done: 2 }` come first, so the bits of both
