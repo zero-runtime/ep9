@@ -22,8 +22,8 @@ use std::time::Duration;
 use ep9_vm::{Cx, HostFn, JsArray, JsResult, Local};
 
 use super::headers::{
-    host_copy_list, host_find_pair, host_header_name, host_header_value, host_is_token,
-    host_set_pair, host_well_formed, host_wide_at,
+    host_find_pair, host_header_name, host_header_value, host_is_token, host_set_pair,
+    host_well_formed, host_wide_at,
 };
 use super::request::host_request_url;
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
@@ -547,78 +547,6 @@ fn find_pair_gives_the_lib_contract() {
     });
 }
 
-#[test]
-fn copy_list_gives_the_lib_contract() {
-    use El::{N, S, Undef};
-    in_time(|gc_stress| {
-        with_cx_of(gc_stress, |cx| {
-            let abc = [S("a"), S("1"), S("b"), S("a b"), S("a"), S("\u{e9}")];
-            let rows: Vec<(&[El], Option<El>, bool)> = vec![
-                // A copy.
-                (&abc, None, true),
-                (&abc[..4], None, true),
-                (&abc[..2], None, true),
-                (&[], None, true),
-                // An empty value at each place.
-                (&[S("a"), S(""), S("b"), S("2")], None, false),
-                (
-                    &[S("a"), S("1"), S("b"), S(""), S("c"), S("3")],
-                    None,
-                    false,
-                ),
-                (&[S("a"), S("1"), S("b"), S("")], None, false),
-                // An element that is no string.
-                (&[N(1.0), S("1"), S("b"), S("2")], None, false),
-                (&[S("a"), S("1"), S("b"), Undef], None, false),
-                // A length that is not the real one, or is no even whole number.
-                (&abc, Some(N(0.0)), false),
-                (&abc, Some(N(4.0)), false),
-                (&abc, Some(N(8.0)), false),
-                (&abc, Some(N(5.0)), false),
-                (&abc, Some(N(-2.0)), false),
-                (&abc, Some(N(f64::NAN)), false),
-                (&abc, Some(N(f64::INFINITY)), false),
-                (&abc, Some(S("6")), false),
-                (&abc, Some(Undef), false),
-            ];
-            let func = cx.new_builtin_closure(host_copy_list, "host", 2, Local::undefined());
-            for (i, (list, length, copied)) in rows.into_iter().enumerate() {
-                let a = array_of(cx, list)?;
-                let before = elements(cx, a)?;
-                let length = local_of(cx, length.unwrap_or(N(list.len() as f64)))?;
-                let r = cx.call(func, Local::undefined(), &[a.into(), length])?;
-                if copied {
-                    // Another array with the same elements: a change of one is not in the other.
-                    let c = r.as_array().expect("an array");
-                    assert_eq!(elements(cx, c)?, before, "row {i}");
-                    cx.create_data_property_index_or_throw(c, 0, Local::number(7.0))?;
-                } else {
-                    assert_eq!(r.as_number(), Some(0.0), "row {i}");
-                }
-                assert_eq!(elements(cx, a)?, before, "row {i}: the list changed");
-            }
-            // 32 pairs are copied; 33 and 129 are not.
-            for (pairs, copied) in [(32, true), (33, false), (129, false)] {
-                let a = array_of(cx, &long(pairs))?;
-                let args = [a.into(), Local::number(2.0 * pairs as f64)];
-                let r = cx.call(func, Local::undefined(), &args)?;
-                match r.as_array() {
-                    Some(c) if copied => assert_eq!(elements(cx, c)?, elements(cx, a)?),
-                    _ => assert_eq!((r.as_number(), copied), (Some(0.0), false), "{pairs} pairs"),
-                }
-            }
-            // A list that is no object, and one that is no Array.
-            let like = cx.new_object();
-            cx.create_data_property_or_throw(like, "length", Local::number(0.0))?;
-            for list in [Local::number(1.0), like.into()] {
-                let r = cx.call(func, Local::undefined(), &[list, Local::number(0.0)])?;
-                assert_eq!(r.as_number(), Some(0.0));
-            }
-            Ok(())
-        })
-    });
-}
-
 /// Runs the eval code `code` on a runtime of a thread with a large stack (with `gc_stress`,
 /// the heap of `ep9rt --gc-stress`) under the watchdog; the output and the exit status.
 fn run(code: &str, gc_stress: bool) -> (String, u8) {
@@ -1005,8 +933,8 @@ fn patched_built_ins_do_not_change_results() {
 
 /// A patch of a built-in after the first read of `Headers` does not reach a set, a record or a
 /// copy: `go` gives the same texts before and after the patches, and no patch is called. With a
-/// setter at `Array.prototype[0]`, only a set on an empty Headers and a copy of 3 pairs are run:
-/// the stores of the JS steps (convertRecord) call such a setter.
+/// setter at `Array.prototype[0]`, only a set on an empty Headers is run: the stores of the JS
+/// steps (convertRecord) call such a setter.
 const PATCHED_LATER: &str = r#"const go = () => {
   const out = [];
   const add = (v) => { out[out.length] = v; };
@@ -1043,12 +971,10 @@ const after = go();
 print(calls, before === after);
 print(after);
 const h = new Headers();
-const three = new Headers({ a: '1', b: '2', c: '3' });
 Object.defineProperty(Array.prototype, 0, { get: patched, set: patched, configurable: true });
 h.set('X-A', ' 1 ');
-const copy = new Headers(three);
 delete Array.prototype[0];
-print(calls, JSON.stringify([...h]), JSON.stringify([...copy]));
+print(calls, JSON.stringify([...h]));
 "#;
 
 #[test]
@@ -1061,7 +987,7 @@ fn patched_built_ins_after_the_first_read() {
     check(
         PATCHED_LATER,
         &format!(
-            "0 true\n[{lists},\"{wide}\",\"{name}\",\"{wide}\",\"{symbol}\"]\n0 [[\"x-a\",\"1\"]] [[\"a\",\"1\"],[\"b\",\"2\"],[\"c\",\"3\"]]\n"
+            "0 true\n[{lists},\"{wide}\",\"{name}\",\"{wide}\",\"{symbol}\"]\n0 [[\"x-a\",\"1\"]]\n"
         ),
     );
 }

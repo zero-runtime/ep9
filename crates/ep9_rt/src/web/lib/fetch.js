@@ -46,8 +46,6 @@
 //   n.findPair(list, length, name)  the index of the only pair of `name` in the flat list, or -1
 //                     when there is none; -2 = the JS steps must run (a name that is not valid, or
 //                     is in the list more than once, or a long list)
-//   n.copyList(list, length)  a new array with the elements of the flat list; 0 = the JS steps must
-//                     run (an empty value, or a long list)
 //   n.requestUrl(s, any)  the href of the URL s (s itself when equal); 0 when s does not
 //                     parse; 1 when it has a user name or password and `any` is false
 //   n.encode(s)       a Uint8Array of exact size with the UTF-8 bytes of s (web/encoding.rs)
@@ -231,18 +229,14 @@
       }
       if (s !== null) {
         const list = s.list;
-        // 2 pairs or more: one host call. On 0 (and for a shorter list) the loop makes the copy.
-        let out = list.length >= 4 ? n.copyList(list, list.length) : 0;
-        if (out === 0) {
-          out = [];
-          for (let i = 0; i < list.length; i += 2) {
-            const value = list[i + 1];
-            // undici copies entriesList: one joined value per name, which fill then trims. The
-            // trim changes a join only when it ends in an empty value (", " or "; " at the end).
-            if (value === '') return combineList(list);
-            out[i] = list[i];
-            out[i + 1] = value;
-          }
+        const out = [];
+        for (let i = 0; i < list.length; i += 2) {
+          const value = list[i + 1];
+          // undici copies entriesList: one joined value per name, which fill then trims. The
+          // trim changes a join only when it ends in an empty value (", " or "; " at the end).
+          if (value === '') return combineList(list);
+          out[i] = list[i];
+          out[i + 1] = value;
         }
         cleanList = out;
         return out;
