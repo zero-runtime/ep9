@@ -47,6 +47,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // The process permit (doc 13 L-P), once, before the first isolate: T1 only with a T1 flag.
+    if let Err(msg) = ep9_tier::set_permit(permit_of(tier)) {
+        eprintln!("ep9: {msg}");
+        return ExitCode::from(run::EXIT_USAGE);
+    }
     match exec_of(tier) {
         Ok(exec) => run::set_exec(exec),
         Err(msg) => {
@@ -68,6 +73,16 @@ fn exec_of(tier: args::Tier) -> Result<ep9_vm::ExecOptions, &'static str> {
     ep9_tier::exec_options(ep9_vm::ExecOptions::default().preset(), tier.flags)
 }
 
+/// The process permit of a run with the T1 flags `tier` (doc 13 L-P): every producer of the
+/// build with a T1 flag, else none (T1 stays OFF by default).
+fn permit_of(tier: args::Tier) -> ep9_tier::Permit {
+    if tier.flags.on() {
+        ep9_tier::Permit::BUILD
+    } else {
+        ep9_tier::Permit::NONE
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,9 +97,12 @@ mod tests {
 
     /// Default OFF (W1-7 done line 4): a run with no T1 flag gets `ExecOptions::default()`, the
     /// options of `Isolate::new` before the flags. A T1 flag gives other options (a build with
-    /// T1) or an error (a build with no T1).
+    /// T1) or an error (a build with no T1). It sets the permit that `main` gives a T1 flag
+    /// first (the one set of this test process).
     #[test]
     fn no_tier_flag_gives_the_default_options() {
+        ep9_tier::set_permit(permit_of(tier_of(&["--force-tier=baseline", "x.js"])))
+            .expect("the one set of this test process");
         let default = Ok(ep9_vm::ExecOptions::default());
         assert_eq!(exec_of(tier_of(&["x.js"])), default);
         assert_eq!(exec_of(args::Tier::default()), default);
@@ -93,6 +111,28 @@ mod tests {
             &["--tier=baseline", "x.js"][..],
         ] {
             assert_ne!(exec_of(tier_of(a)), default, "{a:?}");
+        }
+    }
+
+    /// C-P1, the permit of a run (doc 13 L-P, M-R2): no T1 flag gives none, a T1 flag gives
+    /// every producer of the build. It reads no process permit. In the jitless ep9 (the
+    /// feature-matrix jitless cell) a T1 flag gives none: this fails if `ep9_tier/jit` comes
+    /// back into that build by feature unification.
+    #[test]
+    fn the_permit_of_a_run() {
+        use ep9_tier::Permit;
+        assert_eq!(permit_of(args::Tier::default()), Permit::NONE);
+        assert_eq!(permit_of(tier_of(&["x.js"])), Permit::NONE);
+        let force = permit_of(tier_of(&["--force-tier=baseline", "x.js"]));
+        assert_eq!(force, Permit::BUILD);
+        assert_eq!(
+            permit_of(tier_of(&["--tier=baseline", "x.js"])),
+            Permit::BUILD
+        );
+        #[cfg(not(feature = "jit"))]
+        {
+            assert_eq!(Permit::BUILD, Permit::NONE);
+            assert!(!force.allows_t1());
         }
     }
 }

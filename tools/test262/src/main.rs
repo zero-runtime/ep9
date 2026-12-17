@@ -269,12 +269,23 @@ fn force_tier(v: &str) -> Result<bool, String> {
     }
 }
 
+/// The T1 permit of this process (doc 13 L-P): the first forced entry sets it
+/// (`Permit::BUILD`), before any isolate of the process (the coordinator and each worker
+/// process). An error if something read the permit first.
+fn t1_permit() -> Result<(), String> {
+    static SET: std::sync::OnceLock<Result<(), &'static str>> = std::sync::OnceLock::new();
+    (*SET.get_or_init(|| ep9_tier::set_permit(ep9_tier::Permit::BUILD)))
+        .map_err(|e| format!("--force-tier baseline: {e}"))
+}
+
 /// The options of a forced-tier run: `ep9_tier::exec_options` of the preset with the forced
-/// tier, with the feedback mode `feedback`. An error if the build or the preset has no T1.
+/// tier, with the feedback mode `feedback`. An error if the build or the preset has no T1. It
+/// sets the process permit first ([`t1_permit`]).
 fn forced_exec(
     preset: ep9_vm::Preset,
     feedback: ep9_vm::Feedback,
 ) -> Result<ep9_vm::ExecOptions, String> {
+    t1_permit()?;
     let force = ep9_tier::TierFlags {
         force: true,
         ..ep9_tier::TierFlags::OFF
@@ -510,6 +521,7 @@ mod tests {
         assert_eq!(t, TierFlags::OFF);
         let (w, t) = super::parse_worker_args(&[]).unwrap();
         assert_eq!((w.exec, t), (ExecOptions::default(), TierFlags::OFF));
+        super::t1_permit().expect("the T1 permit of the test process");
         match ep9_tier::exec_options(Preset::JIT, force) {
             Ok(want) => {
                 let (o, t) =
