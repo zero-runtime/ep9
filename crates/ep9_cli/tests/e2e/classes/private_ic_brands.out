@@ -1,0 +1,14 @@
+4950 50 2
+1 true false false
+2 true false false
+3 true false false
+RangeError negative: -1
+TypeError Receiver must be an instance of class Account
+TypeError Receiver must be an instance of class Account
+TypeError '#readOnly' was defined without a setter
+TypeError Receiver must be an instance of class Account
+4950 1
+own1 true
+own1 true
+own1 true
+8
