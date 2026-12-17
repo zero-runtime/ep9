@@ -296,7 +296,10 @@ const MAX_LIST: f64 = 4_294_967_294.0;
 /// The length `v` of a flat list of pairs: an even whole number, else `None`.
 fn list_length(v: Local<'_>) -> Option<u64> {
     let n = v.as_number()?;
-    ((0.0..=MAX_LIST).contains(&n) && n % 2.0 == 0.0).then_some(n as u64)
+    // The cast is exact for a whole number of this range. Integers test the parity: a float `%`
+    // by a power of 2 becomes a fused multiply-add or a call of `fmod` (H36; fp-check).
+    let len = n as u64;
+    ((0.0..=MAX_LIST).contains(&n) && len as f64 == n && len % 2 == 0).then_some(len)
 }
 
 /// `n.setPair(list, length, name, value)`: the steps of `Headers.set` on the flat list `list` of
