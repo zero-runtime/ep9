@@ -57,9 +57,9 @@
 //! | `call::run_resumed` (generator resume) | around the nested run |
 //! | `abi/jobs.rs` NewPromiseResolveThenableJob, NewPromiseReactionJob | around the whole job (GetFunctionRealm(then), §27.2.2.2; GetFunctionRealm(handler) when the handler is not empty, §27.2.2.1) |
 //!
-//! Caches that hold a realm value: the function shape caches (`shape::function_shape`, its
-//! generator and async forms) check the prototype on each hit, and [`switch`] empties them
-//! (`shape::clear_realm_caches`), so they hold only a shape of the current realm and keep no
+//! Caches that hold a realm value: the shape caches (`shape::function_shape`, its generator and
+//! async forms, `shape::iter_result_shape`) check the prototype on each hit, and [`switch`]
+//! empties them (`shape::clear_realm_caches`), so they hold no shape of another realm and keep no
 //! other realm live. Feedback vectors belong to one FunctionInfo, whose functions are all of
 //! one realm. Template objects (GetTemplateObject, `interp/slow/literal.rs`) too, and their
 //! lifetime follows the realm: the realm that made one owns it (`realmf::TEMPLATES`,
@@ -285,7 +285,7 @@ pub(crate) fn create(cx: &mut Cx) -> conv::Res<u64> {
 
 /// Makes `realm` the current realm (V8-A10): writes its global object, lexical record, every
 /// intrinsic of its intrinsics list and the record itself into the current-realm roots, the
-/// builtin intrinsic slots and `%Symbol.prototype%`, empties the function shape caches
+/// builtin intrinsic slots and `%Symbol.prototype%`, empties the realm's shape caches
 /// (`shape::clear_realm_caches`), and sets `Cx::realm` and `Cx::global_this`. About 68
 /// stores; no allocation, no GC point.
 #[cold]

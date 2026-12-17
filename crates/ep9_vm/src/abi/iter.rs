@@ -232,9 +232,9 @@ impl<'s> Cx<'s> {
     /// CreateIteratorResultObject(value, done) (§7.4.14): a new ordinary object of the current
     /// realm's `%Object.prototype%` with the own data properties `value` and `done`, in this
     /// order, both writable, enumerable and configurable. It runs no user code and cannot throw.
-    /// Every result of a realm has one shape, also the results of the engine's own iterators and
-    /// generators (`object::new_iter_result`), so an inline cache on `done` and `value` sees one
-    /// shape. GC point.
+    /// The results of a realm have one shape, also those of the engine's own iterators and
+    /// generators, so an inline cache sees one shape; but not while `object::new_iter_result` runs
+    /// the spec steps (no free place in the shape tree, or the fast paths off). GC point.
     pub fn create_iterator_result(
         &mut self,
         value: impl Into<Local<'s>>,

@@ -265,8 +265,8 @@ mod root {
     /// first async generator function).
     pub const ASYNC_GENERATOR_FUNCTION_SHAPE: usize = 4;
     pub const COUNT: usize = 6; // the last one is `ITER_RESULT_SHAPE`, below `install_keep`
-    /// The first function shape cache slot: the slots from here to [`COUNT`] hold a shape
-    /// over a prototype of the current realm (`clear_realm_caches`).
+    /// The first realm cache slot: a slot from here to [`COUNT`] is undefined or holds a shape over
+    /// a prototype of the current realm (`clear_realm_caches`); the last one can hold an int32 too.
     pub const FIRST_REALM_CACHE: usize = FUNCTION_SHAPE;
 }
 
@@ -1592,7 +1592,7 @@ pub(crate) fn generator_function_shape(rt: &Runtime) -> u64 {
 
 /// Empties the realm's shape caches ([`function_shape`], [`generator_function_shape`],
 /// [`async_function_shape`], [`async_generator_function_shape`], [`iter_result_shape`]): the
-/// realm switch (`realm::switch`) calls it, so a cache holds only a shape of the current realm.
+/// realm switch (`realm::switch`) calls it, so each shape in a cache is of the current realm.
 /// A cache that kept the shape of the last realm that made a function or a result would keep
 /// that realm live (shape -> PROTO_INFO -> its prototype -> its REALM record) after nothing
 /// else holds it. A hit checks the prototype, so this is not needed for correct prototypes.

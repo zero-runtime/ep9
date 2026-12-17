@@ -3,7 +3,7 @@
 //! `%MapIteratorPrototype%` and `%SetIteratorPrototype%` (`IntrinsicId` 52-61).
 //!
 //! ```text
-//! this file: the table, AddEntriesFromIterable, CreateIteratorResultObject
+//! this file: the table, AddEntriesFromIterable
 //!   collections/map.rs   Map, Map.groupBy, Map.prototype, %MapIteratorPrototype%.next,
 //!                        the upsert methods (getOrInsert, getOrInsertComputed)
 //!   collections/set.rs   Set, Set.prototype, %SetIteratorPrototype%.next, the Set methods
