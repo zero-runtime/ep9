@@ -104,10 +104,6 @@ fn flow(
                     lp.net_write(id, &out);
                     lp.net_finish(id);
                 }
-                Next::Close => {
-                    lp.net_write(id, &out);
-                    lp.net_close(id);
-                }
             }
             return;
         }
@@ -429,7 +425,7 @@ fn a_stopping_server_drains() {
     let t = b.at(0);
     assert_eq!(
         b.http.after_answer(2, t, &mut b.wrote),
-        Some(Next::Close),
+        Some(Next::Refused),
         "the second pipelined request does not run"
     );
     // The half of a request comes to its end after the stop.
@@ -437,7 +433,7 @@ fn a_stopping_server_drains() {
     assert!(b.http.begin(3, 0));
     assert!(!b.http.asked(3, 0).expect("waits").keep_alive);
     b.http.answered(3, true);
-    assert_eq!(b.http.after_answer(3, t, &mut b.wrote), Some(Next::Close));
+    assert_eq!(b.http.after_answer(3, t, &mut b.wrote), Some(Next::Refused));
     assert!(b.http.least_timeout().is_some(), "connections are open");
     for id in 1..=3 {
         b.http.closed(id);

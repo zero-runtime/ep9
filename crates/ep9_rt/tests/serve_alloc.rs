@@ -216,6 +216,7 @@ fn window(mut opts: RuntimeOptions, requests: u32, trace: bool) -> u64 {
     let c1 = calls();
     TRACE.store(false, Ordering::Relaxed);
     assert_eq!(get(&mut s, "/stop", &mut buf), "stopping");
+    drop(s);
     let status = rx.recv_timeout(LIMIT).expect("the run ends");
     assert_eq!(status, 0);
     c1 - c0

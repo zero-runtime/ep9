@@ -458,6 +458,7 @@ fn pipelining(mode: Mode) {
         ("n?x", Some("close"))
     );
     c.at_eof();
+    drop(c);
     let end = s.stop();
     assert!(end.stderr.contains("boom throw"), "{}", end.stderr);
 }
@@ -999,6 +1000,7 @@ fn e19_response_headers() {
     let a = c.get("/close");
     assert_eq!((a.text(), a.header("connection")), ("close", Some("close")));
     c.at_eof();
+    drop(c);
     s.stop_clean();
 }
 
@@ -1012,11 +1014,13 @@ fn e19_protocol_forms() {
     assert!(a.text().contains("\"url\":\"http://127.0.0.1/info\""));
     assert_eq!(a.header("connection"), Some("close"));
     c.at_eof();
+    drop(c);
     // Connection: close of the client.
     let mut c = s.connect();
     c.send("GET /hi HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
     assert_eq!(c.answer().header("connection"), Some("close"));
     c.at_eof();
+    drop(c);
     // Expect: 100-continue.
     let mut c = s.connect();
     c.send("POST /text HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n");
@@ -1030,7 +1034,6 @@ fn e19_protocol_forms() {
 /// The last answer of a connection reaches a client that goes on sending: all its bytes, then a
 /// clean end and no reset.
 #[test]
-#[ignore = "fails until its fix: the review of W4-4, finding R2-5"]
 fn e19_the_last_answer_reaches_a_client_that_goes_on_sending() {
     let s = Server::routes();
     for i in 0..5 {
@@ -1324,6 +1327,8 @@ fn clean_stop(mode: Mode) {
         ("released", Some("close"))
     );
     waits.at_eof();
+    // Behind its last answer the server waits for the client to close (2 s with no byte).
+    drop((idle, waits, c));
     let end = s.end();
     assert_eq!((end.code, end.stderr.as_str()), (Some(0), ""));
 }
@@ -1345,6 +1350,7 @@ fn e16_a_half_read_request_is_answered_after_stop() {
     assert_eq!(d.get("/hi").text(), "Hi");
     assert_eq!(d.get("/stop").text(), "stopping");
     d.at_eof();
+    drop(d);
     body.send("world");
     head.send("TP/1.1\r\nHost: h\r\n\r\n");
     for (mut c, want) in [(body, "helloworld"), (head, "Hi")] {
@@ -1596,6 +1602,7 @@ fn bench_app(mode: Mode) {
     kept.send("DELETE /stop HTTP/1.1\r\nHost: h\r\n\r\n");
     assert_eq!(kept.answer().text(), "stopping");
     kept.at_eof();
+    drop(kept);
     let end = s.end();
     assert_eq!((end.code, end.stderr.as_str()), (Some(0), ""));
 }

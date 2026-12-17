@@ -14,8 +14,8 @@
 //!  on_sent     the out buffer is empty again: the     after_answer(id): release the request
 //!              timer starts; push Task::Io for a        Ready(seq)  a pipelined request is complete
 //!              request that waited for it               Resume      read again
-//!  on_close    the slot is free, its seq goes up        Refused     as in POLL
-//!                                                       Close       the last answer
+//!  on_close    the slot is free, its seq goes up        Refused     as in POLL, also behind the
+//!                                                                   last answer
 //!                                                     sending(id): the socket did not take all bytes
 //!                                                     sweep(now, age): the timers
 //! ```
@@ -24,8 +24,8 @@
 //!   connection slot (F2): a request allocates nothing. An accept allocates (the `Conn`).
 //! - The next pipelined request runs only when the bytes before it left (R40 3.4): a client that
 //!   does not read gets no more handlers. No timer runs while bytes are on their way.
-//! - A refused connection is not closed at once: a close with bytes that nobody read is a reset,
-//!   which can take the refusal from the client (RFC 9112 9.6).
+//! - A connection is not closed at once behind a refusal or its last answer: a close with bytes
+//!   that nobody read is a reset, which can take the end of them from the client (RFC 9112 9.6).
 //! - `seq` goes up at each answer and at each close. A request is named by (connection id,
 //!   `seq`): a late answer, or a read of a request that is gone, finds another `seq` (the net
 //!   ids are given again).
@@ -57,10 +57,10 @@ pub(crate) const FIELD: u32 = 1 << 26;
 /// The interim answer to `Expect: 100-continue` (`ep9_http::write_continue`).
 const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 
-/// A refused connection closes when no byte came for this long, or when the header timeout passed
-/// since the refusal.
+/// A refused connection, and one behind its last answer, closes when no byte came for this long, or
+/// when the header timeout passed since then.
 const DROP_IDLE: Duration = Duration::from_secs(2);
-/// The most bytes that are read and dropped behind a refusal.
+/// The most bytes that are read and dropped then.
 const DROP_MAX: usize = 16 << 20;
 
 /// The settings of one server.
@@ -97,7 +97,8 @@ enum Stage {
     Running,
     /// Its answer is written; its bytes are still here.
     Answered,
-    /// A refusal is written, at `at`: the input is dropped, `left` more bytes of it.
+    /// A refusal or the last answer is written, at `at`: the input is dropped, `left` more bytes of
+    /// it.
     Refused { at: Instant, left: usize },
 }
 
@@ -157,7 +158,7 @@ impl Open {
         }
     }
 
-    /// Its refusal is written: from now on its input is dropped.
+    /// Its refusal or its last answer is written: from now on its input is dropped.
     fn refuse(&mut self, now: Instant) {
         self.since = now;
         self.stage = Stage::Refused {
@@ -200,11 +201,9 @@ pub(crate) enum Next {
     Ready(u32),
     /// Read again.
     Resume,
-    /// The next request is refused, and the refusal is in the bytes: end the write side and read
-    /// on.
+    /// The last bytes of the connection: the answer said `Connection: close` or the server stops, or
+    /// the next request is refused and the refusal is in the bytes. End the write side and read on.
     Refused,
-    /// Close the connection after its bytes are written.
-    Close,
 }
 
 /// A request that runs, for the dispatch.
@@ -588,13 +587,9 @@ impl Http {
                 Next::Resume
             }
             Step::Ready => Next::Ready(0),
-            Step::Refused => {
+            Step::Refused | Step::Close => {
                 open.refuse(now);
                 Next::Refused
-            }
-            Step::Close => {
-                open.closing = true;
-                Next::Close
             }
         };
         slot.bump();

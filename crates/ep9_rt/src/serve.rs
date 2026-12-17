@@ -235,9 +235,6 @@ fn write_and_go_on(rt: &Shared, id: u32, bytes: &[u8], next: Option<Next>) {
             rt.lp.net_resume(id);
         }
         Some(Next::Refused) => rt.lp.net_finish(id),
-        Some(Next::Close) => {
-            rt.lp.net_close(id);
-        }
         None => rt.lp.net_watch(id),
     }
 }
