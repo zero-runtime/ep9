@@ -65,10 +65,10 @@ c++ -std=c++20 -O2 -DNDEBUG -DADA_INCLUDE_URL_PATTERN=0 -I "$S/include" \
 cc -std=c11 -O2 -Wall -Wextra -pedantic -I "$S/include" \
     -c tools/url-ref/ada_ref.c -o "$S/ada_ref.o"
 c++ "$S/ada.o" "$S/ada_ref.o" -o "$S/ada_ref"
-(cd crates/ep9_url && cargo build --locked --release --example urldiff)
-python3 -I tools/url-ref/run-b.py --urldiff crates/ep9_url/target/release/examples/urldiff \
+cargo build --locked --release -p ep9_url --example urldiff
+python3 -I tools/url-ref/run-b.py --urldiff target/release/examples/urldiff \
     --ada-ref "$S/ada_ref" --repo . --ucd <Unicode 17.0.0 dir> --out "$S/b-run"
-python3 -I tools/url-ref/run-chains.py --urldiff crates/ep9_url/target/release/examples/urldiff \
+python3 -I tools/url-ref/run-chains.py --urldiff target/release/examples/urldiff \
     --ada-ref "$S/ada_ref" --repo . --ucd <Unicode 17.0.0 dir> --out "$S/chains-run" \
     --node <node binary>                        # --node: also run (a) level 1
 ```
@@ -236,7 +236,7 @@ domains   [domainToASCII(d), domainToUnicode(d)] (node:url)
 
 ```sh
 python3 -I tools/url-ref/run-level2.py --ep9rt <ep9rt, release> --node <node binary> \
-    --urldiff crates/ep9_url/target/release/examples/urldiff --ada-ref "$S/ada_ref" \
+    --urldiff target/release/examples/urldiff --ada-ref "$S/ada_ref" \
     --repo . --level1 "$S/chains-run" --out "$S/level2-run"
 ```
 
@@ -456,8 +456,8 @@ Where the code and research 38 differ (the code is followed):
   reads the same all-sample comparison over every side: "(equal)" only when every measured
   sample of every side gives one value; else each value with its rounds. A refused or failed
   cell, or one without every measured round, has no number (no ns per URL, no ratio, no step).
-- The `[profile.release]` copy in `crates/ep9_url/Cargo.toml` and its rt-guards URLCRATE check are
-  in the tree since phase U1a (R38 section 4.1 places them there); U5c uses them as they are.
+- U5c ran with the `[profile.release]` copy of `crates/ep9_url/Cargo.toml` (R38 section 4.1, held
+  equal to the root one by rt-guards). Since the join (DL RT-JOIN) the root profile is in use.
 
 The licence of url-dataset, read at the pin: MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE_APACHE`;
 `package.json` "MIT"). The data is not copied into the repo, so `THIRD-PARTY-LICENSE` has no

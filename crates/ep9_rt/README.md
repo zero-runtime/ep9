@@ -3,9 +3,9 @@
 The ep9 runtime: an event loop with the Node phases, the turn, the keep table and a module
 loader, on the public `ep9_vm` API. The contract is ADR H40 (`docs/adr/H40-runtime-host-contract.md`).
 
-The crate has its own `[workspace]` and its own `Cargo.lock` until the join (stage 6). The root
-`Cargo.toml` lists `crates/ep9_rt` in `exclude`, so the root lock and the `ep9` binary do not
-change. The dev binary is `ep9rt`.
+The crate is a member of the root workspace since the join (stage 6). Two binaries start it with
+one command line (`src/cli.rs`): `ep9 run <file>` (`crates/ep9_cli/src/runtime.rs`; its default
+port is the env var `PORT`, else 3000) and the dev binary `ep9rt` (no default port).
 
 ## Commands
 
@@ -13,19 +13,20 @@ Run these from the repo root. Sync the 3 forks first (a missing path fails every
 
 ```sh
 bash scripts/sync-oxc.sh && bash scripts/sync-regress.sh && bash scripts/sync-icu4x.sh
-R="--manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target"
-cargo fmt --manifest-path crates/ep9_rt/Cargo.toml --check
+R="--locked -p ep9_rt"
+cargo fmt --all --check
 cargo clippy $R --all-targets -- -D warnings
 cargo test $R                          # debug
 cargo test $R --release                # release (panic = "abort", as ep9)
 cargo test $R --no-default-features    # jitless
-node .github/scripts/rt-guards.mjs     # lock, profiles, patches, deps and the H40 grep rules
+node .github/scripts/rt-guards.mjs     # the join, the deps and the H40 grep rules
 cargo xtask gc-lint crates/ep9_rt/src  # no Local or Args in Rust heap memory (H40 rule 3)
 cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mjs  # a hono server
+cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mjs  # the same, at PORT or 3000
 ```
 
-`--target-dir target` keeps one target tree: the root one.
+`crates/ep9_cli/tests/run.rs` runs the programs of `tests/e2e` and `tests/hono` through `ep9 run`.
 
 ## Stages
 
@@ -36,7 +37,7 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
 | 3 RT-NODE-A | node's syntax detection; `process`, `console`, `node:events`, `node:path`, `node:os`, `node:fs` (sync), `node:module`, `node:timers`; the exit events and node's exit codes | no |
 | 4 RT-NODE-B | `node:util`, `node:buffer`, async `fs`, the tokio reactor [W4-2: the tokio reactor (made at the first listen) and src/net/ (TCP) are built; DL RT-NET-DEPS] | no |
 | 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each [2026-12-16, RT S5: HH-2 built (`Isolate::set_import_meta_hook`); `import.meta` has `dirname`, `filename`, `main`, `resolve`, `url` (node's order; `src/module/meta.rs`)] | yes |
-| 6 RT-JOIN | a root member; `ep9 run` | yes |
+| 6 RT-JOIN | a root member; `ep9 run` (built; DL RT-JOIN) | yes |
 | M4 W6 P1 CLONE | `structuredClone` and `DOMException` (`src/clone/`, below) | no |
 | M4 W6 P2 EVT | EventTarget, Event, CustomEvent, MessageEvent (src/node/event_target.rs) | no |
 | M4 W7 P1 ENC | TextEncoder, TextDecoder (src/web/) | no |
@@ -356,8 +357,8 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
   an ES module throws `ERR_REQUIRE_ESM` until HH-4; of a built-in module until stage 3.
 - An `import` of a CommonJS module gets one default export, `module.exports` (named exports:
   stage 4; live bindings: HH-3).
-- `Cargo.lock` has the `oxc_resolver` graph; `lock-extra.txt` names each package of it that
-  the root lock does not have (`rt-guards.mjs` LOCK).
+- The root `Cargo.lock` has the `oxc_resolver` graph (the crate has no lock of its own:
+  `rt-guards.mjs` MEMBER).
 
 ## TextEncoder and TextDecoder (map M4 W7, piece P1 ENC)
 

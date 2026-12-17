@@ -6,8 +6,8 @@
 //! relative and absolute paths. Stage 2 (RT-PKG) adds package resolution (`oxc_resolver`), the
 //! `package.json` type and the CommonJS loader. Stage 3 (RT-NODE-A) adds node's syntax
 //! detection, the first `node:*` modules, the lazy globals `process` and `console`, the exit
-//! events and node's exit codes (`node/`). The dev binary is `ep9rt`. The `ep9` binary does not
-//! link this crate before the join (stage 6).
+//! events and node's exit codes (`node/`). The join (stage 6) makes the crate a root member: `ep9 run`
+//! (`ep9_cli`) and the dev binary `ep9rt` are the 2 binaries with its command line (`cli.rs`).
 //!
 //! ```text
 //!  Runtime ── Loop (timers, poll, check, close)   loop_/: no ep9_vm type
@@ -21,6 +21,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod cli;
 mod clone;
 mod error;
 mod globals;

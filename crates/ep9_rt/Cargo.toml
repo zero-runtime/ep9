@@ -1,23 +1,22 @@
 [package]
 name = "ep9_rt"
-version = "0.0.0"
-edition = "2024"
-rust-version = "1.99"
-publish = false
-license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
 description = "The ep9 runtime (lane L5, H40): the event loop, the turn and the module loader on the public ep9_vm API"
 
-# Own workspace until the join (lane L5 stage 6, H40): the root Cargo.toml lists "crates/ep9_rt"
-# in `exclude`, so the root Cargo.lock and the ep9 graph do not change. Cargo.lock here started as
-# a copy of the root lock (cargo dropped the packages this graph does not use); stage 2 added the
-# packages of oxc_resolver (lock-extra.txt names the ones the root lock does not have). The root
-# [workspace.package] and [workspace.lints] do not reach this workspace, so the 4 package keys
-# above are written out; the crate has #![forbid(unsafe_code)], so it needs no lint table.
-# .github/scripts/rt-guards.mjs keeps the lock versions, the 2 profile tables and the patch table
-# equal to the root ones.
-[workspace]
+# A member of the root workspace since the join (lane L5 stage 6, H40; DL RT-JOIN). Before it this
+# file had its own [workspace], profiles and patch table, and its own Cargo.lock, held equal to the
+# root ones: a build with another lock would write other bytecode under the same engine build id.
+# Now there is one lock, one set of profiles and one patch table, the ones of the root, so ep9rt and
+# ep9 are equal builds. .github/scripts/rt-guards.mjs MEMBER keeps it so for this crate, ep9_url and
+# ep9_http: not in the root `exclude`, no [workspace], [profile] or [patch] table of their own, no
+# own lock. crates/ep9c still has the old form, with the EP9C_* checks of that script.
 
-# The dev binary (stages 1-5). The ep9 binary runs the runtime from stage 6 (`ep9 run`).
+# The dev binary. `ep9 run <file>` (crates/ep9_cli/src/runtime.rs) is the same command line: both
+# call ep9_rt::cli.
 [[bin]]
 name = "ep9rt"
 path = "src/bin/ep9rt.rs"
@@ -27,9 +26,7 @@ path = "src/bin/ep9rt.rs"
 # W4-4: the request bridge), the package resolver of plan 07:20 (lane L5 stage 2, design RT-D9),
 # and tokio (DL RT-NET-DEPS: the POLL reactor, made at the first listen; the feature list of the
 # row), pinned exact. No feature list but tokio's (the list of DL RT-NET-DEPS), no build- or
-# dev-dependencies (rt-guards.mjs DEPS). Each package of Cargo.lock that the root lock does not
-# have is named in lock-extra.txt (rt-guards.mjs LOCK): the resolver's graph, ep9_url and ep9_http
-# (their own workspaces, like this one: research 38 section 4.1; R40 W4-3) and httparse.
+# dev-dependencies (rt-guards.mjs DEPS).
 [dependencies]
 ep9_builtins = { path = "../ep9_builtins" }
 ep9_bytecode = { path = "../ep9_bytecode" }
@@ -50,26 +47,5 @@ jit = ["ep9_vm/jit"]
 # script turns it on.
 url-bench = []
 
-# A copy of the root [profile.release] and [profile.dev-opt] (root Cargo.toml): a [profile] table
-# applies only at the root of the workspace that cargo builds. So ep9rt and ep9 have the same
-# release profile (fat LTO, 1 codegen unit, abort on a panic: H23), and the cold-start report
-# compares equal builds (lane L5 design RT-D2, RT-1).
-[profile.release]
-lto = "fat"
-codegen-units = 1
-debug = "line-tables-only"
-panic = "abort"
-
-[profile.dev-opt]
-inherits = "release"
-lto = false
-codegen-units = 16
-incremental = true
-
-# The 3 forks of the root [patch.crates-io] (a [patch] applies only at its own workspace root):
-# run `bash scripts/sync-regress.sh`, `bash scripts/sync-icu4x.sh` and `bash scripts/sync-oxc.sh`
-# first. dep-guards check 16 checks this workspace too.
-[patch.crates-io]
-regress = { path = "../../third_party/regress" }
-icu_calendar = { path = "../../third_party/icu4x/components/calendar" }
-oxc_parser = { path = "../../third_party/oxc/crates/oxc_parser" }
+[lints]
+workspace = true

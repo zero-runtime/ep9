@@ -84,7 +84,7 @@
 //!   lint set of `ep9_rt`'s `web/` (`unwrap_used`, `expect_used`, `indexing_slicing`, `panic`,
 //!   `unreachable`): slices use `.get()`.
 //! - The 2 workspace lints of the root `Cargo.toml` (`unsafe_op_in_unsafe_fn`,
-//!   `undocumented_unsafe_blocks`) do not reach an own workspace, so they are set here.
+//!   `undocumented_unsafe_blocks`) reach this crate since the join; the lines here stay.
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn)]

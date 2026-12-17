@@ -4,18 +4,20 @@
 # (tools/url-ref/speed.mjs counts; tools/url-ref/README.md "The speed read"). Counts only: no
 # time is taken and no bar is read here; the bar is read by the timed job of a prereg row. A VM
 # job script: the orchestrator VM queue runs it as "bash scripts/url-ir.sh ..." after
-# "bash scripts/sync-ada-url.sh" and "bash scripts/sync-bench.sh bench-url-dataset".
+# "bash scripts/sync-ada-url.sh" and "bash scripts/sync-bench.sh bench-url-dataset", and, as every
+# cargo command of the root workspace, "bash scripts/sync-{regress,icu4x,oxc}.sh" (3 scripts).
 #
 #   bash scripts/url-ir.sh [--sets ds1,ds2,ds3,ds4] [--dhat-sets ds2,ds4] [--top N] [--no-dhat]
 #                          [--report-only]
 #
-#   needs   Linux, valgrind, node, cc, c++, cargo, git, awk, sort; third_party/ada-url and
-#           third_party/bench-url-dataset at their pins (fork_attest of scripts/sync-lib.sh)
+#   needs   Linux, valgrind, node, cc, c++, cargo, git, awk, sort; third_party/ada-url,
+#           third_party/bench-url-dataset and the root [patch.crates-io] checkouts regress, icu4x
+#           and oxc at their pins (fork_attest of scripts/sync-lib.sh)
 #   build   ada_ref: tools/url-ref/ada_ref.c on ada's C API, against third_party/ada-url
 #           (ada 4.1.1), with the flags of the speed read plus -g, in target/url-ir/ada; kept
 #           while the ada commit, the sha256 of ada_ref.c and the flags are the same.
 #           urlbench: cargo build --release --example urlbench --target-dir target/url-ir/url
-#           (the crate's [profile.release]: fat LTO, 1 codegen unit)
+#           (the root [profile.release]: fat LTO, 1 codegen unit)
 #   sets    urlbench sets -> target/url-ir/sets (ds1-ds4); the chosen sets -> target/url-ir/sel
 #   counts  node tools/url-ref/speed.mjs counts, sides ep9_url and ada-4.1.1: cachegrind
 #           --cache-sim=no at 100,000 parses on --sets; DHAT at 20,000 parses on the sets of
@@ -129,9 +131,10 @@ if [ "$REPORT_ONLY" = 0 ]; then
     command -v "$t" > /dev/null || refuse "missing tool: $t"
   done
   [ "$(tr -d '[:space:]' < "$root/third_party/ada-url.commit")" = "$ADA411_COMMIT" ] || refuse "third_party/ada-url.commit is not $ADA411_COMMIT (ada 4.1.1)"
-  fa=$(bash -c '. "$1/scripts/sync-lib.sh"; root=$1; fork_attest ada-url bench-url-dataset' bash "$root" 2> /dev/null || true)
-  [ "$fa" = "ada-url=pinned bench-url-dataset=pinned" ] ||
-    refuse "fork_attest: $fa (run bash scripts/sync-ada-url.sh and bash scripts/sync-bench.sh bench-url-dataset first)"
+  # ep9_url is a root member, so cargo loads the root workspace with the 3 patched forks.
+  fa=$(bash -c '. "$1/scripts/sync-lib.sh"; root=$1; fork_attest ada-url bench-url-dataset regress icu4x oxc' bash "$root" 2> /dev/null || true)
+  [ "$fa" = "ada-url=pinned bench-url-dataset=pinned regress=pinned icu4x=pinned oxc=pinned" ] ||
+    refuse "fork_attest: $fa (first run bash scripts/sync-ada-url.sh, bash scripts/sync-bench.sh bench-url-dataset, bash scripts/sync-regress.sh, bash scripts/sync-icu4x.sh and bash scripts/sync-oxc.sh)"
   got=$(sed -n 's/^#define ADA_VERSION "\(.*\)"/\1/p' "$root/third_party/ada-url/include/ada/ada_version.h")
   [ "$got" = 4.1.1 ] || refuse "ada_version.h of third_party/ada-url says $got, not 4.1.1"
   echo "  $(valgrind --version 2> /dev/null); $(cd "$root" && rustc -V 2> /dev/null); $(c++ --version 2> /dev/null | head -1); node $(node --version 2> /dev/null)"

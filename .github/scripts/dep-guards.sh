@@ -329,16 +329,16 @@ fi
 
 # 16) The regress fork is live (V9-D15; third_party/patches/regress/README.md). A [patch] table
 #     applies only at its own workspace root, so the root, spikes/spike-b, spikes/spike-c, fuzz
-#     (RX1-FUZZ-EXEC) and crates/ep9_rt (lane L5, H40) each have a `[patch.crates-io] regress` path entry. In each of the 5
+#     (RX1-FUZZ-EXEC) each have a `[patch.crates-io] regress` path entry. In each of the 4
 #     workspaces `cargo metadata --locked` must show regress, and every regress package must have
 #     no source (a path package) and the manifest third_party/regress/Cargo.toml
 #     (scripts/sync-regress.sh makes it). Without the entry regress comes from crates.io (or the
 #     lock no longer matches) and this fails. Controls: a sample graph with a crates.io regress
 #     must fail the rule and a sample with the path package must pass it, so a rule that always
 #     (or never) passes fails. The same for icu_calendar (INTL W1 R2; third_party/patches/icu4x)
-#     in the root, spikes/spike-c and crates/ep9_rt (not in spike-b and fuzz): the path package with the manifest
+#     in the root and spikes/spike-c (not in spike-b and fuzz): the path package with the manifest
 #     third_party/icu4x/components/calendar/Cargo.toml (scripts/sync-icu4x.sh makes it). The same
-#     for oxc_parser (H01 layer 1; third_party/patches/oxc) in all 5 workspaces (each builds
+#     for oxc_parser (H01 layer 1; third_party/patches/oxc) in all 4 workspaces (each builds
 #     ep9_frontend): the path package with the manifest third_party/oxc/crates/oxc_parser/Cargo.toml
 #     (scripts/sync-oxc.sh makes it).
 # fork_live <metadata json> [<package> <manifest path suffix>]: 0 when the graph has the
@@ -365,7 +365,7 @@ if fork_live "$reg" || ! fork_live "$fork" || fork_live '{"packages":[]}' \
   || fork_live "$oxc_reg" oxc_parser "$oxc_par" || ! fork_live "$oxc_fork" oxc_parser "$oxc_par"; then
   bad "(16) control: the fork rule passes a crates.io regress, icu_calendar or oxc_parser or an empty graph, or fails the path package, in a sample graph"
 else
-  for m in Cargo.toml spikes/spike-b/Cargo.toml spikes/spike-c/Cargo.toml fuzz/Cargo.toml crates/ep9_rt/Cargo.toml; do
+  for m in Cargo.toml spikes/spike-b/Cargo.toml spikes/spike-c/Cargo.toml fuzz/Cargo.toml; do
     if ! wmeta="$(cargo metadata --locked --format-version 1 --manifest-path "$m")"; then
       bad "(16) cargo metadata --locked --manifest-path $m failed (run scripts/sync-regress.sh first; is the lock up to date?)"
     elif fork_live "$wmeta"; then
@@ -590,98 +590,63 @@ else
   if [ -z "$hits30" ]; then ok "(30) crates/ep9_baseline names no ep9_bytecode and has no feature gate"; else bad "(30) crates/ep9_baseline names ep9_bytecode or has a feature gate (H38 R5, R7): $hits30"; fi
 fi
 
-# 31) ep9_url (the ada-url port; DL URL-CRATE, research 38 section 4.1) has 0 normal and build
-#     dependencies. Until the join (lane L5 stage 6) it is its own workspace: the root Cargo.toml
-#     lists crates/ep9_url in `exclude`, so it is no root member and this passes with the "does
-#     not exist yet" note. Until then .github/scripts/rt-guards.mjs URLCRATE keeps its manifest
-#     free of dependency and target tables on every PR.
-deps_within 31 ep9_url
+# 31) ep9_url (the ada-url port; DL URL-CRATE, research 38 section 4.1) is a root member (since the
+#     join, lane L5 stage 6; DL RT-JOIN) with 0 normal and build dependencies.
+#     .github/scripts/rt-guards.mjs URLCRATE keeps its manifest free of every dependency and
+#     target table (dev-dependencies too).
+if member_exists ep9_url; then deps_within 31 ep9_url; else bad "(31) ep9_url is no root member"; fi
 
 # 32) ep9_url is reached only from ep9_rt (DL URL-CRATE; the check 22 form): no other root
-#     workspace member has an edge to it, of any kind (normal, build or dev). Before the join no
-#     root member may depend on it at all. It is no root member then (the root Cargo.toml lists
-#     it in `exclude`), but a root member can still name it as a path dependency, and the
-#     metadata then lists that edge, so the edges are read whether or not ep9_url is a member.
-#     Controls: sample graphs with ep9_url excluded (an edge must fail, none must pass) and with
-#     ep9_url a member (only ep9_rt may pass).
-# url_users_err <metadata json>: empty if check 32 holds for the graph, else the reason.
-url_users_err() {
-  local users
-  users="$(dependents_of ep9_url "$1" | paste -sd ' ' -)"
-  if jq -e '.workspace_members as $m | .packages[] | select(.name == "ep9_url" and (.id as $id | $m | index($id)))' <<< "$1" > /dev/null; then
-    if [ -n "$users" ] && [ "$users" != ep9_rt ]; then echo "ep9_url must have ep9_rt as its only dependent; it has: $users"; fi
-  elif [ -n "$users" ]; then
-    echo "ep9_url is no root member yet (exclude, until the join), so no root member may depend on it; it has: $users"
-  fi
-}
-u_out='{"id":"u","name":"ep9_url","dependencies":[]}'
-u_b='{"id":"b","name":"ep9_builtins","dependencies":[{"name":"ep9_url","kind":"dev"}]}'
-u_r='{"id":"r","name":"ep9_rt","dependencies":[{"name":"ep9_url","kind":null}]}'
-u_v='{"id":"v","name":"ep9_vm","dependencies":[]}'
-if [ -z "$(url_users_err "{\"workspace_members\":[\"b\",\"v\"],\"packages\":[$u_b,$u_v,$u_out]}")" ]; then
-  bad "(32) control: an edge from a root member to the excluded ep9_url passes"
-elif [ -n "$(url_users_err "{\"workspace_members\":[\"v\"],\"packages\":[$u_v,$u_out]}")" ]; then
-  bad "(32) control: no edge to the excluded ep9_url fails"
-elif [ -n "$(url_users_err "{\"workspace_members\":[\"r\",\"u\",\"v\"],\"packages\":[$u_r,$u_out,$u_v]}")" ]; then
-  bad "(32) control: ep9_rt -> ep9_url fails after the join"
-elif [ -z "$(url_users_err "{\"workspace_members\":[\"b\",\"r\",\"u\"],\"packages\":[$u_b,$u_r,$u_out]}")" ]; then
-  bad "(32) control: ep9_builtins -> ep9_url passes after the join"
-else
-  err32="$(url_users_err "$meta")"
-  if [ -n "$err32" ]; then
-    bad "(32) $err32"
-  elif member_exists ep9_url; then
-    users="$(dependents_of ep9_url "$meta" | paste -sd ' ' -)"
-    ok "(32) ep9_url has no dependent but ep9_rt (${users:-none yet})"
-  else
-    ok "(32) ep9_url is no root member yet, and no root member depends on it"
-  fi
-fi
-
-# 33) ep9_http (the HTTP/1.1 request parser; R40 W4-3) has no normal or build dependency but
-#     httparse. Until the join it is its own workspace: the root Cargo.toml lists crates/ep9_http
-#     in `exclude`, so it is no root member and this passes with the "does not exist yet" note.
-#     Until then .github/scripts/rt-guards.mjs HTTPCRATE keeps its manifest at that 1 dependency
-#     on every PR.
-deps_within 33 ep9_http httparse
-
-# 34) ep9_http is reached only from ep9_rt (R40 section 3.6; the check 32 form): no other root
-#     workspace member has an edge to it, of any kind (normal, build or dev). Before the join no
-#     root member may depend on it at all; the edges are read whether or not ep9_http is a
-#     member (as in check 32). Controls: sample graphs with ep9_http excluded (an edge must
-#     fail, none must pass) and with ep9_http a member (only ep9_rt may pass).
+#     workspace member has an edge to it, of any kind (normal, build or dev), and it is a root
+#     member. The edges are read by name, so an edge to an excluded ep9_url is seen too.
+#     Controls: a sample graph with ep9_url no member must fail; with ep9_url a member, only
+#     ep9_rt may depend on it.
 # rt_only_err <crate> <metadata json>: empty if the rule holds for the graph, else the reason.
 rt_only_err() {
   local users
+  if ! jq -e --arg n "$1" '.workspace_members as $m | .packages[] | select(.name == $n and (.id as $id | $m | index($id)))' <<< "$2" > /dev/null; then
+    echo "$1 is no root member"
+    return
+  fi
   users="$(dependents_of "$1" "$2" | paste -sd ' ' -)"
-  if jq -e --arg n "$1" '.workspace_members as $m | .packages[] | select(.name == $n and (.id as $id | $m | index($id)))' <<< "$2" > /dev/null; then
-    if [ -n "$users" ] && [ "$users" != ep9_rt ]; then echo "$1 must have ep9_rt as its only dependent; it has: $users"; fi
-  elif [ -n "$users" ]; then
-    echo "$1 is no root member yet (exclude, until the join), so no root member may depend on it; it has: $users"
+  if [ -n "$users" ] && [ "$users" != ep9_rt ]; then echo "$1 must have ep9_rt as its only dependent; it has: $users"; fi
+}
+# rt_only <check> <crate>: the 3 controls on sample graphs, then the rule on the root graph.
+rt_only() {
+  local check="$1" crate="$2" err users
+  local own="{\"id\":\"o\",\"name\":\"$crate\",\"dependencies\":[]}"
+  local b="{\"id\":\"b\",\"name\":\"ep9_builtins\",\"dependencies\":[{\"name\":\"$crate\",\"kind\":\"dev\"}]}"
+  local r="{\"id\":\"r\",\"name\":\"ep9_rt\",\"dependencies\":[{\"name\":\"$crate\",\"kind\":null}]}"
+  if [ -z "$(rt_only_err "$crate" "{\"workspace_members\":[\"r\"],\"packages\":[$r,$own]}")" ]; then
+    bad "($check) control: a graph where $crate is not a member passes"
+  elif [ -n "$(rt_only_err "$crate" "{\"workspace_members\":[\"r\",\"o\"],\"packages\":[$r,$own]}")" ]; then
+    bad "($check) control: ep9_rt -> $crate fails"
+  elif [ -z "$(rt_only_err "$crate" "{\"workspace_members\":[\"b\",\"r\",\"o\"],\"packages\":[$b,$r,$own]}")" ]; then
+    bad "($check) control: ep9_builtins -> $crate passes"
+  else
+    err="$(rt_only_err "$crate" "$meta")"
+    users="$(dependents_of "$crate" "$meta" | paste -sd ' ' -)"
+    if [ -n "$err" ]; then bad "($check) $err"; else ok "($check) $crate has no dependent but ep9_rt (${users:-none})"; fi
   fi
 }
-h_out='{"id":"h","name":"ep9_http","dependencies":[]}'
-h_b='{"id":"b","name":"ep9_builtins","dependencies":[{"name":"ep9_http","kind":"dev"}]}'
-h_r='{"id":"r","name":"ep9_rt","dependencies":[{"name":"ep9_http","kind":null}]}'
-h_v='{"id":"v","name":"ep9_vm","dependencies":[]}'
-if [ -z "$(rt_only_err ep9_http "{\"workspace_members\":[\"b\",\"v\"],\"packages\":[$h_b,$h_v,$h_out]}")" ]; then
-  bad "(34) control: an edge from a root member to the excluded ep9_http passes"
-elif [ -n "$(rt_only_err ep9_http "{\"workspace_members\":[\"v\"],\"packages\":[$h_v,$h_out]}")" ]; then
-  bad "(34) control: no edge to the excluded ep9_http fails"
-elif [ -n "$(rt_only_err ep9_http "{\"workspace_members\":[\"r\",\"h\",\"v\"],\"packages\":[$h_r,$h_out,$h_v]}")" ]; then
-  bad "(34) control: ep9_rt -> ep9_http fails after the join"
-elif [ -z "$(rt_only_err ep9_http "{\"workspace_members\":[\"b\",\"r\",\"h\"],\"packages\":[$h_b,$h_r,$h_out]}")" ]; then
-  bad "(34) control: ep9_builtins -> ep9_http passes after the join"
+rt_only 32 ep9_url
+
+# 33) ep9_http (the HTTP/1.1 request parser; R40 W4-3) is a root member (since the join) with no
+#     normal or build dependency but httparse. .github/scripts/rt-guards.mjs HTTPCRATE keeps its
+#     manifest at that 1 dependency (its exact pin; no dev or target dependency, no feature).
+if member_exists ep9_http; then deps_within 33 ep9_http httparse; else bad "(33) ep9_http is no root member"; fi
+
+# 34) ep9_http is reached only from ep9_rt (R40 section 3.6): the check 32 rule and controls.
+rt_only 34 ep9_http
+
+# 35) The ep9_rt feature `url-bench` (the global ep9UrlBench, a bench build only: R39 ticket A-1) is
+#     never in the ep9 graph, default or jitless: ep9 links ep9_rt since the join. Control: -p ep9_rt.
+if member_exists ep9_rt && grep -q "ep9_cli" <<< "$members"; then
+  feature_check 35 ep9_rt url-bench on "control: -p ep9_rt --features url-bench" -p ep9_rt --features url-bench
+  feature_check 35 ep9_rt url-bench off "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 35 ep9_rt url-bench off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
 else
-  err34="$(rt_only_err ep9_http "$meta")"
-  if [ -n "$err34" ]; then
-    bad "(34) $err34"
-  elif member_exists ep9_http; then
-    users="$(dependents_of ep9_http "$meta" | paste -sd ' ' -)"
-    ok "(34) ep9_http has no dependent but ep9_rt (${users:-none yet})"
-  else
-    ok "(34) ep9_http is no root member yet, and no root member depends on it"
-  fi
+  bad "(35) ep9_rt or ep9_cli is no root member"
 fi
 
 exit "$fail"

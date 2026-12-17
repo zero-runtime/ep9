@@ -1,12 +1,12 @@
 # ep9_http
 
 The HTTP/1.1 request parser of ep9, with no IO (R40 W4-3, section 3.2): bytes go in, events come
-out. Its own Cargo workspace (the root `Cargo.toml` lists it in `exclude`) with 1 dependency,
+out. A member of the root workspace with 1 dependency,
 httparse `=1.10.1`, behind `src/head.rs` only. The crate doc (`src/lib.rs`) has the API, the
 state diagram and the refusal rules F1 to F21.
 
 ```sh
-cargo test --manifest-path crates/ep9_http/Cargo.toml --locked --target-dir target            # and --release
+cargo test --locked -p ep9_http            # and --release
 ```
 
 ## Ported code

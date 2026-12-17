@@ -7,8 +7,8 @@ use ep9_vm::{Dispatch, IsolateConfig};
 pub const VERSION_LINE: &str = concat!("ep9 ", env!("CARGO_PKG_VERSION"));
 
 pub const USAGE: &str = "\
-usage: ep9 [options] <file.js>
-       ep9 [options] -e <code>
+usage: ep9 [options] <file.js> | -e <code>
+       ep9 run [options] <file> [args...]   (`ep9 run --help`; a script named run: `ep9 ./run`)
        ep9 --version
 
 options:
@@ -66,8 +66,8 @@ pub enum Command {
     Run(Options),
     Version,
     Help,
-    /// `--reprl`: the Fuzzilli REPRL loop (reprl.rs). The other arguments are ignored.
-    Reprl,
+    Reprl, // `--reprl`: the Fuzzilli REPRL loop (reprl.rs). The other arguments are ignored.
+    Runtime(Vec<String>), // `run` first: the runtime (runtime.rs) with the arguments after it.
 }
 
 fn feedback_threshold(v: &str) -> Result<u32, String> {
@@ -96,7 +96,7 @@ fn dispatch(name: &str) -> Result<Dispatch, String> {
         })
 }
 
-pub fn parse(argv: &[String]) -> Result<Command, String> {
+fn parse_script(argv: &[String]) -> Result<Command, String> {
     let mut source = None;
     let mut opts = Options {
         source: Source::Eval(String::new()),
@@ -193,6 +193,15 @@ pub enum GcStatsMode {
     /// `--gc-stats=phases`: the counts line, then the 3 `ep9: gc-phase v=1` lines of the GC
     /// phase stats (`ep9_heap::GcPhaseStats::lines`). The switch of the stats is on for the run.
     Phases,
+}
+
+/// The command line. `run` is a command as the first argument only, and what is behind it is for
+/// the runtime; any other first argument is a flag or the source of [`parse_script`].
+pub fn parse(argv: &[String]) -> Result<Command, String> {
+    match argv.split_first() {
+        Some((first, rest)) if first == "run" => Ok(Command::Runtime(rest.to_vec())),
+        _ => parse_script(argv),
+    }
 }
 
 /// The `--version` text: [`VERSION_LINE`], then the build line `features <list>; preset <name>`
@@ -294,6 +303,31 @@ mod tests {
             Err("unknown flag \"--gc-stats=x\"".to_string())
         );
         assert!(run(&["--gc-stats=", "a.js"]).is_err());
+    }
+
+    /// `run` is the runtime as the first argument only; what is behind it is not read here.
+    #[test]
+    fn run_is_the_runtime() {
+        let parse = |args: &[&str]| {
+            let argv: Vec<String> = args.iter().map(ToString::to_string).collect();
+            parse(&argv)
+        };
+        assert_eq!(parse(&["run"]), Ok(Command::Runtime(Vec::new())));
+        assert_eq!(
+            parse(&["run", "--bogus", "a.mjs", "run", "--version"]),
+            Ok(Command::Runtime(
+                ["--bogus", "a.mjs", "run", "--version"]
+                    .map(String::from)
+                    .to_vec()
+            ))
+        );
+        for (args, want) in [
+            (&["--strict", "run"][..], Source::File("run".into())),
+            (&["./run"], Source::File("./run".into())),
+            (&["-e", "run"], Source::Eval("run".into())),
+        ] {
+            assert_eq!(run(args).unwrap().source, want);
+        }
     }
 
     /// Two lines: the version, then the build (the default ep9 has the jit feature and

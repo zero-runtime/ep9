@@ -14,14 +14,14 @@ bash scripts/sync-regress.sh     # third_party/regress at third_party/regress.co
 bash scripts/sync-icu4x.sh       # third_party/icu4x at third_party/icu4x.commit (the patched icu_calendar); every cargo command needs it
 bash scripts/sync-oxc.sh         # third_party/oxc at third_party/oxc.commit (the patched oxc_parser); every cargo command needs it
 bash scripts/sync-tsrs.sh        # third_party/tsrs at third_party/tsrs.commit, builds the `tsrs` binary
-cargo build --workspace
-cargo test --workspace
+cargo build --workspace         # target/debug/ep9 (`ep9 <file>`: the bare engine; `ep9 run <file>`: the runtime) and ep9rt
+cargo test --workspace          # with `--exclude ep9_rt` it leaves out the GC-stress tests of the runtime (about 40 min in debug); CI runs them in the rt job
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 The sync scripts work from any directory. A second run with the same pin and patches does not fetch again. `cargo build --profile dev-opt` gives optimized builds without fat LTO, for fast local work.
 
-The runtime (`crates/ep9_rt`, binary `ep9rt`), the inspector (`crates/ep9_inspector`), the URL parser (`crates/ep9_url`) and the AOT build tool (`crates/ep9c`, binary `ep9c`, stage 1 of A1) are their own Cargo workspaces, so `--workspace` does not build them. Test each one with `cargo test --manifest-path crates/<name>/Cargo.toml --locked --target-dir target`; [crates/ep9_rt/README.md](crates/ep9_rt/README.md) gives the runtime commands. The `ep9_url` tests read the ada-url checkout: run `bash scripts/sync-ada-url.sh` first, or those tests print a skip line.
+The runtime (`crates/ep9_rt`; `ep9 run <file>` and the dev binary `ep9rt`), the URL parser (`crates/ep9_url`) and the HTTP parser (`crates/ep9_http`) are members of the root workspace; [crates/ep9_rt/README.md](crates/ep9_rt/README.md) gives the runtime commands. The `ep9_url` tests read the ada-url checkout: run `bash scripts/sync-ada-url.sh` first, or those tests print a skip line. The inspector (`crates/ep9_inspector`) and the AOT build tool (`crates/ep9c`, binary `ep9c`, stage 1 of A1) are their own Cargo workspaces, so `--workspace` does not build them. Test each one with `cargo test --manifest-path crates/<name>/Cargo.toml --locked --target-dir target`.
 
 ## License
 

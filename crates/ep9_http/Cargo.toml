@@ -1,39 +1,21 @@
 [package]
 name = "ep9_http"
-version = "0.0.0"
-edition = "2024"
-rust-version = "1.99"
-publish = false
-license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
 description = "The HTTP/1.1 request parser of ep9 with no IO: bytes in, events out (R40 W4-3)"
 
-# Own workspace (the ep9_url form): the root Cargo.toml lists "crates/ep9_http" in `exclude`, so
-# the root Cargo.lock and the ep9 graph do not change. It becomes a root member with ep9_rt at
-# the join (W4-2/W4-4). The root [workspace.package] and [workspace.lints] do not reach this
-# workspace, so the package keys above are written out and src/lib.rs sets the lints. Exactly
-# 1 dependency: httparse at an exact pin, default features (std), behind src/head.rs only (R40
-# OM-6: httparse now, own code later). .github/scripts/rt-guards.mjs HTTPCRATE keeps this
-# manifest at that one [dependencies] key, with no other dependency, feature or target table,
-# and its 2 profile tables equal to the root ones; dep-guards checks 33 and 34 read it once it is
-# a root member. CI: the ep9_http step of the `rt` job (release leg) in
-# .github/workflows/ci.yml (fmt, clippy, rustdoc, tests in debug and release).
-[workspace]
-
+# A member of the root workspace since the join (lane L5 stage 6; DL RT-JOIN); before it this crate
+# was its own workspace. Exactly 1 dependency: httparse at an exact pin, default features (std),
+# behind src/head.rs only (R40 OM-6: httparse now, own code later). .github/scripts/rt-guards.mjs
+# HTTPCRATE keeps this manifest at that one [dependencies] key, with no other dependency, feature or
+# target table, and MEMBER keeps it a plain member (no [workspace], [profile] or [patch] table, no
+# own lock); dep-guards checks 33 and 34 read the graph. CI: the ep9_http step of the `rt` job
+# (release leg) in .github/workflows/ci.yml (fmt, clippy, rustdoc, tests in debug and release).
 [dependencies]
 httparse = "=1.10.1"
 
-# A copy of the root [profile.release] and [profile.dev-opt] (root Cargo.toml): a [profile] table
-# applies only at the root of the workspace that cargo builds. So a release build here has the
-# profile that ep9 links this code with after the join (fat LTO, 1 codegen unit, abort on a
-# panic: H23), as in ep9_rt.
-[profile.release]
-lto = "fat"
-codegen-units = 1
-debug = "line-tables-only"
-panic = "abort"
-
-[profile.dev-opt]
-inherits = "release"
-lto = false
-codegen-units = 16
-incremental = true
+[lints]
+workspace = true

@@ -495,6 +495,10 @@ fn token_arg<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<(u32, u32)> {
     let field = f64::from(FIELD);
     match v.as_number() {
         Some(t) if t.fract() == 0.0 && t >= field && t < field * field => {
+            // A whole number below 2^52, so the cast is exact. Integers split it: a float `%`
+            // by a power of 2 becomes a fused multiply-add (H36; fp-check).
+            let t = t as u64;
+            let field = u64::from(FIELD);
             Ok(((t / field) as u32, (t % field) as u32))
         }
         _ => Err(cx.throw_type_error("ep9_rt: not a request token")),

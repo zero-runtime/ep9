@@ -7,9 +7,9 @@ publish = false
 license = "MIT OR Apache-2.0"
 description = "The ep9 AOT build tool (plan 08 crate table; H27-Q1): `ep9c build --bytecode` and `ep9c inspect` (A1 stage 1)"
 
-# Own workspace (the ep9_rt form; A1 design section 4.2): the root Cargo.toml lists "crates/ep9c"
+# Own workspace (A1 design section 4.2): the root Cargo.toml lists "crates/ep9c"
 # in `exclude`, so the root Cargo.lock and the ep9 graph do not change. It joins the root
-# workspace later (RT stage 6, or A3 when it needs ep9_baseline). Cargo.lock here is the root
+# workspace later (A3, when it needs ep9_baseline). Cargo.lock here is the root
 # lock less the packages this graph does not use: no package of its own but ep9c.
 # .github/scripts/rt-guards.mjs (the EP9C_* checks) keeps the lock versions, the 2 profile tables
 # and the patch table equal to the root ones (A1 row E9: the engine build id names no lock, so an

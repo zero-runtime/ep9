@@ -319,7 +319,7 @@ jobs:
         with:
           node-version: '24.22.1'
       - run: cargo build --workspace --all-targets --locked
-      - { name: Run cargo test --workspace --locked, run: cargo test --workspace --exclude ep9_builtins --features ep9_vm/fastdiff-hits --locked } # the name m0-exit and m1-exit read; ep9_builtins: the builtins job (CI-BUILDTEST-SHARD); ep9_vm/fastdiff-hits: the feature set of the build step above
+      - { name: Run cargo test --workspace --locked, run: cargo test --workspace --exclude ep9_builtins --exclude ep9_rt --exclude ep9_url --exclude ep9_http --features ep9_vm/fastdiff-hits --locked } # the name m0-exit and m1-exit read; ep9_builtins: the builtins job (CI-BUILDTEST-SHARD); ep9_rt, ep9_url, ep9_http: the rt job; ep9_vm/fastdiff-hits: the feature set of the build step above
       # Spike B's native entry (plan M0 month 2, D21): the ep9_vm `spike-native` tests run
       # native code on every target, Windows x64 included (crates/ep9_vm/src/tests/native.rs).
       # The feature is never in the ep9 graph (dep-guards check 11), so it gets its own build.
@@ -1037,7 +1037,7 @@ jobs:
       - run: cargo "+$MIRI_TOOLCHAIN" miri setup
       - run: cargo "+$MIRI_TOOLCHAIN" miri test --locked -p ep9_value -p ep9_heap -p ep9_math
       # R38 section 9.5: plain = SSE2 arms without SSSE3; +ssse3 = SSSE3 arms; aarch64 = NEON arms.
-      - run: cargo "+$MIRI_TOOLCHAIN" miri test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --lib -- 'simd::' && RUSTFLAGS="-C target-feature=+ssse3" cargo "+$MIRI_TOOLCHAIN" miri test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target/miri-url-ssse3 --lib -- 'simd::' && cargo "+$MIRI_TOOLCHAIN" miri test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --target aarch64-unknown-linux-gnu --lib -- 'simd::'
+      - run: cargo "+$MIRI_TOOLCHAIN" miri test --locked -p ep9_url --lib -- 'simd::' && RUSTFLAGS="-C target-feature=+ssse3" cargo "+$MIRI_TOOLCHAIN" miri test --locked -p ep9_url --target-dir target/miri-url-ssse3 --lib -- 'simd::' && cargo "+$MIRI_TOOLCHAIN" miri test --locked -p ep9_url --target aarch64-unknown-linux-gnu --lib -- 'simd::'
       # The shared-memory accessors and the waiter list of ep9_platform (TypedArray TA-4,
       # V13-D8): their cfg(miri) path is the Rust atomics; the asm path and the mixed-width test
       # run in the other jobs. The filter keeps the OS tests of the crate out (mmap, signals).
@@ -1071,7 +1071,7 @@ jobs:
           echo "$DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
-      - run: cargo deny --locked check licenses bans && cargo deny --locked --manifest-path crates/ep9_rt/Cargo.toml check licenses bans && cargo deny --locked --manifest-path crates/ep9_http/Cargo.toml check licenses bans
+      - run: cargo deny --locked check licenses bans
       # The CLDR side tables of ep9_intl (INTL-V2-D5; tools/cldr-tables/README.md): the pinned
       # CLDR JSON (a sparse fetch from github.com), then the generated crates/ep9_intl/src/cldr/gen
       # files against the generator (--check), then the tool tests (the tables against the ICU4X
@@ -1763,14 +1763,15 @@ jobs:
       - name: ep9_builtins tests (debug)
         run: cargo test -p ep9_builtins --features ep9_vm/jit --locked
 
-  # Lane L5 stage 1 (H40; RT-SKEL): crates/ep9_rt is its own workspace (the root Cargo.toml lists
-  # it in `exclude`, so build-test does not build it) with its own Cargo.lock. Its fmt, clippy
-  # (jit and jitless), rustdoc and tests (debug, release, jitless; the e2e programs against node
-  # and the ep9_cli e2e programs through ep9rt) on the 4 targets. On linux-x64 also rt-guards.mjs
-  # (the lock, profiles and patch table equal to the root ones; the H40 code rules; the same lock,
+  # Lane L5 stage 1 (H40; RT-SKEL): crates/ep9_rt, a root member since the join (stage 6; DL
+  # RT-JOIN). build-test builds it and leaves its tests out (the GC-stress runs are long). Its fmt,
+  # clippy (jit and jitless), rustdoc and tests (debug, release, jitless; the e2e programs against
+  # node and the ep9_cli e2e programs through ep9rt) on the 4 targets. On linux-x64 also
+  # rt-guards.mjs (the 3 crates of the join are plain members; the H40 code rules; the lock,
   # profile and patch rules for crates/ep9c, A1 row E9) and gc-lint.
   # RT-CI-LEGS (2026-12-08): 3 legs per target, one job each, so a target waits only for its
-  # slowest leg. The commands are those of the one job before; each runs in exactly one leg:
+  # slowest leg. The commands are those of the one job before; each runs in exactly one leg (the
+  # run.rs test of ep9_cli, `ep9 run` against ep9rt, runs in all 3, each in its own form):
   #   debug ..... fmt, clippy, rustdoc, cargo test; rt-guards.mjs and gc-lint (linux-x64 only);
   #               the cold.mjs tests
   #   jitless ... clippy and cargo test with --no-default-features
@@ -1834,13 +1835,18 @@ jobs:
           node-version: '24.22.1'
       # The debug leg.
       - if: ${{ matrix.leg == 'debug' }}
-        run: cargo fmt --manifest-path crates/ep9_rt/Cargo.toml --check
+        run: cargo fmt -p ep9_rt --check
       - if: ${{ matrix.leg == 'debug' }}
-        run: cargo clippy --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --all-targets -- -D warnings
+        run: cargo clippy --locked -p ep9_rt --all-targets -- -D warnings
       - if: ${{ matrix.leg == 'debug' }}
-        run: cargo rustdoc --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
+        run: cargo rustdoc --locked -p ep9_rt --lib -- -D warnings --document-private-items
       - if: ${{ matrix.leg == 'debug' }}
-        run: cargo test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target
+        run: cargo test --locked -p ep9_rt
+      # `ep9 run` against the ep9rt that the step before built, in each leg. --include-ignored: the
+      # compare test is ignored by default, and it fails with no EP9_RT_BIN.
+      - if: ${{ matrix.leg == 'debug' }}
+        env: { EP9_RT_BIN: target/debug/ep9rt }
+        run: cargo test --locked -p ep9_cli --test run -- --include-ignored
       - name: rt-guards.mjs and hono-vendor.mjs (self-test, then the checks)
         if: ${{ !cancelled() && matrix.target.name == 'linux-x64' && matrix.leg == 'debug' }}
         run: node .github/scripts/rt-guards.mjs --self-test && node .github/scripts/rt-guards.mjs && node .github/scripts/hono-vendor.mjs --self-test && node .github/scripts/hono-vendor.mjs
@@ -1854,13 +1860,21 @@ jobs:
         run: node --test tools/bench/startup/cold.test.mjs
       # The jitless leg.
       - if: ${{ matrix.leg == 'jitless' }}
-        run: cargo clippy --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --all-targets --no-default-features -- -D warnings
+        run: cargo clippy --locked -p ep9_rt --all-targets --no-default-features -- -D warnings
       - if: ${{ matrix.leg == 'jitless' }}
-        run: cargo test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --no-default-features
+        run: cargo test --locked -p ep9_rt --no-default-features
+      - if: ${{ matrix.leg == 'jitless' }}
+        env: { EP9_RT_BIN: target/debug/ep9rt }
+        run: cargo test --locked -p ep9_cli --no-default-features --test run -- --include-ignored
       # The release leg.
       - if: ${{ matrix.leg == 'release' }}
-        run: cargo test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --release
-      # crates/ep9_inspector (lane L4 item C2-a): its own workspace, as ep9_rt, so the root
+        run: cargo test --locked -p ep9_rt --release
+      # The release `ep9 run` (fat LTO, panic = "abort": the form that ships) is tested only here.
+      # It is one more fat-LTO link: read the leg time again on the first run (rule 25).
+      - if: ${{ matrix.leg == 'release' }}
+        env: { EP9_RT_BIN: target/release/ep9rt }
+        run: cargo test --locked -p ep9_cli --release --test run -- --include-ignored
+      # crates/ep9_inspector (lane L4 item C2-a): its own workspace, so the root
       # Cargo.lock does not change. The session model tests, and the self-test of the scripted
       # CDP harness tools/cdp: it drives node 24.22.1 --inspect-brk (set up above) through the
       # M4 exit 5 scripts and checks the goldens. Both test runs also run cdp.test.mjs.
@@ -1872,8 +1886,8 @@ jobs:
           cargo rustdoc --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
           cargo test --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target
           cargo test --manifest-path crates/ep9_inspector/Cargo.toml --locked --target-dir target --release
-      # crates/ep9_url (the ada-url port; research 38, DL URL-CRATE): its own workspace with 0
-      # dependencies, as ep9_inspector, so the root Cargo.lock does not change. Its tests read the
+      # crates/ep9_url (the ada-url port; research 38, DL URL-CRATE): a root member with 0
+      # dependencies; build-test leaves its tests out, so they run here only. They read the
       # git-ignored checkout third_party/ada-url (scripts/sync-ada-url.sh, pin
       # third_party/ada-url.commit), keyed by the pin as the test262 checkout; with
       # EP9_URL_REQUIRE_ADA=1 a missing checkout fails the tests (a local run prints a skip line).
@@ -1911,21 +1925,21 @@ jobs:
           EP9_URL_REQUIRE_ADA: '1'
           EP9_URL_UCD_DIR: ${{ runner.temp }}/ucd
         run: |
-          cargo fmt --manifest-path crates/ep9_url/Cargo.toml --check
-          cargo clippy --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --all-targets -- -D warnings
-          cargo rustdoc --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
-          cargo test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target
-          cargo test --manifest-path crates/ep9_url/Cargo.toml --locked --target-dir target --release
-      # crates/ep9_http (R40 W4-3): its own workspace with 1 dependency (httparse =1.10.1), as
-      # ep9_url, so the root Cargo.lock does not change. The tests read no file at run time.
+          cargo fmt -p ep9_url --check
+          cargo clippy --locked -p ep9_url --all-targets -- -D warnings
+          cargo rustdoc --locked -p ep9_url --lib -- -D warnings --document-private-items
+          cargo test --locked -p ep9_url
+          cargo test --locked -p ep9_url --release
+      # crates/ep9_http (R40 W4-3): a root member with 1 dependency (httparse =1.10.1), as
+      # ep9_url; its tests run here only. They read no file at run time.
       - name: ep9_http (fmt, clippy, rustdoc, tests in debug and release)
         if: ${{ !cancelled() && matrix.leg == 'release' }}
         run: |
-          cargo fmt --manifest-path crates/ep9_http/Cargo.toml --check
-          cargo clippy --manifest-path crates/ep9_http/Cargo.toml --locked --target-dir target --all-targets -- -D warnings
-          cargo rustdoc --manifest-path crates/ep9_http/Cargo.toml --locked --target-dir target --lib -- -D warnings --document-private-items
-          cargo test --manifest-path crates/ep9_http/Cargo.toml --locked --target-dir target
-          cargo test --manifest-path crates/ep9_http/Cargo.toml --locked --target-dir target --release
+          cargo fmt -p ep9_http --check
+          cargo clippy --locked -p ep9_http --all-targets -- -D warnings
+          cargo rustdoc --locked -p ep9_http --lib -- -D warnings --document-private-items
+          cargo test --locked -p ep9_http
+          cargo test --locked -p ep9_http --release
       # R38 phase U6c: the 369 cases of urlpatterntestdata.json (the ada-url checkout synced
       # above) on the URLPattern of ep9rt, with node 24.22.1 checking the same cases, and every
       # 37th case under --gc-stress (crates/ep9_rt/tests/urlpattern.rs). The release cargo test
@@ -1934,7 +1948,7 @@ jobs:
         if: ${{ !cancelled() && matrix.leg == 'release' }}
         env:
           EP9_URL_REQUIRE_ADA: '1'
-        run: cargo test --manifest-path crates/ep9_rt/Cargo.toml --locked --target-dir target --release --test urlpattern
+        run: cargo test --locked -p ep9_rt --release --test urlpattern
       # R38 section 5.2: the crate builds for wasm32, with simd128 off and on, and the SIMD twin
       # tests of src/simd/ (phase U5b; parts 1 and 2) run there: cargo test --target wasm32-wasip1
       # under the node:wasi runner crates/ep9_url/data/wasi-run.mjs (the node of this job). With
@@ -1947,10 +1961,10 @@ jobs:
           rustup target add wasm32-unknown-unknown wasm32-wasip1
           for tf in -simd128 +simd128; do
             CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=$tf" \
-              cargo build --manifest-path crates/ep9_url/Cargo.toml --locked --target wasm32-unknown-unknown --target-dir "$RUNNER_TEMP/url-wasm$tf"
+              cargo build --locked -p ep9_url --target wasm32-unknown-unknown --target-dir "$RUNNER_TEMP/url-wasm$tf"
             CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-C target-feature=$tf" \
             CARGO_TARGET_WASM32_WASIP1_RUNNER="node $GITHUB_WORKSPACE/crates/ep9_url/data/wasi-run.mjs" \
-              cargo test --manifest-path crates/ep9_url/Cargo.toml --locked --target wasm32-wasip1 --target-dir "$RUNNER_TEMP/url-wasi$tf" --release --lib -- simd::
+              cargo test --locked -p ep9_url --target wasm32-wasip1 --target-dir "$RUNNER_TEMP/url-wasi$tf" --release --lib -- simd::
           done
 
   # R39 ticket A-4 (TC-5, the build half): tools/rolldown-plugin-ep9, the Rolldown plugin that makes

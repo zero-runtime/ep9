@@ -2,6 +2,8 @@
 //! the JSC-shell API, with the flags `--jitless`, `--unit` and `--profile-out`.
 //!
 //! M0 (week 3): `ep9 <file.js>` and `ep9 -e <code>` run one script through the whole engine.
+//! `ep9 run <file>` runs a program in the runtime `ep9_rt` (`runtime.rs`, H40); what follows is
+//! about the first form.
 //!
 //! ```text
 //! source --ep9_frontend::compile--> VerifiedUnit --Cx::run_script, then the jobs--> result
@@ -23,6 +25,7 @@ mod args;
 #[allow(unsafe_code)]
 mod reprl;
 mod run;
+mod runtime;
 
 use std::process::ExitCode;
 
@@ -42,6 +45,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(args::Command::Reprl) => return ExitCode::from(reprl::main()),
+        Ok(args::Command::Runtime(argv)) => return runtime::main(&argv),
         Err(msg) => {
             eprintln!("ep9: {msg}\n\n{}", args::USAGE);
             return ExitCode::from(2);

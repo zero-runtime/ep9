@@ -1,6 +1,6 @@
 //! The compiler hooks of the runtime's isolates (C2): `ep9_vm` does not link the front end, so
 //! eval, `Function()` and run-time scripts reach it through these. A copy of the hooks of
-//! `crates/ep9_cli/src/run.rs` (`COMPILER`); `ep9_cli` does not change before the join.
+//! `crates/ep9_cli/src/run.rs` (`COMPILER`): the bare engine of `ep9 <file>` and the runtime of `ep9 run` each have one.
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind};
 use ep9_frontend::{CodegenError, CompileError, CompileOptions, SourceOpts, Strictness};
