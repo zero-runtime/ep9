@@ -14,9 +14,16 @@
 use std::cell::RefCell;
 use std::hint::black_box;
 
-use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
+use ep9_bytecode::EvalContext;
+use ep9_frontend::{
+    CodegenError, CompileError, CompileOptions, LazyCompiled, LazyEval, LazyMode, SourceOpts,
+    Strictness,
+};
 use ep9_heap::HeapConfig;
-use ep9_vm::{Args, Cx, Isolate, IsolateConfig, JsResult, Local};
+use ep9_vm::{
+    Args, CompileFailure, Cx, Isolate, IsolateConfig, JsResult, LazyCompileResult, LazyEvalHooks,
+    LazyUnit, Local,
+};
 
 thread_local! {
     static OUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -52,6 +59,54 @@ pub fn isolate(stress: bool) -> Isolate {
     .expect("an isolate");
     iso.register_host_function("print", 1, print);
     iso
+}
+
+/// Sets the lazy compiler hooks of `LazyEval::DEFAULT` (A1 EVAL-LAZY), as each ep9 host does, so
+/// the tests with compiler hooks run in the mode of the engine. Call it right after
+/// `Isolate::new`. `tests/eval_lazy.rs` runs every mode.
+pub fn lazy_default(iso: &mut Isolate) {
+    static ON: LazyEvalHooks = LazyEvalHooks {
+        compile_eval: |source, ctx| lazy_eval(source, ctx, LazyMode::Auto),
+        compile_function: None,
+    };
+    static FORCE: LazyEvalHooks = LazyEvalHooks {
+        compile_eval: |source, ctx| lazy_eval(source, ctx, LazyMode::Force),
+        compile_function: Some(|kind, params, body| {
+            let o = CompileOptions::default();
+            let mode = LazyMode::Force;
+            lazy_unit(ep9_frontend::compile_function_ctor_lazy(
+                kind, params, body, o, mode,
+            ))
+        }),
+    };
+    iso.set_lazy_eval_hooks(match LazyEval::DEFAULT {
+        LazyEval::Off => None,
+        LazyEval::On => Some(&ON),
+        LazyEval::Force => Some(&FORCE),
+    });
+}
+
+fn lazy_eval(source: &str, ctx: &EvalContext, mode: LazyMode) -> LazyCompileResult {
+    let o = CompileOptions::default();
+    lazy_unit(ep9_frontend::compile_eval_lazy(source, ctx, o, mode))
+}
+
+fn lazy_unit(r: Result<LazyCompiled, CodegenError>) -> LazyCompileResult {
+    match r {
+        Ok(c) => Ok(LazyUnit {
+            unit: c.unit,
+            lazy: c.lazy,
+        }),
+        Err(CodegenError::Compile(CompileError::Syntax(errors))) => {
+            Err(CompileFailure::Syntax(errors.first().message.clone()))
+        }
+        Err(CodegenError::Compile(CompileError::Range(r))) => Err(CompileFailure::Range(r.message)),
+        Err(CodegenError::Unsupported(u)) => {
+            Err(CompileFailure::Unsupported(u.feature.to_string()))
+        }
+        Err(CodegenError::Limit(m)) => Err(CompileFailure::Range(m)),
+        Err(CodegenError::Internal(m)) => Err(CompileFailure::Internal(m)),
+    }
 }
 
 /// Runs the sloppy script `src` on a fresh isolate: the printed lines, or the uncaught

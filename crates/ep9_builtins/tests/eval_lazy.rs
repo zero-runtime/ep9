@@ -1,11 +1,11 @@
-//! JS-level tests of the A1 EVAL-LAZY prototype (`--lazy-eval`, plan a1-proto section 4.4):
+//! JS-level tests of A1 EVAL-LAZY (`--lazy-eval`, `ep9_frontend::LazyEval`):
 //! eval code and `Function()` bodies whose inner functions compile at their first call. The
 //! setup is the one of `tests/eval.rs` (BytecodeGen through this file's compiler hooks, the
 //! table of `ep9_builtins`), plus the two lazy hook sets of the CLI:
 //!
 //! ```text
 //! mode   lazy hooks                      eval code            Function() bodies
-//! off    none (the default)              eager                eager
+//! off    none                            eager                eager
 //! on     LAZY_ON  (compile_eval_lazy)    Auto: lazy if its    eager (compile_function None)
 //!                                        top level makes no
 //!                                        call
@@ -27,7 +27,8 @@ use std::time::Duration;
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind};
 use ep9_frontend::{
-    CodegenError, CompileError, CompileOptions, LazyCompiled, LazyMode, SourceOpts, Strictness,
+    CodegenError, CompileError, CompileOptions, LazyCompiled, LazyEval as Mode, LazyMode,
+    SourceOpts, Strictness,
 };
 use ep9_heap::HeapConfig;
 use ep9_vm::{
@@ -46,14 +47,8 @@ thread_local! {
 /// The time guard of every run (not a time bound of the test: a run that needs it hangs).
 const GUARD: Duration = Duration::from_secs(120);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
-    Off,
-    On,
-    Force,
-}
-
-const MODES: [Mode; 3] = [Mode::Off, Mode::On, Mode::Force];
+/// Off, on, force. Each test runs all of them, so none depends on the default.
+const MODES: [Mode; 3] = Mode::ALL;
 
 fn print<'s>(
     cx: &mut Cx<'s>,

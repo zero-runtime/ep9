@@ -126,6 +126,7 @@ fn isolate(stress: bool, tracker: Option<ep9_vm::PromiseRejectionTracker>) -> Is
         ..IsolateConfig::default()
     })
     .expect("an isolate");
+    common::lazy_default(&mut i);
     i.register_host_function("log", 1, log);
     i.register_host_function("createRealm", 0, create_realm);
     i.register_host_function("stop", 0, stop);

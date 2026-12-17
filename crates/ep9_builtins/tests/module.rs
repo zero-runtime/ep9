@@ -140,6 +140,7 @@ fn new_isolate(dispatch: Dispatch, stress: bool) -> Isolate {
         ..IsolateConfig::default()
     })
     .expect("an isolate");
+    common::lazy_default(&mut iso);
     iso.register_host_function("print", 1, print);
     iso.register_host_function("stop", 0, stop);
     iso.register_host_function("createRealm", 0, create_realm);
