@@ -487,6 +487,9 @@ fn token_arg<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<(u32, u32)> {
 
 // ---- the answer -------------------------------------------------------------------------------
 
+/// The last lines of a head with the length 0 (`ep9_http::write_head` writes the length last).
+const ZERO_LENGTH: &[u8] = b"Content-Length: 0\r\n\r\n";
+
 /// An answer as bytes.
 struct Answer<'a> {
     status: u16,
@@ -494,7 +497,11 @@ struct Answer<'a> {
     headers: &'a [Pair<'a>],
     /// The handler asked for `Connection: close`.
     close: bool,
-    body: &'a [u8],
+    /// `None`: a null body.
+    body: Option<&'a [u8]>,
+    /// The `Content-Length` of the handler, if it is a number. Only the answer to HEAD with a null
+    /// body has it: every other length is the one of the body.
+    length: Option<u64>,
 }
 
 fn answer<'a>(status: u16, headers: &'a [Pair<'a>], body: &'a [u8]) -> Answer<'a> {
@@ -502,7 +509,8 @@ fn answer<'a>(status: u16, headers: &'a [Pair<'a>], body: &'a [u8]) -> Answer<'a
         status,
         headers,
         close: false,
-        body,
+        body: Some(body),
+        length: None,
     }
 }
 
@@ -515,11 +523,20 @@ fn try_send(rt: &Shared, id: u32, seq: u32, a: &Answer<'_>) -> Result<(), WriteE
         return Ok(());
     };
     let close = a.close || !asked.keep_alive;
-    let no_length = a.status < 200 || a.status == 204 || (a.status == 304 && a.body.is_empty());
+    let body = a.body.unwrap_or_default();
+    let no_length = a.status < 200 || a.status == 204 || (a.status == 304 && body.is_empty());
+    // The answer to HEAD must not name a length that the answer to GET does not have (RFC 9110
+    // 8.6), and the server cannot know that one from a null body.
+    let bare_head = asked.head_only && a.body.is_none() && !no_length;
+    let length = if bare_head {
+        a.length.unwrap_or(0)
+    } else {
+        body.len() as u64
+    };
     let head = Response {
         status: a.status,
         headers: a.headers,
-        length: (!no_length).then_some(a.body.len() as u64),
+        length: (!no_length).then_some(length),
         date: &st.date(),
         connection: if close {
             ConnLine::Close
@@ -529,8 +546,13 @@ fn try_send(rt: &Shared, id: u32, seq: u32, a: &Answer<'_>) -> Result<(), WriteE
     };
     let write = |out: &mut Vec<u8>| -> Result<(), WriteError> {
         write_head(out, &head)?;
+        if bare_head && a.length.is_none() && out.ends_with(ZERO_LENGTH) {
+            // `write_head` has no form for "no length" on a connection that stays open.
+            out.truncate(out.len() - ZERO_LENGTH.len());
+            out.extend_from_slice(b"\r\n");
+        }
         if !asked.head_only {
-            out.extend_from_slice(a.body);
+            out.extend_from_slice(body);
         }
         st.http().borrow_mut().answered(id, close);
         Ok(())
@@ -604,8 +626,9 @@ fn host_fail<'s>(
 
 /// A body of `n.respond`, with no borrow of the VM.
 enum Body<'s> {
+    Null,
     Text(Local<'s, FlatStr>),
-    /// Its bytes are in [`Scratch::body`]; none for null.
+    /// Its bytes are in [`Scratch::body`].
     Bytes,
 }
 
@@ -665,11 +688,13 @@ fn respond(
         body: buf,
     } = sc;
     let (bytes, string) = match body {
-        Body::Text(flat) => (utf8_of(cx.json_units(*flat), buf).0, true),
-        Body::Bytes => (buf.as_slice(), false),
+        Body::Null => (None, false),
+        Body::Text(flat) => (Some(utf8_of(cx.json_units(*flat), buf).0), true),
+        Body::Bytes => (Some(buf.as_slice()), false),
     };
     let part = |(from, to): (usize, usize)| text.get(from..to).unwrap_or_default();
     let mut close = false;
+    let mut length = None;
     let mut few: [Pair<'_>; PAIRS] = [(b"", b""); PAIRS];
     let mut many: Vec<Pair<'_>> = Vec::new();
     let mut n = 0;
@@ -677,7 +702,11 @@ fn respond(
         let (name, mut value) = (part(line.name), part(line.value));
         match name {
             // The server owns these lines.
-            b"content-length" | b"transfer-encoding" | b"date" | b"keep-alive" => continue,
+            b"content-length" => {
+                length = number(value);
+                continue;
+            }
+            b"transfer-encoding" | b"date" | b"keep-alive" => continue,
             b"connection" => {
                 close |= value
                     .split(|&b| b == b',')
@@ -708,8 +737,19 @@ fn respond(
         headers,
         close,
         body: bytes,
+        length,
     };
     try_send(rt, id, seq, &a)
+}
+
+/// A `Content-Length` value: digits only.
+fn number(value: &[u8]) -> Option<u64> {
+    let digits = value.iter().all(u8::is_ascii_digit);
+    std::str::from_utf8(value)
+        .ok()
+        .filter(|_| digits)?
+        .parse()
+        .ok()
 }
 
 /// Reads the header list `[name, value, …]` into `sc`.
@@ -760,7 +800,7 @@ fn push_latin1<'s>(cx: &mut Cx<'s>, v: Local<'s>, out: &mut Vec<u8>) -> JsResult
 /// The body argument of `n.respond`; the bytes of a Uint8Array go to `buf`.
 fn read_body<'s>(cx: &mut Cx<'s>, v: Local<'s>, buf: &mut Vec<u8>) -> JsResult<Body<'s>> {
     if v.is_null() {
-        return Ok(Body::Bytes);
+        return Ok(Body::Null);
     }
     if let Some(s) = v.as_string() {
         return Ok(Body::Text(cx.flatten(s)?));

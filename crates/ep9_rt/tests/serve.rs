@@ -551,7 +551,6 @@ fn e5_head_and_e6_not_found() {
 /// the GET answer is not known, so there is no length line (RFC 9110 8.6); a length that the handler
 /// sets goes out.
 #[test]
-#[ignore = "fails until its fix: the review of W4-4, finding A-F5"]
 fn e5_head_of_a_null_body() {
     let s = Server::routes();
     let mut c = s.connect();
