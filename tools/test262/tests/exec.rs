@@ -368,25 +368,41 @@ fn lazy_eval_reaches_the_summary_and_the_json() {
 
 /// A1 EVAL-LAZY, the probe of rule R2 in the workers: an inner function that BytecodeGen does not
 /// support throws at the eval when the text compiles eagerly, and at the first call when it
-/// compiles lazily. `eager.js` passes in the first case only, `lazy.js` in the second only. No
-/// flag = `LazyEval::DEFAULT`.
+/// compiles lazily. `eager.js` passes in the first case only, `lazy.js` in the second only;
+/// `agent-eager.js` and `agent-lazy.js` are the same probe in a `$262.agent` isolate. No flag =
+/// `LazyEval::DEFAULT`.
 #[test]
 fn the_default_reaches_eval() {
     let root = tree("lazy-probe");
-    let probe = |want: &str| {
-        let body = "var r = 'eager';\n\
-            try { (0, eval)('function g() { class C { accessor x = 1 } }' + ' '.repeat(65536));\n\
-                  r = 'no error'; try { g() } catch (e) { r = 'lazy' } } catch (e) {}\n";
-        test("", &format!("{body}assert.sameValue(r, '{want}');"))
-    };
-    write(&root, "test/lazy/eager.js", &probe("eager"));
-    write(&root, "test/lazy/lazy.js", &probe("lazy"));
+    const BODY: &str = "var r = 'eager';\n\
+        try { (0, eval)('function g() { class C { accessor x = 1 } }' + ' '.repeat(65536));\n\
+              r = 'no error'; try { g() } catch (e) { r = 'lazy' } } catch (e) {}\n";
+    for want in ["eager", "lazy"] {
+        let check = format!("assert.sameValue(r, '{want}');");
+        let main = test("", &format!("{BODY}{check}"));
+        write(&root, &format!("test/lazy/{want}.js"), &main);
+        let agent = test(
+            "",
+            &format!(
+                "$262.agent.start(`{BODY}$262.agent.report(r); $262.agent.leaving();`);\n\
+                 var r; while ((r = $262.agent.getReport()) === null) {{ $262.agent.sleep(1); }}\n\
+                 {check}"
+            ),
+        );
+        write(&root, &format!("test/lazy/agent-{want}.js"), &agent);
+    }
     let mut cases = vec![(None, LazyEval::DEFAULT)];
     cases.extend(LazyEval::ALL.map(|l| (Some(l.name()), l)));
     for (flag, l) in cases {
         let lazy = l.eval_mode().is_some();
-        let fails = if lazy { "eager.js" } else { "lazy.js" };
-        let expect = expect_file(&root, &[&format!("test/lazy/{fails}")]);
+        let fails = if lazy { "eager" } else { "lazy" };
+        let expect = expect_file(
+            &root,
+            &[
+                &format!("test/lazy/agent-{fails}.js"),
+                &format!("test/lazy/{fails}.js"),
+            ],
+        );
         let mut args = vec!["test/lazy"];
         args.extend(flag.iter().flat_map(|m| ["--lazy-eval", m]));
         let (code, text) = exec(&root, &expect, &args, None);
