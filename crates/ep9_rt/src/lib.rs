@@ -14,7 +14,8 @@
 //!     │          └─ TurnHost::run_task ─► Turn: 1 callback, then the drain (turn.rs)
 //!     ├─ keep table K = globalThis[Symbol.for("ep9.rt")]: JS values by u32 id (keep.rs)
 //!     ├─ Loader: resolve, format, graph; the 3 module hooks of every turn; require (module/)
-//!     └─ node:* modules and the process hooks, made at first use (node/)
+//!     ├─ node:* modules and the process hooks, made at first use (node/)
+//!     └─ net/: TCP on the reactor (listen, accept, read, write); no ep9_vm type
 //! ```
 #![forbid(unsafe_code)]
 
@@ -25,6 +26,14 @@ mod hooks;
 mod keep;
 mod loop_;
 mod module;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "W4-4 (Ep9.serve) implements ByteHandler and calls listen; the net tests do now"
+    )
+)]
+mod net;
 mod node;
 mod options;
 mod runtime;

@@ -33,7 +33,7 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
 | 1 RT-SKEL | own workspace; the loop core; timers, immediates, `queueMicrotask`; the turn and the drain; the keep table; the loader (`./`, `../`, `/`, `file:`; format by extension; built-in ids); `ep9rt`; the `rt` CI job | no |
 | 2 RT-PKG | `oxc_resolver` 11.24.3 (`node_modules`, `exports`, `imports`, conditions); the `package.json` `type`; the CommonJS loader (`require`, `module.exports`, the require cache, JSON); the entry format of node; `-e` with the CommonJS names | no |
 | 3 RT-NODE-A | node's syntax detection; `process`, `console`, `node:events`, `node:path`, `node:os`, `node:fs` (sync), `node:module`, `node:timers`; the exit events and node's exit codes | no |
-| 4 RT-NODE-B | `node:util`, `node:buffer`, async `fs`, the tokio reactor | no |
+| 4 RT-NODE-B | `node:util`, `node:buffer`, async `fs`, the tokio reactor [W4-2: the tokio reactor (made at the first listen) and src/net/ (TCP) are built; DL RT-NET-DEPS] | no |
 | 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each | yes |
 | 6 RT-JOIN | a root member; `ep9 run` | yes |
 | M4 W6 P1 CLONE | `structuredClone` and `DOMException` (`src/clone/`, below) | no |
@@ -660,3 +660,32 @@ cargo run $R --bin ep9rt -- -e 'setTimeout(() => print("done"), 1)'
   bounds) and no listed buffer is detached; node writes the view's stored offset and length (a
   view on the copy, or, for a listed buffer, a read error after the other listed buffers are
   detached).
+
+## The network reactor (MVP item W4-2)
+
+- Lazy start: `loop_/reactor.rs` makes one tokio current-thread runtime (tokio =1.54.2, the
+  features `net`, `rt`, `time`; DL RT-NET-DEPS) at the first listen. Before it, POLL is the
+  stage 1 condvar wait. Startup: a run with no listen makes no tokio runtime; `ep9rt -e 0`:
+  row RT-NET-START-READ.
+- The POLL pass: one `block_on` per POLL wait. It serves only the sockets that tokio woke (the
+  ready list), at most 64 accepts and 4 reads per socket per pass; a post, a wake or IO work
+  ends it. A 0 timeout still turns the IO driver once; so does the wait after a pass that
+  ended before the driver turned (a socket with work in every pass cannot starve the others).
+  A wait of t ms ends at t ms, as the condvar wait (a plain tokio timeout ends at t + 1 ms). A
+  listen that fails keeps no socket and, if it was the first, no tokio runtime.
+- `ByteHandler` (src/net/): Rust only, no JS; it runs inside POLL and reaches its connection
+  only through `ConnCx` (no `Loop` call: the loop is borrowed then). `ConnCx::push` asks for a
+  turn (`Task::Io`; W4-4: the request turn); a pushed task ends the POLL wait, and it is
+  dropped if its connection closes in that POLL (ids are given again; `on_close` tells the
+  handler). Open sockets keep the loop alive. `on_data` that used none of its bytes gets them
+  again only with new bytes, a resume or an empty out buffer.
+- Backpressure: a connection with bytes left to write, or paused, is not read; its in-buffer
+  waits. The out buffer frees the bytes it sent also while it never empties. Not built: EMFILE
+  back-off on accept, `unref()` of a listener, a close callback.
+- Tests: `loop_/tests.rs` K1-K6 (the IO wait), `net/tests.rs` N1-N17 (loopback echo, 16
+  clients, a 0-timeout POLL, the W4-4 seam, a port in use, a reset peer, IPv6, a dropped loop,
+  70 sockets in one pass, a source with work in every pass, a listener id given again,
+  backpressure, a part request, the task of a closed connection, a task with no IO work, a
+  steady write backlog),
+  `runtime.rs` R1-R3 (with the VM turn host). The pass runs with no tokio coop budget: a
+  budget stop in a pass that ends Ready loses the wake of that socket.
