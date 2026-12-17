@@ -1,39 +1,21 @@
 [package]
 name = "ep9_url"
-version = "0.0.0"
-edition = "2024"
-rust-version = "1.99"
-publish = false
-license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
 description = "The WHATWG URL parser of ep9: a Rust port of ada-url v4.1.1 (docs/research/38-ada-url-port.md)"
 
-# Own workspace (the ep9_inspector form; DL URL-CRATE): the root Cargo.toml lists
-# "crates/ep9_url" in `exclude`, so the root Cargo.lock and the ep9 graph do not change. It
-# becomes a root member with ep9_rt at the join (lane L5 stage 6). The root [workspace.package]
-# and [workspace.lints] do not reach this workspace, so the package keys above are written out
-# and src/lib.rs sets the lints. No dependencies of any kind (no dependency table): the owner
+# A member of the root workspace since the join (lane L5 stage 6; DL RT-JOIN); before it this crate
+# was its own workspace (DL URL-CRATE). No dependencies of any kind (no dependency table): the owner
 # rule of DL URL-ADA-PORT (the url and idna crates are not the engine's URL parser) and the
 # 0-dependency form of ep9_hints and ep9_inspector. .github/scripts/rt-guards.mjs URLCRATE keeps
-# this manifest free of dependency and target tables and its 2 profile tables equal to the root
-# ones; dep-guards check 32 keeps every root member but ep9_rt off this crate (none before the
-# join), and check 31 takes over at the join. CI: the ep9_url steps of the `rt` job in
-# .github/workflows/ci.yml (the ada sync and the Unicode 17.0.0 files; fmt, clippy, rustdoc,
-# tests in debug and release; 2 wasm32 builds and their SIMD twin tests); the miri job runs
-# the tests of src/simd/.
-[workspace]
-
-# A copy of the root [profile.release] and [profile.dev-opt] (root Cargo.toml): a [profile] table
-# applies only at the root of the workspace that cargo builds. So a release build here has the
-# profile that ep9 links this code with after the join (fat LTO, 1 codegen unit, abort on a
-# panic: H23), as in ep9_rt.
-[profile.release]
-lto = "fat"
-codegen-units = 1
-debug = "line-tables-only"
-panic = "abort"
-
-[profile.dev-opt]
-inherits = "release"
-lto = false
-codegen-units = 16
-incremental = true
+# this manifest free of dependency and target tables and MEMBER keeps it a plain member (no
+# [workspace], [profile] or [patch] table, no own lock); dep-guards check 31 reads the graph, and
+# check 32 keeps every root member but ep9_rt off this crate. CI: the ep9_url steps of the `rt` job
+# in .github/workflows/ci.yml (the ada sync and the Unicode 17.0.0 files; fmt, clippy, rustdoc,
+# tests in debug and release; 2 wasm32 builds and their SIMD twin tests); the miri job runs the
+# tests of src/simd/.
+[lints]
+workspace = true

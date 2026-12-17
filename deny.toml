@@ -35,10 +35,10 @@ deny = [
 # other proc-macro deps; xtask's lints since DEPS-BUMP-2). Report, do not fail.
 multiple-versions = "warn"
 
-# foldhash (Zlib, a permissive licence) is in the crates/ep9_rt graph only: oxc_resolver brings it
-# through serde_json and halfbrown (lane L5 stage 2, VC-RT-5: the dep-guards job runs cargo deny
-# on that graph with this file too). The exception names the one crate; the root graph does not
-# have it. The table is at the file end, so no cited line of this file moves.
+# foldhash (Zlib, a permissive licence) is in the graph of ep9_rt: oxc_resolver brings it through
+# serde_json and halfbrown (lane L5 stage 2, VC-RT-5), and since the join (stage 6) ep9_rt is in
+# the root graph. The exception names the one crate. The table is at the file end, so no cited
+# line of this file moves.
 [[licenses.exceptions]]
 allow = ["Zlib"]
 crate = "foldhash"
