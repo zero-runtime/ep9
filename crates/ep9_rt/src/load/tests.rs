@@ -6,12 +6,16 @@
 //! that gives no unit; `native` gives a unit with the outcome `bytecode`.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use ep9_frontend::{CompileOptions, SourceOpts};
 
 use super::*;
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
+
+/// The time guard of each run: the programs here end in much less than a second.
+const LIMIT: Duration = Duration::from_secs(60);
 
 struct Dir(PathBuf);
 
@@ -76,7 +80,7 @@ fn open(dir: &Path) -> Result<Box<dyn UnitSource>, String> {
 /// Runs `entry` in `d` (with the units of `u/index` if it has one): the status and the output.
 fn run(d: &Dir, entry: Entry, units: bool, load_stats: bool) -> (u8, String) {
     let buf = Arc::new(Mutex::new(Vec::new()));
-    let status = crate::run(RuntimeOptions {
+    let opts = RuntimeOptions {
         entry,
         cwd: Some(d.0.clone()),
         stdio: Stdio::Capture(Arc::clone(&buf)),
@@ -87,7 +91,10 @@ fn run(d: &Dir, entry: Entry, units: bool, load_stats: bool) -> (u8, String) {
         }),
         load_stats,
         ..RuntimeOptions::default()
-    });
+    };
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || tx.send(crate::run(opts)));
+    let status = rx.recv_timeout(LIMIT).expect("the run ends in 60 s");
     let out = String::from_utf8(buf.lock().expect("the output").clone()).expect("UTF-8");
     (status, out)
 }
@@ -288,6 +295,43 @@ fn a_listed_file_that_is_no_module_is_compiled() {
         assert_eq!(warnings(&out).len(), 1, "{out}");
         assert!(last(&out, "compiles") >= 1, "{out}");
     }
+}
+
+/// The same for a `require`: one line and one warning for each listed file, also when it is required
+/// and imported, and when its text does not compile. A file that is not listed gives none.
+#[test]
+fn a_listed_file_under_require_is_reported() {
+    let d = Dir::new(
+        "require",
+        &[
+            (
+                "main.cjs",
+                "print(require('./c.cjs'), require('./d.js'), require('./c.cjs'), require('./e.cjs'));\n\
+                 try { require('./bad.js'); } catch (e) { print(e.name); }\n\
+                 import('./d.js').then((m) => print(m.default));\n",
+            ),
+            ("c.cjs", "module.exports = 'c';\n"),
+            ("d.js", "module.exports = 'd';\n"),
+            ("e.cjs", "module.exports = 'e';\n"),
+            ("bad.js", "print(1;\n"),
+            ("u/index", "c.cjs unit\nd.js unit\nbad.js stale\n"),
+        ],
+    );
+    let (status, out) = run(&d, file("main.cjs"), true, true);
+    assert_eq!(
+        (status, program(&out).as_str()),
+        (0, "c d c e\nSyntaxError\nd"),
+        "{out}"
+    );
+    assert_eq!(
+        units(&out),
+        [
+            "not-a-module bad.js",
+            "not-a-module c.cjs",
+            "not-a-module d.js"
+        ]
+    );
+    assert_eq!(warnings(&out).len(), 3, "{out}");
 }
 
 #[test]

@@ -393,10 +393,13 @@ fn load<'s>(
                     rt.loader.borrow_mut().set_format(id, Format::Esm);
                     return Err(require_esm(cx, &name));
                 }
+                load::refuse(&path);
                 return Err(throw_compile(cx, &name, &e));
             }
         }
     }
+    // A file of the unit folder takes no unit here: its line and its warning (`load.rs`).
+    load::refuse(&path);
     let module = new_module(cx, &name, &dir_text(&name), &name)?;
     keep::cjs_set(cx, k, &name, module)?;
     let r = if format == Format::Json {

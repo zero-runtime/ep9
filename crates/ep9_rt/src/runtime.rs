@@ -394,7 +394,13 @@ impl Runtime {
                     return Ok(self.cjs_entry(&name, real, Format::Cjs, Some(unit)));
                 }
                 Err(e) if is_syntax(&e) && detect::module_ok(&source, what) => Goal::Module,
-                Err(e) => return Err(self.entry_compile_error(&name, &e, true)),
+                Err(e) => {
+                    // No code runs, but the unit of the file was asked for: its line, its warning.
+                    if let Some(a) = asked {
+                        a.take();
+                    }
+                    return Err(self.entry_compile_error(&name, &e, true));
+                }
             },
             Goal::Eval => {
                 load::count(what);
