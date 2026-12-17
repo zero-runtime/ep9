@@ -648,3 +648,25 @@ pub const RT_UNWIND_FRAME: usize = offset_of!(RuntimeTable, tail.unwind_frame);
 // [`RuntimeTableTail`], an H13 index (H13-Q3); no version moves (C-18).
 /// VM_LAYOUT. Entry 22: the call seam of form T `call_push`.
 pub const RT_CALL_PUSH: usize = offset_of!(RuntimeTable, tail.call_push);
+
+// ---- the prototype load of the inline caches (T1 S6) ----
+// Appended at the end, so no line above moves. Facts that exist since IC_LAYOUT 2 and
+// OBJECT_LAYOUT 4: no version moves. `tests::layout5` proves them on live cells.
+/// IC_LAYOUT. IC_HANDLER cell: the handler kind, an int32 (`ic::hc::KIND`).
+pub const IC_HANDLER_KIND: u32 = crate::ic::hc::KIND as u32;
+/// IC_LAYOUT. IC_HANDLER cell: the validity cell of a prototype load (`ic::hc::CELL`).
+pub const IC_HANDLER_CELL: u32 = crate::ic::hc::CELL as u32;
+/// IC_LAYOUT. IC_HANDLER cell: the holder of a prototype load; weak, `undefined` when it died
+/// (`ic::hc::REF`).
+pub const IC_HANDLER_REF: u32 = crate::ic::hc::REF as u32;
+/// IC_LAYOUT. IC_HANDLER cell: the field of the holder, as a smi field handler
+/// (`ic::hc::LOCATION`).
+pub const IC_HANDLER_LOCATION: u32 = crate::ic::hc::LOCATION as u32;
+/// IC_LAYOUT. The handler kind of a data property of a prototype on the chain
+/// (`ic::hk::PROTO_LOAD`).
+pub const IC_HANDLER_PROTO_LOAD: i32 = crate::ic::hk::PROTO_LOAD;
+/// OBJECT_LAYOUT. VALIDITY_CELL cell: the state word (`validity::vf::STATE`).
+pub const VALIDITY_STATE: u32 = crate::validity::vf::STATE as u32;
+/// OBJECT_LAYOUT. The whole state word of a valid cell (`validity::VALID`); every other word is
+/// not valid.
+pub const VALIDITY_VALID: u64 = crate::validity::VALID;

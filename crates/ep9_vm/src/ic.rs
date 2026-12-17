@@ -279,7 +279,7 @@ pub(crate) mod hk {
 }
 
 /// IC_HANDLER fields.
-mod hc {
+pub(crate) mod hc {
     pub const KIND: usize = 8;
     /// The validity cell (PROTO_LOAD, MISSING, 0x24 ADD), undefined (0x25 ADD) or an int32.
     pub const CELL: usize = 16;

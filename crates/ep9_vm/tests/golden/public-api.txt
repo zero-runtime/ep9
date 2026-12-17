@@ -1483,6 +1483,11 @@ ep9_vm::layout::HEAP_BARRIER_THRESHOLD :: const HEAP_BARRIER_THRESHOLD: usize
 ep9_vm::layout::HEAP_TLAB_CURSOR :: const HEAP_TLAB_CURSOR: usize
 ep9_vm::layout::HEAP_TLAB_LIMIT :: const HEAP_TLAB_LIMIT: usize
 ep9_vm::layout::HOLE :: const HOLE: u64
+ep9_vm::layout::IC_HANDLER_CELL :: const IC_HANDLER_CELL: u32
+ep9_vm::layout::IC_HANDLER_KIND :: const IC_HANDLER_KIND: u32
+ep9_vm::layout::IC_HANDLER_LOCATION :: const IC_HANDLER_LOCATION: u32
+ep9_vm::layout::IC_HANDLER_PROTO_LOAD :: const IC_HANDLER_PROTO_LOAD: i32
+ep9_vm::layout::IC_HANDLER_REF :: const IC_HANDLER_REF: u32
 ep9_vm::layout::KEYED_KINDS_SET_SHIFT :: const KEYED_KINDS_SET_SHIFT: u32
 ep9_vm::layout::KIND_ARRAY :: const KIND_ARRAY: u8
 ep9_vm::layout::KIND_BYTE :: const KIND_BYTE: u32
@@ -1587,6 +1592,8 @@ ep9_vm::layout::SMI_FIELD_IN_OBJECT :: const SMI_FIELD_IN_OBJECT: i32
 ep9_vm::layout::SMI_FIELD_OUT_OF_LINE :: const SMI_FIELD_OUT_OF_LINE: i32
 ep9_vm::layout::SMI_KIND_MASK :: const SMI_KIND_MASK: i32
 ep9_vm::layout::SMI_SHIFT :: const SMI_SHIFT: u32
+ep9_vm::layout::VALIDITY_STATE :: const VALIDITY_STATE: u32
+ep9_vm::layout::VALIDITY_VALID :: const VALIDITY_VALID: u64
 ep9_vm::layout::VALUE_UNDEFINED :: const VALUE_UNDEFINED: u64
 ep9_vm::layout::VIEW_BUFFER :: const VIEW_BUFFER: u32
 ep9_vm::layout::VIEW_BYTE_OFFSET :: const VIEW_BYTE_OFFSET: u32
