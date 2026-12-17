@@ -136,7 +136,7 @@ Why not `IsolateConfig`: it is a core line of the Frozen H20 core (golden:539). 
 
 - **Kinds are appended when built, not reserved now.** The kind list becomes an append-only part (C-03): a new kind byte is a fill when its kind is built. Bytes 5 and 6 are the planned next values, written in the text as candidates. No code changes now.
 - **Variants are not kinds.** Region code + generic sibling (A5v), CPU-level variants and the jitless and hybrid builds of one function are variants of AotOpt in one code set (section 3.1). The debug bytecode copy is a variant of Interp (section 3.2). This keeps the kind space small.
-- Kind 5 fixes contradiction C5 (below): no kind names M5c today (`crates/ep9_vm/src/dispatch.rs:21-32`), but P05:378 makes M5c the PIN base if K-A3 trips.
+- Kind 5 fixes contradiction C5 (below): no kind names M5c today (`crates/ep9_vm/src/dispatch.rs:21-32`), but P05:378 makes M5c the PIN base if K-A3 trips. [2026-12-17, A1 EVAL-LAZY: GenInterp is now candidate 6, so read "Kind 6" here; byte 5 is Lazy]
 
 ### 1.4 Lowering class of a code object
 
@@ -620,7 +620,7 @@ There are 24 items, F1-F24. The weekly MODES-CHECK (plan v9 rule 29) checks all 
 | F19 | App heap snapshot + AOT code | `snapshot binding`; root-shape hash | H35 | reserve the section | A3 | in container v2 |
 | F20 | Many independent units per isolate; engine-embedded units | unit-data slot rule (64 slots fixed at build, H35:155) | H35-Q9 | decide at A2 (section 9) | A3 | 0 now |
 | F21 | Re-finalize a JIT CompileRequest as a `hybrid` unit (a new compile with another guard lowering; JIT finalize bakes immediates and addresses, H34:37-38) | CompileRequest value; P-R2 | H30, H34 | keep the ref-node rule for JIT graphs | M1 exit | text |
-| F22 | M5c as the jitless top tier | kind 5 | H14 | append when built | open list | text |
+| F22 | M5c as the jitless top tier | kind 5 [2026-12-17: now candidate 6; byte 5 is Lazy (A1 EVAL-LAZY)] | H14 | append when built | open list | text |
 | F23 | Lazy compile through the slot | kind 6 [2026-12-17: built as kind 5, for eval code (A1 EVAL-LAZY)] | H14, H04 | append when built | open list | text |
 | F24 | More unit text than 128 MiB per process | unit placement | H7 | none now; decide at A2 with SIZE-REPORT data (C-11). H07:58 keeps direct calls between JIT code, units and stubs | A2 decision | 0 now |
 
