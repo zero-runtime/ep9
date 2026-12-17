@@ -15,8 +15,10 @@ b0.mjs       B0, one run: `await app.fetch(new Request(...))`, us per call (node
 b0-run.mjs   B0 cells (paired rounds) and the B0 summary
 b0-tiers.mjs the tier trace of the B0 loop on node (when V8 stops making new code; not a read)
 serve-node.mjs  the node side of N0: @hono/node-server 2.1.13 serve(app.fetch), default options
-n0.mjs       N0 rounds (oha), the headroom check, the summary (the R40 3.7 rule), check, cp0
-hello/       the hello server (tokio 1.54.2 current-thread + httparse 1.10.1; own workspace)
+n0.mjs       N0 rounds (oha), the 2 hello runs (kfloor; capacity = the client check), the summary
+             (the R40 3.7 rule), check, cp0
+hello/       the hello server (tokio 1.54.2, 1 current-thread runtime or --workers=<n> of them, +
+             httparse 1.10.1; own workspace)
 *.test.mjs   the kit tests (node --test); testdata/ holds their fakes and a real oha JSON
 ```
 
@@ -116,18 +118,20 @@ node tools/bench/http/b0-run.mjs summary [--meta FILE] --b0 FILE [--ratio A/B ..
   trace of each case on node (with node's classes and with the shim): the tier changes in the
   timed calls for some warm counts.
 
-## N0: node's numbers and the client headroom (R40 W4-1)
+## N0: node's numbers and the client capacity (R40 W4-1)
 
 ```bash
 node tools/bench/http/n0.mjs rounds --server NAME=CMD[,ARG...] --server NAME=CMD[,ARG...] \
   --routes HR1,HR2,HR3,HR4,HR5 --row NAME=CPUS [--row ...] --client-cpus CPUS --oha PATH \
   [--conns 100] [--warm 10] [--measure 15] [--rounds 10] [--port-base 3100] [--start-timeout 15] \
   [--oha-slack 30] [--env K=V ...] --work DIR --out FILE
-node tools/bench/http/n0.mjs headroom --hello PATH --cpus CPUS --client-cpus CPUS --oha PATH \
+node tools/bench/http/n0.mjs kfloor --hello PATH --cpus CPU --client-cpus CPUS --oha PATH \
+  [--conns 100] [--warm 5] [--measure 15] [--rounds 3] --work DIR --out FILE
+node tools/bench/http/n0.mjs capacity --hello PATH --cpus CPUS --client-cpus CPUS --oha PATH \
   [--conns 100] [--warm 5] [--measure 15] [--rounds 3] --work DIR --out FILE
 node tools/bench/http/n0.mjs check --server NAME=CMD[,ARG...] ... --routes HR1,... [--env K=V]
-node tools/bench/http/n0.mjs summary [--meta FILE] --n0 FILE [--headroom FILE] --a NAME --b NAME \
-  --txt FILE --json FILE
+node tools/bench/http/n0.mjs summary [--meta FILE] --n0 FILE [--kfloor FILE] [--capacity FILE] \
+  --a NAME --b NAME --txt FILE --json FILE
 node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0-cell ep9rt-shim] [--row 1core]
 ```
 
@@ -147,11 +151,20 @@ node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0
   the running requests at the deadline, so no request is cut), the client under
   `taskset -c 8-15`. Each oha run has a time limit of its `-z` time + 30 s. A failed start,
   check or oha run is a FAILED run (no number). No taskset or `CPUS=none`: no pin (a NOTE line);
-  no `/proc`: CPU and memory are null. JSON schema `ep9-httpn0/v1`.
-- headroom: the hello server alone on 1 core (`--cpus 2`), route HR1, 3 runs: its req/s and CPU
-  use. It answers every request with node's HR1 answer (status 200, `text/plain;
-  charset=UTF-8`, `Hi`). A run with a socket error, a non-2xx answer, a deadline error or no
-  answer is a FAILED run (oha counts failed requests in its req/s).
+  no `/proc`: CPU and memory are null. JSON schema `ep9-httpn0/v2`.
+- kfloor and capacity: the hello server alone, route HR1, the oha command of the rounds, 3 runs.
+  It answers every request with node's HR1 answer (status 200, `text/plain; charset=UTF-8`,
+  `Hi`). A run with a socket error, a non-2xx answer, a deadline error or no answer is a FAILED
+  run (oha counts failed requests in its req/s). Each run gives the req/s and the CPU use of both
+  sides (the client's only inside the `-z` time: after it oha works on its records).
+
+```text
+  kfloor     hello with 1 runtime on 1 core (--cpus 2)        this core is full before oha is: the
+                                                              limit of the server = k_floor of cp0
+  capacity   hello --workers=6 on 6 cores (--cpus 2-7)        the client check; the limit word of the
+                                                              summary says which side was full
+```
+
 - summary, the R40 3.7 rule: per row and route the per-round ratio B / A of the req/s (oha
   `summary.requestsPerSec`) with the PERF-NOISE verdict against 1.00 (10 rounds: ranks 2 and 9).
   **pass** = the whole interval above 1.00, 0 non-2xx answers and 0 socket errors on both sides
@@ -163,21 +176,37 @@ node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0
   1.00), **below**. Printed beside: p50 and p99 of the median round, VmHWM, CPU s per 1,000
   requests, bytes per response, the non-2xx, socket error, deadline and FAILED run counts.
   With 2 equal server commands (N0: node against node-aa) the run is an A/A run: the words show
-  the band of the method (information). The headroom word: the hello median req/s over the best
-  node median (all rows, routes and sides): at least 2.00 with no FAILED or REFUSED headroom run
-  is "headroom ok" (`summary.json` `headroom.ok` true); else "HEADROOM FAIL ..." (or REFUSED, NO
-  DATA): no read, the job ends rc 1, and a wrk 4.1.0 client is a new kit change, job and row
-  (R40 3.7, HTTP-N0-PREREG-3); a note when the hello server itself used at least 0.95 of its
-  core. With a `--headroom` file that is not ok the summary exits 3 (its files are written).
+  the band of the method (information). The client check: x = the capacity median over the best
+  server median of the read (both servers, all rows and routes). A side is full at 0.90 of its
+  cpus or more; the server full and the client not = `server-limited` (the client can do more),
+  else `client-limited` (no CPU numbers: `limit unknown`). x of at least 2.00 with no FAILED or
+  REFUSED capacity run is "client ok" (`summary.json` `client_capacity.ok` true); else there is
+  no read and the job ends rc 1: "CLIENT CAPACITY FAIL" (client-limited: the next step is a wrk
+  4.1.0 client, a new kit change, job and row), "CLIENT CAPACITY NOT SHOWN" (the client is not
+  shown to be the limit: more server cpus), REFUSED or NO DATA (HTTP-N0-PREREG-4). With a
+  `--capacity` file that is not ok the summary exits 3 (its files are written). The kfloor
+  number has no gate here.
+- The summary also prints capacity / 2 (`max_read_rps`): the highest req/s of one cell that this
+  client supports, and if it covers the kfloor number, the ceiling of a server with one thread.
+  MVP-4 uses the same rule with its own capacity run: x is against the best median of both
+  servers, so when ep9 is above node the client must reach 2 times ep9's number.
+- What the summary does not check yet (read it by hand): the kfloor and capacity runs must have the
+  `--client-cpus` and `--conns` of the rounds; with the word `server-limited`, capacity / 2 is only
+  a lower bound, so "not covered" means not known; a hello server on 1 core with a CPU use below
+  0.90 was not full, so its k_floor is too high and the one-thread ceiling is too low.
 - cp0 (R40 3.5; D arithmetic, information): per case n = 1e6 / node's median req/s in the row,
-  k_floor = 1e6 / the hello median req/s, j = the B0 median of the cell; it prints j + k_floor
-  against n. It refuses 2 files of 2 hosts (the `host` meta line) and an N0 summary whose
-  headroom is not ok or missing; a cell with a fail or refused word gives no n ("no data"). B0
-  keeps the body a JS string and the hello server writes fixed bytes, so the string-to-bytes
-  step of the answer is in neither j nor k_floor (server work, R40 3.5 F3): j + k_floor is a
-  floor.
+  k_floor = 1e6 / the kfloor median req/s, j = the B0 median of the cell; it prints j + k_floor
+  against n. It refuses 2 files of 2 hosts (the `host` meta line) and an N0 summary whose client
+  capacity or k_floor run is not ok or missing; a cell with a fail or refused word gives no n
+  ("no data"). B0 keeps the body a JS string and the hello server writes fixed bytes, so the
+  string-to-bytes step of the answer is in neither j nor k_floor (server work, R40 3.5 F3):
+  j + k_floor is a floor.
 - The hello server: `cargo build --manifest-path tools/bench/http/hello/Cargo.toml --locked
-  --release`, then `ep9-http-hello <port>` (0 = any free port; it prints `listening <port>`).
-- `bash scripts/http-bench-check.sh n0 <hello path>` is the check run of the VM queue: the N0
-  tests, the route checks, tiny rounds and headroom runs ("CHECK RUN, NOT A READ"). The read
-  runs only as a VM job after its prereg row (HTTP-N0-PREREG-3).
+  --release`, then `ep9-http-hello [--workers=<n>] <port>` (0 = any free port; it prints
+  `listening <port>`). `--workers=<n>` (2 to 64): n threads, each with its own current-thread
+  runtime; connection i goes to worker i % n, so 100 connections on 6 workers are 17 or 16 each.
+- `bash scripts/http-bench-check.sh n0 <hello path> [<capacity measure s>]` is the check run of
+  the VM queue ("CHECK RUN, NOT A READ"): the N0 tests, the route checks, tiny rounds and kfloor
+  runs, capacity runs of 2 s or of the given time. On a host with 16 cpus or more it fails unless
+  the capacity server had 6 workers and more than 1 busy core, with a CPU number for each side.
+  The read runs only as a VM job after its prereg row (HTTP-N0-PREREG-4).
