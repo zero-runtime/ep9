@@ -9,6 +9,7 @@ function setDoubles(a, k, v) { a[k] = v; return a; }
 function rmw(a, k, v) { return a[k] += v; }
 function sum(a) { let s = 0; for (let i = 0; i < a.length; i++) s = s + a[i]; return s; }
 function fill(a, n, v) { for (let i = 0; i < n; i++) a[i] = v; return a; }
+function refill(a, n, v) { a.length = n; for (let i = 0; i < n; i++) a[i] = v; return a; }
 function copy(a, b) { for (let i = 0; i < b.length; i++) a[i] = b[i]; return a; }
 function swap(a, i, j) { const t = a[i]; a[i] = a[j]; a[j] = t; return a; }
 function past(a) { return a[a.length] === undefined && a[a.length - 1] !== undefined; }
@@ -40,6 +41,9 @@ const MAKE = {
   grown: () => { const a = []; for (let i = 0; i < 9; i++) a.push(i); a.length = 4; return a; },
   shrunk: () => { const a = [0.5, 1.5, 2.5, 3.5, 4.5]; a.length = 4; return a; },
   far: () => { const a = [1, 2]; a[100000000] = 5; return a; },
+  // A length that grows leaves the elements as they are: fewer of them, or none.
+  raised: () => { const a = [1, 2]; a.length = 10; return a; },
+  unset: () => { const a = []; a.length = 3; return a; },
   long: () => { const a = [1, 2, 3, 4]; a.length = 3000000000; return a; },
   frozen: () => Object.freeze([1, 2, 3, 4]),
   frozenDoubles: () => Object.freeze([0.5, 1.5, 2.5, 3.5]),
@@ -86,6 +90,10 @@ row('loops', (t) => {
   }
   t(() => fill([], 10, 1)); t(() => fill([], 10, 0.5)); t(() => fill([1, 2], 4, 'z')); t(() => fill([0.5, 1.5, 2.5], 3, 4));
   t(() => swap([1, 2.5, 3], 0, 1)); t(() => swap(['a', 1], 0, 1)); t(() => swap([1, 2], 0, 5));
+});
+// Stores at the indices between the elements and the length.
+row('refill', (t) => {
+  for (const v of [7, 0.5, 'z']) for (const name of ['ints', 'doubles', 'strings', 'empty']) t(() => refill(MAKE[name](), 9, v));
 });
 // A long loop: the sampled records run inside the window after each poll only.
 row('window', (t) => {

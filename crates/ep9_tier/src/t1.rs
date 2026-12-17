@@ -249,8 +249,9 @@ const _: () = assert!(
 /// The last IC word in reach of the data register on both targets: an aarch64 64-bit `ldr`
 /// reaches 8 x 4095 bytes.
 const IC_CELL_MAX: u32 = (8 * 4095 - layout::FEEDBACK_SLOTS) / 8;
-/// The inline named loads per function, a tuning number: it bounds the text that 1 function
-/// takes of the code chunk.
+/// The inline sites per function that count for the cap (the named and global loads, the keyed
+/// accesses and the double paths, 1 count for all of them), a tuning number: it bounds the text
+/// that 1 function takes of the code chunk.
 const IC_SITES_MAX: u32 = 256;
 
 /// The VM layout of this build (the facts the translator bakes in). The one native-code feed
@@ -760,22 +761,31 @@ mod tests {
         }
     }
 
+    /// The change of the code that [`biased`] makes: the bias in bytes (`ic_bias`, `slot_bias`),
+    /// the function that gets code (`None`: each one), and a change of the facts.
+    type Change = (u32, Option<u32>, fn(&mut VmLayout));
+
     thread_local! {
-        /// The change of the IC facts for the code that [`biased`] makes on this thread.
-        static IC_EDIT: Cell<fn(&mut IcFacts)> = const { Cell::new(|_| {}) };
+        static CHANGE: Cell<Change> = const { Cell::new((0, None, |_| {})) };
     }
 
-    /// The test hook of the inline named load: the private `compile` with the library
-    /// [`layout`] (and the [`IC_EDIT`] of the thread) and `ic_bias` 8. A load that the inline
-    /// path answers gives the next field; the miss entry gives the right one.
+    /// The test hook of the inline paths: the private `compile` with the library [`layout`] and
+    /// the [`CHANGE`] of the thread. With a bias of 8, a load that the inline path answers gives
+    /// the next field, slot or element (and a double result is doubled); the miss entry gives
+    /// the right one.
     fn biased(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
-        if f.tier().state() != TierState::Idle || !f.has_vector() {
+        let (bias, only, edit) = CHANGE.get();
+        if f.tier().state() != TierState::Idle
+            || !f.has_vector()
+            || only.is_some_and(|id| id != f.function_id())
+        {
             return;
         }
         let mut lay = layout();
-        IC_EDIT.get()(&mut lay.ic);
+        edit(&mut lay);
         let tests = TestControls {
-            ic_bias: 8,
+            ic_bias: bias,
+            slot_bias: bias,
             ..TestControls::default()
         };
         if let Err(cause) = compile(cx, f, lay, control, false, tests) {
@@ -783,13 +793,8 @@ mod tests {
         }
     }
 
-    /// The code of the library answers a named load itself: with the facts, the limits and the
-    /// env of this module, an own field and a field of a prototype come from the inline path
-    /// from the second execution on (the first one fills the slot). The controls: with no site
-    /// allowed, no IC word in reach, or no prototype facts, the miss entry answers. Each of
-    /// these gives the T0 result with no bias, so no other test of the library sees it.
-    #[test]
-    fn the_library_load_is_inline() {
+    /// The table of [`biased`] with the form that the library takes for `dispatch`.
+    fn biased_hooks(dispatch: Dispatch) -> &'static TierHooks {
         static N: TierHooks = TierHooks {
             on_hot: |cx, f, _| biased(cx, f, Control::Nested),
             on_osr: |_, _, _| 0,
@@ -800,17 +805,39 @@ mod tests {
             on_osr: |_, _, _| 0,
             on_invalidate: |_, _| {},
         };
-        type Edit = fn(&mut IcFacts);
+        match control_for(dispatch) {
+            Control::Nested => &N,
+            Control::Threaded => &T,
+        }
+    }
+
+    /// The result of `src` under [`biased`] with `change`.
+    fn changed_result(
+        dispatch: Dispatch,
+        src: String,
+        change: Change,
+    ) -> Result<Option<i32>, String> {
+        let exec = ExecOptions::jit().tier_hooks(biased_hooks(dispatch), TierStart::FirstEntry);
+        guarded(move || {
+            CHANGE.set(change);
+            run_under(dispatch, exec, &src)
+        })
+    }
+
+    /// The code of the library answers a named load itself: with the facts, the limits and the
+    /// env of this module, an own field and a field of a prototype come from the inline path
+    /// from the second execution on (the first one fills the slot). The controls: with no site
+    /// allowed, no IC word in reach, or no prototype facts, the miss entry answers. Each of
+    /// these gives the T0 result with no bias, so no other test of the library sees it.
+    #[test]
+    fn the_library_load_is_inline() {
+        type Edit = fn(&mut VmLayout);
         const NONE: Edit = |_| {};
-        const NO_SITES: Edit = |ic| ic.sites_max = 0;
-        const NO_CELLS: Edit = |ic| ic.cell_max = 0;
-        const NO_PROTO: Edit = |ic| ic.proto = None;
+        const NO_SITES: Edit = |l| l.ic.sites_max = 0;
+        const NO_CELLS: Edit = |l| l.ic.cell_max = 0;
+        const NO_PROTO: Edit = |l| l.ic.proto = None;
         let _l = lock();
         for dispatch in [Dispatch::Match, Dispatch::Sibling] {
-            let hooks = match control_for(dispatch) {
-                Control::Nested => &N,
-                Control::Threaded => &T,
-            };
             for (object, name, edit, want) in [
                 ("{a: 1, b: 2}", "own, the library facts", NONE, 122),
                 ("{a: 1, b: 2}", "own, no site", NO_SITES, 111),
@@ -833,13 +860,219 @@ mod tests {
                     "function f(o) {{ return o.a; }} const o = {object};
                      let r = 0; for (let k = 0; k < 3; k++) r = r * 10 + f(o); r;"
                 );
-                let exec = ExecOptions::jit().tier_hooks(hooks, TierStart::FirstEntry);
-                let got = guarded(move || {
-                    IC_EDIT.set(edit);
-                    run_under(dispatch, exec, &src)
-                });
+                let got = changed_result(dispatch, src, (8, Some(1), edit));
                 assert_eq!(got, Ok(Some(want)), "{name}: {dispatch:?}");
             }
+        }
+    }
+
+    /// The same for the paths of S6 head 2, with the heap facts and the number facts of the
+    /// library: a warm site answers itself (222), and with 1 wrong fact the miss entry answers
+    /// (111), so a wrong fact in [`layout`] shows here and not only as slow code.
+    #[test]
+    fn the_library_head_2_paths_are_inline() {
+        type Edit = fn(&mut VmLayout);
+        /// A compare has no slot to move: `true` and `false` of the text change places.
+        const FLIP: Edit = |l| core::mem::swap(&mut l.values.true_, &mut l.values.false_);
+        // (the path, the script up to the calls of its function 1, the call that fills the
+        // slots, the call, the change of the right facts, the changes that make it miss)
+        type Row = (
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            Edit,
+            &'static [Edit],
+        );
+        const NONE: Edit = |_| {};
+        const ROWS: &[Row] = &[
+            (
+                "a context slot",
+                "{ let a = 1, b = 2; var f = function () { return a; b; }; }",
+                "f();",
+                "f()",
+                NONE,
+                &[|l| l.heap.kind_context += 1],
+            ),
+            (
+                "a keyed load outside the record window",
+                "function f(a, i) { return a[i]; } const a = [1, 2];",
+                "for (let i = 0; i < 200; i++) f(a, 0);",
+                "f(a, 0)",
+                NONE,
+                &[
+                    |l| l.heap.kind_array += 1,
+                    |l| l.heap.kind_elements += 1,
+                    |l| l.heap.window_floor = 0,
+                ],
+            ),
+            (
+                "a keyed load of doubles",
+                "function f(a, i) { return a[i]; } const a = [1.5, 2.5];",
+                "for (let i = 0; i < 200; i++) f(a, 0);",
+                "(f(a, 0) - 0.5)",
+                NONE,
+                &[|l| l.heap.kind_elements_double += 1],
+            ),
+            (
+                "a keyed store",
+                "function f(a, i, v) { a[i] = v; return a[1]; }",
+                "f([1, 1, 1], 0, 2);",
+                "f([1, 1, 1], 0, 2)",
+                NONE,
+                &[|l| l.heap.kind_array += 1],
+            ),
+            (
+                "a sum of doubles",
+                "function f(a, b) { return a + b; }",
+                "f(0.25, 0.25);",
+                "(f(0.25, 0.25) * 2)",
+                NONE,
+                &[|l| l.number.binary_hint = 1 << 30],
+            ),
+            (
+                "a compare of doubles",
+                "function f(a, b) { return a < b; }",
+                "f(0.5, 1);",
+                "(f(0.5, 1) ? 1 : 2)",
+                FLIP,
+                &[|l| {
+                    FLIP(l);
+                    l.number.compare_hint = 1 << 30;
+                }],
+            ),
+            (
+                "a null test of an object",
+                "function f(a) { return a == null; } const o = {};",
+                "f(o); f(null);",
+                "(f(o) ? 2 : 1)",
+                FLIP,
+                &[
+                    |l| {
+                        FLIP(l);
+                        l.number.nullish_hint = 1 << 30;
+                    },
+                    |l| {
+                        FLIP(l);
+                        l.number.receiver_hint = 1 << 30;
+                    },
+                    |l| {
+                        FLIP(l);
+                        l.heap.kind_object += 1;
+                    },
+                ],
+            ),
+            (
+                "a property of the global object",
+                "function f() { return ga; } var ga = 1, gb = 2;",
+                "f();",
+                "f()",
+                NONE,
+                &[|l| l.heap.global_handler += 1],
+            ),
+            (
+                "a lexical binding",
+                "function f() { return la; } let la = 1, lb = 2;",
+                "f();",
+                "f()",
+                NONE,
+                &[|l| l.ic.sites_max = 0],
+            ),
+        ];
+        let _l = lock();
+        for dispatch in [Dispatch::Match, Dispatch::Sibling] {
+            for &(name, start, warm, call, right, wrong) in ROWS {
+                let src = format!(
+                    "{start} {warm} let r = 0; for (let k = 0; k < 3; k++) r = r * 10 + {call}; r;"
+                );
+                let got = |edit| changed_result(dispatch, src.clone(), (8, Some(1), edit));
+                assert_eq!(got(right), Ok(Some(222)), "{name}: {dispatch:?}");
+                for (i, &edit) in wrong.iter().enumerate() {
+                    let what = format!("{name}, wrong fact {i}: {dispatch:?}");
+                    assert_eq!(got(edit), Ok(Some(111)), "{what}");
+                }
+            }
+        }
+    }
+
+    /// The facts records of `src` after a run with T0 (`None`) or under [`biased`] with no bias
+    /// and the change of the facts `edit`.
+    fn facts_of(dispatch: Dispatch, src: &str, edit: Option<fn(&mut VmLayout)>) -> Vec<String> {
+        let exec = match edit {
+            Some(edit) => {
+                CHANGE.set((0, None, edit));
+                ExecOptions::jit().tier_hooks(biased_hooks(dispatch), TierStart::FirstEntry)
+            }
+            // The vector of each function at its first call too, but no code.
+            None => {
+                static OFF: TierHooks = TierHooks {
+                    on_hot: |_, _, _| {},
+                    on_osr: |_, _, _| 0,
+                    on_invalidate: |_, _| {},
+                };
+                ExecOptions::jit().tier_hooks(&OFF, TierStart::FirstEntry)
+            }
+        };
+        let config = IsolateConfig {
+            dispatch,
+            ..IsolateConfig::default()
+        };
+        let mut iso = Isolate::new_with(config, exec).expect("an isolate");
+        let unit =
+            ep9_frontend::compile_script_with_completion(src, ep9_frontend::Strictness::Sloppy)
+                .expect("the script compiles");
+        let hash = unit.content_hash();
+        iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|_| ()))
+            .map_err(|e| e.message)
+            .expect("the script runs");
+        assert_eq!(iso.gc_stats().collections, 0, "no GC in a compared run");
+        let facts = ep9_vm::abi::export_facts(&mut iso, &hash).expect("the unit is loaded");
+        facts
+            .records()
+            .map(|(k, v)| format!("{k:?} {v:?}"))
+            .collect()
+    }
+
+    /// Rule R11 with the library [`layout`]: the records of a T1 run are those of T0. Each kind
+    /// of array comes first at a budget around the end of the record window, so a window that is
+    /// 1 unit too short leaves a record out (the negative control).
+    #[test]
+    fn the_library_facts_are_the_t0_facts() {
+        let _l = lock();
+        let mixed = "function get(a, i) { return a[i]; }
+             function set(a, i, v) { a[i] = v; }
+             function num(a, b) { return a * b + (a < b ? a - b : a / b); }
+             function nul(a) { return a == null || a === undefined; }
+             var g = 0;
+             for (const a of [[1, 2], [0.5], ['x'], [1, , 3], [1, 2], 'ab', {0: 1}]) {
+               g = g + 1; get(a, 0); get(a, 0); get(a, 1); set(a, 0, 1); set(a, 0, 0.5); set(a, 0, 'y');
+             }
+             for (const v of [1, 0.5, 3, 2.5, 'x', 1]) { num(v, 2); num(v, 2); num(2, v); }
+             for (const v of [null, 1, {}, {}, [], undefined, 's']) { nul(v); nul(v); }";
+        // 1 turn is 2 budget units (the loop and the call): the calls before it make it odd.
+        let edges = (24..36).flat_map(|n| {
+            ["", "get(a, 0);"].map(|odd| {
+                format!(
+                    "function get(a, i) {{ return a[i]; }} const a = [1, 2], d = [0.5, 1.5];
+                     {odd} for (let i = 0; i < {n}; i++) get(a, 0); get(d, 0);"
+                )
+            })
+        });
+        let scripts: Vec<String> = edges.chain([mixed.to_string()]).collect();
+        for dispatch in [Dispatch::Match, Dispatch::Sibling] {
+            let scripts = scripts.clone();
+            guarded(move || {
+                let mut left_out = 0;
+                for src in &scripts {
+                    let want = facts_of(dispatch, src, None);
+                    assert!(!want.is_empty(), "T0 has facts: {src}");
+                    let got = facts_of(dispatch, src, Some(|_| {}));
+                    assert_eq!(got, want, "{dispatch:?}: {src}");
+                    let short = facts_of(dispatch, src, Some(|l| l.heap.window_floor += 1));
+                    left_out += usize::from(short != want);
+                }
+                assert!(left_out > 0, "{dispatch:?}: the edge of the window");
+            });
         }
     }
 

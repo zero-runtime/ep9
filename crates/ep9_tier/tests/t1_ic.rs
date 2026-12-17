@@ -989,6 +989,16 @@ fn the_head_2_path_is_what_runs() {
                 SLOT,
             ),
             (
+                // `p` is the field at the offset of the length of an Array.
+                "a keyed load of a plain object misses, also with a number in the place of a length",
+                "function f(a, i) { return a[i]; }",
+                "for (let i = 0; i < 200; i++) go([1, 2], 0);",
+                "go({p: 1000, 0: 'x', 1: 'y'}, 0); go([1, 2], 0);",
+                "x,1",
+                "x,2",
+                SLOT,
+            ),
+            (
                 "a keyed load in the record window misses",
                 "function f(a, i) { return a[i]; }",
                 "",
@@ -1023,6 +1033,47 @@ fn the_head_2_path_is_what_runs() {
                 "go([0.5, , , 1.5], 1, 9);",
                 "0.5/9//1.5",
                 "0.5/9//1.5",
+                SLOT,
+            ),
+            (
+                "a keyed load between the capacity and the length misses",
+                "function f(a, i) { return a[i]; }
+                 const raise = (a, n) => { a.length = n; return a; };",
+                "for (let i = 0; i < 200; i++) go([1, 2], 0);",
+                "const a = raise([1, 2], 10); go(a, 0);
+                 for (let i = 2; i < 10; i++) go(a, i);",
+                "1,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined",
+                "2,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined",
+                SLOT,
+            ),
+            (
+                "a keyed store between the capacity and the length misses",
+                "function f(a, i, v) { a[i] = v; return a; }
+                 const raise = (a, n) => { a.length = n; return a; };",
+                "go(raise([1, 2], 6), 0, 5);",
+                "go(raise([1, 2], 6), 0, 9); for (let i = 2; i < 6; i++) go(raise([1, 2], 6), i, 9);",
+                "9/2////,1/2/9///,1/2//9//,1/2///9/,1/2////9",
+                "1/9////,1/2/9///,1/2//9//,1/2///9/,1/2////9",
+                SLOT,
+            ),
+            (
+                "a keyed load of an Array with a length and no elements misses",
+                "function f(a, i) { return a[i]; }
+                 const raise = (a, n) => { a.length = n; return a; };",
+                "for (let i = 0; i < 200; i++) go([1, 2], 0);",
+                "go([1, 2], 0); go(raise([], 3), 0); go([1, 2], 0);",
+                "1,undefined,1",
+                "2,undefined,2",
+                SLOT,
+            ),
+            (
+                "a keyed store to an Array with a length and no elements misses",
+                "function f(a, i, v) { a[i] = v; return a; }
+                 const raise = (a, n) => { a.length = n; return a; };",
+                "go(raise([1, 2, 3], 4), 0, 5);",
+                "go(raise([1, 2, 3], 4), 0, 9); go(raise([], 3), 0, 9); go(raise([1, 2, 3], 4), 0, 9);",
+                "9/2/3/,9//,9/2/3/",
+                "1/9/3/,9//,1/9/3/",
                 SLOT,
             ),
             (
