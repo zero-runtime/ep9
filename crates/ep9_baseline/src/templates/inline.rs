@@ -11,7 +11,7 @@
 //! | `BitwiseOr`, `BitwiseXor`, `BitwiseAnd`, their Smi forms, `BitwiseNot` | 1 logic operation on 2 int32 | `family_number` |
 //! | `ShiftLeftSmi`, `ShiftRightSmi`, `ShiftRightLogicalSmi` | int32 shift by the count modulo 32; a `>>> 0` of a negative value misses (the result is no int32) | `family_number` |
 //! | `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`, `TestEqual`, `TestEqualStrict` | int32 compare | `family_number` |
-//! | `GetNamedProperty`, `GetNamedPropertyStar` | an own data field (`templates/ic.rs`) | `family_access` |
+//! | `GetNamedProperty`, `GetNamedPropertyStar` | a data field of the object or of a prototype (`templates/ic.rs`) | `family_access` |
 //!
 //! A compare whose next instruction is `JumpIfTrue` or `JumpIfFalse` jumps for it on the int32
 //! path (T1 S6, rules CB-1 to CB-3; `Emitter::fused_jump`):
