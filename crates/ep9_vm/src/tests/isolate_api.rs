@@ -638,9 +638,9 @@ fn template_script() -> VerifiedUnit {
 }
 
 /// Makes a realm that nothing holds; returns a weak handle to its global object. It makes
-/// a function and the generator and async function shapes in that realm, so all 3 function
-/// shape caches hold a shape of it until the switch back, and a template object, which the
-/// isolate's template map finds by site (X-REALM2). Out of line, as [`keep_a_realm`].
+/// a function, the generator and async function shapes and an iterator result in that realm, so
+/// these 4 shape caches hold a shape of it until the switch back, and a template object, which
+/// the isolate's template map finds by site (X-REALM2). Out of line, as [`keep_a_realm`].
 #[inline(never)]
 fn lose_a_realm(iso: &mut crate::Isolate) -> ep9_heap::WeakHandle {
     iso.create_realm(|cx, global| {
@@ -649,6 +649,11 @@ fn lose_a_realm(iso: &mut crate::Isolate) -> ep9_heap::WeakHandle {
         let rt = cx.inner().rt();
         crate::shape::generator_function_shape(rt);
         crate::shape::async_function_shape(rt);
+        crate::object::new_iter_result(rt, crate::frame::UNDEFINED, true);
+        assert_ne!(
+            crate::shape::kept_iter_result_shape(rt),
+            crate::frame::UNDEFINED
+        );
         Ok(rt.heap.new_weak(crate::runtime::val(global.bits())))
     })
     .unwrap()
@@ -679,9 +684,9 @@ fn alive(iso: &crate::Isolate, h: ep9_heap::WeakHandle) -> bool {
 ///   each call;
 /// - once the first realm deletes those globals, the realm is collected too.
 ///
-/// No function is made in the first realm before a collection: the realm switch empties the
-/// function shape caches (`shape::clear_realm_caches`), so the shape of the last realm that
-/// made a function does not keep that realm live.
+/// No function and no iterator result is made in the first realm before a collection: the realm
+/// switch empties the shape caches (`shape::clear_realm_caches`), so the shape of the last realm
+/// that made a function or a result does not keep that realm live.
 #[test]
 fn realms_are_made_used_and_dropped() {
     for &d in Dispatch::ALL {

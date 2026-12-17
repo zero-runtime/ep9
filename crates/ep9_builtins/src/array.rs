@@ -3017,7 +3017,7 @@ fn afs_return<'s>(cx: &mut Cx<'s>, rec: Local<'s, JsObject>) -> JsResult<Local<'
     // 7. If return is undefined, then
     if method.is_undefined_or_null() {
         // a. Let iteratorResult be CreateIteratorResultObject(undefined, true).
-        let result = iter_result(cx, Local::undefined(), true)?;
+        let result = cx.create_iterator_result(Local::undefined(), true).value();
         // b. Perform ! Call(promiseCapability.[[Resolve]], undefined, « iteratorResult »).
         cx.call(cap.resolve, Local::undefined(), &[result])?;
         // c. Return promiseCapability.[[Promise]].
@@ -3103,7 +3103,7 @@ fn afs_unwrap<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let done = cx.closure_data(args.callee()).as_bool() == Some(true);
-    iter_result(cx, args.get(0), done)
+    Ok(cx.create_iterator_result(args.get(0), done).value())
 }
 
 /// closeIterator (§27.1.6.4 step 13.a): IteratorClose(syncIteratorRecord,
@@ -3131,12 +3131,4 @@ fn sync_close_quietly<'s>(cx: &mut Cx<'s>, iterator: Local<'s, JsObject>) -> JsR
         cx.catch_exception(t)?;
     }
     Ok(())
-}
-
-/// CreateIteratorResultObject(value, done) (§7.4.14).
-fn iter_result<'s>(cx: &mut Cx<'s>, value: Local<'s>, done: bool) -> JsResult<Local<'s>> {
-    let o = cx.new_object();
-    cx.create_data_property_or_throw(o, "value", value)?;
-    cx.create_data_property_or_throw(o, "done", Local::boolean(done))?;
-    Ok(o.value())
 }

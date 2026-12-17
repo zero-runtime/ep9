@@ -40,11 +40,11 @@ use crate::builtins::IntrinsicId;
 use crate::call;
 use crate::conv::{self, Res};
 use crate::error::throw_error;
-use crate::frame::{FALSE, TRUE, UNDEFINED, int32_bits};
+use crate::frame::{UNDEFINED, int32_bits};
 use crate::function_info::fi_flags;
 use crate::interp::Cx;
 use crate::kinds;
-use crate::object::{self, attr, genf, own_define};
+use crate::object::{self, genf};
 use crate::runtime::{Atom, ErrorKind, Runtime};
 use crate::unit::FunctionInfo;
 
@@ -92,11 +92,11 @@ pub(crate) fn close(rt: &Runtime, g: u64) {
 
 /// CreateIteratorResultObject(value, done) (§7.4.14). GC point: `value` lives in a Rust local.
 fn iter_result(rt: &Runtime, value: u64, done: bool) -> u64 {
-    let result = object::new_plain_object(rt);
-    own_define(rt, result, rt.atom(Atom::ValueKey), value, attr::DEFAULT);
-    let done = if done { TRUE } else { FALSE };
-    own_define(rt, result, rt.atom(Atom::Done), done, attr::DEFAULT);
-    result
+    // ITER-RESULT-SHAPE: every native maker of `{ value, done }` (this file, `natives.rs`,
+    // the runtime call of `yield`, `abi/iter.rs` for the builtin crates) takes one function. It
+    // gives the object the kept shape of the current realm; with the human fast paths off, or
+    // with no free place in the shape tree, it defines the 2 properties as the spec does.
+    object::new_iter_result(rt, value, done)
 }
 
 /// GeneratorResume / GeneratorResumeAbrupt (§27.5.3.3, §27.5.3.4) for the receiver `g` of

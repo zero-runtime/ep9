@@ -3,7 +3,7 @@
 //! `%MapIteratorPrototype%` and `%SetIteratorPrototype%` (`IntrinsicId` 52-61).
 //!
 //! ```text
-//! this file: the table, AddEntriesFromIterable, CreateIteratorResultObject
+//! this file: the table, AddEntriesFromIterable
 //!   collections/map.rs   Map, Map.groupBy, Map.prototype, %MapIteratorPrototype%.next,
 //!                        the upsert methods (getOrInsert, getOrInsertComputed)
 //!   collections/set.rs   Set, Set.prototype, %SetIteratorPrototype%.next, the Set methods
@@ -364,14 +364,6 @@ fn species<'s>(
 fn requires_new<'s>(cx: &mut Cx<'s>, name: &str) -> ep9_vm::Throw {
     let msg = format!("Constructor {name} requires 'new'");
     cx.throw_type_error(&msg)
-}
-
-/// CreateIteratorResultObject(value, done) (§7.4.14).
-fn iter_result<'s>(cx: &mut Cx<'s>, value: Local<'s>, done: bool) -> JsResult<Local<'s>> {
-    let o = cx.new_object();
-    cx.create_data_property_or_throw(o, "value", value)?;
-    cx.create_data_property_or_throw(o, "done", Local::boolean(done))?;
-    Ok(o.value())
 }
 
 /// How AddEntriesFromIterable (§24.1.1.2) calls the adder: with the two entry values (Map,
