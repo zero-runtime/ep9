@@ -1,0 +1,35 @@
+workload	tl138_r	samples	handlers_pct	ic_pct	call_pct	builtins_pct	memory_pct	compile_pct	regexp_pct	libc_pct	under_0.01pct_symbols	handlers_ic_pct	handlers_ic_call_pct	r40_t1_cell
+multi-inspector-code-load	0.084	3267	0.0	0.0	0.0	1.7	62.1	16.3	0.0	19.9	0.0	0.0	0.0	N
+first-inspector-code-load	0.088	no profile	-	-	-	-	-	-	-	-	-	-	-	N
+doxbee-promise	0.126	20841	8.0	6.0	0.8	30.3	54.0	0.0	0.0	0.6	0.3	14.0	14.8	N
+octane-code-load	0.260	no profile	-	-	-	-	-	-	-	-	-	-	-	N
+regexp-octane	0.353	no profile	-	-	-	-	-	-	-	-	-	-	-	N
+doxbee-async	0.368	7243	11.8	7.7	0.1	29.6	49.7	0.0	0.0	1.0	0.0	19.5	19.6	W1-16
+json-stringify-inspector	0.406	no profile	-	-	-	-	-	-	-	-	-	-	-	N
+OfflineAssembler	0.496	13580	25.2	6.7	4.4	11.7	18.1	0.2	32.0	1.4	0.3	31.9	36.3	N
+validatorjs	0.501	no profile	-	-	-	-	-	-	-	-	-	-	-	N
+js-tokens	0.529	no profile	-	-	-	-	-	-	-	-	-	-	-	N
+Basic	0.539	3584	42.9	12.8	6.4	26.9	8.8	0.2	0.3	1.8	0.0	55.6	62.1	Y
+ai-astar	0.567	no profile	-	-	-	-	-	-	-	-	-	-	-	Y
+mobx-startup	0.579	125 (not readable)	-	-	-	-	-	-	-	-	-	-	-	P
+FlightPlanner	0.595	7328	1.4	0.6	0.1	1.5	6.0	16.5	0.9	72.9	0.0	2.0	2.1	Y
+Air	0.604	1561	51.6	17.6	7.1	8.3	12.4	2.7	0.0	0.3	-0.0	69.3	76.4	Y
+proxy-mobx	0.614	3471	47.2	20.5	5.5	15.5	10.2	0.4	0.0	0.6	0.0	67.8	73.2	P
+Sunspider	0.634	89436	61.0	9.2	2.3	19.3	5.4	0.1	0.8	1.3	0.5	70.1	72.5	Y
+raytrace-private-class-fields	0.645	33749	52.0	36.4	5.6	2.1	3.7	0.0	0.0	0.0	0.2	88.4	93.9	Y
+UniPoker	0.669	no profile	-	-	-	-	-	-	-	-	-	-	-	Y
+hash-map	0.676	17074	65.5	14.6	0.7	12.9	5.2	0.0	0.0	1.0	0.1	80.1	80.8	Y
+proxy-vue	0.705	2037	50.7	16.6	8.0	17.4	5.7	0.9	0.0	0.7	-0.0	67.4	75.3	P
+cdjs	0.726	647 (not readable)	-	-	-	-	-	-	-	-	-	-	-	Y
+json-parse-inspector	0.772	no profile	-	-	-	-	-	-	-	-	-	-	-	N
+Babylon	0.827	3342	73.5	7.8	1.7	8.6	6.2	0.3	0.5	1.3	0.0	81.4	83.1	Y
+ML	0.840	34959	62.1	17.8	2.7	12.2	3.4	0.4	0.0	1.1	0.3	79.9	82.6	Y
+Box2D	0.972	no profile	-	-	-	-	-	-	-	-	-	-	-	Y
+delta-blue	1.085	no profile	-	-	-	-	-	-	-	-	-	-	-	Y
+splay	1.093	no profile	-	-	-	-	-	-	-	-	-	-	-	Y
+raytrace-public-class-fields	1.096	no profile	-	-	-	-	-	-	-	-	-	-	-	Y
+earley-boyer	1.149	no profile	-	-	-	-	-	-	-	-	-	-	-	Y
+raytrace	1.197	no profile	-	-	-	-	-	-	-	-	-	-	-	Y
+crypto	1.211	no profile	-	-	-	-	-	-	-	-	-	-	-	Y
+richards	1.251	no profile	-	-	-	-	-	-	-	-	-	-	-	Y
+navier-stokes	1.369	no profile	-	-	-	-	-	-	-	-	-	-	-	Y

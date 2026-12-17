@@ -1,0 +1,36 @@
+/default http://localhost - 200 pass POST
+/default http://ok.example - 403 Forbidden
+/default http://a.ok - 403 Forbidden
+/default - - 403 Forbidden
+/default - same-origin 200 pass POST
+/default http://bad.example none 403 Forbidden
+/default - same-site 403 Forbidden
+/text http://localhost - 403 Forbidden
+/text http://ok.example - 200 pass POST
+/text http://a.ok - 403 Forbidden
+/text - - 403 Forbidden
+/text - same-origin 200 pass POST
+/text http://bad.example none 403 Forbidden
+/text - same-site 403 Forbidden
+/list http://localhost - 403 Forbidden
+/list http://ok.example - 200 pass POST
+/list http://a.ok - 200 pass POST
+/list - - 403 Forbidden
+/list - same-origin 403 Forbidden
+/list http://bad.example none 403 Forbidden
+/list - same-site 200 pass POST
+/function http://localhost - 403 Forbidden
+/function http://ok.example - 403 Forbidden
+/function http://a.ok - 200 pass POST
+/function - - 403 Forbidden
+/function - same-origin 200 pass POST
+/function http://bad.example none 200 pass POST
+/function - same-site 403 Forbidden
+POST /default 200 content-type=text/plain;charset=UTF-8 "pass POST"
+POST /default 403 content-type=text/plain;charset=UTF-8 "Forbidden"
+POST /default 403 content-type=text/plain;charset=UTF-8 "Forbidden"
+POST /default 403 content-type=text/plain;charset=UTF-8 "Forbidden"
+DELETE /default 403 content-type=text/plain;charset=UTF-8 "Forbidden"
+GET /default 200 content-type=text/plain;charset=UTF-8 "pass GET"
+HEAD /default 200 content-type=text/plain;charset=UTF-8 ""
+OPTIONS /default 200 content-type=text/plain;charset=UTF-8 "pass OPTIONS"

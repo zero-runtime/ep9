@@ -18,20 +18,22 @@ changed file is `package.json` (below).
 
 ## Entries
 
-The programs import these 19 entries of `exports`:
+The programs import these 28 entries of `exports`:
 
 `.`, `./tiny`, `./quick`, `./http-exception`, `./router/reg-exp-router`,
 `./router/trie-router`, `./router/pattern-router`, `./router/linear-router`,
 `./router/smart-router`, `./cors`, `./secure-headers`, `./pretty-json`, `./logger`,
-`./timing`, `./timeout`, `./body-limit`, `./powered-by`, `./combine`, `./method-not-allowed`.
+`./timing`, `./timeout`, `./body-limit`, `./powered-by`, `./combine`, `./method-not-allowed`,
+`./cookie`, `./mount`, `./validator`, `./method-override`, `./html`, `./route`, `./csrf`,
+`./bearer-auth`, `./basic-auth`.
 
-The `dist` files below are the import closure of these entries (48 files, 83,349 bytes). No
+The `dist` files below are the import closure of these entries (61 files, 111,879 bytes). No
 file has a bare import; the check proves it.
 
 ## The package.json change
 
 `package.json` keeps the keys `name`, `version`, `main`, `type`, `module`, `exports` and
-`license`, in that order. `exports` has the 19 entries above, each `{ "default": <the
+`license`, in that order. `exports` has the 28 entries above, each `{ "default": <the
 tarball's default target> }` (the `types` targets are dropped: no `.d.ts` file is here).
 Dropped keys: `description`, `types`, `files`, `scripts`, `author`, `repository`,
 `publishConfig`, `homepage`, `keywords`, `devDependencies`, `packageManager`, `engines`.
@@ -42,19 +44,27 @@ Dropped keys: `description`, `types`, `files`, `scripts`, `author`, `repository`
 | File | Bytes | sha256 |
 |---|---|---|
 | `LICENSE` | 1101 | `a6ab98e5c77b9070c443eaff2ff81034a6f8cc05a7524d5098eb0f24defa0115` |
-| `package.json` | 1737 | `0af0db353c8c31f87dde67f0bbb38f6135fd3aefeaa61d7863ed076a48c4e9f5` |
+| `package.json` | 2446 | `7ba8af539f73a95aaaa1e092ac7466be5b18eda61eec97f34d9e97dbda848dd3` |
 | `dist/compose.js` | 1212 | `b3bacf0d316529bcb7bf205cba02e64dc284e6f54a7f59bae8fa976ef187d6cf` |
 | `dist/context.js` | 5509 | `6f438ff15f0453c954ee92d902db926341e772aa5838686f3b473a9d7fa18511` |
+| `dist/helper/cookie/index.js` | 2489 | `fcb2a37f557ac35320064121cd4d060ccda664016e8e7c014a5770be59c9ef4e` |
+| `dist/helper/html/index.js` | 1396 | `e9e7ec02534490daf6b0c4f336be0c443d39af210705891528b5421cb9fcafe4` |
 | `dist/helper/route/index.js` | 1537 | `5419f88f15b4051e6ad3729c31f259a79ee2735962f683a2626cca2ca0b0b702` |
 | `dist/hono-base.js` | 5423 | `59e3a000b37e87043e3e21bf6c9ac56ab5ad4ed8776452c3232dd6737051be12` |
 | `dist/hono.js` | 526 | `0f116cd6ce388a82b153a1d857f41880c3a3249320eb7965ce7f5e2f973a5e85` |
 | `dist/http-exception.js` | 471 | `d534767665b6012ea243b46729b3625f2244f1dfabced3919c9dd258c821953c` |
 | `dist/index.js` | 136 | `3410221904b0a6be6a9b68133173b8ed1aa1354f0ab7f44ee1916baff65a9218` |
+| `dist/jsx/constants.js` | 526 | `5f6de0f22996dc50827fc7b3b196faaa215975b649ed85c8a7979a50c026797c` |
+| `dist/middleware/basic-auth/index.js` | 2390 | `ec60ff35a5f09a16bfb65ff74079ba3925250d89be9f4aa1dfcebc88b4a124c6` |
+| `dist/middleware/bearer-auth/index.js` | 3670 | `38c1c0232b66ed63b9ca911098e83492d3457bbea9aedf7e013b9bdfbcc3df81` |
 | `dist/middleware/body-limit/index.js` | 1334 | `6f76fb4807da3a443e034acd401b84b82b015bfc709db3681e146e79679ab530` |
 | `dist/middleware/combine/index.js` | 1983 | `4fccc7856b0150b825d1b590d0d6361d37acbd5e60a9dc830a3918040681fed8` |
 | `dist/middleware/cors/index.js` | 2597 | `45160b8acbb7301254289b48a3b58284ced5fc4c4f72e163470825a4f402b4e8` |
+| `dist/middleware/csrf/index.js` | 1991 | `fa1c6ce3d36671de7748fd059d55b5d030eca99cb2b7625fc073ac0114af88c7` |
 | `dist/middleware/logger/index.js` | 1119 | `e2b6d0533abba6f37d5c912b8c77a2bcbe7b45c9f46f9ba61397ad0410160680` |
 | `dist/middleware/method-not-allowed/index.js` | 2289 | `d9fb83117abe035d663f4035a32e41a7254e60372cf8a007a61788702337b398` |
+| `dist/middleware/method-override/index.js` | 3290 | `4754c78bc8816d2b8aa837686942c23420446825276b2ade285afba064ebbca7` |
+| `dist/middleware/mount/index.js` | 1206 | `0afbc7c2751c92eff97a732c7c2fae812f5af258aa66e5fddaa56a095d82f1c4` |
 | `dist/middleware/powered-by/index.js` | 248 | `636019221f57d8bcd66dcd32c71f11b294d80dc4df9ed83fcb97b99b5b0bdda4` |
 | `dist/middleware/pretty-json/index.js` | 788 | `d4162360c5255fc7854939e61ffa6bd68d70e25774dbba49c468ff3a373ed337` |
 | `dist/middleware/secure-headers/index.js` | 93 | `6d3881390ec386a9d8e81bb740dc40a25d20b7128f4761796c3ce0d74549faa5` |
@@ -83,14 +93,19 @@ Dropped keys: `description`, `types`, `files`, `scripts`, `author`, `repository`
 | `dist/router/trie-router/node.js` | 4902 | `f1e57cb7fcb43cabd1bb3644c5445e3a64957572ba4ee69194197f36f2da9521` |
 | `dist/router/trie-router/router.js` | 582 | `3b494794d0b000460a4bd27720493741a86b07710bb37750303047522093da4b` |
 | `dist/router/utils.js` | 1070 | `4da978ace3649a6c48a1b57299584c4d05d8027c5bd1dc75271d9766ef6c7510` |
+| `dist/utils/basic-auth.js` | 613 | `8e86558bea5f4336bbea28114a750c686f704457aea8a1684efc2b34a82a720d` |
 | `dist/utils/body.js` | 2700 | `2a9f57a88ec6a61431d421daf8eae3e4e9ddcef8d513d4ba7f781898a3a16b74` |
 | `dist/utils/buffer.js` | 1517 | `cbc3bf76f24d7d1319e9b8cbc347af0301d5778cd64f0ea6e869e0ce7e3379fb` |
 | `dist/utils/color.js` | 287 | `d1025c70bb04ad3fc2c408049b497bcc78203c936481eb5f4281b1fe7062b7c0` |
 | `dist/utils/constants.js` | 192 | `1c1d7851eab8ab4fef93876dd19875ae5b9471eb4f07e040ccf7360ace0115a0` |
+| `dist/utils/cookie.js` | 5455 | `e290a98f94e0347760796133f0f0835de71f13de3eaecb7a2154fcb5caba7655` |
 | `dist/utils/crypto.js` | 928 | `cd2ad39f936ad472b583e248d218ea0fbc0d10678feb629571421bd38c05734b` |
 | `dist/utils/encode.js` | 866 | `b34d24030316e444a25c177a7d662db8f0418a19a55d2b08a2cd09c015d948bf` |
 | `dist/utils/html.js` | 2842 | `e581a0d41c5b2f749fc27be3a10ba37de53b6898d6a0d7c80f0eb26c533aa7ac` |
+| `dist/utils/mount.js` | 2899 | `c062baeaaf7f6a27becb6fa95c993acd5e0583f4813a91b86c3116b4fe4e96f1` |
 | `dist/utils/url.js` | 5984 | `eb705da8e0340d84347332bf60d3f3eba8e7f1efa1aa2a1e601dd03c1c0bbc63` |
+| `dist/validator/index.js` | 66 | `05426feb4e961243c849df152a018837f84797172b2a9fca6f94d4cd39e58b84` |
+| `dist/validator/validator.js` | 2539 | `4221039c8f8b6bca7970e9efd1706cc149c20d84e5c2d0a13b2363db61367423` |
 <!-- hono-vendor files end -->
 
 ## Update

@@ -1,0 +1,18 @@
+before SmartRouter Error No active router has been determined yet.
+GET /a/1 200 content-type=application/json "{\"route\":1,\"x\":\"1\"}"
+GET /a/1/b 200 content-type=application/json "{\"route\":2,\"x\":\"1\"}"
+GET /a 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /a/1/c 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+after SmartRouter + RegExpRouter RegExpRouter
+late route Error Can not add a route since the matcher is already built.
+GET /late 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /q/b/2 200 content-type=application/json "{\"route\":3,\"z\":\"q\",\"w\":\"2\"}"
+GET /a/1/b 200 content-type=application/json "{\"route\":4,\"y\":\"1\"}"
+GET /a/b/b 200 content-type=application/json "{\"route\":3,\"z\":\"a\",\"w\":\"b\"}"
+GET /q 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+fallback SmartRouter + TrieRouter TrieRouter
+GET /static/x/y.css 200 content-type=text/plain;charset=UTF-8 "css x/y.css"
+GET /static/z 200 content-type=text/plain;charset=UTF-8 "name z"
+GET /static/z/1 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+own list SmartRouter + PatternRouter
+no router Error Fatal error
