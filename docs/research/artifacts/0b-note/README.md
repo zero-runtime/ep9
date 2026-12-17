@@ -22,7 +22,7 @@ Both runs used the same ep9 jit build, sha256 `4b5b84f5...` (M: both `summary.tx
 |---|---|
 | `run1/p12-areas.tsv`, `run2/p12-areas.tsv` | parts 1-2: per workload and engine, the sample count and the self share of each area (the name groups of the kit's `fold-0b.mjs`), the handler, prefixed and Ldar/Star/Mov shares. These shares are from before the re-sorts of `derived/resort.tsv` and `derived/resort-d8.tsv`. Run 1: `ep9` rows only |
 | `run2/d8-missed.tsv` | the d8 symbols that have an area in the kit's rules but whose names the rules miss: the `ShortStar` handler (Star0 to Star15) and 5 smaller kinds |
-| `run1/p3-ic.tsv` | part 3 and the refill count: every `ic-stats` and `s1` counter per workload, summed over its processes (35 workloads: the 34 of the list and octane-typescript) |
+| `run1/p3-ic.tsv` | part 3 and the refill count: every `ic-stats` and `s1` counter per workload, summed over its processes (35 workloads: the 34 of the list and octane-typescript). In 3 counter names of line 1 the site mark is `#` and not the run file's at sign (the push scan reads that form as an address) |
 | `run1/p3-sites.tsv` | part 3: the top 10 megamorphic and uninit sites per state per process, keyed by function name and slot |
 | `run1/p4-s1.tsv` | part 4: per workload the named miss-path visits, the dictionary visits, objects and `to_dictionary` calls by cause |
 | `run1/p5-noproxy.tsv`, `run1/sum-0b.json` | part 5: the medians, moves and the kit rule's word per workload; `parts.p5.rows` holds the 3 rep scores per variant and engine |
