@@ -331,7 +331,6 @@ mod unix {
     ///                              E a unit      lazy_unit_matches(U, E), else panic
     ///                              E again       the same result, else panic
     /// ```
-    ///
     /// The first E of eval code comes from the parse state that U kept (A2 PREPARSE), the second
     /// one from a new compile.
     fn crash_on_difference(
@@ -379,20 +378,6 @@ mod unix {
     /// The third test-only fault: the second eager unit of a lazy text that contains this is the
     /// one of another text.
     pub(super) const TEST_KEEP_FAULT: &str = "ep9-reprl-test-kept-unit-differs";
-
-    #[cfg(test)]
-    fn test_eager(texts: &[&str], fault: &str) -> Option<CompileResult> {
-        texts
-            .iter()
-            .any(|t| t.contains(fault))
-            .then(|| (run::COMPILER.compile_eval)("0", &EvalContext::default()))
-    }
-
-    /// No fault outside the tests.
-    #[cfg(not(test))]
-    fn test_eager(_: &[&str], _fault: &str) -> Option<CompileResult> {
-        None
-    }
 
     /// The test-only fault: a run-time source text that contains this fails as if the front end
     /// had returned an internal error (the front end has no input that does it on purpose).
@@ -674,6 +659,23 @@ mod unix {
     fn broken(msg: &str) -> u8 {
         eprintln!("ep9 --reprl: {msg}");
         EXIT_USAGE
+    }
+
+    // The 2 below are here so that no cited line above moves.
+    /// The eager unit of another text if a text contains `fault` ([`TEST_LAZY_FAULT`],
+    /// [`TEST_KEEP_FAULT`]).
+    #[cfg(test)]
+    fn test_eager(texts: &[&str], fault: &str) -> Option<CompileResult> {
+        texts
+            .iter()
+            .any(|t| t.contains(fault))
+            .then(|| (run::COMPILER.compile_eval)("0", &EvalContext::default()))
+    }
+
+    /// No fault outside the tests.
+    #[cfg(not(test))]
+    fn test_eager(_: &[&str], _fault: &str) -> Option<CompileResult> {
+        None
     }
 }
 
