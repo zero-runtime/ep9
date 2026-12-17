@@ -154,10 +154,7 @@ impl<'s> Cx<'s> {
         let kind = Local::int32(kind);
         let [kind, a, b, c] = [kind, a, b, c].map(|v: Local<'s>| v.bits());
         let fields: [u64; job::COUNT] = [kind, a, b, c, UNDEFINED];
-        // The record is linked at the tail of the queue:
-        //
-        //   queue head ──> job ──> .. ──> the tail before ──> j <── queue tail
-        //
+        // queue head ──> job ──> .. ──> the tail before ──> j <── queue tail
         // A reaction of a promise is linked there by `settle` and `add_reaction`, with no record
         // of its own (REACTION-IS-JOB): `dequeue` reads one NEXT entry for every kind.
         let j = object::new_list_of(rt, fields);
@@ -1297,7 +1294,7 @@ impl<'s> Cx<'s> {
     /// Promise.prototype.finally (§27.2.5.3) steps 3-7 for a plain promise `p` and a callable
     /// `on_finally`, with no closure (PROMISE-FINALLY-FAST): the new promise, or `None` if the
     /// caller must run the spec steps (then nothing observable happened). It takes the fast
-    /// form only if `on_finally` is callable and [`Cx::promise_then_is_plain`] holds for `p`:
+    /// form only if `on_finally` is callable and `Cx::promise_then_is_plain` holds for `p`:
     /// step 3 and the `then` call read `constructor` and `@@species` with no JS run, and the
     /// Invoke of step 7 calls the built-in `then`.
     ///

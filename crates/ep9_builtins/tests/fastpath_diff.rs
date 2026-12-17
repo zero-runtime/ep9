@@ -421,7 +421,7 @@ const INVENTORY: &[FastPath] = &[
     // ---- PROMISE-ALL-FAST (the switch) ----
     FastPath {
         id: "promise-all-element",
-        site: "crates/ep9_vm/src/abi/jobs.rs promise_then_element, settle_reaction_job (from \
+        site: "crates/ep9_vm/src/abi/jobs.rs promise_then_element, promise_reaction_job (from \
                ep9_builtins promise.rs perform_list)",
         off: Off::Switch,
         what: "an element of Promise.all that is a plain promise: one reaction with the index \
