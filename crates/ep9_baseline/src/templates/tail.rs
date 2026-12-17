@@ -23,7 +23,7 @@ use crate::translate::{CallSite, OFF_IN_REGISTER};
 
 impl Emitter<'_, '_> {
     /// Goes to the tail for the instruction at `off`.
-    pub(super) fn to_tail(&mut self, off: u32) -> Result<(), Refusal> {
+    pub(super) fn jump_to_tail(&mut self, off: u32) -> Result<(), Refusal> {
         let tail = match self.tail {
             Some(l) => l,
             None => *self.tail.insert(self.ops.asm().new_label()),

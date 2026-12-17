@@ -610,7 +610,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             self.ops.jmp(to)?;
             self.ops.bind(leave)?;
         }
-        self.to_tail(off)
+        self.jump_to_tail(off)
     }
 
     /// The site table bytes.
