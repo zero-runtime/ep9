@@ -18,7 +18,7 @@
 //! `EP9_RT_TRACE=startup` prints the ns of each phase to stderr (`ep9rt-trace: <phase> <ns> ns`):
 //! isolate, bootstrap, compile, run, loop here; the binary adds args, thread start and exit.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
@@ -165,6 +165,7 @@ impl Runtime {
             },
             exit: ExitState::default(),
             terminate: isolate.terminate_handle(),
+            ticks_maybe: Cell::new(false),
             vm: RefCell::default(),
             patterns: RefCell::default(),
             serve: crate::serve::State::default(),

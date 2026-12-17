@@ -5,7 +5,7 @@
 //!  POLL: HttpHandler ─► Task::Io(id, seq)          one complete request (net/http.rs)
 //!  turn.rs  for each request of the task (at most BATCH_MAX pipelined ones)
 //!    begin(id, seq)             it runs once; a late task does nothing
-//!    dispatch ─► K.mods["ep9:serve"].dispatch(token, server, method, url, body, text)
+//!    dispatch ─► K[0](token, server, method, url, body, text)     `dispatch` of lib/serve.js
 //!                 ─► fetch(req)
 //!         a Response: n.respond ─► the answer is in `batch`                         (F3)
 //!         an object:  a promise ─► the drain ─► settle_after_drain
@@ -52,7 +52,7 @@ use ep9_vm::{
     PromiseState, Throw,
 };
 
-use crate::keep;
+use crate::keep::{self, ServeFn};
 use crate::loop_::Task;
 use crate::net::ListenOptions;
 use crate::net::http::{FIELD, Http, HttpHandler, Next, ServerOptions};
@@ -264,7 +264,7 @@ fn run_handler<'s>(
     id: u32,
     seq: u32,
 ) -> JsResult<Option<Local<'s, JsObject>>> {
-    let f = entry(cx, k, "dispatch")?;
+    let f = keep::serve_fn(cx, k, ServeFn::Dispatch)?;
     let Some(args) = request_args(cx, rt, id, seq)? else {
         // A refused target: 400 with no body, and the connection stays (F6).
         send(rt, id, seq, &answer(400, &[], b""));
@@ -391,7 +391,7 @@ fn settle<'s>(
     seq: u32,
     v: Local<'s>,
 ) -> JsResult<()> {
-    let r = entry(cx, k, "settle")
+    let r = keep::serve_fn(cx, k, ServeFn::Settle)
         .and_then(|f| cx.call(f, Local::undefined(), &[token_of(id, seq), v]));
     match r {
         Ok(_) => Ok(()),
@@ -456,7 +456,8 @@ fn nothing<'s>(
     Ok(Local::undefined())
 }
 
-/// `K.mods["ep9:serve"][name]`, a function (user code can write the record: H40 rule 9).
+/// `K.mods["ep9:serve"][name]`, a function (user code can write the record: H40 rule 9). For the
+/// cold functions: a request turn reads `dispatch` and `settle` with [`keep::serve_fn`].
 fn entry<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> JsResult<Local<'s>> {
     let record = crate::node::get(cx, k, RECORD)?;
     function_of(cx, record, RECORD, name)
@@ -955,7 +956,7 @@ const TABLE: [(&str, u32, HostFn); 4] = [
 ];
 
 /// Runs `lib/serve.js` with its host functions and gives its record (`node/mod.rs` keeps it in
-/// `K.mods["ep9:serve"]`).
+/// `K.mods["ep9:serve"]`); its 2 functions of a request turn go to `K` too.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let n = object_of(cx, &TABLE, k.into())?;
     let fetch = crate::node::get(cx, k, FETCH_RECORD)?;
@@ -967,6 +968,10 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     let record = cx.call(f, Local::undefined(), &[n.into()])?;
     if record.as_object().is_none() {
         return Err(cx.throw_type_error("ep9_rt: lib/serve.js gave no record"));
+    }
+    for (f, name) in [(ServeFn::Dispatch, "dispatch"), (ServeFn::Settle, "settle")] {
+        let v = function_of(cx, record, RECORD, name)?;
+        keep::set_serve_fn(cx, k, f, v)?;
     }
     Ok(record)
 }

@@ -4,6 +4,10 @@
 //!
 //! ```text
 //!  globalThis[Symbol.for("ep9.rt")] = K     not writable, not enumerable, not configurable
+//!  %AsyncFromSyncIteratorPrototype%[@@unscopables] = K   the same; the first read of `of_global`:
+//!                                           no name is hashed. No JS code gets this object
+//!    K[0], K[1]                             the functions `dispatch` and `settle` of a request turn
+//!                                           (serve.rs; set when `Ep9` is made)
 //!    K.cb     id ─► [callback, ...args]     timers and immediates
 //!    K.ticks  [[fn, ...args], ...]          the nextTick list (process.nextTick is stage 3)
 //!    K.main   the promise of a module entry
@@ -31,8 +35,11 @@
     clippy::unreachable
 )]
 
+use std::cell::Cell;
+
 use ep9_vm::{
-    Args, Cx, JsArray, JsFunction, JsObject, JsResult, Local, PromiseState, PropertyDescriptor,
+    Args, Cx, IntrinsicId, JsArray, JsFunction, JsObject, JsResult, Local, PromiseState,
+    PropertyDescriptor, WellKnownSymbol,
 };
 
 /// The `Symbol.for` key of `K`.
@@ -48,6 +55,19 @@ const MAX_ENTRY: u64 = 1 << 16;
 /// not enough to stop it: a Proxy in the prototype chain can give an entry for each hole.
 /// Stage 3 (`process.nextTick`) checks this bound against real programs.
 const MAX_TICKS: u64 = 1 << 20;
+
+/// The second place of `K`: an object that each realm has and that no JS code gets
+/// (ECMA-262 27.1.6.2). Its key is a symbol and not a number: the object is a prototype, and one
+/// prototype with a number key makes each array access of the isolate slower.
+const HIDDEN: IntrinsicId = IntrinsicId::AsyncFromSyncIteratorPrototype;
+const HIDDEN_KEY: WellKnownSymbol = WellKnownSymbol::UNSCOPABLES;
+
+/// A function of `lib/serve.js` that a request turn calls, at its number key of `K`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ServeFn {
+    Dispatch = 0,
+    Settle = 1,
+}
 
 /// Makes `K` and defines it on the global object (bootstrap; no user code ran yet).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
@@ -70,11 +90,11 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     let key = cx.new_string(KEY)?;
     let sym = cx.symbol_for(key)?;
     let g = cx.global();
-    cx.define_property_or_throw(
-        g,
-        sym,
-        PropertyDescriptor::data(k.into(), false, false, false),
-    )?;
+    let fixed = PropertyDescriptor::data(k.into(), false, false, false);
+    cx.define_property_or_throw(g, sym, fixed)?;
+    let hidden = cx.intrinsic(HIDDEN);
+    let sym = cx.well_known_symbol(HIDDEN_KEY);
+    cx.define_property_or_throw(hidden, sym, fixed)?;
     Ok(k)
 }
 
@@ -82,8 +102,14 @@ fn type_error<T>(cx: &mut Cx<'_>, what: &str) -> JsResult<T> {
     Err(cx.throw_type_error(&format!("ep9_rt keep table: {what}")))
 }
 
-/// `K` from the global object (the loop: one read per turn).
+/// `K` of the current realm (the loop: one read per turn): from its hidden place, else from the
+/// global object.
 pub(crate) fn of_global<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
+    let hidden = cx.intrinsic(HIDDEN);
+    let sym = cx.well_known_symbol(HIDDEN_KEY);
+    if let Some(k) = cx.get(hidden, sym)?.as_object() {
+        return Ok(k);
+    }
     let key = cx.new_string(KEY)?;
     let sym = cx.symbol_for(key)?;
     let g = cx.global();
@@ -197,11 +223,17 @@ fn call_entry<'s>(cx: &mut Cx<'s>, entry: Local<'s>, what: &str) -> JsResult<()>
 /// the list was empty. A tick that a tick pushes runs in the next batch, before any promise job.
 /// A list longer than `MAX_TICKS` is a `TypeError` before any entry is read. If a tick throws,
 /// the entries of the batch behind it go back to the front of the list (node keeps them queued:
-/// an `uncaughtException` listener can let them run), then the throw goes on.
-pub(crate) fn run_ticks<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<bool> {
+/// an `uncaughtException` listener can let them run), then the throw goes on. `maybe`
+/// (`Shared::ticks_maybe`) is false after an empty list.
+pub(crate) fn run_ticks<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    maybe: &Cell<bool>,
+) -> JsResult<bool> {
     let list = ticks(cx, k)?;
     let n = length(cx, list)?;
     if n == 0 {
+        maybe.set(false);
         return Ok(false);
     }
     if n > MAX_TICKS {
@@ -355,6 +387,30 @@ pub(crate) fn set_serve_main<'s>(
     Ok(())
 }
 
+/// `K[f] = v` (`Ep9` is made, or made again after user code broke its record).
+pub(crate) fn set_serve_fn<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    f: ServeFn,
+    v: Local<'s>,
+) -> JsResult<()> {
+    cx.set_index(k, f as u64, v, true)?;
+    Ok(())
+}
+
+/// `K[f]`, a function.
+pub(crate) fn serve_fn<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    f: ServeFn,
+) -> JsResult<Local<'s>> {
+    let v = cx.get_index(k, f as u64)?;
+    if !v.is_callable() {
+        return type_error(cx, &format!("K[{}] ({f:?}) is not a function", f as u64));
+    }
+    Ok(v)
+}
+
 /// `K.json`, a function (`JSON.parse` of the bootstrap).
 pub(crate) fn json_parse<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let f = cx.get(k, "json")?;
@@ -364,12 +420,15 @@ pub(crate) fn json_parse<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResul
     Ok(f)
 }
 
-/// Appends `entry` (`[fn, ...args]`) to the nextTick list (`process.nextTick`).
+/// Appends `entry` (`[fn, ...args]`) to the nextTick list (`process.nextTick`), and sets `maybe`
+/// (`Shared::ticks_maybe`). The only writer of the list outside [`run_ticks`].
 pub(crate) fn push_tick<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     entry: Local<'s, JsArray>,
+    maybe: &Cell<bool>,
 ) -> JsResult<()> {
+    maybe.set(true);
     let list = ticks(cx, k)?;
     let n = length(cx, list)?;
     if n >= MAX_TICKS {
@@ -440,4 +499,57 @@ pub(crate) fn hook<'s>(
         return type_error(cx, &format!("K.hooks.{name} is not a function"));
     }
     Ok(Some(f))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::panic, clippy::expect_used)]
+
+    use ep9_vm::{JsResult, PropertyDescriptor};
+
+    use super::{HIDDEN, HIDDEN_KEY, KEY, of_global};
+    use crate::options::RuntimeOptions;
+    use crate::runtime::Runtime;
+
+    /// `K` is at its 2 places, and no write moves it. A realm with no `K` at the hidden place takes
+    /// the one of its global object, and gives a TypeError with none there.
+    #[test]
+    fn the_places_of_k() {
+        let mut rt = Runtime::new(RuntimeOptions::default()).expect("a runtime");
+        let checks = |cx: &mut ep9_vm::Cx<'_>| -> JsResult<()> {
+            let k = of_global(cx)?;
+            let key = cx.new_string(KEY)?;
+            let name = cx.symbol_for(key)?;
+            let global = cx.global();
+            assert!(cx.get(global, name)?.is_same_bits(&k));
+            let hidden = cx.intrinsic(HIDDEN);
+            let place = cx.well_known_symbol(HIDDEN_KEY);
+            assert!(cx.get(hidden, place)?.is_same_bits(&k));
+            let other = cx.new_object();
+            assert!(!cx.set(hidden, place, other, false)?);
+            assert!(!cx.delete(hidden, place)?);
+            assert!(of_global(cx)?.is_same_bits(&k));
+
+            let realm = cx.create_realm()?;
+            let none = cx.with_realm(realm, |cx| match of_global(cx) {
+                Ok(_) => Ok(String::new()),
+                Err(t) => {
+                    let e = cx.catch_exception(t)?;
+                    cx.to_rust_string(e)
+                }
+            })?;
+            assert!(
+                none.starts_with("TypeError: ep9_rt keep table: globalThis["),
+                "{none}"
+            );
+            let at_global = PropertyDescriptor::data(other.into(), false, false, false);
+            cx.define_property_or_throw(realm, name, at_global)?;
+            let k = cx.with_realm(realm, |cx| of_global(cx))?;
+            assert!(k.is_same_bits(&other));
+            Ok(())
+        };
+        if let Err(e) = rt.isolate().with_cx(checks) {
+            panic!("{}", e.message);
+        }
+    }
 }

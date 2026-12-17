@@ -253,17 +253,25 @@ fn s3_broken_records_and_tokens() {
     assert_eq!((r.status, r.out), (0, want.concat()));
 }
 
-/// S3: the record breaks while the server runs: a step that is gone gives a 500 and a report.
+/// S3: the slots of a request turn (`K[0]`, `K[1]`) and the record break while the server runs: a
+/// step that is gone gives a 500 and a report.
 #[test]
-fn s3_a_record_that_breaks_while_the_server_runs() {
+fn s3_a_slot_that_breaks_while_the_server_runs() {
     let r = run(
         "const K = globalThis[Symbol.for('ep9.rt')];
-         const good = (Ep9, K.mods['ep9:serve']);
+         print(0 in K, 1 in K);
+         const [dispatch, settle] = (Ep9, [K[0], K[1]]);
+         print(dispatch === K.mods['ep9:serve'].dispatch, settle === K.mods['ep9:serve'].settle);
          const s = Ep9.serve({ port: 0, async fetch(req) {
            if (req.url.endsWith('/1')) {
-             K.mods['ep9:serve'] = { dispatch: good.dispatch };
+             // Only the functions that a request turn does not call are read from the record.
+             K.mods['ep9:serve'] = {};
+             throw new Error('1');
+           } else if (req.url.endsWith('/2')) {
+             delete K[1];
            } else {
-             K.mods['ep9:serve'] = { settle: good.settle, get dispatch() { s.stop(); return 5; } };
+             K[1] = settle;
+             Object.defineProperty(K, 0, { get() { s.stop(); return 5; } });
            }
            await null;
            return new Response('sent');
@@ -273,24 +281,28 @@ fn s3_a_record_that_breaks_while_the_server_runs() {
             let p = port(&buf, 0);
             for (path, end) in [
                 ("/1", "Internal Server Error"),
-                ("/2", "sent"),
-                ("/3", "Internal Server Error"),
+                ("/2", "Internal Server Error"),
+                ("/3", "sent"),
+                ("/4", "Internal Server Error"),
             ] {
                 let got = get(p, path);
                 assert!(got.ends_with(&format!("\r\n\r\n{end}")), "{path}: {got}");
             }
         },
     );
-    let report = |name: &str| {
-        format!(
-            "ep9rt: Ep9.serve: TypeError: ep9_rt: the internal record ep9:serve has no function {name}\n"
-        )
-    };
-    let (_, out) = r.out.split_once('\n').expect("the listening line");
-    assert_eq!(
-        (r.status, out),
-        (0, (report("settle") + &report("dispatch")).as_str())
-    );
+    let out = r
+        .out
+        .lines()
+        .filter(|l| !l.starts_with("listening "))
+        .collect::<Vec<&str>>();
+    let want = [
+        "false false",
+        "true true",
+        "ep9rt: Ep9.serve: TypeError: ep9_rt: the internal record ep9:serve has no function failed",
+        "ep9rt: Ep9.serve: TypeError: ep9_rt keep table: K[1] (Settle) is not a function",
+        "ep9rt: Ep9.serve: TypeError: ep9_rt keep table: K[0] (Dispatch) is not a function",
+    ];
+    assert_eq!((r.status, out), (0, want.to_vec()));
 }
 
 /// S4: the options and their errors.
