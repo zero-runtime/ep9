@@ -39,6 +39,7 @@ export const WORKLOADS = {
   "t0-gen": { file: `${T0_DIR}/t0-gen.js`, classes: ["M", "R"], expect: "351381" },
   "t0-private": { file: `${T0_DIR}/t0-private.js`, classes: ["M", "R"], expect: "396486" },
   "t0-private-pub": { file: `${T0_DIR}/t0-private-pub.js`, classes: ["M", "R"], expect: "396486" },
+  "t0-private-fresh": { file: `${T0_DIR}/t0-private-fresh.js`, classes: ["M", "R"], expect: "891493" },
   "ci-v0": { file: `${T0_DIR}/ci-v0.js`, classes: ["R"], expect: "6765 37492500 2000 545003" },
   richards: { v8v7: "richards", classes: ["M", "R"] },
   deltablue: { v8v7: "deltablue", classes: ["M", "R"] },
