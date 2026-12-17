@@ -17,7 +17,7 @@
 pub use ep9_bytecode::Handler;
 pub use ep9_masm::Arch;
 
-use crate::ops::SmiField;
+use crate::ops::{PolyFacts, SmiField};
 
 /// The FunctionInfo flag bits that the translator reads (H14 header; `ep9_vm`
 /// `function_info::fi_flags`).
@@ -117,6 +117,19 @@ pub struct ValueBits {
     pub not_cell_mask: u64,
 }
 
+/// The `length` loads of a named load site, and the kinds of a string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LengthFacts {
+    /// The smi handler of the length of an Array (`HeapFacts::array_length`).
+    pub array: u32,
+    /// The smi handler of the length of a string.
+    pub string: u32,
+    /// String cell: the length (a u32, below 2^31).
+    pub string_length: u32,
+    /// The last kind id of a string; the first is 1.
+    pub kind_last: u8,
+}
+
 /// The facts of a prototype load: the handler cell (`IC_HANDLER_*`) and the validity cell that
 /// it names (`VALIDITY_*` in `ep9_vm::layout`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -156,6 +169,24 @@ pub struct IcFacts {
     /// global loads, the keyed accesses and the double paths, 1 count for all of them. The
     /// others keep the call form (a limit of the text size).
     pub sites_max: u32,
+    /// The case cell of a site with 2 to 4 shapes.
+    pub poly: PolyFacts,
+}
+
+/// The facts of the inline named store (T1 S6 head 3b): the checked field kinds of a store
+/// handler (each one is the field in the object; plus 1: out of line), and the barrier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StoreFacts {
+    /// A field that holds int32 values only.
+    pub int32: u32,
+    /// A field that holds numbers only.
+    pub number: u32,
+    /// A field that holds no number.
+    pub heap: u32,
+    /// `Cx.tier.heap`: the address of the heap block whose first byte is the barrier threshold.
+    pub heap_word: u32,
+    /// The gc_state byte of a cell. The barrier fires when it is at or below the threshold.
+    pub gc_state: u32,
 }
 
 /// The VM facts that T1 text bakes in. Each one has its owner version in `ep9_vm`
@@ -211,6 +242,10 @@ pub struct VmLayout {
     pub heap: HeapFacts,
     /// The facts of the inline number paths of T1 S6 head 2.
     pub number: NumberFacts,
+    /// The `length` loads.
+    pub length: LengthFacts,
+    /// The facts of the inline named store of T1 S6 head 3b.
+    pub store: StoreFacts,
 }
 
 /// The test controls of a request (none in production code).
@@ -228,6 +263,9 @@ pub struct TestControls {
     /// The same control for the inline paths of T1 S6 head 2: bytes added to the offset of a
     /// context slot, an element or a constant; a double result is doubled. 0 in the library.
     pub slot_bias: u32,
+    /// A negative control of the barrier of the inline named store (the T1 x S2b contract, C-9
+    /// item 2): the barrier test is left out, so the heap verifier must find the store.
+    pub drop_barrier: bool,
 }
 
 /// What the translator compiles (the S4 design, section 12). Plain data; the caller fills it.

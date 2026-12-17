@@ -6,7 +6,7 @@
 //! `golden/ops-<arch>.txt` (made by `scripts/t1-ops-golden.sh`, never by ep9 code).
 
 use ep9_baseline::ops::{
-    self, Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, R, SmiField,
+    self, Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, PolyFacts, R, SmiField,
 };
 use ep9_masm::{Arch, JitEnv, Label, finalize_jit};
 
@@ -17,8 +17,8 @@ const X64_TXT: &str = include_str!("golden/ops-x64.txt");
 
 /// The int32 tag of the cases.
 const TAG: u64 = 0xfffe_0000_0000_0000;
-/// The mask of the bits that a cell Value has not (`NUMBER_TAG | OTHER_TAG`).
-const NOT_CELL: u64 = 0xfffe_0000_0000_0002;
+/// The mask of the bits that a cell Value has not (`NUMBER_TAG | OTHER_TAG`, and bit 0).
+const NOT_CELL: u64 = 0xfffe_0000_0000_0003;
 /// The smi field handler form of the cases (IC_LAYOUT).
 const FIELD: SmiField = SmiField {
     kind_mask: 15,
@@ -198,6 +198,76 @@ fn cases() -> Vec<Case> {
         ("f_jcc_ge", |o, l| o.f_jcc(Cc::Ge, F::F0, F::F1, l)),
         ("f_jcc_eq", |o, l| o.f_jcc(Cc::Eq, F::F0, F::F1, l)),
         ("mul32", |o, l| o.mul32(R::Acc, R::T0, R::Acc, TAG, l)),
+        // T1 S6 head 3b: the short forms, and the long form of an immediate that has none.
+        ("is_cell_long", |o, l| o.is_cell(R::T0, TAG | 2, l)),
+        ("add32_imm_ovf_big", |o, l| {
+            o.add32_imm_ovf(R::Acc, R::Acc, 70000, TAG, l)
+        }),
+        ("bit32_imm_and_all", |o, _| {
+            o.bit32_imm(Bit::And, R::Acc, R::Acc, -1, TAG)
+        }),
+        ("bit32_imm_and_long", |o, _| {
+            o.bit32_imm(Bit::And, R::Acc, R::Acc, 5, TAG)
+        }),
+        ("sar32_imm_zero_move", |o, _| {
+            o.sar32_imm(R::T0, R::Acc, 0, TAG)
+        }),
+        ("shr32_imm_zero_move", |o, l| {
+            o.shr32_imm(R::T0, R::Acc, 0, TAG, l)
+        }),
+        ("is_int32_pair", |o, l| {
+            o.is_int32_pair(R::T0, R::Acc, TAG, l)
+        }),
+        ("smi_off", |o, l| {
+            o.smi_off(R::T2, R::T1, FIELD.in_object, FIELD, TAG, l)
+        }),
+        ("smi_off_out", |o, l| {
+            o.smi_off(R::T2, R::T1, FIELD.out_of_line, FIELD, TAG, l)
+        }),
+        ("ld_off", |o, _| o.ld_off(R::Acc, R::T0, R::T2, FIELD, 0)),
+        ("ld_off_at", |o, _| o.ld_off(R::T1, R::T0, R::T2, FIELD, 8)),
+        ("cmp32_imm", |o, _| o.cmp32_imm(R::T2, 7)),
+        ("cmp32_imm_big", |o, _| o.cmp32_imm(R::T2, 70000)),
+        // The tag of the run tests that change it.
+        ("is_int32_tag_low", |o, l| o.is_int32(R::Acc, TAG | 2, l)),
+        ("smi_off_tag_low", |o, l| {
+            o.smi_off(R::T2, R::T1, FIELD.in_object, FIELD, TAG | 2, l)
+        }),
+        ("is_int32_pair_tag_low", |o, l| {
+            o.is_int32_pair(R::T0, R::Acc, TAG | 2, l)
+        }),
+        // The shared tail of a step result 0.
+        ("jz", |o, l| o.jz(R::Acc, l)),
+        ("jnz", |o, l| o.jnz(R::Acc, l)),
+        ("set_off", |o, _| o.set_off(40)),
+        ("set_off_big", |o, _| o.set_off(70000)),
+        ("call_rt_off", |o, _| {
+            o.call_rt_off(7, Arg::R(R::Acc)).map(drop)
+        }),
+        ("call_rt_off_none", |o, _| {
+            o.call_rt_off(7, Arg::None).map(drop)
+        }),
+        // The named store.
+        ("is_no_number", |o, l| o.is_no_number(R::Acc, 1 << 49, l)),
+        ("kind_in", |o, l| o.kind_in(R::T1, R::T2, l)),
+        ("barrier", |o, l| o.barrier(R::T0, 408, 4, l)),
+        ("st_field", |o, _| {
+            o.st_field(R::Acc, R::T0, R::T1, FIELD, 0)
+        }),
+        ("st_field_at", |o, _| {
+            o.st_field(R::Acc, R::T0, R::T1, FIELD, 8)
+        }),
+        ("poly_case", |o, l| {
+            let p = PolyFacts {
+                cases: 8,
+                size: 16,
+                handler: 8,
+                count: 4,
+            };
+            o.poly_case(R::T1, R::T2, p, l)
+        }),
+        ("is_string", |o, l| o.is_string(R::T0, 1, 7, l)),
+        ("ld_len", |o, _| o.ld_len(R::Acc, R::T0, 8, TAG)),
     ]
 }
 

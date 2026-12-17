@@ -91,8 +91,7 @@ impl Emitter<'_, '_> {
         };
         let s = self.slot(insn.operand(0));
         self.ops.ld_slot(R::T0, s)?;
-        self.ops.is_int32(R::T0, tag, other)?;
-        self.ops.is_int32(R::Acc, tag, other)?;
+        self.ops.is_int32_pair(R::T0, R::Acc, tag, other)?;
         Ok(miss)
     }
 

@@ -156,3 +156,45 @@ f2 44 0f 58 c1 ; addsd xmm8, xmm1
 44 0f af d8 ; imul r11d, eax
 0f af c1 ; imul eax, ecx
 41 0f af ca ; imul ecx, r10d
+44 89 c8 ; mov eax, r9d
+89 d1 ; mov ecx, edx
+41 01 c3 ; add r11d, eax
+01 d1 ; add ecx, edx
+44 29 c0 ; sub eax, r8d
+39 c8 ; cmp eax, ecx
+45 39 d1 ; cmp r9d, r10d
+85 c0 ; test eax, eax
+41 85 c8 ; test r8d, ecx
+0f a3 c8 ; bt eax, ecx
+45 0f a3 cb ; bt r11d, r9d
+05 45 23 01 00 ; add eax, 0x12345
+41 83 c1 ff ; add r9d, -0x1
+81 c1 00 00 00 80 ; add ecx, 0x80000000
+83 e1 0f ; and ecx, 0xf
+41 81 e2 00 10 00 00 ; and r10d, 0x1000
+83 f8 07 ; cmp eax, 0x7
+3d 00 01 00 00 ; cmp eax, 0x100
+41 81 fb ff ff ff 7f ; cmp r11d, 0x7fffffff
+a9 02 00 00 00 ; test eax, 0x2
+41 f7 c1 00 00 01 00 ; test r9d, 0x10000
+f7 c2 01 00 00 00 ; test edx, 0x1
+d1 e0 ; shl eax
+41 c1 e3 1f ; shl r11d, 0x1f
+c1 e9 04 ; shr ecx, 0x4
+41 d1 e9 ; shr r9d
+c1 f8 00 ; sar eax, 0x0
+41 c1 fa 0c ; sar r10d, 0xc
+48 8b 04 11 ; mov rax, qword ptr [rcx + rdx]
+4f 8b 5c cd 00 ; mov r11, qword ptr [r13 + 8*r9]
+48 8b 44 85 f8 ; mov rax, qword ptr [rbp + 4*rax - 0x8]
+4a 8b 8c 64 00 01 00 00 ; mov rcx, qword ptr [rsp + 2*r12 + 0x100]
+4b 89 04 1a ; mov qword ptr [r10 + r11], rax
+4c 89 44 c8 10 ; mov qword ptr [rax + 8*rcx + 0x10], r8
+4a 8d 44 c9 18 ; lea rax, [rcx + 8*r9 + 0x18]
+8b 41 04 ; mov eax, dword ptr [rcx + 0x4]
+45 8b 1c 24 ; mov r11d, dword ptr [r12]
+41 8b 8d 00 01 00 00 ; mov ecx, dword ptr [r13 + 0x100]
+48 c1 c1 0f ; rol rcx, 0xf
+49 d1 c1 ; rol r9
+49 0f ba fa 31 ; btc r10, 0x31
+48 0f ba f8 3f ; btc rax, 0x3f

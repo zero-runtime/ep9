@@ -2061,7 +2061,8 @@ macro_rules! expand_step_op {
                 #[inline(never)]
                 #[allow(non_snake_case, unused_mut, unused_variables, unused_unsafe, unreachable_code)]
                 fn $name(cx, pc, fp, acc) {
-                    $crate::interp::dsl::count_step($code);
+                    // SAFETY: caller contract.
+                    unsafe { $crate::interp::dsl::count_step_at($code, pc, fp) };
                     // SAFETY: caller contract.
                     let (len, ($($oname,)*)) = unsafe {
                         $crate::interp::dsl::decode!($crate::interp::dsl::S1, pc; $($oname: $okind),*)
@@ -2283,4 +2284,73 @@ pub(crate) unsafe fn step_call_record(
         let st = unsafe { crate::interp::St::new(cx, pc, fp, crate::frame::UNDEFINED, pc) };
         crate::profile::record_call_pushed(&st, s);
     }
+}
+
+// ---- T1 S6 head 3b: the named steps of T1 code by IC state -----------------------------------
+//
+// At the end of the file, so no cited line moves.
+
+/// [`count_step`], and in a `tier-stats` build 1 more at the IC state that a named load, store
+/// or define finds at its site (`ic::named_state`), also behind a prefix: the state
+/// before the step runs.
+///
+/// # Safety
+/// `pc` is an instruction start of verified code in the live top frame `fp`, and `op` its byte.
+#[inline(always)]
+pub(crate) unsafe fn count_step_at(op: u8, pc: *const u8, fp: *mut u64) {
+    count_step(op);
+    #[cfg(feature = "tier-stats")]
+    // SAFETY: caller contract.
+    if let Some((class, state)) = unsafe { named_site(pc, fp) } {
+        NAMED[class][state].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(feature = "tier-stats"))]
+    let _ = (pc, fp);
+}
+
+/// The class (0 a load, 1 a store, 2 a define) and the IC state of the named instruction at
+/// `pc`; `None` for another instruction.
+///
+/// # Safety
+/// As [`count_step_at`].
+#[cfg(feature = "tier-stats")]
+pub(crate) unsafe fn named_site(pc: *const u8, fp: *mut u64) -> Option<(usize, usize)> {
+    use ep9_bytecode::Opcode as O;
+    let fi = crate::error::FrameRef(fp).info();
+    // SAFETY: the code of a bytecode FunctionInfo is `code_len` bytes of verified bytecode, and
+    // `pc` lies in it (caller contract).
+    let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+    let insn = ep9_bytecode::decode_at(code, (pc.addr() - fi.code.addr()) as u32).ok()?;
+    let class = match insn.opcode {
+        O::GetNamedProperty | O::GetNamedPropertyStar => 0,
+        O::SetNamedProperty => 1,
+        O::DefineNamedOwnProperty => 2,
+        _ => return None,
+    };
+    // Operand 0 is the object register (FRAME 2: an input is below the header), operand 2 the
+    // feedback slot.
+    let r = insn.operand(0) as isize;
+    let r = if r < 0 { r - HEADER as isize } else { r };
+    // SAFETY: a register operand of verified code in the live frame `fp`.
+    let o = unsafe { *fp.offset(r) };
+    Some((class, crate::ic::named_state(fi, o, insn.operand(2) as u32)))
+}
+
+/// The IC states of `tier::named_step_counts`.
+const NAMED_STATES: usize = 14;
+
+/// The counts of [`count_step_at`] by class and state: process totals.
+#[cfg(feature = "tier-stats")]
+static NAMED: [[core::sync::atomic::AtomicU64; NAMED_STATES]; 3] =
+    [const { [const { core::sync::atomic::AtomicU64::new(0) }; NAMED_STATES] }; 3];
+
+/// The counts of [`count_step_at`] so far (`tier::named_step_counts`): zeros without the
+/// feature.
+pub(crate) fn named_step_counts() -> [[u64; NAMED_STATES]; 3] {
+    #[cfg(feature = "tier-stats")]
+    return core::array::from_fn(|c| {
+        core::array::from_fn(|i| NAMED[c][i].load(core::sync::atomic::Ordering::Relaxed))
+    });
+    #[cfg(not(feature = "tier-stats"))]
+    [[0; NAMED_STATES]; 3]
 }

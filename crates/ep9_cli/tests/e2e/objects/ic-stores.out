@@ -1,0 +1,220 @@
+int32: number 3 | number 3 | number 2
+int32: number 4 | number 4 | number 2
+int32: number 5 | number 5 | number 2
+int32 then all: number 1 | number 1 | number 2
+int32 then all: number -5 | number -5 | number 2
+int32 then all: number 0.5 | number 0.5 | number 2
+int32 then all: number -0 | number -0 | number 2
+int32 then all: number NaN | number NaN | number 2
+int32 then all: undefined undefined | undefined undefined | number 2
+int32 then all: object null | object null | number 2
+int32 then all: boolean true | boolean true | number 2
+int32 then all: string str | string str | number 2
+int32 then all: object cell | object cell | number 2
+int32 then all: number 7 | number 7 | number 2
+number: number 3 | number 3 | number 2
+number: number 4.5 | number 4.5 | number 2
+number: number -0 | number -0 | number 2
+number: number 1e+300 | number 1e+300 | number 2
+number then all: number 1 | number 1 | number 2
+number then all: number -5 | number -5 | number 2
+number then all: number 0.5 | number 0.5 | number 2
+number then all: number -0 | number -0 | number 2
+number then all: number NaN | number NaN | number 2
+number then all: undefined undefined | undefined undefined | number 2
+number then all: object null | object null | number 2
+number then all: boolean true | boolean true | number 2
+number then all: string str | string str | number 2
+number then all: object cell | object cell | number 2
+number then all: number 7 | number 7 | number 2
+heap: string z | string z | string y
+heap: object null | object null | string y
+heap: undefined undefined | undefined undefined | string y
+heap: boolean false | boolean false | string y
+heap: object 1 | object 1 | string y
+heap then all: number 1 | number 1 | string y
+heap then all: number -5 | number -5 | string y
+heap then all: number 0.5 | number 0.5 | string y
+heap then all: number -0 | number -0 | string y
+heap then all: number NaN | number NaN | string y
+heap then all: undefined undefined | undefined undefined | string y
+heap then all: object null | object null | string y
+heap then all: boolean true | boolean true | string y
+heap then all: string str | string str | string y
+heap then all: object cell | object cell | string y
+heap then all: number 7 | number 7 | string y
+any: number 1 | number 1 | number 1
+any: number -5 | number -5 | number 1
+any: number 0.5 | number 0.5 | number 1
+any: number -0 | number -0 | number 1
+any: number NaN | number NaN | number 1
+any: undefined undefined | undefined undefined | number 1
+any: object null | object null | number 1
+any: boolean true | boolean true | number 1
+any: string str | string str | number 1
+any: object cell | object cell | number 1
+any: number 7 | number 7 | number 1
+any: number 1 | number 1 | number 1
+any: number -5 | number -5 | number 1
+any: number 0.5 | number 0.5 | number 1
+any: number -0 | number -0 | number 1
+any: number NaN | number NaN | number 1
+any: undefined undefined | undefined undefined | number 1
+any: object null | object null | number 1
+any: boolean true | boolean true | number 1
+any: string str | string str | number 1
+any: object cell | object cell | number 1
+any: number 7 | number 7 | number 1
+out of line: number 3 | number 3 | string x
+out of line: number 4 | number 4 | string x
+out of line: number 5 | number 5 | string x
+out of line: string z | number 5 | string z
+out of line: object null | number 5 | object null
+out of line: object 2 | number 5 | object 2
+out of line: number 1 | number 1 | object 2
+out of line: number -5 | number -5 | object 2
+out of line: number 0.5 | number 0.5 | object 2
+out of line: number -0 | number -0 | object 2
+out of line: number NaN | number NaN | object 2
+out of line: undefined undefined | undefined undefined | object 2
+out of line: object null | object null | object 2
+out of line: boolean true | boolean true | object 2
+out of line: string str | string str | object 2
+out of line: object cell | object cell | object 2
+out of line: number 7 | number 7 | object 2
+out of line: number 1 | number 7 | number 1
+out of line: number -5 | number 7 | number -5
+out of line: number 0.5 | number 7 | number 0.5
+out of line: number -0 | number 7 | number -0
+out of line: number NaN | number 7 | number NaN
+out of line: undefined undefined | number 7 | undefined undefined
+out of line: object null | number 7 | object null
+out of line: boolean true | number 7 | boolean true
+out of line: string str | number 7 | string str
+out of line: object cell | number 7 | object cell
+out of line: number 7 | number 7 | number 7
+shapes: number 3 | number 3 | number 2
+shapes: number 4 | number 4 | number 2
+shapes: number 6 | number 6 | number 0
+shapes: number 7 | number 7 | number 2
+add: number 8 | number 8 | number 1
+add: number 9 | number 9 | undefined undefined
+add: number 10 | number 10 | undefined undefined
+shapes: number 11 | number 11 | number 2
+deleted: number 12 | number 12 | number 2
+deleted: number 13 | number 13 | number 2
+shapes: number 14 | number 14 | number 2
+warm: number 3 | number 3 | number 2
+warm: number 4 | number 4 | number 2
+setter: number 5 | string got | number 5
+setter: number 6 | string got | number 6
+read only: number 7 | string fixed | number 6
+read only: number 8 | string fixed | number 6
+writable: number 9 | number 9 | number 6
+writable: number 10 | number 10 | number 6
+frozen: number 3 | number 1 | number 2
+frozen: number 4 | number 1 | number 2
+frozen: number 5 | number 5 | number 2
+frozen: number 6 | number 1 | number 2
+strict: number 3 | number 3 | number 2
+strict: number 4 | number 4 | number 2
+strict frozen: throws TypeError | number 1 | number 2
+strict frozen: throws TypeError | number 1 | number 2
+proto setter: number 3 | string proto | number 3
+proto setter: number 4 | string proto | number 4
+proto setter: number 5 | number 5 | number 2
+proto setter: number 6 | string proto | number 6
+warm: number 3 | number 3 | number 2
+warm: number 4 | number 4 | number 2
+primitive: number 6
+primitive: number 7
+primitive: number 6
+primitive: number 7
+primitive: number 6
+primitive: number 7
+primitive: throws TypeError
+primitive: throws TypeError
+primitive: throws TypeError
+primitive: throws TypeError
+primitive: number 6
+primitive: number 7
+dictionary: number 8 | number 8 | undefined undefined
+dictionary: number 9 | number 9 | undefined undefined
+length: number 2 | undefined undefined | undefined undefined
+length: number 1 | undefined undefined | undefined undefined
+1
+literal: number 1
+literal: number -5
+literal: number 0.5
+literal: number -0
+literal: number NaN
+literal: undefined undefined
+literal: object null
+literal: boolean true
+literal: string str
+literal: object cell
+literal: number 7
+class: number 1
+class: number -5
+class: number 0.5
+class: number -0
+class: number NaN
+class: undefined undefined
+class: object null
+class: boolean true
+class: string str
+class: object cell
+class: number 7
+self: number 3 | number 3 | number 3
+self: number 4 | number 4 | number 4
+self: number 0.5 | number 0.5 | number 0.5
+self: string x | string x | string x
+self: number 5 | number 5 | number 5
+old: object n0 | object n0 | string y
+old out of line: object w0 | object w0 | string y
+old out of line: string s0 | string s0 | string y
+dying: number 0 | number 0 | undefined undefined
+old: object n1 | object n1 | string y
+old out of line: object w1 | object w1 | string y
+old out of line: string s1 | string s1 | string y
+dying: number 1 | number 1 | undefined undefined
+old: object n2 | object n2 | string y
+old out of line: object w2 | object w2 | string y
+old out of line: string s2 | string s2 | string y
+dying: number 2 | number 2 | undefined undefined
+old: object n3 | object n3 | string y
+old out of line: object w3 | object w3 | string y
+old out of line: string s3 | string s3 | string y
+dying: number 3 | number 3 | undefined undefined
+old: object n4 | object n4 | string y
+old out of line: object w4 | object w4 | string y
+old out of line: string s4 | string s4 | string y
+dying: number 4 | number 4 | undefined undefined
+old: object n5 | object n5 | string y
+old out of line: object w5 | object w5 | string y
+old out of line: string s5 | string s5 | string y
+dying: number 5 | number 5 | undefined undefined
+old: object n6 | object n6 | string y
+old out of line: object w6 | object w6 | string y
+old out of line: string s6 | string s6 | string y
+dying: number 6 | number 6 | undefined undefined
+old: object n7 | object n7 | string y
+old out of line: object w7 | object w7 | string y
+old out of line: string s7 | string s7 | string y
+dying: number 7 | number 7 | undefined undefined
+old: object n8 | object n8 | string y
+old out of line: object w8 | object w8 | string y
+old out of line: string s8 | string s8 | string y
+dying: number 8 | number 8 | undefined undefined
+old: object n9 | object n9 | string y
+old out of line: object w9 | object w9 | string y
+old out of line: string s9 | string s9 | string y
+dying: number 9 | number 9 | undefined undefined
+old: object n10 | object n10 | string y
+old out of line: object w10 | object w10 | string y
+old out of line: string s10 | string s10 | string y
+dying: number 10 | number 10 | undefined undefined
+old: object n11 | object n11 | string y
+old out of line: object w11 | object w11 | string y
+old out of line: string s11 | string s11 | string y
+dying: number 11 | number 11 | undefined undefined

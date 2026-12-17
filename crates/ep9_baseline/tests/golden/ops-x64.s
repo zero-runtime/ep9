@@ -46,64 +46,43 @@ shl r10, 32
 mov r11d, 0xffffffff
 or r10, r11
 # op untag_native
-mov rcx, 131072
-shl rcx, 32
-xor r10, rcx
+btc r10, 49
 # op add_imm_small
 add r8, 7
 # op add_imm_big
 add r8, 70000
 # op is_int32
-mov rcx, -131072
-shl rcx, 32
-cmp rax, rcx
-{disp32} jb .Lis_int32
+mov rcx, rax
+sar rcx, 49
+cmp ecx, -1
+{disp32} jne .Lis_int32
 .Lis_int32:
 # op add32_ovf
-mov r11, r10
-shl r11, 32
-mov rcx, rax
-shl rcx, 32
-add r11, rcx
+mov r11d, r10d
+add r11d, eax
 {disp32} jo .Ladd32_ovf
-shr r11, 32
-mov rax, r11
-mov rcx, -131072
-shl rcx, 32
-or rax, rcx
+mov rax, -131072
+shl rax, 32
+or rax, r11
 .Ladd32_ovf:
 # op add32_imm_ovf
-mov r11, rax
-shl r11, 32
-mov rcx, 1
-shl rcx, 32
-add r11, rcx
+mov r11d, eax
+add r11d, 1
 {disp32} jo .Ladd32_imm_ovf
-shr r11, 32
-mov rax, r11
-mov rcx, -131072
-shl rcx, 32
-or rax, rcx
+mov rax, -131072
+shl rax, 32
+or rax, r11
 .Ladd32_imm_ovf:
 # op add32_imm_ovf_neg
-mov r11, rax
-shl r11, 32
-mov rcx, -3
-shl rcx, 32
-add r11, rcx
+mov r11d, eax
+add r11d, -3
 {disp32} jo .Ladd32_imm_ovf_neg
-shr r11, 32
-mov rax, r11
-mov rcx, -131072
-shl rcx, 32
-or rax, rcx
+mov rax, -131072
+shl rax, 32
+or rax, r11
 .Ladd32_imm_ovf_neg:
 # op cmp32
-mov r11, r10
-shl r11, 32
-mov rcx, rax
-shl rcx, 32
-cmp r11, rcx
+cmp r10d, eax
 # op cmp
 cmp r10, r8
 # op cmp_imm_small
@@ -238,70 +217,56 @@ mov edx, 40
 {disp32} mov r11, qword ptr [r15 + 2368]
 call r11
 # op ld_at
-mov r11, r10
-add r11, r9
-mov rax, qword ptr [r11]
+mov rax, qword ptr [r10 + r9]
 # op ld_ic
 {disp32} mov r8, qword ptr [r14 + 48]
 # op ld_ic_last
 {disp32} mov r9, qword ptr [r14 + 32760]
 # op is_cell
-mov rcx, -131072
-shl rcx, 32
-mov r11d, 2
-or rcx, r11
-test r10, rcx
+mov rcx, r10
+rol rcx, 15
+test ecx, 0x1ffff
 {disp32} jne .Lis_cell
 .Lis_cell:
 # op jz32
-mov r11, r9
-shl r11, 32
+test r9d, r9d
 {disp32} je .Ljz32
 .Ljz32:
 # op smi_field
-mov r11, r8
-and r11, 15
-mov r9, r8
-shl r9, 32
-shr r9, 36
-cmp r11, 1
+mov r11d, r8d
+and r11d, 15
+mov r9d, r8d
+shr r9d, 4
+cmp r11d, 1
 {disp32} je .Lsmi_field_in
-cmp r11, 2
+cmp r11d, 2
 {disp32} jne .Lsmi_field
 mov r10, rax
 .Lsmi_field_in:
 mov rax, r10
 .Lsmi_field:
 # op sub32_ovf
-mov r11, r10
-shl r11, 32
-mov rcx, rax
-shl rcx, 32
-sub r11, rcx
+mov r11d, r10d
+sub r11d, eax
 {disp32} jo .Lsub32_ovf
-shr r11, 32
-mov rax, r11
-mov rcx, -131072
-shl rcx, 32
-or rax, rcx
+mov rax, -131072
+shl rax, 32
+or rax, r11
 .Lsub32_ovf:
 # op bit32_and
 and rax, r10
 # op bit32_or
 or rax, r10
 # op bit32_xor
-xor rax, r10
-mov rcx, -131072
-shl rcx, 32
-or rax, rcx
+mov r11d, r10d
+xor rax, r11
 # op bit32_or_other
 mov r8, r10
 or r8, rax
 # op bit32_imm_and
-and rax, 7
-mov rcx, -131072
-shl rcx, 32
-or rax, rcx
+mov r11d, eax
+and r11d, -8
+xor rax, r11
 # op bit32_imm_and_neg
 and rax, -8
 # op bit32_imm_or
@@ -318,17 +283,14 @@ xor rax, 3
 mov ecx, 0xffffffff
 xor rax, rcx
 # op shl32_imm
-mov r11, rax
-shl r11, 34
-shr r11, 32
-mov rax, r11
-mov rcx, -131072
-shl rcx, 32
-or rax, rcx
+mov r11d, eax
+shl r11d, 2
+mov rax, -131072
+shl rax, 32
+or rax, r11
 # op shl32_imm_tag_low
-mov r11, rax
-shl r11, 34
-shr r11, 32
+mov r11d, eax
+shl r11d, 2
 mov rax, r11
 mov rcx, -131072
 shl rcx, 32
@@ -336,41 +298,21 @@ mov r11d, 2
 or rcx, r11
 or rax, rcx
 # op sar32_imm
-mov r11, rax
-shl r11, 32
-sar r11, 3
-shr r11, 32
-mov rax, r11
-mov rcx, -131072
-shl rcx, 32
-or rax, rcx
+mov r11d, eax
+sar r11d, 3
+mov rax, -131072
+shl rax, 32
+or rax, r11
 # op sar32_imm_zero
-mov r11, rax
-shl r11, 32
-shr r11, 32
-mov rax, r11
-mov rcx, -131072
-shl rcx, 32
-or rax, rcx
 # op shr32_imm
-mov r11, rax
-shl r11, 32
-shr r11, 31
-shr r11, 32
-mov rax, r11
-mov rcx, -131072
-shl rcx, 32
-or rax, rcx
+mov r11d, eax
+shr r11d, 31
+mov rax, -131072
+shl rax, 32
+or rax, r11
 # op shr32_imm_zero
-mov r11, rax
-shl r11, 32
-cmp r11, 0
-{disp32} jl .Lshr32_imm_zero
-shr r11, 32
-mov rax, r11
-mov rcx, -131072
-shl rcx, 32
-or rax, rcx
+test eax, eax
+{disp32} js .Lshr32_imm_zero
 .Lshr32_imm_zero:
 # op mov_keep
 mov rax, 10
@@ -380,20 +322,13 @@ cmp r11, 26
 {disp32} jne .Lis_kind
 .Lis_kind:
 # op ld_elem
-mov r11, rax
-shl r11, 32
-shr r11, 29
-add r11, r10
-mov r8, [r11 + 16]
+mov r11d, eax
+mov r8, qword ptr [r10 + r11*8 + 16]
 # op st_elem
-mov r11, r8
-shl r11, 32
-shr r11, 29
-add r11, r10
-mov [r11 + 16], rax
+mov r11d, r8d
+mov qword ptr [r10 + r11*8 + 16], rax
 # op jz_bit
-mov r11, r8
-and r11, 4
+test r8d, 4
 {disp32} je .Ljz_bit
 .Ljz_bit:
 # op num_to_f
@@ -439,10 +374,9 @@ shl rcx, 32
 add rax, rcx
 {disp32} jmp .Lbox_f
 .Lbox_f_int:
-mov rax, r11
-mov rcx, -131072
-shl rcx, 32
-or rax, rcx
+mov rax, -131072
+shl rax, 32
+or rax, r11
 {disp32} jmp .Lbox_f
 .Lbox_f_nan:
 mov rax, 0x7ffa0000
@@ -482,8 +416,171 @@ or rcx, rax
 shl rcx, 32
 {disp32} js .Lmul32
 .Lmul32_ok:
-mov rax, r11
+mov rax, -131072
+shl rax, 32
+or rax, r11
+.Lmul32:
+# op is_cell_long
+mov rcx, r10
+rol rcx, 15
+test ecx, 0x17fff
+{disp32} jne .Lis_cell_long
+.Lis_cell_long:
+# op add32_imm_ovf_big
+mov r11d, eax
+add r11d, 70000
+{disp32} jo .Ladd32_imm_ovf_big
+mov rax, -131072
+shl rax, 32
+or rax, r11
+.Ladd32_imm_ovf_big:
+# op bit32_imm_and_all
+# op bit32_imm_and_long
+mov r11d, eax
+and r11d, -6
+xor rax, r11
+# op sar32_imm_zero_move
+mov r10, rax
+# op shr32_imm_zero_move
+test eax, eax
+{disp32} js .Lshr32_imm_zero_move
+mov r10, rax
+.Lshr32_imm_zero_move:
+# op is_int32_pair
+mov rcx, r10
+and rcx, rax
+sar rcx, 49
+cmp ecx, -1
+{disp32} jne .Lis_int32_pair
+.Lis_int32_pair:
+# op smi_off
+mov r9, r8
+rol r9, 15
+xor r9, 0xffff
+test r9d, 0x7ffff
+{disp32} jne .Lsmi_off
+shr r9, 19
+.Lsmi_off:
+# op smi_off_out
+mov r9, r8
+rol r9, 15
+xor r9, 0x17fff
+test r9d, 0x7ffff
+{disp32} jne .Lsmi_off_out
+shr r9, 19
+.Lsmi_off_out:
+# op ld_off
+mov rax, qword ptr [r10 + r9]
+# op ld_off_at
+mov r8, qword ptr [r10 + r9 + 8]
+# op cmp32_imm
+cmp r9d, 7
+# op cmp32_imm_big
+cmp r9d, 70000
+# op is_int32_tag_low
 mov rcx, -131072
 shl rcx, 32
-or rax, rcx
-.Lmul32:
+mov r11d, 2
+or rcx, r11
+cmp rax, rcx
+{disp32} jb .Lis_int32_tag_low
+.Lis_int32_tag_low:
+# op smi_off_tag_low
+mov rcx, -131072
+shl rcx, 32
+mov r11d, 2
+or rcx, r11
+cmp r8, rcx
+{disp32} jb .Lsmi_off_tag_low
+mov r9d, r8d
+mov r11, r9
+and r11, 15
+cmp r11, 1
+{disp32} jne .Lsmi_off_tag_low
+shr r9, 4
+.Lsmi_off_tag_low:
+# op is_int32_pair_tag_low
+mov rcx, -131072
+shl rcx, 32
+mov r11d, 2
+or rcx, r11
+cmp r10, rcx
+{disp32} jb .Lis_int32_pair_tag_low
+mov rcx, -131072
+shl rcx, 32
+mov r11d, 2
+or rcx, r11
+cmp rax, rcx
+{disp32} jb .Lis_int32_pair_tag_low
+.Lis_int32_pair_tag_low:
+# op jz
+test rax, rax
+{disp32} je .Ljz
+.Ljz:
+# op jnz
+test rax, rax
+{disp32} jne .Ljnz
+.Ljnz:
+# op set_off
+mov edx, 40
+# op set_off_big
+mov edx, 70000
+# op call_rt_off
+mov rcx, rax
+mov rdi, r15
+mov rsi, r13
+{disp32} mov r11, qword ptr [r15 + 2248]
+call r11
+# op call_rt_off_none
+mov rdi, r15
+mov rsi, r13
+{disp32} mov r11, qword ptr [r15 + 2248]
+call r11
+# op is_no_number
+mov r11, rax
+shr r11, 49
+{disp32} jne .Lis_no_number
+.Lis_no_number:
+# op kind_in
+bt r9d, r8d
+{disp32} jae .Lkind_in
+.Lkind_in:
+# op barrier
+mov r11, qword ptr [r15 + 408]
+movzx r11, byte ptr [r11]
+movzx rcx, byte ptr [r10 + 4]
+cmp r11d, ecx
+{disp32} jae .Lbarrier
+.Lbarrier:
+# op st_field
+mov r11d, r8d
+shr r11d, 4
+mov qword ptr [r10 + r11], rax
+# op st_field_at
+mov r11d, r8d
+shr r11d, 4
+mov qword ptr [r10 + r11 + 8], rax
+# op poly_case
+lea rcx, [r8 + 64]
+.Lnext:
+mov r11d, dword ptr [r8 + 8]
+add r8, 16
+cmp r11d, r9d
+{disp32} je .Lhit
+cmp r8, rcx
+{disp32} jne .Lnext
+{disp32} jmp .Lpoly_case
+.Lhit:
+mov r8, qword ptr [r8]
+.Lpoly_case:
+# op is_string
+movzx r11, byte ptr [r10 + 1]
+sub r11, 1
+cmp r11, 7
+{disp32} jae .Lis_string
+.Lis_string:
+# op ld_len
+mov r11d, dword ptr [r10 + 8]
+mov rax, -131072
+shl rax, 32
+or rax, r11

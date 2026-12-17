@@ -7,7 +7,7 @@
 //! | the aarch64 entry is `bti c` (checked by hand: the S4b text runs with no `has_pads`, route UNIT-PADS-WIRING, O-11) | MC-w23-15 |
 //! | `finalize_jit` at 2 addresses gives the same text, and it is the unit text | R3, R17 (one body for JIT and unit text) |
 //! | each relocation is a Local label, a Runtime entry or an IC word of the data register | R3 (no absolute address) |
-//! | the site table parses, its pcs are inside the code, each instruction start has its pc, and each table call maps to the bytecode offset it passes | R9 |
+//! | the site table parses, its pcs are inside the code, each instruction start has its pc, and each table call maps to the bytecode offset it passes (a call of the shared tail to 0; each jump to the tail to the offset that it sets) | R9 |
 //! | the unwind rows are in text order and inside the text | the record of the enter and return seams |
 //! | the static share of the corpus (printed with `--nocapture`): each instruction has 1 class | the share report (section 10, static form) |
 //! | form T (the CALL car): the same round trip; the entry is `bti jc`; the call sequence (`adr`, marker R, pad P) passes `check_text`, and `check_pads` for its piece; text leaves by jumps only (no `ret`) | the S4 design :164, :166 |
@@ -16,7 +16,7 @@ mod common;
 
 use common::{CORPUS, Jit, Unit, request, unit};
 use ep9_baseline::ops::UnwindRow;
-use ep9_baseline::{Arch, Control, DataReg, translate};
+use ep9_baseline::{Arch, CallSite, Control, DataReg, OFF_IN_REGISTER, translate};
 use ep9_masm::{A64_BTI_C, RelocKind, finalize_jit, finalize_unit, zero_text_relocations};
 use ep9_unit::sites::SiteTable;
 
@@ -102,10 +102,15 @@ fn round_trip(control: Control) {
                     last = Some(pc);
                 }
                 assert!(!t.calls.is_empty(), "{what}: a function makes table calls");
+                for &(at, off) in &t.tail_jumps {
+                    assert_eq!(table.offset_of(at), Some(off), "{what}: the jump at {at}");
+                }
                 for c in &t.calls {
+                    // The shared tail has the row of offset 0.
+                    let off = if c.off == OFF_IN_REGISTER { 0 } else { c.off };
                     assert_eq!(
                         table.offset_of(c.ret - 1),
-                        Some(c.off),
+                        Some(off),
                         "{what}: the call to entry {} returning at {}",
                         c.entry,
                         c.ret
@@ -154,6 +159,13 @@ fn the_static_share_report() {
             let s = t.share;
             let n = ep9_bytecode::Instructions::new(&f.bytecode).count() as u32;
             assert_eq!(s.inline + s.family + s.step + s.seam, n, "{src}");
+            assert_eq!(s.sites.iter().sum::<u32>(), n, "{src}: the text classes");
+            let bytes: u32 = s.text.iter().flatten().sum();
+            assert_eq!(
+                bytes as usize,
+                t.desc.text.len(),
+                "{src}: the bytes by class"
+            );
             instructions += n;
             total.inline += s.inline;
             total.family += s.family;
@@ -223,7 +235,13 @@ fn every_table_call_passes_an_instruction_start() {
                     let what = format!("{src}: function {i} {arch:?} {data:?}");
                     let t = translate(&request(f, arch, data))
                         .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-                    for c in &t.calls {
+                    let (direct, tail): (Vec<&CallSite>, Vec<&CallSite>) =
+                        t.calls.iter().partition(|c| c.off != OFF_IN_REGISTER);
+                    assert_eq!(tail.is_empty(), t.tail_jumps.is_empty(), "{what}");
+                    for (_, off) in &t.tail_jumps {
+                        assert!(starts.contains_key(off), "{what}: a tail jump sets {off}");
+                    }
+                    for c in direct {
                         let scale = starts.get(&c.off).unwrap_or_else(|| {
                             panic!(
                                 "{what}: the call to entry {} passes offset {}, which is not \

@@ -50,7 +50,9 @@ pub use permit::{Permit, permit, set_permit};
 // The T1 flags, `exec_options` and the counts: every build. The hook tables and the library
 // `on_hot` (`t1`): the `jit` feature on a T1 target (the targets of `tests/t1_run.rs`).
 mod exec;
-pub use exec::{Report, TierFlags, exec_options, exec_options_for, report, steps_line};
+pub use exec::{
+    Report, TierFlags, detail_lines, exec_options, exec_options_for, report, steps_line,
+};
 #[cfg(all(
     feature = "jit",
     any(

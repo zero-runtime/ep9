@@ -171,6 +171,62 @@ fn cases() -> Vec<Case> {
         ("tst x0, #0x1", tst_bit(X0, 0)),
         ("tst x9, #0x8000000000000000", tst_bit(X9, 63)),
         ("tst x9, #0x80000000", tst_bit(X9, 31)),
+        // The short forms of T1 (S6 head 3b).
+        ("and x0, x1, #0xff", and_imm(X0, X1, 0xff)),
+        ("and sp, x30, #0xfffffffffffffff0", and_imm(SP, LR, !0xf)),
+        (
+            "orr x0, x1, #0xfffe000000000000",
+            orr_imm(X0, X1, 0xfffe << 48),
+        ),
+        (
+            "orr x9, xzr, #0x5555555555555555",
+            orr_imm(X9, XZR, 0x5555_5555_5555_5555),
+        ),
+        (
+            "eor x16, x10, #0xfffe000000000001",
+            eor_imm(X16, X10, (0xfffe << 48) | 1),
+        ),
+        (
+            "eor x3, x4, #0x1c1c1c1c1c1c1c1c",
+            eor_imm(X3, X4, 0x1c1c_1c1c_1c1c_1c1c),
+        ),
+        (
+            "ands x17, x16, #0xfffe00000000000f",
+            ands_imm(X17, X16, (0xfffe << 48) | 0xf),
+        ),
+        (
+            "ands x0, x1, #0xe001e001e001e001",
+            ands_imm(X0, X1, 0xe001_e001_e001_e001),
+        ),
+        (
+            "tst x9, #0xfffe000000000003",
+            tst_imm(X9, (0xfffe << 48) | 3),
+        ),
+        ("tst x28, #0xffffffff", tst_imm(X28, 0xffff_ffff)),
+        ("cmp w0, w1", cmp_w(X0, X1)),
+        ("cmp w30, wzr", cmp_w(LR, XZR)),
+        ("cmp w9, #4095", cmp_w_imm(X9, 4095, false)),
+        ("cmp wsp, #1, lsl #12", cmp_w_imm(SP, 1, true)),
+        ("adds w0, w9, w10", adds_w(X0, X9, X10)),
+        ("adds w0, w9, #7", adds_w_imm(X0, X9, 7, false)),
+        ("subs w17, w0, w30", subs_w(X17, X0, LR)),
+        (
+            "subs w0, w0, #4095, lsl #12",
+            subs_w_imm(X0, X0, 4095, true),
+        ),
+        ("lsl w0, w1, #0", lsl_w_imm(X0, X1, 0)),
+        ("lsl w0, w1, #31", lsl_w_imm(X0, X1, 31)),
+        ("lsr w16, w9, #5", lsr_w_imm(X16, X9, 5)),
+        ("asr w16, w9, #31", asr_w_imm(X16, X9, 31)),
+        ("lsr w16, w17, w9", lsrv_w(X16, X17, X9)),
+        ("add x16, x10, w9, uxtw #3", add_uxtw(X16, X10, X9, 3)),
+        ("add x0, sp, w30, uxtw", add_uxtw(X0, SP, LR, 0)),
+        ("cbz w0, .", cbz_w(X0, 0)),
+        ("cbz w30, .+1048572", cbz_w(LR, 1_048_572)),
+        ("cbnz w16, .-8", cbnz_w(X16, -8)),
+        ("ldr x0, [x1, x2]", ldr_x(X0, X1, X2)),
+        ("ldr x16, [sp, x30]", ldr_x(X16, SP, LR)),
+        ("str xzr, [x9, x17]", str_x(XZR, X9, X17)),
     ]
 }
 
@@ -230,6 +286,13 @@ fn sp_and_xzr_are_refused_where_number_31_means_the_other() {
     assert_eq!(tbz(SP, 1, 0), Err(Sp));
     assert_eq!(lsl_imm(SP, X0, 1), Err(Sp));
     assert_eq!(adds_imm(SP, X0, 1, false), Err(Sp));
+    assert_eq!(and_imm(X0, SP, 1), Err(Sp));
+    assert_eq!(ands_imm(SP, X0, 1), Err(Sp));
+    assert_eq!(cmp_w(SP, X0), Err(Sp));
+    assert_eq!(lsrv_w(X0, X1, SP), Err(Sp));
+    assert_eq!(add_uxtw(X0, X1, SP, 0), Err(Sp));
+    assert_eq!(cbz_w(SP, 0), Err(Sp));
+    assert_eq!(ldr_x(X0, X1, SP), Err(Sp));
     // Number 31 is SP here: the add/sub immediate operands and every base register.
     assert_eq!(add_imm(X0, XZR, 1, false), Err(Zr));
     assert_eq!(sub_imm(XZR, X0, 1, false), Err(Zr));
@@ -239,6 +302,10 @@ fn sp_and_xzr_are_refused_where_number_31_means_the_other() {
     assert_eq!(ldur(X0, XZR, -8), Err(Zr));
     assert_eq!(ldp(X0, X1, XZR, 0, PairMode::Offset), Err(Zr));
     assert_eq!(mov(SP, XZR), Err(Zr));
+    assert_eq!(orr_imm(XZR, X0, 1), Err(Zr));
+    assert_eq!(cmp_w_imm(XZR, 1, false), Err(Zr));
+    assert_eq!(add_uxtw(X0, XZR, X1, 0), Err(Zr));
+    assert_eq!(str_x(X0, XZR, X1), Err(Zr));
     // A branch register is X0-X30.
     assert_eq!(br(SP), Err(Sp));
     assert_eq!(blr(XZR), Err(Zr));
@@ -261,6 +328,11 @@ fn immediates_offsets_and_distances_out_of_range_are_refused() {
     assert_eq!(lsr_imm(X0, X1, 64), Err(Range));
     assert_eq!(asr_imm(X0, X1, 64), Err(Range));
     assert_eq!(tbz(X0, 64, 0), Err(Range));
+    assert_eq!(lsl_w_imm(X0, X1, 32), Err(Range));
+    assert_eq!(lsr_w_imm(X0, X1, 32), Err(Range));
+    assert_eq!(asr_w_imm(X0, X1, 32), Err(Range));
+    assert_eq!(add_uxtw(X0, X1, X2, 5), Err(Range));
+    assert_eq!(adds_w_imm(X0, X1, 4096, false), Err(Range));
     // LDR, STR: 0 to 32,760, a multiple of 8.
     assert_eq!(ldr(X0, X1, 32768), Err(Range));
     assert_eq!(ldr(X0, X1, -8), Err(Range));
@@ -321,4 +393,55 @@ fn branch_and_load_words_pass_the_opcode_check_of_their_form() {
     assert!(Form::A64Ldst64Imm12.write(&mut text, 0, 8).is_err());
     let mut text = n(blr(X16)).to_le_bytes().to_vec();
     assert!(Form::A64Branch26.write(&mut text, 0, 8).is_err());
+}
+
+/// The logical immediates (S6 head 3b): the value of each `N:immr:imms` that the Arm ARM defines
+/// (DecodeBitMasks) encodes to a field of the same value, there are 5,334 values, and a value
+/// that is none of them is refused.
+#[test]
+fn head_3b_each_logical_immediate() {
+    use std::collections::HashSet;
+    let decode = |n: u32, immr: u32, imms: u32| -> Option<u64> {
+        let len = 31 - (n << 6 | (!imms & 0x3f)).leading_zeros().min(31);
+        let levels = (1u32 << len) - 1;
+        if len == 0 || imms & levels == levels {
+            return None;
+        }
+        let (size, s, r) = (1u32 << len, imms & levels, immr & levels);
+        let run = (1u64 << (s + 1)) - 1;
+        let mask = u64::MAX >> (64 - size);
+        let e = if r == 0 {
+            run
+        } else {
+            ((run >> r) | (run << (size - r))) & mask
+        };
+        Some((0..64 / size).fold(0, |v, i| v | e << (i * size)))
+    };
+    let field = |w: u32| ((w >> 22) & 1, (w >> 16) & 0x3f, (w >> 10) & 0x3f);
+    let mut all = HashSet::new();
+    for word in 0..1u32 << 13 {
+        let Some(v) = decode(word >> 12, (word >> 6) & 0x3f, word & 0x3f) else {
+            continue;
+        };
+        all.insert(v);
+        let (n, immr, imms) = field(tst_imm(X0, v).unwrap_or_else(|e| panic!("{v:#x}: {e:?}")));
+        assert_eq!(decode(n, immr, imms), Some(v), "{v:#x}");
+    }
+    assert_eq!(all.len(), 5334);
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    for i in 0..10_000u64 {
+        // xorshift64; every second value is a logical immediate with 1 bit changed.
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let v = if i % 2 == 0 {
+            x
+        } else {
+            (0xfffe << 48 | 3) ^ 1 << (x % 64)
+        };
+        assert_eq!(tst_imm(X0, v).is_ok(), all.contains(&v), "{v:#x}");
+    }
+    for v in [0, u64::MAX] {
+        assert_eq!(and_imm(X0, X1, v), Err(EncError::Range));
+    }
 }

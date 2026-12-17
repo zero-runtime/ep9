@@ -9,7 +9,7 @@
 //!
 //! | Block | Code |
 //! |---|---|
-//! | step result 0 (`Zero`) | for a jump with 1 target: if `out_fp == fp` and `out_pc == code + target`, take the accumulator and jump; else the leave seam with the accumulator of `Cx.out_acc` |
+//! | step result 0 (`Zero`) | for a jump with 1 target: if `out_fp == fp` and `out_pc == code + target`, take the accumulator and jump; else the shared tail of the function (`templates/tail.rs`): the leave seam with the accumulator of `Cx.out_acc` |
 //! | inline miss (`Miss`) | the family entry or `step1` with the accumulator; not 0: resume at the next instruction; 0: as `Zero` |
 //! | poll (`Poll`) | `poll_loop(slot)`; not 0: jump to the loop head; 0: the throw seam |
 //! | throw seam (`Throw`) | `acc = unwind_frame(off)` (the walk stops at this frame), then the leave seam |
@@ -33,14 +33,17 @@
 //! | overflow | `stack_overflow(0)`, then the exit (result 0) | `stack_overflow(0)`, then the throw seam |
 //! | call, construct | `call_any` / `construct` (nested) | `call_push(off, P)`: not 0 is the accumulator; 0 is a cold `Resume` block |
 //! | `Resume` (form T) | - | the leave with `Cx.out_acc`; R: `marker`; P: the pad, `enter_record_t`, the data register, acc = arg 3; jump to the next instruction |
-//! | step result 0 (`Emitter::zero`) | the leave with `Cx.out_acc` | the same; but `Cx.out_acc` 0 (a throw with no handler in this frame: the step entry stopped its walk at this frame) goes to the throw seam first |
+//! | step result 0 (the tail) | the leave with `Cx.out_acc` | the same; but `Cx.out_acc` 0 (a throw with no handler in this frame: the step entry stopped its walk at this frame) goes to the throw seam first |
 
 mod elements;
 mod ic;
 mod inline;
 mod number;
+mod poly;
 mod seam;
 mod step;
+mod store;
+mod tail;
 mod value;
 
 use ep9_bytecode::{Instruction, Opcode, OperandKind};
@@ -50,7 +53,7 @@ use ep9_unit::sites::SiteTableBuilder;
 use crate::classes::{Class, Family, class_of};
 use crate::ops::{Arg, Base, Cc, OpError, OpResult, Ops, R, UnwindRow};
 use crate::request::{CompileRequest, Control, DataReg, Refusal};
-use crate::translate::{CallSite, Share};
+use crate::translate::{CallSite, Share, TextClass};
 use number::NumberOp;
 
 /// A cold block, emitted after the return seam.
@@ -70,13 +73,38 @@ enum Cold {
         next: u32,
         jump: Option<u32>,
     },
-    /// A named load whose handler is no int32 (it is in T1, the object in T0, its word with the
-    /// ShapeId in T2): a prototype load sets T0 = the holder and T1 = its field, then goes on at
-    /// `field`. Everything else goes to `miss`.
-    Proto {
+    /// A named load whose handler is no in-object field (it is in T1, the object in T0): a
+    /// prototype load sets T0 = the holder and T1 = its field, then goes on at `field`; an
+    /// out-of-line field is loaded here, then goes on at `done`. Everything else goes to `miss`.
+    Field {
         label: Label,
         off: u32,
         field: Label,
+        done: Label,
+        miss: Label,
+    },
+    /// A named access at a site with 2 to 4 cases: T1 = the handler of the case of the ShapeId in
+    /// T2, then `handler`. `value` is the IC word of the case cell.
+    Poly {
+        label: Label,
+        off: u32,
+        value: u32,
+        handler: Label,
+        miss: Label,
+    },
+    /// A named store whose field is out of line: T0 = the field store of T0, then `host`.
+    StoreSlots {
+        label: Label,
+        off: u32,
+        host: Label,
+        miss: Label,
+    },
+    /// A named store of a value that is no int32: T2 = the field kinds that hold it, the
+    /// barrier test for a cell, then `kind`.
+    StoreValue {
+        label: Label,
+        off: u32,
+        kind: Label,
         miss: Label,
     },
     /// 2 operands (T0 and the accumulator) that are not 2 int32: the double path of the number
@@ -127,10 +155,16 @@ pub(crate) struct Emitter<'r, 'a> {
     labels: Vec<Option<Label>>,
     epilogue: Label,
     cold: Vec<Cold>,
+    /// The text class of the instruction of each cold block.
+    cold_text: Vec<TextClass>,
     sites: SiteTableBuilder,
     pub(crate) calls: Vec<CallSite>,
     pub(crate) unwind: Vec<UnwindRow>,
     pub(crate) share: Share,
+    /// The shared tail of a step result 0, when a site uses it, and the jumps to it
+    /// (`Translation::tail_jumps`).
+    tail: Option<Label>,
+    pub(crate) tail_jumps: Vec<(u32, u32)>,
     /// The sites that [`Emitter::take_site`] gave an inline path, of each kind (the limit
     /// `IcFacts::sites_max`).
     ic_sites: u32,
@@ -153,10 +187,13 @@ impl<'r, 'a> Emitter<'r, 'a> {
             labels: vec![None; req.bytecode.len() + 1],
             epilogue,
             cold: Vec::new(),
+            cold_text: Vec::new(),
             sites: SiteTableBuilder::new(),
             calls: Vec::new(),
             unwind: Vec::new(),
             share: Share::default(),
+            tail: None,
+            tail_jumps: Vec::new(),
             ic_sites: 0,
         }
     }
@@ -284,10 +321,13 @@ impl<'r, 'a> Emitter<'r, 'a> {
     /// The whole function.
     pub(crate) fn emit(&mut self) -> Result<(), Refusal> {
         self.enter_seam()?;
+        let mut from = self.text_since(0, TextClass::Other, 0);
         let code = self.req.bytecode;
         for item in ep9_bytecode::Instructions::new(code) {
             let insn = item.map_err(|(at, _)| Refusal::Bytecode(at))?;
-            self.instruction(&insn)?;
+            let class = TextClass::of(insn.opcode, self.instruction(&insn)?);
+            self.share.sites[class as usize] += 1;
+            from = self.text_since(from, class, 0);
         }
         let epilogue = self.epilogue;
         self.ops.bind(epilogue)?;
@@ -297,11 +337,26 @@ impl<'r, 'a> Emitter<'r, 'a> {
             self.ops.leave_record()?
         };
         self.unwind.extend(rows);
+        from = self.text_since(from, TextClass::Other, 0);
         let cold = std::mem::take(&mut self.cold);
-        for c in cold {
+        let text = std::mem::take(&mut self.cold_text);
+        for (c, class) in cold.into_iter().zip(text) {
+            let column = if matches!(c, Cold::Miss { .. }) { 1 } else { 2 };
             self.cold_block(c)?;
+            from = self.text_since(from, class, column);
         }
+        self.tail()?;
+        self.text_since(from, TextClass::Other, 2);
         Ok(())
+    }
+
+    /// Counts the text from `from` to here for `class` ([`Share::text`]), and gives `class` to
+    /// each new cold block. Returns the offset here.
+    fn text_since(&mut self, from: u32, class: TextClass, column: usize) -> u32 {
+        let at = self.ops.asm().offset();
+        self.share.text[class as usize][column] += at - from;
+        self.cold_text.resize(self.cold.len(), class);
+        at
     }
 
     /// The enter seam: the pad, the record, the native stack check, the data register, and
@@ -342,8 +397,9 @@ impl<'r, 'a> Emitter<'r, 'a> {
         Ok(())
     }
 
-    /// One instruction: its label, its site, the test leave, the count, its template.
-    fn instruction(&mut self, insn: &Instruction<'_>) -> Result<(), Refusal> {
+    /// One instruction: its label, its site, the test leave, the count, its template. Gives its
+    /// class at this place.
+    fn instruction(&mut self, insn: &Instruction<'_>) -> Result<Class, Refusal> {
         let off = insn.offset;
         let label = self.label(off)?;
         self.ops.bind(label)?;
@@ -358,20 +414,21 @@ impl<'r, 'a> Emitter<'r, 'a> {
         }
         self.share.add(class);
         match class {
-            Class::Inline(miss) => self.inline(insn, miss),
+            Class::Inline(miss) => self.inline(insn, miss)?,
             Class::Family(f) => {
                 let entry = self.family_entry(f);
-                self.step_call(entry, insn)
+                self.step_call(entry, insn)?;
             }
-            Class::Step => self.step_call(self.req.layout.rt.step1, insn),
-            Class::Seam(s) => self.seam(insn, s),
+            Class::Step => self.step_call(self.req.layout.rt.step1, insn)?,
+            Class::Seam(s) => self.seam(insn, s)?,
             // `Instructions` decodes a prefix with its instruction.
-            Class::Prefix => Err(Refusal::Bytecode(off)),
+            Class::Prefix => return Err(Refusal::Bytecode(off)),
         }
+        Ok(class)
     }
 
     /// The class of `insn` at its place: the table row of its opcode, but a site whose operand
-    /// the inline path has no form for, or a named load, a global load or a keyed access past
+    /// the inline path has no form for, or a named access, a global load or a keyed access past
     /// the limits of the request ([`Emitter::take_site`]), keeps the call form that the opcode
     /// had. Called 1 time per instruction (it counts those sites).
     fn class_here(&mut self, insn: &Instruction<'_>) -> Result<Class, Refusal> {
@@ -382,6 +439,8 @@ impl<'r, 'a> Emitter<'r, 'a> {
             }
             Opcode::GetNamedProperty
             | Opcode::GetNamedPropertyStar
+            | Opcode::SetNamedProperty
+            | Opcode::DefineNamedOwnProperty
             | Opcode::LdaGlobal
             | Opcode::LdaGlobalInsideTypeof => {
                 if self.take_site(Self::ic_words(insn)?.map(|(_, value)| value)) {
@@ -457,19 +516,50 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.site(off)?;
                 self.call(entry, off, Arg::R(R::Acc))?;
                 let resume = self.label(next)?;
-                self.ops.cmp_imm(R::Acc, 0)?;
-                self.ops.jcc(Cc::Ne, resume)?;
+                self.ops.jnz(R::Acc, resume)?;
                 self.zero(off, jump)?;
             }
-            Cold::Proto {
+            Cold::Field {
                 label,
                 off,
                 field,
+                done,
                 miss,
             } => {
                 self.ops.bind(label)?;
                 self.site(off)?;
-                self.proto_load(field, miss)?;
+                self.field_block(field, done, miss)?;
+            }
+            Cold::Poly {
+                label,
+                off,
+                value,
+                handler,
+                miss,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.poly_block(value, handler, miss)?;
+            }
+            Cold::StoreSlots {
+                label,
+                off,
+                host,
+                miss,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.store_slots_block(host, miss)?;
+            }
+            Cold::StoreValue {
+                label,
+                off,
+                kind,
+                miss,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.store_value_block(kind, miss)?;
             }
             Cold::Number {
                 label,
@@ -551,8 +641,8 @@ impl<'r, 'a> Emitter<'r, 'a> {
     }
 
     /// The step result 0 of the instruction at `off`: the jump to its static target when
-    /// the state is that target in this frame, else the leave seam. The accumulator comes
-    /// from `Cx.out_acc` on both paths.
+    /// the state is that target in this frame, else the shared tail (`templates/tail.rs`). The
+    /// accumulator comes from `Cx.out_acc` on both paths.
     ///
     /// Form T: a step entry (`step1`, the family entries) keeps the return pc of this frame
     /// (`native::step_return_pc`), so a throw with no handler here walks on to the callers.
@@ -578,16 +668,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             self.ops.jmp(to)?;
             self.ops.bind(leave)?;
         }
-        self.ops.ld(R::Acc, Base::Cx, i64::from(l.cx_out_acc))?;
-        if self.threaded() {
-            let state = self.new_label();
-            self.ops.cmp_imm(R::Acc, 0)?;
-            self.ops.jcc(Cc::Ne, state)?;
-            self.throw_seam(off)?;
-            self.ops.bind(state)?;
-        }
-        self.leave(off)?;
-        Ok(())
+        self.jump_to_tail(off)
     }
 
     /// The site table bytes.

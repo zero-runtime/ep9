@@ -3,10 +3,10 @@
 //! the 2 finalizer envs (the inline table slot of entry i is `CX_RT_INLINE + 8i`, K4).
 #![allow(dead_code)]
 
-use ep9_baseline::ops::SmiField;
+use ep9_baseline::ops::{PolyFacts, SmiField};
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, NumberFacts, ProtoFacts, RtEntries,
-    TestControls, ValueBits, VmLayout,
+    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, LengthFacts, NumberFacts,
+    ProtoFacts, RtEntries, StoreFacts, TestControls, ValueBits, VmLayout,
 };
 use ep9_bytecode::{Function, VerifiedUnit};
 use ep9_masm::{JitEnv, UnitEnv};
@@ -63,7 +63,8 @@ pub fn layout() -> VmLayout {
             false_: Value::FALSE.to_bits(),
             hole: l::HOLE,
             int32_tag: Value::int32(0).to_bits(),
-            not_cell_mask: Value::int32(0).to_bits() | Value::NULL.to_bits(),
+            // Bit 0 is free: a cell address is 8-byte aligned. With it the mask is 1 run of ones.
+            not_cell_mask: Value::int32(1).to_bits() | Value::NULL.to_bits(),
         },
         ic: IcFacts {
             shape_id_off: l::SHAPE_ID_BYTE,
@@ -85,6 +86,12 @@ pub fn layout() -> VmLayout {
             }),
             cell_max: IC_CELL_MAX,
             sites_max: IC_SITES_MAX,
+            poly: PolyFacts {
+                cases: l::POLY_CASES,
+                size: l::POLY_CASE_SIZE,
+                handler: l::POLY_HANDLER,
+                count: l::POLY_COUNT,
+            },
         },
         heap: HeapFacts {
             fi_consts: l::FI_CONSTS as u32,
@@ -116,6 +123,19 @@ pub fn layout() -> VmLayout {
             compare_hint: l::COMPARE_HINT_NUMBER,
             nullish_hint: l::COMPARE_HINT_NULLISH,
             receiver_hint: l::COMPARE_HINT_RECEIVER,
+        },
+        length: LengthFacts {
+            array: l::SMI_ARRAY_LENGTH as u32,
+            string: l::SMI_STRING_LENGTH as u32,
+            string_length: l::STRING_CELL_LENGTH,
+            kind_last: l::KIND_STRING_LAST,
+        },
+        store: StoreFacts {
+            int32: l::SMI_FIELD_INT32_IN_OBJECT as u32,
+            number: l::SMI_FIELD_NUMBER_IN_OBJECT as u32,
+            heap: l::SMI_FIELD_HEAP_IN_OBJECT as u32,
+            heap_word: l::CX_HEAP as u32,
+            gc_state: l::GC_STATE_BYTE,
         },
     }
 }
@@ -170,6 +190,7 @@ pub const CORPUS: &[&str] = &[
     "function d(a = 1, {b} = {b: 2}) { return a + b + arguments.length; } d();",
     INT32,
     IC_STATES,
+    IC_STORES,
     CONTEXT_LOADS,
     KEYED_ELEMENTS,
     NUMBER_EDGES,
@@ -180,6 +201,8 @@ pub const CORPUS: &[&str] = &[
 pub const INT32: &str = include_str!("../../../ep9_cli/tests/e2e/arith/int32-edges.js");
 /// The named-load program of the same 2 places.
 pub const IC_STATES: &str = include_str!("../../../ep9_cli/tests/e2e/objects/ic-states.js");
+/// The named-store program of the same 2 places (T1 S6 head 3b).
+pub const IC_STORES: &str = include_str!("../../../ep9_cli/tests/e2e/objects/ic-stores.js");
 /// The program of the head 2 loads and tests with no feedback, of the same 2 places.
 pub const CONTEXT_LOADS: &str = include_str!("../../../ep9_cli/tests/e2e/scope/context-loads.js");
 /// The program of the head 2 keyed loads and stores, of the same 2 places.

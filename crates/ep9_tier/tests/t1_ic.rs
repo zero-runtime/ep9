@@ -15,11 +15,13 @@
 //! | `r1_a_leave_at_each_offset_of_the_s6_scripts` | rule R1 in form T: a leave for T0 at each offset of each function gives the T0 result (release only: 1 run per offset) |
 //! | `head_2_scripts_give_the_t0_results`, `head_2_facts_are_the_t0_facts`, `head_2_scripts_under_gc_stress`, `r1_a_leave_at_each_offset_of_the_head_2_scripts` | the same 4 checks for the programs of head 2, 1 per family of inline paths |
 //! | `the_head_2_path_is_what_runs` | the negative controls of head 2: changed code gives a changed result where the inline path answers, and the right result where a guard sent the instruction to the table entry |
+//! | `head_3b_*` | the same 4 checks for the programs of head 3b; each field kind of a store site with each class of Value; the negative control of the inline store; an old host takes the miss entry 1 time; with the barrier left out, the heap verifier stops a run that passes with it |
 //!
 //! The isolate of these tests has the builtins of `ep9_vm` only (`ep9_tier` has no edge to
 //! `ep9_builtins`), so [`PRELUDE`] makes the others that the programs use, over host functions.
 //!
-//! Every test body runs on a worker thread with a 60 s guard (R1: 120 s).
+//! Every test body runs on a worker thread with a time guard: 60 s, or the seconds that
+//! `guarded_for` names (120 or 300: R1, GC stress, the programs of head 3b).
 #![cfg(all(
     feature = "jit",
     any(
@@ -275,6 +277,11 @@ fn ic_script() -> String {
     as_script(include_str!("../../ep9_cli/tests/e2e/objects/ic-states.js"))
 }
 
+/// The named-store program (head 3b).
+fn store_script() -> String {
+    as_script(include_str!("../../ep9_cli/tests/e2e/objects/ic-stores.js"))
+}
+
 /// Every kind of operand.
 const ALL_VALUES: &str = "[0, 1, -1, 5, -7, 2147483647, -2147483648, 2147483646, -2147483647,
     1073741824, 0.5, -0, NaN, 1e10, '12', 'x', null, undefined, true,
@@ -386,7 +393,9 @@ fn the_inline_int32_op_is_what_runs() {
             }
         };
         // The int32 tag with bit 1 set: each result that the code boxes itself has bit 1 set
-        // (the operands are 2 or more, so they pass the changed tag test).
+        // (the operands are 2 or more, so they pass the changed tag test). On aarch64 such a
+        // tag takes the long form of the operand tests (`is_int32_pair`): the library never
+        // does. The compares below keep the true tag, so they show the short form.
         let tag = Plan {
             tag_bits: 2,
             ..Plan::default()
@@ -395,7 +404,18 @@ fn the_inline_int32_op_is_what_runs() {
             ("a - b", "9, 4", "5", "7"),
             ("a - 4", "9", "5", "7"),
             ("--a", "6", "5", "7"),
-            ("a ^ b", "9, 12", "5", "7"),
+            // On x86-64 the result keeps the tag of one operand: the code boxes nothing, so
+            // this row is no control there.
+            (
+                "a ^ b",
+                "9, 12",
+                "5",
+                if cfg!(target_arch = "x86_64") {
+                    "5"
+                } else {
+                    "7"
+                },
+            ),
             ("a << 2", "9", "36", "38"),
             ("a >> 1", "9", "4", "6"),
             ("a >>> 1", "9", "4", "6"),
@@ -456,10 +476,10 @@ fn the_inline_load_is_what_runs() {
                 "1,2,2",
             ),
             (
-                "a wrong shape misses, and then the site has 2 cases: the inline path has 1",
+                "a wrong shape misses, and then the site has 2 cases",
                 "const o = {a: 1, b: 2}; go(o); go(o); go({c: 0, a: 3, b: 4}); go(o);",
                 "1,1,3,1",
-                "1,2,3,1",
+                "1,2,3,2",
             ),
             (
                 "a deleted property",
@@ -539,7 +559,7 @@ fn the_inline_load_is_what_runs() {
                 "const o = Object.create({a: 1, b: 2}); go(o); go(o);
                  Object.setPrototypeOf(o, {a: 3, b: 4}); go(o); go(o);",
                 "1,1,3,3",
-                "1,2,3,3",
+                "1,2,3,4",
             ),
             (
                 "another prototype of the prototype: the shape of the receiver stays",
@@ -559,7 +579,7 @@ fn the_inline_load_is_what_runs() {
                 "an own property over the field of the prototype",
                 "const o = Object.create({a: 1, b: 2}); go(o); go(o); o.a = 9; go(o); go(o);",
                 "1,1,9,9",
-                "1,2,9,9",
+                "1,2,9,undefined",
             ),
             (
                 "a dictionary-mode prototype: its handler kind is another one",
@@ -587,21 +607,21 @@ fn the_inline_load_is_what_runs() {
                 "String.prototype.a = 1; String.prototype.b = 2;
                  go('s'); go('s'); go('t'); go(Symbol('q')); go('s');",
                 "1,1,1,undefined,1",
-                "1,1,1,undefined,1",
+                "1,2,2,undefined,2",
             ),
             (
                 "an own field and a prototype field with 1 site: 2 cases",
                 "const o = {a: 1, b: 2}; const q = Object.create({a: 3, b: 4});
                  go(q); go(q); go(o); go(o); go(q);",
                 "3,3,1,1,3",
-                "3,4,1,1,3",
+                "3,4,1,2,4",
             ),
             (
-                "1 shape, then 2, then 5: the site hits inline only while it has 1",
+                "1 shape, then 2, then 5: the site hits inline up to 4",
                 "const o = {a: 1, b: 2}; go(o); go(o); go({c: 0, a: 3, b: 4}); go(o);
                  go({d: 0, a: 5, b: 6}); go({e: 0, a: 7, b: 8}); go({g: 0, a: 9, b: 10}); go(o); go(o);",
                 "1,1,3,1,5,7,9,1,1",
-                "1,2,3,1,5,7,9,1,1",
+                "1,2,3,2,5,7,9,1,1",
             ),
             (
                 "a value that changes its type under the same shape",
@@ -1245,5 +1265,596 @@ fn the_head_2_path_is_what_runs() {
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");
+    });
+}
+
+// ---- T1 S6 head 3b --------------------------------------------------------------------------
+
+/// The way of a step result 0 through the shared tail: a value whose `valueOf` or `toString` is
+/// a JS function (T0 runs its frame), a throw with a handler in the frame, and one with none,
+/// at a class I, F and S site, each the second such site of its function. The state in `Cx.out_*`
+/// picks the handler, not the offset that the tail passes (its bytes: `head_3b_the_shared_tail`).
+const RESULT_0: &str = "const good = {valueOf() { return 3; }, toString() { return 'a'; }};
+    const bad = {valueOf() { throw 7; }, toString() { throw 8; }};
+    function i1(x) { return 1 - x; }
+    function f1(x) { return 5 % x; }
+    function s1(x) { return x in {a: 1}; }
+    function i2(x) { try { 2 - 1; return 1 - x; } catch (e) { return 'c' + e; } }
+    function f2(x) { try { 7 % 4; return 5 % x; } catch (e) { return 'd' + e; } }
+    function s2(x) { try { 'b' in good; return x in {a: 1}; } catch (e) { return 'e' + e; } }
+    function two(x) {
+      let r = '';
+      try { r += x - 1; } catch (e) { r += 'f' + e; }
+      try { r += x % 2; } catch (e) { r += 'g' + e; }
+      try { r += x in good; } catch (e) { r += 'h' + e; }
+      return r;
+    }
+    const all = [i1, f1, s1, i2, f2, s2, two], values = [5, good, bad, 2, bad];
+    let out = [];
+    for (let k = 0; k < 3; k++)
+      for (let i = 0; i < all.length; i++)
+        for (let j = 0; j < values.length; j++) {
+          let r;
+          try { r = all[i](values[j]); } catch (e) { r = 't' + e; }
+          out.push(r);
+        }
+    out.join(' ');";
+
+#[test]
+fn head_3b_a_step_result_0_takes_the_tail() {
+    guarded(|| {
+        for (control, dispatch) in ARMS {
+            let want = t0(RESULT_0, dispatch, Feedback::FULL);
+            let text = want.text.as_ref().expect("T0 ends");
+            for part in ["t7", "t8", "c7", "d7", "e8", "f7g7h8"] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
+            let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+            let (got, offers) = run(&mut iso, RESULT_0, Some(arm(control)));
+            same_text(&got.text, &want.text, &format!("{control:?}"));
+            all_compiled(&offers, &format!("{control:?}"));
+        }
+    });
+}
+
+/// Each arm with each program of head 3b. A debug sibling call is a real call, so there form T
+/// runs [`SMALL_3B`] only (see [`values`]).
+fn head_3b_runs() -> Runs {
+    let mut runs: Runs = head_3b_scripts()
+        .into_iter()
+        .map(|src| (ARMS[0], src))
+        .collect();
+    if cfg!(debug_assertions) {
+        runs.push((ARMS[1], SMALL_3B.to_string()));
+    } else {
+        runs.extend(head_3b_scripts().into_iter().map(|src| (ARMS[1], src)));
+    }
+    runs
+}
+
+/// The e2e programs of the inline paths of head 3b.
+fn head_3b_scripts() -> Vec<String> {
+    vec![store_script()]
+}
+
+/// A small program of head 3b for GC stress in a debug build.
+const SMALL_3B: &str = "function f(o, v) { o.a = v; return o.a; }
+    function g(o, v) { o.z = v; return o.z; }
+    function h(o, v) { o.a = v; return o.a; }
+    function wide() { const o = {}; for (let i = 0; i < 12; i++) o['p' + i] = i; o.z = 'x'; return o; }
+    const o = {a: 'x', b: 1}, w = wide(), n = {a: 1}; let s = '';
+    for (let i = 0; i < 8; i++) {
+      f(o, {i}); g(w, {i}); const junk = [{i}, 's' + i];
+      s += o.a.i + w.z.i + f(o, 's' + i) + g(w, junk) + h(n, i) + h(n, i / 2) + f({a: 'y', b: 1}, i);
+    }
+    s;";
+
+#[test]
+fn head_3b_scripts_give_the_t0_results() {
+    guarded_for(120, || {
+        for ((control, dispatch), src) in head_3b_runs() {
+            let want = t0(&src, dispatch, Feedback::FULL);
+            for count in [false, true] {
+                let p = Plan {
+                    count,
+                    ..arm(control)
+                };
+                let what = format!("{control:?} count {count}");
+                let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                let (got, offers) = run(&mut iso, &src, Some(p));
+                same_text(&got.text, &want.text, &what);
+                all_compiled(&offers, &what);
+            }
+        }
+    });
+}
+
+#[test]
+fn head_3b_facts_are_the_t0_facts() {
+    guarded_for(120, || facts_are_the_t0_facts(head_3b_runs));
+}
+
+#[test]
+fn head_3b_scripts_under_gc_stress() {
+    guarded_for(300, || {
+        under_gc_stress(if cfg!(debug_assertions) {
+            ARMS.map(|arm| (arm, SMALL_3B.to_string())).to_vec()
+        } else {
+            head_3b_runs()
+        });
+    });
+}
+
+/// Release only (the time: 1 run per offset).
+#[cfg(not(debug_assertions))]
+#[test]
+fn head_3b_r1_a_leave_at_each_offset() {
+    guarded_for(300, || a_leave_at_each_offset(head_3b_scripts()));
+}
+
+/// Each field kind of a store site (the 4 representations, in the object and out of line) takes
+/// each class of Value 2 times, then a value that it held before: the T0 result of each store.
+/// Each case has its own function and its own shape, so its site has 1 case and its first store
+/// of the value is the fit test of the inline path.
+#[test]
+fn head_3b_each_field_kind_takes_each_value() {
+    const FIRST: [&str; 4] = ["1, 2", "0.5, 2", "'x', null", "1, 'x'"];
+    const VALUES: [&str; 11] = [
+        "3",
+        "-2147483648",
+        "0.25",
+        "-0",
+        "NaN",
+        "1e300",
+        "undefined",
+        "null",
+        "false",
+        "'s'",
+        "cell",
+    ];
+    guarded_for(120, || {
+        let mut src = String::from(
+            "const cell = {toString() { return 'cell'; }}; let out = '';
+             function show(v) { return (typeof v) + (Object.is(v, -0) ? '-0' : v); }
+             function mk(i, first, wide) {
+               const o = {}; o['u' + i] = 0; if (wide) for (let k = 0; k < 16; k++) o['p' + k] = k;
+               for (const v of first) o.a = v;
+               o.b = 'next'; return o;
+             }
+             function go(f, i, first, wide, v) {
+               const o = mk(i, first, wide);
+               for (const x of [first[0], first[1], v, v, first[0], v]) { f(o, x); out += show(o.a) + ' ' + o.b + ','; }
+               out += '|';
+             }\n",
+        );
+        let mut n = 0;
+        for wide in [false, true] {
+            for first in FIRST {
+                for v in VALUES {
+                    src += &format!(
+                        "go(function s{n}(o, v) {{ o.a = v; }}, {n}, [{first}], {wide}, {v});\n"
+                    );
+                    n += 1;
+                }
+            }
+        }
+        src += "out;";
+        for (control, dispatch) in ARMS {
+            let want = t0(&src, dispatch, Feedback::FULL);
+            let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+            let (got, offers) = run(&mut iso, &src, Some(arm(control)));
+            let cases = |r: &Run| -> Vec<String> {
+                let text = r.text.as_ref().expect("the script ends");
+                text.split('|').map(str::to_string).collect()
+            };
+            let (got, want) = (cases(&got), cases(&want));
+            assert_eq!(want.len(), n + 1);
+            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                assert_eq!(g, w, "{control:?}: case {i}");
+            }
+            assert!(offers.len() > n, "{control:?}: each case has its offer");
+            all_compiled(&offers, "each kind");
+        }
+    });
+}
+
+/// The negative control `slot_bias` of the named store: the inline path stores into the next
+/// field (`b`), the miss entry into `a`. Each row gives the 2 fields after each store.
+#[test]
+fn head_3b_the_inline_store_is_what_runs() {
+    guarded_for(120, || {
+        // (the case, the script, T0 and T1, T1 with the bias)
+        let rows: &[(&str, &str, &str, &str)] = &[
+            (
+                "the first execution fills the slot, the next ones hit",
+                "const o = {a: 1, b: 2}; go(o, 3); go(o, 4); go(o, 5);",
+                "3/2,4/2,5/2",
+                "3/2,3/4,3/5",
+            ),
+            (
+                "an int32 field does not take a double",
+                "const o = {a: 1, b: 2}; go(o, 3); go(o, 4); go(o, 0.5);",
+                "3/2,4/2,0.5/2",
+                "3/2,3/4,0.5/4",
+            ),
+            (
+                "an int32 field does not take a string",
+                "const o = {a: 1, b: 2}; go(o, 3); go(o, 's');",
+                "3/2,s/2",
+                "3/2,s/2",
+            ),
+            (
+                "a number field takes an int32 and a double, and no string",
+                "const o = {a: 0.5, b: 1.5}; go(o, 2.5); go(o, 3.5); go(o, 4); go(o, 's');",
+                "2.5/1.5,3.5/1.5,4/1.5,s/1.5",
+                "2.5/1.5,2.5/3.5,2.5/4,s/4",
+            ),
+            (
+                "a field of no number takes a string and null, and no int32",
+                "const o = {a: 'x', b: 'y'}; go(o, 's'); go(o, 't'); go(o, null); go(o, 5);",
+                "s/y,t/y,null/y,5/y",
+                "s/y,s/t,s/null,5/null",
+            ),
+            (
+                "a field of no number does not take a double",
+                "const o = {a: 'x', b: 'y'}; go(o, 's'); go(o, 0.5);",
+                "s/y,0.5/y",
+                "s/y,0.5/y",
+            ),
+            (
+                "a plain field takes each value",
+                "const o = {a: 1, b: 1}; o.a = 'x'; o.b = 'x'; go(o, 2); go(o, 3); go(o, 0.5); go(o, 's'); go(o, true);",
+                "2/x,3/x,0.5/x,s/x,true/x",
+                "2/x,2/3,2/0.5,2/s,2/true",
+            ),
+            (
+                "a field out of line",
+                "const o = {}; for (let i = 0; i < 20; i++) o['p' + i] = i; o.a = 1; o.b = 2;
+                 go(o, 3); go(o, 4); go(o, 0.5);",
+                "3/2,4/2,0.5/2",
+                "3/2,3/4,0.5/4",
+            ),
+            (
+                "another shape, then 2 cases",
+                "const o = {a: 1, b: 2}; go(o, 3); go(o, 4); go({c: 0, a: 1, b: 2}, 5); go(o, 6);",
+                "3/2,4/2,5/2,6/2",
+                "3/2,3/4,5/2,3/6",
+            ),
+            (
+                "a property that the store adds",
+                "go({b: 2}, 3); go({b: 2}, 4); go({b: 2}, 5);",
+                "3/2,4/2,5/2",
+                "3/2,4/2,5/2",
+            ),
+            (
+                "the handler cell of an add is no case cell: its target shape is where a key would be",
+                "const o = {z: 0}; (function (p) { p.a = 1; })(o); go({z: 0}, 3); go(o, 4);",
+                "3/undefined,4/undefined",
+                "3/undefined,4/undefined",
+            ),
+            (
+                "a setter in the place of the field",
+                "const o = {a: 1, b: 2}; go(o, 3); go(o, 4);
+                 Object.defineProperty(o, 'a', {get() { return 'g'; }, set(v) { this.c = v; }}); go(o, 5); go(o, 6);",
+                "3/2,4/2,g/2,g/2",
+                "3/2,3/4,g/4,g/4",
+            ),
+            (
+                "a frozen object",
+                "const o = Object.freeze({a: 1, b: 2}); go(o, 3); go(o, 4); go({a: 1, b: 2}, 5); go(o, 6);",
+                "1/2,1/2,5/2,1/2",
+                "1/2,1/2,5/2,1/2",
+            ),
+            (
+                "a setter of the prototype",
+                "const o = Object.create({set a(v) { this.b = v; }, get a() { return 'g'; }}); o.b = 2;
+                 go(o, 3); go(o, 4); go(o, 5);",
+                "g/3,g/4,g/5",
+                "g/3,g/4,g/5",
+            ),
+            (
+                "a dictionary-mode object",
+                "const o = {}; for (let i = 0; i < 40; i++) o['p' + i] = i; o.a = 1; o.b = 2;
+                 for (let i = 0; i < 30; i++) delete o['p' + i]; go(o, 3); go(o, 4);",
+                "3/2,4/2",
+                "3/2,4/2",
+            ),
+            (
+                "a receiver that is no object",
+                "const o = {a: 1, b: 2}; go(o, 3); go(o, 4); go(5, 6); go('s', 6); go(true, 6); go(undefined, 6); go(o, 7);",
+                "3/2,4/2,undefined/undefined,undefined/undefined,undefined/undefined,TypeError,7/2",
+                "3/2,3/4,undefined/undefined,undefined/undefined,undefined/undefined,TypeError,3/7",
+            ),
+        ];
+        for (name, calls, real, biased) in rows {
+            for body in ["o.a = v;", "return o.a = v;"] {
+                let src = format!(
+                    "function f(o, v) {{ {body} }}
+                     const r = [];
+                     function go(o, v) {{ try {{ f(o, v); r.push(o.a + '/' + o.b); }} catch (e) {{ r.push(e.name); }} }}
+                     {calls} r.join();"
+                );
+                let f = id_of(&src, "f");
+                for (control, dispatch) in ARMS {
+                    let what = format!("{name}: {body} {control:?}");
+                    let want = t0(&src, dispatch, Feedback::FULL).text;
+                    assert_eq!(want, Ok(real.to_string()), "{what}: T0");
+                    for (slot_bias, want) in [(0, real), (8, biased)] {
+                        let p = Plan {
+                            only: Some(f),
+                            slot_bias,
+                            ..arm(control)
+                        };
+                        let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                        let (r, offers) = run(&mut iso, &src, Some(p));
+                        all_compiled(&offers, &what);
+                        assert_eq!(r.text, Ok(want.to_string()), "{what} bias {slot_bias}");
+                    }
+                }
+            }
+        }
+        // `DefineNamedOwnProperty` of a property that the literal has.
+        let src = "function f(v) { return {a: 1, b: 2, a: v}; }
+             const r = []; for (const v of [3, 4, 5]) { const o = f(v); r.push(o.a + '/' + o.b); } r.join();";
+        for (control, dispatch) in ARMS {
+            for (slot_bias, want) in [(0, "3/2,4/2,5/2"), (8, "3/2,1/4,1/5")] {
+                let p = Plan {
+                    slot_bias,
+                    ..arm(control)
+                };
+                let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                let (r, _) = run(&mut iso, src, Some(p));
+                assert_eq!(
+                    r.text,
+                    Ok(want.into()),
+                    "define {control:?} bias {slot_bias}"
+                );
+            }
+        }
+    });
+}
+
+/// 2 scripts in 1 isolate with a full GC between them, in the arm `i`: after the GC the host of
+/// the store of `f` is old. Gives the text of the second script.
+fn old_host(i: usize, wide: bool, p: Plan, second: &str, gc_stress: bool) -> String {
+    let (control, dispatch) = ARMS[i];
+    let mut iso = isolate_of(dispatch, Feedback::FULL, gc_stress);
+    let first = format!(
+        "function f(o, v) {{ o.a = v; }}
+         var o = {{}}; if ({wide}) for (let i = 0; i < 20; i++) o['p' + i] = i; o.a = 'x'; o.b = 'x'; f(o, 'y'); f(o, 'y'); 0;"
+    );
+    plan(Some(Plan {
+        only: Some(id_of(&first, "f")),
+        control,
+        count: false,
+        ..p
+    }));
+    let mut script = |src: &str| {
+        let sloppy = ep9_frontend::Strictness::Sloppy;
+        let unit = ep9_frontend::compile_script_with_completion(src, sloppy).expect("compiles");
+        iso.collect_garbage();
+        iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|v| cx.display(v)))
+            .map_err(|e| e.message)
+            .expect("the script runs")
+    };
+    script(&first);
+    let offers = seen();
+    all_compiled(&offers, "the old host");
+    let text = script(second);
+    plan(None);
+    text
+}
+
+/// The barrier test of the named store: the first store of a cell into an old host takes the
+/// miss entry, which logs the host; then the stores are inline, so with the bias they go to the
+/// next field. A number and an immediate need no barrier. Without the test (`drop_barrier`) the
+/// first store is inline too.
+#[test]
+fn head_3b_an_old_host_takes_the_miss_entry_one_time() {
+    const AFTER: &str = "{ let r = '';
+        for (const v of VALUES) { f(o, v); r += o.b === v ? 'b' : o.a === v ? 'a' : '?'; } r; }";
+    guarded(|| {
+        let cells = AFTER.replace("VALUES", "[{n: 1}, {n: 2}, 's' + r, [1]]");
+        let others = AFTER.replace("VALUES", "[null, undefined, true, false]");
+        for (i, arm) in ARMS.iter().enumerate() {
+            for wide in [false, true] {
+                let what = format!("{arm:?} wide {wide}");
+                let bias = Plan {
+                    slot_bias: 8,
+                    ..Plan::default()
+                };
+                let run = |p: Plan, src: &str| old_host(i, wide, p, src, false);
+                assert_eq!(run(Plan::default(), &cells), "aaaa", "{what}");
+                assert_eq!(run(bias, &cells), "abbb", "{what}");
+                assert_eq!(run(bias, &others), "bbbb", "{what}: no cell");
+                let dropped = Plan {
+                    drop_barrier: true,
+                    ..bias
+                };
+                assert_eq!(run(dropped, &cells), "bbbb", "{what}: no barrier");
+            }
+        }
+    });
+}
+
+/// The child of [`head_3b_the_verifier_finds_a_dropped_barrier`]: new cells go into an old host
+/// with a GC before each allocation and the heap verifier on (`EP9_T1_DROP`: the arm, `w` for a
+/// host out of line, `d` for the dropped barrier).
+#[test]
+#[ignore = "run by head_3b_the_verifier_finds_a_dropped_barrier"]
+fn head_3b_barrier_child() {
+    let Ok(how) = std::env::var("EP9_T1_DROP") else {
+        return;
+    };
+    guarded(move || {
+        let p = Plan {
+            drop_barrier: how.contains('d'),
+            ..Plan::default()
+        };
+        let arm = usize::from(how.contains('1'));
+        let src = "{ let s = 0; for (let i = 0; i < 20; i++) { f(o, {i}); const j = [{i}, {i}]; s += o.a.i + j.length; } s; }";
+        let text = old_host(arm, how.contains('w'), p, src, true);
+        assert_eq!(text, "230");
+        println!("the child ends");
+    });
+}
+
+/// The control of the contract (T1 x S2b, C-9 item 2): with the barrier left out, the heap
+/// verifier stops the same run that passes with it. The run is in a child process: a panic of
+/// the verifier goes through native frames.
+#[test]
+fn head_3b_the_verifier_finds_a_dropped_barrier() {
+    guarded_for(120, || {
+        let exe = std::env::current_exe().expect("the test binary");
+        for arm in ["0", "1", "0w", "1w"] {
+            for drop in ["", "d"] {
+                let how = format!("{arm}{drop}");
+                let out = std::process::Command::new(&exe)
+                    .args([
+                        "head_3b_barrier_child",
+                        "--exact",
+                        "--ignored",
+                        "--nocapture",
+                    ])
+                    .env("EP9_T1_DROP", &how)
+                    .output()
+                    .expect("the child runs");
+                let text = String::from_utf8_lossy(&out.stdout);
+                let err = String::from_utf8_lossy(&out.stderr);
+                let ends = out.status.success() && text.contains("the child ends");
+                assert_eq!(ends, drop.is_empty(), "{how}: {text}\n{err}");
+                let found = err.contains("heap verifier failed");
+                assert_eq!(found, !drop.is_empty(), "{how}: {text}\n{err}");
+            }
+        }
+    });
+}
+
+/// The arm for 2 to 4 shapes, with the biases: at a site with `n` shapes, seen in order, each
+/// shape hits inline from its second turn on, first and last case alike; the fifth shape makes
+/// the site megamorphic, and then none does. The rows have each handler that a case can hold.
+#[test]
+fn head_3b_2_to_4_shapes_hit_inline() {
+    // A receiver of the shape `i`, whose `a` is an own field (in the object or out of line), or
+    // a field of its prototype.
+    const OWN: &str = "const o = {}; o['u' + i] = 0; o.a = 1; o.b = 2; return o;";
+    const FAR: &str = "const o = {}; o['u' + i] = 0; for (let k = 0; k < 16; k++) o['p' + k] = k; o.a = 1; o.b = 2; return o;";
+    const PROTO: &str = "const o = Object.create({a: 1, b: 2}); o['u' + i] = 0; return o;";
+    const MIXED: &str =
+        "if (i % 2) { const o = Object.create({a: 1, b: 2}); o['u' + i] = 0; return o; }
+        const o = {}; o['u' + i] = 0; o.a = 1; o.b = 2; return o;";
+    guarded_for(120, || {
+        for (make, store) in [
+            (OWN, false),
+            (FAR, false),
+            (PROTO, false),
+            (MIXED, false),
+            (OWN, true),
+            (FAR, true),
+        ] {
+            for n in 1..=5 {
+                let src = format!(
+                    "function f(o) {{ {} }}
+                     function mk(i) {{ {make} }}
+                     const os = []; for (let i = 0; i < {n}; i++) os.push(mk(i));
+                     let r = '';
+                     for (let k = 0; k < 4; k++) for (const o of os) {}
+                     r;",
+                    if store { "o.a = 7;" } else { "return o.a;" },
+                    if store {
+                        "{ o.b = 2; f(o); r += o.b === 7 ? 2 : 1; }"
+                    } else {
+                        "r += f(o);"
+                    }
+                );
+                // Each shape misses 1 time, in turn 1; the turns 2 to 4 of a poly site hit.
+                let hits = |yes: bool| {
+                    let first = "1".repeat(n);
+                    let rest = if yes { "2" } else { "1" }.repeat(3 * n);
+                    first + &rest
+                };
+                for (control, dispatch) in ARMS {
+                    for bias in [0, 8] {
+                        let p = Plan {
+                            only: Some(id_of(&src, "f")),
+                            ic_bias: bias,
+                            slot_bias: bias,
+                            ..arm(control)
+                        };
+                        let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                        let (r, offers) = run(&mut iso, &src, Some(p));
+                        let what = format!("{make} {n} shapes {control:?} bias {bias}");
+                        all_compiled(&offers, &what);
+                        assert_eq!(r.text, Ok(hits(bias != 0 && n <= 4)), "{what}");
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// The shapes of a poly site die, and new ones come: the results of T0 under GC stress.
+#[test]
+fn head_3b_dead_cases_of_a_poly_site() {
+    let src = "function f(o) { return o.a; } function g(o, v) { o.a = v; }
+        const keep = {z: 0, a: 1}; let s = '';
+        for (let i = 0; i < 9; i++) {
+          const o = {}; o['q' + i % 3] = i; o.a = i; s += f(o) + f(keep); g(o, {i}); g(keep, i);
+          const p = {}; p['w' + i] = 0; p.a = 'p' + i; s += f(p) + f(keep) + f(o).i; g(p, 's'); s += f(p);
+        }
+        s;";
+    guarded(|| under_gc_stress(ARMS.map(|arm| (arm, src.to_string())).to_vec()));
+}
+
+/// The length loads, with the control `ic_bias`: an inline length is 8 more. Strings (1 byte, 2
+/// bytes, a rope, the rope after its flattening), an Array, a length that is a double, and the
+/// receivers that miss.
+#[test]
+fn head_3b_length_loads() {
+    let rows = [
+        (
+            "go([1, 2]); go([1]); const a = []; go(a); a.push(1); go(a); a.length = 3e9; go(a); go(a);",
+            "2,1,0,1,3000000000,3000000000",
+            "2,9,8,9,3000000000,3000000000.000004",
+        ),
+        (
+            "go('abc'); go('\\u1234x'); go(''); let r = 'ab'; for (let i = 0; i < 6; i++) r += r; go(r); r[0]; go(r);",
+            "3,2,0,128,128",
+            "3,10,8,136,136",
+        ),
+        (
+            "go('abc'); go(Symbol('q')); go('ab'); go(5); go(null); go('a');",
+            "3,undefined,2,undefined,TypeError,1",
+            "3,undefined,10,undefined,TypeError,9",
+        ),
+        (
+            "const o = {length: 'x', b: 'y'}; go([1]); go('ab'); go(o); go([]); go('a'); go(o);",
+            "1,2,x,0,1,x",
+            "1,2,x,8,9,y",
+        ),
+    ];
+    guarded(move || {
+        for (calls, real, biased) in rows {
+            let src = format!(
+                "function f(o) {{ return o.length; }} const out = [];
+                 function go(o) {{ try {{ out.push(String(f(o))); }} catch (e) {{ out.push(e.name); }} }}
+                 {calls} out.join();"
+            );
+            let f = id_of(&src, "f");
+            for (control, dispatch) in ARMS {
+                assert_eq!(t0(&src, dispatch, Feedback::FULL).text, Ok(real.into()));
+                for (ic_bias, want) in [(0, real), (8, biased)] {
+                    let p = Plan {
+                        only: Some(f),
+                        ic_bias,
+                        ..arm(control)
+                    };
+                    let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                    let (r, offers) = run(&mut iso, &src, Some(p));
+                    all_compiled(&offers, calls);
+                    assert_eq!(r.text, Ok(want.into()), "{calls} {control:?} {ic_bias}");
+                }
+            }
+        }
     });
 }

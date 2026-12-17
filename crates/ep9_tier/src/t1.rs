@@ -39,17 +39,17 @@
 
 use core::sync::atomic::Ordering;
 
-use ep9_baseline::ops::{SmiField, UnwindReg, UnwindRow};
+use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, NumberFacts, ProtoFacts, RtEntries,
-    TestControls, Translation, ValueBits, VmLayout, translate,
+    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, LengthFacts, NumberFacts,
+    ProtoFacts, RtEntries, StoreFacts, TestControls, Translation, ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_vm::layout;
 use ep9_vm::tier::{CodeForm, FunctionRef, HotReason, TierCx, TierHooks, TierState};
 use ep9_vm::{Dispatch, Value};
 
-use crate::exec::{CAUSES, COMPILED, REFUSED, TEXT};
+use crate::exec::{CAUSES, COMPILED, LARGEST_TEXT, REFUSED, REFUSED_TEXT, TEXT, TEXT_BY_CLASS};
 use crate::space::{Closed, UnwindSpec};
 use crate::vm::{Held, publish_form};
 
@@ -197,6 +197,17 @@ pub(crate) fn compile(
     r
 }
 
+/// Adds the text of `t` to the counts by class (`crate::exec::detail_lines`).
+fn count_text(t: &Translation) {
+    let s = &t.share;
+    for (row, (n, text)) in TEXT_BY_CLASS.iter().zip(s.sites.iter().zip(&s.text)) {
+        for (to, &add) in row.iter().zip([n].into_iter().chain(text)) {
+            to.fetch_add(u64::from(add), Ordering::Relaxed);
+        }
+    }
+    LARGEST_TEXT.fetch_max(t.desc.text.len() as u64, Ordering::Relaxed);
+}
+
 /// Places the code of `t`, made in the form `control`, in the space of `held` and publishes it
 /// for `f` (the D6 order).
 fn place(
@@ -206,11 +217,13 @@ fn place(
     t: &Translation,
     control: Control,
 ) -> Result<(), u8> {
+    count_text(t);
     let spec = unwind_spec(&t.unwind).ok_or(CAUSE_WRITE)?;
-    let reserved = held
-        .space()
-        .reserve(t.desc.text.len(), spec)
-        .map_err(|_| CAUSE_SPACE)?;
+    let len = t.desc.text.len();
+    let reserved = held.space().reserve(len, spec).map_err(|_| {
+        REFUSED_TEXT.fetch_add(len as u64, Ordering::Relaxed);
+        CAUSE_SPACE
+    })?;
     let env = Env {
         at: reserved.addr() as u64,
     };
@@ -240,6 +253,9 @@ fn place(
     Ok(())
 }
 
+// `exec::TEXT_BY_CLASS` has 1 row per text class.
+const _: () = assert!(TEXT_BY_CLASS.len() == ep9_baseline::TextClass::COUNT);
+
 // IC word `c` of a FEEDBACK cell is at `FEEDBACK_SLOTS + 8c`: word `2 * slot` is the key of a
 // slot and `2 * slot + 1` its value (`Env::ic_offset`; the templates of `ep9_baseline`).
 const _: () = assert!(
@@ -251,7 +267,8 @@ const _: () = assert!(
 const IC_CELL_MAX: u32 = (8 * 4095 - layout::FEEDBACK_SLOTS) / 8;
 /// The inline sites per function that count for the cap (the named and global loads, the keyed
 /// accesses and the double paths, 1 count for all of them), a tuning number: it bounds the text
-/// that 1 function takes of the code chunk.
+/// that 1 function takes of the code chunk. It goes up only with `CHUNK_LEN`: 1,024 sites need
+/// more than 512 KiB on x86-64 (the test `head_3b_the_site_cap_fits_the_code_space`).
 const IC_SITES_MAX: u32 = 256;
 
 /// The VM layout of this build (the facts the translator bakes in). The one native-code feed
@@ -301,7 +318,8 @@ pub(crate) fn layout() -> VmLayout {
             false_: Value::FALSE.to_bits(),
             hole: layout::HOLE,
             int32_tag: Value::int32(0).to_bits(),
-            not_cell_mask: Value::int32(0).to_bits() | Value::NULL.to_bits(),
+            // Bit 0 is free: a cell address is 8-byte aligned. With it the mask is 1 run of ones.
+            not_cell_mask: Value::int32(1).to_bits() | Value::NULL.to_bits(),
         },
         ic: IcFacts {
             shape_id_off: layout::SHAPE_ID_BYTE,
@@ -323,6 +341,12 @@ pub(crate) fn layout() -> VmLayout {
             }),
             cell_max: IC_CELL_MAX,
             sites_max: IC_SITES_MAX,
+            poly: PolyFacts {
+                cases: layout::POLY_CASES,
+                size: layout::POLY_CASE_SIZE,
+                handler: layout::POLY_HANDLER,
+                count: layout::POLY_COUNT,
+            },
         },
         heap: HeapFacts {
             fi_consts: layout::FI_CONSTS as u32,
@@ -355,8 +379,25 @@ pub(crate) fn layout() -> VmLayout {
             nullish_hint: layout::COMPARE_HINT_NULLISH,
             receiver_hint: layout::COMPARE_HINT_RECEIVER,
         },
+        length: LengthFacts {
+            array: layout::SMI_ARRAY_LENGTH as u32,
+            string: layout::SMI_STRING_LENGTH as u32,
+            string_length: layout::STRING_CELL_LENGTH,
+            kind_last: layout::KIND_STRING_LAST,
+        },
+        store: StoreFacts {
+            int32: layout::SMI_FIELD_INT32_IN_OBJECT as u32,
+            number: layout::SMI_FIELD_NUMBER_IN_OBJECT as u32,
+            heap: layout::SMI_FIELD_HEAP_IN_OBJECT as u32,
+            heap_word: layout::CX_HEAP as u32,
+            gc_state: layout::GC_STATE_BYTE,
+        },
     }
 }
+
+// The barrier test of the named store reads the threshold at the address in the `Cx.heap` word,
+// with no offset (`ep9_baseline` `Ops::barrier`).
+const _: () = assert!(layout::HEAP_BARRIER_THRESHOLD == 0);
 
 // `HeapFacts` has 1 offset for both kinds of elements cell.
 const _: () = assert!(
@@ -671,6 +712,8 @@ mod tests {
             assert!(!v.is_cell(), "{bits:#x}");
             assert_ne!(bits & mask, 0, "{bits:#x}");
         }
+        // 1 rotated run of ones: the aarch64 `tst` takes it as its immediate.
+        assert_eq!(mask.rotate_left(15), (1 << 17) - 1, "{mask:#x}");
         // The bits of a cell Value are the address of the cell: 8-byte aligned, below 2^47.
         for bit in 3..47 {
             let bits = 1u64 << bit;
@@ -892,7 +935,12 @@ mod tests {
                 "f();",
                 "f()",
                 NONE,
-                &[|l| l.heap.kind_context += 1],
+                // The second one: the bound test reads the ShapeId of the context (0) in the
+                // place of its length, so no index is below it.
+                &[
+                    |l| l.heap.kind_context += 1,
+                    |l| l.heap.context_length = layout::SHAPE_ID_BYTE,
+                ],
             ),
             (
                 "a keyed load outside the record window",
@@ -963,6 +1011,55 @@ mod tests {
                 ],
             ),
             (
+                "a named store of an int32",
+                "function f(o, v) { o.a = v; } const o = {a: 1, b: 1};",
+                "f(o, 3);",
+                "(f(o, 5), o.b === 5 ? 2 : 1)",
+                NONE,
+                // With no bit for the field kind of `a`: 2 kinds that no handler has.
+                &[|l| l.store.int32 = 15],
+            ),
+            (
+                "a load with 2 shapes",
+                "function f(o) { return o.a; } const p = {c: 0, a: 1, b: 2}, o = {a: 1, b: 2};",
+                "f(p); f(o);",
+                "f(o)",
+                NONE,
+                &[|l| l.ic.poly.count = 1],
+            ),
+            (
+                "the length of a string",
+                "function f(o) { return o.length; }",
+                "f('ab');",
+                "(f('abc') === 11 ? 2 : 1)",
+                NONE,
+                &[|l| l.length.string = 99, |l| l.length.kind_last = 0],
+            ),
+            (
+                "the length of an Array",
+                "function f(o) { return o.length; }",
+                "f([]);",
+                "(f([1, 2]) === 10 ? 2 : 1)",
+                NONE,
+                &[|l| l.length.array = 99],
+            ),
+            (
+                "a named store of a double",
+                "function f(o, v) { o.a = v; } const o = {a: 0.5, b: 0.5};",
+                "f(o, 1.5);",
+                "(f(o, 2.5), o.b === 2.5 ? 2 : 1)",
+                NONE,
+                &[|l| l.store.number = 15],
+            ),
+            (
+                "a named store of a string",
+                "function f(o, v) { o.a = v; } const o = {a: 'x', b: 'x'};",
+                "f(o, 'y');",
+                "(f(o, 'z'), o.b === 'z' ? 2 : 1)",
+                NONE,
+                &[|l| l.store.heap = 15],
+            ),
+            (
                 "a property of the global object",
                 "function f() { return ga; } var ga = 1, gb = 2;",
                 "f();",
@@ -991,6 +1088,51 @@ mod tests {
                     let what = format!("{name}, wrong fact {i}: {dispatch:?}");
                     assert_eq!(got(edit), Ok(Some(111)), "{what}");
                 }
+            }
+        }
+    }
+
+    /// The barrier of the named store with the library facts. The host is old (a full GC), so the
+    /// first store of a cell takes the miss entry, which stores into `a` and logs the host; the
+    /// next ones are inline and, with the bias, store into `b`. With another header byte in the
+    /// place of the gc_state (the kind, always above the threshold) no store takes the entry.
+    #[test]
+    fn head_3b_the_library_store_has_the_barrier() {
+        let _l = lock();
+        for dispatch in [Dispatch::Match, Dispatch::Sibling] {
+            for (edit, want) in [
+                ((|_| {}) as fn(&mut VmLayout), 122),
+                (|l| l.store.gc_state += 1, 222),
+            ] {
+                let got = guarded(move || {
+                    CHANGE.set((8, Some(1), edit));
+                    let exec = ExecOptions::jit()
+                        .tier_hooks(biased_hooks(dispatch), TierStart::FirstEntry);
+                    let config = IsolateConfig {
+                        dispatch,
+                        ..IsolateConfig::default()
+                    };
+                    let mut iso = Isolate::new_with(config, exec).expect("an isolate");
+                    let run = |iso: &mut Isolate, src: &str| {
+                        let sloppy = ep9_frontend::Strictness::Sloppy;
+                        let unit = ep9_frontend::compile_script_with_completion(src, sloppy)
+                            .expect("the script compiles");
+                        iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|v| v.as_int32()))
+                            .map_err(|e| e.message)
+                    };
+                    run(
+                        &mut iso,
+                        "function f(o, v) { o.a = v; } var o = {a: 'x', b: 'x'}; f(o, 'y'); f(o, 'y'); 0;",
+                    )
+                    .expect("the first script runs");
+                    iso.collect_garbage();
+                    run(
+                        &mut iso,
+                        "let r = 0;
+                         for (let k = 0; k < 3; k++) { const v = {k}; f(o, v); r = r * 10 + (o.b === v ? 2 : 1); } r;",
+                    )
+                });
+                assert_eq!(got, Ok(Some(want)), "{dispatch:?}");
             }
         }
     }
@@ -1165,6 +1307,49 @@ mod tests {
             "no refusal with cause {cause} (space full): {before} -> {after}"
         );
         assert!(after.compiled > before.compiled, "{before} -> {after}");
+    }
+
+    /// The 2 limits of the library fit each other on both targets: a function with more named
+    /// loads than the site cap, 4 for each call, has room in an empty code space. (A call has a
+    /// feedback slot too. With 1 for each load, the loads past 1,023 are out of reach of the
+    /// data register, so the cap would not be what ends the inline paths.)
+    #[test]
+    fn head_3b_the_site_cap_fits_the_code_space() {
+        let cap = layout().ic.sites_max;
+        let loads: Vec<String> = (0..cap + 40).map(|i| format!("o.p{i}")).collect();
+        let calls: Vec<String> = loads
+            .chunks(4)
+            .map(|c| format!("g({});", c.join(", ")))
+            .collect();
+        let src = format!("function f(o, g) {{ {} }}", calls.join(" "));
+        let unit = ep9_frontend::compile_script(&src, ep9_frontend::Strictness::Sloppy)
+            .expect("the script compiles");
+        let f = &unit.functions[1];
+        for arch in [Arch::A64, Arch::X64] {
+            let t = translate(&CompileRequest {
+                bytecode: &f.bytecode,
+                handlers: &f.handlers,
+                register_count: f.register_count,
+                parameter_count: f.parameter_count,
+                flags: 0,
+                has_vector: true,
+                debug: false,
+                arch,
+                control: Control::Nested,
+                data: DataReg::Vector,
+                count: false,
+                layout: layout(),
+                tests: TestControls::default(),
+            })
+            .expect("translates");
+            let loads = t.share.sites[ep9_baseline::TextClass::Load as usize];
+            assert_eq!(loads, cap, "{arch:?}: the loads with an inline path");
+            let (text, room) = (t.desc.text.len(), crate::vm::CHUNK_LEN);
+            assert!(
+                text <= room,
+                "{arch:?}: {text} bytes of text, {room} of space"
+            );
+        }
     }
 
     /// The env of the P4 child process.

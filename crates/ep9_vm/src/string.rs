@@ -70,7 +70,7 @@ use crate::kinds::{self as kind, FLAG_ATOM, cell_kind, is_cell_bits, is_string};
 use crate::object::{cell, init, rd, wr};
 use crate::runtime::Runtime;
 
-mod strf {
+pub(crate) mod strf {
     pub const LENGTH: usize = 8;
     pub const HASH: usize = 12;
     pub const DATA: usize = 16;

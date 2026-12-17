@@ -589,6 +589,207 @@ pub fn imul_r32(dst: Reg, src: Reg) -> Insn {
     op_0f(None, false, 0xaf, dst.0, src.0)
 }
 
+// ---- the short forms of T1 (S6 head 3b) ----
+
+/// A 32-bit register-to-register form `[REX] op /r`: the REX byte only for r8 to r15. The upper
+/// half of a written register gets 0.
+fn rr32(op: u8, rm: Reg, reg: Reg) -> Insn {
+    rex32(reg.0, rm.0).push(op).push(modrm_reg(reg.0, rm.0))
+}
+
+/// A REX byte with W = 0, if `reg` or `rm` is above 7.
+fn rex32(reg: u8, rm: u8) -> Insn {
+    match 0x40 | (reg >> 3) << 2 | (rm >> 3) {
+        0x40 => Insn::empty(),
+        rex => Insn::empty().push(rex),
+    }
+}
+
+/// `mov dst32, src32` (`89 /r`): zero-extends the low half of `src`.
+pub fn mov_r32(dst: Reg, src: Reg) -> Insn {
+    rr32(0x89, dst, src)
+}
+
+/// `add dst32, src32` (`01 /r`).
+pub fn add_r32(dst: Reg, src: Reg) -> Insn {
+    rr32(0x01, dst, src)
+}
+
+/// `sub dst32, src32` (`29 /r`).
+pub fn sub_r32(dst: Reg, src: Reg) -> Insn {
+    rr32(0x29, dst, src)
+}
+
+/// `cmp a32, b32` (`39 /r`): the flags of a - b.
+pub fn cmp_r32(a: Reg, b: Reg) -> Insn {
+    rr32(0x39, a, b)
+}
+
+/// `test a32, b32` (`85 /r`): the flags of a & b.
+pub fn test_r32(a: Reg, b: Reg) -> Insn {
+    rr32(0x85, a, b)
+}
+
+/// `bt bits32, n32` (`0f a3 /r`): CF = the bit of `bits` with the number in the low 5 bits of
+/// `n`.
+pub fn bt_r32(bits: Reg, n: Reg) -> Insn {
+    op_0f(None, false, 0xa3, n.0, bits.0)
+}
+
+/// [`alu_ri`] without REX.W: the 32-bit operation.
+fn alu_r32_ri(ext: u8, dst: Reg, imm: i32) -> Insn {
+    if let Ok(imm8) = i8::try_from(imm) {
+        rex32(0, dst.0)
+            .push(0x83)
+            .push(modrm_reg(ext, dst.0))
+            .push(imm8 as u8)
+    } else if dst == RAX {
+        Insn::empty().push(0x05 | ext << 3).push32(imm as u32)
+    } else {
+        rex32(0, dst.0)
+            .push(0x81)
+            .push(modrm_reg(ext, dst.0))
+            .push32(imm as u32)
+    }
+}
+
+/// `add dst32, imm` (imm8 if it fits, else imm32).
+pub fn add_r32_ri(dst: Reg, imm: i32) -> Insn {
+    alu_r32_ri(0, dst, imm)
+}
+
+/// `and dst32, imm` (imm8 if it fits, else imm32).
+pub fn and_r32_ri(dst: Reg, imm: i32) -> Insn {
+    alu_r32_ri(4, dst, imm)
+}
+
+/// `cmp a32, imm` (imm8 if it fits, else imm32).
+pub fn cmp_r32_ri(a: Reg, imm: i32) -> Insn {
+    alu_r32_ri(7, a, imm)
+}
+
+/// `test a32, imm` (`f7 /0 id`, or `a9 id` for eax).
+pub fn test_r32_ri(a: Reg, imm: i32) -> Insn {
+    let i = if a == RAX {
+        Insn::empty().push(0xa9)
+    } else {
+        rex32(0, a.0).push(0xf7).push(modrm_reg(0, a.0))
+    };
+    i.push32(imm as u32)
+}
+
+/// [`shift_ri`] without REX.W (count 0 to 31).
+fn shift_r32_ri(ext: u8, dst: Reg, count: u8) -> Result<Insn, EncError> {
+    if count > 31 {
+        return Err(EncError::Range);
+    }
+    let i = rex32(0, dst.0);
+    Ok(if count == 1 {
+        i.push(0xd1).push(modrm_reg(ext, dst.0))
+    } else {
+        i.push(0xc1).push(modrm_reg(ext, dst.0)).push(count)
+    })
+}
+
+/// `shl dst32, count` (count 0 to 31).
+pub fn shl_r32_ri(dst: Reg, count: u8) -> Result<Insn, EncError> {
+    shift_r32_ri(4, dst, count)
+}
+
+/// `shr dst32, count` (count 0 to 31).
+pub fn shr_r32_ri(dst: Reg, count: u8) -> Result<Insn, EncError> {
+    shift_r32_ri(5, dst, count)
+}
+
+/// `sar dst32, count` (count 0 to 31).
+pub fn sar_r32_ri(dst: Reg, count: u8) -> Result<Insn, EncError> {
+    shift_r32_ri(7, dst, count)
+}
+
+/// `rol dst, count` (count 0 to 63).
+pub fn rol_ri(dst: Reg, count: u8) -> Result<Insn, EncError> {
+    shift_ri(0, dst, count)
+}
+
+/// `btc dst, bit` (`REX.W 0f ba /7 ib`, bit 0 to 63): changes the bit.
+pub fn btc_ri(dst: Reg, bit: u8) -> Result<Insn, EncError> {
+    if bit > 63 {
+        return Err(EncError::Range);
+    }
+    Ok(op_0f(None, true, 0xba, 7, dst.0).push(bit))
+}
+
+/// A memory operand `[base + index * 2^shift + disp]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MemX {
+    /// The base register.
+    pub base: Reg,
+    /// The index register (not rsp).
+    pub index: Reg,
+    /// The scale as a shift, 0 to 3.
+    pub shift: u8,
+    /// The displacement.
+    pub disp: i32,
+}
+
+/// `[REX] op ModRM(mem) SIB`: rm = 100, the displacement rule of [`rm`]. [`EncError::Range`] for
+/// an rsp index or a shift above 3.
+fn rm_x(w: bool, op: u8, reg: Reg, m: MemX) -> Result<Insn, EncError> {
+    if m.index == RSP || m.shift > 3 {
+        return Err(EncError::Range);
+    }
+    let md = if m.disp == 0 && m.base.low() != 5 {
+        0
+    } else if i8::try_from(m.disp).is_ok() {
+        1
+    } else {
+        2
+    };
+    let rex = 0x40 | u8::from(w) << 3 | reg.high() << 2 | m.index.high() << 1 | m.base.high();
+    let i = if rex == 0x40 {
+        Insn::empty()
+    } else {
+        Insn::empty().push(rex)
+    };
+    let i = i
+        .push(op)
+        .push(md << 6 | reg.low() << 3 | 4)
+        .push(m.shift << 6 | m.index.low() << 3 | m.base.low());
+    Ok(match md {
+        0 => i,
+        1 => i.push(m.disp as u8),
+        _ => i.push32(m.disp as u32),
+    })
+}
+
+/// `mov dst, qword ptr [base + index * scale + disp]`.
+pub fn mov_load_x(dst: Reg, m: MemX) -> Result<Insn, EncError> {
+    rm_x(true, 0x8b, dst, m)
+}
+
+/// `mov qword ptr [base + index * scale + disp], src`.
+pub fn mov_store_x(m: MemX, src: Reg) -> Result<Insn, EncError> {
+    rm_x(true, 0x89, src, m)
+}
+
+/// `lea dst, [base + index * scale + disp]`.
+pub fn lea_x(dst: Reg, m: MemX) -> Result<Insn, EncError> {
+    rm_x(true, 0x8d, dst, m)
+}
+
+/// `mov dst32, dword ptr [base + disp]` (`8b /r`): zero-extended.
+pub fn mov_load32(dst: Reg, m: Mem) -> Insn {
+    let long = rm(0x8b, dst, m, false);
+    // The 64-bit form with REX.W clear, and no REX byte if no other bit is in it.
+    let rex = long.bytes[0] & !8;
+    let i = if rex == 0x40 {
+        Insn::empty()
+    } else {
+        Insn::empty().push(rex)
+    };
+    long.as_bytes()[1..].iter().fold(i, |i, &b| i.push(b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,6 +801,12 @@ mod tests {
     fn cases() -> Vec<(&'static str, Insn)> {
         use Cond::*;
         let m = Mem::new;
+        let mx = |base, index, shift, disp| MemX {
+            base,
+            index,
+            shift,
+            disp,
+        };
         let ok = |r: Result<Insn, EncError>| r.expect("encodes");
         vec![
             ("push rbp", push(RBP)),
@@ -804,6 +1011,73 @@ mod tests {
             ("imul r11d, eax", imul_r32(R11, RAX)),
             ("imul eax, ecx", imul_r32(RAX, RCX)),
             ("imul ecx, r10d", imul_r32(RCX, R10)),
+            // The short forms of T1 (S6 head 3b).
+            ("mov eax, r9d", mov_r32(RAX, R9)),
+            ("mov ecx, edx", mov_r32(RCX, RDX)),
+            ("add r11d, eax", add_r32(R11, RAX)),
+            ("add ecx, edx", add_r32(RCX, RDX)),
+            ("sub eax, r8d", sub_r32(RAX, R8)),
+            ("cmp eax, ecx", cmp_r32(RAX, RCX)),
+            ("cmp r9d, r10d", cmp_r32(R9, R10)),
+            ("test eax, eax", test_r32(RAX, RAX)),
+            ("test r8d, ecx", test_r32(R8, RCX)),
+            ("bt eax, ecx", bt_r32(RAX, RCX)),
+            ("bt r11d, r9d", bt_r32(R11, R9)),
+            ("add eax, 0x12345", add_r32_ri(RAX, 0x12345)),
+            ("add r9d, -1", add_r32_ri(R9, -1)),
+            ("add ecx, -0x80000000", add_r32_ri(RCX, i32::MIN)),
+            ("and ecx, 15", and_r32_ri(RCX, 15)),
+            ("and r10d, 0x1000", and_r32_ri(R10, 0x1000)),
+            ("cmp eax, 7", cmp_r32_ri(RAX, 7)),
+            ("cmp eax, 0x100", cmp_r32_ri(RAX, 0x100)),
+            ("cmp r11d, 0x7fffffff", cmp_r32_ri(R11, i32::MAX)),
+            ("test eax, 2", test_r32_ri(RAX, 2)),
+            ("test r9d, 0x10000", test_r32_ri(R9, 0x10000)),
+            ("test edx, 1", test_r32_ri(RDX, 1)),
+            ("shl eax, 1", ok(shl_r32_ri(RAX, 1))),
+            ("shl r11d, 31", ok(shl_r32_ri(R11, 31))),
+            ("shr ecx, 4", ok(shr_r32_ri(RCX, 4))),
+            ("shr r9d, 1", ok(shr_r32_ri(R9, 1))),
+            ("sar eax, 0", ok(sar_r32_ri(RAX, 0))),
+            ("sar r10d, 12", ok(sar_r32_ri(R10, 12))),
+            (
+                "mov rax, qword ptr [rcx + rdx]",
+                ok(mov_load_x(RAX, mx(RCX, RDX, 0, 0))),
+            ),
+            (
+                "mov r11, qword ptr [r13 + r9*8]",
+                ok(mov_load_x(R11, mx(R13, R9, 3, 0))),
+            ),
+            (
+                "mov rax, qword ptr [rbp + rax*4 - 8]",
+                ok(mov_load_x(RAX, mx(RBP, RAX, 2, -8))),
+            ),
+            (
+                "mov rcx, qword ptr [rsp + r12*2 + 0x100]",
+                ok(mov_load_x(RCX, mx(RSP, R12, 1, 0x100))),
+            ),
+            (
+                "mov qword ptr [r10 + r11], rax",
+                ok(mov_store_x(mx(R10, R11, 0, 0), RAX)),
+            ),
+            (
+                "mov qword ptr [rax + rcx*8 + 16], r8",
+                ok(mov_store_x(mx(RAX, RCX, 3, 16), R8)),
+            ),
+            (
+                "lea rax, [rcx + r9*8 + 24]",
+                ok(lea_x(RAX, mx(RCX, R9, 3, 24))),
+            ),
+            ("mov eax, dword ptr [rcx + 4]", mov_load32(RAX, m(RCX, 4))),
+            ("mov r11d, dword ptr [r12]", mov_load32(R11, m(R12, 0))),
+            (
+                "mov ecx, dword ptr [r13 + 0x100]",
+                mov_load32(RCX, m(R13, 0x100)),
+            ),
+            ("rol rcx, 15", ok(rol_ri(RCX, 15))),
+            ("rol r9, 1", ok(rol_ri(R9, 1))),
+            ("btc r10, 49", ok(btc_ri(R10, 49))),
+            ("btc rax, 63", ok(btc_ri(RAX, 63))),
         ]
     }
 
@@ -900,5 +1174,17 @@ mod tests {
         assert_eq!(Reg::new(15), Some(R15));
         assert_eq!(Reg::new(16), None);
         assert_eq!(Xmm::new(16), None);
+        assert_eq!(shl_r32_ri(RAX, 32), Err(EncError::Range));
+        assert_eq!(rol_ri(RAX, 64), Err(EncError::Range));
+        assert_eq!(btc_ri(RAX, 64), Err(EncError::Range));
+        let m = |index, shift| MemX {
+            base: RAX,
+            index,
+            shift,
+            disp: 0,
+        };
+        assert_eq!(mov_load_x(RAX, m(RSP, 0)), Err(EncError::Range));
+        assert_eq!(mov_store_x(m(RCX, 4), RAX), Err(EncError::Range));
+        assert!(lea_x(RAX, m(R12, 3)).is_ok(), "r12 is an index");
     }
 }

@@ -131,6 +131,20 @@ pub enum Bit {
     Xor,
 }
 
+/// The POLY_IC cell of a named access with 2 to 4 shapes: `count` cases of `size` bytes from
+/// `cases` on, each with its key first and its handler at `handler`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PolyFacts {
+    /// The byte offset of case 0.
+    pub cases: u32,
+    /// The bytes of 1 case.
+    pub size: u32,
+    /// The byte offset of the handler in a case.
+    pub handler: u32,
+    /// The number of cases.
+    pub count: u32,
+}
+
 /// The encoding of a smi field handler ([`Ops::smi_field`]): the kind in the low bits, the
 /// byte offset above them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -405,6 +419,47 @@ pub trait Ops {
     /// `dst` = the int32 product of `a` and `b` as a Value; jumps to `miss` when it is no int32
     /// (an overflow, or the -0 of a 0 and a negative factor).
     fn mul32(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult;
+
+    // T1 S6 head 3b.
+
+    /// Branches to `miss` unless `a` and `b` are int32 Values.
+    fn is_int32_pair(&mut self, a: R, b: R, tag: u64, miss: Label) -> OpResult;
+    /// Jumps to `other` unless `h` is an int32 Value whose kind bits (`f.kind_mask`) are `kind`.
+    /// `off` (not `h`) = its byte offset in the form that [`Ops::ld_off`] of this op set reads.
+    fn smi_off(&mut self, off: R, h: R, kind: u32, f: SmiField, tag: u64, other: Label)
+    -> OpResult;
+    /// `dst = [base + off + at]`, `off` from [`Ops::smi_off`].
+    fn ld_off(&mut self, dst: R, base: R, off: R, f: SmiField, at: u32) -> OpResult;
+    /// The flags of the compare of the low 32 bits of `a` and `imm`.
+    fn cmp32_imm(&mut self, a: R, imm: u32) -> OpResult;
+    /// Jumps to `l` if the 64 bits of `r` are 0.
+    fn jz(&mut self, r: R, l: Label) -> OpResult;
+    /// Jumps to `l` unless the 64 bits of `r` are 0.
+    fn jnz(&mut self, r: R, l: Label) -> OpResult;
+    /// The bytecode offset argument of [`Ops::call_rt_off`] = `off`; only jumps and loads of the accumulator come between.
+    fn set_off(&mut self, off: u32) -> OpResult;
+    /// [`Ops::call_rt`] with the offset that [`Ops::set_off`] left in its argument register.
+    fn call_rt_off(&mut self, entry: u32, arg: Arg) -> OpResult<u32>;
+    /// `r` is no number, else `l`. A number (an int32 or a double) is at or above `offset`, the
+    /// offset of a double (a power of 2).
+    fn is_no_number(&mut self, r: R, offset: u64, l: Label) -> OpResult;
+    /// Jumps to `miss` unless `set` has the bit of the low 5 bits of `h` (the kind of a smi
+    /// field handler: the bit above the 4 kind bits is 0 in each handler).
+    fn kind_in(&mut self, h: R, set: R, miss: Label) -> OpResult;
+    /// The write barrier test of a store of a cell into the cell `host`: jumps to `miss` if the
+    /// gc_state byte of `host` is at or below the threshold, the byte at the address in the word
+    /// `heap` of `Cx`.
+    fn barrier(&mut self, host: R, heap: u32, gc_state: u32, miss: Label) -> OpResult;
+    /// Stores `src` at the byte offset of the smi field handler `h`, plus `at`, in the cell
+    /// `base`.
+    fn st_field(&mut self, src: R, base: R, h: R, f: SmiField, at: u32) -> OpResult;
+    /// `cell` (a POLY_IC cell) = the handler of its case whose key has the low 32 bits of `id`,
+    /// else `miss`. A loop over the cases.
+    fn poly_case(&mut self, cell: R, id: R, p: PolyFacts, miss: Label) -> OpResult;
+    /// Goes on if the kind byte at `off` of the cell `r` is 1 to `last` (a string), else `miss`.
+    fn is_string(&mut self, r: R, off: u32, last: u8, miss: Label) -> OpResult;
+    /// `dst` = the int32 Value of the u32 (below 2^31) at `off` in the cell `base`.
+    fn ld_len(&mut self, dst: R, base: R, off: u32, tag: u64) -> OpResult;
 }
 
 /// The op set of `arch` over a new stream.
@@ -423,6 +478,13 @@ pub(crate) fn small(imm: u64) -> Result<i32, OpError> {
 /// The shift count of an int32 shift op.
 pub(crate) fn count32(n: u32) -> Result<u32, OpError> {
     if n < 32 { Ok(n) } else { Err(OpError::Range) }
+}
+
+/// The ones at the top of `tag` when it has no other bit: then a Value is at or above it
+/// exactly when the Value has these ones.
+pub(crate) fn top_run(tag: u64) -> Option<u8> {
+    let n = tag.leading_ones();
+    ((1..64).contains(&n) && tag << n == 0).then_some(n as u8)
 }
 
 /// The halfwords of `imm`, low first.

@@ -113,6 +113,8 @@ fn the_inline_subset_is_named() {
         O::Div,
         O::LdaGlobal,
         O::LdaGlobalInsideTypeof,
+        O::SetNamedProperty,
+        O::DefineNamedOwnProperty,
     ];
     let mut got: Vec<Opcode> = all()
         .into_iter()

@@ -3,27 +3,35 @@
 //!
 //! ```text
 //!  T0 = the object register       a cell, else miss
-//!  T1 = IC word 2s (the key)      its low 32 bits = the ShapeId of the object, else miss
-//!  T1 = IC word 2s+1 (the value)  an int32 handler, else PROTO
+//!  T1 = IC word 2s (the key)      its low 32 bits = the ShapeId of the object, else the poly arm
+//!                                 (`templates/poly.rs`)
+//!  T1 = IC word 2s+1 (the value)
 //! FIELD:
-//!  T2 = the byte offset           kind in-object:    from the cell T0
-//!                                 kind out-of-line:  from its field store (a cell, else miss)
-//!                                 any other kind:    miss
-//!  acc = the field;  Star form: frame[dst] = acc
+//!  T1 is an int32 handler of the kind in-object, else OTHER
+//!  acc = the field at its byte offset in the cell T0
+//! DONE:
+//!  Star form: frame[dst] = acc
 //!
-//! PROTO (a cold block):
-//!  T1 = the handler               a cell, else miss
-//!       ShapeId of the object     0 (a string or a symbol): miss
+//! OTHER (a cold block):
+//!  T1 = the handler               a cell, else OUT OF LINE
+//!       ShapeId of the object     0 (a string or a symbol): go on if it is a string, else miss
 //!       the handler kind          PROTO_LOAD, else miss
 //!       the state of its validity cell (a cell)   VALID, else miss
 //!  T0 = the holder                a cell, else miss
 //!  T1 = the field of the holder   go to FIELD
+//! OUT OF LINE:
+//!  T1 is an int32 handler of the kind out-of-line, else LENGTH
+//!  T0 = the field store of T0     a cell, else miss
+//!  acc = the field at the byte offset in it; go to DONE
+//! LENGTH:
+//!  T1 = the handler of the length of a string (T0 a string, else miss) or of an Array, else miss
+//!  acc = the length; go to DONE
 //!
 //!  miss = family_access: the T0 body (other hits, the cold path, its record)
 //! ```
 //!
-//! T0 serves a string receiver from a prototype case too; this code leaves it to the miss entry
-//! (a symbol has the same ShapeId 0 and must not hit). A validity cell goes invalid when the
+//! A string receiver uses a prototype case too, from %String.prototype% (a symbol has the same
+//! ShapeId 0 and must not hit). A validity cell goes invalid when the
 //! prototype or an object above it changes its shape (`ep9_vm::validity`), so a delete, an
 //! accessor, a new prototype or a nearer property of that name ends the hits at the next
 //! execution. A new value in the same field keeps it valid: the field is read at run time.
@@ -68,25 +76,29 @@ impl Emitter<'_, '_> {
         self.ops.ld_ic(R::T1, key)?;
         self.ops
             .ld(R::T2, Base::R(R::T0), i64::from(ic.shape_id_off))?;
-        self.ops.cmp32(R::T1, R::T2)?;
-        self.ops.jcc(Cc::Ne, miss)?;
+        let handler = self.poly_site(insn.offset, value, miss)?;
         self.ops.ld_ic(R::T1, value)?;
-        let other = match ic.proto {
-            None => miss,
-            Some(_) => self.new_label(),
-        };
-        self.ops.is_int32(R::T1, v.int32_tag, other)?;
-        if ic.proto.is_some() {
-            let field = self.new_label();
-            self.ops.bind(field)?;
-            self.cold.push(Cold::Proto {
-                label: other,
-                off: insn.offset,
-                field,
-                miss,
-            });
-        }
-        self.field(R::Acc, self.req.tests.ic_bias, miss)?;
+        self.ops.bind(handler)?;
+        let (other, field, done) = (self.new_label(), self.new_label(), self.new_label());
+        self.cold.push(Cold::Field {
+            label: other,
+            off: insn.offset,
+            field,
+            done,
+            miss,
+        });
+        self.ops.bind(field)?;
+        self.ops.smi_off(
+            R::T2,
+            R::T1,
+            ic.field.in_object,
+            ic.field,
+            v.int32_tag,
+            other,
+        )?;
+        self.ops
+            .ld_off(R::Acc, R::T0, R::T2, ic.field, self.req.tests.ic_bias)?;
+        self.ops.bind(done)?;
         if insn.opcode == Opcode::GetNamedPropertyStar {
             let dst = self.slot(insn.operand(3));
             self.ops.st_slot(R::Acc, dst)?;
@@ -131,8 +143,7 @@ impl Emitter<'_, '_> {
         self.ops.ld_ic(R::T1, value)?;
         self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
         self.ops.ld(R::T2, Base::R(R::T1), at(p.kind))?;
-        self.ops
-            .cmp_imm(R::T2, v.int32_tag | u64::from(h.global_handler))?;
+        self.ops.cmp32_imm(R::T2, h.global_handler)?;
         self.ops.jcc(Cc::Ne, miss)?;
         self.ops.ld(R::T2, Base::R(R::T1), at(p.holder))?;
         self.ops.ld(R::T0, Base::Cx, at(h.cx_realm))?;
@@ -158,33 +169,84 @@ impl Emitter<'_, '_> {
         Ok(self.ops.mov(R::Acc, R::T0)?)
     }
 
-    /// The block of [`Cold::Proto`]. No block is made with no [`crate::ProtoFacts`].
-    pub(super) fn proto_load(&mut self, field: Label, miss: Label) -> Result<(), Refusal> {
-        let (v, ic) = (self.req.layout.values, self.req.layout.ic);
-        let Some(p) = ic.proto else {
-            return Ok(self.ops.jmp(miss)?);
-        };
-        let at = |off: u32| i64::from(off);
-        self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
-        self.ops.jz32(R::T2, miss)?;
-        self.ops.ld(R::T2, Base::R(R::T1), at(p.kind))?;
+    /// The block of [`Cold::Field`]. No prototype load is made with no [`crate::ProtoFacts`].
+    pub(super) fn field_block(
+        &mut self,
+        field: Label,
+        done: Label,
+        miss: Label,
+    ) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let (v, ic, h, n) = (l.values, l.ic, l.heap, l.length);
+        let bias = self.req.tests.ic_bias;
+        if let Some(p) = ic.proto {
+            // The kind and the state are int32 Values, as each word compared here.
+            debug_assert_eq!(p.valid >> 32, v.int32_tag >> 32);
+            let at = |off: u32| i64::from(off);
+            let out_of_line = self.new_label();
+            self.ops.is_cell(R::T1, v.not_cell_mask, out_of_line)?;
+            let (string, go) = (self.new_label(), self.new_label());
+            self.ops.ld(R::T2, Base::R(R::T0), at(ic.shape_id_off))?;
+            self.ops.jz32(R::T2, string)?;
+            self.ops.bind(go)?;
+            self.ops.ld(R::T2, Base::R(R::T1), at(p.kind))?;
+            self.ops.cmp32_imm(R::T2, p.proto_load)?;
+            self.ops.jcc(Cc::Ne, miss)?;
+            self.ops.ld(R::T2, Base::R(R::T1), at(p.cell))?;
+            self.ops.is_cell(R::T2, v.not_cell_mask, miss)?;
+            self.ops.ld(R::T2, Base::R(R::T2), at(p.state))?;
+            self.ops.cmp32_imm(R::T2, p.valid as u32)?;
+            self.ops.jcc(Cc::Ne, miss)?;
+            self.ops.ld(R::T0, Base::R(R::T1), at(p.holder))?;
+            self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
+            self.ops.ld(R::T1, Base::R(R::T1), at(p.location))?;
+            self.ops.jmp(field)?;
+            self.ops.bind(string)?;
+            self.ops.is_string(R::T0, h.kind_off, n.kind_last, miss)?;
+            self.ops.jmp(go)?;
+            self.ops.bind(out_of_line)?;
+        }
+        let (length, array) = (self.new_label(), self.new_label());
+        self.ops.smi_off(
+            R::T2,
+            R::T1,
+            ic.field.out_of_line,
+            ic.field,
+            v.int32_tag,
+            length,
+        )?;
         self.ops
-            .cmp_imm(R::T2, v.int32_tag | u64::from(p.proto_load))?;
-        self.ops.jcc(Cc::Ne, miss)?;
-        self.ops.ld(R::T2, Base::R(R::T1), at(p.cell))?;
-        self.ops.is_cell(R::T2, v.not_cell_mask, miss)?;
-        self.ops.ld(R::T2, Base::R(R::T2), at(p.state))?;
-        self.ops.cmp_imm(R::T2, p.valid)?;
-        self.ops.jcc(Cc::Ne, miss)?;
-        self.ops.ld(R::T0, Base::R(R::T1), at(p.holder))?;
+            .ld(R::T0, Base::R(R::T0), i64::from(ic.object_slots))?;
         self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
-        self.ops.ld(R::T1, Base::R(R::T1), at(p.location))?;
-        self.ops.jmp(field)?;
-        Ok(())
+        self.ops.ld_off(R::Acc, R::T0, R::T2, ic.field, bias)?;
+        self.ops.jmp(done)?;
+        // The 2 length handlers have offset 0, so the whole payload is the kind.
+        self.ops.bind(length)?;
+        self.ops.is_int32(R::T1, v.int32_tag, miss)?;
+        self.ops.cmp32_imm(R::T1, n.string)?;
+        self.ops.jcc(Cc::Ne, array)?;
+        self.ops.is_string(R::T0, h.kind_off, n.kind_last, miss)?;
+        self.ops
+            .ld_len(R::Acc, R::T0, n.string_length, v.int32_tag)?;
+        self.length_done(bias, done)?;
+        self.ops.bind(array)?;
+        self.ops.cmp32_imm(R::T1, n.array)?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        self.ops
+            .ld(R::Acc, Base::R(R::T0), i64::from(h.array_length))?;
+        self.length_done(bias, done)
+    }
+
+    /// The end of a length load: `bias` (a test control) makes the length longer.
+    fn length_done(&mut self, bias: u32, done: Label) -> Result<(), Refusal> {
+        if bias != 0 {
+            self.ops.add_imm(R::Acc, bias)?;
+        }
+        Ok(self.ops.jmp(done)?)
     }
 
     /// `dst = ` the field that the smi field handler in T1 names in the object cell in T0 (the
-    /// object, or the holder), `bias` bytes on (a test control).
+    /// global object, or the lexical record), `bias` bytes on (a test control).
     /// Changes T0 and T2.
     fn field(&mut self, dst: R, bias: u32, miss: Label) -> Result<(), Refusal> {
         let l = self.req.layout;

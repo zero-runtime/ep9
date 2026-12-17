@@ -5,13 +5,13 @@
 
 use ep9_masm::enc::a64::{
     self as e, Cond, EncError, PairMode, Reg, SP, Shift, X0, X1, X2, X3, X9, X10, X11, X12, X16,
-    X17, X26, X27, X28, X29, X30,
+    X17, X26, X27, X28, X29, X30, XZR,
 };
 use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
 use super::{
-    Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, R, SmiField, UnwindReg,
-    UnwindRow, count32, halves, small,
+    Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, PolyFacts, R, SmiField,
+    UnwindReg, UnwindRow, count32, halves, small, top_run,
 };
 
 /// The isolate register.
@@ -65,6 +65,19 @@ const fn cond(cc: Cc) -> Cond {
         Cc::Hs => Cond::Hs,
     }
 }
+
+/// A logical operation with an immediate ([`A64::logic`]).
+#[derive(Clone, Copy)]
+enum Logic {
+    And,
+    Orr,
+    Eor,
+    /// `and` that sets the flags.
+    Ands,
+}
+
+type ImmForm = fn(Reg, Reg, u64) -> Result<u32, EncError>;
+type RegForm = fn(Reg, Reg, Reg, Shift) -> Result<u32, EncError>;
 
 /// The aarch64 op set.
 #[derive(Debug)]
@@ -166,18 +179,31 @@ impl A64 {
         }
     }
 
-    /// `S0 = int32 payload sum << 32` with the overflow flag, from `a << 32` and the
-    /// shifted second operand already in `S1` (`b << 32`).
+    /// `dst = S0 | tag`: the Value of the int32 in the low half of [`S0`] (the high half is 0).
     fn box_int32(&mut self, dst: R, tag: u64) -> OpResult {
-        self.put(e::lsr_imm(S0, S0, 32))?;
-        self.imm(S1, tag)?;
-        self.put(e::orr(reg(dst), S0, S1, Shift::NONE))
+        self.logic(Logic::Orr, reg(dst), S0, tag, S1)
+    }
+
+    /// `rd = rn op imm`: 1 instruction when `imm` is a logical immediate, else `tmp = imm` first.
+    fn logic(&mut self, op: Logic, rd: Reg, rn: Reg, imm: u64, tmp: Reg) -> OpResult {
+        let (short, long): (ImmForm, RegForm) = match op {
+            Logic::And => (e::and_imm, e::and),
+            Logic::Orr => (e::orr_imm, e::orr),
+            Logic::Eor => (e::eor_imm, e::eor),
+            Logic::Ands => (e::ands_imm, e::ands),
+        };
+        match short(rd, rn, imm) {
+            Err(EncError::Range) => {
+                self.imm(tmp, imm)?;
+                self.put(long(rd, rn, tmp, Shift::NONE))
+            }
+            w => self.put(w),
+        }
     }
 
     /// `S0 = base + 8 * i`, `i` the int32 in `key` (not negative).
     fn elem(&mut self, base: R, key: R) -> OpResult {
-        self.put(e::lsl_imm(S0, reg(key), 32))?;
-        self.put(e::add(S0, reg(base), S0, Shift::Lsr(29)))
+        self.put(e::add_uxtw(S0, reg(base), reg(key), 3))
     }
 }
 
@@ -232,24 +258,20 @@ impl Ops for A64 {
     }
 
     fn is_cell(&mut self, r: R, not_cell: u64, miss: Label) -> OpResult {
-        self.imm(S0, not_cell)?;
-        self.put(e::tst(reg(r), S0, Shift::NONE))?;
+        self.logic(Logic::Ands, XZR, reg(r), not_cell, S0)?;
         self.jcc(Cc::Ne, miss)
     }
 
     fn jz32(&mut self, r: R, l: Label) -> OpResult {
-        self.put(e::lsl_imm(S0, reg(r), 32))?;
         self.asm
-            .a64(e::cbz(S0, 0)?, Form::A64Branch19, Target::Local(l))?;
+            .a64(e::cbz_w(reg(r), 0)?, Form::A64Branch19, Target::Local(l))?;
         Ok(())
     }
 
     fn smi_field(&mut self, off: R, h: R, f: SmiField, in_object: Label, other: Label) -> OpResult {
         debug_assert!(off != h);
-        self.imm(S0, u64::from(f.kind_mask))?;
-        self.put(e::and(S0, reg(h), S0, Shift::NONE))?;
-        self.put(e::lsl_imm(reg(off), reg(h), 32))?;
-        self.put(e::lsr_imm(reg(off), reg(off), 32 + count32(f.shift)?))?;
+        self.logic(Logic::And, S0, reg(h), u64::from(f.kind_mask), S0)?;
+        self.put(e::lsr_w_imm(reg(off), reg(h), f.shift))?;
         self.put(e::cmp_imm(S0, f.in_object, false))?;
         self.jcc(Cc::Eq, in_object)?;
         self.put(e::cmp_imm(S0, f.out_of_line, false))?;
@@ -269,8 +291,7 @@ impl Ops for A64 {
     }
 
     fn untag_native(&mut self, r: R, offset: u64) -> OpResult {
-        self.imm(S0, offset)?;
-        self.put(e::eor(reg(r), reg(r), S0, Shift::NONE))
+        self.logic(Logic::Eor, reg(r), reg(r), offset, S0)
     }
 
     fn add_imm(&mut self, r: R, imm: u32) -> OpResult {
@@ -289,8 +310,7 @@ impl Ops for A64 {
     }
 
     fn add32_ovf(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult {
-        self.put(e::lsl_imm(S0, reg(a), 32))?;
-        self.put(e::adds(S0, S0, reg(b), Shift::Lsl(32)))?;
+        self.put(e::adds_w(S0, reg(a), reg(b)))?;
         self.asm.a64(
             e::b_cond(Cond::Vs, 0)?,
             Form::A64Branch19,
@@ -300,9 +320,15 @@ impl Ops for A64 {
     }
 
     fn add32_imm_ovf(&mut self, dst: R, a: R, imm: i32, tag: u64, miss: Label) -> OpResult {
-        self.put(e::lsl_imm(S0, reg(a), 32))?;
-        self.imm(S1, u64::from(imm as u32) << 32)?;
-        self.put(e::adds(S0, S0, S1, Shift::NONE))?;
+        let n = imm.unsigned_abs();
+        if n > 0xfff {
+            self.imm(S1, u64::from(imm as u32))?;
+            self.put(e::adds_w(S0, reg(a), S1))?;
+        } else if imm < 0 {
+            self.put(e::subs_w_imm(S0, reg(a), n, false))?;
+        } else {
+            self.put(e::adds_w_imm(S0, reg(a), n, false))?;
+        }
         self.asm.a64(
             e::b_cond(Cond::Vs, 0)?,
             Form::A64Branch19,
@@ -312,8 +338,7 @@ impl Ops for A64 {
     }
 
     fn sub32_ovf(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult {
-        self.put(e::lsl_imm(S0, reg(a), 32))?;
-        self.put(e::subs(S0, S0, reg(b), Shift::Lsl(32)))?;
+        self.put(e::subs_w(S0, reg(a), reg(b)))?;
         self.asm.a64(
             e::b_cond(Cond::Vs, 0)?,
             Form::A64Branch19,
@@ -330,8 +355,7 @@ impl Ops for A64 {
             Bit::Or => self.put(e::orr(d, a, b, Shift::NONE)),
             Bit::Xor => {
                 self.put(e::eor(S0, a, b, Shift::NONE))?;
-                self.imm(S1, tag)?;
-                self.put(e::orr(d, S0, S1, Shift::NONE))
+                self.logic(Logic::Orr, d, S0, tag, S1)
             }
         }
     }
@@ -340,56 +364,50 @@ impl Ops for A64 {
         let (d, a, low) = (reg(dst), reg(a), u64::from(imm as u32));
         // The tag of `a` is the tag of the result: the high half of the immediate keeps it.
         match op {
-            Bit::Or | Bit::Xor if imm == 0 => {
-                if d != a {
-                    self.put(e::mov(d, a))?;
-                }
-                Ok(())
-            }
-            Bit::And => {
-                self.imm(S0, (u64::from(u32::MAX) << 32) | low)?;
-                self.put(e::and(d, a, S0, Shift::NONE))
-            }
-            Bit::Or => {
-                self.imm(S0, low)?;
-                self.put(e::orr(d, a, S0, Shift::NONE))
-            }
-            Bit::Xor => {
-                self.imm(S0, low)?;
-                self.put(e::eor(d, a, S0, Shift::NONE))
-            }
+            Bit::Or | Bit::Xor if imm == 0 => self.copy(d, a),
+            Bit::And if imm == -1 => self.copy(d, a),
+            Bit::And => self.logic(Logic::And, d, a, (u64::from(u32::MAX) << 32) | low, S0),
+            Bit::Or => self.logic(Logic::Orr, d, a, low, S0),
+            Bit::Xor => self.logic(Logic::Eor, d, a, low, S0),
         }
     }
 
     fn shl32_imm(&mut self, dst: R, a: R, n: u32, tag: u64) -> OpResult {
-        self.put(e::lsl_imm(S0, reg(a), 32 + count32(n)?))?;
-        self.box_int32(dst, tag)
+        match count32(n)? {
+            0 => self.copy(reg(dst), reg(a)),
+            n => {
+                self.put(e::lsl_w_imm(S0, reg(a), n))?;
+                self.box_int32(dst, tag)
+            }
+        }
     }
 
     fn sar32_imm(&mut self, dst: R, a: R, n: u32, tag: u64) -> OpResult {
-        let n = count32(n)?;
-        self.put(e::lsl_imm(S0, reg(a), 32))?;
-        if n != 0 {
-            self.put(e::asr_imm(S0, S0, n))?;
+        match count32(n)? {
+            0 => self.copy(reg(dst), reg(a)),
+            n => {
+                self.put(e::asr_w_imm(S0, reg(a), n))?;
+                self.box_int32(dst, tag)
+            }
         }
-        self.box_int32(dst, tag)
     }
 
     fn shr32_imm(&mut self, dst: R, a: R, n: u32, tag: u64, miss: Label) -> OpResult {
-        let n = count32(n)?;
-        self.put(e::lsl_imm(S0, reg(a), 32))?;
-        if n == 0 {
-            self.put(e::cmp_imm(S0, 0, false))?;
-            self.jcc(Cc::Lt, miss)?;
-        } else {
-            self.put(e::lsr_imm(S0, S0, n))?;
+        match count32(n)? {
+            0 => {
+                self.put(e::tst_bit(reg(a), 31))?;
+                self.jcc(Cc::Ne, miss)?;
+                self.copy(reg(dst), reg(a))
+            }
+            n => {
+                self.put(e::lsr_w_imm(S0, reg(a), n))?;
+                self.box_int32(dst, tag)
+            }
         }
-        self.box_int32(dst, tag)
     }
 
     fn cmp32(&mut self, a: R, b: R) -> OpResult {
-        self.put(e::lsl_imm(S0, reg(a), 32))?;
-        self.put(e::cmp(S0, reg(b), Shift::Lsl(32)))
+        self.put(e::cmp_w(reg(a), reg(b)))
     }
 
     fn cmp(&mut self, a: R, b: R) -> OpResult {
@@ -631,8 +649,7 @@ impl Ops for A64 {
         self.put(e::add(reg(dst), reg(dst), S1, Shift::NONE))?;
         self.jmp(done)?;
         self.bind(int)?;
-        self.imm(S1, n.tag)?;
-        self.put(e::orr(reg(dst), S0, S1, Shift::NONE))?;
+        self.box_int32(dst, n.tag)?;
         self.jmp(done)?;
         self.bind(nan)?;
         self.imm(reg(dst), n.nan)?;
@@ -668,8 +685,156 @@ impl Ops for A64 {
         self.bind(ok)?;
         // `S1` is the low half of the product, shifted up (0 for a product 0).
         self.put(e::lsr_imm(S0, S1, 32))?;
+        self.box_int32(dst, tag)
+    }
+
+    fn is_int32_pair(&mut self, a: R, b: R, tag: u64, miss: Label) -> OpResult {
+        if top_run(tag).is_none() {
+            self.is_int32(a, tag, miss)?;
+            return self.is_int32(b, tag, miss);
+        }
+        // The tag is the top bits: the `and` has it exactly when both have it.
+        self.put(e::and(S0, reg(a), reg(b), Shift::NONE))?;
         self.imm(S1, tag)?;
-        self.put(e::orr(reg(dst), S0, S1, Shift::NONE))
+        self.put(e::cmp(S0, S1, Shift::NONE))?;
+        self.jcc(Cc::Lo, miss)
+    }
+
+    fn smi_off(
+        &mut self,
+        off: R,
+        h: R,
+        kind: u32,
+        f: SmiField,
+        tag: u64,
+        other: Label,
+    ) -> OpResult {
+        debug_assert!(off != h && kind & !f.kind_mask == 0);
+        // `off` = the offset, still `f.shift` bits up: the tag and the kind are 0 in it.
+        let (off, mask) = (reg(off), u64::from(f.kind_mask));
+        if top_run(tag).is_none() {
+            self.is_int32(h, tag, other)?;
+            self.logic(Logic::And, S0, reg(h), mask, S0)?;
+            self.put(e::cmp_imm(S0, kind, false))?;
+            self.jcc(Cc::Ne, other)?;
+            return self.logic(Logic::And, off, reg(h), u64::from(!f.kind_mask), S0);
+        }
+        match e::eor_imm(off, reg(h), tag | u64::from(kind)) {
+            Err(EncError::Range) => {
+                self.logic(Logic::Eor, off, reg(h), tag, S0)?;
+                self.logic(Logic::Eor, off, off, u64::from(kind), S0)?;
+            }
+            w => self.put(w)?,
+        }
+        self.logic(Logic::Ands, XZR, off, tag | mask, S0)?;
+        self.jcc(Cc::Ne, other)
+    }
+
+    fn ld_off(&mut self, dst: R, base: R, off: R, f: SmiField, at: u32) -> OpResult {
+        self.put(e::add(S0, reg(base), reg(off), Shift::Lsr(f.shift)))?;
+        self.put(e::ldr(reg(dst), S0, i64::from(at)))
+    }
+
+    fn cmp32_imm(&mut self, a: R, imm: u32) -> OpResult {
+        if imm <= 0xfff {
+            self.put(e::cmp_w_imm(reg(a), imm, false))
+        } else {
+            self.imm(S0, u64::from(imm))?;
+            self.put(e::cmp_w(reg(a), S0))
+        }
+    }
+
+    fn jz(&mut self, r: R, l: Label) -> OpResult {
+        self.asm
+            .a64(e::cbz(reg(r), 0)?, Form::A64Branch19, Target::Local(l))?;
+        Ok(())
+    }
+
+    fn jnz(&mut self, r: R, l: Label) -> OpResult {
+        self.asm
+            .a64(e::cbnz(reg(r), 0)?, Form::A64Branch19, Target::Local(l))?;
+        Ok(())
+    }
+
+    fn set_off(&mut self, off: u32) -> OpResult {
+        self.imm(X2, u64::from(off))
+    }
+
+    fn call_rt_off(&mut self, entry: u32, arg: Arg) -> OpResult<u32> {
+        match arg {
+            Arg::None => {}
+            Arg::R(r) => self.put(e::mov(X3, reg(r)))?,
+            Arg::Imm(v) => self.imm(X3, v)?,
+        }
+        self.put(e::mov(X0, CX))?;
+        self.put(e::mov(X1, FP))?;
+        self.asm.a64(
+            e::ldr(CALL, CX, 0)?,
+            Form::A64Ldst64Imm12,
+            Target::Runtime(entry),
+        )?;
+        self.put(e::blr(CALL))?;
+        Ok(self.asm.offset())
+    }
+
+    fn is_no_number(&mut self, r: R, offset: u64, l: Label) -> OpResult {
+        self.logic(Logic::Ands, XZR, reg(r), offset.wrapping_neg(), S0)?;
+        self.jcc(Cc::Ne, l)
+    }
+
+    fn kind_in(&mut self, h: R, set: R, miss: Label) -> OpResult {
+        self.put(e::lsrv_w(S0, reg(set), reg(h)))?;
+        self.put(e::tst_bit(S0, 0))?;
+        self.jcc(Cc::Eq, miss)
+    }
+
+    fn barrier(&mut self, host: R, heap: u32, gc_state: u32, miss: Label) -> OpResult {
+        self.put(e::ldr(S0, CX, i64::from(heap)))?;
+        self.put(e::ldrb(S0, S0, 0))?;
+        self.put(e::ldrb(S1, reg(host), i64::from(gc_state)))?;
+        self.put(e::cmp_w(S0, S1))?;
+        self.jcc(Cc::Hs, miss)
+    }
+
+    fn st_field(&mut self, src: R, base: R, h: R, f: SmiField, at: u32) -> OpResult {
+        self.put(e::lsr_w_imm(S0, reg(h), f.shift))?;
+        if at != 0 {
+            self.put(e::add_imm(S0, S0, at, false))?;
+        }
+        self.put(e::str_x(reg(src), reg(base), S0))
+    }
+
+    fn poly_case(&mut self, cell: R, id: R, p: PolyFacts, miss: Label) -> OpResult {
+        let (t, next, hit) = (reg(cell), self.asm.new_label(), self.asm.new_label());
+        self.put(e::add_imm(S1, t, p.count * p.size, false))?;
+        self.bind(next)?;
+        self.put(e::ldr(S0, t, i64::from(p.cases)))?;
+        self.put(e::add_imm(t, t, p.size, false))?;
+        self.put(e::cmp_w(S0, reg(id)))?;
+        self.jcc(Cc::Eq, hit)?;
+        self.put(e::cmp(t, S1, Shift::NONE))?;
+        self.jcc(Cc::Ne, next)?;
+        self.jmp(miss)?;
+        self.bind(hit)?;
+        // The case before the pointer.
+        self.put(e::ldr(
+            t,
+            t,
+            i64::from(p.cases + p.handler) - i64::from(p.size),
+        ))
+    }
+
+    fn is_string(&mut self, r: R, off: u32, last: u8, miss: Label) -> OpResult {
+        self.put(e::ldrb(S0, reg(r), i64::from(off)))?;
+        self.put(e::sub_imm(S0, S0, 1, false))?;
+        self.put(e::cmp_imm(S0, u32::from(last), false))?;
+        self.jcc(Cc::Hs, miss)
+    }
+
+    fn ld_len(&mut self, dst: R, base: R, off: u32, tag: u64) -> OpResult {
+        self.put(e::ldr(S0, reg(base), i64::from(off)))?;
+        self.imm(S1, tag)?;
+        self.put(e::add_uxtw(reg(dst), S1, S0, 0))
     }
 }
 
@@ -754,6 +919,15 @@ impl A64 {
 }
 
 impl A64 {
+    /// `d = a`; nothing when they are 1 register.
+    fn copy(&mut self, d: Reg, a: Reg) -> OpResult {
+        if d == a {
+            Ok(())
+        } else {
+            self.put(e::mov(d, a))
+        }
+    }
+
     /// `b.ls l` (unsigned lower or same): the stack check only.
     fn jcc_ls(&mut self, l: Label) -> OpResult {
         self.asm

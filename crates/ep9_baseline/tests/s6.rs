@@ -16,11 +16,13 @@
 mod common;
 
 use common::{
-    CONTEXT_LOADS, CORPUS, GLOBAL_LOADS, IC_CELL_MAX, IC_SITES_MAX, IC_STATES, INT32, Jit,
-    KEYED_ELEMENTS, NUMBER_EDGES, Unit, request, unit,
+    CONTEXT_LOADS, CORPUS, GLOBAL_LOADS, IC_CELL_MAX, IC_SITES_MAX, IC_STATES, IC_STORES, INT32,
+    Jit, KEYED_ELEMENTS, NUMBER_EDGES, Unit, request, unit,
 };
 use ep9_baseline::ops::{self, R};
-use ep9_baseline::{Arch, Class, Control, DataReg, Translation, class_of, translate};
+use ep9_baseline::{
+    Arch, Class, Control, DataReg, OFF_IN_REGISTER, TextClass, Translation, class_of, translate,
+};
 use ep9_bytecode::{Instructions, Opcode};
 use ep9_masm::{finalize_jit, finalize_unit};
 use ep9_unit::sites::SiteTable;
@@ -34,6 +36,7 @@ fn the_run_programs_hold_each_inline_opcode() {
     for src in [
         INT32,
         IC_STATES,
+        IC_STORES,
         CONTEXT_LOADS,
         KEYED_ELEMENTS,
         NUMBER_EDGES,
@@ -203,39 +206,47 @@ fn the_site_sizes() {
     // The name, the source, the op, the sites limit, the bytes on aarch64 and on x86-64.
     let row = |name, src, op, max, a64, x64| (name, src, op, max, a64, x64);
     let rows = [
-        row("named load", load, O::GetNamedProperty, 1, 116, 173),
+        row("named load", load, O::GetNamedProperty, 1, 52, 84),
         row(
             "named load, Star form",
             "function f(o) { const x = o.a; return x; }",
             O::GetNamedPropertyStar,
             1,
-            120,
-            177,
+            56,
+            88,
         ),
-        row("the call form", load, O::GetNamedProperty, 0, 32, 34),
+        row("the call form", load, O::GetNamedProperty, 0, 28, 33),
+        row(
+            "named store",
+            "function f(o, v) { o.a = v; }",
+            O::SetNamedProperty,
+            1,
+            88,
+            122,
+        ),
         row(
             "a - b",
             "function f(a, b) { return a - b; }",
             O::Sub,
             1,
-            52,
-            88,
+            32,
+            49,
         ),
         row(
             "a ^ b",
             "function f(a, b) { return a ^ b; }",
             O::BitwiseXor,
             1,
-            40,
-            61,
+            28,
+            29,
         ),
         row(
             "a >>> 1",
             "function f(a) { return a >>> 1; }",
             O::ShiftRightLogicalSmi,
             1,
-            32,
-            51,
+            20,
+            36,
         ),
         row(
             "a | 0",
@@ -243,23 +254,23 @@ fn the_site_sizes() {
             O::BitwiseOrSmi,
             1,
             12,
-            20,
+            16,
         ),
         row(
             "a > b",
             "function f(a, b) { return a > b; }",
             O::TestGreaterThan,
             1,
-            48,
-            81,
+            36,
+            46,
         ),
         row(
             "a > b with the jump",
             "function f(a, b) { if (a > b) return 1; return 2; }",
             O::TestGreaterThan,
             1,
-            52,
-            86,
+            40,
+            51,
         ),
     ];
     let got: Vec<_> = rows
@@ -281,7 +292,7 @@ fn the_site_sizes() {
 #[test]
 fn the_size_of_the_prototype_block() {
     let u = unit("function f(o) { return o.a; }");
-    for (arch, want) in [(Arch::A64, 112), (Arch::X64, 183)] {
+    for (arch, want) in [(Arch::A64, 92), (Arch::X64, 138)] {
         let size = |on: bool| {
             let mut r = request(&u.functions[1], arch, DataReg::Vector);
             if !on {
@@ -327,50 +338,57 @@ fn the_site_sizes_with_their_blocks() {
             "a context slot",
             "function f() { let c = 1; const g = () => c++; return c; }",
             O::LdaCurrentContextSlot,
-            120,
-            155,
+            76,
+            99,
         ),
         (
             "a - b",
             "function f(a, b) { return a - b; }",
             O::Sub,
-            252,
-            361,
+            200,
+            292,
         ),
         (
             "a > b",
             "function f(a, b) { return a > b; }",
             O::TestGreaterThan,
-            208,
-            293,
+            168,
+            231,
         ),
         (
             "a == null",
             "function f(a) { return a == null; }",
             O::TestEqual,
-            288,
-            417,
+            240,
+            342,
         ),
         (
             "a[i]",
             "function f(a, i) { return a[i]; }",
             O::GetKeyedProperty,
-            304,
-            407,
+            256,
+            343,
         ),
         (
             "a[i] = v",
             "function f(a, i, v) { a[i] = v; }",
             O::SetKeyedProperty,
-            324,
-            448,
+            268,
+            349,
+        ),
+        (
+            "o.a = v",
+            "function f(o, v) { o.a = v; }",
+            O::SetNamedProperty,
+            248,
+            348,
         ),
         (
             "a global",
             "function f() { return ga; }",
             O::LdaGlobal,
-            304,
-            419,
+            260,
+            329,
         ),
     ];
     let got = rows.map(|(name, src, op, _, _)| {
@@ -405,6 +423,8 @@ fn a_far_cell_takes_the_family_entry() {
     for (op, operands, last, far) in [
         (O::GetNamedProperty, &[-2, 0][..], value, family),
         (O::LdaGlobal, &[0], value, family),
+        (O::SetNamedProperty, &[-2, 0], value, family),
+        (O::DefineNamedOwnProperty, &[-2, 0], value, family),
         (O::SetKeyedProperty, &[-2, -2], key, Some((0, 1))),
         (O::Add, &[-2], value, None),
     ] {
@@ -444,12 +464,13 @@ fn the_site_cap() {
     use Opcode as O;
     let n = IC_SITES_MAX + 40;
     type Row = (&'static str, fn(u32) -> String, &'static [Opcode]);
-    let rows: [Row; 5] = [
+    let rows: [Row; 6] = [
         (
             "o",
             |i| format!("o.p{i}"),
             &[O::GetNamedProperty, O::GetNamedPropertyStar],
         ),
+        ("o", |i| format!("(o.p{i} = 1)"), &[O::SetNamedProperty]),
         ("", |_| "ga".into(), &[O::LdaGlobal]),
         ("a, i", |_| "a[i]".into(), &[O::GetKeyedProperty]),
         ("a, i", |_| "(a[i] = 1)".into(), &[O::SetKeyedProperty]),
@@ -488,5 +509,79 @@ fn the_site_cap() {
             );
             assert_eq!(inline(u32::MAX) - none, n, "{ops:?} {arch:?}");
         }
+    }
+}
+
+/// The text bytes by class ([`ep9_baseline::Share::text`]): 1 named load has its site, its miss
+/// block and its other cold blocks in its own row.
+#[test]
+fn head_3b_the_text_by_class() {
+    use TextClass as C;
+    let src = "function f(o, a, i) { if (o.a) return a[i] - 1; return f(o.b); }";
+    let u = unit(src);
+    for arch in [Arch::A64, Arch::X64] {
+        let t = translate(&request(&u.functions[1], arch, DataReg::Vector)).expect("translates");
+        let (sites, text) = (t.share.sites, t.share.text);
+        let row = |c: C| (sites[c as usize], text[c as usize].map(|n| n > 0));
+        let all = [true; 3];
+        assert_eq!(row(C::Load), (2, all), "{arch:?}");
+        assert_eq!(row(C::Keyed), (1, all));
+        assert_eq!(row(C::Truth), (1, [true, true, false]));
+        assert_eq!(row(C::Number), (1, [true, true, false]));
+        assert_eq!(row(C::Call), (1, [true, false, true]));
+        assert_eq!(row(C::Store), (0, [false; 3]));
+        assert_eq!(row(C::Context), (0, [false; 3]));
+    }
+}
+
+/// The shared tail of a step result 0: a function has 1, its 1 table call takes the offset from
+/// the register, and the rows of the site table give the sizes of a class F site (the site, its
+/// way to the tail), of the miss block of a named load, and of the tail (the last row).
+#[test]
+fn head_3b_the_shared_tail() {
+    let u = unit("function f(a, b, o) { const x = a % b; return o.x; }");
+    let f = &u.functions[1];
+    let off = |op: Opcode| {
+        let mut all = Instructions::new(&f.bytecode).map(|i| i.expect("decodes"));
+        all.find(|i| i.opcode == op).expect("the opcode").offset
+    };
+    let rt = common::layout().rt;
+    for (arch, control, entry, want) in [
+        (Arch::A64, Control::Nested, rt.run_t0, [28, 8, 36, 28]),
+        (Arch::A64, Control::Threaded, rt.unwind, [28, 8, 36, 36]),
+        (Arch::X64, Control::Nested, rt.run_t0, [33, 10, 43, 31]),
+        (Arch::X64, Control::Threaded, rt.unwind, [33, 10, 43, 51]),
+    ] {
+        let mut r = request(f, arch, DataReg::Vector);
+        r.control = control;
+        let t = translate(&r).expect("translates");
+        let mut calls = t.calls.iter().filter(|c| c.off == OFF_IN_REGISTER);
+        assert_eq!(calls.next().map(|c| c.entry), Some(entry), "{arch:?}");
+        assert_eq!(calls.next(), None, "{arch:?}: 1 tail");
+        assert_eq!(t.tail_jumps.len(), 2, "{arch:?}: {:?}", t.tail_jumps);
+        // The instruction before each jump sets the offset: `movz x2, #off`, `mov edx, off`.
+        for &(at, off) in &t.tail_jumps {
+            let at = at as usize;
+            let word = u32::from_le_bytes(t.desc.text[at - 4..at].try_into().expect("4 bytes"));
+            let set = match arch {
+                Arch::A64 => word >> 5 & 0xffff,
+                Arch::X64 => word,
+            };
+            assert!(
+                off > 0 && set == off,
+                "{arch:?}: the jump at {at}: {set}, not {off}"
+            );
+        }
+        let table = SiteTable::parse(&t.sites).expect("sites");
+        let rows: Vec<(u32, u32)> = table.iter().collect();
+        let end = t.desc.text.len() as u32;
+        let size = |i: usize| rows.get(i + 1).map_or(end, |r| r.0) - rows[i].0;
+        let nth = |off: u32, n: usize| {
+            let mut of = (0..rows.len()).filter(|&i| rows[i].1 == off);
+            of.nth(n).expect("the row")
+        };
+        let (step, load) = (off(Opcode::Mod), off(Opcode::GetNamedProperty));
+        let got = [nth(step, 0), nth(step, 1), nth(load, 1), rows.len() - 1].map(size);
+        assert_eq!(got, want, "{arch:?} {control:?}");
     }
 }

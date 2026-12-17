@@ -3168,7 +3168,7 @@ unsafe fn step_prefixed<S: crate::interp::dsl::Scale>(
 ) -> u64 {
     // SAFETY: caller contract; the step pushes frames above `fp` only.
     unsafe {
-        crate::interp::dsl::count_step(*pc);
+        crate::interp::dsl::count_step_at(*pc, pc, fp);
         let end = crate::interp::dsl::prefixed_end(pc, S::SCALE);
         let saved = step_return_pc(fp);
         let acc = crate::interp::scaled::step::<S>(cx, pc, fp, acc);

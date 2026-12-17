@@ -12,9 +12,10 @@
 //!                                                                                   share    the static class counts
 //! ```
 
+use ep9_bytecode::Opcode;
 use ep9_masm::CodeDesc;
 
-use crate::classes::Class;
+use crate::classes::{Class, Family, Miss, Seam};
 use crate::ops::UnwindRow;
 use crate::request::{CompileRequest, Refusal, check};
 use crate::templates::Emitter;
@@ -26,11 +27,15 @@ use crate::templates::Emitter;
 pub struct CallSite {
     /// The text offset of the return address.
     pub ret: u32,
-    /// The bytecode offset passed to the entry.
+    /// The bytecode offset passed to the entry; [`OFF_IN_REGISTER`] in the shared tail.
     pub off: u32,
     /// The RuntimeTable entry.
     pub entry: u32,
 }
+
+/// [`CallSite::off`] of a call in the shared tail of a step result 0: each jump to the tail sets
+/// the offset ([`Translation::tail_jumps`]). The site table gives offset 0 for the tail.
+pub const OFF_IN_REGISTER: u32 = u32::MAX;
 
 /// The static class counts of one function (the instructions, not the runs; the run counts
 /// are `Cx.tier_ops` under [`CompileRequest::count`]).
@@ -44,6 +49,11 @@ pub struct Share {
     pub step: u32,
     /// Seam instructions (return, throw, call).
     pub seam: u32,
+    /// The instructions of each [`TextClass`].
+    pub sites: [u32; TextClass::COUNT],
+    /// The text bytes of each [`TextClass`]: in the instruction order, in the miss blocks, in
+    /// the other cold blocks. The 3 columns of all classes add up to the text.
+    pub text: [[u32; 3]; TextClass::COUNT],
 }
 
 impl Share {
@@ -69,6 +79,9 @@ pub struct Translation {
     pub sites: Vec<u8>,
     /// Every table call, in text order.
     pub calls: Vec<CallSite>,
+    /// Each jump to the shared tail of a step result 0, in text order: its text offset and the
+    /// bytecode offset that the calls of the tail pass for it.
+    pub tail_jumps: Vec<(u32, u32)>,
     /// The unwind rows of the native record, in text order.
     pub unwind: Vec<UnwindRow>,
     /// The static class counts.
@@ -82,6 +95,7 @@ pub fn translate(req: &CompileRequest<'_>) -> Result<Translation, Refusal> {
     em.emit()?;
     let sites = em.site_table();
     let calls = std::mem::take(&mut em.calls);
+    let tail_jumps = std::mem::take(&mut em.tail_jumps);
     let unwind = std::mem::take(&mut em.unwind);
     let share = em.share;
     let desc = em.ops.into_asm().finish().map_err(|_| Refusal::Emit)?;
@@ -89,7 +103,64 @@ pub fn translate(req: &CompileRequest<'_>) -> Result<Translation, Refusal> {
         desc,
         sites,
         calls,
+        tail_jumps,
         unwind,
         share,
     })
+}
+
+/// The kinds of instruction that the text size report tells apart ([`Share::text`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextClass {
+    /// The inline named loads.
+    Load,
+    /// The inline named stores.
+    Store,
+    /// The inline number operators and compares.
+    Number,
+    /// The inline context loads and stores.
+    Context,
+    /// The inline truth tests.
+    Truth,
+    /// Each instruction that is 1 table step (class F and class S).
+    Step,
+    /// The calls and constructs.
+    Call,
+    /// The inline keyed loads and stores.
+    Keyed,
+    /// The rest: moves, jumps, returns, throws, global loads, and the 2 seams of the function.
+    Other,
+}
+
+impl TextClass {
+    /// The number of classes.
+    pub const COUNT: usize = 9;
+
+    /// The class of an instruction `op` that gets the template class `class` at its place.
+    pub(crate) fn of(op: Opcode, class: Class) -> TextClass {
+        use Opcode as O;
+        match class {
+            Class::Family(_) | Class::Step => TextClass::Step,
+            Class::Seam(Seam::Call { .. } | Seam::Construct) => TextClass::Call,
+            Class::Seam(_) | Class::Prefix => TextClass::Other,
+            Class::Inline(Miss::Family(Family::Number)) => TextClass::Number,
+            Class::Inline(_) => match op {
+                O::GetNamedProperty | O::GetNamedPropertyStar => TextClass::Load,
+                O::SetNamedProperty | O::DefineNamedOwnProperty => TextClass::Store,
+                O::GetKeyedProperty | O::SetKeyedProperty => TextClass::Keyed,
+                O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse | O::ToBooleanLogicalNot => {
+                    TextClass::Truth
+                }
+                O::LdaCurrentContextSlot
+                | O::LdaImmutableCurrentContextSlot
+                | O::LdaCurrentContextSlotStar
+                | O::LdaContextSlot
+                | O::LdaImmutableContextSlot
+                | O::LdaContextSlotStar
+                | O::StaContextSlot
+                | O::StaCurrentContextSlot => TextClass::Context,
+                _ => TextClass::Other,
+            },
+        }
+    }
 }

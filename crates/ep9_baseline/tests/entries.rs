@@ -3,15 +3,15 @@
 //! entry 20 `construct` and never entry 1 `call_any`; a `Throw` calls entry 21 `unwind_frame`
 //! at its offset; no code calls entry 7 `unwind` (its walk goes on below the frame). Form T (the
 //! CALL car): every call of the call seam and every `Construct` calls entry 22 `call_push`; a
-//! `Throw` calls entry 7 `unwind` (the full walk); so does the step result 0 block of each step
-//! entry call (class S, class F, `ReThrow`: a throw that stopped at the frame walks on); no
-//! code calls `call_any`, `construct`, `record_call`, `run_t0` or `unwind_frame` (form T never
+//! `Throw` calls entry 7 `unwind` (the full walk); so does the shared tail that the result 0 of
+//! each step entry call jumps to with its offset (class S, class F, `ReThrow`: a throw that
+//! stopped at the frame walks on); no code calls `call_any`, `construct`, `record_call`, `run_t0` or `unwind_frame` (form T never
 //! nests).
 
 mod common;
 
 use common::{CORPUS, layout, request, unit};
-use ep9_baseline::{Arch, Class, Control, DataReg, Seam, class_of, translate};
+use ep9_baseline::{Arch, Class, Control, DataReg, OFF_IN_REGISTER, Seam, class_of, translate};
 use ep9_bytecode::{Instructions, Opcode};
 
 #[test]
@@ -103,7 +103,9 @@ fn form_t_seams_call_entries_22_and_7() {
                         }
                         Class::Step | Class::Family(_) | Class::Seam(Seam::Throw) => {
                             steps += 1;
-                            assert!(at(off, rt.unwind), "{what}: step unwind at {off}");
+                            let to_tail = t.tail_jumps.iter().any(|j| j.1 == off);
+                            let tail = at(OFF_IN_REGISTER, rt.unwind);
+                            assert!(to_tail && tail, "{what}: step unwind at {off}");
                         }
                         _ => {}
                     }

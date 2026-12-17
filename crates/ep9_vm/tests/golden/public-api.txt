@@ -1515,6 +1515,7 @@ ep9_vm::layout::FUSE_ENTRIES :: const FUSE_ENTRIES: u32
 ep9_vm::layout::FUSE_ENTRY_SIZE :: const FUSE_ENTRY_SIZE: u32
 ep9_vm::layout::FUSE_INTACT :: const FUSE_INTACT: u32
 ep9_vm::layout::FUSE_SIZE :: const FUSE_SIZE: u32
+ep9_vm::layout::GC_STATE_BYTE :: const GC_STATE_BYTE: u32
 ep9_vm::layout::HEAP_BARRIER_THRESHOLD :: const HEAP_BARRIER_THRESHOLD: usize
 ep9_vm::layout::HEAP_TLAB_CURSOR :: const HEAP_TLAB_CURSOR: usize
 ep9_vm::layout::HEAP_TLAB_LIMIT :: const HEAP_TLAB_LIMIT: usize
@@ -1539,6 +1540,7 @@ ep9_vm::layout::KIND_LAST_VIEW :: const KIND_LAST_VIEW: u8
 ep9_vm::layout::KIND_OBJECT :: const KIND_OBJECT: u8
 ep9_vm::layout::KIND_PROPS_INDEXED :: const KIND_PROPS_INDEXED: u8
 ep9_vm::layout::KIND_SHAPE :: const KIND_SHAPE: u8
+ep9_vm::layout::KIND_STRING_LAST :: const KIND_STRING_LAST: u8
 ep9_vm::layout::NATIVE_WORD_OFFSET :: const NATIVE_WORD_OFFSET: u64
 ep9_vm::layout::NativeCx :: #[repr(c)] struct NativeCx { .. }
 ep9_vm::layout::NativeCx :: impl core::marker::Send for NativeCx (auto)
@@ -1627,10 +1629,15 @@ ep9_vm::layout::SHAPE_FLAG_SEALED :: const SHAPE_FLAG_SEALED: i32
 ep9_vm::layout::SHAPE_ID_BYTE :: const SHAPE_ID_BYTE: u32
 ep9_vm::layout::SLOTS_DATA :: const SLOTS_DATA: u32
 ep9_vm::layout::SMI_ARRAY_LENGTH :: const SMI_ARRAY_LENGTH: i32
+ep9_vm::layout::SMI_FIELD_HEAP_IN_OBJECT :: const SMI_FIELD_HEAP_IN_OBJECT: i32
+ep9_vm::layout::SMI_FIELD_INT32_IN_OBJECT :: const SMI_FIELD_INT32_IN_OBJECT: i32
 ep9_vm::layout::SMI_FIELD_IN_OBJECT :: const SMI_FIELD_IN_OBJECT: i32
+ep9_vm::layout::SMI_FIELD_NUMBER_IN_OBJECT :: const SMI_FIELD_NUMBER_IN_OBJECT: i32
 ep9_vm::layout::SMI_FIELD_OUT_OF_LINE :: const SMI_FIELD_OUT_OF_LINE: i32
 ep9_vm::layout::SMI_KIND_MASK :: const SMI_KIND_MASK: i32
 ep9_vm::layout::SMI_SHIFT :: const SMI_SHIFT: u32
+ep9_vm::layout::SMI_STRING_LENGTH :: const SMI_STRING_LENGTH: i32
+ep9_vm::layout::STRING_CELL_LENGTH :: const STRING_CELL_LENGTH: u32
 ep9_vm::layout::VALIDITY_STATE :: const VALIDITY_STATE: u32
 ep9_vm::layout::VALIDITY_VALID :: const VALIDITY_VALID: u64
 ep9_vm::layout::VALUE_UNDEFINED :: const VALUE_UNDEFINED: u64
@@ -1812,6 +1819,7 @@ ep9_vm::tier::TierWord :: impl core::marker::StructuralPartialEq for TierWord
 ep9_vm::tier::TierWord :: impl core::marker::Sync for TierWord (auto)
 ep9_vm::tier::TierWord :: struct TierWord(_)
 ep9_vm::tier::family_of :: const fn family_of(ep9_bytecode::opcodes::Opcode) -> core::option::Option<Family>
+ep9_vm::tier::named_step_counts :: fn named_step_counts() -> [[u64; 14]; 3]
 ep9_vm::tier::step_counts :: fn step_counts() -> [u64; 256]
 ep9_vm::versions :: mod versions
 ep9_vm::versions::BUILTIN_ABI_VERSION :: const BUILTIN_ABI_VERSION: u32

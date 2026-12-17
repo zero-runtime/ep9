@@ -696,3 +696,60 @@ fn the_head_2_exports_are_the_vm_facts() {
         );
     }
 }
+
+/// The exports of the T1 S6 head 3b paths: the fit rule that native code makes from the 3
+/// checked kinds is `field_rep::handler_fits` for each kind and each class of Value; the header
+/// byte and the string facts on live cells.
+#[test]
+fn the_head_3b_exports_are_the_vm_facts() {
+    use crate::{field_rep::handler_fits, ic::smi, string};
+    let (number, undefined) = (|n: f64| crate::Value::number(n).to_bits(), UNDEFINED);
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let (text, object) = iso
+        .with_cx(|cx| {
+            let g = cx.global();
+            let s = cx.new_string("four")?;
+            cx.set(g, "s", s, true)?;
+            let o = cx.new_object();
+            cx.set(g, "o", o, true)
+        })
+        .map(|_| ["s", "o"].map(|n| iso.global_raw(n).unwrap().to_bits()))
+        .map(|[s, o]| (s, o))
+        .unwrap();
+    let ints = [0, 1, -1, i32::MIN, i32::MAX].map(int32_bits);
+    let doubles = [0.5, -0.0, f64::NAN, f64::INFINITY, -1e300, 5e-324].map(number);
+    let null = crate::Value::NULL.to_bits();
+    let others = [text, object, undefined, null, crate::Value::TRUE.to_bits()];
+    let plain = [layout::SMI_FIELD_IN_OBJECT, layout::SMI_FIELD_OUT_OF_LINE];
+    let checked = [
+        layout::SMI_FIELD_INT32_IN_OBJECT,
+        layout::SMI_FIELD_NUMBER_IN_OBJECT,
+        layout::SMI_FIELD_HEAP_IN_OBJECT,
+    ];
+    let holds = |kind: i32, sets: &[usize]| {
+        plain.contains(&kind)
+            || sets
+                .iter()
+                .any(|&i| kind == checked[i] || kind == checked[i] + 1)
+    };
+    for kind in 0..=layout::SMI_KIND_MASK {
+        for off in [8, 24, layout::SLOTS_DATA as i32, 4096] {
+            let h = kind | off << layout::SMI_SHIFT;
+            for (values, sets) in [(&ints[..], &[0, 1][..]), (&doubles, &[1]), (&others, &[2])] {
+                for &v in values {
+                    assert_eq!(holds(kind, sets), handler_fits(h, v), "kind {kind} {v:#x}");
+                }
+            }
+        }
+    }
+    assert_eq!(layout::SMI_STRING_LENGTH, smi::STRING_LENGTH);
+    assert_eq!(layout::KIND_STRING_LAST + 1, kinds::SYMBOL.get());
+    assert_eq!(string::str_len(text), 4);
+    // SAFETY: the 2 cells are live (globals of `iso`), and `iso` runs nothing.
+    unsafe {
+        let length = word_at(text, layout::STRING_CELL_LENGTH as usize) as u32;
+        assert_eq!(length, 4);
+        let state = (object as usize + layout::GC_STATE_BYTE as usize) as *const u8;
+        assert_eq!(state.read(), object::cell(object).header().gc_state());
+    }
+}
