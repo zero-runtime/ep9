@@ -3,7 +3,7 @@
 Status: the gap ledger of the first cut of the fetch classes and the small globals in
 `crates/ep9_rt` (R40 W2-1, W2-2; the HONO-SET programs 1-73 of W2-3). One row per known
 difference from node v24.22.1 (undici 7.30.1). Paths only (no line cites). The DL rows are
-FETCH-CUT-1 (G1 to G20) and HONO-SET-1 (G21 to G29).
+FETCH-CUT-1 (G1 to G20), HONO-SET-1 (G21 to G29) and SERVE-CUT-1 (G30 to G46).
 
 ## Differences
 
@@ -38,6 +38,23 @@ FETCH-CUT-1 (G1 to G20) and HONO-SET-1 (G21 to G29).
 | G27 | the parts of hono that write a stream: `hono/streaming` (`stream`, `streamText`, `streamSSE`), `hono/compress`, `hono/jsx/streaming` | `ReadableStream`, `TransformStream`, `CompressionStream` | no such globals: the request answers 500 (`ReferenceError`); `renderToReadableStream` throws the same error | with G7. Not in MVP-2 (R40) |
 | G28 | the old body handle of a Request that a new Request took (`h = a.body; b = new Request(a)`), after a read of `b` | unlocked: `h.locked` is false and `h.cancel()` resolves | stays locked: `h.locked` is true and `h.cancel()` rejects `ERR_INVALID_STATE` | none (no use seen: `hono/mount` gives the old Request as the init, and there both reject) |
 | G29 | the other parts of the R40 list: the globals `AbortController`, `File` and `WebSocket`; a TypeScript source file as the entry | present; node strips the types | absent; a SyntaxError (an app is built to JS first). `caches` is absent in node too, so `hono/cache` does the same in both | not in MVP-2 (R40) |
+| G30 | (W4-4, `Ep9.serve`; G30 to G46 compare with `@hono/node-server` 2.1.13; the node side of G43 to G46 was run with the pin v24.22.1; G32, G33, G35 to G37 and G39 to G42 were run on both servers with node v26.15.0, not with the pin v24.22.1: the program and its output are in the evidence of DL SERVE-CUT-1, under the old numbers G21 to G33, 9 less) the first read of `req.headers` | one header is read when the handler asks for it | the whole list is made at the first read; a route that reads none makes none | W4-6, if the profile shows it |
+| G31 | a request body | read from the socket when the handler asks | complete before `fetch` runs (at most `maxBodyBytes`), then a `Uint8Array`; `text()` copies it again | W4-6, if the profile shows it |
+| G32 | the Content-Type of a string body | `text/plain; charset=UTF-8` from the server's fast path | the same: the server writes the exact value `text/plain;charset=UTF-8` with a space; `response.headers` in JS keeps the form with no space, and so does the answer to a HEAD request to a hono GET route (its body is null, not a string; node has the space there) | owner call (the other way is a change of the bench kit) |
+| G33 | a first read of `req.headers` after the answer was sent | works | `TypeError: ep9: the request is closed` | none |
+| G34 | `hostname` | any name; a DNS lookup | an IP address or `localhost` | M4 (DNS) |
+| G35 | the arguments of `fetch` | the request and the node bindings | the request only | none |
+| G36 | a handler that never answers | no time limit of the server; when the client leaves, the connection closes and `req.signal` aborts | no timer runs in the answer phase; when the client leaves, the connection closes, but the handler is not told (`req.signal`: G5) | none |
+| G37 | a body of bytes with no Content-Type | the server adds `Content-Type: text/plain; charset=UTF-8` | no Content-Type is added | none |
+| G38 | `stop()` | `close(callback)` of node's server | gives `undefined`; no way to wait for the end | M4 (`node:http`) |
+| G39 | 2 values of one response header that is not `set-cookie` | one line, joined with `, ` | 2 lines | none |
+| G40 | a Response with a null body | GET: `Transfer-Encoding: chunked` with no bytes; HEAD (hono gives a null body for each GET route): the `Content-Length` of the handler, else no length line | GET: `Content-Length: 0`; HEAD: the same as node | none |
+| G41 | the connection lines of an answer | `Connection: keep-alive` and `Keep-Alive: timeout=5` | no such line (HTTP/1.1 keeps the connection open without one) | none |
+| G42 | the order of the handlers of pipelined requests that come in one read | all handlers start first, then their ticks and jobs run; the answers keep the order of the requests | one handler at a time: it runs, its ticks and jobs run, its answer is ready, then the next one starts (R40 3.4; H40 Decision row 3) | none |
+| G43 | a client that stops reading, and then `stop()` | `close()` drops the connection when the handler ended its answer, so the client gets a part of it; an answer that still streams holds the server with no limit; `closeAllConnections()` ends every connection | the connection stays until the client reads all bytes or leaves, and so does the process; no limit, and no way to force the end | M4 (`node:http`) |
+| G44 | one Response object as the answer to 2 requests | sent again if it was made after `serve()` ran; for one that was made before, the second answer is a 500 | the second answer is a 500 with a report, in both cases | none |
+| G45 | a `Date` header of the handler | sent as it is | dropped; the server writes its own | none |
+| G46 | a handler that throws | a 500 with an empty body and no report; a 504 for an error with the name `TimeoutError` | a 500 with the body `Internal Server Error` and one report on stderr, also for a `TimeoutError` | none |
 
 ## WPT (information, not a gate)
 

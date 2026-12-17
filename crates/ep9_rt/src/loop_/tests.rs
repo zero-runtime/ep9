@@ -672,3 +672,43 @@ fn io_wait_lasts_its_timeout_as_the_condvar_wait() {
         "the median IO wait {ma:?} is not near the median condvar wait {mb:?}"
     );
 }
+
+/// K7 (W4-4, review R2-1): `io_age` counts from the last POLL that looked for OS events. A POLL that
+/// ends on a posted task before that is no look: here each turn posts the next one and takes 20 ms, so
+/// every second POLL is none, and the turn behind it sees an age of 20 ms or more. The turn behind a
+/// look sees less (3 looks, so one slow turn of a busy host does not fail the test).
+#[test]
+fn io_age_counts_from_the_last_look_for_events() {
+    const TURN: Duration = Duration::from_millis(20);
+    struct Posts {
+        lp: Rc<Loop>,
+        ages: Vec<Duration>,
+    }
+    impl TurnHost for Posts {
+        fn run_task(&mut self, _: Task) -> Turn {
+            self.ages.push(self.lp.io_age());
+            if self.ages.len() == 7 {
+                return Turn::Exit(0);
+            }
+            std::thread::sleep(TURN);
+            self.lp.waker().post(Task::Drain);
+            Turn::Continue
+        }
+    }
+    let _guard = abort_guard("io_age_counts_from_the_last_look_for_events", 30);
+    let lp = Rc::new(Loop::new(
+        Box::new(MonotonicClock::new()),
+        Box::new(io_reactor()),
+    ));
+    lp.begin_op();
+    lp.waker().post(Task::Drain);
+    let mut h = Posts {
+        lp: Rc::clone(&lp),
+        ages: Vec::new(),
+    };
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Exit(0));
+    // POLL 1 ends on the first post; POLL 2, 4 and 6 look first.
+    let (looks, none): (Vec<usize>, Vec<usize>) = (1..7).partition(|i| i % 2 == 1);
+    assert!(looks.iter().any(|&i| h.ages[i] < TURN), "{:?}", h.ages);
+    assert!(none.iter().all(|&i| h.ages[i] >= TURN), "{:?}", h.ages);
+}

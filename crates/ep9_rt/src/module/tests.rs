@@ -551,7 +551,7 @@ fn the_boot_script_imports_the_entry_unit_once() {
     )
     .expect("compiles");
     let wrap = ep9_frontend::compile(
-        &wrap_source(),
+        &wrap_source(false),
         SourceOpts::module(),
         CompileOptions::default(),
     )

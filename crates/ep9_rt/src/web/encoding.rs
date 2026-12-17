@@ -191,7 +191,7 @@ pub(super) fn host_encode<'s>(
 }
 
 /// A new Uint8Array of the current realm with `bytes`.
-fn new_uint8_array<'s>(cx: &mut Cx<'s>, bytes: &[u8]) -> JsResult<Local<'s, JsObject>> {
+pub(crate) fn new_uint8_array<'s>(cx: &mut Cx<'s>, bytes: &[u8]) -> JsResult<Local<'s, JsObject>> {
     let len = bytes.len() as u64;
     let ab_proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
     let buffer = cx.allocate_array_buffer(ab_proto, len, None)?;

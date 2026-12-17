@@ -200,6 +200,13 @@ name = "ep9_hints"
 version = "0.0.0"
 
 [[package]]
+name = "ep9_http"
+version = "0.0.0"
+dependencies = [
+ "httparse",
+]
+
+[[package]]
 name = "ep9_intl"
 version = "0.0.0"
 dependencies = [
@@ -252,6 +259,7 @@ dependencies = [
  "ep9_bytecode",
  "ep9_frontend",
  "ep9_heap",
+ "ep9_http",
  "ep9_url",
  "ep9_vm",
  "oxc_resolver",
@@ -382,6 +390,12 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "allocator-api2",
 ]
+
+[[package]]
+name = "httparse"
+version = "1.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "icu_calendar"

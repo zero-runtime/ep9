@@ -224,7 +224,7 @@ thread_local! {
 /// The UTF-8 bytes of the code units `units`: the units themselves for ASCII Latin-1 (`true`:
 /// the bytes are the string, so an equal href can give the string back), else their UTF-8 form
 /// in `buf` (a lone surrogate becomes U+FFFD). `web/fetch/request.rs` uses it too.
-pub(super) fn utf8_of<'a>(units: JsStr<'a>, buf: &'a mut Vec<u8>) -> (&'a [u8], bool) {
+pub(crate) fn utf8_of<'a>(units: JsStr<'a>, buf: &'a mut Vec<u8>) -> (&'a [u8], bool) {
     match units {
         JsStr::Latin1(bytes) if bytes.is_ascii() => (bytes, true),
         JsStr::Latin1(bytes) => {

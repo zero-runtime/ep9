@@ -82,6 +82,8 @@ pub struct Runtime {
     base: PathBuf,
     /// The name of a module entry (the report of a top-level await that never settled).
     main: Option<String>,
+    /// The entry wrapper calls `K.serveMain` (the default-export rule: `RuntimeOptions::port`).
+    serve_main: bool,
     /// The exit status once a turn ended the run; then no turn runs.
     status: Option<u8>,
     trace: Trace,
@@ -108,11 +110,20 @@ impl Runtime {
         trace.mark("isolate");
         isolate.register_host_function("print", 1, globals::print);
         isolate.register_host_function("gc", 0, globals::gc);
+        // The default-export rule is for module files (R40 MD-8); `-e` code has no port.
+        let port = match &opts.entry {
+            Entry::Eval { .. } => None,
+            Entry::File(_) | Entry::Module(_) | Entry::Script(_) => opts.port,
+        };
         isolate
             .with_cx(|cx| {
                 let k = keep::install(cx)?;
                 cjs::install(cx, k)?;
-                globals::install(cx, k)
+                globals::install(cx, k)?;
+                match port {
+                    Some(port) => crate::serve::install_main(cx, k, port),
+                    None => Ok(()),
+                }
             })
             .map_err(|e| RtError::Isolate(format!("the bootstrap failed: {}", e.message)))?;
         let clock: Box<dyn Clock> = match opts.clock {
@@ -156,6 +167,7 @@ impl Runtime {
             terminate: isolate.terminate_handle(),
             vm: RefCell::default(),
             patterns: RefCell::default(),
+            serve: crate::serve::State::default(),
         });
         state::install(Rc::clone(&shared))?;
         trace.mark("bootstrap");
@@ -166,6 +178,7 @@ impl Runtime {
             cwd,
             base,
             main: None,
+            serve_main: port.is_some(),
             status: None,
             trace,
         })
@@ -401,7 +414,7 @@ impl Runtime {
                         RtError::Isolate(format!("the boot script does not compile: {e:?}"))
                     })?;
                 let wrap = ep9_frontend::compile(
-                    &wrap_source(),
+                    &wrap_source(self.serve_main),
                     SourceOpts::module(),
                     CompileOptions::default(),
                 )

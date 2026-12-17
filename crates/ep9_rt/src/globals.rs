@@ -149,6 +149,10 @@ fn clear_timer<'s>(
 ) -> JsResult<Local<'s>> {
     if let Some(id) = id_of(args.get(0)) {
         let rt = shared(cx)?;
+        // The timer of the HTTP servers is not a JS timer.
+        if rt.serve.is_sweep(id) {
+            return Ok(Local::undefined());
+        }
         // The loop drops the id first; then the keep table entry goes.
         if rt.lp.clear_timer(id) {
             let k = keep::of_callee(cx, &args)?;
