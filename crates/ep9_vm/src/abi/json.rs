@@ -105,7 +105,7 @@ impl<'s> Cx<'s> {
     /// change O, so the shape test runs again before each read. A shape that O had at the
     /// start and has again (a property added and deleted, the last one) has the same keys,
     /// attributes and fields. S stays alive (and its id is not reused) while the walk runs: the
-    /// walk holds it in a Rust local, which the conservative stack scan keeps (H10). Its
+    /// walk holds it in a stack slot, which the conservative stack scan keeps (H10). Its
     /// descriptors never change below its count (`shape.rs`), so K, read from S, is the K of
     /// the start.
     ///
@@ -126,8 +126,11 @@ impl<'s> Cx<'s> {
         {
             return Ok(false);
         }
-        // S, held in this Rust local for the whole walk (module docs).
+        // S, held in a stack slot for the whole walk (module docs). A plain local is not enough:
+        // `shape_of` makes S from `ob` and the 32-bit ShapeId, so an optimized build can keep the
+        // id alone, and the stack scan does not see S. The two `black_box(&s)` keep the slot.
         let s = shape::shape_of(ob);
+        core::hint::black_box(&s);
         if shape::is_dictionary(s) {
             return Ok(false);
         }
@@ -164,6 +167,7 @@ impl<'s> Cx<'s> {
             };
             member(self, Self::local(k), Self::local(v))?;
         }
+        core::hint::black_box(&s);
         Ok(true)
     }
 }
@@ -257,7 +261,8 @@ impl<'s> Cx<'s> {
         {
             return Ok(false);
         }
-        // S, held in this Rust local for the whole walk: its ShapeId and its keys stay.
+        // S, held in a stack slot for the whole walk, as in `json_members`: its ShapeId and its
+        // keys stay.
         let s = shape::shape_of(ob);
         if shape::is_dictionary(s) {
             return Ok(false);
@@ -266,6 +271,7 @@ impl<'s> Cx<'s> {
         let Some(text) = shape_cache::json::text_of(self.rt(), s) else {
             return self.json_members(o, |cx, k, v| member(cx, k, None, v));
         };
+        core::hint::black_box(&s);
         call::fast_hit!(13);
         call::fast_hit!(25);
         // EnumerableOwnProperties step 3: the polls of the keys, in one step when the budget
@@ -295,6 +301,7 @@ impl<'s> Cx<'s> {
             };
             member(self, Self::local(k), text.of(key), Self::local(v))?;
         }
+        core::hint::black_box(&s);
         Ok(true)
     }
 }
