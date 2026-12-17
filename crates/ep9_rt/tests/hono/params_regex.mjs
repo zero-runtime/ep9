@@ -23,9 +23,9 @@ async function run(router) {
     '/hex/a0f',
     '/hex/a',
     '/hex/a0f1b',
-    '/en/home',
+    '/en/start',
     '/de',
-    '/fr/home',
+    '/fr/start',
     '/img/%E2%9C%93.png',
   ]) {
     await show(app, path);
