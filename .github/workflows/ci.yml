@@ -319,7 +319,7 @@ jobs:
         with:
           node-version: '24.22.1'
       - run: cargo build --workspace --all-targets --locked
-      - { name: Run cargo test --workspace --locked, env: { EP9_RT_BIN: target/debug/ep9rt }, run: cargo test --workspace --exclude ep9_builtins --exclude ep9_rt --exclude ep9_url --exclude ep9_http --features ep9_vm/fastdiff-hits --locked } # the name m0-exit and m1-exit read; ep9_builtins: the builtins job (CI-BUILDTEST-SHARD); ep9_rt, ep9_url, ep9_http: the rt job; EP9_RT_BIN: the ep9rt of the build step above, for crates/ep9_cli/tests/run.rs; ep9_vm/fastdiff-hits: the feature set of the build step above
+      - { name: Run cargo test --workspace --locked, run: cargo test --workspace --exclude ep9_builtins --exclude ep9_rt --exclude ep9_url --exclude ep9_http --features ep9_vm/fastdiff-hits --locked } # the name m0-exit and m1-exit read; ep9_builtins: the builtins job (CI-BUILDTEST-SHARD); ep9_rt, ep9_url, ep9_http: the rt job; ep9_vm/fastdiff-hits: the feature set of the build step above
       # Spike B's native entry (plan M0 month 2, D21): the ep9_vm `spike-native` tests run
       # native code on every target, Windows x64 included (crates/ep9_vm/src/tests/native.rs).
       # The feature is never in the ep9 graph (dep-guards check 11), so it gets its own build.
@@ -1770,7 +1770,8 @@ jobs:
   # rt-guards.mjs (the 3 crates of the join are plain members; the H40 code rules; the lock,
   # profile and patch rules for crates/ep9c, A1 row E9) and gc-lint.
   # RT-CI-LEGS (2026-12-08): 3 legs per target, one job each, so a target waits only for its
-  # slowest leg. The commands are those of the one job before; each runs in exactly one leg:
+  # slowest leg. The commands are those of the one job before; each runs in exactly one leg (the
+  # run.rs test of ep9_cli, `ep9 run` against ep9rt, runs in all 3, each in its own form):
   #   debug ..... fmt, clippy, rustdoc, cargo test; rt-guards.mjs and gc-lint (linux-x64 only);
   #               the cold.mjs tests
   #   jitless ... clippy and cargo test with --no-default-features
@@ -1841,6 +1842,11 @@ jobs:
         run: cargo rustdoc --locked -p ep9_rt --lib -- -D warnings --document-private-items
       - if: ${{ matrix.leg == 'debug' }}
         run: cargo test --locked -p ep9_rt
+      # `ep9 run` against the ep9rt that the step before built, in each leg. --include-ignored: the
+      # compare test is ignored by default, and it fails with no EP9_RT_BIN.
+      - if: ${{ matrix.leg == 'debug' }}
+        env: { EP9_RT_BIN: target/debug/ep9rt }
+        run: cargo test --locked -p ep9_cli --test run -- --include-ignored
       - name: rt-guards.mjs and hono-vendor.mjs (self-test, then the checks)
         if: ${{ !cancelled() && matrix.target.name == 'linux-x64' && matrix.leg == 'debug' }}
         run: node .github/scripts/rt-guards.mjs --self-test && node .github/scripts/rt-guards.mjs && node .github/scripts/hono-vendor.mjs --self-test && node .github/scripts/hono-vendor.mjs
@@ -1857,9 +1863,17 @@ jobs:
         run: cargo clippy --locked -p ep9_rt --all-targets --no-default-features -- -D warnings
       - if: ${{ matrix.leg == 'jitless' }}
         run: cargo test --locked -p ep9_rt --no-default-features
+      - if: ${{ matrix.leg == 'jitless' }}
+        env: { EP9_RT_BIN: target/debug/ep9rt }
+        run: cargo test --locked -p ep9_cli --no-default-features --test run -- --include-ignored
       # The release leg.
       - if: ${{ matrix.leg == 'release' }}
         run: cargo test --locked -p ep9_rt --release
+      # The release `ep9 run` (fat LTO, panic = "abort": the form that ships) is tested only here.
+      # It is one more fat-LTO link: read the leg time again on the first run (rule 25).
+      - if: ${{ matrix.leg == 'release' }}
+        env: { EP9_RT_BIN: target/release/ep9rt }
+        run: cargo test --locked -p ep9_cli --release --test run -- --include-ignored
       # crates/ep9_inspector (lane L4 item C2-a): its own workspace, so the root
       # Cargo.lock does not change. The session model tests, and the self-test of the scripted
       # CDP harness tools/cdp: it drives node 24.22.1 --inspect-brk (set up above) through the

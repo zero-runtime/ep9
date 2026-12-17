@@ -9,16 +9,22 @@
 //! crates/ep9_rt/tests/hono/*.mjs                   the HONO-SET programs
 //! ```
 //!
-//! with the directives of `crates/ep9_rt/tests/e2e.rs` (`exit: N`, `stderr: TEXT`). With the env
-//! var `EP9_RT_BIN` (the path of an `ep9rt` binary, from the repo root if it is relative) each
-//! hono program also runs through that binary, and stdout, stderr and the exit status must be
-//! equal. CI sets it in the build + test job, after the build of the workspace.
+//! with the directives of `crates/ep9_rt/tests/e2e.rs` (`exit: N`, `stderr: TEXT`). One more test
+//! runs each hono program through `ep9 run` and through an `ep9rt` binary: stdout, stderr and the
+//! exit status must be equal. A test of this crate cannot build `ep9rt`, so that test is ignored by
+//! default, and it fails with no env var `EP9_RT_BIN` (the path of the binary, from the repo root if
+//! it is relative). The rt job of CI runs it in each leg (debug, jitless, release):
+//!
+//! ```text
+//! cargo build --locked -p ep9_rt --bin ep9rt
+//! EP9_RT_BIN=target/debug/ep9rt cargo test --locked -p ep9_cli --test run -- --include-ignored
+//! ```
 //!
 //! Limits, so no test waits for ever: a child process is killed after 120 s; a socket has 10 s for
 //! each read and write. Every child gets its own `PORT` (0: a free port, if the test says no other
 //! one), so no test binds port 3000.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -206,32 +212,40 @@ fn the_programs_of_ep9rt_give_the_same_results() {
     println!("{} programs passed", files.len());
 }
 
-#[test]
-fn the_hono_programs_give_the_same_results() {
+fn hono_programs() -> Vec<PathBuf> {
     let files = programs(&rt_tests().join("hono"));
     assert!(files.len() >= MIN_HONO, "{} programs", files.len());
-    let ep9rt = std::env::var_os("EP9_RT_BIN")
-        .map(|p| Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(p));
-    let failures = par_check(&files, |f| {
-        let got = run(ep9_bin(), &["run"], f);
-        let mut errs = check(f, &got);
-        if let Some(bin) = &ep9rt {
-            let want = run(bin, &[], f);
-            if got != want {
-                errs.push(format!(
-                    "{}: ep9 run and ep9rt differ\n--- ep9 run\n{got:?}\n--- ep9rt\n{want:?}",
-                    f.display()
-                ));
-            }
-        }
-        errs
-    });
+    files
+}
+
+#[test]
+fn the_hono_programs_give_the_same_results() {
+    let files = hono_programs();
+    let failures = par_check(&files, |f| check(f, &run(ep9_bin(), &["run"], f)));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     println!("{} hono programs passed", files.len());
-    match ep9rt {
-        Some(bin) => println!("each is equal to {}", bin.display()),
-        None => println!("skip: EP9_RT_BIN is not set, so only the .out files were compared"),
-    }
+}
+
+#[test]
+#[ignore = "needs EP9_RT_BIN, the path of an ep9rt of the same build"]
+fn ep9_run_is_equal_to_ep9rt_on_the_hono_programs() {
+    let bin = std::env::var_os("EP9_RT_BIN").expect("EP9_RT_BIN: the path of an ep9rt binary");
+    let bin = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(bin);
+    let files = hono_programs();
+    let failures = par_check(&files, |f| {
+        let (got, want) = (run(ep9_bin(), &["run"], f), run(&bin, &[], f));
+        if got == want {
+            return Vec::new();
+        }
+        vec![format!(
+            "{}: ep9 run and ep9rt differ\n--- ep9 run\n{got:?}\n--- ep9rt\n{want:?}",
+            f.display()
+        )]
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!("{} programs: equal to {}", files.len(), bin.display());
 }
 
 // ---- the command line --------------------------------------------------------------------------
@@ -397,9 +411,27 @@ fn get(port: u16, path: &str) -> String {
     s.set_write_timeout(Some(SOCKET)).expect("a write timeout");
     s.write_all(format!("GET {path} HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").as_bytes())
         .expect("a write");
-    let mut text = String::new();
-    s.read_to_string(&mut text).expect("the answer");
-    text
+    // To the end of the connection. A reset counts as the end, as in the harness of ep9rt
+    // (crates/ep9_rt/tests/serve.rs `rest`): /stop ends the process before ep9 closes the socket,
+    // and the OS may then send a reset (Windows).
+    let mut answer = Vec::new();
+    let mut part = [0; 4096];
+    loop {
+        match s.read(&mut part) {
+            Ok(0) => break,
+            Ok(n) => answer.extend_from_slice(&part[..n]),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                ) =>
+            {
+                break;
+            }
+            Err(e) => panic!("no end of the answer: {e}"),
+        }
+    }
+    String::from_utf8(answer).expect("UTF-8")
 }
 
 /// Kills the process (a test that failed leaves none).
