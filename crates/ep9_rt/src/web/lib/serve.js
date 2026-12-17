@@ -24,8 +24,9 @@
 //  settle(token, v)          the value of that promise
 //  failed(token, what, e)    its rejection
 //  serveDefault(fetch, owner, port)   the default-export rule (ep9rt --port)
+//  forget(id)                the server `id` is stopped and its last connection closed
 //
-// `dispatch`, `settle` and `failed` are reached through K.mods["ep9:serve"], so user code can
+// The record functions other than `Ep9` are reached through K.mods["ep9:serve"], so user code can
 // call them: a token that is no token is a TypeError of the host functions.
 (function (n) {
   'use strict';
@@ -122,6 +123,10 @@
     return start(fetch, owner, port, '127.0.0.1', 1048576, 60000, 5000).port;
   }
 
+  function forget(id) {
+    delete servers[id];
+  }
+
   const Ep9 = {
     serve(options) {
       if (!isObject(options)) throw new TypeErrorCtor('Ep9.serve: the options must be an object');
@@ -149,5 +154,5 @@
     },
   };
 
-  return { __proto__: null, Ep9, dispatch, settle, failed, serveDefault };
+  return { __proto__: null, Ep9, dispatch, settle, failed, serveDefault, forget };
 });

@@ -1072,8 +1072,9 @@ fn arm_sweep(rt: &Shared) {
 }
 
 /// The sweep timer: ends the connections whose time is over (408 for a request that did not come in
-/// time); with no server left the timer goes. Rust only.
-pub(crate) fn sweep(rt: &Shared) {
+/// time); with no server left the timer goes. Rust only. Gives the servers that left since the last
+/// call, for [`forget`].
+pub(crate) fn sweep(rt: &Shared) -> Vec<u32> {
     let mut http = rt.serve.http().borrow_mut();
     if http.least_timeout().is_none()
         && let Some((id, _)) = rt.serve.sweep.take()
@@ -1088,4 +1089,18 @@ pub(crate) fn sweep(rt: &Shared) {
             rt.lp.net_finish(id);
         }
     });
+    http.take_gone()
+}
+
+/// The lib forgets the servers `gone`: their `fetch` functions and options can be collected. A
+/// record that user code broke changes nothing here.
+pub(crate) fn forget<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, gone: &[u32]) -> JsResult<()> {
+    for &sid in gone {
+        let sid = Local::number(f64::from(sid));
+        let r = entry(cx, k, "forget").and_then(|f| cx.call(f, Local::undefined(), &[sid]));
+        if let Err(t) = r {
+            cx.catch_exception(t)?;
+        }
+    }
+    Ok(())
 }

@@ -385,30 +385,33 @@ fn s5_one_write_for_a_batch() {
     assert_eq!(r.flushes, 1);
 }
 
-/// S6: a stopped server lets go of its options object (and so of its `fetch` function) after its last
-/// connection: here, and while the run goes on.
+/// S6: a stopped server lets go of its options object (and so of its `fetch` function) at the sweep
+/// after its last connection, while the run goes on. A server that still listens keeps it.
 #[test]
-#[ignore = "fails until its fix: the review of W4-4, finding A-F7"]
 fn s6_a_stopped_server_is_garbage() {
     let r = run(
         "const make = () => {
            const o = { port: 0, idleTimeoutMs: 40, fetch: () => new Response('x') };
            return [Ep9.serve(o), new WeakRef(o)];
          };
-         const refs = [];
-         {
-           const all = Array.from({ length: 10 }, make);
-           for (const [s, ref] of all) { refs.push(ref); }
-           for (const [s] of all) s.stop();
-         }
+         // The values leave with the frame of this function.
+         const stopped = (n) => {
+           const all = Array.from({ length: n }, make);
+           all.forEach(([s]) => s.stop());
+           return all.map(([, ref]) => ref);
+         };
+         const [live, liveRef] = make();
+         const refs = stopped(10);
          const alive = () => refs.filter((r) => r.deref() !== undefined).length;
-         for (let i = 0; i < 100 && alive() > 1; i++) {
+         let left = 10;
+         for (let i = 0; i < 100 && left > 0; i++) {
            await new Promise((resolve) => setTimeout(resolve, 10));
            gc();
+           left = alive();
          }
-         // 1: a value that the loop above can still hold in a register.
-         print(alive() <= 1 ? 'gone' : `${alive()} alive`);",
+         print(left, liveRef.deref() !== undefined);
+         live.stop();",
         no_client,
     );
-    assert_eq!((r.status, r.out.as_str()), (0, "gone\n"));
+    assert_eq!((r.status, r.out.as_str()), (0, "0 true\n"));
 }

@@ -397,7 +397,7 @@ fn a_stale_request_name_gives_nothing() {
 
 /// H2: `stop_server` closes the idle connections; a request in flight, and one that is half read, is
 /// the last one of its connection; a stopping server takes no new connection and leaves with its
-/// last connection; then its id is free.
+/// last connection; then its id is free, and `take_gone` gives it once, unless a new server has it.
 #[test]
 fn a_stopping_server_drains() {
     let mut b = Bare::new();
@@ -434,7 +434,12 @@ fn a_stopping_server_drains() {
         b.http.closed(id);
     }
     assert!(b.http.least_timeout().is_none(), "the server left");
+    assert_eq!(b.http.take_gone(), [b.sid]);
+    assert!(b.http.take_gone().is_empty());
     assert_eq!(b.http.add_server(options(Limits::default())), b.sid);
+    b.http.stop_server(b.sid, &mut |_| {});
+    assert_eq!(b.http.add_server(options(Limits::default())), b.sid);
+    assert!(b.http.take_gone().is_empty(), "a new server has the id");
 }
 
 /// H3: the idle timer closes with no bytes; the header timer runs from the first byte of a head

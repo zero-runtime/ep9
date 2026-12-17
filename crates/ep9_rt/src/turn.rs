@@ -399,10 +399,14 @@ impl<'a> VmHost<'a> {
 impl TurnHost for VmHost<'_> {
     fn run_task(&mut self, task: Task) -> Turn {
         match task {
-            // The timer of the HTTP servers: Rust only, so no drain.
+            // The timer of the HTTP servers: Rust only, so no drain. Only a server that ended
+            // since the last one needs a turn.
             Task::Timer(id) if self.shared.serve.is_sweep(id) => {
-                serve::sweep(&self.shared);
-                Turn::Continue
+                let gone = serve::sweep(&self.shared);
+                if gone.is_empty() {
+                    return Turn::Continue;
+                }
+                self.turn(|cx, k| serve::forget(cx, k, &gone))
             }
             Task::Timer(id) => {
                 // A timer that runs once left the loop's table: its entry goes before the call.

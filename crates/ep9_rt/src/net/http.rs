@@ -241,6 +241,8 @@ pub(crate) struct Http {
     servers: Vec<Option<Server>>,
     /// By connection id - 1 (the net ids: `net/mod.rs`).
     conns: Vec<Slot>,
+    /// The ids of the servers that left since the last [`Http::take_gone`].
+    gone: Vec<u32>,
 }
 
 impl Http {
@@ -308,7 +310,17 @@ impl Http {
             && s.as_ref().is_some_and(|s| s.stopping && s.conns == 0)
         {
             *s = None;
+            if !self.gone.contains(&sid) {
+                self.gone.push(sid);
+            }
         }
+    }
+
+    /// The ids of the servers that left since the last call and that no new server has.
+    pub(crate) fn take_gone(&mut self) -> Vec<u32> {
+        let mut gone = std::mem::take(&mut self.gone);
+        gone.retain(|&sid| matches!(self.servers.get(sid as usize), Some(None)));
+        gone
     }
 
     /// The smaller timeout of all servers; `None` when there is no server.
