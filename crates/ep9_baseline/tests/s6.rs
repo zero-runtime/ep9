@@ -16,8 +16,8 @@
 mod common;
 
 use common::{
-    CONTEXT_LOADS, CORPUS, GLOBAL_LOADS, IC_CELL_MAX, IC_METHODS, IC_SITES_MAX, IC_STATES, INT32,
-    Jit, KEYED_ELEMENTS, NUMBER_EDGES, Unit, request, unit,
+    CONTEXT_LOADS, CORPUS, GLOBAL_LOADS, IC_CELL_MAX, IC_SITES_MAX, IC_STATES, INT32, Jit,
+    KEYED_ELEMENTS, NUMBER_EDGES, Unit, request, unit,
 };
 use ep9_baseline::ops::{self, R};
 use ep9_baseline::{
@@ -36,7 +36,6 @@ fn the_run_programs_hold_each_inline_opcode() {
     for src in [
         INT32,
         IC_STATES,
-        IC_METHODS,
         CONTEXT_LOADS,
         KEYED_ELEMENTS,
         NUMBER_EDGES,
@@ -215,14 +214,6 @@ fn the_site_sizes() {
             56,
             88,
         ),
-        row(
-            "a method load",
-            "function f(o) { return o.a(); }",
-            O::GetNamedPropertyStar,
-            1,
-            120,
-            193,
-        ),
         row("the call form", load, O::GetNamedProperty, 0, 28, 33),
         row(
             "a - b",
@@ -290,9 +281,9 @@ fn the_site_sizes() {
 }
 
 #[test]
-fn the_size_of_the_prototype_path() {
-    let u = unit("function f(o) { return o.a(); }");
-    for (arch, want) in [(Arch::A64, 64), (Arch::X64, 105)] {
+fn the_size_of_the_prototype_block() {
+    let u = unit("function f(o) { return o.a; }");
+    for (arch, want) in [(Arch::A64, 72), (Arch::X64, 114)] {
         let size = |on: bool| {
             let mut r = request(&u.functions[1], arch, DataReg::Vector);
             if !on {
@@ -560,58 +551,5 @@ fn head_3b_the_shared_tail() {
         let (step, load) = (off(Opcode::Mod), off(Opcode::GetNamedProperty));
         let got = [nth(step, 0), nth(step, 1), nth(load, 1), rows.len() - 1].map(size);
         assert_eq!(got, want, "{arch:?} {control:?}");
-    }
-}
-
-/// The form of each named load of a function, in text order: `m` (the method form, which has
-/// the prototype path) or `d` (the data form).
-#[test]
-fn head_3b_the_method_sites() {
-    let forms = |src: &str| -> String {
-        let u = unit(src);
-        let f = &u.functions[1];
-        let r = request(f, Arch::A64, DataReg::Vector);
-        let mut plain = r;
-        plain.layout.ic.proto = None;
-        let tables = [r, plain].map(|r| translate(&r).expect("translates").sites);
-        let [with, without] = [0, 1].map(|i| SiteTable::parse(&tables[i]).expect("sites"));
-        Instructions::new(&f.bytecode)
-            .map(|i| i.expect("decodes"))
-            .filter(|i| {
-                let op = i.opcode;
-                op == Opcode::GetNamedProperty || op == Opcode::GetNamedPropertyStar
-            })
-            .map(|i| {
-                let pc = |t: &SiteTable, off| t.pc_of(off).expect("a site");
-                let size = |t| pc(t, i.next_offset()) - pc(t, i.offset);
-                if size(&with) > size(&without) {
-                    'm'
-                } else {
-                    'd'
-                }
-            })
-            .collect()
-    };
-    for (body, want) in [
-        ("o.a;", "d"),
-        ("return o.a();", "m"),
-        ("return o.a(o.b, o.c) + o.d;", "mddd"),
-        ("return o.a.b();", "dm"),
-        ("return o.a(p.b());", "mm"),
-        // A jump between the load and the call.
-        ("return o.a(p ? 1 : p.b);", "md"),
-        // The callee is no property of the receiver.
-        ("const g = o.a; return g();", "d"),
-        // A spread call.
-        ("return o.a(...p);", "d"),
-        ("return new o.a(p);", "d"),
-        // The same register, written again before the call.
-        ("o.a + o.b; return o[p]();", "dd"),
-    ] {
-        assert_eq!(
-            forms(&format!("function f(o, p) {{ {body} }}")),
-            want,
-            "{body}"
-        );
     }
 }
