@@ -1131,7 +1131,7 @@ fn the_head_2_path_is_what_runs() {
         for &(name, f, warm, calls, real, changed, edit) in rows {
             let src = format!(
                 "{f}
-                 const r = [];
+                 var r = [];
                  function go(...a) {{ try {{ const v = f(...a);
                    r.push(v && v.join ? v.join('/') : '' + v); }} catch (e) {{ r.push(e.name); }} }}
                  {warm} r.length = 0; {calls} r.join();"
