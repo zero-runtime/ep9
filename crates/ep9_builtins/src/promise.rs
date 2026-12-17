@@ -267,15 +267,15 @@ fn invoke<'s>(
     cx.call(f, v, args)
 }
 
-/// CreateDataPropertyOrThrow(list, ToString(index), v) on an internal list array.
+/// CreateDataPropertyOrThrow(list, ToString(index), v) on an internal list array: a store into its
+/// dense elements, with no key.
 fn list_set<'s>(
     cx: &mut Cx<'s>,
     list: Local<'s, JsObject>,
     index: f64,
     v: impl Into<Local<'s>>,
 ) -> JsResult<()> {
-    let key = cx.to_property_key(Local::number(index))?;
-    cx.create_data_property_or_throw(list, key, v)
+    cx.create_data_property_index_or_throw(list, index as u64, v)
 }
 
 /// SpeciesConstructor(O, defaultConstructor) (§7.3.22).
@@ -446,7 +446,7 @@ fn count_down<'s>(cx: &mut Cx<'s>, remaining: Local<'s, JsObject>) -> JsResult<f
     Ok(n)
 }
 
-/// Set remainingElementsCount.[[Value]] to remainingElementsCount.[[Value]] + 1.
+/// `remainingElementsCount.[[Value]] + 1`, stored.
 fn count_up<'s>(cx: &mut Cx<'s>, remaining: Local<'s, JsObject>) -> JsResult<()> {
     let n = rec_get(cx, remaining, 0)?.as_number().unwrap_or(0.0);
     rec_set(cx, remaining, 0, Local::number(n + 1.0))

@@ -1923,7 +1923,7 @@ impl GenRegs {
 /// A new ELEMENTS cell of the `N` Values `v`: [`new_list`] and its stores in one step, with one
 /// E2 mode test for all of them (`arguments::InitStores`). The records of `jobs.rs` use it.
 /// GC point: `v` lives in Rust locals (CSS).
-#[inline]
+#[inline(always)]
 pub(crate) fn new_list_of<const N: usize>(rt: &Runtime, v: [u64; N]) -> u64 {
     let c = rt.alloc(kind::ELEMENTS, elems::DATA + 8 * N);
     let put = crate::arguments::InitStores::new();

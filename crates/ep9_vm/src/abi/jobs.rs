@@ -172,6 +172,9 @@ impl<'s> Cx<'s> {
             return None;
         }
         let next = object::list_get(head, job::NEXT);
+        // The job is dead once it ran, but a minor GC reads a dead old cell that it remembers: with
+        // this link it would keep each job queued behind this one, and what those jobs hold.
+        object::list_set(rt, head, job::NEXT, UNDEFINED);
         rt.jobs.set_queue_head(next);
         if next == UNDEFINED {
             rt.jobs.set_queue_tail(UNDEFINED);
@@ -313,13 +316,17 @@ impl<'s> Cx<'s> {
     }
 
     /// The Job of NewPromiseReactionJob (§27.2.2.1) for the Fulfill or the Reject half of a
-    /// reaction: `r` is that job (`jobs::Reaction::into_job`). Steps 2-4: the job's realm is GetFunctionRealm(handler) when the
-    /// handler is not empty (else null: the current realm), so the job runs there
-    /// (`realm::switch`), and an error that it makes before the handler runs (a RangeError of
-    /// `call::call_with` while it pushes a bound handler's arguments) is that realm's (X-R2-1).
-    /// The realm of the checkpoint is current again after the job, also after a throw.
+    /// reaction: `r` is that job (`jobs::Reaction::into_job`). Steps 2-4: the job's realm is
+    /// GetFunctionRealm(handler) when the handler is not empty (else null: the current realm),
+    /// so the job runs there (`realm::switch`), and an error that it makes before the handler
+    /// runs (a RangeError of `call::call_with` while it pushes a bound handler's arguments) is
+    /// that realm's (X-R2-1). The realm of the checkpoint is current again after the job, also
+    /// after a throw.
     fn promise_reaction_job(&mut self, r: Reaction, reject: bool) -> JsResult<()> {
         let argument = Self::local::<JsValue>(r.get(reaction::ARGUMENT));
+        // The reaction of a promise that was pending for long is an old cell, its argument is
+        // new: the reason of `dequeue`.
+        r.set(self.rt(), reaction::ARGUMENT, UNDEFINED);
         if r.get(reaction::REJECT) == crate::frame::int32_bits(reaction::FINALLY) {
             // The reaction of a fast `finally` (`Cx::promise_finally_fast`): its job runs in
             // the realm of `finally`, not in the realm of onFinally.
@@ -968,8 +975,8 @@ impl<'s> Cx<'s> {
     }
 
     /// The guard of step 1.a of PROMISE-RESOLVE-FAST ([`Cx::promise_resolve`]): true if
-    /// Get(`x`, "constructor") gives the current realm's %Promise% with no JS run. The human
-    /// fast paths are on, `x` is a promise whose `[[Prototype]]` is the current realm's
+    /// Get(`x`, "constructor") of the promise `x` gives the current realm's %Promise% with no JS
+    /// run. The human fast paths are on, and the `[[Prototype]]` of `x` is the current realm's
     /// %Promise.prototype% with no own `constructor` (a promise is an ordinary object, so the
     /// Get reads the prototype's), and %Promise.prototype% has an own data property
     /// `constructor` whose value is the current realm's %Promise%. These are the first 2
@@ -979,8 +986,9 @@ impl<'s> Cx<'s> {
     /// with the fast paths off. The places that it found serve the next call
     /// (`jobs::PromiseCache`). Not a GC point; runs no JS.
     fn promise_constructor_is_intrinsic(&self, x: Local<'s, JsObject>) -> bool {
+        debug_assert!(self.is_promise(x));
         let rt = self.rt();
-        if !call::human_fast_paths(rt) || !self.is_promise(x) {
+        if !call::human_fast_paths(rt) {
             return false;
         }
         let cache = rt.jobs.promise_cache();
@@ -1005,7 +1013,8 @@ impl<'s> Cx<'s> {
             Some((v, a)) if a & attr::ACCESSOR == 0 && v == ctor
         );
         if holds {
-            rt.jobs.promise_cache().fill(rt);
+            cache.note_plain(s);
+            cache.fill(rt);
         }
         holds
     }
@@ -1165,7 +1174,8 @@ impl<'s> Cx<'s> {
             _ => false,
         };
         if holds {
-            rt.jobs.promise_cache().fill(rt);
+            cache.note_plain(s);
+            cache.fill(rt);
         }
         holds
     }

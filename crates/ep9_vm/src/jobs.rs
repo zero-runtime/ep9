@@ -366,7 +366,7 @@ pub(crate) mod job {
 /// each `then`, `await` and `Promise.resolve`.
 ///
 /// ```text
-///   a promise x ──shape == first_shape──> no own property, and its prototype is
+///   a promise x          shape == plain       ──> no own property, and its prototype is
 ///   %Promise.prototype%  shape == proto_shape ──> field `constructor`, field `then`
 ///   %Promise%            shape == ctor_shape  ──> field `@@species` (an accessor pair)
 /// ```
@@ -385,6 +385,10 @@ pub(crate) mod job {
 pub(crate) struct PromiseCache {
     /// The shape of a new promise whose prototype is %Promise.prototype% (undefined: not known).
     first_shape: Cell<u64>,
+    /// The shape of the last promise whose guards held by lookup and that has no own property,
+    /// or `first_shape` (a promise can be made before the cache was emptied, so a guard cannot
+    /// wait for the next new promise).
+    plain: Cell<u64>,
     proto: Cell<u64>,
     /// The shape of `proto` at the last fill (undefined: no fill).
     proto_shape: Cell<u64>,
@@ -413,6 +417,7 @@ impl PromiseCache {
     const fn new() -> PromiseCache {
         PromiseCache {
             first_shape: Cell::new(UNDEFINED),
+            plain: Cell::new(UNDEFINED),
             proto: Cell::new(UNDEFINED),
             proto_shape: Cell::new(UNDEFINED),
             constructor: Cell::new(Place::NONE),
@@ -425,9 +430,10 @@ impl PromiseCache {
     }
 
     /// The cells that hold a cell of the heap.
-    fn roots(&self) -> [&Cell<u64>; 5] {
+    fn roots(&self) -> [&Cell<u64>; 6] {
         [
             &self.first_shape,
+            &self.plain,
             &self.proto,
             &self.proto_shape,
             &self.ctor,
@@ -511,16 +517,25 @@ impl PromiseCache {
         let s = shape::initial_shape(rt, proto, kind::SLOT_OBJECT, 0);
         if proto == builtins::intrinsic(rt, IntrinsicId::PromisePrototype) {
             self.first_shape.set(s);
+            self.plain.set(s);
         }
         s
     }
 
-    /// True if the promise `p` has the shape of a new promise of the current realm's %Promise%:
-    /// no own property, and the prototype %Promise.prototype%. False says nothing here and in
-    /// the next tests: the caller looks the property up.
+    /// Notes the shape `s` of a promise whose prototype is the current realm's
+    /// %Promise.prototype%, if the promise has no own property.
+    pub fn note_plain(&self, s: u64) {
+        if !shape::is_dictionary(s) && shape::count(s) == 0 {
+            self.plain.set(s);
+        }
+    }
+
+    /// True if the promise `p` has the shape of a promise that has no own property and the
+    /// prototype %Promise.prototype% of the current realm. False says nothing here and in the
+    /// next tests: the caller looks the property up.
     #[inline]
     pub fn is_plain(&self, p: u64) -> bool {
-        shape::shape_of(p) == self.first_shape.get()
+        shape::shape_of(p) == self.plain.get()
     }
 
     /// True if %Promise.prototype% has the data property `constructor` with the value %Promise%.

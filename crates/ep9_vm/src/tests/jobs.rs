@@ -1149,8 +1149,19 @@ fn the_promise_cache_is_a_root_until_it_is_emptied() {
                     let proto = cx.new_object();
                     let rt = cx.inner().rt();
                     load_intrinsic(rt, IntrinsicId::PromisePrototype, proto.bits());
-                    let p = cx.new_promise(proto);
-                    assert!(rt.jobs.promise_cache().is_plain(p.bits()));
+                    let (p, named) = (cx.new_promise(proto), cx.new_promise(proto));
+                    cx.set(named, "x", Local::undefined(), true)?;
+                    let cache = rt.jobs.promise_cache();
+                    let plain = |of: Local<'_, JsObject>| {
+                        cache.note_plain(crate::shape::shape_of(of.bits()));
+                        (cache.is_plain(p.bits()), cache.is_plain(named.bits()))
+                    };
+                    assert!(cache.is_plain(p.bits()), "from the new promise");
+                    // A promise made before the cache was emptied.
+                    crate::jobs::clear_realm_caches(rt);
+                    assert_eq!(plain(named), (false, false));
+                    assert_eq!(plain(p), (true, false));
+                    cx.new_promise(proto);
                     load_intrinsic(rt, IntrinsicId::PromisePrototype, UNDEFINED);
                     Ok(rt.heap.new_weak(crate::runtime::val(proto.bits())))
                 })
@@ -1174,4 +1185,37 @@ fn the_promise_cache_is_a_root_until_it_is_emptied() {
             iso.verify_heap().unwrap();
         });
     }
+}
+
+/// A job that ran holds neither the next job nor (a reaction) its argument: its cell can be old,
+/// and a minor GC keeps what a dead old cell that it remembers holds.
+#[test]
+fn a_job_that_ran_lets_go_of_the_queue() {
+    use crate::jobs::{job, reaction};
+    each(|iso, label| {
+        iso.with_cx(|cx| {
+            let print = cx.global_binding("print")?.expect("print");
+            let proto = cx.new_object();
+            let p = cx.new_promise(proto);
+            cx.perform_promise_then(p, print, Local::undefined(), None);
+            cx.fulfill_promise(p, Local::int32(1));
+            queue_prints(cx, &["2", "3"])?;
+            let first = cx.inner().rt().jobs.queue_head();
+            let second = crate::object::list_get(first, job::NEXT);
+            let held = |j: u64, i: usize| crate::object::list_get(j, i);
+            assert_ne!(held(second, job::NEXT), UNDEFINED);
+            assert_ne!(held(first, reaction::ARGUMENT), UNDEFINED);
+            cx.perform_microtask_checkpoint()?;
+            assert_eq!(take_output(), ["1", "2", "3"], "{label}");
+            for (j, i) in [
+                (first, job::NEXT),
+                (first, reaction::ARGUMENT),
+                (second, job::NEXT),
+            ] {
+                assert_eq!(held(j, i), UNDEFINED, "{label}: entry {i}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    });
 }
