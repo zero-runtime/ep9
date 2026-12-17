@@ -1,0 +1,2 @@
+host	runs	req_per_s	us	user_us	kernel_us	kinstr_u	kinstr_k
+arm64	6	141561	7.06	0.63	6.41	2.9	22.2
