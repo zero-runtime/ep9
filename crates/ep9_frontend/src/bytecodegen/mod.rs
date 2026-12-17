@@ -34,7 +34,7 @@
 //! | G11 | Unsupported constructs fail the whole unit with [`CodegenError::Unsupported`] (async generators, `for await`, top-level `await`, class auto-accessors, decorators, ...) | No silent wrong code |
 //! | G12 | `FunctionMeta::source_start..source_end` is the function's `[[SourceText]]` (§15.4-§15.7): the function node for a declaration, an expression and an arrow; the MethodDefinition without `static` for a class method or accessor; the property for an object literal method or accessor; the Class for a class constructor, the default one too ([`SourceTexts`]). The scope pass span (`FunctionInfo::span`) stays the function node: throw and statement positions use it | `Function.prototype.toString` copies the range (M6-P2 FN-SMALL); positions do not move |
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 
 use ep9_bytecode::{
@@ -1074,8 +1074,9 @@ impl<'a> FnGen<'a, '_> {
         // functionsToInitialize: walk the declarations backwards, keep the first of each name,
         // and put it in front.
         let mut functions: Vec<(BindingId, crate::scope::FunctionId)> = Vec::new();
+        let mut seen: HashSet<BindingId> = HashSet::new();
         for &(b, f) in root_info.hoisted_functions.iter().rev() {
-            if functions.iter().all(|&(seen, _)| seen != b) {
+            if seen.insert(b) {
                 functions.push((b, f));
             }
         }
@@ -1084,17 +1085,18 @@ impl<'a> FnGen<'a, '_> {
         // that only Annex B made (the scope pass gives it the block function's span) is not a
         // `var` of the eval code: it gets no DeclareEvalVar.
         let mut annex: Vec<BindingId> = Vec::new();
-        let mut annex_only: Vec<BindingId> = Vec::new();
+        let mut annex_seen: HashSet<BindingId> = HashSet::new();
+        let mut annex_only: HashSet<BindingId> = HashSet::new();
         for b in self.sa.bindings() {
             let Some(var) = b.annex_b_var else { continue };
             if self.binding(var).scope != root {
                 continue;
             }
-            if !annex.contains(&var) {
+            if annex_seen.insert(var) {
                 annex.push(var);
             }
-            if self.binding(var).span == b.span && !annex_only.contains(&var) {
-                annex_only.push(var);
+            if self.binding(var).span == b.span {
+                annex_only.insert(var);
             }
         }
         let vars: Vec<BindingId> = root_info
@@ -1148,6 +1150,9 @@ impl<'a> FnGen<'a, '_> {
             self.release(m);
             self.eval_annex_b.push((var, flag));
         }
+        // For the binary search of `store_annex_b_var` (stmt.rs). The calls above are in the
+        // order of `annex`.
+        self.eval_annex_b.sort_unstable_by_key(|&(var, _)| var);
         Ok(())
     }
 }

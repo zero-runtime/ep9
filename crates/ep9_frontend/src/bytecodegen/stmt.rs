@@ -264,7 +264,8 @@ impl<'a> FnGen<'a, '_> {
 
     /// genv.SetMutableBinding(F, fobj, false) for an Annex B var binding.
     fn store_annex_b_var(&mut self, var: BindingId) {
-        if let Some(&(_, flag)) = self.eval_annex_b.iter().find(|&&(v, _)| v == var) {
+        if let Ok(i) = self.eval_annex_b.binary_search_by_key(&var, |&(v, _)| v) {
+            let (_, flag) = self.eval_annex_b[i];
             // Sloppy eval code (B.3.2.3 step ii.2.g.ii): the var binding is in the caller's
             // variable environment, and only if DeclareEvalAnnexBFunction made it (`flag`).
             let m = self.mark();

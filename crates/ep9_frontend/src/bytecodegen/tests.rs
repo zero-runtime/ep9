@@ -3902,3 +3902,131 @@ fn module_requests_of_exported_imports() {
         import.expect("ns is imported").cell
     );
 }
+
+// ---- The declarations of sloppy eval code (`declare_eval_bindings`) ----
+
+/// The `DeclareEval*` calls of function 0 of the eval code `src`, in code order: `fn name/P`
+/// (P parameters), `var name`, `annex name`. Each `StoreEvalAnnexBFunction` must read the flag
+/// register of the `DeclareEvalAnnexBFunction` of the same name.
+fn eval_declarations(src: &str, ctx: &ep9_bytecode::EvalContext) -> Vec<String> {
+    let unit = crate::compile_eval(src, ctx, super::CompileOptions::default())
+        .unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let text = ep9_bytecode::disassemble(unit.unit());
+    let text = text.split("\nfunction f1 ").next().expect("function 0");
+    let lines: Vec<&str> = text.lines().collect();
+    // The register of `op` (`op` or `op.Wide`) in line `i`.
+    let register = |i: usize, op: &str| {
+        let mut words = lines[i].split_whitespace();
+        let found = words.any(|w| w.split('.').next() == Some(op));
+        assert!(found, "no {op} in line {i}: {text}");
+        words.next().expect("a register")
+    };
+    let (mut name, mut params, mut flag) = ("", 0, "");
+    let mut flags = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if let Some((_, f)) = l.split_once("= Function f") {
+            let f: usize = f.split(' ').next().unwrap().parse().unwrap();
+            params = unit.unit().functions[f].parameter_count;
+        } else if l.contains("LdaConstant")
+            && let Some((_, s)) = l.split_once("= String ")
+        {
+            name = s.split('"').nth(1).unwrap();
+        } else if l.contains("JumpIfFalse") {
+            flag = register(i - 1, "Ldar");
+        } else if l.contains("DeclareEvalFunction,") {
+            out.push(format!("fn {name}/{params}"));
+        } else if l.contains("DeclareEvalVar,") {
+            out.push(format!("var {name}"));
+        } else if l.contains("DeclareEvalAnnexBFunction,") {
+            assert!(
+                flags.insert(name, register(i + 1, "Star")).is_none(),
+                "{name} twice: {text}"
+            );
+            out.push(format!("annex {name}"));
+        } else if l.contains("StoreEvalAnnexBFunction,") {
+            assert_eq!(flags.get(name), Some(&flag), "{name}: {text}");
+        }
+    }
+    out
+}
+
+/// EvalDeclarationInstantiation (§19.2.1.3) in V8's order (eval.rs E7-ORDER): the functions
+/// (the last one of each name, in source order of those), the `var` names, then the Annex B
+/// names. Each name once.
+#[test]
+fn eval_declarations_in_order() {
+    let direct = ep9_bytecode::EvalContext {
+        direct: true,
+        in_function: true,
+        ..ep9_bytecode::EvalContext::default()
+    };
+    let cases: &[(&str, &[&str])] = &[
+        ("1;", &[]),
+        ("var a; var b, a; var c = 1;", &["var a", "var b", "var c"]),
+        (
+            "function a() {} function b() {} function a(p) {} function c() {} function b(p, q) {}",
+            &["fn a/1", "fn c/0", "fn b/2"],
+        ),
+        (
+            "var a; function a() {} var b; var a; function b(p) {} var c;",
+            &["fn a/0", "fn b/1", "var c"],
+        ),
+        (
+            "var aa1; { function bb1() {} } function cc1() {}",
+            &["fn cc1/0", "var aa1", "annex bb1"],
+        ),
+        (
+            "{ function f() {} } { function f(p) {} } { function g() {} }",
+            &["annex f", "annex g"],
+        ),
+        // A `var` of the eval code with the name of a block function keeps its own call.
+        (
+            "var v; { function w() {} } var f; { function f() {} } { function f() {} }",
+            &["var v", "var f", "annex w", "annex f"],
+        ),
+        (
+            "{ function f() {} } var f; function g() {} { function g() {} }",
+            &["fn g/0", "var f", "annex f", "annex g"],
+        ),
+        // The binding of `c` is older than those of `b` and `a`.
+        (
+            "{ function b() {} } var c; { function c() {} } { function a() {} } { function b() {} }",
+            &["var c", "annex b", "annex c", "annex a"],
+        ),
+        // A `let` of the same name stops Annex B; so does a block function in strict code.
+        ("let f; { function f() {} } var v;", &["var v"]),
+        (
+            "switch (1) { case 1: function s() {} default: function t() {} } if (1) function u() {}",
+            &["annex s", "annex t", "annex u"],
+        ),
+    ];
+    for &(src, expected) in cases {
+        for ctx in [&direct, &ep9_bytecode::EvalContext::default()] {
+            assert_eq!(eval_declarations(src, ctx), expected, "{src}");
+        }
+    }
+}
+
+/// The same with 300 names, each declared twice.
+#[test]
+fn eval_declarations_of_many_names() {
+    const N: usize = 300;
+    let ctx = ep9_bytecode::EvalContext::default();
+    let twice = |f: &dyn Fn(usize) -> String| -> String { (0..2 * N).map(|i| f(i % N)).collect() };
+    let names = |kind: &str, tail: &str| -> Vec<String> {
+        (0..N).map(|i| format!("{kind} n{i}{tail}")).collect()
+    };
+    assert_eq!(
+        eval_declarations(&twice(&|i| format!("function n{i}() {{}}\n")), &ctx),
+        names("fn", "/0")
+    );
+    assert_eq!(
+        eval_declarations(&twice(&|i| format!("var n{i};\n")), &ctx),
+        names("var", "")
+    );
+    assert_eq!(
+        eval_declarations(&twice(&|i| format!("{{ function n{i}() {{}} }}\n")), &ctx),
+        names("annex", "")
+    );
+}
