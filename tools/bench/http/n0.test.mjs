@@ -4,9 +4,11 @@
 // the route check value (the header names), rounds end to end (REFUSED by the body and by the
 // header names, FAILED by start, by the oha time limit), the R40 3.7 words (pass, marginal, below,
 // fail (FAILED runs), fail (non-2xx), fail (socket errors) on each side, refused, insufficient
-// data, void), the headroom words and gate (a headroom run with errors or no answers is FAILED;
-// not ok = summary exit 3), the cp0 arithmetic (its row), its host refusal, its refusal of a
-// headroom that is not ok and no n for a failed cell, check on the real node server, and the
+// data, void), the 2 hello runs (kfloor: 1 cpu, no --workers; capacity: one worker per cpu; a run
+// with errors or no answers is FAILED; the cpu lists), the CPU use of oha inside the -z time, the
+// limit word, the client capacity words and gate (not ok = summary exit 3; the 1-core number has
+// no gate), the cp0 arithmetic (its row), its host refusal, its refusal of a client capacity or a
+// k_floor run that is not ok and no n for a failed cell, check on the real node server, and the
 // usage exits. No timing is read.
 //   node --test tools/bench/http/n0.test.mjs      (needs bash scripts/sync-http-bench.sh npm)
 import assert from 'node:assert/strict';
@@ -16,7 +18,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { analyzeRounds, cellWord, checkValue, cmdCheck, cmdHeadroom, cmdRounds, cp0, freePort, headroomWord, hostOf, parseArgs, parseEnv, parseOha, parseRoutes, parseRow, parseServer, rawRequest, rotate, roundSchedule, SCHEMA, summarize, UsageError, VOID_WORD } from './n0.mjs';
+import { analyzeRounds, capacityWord, cellWord, checkValue, cmdCheck, cmdHello, cmdRounds, cp0, cpuList, cpuUse, freePort, hostOf, kFloorOf, limitOf, parseArgs, parseEnv, parseOha, parseRoutes, parseRow, parseServer, rawRequest, rotate, roundSchedule, SCHEMA, summarize, UsageError, VOID_WORD } from './n0.mjs';
 
 const here = (f) => fileURLToPath(new URL(f, import.meta.url));
 const T = { timeout: 30_000 };
@@ -39,9 +41,47 @@ test('the command line pieces', T, () => {
   assert.deepEqual(parseEnv(['NODE_ENV=production']), { NODE_ENV: 'production' });
   assert.deepEqual(parseRoutes('HR1,HR5'), ['HR1', 'HR5']);
   for (const [f, v] of [[parseServer, 'x'], [parseRow, '1core=a'], [parseRow, '=2'], [parseEnv, ['X']], [parseRoutes, 'HR6'], [parseRoutes, 'HR1,HR1']]) assert.throws(() => f(v), UsageError);
-  assert.equal(parseArgs(['headroom']).rounds, 3);
+  for (const cmd of ['kfloor', 'capacity']) assert.deepEqual([parseArgs([cmd]).rounds, parseArgs([cmd]).warm, parseArgs([cmd]).measure], [3, 5, 15]);
+  assert.deepEqual([parseArgs(['rounds']).rounds, parseArgs(['rounds']).warm], [10, 10]);
   assert.equal(parseArgs(['cp0', '--row', '4core']).row1, '4core');
   assert.throws(() => parseArgs(['rounds', '--bogus', '1']), UsageError);
+});
+
+test('cpuList and the cpu rules of kfloor and capacity', T, async () => {
+  assert.deepEqual([cpuList('2'), cpuList('2-5,8'), cpuList('9,2-4,3'), cpuList('none')], [[2], [2, 3, 4, 5, 8], [2, 3, 4, 9], null]);
+  for (const bad of ['', 'a', '5-2', '2-']) assert.throws(() => cpuList(bad), UsageError, bad);
+  const no = (cmd, cpus, clientCpus, why) => assert.rejects(cmdHello(base(cmd, { hello: 'no-such-file', cpus, clientCpus })), (e) => e instanceof UsageError && why.test(e.message), `${cmd} ${cpus} ${clientCpus}`);
+  await no('capacity', '2-8', '8-15', /^capacity: cpu 8 is in --cpus and in --client-cpus$/);
+  await no('kfloor', '9', '8-15', /^kfloor: cpu 9 is in --cpus and in --client-cpus$/);
+  await no('capacity', '2', '8-15', /^capacity: --cpus wants at least 2 cpus or none, got 2$/);
+  await no('kfloor', '2-3', '8-15', /^kfloor: --cpus wants 1 cpu or none, got 2-3$/);
+  await no('capacity', 'x', '8-15', /^bad cpu list x$/);
+});
+
+test('cpuUse: only the samples inside the -z time', T, () => {
+  // oha at 7.6 cores for a -z of 15 s, then 1 core for 5 s of work on its records (100 ticks a s).
+  const samples = [];
+  for (let ms = 250; ms <= 20_000; ms += 250) samples.push({ ms, ticks: ms <= 15_000 ? 0.76 * ms : 0.76 * 15_000 + 0.1 * (ms - 15_000) });
+  assert.ok(Math.abs(cpuUse(samples, 100, 15) - 7.6) < 1e-9);
+  assert.ok(cpuUse(samples, 100, 20) < 6, 'with the later samples the use is too low');
+  assert.equal(cpuUse([], 100, 15), null);
+  assert.equal(cpuUse([{ ms: 250, ticks: 1 }], 100, 15), null);
+  assert.equal(cpuUse([{ ms: 900, ticks: 1 }, { ms: 1001, ticks: 50 }], 100, 1), null, 'one sample inside');
+  assert.equal(cpuUse([{ ms: 500, ticks: 10 }, { ms: 1000, ticks: 60 }], 100, 1), 1, 'the edge of the -z time is inside');
+});
+
+test('limitOf: which side set the number', T, () => {
+  for (const [client, server, want] of [
+    [0.97, 0.5, 'client-limited'],
+    [0.5, 0.97, 'server-limited'],
+    [0.95, 0.95, 'client-limited'],
+    [0.5, 0.5, 'client-limited'],
+    [0.8999, 0.9, 'server-limited'],
+    [0.9, 0.9, 'client-limited'],
+    [0.5, 0.8999, 'client-limited'],
+    [null, 0.97, 'limit unknown'],
+    [0.5, null, 'limit unknown'],
+  ]) assert.equal(limitOf(client, server), want, `client ${client} server ${server}`);
 });
 
 test('parseOha: a real oha 1.17.0 JSON; non-2xx, socket errors and the deadline class', T, () => {
@@ -183,66 +223,131 @@ test('summary: the R40 3.7 words', T, () => {
   assert.throws(() => summarize({ n0: madeUp({ ratios: up }), A: 'node', B: 'x' }), UsageError);
 });
 
-test('summary: the headroom words and the headroom gate (ok)', T, () => {
-  const cells = analyzeRounds(madeUp({ ratios: [1, 1, 1, 1, 1, 1] }), 'node', 'node-aa');
-  const hr = (rps, use, failed = []) => ({ schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, failed, samples: [0, 1, 2].map((round) => ({ round, rps, cpu_use: use })) });
-  assert.deepEqual([headroomWord(hr(2500, 0.5), cells).word, headroomWord(hr(2500, 0.5), cells).ok], ['headroom ok (x2.50)', true]);
-  const low = headroomWord(hr(1500, 0.5), cells);
-  assert.match(low.word, /^HEADROOM FAIL \(x1\.50 < 2\): no read \(the job ends rc 1\); a wrk 4\.1\.0 client is a new kit change, job and row \(HTTP-N0-PREREG-3\)$/);
-  assert.equal(low.ok, false);
-  assert.match(headroomWord(hr(1500, 0.97), cells).word, /; the hello server is the limit/);
-  // review finding 2: a FAILED headroom run (errors, no answers) is not ok, even with a high x.
-  const f = headroomWord(hr(9000, 0.5, [{ round: 1, why: 'errors: socket 3, non-2xx 0, deadline 0' }]), cells);
-  assert.deepEqual([f.ok, f.x], [false, 9]);
-  assert.match(f.word, /^HEADROOM FAIL \(1 FAILED run: a run with errors or no answers\): no read/);
-  assert.deepEqual([headroomWord({ ...hr(9000, 0.5), refused: 'HR1: x' }, cells).ok, headroomWord({ ...hr(9000, 0.5), samples: [] }, cells).ok], [false, false]);
-  assert.equal(headroomWord(null, cells), null);
+/** A made-up hello file: 3 runs of `rps`. server and client: the CPU use of each side. */
+const capFile = (rps, { server = 3, client = 7.6, failed = [], refused = null, n = 3, cpus = '2-7', clientCpus = '8-15' } = {}) => ({ schema: SCHEMA, kind: 'capacity', workers: 6, cpus, client_cpus: clientCpus, refused, failed, samples: Array.from({ length: n }, (_, round) => ({ round, rps, cpu_use: server, client_cpu_use: client })) });
+const kfFile = (rps, { failed = [], refused = null, n = 3 } = {}) => ({ schema: SCHEMA, kind: 'kfloor', workers: null, cpus: '2', client_cpus: '8-15', refused, failed, samples: Array.from({ length: n }, (_, round) => ({ round, rps, cpu_use: 1.004, client_cpu_use: 1.5 })) });
+const flat = [1, 1, 1, 1, 1, 1];
+
+test('summary: the smoke case: a full 1-core hello server does not fail the client', T, () => {
+  // ep9-x64, 2026-12-17: hello on 1 core 114054 req/s at 1.004 of 1 core, best node median 77772.
+  // The old check (hello on 1 core over node) said "HEADROOM FAIL (x1.47 < 2)".
+  const n0 = madeUp({ ratios: flat });
+  for (const x of n0.samples) x.rps = 77772;
+  const s = summarize({ n0, kfloor: kfFile(114054), capacity: capFile(400000), A: 'node', B: 'node-aa' });
+  assert.deepEqual([s.json.client_capacity.ok, s.json.client_capacity.word], [true, 'client ok (x5.14, client-limited)']);
+  assert.deepEqual([s.json.k_floor.ok, s.json.k_floor.us.toFixed(3), s.json.k_floor.cpu_use], [true, '8.768', 1.004]);
+  assert.match(s.text, /\nk_floor input: hello on 1 core \(cpu 2\) 114054 req\/s n=3 \(CPU use 1\.004 of 1 core\): k_floor 8\.768 us \(cp0 only; not a client check\)\n$/);
+  assert.match(s.text, /\nclient capacity: oha on cpus 8-15 reached 400000 req\/s n=3 against hello with 6 workers on cpus 2-7; CPU use client 7\.60 of 8 \(0\.95\), server 3\.00 of 6 \(0\.50\): client-limited; best server median 77772 req\/s: client ok \(x5\.14, client-limited\)\n  this client supports up to 200000 req\/s in one cell \(capacity \/ 2\); one-thread ceiling \(hello on 1 core\) 114054 req\/s: covered\n/);
 });
 
-test('headroom: a run with socket errors, non-2xx or no answers is FAILED; the summary exits 3 (review finding 2)', T, async () => {
+test('summary: the client capacity words and the gate (ok)', T, () => {
+  const cells = analyzeRounds(madeUp({ ratios: flat }), 'node', 'node-aa');
+  const w = (...a) => {
+    const c = capacityWord(capFile(...a), cells);
+    return [c.ok, c.word];
+  };
+  assert.deepEqual(w(2500), [true, 'client ok (x2.50, client-limited)']);
+  assert.deepEqual(w(2000), [true, 'client ok (x2.00, client-limited)'], 'the factor 2 is ok');
+  assert.deepEqual(w(2500, { server: 5.9, client: 4 }), [true, 'client ok (x2.50, server-limited)']);
+  assert.deepEqual(w(1500), [false, 'CLIENT CAPACITY FAIL (x1.50 < 2, client-limited): no read (the job ends rc 1); next step: a wrk 4.1.0 client, a new kit change, job and row (R40 3.7)']);
+  const shown = 'no read (the job ends rc 1); the client is not shown to be the limit: more server cpus, a new job and row';
+  assert.deepEqual(w(1500, { server: 5.9, client: 4 }), [false, `CLIENT CAPACITY NOT SHOWN (x1.50 < 2, server-limited): ${shown}`]);
+  assert.deepEqual(w(1500, { server: null, client: null }), [false, `CLIENT CAPACITY NOT SHOWN (x1.50 < 2, limit unknown): ${shown}`]);
+  assert.equal(capacityWord(capFile(1500, { cpus: 'none', clientCpus: 'none' }), cells).limit, 'limit unknown', 'no cpu count with no pin');
+  // A FAILED run (errors, no answers) is not ok, even with a high x; also REFUSED and no samples.
+  const bad = [{ round: 1, why: 'errors: socket 3, non-2xx 0, deadline 0' }];
+  assert.deepEqual(w(9000, { failed: bad, n: 2 }), [false, 'CLIENT CAPACITY FAIL (1 FAILED run: errors or no answers): no read (the job ends rc 1)']);
+  assert.deepEqual(w(9000, { refused: 'HR1: x' }), [false, 'CLIENT CAPACITY REFUSED (HR1: x): no read']);
+  assert.deepEqual(w(9000, { n: 0 }), [false, 'CLIENT CAPACITY NO DATA: no read']);
+  assert.equal(capacityWord(null, cells), null);
+  // The reasons are in the text; a file of another kind is an error.
+  const t = summarize({ n0: madeUp({ ratios: flat }), kfloor: kfFile(4000, { refused: 'HR1: y' }), capacity: capFile(9000, { failed: bad, n: 2 }), A: 'node', B: 'node-aa' });
+  assert.match(t.text, /\n  capacity run 2: FAILED: errors: socket 3, non-2xx 0, deadline 0\n  kfloor: REFUSED: HR1: y\n$/);
+  assert.throws(() => summarize({ n0: madeUp({ ratios: flat }), capacity: kfFile(1), A: 'node', B: 'node-aa' }), /--capacity: not a ep9-httpn0\/v2 capacity file/);
+  assert.throws(() => summarize({ n0: madeUp({ ratios: flat }), kfloor: capFile(1), A: 'node', B: 'node-aa' }), /--kfloor: not a ep9-httpn0\/v2 kfloor file/);
+  const none = summarize({ n0: madeUp({ ratios: flat }), A: 'node', B: 'node-aa' });
+  assert.deepEqual([none.json.client_capacity, none.json.k_floor], [null, null]);
+  assert.doesNotMatch(none.text, /client capacity|k_floor/);
+});
+
+test('summary: the best median is over both servers; capacity / 2 and the one-thread ceiling', T, () => {
+  // B (ep9 in MVP-4) is above A: B is the number that the client must double.
+  const sum = (cap, kf) => summarize({ n0: madeUp({ ratios: flat.map(() => 1.5) }), kfloor: kf, capacity: cap, A: 'node', B: 'node-aa' });
+  const c = sum(capFile(2400), kfFile(1100)).json.client_capacity;
+  assert.deepEqual([c.best_rps, c.ok, c.x, c.max_read_rps, c.one_thread_covered], [1500, false, 1.6, 1200, true]);
+  const n = sum(capFile(3100), kfFile(1600));
+  assert.deepEqual([n.json.client_capacity.ok, n.json.client_capacity.max_read_rps, n.json.client_capacity.one_thread_covered], [true, 1550, false]);
+  assert.match(n.text, /this client supports up to 1550 req\/s in one cell \(capacity \/ 2\); one-thread ceiling \(hello on 1 core\) 1600 req\/s: not covered\n/);
+  // No number of a run with a FAILED part, and no ceiling without a good kfloor run.
+  assert.deepEqual([sum(capFile(9000, { failed: [{ round: 0, why: 'x' }] }), kfFile(1)).json.client_capacity.max_read_rps, sum(capFile(9000), null).json.client_capacity.one_thread_covered], [null, null]);
+  assert.match(sum(capFile(9000), kfFile(1100, { failed: [{ round: 0, why: 'x' }] })).text, /req\/s: not known\n/);
+  assert.equal(kFloorOf(kfFile(4000)).ok, true);
+  for (const x of [{ failed: [{ round: 0, why: 'x' }] }, { refused: 'x' }, { n: 0 }]) assert.equal(kFloorOf(kfFile(4000, x)).ok, false);
+});
+
+/** An executable that writes its arguments (one line per start) to <name>.args and then runs the
+ * fake server with `opts` and the port (its last argument). */
+const helloScript = (dir, name, ...opts) => {
+  const f = path.join(dir, name);
+  writeFileSync(f, `#!/bin/sh\necho "$*" >> "${f}.args"\nfor port; do :; done\nexec "${process.execPath}" "${here('./testdata/fake-server.mjs')}" ${opts.join(' ')} "$port"\n`);
+  chmodSync(f, 0o755);
+  return f;
+};
+
+test('kfloor and capacity: the server command; a run with errors or no answers is FAILED', T, async () => {
   const dir = tmp();
-  const hello = (name, ...opts) => {
-    const f = path.join(dir, name);
-    writeFileSync(f, `#!/bin/sh\nexec "${process.execPath}" "${here('./testdata/fake-server.mjs')}" ${opts.join(' ')} "$@"\n`);
-    chmodSync(f, 0o755);
-    return f;
-  };
-  for (const [name, opts, why] of [
-    ['errs', ['--rps=300000', '--socket=1000000', '--non2xx=5'], /^errors: socket 1000000, non-2xx 5, deadline 0/],
-    ['deadline', ['--rps=300000', '--deadline=2'], /^errors: socket 0, non-2xx 0, deadline 2/],
-    ['zero', ['--rps=0'], /^no answers/],
-  ]) {
-    const out = await cmdHeadroom(base('headroom', { hello: hello(name, ...opts), cpus: 'none', rounds: 2 }));
-    assert.equal(out.samples.length, 0, name);
-    assert.equal(out.failed.length, 2, name);
-    assert.match(out.failed[0].why, why, name);
+  for (const [kind, args, workers] of [['kfloor', /^\d+$/, null], ['capacity', /^--workers=4 \d+$/, 4]]) {
+    const hello = helloScript(dir, `ok-${kind}`);
+    const ok = await cmdHello(base(kind, { hello, cpus: 'none', rounds: 2 }));
+    assert.deepEqual([ok.schema, ok.kind, ok.workers, ok.refused, ok.failed], [SCHEMA, kind, workers, null, []]);
+    assert.deepEqual(ok.samples.map((s) => s.rps), [1000, 1000]);
+    assert.match(ok.expected.HR1, /body "fake \/"/);
+    for (const s of ok.samples) assert.ok('client_cpu_use' in s && 'cpu_use' in s);
+    const starts = readFileSync(`${hello}.args`, 'utf8').trim().split('\n');
+    assert.equal(starts.length, 2);
+    for (const a of starts) assert.match(a, args, kind);
+    for (const [name, opts, why] of [
+      ['errs', ['--rps=300000', '--socket=1000000', '--non2xx=5'], /^errors: socket 1000000, non-2xx 5, deadline 0/],
+      ['deadline', ['--rps=300000', '--deadline=2'], /^errors: socket 0, non-2xx 0, deadline 2/],
+      ['zero', ['--rps=0'], /^no answers/],
+    ]) {
+      const out = await cmdHello(base(kind, { hello: helloScript(dir, `${name}-${kind}`, ...opts), cpus: 'none', rounds: 1 }));
+      assert.deepEqual([out.samples.length, out.failed.length], [0, 1], `${kind} ${name}`);
+      assert.match(out.failed[0].why, why, `${kind} ${name}`);
+    }
   }
-  // summary: a headroom that is not ok -> exit 3 (the files are written); ok -> exit 0.
-  const n0f = path.join(dir, 'n0.json');
-  writeFileSync(n0f, JSON.stringify(madeUp({ ratios: [1, 1, 1, 1, 1, 1] })));
-  const hrf = (name, rps, failed = []) => {
+});
+
+test('summary: exit 3 when the client capacity is not ok; the 1-core number has no gate', T, () => {
+  const dir = tmp();
+  const write = (name, v) => {
     const f = path.join(dir, `${name}.json`);
-    writeFileSync(f, JSON.stringify({ schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, failed, samples: [0, 1, 2].map((round) => ({ round, rps, cpu_use: 0.5 })) }));
+    writeFileSync(f, JSON.stringify(v));
     return f;
   };
-  const sum = (hrFile) => {
-    const j = path.join(dir, `s-${path.basename(hrFile)}`);
-    const r = spawnSync(process.execPath, [here('./n0.mjs'), 'summary', '--n0', n0f, '--headroom', hrFile, '--a', 'node', '--b', 'node-aa', '--txt', `${j}.txt`, '--json', j], { encoding: 'utf8', timeout: 25_000 });
-    return { code: r.status, json: JSON.parse(readFileSync(j, 'utf8')), err: r.stderr };
+  const n0f = write('n0', madeUp({ ratios: flat }));
+  const sum = (name, ...flags) => {
+    const j = path.join(dir, `s-${name}.json`);
+    const r = spawnSync(process.execPath, [here('./n0.mjs'), 'summary', '--n0', n0f, ...flags, '--a', 'node', '--b', 'node-aa', '--txt', `${j}.txt`, '--json', j], { encoding: 'utf8', timeout: 25_000 });
+    return { code: r.status, cap: JSON.parse(readFileSync(j, 'utf8')).client_capacity, err: r.stderr };
   };
-  const okRun = sum(hrf('ok', 2500));
-  assert.deepEqual([okRun.code, okRun.json.headroom.ok], [0, true]);
-  const lowRun = sum(hrf('low', 1500));
-  assert.deepEqual([lowRun.code, lowRun.json.headroom.ok], [3, false]);
-  assert.match(lowRun.err, /the headroom is not ok/);
-  const failRun = sum(hrf('failed', 9000, [{ round: 2, why: 'no answers' }]));
-  assert.deepEqual([failRun.code, failRun.json.headroom.ok], [3, false]);
+  const lowKf = write('kf-low', kfFile(1500));
+  const okRun = sum('ok', '--kfloor', lowKf, '--capacity', write('cap-ok', capFile(2500)));
+  assert.deepEqual([okRun.code, okRun.cap.ok], [0, true], 'x1.50 of the 1-core run is not a client check');
+  const low = sum('low', '--kfloor', lowKf, '--capacity', write('cap-low', capFile(1500)));
+  assert.deepEqual([low.code, low.cap.ok], [3, false]);
+  assert.match(low.err, /the client capacity is not ok, exit 3: CLIENT CAPACITY FAIL \(x1\.50 < 2, client-limited\)/);
+  const failRun = sum('failed', '--kfloor', lowKf, '--capacity', write('cap-failed', capFile(9000, { failed: [{ round: 2, why: 'no answers' }] })));
+  assert.deepEqual([failRun.code, failRun.cap.ok], [3, false]);
+  assert.deepEqual([sum('kf-only', '--kfloor', lowKf).code, sum('none').code], [0, 0]);
 });
 
 test('cp0: the arithmetic and the host rule', T, () => {
-  const n0 = summarize({ meta: ['host vm1'], n0: madeUp({ ratios: [1, 1, 1, 1, 1, 1] }), headroom: { schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, samples: [{ rps: 4000, cpu_use: 0.5 }] }, A: 'node', B: 'node-aa' }).json;
+  const sumOf = ({ n0 = madeUp({ ratios: flat }), kfloor = kfFile(4000), capacity = capFile(9000) } = {}) => summarize({ meta: ['host vm1'], n0, kfloor, capacity, A: 'node', B: 'node-aa' }).json;
+  const n0 = sumOf();
   const b0 = { schema: 'ep9-httpb0/v1', kind: 'summary', meta: ['host vm1'], us: { HR1: { 'ep9rt-shim': { median: 600 } }, HR2: { 'ep9rt-shim': { median: 900 } } } };
   const r = cp0({ b0, n0 });
+  // k_floor is of the 1-core run (4000 req/s), not of the capacity run (9000).
   assert.deepEqual(r.rows.map((x) => [x.route, x.n_us, x.k_floor_us, x.j_plus_k_floor_us, x.below_n]), [
     ['HR1', 1000, 250, 850, 'yes'],
     ['HR2', 1000, 250, 1150, 'no'],
@@ -250,22 +355,25 @@ test('cp0: the arithmetic and the host rule', T, () => {
   assert.match(r.text, /HR1: n 1000\.000 us .* j \+ k_floor < n: yes \(D, information\)/);
   assert.throws(() => cp0({ b0: { ...b0, meta: ['host vm2'] }, n0 }), /the inputs are of 2 hosts/);
   assert.throws(() => cp0({ b0: { ...b0, meta: [] }, n0 }), /needs a "host" meta line/);
+  assert.throws(() => cp0({ b0, n0: { ...n0, schema: 'ep9-httpn0/v1' } }), /not a ep9-httpn0\/v2 summary file/);
   assert.equal(hostOf(['head x', 'host ep9-x64']), 'ep9-x64');
   // 2 rows: cp0 reads the row it is given (1core: A 1000 req/s; 4core: A 2000 req/s).
-  const n2 = summarize({ meta: ['host vm1'], n0: madeUp({ ratios: [1, 1, 1, 1, 1, 1], rows4: true }), headroom: { schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, samples: [{ rps: 4000, cpu_use: 0.5 }] }, A: 'node', B: 'node-aa' }).json;
+  const n2 = sumOf({ n0: madeUp({ ratios: flat, rows4: true }) });
   assert.deepEqual(cp0({ b0, n0: n2 }).rows.map((x) => x.n_us), [1000, 1000]);
   assert.deepEqual(cp0({ b0, n0: n2, row: '4core' }).rows.map((x) => [x.n_us, x.below_n]), [[500, 'no'], [500, 'no']]);
-  // review finding 2: no CP-0 from a headroom that is not ok or missing; a failed A cell is no data.
-  assert.equal(n0.headroom.ok, true);
-  const hrOf = (h) => summarize({ meta: ['host vm1'], n0: madeUp({ ratios: [1, 1, 1, 1, 1, 1] }), headroom: h, A: 'node', B: 'node-aa' }).json;
-  const low = hrOf({ schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, samples: [{ rps: 1500, cpu_use: 0.5 }] });
-  assert.throws(() => cp0({ b0, n0: low }), /cp0: the N0 headroom is not ok \(HEADROOM FAIL \(x1\.50 < 2\)/);
-  const failedHr = hrOf({ schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, failed: [{ round: 0, why: 'no answers' }], samples: [{ rps: 4000, cpu_use: 0.5 }] });
-  assert.throws(() => cp0({ b0, n0: failedHr }), /cp0: the N0 headroom is not ok \(HEADROOM FAIL \(1 FAILED run/);
-  assert.throws(() => cp0({ b0, n0: hrOf(null) }), /cp0: the N0 headroom is not ok \(none\)/);
-  assert.throws(() => cp0({ b0, n0: { ...n0, headroom: { ...n0.headroom, ok: undefined } } }), /cp0: the N0 headroom is not ok/);
-  const sock = summarize({ meta: ['host vm1'], n0: madeUp({ ratios: [1, 1, 1, 1, 1, 1], aExtra: { socket: 3 } }), headroom: { schema: SCHEMA, kind: 'headroom', cpus: '2', refused: null, samples: [{ rps: 4000, cpu_use: 0.5 }] }, A: 'node', B: 'node-aa' }).json;
-  const rs = cp0({ b0, n0: sock });
+  // No CP-0 from a client capacity that is not ok or missing.
+  assert.equal(n0.client_capacity.ok, true);
+  assert.throws(() => cp0({ b0, n0: sumOf({ capacity: capFile(1500) }) }), /cp0: the N0 client capacity is not ok \(CLIENT CAPACITY FAIL \(x1\.50 < 2/);
+  assert.throws(() => cp0({ b0, n0: sumOf({ capacity: capFile(1500, { server: 5.9, client: 4 }) }) }), /cp0: the N0 client capacity is not ok \(CLIENT CAPACITY NOT SHOWN/);
+  assert.throws(() => cp0({ b0, n0: sumOf({ capacity: capFile(9000, { failed: [{ round: 0, why: 'no answers' }] }) }) }), /cp0: the N0 client capacity is not ok \(CLIENT CAPACITY FAIL \(1 FAILED run/);
+  assert.throws(() => cp0({ b0, n0: sumOf({ capacity: null }) }), /cp0: the N0 client capacity is not ok \(none\)/);
+  assert.throws(() => cp0({ b0, n0: { ...n0, client_capacity: { ...n0.client_capacity, ok: undefined } } }), /cp0: the N0 client capacity is not ok/);
+  // Nor from a k_floor run that is FAILED, REFUSED, empty or missing; a low one is a good input.
+  for (const kfloor of [kfFile(4000, { failed: [{ round: 0, why: 'x' }] }), kfFile(4000, { refused: 'x' }), kfFile(4000, { n: 0 })]) assert.throws(() => cp0({ b0, n0: sumOf({ kfloor }) }), /cp0: the N0 k_floor run is not ok \(a FAILED, REFUSED or empty run/);
+  assert.throws(() => cp0({ b0, n0: sumOf({ kfloor: null }) }), /cp0: the N0 k_floor run is not ok \(none\)/);
+  assert.equal(cp0({ b0, n0: sumOf({ kfloor: kfFile(1250) }) }).rows[0].k_floor_us, 800);
+  // A failed A cell is no data.
+  const rs = cp0({ b0, n0: sumOf({ n0: madeUp({ ratios: flat, aExtra: { socket: 3 } }) }) });
   assert.deepEqual(rs.rows.map((x) => [x.route, x.n_us, x.below_n]), [['HR1', null, 'no data'], ['HR2', null, 'no data']]);
   assert.match(rs.text, /HR1: the N0 cell word is "fail \(socket errors\)": no n; j \+ k_floor < n: no data/);
 });
@@ -282,18 +390,10 @@ test('check: the real node server answers HR1-HR5; another body is REFUSED', T, 
   assert.match(s.text, /n0 check b: REFUSED HR2/);
 });
 
-test('headroom: the fake server as hello', T, async () => {
-  // The hello path is one command: the fake server runs through its shebang line.
-  const out = await cmdHeadroom(base('headroom', { hello: here('./testdata/fake-server.mjs'), cpus: 'none', rounds: 2 }));
-  assert.equal(out.kind, 'headroom');
-  assert.deepEqual(out.failed, []);
-  assert.deepEqual(out.samples.map((s) => s.rps), [1000, 1000]);
-  assert.match(out.expected.HR1, /body "fake \/"/);
-});
-
 test('n0.mjs: usage exits', T, () => {
   const run = (...args) => spawnSync(process.execPath, [here('./n0.mjs'), ...args], { encoding: 'utf8', timeout: 25_000 });
-  for (const args of [[], ['x'], ['rounds'], ['rounds', '--rounds', '5', '--server', 'a=x', '--server', 'b=x', '--routes', 'HR1', '--row', 'r=none', '--client-cpus', 'none', '--oha', FAKE_OHA, '--work', 'w', '--out', 'o'], ['summary', '--n0', 'x'], ['cp0', '--b0', 'x'], ['rounds', '--warm', 'x']]) {
+  const helloFlags = ['--hello', 'h', '--oha', FAKE_OHA, '--work', path.join(tmp(), 'w'), '--out', 'o'];
+  for (const args of [[], ['x'], ['rounds'], ['headroom', ...helloFlags, '--cpus', '2', '--client-cpus', '8-15'], ['kfloor'], ['capacity', ...helloFlags, '--cpus', '2-8', '--client-cpus', '8-15'], ['capacity', ...helloFlags, '--cpus', '2', '--client-cpus', '8-15'], ['kfloor', ...helloFlags, '--cpus', '2-3', '--client-cpus', '8-15'], ['rounds', '--rounds', '5', '--server', 'a=x', '--server', 'b=x', '--routes', 'HR1', '--row', 'r=none', '--client-cpus', 'none', '--oha', FAKE_OHA, '--work', 'w', '--out', 'o'], ['summary', '--n0', 'x'], ['cp0', '--b0', 'x'], ['rounds', '--warm', 'x']]) {
     assert.equal(run(...args).status, 2, args.join(' '));
   }
 });
