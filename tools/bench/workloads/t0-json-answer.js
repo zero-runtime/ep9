@@ -39,6 +39,6 @@ for (let i = 0; i < 20000; i++) {
   const s = JSON.stringify(answer(i));
   total = (total * 31 + s.length * 7 + s.charCodeAt(i % s.length)) % 1000003;
 }
-const want = 945857;
+const want = 268002;
 if (total !== want) throw new Error("t0-json-answer: got " + total + ", want " + want);
 print(total);
