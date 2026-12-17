@@ -23,7 +23,7 @@
          } else {
              view::set(st, o, k, v, s)
          };
-@@ -339,13 +346,17 @@
+@@ -339,12 +346,16 @@
  /// cold.
  #[inline(always)]
  pub(crate) fn fast_define_own(
@@ -45,4 +45,3 @@
 +    }
      Flow::Cold
  }
-

@@ -37,7 +37,7 @@ Date 2026-12-17. Base ep9 at c21723ae. Lane HONO-HOT (risk MR-2 of [R40](40-mvp-
 1. **arm64: ahead of node on all 5 routes with the serve branch alone** (HR5 by only 1.14), and more so with the 3 levers. This is scratch data, not the read that the goal needs.
 2. **x64: no route is shown to be ahead.** ep9's server never ran there. The 2 rows are sums, not measurements. The truth can be in between, so one x64 run comes before any more tuning.
 3. **Build first, in parallel: L1, L2, L3.** No lane has them. About 0.8 lane days (G). Together they take 11% to 42% off a request. The prototypes give node's output on all check scripts.
-4. **The largest cost that no lever touches is not JS.** In the server one user instruction takes 1.4 to 1.8 times the cycles that it takes in the process, and the kernel takes 8 to 22 us per request (arm64, M). Cause: the CPU waits for code (section 4).
+4. **The largest cost that no lever touches is not JS.** In the server one user instruction takes 1.4 to 1.8 times the cycles that it takes in the process, and the kernel takes 8 to 22 us per request (arm64, M). Likely cause: the CPU waits for code (D, section 4).
 5. **HR5 needs more than levers.** `secureHeaders()` alone is 184 kIr, and ep9 is level with `node --jitless` there (227 kIr each for the step in the B0 loop, run hhr-t1). It needs T1, or the header work has to move out of JS.
 
 ```text
@@ -99,7 +99,7 @@ Provisional, M, kIr. Runs hhr-s1 and hhr-q5 (serve alone), hhr-s3 and hhn-lad1 (
 | | rest of the app | 8.7 | 10.2 | 2% | 4.6 | 5.1 | |
 | | server + bridge | 49.9 | 44.4 | 7% | 39.3 | - | |
 
-- The 3 middleware rows cannot move one by one. With `cors()` the headers of `c.json` go through `Headers.set` and not through the char loop, so about 40 kIr move between the rows (M, run hhr-c6). Their sum is right.
+- The 3 middleware rows cannot move one by one. With `cors()` the headers of `c.json` go through `Headers.set` and not through the char loop, so about 40 kIr move between the rows (M, callgrind run hhr-c6: the functions of the loop go to 0). Their sum is right.
 - With all levers, every bold JS row but one is level with the same JS on `node --jitless` or below it. The one is the 5 middleware levels. ep9's interpreter is then not the odd one out. The JS is long.
 
 ### 2.2 The B0 loop (native classes)
@@ -155,7 +155,7 @@ L5, L6 and L7 add 0 to 1.4 points on HR1 to HR4 and 4.6 points on HR5 to the fir
 | Lane | Gain | Basis |
 |---|---|---|
 | E8 + B1 (both planned) | -10.1 / -4.7 / -8.6 / -5.4 / -8.2% | M: hhr-s3 against hhr-s1. They are in the start point |
-| E1 (fuse 11) | 0 | M: run hhj-lv-e1, B0 loop |
+| E1 (fuse 11) | 0 | M: runs hhj-lv-base, hhj-lv-e1, B0 loop: -0.4% to +0.1% |
 | B2 (promises) | not measured; the promise and job code is 0.1% to 0.2% on HR1 to HR3, 2.5% on HR4, 3.5% on HR5 | D: limit from callgrind, hhr-cg2 |
 | D-set (JSON) | at most 2.6% HR2, 1.7% HR4, 0.5% HR5 | D: `JSON.stringify` 5.6k against 2.3k in node, hhe-un1 |
 | F7, F8 of R41 (Ldar, Star, Mov, Wide) | under 2% together on each route | D: Star, Ldar and Mov are 2.1% to 3.9% of the instructions, Wide forms 0.3% to 0.8%; runs hhr-cg1, hhr-cg2 |
@@ -173,7 +173,7 @@ L5, L6 and L7 add 0 to 1.4 points on HR1 to HR4 and 4.6 points on HR5 to the fir
 - **Cause (M).** hono calls `.finally()` once for each middleware level (`compose.js:20`). `finally` in `crates/ep9_builtins/src/promise.rs:1126` does the full species lookup, makes 3 closures and calls `then` twice by name. One `await p.finally(f)` costs 20.7 kIr against 3.4 in `node --jitless`; `await p.then(f)` costs 5.7 against 1.9 (run hhe-un1). With no `.finally()` in hono, HR5 is 13.5% cheaper (hhr-d6): that is the limit.
 - **Change.** `promise.rs` and `crates/ep9_vm/src/abi/jobs.rs`: one reaction and 2 small jobs when `then` and the species are the built-in ones. The same number of ticks.
 - **Rule: test `then` and the species in the job, not at the call.** The first prototype tested at the call. It never called the `then` of a promise that the callback returned: 2 new test262 failures (`Promise/prototype/finally/resolved-observable-then-calls.js` and `rejected-observable-then-calls.js`, run hhc-t262-t). The corrected one (`finok.patch`) has 0 new failures (hhc-t262-2), and 337 check lines are equal to node (hhc-fo1).
-- **What the job must change on purpose.** 2 tests that count fast-path hits (`ep9_builtins/tests/promise.rs:701`, `promise_resolve_fast.rs:199`) expect 4 and get 2. The root-slot golden and 9 tests of `h20_core` move, because there is a new atom and a new `Cx` method (M, hhc-vm-t).
+- **What the job must change on purpose.** 2 tests that count fast-path hits (`ep9_builtins/tests/promise.rs:701` and `promise_resolve_fast.rs:199` of the start point) expect 4 and get 2. The root-slot golden and 9 tests of `h20_core` move, because there is a new atom and a new `Cx` method (M, hhc-vm-t).
 - **Frozen rules.** H13: append an atom and a root slot. H22-Q10: the realm of a reaction job. B1 leaves `finally` out.
 
 ### 3.3 L3: the global object stays fast
@@ -201,7 +201,7 @@ L5, L6 and L7 add 0 to 1.4 points on HR1 to HR4 and 4.6 points on HR5 to the fir
 ### 3.5 HR5: what is left after the levers
 
 420 kIr in the ladder: 107 middleware levels, 113 `secureHeaders`, 71 `cors`, 37 the late `c.header`, 46 `c.json`. These are 2 separate jobs, and no lever here does them:
-1. `secureHeaders` calls `headers.set` 11 times, 10 kIr each, all in JS. One host call for each `set` is in L1. Less than that needs T1.
+1. `secureHeaders` calls `headers.set` 11 times, 10 kIr each with all levers, nearly all in JS. One host call for each `set` is in L1. Less than that needs T1.
 2. A `c.header` after `next()` makes a new Response and copies its headers (hono `context.js:89`). `cors()` reads `c.res` before `next()`, so `set res` copies once more (`context.js:64`). A copy that shares the header list until the first write would take both away (not built, G).
 
 ## 4. The cost that is not instructions
@@ -230,9 +230,10 @@ Provisional, M, arm64, hardware counters (`perf stat`), start point, 100 connect
  the user part has the same trouble: kernel, server and interpreter push each other out
 ```
 
-- 8 connections in place of 100 changes nothing (M, hhn-pmu1, hhn-pmu2). So it is not the data of the connections.
+- The picture is D, the counts are M. For the kernel, front-end stalls make up 88% of the extra cycles of HR5 over HR1 (1,487 of 1,694 for each 1,000 instructions, hhn-pmu1).
+- 8 connections in place of 100 move the cycles by -10% to +13%, with no direction (M, hhn-pmu1, hhn-pmu2). So the data of the connections is not the cause.
 - That the missing thing is the instruction cache is D, from the front-end stalls and the wrong branches. The VM gives no direct count: the events for the instruction cache, the L2 cache and the TLBs read 0.
-- node suffers more: 1,081 stall cycles, so 47 us a request on arm64 for HR1. This is why ep9 is so far ahead on arm64 and why this lead says little about x64.
+- node suffers more: 1,081 stall cycles, so 47 us a request on arm64 for HR1. This is why ep9 is so far ahead on arm64, and this lead says little about x64 (D).
 - It is the first question after the 3 levers: fewer instructions between 2 system calls help twice. Work that could help and is not tried: more than one request for each turn of the loop, a code layout by profile (G).
 
 ### 4.2 The server part: 14 to 17 kIr on HR1 to HR3
@@ -324,7 +325,7 @@ Nothing of E8, B1, E1 or R41 changes place.
 
 ## 7. What changed against the working notes
 
-The work had 2 reports, a ranking, a critic, and this round, which ran everything again that a number here stands on.
+The work had 2 reports, a ranking, a critic, and this round. This round made the numbers again from the run logs and added 10 runs (hhn-*; one of them, hhn-ladn, gave no data).
 
 | Finding of the critic | Checked how | Result |
 |---|---|---|
@@ -348,7 +349,7 @@ Also new: L1 + L2 + L3 in one build (Ir, times, req/s). Before, only each alone 
 - E1 is not in the start point (3 files conflict).
 - The prototypes: no GC stress, no 2 realms, no x86-64. If a value has 2 errors, the order of L1's checks was tested on 52 lines only. L5 is wrong with 2 realms.
 - node's parts for `cors`, `secureHeaders` and the late `c.header` were not measured one by one: the 2 new steps fail on node, cause not looked at.
-- The scratch folder was shared. The critic deleted and overwrote a few scratch scripts there. Every number here was made again from the run logs or from a new run.
+- The scratch folder was shared. The critic deleted and overwrote a few scratch scripts there. The numbers here come from the run logs, which nobody overwrote.
 
 ## 9. Checks of this note
 

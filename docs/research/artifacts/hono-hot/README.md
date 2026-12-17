@@ -20,7 +20,7 @@
 | `data/areas.tsv`, `data/cg-hr1-base.tsv`, `data/cg-hr1-all.tsv` | callgrind by area (hhr-cg1, hhr-cg2) and by function for HR1 (hhn-cg1, hhn-cg2) |
 | `data/inputs.tsv` | numbers of other runs that the sums of R42 section 5.2 use, each with its source |
 | `derived/*.tsv` | made by `scripts/derive.py` from `data/` only: gains on the server path and the B0 loop, the 2 ladders, the server part, the race on arm64, PMU counts for each 1,000 instructions, times, the simple sums, the B0 shim gap |
-| `patches/*.patch` | the prototypes. **Never merge them.** Trailing spaces are taken out |
+| `patches/*.patch` | the prototypes. **Never merge them.** Trailing spaces are taken out, and in `privfast` one empty context line |
 | `scripts/extract.py`, `cg-table.py`, `cg-areas.py` | made `data/` from the logs |
 | `scripts/job.sh`, `cpu.sh`, `pmu.sh`, `ipc.sh`, `cg-delta.mjs` | the job of the runs `hhn-*` (the older jobs `hhr-*` and `hhc-*` are the same with fewer tasks). Copies: file names and folders inside them are those of the scratch branch, and the loopback address is written `localhost` |
 | `scripts/lad.mjs`, `lib.mjs`, `client.mjs` | the ladder, ep9's `fetch.js` on any engine, the client of the server runs |
@@ -61,4 +61,4 @@ Base "start" = c21723ae + serve 506bd084 + E8 20bd3734 + B1 1112ccd9.
 | hhn-ir1, hhn-lad1 | start | L1 + L2 + L3 in one build; the ladder with 2 more HR5 steps |
 | hhn-cg1, hhn-cg2, hhn-pmu1, hhn-pmu2 | start | HR1 by function; hardware counters |
 | hhn-cpu1, hhn-cpu2, hhn-tm1 | start | the race (2 boxes) and the times, 3 builds |
-| hhe-cg1, hhe-un1, hhe-pr2, hhj-red3, hhj-red4, hhj-lv-e1 | c21723ae (hhj-lv-e1: + E1) | the B0 loop: instructions, unit costs, counters, small scripts |
+| hhe-cg1, hhe-un1, hhe-pr2, hhj-red3, hhj-red4, hhj-lv-base, hhj-lv-e1 | c21723ae (hhj-lv-e1: + E1) | the B0 loop: instructions, unit costs, counters, small scripts |
