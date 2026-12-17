@@ -1971,8 +1971,8 @@ jobs:
   # one ep9c bytecode unit for each output chunk (its README). scripts/sync-rolldown.sh fetches the
   # Rolldown pin (tools/rolldown-plugin-ep9/pins.txt: each tarball by its sha512, into
   # third_party/rolldown-npm); scripts/rolldown-plugin-test.sh runs T1 (the plugin logic with a fake
-  # runner), builds the debug ep9c and runs T2 (the pinned app: 4 chunks, 4 units, ep9c inspect says
-  # load for each). The release form of T2 runs in the VM queue only (a fat-LTO ep9c for each
+  # runner), T2 (the debug ep9c; the pinned app: 4 chunks, 4 units, ep9c inspect says load for each)
+  # and T3 (the debug ep9; the app from its units). The release form runs in the VM queue only (fat LTO for each
   # target). Its own job at the end of the file: a registry outage turns no other job red, and no
   # line above moves (adr-lint part 4 reads cited lines of this file). It adds 4 jobs: 84 (the
   # header count, :57 and :87, changed in place; tags on a head with this job use tag.sh --count
@@ -2008,6 +2008,6 @@ jobs:
             sleep 20
             bash scripts/sync-rolldown.sh
           }
-      - name: rolldown-plugin-ep9 tests (T1, the debug ep9c, T2)
+      - name: rolldown-plugin-ep9 tests (T1, the debug ep9c, T2, the debug ep9, T3)
         shell: bash
         run: bash scripts/rolldown-plugin-test.sh

@@ -17,6 +17,8 @@ b0-tiers.mjs the tier trace of the B0 loop on node (when V8 stops making new cod
 serve-node.mjs  the node side of N0: @hono/node-server 2.1.13 serve(app.fetch), default options
 serve-ep9.mjs   the ep9 side (R40 W4-4): Ep9.serve({ fetch: app.fetch, port, hostname })
 serve-check.mjs the answers of the app on every route: node, Ep9.serve and ep9rt --port
+aot-check.mjs   the app built by Rolldown: node, `ep9 run` and `ep9 run --unit-dir` (R40 W3-3;
+             scripts/aot-run-check.sh)
 n0.mjs       N0 rounds (oha), the 2 hello runs (kfloor; capacity = the client check), the summary
              (the R40 3.7 rule), check, cp0
 hello/       the hello server (tokio 1.54.2, 1 current-thread runtime or --workers=<n> of them, +
