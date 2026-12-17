@@ -253,6 +253,25 @@ fn s3_broken_records_and_tokens() {
     assert_eq!((r.status, r.out), (0, want.concat()));
 }
 
+/// S3: the length argument of `n.respond` is an array length, or the list is refused.
+#[test]
+fn s3_the_length_of_a_header_list() {
+    use ep9_vm::Local;
+    for (n, want) in [
+        (0.0, Some(0)),
+        (14.0, Some(14)),
+        (4_294_967_295.0, Some(4_294_967_295)),
+        (4_294_967_296.0, None),
+        (-1.0, None),
+        (0.5, None),
+        (f64::NAN, None),
+        (f64::INFINITY, None),
+    ] {
+        assert_eq!(super::list_length(Local::number(n)), want, "{n}");
+    }
+    assert_eq!(super::list_length(Local::undefined()), None);
+}
+
 /// S3: the slots of a request turn (`K[0]`, `K[1]`) and the record break while the server runs: a
 /// step that is gone gives a 500 and a report.
 #[test]

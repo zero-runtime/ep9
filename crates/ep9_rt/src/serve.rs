@@ -646,8 +646,9 @@ enum Body<'s> {
     Bytes,
 }
 
-/// `n.respond(token, status, body, list)`: `body` is null, a string or a Uint8Array; `list` is
-/// `[name, value, …]` with the names in lower case.
+/// `n.respond(token, status, body, list, length)`: `body` is null, a string or a Uint8Array;
+/// `list` is `[name, value, …]` with the names in lower case, and `length` is its length (JS code
+/// reads it for less than a `get` by name here).
 fn host_respond<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -667,7 +668,7 @@ fn host_respond<'s>(
     sc.lines.clear();
     sc.text.clear();
     sc.body.clear();
-    read_lines(cx, args.get(3), &mut sc)?;
+    read_lines(cx, args.get(3), args.get(4), &mut sc)?;
     let body = read_body(cx, args.get(2), &mut sc.body)?;
     // Plain Rust from here to the end of the borrow of `cx`.
     let sent = respond(cx, &rt, id, seq, status, &mut sc, &body);
@@ -766,13 +767,16 @@ fn number(value: &[u8]) -> Option<u64> {
         .ok()
 }
 
-/// Reads the header list `[name, value, …]` into `sc`.
-fn read_lines<'s>(cx: &mut Cx<'s>, list: Local<'s>, sc: &mut Scratch) -> JsResult<()> {
-    let bad = "ep9_rt: not a header list";
-    let Some(a) = list.as_array() else {
-        return Err(cx.throw_type_error(bad));
+/// Reads the first `len` items of the header list `[name, value, …]` into `sc`.
+fn read_lines<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s>,
+    len: Local<'s>,
+    sc: &mut Scratch,
+) -> JsResult<()> {
+    let (Some(a), Some(len)) = (list.as_array(), list_length(len)) else {
+        return Err(cx.throw_type_error("ep9_rt: not a header list"));
     };
-    let len = cx.get(a, "length")?.as_number().unwrap_or(0.0) as u64;
     let mut i = 0;
     while i + 1 < len {
         let name = cx.get_index(a, i)?;
@@ -783,6 +787,13 @@ fn read_lines<'s>(cx: &mut Cx<'s>, list: Local<'s>, sc: &mut Scratch) -> JsResul
         i += 2;
     }
     Ok(())
+}
+
+/// An array length (a whole number below 2^32), or `None`. A length past the end of the list is
+/// seen at its first item that is no string.
+fn list_length(v: Local<'_>) -> Option<u64> {
+    let n = v.as_number()?;
+    (n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n)).then_some(n as u64)
 }
 
 /// Appends the units of the string `v` to `out` as bytes; gives their range.
@@ -951,7 +962,7 @@ fn serve_main<'s>(
 const TABLE: [(&str, u32, HostFn); 4] = [
     ("listen", 5, host_listen),
     ("stop", 1, host_stop),
-    ("respond", 4, host_respond),
+    ("respond", 5, host_respond),
     ("fail", 2, host_fail),
 ];
 
