@@ -1,0 +1,9 @@
+start: 1,0.5,3,c,7,number,number,function,undefined 1,0.5,3,c,7,number,number,function,undefined | throws true throws true | throws true throws true
+warm: 1,0.5,3,c,7,number,number,function,undefined 1,0.5,3,c,7,number,number,function,undefined | throws true throws true | throws true throws true
+new values: x,2,,c,7,string,object,function,undefined x,2,,c,7,string,object,function,undefined | throws true throws true | throws true throws true
+the end of the TDZ: x,2,,c,7,string,object,function,undefined x,2,,c,7,string,object,function,undefined | late late | throws true throws true
+a new property of the global object: x,2,,c,7,string,object,function,undefined x,2,,c,7,string,object,function,undefined | late late | number 5 number 5
+an accessor: x,2,,c,7,string,object,function,undefined x,2,,c,7,string,object,function,undefined | late late | string got string got
+a deleted property: x,2,,c,7,string,object,function,undefined x,2,,c,7,string,object,function,undefined | late late | throws true throws true
+40 more properties: x,2,,c,7,string,object,function,undefined x,2,,c,7,string,object,function,undefined | late late | throws true throws true
+and a new value: 8,2,,c,7,number,object,function,undefined 8,2,,c,7,number,object,function,undefined | late late | throws true throws true

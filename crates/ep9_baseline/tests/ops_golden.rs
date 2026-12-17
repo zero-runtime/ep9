@@ -1,0 +1,345 @@
+//! The op set against its `llvm-mc` golden (H38 R8; the T1 S4 design section 8: 1 golden per
+//! op and arch). Case `name` emits one op with fixed operands, binds the case label after it,
+//! and is finalized by `finalize_jit` at address 0 (the table slot of entry i is 2192 + 8i; IC
+//! word c is at 24 + 8c from the data register).
+//! Its bytes must be the encodings of the `op name` group of `golden/ops-<arch>.s`, from
+//! `golden/ops-<arch>.txt` (made by `scripts/t1-ops-golden.sh`, never by ep9 code).
+
+use ep9_baseline::ops::{
+    self, Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, R, SmiField,
+};
+use ep9_masm::{Arch, JitEnv, Label, finalize_jit};
+
+const A64_S: &str = include_str!("golden/ops-a64.s");
+const A64_TXT: &str = include_str!("golden/ops-a64.txt");
+const X64_S: &str = include_str!("golden/ops-x64.s");
+const X64_TXT: &str = include_str!("golden/ops-x64.txt");
+
+/// The int32 tag of the cases.
+const TAG: u64 = 0xfffe_0000_0000_0000;
+/// The mask of the bits that a cell Value has not (`NUMBER_TAG | OTHER_TAG`).
+const NOT_CELL: u64 = 0xfffe_0000_0000_0002;
+/// The smi field handler form of the cases (IC_LAYOUT).
+const FIELD: SmiField = SmiField {
+    kind_mask: 15,
+    shift: 4,
+    in_object: 1,
+    out_of_line: 2,
+};
+/// The number bits of the cases (the Value encoding).
+const NUMBER: NumberBits = NumberBits {
+    tag: TAG,
+    offset: 1 << 49,
+    nan: 0x7ffa << 48,
+};
+/// The table slot base of the cases (the inline table offset of VM_LAYOUT 2).
+const SLOT_BASE: i64 = 2192;
+
+type Case = (&'static str, fn(&mut dyn Ops, Label) -> OpResult);
+
+fn cases() -> Vec<Case> {
+    vec![
+        ("ld_slot_pos", |o, _| o.ld_slot(R::T0, 3)),
+        ("ld_slot_neg", |o, _| o.ld_slot(R::Acc, -10)),
+        ("ld_slot_far", |o, _| o.ld_slot(R::T1, 5000)),
+        ("ld_slot_far_neg", |o, _| o.ld_slot(R::T2, -40)),
+        ("st_slot_pos", |o, _| o.st_slot(R::Acc, 2)),
+        ("st_slot_neg", |o, _| o.st_slot(R::T0, -9)),
+        ("ld_cx", |o, _| o.ld(R::Acc, Base::Cx, 2144)),
+        ("ld_fp", |o, _| o.ld(R::T0, Base::Fp, -32)),
+        ("ld_reg", |o, _| o.ld(R::T1, Base::R(R::T1), 8)),
+        ("st_cx", |o, _| o.st(R::T0, Base::Cx, 160)),
+        ("ld_data_reg", |o, _| o.ld_data(Base::R(R::T0), 168)),
+        ("ld_data_data", |o, _| o.ld_data(Base::Data, 24)),
+        ("mov", |o, _| o.mov(R::T0, R::Acc)),
+        ("mov_fp", |o, _| o.mov_fp(R::T1)),
+        ("mov_imm_small", |o, _| o.mov_imm(R::Acc, 10)),
+        ("mov_imm_int32", |o, _| o.mov_imm(R::Acc, TAG | 5)),
+        ("mov_imm_int32_neg", |o, _| {
+            o.mov_imm(R::T0, TAG | 0xffff_ffff)
+        }),
+        ("untag_native", |o, _| o.untag_native(R::T0, 1 << 49)),
+        ("add_imm_small", |o, _| o.add_imm(R::T1, 7)),
+        ("add_imm_big", |o, _| o.add_imm(R::T1, 70000)),
+        ("is_int32", |o, l| o.is_int32(R::Acc, TAG, l)),
+        ("add32_ovf", |o, l| {
+            o.add32_ovf(R::Acc, R::T0, R::Acc, TAG, l)
+        }),
+        ("add32_imm_ovf", |o, l| {
+            o.add32_imm_ovf(R::Acc, R::Acc, 1, TAG, l)
+        }),
+        ("add32_imm_ovf_neg", |o, l| {
+            o.add32_imm_ovf(R::Acc, R::Acc, -3, TAG, l)
+        }),
+        ("cmp32", |o, _| o.cmp32(R::T0, R::Acc)),
+        ("cmp", |o, _| o.cmp(R::T0, R::T1)),
+        ("cmp_imm_small", |o, _| o.cmp_imm(R::Acc, 7)),
+        ("cmp_imm_big", |o, _| o.cmp_imm(R::Acc, TAG)),
+        ("set_bool", |o, _| o.set_bool(R::Acc, Cc::Lt, 7, 6)),
+        ("jmp", |o, l| o.jmp(l)),
+        ("jcc", |o, l| o.jcc(Cc::Ne, l)),
+        ("pad", |o, _| o.pad()),
+        ("call_rt_acc", |o, _| {
+            o.call_rt(14, 40, Arg::R(R::Acc)).map(drop)
+        }),
+        ("call_rt_imm", |o, _| {
+            o.call_rt(17, 70000, Arg::Imm(5)).map(drop)
+        }),
+        ("call_rt_none", |o, _| o.call_rt(7, 0, Arg::None).map(drop)),
+        ("budget_dec", |o, l| o.budget_dec(64, l)),
+        ("add_counter", |o, _| o.add_counter(2168)),
+        // Displacements that fit no aarch64 `ldr` / `str` immediate form (the address goes
+        // into a scratch register): the store must write the value, not the address.
+        ("budget_dec_far", |o, l| o.budget_dec(40000, l)),
+        ("add_counter_far", |o, _| o.add_counter(300)),
+        ("native_stack_check", |o, l| o.native_stack_check(40, l)),
+        ("enter_record", |o, _| o.enter_record().map(drop)),
+        ("leave_record", |o, _| o.leave_record().map(drop)),
+        // The construct seam (entry 20) and the throw seam (entry 21).
+        ("call_rt_construct", |o, _| {
+            o.call_rt(20, 40, Arg::R(R::Acc)).map(drop)
+        }),
+        ("call_rt_unwind_frame", |o, _| {
+            o.call_rt(21, 0, Arg::None).map(drop)
+        }),
+        // Form T (the CALL car): the marker R, the address of P, the pad, the record with the
+        // handler arguments, the leave by a jump, and the call seam (entry 22).
+        ("marker", |o, _| o.marker()),
+        ("addr", |o, l| o.addr(R::T0, l)),
+        ("pad_jc", |o, _| o.pad_jc()),
+        ("enter_record_t", |o, _| o.enter_record_t(false).map(drop)),
+        ("leave_t", |o, _| o.leave_t(R::T0, R::T1, 0).map(drop)),
+        ("call_rt_call_push", |o, _| {
+            o.call_rt(22, 40, Arg::R(R::T0)).map(drop)
+        }),
+        // T1 S6: the named load through the data register.
+        ("ld_at", |o, _| o.ld_at(R::Acc, R::T0, R::T2)),
+        ("ld_ic", |o, _| o.ld_ic(R::T1, 3)),
+        ("ld_ic_last", |o, _| o.ld_ic(R::T2, 4092)),
+        ("is_cell", |o, l| o.is_cell(R::T0, NOT_CELL, l)),
+        ("jz32", |o, l| o.jz32(R::T2, l)),
+        // The out-of-line arm is 1 move here, so the 2 labels are 2 places.
+        ("smi_field", |o, l| {
+            let in_object = o.asm().new_label();
+            o.smi_field(R::T2, R::T1, FIELD, in_object, l)?;
+            o.mov(R::T0, R::Acc)?;
+            o.bind(in_object)?;
+            o.mov(R::Acc, R::T0)
+        }),
+        // T1 S6: the int32 operators.
+        ("sub32_ovf", |o, l| {
+            o.sub32_ovf(R::Acc, R::T0, R::Acc, TAG, l)
+        }),
+        ("bit32_and", |o, _| {
+            o.bit32(Bit::And, R::Acc, R::T0, R::Acc, TAG)
+        }),
+        ("bit32_or", |o, _| {
+            o.bit32(Bit::Or, R::Acc, R::T0, R::Acc, TAG)
+        }),
+        ("bit32_xor", |o, _| {
+            o.bit32(Bit::Xor, R::Acc, R::T0, R::Acc, TAG)
+        }),
+        ("bit32_or_other", |o, _| {
+            o.bit32(Bit::Or, R::T1, R::T0, R::Acc, TAG)
+        }),
+        ("bit32_imm_and", |o, _| {
+            o.bit32_imm(Bit::And, R::Acc, R::Acc, 7, TAG)
+        }),
+        ("bit32_imm_and_neg", |o, _| {
+            o.bit32_imm(Bit::And, R::Acc, R::Acc, -8, TAG)
+        }),
+        ("bit32_imm_or", |o, _| {
+            o.bit32_imm(Bit::Or, R::Acc, R::Acc, 5, TAG)
+        }),
+        ("bit32_imm_or_neg", |o, _| {
+            o.bit32_imm(Bit::Or, R::Acc, R::Acc, -2, TAG)
+        }),
+        ("bit32_imm_or_zero", |o, _| {
+            o.bit32_imm(Bit::Or, R::Acc, R::Acc, 0, TAG)
+        }),
+        ("bit32_imm_or_zero_move", |o, _| {
+            o.bit32_imm(Bit::Or, R::T0, R::Acc, 0, TAG)
+        }),
+        ("bit32_imm_xor", |o, _| {
+            o.bit32_imm(Bit::Xor, R::Acc, R::Acc, 3, TAG)
+        }),
+        ("bit32_imm_not", |o, _| {
+            o.bit32_imm(Bit::Xor, R::Acc, R::Acc, -1, TAG)
+        }),
+        ("shl32_imm", |o, _| o.shl32_imm(R::Acc, R::Acc, 2, TAG)),
+        // A tag with low bits (the changed tag of the run tests): making it must not change the
+        // int32 that the op boxes.
+        ("shl32_imm_tag_low", |o, _| {
+            o.shl32_imm(R::Acc, R::Acc, 2, TAG | 2)
+        }),
+        ("sar32_imm", |o, _| o.sar32_imm(R::Acc, R::Acc, 3, TAG)),
+        ("sar32_imm_zero", |o, _| o.sar32_imm(R::Acc, R::Acc, 0, TAG)),
+        ("shr32_imm", |o, l| o.shr32_imm(R::Acc, R::Acc, 31, TAG, l)),
+        ("shr32_imm_zero", |o, l| {
+            o.shr32_imm(R::Acc, R::Acc, 0, TAG, l)
+        }),
+        ("mov_keep", |o, _| o.mov_keep(R::Acc, 10)),
+        // T1 S6 head 2.
+        ("is_kind", |o, l| o.is_kind(R::T0, 1, 26, l)),
+        ("ld_elem", |o, _| o.ld_elem(R::T1, R::T0, R::Acc, 16)),
+        ("st_elem", |o, _| o.st_elem(R::Acc, R::T0, R::T1, 16)),
+        ("jz_bit", |o, l| o.jz_bit(R::T1, 2, l)),
+        ("num_to_f", |o, l| o.num_to_f(F::F0, R::T0, 1 << 49, l)),
+        ("raw_to_f", |o, _| o.raw_to_f(F::F1, R::T1)),
+        ("f_to_raw", |o, _| o.f_to_raw(R::T1, F::F0, 0x7ff8 << 48)),
+        ("f_op_add", |o, _| o.f_op(FOp::Add, F::F0, F::F1)),
+        ("f_op_sub", |o, _| o.f_op(FOp::Sub, F::F0, F::F1)),
+        ("f_op_mul", |o, _| o.f_op(FOp::Mul, F::F0, F::F1)),
+        ("f_op_div", |o, _| o.f_op(FOp::Div, F::F1, F::F0)),
+        ("box_f", |o, l| o.box_f(R::Acc, F::F0, NUMBER, l)),
+        ("f_jcc_lt", |o, l| o.f_jcc(Cc::Lt, F::F0, F::F1, l)),
+        ("f_jcc_le", |o, l| o.f_jcc(Cc::Le, F::F0, F::F1, l)),
+        ("f_jcc_gt", |o, l| o.f_jcc(Cc::Gt, F::F0, F::F1, l)),
+        ("f_jcc_ge", |o, l| o.f_jcc(Cc::Ge, F::F0, F::F1, l)),
+        ("f_jcc_eq", |o, l| o.f_jcc(Cc::Eq, F::F0, F::F1, l)),
+        ("mul32", |o, l| o.mul32(R::Acc, R::T0, R::Acc, TAG, l)),
+    ]
+}
+
+/// Resolves Local labels, the table slots and the IC words of the data register only.
+struct Env;
+
+impl JitEnv for Env {
+    fn code_address(&self) -> u64 {
+        0
+    }
+    fn stub(&self, _: u32) -> Option<u64> {
+        None
+    }
+    fn runtime(&self, _: u32) -> Option<u64> {
+        None
+    }
+    fn runtime_slot(&self, id: u32) -> Option<i64> {
+        Some(SLOT_BASE + 8 * i64::from(id))
+    }
+    fn link(&self, _: u32) -> Option<u64> {
+        None
+    }
+    fn ic_cell(&self, _: u32) -> Option<u64> {
+        None
+    }
+    fn ic_offset(&self, index: u32) -> Option<i64> {
+        Some(24 + 8 * i64::from(index))
+    }
+    fn root_slot(&self, _: u32) -> Option<i64> {
+        None
+    }
+    fn deopt_entry(&self) -> u64 {
+        0
+    }
+    fn heap_const(&self, _: u32) -> Option<u64> {
+        None
+    }
+}
+
+/// The groups of a `.s` file: (name, its instruction lines).
+fn groups(s: &str) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for line in s.lines().map(str::trim) {
+        if let Some(name) = line
+            .strip_prefix("// op ")
+            .or_else(|| line.strip_prefix("# op "))
+        {
+            out.push((name.to_owned(), Vec::new()));
+        } else if line.is_empty()
+            || line.starts_with("//")
+            || line.starts_with('#')
+            || line.starts_with('.')
+        {
+            continue;
+        } else {
+            out.last_mut()
+                .expect("an instruction line before the first group")
+                .1
+                .push(line.to_owned());
+        }
+    }
+    out
+}
+
+/// The encodings of the data lines of a `.txt` file, as bytes in text order.
+fn encodings(arch: Arch, txt: &str) -> Vec<Vec<u8>> {
+    txt.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let enc = l.split(" ; ").next().expect("an encoding");
+            match arch {
+                Arch::A64 => u32::from_str_radix(enc, 16)
+                    .expect("a hex word")
+                    .to_le_bytes()
+                    .to_vec(),
+                Arch::X64 => enc
+                    .split(' ')
+                    .map(|b| u8::from_str_radix(b, 16).expect("a hex byte"))
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+fn check(arch: Arch, s: &str, txt: &str) {
+    let groups = groups(s);
+    let enc = encodings(arch, txt);
+    let n: usize = groups.iter().map(|g| g.1.len()).sum();
+    assert_eq!(n, enc.len(), "{arch:?}: .s lines and .txt lines");
+    let cases = cases();
+    assert_eq!(
+        groups.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(),
+        cases.iter().map(|c| c.0).collect::<Vec<_>>(),
+        "{arch:?}: the groups of the .s file are the cases, in order"
+    );
+    let mut at = 0;
+    for ((name, lines), (_, case)) in groups.iter().zip(&cases) {
+        let want: Vec<u8> = enc[at..at + lines.len()].concat();
+        at += lines.len();
+        let mut o = ops::new(arch);
+        let l = o.asm().new_label();
+        case(o.as_mut(), l).unwrap_or_else(|e| panic!("{arch:?} {name}: {e:?}"));
+        o.bind(l).expect("bind");
+        let desc = o.into_asm().finish().expect("finish");
+        let text = finalize_jit(&desc, &Env)
+            .unwrap_or_else(|e| panic!("{arch:?} {name}: {e:?}"))
+            .text;
+        assert_eq!(
+            text, want,
+            "{arch:?} op {name}: the bytes are not the golden of {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn a64_ops_match_the_llvm_golden() {
+    check(Arch::A64, A64_S, A64_TXT);
+}
+
+#[test]
+fn x64_ops_match_the_llvm_golden() {
+    check(Arch::X64, X64_S, X64_TXT);
+}
+
+/// H38 R15: the one op with a free base that stores refuses the data register and emits
+/// nothing; the shift ops refuse a count past 31, and `mov_keep` an immediate past 31 bits.
+#[test]
+fn the_ops_refuse_what_they_cannot_do() {
+    for arch in [Arch::A64, Arch::X64] {
+        let mut o = ops::new(arch);
+        let l = o.asm().new_label();
+        for r in [R::Acc, R::T0, R::T1, R::T2] {
+            assert_eq!(o.st(r, Base::Data, 24), Err(OpError::StoreToData));
+        }
+        assert_eq!(
+            o.shl32_imm(R::Acc, R::Acc, 32, TAG),
+            Err(OpError::Range),
+            "{arch:?}"
+        );
+        assert_eq!(o.mov_keep(R::Acc, TAG), Err(OpError::Range), "{arch:?}");
+        assert_eq!(o.asm().offset(), 0, "{arch:?}: a refused op emits nothing");
+        o.sar32_imm(R::Acc, R::Acc, 31, TAG).expect("count 31");
+        o.shr32_imm(R::Acc, R::Acc, 31, TAG, l).expect("count 31");
+    }
+}

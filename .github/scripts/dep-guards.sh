@@ -559,35 +559,58 @@ if [ "${CI:-}" = true ]; then
 fi
 bash tools/ep9-typecheck/lock-guard.sh || fail=1
 
-# 28) ep9_baseline (H38 R7) has normal and build dependencies within ep9_masm: no edge to
-#     ep9_bytecode until the unlock row (engine line, DL RD-6; or DEBT-5b, DL RD-5). Since T1
-#     PR 3 (seam S-1, the T1 S4 design section 12) it is the translator only: the code space
-#     moved to ep9_tier, so it has no ep9_platform edge (the translator places no code).
-deps_within 28 ep9_baseline ep9_masm
+# 28) ep9_baseline (H38) has normal and build dependencies within {ep9_masm, ep9_bytecode,
+#     ep9_unit}. The H38 R7 lock ended with DL row T1-UNLOCK, and the S4b translator PR takes the
+#     bytecode edge and the site table edge (the T1 S4 design section 12). Since T1 PR 3 (seam
+#     S-1) it is the translator only: the code space is in ep9_tier, so it has no ep9_platform
+#     edge (the translator places no code).
+deps_within 28 ep9_baseline ep9_masm ep9_bytecode ep9_unit
 
-# 29) No workspace member depends on ep9_baseline or on ep9_tier, of any edge kind (H38 R7: no
-#     binary links the T1 code until the unlock row; since T1 PR 3 the code space and the
-#     publish into the VM are in ep9_tier). Control: check 14's query on its sample graph
-#     (above).
+# 29) ep9_tier is the one workspace member that depends on ep9_baseline (any edge kind), and
+#     only ep9_cli and ep9_test262 depend on ep9_tier, each with `default-features = false` (check
+#     9 refuses the default `jit`) and `jit` forwarded (the ep9_tier lines below). The jitless ep9
+#     and runner link ep9_tier with no `jit` and no T1 crate (check 5 and the lines below).
+#     Control: check 14's query on its sample graph (above).
 for c in ep9_baseline ep9_tier; do
   if ! member_exists "$c"; then
     ok "(29) $c does not exist yet"
+    continue
+  fi
+  users="$(dependents_of "$c" "$meta" | paste -sd ' ' -)"
+  allowed="ep9_cli ep9_test262"
+  [ "$c" = ep9_baseline ] && allowed=ep9_tier
+  if [ -z "$users" ] || [ "$users" = "$allowed" ]; then
+    ok "(29) the dependents of $c are within {${allowed}}"
   else
-    users="$(dependents_of "$c" "$meta" | paste -sd ' ' -)"
-    if [ -z "$users" ]; then ok "(29) no workspace member depends on $c"; else bad "(29) $c must have no dependent; it has: $users"; fi
+    bad "(29) $c may have only {${allowed}} as a dependent; it has: $users"
   fi
 done
+# 29, the T1 edges of the binaries: ep9_masm comes in with `jit` only, never `aot` (H27; control:
+# -p ep9_masm, whose defaults have it); ep9_tier has `jit` in the default ep9 and runner; the
+# jitless runner has no `jit` and no T1 crate (the check 9 and check 5 forms for ep9_test262).
+if member_exists ep9_tier; then
+  feature_check 29 ep9_masm aot on "control: -p ep9_masm" -p ep9_masm
+  feature_check 29 ep9_masm aot off "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 29 ep9_tier jit on "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 29 ep9_tier jit on "the default runner (-p ep9_test262)" -p ep9_test262
+  feature_check 29 ep9_platform jit on "control: the default runner (-p ep9_test262)" -p ep9_test262
+  feature_check 29 ep9_platform jit off "the jitless runner (-p ep9_test262 --no-default-features)" -p ep9_test262 --no-default-features
+  for c in ep9_masm ep9_baseline; do
+    if absent_from -p ep9_test262 --no-default-features -e normal,build -i "$c"; then ok "(29) the jitless runner has no $c"; else bad "(29) the jitless runner links $c"; fi
+  done
+fi
 
-# 30) The source of ep9_baseline names no ep9_bytecode path (H38 R7) and has no feature gate
-#     (H38 R5: the finalizer call of A3 is the one allowed gate; it is not built yet): no
-#     `feature =` of a cfg, cfg_attr or cfg! in any file of the crate, Cargo.toml included.
-if ! printf '%s\n' '#[cfg(any(test, feature = "x"))]' 'use ep9_bytecode::Op;' | grep -cE 'ep9_bytecode|feature *=' | grep -qx 2; then
-  bad "(30) control: the pattern misses a feature gate or an ep9_bytecode path in a sample"
+# 30) The source of ep9_baseline has no feature gate (H38 R5: the finalizer call of A3 is the
+#     one allowed gate; it is not built yet): no `feature =` of a cfg, cfg_attr or cfg! in any
+#     file of the crate, Cargo.toml included. (The R7 half, no ep9_bytecode path, ended with DL
+#     row T1-UNLOCK in the S4b translator PR.)
+if ! printf '%s\n' '#[cfg(any(test, feature = "x"))]' 'use ep9_bytecode::Op;' | grep -cE 'feature *=' | grep -qx 1; then
+  bad "(30) control: the pattern misses a feature gate in a sample"
 elif [ ! -d crates/ep9_baseline ]; then
   ok "(30) ep9_baseline does not exist yet"
 else
-  hits30="$(grep -rnE 'ep9_bytecode|feature *=' crates/ep9_baseline || true)"
-  if [ -z "$hits30" ]; then ok "(30) crates/ep9_baseline names no ep9_bytecode and has no feature gate"; else bad "(30) crates/ep9_baseline names ep9_bytecode or has a feature gate (H38 R5, R7): $hits30"; fi
+  hits30="$(grep -rnE 'feature *=' crates/ep9_baseline || true)"
+  if [ -z "$hits30" ]; then ok "(30) crates/ep9_baseline has no feature gate"; else bad "(30) crates/ep9_baseline has a feature gate (H38 R5): $hits30"; fi
 fi
 
 # 31) ep9_url (the ada-url port; DL URL-CRATE, research 38 section 4.1) is a root member (since the

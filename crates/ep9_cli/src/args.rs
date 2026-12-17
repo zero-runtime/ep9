@@ -63,10 +63,11 @@ pub struct Options {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    Run(Options),
+    Run(Options, Tier),
     Version,
     Help,
-    Reprl, // `--reprl`: the Fuzzilli REPRL loop (reprl.rs). The other arguments are ignored.
+    /// `--reprl`: the Fuzzilli REPRL loop (reprl.rs). Other flags are ignored, a T1 flag fails.
+    Reprl,
     Runtime(Vec<String>), // `run` first: the runtime (runtime.rs) with the arguments after it.
 }
 
@@ -111,6 +112,7 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
         gc_stats: GcStatsMode::Off,
         stack_mib: 64,
     };
+    let mut tier = Tier::default();
     let mut it = argv.iter();
     let set_source = |source: &mut Option<Source>, s: Source| {
         if source.is_some() {
@@ -123,7 +125,14 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "--version" | "-v" => return Ok(Command::Version),
-            "--reprl" => return Ok(Command::Reprl),
+            "--reprl" => {
+                // REPRL makes its isolates from EP9_REPRL_PRESET only: a T1 flag before or
+                // after `--reprl` would be dropped, so it is an error (M-R6).
+                if tier != Tier::default() || it.any(|a| is_tier_flag(a)) {
+                    return Err("--reprl takes no T1 flag (T1 in REPRL is not built)".into());
+                }
+                return Ok(Command::Reprl);
+            }
             "-e" | "--eval" => {
                 let code = it.next().ok_or("-e needs a value")?;
                 set_source(&mut source, Source::Eval(code.clone()))?;
@@ -168,6 +177,18 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             a if a.starts_with("--feedback-threshold=") => {
                 opts.feedback_threshold = feedback_threshold(&a["--feedback-threshold=".len()..])?;
             }
+            "--tier" => tier.flags.t1 = tier_value(arg, it.next().ok_or("--tier needs a value")?)?,
+            "--force-tier" => {
+                let v = it.next().ok_or("--force-tier needs a value")?;
+                tier.flags.force = tier_value(arg, v)?;
+            }
+            "--tier-report" => tier.report = true,
+            a if a.starts_with("--tier=") => {
+                tier.flags.t1 = tier_value("--tier", &a["--tier=".len()..])?;
+            }
+            a if a.starts_with("--force-tier=") => {
+                tier.flags.force = tier_value("--force-tier", &a["--force-tier=".len()..])?;
+            }
             a if a.starts_with('-') && a != "-" => return Err(format!("unknown flag {a:?}")),
             file => set_source(&mut source, Source::File(PathBuf::from(file)))?,
         }
@@ -179,7 +200,10 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
     if opts.gc_stress > 0 {
         opts.verify_heap = true;
     }
-    Ok(Command::Run(opts))
+    if tier.report && !tier.flags.on() {
+        return Err("--tier-report needs --tier=baseline or --force-tier=baseline".into());
+    }
+    Ok(Command::Run(opts, tier))
 }
 
 /// `--gc-stats`: what the run prints to stderr at exit (run.rs, `gc_stats_text`).
@@ -212,14 +236,59 @@ pub fn version_text() -> String {
     format!("{VERSION_LINE}\n{}\n", ep9_vm::build_info())
 }
 
+/// The T1 flags of a run (W1-7; the T1 S4 design, section 10). The default is OFF: no tier
+/// hooks, T0 only (DL FWD-MAIN item 5: hooks by a flag only, until the M5a read row).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tier {
+    /// `--tier=baseline`, `--force-tier=baseline` (`ep9_tier::exec_options`).
+    pub flags: ep9_tier::TierFlags,
+    /// `--tier-report`: print the T1 counts of the run to stderr at exit.
+    pub report: bool,
+}
+
+/// The usage lines of the T1 flags (after [`USAGE`]). The flags are a diagnostic: the report
+/// line has no fixed format.
+pub const TIER_USAGE: &str = "
+T1 flags (a diagnostic; default: T0 only; exit 2 in a build with no T1 or with --reprl):
+  --tier=baseline      compile a hot function to T1 code (one with a feedback vector that runs
+                       at a budget poll)
+  --force-tier=baseline
+                       compile each function to T1 code at its first call
+  --tier-report        at exit, print the T1 counts to stderr (\"ep9: t1 compiled=N refused=M
+                       causes=... text=BYTES\"); needs --tier or --force-tier
+";
+
+/// True if `a` is a T1 flag: `--tier`, `--force-tier`, `--tier-report`, or a `--tier=` or
+/// `--force-tier=` form.
+fn is_tier_flag(a: &str) -> bool {
+    matches!(a, "--tier" | "--force-tier" | "--tier-report")
+        || a.starts_with("--tier=")
+        || a.starts_with("--force-tier=")
+}
+
+/// The value of `--tier` and `--force-tier`: `baseline` (T1) is the one tier of this ep9.
+fn tier_value(flag: &str, v: &str) -> Result<bool, String> {
+    if v == "baseline" {
+        Ok(true)
+    } else {
+        Err(format!(
+            "bad {flag} value {v:?} (baseline; this ep9 has no other tier)"
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn run(args: &[&str]) -> Result<Options, String> {
+        run_tier(args).map(|(o, _)| o)
+    }
+
+    fn run_tier(args: &[&str]) -> Result<(Options, Tier), String> {
         let argv: Vec<String> = args.iter().map(ToString::to_string).collect();
         match parse(&argv)? {
-            Command::Run(o) => Ok(o),
+            Command::Run(o, t) => Ok((o, t)),
             other => Err(format!("{other:?}")),
         }
     }
@@ -344,5 +413,77 @@ mod tests {
         } else {
             assert_eq!(lines[1], "features none; preset jitless");
         }
+    }
+
+    /// The T1 flags (T-A1): both forms of each, OFF by default; a value other than `baseline`
+    /// and `--tier-report` alone are usage errors.
+    #[test]
+    fn tier_flags_parse() {
+        use ep9_tier::TierFlags;
+        let tier = |a: &[&str]| run_tier(a).map(|(_, t)| t);
+        assert_eq!(tier(&["x.js"]), Ok(Tier::default()));
+        assert_eq!(Tier::default().flags, TierFlags::OFF);
+        assert!(!Tier::default().report);
+        let t1 = TierFlags {
+            t1: true,
+            force: false,
+        };
+        let force = TierFlags {
+            t1: false,
+            force: true,
+        };
+        for args in [
+            &["--tier=baseline", "x.js"][..],
+            &["--tier", "baseline", "x.js"][..],
+        ] {
+            assert_eq!(tier(args).unwrap().flags, t1, "{args:?}");
+        }
+        for args in [
+            &["--force-tier=baseline", "x.js"][..],
+            &["-e", "1", "--force-tier", "baseline"][..],
+        ] {
+            assert_eq!(tier(args).unwrap().flags, force, "{args:?}");
+        }
+        let t = tier(&["--force-tier=baseline", "--tier-report", "x.js"]).unwrap();
+        assert_eq!((t.flags, t.report), (force, true));
+        let t = tier(&["--tier-report", "--tier", "baseline", "x.js"]).unwrap();
+        assert_eq!((t.flags, t.report), (t1, true));
+        assert_eq!(
+            run(&["--force-tier=baseline", "--gc-stress", "x.js"])
+                .unwrap()
+                .gc_stress,
+            1
+        );
+        for args in [
+            &["--tier-report", "x.js"][..],
+            &["--force-tier=opt", "x.js"][..],
+            &["--force-tier", "opt", "x.js"][..],
+            &["--tier=x", "x.js"][..],
+            &["--tier=", "x.js"][..],
+            &["x.js", "--tier"][..],
+            &["x.js", "--force-tier"][..],
+        ] {
+            assert!(tier(args).is_err(), "{args:?}");
+        }
+    }
+
+    /// `--reprl` with a T1 flag before or after it is a usage error (REPRL has no T1, M-R6);
+    /// `--reprl` still ignores the other flags.
+    #[test]
+    fn reprl_takes_no_tier_flag() {
+        let cmd = |a: &[&str]| parse(&a.iter().map(ToString::to_string).collect::<Vec<_>>());
+        for args in [
+            &["--force-tier=baseline", "--reprl"][..],
+            &["--reprl", "--force-tier=baseline"][..],
+            &["--reprl", "--force-tier", "baseline"][..],
+            &["--tier", "baseline", "--reprl"][..],
+            &["--reprl", "--tier=baseline"][..],
+            &["--tier-report", "--reprl"][..],
+            &["--reprl", "--tier-report"][..],
+        ] {
+            assert!(cmd(args).is_err(), "{args:?}");
+        }
+        assert_eq!(cmd(&["--gc-stress", "--reprl"]), Ok(Command::Reprl));
+        assert_eq!(cmd(&["--reprl", "x.js"]), Ok(Command::Reprl));
     }
 }

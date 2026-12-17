@@ -6,16 +6,27 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
-# The baseline tier T1 translator (H38; the T1 S4 design, section 12, seam S-1): bytecode in, a
-# CodeDesc out, with no code-space call and no finalizer call. The translator comes with the S4b
-# translator PR; until then the crate is empty. The code space and the D6 publish order (I2) and
-# the stub runner tests (I4) moved to ep9_tier (T1 PR 3). The site table (I3) is ep9_unit::sites.
-# .github/scripts/dep-guards.sh check 28 keeps its normal and build dependencies to ep9_masm;
-# check 29: no workspace member depends on it, so no binary links it; check 30: no feature gate
-# in its source (H38 R5) and no edge to the bytecode crate (R7). The jitless ep9 never links it
-# (check 5). No [features] table, and ep9_masm with no finalizer: the caller finalizes.
+# The baseline tier T1 translator (H38; the T1 S4 design, section 12, seam S-1): a compile request
+# in, a CodeDesc out, with no code-space call and no finalizer call (the caller finalizes). The
+# code space and the D6 publish order (I2) and the stub runner tests (I4) are in ep9_tier (T1 PR
+# 3). The site table form (I3) is ep9_unit::sites. Since the S4b translator PR (DL T1-UNLOCK: the
+# H38 R7 lock ended) it reads verified bytecode: .github/scripts/dep-guards.sh check 28 keeps its
+# normal and build dependencies within {ep9_masm, ep9_bytecode, ep9_unit}; check 29: ep9_tier is
+# its one dependent (ep9_cli and ep9_test262 reach it only through the jit of ep9_tier); check 30:
+# no feature gate in its source (H38 R5). The jitless ep9 never links it (check 5). No [features]
+# table, and ep9_masm with no finalizer.
 [dependencies]
+ep9_bytecode = { path = "../ep9_bytecode" }
 ep9_masm = { path = "../ep9_masm", default-features = false }
+ep9_unit = { path = "../ep9_unit" }
+
+# The tests: the class table against the VM's family list (rule T-1), the VM layout of a
+# request, JS functions to translate, and the 2 finalizers of the round trip (`finalize_unit`
+# for R17, `finalize_jit` at 2 addresses).
+[dev-dependencies]
+ep9_frontend = { path = "../ep9_frontend" }
+ep9_masm = { path = "../ep9_masm", default-features = false, features = ["aot", "jit"] }
+ep9_vm = { path = "../ep9_vm" }
 
 [lints]
 workspace = true

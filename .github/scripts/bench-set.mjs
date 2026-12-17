@@ -7,8 +7,10 @@
 //   node .github/scripts/bench-set.mjs --base-ep9 bench/ep9-base --head-ep9 bench/ep9-head \
 //     --base <sha> --head <sha> --target linux-x64 [--branch-sim] --out bench-set.json \
 //     [--md FILE] [--keep DIR] [--workloads LIST] [--limit-pct 0.5] [--hash-seed 1] [--jobs N] \
-//     [--top 15] [--functions LIST] [--timeout-s 3600] [--valgrind PATH] [--work DIR] [--build B]
+//     [--top 15] [--functions LIST] [--timeout-s 3600] [--valgrind PATH] [--work DIR] [--build B] \
+//     [--base-args LIST] [--head-args LIST]
 //   node .github/scripts/bench-set.mjs --list [--build B] [--workloads LIST]
+//   node .github/scripts/bench-set.mjs --materialize DIR [--build B] [--workloads LIST]
 //   node .github/scripts/bench-set.mjs --rebuild-guard --base-tree bench/base \
 //     --head-tree bench/head --cargo-json bench/build-head.jsonl
 //
@@ -41,6 +43,13 @@
 //   --functions LIST  function names (substrings, comma list) whose rows are always kept and
 //                     always in the table, beside the --top cut (the X86IR rows of a _cold
 //                     handler, rule 81)
+//   --base-args LIST, --head-args LIST
+//                     ep9 options of one side (a comma list, for example --tier=baseline), put
+//                     between the binary and the workload file. With one binary on both sides the
+//                     table compares two modes of it. The JSON (base_args, head_args) and the
+//                     table name them only when one is given
+//   --materialize DIR write the workload files of --workloads to DIR and print their paths, one
+//                     per line; no run (the files of a run, for another tool)
 //   --branch-sim      cachegrind --branch-sim=yes: also the branch counts (Bc, Bcm, Bi, Bim) for
 //                     the X86IR rows (plan v13 section 1.1). Ir does not change with it
 //   --keep DIR        keep the cachegrind out and log files there (<side>.<workload>.out, .log)
@@ -51,7 +60,7 @@
 //
 //   valgrind --tool=cachegrind --cache-sim=no --branch-sim=<yes|no> \
 //     --cachegrind-out-file=<keep>/<side>.<workload>.out --log-file=<keep>/<side>.<workload>.log \
-//     <ep9> <workload file>
+//     <ep9> [the --base-args or --head-args options] <workload file>
 //
 // with EP9_HASH_SEED (--hash-seed, default 1) and EP9_GC_HELPERS=0 (the sequential GC: the
 // counters sum all threads). One run is enough: with a fixed seed cachegrind gives the same count
@@ -121,7 +130,10 @@ export function parseArgs(argv) {
     jobs: os.availableParallelism?.() ?? os.cpus().length,
     top: 15,
     functions: [],
+    baseArgs: [],
+    headArgs: [],
     list: false,
+    materialize: null,
     rebuildGuard: false,
     baseTree: null,
     headTree: null,
@@ -143,6 +155,11 @@ export function parseArgs(argv) {
     if (l.some((x) => !/^[A-Za-z0-9_.:-]+$/.test(x))) throw new UsageError(`${a} needs a comma list of names, got ${JSON.stringify(v)}`);
     return l;
   };
+  const options = (a, v) => {
+    const l = v.split(",");
+    if (l.some((x) => !/^--?[A-Za-z0-9][A-Za-z0-9_.:+/=-]*$/.test(x))) throw new UsageError(`${a} needs a comma list of ep9 options, got ${JSON.stringify(v)}`);
+    return l;
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => {
@@ -158,7 +175,10 @@ export function parseArgs(argv) {
       case "--branch-sim": o.branchSim = true; break;
       case "--workloads": o.workloads = names(a, val()); break;
       case "--functions": o.functions = names(a, val()); break;
+      case "--base-args": o.baseArgs = options(a, val()); break;
+      case "--head-args": o.headArgs = options(a, val()); break;
       case "--list": o.list = true; break;
+      case "--materialize": o.materialize = path.resolve(val()); break;
       case "--rebuild-guard": o.rebuildGuard = true; break;
       case "--base-tree": o.baseTree = path.resolve(val()); break;
       case "--head-tree": o.headTree = path.resolve(val()); break;
@@ -193,7 +213,7 @@ export function parseArgs(argv) {
     if (!o.baseTree || !o.headTree || !o.cargoJson) throw new UsageError("--rebuild-guard needs --base-tree, --head-tree and --cargo-json");
     return o;
   }
-  if (!o.list && (!o.baseEp9 || !o.headEp9 || !o.out)) throw new UsageError("--base-ep9, --head-ep9 and --out are required");
+  if (!o.list && !o.materialize && (!o.baseEp9 || !o.headEp9 || !o.out)) throw new UsageError("--base-ep9, --head-ep9 and --out are required");
   for (const [k, v] of [["--base", o.base], ["--head", o.head]]) {
     if (v !== null && !/^[0-9a-f]{40}$/.test(v)) throw new UsageError(`${k} needs a full commit id (40 hex digits), got ${v}`);
   }
@@ -353,7 +373,7 @@ export function checkBuildLine(side, ep9, build) {
   }
 }
 
-/** One cachegrind run; resolves to { status, error, counts, out }. */
+/** One cachegrind run with the side's ep9 options; resolves to { status, error, counts, out }. */
 function cgRun(o, side, bin, w, keep) {
   const stem = path.join(keep, `${side}.${w.name}`);
   const args = [
@@ -363,6 +383,7 @@ function cgRun(o, side, bin, w, keep) {
     `--cachegrind-out-file=${stem}.out`,
     `--log-file=${stem}.log`,
     bin,
+    ...(side === "base" ? o.baseArgs : o.headArgs),
     w.file,
   ];
   const env = { ...process.env, EP9_HASH_SEED: o.hashSeed, EP9_GC_HELPERS: "0" };
@@ -475,6 +496,7 @@ export async function run(o, { log = (s) => process.stderr.write(`${s}\n`) } = {
     gc_helpers: "0",
     limit_pct: o.limitPct,
     functions_named: o.functions,
+    ...(o.baseArgs.length || o.headArgs.length ? { base_args: o.baseArgs, head_args: o.headArgs } : {}),
     valgrind: vg.status === 0 ? vg.stdout.trim() : null,
     host: hostInfo(),
     base: { commit: o.base, ep9: { ...base, path: path.basename(base.path) } },
@@ -511,6 +533,10 @@ export function renderMarkdown(res) {
       `one run per side; CPU ${res.host.cpu}. Rule 13: no row worse than +${res.limit_pct}%.`,
     "",
   ];
+  if (res.base_args || res.head_args) {
+    const args = (l) => (l?.length ? `\`${l.join(" ")}\`` : "(none)");
+    L.push(`ep9 options: base ${args(res.base_args)}, head ${args(res.head_args)}.`, "");
+  }
   const counted = res.rows.filter((r) => r.verdict !== "no count").length;
   const worst = Object.entries(res.worst).map(([g, w]) => `worst ${g}: ${w.name} ${sgn(w.delta_pct)}`);
   L.push(`**Verdict: ${res.verdict}** (${counted} of ${res.rows.length} rows counted${worst.length ? `; ${worst.join("; ")}` : ""})`);
@@ -614,6 +640,12 @@ async function main() {
     o = parseArgs(process.argv.slice(2));
     if (o.list) {
       process.stdout.write(`${o.workloads.join("\n")}\n`);
+      process.exit(0);
+    }
+    if (o.materialize) {
+      mkdirSync(o.materialize, { recursive: true });
+      const files = materialize(o.workloads, o.materialize);
+      process.stdout.write(`${o.workloads.map((w) => files[w].file).join("\n")}\n`);
       process.exit(0);
     }
     if (o.rebuildGuard) {

@@ -16,14 +16,16 @@ ep9_builtins = { path = "../../crates/ep9_builtins" }
 ep9_bytecode = { path = "../../crates/ep9_bytecode" }
 ep9_frontend = { path = "../../crates/ep9_frontend" }
 ep9_heap = { path = "../../crates/ep9_heap" }
+ep9_tier = { path = "../../crates/ep9_tier", default-features = false }
 ep9_vm = { path = "../../crates/ep9_vm" }
 
 # The runner runs the gate preset (`jit`, feedback `full`) by default, also when CI builds it
 # alone (`-p ep9_test262`): without the feature its ep9_vm would default to `jitless` (plan v10
-# V10-A12). `--no-default-features` gives a jitless runner.
+# V10-A12). `--no-default-features` gives a jitless runner. `jit` also turns on the T1 code of
+# ep9_tier (`exec --force-tier baseline`); the jitless runner links ep9_tier with no feature.
 [features]
 default = ["jit"]
-jit = ["ep9_vm/jit"]
+jit = ["ep9_vm/jit", "ep9_tier/jit"]
 
 [lints]
 workspace = true

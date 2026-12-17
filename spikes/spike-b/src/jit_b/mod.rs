@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! T0 call (call_fast, hot) --push_frame (return pc = next bytecode pc)--> stub byte OP_ENTER_B
-//!   --handler enter_b--> tail jump to the slot entry (cx, fi.code, fp, acc)    [ep9_vm, spike-native]
+//!   --handler enter_native (was enter_b)--> tail jump to the slot entry (cx, fi.code, fp, acc)  [ep9_vm, spike-native]
 //! (b) code: frame record while its body runs; runtime calls through Cx::runtime_table
 //!   Return --> pop: tail jump to cx.table[*return pc] with (cx, return pc, caller fp, acc)
 //!   table result 0 --> RuntimeTable::unwind --> tail jump to cx.table[*out_pc] (handler or Exit)

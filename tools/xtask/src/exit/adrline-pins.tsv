@@ -629,3 +629,22 @@ pin	H40-runtime-host-contract.md	docs/plan/07-runtime.md:18-19	docs/plan/07-runt
 # E1 NOELEM-SCOPED (2026-12-17) adds a dated note at the end of H17:72, so the text of that line changed. The row 2 Codex
 # of the M5-P1 OM-10 set cites the line; it still names the same row.
 pin	H17-object-layout.md	docs/adr/H17-object-layout.md:72	docs/adr/H17-object-layout.md	^\| Dictionary mode \(OM-10\) \|	0
+# T1-OFF-START (lane L3): native.rs:23, the module rule on feedback, changes in place (T1 code records through entries
+# 14 and 16-20 now). Doc 13 cites the line (note (1): call_any records no Call slot; it is still not one of the entries
+# that record), so the token is pinned to the new text.
+pin	13-execution-modes.md	crates/ep9_vm/src/native.rs:23	crates/ep9_vm/src/native.rs	^//! \| Native code records feedback only through table entries	0
+# T1 CALL car (commit 3, the stub handlers 0xFD and 0xFB): THREADED_HANDLERS + 3 -> + 5 changes lib.rs:195 and
+# tests/interp.rs:30 in place. The rows that name them are dated records of the 2026-11-23 sets, so each keeps the line
+# of its time (V18-D13: a line change in an approved row uses a history pin).
+history	H14-frames-and-dispatch.md	crates/ep9_vm/src/lib.rs:195	the handler count 290 of the H15:50 command, STAR-DST)	4338b4f3	pub const THREADED_HANDLERS: usize = ep9_bytecode::OPCODE_COUNT \+ COLD_OPCODES \+ 3;
+history	H15-interpreter-dispatch.md	crates/ep9_vm/src/lib.rs:195	the 2026-11-23 rewrite row H15:167, dispatch core, STAR-DST	4338b4f3	pub const THREADED_HANDLERS: usize = ep9_bytecode::OPCODE_COUNT \+ COLD_OPCODES \+ 3;
+history	H15-interpreter-dispatch.md	crates/ep9_vm/src/tests/interp.rs:27-30	| 2026-11-23 | rewrite (proposed; Frozen part dispatch core, G8 +1	565a740a	^    let n = crate::internals::THREADED_HANDLERS;$
+# T1 CALL car (commit 4, the T0 push of form T callees, and its frames fix): the aarch64 call_fast tests the slot
+# through call::t0_pushes (ops.rs:441 changes in place: that test in place of the Interp kind test). H04 cites the
+# line as the slot test of the T0 call, which it still is (pin). Doc 13 cites it for the state of its time ("Today ... sends any non-Interp kind cold"), so it keeps
+# the line of that time (history).
+pin	H04-lazy-compile-contract.md	crates/ep9_vm/src/interp/ops.rs:441	crates/ep9_vm/src/interp/ops.rs	^    if !call::t0_pushes\(fi\) \|\| fi\.is_class_constructor\(\) \{$	0
+history	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:441	Today the shipped call path cannot enter native code	4338b4f3	^    if fi\.slot\.kind_byte\(\) != DispatchKind::Interp as u8 \|\| fi\.is_class_constructor\(\) \{$
+# T1 CALL car (round-2 fix, H14-2): a dated note at the end of H14:69 (the dispatch slot form byte) changes that line in
+# place. H32 cites it as the H14 dispatch slots paragraph, which it still is (pin).
+pin	H32-guard-failure-policy.md	docs/adr/H14-frames-and-dispatch.md:69	docs/adr/H14-frames-and-dispatch.md	^\*\*Dispatch slots\.\*\* Each FunctionInfo holds one slot	0

@@ -1,0 +1,241 @@
+own: number 0
+own: number 1
+own: number 2
+own: number 3
+values: number 1
+values: number 2.5
+values: string x
+values: object null
+values: undefined undefined
+values: number -0
+values: object
+values: number 7
+out of line: number 190
+out of line: number 190
+out of line: number 190
+out of line: string set
+fewer fields: undefined undefined
+out of line: string set
+shapes 1: number 1
+shapes 1: number 1
+shapes 2: number 1
+shapes 2: number 2
+shapes 2: number 1
+shapes 2: number 2
+shapes 3: number 1
+shapes 3: number 2
+shapes 3: number 3
+shapes 3: number 1
+shapes 3: number 2
+shapes 3: number 3
+shapes 4: number 1
+shapes 4: number 2
+shapes 4: number 3
+shapes 4: number 4
+shapes 4: number 1
+shapes 4: number 2
+shapes 4: number 3
+shapes 4: number 4
+shapes 5: number 1
+shapes 5: number 2
+shapes 5: number 3
+shapes 5: number 4
+shapes 5: number 5
+shapes 5: number 1
+shapes 5: number 2
+shapes 5: number 3
+shapes 5: number 4
+shapes 5: number 5
+shapes 6: number 1
+shapes 6: number 2
+shapes 6: number 3
+shapes 6: number 4
+shapes 6: number 5
+shapes 6: number 6
+shapes 6: number 1
+shapes 6: number 2
+shapes 6: number 3
+shapes 6: number 4
+shapes 6: number 5
+shapes 6: number 6
+add: number 1
+add: number 1
+add: number 1
+add: number 1
+deleted: undefined undefined
+deleted: undefined undefined
+again: number 8
+again: number 8
+other deleted: number 8
+other deleted: number 8
+shadow: number 1
+shadow: number 1
+shadow deleted: string proto
+shadow deleted: string proto
+dictionary: number 0
+dictionary: number 1
+dictionary: number 2
+dictionary: undefined undefined
+data: number 1
+data: number 1
+accessor: string got 1
+accessor: string got 2
+accessor: string got 3
+data again: number 5
+data again: number 5
+accessor throws: throws thrown
+accessor throws: throws thrown
+frozen: number 4
+frozen: number 4
+proto getter: number 0
+proto getter: number 2
+proto getter: number 4
+proto getter: number 1
+proto: number 1
+proto: number 1
+proto: number 1
+proto set: number 2
+proto set: number 2
+proto other: number 2
+proto other: number 2
+proto deleted: undefined undefined
+proto deleted: undefined undefined
+proto far: string far
+proto far: string far
+proto missing: undefined undefined
+proto missing: undefined undefined
+proto back: number 3
+proto back: number 3
+proto accessor: string got
+proto accessor: string got
+proto data: number 6
+proto data: number 6
+other proto: string other
+other proto: string other
+no proto: undefined undefined
+no proto: undefined undefined
+own over: string own
+own over: string own
+method: function m
+method: function m
+method set: function other
+method set: function other
+method own: number 4
+method own: number 4
+method: function other
+method: function other
+chain: string top
+chain: string top
+chain mid: string mid
+chain mid: string mid
+chain top: string top
+chain top: string top
+wide proto: number 190
+wide proto: number 190
+wide proto: number 190
+warm: number 1
+warm: number 1
+primitive: undefined undefined
+primitive: undefined undefined
+primitive: undefined undefined
+primitive: undefined undefined
+primitive: undefined undefined
+primitive: undefined undefined
+primitive: undefined undefined
+primitive: undefined undefined
+primitive: throws TypeError: Cannot read properties of undefined (reading 'a')
+primitive: throws TypeError: Cannot read properties of undefined (reading 'a')
+primitive: throws TypeError: Cannot read properties of null (reading 'a')
+primitive: throws TypeError: Cannot read properties of null (reading 'a')
+primitive: undefined undefined
+primitive: undefined undefined
+primitive: undefined undefined
+primitive: undefined undefined
+warm: number 1
+primitive proto: string number
+primitive proto: string number
+primitive proto: string number
+primitive proto: string number
+primitive proto: string string
+primitive proto: string string
+primitive proto: string string
+primitive proto: string string
+primitive proto gone: undefined undefined
+primitive proto gone: undefined undefined
+length: number 3
+length: number 3
+length: number 1
+length: number 1
+length: number 4
+length: number 4
+length: number 0
+length: number 0
+length: number 1
+length: number 1
+length: string own
+length: string own
+length: number 2
+length: number 2
+length: number 2
+length: number 2
+proxy: string trap a
+proxy: string trap a
+array: string arr
+array: string arr
+fn: string fn
+fn: string fn
+star: string 1/2/object
+star: string 1/2/object
+star: string 1/2/object
+star: string 4/3/object
+star: string 1/2/object
+star: string undefined/undefined/number 5
+star: throws TypeError: Cannot read properties of null (reading 'a')
+self: object
+self: object
+self: object
+self: string end
+self: undefined undefined
+self: throws TypeError: Cannot read properties of null (reading 'next')
+two: string 1/3/2
+two: string 1/3/2
+two: string 1/3/2
+two: string 3/5/4
+two: throws TypeError: Cannot read properties of undefined (reading 'a')
+two: string 1/3/2
+dying: string n0
+dying: string n0
+dying: string n0/0
+dying: string n1
+dying: string n1
+dying: string n1/1
+dying: string n2
+dying: string n2
+dying: string n2/2
+dying: string n3
+dying: string n3
+dying: string n3/3
+dying: string n4
+dying: string n4
+dying: string n4/4
+dying: string n5
+dying: string n5
+dying: string n5/5
+dying: string n6
+dying: string n6
+dying: string n6/6
+dying: string n7
+dying: string n7
+dying: string n7/7
+dying: string n8
+dying: string n8
+dying: string n8/8
+dying: string n9
+dying: string n9
+dying: string n9/9
+dying: string n10
+dying: string n10
+dying: string n10/10
+dying: string n11
+dying: string n11
+dying: string n11/11

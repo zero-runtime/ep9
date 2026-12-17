@@ -1,0 +1,358 @@
+# The ep9_baseline op golden of ops-x64.s (H38 R8). Made by scripts/t1-ops-golden.sh; do not edit.
+# llvm-mc 23.1.6 -triple=x86_64-unknown-linux-gnu -filetype=obj, then llvm-objdump -d -M intel.
+# One line per instruction line of ops-x64.s, in order: "<encoding> ; <llvm-objdump text>".
+4d 8b 55 18 ; mov r10, qword ptr [r13 + 0x18]
+49 8b 45 b0 ; mov rax, qword ptr [r13 - 0x50]
+4d 8b 85 40 9c 00 00 ; mov r8, qword ptr [r13 + 0x9c40]
+4d 8b 8d c0 fe ff ff ; mov r9, qword ptr [r13 - 0x140]
+49 89 45 10 ; mov qword ptr [r13 + 0x10], rax
+4d 89 55 b8 ; mov qword ptr [r13 - 0x48], r10
+49 8b 87 60 08 00 00 ; mov rax, qword ptr [r15 + 0x860]
+4d 8b 55 e0 ; mov r10, qword ptr [r13 - 0x20]
+4d 8b 40 08 ; mov r8, qword ptr [r8 + 0x8]
+4d 89 97 a0 00 00 00 ; mov qword ptr [r15 + 0xa0], r10
+4d 8b b2 a8 00 00 00 ; mov r14, qword ptr [r10 + 0xa8]
+4d 8b 76 18 ; mov r14, qword ptr [r14 + 0x18]
+49 89 c2 ; mov r10, rax
+4d 89 e8 ; mov r8, r13
+48 c7 c0 0a 00 00 00 ; mov rax, 0xa
+48 c7 c0 00 00 fe ff ; mov rax, -0x20000
+48 c1 e0 20 ; shl rax, 0x20
+41 bb 05 00 00 00 ; mov r11d, 0x5
+4c 09 d8 ; or rax, r11
+49 c7 c2 00 00 fe ff ; mov r10, -0x20000
+49 c1 e2 20 ; shl r10, 0x20
+41 bb ff ff ff ff ; mov r11d, 0xffffffff
+4d 09 da ; or r10, r11
+48 c7 c1 00 00 02 00 ; mov rcx, 0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+49 31 ca ; xor r10, rcx
+49 83 c0 07 ; add r8, 0x7
+49 81 c0 70 11 01 00 ; add r8, 0x11170
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 39 c8 ; cmp rax, rcx
+0f 82 00 00 00 00 ; jb 0xa1 <.text+0xa1>
+4d 89 d3 ; mov r11, r10
+49 c1 e3 20 ; shl r11, 0x20
+48 89 c1 ; mov rcx, rax
+48 c1 e1 20 ; shl rcx, 0x20
+49 01 cb ; add r11, rcx
+0f 80 15 00 00 00 ; jo 0xcd <.text+0xcd>
+49 c1 eb 20 ; shr r11, 0x20
+4c 89 d8 ; mov rax, r11
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx
+49 89 c3 ; mov r11, rax
+49 c1 e3 20 ; shl r11, 0x20
+48 c7 c1 01 00 00 00 ; mov rcx, 0x1
+48 c1 e1 20 ; shl rcx, 0x20
+49 01 cb ; add r11, rcx
+0f 80 15 00 00 00 ; jo 0xfd <.text+0xfd>
+49 c1 eb 20 ; shr r11, 0x20
+4c 89 d8 ; mov rax, r11
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx
+49 89 c3 ; mov r11, rax
+49 c1 e3 20 ; shl r11, 0x20
+48 c7 c1 fd ff ff ff ; mov rcx, -0x3
+48 c1 e1 20 ; shl rcx, 0x20
+49 01 cb ; add r11, rcx
+0f 80 15 00 00 00 ; jo 0x12d <.text+0x12d>
+49 c1 eb 20 ; shr r11, 0x20
+4c 89 d8 ; mov rax, r11
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx
+4d 89 d3 ; mov r11, r10
+49 c1 e3 20 ; shl r11, 0x20
+48 89 c1 ; mov rcx, rax
+48 c1 e1 20 ; shl rcx, 0x20
+49 39 cb ; cmp r11, rcx
+4d 39 c2 ; cmp r10, r8
+48 83 f8 07 ; cmp rax, 0x7
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 39 c8 ; cmp rax, rcx
+48 c7 c0 07 00 00 00 ; mov rax, 0x7
+0f 8c 07 00 00 00 ; jl 0x167 <.text+0x167>
+48 c7 c0 06 00 00 00 ; mov rax, 0x6
+e9 00 00 00 00 ; jmp 0x16c <.text+0x16c>
+0f 85 00 00 00 00 ; jne 0x172 <.text+0x172>
+48 89 c1 ; mov rcx, rax
+4c 89 ff ; mov rdi, r15
+4c 89 ee ; mov rsi, r13
+ba 28 00 00 00 ; mov edx, 0x28
+4d 8b 9f 00 09 00 00 ; mov r11, qword ptr [r15 + 0x900]
+41 ff d3 ; call r11
+48 c7 c1 05 00 00 00 ; mov rcx, 0x5
+4c 89 ff ; mov rdi, r15
+4c 89 ee ; mov rsi, r13
+ba 70 11 01 00 ; mov edx, 0x11170
+4d 8b 9f 18 09 00 00 ; mov r11, qword ptr [r15 + 0x918]
+41 ff d3 ; call r11
+4c 89 ff ; mov rdi, r15
+4c 89 ee ; mov rsi, r13
+ba 00 00 00 00 ; mov edx, 0x0
+4d 8b 9f c8 08 00 00 ; mov r11, qword ptr [r15 + 0x8c8]
+41 ff d3 ; call r11
+4d 8b 5f 40 ; mov r11, qword ptr [r15 + 0x40]
+49 83 eb 01 ; sub r11, 0x1
+4d 89 5f 40 ; mov qword ptr [r15 + 0x40], r11
+0f 8e 00 00 00 00 ; jle 0x1cd <.text+0x1cd>
+4d 8b 9f 78 08 00 00 ; mov r11, qword ptr [r15 + 0x878]
+49 83 c3 01 ; add r11, 0x1
+4d 89 9f 78 08 00 00 ; mov qword ptr [r15 + 0x878], r11
+4d 8b 9f 40 9c 00 00 ; mov r11, qword ptr [r15 + 0x9c40]
+49 83 eb 01 ; sub r11, 0x1
+4d 89 9f 40 9c 00 00 ; mov qword ptr [r15 + 0x9c40], r11
+0f 8e 00 00 00 00 ; jle 0x1f7 <.text+0x1f7>
+4d 8b 9f 2c 01 00 00 ; mov r11, qword ptr [r15 + 0x12c]
+49 83 c3 01 ; add r11, 0x1
+4d 89 9f 2c 01 00 00 ; mov qword ptr [r15 + 0x12c], r11
+4d 8b 5f 28 ; mov r11, qword ptr [r15 + 0x28]
+4c 39 dc ; cmp rsp, r11
+0f 86 00 00 00 00 ; jbe 0x216 <.text+0x216>
+55 ; push rbp
+48 89 e5 ; mov rbp, rsp
+41 55 ; push r13
+41 56 ; push r14
+41 57 ; push r15
+48 83 ec 08 ; sub rsp, 0x8
+49 89 ff ; mov r15, rdi
+49 89 f5 ; mov r13, rsi
+48 83 c4 08 ; add rsp, 0x8
+41 5f ; pop r15
+41 5e ; pop r14
+41 5d ; pop r13
+5d ; pop rbp
+c3 ; ret
+48 89 c1 ; mov rcx, rax
+4c 89 ff ; mov rdi, r15
+4c 89 ee ; mov rsi, r13
+ba 28 00 00 00 ; mov edx, 0x28
+4d 8b 9f 30 09 00 00 ; mov r11, qword ptr [r15 + 0x930]
+41 ff d3 ; call r11
+4c 89 ff ; mov rdi, r15
+4c 89 ee ; mov rsi, r13
+ba 00 00 00 00 ; mov edx, 0x0
+4d 8b 9f 38 09 00 00 ; mov r11, qword ptr [r15 + 0x938]
+41 ff d3 ; call r11
+fb ; sti
+4c 8d 15 00 00 00 00 ; lea r10, [rip] # 0x26b <.text+0x26b>
+f3 0f 1e fa ; endbr64
+55 ; push rbp
+48 89 e5 ; mov rbp, rsp
+41 55 ; push r13
+41 56 ; push r14
+41 57 ; push r15
+48 83 ec 08 ; sub rsp, 0x8
+49 89 ff ; mov r15, rdi
+49 89 d5 ; mov r13, rdx
+48 89 c8 ; mov rax, rcx
+48 89 c1 ; mov rcx, rax
+4c 89 d6 ; mov rsi, r10
+4c 89 c2 ; mov rdx, r8
+4c 89 ff ; mov rdi, r15
+4c 0f b6 1e ; movzx r11, byte ptr [rsi]
+49 c1 e3 03 ; shl r11, 0x3
+49 01 fb ; add r11, rdi
+4d 8b 1b ; mov r11, qword ptr [r11]
+48 83 c4 08 ; add rsp, 0x8
+41 5f ; pop r15
+41 5e ; pop r14
+41 5d ; pop r13
+5d ; pop rbp
+41 ff e3 ; jmp r11
+4c 89 d1 ; mov rcx, r10
+4c 89 ff ; mov rdi, r15
+4c 89 ee ; mov rsi, r13
+ba 28 00 00 00 ; mov edx, 0x28
+4d 8b 9f 40 09 00 00 ; mov r11, qword ptr [r15 + 0x940]
+41 ff d3 ; call r11
+4d 89 d3 ; mov r11, r10
+4d 01 cb ; add r11, r9
+49 8b 03 ; mov rax, qword ptr [r11]
+4d 8b 86 30 00 00 00 ; mov r8, qword ptr [r14 + 0x30]
+4d 8b 8e f8 7f 00 00 ; mov r9, qword ptr [r14 + 0x7ff8]
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+41 bb 02 00 00 00 ; mov r11d, 0x2
+4c 09 d9 ; or rcx, r11
+49 85 ca ; test r10, rcx
+0f 85 00 00 00 00 ; jne 0x2fa <.text+0x2fa>
+4d 89 cb ; mov r11, r9
+49 c1 e3 20 ; shl r11, 0x20
+0f 84 00 00 00 00 ; je 0x307 <.text+0x307>
+4d 89 c3 ; mov r11, r8
+49 83 e3 0f ; and r11, 0xf
+4d 89 c1 ; mov r9, r8
+49 c1 e1 20 ; shl r9, 0x20
+49 c1 e9 24 ; shr r9, 0x24
+49 83 fb 01 ; cmp r11, 0x1
+0f 84 0d 00 00 00 ; je 0x330 <.text+0x330>
+49 83 fb 02 ; cmp r11, 0x2
+0f 85 06 00 00 00 ; jne 0x333 <.text+0x333>
+49 89 c2 ; mov r10, rax
+4c 89 d0 ; mov rax, r10
+4d 89 d3 ; mov r11, r10
+49 c1 e3 20 ; shl r11, 0x20
+48 89 c1 ; mov rcx, rax
+48 c1 e1 20 ; shl rcx, 0x20
+49 29 cb ; sub r11, rcx
+0f 80 15 00 00 00 ; jo 0x35f <.text+0x35f>
+49 c1 eb 20 ; shr r11, 0x20
+4c 89 d8 ; mov rax, r11
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx
+4c 21 d0 ; and rax, r10
+4c 09 d0 ; or rax, r10
+4c 31 d0 ; xor rax, r10
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx
+4d 89 d0 ; mov r8, r10
+49 09 c0 ; or r8, rax
+48 83 e0 07 ; and rax, 0x7
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx
+48 83 e0 f8 ; and rax, -0x8
+48 83 c8 05 ; or rax, 0x5
+b9 fe ff ff ff ; mov ecx, 0xfffffffe
+48 09 c8 ; or rax, rcx
+49 89 c2 ; mov r10, rax
+48 83 f0 03 ; xor rax, 0x3
+b9 ff ff ff ff ; mov ecx, 0xffffffff
+48 31 c8 ; xor rax, rcx
+49 89 c3 ; mov r11, rax
+49 c1 e3 22 ; shl r11, 0x22
+49 c1 eb 20 ; shr r11, 0x20
+4c 89 d8 ; mov rax, r11
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx
+49 89 c3 ; mov r11, rax
+49 c1 e3 22 ; shl r11, 0x22
+49 c1 eb 20 ; shr r11, 0x20
+4c 89 d8 ; mov rax, r11
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+41 bb 02 00 00 00 ; mov r11d, 0x2
+4c 09 d9 ; or rcx, r11
+48 09 c8 ; or rax, rcx
+49 89 c3 ; mov r11, rax
+49 c1 e3 20 ; shl r11, 0x20
+49 c1 fb 03 ; sar r11, 0x3
+49 c1 eb 20 ; shr r11, 0x20
+4c 89 d8 ; mov rax, r11
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx
+49 89 c3 ; mov r11, rax
+49 c1 e3 20 ; shl r11, 0x20
+49 c1 eb 20 ; shr r11, 0x20
+4c 89 d8 ; mov rax, r11
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx
+49 89 c3 ; mov r11, rax
+49 c1 e3 20 ; shl r11, 0x20
+49 c1 eb 1f ; shr r11, 0x1f
+49 c1 eb 20 ; shr r11, 0x20
+4c 89 d8 ; mov rax, r11
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx
+49 89 c3 ; mov r11, rax
+49 c1 e3 20 ; shl r11, 0x20
+49 83 fb 00 ; cmp r11, 0x0
+0f 8c 15 00 00 00 ; jl 0x470 <.text+0x470>
+49 c1 eb 20 ; shr r11, 0x20
+4c 89 d8 ; mov rax, r11
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx
+48 c7 c0 0a 00 00 00 ; mov rax, 0xa
+4d 0f b6 5a 01 ; movzx r11, byte ptr [r10 + 0x1]
+49 83 fb 1a ; cmp r11, 0x1a
+0f 85 00 00 00 00 ; jne 0x486 <.text+0x486>
+49 89 c3 ; mov r11, rax
+49 c1 e3 20 ; shl r11, 0x20
+49 c1 eb 1d ; shr r11, 0x1d
+4d 01 d3 ; add r11, r10
+4d 8b 43 10 ; mov r8, qword ptr [r11 + 0x10]
+4d 89 c3 ; mov r11, r8
+49 c1 e3 20 ; shl r11, 0x20
+49 c1 eb 1d ; shr r11, 0x1d
+4d 01 d3 ; add r11, r10
+49 89 43 10 ; mov qword ptr [r11 + 0x10], rax
+4d 89 c3 ; mov r11, r8
+49 83 e3 04 ; and r11, 0x4
+0f 84 00 00 00 00 ; je 0x4b7 <.text+0x4b7>
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+4d 89 d3 ; mov r11, r10
+49 01 cb ; add r11, rcx
+0f 83 13 00 00 00 ; jae 0x4e1 <.text+0x4e1>
+66 49 0f 6e c3 ; movq xmm0, r11
+49 39 ca ; cmp r10, rcx
+0f 82 05 00 00 00 ; jb 0x4e1 <.text+0x4e1>
+f2 41 0f 2a c2 ; cvtsi2sd xmm0, r10d
+66 49 0f 6e c8 ; movq xmm1, r8
+66 49 0f 7e c0 ; movq r8, xmm0
+66 0f 2e c0 ; ucomisd xmm0, xmm0
+0f 8b 0b 00 00 00 ; jnp 0x500 <.text+0x500>
+49 c7 c0 00 00 f8 7f ; mov r8, 0x7ff80000
+49 c1 e0 20 ; shl r8, 0x20
+f2 0f 58 c1 ; addsd xmm0, xmm1
+f2 0f 5c c1 ; subsd xmm0, xmm1
+f2 0f 59 c1 ; mulsd xmm0, xmm1
+f2 0f 5e c8 ; divsd xmm1, xmm0
+f2 44 0f 2c d8 ; cvttsd2si r11d, xmm0
+f2 41 0f 2a d3 ; cvtsi2sd xmm2, r11d
+66 48 0f 7e d1 ; movq rcx, xmm2
+66 48 0f 7e c0 ; movq rax, xmm0
+48 39 c8 ; cmp rax, rcx
+0f 84 1d 00 00 00 ; je 0x54a <.text+0x54a>
+66 0f 2e c0 ; ucomisd xmm0, xmm0
+0f 8a 29 00 00 00 ; jp 0x560 <.text+0x560>
+48 c7 c1 00 00 02 00 ; mov rcx, 0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 01 c8 ; add rax, rcx
+e9 26 00 00 00 ; jmp 0x570 <.text+0x570>
+4c 89 d8 ; mov rax, r11
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx
+e9 10 00 00 00 ; jmp 0x570 <.text+0x570>
+48 c7 c0 00 00 fa 7f ; mov rax, 0x7ffa0000
+48 c1 e0 20 ; shl rax, 0x20
+e9 00 00 00 00 ; jmp 0x570 <.text+0x570>
+66 0f 2e c8 ; ucomisd xmm1, xmm0
+0f 87 00 00 00 00 ; ja 0x57a <.text+0x57a>
+66 0f 2e c8 ; ucomisd xmm1, xmm0
+0f 83 00 00 00 00 ; jae 0x584 <.text+0x584>
+66 0f 2e c1 ; ucomisd xmm0, xmm1
+0f 87 00 00 00 00 ; ja 0x58e <.text+0x58e>
+66 0f 2e c1 ; ucomisd xmm0, xmm1
+0f 83 00 00 00 00 ; jae 0x598 <.text+0x598>
+66 0f 2e c1 ; ucomisd xmm0, xmm1
+0f 8a 06 00 00 00 ; jp 0x5a8 <.text+0x5a8>
+0f 84 00 00 00 00 ; je 0x5a8 <.text+0x5a8>
+4d 89 d3 ; mov r11, r10
+44 0f af d8 ; imul r11d, eax
+0f 80 2a 00 00 00 ; jo 0x5df <.text+0x5df>
+4d 85 db ; test r11, r11
+0f 85 10 00 00 00 ; jne 0x5ce <.text+0x5ce>
+4c 89 d1 ; mov rcx, r10
+48 09 c1 ; or rcx, rax
+48 c1 e1 20 ; shl rcx, 0x20
+0f 88 11 00 00 00 ; js 0x5df <.text+0x5df>
+4c 89 d8 ; mov rax, r11
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx

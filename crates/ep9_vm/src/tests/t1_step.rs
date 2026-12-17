@@ -21,9 +21,10 @@
 //! | Tests | What they show |
 //! |---|---|
 //! | `t1_step_runs_*` | each mode of the T1 code gives the T0 result (every dispatch, GC stress on and off) for: a loop (plain and jump results), a call that pushes a T0 frame, a throw with the handler in the frame, in the T0 caller, in a T1 caller, and in no frame, a throw that leaves a T1 frame with no handler for a T0 catcher below it, and a `Wide` and an `ExtraWide` instruction; the result kind of each step |
-//! | `t1_step_family_*` | a family entry refuses an opcode of another family (an internal error), also after a prefix; [`family_of`](crate::tier::family_of) names exactly the members of the S4 design §11 row 4c |
+//! | `t1_step_family_*` | in builds with debug assertions, a family entry refuses an opcode of another family (an internal error), also after a prefix; [`family_of`](crate::tier::family_of) names exactly the members of the S4 design §11 row 4c |
 //! | `t1_step_sites_*` | `record_call` and `poll_loop` give TRUE at their site and an internal error at another slot |
 //! | `t1_step_tier_stats_*` | `Cx.tier_ops[OPS_T0]` counts each T0 instruction with the feature `tier-stats`, and nothing without it; a step counts nothing |
+//! | `t1_step_entries_refuse_*` | in builds with debug assertions, entries 14 and 16-20 refuse an `off` inside an instruction (the opcode byte after a prefix) with an internal error |
 
 use core::cell::{Cell, RefCell};
 
@@ -103,6 +104,9 @@ enum Fault {
     CallSite,
     /// Before a `JumpLoop`: `poll_loop` with the site's slot (`Some(0)`) or the next one.
     PollSite(u32),
+    /// At the first instruction with a prefix: entry `rt` (a `layout::RT_*` offset) with the
+    /// offset of its opcode byte (an offset inside the instruction).
+    Inside(usize),
 }
 
 thread_local! {
@@ -189,10 +193,34 @@ unsafe fn emulate(cx: *mut NativeCx, fp: *mut u64, k: u32) -> u64 {
     let e0 = |rt: usize, off: u32| unsafe { rt0(cx, rt)(cx, fp, off) };
     let mut off = 0u32;
     let mut acc = UNDEFINED;
+    // `Fault::Inside` applies once: at the first instruction with a prefix.
+    let mut inside = match fault {
+        Fault::Inside(at) => Some(at),
+        _ => None,
+    };
     loop {
         let insn = ep9_bytecode::decode_at(code, off).expect("verified code");
         let op = insn.opcode;
         let next = off + insn.size();
+        if let (Some(at), true) = (inside, insn.scale != ep9_bytecode::OperandScale::Single) {
+            inside = None;
+            // `record_call` and `poll_loop` take a slot; the step rule entries the accumulator.
+            let sites = at == layout::RT_RECORD_CALL || at == layout::RT_POLL_LOOP;
+            let r = e1(at, off + 1, if sites { 0 } else { acc });
+            if r == 0 {
+                // 16 and 17: 0 with the error pending. The step rule entries: the `Exit` stub
+                // with accumulator 0 (as the Escape path below).
+                return if sites {
+                    0
+                } else {
+                    e1(layout::RT_RUN_T0, off, 0)
+                };
+            }
+            // Only a build with no check gets here.
+            acc = r;
+            off = next;
+            continue;
+        }
         if calls == Calls::FormN && records_call(op) {
             let slot = slot_of(&insn) + u64::from(fault == Fault::CallSite);
             let r = e1(layout::RT_RECORD_CALL, off, slot);
@@ -740,8 +768,12 @@ fn scales(id: usize) -> Vec<(Opcode, ep9_bytecode::OperandScale)> {
 /// A family entry runs only an opcode of its family: the Access entry at the `Ldar` of
 /// `id` is an internal error (an exception, the run goes on). After a prefix the test reads
 /// the opcode after it: the Access entry at the ExtraWide `LdaSmi` of `wide` names `LdaSmi`.
+/// Release builds do not check (T1 S6 head 2): the test does nothing there.
 #[test]
 fn t1_step_family_entry_refuses_another_family() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
     for &d in Dispatch::ALL {
         let r = on_big_stack(move || {
             MODE.set((Calls::Step, Jumps::Stay));
@@ -936,5 +968,92 @@ fn t1_step_tier_stats_counts_t0_instructions() {
         } else {
             assert_eq!(t0, 0, "{label}");
         }
+    }
+}
+
+// ---- the offset rule -----------------------------------------------------------------------
+
+/// In builds with debug assertions, entries 14 and 16-20 refuse an `off` inside an
+/// instruction (the H13 offset rule; their `# Safety` lines): at the opcode byte after the
+/// ExtraWide prefix of `wide`'s `LdaSmi` (offset 1) each gives the internal error, and the
+/// isolate goes on (`wide` then gives 41000). Release builds do not check: a call there
+/// would decode at the wrong width, so the test does nothing in release.
+#[test]
+fn t1_step_entries_refuse_an_offset_inside_an_instruction() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    assert_eq!(
+        scales(10)[0],
+        (Opcode::LdaSmi, ep9_bytecode::OperandScale::ExtraWide),
+        "the first instruction of wide()"
+    );
+    let entries = [
+        layout::RT_STEP1,
+        layout::RT_RECORD_CALL,
+        layout::RT_POLL_LOOP,
+        layout::RT_FAMILY_NUMBER,
+        layout::RT_FAMILY_ACCESS,
+        layout::RT_CONSTRUCT,
+    ];
+    for &d in Dispatch::ALL {
+        let r = on_big_stack(move || {
+            MODE.set((Calls::Step, Jumps::Stay));
+            let mut iso = loaded(d, false, true);
+            let mut out = Vec::new();
+            for at in entries {
+                FAULT.set(Fault::Inside(at));
+                out.push(call(&mut iso, "wide", &[]));
+            }
+            FAULT.set(Fault::None);
+            out.push(call(&mut iso, "wide", &[]));
+            out
+        });
+        let mut want = vec![
+            "throw Error: ep9 internal error: native code passed bytecode offset 1, which is \
+             not an instruction start"
+                .to_string();
+            entries.len()
+        ];
+        want.push("41000".to_string());
+        assert_eq!(r, want, "{}", d.name());
+    }
+}
+
+// ---- tier-stats: the steps by opcode (T1 S6 head 2) ------------------------------------------
+
+/// With the feature `tier-stats`, `tier::step_counts` counts each step of the T1 code at the
+/// first byte of its instruction: at least the steps of this run (the counts are process
+/// totals, and other tests step too), and `wide()` counts at its 2 prefixes, not at the opcodes
+/// after them. Without the feature it stays 0.
+#[test]
+fn t1_step_tier_stats_counts_the_steps_by_opcode() {
+    let (before, after, log) = super::t1_lean::guarded_for(30, || {
+        MODE.set((Calls::Step, Jumps::Stay));
+        FAULT.set(Fault::None);
+        let mut iso = loaded(Dispatch::DEFAULT, false, true);
+        LOG.with(|l| l.borrow_mut().clear());
+        let before = tier::step_counts();
+        assert_eq!(call(&mut iso, "sum", &[5]), "110");
+        assert_eq!(call(&mut iso, "wide", &[]), "41000");
+        let after = tier::step_counts();
+        (before, after, LOG.with(|l| l.borrow_mut().split_off(0)))
+    });
+    if !tier::STATS {
+        assert_eq!(after, [0; 256]);
+        return;
+    }
+    let mut want = [0u64; 256];
+    for (k, op, _) in &log {
+        let byte = match (k, op) {
+            (10, Opcode::LdaSmi) => Opcode::ExtraWide,
+            (10, Opcode::AddSmi) => Opcode::Wide,
+            (_, op) => *op,
+        };
+        want[byte as usize] += 1;
+    }
+    assert!(want[Opcode::JumpLoop as usize] == 5 && want[Opcode::ExtraWide as usize] == 1);
+    for (i, &n) in want.iter().enumerate() {
+        assert!(after[i] - before[i] >= n, "byte {i}: {n} steps");
     }
 }

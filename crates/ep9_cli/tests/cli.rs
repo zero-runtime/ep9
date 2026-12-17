@@ -587,3 +587,179 @@ fn deep_recursion_100k_uncaught_exits_1() {
     );
     assert!(!o.stderr.contains("panicked"), "{}", o.stderr);
 }
+
+// ---- the T1 flags (W1-7): `--tier=baseline`, `--force-tier=baseline`, `--tier-report` ------
+
+/// `ep9 <args>` under a 60 s time guard (G-P): `try_wait` every 20 ms; at the deadline the
+/// test kills the child it started and fails. Two threads read stdout and stderr, so a full
+/// pipe cannot stop the child.
+fn ep9_guarded(args: &[&str]) -> Out {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ep9"))
+        .args(args)
+        .env_remove("EP9_CLI_FAULT")
+        .env_remove("RUST_BACKTRACE")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run ep9");
+    let mut so = child.stdout.take().expect("stdout");
+    let mut se = child.stderr.take().expect("stderr");
+    let out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = so.read_to_end(&mut b);
+        b
+    });
+    let err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = se.read_to_end(&mut b);
+        b
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(s) = child.try_wait().expect("wait for ep9") {
+            break s;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("time guard: ep9 {args:?} ran past 60 s");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    Out {
+        code: status.code(),
+        stdout: String::from_utf8_lossy(&out.join().expect("stdout reader")).into_owned(),
+        stderr: String::from_utf8_lossy(&err.join().expect("stderr reader")).into_owned(),
+    }
+}
+
+/// The count `compiled=N` of the report line, if the last stderr line is one.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+fn t1_compiled(stderr: &str) -> Option<u64> {
+    let last = stderr.lines().last()?;
+    let rest = last.strip_prefix("ep9: t1 compiled=")?;
+    rest.split(' ').next()?.parse().ok()
+}
+
+/// Done line 1 of W1-7: a JS function runs in T1 code from `ep9` by the flag, and the report
+/// line is the last stderr line.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[test]
+fn tier_force_runs_t1_and_reports() {
+    let o = ep9_guarded(&[
+        "--force-tier=baseline",
+        "--tier-report",
+        "-e",
+        "function f(x) { return x + 1; } let s = 0; for (let i = 0; i < 5; i++) s = f(s); print(s)",
+    ]);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    assert_eq!(o.stdout, "5\n");
+    let n = t1_compiled(&o.stderr);
+    assert!(n.is_some_and(|n| n >= 1), "{n:?}: {}", o.stderr);
+}
+
+/// `--tier=baseline`: a hot loop gets T1 code, and the output is that of the run with no flag.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[test]
+fn tier_plain_runs_t1_and_reports() {
+    let src = "function f(n) { let s = 0; for (let i = 0; i < n; i++) s += i; return s; }
+               let r = 0; for (let k = 0; k < 20; k++) r = (r + f(5000)) | 0; print(r)";
+    let plain = ep9_guarded(&["-e", src]);
+    assert_eq!(plain.code, Some(0), "{}", plain.stderr);
+    let o = ep9_guarded(&["--tier=baseline", "--tier-report", "-e", src]);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    assert_eq!(o.stdout, plain.stdout);
+    let n = t1_compiled(&o.stderr);
+    assert!(n.is_some_and(|n| n >= 1), "{n:?}: {}", o.stderr);
+}
+
+/// A JS call from T1 code to T1 code takes the direct path in `ep9 --tier=baseline`: a deep
+/// recursion of a function with T1 code gives the output of the run with no flag. The stack of
+/// 8 MiB holds no native frame per JS call at this depth. Release only (a debug build runs the
+/// match loop, so the code has form N); not Windows (form N there).
+#[cfg(all(
+    feature = "jit",
+    not(debug_assertions),
+    unix,
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn tier_baseline_depth_is_the_t0_depth() {
+    let src = "function d(n) { return n === 0 ? 0 : 1 + d(n - 1); }
+               let r = 0;
+               for (let k = 0; k < 400; k++) r = (r + d(100)) | 0;
+               for (let k = 0; k < 3; k++) {
+                 try { r = r + d(50000); } catch (e) { r = e.name + ' ' + k; break; }
+               }
+               print(r)";
+    let plain = ep9_guarded(&["--stack-size", "8", "-e", src]);
+    assert_eq!(plain.code, Some(0), "{}", plain.stderr);
+    assert_eq!(plain.stdout, "190000\n");
+    for flag in ["--tier=baseline", "--force-tier=baseline"] {
+        let o = ep9_guarded(&["--stack-size", "8", flag, "--tier-report", "-e", src]);
+        assert_eq!(o.code, Some(0), "{flag}: {}", o.stderr);
+        assert_eq!(o.stdout, plain.stdout, "{flag}");
+        let n = t1_compiled(&o.stderr);
+        assert!(n.is_some_and(|n| n >= 1), "{flag}: {n:?}: {}", o.stderr);
+    }
+}
+
+/// The T1 flag errors are usage errors (exit 2, the usage text), in every build; with no T1
+/// flag there is no report line (default OFF).
+#[test]
+fn tier_flag_usage_errors() {
+    for args in [
+        &["--force-tier=opt", "-e", "1"][..],
+        &["--tier=x", "-e", "1"][..],
+        &["--tier-report", "-e", "1"][..],
+    ] {
+        let o = ep9_guarded(args);
+        assert_eq!(o.code, Some(2), "{args:?}: {}", o.stderr);
+        assert!(o.stderr.contains("usage: ep9"), "{args:?}: {}", o.stderr);
+        assert!(o.stderr.contains("--force-tier"), "{args:?}: {}", o.stderr);
+    }
+    let o = ep9_guarded(&["-e", "function f(x) { return x; } f(1); f(2); print(3)"]);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    assert_eq!(o.stdout, "3\n");
+    assert!(!o.stderr.contains("ep9: t1"), "{}", o.stderr);
+}
+
+/// A build with no T1 (the jitless ep9, or a target with no T1) refuses the flag: exit 2, and
+/// the message names the jit feature (M-R6: never a silent T0 run).
+#[cfg(not(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+)))]
+#[test]
+fn tier_in_a_build_with_no_t1() {
+    for flag in ["--force-tier=baseline", "--tier=baseline"] {
+        let o = ep9_guarded(&[flag, "-e", "print(1)"]);
+        assert_eq!(o.code, Some(2), "{flag}: {}", o.stderr);
+        assert_eq!(o.stdout, "", "{flag}");
+        assert!(o.stderr.contains("jit feature"), "{flag}: {}", o.stderr);
+    }
+}

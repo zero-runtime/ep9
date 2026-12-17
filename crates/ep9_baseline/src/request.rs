@@ -1,0 +1,392 @@
+//! The compile request and the refusal causes (the T1 S4 design, section 12, seam S-1).
+//!
+//! A [`CompileRequest`] is plain data. The caller fills it: `ep9_tier` for JIT code (from the
+//! `ep9_vm` tier view of the function and from `ep9_vm::layout`), a build tool for unit text.
+//! The translator reads no VM type and no mode name (H38 R5): every VM fact that the text
+//! bakes in comes in [`VmLayout`].
+//!
+//! | Field | What it is |
+//! |---|---|
+//! | `bytecode`, `handlers`, `register_count`, `parameter_count`, `flags` | the function |
+//! | `has_vector`, `debug` | the facts behind the function-level refusals (section 4) |
+//! | `arch`, `control`, `data` | the target, the control form (H38 D2, Q1) and the data register form |
+//! | `count` | add to `Cx.tier_ops` per instruction (the share report, section 10) |
+//! | `layout` | the VM facts (`ep9_vm::layout`, VM_LAYOUT 2, FRAME 2, the Value encoding, the IC facts) |
+//! | `tests` | test controls (rule R1, the IC bias) |
+
+pub use ep9_bytecode::Handler;
+pub use ep9_masm::Arch;
+
+use crate::ops::SmiField;
+
+/// The FunctionInfo flag bits that the translator reads (H14 header; `ep9_vm`
+/// `function_info::fi_flags`).
+pub mod flags {
+    /// A class constructor: refused until route T1-CLASS-CTOR (the S4 design, section 4).
+    pub const CLASS_CONSTRUCTOR: u32 = 64;
+    /// A generator function.
+    pub const GENERATOR: u32 = 256;
+    /// An async function.
+    pub const ASYNC: u32 = 512;
+    /// An async generator function.
+    pub const ASYNC_GENERATOR: u32 = 1024;
+}
+
+/// The native control form of the 6 seams (H38 D2 and Q1; the S4 design, section 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Control {
+    /// Form N (S4b): the slot entry `NativeEntry (cx, fp) -> acc`, calls through
+    /// `RuntimeTable::call_any` (`Construct` through `construct`), the leave seam through
+    /// `run_t0`.
+    Nested,
+    /// Form T (the CALL car): the T0 handler ABI `(cx, pc, fp, acc) -> u64`, entered by a jump
+    /// from the handler of byte 0xFD. It never nests: a call goes through
+    /// `RuntimeTable::call_push` (a frame push, then a jump), and the leave, the return and the
+    /// throw leave by a jump to `Cx.table[*pc]`. A callee returns to the resume marker R after
+    /// the call (first byte 0xFB); the handler of 0xFB jumps to the pad P after it.
+    Threaded,
+}
+
+/// How the enter seam loads the data register x27 / r14 (H38 D3, the S4 design section 7).
+/// S4b templates read nothing through it; S6 inline ICs will.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DataReg {
+    /// JIT text (`finalize_jit`): the vector word of the function (`FunctionInfo.vector`,
+    /// through the FunctionInfo word of the frame: 2 loads, the NL-2 KILL form).
+    Vector,
+    /// Unit text (`finalize_unit`): the unit RW base of the unit in directory slot `slot`
+    /// (the H35-Q9 entry: `[Cx.unit_data]`, then word `slot` of it).
+    UnitRw {
+        /// The unit-data directory slot.
+        slot: u32,
+    },
+}
+
+/// The RuntimeTable entry indices that T1 code calls (H13; `ep9_vm::layout::RT_*` / 8).
+/// A table call is 1 load through the isolate register from the inline copy in `Cx`
+/// (K4): the finalizer resolves `Runtime(index)` to `CX_RT_INLINE + 8 * index`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RtEntries {
+    /// 0, `poll`.
+    pub poll: u32,
+    /// 1, `call_any`.
+    pub call_any: u32,
+    /// 5, `stack_overflow`.
+    pub stack_overflow: u32,
+    /// 6, `throw`.
+    pub throw: u32,
+    /// 7, `unwind` (the throw seam of form T: the full walk; form N calls `unwind_frame`).
+    pub unwind: u32,
+    /// 14, `step1` (class S).
+    pub step1: u32,
+    /// 15, `run_t0` (the leave seam of form N).
+    pub run_t0: u32,
+    /// 16, `record_call`.
+    pub record_call: u32,
+    /// 17, `poll_loop`.
+    pub poll_loop: u32,
+    /// 18, `family_number` (class F).
+    pub family_number: u32,
+    /// 19, `family_access` (class F).
+    pub family_access: u32,
+    /// 20, `construct` (the construct seam).
+    pub construct: u32,
+    /// 21, `unwind_frame` (the throw seam of form N: the walk stops at the frame).
+    pub unwind_frame: u32,
+    /// 22, `call_push` (the call and construct seams of form T).
+    pub call_push: u32,
+}
+
+/// The Value bits that T1 code compares with or makes (`ep9_value::encoding`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ValueBits {
+    /// `undefined`.
+    pub undefined: u64,
+    /// `null`.
+    pub null: u64,
+    /// `true`.
+    pub true_: u64,
+    /// `false`.
+    pub false_: u64,
+    /// The hole (`LdaTheHole`).
+    pub hole: u64,
+    /// The int32 tag: an int32 Value is `tag | n as u32`, and a Value is an int32 when its bits
+    /// are at or above the tag (unsigned).
+    pub int32_tag: u64,
+    /// The bits that a cell Value has not: a Value is a cell when `bits & mask == 0`.
+    pub not_cell_mask: u64,
+}
+
+/// The facts of a prototype load: the handler cell (`IC_HANDLER_*`) and the validity cell that
+/// it names (`VALIDITY_*` in `ep9_vm::layout`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ProtoFacts {
+    /// Handler cell: the handler kind, an int32 Value.
+    pub kind: u32,
+    /// Handler cell: the validity cell.
+    pub cell: u32,
+    /// Handler cell: the holder (weak).
+    pub holder: u32,
+    /// Handler cell: the field of the holder, a smi field handler.
+    pub location: u32,
+    /// The handler kind of a prototype load.
+    pub proto_load: u32,
+    /// Validity cell: the state word.
+    pub state: u32,
+    /// The state word of a valid cell.
+    pub valid: u64,
+}
+
+/// The IC facts of the inline named load (T1 S6; IC_LAYOUT and OBJECT_LAYOUT in
+/// `ep9_vm::layout`), and its 2 limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct IcFacts {
+    /// The byte offset in an object cell of the word whose low 32 bits are its ShapeId.
+    pub shape_id_off: u32,
+    /// The encoding of a smi field handler (the value half of a slot).
+    pub field: SmiField,
+    /// The byte offset in an object cell of its out-of-line field store.
+    pub object_slots: u32,
+    /// The facts of a prototype load; `None` = a site with a handler cell misses.
+    pub proto: Option<ProtoFacts>,
+    /// The last IC word that a load through the data register reaches (word `2 * slot` is the
+    /// key of a slot, `2 * slot + 1` its value). A site past it keeps the call form.
+    pub cell_max: u32,
+    /// The most sites of one function that get the inline form, in bytecode order: the named and
+    /// global loads, the keyed accesses and the double paths, 1 count for all of them. The
+    /// others keep the call form (a limit of the text size).
+    pub sites_max: u32,
+}
+
+/// The VM facts that T1 text bakes in. Each one has its owner version in `ep9_vm`
+/// (`layout.rs`): VM_LAYOUT (the `Cx` and FunctionInfo offsets), FRAME (the frame offsets),
+/// the Value encoding. A change of any of them makes a new request; the translator holds no
+/// copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct VmLayout {
+    /// `Cx::budget` (i64).
+    pub cx_budget: u32,
+    /// `Cx::native_limit` (usize).
+    pub cx_native_limit: u32,
+    /// `Cx::out_fp`.
+    pub cx_out_fp: u32,
+    /// `Cx::out_pc`.
+    pub cx_out_pc: u32,
+    /// `Cx.tier.out_acc`.
+    pub cx_out_acc: u32,
+    /// `Cx::unit_data`.
+    pub cx_unit_data: u32,
+    /// `Cx::table`: the 256 handler addresses of the dispatch (form T leaves through it).
+    pub cx_table: u32,
+    /// `Cx.tier.tier_ops` (4 u64 counters: class I, F, S, T0).
+    pub cx_tier_ops: u32,
+    /// The byte offset from fp of the FunctionInfo native word (header slot -4).
+    pub fp_function_info: i32,
+    /// The byte offset from fp of the callee (header slot -6).
+    pub fp_callee: i32,
+    /// The byte offset from fp of new.target (header slot -3).
+    pub fp_new_target: i32,
+    /// The byte offset from fp of the caller fp (header slot -8, a native word; the return
+    /// seam of form T).
+    pub fp_caller_fp: i32,
+    /// The byte offset from fp of the return pc (header slot -7, a native word; the return
+    /// seam of form T).
+    pub fp_return_pc: i32,
+    /// The header words between the receiver and `r0` (8): a register operand `o < 0` is the
+    /// frame slot `o - header_words`.
+    pub header_words: u32,
+    /// `FunctionInfo::vector` (u64).
+    pub fi_vector: u32,
+    /// `FunctionInfo::code` (`*const u8`).
+    pub fi_code: u32,
+    /// The offset of a native word (`address + offset`; 2^49).
+    pub native_word_offset: u64,
+    /// The table entries.
+    pub rt: RtEntries,
+    /// The Value bits.
+    pub values: ValueBits,
+    /// The IC facts of the inline named load.
+    pub ic: IcFacts,
+    /// The cell facts of the inline paths of T1 S6 head 2.
+    pub heap: HeapFacts,
+    /// The facts of the inline number paths of T1 S6 head 2.
+    pub number: NumberFacts,
+}
+
+/// The test controls of a request (none in production code).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TestControls {
+    /// Rule R1 (the boundary rule, H38 D1): the code leaves for T0 at the start of the
+    /// instruction at this bytecode offset, with the state of that boundary (frame `fp`, the
+    /// pc of the offset, the accumulator). Only here does T1 code make a pc: from
+    /// `FunctionInfo.code` at run time (no absolute address in the text, R3).
+    pub leave_at: Option<u32>,
+    /// A negative control of the inline named load: bytes added to the field offset of the
+    /// handler, so the inline path gives the value of another field and a result shows which
+    /// path gave it. 0 in the library: then no code.
+    pub ic_bias: u32,
+    /// The same control for the inline paths of T1 S6 head 2: bytes added to the offset of a
+    /// context slot, an element or a constant; a double result is doubled. 0 in the library.
+    pub slot_bias: u32,
+}
+
+/// What the translator compiles (the S4 design, section 12). Plain data; the caller fills it.
+#[derive(Clone, Copy, Debug)]
+pub struct CompileRequest<'a> {
+    /// The verified bytecode of the function.
+    pub bytecode: &'a [u8],
+    /// Its handler table (try, catch and finally ranges).
+    pub handlers: &'a [Handler],
+    /// Its local registers.
+    pub register_count: u32,
+    /// Its declared parameters.
+    pub parameter_count: u32,
+    /// Its FunctionInfo flag bits ([`flags`]).
+    pub flags: u32,
+    /// True if it has a feedback vector (H38 R10: T1 compiles only such a function).
+    pub has_vector: bool,
+    /// True if a breakpoint or a debug session needs T0 for it.
+    pub debug: bool,
+    /// The target.
+    pub arch: Arch,
+    /// The control form.
+    pub control: Control,
+    /// The data register form.
+    pub data: DataReg,
+    /// Add 1 to `Cx.tier_ops[class]` per instruction (data, not a mode; section 10).
+    pub count: bool,
+    /// The VM facts.
+    pub layout: VmLayout,
+    /// The test controls.
+    pub tests: TestControls,
+}
+
+/// Why the translator refused a function: always a function cause, never an opcode (the S4
+/// design, section 4: every opcode has a class).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Refusal {
+    /// The function has no feedback vector (H38 R10).
+    NoVector,
+    /// A generator, an async function or an async generator (a resume pushes a new frame
+    /// and runs T0; `ep9_vm` `InstallError::Generator`).
+    Generator,
+    /// A class constructor, until route T1-CLASS-CTOR.
+    ClassConstructor,
+    /// A breakpoint or a debug session needs T0.
+    Debug,
+    /// The control form is not built (no form is refused now: forms N and T are built; the
+    /// cause stays for a later form).
+    ControlForm(Control),
+    /// The bytecode does not decode at this offset (verified bytecode always decodes).
+    Bytecode(u32),
+    /// The emitter could not encode the code (an operand out of an encoder's range, or a
+    /// stream error); the function stays on T0.
+    Emit,
+}
+
+impl Refusal {
+    /// The cause number for `ep9_vm` `TierCx::refuse` (1 to 7; 0 is no refusal). The tier
+    /// manager adds its own causes after these.
+    pub const fn cause(self) -> u8 {
+        match self {
+            Refusal::NoVector => 1,
+            Refusal::Generator => 2,
+            Refusal::ClassConstructor => 3,
+            Refusal::Debug => 4,
+            Refusal::ControlForm(_) => 5,
+            Refusal::Bytecode(_) => 6,
+            Refusal::Emit => 7,
+        }
+    }
+
+    /// The highest cause number of this list.
+    pub const LAST_CAUSE: u8 = 7;
+}
+
+/// The function-level refusals of a request, in the order of the S4 design section 4, before
+/// any code is made.
+pub(crate) fn check(req: &CompileRequest<'_>) -> Result<(), Refusal> {
+    if !req.has_vector {
+        return Err(Refusal::NoVector);
+    }
+    if req.flags & (flags::GENERATOR | flags::ASYNC | flags::ASYNC_GENERATOR) != 0 {
+        return Err(Refusal::Generator);
+    }
+    if req.flags & flags::CLASS_CONSTRUCTOR != 0 {
+        return Err(Refusal::ClassConstructor);
+    }
+    if req.debug {
+        return Err(Refusal::Debug);
+    }
+    // Both control forms are built (form T: the CALL car).
+    match req.control {
+        Control::Nested | Control::Threaded => Ok(()),
+    }
+}
+
+/// The cell facts of the inline paths of T1 S6 head 2 (OBJECT_LAYOUT, VM_LAYOUT and FRAME in
+/// `ep9_vm::layout`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HeapFacts {
+    /// `FunctionInfo::consts`, the constant pool (`*const` Value).
+    pub fi_consts: u32,
+    /// The byte offset from fp of the current context (a Value).
+    pub fp_context: i32,
+    /// The byte offset in a cell of its kind id (1 byte).
+    pub kind_off: u32,
+    /// The kind id of a context.
+    pub kind_context: u8,
+    /// Context cell: the enclosing context (a Value).
+    pub context_previous: u32,
+    /// Context cell: the slot count (an int32 Value).
+    pub context_length: u32,
+    /// Context cell: slot 0.
+    pub context_slots: u32,
+    /// The kind id of an Array.
+    pub kind_array: u8,
+    /// Array cell: the length (an int32 Value, or a double Value that is below every int32).
+    pub array_length: u32,
+    /// Array cell: its elements cell, or undefined.
+    pub array_elements: u32,
+    /// The kind id of an elements cell of Values.
+    pub kind_elements: u8,
+    /// Elements cell (each kind): the capacity (an int32 Value).
+    pub elements_capacity: u32,
+    /// Elements cell (each kind): element 0.
+    pub elements_data: u32,
+    /// `Cx`: the global object.
+    pub cx_global: u32,
+    /// `Cx`: the current realm.
+    pub cx_realm: u32,
+    /// REALM cell: the lexical record.
+    pub realm_lexical: u32,
+    /// The handler kind of a property of the global object.
+    pub global_handler: u32,
+    /// The kind id of a plain object.
+    pub kind_object: u8,
+    /// The kind id of an elements cell of raw f64.
+    pub kind_elements_double: u8,
+    /// The hole of raw f64 elements.
+    pub double_hole: u64,
+    /// The window floor of the keyed record: at or below it in `Cx::budget` a load hit of an
+    /// Array records nothing.
+    pub window_floor: u64,
+}
+
+/// The facts of the inline number paths of T1 S6 head 2 (the Value encoding, and the hint bits of
+/// FACT_SCHEMA in `ep9_vm::layout`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NumberFacts {
+    /// A double Value is the bits of the double plus this, and the int32 tag is its negation.
+    pub double_offset: u64,
+    /// The Value of NaN.
+    pub nan: u64,
+    /// The bit of the value half of a BinaryOp slot for 2 numbers that are not 2 int32.
+    pub binary_hint: u32,
+    /// The bit of the value half of a CompareOp slot for such a pair.
+    pub compare_hint: u32,
+    /// CompareOp slot: null or undefined on the 2 sides.
+    pub nullish_hint: u32,
+    /// CompareOp slot: an object on a side (with `nullish_hint`: null or undefined on the other).
+    pub receiver_hint: u32,
+}

@@ -1,0 +1,799 @@
+//! The x86-64 form of the op set. The table ABI is `extern "sysv64"` on every OS (Windows
+//! too), so the arguments are rdi, rsi, edx, rcx and the callee-saved registers are rbx, rbp
+//! and r12-r15. The native frame record: rbp, r13, r14, r15 pushed, then 8 bytes, so rsp is a
+//! multiple of 16 at each call (the Win64 epilogue form: `add rsp`, pops, `ret`). Form T takes
+//! the handler arguments `(cx, pc, fp, acc)` in rdi, rsi, rdx, rcx (the `sysv64` ABI of the T0
+//! handlers) and leaves with `jmp r11`; it never runs on Windows (`ep9_vm` refuses its install
+//! there), so its pads P give no Win64 prolog codes.
+
+use ep9_masm::enc::x64::{
+    self as e, Cond, EncError, Insn, Mem, R8, R9, R10, R11, R13, R14, R15, RAX, RBP, RCX, RDI, RDX,
+    RSI, RSP, Reg,
+};
+use ep9_masm::{Arch, Assembler, Form, Label, Target};
+
+use super::{
+    Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, R, SmiField, UnwindReg,
+    UnwindRow, count32, small,
+};
+
+/// The isolate register.
+const CX: Reg = R15;
+/// The VM frame pointer.
+const FP: Reg = R13;
+/// The data register.
+const DATA: Reg = R14;
+/// Op scratch and the call target: never a template value.
+const S0: Reg = R11;
+/// Op scratch 2 (the 4th table argument; free between calls).
+const S1: Reg = RCX;
+
+impl From<EncError> for OpError {
+    fn from(_: EncError) -> OpError {
+        OpError::Range
+    }
+}
+
+const fn reg(r: R) -> Reg {
+    match r {
+        R::Acc => RAX,
+        R::T0 => R10,
+        R::T1 => R8,
+        R::T2 => R9,
+    }
+}
+
+const fn xmm(f: F) -> e::Xmm {
+    match f {
+        F::F0 => e::XMM0,
+        F::F1 => e::XMM1,
+    }
+}
+
+const fn cond(cc: Cc) -> Cond {
+    match cc {
+        Cc::Eq => Cond::E,
+        Cc::Ne => Cond::Ne,
+        Cc::Lt => Cond::L,
+        Cc::Ge => Cond::Ge,
+        Cc::Le => Cond::Le,
+        Cc::Gt => Cond::G,
+        Cc::Lo => Cond::B,
+        Cc::Hs => Cond::Ae,
+    }
+}
+
+fn disp(d: i64) -> Result<i32, OpError> {
+    i32::try_from(d).map_err(|_| OpError::Range)
+}
+
+/// The x86-64 op set.
+#[derive(Debug)]
+pub struct X64 {
+    asm: Assembler,
+}
+
+impl Default for X64 {
+    fn default() -> X64 {
+        X64::new()
+    }
+}
+
+impl X64 {
+    /// A new stream.
+    pub fn new() -> X64 {
+        X64 {
+            asm: Assembler::new(Arch::X64),
+        }
+    }
+
+    fn put(&mut self, i: Insn) {
+        self.asm.put(i.as_bytes());
+    }
+
+    fn put_r(&mut self, i: Result<Insn, EncError>) -> OpResult {
+        self.put(i?);
+        Ok(())
+    }
+
+    /// `rd = imm` with no 8-byte immediate (T1 text holds no absolute address, H38 R3): a
+    /// sign-extended imm32, a zero-extended imm32, or the high half shifted up with the low
+    /// half or-ed in through [`S0`] (`rd` is never [`S0`]).
+    fn imm(&mut self, rd: Reg, imm: u64) -> OpResult {
+        if let Ok(v) = i32::try_from(imm as i64) {
+            self.put(e::mov_ri(rd, v));
+        } else if imm <= u64::from(u32::MAX) {
+            self.put(e::mov_r32_imm(rd, imm as u32));
+        } else {
+            debug_assert!(rd != S0);
+            self.put(e::mov_ri(rd, (imm >> 32) as u32 as i32));
+            self.put_r(e::shl_ri(rd, 32))?;
+            let lo = imm as u32;
+            if lo != 0 {
+                self.put(e::mov_r32_imm(S0, lo));
+                self.put(e::or(rd, S0));
+            }
+        }
+        Ok(())
+    }
+
+    fn base(b: Base) -> Reg {
+        match b {
+            Base::Cx => CX,
+            Base::Fp => FP,
+            Base::Data => DATA,
+            Base::R(r) => reg(r),
+        }
+    }
+
+    fn jcc_raw(&mut self, c: Cond, l: Label) -> OpResult {
+        let i = e::jcc_rel32(c, 0)?;
+        let field = i.field().ok_or(OpError::Range)?;
+        self.asm
+            .x64(i.as_bytes(), field, Form::X64Rel32, Target::Local(l))?;
+        Ok(())
+    }
+
+    /// `dst = (S0 >> 32) | tag` (the boxing of an int32 sum in the high half of [`S0`]). The
+    /// payload leaves [`S0`] first: [`X64::imm`] uses `S0` for a tag with low bits.
+    fn box_int32(&mut self, dst: R, tag: u64) -> OpResult {
+        self.put_r(e::shr_ri(S0, 32))?;
+        self.put(e::mov_rr(reg(dst), S0));
+        self.imm(S1, tag)?;
+        self.put(e::or(reg(dst), S1));
+        Ok(())
+    }
+
+    /// `S0 = base + 8 * i`, `i` the int32 in `key` (not negative).
+    fn elem(&mut self, base: R, key: R) -> OpResult {
+        self.put(e::mov_rr(S0, reg(key)));
+        self.put_r(e::shl_ri(S0, 32))?;
+        self.put_r(e::shr_ri(S0, 29))?;
+        self.put(e::add(S0, reg(base)));
+        Ok(())
+    }
+}
+
+impl Ops for X64 {
+    fn asm(&mut self) -> &mut Assembler {
+        &mut self.asm
+    }
+
+    fn into_asm(self: Box<Self>) -> Assembler {
+        self.asm
+    }
+
+    fn arch(&self) -> Arch {
+        Arch::X64
+    }
+
+    fn ld_slot(&mut self, dst: R, slot: i64) -> OpResult {
+        let d = disp(slot.checked_mul(8).ok_or(OpError::Range)?)?;
+        self.put(e::mov_load(reg(dst), Mem::new(FP, d)));
+        Ok(())
+    }
+
+    fn st_slot(&mut self, src: R, slot: i64) -> OpResult {
+        let d = disp(slot.checked_mul(8).ok_or(OpError::Range)?)?;
+        self.put(e::mov_store(Mem::new(FP, d), reg(src)));
+        Ok(())
+    }
+
+    fn ld(&mut self, dst: R, base: Base, d: i64) -> OpResult {
+        self.put(e::mov_load(reg(dst), Mem::new(Self::base(base), disp(d)?)));
+        Ok(())
+    }
+
+    fn st(&mut self, src: R, base: Base, d: i64) -> OpResult {
+        if base == Base::Data {
+            return Err(OpError::StoreToData);
+        }
+        self.put(e::mov_store(Mem::new(Self::base(base), disp(d)?), reg(src)));
+        Ok(())
+    }
+
+    fn ld_data(&mut self, base: Base, d: i64) -> OpResult {
+        self.put(e::mov_load(DATA, Mem::new(Self::base(base), disp(d)?)));
+        Ok(())
+    }
+
+    fn ld_at(&mut self, dst: R, base: R, off: R) -> OpResult {
+        self.put(e::mov_rr(S0, reg(base)));
+        self.put(e::add(S0, reg(off)));
+        self.put(e::mov_load(reg(dst), Mem::new(S0, 0)));
+        Ok(())
+    }
+
+    fn ld_ic(&mut self, dst: R, cell: u32) -> OpResult {
+        let i = e::load_disp32(reg(dst), Mem::new(DATA, 0));
+        let field = i.field().ok_or(OpError::Range)?;
+        self.asm
+            .x64(i.as_bytes(), field, Form::X64Disp32, Target::IcCell(cell))?;
+        Ok(())
+    }
+
+    fn is_cell(&mut self, r: R, not_cell: u64, miss: Label) -> OpResult {
+        self.imm(S1, not_cell)?;
+        self.put(e::test(reg(r), S1));
+        self.jcc(Cc::Ne, miss)
+    }
+
+    fn jz32(&mut self, r: R, l: Label) -> OpResult {
+        // A shift by a count that is not 0 sets ZF from its result.
+        self.put(e::mov_rr(S0, reg(r)));
+        self.put_r(e::shl_ri(S0, 32))?;
+        self.jcc(Cc::Eq, l)
+    }
+
+    fn smi_field(&mut self, off: R, h: R, f: SmiField, in_object: Label, other: Label) -> OpResult {
+        debug_assert!(off != h);
+        let shift = 32 + count32(f.shift)?;
+        self.put(e::mov_rr(S0, reg(h)));
+        self.put(e::and_ri(S0, small(u64::from(f.kind_mask))?));
+        self.put(e::mov_rr(reg(off), reg(h)));
+        self.put_r(e::shl_ri(reg(off), 32))?;
+        self.put_r(e::shr_ri(reg(off), shift as u8))?;
+        self.put(e::cmp_ri(S0, small(u64::from(f.in_object))?));
+        self.jcc(Cc::Eq, in_object)?;
+        self.put(e::cmp_ri(S0, small(u64::from(f.out_of_line))?));
+        self.jcc(Cc::Ne, other)
+    }
+
+    fn mov(&mut self, dst: R, src: R) -> OpResult {
+        self.put(e::mov_rr(reg(dst), reg(src)));
+        Ok(())
+    }
+
+    fn mov_fp(&mut self, dst: R) -> OpResult {
+        self.put(e::mov_rr(reg(dst), FP));
+        Ok(())
+    }
+
+    fn mov_imm(&mut self, dst: R, imm: u64) -> OpResult {
+        self.imm(reg(dst), imm)
+    }
+
+    fn untag_native(&mut self, r: R, offset: u64) -> OpResult {
+        self.imm(S1, offset)?;
+        self.put(e::xor(reg(r), S1));
+        Ok(())
+    }
+
+    fn add_imm(&mut self, r: R, imm: u32) -> OpResult {
+        if let Ok(v) = i32::try_from(imm) {
+            self.put(e::add_ri(reg(r), v));
+        } else {
+            self.imm(S1, u64::from(imm))?;
+            self.put(e::add(reg(r), S1));
+        }
+        Ok(())
+    }
+
+    fn is_int32(&mut self, r: R, tag: u64, miss: Label) -> OpResult {
+        self.imm(S1, tag)?;
+        self.put(e::cmp(reg(r), S1));
+        self.jcc(Cc::Lo, miss)
+    }
+
+    fn add32_ovf(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult {
+        self.put(e::mov_rr(S0, reg(a)));
+        self.put_r(e::shl_ri(S0, 32))?;
+        self.put(e::mov_rr(S1, reg(b)));
+        self.put_r(e::shl_ri(S1, 32))?;
+        self.put(e::add(S0, S1));
+        self.jcc_raw(Cond::O, miss)?;
+        self.box_int32(dst, tag)
+    }
+
+    fn add32_imm_ovf(&mut self, dst: R, a: R, imm: i32, tag: u64, miss: Label) -> OpResult {
+        self.put(e::mov_rr(S0, reg(a)));
+        self.put_r(e::shl_ri(S0, 32))?;
+        // `imm << 32` (S0 is the destination of `imm`'s or form, so build it in S1 directly).
+        self.put(e::mov_ri(S1, imm));
+        self.put_r(e::shl_ri(S1, 32))?;
+        self.put(e::add(S0, S1));
+        self.jcc_raw(Cond::O, miss)?;
+        self.box_int32(dst, tag)
+    }
+
+    fn sub32_ovf(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult {
+        self.put(e::mov_rr(S0, reg(a)));
+        self.put_r(e::shl_ri(S0, 32))?;
+        self.put(e::mov_rr(S1, reg(b)));
+        self.put_r(e::shl_ri(S1, 32))?;
+        self.put(e::sub(S0, S1));
+        self.jcc_raw(Cond::O, miss)?;
+        self.box_int32(dst, tag)
+    }
+
+    fn bit32(&mut self, op: Bit, dst: R, a: R, b: R, tag: u64) -> OpResult {
+        let insn = match op {
+            Bit::And => e::and,
+            Bit::Or => e::or,
+            Bit::Xor => e::xor,
+        };
+        // The 3 operations commute: `dst` may be either operand.
+        let (d, a, b) = (reg(dst), reg(a), reg(b));
+        if d == b {
+            self.put(insn(d, a));
+        } else {
+            if d != a {
+                self.put(e::mov_rr(d, a));
+            }
+            self.put(insn(d, b));
+        }
+        // `and` and `or` keep the tag of the operands.
+        if op == Bit::Xor {
+            self.imm(S1, tag)?;
+            self.put(e::or(d, S1));
+        }
+        Ok(())
+    }
+
+    fn bit32_imm(&mut self, op: Bit, dst: R, a: R, imm: i32, tag: u64) -> OpResult {
+        let d = reg(dst);
+        if dst != a {
+            self.put(e::mov_rr(d, reg(a)));
+        }
+        match op {
+            Bit::Or | Bit::Xor if imm == 0 => {}
+            // The immediate is sign-extended: a negative one keeps the tag, the others clear
+            // the high half.
+            Bit::And => {
+                self.put(e::and_ri(d, imm));
+                if imm >= 0 {
+                    self.imm(S1, tag)?;
+                    self.put(e::or(d, S1));
+                }
+            }
+            Bit::Or | Bit::Xor if imm > 0 => self.put(if op == Bit::Or {
+                e::or_ri(d, imm)
+            } else {
+                e::xor_ri(d, imm)
+            }),
+            Bit::Or | Bit::Xor => {
+                self.put(e::mov_r32_imm(S1, imm as u32));
+                self.put(if op == Bit::Or {
+                    e::or(d, S1)
+                } else {
+                    e::xor(d, S1)
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn shl32_imm(&mut self, dst: R, a: R, n: u32, tag: u64) -> OpResult {
+        let n = 32 + count32(n)?;
+        self.put(e::mov_rr(S0, reg(a)));
+        self.put_r(e::shl_ri(S0, n as u8))?;
+        self.box_int32(dst, tag)
+    }
+
+    fn sar32_imm(&mut self, dst: R, a: R, n: u32, tag: u64) -> OpResult {
+        let n = count32(n)?;
+        self.put(e::mov_rr(S0, reg(a)));
+        self.put_r(e::shl_ri(S0, 32))?;
+        if n != 0 {
+            self.put_r(e::sar_ri(S0, n as u8))?;
+        }
+        self.box_int32(dst, tag)
+    }
+
+    fn shr32_imm(&mut self, dst: R, a: R, n: u32, tag: u64, miss: Label) -> OpResult {
+        let n = count32(n)?;
+        self.put(e::mov_rr(S0, reg(a)));
+        self.put_r(e::shl_ri(S0, 32))?;
+        if n == 0 {
+            self.put(e::cmp_ri(S0, 0));
+            self.jcc(Cc::Lt, miss)?;
+        } else {
+            self.put_r(e::shr_ri(S0, n as u8))?;
+        }
+        self.box_int32(dst, tag)
+    }
+
+    fn cmp32(&mut self, a: R, b: R) -> OpResult {
+        self.put(e::mov_rr(S0, reg(a)));
+        self.put_r(e::shl_ri(S0, 32))?;
+        self.put(e::mov_rr(S1, reg(b)));
+        self.put_r(e::shl_ri(S1, 32))?;
+        self.put(e::cmp(S0, S1));
+        Ok(())
+    }
+
+    fn cmp(&mut self, a: R, b: R) -> OpResult {
+        self.put(e::cmp(reg(a), reg(b)));
+        Ok(())
+    }
+
+    fn cmp_imm(&mut self, a: R, imm: u64) -> OpResult {
+        if let Ok(v) = i32::try_from(imm as i64) {
+            self.put(e::cmp_ri(reg(a), v));
+        } else {
+            self.imm(S1, imm)?;
+            self.put(e::cmp(reg(a), S1));
+        }
+        Ok(())
+    }
+
+    fn set_bool(&mut self, dst: R, cc: Cc, t: u64, f: u64) -> OpResult {
+        // `mov r, imm32` keeps the flags. Both values must be imm32 forms (no `or`).
+        let (t, f) = (
+            i32::try_from(t as i64).map_err(|_| OpError::Range)?,
+            i32::try_from(f as i64).map_err(|_| OpError::Range)?,
+        );
+        let done = self.asm.new_label();
+        self.put(e::mov_ri(reg(dst), t));
+        self.jcc(cc, done)?;
+        self.put(e::mov_ri(reg(dst), f));
+        self.bind(done)
+    }
+
+    fn mov_keep(&mut self, dst: R, imm: u64) -> OpResult {
+        // `mov r, imm32` keeps the flags.
+        self.put(e::mov_ri(reg(dst), small(imm)?));
+        Ok(())
+    }
+
+    fn jmp(&mut self, l: Label) -> OpResult {
+        let i = e::jmp_rel32(0)?;
+        let field = i.field().ok_or(OpError::Range)?;
+        self.asm
+            .x64(i.as_bytes(), field, Form::X64Rel32, Target::Local(l))?;
+        Ok(())
+    }
+
+    fn jcc(&mut self, cc: Cc, l: Label) -> OpResult {
+        self.jcc_raw(cond(cc), l)
+    }
+
+    fn bind(&mut self, l: Label) -> OpResult {
+        self.asm.bind(l)?;
+        Ok(())
+    }
+
+    fn pad(&mut self) -> OpResult {
+        self.asm.pad();
+        Ok(())
+    }
+
+    fn call_rt(&mut self, entry: u32, off: u32, arg: Arg) -> OpResult<u32> {
+        match arg {
+            Arg::None => {}
+            Arg::R(r) => self.put(e::mov_rr(RCX, reg(r))),
+            Arg::Imm(v) => self.imm(RCX, v)?,
+        }
+        self.put(e::mov_rr(RDI, CX));
+        self.put(e::mov_rr(RSI, FP));
+        self.put(e::mov_r32_imm(RDX, off));
+        let i = e::load_disp32(S0, Mem::new(CX, 0));
+        let field = i.field().ok_or(OpError::Range)?;
+        self.asm
+            .x64(i.as_bytes(), field, Form::X64Disp32, Target::Runtime(entry))?;
+        self.put(e::call_r(S0));
+        Ok(self.asm.offset())
+    }
+
+    fn budget_dec(&mut self, budget: u32, poll: Label) -> OpResult {
+        let m = Mem::new(CX, disp(i64::from(budget))?);
+        self.put(e::mov_load(S0, m));
+        self.put(e::sub_ri(S0, 1));
+        // `mov` keeps the flags of the `sub`.
+        self.put(e::mov_store(m, S0));
+        self.jcc(Cc::Le, poll)
+    }
+
+    fn add_counter(&mut self, off: u32) -> OpResult {
+        let m = Mem::new(CX, disp(i64::from(off))?);
+        self.put(e::mov_load(S0, m));
+        self.put(e::add_ri(S0, 1));
+        self.put(e::mov_store(m, S0));
+        Ok(())
+    }
+
+    fn native_stack_check(&mut self, limit: u32, overflow: Label) -> OpResult {
+        self.put(e::mov_load(S0, Mem::new(CX, disp(i64::from(limit))?)));
+        self.put(e::cmp(RSP, S0));
+        self.jcc_raw(Cond::Be, overflow)
+    }
+
+    fn enter_record(&mut self) -> OpResult<Vec<UnwindRow>> {
+        let rows = self.push_record(true)?;
+        self.put(e::mov_rr(CX, RDI));
+        self.put(e::mov_rr(FP, RSI));
+        Ok(rows)
+    }
+
+    fn leave_record(&mut self) -> OpResult<Vec<UnwindRow>> {
+        let mut rows = self.pop_record();
+        self.put(e::ret());
+        rows.push(UnwindRow::RestoreState {
+            at: self.asm.offset(),
+        });
+        Ok(rows)
+    }
+
+    fn marker(&mut self) -> OpResult {
+        self.put(e::sti());
+        Ok(())
+    }
+
+    fn addr(&mut self, dst: R, l: Label) -> OpResult {
+        let i = e::lea_rip(reg(dst), 0);
+        let field = i.field().ok_or(OpError::Range)?;
+        self.asm
+            .x64(i.as_bytes(), field, Form::X64Rel32, Target::Local(l))?;
+        Ok(())
+    }
+
+    fn pad_jc(&mut self) -> OpResult {
+        self.put(e::endbr64());
+        Ok(())
+    }
+
+    fn enter_record_t(&mut self, resume: bool) -> OpResult<Vec<UnwindRow>> {
+        let mut rows = Vec::new();
+        if resume {
+            // The handler of 0xFB jumps here with the entry state: no record, the CFA at rsp + 8.
+            let at = self.asm.offset();
+            rows.push(UnwindRow::Cfa {
+                at,
+                reg: UnwindReg::Rsp,
+                off: 8,
+            });
+            for r in [
+                UnwindReg::Rbp,
+                UnwindReg::R13,
+                UnwindReg::R14,
+                UnwindReg::R15,
+            ] {
+                rows.push(UnwindRow::Restored { at, reg: r });
+            }
+        }
+        // A pad P is no prolog: no Win64 codes for it.
+        rows.extend(self.push_record(!resume)?);
+        self.put(e::mov_rr(CX, RDI));
+        self.put(e::mov_rr(FP, RDX));
+        self.put(e::mov_rr(RAX, RCX));
+        Ok(rows)
+    }
+
+    fn leave_t(&mut self, pc: R, fp: R, table: u32) -> OpResult<Vec<UnwindRow>> {
+        debug_assert!(pc != R::Acc && fp != R::Acc && pc != fp);
+        // The arguments (cx, pc, fp, acc).
+        self.put(e::mov_rr(RCX, RAX));
+        self.put(e::mov_rr(RSI, reg(pc)));
+        self.put(e::mov_rr(RDX, reg(fp)));
+        self.put(e::mov_rr(RDI, CX));
+        // r11 = [cx + table + 8 * byte at pc].
+        self.put(e::movzx_load8(S0, Mem::new(RSI, 0)));
+        self.put_r(e::shl_ri(S0, 3))?;
+        self.put(e::add(S0, RDI));
+        self.put(e::mov_load(S0, Mem::new(S0, disp(i64::from(table))?)));
+        let mut rows = self.pop_record();
+        self.put(e::jmp_r(S0));
+        rows.push(UnwindRow::RestoreState {
+            at: self.asm.offset(),
+        });
+        Ok(rows)
+    }
+
+    fn is_kind(&mut self, r: R, off: u32, kind: u8, miss: Label) -> OpResult {
+        let m = Mem::new(reg(r), disp(i64::from(off))?);
+        self.put(e::movzx_load8(S0, m));
+        self.put(e::cmp_ri(S0, i32::from(kind)));
+        self.jcc(Cc::Ne, miss)
+    }
+
+    fn ld_elem(&mut self, dst: R, base: R, key: R, at: u32) -> OpResult {
+        self.elem(base, key)?;
+        let m = Mem::new(S0, disp(i64::from(at))?);
+        self.put(e::mov_load(reg(dst), m));
+        Ok(())
+    }
+
+    fn st_elem(&mut self, src: R, base: R, key: R, at: u32) -> OpResult {
+        self.elem(base, key)?;
+        let m = Mem::new(S0, disp(i64::from(at))?);
+        self.put(e::mov_store(m, reg(src)));
+        Ok(())
+    }
+
+    fn jz_bit(&mut self, r: R, bit: u32, l: Label) -> OpResult {
+        let mask = 1i32.checked_shl(bit).filter(|&m| m > 0);
+        self.put(e::mov_rr(S0, reg(r)));
+        self.put(e::and_ri(S0, mask.ok_or(OpError::Range)?));
+        self.jcc(Cc::Eq, l)
+    }
+
+    fn num_to_f(&mut self, dst: F, r: R, offset: u64, miss: Label) -> OpResult {
+        // `S1 = -offset`: the sum is the bits of a double, and it has a carry for each number.
+        self.imm(S1, offset.wrapping_neg())?;
+        self.put(e::mov_rr(S0, reg(r)));
+        self.put(e::add(S0, S1));
+        self.jcc_raw(Cond::Ae, miss)?;
+        self.put(e::movq_xr(xmm(dst), S0));
+        self.put(e::cmp(reg(r), S1));
+        let done = self.asm.new_label();
+        self.jcc_raw(Cond::B, done)?;
+        self.put(e::cvtsi2sd(xmm(dst), reg(r)));
+        self.bind(done)
+    }
+
+    fn raw_to_f(&mut self, dst: F, r: R) -> OpResult {
+        self.put(e::movq_xr(xmm(dst), reg(r)));
+        Ok(())
+    }
+
+    fn f_to_raw(&mut self, dst: R, f: F, nan: u64) -> OpResult {
+        let done = self.asm.new_label();
+        self.put(e::movq_rx(reg(dst), xmm(f)));
+        self.put(e::ucomisd(xmm(f), xmm(f)));
+        self.jcc_raw(Cond::Np, done)?;
+        self.imm(reg(dst), nan)?;
+        self.bind(done)
+    }
+
+    fn f_op(&mut self, op: FOp, a: F, b: F) -> OpResult {
+        let i = match op {
+            FOp::Add => e::addsd,
+            FOp::Sub => e::subsd,
+            FOp::Mul => e::mulsd,
+            FOp::Div => e::divsd,
+        };
+        self.put(i(xmm(a), xmm(b)));
+        Ok(())
+    }
+
+    fn box_f(&mut self, dst: R, f: F, n: NumberBits, done: Label) -> OpResult {
+        let (int, nan) = (self.asm.new_label(), self.asm.new_label());
+        // The int32 of a trunc that converts back to the same bits is the number (a trunc out
+        // of int32 gives 0x80000000).
+        self.put(e::cvttsd2si(S0, xmm(f)));
+        self.put(e::cvtsi2sd(e::XMM2, S0));
+        self.put(e::movq_rx(S1, e::XMM2));
+        self.put(e::movq_rx(reg(dst), xmm(f)));
+        self.put(e::cmp(reg(dst), S1));
+        self.jcc(Cc::Eq, int)?;
+        self.put(e::ucomisd(xmm(f), xmm(f)));
+        self.jcc_raw(Cond::P, nan)?;
+        self.imm(S1, n.offset)?;
+        self.put(e::add(reg(dst), S1));
+        self.jmp(done)?;
+        self.bind(int)?;
+        // The int32 leaves S0 first: `imm` uses S0 for a tag with low bits.
+        self.put(e::mov_rr(reg(dst), S0));
+        self.imm(S1, n.tag)?;
+        self.put(e::or(reg(dst), S1));
+        self.jmp(done)?;
+        self.bind(nan)?;
+        self.imm(reg(dst), n.nan)?;
+        self.jmp(done)
+    }
+
+    fn f_jcc(&mut self, cc: Cc, a: F, b: F, yes: Label) -> OpResult {
+        // `ucomisd` sets ZF, PF and CF for a NaN, so `a` and `ae` are false for it.
+        let (a, b) = (xmm(a), xmm(b));
+        let (x, y, cond) = match cc {
+            Cc::Lt => (b, a, Cond::A),
+            Cc::Le => (b, a, Cond::Ae),
+            Cc::Gt => (a, b, Cond::A),
+            Cc::Ge => (a, b, Cond::Ae),
+            Cc::Eq => {
+                let no = self.asm.new_label();
+                self.put(e::ucomisd(a, b));
+                self.jcc_raw(Cond::P, no)?;
+                self.jcc_raw(Cond::E, yes)?;
+                return self.bind(no);
+            }
+            _ => return Err(OpError::Range),
+        };
+        self.put(e::ucomisd(x, y));
+        self.jcc_raw(cond, yes)
+    }
+
+    fn mul32(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult {
+        let ok = self.asm.new_label();
+        self.put(e::mov_rr(S0, reg(a)));
+        self.put(e::imul_r32(S0, reg(b)));
+        self.jcc_raw(Cond::O, miss)?;
+        self.put(e::test(S0, S0));
+        self.jcc(Cc::Ne, ok)?;
+        // A product 0 with a negative factor is -0: the sign is bit 31 of the factors.
+        self.put(e::mov_rr(S1, reg(a)));
+        self.put(e::or(S1, reg(b)));
+        self.put_r(e::shl_ri(S1, 32))?;
+        self.jcc_raw(Cond::S, miss)?;
+        self.bind(ok)?;
+        self.put(e::mov_rr(reg(dst), S0));
+        self.imm(S1, tag)?;
+        self.put(e::or(reg(dst), S1));
+        Ok(())
+    }
+}
+
+impl X64 {
+    /// Saves the native frame record and the 3 fixed registers. Gives the unwind rows, with
+    /// the Win64 prolog codes if `prolog`.
+    fn push_record(&mut self, prolog: bool) -> OpResult<Vec<UnwindRow>> {
+        let mut rows = Vec::new();
+        self.put(e::push(RBP));
+        let at = self.asm.offset();
+        if prolog {
+            rows.push(UnwindRow::Push {
+                at,
+                reg: UnwindReg::Rbp,
+            });
+        }
+        rows.push(UnwindRow::Cfa {
+            at,
+            reg: UnwindReg::Rsp,
+            off: 16,
+        });
+        rows.push(UnwindRow::Saved {
+            at,
+            reg: UnwindReg::Rbp,
+            off: 16,
+        });
+        self.put(e::mov_rr(RBP, RSP));
+        rows.push(UnwindRow::Cfa {
+            at: self.asm.offset(),
+            reg: UnwindReg::Rbp,
+            off: 16,
+        });
+        for (r, u, off) in [
+            (FP, UnwindReg::R13, 24),
+            (DATA, UnwindReg::R14, 32),
+            (CX, UnwindReg::R15, 40),
+        ] {
+            self.put(e::push(r));
+            let at = self.asm.offset();
+            if prolog {
+                rows.push(UnwindRow::Push { at, reg: u });
+            }
+            rows.push(UnwindRow::Saved { at, reg: u, off });
+        }
+        self.put(e::sub_ri(RSP, 8));
+        if prolog {
+            rows.push(UnwindRow::Alloc {
+                at: self.asm.offset(),
+                size: 8,
+            });
+        }
+        Ok(rows)
+    }
+
+    /// Restores the 3 fixed registers and the native frame record (an epilogue after a
+    /// remember row). Gives the unwind rows; the caller adds the last instruction and the
+    /// restore row.
+    fn pop_record(&mut self) -> Vec<UnwindRow> {
+        let mut rows = vec![UnwindRow::Remember {
+            at: self.asm.offset(),
+        }];
+        self.put(e::add_ri(RSP, 8));
+        for (r, u) in [
+            (CX, UnwindReg::R15),
+            (DATA, UnwindReg::R14),
+            (FP, UnwindReg::R13),
+        ] {
+            self.put(e::pop(r));
+            rows.push(UnwindRow::Restored {
+                at: self.asm.offset(),
+                reg: u,
+            });
+        }
+        self.put(e::pop(RBP));
+        let at = self.asm.offset();
+        rows.push(UnwindRow::Cfa {
+            at,
+            reg: UnwindReg::Rsp,
+            off: 8,
+        });
+        rows.push(UnwindRow::Restored {
+            at,
+            reg: UnwindReg::Rbp,
+        });
+        rows
+    }
+}

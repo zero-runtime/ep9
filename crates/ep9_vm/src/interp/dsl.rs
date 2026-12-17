@@ -1023,25 +1023,23 @@ macro_rules! expand_threaded {
             }
         }
 
-        $crate::interp::dsl::handler! {
-            /// Spike B placement (b) (feature `spike-native`, P4-PLACEMENT-B): the stub byte
-            /// `OP_ENTER_B`. `fp` is the frame of a function with a (b) slot that a call just
-            /// pushed; this tail-enters its (b) code with the 4 handler arguments.
-            ///
-            /// # Safety
-            /// Only the dispatch table calls this, with `fp` the new frame of a (b) callee.
-            #[cfg(feature = "spike-native")]
-            #[unsafe(export_name = concat!("ep9h__", $exp, "__tail__EnterB"))]
-            #[allow(unused_variables)]
-            fn enter_b(cx, pc, fp, acc) {
-                #[cfg(debug_assertions)]
-                $crate::interp::dsl::debug_native_stack_check(cx);
-                // SAFETY: caller contract.
-                let (h, code) = unsafe { $crate::native::b_target(fp) };
-                // SAFETY: the (b) code has the handler ABI (`install_native_b` contract).
-                unsafe { $tail h(cx, code, fp, acc) }
-            }
-        }
+        // The stub handlers of the T1 CALL car (the S4 design section 5): `enter_native` and
+        // `resume_native`, made by `expand_native_stubs` at the end of this file (so no cited
+        // line moves). The VM stub bytes of a threaded expansion, each with its handler:
+        //
+        //   0xFF  OP_EXIT              exit              leave the dispatch (above)
+        //   0xFE  OP_CONSTRUCT_RETURN  construct_return  the [[Construct]] result check
+        //   0xFD  OP_ENTER_NATIVE      enter_native      enter the form T code of a pushed
+        //                                                callee (spike-native: also a (b)
+        //                                                callee; this was `enter_b`)
+        //   0xFC  OP_ENTER_A_HOT       enter_a_hot       spike-native only (below)
+        //   0xFB  OP_RESUME_NATIVE     resume_native     a return to a form T caller: jump
+        //                                                to its pad after the marker
+        //
+        // A return pc whose byte is 0xFB or more is a stub, not an instruction: a walker reads
+        // the caller's offset from its own offset slot (`interp::is_stub_byte`). The match
+        // loop has no stub handler: its arms for these bytes are in `expand_match`.
+        $crate::interp::dsl::expand_native_stubs!($tail, $exp);
 
         $crate::interp::dsl::handler! {
             /// Spike B report M2-P4-B-AB (feature `spike-native`): the stub byte
@@ -1073,11 +1071,10 @@ macro_rules! expand_threaded {
             $( t[$code] = $name as Handler; )*
             t[OP_EXIT as usize] = exit as Handler;
             t[OP_CONSTRUCT_RETURN as usize] = construct_return as Handler;
+            t[$crate::interp::OP_ENTER_NATIVE as usize] = enter_native as Handler;
+            t[$crate::interp::OP_RESUME_NATIVE as usize] = resume_native as Handler;
             #[cfg(feature = "spike-native")]
-            {
-                t[$crate::interp::OP_ENTER_B as usize] = enter_b as Handler;
-                t[$crate::native::OP_ENTER_A_HOT as usize] = enter_a_hot as Handler;
-            }
+            { t[$crate::native::OP_ENTER_A_HOT as usize] = enter_a_hot as Handler; }
             t
         };
     };
@@ -1190,13 +1187,16 @@ macro_rules! expand_match {
                         fp = f;
                         acc = a;
                     }
-                    // Spike B (feature `spike-native`, D4): the match loop never enters native
-                    // code. A (b) or A-hot callee whose frame a call just pushed runs its
-                    // bytecode instead (the fallback).
+                    // D4: the match loop never enters native code. A callee whose frame a call
+                    // just pushed with a stub (0xFD: form T code, the T1 CALL car; in a
+                    // `spike-native` build also a (b) callee; 0xFC: an A-hot callee of spike B)
+                    // runs its bytecode instead (the fallback).
+                    $crate::interp::OP_ENTER_NATIVE => pc = $crate::native::bytecode_of(fp),
                     #[cfg(feature = "spike-native")]
-                    $crate::interp::OP_ENTER_B | $crate::native::OP_ENTER_A_HOT => {
-                        pc = $crate::native::bytecode_of(fp);
-                    }
+                    $crate::native::OP_ENTER_A_HOT => pc = $crate::native::bytecode_of(fp),
+                    // A return to the resume marker of form T code (plan D-6): the caller frame
+                    // `fp` goes on in T0 at the instruction after its call.
+                    $crate::interp::OP_RESUME_NATIVE => pc = $crate::native::resume_pc(fp),
                     _ => return $crate::interp::slow::bad_opcode(cx, fp, pc),
                 }
             }
@@ -1821,7 +1821,7 @@ macro_rules! expand_step {
         pub(crate) unsafe fn step(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64) -> u64 {
             let records = $crate::profile::records(cx);
             // SAFETY: caller contract.
-            let op = unsafe { *pc };
+            let op = unsafe { $crate::interp::dsl::step_byte(pc) };
             match op {
                 $( $code => {
                     // SAFETY: as in the threaded handlers.
@@ -1869,3 +1869,418 @@ macro_rules! expand_step {
     };
 }
 pub(crate) use expand_step;
+
+// ---- the T1 CALL car: the stub handlers of 0xFD and 0xFB (the S4 design section 5) ---------
+//
+// At the end of the file, so no cited line moves. `expand_threaded` calls this macro where the
+// spike handler `enter_b` was: the 0xFD handler of every build does its work now.
+
+/// The 2 stub handlers of the T1 CALL car in a threaded expansion (`expand_threaded`):
+///
+/// ```text
+/// 0xFD ENTER    a call pushed the frame fp of a callee and continues at the ENTER stub:
+///               tail-jump to the form T code of fp's function with (cx, pc, fp, acc)
+///               (`native::enter_target`; a `spike-native` (b) slot: its (b) code)
+/// 0xFB RESUME   a frame returned to a resume marker R in the text of a form T caller:
+///               tail-jump to the pad P = R + MARKER_LEN with (cx, P, fp, acc)
+/// ```
+///
+/// Each builds no frame in a release build (the `disasm-check --frames` goldens).
+macro_rules! expand_native_stubs {
+    ($tail:tt, $exp:literal) => {
+        $crate::interp::dsl::handler! {
+            /// The stub byte 0xFD (`interp::OP_ENTER_NATIVE`, the T1 CALL car). `fp` is the
+            /// frame of a callee that a call just pushed (`call::start_pc` gave the ENTER stub:
+            /// its slot holds form T code); this tail-enters the code with the 4 handler
+            /// arguments. In a `spike-native` build also a (b) slot (`native::b_target`).
+            ///
+            /// # Safety
+            /// Only the dispatch table calls this, with `pc` the ENTER stub and `fp` the new
+            /// frame of a callee.
+            #[unsafe(export_name = concat!("ep9h__", $exp, "__tail__EnterNative"))]
+            #[allow(unused_variables)]
+            fn enter_native(cx, pc, fp, acc) {
+                #[cfg(debug_assertions)]
+                $crate::interp::dsl::debug_native_stack_check(cx);
+                // SAFETY: caller contract.
+                let (h, pc) = unsafe { $crate::native::enter_target(cx, pc, fp) };
+                // SAFETY: form T code has the handler ABI (`TierCx::register_form` contract),
+                // as the (b) code (`install_native_b` contract) and the opcode handlers.
+                unsafe { $tail h(cx, pc, fp, acc) }
+            }
+        }
+
+        $crate::interp::dsl::handler! {
+            /// The stub byte 0xFB (`interp::OP_RESUME_NATIVE`, the T1 CALL car). `pc` is a
+            /// resume marker R in the text of form T code, the return pc of a frame that just
+            /// returned; `fp` is the frame of that form T code. This tail-jumps to its pad
+            /// P = R + `MARKER_LEN` with the 4 handler arguments.
+            ///
+            /// # Safety
+            /// Only the dispatch table calls this, with `pc` a resume marker of form T code and
+            /// `fp` the frame of that code.
+            #[unsafe(export_name = concat!("ep9h__", $exp, "__tail__ResumeNative"))]
+            #[allow(unused_variables)]
+            fn resume_native(cx, pc, fp, acc) {
+                #[cfg(debug_assertions)]
+                $crate::interp::dsl::debug_native_stack_check(cx);
+                // SAFETY: caller contract.
+                let (h, p) = unsafe { $crate::native::resume_target(pc) };
+                // SAFETY: P is the resume pad of form T code, with the handler ABI.
+                unsafe { $tail h(cx, p, fp, acc) }
+            }
+        }
+    };
+}
+pub(crate) use expand_native_stubs;
+
+// ---- T1 S6 head 2: the count of the steps that T1 code makes, by opcode --------------------
+//
+// At the end of the file, so no cited line moves.
+
+/// The opcode byte at `pc` for a step of T1 code, with the `tier-stats` count of it
+/// ([`count_step`]).
+///
+/// # Safety
+/// `pc` is an instruction start of verified code.
+#[inline(always)]
+pub(crate) unsafe fn step_byte(pc: *const u8) -> u8 {
+    // SAFETY: caller contract.
+    let op = unsafe { *pc };
+    count_step(op);
+    op
+}
+
+/// The `tier-stats` count of one step of T1 code: 1 more at the byte `op` (the first byte of
+/// the instruction: a prefixed instruction counts at its prefix). Every body behind the
+/// RuntimeTable entries 14, 18, 19, 20 and 22 counts 1 time, so the table ranks the opcodes
+/// that T1 text does not run inline. Nothing without the feature.
+#[inline(always)]
+pub(crate) fn count_step(op: u8) {
+    #[cfg(feature = "tier-stats")]
+    STEPS[op as usize].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "tier-stats"))]
+    let _ = op;
+}
+
+/// The counts of [`count_step`]: process totals.
+#[cfg(feature = "tier-stats")]
+static STEPS: [core::sync::atomic::AtomicU64; 256] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 256];
+
+/// The counts of [`count_step`] so far (`tier::step_counts`): zeros without the feature.
+pub(crate) fn step_counts() -> [u64; 256] {
+    #[cfg(feature = "tier-stats")]
+    return core::array::from_fn(|i| STEPS[i].load(core::sync::atomic::Ordering::Relaxed));
+    #[cfg(not(feature = "tier-stats"))]
+    [0; 256]
+}
+
+// ---- T1 S6 head 2: one lean step per hot opcode (form 3L) ------------------------------------
+//
+// At the end of the file, so no cited line moves. The step entries 14, 18 and 19 tail-jump
+// through `interp::step_op::TABLE` (`native::step_lean`).
+
+/// The lean step list: the opcodes with 0.5% or more of the steps of one of the 8 count
+/// workloads (`tier-stats`), and their siblings with the same fast body. An opcode is here only
+/// if its fast body pushes no frame and cannot throw: so a lean step needs no return pc change
+/// before its cold body ([`crate::native::step_cold`]).
+macro_rules! if_hot {
+    (GetKeyedProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (SetKeyedProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (GetNamedProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (GetNamedPropertyStar { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (SetNamedProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (DefineNamedOwnProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaGlobal { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (StaGlobal { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaConstant { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaContextSlot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaImmutableContextSlot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaCurrentContextSlot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaImmutableCurrentContextSlot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (StaContextSlot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (StaCurrentContextSlot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaCurrentContextSlotStar { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaContextSlotStar { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (Add { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (Sub { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (Mul { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (Div { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (MulSmi { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (BitwiseOrSmi { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (Negate { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ToNumeric { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestEqual { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestEqualStrict { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestLessThan { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestGreaterThan { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestLessThanOrEqual { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestGreaterThanOrEqual { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestInstanceOf { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestNull { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestUndefined { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LogicalNot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ToBooleanLogicalNot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (JumpIfToBooleanTrue { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (JumpIfToBooleanFalse { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TypeOf { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ThrowReferenceErrorIfHole { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateObjectLiteral { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateMappedArguments { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    ($other:ident { $($y:tt)* } else { $($n:tt)* }) => { $($n)* };
+}
+pub(crate) use if_hot;
+
+/// `interp::step_op`: one function per hot opcode ([`if_hot`]) with the handler ABI, and the
+/// table of them. A function decodes the instruction at `pc` (one-byte scale), runs the T0 fast
+/// body and gives the step result ([`step_result`]):
+///
+/// ```text
+/// Next          the accumulator
+/// Jump          step_result
+/// Record        the T0 no-change test (`profile::adds_bit`); a new bit: `step_record`
+/// RecordPair    the same for a pair with null or undefined; else `step_record_pair`
+/// Cold          `native::step_cold`: the cold body of the match loop
+/// ```
+///
+/// A prefix byte is `native::step_wide` or `native::step_extra_wide`. Every other byte of the
+/// table (a call, a cold opcode, no opcode) is `native::step_generic`. The functions are no
+/// `ep9h__` handlers.
+macro_rules! expand_step_op {
+    ( []
+      $( $(#[$doc:meta])* $name:ident = $code:literal, $snake:ident, acc: $acc:ident,
+         flags: [$($flag:ident),*],
+         operands: ($($oname:ident : $okind:ident $(($oparam:tt))?),*); )*
+    ) => {
+        $( $crate::interp::dsl::if_hot!($name {
+            $crate::interp::dsl::handler! {
+                /// # Safety
+                /// `pc` is the start of this one-byte-scale instruction in the bytecode of the
+                /// live top frame `fp`.
+                #[inline(never)]
+                #[allow(non_snake_case, unused_mut, unused_variables, unused_unsafe, unreachable_code)]
+                fn $name(cx, pc, fp, acc) {
+                    $crate::interp::dsl::count_step($code);
+                    // SAFETY: caller contract.
+                    let (len, ($($oname,)*)) = unsafe {
+                        $crate::interp::dsl::decode!($crate::interp::dsl::S1, pc; $($oname: $okind),*)
+                    };
+                    let end = pc.wrapping_add(len);
+                    // SAFETY: caller contract, as in the threaded handlers.
+                    let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, end) };
+                    let flow = $crate::interp::ops::$name::fast(&mut st, $($oname),*);
+                    debug_assert!(core::ptr::eq(st.fp, fp), "a lean step pushes no frame");
+                    let acc = st.acc;
+                    $crate::interp::ops::if_cold!($name {
+                        match flow {
+                            Flow::Next => {}
+                            Flow::Jump(t) => {
+                                return $crate::interp::dsl::step_result(cx, fp, end, (fp, t, acc));
+                            }
+                            Flow::Record(r) => {
+                                if $crate::profile::adds_bit(&st, r.slot(), r.bits() as u32) {
+                                    // SAFETY: the state of this function.
+                                    return unsafe {
+                                        $crate::interp::dsl::step_record(cx, pc, fp, acc, r)
+                                    };
+                                }
+                            }
+                            Flow::RecordPair(p) => {
+                                let (l, r) = p.operands();
+                                let old = $crate::profile::nullish_pair_bits(l, r)
+                                    .is_some_and(|b| !$crate::profile::adds_bit(&st, p.slot(), b));
+                                if !old {
+                                    const PLACE: u64 =
+                                        $crate::interp::dsl::slot_place(ep9_bytecode::Opcode::$name);
+                                    // SAFETY: as above; `PLACE` is the slot operand's place.
+                                    return unsafe {
+                                        $crate::interp::dsl::step_record_pair::<PLACE>(
+                                            cx, pc, fp, acc, l, r,
+                                        )
+                                    };
+                                }
+                            }
+                            Flow::JumpRecordCall(..) => unreachable!("a lean step pushes no frame"),
+                            Flow::Cold => {
+                                let cold = $crate::interp::match_loop::cold::$name;
+                                // SAFETY: as above; the cold body of this instruction.
+                                return unsafe {
+                                    $crate::native::step_cold(cx, pc, fp, acc, cold, len)
+                                };
+                            }
+                        }
+                    } else {
+                        if let Done::Jump(t) = flow {
+                            return $crate::interp::dsl::step_result(cx, fp, end, (fp, t, acc));
+                        }
+                    });
+                    debug_assert!(acc != 0, "a plain step with accumulator 0");
+                    acc
+                }
+            }
+        } else {}); )*
+
+        /// The lean step of each first byte of an instruction.
+        pub(crate) static TABLE: [Handler; 256] = {
+            let mut t = [$crate::native::step_generic as Handler; 256];
+            $( $crate::interp::dsl::if_hot!($name { t[$code] = $name as Handler; } else {}); )*
+            t[ep9_bytecode::Opcode::Wide as usize] = $crate::native::step_wide as Handler;
+            t[ep9_bytecode::Opcode::ExtraWide as usize] = $crate::native::step_extra_wide as Handler;
+            t
+        };
+    };
+}
+pub(crate) use expand_step_op;
+
+/// The record of a lean step whose bit is new ([`crate::profile::adds_bit`]): as [`settle`],
+/// nothing in an `ics_only` isolate. Gives `acc`.
+///
+/// # Safety
+/// `pc` is an instruction of verified code in the live top frame `fp`.
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn step_record(
+    cx: &mut crate::interp::Cx,
+    pc: *const u8,
+    fp: *mut u64,
+    acc: u64,
+    r: crate::profile::Rec,
+) -> u64 {
+    if crate::profile::records(cx) {
+        // SAFETY: caller contract.
+        let st = unsafe { crate::interp::St::new(cx, pc, fp, acc, pc) };
+        crate::profile::record(&st, r);
+    }
+    acc
+}
+
+/// [`step_record`] for a comparison pair; the one-byte slot operand is at `PLACE & 0xFF`
+/// ([`slot_place`]).
+///
+/// # Safety
+/// As [`step_record`], and `pc` is a one-byte-scale instruction with that slot operand.
+#[inline(never)]
+pub(crate) unsafe fn step_record_pair<const PLACE: u64>(
+    cx: &mut crate::interp::Cx,
+    pc: *const u8,
+    fp: *mut u64,
+    acc: u64,
+    l: u64,
+    r: u64,
+) -> u64 {
+    if crate::profile::records(cx) {
+        // SAFETY: caller contract.
+        let slot = unsafe { *pc.add((PLACE & 0xFF) as usize) };
+        // SAFETY: caller contract.
+        let st = unsafe { crate::interp::St::new(cx, pc, fp, acc, pc) };
+        crate::profile::record_pair(&st, crate::profile::Pair::new(FSlot(u32::from(slot)), l, r));
+    }
+    acc
+}
+
+// ---- T1 S6 head 2: the lean calls of entry 22 `call_push` -------------------------------------
+
+/// The lean call list: the call opcodes whose fast body pushes the frame of the callee
+/// (`Construct`: the construct stub frame and the callee frame).
+macro_rules! if_lean_call {
+    (CallAnyReceiver { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallProperty0 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallProperty1 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallProperty2 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallUndefinedReceiver { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallUndefinedReceiver0 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallUndefinedReceiver1 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallUndefinedReceiver2 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (Construct { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    ($other:ident { $($y:tt)* } else { $($n:tt)* }) => { $($n)* };
+}
+pub(crate) use if_lean_call;
+
+/// `interp::step_call`: one function per lean call ([`if_lean_call`]) with the handler ABI, but
+/// with `resume` (the pad P of entry 22) in place of the accumulator, and the table of them. It
+/// runs the T0 fast body of the one-byte-scale call at `pc`. The frame that the body pushed
+/// right above `fp` gets the resume marker before P as its return pc; the sampled call record
+/// runs after the push, as in T0. A cold call is `native::step_call_cold`. Every other byte is
+/// `native::call_generic`.
+macro_rules! expand_step_call {
+    ( []
+      $( $(#[$doc:meta])* $name:ident = $code:literal, $snake:ident, acc: $acc:ident,
+         flags: [$($flag:ident),*],
+         operands: ($($oname:ident : $okind:ident $(($oparam:tt))?),*); )*
+    ) => {
+        $( $crate::interp::dsl::if_lean_call!($name {
+            $crate::interp::dsl::handler! {
+                /// # Safety
+                /// `pc` is the start of this one-byte-scale call in the bytecode of the live top
+                /// frame `fp`, whose offset slot names it; `resume` follows a resume marker in
+                /// the text of the form T code of `fp`.
+                #[inline(never)]
+                #[allow(non_snake_case, unused_mut, unused_unsafe)]
+                fn $name(cx, pc, fp, resume) {
+                    $crate::interp::dsl::count_step($code);
+                    // SAFETY: caller contract.
+                    let (len, ($($oname,)*)) = unsafe {
+                        $crate::interp::dsl::decode!($crate::interp::dsl::S1, pc; $($oname: $okind),*)
+                    };
+                    let end = pc.wrapping_add(len);
+                    let acc = $crate::native::call_acc(cx, $code);
+                    // SAFETY: caller contract, as in the threaded handlers.
+                    let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, end) };
+                    let (to, sampled) =
+                        match $crate::interp::ops::$name::fast(&mut st, $($oname),*) {
+                            Flow::Jump(t) => (t, None),
+                            Flow::JumpRecordCall(t, s) => (t, Some(s)),
+                            _ => {
+                                let cold = $crate::interp::match_loop::cold::$name;
+                                // SAFETY: caller contract; the cold body of this call.
+                                return unsafe {
+                                    $crate::native::step_call_cold(cx, pc, fp, resume, cold, len)
+                                };
+                            }
+                        };
+                    let (new, acc) = (st.fp, st.acc);
+                    if let Some(s) = sampled {
+                        // SAFETY: the fast body just pushed the frame `new`.
+                        unsafe { $crate::interp::dsl::step_call_record(cx, to, new, s) };
+                    }
+                    // SAFETY: the frames of the call are live, and `resume` follows a marker.
+                    unsafe { $crate::native::call_resumes_at(fp, new, resume) };
+                    cx.out_fp = new;
+                    cx.out_pc = to;
+                    cx.tier.out_acc = acc;
+                    0
+                }
+            }
+        } else {}); )*
+
+        /// The lean call of each first byte of an instruction.
+        pub(crate) static TABLE: [Handler; 256] = {
+            let mut t = [$crate::native::call_generic as Handler; 256];
+            $( $crate::interp::dsl::if_lean_call!($name { t[$code] = $name as Handler; } else {}); )*
+            t
+        };
+    };
+}
+pub(crate) use expand_step_call;
+
+/// The sampled record of a lean call (`Flow::JumpRecordCall`) for the Call slot `s`, after the
+/// push: nothing in an `ics_only` isolate.
+///
+/// # Safety
+/// `fp` is the frame that the fast body of the call just pushed, and `pc` its first pc.
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn step_call_record(
+    cx: &mut crate::interp::Cx,
+    pc: *const u8,
+    fp: *mut u64,
+    s: FSlot,
+) {
+    if crate::profile::records(cx) {
+        // SAFETY: caller contract.
+        let st = unsafe { crate::interp::St::new(cx, pc, fp, crate::frame::UNDEFINED, pc) };
+        crate::profile::record_call_pushed(&st, s);
+    }
+}

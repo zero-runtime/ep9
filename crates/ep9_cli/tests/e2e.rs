@@ -124,6 +124,11 @@ fn run_ep9(args: &[&str], file: &Path) -> Output {
 }
 
 fn check_run(file: &Path, mode: &str, args: &[&str]) -> (Vec<String>, Output) {
+    check_output(file, mode, run_ep9(args, file))
+}
+
+/// The failures of the run `out` of `file` against its `.out` file and its directives.
+fn check_output(file: &Path, mode: &str, out: Output) -> (Vec<String>, Output) {
     let src = std::fs::read_to_string(file).expect("read program");
     let d = directives(&src);
     let expected = std::fs::read_to_string(file.with_extension("out")).unwrap_or_else(|_| {
@@ -132,7 +137,6 @@ fn check_run(file: &Path, mode: &str, args: &[&str]) -> (Vec<String>, Output) {
             rel(file)
         )
     });
-    let out = run_ep9(args, file);
     let name = format!("{} [{mode}]", rel(file));
     let mut errs = Vec::new();
     if out.code != Some(d.exit) {
@@ -401,5 +405,126 @@ fn ci_node_pin_parsing() {
     assert_eq!(
         ci_node_pin("node-version: '22'\nnode-version: '24'\n"),
         Ok(22)
+    );
+}
+
+/// `ep9 <args> <file>` under a 60 s time guard (G-P): `try_wait` every 20 ms; at the deadline
+/// the test kills the child it started, and the run is a failure. Two threads read stdout and
+/// stderr, so a full pipe cannot stop the child.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+fn run_ep9_guarded(args: &[&str], file: &Path) -> Result<Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ep9"))
+        .args(args)
+        .arg(file)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run ep9");
+    let mut so = child.stdout.take().expect("stdout");
+    let mut se = child.stderr.take().expect("stderr");
+    let out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = so.read_to_end(&mut b);
+        b
+    });
+    let err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = se.read_to_end(&mut b);
+        b
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(s) = child.try_wait().expect("wait for ep9") {
+            break s;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "{}: time guard: ep9 {args:?} ran past 60 s",
+                rel(file)
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    Ok(Output {
+        code: status.code(),
+        stdout: String::from_utf8_lossy(&out.join().expect("stdout reader")).into_owned(),
+        stderr: String::from_utf8_lossy(&err.join().expect("stderr reader")).into_owned(),
+    })
+}
+
+/// The counts `compiled=N refused=M` of the `--tier-report` line, if the last stderr line is
+/// one.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+fn t1_counts(stderr: &str) -> Option<(u64, u64)> {
+    let rest = stderr.lines().last()?.strip_prefix("ep9: t1 compiled=")?;
+    let (compiled, rest) = rest.split_once(" refused=")?;
+    let refused = rest.split(' ').next()?;
+    Some((compiled.parse().ok()?, refused.parse().ok()?))
+}
+
+/// W1-7, done line 1 at scale: every program under `--force-tier=baseline` (each function gets
+/// T1 code at its first call; a refused one runs in T0) prints the expected output, with the
+/// exit status and the stderr directives of its plain run. The `--tier-report` line is the last
+/// stderr line of each run; the sum of the compiled functions is not 0.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[test]
+fn programs_pass_under_the_forced_tier() {
+    let files = programs();
+    let compiled = AtomicUsize::new(0);
+    let refused = AtomicUsize::new(0);
+    let failures = par_check(&files, |f| {
+        let out = match run_ep9_guarded(&["--force-tier=baseline", "--tier-report"], f) {
+            Ok(out) => out,
+            Err(e) => return vec![e],
+        };
+        let (mut errs, out) = check_output(f, "forced tier", out);
+        match t1_counts(&out.stderr) {
+            Some((c, r)) => {
+                compiled.fetch_add(c as usize, Ordering::Relaxed);
+                refused.fetch_add(r as usize, Ordering::Relaxed);
+            }
+            None => errs.push(format!(
+                "{}: the last stderr line is no T1 report: {}",
+                rel(f),
+                out.stderr
+            )),
+        }
+        errs
+    });
+    assert!(
+        failures.is_empty(),
+        "{} of {} programs failed under --force-tier=baseline:\n{}",
+        failures.len(),
+        files.len(),
+        failures.join("\n")
+    );
+    let (compiled, refused) = (compiled.into_inner(), refused.into_inner());
+    assert!(compiled > 0, "no function got T1 code");
+    println!(
+        "{} programs passed under --force-tier=baseline: {compiled} functions got T1 code, {refused} were refused",
+        files.len()
     );
 }

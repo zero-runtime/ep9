@@ -1531,7 +1531,8 @@ fn seam_during_run() -> Result<(), String> {
 }
 
 /// Run the `exec` command. Exit code: 0 = matches the expectations, 1 = differs, 2 = error.
-pub fn run(opts: &Options) -> ExitCode {
+/// `tier.force`: the workers run every isolate under the forced tier (`--force-tier baseline`).
+pub fn run(opts: &Options, tier: ep9_tier::TierFlags) -> ExitCode {
     let started = Instant::now();
     // The source facts before any test runs (CX5-C1): the summary compares them with a second
     // read when it is written.
@@ -1608,7 +1609,7 @@ pub fn run(opts: &Options) -> ExitCode {
         }
     }
 
-    let worker_args: Vec<String> = vec![
+    let mut worker_args: Vec<String> = vec![
         "--test262".into(),
         root.display().to_string(),
         "--timeout".into(),
@@ -1622,6 +1623,9 @@ pub fn run(opts: &Options) -> ExitCode {
         "--feedback".into(),
         opts.feedback.name().into(),
     ];
+    if tier.force {
+        worker_args.extend(["--force-tier".into(), "baseline".into()]);
+    }
     // A test has at most 2 runs; each gets the soft timeout and the agent stop grace, then
     // a margin. A worker with no result by then is stuck where no interrupt reaches: kill it.
     let hard = opts.timeout * 2 + agent::STOP_GRACE * 2 + Duration::from_secs(5);
@@ -1692,7 +1696,7 @@ pub fn run(opts: &Options) -> ExitCode {
 
     let exec = exec_options(opts.preset, opts.feedback);
     println!(
-        "ep9-test262 exec: {} tests, {} worker processes, target {}, mode {}, feedback {}, timeout {:?}{}{}",
+        "ep9-test262 exec: {} tests, {} worker processes, target {}, mode {}, feedback {}, timeout {:?}{}{}{}",
         results.len(),
         threads,
         opts.triple,
@@ -1708,6 +1712,11 @@ pub fn run(opts: &Options) -> ExitCode {
             String::new()
         } else {
             format!(", feedback threshold {}", opts.feedback_threshold)
+        },
+        if tier.force {
+            ", forced tier baseline"
+        } else {
+            ""
         }
     );
     println!("  test262: {}", root.display());
@@ -1842,8 +1851,8 @@ pub fn run(opts: &Options) -> ExitCode {
 
     if let Some(path) = &opts.json {
         let text = summary_json(
-            opts, &by_dir, files_all, runs_all, &top, &results, &diff, wall, &skipped, source,
-            &t262,
+            opts, tier, &by_dir, files_all, runs_all, &top, &results, &diff, wall, &skipped,
+            source, &t262,
         );
         if let Err(e) = std::fs::write(path, text) {
             eprintln!("ep9-test262: cannot write {}: {e}", path.display());
@@ -1867,6 +1876,7 @@ pub fn preset_options(preset: Preset) -> ExecOptions {
 #[allow(clippy::too_many_arguments)]
 fn summary_json(
     opts: &Options,
+    tier: ep9_tier::TierFlags,
     by_dir: &BTreeMap<String, (Count, Count)>,
     files_all: Count,
     runs_all: Count,
@@ -1893,6 +1903,10 @@ fn summary_json(
     json::string_array(&mut out, build.features);
     out.push_str(",\"feedback\":");
     json::string(&mut out, exec.feedback_mode().name());
+    // `--force-tier baseline` only: a run with no flag keeps its bytes.
+    if tier.force {
+        out.push_str(",\"force_tier\":\"baseline\"");
+    }
     out.push_str(",\"target\":");
     json::string(&mut out, opts.triple);
     out.push_str(",\"test262\":");

@@ -59,7 +59,7 @@ use crate::runtime::Runtime;
 use crate::shape;
 
 /// VALIDITY_CELL fields.
-mod vf {
+pub(crate) mod vf {
     pub const STATE: usize = 8;
     pub const USERS: usize = 16;
     pub const COUNT: usize = 24;

@@ -24,7 +24,6 @@
 //!   `set_named` through `ic::mega_load`/`ic::mega_store`), not here. In M4-P0 every hook
 //!   is empty or returns `Flow::Cold`, so T0 does not change; the hook tables are in the
 //!   module docs of `profile.rs` and each stub module.
-
 #![allow(clippy::needless_return)]
 
 use ep9_bytecode::TypeOfLiteral;
@@ -32,6 +31,7 @@ use ep9_value::Value;
 
 use crate::call;
 use crate::conv::BinOp;
+#[cfg(any(feature = "spike-native", target_arch = "x86_64"))] // aarch64: `call::start_pc`
 use crate::dispatch::DispatchKind;
 use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED, int32_bits, native_ptr, slot};
 use crate::interp::dsl::{
@@ -438,7 +438,7 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
         return Flow::Cold;
     }
     let fi = object::function_info(callee);
-    if fi.slot.kind_byte() != DispatchKind::Interp as u8 || fi.is_class_constructor() {
+    if !call::t0_pushes(fi) || fi.is_class_constructor() {
         // A forwarded `apply` or `call` of a bytecode function (M7-P4 LEVER-3): the frame of
         // `call::forward_frame` (no call, no GC point), then the unit of the cold path. A
         // call that the cold path would record (`profile::record_call`: its budget unit is
@@ -503,7 +503,7 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
         Some(n) => {
             st.fp = n;
             st.acc = UNDEFINED;
-            jump_to_callee(st, fi.code, s)
+            jump_to_callee(st, call::pushed_start(fi), s)
         }
         None => {
             budget_out(st);

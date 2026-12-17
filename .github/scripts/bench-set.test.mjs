@@ -377,6 +377,51 @@ test("CLI: --functions keeps a named function beside --top; the table lists it",
   assert.match(r.md, /\| `t0-call::cold` \|/);
 });
 
+test("CLI: --base-args and --head-args go between the binary and the workload file, per side", (t) => {
+  const f = fakeSetup(t);
+  const cmd = (side, w) => readFileSync(path.join(f.keep, `${side}.${w}.out`), "utf8").split("\n")[0].split(" ").slice(2);
+  // No option: the command is the binary and the file, and nothing names the options.
+  let r = f.run(["--workloads", "t0-call"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual([cmd("base", "t0-call").length, cmd("head", "t0-call").length], [1, 1]);
+  assert.ok(!("base_args" in r.res) && !("head_args" in r.res));
+  assert.doesNotMatch(r.stdout, /ep9 options/);
+  // The head side only: the base command stays.
+  r = f.run(["--workloads", "t0-call", "--head-args", "--tier=baseline,--tier-report"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(cmd("base", "t0-call").length, 1);
+  assert.deepEqual(cmd("head", "t0-call").slice(0, 2), ["--tier=baseline", "--tier-report"]);
+  assert.match(cmd("head", "t0-call")[2], /t0-call\.js$/);
+  assert.deepEqual([r.res.base_args, r.res.head_args], [[], ["--tier=baseline", "--tier-report"]]);
+  assert.match(r.stdout, /ep9 options: base \(none\), head `--tier=baseline --tier-report`\./);
+  r = f.run(["--workloads", "t0-call", "--base-args", "--gc-stress"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual([cmd("base", "t0-call")[0], cmd("head", "t0-call").length], ["--gc-stress", 1]);
+  // Only options: a file name, an empty item or another character is a usage error.
+  for (const bad of ["x.js", "--a,,--b", "--a;id", "--a b", "", "--", "-"]) {
+    r = f.run(["--head-args", bad]);
+    assert.equal(r.status, 2, bad);
+    assert.match(r.stderr, /--head-args needs a comma list of ep9 options/);
+  }
+});
+
+test("CLI: --materialize writes the workload files of --workloads and runs nothing", (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "ep9-bench-set-mat-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const to = path.join(dir, "a/work");
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, "--materialize", to, ...args], { encoding: "utf8" });
+  let r = run("--workloads", "t0-loop,t0-call");
+  assert.equal(r.status, 0, r.stderr);
+  const files = r.stdout.trim().split("\n");
+  assert.deepEqual(files.map((x) => path.basename(x)), ["t0-loop.js", "t0-call.js"]);
+  // The same bytes as a run writes.
+  const want = materialize(["t0-loop", "t0-call"], mkdtempSync(path.join(dir, "want-")));
+  for (const [i, w] of ["t0-loop", "t0-call"].entries()) assert.equal(readFileSync(files[i], "utf8"), readFileSync(want[w].file, "utf8"), w);
+  r = run("--workloads", "nope");
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /unknown workload nope/);
+});
+
 test("markdown: a --functions row below the 10 largest changes is still in the table", () => {
   const side = (ir) => ({ status: "ok", error: null, ir, bc: null, bcm: null, bi: null, bim: null });
   const fns = Array.from({ length: 12 }, (_, i) => ({ fn: `f${i}`, base: { Ir: 100 }, head: { Ir: 200 - i }, delta: 100 - i }));

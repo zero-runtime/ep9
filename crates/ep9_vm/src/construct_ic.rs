@@ -45,8 +45,8 @@
 //!   ([`write_construct_frames`]): the words of `call::push_construct_stub` and
 //!   `call::push_frame` (test `tests::construct::the_hit_frames_equal_the_cold_push`).
 
+use crate::call::start_pc;
 use crate::call::{self, CallSite};
-use crate::dispatch::DispatchKind;
 use crate::error::FrameRef;
 use crate::feedback;
 use crate::frame::{CONSTRUCT_BIT, HEADER, HOLE, UNDEFINED, int32_bits, native_of, slot};
@@ -110,10 +110,10 @@ pub(crate) fn fast<const SPREAD: bool>(
         return Flow::Cold;
     };
     let fi = object::function_info(f);
-    if fi.slot.kind_byte() != DispatchKind::Interp as u8 || object::function_realm(f) != st.cx.realm
-    {
+    let Some(start) = start_pc(fi).filter(|_| object::function_realm(f) == st.cx.realm) else {
         return Flow::Cold;
-    }
+    };
+    // (`start`: the bytecode, or the ENTER stub of form T code; `call::start_pc`.)
     // Both frames, one size test, before the count and the unit (module docs). `frame_top` of
     // this frame from its FunctionInfo, loaded once above.
     let stub = st
@@ -166,7 +166,7 @@ pub(crate) fn fast<const SPREAD: bool>(
     }
     st.fp = nfp;
     st.acc = UNDEFINED;
-    Flow::Jump(fi.code)
+    Flow::Jump(start)
 }
 
 /// The two frames of a construct hit: the stub frame at `stub` (its base is the caller's

@@ -110,7 +110,7 @@ pub struct RuntimeTable {
     /// `o[k]` (M4-P3 KEYED, P2-ORCH-6): the generic keyed load of the `GetKeyedProperty` at
     /// `off` (`slow::prop`, `property::get_keyed`; a private name takes the private path).
     /// Operands: the receiver and the key. The loaded value, or 0. It records no feedback
-    /// (native code records none), so a keyed site of native code has a real generic path.
+    /// here; T1 code does not call it (its keyed loads run in `step1`, entry 14, which records).
     pub get_keyed: RtFn2,
     /// `o[k] = v` (M4-P3 KEYED, P2-ORCH-6): the generic keyed store of the `SetKeyedProperty`
     /// at `off`, strict when the frame's function is strict (a failed store throws a
@@ -542,20 +542,20 @@ pub const HEAP_TLAB_LIMIT: usize = ep9_heap::Heap::TLAB_LIMIT_OFFSET;
 // Appended at the end, so no line above moves. The entries from 14 on are the fields of
 // [`RuntimeTableTail`], the last field of [`RuntimeTable`]: both are `repr(C)` with one word per
 // entry, so entry `i` is at `8i` as before. Each append is an H13 index (H13-Q3) and moves no
-// version (C-18: the table length is no VM_LAYOUT fact). The next free entry is 20 (offset 160).
+// version (C-18: the table length is no VM_LAYOUT fact). The next free entry is 23 (offset 184).
 
 /// The [`RuntimeTable`] entries from 14 on (T1 stage S4b, the S4 design §4, §5, §9 and §11 row
-/// 5). They take `(cx, fp, off, ..)` and run `Runtime::enter` first, as entries 0-13 do. The
-/// step entries (`step1` and the family entries) have a new result rule (the S4 design §4):
+/// 5). They take `(cx, fp, off, ..)` and run `Runtime::enter` first, as entries 0-13 do; 14, 18,
+/// 19 and 22 do it only on a cold path, as T0. The step entries have their own result rule (§4):
 ///
 /// | Result | The next state |
 /// |---|---|
 /// | not 0 | frame `fp` at the next instruction; the result is the accumulator |
-/// | 0 | in `Cx::out_fp`, `Cx::out_pc` and the accumulator word [`CX_OUT_ACC`]: a jump, a frame push, a handler that `error::unwind` found in frame `fp`, or the `Exit` stub after a return (the accumulator is the result) or after an exception that left frame `fp` (the accumulator is 0 and the exception is pending) |
+/// | 0 | in `Cx::out_fp`, `Cx::out_pc` and the accumulator word [`CX_OUT_ACC`]: a jump, a frame push, a handler that `error::unwind` found in frame `fp` (form T: or below it), or the `Exit` stub after a return (the accumulator is the result) or after an exception that left frame `fp` (the accumulator is 0 and the exception is pending) |
 ///
-/// While a step entry runs, the return pc of frame `fp` is the `Exit` stub (the entry-frame
-/// form), so no step goes to a frame below `fp`. `run_t0`, `record_call` and `poll_loop` keep
-/// the old rule: 0 only with a pending exception.
+/// While a step can leave `fp`, the return pc of a form N frame `fp` is the `Exit` stub (the
+/// entry-frame form), so no step goes below `fp`; form T keeps it (the CALL car). `run_t0`,
+/// `record_call` and `poll_loop` keep the old rule: 0 only with a pending exception.
 ///
 /// The family entries (18, 19) take the `step1` form `(cx, fp, off, acc)`: the entry reads the
 /// instruction at `off`, as `call_any` and `load_global` do, and T1 code passes no instruction
@@ -587,12 +587,39 @@ pub struct RuntimeTableTail {
     /// feedback slot of the `JumpLoop` at `off`; the instruction must name it. True bits, or 0
     /// when the isolate terminates.
     pub poll_loop: RtFn1,
-    /// Entry 18, class F: `step1` for the number family only (`tier::Family::Number`); any
-    /// other opcode is an internal error (result 0 at the `Exit` stub). The step result rule.
+    /// Entry 18, class F: `step1` for the number family only (`tier::Family::Number`); debug
+    /// builds refuse any other opcode (an internal error: 0, the `Exit` stub). The step result rule.
     pub family_number: RtFn1,
-    /// Entry 19, class F: `step1` for the access family only (`tier::Family::Access`); any
-    /// other opcode is an internal error. The step result rule.
+    /// Entry 19, class F: `step1` for the access family only (`tier::Family::Access`); debug
+    /// builds refuse any other opcode, as entry 18. The step result rule.
     pub family_access: RtFn1,
+    /// Entry 20, the construct seam of form N (route T1-CONSTRUCT-RECORD): runs the
+    /// `Construct` instruction at `off` to its end with its T0 code: the T0 arm (the construct
+    /// IC fast body, else the cold path, which records the site through `construct_ic::miss`),
+    /// then, when the arm pushed the construct stub frame and the callee frame, the callee in
+    /// T0 with the `Exit` stub as the return pc of the stub frame and of `fp`. So the site holds
+    /// what T0 writes. Operand: the accumulator (new.target). The step result rule; never a
+    /// frame push. Another opcode at `off` is an internal error.
+    pub construct: RtFn1,
+    /// Entry 21, the throw seam of form N (route T1-UNWIND-AT-FP): `error::unwind` from the
+    /// instruction at `off` of frame `fp`, with the `Exit` stub as the return pc of `fp`, so the
+    /// walk stops at `fp`. The exception, with `Cx::out_fp` = `fp` and `Cx::out_pc` = the
+    /// handler; or 0, with `Cx::out_fp` = the caller of `fp`, `Cx::out_pc` = the `Exit` stub and
+    /// the exception still pending. Entry 7 walks on below `fp`. With nothing pending it throws
+    /// an internal error first, as entry 7 does.
+    pub unwind_frame: RtFn0,
+    /// Entry 22, the call seam of form T (the T1 CALL car, the S4 design §5): runs the call
+    /// instruction at `off` (`Call*`, `Construct`, `ConstructWithSpread`) as one arm of the
+    /// match loop runs it (the T0 call path: its fast body, record and cold body), and the
+    /// return pc of frame `fp` stays (a throw walks on below `fp`, as entry 7). When the arm
+    /// pushed frames above `fp`, the lowest one (its caller is `fp`) gets the resume marker
+    /// R = `resume` - marker length as return pc, so its return jumps through the 0xFB stub to
+    /// `resume`. Operand: `resume`, the pad P right after R in the text of the code of `fp`
+    /// (not 0). A construct reads new.target from the accumulator word [`CX_OUT_ACC`]. The
+    /// step result rule: the result of a call that ran to its end (a host function, form N
+    /// code, a function of another realm), or 0 with the callee's first state (accumulator
+    /// undefined), a handler or the `Exit` stub. An internal error (another opcode) walks on too.
+    pub call_push: RtFn1,
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -607,3 +634,66 @@ pub const RT_POLL_LOOP: usize = offset_of!(RuntimeTable, tail.poll_loop);
 pub const RT_FAMILY_NUMBER: usize = offset_of!(RuntimeTable, tail.family_number);
 /// VM_LAYOUT. Entry 19 (T1 S4b): the family entry of the access family (class F).
 pub const RT_FAMILY_ACCESS: usize = offset_of!(RuntimeTable, tail.family_access);
+
+// ---- T1 entries 20 and 21 (routes T1-CONSTRUCT-RECORD, T1-UNWIND-AT-FP) ----
+// Appended at the end, so no line above moves: 2 more fields at the end of
+// [`RuntimeTableTail`], each an H13 index (H13-Q3); no version moves (C-18).
+/// VM_LAYOUT. Entry 20: the construct seam `construct`.
+pub const RT_CONSTRUCT: usize = offset_of!(RuntimeTable, tail.construct);
+/// VM_LAYOUT. Entry 21: the throw seam `unwind_frame`.
+pub const RT_UNWIND_FRAME: usize = offset_of!(RuntimeTable, tail.unwind_frame);
+
+// ---- T1 entry 22 (the T1 CALL car) ----
+// Appended at the end, so no line above moves: 1 more field at the end of
+// [`RuntimeTableTail`], an H13 index (H13-Q3); no version moves (C-18).
+/// VM_LAYOUT. Entry 22: the call seam of form T `call_push`.
+pub const RT_CALL_PUSH: usize = offset_of!(RuntimeTable, tail.call_push);
+
+// ---- the prototype load of the inline caches (T1 S6) ----
+// Appended at the end, so no line above moves. Facts that exist since IC_LAYOUT 2 and
+// OBJECT_LAYOUT 4: no version moves. `tests::layout5` proves them on live cells.
+/// IC_LAYOUT. IC_HANDLER cell: the handler kind, an int32 (`ic::hc::KIND`).
+pub const IC_HANDLER_KIND: u32 = crate::ic::hc::KIND as u32;
+/// IC_LAYOUT. IC_HANDLER cell: the validity cell of a prototype load (`ic::hc::CELL`).
+pub const IC_HANDLER_CELL: u32 = crate::ic::hc::CELL as u32;
+/// IC_LAYOUT. IC_HANDLER cell: the holder of a prototype load; weak, `undefined` when it died
+/// (`ic::hc::REF`).
+pub const IC_HANDLER_REF: u32 = crate::ic::hc::REF as u32;
+/// IC_LAYOUT. IC_HANDLER cell: the field of the holder, as a smi field handler
+/// (`ic::hc::LOCATION`).
+pub const IC_HANDLER_LOCATION: u32 = crate::ic::hc::LOCATION as u32;
+/// IC_LAYOUT. The handler kind of a data property of a prototype on the chain
+/// (`ic::hk::PROTO_LOAD`).
+pub const IC_HANDLER_PROTO_LOAD: i32 = crate::ic::hk::PROTO_LOAD;
+/// OBJECT_LAYOUT. VALIDITY_CELL cell: the state word (`validity::vf::STATE`).
+pub const VALIDITY_STATE: u32 = crate::validity::vf::STATE as u32;
+/// OBJECT_LAYOUT. The whole state word of a valid cell (`validity::VALID`); every other word is
+/// not valid.
+pub const VALIDITY_VALID: u64 = crate::validity::VALID;
+
+// ---- the inline paths of T1 S6 head 2 ----
+// Appended at the end, so no line above moves. Facts that exist already: no version moves.
+// `tests::layout5` proves them on the VM's own definitions and on live cells.
+/// VM_LAYOUT. The floor of the record window of a keyed hit (H16-Q2, `profile::keyed_hit_kind`):
+/// a `GetKeyedProperty` hit on an Array records nothing while `Cx::budget` ([`CX_BUDGET`]) is at
+/// or below it.
+pub const PROFILE_WINDOW_FLOOR: i64 = crate::interp::BUDGET - crate::profile::CALL_WINDOW;
+/// FACT_SCHEMA. The bit of the value half of a BinaryOp slot for a number pair that is not 2
+/// int32 (`profile::NUMBER_PAIR`).
+pub const BINARY_HINT_NUMBER: u32 = crate::profile::NUMBER_PAIR;
+/// FACT_SCHEMA. The bit of the value half of a CompareOp slot for a number pair that is not 2
+/// int32 (`profile::NUMBER_COMPARE`).
+pub const COMPARE_HINT_NUMBER: u32 = crate::profile::NUMBER_COMPARE;
+/// FACT_SCHEMA. CompareOp slot: 2 operands that are null or undefined
+/// (`profile::nullish_pair_bits`).
+pub const COMPARE_HINT_NULLISH: u32 = ep9_facts::CompareHint::NULLISH.bits() as u32;
+/// FACT_SCHEMA. CompareOp slot: an object operand; with [`COMPARE_HINT_NULLISH`]: an object
+/// and null or undefined.
+pub const COMPARE_HINT_RECEIVER: u32 = ep9_facts::CompareHint::RECEIVER.bits() as u32;
+/// VM_LAYOUT. `Cx::realm`: the current realm (a Value).
+pub const CX_REALM: usize = offset_of!(Cx, realm);
+/// OBJECT_LAYOUT. REALM cell: the global lexical record (`object::realmf::GLOBAL_LEXICAL`).
+pub const REALM_GLOBAL_LEXICAL: u32 = crate::object::realmf::GLOBAL_LEXICAL as u32;
+/// IC_LAYOUT. The handler kind of a data property of the global object (`ic::hk::GLOBAL`); its
+/// [`IC_HANDLER_REF`] is the shape of the lexical record it was made under.
+pub const IC_HANDLER_GLOBAL: i32 = crate::ic::hk::GLOBAL;

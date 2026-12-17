@@ -121,3 +121,34 @@ d503201f ; nop
 d4200000 ; brk #0
 d43e0000 ; brk #0xf000
 d43fffe0 ; brk #0xffff
+10000003 ; adr x3, 0x1e0 <.text+0x1e0>
+10000043 ; adr x3, 0x1ec <.text+0x1ec>
+10ffffe0 ; adr x0, 0x1e4 <.text+0x1e4>
+707ffff0 ; adr x16, 0x1001eb <.text+0x1001eb>
+1080001e ; adr x30, 0xfffffffffff001f0 <.text+0xfffffffffff001f0>
+70000001 ; adr x1, 0x1f7 <.text+0x1f7>
+000000fb ; udf #0xfb
+d50324df ; bti jc
+39400030 ; ldrb w16, [x1]
+397fffe0 ; ldrb w0, [sp, #0xfff]
+39400791 ; ldrb w17, [x28, #0x1]
+9e670220 ; fmov d0, x17
+9e6703ff ; fmov d31, xzr
+9e66004c ; fmov x12, d2
+9e660000 ; fmov x0, d0
+1e620001 ; scvtf d1, w0
+1e620222 ; scvtf d2, w17
+1e780011 ; fcvtzs w17, d0
+1e780040 ; fcvtzs w0, d2
+1e622820 ; fadd d0, d1, d2
+1e613802 ; fsub d2, d0, d1
+1e610800 ; fmul d0, d0, d1
+1e601841 ; fdiv d1, d2, d0
+1e612000 ; fcmp d0, d1
+1e622040 ; fcmp d2, d2
+9b207d31 ; smull x17, w9, w0
+9b3f7fc0 ; smull x0, w30, wzr
+f27e015f ; tst x10, #0x4
+f240001f ; tst x0, #0x1
+f241013f ; tst x9, #0x8000000000000000
+f261013f ; tst x9, #0x80000000

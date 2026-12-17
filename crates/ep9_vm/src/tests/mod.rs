@@ -404,3 +404,13 @@ mod private_ic;
 // RX1 step 5 PR 2: RX1 as the RegExp backend (regexp_rx1.rs, feature `rx1`). At the file end.
 #[cfg(feature = "rx1")]
 mod regexp_rx1;
+
+// T1 entries 20 construct and 21 unwind_frame (t1_entries.rs). At the file end.
+mod t1_entries;
+
+// The T1 CALL car: the code form, the stub bytes 0xFD and 0xFB, entry 22 (t1_call.rs). At the
+// file end.
+mod t1_call;
+
+// T1 S6 head 2: the lean steps behind entries 14, 18 and 19 (t1_lean.rs). At the file end.
+mod t1_lean;

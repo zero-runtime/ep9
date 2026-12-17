@@ -4962,7 +4962,7 @@ fn the_keyed_table_entries_run_the_generic_operations() {
 }
 
 /// The keyed entries refuse an offset outside the frame's bytecode (the internal error of
-/// every table function), and they record no feedback: native code records none.
+/// every table function), and they record no feedback (T1 code does not call them).
 #[test]
 fn the_keyed_entries_check_the_offset_and_record_nothing() {
     on_big_stack(|| {

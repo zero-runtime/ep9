@@ -10,6 +10,7 @@
 //! |---|---|---|
 //! | [`jmp_rel32`], [`jcc_rel32`], [`call_rel32`] | `e9`, `0f 8x`, `e8` with a rel32 | [`crate::Form::X64Rel32`] |
 //! | [`load_disp32`] | `REX.W 8b /r`, mod = 10, a disp32 (the one load form the unit check decodes) | [`crate::Form::X64Disp32`] |
+//! | [`lea_rip`] | `REX.W 8d /r`, mod = 00, rm = 101: `lea r, [rip + disp32]` (T1 form T) | [`crate::Form::X64Rel32`] |
 //!
 //! A rel32 is the distance from the end of the instruction, as [`crate::Form::X64Rel32`]
 //! stores it; an emitter passes 0 for a field that a relocation writes, and emits the
@@ -448,6 +449,146 @@ pub fn ud2() -> Insn {
     Insn::empty().push(0x0f).push(0x0b)
 }
 
+// ---- T1 form T (the CALL car) ----
+
+/// `lea dst, [rip + disp32]` (`REX.W 8d /r`, mod = 00, rm = 101): `disp32` from the end of the
+/// instruction ([`crate::Form::X64Rel32`]; [`Insn::field`] is the disp32).
+pub fn lea_rip(dst: Reg, disp: i32) -> Insn {
+    Insn::empty()
+        .push(rex_w(dst.0, 0))
+        .push(0x8d)
+        .push(dst.low() << 3 | 0b101)
+        .field32(disp)
+}
+
+/// `movzx dst, byte ptr [base + disp]` (`REX.W 0f b6 /r`, the shortest displacement): the byte,
+/// zero-extended into the 64-bit register.
+pub fn movzx_load8(dst: Reg, m: Mem) -> Insn {
+    let base = m.base.low();
+    let md = if m.disp == 0 && base != 5 {
+        0
+    } else if i8::try_from(m.disp).is_ok() {
+        1
+    } else {
+        2
+    };
+    let mut i = Insn::empty()
+        .push(rex_w(dst.0, m.base.0))
+        .push(0x0f)
+        .push(0xb6)
+        .push(md << 6 | dst.low() << 3 | base);
+    if base == 4 {
+        i = i.push(0x24);
+    }
+    match md {
+        0 => i,
+        1 => i.push(m.disp as u8),
+        _ => i.push32(m.disp as u32),
+    }
+}
+
+/// `sti` (`fb`): one byte. T1 form T writes it as the resume marker, which never runs: the
+/// return pc of a call is its address, and the T0 handler of byte 0xFB jumps past it.
+pub fn sti() -> Insn {
+    Insn::empty().push(0xfb)
+}
+
+/// `endbr64` (`f3 0f 1e fa`): the CET landing pad of an indirect branch (a `nop` where CET IBT
+/// is off). T1 form T puts it at its entry and at each resume point.
+pub fn endbr64() -> Insn {
+    Insn::empty().push(0xf3).push(0x0f).push(0x1e).push(0xfa)
+}
+
+// ---- the number paths of T1 (S6 head 2) ----
+
+/// An SSE2 register, used as a double (`xmm0` to `xmm15`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Xmm(u8);
+
+impl Xmm {
+    /// `xmm<n>`; `None` above 15.
+    pub const fn new(n: u8) -> Option<Xmm> {
+        if n < 16 { Some(Xmm(n)) } else { None }
+    }
+}
+
+/// `xmm0`.
+pub const XMM0: Xmm = Xmm(0);
+/// `xmm1`.
+pub const XMM1: Xmm = Xmm(1);
+/// `xmm2`.
+pub const XMM2: Xmm = Xmm(2);
+
+/// `[prefix] [REX] 0f op ModRM(11, reg, rm)`: the REX byte only with W or a register above 7.
+fn op_0f(prefix: Option<u8>, w: bool, op: u8, reg: u8, rm: u8) -> Insn {
+    let mut i = Insn::empty();
+    if let Some(p) = prefix {
+        i = i.push(p);
+    }
+    let rex = 0x40 | u8::from(w) << 3 | (reg >> 3) << 2 | (rm >> 3);
+    if rex != 0x40 {
+        i = i.push(rex);
+    }
+    i.push(0x0f).push(op).push(modrm_reg(reg, rm))
+}
+
+/// `movq dst, src` (`66 REX.W 0f 6e /r`): the 64 bits of `src`.
+pub fn movq_xr(dst: Xmm, src: Reg) -> Insn {
+    op_0f(Some(0x66), true, 0x6e, dst.0, src.0)
+}
+
+/// `movq dst, src` (`66 REX.W 0f 7e /r`): the 64 bits of `src`.
+pub fn movq_rx(dst: Reg, src: Xmm) -> Insn {
+    op_0f(Some(0x66), true, 0x7e, src.0, dst.0)
+}
+
+/// `cvtsi2sd dst, src32` (`f2 0f 2a /r`): the int32 in the low half of `src`.
+pub fn cvtsi2sd(dst: Xmm, src: Reg) -> Insn {
+    op_0f(Some(0xf2), false, 0x2a, dst.0, src.0)
+}
+
+/// `cvttsd2si dst32, src` (`f2 0f 2c /r`): `src` rounded to zero as an int32, zero-extended;
+/// `0x80000000` for a NaN and a value outside int32.
+pub fn cvttsd2si(dst: Reg, src: Xmm) -> Insn {
+    op_0f(Some(0xf2), false, 0x2c, dst.0, src.0)
+}
+
+/// `addsd dst, src` (`f2 0f 58 /r`).
+pub fn addsd(dst: Xmm, src: Xmm) -> Insn {
+    op_0f(Some(0xf2), false, 0x58, dst.0, src.0)
+}
+
+/// `mulsd dst, src` (`f2 0f 59 /r`).
+pub fn mulsd(dst: Xmm, src: Xmm) -> Insn {
+    op_0f(Some(0xf2), false, 0x59, dst.0, src.0)
+}
+
+/// `subsd dst, src` (`f2 0f 5c /r`).
+pub fn subsd(dst: Xmm, src: Xmm) -> Insn {
+    op_0f(Some(0xf2), false, 0x5c, dst.0, src.0)
+}
+
+/// `divsd dst, src` (`f2 0f 5e /r`).
+pub fn divsd(dst: Xmm, src: Xmm) -> Insn {
+    op_0f(Some(0xf2), false, 0x5e, dst.0, src.0)
+}
+
+/// `movapd dst, src` (`66 0f 28 /r`).
+pub fn movapd(dst: Xmm, src: Xmm) -> Insn {
+    op_0f(Some(0x66), false, 0x28, dst.0, src.0)
+}
+
+/// `ucomisd a, b` (`66 0f 2e /r`). Unordered (a NaN): ZF = PF = CF = 1.
+pub fn ucomisd(a: Xmm, b: Xmm) -> Insn {
+    op_0f(Some(0x66), false, 0x2e, a.0, b.0)
+}
+
+/// `imul dst32, src32` (`0f af /r`): the low 32 bits of the product, zero-extended; OF is set
+/// when the int32 product does not fit.
+pub fn imul_r32(dst: Reg, src: Reg) -> Insn {
+    op_0f(None, false, 0xaf, dst.0, src.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,6 +766,44 @@ mod tests {
             ("nop", nop()),
             ("int3", int3()),
             ("ud2", ud2()),
+            // T1 form T (the CALL car).
+            ("lea rcx, [rip + 0x10]", lea_rip(RCX, 0x10)),
+            ("lea rax, [rip - 0x80]", lea_rip(RAX, -0x80)),
+            ("lea r11, [rip + 0x7fffffff]", lea_rip(R11, i32::MAX)),
+            ("lea r9, [rip]", lea_rip(R9, 0)),
+            ("movzx r11, byte ptr [rsi]", movzx_load8(R11, m(RSI, 0))),
+            ("movzx rax, byte ptr [r13 + 8]", movzx_load8(RAX, m(R13, 8))),
+            (
+                "movzx rcx, byte ptr [rsp + 0x100]",
+                movzx_load8(RCX, m(RSP, 0x100)),
+            ),
+            (
+                "movzx r12, byte ptr [r12 - 1]",
+                movzx_load8(R12, m(R12, -1)),
+            ),
+            ("sti", sti()),
+            ("endbr64", endbr64()),
+            // The number paths of T1 (S6 head 2).
+            ("movq xmm0, r11", movq_xr(XMM0, R11)),
+            ("movq xmm2, rax", movq_xr(XMM2, RAX)),
+            ("movq rcx, xmm0", movq_rx(RCX, XMM0)),
+            ("movq r11, xmm1", movq_rx(R11, XMM1)),
+            ("movq r8, xmm9", movq_rx(R8, Xmm::new(9).expect("xmm9"))),
+            ("cvtsi2sd xmm0, r10d", cvtsi2sd(XMM0, R10)),
+            ("cvtsi2sd xmm1, eax", cvtsi2sd(XMM1, RAX)),
+            ("cvttsd2si r11d, xmm0", cvttsd2si(R11, XMM0)),
+            ("cvttsd2si ecx, xmm2", cvttsd2si(RCX, XMM2)),
+            ("addsd xmm0, xmm1", addsd(XMM0, XMM1)),
+            ("mulsd xmm1, xmm0", mulsd(XMM1, XMM0)),
+            ("subsd xmm0, xmm1", subsd(XMM0, XMM1)),
+            ("divsd xmm2, xmm1", divsd(XMM2, XMM1)),
+            ("addsd xmm8, xmm1", addsd(Xmm::new(8).expect("xmm8"), XMM1)),
+            ("movapd xmm2, xmm0", movapd(XMM2, XMM0)),
+            ("ucomisd xmm0, xmm1", ucomisd(XMM0, XMM1)),
+            ("ucomisd xmm0, xmm0", ucomisd(XMM0, XMM0)),
+            ("imul r11d, eax", imul_r32(R11, RAX)),
+            ("imul eax, ecx", imul_r32(RAX, RCX)),
+            ("imul ecx, r10d", imul_r32(RCX, R10)),
         ]
     }
 
@@ -664,6 +843,11 @@ mod tests {
                 assert_eq!(f as usize + 4, b.len(), "{text}: the field is last");
                 match b[0] {
                     0xe8 | 0xe9 | 0x0f => assert_eq!(d.rel, Some((f as u8, 4)), "{text}"),
+                    // `lea_rip`: the disp32 of the RIP-relative operand (REX.W 8d, mod 00 rm 101).
+                    _ if b[1] == 0x8d => {
+                        assert_eq!(d.rel, None, "{text}");
+                        assert_eq!(d.rip, Some(f as u8), "{text}");
+                    }
                     _ => {
                         assert_eq!(d.rel, None, "{text}");
                         assert!(crate::stream::x64_load(b, 0, f).is_some(), "{text}");
@@ -671,8 +855,8 @@ mod tests {
                 }
             }
         }
-        // 6 load_disp32, 5 + 1 jmp, 16 + 3 jcc and 3 call cases.
-        assert_eq!(fields, 34);
+        // 6 load_disp32, 5 + 1 jmp, 16 + 3 jcc, 3 call and 4 lea_rip cases.
+        assert_eq!(fields, 38);
     }
 
     #[test]
@@ -687,6 +871,23 @@ mod tests {
         assert_eq!(jmp_rel32(0).map(|i| i.field()), Ok(Some(1)));
         assert_eq!(call_rel32(0).map(|i| i.field()), Ok(Some(1)));
         assert_eq!(jcc_rel32(Cond::G, 0).map(|i| i.field()), Ok(Some(2)));
+        assert_eq!(lea_rip(RCX, 0).field(), Some(3));
+        assert_eq!(movzx_load8(RAX, m).field(), None);
+        assert_eq!(sti().field(), None);
+        assert_eq!(endbr64().field(), None);
+    }
+
+    /// The resume marker of T1 form T (the S4 design section 5, "Why a real instruction"): the
+    /// length decoder of the unit check reads byte FB as one whole instruction of 1 byte, also
+    /// with any byte after it, so `finalize_unit` decodes the text past it.
+    #[test]
+    fn sti_decodes_as_one_byte() {
+        for next in [0x00u8, 0x0f, 0x48, 0xf3, 0xfb, 0xff] {
+            let d = crate::x64::decode(&[0xfb, next, 0x90, 0x90, 0x90], 0).expect("decodes");
+            assert_eq!((d.len, d.rel, d.rip, d.abs), (1, None, None, false));
+        }
+        let d = crate::x64::decode(endbr64().as_bytes(), 0).expect("endbr64 decodes");
+        assert_eq!(usize::from(d.len), 4);
     }
 
     #[test]
@@ -698,5 +899,6 @@ mod tests {
         assert_eq!(jcc_rel32(Cond::E, i64::MAX), Err(EncError::Range));
         assert_eq!(Reg::new(15), Some(R15));
         assert_eq!(Reg::new(16), None);
+        assert_eq!(Xmm::new(16), None);
     }
 }

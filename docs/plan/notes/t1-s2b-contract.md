@@ -54,7 +54,7 @@ T1 needs from the heap: it never writes `Cx::budget`, adds no interrupt bit, and
 | C-3e | A copy of 2 slots or more goes through a runtime entry until a bulk barrier entry exists | D |
 | C-3f | Stores into frame slots are root stores: no barrier (E3) | M: P03:137 |
 
-Reach of the threshold: `Cx.heap` holds the address of the heap hot block; the threshold is at offset 0 (M: `crates/ep9_heap/src/heap.rs:542`). That is 2 loads per check (G: measure at S6). T1a (stage S4b) emits no heap store: classes F and S store inside `ep9_vm`.
+Reach of the threshold: `Cx.heap` holds the address of the heap hot block; the threshold is at offset 0 (M: `crates/ep9_heap/src/heap.rs:542`). That is 2 loads per check (G: measure at S6). T1a (stage S4b) emits no heap store: classes F and S store inside `ep9_vm`. [2026-12-17, T1 S6 head 2, in the line so no line moves:] T1 text now has 1 kind of heap store: `SetKeyedProperty` of a number over a present element of an Array. Its value is no cell (a tag test just before the store; a raw f64 for an ELEMENTS_DOUBLE cell), so it is elision E1 of C-3d and reads no threshold. Each store of a cell still goes through `ep9_vm`; the slow call of C-3c is open until the named store.
 
 ## 3. WHITE allocation + TLAB retire for inline allocation
 
@@ -100,7 +100,7 @@ T1 emits no transition before S6. From S6 on:
 1. `--force-tier=baseline` prints the refusal list by cause; a `tier-stats` report build of the same commit prints the T1 share of executed bytecodes by template class (design section 10). The gate legs run the plain build; the T1 share of a gate leg comes from a `tier-stats` report build of the same commit and input. A gate run with a T1 share near 0 is not a read. The S4b share-report ticket sets the floor number.
 2. One test-only control: `CompileRequest.drop_barrier` names one emitted store kind whose barrier call is left out. V2 must fail with it. It is data in the request, built only in tests.
 3. A second control at the allocator PR: inline allocation without the VO bit. V2 or V3 must fail with it.
-4. The gate read waits for T1 S6 and the first inline allocator (AR A3). T1 S4b alone has no emitted heap store and no inline allocation, so a read there proves nothing.
+4. The gate read waits for T1 S6 and the first inline allocator (AR A3). T1 S4b alone has no emitted heap store and no inline allocation, so a read there proves nothing. [2026-12-17, T1 S6 head 2:] The same holds for head 2: its 1 emitted store has no barrier to leave out (E1).
 
 ## What T1 asks of S2b
 

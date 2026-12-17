@@ -846,7 +846,7 @@ abi: impl<'s> Cx<'s> :: pub fn regexp_symbol_method(&self, impl Into<Local<'s>>,
 abi: impl<'s> Cx<'s> :: pub fn well_known_symbol(&self, WellKnownSymbol) -> Local<'s, JsSymbol>
 embed (not core): #[derive(Clone, Copy)] pub struct FunctionRef<'t> { .. }
 embed (not core): #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)] pub enum TierStart { Sampled, FirstEntry }
-embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallError { NotBytecode, ClassConstructor, Generator, Kind(DispatchKind), AlreadyNative, NotNative, Registry(RegistryError) }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallError { NotBytecode, ClassConstructor, Generator, Kind(DispatchKind), AlreadyNative, NotNative, Registry(RegistryError), Form(tier::CodeForm) }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallRefused { Breakpoint, NoVector, Install(InstallError) }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct TierWord(_)
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum HotReason { LoopPoll, CallPoll, VectorMade, Forced }
@@ -926,3 +926,27 @@ abi: impl<'s> Cx<'s> :: pub fn json_push_number(&self, Local<'s>, &mut JsonText)
 abi: impl<'s> Cx<'s> :: pub fn json_shape_members(&mut self, impl Into<Local<'s, JsObject>>, impl FnMut(&mut Self, Local<'s, JsKey>, Option<&[u8]>, Local<'s>) -> JsResult<()>) -> JsResult<bool>
 abi: impl<'s> Cx<'s> :: pub fn json_lacks_to_json(&mut self, Local<'s>) -> bool
 abi: impl<'s> Cx<'s> :: pub fn set_index_numbers(&mut self, impl Into<Local<'s, JsObject>>, u64, &[f64]) -> JsResult<()>
+embed (not core): RuntimeTableTail field 06: pub construct: RtFn1
+embed (not core): RuntimeTableTail field 07: pub unwind_frame: RtFn0
+embed (not core): pub const RT_CONSTRUCT: usize
+embed (not core): pub const RT_UNWIND_FRAME: usize
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum CodeForm { Nested, Threaded }
+embed (not core): impl<'t> TierCx<'t> :: pub unsafe fn register_form<'r>(&mut self, FunctionRef<'r>, DispatchKind, CodeForm, Range<usize>) -> Result<Registered<'r>, InstallRefused> where 't: 'r
+embed (not core): RuntimeTableTail field 08: pub call_push: RtFn1
+embed (not core): pub const RT_CALL_PUSH: usize
+embed (not core): pub const IC_HANDLER_CELL: u32
+embed (not core): pub const IC_HANDLER_KIND: u32
+embed (not core): pub const IC_HANDLER_LOCATION: u32
+embed (not core): pub const IC_HANDLER_PROTO_LOAD: i32
+embed (not core): pub const IC_HANDLER_REF: u32
+embed (not core): pub const VALIDITY_STATE: u32
+embed (not core): pub const VALIDITY_VALID: u64
+embed (not core): pub fn step_counts() -> [u64; 256]
+embed (not core): pub const BINARY_HINT_NUMBER: u32
+embed (not core): pub const COMPARE_HINT_NULLISH: u32
+embed (not core): pub const COMPARE_HINT_NUMBER: u32
+embed (not core): pub const COMPARE_HINT_RECEIVER: u32
+embed (not core): pub const CX_REALM: usize
+embed (not core): pub const IC_HANDLER_GLOBAL: i32
+embed (not core): pub const PROFILE_WINDOW_FLOOR: i64
+embed (not core): pub const REALM_GLOBAL_LEXICAL: u32

@@ -531,6 +531,102 @@ fn poly_handler_reads_a_live_poly_ic() {
     }
 }
 
+/// `ldp(o)` = `o.b`, where `b` is a field of the prototype of `o`: its LoadNamed slot holds an
+/// IC_HANDLER cell, which the `IC_HANDLER_*` and `VALIDITY_*` exports read (T1 S6).
+fn proto_program() -> VerifiedUnit {
+    let mut ld = Asm::new(meta("ldp", 1, 0, 0, 0));
+    let a0 = ld.b.parameter(0);
+    ld.get_named(a0, "b");
+    ld.b.return_();
+    let mut s = Asm::script(0);
+    let k = s.b.function_constant(FunctionId(1));
+    s.b.create_closure(k, s.closure, 0);
+    s.sta_global("ldp");
+    let f = s.f;
+    s.lda_global("o");
+    let o = s.b.new_register();
+    s.b.star(o);
+    for _ in 0..2 {
+        s.lda_global("ldp");
+        s.b.star(f).call_undefined_receiver1(f, o, s.call);
+    }
+    s.b.return_();
+    let script = s.finish();
+    unit("", vec![script, ld.finish()])
+}
+
+#[test]
+fn the_ic_handler_exports_read_a_live_prototype_load() {
+    let mut iso = isolate(IsolateConfig {
+        feedback_threshold: 0,
+        ..IsolateConfig::default()
+    });
+    iso.with_cx_checkpoint(|cx| {
+        let p = cx.new_object();
+        for (key, v) in [("a", 7), ("b", 8)] {
+            cx.set(p, key, crate::Local::int32(v), true)?;
+        }
+        let o = cx.new_object_with_proto(p);
+        let g = cx.global();
+        cx.set(g, "p", p, true)?;
+        cx.set(g, "o", o, true)?;
+        let r = cx.run_script(proto_program(), "proto.js")?;
+        assert_eq!(r.bits(), int32_bits(8));
+        Ok(())
+    })
+    .unwrap();
+    let g = |n: &str| iso.global_raw(n).unwrap().to_bits();
+    let (p, o) = (g("p"), g("o"));
+    let v = crate::feedback::vector(object::function_info(g("ldp"))).expect("a vector");
+    let named = Asm::new(meta("x", 0, 0, 0, 0)).named.index();
+    // SAFETY: `v`, the handler and its validity cell are live cells of `iso`, which runs nothing.
+    let (h, vc) = unsafe {
+        let at = layout::FEEDBACK_SLOTS as usize + layout::FEEDBACK_SLOT_SIZE as usize * named;
+        let shape_id = ((o as usize + layout::SHAPE_ID_BYTE as usize) as *const u32).read();
+        assert_eq!(
+            word_at(v, at + layout::FEEDBACK_KEY as usize) as u32,
+            shape_id
+        );
+        let h = word_at(v, at + layout::FEEDBACK_VALUE as usize);
+        let kind_of = |c: u64| ((c as usize + layout::KIND_BYTE as usize) as *const u8).read();
+        assert_eq!(kind_of(h), kinds::IC_HANDLER.get());
+        assert_eq!(
+            int32_of(word_at(h, layout::IC_HANDLER_KIND as usize)),
+            layout::IC_HANDLER_PROTO_LOAD
+        );
+        assert_eq!(word_at(h, layout::IC_HANDLER_REF as usize), p);
+        assert_eq!(
+            word_at(h, layout::IC_HANDLER_LOCATION as usize),
+            int32_bits(
+                layout::SMI_FIELD_IN_OBJECT
+                    | ((layout::OBJECT_FIELDS + 8) << layout::SMI_SHIFT) as i32
+            )
+        );
+        let vc = word_at(h, layout::IC_HANDLER_CELL as usize);
+        assert_eq!(kind_of(vc), kinds::VALIDITY_CELL.get());
+        assert_eq!(
+            word_at(vc, layout::VALIDITY_STATE as usize),
+            layout::VALIDITY_VALID
+        );
+        (h, vc)
+    };
+    // A delete on the prototype changes its shape: the state word is not VALID any more.
+    iso.with_cx(|cx| {
+        let g = cx.global();
+        let p = cx.get(g, "p")?.as_object().expect("an object");
+        cx.delete(p, "b")
+    })
+    .unwrap();
+    // SAFETY: as above (`h` keeps `vc` live, and the vector keeps `h`; nothing ran on the slot).
+    unsafe {
+        assert_eq!(word_at(h, layout::IC_HANDLER_CELL as usize), vc);
+        assert_ne!(
+            word_at(vc, layout::VALIDITY_STATE as usize),
+            layout::VALIDITY_VALID
+        );
+    }
+}
+
 /// The word at `addr + off`.
 ///
 /// # Safety
@@ -555,4 +651,48 @@ fn the_alloc_site_handler_kind() {
         hk::ALLOC_SITE,
     ];
     assert_eq!(kinds, [1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+/// The exports of the T1 S6 head 2 inline paths against the VM's own functions
+/// (`PROFILE_WINDOW_FLOOR`: `t1_lean_a_keyed_hit_records_above_the_window_floor`).
+#[test]
+fn the_head_2_exports_are_the_vm_facts() {
+    use crate::profile::{compare_bits, int32_pair_bits, nullish_pair_bits, unary_bits};
+    let half = crate::Value::number(0.5).to_bits();
+    let (null, int) = (crate::Value::NULL.to_bits(), int32_bits(3));
+    assert_eq!(layout::BINARY_HINT_NUMBER, unary_bits(half));
+    assert_ne!(
+        layout::BINARY_HINT_NUMBER,
+        int32_pair_bits(crate::conv::BinOp::Mul, half)
+    );
+    assert_eq!(layout::COMPARE_HINT_NUMBER, compare_bits(half, int));
+    assert_eq!(layout::COMPARE_HINT_NUMBER, compare_bits(half, half));
+    assert_eq!(
+        Some(layout::COMPARE_HINT_NULLISH),
+        nullish_pair_bits(null, UNDEFINED)
+    );
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let o = iso
+        .with_cx(|cx| {
+            let o = cx.new_object();
+            let g = cx.global();
+            cx.set(g, "o", o, true)
+        })
+        .map(|_| iso.global_raw("o").unwrap().to_bits())
+        .unwrap();
+    assert_eq!(
+        Some(layout::COMPARE_HINT_NULLISH | layout::COMPARE_HINT_RECEIVER),
+        nullish_pair_bits(o, null)
+    );
+    assert_eq!(layout::IC_HANDLER_GLOBAL, crate::ic::hk::GLOBAL);
+    // SAFETY: the realm is a live cell of `iso`, which runs nothing.
+    unsafe {
+        let cx = core::ptr::from_ref(&*iso.cx).cast::<u8>();
+        let realm = cx.add(layout::CX_REALM).cast::<u64>().read();
+        assert_eq!(realm, iso.cx.realm);
+        assert_eq!(
+            word_at(realm, layout::REALM_GLOBAL_LEXICAL as usize),
+            object::record_get(realm, realmf::GLOBAL_LEXICAL)
+        );
+    }
 }
