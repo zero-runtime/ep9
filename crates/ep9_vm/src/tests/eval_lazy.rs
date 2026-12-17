@@ -33,6 +33,8 @@ std::thread_local! {
     static EAGER: Cell<u32> = const { Cell::new(0) };
     /// The lazy compiles on this thread.
     static LAZY: Cell<u32> = const { Cell::new(0) };
+    /// The calls of [`LAZY_HOOKS`]'s `release` on this thread.
+    static RELEASED: Cell<u32> = const { Cell::new(0) };
 }
 
 /// The meta of function 1 of the units of `src`, with `params` parameters.
@@ -150,6 +152,7 @@ static HOOKS: CompilerHooks = CompilerHooks {
 static LAZY_HOOKS: LazyEvalHooks = LazyEvalHooks {
     compile_eval: lazy_eval,
     compile_function: Some(lazy_function),
+    release: Some(|| RELEASED.set(RELEASED.get() + 1)),
 };
 
 /// What a run gave: the run, the Rust-side lines, the eager and the lazy compiles.
@@ -525,4 +528,54 @@ fn function_ctor_with_a_lazy_hook() {
     assert_eq!(run.output, ["4"]);
     assert_eq!(lines, ["9"]);
     assert_eq!((eager, lazy), (1, 1));
+}
+
+/// `LazyEvalHooks::release` (A2 PREPARSE): once per collection, minor and major; once more when
+/// the hooks end (other hooks, none, the isolate ends); never for hooks that are not set.
+#[test]
+fn release_runs_at_each_collection_and_when_the_hooks_end() {
+    static KEEPS_NOTHING: LazyEvalHooks = LazyEvalHooks {
+        release: None,
+        ..LAZY_HOOKS
+    };
+    on_big_stack(|| {
+        RELEASED.set(0);
+        let mut iso = isolate(config(Dispatch::ALL[0], false));
+        let mut other = isolate(config(Dispatch::ALL[0], false));
+        iso.collect_garbage();
+        assert_eq!(RELEASED.take(), 0, "no hooks");
+        iso.set_lazy_eval_hooks(Some(&LAZY_HOOKS));
+        assert_eq!(RELEASED.take(), 0, "a set alone releases nothing");
+        let before = iso.heap().stats().collections;
+        iso.collect_garbage();
+        iso.heap().collect_minor();
+        iso.collect_garbage();
+        let collections = iso.heap().stats().collections - before;
+        assert_eq!(
+            u64::from(RELEASED.take()),
+            collections,
+            "one per collection"
+        );
+        assert!(collections >= 3);
+        // The collections of another isolate do not call it.
+        other.collect_garbage();
+        assert_eq!(RELEASED.take(), 0, "another isolate");
+        // The same hooks again: the old source goes, so still one call per collection.
+        iso.set_lazy_eval_hooks(Some(&LAZY_HOOKS));
+        assert_eq!(RELEASED.take(), 1, "replaced");
+        iso.heap().collect_minor();
+        assert_eq!(RELEASED.take(), 1, "one source");
+        iso.set_lazy_eval_hooks(Some(&KEEPS_NOTHING));
+        assert_eq!(RELEASED.take(), 1, "replaced by hooks with no release");
+        iso.collect_garbage();
+        assert_eq!(RELEASED.take(), 0, "no release");
+        iso.set_lazy_eval_hooks(Some(&LAZY_HOOKS));
+        iso.set_lazy_eval_hooks(None);
+        assert_eq!(RELEASED.take(), 1, "none");
+        iso.collect_garbage();
+        assert_eq!(RELEASED.take(), 0, "no hooks again");
+        iso.set_lazy_eval_hooks(Some(&LAZY_HOOKS));
+        drop(iso);
+        assert_eq!(RELEASED.take(), 1, "the isolate ended");
+    });
 }

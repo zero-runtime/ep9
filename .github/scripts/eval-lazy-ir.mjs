@@ -8,10 +8,11 @@
 //   node .github/scripts/eval-lazy-ir.mjs --self-test
 //
 //   options: --ep9 BIN (default target/release/ep9), --runs N (cachegrind runs per side, default
-//            3), --rss-runs N (bad only, default 5), --jobs N (default: at most 4), --work DIR
+//            3), --rss-runs N (default 5), --jobs N (default: at most 4), --work DIR
 //            (default: a temp dir, removed at the end), --jetstream DIR (default
 //            third_party/bench-jetstream), --iterations N (slow only, default 5), --top N (the
-//            lines of a function list, default 20)
+//            lines of a function list, default 20), --lists 1 (after the tables: the --top largest
+//            functions of both sides of every program, as tab-separated lines for a script)
 //
 //   slow   JetStream programs with no eval text, and with --only first-inspector the load of a
 //          2 MB bundle through eval (its on/off ratio is the gain of the switch). tools/bench/jetstream/ep9-host.mjs --keep writes
@@ -35,8 +36,9 @@
 //
 // Counts: valgrind --tool=cachegrind --cache-sim=no with EP9_HASH_SEED=1 (the hash seed is
 // random without it) and EP9_GC_HELPERS=0 (the sequential GC). Peak RSS: /usr/bin/time -f %M with
-// no valgrind (EP9_MEM_TIME replaces it), the median. A child that runs for 20 minutes is killed
-// and its program is an ERROR.
+// no valgrind (EP9_MEM_TIME replaces it), the median. A spread is (max - min) / median of the
+// runs, the larger one of the 2 sides: an RSS step inside it says nothing. A child that runs for 20
+// minutes is killed and its program is an ERROR.
 //
 //          big-load makes the texts and evaluates none: the other counts of the same text minus
 //          this one are the cost of the eval and the calls alone.
@@ -280,6 +282,18 @@ function printDifferences(name, off, on, top) {
   console.log(table(["Function", "off", "on", "on - off"], rows));
 }
 
+/** --lists: the `top` largest functions of a program, by the larger side: `L name off on function`. */
+function printLists(lists, top) {
+  for (const [name, off, on] of lists) {
+    const names = new Set([...off.keys(), ...on.keys()]);
+    const rows = [...names].map((n) => [n, off.get(n)?.[0] ?? 0, on.get(n)?.[0] ?? 0]);
+    rows.sort((x, y) => Math.max(y[1], y[2]) - Math.max(x[1], x[2]));
+    const total = (f) => [...f.values()].reduce((x, v) => x + v[0], 0);
+    console.log(`\nLIST ${name} off ${total(off)} on ${total(on)}`);
+    for (const [n, x, y] of rows.slice(0, top)) console.log(`L\t${name}\t${x}\t${y}\t${n}`);
+  }
+}
+
 /** The realm script of a JetStream program (ep9-host.mjs --keep runs the program once). */
 async function realmScript(o, name, dir) {
   mkdirSync(dir, { recursive: true });
@@ -294,6 +308,7 @@ async function realmScript(o, name, dir) {
 async function slow(o, work) {
   const rows = [];
   const lists = [];
+  const all = [];
   const errors = [];
   await pool(o.only, o.jobs, async (key) => {
     try {
@@ -304,20 +319,30 @@ async function slow(o, work) {
       for (let i = 0; i < o.runs; i++) {
         for (const mode of ["off", "on"]) sides[mode].push(await count(o, mode, file, path.join(dir, `${mode}-${i}`)));
       }
+      const mem = { off: [], on: [] };
+      for (let i = 0; i < o.rssRuns; i++) {
+        for (const mode of ["off", "on"]) mem[mode].push((await rss(o, mode, file, path.join(dir, `${mode}-rss${i}`))).kib);
+      }
       const irs = (m) => sides[m].map((x) => x.ir);
       const c = ratio(irs("off"), irs("on"));
       const word = slowWord(c);
       const text = readFileSync(file, "utf8");
       const uses = (re) => String((text.match(re) ?? []).length);
-      rows.push([name, M(median(irs("off"))), M(median(irs("on"))), R(c.r), R(c.s), uses(/\beval\s*\(/g), uses(/\bFunction\s*\(/g), word]);
+      const mib = (m) => (median(mem[m]) / 1024).toFixed(1);
+      const m = ratio(mem.off, mem.on);
+      const peak = [mib("off"), mib("on"), R(m.r), R(m.s)];
+      rows.push([name, M(median(irs("off"))), M(median(irs("on"))), R(c.r), R(c.s), ...peak, uses(/\beval\s*\(/g), uses(/\bFunction\s*\(/g), word]);
       if (word === "MORE WORK") lists.push([name, sides.off[0].fns, sides.on[0].fns]);
+      all.push([name, sides.off[0].fns, sides.on[0].fns]);
     } catch (e) {
       errors.push(`${key}: ${e.message}`);
     }
   });
-  console.log(`\nslow: ${o.iterations} iterations, ${o.runs} cachegrind runs per side, median M Ir\n`);
-  console.log(table(["Program", "off", "on", "on/off", "spread", "`eval(`", "`Function(`", "Word"], rows.sort()));
+  console.log(`\nslow: ${o.iterations} iterations, ${o.runs} cachegrind runs (M Ir) and ${o.rssRuns} RSS runs per side, medians\n`);
+  const peak = ["RSS off (MiB)", "RSS on (MiB)", "RSS on/off", "RSS spread"];
+  console.log(table(["Program", "off", "on", "on/off", "spread", ...peak, "`eval(`", "`Function(`", "Word"], rows.sort()));
   for (const [name, off, on] of lists) printDifferences(name, off, on, o.top);
+  if (o.lists) printLists(all, o.top);
   return errors;
 }
 
@@ -325,6 +350,7 @@ async function bad(o, work) {
   const rows = new Map();
   const errors = [];
   const none = { off: null, on: null };
+  const all = new Map();
   await pool(o.only, o.jobs, async (key) => {
     try {
       const { line, make } = PROGRAMS[key];
@@ -350,14 +376,15 @@ async function bad(o, work) {
       const c = ratio(ir("off"), ir("on"));
       const r = ratio(kib("off"), kib("on"));
       const size = readFileSync(file).length;
-      rows.set(key, [key, (size / 1024).toFixed(0), M(median(ir("off"))), M(median(ir("on"))), R(c.r), R(c.s), (median(kib("off")) / 1024).toFixed(1), (median(kib("on")) / 1024).toFixed(1), R(r.r), line ?? "-", lineWord(c.r, line), lineWord(r.r, line)]);
+      rows.set(key, [key, (size / 1024).toFixed(0), M(median(ir("off"))), M(median(ir("on"))), R(c.r), R(c.s), (median(kib("off")) / 1024).toFixed(1), (median(kib("on")) / 1024).toFixed(1), R(r.r), R(r.s), line ?? "-", lineWord(c.r, line), lineWord(r.r, line)]);
       if (key === "big-none") Object.assign(none, { off: sides.off[0].fns, on: sides.on[0].fns });
+      all.set(key, [key, sides.off[0].fns, sides.on[0].fns]);
     } catch (e) {
       errors.push(`${key}: ${e.message}`);
     }
   });
   console.log(`\nbad: off against ${o.lazy}; ${o.runs} cachegrind runs and ${o.rssRuns} RSS runs per side, medians\n`);
-  const head = ["Program", "File KiB", "Ir off (M)", "Ir on (M)", "Ir on/off", "spread", "RSS off (MiB)", "RSS on (MiB)", "RSS on/off", "Line", "Ir", "RSS"];
+  const head = ["Program", "File KiB", "Ir off (M)", "Ir on (M)", "Ir on/off", "spread", "RSS off (MiB)", "RSS on (MiB)", "RSS on/off", "RSS spread", "Line", "Ir", "RSS"];
   console.log(table(head, o.only.flatMap((k) => (rows.has(k) ? [rows.get(k)] : []))));
   if (none.on) {
     const total = (f) => [...f.values()].reduce((x, v) => x + v[0], 0);
@@ -367,6 +394,7 @@ async function bad(o, work) {
     console.log(table(["Function", "M Ir", "% of on", "off M Ir"], rowsOn.map(([n, v]) => [`\`${n}\``, M(v[0]), ((100 * v[0]) / all).toFixed(1), M(none.off.get(n)?.[0] ?? 0)])));
     printDifferences("big-none", none.off, none.on, o.top);
   }
+  if (o.lists) printLists(o.only.flatMap((k) => (all.has(k) ? [all.get(k)] : [])), o.top);
   return errors;
 }
 
@@ -430,6 +458,7 @@ function parseArgs(argv) {
     jetstream: path.join(ROOT, "third_party/bench-jetstream"),
     iterations: 5,
     top: 20,
+    lists: false,
   };
   const [command, ...rest] = argv;
   const known = { slow: { ...SLOW, ...ON_DEMAND }, bad: PROGRAMS }[command];
@@ -446,6 +475,7 @@ function parseArgs(argv) {
     else if (a === "--jobs") o.jobs = count(a, v);
     else if (a === "--iterations") o.iterations = count(a, v);
     else if (a === "--top") o.top = count(a, v);
+    else if (a === "--lists") o.lists = v === "1" || usage("--lists is 1");
     else if (a === "--work") o.work = path.resolve(v);
     else if (a === "--jetstream") o.jetstream = path.resolve(v);
     else usage(`unknown option ${a}`);

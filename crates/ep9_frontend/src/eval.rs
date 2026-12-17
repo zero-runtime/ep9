@@ -36,28 +36,34 @@
 //! | E7-ORDER | (M3-P2, RV2-ARGS1) The E7 Annex B bindings are declared after the eval code's own function and var bindings, in V8's order. The spec runs the B.3.2.3 steps at EvalDeclarationInstantiation step 13, before steps 17-18. Only the order of new global properties differs: `var aa1; { function bb1() {} } function cc1() {}` adds cc1, aa1, bb1 (spec: bb1, cc1, aa1; node v24.22.1: aa1, cc1, bb1) | Node is the oracle (plan rule): bb1 comes last, as in V8. The names never overlap, so no binding and no error changes |
 //! | E8 | (M7-P2 FE-SHIM; H05-Q3) `source` is shim text: the VM writes a lone surrogate of the JS string as U+FDD0 and 4 hex digits, and U+FDD0 as U+FDD0 U+FDD0 (`eval_source_text`). This function decodes it (surrogate.rs): oxc parses the text with U+FFFD for each lone surrogate, regex literals with one are checked again with escapes, and string, template and regex values get the real code units. Before M7-P2 the VM threw a not-implemented Error for such text. [2026-12-13, SHIM-TOSTRING:] [`compile_shim_script_with_completion`] (the test262 runner's `$262.evalScript` of a text with a lone surrogate) decodes its shim text the same way and compiles it as `compile_script_with_completion` does (`script_completion_job`) | The hook type stays `fn(&str, ..)` (the H20 core golden); 07-runtime.md §7 |
 //! | E9 | (M3-P4) A `#x` that only the caller's class declares (`EvalContext::private_names`) resolves `Dynamic` in the scope pass; BytecodeGen compiles it by its kind from the `EvalContext` lists (`ScopeAnalysis::caller_private`; bytecodegen/private.rs `caller_private`): a field by `LdaLookupSlot "#x"` (the key), a method or accessor by the slots of the `#x` class context (`ResolveLookupSlot` once, then `LoadLookupSlotResolved` of `#x`, the brand and `#.set-x`). Before M3-P4 it was Unsupported | No new id or opcode (ABI 5). The kind is not in the unit's slot modes (all `const`), so the scope pass adds kind marker slots to a class whose body holds a direct eval (scope/collect.rs `private_kind_markers`), and the VM reads them (ep9_bytecode `eval_context.rs`) |
+//! | E10 | (A2 PREPARSE) `on_worker` does not run 3 walks whose result it knows: the allowed set when the caller permits nothing (W1), the second layer-2 check when the bound of the new depth passes it (W2, `rewritten_depth`), the post-checks when no check can fail (W3). The job of a lazy text also parks with its parse state for the first call (keep.rs) | Speed only: the units, the errors and their order are the same. A build with debug assertions, and each test build of this crate (the corpus run of CI is one, in release), runs each walk and asserts the known result (`check_skip`) |
+
+use std::borrow::Cow;
+use std::sync::Arc;
 
 use ep9_bytecode::{EvalContext, VerifiedUnit};
 use oxc_allocator::{Allocator, CloneIn, GetAllocator, TakeIn};
 use oxc_ast::ast::{
     AccessorProperty, AssignmentOperator, AssignmentTarget, CallExpression, Class, ClassElement,
     ComputedMemberExpression, Expression, Function, IdentifierReference, NewTarget,
-    PrivateFieldExpression, PrivateInExpression, Program, PropertyDefinition, PropertyKey,
-    Statement, StaticBlock, StaticMemberExpression,
+    PrivateFieldExpression, PrivateIdentifier, PrivateInExpression, Program, PropertyDefinition,
+    PropertyKey, Statement, StaticBlock, StaticMemberExpression,
 };
 use oxc_ast::builder::AstBuilder;
 use oxc_ast_visit::{Visit, walk};
 use oxc_diagnostics::OxcDiagnostic;
 #[cfg(test)]
 use oxc_parser::Parser;
+use oxc_parser::{Kind, Token};
 use oxc_semantic::{ScopeFlags, SemanticBuilder};
 use oxc_span::{GetSpan, SPAN, SourceType, Span};
 
 use crate::bytecodegen::{self, CodegenError, CompileOptions, EVAL_RESULT, LazyEval, LazyMode};
+use crate::keep;
 use crate::scope::{self, EvalKind, PrivateKind};
 use crate::surrogate::Shim;
 use crate::{
-    ByteSpan, CompileError, DepthLayer, EarlyErrors, FrontEnd, Goal, LineMap, PRESCAN_CAP,
+    AST_CAP, ByteSpan, CompileError, DepthLayer, EarlyErrors, FrontEnd, Goal, LineMap, PRESCAN_CAP,
     RangeError, RangeErrorKind, SourceOpts, Strictness, SyntaxError,
 };
 
@@ -103,25 +109,42 @@ pub(crate) fn compile_lazy_at(
     stack: crate::l1::Stack,
     lazy: Option<LazyMode>,
 ) -> Result<(VerifiedUnit, bool), CodegenError> {
-    let lazy = lazy.filter(|&mode| {
-        let long = source.len() >= LazyEval::MIN_TEXT || mode == LazyMode::Force;
-        long && options.embed_source && !source.contains('\u{FDD0}')
-    });
-    // E8: the shim text of a JS string (lone surrogates, U+FDD0) -> the parse text.
+    // The first call of a lazy text: from its kept parse state (keep.rs).
+    if lazy.is_none()
+        && let Some(unit) = keep::resume(source, ctx, options, stack)
+    {
+        return unit.map(|unit| (unit, false));
+    }
+    // E8: the shim text of a JS string (lone surrogates, U+FDD0) -> the parse text. A text with
+    // no U+FDD0 comes back borrowed.
+    let len = source.len();
     let (source, mut shim) = crate::surrogate::decode(source);
+    let plain = matches!(source, Cow::Borrowed(_));
+    let lazy = lazy.filter(|&mode| {
+        let long = len >= LazyEval::MIN_TEXT || mode == LazyMode::Force;
+        long && options.embed_source && plain
+    });
     let estimate = crate::prescan::estimate(source.as_bytes(), false);
     if estimate.depth > PRESCAN_CAP && !crate::depth::layer0_off() {
         return Err(too_deep(DepthLayer::PreScan, &source, estimate.at));
     }
     let owned = source.into_owned();
     let allow = Allow::from_context(ctx);
-    let job = move || {
-        let (unit, stubs) = on_worker(&owned, &allow, &mut shim, |fe, analysis| {
-            bytecodegen::lazy_unit::generate_lazy(fe, analysis, options, lazy)
-        })?;
-        Ok((shim.finish(unit)?, stubs))
+    let ran = match stack {
+        // A `Function()` text compiles inside a job (function_ctor.rs): never kept.
+        crate::l1::Stack::Worker(bytes) if lazy.is_some() && !crate::worker::on_worker() => {
+            let key = keep::Key::new(owned, ctx.clone(), options);
+            let job = kept_job(Arc::clone(&key), allow, options, lazy);
+            keep::run_lazy(bytes, key, job)
+        }
+        _ => crate::l1::run(stack, move || {
+            let (unit, stubs) = on_worker(&owned, &allow, &mut shim, |fe, analysis, _| {
+                bytecodegen::lazy_unit::generate_lazy(fe, analysis, options, lazy)
+            })?;
+            Ok((shim.finish(unit)?, stubs))
+        }),
     };
-    match crate::l1::run(stack, job) {
+    match ran {
         Ok(result) => result,
         Err(spawn) => Err(CompileError::Range(RangeError {
             kind: RangeErrorKind::StackUnavailable,
@@ -130,6 +153,36 @@ pub(crate) fn compile_lazy_at(
             position: None,
         })
         .into()),
+    }
+}
+
+/// The job of a lazy eval text with no U+FDD0 (an empty shim), for [`keep::run_lazy`]: a unit with
+/// stubs goes out through the desk, and the frame parks with the parse state; on a request it
+/// makes the eager unit of the same state.
+fn kept_job(
+    key: Arc<keep::Key>,
+    allow: Allow,
+    options: CompileOptions,
+    lazy: Option<LazyMode>,
+) -> impl FnOnce(&keep::Desk<'_>) -> Result<Option<(VerifiedUnit, bool)>, CodegenError> + Send + 'static
+{
+    let generate = bytecodegen::lazy_unit::generate_lazy;
+    move |desk| {
+        on_worker(
+            key.text(),
+            &allow,
+            &mut Shim::default(),
+            |fe, analysis, arena| {
+                let (unit, stubs) = generate(fe, analysis, options, lazy)?;
+                if !stubs || !desk.keeps(arena.capacity()) {
+                    return Ok(Some((unit, stubs)));
+                }
+                if !desk.park(unit) {
+                    return Ok(None);
+                }
+                generate(fe, analysis, options, None).map(Some)
+            },
+        )
     }
 }
 
@@ -225,6 +278,11 @@ impl Allow {
         self.private_names.iter().any(|n| n == name)
     }
 
+    /// Whether [`Allowed::collect`] can find a node (W1).
+    fn permits_a_node(&self) -> bool {
+        self.new_target || self.super_property || self.super_call || !self.private_names.is_empty()
+    }
+
     /// The caller's private names for BytecodeGen (E9): `#x`, kind, static.
     fn caller_private(&self) -> Vec<(Box<str>, PrivateKind, bool)> {
         self.private_names
@@ -236,12 +294,12 @@ impl Allow {
 }
 
 /// Everything after the pre-scan, on the front-end worker: the checks and the scope pass,
-/// then `codegen`.
+/// then `codegen`, which also gets the arena of the AST.
 fn on_worker<R>(
     source: &str,
     allow: &Allow,
     shim: &mut Shim,
-    codegen: impl FnOnce(&FrontEnd<'_>, &scope::ScopeAnalysis) -> Result<R, CodegenError>,
+    codegen: impl FnOnce(&FrontEnd<'_>, &scope::ScopeAnalysis, &Allocator) -> Result<R, CodegenError>,
 ) -> Result<R, CodegenError> {
     let allocator = Allocator::default();
     // As crate::parse: oxc_parser, then the regex literal check (regex_check::parse). A
@@ -258,13 +316,18 @@ fn on_worker<R>(
     }
     // Layer 2 before any walk of the AST (the walks below recurse), and the run-time budget
     // check of layer 1 (the oxc walks below have no backstop).
-    if let Err(range) = crate::check_depth(&parsed.program, source) {
-        if has_parse_errors {
-            return Err(syntax(source, parsed.diagnostics.errors()));
-        }
-        return Err(CompileError::Range(range).into());
-    }
-    let allowed = Allowed::collect(&parsed.program, allow);
+    let depth = match crate::check_depth_of(&parsed.program, source) {
+        Ok(depth) => depth,
+        Err(_) if has_parse_errors => return Err(syntax(source, parsed.diagnostics.errors())),
+        Err(range) => return Err(CompileError::Range(range).into()),
+    };
+    // W1: no walk when the caller permits nothing (each `add` of the walk needs a permit).
+    let allowed = if allow.permits_a_node() {
+        Allowed::collect(&parsed.program, allow)
+    } else {
+        check_skip(|| Allowed::collect(&parsed.program, allow).spans.is_empty());
+        Allowed::default()
+    };
     if has_parse_errors {
         let kept: Vec<&OxcDiagnostic> = parsed
             .diagnostics
@@ -285,9 +348,16 @@ fn on_worker<R>(
     if allow.strict {
         crate::force_strict(&allocator, &mut parsed.program);
     }
-    // The rewrite adds at most 2 levels (an assignment and a sequence) around a statement's
-    // expression: check again, so the worker stack stays within its budget.
-    crate::check_depth(&parsed.program, source).map_err(CompileError::Range)?;
+    // The rewrite adds levels: check again, so the worker stack stays within its budget. W2: not
+    // when the bound of the new depth passes both checks.
+    if shim.is_empty() && rewritten_depth_fits(depth) {
+        check_skip(|| {
+            crate::check_depth_of(&parsed.program, source)
+                .is_ok_and(|after| after <= rewritten_depth(depth))
+        });
+    } else {
+        crate::check_depth(&parsed.program, source).map_err(CompileError::Range)?;
+    }
 
     let program = &parsed.program;
     let built = SemanticBuilder::new_compiler().build(program);
@@ -302,7 +372,12 @@ fn on_worker<R>(
             return Err(syntax(source, kept.into_iter()));
         }
     }
-    post_checks(source, program, allow)?;
+    // W3: the walk can only fail at `arguments` with that flag and at a private name.
+    if allow.in_class_field_init || has_private_name(&parsed.tokens) {
+        post_checks(source, program, allow)?;
+    } else {
+        check_skip(|| !PrivateNode::any(program) && post_checks(source, program, allow).is_ok());
+    }
 
     let strictness = if allow.strict {
         Strictness::Strict
@@ -323,7 +398,7 @@ fn on_worker<R>(
     };
     let mut analysis = scope::analyze_eval(&fe, kind)?;
     analysis.set_caller_private(allow.caller_private());
-    codegen(&fe, &analysis)
+    codegen(&fe, &analysis, &allocator)
 }
 
 /// Layer 1: the backstop of `rewrite_completion` stopped the walk.
@@ -555,6 +630,12 @@ fn post_checks(source: &str, program: &Program<'_>, allow: &Allow) -> Result<(),
         None => Ok(()),
         Some((message, span)) => Err(syntax_at(source, message, span)),
     }
+}
+
+/// W3: a text of these tokens holds a private name. The parser makes each private name node from
+/// a token of this kind, and the list holds every token of the final AST (`regex_check.rs`).
+fn has_private_name(tokens: &[Token]) -> bool {
+    tokens.iter().any(|t| t.kind() == Kind::PrivateIdentifier)
 }
 
 struct PostWalk<'s> {
@@ -813,6 +894,58 @@ where
             position: None,
         })
         .into()),
+    }
+}
+
+/// The bound of the AST depth (`depth.rs`) after [`rewrite_completion`] and `crate::force_strict`
+/// of a program of depth `depth`: `2 * depth + 4`.
+///
+/// A path of the new AST is a path of the old one (at most `depth` nodes) with these additions:
+///
+/// | Addition | Levels |
+/// |---|---|
+/// | `wrap_undefined_before`: a block around the one statement that an `if`, a loop or a `with` holds. Each of these parents is a node of the old path, and `Program` is not one | at most `depth - 1` |
+/// | `store`: the assignment, and the sequence of a function or class value, around the expression of a statement. The rewrite does not go into an expression, so once on a path | at most 2 |
+/// | or the path ends in a statement that the rewrite made: statement, assignment, `void`, `0`. Its parent is an old node or a block counted above | 4 |
+///
+/// So at most `depth + (depth - 1) + 4`. The directive of `force_strict` is at depth 3.
+const fn rewritten_depth(depth: u32) -> u32 {
+    2 * depth + 4
+}
+
+/// W2: a program of AST depth `depth` (at most `AST_CAP`) passes `crate::check_depth` after the
+/// rewrite. One level more than the bound, as `depth::check_ast_depth` asks of its backstop.
+fn rewritten_depth_fits(depth: u32) -> bool {
+    let bound = rewritten_depth(depth);
+    bound <= AST_CAP && crate::l1::passes_fit(bound + 1)
+}
+
+/// W1 to W3: a build with debug assertions, and each test build of this crate, runs the skipped
+/// walk `known` and asserts that its result is the known one. The release corpus run of CI
+/// (`bytecodegen/corpus.rs`) is a test build and compiles every corpus file as eval code.
+#[track_caller]
+fn check_skip(known: impl FnOnce() -> bool) {
+    if cfg!(any(test, debug_assertions)) {
+        assert!(known(), "a skipped walk has another result (W1 to W3)");
+    }
+}
+
+/// The check of W3's rule: no private name token means no private name node. The post-checks alone
+/// do not show a wrong answer of [`has_private_name`]: for an indirect eval (all corpus files)
+/// oxc_semantic reports an undeclared name before them.
+struct PrivateNode(bool);
+
+impl PrivateNode {
+    fn any(program: &Program<'_>) -> bool {
+        let mut walk = Self(false);
+        walk.visit_program(program);
+        walk.0
+    }
+}
+
+impl<'a> Visit<'a> for PrivateNode {
+    fn visit_private_identifier(&mut self, _: &PrivateIdentifier<'a>) {
+        self.0 = true;
     }
 }
 
@@ -1136,7 +1269,7 @@ mod tests {
         let allow = Allow::from_context(ctx);
         let owned = src.to_owned();
         let r = crate::worker::run(crate::stack::WORKER_STACK_BYTES, move || {
-            on_worker(&owned, &allow, &mut Shim::default(), |_, _| Ok(()))
+            on_worker(&owned, &allow, &mut Shim::default(), |_, _, _| Ok(()))
         })
         .expect("a worker");
         match r {
@@ -1348,6 +1481,179 @@ mod tests {
         // The right message at another node's span stays too.
         let d = OxcDiagnostic::error(rows[0].1).with_label(rows[1].0);
         assert!(!allowed.drops(&d));
+    }
+
+    /// W1: the walk finds a node only if the caller permits something. Each permit alone lets it
+    /// find its node; with none it finds nothing in the same text.
+    #[test]
+    fn without_a_permit_the_allow_walk_finds_nothing() {
+        let allocator = Allocator::default();
+        let src = "new.target; super.x; super[0]; this.#x; #x in this; super(); () => new.target";
+        let parsed = Parser::new(&allocator, src, SourceType::script()).parse();
+        let none = EvalContext {
+            direct: true,
+            in_class_field_init: true,
+            ..EvalContext::default()
+        };
+        let every = EvalContext {
+            new_target_ok: true,
+            super_property_ok: true,
+            super_call_ok: true,
+            private_names: vec!["x".to_owned()],
+            ..none.clone()
+        };
+        let rows = [
+            (none.clone(), 0),
+            (
+                EvalContext {
+                    direct: false,
+                    ..every.clone()
+                },
+                0,
+            ),
+            (
+                EvalContext {
+                    private_names: vec![".brand".to_owned()],
+                    ..none.clone()
+                },
+                0,
+            ),
+            (
+                EvalContext {
+                    new_target_ok: true,
+                    ..none.clone()
+                },
+                2,
+            ),
+            (
+                EvalContext {
+                    super_property_ok: true,
+                    ..none.clone()
+                },
+                2,
+            ),
+            (
+                EvalContext {
+                    super_call_ok: true,
+                    ..none.clone()
+                },
+                1,
+            ),
+            (
+                EvalContext {
+                    private_names: vec!["x".to_owned()],
+                    ..none.clone()
+                },
+                2,
+            ),
+            (every, 7),
+        ];
+        for (ctx, nodes) in rows {
+            let allow = Allow::from_context(&ctx);
+            let found = Allowed::collect(&parsed.program, &allow).spans.len();
+            assert_eq!(found, nodes, "{ctx:?}");
+            assert_eq!(allow.permits_a_node(), nodes > 0, "{ctx:?}");
+        }
+    }
+
+    /// W3: a private name in any place is a token of its kind; a `#` of another kind is not.
+    #[test]
+    fn a_private_name_is_always_in_the_token_list() {
+        for (src, private) in [
+            ("this.#x", true),
+            ("#x in this", true),
+            ("a?.b.#x", true),
+            ("class C { #x }", true),
+            ("class C { static async *#x() {} }", true),
+            ("class C { get #x() { return 1 } }", true),
+            ("(a = b.#x) => a", true),
+            ("`${`${a.#x}`}`", true),
+            ("this.#\\u0078", true),
+            ("this.#x\\u0078", true),
+            ("'#x' + \"#y\" + `#z${1}#w`; // #c", false),
+            ("/#x/.test('a'); /* this.#x */ ({ '#k': 1 })['#k']", false),
+            ("#!/usr/bin/env node\nclass C { x = 1 }", false),
+        ] {
+            let allocator = Allocator::default();
+            let _scope = crate::l1::LimitScope::room(1 << 20);
+            let parsed = crate::regex_check::parse(&allocator, src, SourceType::script());
+            let parsed = parsed.expect(src);
+            assert!(!parsed.fatal_error, "{src}");
+            assert_eq!(has_private_name(&parsed.tokens), private, "{src}");
+        }
+    }
+
+    /// W2: the AST depth after the rewrite and `force_strict` is within the bound, for the
+    /// shapes that add levels on every node of a path.
+    #[test]
+    fn the_rewrite_stays_within_its_depth_bound() {
+        let nest = |open: &str, middle: &str, close: &str, n: usize| {
+            format!("{}{middle}{}", open.repeat(n), close.repeat(n))
+        };
+        let mut texts: Vec<String> = [
+            "",
+            ";",
+            "1",
+            "'use strict'",
+            "'a'",
+            "(function () {})",
+            "(class {})",
+            "((() => 1))",
+            "if (a);",
+            "for (;;) break;",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for n in [1, 2, 7, 40] {
+            for (open, middle, close) in [
+                ("if (a) ", "b", ""),
+                ("if (a) ", ";", ""),
+                ("if (a) ", "(() => 1)", ""),
+                ("if (a); else ", ";", ""),
+                ("while (a) ", ";", ""),
+                ("for (;;) ", "break;", ""),
+                ("for (var k in o) ", "var v;", ""),
+                ("do ", ";", " while (a);"),
+                ("with (o) ", ";", ""),
+                ("l: while (a) ", "{}", ""),
+                ("if (a) while (b) with (c) ", "{}", ""),
+                ("{ ", "1", " }"),
+                ("while (a) { ", "1;", " break; }"),
+                ("try { ", "1", " } finally { 2 }"),
+                ("while (a) try { ", "", " } finally { break }"),
+                ("while (a) try { b } finally { ", "", " }"),
+                ("try { } catch { ", "", " }"),
+                ("while (a) try { b } catch { ", "", " } finally { }"),
+                ("switch (a) { case 1: ", "", " }"),
+                ("while (a) switch (b) { default: if (c) ", ";", " }"),
+            ] {
+                // A label may not hold itself: one name per level.
+                let mut text = nest(open, middle, close, n);
+                for i in 0..n {
+                    text = text.replacen("l: ", &format!("l{i}: "), 1);
+                }
+                texts.push(text);
+            }
+        }
+        let mut closest = u32::MAX;
+        for src in &texts {
+            let allocator = Allocator::default();
+            let mut parsed = Parser::new(&allocator, src, SourceType::script()).parse();
+            assert!(!parsed.diagnostics.has_errors(), "{src}");
+            let before = crate::depth::check_ast_depth(&parsed.program, AST_CAP).expect(src);
+            let ast = AstBuilder::new(&allocator);
+            assert!(rewrite_completion(&ast, &mut parsed.program), "{src}");
+            crate::force_strict(&allocator, &mut parsed.program);
+            let after = crate::depth::check_ast_depth(&parsed.program, AST_CAP).expect(src);
+            let bound = rewritten_depth(before);
+            assert!(after <= bound, "{src}: {before} -> {after}, bound {bound}");
+            closest = closest.min(bound - after);
+        }
+        // The bound is tight: an empty program gets the directive of `force_strict`.
+        assert!(closest <= 3, "{closest}");
+        // The skip needs room under the cap.
+        assert!(rewritten_depth_fits(AST_CAP / 2 - 2));
+        assert!(!rewritten_depth_fits(AST_CAP / 2 - 1));
     }
 
     /// E3: only the eval code's own function level (and arrows in it) sees the caller's
@@ -1797,6 +2103,55 @@ mod tests {
         ];
         for (src, want) in cases {
             assert_eq!(rewritten(src), want, "{src}");
+        }
+    }
+
+    /// The second depth check (W2): the rewrite puts a block around the body of each `if`, so a
+    /// text under the cap can come out of it over the cap. This check is then the only guard of
+    /// the walks after it (oxc_semantic has no backstop).
+    #[test]
+    fn the_depth_check_after_the_rewrite_runs_when_the_bound_is_over_the_cap() {
+        let ifs = |n: usize| format!("{};", "if(a)".repeat(n));
+        // The AST depth before and after the rewrite.
+        let depths = |src: String| {
+            let job = move || {
+                let allocator = Allocator::default();
+                let mut parsed = Parser::new(&allocator, &src, SourceType::script()).parse();
+                let depth = |p: &Program<'_>| crate::depth::check_ast_depth(p, u32::MAX).unwrap();
+                let before = depth(&parsed.program);
+                let ast = AstBuilder::new(&allocator);
+                assert!(rewrite_completion(&ast, &mut parsed.program));
+                (before, depth(&parsed.program))
+            };
+            crate::worker::run(crate::stack::WORKER_STACK_BYTES, job).expect("a worker")
+        };
+        let cases = [
+            // The bound is under the cap: no second check.
+            (9_000, "ok"),
+            // The bound is over the cap and the depth is under it: the check runs and passes.
+            (9_997, "ok"),
+            // The depth is over the cap, only after the rewrite.
+            (10_100, "too deep"),
+            (12_000, "too deep"),
+        ];
+        for (n, want) in cases {
+            let (before, after) = depths(ifs(n));
+            assert!(before <= AST_CAP, "{n}: {before}");
+            assert_eq!(after <= AST_CAP, want == "ok", "{n}: {before} -> {after}");
+            assert_eq!(rewritten_depth_fits(before), n == 9_000, "{n}: {before}");
+            for lazy in [None, Some(LazyMode::Force)] {
+                let (ctx, o) = (EvalContext::default(), CompileOptions::default());
+                let got = compile_lazy_at(&ifs(n), &ctx, o, crate::l1::WORKER, lazy);
+                let word = match got {
+                    Ok(_) => "ok",
+                    Err(CodegenError::Compile(CompileError::Range(RangeError {
+                        kind: RangeErrorKind::TooDeep(DepthLayer::Ast),
+                        ..
+                    }))) => "too deep",
+                    Err(e) => panic!("{n} {lazy:?}: {e}"),
+                };
+                assert_eq!(word, want, "{n} {lazy:?}: {before} -> {after}");
+            }
         }
     }
 }

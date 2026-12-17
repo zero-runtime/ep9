@@ -82,4 +82,9 @@ pub struct LazyEvalHooks {
     /// `None`: `Function()` takes the eager hook.
     pub compile_function:
         Option<fn(kind: FunctionCtorKind, params: &str, body: &str) -> LazyCompileResult>,
+    /// Drops what the host keeps of the last lazy compile for the first call (for
+    /// `ep9_frontend`: `release_kept`). Runs on the isolate's thread after the marking of each
+    /// collection, minor and major, and when these hooks end (other hooks, or the isolate
+    /// ends). It must not wait, panic or use the isolate. `None`: the host keeps nothing.
+    pub release: Option<fn()>,
 }

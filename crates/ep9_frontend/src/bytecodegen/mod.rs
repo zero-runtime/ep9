@@ -71,7 +71,7 @@ mod private;
 mod stmt;
 
 #[cfg(test)]
-mod corpus;
+pub(crate) mod corpus;
 #[cfg(test)]
 mod ctx_check;
 #[cfg(test)]

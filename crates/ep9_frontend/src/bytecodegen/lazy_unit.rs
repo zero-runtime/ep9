@@ -464,11 +464,16 @@ pub(super) mod tests {
     /// runs it): every corpus file as an indirect eval text, eager against Force. (a) both Err:
     /// the same error; (b) eager Unsupported, Limit or Internal and lazy Ok: counted (R2,
     /// allowed); (c) eager Ok and lazy Err: a failure; (d) both Ok: `lazy_unit_matches`, and
-    /// lazy exactly when E has more than one function.
+    /// lazy exactly when E has more than one function. Then the eager entry once more, after the
+    /// lazy one: its unit (from the kept parse state, keep.rs) has the bytes of the first eager
+    /// unit, or the same error. `kept` counts these units; `over-cap` the lazy texts with no state
+    /// (a large arena), at most 1 in 100. A test build also runs each walk that eval code skips
+    /// and compares (`check_skip` in eval.rs): another result is a panic, so a failure.
     pub(in super::super) fn check_corpus(files: Vec<&Path>) {
         let next = AtomicUsize::new(0);
         let bad = Mutex::new(Vec::<String>::new());
         let counts = Mutex::new([0usize; 4]);
+        let (kept, over_cap) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let threads = std::thread::available_parallelism()
             .map_or(4, |n| n.get())
             .min(12);
@@ -485,6 +490,18 @@ pub(super) mod tests {
                         };
                         let e = std::panic::catch_unwind(|| eager(&src));
                         let u = std::panic::catch_unwind(|| lazy(&src, LazyMode::Force));
+                        let resumed = crate::keep_counts().resumed;
+                        let k = std::panic::catch_unwind(|| eager(&src));
+                        let resumed = crate::keep_counts().resumed - resumed;
+                        kept.fetch_add(resumed as usize, Ordering::Relaxed);
+                        if resumed == 0 && matches!(&u, Ok(Ok((_, true)))) {
+                            over_cap.fetch_add(1, Ordering::Relaxed);
+                        }
+                        let again = match (&e, &k) {
+                            (Ok(Ok(a)), Ok(Ok(b))) => a.to_bytes() == b.to_bytes(),
+                            (Ok(Err(a)), Ok(Err(b))) => a == b,
+                            _ => false,
+                        };
                         let name = path.display().to_string();
                         let (class, problem) = match (e, u) {
                             (Err(_), _) | (_, Err(_)) => (3, Some("panic".to_string())),
@@ -516,6 +533,10 @@ pub(super) mod tests {
                                 (2, p)
                             }
                         };
+                        let problem = problem.or_else(|| {
+                            (!again)
+                                .then(|| format!("eager after lazy differs (resumed {resumed})"))
+                        });
                         counts.lock().unwrap()[class] += 1;
                         if let Some(p) = problem {
                             bad.lock().unwrap().push(format!("{name}: {p}"));
@@ -527,16 +548,24 @@ pub(super) mod tests {
         let counts = counts.into_inner().unwrap();
         let bad = bad.into_inner().unwrap();
         println!(
-            "EVAL-LAZY-CORPUS files {} both-err {} r2-eager-err-lazy-ok {} both-ok {} bad {}",
+            "EVAL-LAZY-CORPUS files {} both-err {} r2-eager-err-lazy-ok {} both-ok {} kept {} \
+             over-cap {} bad {}",
             files.len(),
             counts[0],
             counts[1],
             counts[2],
+            kept.load(Ordering::Relaxed),
+            over_cap.load(Ordering::Relaxed),
             bad.len()
         );
         for b in bad.iter().take(40) {
             println!("EVAL-LAZY-CORPUS BAD {b}");
         }
         assert!(bad.is_empty(), "{} files differ", bad.len());
+        let (kept, over_cap) = (kept.into_inner(), over_cap.into_inner());
+        assert!(
+            files.is_empty() || kept > 0 && over_cap * 100 <= kept,
+            "{over_cap} lazy texts kept no state, {kept} did: see KEEP_MAX_ARENA"
+        );
     }
 }

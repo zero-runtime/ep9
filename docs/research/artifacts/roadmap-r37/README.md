@@ -22,6 +22,7 @@
 | `routes-new.tsv` | The new route list: CF-1 .. CF-7, TC-1 .. TC-10, the speed steps, OW-1 .. OW-15 (id, due, owner, note). Every due date is an aim (G); every gain is R35's (D from G factors); every size is G | R37 sections 5, 7, 8, 10 |
 | `critique.md` | The 31 findings of the 2 critiques of the first design, and what each changed | R37 (the design history) |
 | `a1-eval-lazy-note.md` | A1 EVAL-LAZY (lane L1, `--lazy-eval`): what is built, the switch and the one place of its default, the size rule, the H04, H14 and H20 rows, the call sites, the R2 behavior, the measured good and bad cases. Added after the round | R37 section 5.6 |
+| `a2-preparse-note.md` | A2 PREPARSE part 1 (lane L1): the kept parse state of the newest lazy eval text, the walks that do not run, the numbers before and after, the limits. Added after the round | R37 section 5.6 |
 
 ## Not in the repo
 

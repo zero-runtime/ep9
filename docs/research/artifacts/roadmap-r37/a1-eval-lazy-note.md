@@ -127,7 +127,10 @@ text of any size >= 16 KiB           eager        lazy (on)
   2,928 M on).
 - Memory kept by the front end: 0 bytes (no arena cache). The VM keeps U, and after a call U and E, each
   with its copy of the text; units are not freed. So the peak RSS grows with the number of called texts:
-  1.10 for 1 text of 1 MB, 1.21 for 4 MiB of texts.
+  1.10 for 1 text of 1 MB, 1.21 for 4 MiB of texts. [2026-12-17, A2 PREPARSE part 1: the front end now
+  keeps the parse state of the newest lazy text until its first call or the next collection. The bad case
+  is 1.03 to 1.09 in instructions; its peak RSS does not go down, it is 1.04 to 1.23;
+  `a2-preparse-note.md`]
 
 ## The checks
 

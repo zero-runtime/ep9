@@ -75,7 +75,7 @@ impl<'s> Cx<'s> {
     pub(crate) fn source_text(&mut self, s: Local<'s, JsString>) -> JsResult<String> {
         let b = string::flatten(self.cx, s.bits());
         let text = match string::view(self.cx, b) {
-            JsStr::Latin1(bytes) => bytes.iter().map(|&c| char::from(c)).collect(),
+            JsStr::Latin1(bytes) => latin1_text(bytes),
             JsStr::Utf16(units) => shim_text(units),
         };
         // Every JS string has a shim text, so the v0 not-implemented Error for a lone
@@ -691,6 +691,18 @@ fn escaped_surrogate(s: &str) -> Option<u16> {
     (0xD800..=0xDFFF).contains(&u).then_some(u)
 }
 
+/// The text of a Latin-1 string (no shim: it has no lone surrogate and no U+FDD0). The UTF-8
+/// form of an ASCII text has the same bytes, so they are copied at once. Bytes above 0x7F are
+/// checked first: they can look like UTF-8 ("\u{C3}\u{A9}" is C3 A9, the UTF-8 form of U+E9).
+fn latin1_text(bytes: &[u8]) -> String {
+    if bytes.is_ascii()
+        && let Ok(text) = str::from_utf8(bytes)
+    {
+        return text.to_owned();
+    }
+    bytes.iter().map(|&c| char::from(c)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -828,6 +840,30 @@ mod tests {
                 }][..]
             )
         );
+    }
+
+    /// Every Latin-1 text gives one char per byte, also when its bytes are UTF-8 by chance.
+    #[test]
+    fn latin1_text_is_one_char_per_byte() {
+        let all: Vec<u8> = (0..=255).collect();
+        let long_ascii: Vec<u8> = (0..1000u32).map(|i| (i % 128) as u8).collect();
+        let mut late = long_ascii.clone();
+        late[999] = 0xE9;
+        for bytes in [
+            &b""[..],
+            b"a",
+            b"\0\x7f",
+            &all,
+            &long_ascii,
+            &late,
+            b"\xc3\xa9",
+            b"\xef\xb7\x90",
+            b"\x80",
+        ] {
+            let want: String = bytes.iter().map(|&c| char::from(c)).collect();
+            assert_eq!(latin1_text(bytes), want, "{bytes:?}");
+            assert_eq!(latin1_text(bytes).chars().count(), bytes.len());
+        }
     }
 
     /// Codex r1 C1: equal U+FFFD counts are not enough. The text has a lone surrogate in a
