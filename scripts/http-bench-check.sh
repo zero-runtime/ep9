@@ -14,15 +14,16 @@
 #     per case HR1-HR5, node with its JIT and node's classes, then the shim: b0-tiers.mjs (the B0
 #     loop <calls> times under --trace-opt --trace-deopt), the tier changes that fall in the timed
 #     calls (20,000) for some warm counts. Information for the B0 warm count (review finding A3)
-#   bash scripts/http-bench-check.sh n0 <hello path>
+#   bash scripts/http-bench-check.sh n0 <hello path> [<capacity measure s>]
 #     1 the kit tests (node --test n0.test.mjs)
 #     2 n0.mjs check: the node server (NODE_ENV=production) on HR1-HR5; then node and the hello
 #       server on HR1, with 1 runtime and with 6 workers (both answers must be node's HR1 answer)
 #     3 n0.mjs rounds: node against node-aa, routes HR1,HR4, row 1core=2 (no pin with no
 #       taskset), client 8-15 (none below 16 cpus), warm 1, measure 1, rounds 6; the 2 hello runs,
 #       rounds 3 and warm 1 each: n0.mjs kfloor (cpu 2, measure 1) and n0.mjs capacity (6 workers
-#       on cpus 2-7, none below 16 cpus; measure 2, so that the CPU use has 7 samples); summary; on
-#       a pinned host the summary must say which side was the limit
+#       on cpus 2-7, none below 16 cpus; measure 2, so that the CPU use has 7 samples; 15 = the
+#       size of the read: oha works on every request record after the -z time, inside the 30 s
+#       slack); summary; on a pinned host the summary must say which side was the limit
 # Each line names node's binary and its sha256 (the pin check of the VM jobs). Each step has a
 # time limit (timeout). The run goes on after a failed step and prints each
 # result; the exit is 0 only when every step passed (every text equal, no cell REFUSED or FAILED).
@@ -30,9 +31,9 @@
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 kit="$root/tools/bench/http"
-usage() { echo "usage: bash scripts/http-bench-check.sh b0 <ep9rt path | none> [<gc n>] | n0 <hello path> | tiers <calls>" >&2; exit 2; }
+usage() { echo "usage: bash scripts/http-bench-check.sh b0 <ep9rt path | none> [<gc n>] | n0 <hello path> [<capacity measure s>] | tiers <calls>" >&2; exit 2; }
 part="${1:-}"
-case "$part:$#" in b0:2 | b0:3 | n0:2 | tiers:2) ;; *) usage ;; esac
+case "$part:$#" in b0:2 | b0:3 | n0:2 | n0:3 | tiers:2) ;; *) usage ;; esac
 case "${3:-1}" in '' | 0 | *[!0-9]*) usage ;; esac
 bad=0
 step() { echo "HTTP-CHECK $part: $*"; }
@@ -148,7 +149,7 @@ check_b0() {
 }
 
 check_n0() {
-  local hello oha="$kit/.bin/oha" row client cap cpus
+  local hello oha="$kit/.bin/oha" row client cap cpus cap_s="${2:-2}"
   hello="$(abspath "$1")"
   [ -x "$hello" ] || { failstep "the hello server $hello is not an executable file"; return; }
   [ -x "$oha" ] || { failstep "no $oha: run bash scripts/sync-http-bench.sh all first"; return; }
@@ -188,8 +189,8 @@ check_n0() {
     tail -20 "$work/kfloor.err"; failstep "3 n0.mjs kfloor"
   fi
   if timeout -k 10 300 "$NODE" "$kit/n0.mjs" capacity --hello "$hello" --cpus "$cap" --client-cpus "$client" --oha "$oha" \
-    --warm 1 --measure 2 --rounds 3 --work "$work/capacity" --out "$work/capacity.json" 2> "$work/capacity.err"; then
-    pass "3 n0.mjs capacity: 3 runs (hello workers on cpus $cap)"
+    --warm 1 --measure "$cap_s" --rounds 3 --work "$work/capacity" --out "$work/capacity.json" 2> "$work/capacity.err"; then
+    pass "3 n0.mjs capacity: 3 runs of $cap_s s (hello workers on cpus $cap)"
   else
     tail -20 "$work/capacity.err"; failstep "3 n0.mjs capacity"
   fi
@@ -232,7 +233,7 @@ check_tiers() {
 
 case "$part" in
   b0) check_b0 "$2" "${3:-100}" ;;
-  n0) check_n0 "$2" ;;
+  n0) check_n0 "$2" "${3:-2}" ;;
   tiers) check_tiers "$2" ;;
 esac
 step "END bad=$bad"

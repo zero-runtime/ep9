@@ -201,6 +201,7 @@ node tools/bench/http/n0.mjs cp0 --b0 B0_SUMMARY_JSON --n0 N0_SUMMARY_JSON [--b0
   --release`, then `ep9-http-hello [--workers=<n>] <port>` (0 = any free port; it prints
   `listening <port>`). `--workers=<n>` (2 to 64): n threads, each with its own current-thread
   runtime; connection i goes to worker i % n, so 100 connections on 6 workers are 17 or 16 each.
-- `bash scripts/http-bench-check.sh n0 <hello path>` is the check run of the VM queue: the N0
-  tests, the route checks, tiny rounds, kfloor and capacity runs ("CHECK RUN, NOT A READ"). The
-  read runs only as a VM job after its prereg row (HTTP-N0-PREREG-4).
+- `bash scripts/http-bench-check.sh n0 <hello path> [<capacity measure s>]` is the check run of
+  the VM queue: the N0 tests, the route checks, tiny rounds, kfloor and capacity runs (2 s each,
+  or the given time) ("CHECK RUN, NOT A READ"). The read runs only as a VM job after its prereg
+  row (HTTP-N0-PREREG-4).
