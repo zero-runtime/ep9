@@ -397,7 +397,7 @@ ba 70 11 01 00 ; mov edx, 0x11170
 0f 85 e6 ff ff ff ; jne 0x69b <.text+0x69b>
 e9 03 00 00 00 ; jmp 0x6bd <.text+0x6bd>
 4d 8b 00 ; mov r8, qword ptr [r8]
-45 0f b6 5a 01 ; movzx r11d, byte ptr [r10 + 0x1]
+4d 0f b6 5a 01 ; movzx r11, byte ptr [r10 + 0x1]
 49 83 eb 01 ; sub r11, 0x1
 49 83 fb 07 ; cmp r11, 0x7
 0f 83 00 00 00 00 ; jae 0x6d0 <.text+0x6d0>

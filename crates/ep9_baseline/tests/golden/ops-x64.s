@@ -574,7 +574,7 @@ cmp r8, rcx
 mov r8, qword ptr [r8]
 .Lpoly_case:
 # op is_string
-movzx r11d, byte ptr [r10 + 1]
+movzx r11, byte ptr [r10 + 1]
 sub r11, 1
 cmp r11, 7
 {disp32} jae .Lis_string

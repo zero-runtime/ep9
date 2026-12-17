@@ -1035,14 +1035,6 @@ mod tests {
                 &[|l| l.length.array = 99],
             ),
             (
-                "a property of the prototype of a string",
-                "function f(o) { return o.a; } String.prototype.a = 1; String.prototype.b = 2;",
-                "f('s');",
-                "f('t')",
-                NONE,
-                &[|l| l.length.kind_last = 0],
-            ),
-            (
                 "a named store of a double",
                 "function f(o, v) { o.a = v; } const o = {a: 0.5, b: 0.5};",
                 "f(o, 1.5);",

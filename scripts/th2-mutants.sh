@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mutants of T1 S6 head 2: is there a test that fails without each guard and each fact of the
+# Mutants of T1 S6 heads 2 and 3b (the names h3b-*): is there a test that fails without each guard and each fact of the
 # inline paths? It changes 1 source file at a time and puts it back. Run it at the root of a
 # clean checkout that is not in use.
 #
@@ -15,7 +15,7 @@ log=$(mktemp) keep=$(mktemp)
 run=0 bad=0
 build=(cargo test --locked --profile dev-opt --no-fail-fast -p ep9_baseline -p ep9_tier --lib
   --test s6 --test t1_ic)
-tests=(head_2 the_library later_binding the_site_cap far_cell --skip r1_ --skip gc_stress)
+tests=(head_2 head_3b the_inline_load the_library later_binding the_site_cap far_cell --skip r1_ --skip gc_stress)
 
 mutant() { # <name> <file> <perl substitution over the whole file>
   local name=$1 file=$2 r
@@ -87,6 +87,53 @@ mutant library-window-zero $L 's/window_floor: layout::PROFILE_WINDOW_FLOOR as u
 for f in binary compare nullish receiver; do
   mutant "library-hint-$f" $L "s/${f}_hint: layout::\\w+/${f}_hint: 1 << 30/"
 done
+# ---- head 3b ----
+# The named store: the object, the handler, the 3 value classes against the field kinds, the
+# value that is no cell, the barrier.
+S=$T/store.rs
+mutant h3b-store-object $S 's/self\.ops\.is_cell\(R::T0, v\.not_cell_mask, miss\)\?;//'
+mutant h3b-store-handler $S 's/self\.ops\.is_int32\(R::T1, v\.int32_tag, miss\)\?;//'
+mutant h3b-store-slots $S 's/self\.ops\.jz_bit\(R::T1, 0, slots\)\?;//'
+mutant h3b-store-kind $S 's/self\.ops\.kind_in\(R::T1, R::T2, miss\)\?;//'
+mutant h3b-store-int32-in-heap $S 's/&\[s\.int32, s\.number\]/&[s.int32, s.number, s.heap]/'
+mutant h3b-store-double-in-int32 $S 's/self\.kinds\(&\[s\.number\]\)/self.kinds(&[s.number, s.int32])/'
+mutant h3b-store-double-in-heap $S 's/self\.kinds\(&\[s\.number\]\)/self.kinds(&[s.number, s.heap])/'
+mutant h3b-store-cell-in-number $S 's/self\.kinds\(&\[s\.heap\]\)/self.kinds(&[s.heap, s.number])/'
+mutant h3b-store-cell-in-int32 $S 's/self\.kinds\(&\[s\.heap\]\)/self.kinds(&[s.heap, s.int32])/'
+mutant h3b-store-out-of-line $S 's/set \| 0b11 << k/set | 1 << k/'
+mutant h3b-store-no-cell $S 's/self\.ops\.is_cell\(R::Acc, l\.values\.not_cell_mask, kind\)\?;//'
+mutant h3b-store-barrier $S 's/if !self\.req\.tests\.drop_barrier/if false/'
+# 2 to 4 shapes: the key of the first case, the hole, the case cell, the cases.
+P=$T/poly.rs
+mutant h3b-site-key $P 's/self\.ops\.jcc\(Cc::Ne, label\)\?;/let _ = Cc::Ne;/'
+mutant h3b-poly-hole $P 's/self\.ops\.jcc\(Cc::Ne, miss\)\?;//'
+mutant h3b-poly-cell $P 's/self\.ops\.is_cell\(R::T1, v\.not_cell_mask, miss\)\?;//'
+mutant h3b-poly-count $P 's/(R::T2, )poly, miss/$1crate::ops::PolyFacts { count: 3, ..poly }, miss/'
+# The lengths and the string receivers.
+mutant h3b-string-receiver $T/ic.rs 's/self\.ops\.is_string\(R::T0, h\.kind_off, n\.kind_last, miss\)\?;(\s*self\.ops\.jmp\(go\))/$1/'
+mutant h3b-string-length $T/ic.rs 's/self\.ops\.is_string\(R::T0, h\.kind_off, n\.kind_last, miss\)\?;(\s*self\.ops\s*\.ld_len)/$1/'
+mutant h3b-length-array $T/ic.rs 's/(n\.array\)\?;)\s*self\.ops\.jcc\(Cc::Ne, miss\)\?;/$1/'
+# The shared tail: its offset and its throw.
+mutant h3b-tail-offset $T/tail.rs 's/self\.ops\.set_off\(off\)\?;/self.ops.set_off(0)?;/'
+mutant h3b-tail-throw $T/tail.rs 's/self\.ops\.jnz\(R::Acc, state\)\?;/self.ops.jmp(state)?;/'
+# The short op forms: the kind in a handler test.
+if [ "$(uname -m)" = x86_64 ]; then
+  mutant h3b-op-kind crates/ep9_baseline/src/ops/x64.rs 's/low\(f\.kind_mask\)/low(0)/'
+else
+  mutant h3b-op-kind crates/ep9_baseline/src/ops/a64.rs 's/off, tag \| mask, S0/off, tag, S0/'
+fi
+# 1 wrong fact in the library layout. (The kinds 14 and 15: no field handler of a site has them.)
+for f in INT32 NUMBER HEAP; do
+  mutant "h3b-library-store-$f" $L "s/layout::SMI_FIELD_${f}_IN_OBJECT as u32/15/"
+done
+mutant h3b-library-heap-word $L 's/heap_word: layout::CX_HEAP as u32/heap_word: layout::CX_TABLE as u32/'
+mutant h3b-library-gc-state $L 's/(gc_state: layout::GC_STATE_BYTE)/$1 + 1/'
+mutant h3b-library-poly $L 's/count: layout::POLY_COUNT/count: 1/'
+for f in array string; do
+  mutant "h3b-library-length-$f" $L "s/($f: layout::SMI_\\w+_LENGTH as u32)/\$1 + 4/"
+done
+mutant h3b-library-string-kind $L 's/kind_last: layout::KIND_STRING_LAST/kind_last: 0/'
+
 # An arm64 NaN has the bits of the 1 NaN Value already, so only x86-64 shows these 2.
 if [ "$(uname -m)" = x86_64 ]; then
   X=crates/ep9_baseline/src/ops/x64.rs

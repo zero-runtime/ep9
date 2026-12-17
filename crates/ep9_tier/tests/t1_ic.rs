@@ -1773,9 +1773,9 @@ fn head_3b_dead_cases_of_a_poly_site() {
 fn head_3b_length_loads() {
     let rows = [
         (
-            "go([1, 2]); go([1]); const a = []; go(a); a.push(1); go(a); a.length = 3e9; go(a);",
-            "2,1,0,1,3000000000",
-            "2,9,8,9,3000000000.000004",
+            "go([1, 2]); go([1]); const a = []; go(a); a.push(1); go(a); a.length = 3e9; go(a); go(a);",
+            "2,1,0,1,3000000000,3000000000",
+            "2,9,8,9,3000000000,3000000000.000004",
         ),
         (
             "go('abc'); go('\\u1234x'); go(''); let r = 'ab'; for (let i = 0; i < 6; i++) r += r; go(r); go(r.slice(3, 99));",
