@@ -1,8 +1,8 @@
-// T0 kernel "private-fresh" (E8 PRIVATE-NAME-IC): the cost bound of the cache for private names.
+// T0 kernel "private-fresh" (E8 PRIVATE-NAME-IC): the cost of a bad case of the private-name cache.
 // Each iteration evaluates its class again, so its 8 private names and the shapes of its object are
 // new. Each of the 24 private accesses (8 adds, 8 reads, 8 writes) runs one time for its name: it
 // misses the stub cache and fills an entry that no later access reads. t0-private.js is the good
-// case (no class is evaluated in its loop). It checks its own output.
+// case (no class is evaluated in its loop). This is no upper limit. It checks its own output.
 function make() {
   return class {
     #a = 1;
