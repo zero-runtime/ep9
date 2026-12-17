@@ -19,11 +19,11 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ep9_vm::{Cx, HostFn, JsResult, Local};
+use ep9_vm::{Cx, HostFn, JsArray, JsResult, Local};
 
 use super::headers::{
-    host_header_name, host_header_value, host_is_token, host_set_pair, host_well_formed,
-    host_wide_at,
+    host_find_pair, host_header_name, host_header_value, host_is_token, host_set_pair,
+    host_well_formed, host_wide_at,
 };
 use super::request::host_request_url;
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
@@ -34,10 +34,22 @@ const WATCHDOG: Duration = Duration::from_secs(300);
 
 /// Runs `f` with a cx of a new runtime; the error text of an uncaught throw.
 fn with_cx<T>(f: impl for<'s> FnOnce(&mut Cx<'s>) -> JsResult<T>) -> Result<T, String> {
-    let opts = RuntimeOptions {
+    with_cx_of(false, f)
+}
+
+/// [`with_cx`], with `gc_stress` on the heap of `ep9rt --gc-stress`.
+fn with_cx_of<T>(
+    gc_stress: bool,
+    f: impl for<'s> FnOnce(&mut Cx<'s>) -> JsResult<T>,
+) -> Result<T, String> {
+    let mut opts = RuntimeOptions {
         stdio: Stdio::Capture(Arc::new(Mutex::new(Vec::new()))),
         ..RuntimeOptions::default()
     };
+    if gc_stress {
+        opts.heap.gc_stress = 1;
+        opts.heap.verify_after_gc = true;
+    }
     let mut rt = Runtime::new(opts).expect("a runtime");
     rt.isolate().with_cx(f).map_err(|e| e.message)
 }
@@ -237,16 +249,34 @@ fn local_of<'s>(cx: &mut Cx<'s>, el: El) -> JsResult<Local<'s>> {
     })
 }
 
+/// A new array of `list`.
+fn array_of<'s>(cx: &mut Cx<'s>, list: &[El]) -> JsResult<Local<'s, JsArray>> {
+    let a = cx.new_array();
+    for (i, &el) in list.iter().enumerate() {
+        let v = local_of(cx, el)?;
+        cx.create_data_property_index_or_throw(a, i as u64, v)?;
+    }
+    Ok(a)
+}
+
+/// The elements of the array `a`: `[x | y]`.
+fn elements<'s>(cx: &mut Cx<'s>, a: Local<'s, JsArray>) -> JsResult<String> {
+    let end = cx.get(a, "length")?.as_number().unwrap_or(0.0) as u64;
+    let mut text = String::new();
+    for i in 0..end {
+        let v = cx.get_index(a, i)?;
+        let sep = if i == 0 { "" } else { " | " };
+        text += &format!("{sep}{}", cx.to_rust_string(v)?);
+    }
+    Ok(format!("[{text}]"))
+}
+
 /// Calls `n.setPair(list, length, name, value)` on a new array of `list` (`length` `None`: the
 /// real one): `<result> [<the elements after the call>]`.
 fn set_pair(list: &[El], length: Option<El>, name: El, value: El) -> String {
     let list = list.to_vec();
     with_cx(move |cx| {
-        let a = cx.new_array();
-        for (i, &el) in list.iter().enumerate() {
-            let v = local_of(cx, el)?;
-            cx.create_data_property_index_or_throw(a, i as u64, v)?;
-        }
+        let a = array_of(cx, &list)?;
         let args = [
             a.into(),
             local_of(cx, length.unwrap_or(El::N(list.len() as f64)))?,
@@ -255,16 +285,39 @@ fn set_pair(list: &[El], length: Option<El>, name: El, value: El) -> String {
         ];
         let func = cx.new_builtin_closure(host_set_pair, "host", 4, Local::undefined());
         let r = cx.call(func, Local::undefined(), &args)?.as_bool();
-        let end = cx.get(a, "length")?.as_number().unwrap_or(0.0) as u64;
-        let mut text = String::new();
-        for i in 0..end {
-            let v = cx.get_index(a, i)?;
-            let sep = if i == 0 { "" } else { " | " };
-            text += &format!("{sep}{}", cx.to_rust_string(v)?);
-        }
-        Ok(format!("{r:?} [{text}]"))
+        let text = elements(cx, a)?;
+        Ok(format!("{r:?} {text}"))
     })
     .unwrap_or_else(|e| format!("throws {e}"))
+}
+
+/// Names of 64 and 65 chars with 2 capitals, and the second one in lower case.
+const NAME_64: &str = "AaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaZ";
+const NAME_65: &str = "AaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaZ";
+const LOWER_65: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz";
+
+/// A list of `pairs` pairs: a 1, then k v (a name of the same length as the others) and at the
+/// end z 2.
+fn long(pairs: usize) -> Vec<El> {
+    let mut list = vec![El::S("a"), El::S("1")];
+    for _ in 2..pairs {
+        list.extend([El::S("k"), El::S("v")]);
+    }
+    list.extend([El::S("z"), El::S("2")]);
+    list
+}
+
+/// The result, the first and the last pair and the number of elements of a [`set_pair`] text.
+fn ends(text: &str) -> String {
+    let parts = text.split(" | ").collect::<Vec<&str>>();
+    let n = parts.len();
+    format!(
+        "{} | {} .. {} | {} {n}",
+        parts[0],
+        parts[1],
+        parts[n - 2],
+        parts[n - 1]
+    )
 }
 
 #[test]
@@ -324,7 +377,10 @@ fn set_pair_gives_the_lib_contract() {
             (set_pair(&abc, Some(N(-2.0)), S("a"), S("9")), same),
             (set_pair(&abc, Some(N(f64::NAN)), S("a"), S("9")), same),
             (set_pair(&abc, Some(N(f64::INFINITY)), S("a"), S("9")), same),
-            // Not changed: a length above the real one (the walk ends at the first gap).
+            // Not changed: a length that is not the real one.
+            (set_pair(&abc, Some(N(0.0)), S("a"), S("9")), same),
+            (set_pair(&abc, Some(N(4.0)), S("a"), S("9")), same),
+            (set_pair(&abc, Some(N(4.0)), S("new"), S("9")), same),
             (set_pair(&abc, Some(N(8.0)), S("a"), S("9")), same),
             (
                 set_pair(&abc, Some(N(4_294_967_294.0)), S("a"), S("9")),
@@ -343,6 +399,32 @@ fn set_pair_gives_the_lib_contract() {
                 set_pair(&odd, None, S("new"), S("9")),
                 "Some(false) [a | 1 | 5 | 2 | b | 3]",
             ),
+            // A name of 64 chars gets its lower case in the buffer, one of 65 in a String.
+            (
+                set_pair(&[], None, S(NAME_64), S("1")),
+                "Some(true) [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz | 1]",
+            ),
+            (
+                set_pair(&[], None, S(NAME_65), S("1")),
+                "Some(true) [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz | 1]",
+            ),
+            // 128 pairs are read; 129 are not, and then nothing is changed.
+            (
+                ends(&set_pair(&long(128), None, S("Z"), S("9"))),
+                "Some(true) [a | 1 .. z | 9] 256",
+            ),
+            (
+                ends(&set_pair(&long(128), None, S("new"), S("9"))),
+                "Some(true) [a | 1 .. new | 9] 258",
+            ),
+            (
+                ends(&set_pair(&long(129), None, S("z"), S("9"))),
+                "Some(false) [a | 1 .. z | 2] 258",
+            ),
+            (
+                ends(&set_pair(&long(129), None, S("new"), S("9"))),
+                "Some(false) [a | 1 .. z | 2] 258",
+            ),
         ];
         let _ = done.send(rows);
     });
@@ -352,14 +434,117 @@ fn set_pair_gives_the_lib_contract() {
     for (i, (got, want)) in rows.iter().enumerate() {
         assert_eq!(got, want, "row {i}");
     }
-    // A list that is no object.
+    // A list that is no object, and one that is no Array: nothing is changed.
     let r = with_cx(|cx| {
         let s = cx.new_string("a")?;
         let func = cx.new_builtin_closure(host_set_pair, "host", 4, Local::undefined());
         let args = [Local::number(1.0), Local::number(0.0), s.into(), s.into()];
-        Ok(cx.call(func, Local::undefined(), &args)?.as_bool())
+        let number = cx.call(func, Local::undefined(), &args)?.as_bool();
+        let like = cx.new_object();
+        cx.create_data_property_or_throw(like, "0", s)?;
+        cx.create_data_property_or_throw(like, "1", Local::number(5.0))?;
+        cx.create_data_property_or_throw(like, "length", Local::number(2.0))?;
+        let args = [like.into(), Local::number(2.0), s.into(), s.into()];
+        let object = cx.call(func, Local::undefined(), &args)?.as_bool();
+        Ok((number, object, cx.get(like, "1")?.as_number()))
     });
-    assert_eq!(r, Ok(Some(false)));
+    assert_eq!(r, Ok((Some(false), Some(false), Some(5.0))));
+}
+
+/// Runs `f` on a thread, plain and under GC stress; each run must end in [`WATCHDOG`] (else its
+/// thread is left and the test fails).
+fn in_time(f: fn(bool) -> Result<(), String>) {
+    for gc_stress in [false, true] {
+        let (done, wait) = mpsc::channel::<Result<(), String>>();
+        std::thread::spawn(move || {
+            let _ = done.send(f(gc_stress));
+        });
+        let r = wait.recv_timeout(WATCHDOG);
+        assert_eq!(r, Ok(Ok(())), "gc_stress {gc_stress}");
+    }
+}
+
+#[test]
+fn find_pair_gives_the_lib_contract() {
+    use El::{N, S, Undef};
+    in_time(|gc_stress| {
+        with_cx_of(gc_stress, |cx| {
+            let abc = [S("a"), S("1"), S("b"), S("2"), S("c"), S("a b")];
+            let twice = [S("a"), S("1"), S("b"), S("2"), S("a"), S("3")];
+            let odd = [S("a"), S("1"), N(5.0), S("2"), S("b"), S("3")];
+            let names = [
+                S("x"),
+                S("1"),
+                S(&LOWER_65[1..]),
+                S("2"),
+                S(LOWER_65),
+                S("3"),
+            ];
+            let rows: Vec<(&[El], Option<El>, El, f64)> = vec![
+                // The place of the only pair, or -1.
+                (&abc, None, S("a"), 0.0),
+                (&abc, None, S("B"), 2.0),
+                (&abc, None, S("c"), 4.0),
+                (&abc, None, S("new"), -1.0),
+                (&abc, None, S("1"), -1.0),
+                (&[], None, S("a"), -1.0),
+                (&twice, None, S("b"), 2.0),
+                (&names, None, S(NAME_64), 2.0),
+                (&names, None, S(NAME_65), 4.0),
+                // -2: the name 2 times, a name that is no string.
+                (&twice, None, S("A"), -2.0),
+                (&odd, None, S("a"), -2.0),
+                (&odd, None, S("new"), -2.0),
+                // -2: a bad or a wide name, an argument of another type.
+                (&abc, None, S("a b"), -2.0),
+                (&abc, None, S(""), -2.0),
+                (&abc, None, S("\u{e9}"), -2.0),
+                (&abc, None, S("a\u{100}"), -2.0),
+                (&abc, None, N(1.0), -2.0),
+                (&abc, None, Undef, -2.0),
+                // -2: a length that is not the real one, or is no even whole number.
+                (&abc, Some(N(0.0)), S("a"), -2.0),
+                (&abc, Some(N(4.0)), S("a"), -2.0),
+                (&abc, Some(N(8.0)), S("a"), -2.0),
+                (&abc, Some(N(5.0)), S("a"), -2.0),
+                (&abc, Some(N(-2.0)), S("a"), -2.0),
+                (&abc, Some(N(f64::NAN)), S("a"), -2.0),
+                (&abc, Some(N(f64::INFINITY)), S("a"), -2.0),
+                (&abc, Some(S("6")), S("a"), -2.0),
+                (&abc, Some(Undef), S("a"), -2.0),
+            ];
+            let func = cx.new_builtin_closure(host_find_pair, "host", 3, Local::undefined());
+            for (i, (list, length, name, want)) in rows.into_iter().enumerate() {
+                let a = array_of(cx, list)?;
+                let before = elements(cx, a)?;
+                let length = local_of(cx, length.unwrap_or(N(list.len() as f64)))?;
+                let name = local_of(cx, name)?;
+                let r = cx.call(func, Local::undefined(), &[a.into(), length, name])?;
+                assert_eq!(r.as_number(), Some(want), "row {i}");
+                assert_eq!(elements(cx, a)?, before, "row {i}: the list changed");
+            }
+            // 128 pairs are read; 129 are not.
+            for (pairs, want) in [(128, 254.0), (129, -2.0)] {
+                let a = array_of(cx, &long(pairs))?;
+                let args = [
+                    a.into(),
+                    Local::number(2.0 * pairs as f64),
+                    local_of(cx, S("Z"))?,
+                ];
+                let r = cx.call(func, Local::undefined(), &args)?;
+                assert_eq!(r.as_number(), Some(want), "{pairs} pairs");
+            }
+            // A list that is no object, and one that is no Array.
+            let like = cx.new_object();
+            cx.create_data_property_or_throw(like, "length", Local::number(0.0))?;
+            for list in [Local::number(1.0), like.into()] {
+                let args = [list, Local::number(0.0), local_of(cx, S("a"))?];
+                let r = cx.call(func, Local::undefined(), &args)?;
+                assert_eq!(r.as_number(), Some(-2.0));
+            }
+            Ok(())
+        })
+    });
 }
 
 /// Runs the eval code `code` on a runtime of a thread with a large stack (with `gc_stress`,
@@ -760,6 +945,13 @@ const PATCHED_LATER: &str = r#"const go = () => {
   c.set('b', '');
   add([...h]);
   add([...c]);
+  add([h.get('X-y'), h.get('zz'), c.get('B'), c.has('C'), c.has('zz')]);
+  const five = new Headers({ a: '1', b: '2', d: '4', e: '5', f: '6' });
+  const d = new Headers(five);
+  d.delete('B');
+  d.delete('zz');
+  add([...five]);
+  add([...d]);
   add([...new Response('x', { headers: c }).headers]);
   for (const f of [() => h.set('a', 'x\u0100'), () => h.set('a b', 'x'), () => new Headers({ 'a\u0100': '1' }), () => new Headers({ a: Symbol('v') })]) {
     try { f(); add('no throw'); } catch (e) { add(e.message); }
@@ -789,7 +981,7 @@ print(calls, JSON.stringify([...h]));
 fn patched_built_ins_after_the_first_read() {
     let wide = "Cannot convert argument to a ByteString because the character at index 1 has a \
                 value of 256 which is greater than 255.";
-    let lists = r#"[["b","2"],["c","3"],["x-y","9"]],[["b",""],["c","3"],["x-y","9"]],[["b",""],["c","3"],["content-type","text/plain;charset=UTF-8"],["x-y","9"]]"#;
+    let lists = r#"[["b","2"],["c","3"],["x-y","9"]],[["b",""],["c","3"],["x-y","9"]],["9",null,"",true,false],[["a","1"],["b","2"],["d","4"],["e","5"],["f","6"]],[["a","1"],["d","4"],["e","5"],["f","6"]],[["b",""],["c","3"],["content-type","text/plain;charset=UTF-8"],["x-y","9"]]"#;
     let name = r#"Headers.set: \"a b\" is an invalid header name."#;
     let symbol = r#"Headers constructor: init[\"a\"] is a symbol, which cannot be converted to a ByteString."#;
     check(

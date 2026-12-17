@@ -41,8 +41,11 @@
 //                     a new string, and this runs for each text answer of a server)
 //   n.setPair(list, length, name, value)  Headers.set on the flat list [name, value, ...] of
 //                     `length` elements: true = done; false = nothing was changed, and the JS
-//                     steps must run (a name or value that is not valid, or a name that is in the
-//                     list more than once)
+//                     steps must run (a name or value that is not valid, a name that is in the
+//                     list more than once, or a long list)
+//   n.findPair(list, length, name)  the index of the only pair of `name` in the flat list, or -1
+//                     when there is none; -2 = the JS steps must run (a name that is not valid, or
+//                     is in the list more than once, or a long list)
 //   n.requestUrl(s, any)  the href of the URL s (s itself when equal); 0 when s does not
 //                     parse; 1 when it has a user name or password and `any` is false
 //   n.encode(s)       a Uint8Array of exact size with the UTF-8 bytes of s (web/encoding.rs)
@@ -506,6 +509,17 @@
           } catch {
             throw illegalInvocation();
           }
+          // A string (so 1 argument): one host call. On -2 the steps below give the error, or
+          // remove each pair of the name.
+          if (typeof name === 'string') {
+            const at = n.findPair(s.list, s.list.length, name);
+            if (at === -1) return;
+            if (at !== -2) {
+              removeAll(s.list, s.list[at]);
+              s.sorted = null;
+              return;
+            }
+          }
           argumentLengthCheck(arguments.length, 1, 'Headers.delete');
           name = checkedName(byteStringOf(name, 'Headers.delete', 'name'), 'Headers.delete');
           if (getValue(s.list, name) === null) return;
@@ -520,6 +534,11 @@
           } catch {
             throw illegalInvocation();
           }
+          // A string: one host call. On -2 the steps below give the error, or join the values.
+          if (typeof name === 'string') {
+            const at = n.findPair(s.list, s.list.length, name);
+            if (at !== -2) return at === -1 ? null : s.list[at + 1];
+          }
           argumentLengthCheck(arguments.length, 1, 'Headers.get');
           name = checkedName(byteStringOf(name, 'Headers.get', 'name'), 'Headers.get');
           return getValue(s.list, name);
@@ -531,6 +550,11 @@
             s = this.#s;
           } catch {
             throw illegalInvocation();
+          }
+          // A string: one host call. On -2 the steps below give the error, or walk the list.
+          if (typeof name === 'string') {
+            const at = n.findPair(s.list, s.list.length, name);
+            if (at !== -2) return at !== -1;
           }
           argumentLengthCheck(arguments.length, 1, 'Headers.has');
           name = checkedName(byteStringOf(name, 'Headers.has', 'name'), 'Headers.has');
@@ -1030,6 +1054,9 @@
 
   // webidl.converters['unsigned short'] (no clamp, no range check).
   function unsignedShort(v) {
+    // A whole number of 0 to 65535 is its own value (-0 comes back as -0: out of the range of a
+    // status, as 0 is).
+    if (typeof v === 'number' && (v & 0xFFFF) === v) return v;
     let x = NumberCtor(v);
     if (x !== x || x === 0 || x === Infinity || x === -Infinity) return 0;
     const r = MathFloor(MathAbs(x));
@@ -1038,7 +1065,8 @@
   }
 
   // webidl.converters.ResponseInit (keys in sorted order: headers, status, statusText), into
-  // the new record `s`: hlist is the converted (not yet checked) list when headers is given.
+  // the record `s`: hlist is the converted (not yet checked) list when headers is given. `s` must
+  // be a new record: a key that is undefined (and an empty statusText) leaves its default there.
   function readResponseInit(s, init) {
     if (init != null && !isObject(init)) {
       throw exception(undefined, `Expected ${init} to be one of: Null, Undefined, Object.`);
@@ -1047,9 +1075,9 @@
     let v = o.headers;
     if (v !== undefined) s.hlist = convertHeadersInit(v, undefined, 'undefined.headers');
     v = o.status;
-    s.status = unsignedShort(v === undefined ? 200 : v);
+    if (v !== undefined) s.status = unsignedShort(v);
     v = o.statusText;
-    s.statusText = v === undefined ? '' : byteString(v, undefined, 'undefined.statusText');
+    if (v !== undefined && v !== '') s.statusText = byteString(v, undefined, 'undefined.statusText');
   }
 
   // undici isValidReasonPhrase
@@ -1068,7 +1096,8 @@
     if (status < 200 || status > 599) {
       throw new RangeErrorCtor('init["status"] must be in the range of 200 to 599, inclusive.');
     }
-    if (!isReasonPhrase(s.statusText)) throw new TypeErrorCtor('Invalid statusText');
+    const text = s.statusText;
+    if (text !== '' && !isReasonPhrase(text)) throw new TypeErrorCtor('Invalid statusText');
     const list = normalizeList(s.hlist);
     if (hasBody) {
       if (status === 101 || status === 204 || status === 205 || status === 304) {
@@ -1090,24 +1119,24 @@
         adoptResponse = null;
         return;
       }
-      if (body !== null) body = convertBody(body, 'Response', 'body');
+      // The state of a body that is a handle: read once, no user code runs. A getter of the init
+      // can read or cancel the body, so its flags are tested after readResponseInit.
+      const hs = body === null ? null : handleStateOf(body);
+      if (hs === null && body !== null) body = convertBody(body, 'Response', 'body');
       const s = newResponseState();
       readResponseInit(s, init);
-      if (body === null) {
+      if (hs !== null) {
+        if (hs.disturbed || hs.locked) throw new TypeErrorCtor('Response body object should not be disturbed or locked');
+        initResponse(s, true, null);
+        s.src = hs.src;
+        s.hs = hs;
+        s.h = body;
+      } else if (body === null) {
         initResponse(s, false, null);
       } else {
-        const hs = handleStateOf(body);
-        if (hs !== null) {
-          if (hs.disturbed || hs.locked) throw new TypeErrorCtor('Response body object should not be disturbed or locked');
-          initResponse(s, true, null);
-          s.src = hs.src;
-          s.hs = hs;
-          s.h = body;
-        } else {
-          const src = extractSource(body);
-          initResponse(s, true, contentTypeOf(body, src));
-          s.src = src;
-        }
+        const src = extractSource(body);
+        initResponse(s, true, contentTypeOf(body, src));
+        s.src = src;
       }
       this.#s = s;
     }

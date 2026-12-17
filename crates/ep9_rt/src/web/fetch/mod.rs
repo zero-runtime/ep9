@@ -15,7 +15,8 @@
 //!  n.headerName, n.headerValue, n.isToken   headers.rs (the checks of a header name, a value,
 //!                                           a method name)
 //!  n.wideAt                                 headers.rs (the ByteString step of a string)
-//!  n.setPair                                headers.rs (Headers.set on the flat list)
+//!  n.setPair, n.findPair                    headers.rs (Headers.set on the flat list; the walk
+//!                                           of get, has and delete)
 //!  n.wellFormed                             headers.rs (the USVString step of a string)
 //!  n.requestUrl                             request.rs (the URL of a Request, over ep9_url)
 //!  n.encode, n.decode, n.utf8               encoding.rs (UTF-8 bytes of a string, the text of
@@ -43,13 +44,14 @@ use crate::node::{global_value, object_of, run_lib, set_lazy};
 pub(crate) const RECORD: &str = "ep9:fetch";
 
 /// The host functions of `lib/fetch.js`: name, `length`, function.
-const TABLE: [(&str, u32, HostFn); 10] = [
+const TABLE: [(&str, u32, HostFn); 11] = [
     ("headerName", 1, headers::host_header_name),
     ("headerValue", 1, headers::host_header_value),
     ("wideAt", 1, headers::host_wide_at),
     ("isToken", 1, headers::host_is_token),
     ("wellFormed", 1, headers::host_well_formed),
     ("setPair", 4, headers::host_set_pair),
+    ("findPair", 3, headers::host_find_pair),
     ("requestUrl", 2, request::host_request_url),
     ("encode", 1, super::encoding::host_encode),
     ("decode", 4, super::encoding::host_decode),
