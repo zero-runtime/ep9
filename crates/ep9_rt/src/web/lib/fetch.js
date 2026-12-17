@@ -193,6 +193,14 @@
   const kBadPair = {};
   // The list of a Headers that the next `new Headers(kConstruct)` adopts.
   let adoptList = null;
+  // The last list that convertHeadersInit copied from a Headers: its names and values are normal,
+  // so normalizeList does not check them again. This holds because each maker of a Headers list
+  // gives normal pairs (normalizeList, pushChecked, set, the fixed content types, and
+  // n.requestHeaders: src/serve.rs); a new maker must do so too. User code can run between the
+  // copy and normalizeList (the getters of an init). When it copies another Headers, this is
+  // that other list, and the first one gets the full check: slower, the same result. When it
+  // throws, one small list stays alive until the next copy.
+  let cleanList = null;
   // Hooks of the Headers static block: the state of a Headers (throws for another value).
   let headersState;
 
@@ -223,6 +231,7 @@
           out[i] = list[i];
           out[i + 1] = value;
         }
+        cleanList = out;
         return out;
       }
     }
@@ -315,8 +324,12 @@
 
   // undici fill + appendHeader over a converted HeadersInit (a new list): checks each pair in
   // order (as Headers.append) and writes its normal name and value back in place; the list is
-  // then a header list.
+  // then a header list. The copy of a Headers (cleanList) is one already.
   function normalizeList(list) {
+    if (list === cleanList) {
+      cleanList = null;
+      return list;
+    }
     for (let i = 0; i < list.length; i += 2) {
       const name = list[i];
       if (name === kBadPair) {
