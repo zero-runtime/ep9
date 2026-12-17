@@ -81,7 +81,8 @@ const UINT8: u8 = 1;
 /// One header line for `ep9_http::write_head`: the name, the value.
 type Pair<'a> = (&'a [u8], &'a [u8]);
 
-/// The header lines that go to `write_head` from the stack; an answer with more allocates.
+/// The header lines that go to `write_head` from the stack (an answer with more allocates), and the
+/// ones of a request that go to its array at once.
 const PAIRS: usize = 32;
 
 /// The value that `new Response("…")` gives, and the one that `@hono/node-server` sends for it
@@ -846,23 +847,21 @@ fn read_body<'s>(cx: &mut Cx<'s>, v: Local<'s>, buf: &mut Vec<u8>) -> JsResult<B
 
 /// A new string from Latin-1 `bytes`; `lower`: ASCII letters in lower case.
 fn latin1_string<'s>(cx: &mut Cx<'s>, bytes: &[u8], lower: bool) -> JsResult<Local<'s>> {
-    let mut few = [0u8; 64];
-    if let Some(buf) = few.get_mut(..bytes.len())
-        && bytes.is_ascii()
-    {
-        buf.copy_from_slice(bytes);
-        if lower {
-            buf.make_ascii_lowercase();
-        }
-        return Ok(cx
-            .new_string(std::str::from_utf8(buf).unwrap_or_default())?
-            .into());
-    }
     if !lower
         && bytes.is_ascii()
         && let Ok(s) = std::str::from_utf8(bytes)
     {
         return Ok(cx.new_string(s)?.into());
+    }
+    let mut few = [0u8; 64];
+    if let Some(buf) = few.get_mut(..bytes.len())
+        && bytes.is_ascii()
+    {
+        buf.copy_from_slice(bytes);
+        buf.make_ascii_lowercase();
+        return Ok(cx
+            .new_string(std::str::from_utf8(buf).unwrap_or_default())?
+            .into());
     }
     let s = bytes
         .iter()
@@ -885,7 +884,9 @@ pub(crate) fn host_request_headers<'s>(
 ) -> JsResult<Local<'s>> {
     let (id, seq) = token_arg(cx, args.get(0))?;
     let rt = shared(cx)?;
-    let list = cx.new_array();
+    // The array is made once, with its length, from the items of the first lines.
+    let mut few = [Local::undefined(); 2 * PAIRS];
+    let mut list = None;
     // No JS runs in this borrow: it makes strings and array elements.
     let http = rt.serve.http().borrow();
     let mut i = 0;
@@ -895,15 +896,30 @@ pub(crate) fn host_request_headers<'s>(
             Err(_) => return Err(cx.throw_type_error("ep9: the request is closed")),
         };
         let Some((name, value)) = line else {
-            return Ok(list.into());
+            break;
         };
         let name = latin1_string(cx, name, true)?;
         let value = latin1_string(cx, value, false)?;
-        let at = 2 * i as u64;
-        cx.create_data_property_index_or_throw(list, at, name)?;
-        cx.create_data_property_index_or_throw(list, at + 1, value)?;
+        let at = 2 * i;
+        if let Some(slots) = few.get_mut(at..at + 2) {
+            slots.copy_from_slice(&[name, value]);
+        } else {
+            let all = match list {
+                Some(all) => all,
+                None => cx.create_array_from_list(&few)?,
+            };
+            cx.create_data_property_index_or_throw(all, at as u64, name)?;
+            cx.create_data_property_index_or_throw(all, at as u64 + 1, value)?;
+            list = Some(all);
+        }
         i += 1;
     }
+    Ok(match list {
+        Some(all) => all.into(),
+        None => cx
+            .create_array_from_list(few.get(..2 * i).unwrap_or_default())?
+            .into(),
+    })
 }
 
 // ---- Ep9.serve --------------------------------------------------------------------------------

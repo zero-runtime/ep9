@@ -1,7 +1,7 @@
-//! Tests S1 to S10 of `Ep9.serve` with the VM in the process (R40 W4-4): the lazy start, a round
+//! Tests S1 to S11 of `Ep9.serve` with the VM in the process (R40 W4-4): the lazy start, a round
 //! trip, the keep-table rule (H40 rule 9), the options, their defaults and errors, one write for a
 //! batch, a server that ended, the `Date` text, the ticks of a request, the `fetch` function, the
-//! `Host` of a request.
+//! `Host` and the header lines of a request.
 //! The end-to-end cases are in `tests/serve.rs`.
 //!
 //! A run is on its own thread (60 s); a guard terminates it after 30 s; each socket has a 10 s
@@ -827,6 +827,44 @@ fn s10_the_host_of_each_request() {
                 .filter_map(|answer| Some(answer.split_once("\r\n\r\n")?.1))
                 .collect::<Vec<&str>>();
             assert_eq!(got, cases.map(|(_, _, url)| url));
+        },
+    );
+    assert_eq!(r.status, 0, "{}", r.out);
+}
+
+/// S11: `req.headers` has each line of the head, for a head with fewer lines than `PAIRS`, with
+/// `PAIRS` lines, with more, and with the most that a request can have.
+#[test]
+fn s11_the_header_lines_of_a_request() {
+    let r = run(
+        "const s = Ep9.serve({ port: 0, fetch(req) {
+           if (req.url.endsWith('/stop')) s.stop();
+           return new Response([...req.headers].map(([name, value]) => `${name}=${value};`).join(''));
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            let most = Limits::default().max_headers - 1;
+            for (lines, path) in [
+                (1, "/"),
+                (super::PAIRS - 1, "/"),
+                (super::PAIRS, "/"),
+                (super::PAIRS + 1, "/"),
+                (most, "/"),
+                (2, "/stop"),
+            ] {
+                let mut head = format!("GET {path} HTTP/1.1\r\nconnection: close\r\n");
+                let mut want = "connection=close;".to_string();
+                for i in 1..lines {
+                    head += &format!("X-Line-{i:02}: Value {i}\r\n");
+                    want += &format!("x-line-{i:02}=Value {i};");
+                }
+                let got = ask(p, &format!("{head}Host: h\r\n\r\n")).expect("an answer");
+                let (_, got) = got.split_once("\r\n\r\n").expect("a head");
+                // The names are sorted.
+                let want = want.replacen(';', ";host=h;", 1);
+                assert_eq!(got, want, "{lines} lines and the host");
+            }
         },
     );
     assert_eq!(r.status, 0, "{}", r.out);

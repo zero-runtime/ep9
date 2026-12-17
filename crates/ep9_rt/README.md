@@ -755,6 +755,6 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
   The site: `io_wait` calls tokio's `yield_now` after a pass that ended at its first poll. All
   reads on 1 connection (Linux arm64): 0 to 11 in 1,000 requests in a release build, up to 500 in
   a debug build. The test also asserts less than 1 for each request at all sites together.
-- Tests: `net/http/tests.rs` H1-H6, `serve/tests.rs` S1-S10, `web/fetch/tests.rs` F1,
+- Tests: `net/http/tests.rs` H1-H6, `serve/tests.rs` S1-S11, `web/fetch/tests.rs` F1,
   `tests/serve.rs` E1-E22 (a real `ep9rt` and loopback sockets; E20 compares the bench app with
   the answers of node v24.22.1, E22 is GC stress), `scripts/http-bench-check.sh serve <ep9rt>`.
