@@ -89,10 +89,10 @@ Each exec run compares with `test262.<host-triple>.jit.txt`; the parse run compa
 | `test262`: no-jit build (jitless, ics_only) | `exec --preset jitless --json test262-exec-jitless.json` (the runner built with `--no-default-features`) | linux-x64 | the same file: the result must not depend on the preset |
 | `test262`: GC-stress (S1, major GCs only) + eager feedback | `exec --gc-stress 1 --feedback-threshold 0 --timeout 60 --skip-list expectations/test262-gc-skip.txt --json test262-exec-gc-major.json <8 prefixes>`, with `EP9_GC_GENERATIONAL=1` and `EP9_GC_STRESS_MAJOR_EVERY=1` | 4 | a run with prefixes compares only the tests it ran |
 | `atomgate`: test262 exec, atom-key gate (debug) | `EP9_ASSERT_ATOM_KEYS=1 target/debug/ep9-test262 exec --timeout 300` | linux-x64 | needs 0 infrastructure errors; exit 1 (a set difference) is only a warning |
-| `test262-gc`: GC-stress + eager feedback | `exec --gc-stress 1 --feedback-threshold 0 --timeout 60 --skip-list expectations/test262-gc-skip.txt --json test262-exec-gc.json <prefixes>` | 4, 6 shards each (24 jobs) | `cargo xtask m0-exit --gc-shard k/6` prints the path prefixes of shard k; a run with prefixes compares only the tests it ran |
+| `test262-gc`: GC-stress + eager feedback | `exec --gc-stress 1 --feedback-threshold 0 --timeout 60 --skip-list expectations/test262-gc-skip.txt --json test262-exec-gc.json <prefixes>` | 4; n shards each: windows-x64 8, linux-arm64 4, the others 6 (24 jobs) | `cargo xtask m0-exit --gc-shard k/n` prints the path prefixes of shard k; a run with prefixes compares only the tests it ran |
 
 The `test262` job uploads `m0-exit-inputs-<target>` (the parse, exec and eager JSON, the corpus
-and nesting logs), and each `test262-gc` job uploads `m0-exit-inputs-gc-<target>-<k>-of-6`.
+and nesting logs), and each `test262-gc` job uploads `m0-exit-inputs-gc-<target>-<k>-of-<n>`.
 `cargo xtask m0-exit` reads them (the M0 exit check, [09-milestones](../docs/plan/09-milestones.md)
 §2.2): item 1 recomputes the exec result against the committed exec file (0 new failures, 0
 stale lines); item 2 reads the parse JSON, and its Windows cell needs the Windows parse file to

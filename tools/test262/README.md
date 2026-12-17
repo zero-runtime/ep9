@@ -214,11 +214,11 @@ job runs the third, each against `expectations/test262.<target-triple>.jit.txt` 
 |---|---|---|
 | test262 exec | `exec --json test262-exec.json` | 4 targets |
 | eager feedback | `exec --feedback-threshold 0 --json test262-exec-eager.json` | 4 targets |
-| GC-stress + eager feedback | `exec --gc-stress 1 --feedback-threshold 0 --timeout 60 --skip-list expectations/test262-gc-skip.txt --json test262-exec-gc.json <prefixes>` | `test262-gc` job: 4 targets, 6 shards each (one job per shard); `cargo xtask m0-exit --gc-shard k/6` prints the path prefixes of shard k |
+| GC-stress + eager feedback | `exec --gc-stress 1 --feedback-threshold 0 --timeout 60 --skip-list expectations/test262-gc-skip.txt --json test262-exec-gc.json <prefixes>` | `test262-gc` job: 4 targets, n shards each (windows-x64 8, linux-arm64 4, the others 6; one job per shard); `cargo xtask m0-exit --gc-shard k/n` prints the path prefixes of shard k |
 
 A failed `test262` job uploads the JSON files (`test262-exec-<target>`). Every run uploads the
 `cargo xtask m0-exit` inputs: `m0-exit-inputs-<target>` (the exec, eager and parse JSON, the
-corpus and nesting logs) and, for each GC-stress shard, `m0-exit-inputs-gc-<target>-<k>-of-6`
+corpus and nesting logs) and, for each GC-stress shard, `m0-exit-inputs-gc-<target>-<k>-of-<n>`
 (its `test262-exec-gc.json`).
 
 At m0/wk4 b95efd3 (after P2) the
