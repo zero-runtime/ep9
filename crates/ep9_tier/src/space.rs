@@ -109,7 +109,7 @@ impl UnwindSpec {
 
     /// The bytes the object holds after its text: none on unix; on Windows the UNWIND_INFO,
     /// at a 4-byte boundary.
-    pub(crate) fn object_len(&self, text_len: usize) -> Option<usize> {
+    fn object_len(&self, text_len: usize) -> Option<usize> {
         #[cfg(windows)]
         {
             text_len.next_multiple_of(4).checked_add(self.info.len())
@@ -216,18 +216,6 @@ impl CodeSpace {
         self.unwind.len()
     }
 
-    /// The bytes of an object of `text_len` bytes of text, if the space has room for it.
-    fn fits(&self, text_len: usize, unwind: &UnwindSpec) -> Option<usize> {
-        let offset = self.next.next_multiple_of(OBJECT_ALIGN);
-        let room = self.capacity().checked_sub(offset)?;
-        unwind.object_len(text_len).filter(|&len| len <= room)
-    }
-
-    /// [`CodeSpace::reserve`] of this object finds room.
-    pub(crate) fn has_room(&self, text_len: usize, unwind: &UnwindSpec) -> bool {
-        self.fits(text_len, unwind).is_some()
-    }
-
     /// Takes room for one object: `text_len` bytes of text at the next multiple of
     /// [`OBJECT_ALIGN`], plus the unwind bytes the object holds. Errors:
     /// `InvalidInput` for an empty text; `OutOfMemory` when the space is full (a refusal the
@@ -240,7 +228,10 @@ impl CodeSpace {
             ));
         }
         let offset = self.next.next_multiple_of(OBJECT_ALIGN);
-        let Some(obj_len) = self.fits(text_len, &unwind) else {
+        let fits = unwind
+            .object_len(text_len)
+            .filter(|&len| offset <= self.capacity() && len <= self.capacity() - offset);
+        let Some(obj_len) = fits else {
             return Err(io::Error::new(
                 io::ErrorKind::OutOfMemory,
                 "the code space is full",

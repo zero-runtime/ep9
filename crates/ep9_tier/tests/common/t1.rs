@@ -420,6 +420,7 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
             let mut held = Held::take(cx).expect("the tier state");
             let unwound = {
                 let r = held
+                    .space()
                     .reserve(t.desc.text.len(), unwind_spec(&t.unwind))
                     .expect("reserve");
                 let code = finalize_jit(
