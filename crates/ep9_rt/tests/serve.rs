@@ -136,7 +136,7 @@ impl Server {
             }
             let ended = self.exited();
             assert!(
-                ended.is_none() && t0.elapsed() < START * self.mode.scale(),
+                ended.is_none() && t0.elapsed() < START,
                 "no listening line: exit {ended:?}\n{both}"
             );
             std::thread::sleep(Duration::from_millis(2));
@@ -203,7 +203,7 @@ impl Server {
             if let Some(code) = self.exited() {
                 break code;
             }
-            if t0.elapsed() > START * self.mode.scale() {
+            if t0.elapsed() > START {
                 let _ = self
                     .child
                     .lock()
@@ -1228,9 +1228,14 @@ fn e22_gc_stress_a_clean_stop() {
     clean_stop(STRESS);
 }
 
+/// The first request of the bench app builds hono's router: with n = 4 in a debug build it takes
+/// 21 to 25 s on an idle Mac, and on a busy VM it passed the 30 s limit of a read. So a debug
+/// build has the next n of the rule of `tests/e2e.rs` (4, 16, 64); a release build has n = 1.
 #[test]
 fn e22_gc_stress_the_bench_app() {
-    bench_app(STRESS);
+    bench_app(Mode {
+        gc_stress: Some(if cfg!(debug_assertions) { 16 } else { 1 }),
+    });
 }
 
 // ---- the bench app (E20, E21) ------------------------------------------------------------------
