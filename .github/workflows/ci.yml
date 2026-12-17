@@ -1283,7 +1283,7 @@ jobs:
           shared-key: release-${{ matrix.name }}
           save-if: false
       - name: release tests (ep9_vm, ep9_builtins, ep9_frontend)
-        run: cargo test --release --locked -p ep9_vm -p ep9_builtins -p ep9_frontend
+        run: cargo test --release --locked -p ep9_vm -p ep9_frontend --features ep9_vm/fastdiff-hits && cargo test --release --locked -p ep9_builtins --lib --test all && cargo test --release --locked -p ep9_builtins --test all_serial -- --test-threads=1 && cargo test --release --locked -p ep9_builtins --doc # CI-TIME: the 59 test files of ep9_builtins as 2 binaries (2 fat-LTO links, not 59; crates/ep9_builtins/tests/all.rs); ep9_vm/fastdiff-hits: the dev-dependency of ep9_builtins turned it on for ep9_vm in the one command before
       # MC-w71-2 (MODES-CHECK-w71, w72): the step above turns no `ep9_vm/jit` on, so its tier
       # hook tests return early (a jitless isolate takes no table: `jit_runs`, ep9_vm
       # src/tests/tier.rs), and the ep9_tier tests run only in the debug build-test job. These 2
