@@ -3,7 +3,7 @@
 //! itself.
 //!
 //! ```text
-//!  Server::start(program, args)   spawns ep9rt; the port is in its line "listening <port>"
+//!  Server::start(program)         spawns ep9rt; the port is in its line "listening <port>"
 //!  Client                         one socket: send(bytes), answer() ─► status, headers, body
 //!  Server::stop()                 GET /stop, then the exit status and both outputs
 //! ```
@@ -145,15 +145,22 @@ impl Server {
     }
 
     /// Starts the server program `program` of `tests/hono/serve/`.
-    fn start(mode: Mode, program: &str, args: &[&str]) -> Server {
-        let file = file(program);
-        let mut all = vec![file.as_str()];
-        all.extend(args);
-        Server::spawn(mode, &all).listening("listening ")
+    fn start(mode: Mode, program: &str) -> Server {
+        // One request under GC stress can take longer than the 5 s of the idle timer.
+        let options = match mode.gc_stress {
+            Some(_) => "{\"idleTimeoutMs\":120000}",
+            None => "{}",
+        };
+        Server::with_options(mode, program, options)
+    }
+
+    /// `options`: a JSON object of options of `Ep9.serve`.
+    fn with_options(mode: Mode, program: &str, options: &str) -> Server {
+        Server::spawn(mode, &[&file(program), options]).listening("listening ")
     }
 
     fn routes() -> Server {
-        Server::start(PLAIN, "routes.mjs", &[])
+        Server::start(PLAIN, "routes.mjs")
     }
 
     fn exited(&self) -> Option<Option<i32>> {
@@ -397,7 +404,7 @@ impl Client {
 // ---- connections (E1 to E7) --------------------------------------------------------------------
 
 fn keep_alive(mode: Mode) {
-    let s = Server::start(mode, "routes.mjs", &[]);
+    let s = Server::start(mode, "routes.mjs");
     let mut c = s.connect();
     for i in 0..3 {
         let a = c.get(&format!("/n?{i}"));
@@ -421,7 +428,7 @@ fn e1_keep_alive() {
 /// 5 requests in 1 write; 40 (more than one task takes); sync and async handlers mixed, with
 /// bodies. The answers are in order.
 fn pipelining(mode: Mode) {
-    let s = Server::start(mode, "routes.mjs", &[]);
+    let s = Server::start(mode, "routes.mjs");
     let mut c = s.connect();
     for count in [5, 40] {
         let all = (0..count)
@@ -465,7 +472,7 @@ fn pattern(n: usize) -> Vec<u8> {
 }
 
 fn body_by_length(mode: Mode) {
-    let s = Server::start(mode, "routes.mjs", &[]);
+    let s = Server::start(mode, "routes.mjs");
     let mut c = s.connect();
     let big = if mode.gc_stress.is_some() {
         900
@@ -496,7 +503,7 @@ fn e3_a_body_with_content_length() {
 }
 
 fn chunked_body(mode: Mode) {
-    let s = Server::start(mode, "routes.mjs", &[]);
+    let s = Server::start(mode, "routes.mjs");
     let mut c = s.connect();
     c.send("POST /echo HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r");
     c.send("\n1;x=y\r\n \r\n");
@@ -541,7 +548,7 @@ fn e5_head_and_e6_not_found() {
 }
 
 fn async_handlers(mode: Mode) {
-    let s = Server::start(mode, "routes.mjs", &[]);
+    let s = Server::start(mode, "routes.mjs");
     let mut c = s.connect();
     for name in ["timer", "ready", "micro", "tick", "thenable"] {
         let a = c.get(&format!("/{name}"));
@@ -592,7 +599,7 @@ fn errors(mode: Mode) {
             "the Response cannot be sent: TypeError: Response body object should not be disturbed or locked",
         ),
     ];
-    let s = Server::start(mode, "routes.mjs", &[]);
+    let s = Server::start(mode, "routes.mjs");
     let mut c = s.connect();
     for (path, _) in cases {
         let a = c.get(path);
@@ -944,7 +951,7 @@ fn e13_limits() {
 
 #[test]
 fn e13_the_body_cap_option() {
-    let s = Server::start(PLAIN, "routes.mjs", &["{\"maxBodyBytes\":10}"]);
+    let s = Server::with_options(PLAIN, "routes.mjs", "{\"maxBodyBytes\":10}");
     let mut c = s.connect();
     assert_eq!(c.post("/text", b"0123456789").text(), "0123456789");
     drop(c);
@@ -1015,7 +1022,7 @@ fn e14_bad_requests() {
 #[test]
 fn e15_the_header_and_idle_timers() {
     // The header timer: a head, and a body, that does not come in time.
-    let s = Server::start(PLAIN, "routes.mjs", &["{\"headerTimeoutMs\":300}"]);
+    let s = Server::with_options(PLAIN, "routes.mjs", "{\"headerTimeoutMs\":300}");
     for part in [
         "GET /hi HTTP/1.1\r\nHo",
         "POST /text HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\na",
@@ -1032,7 +1039,7 @@ fn e15_the_header_and_idle_timers() {
     // The idle timer closes with no bytes: before the first request and after an answer. A
     // request in flight has no timer.
     let options = "{\"idleTimeoutMs\":300,\"headerTimeoutMs\":300}";
-    let s = Server::start(PLAIN, "routes.mjs", &[options]);
+    let s = Server::with_options(PLAIN, "routes.mjs", options);
     let t0 = Instant::now();
     let mut c = s.connect();
     c.at_eof();
@@ -1050,7 +1057,7 @@ fn e15_the_header_and_idle_timers() {
 /// `stop()`: no new connection; an idle one closes; a request in flight gets its answer, which
 /// says `Connection: close`; then the process ends.
 fn clean_stop(mode: Mode) {
-    let s = Server::start(mode, "routes.mjs", &[]);
+    let s = Server::start(mode, "routes.mjs");
     let mut idle = s.connect();
     assert_eq!(idle.get("/hi").text(), "Hi");
     let mut waits = s.connect();
@@ -1186,6 +1193,46 @@ fn e17_a_bad_port() {
     );
 }
 
+// ---- GC stress (E22) ---------------------------------------------------------------------------
+
+/// A collection before every n-th allocation, with the heap verifier (the constants of
+/// `tests/e2e.rs`: a debug build is slow).
+const STRESS: Mode = Mode {
+    gc_stress: Some(if cfg!(debug_assertions) { 4 } else { 1 }),
+};
+
+#[test]
+fn e22_gc_stress_keep_alive_and_pipelining() {
+    keep_alive(STRESS);
+    pipelining(STRESS);
+}
+
+#[test]
+fn e22_gc_stress_bodies() {
+    body_by_length(STRESS);
+    chunked_body(STRESS);
+}
+
+#[test]
+fn e22_gc_stress_async_handlers() {
+    async_handlers(STRESS);
+}
+
+#[test]
+fn e22_gc_stress_errors() {
+    errors(STRESS);
+}
+
+#[test]
+fn e22_gc_stress_a_clean_stop() {
+    clean_stop(STRESS);
+}
+
+#[test]
+fn e22_gc_stress_the_bench_app() {
+    bench_app(STRESS);
+}
+
 // ---- the bench app (E20, E21) ------------------------------------------------------------------
 
 /// `JSON.stringify` of a string of Latin-1 chars.
@@ -1242,7 +1289,7 @@ fn bench_app(mode: Mode) {
         .filter(|l| !l.starts_with('#'))
         .collect::<Vec<&str>>();
     assert_eq!(lines.len(), 26, "/health, 20 routes, HR1 to HR5");
-    let s = Server::start(mode, "bench-serve.mjs", &[]);
+    let s = Server::start(mode, "bench-serve.mjs");
     let mut kept = s.connect();
     for line in lines {
         let f = line.split('\t').collect::<Vec<&str>>();
