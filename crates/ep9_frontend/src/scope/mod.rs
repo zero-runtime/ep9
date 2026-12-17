@@ -640,7 +640,7 @@ pub(crate) enum ImplicitRef {
 
 /// The scope description of one source text. Plain Rust data: no GC object, no oxc type.
 /// All ids index the vectors. The same source and options always give an equal value (H2).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScopeAnalysis {
     names: Vec<Box<str>>,
     functions: Vec<FunctionInfo>,
@@ -658,7 +658,13 @@ pub struct ScopeAnalysis {
     /// they are static, from the `EvalContext`. A `#x` reference of the eval code that no class
     /// of the eval code declares resolves `Dynamic`, and BytecodeGen compiles it by this kind.
     caller_private: Vec<(Box<str>, PrivateKind, bool)>,
+    /// The synthetic bindings (`#.brand`, `#.set-x`, ...) of every class scope, sorted by scope
+    /// and name text, for [`ScopeAnalysis::class_slot`].
+    class_slots: Vec<(ScopeId, BindingId)>,
 }
+
+/// The start of the names of the synthetic class bindings (D2). No source text can spell one.
+pub(crate) const SYNTHETIC: &str = "#.";
 
 const NONE: u32 = u32::MAX;
 
@@ -676,6 +682,40 @@ impl ScopeAnalysis {
             .iter()
             .find(|(n, _, _)| &**n == name)
             .map(|&(_, kind, is_static)| (kind, is_static))
+    }
+
+    /// Fills `class_slots`. The sort is stable: of two bindings with one name the first one
+    /// of the scope stays first.
+    fn index_class_slots(&mut self) {
+        let mut slots: Vec<(ScopeId, BindingId)> = Vec::new();
+        for (i, s) in self.scopes.iter().enumerate() {
+            if s.kind != ScopeKind::Class {
+                continue;
+            }
+            for &b in &s.bindings {
+                if self.binding_text(b).starts_with(SYNTHETIC) {
+                    slots.push((ScopeId::of(i), b));
+                }
+            }
+        }
+        slots.sort_by(|a, b| (a.0, self.binding_text(a.1)).cmp(&(b.0, self.binding_text(b.1))));
+        self.class_slots = slots;
+    }
+
+    fn binding_text(&self, b: BindingId) -> &str {
+        self.name(self.binding(b).name)
+    }
+
+    /// The first binding of class scope `scope` with the synthetic name `name` (`#.brand`,
+    /// `#.set-x`, ...).
+    #[must_use]
+    pub(crate) fn class_slot(&self, scope: ScopeId, name: &str) -> Option<BindingId> {
+        debug_assert!(name.starts_with(SYNTHETIC), "{name}");
+        let i = self
+            .class_slots
+            .partition_point(|&(s, b)| (s, self.binding_text(b)) < (scope, name));
+        let &(s, b) = self.class_slots.get(i)?;
+        (s == scope && self.binding_text(b) == name).then_some(b)
     }
 
     /// Functions by id. `functions()[0]` is the script or module.
@@ -850,7 +890,9 @@ fn analyze_full(
     }
     builder.resolve(eval);
     builder.allocate();
-    Ok(builder.finish())
+    let mut analysis = builder.finish();
+    analysis.index_class_slots();
+    Ok(analysis)
 }
 
 impl fmt::Display for ScopeAnalysis {

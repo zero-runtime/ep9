@@ -209,7 +209,7 @@ impl<'a> Builder<'a> {
             implicit: self.implicit,
             function_at: self.function_at,
             synthetic_blocks: self.synthetic_blocks,
-            caller_private: Vec::new(),
+            ..ScopeAnalysis::default()
         }
     }
 
