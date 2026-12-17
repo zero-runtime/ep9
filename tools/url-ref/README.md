@@ -1675,7 +1675,8 @@ R39 ticket A-3 (route ARCH-PERF-TOOLCHAIN, RA-2 layer 2; R39 section 2.4 forms B
 H40 hook HH-10 "host fast forms") cuts 2 pieces of host work out of `n.parse` and `n.update`, each
 with a new `Cx` method of `ep9_vm` (H20 part 2). Every number is "provisional (no gate host)". The
 hosts are ep9-x64 and ep9-arm64 (the orchestrator's VM jobs, never the Mac, never inside a gate
-window). The read goes in a section after this one, written after its data.
+window). The 2 reads are at the end of this section. B-2 failed its keep rule in the first read and is
+reverted (f313004b): the B-2 words below describe that read, and `ep9_vm` has no such method now.
 
 ```text
  lib/url.js  href = n.parse(input, base, urlComponents)        urlComponents = [0 x 9]
@@ -1739,3 +1740,28 @@ median is at least 0, "short" when the median is below 0 and the interval reache
 when the whole interval is below 0. net d (href fall minus share9 less the numbers of vN) is
 information. The job is `vm-a3-job.sh` and the run script `run-a3.sh` (the orchestrator's, outside
 the repo); every number is provisional (no gate host).
+
+### The 2 reads (rows BOUNDARY-VM-READ and BOUNDARY-VM-CONFIRM-READ)
+
+The first read (`vm-a3-job.sh vm`, head 8df89569, 2026-12-16) had v0 base, v1 B-1, v2 B-2 and v3 the
+index fix of B-1. The confirm read (`vm-a3-job.sh confirm`, head e24c9990, 2026-12-17) has v0 base
+and v1 B-1 with its fix. Each ran once on ep9-x64 and once on ep9-arm64, rc 0. The confirm read,
+ns per URL, median [95% interval], 31 paired rounds, copied from the 2 summaries; every number is
+provisional (no gate host):
+
+| Item | ep9-x64 | ep9-arm64 |
+|---|---|---|
+| share9: the 9 numbers on v0 | 61.4 [59.7-63.6] | 100.4 [100.1-100.7] |
+| the 9 numbers on v1 (one call) | 32.7 [31.7-33.5] | 39.8 [39.4-40.2] |
+| href fall v0 -> v1 | 38.1 [29.6-44.0] | 55.1 [52.1-59.5] |
+| the ticket word: d = href fall - share9 | -24.3 [-31.9--18.9]: not met | -45.6 [-48.0--41.2]: not met |
+| net d (information) | 8.9 [1.0-12.6]: met | -5.6 [-9.3--1.1]: not met |
+| `new URL(s).href`, v1 / v0 | 0.9500 [0.9433-0.9600] | 0.9464 [0.9425-0.9495] |
+| ep9rt / node `--jitless`, v0 | 1.1770 [1.1666-1.1857] | 0.9358 [0.9306-0.9455] |
+| ep9rt / node `--jitless`, v1 | 1.1199 [1.1075-1.1310] | 0.8914 [0.8806-0.8947] |
+| WPT url (information-grade shim), v0 and v1 | 4783 of 4854 PASS, equal | 4783 of 4854 PASS, equal |
+
+- B-1 stays: K1 and K2 hold on both hosts in both reads. B-2 is gone: in the first read its step
+  cell s4n did not fall on ep9-x64 (-1.2 [-2.1-0.2]).
+- The ticket word is **not met** on both hosts, in both reads: share9 is the whole cost of the 9
+  numbers, and one call still writes them. The ticket is closed with that word.
