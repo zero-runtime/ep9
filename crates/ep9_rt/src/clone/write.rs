@@ -755,7 +755,7 @@ pub(crate) fn index_of<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<
 }
 
 /// The bytes `0..len` of the ArrayBuffer `b`, 4 at a time (no bulk read in the public API:
-/// HH-10).
+/// route W6-HOOKS).
 pub(crate) fn read_bytes<'s>(
     cx: &mut Cx<'s>,
     b: Local<'s, JsObject>,

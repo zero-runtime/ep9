@@ -16,7 +16,7 @@
 //   node speed.mjs summary [--meta FILE] [--sets DIR] [--sa FILE] [--ir FILE] [--dhat FILE]
 //                          [--sblist FILE] [--sb FILE] [--bw FILE] [--split FILE]
 //                          [--residual FILE] [--classes FILE --variant-kind vK=KIND ...]
-//                          --txt FILE --json FILE
+//                          [--vm FILE --variant-kind vK=KIND ...] --txt FILE --json FILE
 //
 // sa (aim S-A). Sides: ep9_url (urlbench run) and each ada build (ada_ref bench). A round runs
 // every set (DS1-DS4 of sets.tsv) on every side, one process each, with the set on stdin; the
@@ -55,7 +55,13 @@
 // changes with their P2 words; the A-2 classes read (--classes: a cells run of the url.js variants
 // v0..vN, each kind given by --variant-kind vK=KIND; R39 ticket A-2 phase P2): per change the
 // falls of the API steps against the twin bounds (the d words), K1, K2 and the keep word, the
-// total, S-B per variant and its fall.
+// total, S-B per variant and its fall; the A-3 read (--vm: a cells run of the engine variants
+// v0..vN, ep9rt --features url-bench builds of the A-3 commits, each kind given by --variant-kind
+// vK=KIND, KIND B-1, B-2 or fix; R39 ticket A-3; README "The A-3 boundary VM read"): share9 = s4 -
+// s4n on v0 (the cost of the 9 numbers), per change the falls of the cells, d = href fall - share9
+// for B-1, K1 (the target cell falls: B-1 href, B-2 s4n), K2 (no API cell rises, paired) and the
+// keep word, the total (the ticket word) and its net d, S-B per variant and its fall. --classes
+// and --vm are 2 reads: a summary takes one of them.
 // Route URL-PARSE-SPEED adds its done line: S-A' (the block of ada-4.1.1, BAR_COMPARATOR) gets
 // the bar word (every set median and the geomean median at most 1.00) next to the S-A aim word,
 // which stays as information; S-C gets the ds4 word (ep9_url heap blocks per entry at most
@@ -96,10 +102,13 @@ export const STEP_MODES = ["s1", "s2", "s3", "s4"];
 /** The modes of the A-2 probes (R39 ticket A-2; url-new.js header; README "The A-2 residual and
  * class reads"). */
 export const A2_MODES = ["j6", "j7", "j8", "j9", "j10", "j11", "j12", "j13", "j14", "j15", "j16"];
+/** The step of the A-3 read (R39 ticket A-3; url-new.js header; README "The A-3 boundary VM
+ * read"): s4n = s4 without the 9 numbers (ep9rt --features url-bench only). */
+export const A3_MODES = ["s4n"];
 /** Every mode that needs the bench host functions (an engine with no bench global exits 2). */
-export const BENCH_MODES = [...STEP_MODES, "j8", "j9", "j10", "j16"];
+export const BENCH_MODES = [...STEP_MODES, "j8", "j9", "j10", "j16", "s4n"];
 /** Every mode that cells takes. */
-export const ALL_MODES = [...MODES, ...SPLIT_MODES, ...A2_MODES];
+export const ALL_MODES = [...MODES, ...SPLIT_MODES, ...A2_MODES, ...A3_MODES];
 /** What each A-2 mode isolates (url-new.js header). */
 export const A2_WHAT = {
   j6: "U1 = j6 - j1: a cold construct of a dictionary-mode class, against j1's IC hit",
@@ -1037,6 +1046,133 @@ export function analyzeClasses(cells, { kinds = {}, comparator = "node-jitless",
   return { variants: want, kinds: { v0: "base", ...Object.fromEntries(Object.entries(kindOf).map(([v, p]) => [v, p.join("+")])) }, comparator, defaultEngine, cells: cellOf, steps, changes, total, sb, sbFall, benchCheck };
 }
 
+/** The kinds of an A-3 variant (R39 ticket A-3): the target cell of K1 (the cell whose fall the
+ * change must show) and the bound of its d (B-1 only: the 9 numbers that it cuts, share9 on v0).
+ * fix: a fix commit that changes engine code after B-2; it has no target and no bound (its
+ * change is information) and counts in the total. */
+export const VM_KINDS = {
+  "B-1": { target: "href", bound: "s4 - s4n (v0)" },
+  "B-2": { target: "s4n", bound: null },
+  fix: { target: null, bound: null },
+};
+/** The cells every variant runs in an A-3 read, and the API cells of its K2. */
+export const VM_CELLS = ["loop", "canparse", "new", "href", "s3", "s4", "s4n"];
+export const VM_API = ["loop", "canparse", "new", "href"];
+
+/** The A-3 read of a cells run (R39 ticket A-3; README "The A-3 boundary VM read"). Engines
+ * v0..vN are ep9rt --features url-bench builds of the A-3 commits (v0 the base engine, vk after
+ * the k-th commit of kind `kinds.vk`: B-1, B-2, fix, or a "+" join for a confirm variant). The
+ * rules of analyzeClasses: each value per round from the raw ns paired by round id
+ * (splitSeries), divided by passes x urls once at the end, then its median and 95% interval
+ * (medianInterval) or its verdict (stats.mjs). share9 = s4 - s4n on v0 (the 9 numbers of the
+ * base); hrefStep = s4n - s3 on v0 (information); numbers[vk] = s4 - s4n on vk. Per change k:
+ * the fall v(k-1) - vk of each VM_CELLS cell; d = href fall - share9 when B-1 is a part (dWord),
+ * else "no bound"; carry = href fall - s4 fall (information); K1: the fall of each part's target
+ * cell has its interval above 0 (null with "information" for fix alone); K2: no VM_API cell has a
+ * paired fall whose interval is wholly below 0 (a measured rise); the keep word ("revert" when K1
+ * or K2 fails on the numbers there are, the A-2 rule). The total: the same from v0 to vN with
+ * every part; its d is the ticket word; net.d = href fall - (share9 - numbers[vN]) (information).
+ * sb, sbFall and benchCheck as analyzeClasses. UsageError when the variant engines are not
+ * exactly v0..vN (N >= 1), when v0 has a kind, when a vk (k >= 1) has none or an unknown one
+ * (VM_KINDS, "+" joins, no repeat), or when a kind other than fix is in 2 variants. */
+export function analyzeVm(cells, { kinds = {}, comparator = "node-jitless", defaultEngine = "ep9rt-default" } = {}) {
+  const names = cells.engines.map((e) => e.name);
+  const vs = names.filter((x) => /^v\d+$/.test(x));
+  const want = vs.map((_, k) => `v${k}`);
+  if (vs.length < 2 || !want.every((w) => vs.includes(w))) throw new UsageError(`the variant engines must be v0..vN with N >= 1, got ${vs.join(", ") || "none"}`);
+  const N = vs.length - 1;
+  if ("v0" in kinds) throw new UsageError("--variant-kind v0: v0 is the base engine and has no kind");
+  for (const v of Object.keys(kinds)) if (!want.includes(v)) throw new UsageError(`--variant-kind ${v}: not a variant engine of the run (v0..v${N})`);
+  const kindOf = {};
+  const seenIn = {};
+  for (let k = 1; k <= N; k++) {
+    const kind = kinds[`v${k}`];
+    if (kind === undefined) throw new UsageError(`--variant-kind: v${k} has no kind`);
+    const parts = kind.split("+");
+    if (parts.some((p) => !(p in VM_KINDS)) || new Set(parts).size !== parts.length) {
+      throw new UsageError(`--variant-kind v${k}=${kind}: a kind is ${Object.keys(VM_KINDS).join(", ")}, or several of them joined by + (no repeat)`);
+    }
+    for (const p of parts) {
+      if (p === "fix") continue;
+      if (p in seenIn) throw new UsageError(`--variant-kind v${k}=${kind}: ${p} is also the kind of ${seenIn[p]} (one variant per form: its words would read 2 changes)`);
+      seenIn[p] = `v${k}`;
+    }
+    kindOf[`v${k}`] = parts;
+  }
+  const per = cells.passes * cells.urls;
+  const t = (engine, m) => splitSeries(cells, engine, m);
+  const op = (f, ...xs) => (xs.every(Boolean) ? xs[0].map((_, r) => f(...xs.map((x) => x[r]))) : null);
+  const minus = (a, b) => op((x, y) => x - y, a, b);
+  const mi = (xs) => (xs ? medianInterval(xs.map((x) => x / per)) : null);
+  const share9S = minus(t("v0", "s4"), t("v0", "s4n"));
+  const share9 = mi(share9S);
+  const hrefStep = mi(minus(t("v0", "s4n"), t("v0", "s3")));
+  const numbersS = Object.fromEntries(want.map((v) => [v, minus(t(v, "s4"), t(v, "s4n"))]));
+  const numbers = Object.fromEntries(want.map((v) => [v, mi(numbersS[v])]));
+  const cellOf = {};
+  for (const e of names) cellOf[e] = Object.fromEntries(cells.modes.map((m) => [m, mi(t(e, m))]));
+  const change = (from, to, parts) => {
+    const fallS = Object.fromEntries(VM_CELLS.map((m) => [m, minus(t(from, m), t(to, m))]));
+    const fall = Object.fromEntries(VM_CELLS.map((m) => [m, mi(fallS[m])]));
+    const b1 = parts.includes("B-1");
+    const dv = b1 ? mi(minus(fallS.href, share9S)) : null;
+    const d = { v: dv, word: dWord(dv, b1) };
+    const carry = mi(minus(fallS.href, fallS.s4));
+    const targets = parts.map((p) => VM_KINDS[p].target).filter(Boolean);
+    const k1 = targets.map((m) => (fall[m]?.interval ? fall[m].interval[0] > 0 : null));
+    const info = targets.length === 0;
+    const K1 = info ? null : k1.includes(false) ? false : k1.includes(null) ? null : true;
+    const rises = [];
+    const missing = [];
+    for (const m of VM_API) {
+      if (!fall[m]?.interval) missing.push(m);
+      else if (fall[m].interval[1] < 0) rises.push(m);
+    }
+    // A rise that is measured fails K2 even when another cell has no number (the A-2 rule).
+    const K2 = rises.length ? false : missing.length ? null : true;
+    const noNumber = [...(!info && K1 === null ? targets.filter((m, i) => k1[i] === null).map((m) => `${m} fall`) : []), ...missing];
+    let word;
+    if (K1 === false || K2 === false) {
+      const failed = [
+        ...(K1 === false ? [`K1: the ${targets.filter((m, i) => k1[i] === false).join(", ")} fall's interval is not above 0`] : []),
+        ...(K2 === false ? [`K2: ${rises.join(", ")} rose (the paired fall's interval is below 0)`] : []),
+      ];
+      word = `revert (K1 or K2 failed: ${failed.join("; ")}${noNumber.length ? `; no number or no interval for: ${noNumber.join(", ")}` : ""})`;
+    } else if (info) word = "information (fix)";
+    else if (K1 === null || K2 === null) word = `no word (no number or no interval for: ${noNumber.join(", ")})`;
+    else word = "keep (K1, K2)";
+    return { from, to, kind: parts.join("+"), fall, d, carry, numbers: numbers[to], K1: { ok: K1, targets, information: info }, K2: { ok: K2, rises, missing }, word, fallS };
+  };
+  const strip = ({ fallS: _f, ...c }) => c;
+  const changes = [];
+  for (let k = 1; k <= N; k++) changes.push(strip(change(`v${k - 1}`, `v${k}`, kindOf[`v${k}`])));
+  const allParts = want.slice(1).flatMap((v) => kindOf[v]);
+  const totalFull = change("v0", `v${N}`, [...new Set(allParts)]);
+  const netV = allParts.includes("B-1") ? mi(minus(totalFull.fallS.href, minus(share9S, numbersS[`v${N}`]))) : null;
+  const total = { ...strip(totalFull), net: { v: netV, word: dWord(netV, allParts.includes("B-1")) } };
+  const href = (e) => t(e, "href");
+  const sb = {};
+  for (const v of want) sb[v] = href(v) && href(comparator) ? verdict(op((x, y) => x / y, href(v), href(comparator)), AIM_LINE) : null;
+  const fallV = href(`v${N}`) && href("v0") ? verdict(op((x, y) => x / y, href(`v${N}`), href("v0")), 1) : null;
+  const sbFall = fallV ? { ...fallV, word: fallV.interval ? (fallV.interval[1] < 1 ? "falls" : "does not fall") : "no word (too few rounds)" } : null;
+  const benchCheck = href(defaultEngine) && href(`v${N}`) ? verdict(op((x, y) => x / y, href(defaultEngine), href(`v${N}`)), 1) : null;
+  return {
+    variants: want,
+    kinds: { v0: "base", ...Object.fromEntries(Object.entries(kindOf).map(([v, p]) => [v, p.join("+")])) },
+    comparator,
+    defaultEngine,
+    cells: cellOf,
+    share9,
+    hrefStep,
+    numbers,
+    changes,
+    total,
+    sb,
+    sbFall,
+    benchCheck,
+  };
+}
+
 // ---- summary ----
 
 const f4 = (x) => (x == null ? "-" : x.toFixed(4));
@@ -1159,7 +1295,50 @@ export function classesLines(cells, a) {
   return L;
 }
 
-export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw, split, residual, classes, variantKind = [] }) {
+/** The text lines of the A-3 block (summarize; the README "The A-3 boundary VM read" form): the
+ * head, share9 and the href step, one line per change with its keep word, the total with the
+ * ticket word and net d, S-B per variant and its fall, the bench build check, the cells, the
+ * REFUSED and FAILED lines. */
+export function vmLines(cells, a) {
+  const L = [];
+  const vText = (v) => (v ? `${f1(v.median)} ${iv(v, f1)}` : "-");
+  const m1 = (v) => (v ? f1(v.median) : "-");
+  const k1Text = (c) => (c.K1.information ? "information" : c.K1.ok === null ? "no word" : c.K1.ok ? "yes" : "no");
+  const k2Text = (c) => (c.K2.ok === null ? `no word (no number: ${c.K2.missing.join(", ")})` : c.K2.ok ? "ok" : `rose: ${c.K2.rises.join(", ")}${c.K2.missing.length ? `; no number: ${c.K2.missing.join(", ")}` : ""}`);
+  L.push(`A-3 read (R39 ticket A-3; README "The A-3 boundary VM read"), ns per URL, median [95% interval], paired by round; ${LABEL}`);
+  L.push(`  run: ${cells.rounds} paired rounds (+${cells.warmup_rounds} warm-up), ${cells.passes} timed passes per run, ${cells.urls} URLs; variants (ep9rt --features url-bench, one build per commit): ${a.variants.map((v) => `${v} ${a.kinds[v]}`).join("; ")}`);
+  L.push(`  the 9 numbers on v0: share9 = s4 - s4n ${vText(a.share9)}; the href step s4n - s3 ${vText(a.hrefStep)} (information)`);
+  const line = (c, head) => {
+    const parts = c.kind.split("+");
+    const t = [];
+    if (parts.includes("B-1")) {
+      t.push(`href fall ${vText(c.fall.href)} vs share9 ${m1(a.share9)}: d ${vText(c.d.v)} ${c.d.word}`);
+      t.push(`s4 fall ${m1(c.fall.s4)}`, `numbers ${c.to} ${m1(c.numbers)}`, `carry ${m1(c.carry)}`);
+    }
+    if (parts.includes("B-2")) t.push(`s4n fall ${vText(c.fall.s4n)}`);
+    if (!parts.includes("B-1")) t.push(`href fall ${vText(c.fall.href)}`);
+    if (parts.includes("fix") && !parts.includes("B-2")) t.push(`s4n fall ${vText(c.fall.s4n)}`);
+    L.push(`${head}: ${t.join("; ")}; K1 ${k1Text(c)}, K2 ${k2Text(c)}: ${c.word}`);
+    L.push(`    cell falls (${c.from} - ${c.to}): ${VM_CELLS.map((m) => `${m} ${vText(c.fall[m])}`).join("; ")}`);
+  };
+  for (const c of a.changes) line(c, `  ${c.from} -> ${c.to} ${c.kind}`);
+  const T = a.total;
+  L.push(`  total ${T.from} -> ${T.to} (${T.kind}): href fall ${vText(T.fall.href)} vs share9 ${m1(a.share9)}: d ${vText(T.d.v)} ${T.d.word} (the ticket word); net d ${vText(T.net.v)} ${T.net.word} (information: share9 less the numbers of ${T.to}, ${m1(T.numbers)}); K1 ${k1Text(T)}, K2 ${k2Text(T)}: ${T.word}`);
+  L.push(`    cell falls (${T.from} - ${T.to}): ${VM_CELLS.map((m) => `${m} ${vText(T.fall[m])}`).join("; ")}`);
+  L.push(`  S-B ep9rt / ${a.comparator}: ${a.variants.map((v) => `${v} ${a.sb[v] ? ratioText(a.sb[v]) : "-"}`).join(", ")}; ${T.to} / v0 ${a.sbFall ? `${ratioText(a.sbFall)} ${a.sbFall.word}` : "-"}`);
+  L.push(`  default build href / ${T.to} href ${a.benchCheck ? ratioText(a.benchCheck) : "-"} (information)`);
+  const engines = [...a.variants, a.comparator, a.defaultEngine].filter((e) => e in a.cells);
+  L.push(`  cells            ${VM_CELLS.map((m) => m.padEnd(22)).join(" ")}`.trimEnd());
+  for (const e of engines) L.push(`    ${e.padEnd(14)} ${VM_CELLS.map((m) => (cells.modes.includes(m) && a.cells[e][m] ? vText(a.cells[e][m]) : "-").padEnd(22)).join(" ")}`.trimEnd());
+  L.push(`  numbers per variant (s4 - s4n): ${a.variants.map((v) => `${v} ${vText(a.numbers[v])}`).join("; ")}`);
+  L.push("  rule: keep a change when K1, K2, K3 (WPT url) and K4 (the VM tests) hold on both hosts; the total's d is the ticket word (met when its median is at least 0)");
+  for (const [k, why] of Object.entries(cells.refused ?? {})) L.push(`  REFUSED ${k}: ${why}`);
+  for (const [k, why] of Object.entries(cells.failed ?? {})) L.push(`  FAILED ${k}: ${why}`);
+  return L;
+}
+
+export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw, split, residual, classes, vm, variantKind = [] }) {
+  if (classes && vm) throw new UsageError("summary takes --classes or --vm, not both (2 reads; --variant-kind names the variants of one)");
   const L = [`URL-SPEED summary: research 38 section 10, phase U5c. Every number below: ${LABEL}.`, ...meta];
   const json = { schema: SCHEMA, kind: "summary", label: LABEL, meta };
   if (sa) {
@@ -1255,6 +1434,11 @@ export function summarize({ meta = [], sa, ir, dhat, sblist, sb, bw, split, resi
     json.classes = a;
     L.push("", ...classesLines(classes, a));
   }
+  if (vm) {
+    const a = analyzeVm(vm, { kinds: parseVariantKinds(variantKind) });
+    json.vm = a;
+    L.push("", ...vmLines(vm, a));
+  }
   if (dhat) {
     json.dhat = dhat.rows;
     L.push("", "S-C  heap allocations per entry: DHAT, (blocks at 2a passes - blocks at a passes) / (a x entries)");
@@ -1326,7 +1510,7 @@ async function main(argv) {
     case "summary": {
       need(o, "txt", "json");
       const meta = o.meta ? readFileSync(o.meta, "utf8").trim().split("\n") : [];
-      const s = summarize({ meta, sa: readJson(o.sa), ir: readJson(o.ir), dhat: readJson(o.dhat), sblist: readJson(o.sblist), sb: readJson(o.sb), bw: readJson(o.bw), split: readJson(o.split), residual: readJson(o.residual), classes: readJson(o.classes), variantKind: o.variantKind });
+      const s = summarize({ meta, sa: readJson(o.sa), ir: readJson(o.ir), dhat: readJson(o.dhat), sblist: readJson(o.sblist), sb: readJson(o.sb), bw: readJson(o.bw), split: readJson(o.split), residual: readJson(o.residual), classes: readJson(o.classes), vm: readJson(o.vm), variantKind: o.variantKind });
       writeFileSync(o.txt, s.text);
       writeFileSync(o.json, JSON.stringify(s.json, null, 1) + "\n");
       process.stdout.write(s.text);

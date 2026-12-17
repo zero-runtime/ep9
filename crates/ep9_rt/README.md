@@ -383,8 +383,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   node's text. [2026-12-14: this gap is closed: `console.log` and `util.inspect` call the `util.inspect.custom` method of an encoder and a decoder (`node/inspect.rs`, map M4 S4 RT-NODE-B).]
 - Speed: the public `ep9_vm` API has no bulk byte read or write. A host call moves at most 8
   bytes (`get_value_from_buffer` and `set_value_in_buffer` with Float64; a NaN word is 2
-  Uint32 moves), so `encode` and `decode` cost one host call per 8 bytes (route W6-HOOKS,
-  HH-10: a bulk byte hook).
+  Uint32 moves), so `encode` and `decode` cost one host call per 8 bytes (route W6-HOOKS:
+  a bulk byte hook).
 
 ## Stage 3 rules
 
@@ -670,7 +670,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   - The text of a Proxy is `[object Array]` or `#<Object>` by IsArray; node describes the
     target (`#<Map>` for a Proxy of a Map; no public read of the target).
   - ArrayBuffer bytes move 4 per call (`get_value_from_buffer`, `set_value_in_buffer`; no bulk
-    byte API: HH-10). Speed only.
+    byte API). Speed only.
 - Other gaps (G): `new structuredClone()` throws (a built-in closure is no constructor; node's
   is a JS function); the text of a native function uses its `name` property; a Number is `I`
   when its value is an int32 (V8: when it is a Smi; a V8 double-kind array writes `N`, which

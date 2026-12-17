@@ -1552,3 +1552,542 @@ fn dense_shift_stops_at_a_hole_past_its_first_chunk() {
         assert_eq!(got[0].2, N - 1);
     });
 }
+
+// ---- R39 ticket A-3 P0: the set_index loop of 9 numbers on each holder form ----------------
+
+/// 9 int32 numbers (a URL with a port, a search and a hash), and 9 with 3 OMITTED (doubles).
+const INT9: [f64; 9] = [5.0, 7.0, 7.0, 8.0, 8080.0, 13.0, 15.0, 17.0, 0.0];
+const OMIT9: [f64; 9] = [
+    6.0,
+    8.0,
+    8.0,
+    19.0,
+    4_294_967_295.0,
+    19.0,
+    4_294_967_295.0,
+    4_294_967_295.0,
+    2.0,
+];
+
+/// The holder forms of the 9 numbers, in the order of [`holder_form`] and [`P0_OUTCOMES`].
+const HOLDER_FORMS: [&str; 14] = [
+    "PACKED_INT32",
+    "PACKED_DOUBLE",
+    "PACKED_ELEMENTS",
+    "holey, no hole",
+    "a hole at 3",
+    "short",
+    "not extensible",
+    "sealed",
+    "frozen",
+    "index 5 read-only",
+    "a prototype",
+    "a plain object",
+    "a proxy of an Array with a set trap",
+    "the human fast paths off",
+];
+
+/// The form of [`HOLDER_FORMS`] whose write runs with the human fast paths off.
+const FAST_OFF_FORM: usize = 13;
+
+/// The base's outcome ([`outcome`]) of the `set_index` loop on each holder form: INT9, OMIT9.
+const P0_OUTCOMES: [[&str; 2]; 14] = [
+    [
+        "5,7,7,8,8080,13,15,17,0 len 9 kind 0 | ok",
+        "6,8,8,19,4294967295,19,4294967295,4294967295,2 len 9 kind 2 | ok",
+    ],
+    [
+        "5,7,7,8,8080,13,15,17,0 len 9 kind 2 | ok",
+        "6,8,8,19,4294967295,19,4294967295,4294967295,2 len 9 kind 2 | ok",
+    ],
+    [
+        "5,7,7,8,8080,13,15,17,0 len 9 kind 4 | ok",
+        "6,8,8,19,4294967295,19,4294967295,4294967295,2 len 9 kind 4 | ok",
+    ],
+    [
+        "5,7,7,8,8080,13,15,17,0 len 9 kind 1 | ok",
+        "6,8,8,19,4294967295,19,4294967295,4294967295,2 len 9 kind 3 | ok",
+    ],
+    [
+        "5,7,7,8,8080,13,15,17,0 len 9 kind 1 | ok",
+        "6,8,8,19,4294967295,19,4294967295,4294967295,2 len 9 kind 3 | ok",
+    ],
+    [
+        "5,7,7,8,8080,13,15,17,0 len 9 kind 0 | ok",
+        "6,8,8,19,4294967295,19,4294967295,4294967295,2 len 9 kind 2 | ok",
+    ],
+    [
+        "5,7,7,8,8080,13,15,17,0 len 9 kind 0 | ok",
+        "6,8,8,19,4294967295,19,4294967295,4294967295,2 len 9 kind 2 | ok",
+    ],
+    [
+        "5,7,7,8,8080,13,15,17,0 len 9 kind 0 | ok",
+        "6,8,8,19,4294967295,19,4294967295,4294967295,2 len 9 kind 2 | ok",
+    ],
+    [
+        "0,1,2,3,4,5,6,7,8 len 9 kind 0 | TypeError: Cannot assign to read only property '0' of object",
+        "0,1,2,3,4,5,6,7,8 len 9 kind 0 | TypeError: Cannot assign to read only property '0' of object",
+    ],
+    [
+        "5,7,7,8,8080,5,6,7,8 len 9 kind 6 | TypeError: Cannot assign to read only property '5' of object",
+        "6,8,8,19,4294967295,5,6,7,8 len 9 kind 6 | TypeError: Cannot assign to read only property '5' of object",
+    ],
+    [
+        "5,7,7,8,8080,13,15,17,0 len 9 kind 0 | ok",
+        "6,8,8,19,4294967295,19,4294967295,4294967295,2 len 9 kind 2 | ok",
+    ],
+    [
+        "5,7,7,8,8080,13,15,17,0 | ok",
+        "6,8,8,19,4294967295,19,4294967295,4294967295,2 | ok",
+    ],
+    [
+        "0,1,2,3,4,5,6,7,8 | ok | 0=5,1=7,2=7,3=8,4=8080,5=13,6=15,7=17,8=0",
+        "0,1,2,3,4,5,6,7,8 | ok | 0=6,1=8,2=8,3=19,4=4294967295,5=19,6=4294967295,7=4294967295,8=2",
+    ],
+    [
+        "5,7,7,8,8080,13,15,17,0 len 9 kind 0 | ok",
+        "6,8,8,19,4294967295,19,4294967295,4294967295,2 len 9 kind 2 | ok",
+    ],
+];
+
+/// `set` trap of the proxy holder form: logs "key=value" in [`SET_LOG`] and gives true with no
+/// store (the target stays as it was).
+fn log_trap<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let k = cx.to_rust_string(args.get(1))?;
+    let v = cx.to_rust_string(args.get(2))?;
+    SET_LOG.with(|l| l.borrow_mut().push(format!("{k}={v}")));
+    Ok(Local::boolean(true))
+}
+
+/// A fresh holder of the form `HOLDER_FORMS[form]` (Cx API and test helpers only, no builtins).
+fn holder_form<'s>(cx: &mut Cx<'s>, rt: &Runtime, form: usize) -> Local<'s, JsObject> {
+    let mut vs: [Local<'s>; 9] = core::array::from_fn(|i| Local::number(i as f64));
+    match form {
+        0 | 13 => number_array(rt, 9, 9),
+        1 => {
+            vs[0] = Local::number(0.5);
+            array_of(rt, &vs)
+        }
+        2 => {
+            vs[0] = cx.new_string("s").unwrap().value();
+            array_of(rt, &vs)
+        }
+        3 => {
+            let a = number_array(rt, 0, 9);
+            for i in 0..9u64 {
+                cx.set_index(a, i, Local::number(i as f64), true).unwrap();
+            }
+            a
+        }
+        4 => {
+            let a = number_array(rt, 9, 9);
+            assert!(cx.delete_index(a, 3, true).unwrap());
+            a
+        }
+        5 => number_array(rt, 2, 2),
+        6 => {
+            let a = number_array(rt, 9, 9);
+            cx.prevent_extensions(a).unwrap();
+            a
+        }
+        7 | 8 => {
+            let a = number_array(rt, 9, 9);
+            cx.prevent_extensions(a).unwrap();
+            assert!(cx.set_elements_integrity(a, form == 8));
+            a
+        }
+        9 => {
+            let a = number_array(rt, 9, 9);
+            let desc = PropertyDescriptor {
+                writable: Some(false),
+                ..PropertyDescriptor::default()
+            };
+            cx.define_property_or_throw(a, "5", desc).unwrap();
+            a
+        }
+        10 => {
+            let a = number_array(rt, 9, 9);
+            let _child = cx.new_object_with_proto(a);
+            a
+        }
+        11 => cx.new_object(),
+        12 => {
+            let target = number_array(rt, 9, 9);
+            let handler = cx.new_object();
+            let trap = host_fn(rt, log_trap, "set");
+            cx.set(handler, "set", trap, true).unwrap();
+            cx.proxy_create(target, handler).unwrap()
+        }
+        _ => panic!("no holder form {form}"),
+    }
+}
+
+/// A write of numbers at the indices `from..` of a holder.
+type Writer = for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, u64, &[f64]) -> JsResult<()>;
+
+/// The `set_index` loop of `ep9_rt` url.rs `write_components` at the A-3 base: Set with throw
+/// true at each index, in order; `Err` at the first throw.
+fn set_by_loop<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, from: u64, vs: &[f64]) -> JsResult<()> {
+    for (i, &d) in (0u64..).zip(vs) {
+        cx.set_index(o, from + i, Local::number(d), true)?;
+    }
+    Ok(())
+}
+
+/// The outcome of a write to the holder `o`: its values by `get_index` (an Array: `length` of
+/// them, then "len <length> kind <elements kind>"; else indices 0-8), " | ", the error ("Name:
+/// message", taken first) or "ok", and for a holder whose writes ran a trap, " | " and the trap
+/// log ([`SET_LOG`], taken).
+fn outcome<'s>(cx: &mut Cx<'s>, rt: &Runtime, o: Local<'s, JsObject>, r: JsResult<()>) -> String {
+    let err = match r {
+        Ok(()) => "ok".to_string(),
+        Err(_) => take_error(cx, rt),
+    };
+    let array = object::is_array(o.bits());
+    let n = if array {
+        u64::from(object::array_len(o.bits()))
+    } else {
+        9
+    };
+    let mut parts = Vec::new();
+    for i in 0..n.min(64) {
+        let v = cx.get_index(o, i).unwrap();
+        parts.push(match v.as_number() {
+            Some(d) if d == 0.0 && d.is_sign_negative() => "-0".to_string(),
+            _ => cx.to_rust_string(v).unwrap(),
+        });
+    }
+    let mut text = parts.join(",");
+    if array {
+        let kind = crate::elements::kind_of(o.bits());
+        text.push_str(&format!(" len {n} kind {kind}"));
+    }
+    text.push_str(" | ");
+    text.push_str(&err);
+    let log = SET_LOG.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    if !log.is_empty() {
+        text.push_str(" | ");
+        text.push_str(&log.join(","));
+    }
+    text
+}
+
+/// The outcome of `write` (from index 0) on a fresh holder of each form, with INT9 and OMIT9.
+fn holder_outcomes<'s>(cx: &mut Cx<'s>, rt: &Runtime, write: Writer) -> Vec<[String; 2]> {
+    let mut got = Vec::new();
+    for form in 0..HOLDER_FORMS.len() {
+        let mut row = [String::new(), String::new()];
+        for (text, vs) in row.iter_mut().zip([&INT9, &OMIT9]) {
+            SET_LOG.with(|l| l.borrow_mut().clear());
+            let h = holder_form(cx, rt, form);
+            let off = form == FAST_OFF_FORM;
+            if off {
+                cx.set_human_fast_paths(false);
+            }
+            let r = write(cx, h, 0, vs);
+            if off {
+                cx.set_human_fast_paths(true);
+            }
+            *text = outcome(cx, rt, h, r);
+        }
+        got.push(row);
+    }
+    got
+}
+
+/// Checks `got` against [`P0_OUTCOMES`]; on a difference, the message lists each one and the
+/// whole `got` table in the form of [`P0_OUTCOMES`].
+fn assert_p0_outcomes(got: &[[String; 2]], what: &str) {
+    let mut diffs = Vec::new();
+    for ((name, row), pinned) in HOLDER_FORMS.iter().zip(got).zip(&P0_OUTCOMES) {
+        for ((vs, g), p) in ["INT9", "OMIT9"].iter().zip(row).zip(pinned) {
+            if g != p {
+                diffs.push(format!("  {name} {vs}:\n    got  {g:?}\n    want {p:?}"));
+            }
+        }
+    }
+    let table: Vec<String> = got
+        .iter()
+        .map(|r| format!("    [\n        {:?},\n        {:?},\n    ],", r[0], r[1]))
+        .collect();
+    assert!(
+        diffs.is_empty(),
+        "{what}: {} of 28 outcomes differ:\n{}\nthe outcomes:\n{}",
+        diffs.len(),
+        diffs.join("\n"),
+        table.join("\n")
+    );
+}
+
+/// R39 ticket A-3 P0: the `set_index` loop of 9 numbers (the `write_components` of `ep9_rt`
+/// url.rs at the base) on each holder form, pinned: the values, `length`, the elements kind,
+/// the error of the first Set that fails (a frozen holder, a read-only index 5) and the trap
+/// calls of a proxy. B-1's `Cx::set_index_numbers` must give the same outcomes.
+#[test]
+fn the_set_index_loop_on_each_holder_form() {
+    with_cx(false, |cx, rt| {
+        let got = holder_outcomes(cx, rt, set_by_loop);
+        assert_p0_outcomes(&got, "the set_index loop");
+    });
+}
+
+/// The loop of [`the_set_index_loop_on_each_holder_form`] under GC stress on the forms whose
+/// OMIT9 write allocates (a kind move, a growth, a hole filled): the same outcomes, and each
+/// store passes `elements::check`.
+#[test]
+fn the_set_index_loop_under_gc_stress() {
+    with_cx(true, |cx, rt| {
+        for (form, (name, pinned)) in HOLDER_FORMS.iter().zip(&P0_OUTCOMES).enumerate().take(6) {
+            let h = holder_form(cx, rt, form);
+            let r = set_by_loop(cx, h, 0, &OMIT9);
+            crate::elements::check(h.bits()).unwrap();
+            assert_eq!(outcome(cx, rt, h, r), pinned[1], "{name}");
+        }
+    });
+}
+
+// ---- R39 ticket A-3 B-1: Cx::set_index_numbers (H40 hook HH-10) ----------------------------
+
+/// The writer of B-1: `Cx::set_index_numbers`, one call.
+fn set_by_method<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    from: u64,
+    vs: &[f64],
+) -> JsResult<()> {
+    cx.set_index_numbers(o, from, vs)
+}
+
+/// The `array-dense-set` hits since the last call (feature `fastdiff-hits`).
+#[cfg(feature = "fastdiff-hits")]
+fn dense_set_hits() -> u64 {
+    crate::call::fast_hits::take()
+        .into_iter()
+        .find(|(n, _)| *n == "array-dense-set")
+        .map_or(0, |(_, c)| c)
+}
+
+/// `Cx::set_index_numbers` gives the outcomes of the `set_index` loop ([`P0_OUTCOMES`]) on each
+/// holder form, and with feature `fastdiff-hits` takes its fast path exactly on the forms whose
+/// guards hold: PACKED_INT32, PACKED_DOUBLE, PACKED_ELEMENTS and "holey, no hole" with INT9, and
+/// PACKED_DOUBLE and PACKED_ELEMENTS with OMIT9 (PACKED_INT32 and the holey int32 form need a
+/// kind move for OMIT9; the others: a hole, an index past `length`, not extensible, sealed,
+/// frozen, DICTIONARY, a prototype, not an Array, the switch off).
+#[test]
+fn set_index_numbers_matches_the_loop_on_each_holder_form() {
+    with_cx(false, |cx, rt| {
+        let got = holder_outcomes(cx, rt, set_by_method);
+        assert_p0_outcomes(&got, "Cx::set_index_numbers");
+        #[cfg(feature = "fastdiff-hits")]
+        {
+            let mut hits = Vec::new();
+            for form in 0..HOLDER_FORMS.len() {
+                let mut row = [0u64; 2];
+                for (n, vs) in row.iter_mut().zip([&INT9, &OMIT9]) {
+                    let h = holder_form(cx, rt, form);
+                    let off = form == FAST_OFF_FORM;
+                    if off {
+                        cx.set_human_fast_paths(false);
+                    }
+                    let _ = dense_set_hits();
+                    let r = cx.set_index_numbers(h, 0, vs);
+                    *n = dense_set_hits();
+                    if off {
+                        cx.set_human_fast_paths(true);
+                    }
+                    if r.is_err() {
+                        let _ = take_error(cx, rt);
+                    }
+                    SET_LOG.with(|l| l.borrow_mut().clear());
+                }
+                hits.push(row);
+            }
+            let mut want = [[0u64; 2]; 14];
+            want[0] = [1, 0];
+            want[1] = [1, 1];
+            want[2] = [1, 1];
+            want[3] = [1, 0];
+            assert_eq!(
+                hits, want,
+                "the array-dense-set hits per form ({HOLDER_FORMS:?})"
+            );
+        }
+    });
+}
+
+/// `Cx::set_index_numbers` from an offset: only the indices `from..from + n` change; -0 and NaN
+/// go into a DOUBLE store as they are; an empty slice writes nothing; a slice past `length`
+/// takes the loop (which grows the Array).
+#[test]
+fn set_index_numbers_writes_from_an_offset_and_keeps_minus_zero_and_nan() {
+    with_cx(false, |cx, rt| {
+        #[cfg(feature = "fastdiff-hits")]
+        let _ = dense_set_hits();
+        let a = number_array(rt, 52, 52);
+        cx.set_index_numbers(a, 40, &INT9).unwrap();
+        let mut want: Vec<String> = (0..52).map(|i: u32| i.to_string()).collect();
+        for (w, v) in want[40..49].iter_mut().zip(INT9) {
+            *w = v.to_string();
+        }
+        assert_eq!(
+            store_text(cx, a),
+            format!("{} len 52 kind 0", want.join(","))
+        );
+        #[cfg(feature = "fastdiff-hits")]
+        assert_eq!(dense_set_hits(), 1, "an int32 store from 40");
+        let vs = [0.5, 1.5, 2.5].map(Local::number);
+        let d = array_of(rt, &vs);
+        cx.set_index_numbers(d, 1, &[-0.0, f64::NAN]).unwrap();
+        assert_eq!(store_text(cx, d), "0.5,-0,NaN len 3 kind 2");
+        #[cfg(feature = "fastdiff-hits")]
+        assert_eq!(dense_set_hits(), 1, "a DOUBLE store with -0 and NaN");
+        let before = store_text(cx, a);
+        cx.set_index_numbers(a, 0, &[]).unwrap();
+        assert_eq!(store_text(cx, a), before);
+        #[cfg(feature = "fastdiff-hits")]
+        assert_eq!(dense_set_hits(), 1, "an empty slice");
+        cx.set_index_numbers(a, 51, &[1.0, 2.0]).unwrap();
+        assert_eq!(object::array_len(a.bits()), 53);
+        assert!(
+            store_text(cx, a).ends_with(",1,2 len 53 kind 0"),
+            "{}",
+            store_text(cx, a)
+        );
+        #[cfg(feature = "fastdiff-hits")]
+        assert_eq!(dense_set_hits(), 0, "past length: the loop");
+        crate::elements::check(a.bits()).unwrap();
+        crate::elements::check(d.bits()).unwrap();
+    });
+}
+
+/// `Cx::set_index_numbers` under GC stress: on the first 6 holder forms INT9, then OMIT9, then
+/// INT9 again on the same holder (the outcomes of the loop: the first 2 as pinned, the third the
+/// INT9 values in the kind that OMIT9 left), each store passing `elements::check`; and a DOUBLE
+/// store of 4,000 numbers written in 445 calls of at most 9 values.
+#[test]
+fn set_index_numbers_under_gc_stress() {
+    with_cx(true, |cx, rt| {
+        for (form, (name, pinned)) in HOLDER_FORMS.iter().zip(&P0_OUTCOMES).enumerate().take(6) {
+            let h = holder_form(cx, rt, form);
+            let r = set_by_method(cx, h, 0, &INT9);
+            crate::elements::check(h.bits()).unwrap();
+            assert_eq!(outcome(cx, rt, h, r), pinned[0], "{name} INT9");
+            let r = set_by_method(cx, h, 0, &OMIT9);
+            crate::elements::check(h.bits()).unwrap();
+            assert_eq!(outcome(cx, rt, h, r), pinned[1], "{name} OMIT9");
+            let r = set_by_method(cx, h, 0, &INT9);
+            crate::elements::check(h.bits()).unwrap();
+            let kind = crate::elements::kind_of(h.bits());
+            assert_eq!(
+                outcome(cx, rt, h, r),
+                format!("5,7,7,8,8080,13,15,17,0 len 9 kind {kind} | ok"),
+                "{name} INT9 again"
+            );
+            assert!(
+                pinned[1].contains(&format!(" kind {kind} ")),
+                "{name}: the kind of OMIT9"
+            );
+        }
+        const N: u32 = 4_000;
+        let a = object::new_array(rt, 0);
+        for i in 0..N {
+            assert!(object::array_set(
+                rt,
+                a,
+                i,
+                crate::conv::num(f64::from(i) + 0.5)
+            ));
+        }
+        let a: Local<'_, JsObject> = Local::from_bits(a);
+        assert_eq!(crate::elements::kind_of(a.bits()), 2);
+        let value = |i: u32| -f64::from(i) - 0.25;
+        let mut calls = 0;
+        for from in (0..N).step_by(9) {
+            let vs: Vec<f64> = (from..(from + 9).min(N)).map(value).collect();
+            cx.set_index_numbers(a, u64::from(from), &vs).unwrap();
+            calls += 1;
+        }
+        assert_eq!(calls, 445);
+        crate::elements::check(a.bits()).unwrap();
+        assert_eq!(object::array_len(a.bits()), N);
+        for i in 0..N {
+            let v: Local<'_> =
+                Local::from_bits(object::array_get(a.bits(), i).expect("an element"));
+            assert_eq!(v.as_number(), Some(value(i)), "index {i}");
+        }
+    });
+}
+
+// ---- R39 ticket A-3, review round 1: the index range of Cx::set_index_numbers ----------------
+
+/// A fresh holder: an Array `[0, 1]`, or a plain object.
+fn array_or_object<'s>(cx: &mut Cx<'s>, rt: &Runtime, array: bool) -> Local<'s, JsObject> {
+    if array {
+        number_array(rt, 2, 2)
+    } else {
+        cx.new_object()
+    }
+}
+
+/// The own keys of `o` (`[[OwnPropertyKeys]]`) with their values: "key=value", joined by
+/// commas.
+fn own_text<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> String {
+    let ks = cx.own_property_keys(o).unwrap();
+    let mut out = Vec::new();
+    for i in 0..u64::from(object::array_len(ks.bits())) {
+        let k = cx.get_index(ks, i).unwrap();
+        let k = cx.to_rust_string(k).unwrap();
+        let v = cx.get(o, k.as_str()).unwrap();
+        out.push(format!("{k}={}", cx.to_rust_string(v).unwrap()));
+    }
+    out.join(",")
+}
+
+/// `Cx::set_index_numbers` takes each index that the `set_index` loop takes: past 2^53 - 1 and
+/// up to `u64::MAX` (the key `! ToString(𝔽(index))`, as `set_index` converts it) it gives the
+/// loop's own keys and values, on an Array and on a plain object. A run whose last index would
+/// pass `u64::MAX` has no loop form: a RangeError before the first write (no key
+/// "18446744073709552000", and no wrap to index 0).
+#[test]
+fn set_index_numbers_takes_the_indices_of_set_index() {
+    with_cx(false, |cx, rt| {
+        const SAFE: u64 = (1 << 53) - 1;
+        let runs: [(u64, &[f64]); 5] = [
+            (SAFE, &[1.0, 2.0]),
+            (SAFE - 1, &[1.0, 2.0, 3.0]),
+            (u64::MAX, &[4.0]),
+            (u64::MAX - 1, &[5.0, 6.0]),
+            (u64::MAX, &[]),
+        ];
+        for (from, vs) in runs {
+            for array in [false, true] {
+                let by_loop = array_or_object(cx, rt, array);
+                set_by_loop(cx, by_loop, from, vs).unwrap();
+                let want = own_text(cx, by_loop);
+                let o = array_or_object(cx, rt, array);
+                cx.set_index_numbers(o, from, vs).unwrap();
+                assert_eq!(
+                    own_text(cx, o),
+                    want,
+                    "from {from}, {} values, an Array: {array}",
+                    vs.len()
+                );
+            }
+        }
+        for array in [false, true] {
+            let o = array_or_object(cx, rt, array);
+            let before = own_text(cx, o);
+            assert!(cx.set_index_numbers(o, u64::MAX, &[7.0, 8.0]).is_err());
+            assert_eq!(
+                take_error(cx, rt),
+                "RangeError: Cx::set_index_numbers: an index past 2^64 - 1"
+            );
+            assert_eq!(own_text(cx, o), before, "an Array: {array}");
+        }
+    });
+}

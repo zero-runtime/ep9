@@ -925,3 +925,4 @@ abi: impl<'s> Cx<'s> :: pub fn promise_finally_fast(&mut self, Local<'s, JsObjec
 abi: impl<'s> Cx<'s> :: pub fn json_push_number(&self, Local<'s>, &mut JsonText) -> bool
 abi: impl<'s> Cx<'s> :: pub fn json_shape_members(&mut self, impl Into<Local<'s, JsObject>>, impl FnMut(&mut Self, Local<'s, JsKey>, Option<&[u8]>, Local<'s>) -> JsResult<()>) -> JsResult<bool>
 abi: impl<'s> Cx<'s> :: pub fn json_lacks_to_json(&mut self, Local<'s>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn set_index_numbers(&mut self, impl Into<Local<'s, JsObject>>, u64, &[f64]) -> JsResult<()>

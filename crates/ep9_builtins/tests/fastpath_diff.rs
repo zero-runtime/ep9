@@ -486,6 +486,16 @@ const INVENTORY: &[FastPath] = &[
         what: "a read of a hole or past the end, and `in`, stop before an initial prototype; \
                off: the walk to null",
     },
+    // ---- R39 A-3 HH-10 B-1 (the switch) ----
+    FastPath {
+        id: "array-dense-set",
+        site: "crates/ep9_vm/src/abi/dense.rs set_index_numbers (from ep9_rt url.rs \
+               write_components; here the host function __setNumbers)",
+        off: Off::Switch,
+        what: "Set of numbers at the indices from..from+n of an extensible Array that is not a \
+               prototype, with a dense store, an element at each index and a kind that takes \
+               each value: the values go into the store; off: the set_index loop",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -2937,6 +2947,56 @@ const CASES: &[Case] = &[
               print(r.join.call === undefined, Array.prototype.join.call(r, ','), n);",
         spec: None,
     },
+    // ---- array-dense-set (R39 A-3 HH-10 B-1) ----
+    Case {
+        path: "array-dense-set",
+        name: "each dense form takes the numbers (the URL holder form)",
+        src: "var out = [], show = function (a) { return a.join() + ' ' + a.length; };\n\
+              var a = [0, 0, 0, 0, 0, 0, 0, 0, 0];\n\
+              __setNumbers(a, 0, 5, 7, 7, 8, 8080, 13, 15, 17, 0); out.push(show(a));\n\
+              __setNumbers(a, 0, 6, 8, 8, 19, 4294967295, 19, 4294967295, 4294967295, 2); out.push(show(a));\n\
+              __setNumbers(a, 0, 6, 8, 8, 19, 4294967295, 19, 4294967295, 4294967295, 2); out.push(show(a));\n\
+              var d = [0.5, 1.5, 2.5]; __setNumbers(d, 1, -0, NaN); out.push(1 / d[1], d[2], d.length);\n\
+              var e = ['x', {}, null, 3]; __setNumbers(e, 0, 1, 2, 3); out.push(e.join(), e.length);\n\
+              var h = new Array(4); h[0] = 1; h[1] = 2; h[2] = 3; h[3] = 4; __setNumbers(h, 1, 7, 8); out.push(h.join());\n\
+              var big = []; for (var i = 0; i < 100; i++) big.push(i);\n\
+              for (var r = 0; r < 50; r++) __setNumbers(big, r, r * 2, r * 3); out.push(big.slice(0, 12).join(), big.length);\n\
+              var z = [1, 2]; __setNumbers(z, 0); out.push(z.join());\n\
+              class A extends Array {} var sub = A.of(1, 2, 3); __setNumbers(sub, 0, 9, 8); out.push(sub.join(), sub instanceof A);\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "array-dense-set",
+        name: "each failed guard runs the set_index loop",
+        src: "var out = [];\n\
+              function text(o) { return Array.isArray(o) ? (o.length > 16 ? o.slice(0, 3).join() + ',..' : o.join()) + '/' + o.length : JSON.stringify(o); }\n\
+              function t(name, o, from, vs) {\n\
+                try { __setNumbers.apply(null, [o, from].concat(vs)); out.push(name + ': ' + text(o)); }\n\
+                catch (e) { out.push(name + ': ' + e.name + ': ' + e.message + ' ' + text(o)); }\n\
+              }\n\
+              function holed() { var a = [1, 2, 3]; delete a[1]; return a; }\n\
+              t('hole', holed(), 0, [7, 8, 9]);\n\
+              t('hole, proto setter', (function () { var p = Object.create(Array.prototype);\n\
+                 Object.defineProperty(p, '1', { set: function (v) { out.push('set1=' + v + ' ' + Array.isArray(this)); }, get: function () { return -1; }, configurable: true });\n\
+                 var a = holed(); Object.setPrototypeOf(a, p); return a; })(), 0, [7, 8, 9]);\n\
+              t('past length', [1, 2], 1, [7, 8, 9]);\n\
+              t('from past length', [1, 2], 5, [7]);\n\
+              t('frozen', Object.freeze([1, 2, 3]), 0, [7, 8]);\n\
+              t('sealed', Object.seal([1, 2, 3]), 0, [7, 8]);\n\
+              t('not extensible', Object.preventExtensions([1, 2, 3]), 0, [7, 8]);\n\
+              t('read-only index', (function () { var a = [1, 2, 3]; Object.defineProperty(a, '1', { writable: false }); return a; })(), 0, [7, 8, 9]);\n\
+              t('own setter', (function () { var a = [1, 2, 3]; Object.defineProperty(a, '2', { set: function (v) { out.push('set2=' + v); }, configurable: true }); return a; })(), 0, [7, 8, 9]);\n\
+              t('read-only length', (function () { var a = [1, 2, 3]; Object.defineProperty(a, 'length', { writable: false }); return a; })(), 0, [7, 8]);\n\
+              t('a prototype', (function () { var a = [1, 2, 3]; Object.create(a); return a; })(), 0, [7, 8]);\n\
+              t('int32 kind, a double', [1, 2, 3], 0, [1.5]);\n\
+              t('dictionary', (function () { var a = []; a[100000] = 1; a[0] = 1; a[1] = 2; return a; })(), 0, [7, 8]);\n\
+              t('plain object', { 0: 1, 1: 2, length: 2 }, 0, [7, 8]);\n\
+              t('proxy', new Proxy([1, 2, 3], { set: function (t, k, v) { out.push('trap ' + k + '=' + v); t[k] = v; return true; } }), 0, [7, 8]);\n\
+              t('string object', new String('abc'), 0, [7]);\n\
+              print(out.join('|'));",
+        spec: None,
+    },
 ];
 
 /// The keyed-view case "each element type" (fast form): every Table 71 type, stores then
@@ -3070,6 +3130,29 @@ fn host_grow<'s>(
     Ok(Local::undefined())
 }
 
+/// `__setNumbers(o, from, ...values)`: `Cx::set_index_numbers(o, from, values)` (R39 A-3
+/// HH-10 B-1); a TypeError for an `o` that is not an object or a value that is not a number.
+fn host_set_numbers<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let Some(o) = args.get(0).as_object() else {
+        return Err(cx.throw_type_error("__setNumbers: not an object"));
+    };
+    let from = arg_u64(&args, 1).unwrap_or(0);
+    let mut vs = Vec::new();
+    for i in 2..args.len() {
+        match args.get(i).as_number() {
+            Some(d) => vs.push(d),
+            None => return Err(cx.throw_type_error("__setNumbers: not a number")),
+        }
+    }
+    cx.set_index_numbers(o, from, &vs)?;
+    Ok(Local::undefined())
+}
+
 /// What a run gives: the printed lines and the uncaught exception.
 type RunOut = (Vec<String>, Option<String>);
 
@@ -3114,6 +3197,7 @@ fn run_hits(src: &'static str, on: bool, stress: bool) -> (RunOut, Hits) {
                 ("__detach", 1, host_detach),
                 ("__resize", 2, host_resize),
                 ("__grow", 2, host_grow),
+                ("__setNumbers", 2, host_set_numbers),
             ] {
                 iso.register_host_function(name, n, f);
             }
