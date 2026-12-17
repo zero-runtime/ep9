@@ -36,8 +36,8 @@ use crate::bytecodegen::{CodegenError, CompileOptions};
 use crate::l1::Stack;
 use crate::worker::{self, Job, Mailbox, SpawnError};
 
-/// K1: the largest arena that a kept state may hold, in bytes (`Allocator::capacity`). The start
-/// value of the arena cache in 01-front-end §8.
+/// K1: the largest arena that a kept state may hold, in bytes (`Allocator::capacity`), the start
+/// value of 01-front-end §8. The arena has 48 B per source byte, so a text of at most 1.4 MB.
 pub(crate) const KEEP_MAX_ARENA: usize = 64 << 20;
 
 /// A unit, and whether its functions other than 0 are stubs; or the error of the text.
@@ -266,12 +266,21 @@ mod tests {
 
     /// Runs `f` on a new thread (so with a new worker and counts of 0).
     fn guarded<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+        guarded_on(thread::Builder::new(), f)
+    }
+
+    /// [`guarded`] on a thread of `builder`.
+    fn guarded_on<R: Send + 'static>(
+        builder: thread::Builder,
+        f: impl FnOnce() -> R + Send + 'static,
+    ) -> R {
         let (done, wait) = mpsc::channel();
-        let thread = thread::spawn(move || {
+        let run = move || {
             let r = f();
             let _ = done.send(());
             r
-        });
+        };
+        let thread = builder.spawn(run).expect("a thread");
         if wait.recv_timeout(GUARD) == Err(mpsc::RecvTimeoutError::Timeout) {
             panic!("the {GUARD:?} guard ended the test");
         }
@@ -508,24 +517,21 @@ mod tests {
             }
         });
         // A thread with the room of a worker, so the job runs inline.
-        let thread = thread::Builder::new()
-            .stack_size(WORKER_STACK_BYTES + 2 * crate::stack::RED)
-            .spawn(|| {
-                let low = ep9_platform::stack::current_thread_stack_bounds()
-                    .expect("the stack bounds of this thread")
-                    .low;
-                let (ctx, o) = (EvalContext::default(), CompileOptions::default());
-                let inline = Stack::Inline { low };
-                let force = Some(LazyMode::Force);
-                assert!(compile_lazy_at(TEXT, &ctx, o, inline, force).unwrap().1);
-                assert_eq!(keep_counts(), counts(0, 0, 0));
-                // A state of the worker does not answer an inline request.
-                assert!(lazy(TEXT, &ctx));
-                assert!(!compile_lazy_at(TEXT, &ctx, o, inline, None).unwrap().1);
-                assert_eq!(keep_counts(), counts(1, 0, 0));
-            })
-            .expect("a thread");
-        thread.join().unwrap_or_else(|e| panic::resume_unwind(e));
+        let room = WORKER_STACK_BYTES + 2 * crate::stack::RED;
+        guarded_on(thread::Builder::new().stack_size(room), || {
+            let low = ep9_platform::stack::current_thread_stack_bounds()
+                .expect("the stack bounds of this thread")
+                .low;
+            let (ctx, o) = (EvalContext::default(), CompileOptions::default());
+            let inline = Stack::Inline { low };
+            let force = Some(LazyMode::Force);
+            assert!(compile_lazy_at(TEXT, &ctx, o, inline, force).unwrap().1);
+            assert_eq!(keep_counts(), counts(0, 0, 0));
+            // A state of the worker does not answer an inline request.
+            assert!(lazy(TEXT, &ctx));
+            assert!(!compile_lazy_at(TEXT, &ctx, o, inline, None).unwrap().1);
+            assert_eq!(keep_counts(), counts(1, 0, 0));
+        });
     }
 
     /// R2: an error that only the code generation finds is the same from the kept state.

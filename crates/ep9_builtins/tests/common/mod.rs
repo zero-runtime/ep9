@@ -13,6 +13,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::hint::black_box;
+use std::io::Write;
 use std::sync::Once;
 use std::time::Duration;
 
@@ -96,15 +97,16 @@ pub fn lazy_default(iso: &mut Isolate) {
         }),
         release: Some(ep9_frontend::release_kept),
     };
-    if FORCE_TARGET {
-        guard_the_process();
-    }
     let default = if FORCE_TARGET {
         LazyEval::Force
     } else {
         LazyEval::DEFAULT
     };
-    iso.set_lazy_eval_hooks(match LAZY_MODE.get().unwrap_or(default) {
+    let mode = LAZY_MODE.get().unwrap_or(default);
+    if mode != LazyEval::Off {
+        guard_the_process();
+    }
+    iso.set_lazy_eval_hooks(match mode {
         LazyEval::Off => None,
         LazyEval::On => Some(&ON),
         LazyEval::Force => Some(&FORCE),
@@ -120,14 +122,17 @@ pub fn in_lazy_mode<T>(mode: LazyEval, f: impl FnOnce() -> T) -> T {
     r
 }
 
-/// The time guard of the target `lazy_force`: a fault of the lazy path must not hang its tests,
-/// and the test files have no guard of their own. Not a time bound (the target takes 6 s).
+/// The time guard of a test process with lazy hooks (the target `lazy_force`, and the tests of
+/// [`in_lazy_mode`]): a fault of the lazy path must not hang its tests, and the test files have no
+/// guard of their own. Not a time bound (`lazy_force` takes 6 s, `module` in debug 2 min).
 fn guard_the_process() {
     static GUARD: Once = Once::new();
     GUARD.call_once(|| {
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(30 * 60));
-            eprintln!("lazy_force: the 30 min guard ended the test process");
+            // Not `eprintln!`: the test harness would keep the text, and the abort lose it.
+            let text = "the 30 min guard of the lazy tests ended the test process";
+            let _ = writeln!(std::io::stderr(), "{text}");
             std::process::abort();
         });
     });

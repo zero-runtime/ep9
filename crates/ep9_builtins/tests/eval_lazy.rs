@@ -21,11 +21,14 @@
 //! count the eager compiles (`compile_eval` and `compile_function` of [`HOOKS`]) and record the
 //! `lazy` flag of each lazy compile, so the count tests see where a unit was lazy and when its
 //! eager twin was compiled. Every run has a 120 s guard: a watchdog thread terminates the
-//! isolate, and a terminated run fails the test. No feedback fact is compared.
+//! isolate, and a terminated run fails the test. A run that does not stop then (a compile that
+//! waits for the front-end worker does not see the terminate) ends the process after 120 s more.
+//! No feedback fact is compared.
 
 mod common;
 
 use std::cell::{Cell, RefCell};
+use std::io::Write;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -226,12 +229,6 @@ fn run(src: &str, mode: Mode, stress: bool) -> Outcome {
 
 /// [`run`] with the lazy hooks `hooks`.
 fn run_with(src: &str, hooks: Option<&'static LazyEvalHooks>, stress: bool) -> Outcome {
-    let unit = ep9_frontend::compile(
-        src,
-        SourceOpts::script(Strictness::Sloppy),
-        CompileOptions::default(),
-    )
-    .expect("the test script compiles");
     let mut iso = Isolate::new(IsolateConfig {
         heap: HeapConfig {
             gc_stress: u32::from(stress),
@@ -254,11 +251,27 @@ fn run_with(src: &str, hooks: Option<&'static LazyEvalHooks>, stress: bool) -> O
     // The time guard (the tests/atomics.rs form): the watchdog ends when the run drops `done`.
     let handle = iso.terminate_handle();
     let (done, wait) = mpsc::channel::<()>();
+    let text = src.to_owned();
     let watchdog = std::thread::spawn(move || {
-        if wait.recv_timeout(GUARD) == Err(mpsc::RecvTimeoutError::Timeout) {
+        let late = || wait.recv_timeout(GUARD) == Err(mpsc::RecvTimeoutError::Timeout);
+        if late() {
             handle.terminate();
+            if late() {
+                // Not `eprintln!`: the test harness would keep the text, and the abort lose it.
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "eval_lazy: the run did not stop in {GUARD:?} after the terminate: {text}"
+                );
+                std::process::abort();
+            }
         }
     });
+    let unit = ep9_frontend::compile(
+        src,
+        SourceOpts::script(Strictness::Sloppy),
+        CompileOptions::default(),
+    )
+    .expect("the test script compiles");
     let r = iso.with_cx_checkpoint(|cx| cx.run_script(unit, "test.js").map(|_| ()));
     drop(done);
     watchdog.join().expect("the watchdog ends");
@@ -860,25 +873,31 @@ print(Reflect.construct(RC, [o(1), o(2), o(3), o(4), o(5), o(6)]).s);
 
 // ---- the parse state that the first call uses (A2 PREPARSE) ---------------------------------
 
-/// Runs `src` with force (no GC stress) and checks its lines against off; gives the front end's
-/// counts (parked, resumed, dropped). The run's isolate is gone then, so each state had an end.
+/// Runs `src` with on and force (no GC stress) and checks the lines against off; gives the front
+/// end's counts (parked, resumed, dropped), which must be equal in both modes. The run's isolate
+/// is gone then, so each state had an end.
 fn kept(src: &'static str, want: &[&str]) -> (u64, u64, u64) {
     let want: Vec<String> = want.iter().map(ToString::to_string).collect();
     let off = common::on_big_stack(move || run(src, Mode::Off, false));
     assert_eq!(off.result, Ok(want.clone()), "{src}");
-    common::on_big_stack(move || {
-        let before = ep9_frontend::keep_counts();
-        let o = run(src, Mode::Force, false);
-        assert_eq!(o.result, Ok(want), "{src}");
-        let c = ep9_frontend::keep_counts();
-        let c = (
-            c.parked - before.parked,
-            c.resumed - before.resumed,
-            c.dropped - before.dropped,
-        );
-        assert_eq!(c.0, c.1 + c.2, "each state has one end: {src}");
-        c
-    })
+    let [on, force] = [Mode::On, Mode::Force].map(|mode| {
+        let want = want.clone();
+        common::on_big_stack(move || {
+            let before = ep9_frontend::keep_counts();
+            let o = run(src, mode, false);
+            assert_eq!(o.result, Ok(want), "{mode:?}: {src}");
+            let c = ep9_frontend::keep_counts();
+            let c = (
+                c.parked - before.parked,
+                c.resumed - before.resumed,
+                c.dropped - before.dropped,
+            );
+            assert_eq!(c.0, c.1 + c.2, "{mode:?}: each state has one end: {src}");
+            c
+        })
+    });
+    assert_eq!(on, force, "on against force: {src}");
+    on
 }
 
 /// The first call of the newest eval text uses its parse state, also when another realm made the
@@ -954,10 +973,12 @@ print(t(), f());
 #[test]
 fn gc_stress_keeps_no_parse_state() {
     let src = r#"(0, eval)("function t() { return { v: 1 } }"); print(t().v);"#;
-    common::on_big_stack(move || {
-        let o = run(src, Mode::Force, true);
-        assert_eq!(o.result, Ok(vec!["1".to_string()]));
-        let c = ep9_frontend::keep_counts();
-        assert_eq!((c.parked, c.resumed, c.dropped), (1, 0, 1));
-    });
+    for mode in [Mode::On, Mode::Force] {
+        common::on_big_stack(move || {
+            let o = run(src, mode, true);
+            assert_eq!(o.result, Ok(vec!["1".to_string()]), "{mode:?}");
+            let c = ep9_frontend::keep_counts();
+            assert_eq!((c.parked, c.resumed, c.dropped), (1, 0, 1), "{mode:?}");
+        });
+    }
 }
