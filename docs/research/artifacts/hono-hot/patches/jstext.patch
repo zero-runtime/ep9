@@ -1,0 +1,57 @@
+diff --color -ru c1/crates/ep9_rt/src/web/lib/fetch.js tmp/crates/ep9_rt/src/web/lib/fetch.js
+--- a/crates/ep9_rt/src/web/lib/fetch.js	2026-12-17 14:06:08
++++ b/crates/ep9_rt/src/web/lib/fetch.js	2026-12-17 14:09:54
+@@ -161,6 +161,7 @@
+
+   // webidl.converters.ByteString without the per-unit check (the host function finds the unit).
+   function byteStringOf(v, prefix, argument) {
++    if (typeof v === 'string') return v;
+     if (typeof v === 'symbol') {
+       throw exception(prefix, `${argument} is a symbol, which cannot be converted to a ByteString.`);
+     }
+@@ -175,9 +176,8 @@
+   // webidl.converters.ByteString, whole: the string, or the ByteString error.
+   function byteString(v, prefix, argument) {
+     const s = byteStringOf(v, prefix, argument);
+-    for (let i = 0; i < s.length; i++) {
+-      if (call(StringPrototypeCharCodeAt, s, i) > 255) throw wideError(s, i);
+-    }
++    const r = n.headerValue(s);
++    if (typeof r === 'number' && r >= 0) throw wideError(s, r);
+     return s;
+   }
+
+@@ -527,10 +527,8 @@
+           name = byteStringOf(name, 'Headers.set', 'name');
+           const nm = nameOf(name);
+           value = byteStringOf(value, 'Headers.set', 'value');
+-          // The checks of append on a scratch list, then the change in place: the first pair of
+-          // the name takes the value (its place is kept), the others go.
+-          const one = [];
+-          pushChecked(one, name, nm, value, valueOf(value), 'Headers.set');
++          const val = valueOf(value);
++          if (nm === -1 || val === -1) pushChecked([], name, nm, value, val, 'Headers.set');
+           const list = s.list;
+           let at = -1;
+           for (let i = 0; i < list.length; i += 2) {
+@@ -541,9 +539,9 @@
+           }
+           if (at === -1) {
+             list[list.length] = nm;
+-            list[list.length] = one[1];
++            list[list.length] = val;
+           } else {
+-            list[at + 1] = one[1];
++            list[at + 1] = val;
+             let w = at + 2;
+             for (let r = at + 2; r < list.length; r += 2) {
+               if (list[r] !== nm) {
+@@ -1027,6 +1025,7 @@
+
+   // undici isValidReasonPhrase
+   function isReasonPhrase(text) {
++    if (text === '') return true;
+     for (let i = 0; i < text.length; i++) {
+       const c = call(StringPrototypeCharCodeAt, text, i);
+       if (!(c === 9 || (c >= 32 && c <= 126) || (c >= 128 && c <= 255))) return false;
+Only in tmp/crates/ep9_rt/src/web/lib: fetch.js.orig

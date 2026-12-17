@@ -1,0 +1,10 @@
+group	+E8+B1	all
+server in Rust: ep9_http, httparse, ep9_rt, tokio	8323	8324
+interpreter handlers	815	887
+libc: memory, time, read, write	746	758
+VM: calls from Rust to JS	797	797
+VM: property, global and shape lookups	2616	428
+VM: strings and atoms	2460	2368
+VM: the rest	547	505
+other	6	6
+sum	16310	14073

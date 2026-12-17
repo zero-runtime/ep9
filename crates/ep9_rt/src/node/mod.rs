@@ -41,6 +41,7 @@ mod console;
 mod event_target;
 mod fs;
 mod inspect;
+mod lazy_global;
 mod module;
 mod os;
 mod path;
@@ -54,6 +55,8 @@ pub(crate) mod vm;
 pub(crate) use event_target::host_now;
 /// The lazy-global steps of the EventTarget globals, for the fetch globals of `web/fetch/`.
 pub(crate) use event_target::{global_value, set_lazy};
+/// The define of a lazy global as a data property (also for `crate::clone`).
+pub(crate) use lazy_global::settle;
 /// The builtins of `path.posix.resolve` and `path.win32.resolve` for `web/lib/url.js` (its
 /// `n.resolvePosix`, `n.resolveWin32`: node's pathToFileURL resolves the path first).
 pub(crate) use path::resolve as path_resolve;
@@ -414,6 +417,8 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         // Not a module id: the record of the fetch classes (R40 W2-1), made at the first read
         // of one of their lazy globals.
         crate::web::FETCH_RECORD => crate::web::make_fetch(cx, k)?,
+        // Not a module id: the record of `Ep9.serve` (R40 W4-4), made at the first read of `Ep9`.
+        crate::serve::RECORD => crate::serve::make(cx, k)?,
         // Not a module id: the DOMException class of `crate::clone` (its globals and errors).
         crate::clone::DOMEXCEPTION => {
             let f = run_lib(
@@ -526,8 +531,11 @@ fn global_console<'s>(
 ) -> JsResult<Local<'s>> {
     let k = k_of(cx, &args)?;
     let c = get(cx, k, "node:console")?;
-    let g = cx.global();
-    cx.define_property_or_throw(g, "console", PropertyDescriptor::data(c, true, false, true))?;
+    settle(
+        cx,
+        "console",
+        PropertyDescriptor::data(c, true, false, true),
+    )?;
     Ok(c)
 }
 
@@ -539,9 +547,8 @@ fn set_global<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let name = accessor_name(cx, &args)?;
-    let g = cx.global();
-    cx.define_property_or_throw(
-        g,
+    settle(
+        cx,
         name.as_str(),
         PropertyDescriptor::data(args.get(0), true, false, true),
     )?;

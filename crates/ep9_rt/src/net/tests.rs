@@ -1,8 +1,8 @@
-//! W4-2 tests N1-N17: the sockets on the real reactor (the loop, the tokio runtime, loopback
+//! W4-2 tests N1-N17 (N18 to N20: W4-4): the sockets on the real reactor (the loop, the tokio runtime, loopback
 //! sockets), no VM. Each test has a time guard: 30 s after the start it wakes the loop and the
 //! test host ends the run (`Stop::Terminated`; each test asserts another stop); 30 s after that
 //! it aborts the test binary. Each client sets 10 s read and write timeouts and reports on a
-//! channel that the test reads with a 30 s limit.
+//! channel that the test reads with a 30 s limit. `http/tests.rs` (W4-4) uses this harness too.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -20,12 +20,12 @@ const GUARD: Duration = Duration::from_secs(30);
 const CLIENT: Duration = Duration::from_secs(10);
 
 /// The time guard of one test (see the module doc). Dropping it ends its thread.
-struct Guard {
+pub(super) struct Guard {
     _done: mpsc::Sender<()>,
     fired: Arc<AtomicBool>,
 }
 
-fn guard(lp: &Loop, what: &'static str) -> Guard {
+pub(super) fn guard(lp: &Loop, what: &'static str) -> Guard {
     guard_waker(lp.waker(), what)
 }
 
@@ -49,42 +49,45 @@ fn guard_waker(waker: crate::loop_::Waker, what: &'static str) -> Guard {
     Guard { _done: tx, fired }
 }
 
-fn new_loop() -> Rc<Loop> {
+pub(super) fn new_loop() -> Rc<Loop> {
     Rc::new(Loop::new(
         Box::new(MonotonicClock::new()),
         Box::new(ParkReactor::new()),
     ))
 }
 
-fn lo() -> SocketAddr {
+pub(super) fn lo() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 0))
 }
 
-type IoAction = Box<dyn FnMut(&Loop, u32, u32)>;
-type Action = Box<dyn FnMut(&Loop)>;
+pub(super) type IoAction = Box<dyn FnMut(&Loop, u32, u32)>;
+pub(super) type Action = Box<dyn FnMut(&Loop)>;
 
 /// The test host: runs the action of a timer or an immediate id, logs each `Task::Io` and runs
 /// `on_io` for it, and stops when the time guard fired.
-struct Host {
+pub(super) struct Host {
     lp: Rc<Loop>,
     fired: Arc<AtomicBool>,
     log: Rc<RefCell<Vec<String>>>,
-    on_io: Option<IoAction>,
-    actions: HashMap<u32, Action>,
+    pub(super) on_io: Option<IoAction>,
+    pub(super) actions: HashMap<u32, Action>,
+    /// The calls of `terminated`: at least one for each iteration of the loop (N18).
+    looks: usize,
 }
 
 impl Host {
-    fn new(lp: &Rc<Loop>, g: &Guard) -> Host {
+    pub(super) fn new(lp: &Rc<Loop>, g: &Guard) -> Host {
         Host {
             lp: Rc::clone(lp),
             fired: Arc::clone(&g.fired),
             log: Rc::default(),
             on_io: None,
             actions: HashMap::new(),
+            looks: 0,
         }
     }
 
-    fn run(&mut self, mode: RunMode) -> Stop {
+    pub(super) fn run(&mut self, mode: RunMode) -> Stop {
         let lp = Rc::clone(&self.lp);
         lp.run(self, mode)
     }
@@ -110,6 +113,7 @@ impl TurnHost for Host {
     }
 
     fn terminated(&mut self) -> bool {
+        self.looks += 1;
         self.fired.load(Ordering::SeqCst)
     }
 }
@@ -163,7 +167,7 @@ fn pattern(n: usize, mut s: u64) -> Vec<u8> {
         .collect()
 }
 
-fn connect(addr: SocketAddr) -> io::Result<StdStream> {
+pub(super) fn connect(addr: SocketAddr) -> io::Result<StdStream> {
     let s = StdStream::connect_timeout(&addr, CLIENT)?;
     s.set_read_timeout(Some(CLIENT))?;
     s.set_write_timeout(Some(CLIENT))?;
@@ -195,7 +199,7 @@ fn echo_client(addr: SocketAddr, data: Vec<u8>) -> mpsc::Receiver<io::Result<Vec
     rx
 }
 
-fn report<T>(rx: &mpsc::Receiver<io::Result<T>>) -> T {
+pub(super) fn report<T>(rx: &mpsc::Receiver<io::Result<T>>) -> T {
     rx.recv_timeout(GUARD)
         .expect("the client reports in 30 s")
         .expect("the client")
@@ -1294,4 +1298,222 @@ fn the_out_buffer_frees_sent_bytes_while_it_never_empties() {
         empties.get()
     );
     assert_eq!(lp.net_live(), 0);
+}
+
+/// Counts the bytes that `on_data` gets and the closes; the first byte is a request: `first` runs
+/// for it.
+struct Count {
+    first: fn(&mut ConnCx<'_>),
+    conn: Rc<Cell<u32>>,
+    got: Rc<Cell<usize>>,
+    closed: Rc<Cell<usize>>,
+}
+
+impl ByteHandler for Count {
+    fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+        cx.close_listener();
+        self.conn.set(cx.id());
+    }
+    fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize {
+        if self.got.replace(self.got.get() + input.len()) == 0 {
+            (self.first)(cx);
+        }
+        input.len()
+    }
+    fn on_close(&mut self, _: u32) {
+        self.closed.set(self.closed.get() + 1);
+    }
+}
+
+/// N18 (W4-4, review A-F1): a watched connection is paused, but its peer is seen: a peer that
+/// leaves closes it with no resume. A peer that goes on sending fills the in-buffer up to its
+/// limit, with no `on_data` and no busy loop; after the resume all bytes come, in one connection.
+#[test]
+fn a_watched_connection_sees_its_peer_leave() {
+    const MORE: usize = 1 << 20;
+    for (more, resume) in [(0, false), (1_000, false), (MORE, true)] {
+        let lp = new_loop();
+        let g = guard(&lp, "a_watched_connection_sees_its_peer_leave");
+        let (conn, got, closed) = (Rc::default(), Rc::default(), Rc::default());
+        let id = lp
+            .listen(
+                ListenOptions::new(lo()),
+                Box::new(Count {
+                    first: |cx| {
+                        cx.pause();
+                        cx.push(1);
+                    },
+                    conn: Rc::clone(&conn),
+                    got: Rc::clone(&got),
+                    closed: Rc::clone(&closed),
+                }),
+            )
+            .expect("listen");
+        let addr = lp.local_addr(id).expect("an address");
+        let (tx, rx) = mpsc::channel();
+        let (go, wait) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let run = || -> io::Result<()> {
+                let mut s = connect(addr)?;
+                s.write_all(b"a")?;
+                let _ = wait.recv_timeout(CLIENT);
+                s.write_all(&vec![b'b'; more])
+            };
+            let _ = tx.send(run());
+        });
+        let mut h = Host::new(&lp, &g);
+        let resumes = lp.next_id();
+        h.on_io = Some(Box::new(move |lp: &Loop, conn: u32, _| {
+            lp.net_watch(conn);
+            let _ = go.send(());
+            if resume {
+                lp.add_timer(resumes, 200, false);
+            }
+        }));
+        let held = Rc::new(Cell::new(0));
+        let (c, n, full) = (Rc::clone(&conn), Rc::clone(&got), Rc::clone(&held));
+        h.actions.insert(
+            resumes,
+            Box::new(move |lp: &Loop| {
+                assert_eq!(n.get(), 1, "no on_data before the resume");
+                full.set(lp.net_view(|net| match net.slots.get(index(c.get())) {
+                    Some(Slot::Conn(c)) => c.inbuf.len(),
+                    _ => 0,
+                }));
+                assert!(lp.net_resume(c.get()));
+            }),
+        );
+        assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+        report(&rx);
+        assert_eq!(closed.get(), 1);
+        assert_eq!(got.get(), if resume { 1 + more } else { 1 });
+        if resume {
+            assert!(
+                (SCRATCH..2 * SCRATCH).contains(&held.get()),
+                "the in-buffer held {} bytes",
+                held.get()
+            );
+        }
+        assert!(h.looks < 2_000, "a busy loop: {} looks", h.looks);
+    }
+}
+
+/// N19 (W4-4, review A-F3): `finish` ends the write side after the bytes before it, and the reads go
+/// on: a peer that sends 1 MiB more after the EOF gets no reset.
+#[test]
+fn a_finished_connection_still_reads() {
+    const MORE: usize = 1 << 20;
+    let lp = new_loop();
+    let g = guard(&lp, "a_finished_connection_still_reads");
+    let (got, closed) = (Rc::default(), Rc::default());
+    let id = lp
+        .listen(
+            ListenOptions::new(lo()),
+            Box::new(Count {
+                first: |cx| {
+                    cx.write(&vec![b'x'; 8 * MORE]);
+                    cx.finish();
+                },
+                conn: Rc::default(),
+                got: Rc::clone(&got),
+                closed: Rc::clone(&closed),
+            }),
+        )
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> io::Result<usize> {
+            let mut s = connect(addr)?;
+            s.write_all(b"a")?;
+            let mut all = Vec::new();
+            s.read_to_end(&mut all)?;
+            s.write_all(&vec![b'b'; MORE])?;
+            s.shutdown(Shutdown::Write)?;
+            Ok(all.len())
+        };
+        let _ = tx.send(run());
+    });
+    let mut h = Host::new(&lp, &g);
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    assert_eq!(report(&rx), 8 * MORE);
+    assert_eq!((got.get(), closed.get()), (1 + MORE, 1));
+}
+
+/// N20 (W4-4, review R2-2): a connection does not keep the memory of a large write once its bytes
+/// left. `on_accept` writes 8 MiB at a time until bytes stay in the out buffer (N13 says why more than
+/// one write can be needed); the client reads only then. The turn of `on_sent` looks at the room of
+/// the empty buffer.
+#[test]
+fn an_empty_out_buffer_gives_its_memory_back() {
+    const CHUNK: usize = 8 << 20;
+    struct Big {
+        go: mpsc::Sender<()>,
+        /// After `on_accept`: its writes and the room of the out buffer.
+        wrote: Rc<Cell<(usize, usize)>>,
+    }
+    impl ByteHandler for Big {
+        fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+            cx.close_listener();
+            let chunk = vec![5u8; CHUNK];
+            let mut n = 0;
+            while n < 8 && !cx.st.has_out() && !cx.st.failed {
+                cx.write(&chunk);
+                n += 1;
+            }
+            self.wrote.set((n, cx.st.outbuf.capacity()));
+            let _ = self.go.send(());
+        }
+        fn on_data(&mut self, _: &mut ConnCx<'_>, input: &[u8]) -> usize {
+            input.len()
+        }
+        fn on_sent(&mut self, cx: &mut ConnCx<'_>) {
+            cx.push(1);
+        }
+    }
+    let lp = new_loop();
+    let g = guard(&lp, "an_empty_out_buffer_gives_its_memory_back");
+    let (go, wait) = mpsc::channel::<()>();
+    let wrote = Rc::new(Cell::new((0, 0)));
+    let id = lp
+        .listen(
+            ListenOptions::new(lo()),
+            Box::new(Big {
+                go,
+                wrote: Rc::clone(&wrote),
+            }),
+        )
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> io::Result<usize> {
+            let mut s = connect(addr)?;
+            let _ = wait.recv_timeout(CLIENT);
+            let mut all = Vec::new();
+            s.read_to_end(&mut all)
+        };
+        let _ = tx.send(run());
+    });
+    let mut h = Host::new(&lp, &g);
+    let left = Rc::new(Cell::new(None));
+    let l = Rc::clone(&left);
+    h.on_io = Some(Box::new(move |lp: &Loop, conn: u32, _| {
+        l.set(lp.net_out(conn));
+        assert!(lp.net_close(conn));
+    }));
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    let (chunks, room) = wrote.get();
+    assert_eq!(report(&rx), chunks * CHUNK);
+    assert!(
+        room > KEEP,
+        "{chunks} writes left {room} bytes of room: the test shows nothing"
+    );
+    let (queued, room) = left.get().expect("on_sent ran");
+    assert_eq!(queued, 0);
+    assert!(
+        room <= KEEP,
+        "the empty out buffer keeps {} KiB",
+        room >> 10
+    );
 }

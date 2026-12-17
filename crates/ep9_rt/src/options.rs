@@ -35,6 +35,10 @@ pub struct RuntimeOptions {
     pub cwd: Option<PathBuf>,
     pub stdio: Stdio,
     pub clock: ClockKind,
+    /// The default-export rule (R40 MD-8; `ep9rt --port <N>`): when the default export of an ES
+    /// module file entry is an object or a function with a `fetch` function, the runtime serves
+    /// it on 127.0.0.1 at this port (0: the OS picks one) after the entry ran. `None`: no rule.
+    pub port: Option<u16>,
 }
 
 impl Default for RuntimeOptions {
@@ -54,6 +58,7 @@ impl Default for RuntimeOptions {
             cwd: None,
             stdio: Stdio::Inherit,
             clock: ClockKind::Monotonic,
+            port: None,
         }
     }
 }
@@ -138,5 +143,6 @@ mod tests {
         assert_eq!(o.cwd, None);
         assert!(matches!(o.stdio, Stdio::Inherit));
         assert_eq!(o.clock, ClockKind::Monotonic);
+        assert_eq!(o.port, None);
     }
 }

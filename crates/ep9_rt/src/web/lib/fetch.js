@@ -34,13 +34,23 @@
 //                     first code unit above 0xFF (the ByteString error)
 //   n.headerValue(s)  s itself when no HTTP whitespace (tab, LF, CR, space) is at either end;
 //                     else the trimmed string; -1 when NUL, CR or LF is inside; i >= 0 as above
+//   n.wideAt(s)       the index of the first code unit above 0xFF, or -1 (the ByteString step)
 //   n.isToken(s)      whether s is an RFC 9110 token (a method name)
+//   n.wellFormed(s)   s itself when it has no lone surrogate; else a new string with U+FFFD for
+//                     each one (the USVString step; String.prototype.toWellFormed always makes
+//                     a new string, and this runs for each text answer of a server)
+//   n.setPair(list, length, name, value)  Headers.set on the flat list [name, value, ...] of
+//                     `length` elements: true = done; false = nothing was changed, and the JS
+//                     steps must run (a name or value that is not valid, or a name that is in the
+//                     list more than once)
 //   n.requestUrl(s, any)  the href of the URL s (s itself when equal); 0 when s does not
 //                     parse; 1 when it has a user name or password and `any` is false
 //   n.encode(s)       a Uint8Array of exact size with the UTF-8 bytes of s (web/encoding.rs)
 //   n.decode(bytes, n.utf8, 0, 0)   { text, state }: the UTF-8 text; a BOM is dropped, a bad
 //                     byte is U+FFFD (web/encoding.rs)
 //   n.isURLSearchParams(v)  the brand check of the record of web/lib/url.js
+//   n.requestHeaders(rid)  the header list of the request `rid` of Ep9.serve (src/serve.rs); a
+//                     TypeError after its answer was sent
 // It runs after user code, so it reads no global and no prototype that user code can change
 // after this point (the built-ins below are taken once, at the start). TextEncoder,
 // TextDecoder and URL are not used: the host functions do that work.
@@ -65,8 +75,11 @@
 //  Request   #s = { method, url, src, used, hs, h,
 //                   stream,                                     the body came from a handle
 //                                                               (undici: a stream, no source)
-//                   hlist, headers, opts }                      opts: null (the 8 options are
+//                   hlist, headers, opts,                       opts: null (the 8 options are
 //                                                               the defaults) | the 8 options
+//                   rid }                                       0 | the request of Ep9.serve: its
+//                                                               hlist is null until the first
+//                                                               read (requestList)
 //  handle    #s = { src, disturbed, locked }                    the state of res.body (node: a
 //                                                               ReadableStream), shared by
 //                                                               new Response(res.body, res)
@@ -97,7 +110,6 @@
   const StringPrototypeCharCodeAt = String.prototype.charCodeAt;
   const StringPrototypeSlice = String.prototype.slice;
   const StringPrototypeToUpperCase = String.prototype.toUpperCase;
-  const StringPrototypeToWellFormed = String.prototype.toWellFormed;
   const SymbolAsyncIterator = Symbol.asyncIterator;
   const SymbolIterator = Symbol.iterator;
   const SymbolToStringTag = Symbol.toStringTag;
@@ -154,6 +166,7 @@
 
   // webidl.converters.ByteString without the per-unit check (the host function finds the unit).
   function byteStringOf(v, prefix, argument) {
+    if (typeof v === 'string') return v;
     if (typeof v === 'symbol') {
       throw exception(prefix, `${argument} is a symbol, which cannot be converted to a ByteString.`);
     }
@@ -168,9 +181,8 @@
   // webidl.converters.ByteString, whole: the string, or the ByteString error.
   function byteString(v, prefix, argument) {
     const s = byteStringOf(v, prefix, argument);
-    for (let i = 0; i < s.length; i++) {
-      if (call(StringPrototypeCharCodeAt, s, i) > 255) throw wideError(s, i);
-    }
+    const i = n.wideAt(s);
+    if (i !== -1) throw wideError(s, i);
     return s;
   }
 
@@ -185,6 +197,14 @@
   const kBadPair = {};
   // The list of a Headers that the next `new Headers(kConstruct)` adopts.
   let adoptList = null;
+  // The last list that convertHeadersInit copied from a Headers: its names and values are normal,
+  // so normalizeList does not check them again. This holds because each maker of a Headers list
+  // gives normal pairs (normalizeList, pushChecked, set, the fixed content types, and
+  // n.requestHeaders: src/serve.rs); a new maker must do so too. User code can run between the
+  // copy and normalizeList (the getters of an init). When it copies another Headers, this is
+  // that other list, and the first one gets the full check: slower, the same result. When it
+  // throws, one small list stays alive until the next copy.
+  let cleanList = null;
   // Hooks of the Headers static block: the state of a Headers (throws for another value).
   let headersState;
 
@@ -215,6 +235,7 @@
           out[i] = list[i];
           out[i + 1] = value;
         }
+        cleanList = out;
         return out;
       }
     }
@@ -284,16 +305,19 @@
     return out;
   }
 
-  // webidl record<ByteString, ByteString> (not a Proxy: own names, then own symbols), flat.
+  // webidl record<ByteString, ByteString> (not a Proxy: own names, then own symbols), flat. Each
+  // key is converted and checked, then its value is read, converted and checked, then comes the
+  // next key: a getter or a toString after a bad entry must not run. Only a symbol needs the text
+  // of its place (the error of byteStringOf).
   function convertRecord(v, prefix, argument) {
     const names = ObjectGetOwnPropertyNames(v);
     const symbols = ObjectGetOwnPropertySymbols(v);
     const out = [];
     for (let i = 0; i < names.length + symbols.length; i++) {
       const key = i < names.length ? names[i] : symbols[i - names.length];
-      const keyName = stringify(key);
-      const name = byteString(key, prefix, `Key ${keyName} in ${argument}`);
-      const value = byteString(v[key], prefix, `${argument}[${keyName}]`);
+      const name = byteString(key, prefix, typeof key === 'symbol' ? `Key ${stringify(key)} in ${argument}` : '');
+      const item = v[key];
+      const value = byteString(item, prefix, typeof item === 'symbol' ? `${argument}[${stringify(key)}]` : '');
       // undici writes the pairs to a plain object: a "__proto__" key sets nothing there.
       if (name === '__proto__') continue;
       out[out.length] = name;
@@ -304,8 +328,12 @@
 
   // undici fill + appendHeader over a converted HeadersInit (a new list): checks each pair in
   // order (as Headers.append) and writes its normal name and value back in place; the list is
-  // then a header list.
+  // then a header list. The copy of a Headers (cleanList) is one already.
   function normalizeList(list) {
+    if (list === cleanList) {
+      cleanList = null;
+      return list;
+    }
     for (let i = 0; i < list.length; i += 2) {
       const name = list[i];
       if (name === kBadPair) {
@@ -515,6 +543,12 @@
             s = this.#s;
           } catch {
             throw illegalInvocation();
+          }
+          // 2 strings (so 2 arguments): one host call. On false the steps below give the error, or
+          // remove the other pairs of the name.
+          if (typeof name === 'string' && typeof value === 'string' && n.setPair(s.list, s.list.length, name, value)) {
+            s.sorted = null;
+            return;
           }
           argumentLengthCheck(arguments.length, 2, 'Headers.set');
           name = byteStringOf(name, 'Headers.set', 'name');
@@ -737,7 +771,7 @@
 
   // webidl.converters.USVString
   function usvString(v) {
-    return call(StringPrototypeToWellFormed, typeof v === 'string' ? v : `${v}`);
+    return n.wellFormed(typeof v === 'string' ? v : `${v}`);
   }
 
   // webidl.converters.DOMString
@@ -754,7 +788,7 @@
   function convertBody(v, prefix, argument) {
     if (handleStateOf(v) !== null) return v;
     if (v !== undefined && v !== null && v[SymbolAsyncIterator]) throw notInMvp('ReadableStream');
-    if (typeof v === 'string') return call(StringPrototypeToWellFormed, v);
+    if (typeof v === 'string') return n.wellFormed(v);
     if (bufferSource(v, false) !== null) return v;
     if (n.isURLSearchParams(v)) return v;
     return domString(v, prefix, argument);
@@ -978,6 +1012,8 @@
 
   // The record that the next `new Response(kConstruct)` adopts.
   let adoptResponse = null;
+  // Hook of the static block: the state of the object `v` when it is a Response, else null.
+  let responseStateOf;
 
   function newResponseState() {
     return {
@@ -1077,6 +1113,17 @@
     }
 
     static {
+      // The prototype check first: it answers for nearly every object without a private name.
+      const ResponsePrototype = this.prototype;
+      responseStateOf = (v) => {
+        if (ObjectGetPrototypeOf(v) !== ResponsePrototype && !(#s in v)) return null;
+        try {
+          return v.#s;
+        } catch {
+          return null;
+        }
+      };
+
       const statics = ObjectGetOwnPropertyDescriptors({
         error() {
           throw notInMvp('Response.error');
@@ -1260,12 +1307,35 @@
     }
   }
 
+  // The record of the Response `v` for Ep9.serve (web/lib/serve.js), its body marked as read; null
+  // when `v` is not a Response. A body that was read, or is locked, is a TypeError. One read of
+  // the private field; no throw for a promise (an async handler gives one for each request).
+  function takeResponse(v) {
+    if (!isObject(v)) return null;
+    const s = responseStateOf(v);
+    if (s === null) return null;
+    if (unusable(s)) throw new TypeErrorCtor('Response body object should not be disturbed or locked');
+    if (s.src !== null) take(s);
+    return s;
+  }
+
   // ---- Request (undici lib/web/fetch/request.js) ----------------------------------------------
 
   // The record that the next `new Request(kConstruct)` adopts.
   let adoptRequest = null;
   // Hook of the static block: the state of a Request, or null for another value.
   let requestStateOf;
+
+  // The header list of the Request record `s`. A request of Ep9.serve has none until this first
+  // read: a handler that reads no header makes no header string (R40 3.4, F1).
+  function requestList(s) {
+    let list = s.hlist;
+    if (list === null) {
+      list = n.requestHeaders(s.rid);
+      s.hlist = list;
+    }
+    return list;
+  }
 
   // The options of a Request whose `opts` is null.
   const kDefaultOpts = {
@@ -1429,7 +1499,7 @@
       if (modeIn === 'no-cors' && m !== 'GET' && m !== 'HEAD' && m !== 'POST') {
         throw new TypeErrorCtor(`'${m} is unsupported in no-cors mode.`);
       }
-      const hlist = headers !== undefined ? normalizeList(headers) : inputS !== null ? copyList(inputS.hlist) : [];
+      const hlist = headers !== undefined ? normalizeList(headers) : inputS !== null ? copyList(requestList(inputS)) : [];
       const inputHasBody = inputS !== null && inputS.src !== null;
       if ((body !== null || inputHasBody) && (m === 'GET' || m === 'HEAD')) {
         throw new TypeErrorCtor('Request with GET/HEAD method cannot have body.');
@@ -1485,6 +1555,7 @@
           referrer: rReferrer, referrerPolicy: rReferrerPolicy, integrity: rIntegrity,
           keepalive: rKeepalive,
         },
+        rid: 0,
       };
     }
 
@@ -1519,7 +1590,7 @@
           }
           let h = s.headers;
           if (h === null) {
-            h = adoptHeaders(s.hlist);
+            h = adoptHeaders(requestList(s));
             s.headers = h;
           }
           return h;
@@ -1662,10 +1733,11 @@
             throw illegalInvocation();
           }
           if (unusable(s)) throw new TypeErrorCtor('unusable');
+          const hlist = copyList(requestList(s));
           teeBody(s);
           return newRequest({
             method: s.method, url: s.url, src: s.src, used: false, hs: null, h: null,
-            stream: s.stream, hlist: copyList(s.hlist), headers: null, opts: s.opts,
+            stream: s.stream, hlist, headers: null, opts: s.opts, rid: 0,
           });
         },
         blob() {
@@ -1731,10 +1803,22 @@
     }
   }
 
+  // A Request of Ep9.serve (web/lib/serve.js) on the values that the server checked: the method,
+  // the href, the body (null or a Uint8Array) and the request id (requestList).
+  function serveRequest(method, url, body, rid) {
+    return newRequest({
+      method, url, src: body, used: false, hs: null, h: null,
+      stream: false, hlist: null, headers: null, opts: null,
+      rid,
+    });
+  }
+
   return {
     __proto__: null,
     Headers,
     Request,
     Response,
+    serveRequest,
+    takeResponse,
   };
 });

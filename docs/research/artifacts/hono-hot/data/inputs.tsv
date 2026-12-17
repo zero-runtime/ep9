@@ -1,0 +1,13 @@
+name	host	unit	HR1	HR2	HR3	HR4	HR5	source
+b0-node	x64	us	3.548	4.174	4.602	7.191	11.96	registered B0 read (HTTP-B0-PREREG-3), c21723ae, 31 rounds: node 24 with its JIT, its own classes
+b0-node	arm64	us	6.082	7.184	8.248	12.58	23.83	the same read on arm64
+b0-node-jitless-shim	x64	us	2.887	3.586	5.634	5.887	28.39	the same read: node --jitless, the kit's JS classes
+b0-node-jitless-shim	arm64	us	4.964	6.117	9.799	10.15	44.51	the same read on arm64
+b0-ep9-shim	x64	us	8.128	10.08	15.20	16.01	83.08	the same read: ep9rt T0, the kit's JS classes
+b0-ep9-shim	arm64	us	11.27	15.01	22.23	23.35	111.3	the same read on arm64
+shim-ir-ep9	arm64	instr	113215	141148	199556	215756	1016067	run hhe-cg1, callgrind, c21723ae
+shim-ir-node-jitless	arm64	instr	51248	61183	98292	98552	446416	run hhe-un1, node --jitless --single-threaded
+n0-node-rps	x64	req/s	71996	71606	66133	57144	30804	N0 x64 smoke of HTTP-N0-PREREG-4, 4dd22958, NOT-PREREG: 1 s warm-up, 2 s measure, 6 rounds, A/A, row 1core, side A
+n0-node-rps-old	x64	req/s	77166	74938	70519	60403	31865	N0 x64 smoke of HTTP-N0-PREREG-3, c21723ae, NOT-PREREG, its client check failed (rc 1)
+n0-hello-rps	x64	req/s	107837	-	-	-	-	the Rust hello server on 1 core in the new smoke
+n0-hello-rps-old	x64	req/s	114054	-	-	-	-	the Rust hello server on 1 core in the old smoke

@@ -29,6 +29,8 @@ options:
                        module, exports, __filename and __dirname
   --module             run the source as an ES module
   --script             run the source as a classic script (the form of the ep9 CLI)
+  --port <N>           serve the default export of an ES module <file> that has a fetch
+                       function, on 127.0.0.1 at port <N> (0: a free port)
   --gc-stress[=<n>]    collect garbage before every n-th allocation (default 1) and run the
                        heap verifier after every collection
   --stack-size <MiB>   native stack of the isolate thread (default 64)
@@ -43,8 +45,8 @@ error, unhandled rejection (or the process.exitCode that an exit listener sets) 
 error, 7 = an uncaughtException listener threw, 13 = a top-level await that never settled;
 2 = usage or I/O error, 70 = an ep9 bug.
 globals (stage 3): setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
-clearImmediate, queueMicrotask, process, console, print(...args), gc(); require in CommonJS
-modules. Built-in modules: node:process, node:events, node:path, node:os, node:fs (sync),
+clearImmediate, queueMicrotask, process, console, Ep9.serve({ fetch, port, hostname }),
+print(...args), gc(); require in CommonJS modules. Built-in modules: node:process, node:events, node:path, node:os, node:fs (sync),
 node:module, node:timers, node:console.
 ";
 
@@ -93,6 +95,14 @@ fn lazy_eval(v: &str) -> Result<LazyEval, String> {
         .ok_or_else(|| format!("bad --lazy-eval value {v:?} (one of: off, on, force)"))
 }
 
+/// The value of `--port`: decimal digits, 0 to 65535.
+fn port(v: &str) -> Result<u16, String> {
+    v.parse::<u16>()
+        .ok()
+        .filter(|_| v.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| format!("bad --port value {v:?} (0..=65535)"))
+}
+
 /// The command line as runtime options; `None` for `--help`.
 fn parse(argv: &[String]) -> Result<Option<RuntimeOptions>, String> {
     let mut opts = RuntimeOptions::default();
@@ -132,6 +142,8 @@ fn parse(argv: &[String]) -> Result<Option<RuntimeOptions>, String> {
             a if a.starts_with("--lazy-eval=") => {
                 opts.lazy_eval = lazy_eval(&a["--lazy-eval=".len()..])?;
             }
+            "--port" => opts.port = Some(port(it.next().ok_or("--port needs a value")?)?),
+            a if a.starts_with("--port=") => opts.port = Some(port(&a["--port=".len()..])?),
             a if a.starts_with("--gc-stress=") => {
                 let v = &a["--gc-stress=".len()..];
                 opts.heap.gc_stress = v
