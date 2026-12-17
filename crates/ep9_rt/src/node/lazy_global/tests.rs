@@ -361,9 +361,9 @@ fn a_symbol_key_behind_keeps_the_properties() {
 
 /// How many string keys are behind `name` in `keys` ([`own_keys`]).
 fn strings_behind(keys: &[String], name: &str) -> usize {
-    let mut from_name = keys.iter().skip_while(|key| *key != name);
-    assert!(from_name.next().is_some(), "{name}");
-    from_name.filter(|key| *key != "@").count()
+    let mut rest = keys.iter().skip_while(|key| *key != name);
+    assert!(rest.next().is_some(), "{name}");
+    rest.filter(|key| *key != "@").count()
 }
 
 /// The limit of the keys behind a lazy global, at its 2 sides: with 256 the global stays fast,
