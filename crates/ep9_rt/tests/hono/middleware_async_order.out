@@ -1,0 +1,7 @@
+waiting in a, in b, in d
+200 a a a
+200 b b b
+200 d d d
+log in a, in b, in d, handler d, out d, handler a, out a, handler b, out b
+GET / 200 content-type=text/plain;charset=UTF-8;x-after=timer "immediate"
+GET /none 404 content-type=text/plain; charset=UTF-8;x-after=timer "404 Not Found"

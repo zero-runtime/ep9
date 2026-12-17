@@ -1,0 +1,310 @@
+//! The header checks of `lib/fetch.js` (R40 W2-1): 3 host functions over plain-Rust scans of
+//! the code units of a string. They follow undici 7.30.1 (node v24.22.1): `isValidHTTPToken`
+//! (lib/core/util.js), `headerValueNormalize` (lib/web/fetch/headers.js),
+//! `isValidHeaderValue` (lib/web/fetch/util.js), and the per-unit step of
+//! `webidl.converters.ByteString` (the first unit above 0xFF).
+//!
+//! ```text
+//!  n.headerName(s)   Wide(i) ─► i        a unit above 0xFF at i (the ByteString error)
+//!                    Bad     ─► -1       empty, or a unit that is not a token char
+//!                    Lower   ─► a new string: the name in lower case (ASCII)
+//!                    Normal  ─► s itself (0 allocations)
+//!  n.headerValue(s)  Wide(i) ─► i
+//!                    Bad     ─► -1       NUL, LF or CR inside the trimmed value
+//!                    Trim    ─► a new string: s without the HTTP whitespace (tab, LF, CR,
+//!                                space) at its 2 ends
+//!                    Normal  ─► s itself
+//!  n.isToken(s)      true when s is a token (a method name)
+//! ```
+//!
+//! Each function flattens its string (a GC point), then reads a view of its units
+//! (`Cx::json_units`); the view ends before a new string is made (the gc-lint rule). No JS
+//! runs here.
+
+use ep9_vm::{Args, Cx, JsResult, JsStr, JsString, Local};
+
+/// The class of a header name.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum NameClass {
+    /// A token with no upper-case letter: the name as it is.
+    Normal,
+    /// A token with an upper-case letter: its lower-case form is the name.
+    Lower,
+    /// Empty, or a unit that is not a token char.
+    Bad,
+    /// The index of the first unit above 0xFF.
+    Wide(usize),
+}
+
+/// The class of a header value.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ValueClass {
+    /// No HTTP whitespace at either end, and no NUL, LF or CR: the value as it is.
+    Normal,
+    /// The value is the units `start..end` (HTTP whitespace at an end), with no NUL, LF or CR.
+    Trim(usize, usize),
+    /// NUL, LF or CR inside the trimmed value.
+    Bad,
+    /// The index of the first unit above 0xFF.
+    Wide(usize),
+}
+
+/// Whether `c` is a token char (RFC 9110 section 5.6.2): `!#$%&'*+-.^_`|~`, digits, letters.
+fn is_token_unit(c: u32) -> bool {
+    matches!(
+        c,
+        0x21 | 0x23..=0x27 | 0x2A | 0x2B | 0x2D | 0x2E | 0x30..=0x39 | 0x41..=0x5A | 0x5E..=0x7A
+            | 0x7C
+            | 0x7E
+    )
+}
+
+/// Whether `c` is HTTP whitespace (tab, LF, CR, space).
+fn is_http_space(c: u32) -> bool {
+    matches!(c, 0x09 | 0x0A | 0x0D | 0x20)
+}
+
+/// The value of the code unit `u`.
+fn code<T: Into<u32>>(u: T) -> u32 {
+    u.into()
+}
+
+/// The class of the header name `units`.
+pub(super) fn name_class<T: Copy + Into<u32>>(units: &[T]) -> NameClass {
+    let mut bad = units.is_empty();
+    let mut upper = false;
+    for (i, &u) in units.iter().enumerate() {
+        let c = code(u);
+        if c > 0xFF {
+            return NameClass::Wide(i);
+        }
+        if !is_token_unit(c) {
+            bad = true;
+        } else if (0x41..=0x5A).contains(&c) {
+            upper = true;
+        }
+    }
+    if bad {
+        NameClass::Bad
+    } else if upper {
+        NameClass::Lower
+    } else {
+        NameClass::Normal
+    }
+}
+
+/// The class of the header value `units`.
+pub(super) fn value_class<T: Copy + Into<u32>>(units: &[T]) -> ValueClass {
+    if let Some(i) = units.iter().position(|&u| code(u) > 0xFF) {
+        return ValueClass::Wide(i);
+    }
+    let start = units
+        .iter()
+        .position(|&u| !is_http_space(code(u)))
+        .unwrap_or(units.len());
+    let end = units
+        .iter()
+        .rposition(|&u| !is_http_space(code(u)))
+        .map_or(start, |i| i + 1);
+    let inner = units.get(start..end).unwrap_or_default();
+    if inner.iter().any(|&u| matches!(code(u), 0x00 | 0x0A | 0x0D)) {
+        return ValueClass::Bad;
+    }
+    if start == 0 && end == units.len() {
+        ValueClass::Normal
+    } else {
+        ValueClass::Trim(start, end)
+    }
+}
+
+/// The units `units` (all at most 0xFF) as Rust text, each unit as the char of its value;
+/// lower case for ASCII letters when `lower`.
+fn text_of<T: Copy + Into<u32>>(units: &[T], lower: bool) -> String {
+    units
+        .iter()
+        .map(|&u| {
+            let c = char::from_u32(code(u)).unwrap_or(char::REPLACEMENT_CHARACTER);
+            if lower { c.to_ascii_lowercase() } else { c }
+        })
+        .collect::<String>()
+}
+
+/// What a host function gives: the input string, a new string from this text, or a number.
+enum Out {
+    Same,
+    New(String),
+    Number(f64),
+}
+
+/// The string argument 0, or a `TypeError` (lib/fetch.js passes strings only).
+fn string_arg<'s>(cx: &mut Cx<'s>, args: &Args<'s>, what: &str) -> JsResult<Local<'s, JsString>> {
+    match args.get(0).as_string() {
+        Some(s) => Ok(s),
+        None => Err(cx.throw_type_error(&format!("ep9_rt: n.{what} needs a string"))),
+    }
+}
+
+/// The value of `out` for the input `s`.
+fn give<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>, out: Out) -> JsResult<Local<'s>> {
+    match out {
+        Out::Same => Ok(s.into()),
+        Out::New(text) => Ok(cx.new_string(&text)?.into()),
+        Out::Number(n) => Ok(Local::number(n)),
+    }
+}
+
+fn name_out<T: Copy + Into<u32>>(units: &[T]) -> Out {
+    match name_class(units) {
+        NameClass::Normal => Out::Same,
+        NameClass::Lower => Out::New(text_of(units, true)),
+        NameClass::Bad => Out::Number(-1.0),
+        NameClass::Wide(i) => Out::Number(i as f64),
+    }
+}
+
+fn value_out<T: Copy + Into<u32>>(units: &[T]) -> Out {
+    match value_class(units) {
+        ValueClass::Normal => Out::Same,
+        ValueClass::Trim(start, end) => {
+            Out::New(text_of(units.get(start..end).unwrap_or_default(), false))
+        }
+        ValueClass::Bad => Out::Number(-1.0),
+        ValueClass::Wide(i) => Out::Number(i as f64),
+    }
+}
+
+/// `n.headerName(s)`.
+pub(super) fn host_header_name<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let s = string_arg(cx, &args, "headerName")?;
+    let flat = cx.flatten(s)?;
+    // The view ends here: no allocation while it lives.
+    let out = match cx.json_units(flat) {
+        JsStr::Latin1(b) => name_out(b),
+        JsStr::Utf16(u) => name_out(u),
+    };
+    give(cx, s, out)
+}
+
+/// `n.headerValue(s)`.
+pub(super) fn host_header_value<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let s = string_arg(cx, &args, "headerValue")?;
+    let flat = cx.flatten(s)?;
+    // The view ends here: no allocation while it lives.
+    let out = match cx.json_units(flat) {
+        JsStr::Latin1(b) => value_out(b),
+        JsStr::Utf16(u) => value_out(u),
+    };
+    give(cx, s, out)
+}
+
+/// `n.isToken(s)`: whether `s` is a token (undici's `isValidHTTPToken`, for a method name).
+pub(super) fn host_is_token<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let s = string_arg(cx, &args, "isToken")?;
+    let flat = cx.flatten(s)?;
+    // The view ends here: no allocation while it lives.
+    let class = match cx.json_units(flat) {
+        JsStr::Latin1(b) => name_class(b),
+        JsStr::Utf16(u) => name_class(u),
+    };
+    Ok(Local::boolean(matches!(
+        class,
+        NameClass::Normal | NameClass::Lower
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NameClass, ValueClass, name_class, text_of, value_class};
+
+    /// The token chars of RFC 9110 (undici's `tokenRegExp`).
+    const TOKEN: &[u8] =
+        b"!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+    #[test]
+    fn every_byte_at_each_place_of_a_name() {
+        for b in 0u8..=255 {
+            let token = TOKEN.contains(&b);
+            for at in 0..3 {
+                let mut name: Vec<u8> = b"abc".to_vec();
+                if let Some(slot) = name.get_mut(at) {
+                    *slot = b;
+                }
+                let want = if !token {
+                    NameClass::Bad
+                } else if b.is_ascii_uppercase() {
+                    NameClass::Lower
+                } else {
+                    NameClass::Normal
+                };
+                assert_eq!(name_class(&name), want, "byte {b:#04x} at {at}");
+                let wide: Vec<u16> = name.iter().map(|&x| u16::from(x)).collect::<Vec<u16>>();
+                assert_eq!(name_class(&wide), want, "unit {b:#04x} at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn names_of_note() {
+        assert_eq!(name_class::<u8>(b""), NameClass::Bad);
+        assert_eq!(name_class::<u8>(b"content-type"), NameClass::Normal);
+        assert_eq!(name_class::<u8>(b"Content-Type"), NameClass::Lower);
+        assert_eq!(name_class::<u8>(b"a b"), NameClass::Bad);
+        assert_eq!(name_class::<u8>(b"a\xe9"), NameClass::Bad);
+        // The ByteString step comes first: a wide unit after a bad one gives its index.
+        let units: Vec<u16> = vec![0x20, 0x61, 0x100, 0x62];
+        assert_eq!(name_class(&units), NameClass::Wide(2));
+        let units: Vec<u16> = vec![0x61, 0xFFFF];
+        assert_eq!(name_class(&units), NameClass::Wide(1));
+        assert_eq!(text_of::<u8>(b"X-Id", true), "x-id");
+    }
+
+    #[test]
+    fn every_byte_at_each_place_of_a_value() {
+        for b in 0u8..=255 {
+            for at in 0..3 {
+                let mut value: Vec<u8> = b"abc".to_vec();
+                if let Some(slot) = value.get_mut(at) {
+                    *slot = b;
+                }
+                let space = matches!(b, 0x09 | 0x0A | 0x0D | 0x20);
+                let want = match (at, space, b) {
+                    (0, true, _) => ValueClass::Trim(1, 3),
+                    (2, true, _) => ValueClass::Trim(0, 2),
+                    (1, _, 0x00 | 0x0A | 0x0D) => ValueClass::Bad,
+                    (_, _, 0x00) => ValueClass::Bad,
+                    _ => ValueClass::Normal,
+                };
+                assert_eq!(value_class(&value), want, "byte {b:#04x} at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn values_of_note() {
+        assert_eq!(value_class::<u8>(b""), ValueClass::Normal);
+        assert_eq!(value_class::<u8>(b" \t\r\n"), ValueClass::Trim(4, 4));
+        assert_eq!(value_class::<u8>(b"\t x \r\n"), ValueClass::Trim(2, 3));
+        assert_eq!(value_class::<u8>(b"x\0y"), ValueClass::Bad);
+        assert_eq!(value_class::<u8>(b" x\ny "), ValueClass::Bad);
+        assert_eq!(value_class::<u8>(b"a b"), ValueClass::Normal);
+        assert_eq!(value_class::<u8>(b"\xe9"), ValueClass::Normal);
+        let units: Vec<u16> = vec![0x20, 0x0A, 0x100];
+        assert_eq!(value_class(&units), ValueClass::Wide(2));
+        assert_eq!(text_of::<u8>(b"\xe9", false), "\u{e9}");
+    }
+}

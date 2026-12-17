@@ -625,3 +625,4 @@ history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:93-108	[Note 
 history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:93-108	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the RuntimeTable list note	9e455b2b	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$
 history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:109	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the RuntimeTable list note	9e455b2b	^#\[cfg\(feature = "spike-native"\)\]$
 history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/native.rs:93-108	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the Failed deopt note	140871c65	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$
+pin	H40-runtime-host-contract.md	docs/plan/07-runtime.md:18-19	docs/plan/07-runtime.md	^\| Event loop \| tokio 1\.54\.0, one current-thread runtime per isolate thread\.	0	^\| Job order \|	0

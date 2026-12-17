@@ -1,0 +1,8 @@
+GET /created 201 content-type=text/plain; charset=UTF-8 "made"
+GET /empty 204  ""
+GET /body 200 content-type=text/x-raw "raw"
+GET /go 302 location=/x ""
+GET /moved 301 location=/new/place?y=1 ""
+GET /away 302 location=https://example.com/a b ""
+GET /gone 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /teapot 418 content-type=application/json;x-tea=earl grey "{\"tea\":true}"

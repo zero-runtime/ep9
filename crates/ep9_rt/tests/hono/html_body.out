@@ -1,0 +1,12 @@
+GET /string 200 content-type=text/html; charset=UTF-8 "<b>x</b>"
+GET /promise 201 content-type=text/html; charset=UTF-8;x-p=1 "<i>p</i>"
+GET /escape 200 content-type=text/html; charset=UTF-8 "<p title=\"a&quot;b&#39;c\">&lt;script&gt;&amp;&lt;/script&gt;</p>"
+GET /list 200 content-type=text/html; charset=UTF-8 "<ul><li>&lt;1&gt;</li><li>b&amp;b</li><li>3</li><li>45</li></ul>"
+GET /nothing 200 content-type=text/html; charset=UTF-8 "[0]"
+GET /raw 200 content-type=text/html; charset=UTF-8 "<hr>&lt;hr&gt;&lt;obj&gt;"
+GET /async 200 content-type=text/html; charset=UTF-8 "<p>as&lt;ync</p><li>late</li>7"
+GET /fail 500 content-type=text/html; charset=UTF-8 "<h1>RangeError: part</h1>"
+GET /layout/x 200 content-type=text/html; charset=UTF-8 "<title>T&#39;1</title><main>hi &amp; bye</main>"
+GET /layout/none 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /plain 200 content-type=text/html; charset=UTF-8 "<em>plain</em>"
+value object true <b>&amp;</b> 1

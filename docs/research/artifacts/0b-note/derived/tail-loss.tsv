@@ -1,0 +1,9 @@
+workload	run	kept_pct	samples	kernel_libc_samples	all_other_samples
+hash-map	1	100.8	17074	843	16231
+hash-map	2	5.3	903	899	4
+OfflineAssembler	1	101.3	13580	361	13219
+OfflineAssembler	2	11.4	1479	325	1154
+Basic	1	101.4	3584	97	3487
+Basic	2	18.9	713	68	645
+Air	1	1.9	67	56	11
+Air	2	44.2	1561	49	1512

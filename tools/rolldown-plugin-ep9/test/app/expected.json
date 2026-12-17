@@ -1,0 +1,51 @@
+{
+  "rolldown": "1.5.0",
+  "input": {
+    "main": "main.js",
+    "worker": "worker.js"
+  },
+  "app": {
+    "lazy.js": "c8b43aaf091c473c500f8bb7b4dcc4fbeba67986e73bdf7a925e7b395ec4e09b",
+    "main.js": "8a6b2ce72a84419f220869b14db343b92a593972051064ba04d2e61014d038eb",
+    "shared.js": "b21cc8d71802fd594fed6dde4c461d8f96e9b1a2312eb846bc94fbc6a81748fd",
+    "worker.js": "74c9e1677e83a0239904745a75a3abe79dbe522587b0e8e08470bf3a81fd2a4f"
+  },
+  "chunks": [
+    {
+      "file": "chunks/lazy.js",
+      "size": 117,
+      "sha256": "c192eb1d18ea025c64353f2cf0f1acd5e44b94f5926c46798ff0b908b58708ef",
+      "entry": false,
+      "imports": ["chunks/shared.js"],
+      "dynamicImports": []
+    },
+    {
+      "file": "chunks/shared.js",
+      "size": 88,
+      "sha256": "3af984082bf65099c23b3634159c85616b12f2edbe9feb3a17fca12f4134fe79",
+      "entry": false,
+      "imports": [],
+      "dynamicImports": []
+    },
+    {
+      "file": "main.js",
+      "size": 161,
+      "sha256": "d5febaebee813765a1664b3b5c3caeeb787c149d55fa95356c14fe8c407b026b",
+      "entry": true,
+      "imports": ["chunks/shared.js"],
+      "dynamicImports": ["chunks/lazy.js"]
+    },
+    {
+      "file": "worker.js",
+      "size": 96,
+      "sha256": "5c263c3dfe00c37efc4eb9b0ff6d3a682279282887b9f6df78c68b4cc44ca4c4",
+      "entry": true,
+      "imports": ["chunks/shared.js"],
+      "dynamicImports": []
+    }
+  ],
+  "node": {
+    "main.js": ["main:41", "lazy:43"],
+    "worker.js": ["worker:42"]
+  }
+}

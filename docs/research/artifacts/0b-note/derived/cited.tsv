@@ -1,0 +1,100 @@
+workload	symbols	pct	samples	of	few
+FlightPlanner	slice_contains (incl)	84.47	6190	7328	-
+FlightPlanner	__memcmp_evex_movbe	72.28	5297	7328	-
+doxbee-promise	Cx methods of abi/jobs.rs	21.17	4411	20841	-
+doxbee-async	Cx methods of abi/jobs.rs	9.17	664	7243	-
+doxbee-promise	rec_get	13.44	2800	20841	-
+doxbee-promise	perform_microtask_checkpoint	3.86	804	20841	-
+doxbee-promise	promise_resolve (incl)	3.16	658	20841	-
+doxbee-promise	promise_resolve_thenable_job_in (incl)	0.19	40	20841	few
+doxbee-promise	alloc_slow (incl)	17.76	3701	20841	-
+doxbee-promise	decommit (incl)	4.99	1040	20841	-
+doxbee-promise	__mmap (incl)	4.98	1038	20841	-
+doxbee-promise	alloc_with_shape (incl)	10.00	2084	20841	-
+doxbee-promise	new_slot_object (incl)	7.51	1566	20841	-
+doxbee-promise	new_slot_object	1.50	313	20841	-
+doxbee-promise	memset	0.11	22	20841	few
+doxbee-promise	mark symbols (Tracer, parallel::run, drain)	16.64	3468	20841	-
+doxbee-promise	sweep_page_with	6.29	1310	20841	-
+doxbee-promise	new_function	1.55	324	20841	-
+doxbee-promise	Cx::call + its call_with	1.32	275	20841	-
+doxbee-promise	intern_slow	0.81	169	20841	-
+doxbee-promise	object creation symbols	6.44	1343	20841	-
+doxbee-promise	slot_set	3.32	692	20841	-
+doxbee-async	rec_get	4.54	329	7243	-
+doxbee-async	perform_microtask_checkpoint	1.48	107	7243	-
+doxbee-async	promise_resolve (incl)	0.75	54	7243	-
+doxbee-async	promise_resolve_thenable_job_in (incl)	0.00	0	7243	few
+doxbee-async	alloc_slow (incl)	21.94	1589	7243	-
+doxbee-async	decommit (incl)	5.91	428	7243	-
+doxbee-async	__mmap (incl)	5.87	425	7243	-
+doxbee-async	alloc_with_shape (incl)	7.48	542	7243	-
+doxbee-async	new_slot_object (incl)	5.27	382	7243	-
+doxbee-async	new_slot_object	0.97	70	7243	-
+doxbee-async	memset	0.18	13	7243	few
+doxbee-async	mark symbols (Tracer, parallel::run, drain)	7.58	549	7243	-
+doxbee-async	sweep_page_with	6.38	462	7243	-
+doxbee-async	new_function	0.15	11	7243	few
+doxbee-async	Cx::call + its call_with	0.50	36	7243	few
+doxbee-async	intern_slow	1.85	134	7243	-
+doxbee-async	object creation symbols	5.43	393	7243	-
+doxbee-async	slot_set	2.20	159	7243	-
+doxbee-async	resume_generator + run_resumed	4.67	338	7243	-
+raytrace-private-class-fields	own_get	9.74	3287	33749	-
+raytrace-private-class-fields	prop	8.65	2919	33749	-
+raytrace-private-class-fields	GetKeyedProperty_cold	7.94	2681	33749	-
+raytrace-private-class-fields	lookup_with	5.72	1930	33749	-
+raytrace-private-class-fields	the 4 read symbols	32.05	10817	33749	-
+raytrace-private-class-fields	the write side	11.44	3860	33749	-
+raytrace-private-class-fields	accessor answers, 5 symbols	2.63	889	33749	-
+Air	accessor answers, 5 symbols	2.11	33	1561	few
+hash-map	accessor answers, 5 symbols	1.13	193	17074	-
+OfflineAssembler	accessor answers, 5 symbols	1.41	191	13580	-
+Air	record_pair_next::<76>	9.22	144	1561	-
+hash-map	record_pair_next::<76>	5.54	946	17074	-
+proxy-vue	record_pair_next::<76>	2.85	58	2037	-
+Babylon	record_pair_next::<76>	1.05	35	3342	few
+Air	LdaGlobal	6.98	109	1561	-
+Sunspider	LdaGlobal	3.17	2833	89436	-
+raytrace-private-class-fields	LdaGlobal	1.54	519	33749	-
+proxy-vue	LdaGlobal	1.37	28	2037	few
+Air	Wide, ExtraWide and scaled	7.69	120	1561	-
+OfflineAssembler	Wide, ExtraWide and scaled	2.56	347	13580	-
+Babylon	Wide, ExtraWide and scaled	1.44	48	3342	few
+Air	Wide_cold	4.23	66	1561	-
+Air	sweep_page_with	3.46	54	1561	-
+proxy-mobx	sweep_page_with	3.54	123	3471	-
+OfflineAssembler	sweep_page_with	8.77	1191	13580	-
+hash-map	TypeOf_cold + type_of	4.36	744	17074	-
+proxy-vue	TypeOf_cold + type_of	1.03	21	2037	few
+hash-map	intern_slow	3.10	529	17074	-
+hash-map	sip13_word	1.79	305	17074	-
+ML	intern_slow	1.65	576	34959	-
+ML	sip13_word	1.69	591	34959	-
+Babylon	intern_slow	0.06	2	3342	few
+Babylon	sip13_word	0.57	19	3342	few
+Babylon	equals_text	1.83	61	3342	-
+Babylon	string equals	1.41	47	3342	few
+Sunspider	numeric_op	4.70	4205	89436	-
+Sunspider	BitwiseAnd_cold	2.93	2620	89436	-
+Sunspider	binary	1.91	1705	89436	-
+OfflineAssembler	regexp::exec	6.95	944	13580	-
+OfflineAssembler	the regress engine	7.30	992	13580	-
+OfflineAssembler	new_regexp	2.96	402	13580	-
+OfflineAssembler	new_regexp (incl)	4.55	618	13580	-
+OfflineAssembler	flags_of + proto_value	3.56	483	13580	-
+OfflineAssembler	match_ + builtin_match	4.21	572	13580	-
+OfflineAssembler	result_array	0.66	89	13580	-
+ML	set_named_miss (incl)	2.82	987	34959	-
+ML	own_get_with + dict_find	3.00	1049	34959	-
+proxy-mobx	own_get_with + dict_find	2.25	78	3471	-
+Babylon	own_get_with + dict_find	0.90	30	3342	few
+OfflineAssembler	own_get_with + dict_find	0.55	75	13580	-
+FlightPlanner	own_get_with + dict_find	0.16	12	7328	few
+proxy-vue	ep9_vm::proxy and reflect symbols	0.88	18	2037	few
+proxy-vue	get_with_receiver	4.91	100	2037	-
+proxy-vue	generic get, exotic, proxy and reflect symbols	6.58	134	2037	-
+proxy-mobx	ep9_vm::proxy and reflect symbols	0.12	4	3471	few
+proxy-mobx	get_with_receiver	4.21	146	3471	-
+proxy-mobx	generic get, exotic, proxy and reflect symbols	5.07	176	3471	-
+proxy-vue	ordered_table and string hash symbols	5.25	107	2037	-

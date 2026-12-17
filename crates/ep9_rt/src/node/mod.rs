@@ -50,6 +50,10 @@ mod stack;
 mod util;
 pub(crate) mod vm;
 
+/// `performance.now()` of `web/performance.rs` (the clock of the Event time stamps).
+pub(crate) use event_target::host_now;
+/// The lazy-global steps of the EventTarget globals, for the fetch globals of `web/fetch/`.
+pub(crate) use event_target::{global_value, set_lazy};
 /// The builtins of `path.posix.resolve` and `path.win32.resolve` for `web/lib/url.js` (its
 /// `n.resolvePosix`, `n.resolveWin32`: node's pathToFileURL resolves the path first).
 pub(crate) use path::resolve as path_resolve;
@@ -407,6 +411,9 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:console" => console::make(cx, k)?.into(),
         "node:vm" => vm::make(cx, k)?,
         "node:url" => crate::web::make_node_url(cx, k)?.into(),
+        // Not a module id: the record of the fetch classes (R40 W2-1), made at the first read
+        // of one of their lazy globals.
+        crate::web::FETCH_RECORD => crate::web::make_fetch(cx, k)?,
         // Not a module id: the DOMException class of `crate::clone` (its globals and errors).
         crate::clone::DOMEXCEPTION => {
             let f = run_lib(
@@ -433,9 +440,10 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
 }
 
 /// The bootstrap part of this module: `node:timers` (the 6 timer functions, made by
-/// `globals.rs`) and the lazy globals `process` (an accessor, as node's) and `console` (an
-/// accessor that becomes a data property at its first read; node's is a data property), then
-/// the lazy globals `structuredClone` and `DOMException` of `crate::clone`.
+/// `globals.rs`), the global `global` (a data property, as node's), and the lazy globals
+/// `process` (an accessor, as node's) and `console` (an accessor that becomes a data property
+/// at its first read; node's is a data property), then the lazy globals `structuredClone` and
+/// `DOMException` of `crate::clone`.
 pub(crate) fn install<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -445,6 +453,13 @@ pub(crate) fn install<'s>(
     // The lazy globals EventTarget, Event, CustomEvent and MessageEvent (map M4 W6 piece P2).
     event_target::install(cx, k)?;
     let g = cx.global();
+    // `global` (R40 W2-2): node's data property (writable, enumerable, configurable) with the
+    // global object as its value.
+    cx.define_property_or_throw(
+        g,
+        "global",
+        PropertyDescriptor::data(g.into(), true, true, true),
+    )?;
     let get_process = cx.new_builtin_closure(global_process, "get process", 0, k);
     let set_process = cx.new_builtin_closure(set_global, "set process", 1, Local::undefined());
     cx.define_property_or_throw(

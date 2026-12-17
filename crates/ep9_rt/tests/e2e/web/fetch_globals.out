@@ -1,0 +1,257 @@
+Headers function Headers 0 true true false true true
+Request function Request 1 true true false true true
+Response function Response 0 true true false true true
+keys 0
+Headers length,name,prototype
+  length data false false true number 0
+  name data false false true string "Headers"
+  prototype data false false false object
+Headers.prototype constructor,append,delete,get,has,set,getSetCookie,keys,values,entries,forEach,Symbol(Symbol.iterator),Symbol(Symbol.toStringTag)
+  constructor data true false true function Headers 0
+  append data true true true function append 2
+  delete data true true true function delete 1
+  get data true true true function get 1
+  has data true true true function has 1
+  set data true true true function set 2
+  getSetCookie data true true true function getSetCookie 0
+  keys data true true true function keys 0
+  values data true true true function values 0
+  entries data true true true function entries 0
+  forEach data true true true function forEach 1
+  Symbol(Symbol.iterator) data true false true function entries 0
+  Symbol(Symbol.toStringTag) data false false true string "Headers"
+Request length,name,prototype
+  length data false false true number 1
+  name data false false true string "Request"
+  prototype data false false false object
+Request.prototype constructor,method,url,headers,destination,referrer,referrerPolicy,mode,credentials,cache,redirect,integrity,keepalive,isReloadNavigation,isHistoryNavigation,signal,body,bodyUsed,duplex,clone,blob,arrayBuffer,text,json,formData,bytes,attribute,Symbol(Symbol.toStringTag)
+  constructor data true false true function Request 1
+  method accessor true true get method 0 none
+  url accessor true true get url 0 none
+  headers accessor true true get headers 0 none
+  destination accessor true true get destination 0 none
+  referrer accessor true true get referrer 0 none
+  referrerPolicy accessor true true get referrerPolicy 0 none
+  mode accessor true true get mode 0 none
+  credentials accessor true true get credentials 0 none
+  cache accessor true true get cache 0 none
+  redirect accessor true true get redirect 0 none
+  integrity accessor true true get integrity 0 none
+  keepalive accessor true true get keepalive 0 none
+  isReloadNavigation accessor true true get isReloadNavigation 0 none
+  isHistoryNavigation accessor true true get isHistoryNavigation 0 none
+  signal accessor true true get signal 0 none
+  body accessor true true get body 0 none
+  bodyUsed accessor true true get bodyUsed 0 none
+  duplex accessor true true get duplex 0 none
+  clone data true true true function clone 0
+  blob data true true true function blob 0
+  arrayBuffer data true true true function arrayBuffer 0
+  text data true true true function text 0
+  json data true true true function json 0
+  formData data true true true function formData 0
+  bytes data true true true function bytes 0
+  attribute data false true false undefined undefined
+  Symbol(Symbol.toStringTag) data false false true string "Request"
+Response length,name,prototype,error,json,redirect
+  length data false false true number 0
+  name data false false true string "Response"
+  prototype data false false false object
+  error data true true true function error 0
+  json data true true true function json 1
+  redirect data true true true function redirect 1
+Response.prototype constructor,type,url,redirected,status,ok,statusText,headers,body,bodyUsed,clone,blob,arrayBuffer,text,json,formData,bytes,Symbol(Symbol.toStringTag)
+  constructor data true false true function Response 0
+  type accessor true true get type 0 none
+  url accessor true true get url 0 none
+  redirected accessor true true get redirected 0 none
+  status accessor true true get status 0 none
+  ok accessor true true get ok 0 none
+  statusText accessor true true get statusText 0 none
+  headers accessor true true get headers 0 none
+  body accessor true true get body 0 none
+  bodyUsed accessor true true get bodyUsed 0 none
+  clone data true true true function clone 0
+  blob data true true true function blob 0
+  arrayBuffer data true true true function arrayBuffer 0
+  text data true true true function text 0
+  json data true true true function json 0
+  formData data true true true function formData 0
+  bytes data true true true function bytes 0
+  Symbol(Symbol.toStringTag) data false false true string "Response"
+iterator is entries true
+Headers Iterator next,Symbol(Symbol.toStringTag)
+  next data true true true function next 0
+  Symbol(Symbol.toStringTag) data false false true string "Headers Iterator"
+iterator proto true
+iterator own 0 [object Headers Iterator] true
+same iterator proto true
+instance own 0 0 0
+tags [object Headers] [object Request] [object Response]
+Headers append undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers append null TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers append number TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers append object TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers delete undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers delete null TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers delete number TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers delete object TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers get undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers get null TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers get number TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers get object TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers has undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers has null TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers has number TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers has object TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers set undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers set null TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers set number TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers set object TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers getSetCookie undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers getSetCookie null TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers getSetCookie number TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers getSetCookie object TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers keys undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers keys null TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers keys number TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers keys object TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers values undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers values null TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers values number TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers values object TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers entries undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers entries null TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers entries number TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers entries object TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers forEach undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers forEach null TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers forEach number TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers forEach object TypeError ERR_INVALID_THIS "Illegal invocation"
+Headers Iterator next undefined TypeError  "'next' called on an object that does not implement interface Headers Iterator."
+Headers Iterator next null TypeError  "'next' called on an object that does not implement interface Headers Iterator."
+Headers Iterator next number TypeError  "'next' called on an object that does not implement interface Headers Iterator."
+Headers Iterator next object TypeError  "'next' called on an object that does not implement interface Headers Iterator."
+Request get method undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get method null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get method number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get method object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get url undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get url null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get url number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get url object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get headers undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get headers null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get headers number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get headers object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get destination undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get destination null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get destination number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get destination object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get referrer undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get referrer null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get referrer number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get referrer object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get referrerPolicy undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get referrerPolicy null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get referrerPolicy number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get referrerPolicy object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get mode undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get mode null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get mode number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get mode object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get credentials undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get credentials null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get credentials number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get credentials object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get cache undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get cache null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get cache number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get cache object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get redirect undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get redirect null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get redirect number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get redirect object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get integrity undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get integrity null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get integrity number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get integrity object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get keepalive undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get keepalive null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get keepalive number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get keepalive object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get isReloadNavigation undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get isReloadNavigation null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get isReloadNavigation number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get isReloadNavigation object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get isHistoryNavigation undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get isHistoryNavigation null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get isHistoryNavigation number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get isHistoryNavigation object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get body undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get body null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get body number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get body object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get bodyUsed undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get bodyUsed null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get bodyUsed number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get bodyUsed object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get duplex undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get duplex null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get duplex number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request get duplex object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request clone undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Request clone null TypeError ERR_INVALID_THIS "Illegal invocation"
+Request clone number TypeError ERR_INVALID_THIS "Illegal invocation"
+Request clone object TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get type undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get type null TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get type number TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get type object TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get url undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get url null TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get url number TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get url object TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get redirected undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get redirected null TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get redirected number TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get redirected object TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get status undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get status null TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get status number TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get status object TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get ok undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get ok null TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get ok number TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get ok object TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get statusText undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get statusText null TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get statusText number TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get statusText object TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get headers undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get headers null TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get headers number TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get headers object TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get body undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get body null TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get body number TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get body object TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get bodyUsed undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get bodyUsed null TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get bodyUsed number TypeError ERR_INVALID_THIS "Illegal invocation"
+Response get bodyUsed object TypeError ERR_INVALID_THIS "Illegal invocation"
+Response clone undefined TypeError ERR_INVALID_THIS "Illegal invocation"
+Response clone null TypeError ERR_INVALID_THIS "Illegal invocation"
+Response clone number TypeError ERR_INVALID_THIS "Illegal invocation"
+Response clone object TypeError ERR_INVALID_THIS "Illegal invocation"
+Request arrayBuffer true TypeError ERR_INVALID_THIS "Illegal invocation"
+Request text true TypeError ERR_INVALID_THIS "Illegal invocation"
+Request json true TypeError ERR_INVALID_THIS "Illegal invocation"
+Request bytes true TypeError ERR_INVALID_THIS "Illegal invocation"
+Response arrayBuffer true TypeError ERR_INVALID_THIS "Illegal invocation"
+Response text true TypeError ERR_INVALID_THIS "Illegal invocation"
+Response json true TypeError ERR_INVALID_THIS "Illegal invocation"
+Response bytes true TypeError ERR_INVALID_THIS "Illegal invocation"
+call Headers TypeError
+call Request TypeError
+call Response TypeError
