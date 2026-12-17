@@ -114,7 +114,7 @@ pub fn uncaught_text(e: &Exception) -> String {
     s
 }
 
-fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
+fn run_program(opts: &Options, file: &str, source: &str) -> u8 {
     // Test hook (crates/ep9_cli/tests/cli.rs): a panic on the isolate thread.
     if std::env::var_os("EP9_CLI_FAULT").is_some_and(|v| v == "panic") {
         panic!("injected panic (EP9_CLI_FAULT=panic)");
@@ -464,7 +464,7 @@ pub fn main(opts: Options) -> u8 {
     let worker = std::thread::Builder::new()
         .name("ep9-isolate".into())
         .stack_size(stack)
-        .spawn(move || with_stats(&opts.unit, || run_on_this_thread(&opts, &file, &source)));
+        .spawn(move || run_on_this_thread(&opts, &file, &source));
     match worker.map(std::thread::JoinHandle::join) {
         Ok(Ok(status)) => status,
         // Not reached while the hook exits first; kept in case a panic skips the hook.
@@ -477,6 +477,11 @@ pub fn main(opts: Options) -> u8 {
             EXIT_INTERNAL
         }
     }
+}
+
+/// One program on the isolate thread, then the `--load-stats` block if the flag is set.
+fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
+    with_stats(&opts.unit, || run_program(opts, file, source))
 }
 
 #[cfg(test)]
