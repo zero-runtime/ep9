@@ -433,6 +433,44 @@ fn a_walk_with_a_text_reads_the_object_again_after_each_callback() {
     });
 }
 
+/// The callback takes the start shape from the object and collects. Then only the walk holds
+/// that shape, and it must stay: the walk reads its next keys from it.
+#[test]
+fn a_walk_keeps_its_start_shape_over_a_collection() {
+    for stress in [false, true] {
+        with_cx(stress, move |cx, _| {
+            let o = cx.new_object();
+            for (i, k) in ["a", "b", "c", "d"].iter().enumerate() {
+                set(cx, o, k, i as i32);
+            }
+            members(cx, o);
+            assert!(has_text(&members(cx, o)), "stress {stress}");
+            let mut out = Vec::new();
+            cx.json_shape_members(o, |cx, p: Local<'_, JsKey>, text, v| {
+                let k = cx.to_rust_string(p.value()).unwrap();
+                if k == "a" {
+                    // A delete that is not the last: dictionary mode.
+                    cx.delete(o, "b").unwrap();
+                    cx.delete(o, "c").unwrap();
+                    for _ in 0..3 {
+                        let _ = cx.new_object();
+                        cx.collect_garbage();
+                    }
+                }
+                assert!(text.is_some());
+                out.push(format!("{k}={}", cx.display(v)));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                out,
+                ["a=0", "b=undefined", "c=undefined", "d=3"],
+                "stress {stress}"
+            );
+        });
+    }
+}
+
 /// Two isolates on one thread have their own tables.
 #[test]
 fn each_isolate_has_its_own_table() {
