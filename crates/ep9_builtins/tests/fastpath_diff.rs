@@ -2497,7 +2497,7 @@ const CASES: &[Case] = &[
         src: "var n = new Number(3); n.valueOf = function () { return 4.5; };\n\
               var out = [JSON.stringify([n, new Number(-7), JSON.rawJSON('1e1000'), { toJSON: function () { return 0.125; } }])];\n\
               var s = 1, a = []; function r() { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return s >>> 0; }\n\
-              for (var i = 0; i < 60; i++) a.push(r() / 1000, r() / r(), r() * r(), r() - 2147483648, a[i]);\n\
+              for (var i = 0; i < 60; i++) a.push(r() / 1000, r() / r(), r() * r(), r() - 2147483648, a[i] || 0);\n\
               out.push(JSON.stringify(a), JSON.stringify(a) === JSON.stringify(a.map(function (x) { return JSON.rawJSON(String(x)); })));\n\
               print(out.join('|'));",
         spec: None,
