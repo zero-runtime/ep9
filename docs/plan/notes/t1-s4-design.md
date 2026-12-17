@@ -120,10 +120,10 @@ The opcode table has 161 entries: 157 opcodes that run, 2 prefixes (`Wide`, `Ext
 | Jumps, `JumpLoop` (budget + poll), `SwitchOnSmi` | I | I |
 | `Return`, `Throw`, `ReThrow` | seam (section 5) | seam |
 | The Spike B set: `Add`, `AddSmi`, `Inc`, `TestLessThan` on int32 | I | I |
-| Other int32 arithmetic and compares | F | I |
+| Other int32 arithmetic and compares | F | I [2026-12-17, T1 S6 head 1, in the cell so no line moves:] built for 18 opcodes (the list is in H38:161); `Mul`, `Div`, `Mod`, `Exp`, the shifts by a register and `Negate` stay F |
 | Calls and constructs | seam: `rt.call_any` | seam: threaded (CALL car) |
-| Named load and store, global load, context slots | F | I: inline IC on the data register |
-| `LdaConstant` | F | I (needs `FI_CONSTS`) |
+| Named load and store, global load, context slots | F | I: inline IC on the data register [2026-12-17, T1 S6 head 1:] built for the named loads only (own and prototype data fields); the stores, the global loads and the context slots stay F |
+| `LdaConstant` | F | I (needs `FI_CONSTS`) [2026-12-17, T1 S6 head 1:] not built, stays F |
 | All other opcodes | S | S or F, by the share report (section 10) |
 | `Wide`, `ExtraWide` | decoded at compile time | same |
 
@@ -421,7 +421,7 @@ PR 1 is first because PR 3, PR 4a and PR 4 need its exports. PR 2 must be Accept
 |---|---|---|---|
 | O-1 | Readers of `slot::RETURN_PC` that must take the stub-byte rule: no count yet [2026-12-16, T1 CALL car:] the count: 2 readers need the rule, `error::unwind` (through `error::caller_offset`) and the throw of a derived constructor's result when the construct stub frame returns to R (`interp::derived_construct_error`, through `interp::construct_throw_pc`; the R byte only, not the `Exit` stub of form N `construct_run`); the other readers of a return pc are safe; the list is in the car PR | G | CALL car ticket |
 | O-2 | The control form of a unit: which header number names it (H35 fill). A2 units use `NativeEntry` today | G | A3 gate |
-| O-3 | Shared unit text under `ics_only` and `full` (H33:82 half 1): v1 calls the entry; a tag-keyed inline path is the S6 choice | D | S6 |
+| O-3 | Shared unit text under `ics_only` and `full` (H33:82 half 1): v1 calls the entry; a tag-keyed inline path is the S6 choice [2026-12-17, T1 S6 head 1:] no tag is needed: the inline path reads the slot words at run time and its text does not depend on the feedback mode, so the JIT and a unit take the same text | D | S6 |
 | O-4 | 2 loads to the barrier threshold through `Cx.heap`: measure | G | S6 |
 | O-5 | Class S cost against T0; which rows move to F first | G | S4b share report |
 | O-6 | Is a new stub handler (0xFD, 0xFB) a class C change by itself? The design treats it as part of the car [2026-12-16, T1 CALL car:] yes: the stubs 0xFD and 0xFB are part of the car, and H15 counts it (+1; 292 handlers) | D | car ticket |
