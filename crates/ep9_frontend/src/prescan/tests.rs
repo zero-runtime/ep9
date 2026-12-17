@@ -221,6 +221,10 @@ fn corpus_estimates(files: &[&std::path::Path]) -> (String, usize) {
     (digest, rows.len() * 6)
 }
 
+/// [`corpus_estimates`] of the corpus, measured with the scanner before W4 of A2 PREPARSE (debug
+/// and release, linux-arm64). It changes only with a rule of the estimate or with the corpus.
+const CORPUS_ESTIMATES: &str = "7069d801d84cac3e225fd5306a338eaa39152f8dd06e6a102d61c391978468a9";
+
 /// No estimate of the corpus moves when the scanner gets faster (also a part of the corpus run,
 /// `bytecodegen/corpus.rs`).
 #[test]
@@ -238,4 +242,29 @@ fn corpus_estimates_do_not_change() {
 pub(crate) fn check_corpus(files: &[&std::path::Path]) {
     let (digest, n) = corpus_estimates(files);
     println!("PRESCAN-CORPUS {digest} over {n} estimates");
+    assert_eq!(digest, CORPUS_ESTIMATES, "an estimate changed");
+}
+
+/// The filter in front of the keyword match lets every keyword through, and no other word is one.
+#[test]
+fn the_keyword_filter_passes_every_keyword() {
+    for word in KEYWORDS {
+        assert_ne!(keyword(word), Kw::None, "{word:?}");
+        assert_eq!(keyword(word), keyword_of(word), "{word:?}");
+        let longer = [word, &b"x"[..]].concat();
+        for other in [&word[1..], &word[..word.len() - 1], &longer] {
+            assert_eq!(keyword(other), keyword_of(other), "{other:?}");
+        }
+    }
+    for word in [
+        "",
+        "$",
+        "_",
+        "\u{e9}",
+        "IF",
+        "Function",
+        "instanceofinstanceof",
+    ] {
+        assert_eq!(keyword(word.as_bytes()), Kw::None, "{word}");
+    }
 }
