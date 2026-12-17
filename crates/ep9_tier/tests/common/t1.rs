@@ -166,7 +166,8 @@ pub fn layout() -> VmLayout {
             false_: Value::FALSE.to_bits(),
             hole: l::HOLE,
             int32_tag: Value::int32(0).to_bits(),
-            not_cell_mask: Value::int32(0).to_bits() | Value::NULL.to_bits(),
+            // Bit 0 is free: a cell address is 8-byte aligned. With it the mask is 1 run of ones.
+            not_cell_mask: Value::int32(1).to_bits() | Value::NULL.to_bits(),
         },
         ic: IcFacts {
             shape_id_off: l::SHAPE_ID_BYTE,

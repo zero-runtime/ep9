@@ -77,11 +77,11 @@ impl Emitter<'_, '_> {
             self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
             self.ops.is_kind(R::T0, h.kind_off, h.kind_context, miss)?;
         }
-        // The length is an int32 Value: the index is below it when its bits are at or above
-        // those of `i + 1`.
+        // The length is an int32 Value, 0 or more: the index is below it when `i + 1` is not
+        // above it.
         self.ops
             .ld(R::T1, Base::R(R::T0), i64::from(h.context_length))?;
-        self.ops.cmp_imm(R::T1, v.int32_tag | (i as u64 + 1))?;
+        self.ops.cmp32_imm(R::T1, i as u32 + 1)?;
         self.ops.jcc(Cc::Lo, miss)?;
         let at = i64::from(h.context_slots) + 8 * i + i64::from(self.req.tests.slot_bias);
         self.ops.ld(R::Acc, Base::R(R::T0), at)?;
@@ -164,9 +164,7 @@ impl Emitter<'_, '_> {
             self.ops.jcc(Cc::Eq, no)?;
         }
         self.ops.is_int32(R::Acc, v.int32_tag, miss)?;
-        // An int32 is false only as 0, whose bits are the tag alone.
-        self.ops.cmp_imm(R::Acc, v.int32_tag)?;
-        self.ops.jcc(Cc::Eq, no)?;
+        self.ops.jz32(R::Acc, no)?;
         self.ops.jmp(yes)?;
         Ok(())
     }

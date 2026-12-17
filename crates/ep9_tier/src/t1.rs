@@ -317,7 +317,8 @@ pub(crate) fn layout() -> VmLayout {
             false_: Value::FALSE.to_bits(),
             hole: layout::HOLE,
             int32_tag: Value::int32(0).to_bits(),
-            not_cell_mask: Value::int32(0).to_bits() | Value::NULL.to_bits(),
+            // Bit 0 is free: a cell address is 8-byte aligned. With it the mask is 1 run of ones.
+            not_cell_mask: Value::int32(1).to_bits() | Value::NULL.to_bits(),
         },
         ic: IcFacts {
             shape_id_off: layout::SHAPE_ID_BYTE,
@@ -687,6 +688,8 @@ mod tests {
             assert!(!v.is_cell(), "{bits:#x}");
             assert_ne!(bits & mask, 0, "{bits:#x}");
         }
+        // 1 rotated run of ones: the aarch64 `tst` takes it as its immediate.
+        assert_eq!(mask.rotate_left(15), (1 << 17) - 1, "{mask:#x}");
         // The bits of a cell Value are the address of the cell: 8-byte aligned, below 2^47.
         for bit in 3..47 {
             let bits = 1u64 << bit;

@@ -70,13 +70,14 @@ enum Cold {
         next: u32,
         jump: Option<u32>,
     },
-    /// A named load whose handler is no int32 (it is in T1, the object in T0, its word with the
-    /// ShapeId in T2): a prototype load sets T0 = the holder and T1 = its field, then goes on at
-    /// `field`. Everything else goes to `miss`.
-    Proto {
+    /// A named load whose handler is no in-object field (it is in T1, the object in T0): a
+    /// prototype load sets T0 = the holder and T1 = its field, then goes on at `field`; an
+    /// out-of-line field is loaded here, then goes on at `done`. Everything else goes to `miss`.
+    Field {
         label: Label,
         off: u32,
         field: Label,
+        done: Label,
         miss: Label,
     },
     /// 2 operands (T0 and the accumulator) that are not 2 int32: the double path of the number
@@ -482,15 +483,16 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops.jcc(Cc::Ne, resume)?;
                 self.zero(off, jump)?;
             }
-            Cold::Proto {
+            Cold::Field {
                 label,
                 off,
                 field,
+                done,
                 miss,
             } => {
                 self.ops.bind(label)?;
                 self.site(off)?;
-                self.proto_load(field, miss)?;
+                self.field_block(field, done, miss)?;
             }
             Cold::Number {
                 label,

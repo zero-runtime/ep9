@@ -218,8 +218,7 @@ impl Emitter<'_, '_> {
         let tag = self.req.layout.values.int32_tag;
         let s = self.slot(insn.operand(0));
         self.ops.ld_slot(R::T0, s)?;
-        self.ops.is_int32(R::T0, tag, miss)?;
-        self.ops.is_int32(R::Acc, tag, miss)?;
+        self.ops.is_int32_pair(R::T0, R::Acc, tag, miss)?;
         Ok(miss)
     }
 

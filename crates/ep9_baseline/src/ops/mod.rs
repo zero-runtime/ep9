@@ -405,6 +405,19 @@ pub trait Ops {
     /// `dst` = the int32 product of `a` and `b` as a Value; jumps to `miss` when it is no int32
     /// (an overflow, or the -0 of a 0 and a negative factor).
     fn mul32(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult;
+
+    // T1 S6 head 3b.
+
+    /// Branches to `miss` unless `a` and `b` are int32 Values.
+    fn is_int32_pair(&mut self, a: R, b: R, tag: u64, miss: Label) -> OpResult;
+    /// Jumps to `other` unless `h` is an int32 Value whose kind bits (`f.kind_mask`) are `kind`.
+    /// `off` (not `h`) = its byte offset in the form that [`Ops::ld_off`] of this op set reads.
+    fn smi_off(&mut self, off: R, h: R, kind: u32, f: SmiField, tag: u64, other: Label)
+    -> OpResult;
+    /// `dst = [base + off + at]`, `off` from [`Ops::smi_off`].
+    fn ld_off(&mut self, dst: R, base: R, off: R, f: SmiField, at: u32) -> OpResult;
+    /// The flags of the compare of the low 32 bits of `a` and `imm`.
+    fn cmp32_imm(&mut self, a: R, imm: u32) -> OpResult;
 }
 
 /// The op set of `arch` over a new stream.

@@ -248,7 +248,7 @@ mov rax, qword ptr [r11]
 # op is_cell
 mov rcx, -131072
 shl rcx, 32
-mov r11d, 2
+mov r11d, 3
 or rcx, r11
 test r10, rcx
 {disp32} jne .Lis_cell
@@ -487,3 +487,92 @@ mov rcx, -131072
 shl rcx, 32
 or rax, rcx
 .Lmul32:
+# op is_cell_long
+mov rcx, -131072
+shl rcx, 32
+mov r11d, 2
+or rcx, r11
+test r10, rcx
+{disp32} jne .Lis_cell_long
+.Lis_cell_long:
+# op add32_imm_ovf_big
+mov r11, rax
+shl r11, 32
+mov rcx, 70000
+shl rcx, 32
+add r11, rcx
+{disp32} jo .Ladd32_imm_ovf_big
+shr r11, 32
+mov rax, r11
+mov rcx, -131072
+shl rcx, 32
+or rax, rcx
+.Ladd32_imm_ovf_big:
+# op bit32_imm_and_all
+and rax, -1
+# op bit32_imm_and_long
+and rax, 5
+mov rcx, -131072
+shl rcx, 32
+or rax, rcx
+# op sar32_imm_zero_move
+mov r11, rax
+shl r11, 32
+shr r11, 32
+mov r10, r11
+mov rcx, -131072
+shl rcx, 32
+or r10, rcx
+# op shr32_imm_zero_move
+mov r11, rax
+shl r11, 32
+cmp r11, 0
+{disp32} jl .Lshr32_imm_zero_move
+shr r11, 32
+mov r10, r11
+mov rcx, -131072
+shl rcx, 32
+or r10, rcx
+.Lshr32_imm_zero_move:
+# op is_int32_pair
+mov rcx, -131072
+shl rcx, 32
+cmp r10, rcx
+{disp32} jb .Lis_int32_pair
+mov rcx, -131072
+shl rcx, 32
+cmp rax, rcx
+{disp32} jb .Lis_int32_pair
+.Lis_int32_pair:
+# op smi_off
+mov rcx, -131072
+shl rcx, 32
+cmp r8, rcx
+{disp32} jb .Lsmi_off
+mov r9d, r8d
+mov r11, r9
+and r11, 15
+cmp r11, 1
+{disp32} jne .Lsmi_off
+shr r9, 4
+.Lsmi_off:
+# op smi_off_out
+mov rcx, -131072
+shl rcx, 32
+cmp r8, rcx
+{disp32} jb .Lsmi_off_out
+mov r9d, r8d
+mov r11, r9
+and r11, 15
+cmp r11, 2
+{disp32} jne .Lsmi_off_out
+shr r9, 4
+.Lsmi_off_out:
+# op ld_off
+mov rax, qword ptr [r10 + r9]
+# op ld_off_at
+mov r8, qword ptr [r10 + r9 + 8]
+# op cmp32_imm
+cmp r9d, 7
+# op cmp32_imm_big
+cmp r9d, 70000

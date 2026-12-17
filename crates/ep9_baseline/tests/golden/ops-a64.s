@@ -44,8 +44,7 @@ movk x0, #0xfffe, lsl #48
 movn x9, #0xffff, lsl #32
 movk x9, #0xfffe, lsl #48
 // op untag_native
-movz x17, #2, lsl #48
-eor x9, x9, x17
+eor x9, x9, #0x2000000000000
 // op add_imm_small
 add x10, x10, #7
 // op add_imm_big
@@ -58,35 +57,22 @@ cmp x0, x17
 b.lo .Lis_int32
 .Lis_int32:
 // op add32_ovf
-lsl x17, x9, #32
-adds x17, x17, x0, lsl #32
+adds w17, w9, w0
 b.vs .Ladd32_ovf
-lsr x17, x17, #32
-movz x12, #0xfffe, lsl #48
-orr x0, x17, x12
+orr x0, x17, #0xfffe000000000000
 .Ladd32_ovf:
 // op add32_imm_ovf
-lsl x17, x0, #32
-movz x12, #1, lsl #32
-adds x17, x17, x12
+adds w17, w0, #1
 b.vs .Ladd32_imm_ovf
-lsr x17, x17, #32
-movz x12, #0xfffe, lsl #48
-orr x0, x17, x12
+orr x0, x17, #0xfffe000000000000
 .Ladd32_imm_ovf:
 // op add32_imm_ovf_neg
-lsl x17, x0, #32
-movz x12, #0xfffd, lsl #32
-movk x12, #0xffff, lsl #48
-adds x17, x17, x12
+subs w17, w0, #3
 b.vs .Ladd32_imm_ovf_neg
-lsr x17, x17, #32
-movz x12, #0xfffe, lsl #48
-orr x0, x17, x12
+orr x0, x17, #0xfffe000000000000
 .Ladd32_imm_ovf_neg:
 // op cmp32
-lsl x17, x9, #32
-cmp x17, x0, lsl #32
+cmp w9, w0
 // op cmp
 cmp x9, x10
 // op cmp_imm_small
@@ -229,20 +215,15 @@ ldr x10, [x27, #48]
 // op ld_ic_last
 ldr x11, [x27, #32760]
 // op is_cell
-movz x17, #2
-movk x17, #0xfffe, lsl #48
-tst x9, x17
+tst x9, #0xfffe000000000003
 b.ne .Lis_cell
 .Lis_cell:
 // op jz32
-lsl x17, x11, #32
-cbz x17, .Ljz32
+cbz w11, .Ljz32
 .Ljz32:
 // op smi_field
-movz x17, #15
-and x17, x10, x17
-lsl x11, x10, #32
-lsr x11, x11, #36
+and x17, x10, #0xf
+lsr w11, w10, #4
 cmp x17, #1
 b.eq .Lsmi_field_in
 cmp x17, #2
@@ -252,12 +233,9 @@ mov x9, x0
 mov x0, x9
 .Lsmi_field:
 // op sub32_ovf
-lsl x17, x9, #32
-subs x17, x17, x0, lsl #32
+subs w17, w9, w0
 b.vs .Lsub32_ovf
-lsr x17, x17, #32
-movz x12, #0xfffe, lsl #48
-orr x0, x17, x12
+orr x0, x17, #0xfffe000000000000
 .Lsub32_ovf:
 // op bit32_and
 and x0, x9, x0
@@ -265,69 +243,43 @@ and x0, x9, x0
 orr x0, x9, x0
 // op bit32_xor
 eor x17, x9, x0
-movz x12, #0xfffe, lsl #48
-orr x0, x17, x12
+orr x0, x17, #0xfffe000000000000
 // op bit32_or_other
 orr x10, x9, x0
 // op bit32_imm_and
-movn x17, #0xfff8
-movk x17, #0, lsl #16
-and x0, x0, x17
+and x0, x0, #0xffffffff00000007
 // op bit32_imm_and_neg
-movn x17, #7
-and x0, x0, x17
+and x0, x0, #0xfffffffffffffff8
 // op bit32_imm_or
 movz x17, #5
 orr x0, x0, x17
 // op bit32_imm_or_neg
-movz x17, #0xfffe
-movk x17, #0xffff, lsl #16
-orr x0, x0, x17
+orr x0, x0, #0xfffffffe
 // op bit32_imm_or_zero
 // op bit32_imm_or_zero_move
 mov x9, x0
 // op bit32_imm_xor
-movz x17, #3
-eor x0, x0, x17
+eor x0, x0, #0x3
 // op bit32_imm_not
-movz x17, #0xffff
-movk x17, #0xffff, lsl #16
-eor x0, x0, x17
+eor x0, x0, #0xffffffff
 // op shl32_imm
-lsl x17, x0, #34
-lsr x17, x17, #32
-movz x12, #0xfffe, lsl #48
-orr x0, x17, x12
+lsl w17, w0, #2
+orr x0, x17, #0xfffe000000000000
 // op shl32_imm_tag_low
-lsl x17, x0, #34
-lsr x17, x17, #32
+lsl w17, w0, #2
 movz x12, #2
 movk x12, #0xfffe, lsl #48
 orr x0, x17, x12
 // op sar32_imm
-lsl x17, x0, #32
-asr x17, x17, #3
-lsr x17, x17, #32
-movz x12, #0xfffe, lsl #48
-orr x0, x17, x12
+asr w17, w0, #3
+orr x0, x17, #0xfffe000000000000
 // op sar32_imm_zero
-lsl x17, x0, #32
-lsr x17, x17, #32
-movz x12, #0xfffe, lsl #48
-orr x0, x17, x12
 // op shr32_imm
-lsl x17, x0, #32
-lsr x17, x17, #31
-lsr x17, x17, #32
-movz x12, #0xfffe, lsl #48
-orr x0, x17, x12
+lsr w17, w0, #31
+orr x0, x17, #0xfffe000000000000
 // op shr32_imm_zero
-lsl x17, x0, #32
-cmp x17, #0
-b.lt .Lshr32_imm_zero
-lsr x17, x17, #32
-movz x12, #0xfffe, lsl #48
-orr x0, x17, x12
+tst x0, #0x80000000
+b.ne .Lshr32_imm_zero
 .Lshr32_imm_zero:
 // op mov_keep
 movz x0, #10
@@ -337,12 +289,10 @@ cmp x17, #26
 b.ne .Lis_kind
 .Lis_kind:
 // op ld_elem
-lsl x17, x0, #32
-add x17, x9, x17, lsr #29
+add x17, x9, w0, uxtw #3
 ldr x10, [x17, #16]
 // op st_elem
-lsl x17, x10, #32
-add x17, x9, x17, lsr #29
+add x17, x9, w10, uxtw #3
 str x0, [x17, #16]
 // op jz_bit
 tst x10, #0x4
@@ -387,8 +337,7 @@ movz x12, #0x2, lsl #48
 add x0, x0, x12
 b .Lbox_f
 .Lbox_f_int:
-movz x12, #0xfffe, lsl #48
-orr x0, x17, x12
+orr x0, x17, #0xfffe000000000000
 b .Lbox_f
 .Lbox_f_nan:
 movz x0, #0x7ffa, lsl #48
@@ -425,6 +374,59 @@ tst x17, #0x80000000
 b.ne .Lmul32
 .Lmul32_ok:
 lsr x17, x12, #32
-movz x12, #0xfffe, lsl #48
-orr x0, x17, x12
+orr x0, x17, #0xfffe000000000000
 .Lmul32:
+// op is_cell_long
+movz x17, #2
+movk x17, #0xfffe, lsl #48
+tst x9, x17
+b.ne .Lis_cell_long
+.Lis_cell_long:
+// op add32_imm_ovf_big
+movz x12, #0x1170
+movk x12, #1, lsl #16
+adds w17, w0, w12
+b.vs .Ladd32_imm_ovf_big
+orr x0, x17, #0xfffe000000000000
+.Ladd32_imm_ovf_big:
+// op bit32_imm_and_all
+// op bit32_imm_and_long
+movn x17, #0xfffa
+movk x17, #0, lsl #16
+and x0, x0, x17
+// op sar32_imm_zero_move
+mov x9, x0
+// op shr32_imm_zero_move
+tst x0, #0x80000000
+b.ne .Lshr32_imm_zero_move
+mov x9, x0
+.Lshr32_imm_zero_move:
+// op is_int32_pair
+and x17, x9, x0
+movz x12, #0xfffe, lsl #48
+cmp x17, x12
+b.lo .Lis_int32_pair
+.Lis_int32_pair:
+// op smi_off
+eor x11, x10, #0xfffe000000000001
+tst x11, #0xfffe00000000000f
+b.ne .Lsmi_off
+.Lsmi_off:
+// op smi_off_out
+eor x11, x10, #0xfffe000000000000
+eor x11, x11, #0x2
+tst x11, #0xfffe00000000000f
+b.ne .Lsmi_off_out
+.Lsmi_off_out:
+// op ld_off
+add x17, x9, x11, lsr #4
+ldr x0, [x17]
+// op ld_off_at
+add x17, x9, x11, lsr #4
+ldr x10, [x17, #8]
+// op cmp32_imm
+cmp w11, #7
+// op cmp32_imm_big
+movz x17, #0x1170
+movk x17, #1, lsl #16
+cmp w11, w17

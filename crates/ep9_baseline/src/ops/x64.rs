@@ -711,6 +711,46 @@ impl Ops for X64 {
         self.put(e::or(reg(dst), S1));
         Ok(())
     }
+
+    fn is_int32_pair(&mut self, a: R, b: R, tag: u64, miss: Label) -> OpResult {
+        self.is_int32(a, tag, miss)?;
+        self.is_int32(b, tag, miss)
+    }
+
+    fn smi_off(
+        &mut self,
+        off: R,
+        h: R,
+        kind: u32,
+        f: SmiField,
+        tag: u64,
+        other: Label,
+    ) -> OpResult {
+        debug_assert!(off != h && kind & !f.kind_mask == 0);
+        self.is_int32(h, tag, other)?;
+        // `off` = the byte offset.
+        self.put(e::mov_r32(reg(off), reg(h)));
+        self.put(e::mov_rr(S0, reg(off)));
+        self.put(e::and_ri(S0, small(u64::from(f.kind_mask))?));
+        self.put(e::cmp_ri(S0, small(u64::from(kind))?));
+        self.jcc(Cc::Ne, other)?;
+        self.put_r(e::shr_ri(reg(off), count32(f.shift)? as u8))
+    }
+
+    fn ld_off(&mut self, dst: R, base: R, off: R, _: SmiField, at: u32) -> OpResult {
+        let m = e::MemX {
+            base: reg(base),
+            index: reg(off),
+            shift: 0,
+            disp: small(u64::from(at))?,
+        };
+        self.put_r(e::mov_load_x(reg(dst), m))
+    }
+
+    fn cmp32_imm(&mut self, a: R, imm: u32) -> OpResult {
+        self.put(e::cmp_r32_ri(reg(a), imm as i32));
+        Ok(())
+    }
 }
 
 impl X64 {
