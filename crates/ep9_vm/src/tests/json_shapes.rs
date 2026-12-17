@@ -570,12 +570,12 @@ fn a_double_has_its_digits_whatever_its_place_has() {
             let want = format!("[{}", crate::numconv::number_to_string(d));
             assert_eq!(String::from_utf16(&out.to_utf16()).unwrap(), want, "{d:e}");
         };
-        let long = -1.234_567_890_123_456_7e-300;
+        let long = -1.234_567_890_123_456_8e-300;
         assert_eq!(crate::numconv::number_to_string(long).len(), 24);
         push(cx, long);
         push(cx, long);
         assert_eq!(rt.shape_cache.json().doubles(), 0);
-        let (zero, text) = (f64::from_bits(1 << 63), -1.234_567_890_123_456_7e-30);
+        let (zero, text) = (f64::from_bits(1 << 63), 1.234_567_890_123_456_8e-300);
         for d in [zero, text, 0.5, -0.5, 1e21, f64::MAX, 5e-324] {
             push(cx, d);
             push(cx, d);
@@ -583,7 +583,7 @@ fn a_double_has_its_digits_whatever_its_place_has() {
         for _ in 0..3 {
             for i in 0..2_000 {
                 push(cx, f64::from(i) / 100.0);
-                push(cx, f64::from(i).mul_add(0.1, 1e9));
+                push(cx, f64::from(i) * 0.1 + 1e9);
             }
         }
         let full = rt.shape_cache.json().doubles();

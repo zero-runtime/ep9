@@ -261,7 +261,7 @@ print('== gaps');
   print(j(many(function () { return { u: undefined }; }), null, 2), j({}, null, 2), j([], null, 2), j(1, null, 2));
 })();
 
-// ==== replacers: a function (its this, its key and its value), a list of keys [json-members json-key-text json-no-tojson json-number]
+// ==== replacers: a function (its this, its key and its value), a list of keys [json-members json-no-tojson json-number]
 print('== replacers');
 (function () {
   var v = many(function (i) { return { a: i, b: i / 2, c: { a: 's' } }; });

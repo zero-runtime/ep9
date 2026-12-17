@@ -618,7 +618,8 @@ fn cx_pushes_the_digits_of_each_number() {
         5e-324,
         f64::MAX,
         f64::MIN_POSITIVE,
-        900_719_925_474_099.25,
+        // 900719925474099.25: two shortest texts, and the even digit wins.
+        3_602_879_701_896_397.0 / 4.0,
         2_147_483_648.0,
         -2_147_483_649.0,
         1.5,
