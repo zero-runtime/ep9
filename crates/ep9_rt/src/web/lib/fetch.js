@@ -41,8 +41,11 @@
 //                     a new string, and this runs for each text answer of a server)
 //   n.setPair(list, length, name, value)  Headers.set on the flat list [name, value, ...] of
 //                     `length` elements: true = done; false = nothing was changed, and the JS
-//                     steps must run (a name or value that is not valid, or a name that is in the
-//                     list more than once)
+//                     steps must run (a name or value that is not valid, a name that is in the
+//                     list more than once, or a long list)
+//   n.findPair(list, length, name)  the index of the only pair of `name` in the flat list, or -1
+//                     when there is none; -2 = the JS steps must run (a name that is not valid, or
+//                     is in the list more than once, or a long list)
 //   n.requestUrl(s, any)  the href of the URL s (s itself when equal); 0 when s does not
 //                     parse; 1 when it has a user name or password and `any` is false
 //   n.encode(s)       a Uint8Array of exact size with the UTF-8 bytes of s (web/encoding.rs)
@@ -506,6 +509,17 @@
           } catch {
             throw illegalInvocation();
           }
+          // A string (so 1 argument): one host call. On -2 the steps below give the error, or
+          // remove each pair of the name.
+          if (typeof name === 'string') {
+            const at = n.findPair(s.list, s.list.length, name);
+            if (at === -1) return;
+            if (at !== -2) {
+              removeAll(s.list, s.list[at]);
+              s.sorted = null;
+              return;
+            }
+          }
           argumentLengthCheck(arguments.length, 1, 'Headers.delete');
           name = checkedName(byteStringOf(name, 'Headers.delete', 'name'), 'Headers.delete');
           if (getValue(s.list, name) === null) return;
@@ -520,6 +534,11 @@
           } catch {
             throw illegalInvocation();
           }
+          // A string: one host call. On -2 the steps below give the error, or join the values.
+          if (typeof name === 'string') {
+            const at = n.findPair(s.list, s.list.length, name);
+            if (at !== -2) return at === -1 ? null : s.list[at + 1];
+          }
           argumentLengthCheck(arguments.length, 1, 'Headers.get');
           name = checkedName(byteStringOf(name, 'Headers.get', 'name'), 'Headers.get');
           return getValue(s.list, name);
@@ -531,6 +550,11 @@
             s = this.#s;
           } catch {
             throw illegalInvocation();
+          }
+          // A string: one host call. On -2 the steps below give the error, or walk the list.
+          if (typeof name === 'string') {
+            const at = n.findPair(s.list, s.list.length, name);
+            if (at !== -2) return at !== -1;
           }
           argumentLengthCheck(arguments.length, 1, 'Headers.has');
           name = checkedName(byteStringOf(name, 'Headers.has', 'name'), 'Headers.has');

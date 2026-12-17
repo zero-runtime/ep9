@@ -1,4 +1,4 @@
-//! The string checks of `lib/fetch.js` (R40 W2-1): 6 host functions over plain-Rust scans of
+//! The string checks of `lib/fetch.js` (R40 W2-1): 7 host functions over plain-Rust scans of
 //! the code units of a string. They follow undici 7.30.1 (node v24.22.1): `isValidHTTPToken`
 //! (lib/core/util.js), `headerValueNormalize` (lib/web/fetch/headers.js),
 //! `isValidHeaderValue` (lib/web/fetch/util.js), and the per-unit step of
@@ -28,6 +28,10 @@
 //!      At(i)     ─► the value at i + 1       ─► true
 //!      Absent    ─► the pair at the end      ─► true
 //!
+//!  n.findPair(list, length, name)            the walk of Headers.get, has and delete
+//!    the class ─► Bad, Wide ─► -2            the lib gives the error
+//!    find ─► At(i) ─► i;  Absent ─► -1;  No ─► -2
+//!
 //!  find   the list is read 1 time (Cx::create_list_from_array_like: the elements go to the VM
 //!         stack, no index becomes text); then the names at 0, 2, 4, ...: the length, then the
 //!         text. No: a length that is not the real one, a name that is no string, or 2 hits.
@@ -35,7 +39,7 @@
 //! ```
 //!
 //! false means that the list was not changed: all checks and the walk come before the first
-//! write, and the lib then runs its own steps.
+//! write. On false and on -2 the lib runs its own steps.
 //!
 //! Each function flattens its string (a GC point), then reads a view of its units
 //! (`Cx::json_units`); the view ends before a new string is made (the gc-lint rule). A Latin-1
@@ -355,6 +359,34 @@ pub(super) fn host_set_pair<'s>(
         return Ok(Local::boolean(false));
     };
     set_normal(cx, list, len, name, value).map(Local::boolean)
+}
+
+/// `n.findPair(list, length, name)`: the index of the only pair of `name` in the flat list
+/// `list` of `length` elements, -1 when there is none, or -2 when the lib must run its own steps
+/// (a name that is not valid, a name that is in the list more than once, a list over
+/// [`MAX_LIST`], or an argument of another type). Changes nothing.
+pub(super) fn host_find_pair<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let no = Local::number(-2.0);
+    let (Some(list), Some(len), Some(name)) = (
+        args.get(0).as_object(),
+        list_length(args.get(1)),
+        args.get(2).as_string(),
+    ) else {
+        return Ok(no);
+    };
+    let Normal::Text(name) = normal_name(cx, name)? else {
+        return Ok(no);
+    };
+    Ok(match find(cx, list, len, name)? {
+        Find::At(i) => Local::number(i as f64),
+        Find::Absent => Local::number(-1.0),
+        Find::No => no,
+    })
 }
 
 /// The write of [`host_set_pair`] for a normal name and value.

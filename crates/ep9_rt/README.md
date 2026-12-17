@@ -306,6 +306,9 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
   n.setPair(list, length, name, value)     src/web/fetch/headers.rs (Headers.set on the flat
                                            list of a Headers; false: nothing was changed, the JS
                                            steps run)
+  n.findPair(list, length, name)           src/web/fetch/headers.rs (the place of the only pair of
+                                           a name, for get, has and delete; -1: none; -2: the JS
+                                           steps run)
   n.requestUrl(s, any)                     src/web/fetch/request.rs (over crates/ep9_url)
   n.encode, n.decode, n.utf8               src/web/encoding.rs (UTF-8 bytes and text)
   n.isURLSearchParams                      the brand check of the record of lib/url.js
