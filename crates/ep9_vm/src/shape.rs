@@ -2302,9 +2302,15 @@ pub(crate) fn install_keep(rt: &Runtime, o: u64, shape: u64) {
 // ---- the iterator result shape (ITER-RESULT-SHAPE, hono lever L5) ---------------------------
 
 /// The ShapeState root slot of [`iter_result_shape`]: a realm cache like the function shapes
-/// (undefined until the first iterator result of the current realm).
+/// (undefined until the first iterator result of the current realm). An int32 in it says that
+/// the last try found no free place: the number of results until the next try.
 const ITER_RESULT_SHAPE: usize = 5;
 const _: () = assert!(ITER_RESULT_SHAPE == root::COUNT - 1);
+
+/// The results that take the spec steps after a failed try of [`fill_iter_result_shape`], before
+/// the next try. A try costs about as much as a whole result, so a program with a full root
+/// must not pay it for each result; a GC can free a place, so the count ends.
+pub(crate) const ITER_RESULT_RETRY: i32 = 1024;
 
 /// The kept shape of CreateIteratorResultObject (§7.4.14) in the current realm: OBJECT,
 /// %Object.prototype%, 2 in-object slots, `value` in slot 0 and `done` in slot 1, both writable,
@@ -2319,33 +2325,44 @@ const _: () = assert!(ITER_RESULT_SHAPE == root::COUNT - 1);
 #[inline(always)]
 pub(crate) fn iter_result_shape(rt: &Runtime) -> Option<u64> {
     let s = rt.shapes.roots[ITER_RESULT_SHAPE].bits();
-    if s != UNDEFINED && proto(s) == rt.root(Root::ObjectPrototype) {
+    if kind::is_cell_bits(s) && proto(s) == rt.root(Root::ObjectPrototype) {
         return Some(s);
     }
     fill_iter_result_shape(rt)
 }
 
-/// The cold part of [`iter_result_shape`]: finds or makes the shape and keeps it. `None` keeps
-/// nothing. GC point.
+/// The cold part of [`iter_result_shape`]: finds or makes the shape and keeps it. With no free
+/// place it keeps the count [`ITER_RESULT_RETRY`], and each call counts it down to the next try.
+/// GC point.
 #[cold]
 #[inline(never)]
 fn fill_iter_result_shape(rt: &Runtime) -> Option<u64> {
     use crate::runtime::Atom;
+    // E3: a store into a root takes no barrier.
+    let slot = &rt.shapes.roots[ITER_RESULT_SHAPE];
+    let left = slot.bits();
+    if val(left).is_int32() && int32_of(left) > 0 {
+        slot.init(val(int32_bits(int32_of(left) - 1)));
+        return None;
+    }
     // GC points: `s` lives in a Rust local (CSS).
     let mut s = initial_shape(rt, rt.root(Root::ObjectPrototype), kind::OBJECT, 2);
     for a in [Atom::ValueKey, Atom::Done] {
         match add(rt, s, rt.atom(a), attr::DEFAULT) {
             Added::Shape(c) => s = c,
-            Added::Dictionary => return None,
+            Added::Dictionary => {
+                slot.init(val(int32_bits(ITER_RESULT_RETRY)));
+                return None;
+            }
         }
     }
     crate::field_rep::widen_all(rt, s);
-    // E3: a store into a root takes no barrier.
-    rt.shapes.roots[ITER_RESULT_SHAPE].init(val(s));
+    slot.init(val(s));
     Some(s)
 }
 
-/// Tests: the bits of the slot of [`iter_result_shape`] (undefined when it is empty).
+/// Tests: the bits of the slot of [`iter_result_shape`] (undefined when it is empty, an int32
+/// after a try with no free place).
 #[cfg(test)]
 pub(crate) fn kept_iter_result_shape(rt: &Runtime) -> u64 {
     rt.shapes.roots[ITER_RESULT_SHAPE].bits()

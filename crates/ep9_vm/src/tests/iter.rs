@@ -1000,7 +1000,8 @@ fn a_result_has_the_prototype_of_the_current_realm() {
 
 /// The root of the 2-slot objects of %Object.prototype% has [`shape::MAX_TRANSITIONS`] live
 /// children: there is no place for `value`, so there is no kept shape, and the spec steps make
-/// the object.
+/// the object. The slot counts the results to the next try; a try after a GC that freed a place
+/// keeps the shape.
 #[test]
 fn a_full_shape_root_gives_no_kept_shape() {
     each_isolate(|iso| {
@@ -1015,13 +1016,33 @@ fn a_full_shape_root_gives_no_kept_shape() {
                 let key = crate::atoms::intern_str(rt, &format!("first{i}"));
                 object::own_define(rt, o, key, int32_bits(1), object::attr::DEFAULT);
             }
+            let retry = shape::ITER_RESULT_RETRY;
+            let left = || shape::kept_iter_result_shape(rt);
             assert_eq!(shape::iter_result_shape(rt), None);
-            assert_eq!(shape::kept_iter_result_shape(rt), UNDEFINED, "nothing kept");
+            assert_eq!(left(), int32_bits(retry), "a failed try");
             for (v, done) in [(int32_bits(5), false), (UNDEFINED, true)] {
                 let o = object::new_iter_result(rt, v, done);
                 assert_result(rt, o, proto, v, crate::conv::boolean(done));
             }
+            assert_eq!(left(), int32_bits(retry - 2), "2 results");
+            for _ in 0..retry - 2 {
+                assert_eq!(shape::iter_result_shape(rt), None);
+            }
+            assert_eq!(left(), int32_bits(0));
+            assert_eq!(shape::iter_result_shape(rt), None);
+            assert_eq!(left(), int32_bits(retry), "the root is still full");
             assert_eq!(object::list_len(live), n);
+            for i in 0..n {
+                object::list_set(rt, live, i, UNDEFINED);
+            }
+            rt.heap.collect();
+            for _ in 0..retry {
+                assert_eq!(shape::iter_result_shape(rt), None);
+            }
+            let s = shape::iter_result_shape(rt);
+            assert_eq!(s, Some(left()), "the next try finds a free place");
+            let o = object::new_iter_result(rt, UNDEFINED, true);
+            assert_eq!(Some(shape::shape_of(o)), s);
             Ok(())
         })
         .unwrap();
