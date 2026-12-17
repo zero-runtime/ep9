@@ -6,6 +6,7 @@
 #   bash scripts/th2-mutants.sh [<regex of mutant names>]
 #
 # 1 line per mutant: MUTANT <name>: killed by <tests> | SURVIVED | NOT APPLIED | NO BUILD
+# With a regex, the messages of the failed tests come before the line.
 # Last line: "TH2 MUTANTS run=<n> bad=<not killed>". The exit code is 0 when each one was killed.
 # The profile is dev-opt (release code with no LTO), so no debug check of the VM helps a test.
 set -uo pipefail
@@ -35,6 +36,7 @@ mutant() { # <name> <file> <perl substitution over the whole file>
       | sed -e 's/^test //' -e 's/ \.\.\. FAILED//' | sort -u | tr '\n' ' ')"
   fi
   cp "$keep" "$file"
+  [ "$only" = . ] || grep -A 3 'panicked at' "$log" | head -40
   case $r in killed*) ;; *) bad=$((bad + 1)) ;; esac
   echo "MUTANT $name: $r"
 }
