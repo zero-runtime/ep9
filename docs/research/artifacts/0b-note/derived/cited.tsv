@@ -19,6 +19,8 @@ doxbee-promise	sweep_page_with	6.29	1310	20841	-
 doxbee-promise	new_function	1.55	324	20841	-
 doxbee-promise	Cx::call + its call_with	1.32	275	20841	-
 doxbee-promise	intern_slow	0.81	169	20841	-
+doxbee-promise	object creation symbols	6.44	1343	20841	-
+doxbee-promise	slot_set	3.32	692	20841	-
 doxbee-async	rec_get	4.54	329	7243	-
 doxbee-async	perform_microtask_checkpoint	1.48	107	7243	-
 doxbee-async	promise_resolve (incl)	0.75	54	7243	-
@@ -35,6 +37,8 @@ doxbee-async	sweep_page_with	6.38	462	7243	-
 doxbee-async	new_function	0.15	11	7243	few
 doxbee-async	Cx::call + its call_with	0.50	36	7243	few
 doxbee-async	intern_slow	1.85	134	7243	-
+doxbee-async	object creation symbols	5.43	393	7243	-
+doxbee-async	slot_set	2.20	159	7243	-
 doxbee-async	resume_generator + run_resumed	4.67	338	7243	-
 raytrace-private-class-fields	own_get	9.74	3287	33749	-
 raytrace-private-class-fields	prop	8.65	2919	33749	-

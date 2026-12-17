@@ -71,6 +71,35 @@ const resort = (w, run, areas) => {
   return o;
 };
 
+// ---- the re-sort of the d8 symbols --------------------------------------------------------
+// The d8 rules of fold-0b.mjs have an area for these kinds, but not for these names. V8 runs Star0 to Star15 in
+// one handler that it names ShortStar (V8 13.8.258.54 src/builtins/generate-bytecodes-builtins-list.cc:24-28,
+// src/interpreter/interpreter-generator.cc:152-159), so the kit put d8's most used Star in t0-other and left it
+// out of its Ldar/Star/Mov share (fold-0b.mjs:69, :268). run2/d8-missed.tsv holds the rows of these symbols from
+// the 16 d8 self tables of run 2. Columns: the name, the area, and if it counts as Ldar/Star/Mov.
+const D8_MISSED = [
+  [/^Builtins_ShortStarHandler$/, 'move', true],
+  [/^Builtins_Sta(Current)?ContextSlotNoCellHandler$/, 'move', false],
+  [/^Builtins_ExtraWideHandler$/, 't0-prefix', false],
+  [/^Builtins_SwitchOnSmiNoFeedbackHandler$/, 'branch', false],
+  [/^Builtins_InterpreterPushUndefinedAndArgsThenCall$/, 'call', false],
+  [/^v8::base::ieee754::/, 'number', false], // Math.tanh, exp, log: ep9_math:: is in number
+];
+const d8Rows = tsv('run2/d8-missed.tsv').slice(1);
+const resortedD8 = [];
+const resortD8 = (w, areas) => {
+  const o = { ...areas };
+  for (const [wl, share, , from, sym] of d8Rows) {
+    if (wl !== w) continue;
+    const [, to, star] = D8_MISSED.find(([re]) => re.test(sym));
+    const s = Number(share);
+    o[from] -= s; o[to] = (o[to] || 0) + s;
+    if (star) o.ldar_star_mov += s;
+    resortedD8.push([w, from, to, star ? 'yes' : 'no', pc(s, 2), Math.round(s * areas.samples), sym]);
+  }
+  return o;
+};
+
 // ---- profiles: samples kept, the run used, r, the CPU check -------------------------------
 const P = {};
 const perSample = [];
@@ -79,7 +108,7 @@ for (const w of W16) {
   const kept = { 1: e[1].samples / (mb(1, w) * 1024 / KB_PER_SAMPLE), 2: e[2].samples / (mb(2, w) * 1024 / KB_PER_SAMPLE) };
   for (const run of [1, 2]) if (kept[run] > 0.9) perSample.push(mb(run, w) * 1024 / e[run].samples);
   const run = kept[2] < 0.8 && e[1].samples > e[2].samples ? 1 : 2; // the rule of the note, section 2
-  const d8 = AR[2].m[`${w}.d8`]; // run 1 d8 rows are invalid (d8 died at JetStreamDriver.js:352)
+  const d8 = resortD8(w, AR[2].m[`${w}.d8`]); // run 1 d8 rows are invalid (d8 died at JetStreamDriver.js:352)
   const r = a0[w].median;
   const f = {};
   const eu = resort(w, run, e[run]);
@@ -122,6 +151,7 @@ const W14 = W16.filter((w) => !THIN.includes(w));
 const W12 = W14.filter((w) => !['Air', 'multi-inspector-code-load'].includes(w));
 const r14 = rank(W14); const r12 = rank(W12);
 put('resort.tsv', ['workload', 'run', 'file', 'to_area', 'pct', 'samples', 'symbol'], resorted);
+put('resort-d8.tsv', ['workload', 'from_area', 'to_area', 'ldar_star_mov', 'pct', 'samples', 'symbol'], resortedD8);
 put('area-rank.tsv', ['rank14', 'area', 'g14', 'g34', 'mean_ep9_pct', 'mean_d8_pct', 'rank12', 'g12', 'largest_f'],
   r14.rows.map((x, i) => [i + 1, x.a, x.g.toFixed(4), x.g34.toFixed(4), pc(x.es), pc(x.ds),
     r12.rows.findIndex((y) => y.a === x.a) + 1, r12.rows.find((y) => y.a === x.a).g.toFixed(4), x.top]));
@@ -160,11 +190,14 @@ lever('N0B-4', 'TypeOf_cold + type_of self', byWl(/TypeOf_cold|ops_misc::type_of
 lever('N0B-5', 'LdaGlobal handler self', byWl(/__LdaGlobal$/), 'hit path; misses <= 0.20%');
 lever('N0B-6', 'numeric_op + BitwiseAnd_cold + binary self', byWl(/conv::numeric_op$|BitwiseAnd_cold$|ops_misc::binary$/), '');
 lever('F8', 'Wide, ExtraWide handlers and bodies + interp::scaled self', byWl(/__(Wide|ExtraWide)(_cold)?$|interp::scaled::/), 'R35 +0.20 rests on crypto and js-tokens, not profiled in 0b');
-lever('accessor', 'get_named + GetNamedProperty(Star)_cold + cold_load + call_getter self, 4 workloads', byWl(/slow::property::get_named$|__GetNamedProperty(Star)?_cold$|ic::cold_load$|accessor::call_getter$/, ['raytrace-private-class-fields', 'Air', 'hash-map', 'OfflineAssembler']), 'an upper bound: off raytrace-private the same symbols serve other misses');
+const ACC = /slow::property::get_named$|__GetNamedProperty(Star)?_cold$|ic::cold_load$|accessor::call_getter$/;
+lever('accessor', 'get_named + GetNamedProperty(Star)_cold + cold_load + call_getter self, the 4 workloads of 5.2', byWl(ACC, ['raytrace-private-class-fields', 'Air', 'hash-map', 'OfflineAssembler']), 'off raytrace-private the same symbols serve other misses; 4 workloads only, so not a bound for the list');
+lever('accessor-14', 'the same symbols, all 14 readable profiles', byWl(ACC), 'mobx-startup and UniPoker have no readable profile');
 lever('E9', 'atoms::intern_slow self', byWl(/atoms::intern_slow$/), 'likely the walk of the C1 cause (G)');
 // F7: halve ep9's Ldar/Star/Mov share where it is above d8's
 const lsm = Object.fromEntries(W14.filter((w) => P[w].e.ldar_star_mov > P[w].d8.ldar_star_mov).map((w) => [w, P[w].e.ldar_star_mov]));
-lever('F7', 'Ldar/Star/Mov handler self, where ep9 > d8', lsm, `${Object.keys(lsm).length} workloads`);
+lever('F7', 'Ldar/Star/Mov handler self, where ep9 > d8', lsm, `${Object.keys(lsm).length} workloads; d8 with ShortStar`);
+out.lsm = Object.keys(lsm).map((w) => `${w} ${pc(P[w].e.ldar_star_mov)}/${pc(P[w].d8.ldar_star_mov)} (${Math.round(P[w].d8.ldar_star_mov * P[w].d8.samples)} d8 samples)`).join(', ');
 // F1: decommit inclusive, and the kernel time under alloc_slow (folded stacks)
 const incl = (w, rx) => tsv(`p12/run${P[w].run}/${w}.ep9.incl.tsv`).slice(1).filter((x) => rx.test(x[2])).reduce((s, x) => s + Number(x[0]), 0);
 const stacks = (w, run) => zlib.gunzipSync(fs.readFileSync(path.join(D, `p12/run${run}/${w}.ep9.folded.txt.gz`))).toString()
@@ -288,6 +321,7 @@ out.fp = [1, 2].map((run) => {
 }).join('; ');
 
 // ---- the cited symbols, with their sample counts --------------------------------------------
+const MAKE = /object::(alloc_with_shape|new_\w+)$|shape::(root_shape_for_kind|cached_function_shape)$/; // object creation
 const CITE = [ // workload, what, self rule or null, inclusive rule or null
   ['FlightPlanner', 'slice_contains (incl)', null, /slice_contains/], ['FlightPlanner', '__memcmp_evex_movbe', /^__memcmp_evex_movbe$/],
   ['doxbee-promise', 'Cx methods of abi/jobs.rs', 'jobs.rs'], ['doxbee-async', 'Cx methods of abi/jobs.rs', 'jobs.rs'],
@@ -296,7 +330,8 @@ const CITE = [ // workload, what, self rule or null, inclusive rule or null
     [w, 'alloc_slow (incl)', null, /Heap>::alloc_slow$/], [w, 'decommit (incl)', null, /Reservation>::decommit$/], [w, '__mmap (incl)', null, /^__mmap$/],
     [w, 'alloc_with_shape (incl)', null, /object::alloc_with_shape$/], [w, 'new_slot_object (incl)', null, /object::new_slot_object$/],
     [w, 'new_slot_object', /object::new_slot_object$/], [w, 'memset', /^__memset/], [w, 'mark symbols (Tracer, parallel::run, drain)', /heap::trace::Tracer|parallel::(run|drain)/],
-    [w, 'sweep_page_with', /sweep_page_with/], [w, 'new_function', /object::new_function$/], [w, 'Cx::call + its call_with', /abi::Cx>::call/], [w, 'intern_slow', /atoms::intern_slow$/]]),
+    [w, 'sweep_page_with', /sweep_page_with/], [w, 'new_function', /object::new_function$/], [w, 'Cx::call + its call_with', /abi::Cx>::call/], [w, 'intern_slow', /atoms::intern_slow$/],
+    [w, 'object creation symbols', MAKE], [w, 'slot_set', /object::slot_set(\.\d+)?$/]]),
   ['doxbee-async', 'resume_generator + run_resumed', /resume_generator$|run_resumed/],
   ['raytrace-private-class-fields', 'own_get', /props::own_get$/], ['raytrace-private-class-fields', 'prop', /slow::property::prop$/],
   ['raytrace-private-class-fields', 'GetKeyedProperty_cold', /__GetKeyedProperty_cold$/], ['raytrace-private-class-fields', 'lookup_with', /shape::lookup_with$/],
@@ -326,6 +361,23 @@ const cited = CITE.map(([w, what, sx, ix]) => {
   return [w, what, pc(sh, 2), n, P[w].e.samples, n < FEW ? 'few' : '-'];
 });
 put('cited.tsv', ['workload', 'symbols', 'pct', 'samples', 'of', 'few'], cited);
+// the property area of the doxbee pair: how much is object creation (4.3); the area of a leaf is that of self.tsv
+out.make = dx.map((w) => {
+  const area = new Map(self(w).map((r) => [r[3], r[2]]));
+  const one = stacks(w, 2).reduce((x, { p }) => x + p, 0) / P[w].e.samples;
+  let under = 0; let bare = 0; let aw = 0; let awKernel = 0; let awProp = 0; let ss = 0; let ssPromise = 0;
+  for (const { st, p } of stacks(w, 2)) { // st = thread;frames..;leaf
+    const leaf = st[st.length - 1]; const isProp = area.get(leaf) === 'property';
+    if (st.slice(1).some((s) => /object::alloc_with_shape$/.test(s))) { aw += p; if (leaf === '[unknown]') awKernel += p; if (isProp) awProp += p; }
+    const by = st.length > 2 ? st[st.length - 2] : '[unknown]';
+    if (/object::slot_set(\.\d+)?$/.test(leaf) && by !== '[unknown]') { ss += p; if (/Cx>::(add_reaction|settle)$/.test(by)) ssPromise += p; }
+    if (!isProp || MAKE.test(leaf)) continue;
+    if (st.slice(1).some((s) => MAKE.test(s))) under += p; else if (st.length === 2) bare += p;
+  }
+  const n = (x) => Math.round(x / one); const mk = symShare(w, MAKE); const pr = P[w].e.property;
+  return `${w}: object creation ${Math.round(mk * P[w].e.samples)} of the ${Math.round(pr * P[w].e.samples)} property samples = ${pc(mk / pr)}%; other property samples under a creator ${n(under)}, with no caller frame ${n(bare)}; under alloc_with_shape ${n(aw)}: kernel ${n(awKernel)}, property ${n(awProp)}; slot_set with a known caller ${n(ss)}, of it add_reaction + settle ${n(ssPromise)}`;
+}).join('\n  ');
+out.jobs = dx.map((w) => `${w} ${Math.round(cxFile(w, 'jobs.rs') * P[w].e.samples)} of ${Math.round(P[w].e['promise-async'] * P[w].e.samples)}`).join(', ');
 // the C1 walk symbols (3.3)
 const GATED = /__SetKeyedProperty_cold$|property::array_store$|push_with_set|property::find_index$|property::set_with_receiver$/;
 const WALK = /ep9_vm::property::set$|property::define_on_receiver$|exotic::own_attrs$/;
@@ -336,7 +388,6 @@ out.walk = ['ML', 'hash-map', 'Sunspider', 'Babylon'].map((w) => { const a = sym
 // handlers = the bytecode handlers with their cold bodies, and the handler tails in interp::dsl, ops, scaled, run;
 // ic = the get, set, shape and IC helpers behind them (object creation is in memory);
 // call = the call and frame helpers; memory = GC, allocation, object creation and kernel time
-const MAKE = /object::(alloc_with_shape|new_\w+)$|shape::(root_shape_for_kind|cached_function_shape)$/;
 const bucket = (area, sym) => {
   if (/^ep9h__/.test(sym) || /ep9_vm::interp::(dsl|ops|scaled|run|tails)\b/.test(sym)) return 'handlers';
   if (MAKE.test(sym) || ['gc', 'alloc', 'unresolved'].includes(area)) return 'memory';
@@ -397,9 +448,11 @@ console.log(`FlightPlanner out: ${out.noFP}`);
 console.log('12-set order: ' + r12.rows.slice(0, 10).map((x) => x.a).join(', '));
 for (const l of L) console.log(l.join(' | '));
 console.log(out.unresHeap);
+console.log(`F7, ep9 above d8: ${out.lsm}`);
+console.log(`property area:\n  ${out.make}\njobs.rs in promise-async: ${out.jobs}`);
 console.log(`3.3 walk symbols: ${out.walk}`);
 console.log(`FlightPlanner: ${out.fp}`);
-for (const t of ['tail-loss', 'gc-threads', 'c3', 't1-reach', 'cited']) console.log(`-- ${t}\n${rd(`derived/${t}.tsv`)}`);
+for (const t of ['resort-d8', 'tail-loss', 'gc-threads', 'c3', 't1-reach', 'cited']) console.log(`-- ${t}\n${rd(`derived/${t}.tsv`)}`);
 console.log(`-- table 4.1\n${out.t41}`);
 console.log(`p5:\n  ${out.p5}`);
 console.log(out.counters);

@@ -3,7 +3,8 @@
 - These are the files behind [R41](../../41-0b-note.md). Step 0b of R37 section 5.3 (lane L1), ep9 at `fa31a818`, run untimed on ep9-x64 (AMD EPYC, Linux x64) on 2026-12-16 and 2026-12-17.
 - Marks: **M** = read in a named file; **D** = derived; **G** = a guess.
 - The copies are byte for byte, **with 1 exception**: `run1/p12-areas.tsv` has its 16 `d8` rows taken out, because they are INVALID (d8 stopped after 13-15 samples, see below); its 16 `ep9` rows are unchanged. The sha256 of the full file is `5c636ff4aa2b9c68ab32f995c5e5743002b5d8e6e2bfcdb613d97d3023102675` (M: run 1's `summary.txt`).
-- `SHA256SUMS` holds the sha256 of every other file here (`sha256sum -c SHA256SUMS` in this directory). The other run tables match the `FILE ... sha256=` lines of each run's `summary.txt` (M).
+- **1 extract:** `run2/d8-missed.tsv` holds 40 rows of the 16 `<wl>.d8.self.tsv` files of run 2, with the workload name put in front; the rows are unchanged. The full d8 self tables are not here.
+- `SHA256SUMS` holds the sha256 of every other file here (`sha256sum -c SHA256SUMS` in this directory). The other run tables (not the extract) match the `FILE ... sha256=` lines of each run's `summary.txt` (M).
 - Not here: the profile binaries, the `perf script` text, most folded stacks, the run logs, the kit (`S/m3/m17/l1-0b`, where `S` is the scratch root of the round: `README.md`, `fold-0b.mjs`, `sum-0b.mjs`, `vm-0b-job.sh`, `d8-prelude-fix.md`) and the 0a stage. They stay in the scratch tree.
 
 ## The 2 runs
@@ -19,7 +20,8 @@ Both runs used the same ep9 jit build, sha256 `4b5b84f5...` (M: both `summary.tx
 
 | File | Holds |
 |---|---|
-| `run1/p12-areas.tsv`, `run2/p12-areas.tsv` | parts 1-2: per workload and engine, the sample count and the self share of each area (the name groups of the kit's `fold-0b.mjs`), the handler, prefixed and Ldar/Star/Mov shares. These shares are from before the re-sort of `derived/resort.tsv`. Run 1: `ep9` rows only |
+| `run1/p12-areas.tsv`, `run2/p12-areas.tsv` | parts 1-2: per workload and engine, the sample count and the self share of each area (the name groups of the kit's `fold-0b.mjs`), the handler, prefixed and Ldar/Star/Mov shares. These shares are from before the re-sorts of `derived/resort.tsv` and `derived/resort-d8.tsv`. Run 1: `ep9` rows only |
+| `run2/d8-missed.tsv` | the d8 symbols that have an area in the kit's rules but whose names the rules miss: the `ShortStar` handler (Star0 to Star15) and 5 smaller kinds |
 | `run1/p3-ic.tsv` | part 3 and the refill count: every `ic-stats` and `s1` counter per workload, summed over its processes (35 workloads: the 34 of the list and octane-typescript) |
 | `run1/p3-sites.tsv` | part 3: the top 10 megamorphic and uninit sites per state per process, keyed by function name and slot |
 | `run1/p4-s1.tsv` | part 4: per workload the named miss-path visits, the dictionary visits, objects and `to_dictionary` calls by cause |
@@ -35,8 +37,9 @@ Both runs used the same ep9 jit build, sha256 `4b5b84f5...` (M: both `summary.tx
 | `derive.mjs` | makes `derived/` from the files above only; prints the numbers R41 cites. `node derive.mjs` |
 | `derived/profiles.tsv` | D: per workload r, the samples and kept share of both runs, the run used, readable or not, the CPU check, the handler and Ldar/Star/Mov shares |
 | `derived/resort.tsv` | D: the `Cx` methods that the kit's name rules put in vm-other, each with the area of its source file, its samples and its share |
+| `derived/resort-d8.tsv` | D: the rows of `run2/d8-missed.tsv`, each with its new area, and if it counts as Ldar/Star/Mov |
 | `derived/tail-loss.tsv` | D: short and full copies of the same profile, split into kernel + libc samples and all others (the end of the run is what is lost) |
-| `derived/gap-f.tsv` | D: per workload and area after the re-sort, the ep9 share, the d8 share and f = ep9 share - d8 share x r |
+| `derived/gap-f.tsv` | D: per workload and area after both re-sorts, the ep9 share, the d8 share and f = ep9 share - d8 share x r |
 | `derived/area-rank.tsv` | D: the win if ep9 matched d8 in one area, over the 14 readable workloads and over 12 (Air and multi out) |
 | `derived/levers.tsv` | D from G cuts: the list sizes of the levers that R41 sizes from these profiles, with the sample counts, and the halved size without the weak profiles (Air, multi, FlightPlanner) |
 | `derived/cited.tsv` | D: the share and the sample count of each symbol or symbol group that R41 cites |

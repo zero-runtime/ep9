@@ -6,9 +6,10 @@ N0B-4	TypeOf_cold + type_of self	0.08	0.17	0.08	hash-map 4.36 (n 744), proxy-vue
 N0B-5	LdaGlobal handler self	0.23	0.47	0.13	Air 6.98 (n 109), Sunspider 3.17 (n 2833), raytrace-private-class-fields 1.54 (n 519), proxy-vue 1.37 (n 28, few)	hit path; misses <= 0.20%
 N0B-6	numeric_op + BitwiseAnd_cold + binary self	0.15	0.31	0.15	Sunspider 9.54 (n 8530), Basic 0.33 (n 12, few)	-
 F8	Wide, ExtraWide handlers and bodies + interp::scaled self	0.19	0.39	0.08	Air 7.69 (n 120), OfflineAssembler 2.56 (n 347), Babylon 1.44 (n 48, few), Sunspider 0.51 (n 456)	R35 +0.20 rests on crypto and js-tokens, not profiled in 0b
-accessor	get_named + GetNamedProperty(Star)_cold + cold_load + call_getter self, 4 workloads	0.11	0.22	0.08	raytrace-private-class-fields 2.63 (n 889), Air 2.11 (n 33, few), OfflineAssembler 1.41 (n 191), hash-map 1.13 (n 193)	an upper bound: off raytrace-private the same symbols serve other misses
+accessor	get_named + GetNamedProperty(Star)_cold + cold_load + call_getter self, the 4 workloads of 5.2	0.11	0.22	0.08	raytrace-private-class-fields 2.63 (n 889), Air 2.11 (n 33, few), OfflineAssembler 1.41 (n 191), hash-map 1.13 (n 193)	off raytrace-private the same symbols serve other misses; 4 workloads only, so not a bound for the list
+accessor-14	the same symbols, all 14 readable profiles	0.16	0.32	0.13	raytrace-private-class-fields 2.63 (n 889), Air 2.11 (n 33, few), OfflineAssembler 1.41 (n 191), proxy-mobx 1.38 (n 48, few)	mobx-startup and UniPoker have no readable profile
 E9	atoms::intern_slow self	0.13	0.27	0.13	hash-map 3.10 (n 529), doxbee-async 1.85 (n 134), ML 1.65 (n 576), Sunspider 0.94 (n 841)	likely the walk of the C1 cause (G)
-F7	Ldar/Star/Mov handler self, where ep9 > d8	0.65	1.33	0.61	ML 7.97 (n 2786), hash-map 7.31 (n 1248), Sunspider 6.45 (n 5769), proxy-vue 4.57 (n 93)	11 workloads
+F7	Ldar/Star/Mov handler self, where ep9 > d8	0.53	1.07	0.53	ML 7.97 (n 2786), hash-map 7.31 (n 1248), Sunspider 6.45 (n 5769), proxy-vue 4.57 (n 93)	7 workloads; d8 with ShortStar
 F1	decommit (incl) .. + kernel time under alloc_slow	0.33	1.50	-	doxbee-promise 4.99 (n 1040) + 15.23 (n 3174), doxbee-async 5.91 (n 428) + 18.58 (n 1346)	low = decommit only, high = both, cut 1
 C11	RX0 engine self on OfflineAssembler, halved (R35 G); others R35	2.04	2.15	-	OfflineAssembler 7.30 .. 14.26	R35 2.42
 C1	new_regexp (incl) on OfflineAssembler, all of it; validatorjs x1.02 (R35)	-	0.20	-	OfflineAssembler 4.55	a bound

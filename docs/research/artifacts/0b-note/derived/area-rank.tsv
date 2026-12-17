@@ -3,27 +3,27 @@ rank14	area	g14	g34	mean_ep9_pct	mean_d8_pct	rank12	g12	largest_f
 2	unresolved	1.0819	1.0330	7.9	4.1	3	1.0549	multi-inspector-code-load 36.3, doxbee-async 25.2, doxbee-promise 21.4, hash-map 3.2
 3	gc	1.0566	1.0229	6.3	3.3	2	1.0644	doxbee-promise 24.6, doxbee-async 14.0, OfflineAssembler 13.5, raytrace-private-class-fields 3.5
 4	libc-mem	1.0545	1.0221	6.8	0.3	4	1.0519	FlightPlanner 40.5 (raw 72.2), multi-inspector-code-load 12.6, Basic 1.4, Babylon 1.3
-5	string	1.0370	1.0151	4.3	2.2	5	1.0430	hash-map 8.7, ML 6.7, Basic 6.2, Babylon 5.2
-6	t0-other	1.0314	1.0128	3.9	1.8	8	1.0231	Air 14.7, hash-map 9.1, proxy-vue 5.4, proxy-mobx 3.9
-7	compile	1.0248	1.0101	2.7	3.4	11	1.0153	FlightPlanner 15.1, multi-inspector-code-load 12.6, Air 2.6, proxy-vue 0.7
-8	move	1.0241	1.0098	5.1	4.7	6	1.0282	Sunspider 4.9, hash-map 4.9, proxy-mobx 4.6, proxy-vue 4.0
-9	promise-async	1.0223	1.0091	3.4	5.1	7	1.0260	doxbee-promise 19.3, doxbee-async 7.4, Basic 1.6, proxy-mobx 0.1
-10	alloc	1.0214	1.0088	1.9	0.2	18	1.0027	multi-inspector-code-load 23.2, FlightPlanner 1.3, Basic 1.0, Sunspider 0.4
+5	t0-other	1.0371	1.0151	3.9	0.9	6	1.0292	Air 15.2, hash-map 9.9, proxy-vue 6.0, proxy-mobx 4.6
+6	string	1.0370	1.0151	4.3	2.2	5	1.0430	hash-map 8.7, ML 6.7, Basic 6.2, Babylon 5.2
+7	compile	1.0248	1.0101	2.7	3.4	10	1.0153	FlightPlanner 15.1, multi-inspector-code-load 12.6, Air 2.6, proxy-vue 0.7
+8	promise-async	1.0223	1.0091	3.4	5.1	7	1.0260	doxbee-promise 19.3, doxbee-async 7.4, Basic 1.6, proxy-mobx 0.1
+9	alloc	1.0214	1.0088	1.9	0.2	18	1.0027	multi-inspector-code-load 23.2, FlightPlanner 1.3, Basic 1.0, Sunspider 0.4
+10	move	1.0194	1.0079	5.1	5.6	8	1.0226	Sunspider 4.2, hash-map 4.1, proxy-mobx 4.0, proxy-vue 3.5
 11	regexp	1.0177	1.0072	2.5	3.2	9	1.0207	OfflineAssembler 21.5, Babylon 0.2, Basic 0.1
-12	number	1.0134	1.0055	1.4	0.2	10	1.0154	Sunspider 7.1, ML 3.3, hash-map 2.3, proxy-mobx 1.1
-13	call	1.0109	1.0045	11.9	21.2	12	1.0122	proxy-vue 4.4, Basic 4.3, OfflineAssembler 2.3, Sunspider 1.8
-14	vm-other	1.0104	1.0043	1.6	2.1	13	1.0110	doxbee-promise 2.8, OfflineAssembler 2.2, Basic 2.2, Sunspider 2.0
+12	number	1.0121	1.0050	1.4	0.3	11	1.0138	Sunspider 7.0, hash-map 2.3, ML 1.5, proxy-mobx 1.1
+13	vm-other	1.0106	1.0043	1.6	1.9	13	1.0112	doxbee-promise 2.8, OfflineAssembler 2.2, Basic 2.2, Sunspider 2.0
+14	call	1.0106	1.0043	11.9	21.3	12	1.0119	Basic 4.3, proxy-vue 4.2, OfflineAssembler 2.3, Sunspider 1.7
 15	global	1.0079	1.0033	1.1	0.6	15	1.0045	Air 5.6, Sunspider 1.9, raytrace-private-class-fields 1.3, proxy-vue 1.0
 16	collections	1.0071	1.0029	1.4	1.2	14	1.0081	Basic 4.9, proxy-vue 3.1, proxy-mobx 1.2, OfflineAssembler 0.3
 17	libc	1.0066	1.0027	0.7	0.1	20	1.0014	multi-inspector-code-load 7.1, FlightPlanner 0.4, Basic 0.4, Sunspider 0.4
-18	t0-prefix	1.0060	1.0025	0.7	0.1	17	1.0030	Air 4.7, OfflineAssembler 1.6, Babylon 1.2, Sunspider 0.5
+18	t0-prefix	1.0059	1.0024	0.7	0.1	17	1.0029	Air 4.7, OfflineAssembler 1.6, Babylon 1.1, Sunspider 0.4
 19	compare	1.0033	1.0014	2.3	4.8	16	1.0039	Basic 2.1, OfflineAssembler 1.0, proxy-vue 0.9, proxy-mobx 0.6
 20	other	1.0016	1.0006	0.3	0.9	22	1.0011	Sunspider 0.9, multi-inspector-code-load 0.8, hash-map 0.1, proxy-mobx 0.1
 21	arith	1.0016	1.0006	2.8	5.0	19	1.0018	Sunspider 1.6, raytrace-private-class-fields 0.5
 22	array	1.0013	1.0005	0.4	0.7	21	1.0013	Basic 0.8, ML 0.7, Air 0.3, doxbee-async 0.1
-23	branch	1.0009	1.0004	1.4	3.0	23	1.0010	proxy-vue 0.7, proxy-mobx 0.5
+23	branch	1.0008	1.0003	1.4	3.1	23	1.0010	proxy-vue 0.7, proxy-mobx 0.5
 24	create	1.0007	1.0003	0.3	0.7	24	1.0009	Basic 0.3, Sunspider 0.3, Babylon 0.2, proxy-mobx 0.2
 25	proxy	1.0000	1.0000	0.1	0.6	25	1.0001	Basic 0.1
-26	builtin-other	1.0000	1.0000	0.0	1.0	26	1.0000	-
+26	builtin-other	1.0000	1.0000	0.0	0.9	26	1.0000	-
 27	json	1.0000	1.0000	0.0	0.0	27	1.0000	-
 28	runtime	1.0000	1.0000	0.0	0.1	28	1.0000	-
