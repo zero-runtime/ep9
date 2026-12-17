@@ -652,3 +652,67 @@ fn the_alloc_site_handler_kind() {
     ];
     assert_eq!(kinds, [1, 2, 3, 4, 5, 6, 7, 8]);
 }
+
+/// The exports of the T1 S6 head 2 inline paths against the VM's own functions.
+#[test]
+fn the_head_2_exports_are_the_vm_facts() {
+    use crate::profile::{compare_bits, int32_pair_bits, nullish_pair_bits, unary_bits};
+    let half = crate::Value::number(0.5).to_bits();
+    let (null, int) = (crate::Value::NULL.to_bits(), int32_bits(3));
+    assert_eq!(layout::BINARY_HINT_NUMBER, unary_bits(half));
+    assert_ne!(
+        layout::BINARY_HINT_NUMBER,
+        int32_pair_bits(crate::conv::BinOp::Mul, half)
+    );
+    assert_eq!(layout::COMPARE_HINT_NUMBER, compare_bits(half, int));
+    assert_eq!(layout::COMPARE_HINT_NUMBER, compare_bits(half, half));
+    assert_eq!(
+        Some(layout::COMPARE_HINT_NULLISH),
+        nullish_pair_bits(null, UNDEFINED)
+    );
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let o = iso
+        .with_cx(|cx| {
+            let o = cx.new_object();
+            let g = cx.global();
+            cx.set(g, "o", o, true)
+        })
+        .map(|_| iso.global_raw("o").unwrap().to_bits())
+        .unwrap();
+    assert_eq!(
+        Some(layout::COMPARE_HINT_NULLISH | layout::COMPARE_HINT_RECEIVER),
+        nullish_pair_bits(o, null)
+    );
+    let receivers = layout::KIND_FIRST_RECEIVER..=layout::KIND_LAST_RECEIVER;
+    let (js, others) = (
+        [kinds::OBJECT, kinds::ARRAY, kinds::FUNCTION, kinds::ERROR],
+        [
+            kinds::SYMBOL,
+            kinds::BIGINT,
+            kinds::ELEMENTS,
+            kinds::CONTEXT,
+        ],
+    );
+    assert!(js.iter().all(|k| receivers.contains(&k.get())));
+    assert!(receivers.contains(&kinds::FLOAT64_VIEW.get()));
+    assert!(!others.iter().any(|k| receivers.contains(&k.get())));
+    // The window: a hit at the floor records nothing, 1 unit above it does.
+    assert_eq!(
+        layout::PROFILE_WINDOW_FLOOR,
+        crate::interp::BUDGET - crate::profile::CALL_WINDOW
+    );
+    assert_eq!(layout::KIND_POLY_IC, kinds::POLY_IC.get());
+    assert_eq!(layout::IC_HANDLER_GLOBAL, crate::ic::hk::GLOBAL);
+    // SAFETY: the realm and the object are live cells of `iso`, which runs nothing.
+    unsafe {
+        let cx = core::ptr::from_ref(&*iso.cx).cast::<u8>();
+        let realm = cx.add(layout::CX_REALM).cast::<u64>().read();
+        assert_eq!(realm, iso.cx.realm);
+        assert_eq!(
+            word_at(realm, layout::REALM_GLOBAL_LEXICAL as usize),
+            object::record_get(realm, realmf::GLOBAL_LEXICAL)
+        );
+        let state = ((o as usize + layout::GC_STATE_BYTE as usize) as *const u8).read();
+        assert_eq!(state, object::cell(o).header().gc_state());
+    }
+}
