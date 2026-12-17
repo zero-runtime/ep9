@@ -1,6 +1,6 @@
-//! Tests S1 to S7 of `Ep9.serve` with the VM in the process (R40 W4-4): the lazy start, a round
+//! Tests S1 to S8 of `Ep9.serve` with the VM in the process (R40 W4-4): the lazy start, a round
 //! trip, the keep-table rule (H40 rule 9), the options, their defaults and errors, one write for a
-//! batch, a server that ended, the `Date` text.
+//! batch, a server that ended, the `Date` text, the request token.
 //! The end-to-end cases are in `tests/serve.rs`.
 //!
 //! A run is on its own thread (60 s); a guard terminates it after 30 s; each socket has a 10 s
@@ -18,8 +18,9 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use ep9_http::{Limits, imf_fixdate};
+use ep9_vm::Local;
 
-use crate::net::http::ServerOptions;
+use crate::net::http::{FIELD, ServerOptions};
 use crate::options::{Entry, EntryKind, RuntimeOptions, Stdio};
 use crate::runtime::Runtime;
 
@@ -550,4 +551,44 @@ fn s7_the_date_text() {
     assert_eq!(st.date(t), kept, "the same second: not made again");
     assert_eq!(st.date(t + 1), imf_fixdate(t + 1));
     assert_eq!(st.date(t), imf_fixdate(t), "a clock that goes back");
+}
+
+/// S8: a token gives its connection id and `seq` back, with no bit lost, and no other value is a
+/// token (an id is at least 1).
+#[test]
+fn s8_the_request_token() {
+    let mut rt = Runtime::new(RuntimeOptions::default()).expect("a runtime");
+    rt.isolate()
+        .with_cx(|cx| {
+            let ends = [1, 0x155_5555, FIELD - 1];
+            for id in ends {
+                for seq in [0, ends[0], ends[1], ends[2]] {
+                    let got = super::token_arg(cx, super::token_of(id, seq))?;
+                    assert_eq!(got, (id, seq));
+                }
+            }
+            let first = f64::from(FIELD);
+            let text = cx.new_string("67108864")?.into();
+            for v in [
+                Local::number(0.0),
+                Local::number(1.5),
+                Local::number(first - 1.0),
+                Local::number(first + 0.5),
+                Local::number(first * first),
+                Local::number(-first),
+                Local::number(f64::INFINITY),
+                Local::number(f64::NAN),
+                Local::undefined(),
+                text,
+            ] {
+                let Err(t) = super::token_arg(cx, v) else {
+                    panic!("a token: {:?}", v.as_number());
+                };
+                let e = cx.catch_exception(t)?;
+                let e = cx.to_rust_string(e)?;
+                assert_eq!(e, "TypeError: ep9_rt: not a request token");
+            }
+            Ok(())
+        })
+        .expect("no throw");
 }
