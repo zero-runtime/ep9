@@ -11,6 +11,7 @@ use ep9_vm::{
 };
 
 use crate::args::{Options, Source};
+use crate::units::with_stats;
 
 /// Exit status of a run (see the usage text).
 pub const EXIT_OK: u8 = 0;
@@ -125,16 +126,15 @@ fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
     } else {
         SourceOpts::script(Strictness::Sloppy)
     };
-    let unit = match ep9_frontend::compile(source, source_opts, CompileOptions::default()) {
+    // The bytecode unit of `--unit` if it fits the text, else the compile of the text (units.rs),
+    // before the isolate in both cases. An error is written already; its status is EXIT_JS_ERROR
+    // for a compile error and for a unit that `--unit-strict` refuses, and EXIT_INTERNAL for an
+    // internal BytecodeGen error.
+    // (docs/adr and docs/plan cite lines of this file by number, from the host functions below
+    // on: a change here keeps the line count.)
+    let unit = match crate::units::entry(opts, file, source, source_opts) {
         Ok(unit) => unit,
-        Err(e) => {
-            eprintln!("{}", compile_error_text(file, &e));
-            return if matches!(e, CodegenError::Internal(_)) {
-                EXIT_INTERNAL
-            } else {
-                EXIT_JS_ERROR
-            };
-        }
+        Err(status) => return status,
     };
     if opts.print_bytecode {
         println!("{}", ep9_bytecode::disassemble(&unit));
@@ -151,7 +151,7 @@ fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
         dispatch: opts.dispatch,
         feedback_threshold: opts.feedback_threshold,
         builtins: Some(&ep9_builtins::TABLE),
-        compiler: Some(&COMPILER),
+        compiler: Some(&crate::units::COMPILER),
         ..IsolateConfig::default()
     };
     let mut isolate = match Isolate::new(config) {
@@ -352,8 +352,8 @@ fn load_module(name: &str) -> CompileResult {
         }
         Err(e) => return Err(CompileFailure::Internal(format!("cannot read {name}: {e}"))),
     };
-    ep9_frontend::compile(&source, SourceOpts::module(), CompileOptions::default())
-        .map_err(hook_failure)
+    // Never from a unit: `--unit` is for the entry file only.
+    crate::units::compile_module(&source).map_err(hook_failure)
 }
 
 /// The text of the file `name` (a canonical path) for a JSON module or a text module
@@ -464,7 +464,7 @@ pub fn main(opts: Options) -> u8 {
     let worker = std::thread::Builder::new()
         .name("ep9-isolate".into())
         .stack_size(stack)
-        .spawn(move || run_on_this_thread(&opts, &file, &source));
+        .spawn(move || with_stats(&opts.unit, || run_on_this_thread(&opts, &file, &source)));
     match worker.map(std::thread::JoinHandle::join) {
         Ok(Ok(status)) => status,
         // Not reached while the hook exits first; kept in case a panic skips the hook.

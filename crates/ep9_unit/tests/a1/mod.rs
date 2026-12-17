@@ -169,3 +169,76 @@ pub fn changed_unit_bytes(
     b[at..at + 32].copy_from_slice(&h);
     b
 }
+
+/// A change of a test unit.
+pub type Change = Box<dyn Fn(&mut crate::common::TestUnit)>;
+
+fn ch(f: impl Fn(&mut crate::common::TestUnit) + 'static) -> Change {
+    Box::new(f)
+}
+
+/// The step-4 changes of row E3 (`bunit.rs`; `crates/ep9_cli/tests/a1.rs`): each one made with the
+/// content hash right again.
+pub fn step4_changes(host: &ep9_unit::HostInfo) -> Vec<(&'static str, Change)> {
+    use ep9_unit::{Contract, SectionKind, cpu, target_abi, target_arch};
+    let mut out: Vec<(&'static str, Change)> = Vec::new();
+    for c in Contract::ALL {
+        if c == Contract::BytecodeAbi {
+            continue;
+        }
+        out.push((
+            c.name(),
+            ch(move |t| {
+                let v = t.header.versions.get(c);
+                t.header.versions.set(c, v.wrapping_add(1));
+            }),
+        ));
+    }
+    let other_arch = if host.target_arch == target_arch::AARCH64 {
+        target_arch::X86_64
+    } else {
+        target_arch::AARCH64
+    };
+    let other_abi = if host.target_abi == target_abi::LINUX {
+        target_abi::WINDOWS
+    } else {
+        target_abi::LINUX
+    };
+    let missing = cpu::DEFINED & !host.cpu_features;
+    let missing = if missing == 0 {
+        1 << 63
+    } else {
+        missing.isolate_lowest_one()
+    };
+    let table = host.runtime_table_len + 1;
+    out.push((
+        "target_arch",
+        ch(move |t| t.header.target_arch = other_arch),
+    ));
+    out.push(("target_abi", ch(move |t| t.header.target_abi = other_abi)));
+    out.push(("cpu_required", ch(move |t| t.header.cpu_required = missing)));
+    out.push(("heap_page_log2", ch(|t| t.header.heap_page_log2 += 1)));
+    out.push((
+        "runtime_table_len",
+        ch(move |t| t.header.runtime_table_len = table),
+    ));
+    out.push(("root_shapes", ch(|t| t.header.root_shapes = *b"another!")));
+    out.push((
+        "codegen_flags",
+        ch(|t| t.header.codegen_flags = *b"codegen2"),
+    ));
+    out.push(("unit_data_slot", ch(|t| t.header.unit_data_slot = 64)));
+    out.push(("incompat_flags", ch(|t| t.header.incompat_flags = 1 << 31)));
+    out.push((
+        "deps section",
+        ch(|t| t.sections.push((SectionKind::Deps, vec![1; 8]))),
+    ));
+    out.push((
+        "extension the native code needs",
+        ch(|t| {
+            t.extensions
+                .push(crate::common::extension(0x1234, true, 3, vec![2; 8]))
+        }),
+    ));
+    out
+}

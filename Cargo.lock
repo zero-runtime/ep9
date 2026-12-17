@@ -197,8 +197,10 @@ dependencies = [
  "ep9_frontend",
  "ep9_heap",
  "ep9_rt",
+ "ep9_unit",
  "ep9_vm",
  "libc",
+ "serde_json",
 ]
 
 [[package]]

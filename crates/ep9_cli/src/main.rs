@@ -26,6 +26,7 @@ mod args;
 mod reprl;
 mod run;
 mod runtime;
+mod units;
 
 use std::process::ExitCode;
 
@@ -41,13 +42,13 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(args::Command::Help) => {
-            print!("{}", args::USAGE);
+            print!("{}{}", args::USAGE, units::USAGE);
             return ExitCode::SUCCESS;
         }
         Ok(args::Command::Reprl) => return ExitCode::from(reprl::main()),
         Ok(args::Command::Runtime(argv)) => return runtime::main(&argv),
         Err(msg) => {
-            eprintln!("ep9: {msg}\n\n{}", args::USAGE);
+            eprintln!("ep9: {msg}\n\n{}{}", args::USAGE, units::USAGE);
             return ExitCode::from(2);
         }
     };
