@@ -80,6 +80,10 @@ warning line, and that chunk is compiled from its text: the program runs the sam
 `units.json` gives one warning, and every chunk is compiled. `--load-stats` ends with
 `load-stats: compiles 0` when every file came from its unit.
 
+A unit is code, as a native addon is. `ep9` checks that a unit is whole and belongs to the build and the
+text; it cannot check who wrote it or that its bytecode is that of the text. Run only units that you
+built, and keep the unit folder as safe as the chunks.
+
 ## `units.json`, version 1
 
 ```json

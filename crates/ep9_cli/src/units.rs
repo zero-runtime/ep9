@@ -11,8 +11,10 @@
 //!                                (ep9 --unit-strict: one line and exit 1)
 //! ```
 //!
-//! The text of the file is always read, and the unit's own hash decides (`bunit::fits_text`), never
-//! the `sha256` of units.json. `ep9c build --bytecode` writes a unit;
+//! The text of the file is always read, and the unit's own hash decides (`bunit::stale_reason`), never
+//! the `sha256` of units.json. That finds a unit of another text, not a bad author: a unit is trusted
+//! code, as a native addon is (H35), and it can hold the bytecode of any program. The usage texts say
+//! so: give only units that you built. `ep9c build --bytecode` writes a unit;
 //! `tools/rolldown-plugin-ep9` writes the folder and its units.json (version 1, its README). This
 //! file writes nothing. A unit is opened only from a canonical path below the canonical unit
 //! folder, so no name and no link in the folder reaches another place.
@@ -37,7 +39,8 @@ use crate::run;
 pub const USAGE: &str = "\
 bytecode units (`ep9c build --bytecode` makes one):
   --unit <u.ep9u>      run <file.js> from its unit, with no compile, if the unit was made from the
-                       same text and flags by an ep9c of this build; else a warning and a compile
+                       same text and flags by an ep9c of this build; else a warning and a compile.
+                       A unit is code, as a native addon is: give only a unit that you built
   --unit-strict        with --unit: a unit that is not used in full is an error (exit 1)
   --load-stats         print the counts of the compiles and the units to stderr at the end
 ";
@@ -304,6 +307,7 @@ pub fn open_folder(dir: &Path) -> Result<Box<dyn UnitSource>, String> {
     let Some(build) = root.ancestors().nth(index.up) else {
         return Err(format!("{UNITS_JSON}: root has too many .. parts"));
     };
+    let listed = index.units.len();
     let mut files = HashMap::new();
     for entry in index.units {
         // A file that is not there is never asked for. Two names of one file: the first one stays
@@ -311,6 +315,13 @@ pub fn open_folder(dir: &Path) -> Result<Box<dyn UnitSource>, String> {
         if let Ok(path) = load::real_path(&join(build, &entry.file)) {
             files.entry(path).or_insert(entry);
         }
+    }
+    // The folder is not beside its build any more: say so, or each file compiles with no word.
+    if files.is_empty() && listed > 0 {
+        return Err(format!(
+            "{UNITS_JSON}: none of the {listed} listed files is below {}",
+            build.display()
+        ));
     }
     Ok(Box::new(Folder { root, files }))
 }
@@ -357,18 +368,26 @@ fn inside(root: &Path, name: &str) -> std::io::Result<PathBuf> {
     }
 }
 
-/// Why `name` is no relative path of `/` parts (`badRelPath` of
-/// `tools/rolldown-plugin-ep9/lib/units.mjs`; the same rule on every host).
+/// True for `c:` and `c:x`, a path with a drive on Windows.
+fn has_drive(part: &str) -> bool {
+    let b = part.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+/// Why `name` is no relative path of `/` parts: the rule of `badRelPath` of
+/// `tools/rolldown-plugin-ep9/lib/units.mjs` on every host, and 1 more on Windows: no part has a
+/// drive, since a push of `c:x` there drops the path before it (`PathBuf::push`).
 fn bad_name(name: &str) -> Option<&'static str> {
-    let b = name.as_bytes();
     if name.is_empty() {
         Some("is empty")
     } else if name.contains('\0') {
         Some("has a NUL character")
     } else if name.contains('\\') {
         Some("has a backslash")
-    } else if b[0] == b'/' || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':') {
+    } else if name.starts_with('/') || has_drive(name) {
         Some("is an absolute path")
+    } else if cfg!(windows) && name.split('/').any(has_drive) {
+        Some("has a part with a drive")
     } else if name.split('/').any(|p| matches!(p, "" | "." | "..")) {
         Some("has an empty, . or .. part")
     } else {
@@ -497,6 +516,10 @@ mod tests {
             "../a", "a/../b", "a/..",
         ] {
             assert!(bad_name(bad).is_some(), "{bad:?}");
+        }
+        // A drive in a later part: on Windows `join` would leave the folder. Elsewhere it is a name.
+        for drive in ["chunks/c:x.js", "chunks/C:", "a/b/c:/d"] {
+            assert_eq!(bad_name(drive).is_some(), cfg!(windows), "{drive:?}");
         }
     }
 

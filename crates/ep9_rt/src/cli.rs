@@ -52,7 +52,8 @@ fn usage(front: &Front) -> String {
         Some(_) => {
             "  --unit-dir <dir>     the bytecode units of rolldown-plugin-ep9 (the folder of units.json): an
                        ES module file with a unit of its text runs with no compile; a unit that
-                       does not fit gives a warning, and the file is compiled
+                       does not fit gives a warning, and the file is compiled. A unit is code, as
+                       a native addon is: give only units that you built
 "
         }
         None => "",

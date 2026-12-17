@@ -2,6 +2,11 @@
 //! --unit-dir` and `--load-stats`, and the ep9_cli rows of `expectations/a1-invalidation.txt` (their
 //! bytecode-unit column; the `inv_` tests).
 //!
+//! What the list asks of ep9_cli and this file does not have: `ep9` has no code cache yet, so each
+//! `inv_` test here is the unit half of its row only. These rows have no test at all: I5
+//! (`inv_i5_not_utf8`), E4 (`inv_e4_dirty_build_off`), F2 (`inv_f2_flag_ledger`) and X7
+//! (`inv_x7_io_errors`). Both come with the code cache. A reader of exit 8b must not count them.
+//!
 //! The units are laid out by the test encoder of `ep9_unit` (`tests/common`, `tests/a1`), never by
 //! the `aot` writer, so these tests run in every build. The build id of this test binary is the id
 //! of the `ep9` binary: both link the `ep9_unit` of one build.
@@ -21,6 +26,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::TestUnit;
+use ep9_bytecode::{header_offsets, sha256::sha256};
+use ep9_unit::bunit::fits_text;
 use ep9_unit::cache::{Kind, Request};
 use ep9_unit::{HostInfo, SectionKind};
 
@@ -173,6 +180,21 @@ fn with_native_part(mut unit: TestUnit) -> TestUnit {
     unit
 }
 
+/// The unit of `text` with the bytecode of `code` in it (equal lengths), every hash right: its run
+/// tells whether the bytecode of the unit runs, or a compile of the text.
+fn with_code_of(module: bool, text: &str, code: &str) -> TestUnit {
+    assert_eq!(text.len(), code.len());
+    let mut unit = unit_of(module, text);
+    let kind = if module { Kind::Module } else { Kind::Script };
+    let code = a1::compile(&Request::js(kind, module, code).expect("a request")).expect("compiles");
+    let build = HostInfo::current().engine_build_id;
+    unit.sections[0].1 = a1::changed_unit_bytes(&code, &build, |b| {
+        let at = header_offsets::SOURCE_HASH;
+        b[at..at + 32].copy_from_slice(&sha256(text.as_bytes()));
+    });
+    unit
+}
+
 fn of_another_build(mut unit: TestUnit) -> TestUnit {
     unit.header.engine_build_id = *b"another-build-id";
     unit
@@ -272,6 +294,76 @@ fn a_script_and_a_module_run_from_their_units() {
         (1, vec!["load a.ep9u"])
     );
     assert!(out.warnings().is_empty(), "{out:?}");
+}
+
+/// The code that runs is the bytecode of the unit: a count of 0 compiles alone does not prove it.
+#[test]
+fn the_bytecode_of_the_unit_is_what_runs() {
+    const TEXT: &str = "print('text');\n";
+    let d = script_dir("code", TEXT);
+    with_unit(&d, &[]).ok("text\n");
+    let unit = with_code_of(false, TEXT, "print('unit');\n");
+    d.write("a.ep9u", unit.encode());
+    with_unit(&d, &["--unit-strict"])
+        .ok("unit\n")
+        .all_loaded(&["load a.ep9u"]);
+    let d = script_dir("code-module", TEXT);
+    let unit = with_code_of(true, TEXT, "print('unit');\n");
+    d.write("a.ep9u", unit.encode());
+    with_unit(&d, &["--module"]).ok("unit\n");
+    // The entry, a static import and a lazy one.
+    let chunks = [
+        (
+            "app.js",
+            "import './a.js';\nprint('text app');\nawait import('./b.js');\n",
+        ),
+        ("a.js", "print('text a');\n"),
+        ("b.js", "print('text b');\n"),
+    ];
+    let d = app("code-run", &chunks, |file, _| {
+        let (_, text) = chunks.iter().find(|(f, _)| *f == file).expect("a chunk");
+        Some(with_code_of(true, text, &text.replace("text", "unit")).encode())
+    });
+    ep9_in(&d.0, &["run", "dist/app.js"], &[]).ok("text a\ntext app\ntext b\n");
+    run_app(&d, &[], "app.js")
+        .ok("unit a\nunit app\nunit b\n")
+        .all_loaded(&["load a.js", "load app.js", "load b.js"]);
+}
+
+/// I7, the ep9_cli half: a unit that `--strict` made is another program than its text, so it serves
+/// a run with `--strict` only. A unit that a directive made strict serves both.
+#[test]
+fn a_strict_unit_serves_a_strict_run_only() {
+    let strict_unit = |text: &str| {
+        let request = Request::js(Kind::Script, true, text).expect("a valid request");
+        let unit = a1::compile(&request).expect("compiles");
+        a1::bytecode_unit(&unit, text, &HostInfo::current()).encode()
+    };
+    // The words are in the text, but not in its directive prologue.
+    let text = "function f() { return this === undefined; }\n\
+                function g() { 'use strict'; return this === undefined; }\nprint(f(), g());\n";
+    let d = script_dir("strict", text);
+    with_unit(&d, &["--unit-strict"])
+        .ok("false true\n")
+        .all_loaded(&["load a.ep9u"]);
+    d.write("a.ep9u", strict_unit(text));
+    with_unit(&d, &[])
+        .ok("false true\n")
+        .one_warning(1, &["(stale: ", "strict by a flag"]);
+    strict_refuses(&d, &[], "(stale: ");
+    with_unit(&d, &["--strict", "--unit-strict"])
+        .ok("true true\n")
+        .all_loaded(&["load a.ep9u"]);
+    let text = "// a\n'use strict'\nprint((function () { return this; })());\n";
+    let d = script_dir("directive", text);
+    for unit in [unit_of(false, text).encode(), strict_unit(text)] {
+        d.write("a.ep9u", unit);
+        for flags in [&["--unit-strict"][..], &["--unit-strict", "--strict"]] {
+            with_unit(&d, flags)
+                .ok("undefined\n")
+                .all_loaded(&["load a.ep9u"]);
+        }
+    }
 }
 
 /// Each unit that cannot run: 1 warning, the same result as with no unit; strict: exit 1, 1 line.
@@ -374,7 +466,14 @@ fn unit_flags_that_do_not_go_together_are_usage_errors() {
     }
 }
 
-/// Every program of `tests/e2e`: the same stdout, stderr and exit status from its unit.
+/// The programs of `tests/e2e` that do not compile: they have no unit.
+const E2E_NO_UNIT: [&str; 2] = [
+    "errors/early_error_let_redeclare.js",
+    "errors/syntax_error.js",
+];
+
+/// Every program of `tests/e2e` but the 2 of [`E2E_NO_UNIT`]: the same stdout, stderr and exit
+/// status from its unit. The unit that `--strict` makes fits only a program with a directive.
 #[test]
 fn the_e2e_programs_run_the_same_from_units() {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -387,32 +486,39 @@ fn the_e2e_programs_run_the_same_from_units() {
             }
         }
     }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e");
     let mut programs = Vec::new();
-    walk(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e"),
-        &mut programs,
-    );
+    walk(&root, &mut programs);
     programs.sort();
+    assert!(programs.len() >= 300, "{} programs", programs.len());
     let d = Dir::new("e2e");
-    let (next, ran) = (AtomicUsize::new(0), AtomicUsize::new(0));
-    let failures = Mutex::new(Vec::new());
+    let next = AtomicUsize::new(0);
+    let (failures, no_unit) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
     let work = || {
         loop {
             let i = next.fetch_add(1, Ordering::Relaxed);
             let Some(file) = programs.get(i) else { return };
             let text = std::fs::read_to_string(file).expect("a UTF-8 program");
             let request = Request::js(Kind::Script, false, &text).expect("a valid request");
-            // A program with a syntax error has no unit.
             let Some(unit) = a1::compile(&request) else {
+                let name = file.strip_prefix(&root).expect("below tests/e2e");
+                let name = name.display().to_string().replace('\\', "/");
+                no_unit.lock().expect("lock").push(name);
                 continue;
             };
+            let strict = Request::js(Kind::Script, true, &text).expect("a valid request");
+            if let Some(strict) = a1::compile(&strict)
+                && fits_text(&strict, &text, request.flags()) != unit.header.strict
+            {
+                let text = format!("{}: the strict unit", file.display());
+                failures.lock().expect("lock").push(text);
+            }
             let unit = a1::bytecode_unit(&unit, &text, &HostInfo::current()).encode();
             let name = format!("{i}.ep9u");
             d.write(&name, unit);
             let file = file.display().to_string();
             let plain = ep9_in(&d.0, &[&file], &[]);
             let from_unit = ep9_in(&d.0, &["--unit-strict", "--unit", &name, &file], &[]);
-            ran.fetch_add(1, Ordering::Relaxed);
             if plain != from_unit {
                 let text = format!("{file}\n--- text\n{plain:?}\n--- unit\n{from_unit:?}");
                 failures.lock().expect("lock").push(text);
@@ -428,8 +534,14 @@ fn the_e2e_programs_run_the_same_from_units() {
     });
     let failures = failures.into_inner().expect("lock");
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
-    let ran = ran.into_inner();
-    assert!(ran >= 300, "only {ran} of {} programs ran", programs.len());
+    let mut no_unit = no_unit.into_inner().expect("lock");
+    no_unit.sort();
+    assert_eq!(no_unit, E2E_NO_UNIT);
+    println!(
+        "{} of {} programs ran from their units",
+        programs.len() - no_unit.len(),
+        programs.len()
+    );
 }
 
 // ---- the rows of the invalidation list ----------------------------------------------------------
@@ -605,6 +717,11 @@ fn inv_f1_runtime_flags() {
             .ok("144 1,2\n")
             .all_loaded(&["load app.js"]);
     }
+    // The load hook for a static and a lazy import under GC stress.
+    let d = app("f1-chunks", &CHUNKS, |_, u| Some(u.encode()));
+    run_app(&d, &["--gc-stress=5"], "app.js")
+        .ok(CHUNKS_OUT)
+        .all_loaded(&CHUNKS_LOADED);
 }
 
 /// D2: an imported module changed: the importer keeps its unit, the import is compiled.
@@ -721,16 +838,17 @@ const CHUNKS: [(&str, &str); 4] = [
     ("chunks/shared.js", "export const s = { n: 1 };\n"),
 ];
 const CHUNKS_OUT: &str = "app a 2 undefined\nlazy 2\n";
+const CHUNKS_LOADED: [&str; 4] = [
+    "load a.js",
+    "load app.js",
+    "load chunks/lazy.js",
+    "load chunks/shared.js",
+];
 
 #[test]
 fn an_app_of_chunks_runs_with_no_compile() {
     let d = app("chunks", &CHUNKS, |_, u| Some(u.encode()));
-    let all = [
-        "load a.js",
-        "load app.js",
-        "load chunks/lazy.js",
-        "load chunks/shared.js",
-    ];
+    let all = CHUNKS_LOADED;
     let out = run_app(&d, &[], "app.js").ok(CHUNKS_OUT).all_loaded(&all);
     assert_eq!(out.stat("string-compiles"), 0);
     assert_eq!(out.stat("units"), 4);
@@ -813,6 +931,28 @@ fn a_chunk_with_no_good_unit_is_compiled_with_one_warning() {
     );
 }
 
+/// A unit made with right hashes and a module cell out of range: a load error, not a panic in the
+/// VM (exit 70).
+#[test]
+fn a_module_cell_out_of_range_is_a_load_error() {
+    let chunks = [
+        ("app.js", "import * as ns from './a.js';\nprint(ns.a);\n"),
+        ("a.js", "export const a = 1;\n"),
+    ];
+    let d = app("cells", &chunks, |file, mut u| {
+        if file == "app.js" {
+            let mut inner = ep9_bytecode::decode_unit(&u.sections[0].1).expect("decodes");
+            let records = inner.module_records.as_mut().expect("a module");
+            assert_eq!(records.import_entries[0].cell, -1);
+            records.import_entries[0].cell = 5;
+            u.sections[0].1 = inner.to_bytes();
+        }
+        Some(u.encode())
+    });
+    let out = run_app(&d, &[], "app.js").ok("1\n");
+    out.one_warning(1, &["warning: app.js: ", "(load-error: ", "module records"]);
+}
+
 /// A bad units.json, or none: 1 warning for the folder, and every file is compiled.
 #[test]
 fn a_bad_units_json_gives_one_warning_and_compiles_all() {
@@ -880,6 +1020,40 @@ fn a_bad_units_json_gives_one_warning_and_compiles_all() {
     );
     let out = run_app(&d, &[], "app.js").ok(CHUNKS_OUT);
     out.one_warning(4, &["too many .. parts"]);
+    // The unit folder away from its build: no listed file is where `root` says.
+    let d = app("moved", &CHUNKS, |_, u| Some(u.encode()));
+    d.write("away/x", "");
+    std::fs::rename(d.path("dist/u"), d.path("away/u")).expect("move");
+    let args = ["run", "--load-stats", "--unit-dir", "away/u", "dist/app.js"];
+    let out = ep9_in(&d.0, &args, &[]).ok(CHUNKS_OUT);
+    out.one_warning(4, &["units.json: none of the 4 listed files is below "]);
+    // One of them is there: the folder opens. No file in the list: nothing to say.
+    d.write("away/a.js", CHUNKS[1].1);
+    let out = ep9_in(&d.0, &args, &[]).ok(CHUNKS_OUT);
+    assert!(out.warnings().is_empty(), "{out:?}");
+    d.write("away/u/units.json", units_json(&[]));
+    std::fs::remove_file(d.path("away/a.js")).expect("remove");
+    let out = ep9_in(&d.0, &args, &[]).ok(CHUNKS_OUT);
+    assert!(out.warnings().is_empty(), "{out:?}");
+}
+
+/// A file with a syntax error and a unit of its text before: 1 warning and the error of the text,
+/// with a package type and with none (node's syntax detection).
+#[test]
+fn a_syntax_error_in_a_listed_file() {
+    let chunks = [("app.js", "import './b.js';\n"), ("b.js", "export {};\n")];
+    let d = app("syntax-run", &chunks, |_, u| Some(u.encode()));
+    d.write("dist/app.js", "import './b.js';\nprint(1;\n");
+    for package in ["{ \"type\": \"module\" }\n", "{}\n"] {
+        d.write("dist/package.json", package);
+        let plain = ep9_in(&d.0, &["run", "dist/app.js"], &[]);
+        assert_eq!(plain.code, Some(1), "{plain:?}");
+        let out = run_app(&d, &[], "app.js");
+        assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{out:?}");
+        assert_eq!(out.program_stderr(), plain.stderr.trim_end(), "{out:?}");
+        assert_eq!(out.units(), ["stale app.js"], "{package}: {out:?}");
+        assert_eq!(out.warnings().len(), 1, "{package}: {out:?}");
+    }
 }
 
 /// No link leads out of the unit folder: a good unit outside it is not read.
