@@ -8,7 +8,7 @@
 //   node .github/scripts/eval-lazy-ir.mjs --self-test
 //
 //   options: --ep9 BIN (default target/release/ep9), --runs N (cachegrind runs per side, default
-//            3), --rss-runs N (bad only, default 5), --jobs N (default: at most 4), --work DIR
+//            3), --rss-runs N (default 5), --jobs N (default: at most 4), --work DIR
 //            (default: a temp dir, removed at the end), --jetstream DIR (default
 //            third_party/bench-jetstream), --iterations N (slow only, default 5), --top N (the
 //            lines of a function list, default 20), --lists 1 (after the tables: the --top largest
@@ -318,20 +318,27 @@ async function slow(o, work) {
       for (let i = 0; i < o.runs; i++) {
         for (const mode of ["off", "on"]) sides[mode].push(await count(o, mode, file, path.join(dir, `${mode}-${i}`)));
       }
+      const mem = { off: [], on: [] };
+      for (let i = 0; i < o.rssRuns; i++) {
+        for (const mode of ["off", "on"]) mem[mode].push((await rss(o, mode, file, path.join(dir, `${mode}-rss${i}`))).kib);
+      }
       const irs = (m) => sides[m].map((x) => x.ir);
       const c = ratio(irs("off"), irs("on"));
       const word = slowWord(c);
       const text = readFileSync(file, "utf8");
       const uses = (re) => String((text.match(re) ?? []).length);
-      rows.push([name, M(median(irs("off"))), M(median(irs("on"))), R(c.r), R(c.s), uses(/\beval\s*\(/g), uses(/\bFunction\s*\(/g), word]);
+      const mib = (m) => (median(mem[m]) / 1024).toFixed(1);
+      const peak = [mib("off"), mib("on"), R(ratio(mem.off, mem.on).r)];
+      rows.push([name, M(median(irs("off"))), M(median(irs("on"))), R(c.r), R(c.s), ...peak, uses(/\beval\s*\(/g), uses(/\bFunction\s*\(/g), word]);
       if (word === "MORE WORK") lists.push([name, sides.off[0].fns, sides.on[0].fns]);
       all.push([name, sides.off[0].fns, sides.on[0].fns]);
     } catch (e) {
       errors.push(`${key}: ${e.message}`);
     }
   });
-  console.log(`\nslow: ${o.iterations} iterations, ${o.runs} cachegrind runs per side, median M Ir\n`);
-  console.log(table(["Program", "off", "on", "on/off", "spread", "`eval(`", "`Function(`", "Word"], rows.sort()));
+  console.log(`\nslow: ${o.iterations} iterations, ${o.runs} cachegrind runs (M Ir) and ${o.rssRuns} RSS runs per side, medians\n`);
+  const peak = ["RSS off (MiB)", "RSS on (MiB)", "RSS on/off"];
+  console.log(table(["Program", "off", "on", "on/off", "spread", ...peak, "`eval(`", "`Function(`", "Word"], rows.sort()));
   for (const [name, off, on] of lists) printDifferences(name, off, on, o.top);
   if (o.lists) printLists(all, o.top);
   return errors;
