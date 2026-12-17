@@ -52,6 +52,7 @@ use ep9_vm::{
     PromiseState, Throw,
 };
 
+use self::target::Href;
 use crate::keep::{self, ServeFn};
 use crate::loop_::Task;
 use crate::net::ListenOptions;
@@ -122,7 +123,7 @@ pub(crate) struct State {
     /// One answer outside a batch.
     single: RefCell<Vec<u8>>,
     /// The URL of a request.
-    url: RefCell<String>,
+    url: RefCell<Href>,
     /// The second of the last answer and its `Date` text.
     date: Cell<Option<(u64, [u8; 29])>>,
     /// The sweep timer: its id and its period in ms.
@@ -305,7 +306,7 @@ fn request_args<'s>(
         if target::url_of(v.host, v.target, &mut url).is_err() {
             None
         } else {
-            let href = cx.new_string(&url)?;
+            let href = cx.new_string(url.as_str())?;
             // As @hono/node-server: GET and HEAD have no body.
             let body = if v.body.is_empty() || matches!(v.method, Method::Get | Method::Head) {
                 Local::null()

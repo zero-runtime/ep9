@@ -391,11 +391,11 @@ fn s4_the_host_of_an_ipv6_server() {
         let [o] = &r.listened[..] else {
             panic!("1 server: {:?}", r.listened);
         };
-        let mut url = String::new();
+        let mut url = super::target::Href::default();
         let ok = super::target::url_of(o.host.as_bytes(), b"/x", &mut url).is_ok();
         assert_eq!(
-            (o.host.as_str(), ok, url),
-            (host, true, format!("http://{host}/x")),
+            (o.host.as_str(), ok, url.as_str()),
+            (host, true, format!("http://{host}/x").as_str()),
             "{hostname}"
         );
     }

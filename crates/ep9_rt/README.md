@@ -713,6 +713,12 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
                      none starts after 64 KiB of answers)
 ```
 
+- A request turn looks up no name in Rust: the keep table `K` has the functions `dispatch` and
+  `settle` of `lib/serve.js` at `K[0]` and `K[1]`, and the turn reads the nextTick list only after
+  a `process.nextTick`. So an entry that code writes to `K.ticks` itself in a handler runs at the
+  next turn of another kind (`K` is internal: debt KEEP-SYM).
+- `Ep9.serve` binds `fetch` to the options once. A Proxy, or a getter of `name` or `length`, sees
+  the reads of `bind`; when one throws, each request calls `fetch` with `Reflect.apply`.
 - `Ep9.serve({ fetch, port, hostname, maxBodyBytes, headerTimeoutMs, idleTimeoutMs })` gives
   `{ port, hostname, stop() }`. Defaults: 127.0.0.1, 1 MiB, 60 s (the head and the body), 5 s.
   `hostname` is an IP address or `localhost`.
@@ -749,6 +755,6 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
   The site: `io_wait` calls tokio's `yield_now` after a pass that ended at its first poll. All
   reads on 1 connection (Linux arm64): 0 to 11 in 1,000 requests in a release build, up to 500 in
   a debug build. The test also asserts less than 1 for each request at all sites together.
-- Tests: `net/http/tests.rs` H1-H6, `serve/tests.rs` S1-S7, `web/fetch/tests.rs` F1,
+- Tests: `net/http/tests.rs` H1-H6, `serve/tests.rs` S1-S10, `web/fetch/tests.rs` F1,
   `tests/serve.rs` E1-E22 (a real `ep9rt` and loopback sockets; E20 compares the bench app with
   the answers of node v24.22.1, E22 is GC stress), `scripts/http-bench-check.sh serve <ep9rt>`.

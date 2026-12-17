@@ -5,6 +5,7 @@
 //! ```text
 //!  target http://… or https://…     the href of the parsed target
 //!  target /…   the host and the target need no parse  ─► "http://" + host + target   (no parse)
+//!                the host of the request before: its "http://" + host is still there (Href)
 //!              else the href of the parsed text; the parse must not change the host
 //!  any other target (*, a:80)       refused
 //!  refused: a backslash in the path, an encoded dot segment, a host that the parse changes, a
@@ -14,6 +15,27 @@
 /// The target, or the host, of a request is refused (a 400 answer).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct BadTarget;
+
+const SCHEME: &str = "http://";
+
+/// The URL of a request. The next request writes into it again: with the same `Host` it writes
+/// only its target.
+#[derive(Default)]
+pub(super) struct Href {
+    text: String,
+    /// `text` starts with this many bytes of `http://` and a [`plain_host`]; 0: it does not.
+    origin: usize,
+}
+
+impl Href {
+    pub(super) fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub(super) fn capacity(&self) -> usize {
+        self.text.capacity()
+    }
+}
 
 /// Whether `host` is the host of an `http` href as it is: `[a-z0-9._-]+`, with no port or a port
 /// from 1000 on with no leading zero (`reValidHost`: 80 leaves the href, so a short port parses).
@@ -42,13 +64,36 @@ fn plain_host(host: &[u8]) -> bool {
     name_ok && port_ok
 }
 
-/// Whether `b` stays as it is in the path, the query and the fragment of an href, and does not
-/// need a look at its neighbours (`reValidRequestUrl`).
-fn plain_byte(b: u8) -> bool {
-    matches!(
-        b,
-        b'!' | b'#' | b'$' | b'&'..=b';' | b'=' | b'?'..=b'[' | b']' | b'_' | b'a'..=b'z' | b'~'
-    )
+/// A byte of a target that can start a dot segment.
+const DOT: u8 = 1;
+/// A byte of a target that needs a parse.
+const ODD: u8 = 2;
+
+/// The class of each byte of a target. 0 or [`DOT`]: the byte stays as it is in the path, the query
+/// and the fragment of an href, and does not need a look at its neighbours (`reValidRequestUrl`).
+const CLASS: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut rest: &mut [u8] = &mut table;
+    let mut b = 0u8;
+    while let [slot, tail @ ..] = rest {
+        *slot = match b {
+            b'.' => DOT,
+            b'!' | b'#' | b'$' | b'&'..=b';' | b'=' | b'?'..=b'[' | b']' | b'_' => 0,
+            b'a'..=b'z' | b'~' => 0,
+            _ => ODD,
+        };
+        rest = tail;
+        b = b.wrapping_add(1);
+    }
+    table
+};
+
+/// Whether `target` is the end of an href as it is.
+fn plain_target(target: &[u8]) -> bool {
+    let seen = target.iter().fold(0, |seen, &b| {
+        seen | CLASS.get(usize::from(b)).copied().unwrap_or(ODD)
+    });
+    seen & ODD == 0 && (seen & DOT == 0 || !dot_segment(target))
 }
 
 /// Whether a segment of `target` is `.` or `..` (`reDotSegment`).
@@ -120,11 +165,13 @@ fn parse(out: &mut String) -> Result<(), BadTarget> {
     Ok(())
 }
 
-/// Writes the URL of a request for `target` on `host` (the `Host` value) to `out`. No
-/// allocation on the fast path when `out` has the room.
-pub(super) fn url_of(host: &[u8], target: &[u8], out: &mut String) -> Result<(), BadTarget> {
-    out.clear();
+/// Writes the URL of a request for `target` on `host` (the `Host` value) to `href`. No
+/// allocation on the fast path when `href` has the room.
+pub(super) fn url_of(host: &[u8], target: &[u8], href: &mut Href) -> Result<(), BadTarget> {
+    let Href { text: out, origin } = href;
     if target.first() != Some(&b'/') {
+        *origin = 0;
+        out.clear();
         if target.starts_with(b"http://") || target.starts_with(b"https://") {
             check_path(target)?;
             push(out, target);
@@ -132,14 +179,21 @@ pub(super) fn url_of(host: &[u8], target: &[u8], out: &mut String) -> Result<(),
         }
         return Err(BadTarget);
     }
-    out.push_str("http://");
-    push(out, host);
-    if plain_host(host) {
+    if *origin > 0 && out.as_bytes().get(SCHEME.len()..*origin) == Some(host) {
+        out.truncate(*origin);
+    } else {
+        out.clear();
+        out.push_str(SCHEME);
+        push(out, host);
+        *origin = if plain_host(host) { out.len() } else { 0 };
+    }
+    if *origin > 0 {
         push(out, target);
-        if target.iter().all(|&b| plain_byte(b)) && !dot_segment(target) {
+        if plain_target(target) {
             return Ok(());
         }
         check_path(target)?;
+        *origin = 0;
         return parse(out);
     }
     check_path(target)?;
@@ -168,13 +222,35 @@ pub(super) fn url_of(host: &[u8], target: &[u8], out: &mut String) -> Result<(),
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-    use super::{BadTarget, url_of};
+    use super::{BadTarget, CLASS, DOT, Href, ODD, url_of};
 
     fn url(host: &str, target: &[u8]) -> Option<String> {
-        let mut out = "old".to_string();
-        match url_of(host.as_bytes(), target, &mut out) {
-            Ok(()) => Some(out),
+        let mut out = Href {
+            text: "old".to_string(),
+            origin: 0,
+        };
+        url_on(&mut out, host, target)
+    }
+
+    /// The URL of a request behind the ones that wrote `out`.
+    fn url_on(out: &mut Href, host: &str, target: &[u8]) -> Option<String> {
+        match url_of(host.as_bytes(), target, out) {
+            Ok(()) => Some(out.as_str().to_string()),
             Err(BadTarget) => None,
+        }
+    }
+
+    /// The bytes of `reValidRequestUrl`, and the dot.
+    #[test]
+    fn the_classes_of_the_bytes() {
+        for (b, &class) in (0..=255).zip(&CLASS) {
+            let plain = matches!(
+                b,
+                b'!' | b'#' | b'$' | b'&'..=b';' | b'=' | b'?'..=b'[' | b']' | b'_' | b'a'..=b'z'
+                    | b'~'
+            );
+            let dot = u8::from(b == b'.') * DOT;
+            assert_eq!(class, if plain { dot } else { ODD }, "{b}");
         }
     }
 
@@ -233,6 +309,30 @@ mod tests {
         for (host, target, want) in cases {
             let t = String::from_utf8_lossy(target);
             assert_eq!(url(host, target).as_deref(), want, "{host} {t}");
+        }
+        // One connection after another: a request takes nothing from the ones before it.
+        for (host_1, target_1, want_1) in cases {
+            for (host_2, target_2, want_2) in cases {
+                let mut out = Href::default();
+                for (host, target, want) in [
+                    (host_1, target_1, want_1),
+                    (host_2, target_2, want_2),
+                    (host_1, target_1, want_1),
+                ] {
+                    let got = url_on(&mut out, host, target);
+                    assert_eq!(
+                        got.as_deref(),
+                        want,
+                        "{host_1} {host_2} {target_1:?} {target_2:?}"
+                    );
+                }
+            }
+        }
+        // A host that starts as the one before it, and a target that looks like the end of a host.
+        let mut out = Href::default();
+        for host in ["h", "h:3000", "h:30001", "h:3000", "h", "hh", "h"] {
+            let want = format!("http://{host}/:3000");
+            assert_eq!(url_on(&mut out, host, b"/:3000"), Some(want));
         }
         assert_eq!(url("h:3000", b""), None);
         assert_eq!(url("h:3000", b"http://h/%2e%2e/"), None);
