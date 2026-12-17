@@ -57,6 +57,15 @@ const ENTRIES = [
   './powered-by',
   './combine',
   './method-not-allowed',
+  './cookie',
+  './mount',
+  './validator',
+  './method-override',
+  './html',
+  './route',
+  './csrf',
+  './bearer-auth',
+  './basic-auth',
 ];
 const BEGIN = '<!-- hono-vendor files begin -->';
 const END = '<!-- hono-vendor files end -->';

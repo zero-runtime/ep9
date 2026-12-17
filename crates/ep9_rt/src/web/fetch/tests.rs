@@ -363,7 +363,7 @@ fn requests_and_responses_give_node_results() {
 
 /// The parts that are not in the MVP: ep9_rt's TypeErrors (node has them all).
 const STUBS: &str = r#"const r = new Response('x');
-for (const f of [() => Response.error(), () => Response.redirect('http://a/'), () => new Request('http://a/').signal, () => new Request('http://a/', { signal: {} }), () => r.body.getReader(), () => r.body.cancel(), () => new Response({ [Symbol.asyncIterator]() {} }), () => new r.body.constructor()]) {
+for (const f of [() => Response.error(), () => Response.redirect('http://a/'), () => new Request('http://a/').signal, () => new Request('http://a/', { signal: {} }), () => r.body.getReader(), () => r.body.tee(), () => new Response({ [Symbol.asyncIterator]() {} }), () => new r.body.constructor()]) {
   try { f(); print('no throw'); } catch (e) { print(e.name, e.message); }
 }
 (async () => {

@@ -1,0 +1,8 @@
+GET /default 504 content-type=text/plain;charset=UTF-8 "Gateway Timeout"
+GET /own 408 content-type=text/plain;charset=UTF-8 "too late"
+GET /function 503 content-type=text/plain;charset=UTF-8 "slow /function"
+GET /fast 200 content-type=text/plain;charset=UTF-8 "fast"
+GET /timer 200 content-type=text/plain;charset=UTF-8 "after a timer"
+GET /sync 200 content-type=text/plain;charset=UTF-8 "sync"
+GET /throws 500 content-type=text/plain; charset=UTF-8 "error x"
+GET /none 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
