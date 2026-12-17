@@ -1095,6 +1095,48 @@ const CASES: &[Case] = &[
              print(s, r.join());",
         ),
     },
+    // E8 PRIVATE-NAME-IC: a private name asks the stub cache in the cold bodies of the 4 keyed
+    // opcodes and in the runtime calls (`ic/private.rs`): the load, the store, the add (with
+    // growth of the SLOTS cell), the brand check of a method and an accessor, and `#x in o`. Two
+    // evaluations of one class put their names on one object. The spec form runs the same program
+    // on objects in dictionary mode, which get no case (`case_shape`), so each access is the own
+    // operation. node v26 gives the same line for both forms.
+    Case {
+        path: "ic-named",
+        name: "private names (load, store, add, brand check and `in` through the stub cache) or the same on dictionary-mode objects",
+        src: "function mk(n) { var o = {}; for (var i = 0; i < n; i++) o['p' + i] = i; return o; }\n\
+              class Base { constructor(o) { return o; } }\n\
+              function make() { return class C extends Base {\n\
+              #x = 1; #y = 'a'; #z; #m() { return this.#x; } get #g() { return this.#y; } set #g(v) { this.#y = v; }\n\
+              static has(o) { return #x in o; } static get(o) { return o.#x; } static set(o, v) { o.#x = v; return o.#x; }\n\
+              static m(o) { return o.#m(); } static g(o, v) { o.#g = v; o.#z = o.#g; return o.#z; } }; }\n\
+              function t(f) { try { return String(f()); } catch (e) { return e.name + ': ' + e.message; } }\n\
+              var A = make(), B = make(), r = [];\n\
+              for (var k = 0; k < 4; k++) for (var n = 0; n < 12; n++) {\n\
+              var o = mk(n); new A(o); r.push(A.has(o), B.has(o), t(function () { return B.get(o); }), t(function () { return B.set(o, 0); }), t(function () { return B.m(o); }));\n\
+              new B(o); A.set(o, n); B.set(o, k + 0.5); r.push(A.get(o), B.get(o), A.m(o), B.m(o), A.g(o, 'g' + n), B.g(o, k));\n\
+              r.push(A.set(o, 's' + k), A.set(o, o) === o, A.set(o, undefined), t(function () { return new A(o); }), t(function () { return A.get(mk(n)); }), Object.keys(o).join(''));\n\
+              Object.freeze(o); r.push(A.set(o, n), B.get(o), A.has(o), B.g(o, n)); }\n\
+              [null, undefined, 1, 'x'].forEach(function (v) { r.push(t(function () { return A.get(v); }), t(function () { return A.set(v, 1); }), t(function () { return A.has(v); })); });\n\
+              print(r.join('|'));",
+        spec: Some(
+            "function mk(n) { var o = { d0: 0, d1: 0 }; for (var i = 0; i < n; i++) o['p' + i] = i; delete o.d0; delete o.d1; return o; }\n\
+             class Base { constructor(o) { return o; } }\n\
+             function make() { return class C extends Base {\n\
+             #x = 1; #y = 'a'; #z; #m() { return this.#x; } get #g() { return this.#y; } set #g(v) { this.#y = v; }\n\
+             static has(o) { return #x in o; } static get(o) { return o.#x; } static set(o, v) { o.#x = v; return o.#x; }\n\
+             static m(o) { return o.#m(); } static g(o, v) { o.#g = v; o.#z = o.#g; return o.#z; } }; }\n\
+             function t(f) { try { return String(f()); } catch (e) { return e.name + ': ' + e.message; } }\n\
+             var A = make(), B = make(), r = [];\n\
+             for (var k = 0; k < 4; k++) for (var n = 0; n < 12; n++) {\n\
+             var o = mk(n); new A(o); r.push(A.has(o), B.has(o), t(function () { return B.get(o); }), t(function () { return B.set(o, 0); }), t(function () { return B.m(o); }));\n\
+             new B(o); A.set(o, n); B.set(o, k + 0.5); r.push(A.get(o), B.get(o), A.m(o), B.m(o), A.g(o, 'g' + n), B.g(o, k));\n\
+             r.push(A.set(o, 's' + k), A.set(o, o) === o, A.set(o, undefined), t(function () { return new A(o); }), t(function () { return A.get(mk(n)); }), Object.keys(o).join(''));\n\
+             Object.freeze(o); r.push(A.set(o, n), B.get(o), A.has(o), B.g(o, n)); }\n\
+             [null, undefined, 1, 'x'].forEach(function (v) { r.push(t(function () { return A.get(v); }), t(function () { return A.set(v, 1); }), t(function () { return A.has(v); })); });\n\
+             print(r.join('|'));",
+        ),
+    },
     // ---- ic-global (M7-P2 GLOBALS) ----
     // Each form runs its harness (the counters, the loops, the called functions) in a function
     // scope, so only the binding under test is global, and the functions that read or write it
