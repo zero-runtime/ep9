@@ -448,7 +448,7 @@ jobs:
         run: bash scripts/sync-bench.sh bench-octane bench-v8v7 bench-jetstream
       # Exit 1 on a regression vs expectations/test262-parse.<host-triple>.txt.
       - name: test262 parse
-        run: cargo run --release --locked -p ep9_test262 -- parse --json test262-parse.json
+        run: cargo build --release --locked -p ep9_test262 && cp "target/release/ep9-test262${{ runner.os == 'Windows' && '.exe' || '' }}" "$RUNNER_TEMP/" && "$RUNNER_TEMP/ep9-test262" parse --json test262-parse.json # the runner is built once, here; the exec steps run this copy (CI-TIME): `cargo run` linked it again for each step (build.rs reads git), and the no-jit build below writes the same path
       # RX1 parse equality (plan v12 section 7.2, M7-P4 RX1-0): ep9_rx1 parses every regexp of
       # the test262 RegExp sources as RX0 (regress) does, with the named list of known
       # differences and the count floors of the test. It reads the checkout above, so it runs
@@ -463,12 +463,12 @@ jobs:
       # timeout, worker crash): no expectation file can list one, so it always fails the job.
       - name: test262 exec
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: cargo run --release --locked -p ep9_test262 -- exec --json test262-exec.json
+        run: '"$RUNNER_TEMP/ep9-test262" exec --json test262-exec.json'
       # Eager feedback (H16): every function gets its feedback vector at its first call instead of
       # its 8th. The result must not change, so the same expectation file applies.
       - name: test262 exec, eager feedback
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: cargo run --release --locked -p ep9_test262 -- exec --feedback-threshold 0 --json test262-exec-eager.json
+        run: '"$RUNNER_TEMP/ep9-test262" exec --feedback-threshold 0 --json test262-exec-eager.json'
       # The no-jit build (M5-P0-ORCH-10; plan v10 section 5.3): ep9_vm without the `jit` feature,
       # the jitless preset and its default feedback `ics_only` (the second T0 handler table,
       # MODES-D11), against the same expectation file (a preset changes no result, doc 13 M-R9).
@@ -496,7 +496,7 @@ jobs:
           EP9_GC_GENERATIONAL: "1"
           EP9_GC_STRESS_MAJOR_EVERY: "1"
         run: >-
-          cargo run --release --locked -p ep9_test262 -- exec --gc-stress 1 --feedback-threshold 0
+          "$RUNNER_TEMP/ep9-test262" exec --gc-stress 1 --feedback-threshold 0
           --timeout 60 --skip-list expectations/test262-gc-skip.txt --json test262-exec-gc-major.json
           test/built-ins/WeakRef test/built-ins/FinalizationRegistry test/built-ins/WeakMap
           test/built-ins/WeakSet test/built-ins/Map test/built-ins/RegExp/prototype/exec
