@@ -42,7 +42,7 @@ mod target;
 mod tests;
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -991,6 +991,16 @@ fn listen_error(cx: &mut Cx<'_>, e: &std::io::Error, addr: SocketAddr) -> Throw 
     throw_code(cx, ErrorKind::Error, &msg, code)
 }
 
+/// `ip` as the host of a URL, in the one form that the URL parser gives: `target::url_of` compares
+/// the two. The text of Rust is another one for an IPv4-mapped address.
+fn url_host(ip: Ipv6Addr) -> String {
+    let host = format!("[{ip}]");
+    match ep9_url::parse(format!("http://{host}/").as_bytes(), None) {
+        Ok(url) => url.hostname().to_string(),
+        Err(_) => host,
+    }
+}
+
 /// `n.listen(port, hostname, maxBodyBytes, headerTimeoutMs, idleTimeoutMs)`: `{ id, port }`.
 fn host_listen<'s>(
     cx: &mut Cx<'s>,
@@ -1014,7 +1024,7 @@ fn host_listen<'s>(
     let http = rt.serve.http();
     let options = ServerOptions {
         host: match ip {
-            IpAddr::V6(_) => format!("[{name}]"),
+            IpAddr::V6(ip) => url_host(ip),
             IpAddr::V4(_) => name,
         },
         limits: Limits {

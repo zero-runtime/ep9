@@ -343,7 +343,6 @@ fn s4_the_options() {
 /// the text that the URL parser gives, in each form that `hostname` can have. The settings are made
 /// before the listen, which fails on a machine with no IPv6.
 #[test]
-#[ignore = "fails until its fix: the review of W4-4, finding R2-7"]
 fn s4_the_host_of_an_ipv6_server() {
     for (hostname, host) in [
         ("::1", "[::1]"),
