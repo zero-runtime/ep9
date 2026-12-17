@@ -89,3 +89,25 @@ pub(crate) fn hook_failure(e: CodegenError) -> CompileFailure {
         CodegenError::Internal(m) => CompileFailure::Internal(m),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `release` is set in both tables, and it drops the parse state that a lazy compile kept for
+    /// the first call (A2 PREPARSE).
+    #[test]
+    fn release_drops_the_kept_parse_state() {
+        let text = format!("function f() {{}}{}", " ".repeat(LazyEval::MIN_TEXT));
+        for l in [LazyEval::On, LazyEval::Force] {
+            let h = lazy_hooks(l).expect("lazy hooks");
+            let before = ep9_frontend::keep_counts();
+            let u = (h.compile_eval)(&text, &EvalContext::default()).expect("compiles");
+            assert!(u.lazy, "{l:?}");
+            h.release.expect("a release hook")();
+            let after = ep9_frontend::keep_counts();
+            assert_eq!(after.parked - before.parked, 1, "{l:?}");
+            assert_eq!(after.dropped - before.dropped, 1, "{l:?}");
+        }
+    }
+}

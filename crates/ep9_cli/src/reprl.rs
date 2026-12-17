@@ -277,7 +277,7 @@ mod unix {
 
     /// The lazy compiler hooks of every REPRL isolate (`EP9_REPRL_LAZY_EVAL`): lazy.rs's, each
     /// with [`crash_on_difference`].
-    fn lazy_hooks(l: LazyEval) -> Option<&'static LazyEvalHooks> {
+    pub(super) fn lazy_hooks(l: LazyEval) -> Option<&'static LazyEvalHooks> {
         static ON: LazyEvalHooks = LazyEvalHooks {
             compile_eval: lazy_eval_auto,
             compile_function: None,
@@ -1188,6 +1188,9 @@ mod tests {
         assert_eq!(with(None).unwrap().lazy_eval, LazyEval::DEFAULT);
         for l in LazyEval::ALL {
             assert_eq!(with(Some(l.name())).unwrap().lazy_eval, l);
+            // Both tables drop the kept parse state at a collection (lazy.rs tests the hook).
+            let release = super::unix::lazy_hooks(l).map(|h| h.release.is_some());
+            assert_eq!(release, l.eval_mode().map(|_| true), "{l:?}");
         }
         for bad in ["", "1", "On", "force "] {
             let e = with(Some(bad)).unwrap_err();
