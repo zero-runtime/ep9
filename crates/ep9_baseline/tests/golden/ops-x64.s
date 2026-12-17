@@ -513,3 +513,26 @@ or rcx, r11
 cmp rax, rcx
 {disp32} jb .Lis_int32_pair_tag_low
 .Lis_int32_pair_tag_low:
+# op jz
+test rax, rax
+{disp32} je .Ljz
+.Ljz:
+# op jnz
+test rax, rax
+{disp32} jne .Ljnz
+.Ljnz:
+# op set_off
+mov edx, 40
+# op set_off_big
+mov edx, 70000
+# op call_rt_off
+mov rcx, rax
+mov rdi, r15
+mov rsi, r13
+{disp32} mov r11, qword ptr [r15 + 2248]
+call r11
+# op call_rt_off_none
+mov rdi, r15
+mov rsi, r13
+{disp32} mov r11, qword ptr [r15 + 2248]
+call r11

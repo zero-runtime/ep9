@@ -16,7 +16,7 @@ mod common;
 
 use common::{CORPUS, Jit, Unit, request, unit};
 use ep9_baseline::ops::UnwindRow;
-use ep9_baseline::{Arch, Control, DataReg, translate};
+use ep9_baseline::{Arch, CallSite, Control, DataReg, OFF_IN_REGISTER, translate};
 use ep9_masm::{A64_BTI_C, RelocKind, finalize_jit, finalize_unit, zero_text_relocations};
 use ep9_unit::sites::SiteTable;
 
@@ -102,10 +102,15 @@ fn round_trip(control: Control) {
                     last = Some(pc);
                 }
                 assert!(!t.calls.is_empty(), "{what}: a function makes table calls");
+                for &(at, off) in &t.tail_jumps {
+                    assert_eq!(table.offset_of(at), Some(off), "{what}: the jump at {at}");
+                }
                 for c in &t.calls {
+                    // The shared tail has the row of offset 0.
+                    let off = if c.off == OFF_IN_REGISTER { 0 } else { c.off };
                     assert_eq!(
                         table.offset_of(c.ret - 1),
-                        Some(c.off),
+                        Some(off),
                         "{what}: the call to entry {} returning at {}",
                         c.entry,
                         c.ret
@@ -230,7 +235,13 @@ fn every_table_call_passes_an_instruction_start() {
                     let what = format!("{src}: function {i} {arch:?} {data:?}");
                     let t = translate(&request(f, arch, data))
                         .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-                    for c in &t.calls {
+                    let (direct, tail): (Vec<&CallSite>, Vec<&CallSite>) =
+                        t.calls.iter().partition(|c| c.off != OFF_IN_REGISTER);
+                    assert_eq!(tail.is_empty(), t.tail_jumps.is_empty(), "{what}");
+                    for (_, off) in &t.tail_jumps {
+                        assert!(starts.contains_key(off), "{what}: a tail jump sets {off}");
+                    }
+                    for c in direct {
                         let scale = starts.get(&c.off).unwrap_or_else(|| {
                             panic!(
                                 "{what}: the call to entry {} passes offset {}, which is not \

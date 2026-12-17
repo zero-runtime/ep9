@@ -357,3 +357,18 @@ f7 c1 ff 7f 01 00 ; test ecx, 0x17fff
 4c 09 d9 ; or rcx, r11
 48 39 c8 ; cmp rax, rcx
 0f 82 00 00 00 00 ; jb 0x611 <.text+0x611>
+48 85 c0 ; test rax, rax
+0f 84 00 00 00 00 ; je 0x61a <.text+0x61a>
+48 85 c0 ; test rax, rax
+0f 85 00 00 00 00 ; jne 0x623 <.text+0x623>
+ba 28 00 00 00 ; mov edx, 0x28
+ba 70 11 01 00 ; mov edx, 0x11170
+48 89 c1 ; mov rcx, rax
+4c 89 ff ; mov rdi, r15
+4c 89 ee ; mov rsi, r13
+4d 8b 9f c8 08 00 00 ; mov r11, qword ptr [r15 + 0x8c8]
+41 ff d3 ; call r11
+4c 89 ff ; mov rdi, r15
+4c 89 ee ; mov rsi, r13
+4d 8b 9f c8 08 00 00 ; mov r11, qword ptr [r15 + 0x8c8]
+41 ff d3 ; call r11

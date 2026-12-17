@@ -27,11 +27,15 @@ use crate::templates::Emitter;
 pub struct CallSite {
     /// The text offset of the return address.
     pub ret: u32,
-    /// The bytecode offset passed to the entry.
+    /// The bytecode offset passed to the entry; [`OFF_IN_REGISTER`] in the shared tail.
     pub off: u32,
     /// The RuntimeTable entry.
     pub entry: u32,
 }
+
+/// [`CallSite::off`] of a call in the shared tail of a step result 0: each jump to the tail sets
+/// the offset ([`Translation::tail_jumps`]). The site table gives offset 0 for the tail.
+pub const OFF_IN_REGISTER: u32 = u32::MAX;
 
 /// The static class counts of one function (the instructions, not the runs; the run counts
 /// are `Cx.tier_ops` under [`CompileRequest::count`]).
@@ -75,6 +79,9 @@ pub struct Translation {
     pub sites: Vec<u8>,
     /// Every table call, in text order.
     pub calls: Vec<CallSite>,
+    /// Each jump to the shared tail of a step result 0, in text order: its text offset and the
+    /// bytecode offset that the calls of the tail pass for it.
+    pub tail_jumps: Vec<(u32, u32)>,
     /// The unwind rows of the native record, in text order.
     pub unwind: Vec<UnwindRow>,
     /// The static class counts.
@@ -88,6 +95,7 @@ pub fn translate(req: &CompileRequest<'_>) -> Result<Translation, Refusal> {
     em.emit()?;
     let sites = em.site_table();
     let calls = std::mem::take(&mut em.calls);
+    let tail_jumps = std::mem::take(&mut em.tail_jumps);
     let unwind = std::mem::take(&mut em.unwind);
     let share = em.share;
     let desc = em.ops.into_asm().finish().map_err(|_| Refusal::Emit)?;
@@ -95,6 +103,7 @@ pub fn translate(req: &CompileRequest<'_>) -> Result<Translation, Refusal> {
         desc,
         sites,
         calls,
+        tail_jumps,
         unwind,
         share,
     })

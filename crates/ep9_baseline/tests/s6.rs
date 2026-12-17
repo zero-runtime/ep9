@@ -20,7 +20,9 @@ use common::{
     KEYED_ELEMENTS, NUMBER_EDGES, Unit, request, unit,
 };
 use ep9_baseline::ops::{self, R};
-use ep9_baseline::{Arch, Class, Control, DataReg, TextClass, Translation, class_of, translate};
+use ep9_baseline::{
+    Arch, Class, Control, DataReg, OFF_IN_REGISTER, TextClass, Translation, class_of, translate,
+};
 use ep9_bytecode::{Instructions, Opcode};
 use ep9_masm::{finalize_jit, finalize_unit};
 use ep9_unit::sites::SiteTable;
@@ -212,7 +214,7 @@ fn the_site_sizes() {
             56,
             88,
         ),
-        row("the call form", load, O::GetNamedProperty, 0, 32, 34),
+        row("the call form", load, O::GetNamedProperty, 0, 28, 33),
         row(
             "a - b",
             "function f(a, b) { return a - b; }",
@@ -327,50 +329,50 @@ fn the_site_sizes_with_their_blocks() {
             "a context slot",
             "function f() { let c = 1; const g = () => c++; return c; }",
             O::LdaCurrentContextSlot,
-            104,
-            126,
+            76,
+            99,
         ),
         (
             "a - b",
             "function f(a, b) { return a - b; }",
             O::Sub,
-            228,
-            319,
+            200,
+            292,
         ),
         (
             "a > b",
             "function f(a, b) { return a > b; }",
             O::TestGreaterThan,
-            196,
-            258,
+            168,
+            231,
         ),
         (
             "a == null",
             "function f(a) { return a == null; }",
             O::TestEqual,
-            268,
-            369,
+            240,
+            342,
         ),
         (
             "a[i]",
             "function f(a, i) { return a[i]; }",
             O::GetKeyedProperty,
-            284,
-            370,
+            256,
+            343,
         ),
         (
             "a[i] = v",
             "function f(a, i, v) { a[i] = v; }",
             O::SetKeyedProperty,
-            296,
-            376,
+            268,
+            349,
         ),
         (
             "a global",
             "function f() { return ga; }",
             O::LdaGlobal,
             260,
-            325,
+            329,
         ),
     ];
     let got = rows.map(|(name, src, op, _, _)| {
@@ -510,5 +512,44 @@ fn head_3b_the_text_by_class() {
         assert_eq!(row(C::Call), (1, [true, false, true]));
         assert_eq!(row(C::Store), (0, [false; 3]));
         assert_eq!(row(C::Context), (0, [false; 3]));
+    }
+}
+
+/// The shared tail of a step result 0: a function has 1, its 1 table call takes the offset from
+/// the register, and the rows of the site table give the sizes of a class F site (the site, its
+/// way to the tail), of the miss block of a named load, and of the tail (the last row).
+#[test]
+fn head_3b_the_shared_tail() {
+    let u = unit("function f(a, b, o) { const x = a % b; return o.x; }");
+    let f = &u.functions[1];
+    let off = |op: Opcode| {
+        let mut all = Instructions::new(&f.bytecode).map(|i| i.expect("decodes"));
+        all.find(|i| i.opcode == op).expect("the opcode").offset
+    };
+    let rt = common::layout().rt;
+    for (arch, control, entry, want) in [
+        (Arch::A64, Control::Nested, rt.run_t0, [28, 8, 36, 28]),
+        (Arch::A64, Control::Threaded, rt.unwind, [28, 8, 36, 36]),
+        (Arch::X64, Control::Nested, rt.run_t0, [33, 10, 43, 31]),
+        (Arch::X64, Control::Threaded, rt.unwind, [33, 10, 43, 51]),
+    ] {
+        let mut r = request(f, arch, DataReg::Vector);
+        r.control = control;
+        let t = translate(&r).expect("translates");
+        let mut calls = t.calls.iter().filter(|c| c.off == OFF_IN_REGISTER);
+        assert_eq!(calls.next().map(|c| c.entry), Some(entry), "{arch:?}");
+        assert_eq!(calls.next(), None, "{arch:?}: 1 tail");
+        assert_eq!(t.tail_jumps.len(), 2, "{arch:?}: {:?}", t.tail_jumps);
+        let table = SiteTable::parse(&t.sites).expect("sites");
+        let rows: Vec<(u32, u32)> = table.iter().collect();
+        let end = t.desc.text.len() as u32;
+        let size = |i: usize| rows.get(i + 1).map_or(end, |r| r.0) - rows[i].0;
+        let nth = |off: u32, n: usize| {
+            let mut of = (0..rows.len()).filter(|&i| rows[i].1 == off);
+            of.nth(n).expect("the row")
+        };
+        let (step, load) = (off(Opcode::Mod), off(Opcode::GetNamedProperty));
+        let got = [nth(step, 0), nth(step, 1), nth(load, 1), rows.len() - 1].map(size);
+        assert_eq!(got, want, "{arch:?} {control:?}");
     }
 }

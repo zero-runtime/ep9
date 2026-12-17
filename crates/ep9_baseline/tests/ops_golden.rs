@@ -236,6 +236,17 @@ fn cases() -> Vec<Case> {
         ("is_int32_pair_tag_low", |o, l| {
             o.is_int32_pair(R::T0, R::Acc, TAG | 2, l)
         }),
+        // The shared tail of a step result 0.
+        ("jz", |o, l| o.jz(R::Acc, l)),
+        ("jnz", |o, l| o.jnz(R::Acc, l)),
+        ("set_off", |o, _| o.set_off(40)),
+        ("set_off_big", |o, _| o.set_off(70000)),
+        ("call_rt_off", |o, _| {
+            o.call_rt_off(7, Arg::R(R::Acc)).map(drop)
+        }),
+        ("call_rt_off_none", |o, _| {
+            o.call_rt_off(7, Arg::None).map(drop)
+        }),
     ]
 }
 

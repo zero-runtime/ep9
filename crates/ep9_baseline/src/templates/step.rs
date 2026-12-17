@@ -13,7 +13,7 @@
 use ep9_bytecode::Instruction;
 
 use super::{Cold, Emitter};
-use crate::ops::{Arg, Cc, R};
+use crate::ops::{Arg, R};
 use crate::request::Refusal;
 
 impl Emitter<'_, '_> {
@@ -22,8 +22,7 @@ impl Emitter<'_, '_> {
     pub(super) fn step_call(&mut self, entry: u32, insn: &Instruction<'_>) -> Result<(), Refusal> {
         self.call(entry, insn.offset, Arg::R(R::Acc))?;
         let zero = self.new_label();
-        self.ops.cmp_imm(R::Acc, 0)?;
-        self.ops.jcc(Cc::Eq, zero)?;
+        self.ops.jz(R::Acc, zero)?;
         self.cold.push(Cold::Zero {
             label: zero,
             off: insn.offset,

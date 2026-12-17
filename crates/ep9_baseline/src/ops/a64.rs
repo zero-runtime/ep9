@@ -743,6 +743,39 @@ impl Ops for A64 {
             self.put(e::cmp_w(reg(a), S0))
         }
     }
+
+    fn jz(&mut self, r: R, l: Label) -> OpResult {
+        self.asm
+            .a64(e::cbz(reg(r), 0)?, Form::A64Branch19, Target::Local(l))?;
+        Ok(())
+    }
+
+    fn jnz(&mut self, r: R, l: Label) -> OpResult {
+        self.asm
+            .a64(e::cbnz(reg(r), 0)?, Form::A64Branch19, Target::Local(l))?;
+        Ok(())
+    }
+
+    fn set_off(&mut self, off: u32) -> OpResult {
+        self.imm(X2, u64::from(off))
+    }
+
+    fn call_rt_off(&mut self, entry: u32, arg: Arg) -> OpResult<u32> {
+        match arg {
+            Arg::None => {}
+            Arg::R(r) => self.put(e::mov(X3, reg(r)))?,
+            Arg::Imm(v) => self.imm(X3, v)?,
+        }
+        self.put(e::mov(X0, CX))?;
+        self.put(e::mov(X1, FP))?;
+        self.asm.a64(
+            e::ldr(CALL, CX, 0)?,
+            Form::A64Ldst64Imm12,
+            Target::Runtime(entry),
+        )?;
+        self.put(e::blr(CALL))?;
+        Ok(self.asm.offset())
+    }
 }
 
 impl A64 {

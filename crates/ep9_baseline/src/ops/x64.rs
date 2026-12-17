@@ -766,6 +766,37 @@ impl Ops for X64 {
         self.put(e::cmp_r32_ri(reg(a), imm as i32));
         Ok(())
     }
+
+    fn jz(&mut self, r: R, l: Label) -> OpResult {
+        self.put(e::test(reg(r), reg(r)));
+        self.jcc(Cc::Eq, l)
+    }
+
+    fn jnz(&mut self, r: R, l: Label) -> OpResult {
+        self.put(e::test(reg(r), reg(r)));
+        self.jcc(Cc::Ne, l)
+    }
+
+    fn set_off(&mut self, off: u32) -> OpResult {
+        self.put(e::mov_r32_imm(RDX, off));
+        Ok(())
+    }
+
+    fn call_rt_off(&mut self, entry: u32, arg: Arg) -> OpResult<u32> {
+        match arg {
+            Arg::None => {}
+            Arg::R(r) => self.put(e::mov_rr(RCX, reg(r))),
+            Arg::Imm(v) => self.imm(RCX, v)?,
+        }
+        self.put(e::mov_rr(RDI, CX));
+        self.put(e::mov_rr(RSI, FP));
+        let i = e::load_disp32(S0, Mem::new(CX, 0));
+        let field = i.field().ok_or(OpError::Range)?;
+        self.asm
+            .x64(i.as_bytes(), field, Form::X64Disp32, Target::Runtime(entry))?;
+        self.put(e::call_r(S0));
+        Ok(self.asm.offset())
+    }
 }
 
 impl X64 {

@@ -418,6 +418,14 @@ pub trait Ops {
     fn ld_off(&mut self, dst: R, base: R, off: R, f: SmiField, at: u32) -> OpResult;
     /// The flags of the compare of the low 32 bits of `a` and `imm`.
     fn cmp32_imm(&mut self, a: R, imm: u32) -> OpResult;
+    /// Jumps to `l` if the 64 bits of `r` are 0.
+    fn jz(&mut self, r: R, l: Label) -> OpResult;
+    /// Jumps to `l` unless the 64 bits of `r` are 0.
+    fn jnz(&mut self, r: R, l: Label) -> OpResult;
+    /// The bytecode offset argument of [`Ops::call_rt_off`] = `off`; only jumps and loads of the accumulator come between.
+    fn set_off(&mut self, off: u32) -> OpResult;
+    /// [`Ops::call_rt`] with the offset that [`Ops::set_off`] left in its argument register.
+    fn call_rt_off(&mut self, entry: u32, arg: Arg) -> OpResult<u32>;
 }
 
 /// The op set of `arch` over a new stream.

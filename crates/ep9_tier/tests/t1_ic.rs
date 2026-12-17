@@ -1227,3 +1227,52 @@ fn the_head_2_path_is_what_runs() {
         assert!(bad.is_empty(), "{bad:#?}");
     });
 }
+
+// ---- T1 S6 head 3b --------------------------------------------------------------------------
+
+/// The way of a step result 0 through the shared tail: a value whose `valueOf` or `toString` is
+/// a JS function (T0 runs its frame), a throw with a handler in the frame, and one with none,
+/// at a class I, F and S site, each the second such site of its function. The offset that the
+/// tail passes picks the handler.
+const RESULT_0: &str = "const good = {valueOf() { return 3; }, toString() { return 'a'; }};
+    const bad = {valueOf() { throw 7; }, toString() { throw 8; }};
+    function i1(x) { return 1 - x; }
+    function f1(x) { return 5 % x; }
+    function s1(x) { return x in {a: 1}; }
+    function i2(x) { try { 2 - 1; return 1 - x; } catch (e) { return 'c' + e; } }
+    function f2(x) { try { 7 % 4; return 5 % x; } catch (e) { return 'd' + e; } }
+    function s2(x) { try { 'b' in good; return x in {a: 1}; } catch (e) { return 'e' + e; } }
+    function two(x) {
+      let r = '';
+      try { r += x - 1; } catch (e) { r += 'f' + e; }
+      try { r += x % 2; } catch (e) { r += 'g' + e; }
+      try { r += x in good; } catch (e) { r += 'h' + e; }
+      return r;
+    }
+    const all = [i1, f1, s1, i2, f2, s2, two], values = [5, good, bad, 2, bad];
+    let out = [];
+    for (let k = 0; k < 3; k++)
+      for (let i = 0; i < all.length; i++)
+        for (let j = 0; j < values.length; j++) {
+          let r;
+          try { r = all[i](values[j]); } catch (e) { r = 't' + e; }
+          out.push(r);
+        }
+    out.join(' ');";
+
+#[test]
+fn head_3b_a_step_result_0_takes_the_tail() {
+    guarded(|| {
+        for (control, dispatch) in ARMS {
+            let want = t0(RESULT_0, dispatch, Feedback::FULL);
+            let text = want.text.as_ref().expect("T0 ends");
+            for part in ["t7", "t8", "c7", "d7", "e8", "f7g7h8"] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
+            let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+            let (got, offers) = run(&mut iso, RESULT_0, Some(arm(control)));
+            same_text(&got.text, &want.text, &format!("{control:?}"));
+            all_compiled(&offers, &format!("{control:?}"));
+        }
+    });
+}

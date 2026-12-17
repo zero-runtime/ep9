@@ -9,7 +9,7 @@
 //!
 //! | Block | Code |
 //! |---|---|
-//! | step result 0 (`Zero`) | for a jump with 1 target: if `out_fp == fp` and `out_pc == code + target`, take the accumulator and jump; else the leave seam with the accumulator of `Cx.out_acc` |
+//! | step result 0 (`Zero`) | for a jump with 1 target: if `out_fp == fp` and `out_pc == code + target`, take the accumulator and jump; else the shared tail of the function (`templates/tail.rs`): the leave seam with the accumulator of `Cx.out_acc` |
 //! | inline miss (`Miss`) | the family entry or `step1` with the accumulator; not 0: resume at the next instruction; 0: as `Zero` |
 //! | poll (`Poll`) | `poll_loop(slot)`; not 0: jump to the loop head; 0: the throw seam |
 //! | throw seam (`Throw`) | `acc = unwind_frame(off)` (the walk stops at this frame), then the leave seam |
@@ -33,7 +33,7 @@
 //! | overflow | `stack_overflow(0)`, then the exit (result 0) | `stack_overflow(0)`, then the throw seam |
 //! | call, construct | `call_any` / `construct` (nested) | `call_push(off, P)`: not 0 is the accumulator; 0 is a cold `Resume` block |
 //! | `Resume` (form T) | - | the leave with `Cx.out_acc`; R: `marker`; P: the pad, `enter_record_t`, the data register, acc = arg 3; jump to the next instruction |
-//! | step result 0 (`Emitter::zero`) | the leave with `Cx.out_acc` | the same; but `Cx.out_acc` 0 (a throw with no handler in this frame: the step entry stopped its walk at this frame) goes to the throw seam first |
+//! | step result 0 (the tail) | the leave with `Cx.out_acc` | the same; but `Cx.out_acc` 0 (a throw with no handler in this frame: the step entry stopped its walk at this frame) goes to the throw seam first |
 
 mod elements;
 mod ic;
@@ -41,6 +41,7 @@ mod inline;
 mod number;
 mod seam;
 mod step;
+mod tail;
 mod value;
 
 use ep9_bytecode::{Instruction, Opcode, OperandKind};
@@ -134,6 +135,10 @@ pub(crate) struct Emitter<'r, 'a> {
     pub(crate) calls: Vec<CallSite>,
     pub(crate) unwind: Vec<UnwindRow>,
     pub(crate) share: Share,
+    /// The shared tail of a step result 0, when a site uses it, and the jumps to it
+    /// (`Translation::tail_jumps`).
+    tail: Option<Label>,
+    pub(crate) tail_jumps: Vec<(u32, u32)>,
     /// The sites that [`Emitter::take_site`] gave an inline path, of each kind (the limit
     /// `IcFacts::sites_max`).
     ic_sites: u32,
@@ -161,6 +166,8 @@ impl<'r, 'a> Emitter<'r, 'a> {
             calls: Vec::new(),
             unwind: Vec::new(),
             share: Share::default(),
+            tail: None,
+            tail_jumps: Vec::new(),
             ic_sites: 0,
         }
     }
@@ -312,6 +319,8 @@ impl<'r, 'a> Emitter<'r, 'a> {
             self.cold_block(c)?;
             from = self.text_since(from, class, column);
         }
+        self.tail()?;
+        self.text_since(from, TextClass::Other, 2);
         Ok(())
     }
 
@@ -479,8 +488,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.site(off)?;
                 self.call(entry, off, Arg::R(R::Acc))?;
                 let resume = self.label(next)?;
-                self.ops.cmp_imm(R::Acc, 0)?;
-                self.ops.jcc(Cc::Ne, resume)?;
+                self.ops.jnz(R::Acc, resume)?;
                 self.zero(off, jump)?;
             }
             Cold::Field {
@@ -574,8 +582,8 @@ impl<'r, 'a> Emitter<'r, 'a> {
     }
 
     /// The step result 0 of the instruction at `off`: the jump to its static target when
-    /// the state is that target in this frame, else the leave seam. The accumulator comes
-    /// from `Cx.out_acc` on both paths.
+    /// the state is that target in this frame, else the shared tail (`templates/tail.rs`). The
+    /// accumulator comes from `Cx.out_acc` on both paths.
     ///
     /// Form T: a step entry (`step1`, the family entries) keeps the return pc of this frame
     /// (`native::step_return_pc`), so a throw with no handler here walks on to the callers.
@@ -601,16 +609,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             self.ops.jmp(to)?;
             self.ops.bind(leave)?;
         }
-        self.ops.ld(R::Acc, Base::Cx, i64::from(l.cx_out_acc))?;
-        if self.threaded() {
-            let state = self.new_label();
-            self.ops.cmp_imm(R::Acc, 0)?;
-            self.ops.jcc(Cc::Ne, state)?;
-            self.throw_seam(off)?;
-            self.ops.bind(state)?;
-        }
-        self.leave(off)?;
-        Ok(())
+        self.to_tail(off)
     }
 
     /// The site table bytes.

@@ -456,3 +456,25 @@ movk x17, #0xfffe, lsl #48
 cmp x0, x17
 b.lo .Lis_int32_pair_tag_low
 .Lis_int32_pair_tag_low:
+// op jz
+cbz x0, .Ljz
+.Ljz:
+// op jnz
+cbnz x0, .Ljnz
+.Ljnz:
+// op set_off
+movz x2, #40
+// op set_off_big
+movz x2, #0x1170
+movk x2, #1, lsl #16
+// op call_rt_off
+mov x3, x0
+mov x0, x28
+mov x1, x26
+ldr x16, [x28, #2248]
+blr x16
+// op call_rt_off_none
+mov x0, x28
+mov x1, x26
+ldr x16, [x28, #2248]
+blr x16
