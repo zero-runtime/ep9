@@ -102,6 +102,7 @@ pub(crate) struct SeenKeys {
     few: Vec<UnitString>,
     /// `Some` from key `FEW + 1` on. A box, because the recursive generators of object literals
     /// hold this struct in their stack frame.
+    #[allow(clippy::box_collection)]
     many: Option<Box<HashSet<UnitString>>>,
 }
 
