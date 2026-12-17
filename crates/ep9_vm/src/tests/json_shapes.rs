@@ -255,12 +255,8 @@ fn past_a_bound_a_shape_has_no_text() {
         ] {
             let o = cx.new_object();
             for i in 0..n {
-                let key = format!("{:k<len$}", char::from(b'a' + (i % 26) as u8));
-                let key = if len > 1 {
-                    format!("{}{i}", &key[1..])
-                } else {
-                    format!("{key}{i}")
-                };
+                // Not an index key: at least one "k" before the number.
+                let key = format!("{}{i}", "k".repeat((len - 1).max(1)));
                 set(cx, o, &key, i as i32);
             }
             let want = want(cx, o);
