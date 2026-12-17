@@ -22,8 +22,10 @@
 //!              capability executor ([`executor`]), an entry of the rejected list
 //!              ([`rejected`]), an async waiter ([`async_waiter`]), or closure data of the
 //!              builtins
-//! a reaction   an ELEMENTS list of [`reaction::COUNT`] (one cell; JS never sees one)
-//! a job        an ELEMENTS list of [`job::COUNT`] (one cell; JS never sees one)
+//! a reaction   an ELEMENTS list of [`reaction::COUNT`] (one cell; JS never sees one); when its
+//!              promise settles it becomes its own job (REACTION-IS-JOB)
+//! a job        such a reaction, or an ELEMENTS list of [`job::COUNT`] (one cell; JS never
+//!              sees one)
 //! ```
 //!
 //! Every list is a chain of heap records (plan rule 8): no Rust `Vec` or `VecDeque` holds a
@@ -163,7 +165,8 @@ impl PromiseFields {
 pub(crate) mod reaction {
     /// The int32 [`PENDING`]: the tag that tells a reaction from a job and from any other
     /// value that an embedder stores into a slot of a promise
-    /// ([`super::Reaction::from_field`]).
+    /// ([`super::Reaction::from_field`]). In a job: its kind, the same entry as
+    /// [`super::job::KIND`].
     pub const KIND: usize = 0;
     /// The value of [`KIND`]: no job kind.
     pub const PENDING: i32 = -1;
@@ -176,37 +179,83 @@ pub(crate) mod reaction {
     /// The value of [`REJECT`] in the reaction of a fast `finally` (a reject function is an
     /// object, and the realm record of PROMISE-SPECIES-FAST is no int32).
     pub const FINALLY: i32 = 1;
-    /// The next reaction of the promise (undefined: last).
+    /// The next reaction of the promise (undefined: last). In a job: the next job of the
+    /// queue, the same entry as [`super::job::NEXT`].
     pub const NEXT: usize = 4;
     /// `[[Handler]]` of the Fulfill reaction (undefined: empty).
     pub const ON_FULFILLED: usize = 5;
     /// `[[Handler]]` of the Reject reaction (undefined: empty).
     pub const ON_REJECTED: usize = 6;
+    /// In a job: `[[Handler]]` of the half that the job runs.
+    pub const HANDLER: usize = ON_FULFILLED;
+    /// In a job: its argument (the value or the reason).
+    pub const ARGUMENT: usize = ON_REJECTED;
     pub const COUNT: usize = 7;
+    const _: () = assert!(KIND == super::job::KIND && NEXT == super::job::NEXT);
 }
 
 /// A reaction cell: an ELEMENTS list with the fields of [`reaction`].
+///
+/// REACTION-IS-JOB (R35 B5; V8 `MorphAndEnqueuePromiseReaction`, promise-abstract-operations.tq):
+/// when the promise settles, the cell gets the kind of a job, the handler of its half and the
+/// argument, and goes into the queue itself. The number of jobs and their order are those of
+/// TriggerPromiseReactions (§27.2.1.8); only the second cell is gone.
+///
+/// ```text
+///   KIND      PROMISE RESOLVE REJECT  NEXT            ON_FULFILLED  ON_REJECTED
+///   PENDING   ...     ...     ...     next reaction   f             r             in the promise
+///   job kind  ...     ...     ...     next job        f or r        value/reason  in the queue
+/// ```
 #[derive(Clone, Copy)]
 pub(crate) struct Reaction(u64);
 
 impl Reaction {
     /// A new reaction with `capability` = `[promise, resolve, reject]` and the two handlers.
     /// GC point.
-    #[inline]
     pub fn new(rt: &Runtime, capability: [u64; 3], on_fulfilled: u64, on_rejected: u64) -> Self {
+        Self::make(rt, reaction::PENDING, capability, on_fulfilled, on_rejected)
+    }
+
+    /// The job of a new reaction of a promise that is settled already: [`Reaction::new`] and
+    /// [`Reaction::into_job`] in one step, with the handler of the half that runs. GC point.
+    pub fn new_job(
+        rt: &Runtime,
+        capability: [u64; 3],
+        reject: bool,
+        handler: u64,
+        argument: u64,
+    ) -> Self {
+        Self::make(rt, job::reaction(reject), capability, handler, argument)
+    }
+
+    /// A cell with these fields, in the order of the constants of [`reaction`].
+    #[inline]
+    fn make(rt: &Runtime, kind: i32, capability: [u64; 3], handler: u64, last: u64) -> Self {
         let [promise, resolve, reject] = capability;
-        let kind = int32_bits(reaction::PENDING);
-        // The order of the constants of `reaction`.
-        let fields: [u64; reaction::COUNT] = [
-            kind,
-            promise,
-            resolve,
-            reject,
-            UNDEFINED,
-            on_fulfilled,
-            on_rejected,
-        ];
+        let kind = int32_bits(kind);
+        let fields: [u64; reaction::COUNT] =
+            [kind, promise, resolve, reject, UNDEFINED, handler, last];
         Reaction(object::new_list_of(rt, fields))
+    }
+
+    /// Makes this reaction the job of its Fulfill half, or of its Reject half with `reject`,
+    /// with `argument`. The caller has read [`reaction::NEXT`]: the queue uses it now. The
+    /// cell may be old, so each store has its barrier. Not a GC point.
+    pub fn into_job(self, rt: &Runtime, reject: bool, argument: u64) {
+        let handler = self.get(if reject {
+            reaction::ON_REJECTED
+        } else {
+            reaction::ON_FULFILLED
+        });
+        self.set(rt, reaction::HANDLER, handler);
+        self.set(rt, reaction::ARGUMENT, argument);
+        self.set(rt, reaction::KIND, int32_bits(job::reaction(reject)));
+    }
+
+    /// The reaction that the queued job `j` of kind [`job::reaction`] is.
+    pub fn from_job(j: u64) -> Reaction {
+        debug_assert!(object::list_len(j) == reaction::COUNT);
+        Reaction(j)
     }
 
     /// The reaction that a field holds (a promise's REACTIONS or REACTIONS_TAIL, or NEXT), or
@@ -238,11 +287,12 @@ impl Reaction {
         object::rd(object::cell(self.0), object::elems::DATA + 8 * i)
     }
 
-    /// Links `next` behind this reaction (barriered).
+    /// Stores field `i`, a constant of [`reaction`] (barriered).
     #[inline(always)]
-    pub fn set_next(self, rt: &Runtime, next: Reaction) {
-        let off = object::elems::DATA + 8 * reaction::NEXT;
-        object::wr(&rt.heap, object::cell(self.0), off, next.0);
+    pub fn set(self, rt: &Runtime, i: usize, v: u64) {
+        debug_assert!(i < reaction::COUNT);
+        let off = object::elems::DATA + 8 * i;
+        object::wr(&rt.heap, object::cell(self.0), off, v);
     }
 }
 
@@ -256,7 +306,8 @@ fn forged_reaction() -> ! {
 /// the entries of an ELEMENTS list (one cell, `object::list_get`; ASYNC-AWAIT-FAST: a job is
 /// made at each `await` step, and a slot object would be two cells).
 pub(crate) mod job {
-    /// An int32: [`REACTION`], [`THENABLE`], [`CALLBACK`], [`AWAIT`], [`FINALLY`] or [`SETTLE`].
+    /// An int32: [`FULFILL_REACTION`], [`REJECT_REACTION`], [`THENABLE`], [`CALLBACK`],
+    /// [`AWAIT`], [`FINALLY`] or [`SETTLE`].
     pub const KIND: usize = 0;
     pub const A: usize = 1;
     pub const B: usize = 2;
@@ -266,9 +317,9 @@ pub(crate) mod job {
     pub const COUNT: usize = 5;
     // `Cx::enqueue` stores KIND, A, B and C as entries 0-3.
     const _: () = assert!(KIND == 0 && A == 1 && B == 2 && C == 3);
-    /// NewPromiseReactionJob (§27.2.2.1): A = the reaction record, B = the argument, C = true
-    /// for the Reject reaction.
-    pub const REACTION: i32 = 0;
+    /// NewPromiseReactionJob (§27.2.2.1) for the Fulfill reaction. The job is the reaction cell
+    /// itself ([`super::Reaction::into_job`]), with the fields of [`super::reaction`].
+    pub const FULFILL_REACTION: i32 = 0;
     /// NewPromiseResolveThenableJob (§27.2.2.2): A = the promise to resolve, B = the thenable,
     /// C = its `then`.
     pub const THENABLE: i32 = 1;
@@ -288,6 +339,17 @@ pub(crate) mod job {
     /// The last job of a fast `finally`: A, B and C as for [`FINALLY`]. It resolves A with B in
     /// the realm C (`Cx::settle_derived`).
     pub const SETTLE: i32 = 5;
+    /// [`FULFILL_REACTION`] for the Reject reaction.
+    pub const REJECT_REACTION: i32 = 6;
+
+    /// The kind of a reaction job.
+    pub const fn reaction(reject: bool) -> i32 {
+        if reject {
+            REJECT_REACTION
+        } else {
+            FULFILL_REACTION
+        }
+    }
 }
 
 /// The state that a pair of resolving functions shares (CreateResolvingFunctions,
@@ -496,6 +558,18 @@ impl JobState {
 
     pub fn set_queue_tail(&self, v: u64) {
         self.roots.queue_tail.set(v);
+    }
+
+    /// Appends the job cell `j` to the queue: every kind has its NEXT at [`job::NEXT`]. Not a
+    /// GC point.
+    pub fn push(&self, rt: &Runtime, j: u64) {
+        let tail = self.queue_tail();
+        if tail == UNDEFINED {
+            self.set_queue_head(j);
+        } else {
+            object::list_set(rt, tail, job::NEXT, j);
+        }
+        self.set_queue_tail(j);
     }
 
     /// Drops every queued job (a termination: no job runs after it, as V8 drops its

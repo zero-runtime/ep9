@@ -181,8 +181,8 @@ fn long_chains_run_and_the_heap_verifies() {
 }
 
 /// The bytes of one step of each kind, at most the number beside its name: a promise is 96
-/// bytes (2 cells), a reaction 72 (1 cell) and a job 56 (1 cell); an async call also makes its
-/// generator and its register list.
+/// bytes (2 cells), a reaction 72 (1 cell, and then its own job) and any other job 56 (1 cell);
+/// an async call also makes its generator and its register list.
 #[test]
 fn the_bytes_of_each_step() {
     let pending = "var res, p = new Promise(function (r) { res = r; });";
@@ -194,12 +194,12 @@ fn the_bytes_of_each_step() {
         ),
         (
             "a then on a settled promise",
-            224,
+            168,
             "var p = Promise.resolve(1), f = function () {}; for (var i = 0; i < N; i++) p.then(f);",
         ),
         (
             "a then on a pending promise",
-            224,
+            168,
             &format!(
                 "{pending} var f = function () {{}}; for (var i = 0; i < N; i++) p.then(f); res(1);"
             ),
@@ -211,7 +211,7 @@ fn the_bytes_of_each_step() {
         ),
         (
             "an async call that awaits a pending promise",
-            376,
+            320,
             &format!(
                 "{pending} async function f() {{ await p; }} for (var i = 0; i < N; i++) f(); res(1);"
             ),

@@ -1057,13 +1057,14 @@ fn closure_slots_give_each_behaviour_name_and_length_its_own_function_info() {
 }
 
 /// The values that [`a_forged_reaction_slot_panics`] stores into a list slot of a promise.
-const FORGED: [&str; 6] = [
+const FORGED: [&str; 7] = [
     "an int32",
     "null",
     "an object",
     "a job of the queue",
     "a list of another length",
     "a list with no tag",
+    "a reaction that is a job now",
 ];
 
 /// The value `what` of [`FORGED`].
@@ -1083,6 +1084,14 @@ fn forged<'s>(cx: &mut Cx<'s>, what: &str) -> Local<'s> {
             Local::from_bits(l)
         }
         "a list with no tag" => list(reaction::COUNT),
+        "a reaction that is a job now" => {
+            let p = cx.new_promise(Local::null());
+            cx.perform_promise_then(p, Local::undefined(), Local::undefined(), None);
+            let first = crate::jobs::promise::REACTIONS;
+            let r = cx.slot(p, crate::ObjectClass::Promise, first);
+            cx.fulfill_promise(p, Local::int32(1));
+            r.expect("a promise")
+        }
         _ => unreachable!("{what}"),
     }
 }
@@ -1090,7 +1099,8 @@ fn forged<'s>(cx: &mut Cx<'s>, what: &str) -> Local<'s> {
 /// REACTION-ONE-CELL: an embedder can store any value into the 2 list slots of a pending
 /// promise (`Cx::set_slot`). Every value that is not undefined and not a reaction panics in
 /// every build at the first use of the slot: `settle` reads the first reaction, a `then` the
-/// last one. So no word of another cell is taken for a field of a reaction.
+/// last one. So no word of another cell is taken for a field of a reaction, and no cell goes
+/// into the queue 2 times (REACTION-IS-JOB: a reaction loses its tag when it becomes a job).
 #[test]
 fn a_forged_reaction_slot_panics() {
     use crate::jobs::promise;

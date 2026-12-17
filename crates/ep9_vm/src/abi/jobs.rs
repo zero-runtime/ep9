@@ -154,14 +154,14 @@ impl<'s> Cx<'s> {
         let kind = Local::int32(kind);
         let [kind, a, b, c] = [kind, a, b, c].map(|v: Local<'s>| v.bits());
         let fields: [u64; job::COUNT] = [kind, a, b, c, UNDEFINED];
+        // The record is linked at the tail of the queue:
+        //
+        //   queue head ──> job ──> .. ──> the tail before ──> j <── queue tail
+        //
+        // A reaction of a promise is linked there by `settle` and `add_reaction`, with no record
+        // of its own (REACTION-IS-JOB): `dequeue` reads one NEXT entry for every kind.
         let j = object::new_list_of(rt, fields);
-        let tail = rt.jobs.queue_tail();
-        if tail == UNDEFINED {
-            rt.jobs.set_queue_head(j);
-        } else {
-            object::list_set(rt, tail, job::NEXT, j);
-        }
-        rt.jobs.set_queue_tail(j);
+        rt.jobs.push(rt, j);
     }
 
     /// Takes the first job of the queue (its record, `jobs::job`).
@@ -292,10 +292,8 @@ impl<'s> Cx<'s> {
         let kind = at(job::KIND).as_int32();
         let (a, b, c) = (at(job::A), at(job::B), at(job::C));
         match kind {
-            Some(job::REACTION) => {
-                let r = Reaction::from_field(a.bits()).expect("a reaction");
-                self.promise_reaction_job(r, b, c.as_bool() == Some(true))
-            }
+            Some(job::FULFILL_REACTION) => self.promise_reaction_job(Reaction::from_job(j), false),
+            Some(job::REJECT_REACTION) => self.promise_reaction_job(Reaction::from_job(j), true),
             Some(job::THENABLE) => {
                 let p = a.as_object().expect("a promise");
                 self.promise_resolve_thenable_job(p, b, c)
@@ -314,29 +312,21 @@ impl<'s> Cx<'s> {
         }
     }
 
-    /// The Job of NewPromiseReactionJob (§27.2.2.1) for the Fulfill or the Reject half of the
-    /// reaction `r`. Steps 2-4: the job's realm is GetFunctionRealm(handler) when the
+    /// The Job of NewPromiseReactionJob (§27.2.2.1) for the Fulfill or the Reject half of a
+    /// reaction: `r` is that job (`jobs::Reaction::into_job`). Steps 2-4: the job's realm is GetFunctionRealm(handler) when the
     /// handler is not empty (else null: the current realm), so the job runs there
     /// (`realm::switch`), and an error that it makes before the handler runs (a RangeError of
     /// `call::call_with` while it pushes a bound handler's arguments) is that realm's (X-R2-1).
     /// The realm of the checkpoint is current again after the job, also after a throw.
-    fn promise_reaction_job(
-        &mut self,
-        r: Reaction,
-        argument: Local<'s>,
-        reject: bool,
-    ) -> JsResult<()> {
+    fn promise_reaction_job(&mut self, r: Reaction, reject: bool) -> JsResult<()> {
+        let argument = Self::local::<JsValue>(r.get(reaction::ARGUMENT));
         if r.get(reaction::REJECT) == crate::frame::int32_bits(reaction::FINALLY) {
             // The reaction of a fast `finally` (`Cx::promise_finally_fast`): its job runs in
             // the realm of `finally`, not in the realm of onFinally.
             return self.finally_reaction_job(r, argument, reject);
         }
         // Job steps b-c. Let type be reaction.[[Type]]; let handler be reaction.[[Handler]].
-        let handler = Self::local::<JsValue>(r.get(if reject {
-            reaction::ON_REJECTED
-        } else {
-            reaction::ON_FULFILLED
-        }));
+        let handler = Self::local::<JsValue>(r.get(reaction::HANDLER));
         if let Some(g) = crate::generator::await_object(handler.bits()) {
             // The reaction of an `await` of a pending promise (`Cx::perform_await`).
             return self.await_job(g, argument, reject);
@@ -710,9 +700,10 @@ impl<'s> Cx<'s> {
         }
         // TriggerPromiseReactions: one job per reaction, in list order.
         while let Some(r) = Reaction::from_field(next) {
-            let a = Self::local(r.bits());
-            self.enqueue(job::REACTION, a, value, Local::boolean(reject));
             next = r.get(reaction::NEXT);
+            r.into_job(rt, reject, value.bits());
+            r.set(rt, reaction::NEXT, UNDEFINED);
+            rt.jobs.push(rt, r.bits());
         }
     }
 
@@ -1033,30 +1024,31 @@ impl<'s> Cx<'s> {
             Some(c) => [c.promise.bits(), c.resolve.bits(), c.reject.bits()],
             None => [UNDEFINED; 3],
         };
-        let rec = Reaction::new(rt, cap, f.bits(), r.bits());
-        let job = Self::local::<JsValue>(rec.bits());
         let fields = PromiseFields::of(p.bits());
         match fields.state() {
             // 9. Pending: append the reactions.
             promise::PENDING => {
+                let rec = Reaction::new(rt, cap, f.bits(), r.bits()).bits();
                 match Reaction::from_field(fields.get(promise::REACTIONS_TAIL)) {
-                    None => fields.set(rt, promise::REACTIONS, rec.bits()),
-                    Some(t) => t.set_next(rt, rec),
+                    None => fields.set(rt, promise::REACTIONS, rec),
+                    Some(t) => t.set(rt, reaction::NEXT, rec),
                 }
-                fields.set(rt, promise::REACTIONS_TAIL, rec.bits());
+                fields.set(rt, promise::REACTIONS_TAIL, rec);
             }
             // 10. Fulfilled: a job for the fulfill reaction.
             promise::FULFILLED => {
-                let v = Self::local(fields.get(promise::RESULT));
-                self.enqueue(job::REACTION, job, v, Local::boolean(false));
+                let v = fields.get(promise::RESULT);
+                let j = Reaction::new_job(rt, cap, false, f.bits(), v);
+                rt.jobs.push(rt, j.bits());
             }
             // 11. Rejected: "handle" if it had no handler, then a job for the reject reaction.
             _ => {
-                let v = Self::local(fields.get(promise::RESULT));
+                let v = fields.get(promise::RESULT);
                 if !fields.is_handled() {
                     self.track_rejection(p, PromiseRejectionOperation::Handle);
                 }
-                self.enqueue(job::REACTION, job, v, Local::boolean(true));
+                let j = Reaction::new_job(rt, cap, true, r.bits(), v);
+                rt.jobs.push(rt, j.bits());
             }
         }
         // 12. Set promise.[[PromiseIsHandled]] to true.
