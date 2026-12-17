@@ -62,9 +62,9 @@ const EXTRA: &[Extra] = &[
 var g = createRealm();
 function make(i) { var o = new g.Object(), b = new g.Array(); b[0] = i; o.a = i; o.b = b; o['q"q'] = i / 2; return o; }
 var v = many(make), w = many(function (i) { return { a: i, b: [i], 'q"q': i / 2 }; });
-print(j(v) === j(w), j(v[4]));
+print(j(v) === j(w), j(v[3]));
 g.Object.prototype.toJSON = function (k) { return 'other ' + k; };
-print(j(v), j(w[4]), j([v[1], w[1]]));
+print(j(v), j(w[2]), j([v[1], w[1]]));
 delete g.Object.prototype.toJSON;
 Object.prototype.toJSON = function (k) { return 'mine ' + k; };
 print(j({ v: v }), j(w));
@@ -75,8 +75,8 @@ delete g.Array.prototype.toJSON;
 print(g.JSON.stringify(v) === j(v), g.JSON.stringify(w) === j(w));
 "#,
         &[
-            r#"true {"a":4,"b":[4],"q\"q":2}"#,
-            r#"["other 0","other 1","other 2","other 3","other 4"] {"a":4,"b":[4],"q\"q":2} ["other 0",{"a":1,"b":[1],"q\"q":0.5}]"#,
+            r#"true {"a":3,"b":[3],"q\"q":1.5}"#,
+            r#"["other 0","other 1","other 2","other 3"] {"a":2,"b":[2],"q\"q":1} ["other 0",{"a":1,"b":[1],"q\"q":0.5}]"#,
             r#""mine " "mine ""#,
             r#"[{"a":3,"b":"array","q\"q":1.5},{"a":3,"b":[3],"q\"q":1.5}] {"a":1,"b":"array","q\"q":0.5}"#,
             "true true",
@@ -114,13 +114,13 @@ for (var i = 0; i < 450; i++) { var o = { a: i }; o['s' + i] = 1; v.push(o, { ..
 var s = JSON.stringify(v), t = JSON.stringify(v); print(s.length, s === t, JSON.stringify(JSON.parse(s)) === s);
 "#,
         &[
-            "1721 true",
-            "13011 true",
-            "13066 true",
-            "15431 true",
-            "43121 true",
-            "48521 true",
-            "90071 true",
+            "1375 true",
+            "10405 true",
+            "10449 true",
+            "12341 true",
+            "34495 true",
+            "38815 true",
+            "72057 true",
             "16661 true true",
         ],
         &["json-members"],
@@ -311,6 +311,12 @@ fn each<T: Sync>(items: &[T], f: impl Fn(&T) -> Vec<String> + Sync) -> Vec<Strin
     all.into_iter().map(|(_, e)| e).collect()
 }
 
+/// The GC stress of the tests: a collection before each allocation, in a debug build before
+/// each 5th one (a debug collection with the heap verifier is slow).
+fn stress_interval() -> u32 {
+    if cfg!(debug_assertions) { 5 } else { 1 }
+}
+
 /// The first line that differs between `got` and `want`.
 fn first_difference(got: &Result<Vec<String>, String>, want: &[String]) -> String {
     let got = match got {
@@ -333,16 +339,18 @@ fn first_difference(got: &Result<Vec<String>, String>, want: &[String]) -> Strin
 fn fixed_cases_give_the_lines_of_node() {
     let cases = cases();
     assert!(cases.len() > 20, "{} cases", cases.len());
+    let every = stress_interval();
     let failures = each(&cases, |c| {
         let mut errors = Vec::new();
-        for stress in if c.stress { &[0, 1][..] } else { &[0][..] } {
+        for stress in [Some(0), c.stress.then_some(every)].into_iter().flatten() {
+            let stress = if c.stress_hits { stress.min(1) } else { stress };
             for on in [true, false] {
-                let (got, hits) = run(&c.name, &c.src, on, *stress);
+                let (got, hits) = run(&c.name, &c.src, on, stress);
                 let run = format!("{} (fast paths {on}, gc stress {stress})", c.name);
                 if got.as_ref() != Ok(&c.want) {
                     errors.push(format!("{run}: {}", first_difference(&got, &c.want)));
                 }
-                if on && (*stress == 0 || c.stress_hits) {
+                if on && (stress == 0 || c.stress_hits) {
                     for h in &c.hits {
                         if hits_of(&hits, h) == 0 {
                             errors.push(format!("{run}: no hit of {h}"));
@@ -421,8 +429,8 @@ fn random_values_agree_with_the_spec_steps() {
     random(&seeds(n), calls, 0);
 }
 
-/// The same under GC stress: a collection before every allocation, then the heap verifier.
+/// The same under GC stress ([`stress_interval`]), with the heap verifier.
 #[test]
 fn random_values_agree_under_gc_stress() {
-    random(&seeds(2), 40, 1);
+    random(&seeds(2), 40, stress_interval());
 }

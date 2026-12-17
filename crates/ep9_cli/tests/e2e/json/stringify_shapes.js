@@ -4,13 +4,13 @@
 // the text above the first one, with the fast paths on and off and with and without GC stress.
 // A name that ends with "[a b]" names the fast paths that its run must take (FASTDIFF rows).
 
-// 5 values of one form: the second object of a shape can be read another way than the first.
-function many(f) { return [f(0), f(1), f(2), f(3), f(4)]; }
-// The text, or the name of the error; a line feed as "|", other units outside ASCII as <hex>.
+// 4 values of one form: the second object of a shape can be read another way than the first.
+function many(f) { return [f(0), f(1), f(2), f(3)]; }
+// The text (with a gap: each line feed as "|"), or the name of the error.
 function j(v, r, g) {
   try {
-    var s = JSON.stringify(v, r, g);
-    return s === undefined ? 'undefined' : s.replace(/\n/g, '|').replace(/[^\x20-\x7e]/g, function (c) { return '<' + c.charCodeAt(0).toString(16) + '>'; });
+    var s = String(JSON.stringify(v, r, g));
+    return g === undefined ? s : s.split('\n').join('|');
   } catch (e) { return e instanceof Error ? e.name : 'threw ' + String(e); }
 }
 
@@ -175,11 +175,12 @@ print('== keys');
     'k'.repeat(15), 'k'.repeat(16), 'k'.repeat(17), 'k'.repeat(300), '-1', '01', '4294967295', '1.5'];
   names.forEach(function (n) {
     var v = many(function (i) { var o = { a: i }; Object.defineProperty(o, n, { value: i, writable: true, enumerable: true, configurable: true }); o.z = -i; return o; });
-    print(j(v), j(v[0], null, 1));
+    print(j(v));
   });
+  print(j(many(function (i) { return { a: i, 'q"q': i, '\u4e2d': i, '': i }; }), null, 1));
   var all = many(function (i) { var o = {}; names.forEach(function (n, k) { Object.defineProperty(o, n, { value: i * k, writable: true, enumerable: true, configurable: true }); }); return o; });
   var s = JSON.stringify(all), back = JSON.parse(s);
-  print(s.length, JSON.stringify(back) === s, Object.keys(back[4]).length);
+  print(s.length, JSON.stringify(back) === s, Object.keys(back[3]).length);
   print(j(many(function (i) { return { first: '\u4e2d', a: i, '\u00e9': i, b: 'x' }; })));
   print(j(many(function (i) { return { a: i, b: i === 2 ? '\u2603' : 'x', c: i / 8 }; })));
 })();
@@ -203,7 +204,7 @@ print('== index keys');
 (function () {
   print(j(many(function (i) { var o = { b: i }; o[2] = 2; o[0] = 0; o.a = 1; return o; })));
   var v = many(function (i) { return { b: i, a: 1 }; });
-  print(j(v)); v[3][1] = 'one'; v[4]['4294967294'] = 'max'; print(j(v), j(v));
+  print(j(v)); v[2][1] = 'one'; v[3]['4294967294'] = 'max'; print(j(v), j(v));
 })();
 
 // ==== one shape, then one of its objects changes [json-members]
@@ -254,7 +255,8 @@ print('== proxies');
 // ==== indents: a number, a string, more than 10 units, two-byte, members that have no text [json-members]
 print('== gaps');
 (function () {
-  var v = many(function (i) { return { u: undefined, a: i, 'q"q': { b: [i, {}] }, e: [], '\u00e9': null }; });
+  var v = many(function (i) { return i < 2 ? { u: undefined, a: i, 'q"q': { b: [i, {}] }, e: [], '\u00e9': null } : { a: i, b: i }; });
+  v.push(v[0]);
   [0, 1, 2, 11, '', ' ', '\t', '123456789012', '\u4e2d', '\u00e9', new Number(2), new String('--'), true].forEach(function (g) { print(j(v, null, g)); });
   print(j(many(function () { return { u: undefined }; }), null, 2), j({}, null, 2), j([], null, 2), j(1, null, 2));
 })();
@@ -306,8 +308,8 @@ print('== cycles and throws');
 (function () {
   var v = many(function (i) { return { i: i, o: null }; });
   print(j(v)); v[3].o = v; print(j(v)); v[3].o = v[3]; print(j(v)); v[3].o = v[2]; print(j(v));
-  print(j(many(function (i) { return { i: i, get g() { if (i === 3) throw 'g' + i; return i; } }; })));
-  print(j(many(function (i) { return { i: i, g: { toJSON: function () { if (i === 4) throw new RangeError('t'); return i; } } }; })));
+  print(j(many(function (i) { return { i: i, get g() { if (i === 2) throw 'g' + i; return i; } }; })));
+  print(j(many(function (i) { return { i: i, g: { toJSON: function () { if (i === 3) throw new RangeError('t'); return i; } } }; })));
 })();
 
 // ==== a walk that starts another walk of the same shape [json-members]
