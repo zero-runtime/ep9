@@ -10,8 +10,7 @@
 //!                                               both are empty; each throw ─► guard
 //!         then: unhandled rejections ─► one more drain (its error dropped), report the first
 //!  Task::Io (an HTTP request: serve.rs) = the fetch handler, then the drain; a promise of the
-//!           handler ─► after the drain its answer, then one more drain. These drains read the
-//!           nextTick list only after a process.nextTick (Shared::ticks_maybe)
+//!           handler ─► after the drain its answer, then one more drain (both: Ticks::Pushed)
 //!  guard(throw) = K.hooks.fatal(error, "uncaughtException") (node/process.rs):
 //!                  an 'uncaughtException' listener took it ─► the turn goes on
 //!                  else ─► the 'exit' event (code 1), then the throw goes on
@@ -140,15 +139,6 @@ fn drain<'s>(
     }
 }
 
-/// The nextTick entries that a [`drain`] runs.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ticks {
-    /// Each entry of `K.ticks`, also one that JS code wrote there.
-    All,
-    /// The entries of `process.nextTick` (a request turn).
-    Pushed,
-}
-
 /// The report of an uncaught exception: `file:line:col: Uncaught Name: message`, then the `at`
 /// lines of the error's stack (the form of the ep9 CLI, `run.rs` `uncaught_text`).
 pub(crate) fn uncaught_text(e: &Exception) -> String {
@@ -210,14 +200,6 @@ impl<'a> VmHost<'a> {
                 }
             })
         })
-    }
-
-    /// Runs `f` and the drain with no guard on `f` (a throw of `f` ends the call).
-    fn in_host(
-        &mut self,
-        f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
-    ) -> Result<(), Exception> {
-        self.host(false, &Cell::new(false), f)
     }
 
     fn report(&self, e: &Exception) {
@@ -329,6 +311,14 @@ impl<'a> VmHost<'a> {
         }
     }
 
+    /// Runs `f` and the drain with no guard on `f` (a throw of `f` ends the call).
+    fn in_host(
+        &mut self,
+        f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
+    ) -> Result<(), Exception> {
+        self.host(false, &Cell::new(false), f)
+    }
+
     /// The promises rejected with no handler after a full drain: the `exit` event (code 1),
     /// then the report of the first. The status is node's [`VmHost::error_status`] with `node`
     /// (a guarded turn), else 1 (the `--script` entry turn, the ep9 CLI form). Their reasons'
@@ -412,6 +402,16 @@ impl<'a> VmHost<'a> {
             }),
         }
     }
+}
+
+/// The nextTick entries that a [`drain`] runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ticks {
+    /// Each entry of `K.ticks`, also one that JS code wrote there.
+    All,
+    /// The entries of `process.nextTick` (a request turn): the list is read only after a push
+    /// (`Shared::ticks_maybe`).
+    Pushed,
 }
 
 impl TurnHost for VmHost<'_> {
