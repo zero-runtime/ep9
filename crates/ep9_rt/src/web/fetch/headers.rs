@@ -1,4 +1,4 @@
-//! The header checks of `lib/fetch.js` (R40 W2-1): 3 host functions over plain-Rust scans of
+//! The string checks of `lib/fetch.js` (R40 W2-1): 4 host functions over plain-Rust scans of
 //! the code units of a string. They follow undici 7.30.1 (node v24.22.1): `isValidHTTPToken`
 //! (lib/core/util.js), `headerValueNormalize` (lib/web/fetch/headers.js),
 //! `isValidHeaderValue` (lib/web/fetch/util.js), and the per-unit step of
@@ -15,6 +15,9 @@
 //!                                space) at its 2 ends
 //!                    Normal  ─► s itself
 //!  n.isToken(s)      true when s is a token (a method name)
+//!  n.wellFormed(s)   s itself when it has no lone surrogate (0 allocations), else a new string
+//!                    with U+FFFD for each (webidl's USVString; here because it is the same
+//!                    kind of scan)
 //! ```
 //!
 //! Each function flattens its string (a GC point), then reads a view of its units
@@ -225,6 +228,47 @@ pub(super) fn host_is_token<'s>(
         class,
         NameClass::Normal | NameClass::Lower
     )))
+}
+
+/// The index of the first lone surrogate of `units`.
+fn lone_surrogate(units: &[u16]) -> Option<usize> {
+    let mut i = 0;
+    while let Some(&u) = units.get(i) {
+        match u {
+            0xD800..=0xDBFF if matches!(units.get(i + 1), Some(0xDC00..=0xDFFF)) => i += 2,
+            0xD800..=0xDFFF => return Some(i),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// `n.wellFormed(s)`: `String.prototype.toWellFormed`, with `s` itself when it is well-formed.
+pub(super) fn host_well_formed<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let s = string_arg(cx, &args, "wellFormed")?;
+    let flat = cx.flatten(s)?;
+    // The view ends here: no allocation while it lives.
+    let fixed = match cx.json_units(flat) {
+        JsStr::Utf16(u) if lone_surrogate(u).is_some() => {
+            let mut out: Vec<u16> = Vec::with_capacity(u.len());
+            let mut buf = [0u16; 2];
+            for c in char::decode_utf16(u.iter().copied()) {
+                let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
+                out.extend_from_slice(c.encode_utf16(&mut buf));
+            }
+            Some(out)
+        }
+        JsStr::Latin1(_) | JsStr::Utf16(_) => None,
+    };
+    match fixed {
+        Some(units) => Ok(cx.new_string_utf16(&units)?.into()),
+        None => Ok(s.into()),
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,40 @@
+--- a/crates/ep9_vm/src/keyed_ic.rs	2026-12-17 13:30:23
++++ b/crates/ep9_vm/src/keyed_ic.rs	2026-12-17 13:30:23
+@@ -353,12 +353,20 @@
+ /// element is a hole of the boilerplate (a `HOLE` record per execution).
+ #[inline(always)]
+ pub(crate) fn fast_sta_in_array_literal(
+-    _st: &mut St<'_>,
+-    _a: u64,
+-    _i: u64,
+-    _v: u64,
+-    _s: FSlot,
++    st: &mut St<'_>,
++    a: u64,
++    i: u64,
++    v: u64,
++    s: FSlot,
+ ) -> Flow {
++    // hhe variant: the store of a computed element, in place.
++    if i & NUMBER_TAG == NUMBER_TAG
++        && kinds::is_array(a)
++        && let Ok(n) = u32::try_from(int32_of(i))
++        && let Some(bits) = grow_in_place(st.rt(), a, n, v)
++    {
++        return record_as_cold(s, bits);
++    }
+     Flow::Cold
+ }
+
+--- a/crates/ep9_vm/src/literal_site.rs	2026-12-17 13:30:23
++++ b/crates/ep9_vm/src/literal_site.rs	2026-12-17 13:30:23
+@@ -197,7 +197,8 @@
+     elements
+         .iter()
+         .fold(elements::kind::PACKED_INT32, |k, e| match e {
+-            None => k,
++            // hhe variant: a computed element is taken as any Value (V8: site feedback).
++            None => elements::join(k, elements::kind::PACKED_ELEMENTS),
+             Some(ci) => {
+                 let c = fi.constant(ci.0);
+                 if c == HOLE {

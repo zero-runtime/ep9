@@ -1,0 +1,115 @@
+diff --color -ru jt/crates/ep9_rt/src/web/fetch/headers.rs jl/crates/ep9_rt/src/web/fetch/headers.rs
+--- a/crates/ep9_rt/src/web/fetch/headers.rs	2026-12-17 14:32:05
++++ b/crates/ep9_rt/src/web/fetch/headers.rs	2026-12-17 14:32:05
+@@ -176,6 +176,77 @@
+     }
+ }
+
++/// hhr scratch. `n.listSet(list, length, name, value)`: Headers.set on the flat list (name, value,
++/// name, ...): 0 = done; 1 = nothing was changed, do the JS steps (an error, or a name that is
++/// 2 times in the list).
++pub(super) fn host_list_set<'s>(
++    cx: &mut Cx<'s>,
++    _this: Local<'s>,
++    args: Args<'s>,
++    _nt: Local<'s>,
++) -> JsResult<Local<'s>> {
++    let slow = Ok(Local::number(1.0));
++    let (Some(list), Some(len), Some(name), Some(value)) = (
++        args.get(0).as_object(),
++        args.get(1).as_number(),
++        args.get(2).as_string(),
++        args.get(3).as_string(),
++    ) else {
++        return slow;
++    };
++    let len = len as u64;
++    let flat = cx.flatten(name)?;
++    // Each view ends before the next call that can allocate.
++    let out = match cx.json_units(flat) {
++        JsStr::Latin1(b) => name_out(b),
++        JsStr::Utf16(_) => Out::Number(-1.0),
++    };
++    let name: Local<'s, JsString> = match out {
++        Out::Same => name,
++        Out::New(t) => cx.new_string(&t)?,
++        Out::Number(_) => return slow,
++    };
++    let flat = cx.flatten(value)?;
++    let out = match cx.json_units(flat) {
++        JsStr::Latin1(b) => value_out(b),
++        JsStr::Utf16(_) => Out::Number(-1.0),
++    };
++    let value: Local<'s, JsString> = match out {
++        Out::Same => value,
++        Out::New(t) => cx.new_string(&t)?,
++        Out::Number(_) => return slow,
++    };
++    let name_flat = cx.flatten(name)?;
++    let mut at = None;
++    let mut i = 0;
++    while i < len {
++        let k = cx.get_index(list, i)?;
++        let Some(k) = k.as_string() else { return slow };
++        let k = cx.flatten(k)?;
++        let same = match (cx.json_units(k), cx.json_units(name_flat)) {
++            (JsStr::Latin1(a), JsStr::Latin1(b)) => a == b,
++            _ => false,
++        };
++        if same {
++            if at.is_some() {
++                return slow;
++            }
++            at = Some(i);
++        }
++        i += 2;
++    }
++    match at {
++        Some(i) => {
++            cx.set_index(list, i + 1, value, true)?;
++        }
++        None => {
++            cx.set_index(list, len, name, true)?;
++            cx.set_index(list, len + 1, value, true)?;
++        }
++    }
++    Ok(Local::number(0.0))
++}
++
+ /// `n.headerName(s)`.
+ pub(super) fn host_header_name<'s>(
+     cx: &mut Cx<'s>,
+diff --color -ru jt/crates/ep9_rt/src/web/fetch/mod.rs jl/crates/ep9_rt/src/web/fetch/mod.rs
+--- a/crates/ep9_rt/src/web/fetch/mod.rs	2026-12-17 14:32:05
++++ b/crates/ep9_rt/src/web/fetch/mod.rs	2026-12-17 14:32:11
+@@ -41,11 +41,12 @@
+ pub(crate) const RECORD: &str = "ep9:fetch";
+
+ /// The host functions of `lib/fetch.js`: name, `length`, function.
+-const TABLE: [(&str, u32, HostFn); 8] = [
++const TABLE: [(&str, u32, HostFn); 9] = [
+     ("headerName", 1, headers::host_header_name),
+     ("headerValue", 1, headers::host_header_value),
+     ("isToken", 1, headers::host_is_token),
+     ("wellFormed", 1, headers::host_well_formed),
++    ("listSet", 4, headers::host_list_set),
+     ("requestUrl", 2, request::host_request_url),
+     ("encode", 1, super::encoding::host_encode),
+     ("decode", 4, super::encoding::host_decode),
+diff --color -ru jt/crates/ep9_rt/src/web/lib/fetch.js jl/crates/ep9_rt/src/web/lib/fetch.js
+--- a/crates/ep9_rt/src/web/lib/fetch.js	2026-12-17 14:32:05
++++ b/crates/ep9_rt/src/web/lib/fetch.js	2026-12-17 14:32:05
+@@ -523,6 +523,13 @@
+           } catch {
+             throw illegalInvocation();
+           }
++          if (typeof name === 'string' && typeof value === 'string') {
++            const l = s.list;
++            if (n.listSet(l, l.length, name, value) === 0) {
++              s.sorted = null;
++              return;
++            }
++          }
+           argumentLengthCheck(arguments.length, 2, 'Headers.set');
+           name = byteStringOf(name, 'Headers.set', 'name');
+           const nm = nameOf(name);

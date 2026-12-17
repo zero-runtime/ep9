@@ -20,7 +20,7 @@ use crate::options::{RuntimeOptions, Stdio};
 use crate::runtime::Runtime;
 
 /// The globals that become data properties at their first read.
-const LAZY: [&str; 10] = [
+const LAZY: [&str; 11] = [
     "Headers",
     "Request",
     "Response",
@@ -31,6 +31,7 @@ const LAZY: [&str; 10] = [
     "console",
     "structuredClone",
     "DOMException",
+    "Ep9",
 ];
 
 /// The time guard of [`with_global`]: much more than a run takes.

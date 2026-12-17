@@ -1,0 +1,55 @@
+--- a/crates/ep9_vm/src/props.rs	2026-12-17 13:30:23
++++ b/crates/ep9_vm/src/props.rs	2026-12-17 13:30:23
+@@ -444,7 +444,16 @@
+             }
+         }
+         Some((hit, _, _)) => {
+-            if let Hit::Fast(..) = hit {
++            if let Hit::Fast(s, f) = hit {
++                // hhe variant: new attributes of a global keep the global object fast.
++                if o == rt.global()
++                    && let Some(ns) = shape::hhe_with_attrs(rt, s, f, attrs)
++                {
++                    shape::install(rt, o, ns);
++                    field_set(rt, o, ns, f, v);
++                    shape::note_change(rt, o);
++                    return;
++                }
+                 to_dictionary(rt, o);
+             }
+             let (p, e) = dict_find(o, key, how).expect("the key after dictionary mode");
+--- a/crates/ep9_vm/src/shape.rs	2026-12-17 13:30:23
++++ b/crates/ep9_vm/src/shape.rs	2026-12-17 13:30:23
+@@ -2348,3 +2348,32 @@
+         b = (b + 1) & mask;
+     }
+ }
++
++/// hhe variant: `shape` with the attributes `attrs` of property `at` (built again from the root).
++pub(crate) fn hhe_with_attrs(rt: &Runtime, shape: u64, at: usize, attrs: i32) -> Option<u64> {
++    let fl = flags(shape);
++    if fl & flag::DICTIONARY != 0 {
++        return None;
++    }
++    let k = KindId::new(object_kind(shape)).expect("an object kind");
++    let mut s = if fl & flag::UNIQUE != 0 {
++        let c = pack_counts_ek(0, capacity(shape), object_kind(shape), ek_bits_of(shape));
++        new_unique(rt, proto(shape), UNDEFINED, c, fl, unique_info(shape))
++    } else {
++        let info = proto_info_for(rt, proto(shape));
++        root_shape_for_kind(rt, info, k, capacity(shape), elements_kind(shape))
++    };
++    for i in 0..count(shape) {
++        let (key, d) = (key_at(shape, i), details_at(shape, i));
++        if usize::from(d.field()) != i {
++            return None;
++        }
++        let a = if i == at { attrs } else { d.attrs() };
++        match add_with(rt, s, key, a, d.field_bits()) {
++            Added::Shape(c) => s = c,
++            Added::Dictionary => return None,
++        }
++    }
++    crate::field_rep::join_fields(rt, shape, s);
++    Some(s)
++}

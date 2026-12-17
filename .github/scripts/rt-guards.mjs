@@ -12,22 +12,24 @@
 //
 //   LOCK        every [[package]] of crates/ep9_rt/Cargo.lock but ep9_rt is in the root lock with
 //               the same name, version, source and checksum, or named in crates/ep9_rt/lock-extra.txt
-//               (stage 2: the oxc_resolver graph; research 38 phase U4: ep9_url, its own workspace);
+//               (stage 2: the oxc_resolver graph; research 38 phase U4: ep9_url, its own workspace;
+//               R40 W4-4: ep9_http, its own workspace, and httparse);
 //               each line of that list is in the ep9_rt lock and not in the root lock; the same lock
 //               `version`
 //   PROFILE     [profile.release] and [profile.dev-opt] equal to the root ones, key by key; no
 //               other [profile.*] table
 //   PATCH       [patch.crates-io] has the root's keys, each a path "../../" + the root path
 //   DEPS        dependencies: only path entries to ep9_builtins, ep9_bytecode, ep9_frontend,
-//               ep9_heap, ep9_vm and ep9_url (H40 rule A-2: "the 5 engine crates and ep9_url", DL
-//               URL-CRATE) and the exact registry pins oxc_resolver = "=11.24.3" (plan 07:20; stage
+//               ep9_heap, ep9_vm, ep9_url (H40 rule A-2: "the 5 engine crates and ep9_url", DL
+//               URL-CRATE) and ep9_http (DL RT-NET-DEPS) and the exact registry pins oxc_resolver = "=11.24.3" (plan 07:20; stage
 //               2) and tokio = { version = "=1.54.2", features = ["net", "rt", "time"] } (plan
 //               07:18; DL RT-NET-DEPS: the feature list of that row), no other feature list, no
 //               build-, dev- or target dependencies; no [features] value names tokio (tokio/x,
 //               tokio?/x, dep:tokio would add a tokio feature with the same table and lock)
 //   EXCLUDE     the root [workspace] exclude has "crates/ep9_rt"
 //   FORBID      #![forbid(unsafe_code)] in src/lib.rs and src/bin/ep9rt.rs (a bin is its own
-//               crate root); no `unsafe` in src or tests
+//               crate root); no `unsafe` in src or tests, but the fixed lines of the counting
+//               allocator in tests/serve_alloc.rs (a GlobalAlloc has no other form; R40 W4-4)
 //   CHECKPOINT  perform_microtask_checkpoint once in src, in src/turn.rs; no with_cx_checkpoint
 //               (H40 rule 1)
 //   HOST        no with_module_host and no .run_module( (the text hook stays set; H40 rule 10)
@@ -38,9 +40,9 @@
 //   MODE        no Preset, ExecOptions::jit, ExecOptions::jitless, build_default, from_name
 //               (the runtime reads no mode name; H40 rule 6)
 //   VALUE       no type name Value in src (gc-lint does not see a raw Value; H40 rule 3)
-//   VEC         in turn.rs, keep.rs, globals.rs, module/cjs.rs, the node/ files that hold JS values
-//               (all but node/path.rs), clone/ (but its tests) and web/ (TextEncoder, TextDecoder,
-//               URLSearchParams, URL, URLPattern, atob, btoa, performance, the fetch classes;
+//   VEC         in turn.rs, serve.rs, keep.rs, globals.rs, module/cjs.rs, the node/ files that hold
+//               JS values (all but node/path.rs), clone/ (but its tests) and web/ (TextEncoder,
+//               TextDecoder, URLSearchParams, URL, URLPattern, atob, btoa, performance, the fetch classes;
 //               all but web/codec.rs)
 //               every Vec names its
 //               element type on its line, not _, Local or Value, and every .collect has a
@@ -92,8 +94,9 @@ const URL_CRATE = 'crates/ep9_url';
 // The HTTP/1.1 request parser (R40 W4-3): its own workspace until the join, 1 dependency.
 const HTTP_CRATE = 'crates/ep9_http';
 const HTTP_DEPS = { httparse: '=1.10.1' };
-// H40 rule A-2 and DL URL-CRATE: the 5 engine crates and ep9_url (the URL class of research 38 phase U4).
-const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url'];
+// H40 rule A-2 and DL URL-CRATE: the 5 engine crates and ep9_url (the URL class of research 38 phase U4);
+// DL RT-NET-DEPS: ep9_http (the request bridge of R40 W4-4).
+const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url', 'ep9_http'];
 // The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20), in
 // one exact form each: a string pin, or the exact table with this key order (show() compares).
 const REGISTRY_DEPS = {
@@ -380,6 +383,17 @@ function hits(input, prefix, re) {
     .map((l) => `${l.path}:${l.line}`);
 }
 
+/** The only lines with `unsafe` in ep9_rt: tests/serve_alloc.rs forwards GlobalAlloc to System. */
+const COUNTING_ALLOC = [
+  /^unsafe impl GlobalAlloc for CountingAlloc \{$/,
+  /^ {4}unsafe fn (?:alloc|alloc_zeroed)\(&self, layout: Layout\) -> \*mut u8 \{$/,
+  /^ {4}unsafe fn dealloc\(&self, ptr: \*mut u8, layout: Layout\) \{$/,
+  /^ {4}unsafe fn realloc\(&self, ptr: \*mut u8, layout: Layout, new_size: usize\) -> \*mut u8 \{$/,
+  /^ {8}unsafe \{ System\.(?:alloc|alloc_zeroed)\(layout\) \}$/,
+  /^ {8}unsafe \{ System\.dealloc\(ptr, layout\) \}$/,
+  /^ {8}unsafe \{ System\.realloc\(ptr, layout, new_size\) \}$/,
+];
+
 function lockPackages(text) {
   const tables = parseToml(text);
   const version = tables[0].entries.get('version');
@@ -571,7 +585,11 @@ export const CHECKS = {
         errs.push(`${p} has no #![forbid(unsafe_code)]`);
       }
     }
-    for (const at of hits(input, `${RT}/`, /\bunsafe\b/)) errs.push(`unsafe at ${at}`);
+    for (const l of codeLines(input, `${RT}/`)) {
+      if (!/\bunsafe\b/.test(l.text)) continue;
+      if (l.path === `${RT}/tests/serve_alloc.rs` && COUNTING_ALLOC.some((re) => re.test(l.text))) continue;
+      errs.push(`unsafe at ${l.path}:${l.line}`);
+    }
     return { errs };
   },
 
@@ -653,6 +671,8 @@ export const CHECKS = {
       'web/fetch/mod.rs',
       'web/fetch/headers.rs',
       'web/fetch/request.rs',
+      // Ep9.serve (R40 W4-4; serve/target.rs holds no JS value).
+      'serve.rs',
       'module/cjs.rs',
       'node/mod.rs',
       'node/event_target.rs',
@@ -890,6 +910,8 @@ const MUTANTS = [
   ['LOCK', 'lockExtra', add('serde 1.0.0'), 'a list line that is not in the lock'],
   ['LOCK', 'lockExtra', sub(/^ep9_url .*$/m, ''), 'ep9_url off the list'],
   ['LOCK', 'lockExtra', sub(/^tokio .*$/m, ''), 'tokio off the list'],
+  ['LOCK', 'lockExtra', sub(/^ep9_http .*$/m, ''), 'ep9_http off the list'],
+  ['LOCK', 'lockExtra', sub(/^httparse .*$/m, ''), 'httparse off the list'],
   ['PROFILE', 'rtToml', sub('codegen-units = 1', 'codegen-units = 2'), 'codegen-units 2'],
   ['PROFILE', 'rtToml', add('[profile.dev]\nopt-level = 1'), 'a [profile.dev] table'],
   ['PATCH', 'rtToml', sub('path = "../../third_party/regress"', 'path = "../third_party/regress"'), 'a wrong patch path'],
@@ -900,6 +922,9 @@ const MUTANTS = [
   ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = { path = "../ep9_url", features = ["std"] }'), 'an ep9_url feature list'],
   ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = { path = "../../crates/ep9_url" }'), 'an ep9_url path that is not ../ep9_url'],
   ['DEPS', 'rtToml', sub('ep9_url = { path = "../ep9_url" }', 'ep9_url = "0.0.0"'), 'ep9_url from the registry'],
+  ['DEPS', 'rtToml', sub('ep9_http = { path = "../ep9_http" }', 'ep9_http = { path = "../ep9_http", features = ["std"] }'), 'an ep9_http feature list'],
+  ['DEPS', 'rtToml', sub('ep9_http = { path = "../ep9_http" }', 'ep9_http = { path = "../../crates/ep9_http" }'), 'an ep9_http path that is not ../ep9_http'],
+  ['DEPS', 'rtToml', sub('ep9_http = { path = "../ep9_http" }', 'ep9_http = "0.0.0"'), 'ep9_http from the registry'],
   // DL RT-NET-DEPS: tokio only at the exact pin with exactly the feature list of the row.
   ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "1.54.2", features = ["net", "rt", "time"] }'), 'a tokio pin that is not exact'],
   ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "=1.54.2", features = ["net", "rt", "time", "macros"] }'), 'an added tokio feature'],
@@ -915,6 +940,10 @@ const MUTANTS = [
   ['EXCLUDE', 'rootToml', sub(/,\s*"crates\/ep9_rt"/, ''), 'no exclude entry'],
   ['FORBID', `${RT}/src/bin/ep9rt.rs`, sub('#![forbid(unsafe_code)]', ''), 'no forbid in the bin'],
   ['FORBID', `${RT}/src/keep.rs`, add('fn f() { unsafe {} }'), 'an unsafe block'],
+  ['FORBID', `${RT}/tests/serve.rs`, add('unsafe impl GlobalAlloc for CountingAlloc {}'), 'an allocator in another test'],
+  ['FORBID', `${RT}/tests/serve_alloc.rs`, add('fn f() { unsafe {} }'), 'an unsafe block in the allocation test'],
+  ['FORBID', `${RT}/tests/serve_alloc.rs`, add('unsafe { System.alloc(l); g() }'), 'more than the System call'],
+  ['FORBID', `${RT}/tests/serve_alloc.rs`, add('unsafe fn other() {}'), 'another unsafe function'],
   ['CHECKPOINT', `${RT}/src/runtime.rs`, add('fn x(cx: &mut Cx) { cx.perform_microtask_checkpoint(); }'), 'a second checkpoint call'],
   ['CHECKPOINT', `${RT}/src/turn.rs`, add('fn x(i: &mut Isolate) { i.with_cx_checkpoint(|_| ()); }'), 'with_cx_checkpoint'],
   ['HOST', `${RT}/src/turn.rs`, add('fn y(cx: &mut Cx, u: U) { cx.run_module(u); }'), '.run_module('],
@@ -932,6 +961,7 @@ const MUTANTS = [
   ['VEC', `${RT}/src/web/encoding.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect() in web/encoding.rs'],
   ['VEC', `${RT}/src/web/base64.rs`, add("fn b<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in web/base64.rs"],
   ['VEC', `${RT}/src/web/fetch/headers.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect() in web/fetch/headers.rs'],
+  ['VEC', `${RT}/src/serve.rs`, add("fn s<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in serve.rs"],
   ['VEC', `${RT}/src/keep.rs`, add('fn c(i: I) -> u32 { let v = i.collect(); 0 }'), '.collect()'],
   ['VEC', `${RT}/src/module/cjs.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in cjs.rs"],
   ['VEC', `${RT}/src/node/inspect.rs`, add("fn w<'s>(a: Vec<Local<'s>>) {}"), "Vec<Local<'s>> in node/inspect.rs"],

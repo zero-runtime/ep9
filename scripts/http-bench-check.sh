@@ -26,6 +26,13 @@
 #       slack); summary; on a pinned host the summary must say which side was the limit, and the
 #       capacity file must show the right server: 6 workers, the CPU numbers of both sides, more
 #       than 1 busy server core (else the limit of the server has the name "client-limited")
+#   bash scripts/http-bench-check.sh serve <ep9rt path>      (R40 W4-4)
+#     1 n0.mjs check: the node server and ep9rt serve-ep9.mjs (Ep9.serve) on HR1-HR5
+#     2 serve-check.mjs: node, ep9rt serve-ep9.mjs and ep9rt --port <n> app.mjs on /health, the 20
+#       routes and HR1-HR5; each = crates/ep9_rt/tests/hono/serve/bench-app.expect
+#   bash scripts/http-bench-check.sh serve-expect
+#     serve-check.mjs --write: that file from the node server (node v24.22.1 only), printed
+#     between 2 marker lines
 # Each line names node's binary and its sha256 (the pin check of the VM jobs). Each step has a
 # time limit (timeout). The run goes on after a failed step and prints each
 # result; the exit is 0 only when every step passed (every text equal, no cell REFUSED or FAILED).
@@ -33,9 +40,9 @@
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 kit="$root/tools/bench/http"
-usage() { echo "usage: bash scripts/http-bench-check.sh b0 <ep9rt path | none> [<gc n>] | n0 <hello path> [<capacity measure s>] | tiers <calls>" >&2; exit 2; }
+usage() { echo "usage: bash scripts/http-bench-check.sh b0 <ep9rt path | none> [<gc n>] | n0 <hello path> [<capacity measure s>] | tiers <calls> | serve <ep9rt path> | serve-expect" >&2; exit 2; }
 part="${1:-}"
-case "$part:$#" in b0:2 | b0:3 | n0:2 | n0:3 | tiers:2) ;; *) usage ;; esac
+case "$part:$#" in b0:2 | b0:3 | n0:2 | n0:3 | tiers:2 | serve:2 | serve-expect:1) ;; *) usage ;; esac
 case "${3:-1}" in '' | 0 | *[!0-9]*) usage ;; esac
 bad=0
 step() { echo "HTTP-CHECK $part: $*"; }
@@ -265,10 +272,43 @@ check_tiers() {
   echo "HTTP-CHECK tiers: A TRACE, NOT A READ (information for the B0 warm count)"
 }
 
+check_serve() {
+  local e9
+  e9="$(abspath "$1")"
+  [ -x "$e9" ] || { failstep "ep9rt $e9 is not an executable file"; return; }
+  step "ep9rt $e9"
+  if timeout -k 10 120 "$NODE" "$kit/n0.mjs" check --server "node=$NODE,$kit/serve-node.mjs" --server "ep9=$e9,$kit/serve-ep9.mjs" \
+    --routes HR1,HR2,HR3,HR4,HR5 --env NODE_ENV=production --work "$work/serve1" > "$work/serve1.txt" 2>&1; then
+    cat "$work/serve1.txt"; pass "1 n0.mjs check: ep9rt (Ep9.serve) answers HR1-HR5 as the node server"
+  else
+    tail -40 "$work/serve1.txt"; failstep "1 n0.mjs check: ep9rt (Ep9.serve) against the node server on HR1-HR5"
+  fi
+  if timeout -k 10 120 "$NODE" "$kit/serve-check.mjs" --ep9rt "$e9" --work "$work/serve2" > "$work/serve2.txt" 2>&1; then
+    cat "$work/serve2.txt"; pass "2 serve-check.mjs: node, Ep9.serve and ep9rt --port give the expect file"
+  else
+    tail -40 "$work/serve2.txt"; failstep "2 serve-check.mjs"
+  fi
+}
+
+check_serve_expect() {
+  local f="$root/crates/ep9_rt/tests/hono/serve/bench-app.expect"
+  if timeout -k 10 120 "$NODE" "$kit/serve-check.mjs" --write --work "$work/expect" > "$work/expect.txt" 2>&1; then
+    cat "$work/expect.txt"
+    echo "----- BEGIN bench-app.expect -----"
+    cat "$f"
+    echo "----- END bench-app.expect -----"
+    pass "serve-check.mjs --write"
+  else
+    tail -40 "$work/expect.txt"; failstep "serve-check.mjs --write"
+  fi
+}
+
 case "$part" in
   b0) check_b0 "$2" "${3:-100}" ;;
   n0) check_n0 "$2" "${3:-2}" ;;
   tiers) check_tiers "$2" ;;
+  serve) check_serve "$2" ;;
+  serve-expect) check_serve_expect ;;
 esac
 step "END bad=$bad"
 [ "$bad" = 0 ]

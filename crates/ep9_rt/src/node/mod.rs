@@ -417,6 +417,8 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         // Not a module id: the record of the fetch classes (R40 W2-1), made at the first read
         // of one of their lazy globals.
         crate::web::FETCH_RECORD => crate::web::make_fetch(cx, k)?,
+        // Not a module id: the record of `Ep9.serve` (R40 W4-4), made at the first read of `Ep9`.
+        crate::serve::RECORD => crate::serve::make(cx, k)?,
         // Not a module id: the DOMException class of `crate::clone` (its globals and errors).
         crate::clone::DOMEXCEPTION => {
             let f = run_lib(

@@ -64,7 +64,9 @@ pub enum LoopState {
 /// The result of an async op (stage 4).
 pub(crate) type OpResult = Result<i64, String>;
 
-/// One unit of work of the loop: the host runs one callback for it, then the drain.
+/// One unit of work of the loop: the host runs one callback for it, then the drain. For an
+/// [`Task::Io`] of the HTTP server it runs up to 16 callbacks (the pipelined requests), each with its
+/// drain.
 #[derive(Debug)]
 pub(crate) enum Task {
     Timer(u32),
@@ -86,13 +88,6 @@ pub(crate) enum Task {
     Close(u32),
     /// A byte handler asks for one turn (`net::ConnCx::push`; W4-4: a request id): the
     /// connection `handle` and the handler's `token`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "W4-4: the request turn reads them; the test hosts read them now"
-        )
-    )]
     Io {
         handle: u32,
         token: u32,
@@ -145,8 +140,10 @@ pub(crate) enum Stop {
 
 struct Core {
     /// The cached time (ms): the last clock read (the start of the iteration, before and after
-    /// POLL, in `add_timer`, before an interval callback). It never goes back.
+    /// POLL, in `add_timer` and `io_age`, before an interval callback). It never goes back.
     now: u64,
+    /// The time after the last POLL that looked for new OS events ([`Reactor::saw_io`]).
+    io_seen: u64,
     /// The last id given out (timers and immediates share the ids: the keep table key).
     last_id: u32,
     timers: Timers,
@@ -165,6 +162,9 @@ pub(crate) struct Loop {
     /// before the IO runtime they are registered with.
     net: RefCell<Net>,
     reactor: RefCell<Box<dyn Reactor>>,
+    /// The task list of POLL, empty between 2 polls: kept, so a POLL allocates nothing in the
+    /// steady state (R40 W4-4: a request allocates nothing on the Rust side).
+    polled: RefCell<Vec<Task>>,
 }
 
 impl Loop {
@@ -173,6 +173,7 @@ impl Loop {
         Loop {
             core: RefCell::new(Core {
                 now,
+                io_seen: now,
                 last_id: 0,
                 timers: Timers::default(),
                 immediates: VecDeque::new(),
@@ -182,6 +183,7 @@ impl Loop {
             clock,
             net: RefCell::new(Net::default()),
             reactor: RefCell::new(reactor),
+            polled: RefCell::default(),
         }
     }
 
@@ -226,13 +228,6 @@ impl Loop {
     }
 
     /// `Timeout.ref()` and `unref()` (stage 3); false if the timer is not live.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "stage 3: the Timeout object; test T1.1 (f) uses it now"
-        )
-    )]
     pub(crate) fn set_timer_ref(&self, id: u32, refed: bool) -> bool {
         self.core.borrow_mut().timers.set_ref(id, refed)
     }
@@ -304,6 +299,13 @@ impl Loop {
         let mut c = self.core.borrow_mut();
         c.now = c.now.max(t);
         c.now
+    }
+
+    /// How long ago POLL last looked at the sockets: bytes that came since then can wait there, not
+    /// read. A timer of a connection counts to that time, not to now.
+    pub(crate) fn io_age(&self) -> Duration {
+        let now = self.update_now();
+        Duration::from_millis(now - self.core.borrow().io_seen)
     }
 
     /// Runs `task` unless the host is terminated; `Some` ends the run.
@@ -398,8 +400,10 @@ impl Loop {
         } else {
             timeout
         };
-        let mut out = Vec::new();
-        {
+        // The kept list: a turn never polls, so nobody else needs it until it is back. An end of
+        // the run drops it.
+        let mut out = self.polled.take();
+        let saw_io = {
             let mut r = self.reactor.borrow_mut();
             let mut net = self.net.borrow_mut();
             match timeout {
@@ -413,13 +417,17 @@ impl Loop {
                 }
                 _ => r.wait(timeout, &mut *net, &mut out),
             }
+            r.saw_io()
+        };
+        let now = self.update_now();
+        if saw_io {
+            self.core.borrow_mut().io_seen = now;
         }
-        self.update_now();
         // A termination wakes the wait (`Waker::wake`): stop before anything else runs.
         if host.terminated() {
             return Some(Stop::Terminated);
         }
-        for task in out {
+        for task in out.drain(..) {
             if matches!(task, Task::Completion { .. }) {
                 let mut c = self.core.borrow_mut();
                 c.pending_ops = c.pending_ops.saturating_sub(1);
@@ -428,6 +436,7 @@ impl Loop {
                 return Some(s);
             }
         }
+        self.polled.replace(out);
         if waiters > 0 {
             return self.task(host, Task::Drain);
         }
@@ -460,13 +469,6 @@ impl Loop {
 
 /// The network (MVP item W4-2): TCP on the reactor. Turns and host functions call these, never a
 /// byte handler (it gets a `ConnCx`; the loop is borrowed during POLL).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "W4-4 (Ep9.serve) calls them; the net and runtime tests call them now"
-    )
-)]
 impl Loop {
     /// Listens on `opts.addr` with `handler` for its connections; gives the listener id. The
     /// first listen makes the IO runtime of the reactor. An error keeps nothing: if this call
@@ -504,5 +506,25 @@ impl Loop {
     /// Ends a pause of the connection `id` (`ConnCx::pause`).
     pub(crate) fn net_resume(&self, id: u32) -> bool {
         self.net.borrow_mut().resume(id)
+    }
+
+    /// The connection `id` still has bytes to write (`Net::sending`).
+    pub(crate) fn net_sending(&self, id: u32) -> bool {
+        self.net.borrow().sending(id)
+    }
+
+    /// Watches the paused connection `id` for the end of its peer (`Net::watch`).
+    pub(crate) fn net_watch(&self, id: u32) {
+        self.net.borrow_mut().watch(id);
+    }
+
+    /// Ends a [`Loop::net_watch`]; the connection stays paused.
+    pub(crate) fn net_unwatch(&self, id: u32) {
+        self.net.borrow_mut().unwatch(id);
+    }
+
+    /// Ends the write side of the connection `id` after its out buffer; reads go on.
+    pub(crate) fn net_finish(&self, id: u32) {
+        self.net.borrow_mut().finish(id);
     }
 }
