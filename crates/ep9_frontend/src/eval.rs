@@ -2105,4 +2105,53 @@ mod tests {
             assert_eq!(rewritten(src), want, "{src}");
         }
     }
+
+    /// The second depth check (W2): the rewrite puts a block around the body of each `if`, so a
+    /// text under the cap can come out of it over the cap. This check is then the only guard of
+    /// the walks after it (oxc_semantic has no backstop).
+    #[test]
+    fn the_depth_check_after_the_rewrite_runs_when_the_bound_is_over_the_cap() {
+        let ifs = |n: usize| format!("{};", "if(a)".repeat(n));
+        // The AST depth before and after the rewrite.
+        let depths = |src: String| {
+            let job = move || {
+                let allocator = Allocator::default();
+                let mut parsed = Parser::new(&allocator, &src, SourceType::script()).parse();
+                let depth = |p: &Program<'_>| crate::depth::check_ast_depth(p, u32::MAX).unwrap();
+                let before = depth(&parsed.program);
+                let ast = AstBuilder::new(&allocator);
+                assert!(rewrite_completion(&ast, &mut parsed.program));
+                (before, depth(&parsed.program))
+            };
+            crate::worker::run(crate::stack::WORKER_STACK_BYTES, job).expect("a worker")
+        };
+        let cases = [
+            // The bound is under the cap: no second check.
+            (9_000, "ok"),
+            // The bound is over the cap and the depth is under it: the check runs and passes.
+            (9_997, "ok"),
+            // The depth is over the cap, only after the rewrite.
+            (10_100, "too deep"),
+            (12_000, "too deep"),
+        ];
+        for (n, want) in cases {
+            let (before, after) = depths(ifs(n));
+            assert!(before <= AST_CAP, "{n}: {before}");
+            assert_eq!(after <= AST_CAP, want == "ok", "{n}: {before} -> {after}");
+            assert_eq!(rewritten_depth_fits(before), n == 9_000, "{n}: {before}");
+            for lazy in [None, Some(LazyMode::Force)] {
+                let (ctx, o) = (EvalContext::default(), CompileOptions::default());
+                let got = compile_lazy_at(&ifs(n), &ctx, o, crate::l1::WORKER, lazy);
+                let word = match got {
+                    Ok(_) => "ok",
+                    Err(CodegenError::Compile(CompileError::Range(RangeError {
+                        kind: RangeErrorKind::TooDeep(DepthLayer::Ast),
+                        ..
+                    }))) => "too deep",
+                    Err(e) => panic!("{n} {lazy:?}: {e}"),
+                };
+                assert_eq!(word, want, "{n} {lazy:?}: {before} -> {after}");
+            }
+        }
+    }
 }
