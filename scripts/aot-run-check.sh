@@ -57,7 +57,7 @@ dist=$D/dist
 
 EP9C=$root/target/release/ep9c EP9_ROLLDOWN=$root/third_party/rolldown-npm \
   timeout 300 node "$kit/aot-check.mjs" build "$dist" || refuse "the Rolldown build failed"
-(cd "$dist" && find . -name '*.js' -o -name '*.ep9u' | sort | xargs wc -c)
+(cd "$dist" && find . -type f ! -name '.*' | sort | xargs wc -c)
 timeout 900 node "$kit/aot-check.mjs" check "$EP9" "$dist" "$W/check" || fail "the check (above)"
 [ "$COUNT" = 1 ] || done_rc "$RC"
 
