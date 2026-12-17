@@ -344,3 +344,87 @@ ldr x10, [x17, #16]
 lsl x17, x10, #32
 add x17, x9, x17, lsr #29
 str x0, [x17, #16]
+// op jz_bit
+tst x10, #0x4
+b.eq .Ljz_bit
+.Ljz_bit:
+// op num_to_f
+movz x17, #0xfffe, lsl #48
+adds x12, x9, x17
+b.lo .Lnum_to_f_miss
+fmov d0, x12
+cmp x9, x17
+b.lo .Lnum_to_f_done
+scvtf d0, w9
+.Lnum_to_f_done:
+.Lnum_to_f_miss:
+// op raw_to_f
+fmov d1, x10
+// op f_to_raw
+fmov x10, d0
+fcmp d0, d0
+b.vc .Lf_to_raw
+movz x10, #0x7ff8, lsl #48
+.Lf_to_raw:
+// op f_op_add
+fadd d0, d0, d1
+// op f_op_sub
+fsub d0, d0, d1
+// op f_op_mul
+fmul d0, d0, d1
+// op f_op_div
+fdiv d1, d1, d0
+// op box_f
+fcvtzs w17, d0
+scvtf d2, w17
+fmov x12, d2
+fmov x0, d0
+cmp x0, x12
+b.eq .Lbox_f_int
+fcmp d0, d0
+b.vs .Lbox_f_nan
+movz x12, #0x2, lsl #48
+add x0, x0, x12
+b .Lbox_f
+.Lbox_f_int:
+movz x12, #0xfffe, lsl #48
+orr x0, x17, x12
+b .Lbox_f
+.Lbox_f_nan:
+movz x0, #0x7ffa, lsl #48
+b .Lbox_f
+.Lbox_f:
+// op f_jcc_lt
+fcmp d0, d1
+b.mi .Lf_jcc_lt
+.Lf_jcc_lt:
+// op f_jcc_le
+fcmp d0, d1
+b.ls .Lf_jcc_le
+.Lf_jcc_le:
+// op f_jcc_gt
+fcmp d0, d1
+b.gt .Lf_jcc_gt
+.Lf_jcc_gt:
+// op f_jcc_ge
+fcmp d0, d1
+b.ge .Lf_jcc_ge
+.Lf_jcc_ge:
+// op f_jcc_eq
+fcmp d0, d1
+b.eq .Lf_jcc_eq
+.Lf_jcc_eq:
+// op mul32
+smull x17, w9, w0
+lsl x12, x17, #32
+cmp x17, x12, asr #32
+b.ne .Lmul32
+cbnz x17, .Lmul32_ok
+orr x17, x9, x0
+tst x17, #0x80000000
+b.ne .Lmul32
+.Lmul32_ok:
+lsr x17, x12, #32
+movz x12, #0xfffe, lsl #48
+orr x0, x17, x12
+.Lmul32:

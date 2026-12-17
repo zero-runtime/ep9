@@ -385,6 +385,26 @@ pub trait Ops {
     fn ld_elem(&mut self, dst: R, base: R, key: R, at: u32) -> OpResult;
     /// `[base + at + 8 * i] = src`, `i` the int32 in `key` (not negative).
     fn st_elem(&mut self, src: R, base: R, key: R, at: u32) -> OpResult;
+    /// Jumps to `l` when bit `bit` (0 to 30) of `r` is 0.
+    fn jz_bit(&mut self, r: R, bit: u32, l: Label) -> OpResult;
+    /// `dst` = the number in `r` as a double; jumps to `miss` when `r` is no number. A double
+    /// Value is its bits plus `offset`, and an int32 Value is at or above `-offset`.
+    fn num_to_f(&mut self, dst: F, r: R, offset: u64, miss: Label) -> OpResult;
+    /// `dst` = the double with the bits of `r`.
+    fn raw_to_f(&mut self, dst: F, r: R) -> OpResult;
+    /// `dst` = the bits of `f`; a NaN gives `nan`.
+    fn f_to_raw(&mut self, dst: R, f: F, nan: u64) -> OpResult;
+    /// `a = a op b`.
+    fn f_op(&mut self, op: FOp, a: F, b: F) -> OpResult;
+    /// `dst` = the Value of the double `f` as `Value::number` makes it (an int32 when `f` has the
+    /// bits of one, so not for -0), then the jump to `done`. Changes the op's own FP scratch.
+    fn box_f(&mut self, dst: R, f: F, n: NumberBits, done: Label) -> OpResult;
+    /// Jumps to `yes` when `a cc b`, for `cc` one of `Lt`, `Le`, `Gt`, `Ge`, `Eq`; with a NaN
+    /// it does not jump.
+    fn f_jcc(&mut self, cc: Cc, a: F, b: F, yes: Label) -> OpResult;
+    /// `dst` = the int32 product of `a` and `b` as a Value; jumps to `miss` when it is no int32
+    /// (an overflow, or the -0 of a 0 and a negative factor).
+    fn mul32(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult;
 }
 
 /// The op set of `arch` over a new stream.
@@ -413,4 +433,40 @@ pub(crate) fn halves(imm: u64) -> [u16; 4] {
         (imm >> 32) as u16,
         (imm >> 48) as u16,
     ]
+}
+
+// ---- the number ops of T1 S6 head 2 ----
+
+/// A double register of a template: d0, d1 / xmm0, xmm1 (caller-saved; d2 / xmm2 is the scratch
+/// of the ops). A double lives in it only inside 1 template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum F {
+    /// Double temp 0.
+    F0,
+    /// Double temp 1.
+    F1,
+}
+
+/// A double operation ([`Ops::f_op`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FOp {
+    /// `a + b`.
+    Add,
+    /// `a - b`.
+    Sub,
+    /// `a * b`.
+    Mul,
+    /// `a / b`.
+    Div,
+}
+
+/// The Value bits that [`Ops::box_f`] makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NumberBits {
+    /// The int32 tag.
+    pub tag: u64,
+    /// A double Value is the bits of the double plus this.
+    pub offset: u64,
+    /// The Value of NaN.
+    pub nan: u64,
 }

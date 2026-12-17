@@ -13,7 +13,8 @@ use ep9_masm::enc::x64::{
 use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
 use super::{
-    Arg, Base, Bit, Cc, OpError, OpResult, Ops, R, SmiField, UnwindReg, UnwindRow, count32, small,
+    Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, R, SmiField, UnwindReg,
+    UnwindRow, count32, small,
 };
 
 /// The isolate register.
@@ -39,6 +40,13 @@ const fn reg(r: R) -> Reg {
         R::T0 => R10,
         R::T1 => R8,
         R::T2 => R9,
+    }
+}
+
+const fn xmm(f: F) -> e::Xmm {
+    match f {
+        F::F0 => e::XMM0,
+        F::F1 => e::XMM1,
     }
 }
 
@@ -589,6 +597,118 @@ impl Ops for X64 {
         self.elem(base, key)?;
         let m = Mem::new(S0, disp(i64::from(at))?);
         self.put(e::mov_store(m, reg(src)));
+        Ok(())
+    }
+
+    fn jz_bit(&mut self, r: R, bit: u32, l: Label) -> OpResult {
+        let mask = 1i32.checked_shl(bit).filter(|&m| m > 0);
+        self.put(e::mov_rr(S0, reg(r)));
+        self.put(e::and_ri(S0, mask.ok_or(OpError::Range)?));
+        self.jcc(Cc::Eq, l)
+    }
+
+    fn num_to_f(&mut self, dst: F, r: R, offset: u64, miss: Label) -> OpResult {
+        // `S1 = -offset`: the sum is the bits of a double, and it has a carry for each number.
+        self.imm(S1, offset.wrapping_neg())?;
+        self.put(e::mov_rr(S0, reg(r)));
+        self.put(e::add(S0, S1));
+        self.jcc_raw(Cond::Ae, miss)?;
+        self.put(e::movq_xr(xmm(dst), S0));
+        self.put(e::cmp(reg(r), S1));
+        let done = self.asm.new_label();
+        self.jcc_raw(Cond::B, done)?;
+        self.put(e::cvtsi2sd(xmm(dst), reg(r)));
+        self.bind(done)
+    }
+
+    fn raw_to_f(&mut self, dst: F, r: R) -> OpResult {
+        self.put(e::movq_xr(xmm(dst), reg(r)));
+        Ok(())
+    }
+
+    fn f_to_raw(&mut self, dst: R, f: F, nan: u64) -> OpResult {
+        let done = self.asm.new_label();
+        self.put(e::movq_rx(reg(dst), xmm(f)));
+        self.put(e::ucomisd(xmm(f), xmm(f)));
+        self.jcc_raw(Cond::Np, done)?;
+        self.imm(reg(dst), nan)?;
+        self.bind(done)
+    }
+
+    fn f_op(&mut self, op: FOp, a: F, b: F) -> OpResult {
+        let i = match op {
+            FOp::Add => e::addsd,
+            FOp::Sub => e::subsd,
+            FOp::Mul => e::mulsd,
+            FOp::Div => e::divsd,
+        };
+        self.put(i(xmm(a), xmm(b)));
+        Ok(())
+    }
+
+    fn box_f(&mut self, dst: R, f: F, n: NumberBits, done: Label) -> OpResult {
+        let (int, nan) = (self.asm.new_label(), self.asm.new_label());
+        // The int32 of a trunc that converts back to the same bits is the number (a trunc out
+        // of int32 gives 0x80000000).
+        self.put(e::cvttsd2si(S0, xmm(f)));
+        self.put(e::cvtsi2sd(e::XMM2, S0));
+        self.put(e::movq_rx(S1, e::XMM2));
+        self.put(e::movq_rx(reg(dst), xmm(f)));
+        self.put(e::cmp(reg(dst), S1));
+        self.jcc(Cc::Eq, int)?;
+        self.put(e::ucomisd(xmm(f), xmm(f)));
+        self.jcc_raw(Cond::P, nan)?;
+        self.imm(S1, n.offset)?;
+        self.put(e::add(reg(dst), S1));
+        self.jmp(done)?;
+        self.bind(int)?;
+        // The int32 leaves S0 first: `imm` uses S0 for a tag with low bits.
+        self.put(e::mov_rr(reg(dst), S0));
+        self.imm(S1, n.tag)?;
+        self.put(e::or(reg(dst), S1));
+        self.jmp(done)?;
+        self.bind(nan)?;
+        self.imm(reg(dst), n.nan)?;
+        self.jmp(done)
+    }
+
+    fn f_jcc(&mut self, cc: Cc, a: F, b: F, yes: Label) -> OpResult {
+        // `ucomisd` sets ZF, PF and CF for a NaN, so `a` and `ae` are false for it.
+        let (a, b) = (xmm(a), xmm(b));
+        let (x, y, cond) = match cc {
+            Cc::Lt => (b, a, Cond::A),
+            Cc::Le => (b, a, Cond::Ae),
+            Cc::Gt => (a, b, Cond::A),
+            Cc::Ge => (a, b, Cond::Ae),
+            Cc::Eq => {
+                let no = self.asm.new_label();
+                self.put(e::ucomisd(a, b));
+                self.jcc_raw(Cond::P, no)?;
+                self.jcc_raw(Cond::E, yes)?;
+                return self.bind(no);
+            }
+            _ => return Err(OpError::Range),
+        };
+        self.put(e::ucomisd(x, y));
+        self.jcc_raw(cond, yes)
+    }
+
+    fn mul32(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult {
+        let ok = self.asm.new_label();
+        self.put(e::mov_rr(S0, reg(a)));
+        self.put(e::imul_r32(S0, reg(b)));
+        self.jcc_raw(Cond::O, miss)?;
+        self.put(e::test(S0, S0));
+        self.jcc(Cc::Ne, ok)?;
+        // A product 0 with a negative factor is -0: the sign is bit 31 of the factors.
+        self.put(e::mov_rr(S1, reg(a)));
+        self.put(e::or(S1, reg(b)));
+        self.put_r(e::shl_ri(S1, 32))?;
+        self.jcc_raw(Cond::S, miss)?;
+        self.bind(ok)?;
+        self.put(e::mov_rr(reg(dst), S0));
+        self.imm(S1, tag)?;
+        self.put(e::or(reg(dst), S1));
         Ok(())
     }
 }

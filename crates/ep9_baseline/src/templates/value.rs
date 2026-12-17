@@ -5,7 +5,7 @@
 //! |---|---|---|
 //! | `LdaConstant` | `acc = FunctionInfo.consts[k]`; the cold body of T0 gives the hole for a hole constant, which is the same word, so there is no test | none |
 //! | `LdaCurrentContextSlot`, `LdaContextSlot` with depth 0 to 2, their `Immutable` and `Star` forms | each context a cell of kind CONTEXT, the index below its length; then `acc = slot i` (the hole too: the T0 body has no hole test) | `family_access` |
-//! | `LogicalNot`, `TestNull`, `TestUndefined`, `TestUndetectable` | bit compares of the accumulator | none |
+//! | `LogicalNot`, `TestNull` | a bit compare of the accumulator | none |
 //! | `ToBooleanLogicalNot` | the tests of `JumpIfToBooleanTrue` | `step1` |
 //! | `ThrowReferenceErrorIfHole` | `acc == hole` misses | `step1` (it throws) |
 //! | `ToNumeric`, `ToNumber` | an int32 stays | `step1` (it records or calls) |
@@ -173,24 +173,16 @@ impl Emitter<'_, '_> {
         let word = match insn.opcode {
             O::LogicalNot => v.false_,
             O::TestNull => v.null,
-            O::TestUndefined => v.undefined,
             O::ThrowReferenceErrorIfHole => {
                 let entry = self.miss_entry(miss, insn)?;
                 let miss = self.miss(entry, insn)?;
                 self.ops.cmp_imm(R::Acc, v.hole)?;
                 return Ok(self.ops.jcc(Cc::Eq, miss)?);
             }
-            op => {
+            // `ToBooleanLogicalNot`.
+            _ => {
                 let (yes, no) = (self.new_label(), self.new_label());
-                if op == O::ToBooleanLogicalNot {
-                    self.truthy(insn, miss, no, yes)?;
-                } else {
-                    // `TestUndetectable`.
-                    self.ops.cmp_imm(R::Acc, v.null)?;
-                    self.ops.jcc(Cc::Eq, yes)?;
-                    self.ops.cmp_imm(R::Acc, v.undefined)?;
-                    self.ops.jcc(Cc::Ne, no)?;
-                }
+                self.truthy(insn, miss, no, yes)?;
                 return self.bool_ways(insn, yes, no);
             }
         };

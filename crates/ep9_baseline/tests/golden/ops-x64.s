@@ -391,3 +391,99 @@ shl r11, 32
 shr r11, 29
 add r11, r10
 mov [r11 + 16], rax
+# op jz_bit
+mov r11, r8
+and r11, 4
+{disp32} je .Ljz_bit
+.Ljz_bit:
+# op num_to_f
+mov rcx, -131072
+shl rcx, 32
+mov r11, r10
+add r11, rcx
+{disp32} jae .Lnum_to_f_miss
+movq xmm0, r11
+cmp r10, rcx
+{disp32} jb .Lnum_to_f_done
+cvtsi2sd xmm0, r10d
+.Lnum_to_f_done:
+.Lnum_to_f_miss:
+# op raw_to_f
+movq xmm1, r8
+# op f_to_raw
+movq r8, xmm0
+ucomisd xmm0, xmm0
+{disp32} jnp .Lf_to_raw
+mov r8, 0x7ff80000
+shl r8, 32
+.Lf_to_raw:
+# op f_op_add
+addsd xmm0, xmm1
+# op f_op_sub
+subsd xmm0, xmm1
+# op f_op_mul
+mulsd xmm0, xmm1
+# op f_op_div
+divsd xmm1, xmm0
+# op box_f
+cvttsd2si r11d, xmm0
+cvtsi2sd xmm2, r11d
+movq rcx, xmm2
+movq rax, xmm0
+cmp rax, rcx
+{disp32} je .Lbox_f_int
+ucomisd xmm0, xmm0
+{disp32} jp .Lbox_f_nan
+mov rcx, 131072
+shl rcx, 32
+add rax, rcx
+{disp32} jmp .Lbox_f
+.Lbox_f_int:
+mov rax, r11
+mov rcx, -131072
+shl rcx, 32
+or rax, rcx
+{disp32} jmp .Lbox_f
+.Lbox_f_nan:
+mov rax, 0x7ffa0000
+shl rax, 32
+{disp32} jmp .Lbox_f
+.Lbox_f:
+# op f_jcc_lt
+ucomisd xmm1, xmm0
+{disp32} ja .Lf_jcc_lt
+.Lf_jcc_lt:
+# op f_jcc_le
+ucomisd xmm1, xmm0
+{disp32} jae .Lf_jcc_le
+.Lf_jcc_le:
+# op f_jcc_gt
+ucomisd xmm0, xmm1
+{disp32} ja .Lf_jcc_gt
+.Lf_jcc_gt:
+# op f_jcc_ge
+ucomisd xmm0, xmm1
+{disp32} jae .Lf_jcc_ge
+.Lf_jcc_ge:
+# op f_jcc_eq
+ucomisd xmm0, xmm1
+{disp32} jp .Lf_jcc_eq_no
+{disp32} je .Lf_jcc_eq
+.Lf_jcc_eq_no:
+.Lf_jcc_eq:
+# op mul32
+mov r11, r10
+imul r11d, eax
+{disp32} jo .Lmul32
+test r11, r11
+{disp32} jne .Lmul32_ok
+mov rcx, r10
+or rcx, rax
+shl rcx, 32
+{disp32} js .Lmul32
+.Lmul32_ok:
+mov rax, r11
+mov rcx, -131072
+shl rcx, 32
+or rax, rcx
+.Lmul32:

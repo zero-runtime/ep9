@@ -5,7 +5,9 @@
 //! Its bytes must be the encodings of the `op name` group of `golden/ops-<arch>.s`, from
 //! `golden/ops-<arch>.txt` (made by `scripts/t1-ops-golden.sh`, never by ep9 code).
 
-use ep9_baseline::ops::{self, Arg, Base, Bit, Cc, OpError, OpResult, Ops, R, SmiField};
+use ep9_baseline::ops::{
+    self, Arg, Base, Bit, Cc, F, FOp, NumberBits, OpError, OpResult, Ops, R, SmiField,
+};
 use ep9_masm::{Arch, JitEnv, Label, finalize_jit};
 
 const A64_S: &str = include_str!("golden/ops-a64.s");
@@ -23,6 +25,12 @@ const FIELD: SmiField = SmiField {
     shift: 4,
     in_object: 1,
     out_of_line: 2,
+};
+/// The number bits of the cases (the Value encoding).
+const NUMBER: NumberBits = NumberBits {
+    tag: TAG,
+    offset: 1 << 49,
+    nan: 0x7ffa << 48,
 };
 /// The table slot base of the cases (the inline table offset of VM_LAYOUT 2).
 const SLOT_BASE: i64 = 2192;
@@ -175,6 +183,21 @@ fn cases() -> Vec<Case> {
         ("is_kind", |o, l| o.is_kind(R::T0, 1, 26, l)),
         ("ld_elem", |o, _| o.ld_elem(R::T1, R::T0, R::Acc, 16)),
         ("st_elem", |o, _| o.st_elem(R::Acc, R::T0, R::T1, 16)),
+        ("jz_bit", |o, l| o.jz_bit(R::T1, 2, l)),
+        ("num_to_f", |o, l| o.num_to_f(F::F0, R::T0, 1 << 49, l)),
+        ("raw_to_f", |o, _| o.raw_to_f(F::F1, R::T1)),
+        ("f_to_raw", |o, _| o.f_to_raw(R::T1, F::F0, 0x7ff8 << 48)),
+        ("f_op_add", |o, _| o.f_op(FOp::Add, F::F0, F::F1)),
+        ("f_op_sub", |o, _| o.f_op(FOp::Sub, F::F0, F::F1)),
+        ("f_op_mul", |o, _| o.f_op(FOp::Mul, F::F0, F::F1)),
+        ("f_op_div", |o, _| o.f_op(FOp::Div, F::F1, F::F0)),
+        ("box_f", |o, l| o.box_f(R::Acc, F::F0, NUMBER, l)),
+        ("f_jcc_lt", |o, l| o.f_jcc(Cc::Lt, F::F0, F::F1, l)),
+        ("f_jcc_le", |o, l| o.f_jcc(Cc::Le, F::F0, F::F1, l)),
+        ("f_jcc_gt", |o, l| o.f_jcc(Cc::Gt, F::F0, F::F1, l)),
+        ("f_jcc_ge", |o, l| o.f_jcc(Cc::Ge, F::F0, F::F1, l)),
+        ("f_jcc_eq", |o, l| o.f_jcc(Cc::Eq, F::F0, F::F1, l)),
+        ("mul32", |o, l| o.mul32(R::Acc, R::T0, R::Acc, TAG, l)),
     ]
 }
 

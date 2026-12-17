@@ -290,3 +290,69 @@ b9 ff ff ff ff ; mov ecx, 0xffffffff
 49 c1 eb 1d ; shr r11, 0x1d
 4d 01 d3 ; add r11, r10
 49 89 43 10 ; mov qword ptr [r11 + 0x10], rax
+4d 89 c3 ; mov r11, r8
+49 83 e3 04 ; and r11, 0x4
+0f 84 00 00 00 00 ; je 0x4b7 <.text+0x4b7>
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+4d 89 d3 ; mov r11, r10
+49 01 cb ; add r11, rcx
+0f 83 13 00 00 00 ; jae 0x4e1 <.text+0x4e1>
+66 49 0f 6e c3 ; movq xmm0, r11
+49 39 ca ; cmp r10, rcx
+0f 82 05 00 00 00 ; jb 0x4e1 <.text+0x4e1>
+f2 41 0f 2a c2 ; cvtsi2sd xmm0, r10d
+66 49 0f 6e c8 ; movq xmm1, r8
+66 49 0f 7e c0 ; movq r8, xmm0
+66 0f 2e c0 ; ucomisd xmm0, xmm0
+0f 8b 0b 00 00 00 ; jnp 0x500 <.text+0x500>
+49 c7 c0 00 00 f8 7f ; mov r8, 0x7ff80000
+49 c1 e0 20 ; shl r8, 0x20
+f2 0f 58 c1 ; addsd xmm0, xmm1
+f2 0f 5c c1 ; subsd xmm0, xmm1
+f2 0f 59 c1 ; mulsd xmm0, xmm1
+f2 0f 5e c8 ; divsd xmm1, xmm0
+f2 44 0f 2c d8 ; cvttsd2si r11d, xmm0
+f2 41 0f 2a d3 ; cvtsi2sd xmm2, r11d
+66 48 0f 7e d1 ; movq rcx, xmm2
+66 48 0f 7e c0 ; movq rax, xmm0
+48 39 c8 ; cmp rax, rcx
+0f 84 1d 00 00 00 ; je 0x54a <.text+0x54a>
+66 0f 2e c0 ; ucomisd xmm0, xmm0
+0f 8a 29 00 00 00 ; jp 0x560 <.text+0x560>
+48 c7 c1 00 00 02 00 ; mov rcx, 0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 01 c8 ; add rax, rcx
+e9 26 00 00 00 ; jmp 0x570 <.text+0x570>
+4c 89 d8 ; mov rax, r11
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx
+e9 10 00 00 00 ; jmp 0x570 <.text+0x570>
+48 c7 c0 00 00 fa 7f ; mov rax, 0x7ffa0000
+48 c1 e0 20 ; shl rax, 0x20
+e9 00 00 00 00 ; jmp 0x570 <.text+0x570>
+66 0f 2e c8 ; ucomisd xmm1, xmm0
+0f 87 00 00 00 00 ; ja 0x57a <.text+0x57a>
+66 0f 2e c8 ; ucomisd xmm1, xmm0
+0f 83 00 00 00 00 ; jae 0x584 <.text+0x584>
+66 0f 2e c1 ; ucomisd xmm0, xmm1
+0f 87 00 00 00 00 ; ja 0x58e <.text+0x58e>
+66 0f 2e c1 ; ucomisd xmm0, xmm1
+0f 83 00 00 00 00 ; jae 0x598 <.text+0x598>
+66 0f 2e c1 ; ucomisd xmm0, xmm1
+0f 8a 06 00 00 00 ; jp 0x5a8 <.text+0x5a8>
+0f 84 00 00 00 00 ; je 0x5a8 <.text+0x5a8>
+4d 89 d3 ; mov r11, r10
+44 0f af d8 ; imul r11d, eax
+0f 80 2a 00 00 00 ; jo 0x5df <.text+0x5df>
+4d 85 db ; test r11, r11
+0f 85 10 00 00 00 ; jne 0x5ce <.text+0x5ce>
+4c 89 d1 ; mov rcx, r10
+48 09 c1 ; or rcx, rax
+48 c1 e1 20 ; shl rcx, 0x20
+0f 88 11 00 00 00 ; js 0x5df <.text+0x5df>
+4c 89 d8 ; mov rax, r11
+48 c7 c1 00 00 fe ff ; mov rcx, -0x20000
+48 c1 e1 20 ; shl rcx, 0x20
+48 09 c8 ; or rax, rcx

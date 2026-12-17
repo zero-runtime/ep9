@@ -35,7 +35,7 @@ const MAKE = {
   holey: () => ['a', , , 'd'],
   empty: () => [],
   grown: () => { const a = []; for (let i = 0; i < 9; i++) a.push(i); a.length = 4; return a; },
-  shrunk: () => { const a = [0.5, 1.5, 2.5, 3.5, 4.5]; a.pop(); return a; },
+  shrunk: () => { const a = [0.5, 1.5, 2.5, 3.5, 4.5]; a.length = 4; return a; },
   far: () => { const a = [1, 2]; a[100000000] = 5; return a; },
   long: () => { const a = [1, 2, 3, 4]; a.length = 3000000000; return a; },
   frozen: () => Object.freeze([1, 2, 3, 4]),

@@ -293,8 +293,11 @@ fn values(dispatch: Dispatch) -> &'static str {
     }
 }
 
+/// Programs, each with its arm.
+type Runs = Vec<((Control, Dispatch), String)>;
+
 /// Each arm with each program.
-fn arms_and_scripts() -> Vec<((Control, Dispatch), String)> {
+fn arms_and_scripts() -> Runs {
     ARMS.into_iter()
         .flat_map(|arm| [(arm, int32_script(FEW_VALUES)), (arm, ic_script())])
         .collect()
@@ -697,7 +700,7 @@ fn r11_facts_are_the_t0_facts() {
 }
 
 /// Rule R11 for each run of `runs`.
-fn facts_are_the_t0_facts(runs: fn() -> Vec<((Control, Dispatch), String)>) {
+fn facts_are_the_t0_facts(runs: fn() -> Runs) {
     for feedback in [Feedback::FULL, Feedback::ICS_ONLY] {
         for ((control, dispatch), src) in runs() {
             let what = format!("{control:?} {}", feedback.name());
@@ -733,7 +736,7 @@ fn s6_scripts_under_gc_stress() {
 }
 
 /// Each run of `runs` with a GC before each allocation and the heap check after it.
-fn under_gc_stress(runs: Vec<((Control, Dispatch), String)>) {
+fn under_gc_stress(runs: Runs) {
     for ((control, dispatch), src) in runs {
         let what = format!("{control:?} under GC stress");
         let want = t0(&src, dispatch, Feedback::FULL);
@@ -793,7 +796,7 @@ fn head_2_scripts() -> Vec<String> {
 }
 
 /// Each arm with each program of head 2.
-fn head_2_runs() -> Vec<((Control, Dispatch), String)> {
+fn head_2_runs() -> Runs {
     ARMS.into_iter()
         .flat_map(|arm| head_2_scripts().into_iter().map(move |src| (arm, src)))
         .collect()
@@ -904,11 +907,13 @@ fn the_head_2_path_is_what_runs() {
                 SLOT,
             ),
             (
-                "a slot 3 contexts up is the family entry",
+                "a slot 4 contexts up is the family entry",
                 "const f = (function () { let a = 1, b = 2; const g = () => a + b;
-                   return (function () { let c = 1; const h = () => c;
-                     return (function () { let d = 1; const i = () => d;
-                       return function f() { let e = 5; const j = () => e; return a; }; })(); })(); })();",
+                   return (function (c) { const h = () => c++;
+                     return (function (d) { const i = () => d++;
+                       return (function (e) { const j = () => e++;
+                         return function f(x) { const k = () => x++; k(); return a; };
+                       })(1); })(1); })(1); })();",
                 "go();",
                 "go(); go();",
                 "1,1",
@@ -920,15 +925,6 @@ fn the_head_2_path_is_what_runs() {
                 "function f(a) { return a === null; }",
                 "go(1);",
                 "go(1); go(null); go('s');",
-                "false,true,false",
-                "true,false,true",
-                FLIP,
-            ),
-            (
-                "an undefined test",
-                "function f(a) { return a === undefined; }",
-                "go(1);",
-                "go(1); go(undefined); go(null);",
                 "false,true,false",
                 "true,false,true",
                 FLIP,

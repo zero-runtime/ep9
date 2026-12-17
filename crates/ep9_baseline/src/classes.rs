@@ -195,8 +195,14 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::TestGreaterThan
         | O::TestLessThanOrEqual
         | O::TestGreaterThanOrEqual => I(NUM),
-        O::TestUndetectable | O::TestNull | O::TestUndefined => I(NONE),
-        O::TestReferenceEqual | O::TestInstanceOf | O::TestIn | O::TestTypeOf => S,
+        O::TestNull => I(NONE),
+        // The front end makes no TestUndetectable and no TestUndefined.
+        O::TestReferenceEqual
+        | O::TestInstanceOf
+        | O::TestIn
+        | O::TestUndetectable
+        | O::TestUndefined
+        | O::TestTypeOf => S,
         // ---- conversions ----
         O::ToNumber | O::ToNumeric => I(Miss::Step),
         O::ToName | O::ToObject | O::ToString | O::ToBoolean => S,

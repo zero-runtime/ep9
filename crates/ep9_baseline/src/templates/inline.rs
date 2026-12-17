@@ -113,12 +113,9 @@ impl Emitter<'_, '_> {
             | O::LdaContextSlot
             | O::LdaImmutableContextSlot
             | O::LdaContextSlotStar => self.context_load(insn, miss)?,
-            O::LogicalNot
-            | O::TestNull
-            | O::TestUndefined
-            | O::TestUndetectable
-            | O::ToBooleanLogicalNot
-            | O::ThrowReferenceErrorIfHole => self.acc_test(insn, miss)?,
+            O::LogicalNot | O::TestNull | O::ToBooleanLogicalNot | O::ThrowReferenceErrorIfHole => {
+                self.acc_test(insn, miss)?
+            }
             O::ToNumeric | O::ToNumber => {
                 self.int32_acc(miss, insn)?;
             }
@@ -337,8 +334,6 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::LdaContextSlotStar,
     Opcode::LogicalNot,
     Opcode::TestNull,
-    Opcode::TestUndefined,
-    Opcode::TestUndetectable,
     Opcode::ToBooleanLogicalNot,
     Opcode::ThrowReferenceErrorIfHole,
     Opcode::ToNumeric,
