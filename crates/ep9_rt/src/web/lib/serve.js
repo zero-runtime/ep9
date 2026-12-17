@@ -23,6 +23,7 @@
 //               ─► other object  ─► it is the result: src/serve.rs waits for it as a promise
 //  settle(token, v)          the value of that promise
 //  failed(token, what, e)    its rejection
+//  serveDefault(fetch, owner, port)   the default-export rule (ep9rt --port)
 //
 // `dispatch`, `settle` and `failed` are reached through K.mods["ep9:serve"], so user code can
 // call them: a token that is no token is a TypeError of the host functions.
@@ -108,11 +109,17 @@
     return v;
   }
 
-  // A server that listens, with checked options: its port.
+  // A server that listens, with checked options: { id, port }.
   function start(fetch, owner, port, hostname, maxBody, headerMs, idleMs) {
     const s = n.listen(port, hostname, maxBody, headerMs, idleMs);
     servers[s.id] = { __proto__: null, fetch, owner };
     return s;
+  }
+
+  // The default-export rule (K.serveMain of src/serve.rs): `owner` is the default export, `fetch`
+  // its function. It gives the real port.
+  function serveDefault(fetch, owner, port) {
+    return start(fetch, owner, port, '127.0.0.1', 1048576, 60000, 5000).port;
   }
 
   const Ep9 = {
@@ -142,5 +149,5 @@
     },
   };
 
-  return { __proto__: null, Ep9, dispatch, settle, failed };
+  return { __proto__: null, Ep9, dispatch, settle, failed, serveDefault };
 });

@@ -835,6 +835,43 @@ fn global_ep9<'s>(
     global_value(cx, &args, "Ep9", RECORD)
 }
 
+/// The bootstrap of a runtime with the default-export rule (`RuntimeOptions::port`): `K.serveMain`,
+/// which the entry wrapper calls with the namespace of the entry (`module::wrap_source`).
+pub(crate) fn install_main<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, port: u16) -> JsResult<()> {
+    let f = cx.new_builtin_closure(serve_main, "", 1, Local::int32(i32::from(port)));
+    keep::set_serve_main(cx, k, f)
+}
+
+/// `K.serveMain(ns)` (closure data: the port): serves the default export if it is an object or a
+/// function with a `fetch` function, and prints where. Any other module is a plain run.
+fn serve_main<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let port = cx.closure_data(args.callee());
+    let Some(ns) = args.get(0).as_object() else {
+        return Err(cx.throw_type_error("ep9_rt: K.serveMain needs a module namespace"));
+    };
+    let app = cx.get(ns, "default")?;
+    let Some(owner) = app.as_object() else {
+        return Ok(Local::undefined());
+    };
+    let fetch = cx.get(owner, "fetch")?;
+    if !fetch.is_callable() {
+        return Ok(Local::undefined());
+    }
+    let k = keep::of_global(cx)?;
+    let start = entry(cx, k, "serveDefault")?;
+    let port = cx.call(start, Local::undefined(), &[fetch, app, port])?;
+    let port = cx.to_rust_string(port)?;
+    shared(cx)?
+        .out
+        .error_line(&format!("ep9rt: listening on http://127.0.0.1:{port}"));
+    Ok(Local::undefined())
+}
+
 /// The host functions of `lib/serve.js`: name, `length`, function.
 const TABLE: [(&str, u32, HostFn); 4] = [
     ("listen", 5, host_listen),

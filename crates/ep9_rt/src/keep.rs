@@ -9,6 +9,8 @@
 //!    K.main   the promise of a module entry
 //!    K.cjs    file name ─► module object    the require cache (node's `require.cache`; stage 2)
 //!    K.mainModule                           the module object of a CommonJS entry (`require.main`)
+//!    K.serveMain  a host function           the default-export rule (serve.rs); only with
+//!                                           `RuntimeOptions::port`
 //!    K.json   JSON.parse at the bootstrap   the JSON loader of `require` (user code may change
 //!                                           the global JSON later)
 //!    K.req    a host function               the CommonJS loader of the `import` facade (cjs.rs)
@@ -29,7 +31,9 @@
     clippy::unreachable
 )]
 
-use ep9_vm::{Args, Cx, JsArray, JsObject, JsResult, Local, PromiseState, PropertyDescriptor};
+use ep9_vm::{
+    Args, Cx, JsArray, JsFunction, JsObject, JsResult, Local, PromiseState, PropertyDescriptor,
+};
 
 /// The `Symbol.for` key of `K`.
 const KEY: &str = "ep9.rt";
@@ -338,6 +342,16 @@ pub(crate) fn set_main_module<'s>(
     module: Local<'s, JsObject>,
 ) -> JsResult<()> {
     cx.set(k, "mainModule", module, true)?;
+    Ok(())
+}
+
+/// `K.serveMain = f` (the bootstrap of a runtime with the default-export rule).
+pub(crate) fn set_serve_main<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    f: Local<'s, JsFunction>,
+) -> JsResult<()> {
+    cx.create_data_property_or_throw(k, "serveMain", f)?;
     Ok(())
 }
 

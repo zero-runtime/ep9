@@ -13,7 +13,7 @@
 //! the test). Under GC stress all are 3 times longer.
 
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -25,6 +25,10 @@ const LIFE: Duration = Duration::from_secs(120);
 
 fn programs() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hono/serve")
+}
+
+fn file(program: &str) -> String {
+    programs().join(program).display().to_string()
 }
 
 /// How a case runs: plain, or with a collection before every n-th allocation.
@@ -86,16 +90,13 @@ struct Server {
 }
 
 impl Server {
-    /// Starts `ep9rt <flags> <program> <args>` and waits for its port: the number behind `mark`
-    /// in one of its outputs.
-    fn spawn(mode: Mode, flags: &[&str], program: &str, args: &[&str], mark: &str) -> Server {
+    /// Starts `ep9rt <args>`.
+    fn spawn(mode: Mode, args: &[&str]) -> Server {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ep9rt"));
         if let Some(n) = mode.gc_stress {
             cmd.arg(format!("--gc-stress={n}"));
         }
         let mut child = cmd
-            .args(flags)
-            .arg(programs().join(program))
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -113,34 +114,42 @@ impl Server {
                 let _ = kill.lock().unwrap_or_else(PoisonError::into_inner).kill();
             }
         });
-        let mut server = Server {
+        Server {
             child,
             out,
             err,
             _life: life,
             port: 0,
             mode,
-        };
+        }
+    }
+
+    /// Waits for the port: the number behind `mark` in one of the outputs.
+    fn listening(mut self, mark: &str) -> Server {
         let t0 = Instant::now();
-        server.port = loop {
-            let both = format!("{}{}", text_of(&server.out.0), text_of(&server.err.0));
+        self.port = loop {
+            let both = format!("{}{}", text_of(&self.out.0), text_of(&self.err.0));
             if let Some((_, rest)) = both.split_once(mark)
                 && let Some((port, _)) = rest.split_once('\n')
             {
                 break port.trim().parse().expect("a port");
             }
-            let ended = server.exited();
+            let ended = self.exited();
             assert!(
-                ended.is_none() && t0.elapsed() < START * mode.scale(),
+                ended.is_none() && t0.elapsed() < START * self.mode.scale(),
                 "no listening line: exit {ended:?}\n{both}"
             );
             std::thread::sleep(Duration::from_millis(2));
         };
-        server
+        self
     }
 
+    /// Starts the server program `program` of `tests/hono/serve/`.
     fn start(mode: Mode, program: &str, args: &[&str]) -> Server {
-        Server::spawn(mode, &[], program, args, "listening ")
+        let file = file(program);
+        let mut all = vec![file.as_str()];
+        all.extend(args);
+        Server::spawn(mode, &all).listening("listening ")
     }
 
     fn routes() -> Server {
@@ -1072,6 +1081,109 @@ fn clean_stop(mode: Mode) {
 #[test]
 fn e16_a_clean_stop() {
     clean_stop(PLAIN);
+}
+
+// ---- the default-export rule (E17) -------------------------------------------------------------
+
+#[test]
+fn e17_the_default_export_rule() {
+    for (program, flags, want, printed) in [
+        ("default-hono.mjs", &["--port", "0"][..], "from hono", ""),
+        (
+            "default-object.mjs",
+            &["--port=0"][..],
+            "the object 1",
+            "the entry ran\n",
+        ),
+        (
+            "default-function.mjs",
+            &["--port", "0", "--module"][..],
+            "stopping",
+            "",
+        ),
+    ] {
+        let file = file(program);
+        let mut args = flags.to_vec();
+        args.push(&file);
+        let s = Server::spawn(PLAIN, &args).listening("listening on http://127.0.0.1:");
+        assert_eq!(s.get("/").text(), want, "{program}");
+        let line = format!("ep9rt: listening on http://127.0.0.1:{}\n", s.port);
+        let end = s.stop();
+        assert_eq!(
+            (end.stdout.as_str(), end.stderr),
+            (printed, line),
+            "{program}"
+        );
+    }
+}
+
+/// A program or a command line with no rule is a plain run.
+#[test]
+fn e17_plain_runs() {
+    let cases = [
+        // No --port.
+        (vec![file("default-hono.mjs")], ""),
+        // No default export with a fetch function; a CommonJS file; -e code.
+        (
+            vec!["--port=0".into(), file("default-none.mjs")],
+            "a plain run\n",
+        ),
+        (
+            vec!["--port=0".into(), file("default-common.cjs")],
+            "a plain run\n",
+        ),
+        (
+            vec![
+                "--port=0".into(),
+                "--module".into(),
+                "-e".into(),
+                "export default { fetch() {} }; print('a plain run');".into(),
+            ],
+            "a plain run\n",
+        ),
+        // Behind the file, --port is the program's.
+        (
+            vec![file("default-none.mjs"), "--port=0".into()],
+            "a plain run\n",
+        ),
+    ];
+    for (args, out) in cases {
+        let args = args.iter().map(String::as_str).collect::<Vec<&str>>();
+        let end = Server::spawn(PLAIN, &args).end();
+        assert_eq!(
+            (end.code, end.stdout.as_str(), end.stderr.as_str()),
+            (Some(0), out, ""),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn e17_a_bad_port() {
+    let app = file("default-hono.mjs");
+    for args in [
+        vec!["--port"],
+        vec!["--port", "x", &app],
+        vec!["--port=", &app],
+        vec!["--port=65536", &app],
+        vec!["--port=+1", &app],
+        vec!["--port", "-1", &app],
+    ] {
+        let end = Server::spawn(PLAIN, &args).end();
+        assert_eq!(end.code, Some(2), "{args:?}\n{}", end.stderr);
+        assert!(end.stderr.contains("--port"), "{}", end.stderr);
+    }
+    // A port in use is an error of the program.
+    let taken = TcpListener::bind(("127.0.0.1", 0)).expect("a port");
+    let port = taken.local_addr().expect("an address").port().to_string();
+    let end = Server::spawn(PLAIN, &["--port", &port, &app]).end();
+    assert_eq!(end.code, Some(1), "{}", end.stderr);
+    assert!(
+        end.stderr
+            .contains("Uncaught Error: listen EADDRINUSE: address already in use 127.0.0.1:"),
+        "{}",
+        end.stderr
+    );
 }
 
 // ---- the bench app (E20, E21) ------------------------------------------------------------------
