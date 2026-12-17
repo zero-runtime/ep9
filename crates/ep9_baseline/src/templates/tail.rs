@@ -24,15 +24,13 @@ use crate::translate::{CallSite, OFF_IN_REGISTER};
 impl Emitter<'_, '_> {
     /// Goes to the tail for the instruction at `off`.
     pub(super) fn jump_to_tail(&mut self, off: u32) -> Result<(), Refusal> {
-        let l = self.req.layout;
-        self.ops.ld(R::Acc, Base::Cx, i64::from(l.cx_out_acc))?;
-        if self.threaded() {
-            let state = self.new_label();
-            self.ops.jnz(R::Acc, state)?;
-            self.throw_seam(off)?;
-            self.ops.bind(state)?;
-        }
-        Ok(self.leave(off)?)
+        let tail = match self.tail {
+            Some(l) => l,
+            None => *self.tail.insert(self.ops.asm().new_label()),
+        };
+        self.ops.set_off(off)?;
+        self.tail_jumps.push((self.ops.asm().offset(), off));
+        Ok(self.ops.jmp(tail)?)
     }
 
     /// The tail, if a site jumps to it.

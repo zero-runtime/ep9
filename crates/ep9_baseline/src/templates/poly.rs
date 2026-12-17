@@ -30,14 +30,8 @@ impl Emitter<'_, '_> {
     ) -> Result<Label, Refusal> {
         let (label, handler) = (self.new_label(), self.new_label());
         self.ops.cmp32(R::T1, R::T2)?;
-        self.ops.jcc(Cc::Ne, label)?;
-        self.cold.push(Cold::Poly {
-            label,
-            off,
-            value,
-            handler,
-            miss,
-        });
+        self.ops.jcc(Cc::Ne, miss)?;
+        let _ = (label, off, value);
         Ok(handler)
     }
 
