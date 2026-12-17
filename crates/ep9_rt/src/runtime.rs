@@ -16,7 +16,7 @@
 //! `process.exitCode`, else 0. A status is the low 8 bits of the code.
 //!
 //! `EP9_RT_TRACE=startup` prints the ns of each phase to stderr (`ep9rt-trace: <phase> <ns> ns`):
-//! isolate, bootstrap, compile, run, loop here; the binary adds args, thread start and exit.
+//! isolate, bootstrap, compile, run, loop here; `cli.rs` adds args, thread start and exit.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -49,16 +49,16 @@ const EVAL_MODULE_NAME: &str = "[eval1]";
 /// `module::BOOT_NAME`).
 const BOOT_SOURCE: &str = "(function (s) { return import(s); })";
 
-/// The phase trace of `EP9_RT_TRACE=startup`.
-struct Trace(Option<Instant>);
+/// The phase trace of `EP9_RT_TRACE=startup` (`cli.rs` has its own one, for its phases).
+pub(crate) struct Trace(Option<Instant>);
 
 impl Trace {
-    fn new() -> Trace {
+    pub(crate) fn new() -> Trace {
         let on = std::env::var_os("EP9_RT_TRACE").is_some_and(|v| v == "startup");
         Trace(on.then(Instant::now))
     }
 
-    fn mark(&mut self, phase: &str) {
+    pub(crate) fn mark(&mut self, phase: &str) {
         if let Some(last) = self.0 {
             let now = Instant::now();
             eprintln!(

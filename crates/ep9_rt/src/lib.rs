@@ -21,6 +21,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod cli;
 mod clone;
 mod error;
 mod globals;
