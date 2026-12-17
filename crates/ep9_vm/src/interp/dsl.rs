@@ -2291,7 +2291,7 @@ pub(crate) unsafe fn step_call_record(
 // At the end of the file, so no cited line moves.
 
 /// [`count_step`], and in a `tier-stats` build 1 more at the IC state that a named load, store
-/// or define finds at its site ([`crate::ic::named_state`]), also behind a prefix: the state
+/// or define finds at its site (`ic::named_state`), also behind a prefix: the state
 /// before the step runs.
 ///
 /// # Safety
