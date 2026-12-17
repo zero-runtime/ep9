@@ -18,6 +18,7 @@ const late = new Promise((resolve) => {
 const kept = new Response('once');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const big = 'abcdefghijklmnop'.repeat(4 << 16); // 4 MiB
+let bigs = 0;
 
 const routes = {
   __proto__: null,
@@ -81,7 +82,11 @@ const routes = {
   '/hold': () => new Promise((resolve) => held.push(resolve)),
   '/held': () => new Response(String(held.length)),
   '/release': () => new Response(String(release())),
-  '/big': () => new Response(big),
+  '/big': (req, url) => {
+    bigs++;
+    return new Response(big.repeat(Number(url.search.slice(1)) || 1));
+  },
+  '/bigs': () => new Response(String(bigs)),
   '/stop': () => {
     server.stop();
     server.stop();
@@ -134,6 +139,7 @@ const routes = {
 
   // Response forms (E19).
   '/null': () => new Response(null),
+  '/null-length': (req, url) => new Response(null, { headers: { 'content-length': url.search.slice(1) } }),
   '/empty': () => new Response(''),
   '/utf8': () => new Response('h\u00e9 \u20ac \u{1f600} \ud800'),
   '/latin1-body': () => new Response('caf\u00e9'),

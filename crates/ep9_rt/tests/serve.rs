@@ -547,6 +547,33 @@ fn e5_head_and_e6_not_found() {
     s.stop_clean();
 }
 
+/// A HEAD request to a route that gives a null body (hono answers each GET route so): the length of
+/// the GET answer is not known, so there is no length line (RFC 9110 8.6); a length that the handler
+/// sets goes out.
+#[test]
+#[ignore = "fails until its fix: the review of W4-4, finding A-F5"]
+fn e5_head_of_a_null_body() {
+    let s = Server::routes();
+    let mut c = s.connect();
+    for (path, head, get) in [
+        ("/null", None, Some("0")),
+        ("/null-length?123", Some("123"), Some("0")),
+        ("/null-length?1x", None, Some("0")),
+        ("/empty", Some("0"), Some("0")),
+        ("/204", None, None),
+        ("/304", None, None),
+    ] {
+        c.send(format!("HEAD {path} HTTP/1.1\r\nHost: h\r\n\r\n"));
+        let a = c.read_answer(true);
+        assert_eq!(a.header("content-length"), head, "HEAD {path}: {a:?}");
+        assert_eq!(a.header("connection"), None, "HEAD {path}");
+        let a = c.get(path);
+        assert_eq!(a.header("content-length"), get, "GET {path}");
+    }
+    drop(c);
+    s.stop_clean();
+}
+
 fn async_handlers(mode: Mode) {
     let s = Server::start(mode, "routes.mjs");
     let mut c = s.connect();
@@ -696,6 +723,25 @@ fn e11_a_client_that_closes_early() {
     s.stop_clean();
 }
 
+/// Clients that leave while their handler waits for ever: the server sees it, so nothing of them is
+/// left and the process ends after `stop()`.
+#[test]
+#[ignore = "fails until its fix: the review of W4-4, finding A-F1"]
+fn e11_clients_that_leave_while_their_handler_waits() {
+    let s = Server::routes();
+    let gone = (0..20)
+        .map(|_| {
+            let mut c = s.connect();
+            c.send("GET /hold HTTP/1.1\r\nHost: h\r\n\r\n");
+            c
+        })
+        .collect::<Vec<Client>>();
+    let mut d = s.connect();
+    while d.get("/held").text() != "20" {}
+    drop((gone, d));
+    s.stop_clean();
+}
+
 #[test]
 fn e12_a_slow_client() {
     let s = Server::routes();
@@ -715,6 +761,55 @@ fn e12_a_slow_client() {
             .chunks(16)
             .all(|part| part == b"abcdefghijklmnop".as_slice())
     );
+    assert_eq!(c.get("/hi").text(), "Hi");
+    drop((c, d));
+    s.stop_clean();
+}
+
+/// The idle timer does not run while an answer is sent: a client that reads late gets all bytes, and
+/// the answer of the request that it sent in the meantime.
+#[test]
+#[ignore = "fails until its fix: the review of W4-4, finding A-F2"]
+fn e12_the_idle_timer_starts_after_the_last_byte() {
+    let s = Server::with_options(PLAIN, "routes.mjs", "{\"idleTimeoutMs\":400}");
+    let mut c = s.connect();
+    c.send("GET /big?2 HTTP/1.1\r\nHost: h\r\n\r\n");
+    while s.get("/bigs").text() != "1" {}
+    // The server does not read this one yet: it has bytes to send.
+    c.send("GET /hi HTTP/1.1\r\nHost: h\r\n\r\n");
+    // 3 times the idle timeout with no read.
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(c.answer().body.len(), 8 << 20);
+    assert_eq!(c.answer().text(), "Hi");
+    // Then it does run.
+    c.at_eof();
+    s.stop_clean();
+}
+
+/// A pipelined request waits until the answers before it left: a client that does not read cannot
+/// fill the memory of the server.
+#[test]
+#[ignore = "fails until its fix: the review of W4-4, finding A-F4"]
+fn e12_pipelined_requests_wait_for_the_reader() {
+    const COUNT: usize = 24;
+    let s = Server::routes();
+    let mut c = s.connect();
+    c.send("GET /big HTTP/1.1\r\nHost: h\r\n\r\n".repeat(COUNT));
+    let mut d = s.connect();
+    while d.get("/bigs").text() == "0" {}
+    // Time for many more turns.
+    for _ in 0..200 {
+        d.get("/hi");
+    }
+    let ran = d.get("/bigs").text().parse::<usize>().expect("a number");
+    assert!(
+        ran <= 8,
+        "{ran} of {COUNT} handlers of 4 MiB ran with no read"
+    );
+    for i in 0..COUNT {
+        assert_eq!(c.answer().body.len(), 4 << 20, "answer {i}");
+    }
+    assert_eq!(d.get("/bigs").text(), COUNT.to_string());
     assert_eq!(c.get("/hi").text(), "Hi");
     drop((c, d));
     s.stop_clean();
@@ -949,6 +1044,32 @@ fn e13_limits() {
     s.stop_clean();
 }
 
+/// A client that writes its whole body, and only then reads, gets the refusal and a clean end: the
+/// server does not reset the connection.
+#[test]
+#[ignore = "fails until its fix: the review of W4-4, finding A-F3"]
+fn e13_a_refusal_reaches_a_client_that_sends_its_body() {
+    let s = Server::routes();
+    let body = vec![b'x'; 3 << 20];
+    let lengths = format!("Content-Length: {}\r\n\r\n", body.len());
+    let chunks = format!("Transfer-Encoding: chunked\r\n\r\n{:x}\r\n", body.len());
+    for i in 0..5 {
+        for framing in [&lengths, &chunks] {
+            let mut c = s.connect();
+            c.send(format!("POST /text HTTP/1.1\r\nHost: h\r\n{framing}"));
+            c.send(&body);
+            let mut got = Vec::new();
+            c.s.read_to_end(&mut got)
+                .unwrap_or_else(|e| panic!("{i} {framing:?}: no clean end: {e}"));
+            assert_eq!(
+                latin1(&got),
+                "HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\n\r\n"
+            );
+        }
+    }
+    s.stop_clean();
+}
+
 #[test]
 fn e13_the_body_cap_option() {
     let s = Server::with_options(PLAIN, "routes.mjs", "{\"maxBodyBytes\":10}");
@@ -1088,6 +1209,30 @@ fn clean_stop(mode: Mode) {
 #[test]
 fn e16_a_clean_stop() {
     clean_stop(PLAIN);
+}
+
+/// `stop()` lets a request that is half read come to its end: its answer says `Connection: close`.
+#[test]
+#[ignore = "fails until its fix: the review of W4-4, finding A-F6"]
+fn e16_a_half_read_request_is_answered_after_stop() {
+    let s = Server::routes();
+    let mut body = s.connect();
+    body.send("POST /text HTTP/1.1\r\nHost: h\r\nContent-Length: 10\r\n\r\nhello");
+    let mut head = s.connect();
+    head.send("GET /hi HT");
+    let mut d = s.connect();
+    assert_eq!(d.get("/hi").text(), "Hi");
+    assert_eq!(d.get("/stop").text(), "stopping");
+    d.at_eof();
+    body.send("world");
+    head.send("TP/1.1\r\nHost: h\r\n\r\n");
+    for (mut c, want) in [(body, "helloworld"), (head, "Hi")] {
+        let a = c.answer();
+        assert_eq!((a.text(), a.header("connection")), (want, Some("close")));
+        c.at_eof();
+    }
+    let end = s.end();
+    assert_eq!((end.code, end.stderr.as_str()), (Some(0), ""));
 }
 
 // ---- the default-export rule (E17) -------------------------------------------------------------
