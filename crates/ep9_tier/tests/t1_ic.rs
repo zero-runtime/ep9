@@ -1766,9 +1766,9 @@ fn head_3b_dead_cases_of_a_poly_site() {
     guarded(|| under_gc_stress(ARMS.map(|arm| (arm, src.to_string())).to_vec()));
 }
 
-/// The length loads, with the control `ic_bias`: an inline length is 8 more. Each string kind
-/// (1 byte, 2 bytes, a rope, a slice), an Array, a length that is a double, and the receivers
-/// that miss.
+/// The length loads, with the control `ic_bias`: an inline length is 8 more. Strings (1 byte, 2
+/// bytes, a rope, the rope after its flattening), an Array, a length that is a double, and the
+/// receivers that miss.
 #[test]
 fn head_3b_length_loads() {
     let rows = [
@@ -1778,9 +1778,9 @@ fn head_3b_length_loads() {
             "2,9,8,9,3000000000,3000000000.000004",
         ),
         (
-            "go('abc'); go('\\u1234x'); go(''); let r = 'ab'; for (let i = 0; i < 6; i++) r += r; go(r); go(r.slice(3, 99));",
-            "3,2,0,128,96",
-            "3,10,8,136,104",
+            "go('abc'); go('\\u1234x'); go(''); let r = 'ab'; for (let i = 0; i < 6; i++) r += r; go(r); r[0]; go(r);",
+            "3,2,0,128,128",
+            "3,10,8,136,136",
         ),
         (
             "go('abc'); go(Symbol('q')); go('ab'); go(5); go(null); go('a');",
