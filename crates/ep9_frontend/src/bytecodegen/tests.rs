@@ -3743,3 +3743,162 @@ fn literal_with_100k_keys() {
     let took = start.elapsed();
     assert!(took.as_secs() < 120, "100,000 keys took {took:?}");
 }
+
+// ---- Module records: requests and re-exports by name (module.rs) ----
+
+fn module_records(src: &str) -> ep9_bytecode::ModuleRecords<String> {
+    let unit = compile_module(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let unit = unit.unit();
+    unit.module_records
+        .clone()
+        .expect("a module unit")
+        .map_strings(|s| String::from_utf16_lossy(&unit.string(s).to_utf16()))
+}
+
+/// One ModuleRequest Record per module, in the order of the first statement that names it, and
+/// each later statement finds its index.
+#[test]
+fn module_requests_of_many_modules() {
+    const N: usize = 1_000;
+    let mut src = String::new();
+    for i in 0..N {
+        writeln!(src, "import i{i} from './m{i}.mjs';").unwrap();
+    }
+    for i in (0..N).rev() {
+        writeln!(src, "export {{x as e{i}}} from './m{i}.mjs';").unwrap();
+        writeln!(src, "export * from './m{i}.mjs';").unwrap();
+    }
+    let r = module_records(&src);
+    let requests: Vec<&str> = r
+        .requested_modules
+        .iter()
+        .map(|m| m.specifier.as_str())
+        .collect();
+    let expected: Vec<String> = (0..N).map(|i| format!("./m{i}.mjs")).collect();
+    assert_eq!(requests, expected);
+    assert!(r.requested_modules.iter().all(|m| m.attributes.is_empty()));
+    let imports: Vec<u32> = r.import_entries.iter().map(|e| e.module_request).collect();
+    assert_eq!(imports, (0..N as u32).collect::<Vec<_>>());
+    let down: Vec<u32> = (0..N as u32).rev().collect();
+    assert_eq!(r.star_export_entries, down);
+    let indirect: Vec<u32> = r
+        .indirect_export_entries
+        .iter()
+        .map(|e| e.module_request)
+        .collect();
+    assert_eq!(indirect, down);
+}
+
+/// ModuleRequestsEqual (§16.2.1.3.1) compares the specifier and the attributes; the order of
+/// the attributes in the source does not count.
+#[test]
+fn module_requests_with_attributes() {
+    let r = module_records(
+        "import a from 'm' with { type: 'json' }; \
+         import b from 'm'; \
+         import c from 'm' with { type: 'css' }; \
+         import d from 'm' with { 'type': 'json' }; \
+         export * from 'm' with { x: '1', y: '2' }; \
+         import e from 'm' with { y: '2', x: '1' }; \
+         import f from 'm' with { y: '1', x: '2' }; \
+         import g from 'm' with {}; \
+         import h from 'n' with { type: 'json' };",
+    );
+    let requests: Vec<String> = r
+        .requested_modules
+        .iter()
+        .map(|m| {
+            let list: Vec<String> = m
+                .attributes
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            format!("{} {}", m.specifier, list.join(","))
+        })
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            "m type=json",
+            "m ",
+            "m type=css",
+            "m x=1,y=2",
+            "m x=2,y=1",
+            "n type=json"
+        ]
+    );
+    let imports: Vec<(&str, u32)> = r
+        .import_entries
+        .iter()
+        .map(|e| (e.local_name.as_str(), e.module_request))
+        .collect();
+    assert_eq!(
+        imports,
+        [
+            ("a", 0),
+            ("b", 1),
+            ("c", 2),
+            ("d", 0),
+            ("e", 3),
+            ("f", 4),
+            ("g", 1),
+            ("h", 5)
+        ]
+    );
+    assert_eq!(r.star_export_entries, [3]);
+}
+
+/// ParseModule step 10.a.ii: an export of an imported name is an indirect entry with the
+/// module and the name of its import; an export of a namespace object or of a local binding is
+/// a local entry.
+#[test]
+fn module_requests_of_exported_imports() {
+    use ep9_bytecode::ExportImportName as E;
+    let r = module_records(
+        "export { l, l as l2, d, ns, v, s as default }; \
+         import d, { n as l, 'a b' as s } from 'm'; \
+         import * as ns from 'n'; \
+         import other, { n as l3 } from 'o'; \
+         export { l3, other }; \
+         export { default as q } from 'm'; \
+         export * as all from 'p'; \
+         var v;",
+    );
+    let name = |n: &str| E::Name(n.to_owned());
+    let indirect: Vec<(&str, u32, E<String>)> = r
+        .indirect_export_entries
+        .iter()
+        .map(|e| {
+            (
+                e.export_name.as_str(),
+                e.module_request,
+                e.import_name.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        indirect,
+        [
+            ("l", 0, name("n")),
+            ("l2", 0, name("n")),
+            ("d", 0, name("default")),
+            ("default", 0, name("a b")),
+            ("l3", 2, name("n")),
+            ("other", 2, name("default")),
+            ("q", 0, name("default")),
+            ("all", 3, E::All),
+        ]
+    );
+    let local: Vec<(&str, &str)> = r
+        .local_export_entries
+        .iter()
+        .map(|e| (e.export_name.as_str(), e.local_name.as_str()))
+        .collect();
+    assert_eq!(local, [("ns", "ns"), ("v", "v")]);
+    // The local entry of a namespace object names the cell of its import.
+    let import = r.import_entries.iter().find(|e| e.local_name == "ns");
+    assert_eq!(
+        r.local_export_entries[0].cell,
+        import.expect("ns is imported").cell
+    );
+}
