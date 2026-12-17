@@ -480,6 +480,10 @@ fn set_named_miss(
     let pre = vector
         .filter(|&vec| !known && !ic::skip_miss(vec, slot, o))
         .and_then(|_| ic::store_pre(rt, o, key, define));
+    // The store is a GC point, and an add that moves `o` to dictionary mode drops the shape in
+    // `pre`. The optimizer may keep only its 32-bit id, which the conservative scan does not see:
+    // the 2 holds keep the full address on the stack.
+    core::hint::black_box(&pre);
     let r = if define {
         define_checked(cx, o, key, v, false)
     } else {
@@ -491,6 +495,7 @@ fn set_named_miss(
     {
         ic::record(rt, vec, slot, c);
     }
+    core::hint::black_box(&pre);
     ret(r.map(|()| v))
 }
 
