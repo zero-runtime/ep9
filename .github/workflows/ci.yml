@@ -319,7 +319,7 @@ jobs:
         with:
           node-version: '24.22.1'
       - { name: Run cargo build --workspace --all-targets --locked, run: cargo --config .github/ci-debug-fast.toml build --workspace --all-targets --exclude ep9_builtins --features ep9_vm/fastdiff-hits --locked } # the name m0-exit reads; ci-debug-fast.toml: the engine crates with optimization and all debug checks (CI-TIME); ep9_builtins: the builtins job builds and runs its tests; ep9_vm/fastdiff-hits: its dev-dependency turned it on here before
-      - { name: Run cargo test --workspace --locked, run: cargo --config .github/ci-debug-fast.toml test --workspace --exclude ep9_builtins --exclude xtask --features ep9_vm/fastdiff-hits --locked -- --skip tests::json_members::json_members_reads_the_object_again_after_each_callback } # --skip: an open engine bug that only optimized builds show (CI-TIME-JSONM, row CI-TIME-1 of docs/decisions-log.md); the test runs at opt-level 0 in the builtins job; take the --skip out with the engine fix. The name m0-exit and m1-exit read; ep9_builtins and xtask: the builtins job (CI-BUILDTEST-SHARD, CI-TIME); the profile and the features: those of the build step above; what still runs at opt-level 0: the list in the builtins job
+      - { name: Run cargo test --workspace --locked, run: 'cargo --config .github/ci-debug-fast.toml test --workspace --exclude ep9_builtins --exclude xtask --features ep9_vm/fastdiff-hits --locked -- --skip tests::json_members::json_members_reads_the_object_again_after_each_callback' } # in quotes: an old YAML reader refuses the "::" of a plain value in { }. --skip: an open engine bug that only optimized builds show (CI-TIME-JSONM, row CI-TIME-1 of docs/decisions-log.md); the test runs at opt-level 0 in the builtins job; take the --skip out with the engine fix. The name m0-exit and m1-exit read; ep9_builtins and xtask: the builtins job (CI-BUILDTEST-SHARD, CI-TIME); the profile and the features: those of the build step above; what still runs at opt-level 0: the list in the builtins job
       # Spike B's native entry (plan M0 month 2, D21): the ep9_vm `spike-native` tests run
       # native code on every target, Windows x64 included (crates/ep9_vm/src/tests/native.rs).
       # The feature is never in the ep9 graph (dep-guards check 11), so it gets its own build.
@@ -446,8 +446,8 @@ jobs:
       - id: bench
         if: ${{ !cancelled() }}
         run: bash scripts/sync-bench.sh bench-octane bench-v8v7 bench-jetstream
-      # Exit 1 on a regression vs expectations/test262-parse.<host-triple>.txt.
-      - name: test262 parse
+      - name: test262 parse # exit 1 on a regression vs expectations/test262-parse.<host-triple>.txt
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: cargo build --release --locked -p ep9_test262 && cp "target/release/ep9-test262${{ runner.os == 'Windows' && '.exe' || '' }}" "$RUNNER_TEMP/" && "$RUNNER_TEMP/ep9-test262" parse --json test262-parse.json # the runner is built once, here; the exec steps run this copy (CI-TIME): `cargo run` linked it again for each step (build.rs reads git), and the no-jit build below writes the same path
       # RX1 parse equality (plan v12 section 7.2, M7-P4 RX1-0): ep9_rx1 parses every regexp of
       # the test262 RegExp sources as RX0 (regress) does, with the named list of known
