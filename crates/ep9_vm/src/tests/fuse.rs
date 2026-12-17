@@ -1411,8 +1411,9 @@ fn an_index_key_on_an_initial_prototype_pops_both_fuses_in_every_realm() {
 }
 
 /// A Proxy that becomes a prototype pops fuse 6 alone. An index key on a prototype that is not
-/// an initial one then changes nothing; one on an initial prototype (of either realm, from
-/// either realm: [`WHO`]) still pops fuse 11.
+/// an initial one then changes nothing, and it searches the list of initial prototypes only for
+/// an object that can be one by its own prototype (`fuse::KEY_SEARCHES`); one on an initial
+/// prototype (of either realm, from either realm: [`WHO`]) still pops fuse 11.
 #[test]
 fn the_initial_fuse_pops_after_the_wide_one() {
     for id in INITIAL {
@@ -1431,9 +1432,23 @@ fn the_initial_fuse_pops_after_the_wide_one() {
                         way_routed_prototype(cx.inner());
                         let rt: &Runtime = cx.inner().rt();
                         assert_words(rt, &both, &popped_words(), "a proxy");
-                        let p = object::new_plain_object(rt);
-                        let _child = object::new_object(rt, p);
-                        assert!(object::element_set(rt, p, 0, int(1)));
+                        let searches = || crate::fuse::KEY_SEARCHES.with(|c| c.replace(0));
+                        searches();
+                        // A plain object, an object under it, an array; then one under null.
+                        let plain = object::new_plain_object(rt);
+                        let below = object::new_object(rt, plain);
+                        let list = object::new_array(rt, 0);
+                        let bare = object::new_object(rt, NULL);
+                        for (p, want) in [(plain, 0), (below, 0), (list, 0), (bare, 1)] {
+                            let _child = object::new_object(rt, p);
+                            let set = if p == list {
+                                object::array_set
+                            } else {
+                                object::element_set
+                            };
+                            assert!(set(rt, p, 0, int(1)));
+                            assert_eq!(searches(), want, "searches of the list");
+                        }
                         assert_words(rt, &both, &popped_words(), "another prototype");
                         let code = CodeHandle::new();
                         let f = FuseRef::Static(NO_ELEMENTS_INITIAL_PROTOTYPES);

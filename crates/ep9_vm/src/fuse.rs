@@ -1150,8 +1150,19 @@ fn pop_no_elements_now(rt: &Runtime, o: u64) {
     if n.all.intact() {
         rt.fuses.pop(rt, FuseRef::Static(NO_ELEMENTS_PROTOTYPES));
     }
-    if n.initial.intact() && n.is_initial(rt, o) {
-        pop_initial(rt);
+    if n.initial.intact() {
+        if may_be_initial(o) {
+            #[cfg(test)]
+            KEY_SEARCHES.with(|c| c.set(c.get() + 1));
+            if n.is_initial(rt, o) {
+                pop_initial(rt);
+            }
+        } else {
+            debug_assert!(
+                !n.is_initial(rt, o),
+                "an initial prototype that `may_be_initial` misses"
+            );
+        }
     }
     n.live.set(n.all.intact() || n.initial.intact());
 }
@@ -1304,6 +1315,23 @@ pub(crate) fn no_index_key_from(rt: &Runtime, p: u64) -> bool {
         "the chain above an initial prototype"
     );
     yes
+}
+
+/// While [`NO_ELEMENTS_INITIAL_PROTOTYPES`] is intact: false only for an object that is no
+/// initial prototype, so [`pop_no_elements`] does not search the list (2 handles per realm) for
+/// it. An initial `%Object.prototype%` is under null and an initial `%Array.prototype%` is an
+/// Array under an object that is not an Array (`realm::init_core`), and a change of either
+/// `[[Prototype]]` pops the fuse first ([`note_initial_set_proto`]). Not a GC point.
+fn may_be_initial(o: u64) -> bool {
+    let p = object::proto_of(o);
+    p == NULL || (kind::is_array(o) && !kind::is_array(p))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the searches of the list of initial prototypes for an index key
+    /// ([`pop_no_elements`]) on this thread.
+    pub(crate) static KEY_SEARCHES: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Pops [`NO_ELEMENTS_INITIAL_PROTOTYPES`] and drops the list, which nothing reads after it.
