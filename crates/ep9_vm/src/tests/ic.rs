@@ -1468,7 +1468,7 @@ fn prefixed_loads_and_jumps_run_in_the_wide_fast_body() {
 
 /// `r = []`, then `r[j] = 10 * j` for j = 0 to 5, `r[7] = 70` and `r[6] = 60`, all at one
 /// StoreKeyed slot (the script's `set_keyed`); `r` stays as a global.
-fn grow_program() -> (VerifiedUnit, u32) {
+pub(super) fn grow_program() -> (VerifiedUnit, u32) {
     let mut s = Asm::script(0);
     let slot = s.set_keyed;
     let (r, k) = (s.b.new_register(), s.b.new_register());

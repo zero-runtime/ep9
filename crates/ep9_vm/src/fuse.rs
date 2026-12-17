@@ -1271,6 +1271,24 @@ fn note_initial_set_proto_now(rt: &Runtime, o: u64) {
     }
 }
 
+/// True if no object on the chain from the prototype `p` up has, or can have, an array-index
+/// property: `p` is the current realm's initial `%Array.prototype%` or `%Object.prototype%`,
+/// and [`NO_ELEMENTS_INITIAL_PROTOTYPES`] is intact. False says nothing: the caller walks. The
+/// roots always name the intrinsics the realm started with (only `realm::init_core` and
+/// `realm::switch` write them). A human fast path (`call::human_fast_paths`), so FASTDIFF can
+/// turn it off. A few loads and compares; not a GC point.
+#[inline]
+pub(crate) fn no_index_key_from(rt: &Runtime, p: u64) -> bool {
+    let yes = crate::call::human_fast_paths(rt)
+        && (p == rt.root(Root::ArrayPrototype) || p == rt.root(Root::ObjectPrototype))
+        && realm_intact(rt, NO_ELEMENTS_INITIAL_PROTOTYPES);
+    debug_assert!(
+        !yes || [NULL, rt.root(Root::ObjectPrototype)].contains(&object::proto_of(p)),
+        "the chain above an initial prototype"
+    );
+    yes
+}
+
 /// Pops [`NO_ELEMENTS_INITIAL_PROTOTYPES`] and drops the list, which nothing reads after it.
 /// Not a GC point.
 fn pop_initial(rt: &Runtime) {

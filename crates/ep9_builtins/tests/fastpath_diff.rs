@@ -385,6 +385,32 @@ const INVENTORY: &[FastPath] = &[
                closures, and the job resumes it; off: the closures, PerformPromiseThen and \
                the closures' call",
     },
+    // ---- E1 NOELEM-SCOPED (the switch) ----
+    // Each case first makes a Proxy a prototype (the static fuse "no-elements prototypes"
+    // pops), so the paths ask the second test: is the receiver's prototype this realm's initial
+    // Array.prototype or Object.prototype, and is the static fuse "no-elements initial
+    // prototypes" intact? Off: the walk.
+    FastPath {
+        id: "noelem-push",
+        site: "crates/ep9_vm/src/shape.rs push_walks (from natives.rs array_push)",
+        off: Off::Switch,
+        what: "Array.prototype.push on an Array adds each element with no prototype walk; off: \
+               [[Set]] with the key per element (push_with_set)",
+    },
+    FastPath {
+        id: "noelem-store",
+        site: "crates/ep9_vm/src/shape.rs store_walks (from property.rs array_store, plain_store)",
+        off: Off::Switch,
+        what: "a store of a missing element of an Array or a plain object adds it with no \
+               prototype walk; off: the [[Set]] walk with the key",
+    },
+    FastPath {
+        id: "noelem-read",
+        site: "crates/ep9_vm/src/shape.rs read_ends_at (from property.rs find_index)",
+        off: Off::Switch,
+        what: "a read of a hole or past the end, and `in`, stop before an initial prototype; \
+               off: the walk to null",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -2468,6 +2494,94 @@ const CASES: &[Case] = &[
               async function f() { for await (var v of src()) o.push('a' + v); for await (var w of [Promise.resolve(4), 5, { then: function (r) { r(6); } }]) o.push('b' + w); return 'f'; }\n\
               f().then(function (v) { o.push(v); print(o.join()); });\n\
               Promise.resolve().then(function () { o.push('T1'); }).then(function () { o.push('T2'); }).then(function () { o.push('T3'); });",
+        spec: None,
+    },
+    // ---- noelem-push, noelem-store, noelem-read (E1 NOELEM-SCOPED) ----
+    Case {
+        path: "noelem-push",
+        name: "push after a Proxy became a prototype",
+        src: "({ __proto__: new Proxy({}, {}) });\n\
+              var a = [], d = [0.5], o = ['x'], h = [0, , 2], r = [];\n\
+              for (var i = 0; i < 20; i++) { r.push(a.push(i)); d.push(i + 0.25, i); o.push({ k: i }, 'y', i); h.push(i); }\n\
+              print(r.join(), a.join(), d.join(), o.length, o[1].k, o[2], o[58].k, h.join(), 1 in h);\n\
+              var n = Object.preventExtensions([1]), f = Object.freeze([1]), l = [1];\n\
+              Object.defineProperty(l, 'length', { writable: false });\n\
+              [n, f, l].forEach(function (x) { try { x.push(2); } catch (e) { print(e.name, x.length); } });\n\
+              class A extends Array {} var s = new A(); s.push(1, 2); print(s.join(), s.length, a.push());",
+        spec: None,
+    },
+    Case {
+        path: "noelem-push",
+        name: "push with an index setter, a read-only index and a new prototype on the chain",
+        src: "({ __proto__: new Proxy({}, {}) });\n\
+              var log = [], a = [0, 1], b = [0], c = [];\n\
+              for (var i = 0; i < 4; i++) c.push(i);\n\
+              Object.defineProperty(Array.prototype, 2, { set: function (v) { log.push('set' + v); }, configurable: true });\n\
+              Object.defineProperty(Object.prototype, 5, { value: 'ro', writable: false, configurable: true });\n\
+              var r = [a.push(7), b.push(8, 9, 10), c.push(11), a.hasOwnProperty(2), b.hasOwnProperty(2)].join();\n\
+              try { [0, 1, 2, 3, 4].push(1); } catch (x) { r += ' ' + x.name; }\n\
+              delete Array.prototype[2]; delete Object.prototype[5];\n\
+              r += ' ' + a.push(12);\n\
+              Object.setPrototypeOf(Array.prototype, { set 0(v) { log.push('proto' + v); } });\n\
+              var e = []; r += ' ' + e.push(13) + e.hasOwnProperty(0);\n\
+              print(r, log.join(), a.join(), b.join(), c.join());",
+        spec: None,
+    },
+    Case {
+        path: "noelem-store",
+        name: "stores of missing elements after a Proxy became a prototype",
+        src: "({ __proto__: new Proxy({}, {}) });\n\
+              function put(a, i, v) { a[i] = v; return a.length; }\n\
+              var p = [], d = [0.5], h = new Array(12), o = {}, q = Object.create(Array.prototype), z = Object.create(null), r = [];\n\
+              for (var i = 0; i < 20; i++) { put(p, p.length, i); put(d, d.length, i + 0.25); o[i] = i; q[i] = i; z[i] = i; }\n\
+              for (var i = 11; i >= 0; i -= 2) r.push(put(h, i, i * 3));\n\
+              r.push(put(p, 25, 1), put(p, 21, 2), put(p, 5000000, 3));\n\
+              var n = Object.preventExtensions([1, , 3]), m = Object.preventExtensions({ 0: 1 });\n\
+              r.push(put(n, 1, 2), put(n, 3, 2)); m[1] = 2;\n\
+              print(r.join(), p.slice(0, 30).join(), d.join(), h.join(), n.join(), m[1], 1 in m, 1 in n);\n\
+              print(Object.keys(o).join(), Object.keys(q).join(), q.length, Object.keys(z).join());",
+        spec: None,
+    },
+    Case {
+        path: "noelem-store",
+        name: "stores with an index key on a prototype, added in a warm loop",
+        src: "({ __proto__: new Proxy({}, {}) });\n\
+              function put(a, i, v) { a[i] = v; return a.length; } function sput(a, i, v) { 'use strict'; a[i] = v; return a.length; }\n\
+              var log = [], a = [], h = new Array(12), o = {}, r = [];\n\
+              for (var i = 0; i < 12; i++) {\n\
+                if (i === 6) Object.defineProperty(Array.prototype, 7, { set: function (v) { log.push('set' + v); }, configurable: true });\n\
+                if (i === 8) Object.defineProperty(Object.prototype, 9, { value: 'ro', writable: false, configurable: true });\n\
+                put(a, i, i); put(h, i, i); o[i] = i;\n\
+              }\n\
+              try { sput([], 9, 1); } catch (x) { r.push(x.name); } try { sput({}, 9, 1); } catch (x) { r.push(x.name); }\n\
+              r.push(7 in a, a.hasOwnProperty(7), h.hasOwnProperty(7), o.hasOwnProperty(7), a[9], o[9], h[9]);\n\
+              delete Array.prototype[7]; delete Object.prototype[9]; put(a, 7, 'x'); put(a, 12, 'y');\n\
+              print(r.join(), log.join(), a.join(), h.join(), Object.keys(o).join());",
+        spec: None,
+    },
+    Case {
+        path: "noelem-read",
+        name: "reads of holes after a Proxy became a prototype",
+        src: "({ __proto__: new Proxy({}, {}) });\n\
+              var h = [0, , 2, , 4], o = { 0: 1 }, s = Object('ab'), r = [];\n\
+              class A extends Array {} var x = new A(3); x[1] = 5;\n\
+              for (var i = 0; i < 8; i++) r.push(h[i], i in h, o[i], i in o, s[i], i in s, x[i], i in x);\n\
+              print(r.join());\n\
+              print([1, , 3].map(function (v) { return v * 2; }).join(), [, 1].indexOf(undefined), [, 1].includes(undefined), [3, , 1].sort().join(), Object.keys(h).join());",
+        spec: None,
+    },
+    Case {
+        path: "noelem-read",
+        name: "reads of holes with a value and a getter at index keys of the prototypes",
+        src: "({ __proto__: new Proxy({}, {}) });\n\
+              var h = [0, , 2, , 4], o = { 0: 1 }, r = [], n = 0;\n\
+              function go() { for (var i = 0; i < 8; i++) r.push(h[i], i in h, o[i], i in o); r.push('|'); }\n\
+              go(); Array.prototype[1] = 'a1'; go();\n\
+              Object.defineProperty(Object.prototype, 3, { get: function () { n++; return this === h ? 'h' : 'o'; }, configurable: true }); go();\n\
+              delete Array.prototype[1]; delete Object.prototype[3]; go();\n\
+              Object.setPrototypeOf(Array.prototype, { 6: 'six' }); go();\n\
+              Object.setPrototypeOf(Array.prototype, null); go();\n\
+              print(r.join.call === undefined, Array.prototype.join.call(r, ','), n);",
         spec: None,
     },
 ];

@@ -516,20 +516,20 @@ fn define_on_receiver(cx: &mut Cx, receiver: u64, key: u64, v: u64) -> Res<bool>
 /// past the v0 dense limit).
 fn array_store(rt: &Runtime, a: u64, i: u32, v: u64) -> bool {
     if object::array_get(a, i).is_none() && (!is_extensible(a) || shape::proto_index_keys(rt)) {
-        return false;
+        // Some prototype has an index key, but maybe none above `a` (static fuse 11).
+        return is_extensible(a) && !shape::store_walks(rt, a) && object::array_set(rt, a, i, v);
     }
     object::array_set(rt, a, i, v)
 }
 
-/// [`array_store`] for an object `o` of an `elements::plain_elements_kind` (H18-Q3): an
-/// existing element takes the value; a missing one is added to the elements store only if
-/// `o` has a fast shape (extensible, and no index key among its stored properties: an index
-/// key makes a dictionary, OM-10) and no prototype has an index key. False if it stored
-/// nothing (also an index too far for the elements store, `object::element_set`): the caller
-/// takes the key path. GC point.
+/// [`array_store`] for an object `o` of an `elements::plain_elements_kind` (H18-Q3): a missing
+/// element is added to the elements store only if `o` has a fast shape (extensible, no stored
+/// index key: one makes a dictionary, OM-10) and no object above `o` has an index key. False if
+/// it stored nothing (also an index too far for the elements store, `object::element_set`): the
+/// caller takes the key path. GC point.
 fn plain_store(rt: &Runtime, o: u64, i: u32, v: u64) -> bool {
     if object::element_get(o, i).is_none()
-        && (shape::is_dictionary(shape::shape_of(o)) || shape::proto_index_keys(rt))
+        && (shape::is_dictionary(shape::shape_of(o)) || shape::store_walks(rt, o))
     {
         return false;
     }
@@ -2073,8 +2073,8 @@ fn own_index(o: u64, i: u64, text: &[u8]) -> OwnIndex {
 
 /// The first object on the prototype chain from `o` that has the own property
 /// `! ToString(𝔽(i))` (`text`), and where it is; `Absent` if none has it, `Unknown` if that
-/// object must be asked with the key. While no prototype has an array-index property
-/// (`shape::proto_index_keys`), an array index stops at the receiver. Not a GC point.
+/// object must be asked with the key. An array index stops at the receiver while no prototype
+/// has one (`shape::proto_index_keys`), else where `shape::read_ends_at` says. Not a GC point.
 fn find_index(rt: &Runtime, o: u64, i: u64, text: &[u8]) -> (u64, OwnIndex) {
     let array_index = array_index_u64(i).is_some();
     let mut cur = o;
@@ -2084,7 +2084,7 @@ fn find_index(rt: &Runtime, o: u64, i: u64, text: &[u8]) -> (u64, OwnIndex) {
             return (cur, w);
         }
         cur = object::proto_of(cur);
-        if cur == NULL {
+        if cur == NULL || (array_index && shape::read_ends_at(rt, cur)) {
             return (o, OwnIndex::Absent);
         }
     }

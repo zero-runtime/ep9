@@ -1509,3 +1509,119 @@ fn dead_realms_prototype_handles_are_dropped() {
         });
     }
 }
+
+/// The hits of `shape::push_walks`, `store_walks` and `read_ends_at` ("no index key above")
+/// and the runs of `natives::push_with_set` since the last call.
+fn take_noelem_hits() -> ([u32; 3], u32) {
+    (
+        shape::NOELEM_HITS.with(|h| [h[0].replace(0), h[1].replace(0), h[2].replace(0)]),
+        natives::PUSH_WITH_SET_RUNS.with(|c| c.replace(0)),
+    )
+}
+
+/// The work of the counting test on a new array and a new plain object: 100 pushes, 100
+/// appends, 10 hole fills, 10 element stores on the plain object, 10 hole reads and 10 `in`
+/// over a hole. Each result is checked; `inherited` is the value that every array finds at
+/// index 0 of `Array.prototype`, if any.
+fn push_store_and_read(cx: &mut crate::interp::Cx, inherited: Option<u64>) {
+    let undefined = crate::frame::UNDEFINED;
+    let push = {
+        let rt = cx.rt();
+        let (ap, k) = (rt.root(Root::ArrayPrototype), key(rt, "push"));
+        property::get(cx, ap, k).unwrap()
+    };
+    let a = object::new_array(cx.rt(), 0);
+    for i in 0..100 {
+        let n = crate::call::call_function(cx, push, a, &[int(i)]).unwrap();
+        assert_eq!(n, int(i + 1));
+    }
+    let b = object::new_array(cx.rt(), 0);
+    for i in 0..100 {
+        property::set_keyed(cx, b, int(i), int(i), true).unwrap();
+    }
+    for (x, name) in [(a, "push"), (b, "append")] {
+        assert_eq!(object::array_len(x), 100, "{name}");
+        for i in 0..100 {
+            assert_eq!(object::array_get(x, i), Some(int(i as i32)), "{name} {i}");
+        }
+    }
+    // 10 holes, filled from the end.
+    let h = object::new_array(cx.rt(), 0);
+    assert!(object::array_set_length(cx.rt(), h, 10));
+    for i in (0..10).rev() {
+        property::set_keyed(cx, h, int(i), int(-i), true).unwrap();
+        assert_eq!(object::array_get(h, i as u32), Some(int(-i)));
+    }
+    let o = object::new_plain_object(cx.rt());
+    for i in 0..10 {
+        property::set_keyed(cx, o, int(i), int(i), true).unwrap();
+        assert_eq!(object::element_get(o, i as u32), Some(int(i)));
+    }
+    let g = object::new_array(cx.rt(), 0);
+    assert!(object::array_set_length(cx.rt(), g, 10));
+    for i in 0..10 {
+        let want = if i == 0 { inherited } else { None };
+        let got = property::get_keyed(cx, g, int(i)).unwrap();
+        assert_eq!(got, want.unwrap_or(undefined), "a hole read at {i}");
+        let has = property::try_has_index(cx, g, i as u64).unwrap();
+        assert_eq!(has, want.is_some(), "`in` over a hole at {i}");
+    }
+}
+
+/// The counting test: with fuse 6 intact no path asks fuse 11. Once a Proxy became a prototype
+/// (fuse 6 popped), each push, each store of a missing element (an append and a hole fill of an
+/// array, an element of a plain object) and each read of a hole takes the path with no walk,
+/// and `push_with_set` never runs. The keyed store handler's grow case still reads fuse 6 only
+/// (route E1-GROW), so it stores nothing there, with the right values. With an index key on
+/// `Array.prototype` every path walks again.
+#[test]
+fn push_stores_and_hole_reads_stay_fast_after_a_proxy_became_a_prototype() {
+    for stress in [false, true] {
+        on_big_stack(move || {
+            let mut iso = super::profile::isolate(crate::IsolateConfig {
+                feedback_threshold: 0,
+                ..config(Dispatch::DEFAULT, stress)
+            });
+            take_noelem_hits();
+            let r = iso.with_cx(|cx| {
+                push_store_and_read(cx.inner(), None);
+                assert_eq!(take_noelem_hits(), ([0, 0, 0], 0), "fuse 6 is intact");
+                way_routed_prototype(cx.inner());
+                take_noelem_hits();
+                push_store_and_read(cx.inner(), None);
+                assert_eq!(take_noelem_hits(), ([100, 120, 20], 0), "after a proxy");
+                Ok(())
+            });
+            assert_eq!(r, Ok(()));
+            crate::keyed_ic::GROW_HITS.with(|c| c.set(0));
+            let (u, _) = super::ic::grow_program();
+            let r = iso.with_cx_checkpoint(|cx| cx.run_script(u, "grow.js").map(|_| ()));
+            assert!(r.is_ok(), "{r:?}");
+            assert_eq!(crate::keyed_ic::GROW_HITS.with(|c| c.get()), 0, "E1-GROW");
+            let a = iso.global_raw("r").unwrap().to_bits();
+            assert_eq!(object::array_len(a), 8);
+            for j in 0..8 {
+                assert_eq!(object::array_get(a, j), Some(int(10 * j as i32)), "r[{j}]");
+            }
+            let (hits, runs) = take_noelem_hits();
+            assert_eq!((hits[1], runs), (8, 0), "the 8 stores of the program");
+            let r = iso.with_cx(|cx| {
+                let cx = cx.inner();
+                let ap = cx.rt().root(Root::ArrayPrototype);
+                property::set_keyed(cx, ap, int(0), int(7), true)?;
+                assert_eq!(object::array_get(ap, 0), Some(int(7)));
+                take_noelem_hits();
+                push_store_and_read(cx, Some(int(7)));
+                assert_eq!(
+                    take_noelem_hits(),
+                    ([0, 0, 0], 100),
+                    "an index key on Array.prototype"
+                );
+                Ok(())
+            });
+            assert_eq!(r, Ok(()));
+            iso.collect_garbage();
+            iso.verify_heap().unwrap();
+        });
+    }
+}

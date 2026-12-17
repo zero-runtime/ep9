@@ -2035,7 +2035,7 @@ pub(crate) mod fast_hits {
     use core::cell::Cell;
 
     /// The Switch rows of the FASTDIFF inventory, in counter order.
-    pub const NAMES: [&str; 20] = [
+    pub const NAMES: [&str; 23] = [
         "host-entry",
         "forward-apply",
         "forward-call",
@@ -2060,6 +2060,10 @@ pub(crate) mod fast_hits {
         "regexp-method-get",
         "regexp-result",
         "await-resume",
+        // NOELEM-SCOPED (`shape.rs` push_walks, store_walks, read_ends_at).
+        "noelem-push",
+        "noelem-store",
+        "noelem-read",
     ];
 
     thread_local! {
