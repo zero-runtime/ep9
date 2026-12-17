@@ -1,0 +1,43 @@
+--- a/crates/ep9_vm/src/natives.rs	2026-12-17 13:30:23
++++ b/crates/ep9_vm/src/natives.rs	2026-12-17 13:30:23
+@@ -1157,6 +1157,29 @@
+
+ /// CreateIteratorResultObject(value, done) (§7.4.14). GC point: `value` lives in a Rust local.
+ fn iter_result(rt: &Runtime, value: u64, done: bool) -> u64 {
++    // hhe variant: one kept shape for every result.
++    let s = HHE_ITER_SHAPE.get();
++    if s != 0 {
++        let c = object::alloc_from_shape(rt, kinds::OBJECT, s);
++        object::init(c, object::obj::FIXED, value);
++        object::init(c, object::obj::FIXED + 8, if done { TRUE } else { FALSE });
++        return c.to_value().to_bits();
++    }
++    let r = iter_result_slow(rt, value, done);
++    let s = crate::shape::shape_of(r);
++    crate::field_rep::widen(rt, s, 0);
++    crate::field_rep::widen(rt, s, 1);
++    // SAFETY: `s` is a live shape cell; the handle keeps it for good.
++    let _ = rt.heap.new_global(unsafe { ep9_value::Value::from_bits_unchecked(s) });
++    HHE_ITER_SHAPE.set(s);
++    r
++}
++
++std::thread_local! {
++    static HHE_ITER_SHAPE: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
++}
++
++fn iter_result_slow(rt: &Runtime, value: u64, done: bool) -> u64 {
+     let result = object::new_plain_object(rt);
+     own_define(rt, result, rt.atom(Atom::ValueKey), value, attr::DEFAULT);
+     let done = if done { TRUE } else { FALSE };
+--- a/crates/ep9_vm/src/object.rs	2026-12-17 13:30:23
++++ b/crates/ep9_vm/src/object.rs	2026-12-17 13:30:23
+@@ -747,7 +747,7 @@
+ /// keeps the allocation inside the T0 hit handlers, and leaving `alloc_with_shape` without
+ /// the attribute keeps the code of its other callers as it was (one shared inline body
+ /// changed the handler call counts of two targets by one, disasm-check, M4-P1 fixer).
+-#[inline(always)]
++#[inline]
+ pub(crate) fn alloc_from_shape(rt: &Runtime, k: KindId, shape: u64) -> CellPtr {
+     let (cap, sk) = shape::field_layout(shape);
+     debug_assert_eq!(sk, k.get(), "a shape of another kind");

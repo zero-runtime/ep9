@@ -1,0 +1,21 @@
+--- a/crates/ep9_vm/src/interp/slow/call.rs	2026-12-17 13:30:23
++++ b/crates/ep9_vm/src/interp/slow/call.rs	2026-12-17 13:30:23
+@@ -226,6 +226,18 @@
+         return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+     }
+     let mut this = s.this;
++    // hhe variant: `Function.prototype.call.bind(Function.prototype.call)(f, t, ...a)` = f.call(t, ...a).
++    if is_bound(callee)
++        && crate::bound::target(callee) == crate::bound::bound_this(callee)
++        && args.len() >= 2
++        && object::is_function(crate::bound::target(callee))
++        && object::function_info(crate::bound::target(callee)).name == "call"
++        && object::is_function(args[0])
++    {
++        (callee, this) = (args[0], args[1]);
++        let rest: ArgBuf<u64> = args.iter().skip(2).copied().collect();
++        args = rest;
++    }
+     if !object::is_function(callee) {
+         match call_other(cx, fp, s, callee, this, &mut args)? {
+             Ok(u) => (callee, this) = u, // a bound function (§10.4.1.1)
