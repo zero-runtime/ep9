@@ -1,0 +1,2 @@
+FOLD proxy-mobx.ep9 ep9: 3471 samples (1212 with a stack), unresolved 2.2%, top property 41.0%, call 18.3%, move 8.2%, gc 5.3%
+perf data MB 29
