@@ -27,9 +27,11 @@ use crate::space::{CodeSpace, PublishSink, Published, Unwound};
 
 /// The bytes of the code chunk of one isolate: a multiple of the page size and of the
 /// allocation granularity on every host (16 KiB, 64 KiB). The process code range has 128 MiB,
-/// so 512 isolates can hold a chunk at a time. A full space refuses the next object (H38-Q4).
-/// Not measured yet: the S6 size report sets the number.
-pub const CHUNK_LEN: usize = 256 << 10;
+/// so 256 isolates can hold a chunk at a time. A full space refuses the next object (H38-Q4).
+/// The number is from the T1 S6 size report (aarch64, `--tier-report`): the most text of 4
+/// v8-v7 kernels is 145,636 bytes with `--tier=baseline` (raytrace), and the rule is 2 times
+/// that, up to a power of 2. The forced tier filled 256 KiB on raytrace.
+pub const CHUNK_LEN: usize = 512 << 10;
 
 /// What the tier manager of one isolate counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
