@@ -205,6 +205,22 @@ impl core::fmt::Display for Report {
     }
 }
 
+/// The steps and calls of T1 code by opcode byte (`ep9_vm::tier::step_counts`): the opcodes
+/// that T1 text does not run inline, the most steps first. `None` with no count: every build
+/// without the `ep9_vm` feature `tier-stats`.
+pub fn steps_line() -> Option<String> {
+    steps_text(&ep9_vm::tier::step_counts())
+}
+
+/// `t1 steps BYTE:N,BYTE:N`, the largest count first (equal counts in byte order).
+fn steps_text(counts: &[u64; 256]) -> Option<String> {
+    let mut rows: Vec<(usize, u64)> = (0..).zip(counts.iter().copied()).collect();
+    rows.retain(|r| r.1 > 0);
+    rows.sort_by_key(|r| core::cmp::Reverse(r.1));
+    let rows: Vec<String> = rows.iter().map(|(b, n)| format!("{b}:{n}")).collect();
+    (!rows.is_empty()).then(|| format!("t1 steps {}", rows.join(",")))
+}
+
 /// The T1 counts of the process so far: the totals of every isolate (zeros in a build with no
 /// T1).
 pub fn report() -> Report {
@@ -330,6 +346,19 @@ mod tests {
                 exec_options(Preset::JIT, t1)
             );
             assert_ne!(exec_options(Preset::JIT, force), Ok(ExecOptions::jit()));
+        }
+    }
+
+    #[test]
+    fn steps_line_ranks_the_opcodes() {
+        let mut n = [0; 256];
+        assert_eq!(steps_text(&n), None);
+        n[40] = 7;
+        n[33] = 9;
+        n[2] = 7;
+        assert_eq!(steps_text(&n).as_deref(), Some("t1 steps 33:9,2:7,40:7"));
+        if !ep9_vm::tier::STATS {
+            assert_eq!(steps_line(), None);
         }
     }
 
