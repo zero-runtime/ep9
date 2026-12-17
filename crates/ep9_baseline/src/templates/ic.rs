@@ -29,7 +29,7 @@
 //! execution. A new value in the same field keeps it valid: the field is read at run time.
 //!
 //! The 2 IC words come from the FEEDBACK cell at each execution, through the data register (an
-//! `IcCell` relocation, so the text holds no slot address and is the same for the JIT and for a
+//! `IcCell` relocation: no slot address in the text; the stream is the same for the JIT and for a
 //! unit). Nothing is patched: when the site changes its state, the next execution reads the new
 //! words. The text depends on the bytecode and the request only, never on the feedback.
 //!

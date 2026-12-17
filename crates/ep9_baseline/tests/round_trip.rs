@@ -6,7 +6,7 @@
 //! | `finalize_unit` takes the text with no finding (`check_text`, `check_register_loads`), and `zero_text_relocations` holds | R17, H34 (unit text, 1-load table form K4) |
 //! | the aarch64 entry is `bti c` (checked by hand: the S4b text runs with no `has_pads`, route UNIT-PADS-WIRING, O-11) | MC-w23-15 |
 //! | `finalize_jit` at 2 addresses gives the same text, and it is the unit text | R3, R17 (one body for JIT and unit text) |
-//! | each relocation is a Local label or a Runtime entry | R3 (no absolute address) |
+//! | each relocation is a Local label, a Runtime entry or an IC word of the data register | R3 (no absolute address) |
 //! | the site table parses, its pcs are inside the code, each instruction start has its pc, and each table call maps to the bytecode offset it passes | R9 |
 //! | the unwind rows are in text order and inside the text | the record of the enter and return seams |
 //! | the static share of the corpus (printed with `--nocapture`): each instruction has 1 class | the share report (section 10, static form) |
