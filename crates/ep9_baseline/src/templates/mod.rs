@@ -131,7 +131,8 @@ pub(crate) struct Emitter<'r, 'a> {
     pub(crate) calls: Vec<CallSite>,
     pub(crate) unwind: Vec<UnwindRow>,
     pub(crate) share: Share,
-    /// The named loads that have the inline form (the limit `IcFacts::sites_max`).
+    /// The sites that [`Emitter::take_site`] gave an inline path, of each kind (the limit
+    /// `IcFacts::sites_max`).
     ic_sites: u32,
 }
 
@@ -370,9 +371,9 @@ impl<'r, 'a> Emitter<'r, 'a> {
     }
 
     /// The class of `insn` at its place: the table row of its opcode, but a site whose operand
-    /// the inline path has no form for, or a named load past the limits of the request, keeps
-    /// the call form of its family. Called 1 time per instruction (it counts the inline named
-    /// loads).
+    /// the inline path has no form for, or a named load, a global load or a keyed access past
+    /// the limits of the request ([`Emitter::take_site`]), keeps the call form that the opcode
+    /// had. Called 1 time per instruction (it counts those sites).
     fn class_here(&mut self, insn: &Instruction<'_>) -> Result<Class, Refusal> {
         Ok(match insn.opcode {
             // The inline path adds the negated value, which is no int32 for this one.

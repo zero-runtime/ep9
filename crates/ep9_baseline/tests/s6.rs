@@ -8,8 +8,9 @@
 //! | `r15_no_store_through_the_data_register` | H38 R15: no aarch64 load or store of the corpus text but a 64-bit `ldr` has the data register as its base (the op of a store with that base is an error: `ops_golden.rs`) |
 //! | `the_site_sizes` | the text bytes of 1 site of each inline form and of the call form: a change of the size shows |
 //! | `the_size_of_the_prototype_block` | the same for the cold block of a prototype load; with no `ProtoFacts` there is no block |
-//! | `a_far_cell_takes_the_family_entry` | a slot past the reach of the data register keeps the call form, and the last slot in reach finalizes (rule I-4) |
-//! | `the_site_cap` | the named loads past `IcFacts::sites_max` keep the call form (rule I-5) |
+//! | `the_site_sizes_with_their_blocks` | the text bytes of 1 site of each kind of head 2 with all its cold blocks |
+//! | `a_far_cell_takes_the_family_entry` | a slot past the reach of the data register keeps the call form, and the last slot in reach finalizes (rule I-4): a named load, a global load, a keyed store, the double path of a sum |
+//! | `the_site_cap` | the sites past `IcFacts::sites_max` keep the call form (rule I-5): the same 4 kinds, with a keyed load |
 //! | `a_sub_smi_of_the_least_int32_is_class_f` | `SubSmi` adds the negated value, so a value with no negation keeps the call form |
 
 mod common;
@@ -19,7 +20,7 @@ use common::{
     KEYED_ELEMENTS, NUMBER_EDGES, Unit, request, unit,
 };
 use ep9_baseline::ops::{self, R};
-use ep9_baseline::{Arch, Class, Control, DataReg, class_of, translate};
+use ep9_baseline::{Arch, Class, Control, DataReg, Translation, class_of, translate};
 use ep9_bytecode::{Instructions, Opcode};
 use ep9_masm::{finalize_jit, finalize_unit};
 use ep9_unit::sites::SiteTable;
@@ -296,60 +297,190 @@ fn the_size_of_the_prototype_block() {
     }
 }
 
+/// The text bytes of the first `op` of the one function in `src`, with each cold block that has
+/// its bytecode offset in the site table.
+fn site_text(src: &str, op: Opcode, arch: Arch) -> u32 {
+    let u = unit(src);
+    let f = &u.functions[1];
+    let insn = Instructions::new(&f.bytecode)
+        .map(|i| i.expect("decodes"))
+        .find(|i| i.opcode == op)
+        .unwrap_or_else(|| panic!("{src}: no {op:?}"));
+    let t = translate(&request(f, arch, DataReg::Vector)).expect("translates");
+    let text = finalize_unit(&t.desc, &Unit).expect("finalizes");
+    let sites: Vec<_> = SiteTable::parse(&t.sites).expect("sites").iter().collect();
+    let ends = sites[1..].iter().map(|s| s.0);
+    sites
+        .iter()
+        .zip(ends.chain([text.text().len() as u32]))
+        .filter(|&(&(_, off), _)| off == insn.offset)
+        .map(|(&(pc, _), end)| end - pc)
+        .sum()
+}
+
+#[test]
+fn the_site_sizes_with_their_blocks() {
+    use Opcode as O;
+    // The name, the source, the op, the bytes on aarch64 and on x86-64.
+    let rows = [
+        (
+            "a context slot",
+            "function f() { let c = 1; const g = () => c++; return c; }",
+            O::LdaCurrentContextSlot,
+            0,
+            0,
+        ),
+        ("a - b", "function f(a, b) { return a - b; }", O::Sub, 0, 0),
+        (
+            "a > b",
+            "function f(a, b) { return a > b; }",
+            O::TestGreaterThan,
+            0,
+            0,
+        ),
+        (
+            "a == null",
+            "function f(a) { return a == null; }",
+            O::TestEqual,
+            0,
+            0,
+        ),
+        (
+            "a[i]",
+            "function f(a, i) { return a[i]; }",
+            O::GetKeyedProperty,
+            0,
+            0,
+        ),
+        (
+            "a[i] = v",
+            "function f(a, i, v) { a[i] = v; }",
+            O::SetKeyedProperty,
+            0,
+            0,
+        ),
+        (
+            "a global",
+            "function f() { return ga; }",
+            O::LdaGlobal,
+            0,
+            0,
+        ),
+    ];
+    let got = rows.map(|(name, src, op, _, _)| {
+        let size = |arch| site_text(src, op, arch);
+        (name, size(Arch::A64), size(Arch::X64))
+    });
+    let want = rows.map(|(name, _, _, a, x)| (name, a, x));
+    assert_eq!(got, want, "(name, aarch64, x86-64)");
+}
+
+/// The cold blocks and instruction starts in the site table of `t`.
+fn site_rows(t: &Translation) -> u32 {
+    SiteTable::parse(&t.sites).expect("sites").len() as u32
+}
+
 #[test]
 fn a_far_cell_takes_the_family_entry() {
+    use Opcode as O;
     let u = unit("function f(o) { return o.a; }");
-    let code = |slot: u32| {
-        let mut b = vec![Opcode::ExtraWide as u8, Opcode::GetNamedProperty as u8];
-        b.extend((-2i32).to_le_bytes());
-        b.extend(0u32.to_le_bytes());
+    let code = |op: Opcode, operands: &[i32], slot: u32| {
+        let mut b = vec![O::ExtraWide as u8, op as u8];
+        b.extend(operands.iter().flat_map(|v| v.to_le_bytes()));
         b.extend(slot.to_le_bytes());
-        b.push(Opcode::Return as u8);
+        b.push(O::Return as u8);
         b
     };
-    // The value word of the slot is IC word 2 * slot + 1.
-    let last = (IC_CELL_MAX - 1) / 2;
-    for arch in [Arch::A64, Arch::X64] {
-        for (slot, inline) in [(0, 1), (last, 1), (last + 1, 0), (u32::MAX, 0)] {
-            let bytecode = code(slot);
-            let mut r = request(&u.functions[1], arch, DataReg::Vector);
-            r.bytecode = &bytecode;
-            let t = translate(&r).expect("translates");
-            let s = t.share;
-            assert_eq!(
-                (s.inline, s.family),
-                (inline, 1 - inline),
-                "{arch:?} {slot}"
-            );
-            finalize_jit(&t.desc, &Jit { at: 0x4000 })
-                .unwrap_or_else(|e| panic!("{arch:?} {slot}: {e:?}"));
+    // The key word of a slot is IC word 2 * slot, its value word the next one. The site reads
+    // the value word, but a keyed store: it reads the key word only. Then the class of the call
+    // form. A sum keeps its int32 path (`None`): it has no double block.
+    let (value, key) = ((IC_CELL_MAX - 1) / 2, IC_CELL_MAX / 2);
+    let family = Some((1, 0));
+    for (op, operands, last, far) in [
+        (O::GetNamedProperty, &[-2, 0][..], value, family),
+        (O::LdaGlobal, &[0], value, family),
+        (O::SetKeyedProperty, &[-2, -2], key, Some((0, 1))),
+        (O::Add, &[-2], value, None),
+    ] {
+        for arch in [Arch::A64, Arch::X64] {
+            let blocks = [
+                (0, true),
+                (last, true),
+                (last + 1, false),
+                (u32::MAX, false),
+            ]
+            .map(|(slot, near)| {
+                let what = format!("{op:?} {arch:?} {slot}");
+                let bytecode = code(op, operands, slot);
+                let mut r = request(&u.functions[1], arch, DataReg::Vector);
+                r.bytecode = &bytecode;
+                let t = translate(&r).expect("translates");
+                let s = t.share;
+                let want = match far {
+                    Some((family, step)) if !near => (0, family, step),
+                    _ => (1, 0, 0),
+                };
+                assert_eq!((s.inline, s.family, s.step), want, "{what}");
+                finalize_jit(&t.desc, &Jit { at: 0x4000 })
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                site_rows(&t)
+            });
+            if far.is_none() {
+                let [a, b, c, d] = blocks;
+                assert_eq!((a, b, c, d), (a, a, a - 1, a - 1), "{op:?} {arch:?}");
+            }
         }
     }
 }
 
 #[test]
 fn the_site_cap() {
+    use Opcode as O;
     let n = IC_SITES_MAX + 40;
-    let src = format!(
-        "function f(o) {{ return [{}]; }}",
-        (0..n).map(|i| format!("o.p{i},")).collect::<String>()
-    );
-    let u = unit(&src);
-    let f = &u.functions[1];
-    let loads = Instructions::new(&f.bytecode)
-        .map(|i| i.expect("decodes").opcode)
-        .filter(|op| matches!(op, Opcode::GetNamedProperty | Opcode::GetNamedPropertyStar))
-        .count() as u32;
-    assert_eq!(loads, n);
-    for arch in [Arch::A64, Arch::X64] {
-        let inline = |sites_max: u32| {
-            let mut r = request(f, arch, DataReg::Vector);
-            r.layout.ic.sites_max = sites_max;
-            translate(&r).expect("translates").share.inline
-        };
-        let none = inline(0);
-        assert_eq!(inline(7) - none, 7, "{arch:?}");
-        assert_eq!(inline(IC_SITES_MAX) - none, IC_SITES_MAX, "{arch:?}");
-        assert_eq!(inline(u32::MAX) - none, n, "{arch:?}");
+    type Row = (&'static str, fn(u32) -> String, &'static [Opcode]);
+    let rows: [Row; 5] = [
+        (
+            "o",
+            |i| format!("o.p{i}"),
+            &[O::GetNamedProperty, O::GetNamedPropertyStar],
+        ),
+        ("", |_| "ga".into(), &[O::LdaGlobal]),
+        ("a, i", |_| "a[i]".into(), &[O::GetKeyedProperty]),
+        ("a, i", |_| "(a[i] = 1)".into(), &[O::SetKeyedProperty]),
+        ("a, b", |_| "a - b".into(), &[O::Sub]),
+    ];
+    for (params, site, ops) in rows {
+        let list: Vec<_> = (0..n).map(site).collect();
+        let u = unit(&format!(
+            "function f({params}) {{ return [{}]; }}",
+            list.join(", ")
+        ));
+        let f = &u.functions[1];
+        let found = Instructions::new(&f.bytecode)
+            .filter(|i| ops.contains(&i.as_ref().expect("decodes").opcode))
+            .count() as u32;
+        assert_eq!(found, n, "{ops:?}");
+        for arch in [Arch::A64, Arch::X64] {
+            // A site past the cap has another class, but a number site, which has 1 cold block
+            // less.
+            let inline = |sites_max: u32| {
+                let mut r = request(f, arch, DataReg::Vector);
+                r.layout.ic.sites_max = sites_max;
+                let t = translate(&r).expect("translates");
+                if ops == [O::Sub] {
+                    site_rows(&t)
+                } else {
+                    t.share.inline
+                }
+            };
+            let none = inline(0);
+            assert_eq!(inline(7) - none, 7, "{ops:?} {arch:?}");
+            assert_eq!(
+                inline(IC_SITES_MAX) - none,
+                IC_SITES_MAX,
+                "{ops:?} {arch:?}"
+            );
+            assert_eq!(inline(u32::MAX) - none, n, "{ops:?} {arch:?}");
+        }
     }
 }

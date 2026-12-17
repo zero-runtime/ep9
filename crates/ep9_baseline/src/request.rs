@@ -152,8 +152,9 @@ pub struct IcFacts {
     /// The last IC word that a load through the data register reaches (word `2 * slot` is the
     /// key of a slot, `2 * slot + 1` its value). A site past it keeps the call form.
     pub cell_max: u32,
-    /// The most sites of one function that get the inline form, in bytecode order; the others
-    /// keep the call form (a limit of the text size).
+    /// The most sites of one function that get the inline form, in bytecode order: the named and
+    /// global loads, the keyed accesses and the double paths, 1 count for all of them. The
+    /// others keep the call form (a limit of the text size).
     pub sites_max: u32,
 }
 

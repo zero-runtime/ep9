@@ -14,7 +14,7 @@ use ep9_vm::Value;
 use ep9_vm::layout as l;
 
 /// The limits of the library producer (`ep9_tier::t1`): the last IC word in reach of an aarch64
-/// `ldr` through the data register, and the inline named loads per function.
+/// `ldr` through the data register, and the inline sites per function.
 pub const IC_CELL_MAX: u32 = (32_760 - l::FEEDBACK_SLOTS) / 8;
 /// See [`IC_CELL_MAX`].
 pub const IC_SITES_MAX: u32 = 256;

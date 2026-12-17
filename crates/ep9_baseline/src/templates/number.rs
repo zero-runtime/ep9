@@ -51,8 +51,10 @@ pub(super) enum NumberOp {
 }
 
 impl Emitter<'_, '_> {
-    /// True when `insn` gets 1 more inline path with an IC word: the word is in the reach of the
-    /// data register and the function is below its site cap.
+    /// True when 1 more site gets its inline path (a named or global load, a keyed access, the
+    /// double path of a number operator): its IC word `cell` is in the reach of the data
+    /// register, and the function is below its site cap. 1 count for every kind of site, in
+    /// bytecode order.
     pub(super) fn take_site(&mut self, cell: Option<u32>) -> bool {
         let ic = self.req.layout.ic;
         let free = cell.is_some_and(|c| c <= ic.cell_max) && self.ic_sites < ic.sites_max;
