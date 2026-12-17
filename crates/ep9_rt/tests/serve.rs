@@ -712,11 +712,16 @@ fn e11_a_client_that_closes_early() {
     while d.get("/held").text() != "1" {}
     drop(c);
     assert_eq!(d.get("/release").text(), "1", "the late answer is dropped");
-    // Half-closed: the answer still comes.
+    // A client that shuts its write side gets an answer that is ready at once. While the handler
+    // waits, its EOF is the end of the connection, as in node.
     let mut c = s.connect();
-    c.send("GET /timer HTTP/1.1\r\nHost: h\r\n\r\n");
+    c.send("GET /hi HTTP/1.1\r\nHost: h\r\n\r\n");
     c.s.shutdown(Shutdown::Write).expect("a shutdown");
-    assert_eq!(c.answer().text(), "timer");
+    assert_eq!(c.answer().text(), "Hi");
+    c.at_eof();
+    let mut c = s.connect();
+    c.send("GET /hold HTTP/1.1\r\nHost: h\r\n\r\n");
+    c.s.shutdown(Shutdown::Write).expect("a shutdown");
     c.at_eof();
     assert_eq!(d.get("/hi").text(), "Hi");
     drop(d);
@@ -726,7 +731,6 @@ fn e11_a_client_that_closes_early() {
 /// Clients that leave while their handler waits for ever: the server sees it, so nothing of them is
 /// left and the process ends after `stop()`.
 #[test]
-#[ignore = "fails until its fix: the review of W4-4, finding A-F1"]
 fn e11_clients_that_leave_while_their_handler_waits() {
     let s = Server::routes();
     let gone = (0..20)
@@ -769,7 +773,6 @@ fn e12_a_slow_client() {
 /// The idle timer does not run while an answer is sent: a client that reads late gets all bytes, and
 /// the answer of the request that it sent in the meantime.
 #[test]
-#[ignore = "fails until its fix: the review of W4-4, finding A-F2"]
 fn e12_the_idle_timer_starts_after_the_last_byte() {
     let s = Server::with_options(PLAIN, "routes.mjs", "{\"idleTimeoutMs\":400}");
     let mut c = s.connect();
@@ -789,7 +792,6 @@ fn e12_the_idle_timer_starts_after_the_last_byte() {
 /// A pipelined request waits until the answers before it left: a client that does not read cannot
 /// fill the memory of the server.
 #[test]
-#[ignore = "fails until its fix: the review of W4-4, finding A-F4"]
 fn e12_pipelined_requests_wait_for_the_reader() {
     const COUNT: usize = 24;
     let s = Server::routes();
@@ -1005,8 +1007,7 @@ fn refusal(c: &mut Client) -> u16 {
 #[test]
 fn e13_limits() {
     let s = Server::routes();
-    // 1 byte too many and no more: bytes that the server did not read would make its close a
-    // reset, which can drop the refusal.
+    // 1 byte too many and no more (a client that sends more: the next test).
     let start = "GET /hi HTTP/1.1\r\nHost: h\r\nx: ";
     let long = "a".repeat((16 << 10) + 1 - start.len());
     assert_eq!(
@@ -1045,24 +1046,29 @@ fn e13_limits() {
 }
 
 /// A client that writes its whole body, and only then reads, gets the refusal and a clean end: the
-/// server does not reset the connection.
+/// server does not reset the connection. The same behind the answer of a pipelined request.
 #[test]
-#[ignore = "fails until its fix: the review of W4-4, finding A-F3"]
 fn e13_a_refusal_reaches_a_client_that_sends_its_body() {
     let s = Server::routes();
     let body = vec![b'x'; 3 << 20];
-    let lengths = format!("Content-Length: {}\r\n\r\n", body.len());
-    let chunks = format!("Transfer-Encoding: chunked\r\n\r\n{:x}\r\n", body.len());
+    let length = format!("Content-Length: {}\r\n\r\n", body.len());
+    let chunk = format!("Transfer-Encoding: chunked\r\n\r\n{:x}\r\n", body.len());
     for i in 0..5 {
-        for framing in [&lengths, &chunks] {
+        for (first, framing) in [(false, &length), (false, &chunk), (true, &length)] {
             let mut c = s.connect();
-            c.send(format!("POST /text HTTP/1.1\r\nHost: h\r\n{framing}"));
+            let get = "GET /hi HTTP/1.1\r\nHost: h\r\n\r\n";
+            c.send(format!(
+                "{}POST /text HTTP/1.1\r\nHost: h\r\n{framing}",
+                if first { get } else { "" }
+            ));
             c.send(&body);
-            let mut got = Vec::new();
-            c.s.read_to_end(&mut got)
-                .unwrap_or_else(|e| panic!("{i} {framing:?}: no clean end: {e}"));
+            if first {
+                assert_eq!(c.answer().text(), "Hi");
+            }
+            c.s.read_to_end(&mut c.buf)
+                .unwrap_or_else(|e| panic!("{i} {first} {framing:?}: no clean end: {e}"));
             assert_eq!(
-                latin1(&got),
+                latin1(&c.buf),
                 "HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\n\r\n"
             );
         }
@@ -1213,7 +1219,6 @@ fn e16_a_clean_stop() {
 
 /// `stop()` lets a request that is half read come to its end: its answer says `Connection: close`.
 #[test]
-#[ignore = "fails until its fix: the review of W4-4, finding A-F6"]
 fn e16_a_half_read_request_is_answered_after_stop() {
     let s = Server::routes();
     let mut body = s.connect();

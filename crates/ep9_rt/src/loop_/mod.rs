@@ -491,4 +491,19 @@ impl Loop {
     pub(crate) fn net_resume(&self, id: u32) -> bool {
         self.net.borrow_mut().resume(id)
     }
+
+    /// The connection `id` still has bytes to write (`Net::sending`).
+    pub(crate) fn net_sending(&self, id: u32) -> bool {
+        self.net.borrow().sending(id)
+    }
+
+    /// Watches the paused connection `id` for the end of its peer (`Net::watch`).
+    pub(crate) fn net_watch(&self, id: u32) {
+        self.net.borrow_mut().watch(id);
+    }
+
+    /// Ends the write side of the connection `id` after its out buffer; reads go on.
+    pub(crate) fn net_finish(&self, id: u32) {
+        self.net.borrow_mut().finish(id);
+    }
 }

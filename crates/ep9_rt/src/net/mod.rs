@@ -9,12 +9,16 @@
 //!  POLL pass (Net::poll_io, inside the block_on of the reactor):
 //!    each id that tokio woke (the ready list; no scan of all sockets) ─► one service:
 //!      listener    accept (at most 64) ─► on_accept, then the first read of the connection
-//!      connection  write the out buffer (try_write until WouldBlock, then the write waker)
+//!      connection  write the out buffer (try_write until WouldBlock, then the write waker);
+//!                  it is empty again ─► on_sent
 //!                  open, not paused, out buffer empty ─► read (at most 4) ─► on_data
+//!                  paused but watched, out buffer empty ─► read into the in-buffer (64 KiB)
 //!                  EOF ─► on_eof (default: close)
+//!                  finished and out buffer empty ─► the write side ends (a FIN), reads go on
 //!                  closing and out buffer empty, or an IO error ─► close (its tasks of this
 //!                  POLL are dropped), on_close
-//!  a turn (outside POLL): Loop::net_write, net_resume, net_close ─► the id on the ready list
+//!  a turn (outside POLL): Loop::net_write, net_resume, net_watch, net_finish, net_close ─► the
+//!                  id on the ready list
 //! ```
 //!
 //! A byte handler runs inside POLL on the JS thread. It reaches its connection only through its
@@ -27,11 +31,13 @@ mod tests;
 use std::cell::RefCell;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake};
 
+use tokio::io::AsyncWrite;
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 use crate::loop_::{IoSources, Task};
@@ -40,7 +46,8 @@ use crate::loop_::{IoSources, Task};
 const ACCEPT_CAP: usize = 64;
 /// The most reads of one connection in one pass.
 const READ_CAP: usize = 4;
-/// The size of the read buffer of a [`Net`].
+/// The size of the read buffer of a [`Net`]. A watched connection ([`Net::watch`]) stops its reads
+/// at this many bytes in its in-buffer.
 const SCRATCH: usize = 64 * 1024;
 
 /// How to listen.
@@ -83,8 +90,14 @@ pub(crate) trait ByteHandler {
     /// come again only with new bytes or after `Loop::net_resume` (test N14).
     fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize;
 
+    /// The socket took the last byte of a write that it did not take at once: the out buffer is
+    /// empty again ([`Net::sending`] was true).
+    fn on_sent(&mut self, cx: &mut ConnCx<'_>) {
+        let _ = cx;
+    }
+
     /// The peer closed its side. The default closes the connection after its out buffer is
-    /// empty.
+    /// empty. A paused connection sees it only while it is watched ([`Net::watch`]).
     fn on_eof(&mut self, cx: &mut ConnCx<'_>) {
         cx.close();
     }
@@ -150,7 +163,13 @@ impl ConnCx<'_> {
         self.st.closing = true;
     }
 
-    /// No `on_data` and no read until `Loop::net_resume`.
+    /// Ends the write side after the out buffer is empty (the peer reads an EOF); reads and
+    /// `on_data` go on, so a close later is no reset by bytes that nobody read (RFC 9112 9.6).
+    pub(crate) fn finish(&mut self) {
+        self.st.finish = true;
+    }
+
+    /// No `on_data` until `Loop::net_resume`, and no read unless `Loop::net_watch` asks for it.
     pub(crate) fn pause(&mut self) {
         self.st.paused = true;
     }
@@ -187,6 +206,10 @@ struct ConnState {
     outbuf: Vec<u8>,
     out_at: usize,
     paused: bool,
+    /// Paused, but read on into the in-buffer, so that the end of the peer is seen.
+    watched: bool,
+    /// The handler asked for the end of the write side: once the out buffer is empty.
+    finish: bool,
     /// The handler asked to close: close once the out buffer is empty.
     closing: bool,
     /// The peer closed its side (a read gave 0).
@@ -363,6 +386,7 @@ type Handler = Rc<RefCell<Box<dyn ByteHandler>>>;
 #[derive(Clone, Copy)]
 enum Event {
     Accept,
+    Sent,
     Eof,
 }
 
@@ -386,6 +410,20 @@ struct Conn {
     /// bytes come or a resume.
     stale: bool,
     src: Source,
+}
+
+impl Conn {
+    /// The socket may be read: `on_data` may run, or the connection is watched and its in-buffer
+    /// has room (bytes past it stay in the socket, with no wake for them).
+    fn reads(&self) -> bool {
+        let st = &self.st;
+        st.takes_data()
+            || (st.watched
+                && !st.closing
+                && !st.failed
+                && !st.has_out()
+                && self.inbuf.len() < SCRATCH)
+    }
 }
 
 enum Slot {
@@ -511,9 +549,34 @@ impl Net {
             return false;
         };
         c.st.paused = false;
+        c.st.watched = false;
         c.stale = false;
         c.src.requeue();
         true
+    }
+
+    /// The socket of the connection `id` did not take all bytes written to it yet: `on_sent`
+    /// comes when it did.
+    pub(crate) fn sending(&self, id: u32) -> bool {
+        matches!(self.slots.get(index(id)), Some(Slot::Conn(c)) if c.st.has_out())
+    }
+
+    /// Watches the paused connection `id` for the end of its peer until a resume: the next passes
+    /// read into its in-buffer (at most [`SCRATCH`] bytes and one read), and an EOF or an error
+    /// closes it. Costs one more read call; a pause alone sees nothing of a peer that leaves.
+    pub(crate) fn watch(&mut self, id: u32) {
+        if let Some(Slot::Conn(c)) = self.slots.get_mut(index(id)) {
+            c.st.watched = true;
+            c.src.requeue();
+        }
+    }
+
+    /// `ConnCx::finish` outside POLL; it ends a pause too.
+    pub(crate) fn finish(&mut self, id: u32) {
+        if let Some(Slot::Conn(c)) = self.slots.get_mut(index(id)) {
+            c.st.finish = true;
+            self.resume(id);
+        }
     }
 
     /// Closes the listener `id` now, or the connection `id` after its out buffer is empty (in
@@ -664,6 +727,7 @@ impl Net {
             };
             match event {
                 Event::Accept => h.on_accept(&mut cx),
+                Event::Sent => h.on_sent(&mut cx),
                 Event::Eof => h.on_eof(&mut cx),
             }
         }
@@ -713,9 +777,10 @@ impl Net {
         }
     }
 
-    /// One service of the connection `id`: write, give data, read, write, close.
+    /// One service of the connection `id`: write, give data, read, write, end the write side,
+    /// close.
     fn serve_conn(&mut self, id: u32, out: &mut Vec<Task>) -> bool {
-        let mut did = self.flush(id);
+        let mut did = self.flush(id, out);
         did |= self.deliver(id, out);
         let mut reads = 0;
         let mut eof = false;
@@ -723,7 +788,7 @@ impl Net {
             let Some(Slot::Conn(c)) = self.slots.get_mut(index(id)) else {
                 return did;
             };
-            if c.st.eof || !c.st.takes_data() {
+            if c.st.eof || !c.reads() {
                 break;
             }
             if reads == READ_CAP {
@@ -773,15 +838,23 @@ impl Net {
         }
         // The writes of the handler that the socket did not take: register the write waker.
         // If that empties the out buffer, the next pass reads again.
-        if self.flush(id)
+        if self.flush(id, out)
             && let Some(Slot::Conn(c)) = self.slots.get(index(id))
-            && c.st.takes_data()
+            && c.reads()
         {
             c.src.requeue();
         }
-        let Some(Slot::Conn(c)) = self.slots.get(index(id)) else {
+        let Some(Slot::Conn(c)) = self.slots.get_mut(index(id)) else {
             return did;
         };
+        if c.st.finish && !c.st.has_out() && !c.st.failed {
+            c.st.finish = false;
+            let mut cx = Context::from_waker(&c.src.waker);
+            // One shutdown call in tokio: never Pending.
+            if let Poll::Ready(Err(_)) = Pin::new(&mut c.stream).poll_shutdown(&mut cx) {
+                c.st.failed = true;
+            }
+        }
         if c.st.failed || (c.st.closing && !c.st.has_out()) {
             self.close_conn(id, out);
             did = true;
@@ -789,8 +862,9 @@ impl Net {
         did
     }
 
-    /// Writes the out buffer of the connection `id` (see `ConnState::flush`).
-    fn flush(&mut self, id: u32) -> bool {
+    /// Writes the out buffer of the connection `id` (see `ConnState::flush`); `on_sent` if that
+    /// empties it.
+    fn flush(&mut self, id: u32, out: &mut Vec<Task>) -> bool {
         let Some(Slot::Conn(c)) = self.slots.get_mut(index(id)) else {
             return false;
         };
@@ -798,7 +872,11 @@ impl Net {
             return false;
         }
         let mut cx = Context::from_waker(&c.src.waker);
-        c.st.flush(&c.stream, &mut cx)
+        let did = c.st.flush(&c.stream, &mut cx);
+        if !c.st.has_out() {
+            self.call(id, out, Event::Sent);
+        }
+        did
     }
 }
 

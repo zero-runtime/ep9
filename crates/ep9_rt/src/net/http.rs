@@ -9,17 +9,23 @@
 //!    More      wait for more bytes
 //!    Ready     head and whole body are in the buffer
 //!              ─► pause, push Task::Io(id, seq) ────► begin(id, seq): the request runs (once)
-//!    Close     the refusal bytes, close               view, header: read the request
-//!  on_close    the slot is free, its seq goes up      answered(id): the answer is written
-//!                                                     after_answer(id): release the request
-//!                                                       Ready(seq)  a pipelined request is complete
-//!                                                       Resume      read again
+//!    Refused   the refusal bytes, a FIN; what comes   view, header: read the request
+//!              then is dropped                        answered(id): the answer is written
+//!  on_sent     the out buffer is empty again: the     after_answer(id): release the request
+//!              timer starts; push Task::Io for a        Ready(seq)  a pipelined request is complete
+//!              request that waited for it               Resume      read again
+//!  on_close    the slot is free, its seq goes up        Refused     as in POLL
 //!                                                       Close       the last answer
-//!                                                     sweep(now): the 2 timers of each connection
+//!                                                     sending(id): the socket did not take all bytes
+//!                                                     sweep(now): the timers of each connection
 //! ```
 //!
 //! - A connection has at most 1 request in flight, so the request slot is a part of the
 //!   connection slot (F2): a request allocates nothing. An accept allocates (the `Conn`).
+//! - The next pipelined request runs only when the bytes before it left (R40 3.4): a client that
+//!   does not read gets no more handlers. No timer runs while bytes are on their way.
+//! - A refused connection is not closed at once: a close with bytes that nobody read is a reset,
+//!   which can take the refusal from the client (RFC 9112 9.6).
 //! - `seq` goes up at each answer and at each close. A request is named by (connection id,
 //!   `seq`): a late answer, or a read of a request that is gone, finds another `seq` (the net
 //!   ids are given again).
@@ -50,6 +56,12 @@ pub(crate) const FIELD: u32 = 1 << 26;
 
 /// The interim answer to `Expect: 100-continue` (`ep9_http::write_continue`).
 const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+
+/// A refused connection closes when no byte came for this long, or when the header timeout passed
+/// since the refusal.
+const DROP_IDLE: Duration = Duration::from_secs(2);
+/// The most bytes that are read and dropped behind a refusal.
+const DROP_MAX: usize = 16 << 20;
 
 /// The settings of one server.
 #[derive(Clone, Debug)]
@@ -85,13 +97,19 @@ enum Stage {
     Running,
     /// Its answer is written; its bytes are still here.
     Answered,
+    /// A refusal is written, at `at`: the input is dropped, `left` more bytes of it.
+    Refused { at: Instant, left: usize },
 }
 
 struct Open {
     conn: Conn,
     server: u32,
-    /// The start of the timer that runs: the idle timer (`Phase::Idle`) or the header timer.
+    /// The start of the timer that runs: the idle timer (`Phase::Idle`), the header timer, or
+    /// [`DROP_IDLE`] of a refused connection.
     since: Instant,
+    /// Bytes of an answer are still in the out buffer of `net/`: no timer runs, and a complete
+    /// request waits for `on_sent`.
+    sending: bool,
     head: Option<Head>,
     body: Span,
     stage: Stage,
@@ -106,6 +124,7 @@ struct Open {
 enum Step {
     More,
     Ready,
+    Refused,
     Close,
 }
 
@@ -130,12 +149,21 @@ impl Open {
                 }
                 Event::Reject(r) => {
                     write(reject_bytes(r));
-                    return Step::Close;
+                    return Step::Refused;
                 }
                 Event::Close => return Step::Close,
             }
             ev = self.conn.next();
         }
+    }
+
+    /// Its refusal is written: from now on its input is dropped.
+    fn refuse(&mut self, now: Instant) {
+        self.since = now;
+        self.stage = Stage::Refused {
+            at: now,
+            left: DROP_MAX,
+        };
     }
 }
 
@@ -159,17 +187,22 @@ pub(crate) enum Fed {
     More,
     /// The request `seq` is complete: no more reads until its answer.
     Ready(u32),
-    /// Close the connection (a refusal; its bytes are written).
+    /// The refusal is written: end the write side and read on ([`Http::feed`] drops the bytes).
+    Refused,
     Close,
 }
 
 /// What a connection does after an answer ([`Http::after_answer`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Next {
-    /// The next pipelined request (`seq`) is complete.
+    /// The next pipelined request (`seq`) is complete. If the bytes before it did not leave yet
+    /// ([`Http::sending`]), `on_sent` pushes its task.
     Ready(u32),
     /// Read again.
     Resume,
+    /// The next request is refused, and the refusal is in the bytes: end the write side and read
+    /// on.
+    Refused,
     /// Close the connection after its bytes are written.
     Close,
 }
@@ -241,9 +274,10 @@ impl Http {
         }
     }
 
-    /// Stops the server `sid`: no more requests. `close` gets its listener and each connection
-    /// with no request in flight; a request in flight gets its answer first. A second call does
-    /// nothing.
+    /// Stops the server `sid`: no new connection. `close` gets its listener and each connection
+    /// with no byte of a request. A request that is here, also one that is half read, gets its
+    /// answer first, the last one of its connection; the header timer ends one that does not come.
+    /// A second call does nothing.
     pub(crate) fn stop_server(&mut self, sid: u32, close: &mut dyn FnMut(u32)) {
         let Some(Some(server)) = self.servers.get_mut(sid as usize) else {
             return;
@@ -259,6 +293,7 @@ impl Http {
             if let Some(open) = &mut slot.open
                 && open.server == sid
                 && open.stage == Stage::Reading
+                && open.conn.phase() == Phase::Idle
                 && !open.closing
             {
                 open.closing = true;
@@ -313,6 +348,7 @@ impl Http {
                 conn,
                 server: sid,
                 since: now,
+                sending: false,
                 head: None,
                 body: Span::default(),
                 stage: Stage::Reading,
@@ -323,8 +359,8 @@ impl Http {
         true
     }
 
-    /// New bytes of the connection `id`: the `Conn` takes all of them. `now` is read only when a
-    /// request starts and is not complete.
+    /// New bytes of the connection `id`: the `Conn` takes all of them; a refused connection drops
+    /// them. `now` is read only when a request starts and is not complete, or is refused.
     pub(crate) fn feed(
         &mut self,
         id: u32,
@@ -339,6 +375,12 @@ impl Http {
         let Some(open) = &mut slot.open else {
             return Fed::Close;
         };
+        if let Stage::Refused { left, .. } = &mut open.stage {
+            *left = left.saturating_sub(input.len());
+            open.since = now();
+            open.closing = *left == 0;
+            return if open.closing { Fed::Close } else { Fed::More };
+        }
         let idle = open.conn.phase() == Phase::Idle;
         let ev = open.conn.feed(input);
         match open.step(ev, write) {
@@ -349,10 +391,41 @@ impl Http {
                 Fed::More
             }
             Step::Ready => Fed::Ready(seq),
+            Step::Refused => {
+                open.refuse(now());
+                Fed::Refused
+            }
             Step::Close => {
                 open.closing = true;
                 Fed::Close
             }
+        }
+    }
+
+    /// The socket of the connection `id` did not take all bytes of its answers: until
+    /// [`Http::sent`] no timer runs and no request starts.
+    pub(crate) fn sending(&mut self, id: u32) {
+        if let Some(open) = self.open_mut(id) {
+            open.sending = true;
+        }
+    }
+
+    /// All bytes of the connection `id` left: its timer starts now. Gives the complete request
+    /// that waited for this.
+    pub(crate) fn sent(&mut self, id: u32, now: Instant) -> Option<u32> {
+        let slot = self.conns.get_mut(index(id))?;
+        let open = slot.open.as_mut()?;
+        if !std::mem::take(&mut open.sending) {
+            return None;
+        }
+        open.since = now;
+        match open.stage {
+            Stage::Ready => Some(slot.seq),
+            Stage::Refused { .. } => {
+                open.refuse(now);
+                None
+            }
+            _ => None,
         }
     }
 
@@ -503,6 +576,10 @@ impl Http {
                 Next::Resume
             }
             Step::Ready => Next::Ready(0),
+            Step::Refused => {
+                open.refuse(now);
+                Next::Refused
+            }
             Step::Close => {
                 open.closing = true;
                 Next::Close
@@ -515,28 +592,38 @@ impl Http {
         })
     }
 
-    /// The 2 timers at the time `now`. `end` gets each connection to close and the bytes to
-    /// write first: 408 when a request did not come in time, nothing for an idle connection.
+    /// The timers at the time `now`. `end` gets each connection whose time is over: with the 408
+    /// bytes for a request that did not come in time (a refusal: write them, end the write side,
+    /// read on), with none for an idle or a refused connection (close it).
     pub(crate) fn sweep(&mut self, now: Instant, end: &mut dyn FnMut(u32, &'static [u8])) {
         for (i, slot) in self.conns.iter_mut().enumerate() {
             let Some(open) = &mut slot.open else {
                 continue;
             };
-            if open.closing || open.stage != Stage::Reading {
+            if open.closing || open.sending {
                 continue;
             }
             let Some(Some(server)) = self.servers.get(open.server as usize) else {
                 continue;
             };
-            let idle = open.conn.phase() == Phase::Idle;
-            let (limit, bytes): (Duration, &'static [u8]) = if idle {
-                (server.opts.idle_timeout, b"")
-            } else {
-                (server.opts.header_timeout, timeout_bytes())
-            };
-            if now.saturating_duration_since(open.since) >= limit {
-                open.closing = true;
-                end(u32::try_from(i + 1).unwrap_or(u32::MAX), bytes);
+            let over = |since: Instant, limit| now.saturating_duration_since(since) >= limit;
+            let header = server.opts.header_timeout;
+            let id = u32::try_from(i + 1).unwrap_or(u32::MAX);
+            match open.stage {
+                Stage::Reading if open.conn.phase() != Phase::Idle => {
+                    if over(open.since, header) {
+                        open.refuse(now);
+                        end(id, timeout_bytes());
+                    }
+                }
+                Stage::Reading => open.closing = over(open.since, server.opts.idle_timeout),
+                Stage::Refused { at, .. } => {
+                    open.closing = over(open.since, DROP_IDLE) || over(at, header);
+                }
+                Stage::Ready | Stage::Running | Stage::Answered => {}
+            }
+            if open.closing {
+                end(id, b"");
             }
         }
     }
@@ -581,9 +668,16 @@ impl ByteHandler for HttpHandler {
                 cx.pause();
                 cx.push(seq);
             }
+            Fed::Refused => cx.finish(),
             Fed::Close => cx.close(),
         }
         input.len()
+    }
+
+    fn on_sent(&mut self, cx: &mut ConnCx<'_>) {
+        if let Some(seq) = self.http.borrow_mut().sent(cx.id(), Instant::now()) {
+            cx.push(seq);
+        }
     }
 
     fn on_close(&mut self, id: u32) {

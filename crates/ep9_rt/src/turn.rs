@@ -253,27 +253,30 @@ impl<'a> VmHost<'a> {
     }
 
     /// The turns of the HTTP request (`id`, `seq`) and of the pipelined ones behind it: each is
-    /// one callback, then the drain. 1 write for all their answers (`serve.rs`).
+    /// one callback, then the drain. 1 write for all their answers (`serve.rs`). A request whose
+    /// connection closed runs nothing.
     fn requests(&mut self, id: u32, mut seq: u32) -> Turn {
         let shared = Rc::clone(&self.shared);
         let mut turn = Turn::Continue;
         let mut next = None;
-        for _ in 0..serve::BATCH_MAX {
-            next = None;
-            if !serve::begin(&shared, id, seq) {
-                break;
-            }
+        let mut ran = 0;
+        while serve::begin(&shared, id, seq) {
+            ran += 1;
             turn = self.request_turn(&shared, id, seq);
-            if turn != Turn::Continue {
-                break;
-            }
-            next = serve::after_turn(&shared, id);
+            next = match turn {
+                Turn::Continue => serve::after_turn(&shared, id),
+                Turn::Exit(_) => None,
+            };
             match next {
-                Some(Next::Ready(s)) => seq = s,
+                Some(Next::Ready(s)) if ran < serve::BATCH_MAX && !serve::batch_full(&shared) => {
+                    seq = s;
+                }
                 _ => break,
             }
         }
-        serve::flush(&shared, id, next);
+        if ran > 0 {
+            serve::flush(&shared, id, next);
+        }
         turn
     }
 

@@ -1,6 +1,7 @@
 //! Tests H1 to H3 of the HTTP handler (R40 W4-4): the handler flow on loopback sockets (the
 //! harness and the time guard of `net/tests.rs`), and the request slots and the timers of
-//! [`Http`] with given bytes and times (no socket, no sleep).
+//! [`Http`] with given bytes and times (no socket, no sleep). H4: a refused connection. H5: the
+//! bytes that did not leave yet.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -98,6 +99,10 @@ fn flow(
                 Next::Resume => {
                     lp.net_write(id, &out);
                     lp.net_resume(id);
+                }
+                Next::Refused => {
+                    lp.net_write(id, &out);
+                    lp.net_finish(id);
                 }
                 Next::Close => {
                     lp.net_write(id, &out);
@@ -390,7 +395,7 @@ fn a_stale_request_name_gives_nothing() {
     b.http.closed(9);
 }
 
-/// H2: `stop_server` closes the connections with no request in flight; the request in flight is
+/// H2: `stop_server` closes the idle connections; a request in flight, and one that is half read, is
 /// the last one of its connection; a stopping server takes no new connection and leaves with its
 /// last connection; then its id is free.
 #[test]
@@ -406,7 +411,7 @@ fn a_stopping_server_drains() {
     b.http.listening(b.sid, 9);
     let mut closed = Vec::new();
     b.http.stop_server(b.sid, &mut |id| closed.push(id));
-    assert_eq!(closed, [9, 1, 3], "the listener first");
+    assert_eq!(closed, [9, 1], "the listener first");
     b.http
         .stop_server(b.sid, &mut |id| panic!("a second stop closes {id}"));
     assert!(!b.accept(4, 0), "no new connection");
@@ -418,6 +423,12 @@ fn a_stopping_server_drains() {
         Some(Next::Close),
         "the second pipelined request does not run"
     );
+    // The half of a request comes to its end after the stop.
+    assert_eq!(b.feed(3, b"TP/1.1\r\nHost: h\r\n\r\n", 0), Fed::Ready(0));
+    assert!(b.http.begin(3, 0));
+    assert!(!b.http.asked(3, 0).expect("waits").keep_alive);
+    b.http.answered(3, true);
+    assert_eq!(b.http.after_answer(3, t, &mut b.wrote), Some(Next::Close));
     assert!(b.http.least_timeout().is_some(), "connections are open");
     for id in 1..=3 {
         b.http.closed(id);
@@ -449,6 +460,10 @@ fn the_sweep_ends_slow_and_idle_connections() {
     assert_eq!(b.sweep(63_999), []);
     assert_eq!(b.sweep(64_000), [(2, timeout_bytes())]);
     assert_eq!(b.sweep(64_500), [(3, timeout_bytes())]);
+    // Both are refused now, and they close 2 s later (H4).
+    assert_eq!(b.sweep(65_999), []);
+    assert_eq!(b.sweep(66_000), [(2, b"".as_slice())]);
+    assert_eq!(b.sweep(66_500), [(3, b"".as_slice())]);
     assert_eq!(b.sweep(1_000_000), [], "the request of 4 is in flight");
     assert_eq!(b.answer(4, 0, 1_000_000), Next::Resume);
     assert_eq!(b.sweep(1_004_999), []);
@@ -463,8 +478,82 @@ fn a_refusal_behind_an_answer() {
     assert!(b.accept(1, 0));
     let two = [GET, b"BAD\r\n\r\n".as_slice()].concat();
     assert_eq!(b.feed(1, &two, 0), Fed::Ready(0));
-    assert_eq!(b.answer(1, 0, 0), Next::Close);
+    assert_eq!(b.answer(1, 0, 0), Next::Refused);
     assert_eq!(b.wrote, reject_bytes(ep9_http::Reject::BadRequest));
+}
+
+/// H4: a refused connection drops its input until no byte came for 2 s, until the header timeout
+/// passed since the refusal, or until 16 MiB; nothing of it is a request.
+#[test]
+fn a_refused_connection_drops_its_input() {
+    let mut b = Bare::new();
+    for id in 1..=3 {
+        assert!(b.accept(id, 0));
+        assert_eq!(b.feed(id, b"BAD\r\n\r\n", 0), Fed::Refused);
+    }
+    assert_eq!(
+        b.wrote,
+        reject_bytes(ep9_http::Reject::BadRequest).repeat(3)
+    );
+    // `stop_server` leaves them their time.
+    b.http.stop_server(b.sid, &mut |id| panic!("closes {id}"));
+    // 1 sends for ever; 2 is silent after 1 s; 3 sends too much.
+    assert_eq!(b.feed(2, GET, 1_000), Fed::More);
+    assert_eq!(b.sweep(1_999), []);
+    for s in 0..59 {
+        assert_eq!(b.feed(1, GET, s * 1_000 + 999), Fed::More);
+        let want: &[(u32, &[u8])] = if s == 3 { &[(2, b"")] } else { &[] };
+        assert_eq!(b.sweep(s * 1_000), want, "{s} s");
+        if s < 3 {
+            let part = vec![0; 5 << 20];
+            assert_eq!(b.feed(3, &part, s * 1_000), Fed::More);
+        } else if s == 3 {
+            let part = vec![0; 1 << 20];
+            assert_eq!(b.feed(3, &part, 3_000), Fed::Close);
+        }
+    }
+    assert_eq!(b.feed(1, GET, 59_999), Fed::More);
+    assert_eq!(b.sweep(59_999), []);
+    assert_eq!(b.sweep(60_000), [(1, b"".as_slice())]);
+    assert!(!b.http.begin(1, 0), "no request");
+}
+
+/// H5: while the bytes of an answer did not leave, no timer runs, and the next pipelined request
+/// waits: `sent` gives it, once. The timers start at `sent`.
+#[test]
+fn bytes_that_did_not_leave_stop_the_timers_and_the_next_request() {
+    let mut b = Bare::new();
+    for id in 1..=2 {
+        assert!(b.accept(id, 0));
+    }
+    let t = b.at(0);
+    assert_eq!(b.http.sent(1, t), None, "nothing was on its way");
+    // 1: a second request waits. 2: idle, then refused.
+    assert_eq!(b.feed(1, &[GET, GET].concat(), 0), Fed::Ready(0));
+    assert_eq!(b.answer(1, 0, 0), Next::Ready(1));
+    b.http.sending(1);
+    assert_eq!(b.feed(2, GET, 0), Fed::Ready(0));
+    assert_eq!(b.answer(2, 0, 0), Next::Resume);
+    b.http.sending(2);
+    assert_eq!(b.sweep(100_000), []);
+    let t = b.at(100_000);
+    assert_eq!(b.http.sent(1, t), Some(1));
+    assert_eq!(b.http.sent(1, t), None, "once");
+    assert_eq!(b.http.sent(2, t), None, "no request waits");
+    assert_eq!(b.answer(1, 1, 100_000), Next::Resume);
+    assert_eq!(b.sweep(104_999), []);
+    assert_eq!(b.sweep(105_000), [(1, b"".as_slice()), (2, b"".as_slice())]);
+    // A refusal behind an answer: its time starts when both left.
+    assert!(b.accept(3, 0));
+    let two = [GET, b"BAD\r\n\r\n".as_slice()].concat();
+    assert_eq!(b.feed(3, &two, 0), Fed::Ready(0));
+    assert_eq!(b.answer(3, 0, 0), Next::Refused);
+    b.http.sending(3);
+    assert_eq!(b.sweep(200_000), []);
+    let t = b.at(200_000);
+    assert_eq!(b.http.sent(3, t), None);
+    assert_eq!(b.sweep(201_999), []);
+    assert_eq!(b.sweep(202_000), [(3, b"".as_slice())]);
 }
 
 /// A request with no Host (HTTP/1.0) gets the host of the server; HTTP/1.0 closes.

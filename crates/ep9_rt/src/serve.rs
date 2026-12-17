@@ -14,6 +14,8 @@
 //!              rejected   500, one line on stderr
 //!    after_turn(id)             the next pipelined request, or read on, or close
 //!  flush(id)                    1 write for all answers of the task                 (F8)
+//!    then  the next request      its task: now, or when the socket took all bytes (net/http.rs)
+//!          a pending promise     net/ watches the connection: a client that leaves is seen
 //! ```
 //!
 //! - A token names a request in JS: one Number, the connection id times 2^26 plus `seq`. A
@@ -64,6 +66,10 @@ pub(crate) const RECORD: &str = "ep9:serve";
 /// The most pipelined requests that one task runs: then the timers and the other connections
 /// get their turn.
 pub(crate) const BATCH_MAX: usize = 16;
+
+/// A task with this many answer bytes runs no more pipelined requests: they wait until the bytes
+/// left.
+const BATCH_BYTES: usize = 64 * 1024;
 
 /// A buffer that grew past this is dropped after its use.
 const KEEP: usize = 256 * 1024;
@@ -177,22 +183,36 @@ pub(crate) fn after_turn(rt: &Shared, id: u32) -> Option<Next> {
     http.after_answer(id, Instant::now(), &mut batch.out)
 }
 
+/// Whether the answers of the task that runs are enough for one write.
+pub(crate) fn batch_full(rt: &Shared) -> bool {
+    rt.serve.batch.borrow().out.len() >= BATCH_BYTES
+}
+
 /// The end of a task: 1 write for its answers (F8), then `next`.
 pub(crate) fn flush(rt: &Shared, id: u32, next: Option<Next>) {
     let mut batch = rt.serve.batch.borrow_mut();
     batch.conn = None;
+    #[cfg(test)]
     if !batch.out.is_empty() {
-        rt.lp.net_write(id, &batch.out);
-        trim(&mut batch.out);
-        #[cfg(test)]
         rt.serve.flushes.set(rt.serve.flushes.get() + 1);
     }
-    drop(batch);
-    go_on(rt, id, next);
+    write_and_go_on(rt, id, &batch.out, next);
+    trim(&mut batch.out);
 }
 
-fn go_on(rt: &Shared, id: u32, next: Option<Next>) {
+/// Writes `bytes` to the connection `id`; then what it does `next` (`None`: its request waits for
+/// the promise of the handler).
+fn write_and_go_on(rt: &Shared, id: u32, bytes: &[u8], next: Option<Next>) {
+    if !bytes.is_empty() {
+        rt.lp.net_write(id, bytes);
+    }
+    let sending = rt.lp.net_sending(id);
+    if sending {
+        rt.serve.http().borrow_mut().sending(id);
+    }
     match next {
+        // `HttpHandler::on_sent` gives the request its task.
+        Some(Next::Ready(_)) if sending => {}
         Some(Next::Ready(seq)) => rt.lp.waker().post(Task::Io {
             handle: id,
             token: seq,
@@ -200,10 +220,11 @@ fn go_on(rt: &Shared, id: u32, next: Option<Next>) {
         Some(Next::Resume) => {
             rt.lp.net_resume(id);
         }
+        Some(Next::Refused) => rt.lp.net_finish(id),
         Some(Next::Close) => {
             rt.lp.net_close(id);
         }
-        None => {}
+        None => rt.lp.net_watch(id),
     }
 }
 
@@ -525,8 +546,7 @@ fn try_send(rt: &Shared, id: u32, seq: u32, a: &Answer<'_>) -> Result<(), WriteE
         .http()
         .borrow_mut()
         .after_answer(id, Instant::now(), &mut out);
-    rt.lp.net_write(id, &out);
-    go_on(rt, id, next);
+    write_and_go_on(rt, id, &out, next);
     trim(&mut out);
     st.single.replace(out);
     Ok(())
@@ -972,8 +992,8 @@ fn host_listen<'s>(
     Ok(o.into())
 }
 
-/// `n.stop(id)`: the listener and the connections with no request in flight close; a request in
-/// flight gets its answer with `Connection: close`.
+/// `n.stop(id)`: the listener and the idle connections close; a request that is here, also one that
+/// is half read, gets its answer with `Connection: close`.
 fn host_stop<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -1011,20 +1031,21 @@ fn arm_sweep(rt: &Shared) {
     rt.serve.sweep.set(Some((id, period)));
 }
 
-/// The turn of the sweep timer: Rust only. Ends the connections whose time is over (408 for a
-/// request that did not come in time); with no server left the timer goes.
+/// The sweep timer: ends the connections whose time is over (408 for a request that did not come in
+/// time); with no server left the timer goes. Rust only.
 pub(crate) fn sweep(rt: &Shared) {
     let mut http = rt.serve.http().borrow_mut();
-    if http.least_timeout().is_none() {
-        if let Some((id, _)) = rt.serve.sweep.take() {
-            rt.lp.clear_timer(id);
-        }
-        return;
+    if http.least_timeout().is_none()
+        && let Some((id, _)) = rt.serve.sweep.take()
+    {
+        rt.lp.clear_timer(id);
     }
     http.sweep(Instant::now(), &mut |id, bytes| {
-        if !bytes.is_empty() {
+        if bytes.is_empty() {
+            rt.lp.net_close(id);
+        } else {
             rt.lp.net_write(id, bytes);
+            rt.lp.net_finish(id);
         }
-        rt.lp.net_close(id);
     });
 }

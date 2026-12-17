@@ -1,4 +1,4 @@
-//! W4-2 tests N1-N17: the sockets on the real reactor (the loop, the tokio runtime, loopback
+//! W4-2 tests N1-N17 (N18, N19: W4-4): the sockets on the real reactor (the loop, the tokio runtime, loopback
 //! sockets), no VM. Each test has a time guard: 30 s after the start it wakes the loop and the
 //! test host ends the run (`Stop::Terminated`; each test asserts another stop); 30 s after that
 //! it aborts the test binary. Each client sets 10 s read and write timeouts and reports on a
@@ -71,6 +71,8 @@ pub(super) struct Host {
     log: Rc<RefCell<Vec<String>>>,
     pub(super) on_io: Option<IoAction>,
     pub(super) actions: HashMap<u32, Action>,
+    /// The calls of `terminated`: at least one for each iteration of the loop (N18).
+    looks: usize,
 }
 
 impl Host {
@@ -81,6 +83,7 @@ impl Host {
             log: Rc::default(),
             on_io: None,
             actions: HashMap::new(),
+            looks: 0,
         }
     }
 
@@ -110,6 +113,7 @@ impl TurnHost for Host {
     }
 
     fn terminated(&mut self) -> bool {
+        self.looks += 1;
         self.fired.load(Ordering::SeqCst)
     }
 }
@@ -1294,4 +1298,144 @@ fn the_out_buffer_frees_sent_bytes_while_it_never_empties() {
         empties.get()
     );
     assert_eq!(lp.net_live(), 0);
+}
+
+/// Counts the bytes that `on_data` gets and the closes; the first byte is a request: `first` runs
+/// for it.
+struct Count {
+    first: fn(&mut ConnCx<'_>),
+    conn: Rc<Cell<u32>>,
+    got: Rc<Cell<usize>>,
+    closed: Rc<Cell<usize>>,
+}
+
+impl ByteHandler for Count {
+    fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+        cx.close_listener();
+        self.conn.set(cx.id());
+    }
+    fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize {
+        if self.got.replace(self.got.get() + input.len()) == 0 {
+            (self.first)(cx);
+        }
+        input.len()
+    }
+    fn on_close(&mut self, _: u32) {
+        self.closed.set(self.closed.get() + 1);
+    }
+}
+
+/// N18 (W4-4, review A-F1): a watched connection is paused, but its peer is seen: a peer that
+/// leaves closes it with no resume. A peer that goes on sending fills the in-buffer up to its
+/// limit, with no `on_data` and no busy loop; after the resume all bytes come, in one connection.
+#[test]
+fn a_watched_connection_sees_its_peer_leave() {
+    const MORE: usize = 1 << 20;
+    for (more, resume) in [(0, false), (1_000, false), (MORE, true)] {
+        let lp = new_loop();
+        let g = guard(&lp, "a_watched_connection_sees_its_peer_leave");
+        let (conn, got, closed) = (Rc::default(), Rc::default(), Rc::default());
+        let id = lp
+            .listen(
+                ListenOptions::new(lo()),
+                Box::new(Count {
+                    first: |cx| {
+                        cx.pause();
+                        cx.push(1);
+                    },
+                    conn: Rc::clone(&conn),
+                    got: Rc::clone(&got),
+                    closed: Rc::clone(&closed),
+                }),
+            )
+            .expect("listen");
+        let addr = lp.local_addr(id).expect("an address");
+        let (tx, rx) = mpsc::channel();
+        let (go, wait) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let run = || -> io::Result<()> {
+                let mut s = connect(addr)?;
+                s.write_all(b"a")?;
+                let _ = wait.recv_timeout(CLIENT);
+                s.write_all(&vec![b'b'; more])
+            };
+            let _ = tx.send(run());
+        });
+        let mut h = Host::new(&lp, &g);
+        let resumes = lp.next_id();
+        h.on_io = Some(Box::new(move |lp: &Loop, conn: u32, _| {
+            lp.net_watch(conn);
+            let _ = go.send(());
+            if resume {
+                lp.add_timer(resumes, 200, false);
+            }
+        }));
+        let held = Rc::new(Cell::new(0));
+        let (c, n, full) = (Rc::clone(&conn), Rc::clone(&got), Rc::clone(&held));
+        h.actions.insert(
+            resumes,
+            Box::new(move |lp: &Loop| {
+                assert_eq!(n.get(), 1, "no on_data before the resume");
+                full.set(lp.net_view(|net| match net.slots.get(index(c.get())) {
+                    Some(Slot::Conn(c)) => c.inbuf.len(),
+                    _ => 0,
+                }));
+                assert!(lp.net_resume(c.get()));
+            }),
+        );
+        assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+        report(&rx);
+        assert_eq!(closed.get(), 1);
+        assert_eq!(got.get(), if resume { 1 + more } else { 1 });
+        if resume {
+            assert!(
+                (SCRATCH..2 * SCRATCH).contains(&held.get()),
+                "the in-buffer held {} bytes",
+                held.get()
+            );
+        }
+        assert!(h.looks < 2_000, "a busy loop: {} looks", h.looks);
+    }
+}
+
+/// N19 (W4-4, review A-F3): `finish` ends the write side after the bytes before it, and the reads go
+/// on: a peer that sends 1 MiB more after the EOF gets no reset.
+#[test]
+fn a_finished_connection_still_reads() {
+    const MORE: usize = 1 << 20;
+    let lp = new_loop();
+    let g = guard(&lp, "a_finished_connection_still_reads");
+    let (got, closed) = (Rc::default(), Rc::default());
+    let id = lp
+        .listen(
+            ListenOptions::new(lo()),
+            Box::new(Count {
+                first: |cx| {
+                    cx.write(&vec![b'x'; 8 * MORE]);
+                    cx.finish();
+                },
+                conn: Rc::default(),
+                got: Rc::clone(&got),
+                closed: Rc::clone(&closed),
+            }),
+        )
+        .expect("listen");
+    let addr = lp.local_addr(id).expect("an address");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> io::Result<usize> {
+            let mut s = connect(addr)?;
+            s.write_all(b"a")?;
+            let mut all = Vec::new();
+            s.read_to_end(&mut all)?;
+            s.write_all(&vec![b'b'; MORE])?;
+            s.shutdown(Shutdown::Write)?;
+            Ok(all.len())
+        };
+        let _ = tx.send(run());
+    });
+    let mut h = Host::new(&lp, &g);
+    assert_eq!(h.run(RunMode::Default), Stop::Done, "time guard 30 s");
+    assert_eq!(report(&rx), 8 * MORE);
+    assert_eq!((got.get(), closed.get()), (1 + MORE, 1));
 }
