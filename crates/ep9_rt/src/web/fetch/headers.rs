@@ -1,4 +1,4 @@
-//! The string checks of `lib/fetch.js` (R40 W2-1): 4 host functions over plain-Rust scans of
+//! The string checks of `lib/fetch.js` (R40 W2-1): 5 host functions over plain-Rust scans of
 //! the code units of a string. They follow undici 7.30.1 (node v24.22.1): `isValidHTTPToken`
 //! (lib/core/util.js), `headerValueNormalize` (lib/web/fetch/headers.js),
 //! `isValidHeaderValue` (lib/web/fetch/util.js), and the per-unit step of
@@ -14,6 +14,8 @@
 //!                    Trim    ─► a new string: s without the HTTP whitespace (tab, LF, CR,
 //!                                space) at its 2 ends
 //!                    Normal  ─► s itself
+//!  n.wideAt(s)       the index of the first unit above 0xFF, or -1 (0 allocations; a Latin-1
+//!                    string has none, so it is not scanned)
 //!  n.isToken(s)      true when s is a token (a method name)
 //!  n.wellFormed(s)   s itself when it has no lone surrogate (0 allocations), else a new string
 //!                    with U+FFFD for each (webidl's USVString; here because it is the same
@@ -70,6 +72,11 @@ fn is_http_space(c: u32) -> bool {
 /// The value of the code unit `u`.
 fn code<T: Into<u32>>(u: T) -> u32 {
     u.into()
+}
+
+/// The index of the first unit of `units` above 0xFF.
+fn wide_at(units: &[u16]) -> Option<usize> {
+    units.iter().position(|&u| u > 0xFF)
 }
 
 /// The class of the header name `units`.
@@ -208,6 +215,23 @@ pub(super) fn host_header_value<'s>(
         JsStr::Utf16(u) => value_out(u),
     };
     give(cx, s, out)
+}
+
+/// `n.wideAt(s)`: the index of the first unit above 0xFF (webidl's ByteString step), or -1.
+pub(super) fn host_wide_at<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let s = string_arg(cx, &args, "wideAt")?;
+    let flat = cx.flatten(s)?;
+    // The view ends here: no allocation while it lives.
+    let at = match cx.json_units(flat) {
+        JsStr::Latin1(_) => None,
+        JsStr::Utf16(u) => wide_at(u),
+    };
+    Ok(Local::number(at.map_or(-1.0, |i| i as f64)))
 }
 
 /// `n.isToken(s)`: whether `s` is a token (undici's `isValidHTTPToken`, for a method name).

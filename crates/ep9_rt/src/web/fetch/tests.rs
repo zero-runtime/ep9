@@ -21,7 +21,9 @@ use std::time::Duration;
 
 use ep9_vm::{Cx, HostFn, JsResult, Local};
 
-use super::headers::{host_header_name, host_header_value, host_is_token, host_well_formed};
+use super::headers::{
+    host_header_name, host_header_value, host_is_token, host_well_formed, host_wide_at,
+};
 use super::request::host_request_url;
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
 use crate::runtime::Runtime;
@@ -108,6 +110,35 @@ fn host_functions_give_the_lib_contract() {
             "headerValue {input:?}"
         );
     }
+    // wideAt: the index of the first unit above 0xFF, or -1.
+    let wide: [(&str, &str); 8] = [
+        ("", "n:-1"),
+        ("text/html", "n:-1"),
+        ("\u{e9}\u{ff}", "n:-1"),
+        ("\u{100}ab", "n:0"),
+        ("ab\u{100}", "n:2"),
+        ("a\u{e9}\u{20ac}\u{100}", "n:2"),
+        ("\u{1f600}", "n:0"),
+        ("\u{ff}\u{ffff}", "n:1"),
+    ];
+    for (input, want) in wide {
+        assert_eq!(
+            call_host(host_wide_at, &units(input)),
+            want,
+            "wideAt {input:?}"
+        );
+    }
+    // A slice of a wide string can be a 2-byte string with no wide unit left.
+    let r = with_cx(|cx| {
+        let long = format!("\u{100}{}", "ab\u{e9}".repeat(20));
+        let s = cx.new_string(&long)?;
+        let slice = cx.get_v(s, "slice")?;
+        let s = cx.call(slice, s, &[Local::number(1.0)])?;
+        let func = cx.new_builtin_closure(host_wide_at, "host", 1, Local::undefined());
+        let r = cx.call(func, Local::undefined(), &[s])?;
+        Ok(r.as_number())
+    });
+    assert_eq!(r, Ok(Some(-1.0)));
     let token: [(&str, &str); 5] = [
         ("GET", "b:true"),
         ("patch", "b:true"),
@@ -170,6 +201,10 @@ fn host_functions_give_the_lib_contract() {
         (
             host_header_name as HostFn,
             "TypeError: ep9_rt: n.headerName needs a string",
+        ),
+        (
+            host_wide_at as HostFn,
+            "TypeError: ep9_rt: n.wideAt needs a string",
         ),
         (
             host_request_url as HostFn,

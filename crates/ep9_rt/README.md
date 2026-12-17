@@ -301,6 +301,8 @@ cargo run $R --bin ep9rt -- --port 0 crates/ep9_rt/tests/hono/serve/bench-app.mj
   first read ─► node::get(K, "ep9:fetch") ─► fetch::make: run lib/fetch.js with n
   n.headerName, n.headerValue, n.isToken   src/web/fetch/headers.rs (a header name, a value,
                                            a method; the input string itself when it is normal)
+  n.wideAt                                 src/web/fetch/headers.rs (the ByteString step: the
+                                           first char above 0xFF)
   n.requestUrl(s, any)                     src/web/fetch/request.rs (over crates/ep9_url)
   n.encode, n.decode, n.utf8               src/web/encoding.rs (UTF-8 bytes and text)
   n.isURLSearchParams                      the brand check of the record of lib/url.js

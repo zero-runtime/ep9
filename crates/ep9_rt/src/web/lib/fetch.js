@@ -34,6 +34,7 @@
 //                     first code unit above 0xFF (the ByteString error)
 //   n.headerValue(s)  s itself when no HTTP whitespace (tab, LF, CR, space) is at either end;
 //                     else the trimmed string; -1 when NUL, CR or LF is inside; i >= 0 as above
+//   n.wideAt(s)       the index of the first code unit above 0xFF, or -1 (the ByteString step)
 //   n.isToken(s)      whether s is an RFC 9110 token (a method name)
 //   n.wellFormed(s)   s itself when it has no lone surrogate; else a new string with U+FFFD for
 //                     each one (the USVString step; String.prototype.toWellFormed always makes
@@ -161,6 +162,7 @@
 
   // webidl.converters.ByteString without the per-unit check (the host function finds the unit).
   function byteStringOf(v, prefix, argument) {
+    if (typeof v === 'string') return v;
     if (typeof v === 'symbol') {
       throw exception(prefix, `${argument} is a symbol, which cannot be converted to a ByteString.`);
     }
@@ -175,9 +177,8 @@
   // webidl.converters.ByteString, whole: the string, or the ByteString error.
   function byteString(v, prefix, argument) {
     const s = byteStringOf(v, prefix, argument);
-    for (let i = 0; i < s.length; i++) {
-      if (call(StringPrototypeCharCodeAt, s, i) > 255) throw wideError(s, i);
-    }
+    const i = n.wideAt(s);
+    if (i !== -1) throw wideError(s, i);
     return s;
   }
 
@@ -291,16 +292,19 @@
     return out;
   }
 
-  // webidl record<ByteString, ByteString> (not a Proxy: own names, then own symbols), flat.
+  // webidl record<ByteString, ByteString> (not a Proxy: own names, then own symbols), flat. Each
+  // key is converted and checked, then its value is read, converted and checked, then comes the
+  // next key: a getter or a toString after a bad entry must not run. Only a symbol needs the text
+  // of its place (the error of byteStringOf).
   function convertRecord(v, prefix, argument) {
     const names = ObjectGetOwnPropertyNames(v);
     const symbols = ObjectGetOwnPropertySymbols(v);
     const out = [];
     for (let i = 0; i < names.length + symbols.length; i++) {
       const key = i < names.length ? names[i] : symbols[i - names.length];
-      const keyName = stringify(key);
-      const name = byteString(key, prefix, `Key ${keyName} in ${argument}`);
-      const value = byteString(v[key], prefix, `${argument}[${keyName}]`);
+      const name = byteString(key, prefix, typeof key === 'symbol' ? `Key ${stringify(key)} in ${argument}` : '');
+      const item = v[key];
+      const value = byteString(item, prefix, typeof item === 'symbol' ? `${argument}[${stringify(key)}]` : '');
       // undici writes the pairs to a plain object: a "__proto__" key sets nothing there.
       if (name === '__proto__') continue;
       out[out.length] = name;
