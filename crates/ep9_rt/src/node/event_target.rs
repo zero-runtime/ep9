@@ -5,7 +5,8 @@
 //! ```text
 //!  first read or write of globalThis.EventTarget | Event | CustomEvent | MessageEvent
 //!    get ─► node::get(K, "ep9:event_target" | "ep9:message_event") ─► the class ─► a data
-//!           property of the global (writable, not enumerable, configurable: node's form)
+//!           property of the global (writable, not enumerable, configurable: node's form);
+//!           the global object keeps a fast shape (lazy_global.rs `settle`)
 //!    set ─► the receiver is the global: the same data property, with the value; another
 //!           receiver: node's [[Set]] of a writable data property on it (set_lazy)
 //!  K.mods["ep9:errors"]         lib/errors.js (node's NodeError codes and validators)
@@ -35,7 +36,7 @@
 
 use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
 
-use super::{get, inspect, k_of, object_of, run_lib, shared};
+use super::{get, inspect, k_of, object_of, run_lib, settle, shared};
 
 /// The `K.mods` key of the error codes and validators (`lib/errors.js`).
 pub(crate) const ERRORS: &str = "ep9:errors";
@@ -123,7 +124,8 @@ const GLOBALS: [(&str, HostFn); 4] = [
 
 /// Defines the 4 lazy globals: an accessor (not enumerable, configurable) until the first read
 /// or the first write with the global as the receiver; then node's data property (writable, not
-/// enumerable, configurable). A write with another receiver lands on it ([`set_lazy`]).
+/// enumerable, configurable), and the global object keeps a fast shape ([`settle`]). A write
+/// with another receiver lands on it ([`set_lazy`]).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
     for (name, getter) in GLOBALS {
         let g = cx.global();
@@ -157,8 +159,7 @@ pub(crate) fn global_value<'s>(
     let k = k_of(cx, args)?;
     let record = get(cx, k, key)?;
     let v = member(cx, record, name)?;
-    let g = cx.global();
-    cx.define_property_or_throw(g, name, PropertyDescriptor::data(v, true, false, true))?;
+    settle(cx, name, PropertyDescriptor::data(v, true, false, true))?;
     Ok(v)
 }
 
@@ -233,8 +234,8 @@ pub(crate) fn set_lazy<'s>(
     };
     let g = cx.global();
     if cx.same_value(receiver, g) {
-        cx.define_property_or_throw(
-            g,
+        settle(
+            cx,
             name.as_str(),
             PropertyDescriptor::data(v, true, false, true),
         )?;
