@@ -41,8 +41,8 @@ use core::sync::atomic::Ordering;
 
 use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, NumberFacts, ProtoFacts, RtEntries,
-    StoreFacts, TestControls, Translation, ValueBits, VmLayout, translate,
+    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, LengthFacts, NumberFacts,
+    ProtoFacts, RtEntries, StoreFacts, TestControls, Translation, ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_vm::layout;
@@ -378,6 +378,12 @@ pub(crate) fn layout() -> VmLayout {
             compare_hint: layout::COMPARE_HINT_NUMBER,
             nullish_hint: layout::COMPARE_HINT_NULLISH,
             receiver_hint: layout::COMPARE_HINT_RECEIVER,
+        },
+        length: LengthFacts {
+            array: layout::SMI_ARRAY_LENGTH as u32,
+            string: layout::SMI_STRING_LENGTH as u32,
+            string_length: layout::STRING_CELL_LENGTH,
+            kind_last: layout::KIND_STRING_LAST,
         },
         store: StoreFacts {
             int32: layout::SMI_FIELD_INT32_IN_OBJECT as u32,
@@ -1012,6 +1018,30 @@ mod tests {
                 "f(o)",
                 NONE,
                 &[|l| l.ic.poly.count = 1],
+            ),
+            (
+                "the length of a string",
+                "function f(o) { return o.length; }",
+                "f('ab');",
+                "(f('abc') === 11 ? 2 : 1)",
+                NONE,
+                &[|l| l.length.string = 99, |l| l.length.kind_last = 0],
+            ),
+            (
+                "the length of an Array",
+                "function f(o) { return o.length; }",
+                "f([]);",
+                "(f([1, 2]) === 10 ? 2 : 1)",
+                NONE,
+                &[|l| l.length.array = 99],
+            ),
+            (
+                "a property of the prototype of a string",
+                "function f(o) { return o.a; } String.prototype.a = 1; String.prototype.b = 2;",
+                "f('s');",
+                "f('t')",
+                NONE,
+                &[|l| l.length.kind_last = 0],
             ),
             (
                 "a named store of a double",

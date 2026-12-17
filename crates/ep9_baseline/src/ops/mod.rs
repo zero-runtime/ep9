@@ -456,6 +456,10 @@ pub trait Ops {
     /// `cell` (a POLY_IC cell) = the handler of its case whose key has the low 32 bits of `id`,
     /// else `miss`. A loop over the cases.
     fn poly_case(&mut self, cell: R, id: R, p: PolyFacts, miss: Label) -> OpResult;
+    /// Goes on if the kind byte at `off` of the cell `r` is 1 to `last` (a string), else `miss`.
+    fn is_string(&mut self, r: R, off: u32, last: u8, miss: Label) -> OpResult;
+    /// `dst` = the int32 Value of the u32 (below 2^31) at `off` in the cell `base`.
+    fn ld_len(&mut self, dst: R, base: R, off: u32, tag: u64) -> OpResult;
 }
 
 /// The op set of `arch` over a new stream.

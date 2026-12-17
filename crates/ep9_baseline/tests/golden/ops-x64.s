@@ -573,3 +573,14 @@ cmp r8, rcx
 .Lhit:
 mov r8, qword ptr [r8]
 .Lpoly_case:
+# op is_string
+movzx r11d, byte ptr [r10 + 1]
+sub r11, 1
+cmp r11, 7
+{disp32} jae .Lis_string
+.Lis_string:
+# op ld_len
+mov r11d, dword ptr [r10 + 8]
+mov rax, -131072
+shl rax, 32
+or rax, r11

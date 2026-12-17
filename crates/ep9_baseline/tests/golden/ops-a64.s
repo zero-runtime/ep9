@@ -514,3 +514,13 @@ b .Lpoly_case
 .Lhit:
 ldr x10, [x10]
 .Lpoly_case:
+// op is_string
+ldrb w17, [x9, #1]
+sub x17, x17, #1
+cmp x17, #7
+b.hs .Lis_string
+.Lis_string:
+// op ld_len
+ldr x17, [x9, #8]
+movz x12, #0xfffe, lsl #48
+add x0, x12, w17, uxtw

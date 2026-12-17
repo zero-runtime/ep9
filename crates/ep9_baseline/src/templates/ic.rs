@@ -14,21 +14,24 @@
 //!
 //! OTHER (a cold block):
 //!  T1 = the handler               a cell, else OUT OF LINE
-//!       ShapeId of the object     0 (a string or a symbol): miss
+//!       ShapeId of the object     0 (a string or a symbol): go on if it is a string, else miss
 //!       the handler kind          PROTO_LOAD, else miss
 //!       the state of its validity cell (a cell)   VALID, else miss
 //!  T0 = the holder                a cell, else miss
 //!  T1 = the field of the holder   go to FIELD
 //! OUT OF LINE:
-//!  T1 is an int32 handler of the kind out-of-line, else miss
+//!  T1 is an int32 handler of the kind out-of-line, else LENGTH
 //!  T0 = the field store of T0     a cell, else miss
 //!  acc = the field at the byte offset in it; go to DONE
+//! LENGTH:
+//!  T1 = the handler of the length of a string (T0 a string, else miss) or of an Array, else miss
+//!  acc = the length; go to DONE
 //!
 //!  miss = family_access: the T0 body (other hits, the cold path, its record)
 //! ```
 //!
-//! T0 serves a string receiver from a prototype case too; this code leaves it to the miss entry
-//! (a symbol has the same ShapeId 0 and must not hit). A validity cell goes invalid when the
+//! A string receiver uses a prototype case too, from %String.prototype% (a symbol has the same
+//! ShapeId 0 and must not hit). A validity cell goes invalid when the
 //! prototype or an object above it changes its shape (`ep9_vm::validity`), so a delete, an
 //! accessor, a new prototype or a nearer property of that name ends the hits at the next
 //! execution. A new value in the same field keeps it valid: the field is read at run time.
@@ -173,15 +176,19 @@ impl Emitter<'_, '_> {
         done: Label,
         miss: Label,
     ) -> Result<(), Refusal> {
-        let (v, ic) = (self.req.layout.values, self.req.layout.ic);
+        let l = self.req.layout;
+        let (v, ic, h, n) = (l.values, l.ic, l.heap, l.length);
+        let bias = self.req.tests.ic_bias;
         if let Some(p) = ic.proto {
             // The kind and the state are int32 Values, as each word compared here.
             debug_assert_eq!(p.valid >> 32, v.int32_tag >> 32);
             let at = |off: u32| i64::from(off);
             let out_of_line = self.new_label();
             self.ops.is_cell(R::T1, v.not_cell_mask, out_of_line)?;
+            let (string, go) = (self.new_label(), self.new_label());
             self.ops.ld(R::T2, Base::R(R::T0), at(ic.shape_id_off))?;
-            self.ops.jz32(R::T2, miss)?;
+            self.ops.jz32(R::T2, string)?;
+            self.ops.bind(go)?;
             self.ops.ld(R::T2, Base::R(R::T1), at(p.kind))?;
             self.ops.cmp32_imm(R::T2, p.proto_load)?;
             self.ops.jcc(Cc::Ne, miss)?;
@@ -194,21 +201,47 @@ impl Emitter<'_, '_> {
             self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
             self.ops.ld(R::T1, Base::R(R::T1), at(p.location))?;
             self.ops.jmp(field)?;
+            self.ops.bind(string)?;
+            self.ops.is_string(R::T0, h.kind_off, n.kind_last, miss)?;
+            self.ops.jmp(go)?;
             self.ops.bind(out_of_line)?;
         }
+        let (length, array) = (self.new_label(), self.new_label());
         self.ops.smi_off(
             R::T2,
             R::T1,
             ic.field.out_of_line,
             ic.field,
             v.int32_tag,
-            miss,
+            length,
         )?;
         self.ops
             .ld(R::T0, Base::R(R::T0), i64::from(ic.object_slots))?;
         self.ops.is_cell(R::T0, v.not_cell_mask, miss)?;
+        self.ops.ld_off(R::Acc, R::T0, R::T2, ic.field, bias)?;
+        self.ops.jmp(done)?;
+        // The 2 length handlers have offset 0, so the whole payload is the kind.
+        self.ops.bind(length)?;
+        self.ops.is_int32(R::T1, v.int32_tag, miss)?;
+        self.ops.cmp32_imm(R::T1, n.string)?;
+        self.ops.jcc(Cc::Ne, array)?;
+        self.ops.is_string(R::T0, h.kind_off, n.kind_last, miss)?;
         self.ops
-            .ld_off(R::Acc, R::T0, R::T2, ic.field, self.req.tests.ic_bias)?;
+            .ld_len(R::Acc, R::T0, n.string_length, v.int32_tag)?;
+        self.length_done(bias, done)?;
+        self.ops.bind(array)?;
+        self.ops.cmp32_imm(R::T1, n.array)?;
+        self.ops.jcc(Cc::Ne, miss)?;
+        self.ops
+            .ld(R::Acc, Base::R(R::T0), i64::from(h.array_length))?;
+        self.length_done(bias, done)
+    }
+
+    /// The end of a length load: `bias` (a test control) makes the length longer.
+    fn length_done(&mut self, bias: u32, done: Label) -> Result<(), Refusal> {
+        if bias != 0 {
+            self.ops.add_imm(R::Acc, bias)?;
+        }
         Ok(self.ops.jmp(done)?)
     }
 

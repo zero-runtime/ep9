@@ -852,6 +852,20 @@ impl Ops for X64 {
         self.put(e::mov_load(t, Mem::new(t, back)));
         Ok(())
     }
+
+    fn is_string(&mut self, r: R, off: u32, last: u8, miss: Label) -> OpResult {
+        let m = Mem::new(reg(r), disp(i64::from(off))?);
+        self.put(e::movzx_load8(S0, m));
+        self.put(e::sub_ri(S0, 1));
+        self.put(e::cmp_ri(S0, i32::from(last)));
+        self.jcc(Cc::Hs, miss)
+    }
+
+    fn ld_len(&mut self, dst: R, base: R, off: u32, tag: u64) -> OpResult {
+        let m = Mem::new(reg(base), disp(i64::from(off))?);
+        self.put(e::mov_load32(S0, m));
+        self.box_int32(dst, tag)
+    }
 }
 
 impl X64 {

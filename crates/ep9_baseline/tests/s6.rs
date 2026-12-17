@@ -292,7 +292,7 @@ fn the_site_sizes() {
 #[test]
 fn the_size_of_the_prototype_block() {
     let u = unit("function f(o) { return o.a; }");
-    for (arch, want) in [(Arch::A64, 72), (Arch::X64, 114)] {
+    for (arch, want) in [(Arch::A64, 92), (Arch::X64, 138)] {
         let size = |on: bool| {
             let mut r = request(&u.functions[1], arch, DataReg::Vector);
             if !on {

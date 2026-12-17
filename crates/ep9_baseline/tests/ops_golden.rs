@@ -266,6 +266,8 @@ fn cases() -> Vec<Case> {
             };
             o.poly_case(R::T1, R::T2, p, l)
         }),
+        ("is_string", |o, l| o.is_string(R::T0, 1, 7, l)),
+        ("ld_len", |o, _| o.ld_len(R::Acc, R::T0, 8, TAG)),
     ]
 }
 

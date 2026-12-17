@@ -15,8 +15,8 @@ use std::cell::RefCell;
 
 use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, NumberFacts, ProtoFacts, RtEntries,
-    StoreFacts, TestControls, ValueBits, VmLayout, translate,
+    Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, LengthFacts, NumberFacts,
+    ProtoFacts, RtEntries, StoreFacts, TestControls, ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_tier::{Held, UnwindSpec};
@@ -229,6 +229,12 @@ pub fn layout() -> VmLayout {
             compare_hint: l::COMPARE_HINT_NUMBER,
             nullish_hint: l::COMPARE_HINT_NULLISH,
             receiver_hint: l::COMPARE_HINT_RECEIVER,
+        },
+        length: LengthFacts {
+            array: l::SMI_ARRAY_LENGTH as u32,
+            string: l::SMI_STRING_LENGTH as u32,
+            string_length: l::STRING_CELL_LENGTH,
+            kind_last: l::KIND_STRING_LAST,
         },
         store: StoreFacts {
             int32: l::SMI_FIELD_INT32_IN_OBJECT as u32,

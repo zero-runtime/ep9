@@ -117,6 +117,19 @@ pub struct ValueBits {
     pub not_cell_mask: u64,
 }
 
+/// The `length` loads of a named load site, and the kinds of a string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LengthFacts {
+    /// The smi handler of the length of an Array (`HeapFacts::array_length`).
+    pub array: u32,
+    /// The smi handler of the length of a string.
+    pub string: u32,
+    /// String cell: the length (a u32, below 2^31).
+    pub string_length: u32,
+    /// The last kind id of a string; the first is 1.
+    pub kind_last: u8,
+}
+
 /// The facts of a prototype load: the handler cell (`IC_HANDLER_*`) and the validity cell that
 /// it names (`VALIDITY_*` in `ep9_vm::layout`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -229,6 +242,8 @@ pub struct VmLayout {
     pub heap: HeapFacts,
     /// The facts of the inline number paths of T1 S6 head 2.
     pub number: NumberFacts,
+    /// The `length` loads.
+    pub length: LengthFacts,
     /// The facts of the inline named store of T1 S6 head 3b.
     pub store: StoreFacts,
 }

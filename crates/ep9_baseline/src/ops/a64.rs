@@ -823,6 +823,19 @@ impl Ops for A64 {
             i64::from(p.cases + p.handler) - i64::from(p.size),
         ))
     }
+
+    fn is_string(&mut self, r: R, off: u32, last: u8, miss: Label) -> OpResult {
+        self.put(e::ldrb(S0, reg(r), i64::from(off)))?;
+        self.put(e::sub_imm(S0, S0, 1, false))?;
+        self.put(e::cmp_imm(S0, u32::from(last), false))?;
+        self.jcc(Cc::Hs, miss)
+    }
+
+    fn ld_len(&mut self, dst: R, base: R, off: u32, tag: u64) -> OpResult {
+        self.put(e::ldr(S0, reg(base), i64::from(off)))?;
+        self.imm(S1, tag)?;
+        self.put(e::add_uxtw(reg(dst), S1, S0, 0))
+    }
 }
 
 impl A64 {

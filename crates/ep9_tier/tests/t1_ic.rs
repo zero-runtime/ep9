@@ -603,7 +603,7 @@ fn the_inline_load_is_what_runs() {
                 "String.prototype.a = 1; String.prototype.b = 2;
                  go('s'); go('s'); go('t'); go(Symbol('q')); go('s');",
                 "1,1,1,undefined,1",
-                "1,1,1,undefined,1",
+                "1,2,2,undefined,2",
             ),
             (
                 "an own field and a prototype field with 1 site: 2 cases",
@@ -1764,4 +1764,57 @@ fn head_3b_dead_cases_of_a_poly_site() {
         }
         s;";
     guarded(|| under_gc_stress(ARMS.map(|arm| (arm, src.to_string())).to_vec()));
+}
+
+/// The length loads, with the control `ic_bias`: an inline length is 8 more. Each string kind
+/// (1 byte, 2 bytes, a rope, a slice), an Array, a length that is a double, and the receivers
+/// that miss.
+#[test]
+fn head_3b_length_loads() {
+    let rows = [
+        (
+            "go([1, 2]); go([1]); const a = []; go(a); a.push(1); go(a); a.length = 3e9; go(a);",
+            "2,1,0,1,3000000000",
+            "2,9,8,9,3000000000.000004",
+        ),
+        (
+            "go('abc'); go('\\u1234x'); go(''); let r = 'ab'; for (let i = 0; i < 6; i++) r += r; go(r); go(r.slice(3, 99));",
+            "3,2,0,128,96",
+            "3,10,8,136,104",
+        ),
+        (
+            "go('abc'); go(Symbol('q')); go('ab'); go(5); go(null); go('a');",
+            "3,undefined,2,undefined,TypeError,1",
+            "3,undefined,10,undefined,TypeError,9",
+        ),
+        (
+            "const o = {length: 'x', b: 'y'}; go([1]); go('ab'); go(o); go([]); go('a'); go(o);",
+            "1,2,x,0,1,x",
+            "1,2,x,8,9,y",
+        ),
+    ];
+    guarded(move || {
+        for (calls, real, biased) in rows {
+            let src = format!(
+                "function f(o) {{ return o.length; }} const out = [];
+                 function go(o) {{ try {{ out.push(String(f(o))); }} catch (e) {{ out.push(e.name); }} }}
+                 {calls} out.join();"
+            );
+            let f = id_of(&src, "f");
+            for (control, dispatch) in ARMS {
+                assert_eq!(t0(&src, dispatch, Feedback::FULL).text, Ok(real.into()));
+                for (ic_bias, want) in [(0, real), (8, biased)] {
+                    let p = Plan {
+                        only: Some(f),
+                        ic_bias,
+                        ..arm(control)
+                    };
+                    let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                    let (r, offers) = run(&mut iso, &src, Some(p));
+                    all_compiled(&offers, calls);
+                    assert_eq!(r.text, Ok(want.into()), "{calls} {control:?} {ic_bias}");
+                }
+            }
+        }
+    });
 }
