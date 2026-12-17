@@ -1,5 +1,6 @@
-//! Tests S1 to S5 of `Ep9.serve` with the VM in the process (R40 W4-4): the lazy start, a round
-//! trip, the keep-table rule (H40 rule 9), the options and their errors, one write for a batch.
+//! Tests S1 to S7 of `Ep9.serve` with the VM in the process (R40 W4-4): the lazy start, a round
+//! trip, the keep-table rule (H40 rule 9), the options, their defaults and errors, one write for a
+//! batch, a server that ended, the `Date` text.
 //! The end-to-end cases are in `tests/serve.rs`.
 //!
 //! A run is on its own thread (60 s); a guard terminates it after 30 s; each socket has a 10 s
@@ -16,6 +17,9 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
+use ep9_http::{Limits, imf_fixdate};
+
+use crate::net::http::ServerOptions;
 use crate::options::{Entry, EntryKind, RuntimeOptions, Stdio};
 use crate::runtime::Runtime;
 
@@ -35,6 +39,10 @@ struct Ran {
     out: String,
     /// The writes of whole batches.
     flushes: usize,
+    /// The handler promises that got reactions.
+    reactions: usize,
+    /// The settings of each server that listened.
+    listened: Vec<ServerOptions>,
     /// The IO runtime was made.
     io: bool,
     /// The sweep timer is there at the end.
@@ -44,12 +52,19 @@ struct Ran {
 /// Runs the module code `code` on a thread with a 64 MiB stack. A client sees the output of the
 /// run (it waits for "listening <port>").
 fn run(code: &str, client: impl FnOnce(Output) + Send + 'static) -> Ran {
+    let entry = Entry::Eval {
+        code: code.to_string(),
+        kind: EntryKind::Auto,
+    };
+    run_entry(entry, None, client)
+}
+
+/// [`run`] for any entry; `port`: the default-export rule.
+fn run_entry(entry: Entry, port: Option<u16>, client: impl FnOnce(Output) + Send + 'static) -> Ran {
     let buf = Output::default();
     let opts = RuntimeOptions {
-        entry: Entry::Eval {
-            code: code.to_string(),
-            kind: EntryKind::Auto,
-        },
+        entry,
+        port,
         stdio: Stdio::Capture(Arc::clone(&buf)),
         ..RuntimeOptions::default()
     };
@@ -76,6 +91,8 @@ fn run(code: &str, client: impl FnOnce(Output) + Send + 'static) -> Ran {
                 status,
                 out: text(&out),
                 flushes: shared.serve.flushes.get(),
+                reactions: shared.serve.reactions.get(),
+                listened: shared.serve.listened.take(),
                 io: shared.lp.io_started(),
                 sweep: shared.serve.sweep.get().is_some(),
             });
@@ -98,7 +115,7 @@ fn port(buf: &Output, n: usize) -> u16 {
         let out = text(buf);
         if let Some(line) = out
             .lines()
-            .filter_map(|l| l.strip_prefix("listening "))
+            .filter_map(|l| l.split_once("listening ")?.1.rsplit(':').next())
             .nth(n)
             && out.ends_with('\n')
         {
@@ -321,6 +338,48 @@ fn s4_the_options() {
     assert_eq!((r.status, r.out.as_str()), (0, want.as_str()));
 }
 
+/// S4: the limits are on by default, the same ones for `Ep9.serve` and for the default-export rule
+/// (R40 3.2, 3.6).
+#[test]
+fn s4_the_defaults() {
+    fn check(r: &Ran) {
+        assert_eq!(r.status, 0, "{}", r.out);
+        let [o] = &r.listened[..] else {
+            panic!("1 server: {:?}", r.listened);
+        };
+        assert_eq!(o.host, "127.0.0.1");
+        assert_eq!(o.header_timeout, Duration::from_secs(60));
+        assert_eq!(o.idle_timeout, Duration::from_secs(5));
+        assert_eq!(o.limits, Limits::default());
+        let l = o.limits;
+        assert_eq!(
+            (l.max_head, l.max_headers, l.max_body, l.require_host),
+            (16 << 10, 100, 1 << 20, true)
+        );
+    }
+    check(&run(
+        "Ep9.serve({ port: 0, fetch() {} }).stop();",
+        no_client,
+    ));
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/hono/serve/default-object.mjs");
+    check(&run_entry(Entry::File(file), Some(0), |buf| {
+        get(port(&buf, 0), "/stop");
+    }));
+    // The default port is 3000. Another program can have it: then the error names it.
+    let r = run(
+        "try {
+           const s = Ep9.serve({ fetch() {} });
+           s.stop();
+           print(s.port);
+         } catch (e) {
+           print(e.message.startsWith('listen ') ? e.message.split(':').pop() : e);
+         }",
+        no_client,
+    );
+    assert_eq!((r.status, r.out.as_str()), (0, "3000\n"));
+}
+
 /// S4: 2 servers at once, each with its own handler and `this`; one stops, the other goes on;
 /// the id of the stopped one is given again. User code cannot clear the sweep timer.
 #[test]
@@ -356,7 +415,8 @@ fn s4_two_servers() {
     assert!(r.sweep, "the servers have their timer: {}", r.out);
 }
 
-/// S5, F8: 5 pipelined requests of 1 read give 1 write; the last one stops the server.
+/// S5, F8: 5 pipelined requests of 1 read give 1 write; the last one stops the server. F4: the
+/// promise of `/2` is ready after the drain, so it gets no reaction.
 #[test]
 fn s5_one_write_for_a_batch() {
     let r = run(
@@ -382,7 +442,36 @@ fn s5_one_write_for_a_batch() {
         },
     );
     assert_eq!(r.status, 0, "{}", r.out);
-    assert_eq!(r.flushes, 1);
+    assert_eq!((r.flushes, r.reactions), (1, 0));
+}
+
+/// S5: a task runs at most 16 pipelined requests, then the timers and the other connections get
+/// their turn: 40 requests of 1 read are 3 tasks. A task with 64 KiB of answers ends too. A promise
+/// that waits gets its 2 reactions.
+#[test]
+fn s5_the_end_of_a_batch() {
+    let serve = |body: &str, count: usize| {
+        let code = format!(
+            "let n = 0;
+             const s = Ep9.serve({{ port: 0, async fetch(req) {{
+               if (++n === {count}) {{ s.stop(); await new Promise((r) => setTimeout(r, 1)); }}
+               return new Response({body});
+             }} }});
+             print('listening ' + s.port);"
+        );
+        run(&code, move |buf| {
+            let all = "GET / HTTP/1.1\r\nHost: h\r\n\r\n".repeat(count);
+            let got = ask(port(&buf, 0), &all).expect("the answers");
+            assert_eq!(got.matches("HTTP/1.1 200 OK").count(), count);
+        })
+    };
+    let r = serve("'x'", 40);
+    assert_eq!((r.status, r.out.lines().count()), (0, 1), "{}", r.out);
+    // The last answer is outside a task.
+    assert_eq!((r.flushes, r.reactions), (3, 1));
+    // 3 answers of 30,000 bytes pass the mark.
+    let r = serve("'x'.repeat(30_000)", 10);
+    assert_eq!((r.flushes, r.reactions), (3, 1));
 }
 
 /// S6: a stopped server lets go of its options object (and so of its `fetch` function) at the sweep
@@ -414,4 +503,18 @@ fn s6_a_stopped_server_is_garbage() {
         no_client,
     );
     assert_eq!((r.status, r.out.as_str()), (0, "0 true\n"));
+}
+
+/// S7, F5: the `Date` text is made once for a second, and it is the text of that second.
+#[test]
+fn s7_the_date_text() {
+    let st = super::State::default();
+    let t = 1_797_500_000;
+    assert_eq!(&st.date(t), b"Thu, 17 Dec 2026 09:33:20 GMT");
+    assert_eq!(st.date(t), imf_fixdate(t));
+    let kept = [b'-'; 29];
+    st.date.set(Some((t, kept)));
+    assert_eq!(st.date(t), kept, "the same second: not made again");
+    assert_eq!(st.date(t + 1), imf_fixdate(t + 1));
+    assert_eq!(st.date(t), imf_fixdate(t), "a clock that goes back");
 }

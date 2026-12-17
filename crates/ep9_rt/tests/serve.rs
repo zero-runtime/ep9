@@ -10,14 +10,15 @@
 //!
 //! Limits, so no case waits for ever: 10 s for each socket read and write, 30 s for the
 //! listening line and for the exit, 120 s for a server process (a watchdog kills the child of
-//! the test). Under GC stress all are 3 times longer.
+//! the test). Under GC stress the socket and the process limits are 3 times longer; the 30 s are
+//! the same.
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SOCKET: Duration = Duration::from_secs(10);
 const START: Duration = Duration::from_secs(30);
@@ -943,7 +944,15 @@ fn e19_response_headers() {
     assert_eq!(a.all("transfer-encoding").len(), 0);
     assert_eq!(a.all("keep-alive").len(), 0);
     assert_eq!(a.all("connection").len(), 0);
-    assert_ne!(a.header("date"), Some("never"));
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("after 1970")
+        .as_secs();
+    let date = a.header("date").expect("a Date line");
+    assert!(
+        (now - 5..=now + 5).any(|t| ep9_http::imf_fixdate(t) == date.as_bytes()),
+        "{date:?} is not within 5 s of the clock of the test"
+    );
     assert_eq!(a.header("x-mine"), Some("yes"));
     // More lines than the stack array holds.
     let a = c.get("/many");
@@ -1014,6 +1023,10 @@ fn e13_limits() {
         431,
         "a head above 16 KiB"
     );
+    let mut c = s.connect();
+    let fits = "a".repeat((16 << 10) - 4 - start.len());
+    c.send(format!("{start}{fits}\r\n\r\n"));
+    assert_eq!(c.answer().text(), "Hi", "a head of 16 KiB");
     let lines = |n: usize| (0..n).map(|i| format!("x{i}: 1\r\n")).collect::<String>();
     let head = |n| format!("GET /hi HTTP/1.1\r\nHost: h\r\n{}\r\n", lines(n));
     assert_eq!(refused(&s, head(100)), 431, "101 headers");
@@ -1263,6 +1276,16 @@ fn e17_the_default_export_rule() {
         args.push(&file);
         let s = Server::spawn(PLAIN, &args).listening("listening on http://127.0.0.1:");
         assert_eq!(s.get("/").text(), want, "{program}");
+        // The limits are on: the body cap of 1 MiB.
+        let over = (1 << 20) + 1;
+        assert_eq!(
+            refused(
+                &s,
+                format!("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: {over}\r\n\r\n")
+            ),
+            413,
+            "{program}"
+        );
         let line = format!("ep9rt: listening on http://127.0.0.1:{}\n", s.port);
         let end = s.stop();
         assert_eq!(

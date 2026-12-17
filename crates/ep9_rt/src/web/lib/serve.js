@@ -39,6 +39,14 @@
   // In the order of ep9_http::Method; `Other` (8) has its text.
   const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH', 'TRACE'];
 
+  // The defaults of both forms: Ep9.serve and the default-export rule (its port is the one of
+  // ep9rt --port).
+  const PORT = 3000;
+  const HOSTNAME = '127.0.0.1';
+  const MAX_BODY = 1048576;
+  const HEADER_MS = 60000;
+  const IDLE_MS = 5000;
+
   const servers = { __proto__: null };
 
   function isObject(v) {
@@ -120,7 +128,7 @@
   // The default-export rule (K.serveMain of src/serve.rs): `owner` is the default export, `fetch`
   // its function. It gives the real port.
   function serveDefault(fetch, owner, port) {
-    return start(fetch, owner, port, '127.0.0.1', 1048576, 60000, 5000).port;
+    return start(fetch, owner, port, HOSTNAME, MAX_BODY, HEADER_MS, IDLE_MS).port;
   }
 
   function forget(id) {
@@ -132,13 +140,13 @@
       if (!isObject(options)) throw new TypeErrorCtor('Ep9.serve: the options must be an object');
       const fetch = options.fetch;
       if (typeof fetch !== 'function') throw new TypeErrorCtor('Ep9.serve: fetch must be a function');
-      const port = integer(options.port, 'port', 0, 65535, 3000);
+      const port = integer(options.port, 'port', 0, 65535, PORT);
       const hostIn = options.hostname;
-      const hostname = hostIn === undefined ? '127.0.0.1' : hostIn;
+      const hostname = hostIn === undefined ? HOSTNAME : hostIn;
       if (typeof hostname !== 'string') throw new TypeErrorCtor('Ep9.serve: hostname must be a string');
-      const maxBody = integer(options.maxBodyBytes, 'maxBodyBytes', 0, 1073741824, 1048576);
-      const headerMs = integer(options.headerTimeoutMs, 'headerTimeoutMs', 1, 2147483647, 60000);
-      const idleMs = integer(options.idleTimeoutMs, 'idleTimeoutMs', 1, 2147483647, 5000);
+      const maxBody = integer(options.maxBodyBytes, 'maxBodyBytes', 0, 1073741824, MAX_BODY);
+      const headerMs = integer(options.headerTimeoutMs, 'headerTimeoutMs', 1, 2147483647, HEADER_MS);
+      const idleMs = integer(options.idleTimeoutMs, 'idleTimeoutMs', 1, 2147483647, IDLE_MS);
       const s = start(fetch, options, port, hostname, maxBody, headerMs, idleMs);
       let open = true;
       return {

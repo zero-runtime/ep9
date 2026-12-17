@@ -130,6 +130,12 @@ pub(crate) struct State {
     /// The flushes with at least 1 byte (test S5).
     #[cfg(test)]
     flushes: Cell<usize>,
+    /// The handler promises that got 2 reactions (test S5: none for a ready promise, F4).
+    #[cfg(test)]
+    reactions: Cell<usize>,
+    /// The settings of each server that listened (test S4).
+    #[cfg(test)]
+    listened: RefCell<Vec<ServerOptions>>,
 }
 
 impl State {
@@ -142,11 +148,8 @@ impl State {
         self.sweep.get().is_some_and(|(s, _)| s == id)
     }
 
-    /// The `Date` text of now (F5).
-    fn date(&self) -> [u8; 29] {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+    /// The `Date` text of the second `now` (F5: made once for a second).
+    fn date(&self, now: u64) -> [u8; 29] {
         match self.date.get() {
             Some((at, text)) if at == now => text,
             _ => {
@@ -158,7 +161,13 @@ impl State {
     }
 }
 
-/// Empties `buf`; drops its memory if it grew past [`KEEP`].
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Empties `buf`; drops its memory if it grew past [`KEEP`] (no test reads that memory).
 fn trim(buf: &mut Vec<u8>) {
     buf.clear();
     buf.shrink_to(KEEP);
@@ -352,6 +361,8 @@ pub(crate) fn settle_after_drain<'s>(
             settle(cx, k, rt, id, seq, v)
         }
         PromiseState::Pending => {
+            #[cfg(test)]
+            rt.serve.reactions.set(rt.serve.reactions.get() + 1);
             let token = token_of(id, seq);
             let on_ok = cx.new_builtin_closure(on_fulfilled, "", 1, token);
             let on_err = cx.new_builtin_closure(on_rejected, "", 1, token);
@@ -537,7 +548,7 @@ fn try_send(rt: &Shared, id: u32, seq: u32, a: &Answer<'_>) -> Result<(), WriteE
         status: a.status,
         headers: a.headers,
         length: (!no_length).then_some(length),
-        date: &st.date(),
+        date: &st.date(unix_now()),
         connection: if close {
             ConnLine::Close
         } else {
@@ -999,7 +1010,7 @@ fn host_listen<'s>(
     let addr = SocketAddr::new(ip, number_arg(&args, 0) as u16);
     let millis = |i: usize| Duration::from_millis(number_arg(&args, i) as u64);
     let http = rt.serve.http();
-    let sid = http.borrow_mut().add_server(ServerOptions {
+    let options = ServerOptions {
         host: match ip {
             IpAddr::V6(_) => format!("[{name}]"),
             IpAddr::V4(_) => name,
@@ -1010,9 +1021,13 @@ fn host_listen<'s>(
         },
         header_timeout: millis(3),
         idle_timeout: millis(4),
-    });
+    };
+    #[cfg(test)]
+    rt.serve.listened.borrow_mut().push(options.clone());
+    let sid = http.borrow_mut().add_server(options);
     let handler = HttpHandler::new(Rc::clone(http), sid);
     let opts = ListenOptions {
+        // As node's http server. No test reads it (the socket is not reachable from one).
         nodelay: true,
         ..ListenOptions::new(addr)
     };
