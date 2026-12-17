@@ -247,7 +247,10 @@ fn promise_resolve_skips_the_constructor_get_and_the_capability_only_when_each_g
             "finally after a fulfil and a reject",
             r#"Promise.resolve(1).finally(function () { log('fin'); }).then(function (v) { log('fv', v); }); Promise.reject(2).finally(function () { log('fin2'); }).then(null, function (e) { log('fe', e); });"#,
             &["fin", "fin2", "fv 1", "fe 2"],
-            4,
+            // Promise.resolve(1), Promise.reject(2), and the PromiseResolve of the callback's
+            // result for the rejected receiver. The fulfilled one makes no inner promise
+            // (PROMISE-FINALLY-FAST).
+            3,
         ),
         (
             "Promise.try with a value and a throw",

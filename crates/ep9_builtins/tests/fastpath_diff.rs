@@ -407,6 +407,17 @@ const INVENTORY: &[FastPath] = &[
                %Promise%: a new promise rejected in place; off: the Get, NewPromiseCapability \
                and the call",
     },
+    // ---- PROMISE-FINALLY-FAST (the switch) ----
+    FastPath {
+        id: "promise-finally",
+        site: "crates/ep9_vm/src/abi/jobs.rs promise_finally_fast, finally_reaction_job, \
+               finally_value_job (from ep9_builtins promise.rs finally)",
+        off: Off::Switch,
+        what: "Promise.prototype.finally of a plain promise adds one reaction with onFinally; \
+               its jobs read then and the species path again, pass the value on and settle the \
+               new promise; off: thenFinally and catchFinally, PromiseResolve, the value \
+               closure and 2 calls of then",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -2568,6 +2579,55 @@ const CASES: &[Case] = &[
               Object.defineProperty(Promise.prototype, 'constructor', { value: Promise, writable: true, configurable: true });\n\
               r.then(function (v) { out.push('r' + v); });\n\
               Promise.resolve().then().then().then().then().then(function () { print(out.join()); });",
+        spec: None,
+    },
+    // ---- promise-finally ----
+    Case {
+        path: "promise-finally",
+        name: "finally of fulfilled, pending and rejected promises; a callback that gives a \
+               number, an object, a promise and a thenable, and one that throws; a chain; await \
+               in nested async functions",
+        src: "var out = []; var t = Promise.resolve(); for (let i = 0; i < 24; i++) t = t.then(function () { out.push('t' + i); });\n\
+              function show(n, p) { p.then(function (v) { out.push(n + '=' + v); }, function (e) { out.push(n + '!' + e); }); }\n\
+              var later; var pend = new Promise(function (r) { later = r; });\n\
+              show('a', Promise.resolve(1).finally(function () { out.push('fa' + arguments.length); return 5; }));\n\
+              show('b', Promise.reject(2).finally(function () { out.push('fb'); }));\n\
+              show('c', pend.finally(function () { out.push('fc'); })); t.then(function () { later(3); });\n\
+              show('d', Promise.resolve(4).finally(function () { return { x: 1 }; }));\n\
+              show('e', Promise.resolve(5).finally(function () { return Promise.reject('E'); }));\n\
+              show('f', Promise.resolve(6).finally(function () { return { then: function (r) { out.push('then'); r(0); } }; }));\n\
+              show('g', Promise.resolve(7).finally(function () { throw 'G'; }));\n\
+              show('h', Promise.resolve(8).finally(Math.max).finally(5).finally(function () {}));\n\
+              var o = { toString: function () { return 'O'; } }, po = Promise.resolve(o), n = 0; Object.defineProperty(o, 'then', { get: function () { out.push('get' + ++n); } });\n\
+              po.finally(function () {}).then(function (v) { out.push('i=' + v); });\n\
+              async function f(i) { if (i) await f(i - 1).finally(function () { out.push('f' + i); }); return i; }\n\
+              show('j', f(3));\n\
+              pend.then().then().then().then().then().then().then(function () { print(out.join()); });",
+        spec: None,
+    },
+    Case {
+        path: "promise-finally",
+        name: "the spec steps: a subclass, an own then, a patched then and species path before \
+               the call, in the callback and between the jobs, a value with a then",
+        src: "var out = []; var then0 = Promise.prototype.then, P = Promise.prototype; var t = Promise.resolve(); for (let i = 0; i < 30; i++) t = then0.call(t, function () { out.push('t' + i); });\n\
+              function show(n, p) { then0.call(p, function (v) { out.push(n + '=' + v); }, function (e) { out.push(n + '!' + (e.name || e)); }); }\n\
+              function ctor() { Object.defineProperty(P, 'constructor', { get: function () { out.push('ctor'); return Promise; }, configurable: true }); }\n\
+              function back() { P.then = then0; Object.defineProperty(P, 'constructor', { value: Promise, writable: true, configurable: true }); }\n\
+              class Sub extends Promise {} var s = Sub.resolve(1).finally(function () {}); out.push(s instanceof Sub); show('a', s);\n\
+              var own = Promise.resolve(2); own.then = function (x, y) { out.push('own'); return then0.call(this, x, y); }; show('b', own.finally(function () {}));\n\
+              P.then = function (x, y) { out.push('P' + typeof y); return then0.call(this, x, y); }; show('c', Promise.resolve(3).finally(function () {})); back();\n\
+              ctor(); show('d', Promise.resolve(4).finally(function () {})); back();\n\
+              var o = {}, po = Promise.resolve(o); o.then = function (r) { out.push('then'); r('adopted'); }; show('e', po.finally(function () {}));\n\
+              var bad = {}, pb = Promise.resolve(bad); Object.defineProperty(bad, 'then', { get: function () { out.push('get'); throw 'B'; } }); show('f', pb.finally(function () {}));\n\
+              then0.call(t, function () {\n\
+                show('g', Promise.resolve(6).finally(function () { var q = P.then; P.then = function (x, y) { out.push('Q' + typeof y); P.then = q; return then0.call(this, x, y); }; }));\n\
+                var u = Promise.resolve(); for (let i = 0; i < 8; i++) u = then0.call(u, function () { out.push('u' + i); });\n\
+                then0.call(u, function () {\n\
+                  show('h', Promise.resolve(7).finally(function () { then0.call(Promise.resolve(), ctor); }));\n\
+                  var w = Promise.resolve(); for (let i = 0; i < 8; i++) w = then0.call(w, function () { out.push('w' + i); });\n\
+                  then0.call(w, function () { back(); print(out.join()); });\n\
+                });\n\
+              });",
         spec: None,
     },
 ];

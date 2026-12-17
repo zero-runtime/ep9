@@ -29,7 +29,7 @@
 //! | `fulfill_promise(p, v)`, `reject_promise(p, r)` | FulfillPromise (§27.2.1.4), RejectPromise (§27.2.1.7) |
 //! | `new_promise_capability(c)` | NewPromiseCapability (§27.2.1.5) |
 //! | `promise_resolve(c, x)`, `promise_reject(c, r)` | PromiseResolve (§27.2.4.7.1); Promise.reject steps 2-4 (§27.2.4.6) |
-//! | `perform_promise_then(p, f, r, capability)` | PerformPromiseThen (§27.2.5.4.1) |
+//! | `perform_promise_then(p, f, r, capability)`, `promise_finally_fast(p, f)` | PerformPromiseThen (§27.2.5.4.1); `finally` of a plain promise (§27.2.5.3) |
 //! | `new_error_object(proto, message)` | an Error instance (`[[ErrorData]]`) with a stack, for `AggregateError` |
 //! | `catch_exception(t)` | the `[[Value]]` of a throw completion, taken (a `catch`; a termination passes on) |
 //!
@@ -39,7 +39,7 @@
 
 use ep9_value::{JsResult, Throw};
 
-use super::{Cx, HostFn, JsFunction, JsObject, JsString, JsValue, Local, ObjectClass};
+use super::{Cx, HostFn, JsFunction, JsKey, JsObject, JsString, JsValue, Local, ObjectClass};
 use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::conv::describe;
 use crate::error;
@@ -47,7 +47,7 @@ use crate::frame::{NULL, UNDEFINED};
 use crate::jobs::{executor, job, promise, reaction, rejected, resolving};
 use crate::object::{self, attr};
 use crate::runtime::{Atom, ErrorKind};
-use crate::{accessor, call, key::Probe, kinds, props, realm, shape, symbol};
+use crate::{accessor, atoms, call, key::Probe, kinds, props, realm, shape, symbol};
 
 /// The state of a promise (`[[PromiseState]]`, §27.2.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,6 +302,14 @@ impl<'s> Cx<'s> {
             }
             Some(job::CALLBACK) => self.call(a, Local::undefined(), &[b]).map(|_| ()),
             Some(job::AWAIT) => self.await_job(a.bits(), b, c.as_bool() == Some(true)),
+            Some(job::FINALLY) => {
+                let d = a.as_object().expect("a derived promise");
+                self.finally_value_job(d, b, c.bits())
+            }
+            Some(job::SETTLE) => {
+                let d = a.as_object().expect("a derived promise");
+                self.settle_derived(d, c.bits(), true, b)
+            }
             k => unreachable!("job kind {k:?}"),
         }
     }
@@ -318,6 +326,11 @@ impl<'s> Cx<'s> {
         argument: Local<'s>,
         reject: bool,
     ) -> JsResult<()> {
+        if self.rec_get(r, reaction::REJECT).as_int32() == Some(reaction::FINALLY) {
+            // The reaction of a fast `finally` (`Cx::promise_finally_fast`): its job runs in
+            // the realm of `finally`, not in the realm of onFinally.
+            return self.finally_reaction_job(r, argument, reject);
+        }
         // Job steps b-c. Let type be reaction.[[Type]]; let handler be reaction.[[Handler]].
         let handler = self.rec_get(
             r,
@@ -638,7 +651,7 @@ impl<'s> Cx<'s> {
             return Ok(());
         };
         // 9. Let then be Completion(Get(resolution, "then")).
-        let key = self.key("then");
+        let key = self.then_key();
         let then = match self.get(thenable, key) {
             Ok(v) => v,
             // 10. If then is an abrupt completion, then reject with then.[[Value]].
@@ -1160,6 +1173,291 @@ impl<'s> Cx<'s> {
         d
     }
 
+    // ---- PROMISE-FINALLY-FAST ------------------------------------------------------------
+    //
+    // Promise.prototype.finally (§27.2.5.3) of a plain promise makes 2 closures (thenFinally,
+    // catchFinally), and thenFinally makes a third one and 2 promises that no JS can see. The
+    // fast form makes none of them while `then` and the species path are the built-in ones.
+    // Each job tests them again at the place where the spec steps read them:
+    //
+    //   spec steps, p fulfilled with v              fast form
+    //   call   Invoke(p, "then", 2 closures) -> d   1 reaction { d, realm, FINALLY }, handlers f, f
+    //   job 1  thenFinally: f(), q = a promise of   finally_reaction_job: f(); the result is no
+    //          the result, d2 = q.then(thunk),        object, `then` and the species intact: a
+    //          resolve d with d2                      FINALLY job; else finally_steps
+    //   job 2  thunk: resolve d2 with v (Get of     finally_value_job: the Get of `then` of v;
+    //          `then` of v)                           the species intact: a SETTLE job; else d2
+    //   job 3  d2.then(resolve d, reject d)           is made here and job 3 runs as written
+    //   job 4  resolve d with v (a second Get)      SETTLE: settle_derived
+    //
+    // Job 1 enqueues job 2 and then job 3, so they are next to each other in the queue and no
+    // job can run between them: one job does both. A job that the callback or the Get queues
+    // keeps its place. A rejected p, a callback that throws and a result that is an object run
+    // the spec steps from job 1 on: the tracker hook hears "reject" and "handle" of d2, and a
+    // `then` of the result is called.
+
+    /// The atom `then`, interned at its first use and then read from a root of the job state.
+    /// GC point (that first use).
+    fn then_key(&mut self) -> Local<'s, JsKey> {
+        let rt = self.rt();
+        if rt.jobs.then_key() == UNDEFINED {
+            rt.jobs.set_then_key(atoms::intern_str(rt, "then"));
+        }
+        Self::local(rt.jobs.then_key())
+    }
+
+    /// True if %Promise.prototype% of the current realm has an own data property `then`
+    /// (`key` is that atom) whose value is the function that the tables install there
+    /// (`builtins::promise_ids`; it is trusted to run the steps of §27.2.5.4, as in
+    /// [`Cx::thenable_job_shortcut`]). It reads the property at each call (no fuse). False in a
+    /// realm after the first (`builtins::existing_function`). Not a GC point; runs no JS.
+    fn promise_then_is_intrinsic(&self, key: Local<'s, JsKey>) -> bool {
+        let rt = self.rt();
+        let Some((_, then_id)) = builtins::promise_ids(rt) else {
+            return false;
+        };
+        let proto = builtins::intrinsic(rt, IntrinsicId::PromisePrototype);
+        matches!(
+            props::own_get_with(rt, proto, key.bits(), Probe::Bits),
+            Some((v, a)) if a & attr::ACCESSOR == 0
+                && builtins::existing_function(rt, then_id) == Some(v)
+        )
+    }
+
+    /// Promise.prototype.finally (§27.2.5.3) steps 3-7 for a plain promise `p` and a callable
+    /// `on_finally`, with no closure (PROMISE-FINALLY-FAST): the new promise, or `None` if the
+    /// caller must run the spec steps (then nothing observable happened). It takes the fast
+    /// form only if each of these holds:
+    ///
+    /// - `on_finally` is callable;
+    /// - [`Cx::promise_species_is_intrinsic`] holds for `p` (it also tests the switch of the
+    ///   human fast paths): step 3 and the `then` call read `constructor` and `@@species` with
+    ///   no JS run;
+    /// - `p` has no own `then`, and %Promise.prototype% has the built-in one: the Invoke of
+    ///   step 7 calls it.
+    ///
+    /// `None` in a realm after the first, as for [`Cx::promise_species_is_intrinsic`]. The jobs
+    /// of the reaction test `then` and the species again, where the spec steps read them: user
+    /// code may change them after this call. GC point; runs no JS (the embedder's tracker hook
+    /// aside: "handle" of a rejected `p`, with the mark `settling_derived` on for the host
+    /// frame of `then`).
+    pub fn promise_finally_fast(
+        &mut self,
+        p: Local<'s, JsObject>,
+        on_finally: impl Into<Local<'s>>,
+    ) -> Option<Local<'s, JsObject>> {
+        let f = on_finally.into();
+        if !f.is_callable() {
+            return None;
+        }
+        let (species, _) = builtins::promise_ids(self.rt())?;
+        if !self.promise_species_is_intrinsic(p, species) {
+            return None;
+        }
+        let key = self.then_key();
+        let s = shape::shape_of(p.bits());
+        if (shape::is_dictionary(s) || shape::count(s) != 0)
+            && props::own_get_with(self.rt(), p.bits(), key.bits(), Probe::Bits).is_some()
+        {
+            return None;
+        }
+        if !self.promise_then_is_intrinsic(key) {
+            return None;
+        }
+        call::fast_hit!(22);
+        let proto = self.intrinsic(IntrinsicId::PromisePrototype);
+        let d = self.new_promise(proto);
+        // JS never sees the record, so it never sees the realm or the int32.
+        let cap = PromiseCapability {
+            promise: d,
+            resolve: Self::local::<JsValue>(self.cx.realm),
+            reject: Local::int32(reaction::FINALLY),
+        };
+        let outer = self.rt().jobs.set_settling_derived(true);
+        self.add_reaction(p, f, f, Some(cap));
+        self.rt().jobs.set_settling_derived(outer);
+        Some(d)
+    }
+
+    /// Runs `steps`, the steps of a built-in function of the realm `home` that the spec steps
+    /// of `finally` call and the fast form does not make: in `home`, with the mark
+    /// `settling_derived` on in place of that function's host frame (`jobs::js_on_stack`: a
+    /// tracker hook gets the checkpoint's Error). The mark and the realm of the checkpoint come
+    /// back also after an `Err` (a termination).
+    fn in_finally_frame(
+        &mut self,
+        home: u64,
+        steps: impl FnOnce(&mut Self) -> JsResult<()>,
+    ) -> JsResult<()> {
+        let saved = self.cx.realm;
+        if home != saved {
+            realm::switch(self.cx, home);
+        }
+        let outer = self.rt().jobs.set_settling_derived(true);
+        let r = steps(self);
+        self.rt().jobs.set_settling_derived(outer);
+        if home != saved {
+            realm::switch(self.cx, saved);
+        }
+        r
+    }
+
+    /// Job 1 of a fast `finally`: the Job of NewPromiseReactionJob (§27.2.2.1) whose handler is
+    /// thenFinally, or catchFinally with `reject` (§27.2.5.3 steps 6.a, 6.c). It runs in the
+    /// realm of `finally`, the realm of the 2 closures: a TypeError of the call of onFinally is
+    /// that realm's. GC point; runs JS.
+    fn finally_reaction_job(
+        &mut self,
+        r: Local<'s, JsObject>,
+        argument: Local<'s>,
+        reject: bool,
+    ) -> JsResult<()> {
+        let home = self.rec_get(r, reaction::RESOLVE).bits();
+        self.in_finally_frame(home, |cx| {
+            cx.finally_reaction_job_in(r, home, argument, reject)
+        })
+    }
+
+    /// The steps of [`Cx::finally_reaction_job`], in the realm `home`.
+    fn finally_reaction_job_in(
+        &mut self,
+        r: Local<'s, JsObject>,
+        home: u64,
+        argument: Local<'s>,
+        reject: bool,
+    ) -> JsResult<()> {
+        let d = self
+            .rec_get(r, reaction::PROMISE)
+            .as_object()
+            .expect("a derived promise");
+        let on_finally = self.rec_get(r, reaction::ON_FULFILLED);
+        // i. Let result be ? Call(onFinally, undefined).
+        let res = match self.call(on_finally, Local::undefined(), &[]) {
+            Ok(v) => {
+                if !reject && v.as_object().is_none() && self.finally_is_plain(d) {
+                    // PromiseResolve gives a new promise fulfilled with the result, the
+                    // built-in `then` gives d2, and the resolve function of `d` reads the same
+                    // `then` of d2: no JS runs. Jobs 2 and 3 are one FINALLY job.
+                    call::fast_hit!(22);
+                    let home = Self::local::<JsValue>(home);
+                    self.enqueue(job::FINALLY, d.into(), argument, home);
+                    return Ok(());
+                }
+                self.finally_steps(v, argument, reject)
+            }
+            Err(t) => Err(t),
+        };
+        // Steps h-i of the job: resolve or reject `d` with the completion.
+        let (normal, value) = match res {
+            Ok(v) => (true, v),
+            Err(t) => (false, self.catch_exception(t)?),
+        };
+        self.settle_derived(d, home, normal, value)
+    }
+
+    /// True if the reads that the spec steps do on a new promise of the current realm's
+    /// %Promise% (Get of `then`, then SpeciesConstructor) give the built-in functions with no JS
+    /// run. `d`, the promise that `finally` gave, stands for that new promise: an own
+    /// `constructor` on `d`, or another prototype, only sends the job to the spec steps. GC
+    /// point (the first use of the atom `then`); runs no JS.
+    fn finally_is_plain(&mut self, d: Local<'s, JsObject>) -> bool {
+        let key = self.then_key();
+        self.promise_then_is_intrinsic(key) && self.finally_species_is_intrinsic(d)
+    }
+
+    /// The species half of [`Cx::finally_is_plain`]. Not a GC point; runs no JS.
+    fn finally_species_is_intrinsic(&self, d: Local<'s, JsObject>) -> bool {
+        builtins::promise_ids(self.rt())
+            .is_some_and(|(species, _)| self.promise_species_is_intrinsic(d, species))
+    }
+
+    /// Steps ii-v of thenFinally (§27.2.5.3 step 6.a), or of catchFinally with `reject` (step
+    /// 6.c), as written, with C = the current realm's %Promise%: `result` is what onFinally
+    /// gave, `argument` the value or the reason. GC point; may run JS.
+    fn finally_steps(
+        &mut self,
+        result: Local<'s>,
+        argument: Local<'s>,
+        reject: bool,
+    ) -> JsResult<Local<'s>> {
+        // ii. Let p be ? PromiseResolve(C, result).
+        let c = self.intrinsic(IntrinsicId::Promise);
+        let p = self.promise_resolve(c, result)?;
+        // iii-iv. returnValue or throwReason: a closure over the argument.
+        let behaviour: HostFn = if reject { throw_reason } else { return_value };
+        let f = self.new_builtin_closure(behaviour, "", 0, argument);
+        // v. Return ? Invoke(p, "then", « f »).
+        let key = self.then_key();
+        let then = self.get(p.as_object().expect("a promise"), key)?;
+        self.call(then, p, &[f.into()])
+    }
+
+    /// Jobs 2 and 3 of a fast `finally` (`jobs::job::FINALLY`), in the realm `home` of
+    /// `finally`. GC point; may run JS (a `then` getter of `v`, or a patched species path).
+    fn finally_value_job(
+        &mut self,
+        d: Local<'s, JsObject>,
+        v: Local<'s>,
+        home: u64,
+    ) -> JsResult<()> {
+        self.in_finally_frame(home, |cx| cx.finally_value_job_in(d, v, home))
+    }
+
+    /// The steps of [`Cx::finally_value_job`], in the realm `home`. The promise d2 that the spec
+    /// steps made in job 1 is made here, and only if something needs it.
+    fn finally_value_job_in(
+        &mut self,
+        d: Local<'s, JsObject>,
+        v: Local<'s>,
+        home: u64,
+    ) -> JsResult<()> {
+        // Job 2. returnValue gives `v`, and the job resolves d2 with it (§27.2.1.3.2 steps
+        // 8-15; `v` is not d2, which no JS can see): an object is asked for its `then`, once.
+        let mut d2 = None;
+        if let Some(o) = v.as_object() {
+            let key = self.then_key();
+            match self.get(o, key) {
+                Ok(then) if then.is_callable() => {
+                    let q = self.new_intrinsic_promise();
+                    self.enqueue(job::THENABLE, q.into(), v, then);
+                    d2 = Some(q);
+                }
+                Ok(_) => {}
+                Err(t) => {
+                    let e = self.catch_exception(t)?;
+                    let q = self.new_intrinsic_promise();
+                    self.reject_promise(q, e);
+                    d2 = Some(q);
+                }
+            }
+        }
+        // Job 3. The built-in `then` of job 1 on d2, with the resolving functions of `d`. The
+        // job does not read `then` of %Promise.prototype% again: the spec steps read it in job 1.
+        // The species path is read now, after the Get of job 2.
+        if d2.is_none() && self.finally_species_is_intrinsic(d) {
+            call::fast_hit!(22);
+            let home = Self::local::<JsValue>(home);
+            self.enqueue(job::SETTLE, d.into(), v, home);
+            return Ok(());
+        }
+        let q = d2.unwrap_or_else(|| {
+            let q = self.new_intrinsic_promise();
+            self.fulfill_promise(q, v);
+            q
+        });
+        let rt = self.rt();
+        let then = builtins::promise_ids(rt)
+            .and_then(|(_, then_id)| builtins::existing_function(rt, then_id))
+            .expect("job 1 found the built-in then in this realm");
+        self.promise_resolve_thenable_job_in(d, q.into(), Self::local::<JsValue>(then))
+    }
+
+    /// A new pending promise of the current realm's %Promise%. GC point.
+    fn new_intrinsic_promise(&mut self) -> Local<'s, JsObject> {
+        let proto = self.intrinsic(IntrinsicId::PromisePrototype);
+        self.new_promise(proto)
+    }
+
     // ---- errors ---------------------------------------------------------------------------
 
     /// A new Error instance (an object with `[[ErrorData]]`, §20.5.1.1) with prototype
@@ -1328,6 +1626,28 @@ fn reject_function<'s>(
         cx.reject_promise(p, args.get(0));
     }
     Ok(Local::undefined())
+}
+
+/// returnValue (§27.2.5.3 step 6.a.iii), made by [`Cx::finally_steps`]: the captured value.
+fn return_value<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: super::Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(cx.closure_data(args.callee()))
+}
+
+/// throwReason (§27.2.5.3 step 6.c.iii), made by [`Cx::finally_steps`]: throws the captured
+/// reason.
+fn throw_reason<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: super::Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let reason = cx.closure_data(args.callee());
+    Err(cx.throw(reason))
 }
 
 /// A GetCapabilitiesExecutor function (NewPromiseCapability step 2, §27.2.1.5).
