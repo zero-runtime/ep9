@@ -568,26 +568,43 @@ mod tests {
         if std::env::var_os(PERMIT_CHILD).is_none() {
             return;
         }
-        // The first read of the permit: no T1 in it, so a T1 flag is an error (M-R6), and the
-        // permit is now NONE.
-        let e = exec_options(Preset::JIT, FORCE).expect_err("no T1 in the permit");
-        assert!(e.contains("process permit"), "{e}");
-        let late = set_permit(Permit::BUILD).expect_err("a set after the first read");
+        // The first read of the permit is a call with no T1 flag: it fixes the permit as NONE.
+        assert_eq!(
+            exec_options(Preset::JIT, TierFlags::OFF),
+            Ok(ExecOptions::jit())
+        );
+        let late = set_permit(Permit::BUILD).expect_err("the call with no T1 flag read the permit");
         assert!(late.contains("before the first isolate"), "{late}");
         assert_eq!(permit(), Permit::NONE);
-        // The library hooks without exec_options (on purpose): each compile refuses with
-        // CAUSE_PERMIT, and the function runs in T0.
+        // No T1 in the permit: a T1 flag is an error (M-R6). The permit comes before the
+        // preset, so the jitless preset gives the permit error too.
+        for preset in [Preset::JIT, Preset::JITLESS] {
+            let e = exec_options(preset, FORCE).expect_err("no T1 in the permit");
+            assert!(e.contains("process permit"), "{preset:?}: {e}");
+        }
+        // The library hooks without exec_options (on purpose): every compile refuses with
+        // CAUSE_PERMIT, and the functions run in T0. `f` and `h` would compile. The translator
+        // refuses the generator `g` with its own cause, so a permit check after translate
+        // counts that cause here.
         let exec = ExecOptions::jit().tier_hooks(&FORCED, TierStart::FirstEntry);
-        let src = "function f(x){return x+1} let s=0; for(let i=0;i<5;i++) s=f(s); s;";
+        let src = "function f(x) { return x + 1; } function h(x) { return x * 2; }
+                   function* g() { yield 1; yield 2; }
+                   let s = 0; for (let i = 0; i < 3; i++) { s = h(f(s)); for (const v of g()) s += v; } s;";
         let cause = usize::from(CAUSE_PERMIT);
         let before = report();
         let got = guarded(move || run(exec, src));
         let after = report();
-        assert_eq!(got, Ok(Some(5)));
+        assert_eq!(got, Ok(Some(35)));
         assert_eq!(after.compiled, before.compiled, "{before} -> {after}");
+        let permit_refusals = after.refused[cause] - before.refused[cause];
+        assert_eq!(
+            after.refused_total() - before.refused_total(),
+            permit_refusals,
+            "a refusal with another cause than {cause} (permit): {before} -> {after}"
+        );
         assert!(
-            after.refused[cause] > before.refused[cause],
-            "no refusal with cause {cause} (permit): {before} -> {after}"
+            permit_refusals >= 3,
+            "f, h and g: a refusal with cause {cause} (permit) each: {before} -> {after}"
         );
         eprintln!("child: done ({after})");
     }

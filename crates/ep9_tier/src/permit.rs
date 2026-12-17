@@ -18,6 +18,7 @@
 //! | Deny by default: an unset permit is [`Permit::NONE`]; T1 stays OFF | [`permit()`] |
 //! | One value for every thread of the process: a worker isolate reads the same permit (doc 13 M-R8) | [`permit()`] |
 //! | A set the permit refuses is an error, never a panic | [`set_permit`] |
+//! | It gates the T1 producer of this crate: `exec_options` and the T1 compile. The pub tier parts (`Held`, `CodeSpace`, the unsafe `publish`) do not check it; only the tests of this crate call them from outside. A new producer checks the permit before it makes code | [`permit()`] |
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
