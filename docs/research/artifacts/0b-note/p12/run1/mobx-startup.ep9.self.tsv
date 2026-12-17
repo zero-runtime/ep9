@@ -1,0 +1,15 @@
+share	period	area	symbol	dso
+0.736000	92092092	unresolved	[unknown]	[unknown]
+0.056000	7007007	libc-mem	__memcmp_evex_movbe	libc.so.6
+0.048000	6006006	libc-mem	__memmove_avx512_unaligned_erms	libc.so.6
+0.040000	5005005	alloc	malloc	libc.so.6
+0.032000	4004004	alloc	_int_free	libc.so.6
+0.024000	3003003	alloc	_int_malloc	libc.so.6
+0.008000	1001001	compile	<ep9_bytecode::sha256::Sha256>::update	ep9
+0.008000	1001001	compile	<oxc_semantic::builder::SemanticBuilder>::build	ep9
+0.008000	1001001	compile	<ep9_frontend::scope::collect::Builder>::lookup	ep9
+0.008000	1001001	compile	<ep9_frontend::bytecodegen::regopt::Replay>::leave	ep9
+0.008000	1001001	libc	unlink_chunk.isra.0	libc.so.6
+0.008000	1001001	libc-mem	__memset_avx512_unaligned_erms	libc.so.6
+0.008000	1001001	unresolved	[unknown]	[vdso]
+0.008000	1001001	libc	_int_free_merge_chunk	libc.so.6
