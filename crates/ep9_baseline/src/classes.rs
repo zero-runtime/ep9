@@ -148,7 +148,7 @@ pub const fn class_of(op: Opcode) -> Class {
         O::LdaModuleVariable | O::StaModuleVariable => S,
         // ---- properties ----
         O::GetNamedProperty | O::GetNamedPropertyStar => I(ACC),
-        O::SetNamedProperty | O::DefineNamedOwnProperty => F(A),
+        O::SetNamedProperty | O::DefineNamedOwnProperty => I(ACC),
         O::GetKeyedProperty | O::SetKeyedProperty => I(Miss::Step),
         O::GetNamedPropertyFromSuper
         | O::DefineKeyedOwnProperty

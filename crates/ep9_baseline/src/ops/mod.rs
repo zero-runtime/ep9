@@ -426,6 +426,19 @@ pub trait Ops {
     fn set_off(&mut self, off: u32) -> OpResult;
     /// [`Ops::call_rt`] with the offset that [`Ops::set_off`] left in its argument register.
     fn call_rt_off(&mut self, entry: u32, arg: Arg) -> OpResult<u32>;
+    /// `r` is no number, else `l`. A number (an int32 or a double) is at or above `offset`, the
+    /// offset of a double (a power of 2).
+    fn is_no_number(&mut self, r: R, offset: u64, l: Label) -> OpResult;
+    /// Jumps to `miss` unless `set` has the bit of the low 5 bits of `h` (the kind of a smi
+    /// field handler: the bit above the 4 kind bits is 0 in each handler).
+    fn kind_in(&mut self, h: R, set: R, miss: Label) -> OpResult;
+    /// The write barrier test of a store of a cell into the cell `host`: jumps to `miss` if the
+    /// gc_state byte of `host` is at or below the threshold, the byte at the address in the word
+    /// `heap` of `Cx`.
+    fn barrier(&mut self, host: R, heap: u32, gc_state: u32, miss: Label) -> OpResult;
+    /// Stores `src` at the byte offset of the smi field handler `h`, plus `at`, in the cell
+    /// `base`.
+    fn st_field(&mut self, src: R, base: R, h: R, f: SmiField, at: u32) -> OpResult;
 }
 
 /// The op set of `arch` over a new stream.

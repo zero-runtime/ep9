@@ -776,6 +776,33 @@ impl Ops for A64 {
         self.put(e::blr(CALL))?;
         Ok(self.asm.offset())
     }
+
+    fn is_no_number(&mut self, r: R, offset: u64, l: Label) -> OpResult {
+        self.logic(Logic::Ands, XZR, reg(r), offset.wrapping_neg(), S0)?;
+        self.jcc(Cc::Ne, l)
+    }
+
+    fn kind_in(&mut self, h: R, set: R, miss: Label) -> OpResult {
+        self.put(e::lsrv_w(S0, reg(set), reg(h)))?;
+        self.put(e::tst_bit(S0, 0))?;
+        self.jcc(Cc::Eq, miss)
+    }
+
+    fn barrier(&mut self, host: R, heap: u32, gc_state: u32, miss: Label) -> OpResult {
+        self.put(e::ldr(S0, CX, i64::from(heap)))?;
+        self.put(e::ldrb(S0, S0, 0))?;
+        self.put(e::ldrb(S1, reg(host), i64::from(gc_state)))?;
+        self.put(e::cmp_w(S0, S1))?;
+        self.jcc(Cc::Hs, miss)
+    }
+
+    fn st_field(&mut self, src: R, base: R, h: R, f: SmiField, at: u32) -> OpResult {
+        self.put(e::lsr_w_imm(S0, reg(h), f.shift))?;
+        if at != 0 {
+            self.put(e::add_imm(S0, S0, at, false))?;
+        }
+        self.put(e::str_x(reg(src), reg(base), S0))
+    }
 }
 
 impl A64 {

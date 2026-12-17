@@ -16,8 +16,8 @@
 mod common;
 
 use common::{
-    CONTEXT_LOADS, CORPUS, GLOBAL_LOADS, IC_CELL_MAX, IC_SITES_MAX, IC_STATES, INT32, Jit,
-    KEYED_ELEMENTS, NUMBER_EDGES, Unit, request, unit,
+    CONTEXT_LOADS, CORPUS, GLOBAL_LOADS, IC_CELL_MAX, IC_SITES_MAX, IC_STATES, IC_STORES, INT32,
+    Jit, KEYED_ELEMENTS, NUMBER_EDGES, Unit, request, unit,
 };
 use ep9_baseline::ops::{self, R};
 use ep9_baseline::{
@@ -36,6 +36,7 @@ fn the_run_programs_hold_each_inline_opcode() {
     for src in [
         INT32,
         IC_STATES,
+        IC_STORES,
         CONTEXT_LOADS,
         KEYED_ELEMENTS,
         NUMBER_EDGES,
@@ -216,6 +217,14 @@ fn the_site_sizes() {
         ),
         row("the call form", load, O::GetNamedProperty, 0, 28, 33),
         row(
+            "named store",
+            "function f(o, v) { o.a = v; }",
+            O::SetNamedProperty,
+            1,
+            88,
+            122,
+        ),
+        row(
             "a - b",
             "function f(a, b) { return a - b; }",
             O::Sub,
@@ -368,6 +377,13 @@ fn the_site_sizes_with_their_blocks() {
             349,
         ),
         (
+            "o.a = v",
+            "function f(o, v) { o.a = v; }",
+            O::SetNamedProperty,
+            188,
+            269,
+        ),
+        (
             "a global",
             "function f() { return ga; }",
             O::LdaGlobal,
@@ -407,6 +423,8 @@ fn a_far_cell_takes_the_family_entry() {
     for (op, operands, last, far) in [
         (O::GetNamedProperty, &[-2, 0][..], value, family),
         (O::LdaGlobal, &[0], value, family),
+        (O::SetNamedProperty, &[-2, 0], value, family),
+        (O::DefineNamedOwnProperty, &[-2, 0], value, family),
         (O::SetKeyedProperty, &[-2, -2], key, Some((0, 1))),
         (O::Add, &[-2], value, None),
     ] {
@@ -446,12 +464,13 @@ fn the_site_cap() {
     use Opcode as O;
     let n = IC_SITES_MAX + 40;
     type Row = (&'static str, fn(u32) -> String, &'static [Opcode]);
-    let rows: [Row; 5] = [
+    let rows: [Row; 6] = [
         (
             "o",
             |i| format!("o.p{i}"),
             &[O::GetNamedProperty, O::GetNamedPropertyStar],
         ),
+        ("o", |i| format!("(o.p{i} = 1)"), &[O::SetNamedProperty]),
         ("", |_| "ga".into(), &[O::LdaGlobal]),
         ("a, i", |_| "a[i]".into(), &[O::GetKeyedProperty]),
         ("a, i", |_| "(a[i] = 1)".into(), &[O::SetKeyedProperty]),

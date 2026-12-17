@@ -158,6 +158,22 @@ pub struct IcFacts {
     pub sites_max: u32,
 }
 
+/// The facts of the inline named store (T1 S6 head 3b): the checked field kinds of a store
+/// handler (each one is the field in the object; plus 1: out of line), and the barrier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StoreFacts {
+    /// A field that holds int32 values only.
+    pub int32: u32,
+    /// A field that holds numbers only.
+    pub number: u32,
+    /// A field that holds no number.
+    pub heap: u32,
+    /// `Cx.tier.heap`: the address of the heap block whose first byte is the barrier threshold.
+    pub heap_word: u32,
+    /// The gc_state byte of a cell. The barrier fires when it is at or below the threshold.
+    pub gc_state: u32,
+}
+
 /// The VM facts that T1 text bakes in. Each one has its owner version in `ep9_vm`
 /// (`layout.rs`): VM_LAYOUT (the `Cx` and FunctionInfo offsets), FRAME (the frame offsets),
 /// the Value encoding. A change of any of them makes a new request; the translator holds no
@@ -211,6 +227,8 @@ pub struct VmLayout {
     pub heap: HeapFacts,
     /// The facts of the inline number paths of T1 S6 head 2.
     pub number: NumberFacts,
+    /// The facts of the inline named store of T1 S6 head 3b.
+    pub store: StoreFacts,
 }
 
 /// The test controls of a request (none in production code).
@@ -228,6 +246,9 @@ pub struct TestControls {
     /// The same control for the inline paths of T1 S6 head 2: bytes added to the offset of a
     /// context slot, an element or a constant; a double result is doubled. 0 in the library.
     pub slot_bias: u32,
+    /// A negative control of the barrier of the inline named store (the T1 x S2b contract, C-9
+    /// item 2): the barrier test is left out, so the heap verifier must find the store.
+    pub drop_barrier: bool,
 }
 
 /// What the translator compiles (the S4 design, section 12). Plain data; the caller fills it.

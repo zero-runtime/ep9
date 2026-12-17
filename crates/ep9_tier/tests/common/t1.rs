@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use ep9_baseline::ops::{SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
     Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, NumberFacts, ProtoFacts, RtEntries,
-    TestControls, ValueBits, VmLayout, translate,
+    StoreFacts, TestControls, ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_tier::{Held, UnwindSpec};
@@ -51,6 +51,8 @@ pub struct Plan {
     /// The negative control of the head 2 loads and stores: bytes added to the offset of the
     /// slot, the element or the constant.
     pub slot_bias: u32,
+    /// The negative control of the barrier of the inline named store: the test is left out.
+    pub drop_barrier: bool,
     /// The code counts each instruction (`Cx.tier_ops`). The library code does not, and only
     /// code that does not count has a compare that jumps for the `JumpIf` after it.
     pub count: bool,
@@ -68,6 +70,7 @@ impl Default for Plan {
             flip_bool: false,
             ic_bias: 0,
             slot_bias: 0,
+            drop_barrier: false,
             count: true,
             control: Control::Nested,
         }
@@ -220,6 +223,13 @@ pub fn layout() -> VmLayout {
             compare_hint: l::COMPARE_HINT_NUMBER,
             nullish_hint: l::COMPARE_HINT_NULLISH,
             receiver_hint: l::COMPARE_HINT_RECEIVER,
+        },
+        store: StoreFacts {
+            int32: l::SMI_FIELD_INT32_IN_OBJECT as u32,
+            number: l::SMI_FIELD_NUMBER_IN_OBJECT as u32,
+            heap: l::SMI_FIELD_HEAP_IN_OBJECT as u32,
+            heap_word: l::CX_HEAP as u32,
+            gc_state: l::GC_STATE_BYTE,
         },
     }
 }
@@ -386,6 +396,7 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
             leave_at: plan.leave_at,
             ic_bias: plan.ic_bias,
             slot_bias: plan.slot_bias,
+            drop_barrier: plan.drop_barrier,
         },
     };
     let result = match translate(&req) {

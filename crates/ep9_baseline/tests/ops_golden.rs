@@ -247,6 +247,16 @@ fn cases() -> Vec<Case> {
         ("call_rt_off_none", |o, _| {
             o.call_rt_off(7, Arg::None).map(drop)
         }),
+        // The named store.
+        ("is_no_number", |o, l| o.is_no_number(R::Acc, 1 << 49, l)),
+        ("kind_in", |o, l| o.kind_in(R::T1, R::T2, l)),
+        ("barrier", |o, l| o.barrier(R::T0, 408, 4, l)),
+        ("st_field", |o, _| {
+            o.st_field(R::Acc, R::T0, R::T1, FIELD, 0)
+        }),
+        ("st_field_at", |o, _| {
+            o.st_field(R::Acc, R::T0, R::T1, FIELD, 8)
+        }),
     ]
 }
 

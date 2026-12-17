@@ -536,3 +536,27 @@ mov rdi, r15
 mov rsi, r13
 {disp32} mov r11, qword ptr [r15 + 2248]
 call r11
+# op is_no_number
+mov r11, rax
+shr r11, 49
+{disp32} jne .Lis_no_number
+.Lis_no_number:
+# op kind_in
+bt r9d, r8d
+{disp32} jae .Lkind_in
+.Lkind_in:
+# op barrier
+mov r11, qword ptr [r15 + 408]
+movzx r11, byte ptr [r11]
+movzx rcx, byte ptr [r10 + 4]
+cmp r11d, ecx
+{disp32} jae .Lbarrier
+.Lbarrier:
+# op st_field
+mov r11d, r8d
+shr r11d, 4
+mov qword ptr [r10 + r11], rax
+# op st_field_at
+mov r11d, r8d
+shr r11d, 4
+mov qword ptr [r10 + r11 + 8], rax

@@ -797,6 +797,42 @@ impl Ops for X64 {
         self.put(e::call_r(S0));
         Ok(self.asm.offset())
     }
+
+    fn is_no_number(&mut self, r: R, offset: u64, l: Label) -> OpResult {
+        debug_assert!(offset.is_power_of_two());
+        self.put(e::mov_rr(S0, reg(r)));
+        self.put_r(e::shr_ri(S0, offset.trailing_zeros() as u8))?;
+        self.jcc(Cc::Ne, l)
+    }
+
+    fn kind_in(&mut self, h: R, set: R, miss: Label) -> OpResult {
+        // The carry is the bit: no carry is "above or equal".
+        self.put(e::bt_r32(reg(set), reg(h)));
+        self.jcc(Cc::Hs, miss)
+    }
+
+    fn barrier(&mut self, host: R, heap: u32, gc_state: u32, miss: Label) -> OpResult {
+        self.put(e::mov_load(S0, Mem::new(CX, small(u64::from(heap))?)));
+        self.put(e::movzx_load8(S0, Mem::new(S0, 0)));
+        self.put(e::movzx_load8(
+            S1,
+            Mem::new(reg(host), small(u64::from(gc_state))?),
+        ));
+        self.put(e::cmp_r32(S0, S1));
+        self.jcc(Cc::Hs, miss)
+    }
+
+    fn st_field(&mut self, src: R, base: R, h: R, f: SmiField, at: u32) -> OpResult {
+        self.put(e::mov_r32(S0, reg(h)));
+        self.put_r(e::shr_r32_ri(S0, f.shift as u8))?;
+        let m = e::MemX {
+            base: reg(base),
+            index: S0,
+            shift: 0,
+            disp: small(u64::from(at))?,
+        };
+        self.put_r(e::mov_store_x(m, reg(src)))
+    }
 }
 
 impl X64 {

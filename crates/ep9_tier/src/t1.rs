@@ -42,7 +42,7 @@ use core::sync::atomic::Ordering;
 use ep9_baseline::ops::{SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
     Arch, CompileRequest, Control, DataReg, HeapFacts, IcFacts, NumberFacts, ProtoFacts, RtEntries,
-    TestControls, Translation, ValueBits, VmLayout, translate,
+    StoreFacts, TestControls, Translation, ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_vm::layout;
@@ -371,6 +371,13 @@ pub(crate) fn layout() -> VmLayout {
             compare_hint: layout::COMPARE_HINT_NUMBER,
             nullish_hint: layout::COMPARE_HINT_NULLISH,
             receiver_hint: layout::COMPARE_HINT_RECEIVER,
+        },
+        store: StoreFacts {
+            int32: layout::SMI_FIELD_INT32_IN_OBJECT as u32,
+            number: layout::SMI_FIELD_NUMBER_IN_OBJECT as u32,
+            heap: layout::SMI_FIELD_HEAP_IN_OBJECT as u32,
+            heap_word: layout::CX_HEAP as u32,
+            gc_state: layout::GC_STATE_BYTE,
         },
     }
 }
@@ -982,6 +989,31 @@ mod tests {
                 ],
             ),
             (
+                "a named store of an int32",
+                "function f(o, v) { o.a = v; } const o = {a: 1, b: 1};",
+                "f(o, 3);",
+                "(f(o, 5), o.b === 5 ? 2 : 1)",
+                NONE,
+                // With no bit for the field kind of `a`: 2 kinds that no handler has.
+                &[|l| l.store.int32 = 15],
+            ),
+            (
+                "a named store of a double",
+                "function f(o, v) { o.a = v; } const o = {a: 0.5, b: 0.5};",
+                "f(o, 1.5);",
+                "(f(o, 2.5), o.b === 2.5 ? 2 : 1)",
+                NONE,
+                &[|l| l.store.number = 15],
+            ),
+            (
+                "a named store of a string",
+                "function f(o, v) { o.a = v; } const o = {a: 'x', b: 'x'};",
+                "f(o, 'y');",
+                "(f(o, 'z'), o.b === 'z' ? 2 : 1)",
+                NONE,
+                &[|l| l.store.heap = 15],
+            ),
+            (
                 "a property of the global object",
                 "function f() { return ga; } var ga = 1, gb = 2;",
                 "f();",
@@ -1010,6 +1042,51 @@ mod tests {
                     let what = format!("{name}, wrong fact {i}: {dispatch:?}");
                     assert_eq!(got(edit), Ok(Some(111)), "{what}");
                 }
+            }
+        }
+    }
+
+    /// The barrier of the named store with the library facts. The host is old (a full GC), so the
+    /// first store of a cell takes the miss entry, which stores into `a` and logs the host; the
+    /// next ones are inline and, with the bias, store into `b`. With another header byte in the
+    /// place of the gc_state (the kind, always above the threshold) no store takes the entry.
+    #[test]
+    fn head_3b_the_library_store_has_the_barrier() {
+        let _l = lock();
+        for dispatch in [Dispatch::Match, Dispatch::Sibling] {
+            for (edit, want) in [
+                ((|_| {}) as fn(&mut VmLayout), 122),
+                (|l| l.store.gc_state += 1, 222),
+            ] {
+                let got = guarded(move || {
+                    CHANGE.set((8, Some(1), edit));
+                    let exec = ExecOptions::jit()
+                        .tier_hooks(biased_hooks(dispatch), TierStart::FirstEntry);
+                    let config = IsolateConfig {
+                        dispatch,
+                        ..IsolateConfig::default()
+                    };
+                    let mut iso = Isolate::new_with(config, exec).expect("an isolate");
+                    let run = |iso: &mut Isolate, src: &str| {
+                        let sloppy = ep9_frontend::Strictness::Sloppy;
+                        let unit = ep9_frontend::compile_script_with_completion(src, sloppy)
+                            .expect("the script compiles");
+                        iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|v| v.as_int32()))
+                            .map_err(|e| e.message)
+                    };
+                    run(
+                        &mut iso,
+                        "function f(o, v) { o.a = v; } var o = {a: 'x', b: 'x'}; f(o, 'y'); f(o, 'y'); 0;",
+                    )
+                    .expect("the first script runs");
+                    iso.collect_garbage();
+                    run(
+                        &mut iso,
+                        "let r = 0;
+                         for (let k = 0; k < 3; k++) { const v = {k}; f(o, v); r = r * 10 + (o.b === v ? 2 : 1); } r;",
+                    )
+                });
+                assert_eq!(got, Ok(Some(want)), "{dispatch:?}");
             }
         }
     }

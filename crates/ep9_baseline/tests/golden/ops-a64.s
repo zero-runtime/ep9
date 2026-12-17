@@ -478,3 +478,26 @@ mov x0, x28
 mov x1, x26
 ldr x16, [x28, #2248]
 blr x16
+// op is_no_number
+tst x0, #0xfffe000000000000
+b.ne .Lis_no_number
+.Lis_no_number:
+// op kind_in
+lsr w17, w11, w10
+tst x17, #1
+b.eq .Lkind_in
+.Lkind_in:
+// op barrier
+ldr x17, [x28, #408]
+ldrb w17, [x17]
+ldrb w12, [x9, #4]
+cmp w17, w12
+b.hs .Lbarrier
+.Lbarrier:
+// op st_field
+lsr w17, w10, #4
+str x0, [x9, x17]
+// op st_field_at
+lsr w17, w10, #4
+add x17, x17, #8
+str x0, [x9, x17]

@@ -41,6 +41,7 @@ mod inline;
 mod number;
 mod seam;
 mod step;
+mod store;
 mod tail;
 mod value;
 
@@ -79,6 +80,21 @@ enum Cold {
         off: u32,
         field: Label,
         done: Label,
+        miss: Label,
+    },
+    /// A named store whose field is out of line: T0 = the field store of T0, then `host`.
+    StoreSlots {
+        label: Label,
+        off: u32,
+        host: Label,
+        miss: Label,
+    },
+    /// A named store of a value that is no int32: T2 = the field kinds that hold it, the
+    /// barrier test for a cell, then `kind`.
+    StoreValue {
+        label: Label,
+        off: u32,
+        kind: Label,
         miss: Label,
     },
     /// 2 operands (T0 and the accumulator) that are not 2 int32: the double path of the number
@@ -402,7 +418,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
     }
 
     /// The class of `insn` at its place: the table row of its opcode, but a site whose operand
-    /// the inline path has no form for, or a named load, a global load or a keyed access past
+    /// the inline path has no form for, or a named access, a global load or a keyed access past
     /// the limits of the request ([`Emitter::take_site`]), keeps the call form that the opcode
     /// had. Called 1 time per instruction (it counts those sites).
     fn class_here(&mut self, insn: &Instruction<'_>) -> Result<Class, Refusal> {
@@ -413,6 +429,8 @@ impl<'r, 'a> Emitter<'r, 'a> {
             }
             Opcode::GetNamedProperty
             | Opcode::GetNamedPropertyStar
+            | Opcode::SetNamedProperty
+            | Opcode::DefineNamedOwnProperty
             | Opcode::LdaGlobal
             | Opcode::LdaGlobalInsideTypeof => {
                 if self.take_site(Self::ic_words(insn)?.map(|(_, value)| value)) {
@@ -501,6 +519,26 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops.bind(label)?;
                 self.site(off)?;
                 self.field_block(field, done, miss)?;
+            }
+            Cold::StoreSlots {
+                label,
+                off,
+                host,
+                miss,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.store_slots_block(host, miss)?;
+            }
+            Cold::StoreValue {
+                label,
+                off,
+                kind,
+                miss,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.store_value_block(kind, miss)?;
             }
             Cold::Number {
                 label,

@@ -317,3 +317,18 @@ aa1c03e0 ; mov x0, x28
 aa1a03e1 ; mov x1, x26
 f9446790 ; ldr x16, [x28, #0x8c8]
 d63f0200 ; blr x16
+f24f381f ; tst x0, #0xfffe000000000000
+54000021 ; b.ne 0x4f8 <.text+0x4f8>
+1aca2571 ; lsr w17, w11, w10
+f240023f ; tst x17, #0x1
+54000020 ; b.eq 0x504 <.text+0x504>
+f940cf91 ; ldr x17, [x28, #0x198]
+39400231 ; ldrb w17, [x17]
+3940112c ; ldrb w12, [x9, #0x4]
+6b0c023f ; cmp w17, w12
+54000022 ; b.hs 0x518 <.text+0x518>
+53047d51 ; lsr w17, w10, #4
+f8316920 ; str x0, [x9, x17]
+53047d51 ; lsr w17, w10, #4
+91002231 ; add x17, x17, #0x8
+f8316920 ; str x0, [x9, x17]
