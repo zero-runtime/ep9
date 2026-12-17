@@ -29,7 +29,8 @@ pub struct Front {
     pub program: &'static str,
     /// `RuntimeOptions::exec`.
     pub exec: ExecOptions,
-    /// `RuntimeOptions::port` when the command line has no `--port`.
+    /// `RuntimeOptions::port` when the command line has no `--port`. A binary that gives one takes
+    /// it from the env var `PORT` first: the usage text says so.
     pub default_port: Option<u16>,
 }
 
@@ -37,7 +38,10 @@ pub struct Front {
 fn usage(front: &Front) -> String {
     let program = front.program;
     let default = match front.default_port {
-        Some(port) => format!("; default {port}"),
+        Some(port) => format!(
+            "; default {port}; the
+                       env var PORT sets the default"
+        ),
         None => String::new(),
     };
     format!(
@@ -237,6 +241,8 @@ pub fn main(front: &Front, argv: &[String]) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use ep9_vm::Feedback;
+
     use super::*;
 
     fn front(program: &'static str, default_port: Option<u16>) -> Front {
@@ -272,6 +278,26 @@ mod tests {
         assert!(text.contains("Ep9.serve({ fetch, port, hostname }),"));
         let text = usage(&front("ep9 run", Some(3000)));
         assert!(text.starts_with("usage: ep9 run [options] <file> [args...]\n       ep9 run "));
-        assert!(text.contains("(0: a free port; default 3000)\n"), "{text}");
+        let port = "port <N> (0: a free port; default 3000; the\n                       \
+                    env var PORT sets the default)\n  --gc-stress";
+        assert!(text.contains(port), "{text}");
+    }
+
+    /// The options of the front reach the runtime as they are (the seat of the T1 options).
+    #[test]
+    fn the_exec_options_are_those_of_the_front() {
+        let default = ExecOptions::default();
+        let other = if default.feedback_mode() == Feedback::FULL {
+            Feedback::ICS_ONLY
+        } else {
+            Feedback::FULL
+        };
+        let front = Front {
+            exec: default.feedback(other),
+            ..front("ep9 run", Some(3000))
+        };
+        assert_ne!(front.exec, default);
+        let opts = parse(&front, &["a.mjs".to_string()]).expect("no usage error");
+        assert_eq!(opts.expect("no --help").exec, front.exec);
     }
 }

@@ -20,10 +20,13 @@ fn exec_options() -> ExecOptions {
     ExecOptions::default()
 }
 
-/// The port of a run with no `--port`; `env` is the env var `PORT`. A value that is not a whole
-/// number from 0 to 65535 counts as not set, so a `PORT` for another program stops no run.
+/// The port of a run with no `--port`; `env` is the env var `PORT`. ASCII white space at its ends
+/// does not count (cmd.exe keeps the space of `set PORT=8080 && ep9 run app.mjs`; node takes it
+/// too). A value that is not a whole number from 0 to 65535 counts as not set, so a `PORT` for
+/// another program stops no run.
 fn default_port(env: Option<&OsStr>) -> u16 {
     env.and_then(OsStr::to_str)
+        .map(str::trim_ascii)
         .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|v| v.parse::<u16>().ok())
         .unwrap_or(PORT)
@@ -46,11 +49,19 @@ mod tests {
     #[test]
     fn the_default_port() {
         assert_eq!(default_port(None), 3000);
-        for bad in ["", " ", "x", "8080x", "65536", "+1", "-1", "1.5", "0x50"] {
+        for bad in [
+            "", " ", "x", "8080x", "80 80", "65536", "+1", "-1", "1.5", "0x50",
+        ] {
             assert_eq!(default_port(Some(OsStr::new(bad))), 3000, "{bad:?}");
         }
-        for (v, want) in [("0", 0), ("8080", 8080), ("65535", 65535)] {
-            assert_eq!(default_port(Some(OsStr::new(v))), want);
+        for (v, want) in [
+            ("0", 0),
+            ("8080", 8080),
+            ("65535", 65535),
+            ("8080 ", 8080),
+            (" 0\r\n", 0),
+        ] {
+            assert_eq!(default_port(Some(OsStr::new(v))), want, "{v:?}");
         }
     }
 }
