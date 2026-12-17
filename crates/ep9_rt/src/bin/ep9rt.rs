@@ -16,8 +16,10 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
 
+use ep9_frontend::LazyEval;
 use ep9_rt::{Entry, EntryKind, Runtime, RuntimeOptions};
 
+/// [`usage_text`] adds the lines of `--lazy-eval`.
 const USAGE: &str = "\
 usage: ep9rt [options] <file> [args...]
        ep9rt [options] -e <code> [args...]
@@ -70,6 +72,26 @@ impl Trace {
     }
 }
 
+/// The usage text: [`USAGE`] with the lines of `--lazy-eval` before that of `--help`. They name
+/// the default from [`LazyEval::DEFAULT`], never by hand.
+fn usage_text() -> String {
+    let lazy = format!(
+        "  --lazy-eval <mode>   eval code compiles its inner functions at their first call: off, on
+                       (eval code whose top level makes no call) or force (all eval code and
+                       Function() bodies); default: {}
+",
+        LazyEval::DEFAULT.name()
+    );
+    USAGE.replacen("  -h, --help ", &format!("{lazy}  -h, --help "), 1)
+}
+
+fn lazy_eval(v: &str) -> Result<LazyEval, String> {
+    LazyEval::ALL
+        .into_iter()
+        .find(|l| l.name() == v)
+        .ok_or_else(|| format!("bad --lazy-eval value {v:?} (one of: off, on, force)"))
+}
+
 /// The command line as runtime options; `None` for `--help`.
 fn parse(argv: &[String]) -> Result<Option<RuntimeOptions>, String> {
     let mut opts = RuntimeOptions::default();
@@ -95,6 +117,9 @@ fn parse(argv: &[String]) -> Result<Option<RuntimeOptions>, String> {
             "--module" => module = true,
             "--script" => script = true,
             "--gc-stress" => opts.heap.gc_stress = 1,
+            "--lazy-eval" => {
+                opts.lazy_eval = lazy_eval(it.next().ok_or("--lazy-eval needs a value")?)?;
+            }
             "--stack-size" => {
                 let v = it.next().ok_or("--stack-size needs a value")?;
                 opts.stack_mib = v
@@ -102,6 +127,9 @@ fn parse(argv: &[String]) -> Result<Option<RuntimeOptions>, String> {
                     .ok()
                     .filter(|n| (1..=4096).contains(n))
                     .ok_or_else(|| format!("bad --stack-size value {v:?} (1..=4096)"))?;
+            }
+            a if a.starts_with("--lazy-eval=") => {
+                opts.lazy_eval = lazy_eval(&a["--lazy-eval=".len()..])?;
             }
             a if a.starts_with("--gc-stress=") => {
                 let v = &a["--gc-stress=".len()..];
@@ -171,11 +199,11 @@ fn main() {
     let opts = match parse(&argv) {
         Ok(Some(o)) => o,
         Ok(None) => {
-            print!("{USAGE}");
+            print!("{}", usage_text());
             return;
         }
         Err(m) => {
-            eprintln!("ep9rt: {m}\n{USAGE}");
+            eprintln!("ep9rt: {m}\n{}", usage_text());
             std::process::exit(EXIT_USAGE);
         }
     };

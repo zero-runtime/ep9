@@ -3,8 +3,13 @@
 //! `crates/ep9_cli/src/run.rs` (`COMPILER`); `ep9_cli` does not change before the join.
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind};
-use ep9_frontend::{CodegenError, CompileError, CompileOptions, SourceOpts, Strictness};
-use ep9_vm::{CompileFailure, CompileResult, CompilerHooks};
+use ep9_frontend::{
+    CodegenError, CompileError, CompileOptions, LazyCompiled, LazyEval, LazyMode, SourceOpts,
+    Strictness,
+};
+use ep9_vm::{
+    CompileFailure, CompileResult, CompilerHooks, LazyCompileResult, LazyEvalHooks, LazyUnit,
+};
 
 pub(crate) static COMPILER: CompilerHooks = CompilerHooks {
     compile_eval: hook_compile_eval,
@@ -24,6 +29,50 @@ fn hook_compile_function(kind: FunctionCtorKind, params: &str, body: &str) -> Co
 fn hook_compile_script(source: &str) -> CompileResult {
     let opts = SourceOpts::script(Strictness::Sloppy);
     ep9_frontend::compile(source, opts, CompileOptions::default()).map_err(hook_failure)
+}
+
+/// The lazy hooks of `RuntimeOptions::lazy_eval` (A1 EVAL-LAZY); `None`: every eval and
+/// `Function()` unit is eager. A copy of `crates/ep9_cli/src/lazy.rs`.
+pub(crate) fn lazy_hooks(l: LazyEval) -> Option<&'static LazyEvalHooks> {
+    static ON: LazyEvalHooks = LazyEvalHooks {
+        compile_eval: hook_lazy_eval_auto,
+        compile_function: None,
+    };
+    static FORCE: LazyEvalHooks = LazyEvalHooks {
+        compile_eval: hook_lazy_eval_force,
+        compile_function: Some(hook_lazy_function_force),
+    };
+    match l {
+        LazyEval::Off => None,
+        LazyEval::On => Some(&ON),
+        LazyEval::Force => Some(&FORCE),
+    }
+}
+
+fn lazy_result(r: Result<LazyCompiled, CodegenError>) -> LazyCompileResult {
+    r.map(|c| LazyUnit {
+        unit: c.unit,
+        lazy: c.lazy,
+    })
+    .map_err(hook_failure)
+}
+
+fn hook_lazy_eval_auto(source: &str, ctx: &EvalContext) -> LazyCompileResult {
+    let o = CompileOptions::default();
+    let r = ep9_frontend::compile_eval_lazy(source, ctx, o, LazyMode::Auto);
+    lazy_result(r)
+}
+
+fn hook_lazy_eval_force(source: &str, ctx: &EvalContext) -> LazyCompileResult {
+    let o = CompileOptions::default();
+    let r = ep9_frontend::compile_eval_lazy(source, ctx, o, LazyMode::Force);
+    lazy_result(r)
+}
+
+fn hook_lazy_function_force(kind: FunctionCtorKind, params: &str, body: &str) -> LazyCompileResult {
+    let o = CompileOptions::default();
+    let r = ep9_frontend::compile_function_ctor_lazy(kind, params, body, o, LazyMode::Force);
+    lazy_result(r)
 }
 
 /// A front-end error as the VM's [`CompileFailure`] (the message without a position).
