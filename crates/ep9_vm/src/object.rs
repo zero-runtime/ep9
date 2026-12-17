@@ -846,7 +846,7 @@ pub(crate) fn set_proto(rt: &Runtime, o: u64, p: u64) -> bool {
         // OM-10: an object with properties in a shared fast shape goes to dictionary mode.
         crate::props::to_dictionary(rt, o);
     }
-    // GC point below: `o` and `p` live in Rust locals.
+    crate::fuse::note_initial_set_proto(rt, o); // GC point below: `o` and `p` are Rust locals.
     let cap = inobject_count(cell(o)) as u8;
     let ns = shape::with_proto(rt, shape::shape_of(o), p, cap);
     shape::install(rt, o, ns);

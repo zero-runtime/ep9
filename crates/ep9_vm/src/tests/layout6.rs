@@ -421,13 +421,13 @@ fn kind_84_is_registered_with_its_size_and_trace() {
 /// The FUSE 83 layout of OBJECT_LAYOUT 6 (built by M6-P2 FUSE-PI): one u32 per static fuse
 /// from +8, and `Root::RealmFuses`, the realm root before `Root::RealmKey` that mirrors the
 /// intrinsic `IntrinsicId::RealmFuses`. Each realm's block is made at realm init with the
-/// exported kind and size: the entries read at the exported offsets (only static fuse 6,
-/// "no-elements prototypes", is wired and intact), a second realm has its own block, and a
-/// realm switch carries the root.
+/// exported kind and size: the entries read at the exported offsets (only static fuses 6
+/// "no-elements prototypes" and 11 "no-elements initial prototypes" are wired and intact), a
+/// second realm has its own block, and a realm switch carries the root.
 #[test]
 fn the_fuse_layout_and_the_realm_fuses_root() {
     let n = crate::fuse::STATIC.len();
-    assert_eq!(n, 11, "fuse::STATIC");
+    assert_eq!(n, 12, "fuse::STATIC");
     assert_eq!(
         (
             layout::KIND_FUSE,
@@ -438,7 +438,7 @@ fn the_fuse_layout_and_the_realm_fuses_root() {
         (83, 8, 4, 1)
     );
     assert_eq!(layout::KIND_FUSE, kinds::FUSE.get());
-    assert_eq!(layout::FUSE_SIZE, 56, "8 + 4 x 11, rounded up to 8");
+    assert_eq!(layout::FUSE_SIZE, 56, "8 + 4 x 12, rounded up to 8");
     // The root: the last realm root, before the isolate-wide RealmKey (V11-D21, MC-w22-17).
     assert_eq!(Root::RealmFuses as usize + 1, Root::RealmKey as usize);
     assert_eq!(Root::RealmFuses as usize, REALM_ROOT_COUNT - 1);
@@ -499,7 +499,7 @@ fn the_fuse_layout_and_the_realm_fuses_root() {
             assert_eq!(kind_byte(cv), layout::KIND_FUSE);
         }
         let words: Vec<u32> = (0..n).map(|i| read(cv, i)).collect();
-        assert_eq!(words, [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+        assert_eq!(words, [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
     });
 }
 

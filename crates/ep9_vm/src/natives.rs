@@ -1622,7 +1622,7 @@ pub(crate) fn array_to_string<'s>(
 }
 
 /// Array.prototype.push ( ...items ) (§23.1.3.23). An Array takes the fast loop below (or
-/// [`push_with_set`] while a prototype has an index key); any other value takes the spec
+/// [`push_with_set`] if its chain may have an index key); any other value takes the spec
 /// steps through `[[Set]]` ([`push_generic`]).
 pub(crate) fn array_push<'s>(
     cx: &mut HostCx<'s>,
@@ -1634,7 +1634,7 @@ pub(crate) fn array_push<'s>(
         return push_generic(cx, this, args);
     };
     let a = a.bits();
-    if crate::shape::proto_index_keys(cx.inner().rt())
+    if crate::shape::push_walks(cx.inner().rt(), a)
         || !crate::elements::length_writable(a)
         || u64::from(object::array_len(a)) + args.len() as u64 > u64::from(u32::MAX)
     {
@@ -1675,12 +1675,14 @@ fn push_generic<'s>(cx: &mut HostCx<'s>, this: Local<'s>, args: Args<'s>) -> JsR
 }
 
 /// Array.prototype.push steps 3-7 on the object `o` of length `len` (step 2) with `[[Set]]`
-/// for every store, so a setter, a getter or a read-only index property decides (an Array
-/// while `shape::proto_index_keys` holds, or any other object). Out of line, so the fast
+/// for every store, so a setter, a getter or a read-only index property decides (an Array for
+/// which `shape::push_walks` holds, or any other object). Out of line, so the fast
 /// loop of [`array_push`] stays small.
 #[cold]
 #[inline(never)]
 fn push_with_set(cx: &mut Cx, o: u64, mut len: f64, args: Args<'_>) -> JsResult<u64> {
+    #[cfg(test)]
+    PUSH_WITH_SET_RUNS.with(|c| c.set(c.get() + 1));
     // 3. Let argCount be the number of elements in items.
     let arg_count = args.len() as f64;
     // 4. If len + argCount > 2^53 - 1, throw a TypeError exception.
@@ -1704,6 +1706,13 @@ fn push_with_set(cx: &mut Cx, o: u64, mut len: f64, args: Args<'_>) -> JsResult<
     property::set(cx, o, key, num(len), true)?;
     // 7. Return 𝔽(len).
     Ok(num(len))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the runs of [`push_with_set`] on this thread.
+    pub(crate) static PUSH_WITH_SET_RUNS: core::cell::Cell<u32> =
+        const { core::cell::Cell::new(0) };
 }
 
 // ---- the legacy `caller` of a non-strict function (M3C-2) ------------------------------------

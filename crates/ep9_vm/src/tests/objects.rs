@@ -615,6 +615,42 @@ fn om10_an_index_the_elements_store_refuses_makes_a_dictionary() {
     });
 }
 
+/// OM-10 since E1 NOELEM-SCOPED (H17:72, the note of 2026-12-17): a Proxy that becomes a
+/// prototype sets `shape::proto_index_keys`, but a [[Set]] of a new index on an object with no
+/// elements cell still makes the cell, and the object stays fast, while no initial prototype
+/// has an index key (static fuse 11) and the object is right under this realm's
+/// `%Object.prototype%`. Else the key is stored and makes a dictionary, as before. JS:
+/// `({ __proto__: new Proxy({}, {}) }); var q = {}; q[0] = 1;`.
+#[test]
+fn om10_a_new_index_stays_fast_after_a_proxy_became_a_prototype() {
+    each(|cx, rt| {
+        let target = object::new_plain_object(rt);
+        let handler = object::new_plain_object(rt);
+        let p = crate::proxy::proxy_create(cx, target, handler).unwrap();
+        let _child = object::new_object(rt, p);
+        assert!(shape::proto_index_keys(rt));
+        // `q[0] = 1` on a new object under `proto`: true if `q` is a dictionary after it.
+        let set_makes_a_dictionary = |cx: &mut VmCx, proto: u64| {
+            let q = object::new_object(rt, proto);
+            put(rt, q, "b", int(1), attr::DEFAULT);
+            assert!(!object::has_elements_cell(q));
+            property::set_keyed(cx, q, int(0), int(1), false).unwrap();
+            let dictionary = shape::is_dictionary(shape::shape_of(q));
+            assert_eq!(object::has_elements_cell(q), !dictionary);
+            assert_eq!(own(rt, q, "0"), dictionary.then(|| int(1)));
+            assert_eq!(property::get_keyed(cx, q, int(0)).unwrap(), int(1));
+            assert_eq!(own_keys(cx, q), ["0", "b"]);
+            dictionary
+        };
+        let op = rt.root(Root::ObjectPrototype);
+        assert!(!set_makes_a_dictionary(cx, op), "after a Proxy");
+        let other = object::new_object(rt, op);
+        assert!(set_makes_a_dictionary(cx, other), "under another prototype");
+        property::define_index(cx, op, 9, int(9)).unwrap();
+        assert!(set_makes_a_dictionary(cx, op), "after Object.prototype[9]");
+    });
+}
+
 #[test]
 fn om10_set_prototype_of_with_own_properties_makes_a_dictionary() {
     each(|cx, rt| {

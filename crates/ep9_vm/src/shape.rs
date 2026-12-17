@@ -1502,12 +1502,12 @@ pub(crate) fn proto_index_keys(rt: &Runtime) -> bool {
 }
 
 /// Records that the prototype-mode object `o` gets an array-index own property: pops the fuse
-/// of [`proto_index_keys`] in the isolate and every realm (`fuse::pop_no_elements`). The one
-/// writer; its callers check that `o` is a prototype and the key an index. Not a GC point.
+/// of [`proto_index_keys`], and fuse 11 for an initial prototype (`fuse::pop_no_elements`). The
+/// one writer; its callers check that `o` is a prototype and the key an index. Not a GC point.
 #[inline]
 pub(crate) fn note_proto_index_key(rt: &Runtime, o: u64) {
     debug_assert!(is_prototype_object(o));
-    crate::fuse::pop_no_elements(rt);
+    crate::fuse::pop_no_elements(rt, o);
 }
 
 /// True if the object `o` may have an array-index own property: an array with a non-zero
@@ -2416,4 +2416,79 @@ pub(crate) fn scan(shape: u64, key: u64, how: Probe) -> Option<Found> {
         }
         b = (b + 1) & mask;
     }
+}
+
+// ---- the second test of the index paths (E1 NOELEM-SCOPED) ----------------------------------
+//
+// [`proto_index_keys`] is a fact about every prototype, so one Proxy that becomes a prototype
+// anywhere (the JetStream 3 driver) turns the paths below off in every realm. After that, the
+// paths ask a smaller question: is the receiver's prototype this realm's initial
+// `%Array.prototype%` or `%Object.prototype%`, with no index key on its chain
+// (`fuse::no_index_key_from`, static fuse 11)?
+
+/// True if `Array.prototype.push` on the Array `a` must store by `[[Set]]`: a prototype of `a`
+/// may have an index key. Not a GC point.
+#[inline]
+pub(crate) fn push_walks(rt: &Runtime, a: u64) -> bool {
+    if !proto_index_keys(rt) {
+        return false;
+    }
+    let clear = crate::fuse::no_index_key_from(rt, object::proto_of(a));
+    if clear {
+        noelem_hit(noelem::PUSH);
+    }
+    !clear
+}
+
+/// True if a store of a missing element of `o` (an Array or a plain-elements object) must walk
+/// the prototype chain (§10.1.9.2): a prototype of `o` may have an index key. Not a GC point.
+#[inline]
+pub(crate) fn store_walks(rt: &Runtime, o: u64) -> bool {
+    if !proto_index_keys(rt) {
+        return false;
+    }
+    let clear = crate::fuse::no_index_key_from(rt, object::proto_of(o));
+    if clear {
+        noelem_hit(noelem::STORE);
+    }
+    !clear
+}
+
+/// True if a read of an array index may stop before the prototype `p`: neither `p` nor an
+/// object above it has an index key. Not a GC point.
+#[inline]
+pub(crate) fn read_ends_at(rt: &Runtime, p: u64) -> bool {
+    let clear = crate::fuse::no_index_key_from(rt, p);
+    if clear {
+        noelem_hit(noelem::READ);
+    }
+    clear
+}
+
+/// The 3 paths that count their hits ([`noelem_hit`]).
+mod noelem {
+    pub const PUSH: usize = 0;
+    pub const STORE: usize = 1;
+    pub const READ: usize = 2;
+    /// The index of `PUSH` in `call::fast_hits::NAMES`; the other 2 follow it.
+    #[cfg(feature = "fastdiff-hits")]
+    pub const FIRST_NAME: usize = 27;
+}
+
+/// Counts an answer "no index key above" of path `i` ([`noelem`]) for FASTDIFF and the tests;
+/// nothing in a shipped build.
+#[inline(always)]
+fn noelem_hit(i: usize) {
+    crate::call::fast_hit!(noelem::FIRST_NAME + i);
+    #[cfg(test)]
+    NOELEM_HITS.with(|h| h[i].set(h[i].get() + 1));
+    let _ = i;
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the answers "no index key above" of [`push_walks`], [`store_walks`] and
+    /// [`read_ends_at`] on this thread.
+    pub(crate) static NOELEM_HITS: [core::cell::Cell<u32>; 3] =
+        const { [const { core::cell::Cell::new(0) }; 3] };
 }
