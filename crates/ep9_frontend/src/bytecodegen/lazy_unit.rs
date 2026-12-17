@@ -466,7 +466,9 @@ pub(super) mod tests {
     /// allowed); (c) eager Ok and lazy Err: a failure; (d) both Ok: `lazy_unit_matches`, and
     /// lazy exactly when E has more than one function. Then the eager entry once more, after the
     /// lazy one: its unit (from the kept parse state, keep.rs) has the bytes of the first eager
-    /// unit, or the same error. `kept` counts these units; `over-cap` the lazy texts with no state.
+    /// unit, or the same error. `kept` counts these units; `over-cap` the lazy texts with no state
+    /// (a large arena), at most 1 in 100. A test build also runs each walk that eval code skips
+    /// and compares (`check_skip` in eval.rs): another result is a panic, so a failure.
     pub(in super::super) fn check_corpus(files: Vec<&Path>) {
         let next = AtomicUsize::new(0);
         let bad = Mutex::new(Vec::<String>::new());
@@ -560,9 +562,10 @@ pub(super) mod tests {
             println!("EVAL-LAZY-CORPUS BAD {b}");
         }
         assert!(bad.is_empty(), "{} files differ", bad.len());
+        let (kept, over_cap) = (kept.into_inner(), over_cap.into_inner());
         assert!(
-            files.is_empty() || kept.load(Ordering::Relaxed) > 0,
-            "no state was kept"
+            files.is_empty() || kept > 0 && over_cap * 100 <= kept,
+            "{over_cap} lazy texts kept no state, {kept} did: see KEEP_MAX_ARENA"
         );
     }
 }
