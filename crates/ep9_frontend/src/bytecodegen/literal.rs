@@ -1,5 +1,7 @@
 //! Literal helpers: Smi checks, BigInt limbs, RegExp flags, strings and property names.
 
+use std::collections::HashSet;
+
 use ep9_bytecode::{BigIntConst, UnitString};
 use oxc_ast::ast::{PropertyKey, RegExpFlags, TemplateElementValue};
 use oxc_ast::match_expression;
@@ -88,6 +90,52 @@ pub(crate) fn template_raw(raw: &str) -> String {
 pub(crate) fn is_proto_key(key: &UnitString) -> bool {
     // "__proto__" is Latin-1, so its canonical form is always `Latin1` (no allocation here).
     matches!(key, UnitString::Latin1(b) if **b == *b"__proto__")
+}
+
+/// The keys of one object literal so far, for the duplicate check. Nearly all literals are
+/// small: up to [`SeenKeys::FEW`] keys are a list that each new key is compared with. A longer
+/// literal moves its keys to a set, so N keys cost N hashes and not N * N / 2 compares. The set
+/// is only asked, never walked: its random order cannot reach the bytecode (H01 B5).
+pub(crate) struct SeenKeys {
+    /// The number of properties of the literal (the capacity of `many`).
+    len: usize,
+    few: Vec<UnitString>,
+    /// `Some` from key `FEW + 1` on. A box, because the recursive generators of object literals
+    /// hold this struct in their stack frame.
+    many: Option<Box<HashSet<UnitString>>>,
+}
+
+impl SeenKeys {
+    /// The most keys that the list holds.
+    const FEW: usize = 16;
+
+    /// No keys, for a literal with `len` properties.
+    pub(crate) fn new(len: usize) -> Self {
+        Self {
+            len,
+            few: Vec::with_capacity(len.min(Self::FEW)),
+            many: None,
+        }
+    }
+
+    /// Adds `key`. False if it was there already.
+    pub(crate) fn insert(&mut self, key: &UnitString) -> bool {
+        if let Some(many) = &mut self.many {
+            return many.insert(key.clone());
+        }
+        if self.few.contains(key) {
+            return false;
+        }
+        if self.few.len() < Self::FEW {
+            self.few.push(key.clone());
+        } else {
+            let mut many = Box::new(HashSet::with_capacity(self.len));
+            many.extend(self.few.drain(..));
+            many.insert(key.clone());
+            self.many = Some(many);
+        }
+        true
+    }
 }
 
 /// `prefix + key` (the name of an accessor function).
@@ -248,5 +296,92 @@ mod tests {
             prefixed("get ", &UnitString::new("x")),
             UnitString::new("get x")
         );
+    }
+
+    /// Each key of `keys` goes through [`SeenKeys::insert`] and through the check of before
+    /// (a list and `contains`): the same answers. Gives the number of distinct keys.
+    fn check(keys: &[UnitString], capacity: usize) -> usize {
+        let mut seen = SeenKeys::new(capacity);
+        let mut list: Vec<UnitString> = Vec::new();
+        for (i, key) in keys.iter().enumerate() {
+            let new = !list.contains(key);
+            assert_eq!(seen.insert(key), new, "key {i} of {}: {key:?}", keys.len());
+            if new {
+                list.push(key.clone());
+            }
+            let many = seen.many.as_ref().map_or(0, |m| m.len());
+            assert_eq!(seen.few.len() + many, list.len());
+            assert!(seen.few.len() <= SeenKeys::FEW);
+            assert_eq!(seen.many.is_some(), list.len() > SeenKeys::FEW);
+        }
+        list.len()
+    }
+
+    fn key(i: usize) -> UnitString {
+        // Latin-1, two-byte and ASCII texts with long equal starts.
+        match i % 3 {
+            0 => UnitString::new(&format!("a long common start caf\u{e9}{i}")),
+            1 => UnitString::new(&format!("a long common start caf\u{20ac}{i}")),
+            _ => UnitString::new(&format!("a long common start {i}")),
+        }
+    }
+
+    /// The list, the set and the step from one to the other give the answers of one list.
+    #[test]
+    fn seen_keys_equal_the_list() {
+        for n in [0, 1, 2, 15, 16, 17, 18, 40, 300] {
+            let distinct: Vec<UnitString> = (0..n).map(key).collect();
+            assert_eq!(check(&distinct, n), n);
+            // Each key twice in a row; then all keys, two times; then a repeat after each new
+            // key, of a key from the start, the middle and the end of the keys so far.
+            let twice: Vec<UnitString> = (0..2 * n).map(|i| key(i / 2)).collect();
+            assert_eq!(check(&twice, 2 * n), n);
+            let again: Vec<UnitString> = (0..2 * n).map(|i| key(i % n)).collect();
+            assert_eq!(check(&again, 2 * n), n);
+            let mixed: Vec<UnitString> = (0..n)
+                .flat_map(|i| [key(i), key([0, i / 2, i][i % 3])])
+                .collect();
+            assert_eq!(check(&mixed, 2 * n), n);
+            // `len` is only a capacity.
+            assert_eq!(check(&mixed, 0), n);
+        }
+    }
+
+    /// One text has one form, so a key from UTF-8 text equals the key from UTF-16 code units, in
+    /// the list and in the set; a Latin-1 text and a two-byte text with the same start differ.
+    #[test]
+    fn seen_keys_compare_texts() {
+        for before in [0, 15, 16, 17, 40] {
+            let mut seen = SeenKeys::new(before + 4);
+            for i in 0..before {
+                assert!(seen.insert(&key(i)));
+            }
+            assert!(seen.insert(&UnitString::new("caf\u{e9}")));
+            assert!(seen.insert(&UnitString::new("caf\u{20ac}")));
+            assert!(!seen.insert(&UnitString::from_utf16(&[0x63, 0x61, 0x66, 0xe9])));
+            assert!(!seen.insert(&UnitString::from_utf16(&[0x63, 0x61, 0x66, 0x20ac])));
+            assert!(seen.insert(&UnitString::new("cafe")));
+            // Lone surrogates are texts too.
+            assert!(seen.insert(&UnitString::from_utf16(&[0xd800])));
+            assert!(seen.insert(&UnitString::from_utf16(&[0xdc00])));
+            assert!(!seen.insert(&UnitString::from_utf16(&[0xd800])));
+        }
+    }
+
+    /// The form of the check for a long literal: the list that a new key is compared with never
+    /// holds more than [`SeenKeys::FEW`] keys, all others are in the set.
+    #[test]
+    fn seen_keys_of_a_long_literal_are_in_the_set() {
+        const N: usize = 100_000;
+        let mut seen = SeenKeys::new(N);
+        for i in 0..N {
+            assert!(seen.insert(&key(i)), "key {i}");
+            assert!(seen.few.len() <= SeenKeys::FEW);
+        }
+        assert!(seen.few.is_empty());
+        assert_eq!(seen.many.as_ref().map(|m| m.len()), Some(N));
+        for i in [0, 15, 16, 17, N / 2, N - 1] {
+            assert!(!seen.insert(&key(i)), "key {i} again");
+        }
     }
 }

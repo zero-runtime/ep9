@@ -3564,3 +3564,182 @@ fn strict_stores_to_undeclared_names_resolve_first() {
         }
     }
 }
+
+// ---- The duplicate-key check of object literals (N0B-7, literal.rs `SeenKeys`) ----
+
+/// The string `k` of the constant pool of function 0.
+fn constant_text(unit: &VerifiedUnit, k: ep9_bytecode::ConstIndex) -> String {
+    let Some(ep9_bytecode::Constant::String(s)) = unit.unit().functions[0].constants.get(k.index())
+    else {
+        panic!("constant {k:?} is not a string");
+    };
+    String::from_utf16_lossy(&unit.unit().string(*s).to_utf16())
+}
+
+/// The boilerplate keys of the object literal `literal` (a script of one expression), and the
+/// operations that define its other properties, in code order.
+fn object_literal(literal: &str) -> (Vec<String>, Vec<&'static str>) {
+    let src = format!("var x = 0; ({literal});");
+    let unit = compile_case(Sloppy, &src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let f = &unit.unit().functions[0];
+    let boilerplates: Vec<Vec<String>> = f
+        .constants
+        .iter()
+        .filter_map(|c| match c {
+            ep9_bytecode::Constant::ObjectBoilerplate(p) => {
+                Some(p.iter().map(|&(k, _)| constant_text(&unit, k)).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(boilerplates.len() <= 1, "{src}: {boilerplates:?}");
+    let define = [
+        "DefineNamedOwnProperty",
+        "DefineKeyedOwnPropertyInLiteral",
+        "SetPrototypeInLiteral",
+        "DefineAccessorInLiteral",
+    ];
+    let ops = op_names(&unit, 0);
+    let rest = ops
+        .iter()
+        .filter_map(|o| define.iter().copied().find(|d| d == o))
+        .collect();
+    let keys = boilerplates.into_iter().next().unwrap_or_default();
+    // The literal is one `CreateObjectLiteral`, also as an array element; a literal that is a
+    // constant in an array has none (the array boilerplate holds it).
+    let creates = ops.iter().filter(|o| *o == "CreateObjectLiteral").count();
+    let constant_element = literal.starts_with('[') && !keys.is_empty() && creates == 0;
+    assert!(constant_element || creates == usize::from(!keys.is_empty()));
+    (keys, rest)
+}
+
+/// The boilerplate of an object literal holds the properties up to the first key that is there
+/// already, is `__proto__`, is computed or is an accessor; code defines the others. A repeated
+/// key is found as the 2nd key and after many keys.
+#[test]
+fn object_literal_keys() {
+    const NAMED: &str = "DefineNamedOwnProperty";
+    const KEYED: &str = "DefineKeyedOwnPropertyInLiteral";
+    const PROTO: &str = "SetPrototypeInLiteral";
+    const ACCESSOR: &str = "DefineAccessorInLiteral";
+    let named = |n: usize| -> Vec<String> { (0..n).map(|i| format!("a{i}")).collect() };
+    // (the literal, its boilerplate keys, the operations after it)
+    let mut cases: Vec<(String, Vec<String>, Vec<&str>)> = Vec::new();
+    // A repeat as key `at` (1 = the first key) of the first key or of the key before it, then
+    // one more key.
+    for at in [2, 15, 16, 17, 18, 19, 33, 40] {
+        let keys = named(at - 1);
+        let list: Vec<String> = keys.iter().map(|k| format!("{k}: 1")).collect();
+        let list = list.join(", ");
+        for again in [0, at - 2] {
+            cases.push((
+                format!("{{{list}, a{again}: 2, z: 3}}"),
+                keys.clone(),
+                vec![NAMED, NAMED],
+            ));
+        }
+        // No repeat: every key is in the boilerplate.
+        cases.push((format!("{{{list}}}"), keys, vec![]));
+    }
+    let fixed: &[(&str, &[&str], &[&str])] = &[
+        ("{}", &[], &[]),
+        ("{'1': 0, 1: 1}", &["1"], &[NAMED]),
+        ("{1: 0, 0x1: 1}", &["1"], &[NAMED]),
+        ("{0x1: 0, '1': 1}", &["1"], &[NAMED]),
+        ("{1.0: 0, '1': 1}", &["1"], &[NAMED]),
+        ("{'1.0': 0, 1.0: 1}", &["1.0", "1"], &[]),
+        ("{'': 0, '': 1}", &[""], &[NAMED]),
+        // A Latin-1 key and a two-byte key; the repeat is spelled with an escape.
+        (
+            "{'caf\u{e9}': 0, 'caf\u{20ac}': 1, caf\\u00e9: 2}",
+            &["caf\u{e9}", "caf\u{20ac}"],
+            &[NAMED],
+        ),
+        (
+            "{'caf\u{20ac}': 0, caf\u{e9}: 1, 'caf\\u20ac': 2}",
+            &["caf\u{20ac}", "caf\u{e9}"],
+            &[NAMED],
+        ),
+        ("{a: 0, [x]: 1, b: 2}", &["a"], &[KEYED, NAMED]),
+        ("{a: 0, ['b']: 1, a: 2}", &["a"], &[NAMED, NAMED]),
+        (
+            "{a: 0, get b() { return 1; }, set b(v) {}, b: 2}",
+            &["a"],
+            &[ACCESSOR, ACCESSOR, NAMED],
+        ),
+        (
+            "{b: 0, get b() { return 1; }, set b(v) {}}",
+            &["b"],
+            &[ACCESSOR, ACCESSOR],
+        ),
+        ("{a: 0, __proto__: null, b: 1}", &["a"], &[PROTO, NAMED]),
+        ("{a: 0, '__proto__': null, b: 1}", &["a"], &[PROTO, NAMED]),
+        ("{a: 0, ['__proto__']: null, b: 1}", &["a"], &[NAMED, NAMED]),
+        ("{a: 0, __proto__() {}, b: 1}", &["a"], &[NAMED, NAMED]),
+    ];
+    for &(src, keys, ops) in fixed {
+        cases.push((
+            src.to_owned(),
+            keys.iter().map(|&k| k.to_owned()).collect(),
+            ops.to_vec(),
+        ));
+    }
+    for (src, keys, ops) in &cases {
+        assert_eq!(object_literal(src), (keys.clone(), ops.clone()), "{src}");
+        if src == "{}" {
+            continue;
+        }
+        // In an array the same keys end the constant form of the literal (`boilerplate_value`):
+        // code then makes the element, as for the literal alone.
+        assert_eq!(
+            object_literal(&format!("[{src}]")),
+            (keys.clone(), ops.clone()),
+            "[{src}]"
+        );
+    }
+    // A shorthand `__proto__` is an own property, and a value that is not a constant leaves a
+    // place in the boilerplate (the key counts as seen).
+    assert_eq!(
+        object_literal("{a: 0, __proto__, b: 1}"),
+        (vec!["a".to_owned()], vec![NAMED, NAMED])
+    );
+    assert_eq!(
+        object_literal("{a: x, b: 1, a: 2}"),
+        (vec!["a".to_owned(), "b".to_owned()], vec![NAMED, NAMED])
+    );
+}
+
+/// Two `__proto__: v` in one literal are an early error (B.3.1), however many keys are between
+/// them. A shorthand, a method or a computed key does not count.
+#[test]
+fn two_proto_setters_are_an_early_error() {
+    let between: String = (0..100).map(|i| format!("a{i}: {i}, ")).collect();
+    for keys in ["", between.as_str()] {
+        let twice = format!("({{__proto__: null, {keys}'__proto__': null}});");
+        match compile_case(Sloppy, &twice) {
+            Err(CodegenError::Compile(e)) => assert!(e.as_syntax().is_some(), "{e}"),
+            other => panic!("no early error: {other:?}"),
+        }
+        let once = format!(
+            "var __proto__; ({{__proto__: null, {keys}__proto__, ['__proto__']: 1, __proto__() {{}}}});"
+        );
+        compile_case(Sloppy, &once).unwrap_or_else(|e| panic!("{once}: {e:?}"));
+    }
+}
+
+/// A literal with 100,000 keys compiles, and its boilerplate has them in source order. The
+/// time limit finds a hang or a check that walks all keys again; it is not a speed test.
+#[test]
+fn literal_with_100k_keys() {
+    const N: usize = 100_000;
+    let start = std::time::Instant::now();
+    let list: Vec<String> = (0..N).map(|i| format!("k{i}: {i}")).collect();
+    let (keys, rest) = object_literal(&format!("{{{}}}", list.join(",\n")));
+    assert_eq!(keys.len(), N);
+    for (i, k) in keys.iter().enumerate() {
+        assert_eq!(k.strip_prefix('k'), Some(i.to_string().as_str()));
+    }
+    assert!(rest.is_empty());
+    let took = start.elapsed();
+    assert!(took.as_secs() < 120, "100,000 keys took {took:?}");
+}

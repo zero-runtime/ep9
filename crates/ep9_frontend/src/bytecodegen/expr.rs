@@ -18,7 +18,7 @@ use oxc_span::{GetSpan, Span};
 
 use super::func::{FnGen, Gen};
 use super::key_once;
-use super::literal::{self, PropertyName};
+use super::literal::{self, PropertyName, SeenKeys};
 use super::lookup::runs_no_code;
 use crate::scope::{BindingLocation, ImplicitRef, NameId, Reference, Resolution};
 
@@ -536,7 +536,7 @@ impl<'a, 's> FnGen<'a, 's> {
             }
             Expression::ObjectExpression(o) if depth < 4 => {
                 let mut props = Vec::with_capacity(o.properties.len());
-                let mut seen: Vec<UnitString> = Vec::with_capacity(o.properties.len());
+                let mut seen = SeenKeys::new(o.properties.len());
                 for p in &o.properties {
                     let ObjectPropertyKind::ObjectProperty(p) = p else {
                         return None;
@@ -546,11 +546,11 @@ impl<'a, 's> FnGen<'a, 's> {
                     }
                     let key = literal::property_name(&p.key)?;
                     let PropertyName::Static(key) = key;
-                    if literal::is_proto_key(&key) || seen.contains(&key) {
+                    if literal::is_proto_key(&key) || !seen.insert(&key) {
                         return None;
                     }
                     let v = self.boilerplate_value(&p.value, depth + 1)?;
-                    seen.push(key.clone());
+                    // After the constants of the value: the order of the constant pool.
                     let k = self.b.string_constant(key);
                     props.push((k, Some(v)));
                 }
@@ -679,7 +679,7 @@ impl<'a, 's> FnGen<'a, 's> {
         // The boilerplate: a prefix of plain properties with distinct static keys.
         let mut entries: Vec<(ConstIndex, Option<ConstIndex>)> = Vec::with_capacity(props.len());
         let mut deferred: Vec<(usize, UnitString)> = Vec::new();
-        let mut seen: Vec<UnitString> = Vec::with_capacity(props.len());
+        let mut seen = SeenKeys::new(props.len());
         let mut nested = false;
         let mut i = 0;
         while i < props.len() {
@@ -692,7 +692,7 @@ impl<'a, 's> FnGen<'a, 's> {
             let Some(PropertyName::Static(key)) = literal::property_name(&p.key) else {
                 break;
             };
-            if literal::is_proto_key(&key) || seen.contains(&key) {
+            if literal::is_proto_key(&key) || !seen.insert(&key) {
                 break;
             }
             let v = if p.method {
@@ -705,12 +705,11 @@ impl<'a, 's> FnGen<'a, 's> {
                     p.value,
                     Expression::ArrayExpression(_) | Expression::ObjectExpression(_)
                 );
-            let k = self.b.string_constant(key.clone());
             if v.is_none() {
                 deferred.push((i, key.clone()));
             }
-            entries.push((k, v));
-            seen.push(key);
+            // After the constants of the value: the order of the constant pool.
+            entries.push((self.b.string_constant(key), v));
             i += 1;
         }
         if !entries.is_empty() && deferred.is_empty() && i == props.len() {
